@@ -62,6 +62,7 @@ mod errno {
 }
 
 mod namespace;
+mod damaged;
 
 #[cfg(test)]
 #[path = "../../../tests/fixtures/ext2_create_io.rs"]

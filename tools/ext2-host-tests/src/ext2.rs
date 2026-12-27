@@ -934,10 +934,10 @@ pub(crate) mod reclaim_checks {
         assert_eq!(fs.create_node_prepared(2, b"sock\xff", 0o140755, 0, 0, 0, |_, _| Err::<(), _>("No memory for inode pin")), Err("No memory for inode pin"));
         assert_eq!(fs.read_directory(&parent).unwrap(), before);
         let ino = fs.create_node_prepared(2, b"sock\xff", 0o140755, 0, 0, 0, |fs, ino| {
-            assert_eq!(dir::find_inode_bytes(&fs.read_directory(&parent)?, b"sock\xff"), None);
+            assert_eq!(dir::find_inode_bytes(&fs.read_directory(&parent)?, b"sock\xff"), Ok(None));
             Ok(ino)
         }).unwrap();
-        assert_eq!(dir::find_inode_bytes(&fs.read_directory(&parent).unwrap(), b"sock\xff"), Some(ino));
+        assert_eq!(dir::find_inode_bytes(&fs.read_directory(&parent).unwrap(), b"sock\xff"), Ok(Some(ino)));
         let mode = fs.read_inode(ino).unwrap().i_mode;
         assert_eq!(mode, 0o140755);
     }
@@ -1042,7 +1042,7 @@ pub(crate) mod reclaim_checks {
         assert_eq!(counts, (126, 126));
         let ino = fs.create_node(2, "f", 0o100644, 0, 0, 0).unwrap();
         let parent = fs.read_inode(2).unwrap();
-        assert_eq!(dir::find_inode_bytes(&fs.read_directory(&parent).unwrap(), b"f"), Some(ino));
+        assert_eq!(dir::find_inode_bytes(&fs.read_directory(&parent).unwrap(), b"f"), Ok(Some(ino)));
     }
 
     #[test]
@@ -1054,7 +1054,7 @@ pub(crate) mod reclaim_checks {
         assert!(fs.create_node(2, "f", 0o100644, 0, 0, 0).is_err());
         assert!(*data.lock().unwrap() == before, "a failed create changed the disk");
         let parent = fs.read_inode(2).unwrap();
-        assert_eq!(dir::find_inode_bytes(&fs.read_directory(&parent).unwrap(), b"f"), None);
+        assert_eq!(dir::find_inode_bytes(&fs.read_directory(&parent).unwrap(), b"f"), Ok(None));
     }
 
     #[test]
@@ -1062,8 +1062,8 @@ pub(crate) mod reclaim_checks {
         let mut dir = vec![0;4096]; dir[4..6].copy_from_slice(&4096u16.to_le_bytes());
         dir::add_directory_entry_bytes(&mut dir, 17, b"s\xfe", dir::EXT2_FT_SOCK).unwrap();
         dir::add_directory_entry_bytes(&mut dir, 18, b"s\xff", dir::EXT2_FT_SOCK).unwrap();
-        assert_eq!(dir::find_inode_bytes(&dir, b"s\xfe"), Some(17));
-        assert_eq!(dir::find_inode_bytes(&dir, b"s\xff"), Some(18));
+        assert_eq!(dir::find_inode_bytes(&dir, b"s\xfe"), Ok(Some(17)));
+        assert_eq!(dir::find_inode_bytes(&dir, b"s\xff"), Ok(Some(18)));
     }
 
 }

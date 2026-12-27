@@ -1,7 +1,7 @@
-use alloc::vec::Vec;
+use alloc::{collections::TryReserveError, vec::Vec};
 
-#[inline]
-pub fn format_mount_line(source: &[u8], dir: &[u8]) -> Vec<u8> {
+/// Append a daemon's mount to `out`, or leave `out` as it was.
+pub fn push_mount_line(out: &mut Vec<u8>, source: &[u8], dir: &[u8]) -> Result<(), TryReserveError> {
     fn append_field(out: &mut Vec<u8>, field: &[u8]) {
         for &byte in field {
             match byte {
@@ -13,10 +13,11 @@ pub fn format_mount_line(source: &[u8], dir: &[u8]) -> Vec<u8> {
             }
         }
     }
-    let mut out = Vec::new();
-    append_field(&mut out, source);
+    // An escaped byte takes four.
+    out.try_reserve(4 * (source.len() + dir.len()) + 16)?;
+    append_field(out, source);
     out.push(b' ');
-    append_field(&mut out, dir);
+    append_field(out, dir);
     out.extend_from_slice(b" ufs rw 0 0\n");
-    out
+    Ok(())
 }

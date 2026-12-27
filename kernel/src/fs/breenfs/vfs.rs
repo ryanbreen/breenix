@@ -723,7 +723,7 @@ mod i7 {
 mod failed_mount_teardown;
 #[cfg(test)]
 #[path = "../../../../tools/breenfs-host-tests/src/dirty_heap_bound.rs"]
-mod dirty_heap_bound;
+pub(crate) mod dirty_heap_bound;
 
 #[cfg(test)]
 #[path = "../../../../tools/breenfs-host-tests/src/mapped_writeback.rs"]

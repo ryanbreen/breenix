@@ -810,7 +810,7 @@ impl Ext2Fs {
         let mut dir_data = self.read_directory(&parent_inode)?;
 
         // Check if the file already exists
-        if dir::find_inode_bytes(&dir_data, name).is_some() {
+        if dir::find_inode_bytes(&dir_data, name)?.is_some() {
             return Err("File already exists");
         }
         self.make_directory_room(parent_inode_num, &mut parent_inode, &mut dir_data, name.len())?;

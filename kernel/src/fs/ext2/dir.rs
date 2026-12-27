@@ -1,6 +1,4 @@
-use alloc::string::String;
 use alloc::vec::Vec;
-use core::mem::size_of;
 
 /// Directory entry file types (from d_file_type field, ext2 feature)
 pub const EXT2_FT_UNKNOWN: u8 = 0;
@@ -11,201 +9,6 @@ pub const EXT2_FT_BLKDEV: u8 = 4;
 pub const EXT2_FT_FIFO: u8 = 5;
 pub const EXT2_FT_SOCK: u8 = 6;
 pub const EXT2_FT_SYMLINK: u8 = 7;
-
-/// ext2 directory entry structure (variable size)
-/// Layout on disk:
-/// - inode: u32 (4 bytes)
-/// - rec_len: u16 (2 bytes) - total size of this entry
-/// - name_len: u8 (1 byte) - actual name length
-/// - file_type: u8 (1 byte) - file type (if feature enabled)
-/// - name: [u8; name_len] - filename (not null-terminated)
-#[repr(C, packed)]
-#[derive(Debug, Clone, Copy)]
-pub struct Ext2DirEntryRaw {
-    pub inode: u32,    // Inode number (0 = deleted entry)
-    pub rec_len: u16,  // Total entry length (includes padding)
-    pub name_len: u8,  // Name length
-    pub file_type: u8, // File type (EXT2_FT_*)
-}
-
-/// Parsed directory entry with owned name
-#[derive(Debug, Clone)]
-pub struct DirEntry {
-    pub inode: u32,
-    pub file_type: u8,
-    pub name: String,
-    /// `name` is the entry's on-disk bytes, not a lossy rendering of them.
-    pub name_is_exact: bool,
-}
-
-impl DirEntry {
-    /// Check if this is the "." entry
-    pub fn is_dot(&self) -> bool {
-        self.name == "."
-    }
-
-    /// Check if this is the ".." entry
-    pub fn is_dotdot(&self) -> bool {
-        self.name == ".."
-    }
-
-    /// Check if entry is a directory
-    pub fn is_dir(&self) -> bool {
-        self.file_type == EXT2_FT_DIR
-    }
-
-    /// Check if entry is a regular file
-    pub fn is_file(&self) -> bool {
-        self.file_type == EXT2_FT_REG_FILE
-    }
-}
-
-/// Directory iterator/parser
-pub struct DirReader<'a> {
-    data: &'a [u8],
-    offset: usize,
-}
-
-impl<'a> DirReader<'a> {
-    /// Create a new directory reader from raw block data
-    pub fn new(data: &'a [u8]) -> Self {
-        Self { data, offset: 0 }
-    }
-
-    /// Read a packed u32 from the data buffer at the given offset
-    fn read_u32(&self, offset: usize) -> Option<u32> {
-        if offset + 4 > self.data.len() {
-            return None;
-        }
-        Some(u32::from_le_bytes([
-            self.data[offset],
-            self.data[offset + 1],
-            self.data[offset + 2],
-            self.data[offset + 3],
-        ]))
-    }
-
-    /// Read a packed u16 from the data buffer at the given offset
-    fn read_u16(&self, offset: usize) -> Option<u16> {
-        if offset + 2 > self.data.len() {
-            return None;
-        }
-        Some(u16::from_le_bytes([
-            self.data[offset],
-            self.data[offset + 1],
-        ]))
-    }
-}
-
-/// A live directory entry with where its record lies in the directory's data.
-pub struct PositionedEntry {
-    /// Byte offset of the entry's record within the directory's data.
-    pub offset: usize,
-    /// Byte offset of the record that follows it.
-    pub next: usize,
-    pub entry: DirEntry,
-}
-
-impl<'a> DirReader<'a> {
-    /// Iterate live entries together with their record offsets. Records are
-    /// found only by following the `rec_len` chain from the start of the
-    /// data, so every offset yielded is a record boundary.
-    pub fn positioned(self) -> impl Iterator<Item = PositionedEntry> + 'a {
-        let mut reader = self;
-        core::iter::from_fn(move || reader.next_positioned())
-    }
-
-    fn next_positioned(&mut self) -> Option<PositionedEntry> {
-        // Loop to skip deleted entries
-        loop {
-            // Check if we're at or past the end of the data
-            if self.offset >= self.data.len() {
-                return None;
-            }
-
-            // Ensure we have at least enough bytes for the header
-            let header_size = size_of::<Ext2DirEntryRaw>();
-            if self.offset + header_size > self.data.len() {
-                return None;
-            }
-
-            // Read the entry header fields manually (packed struct)
-            let inode = self.read_u32(self.offset)?;
-            let rec_len = self.read_u16(self.offset + 4)?;
-            let name_len = self.data[self.offset + 6];
-            let file_type = self.data[self.offset + 7];
-
-            // Validate rec_len
-            if rec_len == 0 || rec_len < header_size as u16 {
-                // Invalid entry, stop iteration
-                return None;
-            }
-
-            // Check if rec_len would exceed buffer
-            if self.offset + rec_len as usize > self.data.len() {
-                return None;
-            }
-
-            // Save the current offset for name extraction
-            let record_offset = self.offset;
-            let name_offset = self.offset + header_size;
-
-            // Advance offset to next entry
-            self.offset += rec_len as usize;
-
-            // Skip deleted entries (inode == 0)
-            if inode == 0 {
-                continue;
-            }
-
-            // Validate name_len: the name lies inside its own record
-            if name_len == 0 || header_size + name_len as usize > rec_len as usize {
-                // Invalid name length, stop iteration
-                return None;
-            }
-
-            // Extract name bytes
-            let name_bytes = &self.data[name_offset..name_offset + name_len as usize];
-
-            // Convert to String, replacing invalid UTF-8 with replacement char
-            let name_is_exact = core::str::from_utf8(name_bytes).is_ok();
-            let name = String::from_utf8_lossy(name_bytes).into_owned();
-
-            return Some(PositionedEntry {
-                offset: record_offset,
-                next: self.offset,
-                entry: DirEntry {
-                    inode,
-                    file_type,
-                    name,
-                    name_is_exact,
-                },
-            });
-        }
-    }
-}
-
-impl<'a> Iterator for DirReader<'a> {
-    type Item = DirEntry;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        self.next_positioned().map(|positioned| positioned.entry)
-    }
-}
-
-/// Parse the directory entries in a data buffer (the host checks below).
-#[cfg(test)]
-pub fn parse_directory(data: &[u8]) -> Vec<DirEntry> {
-    DirReader::new(data).collect()
-}
-
-/// Find a specific entry by name in directory data
-///
-/// A name that is not valid UTF-8 is matched by nothing: its lossy rendering
-/// is not its name.
-pub fn find_entry(data: &[u8], name: &str) -> Option<DirEntry> {
-    DirReader::new(data).find(|e| e.name_is_exact && e.name == name)
-}
 
 /// Remove a directory entry by setting its inode to 0 and merging with previous entry if possible
 ///
@@ -256,7 +59,9 @@ pub fn remove_entry(data: &mut [u8], name: impl AsRef<[u8]>, block_size: usize) 
     Ok(removed_inode)
 }
 
-/// Minimum directory entry size (inode + rec_len + name_len + file_type)
+/// The bytes of a record before its name: the inode number (4, 0 for a deleted
+/// entry), the record's whole length with its padding (2), the name's length
+/// (1), and the file type (1).
 const MIN_DIR_ENTRY_SIZE: usize = 8;
 
 /// Calculate the required size for a directory entry with the given name
@@ -340,7 +145,7 @@ fn find_room(dir_data: &[u8], name_len: usize) -> Result<Option<Room>, &'static 
         let rec_len = u16::from_le_bytes([dir_data[offset + 4], dir_data[offset + 5]]) as usize;
         let entry_name_len = dir_data[offset + 6] as usize;
 
-        if rec_len < MIN_DIR_ENTRY_SIZE {
+        if rec_len < MIN_DIR_ENTRY_SIZE || rec_len > dir_data.len() - offset {
             return Err("Corrupt directory entry");
         }
         if entry_inode == 0 {
@@ -391,10 +196,17 @@ fn write_dir_entry(
 /// * `dir_data` - Directory data buffer
 ///
 /// # Returns
-/// * `true` - Directory is empty (only . and ..)
-/// * `false` - Directory has other entries
-pub fn is_directory_empty(data: &[u8]) -> bool {
-    raw_entries(data).all(|entry| entry.name == b"." || entry.name == b"..")
+/// * `Ok(true)` - Directory is empty (only . and ..)
+/// * `Ok(false)` - Directory has other entries
+/// * `Err(msg)` - A damaged record hides whether it has
+pub fn is_directory_empty(data: &[u8]) -> Result<bool, &'static str> {
+    for entry in raw_entries(data) {
+        let name = entry?.name;
+        if name != b"." && name != b".." {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Point an existing directory entry at another inode
@@ -461,74 +273,6 @@ pub fn update_directory_entry(
     Err("Entry not found")
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Create a mock directory entry in a buffer
-    fn create_dir_entry(buf: &mut [u8], inode: u32, rec_len: u16, name: &str, file_type: u8) {
-        // Write header
-        buf[0..4].copy_from_slice(&inode.to_le_bytes());
-        buf[4..6].copy_from_slice(&rec_len.to_le_bytes());
-        buf[6] = name.len() as u8;
-        buf[7] = file_type;
-        // Write name
-        buf[8..8 + name.len()].copy_from_slice(name.as_bytes());
-    }
-
-    #[test]
-    fn test_single_entry() {
-        let mut buf = [0u8; 64];
-        create_dir_entry(&mut buf[0..], 42, 16, "test.txt", EXT2_FT_REG_FILE);
-
-        let entries = parse_directory(&buf);
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].inode, 42);
-        assert_eq!(entries[0].name, "test.txt");
-        assert_eq!(entries[0].file_type, EXT2_FT_REG_FILE);
-        assert!(entries[0].is_file());
-        assert!(!entries[0].is_dir());
-    }
-
-    #[test]
-    fn test_multiple_entries() {
-        let mut buf = [0u8; 128];
-        create_dir_entry(&mut buf[0..], 2, 12, ".", EXT2_FT_DIR);
-        create_dir_entry(&mut buf[12..], 1, 12, "..", EXT2_FT_DIR);
-        create_dir_entry(&mut buf[24..], 10, 20, "file.txt", EXT2_FT_REG_FILE);
-
-        let entries = parse_directory(&buf);
-        assert_eq!(entries.len(), 3);
-        assert!(entries[0].is_dot());
-        assert!(entries[1].is_dotdot());
-        assert_eq!(entries[2].name, "file.txt");
-    }
-
-    #[test]
-    fn test_deleted_entry() {
-        let mut buf = [0u8; 64];
-        create_dir_entry(&mut buf[0..], 0, 16, "deleted", EXT2_FT_REG_FILE);
-
-        let entries = parse_directory(&buf);
-        assert_eq!(entries.len(), 0);
-    }
-
-    #[test]
-    fn test_find_entry() {
-        let mut buf = [0u8; 128];
-        create_dir_entry(&mut buf[0..], 2, 12, ".", EXT2_FT_DIR);
-        create_dir_entry(&mut buf[12..], 1, 12, "..", EXT2_FT_DIR);
-        create_dir_entry(&mut buf[24..], 10, 20, "target.txt", EXT2_FT_REG_FILE);
-
-        let entry = find_entry(&buf, "target.txt");
-        assert!(entry.is_some());
-        assert_eq!(entry.unwrap().inode, 10);
-
-        let missing = find_entry(&buf, "missing.txt");
-        assert!(missing.is_none());
-    }
-}
-
 /// A borrowed live directory record; iteration allocates no pathname strings.
 pub struct RawEntry<'a> {
     pub inode: u32,
@@ -537,21 +281,42 @@ pub struct RawEntry<'a> {
     pub offset: usize,
     pub next: usize,
 }
-pub fn raw_entries(data: &[u8]) -> impl Iterator<Item=RawEntry<'_>> {
+
+/// The live records of a directory's data. Records fill the data to its end,
+/// so one that does not fit is damage: the last item is then an error, and no
+/// caller can take the records before it for the whole directory.
+pub fn raw_entries(data: &[u8]) -> impl Iterator<Item = Result<RawEntry<'_>, &'static str>> {
     let mut offset = 0usize;
     core::iter::from_fn(move || loop {
-        let header = data.get(offset..offset.checked_add(8)?)?;
-        let inode = u32::from_le_bytes(header[..4].try_into().ok()?);
-        let len = u16::from_le_bytes(header[4..6].try_into().ok()?) as usize;
-        let name_len = header[6] as usize;
-        if len < 8 || offset.checked_add(len)? > data.len() { return None; }
-        let old = offset; offset += len;
-        if inode == 0 { continue; }
-        if name_len == 0 || name_len + 8 > len { return None; }
-        return Some(RawEntry { inode, file_type: header[7], name: &data[old+8..old+8+name_len], offset: old, next: offset });
+        let rest = &data[offset..];
+        if rest.is_empty() {
+            return None;
+        }
+        let old = offset;
+        // What follows a damaged record is unknown.
+        offset = data.len();
+        let &[i0, i1, i2, i3, len0, len1, name_len, file_type, ..] = rest else {
+            return Some(Err("Corrupt directory entry"));
+        };
+        let inode = u32::from_le_bytes([i0, i1, i2, i3]);
+        let len = u16::from_le_bytes([len0, len1]) as usize;
+        if len < MIN_DIR_ENTRY_SIZE || len > rest.len() {
+            return Some(Err("Corrupt directory entry"));
+        }
+        if inode != 0 {
+            let Some(name) = rest[MIN_DIR_ENTRY_SIZE..len].get(..name_len as usize).filter(|name| !name.is_empty()) else {
+                return Some(Err("Corrupt directory entry"));
+            };
+            offset = old + len;
+            return Some(Ok(RawEntry { inode, file_type, name, offset: old, next: offset }));
+        }
+        offset = old + len;
     })
 }
-pub fn find_inode(data:&[u8],name:&str)->Option<u32>{ raw_entries(data).find(|entry|entry.name==name.as_bytes()).map(|entry|entry.inode) }
+
+pub fn find_inode(data: &[u8], name: &str) -> Result<Option<u32>, &'static str> {
+    find_inode_bytes(data, name.as_bytes())
+}
 
 #[cfg(test)]
 mod raw_tests {
@@ -564,14 +329,14 @@ mod raw_tests {
         let text = "name\u{fffd}";
         add_directory_entry(&mut data, 11, raw, EXT2_FT_REG_FILE).unwrap();
         add_directory_entry(&mut data, 12, text, EXT2_FT_REG_FILE).unwrap();
-        assert_eq!(find_inode_bytes(&data, raw), Some(11));
-        assert_eq!(find_inode(&data, text), Some(12));
+        assert_eq!(find_inode_bytes(&data, raw), Ok(Some(11)));
+        assert_eq!(find_inode(&data, text), Ok(Some(12)));
         update_directory_entry(&mut data, raw, 13, EXT2_FT_SYMLINK).unwrap();
-        assert_eq!(find_inode_bytes(&data, raw), Some(13));
-        assert_eq!(find_inode(&data, text), Some(12));
+        assert_eq!(find_inode_bytes(&data, raw), Ok(Some(13)));
+        assert_eq!(find_inode(&data, text), Ok(Some(12)));
         assert_eq!(remove_entry(&mut data, raw, 1024).unwrap(), 13);
-        assert_eq!(find_inode_bytes(&data, raw), None);
-        assert_eq!(find_inode(&data, text), Some(12));
+        assert_eq!(find_inode_bytes(&data, raw), Ok(None));
+        assert_eq!(find_inode(&data, text), Ok(Some(12)));
     }
 
     #[test]
@@ -582,14 +347,16 @@ mod raw_tests {
         data[16..18].copy_from_slice(&12u16.to_le_bytes());
         data[24..28].copy_from_slice(&11u32.to_le_bytes()); data[28..30].copy_from_slice(&16u16.to_le_bytes());
         data[30]=4; data[31]=EXT2_FT_FIFO; data[32..36].copy_from_slice(b"fifo");
-        let records: Vec<_> = raw_entries(&data).collect();
+        let records: Vec<_> = raw_entries(&data).map(Result::unwrap).collect();
         assert_eq!(records.len(),2);
         assert_eq!((records[0].offset,records[0].next,records[0].name),(0,12,b".".as_slice()));
         assert_eq!((records[1].inode,records[1].file_type,records[1].offset,records[1].next),(11,EXT2_FT_FIFO,24,40));
-        assert_eq!(find_inode(&data,"fifo"),Some(11));
-        data[32]=0xff; assert_eq!(find_inode(&data,"fifo"),None);
-        assert_eq!(raw_entries(&data).nth(1).unwrap().name,&[0xff,b'i',b'f',b'o']);
-        data[4..6].fill(0); assert!(raw_entries(&data).next().is_none());
+        assert_eq!(find_inode(&data,"fifo"),Ok(Some(11)));
+        data[32]=0xff; assert_eq!(find_inode(&data,"fifo"),Ok(None));
+        assert_eq!(raw_entries(&data).nth(1).unwrap().unwrap().name,&[0xff,b'i',b'f',b'o']);
+        data[4..6].fill(0);
+        let mut damaged = raw_entries(&data);
+        assert!(damaged.next().unwrap().is_err() && damaged.next().is_none());
     }
 }
 
@@ -608,6 +375,14 @@ fn raw_location(data:&[u8],name:&[u8])->Option<RawLocation>{
     }None
 }
 
-pub fn find_inode_bytes(data: &[u8], name: &[u8]) -> Option<u32> {
-    raw_entries(data).find(|entry| entry.name == name).map(|entry| entry.inode)
+/// The inode that `name` names. Past a damaged record no name is known to be
+/// absent, so there the answer is an error.
+pub fn find_inode_bytes(data: &[u8], name: &[u8]) -> Result<Option<u32>, &'static str> {
+    for entry in raw_entries(data) {
+        let entry = entry?;
+        if entry.name == name {
+            return Ok(Some(entry.inode));
+        }
+    }
+    Ok(None)
 }

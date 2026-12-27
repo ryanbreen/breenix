@@ -135,7 +135,7 @@ impl Ext2Fs {
         let mut new_dir_inode = self.named_dir(new_dir)?;
 
         let mut old_data = self.read_directory(&old_dir_inode).map_err(io)?;
-        let source = super::dir::find_inode_bytes(&old_data, old_name).ok_or(RenameError::NotFound)?;
+        let source = super::dir::find_inode_bytes(&old_data, old_name).map_err(io)?.ok_or(RenameError::NotFound)?;
         let source_inode = self.read_inode(source).map_err(io)?;
         let source_is_dir = source_inode.is_dir();
         if want_dir && !source_is_dir {
@@ -146,7 +146,7 @@ impl Ext2Fs {
         } else {
             Some(self.read_directory(&new_dir_inode).map_err(io)?)
         };
-        let replaced = super::dir::find_inode_bytes(new_data.as_deref().unwrap_or(&old_data), new_name);
+        let replaced = super::dir::find_inode_bytes(new_data.as_deref().unwrap_or(&old_data), new_name).map_err(io)?;
         // Two names for one file, or one name twice: POSIX has rename return
         // successfully and do nothing else, so both names remain.
         if replaced == Some(source) {
@@ -167,7 +167,7 @@ impl Ext2Fs {
                 }
                 if inode.is_dir() {
                     let data = self.read_directory(&inode).map_err(io)?;
-                    if !is_directory_empty(&data) {
+                    if !is_directory_empty(&data).map_err(io)? {
                         return Err(RenameError::NotEmpty);
                     }
                     // Unlike rmdir, rename does not replace a held directory.
@@ -409,7 +409,7 @@ impl Ext2Fs {
             }
             let inode = self.read_inode(ino).map_err(io)?;
             let data = self.read_directory(&inode).map_err(io)?;
-            ino = super::dir::find_inode(&data, "..").ok_or(RenameError::Io)?;
+            ino = super::dir::find_inode(&data, "..").map_err(io)?.ok_or(RenameError::Io)?;
         }
         // More steps than inodes: the `..` chain has a cycle.
         Err(RenameError::Io)

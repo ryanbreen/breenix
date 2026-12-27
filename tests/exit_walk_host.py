@@ -72,7 +72,7 @@ for name in ["mark_thread_group_peers", "mark_group_peer"]:
         DELIVERY_FNS.append(name)
 
 row_map = block(manager, "trait ProcessRowMap {") + "\n" + block(
-    manager, "impl ProcessRowMap for BTreeMap<ProcessId, Process> {") + "\n" + block(
+    manager, "impl ProcessRowMap for Rows<ProcessId, Process> {").replace("Rows<", "BTreeMap<") + "\n" + block(
     manager, "pub(crate) enum ReapOutcome {")
 methods = "\n".join(function(manager, name) for name in MANAGER_FNS)
 signals = "\n".join(function(delivery, name) for name in DELIVERY_FNS)

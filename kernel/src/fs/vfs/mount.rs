@@ -1,11 +1,13 @@
 //! Kernel mount registry. Backends and covers share one identity space.
 use super::{
-    mount_table::{Claimed, Entry, InodeKey, MountHold, MountPin, MountTable},
+    mount_table::{copy_bytes, Claimed, Entry, InodeKey, MountHold, MountPin, MountTable},
+    mountinfo::{out_of_memory, Text},
     FileSystem,
 };
 pub use super::mount_table::{PutOld, INITIAL};
 pub use crate::fs::attrs::MountFlags;
-use crate::fs::errno::Errno;
+use crate::fs::{errno::Errno, ufs};
+use crate::syscall::errno::ENOMEM;
 use crate::fs::vfs::path_cache;
 use alloc::{string::String, sync::Arc, vec::Vec};
 use core::sync::atomic::{AtomicUsize, Ordering};
@@ -735,7 +737,7 @@ pub fn path_is_mount(path: &[u8]) -> bool {
 
 /// One mount of each filesystem: the one it was made as, or once that is
 /// unmounted a copy of it in another namespace.
-pub fn storage_mounts() -> Vec<usize> {
+pub fn storage_mounts() -> Result<Vec<usize>, Errno> {
     let table = mount_table();
     let stands_for = |m: &&MountPoint| {
         matches!(m.backend, Backend::Fs(_)) && match m.bind {
@@ -746,7 +748,10 @@ pub fn storage_mounts() -> Vec<usize> {
             }
         }
     };
-    table.iter().filter(stands_for).map(|m| m.id).collect()
+    let mut ids = Vec::new();
+    ids.try_reserve_exact(table.iter().count()).map_err(out_of_memory)?;
+    ids.extend(table.iter().filter(stands_for).map(|m| m.id));
+    Ok(ids)
 }
 
 pub fn bind_home_if_unmounted() {
@@ -1035,6 +1040,8 @@ pub struct InfoRow {
     pub parent: usize,
     pub kind: &'static str,
     pub flags: MountFlags,
+    /// The mount point's name as it was given.
+    pub path: Vec<u8>,
     pub source: Vec<u8>,
     pub root: u64,
     pub device_id: u64,
@@ -1045,23 +1052,17 @@ pub struct InfoRow {
 }
 
 pub fn info_rows(space: usize) -> Result<Vec<InfoRow>, Errno> {
-    let no_memory = |_| Errno(crate::syscall::errno::ENOMEM);
-    let copy = |bytes: &[u8]| {
-        let mut out = Vec::new();
-        out.try_reserve_exact(bytes.len()).map_err(no_memory)?;
-        out.extend_from_slice(bytes);
-        Ok::<_, Errno>(out)
-    };
     let table = mount_table();
     let mut rows = Vec::new();
-    rows.try_reserve_exact(table.iter().count()).map_err(no_memory)?;
+    rows.try_reserve_exact(table.iter().count()).map_err(out_of_memory)?;
     for entry in table.iter().filter(|entry| entry.space == space) {
         rows.push(InfoRow {
             id: entry.id,
             parent: entry.parent.map_or(entry.id, |(parent, _)| parent),
             kind: entry.kind,
             flags: entry.flags(),
-            source: copy(&entry.source)?,
+            path: copy_bytes(&entry.path)?,
+            source: copy_bytes(&entry.source)?,
             root: entry.root,
             device_id: entry.device_id,
             fs: match &entry.backend {
@@ -1187,42 +1188,46 @@ pub fn register_user(mut entry: MountPoint) -> Result<(), Errno> {
 /// Preserve the existing proc text, including byte escaping for daemon mounts.
 /// The mounts of namespace `space`, for a process whose root directory is
 /// `within` (`mount_ops::below`).
-pub fn mounts_text(space: usize, within: &[u8]) -> Vec<u8> {
-    use alloc::format;
-    let table = mount_table();
-    let here = || table.iter().filter(|m| m.space == space);
-    let native: Vec<_> = here().filter(|m| !matches!(m.backend, Backend::User(_)))
-        .map(|m| {
-            let source = if m.path == b"/" { m.source.clone() } else { Vec::new() };
-            let fs = match &m.backend { Backend::Fs(fs) => Some(fs.clone()), _ => None };
-            (m.id, source, m.path.clone(), m.kind, m.flags(), fs)
-        }).collect();
-    let mut out = Vec::new();
-    let users: Vec<_> = here().filter(|m| matches!(m.backend, Backend::User(_)))
-        .map(|m| (m.id, m.source.clone(), m.path.clone())).collect();
-    drop(table);
-    // A mount point that cannot be named now keeps the name it was given.
-    let now = |id, given| {
-        let path = mount_point(id).ok().flatten().unwrap_or(given);
-        super::mount_table::below(&path, within).map(|path| path.to_vec())
-    };
-    for (id, source, path, kind, mut flags, fs) in native {
-        let Some(path) = now(id, path) else { continue };
-        let failure = fs.as_ref().and_then(|fs| fs.failure());
-        if failure.is_some() { flags.read_only = true; }
-        let mut options = flags.options();
-        if let Some(fs) = fs {
-            super::mount_table::append_failure_options(&mut options, fs.failure());
+/// A program may read them when memory is short, so a refused allocation is ENOMEM.
+pub fn mounts_text(space: usize, within: &[u8]) -> Result<Vec<u8>, Errno> {
+    use core::fmt::Write;
+    let rows = info_rows(space)?;
+    let mut out = Text::default();
+    for user in [false, true] {
+        for row in rows.iter().filter(|row| row.user == user) {
+            // A mount point that cannot be named now keeps the name it was given.
+            let named = match mount_point(row.id) {
+                Err(Errno(ENOMEM)) => return Err(Errno(ENOMEM)),
+                named => named.ok().flatten(),
+            };
+            let given = named.as_deref().unwrap_or(&row.path);
+            let Some(path) = super::mount_table::below(given, within) else { continue };
+            if user {
+                ufs::mounts_line::push_mount_line(&mut out.0, &row.source, path).map_err(out_of_memory)?;
+                continue;
+            }
+            let failure = row.fs.as_ref().and_then(|fs| fs.failure());
+            let flags = MountFlags { read_only: row.flags.read_only || failure.is_some(), ..row.flags };
+            let source: &[u8] = if row.path == b"/" && !row.source.is_empty() { &row.source } else { b"none" };
+            write!(out, "{} {} {} {}", Lossy(source), Lossy(path), row.kind, flags.options())
+                .and_then(|()| super::mount_table::append_failure_options(&mut out, failure))
+                .and_then(|()| out.write_str(" 0 0\n"))
+                .map_err(out_of_memory)?;
         }
-        let source = if source.is_empty() { "none".into() } else { String::from_utf8_lossy(&source) };
-        out.extend_from_slice(format!("{} {} {} {} 0 0\n",
-            source, String::from_utf8_lossy(&path), kind, options).as_bytes());
     }
-    for (id, source, path) in users {
-        let Some(path) = now(id, path) else { continue };
-        out.extend_from_slice(&crate::fs::ufs::mounts_line::format_mount_line(&source, &path));
+    Ok(out.0)
+}
+
+/// Bytes shown as text, with U+FFFD for each part that is not UTF-8.
+struct Lossy<'a>(&'a [u8]);
+
+impl core::fmt::Display for Lossy<'_> {
+    fn fmt(&self, out: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        self.0.utf8_chunks().try_for_each(|chunk| {
+            out.write_str(chunk.valid())?;
+            out.write_str(if chunk.invalid().is_empty() { "" } else { "\u{fffd}" })
+        })
     }
-    out
 }
 
 pub fn remount_read_only(id: usize) -> Result<(), &'static str> {

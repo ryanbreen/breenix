@@ -51,7 +51,7 @@ assert exit_steps.count("take_fd_entries") == exit_steps.count("close_extracted_
 clone = read("syscall/clone.rs")
 INHERIT = "if flags & CLONE_THREAD != 0 {\n        crate::signal::delivery::inherit_stop(&mut child_process, parent);\n    }"
 steps = [clone.index(step) for step in ("child_process.signals = parent_signals;", INHERIT,
-                                        "manager.insert_process(child_pid, child_process);",
+                                        "manager.insert_process(row, child_pid, child_process);",
                                         "spawn_admitted(scheduler_thread, admission)")]
 assert steps == sorted(steps), "a new thread is published before it has its creator's stop"
 assert clone.count("inherit_stop(") == clone.count("child_process.signals = ") == 1

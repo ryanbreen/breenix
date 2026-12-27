@@ -1402,7 +1402,7 @@ fn force_reclaim_queue_contention(reclaim: &PendingProcessReclaim) -> bool {
 /// Close extracted file descriptor entries outside the PM lock.
 ///
 /// This performs the same cleanup as Process::close_all_fds() but operates on
-/// a Vec of entries that were extracted from the FD table under PM lock via
+/// entries that were extracted from the FD table under PM lock via
 /// Process::take_fd_entries(). This avoids holding PM lock during pipe wakeups,
 /// PTY refcounting, TCP close, etc.
 ///
@@ -3538,7 +3538,7 @@ pub fn reclaim_progress_gate_test() -> crate::test_framework::registry::TestResu
             alloc::string::String::from("p1_row_epoch_gate"),
             VirtAddr::new(0x400000),
         );
-        manager.insert_process(pid, process);
+        manager.insert_test_process(pid, process);
         retired_rows.push(manager.remove_process(pid));
         ROW_REMOVAL_EPOCH.load(Ordering::Relaxed)
     };

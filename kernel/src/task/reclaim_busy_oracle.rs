@@ -222,7 +222,7 @@ fn insert_clone_vm_member(
     process.address_space = Some(space.clone());
     space.add_row();
     process.set_main_thread(thread);
-    manager.insert_process(pid, process);
+    manager.insert_test_process(pid, process);
     Some(pid)
 }
 
