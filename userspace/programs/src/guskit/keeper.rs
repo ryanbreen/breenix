@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 const EVERY: Duration = Duration::from_secs(60);
+/// How often the copies are looked at, whether they are still there.
+const LOOK: Duration = Duration::from_secs(2);
 
 /// A copy to write: whose drawing, under what name, and what it holds.
 struct Copy { drawing: u32, name: String, image: Drawing, look: Look }
@@ -35,6 +37,7 @@ pub struct Keeper {
     job: Option<(u32, Job<(Option<Written>, Result<(), String>)>)>,
     /// Whether the user has been told that a copy failed; the next good one resets it.
     told: bool,
+    looked: Option<Instant>,
 }
 impl Keeper {
     pub fn new(folder: PathBuf) -> Self { Self { folder: Some(folder), ..Self::default() } }
@@ -49,6 +52,18 @@ impl Keeper {
     pub fn resume(&mut self, drawing: u32, path: PathBuf, state: [u8; 32]) {
         let written = Stat::of(&path).ok().map(|stat| Written { path, stat });
         self.kept.insert(drawing, Kept { last: Some(state), at: Some(Instant::now()), written });
+    }
+    /// Give up each copy that somebody else wrote over or took away, as when one was opened and saved there: what its
+    /// drawing has is in no file now, and is due for a new one.
+    pub fn check(&mut self) {
+        let under_way = self.job.as_ref().map(|(drawing, _)| *drawing);
+        for (_, kept) in self.kept.iter_mut().filter(|(drawing, _)| Some(**drawing) != under_way) {
+            if kept.written.as_ref().is_some_and(|w| !Stat::of(&w.path).is_ok_and(|now| now == w.stat)) { *kept = Kept::default(); }
+        }
+    }
+    /// The same every now and then.
+    pub fn look(&mut self, now: Instant) {
+        if self.looked.is_none_or(|at| now.duration_since(at) >= LOOK) { self.looked = Some(now); self.check(); }
     }
     /// A drawing closed. Its copy stays where it is.
     pub fn forget(&mut self, drawing: u32) { self.kept.remove(&drawing); }
@@ -108,7 +123,7 @@ impl Keeper {
 /// Write `copy` over the drawing's earlier copy, or to a new file if there is none or somebody
 /// changed it since. Returns the drawing's file, and why the write failed.
 fn write(folder: &Path, copy: Copy, written: Option<Written>) -> (Option<Written>, Result<(), String>) {
-    let encode = |name: &str| file_io::encode(name, &copy.image, copy.look);
+    let encode = |name: &str| file_io::encode_copy(name, &copy.image, copy.look);
     let done = |path: PathBuf, result: SaveResult| match result {
         SaveResult::Saved => match Stat::of(&path) {
             Ok(stat) => (Some(Written { path, stat }), Ok(())),

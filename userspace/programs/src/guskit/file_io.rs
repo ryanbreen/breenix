@@ -17,6 +17,17 @@ use std::path::{Path, PathBuf};
 mod files;
 /// The bytes of the PNG `name` that holds `image` whole, however far that goes, with a small picture of it.
 pub fn encode(name: &str, image: &Drawing, look: Look) -> Result<Vec<u8>, String> { files::encode(name, image, look, Picture::Small).map_err(|e| e.to_string()) }
+/// The bytes of the copy of unsaved work `name`.
+pub fn encode_copy(name: &str, image: &Drawing, look: Look) -> Result<Vec<u8>, String> { files::encode_copy(name, image, look).map_err(|e| e.to_string()) }
+/// Open a copy of unsaved work, and tell whether it still is one: a save over it makes it a drawing of its own.
+pub fn open_copy(path: PathBuf) -> Result<(Completion, bool), String> {
+    let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
+    Ok((opened(path, &bytes)?, files::is_copy(&bytes)))
+}
+fn opened(path: PathBuf, bytes: &[u8]) -> Result<Completion, String> {
+    let files::Opened { drawing: image, look } = files::decode(&path.to_string_lossy(), bytes)?;
+    Ok(Completion::Opened { path, image, look, known: Known { digest: sha256(bytes), ours: false } })
+}
 
 /// Whether a file at that path can hold the drawing itself beside its picture.
 pub fn holds_all(path: &Path) -> bool { files::keeps_movement(&path.to_string_lossy()) }
@@ -81,9 +92,7 @@ impl Request {
         match self {
             Self::Open(path) => {
                 let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
-                let files::Opened { drawing: image, look } = files::decode(&path.to_string_lossy(), &bytes)?;
-                let known = Known { digest: sha256(&bytes), ours: false };
-                Ok(Completion::Opened { path, image, look, known })
+                opened(path, &bytes)
             }
             Self::Save { path, image, look, picture, over, known } => {
                 let named = path.is_some();

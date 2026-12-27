@@ -583,6 +583,7 @@ impl App {
     /// The minute's copy, and what the last one brought; whether the status line changed.
     fn keep_up(&mut self) -> bool {
         let now = Instant::now();
+        self.keeper.look(now);
         for i in 0..self.tabs.pages.len() { if self.keeper.due(self.tabs.pages[i].id, now) { self.keep_at(i); } }
         let Some(why) = self.keeper.poll() else { return false };
         self.message = why;
@@ -631,6 +632,7 @@ impl App {
         Some(format!("{who} {has} {what} open, and {copies}."))
     }
     fn perform(&mut self, pending: unsaved::Pending) {
+        self.keeper.check();
         match pending {
             unsaved::Pending::Quit => { for i in 0..self.tabs.pages.len() { self.keep_at(i); } self.quit = true; }
             unsaved::Pending::Close => { self.keep(); self.close_page(self.tabs.front); }
@@ -730,8 +732,10 @@ impl App {
     fn settle_question(&mut self) -> bool {
         let saving = self.confirm.as_ref().is_some_and(|q| q.phase == unsaved::Phase::Saving);
         if !saving || self.file_busy() || self.asking.is_some() { return false; }
-        let failed = self.dirty().then(|| self.message.clone());
-        let step = self.confirm.as_mut().map_or(unsaved::Step::Wait, |q| q.saved(failed.as_deref().map_or(Ok(()), Err)));
+        let failed = self.dirty().then(|| if matches!(self.message.as_str(), SAVED | SAVED_STILL) { "Somebody drew on it while it was saved".into() } else { self.message.clone() });
+        let mut step = self.confirm.as_mut().map_or(unsaved::Step::Wait, |q| q.saved(failed.as_deref().map_or(Ok(()), Err)));
+        // Somebody can have drawn on one that was saved before the last one was.
+        if step == unsaved::Step::Proceed(unsaved::Pending::Quit) && (0..self.tabs.pages.len()).any(|i| self.unsaved_at(i)) { step = unsaved::Step::Again; }
         self.step(step);
         true
     }
@@ -882,7 +886,8 @@ impl App {
                     return Ok(());
                 }
             }
-            // One that the members have open has a session, which they leave with a copy each.
+            // One that the members have open has a session, which they leave with a copy each. One whose session has ended
+            // is this user's own.
             self.leave_page(self.tabs.front);
             let session = collab::Session::host(address, port, &name, self.canvas().clone())?;
             // The things have other numbers from now on.
@@ -908,7 +913,7 @@ impl App {
                 self.new_page(true);
                 self.show_joined(joining);
             }
-            joining::Step::Failed(why) => { self.joining = None; self.message = why; }
+            joining::Step::Failed(why) => { self.leave_join(); self.joining = None; self.message = why; }
             _ => return false,
         }
         true
@@ -939,6 +944,7 @@ impl App {
     fn open_file(&mut self, path: PathBuf) { if !self.show_file(&path) { self.request_file(file_io::Request::Open(path)); } }
     fn save_to(&mut self, path: Option<PathBuf>, over: Over, picture: Picture) {
         let known = self.known.filter(|_| path == self.file);
+        self.tabs.saves = self.page().id;
         self.request_file(file_io::Request::Save { path, image: self.whole().clone(), look: self.look_kept(), picture, over, known });
     }
     /// Whether there is anything to save; the status line says so if not.
@@ -999,7 +1005,13 @@ impl App {
     }
     fn apply_drawing_result(&mut self, result: Result<file_io::Completion, String>) {
         match result {
-            Ok(file_io::Completion::Saved { path, clean, known, still }) => { self.clean = clean; self.file = Some(path); self.known = Some(known); self.message = if still { SAVED_STILL } else { SAVED }.into(); }
+            Ok(file_io::Completion::Saved { path, clean, known, still }) => {
+                let Some(i) = self.tabs.at(self.tabs.saves) else { return };
+                self.has_saved(i, path, clean, known);
+                self.set_message(i, if still { SAVED_STILL } else { SAVED }.into());
+                // It can have gone over the copy of another drawing.
+                self.keeper.check();
+            }
             Ok(file_io::Completion::Opened { path, image, look, known }) => {
                 if !self.new_page(true) { return; }
                 let used = image.used();
@@ -1789,7 +1801,8 @@ fn main() {
     let layout = Group::layout(group.as_ref(), scale, window_width, window_height);
     let mut app = App::new(layout, (window_width, window_height));
     app.stage = options.explicit_canvas.then_some((options.width as i32, options.height as i32));
-    (app.sounds, app.keeper, app.group) = (Sounds::new(home.clone()), Keeper::new(home.join(versions::FOLDER)), group);
+    (app.sounds, app.keeper) = (Sounds::new(home.clone()), Keeper::new(home.join(versions::FOLDER)));
+    app.have_group(group);
     app.lay_out_tabs();
     // The folder is looked into now, for the sheet to have its cards from the first time on.
     app.pictures.own = shelf::Shelf::new(home.join(shelf::FOLDER));
@@ -1834,7 +1847,7 @@ fn main() {
         menu.set_area(window);
         if app.settle() | app.fill_sheet() { app.tree_stale = true; invalidate(&mut app, &mut redraw, None); }
         // The drawing in front can be another one now, and so can what the tabs say.
-        if app.follow_tabs() { let part = app.tabs_damage(); invalidate(&mut app, &mut redraw, Some(part)); }
+        if let Some(part) = app.follow_tabs() { invalidate(&mut app, &mut redraw, Some(part)); }
         retitle(&mut title, app.title(), win.id(), libbreenix::window::set_title)
             .unwrap_or_else(|e| { eprintln!("Gus Kit title: {e}"); std::process::exit(1) });
         menu.set_enabled(HOST_SESSION, app.can_host()); menu.set_enabled(JOIN_SESSION, app.can_join());
@@ -1967,7 +1980,9 @@ fn main() {
         if count != 0 && !redraw { let _ = win.commit_no_change(); }
     }
     // The others hear of it first, for a copy can take a while.
-    for i in 0..app.tabs.pages.len() { app.leave_page(i); }
+    app.hear_out(0..app.tabs.pages.len());
+    // What came until now is on a drawing that others had open, too.
+    for i in 0..app.tabs.pages.len() { app.leave_page(i); app.keep_at(i); }
     if let Some(group) = &mut app.group { group.lines.finish(); }
     if let Err(why) = app.keeper.finish() { eprintln!("Gus Kit: {why}"); }
     app.close_book();
@@ -3236,6 +3251,178 @@ mod tests {
             pointer.key(&mut app, 17, "w", command);
             assert!(app.quit && app.tabs.closed, "the window closes with the last one");
         }
+    }
+    /// Run the file worker, the keeper, and the reader of what was open until all of them rest.
+    fn work_ends(app: &mut App) {
+        for _ in 0..4000 {
+            app.start_file_io();
+            app.settle();
+            if !app.reads_again() && !app.file_busy() { return app.keeper.finish().unwrap(); }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        panic!("the work goes on");
+    }
+    fn strip_point(app: &App, name: &str) -> (i32, i32) { let b = tab_node(app, name).bounds.map(|v| v as i32); centre(app.layout.device(Rect::new(b[0], b[1], b[2], b[3]))) }
+    /// What a key begins is about the drawing in front, so a press on the strip that was there before it does nothing any more:
+    /// no new tab takes the file that is being saved, or the question.
+    #[test]
+    fn a_press_on_the_strip_ends_when_a_key_begins_something() {
+        let command = Modifiers { logo: true, ..Modifiers::default() };
+        let dir = std::env::temp_dir().join(format!("guskit-strip-press-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for (key, text) in [(31, "s"), (17, "w"), (24, "o")] {
+            let (mut app, mut pointer) = (canvas_area_app(1), Pointer::new());
+            app.lay_out_tabs();
+            let path = dir.join(format!("{text}.png"));
+            app.file = Some(path.clone());
+            app.put(pen(&[(5, 5), (60, 60)], [200, 0, 0]));
+            let plus = strip_point(&app, "New Tab");
+            pointer.button(&mut app, true, plus);
+            pointer.key(&mut app, key, text, command);
+            assert!(app.file_busy() || app.covered(), "Command {text}");
+            pointer.button(&mut app, false, plus);
+            assert_eq!((app.tabs.pages.len(), app.file.as_ref()), (1, Some(&path)), "Command {text}");
+            app.picker = None;
+            work_ends(&mut app);
+            assert_eq!((app.dirty(), path.exists()), (text != "s", text == "s"));
+            // The same press does what it says once nothing else goes on.
+            app.confirm = None;
+            pointer.click(&mut app, plus);
+            assert_eq!(app.tabs.pages.len(), 2);
+        }
+        // What was saved is said of the drawing that it was, wherever that is by then.
+        let mut app = canvas_area_app(1);
+        app.put(pen(&[(5, 5), (60, 60)], [200, 0, 0]));
+        app.save_named(dir.join("fish.png"), Over::Ask);
+        app.new_page(false);
+        work_ends(&mut app);
+        assert!(app.file.is_none() && app.known.is_none() && names(&app) == ["fish.png", "Untitled 2"] && !app.unsaved_at(0));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    /// A key brings another tab to the front while the pointer has one. Whatever the drag does then, each drawing stays in its tab,
+    /// and the strip shows which one is in front.
+    #[test]
+    fn a_drag_after_a_key_leaves_each_drawing_in_its_tab() {
+        let (mut app, mut pointer) = (canvas_area_app(1), Pointer::new());
+        app.lay_out_tabs();
+        app.put(pen(&[(5, 5), (60, 60)], [200, 0, 0]));
+        app.action(NEW);
+        app.put(pen(&[(5, 90), (60, 90)], [0, 0, 200]));
+        let states = [app.whole_at(0).state(), app.whole_at(1).state()];
+        let (first, second) = (strip_point(&app, "Untitled"), strip_point(&app, "Untitled 2"));
+        app.follow_tabs();
+        pointer.button(&mut app, true, first);
+        assert!(app.follow_tabs().is_some() && app.follow_tabs().is_none());
+        pointer.key(&mut app, 15, "", Modifiers { ctrl: true, ..Modifiers::default() });
+        // The strip has another tab in front, which no label says.
+        let part = app.follow_tabs().expect("the strip is drawn again");
+        assert!(app.tabs.front == 1 && union(part, app.tabs_damage()) == part && union(part, part_of(app.layout.zoom_control())) == part);
+        pointer.move_to(&mut app, (second.0 + 9, second.1));
+        assert_eq!((names(&app), app.tabs.front, app.tabs.bar.selected()), (vec!["Untitled 2".to_owned(), "Untitled".into()], 0, 0));
+        assert!(app.canvas().state() == states[1] && app.whole_at(1).state() == states[0]);
+        let over = (second.0, app.layout.view.y + 90);
+        pointer.button(&mut app, false, over);
+        for i in [1, 0] { app.turn_to(i); assert!(app.canvas().state() == states[1 - i] && app.tabs.bar.selected() == i); }
+    }
+    /// Somebody draws on a drawing that Save All saved already, while the next one is being saved.
+    #[test]
+    fn save_all_asks_again_about_what_changed_meanwhile() {
+        let dir = std::env::temp_dir().join(format!("guskit-save-all-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut app = canvas_area_app(1);
+        for (i, name) in ["a.png", "b.png"].into_iter().enumerate() {
+            if i > 0 { app.action(NEW); }
+            app.put(pen(&[(5, 5), (60, 60)], [200, 0, 0]));
+            app.file = Some(dir.join(name));
+        }
+        app.request_quit();
+        app.answer(DialogEvent::Chose(libbui::widget::dialog::unsaved::SAVE));
+        while app.tabs.front == 0 { app.start_file_io(); app.settle(); }
+        assert!(app.file_busy() && !app.unsaved_at(0));
+        let (saved, known) = (app.whole_at(0).clone(), app.known_at(0));
+        let more = with(&saved, pen(&[(9, 90), (60, 99)], [0, 0, 200]));
+        app.set_drawing(0, History::new(more.clone()), saved.state(), known);
+        while app.file_busy() { app.start_file_io(); app.settle(); }
+        assert_eq!((app.quit, app.confirm.as_ref().map(|q| q.dialog.title())), (false, Some("Save changes to \u{201c}a.png\u{201d}?")));
+        app.answer(DialogEvent::Chose(libbui::widget::dialog::unsaved::SAVE));
+        while app.file_busy() { app.start_file_io(); app.settle(); }
+        assert!(app.quit && picture_in(&dir.join("a.png")).state() == more.state());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    /// The copy of unsaved work that somebody opens, draws on, and saves is that drawing's from then on. The one that it was made
+    /// of gets another copy, and never takes the other's work for its own.
+    #[test]
+    fn a_copy_that_was_saved_over_is_not_taken_for_the_drawing_it_was_made_of() {
+        let home = std::env::temp_dir().join(format!("guskit-copy-over-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let begin = || {
+            let mut app = canvas_area_app(1);
+            (app.stage, app.keeper, app.book) = (None, Keeper::new(home.join(versions::FOLDER)), restore::Book::of(&home));
+            app.open_again();
+            work_ends(&mut app);
+            app
+        };
+        let mut app = begin();
+        app.put(pen(&[(5, 5), (60, 9)], [200, 0, 0]));
+        app.save_named(home.join("boat.png"), Over::Ask);
+        work_ends(&mut app);
+        let saved = app.whole().state();
+        app.put(pen(&[(9, 90), (60, 99)], [0, 0, 200]));
+        app.keep();
+        app.keeper.finish().unwrap();
+        let (boat, id) = (app.whole().state(), app.page().id);
+        let copy = app.keeper.copy(id).unwrap().to_path_buf();
+        app.close_book();
+        let list = std::fs::read_to_string(home.join(restore::FILE)).unwrap();
+        app.book = restore::Book::of(&home);
+
+        app.open_file(copy.clone());
+        work_ends(&mut app);
+        app.put(pen(&[(9, 190), (60, 199)], [0, 200, 0]));
+        let other = app.whole().state();
+        app.save();
+        work_ends(&mut app);
+        assert!(!app.dirty() && app.asking.is_none() && picture_in(&copy).state() == other);
+        // The other tab's work has a file of its own again, without a change to it.
+        app.settle();
+        app.keeper.finish().unwrap();
+        let new = app.keeper.copy(id).unwrap().to_path_buf();
+        assert!(new != copy && picture_in(&new).state() == boat);
+        app.request_quit();
+        app.answer(DialogEvent::Chose(libbui::widget::dialog::unsaved::DONT_SAVE));
+        app.keeper.finish().unwrap();
+        app.close_book();
+        drop(app);
+        let mut app = begin();
+        assert_eq!((names(&app), app.whole_at(0).state(), app.unsaved_at(0)), (vec!["boat.png".to_owned(), copy.file_name().unwrap().to_string_lossy().into_owned()], boat, true));
+        app.close_book();
+        drop(app);
+
+        // One that ended before it could make the new copy: what is in the old one goes into no file of the first drawing.
+        std::fs::write(home.join(restore::FILE), list).unwrap();
+        let mut app = begin();
+        app.settle();
+        app.keeper.finish().unwrap();
+        assert_eq!((names(&app), app.whole().state(), app.dirty(), app.file.as_ref(), app.known), (vec!["boat (copy)".to_owned()], other, true, None, None));
+        assert_eq!((app.status(), app.status_kind()), ("The copy of unsaved work on \u{201c}boat.png\u{201d} was changed since. This copy is yours, not saved yet", StatusKind::Note));
+        assert!(picture_in(&home.join("boat.png")).state() == saved && app.keeper.copy(app.page().id).is_some_and(|path| path != copy));
+        std::fs::remove_dir_all(home).unwrap();
+    }
+    /// A drawing that somebody else hosted at an address is this user's own once that session has ended, also when nothing was
+    /// done to it since: what Host Session begins with, and what is open again the next time.
+    #[test]
+    fn a_drawing_whose_session_ended_stays_when_its_tab_leaves_the_session() {
+        let mut app = canvas_area_app(1);
+        let mut host = joined(&mut app);
+        app.put(pen(&[(1, 6), (50, 60)], [0; 3]));
+        exchange(&mut app, &mut host);
+        app.session.as_mut().unwrap().core.closed(1, "disconnected");
+        let (state, i) = (app.whole().state(), app.tabs.front);
+        app.leave_page(i);
+        assert!(app.session.is_none() && app.canvas().state() == state && app.dirty() && app.undo_depth() == 1);
     }
     /// More tabs than there is room for: the one in front shows whole, and the wheel brings the others.
     #[test]

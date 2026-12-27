@@ -44,6 +44,9 @@ drawings.
 - A drawing of another stays its owner's, who saves it. When the owner closes it
   or goes away, you keep what you see as an unsaved drawing of your own, called
   "fish (copy)" after "fish.png". The status line says so, also when it was not the drawing in front.
+- When the network is too slow for what is drawn, the drawing stops being live on
+  both sides, and the status line says why. Whoever visited keeps a copy in the
+  same way, and a click opens the owner's drawing again.
 - Before you close a drawing that others have open, Gus Kit says who that is.
 - A member whose computer is off, or who has not started Gus Kit, is one dim
   line. A computer that says nothing for 12 seconds counts as off.

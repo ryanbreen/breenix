@@ -89,6 +89,22 @@ fn control_tab_brings_each_tab_into_view() {
     assert_eq!(bar.key(&KeyInput::new(Key::Home)), TabEvent::Selected(0));
 }
 
+/// A key brings another tab to the front while the pointer has one: the drag goes on with that one, and the one that the key
+/// chose stays selected, also when it makes room.
+#[test]
+fn a_drag_leaves_the_tab_selected_that_a_key_chose() {
+    let mut bar = bar(900, vec![b"one", b"two", b"three"]).movable();
+    let (x, y) = middle(&node(&bar, "one").unwrap());
+    let width = node(&bar, "one").unwrap().bounds[2] as i32;
+    let point = |x: i32, down: u32, up: u32| InputState::from_raw(x, y, down, up, 0);
+    bar.update(&point(x, 1, 0));
+    assert_eq!(bar.key(&KeyInput::new(Key::Tab).with_modifiers(false, true, false, false)), TabEvent::Selected(1));
+    assert_eq!(bar.update(&point(x + width / 2 + 9, 1, 1)), TabEvent::Moved { from: 0, to: 1 });
+    assert_eq!((bar.selected(), bar.label(0)), (0, Some("two")));
+    assert_eq!(bar.update(&point(x + 2 * width, 1, 1)), TabEvent::Moved { from: 1, to: 2 });
+    assert_eq!((bar.selected(), bar.label(2)), (0, Some("one")));
+}
+
 /// A press takes a tab, and a drag carries it past others, each of which makes room. A hand that hardly
 /// moves carries none.
 #[test]

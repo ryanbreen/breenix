@@ -187,6 +187,8 @@ impl Model {
     }
     /// What this user did that the host has not answered yet.
     fn waiting(&self) -> Vec<(u32, DrawOp)> { self.peer.waiting().into_iter().map(|(local, op)| (local, op.clone())).collect() }
+    /// Whether there is any of that.
+    pub fn waits(&self) -> bool { !self.peer.waiting().is_empty() }
     /// Whether the host has not answered an operation of this user's yet.
     pub fn is_waiting(&self, local: u32) -> bool { self.peer.submission(local).is_some_and(|s| s.op.is_some()) }
     pub fn undo_depth(&self) -> usize { self.id.map_or(0, |id| self.peer.live().depth(id)) }
@@ -425,7 +427,7 @@ impl Core {
         if let Some(host) = &mut self.host {
             let out = host.bytes(conn, bytes);
             self.outputs(out);
-        } else {
+        } else if self.model.state != "disconnected" {
             self.input.extend_from_slice(bytes);
             loop {
                 match wire::decode(&self.input) {
@@ -468,6 +470,8 @@ impl Core {
                     }
                 }
                 Output::Frame { conn, data } => {
+                    // Nothing goes behind somebody's last word.
+                    if self.closing.contains(&conn) { continue; }
                     // Until the drawing so far is on its way, `flush` takes Apply from the log.
                     if self.queues.syncing(conn)
                         && matches!(wire::decode(&data), Ok(Some((Message::Apply { .. }, _))))
@@ -523,17 +527,27 @@ impl Core {
                         .receive(Message::PeerLeft { peer, reason })
                         .expect("peer left");
                 }
-                Output::Event(Event::Close { conn, .. }) => {
+                Output::Event(Event::Close { conn, reason }) => {
                     if self.queues.syncing(conn) {
                         self.queues.remove(conn);
                     }
+                    // A refusal and a goodbye are said already.
+                    if matches!(&reason[..], b"decode" | b"protocol" | b"sequence") { self.last_word(conn, &reason); }
                     self.closing.insert(conn);
                 }
             }
         }
     }
+    /// Tell somebody who came over a line that the session goes on without them. A socket of the session's own ends with
+    /// it, but the line goes on, and they would draw for themselves.
+    fn last_word(&mut self, conn: u32, reason: &[u8]) {
+        if conn < OVER_LINES { return; }
+        self.queues.connect(conn);
+        let _ = self.queues.enqueue(conn, &wire::encode(&Message::JoinRefused { reason: reason.to_vec() }).unwrap_or_default());
+    }
     fn drop_connection(&mut self, conn: u32, reason: &[u8], pending: &mut VecDeque<Output>) {
         self.queues.remove(conn);
+        self.last_word(conn, reason);
         self.closing.insert(conn);
         if let Some(host) = &mut self.host {
             pending.extend(host.close_with_reason(conn, reason));

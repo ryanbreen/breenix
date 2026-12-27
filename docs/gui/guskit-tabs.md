@@ -31,7 +31,12 @@ window closes with the last tab.
 
 Quitting asks once, about everything unsaved, with the names. **Save All** saves one after another, and asks for a name
 where there is none, with the drawing in question in front and its name in the tab offered. Cancel there goes back to the
-question, about those that are left. What was not saved is not lost: it is open again the next time.
+question, about those that are left. When something changed while the others were saved, as when somebody else drew in it,
+Gus Kit asks once more before it quits. What was not saved is not lost: it is open again the next time.
+
+When you close another member's drawing, or quit with it open, Gus Kit waits up to 0.2 seconds for the owner's answer to
+what you drew last. Without that answer the work may not have arrived, so a copy of the drawing goes to "Gus Kit
+Versions", and when you only closed the drawing, the status line says so.
 
 ## What is open again
 
@@ -39,7 +44,8 @@ Gus Kit opens what was open when it was last there, whether it was quit, killed,
 the same order, the same one in front, and each at its place and zoom. The one in front comes first, and the others
 load behind it. An unsaved drawing comes back from its copy in "Gus Kit Versions" ([Saving in Gus
 Kit](guskit-saving.md#a-drawing-nobody-saved)), still unsaved, and after a crash as it was at most a minute earlier. Its steps of undo are
-gone. A file that cannot be opened, as from a share that does not answer, keeps its tab with the reason, and Gus Kit tries
+gone. When somebody opened that copy and saved over it since, it is another drawing, so it comes back as an unsaved one without a
+file, called "boat (copy)" after "boat.png", and "boat.png" stays as it is. A file that cannot be opened, as from a share that does not answer, keeps its tab with the reason, and Gus Kit tries
 again when it is chosen. Another member's drawing is that member's, so it is not opened again.
 
 `~/.config/breenix/guskit-open` has the list. One Gus Kit of a user has it. A second one that runs at the same time begins

@@ -11,6 +11,8 @@ use std::time::{Duration, Instant};
 pub const UNTITLED: &str = "Untitled";
 /// How long the status line has news of a drawing that is not in front.
 const NEWS: Duration = Duration::from_secs(8);
+/// How long a drawing that closes waits at most for its owner's answer.
+const MOMENT: Duration = Duration::from_millis(200);
 /// How a line ends that says what became of another's drawing.
 pub const YOURS: &str = "This copy is yours, not saved yet";
 
@@ -47,6 +49,10 @@ pub struct Tabs {
     down: bool,
     /// The drawing that Host Session opened to everybody.
     pub hosted: Option<u32>,
+    /// The drawing that the file worker saves.
+    pub saves: u32,
+    /// Whether the strip has other tabs, or another one in front, than the last frame showed.
+    turned: bool,
     /// What happened to a drawing that is not in front.
     news: Option<(String, Instant)>,
     /// Whether the user closed the last one, so that the next run has none of them.
@@ -55,17 +61,19 @@ pub struct Tabs {
 impl Default for Tabs {
     fn default() -> Self {
         let bar = TabBar::new(Rect::new(0, 0, 0, 0), vec![UNTITLED.as_bytes()], Theme::active()).closable().movable().with_add();
-        Self { pages: vec![Page { id: 1, name: UNTITLED.into(), visit: None, load: Load::Done, picked: None, rest: None }], front: 0, bar, last: 1, down: false, hosted: None, news: None, closed: false }
+        Self { pages: vec![Page { id: 1, name: UNTITLED.into(), visit: None, load: Load::Done, picked: None, rest: None }], front: 0, bar, last: 1, down: false, hosted: None, saves: 1, turned: false, news: None, closed: false }
     }
 }
 impl Tabs {
+    /// Number the drawings from there on. Only a run that has not begun to open any can.
+    pub fn number_from(&mut self, id: u32) { (self.pages[0].id, self.last) = (id, id); }
     /// The tab of the drawing with that number, and the one with a drawing of another member.
     pub fn at(&self, id: u32) -> Option<usize> { self.pages.iter().position(|page| page.id == id) }
     pub fn visit_of(&self, place: Place) -> Option<usize> { self.pages.iter().position(|page| page.visit.as_ref().is_some_and(|visit| visit.place == place)) }
 }
 fn at_home(path: &Path) -> PathBuf { std::fs::canonicalize(path).unwrap_or_else(|_| path.into()) }
 /// A drawing's name without the ending of its file.
-fn stem(name: &str) -> &str { name.strip_suffix(".png").or(name.strip_suffix(".bmp")).unwrap_or(name) }
+pub fn stem(name: &str) -> &str { name.strip_suffix(".png").or(name.strip_suffix(".bmp")).unwrap_or(name) }
 fn file_name(file: Option<&Path>) -> Option<String> { file.and_then(Path::file_name).map(|name| super::group::plain(&name.to_string_lossy())) }
 
 impl App {
@@ -94,6 +102,11 @@ impl App {
     }
     pub fn set_file(&mut self, i: usize, file: Option<PathBuf>) { *self.parts(i).file = file; }
     pub fn set_message(&mut self, i: usize, message: String) { *self.parts(i).message = message; }
+    /// A drawing was saved there, as it was then.
+    pub fn has_saved(&mut self, i: usize, path: PathBuf, state: [u8; 32], now: Known) {
+        let Parts { file, clean, known, .. } = self.parts(i);
+        (*file, *clean, *known) = (Some(path), state, Some(now));
+    }
     /// A tab gets the drawing that it is for.
     pub fn set_drawing(&mut self, i: usize, history: History<Drawing>, clean: [u8; 32], known: Option<Known>) {
         let parts = self.parts(i);
@@ -110,6 +123,8 @@ impl App {
     }
     /// Whether a drawing is another's, and live. Nothing of it is this user's to save.
     pub fn is_visit(&self, i: usize) -> bool { self.session_at(i).is_some_and(|s| s.core.model.role == "peer" && s.core.model.state != "disconnected") }
+    /// Whether its owner has not answered all that this user did there yet, so that it may never have come.
+    fn unanswered_at(&self, i: usize) -> bool { self.is_visit(i) && self.session_at(i).is_some_and(|s| s.core.model.waits()) }
     /// Whether there is work of this user's to lose.
     pub fn unsaved_at(&self, i: usize) -> bool {
         let (.., file, clean) = self.has(i);
@@ -160,7 +175,7 @@ impl App {
     /// one stays in front.
     pub fn turn_to(&mut self, i: usize) -> bool {
         if i == self.tabs.front { return true; }
-        if !self.place_all() { self.tabs.bar.set_selected(self.tabs.front); return false; }
+        if !self.place_all() { self.tabs.bar.set_selected(self.tabs.front); self.tabs.turned = true; return false; }
         self.page_mut().picked = self.select.id.filter(|_| self.tool == SELECT);
         self.deselect();
         // The pointer leaves the drawing with its user.
@@ -182,6 +197,7 @@ impl App {
         self.page_mut().rest = Some(old);
         self.tabs.front = i;
         self.tabs.bar.set_selected(i);
+        self.tabs.turned = true;
     }
     /// Everything that is about the drawing in front alone begins anew.
     fn come_to_front(&mut self) {
@@ -207,7 +223,8 @@ impl App {
     }
     /// A tab with a bare drawing after the others, which stays behind.
     pub fn add_page(&mut self, name: String) -> usize {
-        self.tabs.last += 1;
+        self.tabs.last = self.tabs.last.wrapping_add(1);
+        self.tabs.turned = true;
         let drawing = Drawing::default();
         let mut view = View::new(part_of(self.layout.view), self.layout.scale);
         if self.stage.is_some() { view.start_at((0, 0)); }
@@ -240,27 +257,55 @@ impl App {
     }
     /// Close a tab now. Whoever has the drawing open is told, and with the last tab the window closes.
     pub fn close_page(&mut self, i: usize) {
+        self.hear_out(i..i + 1);
         if i == self.tabs.front {
             if self.tabs.pages.len() == 1 { self.keep(); self.leave_page(0); (self.tabs.closed, self.quit) = (true, true); return; }
             if !self.turn_to(if i + 1 < self.tabs.pages.len() { i + 1 } else { i - 1 }) { return; }
         }
         self.leave_page(i);
+        self.keep_at(i);
         self.keeper.forget(self.tabs.pages[i].id);
+        self.tabs.turned = true;
         self.tabs.pages.remove(i);
         self.tabs.bar.remove_tab(i);
         if i < self.tabs.front { self.tabs.front -= 1; }
     }
     /// End the session of a drawing, for whoever has it open or whoever's it is.
     pub fn leave_page(&mut self, i: usize) {
+        self.own_again_at(i);
+        let (name, unanswered) = (self.name_at(i), self.unanswered_at(i));
         let (id, visit) = (self.tabs.pages[i].id, self.tabs.pages[i].visit.take());
         let parts = self.parts(i);
         if let Some(mut session) = parts.session.take() {
-            // Another's drawing goes with its session.
-            if session.core.model.role == "host" { *parts.history = History::new(session.core.model.whole().clone()); }
+            // Another's drawing goes with its session, but for work that may be nowhere else.
+            if session.core.model.role == "host" || unanswered { *parts.history = History::new(session.core.model.whole().clone()); }
             session.finish();
             self.say_goodbye(id, visit.as_ref(), &mut session.core);
         }
+        if unanswered {
+            self.have_copy(i, &name);
+            self.tabs.news = Some((format!("Your last work on \u{201c}{name}\u{201d} may not have arrived. A copy is in \u{201c}{}\u{201d}", super::versions::FOLDER), Instant::now()));
+        }
         if self.tabs.hosted == Some(id) { self.end_hosting(); }
+    }
+    /// What was another's drawing is an unsaved one of this user's.
+    fn have_copy(&mut self, i: usize, drawing: &str) {
+        self.tabs.pages[i].name = self.free_name(&format!("{} (copy)", stem(drawing)));
+        let blank = Drawing::default().state();
+        let Parts { file, clean, .. } = self.parts(i);
+        // One that this user saved is as far from its file as it was.
+        if file.is_none() { *clean = blank; }
+        self.keep_at(i);
+    }
+    /// Give the owners of some of the drawings a moment to answer what this user did last, before these close.
+    pub fn hear_out(&mut self, pages: std::ops::Range<usize>) {
+        let until = Instant::now() + MOMENT;
+        while pages.clone().any(|i| self.unanswered_at(i)) && Instant::now() < until {
+            self.converse(Instant::now());
+            for i in pages.clone() { if let Some(session) = self.parts(i).session.as_mut() { session.poll(0); } }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        self.end_visits(Instant::now());
     }
     pub fn end_hosting(&mut self) {
         self.tabs.hosted = None;
@@ -305,18 +350,25 @@ impl App {
     pub fn end_visits(&mut self, now: Instant) -> bool {
         let ended: Vec<usize> = (0..self.tabs.pages.len()).filter(|&i| self.tabs.pages[i].visit.is_some() && !self.is_visit(i)).collect();
         for &i in &ended {
-            let Some(Visit { member, drawing, .. }) = self.tabs.pages[i].visit.take() else { continue };
-            let closed = self.session_at(i).is_none_or(|s| s.core.model.reason.as_deref() == Some("disconnected"));
+            let Some(visit) = self.tabs.pages[i].visit.take() else { continue };
+            let mut why = Some("disconnected".to_owned());
+            if let Some(mut session) = self.parts(i).session.take() {
+                why.clone_from(&session.core.model.reason);
+                // The owner has to hear of an end that began here, or of one that only this session had.
+                self.say_goodbye(0, Some(&visit), &mut session.core);
+                *self.parts(i).session = Some(session);
+            }
+            let Visit { member, drawing, .. } = visit;
             self.own_again_at(i);
-            self.tabs.pages[i].name = self.free_name(&format!("{} (copy)", stem(&drawing)));
-            let blank = Drawing::default().state();
-            let what = if closed { format!("{member} closed this drawing") } else { format!("{member} is away") };
-            let Parts { file, clean, message, .. } = self.parts(i);
-            // One that this user saved is as far from its file as it was.
-            if file.is_none() { *clean = blank; }
+            let (what, news) = match why.as_deref() {
+                Some("disconnected") => (format!("{member} closed this drawing"), format!("{member} closed \u{201c}{drawing}\u{201d}. A copy is in its tab")),
+                None | Some("receive" | "send") => (format!("{member} is away"), format!("{member} is away. A copy of \u{201c}{drawing}\u{201d} is in its tab")),
+                Some(why) => { let what = format!("\u{201c}{drawing}\u{201d} is not live any more: {}", super::collab::plain(why)); (what.clone(), format!("{what}. A copy is in its tab")) }
+            };
+            self.have_copy(i, &drawing);
+            let Parts { file, message, .. } = self.parts(i);
             *message = if file.is_none() { format!("{what}. {YOURS}") } else { what };
-            if i != self.tabs.front { self.tabs.news = Some((if closed { format!("{member} closed \u{201c}{drawing}\u{201d}. A copy is in its tab") } else { format!("{member} is away. A copy of \u{201c}{drawing}\u{201d} is in its tab") }, now)); }
-            self.keep_at(i);
+            if i != self.tabs.front { self.tabs.news = Some((news, now)); }
         }
         !ended.is_empty()
     }
@@ -331,14 +383,16 @@ impl App {
 
     // ---- The strip ----
 
-    /// The strip with its labels and marks as they are now; returns whether it changed.
-    pub fn follow_tabs(&mut self) -> bool {
-        let mut changed = false;
+    /// The strip with its labels and marks as they are now; returns the part of the window to draw again for it.
+    pub fn follow_tabs(&mut self) -> Option<Clip> {
+        let turned = std::mem::take(&mut self.tabs.turned);
+        let mut changed = turned;
         for i in 0..self.tabs.pages.len() {
             let (label, mark) = (self.label_at(i), self.unsaved_at(i));
             changed |= self.tabs.bar.set_label(i, label) | self.tabs.bar.set_mark(i, mark);
         }
-        changed
+        // The drawing that came to the front has a zoom of its own too.
+        changed.then(|| if turned { super::union(self.tabs_damage(), part_of(self.layout.zoom_control())) } else { self.tabs_damage() })
     }
     pub fn lay_out_tabs(&mut self) {
         let r = self.layout.logical(self.layout.tabs);
@@ -385,8 +439,15 @@ impl App {
 /// The pointer over the strip. Returns `None` for what is not the strip's.
 pub fn pointer(app: &mut App, menu: &MenuBar, delivered: &breengel::Delivered, redraw: &mut bool) -> Option<Handled> {
     let (r, s) = (app.layout.logical(app.layout.tabs), app.layout.scale);
+    // What a key opened or began since a press on the strip is about the drawing that was in front then, so the press ends.
+    let taken = menu.is_open() || app.covered() || app.file_busy();
+    if taken && std::mem::take(&mut app.tabs.down) {
+        app.tabs.bar.update(&InputState::from_raw(-1, -1, 0, 0, delivered.time_ns / 1_000_000));
+        let part = app.tabs_damage();
+        invalidate(app, redraw, Some(part));
+    }
     // What a press began elsewhere keeps the pointer until its release.
-    let free = !(menu.is_open() || app.covered() || app.file_busy() || app.panel.is_open() || app.hand_is_down() || app.travel.holds() || app.panel.down && !app.tabs.down);
+    let free = !(taken || app.panel.is_open() || app.hand_is_down() || app.travel.holds() || app.panel.down && !app.tabs.down);
     let now = delivered.time_ns / 1_000_000;
     let (event, over) = match delivered.event {
         Event::MouseButton { button: breengel::buttons::LEFT, pressed, x, y } => {

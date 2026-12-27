@@ -82,7 +82,6 @@ pub struct Lines {
 }
 impl Lines {
     pub fn new(key: u64) -> Self { Self { key, ..Self::default() } }
-    #[cfg(test)]
     pub fn key(&self) -> u64 { self.key }
     /// Have a line that a member's Gus Kit took or began. `rest` is what came on it so far.
     pub fn add(&mut self, socket: TcpStream, member: usize, dialed: bool, key: u64, rest: &[u8], now: Instant) {
@@ -127,7 +126,10 @@ impl Lines {
     /// The same of a visit.
     fn part(&mut self, visit: &Visiting, core: &mut Core) {
         let Some(link) = self.links.get_mut(&visit.link) else { return };
-        core.flush(1, &mut link.line.channel(visit.on_line(), true));
+        let mut to = link.line.channel(visit.on_line(), true);
+        core.flush(1, &mut to);
+        // A session that ended here alone, as with a full queue, has said nothing.
+        if core.model.state == "disconnected" { let _ = to.send(1, &wire::encode(&Message::Bye).unwrap_or_default()); }
     }
     /// Send all that waits, for a moment at most, before the program ends.
     pub fn finish(&mut self) {
@@ -184,6 +186,8 @@ impl App {
             None => {
                 // What still comes from somebody whose visit is over is for nobody.
                 let waits = lines.waiting.iter().any(|(of, v, _)| *of == id && v.visit == visit.visit);
+                // Nor does anybody wait who gave up meanwhile.
+                if waits && matches!(wire::decode(&bytes), Ok(Some((Message::Bye, _)))) { lines.waiting.retain(|(of, v, _)| *of != id || v.visit != visit.visit); return; }
                 if !waits && !matches!(wire::decode(&bytes), Ok(Some((Message::Hello { .. }, _)))) { return; }
                 match self.lets_in(visit.drawing) {
                     Some(true) if !waits => {}

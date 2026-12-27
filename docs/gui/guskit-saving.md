@@ -77,6 +77,9 @@ last state there. An empty canvas
 leaves nothing, but white slime or a white shape on it is a drawing. The copies are written on a thread of their own, and a copy that
 fails is reported once in the status line.
 
+A copy that you open and save is yours from then on: Gus Kit writes no more to it, and makes a new copy of the unsaved drawing.
+In the file, an empty chunk `gkCP` marks a copy that nobody saved over.
+
 What was unsaved when Gus Kit ended is open again the next time, from these copies ([Many drawings in Gus
 Kit](guskit-tabs.md#what-is-open-again)).
 

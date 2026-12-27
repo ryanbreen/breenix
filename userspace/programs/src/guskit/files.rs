@@ -24,6 +24,9 @@
 //! | 4 | the CRC-32 of the still picture's RGB bytes |
 //! | 5 or 8 each | runs that cover the image row by row: a material's number or 0, the pixels, and for a material the RGB color it was painted with |
 //!
+//! A copy of unsaved work that Gus Kit wrote by itself has an empty chunk `COPY` as well. A save over it has none, so the
+//! next run knows a copy that somebody opened and saved from one that is still what it was.
+//!
 //! Integers are big-endian, as elsewhere in a PNG. A chunk that says anything else, or belongs to another picture, is left
 //! out, and the still picture opens.
 use super::{scene::{pack::{FIRST, LAYOUT}, Drawing}, Canvas};
@@ -34,6 +37,9 @@ use std::cell::RefCell;
 /// Ancillary, private, and not safe to copy into a picture that another program changed.
 const MOVES: &[u8; 4] = b"gkMT";
 const THINGS: &[u8; 4] = b"gkOB";
+const COPY: &[u8; 4] = b"gkCP";
+/// The bytes of a chunk without any data, as a PNG's last one is.
+const BARE: usize = 12;
 const SIGNATURE: usize = 8;
 /// The rows of a picture that are in memory at once.
 const STRIP: i32 = 64;
@@ -127,6 +133,15 @@ pub(super) fn encode(name: &str, drawing: &Drawing, look: Look, picture: Picture
     };
     libimg_encode::encode((w as u32, h as u32, strips, things)).map_err(|e| Error::Other(format!("PNG encode: {e:?}")))
 }
+/// The same for the copy that Gus Kit makes of unsaved work, a PNG.
+pub(super) fn encode_copy(name: &str, drawing: &Drawing, look: Look) -> Result<Vec<u8>, Error> {
+    let mut png = encode(name, drawing, look, Picture::Small)?;
+    let end = png.len() - BARE;
+    png.splice(end..end, [&[0; 4][..], COPY, &crc32(COPY).to_be_bytes()].concat());
+    Ok(png)
+}
+/// Whether a file is such a copy, and nobody wrote over it since.
+pub(super) fn is_copy(png: &[u8]) -> bool { take(COPY, png).1.is_some() }
 /// Whether a file of that name keeps what moves.
 pub fn keeps_movement(name: &str) -> bool { format(name) == Ok("png") }
 

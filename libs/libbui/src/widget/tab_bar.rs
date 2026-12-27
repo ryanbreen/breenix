@@ -393,7 +393,12 @@ impl TabBar {
         self.labels.swap(from, to);
         self.marks.swap(from, to);
         self.held = Some(Part::Tab(to));
-        self.selected = to;
+        // The selected tab stays so, which need not be this one: a key can have chosen another since the press.
+        if self.selected == from {
+            self.selected = to;
+        } else if self.selected == to {
+            self.selected = from;
+        }
         self.show(to);
         crate::layout::layout_changed();
         TabEvent::Moved { from, to }

@@ -6,7 +6,10 @@
 //!
 //! The one that was in front comes first, and then the others behind it, one after another. One that cannot be opened, as from
 //! a share that does not answer, keeps its tab with the reason in the status line, and is tried again when it is chosen.
-use super::{file_io::{Completion, Known, Look, Request}, App, Drawing, History, Sight};
+//!
+//! A copy that somebody opened and saved since is another drawing. It comes back in the tab as one without a file, so that
+//! no save puts it in place of the drawing's own.
+use super::{file_io::{self, Completion, Known, Look, Request}, tabs::YOURS, App, Drawing, History, Sight};
 use breengel::job::Job;
 use std::collections::VecDeque;
 use std::fs::File;
@@ -76,8 +79,11 @@ fn read(text: &str) -> Vec<Entry> {
     entries
 }
 
-/// A drawing that was read again, whose copy it was, and why a copy or a file was not.
-type Read = Result<(Completion, bool), String>;
+/// What a drawing was read from again.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum From { File, Copy, /** Its copy, which somebody else wrote over. */ Changed }
+/// A drawing that was read again, and from what, or why it was not.
+type Read = Result<(Completion, From), String>;
 
 /// The list, while this Gus Kit has it.
 pub struct Book {
@@ -109,10 +115,10 @@ fn put(path: &Path, text: &str) -> std::io::Result<()> {
 }
 /// The copy of a drawing, or else its file.
 fn load(e: Entry) -> Read {
-    let copy = e.copy.map(|copy| Request::Open(copy).run().map(|done| (done, true)));
+    let copy = e.copy.map(|copy| file_io::open_copy(copy).map(|(done, whole)| (done, if whole { From::Copy } else { From::Changed })));
     match (copy, e.file) {
         (Some(Ok(done)), _) => Ok(done),
-        (_, Some(file)) => { let name = file.display().to_string(); Request::Open(file).run().map(|done| (done, false)).map_err(|why| format!("{name}: {why}")) }
+        (_, Some(file)) => { let name = file.display().to_string(); Request::Open(file).run().map(|done| (done, From::File)).map_err(|why| format!("{name}: {why}")) }
         (Some(Err(why)), None) => Err(format!("The copy of this drawing: {why}")),
         (None, None) => Err("nothing is left of this drawing".into()),
     }
@@ -180,20 +186,30 @@ impl App {
     }
     fn take_read(&mut self, i: usize, read: Read) {
         let Load::Waits(e) = self.tabs.pages[i].load.clone() else { return };
-        let (image, known, copied) = match read {
-            Ok((Completion::Opened { image, known, .. }, copied)) => (image, known, copied),
+        let (image, known, from) = match read {
+            Ok((Completion::Opened { image, known, .. }, from)) => (image, known, from),
             Ok(_) => return,
             Err(why) => { self.tabs.pages[i].load = Load::Failed(e); self.set_message(i, why); return; }
         };
         self.tabs.pages[i].load = Load::Done;
         // The copy of a drawing with a file is what the file has not. Of one without, all of it is.
-        let clean = if !copied { image.state() } else if e.file.is_some() { [0; 32] } else { Drawing::default().state() };
-        let known = if copied { e.known } else { Some(known) };
-        if let (true, Some(copy)) = (copied, e.copy) { self.keeper.resume(self.tabs.pages[i].id, copy, image.state()); }
+        let mut message = String::new();
+        if from == From::Changed {
+            message = format!("The copy of unsaved work on \u{201c}{}\u{201d} was changed since. {YOURS}", self.name_at(i));
+            if e.file.is_some() {
+                let name = self.free_name(&format!("{} (copy)", super::tabs::stem(&self.name_at(i))));
+                self.tabs.pages[i].name = name;
+                self.set_file(i, None);
+            }
+        }
+        let own = self.file_at(i).is_some();
+        let clean = match from { From::File => image.state(), From::Copy if own => [0; 32], _ => Drawing::default().state() };
+        let known = match from { From::File => Some(known), From::Copy => e.known, From::Changed => None };
+        if let (From::Copy, Some(copy)) = (from, e.copy) { self.keeper.resume(self.tabs.pages[i].id, copy, image.state()); }
         self.set_drawing(i, History::new(image), clean, known);
         let sight = Sight { at: e.look.at, zoom: e.look.zoom };
         self.look_at(i, sight);
-        self.set_message(i, String::new());
+        self.set_message(i, message);
     }
     /// This user's own drawings, as the next run has to have them.
     fn entries(&self) -> Vec<Entry> {

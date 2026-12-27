@@ -79,6 +79,12 @@ pub fn plain(name: &str) -> String {
 fn text(bytes: &[u8]) -> String { plain(&String::from_utf8_lossy(bytes)) }
 
 impl App {
+    /// Have the user group. Two Gus Kits of one member can run on one computer, and the others tell a member's drawings
+    /// apart by their numbers alone, so each run begins at another one.
+    pub fn have_group(&mut self, group: Option<Group>) {
+        if let Some(key) = group.as_ref().map(|group| group.lines.key()) { self.tabs.number_from((key ^ key >> 32) as u32); }
+        self.group = group;
+    }
     pub fn fresh_cursors(&self) -> Cursors { Cursors::of(self.group.as_ref().map(Group::colors).unwrap_or_default()) }
     /// What a session has this user as.
     pub fn my_name(&self) -> String { self.group.as_ref().map_or("Somebody", Group::name).to_owned() }
@@ -220,8 +226,9 @@ impl App {
         self.message.clear();
         self.joining = Some(Joining::visit(Session::among(Core::join(&name)), visit, Instant::now()));
     }
-    /// The user wants another drawing than the one that is on its way.
-    fn leave_join(&mut self) {
+    /// The user wants another drawing than the one that is on its way, or it does not come. Its owner hears so, and lets
+    /// nobody in later.
+    pub fn leave_join(&mut self) {
         let Some(Joining { mut session, visit: Some(visit), .. }) = self.joining.take_if(|joining| joining.visit.is_some()) else { return };
         session.finish();
         self.say_goodbye(0, Some(&visit), &mut session.core);
@@ -317,7 +324,7 @@ pub(super) mod tests {
         let of = |other: &str| if other == name { format!("{name} localhost") } else { format!("{other} {}-mac.local", other.to_lowercase()) };
         let (members, _) = members::parse(&["Alex", "Sam", "Kim", "Pat"].map(of).join("\n"));
         let asker = Asker::told(said.into_iter().zip([[192, 0, 2, 1]; 4]).collect());
-        app.group = Some(Group::new(members, asker, key, PathBuf::new()));
+        app.have_group(Some(Group::new(members, asker, key, PathBuf::new())));
         app.resize_view(1400, 900);
         app
     }
@@ -438,7 +445,7 @@ pub(super) mod tests {
             assert_eq!(one.core.model.peer.log().len(), match name { "dog" => 2, "boat" => 0, _ => 1 }, "{name}");
         }
         // One takes back only what is theirs, and only there.
-        alex.turn_to(alex.tabs.visit_of((1, 2)).unwrap());
+        alex.turn_to(alex.tabs.visit_of((1, sam.tabs.pages[1].id)).unwrap());
         alex.action(UNDO);
         turns(&mut [&mut alex, &mut sam]);
         assert!(sam.canvas().shows((100, 400), 3).is_some() && sam.canvas().shows((100, 300), 3).is_none());
@@ -517,6 +524,85 @@ pub(super) mod tests {
         assert!(alex.is_visit(3));
         turn(&mut alex, later(13));
         assert!(!alex.is_visit(3) && alex.unsaved_at(3) && alex.status().starts_with("Sam is away."), "{}", alex.status());
+    }
+    /// Two Gus Kits run on Sam's computer, and the sidebar has the drawings of the first. A click opens the
+    /// drawing that it names all the same.
+    #[test]
+    fn a_click_opens_the_drawing_that_it_names_of_two_gus_kits_there() {
+        let (mut alex, mut sam) = two();
+        let mut other = alone("Sam", 9);
+        other.page_mut().name = "whale".into();
+        connect(&mut alex, &mut other);
+        for _ in 0..2 { turns(&mut [&mut alex, &mut sam, &mut other]); }
+        assert_eq!(texts(&alex)[4..8], ["Sam", "fish", "dog", "moon"]);
+        click(&mut alex, "fish");
+        turns(&mut [&mut alex, &mut sam, &mut other]);
+        assert_eq!((alex.drawing_name(), sam.guests_at(0), other.guests_at(0).len()), ("fish".into(), vec!["Alex".into()], 0));
+        assert!(alex.whole().state() == sam.whole_at(0).state());
+    }
+    /// What this user did on another's drawing just before it closes, and its owner never answers, is kept here.
+    #[test]
+    fn work_that_the_owner_did_not_answer_is_kept_when_the_drawing_closes() {
+        let dir = std::env::temp_dir().join(format!("guskit-unanswered-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (mut alex, mut sam) = two();
+        for name in ["fish", "dog", "moon"] { click(&mut alex, name); turns(&mut [&mut alex, &mut sam]); alex.put(line((10, 300), (200, 300))); turns(&mut [&mut alex, &mut sam]); }
+        // All of it is there, so nothing stays here.
+        alex.keeper = Keeper::new(dir.join(versions::FOLDER));
+        alex.close_page(5);
+        alex.keeper.finish().unwrap();
+        assert!(alex.news().is_none() && !dir.exists());
+        // Sam's computer says nothing any more, and nobody knows that yet.
+        for i in [3, 4] { alex.turn_to(i); alex.put(line((10, 400), (200, 400))); }
+        let (fish, dog) = (alex.whole_at(3).state(), alex.whole_at(4).state());
+        assert!(!alex.unsaved_at(4));
+        alex.close_page(4);
+        assert_eq!(alex.news(), Some("Your last work on \u{201c}dog\u{201d} may not have arrived. A copy is in \u{201c}Gus Kit Versions\u{201d}"));
+        alex.keeper.finish().unwrap();
+        let kept: Vec<_> = std::fs::read_dir(dir.join(versions::FOLDER)).unwrap().map(|e| super::super::file_io::open_copy(e.unwrap().path()).unwrap()).collect();
+        let [(super::super::file_io::Completion::Opened { image, .. }, true)] = &kept[..] else { panic!("{} copies", kept.len()) };
+        assert!(image.state() == dog);
+        // Gus Kit ends: that one is open again the next time.
+        alex.hear_out(0..4);
+        alex.leave_page(3);
+        assert_eq!((alex.name_at(3), alex.unsaved_at(3), alex.whole_at(3).state()), ("fish (copy)".into(), true, fish));
+        alex.keeper.finish().unwrap();
+        assert!(alex.keeper.copy(alex.tabs.pages[3].id).is_some());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    /// Whoever gives up on a drawing that its owner still reads from a file is no guest of it afterwards.
+    #[test]
+    fn who_gives_up_is_not_let_in_later() {
+        let (mut alex, mut sam) = two();
+        sam.tabs.pages[0].load = Load::Waits(Default::default());
+        click(&mut alex, "fish");
+        turns(&mut [&mut alex, &mut sam]);
+        assert!(alex.joining.is_some() && alex.join_on(Instant::now() + super::super::joining::PATIENCE));
+        assert!(alex.joining.is_none() && alex.status().starts_with("Could not open \u{201c}fish\u{201d}"), "{}", alex.status());
+        turns(&mut [&mut alex, &mut sam]);
+        sam.tabs.pages[0].load = Load::Done;
+        turns(&mut [&mut alex, &mut sam]);
+        assert!(sam.session_at(0).is_none() && sam.guests_at(0).is_empty());
+        // The next try is let in.
+        click(&mut alex, "fish");
+        turns(&mut [&mut alex, &mut sam]);
+        assert_eq!((sam.guests_at(0), alex.drawing_name()), (vec!["Alex".into()], "fish".into()));
+    }
+    /// A session whose queue is full on either side ends on both, and the others on the line go on.
+    #[test]
+    fn a_full_queue_ends_a_visit_on_both_sides() {
+        use libcollab::queue::QUEUE_LIMIT;
+        for of_sam in [true, false] {
+            let (mut alex, mut sam) = two();
+            for name in ["fish", "moon"] { click(&mut alex, name); turns(&mut [&mut alex, &mut sam]); }
+            let (app, conn) = if of_sam { (&mut sam, super::super::collab::OVER_LINES + 2) } else { (&mut alex, 1) };
+            app.session.as_mut().unwrap().core.queues.enqueue(conn, &vec![0; QUEUE_LIMIT]).unwrap();
+            app.put(line((10, 300), (200, 300)));
+            turns(&mut [&mut alex, &mut sam]);
+            assert!(sam.guests_at(2).is_empty() && sam.guests_at(0) == ["Alex"], "of Sam: {of_sam}");
+            assert_eq!((alex.drawing_name(), alex.dirty(), alex.is_visit(3)), ("moon (copy)".into(), true, true));
+            assert_eq!((alex.status(), alex.status_kind()), ("\u{201c}moon\u{201d} is not live any more: the network is too slow for it. This copy is yours, not saved yet", StatusKind::Note));
+        }
     }
     /// Both began a line at the same moment, and both visit already: each goes on, and the spare one goes when it is free.
     #[test]
