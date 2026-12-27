@@ -28,7 +28,13 @@ mod blk_config;
 #[cfg(target_arch = "x86_64")]
 pub mod net_legacy;
 #[cfg(target_arch = "x86_64")]
+mod pci_x86;
+#[cfg(target_arch = "x86_64")]
 pub mod queue;
+#[cfg(target_arch = "x86_64")]
+pub mod scsi;
+#[cfg(target_arch = "x86_64")]
+mod scsi_command;
 
 #[cfg(target_arch = "aarch64")]
 pub mod block_mmio;
@@ -88,8 +94,12 @@ mod regs {
     pub const QUEUE_NOTIFY: u16 = 0x10;
     pub const DEVICE_STATUS: u16 = 0x12;
     pub const ISR_STATUS: u16 = 0x13;
-    // Device-specific config starts at 0x14
+    /// The device-specific configuration, while MSI-X is off.
     pub const DEVICE_CONFIG: u16 = 0x14;
+    // These come first when MSI-X is on (virtio 1.0, 4.1.4.8).
+    pub const CONFIG_MSIX_VECTOR: u16 = 0x14;
+    pub const QUEUE_MSIX_VECTOR: u16 = 0x16;
+    pub const DEVICE_CONFIG_AFTER_MSIX: u16 = 0x18;
 }
 
 /// Status reads that `init` allows a reset to take.
@@ -108,6 +118,8 @@ pub struct VirtioDevice {
     device_features: u32,
     /// Features selected by the driver
     driver_features: u32,
+    /// Where the device-specific configuration starts.
+    config: u16,
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -118,7 +130,28 @@ impl VirtioDevice {
             io_base,
             device_features: 0,
             driver_features: 0,
+            config: regs::DEVICE_CONFIG,
         }
+    }
+
+    /// The function's MSI-X is on, which moves the device-specific
+    /// configuration behind the two vector registers.
+    pub fn msix_enabled(&mut self) {
+        self.config = regs::DEVICE_CONFIG_AFTER_MSIX;
+    }
+
+    /// Raise entry `entry` of the MSI-X table for the selected queue, or no
+    /// interrupt for 0xffff. Returns the entry the device took: 0xffff when it
+    /// could not (4.1.5.1.2). Only while MSI-X is on.
+    pub fn set_queue_msix_vector(&self, entry: u16) -> u16 {
+        self.write_u16(regs::QUEUE_MSIX_VECTOR, entry);
+        self.read_u16(regs::QUEUE_MSIX_VECTOR)
+    }
+
+    /// As `set_queue_msix_vector`, for changes of the configuration.
+    pub fn set_config_msix_vector(&self, entry: u16) -> u16 {
+        self.write_u16(regs::CONFIG_MSIX_VECTOR, entry);
+        self.read_u16(regs::CONFIG_MSIX_VECTOR)
     }
 
     /// Read a byte from device I/O port
@@ -219,17 +252,17 @@ impl VirtioDevice {
 
     /// Read a byte from device-specific configuration
     pub fn read_config_u8(&self, offset: u16) -> u8 {
-        self.read_u8(regs::DEVICE_CONFIG + offset)
+        self.read_u8(self.config + offset)
     }
 
     /// Read a 16-bit field from device-specific configuration.
     fn read_config_u16(&self, offset: u16) -> u16 {
-        self.read_u16(regs::DEVICE_CONFIG + offset)
+        self.read_u16(self.config + offset)
     }
 
     /// Read a u32 from device-specific configuration
     fn read_config_u32(&self, offset: u16) -> u32 {
-        self.read_u32(regs::DEVICE_CONFIG + offset)
+        self.read_u32(self.config + offset)
     }
 
     /// Read a u64 from device-specific configuration (as two u32s)
@@ -246,8 +279,9 @@ impl VirtioDevice {
     /// 2. Set ACKNOWLEDGE status
     /// 3. Set DRIVER status
     /// 4. Read and negotiate features
-    /// 5. Set FEATURES_OK
-    /// 6. Verify FEATURES_OK
+    ///
+    /// The legacy interface has no FEATURES_OK bit: a driver leaves out the
+    /// steps that set and check it (virtio 1.0, 3.1.2).
     ///
     /// Returns Ok(()) on success, Err with description on failure.
     pub fn init(&mut self, requested_features: u32) -> Result<(), &'static str> {
@@ -285,17 +319,6 @@ impl VirtioDevice {
             self.driver_features
         );
         self.write_driver_features(self.driver_features);
-
-        // Step 5: Set FEATURES_OK
-        self.write_status(status::ACKNOWLEDGE | status::DRIVER | status::FEATURES_OK);
-
-        // Step 6: Re-read status to verify FEATURES_OK is still set
-        let status = self.read_status();
-        if (status & status::FEATURES_OK) == 0 {
-            self.write_status(status::FAILED);
-            return Err("Device did not accept features");
-        }
-
         Ok(())
     }
 

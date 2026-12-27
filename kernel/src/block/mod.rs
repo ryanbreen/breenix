@@ -644,6 +644,20 @@ pub trait BlockDevice: Send + Sync {
     /// This ensures all pending writes are committed to the physical device.
     /// Implementations that don't cache writes may return Ok(()) immediately.
     fn flush(&self) -> Result<(), BlockError>;
+
+    /// `flush` for one of several holders that share this device, such as two
+    /// partitions of a disk. It fails if the device may have lost completed
+    /// writes since `known`, which is what `losses` was when the holder opened
+    /// the device. So each holder is told of a loss, whichever flushes first,
+    /// and is told until it opens the device again.
+    fn flush_since(&self, known: u32) -> Result<(), BlockError> {
+        let _ = known;
+        self.flush()
+    }
+
+    /// The losses of completed writes that a new holder does not have to be
+    /// told of. A device that loses none has the default.
+    fn losses(&self) -> u32 { 0 }
 }
 
 /// Errors that can occur during block device operations

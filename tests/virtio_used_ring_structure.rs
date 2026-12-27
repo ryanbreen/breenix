@@ -25,7 +25,7 @@ const SITES: [Site; 11] = [
     Site { file: "kernel/src/drivers/virtio/gpu_mmio.rs", function: "fn send_command(", index: "used.idx", covered: "break;" },
     Site { file: "kernel/src/drivers/virtio/input_mmio.rs", function: "fn poll_completions(", index: "read_volatile(used_idx)", covered: "used_ring.add" },
     Site { file: "kernel/src/drivers/virtio/rng_queue.rs", function: "pub fn completed(", index: "(*used).idx", covered: "(*used).ring" },
-    Site { file: "kernel/src/drivers/virtio/queue.rs", function: "pub fn take_completed(", index: "(*self.used).idx", covered: "(*self.used).ring" },
+    Site { file: "kernel/src/drivers/virtio/queue.rs", function: "pub fn take_completed(", index: "(*self.used).idx", covered: "used_entry(self.used" },
     // These three return the index, already ordered before what it covers.
     Site { file: "kernel/src/drivers/virtio/net_mmio.rs", function: "fn read_used_idx(&self)", index: "read_volatile", covered: "\n        idx" },
     Site { file: "kernel/src/drivers/virtio/block_mmio.rs", function: "fn read_used_idx(", index: "read_volatile", covered: "\n        idx" },

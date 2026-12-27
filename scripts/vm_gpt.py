@@ -25,9 +25,14 @@ def tables(layout, retired):
     roles = ROLES + BREENFS_ROLES
     if set(layout['parts']) != set(roles):
         raise ValueError('GPT does not describe the six migrated entries')
+    return copies(layout, [None if retired and role in EXT2_ROLES else role for role in roles])
+
+
+def copies(layout, roles):
+    """The backup table and the primary one, each as pieces with their offsets. No role leaves its entry empty."""
     entries = bytearray(ARRAY)
     for index, role in enumerate(roles):
-        if retired and role in EXT2_ROLES:
+        if role is None:
             continue
         guid, first, count = layout['parts'][role]
         struct.pack_into('<16s16sQQQ72s', entries, index * ENTRY,

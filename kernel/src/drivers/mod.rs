@@ -64,6 +64,7 @@ pub fn init() -> usize {
             log::warn!("VirtIO block driver initialization failed: {}", e);
         }
     }
+    virtio::scsi::init();
 
     // Initialize the NVMe driver for any NVMe controllers. Its I/O completes
     // on the same IRQ10/IRQ11 lines once interrupts are enabled.
@@ -116,7 +117,7 @@ pub fn init() -> usize {
     device_count
 }
 
-/// Attach the legacy VirtIO network device or the RTL8139 when there is no
+/// Attach the VirtIO network device or the RTL8139 when there is no
 /// e1000, and unmask the interrupt line the attached controller uses.
 #[cfg(target_arch = "x86_64")]
 fn init_other_network_device() {
@@ -142,6 +143,9 @@ fn init_other_network_device() {
 /// 10 and 11 are the shared lines with handlers that poll the network drivers.
 #[cfg(target_arch = "x86_64")]
 fn enable_network_intx(line: Option<u8>) {
+    if line.is_none() {
+        return;
+    }
     if !crate::arch_impl::x86_64::irq::pci_intx_routing_known() {
         log::info!("Network INTx remains masked: routing unknown");
         return;

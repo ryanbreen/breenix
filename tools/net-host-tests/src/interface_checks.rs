@@ -13,6 +13,8 @@ const LEASE: Lease = Lease {
     ip: [10, 0, 2, 15],
     mask: [255, 255, 255, 0],
     gateway: [10, 0, 2, 2],
+    routes: [None; 4],
+    mtu: None,
     expires_at: 1_000,
 };
 

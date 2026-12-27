@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+"""Start a cloud disk in QEMU, on a machine like Google's (docs/cloud/google-compute-engine.md, "In QEMU").
+
+  run-qemu --disk disk.raw [--interface modern|legacy] [--ssh-port PORT] [--console SOCKET --log FILE]
+
+Two processors, 1 GB of memory, UEFI, a virtio SCSI disk, a virtio network card, a serial port, and no screen. The
+network answers DHCP as Google's does: a netmask of 32 bits, the routes in option 121, and an MTU of 1460. SSH is on
+PORT of this computer alone. The serial port is this terminal, where Ctrl-A X ends the machine, or a Unix socket.
+The disk is changed as the machine changes it.
+"""
+import argparse
+import os
+from pathlib import Path
+import shutil
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+
+MTU = 1460
+
+
+def checksum(data):
+    data += bytes(len(data) % 2)
+    total = sum(struct.unpack(f'>{len(data) // 2}H', data))
+    while total >> 16:
+        total = (total & 0xffff) + (total >> 16)
+    return ~total & 0xffff
+
+
+def like_google(frame):
+    """A DHCP answer with Google's netmask, routes, and MTU in place of QEMU's; every other frame as it is."""
+    if len(frame) < 14 + 20 + 8 + 240 or frame[12:14] != b'\x08\x00' or frame[14] != 0x45 or frame[23] != 17 \
+            or frame[34:38] != b'\x00\x43\x00\x44':
+        return frame
+    payload, router = frame[42:], None
+    options, at = b'', 240
+    while at < len(payload) and payload[at] != 255:
+        if payload[at] == 0:
+            at += 1
+            continue
+        code, value = payload[at], payload[at + 2:at + 2 + payload[at + 1]]
+        at += 2 + len(value)
+        if code == 3:
+            router = value[:4]
+        elif code not in (1, 26, 121):
+            options += bytes((code, len(value))) + value
+    if router is None:
+        return frame
+    routes = b'\x20' + router + bytes(4) + b'\x00' + router
+    options += (b'\x01\x04' + b'\xff' * 4 + b'\x03\x04' + router + b'\x1a\x02' + struct.pack('>H', MTU)
+                + bytes((121, len(routes))) + routes + b'\xff')
+    payload = (payload[:240] + options).ljust(300, b'\0')
+    header = bytearray(frame[14:34])
+    struct.pack_into('>H', header, 2, 28 + len(payload))
+    header[10:12] = b'\0\0'
+    struct.pack_into('>H', header, 10, checksum(bytes(header)))
+    # A UDP checksum of zero says that there is none.
+    return frame[:14] + bytes(header) + frame[34:38] + struct.pack('>HH', 8 + len(payload), 0) + payload
+
+
+def carry(source, target, change):
+    """Pass frames on, each behind its length, until the machine ends."""
+    with source, target, source.makefile('rb') as frames:
+        while len(length := frames.read(4)) == 4:
+            frame = change(frames.read(int.from_bytes(length, 'big')))
+            try:
+                target.sendall(len(frame).to_bytes(4, 'big') + frame)
+            except OSError:
+                return
+
+
+def bridge(listeners):
+    """Join QEMU's network to the card, over two streams that lose nothing."""
+    net, card = (listener.accept()[0] for listener in listeners)
+    threading.Thread(target=carry, args=(card.dup(), net.dup(), lambda frame: frame), daemon=True).start()
+    carry(net, card, like_google)
+
+
+def command(options, folder):
+    qemu = shutil.which('qemu-system-x86_64')
+    if not qemu:
+        raise ValueError('qemu-system-x86_64 is missing')
+    firmware = Path(qemu).resolve().parents[1] / 'share/qemu/edk2-x86_64-code.fd'
+    legacy = options.interface == 'legacy'
+    interface = 'disable-legacy=off,disable-modern=on' if legacy else 'disable-legacy=on,disable-modern=off'
+    result = [
+        qemu, '-name', 'breenix-cloud', '-nodefaults', '-no-user-config', '-display', 'none', '-vga', 'none',
+        '-machine', f'pc,accel={options.accel}', '-cpu', options.cpu, '-smp', '2', '-m', '1024',
+        # Without a second flash chip UEFI keeps its variables in memory, and the disk's default loader starts.
+        '-drive', f'if=pflash,format=raw,unit=0,readonly=on,file={firmware}',
+        # The kernel does what it does on real hardware (kernel/src/drivers/fw_cfg.rs).
+        '-fw_cfg', 'name=opt/breenix/stand-in,string=google',
+        '-device', f'virtio-scsi-pci,id=scsi,virtqueue_size={options.queue},{interface}',
+        '-drive', f'if=none,id=disk,format=raw,cache=writeback,file={options.disk}',
+        '-device', 'scsi-hd,bus=scsi.0,drive=disk,bootindex=0',
+        '-netdev', f'user,id=user,hostfwd=tcp:127.0.0.1:{options.ssh_port}-:22',
+        '-netdev', 'hubport,id=hub-user,hubid=1,netdev=user',
+        '-netdev', f'stream,id=wire,server=off,addr.type=unix,addr.path={folder}/net',
+        '-netdev', 'hubport,id=hub-wire,hubid=1,netdev=wire',
+        '-netdev', f'stream,id=card,server=off,addr.type=unix,addr.path={folder}/card',
+        '-device', f'virtio-net-pci,netdev=card,romfile=,rx_queue_size={options.queue},{interface}',
+    ]
+    if options.console:
+        log = f',logfile={options.log}' if options.log else ''
+        result += ['-chardev', f'socket,id=console,path={options.console},server=on,wait=off{log}',
+                   '-serial', 'chardev:console', '-monitor', 'none']
+    else:
+        result += ['-serial', 'mon:stdio']
+    for setting in options.fw_cfg:
+        result += ['-fw_cfg', setting]
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--disk', required=True, help='a file, or the address of a forgetful-disk')
+    parser.add_argument('--interface', choices=('modern', 'legacy'), default='modern', help='of both virtio devices')
+    parser.add_argument('--queue', type=int, default=256, help='entries of their queues, a power of 2 up to 1024')
+    parser.add_argument('--ssh-port', type=int, default=2522)
+    parser.add_argument('--console', help='a Unix socket for the serial port')
+    parser.add_argument('--log', help='with --console, a file that keeps what the serial port says')
+    parser.add_argument('--accel', default='tcg', help='kvm on a Linux computer that has it')
+    parser.add_argument('--cpu', default='max')
+    parser.add_argument('--fw-cfg', action='append', default=[], help='one more, for a test suite')
+    options = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix='breenix-cloud-', dir='/tmp') as folder:
+        listeners = []
+        for name in ('net', 'card'):
+            listeners.append(socket.socket(socket.AF_UNIX))
+            listeners[-1].bind(f'{folder}/{name}')
+            listeners[-1].listen(1)
+        threading.Thread(target=bridge, args=(listeners,), daemon=True).start()
+        machine = subprocess.Popen(command(options, folder))
+        print(f'run-qemu: QEMU is process {machine.pid}', file=sys.stderr, flush=True)
+        signal.signal(signal.SIGTERM, lambda *_: machine.terminate())
+        try:
+            status = machine.wait()
+        except KeyboardInterrupt:
+            machine.terminate()
+            status = machine.wait()
+    return status if status >= 0 else 128 - status
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except (ValueError, OSError) as problem:
+        sys.exit(f'run-qemu: {problem}')

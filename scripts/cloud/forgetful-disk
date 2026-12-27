@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+"""A disk that loses its write cache when the machine dies, to try a power cut with.
+
+  forgetful-disk disk.raw SOCKET [SIGNAL] &
+  run-qemu --disk nbd+unix:///?socket=SOCKET ...
+
+It serves one connection of QEMU's over the NBD protocol. A write is on the disk for good once a flush after it has
+ended. When QEMU is killed, a part of the 4 KiB blocks written since the last flush, chosen at random, goes back to
+what it was at that flush, as on a disk that wrote its cache out of order and did not get far. A machine that is
+shut down keeps everything.
+
+A disk is quick to flush, so a cut by hand hardly ever finds a block in the cache. Make the file SIGNAL, and the disk
+goes away by itself, in the middle of the writes that come after it.
+"""
+import os
+import random
+import socket
+import struct
+import sys
+
+BLOCK = 4096
+READ, WRITE, DISCONNECT, FLUSH = range(4)
+FORCE_ACCESS = 1
+
+
+class Disk:
+    def __init__(self, path):
+        self.file = os.open(path, os.O_RDWR)
+        self.size = os.fstat(self.file).st_size
+        self.before = {}  # Each block written since the last flush, as it was then.
+        self.writes = self.forced = self.flushes = 0
+
+    def write(self, data, offset, forced):
+        self.writes += 1
+        self.forced += forced
+        blocks = range(offset // BLOCK, (offset + len(data) + BLOCK - 1) // BLOCK)
+        for block in blocks:
+            if block not in self.before:
+                self.before[block] = os.pread(self.file, BLOCK, block * BLOCK)
+        os.pwrite(self.file, data, offset)
+        if forced:
+            for block in blocks:
+                if offset <= block * BLOCK and (block + 1) * BLOCK <= offset + len(data):
+                    del self.before[block]
+
+    def lose_power(self):
+        lost = [block for block in self.before if random.random() < .5]
+        for block in lost:
+            os.pwrite(self.file, self.before[block], block * BLOCK)
+        return len(lost), len(self.before)
+
+
+def exactly(peer, count):
+    data = bytearray()
+    while len(data) < count:
+        part = peer.recv(count - len(data))
+        if not part:
+            raise EOFError
+        data += part
+    return bytes(data)
+
+
+def shake_hands(peer, size):
+    """The fixed newstyle handshake, for a client that asks for the export with NBD_OPT_GO."""
+    peer.sendall(b'NBDMAGICIHAVEOPT' + struct.pack('>H', 3))
+    exactly(peer, 4)
+    while True:
+        _, option, length = struct.unpack('>8sII', exactly(peer, 16))
+        exactly(peer, length)
+
+        def answer(kind, data=b''):
+            peer.sendall(struct.pack('>QIII', 0x3e889045565a9, option, kind, len(data)) + data)
+        if option == 7:
+            answer(3, struct.pack('>HQH', 0, size, 1 | 4 | 8))  # it has flags, a flush, and forced writes
+            answer(1)
+            return
+        answer(0x80000001)
+
+
+def serve(peer, disk, signal):
+    """Answer requests until QEMU says goodbye (True), or it or the disk is gone (False)."""
+    cut_at = random.randint(1, 400)
+    try:
+        shake_hands(peer, disk.size)
+        while True:
+            _, flags, kind, cookie, offset, length = struct.unpack('>IHHQQI', exactly(peer, 28))
+            data = exactly(peer, length) if kind == WRITE else b''
+            if kind == DISCONNECT:
+                return True
+            if kind == WRITE:
+                disk.write(data, offset, flags & FORCE_ACCESS)
+                if len(disk.before) >= cut_at and signal and os.path.exists(signal):
+                    return False
+            elif kind == FLUSH:
+                disk.before.clear()
+                disk.flushes += 1
+            answer = os.pread(disk.file, length, offset) if kind == READ else b''
+            error = 0 if kind in (READ, WRITE, FLUSH) else 22
+            peer.sendall(struct.pack('>IIQ', 0x67446698, error, cookie) + answer)
+    except (EOFError, ConnectionError):
+        return False
+
+
+def main():
+    path, address, *signal = sys.argv[1:]
+    disk = Disk(path)
+    with socket.socket(socket.AF_UNIX) as listener:
+        listener.bind(address)
+        listener.listen(1)
+        peer, _ = listener.accept()
+    os.unlink(address)
+    clean = serve(peer, disk, *signal or [None])
+    peer.close()
+    print(f'forgetful-disk: {disk.writes} writes, {disk.forced} of them forced, and {disk.flushes} flushes')
+    if clean:
+        print('forgetful-disk: the machine closed the disk, and nothing was lost')
+    else:
+        print('forgetful-disk: power cut: %d of the %d blocks since the last flush are lost' % disk.lose_power())
+
+
+if __name__ == '__main__':
+    if len(sys.argv) not in (3, 4):
+        sys.exit(__doc__)
+    main()
