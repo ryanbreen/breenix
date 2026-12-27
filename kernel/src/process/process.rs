@@ -1008,22 +1008,21 @@ impl Process {
     ///
     /// Returns the FD entries without closing them — the caller is responsible
     /// for pipe close_read/close_write, PTY refcounting, etc.
-    pub fn take_fd_entries(&mut self) -> alloc::vec::Vec<(usize, crate::ipc::fd::FileDescriptor)> {
+    pub fn take_fd_entries(&mut self) -> crate::ipc::fd::TakenFds {
         // Another thread still holds this descriptor table (CLONE_FILES): this
         // row lets go of it and closes nothing.
         if self.fd_table.is_shared() {
-            self.fd_table = crate::ipc::fd::FdTable::empty();
+            self.fd_table = crate::ipc::fd::FdTable::closed();
             self.publish_fd_table();
-            return alloc::vec::Vec::new();
         }
         let entries = self.fd_table.take_all();
-        for (_, entry) in &entries {
+        for entry in entries.descriptors() {
             if let crate::ipc::FdKind::Ipc(object) = &entry.kind {
                 object.on_close(crate::ipc::object::close_owner(self.id, self.thread_group_id));
             }
         }
         if crate::process::process_manager_held_on_current_cpu() {
-            crate::tracing::providers::teardown::FD_CLOSES_UNDER_PM.add(entries.len() as u64);
+            crate::tracing::providers::teardown::FD_CLOSES_UNDER_PM.add(entries.descriptors().count() as u64);
         }
         entries
     }
@@ -1040,7 +1039,7 @@ impl Process {
         // Another thread still holds this descriptor table (CLONE_FILES): this
         // row lets go of it and closes nothing.
         if self.fd_table.is_shared() {
-            self.fd_table = crate::ipc::fd::FdTable::empty();
+            self.fd_table = crate::ipc::fd::FdTable::closed();
             self.publish_fd_table();
             return;
         }
@@ -1115,7 +1114,7 @@ impl Process {
         // Another thread still holds this descriptor table (CLONE_FILES): this
         // row lets go of it and closes nothing.
         if self.fd_table.is_shared() {
-            self.fd_table = crate::ipc::fd::FdTable::empty();
+            self.fd_table = crate::ipc::fd::FdTable::closed();
             self.publish_fd_table();
             return;
         }

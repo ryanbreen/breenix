@@ -2,6 +2,7 @@
 //! with a memory filesystem at `/`.
 use crate::{
     attrs::{InodeAttrs, MountFlags},
+    breenfs::vfs::dirty_heap_bound::sweep_allocation,
     errno::Errno,
     fs::native_namei::{self, resolve_from, Mount, SharedWorkingDir, Target, WorkingDir},
     mount_ops::{self, Place},
@@ -266,7 +267,7 @@ fn mount_points_follow_a_rename_above_them() {
     let inner = at(b"/z/media/sub");
     let named = |id, path: &str| (id, path.to_string());
     assert_eq!(points(), [named(tree.root, "/"), named(media, "/z/media"), named(inner, "/z/media/sub")]);
-    let mounts = String::from_utf8(registry::mounts_text(0, b"/")).unwrap();
+    let mounts = String::from_utf8(registry::mounts_text(0, b"/").unwrap()).unwrap();
     assert!(mounts.contains(" /z/media tmpfs "), "{mounts}");
 
     // The name it was mounted with is free for another mount.
@@ -277,6 +278,26 @@ fn mount_points_follow_a_rename_above_them() {
 
     mount_ops::move_mount(media, tree.at_root(b"b")).unwrap();
     assert_eq!(points()[1..3], [named(media, "/b"), named(inner, "/b/sub")]);
+}
+
+// proc_pid_mounts(5), proc_pid_mountinfo(5): any program may read them, so a
+// refused allocation is the read's ENOMEM.
+#[test]
+fn listing_the_mounts_without_memory_is_an_error() {
+    let tree = Tree::new();
+    tree.tmpfs(b"a", MountFlags { nosuid: true, nodev: true, ..RW }, b"");
+    let expected = b"none / tmpfs rw 0 0\nnone /a tmpfs rw,nosuid,nodev 0 0\n";
+    assert_eq!(registry::mounts_text(0, b"/"), Ok(expected.to_vec()));
+    for list in [registry::mounts_text, mount_ops::info] {
+        for refused in 1.. {
+            let (text, made) = sweep_allocation(refused, || list(0, b"/"));
+            if made < refused {
+                assert!(text.is_ok() && refused > 3);
+                break;
+            }
+            assert_eq!(text, Err(Errno(ENOMEM)), "allocation {refused}");
+        }
+    }
 }
 
 #[test]

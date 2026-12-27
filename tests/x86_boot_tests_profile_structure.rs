@@ -120,7 +120,7 @@ fn validate_context_fork(source: &str) -> Result<(), &'static str> {
     });
     if profile_body.contains("#[cfg") || profile_body.contains("cfg!(") { return Err("context fork is feature gated"); }
     for required in ["self.fixture_fork_memory(", "Self::publish_child_memory(",
-        "child_process.set_main_thread(child_thread);", "self.processes.insert(child_pid, child_process);"] {
+        "child_process.set_main_thread(child_thread);", "self.processes.insert(row, child_pid, child_process);"] {
         if !body.contains(required) { return Err("context fork work missing"); }
     }
     validate_fixture_copy(source)

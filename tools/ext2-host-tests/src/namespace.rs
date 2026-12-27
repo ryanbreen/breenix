@@ -1,4 +1,4 @@
-use crate::ext2::{self, dir::DirReader, Ext2Fs};
+use crate::ext2::{self, dir::raw_entries, Ext2Fs};
 
 fn links(fs: &Ext2Fs, ino: u32) -> u16 {
     fs.read_inode(ino).unwrap().i_links_count
@@ -7,8 +7,8 @@ fn links(fs: &Ext2Fs, ino: u32) -> u16 {
 fn entries(fs: &Ext2Fs, ino: u32) -> Vec<(Vec<u8>, u32)> {
     let inode = fs.read_inode(ino).unwrap();
     let data = fs.read_directory(&inode).unwrap();
-    DirReader::new(&data)
-        .map(|entry| (entry.name.into_bytes(), entry.inode))
+    raw_entries(&data)
+        .map(|entry| (entry.name.to_vec(), entry.inode))
         .collect()
 }
 

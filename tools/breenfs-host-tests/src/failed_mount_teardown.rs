@@ -373,7 +373,7 @@ fn failure_latch_records_each_branch_once() {
         let log = captured.last().unwrap();
         assert!(log.contains(branch) && log.contains(&alloc::format!("errno={code}")), "{log}");
         let mut options = String::new();
-        crate::vfs::mount_table::append_failure_options(&mut options, fs.failure());
+        crate::vfs::mount_table::append_failure_options(&mut options, fs.failure()).unwrap();
         assert_eq!(options, alloc::format!(",failure={branch},failure_errno={code}"));
         fs.shutdown("latched", u64::MAX).unwrap();
         assert_eq!(fs.failure(), Some((branch, code)));
@@ -404,8 +404,9 @@ fn failure_latch_error_arms_are_named() {
         assert!(source.contains(&alloc::format!("(\"{branch}\", ")), "unnamed {branch}");
     }
     let mounts = include_str!("../../../kernel/src/fs/vfs/mount.rs");
-    assert!(mounts.contains("append_failure_options(&mut options, fs.failure())"));
-    assert!(mounts.contains("drop(table)"), "backend failure read must release table exclusion");
+    let listing = mounts.split_once("pub fn mounts_text(").unwrap().1.split_once("\n}\n").unwrap().0;
+    assert!(listing.contains("append_failure_options(&mut out, failure)"));
+    assert!(!listing.contains("mount_table()"), "backend failure read must release table exclusion");
 }
 
 // A device read failure is an I/O error at the filesystem boundary. It must

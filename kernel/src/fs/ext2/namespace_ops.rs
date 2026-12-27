@@ -24,7 +24,7 @@ impl Ext2Fs {
 
     /// Read directory entries from an inode
     ///
-    /// Returns the raw directory data for parsing with DirReader.
+    /// Returns the raw directory data for `dir::raw_entries`.
     pub fn read_directory(&self, inode: &Ext2Inode) -> Result<Vec<u8>, &'static str> {
         if !inode.is_dir() {
             return Err("Not a directory");

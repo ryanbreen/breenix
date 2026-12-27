@@ -3759,8 +3759,8 @@ fn clone_publication_lifecycle_is_closed() {
         "fd acquisition before fallible allocation escaped"
     );
     let late_copy = without_fd_copy.replacen(
-        "manager.insert_process(child_pid, child_process);",
-        &format!("manager.insert_process(child_pid, child_process);\n    {fd_arm}"),
+        "manager.insert_process(row, child_pid, child_process);",
+        &format!("manager.insert_process(row, child_pid, child_process);\n    {fd_arm}"),
         1,
     );
     assert_eq!(

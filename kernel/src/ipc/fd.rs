@@ -920,6 +920,33 @@ impl FdSlots {
     }
 }
 
+/// The descriptors `FdTableInner::take_all` took, each given once with its number.
+pub struct TakenFds {
+    slots: FdSlots,
+    next: usize,
+}
+
+impl TakenFds {
+    /// The descriptors not given yet.
+    pub fn descriptors(&self) -> impl Iterator<Item = &FileDescriptor> {
+        self.slots.iter().flatten()
+    }
+}
+
+impl Iterator for TakenFds {
+    type Item = (usize, FileDescriptor);
+    fn next(&mut self) -> Option<Self::Item> {
+        while let Some(slot) = self.slots.get_mut(self.next) {
+            let fd = self.next;
+            self.next += 1;
+            if let Some(entry) = slot.take() {
+                return Some((fd, entry));
+            }
+        }
+        None
+    }
+}
+
 /// `/dev/null` opened for reading and writing, three times, made before an
 /// exec that runs a program with an identity its caller lacks commits. A
 /// set-ID program must not find its standard input, output or error closed:
@@ -1157,6 +1184,17 @@ impl FdTable {
         Self::from_inner(FdTableInner::empty())
     }
 
+    /// A handle to the one closed table: it has no slots, and none can be
+    /// had. A thread that exits while others hold its table changes its handle
+    /// for this one, which allocates nothing: the table is made at boot
+    /// (`process::init`).
+    pub fn closed() -> Self {
+        static CLOSED: spin::Once<FdTable> = spin::Once::new();
+        CLOSED.call_once(|| {
+            Self::from_inner(FdTableInner { fds: FdSlots::Heap(Vec::new()), allocation_limit: 0, reserved: Vec::new() })
+        }).share()
+    }
+
     /// Another handle to this same table (CLONE_FILES).
     pub fn share(&self) -> Self {
         Self {
@@ -1379,9 +1417,12 @@ pub struct FdTableInner {
 }
 
 impl FdTableInner {
-    /// Lowering a limit leaves already open descriptors usable.
+    /// Lowering a limit leaves already open descriptors usable. A closed
+    /// table, which has no slots, stays closed.
     pub fn set_limit(&mut self, limit: u64) {
-        self.allocation_limit = limit.min(MAX_FDS as u64) as usize;
+        if !self.fds.is_empty() {
+            self.allocation_limit = limit.min(MAX_FDS as u64) as usize;
+        }
     }
 
     /// A table with standard I/O pre-allocated.
@@ -1421,19 +1462,13 @@ impl FdTableInner {
         })
     }
 
-    /// Take all file descriptor entries out of the table, leaving it empty.
-    ///
-    /// Returns a Vec of (fd_number, FileDescriptor) pairs for deferred cleanup.
-    /// Used by process exit to extract FD entries while holding PM lock,
-    /// then close them outside the lock to minimize lock hold time.
-    pub fn take_all(&mut self) -> alloc::vec::Vec<(usize, FileDescriptor)> {
-        let mut entries = alloc::vec::Vec::new();
-        for fd in 0..self.fds.len() {
-            if let Some(entry) = self.fds[fd].take() {
-                entries.push((fd, entry));
-            }
-        }
-        entries
+    /// Take the slots, with their descriptors, out of the table, leaving it
+    /// closed. An exit, which cannot fail, does this under
+    /// PROCESS_MANAGER and closes the descriptors once it has released the
+    /// lock, so it allocates nothing.
+    pub fn take_all(&mut self) -> TakenFds {
+        self.allocation_limit = 0;
+        TakenFds { slots: core::mem::replace(&mut self.fds, FdSlots::Heap(Vec::new())), next: 0 }
     }
 
     /// Give each of descriptors 0, 1 and 2 that is closed, and not held by

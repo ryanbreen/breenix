@@ -181,8 +181,10 @@ impl Ext2Fs {
             )
             .map_err(|_| "Failed to read symlink data block")?;
 
-            // Extract the target string
-            let target_bytes = &block_buf[..target_len];
+            // A target is no longer than its one block, whatever i_size says.
+            let target_bytes = block_buf[..block_size]
+                .get(..target_len)
+                .ok_or("Failed to read symlink data block")?;
             let mut bytes = Vec::new();
             bytes.try_reserve_exact(target_bytes.len()).map_err(|_| "No memory for symlink target")?;
             bytes.extend_from_slice(target_bytes);

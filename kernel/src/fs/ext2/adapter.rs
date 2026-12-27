@@ -541,24 +541,19 @@ impl FileSystem for Ext2Adapter {
         let ns = fs.namespace();
         let data = fs.read_directory(&inode).map_err(errno)?;
         let mut next = cookie;
-        for record in ext2::DirReader::new(&data).positioned() {
+        for record in ext2::raw_entries(&data) {
             if (record.offset as u64) < cookie {
                 continue;
             }
-            if record.entry.is_dot() || record.entry.is_dotdot() {
+            if record.name == b"." || record.name == b".." {
                 next = record.next as u64;
                 continue;
             }
-            // DirReader's display name may be lossy; recover the record bytes.
-            let start = record.offset + 8;
-            let len = data[record.offset + 6] as usize;
-            let mut name = Vec::new();
-            name.try_reserve_exact(len).map_err(|_| Errno(ENOMEM))?;
-            name.extend_from_slice(&data[start..start + len]);
-            let Some(ino) = ns.entry(dir, &name, record.entry.inode) else {
+            let Some(ino) = ns.entry(dir, record.name, record.inode) else {
                 next = record.next as u64;
                 continue;
             };
+            let name = owned(record.name)?;
             let child = fs.read_inode(ino).map_err(errno)?;
             if !sink(DirEnt {
                 ino: ino.into(),

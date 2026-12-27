@@ -94,7 +94,7 @@ fn an_unpublished_fork_releases_its_tls_reservation() {
     let reserve = fork
         .find("let tls_reservation = crate::tls::reserve_thread_tls(child_thread_id)?;")
         .expect("x86 fork owns the reservation during fallible preparation");
-    let publish = fork.find("self.processes.insert(child_pid, child_process);").unwrap();
+    let publish = fork.find("self.processes.insert(row, child_pid, child_process);").unwrap();
     let commit = fork.find("tls_reservation.publish();").expect("published fork keeps its slot");
     assert!(reserve < publish && publish < commit);
 
@@ -110,7 +110,7 @@ fn an_unpublished_fork_releases_its_tls_reservation() {
     let fixture = fixture.split("\n    }").next().unwrap();
     let register = fixture.find("crate::tls::register_thread_tls(child_thread_id, child_tls_block)?;").unwrap();
     let register_end = register + fixture[register..].find(';').unwrap();
-    let insert = fixture.find("self.processes.insert(child_pid, child_process);").unwrap();
+    let insert = fixture.find("self.processes.insert(row, child_pid, child_process);").unwrap();
     assert!(register_end < insert && !fixture[register_end..insert].contains('?'),
         "a fixture fork can still fail after registering its child's TLS");
 }

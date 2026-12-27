@@ -3441,6 +3441,8 @@ const PROCESS_ROW_MAP_READERS: &[&str] = &[
     "range",
     "first_key_value",
     "last_key_value",
+    // Room for a row, which `insert` then fills.
+    "reserve",
 ];
 
 fn process_row_map_mutation_offsets(source: &str, mask: &[bool]) -> Vec<(usize, String)> {
@@ -3500,7 +3502,7 @@ fn process_row_map_field_is_private(manager: &str) -> bool {
                 fields,
                 &mask,
                 offset + "processes".len(),
-                ":BTreeMap<ProcessId,Process>,",
+                ":Rows<ProcessId,Process>,",
             )
         })
         .collect();
@@ -3566,7 +3568,7 @@ fn raw_keyed_row_lookup_offsets(source: &str, mask: &[bool]) -> Vec<(usize, Stri
 fn predicate_body(manager: &str, name: &str) -> Option<String> {
     item_body_for_path(
         manager,
-        &format!("impl ProcessRowMap for BTreeMap<ProcessId, Process>::fn {name}"),
+        &format!("impl ProcessRowMap for Rows<ProcessId, Process>::fn {name}"),
     )
     .map(|body| normalized_code(body).replace(' ', ""))
 }
@@ -4111,12 +4113,11 @@ const PROCESS_ROW_MAP_MUTATIONS: &[(&str, &str, usize)] = &[
     // but this sentence still described it as testing-only).
     ("kernel/src/process/manager.rs", "impl ProcessManager::#[cfg(target_arch=x86_64)] fn complete_fork => insert", 1),
     ("kernel/src/process/manager.rs", "impl ProcessManager::#[cfg(target_arch=x86_64)] fn fork_process_with_context => insert", 1),
-    ("kernel/src/process/manager.rs", "impl ProcessManager::fn debug_processes => raw-binding", 1),
     // Ruling S2: an exec by a thread other than its process's first one moves
     // the thread's row to the process's ID once the join has removed the
     // leader's row.
-    ("kernel/src/process/manager.rs", "impl ProcessManager::fn exec_take_over_group => insert", 1),
-    ("kernel/src/process/manager.rs", "impl ProcessManager::fn exec_take_over_group => remove", 1),
+    ("kernel/src/process/manager.rs", "impl ProcessManager::fn exec_take_over_group => put", 1),
+    ("kernel/src/process/manager.rs", "impl ProcessManager::fn exec_take_over_group => take", 1),
     ("kernel/src/process/manager.rs", "impl ProcessManager::fn insert_process => insert", 1),
     // P6a PR-2, per delta: the raw removal moved from `remove_process` into the shared `take_row_unconditionally`; still exactly one removal of a row from the map.
     ("kernel/src/process/manager.rs", "impl ProcessManager::fn take_row_unconditionally => remove", 1),
@@ -10576,8 +10577,8 @@ fn init_row_builders_insert_only_after_all_fallible_steps() {
     }
 
     let fallible_after = manager.replacen(
-        "        self.processes.insert(pid, unpublished.commit());\n        Ok(())",
-        "        self.processes.insert(pid, unpublished.commit());\n        self.map_kernel_pages_for_process(pid)?;\n        Ok(())",
+        "        self.processes.insert(row, pid, unpublished.commit());\n        Ok(())",
+        "        self.processes.insert(row, pid, unpublished.commit());\n        self.map_kernel_pages_for_process(pid)?;\n        Ok(())",
         1,
     );
     assert_ne!(
@@ -10597,12 +10598,12 @@ fn init_row_builders_insert_only_after_all_fallible_steps() {
 
     let hoisted = manager.replacen(
         "        let thread =\n            self.create_main_thread_with_sp(&mut *process, stack_top, VirtAddr::new(initial_rsp))?;",
-        "        self.processes.insert(pid, unpublished.commit());\n        let thread =\n            self.create_main_thread_with_sp(&mut *process, stack_top, VirtAddr::new(initial_rsp))?;",
+        "        self.processes.insert(row, pid, unpublished.commit());\n        let thread =\n            self.create_main_thread_with_sp(&mut *process, stack_top, VirtAddr::new(initial_rsp))?;",
         1,
     );
     assert_ne!(hoisted, manager, "init-row insert hoist anchor");
     let moved = hoisted.replacen(
-        "        self.processes.insert(pid, unpublished.commit());\n        Ok(())",
+        "        self.processes.insert(row, pid, unpublished.commit());\n        Ok(())",
         "        Ok(())",
         1,
     );
@@ -18922,8 +18923,8 @@ fn fallible_process_construction_holds_unpublished_ownership() {
     // Insert the row without disarming the guard: the guard would then release
     // an address space a live row already owns.
     let uncommitted = manager.replacen(
-        "self.processes.insert(pid, unpublished.commit());",
-        "self.processes.insert(pid, unpublished.as_mut().clone_shape());",
+        "self.processes.insert(row, pid, unpublished.commit());",
+        "self.processes.insert(row, pid, unpublished.as_mut().clone_shape());",
         1,
     );
     assert_ne!(uncommitted, manager, "guard-commit removal anchor");

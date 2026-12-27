@@ -4,6 +4,10 @@ use crate::{
     ext2::*,
 };
 use std::sync::{Arc, Mutex};
+
+fn find_entry<'a>(data: &'a [u8], name: &str) -> Option<dir::RawEntry<'a>> {
+    dir::raw_entries(data).find(|entry| entry.name == name.as_bytes())
+}
 struct Disk(Arc<Mutex<Vec<u8>>>);
 impl BlockDevice for Disk {
     fn read_block(&self, b: u64, out: &mut [u8]) -> Result<(), BlockError> {

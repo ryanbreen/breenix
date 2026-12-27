@@ -404,6 +404,26 @@ fn pipe_creation_reserves_both_ends_before_returning_them() {
     assert!(std::sync::Arc::ptr_eq(&read, &write));
 }
 
+/// An exit cannot be refused, so a thread lets go of its descriptors with no
+/// memory: a table of its own gives up its entries, and one shared with
+/// CLONE_FILES is changed for the closed table.
+#[test]
+fn an_exit_takes_its_descriptors_with_no_memory() {
+    use crate::fd::{FdKind, FdTable};
+    let _ = FdTable::closed();
+    let mut table = FdTable::new();
+    table.set_limit(1024);
+    table.alloc_at_least(300, FdKind::StdIo(1)).unwrap();
+    let taken = with_budget(0, || table.take_all());
+    assert_eq!(taken.map(|(fd, _)| fd).collect::<Vec<_>>(), [0, 1, 2, 300]);
+    for mut table in [table, with_budget(0, FdTable::closed)] {
+        // A sibling's setrlimit(2) reaches the row until it is reaped.
+        table.set_limit(1024);
+        assert_eq!(table.open_fd_count(), 0);
+        assert!(table.alloc(FdKind::StdIo(0)).is_err());
+    }
+}
+
 /// #3371 second review, Majors 2 and 4, DEV-101(5): once exec's kill has
 /// marked a thread of the process, that thread cannot add to the
 /// descriptor table. Exec's unshare room, checked at the kill, then still

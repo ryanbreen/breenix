@@ -22,6 +22,7 @@ pub mod namespaces;
 pub mod persona;
 pub mod privilege;
 pub mod process;
+mod rows;
 pub mod seccomp;
 #[cfg(target_arch = "aarch64")]
 pub(crate) mod stage;
@@ -418,6 +419,8 @@ fn note_blocking_process_manager_acquisition() {
 
 /// Initialize the process management system
 pub fn init() {
+    // Made now, so that no exit has to allocate it.
+    let _ = crate::ipc::fd::FdTable::closed();
     let manager = ProcessManager::new();
     *PROCESS_MANAGER.lock() = Some(manager);
     log::info!("Process management initialized");

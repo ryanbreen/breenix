@@ -867,15 +867,6 @@
    "reason": "Each push and resize follows a try_reserve of its full length in the same function."
   },
   {
-   "file": "kernel/src/fs/attrs.rs",
-   "owner": "E1-14",
-   "error": "ENOMEM",
-   "rollback": "before the dentry, fd or lock is published",
-   "functions": [
-    "MountFlags::options"
-   ]
-  },
-  {
    "file": "kernel/src/fs/breenfs/boot.rs",
    "owner": "E1-15",
    "error": "ENOMEM: ops::Error::ENOMEM, or a btree/txn/commit read failure with cause Allocation, which maps to ENOMEM and is not a metadata failure",
@@ -1807,16 +1798,6 @@
    "status": "converted"
   },
   {
-   "file": "kernel/src/fs/ext2/dir.rs",
-   "owner": "E1-15",
-   "error": "ENOMEM through ext2/errno.rs (\"No memory for ...\"), or BlockError::OutOfMemory",
-   "rollback": "before the operation's first disk write (activation, bitmap, inode or directory block): plans, copies and batches are reserved first; a refused reclaim batch retries",
-   "functions": [
-    "parse_directory"
-   ],
-   "status": "converted"
-  },
-  {
    "file": "kernel/src/fs/ext2/directory_extension.rs",
    "owner": "E1-15",
    "error": "ENOMEM through ext2/errno.rs (\"No memory for ...\"), or BlockError::OutOfMemory",
@@ -2410,11 +2391,13 @@
    "file": "kernel/src/fs/ufs/mounts_line.rs",
    "owner": "E1-14",
    "error": "ENOMEM",
-   "rollback": "before the dentry, fd or lock is published",
+   "rollback": "discard the unpublished diagnostic output",
    "functions": [
-    "format_mount_line",
-    "format_mount_line::append_field"
-   ]
+    "push_mount_line",
+    "push_mount_line::append_field"
+   ],
+   "status": "converted",
+   "reason": "push_mount_line reserves four bytes for each byte of both fields, the most an escape takes, and the rest of the line."
   },
   {
    "file": "kernel/src/fs/ufs/node_gates.rs",
@@ -2536,9 +2519,7 @@
    "error": "ENOMEM",
    "rollback": "discard the unpublished diagnostic output",
    "functions": [
-    "get_mount_info",
-    "mounts_text",
-    "storage_mounts"
+    "get_mount_info"
    ],
    "reason": "These VFS-owned mount snapshots allocate while serving procfs and retain E1-14 ownership under DEV-69."
   },
@@ -2617,10 +2598,11 @@
    "functions": [
     "bind_source",
     "info_rows",
-    "mount_point"
+    "mount_point",
+    "storage_mounts"
    ],
    "status": "converted",
-   "reason": "Each copy reserves its exact length, and info_rows reserves a row for every entry under the table's lock."
+   "reason": "Each copy reserves its exact length, and info_rows and storage_mounts reserve a row for every entry under the table's lock."
   },
   {
    "file": "kernel/src/fs/vfs/mount_ops.rs",
@@ -4161,7 +4143,6 @@
     "FdTable::from_inner",
     "FdTableInner::close_cloexec",
     "FdTableInner::reserve_slot",
-    "FdTableInner::take_all",
     "FdTableInner::try_reserve_slot",
     "FileDescriptor::with_flags"
    ]
@@ -5288,7 +5269,7 @@
     "ProcessManager::wait_children"
    ],
    "status": "converted",
-   "reason": "Rows, threads, names, limits, signal state, working directories and the scheduler copy are made fallibly before the row is inserted; parent children, the ready queue and the exec page-table list reserve before their pushes (push_reserved). The processes BTreeMap insert at publication has no fallible form until E1-21a (plan 14.4)."
+   "reason": "Rows, threads, names, limits, signal state, working directories and the scheduler copy are made fallibly before the row is inserted; parent children, the ready queue and the exec page-table list reserve before their pushes (push_reserved). The row's own room is reserved before the row is published (process::rows::Rows)."
   },
   {
    "file": "kernel/src/process/manager.rs",
@@ -5300,7 +5281,7 @@
     "ProcessManager::exec_take_over_group",
     "ProcessManager::settle_exit_children"
    ],
-   "reason": "E1-13b: the exit path builds no list. A row's children are list nodes fork reserves before it publishes the child (ChildList::try_reserve_one), so an exit's adoption and exec's takeover of the leader's children relink nodes (ChildList::append) and allocate nothing; the orphaned groups are marked on their members and taken one per hold (take_orphaned_group); the group kill marks its peers in place and kills them with a cursor walk in PID order (next_group_peer_to_end). The takeover's re-keying insert into the processes BTreeMap has no fallible form until E1-21a (plan 14.4), as for the other process-table inserts."
+   "reason": "E1-13b: the exit path builds no list. A row's children are list nodes fork reserves before it publishes the child (ChildList::try_reserve_one), so an exit's adoption and exec's takeover of the leader's children relink nodes (ChildList::append) and allocate nothing; the orphaned groups are marked on their members and taken one per hold (take_orphaned_group); the group kill marks its peers in place and kills them with a cursor walk in PID order (next_group_peer_to_end). The takeover puts the row back in its own box, in the room its removal left (Rows::put)."
   },
   {
    "file": "kernel/src/process/manager.rs",
@@ -5341,6 +5322,17 @@
    ],
    "status": "converted",
    "reason": "parent_ended reserves the room in its queue with try_reserve before it pushes."
+  },
+  {
+   "file": "kernel/src/process/rows.rs",
+   "owner": "E1-13",
+   "error": "ENOMEM",
+   "rollback": "before the process, thread or signal is published or the TID is written",
+   "functions": [
+    "Rows::put"
+   ],
+   "status": "converted",
+   "reason": "Rows::reserve takes the table's room and the row's box before anything is published. put writes into that room, or into the room Rows::take left."
   },
   {
    "file": "kernel/src/process/seccomp.rs",

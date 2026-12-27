@@ -304,7 +304,7 @@ fn info(fd: HeldFd) -> Result<Vec<u8>, u64> {
 pub(super) fn own_mounts() -> Result<Vec<u8>, u64> {
     match super::current_pid() {
         Some(pid) => read(pid, Hold::Mounts),
-        None => Ok(mount::mounts_text(mount::INITIAL, b"/")),
+        None => mount::mounts_text(mount::INITIAL, b"/").map_err(|e| e.0 as u64),
     }
 }
 
@@ -349,10 +349,8 @@ pub(super) fn read(pid: u64, h: Hold) -> Result<Vec<u8>, u64> {
                 (process.cwd.root_dir(), process.namespaces.space())
             };
             let (space, root) = namei::placed(&root, space)?;
-            if h == Hold::Mounts {
-                return Ok(mount::mounts_text(space, &root));
-            }
-            mount_ops::info(space, &root).map_err(|e| e.0 as u64)
+            let text = if h == Hold::Mounts { mount::mounts_text(space, &root) } else { mount_ops::info(space, &root) };
+            text.map_err(|e| e.0 as u64)
         }
         // proc_pid_statm(5), in pages. lib and dt are obsolete.
         Hold::Statm => {

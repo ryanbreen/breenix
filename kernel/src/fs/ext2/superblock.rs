@@ -114,7 +114,6 @@ impl Ext2Superblock {
         let superblock: Ext2Superblock =
             unsafe { core::ptr::read_unaligned(sb_bytes.as_ptr() as *const Ext2Superblock) };
 
-        // Validate the magic number
         if !superblock.is_valid() {
             return Err(BlockError::IoError);
         }
@@ -122,13 +121,21 @@ impl Ext2Superblock {
         Ok(superblock)
     }
 
-    /// Validate magic number
-    ///
-    /// # Returns
-    /// * `true` - Valid ext2 filesystem (magic = 0xEF53)
-    /// * `false` - Invalid or corrupted filesystem
+    /// Whether this is an ext2 superblock whose sizes the driver can work
+    /// with. The rest of the driver divides by them and indexes with them
+    /// unchecked, so each mount asks this first:
+    /// - blocks of 1, 2, or 4 KiB;
+    /// - in a group, no more blocks and inodes than its two bitmaps, a block
+    ///   each, have bits, and not none;
+    /// - inodes of at least 128 bytes that do not cross a block's end.
     pub fn is_valid(&self) -> bool {
-        self.s_magic == EXT2_SUPER_MAGIC
+        self.s_magic == EXT2_SUPER_MAGIC && self.s_log_block_size <= 2 && {
+            let bitmap = 1..=8 * self.block_size() as u32;
+            bitmap.contains(&{ self.s_blocks_per_group })
+                && bitmap.contains(&{ self.s_inodes_per_group })
+                && (128..=self.block_size()).contains(&self.inode_size())
+                && self.inode_size().is_power_of_two()
+        }
     }
 
     /// Calculate block size in bytes
@@ -150,7 +157,7 @@ impl Ext2Superblock {
     /// # Returns
     /// Number of block groups in the filesystem
     pub fn block_group_count(&self) -> u32 {
-        (self.s_blocks_count + self.s_blocks_per_group - 1) / self.s_blocks_per_group
+        { self.s_blocks_count }.div_ceil(self.s_blocks_per_group)
     }
 
     /// Calculate inode size (128 for rev 0, s_inode_size for rev 1+)

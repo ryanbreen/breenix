@@ -341,8 +341,11 @@ pub fn sys_clone_thread(
         return SyscallResult::Err(super::errno::EINVAL as u64);
     }
 
-    // Room in its creator's children for a new process, before the
-    // descriptor table is borrowed below.
+    // Room for the row, and in its creator's children for a new process,
+    // before the descriptor table is borrowed below.
+    let Ok(row) = manager.reserve_row() else {
+        return SyscallResult::Err(super::errno::ENOMEM as u64);
+    };
     if flags & CLONE_THREAD == 0 {
         let parent = manager.get_process_mut(parent_pid)
             .expect("parent remains present under PM during clone");
@@ -699,7 +702,7 @@ pub fn sys_clone_thread(
         space.add_row();
     }
     child_process.exit_reclaim_room = Some(reclaim_room);
-    manager.insert_process(child_pid, child_process);
+    manager.insert_process(row, child_pid, child_process);
 
     // Publication is complete only after the row exists. Make both the row and
     // its main thread runnable while the same process-manager guard is held.

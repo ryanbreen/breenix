@@ -187,9 +187,11 @@ pub fn get_block_num<B: BlockDevice + ?Sized>(
     let second_level_index = (index_in_triple / ptrs_per_block) % ptrs_per_block;
     let third_level_index = index_in_triple % ptrs_per_block;
 
-    // Read first-level indirect block
+    // Read first-level indirect block. Block numbers go on past the last one
+    // it reaches, and a damaged inode's size can too.
     let first_level_blocks = read_indirect_block(device, triple_indirect_ptr, block_size)?;
-    let second_level_ptr = first_level_blocks[first_level_index as usize];
+    let second_level_ptr =
+        *first_level_blocks.get(first_level_index as usize).ok_or(BlockError::OutOfBounds)?;
     if second_level_ptr == 0 {
         return Ok(None); // Sparse hole
     }
@@ -400,10 +402,12 @@ pub fn read_file_range<B: BlockDevice + ?Sized>(
         return Err(BlockError::IoError);
     }
 
-    let start_block = (offset / block_size as u64) as u32;
     let offset_in_first_block = (offset % block_size as u64) as usize;
     let end_offset = offset + actual_length as u64;
-    let end_block = ((end_offset + block_size as u64 - 1) / block_size as u64) as u32;
+    // A damaged inode's size can lie past the last block a number names.
+    let end_block =
+        u32::try_from(end_offset.div_ceil(block_size as u64)).map_err(|_| BlockError::OutOfBounds)?;
+    let start_block = (offset / block_size as u64) as u32;
     let ptrs_per_block = (block_size / 4) as u32;
     let i_block = unsafe { core::ptr::read_unaligned(core::ptr::addr_of!(inode.i_block)) };
     let single_indirect_cache = if end_block > DIRECT_BLOCKS && i_block[SINGLE_INDIRECT] != 0 {

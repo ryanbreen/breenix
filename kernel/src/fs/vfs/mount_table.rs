@@ -581,7 +581,7 @@ impl<B> MountTable<B> {
     }
 }
 
-fn copy_bytes(bytes: &[u8]) -> Result<Vec<u8>, Errno> {
+pub fn copy_bytes(bytes: &[u8]) -> Result<Vec<u8>, Errno> {
     let mut copy = Vec::new();
     copy.try_reserve_exact(bytes.len()).map_err(|_| Errno(ENOMEM))?;
     copy.extend_from_slice(bytes);
@@ -606,9 +606,9 @@ fn within(path: &[u8], prefix: &[u8]) -> bool {
 }
 
 /// Render the backend's retained first cause in /proc/mounts options.
-pub fn append_failure_options(options: &mut alloc::string::String, failure: Option<(&'static str, i32)>) {
-    use core::fmt::Write;
-    if let Some((branch, errno)) = failure {
-        write!(options, ",failure={branch},failure_errno={errno}").expect("string write");
+pub fn append_failure_options(options: &mut impl core::fmt::Write, failure: Option<(&'static str, i32)>) -> core::fmt::Result {
+    match failure {
+        Some((branch, errno)) => write!(options, ",failure={branch},failure_errno={errno}"),
+        None => Ok(()),
     }
 }
