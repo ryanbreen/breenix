@@ -134,12 +134,13 @@ artifact is `libbobj.rlib`.
 ## Update a running box's programs
 
 `sync-userland` puts programs on a running box without a restart. It does not run suites.
-Run it from a Breenix checkout, with the Wonderland repository beside the main one:
+Run it from a Breenix checkout, with the Wonderland and Gus Kit repositories beside the main one:
 
 ```sh
 bdev --host arm64-dev sync-userland ls sort
 bdev --host arm64-dev sync-userland
 bdev --host arm64-dev sync-userland --wonderland ~/code/wonderland.worktrees/my-topic ls
+bdev --host arm64-dev sync-userland --guskit ~/code/guskit.worktrees/my-topic guskit
 bdev --host arm64-dev sync-userland --commit origin/main
 bdev --host arm64-dev sync-userland --status
 ```
@@ -151,8 +152,9 @@ profile section for one package counts as a change of that package. The list of 
 a new or removed entry of `[workspace.dependencies]` count for nothing, because the packages
 that they concern change too. Any other change there takes every program.
 `--wonderland` is another branch or commit, or the path of a checkout, whose commit it
-takes. Commit first, because the box records what it runs. No commit in Breenix is
-involved: these syncs build with the libbreenix of the Breenix commit that the box's
+takes. Commit first, because the box records what it runs. `--guskit` is the same for Gus Kit,
+and a sync without names takes `guskit` when its commit differs from the box's. No commit in
+Breenix is involved: these syncs build with the libbreenix of the Breenix commit that the box's
 userland is already at.
 
 `--commit REF` moves the box's whole userland to another Breenix commit, merged or not,
@@ -167,8 +169,8 @@ Wonderland's text orders, where the box lacks one or has another.
 At its end a sync names each process that still runs a replaced file, a program or a
 library, and `--status` lists them under `outdated`. Restart those to use the new files.
 
-Wonderland names the oldest Breenix it needs, in `libs/libbreenix/Cargo.toml`. The sync
-stops, before it builds, if the box's kernel or the libbreenix to build with is older.
+Wonderland names the oldest Breenix it needs, in `libs/libbreenix/Cargo.toml`, and Gus Kit in
+`app/Cargo.toml`. The sync stops, before it builds, if the box's kernel or the libbreenix to build with is older.
 Serialize these runs with other users of the box, as for `sync`.
 
 1. It reads the box's record, and the commit of its kernel: `vm/source-commit` beside
@@ -230,7 +232,7 @@ A userland sync sends no source. `test` sends its own, and `build` needs a `sync
 The record is `/var/lib/btest/userland-sync.json`. It is separate from btest's
 `installed.json`, whose readers expect one history per package. It holds the
 image's commit, the userland's Breenix commit, the Wonderland commit and version of each
-program (`programs`, and `wonderland` for those not listed), and each sync's changes with
+program (`programs`, and `wonderland` for those not listed), Gus Kit's commit (`guskit`), and each sync's changes with
 the name, path, and the old and new file's device, inode, SHA-256, mode, and owner. Only records are in
 `/var/lib/btest`, which can be on another mount than the programs. Another system image starts
 a new record, and a new kernel alone does not. In a name that is not UTF-8, the record writes each stray byte as the

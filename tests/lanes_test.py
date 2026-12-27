@@ -149,6 +149,23 @@ class LanesTest(unittest.TestCase):
             move('main')
         self.assertEqual(((at / 'cat').read_text(), (at / 'tar').stat().st_mtime_ns), ('three', same))
 
+    def test_gus_kit_comes_from_the_repository_beside_the_main_checkout(self):
+        kit, at = self.repo.parent / 'guskit', self.repo / 'guskit'
+        at.symlink_to('build/guskit')
+        def commit(text):
+            (kit / 'app').mkdir(parents=True, exist_ok=True)
+            (kit / 'app/main.rs').write_text(text)
+            for words in (['init', '--quiet', '-b', 'main'], ['add', '.'],
+                          ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '--quiet', '-m', 'x']):
+                subprocess.run(['git', '-C', kit, *words], check=True)
+            return subprocess.check_output(['git', '-C', kit, 'rev-parse', 'HEAD'], text=True).strip()
+        def move(*name):
+            return subprocess.check_output([self.repo / 'scripts/lanes.py', 'guskit', *name], text=True).strip()
+        old, new = commit('one'), commit('two')
+        self.assertEqual((move(), (at / 'app/main.rs').read_text()), (new, 'two'))
+        self.assertEqual((move(old), (at / 'app/main.rs').read_text()), (old, 'one'))
+        self.assertEqual(move(str(kit)), new)
+
 
 if __name__ == '__main__':
     unittest.main()

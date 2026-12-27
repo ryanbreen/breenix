@@ -39,14 +39,16 @@ def digest(path):
 
 
 def tracked(repo, *paths):
-    """The names of the files at `paths`, with Wonderland's for the links that lead to its worktree."""
+    """The names of the files at `paths`, with Wonderland's and Gus Kit's for the links that lead to their worktrees."""
     def listed(folder, paths):
         return subprocess.check_output(['git', '-C', str(folder), 'ls-files', '-z', '--', *paths]).split(b'\0')
     links = [name for name in ('userland', 'libs/libvt') if (repo / name).is_symlink()]
-    names = {name for name in listed(repo, paths) if name and os.fsdecode(name) not in links}
+    names = {name for name in listed(repo, paths) if name and os.fsdecode(name) not in [*links, 'guskit']}
     if links:
         # Cargo adds the libraries of Breenix's libbreenix to its lock file.
         names |= set(filter(None, listed(repo / 'build/wonderland', links))) - {b'userland/Cargo.lock'}
+    if (repo / 'guskit').is_symlink():
+        names |= {b'guskit/' + name for name in listed(repo / 'build/guskit', ['app', 'libs']) if name}
     return sorted(names)
 
 
@@ -407,6 +409,8 @@ def main():
     repo, logs = map(Path, arguments[1:] if metal else arguments)
     if (repo / 'userland').is_symlink() and not (repo / 'userland').exists():
         subprocess.run([str(repo / 'scripts/lanes.py'), 'wonderland'], check=True)
+    if (repo / 'guskit').is_symlink() and not (repo / 'guskit').exists():
+        subprocess.run([str(repo / 'scripts/lanes.py'), 'guskit'], check=True)
     if metal and sys.platform == 'darwin':
         # No Linux mount namespaces on macOS. One private, clean build, with
         # the same warning refusal and disk builders, without publishing a

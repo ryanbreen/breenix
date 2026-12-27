@@ -1,0 +1,14 @@
+# The sizes and colors of the window manager's chrome, for a program that fits itself to them. bwm and its tests
+# compile the same file.
+[package]
+name = "bwm-look"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-2.0-only"
+description = "The look of bwm's chrome"
+
+[workspace]
+
+[lib]
+crate-type = ["rlib"]
+path = "../../userspace/programs/src/bwm/look.rs"

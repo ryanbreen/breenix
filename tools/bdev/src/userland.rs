@@ -1,11 +1,11 @@
-//! Update a box's userland in place, from a Breenix commit and a Wonderland one. The programs
+//! Update a box's userland in place, from a Breenix commit, a Wonderland one, and one of Gus Kit. The programs
 //! are built and laid out in a directory on the Mac, a whole userland by the image's own recipe
 //! up to where that makes the image. The files and links that differ from the box's /bin, /sbin,
 //! /usr, and /lib are renamed into the running root. The kernel keeps running, so a sync warns when
 //! its Breenix commit changes the kernel's inputs.
 
 use super::{checked, git, git_state, toolchain_arch, toolchain_id, BoxPaths, Metadata};
-use super::{TOOLCHAIN, USAGE, WONDERLAND, WORKSPACES};
+use super::{GUSKIT, GUSKIT_APP, TOOLCHAIN, USAGE, WONDERLAND, WORKSPACES};
 use crate::testing;
 use bsync::Result;
 use libjson::{json, FromJson, ToJson, Value};
@@ -191,6 +191,8 @@ pub(super) struct Sync {
     pub time_unix_ms: u64,
     /// The Wonderland commit of this sync's programs.
     pub wonderland: String,
+    /// The Gus Kit commit, unless this Breenix is from before Gus Kit had a repository of its own.
+    pub guskit: Option<String>,
     /// The programs this sync is limited to, and the paths of the text orders and fonts that go too.
     /// Such a sync leaves the box's commit alone.
     pub only: Vec<String>,
@@ -220,6 +222,8 @@ pub(super) struct Record {
     pub commit: Option<String>,
     /// The Wonderland commit of each program that `programs` does not list.
     pub wonderland: Option<String>,
+    /// The commit of a Gus Kit that `programs` does not list.
+    pub guskit: Option<String>,
     pub programs: BTreeMap<String, Program>,
     pub syncs: Vec<Sync>,
 }
@@ -236,6 +240,8 @@ pub(super) struct Outdated {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Program {
     pub wonderland: String,
+    /// Gus Kit's own commit, and none for another program.
+    pub guskit: Option<String>,
     pub version: String,
 }
 
@@ -244,14 +250,13 @@ type Read<T> = std::result::Result<T, libjson::Error>;
 read_from_json! {
     Change { name, path, old, new }
     Image { commit, root }
-    Program { wonderland, version }
+    Program { wonderland, guskit, version }
 }
 
 write_to_json! {
     Change { name, path, old, new }
     Image { commit, root }
-    Program { wonderland, version }
-    Record { image, commit, wonderland, programs, syncs }
+    Record { image, commit, wonderland, guskit, programs, syncs }
     Outdated { pid, name, files }
 }
 
@@ -307,6 +312,16 @@ impl ToJson for Entry {
     }
 }
 
+impl ToJson for Program {
+    fn to_json(&self) -> Value {
+        let mut program = json!({"wonderland": self.wonderland, "version": self.version});
+        if let Some(commit) = &self.guskit {
+            program["guskit"] = json!(commit);
+        }
+        program
+    }
+}
+
 /// Records from before the commands came from Wonderland's checkout say nothing of it.
 impl FromJson for Sync {
     fn from_json(mut value: Value) -> Read<Self> {
@@ -315,6 +330,7 @@ impl FromJson for Sync {
             previous_commit: value.take("previousCommit")?,
             time_unix_ms: value.take("timeUnixMs")?,
             wonderland: value.take::<Option<_>>("wonderland")?.unwrap_or_default(),
+            guskit: value.take("guskit")?,
             only: value.take("only")?,
             changes: value.take("changes")?,
         })
@@ -328,6 +344,7 @@ impl ToJson for Sync {
             "previousCommit": self.previous_commit,
             "timeUnixMs": self.time_unix_ms,
             "wonderland": self.wonderland,
+            "guskit": self.guskit,
             "only": self.only,
             "changes": self.changes,
         })
@@ -340,6 +357,7 @@ impl FromJson for Record {
             image: value.take("image")?,
             commit: value.take("commit")?,
             wonderland: value.take("wonderland")?,
+            guskit: value.take("guskit")?,
             programs: value.take::<Option<_>>("programs")?.unwrap_or_default(),
             syncs: value.take("syncs")?,
         })
@@ -1037,6 +1055,7 @@ impl Live<'_> {
                 },
                 // An image from before the commands came from Wonderland's checkout names none.
                 wonderland: named(GENERATION, "wonderland")?,
+                guskit: named(GENERATION, "guskit")?,
                 programs: BTreeMap::new(),
                 syncs: Vec::new(),
             })
@@ -1176,6 +1195,7 @@ impl Live<'_> {
         if sync.only.is_empty() {
             record.commit = Some(sync.commit.clone());
             record.wonderland = Some(sync.wonderland.clone());
+            record.guskit.clone_from(&sync.guskit);
             record.programs.clear();
         }
         record.programs.extend(programs);
@@ -1499,12 +1519,13 @@ fn embedded(source: &Path, directory: &str) -> Result<BTreeSet<String>> {
     Ok(found)
 }
 
-/// The programs of the commands' workspaces in `source` that an image has, by name. Without
+/// Gus Kit and the programs of the commands' workspaces in `source` that an image has, by name. Without
 /// `embeds`, their inputs lack the files that their sources embed, which take a while to find.
 pub(super) fn sources(source: &Path, embeds: bool) -> Result<BTreeMap<String, Source>> {
     let mut found = BTreeMap::new();
     let mut files: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for workspace in WORKSPACES {
+    let guskit = source.join(GUSKIT_APP).exists().then_some(GUSKIT_APP);
+    for workspace in WORKSPACES.into_iter().chain(guskit) {
         let metadata = Metadata::load(source, workspace)?;
         let directories = metadata.directories(source)?;
         let mut programs = Vec::new();
@@ -1625,6 +1646,18 @@ pub(super) fn changed_inputs(
     Ok(Some(found))
 }
 
+/// Whether the sources of Gus Kit differ between what the box has and `commit`. An image from before Gus Kit's own
+/// checkout names no commit of it, and then they do.
+pub(super) fn guskit_differs(source: &Path, record: &Record, commit: &str) -> Result<bool> {
+    let program = record.programs.get("guskit");
+    let from = program.and_then(|program| program.guskit.as_ref());
+    let Some(from) = from.or(record.guskit.as_ref()) else {
+        return Ok(true);
+    };
+    let args = ["diff", "--name-only", from, commit, "--", "app/src", "app/Cargo.toml", "libs/*.toml", "libs/*/src/*"];
+    Ok(!git(&source.join(GUSKIT), &args)?.is_empty())
+}
+
 /// The programs whose sources in Wonderland differ between what the box has and `commit`.
 pub(super) fn changed(
     source: &Path,
@@ -1635,7 +1668,7 @@ pub(super) fn changed(
     let wonderland = source.join(WONDERLAND);
     let mut known = BTreeMap::new();
     let mut names = Vec::new();
-    for (name, program) in sources {
+    for (name, program) in sources.iter().filter(|(name, _)| *name != "guskit") {
         let from = record.programs.get(name).map(|program| &program.wonderland);
         let from = from.or(record.wonderland.as_ref()).ok_or(
             "the box does not say which Wonderland commit its programs are from. \
@@ -1666,12 +1699,20 @@ pub(super) fn changed(
     Ok(names)
 }
 
-/// The Breenix commit that the manifest of Wonderland's placeholder for libbreenix names in
+/// The Breenix commit that a manifest, of Wonderland's placeholder for libbreenix or of Gus Kit, names in
 /// package.metadata. Cargo reads the manifest, so any TOML spelling counts.
-fn needed(repo: &Path, placeholder: &str) -> Result<Option<String>> {
+fn needed(repo: &Path, title: &str, text: &str) -> Result<Option<String>> {
     let package = tempfile::tempdir()?;
     let manifest = package.path().join("Cargo.toml");
-    fs::write(&manifest, placeholder)?;
+    // The package alone: its dependencies and programs are not in this directory.
+    let mut kept = true;
+    let of_package = text.split_inclusive('\n').filter(|line| {
+        if line.starts_with('[') {
+            kept = line.starts_with("[package");
+        }
+        kept
+    });
+    fs::write(&manifest, of_package.collect::<String>())?;
     fs::create_dir(package.path().join("src"))?;
     fs::write(package.path().join("src/lib.rs"), "")?;
     let mut command = Command::new("cargo");
@@ -1682,14 +1723,14 @@ fn needed(repo: &Path, placeholder: &str) -> Result<Option<String>> {
     match &metadata["packages"][0]["metadata"]["breenix"] {
         Value::Null => Ok(None),
         Value::String(commit) => Ok(Some(commit.clone())),
-        other => Err(format!("Wonderland needs Breenix {other}, which is not a commit").into()),
+        other => Err(format!("{title} needs Breenix {other}, which is not a commit").into()),
     }
 }
 
 /// Stop if the box's kernel, or the libbreenix to build with, is older than the Breenix
-/// commit that this Wonderland needs, which its placeholder for libbreenix names.
-pub(super) fn require(repo: &Path, placeholder: &str, kernel: &str, commit: &str) -> Result<()> {
-    let Some(needed) = needed(repo, placeholder)? else {
+/// commit that this Wonderland or this Gus Kit needs, which its manifest `text` names.
+pub(super) fn require(repo: &Path, title: &str, text: &str, kernel: &str, commit: &str) -> Result<()> {
+    let Some(needed) = needed(repo, title, text)? else {
         return Ok(());
     };
     let parts = [
@@ -1714,7 +1755,7 @@ pub(super) fn require(repo: &Path, placeholder: &str, kernel: &str, commit: &str
             Some(0) => {}
             Some(1) => {
                 return Err(format!(
-                    "this Wonderland needs Breenix {needed} or later, and {part} {has}. {remedy}"
+                    "this {title} needs Breenix {needed} or later, and {part} {has}. {remedy}"
                 )
                 .into())
             }
@@ -1781,6 +1822,7 @@ pub(super) enum Action {
         /// The Breenix commit, if not the one that the box's userland is at.
         commit: Option<String>,
         wonderland: String,
+        guskit: String,
         only: Vec<String>,
     },
     Status,
@@ -1792,7 +1834,7 @@ pub(super) fn parse(options: &[String]) -> Result<Action> {
         _ => {}
     }
     let mut commit = None;
-    let mut wonderland = None;
+    let (mut wonderland, mut guskit) = (None, None);
     let mut only = Vec::new();
     let mut words = options.iter().map(String::as_str);
     while let Some(word) = words.next() {
@@ -1803,19 +1845,24 @@ pub(super) fn parse(options: &[String]) -> Result<Action> {
         match word {
             "--commit" if commit.is_none() => commit = Some(value()?),
             "--wonderland" if wonderland.is_none() => wonderland = Some(value()?),
+            "--guskit" if guskit.is_none() => guskit = Some(value()?),
             flag if flag.is_empty() || flag.starts_with('-') => return Err(USAGE.into()),
             command => only.push(command.to_owned()),
         }
     }
-    let mut wonderland = wonderland.unwrap_or_else(|| "main".into());
-    if Path::new(&wonderland).is_dir() {
+    let named = |name: Option<String>| -> Result<String> {
+        let name = name.unwrap_or_else(|| "main".into());
+        if !Path::new(&name).is_dir() {
+            return Ok(name);
+        }
         // The checkout that builds has another working directory.
-        let path = fs::canonicalize(&wonderland)?.into_os_string();
-        wonderland = path.into_string().map_err(|_| "a path that is not UTF-8")?;
-    }
+        let path = fs::canonicalize(&name)?.into_os_string();
+        Ok(path.into_string().map_err(|_| "a path that is not UTF-8")?)
+    };
     Ok(Action::Sync {
         commit,
-        wonderland,
+        wonderland: named(wonderland)?,
+        guskit: named(guskit)?,
         only,
     })
 }
@@ -1878,7 +1925,7 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         })
     };
-    let (commit, wonderland, only) = match action {
+    let (commit, wonderland, guskit, only) = match action {
         Action::Status => {
             return on_box(&mut |live, image| {
                 let (record, pending) = live.record(&image)?;
@@ -1889,8 +1936,9 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
         Action::Sync {
             commit,
             wonderland,
+            guskit,
             only,
-        } => (commit, wonderland, only),
+        } => (commit, wonderland, guskit, only),
     };
     let whole = commit.is_some() && only.is_empty();
 
@@ -1965,7 +2013,23 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
     let wonderland = output(&source.join(WONDERLAND), &["rev-parse", "HEAD"])?;
     let placeholder = ["show", "HEAD:libs/libbreenix/Cargo.toml"];
     let placeholder = output(&source.join(WONDERLAND), &placeholder)?;
-    require(repo, &placeholder, &kernel, &commit)?;
+    require(repo, "Wonderland", &placeholder, &kernel, &commit)?;
+    // An older Breenix has Gus Kit among its own programs.
+    let guskit = if source.join("guskit").is_symlink() {
+        let words = ["scripts/lanes.py", "guskit", &guskit];
+        step(&source, &search_path(), None, &words)?;
+        Some(output(&source.join(GUSKIT), &["rev-parse", "HEAD"])?)
+    } else {
+        None
+    };
+    let guskit_fits = || -> Result<()> {
+        let manifest = ["show", "HEAD:app/Cargo.toml"];
+        let manifest = output(&source.join(GUSKIT), &manifest)?;
+        require(repo, "Gus Kit", &manifest, &kernel, &commit)
+    };
+    if guskit.is_some() && (whole || only.iter().any(|name| name == "guskit")) {
+        guskit_fits()?;
+    }
     // A sync of some programs brings the text orders and the fonts too, where the box's differ.
     let with_data = |mut only: Vec<String>| -> Result<Vec<String>> {
         for (path, file) in data(&source)? {
@@ -1987,9 +2051,19 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
         (found.map_err(|_| "a thread panicked")??, only, built?)
     } else {
         let sources = sources(&source, true)?;
-        let only = with_data(changed(&source, &record, &wonderland, &sources)?)?;
+        let mut only = changed(&source, &record, &wonderland, &sources)?;
+        if let Some(commit) = &guskit {
+            if guskit_differs(&source, &record, commit)? {
+                match guskit_fits() {
+                    Ok(()) => only.push("guskit".into()),
+                    // The commands can go out without it.
+                    Err(error) => eprintln!("bdev: Gus Kit stays as it is: {error}"),
+                }
+            }
+        }
+        let only = with_data(only)?;
         if only.is_empty() {
-            eprintln!("bdev: no program differs in Wonderland {wonderland}");
+            eprintln!("bdev: no program differs in Wonderland {wonderland} and Gus Kit");
             report(&record, None);
             return Ok(ExitCode::SUCCESS);
         }
@@ -2005,13 +2079,13 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
         .filter(|(name, _)| built(name))
         .map(|(name, Source { version, .. })| {
             let wonderland = wonderland.clone();
-            (
-                name,
-                Program {
-                    wonderland,
-                    version,
-                },
-            )
+            let guskit = guskit.clone().filter(|_| name == "guskit");
+            let program = Program {
+                wonderland,
+                guskit,
+                version,
+            };
+            (name, program)
         })
         .collect();
 
@@ -2055,6 +2129,7 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
                 .as_millis()
                 .try_into()?,
             wonderland: wonderland.clone(),
+            guskit: guskit.clone(),
             only: only.clone(),
             changes,
         };
@@ -2091,6 +2166,7 @@ fn report(record: &Record, sync: Option<&Sync>) {
         "image": record.image,
         "commit": record.commit,
         "wonderland": record.wonderland,
+        "guskit": record.guskit,
         "sync": sync,
     });
     print(&summary);
@@ -2105,6 +2181,7 @@ pub(super) fn status(record: &Record, pending: bool, outdated: &[Outdated]) -> V
         "image": record.image,
         "commit": record.commit,
         "wonderland": record.wonderland,
+        "guskit": record.guskit,
         "programs": record.programs,
         "sync": done.next(),
         "interrupted": interrupted,

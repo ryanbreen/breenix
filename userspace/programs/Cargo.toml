@@ -33,15 +33,12 @@ bu-accounts = { path = "../../userland/crates/bu-accounts" }
 bu-login = { path = "../../userland/crates/bu-login" }
 bu-shadow = { path = "../../userland/crates/bu-shadow" }
 bu-utmp = { path = "../../userland/crates/bu-utmp" }
-libcollab = { path = "../../libs/libcollab", features = ["net"] }
 smbfs = { path = "../../libs/smbfs" }
 libsmb = { path = "../../libs/libsmb" }
 ufs-abi = { path = "../../libs/ufs-abi" }
 libvt = { path = "../../libs/libvt" }
 libclipboard = { path = "../../libs/libclipboard" }
 libjson = { path = "../../libs/libjson" }
-# For Gus Kit alone, until its sources say libjson.
-serde_json = { package = "libjson-old-name", path = "../../libs/libjson/old-name" }
 libpixcheck = { path = "../../libs/libpixcheck" }
 libuitest = { path = "../../libs/libuitest" }
 # The font that libgfx draws; suite-breengel reads its cells as the reference.
@@ -55,7 +52,7 @@ libgfx = { path = "../../libs/libgfx" }
 libgfx-ref = { path = "../../libs/libgfx-ref" }
 libbui = { path = "../../libs/libbui" }
 libimg = { path = "../../libs/libimg" }
-# PNG encoding for suite expectations (B26) and Gus Kit file saves (DEV-116(3)).
+# PNG encoding for suite expectations (B26).
 libimg-encode = { path = "../../libs/libimg-encode" }
 libbsh = { path = "../../libs/libbsh" }
 # The splash's artwork, which the login screen continues (ruling DEV-657).
@@ -644,10 +641,6 @@ name = "bterm"
 path = "src/bterm.rs"
 
 [[bin]]
-name = "guskit"
-path = "src/guskit.rs"
-
-[[bin]]
 name = "bfontpicker"
 path = "src/bfontpicker.rs"
 
@@ -988,13 +981,6 @@ path = "src/rectangles.rs"
 name = "biconkit"
 path = "src/biconkit.rs"
 
-[[bin]]
-name = "collab-lan-host"
-path = "src/collab_lan_host.rs"
-
-[[bin]]
-name = "collab-lan-join"
-path = "src/collab_lan_join.rs"
 [[bin]]
 name = "suite-filesystem"
 path = "src/suite_filesystem.rs"

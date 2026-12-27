@@ -8,6 +8,7 @@
 #   - rust-fork/library (forked Rust std with target_os = "breenix")
 #   - libs/libbreenix-libc (provides libc.a for std's Unix PAL)
 #   - build/wonderland (the commands of userland/; scripts/lanes.py wonderland moves it)
+#   - build/guskit (Gus Kit, where guskit leads; scripts/lanes.py guskit moves it)
 #
 # Environment:
 #   BREENIX_RUST_FORK_LIBRARY  Override the forked Rust library path
@@ -27,7 +28,7 @@
 #   ./userspace/programs/build.sh                  # x86_64 (default)
 #   ./userspace/programs/build.sh --arch aarch64   # aarch64
 #   ./userspace/programs/build.sh --arch aarch64 -p NAME [-p NAME...] [--stage DIR]
-#     Build only the named programs, of userland/, userspace/commands, or userspace/programs,
+#     Build only the named programs, of userland/, userspace/commands, userspace/programs, or Gus Kit,
 #     and what they depend on, without installing them for an image. --stage copies each to DIR, as the image names it.
 #   ./userspace/programs/build.sh --arch aarch64 --stage DIR
 #     Build all that an image installs into DIR, and leave the installed programs as they are.
@@ -63,8 +64,9 @@ set -e
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-# A new checkout has no commands yet.
+# A new checkout has no commands and no Gus Kit yet.
 [ -e "$PROJECT_ROOT/userland/Cargo.toml" ] || "$PROJECT_ROOT/scripts/lanes.py" wonderland >&2
+[ -e "$PROJECT_ROOT/guskit/app/Cargo.toml" ] || "$PROJECT_ROOT/scripts/lanes.py" guskit >&2
 
 # One run of this script per checkout at a time. Each run rebuilds
 # libs/libbreenix-libc, and cargo republishes the uncleaned libc.a (with
@@ -689,6 +691,12 @@ build_programs() {
     cargo build "${CARGO_LOCK[@]}" --release --target "$TARGET_JSON" "${LEGACY_GRAPHICS_FEATURES[@]}" "$@"
 }
 
+# Gus Kit's checkout is a workspace of its own, whose profile is the one of this directory.
+build_guskit() {
+    cargo build --manifest-path "$PROJECT_ROOT/guskit/app/Cargo.toml" --release \
+        --target-dir "$SCRIPT_DIR/target" --target "$TARGET_JSON" "$@"
+}
+
 # Make each call that build_plan.py printed.
 build_plan() {
     local group names name bins
@@ -699,6 +707,7 @@ build_plan() {
         done
         case "$group" in
             programs) build_programs ${bins[@]+"${bins[@]}"} || return 1 ;;
+            guskit/app) build_guskit "${bins[@]}" || return 1 ;;
             # shellcheck disable=SC2086 # The names are separated by spaces.
             userland | userspace/commands) build_packages "$group" release $names || return 1 ;;
             # A separate Cargo invocation, so feature unification cannot enable
@@ -902,7 +911,7 @@ if [[ ${#NAMED[@]} -gt 0 ]]; then
         mkdir -p "$STAGE"
         while read -r group names; do
             built="$SCRIPT_DIR/target/$TARGET_DIR/release"
-            [[ -z "$DEV_BASE" || "$group" == programs || "$group" == artifacts ]] || built="$DEV_BASE"
+            [[ -z "$DEV_BASE" || "$group" != user* ]] || built="$DEV_BASE"
             for name in $names; do
                 installed="$name"
                 # As STD_BINARIES below has it.
@@ -941,12 +950,16 @@ for source in "$PROJECT_ROOT/userspace/utilities"/*.c; do
 done
 
 take_plan
-# Ordinary seeds install each command package.
+# Ordinary seeds install each command package, and Gus Kit's programs.
 USERLAND_BINS=()
+GUSKIT_BINS=()
 while read -r group names; do
     if [[ "$group" == userland || "$group" == userspace/commands ]]; then
         # shellcheck disable=SC2206 # The names are separated by spaces.
         USERLAND_BINS+=($names)
+    elif [[ "$group" == guskit/app ]]; then
+        # shellcheck disable=SC2206 # The names are separated by spaces.
+        GUSKIT_BINS+=($names)
     fi
 done <<< "$WHOLE_PLAN"
 
@@ -1238,9 +1251,6 @@ STD_BINARIES=(
     "blog"
     "bfontpicker"
     "bfiles"
-    "collab-lan-host"
-    "collab-lan-join"
-    "guskit"
     "blauncher"
     "bprefs"
     "bprefs-helper"
@@ -1273,7 +1283,7 @@ if missing:
 ' "$SCRIPT_DIR/Cargo.toml" "${STD_BINARIES[@]}"
 
 # Each -p build above checks the command package against its own workspace.
-STD_BINARIES+=("${USERLAND_BINS[@]}")
+STD_BINARIES+=("${USERLAND_BINS[@]}" "${GUSKIT_BINS[@]}")
 
 # Check producer names before copying outputs into the shared ELF directory.
 SEEN_NAMES="$UTILITY_NAMES "

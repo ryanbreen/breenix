@@ -19,7 +19,6 @@ target/
 /libs/arm64-boot-contract/Cargo.lock
 /libs/breenix-logo/Cargo.lock
 /libs/libclipboard/Cargo.lock
-/libs/libcollab/Cargo.lock
 /libs/libsmb/Cargo.lock
 /libs/smbfs/Cargo.lock
 /libs/tiered_allocator/

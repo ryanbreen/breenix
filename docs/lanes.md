@@ -30,6 +30,9 @@ to the branch, commit, or path that `--wonderland` names. Only the files that di
 Cargo compiles only the commands they reach. `scripts/lanes.py wonderland [NAME]` does it in another
 checkout. Wonderland is the repository beside the main checkout, or the one `WONDERLAND` names.
 
+[Gus Kit](https://github.com/ryanbreen/guskit) works the same way: `build/guskit`, `--guskit`,
+`scripts/lanes.py guskit [NAME]`, and `GUSKIT`.
+
 A new kernel needs no programs: `scripts/devvm.sh kernel` builds the dev VM's
 ([dev-vm.md](dev-vm.md#change-the-kernel)), and `scripts/metal/metal-build-local --kernel-only`
 builds the R240's ([metal/README.md](metal/README.md#kernel-flash-and-usr-replacement)).

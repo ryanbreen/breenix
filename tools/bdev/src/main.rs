@@ -48,12 +48,15 @@ const SSH: &str = "/usr/bin/ssh";
 const STAMP: &str = ".btest-tree.json";
 const TOOLCHAIN: &str = "/opt/breenix/rust";
 const USAGE: &str =
-    "usage: bdev [--config FILE | --host ALIAS] test [--links DIR] <prog>... | test --changed [--base REF]\n       bdev --host ALIAS sync [--delete] | build PACKAGE\n       bdev --host ALIAS sync-userland [COMMAND]... [--wonderland PATH|REF] [--commit REF] | sync-userland --status\n       bdev --host USER@HOST --source /BOX/SOURCE --cache /BOX/CACHE sync [--delete] | build PACKAGE";
+    "usage: bdev [--config FILE | --host ALIAS] test [--links DIR] <prog>... | test --changed [--base REF]\n       bdev --host ALIAS sync [--delete] | build PACKAGE\n       bdev --host ALIAS sync-userland [COMMAND]... [--wonderland PATH|REF] [--guskit PATH|REF] [--commit REF] | sync-userland --status\n       bdev --host USER@HOST --source /BOX/SOURCE --cache /BOX/CACHE sync [--delete] | build PACKAGE";
 
 /// The workspaces of the commands: Wonderland's, and Breenix's own.
 const WORKSPACES: [&str; 2] = ["userland", "userspace/commands"];
 /// The Wonderland worktree that userland and libs/libvt lead to (scripts/lanes.py).
 const WONDERLAND: &str = "build/wonderland";
+/// Gus Kit's worktree, where the link guskit leads, and its program's workspace.
+const GUSKIT: &str = "build/guskit";
+const GUSKIT_APP: &str = "guskit/app";
 
 read_from_json! {
     Metadata { packages, resolve }

@@ -14,7 +14,8 @@ fork=$(scripts/rust-fork.sh e6-library)
 # Files keep their times, so Cargo compiles what changed here since the last run.
 rsync -a --delete --relative --exclude target --exclude .git --exclude '*.elf' \
     .cargo rust-toolchain.toml rust-fork.toml aarch64-breenix.json toolchain/targets/e6 scripts libs \
-    userland build/wonderland/userland build/wonderland/libs userspace/programs userspace/commands \
+    userland build/wonderland/userland build/wonderland/libs guskit build/guskit \
+    userspace/programs userspace/commands \
     userspace/sdk-suite/hello.c "$root/"
 # bdev's snapshot of the pinned library is rust-fork-e6, and devvm's is rust-fork.
 rsync -a --delete "$(dirname "$fork")/" "$root/rust-fork"

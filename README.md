@@ -29,10 +29,12 @@ through, then check that everything BreenFS said was saved is still there.
 
 The desktop is ours too. [BreenGL](docs/gui/breengel.md) draws it, and
 [`bwm`](docs/gui/bwm.md) manages the windows. There's a terminal, an app
-launcher, Preferences, and Gus Kit, a drawing app.
+launcher, and Preferences.
 
-Gus Kit is extensively tested by my son, and it passes his eye test. He and I
-are its entire global power user community. We hold user group meetings.
+Two projects began in this repository, and now have their own:
+[Wonderland](https://github.com/ryanbreen/wonderland), the commands, and
+[Gus Kit](https://github.com/ryanbreen/guskit), a drawing app. Both target Breenix,
+and its images hold them.
 
 ![The blauncher app launcher open over the desktop](docs/images/desktop/launcher.png)
 
@@ -148,6 +150,11 @@ main branch in `build/wonderland`, where `userland` and `libs/libvt` lead.
 checkout's. Wonderland's `libs/libbreenix/Cargo.toml` names the oldest Breenix
 commit its commands need, so when work changes both, land Breenix's part first.
 
+[Gus Kit](https://github.com/ryanbreen/guskit) works the same way: clone it beside this
+repository, or set `GUSKIT` to its path. Its worktree is `build/guskit`, where `guskit`
+leads, `scripts/lanes.py guskit REF` moves it, and its `app/Cargo.toml` names the oldest
+Breenix commit it needs.
+
 ### QEMU
 
 Build the production kernel and userspace image without starting a VM, then
@@ -240,6 +247,7 @@ an ext2 image. An application can build outside the Breenix source tree.
 | `libs/` | Syscall wrappers, C library, graphics, and UI libraries |
 | `userspace/` | System programs, desktop apps, the `bbench` benchmarks, and guest suites |
 | `userland` | Commands, including the shell and the SSH server: a link to a Wonderland checkout |
+| `guskit` | Gus Kit, the drawing app: a link to its checkout |
 | `toolchain/` | Native C toolchain and its test corpus |
 | `sdk/` | SDK builder, drivers, templates, and tests |
 | `parallels-loader/` | ARM64 UEFI loader |
@@ -283,10 +291,11 @@ Programs you write for Breenix are yours, under any license you like.
 [EXCEPTIONS.md](EXCEPTIONS.md) says so properly.
 
 Wonderland and its terminal library, libvt, are MIT OR Apache-2.0, with notices of their
-own.
+own, and so is Gus Kit.
 [Wonderland's](https://github.com/ryanbreen/wonderland/blob/main/NOTICE) ·
 [its commands'](https://github.com/ryanbreen/wonderland/blob/main/userland/NOTICE) ·
-[libvt's](https://github.com/ryanbreen/wonderland/blob/main/libs/libvt/NOTICE)
+[libvt's](https://github.com/ryanbreen/wonderland/blob/main/libs/libvt/NOTICE) ·
+[Gus Kit's](https://github.com/ryanbreen/guskit/blob/main/NOTICE)
 
 ### Why the GPL
 

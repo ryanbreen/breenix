@@ -419,77 +419,6 @@ fn path_dependencies_except(manifest: &Path, except: &str) -> Vec<(PathBuf, bool
     out
 }
 
-// DEV-116(3) and DEV-117(1) permit one direct encoder call behind the save module.
-const GUSKIT_SAVE: &str = "userspace/programs/src/guskit/files.rs";
-const GUSKIT_FILE_IO: &str = "userspace/programs/src/guskit/file_io.rs";
-
-fn check_encoder_source(relative: &str, source: &str, names: &[String]) {
-    use proc_macro2::{TokenStream, TokenTree};
-    use quote::ToTokens;
-
-    fn count_names(tokens: TokenStream, names: &[String]) -> usize {
-        tokens.into_iter().map(|token| match token {
-            TokenTree::Ident(id) => usize::from(id == "libimg_encode" || names.iter().any(|name| id == name)),
-            TokenTree::Group(group) => count_names(group.stream(), names),
-            _ => 0,
-        }).sum()
-    }
-
-    struct DirectCalls(usize);
-    impl<'ast> Visit<'ast> for DirectCalls {
-        fn visit_expr_call(&mut self, call: &'ast ExprCall) {
-            if let Expr::Path(path) = &*call.func {
-                if path.qself.is_none() && path.path.segments.len() == 2
-                    && path.path.segments[0].ident == "libimg_encode"
-                    && path.path.segments[1].ident == "encode"
-                {
-                    self.0 += 1;
-                }
-            }
-            visit::visit_expr_call(self, call);
-        }
-        // Local items do not form part of the file-save function's call site.
-        fn visit_item(&mut self, _: &'ast syn::Item) {}
-    }
-
-    let file = syn::parse_file(source).expect("owned Rust source must parse");
-    let total = count_names(file.to_token_stream(), names);
-    if relative == GUSKIT_SAVE {
-        let mut calls = DirectCalls(0);
-        let save = file.items.iter().find_map(|item| match item {
-            syn::Item::Fn(function) if function.sig.ident == "encode" => Some(function),
-            _ => None,
-        }).expect("Gus Kit file-save encoder");
-        assert!(matches!(&save.vis, syn::Visibility::Restricted(vis)
-            if vis.path.is_ident("super")), "{relative}: only the save module may call encode");
-        calls.visit_block(&save.block);
-        assert_eq!(calls.0, 1, "{relative}: file save must call libimg-encode directly once");
-        assert_eq!(total, 1, "{relative}: PNG encoder reach outside Gus Kit's file-save call");
-    } else {
-        assert_eq!(total, 0, "{relative}: PNG encoder reach outside a suite or the Gus Kit save route");
-    }
-    let imports_save_helper = |attr: &syn::Attribute| {
-        matches!(&attr.meta, syn::Meta::NameValue(value) if value.path.is_ident("path")
-            && matches!(&value.value, Expr::Lit(lit) if matches!(&lit.lit, syn::Lit::Str(path)
-                if path.value().ends_with("guskit/files.rs")
-                    || (relative.starts_with("userspace/programs/src/guskit/") && path.value() == "files.rs"))))
-    };
-    let mut save_modules = 0;
-    for item in &file.items {
-        if let syn::Item::Mod(module) = item {
-            if module.attrs.iter().any(imports_save_helper) {
-                assert!(relative == GUSKIT_FILE_IO && module.ident == "files"
-                    && matches!(module.vis, syn::Visibility::Inherited),
-                    "{relative}: Gus Kit's encoder must live in the private file_io::files module");
-                save_modules += 1;
-            }
-        }
-    }
-    if relative == GUSKIT_FILE_IO {
-        assert_eq!(save_modules, 1, "{relative}: missing private save helper");
-    }
-}
-
 #[test]
 fn png_encoder_is_unreachable_from_upload_capable_crates() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -500,7 +429,7 @@ fn png_encoder_is_unreachable_from_upload_capable_crates() {
             "{krate}: PNG encoder reachable through production dependencies");
     }
     // Ruling B26: the suites share userspace/programs' manifest with the installed programs, so
-    // its direct encoder dependency serves suite expectations and the DEV-116(3) save route.
+    // its direct encoder dependency serves suite expectations alone.
     let programs = root.join("userspace/programs/Cargo.toml");
     for (dependency, suite_artifacts) in path_dependencies_except(&programs, "libimg-encode") {
         assert!(!encoder_reachable(&dependency, suite_artifacts, &mut HashSet::new()),
@@ -515,13 +444,14 @@ fn png_encoder_is_unreachable_from_upload_capable_crates() {
         values.iter().any(|name| name.as_str().is_some_and(|name| name == "ui-suite-artifacts" || name.ends_with("/suite-artifacts")))))
         .map(|(name, _)| name.as_str()).collect();
     assert_eq!(enabling, ["ui-suite-artifacts"]);
-    let names = package_names(&fs::read_to_string(&programs).unwrap(), "libimg-encode");
+    let mut names = package_names(&fs::read_to_string(&programs).unwrap(), "libimg-encode");
+    names.push("libimg_encode".into());
     let mut paths = Vec::new(); files(&root.join("userspace/programs/src"), &mut paths);
     for path in paths {
         let relative = path.strip_prefix(root).unwrap().to_string_lossy().into_owned();
         if relative.contains("/suite_") { continue; }
         let source = fs::read_to_string(&path).unwrap();
-        check_encoder_source(&relative, &source, &names);
+        assert!(!reference_uses(&source, &names), "{relative}: PNG encoder reach outside a suite");
     }
 }
 
@@ -533,8 +463,8 @@ fn installed_program_cannot_hide_the_encoder_behind_a_package_alias() {
     assert!(!reference_uses("fn main() { libimg::png::decode(&b); }", &names));
 }
 
-/// The libraries that EXCEPTIONS.md lets any program link, and Gus Kit with the other
-/// programs, are Breenix's and Wonderland's own code to the last package.
+/// The libraries that EXCEPTIONS.md lets any program link, and the programs
+/// themselves, are Breenix's and Wonderland's own code to the last package.
 #[test]
 fn linked_libraries_and_programs_have_no_package_from_a_registry() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));

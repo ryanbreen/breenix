@@ -10,10 +10,10 @@ ROOT = Path(__file__).resolve().parents[1]
 class CollabLanInstall(unittest.TestCase):
     def test_fixtures_are_installed(self):
         names = ('collab-lan-host', 'collab-lan-join')
-        cargo = tomllib.loads((ROOT / 'userspace/programs/Cargo.toml').read_text())
+        cargo = tomllib.loads((ROOT / 'guskit/app/Cargo.toml').read_text())
         for name in names:
             self.assertTrue(any(b['name'] == name for b in cargo['bin']))
-            self.assertIn('"' + name + '"', (ROOT / 'userspace/programs/build.sh').read_text())
+            self.assertIn('"${GUSKIT_BINS[@]}"', (ROOT / 'userspace/programs/build.sh').read_text())
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             root, bins = base / 'root', base / 'bins'

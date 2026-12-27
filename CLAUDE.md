@@ -34,6 +34,7 @@ FreeBSD standard practice and puts quality before speed. `AGENTS.md` is a link t
 kernel/            # Core kernel (no_std, no_main), ARM64 and x86-64
 libs/              # libbreenix, clean-room C library, graphics/font/GUI and support crates
 userland           # Wonderland's commands: a link into build/wonderland, a checkout that scripts/lanes.py wonderland moves
+guskit             # Gus Kit, the drawing app: a link to build/guskit, a checkout that scripts/lanes.py guskit moves
 userspace/         # System programs, Breenix's own commands (commands/), and the guest-side suites
 sdk/               # Developer SDK builder, compiler wrappers, templates and tests
 scripts/           # Build, disk-image, VM, and check scripts; scripts/metal/ is the R240's boot loop

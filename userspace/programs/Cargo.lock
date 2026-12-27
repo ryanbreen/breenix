@@ -262,13 +262,6 @@ name = "libclipboard"
 version = "0.1.0"
 
 [[package]]
-name = "libcollab"
-version = "0.1.0"
-dependencies = [
- "libbreenix",
-]
-
-[[package]]
 name = "libfont"
 version = "0.1.0"
 
@@ -321,13 +314,6 @@ dependencies = [
 [[package]]
 name = "libjson"
 version = "0.1.0"
-
-[[package]]
-name = "libjson-old-name"
-version = "0.1.0"
-dependencies = [
- "libjson",
-]
 
 [[package]]
 name = "libpixcheck"
@@ -402,7 +388,6 @@ dependencies = [
  "libbsh",
  "libbui",
  "libclipboard",
- "libcollab",
  "libfont",
  "libgfx",
  "libgfx-ref",
@@ -410,7 +395,6 @@ dependencies = [
  "libimg",
  "libimg-encode",
  "libjson",
- "libjson-old-name",
  "libpixcheck",
  "libsmb",
  "libuitest",

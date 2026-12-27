@@ -54,6 +54,8 @@ class BuildPlanTest(unittest.TestCase):
             ('userland', ['fixtured']),
             ('artifacts', ['suite-ui-testing', 'suite-gui-apps', 'ui-runner-fixture_test'])])
         self.assertEqual(self.plan('cat'), [('userland', ['cat'])])
+        with_guskit = build_plan.plan(['guskit', 'cat'], {'userland': self.metadata}, PROGRAMS, LAYOUT, ['guskit', 'lan'])
+        self.assertEqual(with_guskit, [('guskit/app', ['guskit']), ('userland', ['cat'])])
         self.assertEqual(self.plan('[', 'mkfs.ext2', 'bwm', 'suite-gui-apps', 'cat', 'cat'), [
             ('programs', ['bwm']), ('artifacts', ['suite-gui-apps']),
             ('userland', ['bracket', 'mkfs-ext2', 'cat'])])
