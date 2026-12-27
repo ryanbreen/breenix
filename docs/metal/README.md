@@ -921,7 +921,12 @@ chosen partitions' LBA ranges only: the AHCI, NVMe and VirtIO write paths refuse
 sector lie inside one of them, whichever path asks for it, and count and report the first eight refusals (`[block]
 write refused by the fence: ...`). The fence names one disk and at most two ranges, is set as root and home are
 chosen, and is sealed once they are mounted: `[block] write fence: <disk> LBA <first>-<last>[, <first>-<last>]`.
-Whole-disk writes (the partition table, the EFI system partition, the load option) exist only in the stub's install
+On that disk, a partition whose node root opens for writing joins them until the node is closed. The open is refused
+(EBUSY) if any of its sectors are mounted, are in a swap area, or belong to a partition of the persistent install,
+mounted or not, so this reaches the EFI system partition and the test root, and not the installed system, its home, or
+the whole disk (`kernel/src/fs/devfs/disk_file.rs`). To `mount` and `swapon` these partitions stay read-only, and so do
+other hardware disks to everything.
+Whole-disk writes (the partition table, the load option) exist only in the stub's install
 mode, before any kernel runs. The kernel's own recovery install (`--disk install`) copies its RAM disk into the test
 root partition, not onto the whole disk.
 

@@ -72,7 +72,7 @@ use super::{
 use crate::{
     block::{
         cache::{BufferCache, Wait, WriteGroup},
-        claims::{Claim, Refused},
+        claims::{Claim, Extent, Refused},
         BlockDevice, BlockError,
     },
     fs::{attrs::InodeAttrs, errno::Errno, vfs::{path_cache::{AttrSnapshot, PathCache, TouchVersion}, *}},
@@ -872,7 +872,7 @@ use crate::fs::{attrs::posix_acl, permissions::Credentials, vfs::xattr::ENODATA}
 
 // Shared across cache/wait implementations and both boot and explicit mounts.
 // Admission releases the registry lock before recovery I/O.
-static WRITABLE_OWNERS: crate::irq_safe_mutex::IrqSafeMutex<Vec<usize>> =
+static WRITABLE_OWNERS: crate::irq_safe_mutex::IrqSafeMutex<Vec<(usize, Extent)>> =
     crate::irq_safe_mutex::IrqSafeMutex::new(Vec::new());
 
 // The short registry lock protects weak device references, not device I/O.
@@ -1121,23 +1121,27 @@ fn staged(ino: u64) -> bool {
     ino & ops::TREE_TAGS == ops::STAGING_TREE
 }
 
-struct WritableOwner(usize);
+/// The one writer of a device's sectors. Two loop devices of one file have one
+/// identity and an extent each, and two partitions that share sectors have an
+/// identity each.
+struct WritableOwner((usize, Extent));
 impl WritableOwner {
-    fn claim(identity: usize) -> Result<Self, Errno> {
+    fn claim(device: &dyn BlockDevice) -> Result<Self, Errno> {
+        let owner = (device.identity(), device.extent());
         let mut owners = WRITABLE_OWNERS.lock();
         // Reject an existing writer before allocating or entering recovery.
-        if owners.contains(&identity) {
+        if owners.iter().any(|(identity, extent)| *identity == owner.0 || extent.overlaps(&owner.1)) {
             return Err(Errno(EBUSY));
         }
         owners.try_reserve(1).map_err(|_| Errno(ENOMEM))?;
-        owners.push(identity);
-        Ok(Self(identity))
+        owners.push(owner);
+        Ok(Self(owner))
     }
 }
 impl Drop for WritableOwner {
     fn drop(&mut self) {
         let mut owners = WRITABLE_OWNERS.lock();
-        if let Some(index) = owners.iter().position(|&identity| identity == self.0) {
+        if let Some(index) = owners.iter().position(|owner| *owner == self.0) {
             owners.swap_remove(index);
         }
     }
@@ -6303,7 +6307,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         // recovery. Successful mounts retain it through shutdown/restart until
         // unmount releases the last mount reference (including a pinned VNode).
         let owner = if writable {
-            Some(WritableOwner::claim(device.identity())?)
+            Some(WritableOwner::claim(device.as_ref())?)
         } else {
             None
         };

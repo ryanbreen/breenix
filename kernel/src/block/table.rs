@@ -251,13 +251,15 @@ fn fits(disk: &dyn BlockDevice, entry: &Entry) -> Result<(), Error> {
     Ok(())
 }
 
-/// Whether the disk carries the persistent install, as its table reads now. It
+/// Whether any of these sectors of the disk (`claims::Extent`) are the
+/// persistent install's: in a partition of one of its types, as the table reads
+/// now. An entry whose range cannot be right counts as everywhere. It
 /// reads past the slots that are given nodes, to the table's end. A primary table
 /// that is damaged or gone leaves the backup, whose header is in the last sector
 /// (UEFI 2.10 section 5.3.2). A sector that cannot be read is an error, and so
 /// is a disk with the signs of a GPT and no good copy of it, so a caller that
 /// must not write to the install can refuse.
-pub fn holds_install(disk: &dyn BlockDevice) -> Result<bool, Error> {
+pub fn holds_install(disk: &dyn BlockDevice, extent: claims::Extent) -> Result<bool, Error> {
     let Some(mut sector) = sector(disk)? else { return Ok(false) };
     let mut damaged = false;
     for lba in [1, disk.num_blocks() - 1] {
@@ -265,7 +267,10 @@ pub fn holds_install(disk: &dyn BlockDevice) -> Result<bool, Error> {
         if let Ok(header) = gpt::header_at(&sector, lba, disk.num_blocks()) {
             let mut install = false;
             let whole = walk(disk, &header, |_, found| {
-                install |= gpt::PERSISTENT_TYPES.contains(&found.type_guid);
+                install |= gpt::PERSISTENT_TYPES.contains(&found.type_guid) && match found.last.checked_sub(found.first) {
+                    Some(span) => claims::Extent { first: found.first, sectors: span.saturating_add(1), ..extent }.overlaps(&extent),
+                    None => true,
+                };
                 Ok(())
             })?;
             if whole {
@@ -322,6 +327,11 @@ mod tests {
 
     const PLAIN: gpt::Guid = gpt::guid(0x0fc6_3daf, 0x8483, 0x4772, [0x8e, 0x79, 0x3d, 0x69, 0xd8, 0x47, 0x7d, 0xe4]);
 
+    /// Whether the install is anywhere on the disk.
+    fn on_disk(disk: &Disk) -> Result<bool, Error> {
+        holds_install(disk, disk.extent())
+    }
+
     #[test]
     fn a_gpt_names_its_partitions_by_their_place_in_the_table() {
         let unused = part([0; 16], 0, 0, 0);
@@ -332,17 +342,35 @@ mod tests {
             Entry { number: 1, first: 100, sectors: 100 },
             Entry { number: 3, first: 200, sectors: 20 },
         ]));
-        assert_eq!(holds_install(&found), Ok(false));
+        assert_eq!(on_disk(&found), Ok(false));
     }
 
     #[test]
     fn each_persistent_type_marks_the_disk_as_the_installs() {
         for kind in [gpt::SYSTEM_TYPE, gpt::HOME_TYPE, gpt::BREENFS_SYSTEM_TYPE, gpt::BREENFS_HOME_TYPE] {
             let install = gpt::tests::disk(400, &[part(gpt::TEST_ROOT_TYPE, 1, 100, 199), part(kind, 2, 200, 299)]);
-            assert_eq!(holds_install(&disk(install)), Ok(true), "{kind:x?}");
+            assert_eq!(on_disk(&disk(install)), Ok(true), "{kind:x?}");
         }
         let test_only = gpt::tests::disk(400, &[part(gpt::TEST_ROOT_TYPE, 1, 100, 199)]);
-        assert_eq!(holds_install(&disk(test_only)), Ok(false));
+        assert_eq!(on_disk(&disk(test_only)), Ok(false));
+    }
+
+    #[test]
+    fn the_install_holds_its_own_partitions_and_not_their_neighbours() {
+        let found = disk(gpt::tests::disk(400, &[
+            part(PLAIN, 1, 50, 99),
+            part(gpt::BREENFS_SYSTEM_TYPE, 2, 100, 199),
+            part(gpt::BREENFS_HOME_TYPE, 3, 200, 299),
+        ]));
+        let at = |first, sectors| holds_install(&found, Extent { first, sectors, ..found.extent() });
+        assert_eq!(at(50, 50), Ok(false));
+        assert_eq!(at(300, 50), Ok(false));
+        for (first, sectors) in [(0, 400), (50, 51), (100, 100), (199, 1), (299, 50)] {
+            assert_eq!(at(first, sectors), Ok(true), "{first}+{sectors}");
+        }
+        // An entry that ends before it begins.
+        let backwards = disk(gpt::tests::disk(400, &[part(gpt::BREENFS_HOME_TYPE, 1, 200, 199)]));
+        assert_eq!(holds_install(&backwards, Extent { first: 50, sectors: 50, ..backwards.extent() }), Ok(true));
     }
 
     #[test]
@@ -350,7 +378,7 @@ mod tests {
         let bytes = gpt::tests::disk(400, &[part(gpt::SYSTEM_TYPE, 1, 100, 199)]);
         for unreadable in [1, 2, 33] {
             let failing = Disk { unreadable: Some(unreadable), ..disk(bytes.clone()) };
-            assert_eq!(holds_install(&failing), Err(Error::Unreadable), "sector {unreadable}");
+            assert_eq!(on_disk(&failing), Err(Error::Unreadable), "sector {unreadable}");
         }
         let mut damaged = bytes;
         damaged[2 * 512 + 40] ^= 1;
@@ -383,19 +411,19 @@ mod tests {
                 back_up(&mut backed);
                 alone[at] ^= 1;
                 backed[at] ^= 1;
-                assert_eq!(holds_install(&disk(alone)), Err(Error::Unreadable), "byte {at}");
-                assert_eq!(holds_install(&disk(backed)), Ok(install), "byte {at}");
+                assert_eq!(on_disk(&disk(alone)), Err(Error::Unreadable), "byte {at}");
+                assert_eq!(on_disk(&disk(backed)), Ok(install), "byte {at}");
             }
             let mut erased = bytes.clone();
             back_up(&mut erased);
             erased[..34 * 512].fill(0);
-            assert_eq!(holds_install(&disk(erased)), Ok(install));
+            assert_eq!(on_disk(&disk(erased)), Ok(install));
         }
         // A protective record promises a table that is missing.
         let mut bytes = vec![0; 400 * 512];
         record(&mut bytes, 0, 0, 0xee, 1, 399);
-        assert_eq!(holds_install(&disk(bytes)), Err(Error::Unreadable));
-        assert_eq!(holds_install(&disk(vec![0; 400 * 512])), Ok(false));
+        assert_eq!(on_disk(&disk(bytes)), Err(Error::Unreadable));
+        assert_eq!(on_disk(&disk(vec![0; 400 * 512])), Ok(false));
     }
 
     #[test]
@@ -417,7 +445,7 @@ mod tests {
         header[16..20].copy_from_slice(&crc.to_le_bytes());
         let found = disk(bytes);
         assert_eq!(read(&found), Ok(vec![]));
-        assert_eq!(holds_install(&found), Ok(true));
+        assert_eq!(on_disk(&found), Ok(true));
     }
 
     #[test]

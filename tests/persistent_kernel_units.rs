@@ -5,6 +5,10 @@
 #[allow(dead_code)]
 #[path = "../kernel/src/block/gpt.rs"]
 mod gpt;
+extern crate alloc;
+mod irq_safe_mutex {
+    pub type IrqSafeMutex<T> = spin::Mutex<T>;
+}
 // The policy's entry points are the drivers'; on this host only the fence's ranges compile and are tested.
 #[allow(dead_code)]
 #[path = "../kernel/src/block/write_policy.rs"]
