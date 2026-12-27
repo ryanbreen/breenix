@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 pub type Kind = (u8, [u8; 3], Point);
 /// What a tile is drawn for: the same, wherever the pattern starts.
 type Dye = (u8, [u8; 3]);
-fn dye((material, color, _): Kind) -> Dye { (material, color) }
+fn dye((material, color, _): Kind) -> Dye { (material, materials::base(material, color)) }
 /// The colors of materials that move at once; an area of one more keeps its plain color.
 const DYES: usize = 24;
 /// The pixels of tiles that keep a whole loop: 80 MiB of them, of which lava takes 64. A tile beyond that, or on a
@@ -672,7 +672,7 @@ impl Living {
     pub fn draw(&self, fb: &mut Surface, kind: Kind, parts: &[Clip], origin: Point, scale: i32) {
         let Some(material) = materials::of(kind.0) else { return };
         let Some(tile) = self.tiles.get(&dye(kind)) else {
-            return shapes::fill_rects(fb, &parts.iter().map(|r| scaled(*r, origin, scale)).collect::<Vec<_>>(), Color::rgb(kind.1[0], kind.1[1], kind.1[2]));
+            return shapes::fill_rects(fb, &parts.iter().map(|r| scaled(*r, origin, scale)).collect::<Vec<_>>(), { let [r, g, b] = dye(kind).1; Color::rgb(r, g, b) });
         };
         // All of it goes by the pattern's own places.
         let (parts, origin) = (&on_pattern(parts, kind.2)[..], (origin.0 + kind.2.0 * scale, origin.1 + kind.2.1 * scale));

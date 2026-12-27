@@ -148,6 +148,7 @@ fn files_of_before_open_as_they_were() {
     assert_eq!((opened.part(Area::new(90, 0, 1, 1)).pixels(), opened.part(Area::new(-1, 0, 1, 1)).pixels()), (&[255; 3][..], &[255; 3][..]));
     let id = opened.shows((12, 30), 0).unwrap();
     let place = opened.thing(id).unwrap().place();
+    let as_drawn = opened.part(whole);
     for d in [&mut opened, &mut same] { d.settle(); d.act_alone(&ops::place(id, place.moved((30, 5)), (30, 5))); }
     assert!(opened.part(whole).same(&same.part(whole)), "the slime moved, and the paper under it is blue");
     // Saved again, it is a file of now.
@@ -159,7 +160,10 @@ fn files_of_before_open_as_they_were() {
     let older = [&png[..at.start], &png[at.end..]].concat();
     let flat = decode(&older);
     assert!(flat.moves() && flat.used() == Some(whole) && flat.shows((12, 30), 0).is_none());
-    assert_eq!(flat.part(whole).still(), seen(png).1);
+    // Slime is greener than in the picture in the file, which is from before that. All the rest is as it is there.
+    let (now, there, slime) = (flat.part(whole).still(), seen(png).1, as_drawn.materials().unwrap());
+    assert_eq!(now, as_drawn.still());
+    assert!((0..slime.len()).all(|i| slime[i] != 0 || now[i * 3..i * 3 + 3] == there[i * 3..i * 3 + 3]));
     // Its chunk with a run or a sum that is wrong is left out, and the still picture opens.
     let body = body(&older, b"gkMT");
     let changed = |i: usize, to: u8| { let mut b = body.clone(); b[i] = to; b };

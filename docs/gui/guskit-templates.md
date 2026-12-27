@@ -1,9 +1,10 @@
 # Templates in Gus Kit
 
-**File, New from Template...** (Command Shift N) shows pictures to start from: one's own templates, and below them eleven
-that come with Gus Kit: a volcano, a slime monster, a rocket, a castle with a dragon, a reef, a robot, a race track, a haunted
-house, a comic page with empty panels and balloons, a night sky with Saturn, and a page of outlines to color in. A click on
-one opens it, or the arrow keys and Return. Escape closes the sheet. When there are more than have room, they scroll.
+**File, New from Template...** (Command Shift N) shows pictures to start from: one's own templates, and below them twelve
+that come with Gus Kit: a volcano, a slime monster, a rocket, a castle with a dragon, a reef, a robot, a race track, a
+haunted house, a comic page with empty panels and balloons, a night sky with Saturn, the surface of Mars, and a page of
+outlines to color in. A click on one opens it, or the arrow keys and Return. Escape closes the sheet. When there are more
+than have room, they scroll.
 
 What opens is a new drawing with no name, in a tab of its own, as after New. Nothing done to it reaches the template, which
 opens the same way every time. Save puts the drawing in a new file, under the first free name of `untitled-1.png`, `untitled-2.png`, and so
@@ -12,8 +13,8 @@ on, and Save As asks for a name. Closing a template that nobody has drawn on yet
 The pictures of Gus Kit use what a hand has: every shape, thin and thick lines, plain colors, all the textures, and many of
 the fonts. Lava and slime move and can be pulled, and a color can be poured over any part of them. Each shape, line, and
 word can be moved and resized with Select ([Selecting, moving, and resizing](guskit-select.md)). Only the ground is paper, and
-all of the night sky. The ground's color goes on in every direction ([The endless canvas](guskit-canvas.md)), so there is
-always room beside the picture.
+all of the night sky and of Mars. The ground's color goes on in every direction ([The endless canvas](guskit-canvas.md)),
+so there is always room beside the picture.
 
 ## Your own templates
 
@@ -54,14 +55,19 @@ in a small, a narrow, and a large window.
 
 ### A background
 
-Saturn Night (`guskit/saturn.rs`) is a picture to draw on, and Select must not take a piece of its sky. Select takes
-things and never paper, so the recipe ends with `Easel::press`: all that was drawn so far becomes a part of the paper, with
-the same pixels. In a file and in a session it is then paper like any other, and drawing on it costs what drawing on
-bare paper does, however many shapes it was drawn with. One operation makes it (`DrawOp::Put`), so one Undo takes it off.
+Saturn Night (`guskit/saturn.rs`) and Mars (`guskit/mars.rs`) are pictures to draw on, and Select must not take a piece of
+their sky or ground. Select takes things and never paper, so such a recipe ends with `Easel::press`: all that was drawn so
+far becomes a part of the paper, with the same pixels. In a file and in a session it is then paper like any other, and
+drawing on it costs what drawing on bare paper does, however many shapes it was drawn with. One operation makes it
+(`DrawOp::Put`), so one Undo takes it off.
 
-Beyond the picture the paper is plain, in the color that the sky has at its edges, and has no stars. What is erased on the
-picture becomes that color too. Fill pours into one color only, and the sky has many that differ a little, so a fill on it
-covers one band of the sky, or one star.
+Beyond Saturn Night the paper is plain, in the color that the sky has at its edges, and has no stars. On Mars the sky and the
+ground differ, so the paper has the color of the dust in the air, which lies between the two. Both go on beyond the
+stage, about as far again as it is wide and high, and go over into the dust on their way. So neither has an edge, however
+far out one zooms.
+
+What is erased on a background becomes the paper's color. Fill pours into one color only, and a sky has many that differ a
+little, so a fill on it covers one band of the sky, or one star.
 
 ## In a session
 

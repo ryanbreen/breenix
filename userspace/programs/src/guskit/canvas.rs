@@ -424,7 +424,7 @@ impl Canvas {
     /// Whether a fill with `paint` where `seen` is changes nothing.
     pub fn is_filled(paint: Paint, (now, kind): (Paint, u8)) -> bool {
         let material = paint.material();
-        kind == material && (paint == now || material != 0 && materials::base(material, paint.color) == now.color)
+        kind == material && (paint == now || material != 0 && materials::held(material, paint.color) == now.color)
     }
     /// Paint letters: `runs` say how much of each pixel, of 15, they cover, row by row of an area
     /// `width` wide that starts at `(x, y)`, with a paint that starts at an anchor. The edge of what moves is a pixel's
