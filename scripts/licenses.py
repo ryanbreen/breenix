@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+"""Lay out the license texts of an image, or of the SDK.
+
+  licenses.py DESTINATION [--sdk]
+  licenses.py --list                 only say each path below DESTINATION, a tab, and the file it is
+
+  breenix/          Breenix's license, EXCEPTIONS.md, THIRD_PARTY_NOTICES, and each license text that
+                    the notices link to, at the same paths as in the repository, so that the links
+                    lead there. The notices name the text of each font.
+  wonderland/       the licenses and notices of the commands, at their paths in that repository
+  bcrypt-pbkdf/     the license of that program
+
+DESTINATION is /usr/share/doc of the image. The SDK holds no command and no font, but it has the
+notices whole. Each text is a file of a repository; none is written here. A font of fonts/ without
+one stops the script.
+"""
+import argparse
+from pathlib import Path
+import re
+import shutil
+import sys
+
+from lanes import bcrypt_pbkdf
+
+ROOT = Path(__file__).resolve().parents[1]
+LICENSE = re.compile(r'(^|/)licenses/|(^|/)(LICENSE|COPYRIGHT|NOTICE)[^/]*$|\.NOTICE$')
+# What its own NOTICE files name of the commands and of the data that they are built with.
+WONDERLAND = ('LICENSE-MIT', 'LICENSE-APACHE', 'NOTICE', 'userland/NOTICE', 'libs/libvt/NOTICE',
+              'userland/setfont/fonts/LICENSE-DejaVu', 'userland/crates/bu-http/data/LICENSE-MPL-2.0.txt',
+              'userland/data/unicode/LICENSE.txt', 'userland/data/collation/LICENSE.txt')
+
+
+def font_texts(notices, fonts):
+    """The texts that the notices' table of fonts links to for each font."""
+    rows = {name: re.findall(r'\]\(((?:licenses|fonts)/[^)]*)\)', rest)
+            for name, rest in re.findall(r'^\| `([^`/]+\.ttf)` \|(.*)$', notices, re.MULTILINE)}
+    return {font: rows.get(font, []) for font in fonts}
+
+
+def texts(sdk):
+    """Where each text goes, and the file that it is."""
+    notices = (ROOT / 'THIRD_PARTY_NOTICES').read_text()
+    without = [font for font, found in font_texts(notices, sorted(p.name for p in (ROOT / 'fonts').glob('*.ttf'))).items()
+               if not found]
+    if without:
+        sys.exit(f'licenses: THIRD_PARTY_NOTICES links to no license text for {", ".join(without)}')
+    names = {'LICENSE', 'EXCEPTIONS.md', 'THIRD_PARTY_NOTICES'}
+    names.update(link for link in re.findall(r'\]\(([^):]+)\)', notices) if LICENSE.search(link))
+    found = {f'breenix/{name}': ROOT / name for name in names}
+    if not sdk:
+        bcrypt_pbkdf(ROOT)
+        found.update({f'wonderland/{name}': ROOT / 'build/wonderland' / name for name in WONDERLAND})
+        found['bcrypt-pbkdf/LICENSE'] = ROOT / 'build/bcrypt-pbkdf/LICENSE'
+    return found
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('destination', nargs='?', type=Path)
+    parser.add_argument('--sdk', action='store_true')
+    parser.add_argument('--list', action='store_true')
+    options = parser.parse_args()
+    if options.list == bool(options.destination):
+        parser.error('name a destination, or say --list')
+    if options.list:
+        for name, source in sorted(texts(options.sdk).items()):
+            print(name, source.relative_to(ROOT), sep='\t')
+        return
+    for name, source in sorted(texts(options.sdk).items()):
+        target = options.destination / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+        target.chmod(0o644)
+
+
+if __name__ == '__main__':
+    main()

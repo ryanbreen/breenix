@@ -8,6 +8,7 @@
 #   - rust-fork/library (forked Rust std with target_os = "breenix")
 #   - libs/libbreenix-libc (provides libc.a for std's Unix PAL)
 #   - build/wonderland (the commands of userland/; scripts/lanes.py wonderland moves it)
+#   - build/bcrypt-pbkdf (at the commit of bcrypt-pbkdf.toml, where build_plan.py puts it)
 #
 # Environment:
 #   BREENIX_RUST_FORK_LIBRARY  Override the forked Rust library path
@@ -700,7 +701,7 @@ build_plan() {
         case "$group" in
             programs) build_programs ${bins[@]+"${bins[@]}"} || return 1 ;;
             # shellcheck disable=SC2086 # The names are separated by spaces.
-            userland | userspace/commands) build_packages "$group" release $names || return 1 ;;
+            userland | userspace/commands | build/bcrypt-pbkdf) build_packages "$group" release $names || return 1 ;;
             # A separate Cargo invocation, so feature unification cannot enable
             # libuitest's encoder for ordinary applications.
             artifacts) build_programs --features ui-suite-artifacts "${bins[@]}" || return 1 ;;
@@ -902,7 +903,7 @@ if [[ ${#NAMED[@]} -gt 0 ]]; then
         mkdir -p "$STAGE"
         while read -r group names; do
             built="$SCRIPT_DIR/target/$TARGET_DIR/release"
-            [[ -z "$DEV_BASE" || "$group" == programs || "$group" == artifacts ]] || built="$DEV_BASE"
+            [[ -z "$DEV_BASE" || "$group" != userland && "$group" != userspace/commands ]] || built="$DEV_BASE"
             for name in $names; do
                 installed="$name"
                 # As STD_BINARIES below has it.
@@ -943,11 +944,13 @@ done
 take_plan
 # Ordinary seeds install each command package.
 USERLAND_BINS=()
+APART_BINS=()
 while read -r group names; do
-    if [[ "$group" == userland || "$group" == userspace/commands ]]; then
-        # shellcheck disable=SC2206 # The names are separated by spaces.
-        USERLAND_BINS+=($names)
-    fi
+    # shellcheck disable=SC2206 # The names are separated by spaces.
+    case "$group" in
+        userland | userspace/commands) USERLAND_BINS+=($names) ;;
+        build/bcrypt-pbkdf) APART_BINS+=($names) ;;
+    esac
 done <<< "$WHOLE_PLAN"
 
 # Step 2: Build all userspace binaries
@@ -1270,7 +1273,7 @@ if missing:
 ' "$SCRIPT_DIR/Cargo.toml" "${STD_BINARIES[@]}"
 
 # Each -p build above checks the command package against its own workspace.
-STD_BINARIES+=("${USERLAND_BINS[@]}")
+STD_BINARIES+=("${USERLAND_BINS[@]}" "${APART_BINS[@]}")
 
 # Check producer names before copying outputs into the shared ELF directory.
 SEEN_NAMES="$UTILITY_NAMES "

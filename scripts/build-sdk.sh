@@ -321,6 +321,15 @@ for stage in "$ROOT_DIR"/sdk/builder/stages/*.sh; do
     (cd "$ROOT_DIR" && bash "$stage") || die "stage $(basename "$stage") failed"
 done
 
+# The license texts of what the SDK holds: Breenix's, and those of the Rust library. A
+# snapshot of that library has no text beside it.
+python3 "$CHECKOUT/scripts/licenses.py" "$SDK_STAGE/share/doc/breenix-sdk" --sdk
+if [ ! -f "$FORK/.rust-fork-snapshot.json" ]; then
+    mkdir -p "$SDK_STAGE/share/doc/breenix-sdk/rust"
+    git -C "$FORK" archive --format=tar "$FORK_COMMIT" COPYRIGHT LICENSE-APACHE LICENSE-MIT |
+        tar -xf - -C "$SDK_STAGE/share/doc/breenix-sdk/rust"
+fi
+
 # Normalize: programs 0755, everything else 0644, directories 0755.
 find "$SDK_STAGE" -type d -exec chmod 0755 {} +
 find "$SDK_STAGE" -type f -exec chmod 0644 {} +

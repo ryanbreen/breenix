@@ -24,7 +24,7 @@ class BasicLinks(unittest.TestCase):
             names.extend('cut paste comm expand unexpand fold nl tac rev'.split())
             names.extend('sort uniq tr shuf split'.split())
             names.extend('find xargs grep egrep fgrep'.split())
-            names.extend('sed awk diff cmp patch'.split())
+            names.extend('sed awk diff cmp patch hwclock'.split())
             names.extend('bc dc expr seq cksum md5sum sha1sum sha256sum sha512sum'.split())
             for name in names:
                 (bins / f'{name}.elf').write_text(name)
@@ -33,7 +33,7 @@ class BasicLinks(unittest.TestCase):
             (bins / 'bash.elf').write_text('bash')
             (bins / 'mkfs-ext4.elf').write_text('mkfs-ext4')
             extra = 'gawk tput tset getconf join column hd xxd strings basenc base64 base32 dos2unix unix2dos getopt cal'.split()
-            extra.extend('sha224sum sha384sum b2sum'.split())
+            extra.extend('sha224sum sha384sum b2sum sysctl'.split())
             for name in extra:
                 (bins / f'{name}.elf').write_text(name)
             (root / 'etc/breenix').mkdir(parents=True)
@@ -56,6 +56,14 @@ class BasicLinks(unittest.TestCase):
             self.assertEqual(os.readlink(root / 'sbin/mount'), '../usr/bin/mount')
             for name in extra:
                 self.assertEqual((root / 'usr/bin' / name).read_text(), name)
+            # Debian's scripts name a command in either directory of a pair, or in /usr/sbin.
+            for link, target in {'usr/bin/env': '../../bin/env', 'usr/bin/[': '../../bin/[', 'bin/gawk': '../usr/bin/gawk',
+                                 'usr/bin/bash': None, 'usr/bin/sh': '../../bin/sh', 'sbin/mkfs.ext4': '../usr/sbin/mkfs.ext4',
+                                 'usr/sbin/sysctl': '../bin/sysctl', 'sbin/sysctl': '../usr/sbin/sysctl',
+                                 'usr/sbin/hwclock': '../../bin/hwclock'}.items():
+                with self.subTest(link):
+                    self.assertEqual(os.readlink(root / link) if (root / link).is_symlink() else None, target)
+                    self.assertTrue((root / link).exists())
             self.assertTrue((root / 'usr/bin/sync').samefile(root / 'bin/sync'))
             for name in [*names, '[']:
                 expected = 'bracket' if name == '[' else name

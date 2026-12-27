@@ -3,12 +3,16 @@
 
   lanes.py run --task WORDS (--branch NAME | --commit REF) [--wonderland W] -- COMMAND...
   lanes.py wonderland [W]
+  lanes.py bcrypt-pbkdf
   lanes.py status
 
 The commands of Breenix are Wonderland's. userland/ and libs/libvt lead to build/wonderland,
 this checkout's own worktree of the Wonderland repository beside the main Breenix checkout (or
 at $WONDERLAND). W is what to put there: a commit or a branch, or the path of a checkout, whose
 commit it takes. It is main by default.
+
+The program bcrypt-pbkdf has a repository of its own too. bcrypt-pbkdf.toml names the commit that
+build/bcrypt-pbkdf holds, from a clone beside the main Breenix checkout, or else from the network.
 """
 import argparse
 import datetime
@@ -21,6 +25,7 @@ import signal
 import subprocess
 import sys
 import time
+import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 DIRECTORY = Path(os.environ.get('BREENIX_LANES_DIR') or Path.home() / 'Library/Caches/breenix-lanes')
@@ -33,13 +38,13 @@ def git(directory, *args, held=()):
                           pass_fds=held).stdout.strip()
 
 
-def beside(root):
-    """The Wonderland repository beside the main checkout that `root` is a worktree or a clone of."""
+def beside(root, name='wonderland'):
+    """The repository `name` beside the main checkout that `root` is a worktree or a clone of."""
     main = Path(git(root, 'rev-parse', '--path-format=absolute', '--git-common-dir')).parent
-    repo = main.parent / 'wonderland'
+    repo = main.parent / name
     origin = subprocess.run(['git', '-C', root, 'config', 'remote.origin.url'], stdout=subprocess.PIPE,
                             text=True).stdout.strip()
-    return beside(origin) if not repo.exists() and Path(origin).is_absolute() else repo
+    return beside(origin, name) if not repo.exists() and Path(origin).is_absolute() else repo
 
 
 def wonderland(root, name='main', held=()):
@@ -83,6 +88,23 @@ def wonderland(root, name='main', held=()):
         for path in git(folder, 'ls-files', '-z').strip('\0').split('\0'):
             os.utime(folder / path, follow_symlinks=False)
         os.utime(seen)
+    return commit
+
+
+def bcrypt_pbkdf(root, held=()):
+    """Put the pinned commit of bcrypt-pbkdf in build/bcrypt-pbkdf of the Breenix checkout `root`."""
+    pin = tomllib.loads(Path(root, 'bcrypt-pbkdf.toml').read_text())
+    commit, folder, clone = pin['commit'], Path(root, 'build/bcrypt-pbkdf'), beside(root, 'bcrypt-pbkdf')
+    if not (folder / '.git').exists():
+        folder.parent.mkdir(exist_ok=True)
+        source = clone if clone.exists() else pin['repo']
+        subprocess.run(['git', 'clone', '--quiet', '--no-checkout', source, folder], check=True, pass_fds=held)
+    elif git(folder, 'rev-parse', 'HEAD') == commit:
+        return commit
+    if subprocess.run(['git', '-C', folder, 'cat-file', '-e', f'{commit}^{{commit}}'],
+                      stderr=subprocess.DEVNULL).returncode:
+        git(folder, 'fetch', '--quiet', pin['repo'], commit, held=held)
+    git(folder, 'switch', '--quiet', '--detach', commit, held=held)
     return commit
 
 
@@ -194,9 +216,13 @@ def main():
     action.add_argument('command', nargs='+')
     action = actions.add_parser('wonderland')
     action.add_argument('name', nargs='?', default='main', metavar='W')
+    actions.add_parser('bcrypt-pbkdf')
     options = parser.parse_args()
     if options.action == 'wonderland':
         print(wonderland(ROOT, options.name))
+        return 0
+    if options.action == 'bcrypt-pbkdf':
+        print(bcrypt_pbkdf(ROOT))
         return 0
     DIRECTORY.mkdir(parents=True, exist_ok=True)
     if options.action == 'status':

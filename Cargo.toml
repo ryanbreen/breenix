@@ -302,6 +302,9 @@ name = "capture_bxcap_schema_structure"
 name = "capture_path_lock_free_structure"
 
 [[test]]
+name = "clock_rate"
+
+[[test]]
 name = "clockevent_deadline"
 
 [[test]]
@@ -1250,7 +1253,7 @@ name = "xhci_recovery"
 name = "xhci_wait_evidence"
 
 [workspace]
-exclude = ["userland", "libs/breengel-abi", "libs/gpu-abi", "libs/input-abi", "libs/libvt", "libs/libicon", "libs/libimg", "libs/libimg-encode", "libs/libbreenix", "libs/screen-capture", "libs/libpixcheck", "libs/libgfx", "libs/libjson", "libs/console-font", "libs/libgfx-pixel", "libs/libgfx-ref", "libs/libfont", "libs/breenix-logo"]
+exclude = ["build", "userland", "libs/breengel-abi", "libs/gpu-abi", "libs/input-abi", "libs/libvt", "libs/libicon", "libs/libimg", "libs/libimg-encode", "libs/libbreenix", "libs/screen-capture", "libs/libpixcheck", "libs/libgfx", "libs/libjson", "libs/console-font", "libs/libgfx-pixel", "libs/libgfx-ref", "libs/libfont", "libs/breenix-logo"]
 members = [
     "kernel",
     "parallels-loader",

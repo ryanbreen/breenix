@@ -1,0 +1,5 @@
+# The commit of the program bcrypt-pbkdf that images hold. ssh, ssh-keygen, and ssh-add of
+# Wonderland run it for a private key with a passphrase. `scripts/lanes.py bcrypt-pbkdf` puts it
+# in build/bcrypt-pbkdf, and userspace/programs/build.sh builds it from there.
+repo = "https://github.com/ryanbreen/bcrypt-pbkdf"
+commit = "0f7e227e18b6c8a3661243cb8ae994875fa89559"

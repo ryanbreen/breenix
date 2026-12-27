@@ -54,7 +54,7 @@ def key(repo):
     result = hashlib.sha256(b'breenix-x86-userspace-v1\0')
     paths = tracked(repo,
         'userspace', 'userland', 'libs', 'toolchain/corpus/cases', 'fonts', 'xtask',
-        'rust-fork.toml', 'scripts/rust-fork.sh', 'scripts/gate-artifacts.py', 'scripts/create_ext2_disk.sh',
+        'rust-fork.toml', 'bcrypt-pbkdf.toml', 'scripts/lanes.py', 'scripts/rust-fork.sh', 'scripts/gate-artifacts.py', 'scripts/create_ext2_disk.sh',
         'scripts/install-layout.sh', 'scripts/check-layout.py', 'scripts/userland_programs.py',
         '.cargo', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'x86_64-breenix.json',
         'x86_64-breenix-c.json', 'x86_64-breenix-hosted.json', 'toolchain/targets/e6', 'scripts/breenix-cc', 'scripts/libc-symbol-audit.py',

@@ -40,6 +40,8 @@ be moved: its drivers compute paths relative to themselves at invocation time.
 | `share/breenix-sdk/templates/` | C, Rust std and Rust no_std starter files |
 | `share/breenix-sdk/libexec/` | Driver implementations |
 | `share/doc/breenix-sdk/` | This reference and the byte-identical quick start |
+| `share/doc/breenix-sdk/breenix/` | Breenix's license, its exceptions, and the notices and license texts of what others wrote |
+| `share/doc/breenix-sdk/rust/` | The copyright and the two licenses of the Rust library |
 
 The C library directory contains `libc.a`, `libm.a`, `libpthread.a` and `librt.a`.
 The latter three satisfy conventional link flags; implementations live in libc.
