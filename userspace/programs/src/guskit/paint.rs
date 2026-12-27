@@ -155,7 +155,8 @@ impl App {
         let swatches: Vec<Kind> = shown.filter_map(|i| kind(self.swatch(i))).chain(kind(self.paint())).collect();
         let all: Vec<Kind> = self.screen.kinds().chain(self.jiggle.kinds()).chain(strokes.iter().map(|(kind, _)| *kind)).chain(swatches.iter().copied()).collect();
         self.living.keep(&all, self.view.moves());
-        self.screen.prepare(&mut self.living, &self.view)?;
+        self.screen.prepare(&mut self.living, &self.view, |kind| self.slosh.flows(kind, level))?;
+        self.slosh.prepare(&mut self.living, &self.screen, &self.view)?;
         for (kind, part) in strokes { self.living.prepare_texels(kind, &[part])?; }
         for kind in swatches { self.living.prepare(kind, &[swatch], s, false)?; }
         let mut progress = std::mem::take(&mut self.progress);
@@ -298,8 +299,8 @@ pub(super) fn render(fb: &mut Surface, app: &mut App, menu: &MenuBar, font: &mut
     libgfx::blit::blit(fb, &app.controls.as_ref().expect("palette rendered above").1, c.x, c.y);
     shapes::fill_rect(fb, r.x + r.w - line, r.y, line, fb.height() as i32 - r.y, edge);
     // The drawing goes on past the view, to whose edges it reaches without a border.
-    screen.draw(fb, damage.unwrap_or(app.view.window), &app.view, &app.living, |fb, region, origin| {
-        app.jiggle.draw(fb, origin);
+    screen.draw(fb, damage.unwrap_or(app.view.window), &app.view, &app.living, |fb, kind, parts, origin| app.slosh.draw(fb, kind, parts, origin), |fb, region, origin| {
+        app.jiggle.draw(fb, region, origin);
         app.progress.draw(fb, &app.living, app.strokes(), region, origin, app.view.level());
     });
     fb.push_clip(app.view.window);

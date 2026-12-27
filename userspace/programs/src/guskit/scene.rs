@@ -352,6 +352,28 @@ impl Thing {
         let poured = self.marks.iter().rev().find_map(|mark| match mark.what { What::Pour { ink, over: false, .. } => Some(ink), _ => None });
         poured.or(self.inside).or(self.line).map_or(Paint::plain([0; 3]), |ink| ink.paint)
     }
+    /// Every ink of it.
+    fn inks(&self) -> impl Iterator<Item = &Ink> {
+        let poured = self.marks.iter().filter_map(|mark| match &mark.what { What::Pour { ink, .. } => Some(ink), What::Cut { .. } => None });
+        poured.chain(&self.line).chain(&self.inside).chain(self.edge.as_ref().map(|(_, ink)| ink))
+    }
+    /// The materials that move in it, each once.
+    pub fn materials(&self) -> BTreeSet<u8> { self.inks().map(|ink| ink.paint.material()).filter(|&m| m != 0).collect() }
+    /// The same with the pattern of each material starting so much farther on, for the window to know it by (`living::NAMED`).
+    pub fn named(&self, by: impl Fn(u8) -> i32) -> Self {
+        let mut new = self.clone().renewed();
+        let poured = new.marks.iter_mut().filter_map(|mark| match &mut mark.what { What::Pour { ink, .. } => Some(ink), What::Cut { .. } => None });
+        for ink in poured.chain(&mut new.line).chain(&mut new.inside).chain(new.edge.as_mut().map(|(_, ink)| ink)) {
+            if ink.paint.material() != 0 { ink.since.0 -= by(ink.paint.material()); }
+        }
+        new
+    }
+    /// It alone on bare paper, in an area of a view from so far off.
+    pub fn alone(&self, area: Area, far: u8) -> Canvas {
+        let mut canvas = Canvas::far_off(area.w.max(0) as usize, area.h.max(0) as usize, far);
+        for layer in layers(self, area, Far { far, least: 1 }) { layer.paint(&mut canvas, (area.x, area.y)); }
+        canvas
+    }
     /// Whether it has a color inside, painted or poured.
     pub fn is_full(&self) -> bool { self.inside.is_some() || self.marks.iter().any(|mark| matches!(mark.what, What::Pour { over: false, .. })) }
     /// Whether it goes round an area: its line is then an edge that can be pulled.
@@ -1198,11 +1220,7 @@ impl Drawing {
     /// Whether any of it moves.
     pub fn moves(&self) -> bool {
         let kind = |paint: Paint| paint.material() != 0;
-        let inks = |thing: &Thing| {
-            let marks = thing.marks.iter().filter_map(|mark| match &mark.what { What::Pour { ink, .. } => Some(*ink), _ => None });
-            marks.chain([thing.line, thing.inside, thing.edge.map(|(_, ink)| ink)].into_iter().flatten()).any(|ink| kind(ink.paint))
-        };
-        kind(self.scene.base) || self.scene.chunks.iter().flat_map(|chunk| &chunk.things).any(|(_, _, thing)| inks(thing))
+        kind(self.scene.base) || self.scene.chunks.iter().flat_map(|chunk| &chunk.things).any(|(_, _, thing)| thing.inks().any(|ink| kind(ink.paint)))
             || self.scene.paper.values().any(|piece| piece.moves())
     }
     /// The box of the thing, or the piece of the paper, that is nearest to a place.

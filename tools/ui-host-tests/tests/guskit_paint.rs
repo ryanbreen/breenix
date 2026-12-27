@@ -288,8 +288,19 @@ mod jiggle {
     impl Jiggle {
         pub fn kinds(&self) -> impl Iterator<Item = Kind> { std::iter::empty() }
         pub fn prepare(&mut self, _: &mut Living) -> Result<(), String> { Ok(()) }
-        pub fn draw(&self, _: &mut Surface, _: Point) { assert!(self.region.is_none()) }
+        pub fn draw(&self, _: &mut Surface, _: Clip, _: Point) { assert!(self.region.is_none()) }
         pub fn draw_drops(&self, _: &mut Surface, _: &View, _: std::time::Instant, _: impl Fn(u8) -> Color) {}
+    }
+}
+/// And nothing flows.
+mod slosh {
+    use super::{living::{Kind, Living}, screen::Screen, view::View, Clip, Point, Surface};
+    #[derive(Default)]
+    pub struct Slosh;
+    impl Slosh {
+        pub fn flows(&self, _: Kind, _: u8) -> bool { false }
+        pub fn prepare(&mut self, _: &mut Living, _: &Screen, _: &View) -> Result<(), String> { Ok(()) }
+        pub fn draw(&self, _: &mut Surface, _: Kind, _: &[Clip], _: Point) -> bool { false }
     }
 }
 fn draw_label(
@@ -347,6 +358,7 @@ struct App {
     texture: u8,
     living: living::Living,
     jiggle: jiggle::Jiggle,
+    slosh: slosh::Slosh,
     stroke: Option<Vec<Point>>,
     text: Option<Text>,
     faces: text::Faces,
@@ -387,6 +399,7 @@ impl App {
             texture: 0,
             living: living::Living::default(),
             jiggle: jiggle::Jiggle::default(),
+            slosh: slosh::Slosh,
             stroke: None,
             text: None,
             faces: text::Faces,

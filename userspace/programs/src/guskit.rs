@@ -107,6 +107,8 @@ use living::Living;
 #[path = "guskit/piece.rs"] mod piece;
 #[path = "guskit/lattice.rs"] mod lattice;
 #[path = "guskit/bend.rs"] mod bend;
+#[path = "guskit/relief.rs"] mod relief;
+#[path = "guskit/slosh.rs"] mod slosh;
 #[path = "guskit/jiggle.rs"] mod jiggle;
 use jiggle::Jiggle;
 #[path = "guskit/settings.rs"] mod settings;
@@ -302,6 +304,7 @@ struct App {
     living: Living, progress: Progress,
     /// The slime and the lava that somebody pulls or that still wobbles.
     jiggle: Jiggle,
+    slosh: slosh::Slosh,
     sounds: Sounds,
     /// What the Select tool chose, and the things that this user and the others have in hand, as they are there.
     select: Select, hands: Vec<(Id, Thing)>,
@@ -327,7 +330,7 @@ impl App {
             selected_color: None, recent: [[0, 0, 0], [255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 0], [255, 0, 255], [0, 255, 255], [128, 128, 128]], quit: false,
             sheet: None, pictures: sheet::Pictures::default(), confirm: None, panel: Panel::new(&layout), file: None, known: None,
             message: String::new(), picker: None, picking: Picking::default(), file_io: file_io::State::default(), asking: None, picked: false, seen: None, keeper: Keeper::default(), book: None, tabs: Tabs::default(), hidden: false, looked: None,
-            palette: None, controls: None, living: Living::default(), progress: Progress::default(), jiggle: Jiggle::default(), sounds: Sounds::default(),
+            palette: None, controls: None, living: Living::default(), progress: Progress::default(), jiggle: Jiggle::default(), slosh: slosh::Slosh::default(), sounds: Sounds::default(),
             select: Select::default(), hands: Vec::new(), session: None, joining: None, cursors: Cursors::default(), tree_stale: true, session_dialog: None, group: None,
         }
     }
@@ -370,7 +373,8 @@ impl App {
     /// Bring the window's picture of the drawing up to date. Returns the parts of the window that changed.
     fn show(&mut self) -> Result<Vec<Clip>, String> {
         let drawing = self.picture();
-        let mut parts = self.screen.follow(&drawing, self.hands.clone(), &self.view)?;
+        let mut parts = self.screen.follow(&drawing, self.slosh.shown(self.hands.clone()), &self.view)?;
+        if !self.living.is_away() { parts.extend(self.slosh.damage(&self.view)); }
         parts.extend(self.point_back());
         Ok(parts)
     }
@@ -379,6 +383,7 @@ impl App {
     fn start_over(&mut self) {
         (self.screen, self.controls, self.palette) = Default::default();
         self.living.yield_room();
+        self.slosh.drop_pictures();
         // Their memory is free when the work that is under way is done, and what comes after that waits for all of it.
         if let Ok(mut last) = Surface::new(1, 1, libgfx::surface::Format::BGRX) { last.clear(Color::rgb(0, 0, 0)); let _ = last.wait(); }
     }
@@ -1147,11 +1152,12 @@ impl App {
     /// Let the slime and the lava go on to `now`: to where the hands pull them, or back. Returns the part of the
     /// window to draw again.
     fn wobble(&mut self, now: Instant) -> Option<Clip> { self.jiggle.go_on(now, &self.view).filter(|r| !r.is_empty()) }
-    /// Take in who pulls at what now.
+    /// Take in who pulls at what now, and who moves and resizes what, and let that flow on to `now`.
     fn feel(&mut self, now: Instant) {
         if self.covered() { self.jiggle.held = None; }
         let picture = self.picture();
         self.jiggle.feel(now, &picture, &self.view, self.cursors.pulls());
+        self.slosh.feel(now, &picture, &self.hands, self.select.hold.as_ref().map(|hold| hold.id));
     }
     /// The stroke goes on to `point`, or the shape's other end does, with Shift where it stays regular.
     fn reach(&mut self, point: Point) {
@@ -1888,7 +1894,7 @@ fn main() {
         let now = Instant::now();
         // The first frame with something that moves has drawn it by now.
         let next = (living && moves || !app.moving().is_empty() && !app.living.is_away()).then(|| app.living.wake(now));
-        let wobble = app.jiggle.wake(now).filter(|_| !app.living.is_away());
+        let wobble = app.jiggle.wake(now).into_iter().chain(app.slosh.wake(now)).min().filter(|_| !app.living.is_away());
         let behind = app.screen.is_behind().then_some(Duration::ZERO);
         let wait = app.cursors.wake(now).into_iter().chain(next).chain(wobble).chain(behind).chain(app.go_wake(now)).fold(wait, Duration::min);
         let wait_ns = wait.as_nanos() as u64;

@@ -10,6 +10,7 @@ publish = false
 [dependencies]
 ufs-abi = { path = "../../libs/ufs-abi" }
 breengel-abi = { path = "../../libs/breengel-abi" }
+bgl = { path = "../../libs/bgl" }
 gpu-abi = { path = "../../libs/gpu-abi" }
 libgfx-ref = { path = "../../libs/libgfx-ref" }
 libcollab = { path = "../../libs/libcollab", features = ["net"] }

@@ -242,9 +242,11 @@ impl Screen {
     }
     /// The kinds that move in the view.
     pub fn kinds(&self) -> impl Iterator<Item = Kind> + '_ { self.plan.mains.iter().chain(&self.plan.others).map(|(kind, _)| *kind) }
-    /// Have this moment of all that moves in the view ready.
-    pub fn prepare(&mut self, living: &mut Living, view: &View) -> Result<(), String> {
-        for (kind, parts) in self.plan.mains.iter().chain(&self.plan.others) { living.prepare_texels(*kind, parts)?; }
+    /// Those kinds, and the parts of the drawing in texels that a frame draws of each.
+    pub fn parts(&self) -> impl Iterator<Item = &(Kind, Vec<Clip>)> { self.plan.mains.iter().chain(&self.plan.others) }
+    /// Have this moment of all that moves in the view ready, but for the kinds that flow by themselves.
+    pub fn prepare(&mut self, living: &mut Living, view: &View, flows: impl Fn(Kind) -> bool) -> Result<(), String> {
+        for (kind, parts) in self.parts().filter(|(kind, _)| !flows(*kind)) { living.prepare_texels(*kind, parts)?; }
         let (across, down) = view.blocks_in(view.window).1;
         let width = across * BLOCK;
         let height = (down * BLOCK).min((FRONT / width / BLOCK).max(1) * BLOCK);
@@ -254,9 +256,10 @@ impl Screen {
         }
         self.check()
     }
-    /// Draw a part of the window. `over` draws what lies over the drawing: it gets the part of the drawing, in texels, and
+    /// Draw a part of the window. `flows` draws parts of a kind if that flows by itself, and says so; it gets the parts in
+    /// texels, and where on the surface the first texel of all lies. `over` draws what lies over the drawing: it gets the part of the drawing, in texels, and
     /// where on the surface the first texel of all lies.
-    pub fn draw(&mut self, fb: &mut Surface, part: Clip, view: &View, living: &Living, mut over: impl FnMut(&mut Surface, Clip, Point)) {
+    pub fn draw(&mut self, fb: &mut Surface, part: Clip, view: &View, living: &Living, flows: impl Fn(&mut Surface, Kind, &[Clip], Point) -> bool, mut over: impl FnMut(&mut Surface, Clip, Point)) {
         let part = overlap(part, view.window);
         let (Some(sheet), Some(front), false) = (&self.sheet, &mut self.front, part.is_empty()) else { return };
         let ((i, mut j), (across, down)) = view.blocks_in(part);
@@ -271,7 +274,7 @@ impl Screen {
                 let near = |parts: &[Clip]| parts.iter().map(|r| overlap(*r, region)).filter(|r| !r.is_empty()).collect::<Vec<_>>();
                 for (kind, parts) in self.plan.mains.iter().chain(&self.plan.others) {
                     let parts = near(parts);
-                    if !parts.is_empty() { living.draw_texels(fb, *kind, &parts, origin); }
+                    if !parts.is_empty() && !flows(fb, *kind, &parts, origin) { living.draw_texels(fb, *kind, &parts, origin); }
                 }
                 let (mut solid, mut holes) = (Vec::new(), Vec::new());
                 let last = |at: i32, size: i32| (at + size - 1).div_euclid(SIDE);

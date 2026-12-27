@@ -216,18 +216,24 @@ impl App {
         let mine = self.select.changes().map(|(id, change)| (OWN, (id, change), self.select.drags().then_some(self.aim), 1.0));
         let theirs = self.cursors.hands().filter_map(|(owner, presence, _)| { let (id, change) = presence.held.as_ref()?; Some((owner, (*id, change), presence.at, OTHERS)) });
         movers.extend(mine.into_iter().chain(theirs).filter_map(|(owner, held, at, gain)| self.drags(owner, held, at, gain, aside)));
-        for body in self.jiggle.sways() {
+        // What flows is as loud as it is fast, has more and larger bubbles where it is pushed together, and slaps where it
+        // runs up against a side.
+        for (from, body) in self.jiggle.sways().map(|body| (1, body)).chain(self.slosh.sways().map(|body| (3, body))) {
             let sound = if body.lava { Sound::Lava } else { Sound::Slime };
-            let gain = if body.held == Some(OWN) { 1.0 } else { OTHERS };
-            let then = Some(Cue::Lands { sound, size: body.size, gain, pan: aside(body.at[0]) });
-            movers.push(Mover { key: 1 << 32 | u64::from(body.id), sound, at: body.at, size: 12.0, gain, travel: Some(body.way), then, held: body.held.is_some() });
+            let (key, pan) = (from << 32 | u64::from(body.lava) << 40 | u64::from(body.id), aside(body.at[0]));
+            // Once it is let go it goes on as loud as whoever held it.
+            let gain = match body.held { Some(OWN) => 1.0, Some(_) => OTHERS, None => self.sounds.known.iter().find(|k| k.hand.key == key).map_or(OTHERS, |k| k.hand.gain) };
+            for slap in &body.slaps { self.sounds.cues.push(Cue::Lands { sound, size: body.size, gain: gain * slap, pan }); }
+            let then = Some(Cue::Lands { sound, size: body.size, gain, pan });
+            movers.push(Mover { key, sound, at: body.at, size: 12.0 * (1.0 + 2.0 * body.wet), gain, travel: Some(body.way), then, held: body.held.is_some() });
         }
         for (owner, at) in splashes { self.sounds.play(Cue::Splash { gain: if owner == OWN { 1.0 } else { OTHERS }, pan: aside(at.0 as f32) }); }
         self.sounds.look(movers, view.middle().1 as f32 / 100.0, aside);
     }
     /// A thing of the drawing in somebody's hand. Another look is nothing to hear.
     fn drags(&self, owner: u8, (id, change): (Id, &Change), at: Option<Point>, gain: f32, aside: impl Fn(f32) -> f32) -> Option<Mover> {
-        if matches!(change, Change::Look(_) | Change::Remove) { return None; }
+        // What flows in one is heard by itself.
+        if matches!(change, Change::Look(_) | Change::Remove) || self.slosh.has(id) { return None; }
         let (now, thing) = (self.shown(id)?.place(), self.canvas().thing(id)?);
         let (sound, extent) = (of(thing.paint().texture), now.w.max(now.h) as f32);
         let at = at.map_or([now.x as f32 + now.w as f32 / 2.0, now.y as f32 + now.h as f32 / 2.0], |at| [at.0 as f32, at.1 as f32]);
@@ -337,10 +343,14 @@ mod tests {
         let go = |app: &mut App, ear: &mut Ear, i: i32| { app.aim = (100 + 6 * i, 100); app.select.go(app.aim, false, &app.view); app.bring_up(); ear.turn(app) };
         let own: f32 = (0..40).map(|i| go(&mut app, &mut ear, i)).sum();
         assert_eq!(ear.sounds(), [Sound::Slime]);
+        // It flows on in a hand that waits, for a few seconds.
+        let on: Vec<f32> = std::iter::from_fn(|| app.slosh.busy().then(|| ear.turn(&mut app))).take(400).collect();
+        assert!((60..400).contains(&on.len()) && on[..60].iter().all(|x| *x > QUIET), "{on:?}");
         assert!((0..60).map(|_| ear.turn(&mut app)).last().unwrap() < QUIET, "a hand that waits");
         let held = app.select.changes().map(|(id, change)| (id, change.clone()));
         app.select.release();
         app.commit();
+        app.bring_up();
         assert!(ear.turn(&mut app) > QUIET, "it lands");
         for _ in 0..150 { ear.turn(&mut app); }
         assert!(!ear.synth.sounds());

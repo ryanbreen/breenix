@@ -203,7 +203,7 @@ impl App {
     fn come_to_front(&mut self) {
         // The window can have another size by now.
         self.view.set_window(part_of(self.layout.view));
-        (self.travel, self.jiggle, self.progress) = Default::default();
+        (self.travel, self.jiggle, self.slosh, self.progress) = Default::default();
         self.hands = Vec::new();
         self.cursors = self.fresh_cursors();
         self.screen.turn();

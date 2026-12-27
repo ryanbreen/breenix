@@ -4,7 +4,7 @@
 //! of small blocks of the image this finds how far the pixel there has come, and then joins blocks
 //! that came equally far. Where the piece is hardly bent the copies are large, and along its edge as
 //! fine as a pixel, so there are few of them and the edge stays clean.
-use super::{lattice::{long, Lattice}, piece::Piece, Clip};
+use super::{lattice::{long, Field}, piece::Piece, Clip};
 
 /// The side of the smallest blocks looked at, and how many times they are joined by fours.
 pub const BLOCK: i32 = 4;
@@ -33,6 +33,7 @@ const NOTHING: Range = [f32::MAX, f32::MAX, f32::MIN, f32::MIN, 1.0];
 /// How far the pixel at a place has come, and how well a triangle covers that.
 type Place = ([f32; 2], f32);
 const NOWHERE: Place = ([0.0; 2], f32::MIN);
+fn middle(a: Place, b: Place) -> Place { ([(a.0[0] + b.0[0]) / 2.0, (a.0[1] + b.0[1]) / 2.0], 1.0) }
 fn join(a: Range, b: Range) -> Range { [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3]), a[4].max(b[4])] }
 
 /// A triangle of the lattice, as it is bent.
@@ -53,7 +54,7 @@ impl Triangle {
     }
     /// Take the place `p` for this triangle if it covers it better than what does so far: by 1 and
     /// more, or less the pixels that it misses, which are at most `past`.
-    fn cover(&self, p: [f32; 2], past: f32, best: &mut Place) {
+    fn cover(&self, p: [f32; 2], past: f32, best: &mut Place, holds: impl Fn([f32; 2]) -> bool) {
         let [a, b, c] = self.at;
         let share = [cross(b, c, p) / self.twice, cross(c, a, p) / self.twice, cross(a, b, p) / self.twice];
         let inside = (0..3).map(|k| share[k] / self.sides[k]).fold(f32::MAX, f32::min);
@@ -64,7 +65,8 @@ impl Triangle {
         let d: [f32; 2] = core::array::from_fn(|k| (0..3).map(|n| share[n] * self.off[n][k]).sum::<f32>() / all);
         // Of two that lie there, the one that was pulled farther is on top.
         let score = if inside >= -0.01 { 1.0 + long(d) } else { inside };
-        if score > best.1 { *best = (d, score); }
+        // Where the piece is folded, what is beside it does not hide it.
+        if score > best.1 && (best.1 == f32::MIN || holds([p[0] - d[0], p[1] - d[1]])) { *best = (d, score); }
     }
     /// The first and the last of the lines, `BLOCK` pixels apart, that lie in it or up to `past` beside
     /// it, of `n` across or down, by `k`.
@@ -91,9 +93,29 @@ impl Default for Bend { fn default() -> Self { Self { loose: FINE, triangles: Ve
 impl Bend {
     /// The copies that draw a piece as its lattice bends it, in the part `region` of the image, whose
     /// sides are multiples of `BLOCK`. No two of them overlap.
-    pub fn copies(&mut self, piece: &Piece, lattice: &Lattice, region: Clip) -> Vec<Copy> {
+    pub fn copies(&mut self, piece: &Piece, lattice: &Field, region: Clip) -> Vec<Copy> {
         let (w, h) = ((region.w / BLOCK) as usize, (region.h / BLOCK) as usize);
         self.find(lattice, region, w + 1, h + 1);
+        self.join(region, (w, h), Some(piece))
+    }
+    /// The copies that draw what fills all of a part of the image and flows inside it: `at` says how far what is at a place
+    /// has come.
+    pub fn flows(&mut self, region: Clip, at: impl Fn([f32; 2]) -> [f32; 2]) -> Vec<Copy> {
+        let (w, h) = ((region.w / BLOCK) as usize, (region.h / BLOCK) as usize);
+        self.triangles.clear();
+        self.corners.clear();
+        self.corners.resize((w + 1) * (h + 1), NOWHERE);
+        // At every second corner, and between them the middle.
+        let far = |i: usize| i as f32 * BLOCK as f32;
+        for y in (0..=h).step_by(2).chain((h % 2 == 1).then_some(h)) {
+            for x in (0..=w).step_by(2).chain((w % 2 == 1).then_some(w)) { self.corners[y * (w + 1) + x] = (at([region.x as f32 + far(x), region.y as f32 + far(y)]), 1.0); }
+            for x in (1..w).step_by(2) { self.corners[y * (w + 1) + x] = middle(self.corners[y * (w + 1) + x - 1], self.corners[y * (w + 1) + x + 1]); }
+        }
+        for y in (1..h).step_by(2) { for x in 0..=w { self.corners[y * (w + 1) + x] = middle(self.corners[(y - 1) * (w + 1) + x], self.corners[(y + 1) * (w + 1) + x]); } }
+        self.join(region, (w, h), None)
+    }
+    /// Join the blocks of which the corners are known to copies.
+    fn join(&mut self, region: Clip, (w, h): (usize, usize), piece: Option<&Piece>) -> Vec<Copy> {
         self.ranges.resize_with(JOINS + 1, Vec::new);
         let of = |corners: &[Place], i: usize| {
             let (d, seen) = corners[i];
@@ -104,7 +126,8 @@ impl Bend {
             let i = i / w * (w + 1) + i % w;
             [i, i + 1, i + w + 1, i + w + 2].into_iter().map(|i| of(&self.corners, i)).reduce(join).unwrap_or(NOTHING)
         }));
-        self.look(w, h);
+        self.exact.clear();
+        if let Some(piece) = piece { self.look(piece, region, w, h); }
         let mut sizes = vec![(w, h)];
         for level in 1..=JOINS {
             let (pw, ph) = sizes[level - 1];
@@ -125,7 +148,7 @@ impl Bend {
         out
     }
     /// Find how far the pixels at the blocks' corners have come.
-    fn find(&mut self, lattice: &Lattice, region: Clip, w: usize, h: usize) {
+    fn find(&mut self, lattice: &Field, region: Clip, w: usize, h: usize) {
         self.corners.clear();
         self.corners.resize(w * h, NOWHERE);
         self.triangles.clear();
@@ -136,10 +159,11 @@ impl Bend {
             let past = if edge { PAST } else { 0.0 };
             for [a, b, c] in [[0, 1, 2], [0, 2, 3]] {
                 let triangle = Triangle::new([to[a], to[b], to[c]], [off[a], off[b], off[c]]);
-                if triangle.twice.abs() < 0.01 { continue; }
+                // One that is folded over lies under those beside it.
+                if triangle.twice < 0.01 { continue; }
                 for y in triangle.lines(1, past, h) {
                     for x in triangle.lines(0, past, w) {
-                        triangle.cover([(x as i32 * BLOCK) as f32, (y as i32 * BLOCK) as f32], past, &mut self.corners[y * w + x]);
+                        triangle.cover([(x as i32 * BLOCK) as f32, (y as i32 * BLOCK) as f32], past, &mut self.corners[y * w + x], |_| true);
                     }
                 }
                 self.triangles.push(triangle);
@@ -147,7 +171,7 @@ impl Bend {
         }
     }
     /// Look up every pixel of the blocks that need it.
-    fn look(&mut self, w: usize, h: usize) {
+    fn look(&mut self, piece: &Piece, region: Clip, w: usize, h: usize) {
         self.pixels.clear();
         self.exact.clear();
         for r in &self.ranges[0] {
@@ -162,13 +186,13 @@ impl Bend {
                     let Some(pixels) = self.pixels.get_mut(self.exact[y * w + x] as usize) else { continue };
                     for (i, best) in pixels.iter_mut().enumerate() {
                         let middle = |block: usize, i: usize| (block as i32 * BLOCK) as f32 + i as f32 + 0.5;
-                        triangle.cover([middle(x, i % BLOCK as usize), middle(y, i / BLOCK as usize)], HAIR, best);
+                        triangle.cover([middle(x, i % BLOCK as usize), middle(y, i / BLOCK as usize)], HAIR, best, |[x, y]| piece.count(Clip::new(region.x + x.floor() as i32, region.y + y.floor() as i32, 1, 1)) > 0);
                     }
                 }
             }
         }
     }
-    fn block(&self, piece: &Piece, region: Clip, sizes: &[(usize, usize)], level: usize, i: usize, out: &mut Vec<Copy>) {
+    fn block(&self, piece: Option<&Piece>, region: Clip, sizes: &[(usize, usize)], level: usize, i: usize, out: &mut Vec<Copy>) {
         let range = self.ranges[level][i];
         if range[0] > range[2] { return; }
         let (w, _) = sizes[level];
@@ -178,9 +202,9 @@ impl Bend {
         let (x0, y0) = ((rect.x as f32 - range[2]).floor() as i32 - 1, (rect.y as f32 - range[3]).floor() as i32 - 1);
         let (x1, y1) = (((rect.x + rect.w) as f32 - range[0]).ceil() as i32 + 1, ((rect.y + rect.h) as f32 - range[1]).ceil() as i32 + 1);
         let from = Clip::new(x0, y0, x1 - x0, y1 - y0);
-        let count = piece.count(from);
-        if count == 0 { return; }
-        let inside = i64::from(count) == i64::from(from.w) * i64::from(from.h);
+        let count = piece.map(|piece| piece.count(from));
+        if count == Some(0) { return; }
+        let inside = count.is_none_or(|count| i64::from(count) == i64::from(from.w) * i64::from(from.h));
         let apart = (range[2] - range[0]).max(range[3] - range[1]);
         if range[4] == 0.0 && apart <= if inside { self.loose } else { EDGE } {
             let by = |a: f32, b: f32| ((a + b) / 2.0).round() as i32;
@@ -195,10 +219,11 @@ impl Bend {
         }
     }
     /// The copies of the `i`th of the smallest blocks, of which `w` lie in a row, each `side` pixels high.
-    fn pixels(&self, piece: &Piece, rect: Clip, i: usize, side: usize, (w, out): (usize, &mut Vec<Copy>)) {
+    fn pixels(&self, piece: Option<&Piece>, rect: Clip, i: usize, side: usize, (w, out): (usize, &mut Vec<Copy>)) {
         let first = i / w * (w + 1) + i % w;
         let corners = [first, first + 1, first + w + 1, first + w + 2].map(|i| self.corners[i].0);
-        let exact = self.pixels.get(self.exact[i] as usize);
+        let exact = self.exact.get(i).and_then(|&i| self.pixels.get(i as usize));
+        let shows = |r: &Clip, f: &(i32, i32)| piece.is_none_or(|piece| piece.count(Clip::new(f.0, f.1, r.w, r.h)) > 0);
         let side = if exact.is_some() { 1 } else { side };
         for y in (0..BLOCK).step_by(side) {
             let mut last: Option<Copy> = None;
@@ -218,12 +243,12 @@ impl Bend {
                 match &mut last {
                     Some((r, f)) if (f.0 + r.w, f.1) == from && r.x + r.w == at.x => r.w += at.w,
                     _ => {
-                        out.extend(last.filter(|(r, f)| piece.count(Clip::new(f.0, f.1, r.w, r.h)) > 0));
+                        out.extend(last.filter(|(r, f)| shows(r, f)));
                         last = Some((at, from));
                     }
                 }
             }
-            out.extend(last.filter(|(r, f)| piece.count(Clip::new(f.0, f.1, r.w, r.h)) > 0));
+            out.extend(last.filter(|(r, f)| shows(r, f)));
         }
     }
 }
