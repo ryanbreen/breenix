@@ -37,7 +37,7 @@ static SUITE: Suite = suite("window-manager", "Window manager", &[
         case("first-client", "A real client pattern and commit appear in completed device scanout", cases::first_client),
         case("existing-windows", "bwm adopts and composes a window created before it starts", cases::existing_windows),
         case("independent-clients", "Two independent owners share the desktop and the top client is exact", cases::independent_clients),
-        case("supervisor-starts", "Production init desktop's bdm starts bwm and composes an independent client", cases::supervisor_starts),
+        case("supervisor-starts", "Production init desktop's bdm starts a session whose bwm composes an independent client", cases::supervisor_starts),
     ]),
     category("composition", "Composition, chrome & repaint", &[
         case("chrome-geometry", "Reported window parts show apart from the desktop and show focus, rounded corners, and control hover", cases::chrome),
@@ -98,7 +98,7 @@ static SUITE: Suite = suite("window-manager", "Window manager", &[
         case("restart-adopts", "A restarted real bwm composes the surviving client and its retained pixels", cases::restart_adopts),
         case("interaction-after-restart", "The same surviving client receives keys and clicks under the next bwm", cases::interaction_restart),
         case("stack-restored", "Restart preserves published geometry stacking and minimized state", cases::stack_restored),
-        case("supervisor-restarts", "Production init desktop's bdm restarts a killed bwm and recomposes survivors", cases::supervisor_restarts),
+        case("supervisor-restarts", "Production init desktop's session restarts a killed bwm and recomposes survivors", cases::supervisor_restarts),
     ]),
     category("clipboard", "Clipboard between programs", &[
         case("cross-process", "Two real window-owning clients transfer exact text and change serial through bwm", cases::clip_cross),

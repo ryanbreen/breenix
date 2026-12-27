@@ -120,9 +120,13 @@ fn ud_home() -> Result<(), String> {
 
 /// The test switch and `ud`'s home for one case; dropping it removes both and
 /// gives the seat back to root.
-struct Fixture;
+pub(super) struct Fixture;
 
 impl Fixture {
+    /// bdm logs `ud` in.
+    pub(super) fn login() -> Result<Self, String> {
+        Self::new(b"ud\n", (0, 0), 0o600, true)
+    }
     /// The switch file holding `contents`, owned by `owner` at `mode`. With `home`,
     /// `ud`'s autostart list names only bterm, and `~/bin` holds `sessionprobe`.
     fn new(contents: &[u8], owner: (u32, u32), mode: u32, home: bool) -> Result<Self, String> {
@@ -288,7 +292,7 @@ impl Session {
     fn start() -> Result<(Fixture, Session, abi::WinInfo), String> {
         // The display goes back to this root case when the session's bwm lets it go.
         graphics::take_over_display().map_err(|e| format!("case display: {e}"))?;
-        let fixture = Fixture::new(b"ud\n", (0, 0), 0o600, true)?;
+        let fixture = Fixture::login()?;
         let mut bdm = Bdm::start()?;
         let leader = bdm.wait_line("[bdm] session ud leader ", 4000)?;
         let leader = leader.trim().parse::<i32>().map_err(|_| format!("bdm reported leader '{leader}'"))?;
