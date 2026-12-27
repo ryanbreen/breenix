@@ -560,8 +560,7 @@ impl Sshd {
         };
         let sshd = Sshd { pid };
         while breenix_suite::suite::case_ms_left() > 6000 {
-            let addr = libbreenix::socket::SockAddrIn::new([127, 0, 0, 1], port);
-            if libbreenix::socket::TcpStream::connect(&addr).is_ok() { return Ok(sshd); }
+            if libbreenix::socket::TcpStream::connect(&([127, 0, 0, 1], port).into()).is_ok() { return Ok(sshd); }
             let _ = libbreenix::time::sleep_ms(50);
         }
         Err("sshd did not listen on the loopback port".into())

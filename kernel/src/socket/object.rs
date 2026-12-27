@@ -19,6 +19,7 @@ use super::addr::SockAddr;
 use super::control::{Control6, ControlList, PktInfo, PktInfo6};
 use super::icmp::IcmpSock;
 use super::icmp6::Icmp6Sock;
+use super::netlink::NetlinkSock;
 use super::packet::PacketSock;
 use super::opts::SockOpts;
 use super::owner::{Owner, Target};
@@ -47,6 +48,7 @@ pub enum SocketProto {
     Icmp(IcmpSock),
     Icmp6(Icmp6Sock),
     Packet(PacketSock),
+    Netlink(NetlinkSock),
 }
 
 impl SocketProto {
@@ -60,6 +62,7 @@ impl SocketProto {
             SocketProto::Icmp(icmp) => SocketProto::Icmp(icmp.detach()),
             SocketProto::Icmp6(icmp) => SocketProto::Icmp6(icmp.detach()),
             SocketProto::Packet(packet) => SocketProto::Packet(packet.detach()),
+            SocketProto::Netlink(netlink) => SocketProto::Netlink(netlink.detach()),
         }
     }
 }
@@ -153,6 +156,7 @@ impl Socket {
             SocketProto::Icmp(icmp) => icmp,
             SocketProto::Icmp6(icmp) => icmp,
             SocketProto::Packet(packet) => packet,
+            SocketProto::Netlink(netlink) => netlink,
         }
     }
 

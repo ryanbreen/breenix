@@ -11,11 +11,7 @@ fn main() {
 
     match dns::resolve_auto("example.com") {
         Ok(result) => {
-            let ip = result.addr;
-            println!(
-                "[net_test] PASS -> {}.{}.{}.{}",
-                ip[0], ip[1], ip[2], ip[3]
-            );
+            println!("[net_test] PASS -> {}", result.addr);
             process::exit(0);
         }
         Err(e) => {

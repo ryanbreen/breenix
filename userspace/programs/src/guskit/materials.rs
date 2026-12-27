@@ -15,8 +15,8 @@ pub const LAVA: u8 = 1;
 pub const SLIME: u8 = 2;
 /// The materials, by number less one: 0 on the canvas is a pixel that stays as it is.
 pub const MATERIALS: [Material; 2] = [
-    Material { color: Some([232, 84, 20]), side: LAVA_SIDE, slant: 0, period: (4 * LAVA_SIDE, 2 * LAVA_SIDE), pictures: 256, rough: (64, |p| (p / 4, p / 4 * 4)), few: (4, |p| p / 64), tile: lava, shows: lava_shows, bubbles: false, ramp: &LAVA_RAMP },
-    Material { color: None, side: SLIME_SIDE, slant: SLIME_SLANT, period: (8 * SLIME_SIDE, SLIME_SIDE), pictures: 16, rough: (4, |p| (p / 8 * 2 + p % 4 / 2, p & 10)), few: (1, |_| 0), tile: slime, shows: slime_sways, bubbles: true, ramp: &SLIME_RAMP },
+    Material { color: Some([232, 84, 20]), gray: [0; 3], side: LAVA_SIDE, slant: 0, period: (4 * LAVA_SIDE, 2 * LAVA_SIDE), pictures: 256, rough: (64, |p| (p / 4, p / 4 * 4)), few: (4, |p| p / 64), tile: lava, shows: lava_shows, bubbles: false, ramp: &LAVA_RAMP },
+    Material { color: None, gray: SLIME_GREEN, side: SLIME_SIDE, slant: SLIME_SLANT, period: (8 * SLIME_SIDE, SLIME_SIDE), pictures: 16, rough: (4, |p| (p / 8 * 2 + p % 4 / 2, p & 10)), few: (1, |_| 0), tile: slime, shows: slime_sways, bubbles: true, ramp: &SLIME_RAMP },
 ];
 /// The moments of a loop, and how many of them there are in a second.
 pub const FRAMES: u32 = 256;
@@ -27,6 +27,8 @@ pub const BLOCK: i32 = 64;
 pub struct Material {
     /// Its color whatever the color chosen, for one that has its own.
     color: Option<Color>,
+    /// What it is in a color without a hue, for one that takes the color chosen.
+    gray: Color,
     /// The side of its tile, in pixels.
     pub side: i32,
     /// How much lower each column of tiles lies than the one to its left, so that no row of the canvas
@@ -85,19 +87,36 @@ impl Material {
     /// How many blocks its tile has, and the number of one of them.
     pub fn blocks(&self) -> usize { ((self.side / BLOCK) * (self.side / BLOCK)) as usize }
     pub fn number(&self, (i, j): (i32, i32)) -> usize { (j * (self.side / BLOCK) + i) as usize }
-    /// A level's color over `base`.
-    pub fn shade(&self, level: u8, base: Color) -> Color {
+    /// What it is painted with, for the eye: a color without a hue is `gray`.
+    fn shown(&self, color: Color) -> Color { if self.color.is_none() && hueless(color) { self.gray } else { color } }
+    /// A level's color where the canvas holds `color`.
+    pub fn shade(&self, level: u8, color: Color) -> Color {
         let (strength, light) = self.ramp[usize::from(level)];
+        let (base, green) = vivid(self.shown(color));
         core::array::from_fn(|i| {
-            let v = i32::from(base[i]) * i32::from(strength) / 256;
-            (v + (255 - v) * i32::from(light[i]) / 255) as u8
+            let (v, light) = (i32::from(base[i]) * i32::from(strength) / 256, i32::from(light[i]));
+            // White light on green slime comes back lime, but for the gloss.
+            let light = light - light * (255 - light) / 255 * green / 256 * [1, 0, 2][i] / 2;
+            (v + (255 - v) * light / 255) as u8
         })
     }
 }
 /// The material with that number, unless it is 0 or unknown.
 pub fn of(number: u8) -> Option<&'static Material> { MATERIALS.get(usize::from(number).checked_sub(1)?) }
-/// The color the canvas holds under material `number` painted with `color`.
-pub fn base(number: u8, color: Color) -> Color { of(number).and_then(|m| m.color).unwrap_or(color) }
+/// The color the canvas holds under material `number` painted with `color`: what a file and a session carry.
+pub fn held(number: u8, color: Color) -> Color { of(number).and_then(|m| m.color).unwrap_or(color) }
+/// The color that material `number` painted with `color` has for the eye.
+pub fn base(number: u8, color: Color) -> Color { of(number).map_or(color, |m| m.shown(held(number, color))) }
+/// Whether a color is black, white, or a gray, or nearly so.
+fn hueless(c: Color) -> bool { c.iter().max().zip(c.iter().min()).is_some_and(|(most, least)| most - least < 24) }
+/// A color, a green one brighter and with less of the others in it, and how green it is, of 256: from none at yellow and
+/// cyan to all between them.
+fn vivid(c: Color) -> (Color, i32) {
+    let [r, g, b] = c.map(i32::from);
+    let green = (g - r.max(b)).max(0) * 256 / (g - r.min(b)).max(1);
+    let less = |v: i32| v - v * green / 256 * 5 / 8;
+    ([less(r), g + (250 - g).max(0) * green / 256 / 2, less(b)].map(|v| v as u8), green)
+}
 
 /// A quarter of a sine wave, by 64ths of the whole circle, of 256.
 const SINE: [i32; 17] = [0, 25, 50, 74, 98, 121, 142, 162, 181, 198, 213, 226, 237, 245, 251, 255, 256];
@@ -205,6 +224,8 @@ fn slime() -> Tile {
     })
 }
 const SLIME_SIDE: i32 = 512;
+/// What slime is when no color says otherwise.
+const SLIME_GREEN: Color = [96, 226, 28];
 const SLIME_SLANT: i32 = 192;
 fn slime_sways(frame: u32, _: (i32, i32)) -> (usize, (i32, i32)) {
     // Quarters of a pixel, of a circle ten pixels wide.

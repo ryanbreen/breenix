@@ -19,6 +19,8 @@
 //!   (`docs/console/contract.md` section 3)
 //! - `/dev/seat0` - The console seat, which root assigns (`seat.rs`)
 //! - `/dev/sound` - Samples to play, where there is a sound device (`docs/devices/sound.md`)
+//! - `/dev/host-clipboard` - The clipboard of the host, where it shares it
+//!   (`docs/gui/shared-clipboard.md`)
 //!
 //! # Architecture
 //!
@@ -36,6 +38,8 @@
 //! ```
 
 pub mod entries;
+#[cfg(target_arch = "aarch64")]
+pub mod host_clipboard;
 pub mod links;
 pub mod watchdog;
 mod watchdog_state;
@@ -141,6 +145,7 @@ impl DeviceType {
             DeviceType::Rtc => "rtc0",
             DeviceType::Seat => "seat0",
             DeviceType::Sound => "sound",
+            DeviceType::HostClipboard => "host-clipboard",
             DeviceType::Ptmx => "ptmx",
             DeviceType::Tty0 => VT_NAMES[0],
             DeviceType::Vt(n) => VT_NAMES[*n as usize],
@@ -190,7 +195,8 @@ impl DeviceType {
             DeviceType::Console | DeviceType::Vcs(_) | DeviceType::Vcsa(_) => (0o600, 0),
             DeviceType::Kmsg => (kmsg::MODE, 0),
             DeviceType::ScreenEvidence | DeviceType::ConsoleSerial => (0o200, 0),
-            DeviceType::InputEvents | DeviceType::Uinput | DeviceType::Ufs | DeviceType::Sound => (0o600, 0),
+            DeviceType::InputEvents | DeviceType::Uinput | DeviceType::Ufs | DeviceType::Sound
+            | DeviceType::HostClipboard => (0o600, 0),
             DeviceType::Tty0 => (0o600, TTY_GID),
             DeviceType::Vt(n) => return vt_attrs(usize::from(*n)),
             DeviceType::Seat => return seat::attrs(),
@@ -305,11 +311,15 @@ pub fn init() {
     }
 
     #[cfg(target_arch = "aarch64")]
-    let has_sound = crate::drivers::virtio::sound_mmio::irq().is_some();
+    let (has_sound, has_host_clipboard) =
+        (crate::drivers::virtio::sound_mmio::irq().is_some(), crate::drivers::virtio::serial_mmio::irq().is_some());
     #[cfg(not(target_arch = "aarch64"))]
-    let has_sound = false;
+    let (has_sound, has_host_clipboard) = (false, false);
     if has_sound {
         devfs.devices.push(DeviceNode::new(DeviceType::Sound, 240, 4));
+    }
+    if has_host_clipboard {
+        devfs.devices.push(DeviceNode::new(DeviceType::HostClipboard, 240, 5));
     }
 
     #[cfg(target_arch = "aarch64")]
@@ -425,7 +435,8 @@ pub fn device_read(device_type: DeviceType, buf: &mut [u8]) -> Result<usize, i32
         DeviceType::Watchdog => Err(-crate::syscall::errno::EINVAL),
         DeviceType::Kmsg => Err(-crate::syscall::errno::EBADF),
         DeviceType::ScreenEvidence | DeviceType::ConsoleSerial => Err(-13), // Write-only sinks.
-        DeviceType::InputEvents | DeviceType::Uinput | DeviceType::Ufs | DeviceType::Sound => Err(-22),
+        DeviceType::InputEvents | DeviceType::Uinput | DeviceType::Ufs | DeviceType::Sound
+        | DeviceType::HostClipboard => Err(-22),
         DeviceType::Seat | DeviceType::LoopControl => Err(-22), // These have only their ioctls.
         DeviceType::Rtc => Err(-22), // Its interrupts belong to an open description (`time::rtc_tick`).
         DeviceType::Ptmx => Err(-6), // Opening /dev/ptmx gives a master, never this device.
@@ -462,7 +473,7 @@ pub fn device_write(device_type: DeviceType, buf: &[u8]) -> Result<usize, i32> {
     match device_type {
         DeviceType::Disk(_) | DeviceType::Partition(..) | DeviceType::Loop(_) => Err(crate::syscall::errno::ENXIO),
         DeviceType::InputEvents | DeviceType::Uinput | DeviceType::Ufs | DeviceType::Seat | DeviceType::Sound
-        | DeviceType::LoopControl => Err(22),
+        | DeviceType::HostClipboard | DeviceType::LoopControl => Err(22),
         DeviceType::Random | DeviceType::Urandom => {
             crate::random::mix_input(buf);
             Ok(buf.len())

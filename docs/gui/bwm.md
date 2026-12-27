@@ -94,3 +94,7 @@ BCLIP001 SET accepts payloads through 16 MiB inclusive. Larger payloads are
 refused with E2BIG and leave the stored bytes unchanged. GET carries no payload.
 The serial begins nonzero and advances on each successful SET; stored bytes do
 not depend on the setting window's lifetime.
+
+Where the Mac shares its clipboard ([shared-clipboard.md](shared-clipboard.md)), a copy made there advances the
+serial too and drops the stored bytes. A GET then waits until the Mac has sent its text, or for a second,
+after which it gets ETIMEDOUT and no payload. bwm does not store that text.

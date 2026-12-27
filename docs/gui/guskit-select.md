@@ -54,7 +54,7 @@ drawings with the same pixels can differ: one has a shape that lies hidden behin
 A picture from elsewhere is a thing too. It can be moved, resized, and removed, and a larger one shows its pixels as squares.
 
 These are no things and cannot be selected: the picture of an older Gus Kit, which is the paper that new shapes lie on,
-what Fill poured on paper between several shapes, and the background Saturn Night ([Templates in Gus Kit](guskit-templates.md#a-background)).
+what Fill poured on paper between several shapes, and the backgrounds Saturn Night and Mars ([Templates in Gus Kit](guskit-templates.md#a-background)).
 
 ## The limit
 

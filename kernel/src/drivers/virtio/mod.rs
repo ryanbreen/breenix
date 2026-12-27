@@ -58,6 +58,10 @@ pub mod rng;
 #[cfg(target_arch = "aarch64")]
 pub mod rng_queue;
 #[cfg(target_arch = "aarch64")]
+pub mod serial_mmio;
+#[cfg(target_arch = "aarch64")]
+mod small_queue;
+#[cfg(target_arch = "aarch64")]
 pub mod sound_mmio;
 
 #[cfg(target_arch = "x86_64")]

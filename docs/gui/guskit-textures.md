@@ -13,7 +13,9 @@ or a color leaves the tool as it is.
 | Eraser | No difference |
 | Pull | Stretches slime and lava that are there, and paints nothing ([Pulling slime and lava](guskit-jiggle.md)) |
 
-A texture takes the color chosen, with lighter and darker shades of it. Lava always looks like lava.
+A texture takes the color chosen, with lighter and darker shades of it. Lava always looks like lava. Slime is a glossy
+green while the color is black, white, a gray, or nearly one of them, and in a green it is more vivid than that. In any
+other color it has that color, so there is purple slime too.
 
 A pattern belongs to the canvas, not to the stroke, so two strokes side by side join without a seam. Fill on open paper gives
 the texture to all of the paper ([The endless canvas](guskit-canvas.md#fill)).
@@ -30,10 +32,10 @@ goes up by one. What it sounds like is one entry more ([Sounds in Gus Kit](guski
 Each piece of the drawing that is made for the view holds a second layer beside its pixels, one material number for each
 (0 stays still), and there is no layer while nothing moves. The pixel under a material holds the color it was painted with.
 
-How a material looks is a function of place, color, and time (`guskit/materials.rs`). It is drawn for the screen
-and never stored. A new material is one entry in `MATERIALS` and one function, which knows nothing of the shape
-it fills. It draws a square tile that repeats without a seam, in the pictures that the 256 moments of a loop show, 60 of
-them a second.
+How a material looks is a function of place, color, and time (`guskit/materials.rs`). It is drawn for the screen and never
+stored: under green slime painted with black the drawing holds black, and so do a file and a session. A new material is one
+entry in `MATERIALS` and one function, which knows nothing of the shape it fills. It draws a square tile that repeats
+without a seam, in the pictures that the 256 moments of a loop show, 60 of them a second.
 
 Lava has a tile of 256 by 256 pixels with a picture for each moment. Each tile on the canvas is a quarter or a half of
 the loop ahead of the one beside it, so four in a row differ. Slime's tile is 512 pixels wide and high, and each column

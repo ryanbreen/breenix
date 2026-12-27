@@ -1,13 +1,14 @@
-//! What routers tell `eth0`: where a packet goes first (RFC 4861 sections 5.2,
-//! 6.3, and 8.3, with RFC 4191's router preference), the link's parameters, and
-//! the DNS servers (RFC 8106).
+//! `eth0`'s IPv6 routes: where a packet goes first, as routers tell (RFC 4861
+//! sections 5.2, 6.3, and 8.3, with RFC 4191's router preference) and as set by
+//! hand. Routers also give the link's parameters and the DNS servers (RFC 8106).
 //!
 //! Pure state, with the time passed in as monotonic milliseconds. `ndisc.rs`
 //! holds it and sends the solicitations.
 
 use super::icmpv6;
 use super::ipv6::{self, Addr, Ipv6Packet, MIN_MTU};
-use super::own6::{Lifetimes, FOREVER};
+use super::own6::{masked, under, Lifetimes, Mode, FOREVER};
+use crate::syscall::errno::{EEXIST, EHOSTUNREACH, EINVAL, ENOBUFS, ENOENT, EOPNOTSUPP, ESRCH};
 
 /// How a host asks for an advertisement.
 pub const ROUTER_SOLICITATION: u8 = 133;
@@ -37,6 +38,8 @@ const REDIRECT_FIXED: usize = icmpv6::MESSAGE_HEADER + 32;
 pub const ROUTERS: usize = 4;
 pub const PREFIXES: usize = 8;
 const REDIRECTS: usize = 8;
+/// Routes set by hand.
+pub const MANUAL: usize = 16;
 pub const SERVERS: usize = 3;
 
 // RFC 4861 section 10, with RFC 7559's backoff in place of a last
@@ -82,9 +85,62 @@ fn lifetime(seconds: u32) -> u64 {
     if seconds == u32::MAX { FOREVER } else { u64::from(seconds) * 1_000 }
 }
 
-/// Whether `addr` is under the first `len` bits of `prefix`.
-fn under(addr: &Addr, prefix: &Addr, len: u8) -> bool {
-    (u128::from_be_bytes(*addr) ^ u128::from_be_bytes(*prefix)).leading_zeros() >= u32::from(len)
+/// The metrics of the ways a router or an address brings, which Linux gives
+/// them too. The lower one goes first.
+pub const LINK_METRIC: u32 = 256;
+pub const ROUTER_METRIC: u32 = 1024;
+
+/// Who made a route (rtnetlink(7)'s rtm_protocol): this host for its own
+/// addresses, or a router's advertisement.
+pub const BY_KERNEL: u8 = 2;
+pub const BY_ROUTER: u8 = 9;
+
+/// A route set by hand.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Route {
+    pub dst: Addr,
+    pub len: u8,
+    pub to: Hop,
+    pub metric: u32,
+    /// Who says it set the route (rtnetlink(7)'s rtm_protocol).
+    pub protocol: u8,
+    pub until: u64,
+    /// Its gateway is taken for a neighbor though no route says so.
+    pub on_link: bool,
+}
+
+/// Where the packets of a route go first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hop {
+    /// To their destination, a neighbor.
+    Link,
+    Via(Addr),
+    /// Nowhere: the destination counts as one without a route.
+    Refused,
+}
+
+impl Route {
+    fn same_place(&self, other: &Self) -> bool {
+        (self.dst, self.len, self.metric) == (other.dst, other.len, other.metric)
+    }
+
+    /// Which of two routes to a destination it takes: the longer prefix, and
+    /// then the lower metric.
+    fn rank(&self) -> (u8, core::cmp::Reverse<u32>) {
+        (self.len, core::cmp::Reverse(self.metric))
+    }
+}
+
+/// The routes to take away: a gateway, a metric, or a protocol left out matches
+/// any.
+#[derive(Clone, Copy, Debug)]
+pub struct Which {
+    pub dst: Addr,
+    pub len: u8,
+    pub to: Option<Hop>,
+    pub metric: Option<u32>,
+    /// Who set it, as `Route::protocol` has it.
+    pub protocol: Option<u8>,
 }
 
 /// A router this host may send through.
@@ -182,6 +238,7 @@ pub struct Routes {
     routers: [Option<Router>; ROUTERS],
     prefixes: [Option<Prefix>; PREFIXES],
     redirects: [Option<Redirect>; REDIRECTS],
+    manual: [Option<Route>; MANUAL],
     servers: [Option<Server>; SERVERS],
     /// The hop limit of a packet whose sender did not choose one, and the
     /// link's MTU, once a router gave them.
@@ -208,6 +265,7 @@ impl Routes {
             routers: [None; ROUTERS],
             prefixes: [None; PREFIXES],
             redirects: [None; REDIRECTS],
+            manual: [None; MANUAL],
             servers: [None; SERVERS],
             hop_limit: None,
             mtu: None,
@@ -216,12 +274,87 @@ impl Routes {
         }
     }
 
+    /// The link is gone, and with it all that routers told. The routes set by
+    /// hand wait for the next.
+    pub fn stop(&mut self) {
+        *self = Self { manual: self.manual, ..Self::new() };
+    }
+
     pub fn routers(&self, now: u64) -> impl Iterator<Item = &Router> {
         self.routers.iter().flatten().filter(move |router| now < router.until)
     }
 
     pub fn prefixes(&self, now: u64) -> impl Iterator<Item = &Prefix> {
         self.prefixes.iter().flatten().filter(move |prefix| now < prefix.until)
+    }
+
+    pub fn manual(&self, now: u64) -> impl Iterator<Item = &Route> {
+        self.manual.iter().flatten().filter(move |route| now < route.until)
+    }
+
+    /// Set a route by hand. `connected` is `next_hop`'s for its gateway.
+    pub fn set(&mut self, mut route: Route, mode: Mode, now: u64, connected: Option<u8>) -> Result<(), i32> {
+        if route.len > 128 {
+            return Err(EINVAL);
+        }
+        route.dst = masked(&route.dst, route.len);
+        // A neighbor's link-local address and a group are reached on the link,
+        // whatever a table says.
+        if ipv6::is_multicast(&route.dst) || ipv6::is_link_local(&route.dst) && route.len >= 10 {
+            return Err(EOPNOTSUPP);
+        }
+        if let Hop::Via(via) = route.to {
+            if !is_host(&via) {
+                return Err(EINVAL);
+            }
+            if !route.on_link && self.next_hop(&via, now, connected, |_| true) != Some(via) {
+                return Err(EHOSTUNREACH);
+            }
+        }
+        self.manual.iter_mut().filter(|slot| slot.is_some_and(|old| now >= old.until)).for_each(|slot| *slot = None);
+        let same = self.manual.iter_mut().find(|slot| slot.is_some_and(|old| old.same_place(&route)));
+        let slot = match same {
+            Some(_) if mode.exclusive || !mode.replace => return Err(EEXIST),
+            Some(slot) => slot,
+            None if !mode.create => return Err(ENOENT),
+            None => self.manual.iter_mut().find(|slot| slot.is_none()).ok_or(ENOBUFS)?,
+        };
+        *slot = Some(route);
+        self.redirects = [None; REDIRECTS];
+        Ok(())
+    }
+
+    /// Take away the first route that `which` describes. Unless it says who set
+    /// it, that is anybody's: a router's comes back when it is told of again.
+    pub fn remove(&mut self, which: &Which, now: u64) -> Result<(), i32> {
+        let dst = masked(&which.dst, which.len);
+        let wants = |to: Hop, metric: u32, protocol: u8| {
+            which.to.is_none_or(|wanted| wanted == to)
+                && which.metric.is_none_or(|wanted| wanted == metric)
+                && which.protocol.is_none_or(|wanted| wanted == protocol)
+        };
+        let by_hand = |route: Route| {
+            (route.dst, route.len) == (dst, which.len) && wants(route.to, route.metric, route.protocol)
+        };
+        let connects = |prefix: Prefix| {
+            prefix.len == which.len && under(&dst, &prefix.addr, prefix.len) && wants(Hop::Link, LINK_METRIC, BY_ROUTER)
+        };
+        let leads = |router: Router| {
+            (dst, which.len) == (ipv6::UNSPECIFIED, 0)
+                && now < router.until
+                && wants(Hop::Via(router.addr), ROUTER_METRIC, BY_ROUTER)
+        };
+        if let Some(slot) = self.manual.iter_mut().find(|slot| slot.is_some_and(by_hand)) {
+            *slot = None;
+        } else if let Some(slot) = self.prefixes.iter_mut().find(|slot| slot.is_some_and(connects)) {
+            *slot = None;
+        } else if let Some(slot) = self.routers.iter_mut().find(|slot| slot.is_some_and(leads)) {
+            *slot = None;
+        } else {
+            return Err(ESRCH);
+        }
+        self.redirects = [None; REDIRECTS];
+        Ok(())
     }
 
     /// The DNS servers routers told of.
@@ -333,34 +466,52 @@ impl Routes {
         }
     }
 
-    /// Whether `dst` is a neighbor.
-    pub fn is_neighbor(&self, dst: &Addr, now: u64) -> bool {
-        ipv6::is_link_local(dst) || self.prefixes(now).any(|prefix| under(dst, &prefix.addr, prefix.len))
-    }
-
     /// Where a packet to the unicast address `dst` goes first (section 5.2):
-    /// to itself when it is on the link, and otherwise to a router. Of the
+    /// to itself when it is on the link, and otherwise as a route set by hand
+    /// says, or to a router. `connected` is the length of the longest prefix
+    /// under which an address set by hand has `dst` for a neighbor. Of the
     /// routers, one that can be reached goes first, as one does of which
     /// nothing is known, and then the one with the highest preference (RFC 4191
     /// section 3.2); of silent ones, the one that was asked the least, so each
     /// has its turn (section 6.3.6). Between equals, one whose hardware address
     /// is known saves asking for it.
-    pub fn next_hop(&self, dst: &Addr, now: u64, known: impl Fn(&Addr) -> bool) -> Option<Addr> {
+    pub fn next_hop(
+        &self,
+        dst: &Addr,
+        now: u64,
+        connected: Option<u8>,
+        known: impl Fn(&Addr) -> bool,
+    ) -> Option<Addr> {
         if ipv6::is_link_local(dst) {
             return Some(*dst);
         }
         if let Some(redirect) = self.redirects.iter().flatten().find(|redirect| redirect.dst == *dst) {
             return Some(redirect.hop);
         }
-        if self.is_neighbor(dst, now) {
+        let told = self.prefixes(now).filter(|prefix| under(dst, &prefix.addr, prefix.len)).map(|prefix| prefix.len);
+        let on_link = told.chain(connected).max().map(|len| (len, core::cmp::Reverse(LINK_METRIC)));
+        let to = self.manual(now).filter(|route| under(dst, &route.dst, route.len)).max_by_key(|route| route.rank());
+        if on_link.is_some() && to.is_none_or(|route| on_link >= Some(route.rank())) {
             return Some(*dst);
         }
-        self.routers(now)
-            .min_by_key(|router| {
-                let known = known(&router.addr);
-                (if known { 0 } else { router.failures }, -router.preference, !known)
-            })
-            .map(|router| router.addr)
+        let router = self.routers(now).min_by_key(|router| {
+            let known = known(&router.addr);
+            (if known { 0 } else { router.failures }, -router.preference, !known)
+        });
+        match to {
+            Some(route) if route.len != 0 || route.metric <= ROUTER_METRIC || router.is_none() => match route.to {
+                Hop::Link => Some(*dst),
+                Hop::Via(via) => Some(via),
+                Hop::Refused => None,
+            },
+            _ => router.map(|router| router.addr),
+        }
+    }
+
+    /// Whether packets go through `addr`.
+    pub fn is_gateway(&self, addr: &Addr, now: u64) -> bool {
+        self.routers(now).any(|router| router.addr == *addr)
+            || self.manual(now).any(|route| route.to == Hop::Via(*addr))
     }
 
     /// `addr` does not forward packets, or not any more: none goes through it
@@ -400,7 +551,7 @@ impl Routes {
         ip: &Ipv6Packet,
         message: &[u8],
         now: u64,
-        known: impl Fn(&Addr) -> bool,
+        next_hop: impl Fn(&Self, &Addr) -> Option<Addr>,
     ) -> Option<(Addr, Option<[u8; 6]>)> {
         if ip.marks.hop_limit != 255 || message.len() < REDIRECT_FIXED || message[1] != 0 {
             return None;
@@ -411,8 +562,8 @@ impl Routes {
             .find_map(link_address);
         if !is_host(&dst)
             || !(ipv6::is_link_local(&hop) || hop == dst)
-            || self.next_hop(&dst, now, known) != Some(ip.src)
-            || !self.routers(now).any(|router| router.addr == ip.src)
+            || next_hop(self, &dst) != Some(ip.src)
+            || !self.is_gateway(&ip.src, now)
         {
             return None;
         }

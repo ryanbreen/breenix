@@ -60,6 +60,9 @@ catalog! {
     Ipv6Conf => "/net/ipv6/conf",
     Ipv6Default => "/net/ipv6/conf/default",
     StableSecret => "/net/ipv6/conf/default/stable_secret",
+    Ipv6All => "/net/ipv6/conf/all",
+    TemporaryDefault => "/net/ipv6/conf/default/use_tempaddr",
+    TemporaryAll => "/net/ipv6/conf/all/use_tempaddr",
     Vm => "/vm",
     DirtyRatio => "/vm/dirty_ratio",
 }
@@ -140,6 +143,7 @@ impl Sys {
                 | Self::Ipv6
                 | Self::Ipv6Conf
                 | Self::Ipv6Default
+                | Self::Ipv6All
                 | Self::Vm
         )
     }
@@ -157,6 +161,8 @@ impl Sys {
                 | Self::Printk
                 | Self::PingGroupRange
                 | Self::StableSecret
+                | Self::TemporaryDefault
+                | Self::TemporaryAll
                 | Self::CtrlAltDel
         )
     }
@@ -259,6 +265,18 @@ impl Sys {
                     .and_then(|text| text.trim_ascii().parse().ok())
                     .ok_or(EINVAL as u64)?;
                 crate::net::inet6::set_key(key.octets());
+                Ok(())
+            }
+            Self::TemporaryDefault | Self::TemporaryAll => {
+                // networking/ip-sysctl: temporary addresses (RFC 8981) are not
+                // made, made, or sent from. One Ethernet interface has one
+                // setting, by either name.
+                require(Operation::NetAdmin)?;
+                let value: i32 = core::str::from_utf8(bytes)
+                    .ok()
+                    .and_then(|text| text.trim_ascii().parse().ok())
+                    .ok_or(EINVAL as u64)?;
+                crate::net::inet6::set_temporary(value.into());
                 Ok(())
             }
             Self::CtrlAltDel => {

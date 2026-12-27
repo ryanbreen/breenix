@@ -12,9 +12,10 @@
 use super::fragment6::Packets;
 use super::icmpv6;
 use super::ipv6::{self, Addr, Ipv6Packet, HEADER_SIZE, ICMPV6, UNSPECIFIED};
-use super::own6::{Addresses, Maker, Probe};
+use super::own6::{Addresses, Maker, Manual, Mode, Probe};
 pub use super::own6::{Own, Status};
-use super::router6::{self, Routes, ROUTER_SOLICITATION, SOURCE_LINK_ADDRESS, TARGET_LINK_ADDRESS};
+use super::router6::{self, Hop, Route, Routes, Which, ROUTER_SOLICITATION, SOURCE_LINK_ADDRESS, TARGET_LINK_ADDRESS};
+use crate::syscall::errno::{EEXIST, EINVAL, ENETDOWN, ENOBUFS, ENOENT, EOPNOTSUPP};
 
 pub const NEIGHBOR_SOLICITATION: u8 = 135;
 pub const NEIGHBOR_ADVERTISEMENT: u8 = 136;
@@ -44,8 +45,32 @@ const MAX_SOLICITATION_DELAY_MS: u64 = 1_000;
 const RETRANS_RANGE_MS: (u64, u64) = (100, 60_000);
 const REACHABLE_RANGE_MS: (u64, u64) = (1_000, 3_600_000);
 
+/// What becomes of temporary addresses (RFC 8981), as the setting `use_tempaddr`
+/// has it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Temporary {
+    #[default]
+    Off,
+    /// Made, for a program that asks for one.
+    Made,
+    /// Sent from, unless the program chose another.
+    Preferred,
+}
+
+impl From<i32> for Temporary {
+    fn from(setting: i32) -> Self {
+        match setting {
+            ..=0 => Self::Off,
+            1 => Self::Made,
+            2.. => Self::Preferred,
+        }
+    }
+}
+
 /// Neighbors remembered. A full cache gives up the one least recently sent to.
-const NEIGHBORS: usize = 32;
+pub const NEIGHBORS: usize = 32;
+/// Those of them that are set to stay. The others are left to learn in.
+const MAX_PERMANENT: usize = NEIGHBORS / 2;
 /// Packets one neighbor's resolution holds: section 7.2.2 asks for at least
 /// one, and has a new packet replace the oldest.
 const PENDING: usize = 3;
@@ -141,7 +166,28 @@ enum State {
     Stale,
     Delay { due: u64 },
     Probe { sent: u8, due: u64 },
+    /// Set by hand to stay, and asked for nothing.
+    Permanent,
 }
+
+/// A neighbor as `neighbors` lists it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Listed {
+    pub addr: Addr,
+    /// Absent while it is asked for.
+    pub mac: Option<[u8; 6]>,
+    /// rtnetlink(7)'s ndm_state.
+    pub state: u16,
+    pub router: bool,
+}
+
+// rtnetlink(7)'s states of a neighbor.
+pub const NUD_INCOMPLETE: u16 = 0x01;
+pub const NUD_REACHABLE: u16 = 0x02;
+pub const NUD_STALE: u16 = 0x04;
+pub const NUD_DELAY: u16 = 0x08;
+pub const NUD_PROBE: u16 = 0x10;
+pub const NUD_PERMANENT: u16 = 0x80;
 
 struct Neighbor {
     addr: Addr,
@@ -184,7 +230,7 @@ impl Neighbor {
             State::Reachable { .. } | State::Stale => {
                 self.state = State::Delay { due: now + DELAY_FIRST_PROBE_MS };
             }
-            State::Delay { .. } | State::Probe { .. } => {}
+            State::Delay { .. } | State::Probe { .. } | State::Permanent => {}
         }
         Some(self.mac)
     }
@@ -193,7 +239,7 @@ impl Neighbor {
     fn due(&self) -> Option<u64> {
         match self.state {
             State::Incomplete { due, .. } | State::Delay { due } | State::Probe { due, .. } => Some(due),
-            State::Reachable { .. } | State::Stale => None,
+            State::Reachable { .. } | State::Stale | State::Permanent => None,
         }
     }
 }
@@ -204,6 +250,7 @@ pub struct Ndisc {
     routes: Routes,
     /// The key of addresses made from prefixes.
     key: Option<[u8; 16]>,
+    temporary: Temporary,
     neighbors: [Option<Neighbor>; NEIGHBORS],
     /// Packets sent so far, which orders the neighbors' uses: many can fall in
     /// one millisecond.
@@ -249,6 +296,7 @@ impl Ndisc {
             own: Addresses::new(),
             routes: Routes::new(),
             key: None,
+            temporary: Temporary::Off,
             neighbors: [const { None }; NEIGHBORS],
             sends: 0,
         }
@@ -258,7 +306,8 @@ impl Ndisc {
     /// until a solicitation for it went unanswered. That address keeps `mac`
     /// in it, which each of the link's frames has too. Until there is a key
     /// that outlives the boot (`set_key`), `boot_key` makes the others.
-    pub fn start(&mut self, mac: [u8; 6], now: u64, random: [u64; 2], boot_key: [u8; 16]) {
+    /// `temporary_key` makes the temporary ones.
+    pub fn start(&mut self, mac: [u8; 6], now: u64, random: [u64; 2], [boot_key, temporary_key]: [[u8; 16]; 2]) {
         self.stop();
         let [_, _, nonce @ ..] = random[0].to_ne_bytes();
         // RFC 4862 section 5.4.2 delays the first message, so that nodes
@@ -266,7 +315,7 @@ impl Ndisc {
         let due = now + random[1] % MAX_SOLICITATION_DELAY_MS;
         self.own.start(ipv6::link_local(mac), due, nonce);
         self.interface = Some(Interface {
-            maker: Maker { key: self.key.unwrap_or(boot_key), mac },
+            maker: Maker { key: self.key.unwrap_or(boot_key), mac, temporary_key },
             base_ms: REACHABLE_MS,
             reachable_ms: spread(REACHABLE_MS, random[1] >> 32),
             retrans_ms: RETRANS_MS,
@@ -274,9 +323,22 @@ impl Ndisc {
         });
     }
 
-    /// The interface went down.
+    /// The link is gone. The addresses, routes, and neighbors set by hand to
+    /// stay wait for the next one.
     pub fn stop(&mut self) {
         self.interface = None;
+        self.own.stop();
+        self.routes.stop();
+        for slot in &mut self.neighbors {
+            match slot {
+                Some(neighbor) if neighbor.state == State::Permanent => neighbor.pending = [const { None }; PENDING],
+                _ => *slot = None,
+            }
+        }
+    }
+
+    /// The interface was taken down, and what was set by hand goes with it.
+    pub fn forget_set(&mut self) {
         self.own.clear();
         self.routes = Routes::new();
         self.neighbors = [const { None }; NEIGHBORS];
@@ -327,18 +389,111 @@ impl Ndisc {
     }
 
     /// The neighbor a packet to the unicast address `dst` goes to.
-    fn next_hop(&self, dst: &Addr, now: u64) -> Option<Addr> {
-        self.routes.next_hop(dst, now, |addr| Self::knows(&self.neighbors, addr))
+    pub fn next_hop(&self, dst: &Addr, now: u64) -> Option<Addr> {
+        self.routes.next_hop(dst, now, self.own.connected(dst), |addr| Self::knows(&self.neighbors, addr))
     }
 
     /// Whether a packet to `dst` has a way out; with `on_link`, one without a
     /// router.
     pub fn reaches(&self, dst: &Addr, on_link: bool, now: u64) -> bool {
-        if on_link {
-            self.routes.is_neighbor(dst, now)
-        } else {
-            self.next_hop(dst, now).is_some()
+        self.next_hop(dst, now).is_some_and(|hop| !on_link || hop == *dst)
+    }
+
+    /// The address to send from to `dst`.
+    pub fn source_to(&self, dst: &Addr, now: u64) -> Option<Addr> {
+        self.own.source_to(dst, self.temporary == Temporary::Preferred, now)
+    }
+
+    /// Set an address by hand.
+    pub fn set_address(&mut self, new: &Manual, mode: Mode, now: u64, random: [u64; 2]) -> Result<(), i32> {
+        let [_, _, nonce @ ..] = random[0].to_ne_bytes();
+        // The other addresses were probed when the link came.
+        let due = if self.interface.is_some() { now } else { super::own6::FOREVER };
+        self.own.set(new, mode, now, due, nonce)
+    }
+
+    pub fn remove_address(&mut self, addr: &Addr, prefix: u8) -> Result<(), i32> {
+        self.own.remove(addr, prefix)
+    }
+
+    /// Set a route by hand.
+    pub fn set_route(&mut self, route: Route, mode: Mode, now: u64) -> Result<(), i32> {
+        let connected = match route.to {
+            Hop::Via(via) if self.own.find(&via).is_some() => return Err(EINVAL),
+            Hop::Via(via) => self.own.connected(&via),
+            Hop::Link | Hop::Refused => None,
+        };
+        self.routes.set(route, mode, now, connected)
+    }
+
+    pub fn remove_route(&mut self, which: &Which, now: u64) -> Result<(), i32> {
+        self.routes.remove(which, now).or_else(|error| {
+            let connects = which.to.is_none_or(|to| to == Hop::Link)
+                && which.metric.is_none_or(|metric| metric == router6::LINK_METRIC)
+                && which.protocol.is_none_or(|protocol| protocol == router6::BY_KERNEL);
+            if connects && self.own.disconnect(&which.dst, which.len) { Ok(()) } else { Err(error) }
+        })
+    }
+
+    pub fn temporary(&self) -> Temporary {
+        self.temporary
+    }
+
+    /// Those that are there stay until their time is over.
+    pub fn set_temporary(&mut self, temporary: Temporary) {
+        self.temporary = temporary;
+    }
+
+    /// The neighbors, in no order.
+    pub fn neighbors(&self, now: u64) -> impl Iterator<Item = Listed> + '_ {
+        self.neighbors.iter().flatten().map(move |neighbor| {
+            let state = match neighbor.state {
+                State::Incomplete { .. } => NUD_INCOMPLETE,
+                State::Reachable { until } if now < until => NUD_REACHABLE,
+                State::Reachable { .. } | State::Stale => NUD_STALE,
+                State::Delay { .. } => NUD_DELAY,
+                State::Probe { .. } => NUD_PROBE,
+                State::Permanent => NUD_PERMANENT,
+            };
+            Listed {
+                addr: neighbor.addr,
+                mac: (state != NUD_INCOMPLETE).then_some(neighbor.mac),
+                state,
+                router: self.routes.routers(now).any(|router| router.addr == neighbor.addr),
+            }
+        })
+    }
+
+    /// Set a neighbor by hand, for good or until it is found to have changed.
+    pub fn set_neighbor(&mut self, addr: &Addr, mac: [u8; 6], state: u16, mode: Mode, now: u64) -> Result<(), i32> {
+        let Some(interface) = self.interface else { return Err(ENETDOWN) };
+        if ipv6::is_multicast(addr) || *addr == UNSPECIFIED || self.own.find(addr).is_some() {
+            return Err(EINVAL);
         }
+        match self.find(addr) {
+            Some(_) if mode.exclusive || !mode.replace => return Err(EEXIST),
+            None if !mode.create => return Err(ENOENT),
+            _ => {}
+        }
+        let stays = |neighbor: &&Neighbor| neighbor.state == State::Permanent && neighbor.addr != *addr;
+        let state = match state {
+            NUD_PERMANENT if self.neighbors.iter().flatten().filter(stays).count() >= MAX_PERMANENT => {
+                return Err(ENOBUFS);
+            }
+            NUD_PERMANENT => State::Permanent,
+            NUD_REACHABLE => State::Reachable { until: now + interface.reachable_ms },
+            NUD_STALE | NUD_DELAY | NUD_PROBE => State::Stale,
+            _ => return Err(EOPNOTSUPP),
+        };
+        let neighbor = self.entry(addr, mac);
+        (neighbor.mac, neighbor.state) = (mac, state);
+        Ok(())
+    }
+
+    /// Forget a neighbor. Returns whether it was known.
+    pub fn remove_neighbor(&mut self, addr: &Addr) -> bool {
+        let slot = self.neighbors.iter_mut().find(|slot| slot.as_ref().is_some_and(|neighbor| neighbor.addr == *addr));
+        slot.is_some_and(|slot| slot.take().is_some())
     }
 
     fn find(&mut self, addr: &Addr) -> Option<&mut Neighbor> {
@@ -355,7 +510,8 @@ impl Ndisc {
             // used.
             .or_else(|| {
                 (0..NEIGHBORS).min_by_key(|&at| {
-                    self.neighbors[at].as_ref().map(|neighbor| (neighbor.asked, neighbor.used))
+                    let stays = |neighbor: &Neighbor| neighbor.state == State::Permanent;
+                    self.neighbors[at].as_ref().map(|neighbor| (stays(neighbor), neighbor.asked, neighbor.used))
                 })
             })
             .unwrap_or(0);
@@ -376,6 +532,9 @@ impl Ndisc {
     /// `mac` is the hardware address of `addr`, as a message of its own said.
     fn learn(&mut self, addr: &Addr, mac: [u8; 6]) {
         let neighbor = self.entry(addr, mac);
+        if neighbor.state == State::Permanent {
+            return;
+        }
         if neighbor.mac != mac || matches!(neighbor.state, State::Incomplete { .. }) {
             neighbor.mac = mac;
             neighbor.state = State::Stale;
@@ -446,8 +605,10 @@ impl Ndisc {
 
     /// Handle `message`, a redirect in `ip`.
     pub fn redirected(&mut self, ip: &Ipv6Packet, message: &[u8], now: u64) {
-        let known = |addr: &Addr| Self::knows(&self.neighbors, addr);
-        if let Some((hop, Some(mac))) = self.routes.redirected(ip, message, now, known) {
+        let next_hop = |routes: &Routes, dst: &Addr| {
+            routes.next_hop(dst, now, self.own.connected(dst), |addr| Self::knows(&self.neighbors, addr))
+        };
+        if let Some((hop, Some(mac))) = self.routes.redirected(ip, message, now, next_hop) {
             self.learn(&hop, mac);
         }
     }
@@ -529,6 +690,9 @@ impl Ndisc {
             return;
         };
         let incomplete = matches!(neighbor.state, State::Incomplete { .. });
+        if neighbor.state == State::Permanent {
+            return;
+        }
         if incomplete && options.link_address.is_none() {
             return;
         }
@@ -573,6 +737,10 @@ impl Ndisc {
                 Probe::Sent(until) if now >= until => own.status = Status::Valid,
                 _ => {}
             }
+        }
+        // Under a prefix whose first address has just passed its check, too.
+        if self.temporary != Temporary::Off {
+            self.own.make_temporary(&maker, now);
         }
         if !settled && self.settled() {
             self.routes.solicit(now, spread);

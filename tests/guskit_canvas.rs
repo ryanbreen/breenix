@@ -220,6 +220,28 @@ fn what_moves_goes_with_the_canvas_and_leaves_with_what_covers_it() {
     assert!(image.materials().is_none() && image.digest() == white);
 }
 
+/// Without a hue slime is green, and a green one is greener than it was painted. Any other color stays that color, and the
+/// canvas and what is saved keep the color chosen.
+#[test]
+fn slime_is_green_unless_another_color_was_chosen() {
+    let (kind, levels) = (canvas::materials::of(2).unwrap(), 0..16u8);
+    for color in [K, [255; 3], [128; 3], [12, 4, 9], [250, 246, 255]] {
+        for level in levels.clone() {
+            let [r, g, b] = kind.shade(level, color);
+            assert_eq!([r, g, b], kind.shade(level, K));
+            assert!(g >= 90 && if level < 14 { g > r + 30 && g > b + 30 } else { g >= r && g >= b }, "{:?} at {level}", [r, g, b]);
+        }
+        assert_eq!(slime(color).fill(3, 4), color);
+        let [r, g, b] = canvas::textures::edge(slime(color));
+        assert!(g > 2 * r && g > 2 * b);
+    }
+    // Where neither light nor shade falls on it.
+    let [r, g, b] = kind.shade(6, [60, 200, 70]);
+    assert!(r < 60 && g > 200 && b < 70, "{:?}", [r, g, b]);
+    let [r, g, b] = kind.shade(6, [150, 60, 230]);
+    assert!(r.abs_diff(150) < 12 && g.abs_diff(60) < 12 && b.abs_diff(230) < 12, "{:?}", [r, g, b]);
+}
+
 #[test]
 fn cached_digests_and_retained_frames_follow_canvas_mutations() {
     let mut image = Canvas::new(24, 24);

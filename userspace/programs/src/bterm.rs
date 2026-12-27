@@ -25,10 +25,14 @@ mod clear;
 mod exit_row;
 #[path = "bterm/grid.rs"]
 mod grid;
+#[path = "bterm/input.rs"]
+mod input;
 #[path = "bterm/keys.rs"]
 mod keys;
 #[path = "bterm/paint.rs"]
 mod paint;
+#[path = "bterm/paste.rs"]
+mod paste;
 #[path = "bterm/readback.rs"]
 mod readback;
 #[path = "bterm/screen.rs"]
@@ -42,6 +46,7 @@ mod shortcuts;
 #[path = "bterm/terminal_node.rs"]
 mod terminal_node;
 
+use std::collections::VecDeque;
 use std::process;
 use std::time::{Duration, Instant};
 
@@ -80,7 +85,7 @@ const BELL_REST: Duration = Duration::from_millis(250);
 struct Tab {
     emu: TermEmu,
     master_fd: Fd,
-    pending_input: Vec<u8>,
+    pending_input: VecDeque<u8>,
     bell: bell::Listener,
     /// Its program has rung the bell since the last poll.
     rang: bool,
@@ -128,7 +133,7 @@ impl Tab {
         Self {
             emu: TermEmu::new(fit.cols, fit.rows),
             master_fd,
-            pending_input: Vec::new(),
+            pending_input: VecDeque::new(),
             bell: bell::Listener::default(),
             rang: false,
             child_pid,
@@ -140,27 +145,16 @@ impl Tab {
     }
 
     fn send_input(&mut self, bytes: &[u8]) {
-        self.pending_input.extend_from_slice(bytes);
+        self.pending_input.extend(bytes);
         self.flush_input();
     }
 
     fn flush_input(&mut self) {
-        while !self.pending_input.is_empty() {
-            match io::write(self.master_fd, &self.pending_input) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => { self.pending_input.drain(..n); }
-            }
-        }
+        input::flush(&mut self.pending_input, |piece| io::write(self.master_fd, piece).ok());
     }
 
     fn flush_replies(&mut self) {
-        while !self.emu.vt.replies.is_empty() {
-            let (first, _) = self.emu.vt.replies.as_slices();
-            match io::write(self.master_fd, first) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => { self.emu.vt.replies.drain(..n); }
-            }
-        }
+        input::flush(&mut self.emu.vt.replies, |piece| io::write(self.master_fd, piece).ok());
     }
 
     fn feed(&mut self, bytes: &[u8]) {
@@ -170,9 +164,7 @@ impl Tab {
     }
 
     fn paste(&mut self, data: &[u8]) {
-        let (before, after): (&[u8], &[u8]) =
-            if self.emu.vt.bracketed_paste() { (b"\x1b[200~", b"\x1b[201~") } else { (b"", b"") };
-        self.send_input(&[before, data, after].concat());
+        self.send_input(&paste::keys(data, self.emu.vt.bracketed_paste()));
     }
 
     fn resize(&mut self, fit: Fit) {

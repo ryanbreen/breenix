@@ -1,8 +1,11 @@
-//! Clean-room IPv4 name and service translation (POSIX, RFC 3493 and RFC 6761).
+//! Clean-room name and service translation (POSIX, RFC 3493, RFC 6724, and RFC 6761).
 //! EAI/AI/NI values and addrinfo layout follow the Linux ABI.
 
-use crate::inet::{c_bytes, decimal, format_ipv4, parse_inet_addr, parse_ipv4, AF_INET};
+use crate::inet::{c_bytes, decimal, parse_inet_addr, Text, AF_INET, AF_INET6, INET6_TEXT};
+use crate::netif;
+use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use core::{mem, ptr};
+use libbreenix::dns::{conf::{self, Config}, order::{self, Own, Policy}, DnsError, Families};
 use libbreenix::errno::Errno;
 const O_CLOEXEC: i32 = 0x80000;
 
@@ -15,12 +18,16 @@ const EAI_FAIL: i32 = -4;
 const EAI_FAMILY: i32 = -6;
 const EAI_SOCKTYPE: i32 = -7;
 const EAI_SERVICE: i32 = -8;
+const EAI_ADDRFAMILY: i32 = -9;
 const EAI_MEMORY: i32 = -10;
 const EAI_SYSTEM: i32 = -11;
 const EAI_OVERFLOW: i32 = -12;
 const AI_PASSIVE: i32 = 1;
 const AI_CANONNAME: i32 = 2;
 const AI_NUMERICHOST: i32 = 4;
+const AI_V4MAPPED: i32 = 8;
+const AI_ALL: i32 = 0x10;
+const AI_ADDRCONFIG: i32 = 0x20;
 const AI_NUMERICSERV: i32 = 0x400;
 const AI_KNOWN: i32 = 0x3f | AI_NUMERICSERV;
 const NI_NUMERICHOST: i32 = 1;
@@ -28,6 +35,8 @@ const NI_NUMERICSERV: i32 = 2;
 const NI_NOFQDN: i32 = 4;
 const NI_NAMEREQD: i32 = 8;
 const NI_DGRAM: i32 = 16;
+const NI_NUMERICSCOPE: i32 = 0x100;
+const NI_KNOWN: i32 = 0x1f | NI_NUMERICSCOPE;
 
 #[repr(C)]
 pub struct AddrInfo {
@@ -44,9 +53,23 @@ pub struct AddrInfo {
 #[repr(C)]
 struct Entry {
     info: AddrInfo,
-    addr: [u8; 16],
+    addr: SockAddr,
     name: [u8; 256],
 }
+
+/// `struct sockaddr_in6`, whose first half is a `struct sockaddr_in` too. An
+/// IPv4 address is in the place of the flow.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct SockAddr {
+    family: u16,
+    port: u16,
+    first: [u8; 4],
+    addr: [u8; 16],
+    scope: u32,
+}
+const INET_LEN: u32 = 16;
+const INET6_LEN: u32 = mem::size_of::<SockAddr>() as u32;
 
 #[derive(Clone, Copy)]
 struct Name {
@@ -140,39 +163,76 @@ fn reserved(name: &[u8], suffix: &[u8]) -> bool {
             && equal_name(&name[name.len() - suffix.len()..], suffix))
 }
 
+/// An address, and for one that needs it the number of its interface.
+#[derive(Clone, Copy, PartialEq)]
+struct Address {
+    ip: IpAddr,
+    scope: u32,
+}
+impl Address {
+    /// An address in its usual form. One of IPv6 can name its interface.
+    fn parse(text: &[u8]) -> Option<Self> {
+        match conf::address(core::str::from_utf8(text).ok()?, 0, netif::index)? {
+            SocketAddr::V4(addr) => Some((*addr.ip()).into()),
+            SocketAddr::V6(addr) => Some(Self { ip: (*addr.ip()).into(), scope: addr.scope_id() }),
+        }
+    }
+}
+impl<T: Into<IpAddr>> From<T> for Address {
+    fn from(ip: T) -> Self {
+        Self { ip: ip.into(), scope: 0 }
+    }
+}
+
 struct Addresses {
-    bytes: [[u8; 4]; 64],
+    list: [Address; 64],
     len: usize,
     canon: Name,
 }
 impl Addresses {
     fn new(canon: &[u8]) -> Result<Self, i32> {
         Ok(Self {
-            bytes: [[0; 4]; 64],
+            list: [Address { ip: IpAddr::V4(Ipv4Addr::UNSPECIFIED), scope: 0 }; 64],
             len: 0,
             canon: Name::new(canon)?,
         })
     }
-    fn add(&mut self, addr: [u8; 4]) -> Result<(), i32> {
-        if self.bytes[..self.len].contains(&addr) {
+    fn all(&self) -> &[Address] {
+        &self.list[..self.len]
+    }
+    fn add(&mut self, addr: Address) -> Result<(), i32> {
+        if self.all().contains(&addr) {
             return Ok(());
         }
-        if self.len == self.bytes.len() {
+        if self.len == self.list.len() {
             return Err(EAI_MEMORY);
         }
-        self.bytes[self.len] = addr;
+        self.list[self.len] = addr;
         self.len += 1;
         Ok(())
     }
+    fn retain(&mut self, keep: impl Fn(&Address) -> bool) {
+        let mut kept = 0;
+        for at in 0..self.len {
+            if keep(&self.list[at]) {
+                self.list[kept] = self.list[at];
+                kept += 1;
+            }
+        }
+        self.len = kept;
+    }
+    fn has(&self, kind: fn(&IpAddr) -> bool) -> bool {
+        self.all().iter().any(|addr| kind(&addr.ip))
+    }
 }
 
-fn hosts_line(line: &[u8]) -> Option<([u8; 4], &[u8])> {
+fn hosts_line(line: &[u8]) -> Option<(Address, &[u8])> {
     let mut f = fields(line);
-    Some((parse_ipv4(f.next()?)?, f.next()?))
+    Some((Address::parse(f.next()?)?, f.next()?))
 }
-fn hosts_forward(name: &[u8], out: &mut Addresses) -> Result<(), i32> {
+fn hosts_forward(name: &[u8], families: Families, out: &mut Addresses) -> Result<(), i32> {
     lines(b"/etc/hosts\0", |line| {
-        if let Some((addr, canon)) = hosts_line(line) {
+        if let Some((addr, canon)) = hosts_line(line).filter(|(addr, _)| families.takes(&addr.ip)) {
             if fields(line).skip(1).any(|alias| equal_name(alias, name)) {
                 if out.len == 0 {
                     if let Ok(valid) = Name::new(canon) {
@@ -185,14 +245,12 @@ fn hosts_forward(name: &[u8], out: &mut Addresses) -> Result<(), i32> {
         Ok(())
     })
 }
-fn hosts_reverse(addr: [u8; 4]) -> Result<Option<Name>, i32> {
+fn hosts_reverse(addr: IpAddr) -> Result<Option<Name>, i32> {
     let mut found = None;
     lines(b"/etc/hosts\0", |line| {
         if found.is_none() {
-            if let Some((ip, canon)) = hosts_line(line) {
-                if ip == addr {
-                    found = Name::new(canon).ok();
-                }
+            if let Some((_, canon)) = hosts_line(line).filter(|(listed, _)| listed.ip == addr) {
+                found = Name::new(canon).ok();
             }
         }
         Ok(())
@@ -200,92 +258,241 @@ fn hosts_reverse(addr: [u8; 4]) -> Result<Option<Name>, i32> {
     Ok(found)
 }
 
-fn dns_lookup(name: &[u8], out: &mut Addresses) -> Result<(), i32> {
-    let hostname = core::str::from_utf8(name).map_err(|_| EAI_NONAME)?;
-    let hostname = hostname.strip_suffix('.').unwrap_or(hostname);
-    let mut servers = [[0; 4]; 4];
-    let mut count = 0;
-    // The computers on the network are asked for their own names before a server is.
-    let local = libbreenix::dns::is_local(hostname);
-    if local {
-        servers[0] = libbreenix::dns::LOCAL_NAMES;
-        count = 1;
-    }
-    let most = count + 3;
-    lines(b"/etc/resolv.conf\0", |line| {
-        let mut f = fields(line);
-        if f.next() == Some(b"nameserver".as_slice()) {
-            if let Some(addr) = f.next().and_then(parse_ipv4) {
-                if count < most {
-                    servers[count] = addr;
-                    count += 1;
-                }
+/// This host's IPv6 addresses.
+struct Here {
+    own: [Own; 32],
+    len: usize,
+}
+impl Here {
+    fn read() -> Result<Self, i32> {
+        let mut here = Self { own: [Own::NONE; 32], len: 0 };
+        lines(b"/proc/net/if_inet6\0", |line| {
+            if let (Some(slot), Some(own)) = (here.own.get_mut(here.len), Own::parse(line)) {
+                *slot = own;
+                here.len += 1;
             }
-        }
-        Ok(())
-    })?;
-    if count == usize::from(local) {
-        servers[count] = [127, 0, 0, 1];
-        count += 1;
+            Ok(())
+        })?;
+        Ok(here)
     }
-    let mut failure = EAI_AGAIN;
-    for server in &servers[..count] {
-        use libbreenix::dns::DnsError;
-        match libbreenix::dns::resolve_all(hostname, *server) {
-            Ok(answer) => {
-                for record in &answer.answers[..answer.len] {
-                    out.add(record.addr)?;
-                }
-                out.canon = Name::new(&answer.canonical[..answer.canonical_len])?;
+    fn own(&self) -> &[Own] {
+        &self.own[..self.len]
+    }
+    /// Whether it has an IPv6 address that reaches past its link.
+    fn reaches_out(&self) -> bool {
+        self.own().iter().any(Own::reaches_out)
+    }
+}
+
+/// What is asked of the servers.
+#[derive(Clone, Copy)]
+struct Wanted {
+    families: Families,
+    /// Whether it matters that there is none of a kind. Otherwise a program that
+    /// has addresses of one does not wait long for the other.
+    each: bool,
+    /// The interface that link-local addresses are on.
+    link: u32,
+}
+
+/// Ask `server` for the addresses of `hostname`. A computer on this network that
+/// names itself has its IPv6 addresses on the link of this host.
+fn ask(hostname: &str, server: SocketAddr, wanted: Wanted, out: &mut Addresses) -> Result<(), DnsError> {
+    let resolve = if wanted.each { libbreenix::dns::resolve_all } else { libbreenix::dns::resolve_soon };
+    let answer = resolve(hostname, server, wanted.families)?;
+    for record in answer.addresses() {
+        let near = matches!(record.addr, IpAddr::V6(addr) if on_link(&addr));
+        // As many as the list has room for are enough.
+        let _ = out.add(Address { ip: record.addr, scope: if near { wanted.link } else { 0 } });
+    }
+    out.canon = Name::new(&answer.canonical[..answer.canonical_len]).map_err(|_| DnsError::ParseError)?;
+    Ok(())
+}
+/// Whether `addr` means something on its own link only, and so needs its scope.
+fn on_link(addr: &Ipv6Addr) -> bool {
+    let [first, second, ..] = addr.octets();
+    first == 0xfe && second & 0xc0 == 0x80 || first == 0xff && second & 0xf == 2
+}
+
+/// Ask the servers in turn for the addresses of `hostname`.
+fn ask_servers(hostname: &str, config: &Config, wanted: Wanted, out: &mut Addresses) -> Result<(), i32> {
+    // The computers on the network are asked for their own names before a server is.
+    if libbreenix::dns::is_local(hostname) {
+        // One of them that has no address of a kind does not say so. Unless
+        // that matters, the second kind is asked for only without one of the
+        // first.
+        let families = wanted.families;
+        let turns = if wanted.each {
+            [families, Families { v4: false, v6: false }]
+        } else {
+            [Families { v6: false, ..families }, Families { v4: false, ..families }]
+        };
+        for families in turns.into_iter().filter(|kind| kind.v4 || kind.v6) {
+            let wanted = Wanted { families, ..wanted };
+            if ask(hostname, (libbreenix::dns::LOCAL_NAMES, 0).into(), wanted, out).is_ok() {
                 return Ok(());
             }
+        }
+    }
+    let nobody = config.servers().next().is_none();
+    let here = nobody.then_some((Ipv4Addr::LOCALHOST, libbreenix::dns::DNS_PORT).into());
+    let mut failure = EAI_AGAIN;
+    for server in config.servers().chain(here) {
+        failure = match ask(hostname, server, wanted, out) {
+            Ok(()) => return Ok(()),
             Err(
                 DnsError::ServerError(3)
                 | DnsError::InvalidHostname
                 | DnsError::HostnameTooLong,
             ) => return Err(EAI_NONAME),
             Err(DnsError::NoAddress) => return Err(NO_ADDRESS),
-            Err(DnsError::Timeout | DnsError::ResolutionDeadline | DnsError::ServerError(2)) => failure = EAI_AGAIN,
-            Err(
-                DnsError::SocketError
-                | DnsError::BindError
-                | DnsError::SendError
-                | DnsError::RecvError,
-            ) => failure = EAI_AGAIN,
-            Err(DnsError::ParseError | DnsError::ServerError(_)) => failure = EAI_FAIL,
+            Err(DnsError::ParseError) => EAI_FAIL,
+            Err(DnsError::ServerError(code)) if code != 2 => EAI_FAIL,
+            Err(_) => EAI_AGAIN,
+        };
+    }
+    Err(failure)
+}
+
+/// The addresses of `name` from name servers, as resolv.conf(5) says.
+fn dns_lookup(name: &[u8], wanted: Wanted, out: &mut Addresses) -> Result<(), i32> {
+    let mut config = Config::new();
+    lines(b"/etc/resolv.conf\0", |line| {
+        config.line(fields(line), netif::index);
+        Ok(())
+    })?;
+    let mut failure = EAI_NONAME;
+    for name in config.names(name) {
+        let hostname = core::str::from_utf8(name.text()).map_err(|_| EAI_NONAME)?;
+        match ask_servers(hostname, &config, wanted, out) {
+            Ok(()) => return Ok(()),
+            // Where nobody answers, nobody does for the next name.
+            Err(EAI_AGAIN) => return Err(EAI_AGAIN),
+            Err(error) if failure == EAI_NONAME => failure = error,
+            Err(_) => {}
         }
     }
     Err(failure)
 }
 
-fn node_addresses(node: Option<&[u8]>, flags: i32) -> Result<Addresses, i32> {
+/// The addresses of `node` for a program that wants those of `family`, in the
+/// order to try them.
+fn node_addresses(node: Option<&[u8]>, family: i32, flags: i32) -> Result<Addresses, i32> {
+    let mapped = family == AF_INET6 && flags & AI_V4MAPPED != 0;
+    let mut families = match family {
+        AF_INET => Families::V4,
+        AF_INET6 if !mapped => Families::V6,
+        _ => Families::BOTH,
+    };
     let mut out = Addresses::new(node.unwrap_or(b""))?;
+    let mut here = None;
     match node {
-        None => out.add(if flags & AI_PASSIVE != 0 {
-            [0; 4]
-        } else {
-            [127, 0, 0, 1]
-        })?,
+        None => {
+            // A server that takes only the first address gets IPv4's clients,
+            // and a client tries IPv6 first (RFC 6724).
+            let both = if flags & AI_PASSIVE != 0 {
+                [Ipv4Addr::UNSPECIFIED.into(), Ipv6Addr::UNSPECIFIED.into()]
+            } else {
+                [Ipv6Addr::LOCALHOST.into(), Ipv4Addr::LOCALHOST.into()]
+            };
+            for addr in both.into_iter().filter(|addr: &Address| families.takes(&addr.ip)) {
+                out.add(addr)?;
+            }
+        }
         Some(name) => {
-            if let Some(addr) = parse_inet_addr(name) {
+            if let Some(addr) = parse_inet_addr(name).map(Address::from).or_else(|| Address::parse(name)) {
+                if !families.takes(&addr.ip) {
+                    return Err(EAI_ADDRFAMILY);
+                }
                 out.add(addr)?;
             } else {
                 if flags & AI_NUMERICHOST != 0 || name.is_empty() || reserved(name, b"invalid") {
                     return Err(EAI_NONAME);
                 }
-                hosts_forward(name, &mut out)?;
-                if out.len == 0 {
-                    if reserved(name, b"localhost") {
-                        out.canon = Name::new(b"localhost")?;
-                        out.add([127, 0, 0, 1])?;
-                    } else {
-                        dns_lookup(name, &mut out)?;
+                if flags & AI_ADDRCONFIG != 0 {
+                    // The kind goes that this host has no address of. On no
+                    // network it has neither, and still knows its own names.
+                    let v6 = here.insert(Here::read()?).reaches_out();
+                    let v4 = netif::has_ipv4();
+                    if v4 || v6 {
+                        families = Families { v4: families.v4 && v4, v6: families.v6 && v6 };
+                    }
+                    if !families.v4 && !families.v6 {
+                        return Err(EAI_NONAME);
                     }
                 }
+                hosts_forward(name, families, &mut out)?;
+                if out.len == 0 && reserved(name, b"localhost") {
+                    out.canon = Name::new(b"localhost")?;
+                    for addr in [Address::from(Ipv6Addr::LOCALHOST), Ipv4Addr::LOCALHOST.into()] {
+                        if families.takes(&addr.ip) {
+                            out.add(addr)?;
+                        }
+                    }
+                }
+                if out.len == 0 {
+                    let host = match &here {
+                        Some(host) => host,
+                        None => here.insert(Here::read()?),
+                    };
+                    // Without a word from the program, only what this host can
+                    // use is asked for: nobody waits for the rest.
+                    let v6 = families.v6 && (host.reaches_out() || family == AF_INET6);
+                    let asked = Families { v6, ..families };
+                    let link = host.own().iter().find(|own| on_link(&own.addr)).map_or(0, |own| own.index);
+                    // IPv4's addresses are given for IPv6 ones where the name
+                    // has none of those (RFC 3493 section 6.1).
+                    let wanted = Wanted { families: asked, each: mapped, link };
+                    match dns_lookup(name, wanted, &mut out) {
+                        // It has addresses of the other kind perhaps, which
+                        // the program did not say it cannot use.
+                        Err(NO_ADDRESS) if asked != families => {
+                            dns_lookup(name, Wanted { families, ..wanted }, &mut out)?
+                        }
+                        other => other?,
+                    }
+                }
+                put_in_order(&mut out, here)?;
             }
         }
     }
-    Ok(out)
+    if mapped {
+        if flags & AI_ALL == 0 && out.has(IpAddr::is_ipv6) {
+            out.retain(|addr| addr.ip.is_ipv6());
+        }
+        for addr in &mut out.list[..out.len] {
+            if let IpAddr::V4(ip) = addr.ip {
+                addr.ip = ip.to_ipv6_mapped().into();
+            }
+        }
+    }
+    if out.len == 0 { Err(EAI_ADDRFAMILY) } else { Ok(out) }
+}
+
+/// Put `out` in the order of RFC 6724, with the tables of gai.conf(5). IPv4's
+/// addresses alone stay as they came.
+fn put_in_order(out: &mut Addresses, here: Option<Here>) -> Result<(), i32> {
+    if out.len < 2 || !out.has(IpAddr::is_ipv6) {
+        return Ok(());
+    }
+    let here = here.map_or_else(Here::read, Ok)?;
+    let mut policy = Policy::DEFAULT;
+    lines(b"/etc/gai.conf\0", |line| {
+        policy.line(fields(line));
+        Ok(())
+    })?;
+    let list = &mut out.list[..out.len];
+    let mut ranked = [None; 64];
+    for (at, (slot, addr)) in ranked.iter_mut().zip(list.iter()).enumerate() {
+        let from = netif::source(addr.ip, addr.scope);
+        *slot = Some((order::rank(&policy, at, &addr.ip, from.as_ref(), here.own()), *addr));
+    }
+    let ranked = &mut ranked[..list.len()];
+    ranked.sort_unstable_by_key(|entry| entry.map(|(rank, _)| rank));
+    for (slot, (_, addr)) in list.iter_mut().zip(ranked.iter().flatten()) {
+        *slot = *addr;
+    }
+    Ok(())
 }
 
 fn numeric_port(text: &[u8]) -> Option<u16> {
@@ -369,7 +576,7 @@ unsafe fn lookup(
     hints: *const AddrInfo,
 ) -> Result<*mut AddrInfo, i32> {
     let (flags, family, kind, protocol) = if hints.is_null() {
-        (0, 0, 0, 0)
+        (AI_V4MAPPED | AI_ADDRCONFIG, 0, 0, 0)
     } else {
         (
             (*hints).flags,
@@ -384,7 +591,7 @@ unsafe fn lookup(
     if flags & !AI_KNOWN != 0 || (flags & AI_CANONNAME != 0 && node.is_null()) {
         return Err(EAI_BADFLAGS);
     }
-    if family != 0 && family != AF_INET {
+    if family != 0 && family != AF_INET && family != AF_INET6 {
         return Err(EAI_FAMILY);
     }
     if kind != 0 && kind != 1 && kind != 2 && kind != 5 {
@@ -417,10 +624,10 @@ unsafe fn lookup(
         (Some(name), None) => service_ports(name)?,
         _ => [numeric; 3],
     };
-    let addresses = node_addresses(node, flags).map_err(|e| if e == NO_ADDRESS { EAI_NONAME } else { e })?;
+    let addresses = node_addresses(node, family, flags).map_err(|e| if e == NO_ADDRESS { EAI_NONAME } else { e })?;
     let mut head: *mut AddrInfo = ptr::null_mut();
     let mut tail: *mut AddrInfo = ptr::null_mut();
-    for addr in &addresses.bytes[..addresses.len] {
+    for addr in addresses.all() {
         for (ty, proto) in [(1, 6), (2, 17), (1, 132), (5, 132)] {
             if protocol == 0 && kind != 5 && proto == 132 {
                 continue;
@@ -446,16 +653,19 @@ unsafe fn lookup(
                 return Err(EAI_MEMORY);
             }
             let entry = &mut *entry;
-            entry.addr[..2].copy_from_slice(&(AF_INET as u16).to_ne_bytes());
-            entry.addr[2..4].copy_from_slice(&port.to_be_bytes());
-            entry.addr[4..8].copy_from_slice(addr);
+            let (family, first, bytes) = match addr.ip {
+                IpAddr::V4(ip) => (AF_INET, ip.octets(), [0; 16]),
+                IpAddr::V6(ip) => (AF_INET6, [0; 4], ip.octets()),
+            };
+            let port = port.to_be();
+            entry.addr = SockAddr { family: family as u16, port, first, addr: bytes, scope: addr.scope };
             entry.info = AddrInfo {
                 flags,
-                family: AF_INET,
+                family,
                 socktype: ty,
                 protocol: proto,
-                addrlen: 16,
-                addr: entry.addr.as_mut_ptr(),
+                addrlen: if family == AF_INET { INET_LEN } else { INET6_LEN },
+                addr: ptr::addr_of_mut!(entry.addr).cast(),
                 canonname: ptr::null_mut(),
                 next: ptr::null_mut(),
             };
@@ -544,18 +754,25 @@ unsafe fn reverse(
     servicelen: u32,
     flags: i32,
 ) -> Result<(), i32> {
-    if flags & !31 != 0 {
+    if flags & !NI_KNOWN != 0 {
         return Err(EAI_BADFLAGS);
     }
-    if addr.is_null() || addrlen < 16 || ptr::read_unaligned(addr as *const u16) != AF_INET as u16 {
+    if addr.is_null() || addrlen < INET_LEN {
         return Err(EAI_FAMILY);
     }
+    let (ip, scope) = match i32::from(ptr::read_unaligned(addr as *const u16)) {
+        AF_INET => (IpAddr::from(ptr::read_unaligned(addr.add(4) as *const [u8; 4])), 0),
+        AF_INET6 if addrlen >= INET6_LEN => {
+            let whole = ptr::read_unaligned(addr.cast::<SockAddr>());
+            (IpAddr::from(whole.addr), whole.scope)
+        }
+        _ => return Err(EAI_FAMILY),
+    };
     let want_host = !host.is_null() && hostlen != 0;
     let want_service = !service.is_null() && servicelen != 0;
     if !want_host && !want_service {
         return Err(EAI_NONAME);
     }
-    let ip = ptr::read_unaligned(addr.add(4) as *const [u8; 4]);
     let port = u16::from_be_bytes([*addr.add(2), *addr.add(3)]);
     if want_host {
         let name = if flags & NI_NUMERICHOST == 0 {
@@ -575,9 +792,19 @@ unsafe fn reverse(
             if flags & NI_NAMEREQD != 0 {
                 return Err(EAI_NONAME);
             }
-            let mut text = [0; 16];
-            let n = format_ipv4(ip, &mut text);
-            output(&text[..n], host, hostlen)?;
+            // The interface has its name, or with NI_NUMERICSCOPE its number.
+            type Whole = Text<{ INET6_TEXT + 1 + netif::NAME }>;
+            let text = match (ip, scope) {
+                (IpAddr::V6(ip), 1..) if on_link(&ip) => {
+                    let name = (flags & NI_NUMERICSCOPE == 0).then(|| netif::name(scope)).flatten();
+                    match name.as_ref().map(netif::Name::text) {
+                        Some(name) => Whole::of(format_args!("{ip}%{name}")),
+                        None => Whole::of(format_args!("{ip}%{scope}")),
+                    }
+                }
+                _ => Whole::of(format_args!("{ip}")),
+            };
+            output(text.as_ref().map_or(b"", Text::text), host, hostlen)?;
         }
     }
     if want_service {
@@ -623,6 +850,7 @@ pub extern "C" fn gai_strerror(code: i32) -> *const u8 {
         EAI_FAMILY => b"Unsupported address family\0",
         EAI_SOCKTYPE => b"Unsupported socket type\0",
         EAI_SERVICE => b"Service unavailable for socket type\0",
+        EAI_ADDRFAMILY => b"No address of the family wanted for hostname\0",
         EAI_MEMORY => b"Resolver allocation failed\0",
         EAI_SYSTEM => b"System error\0",
         EAI_OVERFLOW => b"Resolver output buffer too small\0",
@@ -667,7 +895,7 @@ pub unsafe extern "C" fn gethostbyname(name: *const u8) -> *mut HostEnt {
     let mut alias_count = 0;
     let result = name.and_then(|name| {
                      let text = name.text();
-                     let addresses = node_addresses(Some(text), 0)?;
+                     let addresses = node_addresses(Some(text), AF_INET, 0)?;
                      let mut add_alias = |alias: &[u8]| -> Result<(), i32> {
                          if equal_name(alias, addresses.canon.text()) || alias_names[..alias_count].iter()
                              .any(|n| equal_name(&n[..n.iter().position(|b| *b == 0).unwrap_or(256)], alias)) {
@@ -681,7 +909,7 @@ pub unsafe extern "C" fn gethostbyname(name: *const u8) -> *mut HostEnt {
                      // Hosts aliases are available even when the query was the canonical name.
                      lines(b"/etc/hosts\0", |line| {
                          if let Some((addr, canon)) = hosts_line(line) {
-                             if equal_name(canon, addresses.canon.text()) && addresses.bytes[..addresses.len].contains(&addr) {
+                             if equal_name(canon, addresses.canon.text()) && addresses.all().contains(&addr) {
                                  for alias in fields(line).skip(2) { add_alias(alias)?; }
                              }
                          }
@@ -695,7 +923,12 @@ pub unsafe extern "C" fn gethostbyname(name: *const u8) -> *mut HostEnt {
         Ok(addresses) => {
             let storage = ptr::addr_of_mut!(HOST);
             (*storage).name = addresses.canon.bytes;
-            (*storage).addresses = addresses.bytes;
+            let bytes = &mut *ptr::addr_of_mut!((*storage).addresses);
+            for (slot, addr) in bytes.iter_mut().zip(addresses.all()) {
+                if let IpAddr::V4(ip) = addr.ip {
+                    *slot = ip.octets();
+                }
+            }
             for i in 0..alias_count {
                 (*storage).aliases[i] = ptr::addr_of_mut!((*storage).alias_names[i]).cast();
             }
@@ -712,7 +945,7 @@ pub unsafe extern "C" fn gethostbyname(name: *const u8) -> *mut HostEnt {
             ptr::addr_of_mut!((*storage).entry)
         }
         Err(e) => {
-            *error = match e { EAI_NONAME => 1, EAI_AGAIN => 2, NO_ADDRESS => 4, _ => 3 };
+            *error = match e { EAI_NONAME | EAI_ADDRFAMILY => 1, EAI_AGAIN => 2, NO_ADDRESS => 4, _ => 3 };
             if e == EAI_MEMORY { *crate::__errno_location() = Errno::ENOMEM as i32; }
             else if e != EAI_SYSTEM { *crate::__errno_location() = saved_errno; }
             ptr::null_mut()

@@ -62,6 +62,22 @@ class DevVmTest(unittest.TestCase):
         self.assertEqual(launched(resolution='2560x1600'), '2560x1600')
         self.assertIsNone(launched(display=False))
 
+    def test_only_the_default_vm_is_called_breenix_and_shares_the_clipboard(self):
+        def launched(**options):
+            with patch.object(self.vm, 'processes', return_value=[]), \
+                    patch.object(devvm.subprocess, 'Popen', side_effect=OSError('at launch')) as popen, \
+                    self.assertRaisesRegex(OSError, 'at launch'):
+                devvm.start(self.vm, **options)
+            command = popen.call_args.args[0]
+            return command[command.index('--title') + 1] if '--title' in command else None, '--share-clipboard' in command
+
+        title, shares = launched()
+        self.assertRegex(title, r'^Test: VM [\w.-]+$')
+        self.assertFalse(shares)
+        with patch.object(devvm, 'default_base', return_value=self.vm.base):
+            self.assertEqual(launched(), ('Breenix', True))
+            self.assertEqual(launched(display=False), (None, False))
+
     def test_a_resolution_has_a_pixel_for_each_of_the_screens(self):
         self.assertEqual(devvm.mac_screen.resolution(2056, 1258, 2), '4112x2516@2')
         self.assertEqual(devvm.mac_screen.resolution(1920.0, 1023.0, 1.0), '1920x1023@1')

@@ -11,6 +11,10 @@ const AF_INET6: u16 = 10;
 /// sizeof(struct sockaddr_in6): family, port, flow label, address, and scope
 /// (ipv6(7)).
 const INET6_LEN: usize = 28;
+/// netlink(7)'s family, and sizeof(struct sockaddr_nl): family, padding, port,
+/// and groups.
+const AF_NETLINK: u16 = 16;
+const NETLINK_LEN: usize = 12;
 const UNIX_LEN: usize = 110;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -24,6 +28,8 @@ pub enum SockAddr {
     Unix(UnixName),
     /// A packet(7) socket's `struct sockaddr_ll`.
     Packet(LinkAddr),
+    /// A netlink(7) socket's.
+    Netlink { port: u32, groups: u32 },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -103,6 +109,17 @@ fn decode(bytes: &[u8], family: u16) -> Result<SockAddr, i32> {
             }))
         }
         AF_PACKET => LinkAddr::decode(bytes).map(SockAddr::Packet),
+        AF_NETLINK => {
+            if supplied == 0 {
+                return Ok(SockAddr::Unspec);
+            }
+            let bytes = bytes.first_chunk::<NETLINK_LEN>().ok_or(EINVAL)?;
+            if supplied != AF_NETLINK {
+                return Err(EINVAL);
+            }
+            let word = |at: usize| u32::from_ne_bytes(core::array::from_fn(|n| bytes[at + n]));
+            Ok(SockAddr::Netlink { port: word(4), groups: word(8) })
+        }
         _ => Err(EAFNOSUPPORT),
     }
 }
@@ -160,6 +177,12 @@ fn encode(addr: &SockAddr) -> Result<([u8; UNIX_LEN + 1], usize), i32> {
                     3 + name.len()
                 }
             }
+        }
+        SockAddr::Netlink { port, groups } => {
+            bytes[..2].copy_from_slice(&AF_NETLINK.to_ne_bytes());
+            bytes[4..8].copy_from_slice(&port.to_ne_bytes());
+            bytes[8..NETLINK_LEN].copy_from_slice(&groups.to_ne_bytes());
+            NETLINK_LEN
         }
         SockAddr::Packet(addr) => {
             let (encoded, len) = addr.encode();

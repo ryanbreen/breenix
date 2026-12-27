@@ -81,6 +81,7 @@ QEMU_CMD=(
     -smp 2
     -m 512
     -device virtio-vga
+    -name "Test: interactive x86-64 boot"
     -display cocoa,show-cursor=on
     -k en-us
     -no-reboot

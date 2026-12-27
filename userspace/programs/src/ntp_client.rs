@@ -4,13 +4,12 @@
 mod network_time;
 mod sntp;
 
-use libbreenix::socket::{
-    bind_inet, recvfrom, sendto, socket, SockAddrIn, AF_INET, SOCK_DGRAM, SOCK_NONBLOCK,
-};
+use libbreenix::socket::{self, socket, SOCK_DGRAM, SOCK_NONBLOCK};
 use libbreenix::syscall::{nr, raw};
 use libbreenix::types::Timespec;
 use libbreenix::{dns, time};
 use std::fs::{self, OpenOptions};
+use std::net::{IpAddr, SocketAddr};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::time::Duration;
@@ -180,19 +179,17 @@ fn sources() -> Result<(Vec<String>, &'static str), String> {
         Ok((names, "dhcp"))
     }
 }
-fn resolve(name: &str) -> Result<[u8; 4], String> {
-    let parts: Vec<_> = name.split('.').map(str::parse::<u8>).collect();
-    if parts.len() == 4 && parts.iter().all(Result::is_ok) {
-        return Ok([
-            *parts[0].as_ref().unwrap(),
-            *parts[1].as_ref().unwrap(),
-            *parts[2].as_ref().unwrap(),
-            *parts[3].as_ref().unwrap(),
-        ]);
+/// The addresses of a server to try, in turn: the first two of those it has,
+/// and the first one of the other kind, for a network that carries one kind.
+fn resolve(name: &str) -> Result<Vec<IpAddr>, String> {
+    if let Ok(address) = name.parse() {
+        return Ok(vec![address]);
     }
-    dns::resolve_auto(name)
-        .map(|r| r.addr)
-        .map_err(|e| format!("DNS: {e:?}"))
+    let found = dns::lookup_auto(name).map_err(|e| format!("DNS: {e:?}"))?;
+    let found: Vec<_> = found.addresses().iter().map(|answer| answer.addr).collect();
+    let other = found.iter().position(|address| address.is_ipv4() != found[0].is_ipv4());
+    let wanted = |at: usize| at < 2 || Some(at) == other;
+    Ok(found.iter().enumerate().filter(|(at, _)| wanted(*at)).map(|(_, address)| *address).collect())
 }
 
 /// How far the clock is off, and the bounds on the error of that (`sntp::errors`).
@@ -202,14 +199,23 @@ struct Sample {
     dispersion: i128,
 }
 
+/// Ask the first server of `name` that answers.
 fn query(name: &str, port: u16) -> Result<Sample, String> {
-    let ip = resolve(name)?;
+    let mut failure = String::new();
+    for ip in resolve(name)? {
+        match ask(ip, port) {
+            Ok(sample) => return Ok(sample),
+            Err(error) => failure = error,
+        }
+    }
+    Err(failure)
+}
+
+fn ask(ip: IpAddr, port: u16) -> Result<Sample, String> {
     // Persist per-endpoint minimum intervals across daemon restarts and --once.
     // A KoD RATE extends it, DENY/RSTR disables this endpoint for this boot.
-    let peer = format!(
-        "/run/breenix/ntp-peer-{}-{}-{}-{}-{port}",
-        ip[0], ip[1], ip[2], ip[3]
-    );
+    let named = ip.to_string().replace(['.', ':'], "-");
+    let peer = format!("/run/breenix/ntp-peer-{named}-{port}");
     let now = mono();
     let due = fs::read_to_string(&peer)
         .ok()
@@ -220,9 +226,9 @@ fn query(name: &str, port: u16) -> Result<Sample, String> {
     }
     fs::write(&peer, (now.saturating_add(16_000_000_000)).to_string())
         .map_err(|e| e.to_string())?;
-    let fd = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK, 0).map_err(|e| format!("UDP: {e:?}"))?;
+    let destination = SocketAddr::new(ip, port);
+    let fd = socket(socket::family(&destination), SOCK_DGRAM | SOCK_NONBLOCK, 0).map_err(|e| format!("UDP: {e:?}"))?;
     let result = (|| {
-        bind_inet(fd, &SockAddrIn::new([0; 4], 0)).map_err(|e| format!("bind: {e:?}"))?;
         let sent = real();
         let start = mono();
         let mut origin = sntp::timestamp(sent);
@@ -238,14 +244,12 @@ fn query(name: &str, port: u16) -> Result<Sample, String> {
         request[0] = 0x23;
         request[2] = 12;
         request[40..48].copy_from_slice(&origin);
-        let destination = SockAddrIn::new(ip, port);
-        sendto(fd, &request, &destination).map_err(|e| format!("send: {e:?}"))?;
+        socket::send_to(fd, &request, &destination).map_err(|e| format!("send: {e:?}"))?;
         let mut packet = [0u8; 512];
         while mono().saturating_sub(start) < 5_000_000_000 {
-            let mut from = SockAddrIn::default();
-            if let Ok(len) = recvfrom(fd, &mut packet, Some(&mut from)) {
+            if let Ok((len, from)) = socket::recv_from(fd, &mut packet) {
                 let elapsed = mono().saturating_sub(start);
-                if from.addr != ip || from.port != destination.port {
+                if from.is_none_or(|from| (from.ip(), from.port()) != (ip, port)) {
                     continue;
                 }
                 return match sntp::response(

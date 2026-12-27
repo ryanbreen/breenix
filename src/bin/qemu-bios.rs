@@ -27,7 +27,8 @@ fn main() {
     let extra_args: Vec<String> = env::args().skip(1).collect();
     if !extra_args.is_empty() {
         eprintln!("[qemu-bios] Extra args: {:?}", extra_args);
-        qemu.args(&extra_args);
+        // The caller's own name for the window replaces this one.
+        qemu.args(["-name", "Test: x86-64 boot"]).args(&extra_args);
     }
 
     let exit_status = qemu.status().unwrap();

@@ -11,44 +11,47 @@ const SKY: [(i32, u32); 5] = [(0, 0x05060E), (350, 0x080D26), (650, 0x131E54), (
 const GLOW: (Spot, Spot) = ((500, 640), (1150, 640));
 
 /// Numbers that look like chance and are the same every time.
-struct Dice(u32);
+pub struct Dice(pub u32);
 impl Dice {
-    fn next(&mut self, below: i32) -> i32 {
+    pub fn next(&mut self, below: i32) -> i32 {
         self.0 = self.0.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
         ((u64::from(self.0) * below as u64) >> 32) as i32
     }
 }
 /// `part` of 1000 of the way from one color to the other.
-fn mix(from: u32, to: u32, part: i32) -> u32 {
+pub fn mix(from: u32, to: u32, part: i32) -> u32 {
     let part = part.clamp(0, 1000);
     [16, 8, 0].iter().fold(0, |color, by| {
         let (a, b) = ((from >> by & 255) as i32, (to >> by & 255) as i32);
         color | (((a * 1000 + (b - a) * part + 500) / 1000) as u32) << by
     })
 }
-/// The color of the sky that far down.
-fn deep(down: i32) -> u32 {
-    let next = SKY.iter().position(|(at, _)| *at >= down).unwrap_or(SKY.len() - 1).max(1);
-    let ((from, a), (to, b)) = (SKY[next - 1], SKY[next]);
-    mix(a, b, (down - from) * 1000 / (to - from))
+/// The color between those that have places on the way from 0 to 1000.
+pub fn between(colors: &[(i32, u32)], at: i32) -> u32 {
+    let next = colors.iter().position(|(place, _)| *place >= at).unwrap_or(colors.len() - 1).max(1);
+    let ((from, a), (to, b)) = (colors[next - 1], colors[next]);
+    mix(a, b, (at - from) * 1000 / (to - from))
+}
+/// How far a place is from the middle of an oval, of 1000 that its edge is.
+pub fn away((x, y): Spot, ((x0, y0), (across, up)): (Spot, Spot)) -> i32 {
+    (((x - x0) as f32 / across as f32).hypot((y - y0) as f32 / up as f32) * 1000.0) as i32
+}
+/// Half of an oval, on from an angle, in the color of each place by how far it is from the middle.
+pub fn half(e: &mut Easel, (middle, (across, up)): (Spot, Spot), from: f32, color: impl Fn(i32) -> u32) {
+    // So many that no step between two of them can be seen, and each only what the next one leaves of it.
+    const STEPS: i32 = 120;
+    let arch = |i: i32| {
+        let part = (STEPS - i) as f32 / STEPS as f32;
+        (0..=60).map(move |n| round((middle.0 as f32, middle.1 as f32), (across as f32 * part, up as f32 * part), from + n as f32 * 3.0))
+    };
+    for i in 1..STEPS { e.area(&arch(i).chain(arch(i + 1).rev()).collect::<Vec<Spot>>(), plain(color(1000 - 1000 * i / STEPS))); }
 }
 /// The color of the sky at a place of the stage.
-fn sky((x, y): Spot) -> u32 {
-    let ((x0, y0), (across, up)) = GLOW;
-    let away = ((x - x0) as f32 / across as f32).hypot((y - y0) as f32 / up as f32);
-    deep(1000 - (away * 1000.0) as i32)
-}
+fn sky(at: Spot) -> u32 { between(&SKY, 1000 - away(at, GLOW)) }
 
 pub fn night(e: &mut Easel) {
     e.stage().ground(plain(SKY[0].1));
-    // So many that no step between two of them can be seen, and each only what the next one leaves of it.
-    const STEPS: i32 = 120;
-    let (middle, (across, up)) = GLOW;
-    let arch = |i: i32| {
-        let part = (STEPS - i) as f32 / STEPS as f32;
-        (0..=60).map(move |n| round((middle.0 as f32, middle.1 as f32), (across as f32 * part, up as f32 * part), 180.0 + n as f32 * 3.0))
-    };
-    for i in 1..STEPS { e.area(&arch(i).chain(arch(i + 1).rev()).collect::<Vec<Spot>>(), plain(deep(1000 * i / STEPS))); }
+    half(e, GLOW, 180.0, |away| between(&SKY, 1000 - away));
     let mut dice = Dice(7);
     milky_way(e, &mut dice);
     stars(e, &mut dice);
@@ -176,7 +179,8 @@ const BELTS: [(i32, u32); 14] = [
     (-90, 0xB89A6C), (-62, 0xC8A878), (-46, 0xDABB88), (-34, 0xC6A271), (-24, 0xE6CB9A), (-12, 0xD9B982), (-4, 0xF4E0B4),
     (9, 0xECD2A0), (17, 0xCFAA76), (25, 0xE2C390), (36, 0xD2B07E), (47, 0xDDC092), (60, 0xBFA27A), (72, 0xA08A70),
 ];
-fn round(middle: (f32, f32), radii: (f32, f32), degrees: f32) -> Spot {
+/// A place on an oval: 0 degrees is right of its middle, and 90 below it.
+pub fn round(middle: (f32, f32), radii: (f32, f32), degrees: f32) -> Spot {
     let (sin, cos) = degrees.to_radians().sin_cos();
     ((middle.0 + radii.0 * cos).round() as i32, (middle.1 + radii.1 * sin).round() as i32)
 }

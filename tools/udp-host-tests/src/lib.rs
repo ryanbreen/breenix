@@ -151,6 +151,8 @@ mod icmp_checks;
 #[cfg(test)]
 mod inet6_checks;
 #[cfg(test)]
+mod netlink_checks;
+#[cfg(test)]
 mod option_checks;
 #[cfg(test)]
 mod router6_checks;
