@@ -13,7 +13,6 @@ breengel-abi = { path = "../../libs/breengel-abi" }
 bgl = { path = "../../libs/bgl" }
 gpu-abi = { path = "../../libs/gpu-abi" }
 libgfx-ref = { path = "../../libs/libgfx-ref" }
-libcollab = { path = "../../libs/libcollab", features = ["net"] }
 breengel = { path = "../../libs/breengel" }
 libbui = { path = "../../libs/libbui" }
 libbreenix = { path = "../../libs/libbreenix", features = ["std"] }
@@ -24,8 +23,6 @@ libimg = { path = "../../libs/libimg" }
 libvt = { path = "../../libs/libvt" }
 libimg-encode = { path = "../../libs/libimg-encode" }
 libjson = { path = "../../libs/libjson" }
-# For Gus Kit's sources alone, until they say libjson.
-serde_json = { package = "libjson-old-name", path = "../../libs/libjson/old-name" }
 
 [[test]]
 name = "bwm_drag"
@@ -100,10 +97,6 @@ name = "desktop_session"
 path = "../../tests/desktop_session.rs"
 
 [[test]]
-name = "guskit_collab"
-path = "../../tests/guskit_collab.rs"
-
-[[test]]
 name = "gui_apps_wiring"
 path = "../../tests/gui_apps_wiring.rs"
 
@@ -113,18 +106,6 @@ features = ["suite-artifacts"]
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("breenix"))', 'cfg(feature, values("suite-artifacts"))'] }
-
-[[test]]
-name = "guskit_argv"
-path = "../../tests/guskit_argv.rs"
-
-[[test]]
-name = "guskit_session_dialog"
-path = "../../tests/guskit_session_dialog.rs"
-
-[[test]]
-name = "guskit_dispatch"
-path = "../../userspace/programs/src/guskit.rs"
 
 [[test]]
 name = "ui_capture_marker"
@@ -141,11 +122,3 @@ path = "../../tests/ui_capture_app.rs"
 [[test]]
 name = "ui_canonical"
 path = "../../tests/ui_canonical.rs"
-
-[[test]]
-name = "guskit_files"
-path = "../../tests/guskit_files.rs"
-
-[[test]]
-name = "guskit_scene"
-path = "../../tests/guskit_scene.rs"

@@ -30,6 +30,9 @@ to the branch, commit, or path that `--wonderland` names. Only the files that di
 Cargo compiles only the commands they reach. `scripts/lanes.py wonderland [NAME]` does it in another
 checkout. Wonderland is the repository beside the main checkout, or the one `WONDERLAND` names.
 
+[Gus Kit](https://github.com/ryanbreen/guskit) works the same way: `build/guskit`, `--guskit`,
+`scripts/lanes.py guskit [NAME]`, and `GUSKIT`.
+
 The program bcrypt-pbkdf has a repository of its own. `bcrypt-pbkdf.toml` names the commit to build, and
 a build of all programs, or of that one, puts it in `build/bcrypt-pbkdf` (`scripts/lanes.py bcrypt-pbkdf`), from a
 clone beside the main checkout if there is one.

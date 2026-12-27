@@ -2,7 +2,7 @@ use breenix_suite::suite::CaseResult;
 use libuitest::{App, input::Modifier};
 #[path = "guskit_expect.rs"] pub(super) mod guskit_expect;
 use guskit_expect::Expected;
-#[path = "../guskit/save_wait.rs"] mod save_wait;
+#[path = "../../../../guskit/app/src/guskit/save_wait.rs"] mod save_wait;
 #[path = "guskit_save_flow.rs"] mod save_flow;
 
 impl save_flow::SaveFlow for App {

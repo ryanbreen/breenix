@@ -66,15 +66,16 @@ When only programs changed, update the running VM. QEMU and open sessions contin
 ```sh
 bdev --host arm64-dev sync-userland           # what changed in Wonderland since the VM's commands
 bdev --host arm64-dev sync-userland less tar  # these two
+bdev --host arm64-dev sync-userland guskit    # Gus Kit
 ```
 
-`--wonderland` names another checkout or commit of Wonderland, and `--commit REF`
-installs the whole system of a Breenix commit. When that commit changes the kernel
+`--wonderland` names another checkout or commit of Wonderland, `--guskit` one of Gus Kit, and
+`--commit REF` installs the whole system of a Breenix commit. When that commit changes the kernel
 or another input of the boot image, it says so and goes on.
 Each of these also brings the fonts, the text orders, and the license texts that the VM lacks or
 has otherwise.
-`build` and `upgrade` take their commands from Wonderland's main branch, or from
-the one that `--wonderland` names.
+`build` and `upgrade` take their commands from Wonderland's main branch and Gus Kit from its own, or from
+the ones that `--wonderland` and `--guskit` name.
 [bdev](../tools/bdev/README.md#update-a-running-boxs-userland) describes the
 record it keeps and what it leaves to the next image.
 
@@ -219,7 +220,7 @@ and a save there fails with "Permission denied".
 Gus Kit's Open and Save As start in the open drawing's folder, or in the
 home folder when no drawing is open, and list `Shared` as a folder. A save
 that replaces a drawing keeps the old one, as
-[Saving in Gus Kit](gui/guskit-saving.md) says.
+[Saving in Gus Kit](https://github.com/ryanbreen/guskit/blob/main/docs/guskit-saving.md) says.
 
 To give a second Mac's VM the same share, write a share file with only the
 share's own credentials, name it in the site file you build that Mac's VM
@@ -243,7 +244,7 @@ and prints either `collaboration: 0.0.0.0:N -> guest 7890` or `collaboration:
 off`. Gus Kit listens there when the VM has a file with the user group, and
 answers only the computers in that file, or while a session is hosted, which
 anyone who can reach the port can join. [Sharing a Gus Kit
-canvas](gui/guskit-sharing.md) covers the file, who is let in, and the macOS
+canvas](https://github.com/ryanbreen/guskit/blob/main/docs/guskit-sharing.md) covers the file, who is let in, and the macOS
 prompts.
 
 ## Run it on another Mac

@@ -6,11 +6,12 @@ what a machine someone works on needs and a suite boot must not have: BreenFS
 disks that outlive a stop, 4 GiB of memory, a fixed loopback SSH port, a host
 key known before the first login and a launcher detached from its shell.
 
-  devvm.sh build --toolchain VERSION [--wonderland W]
+  devvm.sh build --toolchain VERSION [--wonderland W] [--guskit W]
                                        build the disks (VERSION: a staged <out>/<id>), with the
-                                       commands of a Wonderland branch, commit, or path (main)
+                                       commands of a Wonderland branch, commit, or path (main),
+                                       and Gus Kit from one of its own
   devvm.sh kernel                      build this checkout's kernel for the VM's next start
-  devvm.sh upgrade --sha COMMIT [--wonderland W]
+  devvm.sh upgrade --sha COMMIT [--wonderland W] [--guskit W]
                                        replace the stopped VM's system and kernel, keeping home
   devvm.sh start [--no-display] [--collab-host PORT | --no-collab-host] [--resolution WxH[@SCALE]]
                                        boot, detached, and wait for SSH, in a window that fills
@@ -62,7 +63,7 @@ READY_SECONDS = 300
 TOOLCHAINS = '/opt/breenix/rust'
 # init copies the machine's own host key from here into /etc/ssh (ssh/machine_state.rs).
 HOST_KEYS = '/.breenix-shared/etc/ssh'
-# Gus Kit's collaboration port in the guest (docs/gui/guskit-sharing.md).
+# Gus Kit's collaboration port in the guest (docs/guskit-sharing.md in its repository).
 COLLAB_PORT = 7890
 # Where send puts things on the other Mac, relative to its home: the VM in aarch64/ (this
 # script's default directory there), the scripts that run it in breenix/, staging in incoming/.
@@ -222,7 +223,7 @@ def home_volume(run):
     return str(uuid.UUID(home_id))
 
 
-def build(vm, version, wonderland='main'):
+def build(vm, version, wonderland=None, guskit=None):
     if vm.run.exists():
         raise ValueError(f'{vm.run} holds the dev VM already; its disks are not rebuilt in place')
     path = named_site(vm)
@@ -230,7 +231,7 @@ def build(vm, version, wonderland='main'):
         if vm.base != default_base():
             # Written before the disks, so no VM here lacks it.
             (vm.base / SITE_RECORD).write_text(f'{path}\n')
-        site = assemble(vm, version, path=path, wonderland=wonderland)
+        site = assemble(vm, version, path=path, wonderland=wonderland, guskit=guskit)
     if vm.base != default_base():
         # A VM built in another directory, such as one for another Mac, is not bdev's arm64-dev.
         print(f'built {vm.run}')
@@ -262,7 +263,7 @@ def write_host_config(vm, user, hosts):
     hosts.write_text(json.dumps({**config, 'btest_path': '/usr/bin/btest'}, indent=2) + '\n')
 
 
-def upgrade(vm, sha, wonderland='main'):
+def upgrade(vm, sha, wonderland=None, guskit=None):
     path = named_site(vm)
     if vm.base != default_base() and recorded_site(vm) != path:
         raise ValueError(f'BREENIX_VM_SITE names {path}, but {vm.base} was built from {recorded_site(vm)}')
@@ -278,7 +279,7 @@ def upgrade(vm, sha, wonderland='main'):
             if len(versions) != 1:
                 raise ValueError('expected one staged ARM64 toolchain under toolchain/')
             version = versions[0].parent
-        site = assemble(vm, version, commit, path, wonderland)
+        site = assemble(vm, version, commit, path, wonderland, guskit)
         if vm.base == default_base():
             write_host_config(vm, site['OPERATOR_USER'], host_config())
         print(f'upgraded to {commit}; start and provision with --toolchain {version}')
@@ -318,7 +319,7 @@ def kernel(vm):
           f'stop --force, cp {previous} {current}, start')
 
 
-def assemble(vm, version, commit=None, path=None, wonderland='main'):
+def assemble(vm, version, commit=None, path=None, wonderland=None, guskit=None):
     site = vm_site.load_site(path)
     # Read before the long build, so a bad share file fails at once.
     share = devvm_share.load(site)
@@ -350,8 +351,11 @@ def assemble(vm, version, commit=None, path=None, wonderland='main'):
                 subprocess.run([source / 'scripts/rust-fork.sh', 'snapshot', fork, source / 'rust-fork'],
                                check=True)
             subprocess.run([source / 'scripts/rust-fork.sh', 'verify'], env=environment, check=True)
-        if (source / 'userland').is_symlink():
-            subprocess.run([source / 'scripts/lanes.py', 'wonderland', wonderland], check=True)
+        for repository, link, name in (('wonderland', 'userland', wonderland), ('guskit', 'guskit', guskit)):
+            if (source / link).is_symlink():
+                subprocess.run([source / 'scripts/lanes.py', repository, 'main' if name is None else name], check=True)
+            elif name is not None:
+                sys.exit(f'{commit or "this Breenix"} is from before --{repository}, so it cannot take {name}')
         account = scratch / 'account'
         subprocess.run([sys.executable, ROOT / 'scripts/vm_site.py', 'operator-account', '--out', account], check=True,
                        env=dict(os.environ, BREENIX_VM_SITE=str(path)) if path else None)
@@ -579,7 +583,7 @@ def status(vm):
     forward = re.search(rf'hostfwd=tcp:0\.0\.0\.0:(\d+)-:{COLLAB_PORT}\b', command)
     if forward:
         print(f'collaboration: 0.0.0.0:{forward[1]} -> guest {COLLAB_PORT} '
-              '(docs/gui/guskit-sharing.md says who is let in)')
+              "(docs/guskit-sharing.md in Gus Kit's repository says who is let in)")
     else:
         print('collaboration: off')
     print(vm.ssh_command())
@@ -815,7 +819,8 @@ def main():
     upgrading = commands.add_parser('upgrade')
     upgrading.add_argument('--sha', required=True)
     for command in (building, upgrading):
-        command.add_argument('--wonderland', default='main', metavar='W')
+        command.add_argument('--wonderland', metavar='W')
+        command.add_argument('--guskit', metavar='W')
     starting = commands.add_parser('start')
     starting.add_argument('--no-display', action='store_true')
     sharing = starting.add_mutually_exclusive_group()
@@ -834,13 +839,13 @@ def main():
     vm = DevVm(os.environ.get('BREENIX_DEVVM_DIR') or default_base())
     try:
         if args.command == 'build':
-            build(vm, args.toolchain.resolve(), args.wonderland)
+            build(vm, args.toolchain.resolve(), args.wonderland, args.guskit)
         elif args.command == 'provision':
             provision(vm, args.toolchain.resolve())
         elif args.command == 'kernel':
             kernel(vm)
         elif args.command == 'upgrade':
-            upgrade(vm, args.sha, args.wonderland)
+            upgrade(vm, args.sha, args.wonderland, args.guskit)
         elif args.command == 'start':
             asked = 'collab_host' in args
             start(vm, not args.no_display, args.collab_host if asked else COLLAB_PORT, args.resolution, asked)

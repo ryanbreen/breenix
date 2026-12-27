@@ -23,7 +23,7 @@
 # .breenix-vm-keep instead of .breenix-vm-persistent: it can only be stopped with
 # --keep, only its boots may name their memory, ports, resolution, title, and
 # clipboard, and they take no mac-boot lease. --collab-port forwards that host port,
-# bound on 0.0.0.0, to Gus Kit's collaboration port, 7890 (docs/gui/guskit-sharing.md).
+# bound on 0.0.0.0, to Gus Kit's collaboration port, 7890 (docs/guskit-sharing.md in its repository).
 # --title names its window, and --share-clipboard joins its clipboard with the Mac's
 # (docs/gui/shared-clipboard.md).
 set -euo pipefail

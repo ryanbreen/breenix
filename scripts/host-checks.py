@@ -1347,6 +1347,8 @@ def main(argv=None):
         return 0
     if not (ROOT / "userland").exists():
         subprocess.run([ROOT / "scripts/lanes.py", "wonderland"], check=True, stdout=sys.stderr)
+    if not (ROOT / "guskit").exists():
+        subprocess.run([ROOT / "scripts/lanes.py", "guskit"], check=True, stdout=sys.stderr)
     checks, exclusions = discover(ROOT)
     missing = uncovered_features(ROOT)
     if missing:

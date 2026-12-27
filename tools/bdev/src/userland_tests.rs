@@ -537,6 +537,7 @@ fn sync(commit: &str, previous: &str, only: &[&str], changes: Vec<Change>) -> Sy
         previous_commit: Some(previous.into()),
         time_unix_ms: 1,
         wonderland: "wonder".into(),
+        guskit: Some("kit".into()),
         only: only.iter().map(|name| name.to_string()).collect(),
         changes,
     }
@@ -742,6 +743,7 @@ fn one_command_can_be_synced_without_moving_the_boxs_commit() {
         let (record, _) = live.record(&image("base")).unwrap();
         let program = |version: &str| Program {
             wonderland: "wonder".into(),
+            guskit: None,
             version: version.into(),
         };
         let record = live
@@ -763,6 +765,7 @@ fn one_command_can_be_synced_without_moving_the_boxs_commit() {
         let built = fixture.path("built");
         let record = live.install(record, next, &built, all.clone()).unwrap();
         assert_eq!(record.wonderland.as_deref(), Some("wonder"));
+        assert_eq!(record.guskit.as_deref(), Some("kit"));
         assert_eq!(record.programs, all);
     });
 }
@@ -811,6 +814,7 @@ fn a_sync_without_names_takes_the_programs_whose_sources_changed() {
         image: image("base"),
         commit: Some("base".into()),
         wonderland: None,
+        guskit: None,
         programs: BTreeMap::new(),
         syncs: Vec::new(),
     };
@@ -837,6 +841,7 @@ fn a_sync_without_names_takes_the_programs_whose_sources_changed() {
     let version = "0.1.0".into();
     let synced = Program {
         wonderland: wonderland_commit,
+        guskit: None,
         version,
     };
     record.programs.insert("cat".into(), synced);
@@ -849,6 +854,39 @@ fn a_sync_without_names_takes_the_programs_whose_sources_changed() {
     record.programs.clear();
     let font = commit(&wonderland, &[("userland/tac/fonts/a", "new")]);
     assert_eq!(names(&record, &font), ["btest", "tac"]);
+}
+
+#[test]
+fn gus_kit_goes_out_when_its_own_sources_changed() {
+    let files = tempfile::tempdir().unwrap();
+    let kit = files.path().join("build/guskit");
+    fs::create_dir_all(&kit).unwrap();
+    git(&kit, &["init", "-q"]).unwrap();
+    let old = commit(&kit, &[("app/src/guskit.rs", "old"), ("README.md", "old")]);
+    let text = commit(&kit, &[("README.md", "new")]);
+    let new = commit(&kit, &[("libs/libcollab/src/lib.rs", "new")]);
+    let mut record = Record {
+        image: image("base"),
+        commit: Some("base".into()),
+        wonderland: None,
+        guskit: None,
+        programs: BTreeMap::new(),
+        syncs: Vec::new(),
+    };
+    let differs = |record: &Record, to: &str| guskit_differs(files.path(), record, to).unwrap();
+    // An image that has it from Breenix's own tree.
+    assert!(differs(&record, &old));
+    record.guskit = Some(old);
+    assert!(!differs(&record, &text) && differs(&record, &new));
+    let synced = Program {
+        wonderland: "wonder".into(),
+        guskit: Some(new.clone()),
+        version: "0.1.0".into(),
+    };
+    let written = libjson::to_string(&synced);
+    assert_eq!(libjson::from_str::<Program>(&written).unwrap(), synced);
+    record.programs.insert("guskit".into(), synced);
+    assert!(!differs(&record, &new));
 }
 
 #[test]
@@ -965,7 +1003,31 @@ fn an_option_without_its_value_is_refused() {
         assert!(parse(words).unwrap_err().to_string().starts_with("usage"));
     }
     let action = parse("cat --wonderland topic").unwrap();
-    assert!(matches!(action, Action::Sync { wonderland, .. } if wonderland == "topic"));
+    assert!(
+        matches!(action, Action::Sync { wonderland, guskit: None, .. } if wonderland == "topic")
+    );
+    let action = parse("guskit --guskit topic").unwrap();
+    assert!(
+        matches!(action, Action::Sync { wonderland, guskit, .. } if wonderland == "main" && guskit.as_deref() == Some("topic"))
+    );
+}
+
+#[test]
+fn a_gus_kit_that_an_older_breenix_cannot_take_is_refused() {
+    let files = tempfile::tempdir().unwrap();
+    let repo = files.path();
+    git(repo, &["init", "-q"]).unwrap();
+    let old = commit(repo, &[("userspace/programs/src/guskit.rs", "")]);
+    symlink("build/guskit", repo.join("guskit")).unwrap();
+    let new = commit(repo, &[]);
+    let wanted = |commit: &str, asked: Option<&str>| {
+        guskit_wanted(repo, commit, asked.map(str::to_owned)).map_err(|error| error.to_string())
+    };
+    assert_eq!(wanted(&new, None), Ok(Some("main".into())));
+    assert_eq!(wanted(&new, Some("topic")), Ok(Some("topic".into())));
+    assert_eq!(wanted(&old, None), Ok(None));
+    let error = wanted(&old, Some("topic")).unwrap_err();
+    assert!(error.contains(&old) && error.contains("Gus Kit topic"));
 }
 
 #[test]
@@ -978,13 +1040,14 @@ fn an_older_box_is_refused() {
     let placeholder =
         format!("{package}[package.metadata]\nbreenix = '{needed}' # the oldest\n[workspace]\n");
     let refused = |kernel: &str, commit: &str| {
-        let error = require(repo, &placeholder, kernel, commit).unwrap_err();
+        let error = require(repo, "Wonderland", &placeholder, kernel, commit).unwrap_err();
         error.to_string()
     };
-    require(repo, &placeholder, &needed, &new).unwrap();
-    require(repo, package, &old, &old).unwrap();
+    require(repo, "Wonderland", &placeholder, &needed, &new).unwrap();
+    require(repo, "Wonderland", package, &old, &old).unwrap();
     require(
         repo,
+        "Wonderland",
         &placeholder.replace(&format!("'{needed}'"), "1"),
         &new,
         &new,
@@ -993,6 +1056,11 @@ fn an_older_box_is_refused() {
     assert!(refused(&old, &new).contains(&format!("the kernel of {old}")));
     assert!(refused(&new, &old).contains(&format!("the libbreenix of {old}")));
     assert!(refused("absent", &new).contains("run git fetch"));
+    // Gus Kit's manifest names programs and libraries by their paths.
+    let kit = placeholder.clone()
+        + "[[bin]]\nname = \"kit\"\npath = \"src/kit.rs\"\n[dependencies]\nbgl = { path = \"../../libs/bgl\" }\n";
+    require(repo, "Gus Kit", &kit, &needed, &new).unwrap();
+    require(repo, "Gus Kit", &kit, &old, &new).unwrap_err();
 }
 
 #[test]

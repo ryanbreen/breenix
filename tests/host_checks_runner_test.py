@@ -204,7 +204,7 @@ class PythonKindTests(unittest.TestCase):
             "tools/vfs-host-tests": ("breenfs_unmount_host", "persistent_namespace_host"),
             "tools/ext2-host-tests": ("ext2_mount_data_io_test", "ext2_create_io_test"),
             "tools/gpu-host-tests": ("gpu_native_fence_test", "gt710_bar_flush_test"),
-            "tools/ui-host-tests": ("ui_capture_test", "guskit_canvas_redraw_test"),
+            "tools/ui-host-tests": ("ui_capture_test", "guskit_sharegone_order_test"),
             "tools/breenfs": ("metal_persistent_test", "suite_verdict_test"),
             "root": ("console_reply_lock_test",),
         }.items():

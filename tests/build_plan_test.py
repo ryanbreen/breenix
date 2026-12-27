@@ -44,16 +44,18 @@ class BuildPlanTest(unittest.TestCase):
                               'uses_default_features': True} for used, wanted, target in uses]})
 
     def plan(self, *names):
-        return build_plan.plan(list(names), {'userland': self.metadata}, PROGRAMS, LAYOUT)
+        return build_plan.plan(list(names), {'userland': self.metadata}, PROGRAMS, LAYOUT, ['guskit', 'lan'])
 
     def test_the_fewest_calls_build_what_is_asked_for_and_nothing_else(self):
         # Everything: fixtured asks its library for a feature that wget must not get.
         self.assertEqual(self.plan(), [
             ('programs', []),
+            ('guskit/app', ['guskit', 'lan']),
             ('userland', ['cat', 'bracket', 'mkfs-ext2', 'wget']),
             ('userland', ['fixtured']),
             ('artifacts', ['suite-ui-testing', 'suite-gui-apps', 'ui-runner-fixture_test'])])
         self.assertEqual(self.plan('cat'), [('userland', ['cat'])])
+        self.assertEqual(self.plan('guskit', 'cat'), [('guskit/app', ['guskit']), ('userland', ['cat'])])
         self.assertEqual(self.plan('[', 'mkfs.ext2', 'bwm', 'suite-gui-apps', 'cat', 'cat'), [
             ('programs', ['bwm']), ('artifacts', ['suite-gui-apps']),
             ('userland', ['bracket', 'mkfs-ext2', 'cat'])])
@@ -61,6 +63,12 @@ class BuildPlanTest(unittest.TestCase):
         for name in ('nosuch', 'text', 'suite-rust-host'):
             with self.subTest(name), self.assertRaises(SystemExit):
                 self.plan(name)
+
+    def test_an_image_without_the_paint_program_is_refused(self):
+        for names in ([], ['guskit']):
+            with self.subTest(names), self.assertRaises(SystemExit) as refused:
+                build_plan.plan(names, {'userland': self.metadata}, PROGRAMS, LAYOUT, ['paint', 'lan'])
+            self.assertIn('guskit', refused.exception.code)
 
     def test_a_staged_program_has_the_name_the_whole_build_installs(self):
         source = (ROOT / 'userspace/programs/build.sh').read_text()

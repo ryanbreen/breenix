@@ -20,7 +20,7 @@ BREENIX_E6_DEVBOX is set: only an image that holds the toolchain takes its comma
   userspace-manifest.py check --arch x86_64|aarch64 [--disk IMAGE] [--generation-record FILE]
 
 --disk also refuses a disk image packed before the installed userspace last
-changed. --generation-record writes the checked arch, generation, and Wonderland commit, which the
+changed. --generation-record writes the checked arch, generation, and Wonderland and Gus Kit commits, which the
 seed builders install at /usr/lib/breenix/userspace-generation.json for suite
 staging (scripts/toolchain-image.py). The manifest is rewritten only when its content changes, so its
 modification time marks the last userspace change.
@@ -45,6 +45,8 @@ C_BUILD = ('scripts/breenix-cc', 'scripts/libc-symbol-audit.py', 'scripts/libc-c
 E6_TARGETS = 'toolchain/targets/e6'
 # The worktree that the links userland and libs/libvt lead to.
 WONDERLAND = ROOT / 'build/wonderland'
+# The worktree that the link guskit leads to.
+GUSKIT = ROOT / 'build/guskit'
 
 
 def elf_dir(arch):
@@ -67,6 +69,8 @@ def fingerprint(arch):
     if WONDERLAND.exists():
         # Cargo adds the libraries of Breenix's libbreenix to its lock file.
         names |= listed(WONDERLAND, 'userland', 'libs/libvt') - {'userland/Cargo.lock'}
+    if GUSKIT.exists():
+        names |= {f'guskit/{name}' for name in listed(GUSKIT, 'app', 'libs')}
     names.update(name for name in LOCKFILES if (ROOT / name).is_file())
     result = hashlib.sha256(f'breenix-userspace-v1\0{arch}\0'.encode())
     for name in sorted(names):
@@ -124,9 +128,9 @@ def omitted(expected, elfs):
     return sorted(f'{name}.elf' for name in expected if f'{name}.elf' not in elfs)
 
 
-def wonderland():
-    if WONDERLAND.exists():
-        return subprocess.check_output(['git', '-C', str(WONDERLAND), 'rev-parse', 'HEAD'], text=True).strip()
+def commit(folder):
+    if folder.exists():
+        return subprocess.check_output(['git', '-C', str(folder), 'rev-parse', 'HEAD'], text=True).strip()
 
 
 def write(arch, expected, toolchain=None):
@@ -137,7 +141,7 @@ def write(arch, expected, toolchain=None):
         raise ValueError(f'expected {arch} ELFs are missing: {", ".join(missing)}')
     text = json.dumps(dict(arch=arch, sources=fingerprint(arch), elfs=elfs, expected=expected,
                            generation=generation(arch), toolchain=toolchain,
-                           wonderland=wonderland()), indent=1, sort_keys=True) + '\n'
+                           wonderland=commit(WONDERLAND), guskit=commit(GUSKIT)), indent=1, sort_keys=True) + '\n'
     path = elf_dir(arch) / MANIFEST
     if not path.is_file() or path.read_text() != text:
         path.write_text(text)
@@ -188,7 +192,7 @@ def main():
     parser.add_argument('--arch', choices=('x86_64', 'aarch64'), required=True)
     parser.add_argument('--disk', type=Path)
     parser.add_argument('--generation-record', type=Path,
-                        help='check: write the checked arch, generation, and Wonderland commit here for the seed')
+                        help='check: write the checked arch, generation, and Wonderland and Gus Kit commits here for the seed')
     parser.add_argument('--expected', nargs='+', default=[],
                         help='write: the ELF names (without .elf) the producers install')
     parser.add_argument('--toolchain', help='write: the development toolchain whose commands are installed')
@@ -207,7 +211,8 @@ def main():
     if args.generation_record is not None:
         manifest = json.loads((elf_dir(args.arch) / MANIFEST).read_text())
         args.generation_record.write_text(json.dumps(
-            dict(arch=args.arch, generation=manifest['generation'], wonderland=manifest['wonderland']), indent=1, sort_keys=True) + '\n')
+            dict(arch=args.arch, generation=manifest['generation'], wonderland=manifest['wonderland'],
+                 guskit=manifest['guskit']), indent=1, sort_keys=True) + '\n')
     print(f'Prebuilt {args.arch} userspace matches its sources')
     return 0
 

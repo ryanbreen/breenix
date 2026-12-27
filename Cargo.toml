@@ -626,12 +626,6 @@ name = "gt710_vm_control_test"
 name = "gt710_vm_test"
 
 [[test]]
-name = "guskit_canvas"
-
-[[test]]
-name = "guskit_node"
-
-[[test]]
 name = "i6300esb_test"
 
 [[test]]
@@ -1253,14 +1247,13 @@ name = "xhci_recovery"
 name = "xhci_wait_evidence"
 
 [workspace]
-exclude = ["build", "userland", "libs/breengel-abi", "libs/gpu-abi", "libs/input-abi", "libs/libvt", "libs/libicon", "libs/libimg", "libs/libimg-encode", "libs/libbreenix", "libs/screen-capture", "libs/libpixcheck", "libs/libgfx", "libs/libjson", "libs/console-font", "libs/libgfx-pixel", "libs/libgfx-ref", "libs/libfont", "libs/breenix-logo"]
+exclude = ["build", "userland", "libs/breengel-abi", "libs/gpu-abi", "libs/input-abi", "libs/libvt", "libs/libicon", "libs/libimg", "libs/libimg-encode", "libs/libbreenix", "libs/screen-capture", "libs/libpixcheck", "libs/libgfx", "libs/libjson", "libs/console-font", "libs/libgfx-pixel", "libs/libgfx-ref", "libs/libfont", "libs/breenix-logo", "libs/bwm-look", "guskit"]
 members = [
     "kernel",
     "parallels-loader",
     "xtask",
     "libs/arm64-boot-contract",
     "libs/ufs-abi",
-    "libs/libcollab",
     "libs/libsmb",
     "libs/smbfs",
     "libs/libclipboard",
@@ -1296,8 +1289,6 @@ console-font = { path = "libs/console-font" }
 spin = "0.9"
 libc = "0.2"
 libjson = { path = "libs/libjson" }
-# For Gus Kit's node.rs alone, until its sources say libjson.
-serde_json = { package = "libjson-old-name", path = "libs/libjson/old-name" }
 syn = { version = "2", features = ["full", "visit"] }
 proc-macro2 = "1"
 quote = "1"

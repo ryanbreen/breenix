@@ -43,14 +43,16 @@ def digest(path):
 
 
 def tracked(repo, *paths):
-    """The names of the files at `paths`, with Wonderland's for the links that lead to its worktree."""
+    """The names of the files at `paths`, with Wonderland's and Gus Kit's for the links that lead to their worktrees."""
     def listed(folder, paths):
         return subprocess.check_output(['git', '-C', str(folder), 'ls-files', '-z', '--', *paths]).split(b'\0')
     links = [name for name in ('userland', 'libs/libvt') if (repo / name).is_symlink()]
-    names = {name for name in listed(repo, paths) if name and os.fsdecode(name) not in links}
+    names = {name for name in listed(repo, paths) if name and os.fsdecode(name) not in [*links, 'guskit']}
     if links:
         # Cargo adds the libraries of Breenix's libbreenix to its lock file.
         names |= set(filter(None, listed(repo / 'build/wonderland', links))) - {b'userland/Cargo.lock'}
+    if (repo / 'guskit').is_symlink():
+        names |= {b'guskit/' + name for name in listed(repo / 'build/guskit', ['app', 'libs']) if name}
     return sorted(names)
 
 
@@ -63,9 +65,9 @@ def inputs(repo):
         '.cargo', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'x86_64-breenix.json',
         'x86_64-breenix-c.json', 'x86_64-breenix-hosted.json', 'toolchain/targets/e6', 'scripts/breenix-cc', 'scripts/libc-symbol-audit.py',
         'scripts/libc-clean-archive.py', *CONSOLE_PICTURE_SOURCES)
-    # Wonderland's own texts are beside the folders that the links lead to.
-    return names + [name for name in (b'build/wonderland/LICENSE-APACHE', b'build/wonderland/LICENSE-MIT',
-                                      b'build/wonderland/NOTICE') if (repo / os.fsdecode(name)).is_file()]
+    # Wonderland's and Gus Kit's own texts are beside the folders that the links lead to.
+    texts = [f'build/{name}/{text}' for name in ('guskit', 'wonderland') for text in ('LICENSE-APACHE', 'LICENSE-MIT', 'NOTICE')]
+    return names + [os.fsencode(name) for name in texts if (repo / name).is_file()]
 
 
 def key(repo):
@@ -418,6 +420,8 @@ def main():
     repo, logs = map(Path, arguments[1:] if metal else arguments)
     if (repo / 'userland').is_symlink() and not (repo / 'userland').exists():
         subprocess.run([str(repo / 'scripts/lanes.py'), 'wonderland'], check=True)
+    if (repo / 'guskit').is_symlink() and not (repo / 'guskit').exists():
+        subprocess.run([str(repo / 'scripts/lanes.py'), 'guskit'], check=True)
     if metal and sys.platform == 'darwin':
         # No Linux mount namespaces on macOS. One private, clean build, with
         # the same warning refusal and disk builders, without publishing a
