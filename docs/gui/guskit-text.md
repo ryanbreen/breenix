@@ -30,7 +30,7 @@ The machine that writes draws the letters and sends how much of each pixel they 
 other side needs no such font and both pictures are the same. The coverage goes as runs of one value
 (`libs/libcollab/src/coverage.rs`). One operation carries at most 32 KiB of it. A larger text goes as several
 operations that one Undo takes back together, and Gus Kit declines a text of more than 512 KiB:
-it stays open to be made smaller or given up, and until then no save, New, or close goes on without it.
+it stays open to be made smaller or given up, and until then no save, no close, and no other tab goes on without it.
 
 The receiver checks everything before it draws: the runs must fill exactly the area, and the texture must be a known one. Anything else ends the connection and changes nothing.
 

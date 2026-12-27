@@ -1,7 +1,7 @@
 # Sharing a Gus Kit canvas
 
 People who draw together often are a user group. A small file names them and
-their computers, and Gus Kit then shows what each of them has open. A click
+their computers, and Gus Kit then shows all that each of them has open. A click
 opens a drawing, and both draw in it. Without that file, one side hosts a
 session and the other types its address, as [below](#join-by-address).
 
@@ -28,31 +28,51 @@ member's color goes by the order of the names. [Host names](#host-names) says
 which hosts work.
 
 With such a file, Gus Kit has a sidebar at its left, with a group for each
-member, and yourself first. Below each name is the drawing that the member has
-open, by its file's name, or "Untitled". A round avatar with the letter and the
-color of a member stands on the drawing that this member looks at. Members and
-drawings come and go by themselves: Gus Kit asks each member every two seconds.
-When the window is too low for all of them, the sidebar scrolls.
+member, and yourself first. Below each name are the drawings that the member has
+open, by their files' names or as "Untitled", in the order of the member's
+[tabs](guskit-tabs.md). A round avatar with the letter and the color of a member
+stands on the drawing that this member looks at, and moves when the member goes
+to another one, within half a second on a local network. Several on one drawing stand side by
+side. Members and drawings come and go by themselves. When the window is too low
+for all of them, the sidebar scrolls. Of one member it shows the first 64
+drawings.
 
-- A click on another member's drawing opens it, and both draw in it live. What
-  you have open is put aside with its steps of undo, others may stay in it, and
-  a click on it in your own group brings it back.
+- A click on another member's drawing opens it in a tab of its own, and both draw
+  in it live. A click on one that is open already brings its tab to the front.
+- What others draw in a drawing of yours arrives there also while you look at
+  another one.
 - A drawing of another stays its owner's, who saves it. When the owner closes it
-  or goes away, you keep what you see as a copy ([When a session
-  ends](#when-a-session-ends)).
+  or goes away, you keep what you see as an unsaved drawing of your own, called
+  "fish (copy)" after "fish.png". The status line says so, also when it was not the drawing in front.
+- Before you close a drawing that others have open, Gus Kit says who that is.
 - A member whose computer is off, or who has not started Gus Kit, is one dim
-  line.
+  line. A computer that says nothing for 12 seconds counts as off.
 - When a member's Gus Kit has another version of the session protocol, the line
   says which side needs the newer one.
 - **View → Sidebar** hides it and shows it again. `sidebar=off` in
   `~/.config/breenix/guskit` remembers that. In a window where it would leave
   the image too little room, it does not show.
 
-There is no step to host. While Gus Kit runs, the members can join the drawing
-that is open, and a session begins with the first who does. Undo then goes back
-to that moment, as in any session. If another Gus Kit on the same computer
-already has the port, the sidebar says so, and the others see the drawing of
+There is no step to host. While Gus Kit runs, the members can open each of its
+drawings, and a drawing's session begins with the first who does. Undo then goes
+back to that moment, as in any session. If another Gus Kit on the same computer
+already has the port, the sidebar says so, and the others see the drawings of
 that one.
+
+### One connection for all of it
+
+Between two computers there is one connection, however many drawings are open on
+either side (`guskit/lines.rs`, `libs/libcollab/src/line.rs`). A thread for each member looks for the member every two seconds
+until there is one, and rests while there is. On it each side says what is open
+there and which drawing its user looks at, at once when that changes and every
+two seconds otherwise (`Answer`). Each drawing of the one that the other has open
+is a session of its own, with its own host, order, and undo. Its frames follow an
+`On`, which says whose they are. The sessions take turns on the connection, so a
+large drawing on its way does not hold up a stroke in another. Nothing of a
+drawing is sent to a computer that has not opened it, except its name.
+
+When both computers connect at the same moment, one of the two connections stays,
+and which one is the same on both sides.
 
 ### Who is let in
 
@@ -132,11 +152,13 @@ host chose another port. Use the Mac's LAN address, not the guest's address.
 
 ## In a session
 
-While Gus Kit joins, the window keeps its own drawing, which cannot be changed, and the status line says how much
-of the host's picture has come. That drawing takes the window over once all of it is here, with all that was drawn
-in the session so far. A join that nothing answers for 15 seconds, or whose drawing stops coming for as long, is
-given up. The status line says why, and the window is as it was: its drawing, its file, and its steps of undo. A
-drawing that comes slowly is no error. (`userspace/programs/src/guskit/joining.rs`)
+While Gus Kit joins, the window goes on with what is open in it, and the status line says how much of the host's
+picture has come. The host's drawing gets its tab, in front, once all of it is here, with all that was drawn in the
+session so far. A join that nothing answers for 15 seconds, or whose drawing stops coming for as long, is
+given up, and the status line says why. A drawing that comes slowly is no error.
+(`userspace/programs/src/guskit/joining.rs`)
+
+**Host Session** opens the drawing in front to everybody, one drawing at a time. A session goes on behind another tab.
 
 While a dialog is open or a file is being saved, a drawing that has come waits until that is done. It is shown also
 when the host has closed the session by then, and the status line says that the session has ended.
@@ -146,10 +168,9 @@ The host's last message of a drawing, `SyncEnd`, says that all of it is there. A
 first and then the strokes, and lacks the rest of them if the connection stops in between.
 
 Who joins begins where the host looks at that moment, at the host's zoom. From then on each person looks where they like
-([The endless canvas](guskit-canvas.md)), and the size of one window means nothing to another. When somebody begins a new
-drawing, everybody looks at its middle, and at all of a template that lies elsewhere.
+([The endless canvas](guskit-canvas.md)), and the size of one window means nothing to another.
 
-Both sides need the same version of the session protocol, which is 7
+Both sides need the same version of the session protocol, which is 8
 (`libs/libcollab/src/host.rs`). When one of them is older, the join is refused
 and the joining Gus Kit says which side needs the newer one.
 
@@ -162,8 +183,8 @@ listening on the port, the dialog says so.
 When a session ends, the status line says so, and the window's title no longer has the session's name. Each side
 asks its kernel to notice when the other one is gone without a word (SO_KEEPALIVE): after 30 seconds of silence,
 five questions 5 seconds apart. Between two virtual machines QEMU answers these itself, so there a session ends
-only when QEMU hears that the other side is gone. Each Gus Kit then keeps the drawing open and leaves a copy of
-its last state in the home folder's `Gus Kit Versions`
+only when QEMU hears that the other side is gone. Each Gus Kit then keeps the drawing open, and who had joined has
+it as an unsaved one of their own. A copy of its last state is in the home folder's `Gus Kit Versions`
 ([Saving in Gus Kit](guskit-saving.md)). What somebody drew or wrote just before
 the end, which the host had not answered yet, stays in that person's drawing.
 A stroke, a polygon, or a text that was still in progress can be finished, and
@@ -171,11 +192,8 @@ Undo goes on taking back that person's own steps, also those from the session.
 
 ### What everybody shares
 
-New in a session begins a new drawing for everybody, and so does New from
-Template ([Templates in Gus Kit](guskit-templates.md)). What somebody else still
-has in hand stays with the old one, in that person's `Gus Kit Versions`. So
-does each drawing when two people begin new ones at the same moment, and the last
-one is everybody's.
+A session is about one drawing, and stays with it. New and New from Template open a drawing of one's own in another tab
+([Many drawings in Gus Kit](guskit-tabs.md)), and change nothing for the others.
 
 A shape is the same pixels on every side ([Lines and shapes in Gus Kit](guskit-shapes.md)). Anybody can select, move,
 resize, and remove what is on the drawing, whoever drew it, and the others see it move
@@ -193,6 +211,8 @@ shows while it is drawn, a polygon from its first corner on, and the finished on
 takes its place. A fill shows once it is done.
 A pointer that rests for three seconds fades, as does one that leaves the
 image, and it goes at once when its person leaves the session.
+
+A pointer shows only while both of you look at the same drawing. Whoever goes to another tab takes it along.
 
 Everything stands at its true place on the drawing, whatever each person's view and zoom are. Somebody who is at work
 outside your view shows as a small arrow at the edge, with the name. A click on it goes there.

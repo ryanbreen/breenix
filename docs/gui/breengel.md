@@ -765,7 +765,10 @@ its label in `text_secondary`, its background unchanged, and reports no events.
 - **Tab bar** `(x, y, w, h)` of `n` tabs: tabs are at least `text_width(label) + 16` wide; when they fit,
   tab `i` is `(x + i·⌊w / n⌋, y, ⌊w / n⌋, h)`. A press and release on tab `j` other than the selected one
   selects it and reports `Selected(j)`. When they do not fit, the bar scrolls (`scroll_by(tabs)`) to bring the
-  others into view.
+  others into view. With `movable()` the press alone selects, and a drag carries the tab along the strip: each time
+  its edge passes a neighbor's middle the two change places, and the bar reports `Moved { from, to }`. `set_mark(j, true)`
+  shows a dot where the cross of a closable tab is, which takes its place under the pointer, and its tree value is
+  `unsaved`.
 - **Scroll bar** `(x, y, w, h)` over content `C` with view `V`: `max_scroll = max(C − V, 0)`; the thumb is
   `max(⌊V / C × h⌋, 20)` pixels long, capped at `h`, at `y + ⌊offset / max_scroll × (h − thumb)⌋`. It is
   drawn as the track `(x, y, w, h)` in `scroll_track` and the thumb `(x + 2, thumb_y + 1, w − 4, thumb − 2)` in
