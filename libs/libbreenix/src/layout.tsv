@@ -57,6 +57,7 @@ file etc/sudoers 0440 0 0
 file etc/login.defs 0644 0 0
 file etc/nsswitch.conf 0644 0 0
 file etc/shells 0644 0 0
+file etc/ssh/sshd_config 0644 0 0
 file usr/lib/sysctl.d/50-breenix.conf 0644 0 0
 file var/log/auth.log 0640 0 4
 file var/log/kernel.log 0640 0 4

@@ -172,6 +172,9 @@ without the Rust toolchain takes programs for the processor that `uname -m` name
 Every sync also brings the files that no build makes, where the box lacks one or has another: the
 fonts of `fonts/`, Wonderland's text orders, and the license texts of `/usr/share/doc`.
 
+A sync that brings an sshd first adds `/etc/ssh/sshd_config` to a box that has none, because without that file sshd
+allows passwords, and root with a key. One that is there stays as it is.
+
 At its end a sync names each process that still runs a replaced file, a program or a
 library, and `--status` lists them under `outdated`. Restart those to use the new files.
 

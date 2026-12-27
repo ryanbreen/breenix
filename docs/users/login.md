@@ -24,8 +24,9 @@ and su, sudo and passwd are the set-user-ID administration path, with each attem
 `/etc/login.defs` is read strictly: a malformed value keeps the secure default. `ROOT_LOGIN` governs remote
 logins only (ruling S14): root logs in with its own password (S9) on the local console and the virtual terminals
 whatever it says, and on any other line (a pseudo-terminal) login accepts uid 0 only under `ROOT_LOGIN yes`. The
-shipped file says `ROOT_LOGIN no`, so root logs in on the console only. sshd refuses uid 0 whatever it says
-(D4). `FAIL_DELAY` (default 2 seconds) is a fixed wait after each refused authentication, whatever the reason.
+shipped file says `ROOT_LOGIN no`, so root logs in on the console only. sshd goes by `PermitRootLogin` in
+`/etc/ssh/sshd_config`, and the shipped file says `no` (D4). `FAIL_DELAY` (default 2 seconds) is a
+fixed wait after each refused authentication, whatever the reason.
 
 `login` and `su` use the cost stored in the account's hash. When the account
 is missing or locked, they perform a decoy SHA-512-crypt calculation at the
@@ -47,7 +48,7 @@ at mode 0600.
 | `/usr/bin/sudo [options] [command]` | 4755 root. Each invocation reads `/etc/sudoers`. The command resolves to an absolute path, through `secure_path` when it has no `/`, before the policy check. When a password is required, sudo asks for the caller's own password, three times at most, and remembers a successful authentication for 5 minutes for that session and terminal under `/run/sudo/ts/<uid>/`. Use `-n` to disable prompting. The command gets the target's groups and IDs, a reset environment, and the caller's umask with 022 added. `-i` runs the target's login shell in the target's home, and `-s` runs the caller's shell. A command after either one goes to the shell's `-c`, and the policy judges the shell. sudo(8) lists the options. |
 | `/usr/sbin/visudo [-c] [-f file]` | 0755, with no privilege of its own. Edits the policy under a lock and installs it only when it has no errors. `-c` only checks it. |
 | `/usr/bin/passwd [name]` | 4755 root. Enter your current password, then the new one twice. Root may set any account's password. The command checks the caller's real user ID and writes a fresh 500,000-round hash. |
-| `sshd` | Resolves the account through `session::validate`, refuses uid 0, reads `~/.ssh/authorized_keys` only when the file, `~/.ssh`, the home and each directory above are owned by root or the account and not group- or world-writable, gives an interactive session's PTY to the account (0620, group tty) and returns it to root when the session ends, and becomes the account through `session::become_account`. |
+| `sshd` | Resolves the account through `session::validate`, refuses uid 0 as `/etc/ssh/sshd_config` says, reads `~/.ssh/authorized_keys` only when the file, `~/.ssh`, the home and each directory above are owned by root or the account and not group- or world-writable, gives an interactive session's PTY to the account (0620, group tty) and returns it to root when the session ends, and becomes the account through `session::become_account`. |
 
 sudoers(5) describes the policy. A rule has the form `USERS ALL=(RUNAS) [NOPASSWD:] COMMANDS`, and the last
 rule that matches the caller, the target, and the command decides. The shipped rule

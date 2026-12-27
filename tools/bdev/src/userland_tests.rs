@@ -1346,6 +1346,72 @@ fn a_local_command_with_a_shipped_name_stays() {
 }
 
 #[test]
+fn a_link_of_the_box_s_own_to_a_shipped_program_stays_and_follows_it() {
+    let fixture = Fixture::new();
+    fixture.installed("usr/bin/teapot", "old");
+    symlink("teapot", fixture.path("box/usr/bin/nginx")).unwrap();
+    let wanted = Tree::from([fixture.built("usr/bin/teapot", "new", "755")]);
+    fixture.with(|live| sync_to(&fixture, live, "next", 1, &wanted).unwrap());
+    let nginx = fixture.path("box/usr/bin/nginx");
+    assert_eq!(fs::read_link(&nginx).unwrap(), Path::new("teapot"));
+    assert_eq!(fs::read_to_string(&nginx).unwrap(), "new");
+}
+
+#[test]
+fn an_sshd_brings_its_settings_to_a_box_that_has_none() {
+    let fixture = Fixture::new();
+    let settings = fixture.path("box/etc/ssh/sshd_config");
+    let send = |program: &str, text: &str| {
+        let wanted = Tree::from([fixture.built(program, text, "755")]);
+        fixture.with(|live| sync_to(&fixture, live, text, 1, &wanted).unwrap());
+    };
+    send("usr/bin/teapot", "first");
+    assert!(!settings.exists());
+    // Files of the administrator, one of them with a name that bdev could think of.
+    let folder = settings.parent().unwrap();
+    fs::create_dir_all(folder).unwrap();
+    let own = ["sshd_config.bdev-new", "sshd_config.old"].map(|name| folder.join(name));
+    for path in &own {
+        fs::write(path, "Port 2222\n").unwrap();
+    }
+    send("usr/sbin/sshd", "second");
+    for path in &own {
+        assert_eq!(fs::read_to_string(path).unwrap(), "Port 2222\n");
+    }
+    let text = fs::read_to_string(&settings).unwrap();
+    assert!(text.contains("\nPasswordAuthentication no\n") && text.contains("\nPermitRootLogin no\n"));
+    assert_eq!(settings.metadata().unwrap().mode() & 0o7777, 0o644);
+    assert_eq!(fs::read_dir(folder).unwrap().count(), 3);
+    fs::write(&settings, "Port 2022\n").unwrap();
+    send("usr/sbin/sshd", "third");
+    assert_eq!(fs::read_to_string(&settings).unwrap(), "Port 2022\n");
+}
+
+#[test]
+fn the_settings_for_sshd_take_no_name_that_is_in_use() {
+    let fixture = Fixture::new();
+    let folder = fixture.path("box/etc/ssh");
+    let names = || fs::read_dir(&folder).unwrap().count();
+    let wanted = Tree::from([fixture.built("usr/sbin/sshd", "new", "755")]);
+    // The name of the sync's own directory is taken.
+    let taken = folder.join(".userland-sync-1");
+    fs::create_dir_all(&taken).unwrap();
+    fs::write(taken.join("new-0"), "Port 2222\n").unwrap();
+    fixture.with(|live| sync_to(&fixture, live, "next", 1, &wanted).unwrap_err());
+    assert_eq!(fs::read_to_string(taken.join("new-0")).unwrap(), "Port 2222\n");
+    assert_eq!(names(), 1);
+    // Someone writes the settings while the sync does.
+    let settings = folder.join("sshd_config");
+    let line = format!("printf 'Port 2222\\n' > '{}'", settings.display());
+    let sync = fixture.first("sync", &line);
+    fixture.with(|live| sync_to(&fixture, live, "next", 2, &wanted).unwrap_err());
+    fs::write(fixture.path("tools/sync"), sync).unwrap();
+    assert_eq!(fs::read_to_string(&settings).unwrap(), "Port 2222\n");
+    assert_eq!(names(), 2);
+    assert!(!fixture.path("box/usr/sbin/sshd").exists());
+}
+
+#[test]
 fn a_whole_sync_takes_an_old_image_s_busybox_off_the_box() {
     let fixture = Fixture::new();
     let corpus = "usr/libexec/breenix/libc/bin";

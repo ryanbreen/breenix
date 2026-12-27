@@ -29,6 +29,10 @@ const PENDING: &str = "userland-sync.next";
 /// than the programs, and neither a link nor a rename crosses mounts.
 const STAGE: &str = "/usr/lib/.userland-sync-";
 const TOOLS: &str = "/bin:/usr/bin:/sbin:/usr/sbin";
+/// sshd allows passwords, and root with a key, where this file does not say no.
+const SSHD: &str = "/usr/sbin/sshd";
+const SSHD_CONFIG: &str = "/etc/ssh/sshd_config";
+const SSHD_DEFAULT: &str = include_str!("../../../libs/libbreenix/src/ssh/sshd_config");
 const ROOTS: [&str; 3] = ["/bin", "/sbin", "/usr"];
 /// Records of the image itself: its generation, inventory, and selected toolchain.
 const IMAGE_RECORDS: &str = "/usr/lib/breenix";
@@ -1102,6 +1106,10 @@ impl Live<'_> {
         files: &Path,
         programs: BTreeMap<String, Program>,
     ) -> Result<Record> {
+        let sshd = |change: &Change| change.path == SSHD && change.new.is_some();
+        if sync.changes.iter().any(sshd) {
+            self.sshd_settings(&sync)?;
+        }
         let directory = quote(&self.at(&sync.directory()));
         // One command at a time uses the box, so any such directory is from a sync that stopped.
         // mkdir refuses a name that is taken, so the directory starts empty and is this sync's.
@@ -1116,6 +1124,31 @@ impl Live<'_> {
         let record = installed?;
         cleared?;
         Ok(record)
+    }
+
+    /// Give a box without settings for sshd the image's, before it gets an sshd. /etc can be
+    /// another mount than the stage, and what is there belongs to the machine, so this is no
+    /// change of the sync. The text is this program's own: the commit of the box can be older.
+    /// The text waits in a directory that this call makes. mkdir and ln refuse a name that is
+    /// taken, so nothing of the machine's is replaced or removed.
+    fn sshd_settings(&self, sync: &Sync) -> Result<()> {
+        let path = quote(&self.at(SSHD_CONFIG));
+        let stage = self.at(&format!("/etc/ssh/.userland-sync-{}", sync.time_unix_ms));
+        let (stage, new) = (quote(&stage), quote(&format!("{stage}/new-0")));
+        let said = self.script(&format!(
+            "if [ -e {path} ] || [ -L {path} ]; then return 0; fi\n\
+             mkdir -p {}\nmkdir -m 700 {stage}\nfailed=\n\
+             {{ printf '%s' {} > {new} && chmod 644 {new} && sync && ln -PT {new} {path}; }} || failed=1\n\
+             clear {stage}\n\
+             [ -z \"$failed\" ] || fail \"cannot add \"{path}\n\
+             echo added\n",
+            quote(&self.at("/etc/ssh")),
+            quote(SSHD_DEFAULT)
+        ))?;
+        if !said.is_empty() {
+            eprintln!("ADD {SSHD_CONFIG}, which keeps passwords and root out of sshd");
+        }
+        Ok(())
     }
 
     fn place(

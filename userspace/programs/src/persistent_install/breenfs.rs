@@ -1,6 +1,6 @@
 //! Copy the staged OS tree into an independent root on the BreenFS system volume.
 use super::{fail, is_metal_generation, layout, local, own, read_fixtures, recovered_slots, require_directory, valid_id,
-            Copier, Totals, READY};
+            Copier, Totals, READY, STORE};
 use crate::breenfs_abi::{SnapshotNext, SnapshotRename, SnapshotRequest, SNAPSHOT_CREATE, SNAPSHOT_DELETE,
           SNAPSHOT_EMPTY, SNAPSHOT_NEXT, SNAPSHOT_READ_ONLY, SNAPSHOT_RENAME};
 use libbreenix::{
@@ -34,6 +34,9 @@ pub(super) fn replace_selected_usr(source: &Path) -> Result<Totals, String> {
     {
         return Err("/usr replacement requires a read-only test root and only the system volume writable".into());
     }
+    // The kernel mounts the default tree, whose store has the /etc of every root. The init that stays may
+    // not know the settings that the new sshd needs.
+    libbreenix::etc_reconcile::sshd_settings(&Path::new(SYSTEM).join(STORE))?;
     remount(Some(&format!("gen-{generation}")), false)?;
     println!("[persistent] replacing /usr on the selected system root");
     super::replace_usr(source, Path::new(SYSTEM))

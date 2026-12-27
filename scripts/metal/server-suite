@@ -39,7 +39,7 @@ SSH_KEYS = (
     ('aes256-gcm', 'OpenSSH authenticates and executes with aes256-gcm forced in both directions'),
     ('aes128-ctr', 'OpenSSH authenticates and executes with aes128-ctr forced in both directions'),
     ('ed25519-user', 'An authorized Ed25519 user key authenticates and executes'),
-    ('password-refused', 'A password-only login is refused to OpenSSH and to ssh on the machine itself, with serial evidence'),
+    ('password-refused', 'A password-only login is refused to OpenSSH and to ssh on the machine itself, as sshd offers keys alone'),
     ('wrong-key-refused', 'An unauthorized Ed25519 key is refused by publickey authentication'),
     ('root-refused', 'The authorized operator key cannot log in as root'),
     ('telnet-closed', 'Neither the standard nor the former development telnet port has a listener'),
@@ -224,10 +224,8 @@ def score(manifest, effort_path, records, serial, boot, sha, fatal_patterns):
         raise ValueError({'ssh-keys': 'temporary authorized key cleanup did not succeed',
                           'operator': 'the console sessions did not end',
                           'remote-upgrade': 'upgrade cleanup or capture audit did not succeed'}.get(category, 'temporary services were not removed'))
-    if category != 'console-input' and not re.search(r'^\[stdout\] sshd: host key ED25519 SHA256:[A-Za-z0-9+/]+ \((?:loaded|generated)\)\r?$', serial, re.M):
+    if category != 'console-input' and not re.search(r'^\[(?:stdout|stderr)\] sshd: host key ED25519 SHA256:[A-Za-z0-9+/]+ \((?:loaded|generated)\)\r?$', serial, re.M):
         raise ValueError('boot captured no protected host-key record')
-    if category == 'ssh-keys' and "sshd: refused method 'password'" not in serial:
-        raise ValueError('boot captured no actual password request refusal')
     if category == 'services':
         # The crash loop stays on the console; init's routine notices are in its log (#2282).
         if '[init] svc-suite-fail is crash-looping: 5 failures in a row' not in serial:
@@ -627,6 +625,8 @@ class Probe:
             raise ValueError('remote output differs from the expected value')
 
     def refusal(self, result):
+        # The parentheses hold what sshd offers. A client never asks for a method that is not there, so the log
+        # of sshd has nothing about a password. Without /etc/ssh/sshd_config they would name password too.
         if result.returncode != 255 or 'Permission denied (publickey)' not in result.stderr:
             raise ValueError('expected publickey authentication refusal, not transport failure')
 
@@ -647,7 +647,7 @@ class Probe:
             if result.returncode or len(lines) != 1:
                 raise ValueError('OpenSSH keyscan did not return exactly one Ed25519 key')
             fingerprint = command(['ssh-keygen', '-E', 'sha256', '-lf', '-'], input=lines[0] + '\n')
-            printed = set(re.findall(r'^\[stdout\] sshd: host key ED25519 (SHA256:[A-Za-z0-9+/]+) \((?:loaded|generated)\)\r?$', serial, re.M))
+            printed = set(re.findall(r'^\[(?:stdout|stderr)\] sshd: host key ED25519 (SHA256:[A-Za-z0-9+/]+) \((?:loaded|generated)\)\r?$', serial, re.M))
             if fingerprint.returncode or set(fingerprint.stdout.split()[1:2]) != printed:
                 raise ValueError('scanned key fingerprint differs from this boot console')
             self.known.write_text(lines[0] + '\n')
@@ -1207,7 +1207,7 @@ class Console:
         script = ('set -e; id=$(cat /run/breenix/boot-id); printf "boot-id=%s\\n" "$id"; '
                   'head -n 1 /var/log/' + name + '.log | '
                   'grep -Fx "BREENIX-LOG 1 boot=$id source=' + name + ' limit=262144 archives=4"; '
-                  'grep -E ' + shlex.quote(r'^\[stdout\] sshd: (host key ED25519 SHA256:[A-Za-z0-9+/]+ \((loaded|generated)\)|refused method .*for .*)$') +
+                  'grep -E ' + shlex.quote(r'^\[(stdout|stderr)\] sshd: host key ED25519 SHA256:[A-Za-z0-9+/]+ \((loaded|generated)\)$') +
                   ' /var/log/' + name + '.log; printf "\\nservice-log-%s\\n" end')
         text = self.run('sh -c ' + shlex.quote(script), done=r'(?m)^service-log-end\r?$')
         ids = re.findall(r'^boot-id=([a-f0-9-]+)\r?$', text, re.M)

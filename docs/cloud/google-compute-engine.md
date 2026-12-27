@@ -91,10 +91,14 @@ The programs and the kernel are the ones of the disk of the x86-64 server. The r
   (`--size-gb`, `--home-gb`): a larger disk leaves space at its end that nothing uses.
 - The site file gives the account's name, its public SSH key, and the name of the machine. The image has no other
   account that can sign in. The test accounts, the test keys, and the suites of the test image are left out.
-- sshd takes public keys only. The login on the serial console needs a password, and without `OPERATOR_PASSWORD_HASH`
-  there is none, so that nobody can sign in there. The machine makes its SSH host key at its first start.
+- sshd takes public keys only, and never root, as `/etc/ssh/sshd_config` says. If the root given with `--root` has
+  that file, it stays as it is, with its port and all else, and otherwise the image gets ours. The login on the serial
+  console needs a password, and without `OPERATOR_PASSWORD_HASH` there is none, so that nobody can sign in there. The
+  machine makes its SSH host key at its first start.
 - Names and the time come from the metadata server.
 - There is no login screen, and no login on a terminal other than the serial console.
+- `nginx` and `certbot` are links to `teapot` and `waxseal`, our web server and certificate tool, and so are the names
+  of their manual pages. A sync leaves the links alone. It takes the programs by their own names.
 
 The account is in `wheel`, whose members use `sudo` without a password.
 
@@ -126,7 +130,7 @@ configuration, `~/.config/breenix-devbox/HOST.json`, has `"cloud": true`:
 ```
 
 ```sh
-bdev --host HOST sync-userland curl nginx                  # these programs, from Wonderland's main
+bdev --host HOST sync-userland curl teapot                 # these programs, from Wonderland's main
 bdev --host HOST sync-userland --commit origin/main        # all of them, and Breenix's own
 ```
 
@@ -134,7 +138,7 @@ The first sync after a new image is one with `--commit`, as the image does not s
 are from. The machine keeps a record from then on. A sync sends the files that differ, and changes `/bin`, `/sbin`,
 `/lib`, and `/usr` alone, besides its record in `/var/lib/btest`. It leaves `/etc`, `/home`, `/root`, the rest of
 `/var`, and `/usr/local` as they are, so what the machine is there for, such as its services, a web site, or
-certificates, stays. It also leaves out what the image leaves out (`scripts/cloud/left_out.py`): the test programs, and
+certificates, stays. Only an sshd brings a file of `/etc`: `sshd_config`, to a machine that has none. It also leaves out what the image leaves out (`scripts/cloud/left_out.py`): the test programs, and
 `/usr/share/factory`, which on this machine has its own accounts.
 
 **The kernel** comes with `update-kernel`, and a restart:

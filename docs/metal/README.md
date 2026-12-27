@@ -1127,7 +1127,7 @@ modes, symlinks and hard links within `/usr`. The installed `/usr/share/factory`
 stay in place so older init binaries continue to see the same factory defaults. The selected root keeps its
 `/usr/lib/breenix/rust-current` file in place. Use a build whose installer supports that preservation.
 The installer reports completion after a directory barrier. The ESP slots, `/bin`, `/sbin`, the rest of the system tree and the
-home partition are outside the replacement.
+home partition are outside the replacement, except that a system without `/etc/ssh/sshd_config` gets the image's.
 An interruption during publication can leave a partially replaced `/usr`. Repeat the same explicit
 replacement from the test image before starting a persistent session.
 
@@ -1158,8 +1158,11 @@ The persistent install runs sshd on port 22 and no telnetd: x86 images start no 
 - **Logins** are publickey only (ssh-ed25519, rsa-sha2-256 and rsa-sha2-512 user keys), against the account's
   `~/.ssh/authorized_keys`. The file, `~/.ssh`, the home directory and each directory above it must be owned by root
   or the account and not writable by group or others, and a symbolic link is refused. Key options are not
-  implemented, so a line that carries them is ignored. There is no password login, an unknown user is refused,
-  and sshd refuses root (an account with uid 0).
+  implemented, so a line that carries them is ignored. An unknown user is refused. There is no login with a password
+  or as root (an account with uid 0), because `/etc/ssh/sshd_config` says so. A machine that has no such file
+  gets the image's before a new sshd can run there: from init at each start, a paired flash's trial included, and
+  from `--replace-usr` and `bdev sync-userland`, which bring an sshd to an older init. One that is there is never
+  written over.
 - **Sessions** run as the account: sshd sets its supplementary groups, gid and uid, confirms that root cannot be
   regained, then starts the account's shell as a login shell in its home with `HOME`, `USER`, `LOGNAME`, `SHELL`,
   `PATH` and the client's `TERM`.
@@ -1195,7 +1198,7 @@ handled by the legacy installer. Edit the live account and key files to administ
 |---|---|
 | `etc/passwd`, `etc/group` | Each line replaces the generation's line for the same name or is added; a passwd line with uid 0, or with a uid another account has, is refused |
 | `etc/shadow` | The same, once: a line that `/etc/shadow` has taken is removed here, so that a password which its owner changes afterward stays. A store with `.layout-v2` is the `/etc` of v2 generations: a v1 generation removes nothing there |
-| `etc/ssh/*` | Copied into `/etc/ssh` with its mode; sshd adds a key it generates here |
+| `etc/ssh/ssh_host_*` | Copied into `/etc/ssh` with its mode; sshd adds a key it generates here |
 | `var/lib/accounts/pending/<account>` | Once the home partition is mounted, added to the account's `~/.ssh/authorized_keys` (home and `~/.ssh` 0700, the file 0600, created when absent), then removed |
 
 The store must be root's and mode 0700, and each file read from it root's and not group- or world-writable (the

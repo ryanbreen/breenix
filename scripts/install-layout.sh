@@ -224,6 +224,8 @@ services:       files
 ethers:         files
 rpc:            files
 SWITCH
+# A machine that has none gets the same text from init, and from what brings it an sshd (etc_reconcile.rs).
+cp "${table%/*}/ssh/sshd_config" "$root/etc/ssh/sshd_config"
 # shells(5): every shell of the image, by each of its names.
 for name in sh bash psh ash bsh; do
     for shell in "bin/$name" "usr/bin/$name"; do
@@ -264,7 +266,6 @@ done < "$table" | xargs -0 -n 2 -P 6 chmod
 # Defaults contain no generated test credentials or per-boot intent.
 cp -a "$root/etc/." "$root/usr/share/factory/etc/"
 rm -rf "$root/usr/share/factory/etc/breenix" "$root/usr/share/factory/etc/ssh"
-mkdir "$root/usr/share/factory/etc/ssh"
 # The service table is a factory default that reconciliation installs and updates.
 if [ -f "$root/etc/breenix/services" ]; then
     mkdir "$root/usr/share/factory/etc/breenix"

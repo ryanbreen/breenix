@@ -267,7 +267,7 @@ administrator's change goes through bprefs-helper:
 | `/usr/lib`, `/usr/include` | root 0755 | SDK `libc.a`, linker script, headers (the toolchain effort), and compiled locales in `locale/` |
 | `/usr/libexec/breenix` | root 0755 | Test binaries (from `/usr/local/test/bin`) and the `/test` and `/deep` fixtures; `/usr/local` is left to the administrator |
 | `/usr/share` | root 0755 | fonts, `factory/etc`, doc, `zoneinfo`, and Wonderland's text orders |
-| `/etc` | root 0755 | `default/locale`, `shadow` 0600, `sudoers` 0440, `sudoers.d/` 0750, `ssh/` with host keys 0600, `skel/`, `shells`, `login.defs` |
+| `/etc` | root 0755 | `default/locale`, `shadow` 0600, `sudoers` 0440, `sudoers.d/` 0750, `ssh/` with `sshd_config` and host keys 0600, `skel/`, `shells`, `login.defs` |
 | `/root` | root 0700 | |
 | `/home`, `/home/<user>` | root 0755; user:user 0700 | Mounted nosuid,nodev |
 | `/tmp`, `/var/tmp` | root 1777 | `/tmp` is emptied at boot |
@@ -338,8 +338,9 @@ Example only: `operator:x:1000:1000:Operator:/home/operator:/bin/bsh` (S12), gro
 
 **Logging in.**
 - **Console:** getty and login as `operator` with its password; root logs in there with its own password (S9, S14).
-- **SSH:** port 22, keys only, as `operator`. Root has no SSH login (D4): sshd refuses uid 0 whatever keys it has,
-  and no install gives root an `authorized_keys` (the installer leaves a test image's `/root/.ssh` behind). The
+- **SSH:** port 22, keys only, as `operator`. Root has no SSH login (D4): `/etc/ssh/sshd_config` says no to
+  passwords and to root, and no install gives root an `authorized_keys` (the installer leaves a test image's
+  `/root/.ssh` behind). The
   `operator` category's `root-ssh-refused` checks both on the persistent install.
 - **Root** is available through the stock wheel `sudo` rule or `su -` with root's password.
 - **Recovery:** a test-root boot through metal-run runs as root on the RAM disk and can repair
