@@ -49,9 +49,29 @@ fn a_cork_holds_a_short_segment_until_it_is_taken_out() {
     flow.write(500);
     assert_eq!(data(&flow.sent()), [(at(&flow, 0), 700)], "a whole segment goes");
     set(&sk, TCP_CORK, 0).unwrap();
-    flow.ack(at(&flow, 700));
-    assert_eq!(data(&flow.sent()), [(at(&flow, 700), 100)]);
+    assert_eq!(data(&flow.sent()), [(at(&flow, 700), 100)], "Nagle does not hold it for the 700 in flight");
+    flow.write(50);
+    assert!(flow.sent().is_empty(), "Nagle holds what comes later");
     flow.ack(at(&flow, 800));
+    assert_eq!(data(&flow.sent()), [(at(&flow, 800), 50)]);
+    flow.ack(at(&flow, 850));
+}
+
+/// What the peer's window has no room for when the cork is taken out goes once
+/// it does, and does not wait until all before it is acknowledged.
+#[test]
+fn a_cork_taken_out_with_the_window_full_lets_go_of_all_it_held() {
+    let _serial = harness::lock(5_005_000);
+    let (mut flow, sk) = corked(41704);
+    flow.set_window(1400);
+    flow.ack(at(&flow, 0));
+    flow.write(1500);
+    assert_eq!(data(&flow.sent()), [(at(&flow, 0), 700), (at(&flow, 700), 700)]);
+    set(&sk, TCP_CORK, 0).unwrap();
+    assert!(flow.sent().is_empty(), "the window is full");
+    flow.ack(at(&flow, 700));
+    assert_eq!(data(&flow.sent()), [(at(&flow, 1400), 100)]);
+    flow.ack(at(&flow, 1500));
 }
 
 #[test]

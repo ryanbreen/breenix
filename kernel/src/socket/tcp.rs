@@ -392,13 +392,6 @@ fn fields(sk: &Socket) -> IpFields {
     })
 }
 
-fn listener_options(sk: &Socket, id: ListenerId) {
-    tcp::tcp_set_listener_options(id, || {
-        let (rcvbuf, device, defer) = sk.common.with_opts(|o| (o.rcvbuf, o.device, o.defer_accept));
-        (fields(sk), rcvbuf, device, defer)
-    });
-}
-
 /// Apply the socket's options when a connection is made and as they change.
 /// `changed` is the TCP option that was just set.
 fn apply_options(sk: &Socket, conn: &ConnectionId, changed: Option<i32>) -> bool {
@@ -485,7 +478,7 @@ impl ProtoOps for TcpSock {
         let pid = super::object::caller_pid();
         let claim = claim(sk);
         let mut inner = self.inner.lock();
-        let rcvbuf = sk.common.with_opts(|o| o.rcvbuf);
+        let (rcvbuf, defer_seconds) = sk.common.with_opts(|o| (o.rcvbuf, o.defer_accept));
         let (at, port, autobound) = match inner.state {
             TcpSockState::Bound { at, port } => (at, port, false),
             // Linux binds a socket that was never bound to an ephemeral port.
@@ -509,11 +502,11 @@ impl ProtoOps for TcpSock {
             inner.claim_now(sk),
             fields(sk),
             rcvbuf,
+            defer_seconds,
             Some(Arc::downgrade(sk)),
         ) {
             Ok(id) => {
                 inner.enter(TcpSockState::Listening { at, port, id });
-                listener_options(sk, id);
                 Ok(())
             }
             // A socket that bound keeps its binding; an ephemeral one gives
@@ -806,7 +799,12 @@ impl ProtoOps for TcpSock {
                     crate::net::drain_loopback_queue();
                 }
             }
-            TcpSockState::Listening { id, .. } => listener_options(sk, id),
+            TcpSockState::Listening { id, .. } => {
+                tcp::tcp_set_listener_options(id, || {
+                    let (rcvbuf, device, defer) = sk.common.with_opts(|o| (o.rcvbuf, o.device, o.defer_accept));
+                    (fields(sk), rcvbuf, device, defer)
+                });
+            }
             _ => {}
         }
     }

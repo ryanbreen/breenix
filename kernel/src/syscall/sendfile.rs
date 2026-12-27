@@ -7,6 +7,7 @@ use super::handlers::regular_read::{zeroed, CHUNK};
 use super::userptr::{copy_from_user, copy_to_user};
 use super::SyscallResult;
 use crate::ipc::fd::{status_flags, FileDescriptor, RegularFile};
+use crate::ipc::sleep_mutex::{SleepGuard, SleepMutex};
 use crate::ipc::FdKind;
 
 /// sendfile(2): "sendfile() will transfer at most 0x7ffff000 (2,147,479,552)
@@ -76,21 +77,47 @@ fn transfer(out_fd: i32, in_fd: i32, offset: *mut i64, count: u64) -> Result<u64
     if output.status_flags() & status_flags::O_APPEND != 0 && matches!(output.kind, FdKind::RegularFile(_)) {
         return Err(EINVAL as u64);
     }
-    // The positions of the two files are never held together: another thread
-    // may copy the other way.
-    let start = match given {
-        Some(at) => at as u64,
-        None => *file.position.enter()?,
+    let target = match &output.kind {
+        FdKind::RegularFile(target) => Some(&target.position),
+        _ => None,
     };
+    let (mut from, mut into) = enter_both(given.is_none().then_some(&file.position), target)?;
+    // One description for both files has one position, which is in `into`.
+    let position = from.as_deref().or(into.as_deref()).copied();
+    let start = given.map(|at| at as u64).or(position).unwrap_or(0);
     let size = file.open.fs.getattr(file.open.node.ino).map_err(u64::from)?.size;
     let len = count.min(MOST).min(size.saturating_sub(start));
     let source = Source { file, start, atime: input.updates_atime() };
-    let sent = send(&output, &source, len)?;
-    match given {
-        Some(_) => copy_to_user(offset, &((start + sent) as i64))?,
-        None => *file.position.enter()? = start + sent,
+    let sent = send(&output, into.as_deref_mut(), &source, len)?;
+    if let Some(from) = &mut from {
+        **from = start + sent;
+    }
+    drop((from, into));
+    if given.is_some() {
+        copy_to_user(offset, &((start + sent) as i64))?;
     }
     Ok(sent)
+}
+
+type Position<'a> = Option<SleepGuard<'a, u64>>;
+
+/// Enter the positions of the input and the output, as read(2) and write(2) do,
+/// until the bytes have gone and both have moved: another call on the same
+/// description, from dup or fork, goes on where this one ends. Another thread may
+/// copy the other way, so the two are entered in the order of their addresses.
+fn enter_both<'a>(
+    input: Option<&'a SleepMutex<u64>>, output: Option<&'a SleepMutex<u64>>,
+) -> Result<(Position<'a>, Position<'a>), u64> {
+    let enter = |position: Option<&'a SleepMutex<u64>>| position.map(SleepMutex::enter).transpose();
+    let place = |position: Option<&'a SleepMutex<u64>>| position.map(|position| position as *const _ as usize);
+    let input = input.filter(|_| place(input) != place(output));
+    if place(input) < place(output) {
+        let from = enter(input)?;
+        Ok((from, enter(output)?))
+    } else {
+        let into = enter(output)?;
+        Ok((enter(input)?, into))
+    }
 }
 
 fn is_directory(kind: &FdKind) -> bool {
@@ -100,35 +127,48 @@ fn is_directory(kind: &FdKind) -> bool {
     )
 }
 
-/// Send `len` bytes of `source`, and return how many went.
-fn send(output: &FileDescriptor, source: &Source, len: u64) -> Result<u64, u64> {
+/// Send `len` bytes of `source`, and return how many went. `position` is a
+/// regular output's.
+fn send(output: &FileDescriptor, position: Option<&mut u64>, source: &Source, len: u64) -> Result<u64, u64> {
     let nonblock = output.status_flags() & status_flags::O_NONBLOCK != 0;
-    match &output.kind {
-        FdKind::Socket(socket) => {
-            let mut short = false;
-            let sent = super::socket::socket_send_from(socket, len as usize, nonblock, |at, piece| {
-                if source.read(at as u64, piece)? == piece.len() {
-                    return Ok(());
+    match (&output.kind, position) {
+        (FdKind::Socket(socket), _) => {
+            let mut len = len;
+            // A datagram socket would send an empty datagram for no bytes.
+            while len != 0 {
+                let mut left = None;
+                let sent = super::socket::socket_send_from(socket, len as usize, nonblock, |at, piece| {
+                    let filled = source.read(at as u64, piece)?;
+                    if filled == piece.len() {
+                        return Ok(());
+                    }
+                    left = Some((at + filled) as u64);
+                    Err(EIO)
+                });
+                match (sent, left) {
+                    (Ok(sent), _) => return Ok(sent as u64),
+                    // The file became shorter before a byte went: send what is
+                    // left of it, which is less each time.
+                    (Err(EIO), Some(left)) => len = left,
+                    (Err(error), _) => return Err(error as u64),
                 }
-                short = true;
-                Err(EIO)
-            });
-            if short { Ok(sent.unwrap_or(0) as u64) } else { sent.map(|bytes| bytes as u64).map_err(|error| error as u64) }
+            }
+            Ok(0)
         }
-        FdKind::RegularFile(file) => {
+        (FdKind::RegularFile(file), Some(position)) => {
             let description = output.open_description();
             let (unprivileged, limit) = write_rules()?;
             pieces(source, len, |bytes, first| {
-                super::handlers::write_regular_file(file, &description, unprivileged, limit, bytes, first)
+                super::handlers::write_entered_file(file, &description, position, unprivileged, limit, bytes, first)
             })
         }
-        FdKind::PipeWrite(pipe) | FdKind::FifoWrite(_, pipe, _) | FdKind::FifoReadWrite(_, pipe, _) => {
+        (FdKind::PipeWrite(pipe) | FdKind::FifoWrite(_, pipe, _) | FdKind::FifoReadWrite(_, pipe, _), _) => {
             pieces(source, len, |bytes, _| match super::blocking_io::write_pipe(pipe, bytes, nonblock) {
                 SyscallResult::Ok(sent) => Ok(sent),
                 SyscallResult::Err(error) => Err(error),
             })
         }
-        FdKind::Device(device) if device.terminal().is_none() => {
+        (FdKind::Device(device), _) if device.terminal().is_none() => {
             pieces(source, len, |bytes, _| super::device_io::write(*device, bytes))
         }
         _ => Err(EINVAL as u64),

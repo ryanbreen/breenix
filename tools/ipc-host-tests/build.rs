@@ -72,6 +72,14 @@ fn main() {
     let wait_set = item_range(&multiplex, "/// A source a poll-style wait sleeps on.", "    /// Sleep until a source wakes the thread");
     std::fs::write(output.join("wait_set.rs"), format!("{wait_set}}}\n")).unwrap();
 
+    // The queues of a socket's exclusive waits, and what wakes them.
+    let source = "../../kernel/src/socket/object.rs";
+    println!("cargo:rerun-if-changed={source}");
+    let object = std::fs::read_to_string(source).unwrap();
+    let side = item_range(&object, "/// The side of a socket", "/// Shared options");
+    let wakes = item_range(&object, "    /// The queue whose waiters", "    /// The number of state changes");
+    std::fs::write(output.join("socket_wakes.rs"), format!("{side}impl Common {{\n{wakes}}}\n")).unwrap();
+
     // The /dev/mqueue listing, from its record kinds to the end of the file.
     let source = "../../kernel/src/ipc/mqueue/dev.rs";
     println!("cargo:rerun-if-changed={source}");

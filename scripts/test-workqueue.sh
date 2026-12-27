@@ -67,6 +67,7 @@ docker run --rm \
     -v "$TMPDIR:/output" \
     breenix-qemu \
     qemu-system-x86_64 \
+        -fw_cfg name=opt/breenix/launcher,string=test-workqueue \
         -pflash /output/OVMF_CODE.fd \
         -pflash /output/OVMF_VARS.fd \
         -drive if=none,id=hd,format=raw,readonly=on,file=/breenix/breenix-uefi.img \

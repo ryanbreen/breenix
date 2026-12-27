@@ -271,6 +271,7 @@ else
     cp "$BREENIX_ROOT/target/ovmf/x64/vars.fd" "$OUTPUT_DIR/OVMF_VARS.fd"
     qemu_host_lock_acquire "$QEMU_BIN"
     "$QEMU_BIN" \
+        -fw_cfg name=opt/breenix/launcher,string=test_tracing_via_gdb \
         -pflash "$OUTPUT_DIR/OVMF_CODE.fd" \
         -pflash "$OUTPUT_DIR/OVMF_VARS.fd" \
         -drive "if=none,id=hd,format=raw,readonly=on,file=$UEFI_IMG" \

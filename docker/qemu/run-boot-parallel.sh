@@ -125,6 +125,7 @@ for i in $(seq 1 $COUNT); do
     # differ, because the container sees the images through bind mounts.
     if [ "$RUNNER" = native ]; then
         qemu-system-x86_64 \
+            -fw_cfg name=opt/breenix/launcher,string=run-boot-parallel \
             -pflash "$OUTPUT_DIR/OVMF_CODE.fd" \
             -pflash "$OUTPUT_DIR/OVMF_VARS.fd" \
             -drive "if=none,id=hd,format=raw,readonly=on,file=$UEFI_IMG" \
@@ -148,6 +149,7 @@ for i in $(seq 1 $COUNT); do
             -v "$OUTPUT_DIR:/output" \
             breenix-qemu \
             qemu-system-x86_64 \
+                -fw_cfg name=opt/breenix/launcher,string=run-boot-parallel \
                 -pflash /output/OVMF_CODE.fd \
                 -pflash /output/OVMF_VARS.fd \
                 -drive if=none,id=hd,format=raw,readonly=on,file=/breenix/breenix-uefi.img \

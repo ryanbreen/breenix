@@ -371,7 +371,7 @@ pub(crate) fn run_timers() -> Option<u64> {
                     conn.try_send_ack();
                 }
                 if conn.cork_deadline_ms.is_some_and(|deadline| now >= deadline) {
-                    conn.push_corked();
+                    conn.push_held();
                 }
                 if conn.defer_until_ms.is_some_and(|deadline| now >= deadline) {
                     conn.end_deferral();
@@ -1089,6 +1089,9 @@ pub struct TcpConnection {
     /// TCP_CORK holds a short segment, until this instant once one is held.
     cork: bool,
     cork_deadline_ms: Option<u64>,
+    /// The end of the data that was asked to go though its last segment is
+    /// short, until it has gone.
+    push_end: Option<u32>,
     /// When the last acceptable segment arrived, for keepalive.
     last_recv_ms: u64,
     /// Keepalive probes sent without an answer.
@@ -1479,6 +1482,7 @@ impl TcpConnection {
             nodelay: false,
             cork: false,
             cork_deadline_ms: None,
+            push_end: None,
             last_recv_ms: now_ms(),
             keepalive_probes: 0,
             last_probe_ms: None,
@@ -1876,6 +1880,7 @@ impl TcpConnection {
     fn sent_through_next(&mut self) {
         self.last_send_ms = now_ms();
         self.cork_deadline_ms = None;
+        self.push_end = self.push_end.filter(|&end| seq_lt(self.send_next, end));
         if seq_lt(self.send_max, self.send_next) {
             self.send_max = self.send_next;
             if self.rtt_probe.is_none() && self.retries == 0 {
@@ -1939,13 +1944,14 @@ impl TcpConnection {
             }
             let len = want.min(room);
             // RFC 9293 3.7.4: hold short new data while any is in flight, and
-            // while corked for up to CORK_MS. Urgent notification and the data
-            // ahead of a FIN bypass both.
+            // while corked for up to CORK_MS. Urgent notification, the data
+            // ahead of a FIN, and what `push_held` asked for bypass both.
             if new_data
                 && len < mss
                 && (self.cork || self.send_unack != self.send_max && !self.nodelay)
                 && !self.fin_queued
                 && !self.snd_up.is_some_and(|up| seq_lt(seq, up))
+                && !self.push_end.is_some_and(|end| seq_lt(seq, end))
             {
                 if self.cork && self.cork_deadline_ms.is_none() {
                     let deadline = now_ms() + CORK_MS;
@@ -2059,13 +2065,13 @@ impl TcpConnection {
         }
     }
 
-    /// Send what the cork holds, and keep the cork.
-    fn push_corked(&mut self) {
+    /// Send what the cork or Nagle holds. What the windows have no room for now
+    /// goes when they do, and only data written later is held again.
+    fn push_held(&mut self) {
         self.cork_deadline_ms = None;
-        let held = (self.cork, self.nodelay);
-        (self.cork, self.nodelay) = (false, true);
+        let queued = self.tx_buffer.len() - self.tx_sent;
+        self.push_end = Some(self.send_next.wrapping_add(queued as u32));
         self.push_output();
-        (self.cork, self.nodelay) = held;
     }
 
     /// Stop sending: queue a FIN after the buffered data and move to the state
@@ -3348,8 +3354,10 @@ pub struct ConnOptions {
     pub signals_urgent: bool,
 }
 
-/// Apply the socket's options. True if enabling NODELAY or taking the cork out ran queued output and
-/// the caller should drain any resulting loopback packets after releasing its locks.
+/// Apply the socket's options. True if enabling NODELAY or taking the cork out
+/// (tcp(7): "queued partial frames are sent when the option is cleared again")
+/// ran queued output, and the caller should drain any resulting loopback packets
+/// after releasing its locks.
 pub fn tcp_set_options(conn_id: &ConnectionId, options: impl FnOnce() -> ConnOptions) -> bool {
     with_tcp_connections(|connections| {
         let Some(conn) = connections.get_mut(conn_id) else {
@@ -3384,10 +3392,8 @@ pub fn tcp_set_options(conn_id: &ConnectionId, options: impl FnOnce() -> ConnOpt
         if !conn.cork {
             conn.cork_deadline_ms = None;
         }
-        if flush && conn.cork {
-            conn.push_corked();
-        } else if flush {
-            conn.push_output();
+        if flush {
+            conn.push_held();
         }
         if let Some(deadline) = conn.keepalive_deadline() {
             note_timer_deadline(deadline);
@@ -4420,6 +4426,7 @@ fn connect(
 /// Start listening on `at`:`port`, which the socket bound with `claim`, taking
 /// over its binding. EADDRINUSE when a listener outside its SO_REUSEPORT group
 /// holds an overlapping address on the port; ENOMEM without memory for the listener or its timer thread.
+/// `defer_seconds` is TCP_DEFER_ACCEPT's: a connection can arrive at once.
 /// `owner` is told when a connection is ready for accept.
 pub fn tcp_listen(
     at: impl Into<Bound>,
@@ -4429,6 +4436,7 @@ pub fn tcp_listen(
     claim: impl Into<Claim>,
     fields: impl Into<IpFields>,
     rcvbuf: usize,
+    defer_seconds: u16,
     owner: Option<Weak<Socket>>,
 ) -> Result<ListenerId, i32> {
     // Children retransmit their SYN+ACKs; the timer thread must be there for them.
@@ -4457,7 +4465,7 @@ pub fn tcp_listen(
             fields: fields.into(),
             v6_socket,
             rcv_cap: (rcvbuf / 2).max(1),
-            defer_seconds: 0,
+            defer_seconds,
             owner,
         })?;
         Ok(id)

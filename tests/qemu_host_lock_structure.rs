@@ -385,6 +385,24 @@ fn every_x86_qemu_launch_script_sources_and_acquires_the_host_lock() {
     );
 }
 
+/// An x86 kernel takes a machine whose fw_cfg directory has no `opt/breenix/`
+/// item for one of its own (`kernel/src/drivers/fw_cfg_names.rs`): its log goes to
+/// COM1, and a launcher that reads COM2 waits in vain. So each names itself.
+#[test]
+fn every_x86_qemu_launcher_names_itself_in_fw_cfg() {
+    let mut launchers = all_shell_scripts();
+    launchers.retain(|(_, text)| launches_qemu_x86(text));
+    for path in ["xtask/src/main.rs", "src/bin/qemu-uefi.rs", "src/bin/qemu-bios.rs"] {
+        launchers.push((path.into(), repo_text(path)));
+    }
+    let silent: Vec<&String> = launchers
+        .iter()
+        .filter(|(_, text)| !text.contains("name=opt/breenix/"))
+        .map(|(path, _)| path)
+        .collect();
+    assert!(silent.is_empty(), "x86 launchers without an opt/breenix/ item: {silent:?}");
+}
+
 /// ANTI-VACUITY: the launch/source/acquire predicates must fire on the
 /// real shapes they claim to, in both directions, and the whole-suite rule
 /// above must actually redden on a real script with the lock call removed

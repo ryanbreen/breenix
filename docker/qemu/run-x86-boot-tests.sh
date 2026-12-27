@@ -654,6 +654,7 @@ while [ "$i" -le "$COUNT" ]; do
     LOAD_AT_START="$(gbf_load_1m)"
     # Filesystem mutation tests need writes; discard them after each boot.
     qemu-system-x86_64 \
+        -fw_cfg name=opt/breenix/launcher,string=run-x86-boot-tests \
         -pflash "$OUTPUT_DIR/OVMF_CODE.fd" \
         -pflash "$OUTPUT_DIR/OVMF_VARS.fd" \
         -drive "if=none,id=hd,format=raw,readonly=on,file=$BREENIX_ROOT/$UEFI_IMG" \

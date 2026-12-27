@@ -179,6 +179,7 @@ for smp in "${SMP_LEGS[@]}"; do
 
     echo "=== leg -smp $smp ==="
     qemu-system-x86_64 \
+        -fw_cfg name=opt/breenix/launcher,string=run-x86-smp-enum-gate \
         -pflash "$OUTPUT_DIR/OVMF_CODE.fd" \
         -pflash "$OUTPUT_DIR/OVMF_VARS.fd" \
         -drive "if=none,id=hd,format=raw,readonly=on,file=$BREENIX_ROOT/$UEFI_IMG" \

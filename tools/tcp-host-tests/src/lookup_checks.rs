@@ -152,7 +152,7 @@ fn active(local_port: u16, remote_port: u16) -> Result<ConnectionId, i32> {
 }
 
 fn listen(addr: [u8; 4], port: u16) -> Result<ListenerId, i32> {
-    tcp_listen(addr, port, 4, ProcessId(1), false, 64, DEFAULT_RCVBUF, None)
+    tcp_listen(addr, port, 4, ProcessId(1), false, 64, DEFAULT_RCVBUF, 0, None)
 }
 
 fn deliver(dst: [u8; 4], port: u16, peer_port: u16, seq: u32, ack: u32, flags: TcpFlags) {

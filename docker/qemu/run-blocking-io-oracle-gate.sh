@@ -192,7 +192,7 @@ for ((boot=1; boot<=BOOTS; boot++)); do
     else
         qemu_host_lock_acquire qemu-system-x86_64
         cp "$OUTPUT_ROOT/OVMF_VARS.fd" "$RUN_DIR/OVMF_VARS.fd"
-        qemu-system-x86_64 -pflash "$OUTPUT_ROOT/OVMF_CODE.fd" -pflash "$RUN_DIR/OVMF_VARS.fd" \
+        qemu-system-x86_64 -fw_cfg name=opt/breenix/launcher,string=run-blocking-io-oracle-gate -pflash "$OUTPUT_ROOT/OVMF_CODE.fd" -pflash "$RUN_DIR/OVMF_VARS.fd" \
             -drive "if=none,id=hd,format=raw,readonly=on,file=$UEFI_IMG" \
             -device virtio-blk-pci,drive=hd,bootindex=0,disable-modern=on,disable-legacy=off \
             -drive "if=none,id=placeholder,format=raw,readonly=on,file=$OUTPUT_ROOT/placeholder.img" \

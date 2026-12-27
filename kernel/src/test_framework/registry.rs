@@ -2635,6 +2635,7 @@ fn setup_loopback_tcp_pair(
         false,
         crate::net::ipv4::DEFAULT_TTL,
         tcp::DEFAULT_RCVBUF * 2,
+        0,
         None,
     ) else {
         return Err("tcp_listen failed during loopback setup");
@@ -3414,6 +3415,7 @@ fn tcp_accept_waits_for_final_ack() -> TestResult {
         false,
         crate::net::ipv4::DEFAULT_TTL,
         tcp::DEFAULT_RCVBUF * 2,
+        0,
         None,
     ) else {
         return TestResult::Fail("tcp_listen failed in the accept handshake fixture");

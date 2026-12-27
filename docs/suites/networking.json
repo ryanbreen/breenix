@@ -713,6 +713,18 @@
           "title": "sendfile to a full nonblocking socket sends a part, and then fails with EAGAIN"
         },
         {
+          "id": "sendfile-shared",
+          "title": "Two processes that share a file's position send its two halves, though the first waits for room in its socket"
+        },
+        {
+          "id": "sendfile-shrunk",
+          "title": "sendfile sends what is left of a file that became shorter while it waited for room"
+        },
+        {
+          "id": "sendfile-datagram",
+          "title": "sendfile sends a file as one datagram, and none at the end of the file"
+        },
+        {
           "id": "epoll-exclusive",
           "title": "One connection wakes one of four processes that watch a listener with EPOLLEXCLUSIVE, and the rest sleep on"
         },

@@ -430,7 +430,7 @@ fn handshake(port: u16, seq: u32, options: &[u8]) -> (ConnectionId, u32, Vec<u8>
         remote_port: 44000,
     };
     let listener =
-        tcp::tcp_listen(LOCAL, port, 4, 1, false, ipv4::DEFAULT_TTL, 212_992, None).unwrap();
+        tcp::tcp_listen(LOCAL, port, 4, 1, false, ipv4::DEFAULT_TTL, 212_992, 0, None).unwrap();
     receive(id, seq.wrapping_sub(1), 0, TcpFlags::syn(), options, &[]);
     tcp::drain_deferred_tx();
     let syn_ack = take_output().pop().unwrap();
@@ -755,7 +755,7 @@ fn syn_ack_leaves_while_the_syn_is_processed() {
         remote_ip: PEER.into(),
         remote_port: 44100,
     };
-    tcp::tcp_listen(LOCAL, 40100, 4, 1, false, ipv4::DEFAULT_TTL, 212_992, None).unwrap();
+    tcp::tcp_listen(LOCAL, 40100, 4, 1, false, ipv4::DEFAULT_TTL, 212_992, 0, None).unwrap();
     take_output();
     receive(id, 9, 0, TcpFlags::syn(), &MSS, &[]);
     let output = take_output();

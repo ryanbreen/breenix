@@ -1138,6 +1138,7 @@ HOST_MS_START="$(gbf_host_ms_now)"
 QEMU_AT_START="$(qemu_host_lock_count qemu-system-x86_64)"
 LOAD_AT_START="$(gbf_load_1m)"
 qemu-system-x86_64 \
+    -fw_cfg name=opt/breenix/launcher,string=run-x86-prod-profile-boot-test \
     -pflash "$OUTPUT_DIR/OVMF_CODE.fd" \
     -pflash "$OUTPUT_DIR/OVMF_VARS.fd" \
     -drive "if=none,id=hd,format=raw,readonly=on,file=$BREENIX_ROOT/$UEFI_IMG" \

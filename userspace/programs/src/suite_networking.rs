@@ -2732,6 +2732,82 @@ fn web_sendfile_nonblock() -> CaseResult {
         &format!("sendfile to a socket nobody reads ended with {} after {at} bytes", shown(last)))
 }
 
+/// Write until `fd` has no room at all, and return how much went. The peer has
+/// read nothing, so the next blocking write waits.
+fn filled(fd: &Fd) -> Result<usize, CaseError> {
+    let piece = vec![0u8; 65536];
+    let (mut sent, mut refused) = (0, 0);
+    // Room can still come as what is on its way reaches the peer.
+    while refused < 20 {
+        let len = if refused == 0 { piece.len() } else { 1 };
+        let n = send(fd.0, piece.as_ptr(), len, MSG_DONTWAIT)?;
+        check(n > 0 || n == -EAGAIN, &format!("filling the socket: send returned {}", shown(n)))?;
+        if n > 0 { sent += n as usize; refused = 0; } else { refused += 1; nap(); }
+    }
+    Ok(sent)
+}
+
+/// Two processes share the file's position, and the first one's socket is full
+/// when the second one asks.
+fn web_sendfile_shared() -> CaseResult {
+    const HALF: usize = 4096;
+    let (_path, bytes, file) = web_file("shared", 2 * HALF)?;
+    let slow = tcp_pair()?;
+    let (to, from) = (connected(slow.port)?, accepted(&slow.l)?);
+    let before = filled(&slow.s)?;
+    let send_half = |fd: &Fd| spawn(|| {
+        let n = sendfile(fd.0, &file, None, HALF);
+        check(n == HALF as i64, &format!("sendfile of {HALF} bytes returned {}", shown(n)))
+    });
+    let mut first = send_half(&slow.s)?;
+    sleep_ms(200);
+    let mut second = send_half(&to)?;
+    sleep_ms(200);
+    let one = recv_exact(&slow.c, before + HALF, ARRIVE_MS, "the first reader")?.split_off(before);
+    first.finish(ARRIVE_MS, "the first sender")?;
+    second.finish(ARRIVE_MS, "the second sender")?;
+    let two = recv_exact(&from, HALF, ARRIVE_MS, "the second reader")?;
+    check(one != two, "two calls sent the same bytes")?;
+    check([&one[..], &two].concat() == bytes || [&two[..], &one].concat() == bytes, "the two parts are not the file")?;
+    check(position(&file)? as usize == bytes.len(), "the position is not at the end")
+}
+
+/// The file loses all but its first bytes while sendfile waits for room.
+fn web_sendfile_shrunk() -> CaseResult {
+    const LEFT: usize = 100;
+    let (path, bytes, file) = web_file("shrunk", 100_000)?;
+    let t = tcp_pair()?;
+    let before = filled(&t.s)?;
+    let mut sender = spawn(|| {
+        let n = sendfile(t.s.0, &file, None, 100_000);
+        check(n == LEFT as i64, &format!("sendfile returned {}, not the {LEFT} bytes that are left", shown(n)))?;
+        check(sendfile(t.s.0, &file, None, 100_000) == 0, "sendfile at the new end does not return 0")
+    })?;
+    sleep_ms(200);
+    std::fs::File::options().write(true).open(&path.0).and_then(|file| file.set_len(LEFT as u64))
+        .map_err(|e| format!("shortening the file failed: {e}"))?;
+    let got = recv_exact(&t.c, before + LEFT, ARRIVE_MS, "the reader");
+    sender.finish(ARRIVE_MS, "the sender")?;
+    check(got?[before..] == bytes[..LEFT], "the bytes that came are not the file's")
+}
+
+fn web_sendfile_datagram() -> CaseResult {
+    let (_path, bytes, file) = web_file("datagram", 100)?;
+    let to = udp_at(port(0))?;
+    let from = udp()?;
+    zero("connect", connect_in(&from, LOOPBACK, port(0))?)?;
+    for (at, sent) in [(100i64, 0), (0, 100)] {
+        let mut at = at;
+        let n = sendfile(from.0, &file, Some(&mut at), 100);
+        check(n == sent && at == 100, &format!("sendfile returned {} and moved to {at}", shown(n)))?;
+    }
+    let ep = epoll_on(&to, EPOLLIN)?;
+    check(epoll_one(&ep, ARRIVE_MS as i32)?.0 == 1, "no datagram came")?;
+    let mut got = [0u8; 200];
+    let n = recv(to.0, got.as_mut_ptr(), got.len(), MSG_DONTWAIT)?;
+    check(n == 100 && got[..100] == bytes[..], &format!("the first datagram: recv returned {}", shown(n)))
+}
+
 fn web_epoll_exclusive() -> CaseResult {
     let l = listener(port(0))?;
     let woken = page()?;
@@ -3332,6 +3408,9 @@ static SUITE: Suite = suite("networking", "Networking & sockets", &[
         case("sendfile-file", "sendfile copies a file to a file, a pipe, and a Unix socket, and moves both positions", web_sendfile_file),
         case("sendfile-errors", "sendfile refuses a bad descriptor, a socket or a pipe as its source, an appending target, and a negative offset", web_sendfile_errors),
         case("sendfile-nonblock", "sendfile to a full nonblocking socket sends a part, and then fails with EAGAIN", web_sendfile_nonblock),
+        case("sendfile-shared", "Two processes that share a file's position send its two halves, though the first waits for room in its socket", web_sendfile_shared),
+        case("sendfile-shrunk", "sendfile sends what is left of a file that became shorter while it waited for room", web_sendfile_shrunk),
+        case("sendfile-datagram", "sendfile sends a file as one datagram, and none at the end of the file", web_sendfile_datagram),
         case("epoll-exclusive", "One connection wakes one of four processes that watch a listener with EPOLLEXCLUSIVE, and the rest sleep on", web_epoll_exclusive),
         case("epoll-exclusive-rules", "EPOLLEXCLUSIVE is refused with EPOLL_CTL_MOD, with EPOLLONESHOT, and on an epoll descriptor (EINVAL)", web_epoll_exclusive_rules),
         case("tcp-cork", "TCP_CORK holds a short write for 200 ms at most, and sends it at once when it is turned off", web_cork),

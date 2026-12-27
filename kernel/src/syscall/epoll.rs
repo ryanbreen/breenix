@@ -123,8 +123,6 @@ impl Interest {
     }
 }
 
-/// What a look at an interest found: the ready events, and for EPOLLET the
-/// change counts they were read after, if the file keeps any.
 /// epoll_ctl(2), EINVAL: "EPOLLEXCLUSIVE was specified in op.events and the
 /// target file descriptor fd refers to an epoll instance", an event that may
 /// not go with it, or it in an EPOLL_CTL_MOD.
@@ -133,6 +131,8 @@ fn exclusive_allowed(op: i32, events: u32, nested: bool) -> bool {
     events & EPOLLEXCLUSIVE == 0 || op == EPOLL_CTL_ADD && !nested && events & !WITH == 0
 }
 
+/// What a look at an interest found: the ready events, and for EPOLLET the
+/// change counts they were read after, if the file keeps any.
 struct Found {
     ready: u32,
     changes: Option<(u64, u64)>,
@@ -504,6 +504,11 @@ impl EpollInstance {
         }
     }
 
+    /// Whether the interest of generation `gen` is still here.
+    fn has(&self, gen: u64) -> bool {
+        self.interests.lock().named(gen).is_some()
+    }
+
     /// Take back `report`'s settling of `found`, whose events could not be stored
     /// for the caller, so that the next epoll_wait reports them. One whose file
     /// has changed and been reported since stays settled by that later report.
@@ -653,6 +658,21 @@ fn wait(epfd: i32, events_ptr: u64, maxevents: i32, timeout: i32) -> Result<u64,
         Ok(ms) => now().saturating_add(ms * 1_000_000),
         Err(_) => u64::MAX,
     };
+    let tid = crate::task::scheduler::current_thread_id().ok_or(errno::ESRCH)?;
+    let mut waits = WaitSet::new(tid);
+    let result = wait_on(&epoll, events_ptr, max, deadline, &mut waits);
+    // One that fails, as when a signal ends it, may not have looked again.
+    waits.pass_on(|interest| result.is_ok() && epoll.has(interest));
+    result
+}
+
+/// `wait` until `deadline`. `waits` comes back with the wakes that were for this
+/// thread alone since the last sleep. A look at the files settles such a wake,
+/// but for an interest that another thread removed (EPOLL_CTL_DEL) while this
+/// one slept: another wait on that file has to have it.
+fn wait_on(
+    epoll: &EpollInstance, events_ptr: u64, max: usize, deadline: u64, waits: &mut WaitSet,
+) -> Result<u64, i32> {
     loop {
         crate::net::drain_loopback_queue();
         let (interests, newest) = epoll.copy_interests()?;
@@ -682,6 +702,7 @@ fn wait(epfd: i32, events_ptr: u64, maxevents: i32, timeout: i32) -> Result<u64,
             // What they left ready may not have fitted here, so look again.
             continue;
         }
+        waits.pass_on(|interest| epoll.has(interest));
         if now() >= deadline {
             return Ok(0);
         }
@@ -689,12 +710,11 @@ fn wait(epfd: i32, events_ptr: u64, maxevents: i32, timeout: i32) -> Result<u64,
             return Err(errno);
         }
 
-        let tid = crate::task::scheduler::current_thread_id().ok_or(errno::ESRCH)?;
-        let mut waits = WaitSet::new(tid);
         waits.watch_queue(epoll.waiters.clone()).map_err(|e| e as i32)?;
         for interest in interests.iter().filter(|interest| !interest.disabled) {
             if let Some(file) = interest.file.view() {
-                waits.watch(&file, interest.wanted(), interest.events & EPOLLEXCLUSIVE != 0).map_err(|e| e as i32)?;
+                let exclusive = (interest.events & EPOLLEXCLUSIVE != 0).then_some(interest.gen);
+                waits.watch(&file, interest.wanted(), exclusive).map_err(|e| e as i32)?;
             }
         }
         let ready = || {

@@ -13,6 +13,7 @@ const ADD: i32 = 1;
 const DEL: i32 = 2;
 const MOD: i32 = 3;
 const EPOLLIN: u32 = 1;
+const EXCLUSIVE: u32 = 1 << 28;
 const ONE_SHOT: u32 = 1 << 30;
 const EDGE: u32 = 1 << 31;
 const EINVAL: u64 = 22;
@@ -295,6 +296,34 @@ fn a_file_closed_during_a_wait_is_let_go_at_once() {
         assert_eq!(wait(epfd, 8, 5), []);
         assert_eq!(held.strong_count(), 0);
     });
+}
+
+/// The wake that a change gives one wait (EPOLLEXCLUSIVE) is not lost on a wait
+/// whose interest another thread removed while it slept: the next wait on the
+/// socket gets it. With the interest still there, that wait has it.
+#[test]
+fn an_exclusive_wake_for_a_removed_interest_goes_to_the_next_wait() {
+    use crate::socket::object::{Side, Socket};
+    const NEXT: u64 = 99;
+    for (removed, still_asleep) in [(true, false), (false, true)] {
+        in_process(|| {
+            let epfd = epoll();
+            let socket = Arc::new(Socket { family: 2, kind: 1, common: Default::default() });
+            let fd = install(FileDescriptor::new(FdKind::Socket(socket.clone())));
+            add(epfd, fd, EPOLLIN | EXCLUSIVE);
+            let other = socket.clone();
+            multiplex::ASLEEP.set(Some(Box::new(move || {
+                assert!(other.common.exclusive(Side::Receive).add_waiter(NEXT));
+                if removed {
+                    assert_eq!(ctl(epfd, DEL, fd, 0), SyscallResult::Ok(0));
+                }
+                other.common.notify_readable();
+                assert!(other.common.exclusive(Side::Receive).contains_waiter(NEXT));
+            })));
+            assert_eq!(wait(epfd, 8, 5), []);
+            assert_eq!(socket.common.exclusive(Side::Receive).contains_waiter(NEXT), still_asleep);
+        });
+    }
 }
 
 /// A file that becomes ready after a wait's last look at it, and before the
