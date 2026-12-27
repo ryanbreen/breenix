@@ -106,6 +106,17 @@ mod hardware {
         crate::block::devices()
     }
 
+    /// The disks as an open for writing has them (`block::devices_to_write`).
+    #[cfg(target_arch = "x86_64")]
+    fn devices_to_write() -> Vec<Box<dyn BlockDevice>> {
+        crate::block::devices_to_write().unwrap_or_default()
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    fn devices_to_write() -> Vec<Box<dyn BlockDevice>> {
+        devices()
+    }
+
     #[cfg(target_arch = "aarch64")]
     fn devices() -> Vec<Box<dyn BlockDevice>> {
         let mut devices: Vec<Box<dyn BlockDevice>> = Vec::new();
@@ -172,10 +183,21 @@ mod hardware {
         Some(Box::try_new(partition).ok()?)
     }
 
-    /// The disk or partition a node names, claimed for mount(2) or for an open
-    /// for writing.
+    /// The disk or partition a node names, claimed for mount(2) or swapon(2).
     pub fn claimed(node: Node, take: fn(Extent) -> Result<Claim, Refused>) -> Result<(Box<dyn BlockDevice>, Claim), u64> {
-        match claims::find_claimed(|| device(node), take) {
+        claimed_from(|| device(node), take)
+    }
+
+    /// The disk or partition a node names, claimed for an open for writing.
+    pub fn claimed_to_write(node: Node) -> Result<(Box<dyn BlockDevice>, Claim), u64> {
+        claimed_from(|| device_to_write(node), Claim::writer)
+    }
+
+    fn claimed_from(
+        find: impl Fn() -> Option<Box<dyn BlockDevice>>,
+        take: fn(Extent) -> Result<Claim, Refused>,
+    ) -> Result<(Box<dyn BlockDevice>, Claim), u64> {
+        match claims::find_claimed(find, take) {
             Ok(found) => found.ok_or(ENXIO as u64),
             Err(Refused::Busy) => Err(EBUSY as u64),
             Err(Refused::NoMemory) => Err(ENOMEM as u64),
@@ -187,6 +209,15 @@ mod hardware {
     /// Of a loop device this is the file it has now, for a mount: an open of
     /// the node is of its number (`disk_file`).
     pub fn device(node: Node) -> Option<Box<dyn BlockDevice>> {
+        device_of(node, devices)
+    }
+
+    /// The same as an open for writing has it.
+    pub fn device_to_write(node: Node) -> Option<Box<dyn BlockDevice>> {
+        device_of(node, devices_to_write)
+    }
+
+    fn device_of(node: Node, devices: fn() -> Vec<Box<dyn BlockDevice>>) -> Option<Box<dyn BlockDevice>> {
         let device: Box<dyn BlockDevice> = match node {
             Node::Loop(number) => Box::try_new(loops::attached(number)?).ok()?,
             Node::Disk { disk, part } => {
@@ -205,16 +236,15 @@ mod hardware {
         Some(device)
     }
 
-    /// Whether the disk under `extent` carries the persistent install. That
-    /// holds the whole disk: a write to the install's table, its loader, or a
-    /// neighbouring partition can lose the install too.
+    /// Whether any of `extent` is a partition of the persistent install, mounted
+    /// or not. The whole disk is, and so its table is held too.
     pub fn holds_install(extent: Extent) -> Result<bool, table::Error> {
         // A file is not where the install is.
         if loops::number_of(extent.disk).is_some() {
             return Ok(false);
         }
         match devices().iter().find(|disk| disk.identity() == extent.disk) {
-            Some(disk) => table::holds_install(disk.as_ref()),
+            Some(disk) => table::holds_install(disk.as_ref(), extent),
             None => Err(table::Error::Unreadable),
         }
     }
@@ -242,7 +272,7 @@ mod hardware {
     /// drivers. A disk whose table cannot be read is listed alone.
     pub fn list() -> Result<Vec<Listed>, u64> {
         let mut listed = Vec::new();
-        for (index, disk) in devices().into_iter().take(256).enumerate() {
+        for (index, disk) in devices_to_write().into_iter().take(256).enumerate() {
             let table = match partitions(disk.as_ref()) {
                 Ok(table) => table,
                 Err(table::Error::NoMemory) => return Err(ENOMEM as u64),
@@ -333,6 +363,6 @@ mod hardware {
 
 #[cfg(not(test))]
 pub use hardware::{
-    change_table, claimed, device, holds_install, list, lookup, lookup_by_inode, mark_read_only, nodes,
-    read_table_again, set_read_only, table_errno,
+    change_table, claimed, claimed_to_write, device, device_to_write, holds_install, list, lookup, lookup_by_inode,
+    mark_read_only, nodes, read_table_again, set_read_only, table_errno,
 };

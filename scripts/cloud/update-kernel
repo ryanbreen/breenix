@@ -1,0 +1,181 @@
+#!/usr/bin/env python3
+"""Give a running cloud machine this checkout's kernel, and start it (docs/cloud/google-compute-engine.md, "Updates").
+
+  update-kernel HOST [--uefi IMAGE] [--no-restart]
+
+HOST is a name that ssh knows, whose account may use sudo without a password. Without --uefi it first builds the kernel
+of this checkout, so run it in a build lane (docs/lanes.md). It needs mtools.
+
+It makes a new EFI volume here, writes the used part of it to the machine's EFI partition, reads that back, compares
+it, restarts the machine, and checks that the kernel that answers is the one it sent. It keeps no copy of the kernel
+that was there: a machine that does not start again needs a new image. Nothing is written unless the machine's partition
+table is the one that google-image makes, and the kernel that runs has the EFI partition where the table does.
+"""
+import argparse
+import gzip
+import hashlib
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+import os
+from pathlib import Path
+import re
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+import zlib
+
+sys.dont_write_bytecode = True
+_loader = SourceFileLoader('google_image', str(Path(__file__).resolve().with_name('google-image')))
+image = module_from_spec(spec_from_loader(_loader.name, _loader))
+_loader.exec_module(image)
+from metal_persist import FIRST_LBA, TYPES
+
+DISK, SECTOR, MIB = '/dev/disk0', image.SECTOR, 1 << 20
+TABLE = 34 * SECTOR
+
+
+def read_table(table):
+    """Each role's GUID, first sector, and number of sectors, from a disk's first 34 sectors."""
+    header, entries = bytearray(table[SECTOR:2 * SECTOR]), table[2 * SECTOR:TABLE]
+    if len(table) != TABLE or header[:8] != b'EFI PART':
+        raise ValueError('the disk has no partition table')
+    size, crc = struct.unpack_from('<II', header, 12)
+    at, count, entry, entries_crc = struct.unpack_from('<QIII', header, 72)
+    header[16:20] = bytes(4)
+    if (size, at, count, entry) != (92, 2, 128, 128) or crc != zlib.crc32(header[:92]) \
+            or entries_crc != zlib.crc32(entries):
+        raise ValueError('the partition table is damaged, or is not one that google-image makes')
+    found = [entries[start:start + entry] for start in range(0, len(entries), entry)]
+    found = [slot for slot in found if any(slot[:16])]
+    kinds = [str(uuid.UUID(bytes_le=slot[:16])) for slot in found]
+    if kinds != [TYPES[role].lower() for role in image.ROLES]:
+        raise ValueError('the disk does not have the three partitions of a cloud machine')
+    parts = {}
+    for role, slot in zip(image.ROLES, found):
+        first, last = struct.unpack_from('<QQ', slot, 32)
+        parts[role] = (str(uuid.UUID(bytes_le=slot[16:32])), first, last - first + 1)
+    if parts['esp'][1:] != (FIRST_LBA, image.ESP_BYTES // SECTOR):
+        raise ValueError('the EFI partition is not where google-image puts it')
+    return parts
+
+
+def used(volume):
+    """The volume up to its last MiB that is not empty."""
+    data = volume.read_bytes()
+    end = len(data)
+    while end and data.count(0, end - MIB, end) == MIB:
+        end -= MIB
+    return data[:end]
+
+
+def commit_of(volume):
+    """The commit of the kernel in a volume, or None when it does not hold exactly one."""
+    found = set(re.findall(rb'Breenix version [ -~]{1,80} commit=([0-9a-f]{7,40}(?:-dirty)?)', volume))
+    return found.pop().decode() if len(found) == 1 else None
+
+
+def same_commit(one, other):
+    """Whether two kernels name the same commit, which either may shorten."""
+    (one, _, one_dirty), (other, _, other_dirty) = one.partition('-'), other.partition('-')
+    short = min(len(one), len(other))
+    return short >= 7 and one[:short] == other[:short] and one_dirty == other_dirty
+
+
+class Machine:
+    def __init__(self, host):
+        self.host = host
+
+    def run(self, command, data=None, timeout=None):
+        return subprocess.run(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', self.host, command], input=data,
+                              check=True, stdout=subprocess.PIPE, timeout=timeout).stdout
+
+    def commit(self):
+        """The commit of the kernel that runs, and the seconds since it started."""
+        said = self.run('cat /proc/version /proc/uptime', timeout=15).decode()
+        return re.search(r'commit=(\S+)', said)[1], float(said.splitlines()[-1].split()[0])
+
+    def table(self):
+        parts = read_table(self.run(f'sudo -n head -c {TABLE} {DISK}'))
+        name = Path(DISK).name + 'p1'
+        blocks = [line.split()[2] for line in self.run('cat /proc/partitions').decode().splitlines()
+                  if line.split()[3:] == [name]]
+        if blocks != [str(image.ESP_BYTES // 1024)]:
+            raise ValueError(f'the machine does not have {name} as its table does')
+        start, first = int(self.run(f'cat /sys/class/block/{name}/start')), parts['esp'][1]
+        if start != first:
+            raise ValueError(f'the running kernel has {name} at sector {start}, and the table has it at {first}')
+        return parts
+
+    def write(self, data):
+        node, digest = DISK + 'p1', hashlib.sha256(data).hexdigest()
+        self.run(f'gzip -dc | sudo -n dd of={node} bs=1M iflag=fullblock conv=fsync status=none',
+                 gzip.compress(data, 4))
+        read = self.run(f'sudo -n head -c {len(data)} {node} | sha256sum').decode().split()[0]
+        if read != digest:
+            raise ValueError(f'{node} does not have what was written: do not restart the machine, and run this again')
+
+    def restart(self, sent):
+        """Restart the machine, and wait until the kernel that was sent answers. Without its commit, any does."""
+        began = time.monotonic()
+        # The connection can end before the answer comes.
+        subprocess.run(['ssh', '-o', 'BatchMode=yes', self.host, 'sudo -n reboot'], stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, timeout=60)
+        while time.monotonic() - began < 300:
+            try:
+                commit, uptime = self.commit()
+                if uptime < time.monotonic() - began:
+                    break
+            except (subprocess.SubprocessError, TypeError):
+                pass
+            time.sleep(1)
+        else:
+            raise ValueError('the machine did not come back in 5 minutes: look at its serial port')
+        if sent and not same_commit(sent, commit):
+            raise ValueError(f'the machine runs {commit}, and the kernel that was sent is {sent}')
+        return commit
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('host')
+    parser.add_argument('--uefi', type=Path, help='the UEFI image of a built kernel')
+    parser.add_argument('--no-restart', action='store_true', help='leave the old kernel running until a restart')
+    options = parser.parse_args()
+    os.umask(0o077)
+    machine, last = Machine(options.host), time.monotonic()
+
+    def step(text):
+        nonlocal last
+        now = time.monotonic()
+        print(f'update-kernel: {text} ({now - last:.1f} s)', flush=True)
+        last = now
+
+    before, _ = machine.commit()
+    parts = machine.table()
+    step(f'{options.host} runs {before}, and its partitions are as they should be')
+    uefi = options.uefi or image.build_kernel(image.build_environment())
+    if not options.uefi:
+        step('built the kernel')
+    with tempfile.TemporaryDirectory(prefix='update-kernel-') as scratch:
+        volume = Path(scratch) / 'esp.img'
+        image.boot_volume(volume, uefi, {role: guid for role, (guid, _, _) in parts.items()}, Path(scratch))
+        data = used(volume)
+    sent = commit_of(data)
+    step(f'made the EFI volume, {len(data) // MIB} MiB of it used, with the kernel {sent or "of an unknown commit"}')
+    machine.write(data)
+    step('wrote it, read it back, and found it the same')
+    if options.no_restart:
+        return
+    after = machine.restart(sent)
+    compared = 'the kernel that was sent' if sent else 'not compared, as the image does not name its commit'
+    step(f'restarted: {options.host} runs {after}, {compared}')
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (ValueError, OSError, subprocess.SubprocessError) as problem:
+        sys.exit(f'update-kernel: {problem}')

@@ -21,7 +21,7 @@ def load(name):
 
 
 sys.dont_write_bytecode = True
-image, machine = load('google-image'), load('run-qemu')
+image, machine, update = load('google-image'), load('run-qemu'), load('update-kernel')
 KEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI' + 'A' * 43 + ' someone@somewhere'
 
 
@@ -60,12 +60,59 @@ class Disk(unittest.TestCase):
         self.assertEqual(primary[1][0], 512)
         self.assertEqual(backup[1][0], (layout['sectors'] - 1) * 512)
 
+    def test_a_kernel_goes_only_to_the_efi_partition_of_a_cloud_machine(self):
+        def first_sectors(layout, roles=image.ROLES, **parts):
+            layout = dict(layout, parts={**layout['parts'], **parts})
+            disk = bytearray(update.TABLE)
+            for offset, data in vm_gpt.copies(layout, roles)[1]:
+                disk[offset:offset + len(data)] = data
+            return bytes(disk)
+        layout = image.partitions(10 << 30, 2 << 30)
+        table = first_sectors(layout)
+        self.assertEqual(update.read_table(table), {role: tuple(part) for role, part in layout['parts'].items()})
+        guid, first, count = layout['parts']['esp']
+        damaged = bytearray(table)
+        damaged[2 * 512 + 40] ^= 1
+        for wrong in (bytes(update.TABLE), table[:-512], bytes(damaged), first_sectors(layout, image.ROLES[::-1]),
+                      first_sectors(layout, image.ROLES[:2]), first_sectors(layout, esp=[guid, first + 2048, count]),
+                      first_sectors(layout, esp=[guid, first, count - 2048])):
+            with self.assertRaises(ValueError):
+                update.read_table(wrong)
+        cloud = update.Machine('')
+        for start, right in ((first, True), (first + 2048, False)):
+            answers = {'sudo': table, 'cat /proc': b'259 1 524288 disk0p1\n', 'cat /sys/': b'%d\n' % start}
+            cloud.run = lambda command: next(said for begin, said in answers.items() if command.startswith(begin))
+            if right:
+                self.assertEqual(cloud.table()['esp'], (guid, first, count))
+            else:
+                self.assertRaisesRegex(ValueError, 'at sector 4096', cloud.table)
+
+    def test_the_kernel_that_answers_is_compared_with_the_one_that_was_sent(self):
+        commit = '0123456789abcdef' * 2 + '01234567'
+        line = b'Breenix version 0.1.0 (kernel) (rustc nightly) #1 commit='
+        self.assertEqual(update.commit_of(b'\0' + line + commit.encode() + b'\n\0'), commit)
+        self.assertIsNone(update.commit_of(line + b'unknown\n'))
+        for other, same in ((commit, True), (commit[:12], True), (commit[::-1], False), (commit + '-dirty', False),
+                            ('unknown', False)):
+            self.assertEqual(update.same_commit(commit, other), same)
+
+    def test_the_used_part_of_a_volume_ends_at_its_last_mebibyte_with_data(self):
+        with tempfile.NamedTemporaryFile() as file:
+            file.write(b'a' + bytes((3 << 20) - 2) + b'b' + bytes(5 << 20))
+            file.flush()
+            self.assertEqual(len(update.used(Path(file.name))), 3 << 20)
+
     def test_a_machine_without_a_screen_starts_the_console_sshd_and_the_clock(self):
         table = (ROOT / 'libs/libbreenix/src/service-tables/x86_64').read_text()
         names = [line[1:-1] for line in image.services(table).splitlines() if line.startswith('[')]
         self.assertEqual(names, ['syslogd', 'sshd', 'blogd', 'ntp', 'getty-console'])
         self.assertIn('[sshd]\ncommand = /usr/sbin/sshd -D\nneeds = entropy\n', image.services(table))
 
+    def test_a_sync_leaves_out_the_tests_and_the_servers_etc(self):
+        kept = ['/bin/ls', '/usr/bin/nginx', '/usr/libexec/breenix/bu/true', '/usr/share/doc/breenix']
+        dropped = ['/sbin/suite-files', '/usr/bin/fixtured', '/usr/bin/btest', '/usr/libexec/breenix/dup_test',
+                   '/usr/libexec/breenix/test/a', '/usr/share/factory/etc/passwd']
+        self.assertEqual([path for path in kept + dropped if image.left_out.left_out(path)], dropped)
 
     def test_a_private_key_is_seen_and_a_program_that_reads_keys_is_not(self):
         first, last = b'-----BEGIN OPENSSH PRIVATE KEY-----', b'-----END OPENSSH PRIVATE KEY-----'

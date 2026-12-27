@@ -2,9 +2,14 @@
 //! by the descriptors that share its open description.
 //!
 //! An open for writing is refused with EBUSY, for root too, while a filesystem
-//! is mounted from any part of the same disk, or while the disk carries the
-//! persistent install. Until it closes, a mount from that disk is refused
+//! is mounted from any of the same sectors, or while any of them are a
+//! partition of the persistent install. So the whole disk is refused as long as
+//! one partition of it is mounted, and a partition beside the mounted ones
+//! opens. Until it closes, a mount of those sectors is refused
 //! (`block::claims`). Root may open for reading at any time.
+//!
+//! On a physical x86 boot the write fence lets writes reach the partition for
+//! as long as it is open for writing (`block::write_policy`).
 //!
 //! An open loop device is of its number: it can have no file yet, and it reads
 //! and writes whatever file it has at the time (`block::loops`).
@@ -12,6 +17,8 @@
 use super::disks::{self, Node};
 use super::DeviceType;
 use crate::block::claims::{self, Claim, Extent, Refused};
+#[cfg(target_arch = "x86_64")]
+use crate::block::Opening;
 use crate::block::{bytes, loops, BlockDevice};
 use crate::ipc::object::{Deliver, IpcFile};
 use crate::ipc::sleep_mutex::SleepMutex;
@@ -70,6 +77,10 @@ pub struct DiskFile {
     node: Node,
     device: Box<dyn BlockDevice>,
     position: SleepMutex<u64>,
+    /// Lets the writes through the fence. Dropped before `claim`, so the range
+    /// is closed again before the sectors can be mounted.
+    #[cfg(target_arch = "x86_64")]
+    _opening: Option<Opening>,
     /// Held while the node is open for writing.
     claim: Option<Claim>,
 }
@@ -120,7 +131,7 @@ impl DiskFile {
         let (device, claim) = match (node, writes) {
             (Node::Loop(number), _) => open_loop(number, writes)?,
             (_, true) => {
-                let (device, claim) = disks::claimed(node, Claim::writer)?;
+                let (device, claim) = disks::claimed_to_write(node)?;
                 (device, Some(claim))
             }
             (_, false) => (disks::device(node).ok_or(ENXIO as u64)?, None),
@@ -131,7 +142,23 @@ impl DiskFile {
         if writes && (device.is_read_only() || disks::set_read_only(device.extent())) {
             return Err(EROFS as u64);
         }
-        Arc::try_new(Self { node, device, position: SleepMutex::new(0), claim }).map_err(|_| ENOMEM as u64)
+        #[cfg(target_arch = "x86_64")]
+        let _opening = match device.hardware_disk() {
+            Some(disk) if writes => {
+                let Extent { first, sectors, .. } = device.extent();
+                Some(Opening::of(disk, first, sectors).ok_or(ENOMEM as u64)?)
+            }
+            _ => None,
+        };
+        Arc::try_new(Self {
+            node,
+            device,
+            position: SleepMutex::new(0),
+            #[cfg(target_arch = "x86_64")]
+            _opening,
+            claim,
+        })
+        .map_err(|_| ENOMEM as u64)
     }
 
     pub fn device_type(&self) -> DeviceType {
@@ -160,7 +187,7 @@ impl DiskFile {
             BLKBSZGET => userptr::copy_to_user(arg as *mut i32, &(self.device.block_size() as i32))?,
             // As an open would find the node now, not as this one found it.
             BLKROGET => {
-                let device = disks::device(self.node).ok_or(ENXIO as u64)?;
+                let device = disks::device_to_write(self.node).ok_or(ENXIO as u64)?;
                 userptr::copy_to_user(arg as *mut i32, &i32::from(device.is_read_only()))?
             }
             BLKROSET => {
@@ -260,9 +287,9 @@ fn open_loop(number: u8, writes: bool) -> Result<(Box<dyn BlockDevice>, Option<C
     Ok((device, claim))
 }
 
-/// Whether a filesystem is mounted from the disk these sectors are on, or the
-/// disk carries the persistent install. A disk whose table cannot be read
-/// might, so it is refused with EIO.
+/// Whether any of these sectors are mounted, swap, or a partition of the
+/// persistent install. A disk whose table cannot be read might have it there,
+/// so it is refused with EIO.
 fn in_use(extent: Extent) -> Result<bool, u64> {
     Ok(claims::mounted(extent)
         || claims::swap_on(extent)

@@ -193,6 +193,17 @@
    "reason": "The push follows a try_reserve of one entry."
   },
   {
+   "file": "kernel/src/block/write_policy.rs",
+   "owner": "E1-18",
+   "error": "ENOMEM from open(2)",
+   "rollback": "before the descriptor exists",
+   "functions": [
+    "Opening::of"
+   ],
+   "status": "converted",
+   "reason": "The push follows a try_reserve of one entry."
+  },
+  {
    "file": "kernel/src/block/cache.rs",
    "owner": "E1-18",
    "error": "BlockError::IoError when admission or write-group construction fails",

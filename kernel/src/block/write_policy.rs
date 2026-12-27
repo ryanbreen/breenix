@@ -5,6 +5,9 @@
 //! only when its first and last sector lie inside one of those ranges. The fence is set before root mounts and
 //! sealed once the mounts are done; a recovery install sets it to the test root partition for its copy and clears
 //! it afterwards.
+//!
+//! On the fenced disk, a node that root has open for writing adds its own range until it closes (`Opening`). Its open
+//! has been refused already if any of the range is mounted or the installed system's (`devfs::disk_file`).
 
 // Fail closed until early boot identifies the platform, before any driver starts.
 #[cfg(target_arch = "x86_64")]
@@ -90,6 +93,46 @@ impl Fence {
     }
 }
 
+/// The nodes open for writing, each a fence of one range. A descriptor may close with the process table locked, so
+/// interrupts stay off while the list is held.
+#[cfg(any(target_arch = "x86_64", test))]
+static OPENINGS: crate::irq_safe_mutex::IrqSafeMutex<alloc::vec::Vec<Fence>> =
+    crate::irq_safe_mutex::IrqSafeMutex::new(alloc::vec::Vec::new());
+
+/// Lets writes reach one node's sectors until it is dropped.
+#[cfg(any(target_arch = "x86_64", test))]
+pub struct Opening(Fence);
+
+#[cfg(any(target_arch = "x86_64", test))]
+impl Opening {
+    /// `None` is a lack of memory.
+    pub fn of(disk: HardwareDisk, first: u64, sectors: u64) -> Option<Self> {
+        let mut fence = Fence::CLOSED;
+        // A node with no sectors opens none.
+        if let Some(last) = sectors.checked_sub(1).and_then(|span| first.checked_add(span)) {
+            fence.add(disk, first, last).ok()?;
+        }
+        let mut openings = OPENINGS.lock();
+        openings.try_reserve(1).ok()?;
+        openings.push(fence);
+        Some(Self(fence))
+    }
+
+    fn allows(disk: HardwareDisk, lba: u64, count: usize) -> bool {
+        OPENINGS.lock().iter().any(|opening| opening.allows(disk, lba, count))
+    }
+}
+
+#[cfg(any(target_arch = "x86_64", test))]
+impl Drop for Opening {
+    fn drop(&mut self) {
+        let mut openings = OPENINGS.lock();
+        if let Some(index) = openings.iter().position(|opening| *opening == self.0) {
+            openings.swap_remove(index);
+        }
+    }
+}
+
 #[cfg(target_arch = "x86_64")]
 static FENCE: spin::Mutex<Fence> = spin::Mutex::new(Fence::CLOSED);
 
@@ -111,7 +154,7 @@ pub fn hardware_disk_read_only(disk: HardwareDisk) -> bool {
 pub fn hardware_write_allowed(disk: HardwareDisk, lba: u64, count: usize) -> bool {
     #[cfg(target_arch = "x86_64")]
     {
-        if !hardware_read_only() || FENCE.lock().allows(disk, lba, count) {
+        if !hardware_read_only() || FENCE.lock().allows(disk, lba, count) || Opening::allows(disk, lba, count) {
             return true;
         }
         let refused = REFUSED.fetch_add(1, core::sync::atomic::Ordering::Relaxed) + 1;
@@ -205,5 +248,20 @@ mod tests {
         assert!(other.add(HardwareDisk::Ahci(1), 1, 2).is_err());
         other.sealed = true;
         assert!(Fence { count: 0, disk: None, ..other }.add(root, 1, 2).is_err());
+    }
+
+    #[test]
+    fn an_open_node_lets_writes_reach_its_own_sectors_until_its_last_open_closes() {
+        let disk = HardwareDisk::Ahci(7);
+        assert!(!Opening::allows(disk, 2048, 1));
+        let (first, second) = (Opening::of(disk, 2048, 100).unwrap(), Opening::of(disk, 2048, 100).unwrap());
+        assert!(Opening::allows(disk, 2048, 100));
+        assert!(!Opening::allows(disk, 2047, 1));
+        assert!(!Opening::allows(disk, 2147, 2));
+        assert!(!Opening::allows(HardwareDisk::Ahci(8), 2048, 1));
+        drop(first);
+        assert!(Opening::allows(disk, 2147, 1));
+        drop(second);
+        assert!(!Opening::allows(disk, 2048, 1));
     }
 }
