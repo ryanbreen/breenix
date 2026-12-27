@@ -1021,13 +1021,21 @@ fn exec_output(path: &str, args: &[&str], env: &[&str], setup: impl FnOnce() -> 
 
 /// The helper's `report` output: its argv and its environment.
 fn split_report(out: &[u8]) -> Result<(Vec<String>, Vec<String>), CaseError> {
-    let sep = out.iter().position(|&b| b == 1).ok_or("the program's report has no separator")?;
+    let mut parts = out.splitn(3, |&b| b == 1);
+    let (Some(argv), Some(environ), Some(_)) = (parts.next(), parts.next(), parts.next()) else {
+        return Err("the program's report has fewer than three parts".into());
+    };
     let list = |bytes: &[u8]| -> Vec<String> {
         let mut items: Vec<String> = bytes.split(|&b| b == 0).map(|s| String::from_utf8_lossy(s).into_owned()).collect();
         items.pop();
         items
     };
-    Ok((list(&out[..sep]), list(&out[sep + 1..])))
+    Ok((list(argv), list(environ)))
+}
+
+/// The pathname that the program's auxiliary vector gives as AT_EXECFN.
+fn execfn(out: &[u8]) -> String {
+    String::from_utf8_lossy(out.splitn(3, |&b| b == 1).nth(2).unwrap_or_default()).into_owned()
 }
 
 /// The helper's `state` report after `setup`, as key/value pairs.
@@ -1923,7 +1931,17 @@ fn exec_script_noarg() -> CaseResult {
     let out = exec_output(&script, &["ignored-zero", FD_ARG, "x"], &[], || Ok(()))?;
     let (argv, _) = split_report(&out)?;
     check(argv.len() == 4 && argv[0] == HELPER && argv[1] == script && argv[3] == "x",
-        &format!("the interpreter received argv {argv:?}; expected [{HELPER}, {script}, fd, x]"))
+        &format!("the interpreter received argv {argv:?}; expected [{HELPER}, {script}, fd, x]"))?;
+    // A script that is started by a relative path keeps that name.
+    let folder = script.rsplit_once('/').ok_or("the script's path has no folder")?.0.to_string();
+    let out = exec_output("./script", &["ignored-zero", FD_ARG], &[], || match chdir(&folder) {
+        0 => Ok(()),
+        r => Err(format!("chdir failed with {}", shown(r))),
+    })?;
+    let (argv, _) = split_report(&out)?;
+    let name = execfn(&out);
+    check(argv.len() == 3 && argv[1] == "./script" && name == "./script",
+        &format!("the interpreter of ./script received argv {argv:?} and AT_EXECFN {name:?}"))
 }
 
 fn exec_script_missing() -> CaseResult {
@@ -1939,7 +1957,9 @@ fn exec_relative() -> CaseResult {
         if r == 0 { Ok(()) } else { Err(format!("chdir failed with {}", shown(r))) }
     })?;
     let (argv, _) = split_report(&out)?;
-    check(argv.first().map(String::as_str) == Some("relative"), &format!("the program received argv {argv:?}"))
+    let name = execfn(&out);
+    check(argv.first().map(String::as_str) == Some("relative") && name == "./processes-exec_test",
+        &format!("the program received argv {argv:?} and AT_EXECFN {name:?}"))
 }
 
 fn exec_cloexec() -> CaseResult {
