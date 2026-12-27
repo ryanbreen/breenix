@@ -223,7 +223,7 @@ def home_volume(run):
     return str(uuid.UUID(home_id))
 
 
-def build(vm, version, wonderland='main', guskit='main'):
+def build(vm, version, wonderland=None, guskit=None):
     if vm.run.exists():
         raise ValueError(f'{vm.run} holds the dev VM already; its disks are not rebuilt in place')
     path = named_site(vm)
@@ -263,7 +263,7 @@ def write_host_config(vm, user, hosts):
     hosts.write_text(json.dumps({**config, 'btest_path': '/usr/bin/btest'}, indent=2) + '\n')
 
 
-def upgrade(vm, sha, wonderland='main', guskit='main'):
+def upgrade(vm, sha, wonderland=None, guskit=None):
     path = named_site(vm)
     if vm.base != default_base() and recorded_site(vm) != path:
         raise ValueError(f'BREENIX_VM_SITE names {path}, but {vm.base} was built from {recorded_site(vm)}')
@@ -319,7 +319,7 @@ def kernel(vm):
           f'stop --force, cp {previous} {current}, start')
 
 
-def assemble(vm, version, commit=None, path=None, wonderland='main', guskit='main'):
+def assemble(vm, version, commit=None, path=None, wonderland=None, guskit=None):
     site = vm_site.load_site(path)
     # Read before the long build, so a bad share file fails at once.
     share = devvm_share.load(site)
@@ -351,10 +351,11 @@ def assemble(vm, version, commit=None, path=None, wonderland='main', guskit='mai
                 subprocess.run([source / 'scripts/rust-fork.sh', 'snapshot', fork, source / 'rust-fork'],
                                check=True)
             subprocess.run([source / 'scripts/rust-fork.sh', 'verify'], env=environment, check=True)
-        if (source / 'userland').is_symlink():
-            subprocess.run([source / 'scripts/lanes.py', 'wonderland', wonderland], check=True)
-        if (source / 'guskit').is_symlink():
-            subprocess.run([source / 'scripts/lanes.py', 'guskit', guskit], check=True)
+        for repository, link, name in (('wonderland', 'userland', wonderland), ('guskit', 'guskit', guskit)):
+            if (source / link).is_symlink():
+                subprocess.run([source / 'scripts/lanes.py', repository, 'main' if name is None else name], check=True)
+            elif name is not None:
+                sys.exit(f'{commit or "this Breenix"} is from before --{repository}, so it cannot take {name}')
         account = scratch / 'account'
         subprocess.run([sys.executable, ROOT / 'scripts/vm_site.py', 'operator-account', '--out', account], check=True,
                        env=dict(os.environ, BREENIX_VM_SITE=str(path)) if path else None)
@@ -818,8 +819,8 @@ def main():
     upgrading = commands.add_parser('upgrade')
     upgrading.add_argument('--sha', required=True)
     for command in (building, upgrading):
-        command.add_argument('--wonderland', default='main', metavar='W')
-        command.add_argument('--guskit', default='main', metavar='W')
+        command.add_argument('--wonderland', metavar='W')
+        command.add_argument('--guskit', metavar='W')
     starting = commands.add_parser('start')
     starting.add_argument('--no-display', action='store_true')
     sharing = starting.add_mutually_exclusive_group()

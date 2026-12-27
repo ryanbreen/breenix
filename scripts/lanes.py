@@ -173,7 +173,10 @@ def run(task, branch, commit, names, command):
         subprocess.run([folder / 'scripts/rust-fork.sh', 'sync'], check=True, stdout=sys.stderr, pass_fds=held)
         for repository, name in names.items():
             if (folder / LINKS[repository]).is_symlink():
-                print(f'lanes: {TITLES[repository]} {place(folder, repository, name, held)}', file=sys.stderr)
+                commit = place(folder, repository, 'main' if name is None else name, held)
+                print(f'lanes: {TITLES[repository]} {commit}', file=sys.stderr)
+            elif name is not None:
+                sys.exit(f'lanes: this Breenix has a {TITLES[repository]} of its own, so it cannot take {name}')
         environment = {name: value for name, value in os.environ.items() if name not in (
             'CARGO_TARGET_DIR', 'CARGO_BUILD_TARGET_DIR', 'BREENIX_RUST_FORK_LIBRARY')}
         with subprocess.Popen(command, cwd=folder, env={**environment, 'CARGO_BUILD_JOBS': str(jobs)},
@@ -199,7 +202,7 @@ def main():
     where.add_argument('--branch')
     where.add_argument('--commit')
     for repository in LINKS:
-        action.add_argument(f'--{repository}', default='main', metavar='W')
+        action.add_argument(f'--{repository}', metavar='W')
     action.add_argument('command', nargs='+')
     for repository in LINKS:
         action = actions.add_parser(repository)

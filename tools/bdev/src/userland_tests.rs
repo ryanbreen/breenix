@@ -1003,11 +1003,31 @@ fn an_option_without_its_value_is_refused() {
         assert!(parse(words).unwrap_err().to_string().starts_with("usage"));
     }
     let action = parse("cat --wonderland topic").unwrap();
-    assert!(matches!(action, Action::Sync { wonderland, .. } if wonderland == "topic"));
+    assert!(
+        matches!(action, Action::Sync { wonderland, guskit: None, .. } if wonderland == "topic")
+    );
     let action = parse("guskit --guskit topic").unwrap();
     assert!(
-        matches!(action, Action::Sync { wonderland, guskit, .. } if wonderland == "main" && guskit == "topic")
+        matches!(action, Action::Sync { wonderland, guskit, .. } if wonderland == "main" && guskit.as_deref() == Some("topic"))
     );
+}
+
+#[test]
+fn a_gus_kit_that_an_older_breenix_cannot_take_is_refused() {
+    let files = tempfile::tempdir().unwrap();
+    let repo = files.path();
+    git(repo, &["init", "-q"]).unwrap();
+    let old = commit(repo, &[("userspace/programs/src/guskit.rs", "")]);
+    symlink("build/guskit", repo.join("guskit")).unwrap();
+    let new = commit(repo, &[]);
+    let wanted = |commit: &str, asked: Option<&str>| {
+        guskit_wanted(repo, commit, asked.map(str::to_owned)).map_err(|error| error.to_string())
+    };
+    assert_eq!(wanted(&new, None), Ok(Some("main".into())));
+    assert_eq!(wanted(&new, Some("topic")), Ok(Some("topic".into())));
+    assert_eq!(wanted(&old, None), Ok(None));
+    let error = wanted(&old, Some("topic")).unwrap_err();
+    assert!(error.contains(&old) && error.contains("Gus Kit topic"));
 }
 
 #[test]

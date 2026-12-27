@@ -1822,7 +1822,8 @@ pub(super) enum Action {
         /// The Breenix commit, if not the one that the box's userland is at.
         commit: Option<String>,
         wonderland: String,
-        guskit: String,
+        /// The commit of Gus Kit, if one was asked for.
+        guskit: Option<String>,
         only: Vec<String>,
     },
     Status,
@@ -1850,8 +1851,7 @@ pub(super) fn parse(options: &[String]) -> Result<Action> {
             command => only.push(command.to_owned()),
         }
     }
-    let named = |name: Option<String>| -> Result<String> {
-        let name = name.unwrap_or_else(|| "main".into());
+    let named = |name: String| -> Result<String> {
         if !Path::new(&name).is_dir() {
             return Ok(name);
         }
@@ -1861,10 +1861,31 @@ pub(super) fn parse(options: &[String]) -> Result<Action> {
     };
     Ok(Action::Sync {
         commit,
-        wonderland: named(wonderland)?,
-        guskit: named(guskit)?,
+        wonderland: named(wonderland.unwrap_or_else(|| "main".into()))?,
+        guskit: guskit.map(named).transpose()?,
         only,
     })
+}
+
+/// The commit of Gus Kit that a sync takes: the one asked for, or main. A Breenix commit from
+/// before the link `guskit` has a Gus Kit of its own and can take no other.
+pub(super) fn guskit_wanted(
+    repo: &Path,
+    commit: &str,
+    asked: Option<String>,
+) -> Result<Option<String>> {
+    let entry = git(repo, &["ls-tree", commit, "--", "guskit"])?;
+    if entry.starts_with(b"120000") {
+        return Ok(Some(asked.unwrap_or_else(|| "main".into())));
+    }
+    if let Some(asked) = asked {
+        return Err(format!(
+            "Breenix {commit} is from before Gus Kit had a repository of its own, so it cannot \
+             take Gus Kit {asked}. Sync the whole userland once with --commit origin/main"
+        )
+        .into());
+    }
+    Ok(None)
 }
 
 fn is_commit(name: &str) -> bool {
@@ -1993,6 +2014,7 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
         )
         .into());
     }
+    let guskit = guskit_wanted(repo, &commit, guskit)?;
     let recipe = format!("{commit}:scripts/create_ext2_disk.sh");
     if whole && !output(repo, &["show", &recipe])?.contains("--root)") {
         return Err(format!(
@@ -2014,9 +2036,8 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
     let placeholder = ["show", "HEAD:libs/libbreenix/Cargo.toml"];
     let placeholder = output(&source.join(WONDERLAND), &placeholder)?;
     require(repo, "Wonderland", &placeholder, &kernel, &commit)?;
-    // An older Breenix has Gus Kit among its own programs.
-    let guskit = if source.join("guskit").is_symlink() {
-        let words = ["scripts/lanes.py", "guskit", &guskit];
+    let guskit = if let Some(guskit) = &guskit {
+        let words = ["scripts/lanes.py", "guskit", guskit];
         step(&source, &search_path(), None, &words)?;
         Some(output(&source.join(GUSKIT), &["rev-parse", "HEAD"])?)
     } else {

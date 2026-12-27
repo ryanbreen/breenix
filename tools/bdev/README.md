@@ -153,9 +153,10 @@ a new or removed entry of `[workspace.dependencies]` count for nothing, because 
 that they concern change too. Any other change there takes every program.
 `--wonderland` is another branch or commit, or the path of a checkout, whose commit it
 takes. Commit first, because the box records what it runs. `--guskit` is the same for Gus Kit,
-and a sync without names takes `guskit` when its commit differs from the box's. No commit in
-Breenix is involved: these syncs build with the libbreenix of the Breenix commit that the box's
-userland is already at.
+and a sync without names takes `guskit` when its commit differs from the box's. A box whose
+userland is from before Gus Kit had a repository of its own refuses `--guskit` until a whole
+sync with `--commit origin/main`. No commit in Breenix is involved: these syncs build with the
+libbreenix of the Breenix commit that the box's userland is already at.
 
 `--commit REF` moves the box's whole userland to another Breenix commit, merged or not,
 with Breenix's own programs, and the shared C library and its loader, `/lib/libc.so` and

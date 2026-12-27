@@ -165,6 +165,10 @@ class LanesTest(unittest.TestCase):
         self.assertEqual((move(), (at / 'app/main.rs').read_text()), (new, 'two'))
         self.assertEqual((move(old), (at / 'app/main.rs').read_text()), (old, 'one'))
         self.assertEqual(move(str(kit)), new)
+        # A Breenix without the link builds a Gus Kit of its own, and not the one asked for.
+        asked = self.start('run', '--task', 'test', '--commit', 'main', '--guskit', old, '--', 'true')
+        asked.communicate(timeout=60)
+        self.assertNotEqual(asked.returncode, 0)
 
 
 if __name__ == '__main__':

@@ -92,9 +92,12 @@ def package_calls(workspace, packages, names):
     return [(workspace, members) for members, _ in calls]
 
 
-def plan(names, workspaces, programs, layout, guskit=()):
+def plan(names, workspaces, programs, layout, guskit):
     """`workspaces` has each workspace's `cargo metadata` by the group's name. `guskit` are
     the programs of Gus Kit's checkout."""
+    # What an image has to hold is read from this plan, so nothing later would miss the program.
+    if not names and 'guskit' not in guskit:
+        sys.exit(f'{GUSKIT} has no program named guskit, which the images need')
     commands = {name: group for group, metadata in workspaces.items() for name in installed(metadata, layout)}
     chosen = {'programs': [], GUSKIT: [], 'artifacts': [], **{group: [] for group in workspaces}}
 
@@ -104,8 +107,7 @@ def plan(names, workspaces, programs, layout, guskit=()):
     if not names:
         for name, group in commands.items():
             chosen[group].append(name)
-        applications = [(GUSKIT, list(guskit))] if guskit else []
-        return [('programs', []), *applications, *package_groups(), ('artifacts', list(ARTIFACTS))]
+        return [('programs', []), (GUSKIT, list(guskit)), *package_groups(), ('artifacts', list(ARTIFACTS))]
     for name in dict.fromkeys(names):
         # Cargo package names cannot hold a dot: mkfs.ext2 is a link to mkfs-ext2.
         program = LINKS.get(name, name if name in commands or name in programs or name in guskit else name.replace('.', '-'))
