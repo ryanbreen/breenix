@@ -132,10 +132,10 @@ bdev --host HOST sync-userland --commit origin/main        # all of them, and Br
 
 The first sync after a new image is one with `--commit`, as the image does not say which Breenix commit its programs
 are from. The machine keeps a record from then on. A sync sends the files that differ, and changes `/bin`, `/sbin`,
-`/lib`, and `/usr` alone. It leaves `/etc`, `/home`, `/root`, `/var`, and `/usr/local` as they are, so what the
-machine is there for, such as its services, a web site, or certificates, stays. It also leaves out what the image
-leaves out (`scripts/cloud/left_out.py`): the test programs, and `/usr/share/factory`, which on this machine has its
-own accounts.
+`/lib`, and `/usr` alone, besides its record in `/var/lib/btest`. It leaves `/etc`, `/home`, `/root`, the rest of
+`/var`, and `/usr/local` as they are, so what the machine is there for, such as its services, a web site, or
+certificates, stays. It also leaves out what the image leaves out (`scripts/cloud/left_out.py`): the test programs, and
+`/usr/share/factory`, which on this machine has its own accounts.
 
 **The kernel** comes with `update-kernel`, and a restart:
 
@@ -143,11 +143,12 @@ own accounts.
 scripts/lanes.py run --task 'cloud kernel' --branch main -- scripts/cloud/update-kernel HOST
 ```
 
-It checks that the machine's partition table is the one that `google-image` makes, makes a new EFI volume, writes the
-used part of it to the EFI partition, reads it back, compares it, restarts the machine, and waits until the new kernel
-answers. The EFI partition is not mounted, so root may write to it while the system runs. The partitions of the
-system and of `/home` are mounted, and nothing opens them, or the whole disk, for writing. A machine keeps no spare
-kernel. One that does not start again needs a new image.
+It checks that the machine's partition table is the one that `google-image` makes, and that the running kernel has the
+EFI partition where the table does. Then it makes a new EFI volume, writes the used part of it to the EFI partition,
+reads it back, compares it, restarts the machine, and waits until a new kernel answers. It fails when that kernel is of
+another commit than the one it sent. The EFI partition is not mounted, so root may write to it while the system runs.
+The partitions of the system and of `/home` are mounted, and nothing opens them, or the whole disk, for writing. A
+machine keeps no spare kernel. One that does not start again needs a new image.
 
 The kernel first had this rule on December 27, 2026. An older one refuses the write, and changes nothing.
 

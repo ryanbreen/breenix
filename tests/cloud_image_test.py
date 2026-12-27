@@ -78,6 +78,23 @@ class Disk(unittest.TestCase):
                       first_sectors(layout, esp=[guid, first, count - 2048])):
             with self.assertRaises(ValueError):
                 update.read_table(wrong)
+        cloud = update.Machine('')
+        for start, right in ((first, True), (first + 2048, False)):
+            answers = {'sudo': table, 'cat /proc': b'259 1 524288 disk0p1\n', 'cat /sys/': b'%d\n' % start}
+            cloud.run = lambda command: next(said for begin, said in answers.items() if command.startswith(begin))
+            if right:
+                self.assertEqual(cloud.table()['esp'], (guid, first, count))
+            else:
+                self.assertRaisesRegex(ValueError, 'at sector 4096', cloud.table)
+
+    def test_the_kernel_that_answers_is_compared_with_the_one_that_was_sent(self):
+        commit = '0123456789abcdef' * 2 + '01234567'
+        line = b'Breenix version 0.1.0 (kernel) (rustc nightly) #1 commit='
+        self.assertEqual(update.commit_of(b'\0' + line + commit.encode() + b'\n\0'), commit)
+        self.assertIsNone(update.commit_of(line + b'unknown\n'))
+        for other, same in ((commit, True), (commit[:12], True), (commit[::-1], False), (commit + '-dirty', False),
+                            ('unknown', False)):
+            self.assertEqual(update.same_commit(commit, other), same)
 
     def test_the_used_part_of_a_volume_ends_at_its_last_mebibyte_with_data(self):
         with tempfile.NamedTemporaryFile() as file:

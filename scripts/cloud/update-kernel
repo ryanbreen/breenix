@@ -7,8 +7,9 @@ HOST is a name that ssh knows, whose account may use sudo without a password. Wi
 of this checkout, so run it in a build lane (docs/lanes.md). It needs mtools.
 
 It makes a new EFI volume here, writes the used part of it to the machine's EFI partition, reads that back, compares
-it, and restarts the machine. It keeps no copy of the kernel that was there: a machine that does not start again needs a
-new image. Nothing is written unless the machine's partition table is the one that google-image makes.
+it, restarts the machine, and checks that the kernel that answers is the one it sent. It keeps no copy of the kernel
+that was there: a machine that does not start again needs a new image. Nothing is written unless the machine's partition
+table is the one that google-image makes, and the kernel that runs has the EFI partition where the table does.
 """
 import argparse
 import gzip
@@ -70,6 +71,19 @@ def used(volume):
     return data[:end]
 
 
+def commit_of(volume):
+    """The commit of the kernel in a volume, or None when it does not hold exactly one."""
+    found = set(re.findall(rb'Breenix version [ -~]{1,80} commit=([0-9a-f]{7,40}(?:-dirty)?)', volume))
+    return found.pop().decode() if len(found) == 1 else None
+
+
+def same_commit(one, other):
+    """Whether two kernels name the same commit, which either may shorten."""
+    (one, _, one_dirty), (other, _, other_dirty) = one.partition('-'), other.partition('-')
+    short = min(len(one), len(other))
+    return short >= 7 and one[:short] == other[:short] and one_dirty == other_dirty
+
+
 class Machine:
     def __init__(self, host):
         self.host = host
@@ -81,7 +95,7 @@ class Machine:
     def commit(self):
         """The commit of the kernel that runs, and the seconds since it started."""
         said = self.run('cat /proc/version /proc/uptime', timeout=15).decode()
-        return re.search(r'commit=([0-9a-f]+)', said)[1], float(said.splitlines()[-1].split()[0])
+        return re.search(r'commit=(\S+)', said)[1], float(said.splitlines()[-1].split()[0])
 
     def table(self):
         parts = read_table(self.run(f'sudo -n head -c {TABLE} {DISK}'))
@@ -90,6 +104,9 @@ class Machine:
                   if line.split()[3:] == [name]]
         if blocks != [str(image.ESP_BYTES // 1024)]:
             raise ValueError(f'the machine does not have {name} as its table does')
+        start, first = int(self.run(f'cat /sys/class/block/{name}/start')), parts['esp'][1]
+        if start != first:
+            raise ValueError(f'the running kernel has {name} at sector {start}, and the table has it at {first}')
         return parts
 
     def write(self, data):
@@ -100,8 +117,8 @@ class Machine:
         if read != digest:
             raise ValueError(f'{node} does not have what was written: do not restart the machine, and run this again')
 
-    def restart(self):
-        """Restart the machine, and wait until a new kernel answers."""
+    def restart(self, sent):
+        """Restart the machine, and wait until the kernel that was sent answers. Without its commit, any does."""
         began = time.monotonic()
         # The connection can end before the answer comes.
         subprocess.run(['ssh', '-o', 'BatchMode=yes', self.host, 'sudo -n reboot'], stdout=subprocess.DEVNULL,
@@ -110,11 +127,15 @@ class Machine:
             try:
                 commit, uptime = self.commit()
                 if uptime < time.monotonic() - began:
-                    return commit
+                    break
             except (subprocess.SubprocessError, TypeError):
                 pass
             time.sleep(1)
-        raise ValueError('the machine did not come back in 5 minutes: look at its serial port')
+        else:
+            raise ValueError('the machine did not come back in 5 minutes: look at its serial port')
+        if sent and not same_commit(sent, commit):
+            raise ValueError(f'the machine runs {commit}, and the kernel that was sent is {sent}')
+        return commit
 
 
 def main():
@@ -142,13 +163,15 @@ def main():
         volume = Path(scratch) / 'esp.img'
         image.boot_volume(volume, uefi, {role: guid for role, (guid, _, _) in parts.items()}, Path(scratch))
         data = used(volume)
-    step(f'made the EFI volume, {len(data) // MIB} MiB of it used')
+    sent = commit_of(data)
+    step(f'made the EFI volume, {len(data) // MIB} MiB of it used, with the kernel {sent or "of an unknown commit"}')
     machine.write(data)
     step('wrote it, read it back, and found it the same')
     if options.no_restart:
         return
-    after = machine.restart()
-    step(f'restarted: {options.host} runs {after}')
+    after = machine.restart(sent)
+    compared = 'the kernel that was sent' if sent else 'not compared, as the image does not name its commit'
+    step(f'restarted: {options.host} runs {after}, {compared}')
 
 
 if __name__ == '__main__':
