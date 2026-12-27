@@ -56,6 +56,9 @@ pub const IXANY: u32 = 0o004000;
 /// Enable XON/XOFF flow control on input
 pub const IXOFF: u32 = 0o010000;
 
+/// Input is UTF-8: ERASE takes a whole character
+pub const IUTF8: u32 = 0o040000;
+
 // =============================================================================
 // Output Flags (c_oflag)
 // =============================================================================
@@ -82,8 +85,14 @@ pub const ECHO: u32 = 0o000010;
 /// Echo ERASE as backspace-space-backspace
 pub const ECHOE: u32 = 0o000020;
 
-/// Echo KILL by erasing each character on the line
+/// Echo a newline after KILL, unless ECHOKE erases the line
 pub const ECHOK: u32 = 0o000040;
+
+/// Echo a control character as ^X
+pub const ECHOCTL: u32 = 0o001000;
+
+/// Echo KILL by erasing each character on the line
+pub const ECHOKE: u32 = 0o004000;
 
 /// Echo NL even if ECHO is not set
 pub const ECHONL: u32 = 0o000100;
@@ -294,7 +303,7 @@ impl Default for Termios {
             c_cflag: B38400 | CS8 | CREAD,
 
             // Local: canonical mode, echo, signals, extended processing
-            c_lflag: ISIG | ICANON | ECHO | ECHOE | ECHOK | IEXTEN,
+            c_lflag: ISIG | ICANON | ECHO | ECHOE | ECHOK | ECHOCTL | ECHOKE | IEXTEN,
 
             // Line discipline 0 (N_TTY)
             c_line: 0,
@@ -500,8 +509,10 @@ mod tests {
         // Local flags: canonical mode, echo, signals, extended
         assert_eq!(
             termios.c_lflag,
-            ISIG | ICANON | ECHO | ECHOE | ECHOK | IEXTEN
+            ISIG | ICANON | ECHO | ECHOE | ECHOK | ECHOCTL | ECHOKE | IEXTEN
         );
+        // A new terminal's on Linux (black-box).
+        assert_eq!(termios.c_lflag, 0o105073);
 
         // Line discipline should be 0 (N_TTY)
         assert_eq!(termios.c_line, 0);

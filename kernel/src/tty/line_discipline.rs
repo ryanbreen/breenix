@@ -18,7 +18,7 @@ use alloc::sync::Arc;
 use core::sync::atomic::{AtomicU64, Ordering};
 use alloc::vec::Vec;
 
-use super::termios::{Termios, ECHO, ECHOE, ECHOK, ICRNL, ISIG, VWERASE, ECHONL, IGNCR, INLCR, ISTRIP, IEXTEN, NOFLSH, VEOL, VEOL2, IXON, IXANY, VSTART, VSTOP};
+use super::termios::{Termios, ECHO, ECHOCTL, ECHOE, ECHOK, ECHOKE, ICRNL, IUTF8, ISIG, VWERASE, ECHONL, IGNCR, INLCR, ISTRIP, IEXTEN, NOFLSH, VEOL, VEOL2, IXON, IXANY, VSTART, VSTOP};
 
 // Signal numbers from kernel/src/signal/constants.rs
 const SIGINT: u32 = 2;
@@ -99,8 +99,11 @@ pub struct LineDiscipline {
     /// Input/settings mutation sequence for lock-free waitqueue rechecks.
     input_epoch: Arc<AtomicU64>,
 
-    /// Current column position for echo handling
+    /// The cursor's column, which echo and the terminal's output move.
     column: usize,
+    /// The column where the line being typed starts: a tab in it erases back
+    /// to where it was typed.
+    line_column: usize,
 
     /// Output flow controlled by received START/STOP characters.
     flow_stopped: bool,
@@ -127,7 +130,7 @@ impl LineDiscipline {
             termios: Termios::default(), line_buffer, cooked_queue,
             line_records, raw_queue, eof_records: 0,
             input_epoch: Arc::try_new(AtomicU64::new(0)).map_err(|_| 12)?,
-            column: 0, flow_stopped: false,
+            column: 0, line_column: 0, flow_stopped: false,
         })
     }
 
@@ -257,17 +260,17 @@ impl LineDiscipline {
         if (self.termios.c_lflag & ISIG) != 0 {
             if c != 0 && c == self.termios.intr_char() {
                 // Ctrl+C -> SIGINT
-                self.echo_control_char(c, echo_fn);
+                self.echo_typed(c, echo_fn);
                 if self.termios.c_lflag & NOFLSH == 0 { self.flush_input(); }
                 return Some(SIGINT);
             } else if c != 0 && c == self.termios.quit_char() {
                 // Ctrl+\ -> SIGQUIT
-                self.echo_control_char(c, echo_fn);
+                self.echo_typed(c, echo_fn);
                 if self.termios.c_lflag & NOFLSH == 0 { self.flush_input(); }
                 return Some(SIGQUIT);
             } else if c != 0 && c == self.termios.susp_char() {
                 // Ctrl+Z -> SIGTSTP
-                self.echo_control_char(c, echo_fn);
+                self.echo_typed(c, echo_fn);
                 if self.termios.c_lflag & NOFLSH == 0 { self.flush_input(); }
                 return Some(SIGTSTP);
             }
@@ -327,30 +330,18 @@ impl LineDiscipline {
             if self.termios.c_lflag & ECHO != 0
                 || (c == b'\n' && self.termios.c_lflag & ECHONL != 0) {
                 echo_fn(c);
+                self.advance(c);
             }
-            self.column = 0;
             return;
         }
 
         // Regular character - add to line buffer
         if self.input_used() < MAX_INPUT {
-            self.line_buffer.push(c);
-
-            // Echo if enabled
-            if (self.termios.c_lflag & ECHO) != 0 {
-                if c < 0x20 && c != b'\t' {
-                    // Control character - echo as ^X
-                    self.echo_control_char(c, echo_fn);
-                } else {
-                    echo_fn(c);
-                    if c == b'\t' {
-                        // Tab advances to next 8-column boundary
-                        self.column = (self.column + 8) & !7;
-                    } else {
-                        self.column += 1;
-                    }
-                }
+            if self.line_buffer.is_empty() {
+                self.line_column = self.column;
             }
+            self.line_buffer.push(c);
+            self.echo_typed(c, echo_fn);
         } else {
             // Rejected canonical input must be distinguishable from a stall,
             // including when normal echo is disabled.
@@ -367,93 +358,105 @@ impl LineDiscipline {
         if self.input_used() >= MAX_INPUT { return; }
         self.raw_queue.push_back(c);
 
-        // Echo if enabled
-        if (self.termios.c_lflag & ECHO) != 0 {
-            if c < 0x20 && c != b'\n' && c != b'\r' && c != b'\t' {
-                // Control character - echo as ^X
-                self.echo_control_char(c, echo_fn);
-            } else {
+        if matches!(c, b'\n' | b'\r') {
+            if self.termios.c_lflag & ECHO != 0 {
                 echo_fn(c);
-                if c == b'\n' || c == b'\r' {
-                    self.column = 0;
-                } else if c == b'\t' {
-                    self.column = (self.column + 8) & !7;
-                } else {
-                    self.column += 1;
-                }
+                self.advance(c);
             }
+        } else {
+            self.echo_typed(c, echo_fn);
         }
     }
 
-    /// Handle ERASE character (backspace/DEL)
+    /// Take the last character off the line: its first byte, and where it was.
+    /// With IUTF8 a character is a byte and the continuation bytes after it, and
+    /// continuation bytes that follow none are not erased (black-box runs).
+    fn last_char(&self) -> Option<(u8, usize)> {
+        let utf8 = self.termios.c_iflag & IUTF8 != 0;
+        self.line_buffer.iter().enumerate().rev().find(|(_, &c)| !(utf8 && c & 0xc0 == 0x80)).map(|(at, &c)| (c, at))
+    }
+
+    /// Take the line's last character off, and off the screen when `show` is set.
+    fn erase_last(&mut self, show: bool, echo_fn: &mut dyn FnMut(u8)) {
+        let Some((c, at)) = self.last_char() else { return };
+        self.line_buffer.truncate(at);
+        if !show {
+            return;
+        }
+        if c == b'\t' {
+            // Back to where the tab was typed, counted from the tab before it.
+            // Nothing was drawn between.
+            let (mut before, from) = match self.line_buffer.iter().rposition(|&c| c == b'\t') {
+                Some(tab) => (0, tab + 1),
+                None => (self.line_column, 0),
+            };
+            for &c in &self.line_buffer[from..] {
+                before = self.column_after(before, c);
+            }
+            for _ in before % 8..8 {
+                echo_fn(0x08);
+                self.column = self.column.saturating_sub(1);
+            }
+            return;
+        }
+        for _ in 0..self.column_after(0, c) {
+            for c in [0x08, b' ', 0x08] {
+                echo_fn(c);
+            }
+            self.column = self.column.saturating_sub(1);
+        }
+    }
+
+    /// Whether erasing shows: `flags` and ECHO are set.
+    fn shows(&self, flags: u32) -> bool {
+        self.termios.c_lflag & (ECHO | flags) == ECHO | flags
+    }
+
+    /// Handle ERASE (backspace or DEL). Without ECHOE it is echoed instead.
     fn handle_erase(&mut self, echo_fn: &mut dyn FnMut(u8)) {
-        if let Some(deleted) = self.line_buffer.pop() {
-            // Echo backspace-space-backspace if ECHOE is set
-            if self.termios.c_lflag & (ECHO | ECHOE) == (ECHO | ECHOE) {
-                if deleted < 0x20 {
-                    // Was a control character displayed as ^X, need to erase 2 chars
-                    echo_fn(0x08); // BS
-                    echo_fn(b' ');
-                    echo_fn(0x08); // BS
-                    echo_fn(0x08); // BS
-                    echo_fn(b' ');
-                    echo_fn(0x08); // BS
-                    self.column = self.column.saturating_sub(2);
-                } else if deleted == b'\t' {
-                    // Tab is tricky - we don't know exact width, just do one BS
-                    echo_fn(0x08);
-                    echo_fn(b' ');
-                    echo_fn(0x08);
-                    self.column = self.column.saturating_sub(1);
-                } else {
-                    echo_fn(0x08); // BS
-                    echo_fn(b' ');
-                    echo_fn(0x08); // BS
-                    self.column = self.column.saturating_sub(1);
-                }
-            }
+        if self.line_buffer.is_empty() {
+            return;
+        }
+        let show = self.shows(ECHOE);
+        self.erase_last(show, echo_fn);
+        if !show {
+            self.echo_typed(self.termios.erase_char(), echo_fn);
         }
     }
 
-    /// Handle KILL character (Ctrl+U) - erase entire line
+    /// Handle KILL (Ctrl+U), which takes the whole line. ECHOKE, with ECHOK and
+    /// ECHOE, erases it from the screen. Otherwise the character is echoed, and
+    /// with ECHOK a newline after it (termios(3), and black-box runs).
     fn handle_kill(&mut self, echo_fn: &mut dyn FnMut(u8)) {
         if self.line_buffer.is_empty() {
             return;
         }
-
-        // Echo kill if ECHOK or ECHOE is set
-        if self.termios.c_lflag & (ECHO | ECHOK) == (ECHO | ECHOK) {
-            // Echo newline to move to new line
-            echo_fn(b'\n');
-            self.column = 0;
-        } else if self.termios.c_lflag & (ECHO | ECHOE) == (ECHO | ECHOE) {
-            // Erase each character visually
-            while !self.line_buffer.is_empty() {
-                self.handle_erase(echo_fn);
+        if self.shows(ECHOKE | ECHOK | ECHOE) {
+            // Each step takes a byte at least, or finds no character.
+            while self.last_char().is_some() {
+                self.erase_last(true, echo_fn);
             }
+            self.line_buffer.clear();
+            return;
         }
-
         self.line_buffer.clear();
+        self.echo_typed(self.termios.kill_char(), echo_fn);
+        if self.shows(ECHOK) {
+            echo_fn(b'\n');
+            self.advance(b'\n');
+        }
     }
 
-    /// Handle WERASE character (Ctrl+W) - erase last word
+    /// Handle WERASE (Ctrl+W): the characters after the last word, and the word.
+    /// Letters, digits, and `_` make a word, as on Linux.
     fn handle_word_erase(&mut self, echo_fn: &mut dyn FnMut(u8)) {
-        // Skip trailing whitespace
-        while self
-            .line_buffer
-            .last()
-            .map_or(false, |&c| c == b' ' || c == b'\t')
-        {
-            self.handle_erase(echo_fn);
-        }
-
-        // Delete non-whitespace characters until whitespace or start
-        while self
-            .line_buffer
-            .last()
-            .map_or(false, |&c| c != b' ' && c != b'\t')
-        {
-            self.handle_erase(echo_fn);
+        // Latin-1's letters are the start bytes of UTF-8 too, but for two.
+        let word = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || (c >= 0xc0 && !matches!(c, 0xd7 | 0xf7));
+        let show = self.shows(0);
+        for in_word in [false, true] {
+            while self.last_char().is_some_and(|(c, _)| word(c) == in_word) {
+                self.erase_last(show, echo_fn);
+            }
         }
     }
 
@@ -480,20 +483,55 @@ impl LineDiscipline {
         }
     }
 
-    /// Echo a control character as ^X, with ^? for DEL. A program may choose any
-    /// byte to send a signal, and one that is not a control character has no
-    /// such form: it echoes as itself, as ECHO does with other input.
-    fn echo_control_char(&mut self, c: u8, echo_fn: &mut dyn FnMut(u8)) {
-        if (self.termios.c_lflag & ECHO) == 0 {
+    /// Whether `c` is echoed as ^X.
+    fn caret(&self, c: u8) -> bool {
+        self.termios.c_lflag & ECHOCTL != 0 && (c < 0x20 && c != b'\t' || c == 0x7f)
+    }
+
+    /// Echo a character of the input, a control character as ^X with ECHOCTL.
+    fn echo_typed(&mut self, c: u8, echo_fn: &mut dyn FnMut(u8)) {
+        if self.termios.c_lflag & ECHO == 0 {
             return;
         }
-        if c.is_ascii_control() {
+        if self.caret(c) {
             echo_fn(b'^');
             echo_fn(c ^ 0x40);
-            self.column += 2;
         } else {
             echo_fn(c);
-            self.column += 1;
+        }
+        self.column = self.column_after(self.column, c);
+    }
+
+    /// The column after the echo of `c` at `column`.
+    fn column_after(&self, column: usize, c: u8) -> usize {
+        match c {
+            b'\t' => (column + 8) & !7,
+            _ if self.caret(c) => column + 2,
+            0..=0x1f | 0x7f => column,
+            0x80..=0xbf if self.termios.c_iflag & IUTF8 != 0 => column,
+            _ => column + 1,
+        }
+    }
+
+    /// Move the cursor's column by one byte that the terminal shows.
+    fn advance(&mut self, c: u8) {
+        self.column = match c {
+            b'\n' | b'\r' => 0,
+            0x08 => self.column.saturating_sub(1),
+            b'\t' => (self.column + 8) & !7,
+            0..=0x1f | 0x7f => self.column,
+            0x80..=0xbf if self.termios.c_iflag & IUTF8 != 0 => self.column,
+            _ => self.column + 1,
+        };
+    }
+
+    /// A program wrote `data` to the terminal: what it leaves on the last line,
+    /// a prompt, is where the next line typed starts. Escape sequences count as
+    /// their characters do, as on Linux.
+    pub fn wrote(&mut self, data: &[u8]) {
+        let line = data.iter().rposition(|c| matches!(c, b'\n' | b'\r')).unwrap_or(0);
+        for &c in &data[line..] {
+            self.advance(c);
         }
     }
 
@@ -570,7 +608,6 @@ impl LineDiscipline {
         self.line_records.clear();
         self.eof_records = 0;
         self.raw_queue.clear();
-        self.column = 0;
     }
 
     /// Bytes held in the canonical edit buffer, before the line is complete.
@@ -1373,6 +1410,51 @@ mod tests {
         attrs.set_raw();
         ld.set_termios(attrs);
         assert_eq!(capacities, (ld.line_buffer.capacity(), ld.cooked_queue.capacity(), ld.raw_queue.capacity(), ld.line_records.capacity()));
+    }
+
+    /// What each line echoes on a Linux terminal, from black-box runs of a
+    /// pseudo-terminal. `$ ` is output before the input.
+    #[test]
+    fn erasing_takes_the_columns_that_the_echo_took() {
+        fn echo(prompt: &[u8], typed: &[u8], off: u32, iflag: u32) -> Vec<u8> {
+            let mut ld = LineDiscipline::new();
+            ld.termios_mut().c_lflag &= !off;
+            ld.termios_mut().c_iflag |= iflag;
+            ld.wrote(prompt);
+            let mut echo = Vec::new();
+            for &c in typed { ld.input_char(c, &mut |c| echo.push(c)); }
+            echo
+        }
+        // `n` columns are erased after `shown`.
+        let erased = |shown: &[u8], n: usize| [shown, &b"\x08 \x08".repeat(n)].concat();
+        for (typed, shown, n) in [
+            (&b"ab\x15"[..], &b"ab"[..], 2), (b"a\x01b\x15", b"a^Ab", 4), (b"\x1b[A\x15", b"^[[A", 4),
+            (b"\x1b[A\x7f\x7f\x7f", b"^[[A", 4), (b"a b\x17", b"a b", 1), (b"\x1b[A\x17", b"^[[A", 1),
+            (b"a\x01\x17", b"a^A", 3), (b"a \x01\x17", b"a ^A", 4), (b"ab.cd  \x17", b"ab.cd  ", 4),
+            (b"foo (bar)\x17", b"foo (bar)", 4), (b"ab/cd-ef_g\x17", b"ab/cd-ef_g", 4), (b"\x7f\x15\x17", b"", 0),
+        ] {
+            assert_eq!(echo(b"$ ", typed, 0, 0), erased(shown, n), "{}", typed.escape_ascii());
+        }
+        // A tab goes back to where it was typed, which the prompt moves.
+        for (prompt, columns) in [(&b""[..], 7), (b"$ ", 5), (b"abcdef$ ", 7), (b"x\n$ ", 5), (b"x\r", 7),
+            (b"1234567", 8), (b"ab\x08", 6), (b"\x1b[1m$ ", 2)] {
+            assert_eq!(echo(prompt, b"a\t\x7f", 0, 0), [b"a\t".as_slice(), &vec![8; columns]].concat(), "{}", prompt.escape_ascii());
+        }
+        assert_eq!(echo(b"", b"a\tb\x15", 0, 0), b"a\tb\x08 \x08\x08\x08\x08\x08\x08\x08\x08\x08 \x08");
+        // Without a flag of the three, KILL is echoed; ECHOK adds the newline.
+        for (off, end) in [(ECHOKE, &b"a^Ab^U\n"[..]), (ECHOE, b"a^Ab^U\n"), (ECHOK, b"a^Ab^U"), (ECHOKE | ECHOK, b"a^Ab^U")] {
+            assert_eq!(echo(b"", b"a\x01b\x15", off, 0), end);
+        }
+        assert_eq!(echo(b"", b"ab\x7f", ECHOE, 0), b"ab^?");
+        // Without ECHOCTL a control character takes no column.
+        assert_eq!(echo(b"", b"a\x01b\x7f\x7f\x7f", ECHOCTL, 0), erased(b"a\x01b", 2));
+        // IUTF8: a character, not a byte.
+        let e = "\u{e9}".as_bytes();
+        assert_eq!(echo(b"", &[e, b"x\x15"].concat(), 0, IUTF8), erased(&[e, b"x"].concat(), 2));
+        assert_eq!(echo(b"", &[e, b"x\x15"].concat(), 0, 0), erased(&[e, b"x"].concat(), 3));
+        assert_eq!(echo(b"", &[b"a ", e, b"\x17"].concat(), 0, IUTF8), erased(&[b"a ", e].concat(), 1));
+        assert_eq!(echo(b"", &[e, b"\t\x7f"].concat(), 0, IUTF8), [e, b"\t", &[8; 7]].concat());
+        assert_eq!(echo(b"", b"\xa9\xa9\x7f", 0, IUTF8), b"\xa9\xa9");
     }
 
     #[test]
