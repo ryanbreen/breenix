@@ -1381,6 +1381,7 @@ mod fifo_policy;
 mod fifo_disk;
 
 mod held_open;
+mod directory_atime;
 
 mod allocation;
 

@@ -99,6 +99,8 @@ fn content_privilege(mode: u16) -> u16 {
 impl FileMap {
     pub fn restore_disk_epoch(&self, _epoch: u64) {}
 
+    pub fn set_removed<T>(&self, _from: T) {}
+
     pub fn has_dirty(&self) -> bool { false }
 
     pub fn note_disk_write(&self, _epoch: u64) -> u64 {
@@ -210,6 +212,9 @@ impl Ext2Fs {
         let inode = self.read_inode(ino)?;
         self.pin_loaded_inode(ino, inode.size())
     }
+
+    // This table counts no holders.
+    pub fn held_inode(&self, _ino: u32) -> Option<alloc::sync::Arc<LiveInode>> { None }
 
     pub(crate) fn pin_loaded_inode(&self, ino: u32, _size: u64) -> Result<live_inode::FileHandle, &'static str> {
         Ok(live_inode::FileHandle {

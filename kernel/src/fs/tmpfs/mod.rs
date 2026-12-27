@@ -23,7 +23,7 @@ use crate::fs::{
         RenameCheck, RenameMode, SetAttr, StatFs, Timestamp, VNode, WriteAt, WriteError, WriteReq, WriteResult,
     },
 };
-use crate::memory::file_map::{MapState, EVICT_BUDGET};
+use crate::memory::file_map::{MapState, RemovedFrom, EVICT_BUDGET};
 use crate::sync::{SleepRwLock, SleepWriteGuard};
 use crate::syscall::errno::*;
 use alloc::{
@@ -1137,10 +1137,17 @@ fn empty(state: &State, ino: u64) -> Result<(), Errno> {
 /// Take `name` in `dir`, which names `ino`, away.
 fn unlink(state: &mut State, dir: u64, name: &[u8], ino: u64) -> Result<(), Errno> {
     state.dir_mut(dir)?.remove(name);
+    let place = state.node(dir)?.incarnation;
     let node = state.node_mut(ino)?;
     node.changed(false);
     if node.kind == NodeKind::Directory {
         node.nlink = 0;
+        // For whoever holds it: `..` still leads to `dir`.
+        if let Some(map) = node.map.as_ref().filter(|_| node.live.opens.load(Ordering::SeqCst) != 0) {
+            if let Some(from) = RemovedFrom::new(dir, place, name, None) {
+                map.set_removed(from);
+            }
+        }
         state.node_mut(dir)?.nlink -= 1;
     } else {
         node.nlink -= 1;

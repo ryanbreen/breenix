@@ -84,6 +84,33 @@ fn listing_a_directory_follows_relatime() {
     a_listing_is_a_read(Tmpfs::new(4_184_041, TmpfsOptions::default(), false).unwrap());
 }
 
+/// The place that a removed directory keeps for its holder comes from its own
+/// removal. The number of a directory that nobody held can be another one's
+/// before the first rmdir(2) has returned.
+fn the_place_is_that_of_the_removal(fs: Arc<dyn FileSystem>, reused: bool) {
+    let root = fs.root().unwrap();
+    let (one, two) = (fs.create(root, b"one", DIR).unwrap(), fs.create(root, b"two", DIR).unwrap());
+    let first = fs.create(one, b"first", DIR).unwrap();
+    rmdir(fs.as_ref(), one, b"first").unwrap();
+    let second = fs.create(two, b"second", DIR).unwrap();
+    assert_eq!(first == second, reused);
+    let held = fs.open(second).unwrap();
+    assert!(names::removed_from(&held).unwrap().is_none());
+    rmdir(fs.as_ref(), two, b"second").unwrap();
+    let (parent, name) = names::removed_from(&held).unwrap().unwrap();
+    assert_eq!((parent.ino, name.as_slice()), (two, &b"second"[..]));
+    drop(parent);
+    // A parent that nobody holds is gone with its own removal.
+    rmdir(fs.as_ref(), root, b"two").unwrap();
+    assert_eq!(names::removed_from(&held).err(), Some(Errno(ENOENT)));
+}
+
+#[test]
+fn a_removed_directory_keeps_the_place_of_its_own_removal() {
+    the_place_is_that_of_the_removal(mount(&journalled(), 4_184_050), false);
+    the_place_is_that_of_the_removal(Tmpfs::new(4_184_051, TmpfsOptions::default(), false).unwrap(), true);
+}
+
 /// The contract BreenFS, tmpfs, and ext2 share, on an empty root.
 fn removes_a_held_directory(fs: Arc<dyn FileSystem>) {
     let root = fs.root().unwrap();

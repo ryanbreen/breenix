@@ -524,7 +524,7 @@ fn two_procs(tree: &Tree) -> (usize, usize, usize) {
     (proc, a, inner)
 }
 
-/// rmdir(2) of `path`, with what sys_rmdir remembers of it.
+/// rmdir(2) of `path`.
 fn rmdir(caller: &Caller, path: &[u8]) {
     let at = path.iter().rposition(|&byte| byte == b'/').unwrap();
     let (parent, name) = (caller.walk(if at == 0 { b"/" } else { &path[..at] }).unwrap(), &path[at + 1..]);
@@ -532,7 +532,6 @@ fn rmdir(caller: &Caller, path: &[u8]) {
     let expected = parent.filesystem.lookup(parent.ino, name).unwrap();
     let attrs = parent.filesystem.getattr(parent.ino).unwrap().attrs;
     parent.filesystem.remove(parent.ino, name, Remove { directory: true, expected, owner: 0, parent: attrs }).unwrap();
-    crate::fs::vfs::names::record_removal(&parent, expected, name);
 }
 
 // A removed working directory, as a black-box run on Linux shows it: `.` and

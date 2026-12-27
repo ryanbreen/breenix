@@ -354,17 +354,37 @@ struct MapShared {
     /// generation that held the file's changes fails. Each open file
     /// description records the sequence it has seen.
     wb_err: AtomicU64,
-    /// Where a directory was when rmdir(2) or rename(2) removed it, for a
-    /// process that is still in it.
+    /// Where a directory was when rmdir(2) removed it, for a process that is
+    /// still in it.
     removed: spin::Once<Box<RemovedFrom>>,
 }
 
-/// The last place of a removed directory. It holds no reference to the
-/// parent: `incarnation` tells whether an inode of that number is still it.
+/// The last place of a removed directory. The filesystem records it under the
+/// lock of the removal: later, another directory can have the inode number.
+/// `incarnation` tells whether an inode with the parent's number is still the
+/// parent.
 pub struct RemovedFrom {
     pub parent: u64,
     pub incarnation: u64,
     pub name: Vec<u8>,
+    /// A hold on the parent, for a filesystem that gives an inode another
+    /// incarnation once nobody holds it. It goes with the removed directory.
+    _hold: Option<Arc<dyn core::any::Any + Send + Sync>>,
+}
+
+impl RemovedFrom {
+    /// None without the memory for it.
+    pub fn new(
+        parent: u64,
+        incarnation: u64,
+        name: &[u8],
+        hold: Option<Arc<dyn core::any::Any + Send + Sync>>,
+    ) -> Option<Box<Self>> {
+        let mut kept = Vec::new();
+        kept.try_reserve_exact(name.len()).ok()?;
+        kept.extend_from_slice(name);
+        Box::try_new(Self { parent, incarnation, name: kept, _hold: hold }).ok()
+    }
 }
 
 impl MapShared {

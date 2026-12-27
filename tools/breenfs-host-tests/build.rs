@@ -211,6 +211,7 @@ fn main() {
         out.push('\n');
     }
     out.push_str(&item(&source, "pub struct RemovedFrom"));
+    out.push_str(&item(&source, "impl RemovedFrom {"));
     out.push_str(&item(&source, "pub(crate) fn absent_bound("));
     out.push('\n');
     out.push_str("impl MapInner {\n");

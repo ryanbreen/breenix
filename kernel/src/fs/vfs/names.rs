@@ -5,7 +5,6 @@ use super::{FileSystem, VNode};
 use crate::fs::errno::Errno;
 #[cfg(not(test))]
 use crate::fs::namei::Resolved;
-use crate::memory::file_map::RemovedFrom;
 use crate::syscall::errno::{ENOENT, ENOMEM};
 use alloc::{sync::Arc, vec::Vec};
 
@@ -52,27 +51,8 @@ pub fn parent_name(node: &VNode) -> Result<(Arc<VNode>, Vec<u8>), Errno> {
     Ok((parent, name))
 }
 
-/// Remember where directory `ino` was, which has just lost its name in
-/// `parent`, if a process still holds it: `..` there leads to `parent`, as on
-/// Linux. A directory that nobody holds is gone, and so is one that the
-/// kernel has no memory to remember.
-pub fn record_removal(parent: &VNode, ino: u64, name: &[u8]) {
-    let fs = &parent.filesystem;
-    let Ok(node) = fs.open(ino) else { return };
-    if !fs.getattr(ino).is_ok_and(|attrs| attrs.kind == super::NodeKind::Directory && attrs.nlink == 0) {
-        return;
-    }
-    let mut kept = Vec::new();
-    if kept.try_reserve_exact(name.len()).is_err() { return }
-    kept.extend_from_slice(name);
-    let from = RemovedFrom { parent: parent.ino, incarnation: parent.incarnation, name: kept };
-    if let Ok(from) = alloc::boxed::Box::try_new(from) {
-        node.map.set_removed(from);
-    }
-}
-
-/// The directory that a removed directory was in, and its name there.
-/// ENOENT when that directory is gone as well.
+/// The directory that a removed directory was in, and its name there: `..`
+/// leads to it, as on Linux. ENOENT when that directory is gone as well.
 pub fn removed_from(node: &VNode) -> Result<Option<(Arc<VNode>, Vec<u8>)>, Errno> {
     let Some(from) = node.map.removed() else { return Ok(None) };
     let parent = node.filesystem.open(from.parent)?;

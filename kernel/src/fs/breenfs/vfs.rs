@@ -76,7 +76,7 @@ use crate::{
         BlockDevice, BlockError,
     },
     fs::{attrs::InodeAttrs, errno::Errno, vfs::{path_cache::{AttrSnapshot, PathCache, TouchVersion}, *}},
-    memory::file_map::{FillBatch, FillPage, GenFrame, MapState, MapWeak},
+    memory::file_map::{FillBatch, FillPage, GenFrame, MapState, MapWeak, RemovedFrom},
     syscall::errno::*,
 };
 use alloc::{
@@ -7422,7 +7422,10 @@ impl<W: Wait + 'static> BreenFs<W> {
                 if held {
                     // Allocated before the first change, so a refusal is ENOMEM.
                     let last = Inode { nlink: 0, acl: 0, ctime: now(), ..inode };
-                    removed = Some(Box::try_new(last).map_err(|_| Errno(ENOMEM))?);
+                    let last = Box::try_new(last).map_err(|_| Errno(ENOMEM))?;
+                    let place = state.inode(dir)?.created_generation;
+                    let from = RemovedFrom::new(dir, place, name, None).ok_or(Errno(ENOMEM))?;
+                    removed = Some((last, from));
                 }
             }
             state.root_change(dir, &self.inner.root_frozen)?;
@@ -7461,9 +7464,18 @@ impl<W: Wait + 'static> BreenFs<W> {
         if !directory {
             state.ask_for_orphans(ORPHAN_LIMIT);
         }
-        if let Some(entry) = state.nodes.get_mut(&victim).filter(|_| removed.is_some()) {
-            entry.links = 0;
-            entry.removed = removed;
+        let mut holder = None;
+        if let Some((last, from)) = removed {
+            let state = &mut *state;
+            if let Some(entry) = state.nodes.get_mut(&victim) {
+                entry.links = 0;
+                entry.removed = Some(last);
+                // `..` still leads to `dir` for whoever holds it.
+                holder = entry.vnode(state.overlay.as_deref());
+                if let Some(node) = &holder {
+                    node.map.set_removed(from);
+                }
+            }
         }
         let orphan = Self::take_orphan_cache_pin(&mut state, victim);
         state.forget_unlinked_cache(victim);
@@ -7471,6 +7483,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         lap.lap(crate::profile::WORK_RE_EDIT);
         drop(state);
         drop(orphan);
+        drop(holder);
         drop(pin);
         #[cfg(all(target_arch = "aarch64", feature = "profile"))]
         lap.lap(crate::profile::WORK_RE_RELEASE);

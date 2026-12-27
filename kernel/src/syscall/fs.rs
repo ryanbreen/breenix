@@ -1577,8 +1577,7 @@ pub fn sys_getdents64(fd: i32, dirp: u64, count: u64) -> SyscallResult {
         Err(_) if !records.is_empty() => {},
         Err(errno) => return SyscallResult::Err(errno.into()),
     }
-    // A listing reads the directory once, at its start.
-    if atime && start_position == 0 {
+    if atime {
         open.listed();
     }
     let bytes_written = records.len();
@@ -1759,10 +1758,6 @@ fn remove_entry(
         };
         match removed {
             Err(Errno(super::errno::EAGAIN)) => continue,
-            Ok(()) if directory => {
-                names::record_removal(&parent, victim.ino, resolved.final_name());
-                return Ok(());
-            }
             result => return result,
         }
     }
@@ -1875,9 +1870,7 @@ fn sys_rename_from(olddirfd: i32, oldpath: u64, newdirfd: i32, newpath: u64, mod
     };
     // The inode the backend moved, unless both names were links to it.
     let moved = core::cell::Cell::new(None);
-    // The empty directory that the rename replaced.
-    let replaced = core::cell::Cell::new(None);
-    let result = (|| -> Result<(), Errno> {
+    let result = (|| {
         let (fs, old_dir, _) = names::entry_dir(&old)?;
         let (_, new_dir, _) = names::entry_dir(&new)?;
         crate::fs::vfs::acl::with_acls(&*fs, &cred, |acls| fs.rename(old_dir.ino, old.final_name(), new_dir.ino, new.final_name(), mode,
@@ -1912,14 +1905,9 @@ fn sys_rename_from(olddirfd: i32, oldpath: u64, newdirfd: i32, newpath: u64, mod
                 }
                 let same = victim.is_some_and(|v| v.ino == source.ino);
                 let other = victim.filter(|_| exchange).map(|v| (v.ino, v.kind == NodeKind::Directory));
-                replaced.set(victim.filter(|v| !exchange && !same && v.kind == NodeKind::Directory).map(|v| v.ino));
                 moved.set((!same).then_some(((source.ino, source.kind == NodeKind::Directory), other)));
                 Ok(())
-            }))?;
-        if let Some(ino) = replaced.get() {
-            names::record_removal(&new_dir, ino, new.final_name());
-        }
-        Ok(())
+            }))
     })();
     match result {
         Ok(()) => {
