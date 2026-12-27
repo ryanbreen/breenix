@@ -140,6 +140,11 @@ pub fn sys_reboot(magic: u64, magic2: u64, command: u64) -> SyscallResult {
         Ok(token) => token,
         Err(errno) => return SyscallResult::Err(errno),
     };
+    // A machine with a token is turned off by the host that gave it.
+    #[cfg(target_arch = "x86_64")]
+    if action == Action::PowerOff && token.is_none() && !crate::arch_impl::x86_64::platform::power_off_available() {
+        return SyscallResult::Err(super::errno::ENODEV as u64);
+    }
     if crate::fs::vfs::shutdown().is_err() {
         return SyscallResult::Err(super::errno::EIO as u64);
     }
@@ -164,8 +169,11 @@ pub fn sys_reboot(magic: u64, magic2: u64, command: u64) -> SyscallResult {
         if command == 0x01234567 {
             crate::arch_impl::x86_64::platform::reset();
         }
-        // The server plan delegates S5 to the leased lab driver: no AML
-        // interpreter runs in this kernel. It acts only on the receipt above.
+        if token.is_none() {
+            crate::arch_impl::x86_64::platform::power_off();
+        }
+        // The server plan delegates S5 to the leased lab driver. It acts only on
+        // the receipt above.
         x86_64::instructions::interrupts::disable();
         loop { x86_64::instructions::hlt(); }
     }
@@ -209,7 +217,6 @@ fn power_token() -> Result<Option<[u8; 64]>, u64> {
     }
     let bytes = match read("/etc/breenix/power-token", Kind::Token) {
         Ok(bytes) => bytes,
-        #[cfg(target_arch = "aarch64")]
         Err(errno) if errno == super::errno::ENOENT as u64 => return Ok(None),
         Err(errno) => return Err(errno),
     };

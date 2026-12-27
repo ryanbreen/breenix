@@ -1357,8 +1357,9 @@ earlier boots. The nonce is emitted only after the logger and sessions stop.
 
 The x86 reset uses the validated FADT RESET_REG and RESET_VALUE (ACPI 6.5 section
 4.8.3.6). Power-off follows the server plan: the halted kernel emits its clean
-shutdown receipt and the leased lab driver powers it off; ACPI S5 AML evaluation
-is not implemented. A requested reset keeps the persistent session and lease through firmware and
+shutdown receipt and the leased lab driver powers it off. A system without
+`/etc/breenix/power-token` has no such driver, so there the kernel enters ACPI S5
+itself, with the sleep types of the constant `_S5_` package in the DSDT. A requested reset keeps the persistent session and lease through firmware and
 the return to SSH on the selected slot; the case requires clean state readback
 from that autonomous return. Power-off readback uses a new leased boot. A panic keeps its failure capture and uses the
 prepared reset register without acquiring filesystem locks; it does not claim a

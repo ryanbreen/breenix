@@ -10,6 +10,9 @@ use super::acpi::{self, GenericAddress};
 /// The validated firmware reset register and value.
 static RESET: spin::Once<(GenericAddress, u8)> = spin::Once::new();
 
+/// How the firmware says that this machine is turned off.
+static SOFT_OFF: spin::Once<acpi::SoftOff> = spin::Once::new();
+
 /// The PM timer's system I/O port, or 0 when the FADT names no timer in I/O
 /// space.
 static PM_TIMER_PORT: AtomicU32 = AtomicU32::new(0);
@@ -101,6 +104,9 @@ pub fn init(rsdp: Option<u64>, physical_memory_offset: u64) {
         };
         if supported { RESET.call_once(|| (gas, value)); }
     }
+    if let Some(soft_off) = acpi::read_soft_off(rsdp, physical_memory_offset) {
+        SOFT_OFF.call_once(|| soft_off);
+    }
     if fadt.msi_not_supported() {
         MSI_ALLOWED.store(false, Ordering::Release);
     }
@@ -155,6 +161,39 @@ pub fn reset() -> ! {
                 1 => x86_64::instructions::port::Port::<u8>::new(gas.address as u16).write(*value),
                 0 => core::ptr::write_volatile(gas.address as *mut u8, *value),
                 _ => {}
+            }
+        }
+    }
+    loop { x86_64::instructions::hlt(); }
+}
+
+/// Whether the firmware's tables say how this machine is turned off.
+pub fn power_off_available() -> bool { SOFT_OFF.get().is_some() }
+
+/// ACPI 6.5 section 16.1.7: write the sleep type of S5 with SLP_EN to the PM1 control
+/// registers. It returns to the caller only by not taking effect, which halts here.
+pub fn power_off() -> ! {
+    use x86_64::instructions::port::Port;
+    const SCI_EN: u16 = 1;
+    const SLP_EN: u16 = 1 << 13;
+    x86_64::instructions::interrupts::disable();
+    if let Some(off) = SOFT_OFF.get() {
+        let ports = || off.control.iter().zip(off.sleep_type).filter_map(|(port, kind)| Some((Port::<u16>::new((*port)?), kind)));
+        // Section 4.8.3.2.1: until SCI_EN is set, the registers are the firmware's.
+        let ours = || ports().next().is_some_and(|(mut port, _)| unsafe { port.read() } & SCI_EN != 0);
+        if let Some((command, value)) = off.enable.filter(|_| !ours()) {
+            unsafe { Port::<u8>::new(command).write(value) };
+            // Each read is a bus cycle of about a microsecond: a second or so at most.
+            for _ in 0..1_000_000 {
+                if ours() { break; }
+            }
+        }
+        for enable in [0, SLP_EN] {
+            for (mut port, kind) in ports() {
+                unsafe {
+                    let kept = port.read() & !(7 << 10 | SLP_EN);
+                    port.write(kept | u16::from(kind) << 10 | enable);
+                }
             }
         }
     }
