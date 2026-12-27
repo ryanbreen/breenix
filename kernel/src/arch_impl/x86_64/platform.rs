@@ -152,13 +152,20 @@ fn log_power_tables(tables: &acpi::PowerTables) {
         };
     }
     let _ = write!(line, "smi_cmd={:#x} acpi_enable={:#x} _S5_=", tables.smi_command, tables.acpi_enable);
-    if tables.soft_off_in == [0; 4] {
+    let signature = |table: [u8; 4]| table.map(char::from);
+    if tables.soft_off.table == [0; 4] {
         let _ = line.write_str("none");
     } else {
-        let _ = write!(line, "{}", core::str::from_utf8(&tables.soft_off_in).unwrap_or("????"));
-        for byte in tables.soft_off {
+        for letter in signature(tables.soft_off.table) {
+            let _ = line.write_char(letter);
+        }
+        for byte in tables.soft_off.bytes {
             let _ = write!(line, " {byte:02x}");
         }
+    }
+    if let Some((table, at)) = tables.soft_off.unread {
+        let [a, b, c, d] = signature(table);
+        let _ = write!(line, " unread={a}{b}{c}{d}+{at:#x}");
     }
     log::info!("[acpi] power-off {}: {}", if SOFT_OFF.get().is_some() { "known" } else { "unknown" }, line.as_str());
 }

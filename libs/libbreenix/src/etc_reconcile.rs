@@ -822,6 +822,27 @@ mod tests {
         assert_eq!(parse_record(&tree.read("etc/.breenix-factory")).unwrap().0, "next");
     }
 
+    /// An image whose /etc/resolv.conf was a link left no record, and its bshrc greeted.
+    #[test]
+    fn the_greeting_of_an_image_that_left_no_record_goes_with_an_upgrade() {
+        const QUIET: &str = "// Breenix Shell Configuration\n// This file is evaluated as ECMAScript by bsh on startup.\n
+// Global PATH - all standard binary directories
+if (!env(\"PATH\")) { env(\"PATH\", \"/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/bin\"); }\n
+// Home directory\nif (!env(\"HOME\")) { env(\"HOME\", \"/root\"); }\n
+// Shell identification\nenv(\"SHELL\", \"/bin/bsh\");\n\n// Hostname\nenv(\"HOSTNAME\", \"breenix\");\n";
+        let greeting = format!("{QUIET}\n// Greeting\nconsole.log(\"Welcome to Breenix OS\");\n");
+        for (edit, conflicts) in [("", vec![]), ("alias(\"ll\", \"ls -l\");\n", vec!["bshrc"])] {
+            let tree = persistent_tree("next", include_bytes!("service-tables/x86_64"));
+            let factory = tree.0.join("usr/share/factory/etc/resolv.conf");
+            std::os::unix::fs::symlink("/proc/net/pnp", &factory).unwrap();
+            tree.factory("bshrc", QUIET.as_bytes());
+            let installed = greeting.clone() + edit;
+            tree.put("etc/bshrc", installed.as_bytes());
+            assert_eq!(prepare(&tree.0).unwrap().conflicts, conflicts);
+            assert_eq!(tree.read("etc/bshrc"), if edit.is_empty() { QUIET.as_bytes() } else { installed.as_bytes() });
+        }
+    }
+
     #[test]
     fn a_second_upgrade_replaces_a_default_only_the_record_knows() {
         // The first persistent boot installs a table no history lists.

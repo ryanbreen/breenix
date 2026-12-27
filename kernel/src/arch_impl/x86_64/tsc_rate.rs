@@ -82,3 +82,58 @@ pub fn choose(measured_hz: u64, stated: Option<Stated>) -> Stated {
         },
     }
 }
+
+/// The ACPI power-management timer's fixed rate, in Hz (ACPI 6.5, 4.8.3.3).
+pub const PM_TIMER_HZ: u64 = 3_579_545;
+
+/// One reading of the PM timer: its count, the TSC in the middle of the read, and the
+/// cycles that the read took.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PmReading {
+    pub count: u32,
+    pub at: u64,
+    pub width: u64,
+}
+
+/// The TSC rate that the PM timer gives, and how far off it can be.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PmRate {
+    pub hz: u64,
+    pub within_ppm: u64,
+}
+
+/// The TSC rate between two readings of the PM timer, or none when it did not count.
+/// `about_hz` says how often the timer started over: with 24 bits it does each 4.7 s.
+pub fn by_pm_timer(start: PmReading, end: PmReading, wide: bool, about_hz: u64) -> Option<PmRate> {
+    let range = 1u64 << if wide { 32 } else { 24 };
+    let span = end.at.checked_sub(start.at).filter(|&span| span != 0)?;
+    let seen = u64::from(end.count.wrapping_sub(start.count)) % range;
+    let expected = (u128::from(span) * u128::from(PM_TIMER_HZ) / u128::from(about_hz.max(1))) as u64;
+    let counted = seen + (expected + range / 2).saturating_sub(seen) / range * range;
+    if counted == 0 {
+        return None;
+    }
+    // The timer was read somewhere in each read, and it moves in steps.
+    let unsure = (start.width + end.width) / 2 + about_hz / PM_TIMER_HZ;
+    Some(PmRate {
+        hz: (u128::from(span) * u128::from(PM_TIMER_HZ) / u128::from(counted)) as u64,
+        within_ppm: (u128::from(unsure) * 1_000_000).div_ceil(u128::from(span)) as u64,
+    })
+}
+
+/// How many cycles after `start` a second reading gives the rate within 10 ppm: at most a second.
+pub fn pm_span(start: PmReading, about_hz: u64) -> u64 {
+    (start.width + about_hz / PM_TIMER_HZ).saturating_mul(100_000).min(about_hz)
+}
+
+/// The most that a hypervisor's rate is corrected by, in ppm. When the PM timer is farther from
+/// it, one of the two is not what it says.
+pub const MOST_CORRECTED_PPM: u64 = 1000;
+
+/// The rate for the clock of a virtual machine whose hypervisor `reported` one. The measured
+/// rate takes its place when they are more than twice the measurement's bound apart, because
+/// the reported one is then farther off than the measured one can be.
+pub fn correct(reported: u64, measured: PmRate) -> u64 {
+    let apart = ppm_apart(measured.hz, reported);
+    if apart > 2 * measured.within_ppm && apart <= MOST_CORRECTED_PPM { measured.hz } else { reported }
+}

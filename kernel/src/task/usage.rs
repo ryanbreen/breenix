@@ -1,5 +1,5 @@
 //! Accounting shared by procfs, sysinfo(2), getrusage(2) and wait4(2).
-use super::accounting::{self, decay, Usage};
+use super::accounting::{decay, sample_at, Usage};
 use super::cpu_time::{Clock, Mode};
 use crate::tracing::counter::TraceCounter;
 use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -119,15 +119,17 @@ pub struct Tasks {
     pub running: u64,
     pub total: u64,
     pub blocked: u64,
-    /// The load sampler's own wake, or 0 for a count of what runs now.
-    pub woken_with: u64,
+    /// When the timer woke the load sampler, or 0 for a count of what runs now.
+    pub sampler_woken: u64,
 }
 impl Tasks {
     pub fn count(&mut self, t: &super::thread::Thread) {
         use super::thread::ThreadState::*;
         match t.state {
             Terminated => return,
-            Running | Ready if accounting::one_tick(self.woken_with, t.signals.usage.timer_woken.load(Relaxed)) => {}
+            // The sampler, and what the same pass over the deadlines woke: it ran no moment before.
+            Running | Ready if self.sampler_woken != 0
+                && self.sampler_woken == t.signals.usage.timer_woken.load(Relaxed) => {}
             Running | Ready => self.running += 1,
             BlockedOnIO if t.uninterruptible_io => self.blocked += 1,
             _ => {}
@@ -140,25 +142,28 @@ static LOAD: crate::sync::IrqSpinLock<[u64; 3]> = crate::sync::IrqSpinLock::new(
 pub fn loads() -> [u64; 3] {
     *LOAD.lock()
 }
-/// The reclamation thread keeps the five-second phase across late passes.
-/// Sample the run queues outside the load lock.
-pub fn sample(next: &mut u64) {
-    let now = crate::time::get_monotonic_time_ns().0;
-    if now < *next {
-        return;
+/// The reclamation thread takes sample `next` when it is due, and gets the time of the one
+/// after it. Sample the run queues outside the load lock.
+///
+/// A timer interrupt wakes each thread whose time has come since the last one, and most of them
+/// run for microseconds. They would be in the sample of a thread that wakes with them, so it
+/// leaves them out. A thread that computes is still in the samples: they are at places in the
+/// tick, the second, and the five seconds that change (`sample_at`), so it seldom wakes with one.
+pub fn sample(next: &mut u64) -> u64 {
+    let (seconds, nanos) = crate::time::get_monotonic_time_ns();
+    let now = seconds * 1_000_000_000 + nanos;
+    if now >= sample_at(*next) {
+        let sampler_woken = super::thread::current_thread_signals()
+            .map_or(0, |signals| signals.usage.timer_woken.load(Relaxed));
+        let tasks = super::scheduler::task_counts(Tasks { sampler_woken, ..Tasks::default() });
+        let mut values = loads();
+        while now >= sample_at(*next) {
+            values = decay(values, tasks.running + tasks.blocked);
+            *next += 1;
+        }
+        *LOAD.lock() = values;
     }
-    // The tick that woke this thread woke others that were due, which run for microseconds
-    // and would be in each sample: count what already ran when the tick came.
-    let woken_with = super::thread::current_thread_signals()
-        .map_or(0, |signals| signals.usage.timer_woken.load(Relaxed));
-    let tasks = super::scheduler::task_counts(Tasks { woken_with, ..Tasks::default() });
-    let active = tasks.running + tasks.blocked;
-    let mut values = loads();
-    while now >= *next {
-        values = decay(values, active);
-        *next += 5;
-    }
-    *LOAD.lock() = values;
+    sample_at(*next)
 }
 
 /// A schedule decision that keeps the same thread is not a switch.

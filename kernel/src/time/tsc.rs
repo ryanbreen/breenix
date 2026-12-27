@@ -38,6 +38,12 @@ pub fn calibrate() {
     hal_timer::calibrate()
 }
 
+/// Correct the rate that KVM reports by the time since `calibrate`, before anything keeps it.
+#[cfg(target_arch = "x86_64")]
+pub fn correct_rate() {
+    hal_timer::correct_rate()
+}
+
 /// Check if TSC has been calibrated
 #[inline]
 #[allow(dead_code)] // Used in tests (conditionally compiled)

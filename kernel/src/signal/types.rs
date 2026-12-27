@@ -345,7 +345,7 @@ pub struct ThreadUsage {
     pub idle: AtomicBool,
     pub admitted: AtomicBool,
     pub blocked_out: AtomicBool,
-    /// When a passed deadline last made the thread ready, in monotonic nanoseconds.
+    /// The time of the pass over the deadlines that last woke the thread, in monotonic nanoseconds.
     pub timer_woken: AtomicU64,
 }
 impl ThreadUsage {
