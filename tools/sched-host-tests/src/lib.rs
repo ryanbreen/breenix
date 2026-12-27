@@ -1,3 +1,5 @@
+#![feature(allocator_api)]
+
 #[cfg(test)]
 extern crate alloc;
 
@@ -30,6 +32,7 @@ pub mod window_pin;
 #[cfg(test)]
 mod task {
     pub use crate::window_pin;
+    pub use crate::fallible;
     pub mod park {
         pub fn arrive_timeout(_: &mut crate::queue::Thread) {
             panic!("fixture has no timed I/O wait");
@@ -62,6 +65,18 @@ mod deadline_heap;
 
 #[cfg(test)]
 mod queue;
+
+#[cfg(test)]
+#[allow(dead_code)] // The list of terminated threads uses two items of it.
+#[path = "../../../kernel/src/task/fallible.rs"]
+pub mod fallible;
+
+#[cfg(test)]
+#[path = "../../../kernel/src/task/scheduler/retired.rs"]
+mod retired;
+
+#[cfg(test)]
+mod retired_check;
 
 #[cfg(test)]
 #[allow(dead_code)] // The host fixture only drives publication and drain.

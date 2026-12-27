@@ -13,6 +13,7 @@ use crate::wake_inbox::{WakeInbox, WakeNode};
 pub(super) const MAX_CPUS: usize = 4;
 const TID: u64 = 1;
 const OTHER_TID: u64 = 2;
+const FIRST_SLEEPER: u64 = 10;
 const WAKE_IO: u64 = 1;
 const WAKE_GENERIC: u64 = 2;
 const WAKE_SIGNAL: u64 = 4;
@@ -121,6 +122,8 @@ pub(super) struct Scheduler {
     cpu_state: [CpuSchedulerState; MAX_CPUS],
     timer_heap: TimerHeap,
     subject: Option<Thread>,
+    /// CPU 0's other threads, from `FIRST_SLEEPER` on.
+    sleepers: Vec<Thread>,
 }
 
 mod scheduler {
@@ -179,8 +182,10 @@ fn least_loaded(prefer: usize) -> usize {
     prefer
 }
 
-fn place(_: &mut Held, _: Option<&mut Held>, _: u64, _: usize, _: bool, _: bool) -> Option<usize> {
-    panic!("timer subject is still current on its owner");
+fn place(local: &mut Held, _: Option<&mut Held>, tid: u64, _: usize, _: bool, _: bool) -> Option<usize> {
+    assert!(tid >= FIRST_SLEEPER, "timer subject is still current on its owner");
+    local.enqueue(tid, false);
+    Some(local.cpu)
 }
 
 fn request_resched(cpu: usize) {
@@ -214,10 +219,17 @@ fn send_sgi_outside_scheduler_lock(sgi: u32, cpu: usize) {
 }
 
 fn set_owner(tid: u64, cpu: usize) {
+    if tid >= FIRST_SLEEPER {
+        assert_eq!(cpu, 0);
+        return;
+    }
     OWNERS[tid as usize].store(cpu, Ordering::Release);
 }
 
 fn owner(tid: u64) -> Option<usize> {
+    if tid >= FIRST_SLEEPER {
+        return Some(0);
+    }
     let cpu = OWNERS[tid as usize].load(Ordering::Acquire);
     if let Some(destination) = MIGRATE_ON_LOOKUP.take() {
         // Hold both owners in the fixture before completing the move and
@@ -352,6 +364,10 @@ include!(concat!(env!("OUT_DIR"), "/queue_operations.rs"));
 impl Held {
     fn thread(&mut self, tid: u64) -> Option<&mut Thread> {
         assert!(RQ_LOCKS[self.cpu].is_locked());
+        if tid >= FIRST_SLEEPER {
+            // SAFETY: CPU 0 owns every sleeper, and its lock is held.
+            return unsafe { (&mut (*self.sched).sleepers).get_mut((tid - FIRST_SLEEPER) as usize) };
+        }
         if tid != TID || owner(tid) != Some(self.cpu) {
             return None;
         }
@@ -504,6 +520,53 @@ fn peer_expiry_skips_future_timer_and_wakes_claimed_due_timer() {
         assert!(thread.state == ThreadState::Ready);
         assert_eq!(thread.wake_time_ns, None);
         assert!(!thread.blocked_in_syscall);
+    });
+}
+
+/// Any number of threads can sleep to one moment. A pass runs with interrupts
+/// masked and looks through the ready queue for each thread it wakes, so it
+/// wakes a bounded number and asks for another pass while some are left.
+#[test]
+fn a_pass_wakes_a_bounded_number_of_threads_that_slept_to_one_moment() {
+    const SLEEPERS: u64 = 4_000;
+    const DEADLINE: u64 = 2_000_000;
+    fixture(|| {
+        let mut runner = Dispatch::try_local(0).unwrap();
+        // SAFETY: the fixture's scheduler is live and CPU 0's lock is held.
+        unsafe {
+            let sched = &mut *LIVE.load(Ordering::Acquire);
+            sched.per_cpu_queues[0].reserve(SLEEPERS as usize);
+            sched.sleepers.extend((0..SLEEPERS).map(|_| Thread {
+                state: ThreadState::BlockedOnTimer,
+                cpu_affinity: None,
+                owner_pid: None,
+                wake_time_ns: Some(DEADLINE),
+                blocked_in_syscall: true,
+                timer_pop: None,
+            }));
+        }
+        runner.0.heap().reserve_total(SLEEPERS as usize).unwrap();
+        for tid in FIRST_SLEEPER..FIRST_SLEEPER + SLEEPERS {
+            runner.0.heap().push(Reverse((DEADLINE, tid)), |_, _| true);
+        }
+        drop(runner);
+
+        NOW_NS.set(DEADLINE);
+        let mut passes = 0;
+        // Each tick finds the deadline of those left still published.
+        while claim_due(0, DEADLINE, DEADLINE + 1_000_000) {
+            let mut runner = Dispatch::try_local(0).unwrap();
+            let before = runner.0.queue().len();
+            expire_timers(&mut runner.0);
+            let woken = runner.0.queue().len() - before;
+            assert!((1..=100).contains(&woken), "one pass woke {woken} threads");
+            passes += 1;
+        }
+        assert!(passes > 1);
+        let mut runner = Dispatch::try_local(0).unwrap();
+        let mut woken: Vec<u64> = runner.0.queue().drain(..).collect();
+        woken.sort_unstable();
+        assert!(woken.into_iter().eq(FIRST_SLEEPER..FIRST_SLEEPER + SLEEPERS));
     });
 }
 

@@ -3837,12 +3837,10 @@ impl ProcessManager {
     /// stale values from the last context switch. PROCESS_MANAGER held.
     ///
     /// NOTE: No logging in this function's own body — it runs under the PM
-    /// lock (#745 precheck C9). x86's PM lock is a bare spinlock, and
-    /// `check_need_resched_and_switch` refuses to dispatch ANY thread while
-    /// it is held (`context_switch.rs`'s `try_manager()` fallback), so a
-    /// thread that blocks on the logger lock while holding PM here can
-    /// deadlock permanently if the logger's actual holder was preempted and
-    /// can never be rescheduled to release it. Use tracing events instead
+    /// lock (#745 precheck C9): a line holds that lock, and so every other
+    /// fork, for as long as the port takes to write it. It cannot deadlock.
+    /// Each lock on the way to the port is only tried, or held with interrupts
+    /// masked, so its holder is not preempted. Use tracing events instead
     /// (mirrors the ARM64 `finish_fork`'s own identical invariant below).
     /// claim-lint:ok: scope and residue both stated below and filed as #756.
     ///
@@ -3936,8 +3934,8 @@ impl ProcessManager {
         scheduler_copy: bool,
     ) -> Result<(ProcessId, Option<Thread>), &'static str> {
         // NOTE: No logging in this function — it runs under PM lock which disables
-        // interrupts on ARM64. Acquiring the logger lock here can deadlock if another
-        // thread was preempted while holding it. Use tracing events instead.
+        // interrupts on ARM64, and a line keeps both for as long as the port takes to
+        // write it. Use tracing events instead.
         let undo = core::mem::replace(&mut fork.undo, SharedUndo(None));
         let (_claim, ended) = self.end_fork_copy(fork, copied, abandoned);
         let (parent_pid, child_pid, parent_thread, child_process, memory) = ended?;
@@ -3982,7 +3980,7 @@ impl ProcessManager {
         use crate::memory::arch_stub::VirtAddr;
 
         // NOTE: No logging in this function — runs under PM lock (interrupts disabled
-        // on ARM64). Logger lock contention = permanent single-CPU deadlock.
+        // on ARM64, for as long as a line takes to write).
 
         // Room for the child's row and in the parent's children, before the
         // parent's table is borrowed for the copy below (E1-13).
@@ -4124,12 +4122,7 @@ impl ProcessManager {
     ///
     /// NOTE: No logging in this function's own body — it runs under the PM
     /// lock (#745 precheck C9, mirrors `complete_fork_aarch64`'s own
-    /// identical invariant above). x86's PM lock is a bare spinlock and
-    /// `check_need_resched_and_switch` refuses to dispatch ANY thread while
-    /// it is held, so a thread that blocks on the logger lock while holding
-    /// PM here can deadlock permanently if the logger's actual holder was
-    /// preempted and can never be rescheduled to release it. Use tracing
-    /// events instead.
+    /// identical invariant above, and its reason). Use tracing events instead.
     /// claim-lint:ok: scope and residue both stated below and filed as #756.
     ///
     /// Two disclosures about the REGION, which the body's own cleanliness

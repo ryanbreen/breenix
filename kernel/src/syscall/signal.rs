@@ -1863,9 +1863,13 @@ pub fn sys_alarm(seconds: u64) -> SyscallResult {
         it_interval: crate::signal::Timeval::zero(),
         it_value: crate::signal::Timeval::from_micros(seconds.saturating_mul(1_000_000)),
     };
-    let old = timers.real.set_value(&value, crate::signal::monotonic_micros());
-    crate::task::scheduler::register_signal_timers(&timers, &cpu);
-    SyscallResult::Ok(old.it_value.to_micros().div_ceil(1_000_000))
+    let old = crate::task::scheduler::change_signal_timers(&timers, &cpu, seconds != 0, || {
+        timers.real.set_value(&value, crate::signal::monotonic_micros())
+    });
+    match old {
+        Ok(old) => SyscallResult::Ok(old.it_value.to_micros().div_ceil(1_000_000)),
+        Err(errno) => SyscallResult::Err(errno),
+    }
 }
 
 /// The calling process's interval timers and the CPU account they count.
@@ -2035,11 +2039,14 @@ pub fn sys_setitimer(which: i32, new_value: u64, old_value: u64) -> SyscallResul
     let now = timer_clock(&cpu, which);
     let timer = timers.timer(which);
     let old_itimerval = if let Some(new_val) = new_itimerval {
-        timer.set_value(&new_val, now)
+        let arms = !new_val.is_disabled();
+        match crate::task::scheduler::change_signal_timers(&timers, &cpu, arms, || timer.set_value(&new_val, now)) {
+            Ok(old) => old,
+            Err(errno) => return SyscallResult::Err(errno),
+        }
     } else {
         timer.get_value(now)
     };
-    crate::task::scheduler::register_signal_timers(&timers, &cpu);
 
     // Write old value to userspace (if requested)
     if old_value != 0 {

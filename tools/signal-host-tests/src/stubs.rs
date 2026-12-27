@@ -60,6 +60,17 @@ pub mod task {
         #[derive(Default)]
         pub struct CommandName;
     }
+    pub mod thread {
+        /// The CPU time that a process's threads are charged.
+        #[derive(Default)]
+        pub struct CpuAccount;
+
+        impl CpuAccount {
+            pub fn split_ns(&self) -> (u64, u64) {
+                (0, 0)
+            }
+        }
+    }
 }
 
 pub mod ipc {
@@ -70,9 +81,17 @@ pub mod ipc {
 }
 
 pub mod time {
-    /// The monotonic clock, held at its epoch.
+    thread_local! {
+        /// The monotonic clock, at its epoch until a test moves it.
+        pub static NOW_NS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+    }
+
     pub fn get_monotonic_time_ns() -> (u64, u64) {
-        (0, 0)
+        (NOW_NS.get() / 1_000_000_000, NOW_NS.get() % 1_000_000_000)
+    }
+
+    pub mod timer {
+        pub const MS_PER_TICK: u64 = 1;
     }
 
     pub mod tsc {
@@ -86,10 +105,10 @@ pub mod time {
     }
 }
 
-/// Unarmed POSIX timers.
+/// POSIX timers without clocks, which count what is read of them.
 pub mod timers {
     use crate::signal::types::{SigInfo, ThreadSignals};
-    use alloc::sync::Arc;
+    use alloc::{sync::Arc, vec::Vec};
 
     pub const SI_TIMER: i32 = -2;
 
@@ -111,16 +130,68 @@ pub mod timers {
         }
     }
 
+    pub struct Now;
+
+    impl Now {
+        pub fn read(_process_cpu: u64) -> Self {
+            Self
+        }
+    }
+
+    pub fn retry_job_control() {}
+
+    /// Timers that expire at the next pass: the thread that each names, and its
+    /// signal.
     #[derive(Default)]
-    pub struct PosixTimers;
+    pub struct PosixTimers {
+        pub due: spin::Mutex<Vec<(Option<u64>, u32)>>,
+        /// Timers that are not armed.
+        pub idle: core::sync::atomic::AtomicUsize,
+    }
+
+    std::thread_local! {
+        /// Timers read by looks through whole tables.
+        pub static TIMERS_READ: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    }
 
     impl PosixTimers {
         pub fn take_next_due(&self, _thread: &ThreadSignals) -> Option<(u32, SigInfo, bool, Arc<TimerSignal>)> {
             None
         }
-        pub fn try_disarm_all(&self) {}
+        pub fn try_disarm_all(&self) {
+            self.due.lock().clear();
+        }
         pub fn is_active(&self) -> bool {
+            !self.due.lock().is_empty() || self.look()
+        }
+        pub fn count(&self) -> usize {
+            self.due.lock().len() + self.idle.load(core::sync::atomic::Ordering::Relaxed)
+        }
+        /// A look through the table as the kernel's makes one, which finds nothing.
+        fn look(&self) -> bool {
+            TIMERS_READ.set(TIMERS_READ.get() + self.count());
             false
+        }
+        pub fn counts_cpu(&self) -> bool {
+            self.is_active() && self.look()
+        }
+        pub fn next_check_ns(&self, _now: &Now) -> u64 {
+            self.look();
+            u64::MAX
+        }
+        pub fn expire<'a>(&self, _now: &Now, mut pick: impl FnMut(Option<u64>, u32) -> Option<&'a ThreadSignals>) -> bool {
+            // One look for the due timers, and one to count the armed again.
+            self.look();
+            self.look();
+            let mut due = false;
+            for (thread, sig) in self.due.lock().drain(..) {
+                if let Some(recipient) = pick(thread, sig) {
+                    let mask = crate::signal::constants::sig_mask(sig);
+                    recipient.posix_pending.fetch_or(mask, core::sync::atomic::Ordering::Release);
+                    due = true;
+                }
+            }
+            due
         }
     }
 }

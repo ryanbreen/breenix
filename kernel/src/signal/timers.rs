@@ -3,7 +3,7 @@
 //!
 //! A process's timers live beside its interval timers in `IntervalTimers`,
 //! which every thread of the process shares and which the scheduler visits on
-//! its tick while any timer in it is armed (`Scheduler::wake_signal_timers`).
+//! its tick while any timer in it is armed (`scheduler/timer_groups.rs`).
 //! On expiry the scheduler moves the deadline on by the interval. For a timer
 //! that notifies by signal it then either marks the timer's signal due for one
 //! recipient thread or, while that signal is still pending, counts the
@@ -147,6 +147,8 @@ pub struct PosixTimers {
     table: spin::Mutex<Table>,
     /// Timers with a deadline, so an idle table costs the scheduler one load.
     armed: AtomicUsize,
+    /// Timers in the table, armed or not.
+    count: AtomicUsize,
 }
 
 /// The clock IDs timer_create accepts.
@@ -171,14 +173,16 @@ impl PosixTimers {
     }
 
     /// How many timers the process holds: each counts against its user's
-    /// RLIMIT_SIGPENDING, as the signal it may have queued.
+    /// RLIMIT_SIGPENDING, as the signal it may have queued, and each is looked
+    /// at when the scheduler visits the table.
     pub fn count(&self) -> usize {
-        self.table.lock().timers.len()
+        self.count.load(Ordering::Acquire)
     }
 
     fn recount(&self, table: &Table) {
         let armed = table.timers.iter().filter(|t| t.deadline != 0).count();
         self.armed.store(armed, Ordering::Release);
+        self.count.store(table.timers.len(), Ordering::Release);
     }
 
     /// Create a timer on `clock`, telling of its expiry as `notify` with
@@ -218,6 +222,7 @@ impl PosixTimers {
             deadline: 0,
             interval: 0,
         });
+        self.recount(&table);
         Ok(id)
     }
 

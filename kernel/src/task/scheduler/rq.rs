@@ -1039,7 +1039,9 @@ fn push_deadline(local: &mut Held, entry: core::cmp::Reverse<(u64, u64)>) {
 
 /// Expire the deadlines due in `source`'s heap (`local` itself when `source` is
 /// None): `Scheduler::wake_expired_timers` for the threads one CPU owns.
-fn expire_heap(local: &mut Held, mut source: Option<&mut Held>, now: u64) {
+/// Stops once `work` is used up; the heap's minimum, which its CPU publishes
+/// with the lock, then asks for another pass.
+fn expire_heap(local: &mut Held, mut source: Option<&mut Held>, now: u64, work: &mut usize) {
     loop {
         let held: &mut Held = match source.as_deref_mut() {
             Some(source) => source,
@@ -1048,14 +1050,16 @@ fn expire_heap(local: &mut Held, mut source: Option<&mut Held>, now: u64) {
         let Some(&Reverse((wake_time, tid))) = held.heap().peek() else {
             break;
         };
-        if wake_time > now {
+        if wake_time > now || *work == 0 {
             break;
         }
         held.heap().pop();
+        *work -= 1;
         note_timer_pop(held, wake_time, tid);
         if !timer_entry_live(held, wake_time, tid) {
             continue;
         }
+        *work = work.saturating_sub(WAKE_WORK);
         let current_here = held.state().current_thread == Some(tid);
         let queued_len = held.queue().len() as u32;
         let Some(thread) = held.thread(tid) else {
@@ -1129,6 +1133,13 @@ fn expire_heap(local: &mut Held, mut source: Option<&mut Held>, now: u64) {
     }
 }
 
+/// Entries that one pass over the timer heaps takes at most, and how many of
+/// them a wake counts for: it looks through the ready queue. A pass runs with
+/// interrupts masked, and a program decides how many of its threads sleep to
+/// one deadline.
+const EXPIRY_WORK: usize = 512;
+const WAKE_WORK: usize = 8;
+
 /// Expire this CPU's due deadlines, and those of every other CPU whose lock
 /// is free now: a sleep is woken by the first pass on any CPU after its
 /// deadline, as with one heap, and a stopped vCPU's sleepers run on a CPU
@@ -1137,7 +1148,8 @@ fn expire_heap(local: &mut Held, mut source: Option<&mut Held>, now: u64) {
 /// can advance the heap between the summary read and lock acquisition.
 pub(super) fn expire_timers(local: &mut Held) {
     let now = now_ns();
-    expire_heap(local, None, now);
+    let mut work = EXPIRY_WORK;
+    expire_heap(local, None, now, &mut work);
     for cpu in 0..MAX_CPUS {
         if cpu == local.cpu {
             continue;
@@ -1156,7 +1168,7 @@ pub(super) fn expire_timers(local: &mut Held) {
         if let Some(mut remote) = try_remote(cpu) {
             let due = remote.heap().peek().is_some_and(|entry| entry.0 .0 <= now);
             if due {
-                expire_heap(local, Some(&mut remote), now);
+                expire_heap(local, Some(&mut remote), now, &mut work);
             }
         }
     }
@@ -2568,25 +2580,13 @@ pub(super) fn reclaim(scheduler: &mut Scheduler) -> alloc::vec::Vec<Box<Thread>>
             }
         }
     }
-    scheduler.retirement_grace.retain(|grace| dead.contains(&grace.thread_id));
-    for &tid in dead.iter() {
-        if !scheduler.retirement_grace.iter().any(|grace| grace.thread_id == tid) {
-            push_reserved(&mut scheduler.retirement_grace, super::RetirementGrace {
-                thread_id: tid,
-                after_epoch: super::retirement_grace_target(),
-            });
-        }
-    }
+    scheduler.retirement_grace.list(&mut dead, super::retirement_grace_target());
     let me = super::current_cpu_id_raw();
     for &tid in dead.iter() {
         if reclaimed.len() == RECLAIM_BATCH {
             break;
         }
-        let elapsed = scheduler
-            .retirement_grace
-            .iter()
-            .find(|grace| grace.thread_id == tid)
-            .is_some_and(|grace| super::retirement_grace_elapsed(&grace.after_epoch));
+        let elapsed = scheduler.retirement_grace.fence(tid).is_some_and(super::retirement_grace_elapsed);
         if !elapsed || LEAVING_STACK.iter().any(|leaving| leaving.load(Ordering::Acquire) == tid) {
             continue;
         }
@@ -2619,7 +2619,7 @@ pub(super) fn reclaim(scheduler: &mut Scheduler) -> alloc::vec::Vec<Box<Thread>>
         held.remove_from_ready_queue(tid);
         remove(tid);
         drop(held);
-        scheduler.retirement_grace.retain(|grace| grace.thread_id != tid);
+        scheduler.retirement_grace.forget(&[tid]);
         push_reserved(&mut reclaimed, scheduler.threads.remove(at));
     }
     let reclaimed_count = reclaimed.len();
@@ -2837,15 +2837,18 @@ pub(super) fn charge_account(account: &alloc::sync::Arc<crate::task::thread::Cpu
     });
 }
 
-/// Charge the open run interval of every runnable thread that receives the
-/// timers at `group` (`group_of`).
-#[cfg(target_arch = "x86_64")]
-pub(super) fn charge_group(group: usize) {
-    each_runnable(|thread| {
-        if group_of(thread) == group {
+/// Charge the open run interval of the thread each CPU runs, before a pass
+/// reads the accounts that CPU-time timers count.
+pub(super) fn charge_running() {
+    for cpu in 0..online() {
+        let Some(mut held) = (0..OWNER_TRIES).find_map(|_| try_remote(cpu)) else {
+            continue;
+        };
+        let running = held.state().current_thread;
+        if let Some(thread) = running.and_then(|tid| held.thread(tid)) {
             thread.charge_timer_cpu();
         }
-    });
+    }
 }
 
 /// Charge the running threads of process row `pid` (`charge_process_cpu`).
@@ -2859,44 +2862,10 @@ pub(super) fn charge_pid(pid: u64) {
     });
 }
 
-/// Whether a thread that receives the timers at `group` has not terminated.
-#[cfg(target_arch = "x86_64")]
-pub(super) fn group_has_live_thread(group: usize) -> bool {
-    INDEX.iter().any(|slot| {
-        live_key(slot.key.load(Ordering::Acquire))
-            && slot.group.load(Ordering::Acquire) == group
-            && slot.flags.load(Ordering::Acquire) & DEAD == 0
-    })
-}
-
-/// The thread that receives a timer signal `bit` sent to the process whose
-/// timers are at `group`: the first that does not block it or waits for it,
-/// else the first (`Scheduler::wake_signal_timers`). Read through `pin`.
-#[cfg(target_arch = "x86_64")]
-pub(super) fn group_recipient(pin: &Pin, group: usize, bit: u64) -> Option<u64> {
-    let mut first = None;
-    for slot in INDEX.iter() {
-        let key = slot.key.load(Ordering::Acquire);
-        if !live_key(key) || slot.group.load(Ordering::Acquire) != group || slot.flags.load(Ordering::Acquire) & DEAD != 0 {
-            continue;
-        }
-        let tid = key - 1;
-        let Some(thread) = pin.thread(tid) else {
-            continue;
-        };
-        let signals = &thread.signals;
-        if (!signals.blocked.load(Ordering::Relaxed) | signals.wait_set.load(Ordering::Acquire)) & bit != 0 {
-            return Some(tid);
-        }
-        first.get_or_insert(tid);
-    }
-    first
-}
-
 /// Each thread that receives the timers at `group`, with its signal state,
-/// read through `pin`.
+/// read through `pin`. Returns how many entries of the index it read.
 #[cfg(target_arch = "x86_64")]
-pub(super) fn each_of_group<'a>(pin: &'a Pin, group: usize, mut f: impl FnMut(u64, &'a crate::signal::ThreadSignals)) {
+pub(super) fn each_of_group<'a>(pin: &'a Pin, group: usize, mut f: impl FnMut(u64, &'a crate::signal::ThreadSignals)) -> usize {
     for slot in INDEX.iter() {
         let key = slot.key.load(Ordering::Acquire);
         if !live_key(key) || slot.group.load(Ordering::Acquire) != group || slot.flags.load(Ordering::Acquire) & DEAD != 0 {
@@ -2906,6 +2875,7 @@ pub(super) fn each_of_group<'a>(pin: &'a Pin, group: usize, mut f: impl FnMut(u6
             f(key - 1, &thread.signals);
         }
     }
+    INDEX.len()
 }
 
 /// The threads of process row `pid` that have not terminated.
@@ -3215,48 +3185,8 @@ pub(super) fn spinning_end() {
 }
 
 #[cfg(target_arch = "aarch64")]
-pub(super) fn group_has_live_thread(group: usize) -> bool {
-    Pin::new().group_members(group).next().is_some()
-}
-
-#[cfg(target_arch = "aarch64")]
-pub(super) fn each_of_group<'a>(pin: &'a Pin, group: usize, mut f: impl FnMut(u64, &'a crate::signal::ThreadSignals)) {
-    for record in pin.group_members(group) {
-        // SAFETY: pin keeps the record's thread alive; signals is immutable.
-        if let Some(thread) = unsafe { record.thread.load(Ordering::Acquire).as_ref() } {
-            f(record.node.tid(), &thread.signals);
-        }
-    }
-}
-
-#[cfg(target_arch = "aarch64")]
-pub(super) fn group_recipient(pin: &Pin, group: usize, bit: u64) -> Option<u64> {
-    let mut eligible = None;
-    let mut fallback = None;
-    each_of_group(pin, group, |tid, signals| {
-        fallback.get_or_insert(tid);
-        if (!signals.blocked.load(Ordering::Relaxed) | signals.wait_set.load(Ordering::Acquire)) & bit != 0 {
-            eligible.get_or_insert(tid);
-        }
-    });
-    eligible.or(fallback)
-}
-
-#[cfg(target_arch = "aarch64")]
-pub(super) fn charge_group(group: usize) {
-    for cpu in 0..online() {
-        let Some(mut held) = try_remote(cpu) else {
-            continue;
-        };
-        let Some(tid) = held.state().current_thread else {
-            continue;
-        };
-        if let Some(thread) = held.thread(tid) {
-            if super::wake_index::timer_group(thread) == group {
-                thread.charge_timer_cpu();
-            }
-        }
-    }
+pub(super) fn each_of_group<'a>(pin: &'a Pin, group: usize, f: impl FnMut(u64, &'a crate::signal::ThreadSignals)) -> usize {
+    pin.each_of_group(group, f)
 }
 
 #[cfg(target_arch = "x86_64")]
