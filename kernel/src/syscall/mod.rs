@@ -764,7 +764,9 @@ pub fn send_back(end: u64) -> u64 {
         .map_or(end - crate::signal::types::CALL_BYTES, |thread| thread.send_back(end))
 }
 
-/// Match the IDT entry alias used when the kernel is linked in low memory.
+/// The address of an entry path in every process's page tables. The loader puts
+/// the kernel in entries of the top-level table that each process's table copies.
+/// One that it left at its linked address in low memory is reached by its alias.
 #[cfg(target_arch = "x86_64")]
 pub(crate) fn entry_address(address: u64) -> u64 {
     if (0x100000..=0x40000000).contains(&address) {

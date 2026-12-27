@@ -134,39 +134,17 @@ pub fn init_idt() {
         idt.page_fault.set_handler_fn(page_fault_handler);
 
         // Hardware interrupt handlers
-        // Timer interrupt with proper interrupt return path handling
-        // CRITICAL: Use high-half alias for timer entry so it remains accessible after CR3 switch
+        // The entry paths in assembly, at an address that holds in every
+        // process's page tables.
         extern "C" {
             fn timer_interrupt_entry();
             fn reschedule_interrupt_entry();
         }
-        // CRITICAL: Validate each address is in the expected range before
-        // converting it; one outside it keeps its low-half address.
-        let gate_address = |name: &str, low: u64| {
-            if low < 0x100000 || low > 0x40000000 {
-                log::error!("INVALID {} address: {:#x}", name, low);
-                // For now, use the low address directly - it should work since we preserve PML4[0]
-                log::warn!("Using low-half address for {} (temporary workaround)", name);
-                low
-            } else {
-                let high = crate::memory::layout::high_alias_from_low(low);
-                log::info!("{}: low={:#x} -> high={:#x}", name, low, high);
-                high
-            }
-        };
         unsafe {
-            idt[InterruptIndex::Timer.as_u8()].set_handler_addr(VirtAddr::new(gate_address(
-                "timer_interrupt_entry",
-                timer_interrupt_entry as u64,
-            )));
-            idt[RESCHEDULE_VECTOR].set_handler_addr(VirtAddr::new(gate_address(
-                "reschedule_interrupt_entry",
-                reschedule_interrupt_entry as u64,
-            )));
-            idt[RETRY_VECTOR].set_handler_addr(VirtAddr::new(gate_address(
-                "reschedule_interrupt_entry",
-                reschedule_interrupt_entry as u64,
-            )));
+            idt[InterruptIndex::Timer.as_u8()].set_handler_addr(VirtAddr::new(crate::syscall::entry_address(timer_interrupt_entry as u64)));
+            for vector in [RESCHEDULE_VECTOR, RETRY_VECTOR] {
+                idt[vector].set_handler_addr(VirtAddr::new(crate::syscall::entry_address(reschedule_interrupt_entry as u64)));
+            }
         }
         idt[InterruptIndex::Keyboard.as_u8()].set_handler_fn(keyboard_interrupt_handler);
         idt[InterruptIndex::Serial.as_u8()].set_handler_fn(serial_interrupt_handler);
@@ -178,57 +156,15 @@ pub fn init_idt() {
             idt[msi::FIRST_VECTOR + index as u8].set_handler_fn(*entry);
         }
 
-        // System call handler (INT 0x80)
-        // Use assembly handler for proper syscall dispatching
-        // CRITICAL: Use high-half alias for syscall entry so it remains accessible from userspace
+        // System calls (INT 0x80), which user programs may raise.
         extern "C" {
             fn syscall_entry();
         }
         unsafe {
-            // Convert low-half address to high-half alias
-            let syscall_entry_low = syscall_entry as u64;
-
-            // CRITICAL: Validate the address is in expected range before conversion
-            if syscall_entry_low < 0x100000 || syscall_entry_low > 0x40000000 {
-                log::error!("INVALID syscall_entry address: {:#x}", syscall_entry_low);
-                // For now, use the low address directly - it should work since we preserve PML4[0]
-                log::warn!("Using low-half address for syscall entry (temporary workaround)");
-                idt[SYSCALL_INTERRUPT_ID]
-                    .set_handler_addr(x86_64::VirtAddr::new(syscall_entry_low))
-                    .set_privilege_level(x86_64::PrivilegeLevel::Ring3);
-            } else {
-                let syscall_entry_high =
-                    crate::memory::layout::high_alias_from_low(syscall_entry_low);
-                log::info!(
-                    "Syscall entry: low={:#x} -> high={:#x}",
-                    syscall_entry_low,
-                    syscall_entry_high
-                );
-                idt[SYSCALL_INTERRUPT_ID]
-                    .set_handler_addr(x86_64::VirtAddr::new(syscall_entry_high))
-                    .set_privilege_level(x86_64::PrivilegeLevel::Ring3);
-            }
+            idt[SYSCALL_INTERRUPT_ID]
+                .set_handler_addr(VirtAddr::new(crate::syscall::entry_address(syscall_entry as u64)))
+                .set_privilege_level(x86_64::PrivilegeLevel::Ring3);
         }
-
-        // Log IDT gate attributes for verification
-        log::info!("IDT[0x80] gate attributes:");
-        let actual_syscall_addr = syscall_entry as u64;
-        if actual_syscall_addr < 0x100000 || actual_syscall_addr > 0x40000000 {
-            log::info!(
-                "  Handler address: {:#x} (low-half, validation failed)",
-                actual_syscall_addr
-            );
-        } else {
-            let syscall_entry_high =
-                crate::memory::layout::high_alias_from_low(actual_syscall_addr);
-            log::info!(
-                "  Handler address: {:#x} (high-half alias)",
-                syscall_entry_high
-            );
-        }
-        log::info!("  DPL (privilege level): Ring3 (allowing userspace access)");
-        log::info!("  Gate type: Interrupt gate (interrupts disabled on entry)");
-        log::info!("Syscall handler configured with assembly entry point");
 
         // Set up a generic handler for all unhandled interrupts
         for i in 32..=255 {

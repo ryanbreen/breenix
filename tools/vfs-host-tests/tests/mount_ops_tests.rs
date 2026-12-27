@@ -4,6 +4,7 @@ use crate::{
     attrs::{InodeAttrs, MountFlags},
     breenfs::vfs::dirty_heap_bound::sweep_allocation,
     errno::Errno,
+    held_rmdir,
     fs::native_namei::{self, resolve_from, Mount, SharedWorkingDir, Target, WorkingDir},
     mount_ops::{self, Place},
     permissions::Credentials,
@@ -26,12 +27,17 @@ struct Tree {
 
 impl Tree {
     fn new() -> Self {
+        Self::on("tmpfs", |root| Tmpfs::new(root, TmpfsOptions::default(), false).unwrap())
+    }
+
+    /// The same directories on the filesystem that `mount` makes.
+    fn on(kind: &'static str, mount: impl FnOnce(usize) -> Arc<dyn FileSystem>) -> Self {
         let registry_lock = TEST_MOUNTS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let root = registry::allocate_id().unwrap();
-        let fs: Arc<dyn FileSystem> = Tmpfs::new(root, TmpfsOptions::default(), false).unwrap();
+        let fs = mount(root);
         let ino = fs.root().unwrap();
         let entry = registry::MountPoint::new(
-            root, b"/".to_vec(), "tmpfs", RW, registry::Backend::Fs(fs.clone()), ino, None, None,
+            root, b"/".to_vec(), kind, RW, registry::Backend::Fs(fs.clone()), ino, None, None,
         );
         registry::register(entry).unwrap();
         for name in [&b"a"[..], b"b", b"a b"] {
@@ -516,6 +522,71 @@ fn two_procs(tree: &Tree) -> (usize, usize, usize) {
     mount_ops::new_virtual(place, "procfs", RW, b"proc".to_vec()).unwrap();
     let inner = registry::list_mounts().into_iter().map(|(id, ..)| id).max().unwrap();
     (proc, a, inner)
+}
+
+/// rmdir(2) of `path`, with what sys_rmdir remembers of it.
+fn rmdir(caller: &Caller, path: &[u8]) {
+    let at = path.iter().rposition(|&byte| byte == b'/').unwrap();
+    let (parent, name) = (caller.walk(if at == 0 { b"/" } else { &path[..at] }).unwrap(), &path[at + 1..]);
+    let parent = parent.handle().unwrap().clone();
+    let expected = parent.filesystem.lookup(parent.ino, name).unwrap();
+    let attrs = parent.filesystem.getattr(parent.ino).unwrap().attrs;
+    parent.filesystem.remove(parent.ino, name, Remove { directory: true, expected, owner: 0, parent: attrs }).unwrap();
+    crate::fs::vfs::names::record_removal(&parent, expected, name);
+}
+
+// A removed working directory, as a black-box run on Linux shows it: `.` and
+// `..` still lead from it, it has no other entry and no pathname, and
+// /proc/self/cwd shows the last one. #4608.
+#[test]
+fn a_removed_working_directory_still_has_its_dots() {
+    dots_of_a_removed_directory(Tree::new());
+    dots_of_a_removed_directory(Tree::on("breenfs", |root| held_rmdir::mount(&held_rmdir::journalled(), root)));
+}
+
+fn dots_of_a_removed_directory(tree: Tree) {
+    let root = tree.fs.root().unwrap();
+    let a = tree.fs.lookup(root, b"a").unwrap();
+    let d = directory(tree.fs.as_ref(), a, b"d");
+    let caller = Caller::new();
+    assert_eq!(caller.chdir(b"/a/d").unwrap(), b"/a/d");
+    rmdir(&caller, b"/a/d");
+    let found = |path: &[u8]| match caller.walk(path).map(|found| found.target) {
+        Ok(Target::Inode { ino, .. }) => Ok(ino),
+        Ok(_) => Err(0),
+        Err(errno) => Err(errno),
+    };
+    let here = || native_namei::current_working_dir();
+    for path in [&b"."[..], b"./.", b"./"] {
+        assert_eq!(found(path), Ok(d), "{path:?}");
+    }
+    // An open of a directory has a look at the attributes of its own.
+    assert_eq!(tree.fs.getattr_for_directory_open(d).map(|attrs| attrs.nlink), Ok(0));
+    for path in [&b".."[..], b"../", b"./..", b"../../a"] {
+        assert_eq!(found(path), Ok(a), "{path:?}");
+    }
+    assert_eq!(found(b"../.."), Ok(root));
+    for path in [&b"x"[..], b"x/y", b"./x"] {
+        assert_eq!(found(path), Err(ENOENT as u64), "{path:?}");
+    }
+    assert_eq!(native_namei::working_dir_path_bytes(&here()), Err(ENOENT as u64));
+    assert_eq!(native_namei::shown_dir(&here()).unwrap(), b"/a/d (deleted)");
+    assert!(native_namei::may_search(&here(), &Credentials::kernel()).is_ok());
+    assert_eq!(caller.chdir(b"."), Err(ENOENT as u64), "getcwd(3) after a chdir(2) that did its work");
+    // The name is free, and its next directory is another one.
+    let next = directory(tree.fs.as_ref(), a, b"d");
+    assert_eq!((found(b"../d"), found(b".")), (Ok(next), Ok(d)));
+    assert_eq!(caller.chdir(b"..").unwrap(), b"/a");
+    // One whose parent went too, held by nobody, is still a place to be in.
+    // Linux keeps the parent for it, which this kernel does not.
+    caller.chdir(b"/a/d").unwrap();
+    rmdir(&caller, b"/a/d");
+    rmdir(&caller, b"/a");
+    assert_eq!(found(b"."), Ok(next));
+    for path in [&b".."[..], b"../..", b"x"] {
+        assert_eq!(found(path), Err(ENOENT as u64), "{path:?}");
+    }
+    assert_eq!(native_namei::shown_dir(&here()), Err(ENOENT as u64));
 }
 
 // getcwd(3) and `..` in procfs mounted elsewhere than on /proc.
