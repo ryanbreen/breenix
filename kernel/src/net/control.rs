@@ -167,22 +167,27 @@ pub fn private_request(
     }
 }
 
-/// Ask the kernel's DHCP client to release or renew `link`'s lease. The
-/// network worker carries it out; `/proc/breenix/dhcp` shows the result.
+/// Ask the kernel's DHCP clients to release or renew `link`'s leases. The
+/// network worker carries out IPv4's; `/proc/breenix/dhcp` and `dhcp6` show the
+/// results.
 fn dhcp_request(request: u64, link: Link) -> Result<(), i32> {
-    // An interface given a fixed address at boot has no client to ask.
-    if link != Link::Ethernet || !super::uses_dhcp() {
+    if link != Link::Ethernet {
         return Err(EOPNOTSUPP);
     }
-    if request == netdevice::BREENIX_DHCP_RELEASE {
-        dhcp::request(dhcp::Request::Release);
-        return Ok(());
-    }
-    if !super::ethernet_up() {
+    let request = if request == netdevice::BREENIX_DHCP_RELEASE {
+        dhcp::Request::Release
+    } else if super::ethernet_up() {
+        dhcp::Request::Renew
+    } else {
         return Err(ENETDOWN);
+    };
+    // An interface given a fixed address at boot has no client of IPv4 to ask,
+    // and one whose routers name no server has none of IPv6.
+    let v4 = super::uses_dhcp();
+    if v4 {
+        dhcp::request(request);
     }
-    dhcp::request(dhcp::Request::Renew);
-    Ok(())
+    if inet6::dhcp_request(request) || v4 { Ok(()) } else { Err(EOPNOTSUPP) }
 }
 
 fn text(content: &str) -> Result<String, i32> {

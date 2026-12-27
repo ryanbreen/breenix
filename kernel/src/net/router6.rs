@@ -1,10 +1,12 @@
 //! `eth0`'s IPv6 routes: where a packet goes first, as routers tell (RFC 4861
 //! sections 5.2, 6.3, and 8.3, with RFC 4191's router preference) and as set by
-//! hand. Routers also give the link's parameters and the DNS servers (RFC 8106).
+//! hand. Routers also give the link's parameters, and the DNS servers and search
+//! domains (RFC 8106).
 //!
 //! Pure state, with the time passed in as monotonic milliseconds. `ndisc.rs`
 //! holds it and sends the solicitations.
 
+use super::domain::{self, Domain};
 use super::icmpv6;
 use super::ipv6::{self, Addr, Ipv6Packet, MIN_MTU};
 use super::own6::{masked, under, Lifetimes, Mode, FOREVER};
@@ -21,7 +23,13 @@ pub const TARGET_LINK_ADDRESS: u8 = 2;
 const PREFIX_INFORMATION: u8 = 3;
 const MTU: u8 = 5;
 const RDNSS: u8 = 25;
+const DNSSL: u8 = 31;
 pub const OPTION: usize = 8;
+
+// An advertisement's flags (section 4.2): addresses, or the settings alone, come
+// from a DHCPv6 server.
+const MANAGED: u8 = 0x80;
+const OTHER: u8 = 0x40;
 
 // A prefix's flags (section 4.6.2).
 const ON_LINK: u8 = 0x80;
@@ -41,6 +49,7 @@ const REDIRECTS: usize = 8;
 /// Routes set by hand.
 pub const MANUAL: usize = 16;
 pub const SERVERS: usize = 3;
+pub const DOMAINS: usize = 4;
 
 // RFC 4861 section 10, with RFC 7559's backoff in place of a last
 // solicitation: a router that comes up later is found.
@@ -172,10 +181,24 @@ struct Redirect {
     at: u64,
 }
 
+/// A server or a domain that a router told of.
 #[derive(Clone, Copy)]
-struct Server {
-    addr: Addr,
+struct Told<T> {
+    what: T,
     until: u64,
+}
+
+/// `what` is told of until `until`: for a full list, in the place of the one
+/// that ends first.
+fn told<T: Copy + PartialEq>(list: &mut [Option<Told<T>>], what: T, until: u64, now: u64) {
+    if let Some(told) = list.iter_mut().flatten().find(|told| told.what == what) {
+        told.until = until;
+    } else if until > now {
+        let slot = slot(list, |told| told.until);
+        if slot.is_none_or(|told| told.until < until) {
+            *slot = Some(Told { what, until });
+        }
+    }
 }
 
 /// What an advertisement says about addresses and neighbors, for `ndisc.rs`
@@ -186,6 +209,10 @@ pub struct Advertised<'a> {
     /// Neighbor unreachability detection's times, where it gives them.
     pub reachable_ms: Option<u32>,
     pub retrans_ms: Option<u32>,
+    /// Whether a DHCPv6 server has addresses for this host, and whether one has
+    /// other settings.
+    pub managed: bool,
+    pub other: bool,
     options: &'a [u8],
 }
 
@@ -230,7 +257,7 @@ impl PrefixInformation {
 }
 
 /// Whether `addr` can be another host's or a router's.
-fn is_host(addr: &Addr) -> bool {
+pub fn is_host(addr: &Addr) -> bool {
     !(ipv6::is_multicast(addr) || ipv6::is_v4_mapped(addr) || *addr == ipv6::LOOPBACK || *addr == ipv6::UNSPECIFIED)
 }
 
@@ -239,7 +266,8 @@ pub struct Routes {
     prefixes: [Option<Prefix>; PREFIXES],
     redirects: [Option<Redirect>; REDIRECTS],
     manual: [Option<Route>; MANUAL],
-    servers: [Option<Server>; SERVERS],
+    servers: [Option<Told<Addr>>; SERVERS],
+    domains: [Option<Told<Domain>>; DOMAINS],
     /// The hop limit of a packet whose sender did not choose one, and the
     /// link's MTU, once a router gave them.
     pub hop_limit: Option<u8>,
@@ -267,6 +295,7 @@ impl Routes {
             redirects: [None; REDIRECTS],
             manual: [None; MANUAL],
             servers: [None; SERVERS],
+            domains: [None; DOMAINS],
             hop_limit: None,
             mtu: None,
             solicit_at: None,
@@ -358,8 +387,13 @@ impl Routes {
     }
 
     /// The DNS servers routers told of.
-    pub fn servers(&self, now: u64) -> impl Iterator<Item = &Addr> {
-        self.servers.iter().flatten().filter(move |server| now < server.until).map(|server| &server.addr)
+    pub fn servers(&self, now: u64) -> impl Iterator<Item = &Addr> + Clone {
+        self.servers.iter().flatten().filter(move |told| now < told.until).map(|told| &told.what)
+    }
+
+    /// The domains they have names looked for in.
+    pub fn domains(&self, now: u64) -> impl Iterator<Item = &Domain> + Clone {
+        self.domains.iter().flatten().filter(move |told| now < told.until).map(|told| &told.what)
     }
 
     /// Ask for a router, after the random delay of RFC 4861 section 6.3.7.
@@ -395,9 +429,13 @@ impl Routes {
                 }
                 RDNSS if option.len() >= 3 * OPTION => {
                     let until = now.saturating_add(lifetime(word(option, 4)));
-                    for at in (OPTION..option.len() - 15).step_by(16) {
-                        self.server(addr(option, at), until, now);
+                    for server in option[OPTION..].as_chunks().0.iter().filter(|addr| is_host(addr)) {
+                        told(&mut self.servers, *server, until, now);
                     }
+                }
+                DNSSL if option.len() >= 2 * OPTION => {
+                    let until = now.saturating_add(lifetime(word(option, 4)));
+                    domain::list(&option[OPTION..]).for_each(|domain| told(&mut self.domains, domain, until, now));
                 }
                 _ => {}
             }
@@ -408,7 +446,9 @@ impl Routes {
         let seconds = u16::from_be_bytes([message[6], message[7]]);
         self.router(&ip.src, message[5], u64::from(seconds) * 1_000, now);
         let time = |at| Some(word(message, at)).filter(|time| *time != 0);
-        Some(Advertised { mac, reachable_ms: time(8), retrans_ms: time(12), options: area })
+        let says = |flag| message[5] & flag != 0;
+        let (managed, other) = (says(MANAGED), says(OTHER));
+        Some(Advertised { mac, reachable_ms: time(8), retrans_ms: time(12), managed, other, options: area })
     }
 
     fn router(&mut self, addr: &Addr, flags: u8, lifetime: u64, now: u64) {
@@ -448,20 +488,6 @@ impl Routes {
             let slot = slot(&mut self.prefixes, |prefix| prefix.until);
             if slot.is_none_or(|prefix| now >= prefix.until) {
                 *slot = Some(Prefix { addr: given.addr, len: given.len, until });
-            }
-        }
-    }
-
-    fn server(&mut self, addr: Addr, until: u64, now: u64) {
-        if !is_host(&addr) {
-            return;
-        }
-        if let Some(server) = self.servers.iter_mut().flatten().find(|server| server.addr == addr) {
-            server.until = until;
-        } else if until > now {
-            let slot = slot(&mut self.servers, |server| server.until);
-            if slot.is_none_or(|server| server.until < until) {
-                *slot = Some(Server { addr, until });
             }
         }
     }

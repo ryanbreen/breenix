@@ -11,7 +11,7 @@ use crate::net::router6::{Hop, Route, Which};
 use crate::net::{inet6, FRAMES, NOW_MS, OFFLINE};
 use std::sync::atomic::Ordering;
 
-const ROUTER: Addr = [0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+pub(super) const ROUTER: Addr = [0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
 const SECOND: Addr = [0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2];
 const ROUTER_MAC: [u8; 6] = [2, 0, 0, 0, 0, 0x11];
 const SECOND_MAC: [u8; 6] = [2, 0, 0, 0, 0, 0x22];
@@ -37,16 +37,26 @@ fn prefix(addr: Addr, len: u8, flags: u8, valid: u32, preferred: u32) -> Vec<u8>
     option
 }
 
-fn dns(lifetime: u32, servers: &[Addr]) -> Vec<u8> {
+pub(super) fn dns(lifetime: u32, servers: &[Addr]) -> Vec<u8> {
     let mut option = vec![25, 1 + 2 * servers.len() as u8, 0, 0];
     option.extend_from_slice(&lifetime.to_be_bytes());
     servers.iter().for_each(|server| option.extend_from_slice(server));
     option
 }
 
+/// A search list option (type 31) of `domains`, as DNS writes them.
+pub(super) fn search(lifetime: u32, domains: &[u8]) -> Vec<u8> {
+    let units = 1 + domains.len().div_ceil(8);
+    let mut option = vec![31, units as u8, 0, 0];
+    option.extend_from_slice(&lifetime.to_be_bytes());
+    option.extend_from_slice(domains);
+    option.resize(8 * units, 0);
+    option
+}
+
 /// An advertisement that names a hop limit, flags, and the router's lifetime in
 /// seconds.
-fn advert(hops: u8, flags: u8, lifetime: u16, options: &[&[u8]]) -> Vec<u8> {
+pub(super) fn advert(hops: u8, flags: u8, lifetime: u16, options: &[&[u8]]) -> Vec<u8> {
     let mut message = vec![134, 0, 0, 0, hops, flags];
     message.extend_from_slice(&lifetime.to_be_bytes());
     message.extend_from_slice(&[0; 8]);
@@ -54,7 +64,7 @@ fn advert(hops: u8, flags: u8, lifetime: u16, options: &[&[u8]]) -> Vec<u8> {
     message
 }
 
-fn hear(router: Addr, message: Vec<u8>) {
+pub(super) fn hear(router: Addr, message: Vec<u8>) {
     arrive_icmp(router, ipv6::ALL_NODES, 255, message);
 }
 
@@ -653,6 +663,32 @@ fn a_router_names_dns_servers() {
     assert!(servers().is_empty());
 }
 
+/// RFC 8106 section 5.2: search domains, each for its time, and none that could
+/// write another line into resolv.conf(5).
+#[test]
+fn a_router_names_search_domains() {
+    let _serial = serial();
+    fresh();
+    let domains = || {
+        let mut all = Vec::new();
+        inet6::domains(|domain| all.push(domain.as_str().to_owned()));
+        all
+    };
+    hear(ROUTER, advert(0, 0, 1800, &[&search(600, b"\x04home\x04test\0\x03lan\0")]));
+    assert_eq!(domains(), ["home.test", "lan"]);
+    let long = [&[63][..], &[b'x'; 63]].concat();
+    let longest = [&long.repeat(3)[..], &[61], &[b'y'; 61], &[0]].concat();
+    hear(ROUTER, advert(0, 0, 1800, &[&search(60, &longest)]));
+    assert_eq!(domains()[2].len(), 253);
+    for bad in [&b"\x05a\nb c\0"[..], b"\xc0\x0c", b"\x09cut", &[&long.repeat(3)[..], &[62], &[b'y'; 62], &[0]].concat()] {
+        hear(ROUTER, advert(0, 0, 1800, &[&search(600, bad)]));
+    }
+    assert_eq!(domains().len(), 3);
+    after(60_000);
+    hear(ROUTER, advert(0, 0, 1800, &[&search(0, b"\x03lan\0")]));
+    assert_eq!(domains(), ["home.test"]);
+}
+
 /// The link's parameters: a router may lower the MTU, but not under the
 /// least IPv6 has, nor over the interface's.
 #[test]
@@ -678,9 +714,10 @@ fn a_hostile_advertisement_changes_nothing() {
     let _serial = serial();
     fresh();
     let own = prefix(PREFIX, 64, ON_LINK | AUTONOMOUS, HOUR, HOUR);
-    let good = advert(9, 0, 1800, &[&own, &dns(600, &[ROUTER])]);
+    let good = advert(9, 0xc0, 1800, &[&own, &dns(600, &[ROUTER]), &search(600, b"\x03lan\0")]);
     let untouched = |why: &str| {
         let servers = inet6::servers().iter().all(Option::is_none);
+        inet6::domains(|_| panic!("{why}"));
         assert!(made().is_empty() && servers && !inet6::reaches(&FAR, false), "{why}");
         assert_eq!(inet6::hop_limit(), 64, "{why}");
     };
@@ -691,7 +728,7 @@ fn a_hostile_advertisement_changes_nothing() {
     coded[1] = 1;
     hear(ROUTER, coded);
     untouched("the header");
-    for cut in (4..16).chain(17..48).chain(49..good.len()) {
+    for cut in (4..good.len()).filter(|cut| ![16, 48, 72].contains(cut)) {
         hear(ROUTER, good[..cut].to_vec());
         untouched("cut");
     }
@@ -709,7 +746,7 @@ fn a_hostile_advertisement_changes_nothing() {
         let mut noise = vec![0; len];
         crate::random::fill(&mut noise);
         if let [kind, units, ..] = &mut noise[..] {
-            (*kind, *units) = ([1, 3, 5, 25][n as usize % 4], *units % 8);
+            (*kind, *units) = ([1, 3, 5, 25, 31][n as usize % 5], *units % 8);
         }
         message.extend_from_slice(&noise);
         hear([ROUTER, SECOND][n as usize % 2], message.clone());

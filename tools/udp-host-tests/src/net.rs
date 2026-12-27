@@ -135,9 +135,17 @@ pub mod tcp {
             .is_some_and(|(mss, unacked, outstanding)| quote.smaller_mss(mss, unacked, outstanding).is_some())
     }
 }
-/// No DHCP exchange runs here. The kernel's client claims a datagram only while
-/// it awaits a reply, so with none awaited it claims nothing.
+#[path = "../../../kernel/src/net/dhcp6.rs"]
+pub mod dhcp6;
+#[path = "../../../kernel/src/net/domain.rs"]
+pub mod domain;
+/// No DHCP exchange of IPv4 runs here. The kernel's client claims a datagram
+/// only while it awaits a reply, so with none awaited it claims nothing.
 pub mod dhcp {
+    pub enum Request {
+        Release,
+        Renew,
+    }
     pub fn carrier() -> bool {
         true
     }

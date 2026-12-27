@@ -15,15 +15,14 @@ ROOT = Path(__file__).resolve().parents[1]
 class LaunchTest(unittest.TestCase):
     def test_one_case_vm_staging_writes_no_sequence(self):
         functions = dict(re.findall(r'(?ms)^(\w+)\(\) \{\n(.*?)^\}', (ROOT / 'run.sh').read_text()))
-        names = ('writes_boot_target', 'target_nameserver', 'stage_boot_ext2_disk')
+        names = ('writes_boot_target', 'stage_boot_ext2_disk')
         definitions = '\n'.join(f'{name}() {{\n{functions[name]}\n}}' for name in names)
         tools = '/opt/homebrew/opt/e2fsprogs/sbin'
         env = dict(os.environ, PATH=tools + ':' + os.environ['PATH'])
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / 'scripts').mkdir()
-            for script in ('write-boot-target.sh', 'write-resolv-conf.sh'):
-                (root / 'scripts' / script).symlink_to(ROOT / 'scripts' / script)
+            (root / 'scripts/write-boot-target.sh').symlink_to(ROOT / 'scripts/write-boot-target.sh')
             binaries = root / 'userspace/programs/aarch64'
             binaries.mkdir(parents=True)
             (binaries / 'suite-smoke.elf').write_bytes(b'fixture ELF')

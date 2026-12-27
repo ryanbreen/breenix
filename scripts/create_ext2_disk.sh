@@ -44,7 +44,6 @@ TARGET_DIR="$PROJECT_ROOT/target"
 SIZE_MB=256
 SIZE_EXPLICIT=0
 
-DNS_SERVER="10.0.2.3"
 ARCH="x86_64"
 STAGE_FROM=
 STAGE_OUTPUT=
@@ -65,10 +64,6 @@ while [[ $# -gt 0 ]]; do
         --programs) PROGRAMS="$2"; shift 2 ;;
         --arch)
             ARCH="$2"
-            shift 2
-            ;;
-        --dns-server)
-            DNS_SERVER="$2"
             shift 2
             ;;
         --size)
@@ -320,7 +315,6 @@ if [[ "$(uname)" == "Darwin" && "${BREENIX_REPRODUCIBLE_EXT2:-0}" != 1 ]]; then
         -e "OUTPUT_FILENAME=$OUTPUT_FILENAME" \
         -e "BREENIX_WAIT_STRESS=${BREENIX_WAIT_STRESS:-0}" \
         -e "BREENIX_ARCH=$ARCH" \
-        -e "DNS_SERVER=$DNS_SERVER" \
         alpine:latest \
         sh -c '
             set -e
@@ -345,7 +339,8 @@ if [[ "$(uname)" == "Darwin" && "${BREENIX_REPRODUCIBLE_EXT2:-0}" != 1 ]]; then
             # Create /etc with passwd and group for libc getpwuid/getgrgid
             mkdir -p /mnt/ext2/etc
             printf "127.0.0.1 localhost\n::1 localhost\n" > /mnt/ext2/etc/hosts
-            printf "nameserver %s\n" "$DNS_SERVER" > /mnt/ext2/etc/resolv.conf
+            # The name servers and search domains of DHCP and of IPv6 routers.
+            ln -s /proc/net/pnp /mnt/ext2/etc/resolv.conf
             printf "http 80/tcp www\nhttps 443/tcp\ndomain 53/tcp\ndomain 53/udp\nssh 22/tcp\n" > /mnt/ext2/etc/services
             cat > /mnt/ext2/etc/passwd << PASSWD
 root:x:0:0:root:/root:/bin/bsh
@@ -686,7 +681,8 @@ else
     # Create /etc with passwd and group for libc getpwuid/getgrgid
     mkdir -p "$MOUNT_DIR/etc"
     printf '127.0.0.1 localhost\n::1 localhost\n' > "$MOUNT_DIR/etc/hosts"
-    printf 'nameserver %s\n' "$DNS_SERVER" > "$MOUNT_DIR/etc/resolv.conf"
+    # The name servers and search domains of DHCP and of IPv6 routers.
+    ln -s /proc/net/pnp "$MOUNT_DIR/etc/resolv.conf"
     printf 'http 80/tcp www\nhttps 443/tcp\ndomain 53/tcp\ndomain 53/udp\nssh 22/tcp\n' > "$MOUNT_DIR/etc/services"
     cat > "$MOUNT_DIR/etc/passwd" << PASSWD
 root:x:0:0:root:/root:/bin/bsh

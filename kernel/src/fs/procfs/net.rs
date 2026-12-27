@@ -23,8 +23,9 @@ pub(super) fn generate_pnp() -> Result<String, i32> {
     use core::fmt::Write;
     let mut text = String::new();
     // Three resolver addresses, three time sources, and one server fit in 256
-    // bytes, and three resolvers with IPv6 addresses in as many again.
-    text.try_reserve_exact(512).map_err(|_| -12)?;
+    // bytes, and six resolvers with IPv6 addresses in as many again. Each domain
+    // has at most 253, and nothing grows while they are read.
+    text.try_reserve_exact(768 + 256 * crate::net::inet6::DOMAINS).map_err(|_| -12)?;
     match crate::net::dhcp::lease() {
         Some(lease) => {
             text.push_str("#PROTO: DHCP\n");
@@ -38,7 +39,12 @@ pub(super) fn generate_pnp() -> Result<String, i32> {
             let _ = writeln!(text, "bootserver {}.{}.{}.{}", a, b, c, d);
         }
         None if crate::net::dhcp::configuration_required() => text.push_str("#PROTO: DHCP\n"),
-        None => text.push_str("#MANUAL\n"),
+        None => {
+            text.push_str("#MANUAL\n");
+            if let Some([a, b, c, d]) = crate::net::static_nameserver() {
+                let _ = writeln!(text, "nameserver {a}.{b}.{c}.{d}");
+            }
+        }
     }
     // Behind the lease's, as RFC 8106 section 5.3.1 has it: resolv.conf(5)
     // takes three. A link-local one needs its link (RFC 4007 section 11).
@@ -47,6 +53,15 @@ pub(super) fn generate_pnp() -> Result<String, i32> {
         if server.is_unicast_link_local() {
             let _ = write!(text, "%{}", crate::net::control::names().text(Link::Ethernet));
         }
+        text.push('\n');
+    }
+    let mut domains = 0;
+    crate::net::inet6::domains(|domain| {
+        text.push_str(if domains == 0 { "search " } else { " " });
+        text.push_str(domain.as_str());
+        domains += 1;
+    });
+    if domains != 0 {
         text.push('\n');
     }
     Ok(text)

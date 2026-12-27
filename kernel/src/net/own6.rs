@@ -1,17 +1,19 @@
 //! `eth0`'s own IPv6 addresses: how one is made from a router's prefix, to last
-//! (RFC 7217) or for a while (RFC 8981), or set by hand, its check for a
-//! duplicate (RFC 4862 section 5.4), how long it lives (section 5.5), and which
+//! (RFC 7217) or for a while (RFC 8981), leased (RFC 8415), or set by hand, its
+//! check for a duplicate (RFC 4862 section 5.4), how long it lives (section 5.5), and which
 //! one a packet is sent from (RFC 6724).
 //!
 //! Pure state, with the time passed in as monotonic milliseconds. `ndisc.rs`
 //! holds it and sends the probes.
 
+use super::dhcp6::{self, Leased};
 use super::ipv6::{self, Addr, LOOPBACK};
 use crate::random::blake2s::Blake2s;
 use crate::syscall::errno::{EADDRNOTAVAIL, EEXIST, EINVAL, ENOBUFS, ENOENT, EOPNOTSUPP};
 
-/// Addresses kept: the link-local one, and 8 of each other origin.
-pub const ADDRESSES: usize = 1 + 3 * EACH;
+/// Addresses kept: the link-local one, those of a lease, and 8 of each other
+/// origin.
+pub const ADDRESSES: usize = 1 + dhcp6::ADDRESSES + 3 * EACH;
 const EACH: usize = 8;
 /// The prefix length of an address made here: Ethernet's interface identifier
 /// has the other 64 bits (RFC 2464 section 4).
@@ -62,6 +64,9 @@ pub enum Origin {
     /// Made under one at random (RFC 8981). It is not used past these times,
     /// however long the prefix is, and is followed by another at `next`.
     Temporary { preferred_most: u64, valid_most: u64, next: u64 },
+    /// A server's (RFC 8415). Who else is on the link is the routers' to say,
+    /// so its prefix is the address itself.
+    Leased,
     /// Set by hand.
     Manual,
 }
@@ -144,7 +149,7 @@ impl Own {
         let origin = match self.origin {
             Origin::Stable => !temporary,
             Origin::Temporary { .. } => temporary,
-            Origin::LinkLocal | Origin::Manual => false,
+            Origin::LinkLocal | Origin::Leased | Origin::Manual => false,
         };
         origin && self.addr[..8] == prefix[..8]
     }
@@ -281,7 +286,7 @@ impl Addresses {
         self.iter_mut().for_each(|own| own.check(FOREVER));
     }
 
-    /// Forget the addresses made from prefixes.
+    /// Forget the addresses made from prefixes. Leased ones follow their lease.
     pub fn forget_made(&mut self) {
         let made = |own: Own| matches!(own.origin, Origin::Stable | Origin::Temporary { .. });
         self.0.iter_mut().filter(|slot| slot.is_some_and(made)).for_each(|slot| *slot = None);
@@ -374,6 +379,27 @@ impl Addresses {
             let own = Own { preferred_until, valid_until, ..Own::new(addr, origin, now, nonce) };
             if let Some(free) = self.free(|own| matches!(own.origin, Origin::Temporary { .. })) {
                 *free = Some(own);
+            }
+        }
+    }
+
+    /// Have the addresses in `leased`, and no other leased one. A new one is
+    /// probed at `due`.
+    pub fn lease(&mut self, leased: &[Option<Leased>], due: u64, nonce: [u8; 6]) {
+        let gone = |own: Own| own.origin == Origin::Leased && !leased.iter().flatten().any(|new| new.addr == own.addr);
+        self.0.iter_mut().filter(|slot| slot.is_some_and(gone)).for_each(|slot| *slot = None);
+        for (at, new) in leased.iter().flatten().enumerate() {
+            let lifetimes = |own: Own| Own { preferred_until: new.preferred_until, valid_until: new.valid_until, ..own };
+            if let Some(own) = self.find_mut(&new.addr) {
+                // One set by hand stays as it was set.
+                if own.origin == Origin::Leased {
+                    *own = lifetimes(*own);
+                }
+            } else if let Some(free) = self.free(|own| own.origin == Origin::Leased) {
+                let mut nonce = nonce;
+                nonce[5] ^= at as u8;
+                let own = Own { prefix: 128, ..Own::new(new.addr, Origin::Leased, due, nonce) };
+                *free = Some(lifetimes(own));
             }
         }
     }

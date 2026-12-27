@@ -191,6 +191,10 @@ pub fn handle_udp6(ip: &Ipv6Packet, data: &[u8]) -> Handled {
         counters::count6(Mib::UdpInCsumErrors);
         return Handled::Done;
     }
+    if inet6::dhcp_received(ip, header.dst_port, payload) {
+        counters::count6(Mib::UdpInDatagrams);
+        return Handled::Done;
+    }
     let arrival = Arrival::of_v6(ip);
     match crate::socket::udp::deliver(&arrival, header.dst_port, ip.src.into(), header.src_port, payload) {
         Delivery::Taken => Handled::Done,

@@ -1,8 +1,9 @@
-//! IPv6 on this host: `::1` on `lo`, and on `eth0` a link-local address and
-//! one for each prefix that a router lets hosts make addresses under.
+//! IPv6 on this host: `::1` on `lo`, and on `eth0` a link-local address, one for
+//! each prefix that a router lets hosts make addresses under, and those that a
+//! server leases or that are set by hand.
 //!
-//! `ipv6.rs`, `icmpv6.rs`, `own6.rs`, `router6.rs`, `fragment6.rs`, and
-//! `ndisc.rs` parse and decide; this file holds their state and carries out what
+//! `ipv6.rs`, `icmpv6.rs`, `own6.rs`, `router6.rs`, `dhcp6.rs`, `fragment6.rs`,
+//! and `ndisc.rs` parse and decide; this file holds their state and carries out what
 //! they ask. `ND` is held only inside `with_nd`, which returns before a packet is
 //! sent, and `PARTS` only to put a fragment in or take a packet out.
 
@@ -22,7 +23,8 @@ use super::ndisc::{self, Action, Ndisc, Own, Sent, Status, Temporary};
 use super::own6::{self, ADDRESSES};
 use super::packet::{Fragments, Head};
 use super::router6::{self, Hop, Route};
-use super::{dhcp, ethernet, nd_timer, pmtu, tcp, udp, BatchError, TxError};
+use super::domain::Domain;
+use super::{dhcp, dhcp6, ethernet, nd_timer, pmtu, tcp, udp, BatchError, TxError};
 use crate::socket::icmp6::Watchers;
 use crate::sync::IrqSpinLock;
 use crate::syscall::errno::{ENOENT, ENOMEM};
@@ -123,12 +125,91 @@ pub fn hop_limit() -> u8 {
     with_nd(|nd| nd.routes().hop_limit).unwrap_or(HOP_LIMIT)
 }
 
-/// The DNS servers routers told of (RFC 8106).
-pub fn servers() -> [Option<Addr>; router6::SERVERS] {
-    let mut list = [None; router6::SERVERS];
+/// What is kept of a DHCPv6 server's and the routers' words on DNS.
+const SERVERS: usize = dhcp6::SERVERS + router6::SERVERS;
+pub const DOMAINS: usize = dhcp6::DOMAINS + router6::DOMAINS;
+
+/// Each of `all` once, in their order.
+fn distinct<'a, T: PartialEq + 'a>(all: impl Iterator<Item = &'a T> + Clone) -> impl Iterator<Item = &'a T> {
+    let before = all.clone();
+    all.enumerate().filter(move |(at, new)| !before.clone().take(*at).any(|old| old == *new)).map(|(_, new)| new)
+}
+
+/// The DNS servers a DHCPv6 server told of, and behind them those of routers
+/// (RFC 8106 section 5.3.1).
+pub fn servers() -> [Option<Addr>; SERVERS] {
+    let mut list = [None; SERVERS];
     let now = now_ms();
-    with_nd(|nd| list.iter_mut().zip(nd.routes().servers(now)).for_each(|(slot, addr)| *slot = Some(*addr)));
+    with_nd(|nd| {
+        let all = nd.dhcp().servers().chain(nd.routes().servers(now));
+        list.iter_mut().zip(distinct(all)).for_each(|(slot, addr)| *slot = Some(*addr));
+    });
     list
+}
+
+/// Give `each` the domains to look for names in, in the same order. It runs
+/// with neighbor discovery locked, so it only takes a copy.
+pub fn domains(each: impl FnMut(&Domain)) {
+    let now = now_ms();
+    with_nd(|nd| distinct(nd.dhcp().domains().chain(nd.routes().domains(now))).for_each(each));
+}
+
+/// Have the DHCPv6 client give its lease back, or renew it or look for one.
+/// False when no router has it ask for anything.
+pub fn dhcp_request(request: dhcp::Request) -> bool {
+    let now = now_ms();
+    let runs = with_nd(|nd| {
+        match request {
+            dhcp::Request::Release => nd.release(now),
+            dhcp::Request::Renew => nd.renew(now),
+        }
+        nd.dhcp().wanted()
+    });
+    pump();
+    runs
+}
+
+/// Have the DHCPv6 client take the datagram `message` of `ip`, sent to `port`.
+/// False when it is not for the client, or none is there.
+pub fn dhcp_received(ip: &Ipv6Packet, port: u16, message: &[u8]) -> bool {
+    if port != dhcp6::CLIENT_PORT || ip.link != Link::Ethernet || ipv6::is_multicast(&ip.dst) {
+        return false;
+    }
+    let now = now_ms();
+    let taken = with_nd(|nd| nd.dhcp_received(message, now));
+    if taken {
+        pump();
+    }
+    taken
+}
+
+/// /proc/breenix/dhcp6: what the DHCPv6 client does, and its lease.
+pub fn proc_dhcp6() -> Result<String, i32> {
+    use core::fmt::Write;
+    let mut text = String::new();
+    // Two lines, three of each address, and two times, none of 80 bytes.
+    text.try_reserve_exact(80 * (4 + 3 * dhcp6::ADDRESSES)).map_err(|_| ENOMEM)?;
+    let now = now_ms();
+    let (shown, leased) = with_nd(|nd| (nd.dhcp().shown(), *nd.dhcp().leased()));
+    let _ = writeln!(text, "interface: {}\nstate: {}", super::control::names().text(Link::Ethernet), shown.state);
+    let mut time = |name: &str, at: u64, addr: Option<Addr>| {
+        if let Some(addr) = addr {
+            let _ = writeln!(text, "address: {}", core::net::Ipv6Addr::from(addr));
+        }
+        let _ = match at {
+            own6::FOREVER => writeln!(text, "{name}: never"),
+            at => writeln!(text, "{name}: {}", at.saturating_sub(now) / 1_000),
+        };
+    };
+    for leased in leased.iter().flatten() {
+        time("preferred_in", leased.preferred_until, Some(leased.addr));
+        time("expires_in", leased.valid_until, None);
+    }
+    if leased.iter().any(Option::is_some) {
+        time("renew_in", shown.renew_at, None);
+        time("rebind_in", shown.rebind_at, None);
+    }
+    Ok(text)
 }
 
 /// Make the addresses of prefixes with `key` (RFC 7217) from now on.
@@ -246,6 +327,17 @@ fn carry_out(action: Action) {
             if let Some(nonce) = probe {
                 let now = now_ms();
                 with_nd(|nd| nd.probe_done(nonce, sent, now));
+            }
+        }
+        // As a socket's, and as one that is lost when it cannot be sent: the
+        // client sends it again.
+        Action::Dhcp { src, message } => {
+            let (group, sender) = (&dhcp6::SERVERS_GROUP, Sender::Socket { loop_back: false, fit: Fit::CUT });
+            let ports = (dhcp6::CLIENT_PORT, dhcp6::SERVER_PORT);
+            if let Ok(datagram) = udp::try_build_udp6_packet(&src, group, ports.0, ports.1, message.bytes()) {
+                if output(&src, group, ipv6::UDP, hop_limit().into(), &datagram, sender).is_ok() {
+                    counters::count6(Mib::UdpOutDatagrams);
+                }
             }
         }
         // The send was accepted when the packets were queued. The MTU may have
@@ -794,7 +886,7 @@ pub fn set_address(new: &own6::Manual, mode: own6::Mode) -> Result<(), i32> {
 }
 
 pub fn remove_address(addr: &Addr, prefix: u8) -> Result<(), i32> {
-    change(|nd, _| nd.remove_address(addr, prefix))
+    change(|nd, now| nd.remove_address(addr, prefix, now))
 }
 
 /// Set a route through `eth0` by hand.

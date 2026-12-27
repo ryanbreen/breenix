@@ -19,6 +19,8 @@ pub mod syscall {
 }
 #[path = "../kernel/src/net/counters.rs"]
 pub mod counters;
+#[path = "../kernel/src/net/domain.rs"]
+pub mod domain;
 #[path = "../kernel/src/net/ethernet.rs"]
 pub mod ethernet;
 #[path = "../kernel/src/net/interface.rs"]
@@ -41,8 +43,9 @@ pub enum TxError {
     MsgSize,
 }
 static TCP_DELIVERIES: AtomicU64 = AtomicU64::new(0);
-/// The DNS servers IPv6's routers told of.
+/// The DNS servers and the search domains IPv6's routers told of.
 static ROUTER_SERVERS: Mutex<[Option<ipv6::Addr>; 3]> = Mutex::new([None; 3]);
+static ROUTER_DOMAINS: Mutex<&[u8]> = Mutex::new(b"");
 pub mod control {
     pub fn names() -> crate::interface::Names {
         crate::interface::Names::DEFAULT
@@ -129,6 +132,17 @@ pub mod inet6 {
     pub fn refresh() {}
     pub fn servers() -> [Option<crate::ipv6::Addr>; 3] {
         *super::ROUTER_SERVERS.lock().unwrap()
+    }
+    pub const DOMAINS: usize = 8;
+    pub fn domains(mut each: impl FnMut(&crate::domain::Domain)) {
+        let encoded = *super::ROUTER_DOMAINS.lock().unwrap();
+        // The text has its room before this runs.
+        assert!(!super::FAIL_ALLOC.with(|fail| fail.replace(true)));
+        crate::domain::list(encoded).for_each(|domain| each(&domain));
+        super::FAIL_ALLOC.with(|fail| fail.set(false));
+    }
+    pub fn dhcp_received(_: &crate::ipv6::Ipv6Packet, _: u16, _: &[u8]) -> bool {
+        false
     }
     pub fn complain(_: &crate::ipv6::Ipv6Packet, _: (u8, u8), _: u32) {}
 }
@@ -554,6 +568,10 @@ fn an_address_set_by_hand_stops_the_client_and_is_not_overwritten() {
     assert_eq!(config().ip_addr, by_hand);
     assert_eq!(status("state"), "static");
     assert_eq!(proc_net::generate_pnp().unwrap(), "#MANUAL\n");
+    *net::STATIC_NAMESERVER.lock().unwrap() = Some([10, 0, 2, 3]);
+    let named = proc_net::generate_pnp();
+    *net::STATIC_NAMESERVER.lock().unwrap() = None;
+    assert_eq!(named.unwrap(), "#MANUAL\nnameserver 10.0.2.3\n");
 
     dhcp::request(dhcp::Request::Renew);
     dhcp::maintain(MAC, true);
@@ -791,6 +809,10 @@ fn bounded_discovery_and_transmit_allocation_failure() {
 // Compile the actual procfs snapshot code, including its allocation failures.
 pub mod net {
     pub use crate::{control, dhcp, inet6, interface};
+    pub static STATIC_NAMESERVER: super::Mutex<Option<[u8; 4]>> = super::Mutex::new(None);
+    pub fn static_nameserver() -> Option<[u8; 4]> {
+        *STATIC_NAMESERVER.lock().unwrap()
+    }
 }
 #[path = "../kernel/src/fs/procfs/net.rs"]
 mod proc_net;
@@ -829,9 +851,11 @@ fn procfs_secondary_dns_and_enomem() {
     let mut global = [0; 16];
     (global[..4].copy_from_slice(&[0x20, 1, 0x0d, 0xb8]), global[15] = 0x53);
     *ROUTER_SERVERS.lock().unwrap() = [Some(global), None, Some(ipv6::link_local(MAC))];
+    *ROUTER_DOMAINS.lock().unwrap() = b"\x04home\x04test\0\x03lan\0";
     let both = proc_net::generate_pnp().unwrap();
     *ROUTER_SERVERS.lock().unwrap() = [None; 3];
-    assert!(both.ends_with("nameserver 2001:db8::53\nnameserver fe80::3:4ff:fe05:607%eth0\n"), "{both}");
+    *ROUTER_DOMAINS.lock().unwrap() = b"";
+    assert!(both.ends_with("nameserver 2001:db8::53\nnameserver fe80::3:4ff:fe05:607%eth0\nsearch home.test lan\n"), "{both}");
     assert!(both.starts_with(&text));
     assert_eq!(
         proc_net::list_entries().unwrap(),

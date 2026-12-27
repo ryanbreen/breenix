@@ -188,6 +188,8 @@ pub enum ProcEntryType {
     Reclaim,
     /// /proc/breenix/dhcp - the kernel DHCP client's state and lease
     Dhcp,
+    /// /proc/breenix/dhcp6 - the DHCPv6 client's
+    Dhcp6,
     /// /proc/breenix/waits - the profiling kernel's wait census
     #[cfg(all(target_arch = "aarch64", feature = "profile"))]
     Waits,
@@ -354,6 +356,7 @@ impl ProcEntryType {
             ProcEntryType::FsMutationCosts => "fs-mutation-costs",
             ProcEntryType::MappingCache => "mapping-cache",
             ProcEntryType::Dhcp => "dhcp",
+            ProcEntryType::Dhcp6 => "dhcp6",
             ProcEntryType::PageCache => "pagecache",
             ProcEntryType::Frames => "frames",
             ProcEntryType::Kmem => "kmem",
@@ -487,6 +490,7 @@ impl ProcEntryType {
             ProcEntryType::FsMutationCosts => "/proc/breenix/fs-mutation-costs",
             ProcEntryType::MappingCache => "/proc/breenix/mapping-cache",
             ProcEntryType::Dhcp => "/proc/breenix/dhcp",
+            ProcEntryType::Dhcp6 => "/proc/breenix/dhcp6",
             ProcEntryType::PageCache => "/proc/breenix/pagecache",
             ProcEntryType::Frames => "/proc/breenix/frames",
             ProcEntryType::Kmem => "/proc/breenix/kmem",
@@ -653,6 +657,7 @@ impl ProcEntryType {
             ProcEntryType::NetRoute => 408,
             ProcEntryType::NetSnmp => 409,
             ProcEntryType::Dhcp => 410,
+            ProcEntryType::Dhcp6 => 418,
             ProcEntryType::NetDevMcast => 411,
             ProcEntryType::NetIgmp => 412,
             ProcEntryType::NetIfInet6 => 413,
@@ -879,6 +884,7 @@ pub fn init() {
         NetIpv6Route,
         NetSnmp6,
         Dhcp,
+        Dhcp6,
         NetTcp,
         NetTcp6,
         NetUdp,
@@ -1204,7 +1210,7 @@ fn breenix_counter_file(entry: &ProcEntryType) -> bool {
     }
     matches!(
         entry,
-        ProcEntryType::BreenixStat | ProcEntryType::Dhcp | ProcEntryType::Kmem | ProcEntryType::PageCache | ProcEntryType::Reclaim
+        ProcEntryType::BreenixStat | ProcEntryType::Dhcp | ProcEntryType::Dhcp6 | ProcEntryType::Kmem | ProcEntryType::PageCache | ProcEntryType::Reclaim
     )
 }
 
@@ -1533,6 +1539,7 @@ pub fn read_entry(entry_type: ProcEntryType) -> Result<Vec<u8>, i32> {
         ProcEntryType::NetRoute => crate::net::control::proc_net_route().map(String::into_bytes),
         ProcEntryType::NetSnmp => crate::net::control::proc_net_snmp().map(String::into_bytes),
         ProcEntryType::Dhcp => crate::net::dhcp::proc_dhcp().map(String::into_bytes),
+        ProcEntryType::Dhcp6 => crate::net::inet6::proc_dhcp6().map(String::into_bytes),
         ProcEntryType::NetPnp => net::generate_pnp().map(String::into_bytes),
         ProcEntryType::NetIpv6Route => crate::net::control::proc_net_ipv6_route().map(String::into_bytes),
         ProcEntryType::NetSnmp6 => crate::net::control::proc_net_snmp6().map(String::into_bytes),
