@@ -209,6 +209,11 @@ fn a_contended_registry_repeats_nothing() {
     let replies = net::ICMP_OUTPUT.load(std::sync::atomic::Ordering::Relaxed);
     assert_eq!(net::ipv4::handle_loopback_ipv4(&ip), net::ipv4::Handled::Retry);
     assert_eq!(net::ICMP_OUTPUT.load(std::sync::atomic::Ordering::Relaxed), replies);
+    // The other version's sockets are not among them.
+    let raw6 = crate::socket::icmp6::open_raw(58).unwrap();
+    super::inet6_checks::fresh();
+    super::inet6_checks::arrive_icmp(super::inet6_checks::PEER, super::inet6_checks::OWN, 64, vec![1; 8]);
+    assert_eq!(recv(&raw6, 100, 0).0, Ok(8));
     drop(held);
     assert_eq!(recv(&raw, 100, 0).0, Err(errno::EAGAIN));
 }

@@ -679,9 +679,9 @@ fn a_router_names_dns_servers() {
     hear(ROUTER, advert(0, 0, 1800, &[&dns(600, &own)]));
     assert_eq!(servers(), own);
     hear(ROUTER, advert(0, 0, 1800, &[&dns(60, &[host(PREFIX, 0x54), ipv6::ALL_NODES, host(PREFIX, 0x55)])]));
-    assert_eq!(servers(), [own[0], own[1], host(PREFIX, 0x54)], "a group is no server, and three are enough");
+    assert_eq!(servers(), [host(PREFIX, 0x54), own[0], own[1]], "a group is no server, and three are enough");
     hear(ROUTER, advert(0, 0, 1800, &[&dns(0, &own[..1])]));
-    assert_eq!(servers(), [ROUTER, host(PREFIX, 0x54)]);
+    assert_eq!(servers(), [host(PREFIX, 0x54), ROUTER]);
     after(60_000);
     assert_eq!(servers(), [ROUTER]);
     after(600_000);
@@ -701,10 +701,19 @@ fn a_router_names_search_domains() {
     };
     hear(ROUTER, advert(0, 0, 1800, &[&search(600, b"\x04home\x04test\0\x03lan\0")]));
     assert_eq!(domains(), ["home.test", "lan"]);
+    // What is new goes first, in the router's order (section 6.3), and what is
+    // only told again stays where it is.
+    hear(ROUTER, advert(0, 0, 1800, &[&search(600, b"\x03new\0\x04home\x04test\0")]));
+    assert_eq!(domains(), ["new", "home.test", "lan"]);
+    hear(SECOND, advert(0, 0, 1800, &[&search(600, b"\x03lan\0")]));
+    assert_eq!(domains(), ["new", "home.test", "lan"]);
+    hear(ROUTER, advert(0, 0, 1800, &[&search(600, b"\x04home\x04test\0"), &search(600, b"\x03new\0")]));
+    assert_eq!(domains(), ["home.test", "new", "lan"]);
+    hear(ROUTER, advert(0, 0, 1800, &[&search(0, b"\x03new\0")]));
     let long = [&[63][..], &[b'x'; 63]].concat();
     let longest = [&long.repeat(3)[..], &[61], &[b'y'; 61], &[0]].concat();
     hear(ROUTER, advert(0, 0, 1800, &[&search(60, &longest)]));
-    assert_eq!(domains()[2].len(), 253);
+    assert_eq!(domains()[0].len(), 253);
     for bad in [&b"\x05a\nb c\0"[..], b"\xc0\x0c", b"\x09cut", &[&long.repeat(3)[..], &[62], &[b'y'; 62], &[0]].concat()] {
         hear(ROUTER, advert(0, 0, 1800, &[&search(600, bad)]));
     }
@@ -712,6 +721,23 @@ fn a_router_names_search_domains() {
     after(60_000);
     hear(ROUTER, advert(0, 0, 1800, &[&search(0, b"\x03lan\0")]));
     assert_eq!(domains(), ["home.test"]);
+}
+
+/// What is listed changes by the time alone too, with nothing for discovery to
+/// do then: a router is gone, and an address is deprecated.
+#[test]
+fn the_next_change_of_a_list_is_known() {
+    let _serial = serial();
+    fresh();
+    hear(ROUTER, advert(0, 0, 10, &[&prefix(PREFIX, 64, ON_LINK | AUTONOMOUS, HOUR, 600)]));
+    (0..5).for_each(|_| after(1000));
+    let start = NOW_MS.load(Ordering::Relaxed) - 5_000;
+    assert_eq!(inet6::next_change(), Some(start + 10_000));
+    after(5_000);
+    assert!(!inet6::reaches(&FAR, false));
+    assert_eq!(inet6::next_change(), Some(start + 600_000));
+    after(590_000);
+    assert_eq!(inet6::next_change(), Some(start + u64::from(HOUR) * 1000));
 }
 
 /// The link's parameters: a router may lower the MTU, but not under the

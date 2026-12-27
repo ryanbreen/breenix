@@ -19,6 +19,7 @@ standard output.
 """
 import argparse
 import ipaddress
+import itertools
 import selectors
 import signal
 import socket
@@ -98,6 +99,7 @@ class Router:
         self.next_query = 0
         self.answers = True
         self.leases = {}
+        self.declined = set()
 
     def advertisement(self):
         dhcp = self.options.dhcp
@@ -142,7 +144,12 @@ class Router:
         said('the DHCPv6 server', 'answers' if self.answers else 'is silent')
 
     def lease(self, client):
-        return self.leases.setdefault(client, self.options.prefix + 0x100 + len(self.leases))
+        """The client's address: the one it has, or the first that nobody has."""
+        if client not in self.leases:
+            taken = self.declined.union(self.leases.values())
+            free = (self.options.prefix + 0x100 + n for n in itertools.count())
+            self.leases[client] = next(address for address in free if address not in taken)
+        return self.leases[client]
 
     def dhcp(self, message):
         """The answer to a DHCPv6 message (RFC 8415), or None."""
@@ -160,6 +167,8 @@ class Router:
             valid = self.options.lease
             if kind in (8, 9):
                 self.leases.pop(client, None)
+                # Another host has what a client declines.
+                self.declined.update(asked if kind == 9 else [])
                 body += option(13, struct.pack('!H', 0))
             else:
                 address = option(5, self.lease(client).packed + struct.pack('!II', valid * 3 // 4, valid))

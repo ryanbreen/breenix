@@ -354,6 +354,49 @@ fn a_socket_is_told_of_the_path_mtu_it_ran_into() {
     forget_paths();
 }
 
+/// Each socket that asked is told of each path, whichever sent the packet, in
+/// turn with the datagrams (RFC 3542 section 11.3).
+#[test]
+fn every_socket_that_asked_is_told_of_every_path() {
+    let _serial = serial();
+    fresh();
+    known_peer();
+    let ((sender, port), (other, _), (connected, _)) = (bound(OWN, ETH), bound(OWN, ETH), bound(OWN, ETH));
+    connected.ops().connect(&connected, &at(PEER, 9, ETH), true).unwrap();
+    let raw = crate::socket::icmp6::open_raw(253).unwrap();
+    let all = [&sender, &other, &connected, &raw];
+    all.iter().for_each(|sk| set(sk, IPV6_RECVPATHMTU, 1).unwrap());
+    let report = |dst: Addr, mtu: u32| {
+        let datagram = try_build_udp6_packet(&OWN, &dst, port, 700, &[0; 1400]).unwrap();
+        too_big(&ipv6::build(&OWN, &dst, ipv6::UDP, 64, &datagram).unwrap(), mtu);
+    };
+    // The address and the MTU of the next notice, or the next datagram's bytes.
+    let next = |sk: &Arc<Socket>, flags: u32| {
+        let (n, msg) = recv(sk, 100, flags);
+        n.map(|_| match &control(&msg)[..] {
+            [(41, IPV6_PATHMTU, info)] => (info[8..24].to_vec(), u32::from_ne_bytes(info[28..].try_into().unwrap())),
+            _ => (msg.data, 0),
+        })
+    };
+    arrive(PEER, OWN, ipv6::UDP, 64, &datagram(OWN, port, b"first"));
+    report(PEER, 1400);
+    report(GLOBAL, 1300);
+    let told = [Ok((PEER.to_vec(), 1400)), Ok((GLOBAL.to_vec(), 1300)), Err(EAGAIN)];
+    assert_eq!(next(&sender, 0), Ok((b"first".to_vec(), 0)));
+    assert_eq!(next(&sender, 2), told[0], "only looked at");
+    for sk in [&sender, &other, &raw] {
+        assert_eq!([next(sk, 0), next(sk, 0), next(sk, 0)], told);
+        assert_eq!(sk.ops().poll(sk) & 1, 0);
+    }
+    assert_eq!([next(&connected, 0), next(&connected, 0)], [told[0].clone(), Err(EAGAIN)], "its peer's alone");
+    // Turning it off forgets them.
+    report(PEER, 1290);
+    set(&other, IPV6_RECVPATHMTU, 0).unwrap();
+    set(&other, IPV6_RECVPATHMTU, 1).unwrap();
+    assert_eq!((next(&other, 0), next(&raw, 0)), (Err(EAGAIN), Ok((PEER.to_vec(), 1290))));
+    forget_paths();
+}
+
 #[test]
 fn the_options_about_fragments_keep_linuxs_ranges() {
     let _serial = serial();

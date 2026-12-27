@@ -15,7 +15,7 @@ use super::fragment6::Packets;
 use super::icmpv6;
 use super::ipv6::{self, Addr, Ipv6Packet, HEADER_SIZE, ICMPV6, UNSPECIFIED};
 use super::mld::{self, Listener};
-use super::own6::{Addresses, Maker, Manual, Mode, Origin, Probe};
+use super::own6::{Addresses, Maker, Manual, Mode, Origin, Probe, FOREVER};
 pub use super::own6::{Own, Status};
 use super::router6::{self, Hop, Route, Routes, Which, ROUTER_SOLICITATION, SOURCE_LINK_ADDRESS, TARGET_LINK_ADDRESS};
 use crate::syscall::errno::{EEXIST, EINVAL, ENETDOWN, ENOBUFS, ENOENT, EOPNOTSUPP};
@@ -457,7 +457,7 @@ impl Ndisc {
     pub fn set_address(&mut self, new: &Manual, mode: Mode, now: u64, random: [u64; 2]) -> Result<(), i32> {
         let [_, _, nonce @ ..] = random[0].to_ne_bytes();
         // The other addresses were probed when the link came.
-        let due = if self.interface.is_some() { now } else { super::own6::FOREVER };
+        let due = if self.interface.is_some() { now } else { FOREVER };
         self.own.set(new, mode, now, due, nonce)
     }
 
@@ -916,6 +916,17 @@ impl Ndisc {
         if let Some(own) = self.own.iter_mut().find(|own| own.nonce == nonce) {
             own.probed(sent, next);
         }
+    }
+
+    /// When the next of what is listed reads otherwise by the time alone, which
+    /// `poll` has nothing to do for.
+    pub fn next_change(&self, now: u64) -> Option<u64> {
+        let neighbors = self.neighbors.iter().flatten().filter_map(|neighbor| match neighbor.state {
+            State::Reachable { until } => Some(until),
+            _ => None,
+        });
+        let deprecated = self.own.iter().map(|own| own.preferred_until);
+        neighbors.chain(deprecated).chain(self.routes.ends()).filter(|at| *at > now && *at != FOREVER).min()
     }
 
     /// When `poll` next has something to do.

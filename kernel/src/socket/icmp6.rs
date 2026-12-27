@@ -10,7 +10,7 @@
 //!   ICMPv6 message it does not want. IPV6_CHECKSUM has the kernel fill in and
 //!   check another protocol's checksum, as it always does ICMPv6's.
 //!
-//! Lock order: `icmp.rs`'s, whose registry this shares.
+//! Lock order: `icmp.rs`'s, with a registry of its own.
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -18,16 +18,17 @@ use alloc::vec::Vec;
 use super::addr::SockAddr;
 use super::addr6::{bindable, marks, source_for};
 use super::datagram::{
-    forgets_errors, named, poll_bits, scope_of, takes_from, too_big, Arrival, ErrorQueue,
+    forgets_errors, forgets_paths, named, poll_bits, scope_of, takes_from, too_big, Arrival, ErrorQueue,
     PacketQueue, Report, Wants, MSG_ERRQUEUE,
 };
-use super::icmp::{self, enter, forget_closed, free_ident, with_registry};
+use super::icmp::{self, enter, free_ident, Registry};
 use super::object::{OptBuf, ProtoOps, RecvMsg, SendMsg, Socket, SocketProto};
 use super::opts::{ICMP6_FILTER, IPPROTO_ICMPV6, IPPROTO_IPV6, IPV6_CHECKSUM, SOL_RAW};
 use super::wait::wait_until;
 use crate::net::icmpv6::{self, Quote, ECHO_REPLY, ECHO_REQUEST, MESSAGE_HEADER};
 use crate::net::inet6::{self, Sender};
 use crate::net::interface::Link;
+use crate::net::ip::Ip;
 use crate::net::ipv6::{self, Addr, Ipv6Packet, ICMPV6, LOOPBACK, UNSPECIFIED};
 use crate::process::privilege::{require, Operation};
 use crate::sync::IrqSpinLock;
@@ -41,6 +42,9 @@ const SOCK_RAW: u16 = 3;
 // send(2) and recv(2).
 const MSG_OOB: u32 = 0x1;
 const MSG_DONTWAIT: u32 = 0x40;
+
+/// The open ICMPv6 and raw IPv6 sockets.
+static ICMP6_SOCKETS: Registry = Registry::new();
 
 struct State {
     /// What bind(2) gave.
@@ -136,7 +140,7 @@ pub fn open_raw(protocol: u16) -> Result<Arc<Socket>, i32> {
     }
     let sock = Icmp6Sock { raw: true, state: IrqSpinLock::new(state) };
     let sk = Socket::new(AF_INET6, SOCK_RAW, protocol, SocketProto::Icmp6(sock))?;
-    with_registry(|entries| enter(entries, None, &sk))?;
+    ICMP6_SOCKETS.with(|entries| enter(entries, None, &sk))?;
     Ok(sk)
 }
 
@@ -145,10 +149,9 @@ pub struct Watchers(icmp::Watchers);
 
 impl Watchers {
     /// The raw sockets and the datagram socket with `ident`, unless the
-    /// registry is held. The raw sockets of IPv4 that it also gives have no
-    /// part here (`each`).
+    /// registry is held.
     pub fn of(ident: Option<u16>) -> Option<Self> {
-        icmp::Watchers::of(ident).map(Self)
+        icmp::Watchers::in_registry(&ICMP6_SOCKETS, ident).map(Self)
     }
 
     fn each(&self, mut f: impl FnMut(&Socket, &Icmp6Sock)) {
@@ -200,7 +203,7 @@ impl Watchers {
             let told = sock.with_state(|s| {
                 takes_from(sk, ip.link)
                     && s.matches(&quote.src, &quote.dst)
-                    && report.tell(sk, &mut s.errors, s.peer.is_some())
+                    && report.tell(sk, &mut s.errors, &mut s.rx, s.peer.is_some())
             });
             if told {
                 sk.common.notify();
@@ -228,6 +231,12 @@ impl Icmp6Sock {
         Self { raw: self.raw, state: IrqSpinLock::new(state) }
     }
 
+    /// The path to `to` takes packets of `mtu` bytes at most. Returns whether
+    /// that is for this socket, which is `sk`.
+    pub(super) fn path_changed(&self, sk: &Socket, to: (Ip, u16), mtu: u32) -> bool {
+        self.with_state(|s| s.peer.is_none_or(|(addr, _)| to.0 == addr.into()) && s.rx.push_path(sk, to, mtu))
+    }
+
     /// The echo request a datagram socket sends for `data`: its identifier and
     /// checksum are the kernel's.
     fn echo_request(&self, sk: &Arc<Socket>, src: &Addr, dst: &Addr, data: &[u8]) -> Result<Vec<u8>, i32> {
@@ -243,7 +252,7 @@ impl Icmp6Sock {
         if let Some(ident) = self.with_state(|s| s.ident) {
             return Ok(ident);
         }
-        with_registry(|entries| {
+        ICMP6_SOCKETS.with(|entries| {
             self.with_state(|s| match s.ident {
                 Some(ident) => Ok(ident),
                 None => Self::choose(s, entries, sk),
@@ -298,7 +307,7 @@ impl ProtoOps for Icmp6Sock {
             return Err(EINVAL);
         }
         bindable(sk, &addr, scope_id)?;
-        with_registry(|entries| {
+        ICMP6_SOCKETS.with(|entries| {
             self.with_state(|s| {
                 // Another bind or send may have been first.
                 if s.ident.is_some() {
@@ -381,7 +390,7 @@ impl ProtoOps for Icmp6Sock {
             .map_err(crate::net::TxError::errno);
         if sent == Err(EMSGSIZE) {
             too_big(sk, (dst.into(), 0), |report| {
-                self.with_state(|s| report.tell(sk, &mut s.errors, s.peer.is_some()))
+                self.with_state(|s| report.tell(sk, &mut s.errors, &mut s.rx, s.peer.is_some()))
             });
         }
         sent?;
@@ -403,7 +412,7 @@ impl ProtoOps for Icmp6Sock {
             if pending != 0 {
                 return Some(Err(pending));
             }
-            self.with_state(|s| s.errors.take_path(msg, wants).or_else(|| s.rx.take(msg, wants)))
+            self.with_state(|s| s.rx.take(msg, wants))
                 .or_else(|| sk.common.shut_rd().then_some(Ok(0)))
         })
     }
@@ -434,8 +443,7 @@ impl ProtoOps for Icmp6Sock {
     }
 
     fn poll(&self, sk: &Socket) -> u16 {
-        let (readable, errors) =
-            self.with_state(|s| (!s.rx.is_empty() || s.errors.has_path(), !s.errors.is_empty()));
+        let (readable, errors) = self.with_state(|s| (!s.rx.is_empty(), !s.errors.is_empty()));
         poll_bits(sk, readable, true, errors)
     }
 
@@ -485,11 +493,14 @@ impl ProtoOps for Icmp6Sock {
         if forgets_errors(sk, level, name) {
             self.with_state(|s| s.errors.clear());
         }
+        if forgets_paths(sk, level, name) {
+            self.with_state(|s| s.rx.forget_paths());
+        }
     }
 
     fn release(&self, _sk: &Socket) {
         // The socket this one's entry refers to is gone by now.
-        forget_closed();
+        ICMP6_SOCKETS.forget_closed();
         self.with_state(|s| {
             s.rx.clear();
             s.errors.clear();

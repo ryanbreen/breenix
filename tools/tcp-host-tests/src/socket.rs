@@ -200,6 +200,13 @@ pub mod icmp6 {
         unreachable!()
     }
 }
+/// No TCP test asks to be told of paths.
+pub mod paths6 {
+    pub fn follow(_: &alloc::sync::Arc<super::object::Socket>, _: bool) -> Result<(), i32> {
+        unreachable!()
+    }
+    pub fn forget(_: &super::object::Socket) {}
+}
 /// No TCP test joins a group.
 pub mod groups6 {
     pub const REQUEST: usize = 20;

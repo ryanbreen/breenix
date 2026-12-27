@@ -49,6 +49,7 @@ fn run() {
         SLEEPS_UNTIL_MS.store(u64::MAX, Ordering::Release);
         let due = inet6::run_due();
         notices::tell();
+        let due = due.into_iter().chain(notices::next()).min();
         SLEEPS_UNTIL_MS.store(due.unwrap_or(u64::MAX), Ordering::Release);
         let _ = park::wait(
             &WORK,

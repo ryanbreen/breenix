@@ -36,7 +36,15 @@ pub fn listen() -> Result<(), i32> {
         *known = Some(rtnetlink::everything()?);
     }
     LISTENERS.fetch_add(1, Ordering::AcqRel);
+    // `kndiscd` sleeps past `next` without a listener.
+    nd_timer::note(Some(0));
     Ok(())
+}
+
+/// When there is next something to tell though nothing is done: the time of
+/// something listed is over.
+pub fn next() -> Option<u64> {
+    if LISTENERS.load(Ordering::Acquire) == 0 { None } else { inet6::next_change() }
 }
 
 /// One less. It takes no lock, because `tell` can be who closes a socket.

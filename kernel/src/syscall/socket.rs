@@ -567,7 +567,8 @@ pub fn sys_setsockopt(fd: u64, level: u64, name: u64, optval: u64, optlen: u64) 
 }
 
 /// getsockopt(fd, level, name, optval, optlen). As on Linux, a value longer
-/// than *optlen is truncated and *optlen is set to the bytes written.
+/// than *optlen is truncated and *optlen is set to the bytes written, but see
+/// `opts::told_len`.
 pub fn sys_getsockopt(fd: u64, level: u64, name: u64, optval: u64, optlen: u64) -> SyscallResult {
     to_result((|| {
         let (sk, _) = socket_from_fd(fd as i32)?;
@@ -578,8 +579,9 @@ pub fn sys_getsockopt(fd: u64, level: u64, name: u64, optval: u64, optlen: u64) 
         let mut out = OptBuf::new();
         opts::getsockopt(&sk, level as i32, name as i32, &mut out)?;
         let n = opts::result_len(level as i32, name as i32, room as usize, out.len)?;
+        let told = opts::told_len(level as i32, name as i32, n, out.len) as u32;
         user(userptr::write_user_bytes(optval, out.bytes.as_ptr(), n))?;
-        user(userptr::copy_to_user(optlen as *mut u32, &(n as u32)))?;
+        user(userptr::copy_to_user(optlen as *mut u32, &told))?;
         Ok(0)
     })())
 }

@@ -225,9 +225,24 @@ pub mod nd_timer {
         }
     }
 }
-/// Nobody listens on rtnetlink(7)'s groups here.
+/// Who listens on rtnetlink(7)'s groups is only counted here.
 pub mod notices {
+    use core::sync::atomic::{AtomicUsize, Ordering};
+    pub static LISTENERS: AtomicUsize = AtomicUsize::new(0);
     pub fn changed() {}
+    pub fn listen() -> Result<(), i32> {
+        LISTENERS.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+    pub fn unlisten() {
+        LISTENERS.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+/// No request is carried out.
+pub mod rtnetlink {
+    pub fn answer(_: &[u8], _: u32, _: super::netlink::Options, _: usize) -> Result<Vec<Vec<u8>>, i32> {
+        Ok(Vec::new())
+    }
 }
 /// The MTU SIOCSIFMTU set.
 pub static MTU: core::sync::atomic::AtomicU16 = core::sync::atomic::AtomicU16::new(1500);

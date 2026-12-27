@@ -153,7 +153,7 @@ fn a_waiting_read_ends_at_a_mark_that_arrives() {
     }
 }
 
-fn set_inline(sk: &Socket, on: bool) {
+fn set_inline(sk: &Arc<Socket>, on: bool) {
     opts::setsockopt(sk, SOL_SOCKET, SO_OOBINLINE, &i32::from(on).to_ne_bytes()).unwrap();
 }
 

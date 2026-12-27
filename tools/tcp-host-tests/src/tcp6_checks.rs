@@ -28,7 +28,7 @@ fn socket(family: u16) -> Arc<Socket> {
     Socket::new(family, 1, 6, SocketProto::Tcp(TcpSock::new())).unwrap()
 }
 
-fn set(sk: &Socket, name: i32, value: i32) -> Result<(), i32> {
+fn set(sk: &Arc<Socket>, name: i32, value: i32) -> Result<(), i32> {
     opts::setsockopt(sk, IPPROTO_IPV6, name, &value.to_ne_bytes())
 }
 

@@ -221,6 +221,73 @@ fn a_server_says_what_becomes_of_a_lease() {
     assert_eq!(leased(), [(LEASED, now() + 10_000, now() + 20_000)]);
 }
 
+/// Section 21.4 of RFC 9915: the server's times hold, and the client chooses one
+/// that is 0.
+#[test]
+fn a_time_that_the_server_sets_is_kept() {
+    let _serial = serial();
+    for (renew, rebind, chosen) in [(60, 0, (60, 2880)), (0, 90, (54, 90)), (3000, 0, (3000, 4800)), (0, 0, (1800, 2880))] {
+        start(MANAGED);
+        let solicit = wait(1, 2);
+        let given = solicit.association(renew, rebind, &[(LEASED, 3600, 7200)]);
+        say(&solicit.answer(7, SERVER, &[option(14, &[]), given]));
+        let shown = inet6::proc_dhcp6().unwrap();
+        assert!(shown.ends_with(&format!("renew_in: {}\nrebind_in: {}\n", chosen.0, chosen.1)), "{renew} {rebind}: {shown}");
+    }
+}
+
+/// An address that takes the place of another comes in a full lease, whichever
+/// the server names first (section 18.2.10.1).
+#[test]
+fn a_full_lease_replaces_an_address() {
+    let _serial = serial();
+    start(MANAGED);
+    let solicit = wait(1, 2);
+    let numbered = |n: u8, valid: u32| { let mut addr = LEASED; addr[15] = n; (addr, valid, valid) };
+    let four: Vec<_> = (0..4).map(|n| numbered(n, 200)).collect();
+    say(&solicit.answer(7, SERVER, &[option(14, &[]), solicit.association(0, 0, &four)]));
+    inet6::dhcp_request(Request::Renew);
+    let renew = wait(5, 1);
+    let next = [&[numbered(9, 200)][..], &four[..3], &[numbered(3, 0)]].concat();
+    say(&renew.answer(7, SERVER, &[renew.association(0, 0, &next)]));
+    let mut has: Vec<u8> = leased().iter().map(|own| own.0[15]).collect();
+    has.sort();
+    assert_eq!(has, [0, 1, 2, 9]);
+}
+
+/// A server that failed has told nothing: what is known stays, and it is asked
+/// again (section 18.2.10).
+#[test]
+fn a_failure_is_no_answer() {
+    let _serial = serial();
+    start(OTHER);
+    say(&wait(11, 2).answer(7, SERVER, &[option(23, &NAMES), option(32, &600u32.to_be_bytes())]));
+    after(600_000);
+    let again = asked().pop().unwrap();
+    say(&again.answer(7, SERVER, &[option(13, &[0, 1])]));
+    assert_eq!((inet6::servers()[0], state()), (Some(NAMES), "INFORMING".to_owned()));
+    say(&wait(11, 2).answer(7, SERVER, &[option(23, &ROUTER)]));
+    assert_eq!((inet6::servers()[0], state()), (Some(ROUTER), "INFORMED".to_owned()));
+}
+
+/// resolv.conf(5)'s line has whole domains, as many as its readers take.
+#[test]
+fn a_search_line_is_as_long_as_its_readers_take() {
+    let _serial = serial();
+    start(OTHER);
+    let inform = wait(11, 2);
+    let line = || { let mut text = String::new(); inet6::search(&mut text); text };
+    assert_eq!(line(), "");
+    // 210 characters each.
+    let long = |n: u8| [&[1, n][..], &[&[63][..], &[b'x'; 63]].concat().repeat(3), &[16], &[b'y'; 16], &[0]].concat();
+    say(&inform.answer(7, SERVER, &[option(24, &[long(b'a'), long(b'b')].concat())]));
+    hear(ROUTER, advert(0, OTHER, 1800, &[&search(600, &[long(b'c'), long(b'd'), long(b'e')].concat())]));
+    let text = line();
+    let words: Vec<_> = text.strip_suffix('\n').unwrap().split(' ').collect();
+    assert_eq!((words[0], words.len(), text.len()), ("search", 5, 6 + 4 * 211 + 1));
+    assert!(words[1..].iter().zip(["a.", "b.", "c.", "d."]).all(|(word, first)| word.starts_with(first) && word.len() == 210));
+}
+
 /// RFC 4861 section 4.2's O flag: name servers alone, until they are asked for
 /// again, and M later has addresses asked for.
 #[test]

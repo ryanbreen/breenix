@@ -59,7 +59,7 @@ const MAX_INTERVAL_MS: u64 = 3_600_000;
 
 /// The options in `area`, each with its type and length. None if one is
 /// malformed, which makes the message so (RFC 4861 section 4.6).
-pub fn options(area: &[u8]) -> Option<impl Iterator<Item = &[u8]>> {
+pub fn options(area: &[u8]) -> Option<impl Iterator<Item = &[u8]> + Clone> {
     fn next<'a>(area: &mut &'a [u8]) -> Option<&'a [u8]> {
         let len = usize::from(*area.get(1)?) * OPTION;
         let (option, rest) = area.split_at_checked(len).filter(|_| len != 0)?;
@@ -188,15 +188,35 @@ struct Told<T> {
     until: u64,
 }
 
-/// `what` is told of until `until`: for a full list, in the place of the one
-/// that ends first.
-fn told<T: Copy + PartialEq>(list: &mut [Option<Told<T>>], what: T, until: u64, now: u64) {
-    if let Some(told) = list.iter_mut().flatten().find(|told| told.what == what) {
-        told.until = until;
-    } else if until > now {
-        let slot = slot(list, |told| told.until);
-        if slot.is_none_or(|told| told.until < until) {
-            *slot = Some(Told { what, until });
+/// A message tells of `said`, each until a time. In a full list what is new
+/// takes the place of what ends first. A message with something new, or with
+/// another order, has all of its own go first, in the order it has them (RFC
+/// 8106 sections 6.2 and 6.3). One that only tells again moves nothing, so two
+/// routers do not take turns.
+fn told<T: Copy + PartialEq>(list: &mut [Option<Told<T>>], said: impl Iterator<Item = (T, u64)> + Clone, now: u64) {
+    list.iter_mut().filter(|slot| slot.is_some_and(|told| now >= told.until)).for_each(|slot| *slot = None);
+    let (mut last, mut moves) = (0, false);
+    for (what, until) in said.clone() {
+        if let Some(at) = list.iter().position(|slot| slot.is_some_and(|told| told.what == what)) {
+            list[at] = (until > now).then_some(Told { what, until });
+            moves |= at < last;
+            last = at;
+        } else if until > now {
+            let slot = slot(list, |told| told.until);
+            if slot.is_none_or(|told| told.until < until) {
+                *slot = Some(Told { what, until });
+                moves = true;
+            }
+        }
+    }
+    if !moves {
+        return;
+    }
+    let mut front = 0;
+    for (what, _) in said {
+        if let Some(at) = list[front..].iter().position(|slot| slot.is_some_and(|told| told.what == what)) {
+            list[front..=front + at].rotate_right(1);
+            front += 1;
         }
     }
 }
@@ -321,6 +341,13 @@ impl Routes {
         self.manual.iter().flatten().filter(move |route| now < route.until)
     }
 
+    /// When each route ends.
+    pub fn ends(&self) -> impl Iterator<Item = u64> + '_ {
+        let routers = self.routers.iter().flatten().map(|router| router.until);
+        let prefixes = self.prefixes.iter().flatten().map(|prefix| prefix.until);
+        routers.chain(prefixes).chain(self.manual.iter().flatten().map(|route| route.until))
+    }
+
     /// Set a route by hand. `connected` is `next_hop`'s for its gateway.
     pub fn set(&mut self, mut route: Route, mode: Mode, now: u64, connected: Option<u8>) -> Result<(), i32> {
         if route.len > 128 {
@@ -432,19 +459,20 @@ impl Routes {
                 MTU if option.len() == OPTION && word(option, 4) >= MIN_MTU as u32 => {
                     self.mtu = Some(word(option, 4));
                 }
-                RDNSS if option.len() >= 3 * OPTION => {
-                    let until = now.saturating_add(lifetime(word(option, 4)));
-                    for server in option[OPTION..].as_chunks().0.iter().filter(|addr| is_host(addr)) {
-                        told(&mut self.servers, *server, until, now);
-                    }
-                }
-                DNSSL if option.len() >= 2 * OPTION => {
-                    let until = now.saturating_add(lifetime(word(option, 4)));
-                    domain::list(&option[OPTION..]).for_each(|domain| told(&mut self.domains, domain, until, now));
-                }
                 _ => {}
             }
         }
+        // The lists of a kind, each with when it ends.
+        let lists = |kind: u8, least: usize| {
+            let some = options(area).into_iter().flatten().filter(move |option| option[0] == kind && option.len() >= least);
+            some.map(move |option| (&option[OPTION..], now.saturating_add(lifetime(word(option, 4)))))
+        };
+        let servers = lists(RDNSS, 3 * OPTION).flat_map(|(list, until)| {
+            list.as_chunks().0.iter().filter(|addr| is_host(addr)).map(move |addr| (*addr, until))
+        });
+        told(&mut self.servers, servers, now);
+        let domains = lists(DNSSL, 2 * OPTION).flat_map(|(list, until)| domain::list(list).map(move |domain| (domain, until)));
+        told(&mut self.domains, domains, now);
         if message[4] != 0 {
             self.hop_limit = Some(message[4]);
         }

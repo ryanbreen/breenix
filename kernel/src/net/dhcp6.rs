@@ -163,15 +163,58 @@ impl ServerId {
     }
 }
 
-/// The addresses in a server's message (section 21.4), as many as are kept.
+/// The addresses in a server's message (section 21.4).
 #[derive(Clone, Copy)]
-struct Association {
+struct Association<'a> {
     status: u16,
     /// In seconds.
     renew: u32,
     rebind: u32,
-    /// Each with its preferred and its valid lifetime in seconds.
-    addresses: [Option<(Addr, u32, u32)>; ADDRESSES],
+    /// Its options, each of them whole.
+    options: &'a [u8],
+}
+
+impl<'a> Association<'a> {
+    /// The caller checked that `value` is this client's.
+    fn of(value: &'a [u8]) -> Option<Self> {
+        let mut found = Self { status: SUCCESS, renew: word(value, 4)?, rebind: word(value, 8)?, options: &value[IA..] };
+        // A server that has them the wrong way round is not to be believed.
+        if found.renew > found.rebind && found.rebind != 0 {
+            return None;
+        }
+        for option in options(found.options) {
+            match option? {
+                (STATUS_CODE, value) => found.status = half(value)?,
+                (IA_ADDRESS, value) => _ = address(value)?,
+                _ => {}
+            }
+        }
+        Some(found)
+    }
+
+    /// Those that a host may have, in the server's order, each with its
+    /// preferred and its valid lifetime in seconds.
+    fn addresses(&self) -> impl Iterator<Item = (Addr, u32, u32)> + 'a {
+        options(self.options).flatten().filter_map(|(code, value)| match code {
+            IA_ADDRESS => address(value)?,
+            _ => None,
+        })
+    }
+}
+
+/// An address of an association with its two lifetimes, unless a host cannot
+/// have it. None without the inner option when it is cut off.
+fn address(value: &[u8]) -> Option<Option<(Addr, u32, u32)>> {
+    let addr: Addr = *value.first_chunk()?;
+    let (preferred, valid) = (word(value, 16)?, word(value, 20)?);
+    let mut status = SUCCESS;
+    for option in options(&value[ADDRESS..]) {
+        if let (STATUS_CODE, value) = option? {
+            status = half(value)?;
+        }
+    }
+    let sound = preferred <= valid && status == SUCCESS && is_host(&addr) && !ipv6::is_link_local(&addr);
+    Some(sound.then_some((addr, preferred, valid)))
 }
 
 /// What a server tells beside addresses.
@@ -186,7 +229,7 @@ impl Told {
 }
 
 /// A server's message, as far as it is read here.
-struct Received {
+struct Received<'a> {
     kind: u8,
     transaction: [u8; 3],
     client: bool,
@@ -194,7 +237,7 @@ struct Received {
     preference: u8,
     status: u16,
     rapid: bool,
-    association: Option<Association>,
+    association: Option<Association<'a>>,
     told: Told,
     refresh: Option<u32>,
     solicit_most: Option<u32>,
@@ -226,45 +269,9 @@ fn half(bytes: &[u8]) -> Option<u16> {
     Some(u16::from_be_bytes(*bytes.first_chunk()?))
 }
 
-/// Section 21.4. The caller checked that it is this client's.
-fn association(value: &[u8]) -> Option<Association> {
-    let mut found = Association {
-        status: SUCCESS,
-        renew: word(value, 4)?,
-        rebind: word(value, 8)?,
-        addresses: [None; ADDRESSES],
-    };
-    // A server that has them the wrong way round is not to be believed.
-    if found.renew > found.rebind && found.rebind != 0 {
-        return None;
-    }
-    for option in options(&value[IA..]) {
-        match option? {
-            (STATUS_CODE, value) => found.status = half(value)?,
-            (IA_ADDRESS, value) => {
-                let addr: Addr = *value.first_chunk()?;
-                let (preferred, valid) = (word(value, 16)?, word(value, 20)?);
-                let mut status = SUCCESS;
-                for option in options(&value[ADDRESS..]) {
-                    if let (STATUS_CODE, value) = option? {
-                        status = half(value)?;
-                    }
-                }
-                let sound = preferred <= valid && status == SUCCESS && is_host(&addr) && !ipv6::is_link_local(&addr);
-                let free = found.addresses.iter_mut().find(|slot| slot.is_none_or(|(known, ..)| known == addr));
-                if let Some(free) = free.filter(|_| sound) {
-                    *free = Some((addr, preferred, valid));
-                }
-            }
-            _ => {}
-        }
-    }
-    Some(found)
-}
-
 /// A server's message to the client `own`, whose association is `id`. None for
 /// what is not one or is cut off (section 16).
-fn parse(message: &[u8], own: &[u8; OWN_ID], id: [u8; 4]) -> Option<Received> {
+fn parse<'a>(message: &'a [u8], own: &[u8; OWN_ID], id: [u8; 4]) -> Option<Received<'a>> {
     let &[kind, a, b, c] = message.first_chunk()?;
     let mut received = Received {
         kind,
@@ -285,7 +292,7 @@ fn parse(message: &[u8], own: &[u8; OWN_ID], id: [u8; 4]) -> Option<Received> {
         match option? {
             (CLIENT_ID, value) => received.client = value == own,
             (SERVER_ID, value) => received.server = Some(ServerId::of(value)?),
-            (IA_NA, value) if value.starts_with(&id) => received.association = association(value),
+            (IA_NA, value) if value.starts_with(&id) => received.association = Association::of(value),
             (PREFERENCE, value) => received.preference = *value.first()?,
             (STATUS_CODE, value) => received.status = half(value)?,
             (RAPID_COMMIT, _) => received.rapid = true,
@@ -368,8 +375,8 @@ pub struct Client {
     /// Somebody gave the lease back, and wants no other yet.
     held: bool,
     exchange: Option<Exchange>,
-    /// The best offer so far, with its preference.
-    offer: Option<(ServerId, u8, Association)>,
+    /// The best offer so far, with its preference and its addresses.
+    offer: Option<(ServerId, u8, [Option<Addr>; ADDRESSES])>,
     /// Whose the lease is.
     server: Option<ServerId>,
     leased: [Option<Leased>; ADDRESSES],
@@ -585,19 +592,25 @@ impl Client {
         match (exchange.kind, received.kind) {
             (SOLICIT, ADVERTISE) => self.offered(received, now),
             (SOLICIT, REPLY) if received.rapid => self.bind(received, now),
-            (REQUEST, REPLY) if received.status == NOT_ON_LINK => self.solicit(now + RESTART_MS),
+            (REQUEST, REPLY) if received.status == NOT_ON_LINK || received.association.is_some_and(|found| found.status != SUCCESS) => {
+                self.solicit(now + RESTART_MS);
+            }
             // A server without the lease makes it when it is asked to.
             (RENEW | REBIND, REPLY) if received.association.is_some_and(|found| found.status == NO_BINDING) => {
                 self.named = self.leased.map(|slot| slot.map(|leased| leased.addr));
                 self.server = received.server;
                 self.begin(REQUEST, now);
             }
-            // Without a word on the addresses they stay as they are, and the
-            // question stands.
-            (REQUEST | RENEW | REBIND, REPLY) if received.status == SUCCESS && received.association.is_some() => {
+            // Without a word on the addresses, or when the server failed, they
+            // stay as they are, and the question stands.
+            (REQUEST | RENEW | REBIND, REPLY)
+                if received.status == SUCCESS && received.association.is_some_and(|found| found.status == SUCCESS) =>
+            {
                 self.bind(received, now);
             }
-            (INFORMATION_REQUEST, REPLY) => {
+            // A server that failed has told nothing, and is asked again (section
+            // 18.2.10).
+            (INFORMATION_REQUEST, REPLY) if received.status == SUCCESS => {
                 self.told = received.told;
                 let refresh = match received.refresh {
                     Some(u32::MAX) => FOREVER,
@@ -616,12 +629,16 @@ impl Client {
     /// them, unless one is not to be beaten; past that the first is taken
     /// (section 18.2.1).
     fn offered(&mut self, received: Received, now: u64) {
-        let association = received.association.filter(|found| {
-            received.status == SUCCESS && found.status == SUCCESS && found.addresses.iter().flatten().any(|(.., valid)| *valid != 0)
-        });
+        let association = received.association.filter(|found| received.status == SUCCESS && found.status == SUCCESS);
         let (Some(server), Some(association)) = (received.server, association) else { return };
+        let mut addresses = [None; ADDRESSES];
+        let offered = association.addresses().filter(|(.., valid)| *valid != 0);
+        addresses.iter_mut().zip(offered).for_each(|(slot, (addr, ..))| *slot = Some(addr));
+        if addresses[0].is_none() {
+            return;
+        }
         if self.offer.as_ref().is_none_or(|(_, preference, _)| received.preference > *preference) {
-            self.offer = Some((server, received.preference, association));
+            self.offer = Some((server, received.preference, addresses));
         }
         if let Some(exchange) = self.exchange.as_mut().filter(|e| e.sent > 1 || received.preference == u8::MAX) {
             exchange.due = now;
@@ -636,13 +653,15 @@ impl Client {
             u32::MAX => FOREVER,
             seconds => now + u64::from(seconds) * 1_000,
         };
-        for (addr, preferred, valid) in found.addresses.into_iter().flatten() {
-            let new = Leased { addr, preferred_until: end(preferred), valid_until: end(valid) };
-            let known = self.leased.iter_mut().find(|slot| slot.is_some_and(|leased| leased.addr == addr));
-            if let Some(slot) = known {
-                *slot = (valid != 0).then_some(new);
-            } else if let Some(free) = self.leased.iter_mut().find(|slot| slot.is_none()).filter(|_| valid != 0) {
-                *free = Some(new);
+        // What ends makes room for what takes its place, whichever the server
+        // names first.
+        for (addr, _, valid) in found.addresses() {
+            self.leased.iter_mut().filter(|slot| valid == 0 && slot.is_some_and(|leased| leased.addr == addr)).for_each(|slot| *slot = None);
+        }
+        for (addr, preferred, valid) in found.addresses().filter(|(.., valid)| *valid != 0) {
+            let known = self.leased.iter().position(|slot| slot.is_some_and(|leased| leased.addr == addr));
+            if let Some(at) = known.or_else(|| self.leased.iter().position(Option::is_none)) {
+                self.leased[at] = Some(Leased { addr, preferred_until: end(preferred), valid_until: end(valid) });
             }
         }
         if !self.has_lease() {
@@ -650,18 +669,23 @@ impl Client {
         }
         (self.exchange, self.offer, self.server) = (None, None, received.server);
         self.told = received.told;
-        // Without the server's word the client chooses, by the address that has
-        // the least time (section 21.4).
+        // The server's times hold. The client chooses those it left at 0, by
+        // the address that has the least time and by the other one (section
+        // 21.4).
         let ends = self.leased.iter().flatten().map(|leased| match leased.preferred_until.saturating_sub(now) {
             0 => leased.valid_until,
             _ => leased.preferred_until,
         });
         let shortest = ends.min().unwrap_or(FOREVER);
-        let part = |tenths: u64| if shortest == FOREVER { FOREVER } else { now + (shortest - now) / 10 * tenths };
-        let given = found.rebind != 0 && end(found.rebind) <= shortest;
-        let at = |seconds: u32, tenths| if given && seconds != 0 { end(seconds) } else { part(tenths) };
-        self.rebind_at = at(found.rebind, 8);
-        self.renew_at = at(found.renew, 5).min(self.rebind_at);
+        let share = |until: u64, tenths: u64| if until == FOREVER { FOREVER } else { now + (until - now) / 10 * tenths };
+        let given = |seconds: u32| (seconds != 0).then(|| end(seconds));
+        (self.renew_at, self.rebind_at) = match (given(found.renew), given(found.rebind)) {
+            (Some(renew), Some(rebind)) => (renew, rebind),
+            (Some(renew), None) if share(shortest, 8) > renew => (renew, share(shortest, 8)),
+            (Some(renew), None) => (renew, share(renew, 16)),
+            (None, Some(rebind)) => (share(shortest, 5).min(share(rebind, 6)), rebind),
+            (None, None) => (share(shortest, 5), share(shortest, 8)),
+        };
     }
 
     /// The addresses named in a release or a decline are the server's again,
@@ -699,9 +723,9 @@ impl Client {
         loop {
             let mut exchange = self.exchange.filter(|exchange| now >= exchange.due)?;
             if exchange.kind == SOLICIT && exchange.sent > 0 {
-                if let Some((server, _, association)) = self.offer.take() {
+                if let Some((server, _, addresses)) = self.offer.take() {
                     self.server = Some(server);
-                    self.named = association.addresses.map(|slot| slot.map(|(addr, ..)| addr));
+                    self.named = addresses;
                     self.begin(REQUEST, now);
                     continue;
                 }

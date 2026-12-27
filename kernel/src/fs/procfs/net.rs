@@ -6,7 +6,7 @@ use crate::net::interface::Link;
 
 pub(super) fn list_entries() -> Result<Vec<String>, i32> {
     let mut entries = Vec::new();
-    entries.try_reserve_exact(13).map_err(|_| -12)?;
+    entries.try_reserve_exact(14).map_err(|_| -12)?;
     for listed in [
         "arp", "dev", "dev_mcast", "if_inet6", "igmp", "igmp6", "ipv6_route", "pnp", "route", "snmp",
         "snmp6", "tcp", "tcp6", "tcp_stats",
@@ -23,9 +23,8 @@ pub(super) fn generate_pnp() -> Result<String, i32> {
     use core::fmt::Write;
     let mut text = String::new();
     // Three resolver addresses, three time sources, and one server fit in 256
-    // bytes, and six resolvers with IPv6 addresses in as many again. Each domain
-    // has at most 253, and nothing grows while they are read.
-    text.try_reserve_exact(768 + 256 * crate::net::inet6::DOMAINS).map_err(|_| -12)?;
+    // bytes, and six resolvers with IPv6 addresses in as many again.
+    text.try_reserve_exact(768 + crate::net::inet6::SEARCH_LINE + 1).map_err(|_| -12)?;
     match crate::net::dhcp::lease() {
         Some(lease) => {
             text.push_str("#PROTO: DHCP\n");
@@ -55,14 +54,6 @@ pub(super) fn generate_pnp() -> Result<String, i32> {
         }
         text.push('\n');
     }
-    let mut domains = 0;
-    crate::net::inet6::domains(|domain| {
-        text.push_str(if domains == 0 { "search " } else { " " });
-        text.push_str(domain.as_str());
-        domains += 1;
-    });
-    if domains != 0 {
-        text.push('\n');
-    }
+    crate::net::inet6::search(&mut text);
     Ok(text)
 }

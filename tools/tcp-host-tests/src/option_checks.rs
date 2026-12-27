@@ -23,7 +23,7 @@ fn socket() -> Arc<Socket> {
     Socket::new(2, 1, 6, SocketProto::Tcp(TcpSock::new())).unwrap()
 }
 
-fn set(sk: &Socket, level: i32, name: i32, value: i32) -> Result<(), i32> {
+fn set(sk: &Arc<Socket>, level: i32, name: i32, value: i32) -> Result<(), i32> {
     opts::setsockopt(sk, level, name, &value.to_ne_bytes())
 }
 

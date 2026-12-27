@@ -26,6 +26,7 @@ use super::router6::{self, Hop, Route};
 use super::domain::Domain;
 use super::{dhcp, dhcp6, ethernet, mld, nd_timer, notices, pmtu, tcp, udp, BatchError, TxError};
 use crate::socket::icmp6::Watchers;
+use crate::socket::paths6;
 use crate::sync::IrqSpinLock;
 use crate::syscall::errno::{ENOENT, ENOMEM};
 
@@ -127,7 +128,6 @@ pub fn hop_limit() -> u8 {
 
 /// What is kept of a DHCPv6 server's and the routers' words on DNS.
 const SERVERS: usize = dhcp6::SERVERS + router6::SERVERS;
-pub const DOMAINS: usize = dhcp6::DOMAINS + router6::DOMAINS;
 
 /// Each of `all` once, in their order.
 fn distinct<'a, T: PartialEq + 'a>(all: impl Iterator<Item = &'a T> + Clone) -> impl Iterator<Item = &'a T> {
@@ -152,6 +152,30 @@ pub fn servers() -> [Option<Addr>; SERVERS] {
 pub fn domains(each: impl FnMut(&Domain)) {
     let now = now_ms();
     with_nd(|nd| distinct(nd.dhcp().domains().chain(nd.routes().domains(now))).for_each(each));
+}
+
+/// The most characters of a line that each reader of resolv.conf(5) here takes
+/// whole, and how many domains of it they search.
+pub const SEARCH_LINE: usize = 1024;
+const SEARCHED: usize = 6;
+
+/// Put resolv.conf(5)'s line of those domains behind `text`, with as many whole
+/// ones as its readers take, and nothing without any. `text` has room for it,
+/// since nothing grows with neighbor discovery locked.
+pub fn search(text: &mut String) {
+    let (start, mut count, mut fits) = (text.len(), 0, true);
+    domains(|domain| {
+        let word = if count == 0 { "search " } else { " " };
+        fits &= count < SEARCHED && text.len() - start + word.len() + domain.as_str().len() <= SEARCH_LINE;
+        if fits {
+            text.push_str(word);
+            text.push_str(domain.as_str());
+            count += 1;
+        }
+    });
+    if count != 0 {
+        text.push('\n');
+    }
 }
 
 /// Have the DHCPv6 client give its lease back, or renew it or look for one.
@@ -277,6 +301,13 @@ pub fn refresh() {
         mac = again;
     }
     pump();
+}
+
+/// When a list of `eth0`'s addresses, routes, or neighbors is next another one
+/// though nothing is done: a router's time is over, for one.
+pub fn next_change() -> Option<u64> {
+    let now = now_ms();
+    with_nd(|nd| nd.next_change(now))
 }
 
 /// Do what neighbor discovery has due after a change, and have the thread do
@@ -760,23 +791,24 @@ fn put_together(ip: &Ipv6Packet, fragment: &Fragment) {
 /// Learn the path MTU from `quote`, a Packet Too Big report on a packet of
 /// this host's (RFC 8201 section 4). TCP's connection checks its own first.
 /// Sockets are told of the MTU that is now used.
-fn learn_path_mtu(quote: &mut Quote) {
+fn learn_path_mtu(quote: &mut Quote) -> bool {
     let packet_len = u16::try_from(quote.total).unwrap_or(u16::MAX);
     let next_hop_mtu = u16::try_from(quote.cause.mtu).unwrap_or(u16::MAX);
     let Some((src_port, dst_port, sequence)) = quote.tcp() else {
         if let Some(mtu) = super::learn_path_mtu(quote.dst, packet_len, next_hop_mtu) {
             quote.cause.mtu = mtu.into();
         }
-        return;
+        return true;
     };
     let (src, dst) = (quote.src.into(), quote.dst.into());
     let report = TcpMtuQuote { src, dst, src_port, dst_port, sequence, packet_len, next_hop_mtu };
-    if usize::from(next_hop_mtu) >= ipv6::MIN_MTU
+    let accepted = usize::from(next_hop_mtu) >= ipv6::MIN_MTU
         && next_hop_mtu < packet_len
-        && tcp::handle_path_mtu(report)
-    {
+        && tcp::handle_path_mtu(report);
+    if accepted {
         super::lower_path_mtu(dst, next_hop_mtu);
     }
+    accepted
 }
 
 fn handle_icmp(ip: &Ipv6Packet, message: &[u8], fragment: bool) -> Handled {
@@ -827,21 +859,33 @@ fn handle_intact(ip: &Ipv6Packet, message: &[u8], fragment: bool, watchers: &Wat
             // one of this host's addresses if a socket here sent it.
             let ours = |quote: &Quote| quote.src == ip.dst && !ipv6::is_multicast(&ip.dst);
             if let Some(mut quote) = Quote::of(message).filter(ours) {
-                if quote.cause.kind == icmpv6::PACKET_TOO_BIG {
-                    learn_path_mtu(&mut quote);
-                }
+                let shorter = quote.cause.kind == icmpv6::PACKET_TOO_BIG && learn_path_mtu(&mut quote);
+                // Each socket that asked is told of a path, whoever sent the
+                // packet (RFC 3542 section 11.3).
+                let tell = |port| {
+                    if shorter {
+                        paths6::tell((quote.dst.into(), port), path_mtu(&quote.dst, Fit::CUT));
+                    }
+                };
                 if let Some((local_port, remote_port, seq)) = quote.tcp() {
                     if quote.cause.kind == icmpv6::DESTINATION_UNREACHABLE {
                         let (local_ip, remote_ip) = (quote.src.into(), quote.dst.into());
                         let id = tcp::ConnectionId { local_ip, local_port, remote_ip, remote_port };
                         tcp::handle_unreachable(&id, seq, quote.cause.errno);
                     }
+                    tell(remote_port);
                     return Handled::Done;
                 }
                 if quote.next == ipv6::UDP {
-                    return udp::udp_icmp6_error(ip, &quote);
+                    let handled = udp::udp_icmp6_error(ip, &quote);
+                    // What comes again is told of then.
+                    if handled == Handled::Done {
+                        tell(quote.udp().map_or(0, |(_, port, _)| port));
+                    }
+                    return handled;
                 }
                 watchers.report(ip, &quote);
+                tell(0);
             }
         }
     }

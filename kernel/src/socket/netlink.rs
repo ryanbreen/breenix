@@ -19,6 +19,7 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use super::addr::SockAddr;
 use super::datagram::poll_bits;
 use super::object::{OptBuf, ProtoOps, RecvMsg, SendMsg, Socket, SocketProto};
+use super::opts::{NETLINK_LIST_MEMBERSHIPS, SOL_NETLINK};
 use super::wait::wait_until;
 use crate::net::netlink::{Options, GROUPS};
 use crate::net::{notices, rtnetlink};
@@ -35,12 +36,10 @@ const MSG_PEEK: u32 = 0x2;
 const MSG_TRUNC: u32 = 0x20;
 const MSG_DONTWAIT: u32 = 0x40;
 const MSG_ERRQUEUE: u32 = 0x2000;
-// SOL_NETLINK and its options (the libc crate's numbers).
-const SOL_NETLINK: i32 = 270;
+// SOL_NETLINK's options (the libc crate's numbers).
 const NETLINK_ADD_MEMBERSHIP: i32 = 1;
 const NETLINK_DROP_MEMBERSHIP: i32 = 2;
 const NETLINK_NO_ENOBUFS: i32 = 5;
-const NETLINK_LIST_MEMBERSHIPS: i32 = 9;
 const NETLINK_CAP_ACK: i32 = 10;
 const NETLINK_EXT_ACK: i32 = 11;
 const NETLINK_GET_STRICT_CHK: i32 = 12;
@@ -180,21 +179,17 @@ impl NetlinkSock {
         sk.common.notify_readable();
     }
 
-    /// Give the socket the groups that `f` makes of its present ones.
-    fn regroup(&self, f: impl FnOnce(u64) -> u64) -> Result<(), i32> {
+    /// Have `f` change the socket's groups, or leave them with an error.
+    fn regroup(&self, f: impl FnOnce(&mut State) -> Result<(), i32>) -> Result<(), i32> {
         // Listening starts first, so that nothing is missed once the socket is
         // in its groups.
         notices::listen()?;
-        let (before, after) = self.with_state(|s| {
-            let before = s.groups;
-            s.groups = f(before);
-            (before, s.groups)
-        });
+        let (before, result, after) = self.with_state(|s| (s.groups, f(s), s.groups));
         // One is counted for a socket in any group.
         for _ in 0..1 + usize::from(before != 0) - usize::from(after != 0) {
             notices::unlisten();
         }
-        Ok(())
+        result
     }
 }
 
@@ -204,18 +199,24 @@ impl ProtoOps for NetlinkSock {
     }
 
     /// Take the port the caller names, or any for 0, and the groups. Answers go
-    /// to the socket that asked, so two may have the same port.
+    /// to the socket that asked, so two may have the same port. One that has a
+    /// port keeps it, and a bind that asks for another changes nothing.
     fn bind(&self, _sk: &Arc<Socket>, addr: &SockAddr) -> Result<(), i32> {
         let &SockAddr::Netlink { port, groups } = addr else { return Err(EINVAL) };
-        if u64::from(groups) != self.with_state(|s| s.groups as u32).into() {
-            // An address has no room for the higher ones.
-            self.regroup(|before| before >> 32 << 32 | u64::from(groups))?;
-        }
-        self.with_state(|s| {
+        let take = |s: &mut State| {
             if port != 0 && s.port != 0 && s.port != port {
                 return Err(EINVAL);
             }
             s.port = if port == 0 { s.port() } else { port };
+            Ok(())
+        };
+        if groups == self.with_state(|s| s.groups as u32) {
+            return self.with_state(take);
+        }
+        self.regroup(|s| {
+            take(s)?;
+            // An address has no room for the higher ones.
+            s.groups = s.groups >> 32 << 32 | u64::from(groups);
             Ok(())
         })
     }
@@ -310,7 +311,10 @@ impl ProtoOps for NetlinkSock {
                 let group = u32::try_from(value).ok().filter(|group| (1..=GROUPS).contains(group)).ok_or(EINVAL)?;
                 let bit = 1 << (group - 1);
                 let joins = name == NETLINK_ADD_MEMBERSHIP;
-                return self.regroup(|before| if joins { before | bit } else { before & !bit });
+                return self.regroup(|s| {
+                    s.groups = if joins { s.groups | bit } else { s.groups & !bit };
+                    Ok(())
+                });
             }
             _ => return Err(ENOPROTOOPT),
         }

@@ -5,6 +5,30 @@ use crate::net::ip::Ip;
 use crate::net::ipv6::Addr;
 use crate::net::netlink::*;
 
+use super::tests::serial;
+use crate::errno::EINVAL;
+use crate::net::notices::LISTENERS;
+use crate::socket::addr::SockAddr;
+use crate::socket::netlink;
+
+/// A bind that fails leaves the socket in its groups, and one that listens is
+/// counted once.
+#[test]
+fn a_refused_bind_changes_nothing() {
+    let _serial = serial();
+    let sk = netlink::open(3).unwrap();
+    let bind = |port, groups| sk.ops().bind(&sk, &SockAddr::Netlink { port, groups });
+    let now = || (sk.ops().local_name(&sk), LISTENERS.load(std::sync::atomic::Ordering::Relaxed));
+    let at = |port, groups| SockAddr::Netlink { port, groups };
+    bind(5, 0x40).unwrap();
+    assert_eq!(now(), (at(5, 0x40), 1));
+    assert_eq!((bind(6, 0x101), bind(6, 0), now()), (Err(EINVAL), Err(EINVAL), (at(5, 0x40), 1)));
+    bind(0, 0x101).unwrap();
+    assert_eq!(now(), (at(5, 0x101), 1));
+    bind(5, 0).unwrap();
+    assert_eq!(now(), (at(5, 0), 0));
+}
+
 const REQUEST: u16 = 1;
 const ACK: u16 = 4;
 const DUMP: u16 = 0x300;

@@ -198,6 +198,53 @@ fn a_hostile_querier_is_not_answered() {
     assert_eq!(wait(100).len(), 1);
 }
 
+/// RFC 3810 section 6.2: a query about some sources is answered with those, and
+/// one answer is enough where one for all of the group comes too.
+#[test]
+fn a_query_about_sources_is_answered_with_them() {
+    let _serial = serial();
+    fresh();
+    known_peer();
+    let sk = raw(58);
+    group(&sk, IPV6_JOIN_GROUP, GROUP, 2).unwrap();
+    wait(3000);
+    let source = |n: u8| -> Addr { core::array::from_fn(|at| if at == 15 { n } else { PEER[at] }) };
+    let about = |group: Addr, count: u8, sources: u8| {
+        let sources: Vec<u8> = (0..sources).flat_map(source).collect();
+        ask(&query(1000, group, &[&[2, 125, 0, count][..], &sources].concat()));
+    };
+    // Each report's records, as they are.
+    let answers = || {
+        (0..11).for_each(|_| after(100));
+        let mut frames = core::mem::take(&mut *FRAMES.lock().unwrap());
+        frames.retain(|(_, packet)| about_groups(packet));
+        frames.into_iter().map(|(_, packet)| packet[52..].to_vec()).collect::<Vec<_>>()
+    };
+    let with = |sources: core::ops::Range<u8>| {
+        let head = [0, 0, 0, 1, 1, 0, 0, sources.len() as u8];
+        [&head[..], &GROUP, &sources.flat_map(source).collect::<Vec<u8>>()].concat()
+    };
+    about(GROUP, 2, 2);
+    assert_eq!(answers(), [with(0..2)]);
+    // Two queries in turn, more than one report holds, and one that is cut.
+    about(GROUP, 2, 2);
+    about(GROUP, 3, 3);
+    assert_eq!(answers(), [with(0..3)]);
+    about(GROUP, 40, 40);
+    assert_eq!(answers(), [with(0..18), with(18..36), with(36..40)]);
+    about(GROUP, 3, 2);
+    about(V2_ROUTERS, 1, 1);
+    assert!(answers().is_empty());
+    let whole = [&[0, 0, 0, 1, 2, 0, 0, 0][..], &GROUP].concat();
+    about(GROUP, 2, 2);
+    about(GROUP, 0, 0);
+    assert_eq!(answers(), [whole]);
+    // Not after the last socket left.
+    about(GROUP, 2, 2);
+    drop(sk);
+    assert!(answers().iter().all(|answer| answer[4] == 3));
+}
+
 fn send(sk: &Arc<Socket>, data: &[u8]) -> Result<usize, i32> {
     let control6 = Control6::default();
     let dest = Some(at(PEER));

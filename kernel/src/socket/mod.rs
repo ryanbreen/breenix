@@ -14,6 +14,7 @@ pub mod object;
 pub mod opts;
 pub mod owner;
 pub mod packet;
+pub mod paths6;
 mod ping_groups;
 pub mod tcp;
 pub mod types;

@@ -105,23 +105,37 @@ pub(super) struct Entry {
     socket: Weak<Socket>,
 }
 
-/// The open ICMP sockets, and the ICMPv6 ones (`icmp6.rs`): an identifier
-/// belongs to one socket of either kind.
-static REGISTRY: IrqSpinLock<Vec<Entry>> = IrqSpinLock::new(Vec::new());
-/// The length of `REGISTRY`, so that receiving ICMP takes no lock while no ICMP
-/// socket is open.
-static ENTRIES: AtomicUsize = AtomicUsize::new(0);
+/// The open sockets of one IP version, `icmp6.rs`'s apart from these, so that a
+/// message is looked up among its own version's.
+pub(super) struct Registry {
+    entries: IrqSpinLock<Vec<Entry>>,
+    /// Their number, so that receiving takes no lock while no socket is open.
+    count: AtomicUsize,
+}
 
-pub(super) fn with_registry<R>(f: impl FnOnce(&mut Vec<Entry>) -> R) -> R {
-    let mut entries = REGISTRY.lock();
-    let result = f(&mut entries);
-    ENTRIES.store(entries.len(), Ordering::Release);
-    result
+static ICMP_SOCKETS: Registry = Registry::new();
+
+impl Registry {
+    pub(super) const fn new() -> Self {
+        Self { entries: IrqSpinLock::new(Vec::new()), count: AtomicUsize::new(0) }
+    }
+
+    pub(super) fn with<R>(&self, f: impl FnOnce(&mut Vec<Entry>) -> R) -> R {
+        let mut entries = self.entries.lock();
+        let result = f(&mut entries);
+        self.count.store(entries.len(), Ordering::Release);
+        result
+    }
+
+    /// Drop the entries of sockets that are gone.
+    pub(super) fn forget_closed(&self) {
+        self.with(|entries| entries.retain(|entry| entry.socket.strong_count() != 0));
+    }
 }
 
 #[cfg(test)]
 pub(crate) fn hold_registry_for_test() -> impl Sized {
-    REGISTRY.lock()
+    ICMP_SOCKETS.entries.lock()
 }
 
 /// socket(AF_INET, `kind`, IPPROTO_ICMP), for a caller the rules above allow.
@@ -136,7 +150,7 @@ pub fn open(kind: u16) -> Result<Arc<Socket>, i32> {
     let sock = IcmpSock { raw, state: IrqSpinLock::new(State::new()) };
     let sk = Socket::new(AF_INET, kind, u16::from(PROTOCOL_ICMP), SocketProto::Icmp(sock))?;
     if raw {
-        with_registry(|entries| enter(entries, None, &sk))?;
+        ICMP_SOCKETS.with(|entries| enter(entries, None, &sk))?;
     }
     Ok(sk)
 }
@@ -152,11 +166,6 @@ pub(super) fn enter(entries: &mut Vec<Entry>, ident: Option<u16>, sk: &Arc<Socke
     entries.try_reserve(1).map_err(|_| ENOBUFS)?;
     entries.push(Entry { ident, socket: Arc::downgrade(sk) });
     Ok(())
-}
-
-/// Drop the entries of sockets that are gone.
-pub(super) fn forget_closed() {
-    with_registry(|entries| entries.retain(|entry| entry.socket.strong_count() != 0));
 }
 
 /// An identifier no entry has, searched for from a random one; EAGAIN when
@@ -179,11 +188,15 @@ impl Watchers {
     /// The raw sockets and the datagram socket with `ident`, unless the
     /// registry is held.
     pub fn of(ident: Option<u16>) -> Option<Self> {
+        Self::in_registry(&ICMP_SOCKETS, ident)
+    }
+
+    pub(super) fn in_registry(registry: &Registry, ident: Option<u16>) -> Option<Self> {
         let mut found = Vec::new();
-        if ENTRIES.load(Ordering::Acquire) == 0 {
+        if registry.count.load(Ordering::Acquire) == 0 {
             return Some(Self(found));
         }
-        let entries = REGISTRY.try_lock()?;
+        let entries = registry.entries.try_lock()?;
         let wanted =
             || entries.iter().filter(|entry| entry.ident.is_none() || entry.ident == ident);
         // Without memory for the list the sockets miss this message.
@@ -193,7 +206,7 @@ impl Watchers {
         Some(Self(found))
     }
 
-    /// Each socket still open, of either IP version.
+    /// Each socket still open.
     pub(super) fn each_socket(&self, mut f: impl FnMut(&Socket)) {
         for weak in &self.0 {
             // Outside the registry: dropping the last reference enters it.
@@ -256,7 +269,7 @@ impl Watchers {
                 (sock.raw || s.ident.is_some() && s.ident == quote.echo_ident())
                     && takes_from(sk, ip.link)
                     && s.matches(quote.src, quote.dst)
-                    && report.tell(sk, &mut s.errors, s.peer.is_some())
+                    && report.tell(sk, &mut s.errors, &mut s.rx, s.peer.is_some())
             });
             if told {
                 sk.common.notify();
@@ -281,7 +294,7 @@ impl IcmpSock {
         if self.raw || self.with_state(|s| s.ident.is_some()) {
             return Ok(());
         }
-        with_registry(|entries| {
+        ICMP_SOCKETS.with(|entries| {
             self.with_state(|s| {
                 if s.ident.is_none() {
                     let ident = free_ident(entries)?;
@@ -419,7 +432,7 @@ impl ProtoOps for IcmpSock {
             .map_err(crate::net::TxError::errno);
         if sent == Err(EMSGSIZE) {
             too_big(sk, (dst.into(), 0), |report| {
-                self.with_state(|s| report.tell(sk, &mut s.errors, s.peer.is_some()))
+                self.with_state(|s| report.tell(sk, &mut s.errors, &mut s.rx, s.peer.is_some()))
             });
         }
         sent?;
@@ -485,7 +498,7 @@ impl ProtoOps for IcmpSock {
 
     fn release(&self, _sk: &Socket) {
         // The socket this one's entry refers to is gone by now.
-        forget_closed();
+        ICMP_SOCKETS.forget_closed();
         self.with_state(|s| {
             s.rx.clear();
             s.errors.clear();

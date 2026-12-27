@@ -22,6 +22,7 @@ use super::icmp::IcmpSock;
 use super::icmp6::Icmp6Sock;
 use super::netlink::NetlinkSock;
 use super::packet::PacketSock;
+use super::paths6;
 use super::opts::SockOpts;
 use super::owner::{Owner, Target};
 use super::tcp::TcpSock;
@@ -234,6 +235,7 @@ impl Socket {
     fn finish(&self) {
         self.ops().release(self);
         self.common.groups6.leave_all();
+        paths6::forget(self);
         self.common.discard_stash();
     }
 }

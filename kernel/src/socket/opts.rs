@@ -24,11 +24,14 @@
 //! Changing SO_BINDTODEVICE takes privilege (socket(7)), clearing it included:
 //! a socket its creator confined to one interface stays there.
 
+use alloc::sync::Arc;
+
 use super::addr::SockAddr;
 use super::control::{Control6, PktInfo6};
 use super::datagram::mtu_info;
 use super::groups6;
 use super::object::{OptBuf, Socket};
+use super::paths6;
 use crate::net::interface::{self, Link, IFNAMSIZ};
 use crate::net::inet6::{self, Fit};
 use crate::net::ip::Ip;
@@ -57,6 +60,11 @@ pub const SO_TIMESTAMP: i32 = 29;
 pub const SO_ACCEPTCONN: i32 = 30;
 pub const SO_PROTOCOL: i32 = 38;
 pub const SO_DOMAIN: i32 = 39;
+
+/// Netlink sockets' options, which `netlink.rs` has, and the one of them whose
+/// length says more than what was written.
+pub const SOL_NETLINK: i32 = 270;
+pub const NETLINK_LIST_MEMBERSHIPS: i32 = 9;
 
 pub const IPPROTO_IP: i32 = 0;
 pub const IP_TTL: i32 = 2;
@@ -422,10 +430,17 @@ pub fn result_len(level: i32, name: i32, room: usize, len: usize) -> Result<usiz
     }
 }
 
+/// What getsockopt says a `len`-byte value has once `written` bytes of it are:
+/// those, or for the groups of a netlink socket all of it, so that a caller
+/// learns how much room they take (netlink(7)).
+pub fn told_len(level: i32, name: i32, written: usize, len: usize) -> usize {
+    if (level, name) == (SOL_NETLINK, NETLINK_LIST_MEMBERSHIPS) { len } else { written }
+}
+
 /// setsockopt(sk, level, name, val). An option stored here is then handed
 /// to the protocol's `option_set`, so it reaches state the protocol already
 /// has.
-pub fn setsockopt(sk: &Socket, level: i32, name: i32, val: &[u8]) -> Result<(), i32> {
+pub fn setsockopt(sk: &Arc<Socket>, level: i32, name: i32, val: &[u8]) -> Result<(), i32> {
     if store(sk, level, name, val)? {
         sk.ops().option_set(sk, level, name);
     }
@@ -434,7 +449,7 @@ pub fn setsockopt(sk: &Socket, level: i32, name: i32, val: &[u8]) -> Result<(), 
 
 /// Store a shared option: true when stored here, false when the protocol
 /// took it.
-fn store(sk: &Socket, level: i32, name: i32, val: &[u8]) -> Result<bool, i32> {
+fn store(sk: &Arc<Socket>, level: i32, name: i32, val: &[u8]) -> Result<bool, i32> {
     if unix_protocol_level(sk, level) {
         return Err(EOPNOTSUPP);
     }
@@ -554,7 +569,7 @@ fn store(sk: &Socket, level: i32, name: i32, val: &[u8]) -> Result<bool, i32> {
 
 /// Store one of ipv6(7)'s options. Linux took no value shorter than an int
 /// (EINVAL), and -1 restores a hop limit's default (RFC 3493 section 5.1).
-fn set_ipv6(sk: &Socket, name: i32, val: &[u8]) -> Result<(), i32> {
+fn set_ipv6(sk: &Arc<Socket>, name: i32, val: &[u8]) -> Result<(), i32> {
     let hops = || match int_value(val)? {
         -1 => Ok(None),
         value => u8::try_from(value).map(Some).map_err(|_| EINVAL),
@@ -646,7 +661,7 @@ fn set_ipv6(sk: &Socket, name: i32, val: &[u8]) -> Result<(), i32> {
         }
         IPV6_RECVPATHMTU => {
             let on = on()?;
-            common.with_opts(|o| o.recvpathmtu = on);
+            paths6::follow(sk, on)?;
         }
         IPV6_JOIN_GROUP => common.groups6.join(val)?,
         IPV6_LEAVE_GROUP => common.groups6.leave(val)?,
@@ -898,6 +913,10 @@ mod tests {
         assert_eq!(result_len(SOL_SOCKET, SO_BINDTODEVICE, 15, 3), Err(EINVAL));
         assert_eq!(result_len(SOL_SOCKET, SO_BINDTODEVICE, 16, 3), Ok(3));
         assert_eq!(result_len(SOL_SOCKET, SO_BINDTODEVICE, 4, 0), Ok(0));
+        // A caller asks how much room a list takes with none.
+        assert_eq!(result_len(SOL_NETLINK, NETLINK_LIST_MEMBERSHIPS, 0, 8), Ok(0));
+        assert_eq!([0, 4].map(|written| told_len(SOL_NETLINK, NETLINK_LIST_MEMBERSHIPS, written, 8)), [8, 8]);
+        assert_eq!(told_len(SOL_SOCKET, SO_REUSEADDR, 0, 4), 0);
     }
 
     #[test]

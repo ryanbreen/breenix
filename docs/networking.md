@@ -38,6 +38,10 @@ and routers (RFC 8106) gave, as long as each lasts. On an image,
 `/etc/resolv.conf` is a link to it, so getaddrinfo(3) and the commands follow the
 network.
 
+The newest search domains of a router go first, and the file has at most six, in
+a line of at most 1,024 characters, because the programs that read it take no
+more.
+
 To choose name servers by hand, replace the link with a file. Nothing writes to
 that file afterward. This goes back to what the network says:
 
@@ -53,8 +57,10 @@ switches hear of the groups in reports of Multicast Listener Discovery version 2
 (RFC 3810), or of version 1 (RFC 2710) while the link's querier speaks only that.
 `/proc/net/igmp6` lists the groups.
 
-A socket with `IPV6_RECVPATHMTU` is told when a packet did not fit the path, and
-`IPV6_PATHMTU` reads what fits.
+A UDP or raw socket with `IPV6_RECVPATHMTU` is told when a packet of this host did
+not fit the path, whichever program sent it. Each notice comes behind the
+datagrams that were there before it, and a connected socket hears of its peer's
+path alone. `IPV6_PATHMTU` reads what fits.
 
 ## Notices of changes
 

@@ -58,7 +58,7 @@ impl Domain {
 }
 
 /// The domains of a list, up to the first that is none.
-pub fn list(mut encoded: &[u8]) -> impl Iterator<Item = Domain> + '_ {
+pub fn list(mut encoded: &[u8]) -> impl Iterator<Item = Domain> + Clone + '_ {
     core::iter::from_fn(move || {
         let (domain, rest) = Domain::split(encoded)?;
         encoded = rest;

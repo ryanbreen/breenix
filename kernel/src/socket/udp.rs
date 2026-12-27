@@ -11,7 +11,7 @@ use spin::Mutex;
 use super::addr::SockAddr;
 use super::addr6::{check_bind, marks, way, Asked, Name, Way};
 use super::datagram::{
-    forgets_errors, named, poll_bits, takes_from, too_big, Arrival, ErrorQueue, PacketQueue,
+    forgets_errors, forgets_paths, named, poll_bits, takes_from, too_big, Arrival, ErrorQueue, PacketQueue,
     Refused, Report, Wants, MSG_ERRQUEUE,
 };
 use super::object::{ProtoOps, RecvMsg, SendMsg, Socket, SocketProto};
@@ -225,6 +225,11 @@ impl UdpSock {
                 Ok(port)
             })
         })
+    }
+    /// The path to `to` takes packets of `mtu` bytes at most. Returns whether
+    /// that is for this socket, which is `sk`.
+    pub(super) fn path_changed(&self, sk: &Socket, to: (Ip, u16), mtu: u32) -> bool {
+        with_locked_masked(self, |s| s.peer.is_none_or(|(addr, _)| addr == to.0) && s.rx.push_path(sk, to, mtu))
     }
     fn enqueue(
         &self,
@@ -482,7 +487,7 @@ pub fn report(arrival: &Arrival, offender: Ip, returned: &Returned) -> Delivery 
         return Delivery::NoReceiver;
     };
     let report = Report { cause, offender: Some(offender), arrival, to, payload };
-    let told = with_locked_masked(udp, |s| report.tell(&sk, &mut s.errors, s.peer.is_some()));
+    let told = with_locked_masked(udp, |s| report.tell(&sk, &mut s.errors, &mut s.rx, s.peer.is_some()));
     if told {
         sk.common.notify();
     }
@@ -643,7 +648,7 @@ impl ProtoOps for UdpSock {
             Ok(()) => count(dst, Mib::UdpOutDatagrams),
             Err(ENOBUFS) => count(dst, Mib::UdpSndbufErrors),
             Err(EMSGSIZE) => too_big(sk, (dst, header.dst_port), |report| {
-                with_locked_masked(self, |s| report.tell(sk, &mut s.errors, s.peer.is_some()))
+                with_locked_masked(self, |s| report.tell(sk, &mut s.errors, &mut s.rx, s.peer.is_some()))
             }),
             Err(_) => {}
         }
@@ -685,8 +690,7 @@ impl ProtoOps for UdpSock {
                 if pending != 0 {
                     return Some(Err(pending));
                 }
-                let take = |s: &mut UdpState| s.errors.take_path(msg, wants).or_else(|| s.rx.take(msg, wants));
-                crate::socket::udp::with_locked_masked(self, take)
+                crate::socket::udp::with_locked_masked(self, |s| s.rx.take(msg, wants))
                     .or_else(|| sk.common.shut_rd().then_some(Ok(0)))
             },
         )
@@ -718,7 +722,7 @@ impl ProtoOps for UdpSock {
     }
     fn poll(&self, sk: &Socket) -> u16 {
         let (readable, writable) = crate::socket::udp::with_locked_masked(self, |s| {
-            (!s.rx.is_empty() || s.errors.has_path(), !s.flushing_cork)
+            (!s.rx.is_empty(), !s.flushing_cork)
         });
         let errors = crate::socket::udp::with_locked_masked(self, |s| !s.errors.is_empty());
         poll_bits(sk, readable, writable, errors)
@@ -726,6 +730,9 @@ impl ProtoOps for UdpSock {
     fn option_set(&self, sk: &Socket, level: i32, name: i32) {
         if forgets_errors(sk, level, name) {
             crate::socket::udp::with_locked_masked(self, |s| s.errors.clear());
+        }
+        if forgets_paths(sk, level, name) {
+            with_locked_masked(self, |s| s.rx.forget_paths());
         }
     }
     fn release(&self, _sk: &Socket) {

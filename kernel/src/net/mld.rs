@@ -4,7 +4,7 @@
 //!
 //! A socket here takes a group from any source, so of RFC 3810's filters a
 //! group has the one that leaves nobody out, or none at all. A query about
-//! some sources of a group is answered for all of them.
+//! some sources of a group is answered with those, which are all wanted.
 //!
 //! Pure state, with the time passed in as monotonic milliseconds. `ndisc.rs`
 //! holds it and has the reports sent.
@@ -24,6 +24,7 @@ const REPORT_V2: u8 = 143;
 const V2_ROUTERS: Addr = [0xff, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x16];
 
 // The records of a version 2 report (RFC 3810 section 5.2.12).
+const IS_INCLUDE: u8 = 1;
 const IS_EXCLUDE: u8 = 2;
 const TO_INCLUDE: u8 = 3;
 const TO_EXCLUDE: u8 = 4;
@@ -40,6 +41,10 @@ const V2_QUERY: usize = V1 + 4;
 /// groups go in more reports.
 const RECORD: usize = 20;
 const RECORDS: usize = 16;
+/// The sources that fit in one record of a report of that size, and how many
+/// that a router asked about are kept: more than one query has.
+const SOURCES: usize = (RECORDS - 1) * RECORD / 16;
+const ASKED: usize = 96;
 /// The Hop-by-Hop Options header with RFC 2711's Router Alert, which has each
 /// router look at the message, and two bytes of padding.
 const ALERT: [u8; 8] = [ICMPV6, 0, ipv6::ROUTER_ALERT, 2, 0, 0, 1, 0];
@@ -135,8 +140,18 @@ impl Group {
     }
 }
 
+/// A source of a group that a router asked about, and when it is answered,
+/// which is one time for all of a group's (RFC 3810 section 6.2).
+#[derive(Clone, Copy)]
+struct Asked {
+    group: Addr,
+    source: Addr,
+    at: u64,
+}
+
 pub struct Listener {
     groups: [Option<Group>; GROUPS],
+    asked: [Option<Asked>; ASKED],
     /// The interface runs.
     on: bool,
     /// How often a change is reported (RFC 3810 section 9.1).
@@ -157,7 +172,7 @@ fn longest_delay_ms(code: u16) -> u64 {
 
 impl Listener {
     pub const fn new() -> Self {
-        Self { groups: [None; GROUPS], on: false, robustness: ROBUSTNESS, old_until: 0, seed: 0 }
+        Self { groups: [None; GROUPS], asked: [None; ASKED], on: false, robustness: ROBUSTNESS, old_until: 0, seed: 0 }
     }
 
     pub fn start(&mut self, seed: u64) {
@@ -173,6 +188,7 @@ impl Listener {
     /// Forget each message that is still to be sent, and the groups that only
     /// waited to be reported gone.
     fn cancel(&mut self) {
+        self.asked = [None; ASKED];
         for slot in &mut self.groups {
             *slot = slot.filter(Group::joined).map(|group| Group {
                 left: 0,
@@ -236,10 +252,14 @@ impl Listener {
         let group = self.entry(addr).ok_or(ENOBUFS)?;
         let before = group.joined();
         f(group);
+        let gone = !group.joined();
         if group.joined() != before && on && group.told() {
             // A version 1 host tells once that it left (RFC 2710 section 4).
             (group.left, group.change_at) = (robustness, now);
-            group.answer_at = if group.joined() { group.answer_at } else { FOREVER };
+            group.answer_at = if gone { FOREVER } else { group.answer_at };
+        }
+        if gone {
+            self.forget_asked(addr);
         }
         self.drop_gone();
         Ok(())
@@ -325,6 +345,7 @@ impl Listener {
             }
             return;
         }
+        let mut sources: &[Addr] = &[];
         let longest = if message.len() == V1 {
             if !self.speaks_v1(now) {
                 self.cancel();
@@ -332,9 +353,12 @@ impl Listener {
             let longest = u64::from(code);
             self.old_until = now + u64::from(ROBUSTNESS) * QUERY_INTERVAL_MS + longest;
             longest
-        } else if message.len() >= V2_QUERY {
+        } else if let Some((fixed, rest)) = message.split_first_chunk::<V2_QUERY>() {
+            let named = u16::from_be_bytes([fixed[V1 + 2], fixed[V1 + 3]]);
+            let Some(named) = rest.as_chunks().0.get(..usize::from(named)) else { return };
+            sources = named;
             // The querier's Robustness Variable, which it leaves out as 0.
-            let told = message[V1] & 7;
+            let told = fixed[V1] & 7;
             self.robustness = if told == 0 { ROBUSTNESS } else { told };
             longest_delay_ms(code)
         } else {
@@ -343,6 +367,13 @@ impl Listener {
         let general = addr == UNSPECIFIED;
         let one = self.speaks_v1(now);
         let mut at = now + self.delay(longest);
+        if !general && !one {
+            if !sources.is_empty() {
+                return self.ask(&addr, sources, at);
+            }
+            // The answer for the whole group is also the one for its sources.
+            at = self.forget_asked(&addr).min(at);
+        }
         for slot in 0..GROUPS {
             let Some(mut group) = self.groups[slot].filter(|group| group.joined() && group.told()) else { continue };
             if general || group.addr == addr {
@@ -357,6 +388,39 @@ impl Listener {
         }
     }
 
+    /// Answer for `sources` of the group `addr` at `at`, unless an answer for
+    /// all of it comes sooner (RFC 3810 section 6.2).
+    fn ask(&mut self, addr: &Addr, sources: &[Addr], at: u64) {
+        let Some(group) = self.find(addr).filter(|group| group.joined() && group.told()) else { return };
+        if group.answer_at <= at {
+            return;
+        }
+        let of_it = |asked: &Asked| asked.group == *addr;
+        let at = self.asked.iter().flatten().filter(|asked| of_it(asked)).map(|asked| asked.at).fold(at, u64::min);
+        self.asked.iter_mut().flatten().filter(|asked| of_it(asked)).for_each(|asked| asked.at = at);
+        for source in sources {
+            if self.asked.iter().flatten().any(|asked| of_it(asked) && asked.source == *source) {
+                continue;
+            }
+            if let Some(free) = self.asked.iter_mut().find(|slot| slot.is_none()) {
+                *free = Some(Asked { group: *addr, source: *source, at });
+                continue;
+            }
+            // Without room, all of the group.
+            self.forget_asked(addr);
+            if let Some(group) = self.find(addr) {
+                group.answer_at = at;
+            }
+            return;
+        }
+    }
+
+    /// Answer for no sources of `addr` by themselves. Returns when that was due.
+    fn forget_asked(&mut self, addr: &Addr) -> u64 {
+        let of_it = self.asked.iter_mut().filter(|slot| slot.is_some_and(|asked| asked.group == *addr));
+        of_it.filter_map(Option::take).map(|asked| asked.at).min().unwrap_or(FOREVER)
+    }
+
     /// The next message due at `now`, from `src`: `::` until the link-local
     /// address is there.
     pub fn poll(&mut self, src: &Addr, now: u64) -> Option<Message> {
@@ -365,7 +429,7 @@ impl Listener {
         }
         let one = self.speaks_v1(now);
         if self.groups.iter().flatten().all(|group| group.due() > now) {
-            return None;
+            return self.poll_asked(now).map(|message| message.seal(src));
         }
         let again = now + 1 + self.delay(if one { UNSOLICITED_V1_MS } else { UNSOLICITED_MS } - 1);
         let message = if one { self.poll_v1(now, again) } else { self.poll_v2(now, again) };
@@ -416,9 +480,25 @@ impl Listener {
         Some(message)
     }
 
+    /// A report of the sources due of one group, as many as fit.
+    fn poll_asked(&mut self, now: u64) -> Option<Message> {
+        let group = self.asked.iter().flatten().find(|asked| asked.at <= now)?.group;
+        let of_it = |slot: &&mut Option<Asked>| slot.is_some_and(|asked| asked.group == group);
+        let count = self.asked.iter_mut().filter(of_it).count().min(SOURCES);
+        let mut message = Message::new(REPORT_V2, V2_ROUTERS);
+        // One record, behind the header.
+        message.bytes[Message::START + icmpv6::MESSAGE_HEADER - 1] = 1;
+        message.put(&[IS_INCLUDE, 0, 0, count as u8]);
+        message.put(&group);
+        let sources = self.asked.iter_mut().filter(of_it).take(SOURCES).filter_map(Option::take);
+        sources.for_each(|asked| message.put(&asked.source));
+        Some(message)
+    }
+
     /// When `poll` next has something to send.
     pub fn next_due(&self) -> Option<u64> {
-        let due = self.groups.iter().flatten().map(Group::due).min();
+        let groups = self.groups.iter().flatten().map(Group::due);
+        let due = groups.chain(self.asked.iter().flatten().map(|asked| asked.at)).min();
         due.filter(|&at| self.on && at != FOREVER)
     }
 }

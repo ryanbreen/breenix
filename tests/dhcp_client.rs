@@ -133,12 +133,16 @@ pub mod inet6 {
     pub fn servers() -> [Option<crate::ipv6::Addr>; 3] {
         *super::ROUTER_SERVERS.lock().unwrap()
     }
-    pub const DOMAINS: usize = 8;
-    pub fn domains(mut each: impl FnMut(&crate::domain::Domain)) {
+    pub const SEARCH_LINE: usize = 1024;
+    pub fn search(text: &mut String) {
         let encoded = *super::ROUTER_DOMAINS.lock().unwrap();
         // The text has its room before this runs.
         assert!(!super::FAIL_ALLOC.with(|fail| fail.replace(true)));
-        crate::domain::list(encoded).for_each(|domain| each(&domain));
+        for (at, domain) in crate::domain::list(encoded).enumerate() {
+            text.push_str(if at == 0 { "search " } else { " " });
+            text.push_str(domain.as_str());
+        }
+        text.push_str(if encoded.is_empty() { "" } else { "\n" });
         super::FAIL_ALLOC.with(|fail| fail.set(false));
     }
     pub fn dhcp_received(_: &crate::ipv6::Ipv6Packet, _: u16, _: &[u8]) -> bool {
@@ -859,7 +863,7 @@ fn procfs_secondary_dns_and_enomem() {
     assert!(both.starts_with(&text));
     assert_eq!(
         proc_net::list_entries().unwrap(),
-        ["arp", "dev", "dev_mcast", "if_inet6", "igmp", "ipv6_route", "pnp", "route", "snmp", "snmp6", "tcp", "tcp6", "tcp_stats"]
+        ["arp", "dev", "dev_mcast", "if_inet6", "igmp", "igmp6", "ipv6_route", "pnp", "route", "snmp", "snmp6", "tcp", "tcp6", "tcp_stats"]
     );
     FAIL_ALLOC.with(|f| f.set(true));
     let pnp = proc_net::generate_pnp();
