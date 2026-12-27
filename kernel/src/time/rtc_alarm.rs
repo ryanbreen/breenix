@@ -243,9 +243,10 @@ pub fn program(
     Programmed { matched, held }
 }
 
-/// PL031 TRM, the offsets of its alarm's registers: the match register, the interrupt
-/// mask (bit 0 enables the interrupt), the raw interrupt status, which a match sets
-/// whether or not the interrupt is on, and the interrupt clear register.
+/// PL031 TRM, the offsets of the clock's count and of its alarm's registers: the match
+/// register, the interrupt mask (bit 0 enables the interrupt), the raw interrupt status,
+/// which a match sets whether or not the interrupt is on, and the interrupt clear register.
+pub const COUNTER_NOW: usize = 0x000;
 pub const COUNTER_MATCH: usize = 0x004;
 pub const COUNTER_MASK: usize = 0x010;
 pub const COUNTER_STATUS: usize = 0x014;
@@ -260,8 +261,9 @@ pub const COUNTER_CLEAR: usize = 0x01c;
 /// off is left for the new one. It is cleared only if it was set, so a match that the new
 /// alarm has just after the read stays.
 ///
-/// A new alarm that is off has no match to tell of, so then what counts is the status from
-/// before the match register changed.
+/// A new alarm that is off has no match to tell of. So before one the match register has the
+/// second that has just passed, which does not come again for 136 years, and the status
+/// is then the old alarm's alone.
 pub fn program_counter(
     pl031: &mut dyn FnMut(usize, Option<u32>) -> u32,
     at: Option<u32>,
@@ -269,16 +271,19 @@ pub fn program_counter(
 ) -> bool {
     let was_on = pl031(COUNTER_MASK, None) & 1 != 0;
     let on = enable.unwrap_or(was_on);
-    let before = !on && pl031(COUNTER_STATUS, None) & 1 != 0;
     if let Some(at) = at {
-        pl031(COUNTER_MATCH, Some(at));
+        let next = if on { at } else { pl031(COUNTER_NOW, None).wrapping_sub(1) };
+        pl031(COUNTER_MATCH, Some(next));
     }
     let matched = pl031(COUNTER_STATUS, None) & 1 != 0;
     if matched {
         pl031(COUNTER_CLEAR, Some(1));
     }
+    if let Some(at) = at.filter(|_| !on) {
+        pl031(COUNTER_MATCH, Some(at));
+    }
     pl031(COUNTER_MASK, Some(u32::from(on)));
-    was_on && if on { matched } else { before }
+    was_on && matched
 }
 
 /// The don't-care code in a PC RTC alarm byte: its top two bits set.

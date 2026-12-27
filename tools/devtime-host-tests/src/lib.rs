@@ -13,7 +13,7 @@ mod init_slept;
 use rtc_alarm::{
     accept, calendar, clock, daily_bytes, daily_fields, daily_tm, next_after, next_from, program, program_counter, report,
     tm, wake_time, Kind, Programmed, Tm, WkAlrm, ALARM_REGISTERS, COUNTER_CLEAR, COUNTER_MASK, COUNTER_MATCH,
-    COUNTER_STATUS, DAY, STATUS_B, STATUS_C, STATUS_D,
+    COUNTER_NOW, COUNTER_STATUS, DAY, STATUS_B, STATUS_C, STATUS_D,
     RTC_AIE_OFF, RTC_AIE_ON, RTC_ALM_READ, RTC_ALM_SET, RTC_WKALM_RD, RTC_WKALM_SET,
 };
 use watchdog_state::{
@@ -370,6 +370,7 @@ fn k62_a_counter_alarm_leaves_no_match_to_the_next() {
                 (COUNTER_MASK, Some(value)) => { mask = value; value }
                 (COUNTER_CLEAR, Some(1)) => { status = 0; 1 }
                 (COUNTER_MASK, None) => mask,
+                (COUNTER_NOW, None) => count,
                 (COUNTER_STATUS, None) => status,
                 other => panic!("{other:x?}"),
             };
@@ -383,7 +384,7 @@ fn k62_a_counter_alarm_leaves_no_match_to_the_next() {
         assert_eq!((alarm, mask), (new, u32::from(enable.unwrap_or(was_on))));
         (told, status != 0)
     };
-    for at in 0..6 {
+    for at in 0..8 {
         for enable in [None, Some(true)] {
             assert_eq!(change(false, NOW + 1, NOW + 20, enable, at), (false, false), "a match while off, at step {at}");
             // Step 1 writes the match register, so the old alarm can match before that only,
@@ -392,10 +393,11 @@ fn k62_a_counter_alarm_leaves_no_match_to_the_next() {
             let (told, set) = change(true, NOW + 20, NOW + 1, enable, at);
             assert_eq!(told as u32 + set as u32, u32::from((1..4).contains(&at)), "the new alarm's match at step {at}");
         }
-        // An alarm that is replaced by one that is off is told of if it matched before that.
+        // An alarm that is replaced by one that is off is told of if it matched before that:
+        // step 1 reads the clock, and step 2 takes the old time out of the match register.
         let (told, _) = change(true, NOW + 20, NOW + 1, Some(false), at);
         assert!(!told, "the match of an alarm that is off, at step {at}");
-        assert_eq!(change(true, NOW + 1, NOW + 20, Some(false), at).0, at == 0, "the old alarm's match at step {at}");
+        assert_eq!(change(true, NOW + 1, NOW + 20, Some(false), at), (at < 2, false), "the old alarm's match at step {at}");
     }
 }
 
