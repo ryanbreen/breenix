@@ -142,8 +142,6 @@ pub const FPE_FLTINV: i32 = 7;
 pub const CLD_EXITED: i32 = 1;
 /// SIGCHLD: the child was killed
 pub const CLD_KILLED: i32 = 2;
-/// SIGCHLD: the child was killed and dumped core
-pub const CLD_DUMPED: i32 = 3;
 /// SIGCHLD: the child stopped
 pub const CLD_STOPPED: i32 = 5;
 /// SIGCHLD: the stopped child continued

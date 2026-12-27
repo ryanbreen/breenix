@@ -284,12 +284,9 @@ impl SigInfo {
 pub struct LinuxSigInfo(pub [u64; 16]);
 
 /// The si_code and si_status of the SIGCHLD a child's exit raises, from the
-/// exit code the kernel records: a negative code is the signal that ended
-/// it, with 0x80 for a core dump.
+/// exit code the kernel records: a negative code is the signal that ended it.
 pub fn child_exit_code_status(exit_code: i32) -> (i32, i32) {
-    if exit_code < 0 && (-exit_code) & 0x80 != 0 {
-        (CLD_DUMPED, (-exit_code) & 0x7f)
-    } else if exit_code < 0 {
+    if exit_code < 0 {
         (CLD_KILLED, (-exit_code) & 0x7f)
     } else {
         (CLD_EXITED, exit_code & 0xff)

@@ -1839,9 +1839,8 @@ const FAULT_EXIT_STATUS_SHIFT: u32 = 56;
 const FAULT_EXIT_NEGATIVE: u64 = 1 << 55;
 
 /// Defer the exit of the process of user thread `thread_id`, ended by a
-/// signal's default action with `exit_code` (-1 to -255: the signal, with
-/// 0x80 for a core dump; or the status of the group exit that sent the
-/// SIGKILL). The rest of its thread group dies with it. Returns false as
+/// signal's default action with `exit_code` (-1 to -127: the signal; or the
+/// status of the group exit that sent the SIGKILL). The rest of its thread group dies with it. Returns false as
 /// `defer_fault_sigsegv_exit`.
 pub fn defer_fault_exit(thread_id: u64, exit_code: i32) -> bool {
     let sign = if exit_code < 0 { FAULT_EXIT_NEGATIVE } else { 0 };

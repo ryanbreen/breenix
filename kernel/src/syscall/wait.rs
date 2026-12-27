@@ -87,8 +87,7 @@ enum Selector {
 /// A state change a wait reports.
 #[derive(Clone, Copy)]
 enum Event {
-    /// The child exited with this status (negative: killed by signal -status,
-    /// with 0x80 for a core dump).
+    /// The child exited with this status (negative: killed by signal -status).
     Exited(i32),
     /// The child was stopped by this signal.
     Stopped(u32),
@@ -278,11 +277,7 @@ fn wait_for_child(selector: &mut Selector, options: u32) -> Result<Option<Found>
 /// The wait status wait4 reports for `event`.
 fn wait_status(event: Event) -> i32 {
     match event {
-        Event::Exited(code) if code < 0 => {
-            let signal_number = -code;
-            let core_dump = (signal_number & 0x80) != 0;
-            (signal_number & 0x7f) | if core_dump { 0x80 } else { 0 }
-        }
+        Event::Exited(code) if code < 0 => -code & 0x7f,
         Event::Exited(code) => (code & 0xff) << 8,
         Event::Stopped(sig) => ((sig as i32) << 8) | 0x7f,
         Event::Continued => 0xffff,

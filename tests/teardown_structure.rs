@@ -4024,7 +4024,7 @@ const TERMINATE_CALLS: &[(&str, &str, usize)] = &[
     // A user context that cannot be restored takes the deferred SIGSEGV exit;
     // restore_userspace_thread_context no longer terminates the row itself.
     ("kernel/src/process/manager.rs", "impl ProcessManager::fn exit_process_locked", 1),
-    ("kernel/src/signal/delivery.rs", "fn deliver_default_action", 2),
+    ("kernel/src/signal/delivery.rs", "fn deliver_default_action", 1),
 ];
 #[rustfmt::skip]
 const TERMINATE_MINIMAL_CALLS: &[(&str, &str, usize)] = &[
