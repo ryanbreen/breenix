@@ -20,44 +20,154 @@ const MAX_INFLIGHT: usize = 16384;
 const ETOOMANYREFS: i32 = 109;
 static INFLIGHT: AtomicUsize = AtomicUsize::new(0);
 static NEXT_MESSAGE: AtomicUsize = AtomicUsize::new(1);
+
+/// The place of a socket in the graph's nodes.
+type Place = u16;
+const NOWHERE: Place = Place::MAX;
+const BUCKETS: usize = 4096;
+const _: () = assert!(2 * MAX_INFLIGHT < NOWHERE as usize);
+
 struct Edge {
     message: usize,
-    from: usize,
-    to: usize,
+    from: Place,
+    to: Place,
     weight: u8,
 }
-static RIGHTS_GRAPH: IrqSafeMutex<Vec<Edge>> = IrqSafeMutex::new(Vec::new());
 
-fn validate_graph(edges: &[Edge]) -> Result<(), i32> {
-    let mut nodes = Vec::new();
-    nodes
-        .try_reserve_exact(edges.len() * 2)
-        .map_err(|_| ENOMEM)?;
-    for edge in edges {
-        nodes.push((edge.from, 0u8));
-        nodes.push((edge.to, 0));
+/// A socket that an edge touches.
+struct Node {
+    socket: usize,
+    /// How many ends of edges it is. A free place is none.
+    ends: u32,
+    /// The next node of its bucket, or the next free place.
+    next: Place,
+}
+
+/// Interrupts are masked while it is held, so a check costs a few passes over
+/// the edges and sorts or searches nothing: an edge names its sockets by their
+/// places, and a socket's place is found through its bucket.
+struct Graph {
+    edges: Vec<Edge>,
+    nodes: Vec<Node>,
+    /// How long a chain each node begins, as the last check found.
+    depths: Vec<u8>,
+    buckets: [Place; BUCKETS],
+    free: Place,
+}
+
+static RIGHTS_GRAPH: IrqSafeMutex<Graph> = IrqSafeMutex::new(Graph {
+    edges: Vec::new(),
+    nodes: Vec::new(),
+    depths: Vec::new(),
+    buckets: [NOWHERE; BUCKETS],
+    free: NOWHERE,
+});
+
+fn bucket(socket: usize) -> usize {
+    (socket as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) as usize >> (usize::BITS - BUCKETS.ilog2())
+}
+
+impl Graph {
+    /// Room for `count` more edges.
+    fn try_reserve(&mut self, count: usize) -> Result<(), i32> {
+        if self.edges.len() + count > MAX_INFLIGHT {
+            return Err(ETOOMANYREFS);
+        }
+        self.edges.try_reserve(count).map_err(|_| ENOMEM)?;
+        self.nodes.try_reserve(2 * count).map_err(|_| ENOMEM)?;
+        self.depths.try_reserve(2 * count).map_err(|_| ENOMEM)
     }
-    nodes.sort_unstable_by_key(|n| n.0);
-    nodes.dedup_by_key(|n| n.0);
-    for _ in 0..10 {
-        let mut changed = false;
-        for edge in edges {
-            let from = nodes.binary_search_by_key(&edge.from, |n| n.0).unwrap();
-            let to = nodes.binary_search_by_key(&edge.to, |n| n.0).unwrap();
-            let depth = nodes[to].1 + edge.weight;
-            if depth > 4 {
-                return Err(ETOOMANYREFS);
+
+    /// The place of `socket`, which one more edge touches. There is room for it.
+    fn enter(&mut self, socket: usize) -> Place {
+        let head = &mut self.buckets[bucket(socket)];
+        let mut at = *head;
+        while at != NOWHERE {
+            let node = &mut self.nodes[usize::from(at)];
+            if node.socket == socket {
+                node.ends += 1;
+                return at;
             }
-            if depth > nodes[from].1 {
-                nodes[from].1 = depth;
-                changed = true;
+            at = node.next;
+        }
+        let node = Node { socket, ends: 1, next: *head };
+        if self.free == NOWHERE {
+            *head = self.nodes.len() as Place;
+            self.nodes.push(node);
+            self.depths.push(0);
+        } else {
+            *head = self.free;
+            self.free = core::mem::replace(&mut self.nodes[usize::from(*head)], node).next;
+        }
+        *head
+    }
+
+    /// One edge fewer touches the node at `at`: its place is free after the last.
+    fn leave(&mut self, at: Place) {
+        let node = &mut self.nodes[usize::from(at)];
+        node.ends -= 1;
+        if node.ends != 0 {
+            return;
+        }
+        let (socket, next) = (node.socket, core::mem::replace(&mut node.next, self.free));
+        self.free = at;
+        let mut link = &mut self.buckets[bucket(socket)];
+        while *link != at {
+            let before = usize::from(*link);
+            link = &mut self.nodes[before].next;
+        }
+        *link = next;
+    }
+
+    /// Add an edge that there is room for.
+    fn add(&mut self, message: usize, from: usize, to: usize, weight: u8) {
+        let (from, to) = (self.enter(from), self.enter(to));
+        self.edges.push(Edge { message, from, to, weight });
+    }
+
+    fn remove(&mut self, message: usize) {
+        let mut edges = core::mem::take(&mut self.edges);
+        edges.retain(|edge| {
+            if edge.message == message {
+                self.leave(edge.from);
+                self.leave(edge.to);
+            }
+            edge.message != message
+        });
+        self.edges = edges;
+    }
+
+    /// Whether no chain is too long, now that `message` has added its edges;
+    /// else they are gone again.
+    fn check(&mut self, message: usize) -> Result<(), i32> {
+        let checked = self.measure();
+        if checked.is_err() {
+            self.remove(message);
+        }
+        checked
+    }
+
+    fn measure(&mut self) -> Result<(), i32> {
+        self.depths.fill(0);
+        for _ in 0..10 {
+            let mut changed = false;
+            for edge in &self.edges {
+                let depth = self.depths[usize::from(edge.to)] + edge.weight;
+                if depth > 4 {
+                    return Err(ETOOMANYREFS);
+                }
+                let from = &mut self.depths[usize::from(edge.from)];
+                if depth > *from {
+                    *from = depth;
+                    changed = true;
+                }
+            }
+            if !changed {
+                return Ok(());
             }
         }
-        if !changed {
-            return Ok(());
-        }
+        Err(ETOOMANYREFS)
     }
-    Err(ETOOMANYREFS)
 }
 
 /// A queued accept owns its server endpoint too. Include that zero-cost edge
@@ -67,26 +177,15 @@ impl PendingLink {
     pub fn new(listener: usize, server: usize) -> Result<Self, i32> {
         let id = NEXT_MESSAGE.fetch_add(1, Ordering::Relaxed);
         let mut graph = RIGHTS_GRAPH.lock();
-        if graph.len() == MAX_INFLIGHT {
-            return Err(ETOOMANYREFS);
-        }
-        graph.try_reserve(1).map_err(|_| ENOMEM)?;
-        graph.push(Edge {
-            message: id,
-            from: listener,
-            to: server,
-            weight: 0,
-        });
-        if let Err(e) = validate_graph(&graph) {
-            graph.pop();
-            return Err(e);
-        }
+        graph.try_reserve(1)?;
+        graph.add(id, listener, server, 0);
+        graph.check(id)?;
         Ok(Self(id))
     }
 }
 impl Drop for PendingLink {
     fn drop(&mut self) {
-        RIGHTS_GRAPH.lock().retain(|edge| edge.message != self.0);
+        RIGHTS_GRAPH.lock().remove(self.0);
     }
 }
 
@@ -132,39 +231,28 @@ impl UnixMsg {
     }
 
     pub fn register_rights(&mut self, receiver: usize) -> Result<(), i32> {
-        if self.graph_id != 0 || self.rights.is_empty() {
+        let sockets = || {
+            self.rights.iter().filter_map(|right| match &right.kind {
+                FdKind::Socket(socket) if socket.family == 1 => Some(alloc::sync::Arc::as_ptr(socket) as usize),
+                _ => None,
+            })
+        };
+        let count = sockets().count();
+        if self.graph_id != 0 || count == 0 {
             return Ok(());
         }
         let id = NEXT_MESSAGE.fetch_add(1, Ordering::Relaxed);
         let mut graph = RIGHTS_GRAPH.lock();
-        if graph.len().saturating_add(self.rights.len()) > MAX_INFLIGHT {
-            return Err(ETOOMANYREFS);
-        }
-        graph.try_reserve(self.rights.len()).map_err(|_| ENOMEM)?;
-        for right in &self.rights {
-            if let FdKind::Socket(socket) = &right.kind {
-                if socket.family == 1 {
-                    graph.push(Edge {
-                        message: id,
-                        from: receiver,
-                        to: alloc::sync::Arc::as_ptr(socket) as usize,
-                        weight: 1,
-                    });
-                }
-            }
-        }
-        if let Err(e) = validate_graph(&graph) {
-            graph.retain(|edge| edge.message != id);
-            return Err(e);
-        }
+        graph.try_reserve(count)?;
+        sockets().for_each(|socket| graph.add(id, receiver, socket, 1));
+        graph.check(id)?;
+        drop(graph);
         self.graph_id = id;
         Ok(())
     }
     fn leave_flight(&mut self) {
         if self.graph_id != 0 {
-            RIGHTS_GRAPH
-                .lock()
-                .retain(|edge| edge.message != self.graph_id);
+            RIGHTS_GRAPH.lock().remove(self.graph_id);
             self.graph_id = 0;
         }
         INFLIGHT.fetch_sub(core::mem::take(&mut self.flight_charge), Ordering::AcqRel);

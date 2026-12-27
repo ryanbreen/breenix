@@ -10,6 +10,8 @@ thread_local! {
     static EXHAUSTED: Cell<bool> = const { Cell::new(false) };
     static WORDS: RefCell<[u32; 5]> = const { RefCell::new([1, 4, 6, 8, 10]) };
     static WOKEN: Cell<u64> = const { Cell::new(0) };
+    /// How many more exchanges another thread's stores will spoil.
+    static SPOILED: Cell<u32> = const { Cell::new(0) };
 }
 
 struct Heap;
@@ -88,14 +90,18 @@ mod task {
 
 mod syscall {
     pub mod userptr {
-        pub fn cmpxchg_user_u32(index: u64, expected: u32, new: u32) -> Result<u32, u64> {
+        pub fn cmpxchg_user_u32(index: u64, expected: u32, new: u32) -> Result<bool, u64> {
+            if crate::SPOILED.get() > 0 {
+                crate::SPOILED.set(crate::SPOILED.get() - 1);
+                return Ok(false);
+            }
             Ok(crate::WORDS.with_borrow_mut(|words| {
                 let word = &mut words[index as usize];
-                let seen = *word;
-                if seen == expected {
+                let held = *word == expected;
+                if held {
                     *word = new;
                 }
-                seen
+                held
             }))
         }
     }
@@ -107,7 +113,7 @@ mod staging;
 
 #[allow(dead_code)] // Non-PI table fields and unused operations in the extracted source.
 mod futex {
-    use super::{errno::ENOMEM, staging::push_reserved, EXHAUSTED, WOKEN, WORDS};
+    use super::{errno::ENOMEM, staging::push_reserved, EXHAUSTED, SPOILED, WOKEN, WORDS};
     use alloc::{collections::VecDeque, vec::Vec};
 
     #[derive(Clone, Copy)]
@@ -166,6 +172,30 @@ mod futex {
         }
     }
 
+    /// The table is held for one exchange, however long another thread goes on
+    /// storing into the word, and a spoiled one leaves the table as it was.
+    #[test]
+    fn a_spoiled_exchange_ends_the_hold() {
+        let mut table = FutexTable::new();
+        let mut attempt = |spoiled: u32, tid: u64| {
+            SPOILED.set(spoiled);
+            let result = table.pi_attempt((0, 1), 1, tid, false, Deadline::Never);
+            (result, SPOILED.replace(0), table.pi_waiting.get(&tid).is_some())
+        };
+        // The word names thread 4: queueing exchanges, and so does taking it once free.
+        assert!(matches!(attempt(1000, 5), (PiAttempt::Contended, 999, false)));
+        assert!(matches!(attempt(0, 5), (PiAttempt::Blocked, 0, true)));
+        SPOILED.set(1000);
+        assert_eq!((table.pi_unlock((0, 1), 1, 4), SPOILED.replace(0)), (Ok(false), 999));
+        assert!(table.pi_granted.get(&5).is_none());
+        assert_eq!(table.pi_unlock((0, 1), 1, 4), Ok(true));
+        assert!(table.pi_granted.get(&5).is_some());
+        WORDS.with_borrow_mut(|words| words[1] = 0);
+        SPOILED.set(1000);
+        let taken = table.pi_attempt((0, 1), 1, 6, false, Deadline::Never);
+        assert!(matches!((taken, SPOILED.replace(0)), (PiAttempt::Contended, 999)));
+    }
+
     #[test]
     fn pi_unlock_hands_off_with_heap_exhausted() {
         let mut table = FutexTable::new();
@@ -194,7 +224,7 @@ mod futex {
             let result = table.pi_unlock((0, index), index, owner);
             EXHAUSTED.set(false);
 
-            assert_eq!(result, Ok(()), "unlock of key {index} by {owner}");
+            assert_eq!(result, Ok(true), "unlock of key {index} by {owner}");
             assert_eq!(read_pi_word(index), Ok(waiter as u32 | if more { FUTEX_WAITERS } else { 0 }));
             assert_eq!(WOKEN.get(), waiter);
             assert!(table.pi_waiting.get(&waiter).is_none());

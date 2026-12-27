@@ -5,7 +5,7 @@
 //! captures copy it across a resize or destruction.
 
 use alloc::{sync::Arc, vec::Vec};
-use breengel_abi::errno::{EFAULT, ENOMEM, ESRCH};
+use breengel_abi::errno::{EFAULT, EINTR, ENOMEM, ESRCH};
 
 use crate::ipc::shmem::{Frame, MappingOrigin, ShmObject};
 use crate::memory::vma::Protection;
@@ -324,7 +324,13 @@ pub fn probe_writable(addr: u64, len: u64) -> Result<(), i32> {
     while at < end {
         let word = at & !3;
         let value = crate::syscall::userptr::read_user_u32(word).map_err(|_| EFAULT)?;
-        crate::syscall::userptr::cmpxchg_user_u32(word, value, value).map_err(|_| EFAULT)?;
+        if !crate::syscall::userptr::cmpxchg_user_u32(word, value, value).map_err(|_| EFAULT)? {
+            // Another store came between, so nothing was shown to be writable.
+            if crate::task::park::kill_pending() {
+                return Err(EINTR);
+            }
+            continue;
+        }
         at = (at & !(PAGE_SIZE - 1)) + PAGE_SIZE;
     }
     Ok(())

@@ -204,19 +204,16 @@ pub fn tcp_wake_rejected() -> u64 {
 /// Called after process_rx() completes and after each round of loopback delivery.
 pub fn drain_deferred_tx() {
     if TX_RETRY.swap(false, Ordering::AcqRel) {
-        let stalled = with_tcp_connections(|connections| {
-            let mut stalled = false;
-            for conn in connections.values_mut() {
-                if conn.has_output() && !conn.output() {
-                    stalled = true;
-                }
-                // Data just sent carried the ACK and cleared the flag. A
-                // refused ACK keeps its delay-timer deadline.
-                if core::mem::take(&mut conn.ack_after_rx) && conn.ack_deadline_ms.is_some() {
-                    conn.try_send_ack();
-                }
+        let mut stalled = false;
+        each_connection(|conn| {
+            if conn.has_output() && !conn.output() {
+                stalled = true;
             }
-            stalled
+            // Data just sent carried the ACK and cleared the flag. A
+            // refused ACK keeps its delay-timer deadline.
+            if core::mem::take(&mut conn.ack_after_rx) && conn.ack_deadline_ms.is_some() {
+                conn.try_send_ack();
+            }
         });
         if stalled {
             TX_RETRY.store(true, Ordering::Release);
@@ -345,24 +342,31 @@ fn note_timer_deadline(deadline: u64) {
 /// output is corked".
 const CORK_MS: u64 = 200;
 
-/// Notices `run_timers` takes per pass of the table; a fuller batch runs another
-/// pass at once, so a notice never needs memory.
+/// Notices `run_timers` takes per hold of the table; a full batch ends the hold,
+/// so a notice never needs memory.
 const NOTICE_BATCH: usize = 16;
 
 /// Run the connection timers that are due, and reap what has expired. Returns
-/// the earliest deadline still pending, published under the table lock as the
-/// one `ktcptimerd` sleeps until so that an earlier arm finds it. The host
-/// checks in `tools/tcp-host-tests` run it as `ktcptimerd` would.
+/// the earliest deadline still pending. Each hold of the table publishes the
+/// earliest it has seen as the one `ktcptimerd` sleeps until, so that an earlier
+/// arm finds it, also one between two holds. The host checks in
+/// `tools/tcp-host-tests` run it as `ktcptimerd` would.
 pub(crate) fn run_timers() -> Option<u64> {
-    loop {
+    let mut next: Option<u64> = None;
+    let mut end = usize::MAX;
+    while end != 0 {
         let mut notices: [Option<Notice>; NOTICE_BATCH] = Default::default();
         let mut taken = 0;
-        let next = with_tcp_connections(|connections| {
+        end = with_tcp_connections(|connections| {
             let now = now_ms();
-            connections.reap(now);
-            let mut next: Option<u64> = None;
+            // What this hold arms, it counts below: no kick for it.
+            TIMER_SLEEP_UNTIL_MS.store(0, Ordering::Release);
             let mut tx_available = None;
-            for conn in connections.values_mut() {
+            let end = connections.sweep(end, |connections, at| {
+                if connections.reap_at(at, now) {
+                    return true;
+                }
+                let conn = connections.established.get_mut(at);
                 if conn.rtx_deadline_ms != 0 && now >= conn.rtx_deadline_ms {
                     conn.retransmit_timeout(now);
                 }
@@ -388,27 +392,26 @@ pub(crate) fn run_timers() -> Option<u64> {
                         conn.tx_pool_retry_ms = Some(now + TX_POOL_RETRY_MS);
                     }
                 }
-                if conn.notify_pending != 0 && taken < NOTICE_BATCH {
+                if conn.notify_pending != 0 {
                     if let Some(notice) = take_notice(conn) {
                         notices[taken] = Some(notice);
                         taken += 1;
                     }
                 }
-                if let Some(deadline) = conn.next_deadline() {
-                    next = Some(next.map_or(deadline, |n: u64| n.min(deadline)));
+                let deadline = conn.next_deadline();
+                if !connections.reap_at(at, now) {
+                    next = next.into_iter().chain(deadline).min();
                 }
-            }
-            connections.reap(now_ms());
+                taken < NOTICE_BATCH
+            });
             TIMER_SLEEP_UNTIL_MS.store(next.unwrap_or(u64::MAX), Ordering::Release);
-            next
+            end
         });
         for notice in notices.into_iter().flatten() {
             notice.deliver();
         }
-        if taken < NOTICE_BATCH {
-            return next;
-        }
     }
+    next
 }
 
 fn tcp_timer_thread() {
@@ -2909,18 +2912,6 @@ impl ConnTable {
         self.position(id).is_some()
     }
 
-    fn len(&self) -> usize {
-        self.established.len()
-    }
-
-    pub fn values(&self) -> impl Iterator<Item = &TcpConnection> {
-        self.established.values()
-    }
-
-    pub fn values_mut(&mut self) -> impl Iterator<Item = &mut TcpConnection> {
-        self.established.values_mut()
-    }
-
     fn reserve_binding(&mut self) -> Result<(), i32> {
         #[cfg(test)]
         lookup_probe::reserve(lookup_probe::Index::Bind)?;
@@ -2989,17 +2980,26 @@ impl ConnTable {
         }
     }
 
-    fn reap(&mut self, now: u64) {
-        let mut index = 0;
-        while index < self.established.len() {
-            #[cfg(test)]
-            lookup_probe::visit(lookup_probe::Index::Established);
-            if self.established.get(index).expired(now) {
-                self.remove_at(index);
-            } else {
-                index += 1;
-            }
+    /// Show `visit` at most SWEPT_AT_ONCE connections below `end`, from the last
+    /// down, until it says to stop. Returns where the next hold goes on, 0 at the
+    /// end. It may remove the one it is shown. A removal, here or between two
+    /// holds, moves only the last connection, and only down: none is missed,
+    /// though one that moved may be shown again.
+    fn sweep(&mut self, end: usize, mut visit: impl FnMut(&mut Self, usize) -> bool) -> usize {
+        let end = end.min(self.established.len());
+        let stop = end.saturating_sub(SWEPT_AT_ONCE);
+        (stop..end).rev().find(|&at| !visit(self, at)).unwrap_or(stop)
+    }
+
+    /// Remove the connection at `at` if it has expired.
+    fn reap_at(&mut self, at: usize, now: u64) -> bool {
+        #[cfg(test)]
+        lookup_probe::visit(lookup_probe::Index::Established);
+        let expired = self.established.get(at).expired(now);
+        if expired {
+            self.remove_at(at);
         }
+        expired
     }
 
     fn connections_on_port(&self, port: u16) -> impl Iterator<Item = &TcpConnection> {
@@ -3147,6 +3147,23 @@ pub(crate) fn with_tcp_connections<R>(f: impl FnOnce(&mut ConnTable) -> R) -> R 
     with_tcp(|tables| f(&mut tables.conns))
 }
 
+/// Connections looked at per hold of the table. Nothing caps how many there are,
+/// and the lock keeps interrupts out on ARM64.
+const SWEPT_AT_ONCE: usize = 64;
+
+/// Run `f` on each connection, SWEPT_AT_ONCE per hold (`ConnTable::sweep`).
+fn each_connection(mut f: impl FnMut(&mut TcpConnection)) {
+    let mut end = usize::MAX;
+    while end != 0 {
+        end = with_tcp_connections(|connections| {
+            connections.sweep(end, |connections, at| {
+                f(connections.established.get_mut(at));
+                true
+            })
+        });
+    }
+}
+
 /// `/proc/net/tcp_stats`: transmit-side counters since boot, one `name: value` line each.
 /// `retransmit_timeouts` counts timer expiries; `retransmitted_segments` counts the
 /// segments actually sent again, with the share of fast retransmits, partial-ACK
@@ -3231,19 +3248,31 @@ pub fn tcp_sender_info(conn_id: &ConnectionId) -> Option<SenderInfo> {
 /// `v6` gives the AF_INET6 sockets, those that carry IPv4 included.
 pub fn proc_net_tcp(v6: bool) -> Result<alloc::string::String, i32> {
     use super::socket_rows::{heading, Inet};
-    let rows = with_tcp(|tables| {
-        let now = now_ms();
-        tables.conns.reap(now);
+    let mut rows = with_tcp(|tables| {
         let mut rows = Vec::new();
-        rows.try_reserve_exact(tables.listeners.len() + tables.conns.len()).map_err(|_| ENOMEM)?;
+        rows.try_reserve_exact(tables.listeners.len()).map_err(|_| ENOMEM)?;
         for listener in tables.listeners.values().filter(|listener| listener.v6_socket == v6) {
             let at = (listener.id.at.addr, listener.id.port);
             rows.push((Inet::new(at, 0x0a), listener.owner.clone()));
         }
-        for conn in tables.conns.values().filter(|conn| conn.v6_socket == v6) {
+        Ok::<_, i32>(rows)
+    })?;
+    let listeners = rows.len();
+    let mut end = usize::MAX;
+    while end != 0 {
+        rows.try_reserve(SWEPT_AT_ONCE).map_err(|_| ENOMEM)?;
+        let now = now_ms();
+        end = with_tcp_connections(|connections| connections.sweep(end, |connections, at| {
+            if connections.reap_at(at, now) {
+                return true;
+            }
+            let conn = connections.established.get(at);
+            if conn.v6_socket != v6 {
+                return true;
+            }
             // Preserve the existing Breenix TCP state codes and first four columns.
             let state = match conn.state {
-                TcpState::Closed => continue,
+                TcpState::Closed => return true,
                 TcpState::Established => 1,
                 TcpState::SynSent => 2,
                 TcpState::SynReceived => 3,
@@ -3273,9 +3302,11 @@ pub fn proc_net_tcp(v6: bool) -> Result<alloc::string::String, i32> {
                 ticks: deadline.unwrap_or(0).saturating_sub(now) / 10,
                 retries: conn.retries, probes: conn.probes,
             }, conn.owner.clone()));
-        }
-        Ok::<_, i32>(rows)
-    })?;
+            true
+        }));
+    }
+    // The sweep goes from the last connection down.
+    rows[listeners..].reverse();
     let mut text = alloc::string::String::new();
     text.try_reserve(heading(v6).len()).map_err(|_| ENOMEM)?;
     text.push_str(heading(v6));
@@ -3608,18 +3639,16 @@ pub(crate) fn handle_path_mtu(quote: TcpMtuQuote) -> bool {
 
 /// Cut what connections send to fit an interface whose MTU is now `mtu`.
 pub(crate) fn limit_mss(mtu: u16) {
-    with_tcp_connections(|connections| {
-        for conn in connections.values_mut() {
-            let limit = wire::mss_limit(mtu, conn.id.remote_ip);
-            let Some(mss) = limit.filter(|limit| conn.mss > *limit) else {
-                continue;
-            };
-            let sent = conn.send_max.wrapping_sub(conn.send_unack) as usize;
-            if conn.tx_buffer.len().min(sent) == 0 {
-                conn.mss = mss;
-            } else {
-                conn.resegment(mss);
-            }
+    each_connection(|conn| {
+        let limit = wire::mss_limit(mtu, conn.id.remote_ip);
+        let Some(mss) = limit.filter(|limit| conn.mss > *limit) else {
+            return;
+        };
+        let sent = conn.send_max.wrapping_sub(conn.send_unack) as usize;
+        if conn.tx_buffer.len().min(sent) == 0 {
+            conn.mss = mss;
+        } else {
+            conn.resegment(mss);
         }
     });
     drain_deferred_tx();
@@ -3627,16 +3656,15 @@ pub(crate) fn limit_mss(mtu: u16) {
 
 /// The counters /proc/net/snmp takes from TCP's own state.
 pub(crate) fn snmp_counters() -> counters::Tcp {
-    let established = with_tcp_connections(|connections| {
-        let current = |conn: &&TcpConnection| {
-            matches!(conn.state, TcpState::Established | TcpState::CloseWait)
-        };
-        connections.values().filter(current).count()
+    let mut established = 0;
+    each_connection(|conn| {
+        let current = matches!(conn.state, TcpState::Established | TcpState::CloseWait);
+        established += u64::from(current);
     });
     counters::Tcp {
         rto_min_ms: RTO_MIN_MS,
         rto_max_ms: RTO_MAX_MS,
-        established: established as u64,
+        established,
         retransmitted: TX_RETRANSMITTED_SEGMENTS.load(Ordering::Relaxed),
     }
 }
@@ -4520,7 +4548,12 @@ pub fn tcp_unlisten(id: ListenerId) {
                 matches!(owner, BindOwner::Listener(listener) if listener == id)
             });
         }
-        for conn in tables.conns.values_mut() {
+    });
+    // With the listener gone, no segment makes another child.
+    let mut end = usize::MAX;
+    while end != 0 {
+        end = with_tcp_connections(|connections| connections.sweep(end, |connections, at| {
+            let conn = connections.established.get_mut(at);
             if conn.parent == Some(id) {
                 if conn.state != TcpState::Closed {
                     conn.send_reset();
@@ -4529,10 +4562,11 @@ pub fn tcp_unlisten(id: ListenerId) {
                 conn.parent = None;
                 conn.parent_owner = None;
                 conn.orphaned = true;
+                connections.reap_at(at, now_ms());
             }
-        }
-        tables.conns.reap(now_ms());
-    });
+            true
+        }));
+    }
 }
 
 /// Take the child of listener `id` whose handshake finished first, if one is
@@ -4996,12 +5030,18 @@ pub(crate) fn send_owed_signals() {
     if !SIGNALS_OWED.load(Ordering::Acquire) || !SIGNALS_OWED.swap(false, Ordering::AcqRel) {
         return;
     }
-    // One at a time, so that this needs no memory.
-    while let Some(owner) = with_tcp_connections(|connections| {
-        let conn = connections.values_mut().find(|conn| conn.signal_owed)?;
-        conn.signal_owed = false;
-        Some(conn.owner.as_ref().and_then(Weak::upgrade))
-    }) {
+    // One per hold, so that this needs no memory.
+    let mut end = usize::MAX;
+    while end != 0 {
+        let mut owner = None;
+        end = with_tcp_connections(|connections| connections.sweep(end, |connections, at| {
+            let conn = connections.established.get_mut(at);
+            if !core::mem::take(&mut conn.signal_owed) {
+                return true;
+            }
+            owner = conn.owner.as_ref().and_then(Weak::upgrade);
+            false
+        }));
         if let Some(socket) = owner {
             socket.common.signal_owner(crate::signal::constants::SIGURG);
         }

@@ -6620,13 +6620,9 @@ fn probe_writable(addr: u64, len: usize) -> Result<(), i64> {
             return Err(EINTR);
         }
         let word = at & !3;
-        let mut seen = crate::syscall::userptr::read_user_u32(word).map_err(|_| EFAULT)?;
-        loop {
-            match crate::syscall::userptr::cmpxchg_user_u32(word, seen, seen) {
-                Ok(v) if v == seen => break,
-                Ok(v) => seen = v,
-                Err(_) => return Err(EFAULT),
-            }
+        let seen = crate::syscall::userptr::read_user_u32(word).map_err(|_| EFAULT)?;
+        if !crate::syscall::userptr::cmpxchg_user_u32(word, seen, seen).map_err(|_| EFAULT)? {
+            continue;
         }
         at = (at | (PAGE as u64 - 1)).saturating_add(1);
     }

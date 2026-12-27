@@ -645,6 +645,14 @@ class Arm64UserCopy(unittest.TestCase):
         # caller's.
         self.assertFalse(has_pan_access(copy_assembly(SOURCE.read_text())))
 
+    def test_exchange_never_retries_itself(self):
+        # User stores to the reserved granule can fail the exclusive store for
+        # as long as they go on, so only a caller that can be stopped retries.
+        assembly = copy_assembly(SOURCE.read_text())
+        routine = assembly.split("\nbreenix_uaccess_cmpxchg:", 1)[1].split("\nbreenix_uaccess_load32:", 1)[0]
+        branches = re.findall(r"^\s*(?:b|b\.\w+|c?bn?z\b.*,|tbn?z\b.*,)\s+(\w+)$", routine, re.M)
+        self.assertEqual(branches, ["10f"])
+
     def test_refused_range_is_never_accessed(self):
         self.run_host("probed", "range")
 

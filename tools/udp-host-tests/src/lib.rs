@@ -4,6 +4,8 @@
 extern crate alloc;
 use alloc::sync::Arc;
 
+#[path = "../../test-support/masked.rs"]
+pub mod masked;
 #[path = "../../../kernel/src/log_notice.rs"]
 pub mod log_notice;
 pub mod serial {
@@ -61,7 +63,7 @@ pub mod net;
 pub mod socket;
 /// tools/sync-host-tests checks the kernel's own.
 pub mod sync {
-    pub type IrqSpinLock<T> = spin::Mutex<T>;
+    pub use crate::masked::IrqSpinLock;
 }
 #[path = "../../../kernel/src/random/siphash.rs"]
 pub mod siphash;
@@ -175,6 +177,32 @@ mod tests {
     pub(crate) fn serial() -> std::sync::MutexGuard<'static, ()> {
         static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
         SERIAL.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+    /// Nothing caps the sockets that share a port, so interrupts are not masked
+    /// for as long as looking at each takes: not for a datagram to the port, nor
+    /// for a read of /proc/net/udp.
+    #[test]
+    fn a_port_of_many_sockets_masks_interrupts_a_few_at_a_time() {
+        let _serial = serial();
+        let bound = || {
+            let sk = endpoint();
+            sk.common.with_opts(|o| o.reuseaddr = true);
+            sk.ops().bind(&sk, &address(45311)).unwrap();
+            sk
+        };
+        let mut sharers: Vec<_> = (0..20_000).map(|_| bound()).collect();
+        let sender = endpoint();
+        let masked = masked::longest(|| {
+            assert_eq!(send(&sender, b"x", Some(address(45311))), Ok(1));
+            assert!(socket::udp::bound_sockets().unwrap().len() > sharers.len());
+        });
+        // The one bound last has it, also once the one before it is gone.
+        assert_eq!(recv(sharers.last().unwrap(), 9, 0).0, Ok(1));
+        sharers.swap_remove(sharers.len() - 2);
+        sharers.pop();
+        assert_eq!(send(&sender, b"y", Some(address(45311))), Ok(1));
+        assert_eq!(recv(&sharers[sharers.len() - 1], 9, 0).0, Ok(1));
+        assert!(masked < std::time::Duration::from_micros(100), "masked for {masked:?}");
     }
     #[test]
     fn e1_16_send_allocation_sweep() {
@@ -907,9 +935,7 @@ mod tests {
     }
 }
 
-pub fn arch_without_interrupts<R>(f: impl FnOnce() -> R) -> R {
-    f()
-}
+pub use masked::without_interrupts as arch_without_interrupts;
 pub mod arch_impl {
     pub mod traits {
         pub trait CpuOps {
@@ -920,7 +946,7 @@ pub mod arch_impl {
         pub struct Aarch64Cpu;
         impl super::traits::CpuOps for Aarch64Cpu {
             fn without_interrupts<R>(f: impl FnOnce() -> R) -> R {
-                f()
+                crate::arch_without_interrupts(f)
             }
         }
     }
@@ -928,7 +954,7 @@ pub mod arch_impl {
         pub struct X86Cpu;
         impl super::traits::CpuOps for X86Cpu {
             fn without_interrupts<R>(f: impl FnOnce() -> R) -> R {
-                f()
+                crate::arch_without_interrupts(f)
             }
         }
     }

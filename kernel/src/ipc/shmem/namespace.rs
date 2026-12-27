@@ -4,6 +4,7 @@ use crate::fs::vfs::mount_table::MountHold;
 use crate::ipc::fd::{FdKind, FileDescriptor};
 use crate::ipc::object::{DirentBatch, IpcFile};
 use crate::irq_safe_mutex::IrqSafeMutex;
+use crate::sync::{SleepGuard, SleepLock};
 use crate::memory::vma::{MmapFlags, Protection};
 use crate::syscall::{errno, fs::Stat, SyscallResult};
 use alloc::{string::String, sync::Arc, vec::Vec};
@@ -14,7 +15,12 @@ struct NameEntry {
     cookie: u64,
 }
 static NEXT_COOKIE: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(3);
-static SHM_NAMES: IrqSafeMutex<Vec<NameEntry>> = IrqSafeMutex::new(Vec::new());
+/// The names, in the order of their cookies. The lock sleeps, since nothing caps
+/// the names and finding one walks them; only system calls take it.
+fn shm_names() -> SleepGuard<'static, Vec<NameEntry>> {
+    static NAMES: spin::Once<SleepLock<Vec<NameEntry>>> = spin::Once::new();
+    NAMES.call_once(|| SleepLock::new(Vec::new())).lock()
+}
 const O_CREAT: u32 = 0x40;
 const O_EXCL: u32 = 0x80;
 const O_TRUNC: u32 = 0x200;
@@ -350,7 +356,7 @@ pub fn open_path(path: &str, flags: u32, mode: u32, through: Option<&MountHold>)
             return Err(errno::ENOTDIR as u64);
         }
         let (truncate, descriptor) = {
-            let mut names = SHM_NAMES.lock();
+            let mut names = shm_names();
             if let Some(entry) = names.iter().find(|e| e.name == name) {
                 let object = &entry.object;
                 if flags & (O_CREAT | O_EXCL) == O_CREAT | O_EXCL {
@@ -424,7 +430,7 @@ pub fn unlink_path(path: &str) -> Option<SyscallResult> {
         }
         let cred = crate::fs::permissions::Credentials::current(false)?;
         let removed = {
-            let mut names = SHM_NAMES.lock();
+            let mut names = shm_names();
             let index = names
                 .iter()
                 .position(|e| e.name == name)
@@ -444,8 +450,7 @@ pub fn unlink_path(path: &str) -> Option<SyscallResult> {
 pub fn virtual_entry(path: &str) -> Option<Option<bool>> {
     Some(match component(path)? {
         Ok("") => Some(true),
-        Ok(name) => SHM_NAMES
-            .lock()
+        Ok(name) => shm_names()
             .iter()
             .any(|e| e.name == name)
             .then_some(false),
@@ -463,8 +468,7 @@ pub fn stat_path(path: &str) -> Option<Result<(Stat, Option<ShmFile>), u64>> {
             fill_directory(&mut st);
             Ok((st, None))
         } else {
-            let object = SHM_NAMES
-                .lock()
+            let object = shm_names()
                 .iter()
                 .find(|e| e.name == name)
                 .map(|e| e.object.clone())
@@ -568,8 +572,7 @@ pub fn access_path(
         if name.is_empty() {
             return Ok(0);
         }
-        let object = SHM_NAMES
-            .lock()
+        let object = shm_names()
             .iter()
             .find(|e| e.name == name)
             .map(|e| e.object.clone())
@@ -604,8 +607,8 @@ fn dirent(
         Ok(false)
     }
 }
-/// One getdents batch, staged on the stack under the table lock (IRQs
-/// masked), so the listing has no allocation to refuse.
+/// One getdents batch, staged on the stack under the table lock, so the listing
+/// has no allocation to refuse.
 fn directory_entries(offset: u64, count: usize) -> Result<DirentBatch, u64> {
     let mut out = DirentBatch::new();
     if offset < 1 && !dirent(&mut out, count, 0x1000, 1, 4, ".")? {
@@ -614,10 +617,11 @@ fn directory_entries(offset: u64, count: usize) -> Result<DirentBatch, u64> {
     if offset < 2 && !dirent(&mut out, count, 1, 2, 4, "..")? {
         return Ok(out);
     }
-    let names = SHM_NAMES.lock();
-    // Entries are kept in inode order even when creators prepare their
+    let names = shm_names();
+    // Entries are kept in cookie order even when creators prepare their
     // candidates concurrently; cookies remain stable across unlink.
-    for entry in names.iter().filter(|e| e.cookie > offset.max(2)) {
+    let next = names.partition_point(|entry| entry.cookie <= offset.max(2));
+    for entry in &names[next..] {
         let ino = entry.object.ino();
         if !dirent(&mut out, count, ino, entry.cookie, 8, &entry.name)? {
             break;
@@ -645,7 +649,7 @@ pub fn link_path(old: &str, new: &str) -> Option<SyscallResult> {
         key.try_reserve_exact(new.len())
             .map_err(|_| errno::ENOMEM as u64)?;
         key.push_str(new);
-        let mut names = SHM_NAMES.lock();
+        let mut names = shm_names();
         let object = names
             .iter()
             .find(|e| e.name == old)
@@ -694,7 +698,7 @@ pub fn rename_path(old: &str, new: &str, no_replace: bool) -> Option<SyscallResu
         key.push_str(new);
         let cred = crate::fs::permissions::Credentials::current(false)?;
         let removed = {
-            let mut names = SHM_NAMES.lock();
+            let mut names = shm_names();
             let from = names
                 .iter()
                 .position(|e| e.name == old)
@@ -765,7 +769,7 @@ pub fn link_fd(fd: i32, path: &str) -> Option<SyscallResult> {
         key.try_reserve_exact(new.len())
             .map_err(|_| errno::ENOMEM as u64)?;
         key.push_str(new);
-        let mut names = SHM_NAMES.lock();
+        let mut names = shm_names();
         if names.iter().any(|e| e.name == new) {
             return Err(errno::EEXIST as u64);
         }

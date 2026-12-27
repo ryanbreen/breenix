@@ -444,6 +444,34 @@ fn rights_graph_rejects_depth_growth_from_either_end() {
         .unwrap();
 }
 
+/// With thousands of sockets in flight, a send of one more neither sorts nor
+/// searches for all of them while interrupts are masked. Its chain is still
+/// found, also through sockets whose places others had before.
+#[test]
+fn a_send_among_many_rights_masks_interrupts_briefly() {
+    use crate::ipc::fd::{FdKind, FileDescriptor};
+    use crate::unix_msg::UnixMsg;
+    use std::sync::Arc;
+    let message = |rights: &[Arc<Socket>], receiver: &Arc<Socket>| {
+        let rights = rights.iter().map(|sk| FileDescriptor { kind: FdKind::Socket(sk.clone()) }).collect();
+        let mut m = UnixMsg::new(b"x", rights, caller_ucred(), UnixName::Unnamed).unwrap();
+        m.register_rights(Arc::as_ptr(receiver) as usize).map(|()| m)
+    };
+    let sockets: Vec<_> = (0..8_000).map(|_| sk(2)).collect();
+    let ends: Vec<_> = (0..32).map(|_| sk(2)).collect();
+    for _ in 0..2 {
+        let mut flight: Vec<_> =
+            sockets.chunks(250).zip(&ends).map(|(rights, to)| message(rights, to).unwrap()).collect();
+        let masked = crate::masked::longest(|| flight.push(message(&ends[1..2], &ends[0]).unwrap()));
+        assert!(masked < std::time::Duration::from_millis(2), "masked for {masked:?}");
+        for at in 1..3 {
+            flight.push(message(&ends[at + 1..at + 2], &ends[at]).unwrap());
+        }
+        // ends[0] to ends[3] and what that holds is a chain of four.
+        assert_eq!(message(&ends[..1], &ends[31]).err(), Some(109));
+    }
+}
+
 #[test]
 fn failed_receive_delivery_keeps_bytes_and_rights_queued() {
     for kind in [1, 2, 5] {

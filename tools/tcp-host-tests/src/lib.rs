@@ -22,6 +22,8 @@ pub mod signal {
 }
 
 pub mod harness;
+#[path = "../../test-support/masked.rs"]
+mod masked;
 pub mod net;
 pub mod random;
 

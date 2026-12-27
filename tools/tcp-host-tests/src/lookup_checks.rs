@@ -385,6 +385,30 @@ fn simultaneous_close_holds_port_through_time_wait() {
     assert_eq!(tcp_bind_port([0; 4], port, false), Ok(()));
 }
 
+/// Nothing caps the connections, so what looks at each lets interrupts in after
+/// a few of them. Each one's timer still runs, once.
+#[test]
+fn a_pass_over_many_connections_masks_interrupts_a_few_at_a_time() {
+    let _clock = harness::lock(1000);
+    let _fixture = Fixture::new();
+    const COUNT: u16 = 4000;
+    let ids: Vec<_> = (1..=COUNT).map(|remote| active(15100, remote).unwrap()).collect();
+    assert_eq!(harness::take_sent(15100).len(), ids.len());
+    let masked = crate::masked::longest(|| {
+        assert_eq!(run_timers(), Some(2000));
+        assert_eq!(snmp_counters().established, 0);
+        assert_eq!(proc_net_tcp(false).unwrap().lines().count(), 1 + ids.len());
+        send_owed_signals();
+        tcp_unlisten(lookup_probe::seed_wildcard(15101, ProcessId(1)));
+    });
+    harness::advance(1000);
+    assert_eq!(run_timers(), Some(4000));
+    let mut again: Vec<_> = harness::take_sent(15100).iter().map(|sent| sent.dst_port).collect();
+    again.sort_unstable();
+    assert_eq!(again, (1..=COUNT).collect::<Vec<_>>());
+    assert!(masked < std::time::Duration::from_micros(200), "masked for {masked:?}");
+}
+
 #[test]
 fn proc_socket_inodes_and_queued_data() {
     let _clock = harness::lock(1000);

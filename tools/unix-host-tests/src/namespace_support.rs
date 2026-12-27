@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 pub mod irq_safe_mutex {
-    pub type IrqSafeMutex<T> = spin::Mutex<T>;
+    pub use crate::masked::IrqSpinLock as IrqSafeMutex;
 }
 #[path = "../../../kernel/src/fs/attrs.rs"]
 pub mod attrs;
