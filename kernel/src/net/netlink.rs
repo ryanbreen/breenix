@@ -1,0 +1,889 @@
+//! netlink(7)'s messages, and what rtnetlink(7) has in them: links, addresses,
+//! routes, and neighbors. The numbers and layouts are the published ABI, as the
+//! libc crate and the kernel's netlink specifications list them.
+//!
+//! This file reads and writes them and changes nothing; `rtnetlink.rs` carries
+//! the requests out. A request with something this host does not do is refused
+//! in words, not carried out in part.
+
+use alloc::vec::Vec;
+
+use super::interface::{Name, IFNAMSIZ};
+use super::ip::Ip;
+use super::ipv6;
+use crate::syscall::errno::{EINVAL, ENOBUFS, EOPNOTSUPP};
+
+pub const AF_INET: u8 = 2;
+pub const AF_INET6: u8 = 10;
+
+// Kinds of messages.
+const NLMSG_ERROR: u16 = 2;
+const NLMSG_DONE: u16 = 3;
+/// The first kind that is not netlink(7)'s own.
+const NLMSG_MIN_TYPE: u16 = 16;
+pub const NEW_LINK: u16 = 16;
+pub const DELETE_LINK: u16 = 17;
+pub const GET_LINK: u16 = 18;
+pub const SET_LINK: u16 = 19;
+pub const NEW_ADDRESS: u16 = 20;
+pub const DELETE_ADDRESS: u16 = 21;
+pub const GET_ADDRESS: u16 = 22;
+pub const NEW_ROUTE: u16 = 24;
+pub const DELETE_ROUTE: u16 = 25;
+pub const GET_ROUTE: u16 = 26;
+pub const NEW_NEIGHBOR: u16 = 28;
+pub const DELETE_NEIGHBOR: u16 = 29;
+pub const GET_NEIGHBOR: u16 = 30;
+
+// Flags of a request, and of an answer.
+const REQUEST: u16 = 0x1;
+const MULTI: u16 = 0x2;
+const ACK: u16 = 0x4;
+const DUMP: u16 = 0x300;
+pub const REPLACE: u16 = 0x100;
+pub const EXCLUSIVE: u16 = 0x200;
+pub const CREATE: u16 = 0x400;
+const CAPPED: u16 = 0x100;
+const ACK_TLVS: u16 = 0x200;
+
+/// `struct nlmsghdr`.
+const HEADER: usize = 16;
+/// An attribute's length and kind.
+const ATTRIBUTE: usize = 4;
+/// The attribute of a refusal that has its words.
+const REFUSAL_TEXT: u16 = 1;
+/// The datagrams of an answer have no more than this, unless one message does,
+/// so that a reader with a page to read into loses none.
+const DATAGRAM: usize = 4096;
+
+fn aligned(len: usize) -> usize {
+    len.next_multiple_of(4)
+}
+
+fn half(bytes: &[u8], at: usize) -> u16 {
+    u16::from_ne_bytes([bytes[at], bytes[at + 1]])
+}
+
+fn word(bytes: &[u8], at: usize) -> u32 {
+    u32::from_ne_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+}
+
+/// Why a request is refused: an errno, and words when there are any.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Refusal {
+    pub errno: i32,
+    pub why: &'static str,
+}
+
+impl From<i32> for Refusal {
+    fn from(errno: i32) -> Self {
+        Self { errno, why: "" }
+    }
+}
+
+/// The refusal of something this host does not do.
+pub fn unsupported(why: &'static str) -> Refusal {
+    Refusal { errno: EOPNOTSUPP, why }
+}
+
+fn malformed(why: &'static str) -> Refusal {
+    Refusal { errno: EINVAL, why }
+}
+
+/// One message to the kernel.
+#[derive(Clone, Copy, Debug)]
+pub struct Request<'a> {
+    pub kind: u16,
+    pub flags: u16,
+    sequence: u32,
+    whole: &'a [u8],
+}
+
+impl<'a> Request<'a> {
+    pub fn body(&self) -> &'a [u8] {
+        &self.whole[HEADER..]
+    }
+
+    /// Whether it asks for all there is of its kind. A change has flags of its
+    /// own with the same numbers.
+    pub fn dumps(&self) -> bool {
+        self.kind & 3 == GET_LINK & 3 && self.flags & DUMP != 0
+    }
+}
+
+/// The requests in `data`, a datagram to the kernel. One with a length that
+/// cannot be ends them, and what is no request is passed over.
+pub fn requests(data: &[u8]) -> impl Iterator<Item = Request<'_>> {
+    let mut rest = data;
+    let next = move || {
+        let len = word(rest.get(..HEADER)?, 0) as usize;
+        let whole = rest.get(..len).filter(|whole| whole.len() >= HEADER)?;
+        let request = Request { kind: half(rest, 4), flags: half(rest, 6), sequence: word(rest, 8), whole };
+        rest = rest.get(aligned(len)..).unwrap_or(&[]);
+        Some(request)
+    };
+    core::iter::from_fn(next).filter(|request| request.flags & REQUEST != 0 && request.kind >= NLMSG_MIN_TYPE)
+}
+
+/// The attributes after a message's own header.
+#[derive(Clone, Copy)]
+struct Attributes<'a>(&'a [u8]);
+
+impl<'a> Attributes<'a> {
+    /// A message's first `header` bytes, and its attributes. EINVAL if one is
+    /// cut.
+    fn after(body: &'a [u8], header: usize) -> Result<(&'a [u8], Self), Refusal> {
+        let (fixed, rest) = body.split_at_checked(header).ok_or(malformed("The message is cut short"))?;
+        let attributes = Self(rest);
+        let read: usize = attributes.iter().map(|(_, data)| aligned(ATTRIBUTE + data.len())).sum();
+        // Fewer bytes than an attribute's header are padding.
+        if rest.len() >= read + ATTRIBUTE {
+            return Err(malformed("An attribute has an invalid length"));
+        }
+        Ok((fixed, attributes))
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (u16, &'a [u8])> {
+        let mut rest = self.0;
+        core::iter::from_fn(move || {
+            let len = usize::from(half(rest.get(..ATTRIBUTE)?, 0));
+            // The top bits say that it holds others, or is in network order.
+            let kind = half(rest, 2) & 0x3fff;
+            let data = rest.get(ATTRIBUTE..len)?;
+            rest = rest.get(aligned(len)..).unwrap_or(&[]);
+            Some((kind, data))
+        })
+    }
+
+    fn get(&self, wanted: u16) -> Option<&'a [u8]> {
+        self.iter().find(|(kind, _)| *kind == wanted).map(|(_, data)| data)
+    }
+
+    /// The 32-bit number of an attribute that may be left out.
+    fn number(&self, kind: u16) -> Result<Option<u32>, Refusal> {
+        let Some(data) = self.get(kind) else { return Ok(None) };
+        let bytes = data.first_chunk::<4>().ok_or(malformed("A number is cut short"))?;
+        Ok(Some(u32::from_ne_bytes(*bytes)))
+    }
+
+    /// The address of `family` in an attribute that may be left out.
+    fn address(&self, kind: u16, family: u8) -> Result<Option<Ip>, Refusal> {
+        self.get(kind).map(|data| address(data, family)).transpose()
+    }
+
+    /// The interface name in an attribute that may be left out.
+    fn name(&self, kind: u16) -> Result<Option<Name>, Refusal> {
+        let Some(data) = self.get(kind) else { return Ok(None) };
+        let text = data.split(|&byte| byte == 0).next().unwrap_or(&[]);
+        let mut name = [0; IFNAMSIZ];
+        // Its last byte is the NUL that ends it.
+        name[..IFNAMSIZ - 1]
+            .get_mut(..text.len())
+            .ok_or(malformed("An interface name is too long"))?
+            .copy_from_slice(text);
+        Ok(Some(name))
+    }
+
+    /// Refuse an attribute outside `known`, as one this host does not act on.
+    fn only(&self, known: &[u16], why: &'static str) -> Result<(), Refusal> {
+        if self.iter().all(|(kind, _)| known.contains(&kind)) { Ok(()) } else { Err(unsupported(why)) }
+    }
+}
+
+fn address(data: &[u8], family: u8) -> Result<Ip, Refusal> {
+    let wrong = malformed("An address does not have its family's length");
+    match family {
+        AF_INET => <[u8; 4]>::try_from(data).map(Ip::from).map_err(|_| wrong),
+        AF_INET6 => {
+            let addr = ipv6::Addr::try_from(data).map_err(|_| wrong)?;
+            // `Ip` has IPv4's addresses there.
+            if ipv6::is_v4_mapped(&addr) {
+                return Err(malformed("An IPv4-mapped address is no address of a link's"));
+            }
+            Ok(addr.into())
+        }
+        _ => Err(unsupported("The address family has no addresses here")),
+    }
+}
+
+fn hardware(data: &[u8]) -> Result<[u8; 6], Refusal> {
+    data.try_into().map_err(|_| malformed("A hardware address has 6 bytes"))
+}
+
+/// An address's bytes, and its family.
+fn octets(ip: &Ip) -> ([u8; 16], usize, u8) {
+    let mut bytes = ip.as_v6();
+    match ip.as_v4() {
+        Some(four) => {
+            bytes[..4].copy_from_slice(&four);
+            (bytes, 4, AF_INET)
+        }
+        None => (bytes, 16, AF_INET6),
+    }
+}
+
+/// How many bits an address of the same family has.
+pub fn bits(ip: &Ip) -> u8 {
+    if ip.is_v4() { 32 } else { 128 }
+}
+
+// ---------------------------------------------------------------------------
+// Answers
+
+/// The datagrams that answer requests. Without memory or room for one, there is
+/// none.
+pub struct Answer {
+    port: u32,
+    ready: Vec<Vec<u8>>,
+    open: Vec<u8>,
+    /// How many bytes more they may have.
+    room: usize,
+    failed: bool,
+}
+
+/// One message, or a part of it.
+struct Writer {
+    bytes: Vec<u8>,
+    failed: bool,
+}
+
+impl Writer {
+    fn put(&mut self, bytes: &[u8]) {
+        if self.failed || self.bytes.try_reserve(bytes.len()).is_err() {
+            self.failed = true;
+        } else {
+            self.bytes.extend_from_slice(bytes);
+        }
+    }
+
+    fn attribute(&mut self, kind: u16, data: &[u8]) {
+        self.put(&((ATTRIBUTE + data.len()) as u16).to_ne_bytes());
+        self.put(&kind.to_ne_bytes());
+        self.put(data);
+        self.put(&[0; 3][..aligned(data.len()) - data.len()]);
+    }
+
+    fn number(&mut self, kind: u16, value: u32) {
+        self.attribute(kind, &value.to_ne_bytes());
+    }
+
+    fn ip(&mut self, kind: u16, ip: &Ip) {
+        let (bytes, len, _) = octets(ip);
+        self.attribute(kind, &bytes[..len]);
+    }
+
+    /// Text, with the NUL that ends it.
+    fn text(&mut self, kind: u16, text: &[u8]) {
+        self.put(&((ATTRIBUTE + text.len() + 1) as u16).to_ne_bytes());
+        self.put(&kind.to_ne_bytes());
+        self.put(text);
+        self.put(&[0; 4][..aligned(text.len() + 1) - text.len()]);
+    }
+}
+
+/// What a socket asked for with SOL_NETLINK's options.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Options {
+    /// A refusal has the request's header alone, and not all of it.
+    pub cap_ack: bool,
+    /// A refusal has words.
+    pub ext_ack: bool,
+}
+
+impl Answer {
+    /// To the socket with this port.
+    pub fn new(port: u32, room: usize) -> Self {
+        Self { port, ready: Vec::new(), open: Vec::new(), room, failed: false }
+    }
+
+    /// Whether the answers are lost, and no more are worth making.
+    pub fn failed(&self) -> bool {
+        self.failed
+    }
+
+    fn message(&mut self, to: &Request, kind: u16, flags: u16, write: impl FnOnce(&mut Writer)) {
+        let mut message = Writer { bytes: Vec::new(), failed: self.failed };
+        let flags = flags | if to.dumps() { MULTI } else { 0 };
+        for part in [&[0; 4][..], &kind.to_ne_bytes(), &flags.to_ne_bytes(), &to.sequence.to_ne_bytes()] {
+            message.put(part);
+        }
+        message.put(&self.port.to_ne_bytes());
+        write(&mut message);
+        let Writer { mut bytes, failed } = message;
+        self.failed = failed || bytes.len() > self.room;
+        if self.failed {
+            return;
+        }
+        self.room -= bytes.len();
+        let len = bytes.len() as u32;
+        bytes[..4].copy_from_slice(&len.to_ne_bytes());
+        if !self.open.is_empty() && self.open.len() + bytes.len() > DATAGRAM {
+            self.close();
+        }
+        if self.open.is_empty() {
+            self.open = bytes;
+        } else if self.open.try_reserve(bytes.len()).is_ok() {
+            self.open.extend_from_slice(&bytes);
+        } else {
+            self.failed = true;
+        }
+    }
+
+    fn close(&mut self) {
+        if !self.open.is_empty() {
+            if self.ready.try_reserve(1).is_ok() {
+                self.ready.push(core::mem::take(&mut self.open));
+            } else {
+                self.failed = true;
+            }
+        }
+    }
+
+    /// End the answer to `request`: a list with its end, and anything else with
+    /// what became of it, when it failed or asked for that.
+    pub fn end(&mut self, request: &Request, result: Result<(), Refusal>, options: Options) {
+        let refusal = match result {
+            Ok(()) if request.dumps() => return self.message(request, NLMSG_DONE, 0, |m| m.put(&[0; 4])),
+            Ok(()) if request.flags & ACK == 0 => return,
+            Ok(()) => Refusal::from(0),
+            Err(refusal) => refusal,
+        };
+        let capped = refusal.errno == 0 || options.cap_ack;
+        let why = Some(refusal.why).filter(|why| options.ext_ack && !why.is_empty());
+        let flags = if capped { CAPPED } else { 0 } | if why.is_some() { ACK_TLVS } else { 0 };
+        self.message(request, NLMSG_ERROR, flags, |m| {
+            m.put(&(-refusal.errno).to_ne_bytes());
+            let quoted = if capped { &request.whole[..HEADER] } else { request.whole };
+            m.put(quoted);
+            m.put(&[0; 3][..aligned(quoted.len()) - quoted.len()]);
+            if let Some(why) = why {
+                m.text(REFUSAL_TEXT, why.as_bytes());
+            }
+        });
+    }
+
+    /// The datagrams, in order.
+    pub fn finish(mut self) -> Result<Vec<Vec<u8>>, i32> {
+        self.close();
+        if self.failed { Err(ENOBUFS) } else { Ok(self.ready) }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Links
+
+/// `struct ifinfomsg`.
+const LINK_HEADER: usize = 16;
+const IFLA_ADDRESS: u16 = 1;
+const IFLA_BROADCAST: u16 = 2;
+const IFLA_IFNAME: u16 = 3;
+const IFLA_MTU: u16 = 4;
+const IFLA_QDISC: u16 = 6;
+const IFLA_MASTER: u16 = 10;
+const IFLA_TXQLEN: u16 = 13;
+const IFLA_OPERSTATE: u16 = 16;
+const IFLA_LINKMODE: u16 = 17;
+const IFLA_LINKINFO: u16 = 18;
+const IFLA_STATS64: u16 = 23;
+const IFLA_GROUP: u16 = 27;
+const IFLA_EXT_MASK: u16 = 29;
+const IFLA_CARRIER: u16 = 33;
+const IFLA_MIN_MTU: u16 = 50;
+const IFLA_MAX_MTU: u16 = 51;
+const IFLA_ALT_IFNAME: u16 = 53;
+/// The bit of IFLA_EXT_MASK that leaves the counters out.
+const SKIP_STATISTICS: u32 = 8;
+
+const ARPHRD_ETHER: u16 = 1;
+const ARPHRD_LOOPBACK: u16 = 772;
+
+/// RFC 2863's states of a link.
+pub const OPERATIONAL_UNKNOWN: u8 = 0;
+pub const OPERATIONAL_DOWN: u8 = 2;
+pub const OPERATIONAL_UP: u8 = 6;
+
+/// A request about a link.
+#[derive(Clone, Copy, Debug)]
+pub struct LinkRequest {
+    /// 0 when it names the link instead.
+    pub index: i32,
+    /// The name of the link, or its new one.
+    pub name: Option<Name>,
+    /// The flags of `change` get these values.
+    pub flags: u32,
+    pub change: u32,
+    pub mtu: Option<u32>,
+    pub statistics: bool,
+    /// It asks for the links of another one, or of a kind, and there are none.
+    pub nothing: bool,
+}
+
+impl LinkRequest {
+    pub fn read(request: &Request) -> Result<Self, Refusal> {
+        let (fixed, attributes) = Attributes::after(request.body(), LINK_HEADER)?;
+        if matches!(request.kind, NEW_LINK | SET_LINK) {
+            attributes.only(
+                &[IFLA_IFNAME, IFLA_MTU, IFLA_EXT_MASK],
+                "Only a link's name, its MTU, and whether it is up can be set here",
+            )?;
+        }
+        let name = match attributes.name(IFLA_IFNAME)? {
+            Some(name) => Some(name),
+            None => attributes.name(IFLA_ALT_IFNAME)?,
+        };
+        let shown = attributes.number(IFLA_EXT_MASK)?.unwrap_or(0) & SKIP_STATISTICS == 0;
+        let nothing = attributes.number(IFLA_MASTER)?.is_some_and(|master| master != 0)
+            || attributes.get(IFLA_LINKINFO).is_some();
+        let (flags, change) = (word(fixed, 8), word(fixed, 12));
+        // As Linux did, 0 changes all that `flags` has.
+        let change = if change == 0 { flags } else { change };
+        let index = word(fixed, 4) as i32;
+        Ok(Self { index, name, flags, change, mtu: attributes.number(IFLA_MTU)?, statistics: shown, nothing })
+    }
+}
+
+/// A link as it is listed.
+pub struct LinkRow<'a> {
+    pub index: i32,
+    pub name: &'a [u8],
+    pub loopback: bool,
+    pub flags: u32,
+    pub mtu: u32,
+    /// The least and the most it can be.
+    pub mtu_range: (u32, u32),
+    pub mac: [u8; 6],
+    pub carrier: bool,
+    pub state: u8,
+    /// The first of `struct rtnl_link_stats64`.
+    pub statistics: Option<&'a [u64]>,
+}
+
+impl LinkRow<'_> {
+    pub fn write(&self, answer: &mut Answer, request: &Request) {
+        answer.message(request, NEW_LINK, 0, |m| {
+            let hardware = if self.loopback { ARPHRD_LOOPBACK } else { ARPHRD_ETHER };
+            m.put(&[0; 2]);
+            m.put(&hardware.to_ne_bytes());
+            for part in [self.index as u32, self.flags, 0] {
+                m.put(&part.to_ne_bytes());
+            }
+            m.text(IFLA_IFNAME, self.name);
+            // Output goes straight to the device's own ring.
+            m.number(IFLA_TXQLEN, 0);
+            m.attribute(IFLA_OPERSTATE, &[self.state]);
+            m.attribute(IFLA_LINKMODE, &[0]);
+            m.number(IFLA_MTU, self.mtu);
+            m.number(IFLA_MIN_MTU, self.mtu_range.0);
+            m.number(IFLA_MAX_MTU, self.mtu_range.1);
+            m.number(IFLA_GROUP, 0);
+            m.attribute(IFLA_CARRIER, &[self.carrier.into()]);
+            m.text(IFLA_QDISC, b"noqueue");
+            m.attribute(IFLA_ADDRESS, &self.mac);
+            m.attribute(IFLA_BROADCAST, &[if self.loopback { 0 } else { 0xff }; 6]);
+            if let Some(counts) = self.statistics {
+                let mut bytes = [0; 25 * 8];
+                for (to, count) in bytes.chunks_mut(8).zip(counts) {
+                    to.copy_from_slice(&count.to_ne_bytes());
+                }
+                m.attribute(IFLA_STATS64, &bytes);
+            }
+        });
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Addresses
+
+/// `struct ifaddrmsg`.
+const ADDRESS_HEADER: usize = 8;
+const IFA_ADDRESS: u16 = 1;
+const IFA_LOCAL: u16 = 2;
+const IFA_LABEL: u16 = 3;
+const IFA_BROADCAST: u16 = 4;
+const IFA_CACHEINFO: u16 = 6;
+const IFA_FLAGS: u16 = 8;
+/// Skip the check for a duplicate, and do not make neighbors of the prefix.
+pub const IFA_F_NODAD: u32 = 0x02;
+pub const IFA_F_NOPREFIXROUTE: u32 = 0x200;
+/// The rest that a request asks for: a home address, one used before its check
+/// ends, a model of temporary ones, and one that joins a group.
+const IFA_F_REFUSED: u32 = 0x04 | 0x10 | 0x100 | 0x400;
+/// A time without an end, in seconds.
+pub const FOREVER: u32 = u32::MAX;
+
+// rtnetlink(7)'s scopes.
+pub const SCOPE_GLOBAL: u8 = 0;
+pub const SCOPE_SITE: u8 = 200;
+pub const SCOPE_LINK: u8 = 253;
+pub const SCOPE_HOST: u8 = 254;
+
+/// The family of a request for a list, 0 for each.
+pub fn family(request: &Request) -> u8 {
+    request.body().first().copied().unwrap_or(0)
+}
+
+/// The interface whose addresses a list is to have, 0 for each.
+pub fn address_index(request: &Request) -> i32 {
+    request.body().get(4..ADDRESS_HEADER).map_or(0, |bytes| word(bytes, 0) as i32)
+}
+
+/// An address to set or to take away.
+#[derive(Clone, Copy, Debug)]
+pub struct AddressRequest {
+    pub index: i32,
+    pub ip: Ip,
+    /// Absent to take away an IPv4 address whatever its prefix is.
+    pub prefix: Option<u8>,
+    pub scope: u8,
+    pub flags: u32,
+    pub label: Option<Name>,
+    pub broadcast: Option<Ip>,
+    /// In seconds.
+    pub preferred: u32,
+    pub valid: u32,
+}
+
+impl AddressRequest {
+    pub fn read(request: &Request) -> Result<Self, Refusal> {
+        let (fixed, attributes) = Attributes::after(request.body(), ADDRESS_HEADER)?;
+        let [family, prefix, flags, scope, ..] = *fixed else { return Err(EINVAL.into()) };
+        attributes.only(
+            &[IFA_ADDRESS, IFA_LOCAL, IFA_LABEL, IFA_BROADCAST, IFA_CACHEINFO, IFA_FLAGS],
+            "An address has no metric, protocol, or anycast address here",
+        )?;
+        let far = attributes.address(IFA_ADDRESS, family)?;
+        let ip = attributes.address(IFA_LOCAL, family)?.or(far).ok_or(malformed("An address is missing"))?;
+        if far.is_some_and(|far| far != ip) {
+            return Err(unsupported("No link here leads to one peer alone"));
+        }
+        if prefix > bits(&ip) {
+            return Err(malformed("The prefix is longer than the address"));
+        }
+        let flags = attributes.number(IFA_FLAGS)?.unwrap_or(flags.into());
+        if flags & IFA_F_REFUSED != 0 {
+            return Err(unsupported("home, optimistic, mngtmpaddr, and autojoin are not supported"));
+        }
+        let (preferred, valid) = match attributes.get(IFA_CACHEINFO) {
+            None => (FOREVER, FOREVER),
+            Some(times) if times.len() >= 8 => (word(times, 0), word(times, 4)),
+            Some(_) => return Err(malformed("The lifetimes are cut short")),
+        };
+        Ok(Self {
+            index: word(fixed, 4) as i32,
+            ip,
+            prefix: (request.kind == NEW_ADDRESS || far.is_some() || !ip.is_v4()).then_some(prefix),
+            scope,
+            flags,
+            label: attributes.name(IFA_LABEL)?,
+            broadcast: attributes.address(IFA_BROADCAST, family)?,
+            preferred,
+            valid,
+        })
+    }
+}
+
+/// An address as it is listed.
+pub struct AddressRow<'a> {
+    pub index: i32,
+    pub ip: Ip,
+    pub prefix: u8,
+    pub scope: u8,
+    pub flags: u32,
+    pub label: Option<&'a [u8]>,
+    pub broadcast: Option<Ip>,
+    /// The seconds left.
+    pub preferred: u32,
+    pub valid: u32,
+}
+
+impl AddressRow<'_> {
+    pub fn write(&self, answer: &mut Answer, request: &Request) {
+        answer.message(request, NEW_ADDRESS, 0, |m| {
+            let (_, _, family) = octets(&self.ip);
+            m.put(&[family, self.prefix, self.flags as u8, self.scope]);
+            m.put(&self.index.to_ne_bytes());
+            m.ip(IFA_ADDRESS, &self.ip);
+            if self.ip.is_v4() {
+                m.ip(IFA_LOCAL, &self.ip);
+            }
+            if let Some(broadcast) = &self.broadcast {
+                m.ip(IFA_BROADCAST, broadcast);
+            }
+            if let Some(label) = self.label {
+                m.text(IFA_LABEL, label);
+            }
+            m.number(IFA_FLAGS, self.flags);
+            let mut times = [0; 16];
+            times[..4].copy_from_slice(&self.preferred.to_ne_bytes());
+            times[4..8].copy_from_slice(&self.valid.to_ne_bytes());
+            m.attribute(IFA_CACHEINFO, &times);
+        });
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Routes
+
+/// `struct rtmsg`.
+const ROUTE_HEADER: usize = 12;
+const RTA_DST: u16 = 1;
+const RTA_SRC: u16 = 2;
+const RTA_IIF: u16 = 3;
+const RTA_OIF: u16 = 4;
+const RTA_GATEWAY: u16 = 5;
+const RTA_PRIORITY: u16 = 6;
+const RTA_PREFSRC: u16 = 7;
+const RTA_CACHEINFO: u16 = 12;
+const RTA_TABLE: u16 = 15;
+const RTA_MARK: u16 = 16;
+const RTA_PREF: u16 = 20;
+const RTA_EXPIRES: u16 = 23;
+const RTA_UID: u16 = 25;
+const RTA_IP_PROTO: u16 = 27;
+const RTA_SPORT: u16 = 28;
+const RTA_DPORT: u16 = 29;
+
+/// rtnetlink(7)'s routing tables: the one of routes, and the one of this host's
+/// own addresses.
+pub const TABLE_MAIN: u32 = 254;
+pub const TABLE_LOCAL: u32 = 255;
+
+// Kinds of routes.
+const RTN_UNSPEC: u8 = 0;
+pub const RTN_UNICAST: u8 = 1;
+pub const RTN_LOCAL: u8 = 2;
+pub const RTN_BROADCAST: u8 = 3;
+pub const RTN_MULTICAST: u8 = 5;
+pub const RTN_UNREACHABLE: u8 = 7;
+/// The answer for one destination, not a route of the table.
+const RTM_F_CLONED: u32 = 0x200;
+/// A gateway to take for a neighbor though no route says so.
+const RTNH_F_ONLINK: u32 = 4;
+
+/// A route to set, to take away, or to look up.
+#[derive(Clone, Copy, Debug)]
+pub struct RouteRequest {
+    pub to: Ip,
+    pub len: u8,
+    /// 0 when it leaves the table out.
+    pub table: u32,
+    pub protocol: u8,
+    /// Whether it is one that refuses its destination. Absent, it may be
+    /// either.
+    pub refuses: Option<bool>,
+    pub gateway: Option<Ip>,
+    pub index: Option<i32>,
+    pub metric: Option<u32>,
+    /// The address to send from.
+    pub source: Option<Ip>,
+    /// In seconds.
+    pub expires: Option<u32>,
+    /// Whether the gateway counts as a neighbor though no route says so.
+    pub on_link: bool,
+}
+
+impl RouteRequest {
+    pub fn read(request: &Request) -> Result<Self, Refusal> {
+        let (fixed, attributes) = Attributes::after(request.body(), ROUTE_HEADER)?;
+        let [family, len, source_len, tos, table, protocol, scope, kind, ..] = *fixed else {
+            return Err(EINVAL.into());
+        };
+        let set = request.kind == NEW_ROUTE;
+        let known: &[u16] = match request.kind {
+            NEW_ROUTE => &[RTA_DST, RTA_OIF, RTA_GATEWAY, RTA_PRIORITY, RTA_TABLE, RTA_PREF, RTA_EXPIRES, RTA_CACHEINFO],
+            DELETE_ROUTE => &[
+                RTA_DST, RTA_OIF, RTA_GATEWAY, RTA_PRIORITY, RTA_TABLE, RTA_PREF, RTA_EXPIRES, RTA_CACHEINFO, RTA_PREFSRC,
+            ],
+            // No rule here looks at a packet's mark, user, or ports.
+            _ => &[RTA_DST, RTA_SRC, RTA_OIF, RTA_TABLE, RTA_MARK, RTA_UID, RTA_IP_PROTO, RTA_SPORT, RTA_DPORT],
+        };
+        if attributes.get(RTA_IIF).is_some() {
+            return Err(unsupported("This host does not forward packets"));
+        }
+        attributes.only(known, "A route has a destination, a gateway, a device, a metric, and an end here, and no more")?;
+        let any = if family == AF_INET6 { Ip::ANY_V6 } else { Ip::ANY_V4 };
+        if !matches!(family, AF_INET | AF_INET6) {
+            return Err(unsupported("The address family has no routes here"));
+        }
+        let to = attributes.address(RTA_DST, family)?.unwrap_or(any);
+        if len > bits(&to) {
+            return Err(malformed("The prefix is longer than the address"));
+        }
+        let gateway = attributes.address(RTA_GATEWAY, family)?;
+        let source = match request.kind {
+            GET_ROUTE => attributes.address(RTA_SRC, family)?,
+            _ => attributes.address(RTA_PREFSRC, family)?,
+        };
+        let refuses = match kind {
+            RTN_UNSPEC => None,
+            RTN_UNREACHABLE => Some(true),
+            RTN_UNICAST => Some(false),
+            // `ip route flush` names those too.
+            RTN_LOCAL | RTN_BROADCAST | RTN_MULTICAST => return Err(unsupported("This route comes with an address")),
+            _ => return Err(unsupported("A route is unicast or unreachable here")),
+        };
+        if request.kind != GET_ROUTE && (tos != 0 || source_len != 0) {
+            return Err(unsupported("A route has no type of service or source here"));
+        }
+        if set {
+            let direct = refuses != Some(true) && gateway.is_none() && family == AF_INET;
+            if scope != if direct { SCOPE_LINK } else { SCOPE_GLOBAL } {
+                return Err(unsupported("A route's scope follows from its gateway here"));
+            }
+        }
+        Ok(Self {
+            to,
+            len,
+            table: attributes.number(RTA_TABLE)?.unwrap_or(table.into()),
+            protocol,
+            refuses,
+            gateway: gateway.filter(|gateway| !gateway.is_any()),
+            index: attributes.number(RTA_OIF)?.map(|index| index as i32),
+            metric: attributes.number(RTA_PRIORITY)?,
+            source,
+            expires: attributes.number(RTA_EXPIRES)?.filter(|seconds| *seconds != 0),
+            on_link: word(fixed, 8) & RTNH_F_ONLINK != 0,
+        })
+    }
+}
+
+/// The table a list is to have the routes of, 0 for each.
+pub fn route_table(request: &Request) -> Result<u32, Refusal> {
+    let (fixed, attributes) = match Attributes::after(request.body(), ROUTE_HEADER) {
+        // A list was asked for with a family alone once.
+        Err(_) if request.body().len() < ROUTE_HEADER => return Ok(0),
+        parsed => parsed?,
+    };
+    Ok(attributes.number(RTA_TABLE)?.unwrap_or(fixed[4].into()))
+}
+
+/// Whether a list is to have the answers for destinations looked up before,
+/// which this host does not keep.
+pub fn wants_cached(request: &Request) -> bool {
+    request.body().get(8..ROUTE_HEADER).is_some_and(|flags| word(flags, 0) & RTM_F_CLONED != 0)
+}
+
+/// A route as it is listed.
+#[derive(Clone, Copy)]
+pub struct RouteRow {
+    pub to: Ip,
+    pub len: u8,
+    pub kind: u8,
+    pub table: u32,
+    pub protocol: u8,
+    pub scope: u8,
+    pub gateway: Option<Ip>,
+    pub index: Option<i32>,
+    pub metric: Option<u32>,
+    pub source: Option<Ip>,
+    /// The seconds left.
+    pub expires: Option<u32>,
+    /// RFC 4191's: 1 is high, 0 medium, and -1 low.
+    pub preference: Option<i8>,
+    /// Its gateway counts as a neighbor though no route says so.
+    pub on_link: bool,
+    /// It answers for one destination.
+    pub looked_up: bool,
+}
+
+impl RouteRow {
+    pub fn write(&self, answer: &mut Answer, request: &Request) {
+        answer.message(request, NEW_ROUTE, 0, |m| {
+            let (_, _, family) = octets(&self.to);
+            m.put(&[family, self.len, 0, 0, self.table as u8, self.protocol, self.scope, self.kind]);
+            let flags = [(self.looked_up, RTM_F_CLONED), (self.on_link, RTNH_F_ONLINK)];
+            m.put(&flags.iter().filter(|(on, _)| *on).fold(0, |all, (_, flag)| all | flag).to_ne_bytes());
+            m.number(RTA_TABLE, self.table);
+            if self.len != 0 {
+                m.ip(RTA_DST, &self.to);
+            }
+            if let Some(metric) = self.metric {
+                m.number(RTA_PRIORITY, metric);
+            }
+            for (kind, ip) in [(RTA_GATEWAY, &self.gateway), (RTA_PREFSRC, &self.source)] {
+                if let Some(ip) = ip {
+                    m.ip(kind, ip);
+                }
+            }
+            if let Some(index) = self.index {
+                m.number(RTA_OIF, index as u32);
+            }
+            if let Some(seconds) = self.expires {
+                // `struct rta_cacheinfo` counts in hundredths of a second.
+                let mut cache = [0; 32];
+                let left = seconds.saturating_mul(100).min(i32::MAX as u32);
+                cache[8..12].copy_from_slice(&left.to_ne_bytes());
+                m.attribute(RTA_CACHEINFO, &cache);
+            }
+            if let Some(preference) = self.preference {
+                m.attribute(RTA_PREF, &[preference as u8 & 3]);
+            }
+        });
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Neighbors
+
+/// `struct ndmsg`.
+const NEIGHBOR_HEADER: usize = 12;
+const NDA_DST: u16 = 1;
+const NDA_LLADDR: u16 = 2;
+/// A neighbor for which this host answers.
+const NTF_PROXY: u8 = 0x08;
+const NTF_ROUTER: u8 = 0x80;
+
+/// A neighbor to set, to take away, or to look up.
+#[derive(Clone, Copy, Debug)]
+pub struct NeighborRequest {
+    pub index: i32,
+    pub ip: Ip,
+    /// One of `ndisc`'s NUD_* states.
+    pub state: u16,
+    pub mac: Option<[u8; 6]>,
+}
+
+impl NeighborRequest {
+    pub fn read(request: &Request) -> Result<Self, Refusal> {
+        let (fixed, attributes) = Attributes::after(request.body(), NEIGHBOR_HEADER)?;
+        // One to take away has what a list said of it.
+        if request.kind == NEW_NEIGHBOR && fixed[10] != 0 {
+            return Err(unsupported("A neighbor has no flags to set here"));
+        }
+        attributes.only(&[NDA_DST, NDA_LLADDR], "A neighbor has an address and a hardware address here, and no more")?;
+        let ip = attributes.address(NDA_DST, fixed[0])?.ok_or(malformed("An address is missing"))?;
+        let mac = attributes.get(NDA_LLADDR).map(hardware).transpose()?;
+        Ok(Self { index: word(fixed, 4) as i32, ip, state: half(fixed, 8), mac })
+    }
+}
+
+/// Whether a list is to have the neighbors this host answers for: it does for
+/// none.
+pub fn wants_proxies(request: &Request) -> bool {
+    request.body().get(10).is_some_and(|flags| flags & NTF_PROXY != 0)
+}
+
+/// A neighbor as it is listed.
+pub struct NeighborRow {
+    pub index: i32,
+    pub ip: Ip,
+    pub mac: Option<[u8; 6]>,
+    pub state: u16,
+    pub router: bool,
+}
+
+impl NeighborRow {
+    pub fn write(&self, answer: &mut Answer, request: &Request) {
+        answer.message(request, NEW_NEIGHBOR, 0, |m| {
+            let (_, _, family) = octets(&self.ip);
+            m.put(&[family, 0, 0, 0]);
+            m.put(&self.index.to_ne_bytes());
+            m.put(&self.state.to_ne_bytes());
+            m.put(&[if self.router { NTF_ROUTER } else { 0 }, RTN_UNICAST]);
+            m.ip(NDA_DST, &self.ip);
+            if let Some(mac) = &self.mac {
+                m.attribute(NDA_LLADDR, mac);
+            }
+        });
+    }
+}

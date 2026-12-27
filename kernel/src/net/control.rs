@@ -12,7 +12,8 @@ use crate::syscall::errno::{
     EINVAL, ENETDOWN, ENETUNREACH, ENODEV, ENOMEM, ENXIO, EOPNOTSUPP,
 };
 
-fn device() -> Device {
+/// The machine's Ethernet device as it is now.
+pub fn device() -> Device {
     Device { mac: super::get_mac_address(), carrier: dhcp::carrier() }
 }
 
@@ -42,6 +43,7 @@ pub fn interface(request: u64, ifreq: &mut [u8; netdevice::IFREQ_SIZE]) -> Resul
     match change {
         Change::Down => {
             arp::flush();
+            inet6::forget_set();
             inet6::refresh();
         }
         Change::OwnAddress => dhcp::forget_lease(),
@@ -117,18 +119,21 @@ pub fn neighbor(request: u64, arpreq: &mut [u8; netdevice::ARPREQ_SIZE]) -> Resu
             if ask.flags & netdevice::ATF_COM == 0 || !ask.ethernet || !on_ethernet {
                 return Err(EINVAL);
             }
-            let config = super::config();
-            let neighbor = config
-                .route(ask.ip)
-                .is_some_and(|hop| hop.on_link() && hop.link == Some(Link::Ethernet));
-            if !neighbor || config.is_local(ask.ip) {
-                return Err(ENETUNREACH);
-            }
-            arp::set(&ask.ip, &ask.mac, ask.flags & netdevice::ATF_PERM != 0)?;
-            super::flush_arp_pending_packets(&ask.ip, &ask.mac);
-            Ok(())
+            set_neighbor(&ask.ip, &ask.mac, ask.flags & netdevice::ATF_PERM != 0)
         }
     }
+}
+
+/// Set the hardware address of a host on `eth0`'s networks.
+pub fn set_neighbor(ip: &[u8; 4], mac: &[u8; 6], permanent: bool) -> Result<(), i32> {
+    let config = super::config();
+    let on_ethernet = |hop: &interface::Hop| hop.on_link() && hop.link == Some(Link::Ethernet);
+    if !config.route(*ip).is_some_and(on_ethernet) || config.is_local(*ip) {
+        return Err(ENETUNREACH);
+    }
+    arp::set(ip, mac, permanent)?;
+    super::flush_arp_pending_packets(ip, mac);
+    Ok(())
 }
 
 /// The interface `name` names, by the table's current names.
@@ -202,6 +207,27 @@ fn add_driver_drops(traffic: &mut config_rows::Traffic) {
     }
 }
 
+/// What `link` has carried and lost.
+pub fn traffic(link: Link) -> config_rows::Traffic {
+    let counted = match link {
+        Link::Loopback => &counters::LOOPBACK,
+        Link::Ethernet => &counters::ETHERNET,
+    };
+    let mut traffic = config_rows::Traffic {
+        rx_bytes: counted.rx_bytes.load(Ordering::Relaxed),
+        rx_packets: counted.rx_packets.load(Ordering::Relaxed),
+        multicast: counted.rx_multicast.load(Ordering::Relaxed),
+        tx_bytes: counted.tx_bytes.load(Ordering::Relaxed),
+        tx_packets: counted.tx_packets.load(Ordering::Relaxed),
+        tx_dropped: counted.tx_dropped.load(Ordering::Relaxed),
+        ..config_rows::Traffic::default()
+    };
+    if link == Link::Ethernet {
+        add_driver_drops(&mut traffic);
+    }
+    traffic
+}
+
 /// /proc/net/dev.
 pub fn proc_net_dev() -> Result<String, i32> {
     let mut out = text(config_rows::DEV)?;
@@ -210,23 +236,7 @@ pub fn proc_net_dev() -> Result<String, i32> {
         if netdevice::present(link, &device()).is_err() {
             continue;
         }
-        let counted = match link {
-            Link::Loopback => &counters::LOOPBACK,
-            Link::Ethernet => &counters::ETHERNET,
-        };
-        let mut traffic = config_rows::Traffic {
-            rx_bytes: counted.rx_bytes.load(Ordering::Relaxed),
-            rx_packets: counted.rx_packets.load(Ordering::Relaxed),
-            multicast: counted.rx_multicast.load(Ordering::Relaxed),
-            tx_bytes: counted.tx_bytes.load(Ordering::Relaxed),
-            tx_packets: counted.tx_packets.load(Ordering::Relaxed),
-            tx_dropped: counted.tx_dropped.load(Ordering::Relaxed),
-            ..config_rows::Traffic::default()
-        };
-        if link == Link::Ethernet {
-            add_driver_drops(&mut traffic);
-        }
-        config_rows::dev_row(&mut out, names.text(link), &traffic)?;
+        config_rows::dev_row(&mut out, names.text(link), &traffic(link))?;
     }
     Ok(out)
 }

@@ -2,7 +2,7 @@
 //! and rows expected here are what a Linux container returned for the same
 //! requests, made with a Perl script that packs the structures by hand.
 use super::{config_rows, counters};
-use super::interface::{name, Lease, Link, NetConfig, RouteRequest, Table};
+use super::interface::{name, AddressRequest, Lease, Link, NetConfig, Present, RouteRequest, Table, BY_HAND};
 use super::interface::{RTF_GATEWAY, RTF_HOST, RTF_REJECT};
 use super::netdevice::*;
 use crate::syscall::errno::*;
@@ -186,6 +186,11 @@ fn routes_are_matched_longest_first_and_refused_as_linux_refuses_them() {
 
     let unreachable = via([192, 88, 99, 0], slash24, [172, 31, 0, 1]);
     assert_eq!(table.add_route(&unreachable), Err(ENETUNREACH));
+    // Unless the one who sets it says that the gateway is a neighbor.
+    let on_link = RouteRequest { on_link: true, link: Some(Link::Ethernet), ..unreachable };
+    table.add_route(&on_link).unwrap();
+    assert_eq!(next_hop(&table, [192, 88, 99, 9]), Some([172, 31, 0, 1]));
+    table.delete_route(&on_link).unwrap();
     let no_gateway_flag = RouteRequest { flags: 0, ..unreachable };
     assert_eq!(table.add_route(&no_gateway_flag), Err(ENETUNREACH));
     assert_eq!(table.add_route(&route([203, 0, 113, 1], slash24)), Err(EINVAL));
@@ -317,6 +322,64 @@ fn mtu_bounds_and_private_requests() {
     assert_eq!(dhcp, Ok(Private::Dhcp(Link::Ethernet)));
     assert!(!privileged(SIOCGIFMTU) && !privileged(SIOCGARP));
     assert!(inet_only(SIOCGIFADDR) && !inet_only(SIOCGIFFLAGS));
+}
+
+/// rtnetlink(7) adds addresses with the interface's own name beside the
+/// lease's, which stays DHCP's.
+#[test]
+fn addresses_are_added_beside_the_lease() {
+    let table = &mut leased();
+    let ask = |ip, mask: [u8; 4]| AddressRequest { link: Link::Ethernet, ip, mask: Some(mask), broadcast: None, label: None };
+    let slash24 = [255, 255, 255, 0];
+    let first = ask([192, 0, 2, 7], slash24);
+    table.add_address(&first).unwrap();
+    assert_eq!(table.add_address(&first), Err(EEXIST));
+    assert_eq!(table.add_address(&ask([224, 0, 0, 1], slash24)), Err(EINVAL));
+    let config = table.config(|| 0);
+    assert_eq!((config.ip_addr, config.source([192, 0, 2, 9])), (LEASE.ip, first.ip));
+    assert!(config.is_local(first.ip) && config.is_broadcast([192, 0, 2, 255]));
+    // Replaced, it has another broadcast address, and keeps what is left out.
+    let other = AddressRequest { broadcast: Some([192, 0, 2, 127]), ..first };
+    table.replace_address(&other).unwrap();
+    table.replace_address(&first).unwrap();
+    let config = table.config(|| 0);
+    assert!(config.is_broadcast([192, 0, 2, 127]) && !config.is_broadcast([192, 0, 2, 255]));
+    assert_eq!(table.replace_address(&AddressRequest { label: Some(name("eth0:1")), ..first }), Err(EOPNOTSUPP));
+    // Another lease takes the old one's place, and nothing else's; and one for
+    // an address that was added has it.
+    table.set_lease(Lease { ip: [10, 0, 2, 77], ..LEASE }, false);
+    assert_eq!(table.addresses().iter().map(|a| a.ip).collect::<Vec<_>>(), [[127, 0, 0, 1], [10, 0, 2, 77], first.ip]);
+    table.set_lease(Lease { ip: first.ip, mask: slash24, gateway: [192, 0, 2, 1], ..LEASE }, false);
+    assert_eq!(table.addresses().len(), 2);
+    // A slot is left for the lease.
+    table.clear_lease();
+    let more = (1..20).take_while(|&n| table.add_address(&ask([198, 51, n, 1], slash24)).is_ok()).count();
+    assert_eq!((more, table.addresses().len()), (6, 7));
+    table.set_lease(LEASE, false);
+    let any = AddressRequest { mask: None, ..ask([198, 51, 1, 1], slash24) };
+    assert_eq!(table.delete_address(&any), Ok(false));
+    assert_eq!(table.delete_address(&any), Err(EADDRNOTAVAIL));
+    assert_eq!(table.delete_address(&ask(LEASE.ip, [255, 0, 0, 0])), Err(EADDRNOTAVAIL));
+    assert_eq!(table.delete_address(&ask(LEASE.ip, LEASE.mask)), Ok(true));
+    let own = AddressRequest { link: Link::Loopback, mask: None, ..ask([127, 0, 0, 1], slash24) };
+    assert_eq!(table.delete_address(&own), Err(EOPNOTSUPP));
+}
+
+#[test]
+fn a_route_is_refused_or_replaced_where_one_is() {
+    let table = &mut leased();
+    let slash24 = [255, 255, 255, 0];
+    let to = |gateway| via([203, 0, 113, 0], slash24, gateway);
+    let (first, second) = (to([10, 0, 2, 9]), to([10, 0, 2, 10]));
+    assert_eq!(table.set_route(&first, Present::Replaced { or_added: false }), Err(ENOENT));
+    table.set_route(&first, Present::Refused).unwrap();
+    assert_eq!(table.set_route(&second, Present::Refused), Err(EEXIST));
+    table.set_route(&second, Present::Replaced { or_added: true }).unwrap();
+    let there: Vec<_> = table.routes().iter().filter(|route| route.dst == [203, 0, 113, 0]).collect();
+    assert_eq!((there.len(), there[0].gateway, there[0].protocol), (1, second.gateway, BY_HAND));
+    // One to delete can say who set it.
+    assert_eq!(table.delete_route(&RouteRequest { protocol: 4, ..second }), Err(ESRCH));
+    table.delete_route(&RouteRequest { protocol: BY_HAND, ..second }).unwrap();
 }
 
 #[test]
