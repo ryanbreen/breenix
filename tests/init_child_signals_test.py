@@ -65,17 +65,14 @@ fn main() {
                 child = before[before.rindex('ForkResult::Child'):]
                 self.assertIn('default_signals();', child, f'{name} at {before.count(chr(10)) + 1}')
 
-    def test_the_shells_give_their_jobs_the_default_pipe_signal(self):
-        for path in (SOURCES / 'init_shell.rs', ROOT / 'libs/libbsh/src/lib.rs'):
-            source = path.read_text()
-            self.assertIn('SIGPIPE])', item(source, 'fn default_job_signals('))
-            for call in re.finditer(r'\bprocess::execv\(|\bexecv\(', source):
-                before = source[:call.start()]
-                if 'ForkResult::Child' in (child := before[before.rindex('\nfn '):]):
-                    child = child[child.rindex('ForkResult::Child'):]
-                # bsh -c becomes sh without a fork, and takes only its own change back.
-                self.assertRegex(child, r'default_job_signals\(\);|SIGPIPE, Some\(&dfl\)',
-                                 f'{path.name} at {before.count(chr(10)) + 1}')
+    def test_the_shell_gives_its_jobs_the_default_pipe_signal(self):
+        source = (SOURCES / 'init_shell.rs').read_text()
+        self.assertIn('SIGPIPE])', item(source, 'fn default_job_signals('))
+        for call in re.finditer(r'\bprocess::execv\(|\bexecv\(', source):
+            before = source[:call.start()]
+            if 'ForkResult::Child' in (child := before[before.rindex('\nfn '):]):
+                child = child[child.rindex('ForkResult::Child'):]
+            self.assertIn('default_job_signals();', child, f'at {before.count(chr(10)) + 1}')
 
 
 if __name__ == '__main__':

@@ -105,7 +105,7 @@ BREENIX_HOST_ARGS=("$@")
 #      rather than reintroduced
 #      as an unfalsifiable pin. See "INIT SURVIVAL EVIDENCE" below for
 #      exactly what is and is not proven -- in particular, init's full
-#      boot-script chain (bsh --init-shell -> /etc/init.js's further spawns)
+#      boot-script chain (bsh /etc/init.js, and that script's further spawns)
 #      is deliberately NOT pinned here; that chain has never run on x86
 #      before #713 and is tracked separately as #722, not folded into this
 #      gate's green.
@@ -580,7 +580,7 @@ RING3_SYSCALL_LITERAL='RING3_SYSCALL: First syscall from userspace'
 #
 # What this gate deliberately does NOT pin, even now that SPAWN works:
 # init's full boot-script chain (run_boot_script()'s `/bin/bsh
-# --init-shell` child, which evaluates /etc/init.js and issues seven
+# /etc/init.js` child, which runs that script and issues seven
 # further spawns of its own -- telnetd, bwm, bterm, blog, bounce, bcheck,
 # blogd). None of that chain has ever executed on x86 before #713 (x86 had
 # no working spawn() at all until now), so it is not audited yet and is not
@@ -737,7 +737,7 @@ FORK_SMOKE_COW_FAULT_FIRST_LITERAL='[FORK_SMOKE:COW_FAULT_OBSERVED count='
 # #720 — x86 user-stack VA bump allocator never reclaims (spawn-heavy
 # exhaustion after ~240 creations).
 # #722 — x86 prod-profile gate does not yet exercise init's full
-# boot-script chain (`bsh --init-shell` -> `/etc/init.js`'s further spawns);
+# boot-script chain (`bsh /etc/init.js`, and that script's further spawns);
 # deferred out of #713's scope. #745 precheck C13: that chain includes
 # sshd/bcheck/bterm, each of which now also has newly-reachable fork()
 # call sites once fork_smoke proves the syscall itself works -- still not
@@ -1045,7 +1045,7 @@ print_observed_values() {
     echo "  fork smoke fork failed (must be absent, #745): $(marker_count "$FORK_SMOKE_FORK_FAILED_PREFIX")"
     echo "  fork smoke child unexpected return (must be absent, #745): $(marker_count "$FORK_SMOKE_CHILD_UNEXPECTED_RETURN_LITERAL")"
     echo "  fork smoke reap failed (must be absent, #745): $(marker_count "$FORK_SMOKE_REAP_FAILED_PREFIX")"
-    # init's full boot-script chain (bsh --init-shell -> /etc/init.js's
+    # init's full boot-script chain (bsh /etc/init.js, and that script's
     # further spawns) is still not pinned here -- see INIT SURVIVAL
     # EVIDENCE above and #722.
     { grep -a -F -h -- "$TOMBSTONE_CENSUS_PREFIX" "$OUTPUT_DIR"/serial_*.txt 2>/dev/null || true; }
@@ -1435,7 +1435,7 @@ test "$(marker_count "$RING3_SYSCALL_LITERAL")" -eq 1
 # child (e.g. it was silently never registered as init's child) now prints
 # a distinct literal instead of a fabricated "exited (code 0)", so this
 # pin is a genuine reap, not merely "spawn returned Ok". init's full
-# boot-script chain (bsh --init-shell -> /etc/init.js) is still NOT pinned
+# boot-script chain (bsh /etc/init.js) is still NOT pinned
 # here -- see "INIT SURVIVAL EVIDENCE" above and #722.
 test "$(marker_count "$INIT_FIRST_LINE_LITERAL")" -eq 1
 test "$(marker_count "$INIT_SSHD_WARNING_LITERAL")" -eq 0

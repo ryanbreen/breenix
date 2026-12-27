@@ -1582,11 +1582,11 @@ the scorer requires those records as evidence.
 A deliberately wrong host key must fail strict checking. It forces both ciphers,
 stages a temporary Ed25519 authorized user key and restores the original file,
 checks authentication refusals, checks port 22 and both telnet ports, exercises PTY
-job control and executes a quoted script through bsh's interactive shorthand. The PTY
+job control and executes a quoted script that is typed at bsh's prompt. The PTY
 check requires the account's uid, the tty group's gid from `/etc/group`, and mode
 0620 (coordinator S18, 2026-10-22). It also types a partial next command while a
 foreground child runs and another behind Enter in the same write, then requires
-the complete redraw and exact output of each. bsh changes editor modes with
+the complete line at the next prompt and the exact output of each. bsh changes editor modes with
 TCSADRAIN to retain this queued input; TCSAFLUSH would discard it
 ([POSIX tcsetattr](https://pubs.opengroup.org/onlinepubs/9799919799/functions/tcsetattr.html)).
 The login must enter bsh;
@@ -1611,14 +1611,16 @@ For `server/services`, run the same sequence with `--milestone server/services`.
 The runner checks the shipped table and the published state over SSH as the operator,
 and acts as root by logging in on the boot's SOL console with the site's console
 account (`CONSOLE_USER`, `CONSOLE_PASSWORD`) through the driver's own console pane,
-typing in blocks of 16 printable ASCII bytes and waiting for bsh to echo each
-complete prefix before sending another block or Enter. The runner refuses a typed
+typing in blocks of 16 printable ASCII bytes and waiting for each to be on the
+screen that bsh's output makes before sending another one or Enter: bsh writes only
+what changes there, so a long line that scrolls can have no echo. The size of the
+screen is what `stty size` tells after the login. The runner refuses a typed
 line over 4095 bytes (the console TTY input bound excluding its terminator), or a
 line containing editing/control bytes, before sending any of it. bsh edits in raw
-mode; fixed-rate typing can still outrun its whole-line redraws over SOL. Each
+mode; fixed-rate typing can still outrun what it draws over SOL. Each
 command and its computed exit-status receipt share one submission; no following
 input is sent while the child runs. A nonzero status fails the command even when
-bsh's interactive shorthand would silently return to its prompt. Its cases:
+bsh would return to its prompt without a word. Its cases:
 
 - `table`: `/etc/breenix/services` lists sshd, blogd, `ntp` (the time client) and the
   six gettys; each but `ntp` is running in `/run/breenix/services` (root's, 0644) and in

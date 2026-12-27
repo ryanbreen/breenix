@@ -1156,9 +1156,6 @@ STD_BINARIES=(
     "pty_test"
     "signal_exec_check"
 
-    # Shells
-    "bsh"
-
     # Window manager
     "bwm"
 

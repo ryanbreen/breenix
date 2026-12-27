@@ -4,7 +4,7 @@
 //! (`[FORK_SMOKE:FORK_FAILED ENOMEM]`) is quoted verbatim in
 //! planning/745-x86-fork/serials/anti-vacuity-pre-fix-refused-gate-2026-09-02.txt
 //! x86 userland otherwise has no live production caller of `fork()` proven
-//! to run on a per-boot basis (`bsh`'s own three fork() call sites had never
+//! to run on a per-boot basis (those of `bsh` had never
 //! executed on x86 in production before this program existed -- #745
 //! precheck C13; the refusal's observed effect is quoted in planning/745-x86-fork/serials/anti-vacuity-pre-fix-refused-gate-2026-09-02.txt).
 //! This process forces a real fork()+CoW+voluntary-yield+

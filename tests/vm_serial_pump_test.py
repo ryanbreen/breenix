@@ -94,12 +94,11 @@ class SerialPumpTest(unittest.TestCase):
                         process.wait(timeout=5)
 
     def test_retained_shell_echo_and_kill_through_target(self):
-        # Shell-only bytes from the failed 20261101T210030Z capture at 214e7a3b.
-        # No login, site values or kernel records are retained in the fixture.
-        output = (Path(__file__).parent / 'fixtures/console-input-redraw.raw').read_bytes()
-        clear = b'\rbsh root> \x1b[K'
-        echo, exit_echo, tail = output.split(clear)
-        self.assertEqual(tail, b'')
+        # What the shell writes at a terminal for the lines below, with the Ctrl-C after each.
+        clear = b'^C\r\r\n\x1b[?2004l\r\x1b[?2004hbsh root> '
+        echo, exit_echo = b'print("xxxxxxxxx', b'exit'
+        prompt = b'\x1b[?2004hbsh root> '
+        output = prompt + echo + clear + exit_echo + clear
         with tempfile.TemporaryDirectory(prefix='pump-', dir='/tmp') as tmp:
             run = Path(tmp)
             process = subprocess.Popen(['python3', str(PUMP), str(run), str(run / 'whole.txt')])
@@ -112,6 +111,7 @@ class SerialPumpTest(unittest.TestCase):
                 target.directory = run / 'boots' / target.boot
                 target.holds_lease = lambda: True  # Socket peer replaces QEMU in this host test.
                 console = target.console('', '')
+                guest.sendall(prompt)
                 original_send = console.send
                 sent = []
                 def send(text, enter=True):
@@ -122,7 +122,7 @@ class SerialPumpTest(unittest.TestCase):
                         received += guest.recv(len(expected) - len(received))
                     self.assertEqual(received, expected)
                     sent.append(received)
-                    response = {b'print("xxxxxxxxx': echo, b'\x15': clear, b'exit': exit_echo}.get(received, b'')
+                    response = {b'print("xxxxxxxxx': echo, b'\x03': clear, b'exit': exit_echo}.get(received, b'')
                     # Split a CR and an ANSI sequence across socket writes too.
                     for at in range(0, len(response), 7):
                         guest.sendall(response[at:at + 7])
@@ -131,13 +131,13 @@ class SerialPumpTest(unittest.TestCase):
                 console.wait = lambda offset, pattern, what, **kw: original_wait(offset, pattern, what, timeout=1)
                 console.type_line('print("xxxxxxxxx', attempts=1)
                 offset = console.size()
-                console.send('\x15', enter=False)
+                console.send('\x03', enter=False)
                 console.wait(offset, r'(?m)^' + console.PROMPT + r' *(?=\[init\]|\n|$)', 'the cleared console line')
                 console.type_line('exit', attempts=1)
                 offset = console.size()
-                console.send('\x15', enter=False)
+                console.send('\x03', enter=False)
                 console.wait(offset, r'(?m)^' + console.PROMPT + r' *(?=\[init\]|\n|$)', 'the cleared console line')
-                self.assertEqual(sent, [b'print("xxxxxxxxx', b'\r', b'\x15', b'exit', b'\r', b'\x15'])
+                self.assertEqual(sent, [b'print("xxxxxxxxx', b'\r', b'\x03', b'exit', b'\r', b'\x03'])
                 guest.shutdown(socket.SHUT_WR)
                 self.assertEqual(process.wait(timeout=5), 0)
                 self.assertEqual((target.directory / 'serial.raw').read_bytes(), output)
