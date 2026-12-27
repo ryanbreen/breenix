@@ -938,7 +938,7 @@ impl Process {
         // Without this, a process terminated by signal would have its thread keep
         // getting scheduled forever in an infinite loop.
         if let Some(ref mut thread) = self.main_thread {
-            thread.set_terminated();
+            thread.set_copy_terminated();
         }
     }
 
@@ -974,7 +974,7 @@ impl Process {
         // takes only its leaf spin mutex; that mutex never nests PROCESS_MANAGER.
         crate::task::exit_tally::record_exit(&self.name, self.forked_child_pid(), exit_code);
         if let Some(ref mut thread) = self.main_thread {
-            thread.set_terminated();
+            thread.set_copy_terminated();
         }
     }
 

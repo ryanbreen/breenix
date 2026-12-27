@@ -75,7 +75,7 @@ fn report_when_finished() {
         super::scheduler::with_current(|scheduler| scheduler.block_current_for_timer(wake_at));
         super::scheduler::yield_current();
         loop {
-            crate::arch_halt_with_interrupts();
+            crate::arch_halt_while_blocked();
             let blocked =
                 super::scheduler::thread_state(tid) == Some(super::thread::ThreadState::BlockedOnTimer);
             if !blocked { break; }

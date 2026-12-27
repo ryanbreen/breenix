@@ -89,7 +89,7 @@
         },
         {
           "id": "supervisor-starts",
-          "title": "Production init desktop's bdm starts bwm and composes an independent client"
+          "title": "Production init desktop's bdm starts a session whose bwm composes an independent client"
         }
       ]
     },
@@ -319,7 +319,7 @@
         },
         {
           "id": "supervisor-restarts",
-          "title": "Production init desktop's bdm restarts a killed bwm and recomposes survivors"
+          "title": "Production init desktop's session restarts a killed bwm and recomposes survivors"
         }
       ]
     },

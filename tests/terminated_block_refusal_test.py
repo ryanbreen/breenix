@@ -96,7 +96,7 @@ constants = "\n".join(re.findall(r"const (?:KILL_CLAIMED|KILL_PENDING|CUSTODY_CO
 state_enum = "#[derive(Debug, Clone, Copy, PartialEq, Eq)]\n" + block(thread_rs, "pub enum ThreadState {")
 # A tree without the refusal predicate still runs the interleaving, through
 # whatever its publication checks, so the behavior is measured either way.
-names = ["claim_for_kill", "mark_kill_pending", "must_not_sleep", "set_terminated"]
+names = ["claim_for_kill", "mark_kill_pending", "must_not_sleep", "set_terminated", "set_copy_terminated"]
 if "fn refuses_block(" in thread_rs:
     names.append("refuses_block")
 thread_fns = [function(thread_rs, name) for name in names]
@@ -162,6 +162,7 @@ impl Thread {
     fn id(&self) -> u64 { self.id }
     fn charge_cpu(&mut self, _now: u64) {}
     fn stop_timer_cpu(&mut self) {}
+    fn set_load(&mut self, _active: bool) {}
     fn block_timer_cpu(&mut self) {}
     fn publish_wait(&mut self, _pc: u64, _queue: u64) {}
 }

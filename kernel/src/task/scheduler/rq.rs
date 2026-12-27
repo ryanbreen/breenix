@@ -1068,7 +1068,7 @@ fn expire_heap(local: &mut Held, mut source: Option<&mut Held>, now: u64) {
         thread.state = ThreadState::Ready;
         WAKE_SITE_TIMER.fetch_add(1, Ordering::Relaxed);
         record_ready_site(tid, READY_SITE_TIMER);
-        thread.signals.usage.timer_woken.store(now, Ordering::Relaxed);
+        thread.set_load(true);
         thread.wake_time_ns = None;
         if !was_blocked_on_io {
             thread.blocked_in_syscall = false;
@@ -3261,9 +3261,11 @@ pub(super) fn charge_group(group: usize) {
 
 #[cfg(target_arch = "x86_64")]
 pub(super) fn count_tasks(idle: &[u64], counts: &mut crate::task::usage::Tasks) {
-    each_live(|tid| {
-        if !idle.contains(&tid) {
-            let _ = try_with_thread(tid, |_, t| counts.count(t));
+    // A terminated thread may have been a load when the sample was due.
+    for slot in INDEX.iter() {
+        let key = slot.key.load(Ordering::Acquire);
+        if live_key(key) && !idle.contains(&(key - 1)) {
+            let _ = try_with_thread(key - 1, |_, t| counts.count(t));
         }
-    });
+    }
 }

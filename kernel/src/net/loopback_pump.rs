@@ -83,7 +83,7 @@ fn loopback_pump_fn() {
             }
         });
         scheduler::yield_current();
-        crate::arch_halt_with_interrupts();
+        crate::arch_halt_while_blocked();
     }
 }
 

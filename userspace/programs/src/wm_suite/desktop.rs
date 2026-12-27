@@ -491,6 +491,18 @@ impl Drop for Desktop {
     }
 }
 
+/// Take away the `/run/bwm` of another account. bdm makes it for its login screen or
+/// session, and a case that ran `init desktop` ends by killing bdm, so it stays; root's
+/// bwm rightly refuses it, and would run without its display and clipboard sockets.
+fn root_runtime_dir() -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+    const DIR: &str = "/run/bwm";
+    match std::fs::symlink_metadata(DIR) {
+        Ok(m) if m.is_dir() && m.uid() != 0 => std::fs::remove_dir_all(DIR).map_err(|e| format!("remove {DIR}: {e}")),
+        _ => Ok(()),
+    }
+}
+
 /// The cleared black that scanout holds before bwm draws the top bar.
 const CLEARED: u32 = 0xff00_0000;
 /// Where a case rests the pointer: clear of the cascade's first windows and of both bars.
@@ -585,6 +597,7 @@ impl Desktop {
                 Run::Exec(b"/sbin/init\0", &[b"init\0", b"desktop\0"]),
             )
         } else {
+            root_runtime_dir()?;
             spawn(
                 &[(w, Fd::STDOUT), (w, Fd::STDERR)],
                 Run::Exec(b"/usr/bin/bwm\0", &[b"bwm\0"]),

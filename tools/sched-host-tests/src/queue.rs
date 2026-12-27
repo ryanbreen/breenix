@@ -105,6 +105,9 @@ pub(super) struct Thread {
     blocked_in_syscall: bool,
     timer_pop: Option<TimerPopRecord>,
 }
+impl Thread {
+    fn set_load(&self, _: bool) {}
+}
 
 struct TimerPopRecord {
     deadline_ns: u64,

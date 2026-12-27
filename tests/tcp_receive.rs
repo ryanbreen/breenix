@@ -48,7 +48,7 @@ pub fn arch_without_interrupts<R>(f: impl FnOnce() -> R) -> R {
 struct TimerStep;
 static TIMER_ENTRY: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
 
-pub fn arch_halt_with_interrupts() {
+pub fn arch_halt_while_blocked() {
     std::panic::resume_unwind(Box::new(TimerStep));
 }
 

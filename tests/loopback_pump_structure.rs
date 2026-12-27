@@ -893,7 +893,7 @@ fn validate_pump_does_not_halt_while_work_remains(source: &str) -> Result<(), St
         .ok_or_else(|| "loopback_pump_fn has no more-work branch".to_string())?;
     let branch = braced_block(pump, &code_mask(pump), more)
         .ok_or_else(|| "cannot parse loopback pump more-work branch".to_string())?;
-    if has_identifier(branch, "arch_halt_with_interrupts") {
+    if ["arch_halt_with_interrupts", "arch_halt_while_blocked"].iter().any(|halt| has_identifier(branch, halt)) {
         return Err("loopback pump halts while work remains".to_string());
     }
     if !has_identifier(branch, "yield_current") || !has_identifier(branch, "continue") {
@@ -1997,13 +1997,10 @@ fn pump_does_not_halt_while_work_remains() {
 #[test]
 fn pump_more_branch_validator_rejects_halt() {
     let source = repo_text("kernel/src/net/loopback_pump.rs");
-    let mutated = inject_into_block_after_identifier(
-        &source,
-        "loopback_pump_fn",
-        "more",
-        "crate::arch_halt_with_interrupts();",
-    );
-    assert!(validate_pump_does_not_halt_while_work_remains(&mutated).is_err());
+    for halt in ["crate::arch_halt_with_interrupts();", "crate::arch_halt_while_blocked();"] {
+        let mutated = inject_into_block_after_identifier(&source, "loopback_pump_fn", "more", halt);
+        assert!(validate_pump_does_not_halt_while_work_remains(&mutated).is_err());
+    }
 }
 
 #[test]

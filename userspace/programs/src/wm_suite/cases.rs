@@ -427,22 +427,27 @@ pub fn independent_clients() -> CaseResult {
     )?;
     content(&mut d, &b)
 }
+/// The desktop that `init desktop` runs belongs to an account: before a login, bdm's login
+/// screen covers it and any client below. The switch logs the fixture account in.
 pub fn supervisor_starts() -> CaseResult {
+    let _login = super::session::Fixture::login()?;
     let mut d = Desktop::launch(true)?;
     let c = Client::start(11)?;
     content(&mut d, &c)?;
     check(
         !desktop_bwm(d.wm.pid)?.is_empty(),
-        "init desktop's bdm did not retain a real bwm child",
+        "the session under init desktop's bdm did not retain a real bwm child",
     )
 }
 
-/// The bwm processes of init desktop's display manager: bdm's children of that name,
-/// for the bdm that `init` (the case's child) started.
+/// The bwm processes of init desktop's session: those of the bsession below the bdm that
+/// `init` (the case's child) started.
 fn desktop_bwm(init: i32) -> Result<Vec<i32>, String> {
     let mut found = Vec::new();
     for bdm in children(init, "bdm")? {
-        found.extend(children(bdm, "bwm")?);
+        for session in children(bdm, "bsession")? {
+            found.extend(children(session, "bwm")?);
+        }
     }
     Ok(found)
 }
@@ -1434,16 +1439,17 @@ pub fn stack_restored() -> CaseResult {
     )
 }
 pub fn supervisor_restarts() -> CaseResult {
+    let _login = super::session::Fixture::login()?;
     let mut d = Desktop::launch(true)?;
     let c = Client::start(11)?;
     d.shown(&c)?;
     let old = desktop_bwm(d.wm.pid)?
         .first()
         .copied()
-        .ok_or("the desktop's bdm has no bwm child")?;
+        .ok_or("the desktop's session has no bwm child")?;
     signal::kill(old, signal::SIGKILL)?;
     let begin = now();
-    let restarted = until(2000, "the production desktop's bdm restarts bwm", || {
+    let restarted = until(2000, "the production desktop's session restarts bwm", || {
         Ok(desktop_bwm(d.wm.pid)?.iter().any(|p| *p != old))
     });
     elapsed("supervisor-restart", now().saturating_sub(begin), 2_000_000_000);

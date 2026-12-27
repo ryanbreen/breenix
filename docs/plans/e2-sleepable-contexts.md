@@ -955,17 +955,15 @@ The builder resolved these details against the code. Each has one sentence of re
   longer sets a reschedule first. The 17 `yield_current(); arch_halt_while_blocked()` pairs in syscall and
   driver waits not on `park::wait` stay. Those waits have no committed park yet, and their classes move
   in E2.4 and E2.10.
-- **The HALT census keeps a shrinking list.** It found 8 kernel threads that publish a timer or plain
+- **The HALT census kept a shrinking list.** It found 8 kernel threads that publish a timer or plain
   block and halt as the current thread themselves. E2.3 first converted the 8 to sleep through
   `arch_halt_while_blocked`. That tree's ARM64 QEMU boot soft-locked at about 5 s, in `test_deferral`,
   before any boot test, and a baseline boot of main with the same script and image did not. The
   conversion was the suspect and was taken back out, but the next boot soft-locked the same way: the
   cause was the pty hangup daemon's bare brake (next item), not the conversion. The conversion stays
-  out of E2.3 because no tree with both the conversion and that fix has been booted. The 8 are listed in
-  `tests/park_contract_structure.rs` (`HALT_CLASSIFIED`), the list may only shrink, and each moves in a
-  later PR with its own boot. In main's baseline boot its own `test_deferral` probe did not run on CPU 1
-  (verdict `starved` after 15 s), which that later PR has to account for. With the 8 listed, the census
-  is a ratchet against new sites and passes on main too; it is not a check of E2.3's code.
+  out of E2.3 because no tree with both the conversion and that fix has been booted. The 8 moved
+  together with #4659, where one of them, kloopbackd, held up the readers it woke for up to a tick. The
+  census in `tests/park_contract_structure.rs` allows no such site now.
 - **A syscall's back-off releases its brake.** mlock's population retry, when another thread is
   installing the page, set a reschedule and halted as the current thread at the syscall's braked level,
   so the interrupt that ended the halt could not switch it away, and no receipt recorded it. It publishes

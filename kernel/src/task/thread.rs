@@ -1315,8 +1315,15 @@ impl Thread {
 
     pub fn stop_timer_cpu(&self) { self.update_timer_cpu(true); }
 
+    /// Each change of `state` says whether the thread is a load from here on (`usage::set_active`).
+    #[inline]
+    pub fn set_load(&self, active: bool) {
+        super::usage::set_active(&self.signals.usage, active);
+    }
+
     pub fn block_timer_cpu(&self) {
         self.signals.usage.blocked_out.store(true, Ordering::Relaxed);
+        self.set_load(self.uninterruptible_io);
         self.stop_timer_cpu();
     }
 
@@ -2368,6 +2375,7 @@ impl Thread {
         #[cfg(target_arch = "aarch64")]
         self.wait_site.clear();
         self.signals.usage.blocked_out.store(false, Ordering::Relaxed);
+        self.set_load(true);
         self.signals
             .usage
             .processor
@@ -2386,6 +2394,7 @@ impl Thread {
     pub fn set_ready(&mut self) {
         self.stop_timer_cpu();
         if self.state != ThreadState::Terminated {
+            self.set_load(true);
             #[cfg(target_arch = "aarch64")]
             self.wait_site.clear();
             self.state = ThreadState::Ready;
@@ -2394,6 +2403,13 @@ impl Thread {
 
     /// Mark thread as terminated
     pub fn set_terminated(&mut self) {
+        self.set_load(false);
+        self.set_copy_terminated();
+    }
+
+    /// Mark a process row's copy of its main thread as terminated. The scheduler's thread, whose load
+    /// record the copy shares, may still have the rest of its exit to run.
+    pub fn set_copy_terminated(&mut self) {
         self.stop_timer_cpu();
         self.realtime_sleep = false;
         #[cfg(target_arch = "x86_64")]

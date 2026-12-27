@@ -345,8 +345,8 @@ pub struct ThreadUsage {
     pub idle: AtomicBool,
     pub admitted: AtomicBool,
     pub blocked_out: AtomicBool,
-    /// The time of the pass over the deadlines that last woke the thread, in monotonic nanoseconds.
-    pub timer_woken: AtomicU64,
+    /// Whether the thread is a load, and was at the load samples just past (`usage::set_active`).
+    pub load: AtomicU64,
 }
 impl ThreadUsage {
     #[inline]
