@@ -39,6 +39,8 @@ pub mod process {
 #[cfg(test)]
 mod restartable_wait;
 #[cfg(test)]
+mod timer_groups_check;
+#[cfg(test)]
 use restartable_wait::arch_without_interrupts;
 #[cfg(all(test, target_arch = "x86_64"))]
 use restartable_wait::per_cpu;

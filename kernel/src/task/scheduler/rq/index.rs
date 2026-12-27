@@ -161,6 +161,7 @@ fn fill(slot: &Slot, thread: &mut Thread, owner: usize) {
     slot.group.store(group_of(thread), Ordering::Release);
     slot.policy
         .store(pack_policy(&thread.sched), Ordering::Release);
+    thread.join_timers();
 }
 
 /// Index `thread`, owned by `owner`. No lock is needed: each insert claims
@@ -261,6 +262,7 @@ pub(in crate::task::scheduler) fn publish_policy(thread: &Thread) {
 pub(in crate::task::scheduler) fn publish_group(thread: &Thread) {
     if let Some(slot) = own_slot(thread) {
         slot.group.store(group_of(thread), Ordering::Release);
+        thread.join_timers();
     }
 }
 
@@ -338,6 +340,15 @@ impl Pin {
         // SAFETY: the pin keeps the thread allocated (`Pin`); the caller reads
         // only its immutable fields and atomics.
         unsafe { thread.as_ref() }
+    }
+
+    /// The signal state of `tid`, if it receives the timers at `group` and has
+    /// not terminated.
+    pub(in crate::task::scheduler) fn member(&self, group: usize, tid: u64) -> Option<&crate::signal::ThreadSignals> {
+        find(tid).filter(|slot| {
+            slot.group.load(Ordering::Acquire) == group && slot.flags.load(Ordering::Acquire) & DEAD == 0
+        })?;
+        self.thread(tid).map(|thread| &*thread.signals)
     }
 
     pub(in crate::task::scheduler) fn lookup(&self, tid: u64) -> Option<(&WakeNode, usize)> {

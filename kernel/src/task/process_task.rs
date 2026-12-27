@@ -458,12 +458,16 @@ const PRODUCTION_RECLAIM_FRAME_BUDGET: u32 = 16;
 /// above returns about 16 frames per idle pass, slower than a suite of forking
 /// processes frees them, and an allocation that finds no frame kills its
 /// process: a copy-on-write fault after fork ended PID 1 that way. Below the
-/// watermark a pass completes whole receipts again, trading the short step's
-/// dispatch latency for memory, as the uncapped drain did.
+/// watermark a pass completes the receipts of ordinary processes, trading the
+/// short step's dispatch latency for memory.
 const PRESSURED_PASS_SELECTION_CAP: u32 = 4;
+/// What such a pass releases of one receipt at most: as much as an exit does
+/// with preemption disabled too. A program that maps and touches gigabytes
+/// leaves a receipt of hundreds of thousands of frames.
+const PRESSURED_RECLAIM_FRAME_BUDGET: u32 = EXIT_RETIRE_FRAME_BUDGET;
 
-/// Receipts queued for reclamation beyond which passes complete whole
-/// receipts. A queued receipt keeps its process row and its page table's
+/// Receipts queued for reclamation beyond which passes take the larger steps
+/// too. A queued receipt keeps its process row and its page table's
 /// per-page custody records on the kernel heap until it completes (a forked
 /// process's leaf records alone take 96 KiB), so a backlog that grows with a
 /// forking suite's exits empties the heap while most frames are still free.
@@ -1970,6 +1974,9 @@ static RECLAIM_DAEMON: spin::Once<crate::task::kthread::KthreadHandle> = spin::O
 /// The daemon's sleep between passes while a receipt waits: a pass that finds
 /// a receipt's two-epoch fence still open tries again after this.
 pub(crate) const RECLAIM_DAEMON_RETRY_NS: u64 = 10_000_000;
+/// Its sleep after a pass that released frames while memory is short, so that
+/// a large receipt, taken in steps, does not hold memory back.
+const RECLAIM_DAEMON_PRESSURED_NS: u64 = 1_000_000;
 /// The daemon's sleep while both queues are empty, which bounds how long a
 /// receipt queued on a busy machine waits for its first pass.
 pub(crate) const RECLAIM_DAEMON_IDLE_NS: u64 = 100_000_000;
@@ -1999,12 +2006,16 @@ fn reclaim_daemon() {
         let sample_at = super::usage::sample(&mut next_load_sample);
         #[cfg(feature = "boot_tests")]
         BOOT_RECLAIM_DAEMON_PASSES.fetch_add(1, Ordering::Relaxed);
-        reclaim_deferred_process_resources();
+        let progressed = reclaim_deferred_process_resources();
         let pass_at = crate::signal::monotonic_nanos().saturating_add(if reclaim_work_queued() {
             // A receipt waits for every CPU to enter the scheduler.
             #[cfg(target_arch = "aarch64")]
             scheduler::tickless::hold();
-            RECLAIM_DAEMON_RETRY_NS
+            if progressed && memory_pressure() {
+                RECLAIM_DAEMON_PRESSURED_NS
+            } else {
+                RECLAIM_DAEMON_RETRY_NS
+            }
         } else {
             RECLAIM_DAEMON_IDLE_NS
         });
@@ -2573,7 +2584,7 @@ fn reclaim_deferred_process_resources_for_pass(my_pass: u32, boot_test_owned: bo
                 } else if reclaim.reclaim_bounded(if boot_test_owned {
                     crate::memory::process_memory::RETIRE_FRAME_BUDGET
                 } else if pressured {
-                    u32::MAX
+                    PRESSURED_RECLAIM_FRAME_BUDGET
                 } else {
                     PRODUCTION_RECLAIM_FRAME_BUDGET
                 })

@@ -64,11 +64,11 @@ use core::cmp::Reverse;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use spin::Mutex;
 
-/// x86_64: the earliest interval- or POSIX-timer check, published under the
-/// whole scheduler; the sleep deadlines are published per CPU (`rq`).
+/// The earliest interval- or POSIX-timer check, published by
+/// `timer_groups::expire`; the sleep deadlines are published per CPU (`rq`).
 static SIGNAL_TIMERS_NEXT: AtomicU64 = AtomicU64::new(u64::MAX);
 
-/// x86_64: a tick claimed the interval and POSIX timers' check
+/// A tick claimed the interval and POSIX timers' check
 /// (`timer_deadline_due`), and the next pass on that CPU runs it
 /// (`timer_groups::expire`, which clears this).
 static SIGNAL_PASS_REQUESTED: AtomicBool = AtomicBool::new(false);
@@ -361,9 +361,14 @@ pub enum UnblockOutcome {
 /// Global scheduler instance
 static SCHEDULER: Mutex<Option<Scheduler>> = Mutex::new(None);
 
+/// Terminated threads that one pass frees at most: ARM64 unmaps their kernel
+/// stacks with interrupts masked (`release_reclaimed_threads`).
+const FREED_BATCH: usize = 64;
+
 mod deadline_heap;
 use deadline_heap::DeadlineHeap;
 mod placement;
+mod retired;
 mod rq;
 #[cfg(target_arch = "aarch64")]
 pub(crate) mod tickless;
@@ -2161,12 +2166,6 @@ fn scheduling_epoch(cpu_id: usize) -> u64 {
 }
 
 #[derive(Clone, Copy)]
-struct RetirementGrace {
-    thread_id: u64,
-    after_epoch: RetirementFence,
-}
-
-#[derive(Clone, Copy)]
 pub(crate) struct RetirementFence {
     pub(crate) epochs: [u64; MAX_CPUS],
     pub(crate) online_mask: u64,
@@ -2598,15 +2597,6 @@ fn whole_scheduler_housekeeping(_cpu: usize) {
     without_interrupts(|| {
         if signal_due {
             timer_groups::expire();
-            // Groups the table had no room for are the scheduler's
-            // (`timer_groups::OVERFLOWED`): only tried, never waited for.
-            if timer_groups::OVERFLOWED.load(Ordering::Acquire) {
-                if let Some(mut guard) = try_lock_scheduler() {
-                    if let Some(scheduler) = guard.as_mut() {
-                        scheduler.wake_signal_timers();
-                    }
-                }
-            }
         }
         if kicks {
             rq::observe_exit_kicks();
@@ -2620,13 +2610,6 @@ pub(crate) fn expire_signal_timers_arm64() {
         || SIGNAL_TIMERS_NEXT.load(Ordering::Acquire) <= crate::signal::monotonic_nanos()
     {
         timer_groups::expire();
-        if timer_groups::OVERFLOWED.load(Ordering::Acquire) {
-            if let Some(mut guard) = try_lock_scheduler() {
-                if let Some(scheduler) = guard.as_mut() {
-                    scheduler.wake_signal_timers();
-                }
-            }
-        }
     }
 }
 
@@ -3395,11 +3378,8 @@ pub struct Scheduler {
     /// wake_expired_timers validates each entry before acting on it.
     timer_heap: TimerHeaps,
 
-    /// Only groups with armed interval timers; registered outside scheduling.
-    signal_timer_groups: alloc::vec::Vec<(alloc::sync::Weak<crate::signal::IntervalTimers>, alloc::sync::Weak<super::thread::CpuAccount>)>,
-
     /// Per-thread all-CPU grace targets for kernel-stack reclamation.
-    retirement_grace: alloc::vec::Vec<RetirementGrace>,
+    retirement_grace: retired::Retired<RetirementFence>,
 
     /// Victims a kill has quarantined whose exit kick no peer has observed
     /// yet, one per kick bucket: the victim's pid and the bucket's generation
@@ -3528,8 +3508,7 @@ impl Scheduler {
             per_cpu_queues,
             cpu_state,
             timer_heap: TimerHeaps::new(),
-            signal_timer_groups: alloc::vec::Vec::new(),
-            retirement_grace: alloc::vec::Vec::new(),
+            retirement_grace: retired::Retired::new(),
             exit_kick_watch: [(0, 0); crate::tracing::providers::teardown::EXIT_KICK_BUCKETS],
             exit_kick_watched: 0,
             #[cfg(target_arch = "aarch64")]
@@ -3783,10 +3762,6 @@ impl Scheduler {
         for heap in self.timer_heap.heaps.iter_mut() {
             heap.reserve_total(total).map_err(|_| NoMemory)?;
         }
-        // At most one interval-timer group per admitted thread.
-        self.signal_timer_groups
-            .try_reserve(total.saturating_sub(self.signal_timer_groups.len()))
-            .map_err(|_| NoMemory)?;
         Ok(())
     }
 
@@ -3811,7 +3786,7 @@ impl Scheduler {
             #[cfg(target_arch = "aarch64")]
             return wake_index::unpinned();
         });
-        freed.extend(released);
+        freed.extend(released.take(FREED_BATCH));
     }
 
     /// Queue a new thread and return the CPU whose queue it went to: the
@@ -3928,6 +3903,7 @@ impl Scheduler {
     /// scheduler clone can outlive the process-table copy until it has fully
     /// disappeared from CPU current/previous slots.
     pub fn reclaim_terminated_threads(&mut self) -> alloc::vec::Vec<alloc::boxed::Box<Thread>> {
+        const RECLAIM_BATCH: usize = if cfg!(target_arch = "x86_64") { 1 } else { FREED_BATCH };
         // Most calls have no thread to reclaim, among them the idle loop's call
         // on each pass: return before allocating or rebuilding the thread list,
         // so those calls make no heap call under the scheduler lock (#2038).
@@ -3963,10 +3939,6 @@ impl Scheduler {
             }
             return freed;
         }
-        for queue in self.per_cpu_queues.iter_mut() {
-            queue.retain(|&thread_id| self.threads.iter().any(|thread| thread.id() == thread_id));
-        }
-
         let mut terminated_ids: alloc::vec::Vec<u64> = alloc::vec::Vec::new();
         let mut reclaimed_ids: alloc::vec::Vec<u64> = alloc::vec::Vec::new();
         let mut reclaimed_threads: alloc::vec::Vec<Box<Thread>> = alloc::vec::Vec::new();
@@ -3983,20 +3955,7 @@ impl Scheduler {
         for thread in self.threads.iter().filter(|thread| thread.state == ThreadState::Terminated) {
             super::fallible::push_reserved(&mut terminated_ids, thread.id());
         }
-        self.retirement_grace
-            .retain(|grace| terminated_ids.contains(&grace.thread_id));
-        for thread_id in terminated_ids.iter().copied() {
-            if !self
-                .retirement_grace
-                .iter()
-                .any(|grace| grace.thread_id == thread_id)
-            {
-                super::fallible::push_reserved(&mut self.retirement_grace, RetirementGrace {
-                    thread_id,
-                    after_epoch: retirement_grace_target(),
-                });
-            }
-        }
+        self.retirement_grace.list(&mut terminated_ids, retirement_grace_target());
 
         let idle_ids: [u64; MAX_CPUS] = core::array::from_fn(|cpu| self.cpu_state[cpu].idle_thread);
         let graces = &self.retirement_grace;
@@ -4006,20 +3965,17 @@ impl Scheduler {
             // Idle dispatch restarts instead of resuming its destructor, so
             // its non-preemptible release work must stay bounded; the scheduler
             // retains ownership and the same grace proof for every other row.
-            #[cfg(target_arch = "x86_64")]
-            if taken != 0 {
+            // On ARM64 the release runs with interrupts masked, a kernel stack
+            // to unmap for each, so a program that ends thousands of threads
+            // at once has them taken over several passes.
+            if taken == RECLAIM_BATCH {
                 return false;
             }
             if thread.state != ThreadState::Terminated || idle_ids.contains(&thread.id()) {
                 return false;
             }
 
-            let grace_elapsed = graces
-                .iter()
-                .find(|grace| grace.thread_id == thread.id())
-                .map(|grace| retirement_grace_elapsed(&grace.after_epoch))
-                .unwrap_or(false);
-            if !grace_elapsed {
+            if !graces.fence(thread.id()).is_some_and(retirement_grace_elapsed) {
                 return false;
             }
             if thread
@@ -4057,8 +4013,7 @@ impl Scheduler {
                 Ordering::Release,
             );
         }
-        self.retirement_grace
-            .retain(|grace| !reclaimed_ids.contains(&grace.thread_id));
+        self.retirement_grace.forget(&reclaimed_ids);
         for queue in self.per_cpu_queues.iter_mut() {
             queue.retain(|thread_id| !reclaimed_ids.contains(thread_id));
         }
@@ -7001,44 +6956,6 @@ impl Scheduler {
             self.timer_heap.pop();
             self.note_timer_pop(wake_time, tid);
         }
-        let now = crate::signal::timers::Now::read(0);
-        let mut deadline = u64::MAX;
-        for (group, _) in &self.signal_timer_groups {
-            let Some(group) = group.upgrade() else { continue; };
-            if let Some(real) = group.real.deadline_micros() {
-                deadline = deadline.min(real.saturating_mul(1000));
-            }
-            if group.virtual_timer.is_active() || group.prof.is_active() {
-                deadline = deadline.min(now.monotonic.saturating_add(crate::time::timer::MS_PER_TICK * 1_000_000));
-            }
-            deadline = deadline.min(group.posix.next_check_ns(&now));
-        }
-        // x86_64: the timer table publishes its own next check
-        // (`timer_groups::expire`); this list holds only the groups the
-        // table had no room for, and may only bring that check earlier.
-        SIGNAL_TIMERS_NEXT.fetch_min(deadline, Ordering::AcqRel);
-    }
-
-    /// Register an armed group from a timer syscall or exec publication.
-    pub fn register_signal_timers(&mut self, timers: &alloc::sync::Arc<crate::signal::IntervalTimers>, cpu: &alloc::sync::Arc<super::thread::CpuAccount>) {
-        if timers.is_active() && !self.signal_timer_groups.iter().any(|(old, _)| old.ptr_eq(&alloc::sync::Arc::downgrade(timers))) {
-            // Admission keeps room for one group per admitted thread
-            // (`reserve_admission_capacity`); a full list first drops the
-            // groups that have ended. Past that, a group whose room cannot be
-            // found is counted and left unlisted (E1-13).
-            if self.signal_timer_groups.len() == self.signal_timer_groups.capacity() {
-                self.signal_timer_groups.retain(|(group, _)| group.strong_count() != 0);
-            }
-            if self.signal_timer_groups.try_reserve(1).is_ok() {
-                super::fallible::push_reserved(
-                    &mut self.signal_timer_groups,
-                    (alloc::sync::Arc::downgrade(timers), alloc::sync::Arc::downgrade(cpu)),
-                );
-            } else {
-                SIGNAL_TIMER_GROUPS_REFUSED.fetch_add(1, Ordering::Relaxed);
-            }
-        }
-        self.publish_timer_deadline();
     }
 
     pub fn wake_realtime_sleepers(&mut self) {
@@ -7047,122 +6964,6 @@ impl Scheduler {
                 let tid = self.threads[index].id;
                 self.unblock(tid);
             }
-        }
-    }
-
-    /// Visit armed groups only; select an accepting thread only on expiry.
-    fn wake_signal_timers(&mut self) {
-        if self.signal_timer_groups.is_empty() { return; }
-        let wall = crate::signal::monotonic_micros();
-        if let Some(thread) = self.current_thread_mut() {
-            thread.charge_timer_cpu();
-        }
-        crate::signal::timers::retry_job_control();
-        // A process whose every thread has exited keeps its row until it is
-        // reaped, but its timers stop: none of them may expire or keep the
-        // CPU-time pass below running for a process that no longer runs.
-        for index in 0..self.signal_timer_groups.len() {
-            let Some(group) = self.signal_timer_groups[index].0.upgrade() else { continue; };
-            let alive = self.threads.iter().any(|t| {
-                t.state != ThreadState::Terminated
-                    && t.signal_timers.as_ref().is_some_and(|timers| alloc::sync::Arc::ptr_eq(timers, &group))
-            });
-            if !alive {
-                group.disarm_all();
-            }
-        }
-        self.signal_timer_groups.retain(|(timers, cpu)| cpu.strong_count() != 0 && timers.upgrade().is_some_and(|t| t.is_active()));
-        // A timer counting CPU time reads the account its threads are charged
-        // to, so the threads running on the other CPUs are charged too.
-        let counts_cpu = self.signal_timer_groups.iter().any(|(timers, _)| {
-            timers.upgrade().is_some_and(|t| t.virtual_timer.is_active() || t.prof.is_active() || t.posix.counts_cpu())
-        });
-        if counts_cpu {
-            for cpu in 0..MAX_CPUS {
-                if let Some(tid) = self.cpu_state[cpu].current_thread {
-                    if let Some(thread) = self.get_thread(tid) {
-                        thread.charge_timer_cpu();
-                    }
-                }
-            }
-        }
-        for index in 0..self.signal_timer_groups.len() {
-            let (Some(group), Some(cpu)) = (self.signal_timer_groups[index].0.upgrade(), self.signal_timer_groups[index].1.upgrade()) else { continue; };
-            let (user_ns, system_ns) = cpu.split_ns();
-            if self.expire_posix_timers(&group, user_ns.saturating_add(system_ns)) {
-                self.wake_posix_timer_recipients(&group);
-            }
-            let user = user_ns / 1000;
-            let system = system_ns / 1000;
-            let pending = [
-                (group.real.expire(wall), crate::signal::constants::SIGALRM),
-                (group.virtual_timer.expire(user), crate::signal::constants::SIGVTALRM),
-                (group.prof.expire(user.saturating_add(system)), crate::signal::constants::SIGPROF),
-            ];
-            for (expired, sig) in pending {
-                if !expired { continue; }
-                let bit = crate::signal::constants::sig_mask(sig);
-                let member = |t: &&Box<Thread>| t.state != ThreadState::Terminated
-                    && t.signal_timers.as_ref().is_some_and(|timers| alloc::sync::Arc::ptr_eq(timers, &group));
-                let recipient = self.threads.iter().filter(member).find(|t| {
-                    (!t.signals.blocked.load(Ordering::Relaxed) | t.signals.wait_set.load(Ordering::Acquire)) & bit != 0
-                }).or_else(|| self.threads.iter().find(member)).map(|t| t.id);
-                if let Some(recipient) = recipient {
-                    let target = self.get_thread_mut(recipient).unwrap();
-                    target.signals.timer_pending.fetch_or(bit, Ordering::Release);
-                    let eligible = ((!target.signals.blocked.load(Ordering::Relaxed)
-                        | target.signals.wait_set.load(Ordering::Acquire)) & bit) != 0;
-                    if eligible {
-                        self.unblock_for_signal(recipient);
-                        self.unblock_for_child_exit(recipient);
-                    }
-                }
-            }
-        }
-    }
-
-    /// Expire `group`'s POSIX timers, given its process's CPU time. Each
-    /// newly generated signal goes to the thread SIGEV_THREAD_ID names, or to
-    /// a thread of the process that has it unblocked or waits for it, else to
-    /// any. Returns true when a signal became due.
-    fn expire_posix_timers(&self, group: &alloc::sync::Arc<crate::signal::IntervalTimers>, process_cpu: u64) -> bool {
-        if !group.posix.is_active() {
-            return false;
-        }
-        let now = crate::signal::timers::Now::read(process_cpu);
-        let member = |t: &&Box<Thread>| t.state != ThreadState::Terminated
-            && t.signal_timers.as_ref().is_some_and(|timers| alloc::sync::Arc::ptr_eq(timers, group));
-        group.posix.expire(&now, |thread, sig| {
-            let bit = crate::signal::constants::sig_mask(sig);
-            let accepts = |t: &&Box<Thread>| {
-                (!t.signals.blocked.load(Ordering::Relaxed) | t.signals.wait_set.load(Ordering::Acquire)) & bit != 0
-            };
-            let chosen = match thread {
-                Some(tid) => self.threads.iter().filter(member).find(|t| t.id == tid),
-                None => self.threads.iter().filter(member).find(accepts).or_else(|| self.threads.iter().find(member)),
-            };
-            chosen.map(|t| &*t.signals)
-        })
-    }
-
-    /// Wake the threads of `group`'s process that a POSIX timer signal just
-    /// became due for and that have it unblocked or wait for it.
-    fn wake_posix_timer_recipients(&mut self, group: &alloc::sync::Arc<crate::signal::IntervalTimers>) {
-        let mut index = 0;
-        while index < self.threads.len() {
-            let thread = &self.threads[index];
-            index += 1;
-            let due = thread.signals.posix_pending.load(Ordering::Acquire);
-            let accepted = (!thread.signals.blocked.load(Ordering::Relaxed) | thread.signals.wait_set.load(Ordering::Acquire)) & due;
-            if accepted == 0
-                || thread.state == ThreadState::Terminated
-                || !thread.signal_timers.as_ref().is_some_and(|timers| alloc::sync::Arc::ptr_eq(timers, group))
-            {
-                continue;
-            }
-            let id = thread.id;
-            self.unblock_for_signal(id);
-            self.unblock_for_child_exit(id);
         }
     }
 
@@ -7234,8 +7035,6 @@ impl Scheduler {
     pub fn wake_expired_timers(&mut self) {
         let (secs, nanos) = crate::time::get_monotonic_time_ns();
         let now_ns = secs as u64 * 1_000_000_000 + nanos as u64;
-
-        self.wake_signal_timers();
 
         // Pop all expired entries from the min-heap
         while let Some(&Reverse((wake_time, tid))) = self.timer_heap.peek() {
@@ -8697,10 +8496,6 @@ fn spawn_x86(
 /// admitting a thread, queueing it and pushing its deadline do not allocate.
 static ADMISSION_RESERVED: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 
-/// Interval-timer groups `Scheduler::register_signal_timers` found no room for
-/// even after admission's reservation and pruning (E1-13).
-pub(crate) static SIGNAL_TIMER_GROUPS_REFUSED: AtomicU64 = AtomicU64::new(0);
-
 /// One entry of admission room, counted in `ADMISSION_RESERVED` and given
 /// back if its thread is not admitted.
 pub(crate) struct AdmissionRoom {
@@ -9940,7 +9735,7 @@ impl ExecSchedCommit {
         rq::publish_group(t);
         drop(local);
         if let (Some(timers), Some(cpu)) = (&self.signal_timers, &self.cpu_account) {
-            register_signal_timers(timers, cpu);
+            timer_groups::register_in_place(timers, cpu);
         }
         Ok((account, timers, space))
     }
@@ -9979,19 +9774,7 @@ impl ExecSchedCommit {
                 if let Some(sched) = scheduler_lock.as_mut() {
                     unpinned = sched.current_thread_id_inner() != Some(this.thread_id);
                     if let (Some(timers), Some(cpu)) = (&this.signal_timers, &this.cpu_account) {
-                        // x86_64: in the timer table, which needs no lock
-                        // (`register_signal_timers`).
-                        #[cfg(target_arch = "x86_64")]
-                        let listed = rq::is_live(sched) && timer_groups::register(timers, cpu);
-                        #[cfg(not(target_arch = "x86_64"))]
-                        let listed = false;
-                        if !listed {
-                            #[cfg(target_arch = "x86_64")]
-                            if rq::is_live(sched) {
-                                timer_groups::OVERFLOWED.store(true, Ordering::Release);
-                            }
-                            sched.register_signal_timers(timers, cpu);
-                        }
+                        timer_groups::register_in_place(timers, cpu);
                     }
                     if let Some(t) = sched.get_thread_mut(this.thread_id) {
                         #[cfg(all(target_arch = "aarch64", feature = "ret_zero_pc_oracle_exec"))]
@@ -10333,21 +10116,18 @@ pub fn leave_for_affinity(mask: impl FnMut() -> u64) -> u32 {
     })
 }
 
-/// Register `timers`, which count `cpu`, after a timer syscall or exec changed
-/// them, so the scheduler's timer pass expires them. x86_64: in the timer
-/// table (`timer_groups`), which no scheduler lock covers (#1649); in the
-/// scheduler's own list only when that table is full.
+/// Register `timers`, which count `cpu`, after a timer syscall changed them, so
+/// the scheduler's timer pass expires them (`timer_groups`). ENOMEM, with the
+/// timers disarmed, without memory to list them.
 pub fn register_signal_timers(
     timers: &alloc::sync::Arc<crate::signal::IntervalTimers>,
     cpu: &alloc::sync::Arc<super::thread::CpuAccount>,
-) {
-    if rq_live() {
-        if timer_groups::register(timers, cpu) {
-            return;
-        }
-        timer_groups::OVERFLOWED.store(true, Ordering::Release);
+) -> Result<(), u64> {
+    if timer_groups::register(timers, cpu) {
+        Ok(())
+    } else {
+        Err(crate::syscall::errno::ENOMEM as u64)
     }
-    with_scheduler(|scheduler| scheduler.register_signal_timers(timers, cpu));
 }
 
 /// x86_64: the calling thread's interval timers and the CPU account they

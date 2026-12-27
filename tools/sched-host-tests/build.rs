@@ -49,7 +49,7 @@ fn queue_operations(kernel: &Path, out: &Path) {
     let arm = read(&kernel.join("task/scheduler/rq/arm64.rs"));
     let scheduler = read(&kernel.join("task/scheduler.rs"));
     let mut code = String::new();
-    for signature in ["const RQ_HELD:", "const RQ_PEER_WORK:"] {
+    for signature in ["const RQ_HELD:", "const RQ_PEER_WORK:", "const EXPIRY_WORK:", "const WAKE_WORK:"] {
         code.push_str(item(&rq, signature, ";"));
         code.push('\n');
     }

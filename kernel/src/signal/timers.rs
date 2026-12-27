@@ -3,7 +3,7 @@
 //!
 //! A process's timers live beside its interval timers in `IntervalTimers`,
 //! which every thread of the process shares and which the scheduler visits on
-//! its tick while any timer in it is armed (`Scheduler::wake_signal_timers`).
+//! its tick while any timer in it is armed (`scheduler/timer_groups.rs`).
 //! On expiry the scheduler moves the deadline on by the interval. For a timer
 //! that notifies by signal it then either marks the timer's signal due for one
 //! recipient thread or, while that signal is still pending, counts the
@@ -168,6 +168,11 @@ impl PosixTimers {
             || self.table.try_lock().map_or(true, |table| {
                 table.timers.iter().any(|t| t.signal.is_pending())
             })
+    }
+
+    /// How many timers have a deadline.
+    pub fn armed(&self) -> usize {
+        self.armed.load(Ordering::Acquire)
     }
 
     /// How many timers the process holds: each counts against its user's

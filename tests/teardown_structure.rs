@@ -7684,6 +7684,9 @@ fn validate_process_page_table_retire_site(
         let structural = (|| -> Result<(), ()> {
             (reclaim.matches(".retire_bounded(").count() == 1
                 && drain.matches(".reclaim_bounded(").count() == 1
+                // A pass is not preemptible, and a program decides how much a
+                // receipt holds.
+                && !drain.contains("u32::MAX")
                 && drain
                     .find("if let Some(blocker) = proof.blocker()")
                     .ok_or(())?

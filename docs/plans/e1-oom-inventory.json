@@ -6233,7 +6233,6 @@
     "Scheduler::push_deadline",
     "Scheduler::reclaim_terminated_threads",
     "Scheduler::reclaim_unschedulable_cpu_queues",
-    "Scheduler::register_signal_timers",
     "Scheduler::requeue_thread_after_save_onto",
     "Scheduler::resolve_exception_cleanup_previous_thread",
     "Scheduler::resolve_pending_next_locked",

@@ -1311,6 +1311,14 @@ impl Thread {
         crate::arch_without_interrupts(|| self.signals.start_run(true));
     }
 
+    /// The index has just published which process's timers the thread receives.
+    pub(crate) fn join_timers(&self) {
+        if let Some(timers) = &self.signal_timers {
+            // The first to join is the thread the process began with.
+            let _ = timers.member.compare_exchange(0, self.id, Ordering::Relaxed, Ordering::Relaxed);
+        }
+    }
+
     pub fn charge_timer_cpu(&self) { self.update_timer_cpu(false); }
 
     pub fn stop_timer_cpu(&self) { self.update_timer_cpu(true); }

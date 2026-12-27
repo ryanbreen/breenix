@@ -12,4 +12,4 @@ pub mod types;
 
 pub use crate::stubs::timers;
 #[cfg(test)]
-pub use types::ThreadSignals;
+pub use types::{monotonic_micros, monotonic_nanos, IntervalTimers, ThreadSignals};

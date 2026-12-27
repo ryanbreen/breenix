@@ -484,7 +484,9 @@ impl LineDiscipline {
     fn echo_control_char(&mut self, c: u8, echo_fn: &mut dyn FnMut(u8)) {
         if (self.termios.c_lflag & ECHO) != 0 {
             echo_fn(b'^');
-            echo_fn(c + 0x40); // Convert control char to letter (^C, ^D, etc.)
+            // A control character's letter (^C, ^D), and ^? for DEL. A program
+            // may make any byte a control character, so this may not add.
+            echo_fn(c ^ 0x40);
             self.column += 2;
         }
     }
@@ -634,6 +636,16 @@ mod tests {
         // Ctrl+Z should generate SIGTSTP
         let sig = ld.input_char(0x1A, &mut null_echo);
         assert_eq!(sig, Some(SIGTSTP));
+    }
+
+    /// A program chooses its control characters with tcsetattr.
+    #[test]
+    fn any_byte_can_be_the_interrupt_character() {
+        let mut ld = LineDiscipline::new();
+        ld.termios_mut().c_cc[super::super::termios::VINTR] = 0xc0;
+        let mut echoed = Vec::new();
+        assert_eq!(ld.input_char(0xc0, &mut |c| echoed.push(c)), Some(SIGINT));
+        assert_eq!(echoed, [b'^', 0x80]);
     }
 
     #[test]

@@ -2192,6 +2192,9 @@ pub struct IntervalTimers {
     pub prof: IntervalTimer,
     /// The process's POSIX timers, which the scheduler visits with these.
     pub posix: super::timers::PosixTimers,
+    /// A thread of the process, by ID, which the scheduler's pass asks before
+    /// it looks for one; 0 for none.
+    pub member: AtomicU64,
 }
 
 impl IntervalTimers {

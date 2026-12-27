@@ -1864,7 +1864,9 @@ pub fn sys_alarm(seconds: u64) -> SyscallResult {
         it_value: crate::signal::Timeval::from_micros(seconds.saturating_mul(1_000_000)),
     };
     let old = timers.real.set_value(&value, crate::signal::monotonic_micros());
-    crate::task::scheduler::register_signal_timers(&timers, &cpu);
+    if let Err(errno) = crate::task::scheduler::register_signal_timers(&timers, &cpu) {
+        return SyscallResult::Err(errno);
+    }
     SyscallResult::Ok(old.it_value.to_micros().div_ceil(1_000_000))
 }
 
@@ -2039,7 +2041,9 @@ pub fn sys_setitimer(which: i32, new_value: u64, old_value: u64) -> SyscallResul
     } else {
         timer.get_value(now)
     };
-    crate::task::scheduler::register_signal_timers(&timers, &cpu);
+    if let Err(errno) = crate::task::scheduler::register_signal_timers(&timers, &cpu) {
+        return SyscallResult::Err(errno);
+    }
 
     // Write old value to userspace (if requested)
     if old_value != 0 {
