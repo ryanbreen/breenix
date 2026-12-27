@@ -113,24 +113,22 @@ pub fn read(image: &Image, report: &mut Report) -> io::Result<Slots> {
 }
 
 /// The volume's size, which can be less than the image's (section 2.5): ring A says it, or,
-/// without a valid slot there, the newest ring B copy that is where that size puts it or at
-/// the image's end.
+/// without a valid slot there, the image's last ring B copy that is where that size puts it or
+/// at the image's end.
 fn volume_blocks(image: &Image, ring_a: &[Slot]) -> io::Result<u64> {
     if let Some(slot) = ring_a.iter().max_by_key(|slot| slot.generation) {
         return Ok(slot.total_blocks);
     }
-    let mut newest = (0, image.blocks);
-    for block in image.blocks.saturating_sub(7).max(RING_A_FIRST + 4)..image.blocks {
+    for block in (image.blocks.saturating_sub(7).max(RING_A_FIRST + 4)..image.blocks).rev() {
         let raw = image.read(block, 1)?;
         let index = raw[41];
         if let Ok(slot) = validate(raw, 1, index, block, image.blocks) {
-            let placed = [slot.total_blocks, image.blocks].map(|blocks| blocks - 4 + u64::from(index));
-            if placed.contains(&block) && slot.generation > newest.0 {
-                newest = (slot.generation, slot.total_blocks);
+            if [slot.total_blocks, image.blocks].iter().any(|blocks| blocks - 4 + u64::from(index) == block) {
+                return Ok(slot.total_blocks);
             }
         }
     }
-    Ok(newest.1)
+    Ok(image.blocks)
 }
 
 /// Section 2.5's validity test.
