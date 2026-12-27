@@ -20,12 +20,12 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import subprocess
 import sys
 import time
-import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 DIRECTORY = Path(os.environ.get('BREENIX_LANES_DIR') or Path.home() / 'Library/Caches/breenix-lanes')
@@ -93,7 +93,8 @@ def wonderland(root, name='main', held=()):
 
 def bcrypt_pbkdf(root, held=()):
     """Put the pinned commit of bcrypt-pbkdf in build/bcrypt-pbkdf of the Breenix checkout `root`."""
-    pin = tomllib.loads(Path(root, 'bcrypt-pbkdf.toml').read_text())
+    # Not tomllib: the SDK's build comes here too, and its Python can be 3.9.
+    pin = dict(re.findall(r'^(\w+) = "(.*)"$', Path(root, 'bcrypt-pbkdf.toml').read_text(), re.MULTILINE))
     commit, folder, clone = pin['commit'], Path(root, 'build/bcrypt-pbkdf'), beside(root, 'bcrypt-pbkdf')
     if not (folder / '.git').exists():
         folder.parent.mkdir(exist_ok=True)

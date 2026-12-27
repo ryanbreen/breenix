@@ -16,6 +16,8 @@ import tomllib
 
 root = Path(sys.argv[1])
 RELEASE_BRANCH = 'breenix-target'
+# The library's license texts, which the SDK has (scripts/build-sdk.sh).
+TEXTS = ('COPYRIGHT', 'LICENSE-APACHE', 'LICENSE-MIT')
 # E6 builds std with the repository's overlay on the pinned library (toolchain/targets/e6).
 OVERLAY = root / 'toolchain/targets/e6/std-thread-stack-min.patch'
 pin = tomllib.loads((root / 'rust-fork.toml').read_text())
@@ -87,7 +89,7 @@ def snapshot(source, destination, pin):
     if destination.exists():
         shutil.rmtree(destination)
     destination.mkdir(parents=True)
-    archive(source, pin['commit'], destination, 'library')
+    archive(source, pin['commit'], destination, 'library', *TEXTS)
     for row in git(source, 'ls-tree', '-r', pin['commit'], 'library').splitlines():
         entry, path = row.split('\t', 1)
         if entry.startswith('160000 '):

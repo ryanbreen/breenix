@@ -149,6 +149,7 @@ git -C "$CHECKOUT" archive --format=tar HEAD $SOURCES | tar -xf - -C "$ROOT_DIR"
 # The pinned library goes to <root>/rust-fork/library, where its ../../libs/libc patch
 # reaches this commit's libs/libc.
 mkdir -p "$ROOT_DIR/rust-fork"
+FORK_TEXTS="COPYRIGHT LICENSE-APACHE LICENSE-MIT"
 if [ -f "$FORK/.rust-fork-snapshot.json" ]; then
     # A snapshot already carries the overlay (rust-fork.sh snapshot); it must be the current one.
     python3 - "$FORK" "$FORK_COMMIT" "$OVERLAY" <<'PY' || die "the Rust library snapshot at $FORK does not hold the pin and the current E6 overlay"
@@ -164,12 +165,17 @@ sys.exit(0 if meta.get('commit') == pin and meta.get('digest') == digest.hexdige
          and meta.get('overlay') == hashlib.sha256(overlay.read_bytes()).hexdigest() else 1)
 PY
     cp -R "$FORK/library" "$ROOT_DIR/rust-fork/library"
+    for text in $FORK_TEXTS; do
+        cp "$FORK/$text" "$ROOT_DIR/rust-fork/" ||
+            die "the Rust library snapshot at $FORK lacks its license texts; take a new one (scripts/rust-fork.sh snapshot)"
+    done
 else
     if ! git -C "$FORK" cat-file -e "$FORK_COMMIT^{commit}" 2>/dev/null; then
         [ "$FETCH" = 1 ] || die "the Rust fork at $FORK lacks $FORK_COMMIT; run with --fetch once"
         git -C "$FORK" fetch --quiet --no-write-fetch-head "$FORK_REPO" "$FORK_COMMIT"
     fi
-    git -C "$FORK" archive --format=tar "$FORK_COMMIT" library | tar -xf - -C "$ROOT_DIR/rust-fork"
+    # shellcheck disable=SC2086
+    git -C "$FORK" archive --format=tar "$FORK_COMMIT" library $FORK_TEXTS | tar -xf - -C "$ROOT_DIR/rust-fork"
     git -C "$FORK" ls-tree -r "$FORK_COMMIT" library | while read -r mode kind sha path; do
         [ "$mode" = 160000 ] || continue
         git -C "$FORK/$path" cat-file -e "$sha^{commit}" 2>/dev/null ||
@@ -321,14 +327,12 @@ for stage in "$ROOT_DIR"/sdk/builder/stages/*.sh; do
     (cd "$ROOT_DIR" && bash "$stage") || die "stage $(basename "$stage") failed"
 done
 
-# The license texts of what the SDK holds: Breenix's, and those of the Rust library. A
-# snapshot of that library has no text beside it.
+# The license texts of what the SDK holds: Breenix's, and those of the Rust library.
 python3 "$CHECKOUT/scripts/licenses.py" "$SDK_STAGE/share/doc/breenix-sdk" --sdk
-if [ ! -f "$FORK/.rust-fork-snapshot.json" ]; then
-    mkdir -p "$SDK_STAGE/share/doc/breenix-sdk/rust"
-    git -C "$FORK" archive --format=tar "$FORK_COMMIT" COPYRIGHT LICENSE-APACHE LICENSE-MIT |
-        tar -xf - -C "$SDK_STAGE/share/doc/breenix-sdk/rust"
-fi
+mkdir -p "$SDK_STAGE/share/doc/breenix-sdk/rust"
+for text in $FORK_TEXTS; do
+    cp "$ROOT_DIR/rust-fork/$text" "$SDK_STAGE/share/doc/breenix-sdk/rust/"
+done
 
 # Normalize: programs 0755, everything else 0644, directories 0755.
 find "$SDK_STAGE" -type d -exec chmod 0755 {} +

@@ -19,6 +19,8 @@ use std::path::Path;
 use std::time::Duration;
 
 const STATE: &str = "/run/breenix/ntp-state";
+/// That something stepped the clock in this boot, and how often. Who sets the time by hand
+/// removes it, and the next synchronization is a first one again.
 const STEPPED: &str = "/run/breenix/ntp-stepped";
 /// The clock's rate, for the next boot.
 const DRIFT: &str = "/var/lib/ntp/ntp.drift";
@@ -96,6 +98,15 @@ impl State {
         )
         .map_err(|e| e.to_string())?;
         fs::rename(format!("{STATE}.new"), STATE).map_err(|e| e.to_string())
+    }
+}
+
+/// How often the clock was stepped since the boot, or since somebody set it by hand. The file is
+/// there before the first step, and has the number after each.
+fn steps() -> u64 {
+    match fs::read_to_string(STEPPED) {
+        Ok(text) => text.trim().parse().unwrap_or(1),
+        Err(_) => u64::from(Path::new(STEPPED).exists()),
     }
 }
 
@@ -180,7 +191,7 @@ fn status() -> Result<(), String> {
     let rtc = rtc_read()?;
     println!("{{\"realtime_ns\":{wall},\"monotonic_ns\":{},\"syncs\":{},\"first_ms\":{},\"last_ms\":{},\"source\":\"{}\",\"steps\":{},\"poll_seconds\":3600,\"rtc_utc\":{},\"rtc\":{:?}}}",
         a + (b-a)/2, state.syncs, state.first, state.last, state.source,
-        u8::from(Path::new(STEPPED).exists()), state.syncs > 0, rtc);
+        steps(), state.syncs > 0, rtc);
     Ok(())
 }
 fn sources() -> Result<(Vec<String>, &'static str), String> {
@@ -397,7 +408,8 @@ fn synchronize(server: &str, port: u16, source: &str, mut rate: Option<&mut Rate
     let offset = sample.answer.offset;
     // A marker published before the first step keeps a restarted client from taking its
     // own first answer for the boot's, including after a partial synchronization.
-    let first = !Path::new(STEPPED).exists();
+    let steps = steps();
+    let first = steps == 0;
     let correction = match &mut rate {
         Some(rate) => rate.judge(sample.answer, first),
         None if first || offset.abs() >= clock_rate::STEP => Some(Correction::Step),
@@ -412,7 +424,7 @@ fn synchronize(server: &str, port: u16, source: &str, mut rate: Option<&mut Rate
         OpenOptions::new()
             .write(true)
             .create_new(true)
-            .mode(0o600)
+            .mode(0o644)
             .open(STEPPED)
             .map_err(|e| e.to_string())?;
     }
@@ -423,6 +435,7 @@ fn synchronize(server: &str, port: u16, source: &str, mut rate: Option<&mut Rate
             tv_nsec: (now % sntp::NS) as i64,
         };
         time::clock_settime(time::CLOCK_REALTIME, &ts).map_err(|e| format!("clock step: {e:?}"))?;
+        fs::write(STEPPED, format!("{}\n", steps + 1)).map_err(|e| e.to_string())?;
     } else {
         let mut tx = [0i64; 26];
         tx[0] = 0x8001;

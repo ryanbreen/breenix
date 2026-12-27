@@ -49,8 +49,17 @@ def texts(sdk):
     found = {f'breenix/{name}': ROOT / name for name in names}
     if not sdk:
         bcrypt_pbkdf(ROOT)
-        found.update({f'wonderland/{name}': ROOT / 'build/wonderland' / name for name in WONDERLAND})
+        found.update({f'wonderland/{name}': path for name, path in wonderland(ROOT / 'build/wonderland').items()})
         found['bcrypt-pbkdf/LICENSE'] = ROOT / 'build/bcrypt-pbkdf/LICENSE'
+    return found
+
+
+def wonderland(tree):
+    """The texts of the Wonderland checkout `tree`. An older one lacks the folders of data that came later."""
+    found = {name: tree / name for name in WONDERLAND if '/' not in name or (tree / name).parent.is_dir()}
+    without = [name for name, path in found.items() if not path.is_file()]
+    if without:
+        sys.exit(f'licenses: Wonderland has no {", ".join(without)}')
     return found
 
 

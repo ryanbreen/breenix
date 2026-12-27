@@ -25,6 +25,13 @@ const SAVED: f64 = 5.0;
 const WANDER: f64 = 0.5;
 /// The shortest time to measure a rate over, in nanoseconds.
 const SHORTEST: f64 = 600e9;
+/// What a counter that nothing is known of may be wrong by, in ppm, for a second answer to
+/// agree with one that did not fit. Each further one may find it that much more wrong, so the
+/// answers of a good server agree in the end.
+const BAD: f64 = 1000.0;
+/// How long an answer that did not fit waits for another one to agree, in nanoseconds: until
+/// each server was asked again, even if some do not answer.
+const RECENT: f64 = 180e9;
 
 /// One server's answer to one question.
 #[derive(Clone, Copy)]
@@ -64,12 +71,15 @@ impl Answer {
 
 /// What the client knows of the clock.
 pub struct Rate {
-    /// How much faster the clock has to run than the kernel's counter, in ppm.
+    /// How much faster the clock has to run than the kernel's counter, in ppm. It can be
+    /// more than the kernel takes.
     ppm: f64,
     spread: f64,
     last: Option<Answer>,
     /// The answers of the last minutes that did not fit.
     odd: Vec<Answer>,
+    /// What the last answers measured, if it was not the known rate.
+    other: Option<f64>,
 }
 
 /// How to correct the clock by a believed answer's offset.
@@ -84,11 +94,12 @@ impl Rate {
     pub fn new(saved: Option<f64>, running: f64) -> Self {
         let spread = if saved.is_some() { SAVED } else { UNKNOWN };
         let ppm = saved.unwrap_or(running).clamp(-MOST, MOST);
-        Self { ppm, spread, last: None, odd: Vec::new() }
+        Self { ppm, spread, last: None, odd: Vec::new(), other: None }
     }
 
+    /// The rate to set, which is at most what the kernel takes.
     pub fn ppm(&self) -> f64 {
-        self.ppm
+        self.ppm.clamp(-MOST, MOST)
     }
 
     /// Whether the rate is known well enough to start the next boot with it.
@@ -103,8 +114,9 @@ impl Rate {
             Some(last) => answer.agrees(last, self.ppm, DOUBT),
             None => answer.offset.abs() < if first { BATTERY } else { STEP },
         };
-        self.odd.retain(|odd| answer.since(odd) < SHORTEST);
-        if !fits && !self.odd.iter().any(|odd| answer.agrees(odd, self.ppm, MOST)) {
+        self.odd.retain(|odd| answer.since(odd) < RECENT);
+        let doubt = BAD * self.odd.len() as f64;
+        if !fits && !self.odd.iter().any(|odd| answer.agrees(odd, self.ppm, doubt)) {
             self.odd.push(answer);
             return None;
         }
@@ -120,21 +132,30 @@ impl Rate {
             return;
         };
         let elapsed = answer.since(&last);
-        let miss = (answer.lead - last.lead) as f64 - elapsed * self.ppm / 1e6;
+        let millionth = elapsed.max(1.0) / 1e6;
+        let measured = (answer.lead - last.lead) as f64 / millionth;
+        let miss = measured - self.ppm;
         // The bounds of an answer's error are about three of its standard deviations.
-        let noise = answer.apart(&last) / 3.0;
+        let noise = answer.apart(&last) / 3.0 / millionth;
         let grown = self.spread.powi(2) + WANDER.powi(2) * elapsed / 3600e9;
-        if miss.powi(2) > 9.0 * (grown * (elapsed / 1e6).powi(2) + noise.powi(2)) {
+        if miss.powi(2) > 9.0 * (grown + noise.powi(2)) {
             // Time itself jumped, as when a virtual machine was stopped, or the rate is
-            // another one now. The next hour tells: keep the rate, but be ready to learn it.
-            self.spread = (miss.abs() / elapsed.max(1.0) * 1e6).clamp(self.spread, UNKNOWN);
+            // another one now. The next hour tells: a jump does not come again, and another
+            // rate does, however far it is from the known one.
+            let other = self.other.take().filter(|_| elapsed >= SHORTEST);
+            if other.is_some_and(|rate| answer.agrees(&last, rate, DOUBT)) {
+                self.ppm = measured;
+                self.spread = noise;
+            } else {
+                self.other = (elapsed >= SHORTEST).then_some(measured);
+            }
             self.last = Some(answer);
         } else if elapsed >= SHORTEST {
             // A Kalman filter of one number.
-            let noise = (noise / elapsed * 1e6).powi(2);
-            let weight = grown / (grown + noise);
-            self.ppm = (self.ppm + weight * miss / elapsed * 1e6).clamp(-MOST, MOST);
+            let weight = grown / (grown + noise.powi(2));
+            self.ppm += weight * miss;
             self.spread = (grown * (1.0 - weight)).sqrt();
+            self.other = None;
             self.last = Some(answer);
         }
     }

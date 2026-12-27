@@ -127,6 +127,8 @@ class CacheTests(unittest.TestCase):
     def test_content_key_tracks_source_script_toolchain_and_external_library(self):
         names = ['Cargo.lock', 'userspace/programs/Cargo.lock', 'userspace/source.rs', 'scripts/create_ext2_disk.sh', 'scripts/libc-clean-archive.py', 'rust-toolchain.toml']
         names += ['userland/sshd/src/main.rs', 'userland/Cargo.toml', 'userland/Cargo.lock']
+        names += ['scripts/licenses.py', 'THIRD_PARTY_NOTICES', 'EXCEPTIONS.md', 'licenses/New.txt',
+                  'build/wonderland/LICENSE-MIT']
         names += ['scripts/userland_programs.py', 'userspace/programs/build_plan.py',
                   'userland/sshd/Cargo.toml', 'libs/libbreenix/src/layout.tsv']
         console = ROOT / 'userspace/programs/src/suite_breengel/console_picture.rs'
@@ -171,6 +173,13 @@ class CacheTests(unittest.TestCase):
             alias.symlink_to(library, target_is_directory=True)
             with patch.dict(os.environ, BREENIX_RUST_FORK_LIBRARY=str(alias)):
                 self.assertNotEqual(previous, artifacts.key(self.repo))
+
+    def test_each_license_text_of_a_disk_is_an_input(self):
+        found = subprocess.run([ROOT / 'scripts/licenses.py', '--list', '--sdk'], check=True,
+                               stdout=subprocess.PIPE, text=True).stdout
+        texts = {line.split('\t')[1] for line in found.splitlines()}
+        self.assertIn('LICENSE', texts)
+        self.assertEqual(texts - set(map(os.fsdecode, artifacts.inputs(ROOT))), set())
 
     def test_repack_uses_breenix_userspace_and_the_image_script(self):
         disk = self.repo / 'testdata/ext2.img'

@@ -29,6 +29,10 @@ CONSOLE_PICTURE_SOURCES = (
     'kernel/src/console/ribbon.rs', 'kernel/src/console/panel.rs',
 )
 
+# The license texts that scripts/licenses.py puts on a disk, wherever they are.
+LICENSE_TEXTS = ('licenses', 'EXCEPTIONS.md', 'THIRD_PARTY_NOTICES', ':(glob)**/LICENSE*', ':(glob)**/COPYRIGHT*',
+                 ':(glob)**/*NOTICE*')
+
 
 def digest(path):
     result = hashlib.sha256()
@@ -50,16 +54,23 @@ def tracked(repo, *paths):
     return sorted(names)
 
 
-def key(repo):
-    result = hashlib.sha256(b'breenix-x86-userspace-v1\0')
-    paths = tracked(repo,
+def inputs(repo):
+    """The names of the files of `repo` that the programs and the disks are made of."""
+    names = tracked(repo,
         'userspace', 'userland', 'libs', 'toolchain/corpus/cases', 'fonts', 'xtask',
         'rust-fork.toml', 'bcrypt-pbkdf.toml', 'scripts/lanes.py', 'scripts/rust-fork.sh', 'scripts/gate-artifacts.py', 'scripts/create_ext2_disk.sh',
-        'scripts/install-layout.sh', 'scripts/check-layout.py', 'scripts/userland_programs.py',
+        'scripts/install-layout.sh', 'scripts/check-layout.py', 'scripts/licenses.py', *LICENSE_TEXTS, 'scripts/userland_programs.py',
         '.cargo', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'x86_64-breenix.json',
         'x86_64-breenix-c.json', 'x86_64-breenix-hosted.json', 'toolchain/targets/e6', 'scripts/breenix-cc', 'scripts/libc-symbol-audit.py',
         'scripts/libc-clean-archive.py', *CONSOLE_PICTURE_SOURCES)
-    for name in paths:
+    # Wonderland's own texts are beside the folders that the links lead to.
+    return names + [name for name in (b'build/wonderland/LICENSE-APACHE', b'build/wonderland/LICENSE-MIT',
+                                      b'build/wonderland/NOTICE') if (repo / os.fsdecode(name)).is_file()]
+
+
+def key(repo):
+    result = hashlib.sha256(b'breenix-x86-userspace-v1\0')
+    for name in inputs(repo):
         path = repo / os.fsdecode(name)
         result.update(name + b'\0' + path.read_bytes() + b'\0')
     # The external fork is an input, not merely a symlink/commit assertion.

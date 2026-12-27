@@ -25,6 +25,19 @@ class Licenses(unittest.TestCase):
             # The SDK holds no command.
             self.assertEqual([path.name for path in Path(directory).iterdir()], ['breenix'])
 
+    def test_an_older_wonderland_lacks_only_the_texts_of_data_that_it_lacks(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tree = Path(directory)
+            data = 'userland/crates/bu-http/data/LICENSE-MPL-2.0.txt'
+            for name in set(licenses.WONDERLAND) - {data}:
+                (tree / name).parent.mkdir(parents=True, exist_ok=True)
+                (tree / name).write_text(name)
+            self.assertEqual(set(licenses.wonderland(tree)), set(licenses.WONDERLAND) - {data})
+            # The data without its text.
+            (tree / data).parent.mkdir(parents=True)
+            with self.assertRaisesRegex(SystemExit, data):
+                licenses.wonderland(tree)
+
 
 if __name__ == '__main__':
     unittest.main()

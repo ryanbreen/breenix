@@ -182,16 +182,55 @@ fn the_kernels_own_repair_of_its_counter_is_not_added_twice() {
 }
 
 #[test]
-fn a_rate_stays_within_what_the_kernel_takes_and_a_broken_file_gives_none() {
-    for loses in [900.0, -900.0] {
-        let mut machine = Machine::boot(loses, None);
+fn a_rate_far_from_the_saved_one_is_learned_in_the_second_hour() {
+    for (saved, loses) in [(300.0, -300.0), (-500.0, 500.0)] {
+        let mut machine = Machine::boot(loses, Some(saved));
         machine.ask(20 * SECOND, 0);
-        for _ in 0..6 {
-            machine.ask(HOUR, 0);
-            machine.ask(17 * SECOND, 0);
+        for _ in 0..2 {
+            assert_eq!(machine.ask(HOUR, 0), None);
+            assert_eq!(machine.ask(17 * SECOND, 0), Some(Correction::Step));
         }
-        assert!(machine.rate().abs() <= 500.0);
+        assert!((machine.rate() - loses).abs() < 0.5, "{} ppm", machine.rate());
+        assert!(machine.client.is_known());
+        let most = machine.hours(24);
+        assert!(most < 3_000_000, "{most} ns off");
     }
+    // Two pauses of a virtual machine in two hours are no rate.
+    let mut machine = Machine::boot(71.0, None);
+    machine.ask(20 * SECOND, 0);
+    machine.hours(3);
+    for pause in [10, 8] {
+        machine.stood += pause * SECOND;
+        assert_eq!(machine.ask(HOUR, 0), None);
+        assert_eq!(machine.ask(17 * SECOND, 0), Some(Correction::Step));
+        assert!((machine.rate() - 71.0).abs() < 0.5, "{} ppm", machine.rate());
+    }
+}
+
+#[test]
+fn a_counter_that_is_more_wrong_than_the_kernel_can_correct_still_synchronizes() {
+    // How many answers it takes until two agree, while nothing is known of the rate.
+    for (loses, answers) in [(900.0, 2), (-900.0, 2), (3000.0, 4)] {
+        let mut machine = Machine::boot(loses, None);
+        assert_eq!(machine.ask(20 * SECOND, 0), Some(Correction::Step));
+        for _ in 0..2 {
+            assert_eq!(machine.ask(HOUR, 0), None);
+            for _ in 2..answers {
+                assert_eq!(machine.ask(17 * SECOND, 0), None);
+            }
+            assert_eq!(machine.ask(17 * SECOND, 0), Some(Correction::Step));
+        }
+        // The kernel corrects what it can, and each hour's answer the rest, at once.
+        assert_eq!(machine.rate(), 500f64.copysign(loses));
+        for _ in 0..4 {
+            assert_eq!(machine.ask(HOUR, 0), Some(Correction::Step));
+            assert!(machine.behind().abs() < 1_000_000);
+        }
+    }
+}
+
+#[test]
+fn a_broken_file_gives_no_rate() {
     for text in ["", "fast\n", "nan\n", "501\n", "-1e9 2250\n"] {
         assert_eq!(from_file(text, Some(2250.0)), None, "{text:?}");
     }
