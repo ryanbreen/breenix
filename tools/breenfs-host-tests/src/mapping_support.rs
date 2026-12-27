@@ -40,6 +40,7 @@ struct MapShared {
     /// The production fsync and writeback-error state (E3-8, 11.6).
     last_change: AtomicU64,
     wb_err: AtomicU64,
+    removed: spin::Once<Box<RemovedFrom>>,
 }
 struct MapInner {
     mapped_size: u64,
@@ -415,6 +416,7 @@ impl MapState {
                 writeback_requests: AtomicU64::new(0),
                 syncers: AtomicUsize::new(0),
                 last_change: AtomicU64::new(0),
+                removed: spin::Once::new(),
                 wb_err: AtomicU64::new(0),
             }).map_err(|_| Errno(crate::syscall_errno::ENOMEM))?;
         // As production `MapState::new` does: the pages' descriptors name the

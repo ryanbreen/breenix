@@ -88,6 +88,17 @@ pub struct NodeTimes {
     pub btime: Option<Timestamp>,
 }
 
+impl NodeTimes {
+    /// relatime (mount(2)): a read at `now` refreshes an access time that is
+    /// not after the last change, or is a day old.
+    pub fn read_refreshes(&self, now: Timestamp) -> bool {
+        const DAY: i64 = 86_400;
+        let old = (self.atime.sec, self.atime.nsec);
+        let since = |time: Timestamp| old <= (time.sec, time.nsec);
+        since(self.mtime) || since(self.ctime) || now.sec.saturating_sub(self.atime.sec) >= DAY
+    }
+}
+
 /// The bits of an inode number that name its tree, when one mounted storage
 /// serves several (`breenfs::ops::TREE_TAGS`). 0 on every other filesystem.
 pub const TREE_BITS: u64 = 3 << 62;

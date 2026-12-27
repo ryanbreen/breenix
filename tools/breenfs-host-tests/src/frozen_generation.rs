@@ -1255,7 +1255,7 @@ fn apply_atime_to_durable_leaves(fs: &Fs) {
     for ino in (17..1011).step_by(13) {
         let node = fs.open(ino).unwrap();
         node.pin::<NodePin<YieldWait>>().unwrap().touched
-            .record(fs.inner.generation.load(Ordering::Acquire), true, 90_001);
+            .record(fs.inner.generation.load(Ordering::Acquire), true, 90_000 * 1_000_000_000 + 1);
         fs.getattr(ino).unwrap();
         assert_eq!({ fs.inner.state.lock().files.stored_inode(ino).unwrap().atime.seconds }, 90_000);
     }

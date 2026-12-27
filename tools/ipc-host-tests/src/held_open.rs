@@ -133,6 +133,30 @@ fn the_opened_end_is_the_one_checked() {
     }
 }
 
+/// As black-box runs on Linux show it for fchown, fchmod, and a chmod through
+/// /proc/self/fd: both ends share the attributes, and an open follows them.
+#[test]
+fn a_pipe_has_an_owner_and_a_mode_that_its_ends_share() {
+    use crate::attributes::AttributeChange::{Mode, Owner};
+    const KEEP: u32 = u32::MAX;
+    let writer = pipe_end(OWNER, true);
+    let FdKind::PipeWrite(pipe) = &writer.kind else { unreachable!() };
+    let change = |change, id| pipe.lock().change(change, &user(id)).map_err(|errno| errno.0);
+    for refused in [Mode(0o666), Owner(SECOND, KEEP)] {
+        assert_eq!(change(refused, SECOND), Err(1));
+    }
+    assert_eq!(change(Owner(SECOND, KEEP), OWNER), Err(1), "an owner gives nothing away");
+    assert_eq!(change(Owner(OWNER, OWNER), OWNER), Ok(()));
+    assert_eq!(change(Mode(0o604), OWNER), Ok(()));
+    assert!(open_as(&writer, O_RDONLY, SECOND).is_ok());
+    assert_eq!(open_as(&writer, O_WRONLY, SECOND).err(), Some(EACCES));
+    assert_eq!(change(Mode(0o600), OWNER), Ok(()));
+    assert!(pipe.lock().change(Owner(SECOND, KEEP), &Credentials::kernel()).is_ok());
+    assert_eq!(pipe.lock().owner, (SECOND, OWNER));
+    assert!(open_as(&writer, O_WRONLY, SECOND).is_ok());
+    assert_eq!(open_as(&writer, O_WRONLY, OWNER).err(), Some(EACCES));
+}
+
 #[test]
 fn an_object_without_an_owner_is_refused_in_every_mode() {
     #[derive(Debug)]

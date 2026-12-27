@@ -25,6 +25,19 @@ impl OpenFile {
         self.fs.fsync_description(&self.node, data_only, &self.wb_seen)
     }
 
+    /// The directory was listed: its access time follows relatime, as that of
+    /// a file that was read does.
+    pub fn listed(&self) {
+        let attrs = match super::path_cache::cached_attrs(&self.node) {
+            Some(attrs) => Ok(attrs),
+            None => self.fs.getattr(self.node.ino),
+        };
+        let (sec, nsec) = crate::time::get_real_time_ns();
+        if attrs.is_ok_and(|attrs| attrs.times.read_refreshes(super::Timestamp { sec, nsec: nsec as u32 })) {
+            self.fs.touch(&self.node, true);
+        }
+    }
+
     /// Return the position after the last entry the sink accepted. Positions 0
     /// and 1 name the VFS dots; backend cookies start at 2 (breenfs DIR_INDEX).
     pub fn dirents(

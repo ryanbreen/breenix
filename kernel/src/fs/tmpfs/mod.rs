@@ -46,8 +46,6 @@ const ROOT: u64 = 1;
 const NAME_MAX: usize = 255;
 /// An `off_t` is signed (POSIX sys/types.h).
 const MAX_SIZE: u64 = i64::MAX as u64;
-/// relatime: a read refreshes an access time this old (mount(2)).
-const DAY: i64 = 86_400;
 
 /// What an inode's open handles share with it, reachable without the lock.
 struct Live {
@@ -241,13 +239,9 @@ impl Node {
         }
     }
 
-    /// relatime (mount(2)): a read refreshes an access time that is not
-    /// after the last change, or is a day old.
     fn read_now(&self) {
-        let (times, now) = (self.times(), now());
-        let old = (times.atime.sec, times.atime.nsec);
-        let before = |time: Timestamp| old <= (time.sec, time.nsec);
-        if before(times.mtime) || before(times.ctime) || now.sec.saturating_sub(times.atime.sec) >= DAY {
+        let now = now();
+        if self.times().read_refreshes(now) {
             self.live.read_at.store(pack(now), Ordering::Release);
         }
     }

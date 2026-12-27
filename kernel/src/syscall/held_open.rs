@@ -122,8 +122,11 @@ pub(crate) fn open(
     let mount = fd.mount().map(|held| held.again());
     match &fd.kind {
         FdKind::PipeRead(pipe) | FdKind::PipeWrite(pipe) => {
-            let (uid, gid) = pipe.lock().owner;
-            check(InodeAttrs::new(0o600, uid, gid), flags, cred)?;
+            let (mode, (uid, gid)) = {
+                let pipe = pipe.lock();
+                (pipe.mode, pipe.owner)
+            };
+            check(InodeAttrs::new(mode, uid, gid), flags, cred)?;
         }
         FdKind::FifoRead(_, _, fifo) | FdKind::FifoWrite(_, _, fifo) | FdKind::FifoReadWrite(_, _, fifo) => {
             // The FIFO's pathname may already name another inode.
