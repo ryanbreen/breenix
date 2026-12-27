@@ -34,6 +34,14 @@ fn context_destroy_uses_storage_reserved_before_frame_refusal() {
     assert_eq!(request.segment_count(), 2);
 }
 
+/// QEMU's card answers a longer list with an error, which resets it for every program.
+#[test]
+fn a_backing_in_more_pieces_than_one_command_carries_is_refused() {
+    let attach = |pages| attach_backing(Tag::Sync(1), 5, Arc::new(Pages::new(pages).unwrap()));
+    assert!(attach(16_384).is_some());
+    assert!(attach(16_385).is_none());
+}
+
 fn device() -> Device {
     let queue = Queue::new(32).unwrap();
     let size = usize::from(queue.size());

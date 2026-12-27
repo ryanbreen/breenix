@@ -123,10 +123,11 @@ mod gpu {
                 // Queue construction starts with already zeroed pages.
             }
             pub fn write(&self, _: usize, _: &[u8]) {
-                unreachable!()
+                // No test reads what a command's own pages hold.
             }
+            /// No two pages are next to each other.
             pub fn try_runs(&self) -> Option<Vec<(u64, u32)>> {
-                unreachable!()
+                Some(self.0.iter().map(|page| (page.addr(), PAGE as u32)).collect())
             }
         }
 

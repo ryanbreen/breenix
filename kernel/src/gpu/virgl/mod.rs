@@ -609,8 +609,15 @@ pub(super) fn resource_unref(mut req: Request, serial: u64, id: u32, backing: Ar
 
 /// RESOURCE_ATTACH_BACKING (section 5.7.6.8): resource_id, nr_entries, then one
 /// `virtio_gpu_mem_entry` (addr, length, padding) per run of adjacent frames of `backing`.
+///
+/// None, for ENOMEM, when the frames lie in more runs than one command may carry: the device
+/// would answer with an error, which resets it for everyone. The section has no command that
+/// adds pages to a backing, so the rest cannot follow in a second one.
 pub fn attach_backing(tag: Tag, id: u32, backing: Arc<Pages>) -> Option<Request> {
     let runs = backing.try_runs()?;
+    if runs.len() > wire::MAX_BACKING_ENTRIES {
+        return None;
+    }
     let bytes = runs.len() * 16;
     let entries = Pages::new(bytes.div_ceil(crate::gpu::dma::PAGE))?;
     for (i, (addr, len)) in runs.iter().enumerate() {
