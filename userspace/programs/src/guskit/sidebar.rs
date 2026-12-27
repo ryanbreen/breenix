@@ -5,10 +5,9 @@ use super::{libgfx, Color, Rect, Surface, Theme};
 use libbui::{drawing, text, tree::{Flag, Node, Role}, widget::{file_browser::icons::{self, mix, Icon, Palette}, scroll_bar::ScrollBar, scroll_view::ScrollView}, InputState};
 use serde_json::{json, Value};
 
-/// An avatar, how far the next one lies over it, and the edge that keeps the two apart; at most so many stand in a row.
+/// An avatar, and how far the next one stands from it; at most so many stand in a row.
 const FACE: i32 = 18;
-const OVER: i32 = 4;
-const EDGE: i32 = 2;
+const BESIDE: i32 = 2;
 const FACES: usize = 4;
 /// The drawing's icon, a heading's height, and a line's of a note.
 const ICON: i32 = 16;
@@ -55,8 +54,19 @@ impl Sidebar {
     /// Show those in `r`; returns whether anything changed.
     pub fn show(&mut self, rows: Vec<Row>, r: Rect, theme: &Theme) -> bool {
         if rows == self.rows { return false; }
+        let front = |rows: &[Row]| rows.iter().find_map(|row| match row.item { Item::Drawing { place, shown: true, .. } => Some(place), _ => None });
+        let (before, after) = (front(&self.rows), front(&rows));
         self.rows = rows;
         self.lay_out(r, theme);
+        // Another drawing in front comes into view, with the name that it is the first below, and else the rows stay
+        // where the user has them.
+        let at = self.rows.iter().position(|row| matches!(row.item, Item::Drawing { shown: true, .. })).filter(|_| before != after);
+        if let Some(i) = at {
+            let places = self.places_in(Rect::new(0, 0, self.scroll.view().w, 0), theme);
+            let top = if i > 0 && self.rows[i - 1].item == Item::Member { places[i - 1].y - theme.space.m } else { places[i].y };
+            self.scroll.reveal(Rect::new(0, top, 1, places[i].bottom() - top));
+            self.look_under(r, theme);
+        }
         true
     }
     /// The rows have `r` from now on. They stay scrolled as far as they reach.
@@ -149,11 +159,11 @@ impl Sidebar {
                     if ground != back { drawing::rounded_rect(fb, at.x, at.y, at.w, at.h, theme.radius, ground); }
                     icons::draw(fb, Icon::Image, x, at.y + (at.h - ICON) / 2, ICON, &Palette::of(theme));
                     let faces = &faces[..faces.len().min(FACES)];
-                    let step = FACE - OVER;
+                    let step = FACE + BESIDE;
                     let first = at.right() - theme.space.s - if faces.is_empty() { 0 } else { FACE + (faces.len() as i32 - 1) * step };
                     put(fb, &row.text, x + ICON + theme.space.m, &at, first - theme.space.s, theme.text.body, theme.text_primary);
                     for (i, face) in faces.iter().enumerate() {
-                        avatar(fb, Rect::new(first + i as i32 * step, at.y + (at.h - FACE) / 2, FACE, FACE), face, (i > 0).then_some(ground), theme);
+                        avatar(fb, Rect::new(first + i as i32 * step, at.y + (at.h - FACE) / 2, FACE, FACE), face, theme);
                     }
                 }
             }
@@ -187,12 +197,10 @@ impl Sidebar {
 }
 /// A note's lines, in the sidebar's width.
 fn lines(note: &str, r: Rect, theme: &Theme) -> Vec<String> { text::wrap(note, r.w - 2 * (theme.space.s + theme.space.m), theme.text.small, theme) }
-/// A disc in the member's color with the first letter of the name, and an edge of the ground on the one that it lies over.
-fn avatar(fb: &mut Surface, at: Rect, face: &Face, over: Option<Color>, theme: &Theme) {
+/// A disc in the member's color with the first letter of the name.
+fn avatar(fb: &mut Surface, at: Rect, face: &Face, theme: &Theme) {
     let s = fb.ui_scale() as i32;
-    let mut disc = |by: i32, color| libgfx::smooth::disc(fb, (at.x - by) * s, (at.y - by) * s, (at.w + 2 * by) * s, color);
-    if let Some(ground) = over { disc(EDGE, ground); }
-    disc(0, Color::rgb(face.color[0], face.color[1], face.color[2]));
+    libgfx::smooth::disc(fb, at.x * s, at.y * s, at.w * s, Color::rgb(face.color[0], face.color[1], face.color[2]));
     let letter: String = face.name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
     text::draw_in(fb, &letter, &at, text::Align::Center, theme.text.caption, Color::rgb(255, 255, 255), theme);
 }
@@ -247,6 +255,17 @@ mod tests {
         assert!(sidebar.at(r, at.x + 5, 10, theme).is_none());
         let nodes = sidebar.nodes(r, theme);
         assert!(nodes.iter().any(|n| n.key == "sidebar/scroll") && nodes.iter().find(|n| n.key == "drawing-0-1").is_some_and(|n| n.clip[3] == 0));
+        // The drawing that comes to the front is in view, and who looks at it moves nothing.
+        let front = |i: usize, faces: Vec<Face>| { let mut rows = rows.clone(); rows[i].item = Item::Drawing { place: (i / 2, 1), faces, shown: true }; rows };
+        sidebar.show(front(1, Vec::new()), r, theme);
+        let places = sidebar.places(r, theme);
+        assert!(places[0].y >= r.y && places[0].y < places[1].y && places[1].bottom() <= r.bottom());
+        sidebar.wheel(r, -5, theme);
+        let down = sidebar.scroll.offset();
+        sidebar.show(front(1, vec![Face { name: "Sam".into(), color: [0; 3] }]), r, theme);
+        assert_eq!(sidebar.scroll.offset(), down);
+        sidebar.show(front(31, Vec::new()), r, theme);
+        assert!(inside(&sidebar).y > r.y && inside(&sidebar).bottom() <= r.bottom());
         // A drag of the thumb goes back to the first, and rows that fit leave nothing scrolled.
         let bar = r.right() - 5;
         for (x, y, now, before) in [(bar, r.bottom() - 10, 1, 0), (bar, r.y - 500, 1, 1), (bar, r.y - 500, 0, 1)] { assert!(sidebar.slide(&InputState::from_raw(x, y, now, before, 0)).0); }

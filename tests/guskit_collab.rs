@@ -63,8 +63,6 @@ fn replay_draws_live_operations_with_the_canvas_renderer() {
     // The paint runs out to the endless paper, and colors all of it.
     let direct:Vec<_>=direct.pixels().chunks(3).flat_map(|c|if c==[255;3] {[16,17,18]} else {[c[0],c[1],c[2]]}).collect();
     assert_eq!(host.model.canvas.seen(20,20).pixels(), direct);
-    host.submit(DrawOp::Clear);
-    assert!(host.model.canvas.is_empty());
 }
 #[test]
 fn undo_removes_only_its_owners_target_and_node_reports_answers() {
@@ -450,7 +448,6 @@ fn whatever_two_sides_do_at_once_they_and_who_joins_later_have_the_same_drawing(
             if sides[n].model.state == "connected" {
                 match dice.next(12) {
                     0 | 1 => { sides[n].submit(DrawOp::Undo); }
-                    2 if dice.next(8) == 0 => { sides[n].submit(DrawOp::Clear); }
                     _ => { let op = ops::some_op(&mut dice, size, sides[n].model.whole()); sides[n].submit_stroke(vec![op]); }
                 }
             }

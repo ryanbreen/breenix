@@ -1,21 +1,24 @@
 //! Gus Kit's sequenced canvas and bounded session driver.
-use super::{canvas::{shape::{self, Style}, textures::{edge, Paint}, Point}, scene::{pack::LAYOUT, Drawing}};
+use super::{canvas::{shape::{self, Style}, textures::{edge, Paint}, History, Point}, scene::{pack::LAYOUT, Drawing}};
 use libcollab::{
     host::{Event, HostCore, Output, VERSION},
     peer::{PeerCore, Response},
     queue::{OutputQueues, Transport},
-    sheets::{self, Sheets},
     wire::{self, DrawOp, Id, Look, Message, Presence, Rest, Sight, MAX_POINTS},
     Live,
 };
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::time::{Duration, Instant};
 
 /// The most bytes that a host's drawing takes on its way here.
 const MAX_DRAWING: u32 = 96 << 20;
 /// How many operations lie between two drawings that an undo can begin from, and how many of those are kept.
 const STEP: usize = 128;
 const KEPT: usize = 6;
+/// The numbers of connections from here on are for those who come over a line to another member (`super::lines`), and the
+/// ones below for sockets of the session's own.
+pub const OVER_LINES: u32 = 1 << 20;
 
 pub struct Model {
     pub role: &'static str,
@@ -36,11 +39,8 @@ pub struct Model {
     marks: VecDeque<(usize, Drawing)>,
     pub status: String,
     pub id: Option<u8>,
-    /// Who began a new drawing, and the one before it, for the app to keep: each one since the app last took
-    /// them, for several can come at once.
-    pub cleared: Vec<(u8, Drawing)>,
-    /// Which drawing the operations so far were for, as the host tells it.
-    sheets: Sheets,
+    /// Counts what came that shows somewhere, but for the others' pointers.
+    changes: u64,
     /// `whole`, where it is not `canvas`, until either changes.
     ahead: OnceCell<Option<Drawing>>,
     /// Where the host looked when this user came.
@@ -70,13 +70,13 @@ impl Model {
             marks: VecDeque::new(),
             status: String::new(),
             id: if role == "host" { Some(0) } else { None },
-            cleared: Vec::new(),
-            sheets: Sheets::default(),
+            changes: 0,
             ahead: OnceCell::new(),
             bytes: 0,
         }
     }
     fn receive(&mut self, msg: Message) -> Result<(), &'static str> {
+        if !matches!(msg, Message::Presence { .. } | Message::Seen { .. } | Message::SyncChunk { .. }) { self.changes += 1; }
         match &msg {
             Message::Welcome { peer, sight, bytes } => {
                 if self.state != "connecting" { return Err("protocol"); }
@@ -128,30 +128,12 @@ impl Model {
                 self.disconnect("disconnected");
                 return Ok(());
             }
-            Message::Refused { local, reason } if reason == sheets::REPLACED => {
-                let op = self.peer.submission(*local).and_then(|s| s.op.as_ref());
-                if let (Some(me), Some(op)) = (self.id, op) { self.sheets.takes(me, op); }
-            }
             _ => {}
         }
         let apply = match &msg { Message::Apply { peer, local, op, .. } => Some((Id { peer: *peer, local: *local }, op.clone())), _ => None };
         let end = msg == Message::SyncEnd;
         self.ahead.take();
         let undone = self.peer.receive(msg).map_err(|_| "protocol")?;
-        // The drawing that a new one replaces, with what this user did to it that the host will not take any more.
-        let mut old = None;
-        if let Some((Id { peer, .. }, op)) = &apply {
-            let clears = *op == DrawOp::Clear && self.state != "syncing";
-            let sent = if clears && Some(*peer) != self.id { self.waiting() } else { Vec::new() };
-            self.sheets.takes(*peer, op);
-            if clears {
-                let taken: BTreeSet<u32> = self.waiting().into_iter().map(|(local, _)| local).collect();
-                let mut before = self.canvas.clone();
-                // The host still takes a change of a thing, but by then the thing is gone.
-                for (local, op) in sent.iter().filter(|(local, op)| !taken.contains(local) || matches!(op, DrawOp::Change { .. })) { before.act(self.mine(*local), op); }
-                old = Some((*peer, before));
-            }
-        }
         if self.state == "syncing" {
             // It is drawn once, when all of it is here.
         } else if end {
@@ -162,7 +144,6 @@ impl Model {
             while self.marks.back().is_some_and(|mark| mark.0 > first) { self.marks.pop_back(); }
             self.canvas = self.drawn(self.peer.log(), self.peer.live(), first).ok_or("protocol")?;
         } else if let Some((id, op)) = apply {
-            self.cleared.extend(old);
             self.canvas.act(id, &op);
             let done = self.peer.log().len();
             if done.is_multiple_of(STEP) {
@@ -204,18 +185,15 @@ impl Model {
         for (local, op) in waiting { canvas.act(self.mine(local), &op); }
         Some(canvas)
     }
-    /// What this user did that the host has not answered yet, without what it will refuse: the rest of what
-    /// was for a drawing that somebody replaced.
-    fn waiting(&self) -> Vec<(u32, DrawOp)> {
-        let (me, mut sheets) = (self.id.unwrap_or(0), self.sheets.clone());
-        self.peer.waiting().into_iter().filter(|(_, op)| sheets.takes(me, op)).map(|(local, op)| (local, op.clone())).collect()
-    }
+    /// What this user did that the host has not answered yet.
+    fn waiting(&self) -> Vec<(u32, DrawOp)> { self.peer.waiting().into_iter().map(|(local, op)| (local, op.clone())).collect() }
+    /// Whether there is any of that.
+    pub fn waits(&self) -> bool { !self.peer.waiting().is_empty() }
     /// Whether the host has not answered an operation of this user's yet.
     pub fn is_waiting(&self, local: u32) -> bool { self.peer.submission(local).is_some_and(|s| s.op.is_some()) }
-    /// Whether this user began a new drawing that the host has not cleared for yet.
-    pub fn begins(&self) -> bool { self.peer.waiting().iter().any(|(_, op)| **op == DrawOp::Clear) }
     pub fn undo_depth(&self) -> usize { self.id.map_or(0, |id| self.peer.live().depth(id)) }
     fn disconnect(&mut self, reason: &str) {
+        self.changes += 1;
         self.state = "disconnected";
         self.reason = Some(reason.into());
         self.status = match reason {
@@ -266,14 +244,13 @@ pub fn look(width: i32, style: Style, paint: Paint) -> Look {
     };
     Look { width: width as u8, line: line.map(Into::into), inside: inside.map(Into::into), edge: None }
 }
-/// The operations that put all of a drawing on another one's paper, with its things or `as_paper` alone, or none if it
-/// is too large for that.
-pub fn whole(drawing: &Drawing, as_paper: bool) -> Vec<DrawOp> {
+/// The operations that put all of a drawing on another one's paper, or none if it is too large for that.
+pub fn whole(drawing: &Drawing) -> Vec<DrawOp> {
     let bytes = drawing.to_bytes(None);
     if bytes.len() > wire::MAX_PUT { return Vec::new(); }
     let parts = bytes.chunks(wire::MAX_PART);
     let last = parts.len() - 1;
-    let rest = |part: u32| if part as usize != last { Rest::More } else if as_paper { Rest::Paper } else { Rest::Things };
+    let rest = |part: u32| if part as usize != last { Rest::More } else { Rest::Paper };
     parts.zip(0..).map(|(bytes, part)| DrawOp::Put { gesture: 0, part, rest: rest(part), bytes: bytes.into() }).collect()
 }
 /// The operations of a finished gesture: one, unless a stroke has more points than an operation carries. The session
@@ -366,14 +343,34 @@ impl Core {
         let gesture = self.model.submitted.len() as u32 + 1;
         for op in ops { self.submit(op.of(gesture)); }
     }
-    /// Begin a new drawing with a picture on it, or with none. Whoever begins one at the same moment, everybody
-    /// gets one of the two whole.
-    pub fn begin(&mut self, picture: Vec<DrawOp>) {
-        self.submit(DrawOp::Clear);
-        // A host clears at once, and its app has kept what it cleared.
-        if self.host.is_some() { self.model.cleared.pop(); }
-        if picture.is_empty() { return; }
-        self.submit_stroke([DrawOp::Begin { gesture: 0 }].into_iter().chain(picture).collect());
+    /// This side leaves: a host's guests hear that the drawing is closed, and a guest's host that the guest is gone.
+    pub fn leave(&mut self) {
+        if let Some(host) = &mut self.host {
+            let out = host.end();
+            self.outputs(out);
+        } else if self.model.state != "disconnected" {
+            self.enqueue(1, &wire::encode(&Message::Bye).expect("empty"));
+        }
+    }
+    /// Whether a host's connection over a line is over, with its last words sent.
+    pub fn is_over(&mut self, conn: u32) -> bool {
+        let over = self.closing.contains(&conn) && !self.queues.wants_write(conn);
+        if over { self.queues.remove(conn); self.closing.remove(&conn); }
+        over
+    }
+    /// The drawing once the session has ended, with what this user can take back of it.
+    pub fn into_history(mut self) -> History<Drawing> {
+        let began = Instant::now();
+        let mut states = vec![self.model.whole().clone()];
+        self.model.disconnect("disconnected");
+        // Each step back draws anew what others did since then.
+        while states.len() < 32 && self.model.undo_depth() > 0 && began.elapsed() < Duration::from_millis(50) {
+            self.submit(DrawOp::Undo);
+            states.push(self.model.canvas.clone());
+        }
+        let mut history = History::new(states.pop().unwrap_or_default());
+        for state in states.into_iter().rev() { history.push(state); }
+        history
     }
     pub fn submit(&mut self, op: DrawOp) -> u32 {
         let id = self.model.peer.submit(op.clone());
@@ -430,7 +427,7 @@ impl Core {
         if let Some(host) = &mut self.host {
             let out = host.bytes(conn, bytes);
             self.outputs(out);
-        } else {
+        } else if self.model.state != "disconnected" {
             self.input.extend_from_slice(bytes);
             loop {
                 match wire::decode(&self.input) {
@@ -473,6 +470,8 @@ impl Core {
                     }
                 }
                 Output::Frame { conn, data } => {
+                    // Nothing goes behind somebody's last word.
+                    if self.closing.contains(&conn) { continue; }
                     // Until the drawing so far is on its way, `flush` takes Apply from the log.
                     if self.queues.syncing(conn)
                         && matches!(wire::decode(&data), Ok(Some((Message::Apply { .. }, _))))
@@ -528,17 +527,27 @@ impl Core {
                         .receive(Message::PeerLeft { peer, reason })
                         .expect("peer left");
                 }
-                Output::Event(Event::Close { conn, .. }) => {
+                Output::Event(Event::Close { conn, reason }) => {
                     if self.queues.syncing(conn) {
                         self.queues.remove(conn);
                     }
+                    // A refusal and a goodbye are said already.
+                    if matches!(&reason[..], b"decode" | b"protocol" | b"sequence") { self.last_word(conn, &reason); }
                     self.closing.insert(conn);
                 }
             }
         }
     }
+    /// Tell somebody who came over a line that the session goes on without them. A socket of the session's own ends with
+    /// it, but the line goes on, and they would draw for themselves.
+    fn last_word(&mut self, conn: u32, reason: &[u8]) {
+        if conn < OVER_LINES { return; }
+        self.queues.connect(conn);
+        let _ = self.queues.enqueue(conn, &wire::encode(&Message::JoinRefused { reason: reason.to_vec() }).unwrap_or_default());
+    }
     fn drop_connection(&mut self, conn: u32, reason: &[u8], pending: &mut VecDeque<Output>) {
         self.queues.remove(conn);
+        self.last_word(conn, reason);
         self.closing.insert(conn);
         if let Some(host) = &mut self.host {
             pending.extend(host.close_with_reason(conn, reason));
@@ -580,6 +589,8 @@ impl Core {
 pub struct Session {
     pub core: Core,
     transport: libcollab::net::TcpTransport,
+    /// How many of the model's changes the app has shown.
+    shown: u64,
 }
 #[cfg(any(test, target_os = "breenix"))]
 impl Session {
@@ -592,6 +603,7 @@ impl Session {
         Ok(Self {
             core: Core::host(name, canvas),
             transport: libcollab::net::TcpTransport::bind(address, port)?,
+            shown: 0,
         })
     }
     pub fn join(address: [u8; 4], port: u16, name: &str) -> Result<Self, libbreenix::error::Error> {
@@ -600,50 +612,40 @@ impl Session {
         Ok(Self {
             core: Core::join(name),
             transport,
+            shown: 0,
         })
     }
-    /// A session of a drawing whose connections somebody else accepts and gives to `adopt`.
-    pub fn among(core: Core) -> Self { Self { core, transport: libcollab::net::TcpTransport::client() } }
+    /// A session of a drawing whose connections somebody else accepts and gives to `adopt`, or that goes over a line.
+    pub fn among(core: Core) -> Self { Self { core, transport: libcollab::net::TcpTransport::client(), shown: 0 } }
+    /// Whether anything came since the app last asked.
+    pub fn news(&mut self) -> bool { let now = self.core.model.changes; std::mem::replace(&mut self.shown, now) != now }
     /// Go on with somebody's connection, on which `bytes` came so far.
     pub fn adopt(&mut self, fd: libbreenix::types::OwnedFd, bytes: &[u8]) {
         let Ok(id) = self.transport.adopt(fd) else { return };
         self.core.connect(id);
         self.core.receive(id, bytes);
     }
-    /// Send what waits, before this side leaves.
+    /// This side leaves. What waits for the session's own sockets goes out first, and a line sends the rest.
     pub fn finish(&mut self) {
+        self.core.leave();
         // A test has no kernel of ours to send with.
         for _ in 0..if cfg!(test) { 0 } else { 4 } { self.poll(0); }
     }
-    /// What to wait for before the next `poll`: the `window`'s events, news from the others, and
-    /// room to send what waits.
-    pub fn waits(&self, window: libbreenix::types::Fd) -> Vec<libbreenix::io::PollFd> {
+    /// What to wait for before the next `poll`: news from the others, and room to send what waits.
+    pub fn waits(&self) -> impl Iterator<Item = libbreenix::io::PollFd> + '_ {
         let ready = |(id, mut fd): (Option<u32>, libbreenix::io::PollFd)| {
             if id.is_some_and(|id| self.core.pending(id)) { fd.events |= libbreenix::io::poll_events::POLLOUT; }
             fd
         };
-        let mut waits: Vec<_> = self.transport.poll_fds(&self.core.queues).into_iter().map(ready).collect();
-        waits.push(libbreenix::io::PollFd::new(window, libbreenix::io::poll_events::POLLIN));
-        waits
+        self.transport.poll_fds(&self.core.queues).into_iter().map(ready)
     }
-    pub fn poll(&mut self, timeout: i32) -> bool {
+    /// Take in and send what the session's own sockets have and take.
+    pub fn poll(&mut self, timeout: i32) {
         use libbreenix::{
             errno::Errno,
             error::Error,
             io::{self, poll_events},
         };
-        let before = (
-            self.core.model.peer.log().len(),
-            self.core
-                .model
-                .submitted
-                .iter()
-                .filter(|id| self.core.model.peer.response(**id).is_some())
-                .count(),
-            self.core.model.peers.clone(),
-            self.core.model.state,
-            self.core.model.status.clone(),
-        );
         let ids: Vec<_> = self
             .transport
             .poll_fds(&self.core.queues)
@@ -657,7 +659,7 @@ impl Session {
         }
         let entries = self.transport.poll_fds(&self.core.queues);
         let mut fds: Vec<_> = entries.iter().map(|(_, fd)| *fd).collect();
-        if io::poll(&mut fds, timeout.clamp(0, 10)).is_ok() {
+        if !fds.is_empty() && io::poll(&mut fds, timeout.clamp(0, 10)).is_ok() {
             for ((id, _), fd) in entries.into_iter().zip(fds) {
                 let Some(id) = id else {
                     if fd.revents & poll_events::POLLIN != 0 {
@@ -700,26 +702,13 @@ impl Session {
             .closing
             .iter()
             .copied()
-            .filter(|id| !self.core.queues.wants_write(*id))
+            .filter(|id| *id < OVER_LINES && !self.core.queues.wants_write(*id))
             .collect();
         for id in closed {
             self.transport.close(id);
             self.core.queues.remove(id);
             self.core.closing.remove(&id);
         }
-        let after = (
-            self.core.model.peer.log().len(),
-            self.core
-                .model
-                .submitted
-                .iter()
-                .filter(|id| self.core.model.peer.response(**id).is_some())
-                .count(),
-            self.core.model.peers.clone(),
-            self.core.model.state,
-            self.core.model.status.clone(),
-        );
-        before != after
     }
 }
 

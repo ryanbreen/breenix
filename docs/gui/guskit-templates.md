@@ -6,10 +6,9 @@ haunted house, a comic page with empty panels and balloons, a night sky with Sat
 outlines to color in. A click on one opens it, or the arrow keys and Return. Escape closes the sheet. When there are more
 than have room, they scroll.
 
-What opens is a new drawing with no name, as after New. Nothing done to it reaches the template, which opens the same way
-every time. Save puts the drawing in a new file, under the first free name of `untitled-1.png`, `untitled-2.png`, and so
-on, and Save As asks for a name. If the drawing that is open has changes, choosing a template first asks about them,
-exactly as New does. A template nobody has drawn on yet asks nothing.
+What opens is a new drawing with no name, in a tab of its own, as after New. Nothing done to it reaches the template, which
+opens the same way every time. Save puts the drawing in a new file, under the first free name of `untitled-1.png`, `untitled-2.png`, and so
+on, and Save As asks for a name. Closing a template that nobody has drawn on yet asks nothing.
 
 The pictures of Gus Kit use what a hand has: every shape, thin and thick lines, plain colors, all the textures, and many of
 the fonts. Lava and slime move and can be pulled, and a color can be poured over any part of them. Each shape, line, and
@@ -59,8 +58,8 @@ in a small, a narrow, and a large window.
 Saturn Night (`guskit/saturn.rs`) and Mars (`guskit/mars.rs`) are pictures to draw on, and Select must not take a piece of
 their sky or ground. Select takes things and never paper, so such a recipe ends with `Easel::press`: all that was drawn so
 far becomes a part of the paper, with the same pixels. In a file and in a session it is then paper like any other, and
-drawing on it costs what drawing on bare paper does, however many shapes it was drawn with. A session gets it as one
-picture, as it does a template of one's own, so nobody sees half a sky or takes a piece of it.
+drawing on it costs what drawing on bare paper does, however many shapes it was drawn with. One operation makes it
+(`DrawOp::Put`), so one Undo takes it off.
 
 Beyond Saturn Night the paper is plain, in the color that the sky has at its edges, and has no stars. On Mars the sky and the
 ground differ, so the paper has the color of the dust in the air, which lies between the two. Both go on beyond the
@@ -72,24 +71,6 @@ little, so a fill on it covers one band of the sky, or one star.
 
 ## In a session
 
-New from Template works in a session, whoever chooses it, and as with New everybody gets the new drawing. The machine
-where it was chosen clears the drawing and sends the picture as the operations that a hand with the tools would send,
-and its words as letters ([Text in Gus Kit](guskit-text.md#in-a-session)). So the pictures are the same on every side,
-and one Undo takes the template off the paper. The first operation, `DrawOp::Begin`, draws nothing and says that all of
-them belong to the drawing that this machine has just cleared.
-
-Nobody else has a template of one's own, so it is sent whole: `DrawOp::Put` carries the bytes that a file has of
-a drawing, in parts of at most 60,000. Nothing of it is there before the last part, which says whether its things are
-things, or all of it is paper, as with a background. Then every side puts the same under what others drew and poured
-meanwhile, whose shapes stay shapes. So somebody who fills the bare paper while a template comes has that color all over the
-paper, and one Undo of the fill shows the paper of the template. A drawing of more than 14 MiB in that form is refused
-with a message, and the open one stays. `DrawOp::Put` came with version 6 of the session's protocol, and since version 7 a
-template has no edge in a session either.
-
-When two people open templates at the same moment, everybody gets the one that the host hears of last, whole. The host
-refuses what is still to come of the other one (`libs/libcollab/src/sheets.rs`), so it has to have this Gus Kit too.
-Nobody loses a drawing: each one that was replaced goes to `Gus Kit Versions`, with what somebody still had in hand on it. A
-save that was under way goes on for the old drawing, and the template gets neither its name nor the leave to write
-over its file. Save as Template goes on too, and asks about a name that is taken as it always does.
-
-When a session has ended, New and New from Template begin a drawing of this window's own, and it can be drawn on at once.
+A template opens a drawing of one's own in another tab, also from a drawing that others have open, and changes nothing for
+them. Whoever opens it gets it as any drawing: whole, with its shapes, its words as letters ([Text in Gus
+Kit](guskit-text.md#in-a-session)), and its paper. Nobody else needs the template.

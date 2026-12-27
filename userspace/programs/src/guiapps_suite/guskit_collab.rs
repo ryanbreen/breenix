@@ -118,8 +118,9 @@ fn check_peer(t: &mut App, owner: &str, expected: &Expected, globals: &Value) ->
             && canvas[0].value["width"] == 200 && canvas[0].value["height"] == 120 && canvas[0].value["sha256"] == digest
     }).map(|_| ())
 }
-fn close(t: &mut App, owner: &str) -> Result<(), String> {
-    attach(t, owner)?;
+/// The host closes, which asks about the drawing: it is unsaved, and others have it open.
+fn close_host(t: &mut App) -> Result<(), String> {
+    attach(t, HOST)?;
     t.wait_node("status", |v| v["dirty"] == true)?;
     t.key(16, &[Modifier::Ctrl])?;
     t.wait_node("confirm", |_| true)?;
@@ -259,7 +260,7 @@ pub fn undo_ownership() -> CaseResult {
     script.undo(&mut t, HOST, true)?;
     let (expected, globals)=script.replay(&mut t,&[HOST,PEER])?;
     for owner in [PEER,HOST] { check_peer(&mut t,owner,&expected,&globals)?; }
-    t.key(48,&[])?; // Brush: many segments must remain one Undo gesture.
+    t.key(48,&[])?; // Brush: a stroke of many segments is one operation, and one Undo takes it back.
     canvas_drag(&mut t,(10,40),&vec![(1,0);59])?;
     t.wait_node("status",|v|v["undo"]==1)?;
     let digest=expected.digest();
@@ -268,8 +269,8 @@ pub fn undo_ownership() -> CaseResult {
     t.wait_node("status",|v|v["undo"]==0)?;
     let value=collab(&mut t)?;
     let rows=value["submitted"].as_array().ok_or("missing gesture answers")?;
-    if rows.len()!=64 || rows[3..].iter().any(|row|row.get("global").is_none()) {
-        return Err(format!("brush segments or Undo unanswered: {rows:?}").into());
+    if rows.len()!=5 || rows[3..].iter().any(|row|row.get("global").is_none()) {
+        return Err(format!("the brush's stroke or its Undo is unanswered, or more than one operation: {rows:?}").into());
     }
     for owner in [HOST,PEER] { check_peer(&mut t,owner,&expected,&value["applied"])?; }
     Ok(t.finish()?)
@@ -296,7 +297,10 @@ pub fn peer_leaves() -> CaseResult {
     let mut script = Script::new();
     script.stroke(&mut t, PEER, 10, true)?;
     script.converge(&mut t, &[HOST, PEER, THIRD])?;
-    close(&mut t, PEER)?;
+    // Whoever leaves another's drawing has nothing to lose there, and is asked nothing.
+    attach(&mut t, PEER)?;
+    t.expect_node("status", |v| v["dirty"] == false)?;
+    t.close_exit()?;
     for owner in [HOST, THIRD] {
         attach(&mut t, owner)?;
         t.wait_node("status", |v| v["message"] == "Peer left")?;
@@ -304,7 +308,7 @@ pub fn peer_leaves() -> CaseResult {
     script.stroke(&mut t, HOST, 20, false)?;
     script.stroke(&mut t, THIRD, 30, false)?;
     script.converge(&mut t, &[HOST, THIRD])?;
-    close(&mut t, HOST)?;
+    close_host(&mut t)?;
     // A session that has ended names no window any more.
     t.attach("Gus Kit")?;
     t.wait_node("collab", |v| v["name"] == THIRD && v["state"] == "disconnected" && v["reason"] == "disconnected")?;

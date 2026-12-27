@@ -78,8 +78,6 @@ pub enum Change {
 pub enum Rest {
     /// Another part.
     More,
-    /// Nothing, and the things of the drawing are things.
-    Things,
     /// Nothing, and all of the drawing is paper: a background, which no hand takes.
     Paper,
 }
@@ -99,12 +97,11 @@ pub enum DrawOp {
     /// a stroke's.
     Letters { gesture: u32, part: u32, paint: Paint, area: Area, coverage: Arc<[u8]> },
     Change { thing: Id, change: Change },
-    /// The first operation of a picture that comes with a new drawing (`crate::sheets`). It draws nothing.
+    /// It draws nothing: what stays in the log of an operation that an undo took back (`crate::forget`).
     Begin { gesture: u32 },
-    /// A drawing in the bytes that a file has of it, with its things and its paper, as somebody's own template. `part` is
+    /// A drawing in the bytes that a file has of it, which becomes the paper, as a template does. `part` is
     /// as a stroke's. Nothing of it is there before its last part, and then it lies under all that others drew meanwhile.
     Put { gesture: u32, part: u32, rest: Rest, bytes: Arc<[u8]> },
-    Clear,
     Undo,
 }
 impl DrawOp {
@@ -200,7 +197,7 @@ impl DrawOp {
             Self::Begin { gesture } => *gesture != 0,
             // What the bytes say is looked at once all of them are there.
             Self::Put { gesture, bytes, .. } => *gesture != 0 && (1..=MAX_PART).contains(&bytes.len()),
-            Self::Clear | Self::Undo => true,
+            Self::Undo => true,
         }
     }
 }
@@ -278,22 +275,47 @@ pub enum Message {
     Seen {
         peer: u8,
     },
-    /// What is open there? Whoever asks joins nothing, and may ask again on the same connection.
+    /// What is open there? It makes a line (`crate::line`) of the connection: whoever asks joins nothing by it, and each
+    /// side then tells the other what is open. `key` is a number that each running Gus Kit chose for itself. What another
+    /// version has after its number is left out, here and in the answer, so that the two learn at least that.
     Ask {
         version: u16,
+        key: u64,
+        name: Vec<u8>,
     },
-    /// The answer: the drawings that are open here. What another version has after its number is left out.
+    /// The drawings that are open here, and which of all drawings the user looks at: the answer, and each time either
+    /// changes.
     Answer {
         version: u16,
+        key: u64,
+        looks: Looks,
         drawings: Vec<Open>,
     },
+    /// What follows on this line belongs to a visit of a drawing, until the next of these. `own` says that the drawing
+    /// is the sender's; whoever visits numbers the visits.
+    On {
+        own: bool,
+        visit: u32,
+        drawing: u32,
+    },
 }
-/// A drawing that somebody has open, and the names of those who look at it now.
+/// A drawing that somebody has open, by its number there.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Open { pub id: u32, pub name: Vec<u8>, pub here: Vec<Vec<u8>> }
-/// An answer has at most so many drawings, so many people at each, and so many bytes in a name.
+pub struct Open { pub id: u32, pub name: Vec<u8> }
+/// Which drawing somebody looks at, as one who has a line to another one says it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Looks {
+    /// None: the window is hidden.
+    #[default] Nowhere,
+    /// One of the sender's own.
+    Mine(u32),
+    /// One of whoever reads this.
+    Yours(u32),
+    /// One of somebody else's, by that member's name.
+    Of(Vec<u8>, u32),
+}
+/// An answer has at most so many drawings, and so many bytes in a name.
 pub const MAX_OPEN: usize = 64;
-pub const MAX_HERE: usize = 16;
 pub const MAX_NAME: usize = 64;
 fn put_name(name: &[u8], b: &mut Vec<u8>) {
     let name = &name[..name.len().min(MAX_NAME)];
@@ -362,7 +384,7 @@ fn put_drawop(v: &DrawOp, b: &mut Vec<u8>) {
         }
         DrawOp::Change { thing, change } => { b.push(5); put_id(*thing, b); put_change(change, b); }
         DrawOp::Begin { gesture } => { b.push(6); put_count(*gesture, b); }
-        DrawOp::Clear => b.push(7),
+        // 7 was for a new drawing in place of the old one, up to version 7.
         DrawOp::Undo => b.push(8),
         DrawOp::Put { gesture, part, rest, bytes } => { b.push(9); put_count(*gesture, b); put_count(*part, b); b.push(*rest as u8); b.extend_from_slice(bytes); }
     }
@@ -441,20 +463,33 @@ fn put_message(v: &Message, b: &mut Vec<u8>) -> u8 {
             b.push(*peer);
             14
         }
-        Message::Ask { version } => {
+        Message::Ask { version, key, name } => {
             b.extend_from_slice(&version.to_le_bytes());
+            b.extend_from_slice(&key.to_le_bytes());
+            put_name(name, b);
             15
         }
-        Message::Answer { version, drawings } => {
+        Message::Answer { version, key, looks, drawings } => {
             b.extend_from_slice(&version.to_le_bytes());
+            b.extend_from_slice(&key.to_le_bytes());
+            match looks {
+                Looks::Nowhere => b.push(0),
+                Looks::Mine(id) => { b.push(1); put_count(*id, b); }
+                Looks::Yours(id) => { b.push(2); put_count(*id, b); }
+                Looks::Of(name, id) => { b.push(3); put_name(name, b); put_count(*id, b); }
+            }
             b.push(drawings.len().min(MAX_OPEN) as u8);
-            for Open { id, name, here } in drawings.iter().take(MAX_OPEN) {
+            for Open { id, name } in drawings.iter().take(MAX_OPEN) {
                 put_count(*id, b);
                 put_name(name, b);
-                b.push(here.len().min(MAX_HERE) as u8);
-                for name in here.iter().take(MAX_HERE) { put_name(name, b); }
             }
             16
+        }
+        Message::On { own, visit, drawing } => {
+            b.push(u8::from(*own));
+            put_count(*visit, b);
+            put_count(*drawing, b);
+            17
         }
     }
 }
@@ -560,9 +595,8 @@ fn get_drawop(r: &mut Reader<'_>) -> Result<DrawOp, DecodeError> {
         }
         5 => DrawOp::Change { thing: r.id()?, change: r.change()? },
         6 => DrawOp::Begin { gesture: r.count()? },
-        7 => DrawOp::Clear,
         8 => DrawOp::Undo,
-        9 => DrawOp::Put { gesture: r.count()?, part: r.count()?, rest: match r.u8()? { 0 => Rest::More, 1 => Rest::Things, 2 => Rest::Paper, _ => return Err(DecodeError::BadValue) }, bytes: r.rest().into() },
+        9 => DrawOp::Put { gesture: r.count()?, part: r.count()?, rest: match r.u8()? { 0 => Rest::More, 1 => Rest::Paper, _ => return Err(DecodeError::BadValue) }, bytes: r.rest().into() },
         tag => return Err(DecodeError::UnknownType(tag)),
     })
 }
@@ -628,14 +662,23 @@ fn get_message(tag: u8, r: &mut Reader<'_>) -> Result<Message, DecodeError> {
         14 => Message::Seen { peer: r.u8()? },
         15 => {
             let version = u16::from_le_bytes(r.array()?);
-            r.rest();
-            Message::Ask { version }
+            if version != crate::host::VERSION { r.rest(); return Ok(Message::Ask { version, key: 0, name: Vec::new() }); }
+            Message::Ask { version, key: u64::from_le_bytes(r.array()?), name: get_name(r)? }
         }
         16 => {
             let version = u16::from_le_bytes(r.array()?);
-            let drawings = if version == crate::host::VERSION { get_open(r)? } else { r.rest(); Vec::new() };
-            Message::Answer { version, drawings }
+            if version != crate::host::VERSION { r.rest(); return Ok(Message::Answer { version, key: 0, looks: Looks::Nowhere, drawings: Vec::new() }); }
+            let key = u64::from_le_bytes(r.array()?);
+            let looks = match r.u8()? {
+                0 => Looks::Nowhere,
+                1 => Looks::Mine(r.count()?),
+                2 => Looks::Yours(r.count()?),
+                3 => Looks::Of(get_name(r)?, r.count()?),
+                _ => return Err(DecodeError::BadValue),
+            };
+            Message::Answer { version, key, looks, drawings: get_open(r)? }
         }
+        17 => Message::On { own: match r.u8()? { 0 => false, 1 => true, _ => return Err(DecodeError::BadValue) }, visit: r.count()?, drawing: r.count()? },
         _ => return Err(DecodeError::UnknownType(tag)),
     })
 }
@@ -646,12 +689,9 @@ fn get_name(r: &mut Reader<'_>) -> Result<Vec<u8>, DecodeError> {
     Ok(r.take(len)?.to_vec())
 }
 fn get_open(r: &mut Reader<'_>) -> Result<Vec<Open>, DecodeError> {
-    let some = |r: &mut Reader<'_>, most: usize| Some(usize::from(r.u8()?)).filter(|&n| n <= most).ok_or(DecodeError::BadValue);
-    (0..some(r, MAX_OPEN)?).map(|_| {
-        let (id, name) = (r.count()?, get_name(r)?);
-        let here = (0..some(r, MAX_HERE)?).map(|_| get_name(r)).collect::<Result<_, _>>()?;
-        Ok(Open { id, name, here })
-    }).collect()
+    let count = r.u8()?;
+    if usize::from(count) > MAX_OPEN { return Err(DecodeError::BadValue); }
+    (0..count).map(|_| Ok(Open { id: r.count()?, name: get_name(r)? })).collect()
 }
 
 /// Encode a message, rejecting payloads that cannot fit in the wire length.
@@ -665,8 +705,8 @@ pub fn encode(message: &Message) -> Result<Vec<u8>, EncodeError> {
     frame.extend_from_slice(&payload);
     Ok(frame)
 }
-/// Decode one frame and return the number of bytes consumed, or wait for more input.
-pub fn decode(bytes: &[u8]) -> Result<Option<(Message, usize)>, DecodeError> {
+/// The tag of the first message, and how many bytes it takes, or `None` until all of them are there.
+pub fn peek(bytes: &[u8]) -> Result<Option<(u8, usize)>, DecodeError> {
     if bytes.is_empty() {
         return Ok(None);
     }
@@ -677,14 +717,16 @@ pub fn decode(bytes: &[u8]) -> Result<Option<(Message, usize)>, DecodeError> {
         return Ok(None);
     }
     let tag = bytes[1];
-    if !(1..=16).contains(&tag) {
+    if !(1..=17).contains(&tag) {
         return Err(DecodeError::UnknownType(tag));
     }
     let len = u16::from_le_bytes([bytes[2], bytes[3]]) as usize;
     let end = 4 + len;
-    if bytes.len() < end {
-        return Ok(None);
-    }
+    Ok((bytes.len() >= end).then_some((tag, end)))
+}
+/// Decode one frame and return the number of bytes consumed, or wait for more input.
+pub fn decode(bytes: &[u8]) -> Result<Option<(Message, usize)>, DecodeError> {
+    let Some((tag, end)) = peek(bytes)? else { return Ok(None) };
     let mut r = Reader::new(&bytes[4..end]);
     let message = get_message(tag, &mut r)?;
     if !r.is_done() {

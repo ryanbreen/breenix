@@ -88,3 +88,48 @@ fn control_tab_brings_each_tab_into_view() {
     bar.set_focused(true);
     assert_eq!(bar.key(&KeyInput::new(Key::Home)), TabEvent::Selected(0));
 }
+
+/// A key brings another tab to the front while the pointer has one: the drag goes on with that one, and the one that the key
+/// chose stays selected, also when it makes room.
+#[test]
+fn a_drag_leaves_the_tab_selected_that_a_key_chose() {
+    let mut bar = bar(900, vec![b"one", b"two", b"three"]).movable();
+    let (x, y) = middle(&node(&bar, "one").unwrap());
+    let width = node(&bar, "one").unwrap().bounds[2] as i32;
+    let point = |x: i32, down: u32, up: u32| InputState::from_raw(x, y, down, up, 0);
+    bar.update(&point(x, 1, 0));
+    assert_eq!(bar.key(&KeyInput::new(Key::Tab).with_modifiers(false, true, false, false)), TabEvent::Selected(1));
+    assert_eq!(bar.update(&point(x + width / 2 + 9, 1, 1)), TabEvent::Moved { from: 0, to: 1 });
+    assert_eq!((bar.selected(), bar.label(0)), (0, Some("two")));
+    assert_eq!(bar.update(&point(x + 2 * width, 1, 1)), TabEvent::Moved { from: 1, to: 2 });
+    assert_eq!((bar.selected(), bar.label(2)), (0, Some("one")));
+}
+
+/// A press takes a tab, and a drag carries it past others, each of which makes room. A hand that hardly
+/// moves carries none.
+#[test]
+fn a_drag_carries_a_tab_with_its_mark_to_another_place() {
+    let mut bar = bar(900, vec![b"one", b"two", b"three"]).movable();
+    assert!(bar.set_mark(1, true) && !bar.set_mark(1, true));
+    // A mark is in the close button's place until the pointer is over the tab.
+    let (x, y) = middle(&node(&bar, "two").unwrap());
+    let point = |x: i32, down: u32, up: u32| InputState::from_raw(x, y, down, up, 0);
+    assert_eq!(bar.update(&point(x, 1, 0)), TabEvent::Selected(1));
+    assert_eq!(bar.update(&point(x + 3, 1, 1)), TabEvent::None);
+    assert!(!bar.drags());
+    let width = node(&bar, "two").unwrap().bounds[2] as i32;
+    assert_eq!(bar.update(&point(x + width / 2 - 4, 1, 1)), TabEvent::None);
+    assert!(bar.drags() && node(&bar, "Close two").is_none());
+    assert_eq!(bar.update(&point(x + width / 2 + 4, 1, 1)), TabEvent::Moved { from: 1, to: 2 });
+    assert_eq!(bar.update(&point(x + width / 2 + 5, 1, 1)), TabEvent::None);
+    let mut moves = Vec::new();
+    for x in (0..x + width / 2).rev() {
+        if let TabEvent::Moved { from, to } = bar.update(&point(x, 1, 1)) { moves.push((from, to)); }
+    }
+    assert_eq!(moves, [(2, 1), (1, 0)]);
+    assert_eq!(bar.update(&point(0, 0, 1)), TabEvent::None);
+    assert_eq!((0..3).map(|i| bar.label(i).unwrap()).collect::<Vec<_>>(), ["two", "one", "three"]);
+    assert!(!bar.drags() && bar.selected() == 0 && node(&bar, "two").unwrap().value == "unsaved" && node(&bar, "one").unwrap().value != "unsaved");
+    bar.remove_tab(0);
+    assert!(node(&bar, "one").unwrap().value != "unsaved");
+}

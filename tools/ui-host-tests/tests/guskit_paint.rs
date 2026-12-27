@@ -48,6 +48,7 @@ mod living;
 #[allow(dead_code)] // The app's pointer, keys, and arrows move the view.
 #[path = "../../../userspace/programs/src/guskit/view.rs"]
 mod view;
+#[allow(dead_code)] // The app shows another drawing when its tab comes to the front.
 #[path = "../../../userspace/programs/src/guskit/screen.rs"]
 mod screen;
 #[path = "../../../userspace/programs/src/guskit/progress.rs"]
@@ -412,17 +413,14 @@ impl App {
     }
     /// The open dialog draws itself through the toolkit, outside these pixel checks.
     fn draw_modal(&self, _: &mut Surface, _: &Theme) {}
-    /// So do the status line, the zoom's control, the buttons, the popover's panel, and the tooltip.
-    fn fit_name(&self, _: Option<&mut CachedFont>, _: f32, name: &str, _: &Theme) -> String {
-        name.into()
-    }
-    fn draw_status(&self, _: &mut Surface, _: i32, _: &Theme) {}
+    /// So do the tabs, the status line, the zoom's control, the buttons, the popover's panel, and the tooltip.
+    fn draw_status(&self, _: &mut Surface, _: &Theme) {}
+    fn draw_tabs(&self, _: &mut Surface, _: &Theme) {}
     fn draw_zoom(&self, _: &mut Surface, _: Option<&mut CachedFont>, _: &Theme, _: (Color, Color)) {}
     fn draw_way_back(&self, _: &mut Surface, _: Color) {}
     fn draw_controls(&self, _: &mut Surface, _: &Theme) {}
     fn draw_popover(&self, _: &mut Surface, _: &Theme) {}
     fn draw_people(&self, _: &mut Surface, _: &Theme) {}
-    fn drawing_name(&self) -> String { "Untitled".into() }
     fn draw_tooltip(&self, _: &mut Surface, _: &Theme) {}
 }
 

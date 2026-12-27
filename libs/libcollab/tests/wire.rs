@@ -1,6 +1,6 @@
 use libcollab::coverage;
 use libcollab::host::VERSION;
-use libcollab::wire::{decode, encode, Area, Change, DecodeError, DrawOp, Id, Look, Message, Open, Paint, Point, Presence, Reader, Rest, Sight, BEFORE, FAR, MAX_POINTS, TEXTURES};
+use libcollab::wire::{decode, encode, Area, Change, DecodeError, DrawOp, Id, Look, Looks, Message, Open, Paint, Point, Presence, Reader, Rest, Sight, BEFORE, FAR, MAX_POINTS, TEXTURES};
 
 const RED: Paint = Paint { texture: 0, color: [200, 1, 2] };
 const SLIME: Paint = Paint { texture: 10, color: [6, 7, 8] };
@@ -19,8 +19,8 @@ fn ops() -> Vec<DrawOp> {
         change(Change::Points([(0, 0), (64, -64)].into())),
         change(Change::Look(LINE)), change(Change::Remove),
         DrawOp::Put { gesture: 9, part: 0, rest: Rest::More, bytes: [1, 2, 3].into() },
-        DrawOp::Put { gesture: 9, part: 1, rest: Rest::Things, bytes: [4].into() }, DrawOp::Put { gesture: 9, part: 300, rest: Rest::Paper, bytes: [5].into() },
-        DrawOp::Begin { gesture: 9 }, DrawOp::Clear, DrawOp::Undo,
+        DrawOp::Put { gesture: 9, part: 300, rest: Rest::Paper, bytes: [5].into() },
+        DrawOp::Begin { gesture: 9 }, DrawOp::Undo,
     ]
 }
 fn messages() -> Vec<Message> {
@@ -35,8 +35,10 @@ fn messages() -> Vec<Message> {
         Message::PeerLeft { peer: 2, reason: b"bye".to_vec() }, Message::Bye,
         Message::Presence { peer: 2, presence: Presence { at: None, ..presence.clone() } }, Message::Presence { peer: 2, presence },
         Message::Presence { peer: 2, presence: Presence::default() }, Message::Seen { peer: 2 },
-        Message::Ask { version: 9 }, Message::Answer { version: VERSION, drawings: Vec::new() },
-        Message::Answer { version: VERSION, drawings: vec![Open { id: 1, name: b"fish.png".to_vec(), here: Vec::new() }, Open { id: 300, name: Vec::new(), here: vec![b"Alex".to_vec(), vec![b'x'; 64]] }] },
+        Message::Ask { version: VERSION, key: u64::MAX - 1, name: b"Alex".to_vec() }, Message::Answer { version: VERSION, key: 0, looks: Looks::Nowhere, drawings: Vec::new() },
+        Message::Answer { version: VERSION, key: 5, looks: Looks::Mine(300), drawings: vec![Open { id: 1, name: b"fish.png".to_vec() }, Open { id: 300, name: vec![b'x'; 64] }] },
+        Message::Answer { version: VERSION, key: 5, looks: Looks::Yours(2), drawings: Vec::new() }, Message::Answer { version: VERSION, key: 5, looks: Looks::Of(b"Robin".to_vec(), 200), drawings: Vec::new() },
+        Message::On { own: true, visit: 300, drawing: 1 }, Message::On { own: false, visit: 1, drawing: 300 },
     ];
     for op in ops() { messages.push(Message::Op { local: 3, op: op.clone() }); messages.push(Message::Apply { global: 4, peer: 2, local: 3, op }); }
     messages
@@ -103,16 +105,18 @@ fn malformed_frames_return_typed_errors() {
 /// message wherever its points lie.
 #[test]
 fn an_answer_holds_no_more_than_it_says_and_another_version_s_is_only_its_number() {
+    let none = |version| Message::Answer { version, key: 0, looks: Looks::Nowhere, drawings: Vec::new() };
     let answer = |version: u16, rest: &[u8]| {
-        let mut frame = vec![0xbc, 16, (2 + rest.len()) as u8, 0];
+        let mut frame = vec![0xbc, 16, (2 + 8 + rest.len()) as u8, 0];
         frame.extend_from_slice(&version.to_le_bytes());
+        frame.extend_from_slice(&[0; 8]);
         frame.extend_from_slice(rest);
         decode(&frame).map(|m| m.unwrap().0)
     };
-    for (wrong, error) in [(&[65][..], DecodeError::BadValue), (&[1, 1, 65], DecodeError::BadValue), (&[1, 1, 0, 17], DecodeError::BadValue),
-        (&[2, 1, 0, 0], DecodeError::BadLength), (&[1, 1, 3, b'a'], DecodeError::BadLength), (&[0, 0], DecodeError::BadLength)] {
+    for (wrong, error) in [(&[0, 65][..], DecodeError::BadValue), (&[0, 1, 1, 65], DecodeError::BadValue), (&[4, 0], DecodeError::BadValue),
+        (&[0, 2, 1, 0], DecodeError::BadLength), (&[0, 1, 1, 3, b'a'], DecodeError::BadLength), (&[0, 0, 0], DecodeError::BadLength)] {
         assert_eq!(answer(VERSION, wrong), Err(error), "{wrong:?}");
-        assert_eq!(answer(VERSION + 1, wrong), Ok(Message::Answer { version: VERSION + 1, drawings: Vec::new() }));
+        assert_eq!(answer(VERSION + 1, wrong), Ok(none(VERSION + 1)));
     }
 }
 

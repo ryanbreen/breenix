@@ -1,13 +1,14 @@
 //! Transport-independent host sequencing for collaboration sessions.
 extern crate alloc;
-use crate::{sheets::{Sheets, REPLACED}, wire::{self, DrawOp, Message, Presence, Sight}, Live};
+use crate::{wire::{self, DrawOp, Message, Presence, Sight}, Live};
 use alloc::{collections::BTreeMap, vec::Vec};
 
 /// The two sides of a session speak the same version, or the host refuses the join. Version 2 is
 /// for the pointers and the textures, version 3 for text and the hand that pulls, version 4 for
 /// lines of any width, polygons, and filled shapes, version 5 for a drawing that knows its things, version 6 for
-/// templates of one's own. Version 7 is for a drawing without an end.
-pub const VERSION: u16 = 7;
+/// templates of one's own, and version 7 for a drawing without an end. Version 8 is for any number of drawings, each with
+/// a session of its own, on one connection between two computers (`crate::line`).
+pub const VERSION: u16 = 8;
 
 /// Why a join with version `theirs` is refused, for its user to read.
 pub fn version_refusal(theirs: u16) -> Option<&'static [u8]> {
@@ -56,7 +57,6 @@ pub struct HostCore {
     base: Vec<u8>,
     log: Vec<Message>,
     live: Live,
-    sheets: Sheets,
     next_peer: u16,
     session_name: Option<Vec<u8>>,
 }
@@ -75,7 +75,6 @@ impl HostCore {
             base,
             log: Vec::new(),
             live: Live::default(),
-            sheets: Sheets::default(),
             next_peer: 1,
             session_name: None,
         }
@@ -128,6 +127,16 @@ impl HostCore {
                     break;
                 }
             }
+        }
+        out
+    }
+
+    /// The host closes the drawing: everybody hears so, behind all that was drawn, and keeps what is there.
+    pub fn end(&mut self) -> Vec<Output> {
+        let mut out = Vec::new();
+        for conn in self.connections.keys().copied().collect::<Vec<_>>() {
+            Self::frame(conn, Message::Bye, &mut out);
+            self.disconnect(conn, b"disconnected", true, &mut out);
         }
         out
     }
@@ -366,14 +375,13 @@ impl HostCore {
         });
     }
 
-    fn refusal(&mut self, peer: u8, op: &DrawOp) -> Option<&'static [u8]> {
+    fn refusal(&self, peer: u8, op: &DrawOp) -> Option<&'static [u8]> {
         if !op.valid() {
             return Some(b"invalid-coords");
         }
         if *op == DrawOp::Undo && self.live.depth(peer) == 0 {
             return Some(b"nothing-to-undo");
         }
-        // The rest of what was for a drawing that somebody else's new one replaced.
-        (!self.sheets.takes(peer, op)).then_some(REPLACED)
+        None
     }
 }
