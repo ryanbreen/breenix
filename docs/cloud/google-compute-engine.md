@@ -137,7 +137,7 @@ The first sync after a new image is one with `--commit`, as the image does not s
 are from. The machine keeps a record from then on. A sync sends the files that differ, and changes `/bin`, `/sbin`,
 `/lib`, and `/usr` alone, besides its record in `/var/lib/btest`. It leaves `/etc`, `/home`, `/root`, the rest of
 `/var`, and `/usr/local` as they are, so what the machine is there for, such as its services, a web site, or
-certificates, stays. It also leaves out what the image leaves out (`scripts/cloud/left_out.py`): the test programs, and
+certificates, stays. Only an sshd brings a file of `/etc`: `sshd_config`, to a machine that has none. It also leaves out what the image leaves out (`scripts/cloud/left_out.py`): the test programs, and
 `/usr/share/factory`, which on this machine has its own accounts.
 
 **The kernel** comes with `update-kernel`, and a restart:

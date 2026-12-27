@@ -1,0 +1,4 @@
+# Public keys only, and never root: sshd allows passwords, and root with a key, unless this file says no.
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitRootLogin no

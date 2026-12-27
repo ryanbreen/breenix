@@ -90,7 +90,7 @@ shipped. That history is the v1 `bshrc` and `hotkeys.conf` below, the two later
 `bshrc` files that set `HOSTNAME`, and the 11 distinct service tables main shipped before the record existed on persistent
 roots (`libs/libbreenix/src/legacy_etc/shipped`, SHA-256 rows taken from the
 7 commits that changed `libs/libbreenix/src/service-tables/`). A local edit
-is preserved with a `.factory` sibling. A sibling name that holds anything
+is preserved with a `.factory` sibling, and a file larger than 1 MiB is always one. A sibling name that holds anything
 but the previous recorded default stays as it is, and the new default goes
 to the first free `.factory.N`. Scratch copies take fresh names too. The
 administrator can review the siblings; the installer does not infer an old
@@ -103,8 +103,11 @@ follow the rule above: an unchanged default takes the new image's bytes, and
 a local edit stays, with a `.factory` sibling and an
 `[etc-reconcile] kept local /etc/<file>` line on the console. A paired
 flash's uncommitted trial stages those changes under `/run/breenix/etc` and
-leaves `/etc` untouched until its pair commits
+leaves the files of `/etc` untouched until its pair commits
 (`docs/metal/paired-generations.md`, section 5).
+
+`/etc/ssh/sshd_config` is no factory file. Init adds it where it is missing, before all of this and straight to
+`/etc`, on a trial too, because without it sshd allows passwords, and root with a key.
 
 The standalone `/sbin/etc-reconcile` command reconciles configuration without
 clearing live `/tmp` or `/run` contents. The users suite performs the same

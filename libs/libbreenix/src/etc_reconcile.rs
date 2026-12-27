@@ -9,6 +9,9 @@ use crate::{accounts::policy, crypto::sha256::sha256};
 
 const RECORD: &str = ".breenix-factory";
 const SERVICES: &str = "breenix/services";
+/// The settings of sshd, under the root, and what an image has there.
+const SSHD: &str = "etc/ssh/sshd_config";
+const SSHD_DEFAULT: &[u8] = include_bytes!("ssh/sshd_config");
 /// Where a paired flash's trial keeps the /etc changes it would make until
 /// its pair commits (docs/metal/paired-generations.md section 5). Init's boot
 /// work empties /run (`clear_volatile`), so a rollback finds /etc as CURRENT
@@ -71,9 +74,11 @@ fn digest(bytes: &[u8]) -> String {
     sha256(bytes).iter().map(|b| format!("{:02x}", b)).collect()
 }
 fn sync(path: &Path) -> Result<()> { io(File::open(path).and_then(|f| f.sync_all()), path) }
+/// The largest default. A larger file in /etc is a local edit.
+const MAX_DEFAULT: u64 = 1024 * 1024;
 fn regular(path: &Path) -> Result<Vec<u8>> {
     let meta = io(fs::symlink_metadata(path), path)?;
-    if !meta.is_file() || meta.len() > 1024 * 1024 {
+    if !meta.is_file() || meta.len() > MAX_DEFAULT {
         return Err(format!("{}: expected a bounded regular factory file", path.display()));
     }
     io(fs::read(path), path)
@@ -82,14 +87,14 @@ fn regular(path: &Path) -> Result<Vec<u8>> {
 /// The image's /etc/resolv.conf is one.
 const LINK: u32 = 0o120000;
 /// A default or a file in /etc: its bytes and permissions, or a link's target and [`LINK`].
-/// None for any other kind.
+/// None for any other kind, and for a file larger than any default.
 fn read_kind(path: &Path) -> Result<Option<(Vec<u8>, u32)>> {
     use std::os::unix::ffi::OsStringExt;
     let meta = io(fs::symlink_metadata(path), path)?;
     if meta.file_type().is_symlink() {
         return Ok(Some((io(fs::read_link(path), path)?.into_os_string().into_vec(), LINK)));
     }
-    if !meta.is_file() { return Ok(None); }
+    if !meta.is_file() || meta.len() > MAX_DEFAULT { return Ok(None); }
     Ok(Some((regular(path)?, meta.mode() & 0o7777)))
 }
 /// What the record holds for a default. A link and a file with its target as text differ.
@@ -130,7 +135,7 @@ fn walk(path: &Path, prefix: &str, files: &mut BTreeMap<String, (Vec<u8>, u32)>)
         let meta = io(fs::symlink_metadata(&child), &child)?;
         if meta.is_dir() { walk(&child, &relative, files)?; }
         else {
-            let default = read_kind(&child)?.ok_or_else(|| format!("{}: expected a factory file or link", child.display()))?;
+            let default = read_kind(&child)?.ok_or_else(|| format!("{}: expected a bounded factory file or link", child.display()))?;
             files.insert(relative, default);
         }
     }
@@ -229,7 +234,6 @@ impl Writer<'_> {
                 if self.create(&path, bytes, mode)? { return Ok(()); }
                 continue;
             }
-            if io(fs::symlink_metadata(&path), &path)?.len() > 1024 * 1024 { continue; }
             let Some((occupant, kind)) = read_kind(&path)? else { continue };
             let occupant = fingerprint(&occupant, kind);
             if occupant == fingerprint(bytes, mode) { return Ok(()); }
@@ -436,8 +440,21 @@ fn trial(root: &Path, booted: &str) -> bool {
     fs::read(flash.join("committed")).ok().as_deref() != Some(format!("{token}\n").as_bytes())
 }
 
+/// Give a machine without settings for sshd the image's: sshd allows passwords, and root with a key,
+/// where no file says no. One that is there stays. A trial writes it to /etc too, because sshd reads no
+/// stage, and with this file the sshd of CURRENT lets nobody in whom it kept out before.
+pub fn sshd_settings(root: &Path) -> Result<()> {
+    if exists(&root.join(SSHD))? { return Ok(()); }
+    let mut checkpoint = || Ok(());
+    let mut writer = Writer(&mut checkpoint);
+    let path = writer.parents(root, SSHD, true)?;
+    writer.create(&path, SSHD_DEFAULT, 0o644).map(drop)
+}
+
 /// Init's boot work on /etc, /run and /tmp. `layout` is the text of layout.tsv.
 pub fn prepare(root: &Path, layout: &str) -> Result<Report> {
+    // First, because init starts sshd even if something below fails.
+    sshd_settings(root)?;
     // A writable persistent root keeps its own layout metadata and accounts,
     // and its /etc outlives each image. Its factory files follow the same
     // rule as any root: unchanged defaults take the new image's, and local
@@ -478,6 +495,7 @@ pub fn prepare(root: &Path, layout: &str) -> Result<Report> {
 /// Reconcile configuration without clearing live runtime state. This is also
 /// the public etc-reconcile command's entry point after an administrator edit.
 pub fn reconcile_selected(root: &Path) -> Result<Report> {
+    sshd_settings(root)?;
     selected(root, true)
 }
 
@@ -603,15 +621,39 @@ mod tests {
 
     #[test]
     fn a_machine_without_settings_for_sshd_gets_them_and_its_own_stay() {
+        let tree = persistent_tree("next", include_bytes!("service-tables/x86_64"));
+        fs::remove_file(tree.0.join(SSHD)).unwrap();
+        // A trial too, whose sshd runs on after the commit.
+        arm(&tree, "gen-next", false);
+        assert!(prepare(&tree.0).unwrap().staged);
+        assert_eq!(tree.read(SSHD), SSHD_DEFAULT);
+        assert_eq!(fs::metadata(tree.0.join(SSHD)).unwrap().mode() & 0o7777, 0o644);
+        tree.put(SSHD, b"Port 2022\n");
+        prepare(&tree.0).unwrap();
+        assert_eq!(tree.read(SSHD), b"Port 2022\n");
+        // Also where the rest of the work fails.
+        fs::remove_file(tree.0.join(SSHD)).unwrap();
+        fs::remove_dir(tree.0.join("tmp")).unwrap();
+        tree.put("tmp", b"");
+        assert!(prepare(&tree.0).is_err());
+        assert_eq!(tree.read(SSHD), SSHD_DEFAULT);
+    }
+
+    #[test]
+    fn a_local_file_larger_than_any_default_stays_and_holds_up_no_other() {
         let tree = Tree::new();
-        for name in ["etc/ssh", "usr/share/factory/etc/ssh"] { fs::create_dir(tree.0.join(name)).unwrap(); }
-        tree.factory("ssh/sshd_config", b"PermitRootLogin no\n");
+        for name in ["hosts", "later"] { tree.factory(name, b"old"); }
         tree.apply("old");
-        assert_eq!(tree.read("etc/ssh/sshd_config"), b"PermitRootLogin no\n");
-        tree.put("etc/ssh/sshd_config", b"Port 2022\n");
-        tree.factory("ssh/sshd_config", b"new");
-        tree.apply("new");
-        assert_eq!(tree.read("etc/ssh/sshd_config"), b"Port 2022\n");
+        let blocked = b"0.0.0.0 ads.example\n".repeat(60_000);
+        tree.put("etc/hosts", &blocked);
+        for name in ["hosts", "later"] { tree.factory(name, b"new"); }
+        assert_eq!(reconcile(&tree.0, "new", &mut || Ok(())).unwrap().conflicts, ["hosts"]);
+        assert_eq!(tree.read("etc/later"), b"new");
+        assert_eq!(tree.read("etc/hosts.factory"), b"new");
+        // An image without the default leaves it too.
+        fs::remove_file(tree.0.join("usr/share/factory/etc/hosts")).unwrap();
+        tree.apply("later");
+        assert!(tree.read("etc/hosts") == blocked);
     }
 
     #[test]
@@ -780,10 +822,11 @@ mod tests {
     /// mounted read-write, with the image's factory tree and identity.
     fn persistent_tree(generation: &str, table: &[u8]) -> Tree {
         let tree = Tree::new();
-        for name in ["proc", "etc/breenix", "usr/share/factory/etc/breenix"] { fs::create_dir_all(tree.0.join(name)).unwrap(); }
+        for name in ["proc", "etc/breenix", "etc/ssh", "usr/share/factory/etc/breenix"] { fs::create_dir_all(tree.0.join(name)).unwrap(); }
         tree.put("proc/mounts", format!("gen-{generation} / breenfs rw,relatime 0 0\n").as_bytes());
         tree.put("usr/share/factory/generation", format!("{generation}\n").as_bytes());
         tree.factory(SERVICES, table);
+        tree.put(SSHD, b"Port 22\n");
         tree
     }
     fn service(tree: &Tree, name: &str) -> Option<crate::services::Service> {

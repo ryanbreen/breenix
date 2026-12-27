@@ -1127,7 +1127,7 @@ modes, symlinks and hard links within `/usr`. The installed `/usr/share/factory`
 stay in place so older init binaries continue to see the same factory defaults. The selected root keeps its
 `/usr/lib/breenix/rust-current` file in place. Use a build whose installer supports that preservation.
 The installer reports completion after a directory barrier. The ESP slots, `/bin`, `/sbin`, the rest of the system tree and the
-home partition are outside the replacement.
+home partition are outside the replacement, except that a system without `/etc/ssh/sshd_config` gets the image's.
 An interruption during publication can leave a partially replaced `/usr`. Repeat the same explicit
 replacement from the test image before starting a persistent session.
 
@@ -1159,8 +1159,10 @@ The persistent install runs sshd on port 22 and no telnetd: x86 images start no 
   `~/.ssh/authorized_keys`. The file, `~/.ssh`, the home directory and each directory above it must be owned by root
   or the account and not writable by group or others, and a symbolic link is refused. Key options are not
   implemented, so a line that carries them is ignored. An unknown user is refused. There is no login with a password
-  or as root (an account with uid 0), because `/etc/ssh/sshd_config` says so. An installed machine that has no such
-  file gets it from `/usr/share/factory/etc` at its next start, and one that is there is never written over.
+  or as root (an account with uid 0), because `/etc/ssh/sshd_config` says so. A machine that has no such file
+  gets the image's before a new sshd can run there: from init at each start, a paired flash's trial included, and
+  from `--replace-usr` and `bdev sync-userland`, which bring an sshd to an older init. One that is there is never
+  written over.
 - **Sessions** run as the account: sshd sets its supplementary groups, gid and uid, confirms that root cannot be
   regained, then starts the account's shell as a login shell in its home with `HOME`, `USER`, `LOGNAME`, `SHELL`,
   `PATH` and the client's `TERM`.

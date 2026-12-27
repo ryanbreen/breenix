@@ -1358,6 +1358,26 @@ fn a_link_of_the_box_s_own_to_a_shipped_program_stays_and_follows_it() {
 }
 
 #[test]
+fn an_sshd_brings_its_settings_to_a_box_that_has_none() {
+    let fixture = Fixture::new();
+    let settings = fixture.path("box/etc/ssh/sshd_config");
+    let send = |program: &str, text: &str| {
+        let wanted = Tree::from([fixture.built(program, text, "755")]);
+        fixture.with(|live| sync_to(&fixture, live, text, 1, &wanted).unwrap());
+    };
+    send("usr/bin/teapot", "first");
+    assert!(!settings.exists());
+    send("usr/sbin/sshd", "second");
+    let text = fs::read_to_string(&settings).unwrap();
+    assert!(text.contains("\nPasswordAuthentication no\n") && text.contains("\nPermitRootLogin no\n"));
+    assert_eq!(settings.metadata().unwrap().mode() & 0o7777, 0o644);
+    assert_eq!(fs::read_dir(settings.parent().unwrap()).unwrap().count(), 1);
+    fs::write(&settings, "Port 2022\n").unwrap();
+    send("usr/sbin/sshd", "third");
+    assert_eq!(fs::read_to_string(&settings).unwrap(), "Port 2022\n");
+}
+
+#[test]
 fn a_whole_sync_takes_an_old_image_s_busybox_off_the_box() {
     let fixture = Fixture::new();
     let corpus = "usr/libexec/breenix/libc/bin";

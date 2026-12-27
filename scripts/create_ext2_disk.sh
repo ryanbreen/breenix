@@ -321,6 +321,7 @@ if [[ "$(uname)" == "Darwin" && "${BREENIX_REPRODUCIBLE_EXT2:-0}" != 1 ]]; then
         -v "$PROJECT_ROOT/userspace/programs/share/syslog.conf:/syslog.conf:ro" \
         -v "$PROJECT_ROOT/userspace/commands/demos/scripts:/demos:ro" \
         -v "$PROJECT_ROOT/libs/libbreenix/src/layout.tsv:/layout.tsv:ro" \
+        -v "$PROJECT_ROOT/libs/libbreenix/src/ssh/sshd_config:/ssh/sshd_config:ro" \
         -v "$PROJECT_ROOT/libs/libbreenix/src/service-tables:/service-tables:ro" \
         -v "$PROJECT_ROOT/libs/libbreenix/src/sysctl.d:/sysctl.d:ro" \
         -v "$GENERATION_RECORD:/generation-record:ro" \

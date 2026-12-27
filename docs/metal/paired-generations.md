@@ -525,10 +525,12 @@ route and stops.
 - Changes made on the new pair stay in the new generation.
 - Shared state is not generation content (design section 6, step 5), so it keeps whatever the trial session wrote:
   `/etc`, `/var`, `/opt`, `/srv`, `/root`, `/tmp` and `/run`. Old credentials do not come back.
-  `etc-reconcile` itself changes no file in `/etc` on a trial. It stages
+  `etc-reconcile` itself changes no file in `/etc` on a trial. It adds one that is missing,
+  `/etc/ssh/sshd_config`: sshd reads no stage, and with that file the sshd of CURRENT lets nobody in whom it kept
+  out before. It stages
   the factory files the trial would install, replace or put beside a local edit under `/run/breenix/etc`, and the
   trial's init reads its service table from there. Init's boot work empties `/run` on a persistent root, in this
-  pair and in CURRENT at 4c321710 alike, so a rollback at any moment finds `/etc` as CURRENT left it.
+  pair and in CURRENT at 4c321710 alike, so a rollback at any moment finds `/etc` as CURRENT left it, but for that file.
   <!-- claim-lint:ok: clear_volatile in libs/libbreenix/src/etc_reconcile.rs prepare(), present at 4c321710 too; test a_trial_keeps_its_etc_changes_private_until_its_pair_commits -->
   The trial is the boot of the root that `/root/.breenix-flash/manifest`
   names while `committed` does not hold that manifest's token. The first boot of that root after a durable

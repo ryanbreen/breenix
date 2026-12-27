@@ -224,12 +224,8 @@ services:       files
 ethers:         files
 rpc:            files
 SWITCH
-cat > "$root/etc/ssh/sshd_config" <<'SSHD'
-# Public keys only, and never root: sshd allows passwords, and root with a key, unless this file says no.
-PasswordAuthentication no
-KbdInteractiveAuthentication no
-PermitRootLogin no
-SSHD
+# A machine that has none gets the same text from init, and from what brings it an sshd (etc_reconcile.rs).
+cp "${table%/*}/ssh/sshd_config" "$root/etc/ssh/sshd_config"
 # shells(5): every shell of the image, by each of its names.
 for name in sh bash psh ash bsh; do
     for shell in "bin/$name" "usr/bin/$name"; do
@@ -270,9 +266,6 @@ done < "$table" | xargs -0 -n 2 -P 6 chmod
 # Defaults contain no generated test credentials or per-boot intent.
 cp -a "$root/etc/." "$root/usr/share/factory/etc/"
 rm -rf "$root/usr/share/factory/etc/breenix" "$root/usr/share/factory/etc/ssh"
-mkdir "$root/usr/share/factory/etc/ssh"
-# An installed machine that has no settings for sshd gets these at its next start (etc_reconcile.rs).
-cp -p "$root/etc/ssh/sshd_config" "$root/usr/share/factory/etc/ssh/sshd_config"
 # The service table is a factory default that reconciliation installs and updates.
 if [ -f "$root/etc/breenix/services" ]; then
     mkdir "$root/usr/share/factory/etc/breenix"
