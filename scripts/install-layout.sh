@@ -180,7 +180,7 @@ if [ -f "$root/usr/libexec/breenix/rust-std-child_test" ]; then
         ln "$root/usr/libexec/breenix/rust-std-child_test" "$root/usr/libexec/breenix/rust-std-child_test$(printf '\377')"
     fi
 fi
-printf 'root:!:::::::\nnobody:*:::::::\ngreeter:*:::::::\nsshtest:!:::::::\n' > "$root/etc/shadow"
+printf 'root:!:::::::\nwww-data:*:::::::\nnobody:*:::::::\ngreeter:*:::::::\nsshtest:!:::::::\n' > "$root/etc/shadow"
 # The users suite's fixture accounts (docs/users/design.md, section 6): test images
 # only, with locked passwords. Their homes sit beside the other test credentials in
 # /etc/breenix, which the persistent install leaves behind with these lines.
@@ -208,7 +208,28 @@ root ALL=(ALL:ALL) ALL
 @includedir /etc/sudoers.d
 SUDOERS
 printf 'UMASK 022\nROOT_LOGIN no\nFAIL_DELAY 2\nLOGIN_RETRIES 1\n' > "$root/etc/login.defs"
-printf '/bin/sh\n/bin/bsh\n' > "$root/etc/shells"
+# nsswitch.conf(5): what this system's C library does. It knows the machine's own
+# name, also one that hostname(1) or DHCP gave it, as nss-myhostname does.
+cat > "$root/etc/nsswitch.conf" <<'SWITCH'
+passwd:         files
+group:          files
+shadow:         files
+gshadow:        files
+
+hosts:          files myhostname dns
+networks:       files
+
+protocols:      files
+services:       files
+ethers:         files
+rpc:            files
+SWITCH
+# shells(5): every shell of the image, by each of its names.
+for name in sh bash psh ash bsh; do
+    for shell in "bin/$name" "usr/bin/$name"; do
+        [ ! -e "$root/$shell" ] || printf '/%s\n' "$shell"
+    done
+done > "$root/etc/shells"
 cat >> "$root/etc/group" <<'GROUPS'
 adm:x:4:
 tty:x:5:

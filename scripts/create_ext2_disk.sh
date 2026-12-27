@@ -351,18 +351,20 @@ if [[ "$(uname)" == "Darwin" && "${BREENIX_REPRODUCIBLE_EXT2:-0}" != 1 ]]; then
 
             # Create /etc with passwd and group for libc getpwuid/getgrgid
             mkdir -p /mnt/ext2/etc
-            printf "127.0.0.1 localhost\n::1 localhost\n" > /mnt/ext2/etc/hosts
+            printf "127.0.0.1 localhost\n127.0.1.1 breenix\n::1 localhost\n" > /mnt/ext2/etc/hosts
             # The name servers and search domains of DHCP and of IPv6 routers.
             ln -s /proc/net/pnp /mnt/ext2/etc/resolv.conf
             printf "http 80/tcp www\nhttps 443/tcp\ndomain 53/tcp\ndomain 53/udp\nssh 22/tcp\n" > /mnt/ext2/etc/services
             cat > /mnt/ext2/etc/passwd << PASSWD
 root:x:0:0:root:/root:/bin/bsh
+www-data:x:33:33:www-data:/var/www:/usr/sbin/nologin
 nobody:x:65534:65534:nobody:/nonexistent:/bin/false
 greeter:x:101:101:greeter:/nonexistent:/bin/nologin
 sshtest:x:2000:2000:sshtest:/etc/breenix/test-ssh/home:/bin/sh
 PASSWD
             cat > /mnt/ext2/etc/group << GROUP
 root:x:0:
+www-data:x:33:
 nobody:x:65534:
 greeter:x:101:
 sshtest:x:2000:
@@ -689,18 +691,20 @@ else
 
     # Create /etc with passwd and group for libc getpwuid/getgrgid
     mkdir -p "$MOUNT_DIR/etc"
-    printf '127.0.0.1 localhost\n::1 localhost\n' > "$MOUNT_DIR/etc/hosts"
+    printf '127.0.0.1 localhost\n127.0.1.1 breenix\n::1 localhost\n' > "$MOUNT_DIR/etc/hosts"
     # The name servers and search domains of DHCP and of IPv6 routers.
     ln -s /proc/net/pnp "$MOUNT_DIR/etc/resolv.conf"
     printf 'http 80/tcp www\nhttps 443/tcp\ndomain 53/tcp\ndomain 53/udp\nssh 22/tcp\n' > "$MOUNT_DIR/etc/services"
     cat > "$MOUNT_DIR/etc/passwd" << PASSWD
 root:x:0:0:root:/root:/bin/bsh
+www-data:x:33:33:www-data:/var/www:/usr/sbin/nologin
 nobody:x:65534:65534:nobody:/nonexistent:/bin/false
 greeter:x:101:101:greeter:/nonexistent:/bin/nologin
 sshtest:x:2000:2000:sshtest:/etc/breenix/test-ssh/home:/bin/sh
 PASSWD
     cat > "$MOUNT_DIR/etc/group" << GROUP
 root:x:0:
+www-data:x:33:
 nobody:x:65534:
 greeter:x:101:
 sshtest:x:2000:

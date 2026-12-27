@@ -455,16 +455,18 @@ pub fn prepare(root: &Path, layout: &str) -> Result<Report> {
         if row.len() != 5 || !matches!(row[0], "dir" | "file") { continue; }
         let path = root.join(row[1]);
         let mode = u32::from_str_radix(row[2], 8).map_err(|_| "invalid layout mode")?;
+        let id = |column: usize| row[column].parse::<u32>().map(Some).map_err(|_| "invalid layout owner");
+        let (uid, gid) = (id(3)?, id(4)?);
         if row[0] == "dir" {
             if !exists(&path)? { io(fs::create_dir(&path), &path)?; }
             if !io(fs::symlink_metadata(&path), &path)?.is_dir() { return Err("layout directory is not a directory".into()); }
             io(fs::set_permissions(&path, fs::Permissions::from_mode(mode)), &path)?;
-            io(std::os::unix::fs::chown(&path, Some(0), Some(0)), &path)?;
+            io(std::os::unix::fs::chown(&path, uid, gid), &path)?;
         } else if row[1].starts_with("var/") {
             if !exists(&path)? { io(OpenOptions::new().write(true).create_new(true).mode(mode).open(&path), &path)?; }
             if !io(fs::symlink_metadata(&path), &path)?.is_file() { return Err("layout log is not a regular file".into()); }
             io(fs::set_permissions(&path, fs::Permissions::from_mode(mode)), &path)?;
-            io(std::os::unix::fs::chown(&path, Some(0), Some(4)), &path)?;
+            io(std::os::unix::fs::chown(&path, uid, gid), &path)?;
         }
     }
     clear_volatile(root)?;

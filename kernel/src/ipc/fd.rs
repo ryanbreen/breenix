@@ -16,6 +16,8 @@ use spin::Mutex;
 pub const MAX_FDS: usize = 4096;
 /// Slab-backed initial capacity; larger descriptor numbers grow on allocation.
 pub const INITIAL_FDS: usize = 256;
+/// The soft limit that a program starts with (RLIMIT_NOFILE), as on Debian.
+pub const DEFAULT_LIMIT: usize = 1024;
 
 /// Standard file descriptor numbers
 pub const STDIN: i32 = 0;
@@ -1449,7 +1451,7 @@ impl FdTableInner {
     fn try_empty() -> Result<Self, i32> {
         Ok(Self {
             fds: FdSlots::try_empty_initial()?,
-            allocation_limit: INITIAL_FDS,
+            allocation_limit: DEFAULT_LIMIT,
             reserved: Vec::new(),
         })
     }
