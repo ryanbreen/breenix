@@ -5,6 +5,7 @@
 use super::{canvas::textures::Paint, easel::{of, plain, Easel, Spot, PIXEL}, text::Faces};
 use libcollab::wire::{Area, DrawOp};
 
+#[path = "mars.rs"] mod mars;
 #[path = "saturn.rs"] mod saturn;
 
 pub struct Template {
@@ -19,7 +20,7 @@ impl Template {
         easel.into_ops()
     }
 }
-pub const TEMPLATES: [Template; 11] = [
+pub const TEMPLATES: [Template; 12] = [
     Template { name: "Volcano", draw: volcano },
     Template { name: "Slime Monster", draw: monster },
     Template { name: "Rocket", draw: rocket },
@@ -30,6 +31,7 @@ pub const TEMPLATES: [Template; 11] = [
     Template { name: "Haunted House", draw: haunted },
     Template { name: "Comic Book", draw: comic },
     Template { name: "Saturn Night", draw: saturn::night },
+    Template { name: "Mars", draw: mars::desert },
     Template { name: "Color Me In", draw: outlines },
 ];
 
@@ -624,4 +626,29 @@ fn outlines(e: &mut Easel) {
     e.at(620, 158, 100).turn(-12).blob(&[(-4, -8), (-52, -50), (-80, -20), (-52, 4), (-70, 34), (-34, 44), (-4, 12)], paper).blob(&[(4, -8), (52, -50), (80, -20), (52, 4), (70, 34), (34, 44), (4, 12)], paper);
     e.disc((-50, -18), 11, paper).disc((50, -18), 11, paper).disc((-38, 24), 8, paper).disc((38, 24), 8, paper).oval((0, 2), (7, 30), paper).no_pen();
     e.curve(&[(-2, -26), (-10, -44), (-22, -50)], 4, plain(0)).curve(&[(2, -26), (10, -44), (22, -50)], 4, plain(0));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{super::scene::Drawing, *};
+
+    /// All of Mars is paper, that no press takes. The sky and the ground have gone over into the paper's one color where the
+    /// picture ends, so that nobody finds an edge there.
+    #[test]
+    fn mars_is_paper_and_has_no_edge_on_it() {
+        let faces = Faces::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../fonts"));
+        let mars = TEMPLATES.iter().find(|t| t.name == "Mars").unwrap();
+        for (w, h) in [(300, 200), (584, 520), (1148, 654)] {
+            let mut drawing = Drawing::default();
+            for op in mars.ops(Area::new(0, 0, w, h), &faces) { drawing.act_alone(&op); }
+            for (x, y) in [(w / 5, h / 5), (w / 2, h / 2), (w / 12, h * 9 / 10)] { assert!(drawing.shows((x, y), 6).is_none(), "{x}, {y} of {w}x{h}"); }
+            let all = drawing.used().unwrap();
+            assert!(all.x < -w / 2 && all.y < 0 && all.x + all.w > w * 3 / 2 && all.y + all.h > h, "{all:?} of {w}x{h}");
+            let seen = drawing.part(all.wider(1));
+            let (w, h) = seen.dimensions();
+            let dust = seen.color(0, 0);
+            let edge = (1..w - 1).flat_map(|x| [(x, 1), (x, h - 2)]).chain((1..h - 1).flat_map(|y| [(1, y), (w - 2, y)]));
+            for (x, y) in edge { assert!(seen.color(x, y).iter().zip(dust).all(|(a, b)| a.abs_diff(b) <= 4), "{:?} on {dust:?} at {x}, {y} of {w}x{h}", seen.color(x, y)); }
+        }
+    }
 }

@@ -44,11 +44,16 @@ enum Part {
     Ring(f32, f32, f32, f32),
     /// A burst of noise: its middle, strength, and seconds, and how narrow it is.
     Puff(f32, f32, f32, f32),
+    /// A fat bubble that comes up through something thick: its pitch at first, its strength, the seconds until it pops, and
+    /// the octaves that it climbs by then. A smaller one is higher and pops sooner.
+    Blub(f32, f32, f32, f32),
 }
-use Part::{Puff, Ring};
+use Part::{Blub, Puff, Ring};
+/// How long a pop takes to fall to a third, how much louder it is than its bubble, and the octaves a second that it climbs.
+const POP: (f32, f32, f32) = (0.005, 1.2, 50.0);
 /// Parts that lie along the way: so many pixels apart, from by chance (0) to evenly (1), how strong, and how many
-/// octaves the pitch of one may differ from another's, or the notes there are.
-struct Grain { every: f32, even: f32, level: f32, apart: f32, notes: &'static [f32], parts: &'static [Part] }
+/// octaves the pitch of one may differ from another's and a fast hand adds to it, or the notes there are.
+struct Grain { every: f32, even: f32, level: f32, apart: f32, climb: f32, notes: &'static [f32], parts: &'static [Part] }
 /// What holds fast and slips, over and over: how often a second, how strong, how many pixels from one spell of it to
 /// the next, and what each slip sets off.
 struct Creak { hz: f32, level: f32, every: f32, parts: &'static [Part] }
@@ -68,7 +73,7 @@ struct Stuff {
     lands: &'static [Part],
 }
 const NOTHING: Stuff = Stuff { loud: 1.0, bands: &[], teeth: (20.0, 0.0), grains: &[], creak: None, slosh: None, lands: &[] };
-const GRAIN: Grain = Grain { every: 20.0, even: 0.0, level: 1.0, apart: 0.0, notes: &[], parts: &[] };
+const GRAIN: Grain = Grain { every: 20.0, even: 0.0, level: 1.0, apart: 0.0, climb: 0.0, notes: &[], parts: &[] };
 
 fn stuff(sound: Sound) -> &'static Stuff {
     match sound {
@@ -138,7 +143,7 @@ fn stuff(sound: Sound) -> &'static Stuff {
         // A little marimba: five notes that go together in any order.
         Sound::Dots => &Stuff {
             loud: 0.75,
-            grains: &[Grain { every: 42.0, even: 0.75, level: 2.0, apart: 0.0, notes: &[0.75, 0.84, 1.0, 1.12, 1.26, 1.5, 1.68], parts: &[Ring(620.0, 1.0, 0.05, 0.0), Ring(2470.0, 0.2, 0.012, 0.0)] }],
+            grains: &[Grain { every: 42.0, even: 0.75, level: 2.0, notes: &[0.75, 0.84, 1.0, 1.12, 1.26, 1.5, 1.68], parts: &[Ring(620.0, 1.0, 0.05, 0.0), Ring(2470.0, 0.2, 0.012, 0.0)], ..GRAIN }],
             lands: &[Ring(465.0, 2.2, 0.07, 0.0), Ring(1860.0, 0.4, 0.014, 0.0)], ..NOTHING
         },
         // Many dry blades.
@@ -170,17 +175,17 @@ fn stuff(sound: Sound) -> &'static Stuff {
             slosh: Some(Slosh { swing: 7.5, loss: 0.45, bend: 0.5, level: 0.8 }),
             lands: &[Ring(105.0, 1.9, 0.1, 5.0), Ring(215.0, 1.4, 0.075, 5.0), Puff(190.0, 1.1, 0.06, 1.0)], ..NOTHING
         },
-        // Wet and stretchy: narrow bands that the sloshing bends, and bubbles that pop.
+        // Thick and wet: fat bubbles and small ones that climb and pop, over a gurgle that the sloshing bends.
         Sound::Slime => &Stuff {
-            loud: 0.9,
-            bands: &[Band { hz: 480.0, climb: 0.35, q: 8.0, level: 0.75 }, Band { hz: 1180.0, climb: 0.45, q: 10.0, level: 0.5 }],
-            teeth: (30.0, 0.75),
+            loud: 0.45,
+            bands: &[Band { hz: 230.0, climb: 0.3, q: 5.0, level: 1.0 }, Band { hz: 460.0, climb: 0.4, q: 8.0, level: 0.3 }],
+            teeth: (26.0, 1.0),
             grains: &[
-                Grain { every: 32.0, level: 2.3, apart: 0.9, parts: &[Ring(640.0, 1.0, 0.032, 12.0)], ..GRAIN },
-                Grain { every: 33.0, level: 1.2, apart: 0.9, parts: &[Puff(1500.0, 1.0, 0.007, 4.0)], ..GRAIN },
+                Grain { every: 46.0, level: 2.7, apart: 0.6, climb: 0.35, parts: &[Blub(270.0, 1.0, 0.09, 1.3)], ..GRAIN },
+                Grain { every: 27.0, level: 1.7, apart: 0.7, climb: 0.35, parts: &[Blub(520.0, 1.0, 0.055, 1.1)], ..GRAIN },
             ],
-            slosh: Some(Slosh { swing: 13.0, loss: 0.3, bend: 1.1, level: 1.1 }),
-            lands: &[Ring(205.0, 2.6, 0.05, 11.0), Puff(620.0, 1.8, 0.035, 3.0), Ring(520.0, 0.9, 0.02, 16.0)], ..NOTHING
+            slosh: Some(Slosh { swing: 13.0, loss: 0.3, bend: 0.9, level: 1.1 }),
+            lands: &[Blub(170.0, 4.6, 0.1, 1.5), Puff(420.0, 2.0, 0.03, 3.0), Blub(430.0, 2.5, 0.14, 1.2)], ..NOTHING
         },
         // Paint that is poured out for a fill.
         Sound::Paint => &Stuff {
@@ -271,15 +276,24 @@ struct Mote {
 }
 impl Mote {
     fn new(part: Part, by: f32, level: f32, pan: f32) -> Self {
-        let (Ring(hz, own, ..) | Puff(hz, own, ..)) = part;
+        let (Ring(hz, own, ..) | Puff(hz, own, ..) | Blub(hz, own, ..)) = part;
+        let part = if let Blub(.., s, bend) = part { Blub(hz, own, s / by.powf(0.7), bend) } else { part };
         Self { part, hz: hz * by, level: level * own, now: 0.0, age: 0.0, grows: None, pan, turn: [1.0, 0.0], filter: Filter::default() }
     }
-    fn seconds(&self) -> f32 { let (Ring(_, _, s, _) | Puff(_, _, s, _)) = self.part; s }
+    fn seconds(&self) -> f32 { let (Ring(_, _, s, _) | Puff(_, _, s, _) | Blub(_, _, s, _)) = self.part; s }
     fn goes_on(&self) -> bool {
+        if let Blub(.., s, _) = self.part { return self.age < s + 7.0 * POP.0; }
         match self.grows { Some(long) => self.age < long + 0.012, None => self.age < self.seconds() * 7.0 }
     }
     /// How strong it is `age` seconds on.
     fn strength(&self, age: f32) -> f32 {
+        if let Blub(.., s, _) = self.part {
+            // It swells on its way up.
+            let part = age / s;
+            if part < 1.0 { let up = (part / 0.3).min(1.0); return up * up * (3.0 - 2.0 * up) * (0.6 + 0.4 * part); }
+            let pop = (age - s) / POP.0;
+            return POP.1 * (-pop).exp() * (7.0 - pop).clamp(0.0, 1.0);
+        }
         match self.grows {
             Some(long) if age < long => ((age - long) / self.seconds()).exp() * (age / 0.01).min(1.0),
             Some(long) => (1.0 - (age - long) / 0.012).max(0.0),
@@ -304,6 +318,19 @@ impl Mote {
                     self.now += by;
                     self.turn = [self.turn[0] * cos - self.turn[1] * sin, self.turn[0] * sin + self.turn[1] * cos];
                     let x = self.turn[1] * self.now;
+                    for (sum, side) in frame.iter_mut().zip(sides) { *sum += x * side; }
+                }
+            }
+            Blub(.., s, bend) => {
+                // Slowly at first, and then faster and faster.
+                let climbs = if self.age < s { 2.0 * bend * self.age / (s * s) } else { POP.2 };
+                self.hz = (self.hz * (climbs * TICK).exp2()).min(4000.0);
+                let (sin, cos) = (TAU * self.hz / RATE).sin_cos();
+                for frame in out {
+                    self.now += by;
+                    self.turn = [self.turn[0] * cos - self.turn[1] * sin, self.turn[0] * sin + self.turn[1] * cos];
+                    // With an octave in it, which makes it round.
+                    let x = self.turn[1] * (1.0 + 0.6 * self.turn[0]) * self.now;
                     for (sum, side) in frame.iter_mut().zip(sides) { *sum += x * side; }
                 }
             }
@@ -433,9 +460,11 @@ impl Rub {
             // By chance, as drops fall, or by the ruler.
             let chance = -(1.0 - random.part()).ln();
             *left = (grain.every * (chance + (1.0 - chance) * grain.even)).max(went);
-            let by = if grain.notes.is_empty() { (grain.apart * random.noise()).exp2() * tune } else { grain.notes[random.next() as usize % grain.notes.len()] * pitch };
+            let by = if grain.notes.is_empty() { (grain.apart * random.noise() + grain.climb * push).exp2() * tune } else { grain.notes[random.next() as usize % grain.notes.len()] * pitch };
             let strong = 1.0 - (1.0 - grain.even * 0.6) * 0.8 * random.part();
-            set_off(grain.parts, by, grain.level * strong * gain * (0.25 + 0.75 * push) * (speed / 40.0).min(1.0));
+            // Many bubbles that sound at once are not louder than one, so that each is still heard.
+            let crowd = if let [Blub(_, _, long, _)] = grain.parts { (speed * long / grain.every).max(1.0) } else { 1.0 };
+            set_off(grain.parts, by, grain.level * strong * gain * (0.25 + 0.75 * push) * (speed / 40.0).min(1.0) / crowd.sqrt());
         }
         if let Some(c) = &stuff.creak {
             let (until, spell, slip) = &mut self.creak;

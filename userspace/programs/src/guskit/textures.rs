@@ -67,7 +67,7 @@ impl Paint {
         match self.look() {
             Look::Still(shade) => shade(x, y, self.color),
             Look::Grain(shade) | Look::Spray(shade) => if bare(x, y) { tint(self.color, 150) } else { shade(x, y, self.color) },
-            Look::Moves(material) => materials::base(*material, self.color),
+            Look::Moves(material) => materials::held(*material, self.color),
         }
     }
     /// The color of an area filled with it that is seen from so far off that no pattern shows: the mean of it all.
@@ -97,7 +97,7 @@ impl Paint {
 /// The color of the outline round an area filled with `paint`: a darker shade of it, or on a color
 /// with no room below it a lighter one.
 pub fn edge(paint: Paint) -> Color {
-    deep(if paint.material() == 0 { paint.color } else { paint.fill(0, 0) }, 116)
+    deep(materials::base(paint.material(), paint.color), 116)
 }
 
 /// A well-mixed number for a place.

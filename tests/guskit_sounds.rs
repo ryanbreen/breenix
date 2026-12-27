@@ -29,6 +29,11 @@ fn drags(t: f32) -> [f32; 2] {
     let (a, b, c) = (ease(0.0, 0.85), ease(1.0, 1.75), ease(1.75, 2.6));
     [200.0 + 430.0 * a - 330.0 * b + 130.0 * c, 200.0 + 40.0 * (3.0 * a).sin() + 210.0 * b - 60.0 * c]
 }
+/// Where a hand is that drags something to and fro, at that many pixels a second in the middle of its way.
+fn sways(speed: f32) -> impl Fn(f32) -> [f32; 2] {
+    const FAR: f32 = 150.0;
+    move |t| { let turn = speed / FAR * t; [400.0 - FAR * turn.cos(), 300.0 + 0.2 * FAR * (2.0 * turn).sin()] }
+}
 struct Take { synth: Synth, out: Vec<[f32; 2]>, hands: Vec<Hand> }
 impl Take {
     fn new() -> Self { Self { synth: Synth::new(0x5EED), out: Vec::new(), hands: Vec::new() } }
@@ -65,6 +70,12 @@ fn dragged(sound: Sound) -> Take {
     take.play(1.0);
     take
 }
+fn swayed(sound: Sound, speed: f32) -> Take {
+    let mut take = Take::new();
+    take.moves(hand(sound, MIDDLE), 4.0, sways(speed));
+    take.play(0.6);
+    take
+}
 const MIDDLE: f32 = 12.0;
 /// A piece that is pulled, let go, and wobbles: `swing` radians a second, and `loss` of it a second.
 fn pulled(sound: Sound, swing: f32, loss: f32) -> Take {
@@ -93,6 +104,7 @@ fn once(cue: Cue) -> Take {
 fn all() -> Vec<(String, Take)> {
     let mut all: Vec<(String, Take)> = TOOLS.iter().map(|&(name, sound, size)| (name.into(), drawn(sound, size))).collect();
     all.extend(DRAGGED.iter().map(|&(name, sound)| (format!("drag-{name}"), dragged(sound))));
+    all.extend([("slow", 160.0), ("middle", 550.0), ("fast", 1500.0)].map(|(name, speed)| (format!("drag-slime-{name}"), swayed(Sound::Slime, speed))));
     all.push(("pull-slime".into(), pulled(Sound::Slime, 13.0, 1.3)));
     all.push(("pull-lava".into(), pulled(Sound::Lava, 7.5, 2.6)));
     for (name, sound) in DRAGGED { all.push((format!("lands-{name}"), once(lands(sound)))); }
