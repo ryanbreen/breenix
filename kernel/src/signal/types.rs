@@ -4,7 +4,7 @@ use super::constants::*;
 use crate::memory::slab::{SlabBox, SIGNAL_HANDLERS_SLAB};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, AtomicI8, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 /// Alternate signal stack configuration (matches Linux stack_t)
 ///
@@ -2195,6 +2195,8 @@ pub struct IntervalTimers {
     /// A thread of the process, by ID, which the scheduler's pass asks before
     /// it looks for one; 0 for none.
     pub member: AtomicU64,
+    /// System calls that are about to arm one of the timers.
+    pub arming: AtomicUsize,
 }
 
 impl IntervalTimers {
@@ -2210,8 +2212,14 @@ impl IntervalTimers {
         self.posix.try_disarm_all();
     }
 
+    /// Whether a timer is armed, or about to be. `arming` is read first: a
+    /// system call lowers it once its timer is armed, so one of the two shows.
     pub fn is_active(&self) -> bool {
-        self.real.is_active() || self.virtual_timer.is_active() || self.prof.is_active() || self.posix.is_active()
+        self.arming.load(Ordering::Acquire) != 0
+            || self.real.is_active()
+            || self.virtual_timer.is_active()
+            || self.prof.is_active()
+            || self.posix.is_active()
     }
 
     pub fn timer(&self, which: i32) -> &IntervalTimer {

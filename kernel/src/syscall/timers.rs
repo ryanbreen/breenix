@@ -166,10 +166,9 @@ fn timer_settime(id: i32, flags: u64, new_value: u64, old_value: u64) -> Result<
     let value = nanos(new[2], new[3])?;
     let caller = caller()?;
     let (old_value_ns, old_interval) =
-        caller.timers.posix.settime(id, flags, interval, value, &now(&caller.cpu))?;
-    if value != 0 {
-        crate::task::scheduler::register_signal_timers(&caller.timers, &caller.cpu)?;
-    }
+        crate::task::scheduler::change_signal_timers(&caller.timers, &caller.cpu, value != 0, || {
+            caller.timers.posix.settime(id, flags, interval, value, &now(&caller.cpu))
+        })??;
     if old_value != 0 {
         copy_to_user(old_value as *mut Itimerspec, &itimerspec(old_interval, old_value_ns))?;
     }

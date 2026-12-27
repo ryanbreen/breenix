@@ -105,7 +105,7 @@ pub mod time {
     }
 }
 
-/// Unarmed POSIX timers.
+/// POSIX timers without clocks, which count what is read of them.
 pub mod timers {
     use crate::signal::types::{SigInfo, ThreadSignals};
     use alloc::{sync::Arc, vec::Vec};
@@ -145,6 +145,13 @@ pub mod timers {
     #[derive(Default)]
     pub struct PosixTimers {
         pub due: spin::Mutex<Vec<(Option<u64>, u32)>>,
+        /// Timers that are not armed.
+        pub idle: core::sync::atomic::AtomicUsize,
+    }
+
+    std::thread_local! {
+        /// Timers read by looks through whole tables.
+        pub static TIMERS_READ: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
     }
 
     impl PosixTimers {
@@ -155,18 +162,27 @@ pub mod timers {
             self.due.lock().clear();
         }
         pub fn is_active(&self) -> bool {
-            self.armed() != 0
+            !self.due.lock().is_empty() || self.look()
         }
-        pub fn armed(&self) -> usize {
-            self.due.lock().len()
+        pub fn count(&self) -> usize {
+            self.due.lock().len() + self.idle.load(core::sync::atomic::Ordering::Relaxed)
         }
-        pub fn counts_cpu(&self) -> bool {
+        /// A look through the table as the kernel's makes one, which finds nothing.
+        fn look(&self) -> bool {
+            TIMERS_READ.set(TIMERS_READ.get() + self.count());
             false
         }
+        pub fn counts_cpu(&self) -> bool {
+            self.is_active() && self.look()
+        }
         pub fn next_check_ns(&self, _now: &Now) -> u64 {
+            self.look();
             u64::MAX
         }
         pub fn expire<'a>(&self, _now: &Now, mut pick: impl FnMut(Option<u64>, u32) -> Option<&'a ThreadSignals>) -> bool {
+            // One look for the due timers, and one to count the armed again.
+            self.look();
+            self.look();
             let mut due = false;
             for (thread, sig) in self.due.lock().drain(..) {
                 if let Some(recipient) = pick(thread, sig) {

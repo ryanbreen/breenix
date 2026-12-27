@@ -32,3 +32,45 @@ fn a_terminated_thread_keeps_its_first_fence_until_it_is_reclaimed() {
     retired.forget(&[5]);
     assert!(retired.is_empty());
 }
+
+/// The scheduler as far as the threads that wait for the last pin go.
+struct Scheduler {
+    unpinned_free: Vec<Box<Thread>>,
+}
+
+struct Thread {
+    wake: Option<Wake>,
+}
+
+struct Wake {
+    node: Node,
+}
+
+struct Node;
+
+impl Node {
+    fn is_pending(&self) -> bool {
+        false
+    }
+}
+
+mod wake_index {
+    pub fn unpinned() -> bool {
+        true
+    }
+}
+
+include!(concat!(env!("OUT_DIR"), "/unlinked_threads.rs"));
+
+/// A pass looks twice: for threads that a pin held back before, and again after
+/// it has added those it reclaimed.
+#[test]
+fn both_looks_of_a_pass_share_one_limit() {
+    let threads = |count| (0..count).map(|_| Box::new(Thread { wake: Some(Wake { node: Node }) }));
+    let mut scheduler = Scheduler { unpinned_free: threads(100).collect() };
+    let mut freed = Vec::new();
+    scheduler.collect_unlinked_threads(&mut freed);
+    scheduler.unpinned_free.extend(threads(FREED_BATCH));
+    scheduler.collect_unlinked_threads(&mut freed);
+    assert_eq!((freed.len(), scheduler.unpinned_free.len()), (FREED_BATCH, 100));
+}

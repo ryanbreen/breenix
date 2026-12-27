@@ -31,7 +31,8 @@ const SLOTS: usize = 512;
 
 /// What one pass does at most, counted in entries read: of the table, of the
 /// thread index, and `GROUP_WORK` for each armed group and `TIMER_WORK` for
-/// each of its POSIX timers. That is 512 groups with an interval timer each.
+/// each of its POSIX timers, armed or not: a visit looks through them all that
+/// many times. That is 512 groups with an interval timer each.
 const PASS_WORK: usize = 32 * 1024;
 const GROUP_WORK: usize = 64;
 const TIMER_WORK: usize = 4;
@@ -112,37 +113,53 @@ static ROUND_REGISTRATIONS: AtomicU64 = AtomicU64::new(0);
 static PASS_STARTED: AtomicU64 = AtomicU64::new(0);
 const PASS_TAKEOVER_NS: u64 = 2_000_000;
 
-/// Register `timers`, which count `account`, after a timer syscall changed
-/// them, and ask for a pass at the next tick, which publishes the group's next
-/// check. False, with the timers disarmed, without memory for a slot: a group
-/// that has one keeps it while a timer of it is armed.
+/// Give `timers`, which count `account`, a slot, arm one of them with `change`,
+/// and ask for a pass at the next tick, which publishes the group's next check.
+/// None without memory for a slot. Nothing has changed then, so nothing has to
+/// be undone, which could cancel what another thread of the process armed.
 ///
-/// The arming before this call and the slot reads in `listed` are ordered
+/// `arming` keeps the group active, and so in its slot, until the timer is
+/// armed. It is raised before the slot reads in `listed`, which orders it
 /// against a pass retiring the slot (`expire`): either `listed` sees the slot
-/// retired and claims another, or the pass sees the timer armed and keeps it.
+/// retired and claims another, or the pass sees the group active and keeps it.
 /// The count and the check are sequentially consistent with the pass's two
 /// reads of the count and its publication of the check, so a pass that
-/// missed this slot either reads the raised count after publishing, or
+/// missed this timer either reads the raised count after publishing, or
 /// publishes before this check is cleared.
-pub(super) fn register(timers: &Arc<IntervalTimers>, account: &Arc<CpuAccount>) -> bool {
-    let mut added = register_in_place(timers, account);
-    while !added && grow() {
-        added = register_in_place(timers, account);
-    }
-    if !added {
-        timers.disarm_all();
-    }
-    added
+pub(super) fn arm<T>(
+    timers: &Arc<IntervalTimers>,
+    account: &Arc<CpuAccount>,
+    change: impl FnOnce() -> T,
+) -> Option<T> {
+    timers.arming.fetch_add(1, Ordering::SeqCst);
+    let slotted = loop {
+        if list(timers, account) {
+            break true;
+        }
+        if !grow() {
+            break false;
+        }
+    };
+    let changed = slotted.then(change);
+    timers.arming.fetch_sub(1, Ordering::Release);
+    request_check();
+    changed
 }
 
-/// `register` for exec, which has nothing to return an error to and holds
-/// locks: only in the slots there are. The group of a process that arms a
-/// timer is listed already.
-pub(super) fn register_in_place(timers: &Arc<IntervalTimers>, account: &Arc<CpuAccount>) -> bool {
-    core::sync::atomic::fence(Ordering::SeqCst);
-    let added = !timers.is_active() || listed(timers) || claim(timers, account);
+/// List the timers of a process that calls exec, which has nothing to return an
+/// error to and holds locks: only in the slots there are. The group of a
+/// process that has armed a timer is listed already.
+pub(super) fn register_in_place(timers: &Arc<IntervalTimers>, account: &Arc<CpuAccount>) {
+    if timers.is_active() {
+        list(timers, account);
+    }
     request_check();
-    added
+}
+
+/// Whether the group has a slot, after claiming one if it had none.
+fn list(timers: &Arc<IntervalTimers>, account: &Arc<CpuAccount>) -> bool {
+    core::sync::atomic::fence(Ordering::SeqCst);
+    listed(timers) || claim(timers, account)
 }
 
 /// A newly armed timer or a wall change can invalidate an in-flight pass.
@@ -337,7 +354,7 @@ impl<'a> Pass<'a> {
                 &*slot.account.load(Ordering::Acquire),
             )
         };
-        self.work += GROUP_WORK + timers.posix.armed() * TIMER_WORK;
+        self.work += GROUP_WORK + timers.posix.count() * TIMER_WORK;
         let group = timers as *const IntervalTimers as usize;
         // A process whose every thread has exited keeps its row until it is
         // reaped, but its timers stop.
@@ -349,10 +366,10 @@ impl<'a> Pass<'a> {
             if slot.state.compare_exchange(LIVE, RETIRED, Ordering::AcqRel, Ordering::Relaxed).is_err() {
                 return;
             }
-            // A timer armed since the check above may have been registered
-            // against this slot while it was still live (`register`): it stays
-            // live then. The pin held here keeps `release_retired` from freeing
-            // it meanwhile.
+            // A system call that arms a timer since the check above may have
+            // found this slot while it was still live (`arm`): it stays live
+            // then. The pin held here keeps `release_retired` from freeing it
+            // meanwhile.
             core::sync::atomic::fence(Ordering::SeqCst);
             if !timers.is_active()
                 || slot.state.compare_exchange(RETIRED, LIVE, Ordering::AcqRel, Ordering::Relaxed).is_err()

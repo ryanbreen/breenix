@@ -726,6 +726,7 @@ it does not impose a line length on an application reading a noncanonical byte s
 
 With ISIG set, INTR, QUIT, and SUSP send their signal, and with ECHO set the terminal
 echoes `^C`, `^\`, or `^Z` without a newline: the cursor stays after the two characters.
+A program may choose another byte for one of them, and a byte that is not a control character echoes as itself.
 [termios(3)](https://man7.org/linux/man-pages/man3/termios.3.html) gives ECHO the typed character and does
 not describe a newline for either flag. NOFLSH decides only whether the unread input is kept. A shell that wants its prompt
 on a new line writes the newline itself when a foreground job ends by SIGINT or SIGQUIT.

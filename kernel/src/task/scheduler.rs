@@ -3774,7 +3774,10 @@ impl Scheduler {
         self.drains_wake_inboxes = true;
     }
 
+    /// Move threads that no pin can reach any more to `freed`, which holds what
+    /// one pass frees: `FREED_BATCH` at most, however often the pass calls this.
     fn collect_unlinked_threads(&mut self, freed: &mut alloc::vec::Vec<Box<Thread>>) {
+        let room = FREED_BATCH.saturating_sub(freed.len());
         let released = self.unpinned_free.extract_if(.., |thread| {
             if thread.wake.as_ref().is_some_and(|wake| wake.node.is_pending()) {
                 return false;
@@ -3786,7 +3789,7 @@ impl Scheduler {
             #[cfg(target_arch = "aarch64")]
             return wake_index::unpinned();
         });
-        freed.extend(released.take(FREED_BATCH));
+        freed.extend(released.take(room));
     }
 
     /// Queue a new thread and return the CPU whose queue it went to: the
@@ -10116,18 +10119,22 @@ pub fn leave_for_affinity(mask: impl FnMut() -> u64) -> u32 {
     })
 }
 
-/// Register `timers`, which count `cpu`, after a timer syscall changed them, so
-/// the scheduler's timer pass expires them (`timer_groups`). ENOMEM, with the
-/// timers disarmed, without memory to list them.
-pub fn register_signal_timers(
+/// Make a timer system call's `change` to `timers`, which count `cpu`, and have
+/// the scheduler's timer pass look at them (`timer_groups`). A change that
+/// `arms` a timer needs them listed first: without memory for that it is not
+/// made, and the error is ENOMEM.
+pub fn change_signal_timers<T>(
     timers: &alloc::sync::Arc<crate::signal::IntervalTimers>,
     cpu: &alloc::sync::Arc<super::thread::CpuAccount>,
-) -> Result<(), u64> {
-    if timer_groups::register(timers, cpu) {
-        Ok(())
-    } else {
-        Err(crate::syscall::errno::ENOMEM as u64)
+    arms: bool,
+    change: impl FnOnce() -> T,
+) -> Result<T, u64> {
+    if arms {
+        return timer_groups::arm(timers, cpu, change).ok_or(crate::syscall::errno::ENOMEM as u64);
     }
+    let changed = change();
+    timer_groups::request_check();
+    Ok(changed)
 }
 
 /// x86_64: the calling thread's interval timers and the CPU account they

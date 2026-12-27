@@ -480,14 +480,20 @@ impl LineDiscipline {
         }
     }
 
-    /// Echo a control character as ^X
+    /// Echo a control character as ^X, with ^? for DEL. A program may choose any
+    /// byte to send a signal, and one that is not a control character has no
+    /// such form: it echoes as itself, as ECHO does with other input.
     fn echo_control_char(&mut self, c: u8, echo_fn: &mut dyn FnMut(u8)) {
-        if (self.termios.c_lflag & ECHO) != 0 {
+        if (self.termios.c_lflag & ECHO) == 0 {
+            return;
+        }
+        if c.is_ascii_control() {
             echo_fn(b'^');
-            // A control character's letter (^C, ^D), and ^? for DEL. A program
-            // may make any byte a control character, so this may not add.
             echo_fn(c ^ 0x40);
             self.column += 2;
+        } else {
+            echo_fn(c);
+            self.column += 1;
         }
     }
 
@@ -641,11 +647,13 @@ mod tests {
     /// A program chooses its control characters with tcsetattr.
     #[test]
     fn any_byte_can_be_the_interrupt_character() {
-        let mut ld = LineDiscipline::new();
-        ld.termios_mut().c_cc[super::super::termios::VINTR] = 0xc0;
-        let mut echoed = Vec::new();
-        assert_eq!(ld.input_char(0xc0, &mut |c| echoed.push(c)), Some(SIGINT));
-        assert_eq!(echoed, [b'^', 0x80]);
+        for (c, echo) in [(0x03, &b"^C"[..]), (0x7f, b"^?"), (b'J', b"J"), (0x8a, &[0x8a]), (0xc0, &[0xc0])] {
+            let mut ld = LineDiscipline::new();
+            ld.termios_mut().c_cc[super::super::termios::VINTR] = c;
+            let mut echoed = Vec::new();
+            assert_eq!(ld.input_char(c, &mut |c| echoed.push(c)), Some(SIGINT));
+            assert_eq!(echoed, echo);
+        }
     }
 
     #[test]
