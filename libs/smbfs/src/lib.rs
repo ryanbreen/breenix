@@ -114,6 +114,9 @@ pub struct Namespace<B> {
     handles: BTreeMap<u64, files::Handle>,
     next_handle: u64,
     connected: bool,
+    /// When the request that is served must be done, if it takes more than one
+    /// operation on the server.
+    until: Option<Instant>,
     recoveries: u64,
     recovery_pending: bool,
     scans: BTreeMap<u64, DirectoryScan>,
@@ -142,6 +145,7 @@ impl<B: Backend> Namespace<B> {
             handles: BTreeMap::new(),
             next_handle: 1,
             connected: true,
+            until: None,
             recoveries: 0,
             recovery_pending: false,
             scans: BTreeMap::new(),
@@ -212,17 +216,21 @@ impl<B: Backend> Namespace<B> {
     }
     /// The node of a directory's entry. A listing can be older than what is
     /// known of the name, so when they differ the server says which file it is.
-    fn listed(&mut self, parent: u64, entry: &DirectoryEntry, now: u64) -> Result<u64, i32> {
+    /// None if that has to be asked after `late`.
+    fn listed(&mut self, parent: u64, entry: &DirectoryEntry, late: Option<Instant>, now: u64) -> Result<Option<u64>, i32> {
         let path = self.child(parent, &entry.name)?;
         let known = self.paths.get(&path).map_or(0, |&node| self.file(node));
         if known != 0 && entry.file_id != 0 && known != entry.file_id {
+            if late.is_some_and(|late| Instant::now() >= late) {
+                return Ok(None);
+            }
             match self.lookup(parent, &entry.name, now) {
-                Ok(attr) => return Ok(attr.node),
-                Err(2) => return Ok(self.node(path, parent, 0)),
+                Ok(attr) => return Ok(Some(attr.node)),
+                Err(2) => return Ok(Some(self.node(path, parent, 0))),
                 Err(error) => return Err(error),
             }
         }
-        Ok(self.node(path, parent, entry.file_id))
+        Ok(Some(self.node(path, parent, entry.file_id)))
     }
     fn with_handle<T>(
         &mut self,

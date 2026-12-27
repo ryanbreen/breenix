@@ -189,7 +189,7 @@ pub struct Ext2Fs {
     pub device: HostDevice,
     pub superblock: Ext2Superblock,
     pub block_groups: Vec<Ext2BlockGroupDesc>,
-    unlinked: crate::sync::SpinLock<Option<(u32, Ext2Inode)>>,
+    unlinked: crate::sync::SpinLock<Option<disk_write::Unfinished>>,
     durable_epoch: core::sync::atomic::AtomicU64,
     live_inodes: LiveInodes,
     namespace: generation::Namespace,

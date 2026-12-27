@@ -121,3 +121,35 @@ fn a_volume_with_a_block_that_no_inode_has_is_not_clean() {
     fs.mark_clean().unwrap();
     check_blocks(&fs, ino, free);
 }
+
+/// The bytes of a write that failed are no part of the file, also when it is
+/// made longer later: by a truncation, or by a write behind them.
+#[test]
+fn a_file_that_grows_after_a_failed_write_has_zeros_there() {
+    for (full, before, grow) in [false, true].into_iter()
+        .flat_map(|full| [(full, 0), (full, 100)])
+        .flat_map(|(full, before)| [(full, before, true), (full, before, false)])
+    {
+        let (mut fs, ino, refused) = mounted();
+        fs.write_file_range(ino, 0, &[1; 100][..before]).unwrap();
+        if full {
+            // The disk has room for the first block of the write alone.
+            fs.block_groups[0].bg_free_blocks_count = 1;
+        } else {
+            *refused.lock().unwrap() = (8 * 8 + 2, 1);
+        }
+        fs.write_file_range(ino, before as u64, &[7; 3 * 4096]).unwrap_err();
+        assert_eq!(fs.read_inode(ino).unwrap().size(), before as u64);
+        fs.block_groups[0].bg_free_blocks_count = 100;
+        if grow {
+            assert!(fs.begin_resize_file_as(ino, 4 * 4096, false).unwrap().is_none());
+        } else {
+            fs.write_file_range(ino, 4 * 4096 - 1, &[0]).unwrap();
+        }
+        let mut expected = [0; 4 * 4096];
+        expected[..before].fill(1);
+        let inode = fs.read_inode(ino).unwrap();
+        let bytes = file::read_file_range(fs.device.as_ref(), &inode, &fs.superblock, 0, 4 * 4096).unwrap();
+        assert!(bytes == expected, "full {full}, {before} bytes before, truncated {grow}");
+    }
+}

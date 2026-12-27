@@ -15,8 +15,8 @@ pub(super) const PROTOCOL: u32 = 0xffff_fffe;
 pub(super) const STALE: u32 = 0xffff_fffc;
 /// STATUS_OBJECT_NAME_COLLISION.
 const NAME_TAKEN: u32 = 0xc000_0035;
-/// The connection was lost during a create, and now the name has a file: the
-/// one that was made, or another machine's.
+/// The connection was lost during a create or a truncation by name, and the
+/// file that has the name now can be ours or another machine's.
 const UNSURE: u32 = 0xffff_fffb;
 
 /// `info`, if it is that of the file with index number `file`, or if one of
@@ -123,7 +123,7 @@ impl<B: Backend> Namespace<B> {
         &mut self,
         mut f: impl FnMut(&mut Self) -> Result<T, u32>,
     ) -> Result<T, i32> {
-        let deadline = Instant::now() + OPERATION_TIMEOUT;
+        let deadline = self.until.unwrap_or_else(|| Instant::now() + OPERATION_TIMEOUT);
         self.backend.set_deadline(deadline).map_err(errno)?;
         let mut retried = false;
         if !self.connected {
@@ -370,10 +370,18 @@ impl<B: Backend> Namespace<B> {
             } else {
                 0
             };
+        let mut asked = false;
         let info = self.with_handle(&path, access, CreateDisposition::Open, 0, |b, id| {
-            b.query_file(id).and_then(|info| same(file, info))?;
+            let found = b.query_file(id).and_then(|info| same(file, info))?;
             if let Some(size) = size {
-                b.set_info(id, SetInfo::EndOfFile(size))?;
+                // The server may have set the size before the connection was
+                // lost. It is set again only in what is known to be that file.
+                let certain = file != 0 && found.index_number != 0;
+                if !std::mem::replace(&mut asked, true) || certain {
+                    b.set_info(id, SetInfo::EndOfFile(size))?;
+                } else if found.end_of_file != size {
+                    return Err(UNSURE);
+                }
             }
             if let Some(times) = times {
                 b.set_info(

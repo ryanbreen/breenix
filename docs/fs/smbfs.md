@@ -61,6 +61,8 @@ stays the first one, and the name gets another inode number, in a listing too.
 If the connection is lost while the server creates the file, and the name is taken
 once it is back, the open fails with EIO: the daemon cannot know whose file that is,
 and O_TRUNC would empty it. An empty file of our own can stay at the name.
+A truncation by name that is interrupted fails with EIO too, if the server gives
+its files no numbers and the file at the name does not have the new size.
 
 ## QEMU suite fixture
 

@@ -33,7 +33,11 @@ struct Fake {
     /// The connection is lost at the next query, and another machine puts this
     /// at the name meanwhile.
     drop_query: Option<Vec<u8>>,
+    /// The same once a size is set.
+    drop_size: Option<Vec<u8>>,
     replay_create: bool,
+    /// How long the server takes to say what a file is.
+    slow: std::time::Duration,
 }
 fn info(dir: bool) -> FileAllInformation {
     FileAllInformation {
@@ -176,6 +180,7 @@ impl Backend for Fake {
     }
     fn query_file(&mut self, id: FileId) -> Result<FileAllInformation, u32> {
         self.queries += 1;
+        std::thread::sleep(self.slow);
         if let Some(theirs) = self.drop_query.take() {
             let path = self.handles[&id.persistent].clone();
             self.identities.insert(path.clone(), 77);
@@ -286,7 +291,11 @@ impl Backend for Fake {
                 }
             }
             SetInfo::EndOfFile(size) => {
-                self.data.entry(old).or_default().resize(size as usize, 0);
+                self.data.entry(old.clone()).or_default().resize(size as usize, 0);
+                if let Some(theirs) = self.drop_size.take() {
+                    self.swap(&old, &theirs);
+                    return Err(0xffff_ffff);
+                }
             }
             SetInfo::Basic {
                 creation_time,
@@ -568,6 +577,22 @@ fn a_size_belongs_to_the_handle_on_a_server_without_index_numbers() {
     fs.setattr(attr.node, Some(2), None, 0).unwrap();
     assert_eq!(fs.backend().data["file (away)"], b"ours");
 }
+/// A truncation by name is not made again when the server may have done it and
+/// the name can have another file by now.
+#[test]
+fn a_truncation_that_was_interrupted_does_not_empty_another_file() {
+    for (no_index, theirs, result) in [(true, "theirs", Err(5)), (true, "", Ok(0)), (false, "theirs", Err(116))] {
+        let mut fs = setup();
+        fs.backend_mut().no_index = no_index;
+        let (attr, handle) = fs.create(ROOT, "file", smbfs::O_RDWR, 0).unwrap();
+        fs.write(handle, 0, b"ours").unwrap();
+        fs.release(handle).unwrap();
+        fs.backend_mut().drop_size = Some(theirs.into());
+        assert_eq!(fs.setattr(attr.node, Some(0), None, 0).map(|attr| attr.size), result);
+        assert_eq!(fs.backend().data["file"], theirs.as_bytes());
+        assert_eq!(fs.backend().reconnects, 1);
+    }
+}
 /// An append that follows such an open starts where the file ends.
 #[test]
 fn an_open_of_a_replaced_file_forgets_the_size_of_the_one_before() {
@@ -600,6 +625,42 @@ fn a_listing_has_the_number_of_the_file_that_took_the_name() {
     let theirs = listed(&mut fs);
     assert_ne!(theirs, ours.node);
     assert_eq!(fs.lookup(ROOT, "file", 0).unwrap().node, theirs);
+}
+
+/// Each name that got another file is asked for. The kernel waits 5 seconds for
+/// a page of the listing, and other programs wait for the daemon meanwhile.
+#[test]
+fn a_listing_of_many_replaced_files_answers_in_time() {
+    use ufs_abi::{payload::Reader, Op, Request};
+    let mut fs = setup();
+    let names: Vec<_> = (0..6).map(|i| format!("replaced-{i}")).collect();
+    for name in &names {
+        created(&mut fs, name);
+        fs.backend_mut().swap(name, b"theirs");
+    }
+    fs.backend_mut().slow = std::time::Duration::from_secs(1);
+    let (mut cookie, mut listed) = (0u64, Vec::new());
+    loop {
+        let began = std::time::Instant::now();
+        let reply = fs.serve(&Request { id: 1, op: Op::Readdir, node: ROOT, payload: &cookie.to_le_bytes() }, 0).unwrap();
+        assert!(began.elapsed() < smbfs::OPERATION_TIMEOUT, "the kernel gave up on this page");
+        if reply.is_empty() { break; }
+        let mut r = Reader::new(&reply);
+        let mut used = 0;
+        while used < reply.len() {
+            cookie = r.u64().unwrap();
+            let node = r.u64().unwrap();
+            r.u32().unwrap();
+            let name = String::from_utf8(r.name().unwrap().to_vec()).unwrap();
+            used += 22 + name.len();
+            listed.push((name, node));
+        }
+    }
+    fs.backend_mut().slow = std::time::Duration::ZERO;
+    for name in &names {
+        let node = fs.lookup(ROOT, name, 0).unwrap().node;
+        assert_eq!(listed.iter().filter(|entry| **entry == (name.clone(), node)).count(), 1, "{name}");
+    }
 }
 
 #[test]

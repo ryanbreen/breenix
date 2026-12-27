@@ -1,4 +1,5 @@
-use crate::{Backend, Namespace};
+use crate::{Backend, Namespace, OPERATION_TIMEOUT};
+use std::time::Instant;
 use ufs_abi::{
     payload::{Attr, Reader, SetTimes, Writer},
     Op, Request, MAX_DATA,
@@ -92,24 +93,12 @@ impl<B: Backend> Namespace<B> {
             Op::Readdir => {
                 let cookie = r.u64().map_err(|_| 22)?;
                 r.finish().map_err(|_| 22)?;
-                let entries = self.directory_page(req.node, cookie)?;
-                let mut b = vec![0; MAX_DATA];
-                let mut w = Writer::new(&mut b);
-                for (i, e) in entries.iter().enumerate() {
-                    let node = self.listed(req.node, e, now)?;
-                    let mode = if e.attributes & 16 != 0 {
-                        ufs_abi::payload::S_IFDIR | 0o755
-                    } else {
-                        ufs_abi::payload::S_IFREG | 0o644
-                    };
-                    w.u64(cookie + i as u64 + 1).map_err(|_| 22)?;
-                    w.u64(node).map_err(|_| 22)?;
-                    w.u32(mode).map_err(|_| 22)?;
-                    w.name(e.name.as_bytes()).map_err(|_| 22)?;
-                }
-                let n = w.len();
-                b.truncate(n);
-                Ok(b)
+                // The page and the files that it asks for are one request to
+                // the kernel, which waits for it as long as for any other.
+                self.until = Some(Instant::now() + OPERATION_TIMEOUT);
+                let page = self.listing(req.node, cookie, now);
+                self.until = None;
+                page
             }
             Op::Unlink | Op::Rmdir => {
                 let n = name(&mut r)?;
@@ -160,6 +149,30 @@ impl<B: Backend> Namespace<B> {
 }
 
 impl<B: Backend> Namespace<B> {
+    /// The entries after `cookie`. When many names have another file than
+    /// before, the page ends after half of the time, and the next one goes on.
+    fn listing(&mut self, parent: u64, cookie: u64, now: u64) -> Result<Vec<u8>, i32> {
+        let late = Instant::now() + OPERATION_TIMEOUT / 2;
+        let entries = self.directory_page(parent, cookie)?;
+        let mut b = vec![0; MAX_DATA];
+        let mut w = Writer::new(&mut b);
+        for (i, e) in entries.iter().enumerate() {
+            // An empty page would be the end of the directory.
+            let Some(node) = self.listed(parent, e, (i > 0).then_some(late), now)? else { break };
+            let mode = if e.attributes & 16 != 0 {
+                ufs_abi::payload::S_IFDIR | 0o755
+            } else {
+                ufs_abi::payload::S_IFREG | 0o644
+            };
+            w.u64(cookie + i as u64 + 1).map_err(|_| 22)?;
+            w.u64(node).map_err(|_| 22)?;
+            w.u32(mode).map_err(|_| 22)?;
+            w.name(e.name.as_bytes()).map_err(|_| 22)?;
+        }
+        let n = w.len();
+        b.truncate(n);
+        Ok(b)
+    }
     fn directory_page(&mut self, node: u64, cookie: u64) -> Result<Vec<libsmb::msg::DirectoryEntry>, i32> {
         let path = self.path(node)?.to_owned();
         let at = usize::try_from(cookie).map_err(|_| 22)?;

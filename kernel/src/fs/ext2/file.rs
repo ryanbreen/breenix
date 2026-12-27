@@ -1346,15 +1346,32 @@ fn zero_file_tail<B: BlockDevice + ?Sized, D: BlockDevice + ?Sized>(
     superblock: &Ext2Superblock,
     boundary: u64,
 ) -> Result<(), BlockError> {
+    let end = boundary.next_multiple_of(superblock.block_size() as u64);
+    zero_range(device, data_device, inode, superblock, boundary, end)
+}
+
+/// Write zeros over what the file has from `start` to `end`. A hole stays one.
+#[inline(never)]
+pub(super) fn zero_range<B: BlockDevice + ?Sized, D: BlockDevice + ?Sized>(
+    device: &B,
+    data_device: &D,
+    inode: &Ext2Inode,
+    superblock: &Ext2Superblock,
+    start: u64,
+    end: u64,
+) -> Result<(), BlockError> {
     let block_size = superblock.block_size();
-    let tail = (boundary % block_size as u64) as usize;
-    if tail != 0 {
-        if let Some(block) = get_block_num(device, inode, superblock, (boundary / block_size as u64) as u32)? {
+    let mut at = start;
+    while at < end {
+        let next = end.min((at / block_size as u64 + 1) * block_size as u64);
+        if let Some(block) = get_block_num(device, inode, superblock, (at / block_size as u64) as u32)? {
+            let from = (at % block_size as u64) as usize;
             let mut buf = [0u8; 4096];
             read_ext2_block(data_device, block, block_size, &mut buf[..block_size])?;
-            buf[tail..block_size].fill(0);
+            buf[from..from + (next - at) as usize].fill(0);
             write_ext2_block(data_device, block, block_size, &buf[..block_size])?;
         }
+        at = next;
     }
     Ok(())
 }

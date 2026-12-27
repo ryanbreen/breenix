@@ -75,8 +75,8 @@ pub struct Ext2Fs {
     pub superblock: Ext2Superblock,
     /// Block group descriptors
     pub block_groups: Vec<Ext2BlockGroupDesc>,
-    /// An inode with new blocks that the device did not take (`link`).
-    unlinked: crate::sync::SpinLock<Option<(u32, Ext2Inode)>>,
+    /// What a write that failed left to do (`link`).
+    unlinked: crate::sync::SpinLock<Option<write::Unfinished>>,
     /// The underlying block device, through the mount's write fence and its
     /// copy of recently transferred blocks
     pub device: alloc::sync::Arc<mount_device::MountDevice>,
