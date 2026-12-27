@@ -1272,7 +1272,7 @@ fn descriptor_stat(source: StatSource<'_>) -> Result<Stat, u64> {
             let pipe = pipe.lock();
             stat.st_ino = pipe.inode();
             (stat.st_uid, stat.st_gid) = pipe.owner;
-            stat.st_mode = S_IFIFO | 0o600; // FIFO with rw-------
+            stat.st_mode = S_IFIFO | pipe.mode;
             stat.st_nlink = 1;
             stat.st_size = 0;
         }
@@ -1533,6 +1533,7 @@ pub fn sys_getdents64(fd: i32, dirp: u64, count: u64) -> SyscallResult {
         FdKind::Directory(dir) => dir.clone(),
         _ => return SyscallResult::Err(ENOTDIR as u64),
     };
+    let atime = fd_entry.updates_atime();
 
     let (open, start_position) = {
         let dir = dir_file.lock();
@@ -1575,6 +1576,9 @@ pub fn sys_getdents64(fd: i32, dirp: u64, count: u64) -> SyscallResult {
         // Once records are available, return those bytes and resume after them.
         Err(_) if !records.is_empty() => {},
         Err(errno) => return SyscallResult::Err(errno.into()),
+    }
+    if atime {
+        open.listed();
     }
     let bytes_written = records.len();
     #[cfg(all(target_arch = "aarch64", feature = "profile"))]

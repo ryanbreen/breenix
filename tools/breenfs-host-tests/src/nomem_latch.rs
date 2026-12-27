@@ -14,8 +14,9 @@ use std::sync::Mutex as HostMutex;
 
 const ROOT_DIR: u64 = 2;
 const SECTOR: usize = 512;
-/// A touch stamp: seconds + 1, as `Touched::record` takes it.
-const STAMP: u64 = 90_001;
+/// An access time in seconds, and its stamp, as `TouchedTimes::record` takes it.
+const ATIME: i64 = 90_000;
+const STAMP: u64 = ATIME as u64 * 1_000_000_000 + 1;
 
 struct Disk(HostMutex<Vec<u8>>);
 impl BlockDevice for Disk {
@@ -161,7 +162,7 @@ fn case(edit: Edit, ordinal: usize) -> usize {
         Edit::Utimes => Some(stored(&fs, old.ino).mtime.seconds == 1_000),
         // The touch is the lookup's side effect: a lookup that succeeds has
         // applied it, and one refused after applying it still reports ENOMEM.
-        Edit::Touch if result.is_ok() => Some(stored(&fs, old.ino).atime.seconds == (STAMP - 1) as i64),
+        Edit::Touch if result.is_ok() => Some(stored(&fs, old.ino).atime.seconds == ATIME),
         Edit::Touch => None,
         Edit::SetXattr | Edit::RemoveXattr => {
             let set = fs.inner.state.lock().files.list_xattrs(old.ino).unwrap().iter().any(|x| x.name == b"user.k");
@@ -176,7 +177,7 @@ fn case(edit: Edit, ordinal: usize) -> usize {
     // unrefused, applies it.
     if matches!(edit, Edit::Touch) && result.is_err() {
         assert_eq!(fs.getattr(old.ino).map(drop), Ok(()), "{context:?}");
-        assert_eq!({ stored(&fs, old.ino).atime.seconds }, (STAMP - 1) as i64,
+        assert_eq!({ stored(&fs, old.ino).atime.seconds }, ATIME,
             "a refused touch lost its stamp: {context:?}");
     }
     // The mount stays usable: a later edit and a publication succeed.

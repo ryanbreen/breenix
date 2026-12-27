@@ -116,13 +116,14 @@ pub fn write_slave(pair: &Arc<PtyPair>, data: &[u8], nonblocking: bool, opened: 
         let outcome = {
             // Held until the wait is registered: a change of the settings comes
             // before this look at them or wakes the writer after it.
-            let ldisc = pair.ldisc.lock();
+            let mut ldisc = pair.ldisc.lock();
             let onlcr = ldisc.termios().is_opost() && ldisc.termios().is_onlcr();
             let mut ring = pair.slave_to_master.lock();
             if !pair.output_stopped() {
                 let written = PtyPair::put_output(&mut ring, &data[done..], onlcr);
                 if written > 0 {
                     drop(ring);
+                    ldisc.wrote(&data[done..done + written]);
                     drop(ldisc);
                     done += written;
                     pair.times.was_written();

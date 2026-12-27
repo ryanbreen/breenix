@@ -109,7 +109,7 @@ fn clean_up(processes: &mut [(ProcessId, Process)], thread_id: u64) {
 #[test]
 fn both_orderings_release_every_resource() {
     let mut failures = vec![];
-    for (sig, status) in [(15, -15), (11, -139)] {
+    for (sig, status) in [(15, -15), (11, -11)] {
         for full in [false, true] {
             for reap_first in [false, true] {
                 let resources = ["cwd", "root", "open files", "mappings", "free-gap index"];

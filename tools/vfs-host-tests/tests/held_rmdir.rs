@@ -21,7 +21,7 @@ const DIR: NewNode<'static> = NewNode::Directory { attrs: InodeAttrs::new(0o755,
 const FILE: NewNode<'static> = NewNode::Regular { attrs: InodeAttrs::new(0o644, 0, 0) };
 
 /// An empty checkpoint, converted to a journalled volume as breenfs-convert does.
-fn journalled() -> Arc<Disk> {
+pub fn journalled() -> Arc<Disk> {
     let device = Arc::new(Disk { bytes: Mutex::new(vec![0; TOTAL as usize * 4096]), writable: true });
     let sb = Superblock { fs_uuid: [0x84; 16], generation: 1, slot: 1, total_blocks: TOTAL, global_reserve: 4096,
         next_root_id: 2, dirhash_key: [0x41; 16], ..Superblock::default() };
@@ -33,7 +33,7 @@ fn journalled() -> Arc<Disk> {
     device
 }
 
-fn mount(device: &Arc<Disk>, id: usize) -> Arc<BreenFs<NoWait>> {
+pub fn mount(device: &Arc<Disk>, id: usize) -> Arc<BreenFs<NoWait>> {
     BreenFs::mount_writable(device.clone(), Arc::new(BufferCache::new(NoWait)), id, 1).unwrap()
 }
 
@@ -53,6 +53,62 @@ fn listed(fs: &Arc<dyn FileSystem>, node: &Arc<VNode>, pos: u64) -> (Result<u64,
     let open = OpenFile::new(fs.clone(), node.clone());
     let end = open.dirents(pos, &mut |entry, _| { names.push(entry.name); Ok(true) });
     (end, names)
+}
+
+/// relatime for a directory, as black-box runs on Linux show it: the first
+/// listing after a change moves the access time, also within the second of that
+/// change, and the next one does not.
+fn a_listing_is_a_read(fs: Arc<dyn FileSystem>) {
+    use crate::time::with_unix_time_ns;
+    let root = fs.root().unwrap();
+    let dir = with_unix_time_ns(100, 10, || fs.create(root, b"d", DIR)).unwrap();
+    let open = OpenFile::new(fs.clone(), fs.open(dir).unwrap());
+    let atime = |at: (u64, u32)| {
+        with_unix_time_ns(at.0, at.1, || open.listed());
+        let times = fs.getattr(dir).unwrap().times;
+        (times.atime.sec, times.atime.nsec)
+    };
+    assert_eq!(atime((100, 20)), (100, 20));
+    assert_eq!(atime((100, 30)), (100, 20), "a second listing");
+    with_unix_time_ns(100, 40, || fs.create(dir, b"f", FILE)).unwrap();
+    assert_eq!(atime((100, 50)), (100, 50), "after a new entry");
+    assert_eq!(atime((86_499, 0)), (100, 50));
+    assert_eq!(atime((86_500, 60)), (86_500, 60), "a day later");
+}
+
+#[test]
+fn listing_a_directory_follows_relatime() {
+    let fs = mount(&journalled(), 4_184_040);
+    a_listing_is_a_read(fs.clone());
+    fs.sync().unwrap();
+    a_listing_is_a_read(Tmpfs::new(4_184_041, TmpfsOptions::default(), false).unwrap());
+}
+
+/// The place that a removed directory keeps for its holder comes from its own
+/// removal. The number of a directory that nobody held can be another one's
+/// before the first rmdir(2) has returned.
+fn the_place_is_that_of_the_removal(fs: Arc<dyn FileSystem>, reused: bool) {
+    let root = fs.root().unwrap();
+    let (one, two) = (fs.create(root, b"one", DIR).unwrap(), fs.create(root, b"two", DIR).unwrap());
+    let first = fs.create(one, b"first", DIR).unwrap();
+    rmdir(fs.as_ref(), one, b"first").unwrap();
+    let second = fs.create(two, b"second", DIR).unwrap();
+    assert_eq!(first == second, reused);
+    let held = fs.open(second).unwrap();
+    assert!(names::removed_from(&held).unwrap().is_none());
+    rmdir(fs.as_ref(), two, b"second").unwrap();
+    let (parent, name) = names::removed_from(&held).unwrap().unwrap();
+    assert_eq!((parent.ino, name.as_slice()), (two, &b"second"[..]));
+    drop(parent);
+    // A parent that nobody holds is gone with its own removal.
+    rmdir(fs.as_ref(), root, b"two").unwrap();
+    assert_eq!(names::removed_from(&held).err(), Some(Errno(ENOENT)));
+}
+
+#[test]
+fn a_removed_directory_keeps_the_place_of_its_own_removal() {
+    the_place_is_that_of_the_removal(mount(&journalled(), 4_184_050), false);
+    the_place_is_that_of_the_removal(Tmpfs::new(4_184_051, TmpfsOptions::default(), false).unwrap(), true);
 }
 
 /// The contract BreenFS, tmpfs, and ext2 share, on an empty root.

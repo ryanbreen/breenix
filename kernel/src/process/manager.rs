@@ -172,6 +172,13 @@ pub(crate) struct PreparedExecImage {
     cred: super::credentials::ProcessCredentials,
 }
 
+/// The name of a program that the kernel itself starts, which is its first
+/// argument: no exec gave it a pathname.
+fn first_argument<'a>(argv: &[&'a [u8]]) -> &'a [u8] {
+    let first = argv.first().copied().unwrap_or_default();
+    first.strip_suffix(b"\0").unwrap_or(first)
+}
+
 /// The environment of init and of the test programs the kernel starts itself.
 /// A process started with fork, exec, or spawn gets its environment from its parent.
 const FIRST_ENVIRONMENT: [&[u8]; 5] = [
@@ -1123,6 +1130,7 @@ impl ProcessManager {
                 .as_ref()
                 .ok_or("Process page table not available for argv setup")?,
             stack_top.as_u64(),
+            process.name.as_bytes(),
             &[],
             &[],
             ExecPlan::static_image(
@@ -1201,7 +1209,7 @@ impl ProcessManager {
     ) -> Result<ProcessId, &'static str> {
         self.try_reserve_ready().map_err(|_| "process allocation failed")?;
         let pid = self.allocate_ordinary_pid();
-        self.build_process_with_argv_at(pid, name, image.into(), argv, &FIRST_ENVIRONMENT, cred, parent_pid, None, room)?;
+        self.build_process_with_argv_at(pid, name, image.into(), first_argument(argv), argv, &FIRST_ENVIRONMENT, cred, parent_pid, None, room)?;
         crate::task::fallible::push_reserved(&mut self.ready_queue, pid);
         Ok(pid)
     }
@@ -1212,6 +1220,7 @@ impl ProcessManager {
         pid: ProcessId,
         name: String,
         image: crate::exec_elf::ProcessImage<'_>,
+        path: &[u8],
         argv: &[&[u8]],
         envp: &[&[u8]],
         cred: &super::credentials::ProcessCredentials,
@@ -1335,7 +1344,7 @@ impl ProcessManager {
         // --- Stack: where exec puts it, pages the process page table owns ---
         // The stack holds the argument list and the environment, as exec's
         // does (`exec::stack_size`).
-        let user_stack_size = crate::syscall::exec::stack_size(argv, envp)?;
+        let user_stack_size = crate::syscall::exec::stack_size(path, argv, envp)?;
         use crate::memory::layout::{USER_STACK_REGION_START, USER_STACK_SIZE};
         let stack_top = VirtAddr::new(USER_STACK_REGION_START + USER_STACK_SIZE as u64);
         let stack_bottom = stack_top - user_stack_size as u64;
@@ -1357,11 +1366,12 @@ impl ProcessManager {
         }
 
         // --- argv/envp/auxv (exec_process_with_argv's setup_argv_on_stack call) ---
-        process.cmdline_area = Some(Self::argv_area(stack_top.as_u64(), argv, envp));
+        process.cmdline_area = Some(Self::argv_area(stack_top.as_u64(), path, argv, envp));
         let initial_rsp = if let Some(ref page_table) = space.tables.table {
             Self::setup_argv_on_stack(
                 page_table,
                 stack_top.as_u64(),
+                path,
                 argv,
                 envp,
                 ExecPlan::static_image(
@@ -1450,6 +1460,7 @@ impl ProcessManager {
         parent_pid: ProcessId,
         name: String,
         image: impl Into<crate::exec_elf::ProcessImage<'a>>,
+        path: &[u8],
         argv: &[&[u8]],
         envp: &[&[u8]],
         exe: Option<alloc::sync::Arc<crate::fs::vfs::exec::Executable>>,
@@ -1496,7 +1507,7 @@ impl ProcessManager {
         self.try_reserve_ready().map_err(|_| "spawn allocation failed")?;
         let child_pid = self.allocate_ordinary_pid();
         let thread = self
-            .build_process_with_argv_at(child_pid, name, image.into(), argv, envp, &cred, Some(parent_pid), Some(inherit), room)?
+            .build_process_with_argv_at(child_pid, name, image.into(), path, argv, envp, &cred, Some(parent_pid), Some(inherit), room)?
             .ok_or("spawned row has no main thread")?;
         crate::task::fallible::push_reserved(&mut self.ready_queue, child_pid);
         if let Some(parent) = self.processes.live_row_mut(&parent_pid) {
@@ -1656,6 +1667,7 @@ impl ProcessManager {
                 .as_ref()
                 .ok_or("Process page table unavailable")?,
             user_stack_top,
+            process.name.as_bytes(),
             &[],
             &[],
             ExecPlan::static_image(
@@ -1738,7 +1750,7 @@ impl ProcessManager {
     ) -> Result<ProcessId, &'static str> {
         self.try_reserve_ready().map_err(|_| "process allocation failed")?;
         let pid = self.allocate_ordinary_pid();
-        self.build_process_with_argv_at(pid, name, image.into(), argv, &FIRST_ENVIRONMENT, cred, parent_pid, None, room)?;
+        self.build_process_with_argv_at(pid, name, image.into(), first_argument(argv), argv, &FIRST_ENVIRONMENT, cred, parent_pid, None, room)?;
         crate::task::fallible::push_reserved(&mut self.ready_queue, pid);
         Ok(pid)
     }
@@ -1749,6 +1761,7 @@ impl ProcessManager {
         pid: ProcessId,
         name: String,
         image: crate::exec_elf::ProcessImage<'_>,
+        path: &[u8],
         argv: &[&[u8]],
         envp: &[&[u8]],
         cred: &super::credentials::ProcessCredentials,
@@ -1863,7 +1876,7 @@ impl ProcessManager {
 
         // The stack holds the argument list and the environment, as exec's
         // does (`exec::stack_size`).
-        let user_stack_size = crate::syscall::exec::stack_size(argv, envp)?;
+        let user_stack_size = crate::syscall::exec::stack_size(path, argv, envp)?;
 
         // Calculate userspace stack addresses
         let user_stack_top = USER_STACK_REGION_START;
@@ -1899,11 +1912,12 @@ impl ProcessManager {
 
         // Set up argc/argv/envp/auxv on the stack.
         // The stack is now mapped, so we can write to it via physical addresses
-        process.cmdline_area = Some(Self::argv_area(user_stack_top, argv, envp));
+        process.cmdline_area = Some(Self::argv_area(user_stack_top, path, argv, envp));
         let initial_sp = if let Some(ref page_table) = space.tables.table {
             Self::setup_argv_on_stack(
                 page_table,
                 user_stack_top,
+                path,
                 argv,
                 envp,
                 ExecPlan::static_image(
@@ -1967,6 +1981,7 @@ impl ProcessManager {
             provisional_pid,
             name,
             image.into(),
+            first_argument(argv),
             argv,
             &FIRST_ENVIRONMENT,
             &super::credentials::ProcessCredentials::root(),
@@ -2010,6 +2025,7 @@ impl ProcessManager {
         parent_pid: ProcessId,
         name: String,
         image: impl Into<crate::exec_elf::ProcessImage<'a>>,
+        path: &[u8],
         argv: &[&[u8]],
         envp: &[&[u8]],
         exe: Option<alloc::sync::Arc<crate::fs::vfs::exec::Executable>>,
@@ -2056,7 +2072,7 @@ impl ProcessManager {
         self.try_reserve_ready().map_err(|_| "spawn allocation failed")?;
         let child_pid = self.allocate_ordinary_pid();
         let thread = self
-            .build_process_with_argv_at(child_pid, name, image.into(), argv, envp, &cred, Some(parent_pid), Some(inherit), room)?
+            .build_process_with_argv_at(child_pid, name, image.into(), path, argv, envp, &cred, Some(parent_pid), Some(inherit), room)?
             .ok_or("spawned row has no main thread")?;
         crate::task::fallible::push_reserved(&mut self.ready_queue, child_pid);
         if let Some(parent) = self.processes.live_row_mut(&parent_pid) {
@@ -4760,6 +4776,7 @@ impl ProcessManager {
         let initial_rsp = Self::setup_argv_on_stack(
             &new_page_table,
             USER_STACK_TOP,
+            program_name.unwrap_or_default().as_bytes(),
             &[],
             &[],
             ExecPlan::static_image(
@@ -5070,6 +5087,7 @@ impl ProcessManager {
         image_source: impl Into<crate::exec_elf::ProcessImage<'a>>,
         program_name: Option<&str>,
         exe: Option<alloc::sync::Arc<crate::fs::vfs::exec::Executable>>,
+        path: &[u8],
         argv: &[&[u8]],
         envp: &[&[u8]],
         image: super::credentials::ExecIdentity,
@@ -5077,7 +5095,7 @@ impl ProcessManager {
     ) -> Result<PreparedExecImage, &'static str> {
         let image_source = image_source.into();
         let interpreter_plan = image_source.interpreter_plan();
-        let mut user_stack_size = crate::syscall::exec::stack_size(argv, envp)?;
+        let mut user_stack_size = crate::syscall::exec::stack_size(path, argv, envp)?;
         if interpreter_plan.is_some() {
             // Reserve a page for the interpreter's extra auxiliary entries,
             // even when the static layout fills its last page.
@@ -5131,10 +5149,11 @@ impl ProcessManager {
         // We need to write to the new stack pages that we just mapped
         // Since the new page table is not active yet, we need to translate addresses
         // and write via the physical frames
-        let cmdline_area = Self::argv_area(USER_STACK_TOP, argv, envp);
+        let cmdline_area = Self::argv_area(USER_STACK_TOP, path, argv, envp);
         let initial_rsp = Self::setup_argv_on_stack(
             &new_page_table,
             USER_STACK_TOP,
+            path,
             argv,
             envp,
             interpreter_plan.unwrap_or_else(|| ExecPlan::static_image(
@@ -5526,6 +5545,7 @@ impl ProcessManager {
         image_source: impl Into<crate::exec_elf::ProcessImage<'a>>,
         program_name: Option<&str>,
         exe: Option<alloc::sync::Arc<crate::fs::vfs::exec::Executable>>,
+        path: &[u8],
         argv: &[&[u8]],
         envp: &[&[u8]],
         image: super::credentials::ExecIdentity,
@@ -5535,7 +5555,7 @@ impl ProcessManager {
         use crate::arch_impl::aarch64::constants::USER_STACK_REGION_START;
         let image_source = image_source.into();
         let interpreter_plan = image_source.interpreter_plan();
-        let mut user_stack_size = crate::syscall::exec::stack_size(argv, envp)?;
+        let mut user_stack_size = crate::syscall::exec::stack_size(path, argv, envp)?;
         if interpreter_plan.is_some() {
             // The static stack budget does not include the interpreter's auxv entries.
             user_stack_size += 4096;
@@ -5589,10 +5609,11 @@ impl ProcessManager {
         )?;
         let initial_tpidr_el0 = Self::map_initial_arm64_tls(new_page_table.as_mut(), stack_top)?;
 
-        let cmdline_area = Self::argv_area(user_stack_top, argv, envp);
+        let cmdline_area = Self::argv_area(user_stack_top, path, argv, envp);
         let initial_rsp = Self::setup_argv_on_stack(
             &new_page_table,
             user_stack_top,
+            path,
             argv,
             envp,
             interpreter_plan.unwrap_or_else(|| ExecPlan::static_image(
@@ -6321,13 +6342,13 @@ impl ProcessManager {
     /// Where `setup_argv_on_stack` writes the argument strings, NUL-separated
     /// and contiguous, for a stack whose top is `stack_top`: their start
     /// address and length, which /proc/[pid]/cmdline reads.
-    fn argv_area(stack_top: u64, argv: &[&[u8]], envp: &[&[u8]]) -> (u64, u64, u64) {
+    fn argv_area(stack_top: u64, path: &[u8], argv: &[&[u8]], envp: &[&[u8]]) -> (u64, u64, u64) {
         let stored = |s: &&[u8]| if s.last() == Some(&0) { s.len() } else { s.len() + 1 };
         let args: usize = argv.iter().map(stored).sum();
         let total = args + envp.iter().map(stored).sum::<usize>();
-        // Below the 16 AT_RANDOM bytes, 8-byte aligned.
+        // Below the 16 AT_RANDOM bytes and the pathname, 8-byte aligned.
         (
-            ((stack_top - 16) - total as u64) & !7,
+            ((stack_top - 16) - (total + stored(&path)) as u64) & !7,
             args as u64,
             (total - args) as u64,
         )
@@ -6342,6 +6363,7 @@ impl ProcessManager {
     ///   16 random bytes (for AT_RANDOM)
     ///   argv string data (null-terminated strings)
     ///   envp string data (null-terminated strings)
+    ///   the pathname of the exec (for AT_EXECFN)
     ///   --- 8-byte alignment padding ---
     ///   AT_NULL (0, 0)                    // auxv terminator
     ///   AT_SECURE (23, secure)            // 1 when the IDs below differ
@@ -6349,6 +6371,7 @@ impl ProcessManager {
     ///   AT_GID (13, gid)                  // real group ID
     ///   AT_EUID (12, euid)                // effective user ID
     ///   AT_UID (11, uid)                  // real user ID
+    ///   AT_EXECFN (31, ptr_to_path)       // the pathname given to execve(2)
     ///   AT_RANDOM (25, ptr_to_random)     // pointer to 16 random bytes
     ///   AT_BASE (7, bias)                 // interpreter images only
     ///   AT_PAGESZ (6, 4096)              // page size
@@ -6369,6 +6392,7 @@ impl ProcessManager {
     /// Parameters:
     /// - page_table: The process's page table (for translating virtual to physical addresses)
     /// - stack_top: The top of the stack (highest address)
+    /// - path: The pathname that execve(2) was given, which AT_EXECFN points to
     /// - argv: Array of argument strings (each must be null-terminated)
     /// - envp: Array of environment strings
     /// - plan: Program metadata for the auxiliary vector
@@ -6379,6 +6403,7 @@ impl ProcessManager {
     fn setup_argv_on_stack(
         page_table: &crate::memory::process_memory::ProcessPageTable,
         stack_top: u64,
+        path: &[u8],
         argv: &[&[u8]],
         envp: &[&[u8]],
         plan: ExecPlan,
@@ -6419,7 +6444,7 @@ impl ProcessManager {
         Self::write_bytes_to_stack(page_table, random_addr, &random_bytes)?;
 
         // The strings go below the random bytes (`argv_area`).
-        let (string_area_start, _, _) = Self::argv_area(stack_top, argv, envp);
+        let (string_area_start, _, _) = Self::argv_area(stack_top, path, argv, envp);
 
         // Write argv strings and collect their addresses
         let mut string_addresses: Vec<u64> = Vec::new();
@@ -6461,6 +6486,10 @@ impl ProcessManager {
                 current_string_addr += 1;
             }
         }
+
+        let path_addr = current_string_addr;
+        Self::write_bytes_to_stack(page_table, path_addr, path)?;
+        Self::write_bytes_to_stack(page_table, path_addr + path.len() as u64, &[0])?;
 
         // --- Phase 2: Build the pointer/value section below the strings ---
 
@@ -6517,7 +6546,7 @@ impl ProcessManager {
             u64::from(cred.egid),
             u64::from(cred.secure()),
         ];
-        for (key, value) in plan.auxv(random_addr, identity) {
+        for (key, value) in plan.auxv(random_addr, path_addr, identity) {
             Self::write_u64_to_stack(page_table, write_pos, key)?;
             write_pos += 8;
             Self::write_u64_to_stack(page_table, write_pos, value)?;

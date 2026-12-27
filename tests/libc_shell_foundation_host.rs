@@ -187,7 +187,9 @@ struct Utsname {
 // netdb uses the production spelling for this ABI type.
 use Utsname as utsname;
 unsafe fn uname(out: *mut utsname) -> i32 {
-    (*out).nodename = [0; 65];
+    let mut name = [0; 65];
+    name[..7].copy_from_slice(b"machine");
+    (*out).nodename = name;
     0
 }
 fn syscall_result_to_c_int(r: i64) -> i32 {
@@ -611,6 +613,32 @@ fn names_have_addresses_of_both_kinds() {
     assert_eq!(addresses("192.0.2.1", 10, 4), Err(-9));
     assert_eq!(addresses("192.0.2.1", 10, 4 | MAPPED).unwrap(), ["::ffff:192.0.2.1"]);
     assert_eq!(addresses("fe80::1%nowhere", 10, 4), Err(-2));
+}
+/// sudo(8) and others look up the name of the machine they run on, which can
+/// change after /etc/hosts was written.
+#[test]
+fn a_machine_knows_its_own_name() {
+    reset();
+    file("/etc/resolv.conf", b"nameserver 192.0.2.1\n");
+    file("/etc/hosts", b"127.0.0.1 localhost\n127.0.1.1 former\n");
+    V6.with(|v6| v6.set(false));
+    assert_eq!(addresses("Machine", 2, 0).unwrap(), ["127.0.1.1"]);
+    assert_eq!(addresses("machine", 10, 0).unwrap(), ["::1"]);
+    assert_eq!(addresses("machine", 0, 0).unwrap().len(), 2);
+    assert_eq!(asked(), []);
+    let mut peer = [0u8; 16];
+    peer[..8].copy_from_slice(&[2, 0, 0, 0, 127, 0, 1, 1]);
+    let name = || {
+        let mut host = [0u8; 64];
+        let null = std::ptr::null_mut();
+        assert_eq!(unsafe { netdb::getnameinfo(peer.as_ptr(), 16, host.as_mut_ptr(), 64, null, 0, 8) }, 0);
+        String::from_utf8(host.split(|b| *b == 0).next().unwrap().into()).unwrap()
+    };
+    assert_eq!(name(), "former");
+    // What /etc/hosts says of the name or the address comes first.
+    file("/etc/hosts", b"192.0.2.7 machine\n");
+    assert_eq!(addresses("machine", 0, 0).unwrap(), ["192.0.2.7"]);
+    assert_eq!(name(), "machine");
 }
 #[test]
 fn hostname_setter_returns_enosys_without_syscall() {

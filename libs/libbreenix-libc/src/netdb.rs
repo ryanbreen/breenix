@@ -258,6 +258,26 @@ fn hosts_reverse(addr: IpAddr) -> Result<Option<Name>, i32> {
     Ok(found)
 }
 
+/// What this host calls itself: the name that uname(2) gives, or none.
+struct ThisHost([u8; 65]);
+impl ThisHost {
+    /// The address that Debian's /etc/hosts gives the host's own name.
+    const V4: Ipv4Addr = Ipv4Addr::new(127, 0, 1, 1);
+    fn read() -> Self {
+        // SAFETY: utsname is byte arrays, which uname fills, and this thread owns errno.
+        unsafe {
+            let mut identity = mem::zeroed::<crate::utsname>();
+            let saved_errno = *crate::__errno_location();
+            let status = crate::uname(&mut identity);
+            *crate::__errno_location() = saved_errno;
+            Self(if status == 0 { identity.nodename } else { [0; 65] })
+        }
+    }
+    fn name(&self) -> &[u8] {
+        self.0.split(|b| *b == 0).next().unwrap_or(b"")
+    }
+}
+
 /// This host's IPv6 addresses.
 struct Here {
     own: [Own; 32],
@@ -425,6 +445,15 @@ fn node_addresses(node: Option<&[u8]>, family: i32, flags: i32) -> Result<Addres
                 if out.len == 0 && reserved(name, b"localhost") {
                     out.canon = Name::new(b"localhost")?;
                     for addr in [Address::from(Ipv6Addr::LOCALHOST), Ipv4Addr::LOCALHOST.into()] {
+                        if families.takes(&addr.ip) {
+                            out.add(addr)?;
+                        }
+                    }
+                }
+                // A host knows its own name, also one that hostname(1) or DHCP
+                // gave it since /etc/hosts was written.
+                if out.len == 0 && equal_name(name, ThisHost::read().name()) {
+                    for addr in [Address::from(Ipv6Addr::LOCALHOST), ThisHost::V4.into()] {
                         if families.takes(&addr.ip) {
                             out.add(addr)?;
                         }
@@ -719,20 +748,9 @@ unsafe fn output(text: &[u8], dest: *mut u8, cap: u32) -> Result<(), i32> {
     Ok(())
 }
 /// NI_NOFQDN only shortens names in the machine's local DNS domain.
-unsafe fn local_name_end(text: &[u8]) -> usize {
-    let mut identity = mem::zeroed::<crate::utsname>();
-    let saved_errno = *crate::__errno_location();
-    let status = crate::uname(&mut identity);
-    *crate::__errno_location() = saved_errno;
-    if status != 0 {
-        return text.len();
-    }
-    let hostname = &identity.nodename;
-    let end = hostname
-        .iter()
-        .position(|b| *b == 0)
-        .unwrap_or(hostname.len());
-    let hostname = &hostname[..end];
+fn local_name_end(text: &[u8]) -> usize {
+    let this = ThisHost::read();
+    let hostname = this.name();
     if let Some(dot) = hostname.iter().position(|b| *b == b'.') {
         let suffix = &hostname[dot..];
         if suffix.len() > 1
@@ -776,7 +794,10 @@ unsafe fn reverse(
     let port = u16::from_be_bytes([*addr.add(2), *addr.add(3)]);
     if want_host {
         let name = if flags & NI_NUMERICHOST == 0 {
-            hosts_reverse(ip)?
+            match hosts_reverse(ip)? {
+                None if ip == ThisHost::V4 => Name::new(ThisHost::read().name()).ok(),
+                listed => listed,
+            }
         } else {
             None
         };

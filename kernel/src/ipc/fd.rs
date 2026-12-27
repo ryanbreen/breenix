@@ -16,6 +16,8 @@ use spin::Mutex;
 pub const MAX_FDS: usize = 4096;
 /// Slab-backed initial capacity; larger descriptor numbers grow on allocation.
 pub const INITIAL_FDS: usize = 256;
+/// The soft limit that a program starts with (RLIMIT_NOFILE), as on Debian.
+pub const DEFAULT_LIMIT: usize = 1024;
 
 /// Standard file descriptor numbers
 pub const STDIN: i32 = 0;
@@ -365,9 +367,13 @@ impl OpenFileDescription {
 
     /// Whether a read stamps the file's access time: not with O_NOATIME
     /// (open(2)), and not through a read-only mount (mount(2), MS_RDONLY).
+    /// A directory's mount is known to its descriptor.
     pub(crate) fn updates_atime(&self) -> bool {
-        self.status_flags() & crate::syscall::fs::O_NOATIME == 0
-            && !self.mount.get().is_some_and(|held| held.flags().read_only)
+        self.stamps_atime(self.mount.get().map(|held| held.flags()))
+    }
+
+    fn stamps_atime(&self, mount: Option<crate::fs::attrs::MountFlags>) -> bool {
+        self.status_flags() & crate::syscall::fs::O_NOATIME == 0 && !mount.is_some_and(|flags| flags.read_only)
     }
 }
 
@@ -615,7 +621,7 @@ impl FileDescriptor {
     }
 
     pub(crate) fn updates_atime(&self) -> bool {
-        self.description.updates_atime()
+        self.description.stamps_atime(Some(self.mount_flags()))
     }
 
     /// Attach the namespace VNode without changing driver operations.
@@ -1449,7 +1455,7 @@ impl FdTableInner {
     fn try_empty() -> Result<Self, i32> {
         Ok(Self {
             fds: FdSlots::try_empty_initial()?,
-            allocation_limit: INITIAL_FDS,
+            allocation_limit: DEFAULT_LIMIT,
             reserved: Vec::new(),
         })
     }

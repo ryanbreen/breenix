@@ -2044,6 +2044,7 @@ pub fn sys_execv_with_frame(
             elf_vec,
             Some(&process_name),
             exe,
+            program_name,
             &argv_slices,
             &envp_slices,
             image_identity,
@@ -2246,6 +2247,7 @@ pub fn sys_execv_with_frame(
             elf_vec,
             Some(&process_name),
             Some(exe),
+            program_name,
             &argv_slices,
             &envp_slices,
             image_identity,
@@ -2508,7 +2510,7 @@ pub fn sys_spawn(path_ptr: u64, argv_ptr: u64, envp_ptr: u64) -> SyscallResult {
         let mut manager_guard = crate::process::manager();
         match *manager_guard {
             Some(ref mut manager) => {
-                manager.spawn_process(parent_pid, process_name, elf_vec, &argv_slices, &envp_slices, Some(exe), reclaim_room)
+                manager.spawn_process(parent_pid, process_name, elf_vec, program_path.as_bytes(), &argv_slices, &envp_slices, Some(exe), reclaim_room)
             }
             None => Err("Process manager not available"),
         }

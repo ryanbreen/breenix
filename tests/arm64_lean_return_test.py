@@ -344,6 +344,9 @@ pub struct Thread { signals: ThreadSignals, cpu_account: Option<CpuAccount> }
 impl Thread {
 @THREAD_METHODS@
 
+    /// The CPU's own account (`task::cpu_time`) is not under test here.
+    fn account_mode(&self, _: bool) {}
+
     /// `Thread::set_running`'s clock statements.
     fn dispatch(&self) {
 @SET_RUNNING_CLOCK@

@@ -192,8 +192,12 @@ mod tracing {
     } }
 }
 enum Lookup { Resolved, Unhandled }
+mod memory { pub mod fault {
+    /// A write fault on a page without the mark.
+    pub fn cow_unresolved(_: &(), _: u64) -> crate::Lookup { crate::Lookup::Unhandled }
+} }
 fn permission_fault(far: u64, resolved: bool) -> Lookup {
-    let pid = 17u64;
+    let (pid, page_table) = (17u64, &());
 """ + entry + "\nif resolved {\n" + confirmed + "\n}\n" + decision + """
 }
 fn main() {

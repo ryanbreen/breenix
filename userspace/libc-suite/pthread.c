@@ -512,6 +512,85 @@ static int status_of_child(void (*f)(void)) {
     return status;
 }
 
+/* pthread_atfork's usual pattern: what the parent holds at the fork, the child releases. */
+static void release_after_fork(void) {
+    if (pthread_rwlock_unlock(&rw) != 0)
+        _exit(1);
+    if (pthread_rwlock_trywrlock(&rw) != 0)
+        _exit(2);
+    if (pthread_rwlock_unlock(&rw) != 0)
+        _exit(3);
+    if (pthread_rwlock_tryrdlock(&rw) != 0)
+        _exit(4);
+}
+
+static const char *rwlock_after_fork(void) {
+    EXPECT_INT("pthread_rwlock_wrlock", pthread_rwlock_wrlock(&rw), 0);
+    int status = status_of_child(release_after_fork);
+    EXPECT_INT("unlock", pthread_rwlock_unlock(&rw), 0);
+    EXPECT_INT("status of a child that unlocks the write lock and takes it again", status, 0);
+    return PASS;
+}
+
+static atomic_int rw_tries, rw_stop;
+
+static void *try_forever(void *arg) {
+    (void)arg;
+    while (!atomic_load(&rw_stop)) {
+        if (pthread_rwlock_tryrdlock(&rw) != EBUSY)
+            return "a reader took the lock that a writer holds";
+        atomic_store(&rw_tries, 1);
+    }
+    return NULL;
+}
+
+/* The fork copies the lock while another thread is inside it, for most of the children. */
+static const char *rwlock_busy_fork(void) {
+    pthread_t t;
+    void *wrong;
+    int status = 0, children = 0;
+    atomic_store(&rw_tries, 0);
+    atomic_store(&rw_stop, 0);
+    EXPECT_INT("pthread_rwlock_wrlock", pthread_rwlock_wrlock(&rw), 0);
+    EXPECT_INT("pthread_create", pthread_create(&t, NULL, try_forever, NULL), 0);
+    CHECK(await(&rw_tries, 1), "the thread did not try the lock within 2 seconds");
+    while (status == 0 && children < 40) {
+        status = status_of_child(release_after_fork);
+        children++;
+    }
+    atomic_store(&rw_stop, 1);
+    EXPECT_INT("pthread_join", pthread_join(t, &wrong), 0);
+    EXPECT_INT("unlock", pthread_rwlock_unlock(&rw), 0);
+    CHECK(wrong == NULL, wrong);
+    EXPECT_INT("status of a child that unlocks the write lock", status, 0);
+    return PASS;
+}
+
+static void *queue_writer(void *arg) {
+    (void)arg;
+    atomic_store(&rw_tries, 1);
+    if (pthread_rwlock_wrlock(&rw) != 0 || pthread_rwlock_unlock(&rw) != 0)
+        return "the queued writer failed";
+    return NULL;
+}
+
+/* A writer that waits in the parent does not hold up the child's readers. */
+static const char *rwlock_queued_fork(void) {
+    pthread_t t;
+    void *wrong;
+    atomic_store(&rw_tries, 0);
+    EXPECT_INT("pthread_rwlock_wrlock", pthread_rwlock_wrlock(&rw), 0);
+    EXPECT_INT("pthread_create", pthread_create(&t, NULL, queue_writer, NULL), 0);
+    CHECK(await(&rw_tries, 1), "the writer did not start within 2 seconds");
+    pause_ms(50);
+    int status = status_of_child(release_after_fork);
+    EXPECT_INT("unlock", pthread_rwlock_unlock(&rw), 0);
+    EXPECT_INT("pthread_join", pthread_join(t, &wrong), 0);
+    CHECK(wrong == NULL, wrong);
+    EXPECT_INT("status of a child that unlocks the write lock and reads", status, 0);
+    return PASS;
+}
+
 static pthread_once_t fork_once = PTHREAD_ONCE_INIT;
 static atomic_int fork_once_runs;
 
@@ -1247,6 +1326,9 @@ const struct libc_case libc_cases[] = {
     { "rwlock-readers", rwlock_readers },
     { "rwlock-writer", rwlock_writer },
     { "rwlock-self-deadlock", rwlock_self_deadlock },
+    { "rwlock-after-fork", rwlock_after_fork },
+    { "rwlock-busy-fork", rwlock_busy_fork },
+    { "rwlock-queued-fork", rwlock_queued_fork },
     { "once-only", once_only },
     { "once-fork-child", once_fork_child },
     { "fork-library-locks", fork_library_locks },

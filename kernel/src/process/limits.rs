@@ -34,7 +34,7 @@ fn defaults() -> [Rlimit; COUNT] {
     }; COUNT];
     limits[STACK].soft = crate::memory::layout::DEFAULT_USER_STACK_LIMIT;
     limits[NOFILE] = Rlimit {
-        soft: crate::ipc::fd::INITIAL_FDS as u64,
+        soft: crate::ipc::fd::DEFAULT_LIMIT as u64,
         hard: crate::ipc::MAX_FDS as u64,
     };
     limits[CORE].soft = 0;

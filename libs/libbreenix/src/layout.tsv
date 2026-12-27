@@ -24,6 +24,13 @@ dir usr/share/zoneinfo 0755 0 0
 dir etc 0755 0 0
 dir etc/skel 0755 0 0
 dir etc/ssh 0755 0 0
+dir etc/nginx 0755 0 0
+dir etc/nginx/conf.d 0755 0 0
+dir etc/nginx/modules-available 0755 0 0
+dir etc/nginx/modules-enabled 0755 0 0
+dir etc/nginx/sites-available 0755 0 0
+dir etc/nginx/sites-enabled 0755 0 0
+dir etc/nginx/snippets 0755 0 0
 dir etc/sudoers.d 0750 0 0
 dir root 0700 0 0
 dir home 0755 0 0
@@ -32,7 +39,11 @@ dir var 0755 0 0
 dir var/tmp 1777 0 0
 dir var/log 0755 0 0
 dir var/log/sa 0755 0 0
+dir var/log/nginx 0755 0 4
 dir var/lib 0755 0 0
+dir var/lib/nginx 0755 0 0
+dir var/www 0755 0 0
+dir var/www/html 0755 0 0
 dir var/spool 0755 0 0
 dir var/spool/cron 0755 0 0
 dir var/spool/cron/crontabs 0700 0 0
@@ -44,6 +55,7 @@ dir srv 0755 0 0
 file etc/shadow 0600 0 0
 file etc/sudoers 0440 0 0
 file etc/login.defs 0644 0 0
+file etc/nsswitch.conf 0644 0 0
 file etc/shells 0644 0 0
 file usr/lib/sysctl.d/50-breenix.conf 0644 0 0
 file var/log/auth.log 0640 0 4

@@ -389,15 +389,7 @@ fn deliver_default_action(process: &mut Process, sig: u32) -> DeliverResult {
 
     // Rows without a thread cannot use the thread exit worker.
     match action {
-        SignalDefaultAction::Terminate => {
-            let exit_code = signal_death_exit_code(process, sig);
-            crate::ipc::sysv::row_dying_locked(process);
-            process.terminate(exit_code);
-            notify_parent_of_termination(process)
-                .map_or(DeliverResult::Delivered, DeliverResult::Terminated)
-        }
-        SignalDefaultAction::CoreDump => {
-            // Core dumps are unimplemented. Report the core-dump status.
+        SignalDefaultAction::Terminate | SignalDefaultAction::CoreDump => {
             let exit_code = signal_death_exit_code(process, sig);
             crate::ipc::sysv::row_dying_locked(process);
             process.terminate(exit_code);
@@ -1752,11 +1744,11 @@ pub(crate) fn abandon_syscall_return() -> ! {
 }
 
 /// The exit status a death by `sig`'s default action reports, or None when
-/// that default action does not end the process.
+/// that default action does not end the process. This kernel writes no core
+/// file, so no status says that one was written (wait(2), WCOREDUMP).
 pub fn fatal_exit_code(sig: u32) -> Option<i32> {
     match default_action(sig) {
-        SignalDefaultAction::Terminate => Some(-(sig as i32)),
-        SignalDefaultAction::CoreDump => Some(-((sig as i32) | 0x80)),
+        SignalDefaultAction::Terminate | SignalDefaultAction::CoreDump => Some(-(sig as i32)),
         _ => None,
     }
 }

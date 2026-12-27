@@ -399,9 +399,12 @@ impl TtyDevice {
     }
 
     fn try_new(num: u32) -> Result<Self, i32> {
+        let mut ldisc = LineDiscipline::try_new()?;
+        // The screen and the keyboard are UTF-8.
+        ldisc.termios_mut().c_iflag |= super::termios::IUTF8;
         Ok(Self {
             num,
-            ldisc: Mutex::new(LineDiscipline::try_new()?),
+            ldisc: Mutex::new(ldisc),
             input_sources: super::input_source::InputSources::new(),
             foreground_pgrp: Mutex::new(None),
             session: Mutex::new(None),
@@ -1015,7 +1018,7 @@ impl TtyDevice {
         }
         if revoked() { return Err(EIO); }
         self.drain_echo();
-        let attrs = *self.ldisc.lock().termios();
+        let attrs = self.output_settings(bytes);
         for_each_line_segment(bytes, |line| {
             expand_line(line, attrs.is_opost() && attrs.is_onlcr(), |unit| {
                 crate::console::write_vt(self.vt(), unit);
@@ -1023,6 +1026,13 @@ impl TtyDevice {
         });
         crate::console::deliver_queued_replies();
         Ok(())
+    }
+
+    /// The settings for output of `bytes`, which moves the cursor's column.
+    fn output_settings(&self, bytes: &[u8]) -> Termios {
+        let mut ldisc = self.ldisc.lock();
+        ldisc.wrote(bytes);
+        *ldisc.termios()
     }
 
     /// Write a buffer of bytes to the terminal output
@@ -1043,7 +1053,7 @@ impl TtyDevice {
         if self.is_console() { crate::serial::sync_log_to_console(); }
         self.drain_echo();
         // Get termios settings once for the entire buffer
-        let termios = self.ldisc.lock().termios().clone();
+        let termios = self.output_settings(buf);
         let do_onlcr = termios.is_opost() && termios.is_onlcr();
         // Expand ONLCR in bounded stack chunks. The serial sink assembles the
         // chunks (and later write(2)s) into a line before taking UART ownership.

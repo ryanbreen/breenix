@@ -92,7 +92,10 @@ pub fn capacity_for(requested: u32, privileged: bool) -> Result<usize, CapacityR
 pub struct PipeBuffer {
     /// One opaque pipefs identity shared by both ends, dup, fork and SCM_RIGHTS.
     inode: u64,
+    /// Its owner, group, and permission bits, which fchown(2) and fchmod(2)
+    /// change through either end.
     pub(crate) owner: (u32, u32),
+    pub(crate) mode: u32,
     /// The buffer storage
     buffer: Vec<u8>,
     /// Read position in the circular buffer
@@ -123,6 +126,21 @@ impl PipeBuffer {
         self.inode
     }
 
+    /// fchown(2) or fchmod(2) through either end.
+    pub(crate) fn change(
+        &mut self,
+        change: crate::fs::vfs::attributes::AttributeChange,
+        cred: &crate::fs::permissions::Credentials,
+    ) -> Result<(), crate::fs::errno::Errno> {
+        const S_IFIFO: u32 = 0o010000;
+        let (uid, gid) = self.owner;
+        let attrs = crate::fs::attrs::InodeAttrs::new(S_IFIFO | self.mode, uid, gid);
+        let set = crate::fs::vfs::attributes::attribute_change(attrs, change, cred)?;
+        self.owner = (set.uid.unwrap_or(uid), set.gid.unwrap_or(gid));
+        self.mode = set.mode.map_or(self.mode, u32::from);
+        Ok(())
+    }
+
     /// Allocate an anonymous pipe with both endpoints.
     pub fn try_new() -> Result<Self, i32> {
         let mut pipe = Self::try_new_zero_refs()?;
@@ -138,6 +156,7 @@ impl PipeBuffer {
         buffer.resize(PIPE_BUF_SIZE, 0);
         Ok(PipeBuffer {
             owner: (0, 0),
+            mode: 0o600,
             inode: NEXT_PIPE_INODE.fetch_add(1, Ordering::Relaxed),
             buffer,
             read_pos: 0,

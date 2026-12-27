@@ -182,12 +182,13 @@ fn clean_inode_lookup_does_not_allocate_a_replay_page() {
 
     // Publication can have sampled the frozen stamp before the lookup, so
     // the atomic timestamp slots can be empty even when a touch needs replay.
+    const STAMP: u64 = 90_000 * 1_000_000_000 + 1;
     let touched = &node.pin::<NodePin<NoWait>>().unwrap().touched;
     let generation = fs.inner.generation.load(Ordering::Acquire) - 1;
-    touched.record(generation, true, 90_001);
+    touched.record(generation, true, STAMP);
     // The synthetic stamp bypasses the invalidation in BreenFs::touch.
     fs.inner.path_cache.invalidate_attrs(2);
-    assert_eq!(touched.for_publication(generation).access, 90_001);
+    assert_eq!(touched.for_publication(generation).access, STAMP);
     assert!(!touched.pending());
     let refused = super::dirty_heap_bound::fail_allocation(15 * 256, 1, || fs.getattr(2));
     assert_eq!(refused.err(), Some(Errno(ENOMEM)));
@@ -221,6 +222,36 @@ fn requested_shutdown_reports_the_durable_checkpoint() {
     let selected = super::super::recover::recover(disk.as_ref(), false).unwrap().generation;
     let expected = alloc::format!("[shutdown] home breenfs generation={selected} result=committed");
     assert_eq!(messages().iter().filter(|line| line.starts_with("[shutdown]")).collect::<Vec<_>>(), [&expected]);
+}
+
+/// A file that a program has open at the shutdown, and that has no name left,
+/// goes at the next mount. With a second root in the file system, that mount
+/// frees it itself. The file system was clean all the same.
+#[test]
+fn a_deleted_file_that_was_open_at_the_shutdown_is_no_repair() {
+    init_log();
+    let disk = disk_fixture();
+    let mount = |id| BreenFs::mount_writable(disk.clone(), Arc::new(BufferCache::new(NoWait)), id, 1).unwrap();
+    let fs = mount(79);
+    let mut request = SnapshotRequest { flags: 0, name_len: 5, name: [0; 256] };
+    request.name[..5].copy_from_slice(b"other");
+    fs.snapshot_request(&request, true).unwrap();
+    let ino = fs.create(2, b"open", NewNode::Regular { attrs: InodeAttrs::new(0o644, 0, 0) }).unwrap();
+    let open = fs.open(ino).unwrap();
+    fs.sync().unwrap();
+    let parent = fs.getattr(2).unwrap().attrs;
+    fs.remove(2, b"open", Remove { directory: false, expected: ino, owner: 0, parent }).unwrap();
+    fs.requested_shutdown("root", u64::MAX).unwrap();
+    drop((open, fs));
+    init_log();
+    let fs = mount(80);
+    let rows: Vec<_> = messages().into_iter().filter(|line| line.starts_with("[breenfs] ")).collect();
+    assert!(rows.iter().any(|row| row.contains("mount=80 ") && row.contains(" repair=0 replay=0 ")), "{rows:?}");
+    assert!(rows.iter().any(|row| row.contains("deleted files") && row.contains(" on 80")), "{rows:?}");
+    drop(fs);
+    init_log();
+    mount(81);
+    assert!(!messages().iter().any(|row| row.contains("deleted files")), "they went once");
 }
 
 fn failed_mount(error: ops::Error) {

@@ -1,4 +1,5 @@
-//! Focused host tests for the clean-room signal-set, signal-name and spin-lock code.
+//! Focused host tests for the clean-room signal-set, signal-name, spin-lock, and
+//! read-write-lock gate code.
 //! Compile directly with rustc --edition=2021 --test; no kernel or libc build.
 use core::sync::atomic::{AtomicU32, Ordering::{Acquire, Relaxed, Release}};
 const EINVAL: i32 = 22;
@@ -35,6 +36,30 @@ mod pthread {
 mod signal;
 #[path = "../libs/libbreenix-libc/src/pthread/spin.rs"]
 mod spin;
+#[path = "../libs/libbreenix-libc/src/pthread/gate.rs"]
+mod gate;
+/// The futex calls of the gate, over a parked list: a wake that comes between the check of
+/// the word and the sleep is not lost.
+static PARKED: std::sync::Mutex<Vec<(usize, std::thread::Thread)>> = std::sync::Mutex::new(Vec::new());
+unsafe fn wait(p: &AtomicU32, v: u32) {
+    let at = p as *const AtomicU32 as usize;
+    let me = std::thread::current();
+    {
+        let mut parked = PARKED.lock().unwrap();
+        if p.load(Relaxed) != v { return; }
+        parked.push((at, me.clone()));
+    }
+    while PARKED.lock().unwrap().iter().any(|(word, t)| *word == at && t.id() == me.id()) {
+        std::thread::park();
+    }
+}
+unsafe fn wake(p: &AtomicU32, _: u32) {
+    let at = p as *const AtomicU32 as usize;
+    let mut parked = PARKED.lock().unwrap();
+    if let Some(first) = parked.iter().position(|(word, _)| *word == at) {
+        parked.remove(first).1.unpark();
+    }
+}
 
 #[test]
 fn signal_sets_preserve_errno_and_bound_every_shift() {
@@ -89,6 +114,54 @@ fn spin_contention_publishes_all_protected_writes() {
         assert_eq!(spin::pthread_spin_trylock(lock), 0);
         assert_eq!(spin::pthread_spin_destroy(lock), EBUSY);
         assert_eq!(spin::pthread_spin_unlock(lock), 0);
+    }
+}
+
+#[test]
+fn a_gate_keeps_the_threads_of_one_process_apart() {
+    struct Protected { gate: gate::Gate, value: core::cell::UnsafeCell<usize> }
+    unsafe impl Sync for Protected {}
+    for forks in [0, 1, u32::MAX] {
+        let p = std::sync::Arc::new(Protected { gate: gate::Gate::new(), value: core::cell::UnsafeCell::new(0) });
+        let mut handles = Vec::new();
+        for _ in 0..4 {
+            let p = p.clone();
+            handles.push(std::thread::spawn(move || for _ in 0..10000 {
+                p.gate.lock(forks);
+                unsafe { *p.value.get() += 1; }
+                p.gate.unlock();
+            }));
+        }
+        for h in handles { h.join().unwrap(); }
+        assert_eq!(unsafe { *p.value.get() }, 40000, "after {forks} forks");
+    }
+}
+#[test]
+fn a_gate_that_another_thread_held_at_the_fork_is_free_in_the_child() {
+    // Held once, and held with a waiter, which marks the word.
+    for contended in [false, true] {
+        let gate = std::sync::Arc::new(gate::Gate::new());
+        gate.lock(0);
+        let waiter = contended.then(|| {
+            let gate = gate.clone();
+            std::thread::spawn(move || { gate.lock(0); gate.unlock(); })
+        });
+        let at = std::sync::Arc::as_ptr(&gate) as usize;
+        while contended && !PARKED.lock().unwrap().iter().any(|(word, _)| *word == at) {
+            std::thread::yield_now();
+        }
+        // The child's copy of the lock.
+        let child: gate::Gate = unsafe { core::ptr::read(at as *const gate::Gate) };
+        child.lock(1);
+        child.unlock();
+        child.lock(1);
+        // And a grandchild's, forked while the child holds it.
+        let grandchild: gate::Gate = unsafe { core::ptr::read(&child) };
+        grandchild.lock(2);
+        grandchild.unlock();
+        child.unlock();
+        gate.unlock();
+        if let Some(waiter) = waiter { waiter.join().unwrap(); }
     }
 }
 

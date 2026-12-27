@@ -49,7 +49,7 @@ impl TouchedTimes {
     pub fn invalidate_cache(&self) {
         self.cache_generation.fetch_add(1, Ordering::Release);
     }
-    /// Record a coarse time (seconds + 1) for `generation`.
+    /// Record a time (nanoseconds since 1970, plus 1) for `generation`.
     pub fn record(&self, generation: u64, read: bool, stamp: u64) {
         let slots = if read { &self.access } else { &self.modify };
         slots[(generation & 1) as usize].store(stamp, Ordering::SeqCst);

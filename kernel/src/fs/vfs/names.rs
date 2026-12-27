@@ -51,6 +51,20 @@ pub fn parent_name(node: &VNode) -> Result<(Arc<VNode>, Vec<u8>), Errno> {
     Ok((parent, name))
 }
 
+/// The directory that a removed directory was in, and its name there: `..`
+/// leads to it, as on Linux. ENOENT when that directory is gone as well.
+pub fn removed_from(node: &VNode) -> Result<Option<(Arc<VNode>, Vec<u8>)>, Errno> {
+    let Some(from) = node.map.removed() else { return Ok(None) };
+    let parent = node.filesystem.open(from.parent)?;
+    if parent.incarnation != from.incarnation {
+        return Err(Errno(ENOENT));
+    }
+    let mut name = Vec::new();
+    name.try_reserve_exact(from.name.len()).map_err(|_| Errno(ENOMEM))?;
+    name.extend_from_slice(&from.name);
+    Ok(Some((parent, name)))
+}
+
 /// The pathname from directory `root` down to `node`, empty for `root` itself,
 /// and whether `node` is below `root`: if not, the pathname starts at the
 /// filesystem's top. A rename during the climb can hide a name, so it starts

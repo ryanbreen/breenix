@@ -56,6 +56,9 @@ pub fn recover_within(device: &dyn BlockDevice, writable: bool, expired: &dyn Fn
 pub struct Recovery {
     pub selected: u64,
     pub repair: bool,
+    /// Files that had no name left, and that a program had open when the file
+    /// system was last shut down, were deleted: a clean one can have them.
+    pub deleted: bool,
     pub replay: bool,
     pub records: u64,
 }
@@ -352,7 +355,7 @@ fn recover_capped(
                 readers.reuse_bound.load(core::sync::atomic::Ordering::Acquire)
             });
             let space = chosen.space_root.addr;
-            recovery.repair |= !certificate.receipts().is_empty();
+            recovery.deleted = !certificate.receipts().is_empty();
             service::replay(device, &mut chosen, &certificate, bound, &service::single_root_price, |sb, _| {
                 if let Some(readers) = &readers {
                     (readers.published)(sb);
@@ -366,7 +369,7 @@ fn recover_capped(
         }
         let before = chosen.generation;
         chosen = reclaim_orphans(device, chosen, &readers)?;
-        recovery.repair |= chosen.generation != before;
+        recovery.deleted = chosen.generation != before;
     }
     Ok(Recovered { superblock: chosen, journal_rejected, recovery })
 }

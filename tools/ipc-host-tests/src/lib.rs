@@ -133,6 +133,9 @@ pub mod syscall_errno;
 pub mod syscall_held_open;
 // `fs/namei` and `sys_rename`, which read and move the names, are not here.
 #[allow(dead_code)]
+use fs::vfs::{SetAttr, Timestamp};
+#[path = "../../../kernel/src/fs/vfs/attributes.rs"]
+pub mod attributes;
 #[path = "../../../kernel/src/fs/vfs/held_names.rs"]
 pub mod held_names;
 // The production mount state an open description holds (`FileDescriptor::mount`);
@@ -201,7 +204,18 @@ pub mod fs {
         pub fn release_closed(_: u64, _: &crate::fd::FdKind) {}
     }
     pub mod vfs {
-        pub use crate::{held_names, mount_table};
+        pub use crate::{attributes, held_names, mount_table};
+        #[derive(Clone, Copy, Debug)]
+        pub struct Timestamp;
+        #[derive(Clone, Copy, Debug, Default)]
+        pub struct SetAttr {
+            pub expected: Option<crate::attrs::InodeAttrs>,
+            pub mode: Option<u16>,
+            pub uid: Option<u32>,
+            pub gid: Option<u32>,
+            pub atime: Option<Timestamp>,
+            pub mtime: Option<Timestamp>,
+        }
         pub mod file {
             pub struct OpenFile;
         }
@@ -1367,6 +1381,7 @@ mod fifo_policy;
 mod fifo_disk;
 
 mod held_open;
+mod directory_atime;
 
 mod allocation;
 

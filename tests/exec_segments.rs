@@ -519,7 +519,7 @@ mod exec_interp {
             assert_eq!(table.pages[&PROGRAM][ENTRY], 0xc3);
             assert_eq!(table.pages[&(bias + INTERP)][ENTRY], 0xcc);
             assert_eq!(dropped_pages.get(), 0);
-            let auxv = plan.auxv(0, [0; 5]).collect::<BTreeMap<_, _>>();
+            let auxv = plan.auxv(0, 0, [0; 5]).collect::<BTreeMap<_, _>>();
             assert_eq!(auxv[&9], PROGRAM + ENTRY as u64); // AT_ENTRY
             assert_eq!(auxv[&3], PROGRAM + ELF_HEADER as u64); // AT_PHDR
         }

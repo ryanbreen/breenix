@@ -26,6 +26,7 @@ const INTERP_BASE: u64 = 0x1000;
 const INTERP_ENTRY: u64 = INTERP_BASE + 0x400;
 const PAGE: u64 = 4096;
 const RANDOM: u64 = 0x7fff_feff_fff0;
+const EXECFN: u64 = 0x7fff_feff_ffe0;
 const PATH: &[u8] = b"/lib/ld-breenix.so\0";
 const IDS: [u64; 5] = [1000, 1001, 2000, 2001, 1];
 const EM_AARCH64: u16 = 183;
@@ -94,7 +95,7 @@ fn interp_handoff_auxv() {
     assert!(bias + INTERP_BASE + PAGE <= region.end);
     assert_eq!(plan.initial_pc(), INTERP_ENTRY + bias);
     assert_eq!(
-        plan.auxv(RANDOM, IDS).collect::<Vec<_>>(),
+        plan.auxv(RANDOM, EXECFN, IDS).collect::<Vec<_>>(),
         [
             (9, PROGRAM_ENTRY),
             (3, PROGRAM_BASE + 64),
@@ -104,6 +105,7 @@ fn interp_handoff_auxv() {
             (7, bias),
             (0x6000_0000, 0),
             (25, RANDOM),
+            (31, EXECFN),
             (11, 1000),
             (12, 1001),
             (13, 2000),
@@ -187,7 +189,7 @@ fn e6_initial_stack_capability_suffix() {
             let plan = program
                 .exec_plan(interpreted.then_some((&interpreter, region)))
                 .unwrap();
-            let words: Vec<_> = plan.auxv(RANDOM, IDS).collect();
+            let words: Vec<_> = plan.auxv(RANDOM, EXECFN, IDS).collect();
             let bytes: Vec<_> = words
                 .iter()
                 .flat_map(|&(tag, value)| tag.to_le_bytes().into_iter().chain(value.to_le_bytes()))
@@ -251,7 +253,7 @@ fn interp_handoff_auxv_aarch64() {
     assert_eq!(plan.initial_pc(), INTERP_ENTRY + bias);
     assert!(regions.iter().any(|r| r.start == bias + INTERP_BASE && r.end == r.start + PAGE));
     assert_eq!(
-        plan.auxv(RANDOM, IDS).collect::<Vec<_>>(),
+        plan.auxv(RANDOM, EXECFN, IDS).collect::<Vec<_>>(),
         [
             (9, PROGRAM_ENTRY),
             (3, PROGRAM_BASE + 64),
@@ -261,6 +263,7 @@ fn interp_handoff_auxv_aarch64() {
             (7, bias),
             (0x6000_0000, 0),
             (25, RANDOM),
+            (31, EXECFN),
             (11, 1000),
             (12, 1001),
             (13, 2000),
@@ -278,7 +281,7 @@ fn interp_handoff_auxv_aarch64() {
     let pie = arm_elf(3, INTERP_BASE, INTERP_ENTRY, Some(PATH));
     let pie = read(&pie, EM_AARCH64).unwrap().position_program(region.clone()).unwrap();
     let plan = pie.exec_plan(Some((&interpreter, region))).unwrap();
-    let auxv: std::collections::BTreeMap<_, _> = plan.auxv(RANDOM, IDS).collect();
+    let auxv: std::collections::BTreeMap<_, _> = plan.auxv(RANDOM, EXECFN, IDS).collect();
     assert_eq!(auxv[&0x6000_0000], PROGRAM_BASE - INTERP_BASE);
     assert_eq!(auxv[&3], PROGRAM_BASE + 64);
     assert_eq!(auxv[&9], PROGRAM_BASE + 0x400);
@@ -342,7 +345,7 @@ fn static_auxv_aarch64() {
     let plan = headers.exec_plan(None).unwrap();
     assert_eq!(plan.initial_pc(), PROGRAM_ENTRY);
     assert_eq!(
-        plan.auxv(RANDOM, IDS).collect::<Vec<_>>(),
+        plan.auxv(RANDOM, EXECFN, IDS).collect::<Vec<_>>(),
         [
             (9, PROGRAM_ENTRY),
             (3, PROGRAM_BASE + 64),
@@ -350,6 +353,7 @@ fn static_auxv_aarch64() {
             (4, 56),
             (6, PAGE),
             (25, RANDOM),
+            (31, EXECFN),
             (11, 1000),
             (12, 1001),
             (13, 2000),
@@ -371,7 +375,7 @@ fn pie_handoff_supplies_bias_without_pt_phdr() {
         .position_program(PROGRAM_BASE..PROGRAM_BASE + 0x10000).unwrap();
     let plan = headers.exec_plan(Some((&interpreter, PROGRAM_BASE..PROGRAM_BASE + 0x10000)))
         .unwrap();
-    let auxv: std::collections::BTreeMap<_, _> = plan.auxv(RANDOM, IDS).collect();
+    let auxv: std::collections::BTreeMap<_, _> = plan.auxv(RANDOM, EXECFN, IDS).collect();
     let bias = PROGRAM_BASE - INTERP_BASE;
     assert_eq!(auxv[&0x6000_0000], bias);
     assert_eq!(auxv[&3], bias + INTERP_BASE + 64);
@@ -478,7 +482,7 @@ fn static_auxv() {
     let plan = headers.exec_plan(None).unwrap();
     assert_eq!(plan.initial_pc(), PROGRAM_ENTRY);
     assert_eq!(
-        plan.auxv(RANDOM, IDS).collect::<Vec<_>>(),
+        plan.auxv(RANDOM, EXECFN, IDS).collect::<Vec<_>>(),
         [
             (9, PROGRAM_ENTRY),
             (3, PROGRAM_BASE + 64),
@@ -486,6 +490,7 @@ fn static_auxv() {
             (4, 56),
             (6, PAGE),
             (25, RANDOM),
+            (31, EXECFN),
             (11, 1000),
             (12, 1001),
             (13, 2000),

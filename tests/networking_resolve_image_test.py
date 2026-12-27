@@ -21,7 +21,7 @@ class ResolverImageTests(unittest.TestCase):
         etc.mkdir()
         script = '\n'.join(command + ' > ' + shlex.quote(str(etc / filename)) for command, filename in commands)
         subprocess.run(['/bin/bash', '-e', '-c', script], check=True)
-        self.assertEqual((etc / 'hosts').read_bytes(), b'127.0.0.1 localhost\n::1 localhost\n')
+        self.assertEqual((etc / 'hosts').read_bytes(), b'127.0.0.1 localhost\n127.0.1.1 breenix\n::1 localhost\n')
         links = re.findall(r'^\s*ln -s (\S+) "?' + re.escape(destination) + r'/resolv.conf"?$', source, re.M)
         self.assertEqual(links, ['/proc/net/pnp'], 'the kernel names the servers')
         self.assertIn(b'http 80/tcp www\n', (etc / 'services').read_bytes())
