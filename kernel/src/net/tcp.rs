@@ -17,8 +17,6 @@
 //! A SYN to a listener makes a child connection in SYN_RECEIVED, which retransmits
 //! its SYN+ACK on its own timer and is dropped by a reset or when its retries run
 //! out. accept takes only children whose handshake has finished, oldest first.
-//! A closed connection's TIME_WAIT does not keep its peer from connecting again from
-//! the same port: a newer SYN takes the entry's place.
 //!
 //! A segment is checked in the order RFC 9293 3.10.7.4 gives: its checksum, then
 //! whether its sequence numbers fall in the receive window, then RST (RFC 5961:
@@ -2182,19 +2180,6 @@ impl TcpConnection {
         TX_RETRY.store(true, Ordering::Release);
     }
 
-    /// Whether a segment is the peer's SYN for a new connection from the port of
-    /// this one, which both sides have closed. RFC 9293 3.6.1 lets a listener
-    /// take that at once, if its sequence number is past all that the peer sent
-    /// here; an older one is a late duplicate.
-    fn gives_way_to(&self, header: &TcpHeader) -> bool {
-        let flags = &header.flags;
-        self.orphaned
-            && self.state == TcpState::TimeWait
-            && flags.syn
-            && !(flags.ack || flags.rst || flags.fin)
-            && !seq_lt(header.seq_num, self.recv_next)
-    }
-
     fn enter_time_wait(&mut self) {
         self.state = TcpState::TimeWait;
         self.timer_since_ms = now_ms();
@@ -3954,17 +3939,7 @@ fn handle_segment(
     // A connection takes the segment if one matches it, else a listener.
     let (notice, listener_found) = with_tcp(|tables| {
         if let Some(index) = tables.conns.position(&conn_id) {
-            let old = tables.conns.established.get(index);
-            if !old.expired(now_ms()) && old.claim.takes_from(link) && old.gives_way_to(header) {
-                let sent = old.send_max;
-                let Some(listener) = tables.listener_for(&conn_id, link) else {
-                    return (None, false);
-                };
-                tables.conns.remove_at(index);
-                handle_listener_segment(tables, listener, local_ip, src_ip, header, Some(sent));
-                return (None, true);
-            }
-            if !old.expired(now_ms()) {
+            if !tables.conns.established.get(index).expired(now_ms()) {
                 let (conn, others) = tables.conns.established.get_with_others_mut(index);
                 if !conn.claim.takes_from(link) {
                     // Dropped without a reset, which would go to the real peer.
@@ -3988,7 +3963,7 @@ fn handle_segment(
         let Some(index) = tables.listener_for(&conn_id, link) else {
             return (None, false);
         };
-        handle_listener_segment(tables, index, local_ip, src_ip, header, None);
+        handle_listener_segment(tables, index, local_ip, src_ip, header);
         (None, true)
     });
     if let Some(notice) = notice {
@@ -4294,7 +4269,6 @@ fn handle_listener_segment(
     local_ip: Ip,
     src_ip: Ip,
     header: &TcpHeader,
-    after: Option<u32>,
 ) {
     if header.flags.rst {
         return;
@@ -4314,22 +4288,20 @@ fn handle_listener_segment(
         return;
     }
     if header.flags.syn {
-        handle_syn_for_listener(tables, index, local_ip, src_ip, header, after);
+        handle_syn_for_listener(tables, index, local_ip, src_ip, header);
     }
 }
 
 /// A SYN for a listener: make the child connection in SYN_RECEIVED and send
 /// its SYN+ACK, or refuse it with a reset when the listener already holds its
 /// backlog of children. A SYN there is no memory for is dropped; the peer
-/// sends it again. `after` is the last sequence number that a connection between
-/// the same ports used, if one was here a moment ago: the child's come after it.
+/// sends it again.
 fn handle_syn_for_listener(
     tables: &mut TcpTables,
     index: usize,
     local_ip: Ip,
     src_ip: Ip,
     header: &TcpHeader,
-    after: Option<u32>,
 ) {
     let listener = tables.listeners.get(index);
     let id = listener.id;
@@ -4350,8 +4322,6 @@ fn handle_syn_for_listener(
         remote_port: header.src_port,
     };
     let isn = generate_isn(&conn_id);
-    // The clock in it may not have come as far as the old connection's data.
-    let isn = after.filter(|&sent| !seq_lt(sent, isn)).map_or(isn, |sent| sent.wrapping_add(1));
     let mut child = TcpConnection::new(conn_id, TcpState::SynReceived, isn, listener.owner_pid);
     child.rcv_cap = listener.rcv_cap;
     child.defer_seconds = listener.defer_seconds;
