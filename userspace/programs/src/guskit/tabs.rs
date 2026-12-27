@@ -64,6 +64,8 @@ impl Tabs {
     pub fn visit_of(&self, place: Place) -> Option<usize> { self.pages.iter().position(|page| page.visit.as_ref().is_some_and(|visit| visit.place == place)) }
 }
 fn at_home(path: &Path) -> PathBuf { std::fs::canonicalize(path).unwrap_or_else(|_| path.into()) }
+/// A drawing's name without the ending of its file.
+fn stem(name: &str) -> &str { name.strip_suffix(".png").or(name.strip_suffix(".bmp")).unwrap_or(name) }
 fn file_name(file: Option<&Path>) -> Option<String> { file.and_then(Path::file_name).map(|name| super::group::plain(&name.to_string_lossy())) }
 
 impl App {
@@ -121,10 +123,10 @@ impl App {
     /// The name of the drawing in front.
     #[cfg(test)]
     pub fn drawing_name(&self) -> String { self.name_at(self.tabs.front) }
-    /// What its tab says: the name, and whose it is.
+    /// What its tab says: the name, and of another's whose it is, for which the ending makes room.
     fn label_at(&self, i: usize) -> String {
         let name = self.name_at(i);
-        match &self.tabs.pages[i].visit { Some(visit) => super::group::title_of(&name, &visit.member), None => name }
+        match &self.tabs.pages[i].visit { Some(visit) => super::group::title_of(stem(&name), &visit.member), None => name }
     }
     /// Those who have a drawing of this user's open, by name.
     pub fn guests_at(&self, i: usize) -> Vec<String> {
@@ -306,7 +308,7 @@ impl App {
             let Some(Visit { member, drawing, .. }) = self.tabs.pages[i].visit.take() else { continue };
             let closed = self.session_at(i).is_none_or(|s| s.core.model.reason.as_deref() == Some("disconnected"));
             self.own_again_at(i);
-            self.tabs.pages[i].name = self.free_name(&format!("{} (copy)", drawing.strip_suffix(".png").or(drawing.strip_suffix(".bmp")).unwrap_or(&drawing)));
+            self.tabs.pages[i].name = self.free_name(&format!("{} (copy)", stem(&drawing)));
             let blank = Drawing::default().state();
             let what = if closed { format!("{member} closed this drawing") } else { format!("{member} is away") };
             let Parts { file, clean, message, .. } = self.parts(i);
