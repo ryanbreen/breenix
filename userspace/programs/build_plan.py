@@ -6,7 +6,8 @@
 
 `programs` are binaries of userspace/programs. `artifacts` are the ones built apart with
 ui-suite-artifacts. The other groups are workspaces, userland (Wonderland's commands) and
-userspace/commands (Breenix's own), and a line is one call for their packages. Cargo joins the
+userspace/commands (Breenix's own), and build/bcrypt-pbkdf, a program with a repository of its own
+(bcrypt-pbkdf.toml). A line is one call for their packages. Cargo joins the
 features that one call's packages ask of a shared dependency, so packages that would change
 each other's dependencies get separate calls, and each program is the one its own call builds.
 """
@@ -18,6 +19,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts'))
+from lanes import bcrypt_pbkdf
 from userland_programs import program_name
 
 # Built with a feature that must not reach libuitest in the ordinary applications.
@@ -25,6 +27,8 @@ ARTIFACTS = ('suite-ui-testing', 'suite-gui-apps', 'ui-runner-fixture_test')
 HOSTED = ('suite-rust-host',)
 # Where the packages with one program each are.
 WORKSPACES = ('userland', 'userspace/commands')
+# A program with a repository of its own.
+APART = 'build/bcrypt-pbkdf'
 # Installed names of a program with another name: links that scripts/install-layout.sh makes,
 # and the one program that build.sh renames.
 LINKS = {'[': 'bracket', 'sh': 'psh', 'ash': 'psh', 'c++filt': 'cxxfilt', 'mklost+found': 'mklost-found',
@@ -123,7 +127,11 @@ def main():
     programs = [name for package in metadata('userspace/programs/Cargo.toml', '--no-deps')['packages']
                 for name in binaries(package)] if names else []
     layout = (ROOT / 'libs/libbreenix/src/layout.tsv').read_text()
-    workspaces = {group: metadata(f'{group}/Cargo.toml') for group in WORKSPACES}
+    groups = WORKSPACES
+    if not names or 'bcrypt-pbkdf' in names:
+        bcrypt_pbkdf(ROOT)
+        groups += (APART,)
+    workspaces = {group: metadata(f'{group}/Cargo.toml') for group in groups}
     for group, members in plan(names, workspaces, programs, layout):
         print(group, *members)
 

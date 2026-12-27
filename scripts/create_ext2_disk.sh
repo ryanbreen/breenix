@@ -232,6 +232,7 @@ TEST_SSH_TEMP=
 MAN_STAGE=
 ZONES_STAGE=
 LOCALES_STAGE=
+LICENSES_STAGE=
 if [[ -z "$TEST_SSH_DIR" ]]; then
     TEST_SSH_DIR=$(mktemp -d "${TMPDIR:-/tmp}/breenix-test-ssh.XXXXXX")
     TEST_SSH_TEMP=$TEST_SSH_DIR
@@ -246,13 +247,24 @@ remove_image_temps() {
     if [[ -n "$LOCALES_STAGE" ]]; then
         rm -rf "$LOCALES_STAGE"
     fi
+    if [[ -n "$LICENSES_STAGE" ]]; then
+        rm -rf "$LICENSES_STAGE"
+    fi
     if [[ -n "$TEST_SSH_TEMP" ]]; then
         rm -rf "$TEST_SSH_TEMP"
     fi
 }
 trap remove_image_temps EXIT
+LICENSES_STAGE=$(mktemp -d "$TARGET_DIR/licenses.XXXXXX")
+python3 "$SCRIPT_DIR/licenses.py" "$LICENSES_STAGE"
 MAN_STAGE=$(mktemp -d "$TARGET_DIR/man.XXXXXX")
 python3 "$PROJECT_ROOT/userland/man/install.py" "$MAN_STAGE" "$PROJECT_ROOT/userspace/commands/man"
+# A page in mdoc, from which install.py takes no summary.
+BCRYPT_PAGE="$PROJECT_ROOT/build/bcrypt-pbkdf/bcrypt-pbkdf.1"
+cp "$BCRYPT_PAGE" "$MAN_STAGE/man1/"
+sed -n 's/^\.Nd /bcrypt-pbkdf	1	/p' "$BCRYPT_PAGE" >> "$MAN_STAGE/whatis"
+LC_ALL=C sort -o "$MAN_STAGE/whatis" "$MAN_STAGE/whatis"
+chmod 0644 "$MAN_STAGE/whatis" # sort gives its new file to the owner alone.
 ZONES_STAGE=$(mktemp -d "$TARGET_DIR/zones.XXXXXX")
 "$SCRIPT_DIR/time-zones.sh" "$ZONES_STAGE"
 LOCALES_STAGE=$(mktemp -d "$TARGET_DIR/locales.XXXXXX")
@@ -305,6 +317,7 @@ if [[ "$(uname)" == "Darwin" && "${BREENIX_REPRODUCIBLE_EXT2:-0}" != 1 ]]; then
         -v "$MAN_STAGE:/manuals:ro" \
         -v "$ZONES_STAGE:/zones:ro" \
         -v "$LOCALES_STAGE:/locales:ro" \
+        -v "$LICENSES_STAGE:/licenses:ro" \
         -v "$PROJECT_ROOT/userspace/programs/share/syslog.conf:/syslog.conf:ro" \
         -v "$PROJECT_ROOT/userspace/commands/demos/scripts:/demos:ro" \
         -v "$PROJECT_ROOT/libs/libbreenix/src/layout.tsv:/layout.tsv:ro" \
@@ -382,9 +395,6 @@ if (!env("HOME")) { env("HOME", "/root"); }
 
 // Shell identification
 env("SHELL", "/bin/bsh");
-
-// Hostname
-env("HOSTNAME", "breenix");
 BSHRC
 
             # The personal startup file useradd -m copies into a new home: an example only
@@ -592,6 +602,8 @@ INITJS
 
             sh /install-layout.sh /mnt/ext2 /binaries /layout.tsv
             cp -R /manuals/* /mnt/ext2/usr/share/man/
+            mkdir -p /mnt/ext2/usr/share/doc
+            cp -R /licenses/* /mnt/ext2/usr/share/doc/
             cp -R /zones/* /mnt/ext2/usr/share/zoneinfo/
             mkdir -p /mnt/ext2/usr/lib/locale
             cp -R /locales/* /mnt/ext2/usr/lib/locale/
@@ -727,9 +739,6 @@ if (!env("HOME")) { env("HOME", "/root"); }
 
 // Shell identification
 env("SHELL", "/bin/bsh");
-
-// Hostname
-env("HOSTNAME", "breenix");
 BSHRC
 
     # The personal startup file useradd -m copies into a new home: an example only
@@ -934,6 +943,8 @@ INITJS
 
     sh "$SCRIPT_DIR/install-layout.sh" "$MOUNT_DIR" "$USERSPACE_DIR" "$PROJECT_ROOT/libs/libbreenix/src/layout.tsv"
     cp -R "$MAN_STAGE"/* "$MOUNT_DIR/usr/share/man/"
+    mkdir -p "$MOUNT_DIR/usr/share/doc"
+    cp -R "$LICENSES_STAGE"/* "$MOUNT_DIR/usr/share/doc/"
     cp -R "$ZONES_STAGE"/* "$MOUNT_DIR/usr/share/zoneinfo/"
     mkdir -p "$MOUNT_DIR/usr/lib/locale"
     cp -R "$LOCALES_STAGE"/* "$MOUNT_DIR/usr/lib/locale/"

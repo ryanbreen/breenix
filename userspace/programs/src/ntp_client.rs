@@ -1,9 +1,13 @@
 //! Supervised SNTP client. Sources are site configuration or DHCP option 42.
-//! RFC 4330/5905 wire behavior; first synchronization steps, later ones slew.
+//! RFC 4330/5905 wire behavior. A boot's first synchronization steps the clock, and later
+//! ones slew it, or step it if it is far off. The time between them gives the rate that the
+//! clock is wrong by (`clock_rate`), which the kernel then corrects all the time.
 //! It synchronizes only while network time is on (`network_time`).
+mod clock_rate;
 mod network_time;
 mod sntp;
 
+use clock_rate::{Answer, Correction, Rate};
 use libbreenix::socket::{self, socket, SOCK_DGRAM, SOCK_NONBLOCK};
 use libbreenix::syscall::{nr, raw};
 use libbreenix::types::Timespec;
@@ -15,12 +19,37 @@ use std::path::Path;
 use std::time::Duration;
 
 const STATE: &str = "/run/breenix/ntp-state";
+/// That something stepped the clock in this boot, and how often. Who sets the time by hand
+/// removes it, and the next synchronization is a first one again.
 const STEPPED: &str = "/run/breenix/ntp-stepped";
+/// The clock's rate, for the next boot.
+const DRIFT: &str = "/var/lib/ntp/ntp.drift";
 const POLL: u64 = 3600;
+/// Seconds until a server is asked about an answer that fits nothing known: more than
+/// the 16 that it has to be left alone for.
+const ASK_AGAIN: u64 = 17;
+/// The clock that no correction reaches, clock_gettime(2). libbreenix has no name for it.
+const CLOCK_MONOTONIC_RAW: u32 = 4;
 
 fn mono() -> u64 {
     let ts = time::now_monotonic().expect("monotonic clock");
     ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
+}
+fn raw() -> u64 {
+    let mut ts = Timespec::new();
+    time::clock_gettime(CLOCK_MONOTONIC_RAW, &mut ts).expect("raw monotonic clock");
+    ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
+}
+/// The clock and the raw one at one moment: of a few tries, the one with the least time around it.
+fn both() -> (i128, u64) {
+    let read = || {
+        let before = raw();
+        let wall = real();
+        let gap = raw() - before;
+        (gap, wall, before + gap / 2)
+    };
+    let (_, wall, at) = (0..4).map(|_| read()).min().expect("four readings");
+    (wall, at)
 }
 fn real() -> i128 {
     let ts = time::now_realtime().expect("realtime clock");
@@ -69,6 +98,15 @@ impl State {
         )
         .map_err(|e| e.to_string())?;
         fs::rename(format!("{STATE}.new"), STATE).map_err(|e| e.to_string())
+    }
+}
+
+/// How often the clock was stepped since the boot, or since somebody set it by hand. The file is
+/// there before the first step, and has the number after each.
+fn steps() -> u64 {
+    match fs::read_to_string(STEPPED) {
+        Ok(text) => text.trim().parse().unwrap_or(1),
+        Err(_) => u64::from(Path::new(STEPPED).exists()),
     }
 }
 
@@ -153,7 +191,7 @@ fn status() -> Result<(), String> {
     let rtc = rtc_read()?;
     println!("{{\"realtime_ns\":{wall},\"monotonic_ns\":{},\"syncs\":{},\"first_ms\":{},\"last_ms\":{},\"source\":\"{}\",\"steps\":{},\"poll_seconds\":3600,\"rtc_utc\":{},\"rtc\":{:?}}}",
         a + (b-a)/2, state.syncs, state.first, state.last, state.source,
-        u8::from(Path::new(STEPPED).exists()), state.syncs > 0, rtc);
+        steps(), state.syncs > 0, rtc);
     Ok(())
 }
 fn sources() -> Result<(Vec<String>, &'static str), String> {
@@ -192,10 +230,9 @@ fn resolve(name: &str) -> Result<Vec<IpAddr>, String> {
     Ok(found.iter().enumerate().filter(|(at, _)| wanted(*at)).map(|(_, address)| *address).collect())
 }
 
-/// How far the clock is off, and the bounds on the error of that (`sntp::errors`).
+/// An answer, and the server's own bound on its error (`sntp::errors`).
 struct Sample {
-    offset: i64,
-    distance: i128,
+    answer: Answer,
     dispersion: i128,
 }
 
@@ -229,7 +266,7 @@ fn ask(ip: IpAddr, port: u16) -> Result<Sample, String> {
     let destination = SocketAddr::new(ip, port);
     let fd = socket(socket::family(&destination), SOCK_DGRAM | SOCK_NONBLOCK, 0).map_err(|e| format!("UDP: {e:?}"))?;
     let result = (|| {
-        let sent = real();
+        let (sent, at) = both();
         let start = mono();
         let mut origin = sntp::timestamp(sent);
         // Low fractional bits carry a fresh random nonce, with <16 us error.
@@ -264,7 +301,10 @@ fn ask(ip: IpAddr, port: u16) -> Result<Sample, String> {
                     sntp::Reply::Offset(offset) => {
                         let reply = packet[..48].try_into().expect("a checked length");
                         let (distance, dispersion) = sntp::errors(reply, elapsed);
-                        Ok(Sample { offset, distance, dispersion })
+                        let lead = sent + i128::from(offset) - i128::from(at);
+                        let path = (elapsed / 2) as i64;
+                        let answer = Answer { raw: at, lead, offset, server: ip, path, distance: distance as i64 };
+                        Ok(Sample { answer, dispersion })
                     }
                     sntp::Reply::Rate(seconds) => {
                         fs::write(
@@ -297,45 +337,112 @@ fn adjtimex(tx: &mut [i64; 26]) -> Result<(), String> {
     syscall(ADJTIMEX, tx.as_mut_ptr() as u64, 0, 0)
 }
 
+/// ADJ_FREQUENCY's unit, 2^-16 ppm.
+const UNIT: f64 = 65536.0;
+
 /// Tell the kernel that the clock is synchronized, and how wrong it can be:
-/// ADJ_MAXERROR, ADJ_ESTERROR, and ADJ_STATUS without STA_UNSYNC.
-fn synchronized(sample: &Sample, slewing: bool) -> Result<(), String> {
+/// ADJ_MAXERROR, ADJ_ESTERROR, and ADJ_STATUS without STA_UNSYNC. With a `rate`, set that
+/// too, and clear STA_PLL and STA_FLL, so that no loop in the kernel changes it.
+fn synchronized(sample: &Sample, slewing: bool, rate: Option<f64>) -> Result<(), String> {
     let mut tx = [0i64; 26];
     adjtimex(&mut tx)?;
-    let rest = if slewing { i128::from(sample.offset).abs() } else { 0 };
+    let rest = if slewing { sample.answer.offset.abs() } else { 0 };
     tx[0] = 0x4 | 0x8 | 0x10;
-    tx[3] = ((sample.distance + rest) / 1000) as i64;
-    tx[4] = ((sample.dispersion + rest) / 1000) as i64;
+    tx[3] = (sample.answer.distance + rest) / 1000;
+    tx[4] = (sample.dispersion as i64 + rest) / 1000;
     tx[5] &= !0x40;
+    if let Some(ppm) = rate {
+        tx[0] |= 0x2;
+        tx[2] = (ppm * UNIT) as i64;
+        tx[5] &= !(0x1 | 0x8);
+    }
     adjtimex(&mut tx)
 }
 
-fn synchronize(server: &str, port: u16, source: &str) -> Result<(), String> {
+/// The rate that the kernel corrects its counter's by now, in ppm.
+fn running_rate() -> Result<f64, String> {
+    let mut tx = [0i64; 26];
+    adjtimex(&mut tx)?;
+    Ok(tx[2] as f64 / UNIT)
+}
+
+/// The frequency, in MHz, that an x86-64 kernel counts time with. It measures it at each boot.
+/// Other processors' counters have one that never changes, and no line for it.
+fn counter() -> Option<f64> {
+    let text = fs::read_to_string("/proc/cpuinfo").ok()?;
+    let line = text.lines().find(|line| line.starts_with("cpu MHz"))?;
+    line.split_once(':')?.1.trim().parse().ok()
+}
+
+/// Start with the rate of the last boot, or with the one that the kernel has.
+fn known_rate() -> Result<Rate, String> {
+    let saved = fs::read_to_string(DRIFT).ok();
+    let saved = saved.and_then(|text| clock_rate::from_file(&text, counter()));
+    if let Some(ppm) = saved {
+        let mut tx = [0i64; 26];
+        tx[0] = 0x2;
+        tx[2] = (ppm * UNIT) as i64;
+        adjtimex(&mut tx)?;
+        println!("[ntp] rate {ppm:.3} ppm from {DRIFT}");
+    }
+    Ok(Rate::new(saved, running_rate()?))
+}
+
+fn save_rate(rate: &Rate) -> Result<(), String> {
+    let new = format!("{DRIFT}.new");
+    fs::create_dir_all("/var/lib/ntp").map_err(|e| e.to_string())?;
+    fs::write(&new, clock_rate::to_file(rate.ppm(), counter())).map_err(|e| e.to_string())?;
+    fs::rename(new, DRIFT).map_err(|e| e.to_string())
+}
+
+/// What came of one server's answer.
+enum Outcome {
+    Synchronized,
+    /// It does not fit what is known. Another answer has to agree with it first.
+    Unconfirmed,
+}
+
+/// Without a `rate`, somebody asked for this server's time, so its one answer counts.
+fn synchronize(server: &str, port: u16, source: &str, mut rate: Option<&mut Rate>) -> Result<Outcome, String> {
     let sample = query(server, port)?;
-    let offset = sample.offset;
-    // A marker published before the first step prevents a restarted client
-    // from stepping a second time, including after a partial synchronization.
-    let slewing = Path::new(STEPPED).exists();
-    if !slewing {
+    let offset = sample.answer.offset;
+    // A marker published before the first step keeps a restarted client from taking its
+    // own first answer for the boot's, including after a partial synchronization.
+    let steps = steps();
+    let first = steps == 0;
+    let correction = match &mut rate {
+        Some(rate) => rate.judge(sample.answer, first),
+        None if first || offset.abs() >= clock_rate::STEP => Some(Correction::Step),
+        None => Some(Correction::Slew),
+    };
+    let Some(correction) = correction else {
+        println!("[ntp] offset_ns={offset} from {server} fits nothing known; asking again");
+        return Ok(Outcome::Unconfirmed);
+    };
+    let slewing = correction == Correction::Slew;
+    if first {
         OpenOptions::new()
             .write(true)
             .create_new(true)
-            .mode(0o600)
+            .mode(0o644)
             .open(STEPPED)
             .map_err(|e| e.to_string())?;
+    }
+    if !slewing {
         let now = real() + i128::from(offset);
         let ts = Timespec {
             tv_sec: (now / sntp::NS) as i64,
             tv_nsec: (now % sntp::NS) as i64,
         };
         time::clock_settime(time::CLOCK_REALTIME, &ts).map_err(|e| format!("clock step: {e:?}"))?;
+        fs::write(STEPPED, format!("{}\n", steps + 1)).map_err(|e| e.to_string())?;
     } else {
         let mut tx = [0i64; 26];
         tx[0] = 0x8001;
         tx[1] = offset / 1000;
         adjtimex(&mut tx)?;
     }
-    synchronized(&sample, slewing)?;
+    synchronized(&sample, slewing, rate.as_ref().map(|rate| rate.ppm()))?;
     rtc_write()?;
     let mut state = State::load();
     let now = mono() / 1_000_000;
@@ -347,13 +454,20 @@ fn synchronize(server: &str, port: u16, source: &str) -> Result<(), String> {
     state.source = source.into();
     state.save()?;
     println!(
-        "[ntp] synchronized count={} monotonic_ms={} offset_ns={} method={} rtc=UTC poll=3600",
+        "[ntp] synchronized count={} monotonic_ms={} offset_ns={} method={} rate_ppm={:.3} rtc=UTC poll=3600",
         state.syncs,
         now,
         offset,
-        if state.syncs == 1 { "step" } else { "slew" }
+        if slewing { "slew" } else { "step" },
+        running_rate()?
     );
-    Ok(())
+    if let Some(rate) = rate.filter(|rate| rate.is_known()) {
+        // The clock is right without it.
+        if let Err(error) = save_rate(rate) {
+            eprintln!("[ntp] {DRIFT}: {error}");
+        }
+    }
+    Ok(Outcome::Synchronized)
 }
 
 fn run() -> Result<(), String> {
@@ -432,6 +546,7 @@ fn run() -> Result<(), String> {
         6,
         &fl as *const Lock as u64,
     )?;
+    let mut rate = if once { None } else { Some(known_rate()?) };
     let mut retry = 16;
     let state = State::load();
     let mut due = if once || state.syncs == 0 {
@@ -461,12 +576,14 @@ fn run() -> Result<(), String> {
         };
         let attempted = mono();
         let mut success = false;
+        let mut unconfirmed = false;
         for name in names.iter().take(8) {
-            match synchronize(name, port, source) {
-                Ok(()) => {
+            match synchronize(name, port, source, rate.as_mut()) {
+                Ok(Outcome::Synchronized) => {
                     success = true;
                     break;
                 }
+                Ok(Outcome::Unconfirmed) => unconfirmed = true,
                 Err(error) => eprintln!("[ntp] query refused: {error}"),
             }
         }
@@ -480,6 +597,9 @@ fn run() -> Result<(), String> {
         let interval = if success {
             retry = 16;
             POLL
+        } else if unconfirmed {
+            retry = 16;
+            ASK_AGAIN
         } else {
             let seconds = retry;
             retry = (retry * 2).min(POLL);

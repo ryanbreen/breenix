@@ -1397,10 +1397,24 @@ sample. The first correction steps without an offset limit; later corrections ov
 1000 seconds are refused. Unauthenticated SNTP trusts
 the configured LAN time source; it supplies no cryptographic authentication.
 
-A marker in `/run` permits a step only on the first synchronization of a boot,
-including across service restarts. Later corrections use the kernel's finite
-500 ppm slew through the native `adjtimex` single-shot ABI; monotonic time is
-unchanged. After either, the client tells the kernel how wrong the clock can be and
+The first synchronization of a boot steps the clock. A marker in `/run` says that it was,
+including across service restarts. Later corrections of less than 0.4 s use the kernel's finite
+500 ppm slew through the native `adjtimex` single-shot ABI, and larger ones step; monotonic time is
+unchanged.
+
+The client also learns how fast the clock runs (`userspace/programs/src/clock_rate.rs`). It
+compares two answers with the time between them on CLOCK_MONOTONIC_RAW, which no correction
+reaches, weighs that against what it knew, and sets the rate with ADJ_FREQUENCY, at most 500 ppm.
+`/var/lib/ntp/ntp.drift` keeps the rate for the next boot, in ppm as ntpd's file does. An x86-64
+kernel measures its counter's frequency at boot, corrects it once, and names it in `/proc/cpuinfo`. That
+frequency is in the file too, so what the kernel corrects by itself is not corrected twice. An answer that
+differs from the known rate by more than 15 ppm, or by more than 2 s from the battery clock at the first
+synchronization, changes nothing until another answer agrees with it. The client asks for that one 17 s later.
+A rate that is far from the known one is set when two hours in a row have measured it, because a single hour
+can also have a pause of a virtual machine in it. A clock that is wrong by more than 500 ppm gets those, and
+each hourly answer steps it by the rest.
+
+After a step or a slew, the client tells the kernel how wrong the clock can be and
 that it is synchronized (`adjtimex` ADJ_MAXERROR, ADJ_ESTERROR, and ADJ_STATUS).
 The UTC calendar is written through the root-only
 RTC_SET_TIME ioctl, preserving CMOS format and 12/24-hour mode while clearing hardware daylight
@@ -1409,7 +1423,8 @@ the divider is held in reset over it, so the next second comes half a second
 after the write (MC146818A), and the client writes when half of a second is over.
 The CMOS read cache is invalidated after a write. ARM64 QEMU uses the PL031 load register;
 firmware RTC writing on the persistent VMs belongs to the D6 catch-up.
-`ntp_client --status` reports live clocks and synchronization state as JSON;
+`ntp_client --status` reports live clocks and synchronization state as JSON, with the number of steps
+since the boot, or since somebody set the time by hand;
 `--watch SECONDS` samples them, and root may request an administrative
 `--once --server NAME [--port PORT]` synchronization under the same step and
 slew rules. The [server suite](../suites/README.md#server-host-driven-persistent-categories)
