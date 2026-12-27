@@ -345,17 +345,10 @@ pub struct ThreadUsage {
     pub idle: AtomicBool,
     pub admitted: AtomicBool,
     pub blocked_out: AtomicBool,
-    /// The counter value (`time::tsc::read_tsc`) at which the thread last stopped running.
-    pub stopped: AtomicU64,
-    /// The counter value at which the thread was last woken.
-    pub woken: AtomicU64,
+    /// Whether the thread is a load, and was at the load samples just past (`usage::set_active`).
+    pub load: AtomicU64,
 }
 impl ThreadUsage {
-    #[inline]
-    pub fn note_woken(&self) {
-        self.woken.store(crate::time::tsc::read_tsc(), Ordering::Relaxed);
-    }
-
     #[inline]
     pub fn nice(&self) -> i8 {
         self.nice.load(Ordering::Relaxed)
@@ -991,9 +984,6 @@ impl ThreadSignals {
             let kernel = self.kernel_ticks_at(now).saturating_sub(charged).min(ran);
             self.kernel_charged.store(charged + kernel, Ordering::Relaxed);
             self.cpu_clock.store(if stop { 0 } else { (now << 1) | 1 }, Ordering::Release);
-            if stop {
-                self.usage.stopped.store(now, Ordering::Relaxed);
-            }
             let hz = crate::time::tsc::frequency_hz();
             // Nanoseconds as differences of whole-count conversions, so
             // rounding is not lost charge by charge.

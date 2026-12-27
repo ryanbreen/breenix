@@ -25,82 +25,136 @@ class Sampling(unittest.TestCase):
     def test_idle_and_busy(self):
         usage = (ROOT / "task/usage.rs").read_text()
         accounting = (ROOT / "task/accounting.rs").read_text()
-        production = [function(usage, name) for name in ("pub struct Tasks {", "impl Tasks {", "pub fn sample(")]
-        production += [function(accounting, name) for name in ("pub fn decay(", "pub fn sample_at(")]
+        production = [function(usage, name) for name in
+                      ("pub struct Tasks {", "impl Tasks {", "pub fn set_active(", "fn past_due(", "pub fn sample(")]
+        production += [function(accounting, name) for name in
+                       ("pub fn decay(", "pub fn sample_at(", "pub fn samples_due(", "pub fn changed(", "pub fn active_at(")]
+        production += [line for line in accounting.splitlines() if line.startswith(
+            ("const SAMPLE_PERIOD", "pub const SAMPLES_KEPT", "const SAMPLES_SEEN"))]
         run_probe("""
 #![allow(dead_code)]
 mod time {
-    pub static NOW: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
-    pub fn get_monotonic_time_ns() -> (u64, u64) { let now = *NOW.lock().unwrap(); (now / 1_000_000_000, now % 1_000_000_000) }
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    pub static NOW: AtomicU64 = AtomicU64::new(0);
+    // How long the host stops the machine after each reading of a clock.
+    pub static STOP: AtomicU64 = AtomicU64::new(0);
+    pub fn read() -> u64 { NOW.fetch_add(STOP.load(Relaxed), Relaxed) }
     // Two counts in a nanosecond.
     pub mod tsc {
-        pub fn read_tsc() -> u64 { *super::NOW.lock().unwrap() * 2 }
+        pub fn read_tsc() -> u64 { super::read() * 2 }
         pub fn frequency_hz() -> u64 { 2_000_000_000 }
     }
 }
+mod signal { pub mod types {
+    #[derive(Default)]
+    pub struct ThreadUsage { pub load: std::sync::atomic::AtomicU64 }
+    pub fn monotonic_nanos() -> u64 { crate::time::read() }
+} }
 mod thread {
-    use std::sync::atomic::AtomicU64;
     #[derive(Clone, Copy)]
-    pub enum ThreadState { Terminated, Running, Ready, BlockedOnIO, BlockedOnTimer }
-    pub struct Usage { pub stopped: AtomicU64, pub woken: AtomicU64 }
-    pub struct Signals { pub usage: Usage }
+    pub enum ThreadState { Terminated, Running, Ready, BlockedOnIO }
+    #[derive(Default)]
+    pub struct Signals { pub usage: crate::signal::types::ThreadUsage }
     pub struct Thread { pub state: ThreadState, pub uninterruptible_io: bool, pub signals: Signals }
-    impl Thread {
-        /// A thread that stopped running and was woken at these nanoseconds.
-        pub const fn new(state: ThreadState, uninterruptible_io: bool, stopped: u64, woken: u64) -> Self {
-            let usage = Usage { stopped: AtomicU64::new(stopped * 2), woken: AtomicU64::new(woken * 2) };
-            Self { state, uninterruptible_io, signals: Signals { usage } }
-        }
-    }
 }
 mod scheduler {
-    use super::thread::Thread;
-    pub static OTHERS: std::sync::Mutex<Vec<Thread>> = std::sync::Mutex::new(Vec::new());
+    use super::thread::{Signals, Thread, ThreadState};
+    pub static THREADS: std::sync::Mutex<Vec<Thread>> = std::sync::Mutex::new(Vec::new());
     pub fn task_counts(mut counts: super::usage::Tasks) -> super::usage::Tasks {
-        for thread in OTHERS.lock().unwrap().iter() { counts.count(thread); }
+        for thread in THREADS.lock().unwrap().iter() { counts.count(thread); }
         counts
+    }
+    pub fn admit(active: bool) -> usize {
+        let mut threads = THREADS.lock().unwrap();
+        threads.push(Thread { state: ThreadState::Ready, uninterruptible_io: false, signals: Signals::default() });
+        super::usage::set_active(&threads.last().unwrap().signals.usage, active);
+        threads.len() - 1
+    }
+    pub fn set(thread: usize, active: bool) {
+        super::usage::set_active(&THREADS.lock().unwrap()[thread].signals.usage, active);
     }
 }
 mod usage {
-    use std::sync::{Mutex, atomic::Ordering::Relaxed};
+    use std::sync::{Mutex, atomic::{AtomicU64, Ordering::Relaxed}};
     pub const ONE: u64 = 1 << 16;
+    struct Due(AtomicU64);
+    static DUE: Due = Due(AtomicU64::new(0));
     static LOAD: Mutex<[u64; 3]> = Mutex::new([0; 3]);
     pub fn loads() -> [u64; 3] { *LOAD.lock().unwrap() }
     #[derive(Default)]
 """ + "\n".join(production).replace("LOAD.lock()", "LOAD.lock().unwrap()") + """
 }
 fn main() {
-    use thread::{Thread, ThreadState::*};
-    let at = |ns| *time::NOW.lock().unwrap() = ns;
-    let (mut next, first) = (1, usage::sample_at(1));
-    at(first - 1);
-    assert_eq!(usage::sample(&mut next), first, "not due yet");
-    // The host stopped the machine from 40 ms before the sample was due until 30 ms after it.
-    // What slept then and woke with the sampler, by the same interrupt or by a packet, is no
-    // load, and neither are a sleeper and a waiting kernel thread.
-    let (before, back) = (first - 40_000_000, first + 30_000_000);
-    *scheduler::OTHERS.lock().unwrap() = vec![
-        Thread::new(Running, false, before - 9_000_000, back), // the sampler
-        Thread::new(Ready, false, before - 500_000, back),
-        Thread::new(Ready, false, before - 7_000_000, back + 90_000),
-        Thread::new(BlockedOnTimer, false, 5, 4),
-        Thread::new(BlockedOnIO, false, 6, 4),
-    ];
-    at(back + 100_000);
-    assert_eq!(usage::sample(&mut next), usage::sample_at(2));
-    assert_eq!(usage::loads(), [0; 3]);
-    // One computes since before the sample was due, one never slept, one waits for a disk, and
-    // one of two threads that pass work back and forth slept only after it was due.
-    let due = usage::sample_at(3);
-    *scheduler::OTHERS.lock().unwrap() = vec![
-        Thread::new(Running, false, due - 900_000, due - 800_000),
-        Thread::new(Ready, false, 0, 0),
-        Thread::new(BlockedOnIO, true, 9, 8),
-        Thread::new(Running, false, due + 10_000, due + 14_000),
-    ];
-    at(due + 20_000);
-    assert_eq!(usage::sample(&mut next), usage::sample_at(4));
-    assert_eq!(usage::loads(), usage::decay(usage::decay([0; 3], 4), 4), "a late pass takes the samples it missed");
+    use {scheduler::{admit, set}, std::sync::atomic::Ordering::Relaxed, usage::{decay, loads, sample_at}};
+    let at = |ns| time::NOW.store(ns, Relaxed);
+    let mut next = 1;
+    // Take the samples due at `now`, each of which was to count so many threads.
+    let mut expect = |now: u64, counts: &[u64], what: &str| {
+        at(now);
+        let want = counts.iter().fold(loads(), |old, &active| decay(old, active));
+        let first = next;
+        let wait = usage::sample(&mut next);
+        assert_eq!((next, wait), (first + counts.len() as u64, sample_at(next)), "{what}");
+        assert_eq!(loads(), want, "{what}");
+    };
+    let ms = 1_000_000;
+    let sampler = admit(false);
+    expect(sample_at(1) - 1, &[], "not due yet");
+
+    // The host stopped the machine from before the sample was due until 30 ms after it. What
+    // slept then and woke with the sampler is no load, whether it was preempted since, or slept
+    // and woke again. Neither is a thread that began since.
+    let (first, brief, again) = (sample_at(1), admit(false), admit(false));
+    at(first + 30 * ms);
+    for thread in [sampler, brief, again] { set(thread, true); }
+    set(brief, true);
+    at(first + 31 * ms);
+    set(again, false);
+    set(again, true);
+    let born = admit(true);
+    expect(first + 32 * ms, &[0], "all slept when the sample was due");
+    for thread in [sampler, brief, again, born] { set(thread, false); }
+
+    // What computed when the sample was due, or waited for a disk, is a load, whatever it did since.
+    let (second, computes, disk) = (sample_at(2), brief, again);
+    at(second - 900_000);
+    set(computes, true);
+    set(disk, true);
+    at(second + 5 * ms);
+    set(sampler, true);
+    set(disk, true); // Its request was done: it is ready, as it was a load before.
+    set(disk, false);
+    set(computes, false); // It ended, and is not freed yet.
+    expect(second + 6 * ms, &[2], "one computed, and one waited for a disk");
+    set(sampler, false);
+
+    // The machine stops between two readings of the clock, in the sampler and in each wake.
+    let third = sample_at(3);
+    at(third + ms);
+    time::STOP.store(40 * ms, Relaxed);
+    set(sampler, true);
+    set(brief, true);
+    expect(third + 90 * ms, &[0], "a stop between two readings");
+    time::STOP.store(0, Relaxed);
+    set(sampler, false);
+    set(brief, false);
+
+    // A late pass takes each sample that it missed as of its own moment.
+    at(sample_at(4) + ms);
+    set(computes, true);
+    at(sample_at(6) + ms);
+    set(computes, false);
+    set(disk, true);
+    at(sample_at(7) + ms);
+    set(sampler, true);
+    expect(sample_at(7) + 2 * ms, &[0, 1, 1, 1], "each missed sample has its own count");
+    set(sampler, false);
+
+    // After a stop of an hour, one thread computed all the while.
+    set(disk, true);
+    at(sample_at(727) + ms);
+    set(sampler, true);
+    expect(sample_at(727) + 2 * ms, &[1; 720], "a long stop");
 }
 """)
 

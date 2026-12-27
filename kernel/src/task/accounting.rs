@@ -104,9 +104,38 @@ pub fn decay(old: [u64; 3], active: u64) -> [u64; 3] {
 /// Samples at equal distances would always meet, or always miss, a thread that a timer wakes
 /// at round times.
 pub fn sample_at(n: u64) -> u64 {
-    const PERIOD: u64 = 5_000_000_000;
     let place = n.wrapping_mul(0x9e37_79b9_7f4a_7c15);
-    n * PERIOD + ((u128::from(place) * u128::from(PERIOD)) >> 64) as u64
+    n * SAMPLE_PERIOD + ((u128::from(place) * u128::from(SAMPLE_PERIOD)) >> 64) as u64
+}
+const SAMPLE_PERIOD: u64 = 5_000_000_000;
+/// How many load samples were due by monotonic nanosecond `now`, sample 0 included: `sample_at`
+/// puts one in each period.
+pub fn samples_due(now: u64) -> u64 {
+    let n = now / SAMPLE_PERIOD;
+    n + u64::from(sample_at(n) <= now)
+}
+
+/// The samples that a thread's record keeps apart (`changed`).
+pub const SAMPLES_KEPT: u64 = 32;
+const SAMPLES_SEEN: u64 = (1 << 31) - 1;
+/// A thread's load record, `word`, when the thread becomes a load (`active`) or ceases to be one
+/// after `due` samples were due. Bit 0 is whether it is one now, bits 1 to 31 are `due` as of the
+/// last change that found a sample due and not yet taken, and bits 32 to 63 are whether it was one
+/// at each sample before that, the latest first. A new thread's record is 0.
+pub fn changed(word: u64, active: bool, due: u64) -> u64 {
+    let seen = word >> 1 & SAMPLES_SEEN;
+    let since = due.saturating_sub(seen).min(SAMPLES_KEPT);
+    let was = if word & 1 == 1 { (1 << since) - 1 } else { 0 };
+    let past = (word >> 32 << since | was) & u64::from(u32::MAX);
+    past << 32 | due.max(seen) << 1 | u64::from(active)
+}
+/// Whether the thread with this record was a load when sample `n` was due. Beyond the samples kept,
+/// it was what it was at the oldest of them.
+pub fn active_at(word: u64, n: u64) -> bool {
+    match (word >> 1 & SAMPLES_SEEN).checked_sub(n + 1) {
+        None => word & 1 == 1,
+        Some(ago) => word >> (32 + ago.min(SAMPLES_KEPT - 1)) & 1 == 1,
+    }
 }
 pub fn hundredths(q: u64) -> u64 {
     (q * 100 + ONE / 2) / ONE

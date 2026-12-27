@@ -7282,7 +7282,7 @@ impl Scheduler {
                     thread.state = ThreadState::Ready;
                     WAKE_SITE_TIMER.fetch_add(1, Ordering::Relaxed);
                     record_ready_site(tid, READY_SITE_TIMER);
-                    thread.signals.usage.note_woken();
+                    thread.set_load(true);
                     ENQUEUE_DEFERRED.fetch_add(1, Ordering::Relaxed);
                     thread.wake_time_ns = None;
                     if !was_blocked_on_io {
@@ -7329,7 +7329,7 @@ impl Scheduler {
                 thread.state = ThreadState::Ready;
                 WAKE_SITE_TIMER.fetch_add(1, Ordering::Relaxed);
                 record_ready_site(tid, READY_SITE_TIMER);
-                thread.signals.usage.note_woken();
+                thread.set_load(true);
                 thread.wake_time_ns = None;
 
                 // Timer-driven I/O wakeups resume back into wait_timeout() so
