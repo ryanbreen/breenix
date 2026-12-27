@@ -1028,6 +1028,37 @@ mod tests {
             Err(99)
         );
     }
+    /// TCP is told that its peer cannot be reached, as RFC 1122 section 4.2.3.9
+    /// asks. A TTL that ran out and a packet that was too big are no such news.
+    #[test]
+    fn tcp_is_told_of_an_unreachable_peer() {
+        let _serial = serial();
+        const HERE: [u8; 4] = [10, 0, 2, 15];
+        const PEER: [u8; 4] = [203, 0, 113, 9];
+        let mut syn = [0u8; 20];
+        syn[..8].copy_from_slice(&[0xc3, 0x50, 0, 80, 1, 2, 3, 4]);
+        let quoted = net::ipv4::Ipv4Packet::try_build(HERE, PEER, net::ipv4::PROTOCOL_TCP, 64, &syn).unwrap();
+        let told = |to: [u8; 4], kind: u8, code: u8| {
+            let mut error = vec![kind, code, 0, 0, 0, 0, 0, 0];
+            error.extend_from_slice(&quoted[..28]);
+            let sum = net::ipv4::internet_checksum(&error);
+            error[2..4].copy_from_slice(&sum.to_be_bytes());
+            let packet =
+                net::ipv4::Ipv4Packet::try_build([203, 0, 113, 1], to, net::ipv4::PROTOCOL_ICMP, 64, &error).unwrap();
+            net::tcp::ERRORS.lock().unwrap().clear();
+            let ip = net::ipv4::Ipv4Packet::parse(&packet).unwrap();
+            net::icmp::handle_icmp(&ip, &net::icmp::IcmpPacket::parse(ip.payload).unwrap());
+            std::mem::take(&mut *net::tcp::ERRORS.lock().unwrap())
+        };
+        let id = net::tcp::ConnectionId { local_ip: HERE.into(), local_port: 50000, remote_ip: PEER.into(), remote_port: 80 };
+        for (code, errno) in [(0, 101), (1, 113), (3, 111), (13, 113)] {
+            assert_eq!(told(HERE, 3, code), [(id, 0x0102_0304, errno)], "code {code}");
+        }
+        assert_eq!(told([127, 0, 0, 1], 3, 1), [], "of another host's packet");
+        for (kind, code) in [(3, 4), (11, 0)] {
+            assert_eq!(told(HERE, kind, code), [], "type {kind}, code {code}");
+        }
+    }
     #[test]
     fn loopback_source_cannot_leave_host() {
         let _serial = serial();

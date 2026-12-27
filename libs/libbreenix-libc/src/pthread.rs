@@ -535,8 +535,8 @@ pub unsafe fn startup(envp: *const *const u8) {
 ///
 /// Mutexes and read-write locks are the program's own. Those that name their owner do so
 /// by thread ID, which is new here, so the child cannot unlock a recursive,
-/// error-checking, robust, or priority-inheritance mutex, or a write lock, that its thread
-/// locked before the fork: unlocking gives EPERM.
+/// error-checking, robust, or priority-inheritance mutex that its thread locked before the
+/// fork: unlocking gives EPERM, as on Linux. A normal mutex and a write lock it can unlock.
 #[no_mangle]
 pub unsafe extern "C" fn __breenix_after_fork() {
     let process = pid();
@@ -2637,10 +2637,8 @@ pub unsafe extern "C" fn pthread_rwlock_unlock(p: *mut u8) -> i32 {
     let r = p as *mut Rwlock;
     (*r).gate.lock();
     if (*r).writer != 0 {
-        if (*r).writer != current_id() {
-            (*r).gate.unlock();
-            return EPERM;
-        }
+        // Whoever asks. In the child of a fork, the thread that holds the lock
+        // has another ID than when it took it.
         (*r).writer = 0;
     } else if (*r).readers != 0 {
         let held = read_hold(current(), r, false);

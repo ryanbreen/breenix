@@ -235,6 +235,14 @@ impl<'a> Quote<'a> {
         })
     }
 
+    /// The source port, destination port, and sequence number of a quoted TCP
+    /// segment.
+    pub fn tcp(&self) -> Option<(u16, u16, u32)> {
+        let [a, b, c, d, seq @ ..] = *self.l4.first_chunk::<ICMP_QUOTED>()?;
+        (self.protocol == ipv4::PROTOCOL_TCP)
+            .then(|| (u16::from_be_bytes([a, b]), u16::from_be_bytes([c, d]), u32::from_be_bytes(seq)))
+    }
+
     /// The source port, destination port, and returned payload of a quoted UDP
     /// datagram.
     pub fn udp(&self) -> Option<(u16, u16, &'a [u8])> {
@@ -377,6 +385,13 @@ pub fn handle_icmp(ip: &Ipv4Packet, icmp: &IcmpPacket) -> Handled {
             // takes the accepted size without checking it again.
             if super::tcp::handle_path_mtu(mtu) {
                 super::lower_path_mtu(mtu.dst, mtu.accepted_mtu());
+            }
+        } else if let Some((local_port, remote_port, seq)) = quote.tcp() {
+            // Code 4 is of the path's MTU. The quote's source is where the error came to.
+            if unreachable && icmp.code != 4 && quote.src == ip.dst_ip {
+                let (local_ip, remote_ip) = (quote.src.into(), quote.dst.into());
+                let id = super::tcp::ConnectionId { local_ip, local_port, remote_ip, remote_port };
+                super::tcp::handle_unreachable(&id, seq, quote.cause.errno);
             }
         } else if quote.protocol == PROTOCOL_ICMP {
             watchers.report(ip, quote);

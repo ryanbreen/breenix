@@ -512,6 +512,22 @@ static int status_of_child(void (*f)(void)) {
     return status;
 }
 
+/* pthread_atfork's usual pattern: what the parent holds at the fork, the child releases. */
+static void release_after_fork(void) {
+    if (pthread_rwlock_unlock(&rw) != 0)
+        _exit(1);
+    if (pthread_rwlock_trywrlock(&rw) != 0)
+        _exit(2);
+}
+
+static const char *rwlock_after_fork(void) {
+    EXPECT_INT("pthread_rwlock_wrlock", pthread_rwlock_wrlock(&rw), 0);
+    int status = status_of_child(release_after_fork);
+    EXPECT_INT("unlock", pthread_rwlock_unlock(&rw), 0);
+    EXPECT_INT("status of a child that unlocks the write lock and takes it again", status, 0);
+    return PASS;
+}
+
 static pthread_once_t fork_once = PTHREAD_ONCE_INIT;
 static atomic_int fork_once_runs;
 
@@ -1247,6 +1263,7 @@ const struct libc_case libc_cases[] = {
     { "rwlock-readers", rwlock_readers },
     { "rwlock-writer", rwlock_writer },
     { "rwlock-self-deadlock", rwlock_self_deadlock },
+    { "rwlock-after-fork", rwlock_after_fork },
     { "once-only", once_only },
     { "once-fork-child", once_fork_child },
     { "fork-library-locks", fork_library_locks },
