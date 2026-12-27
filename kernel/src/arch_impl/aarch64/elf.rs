@@ -88,6 +88,10 @@ fn validate_elf_header(data: &[u8]) -> Result<Elf64Header, &'static str> {
         return Err("Not an ARM64 ELF");
     }
 
+    if header.entry >= crate::memory::layout::USER_STACK_REGION_END {
+        return Err("ELF address outside userspace");
+    }
+
     Ok(header)
 }
 

@@ -110,8 +110,12 @@ fn probe_and_validate_gicr() -> bool {
         0x0200_0000, // the base that causes the crash (wrong, but keep to log)
     ];
 
+    // The distributor's GICD_PIDR2 is at the same offset and reads the same, so its
+    // address is no candidate, whoever reports it.
+    let distributor = crate::platform_config::gicd_base_phys() as usize;
+
     for base in candidates {
-        if base == 0 {
+        if base == 0 || base == distributor {
             continue;
         }
         // Arm IHI 0069, "GICR_PIDR2, Redistributor Peripheral ID2 Register":
@@ -602,7 +606,9 @@ impl InterruptController for Gicv2 {
                 // idempotent (guarded by GICR_PROBED), so calling it again
                 // inside init_gicv3_redistributor(0) is a no-op.
                 probe_and_validate_gicr();
-                init_gicv3_distributor();
+                if !init_gicv3_distributor() {
+                    panic!("no interrupt can be routed: the GIC distributor does not finish a change of its control register");
+                }
                 if !init_gicv3_redistributor(0) {
                     panic!("no interrupt can reach the boot CPU: its GIC redistributor is missing or asleep");
                 }
@@ -1378,16 +1384,19 @@ const GICD_CTLR_RWP: u32 = 1 << 31;
 const GICD_CTLR_READS: u32 = 100_000;
 
 /// Write GICD_CTLR and wait until that, and each write before it, has taken effect.
-fn gicd_write_ctlr(value: u32) {
+/// False when it has not within the bound: what needs it done may not follow.
+#[must_use]
+fn gicd_write_ctlr(value: u32) -> bool {
     gicd_write(GICD_CTLR, value);
     // docs/polling-allowlist.md, P21.
     for _ in 0..GICD_CTLR_READS {
         if gicd_read(GICD_CTLR) & GICD_CTLR_RWP == 0 {
-            return;
+            return true;
         }
         core::hint::spin_loop();
     }
     crate::serial_println!("[gic] GICD_CTLR {:#x} is still pending", value);
+    false
 }
 
 /// The affinity fields of MPIDR_EL1: Aff3 in bits 39 to 32, and Aff2 to Aff0 in bits
@@ -1519,17 +1528,22 @@ fn find_own_redistributor(cpu_id: usize) -> Option<usize> {
     None
 }
 
-/// Initialize GICv3 Distributor (GICD).
-fn init_gicv3_distributor() {
+/// Initialize GICv3 Distributor (GICD). False when a write to its control register
+/// does not take effect; nothing that depends on that write is done then.
+fn init_gicv3_distributor() -> bool {
     // Arm IHI 0069, "GICD_CTLR, Distributor Control Register": software may turn
     // affinity routing on only while the groups are off, and never off again.
     // The firmware may have left either on, so the groups go off alone first.
     let groups = gicd_ctlr_enable_grp0() | gicd_ctlr_enable_grp1_ns();
-    gicd_write_ctlr(gicd_read(GICD_CTLR) & !groups);
+    if !gicd_write_ctlr(gicd_read(GICD_CTLR) & !groups) {
+        return false;
+    }
     // Try DS=1 (Disable Security) too: VMware's emulation may allow it even from
     // NS EL1. If it works, IGROUPR0 becomes writable.
     let routing = gicd_ctlr_ds() | gicd_ctlr_are_ns();
-    gicd_write_ctlr(routing);
+    if !gicd_write_ctlr(routing) {
+        return false;
+    }
 
     let num_irqs = {
         let typer = gicd_read(GICD_TYPER);
@@ -1561,7 +1575,9 @@ fn init_gicv3_distributor() {
         gicd_write(GICD_IPRIORITYR + (i as usize * 4), priority_val);
     }
 
-    gicd_write_ctlr(routing | groups);
+    if !gicd_write_ctlr(routing | groups) {
+        return false;
+    }
     unsafe {
         core::arch::asm!("dsb sy", options(nomem, nostack));
         core::arch::asm!("isb", options(nomem, nostack));
@@ -1585,6 +1601,7 @@ fn init_gicv3_distributor() {
             "[gic] DS=0: Group 0 ICC regs inaccessible from NS EL1, using Group 1 only"
         );
     }
+    true
 }
 
 /// Set up CPU `cpu_id`'s redistributor: wake it, and give its private interrupts

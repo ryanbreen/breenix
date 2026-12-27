@@ -51,7 +51,7 @@ This document formalizes the **polling-elimination gate** for cases where a boun
 - **File:** `kernel/src/arch_impl/aarch64/gic.rs` (in `gicd_write_ctlr()`)
 - **Loop:** Reads `GICD_CTLR` until `RWP` is 0, at most `GICD_CTLR_READS` (100,000) times.
 - **Justification:** Arm IHI 0069, "GICD_CTLR, Distributor Control Register": a write that turns an interrupt group off takes effect when `RWP` reads as 0, and affinity routing may be turned on only then. It is a register handshake, and it cannot be interrupt-driven, because it is what makes interrupts arrive.
-- **Bounded:** By the count of reads. When it is reached, the boot CPU logs it and goes on.
+- **Bounded:** By the count of reads. When it is reached, the boot CPU logs it and panics, because nothing may be routed while the write is pending.
 - **Frequency:** Three times, on the boot CPU, as the controller is set up (boot only).
 - **Status:** ALLOWLISTED — not subject to polling-elimination conversion.
 

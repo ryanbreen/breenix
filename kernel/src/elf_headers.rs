@@ -100,6 +100,10 @@ pub(super) fn segment_bytes<'a>(data: &'a [u8], ph: &Elf64ProgramHeader) -> Resu
     if ph.p_filesz > ph.p_memsz {
         return Err("Segment file size exceeds memory size");
     }
+    // Without bytes in the file, its offset need not be in the file either.
+    if ph.p_filesz == 0 {
+        return Ok(&[]);
+    }
     let end = ph.p_offset.checked_add(ph.p_filesz).ok_or("Segment file range overflow")?;
     data.get(ph.p_offset as usize..end as usize).ok_or("Segment data out of bounds")
 }
