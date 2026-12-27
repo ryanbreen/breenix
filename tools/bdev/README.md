@@ -20,7 +20,8 @@ OpenSSH configuration file can be specified with `ssh_config` in the
 JSON. To use a different bdev configuration, pass `--config FILE` before
 `test`, or name another host with `--host`. By default bdev finds the JSON-capable btest on the SSH exec PATH.
 For a bootstrapped copy in `~/bin`, set `"btest_path": "/REMOTE/HOME/bin/btest"`
-using its absolute path on the box.
+using its absolute path on the box. `"cloud": true` names a machine that
+[`google-image`](../../docs/cloud/google-compute-engine.md#updates) made.
 
 ## Name a host
 
@@ -164,6 +165,10 @@ with Breenix's own programs, and the shared C library and its loader, `/lib/libc
 commit; the path of either library names both. A whole
 userland needs a commit whose `scripts/create_ext2_disk.sh` has `--root`.
 
+For a box whose configuration has `"cloud": true`, a sync leaves out the test programs and
+`/usr/share/factory`, as the image does (`scripts/cloud/left_out.py`), and the record outlasts a new kernel. A box
+without the Rust toolchain takes programs for the processor that `uname -m` names.
+
 Every sync also brings the files that no build makes, where the box lacks one or has another: the
 fonts of `fonts/`, Wonderland's text orders, and the license texts of `/usr/share/doc`.
 
@@ -185,8 +190,8 @@ Serialize these runs with other users of the box, as for `sync`.
 2. With `--commit`, it warns, and names the paths, when the running kernel's commit and
    the target differ in `kernel/` or another input of the boot image (`IMAGE_INPUTS` in
    `src/userland.rs`), then goes on. The sync does not send those: use
-   `scripts/devvm.sh kernel` for the VM or `metal-run install-persistent
-   --kernel-only` for the R240.
+   `scripts/devvm.sh kernel` for the VM, `metal-run install-persistent
+   --kernel-only` for the R240, or `scripts/cloud/update-kernel` for a cloud machine.
 3. It checks both commits out in `~/Library/Caches/breenix-devbox/userland/source-<arch>`, where
    only the files that differ get a new time, and builds there with Cargo offline, in 8 jobs
    or `CARGO_BUILD_JOBS`. It

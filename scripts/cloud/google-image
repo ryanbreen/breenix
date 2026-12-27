@@ -31,7 +31,8 @@ import tempfile
 import uuid
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path[:0] = [str(ROOT / 'scripts'), str(ROOT / 'scripts/metal')]
+sys.path[:0] = [str(ROOT / 'scripts'), str(ROOT / 'scripts/metal'), str(ROOT / 'scripts/cloud')]
+import left_out
 import metal_image
 import metal_persist
 import metal_root
@@ -51,11 +52,7 @@ SERVICES_LEFT_OUT = {'bdm', 'bssh-oracle', 'shares', *(f'getty-tty{n}' for n in 
 FIXTURES = '/etc/breenix/test-fixtures'
 # The test image's accounts, its private key, and the keys that its root takes. Never in a machine on the internet.
 SECRETS = ('/etc/breenix/test-ssh', '/etc/breenix/test-users', FIXTURES, '/root/.ssh')
-TESTS = ('/empty.txt', '/hello.txt', '/lines.txt', '/trunctest.txt', '/usr/libexec/breenix/test',
-         '/usr/libexec/breenix/deep')
-# Programs of tests, some of which hold a key that is published with their source.
-TEST_PROGRAM = re.compile(r'btest|bbench|fixtured|exec_smoke_target|spawn_smoke_target|gpu-exec-probe|hello_\w+'
-                          r'|\w+_(?:oracle|smoke|stress)')
+TESTS = ('/empty.txt', '/hello.txt', '/lines.txt', '/trunctest.txt', *left_out.TEST_FOLDERS)
 PRIVATE_KEY = re.compile(rb'-----BEGIN [A-Z ]*PRIVATE KEY-----\s+[A-Za-z0-9+/=]{40}')
 
 
@@ -188,8 +185,8 @@ def prepare_root(image, site, keep_tests):
     if not keep_tests:
         for path in TESTS:
             root.remove(path)
-        root.change(['rm /sbin/' + name for name, _ in root.entries('/sbin') if name.startswith('suite-')]
-                    + ['rm /usr/bin/' + name for name, _ in root.entries('/usr/bin') if TEST_PROGRAM.fullmatch(name)])
+        root.change([f'rm {folder}/{name}' for folder in ('/sbin', '/usr/bin') for name, _ in root.entries(folder)
+                     if left_out.is_test(f'{folder}/{name}')])
     # A Mac cannot hold the one test whose name is not UTF-8.
     root.change(['rm /usr/libexec/breenix/' + name for name, _ in root.entries('/usr/libexec/breenix')
                  if '_test' in name and not (keep_tests and name.isascii())])
@@ -276,19 +273,37 @@ def pack(disk, archive):
         tar.addfile(info, source)
 
 
-def build_inputs(scratch):
-    """The programs' ext2 root and the kernel's UEFI image, built in this checkout."""
-    logs = scratch / 'logs'
-    logs.mkdir()
+def boot_volume(output, uefi, guids, scratch):
+    """The EFI volume: the loader, the kernel of a UEFI image, and which partitions the kernel mounts."""
+    files = metal_image.extract_esp(uefi, scratch / 'esp')
+    intent = scratch / 'ramdisk'
+    intent.write_bytes(metal_persist.intent('persistent', mount_guids=guids, mounts=[
+        (guids['breenfs-system'], '/', True), (guids['breenfs-home'], '/home', True)]))
+    esp_volume(output, {**files, 'ramdisk': intent})
+
+
+def build_environment():
     brew = shutil.which('brew')
     if brew:
         prefix = subprocess.check_output([brew, '--prefix', 'make'], text=True).strip()
         os.environ['PATH'] = f'{prefix}/libexec/gnubin:' + os.environ['PATH']
     e2fs, _ = metal_root.require_e2fsprogs('debugfs', 'mke2fs')
-    environment = dict(os.environ, PATH=f'{Path(e2fs).parent}:{os.environ["PATH"]}',
-                       CARGO_HOME=os.environ.get('CARGO_HOME') or str(Path.home() / '.cargo'))
+    return dict(os.environ, PATH=f'{Path(e2fs).parent}:{os.environ["PATH"]}',
+                CARGO_HOME=os.environ.get('CARGO_HOME') or str(Path.home() / '.cargo'))
+
+
+def build_inputs(scratch):
+    """The programs' ext2 root and the kernel's UEFI image, built in this checkout."""
+    logs = scratch / 'logs'
+    logs.mkdir()
+    environment = build_environment()
     subprocess.run([sys.executable, str(ROOT / 'scripts/gate-artifacts.py'), '--metal', str(ROOT), str(logs)],
                    cwd=ROOT, env=environment, umask=0o022, check=True)
+    return ROOT / 'testdata/ext2.img', build_kernel(environment)
+
+
+def build_kernel(environment):
+    """The UEFI image of this checkout's kernel."""
     messages = subprocess.run(['cargo', 'build', '--release', '--bin', 'qemu-uefi',
                                '--message-format=json-render-diagnostics'],
                               cwd=ROOT, env=environment, check=True, stdout=subprocess.PIPE, text=True).stdout
@@ -298,7 +313,7 @@ def build_inputs(scratch):
             folders[message['package_id']] = Path(message['out_dir'])
         elif message['reason'] == 'compiler-artifact' and message['target']['name'] == 'qemu-uefi':
             package = message['package_id']
-    return ROOT / 'testdata/ext2.img', folders[package] / 'breenix-uefi.img'
+    return folders[package] / 'breenix-uefi.img'
 
 
 def breenfs_tools():
@@ -329,11 +344,7 @@ def make(options, site, scratch):
     metal_root.convert_breenfs(system, tools, debugfs)
     home_volume(volumes['breenfs-home'], layout['parts']['breenfs-home'][2] * SECTOR, site, tools, scratch)
 
-    files = metal_image.extract_esp(uefi, scratch / 'esp')
-    intent = scratch / 'ramdisk'
-    intent.write_bytes(metal_persist.intent('persistent', mount_guids=guids, mounts=[
-        (guids['breenfs-system'], '/', True), (guids['breenfs-home'], '/home', True)]))
-    esp_volume(volumes['esp'], {**files, 'ramdisk': intent})
+    boot_volume(volumes['esp'], uefi, guids, scratch)
     if not options.keep_tests and any(map(holds_private_key, volumes.values())):
         raise ValueError('a private key is in the image')
 

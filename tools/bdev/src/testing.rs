@@ -18,6 +18,7 @@ struct Config {
     source: String,
     cache: Option<String>,
     btest_path: Option<String>,
+    cloud: Option<bool>,
 }
 
 impl Config {
@@ -31,6 +32,7 @@ impl Config {
             source: value.take("source")?,
             cache: value.take("cache")?,
             btest_path: value.take("btest_path")?,
+            cloud: value.take("cloud")?,
         };
         if let Some(name) = value.as_object().and_then(|rest| rest.keys().next()) {
             return Err(format!("unknown field {name}").into());
@@ -67,6 +69,11 @@ pub(super) fn vm_image_record(config_path: &Path) -> Result<Option<PathBuf>> {
         .ssh_config
         .map(|path| path.with_file_name("vm").join("source-commit"))
         .filter(|path| path.is_file()))
+}
+
+/// Whether the box is a machine on the internet, which takes no test and no other machine's /etc.
+pub(super) fn cloud(config_path: &Path) -> Result<bool> {
+    Ok(Config::load(config_path)?.cloud.unwrap_or(false))
 }
 
 pub(super) fn lock(cache: &Path, name: &str) -> Result<fs::File> {

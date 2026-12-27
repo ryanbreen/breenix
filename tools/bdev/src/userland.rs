@@ -64,7 +64,7 @@ pub(super) const LIBRARIES: [&str; 2] = ["/lib/libc.so", "/lib/ld-breenix.so"];
 /// What the boot image holds besides the userland: the kernel, the files it compiles
 /// from outside kernel/, its linker and assembler, the x86 boot configuration, and the
 /// R240's boot manager. A test compares the list with the kernel's sources.
-pub(super) const IMAGE_INPUTS: [&str; 31] = [
+pub(super) const IMAGE_INPUTS: [&str; 32] = [
     "kernel",
     "libs/arm64-boot-contract",
     "libs/breengel-abi",
@@ -91,6 +91,7 @@ pub(super) const IMAGE_INPUTS: [&str; 31] = [
     "toolchain/rust-host/e6",
     "docs/gui/provenance/kepler-toolchain.sha256.json",
     "scripts/metal/efi-stub",
+    "tools/frame-proofs/src",
     "build.rs",
     "docs/boot-path.json",
     "docs/metal/boot-path.json",
@@ -683,6 +684,9 @@ pub(super) struct Live<'a> {
     /// Whether the image's commit is its disk's, as the development VM's record has it. On
     /// another box it is the running kernel's, which can be newer than the programs.
     pub vm: bool,
+    /// Whether the box is a cloud machine. A new image replaces its whole disk, and a new
+    /// kernel alone replaces nothing here, so the record that is there is this system's.
+    pub cloud: bool,
 }
 
 impl Live<'_> {
@@ -785,16 +789,17 @@ impl Live<'_> {
         checked(output, &format!("upload {path}")).map(drop)
     }
 
-    /// The SHA-256 of each file that no build makes, by its path, and what names the box's toolchain.
+    /// The SHA-256 of each file that no build makes, by its path, and what names the box's toolchain,
+    /// or its processor when it has none.
     pub fn data(&self) -> Result<(BTreeMap<String, String>, String)> {
         let said = String::from_utf8(self.script(&format!(
             "set +f\nfor file in {} {}/*.ttf; do\n\
              if [ -f \"$file\" ]; then sha256sum \"$file\"; fi\n\
              done\nset -f\nif [ -d {licenses} ]; then find {licenses} -type f -exec sha256sum {{}} +; fi\n\
-             echo\ncat {}\n",
+             echo\nif [ -e {current} ]; then cat {current}; else uname -m; fi\n",
             quote(&self.at(ORDERS)),
             quote(&self.at(FONTS)),
-            quote(&self.at(&format!("{TOOLCHAIN}/CURRENT"))),
+            current = quote(&self.at(&format!("{TOOLCHAIN}/CURRENT"))),
             licenses = quote(&self.at(LICENSES))
         ))?)?;
         let (files, current) = said.split_once("\n\n").unwrap_or(("", said.trim_start()));
@@ -1072,7 +1077,7 @@ impl Live<'_> {
         let (state, json) = text.split_once('\n').ok_or("invalid sync record")?;
         let mut record: Record = libjson::from_str(json)?;
         // A paired image names its own root. Its records outlast a flash of the kernel alone.
-        let same = if image.root.starts_with("gen-") {
+        let same = if image.root.starts_with("gen-") || self.cloud {
             record.image.root == image.root
         } else {
             record.image == *image
@@ -1423,6 +1428,22 @@ fn data(source: &Path) -> Result<Vec<(String, PathBuf)>> {
     }
     found.sort();
     Ok(found)
+}
+
+/// The paths of a build that a machine on the internet does not take, by the image's own rule.
+pub(super) fn left_out(repo: &Path, wanted: &Tree) -> Result<Vec<String>> {
+    let mut child = Command::new("python3")
+        .arg(repo.join("scripts/cloud/left_out.py"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    // It answers as it reads, so a thread writes while this one reads.
+    let paths: String = wanted.keys().map(|path| format!("{path}\n")).collect();
+    let mut stdin = child.stdin.take().expect("piped");
+    let writer = std::thread::spawn(move || stdin.write_all(paths.as_bytes()));
+    let output = checked(child.wait_with_output()?, "scripts/cloud/left_out.py")?;
+    writer.join().map_err(|_| "a thread panicked")??;
+    Ok(String::from_utf8(output)?.lines().map(str::to_owned).collect())
 }
 
 /// Whether a path that a sync is limited to is one that `data` gives.
@@ -1945,6 +1966,7 @@ pub(super) fn booted_image(remote: &BoxPaths<'_>, vm: Option<&Path>) -> Result<I
 pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
     let action = parse(options)?;
     let vm = testing::vm_image_record(config)?;
+    let cloud = testing::cloud(config)?;
     let on_box = |action: &mut dyn FnMut(&Live<'_>, Image) -> Result<()>| {
         testing::with_host(config, |remote| {
             let image = booted_image(remote, vm.as_deref())?;
@@ -1954,6 +1976,7 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
                     root: "",
                     tools: TOOLS,
                     vm: vm.is_some(),
+                    cloud,
                 },
                 image,
             )?;
@@ -2006,7 +2029,10 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
         let kernel = kernel.unwrap_or(image.commit);
         // One request asks for both, so the second costs a sync no round trip.
         let (has, current) = live.data()?;
-        let arch = toolchain_arch(toolchain_id(&current)?).to_owned();
+        let arch = match current.trim_end() {
+            arch @ ("x86_64" | "aarch64") => arch.to_owned(),
+            _ => toolchain_arch(toolchain_id(&current)?).to_owned(),
+        };
         found = Some((record, kernel, arch, has));
         Ok(())
     })?;
@@ -2105,7 +2131,12 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
         let built = build(&source, &arch, &only)?;
         (sources, only, built)
     };
-    let (files, wanted) = built;
+    let (files, mut wanted) = built;
+    if cloud {
+        for path in left_out(repo, &wanted)? {
+            wanted.remove(&path);
+        }
+    }
     drop(lock);
     // A command can be another name of a program. What was built is the program.
     let built = |name: &str| whole || files.path().join(format!("programs/{name}.elf")).exists();
