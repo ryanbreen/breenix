@@ -1192,6 +1192,8 @@ struct Mount<W: Wait + 'static> {
     // stamps and queued namespace edits. Both contribute to ROOT_EPOCH.
     root_unlocked_changes: AtomicU64,
     stopping: Stopping,
+    // An unmount is under way (`hold_mappings`).
+    leaving: AtomicBool,
     signal: Arc<CommitSignal>,
     scrub_signal: Arc<CommitSignal>,
     // The open generation, read by touch() without the mount exclusion; the
@@ -6274,14 +6276,18 @@ impl<W: Wait + 'static> BreenFs<W> {
     /// reads as not thawed: a binding counted after this read sees that and
     /// is refused (`refuses_shared_write`, `MapInner::gain_writable_shared`).
     fn freeze_mappings(&self) -> Result<(), Errno> {
-        let state = self.foreground_lock()?;
-        let mapped = state.nodes.values().any(|entry| {
-            entry.vnode(state.overlay.as_deref()).or_else(|| entry.mapped.clone())
-                .is_some_and(|node| node.map.writable_shared() != 0)
-        });
-        if mapped { Err(Errno(EBUSY)) } else { Ok(()) }
+        self.refuse_nodes(|node| node.map.writable_shared() != 0)
     }
-    /// An unmount or an orderly shutdown ends a freeze first: the mount's
+    /// EBUSY if `busy` holds for a file in use.
+    fn refuse_nodes(&self, busy: impl Fn(&VNode) -> bool) -> Result<(), Errno> {
+        let state = self.foreground_lock()?;
+        let found = state.nodes.values().any(|entry| {
+            entry.vnode(state.overlay.as_deref()).or_else(|| entry.mapped.clone())
+                .is_some_and(|node| busy(&node))
+        });
+        if found { Err(Errno(EBUSY)) } else { Ok(()) }
+    }
+    /// An orderly shutdown of the machine ends a freeze first: the mount's
     /// final commit has to write.
     fn thaw_for_stop(&self) {
         if self.inner.freeze.thaw().is_ok() {
@@ -6697,6 +6703,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             freeze: crate::fs::vfs::freeze::FreezeGate::new(),
             root_unlocked_changes: AtomicU64::new(0),
             stopping: Stopping::default(),
+            leaving: AtomicBool::new(false),
             writable,
             signal,
             scrub_signal,
@@ -10904,7 +10911,11 @@ impl<W: Wait + 'static> BreenFs<W> {
         // this does. The rest of a loop mount is committed first, as the
         // filesystem with its file stops next.
         let mut full = false;
-        let mapped = if stacked && removal.is_none() {
+        // The freeze wrote everything out, and nothing changed since.
+        let frozen = removal.is_some() && self.inner.freeze.is_frozen();
+        let mapped = if frozen {
+            Ok(())
+        } else if stacked && removal.is_none() {
             self.sync_mappings_that_fit(deadline).map(|passed_over| full = passed_over)
         } else {
             self.sync_mappings(Some(deadline))
@@ -10919,10 +10930,10 @@ impl<W: Wait + 'static> BreenFs<W> {
         // Close mutation admission before requesting the final generation.
         // The worker remains live until that generation's receipt completes.
         let signal = &self.inner.signal;
-        // What a failed commit staged would refuse the blocks of the next mount
-        // of a loop device, which outlives this one.
+        // What a failed commit staged would refuse the blocks of the device's
+        // next mount, as the device and its cache outlive this one.
         let discard_abandoned = || {
-            if stacked && self.inner.writable {
+            if self.inner.writable && (stacked || self.inner.state.lock().failed) {
                 self.inner.cache.buffers().discard_abandoned(self.inner.device.identity());
             }
         };
@@ -10966,7 +10977,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             self.request_eviction();
             return Err(Errno(EBUSY));
         }
-        let result = mapped.and_then(|()| self.sync_generation(Some(deadline), true));
+        let result = if frozen { Ok(()) } else { mapped.and_then(|()| self.sync_generation(Some(deadline), true)) };
         if let Err(error) = result {
             let mut state = self.inner.state.lock();
             // N can install between the sync's deadline and this lock, which
@@ -11855,8 +11866,27 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         let _frozen = self.inner.freeze.enter()?;
         self.apply_inherited_acls(dir, ino, bits)
     }
+    fn hold_mappings(&self, hold: bool) -> Result<(), Errno> {
+        // A process that has exited gives up its mappings a little after its
+        // parent can know, so the last one has a second to go.
+        const TRIES: u32 = 100;
+        const PAUSE_NS: u64 = 10_000_000;
+        self.inner.leaving.store(hold, Ordering::SeqCst);
+        if !hold { return Ok(()); }
+        let pause = super::commit_signal::WakeSignal::new();
+        let mut mapped = Err(Errno(EBUSY));
+        for _ in 0..TRIES {
+            mapped = self.refuse_nodes(|node| !node.map.unbound());
+            if mapped != Err(Errno(EBUSY)) { break; }
+            if let Err(error) = pause.wait(pause.epoch(), Some(monotonic_ns().saturating_add(PAUSE_NS))) {
+                mapped = Err(error);
+                break;
+            }
+        }
+        if mapped.is_err() { self.inner.leaving.store(false, Ordering::SeqCst); }
+        mapped
+    }
     fn shutdown(&self, name: &str, deadline: u64) -> Result<(), Errno> {
-        self.thaw_for_stop();
         self.stop_mount(Some(name), deadline)
     }
     fn requested_shutdown(&self, name: &str, deadline: u64) -> Result<(), Errno> {
@@ -12340,6 +12370,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
     fn refuses_shared_write(&self, node: &VNode) -> bool {
         (node.ino & ops::TREE_TAGS == 0 && self.inner.root_frozen.load(Ordering::Acquire))
             || !self.inner.freeze.is_thawed()
+            || self.inner.leaving.load(Ordering::SeqCst)
     }
     fn mapping_io(&self, node: &VNode) -> Result<Box<dyn MappingIo>, Errno> {
         self.check_node(node)?;
@@ -13335,6 +13366,9 @@ impl<W: Wait + 'static> FileSystem for GenerationView<W> {
     }
     fn init_service(&self) -> Result<(), Errno> {
         self.writer.init_service()
+    }
+    fn hold_mappings(&self, hold: bool) -> Result<(), Errno> {
+        self.writer.hold_mappings(hold)
     }
     fn shutdown(&self, name: &str, deadline: u64) -> Result<(), Errno> {
         self.writer.shutdown(name, deadline)

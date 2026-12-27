@@ -553,14 +553,20 @@ impl<B> MountTable<B> {
     }
 
     pub fn remove(&mut self, id: usize, force: bool) -> Result<Entry<B>, Errno> {
+        self.removable(id, force)?;
         let at = self
             .entries
             .iter()
             .position(|m| m.id == id)
             .ok_or(Errno(ENOENT))?;
+        Ok(self.entries.remove(at))
+    }
+
+    /// The refusal `remove` would give now.
+    pub fn removable(&self, id: usize, force: bool) -> Result<(), Errno> {
         // In the initial namespace a bind keeps the mount it shows. A copy in
         // another namespace holds the filesystem, not this mount of it.
-        let entry = &self.entries[at];
+        let entry = self.get(id).ok_or(Errno(ENOENT))?;
         let children = self.is_covered(entry)
             || entry.space == INITIAL && self.entries.iter().any(|m| {
                 m.id != id && m.space == INITIAL && m.bind.is_some_and(|key| key.0 == id)
@@ -568,7 +574,7 @@ impl<B> MountTable<B> {
         if children || !force && Arc::strong_count(&entry.state) != 1 {
             return Err(Errno(EBUSY));
         }
-        Ok(self.entries.remove(at))
+        Ok(())
     }
 
     /// The mount of the initial namespace that holds `path`.

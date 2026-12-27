@@ -102,18 +102,27 @@ pub fn find_filesystem(
     uuid[6..8].reverse();
 
     let mut found = None;
+    // A disk that cannot be read is the answer only if no other disk matches.
+    let mut missing = "no attached disk has the filesystem UUID";
     for disk in disks {
-        let format = detect(formats, disk.as_ref()).map_err(|_| "a disk's format probe failed")?;
-        if let Some(format) = format {
-            let actual =
-                (format.uuid)(disk.as_ref()).map_err(|_| "a filesystem UUID is unreadable")?;
-            if actual == uuid {
+        let format = match detect(formats, disk.as_ref()) {
+            Ok(Some(format)) => format,
+            Ok(None) => continue,
+            Err(_) => {
+                missing = "a disk's format probe failed";
+                continue;
+            }
+        };
+        match (format.uuid)(disk.as_ref()) {
+            Ok(actual) if actual == uuid => {
                 if found.is_some() {
                     return Err("more than one attached disk has the filesystem UUID");
                 }
                 found = Some(disk);
             }
+            Ok(_) => {}
+            Err(_) => missing = "a filesystem UUID is unreadable",
         }
     }
-    found.ok_or("no attached disk has the filesystem UUID")
+    found.ok_or(missing)
 }

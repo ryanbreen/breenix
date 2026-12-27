@@ -74,7 +74,7 @@ impl Mount {
     fn start_with(flag: Option<&str>) -> Result<Self, String> {
         let mut mount = Self::directory()?;
         let mut cmd = Command::new(DAEMON);
-        cmd.arg(&mount.dir).stdout(Stdio::piped());
+        cmd.arg(&mount.dir).stdout(Stdio::piped()).stderr(Stdio::piped());
         if let Some(flag) = flag { cmd.arg(flag); }
         let mut child = io(cmd.spawn())?;
         mount.output = child.stdout.take();
@@ -119,9 +119,10 @@ impl Mount {
     }
     fn finish(mut self) -> CaseResult {
         self.unmount()?;
-        if let Some(mut child) = self.child.take() {
-            let status = io(child.wait())?;
-            check(status.success(), &format!("unmounted daemon failed: {status}"))?;
+        if let Some(child) = self.child.take() {
+            let done = io(child.wait_with_output())?;
+            let said = String::from_utf8_lossy(&done.stderr);
+            check(done.status.success(), &format!("unmounted daemon failed: {}: {}", done.status, said.trim_end()))?;
         }
         check(io(fs::read(self.dir.join("underlying")))? == b"ext2 contents", "unmount did not restore ext2 contents")?;
         io(fs::remove_dir_all(&self.dir))?;

@@ -14,7 +14,7 @@ impl Wait for NoWait {
     }
     fn wake_all(&self) {}
 }
-struct Disk(HostMutex<Vec<u8>>, AtomicBool);
+struct Disk(HostMutex<Vec<u8>>, AtomicBool, AtomicBool);
 impl BlockDevice for Disk {
     fn read_block(&self, block: u64, bytes: &mut [u8]) -> Result<(), BlockError> {
         let start = block as usize * BLOCK_SIZE;
@@ -22,6 +22,7 @@ impl BlockDevice for Disk {
         Ok(())
     }
     fn write_block(&self, block: u64, bytes: &[u8]) -> Result<(), BlockError> {
+        if self.2.load(Ordering::Acquire) { return Err(BlockError::IoError); }
         let start = block as usize * BLOCK_SIZE;
         self.0.lock().unwrap()[start..start + bytes.len()].copy_from_slice(bytes);
         Ok(())
@@ -70,7 +71,7 @@ pub(super) fn messages() -> Vec<String> {
     MESSAGES.with(|messages| messages.borrow().as_ref().unwrap().clone())
 }
 fn disk_fixture() -> Arc<Disk> {
-    let disk = Arc::new(Disk(HostMutex::new(vec![0; 64 * 1024 * 1024]), AtomicBool::new(false)));
+    let disk = Arc::new(Disk(HostMutex::new(vec![0; 64 * 1024 * 1024]), AtomicBool::new(false), AtomicBool::new(false)));
     let sb = Superblock {
         fs_uuid: [0x11; 16],
         generation: 1,
@@ -110,6 +111,27 @@ fn committing_device_flush_failure_latches_mount() {
     assert!(messages().iter().any(|line| line.contains("mount=76")
         && line.contains("substep=DataFlush")
         && line.contains("block_error=IoError")), "{:?}", messages());
+}
+
+/// A disk and its cache outlive a mount. Once the disk works again, what a
+/// failed commit left in the cache does not refuse the next mount's commits.
+#[test]
+fn a_mount_after_a_failed_commit_can_commit() {
+    let disk = disk_fixture();
+    let cache = Arc::new(BufferCache::new(NoWait));
+    for (mount, broken) in [(78, true), (79, false)] {
+        let fs = BreenFs::mount_writable(disk.clone(), cache.clone(), mount, 1).unwrap();
+        disk.2.store(broken, Ordering::Release);
+        let ino = fs.create(2, b"pending", NewNode::Regular { attrs: InodeAttrs::new(0o644, 0, 0) }).unwrap();
+        let file = fs.open(ino).unwrap();
+        // The commit stages its metadata, and then this data cannot be written.
+        fs.write(&file, WriteReq { at: WriteAt::Offset(0), limit: u64::MAX, clear_setid: false }, &[7; 1 << 20]).unwrap();
+        let synced = fs.fsync(&file, false);
+        drop(file);
+        assert_eq!(synced, if broken { Err(Errno(EIO)) } else { Ok(()) });
+        fs.shutdown("one-disk", u64::MAX).unwrap();
+        disk.2.store(false, Ordering::Release);
+    }
 }
 
 #[test]

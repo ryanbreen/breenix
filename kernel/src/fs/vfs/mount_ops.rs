@@ -567,6 +567,9 @@ mod entry {
         if let Some(done) = detach(id, ino, flags) {
             return done;
         }
+        if flags == 0 && is_working_dir_on(id) {
+            return Err(EBUSY as u64);
+        }
         let target = Target::Inode { mount: namei::Mount(id), ino, file_type: NodeKind::Directory };
         match crate::fs::breenfs::mount::unmount(&target, flags) {
             Some(done) => done?.map_or(Ok(()), |staging| staging.finish()),

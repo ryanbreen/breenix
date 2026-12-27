@@ -1,6 +1,6 @@
 //! The eight superblock slots (format sections 2.1, 2.5 and 5) and invariants S1 and S2.
 //!
-//! Ring A is blocks 16-19 and ring B the image's last four blocks. A slot is valid when
+//! Ring A is blocks 16-19 and ring B the volume's last four blocks. A slot is valid when
 //! section 2.5's test passes; an all-zero slot is unused; any other slot is an S1 error.
 //! claim-lint:ok: docs/fs/breenfs-format.md sections 2.5 and 3 (S1) define these three cases.
 
@@ -65,11 +65,12 @@ pub fn read(image: &Image, report: &mut Report) -> io::Result<Slots> {
     let mut journal_rejected = false;
     let mut reserved_rejected = false;
     for ring in 0..2u8 {
+        let volume = if ring == 0 { image.blocks } else { volume_blocks(image, &valid, report)? };
         for index in 0..4u8 {
             let block = if ring == 0 {
                 RING_A_FIRST + index as u64
             } else {
-                match image.blocks.checked_sub(4) {
+                match volume.checked_sub(4) {
                     Some(first) if first >= RING_A_FIRST + 4 => first + index as u64,
                     _ => continue,
                 }
@@ -109,6 +110,26 @@ pub fn read(image: &Image, report: &mut Report) -> io::Result<Slots> {
         }
     }
     Ok(Slots { valid, journal_rejected, reserved_rejected })
+}
+
+/// The volume's size, which can be less than the image's (section 2.5): ring A says it, or,
+/// without a valid slot there, the ring B copies in the image's last four blocks. A copy there
+/// of another volume refuses the mount.
+fn volume_blocks(image: &Image, ring_a: &[Slot], report: &mut Report) -> io::Result<u64> {
+    let mut volume = ring_a.iter().max_by_key(|slot| slot.generation).map(|slot| (slot.uuid, slot.total_blocks));
+    if volume.is_some_and(|(_, blocks)| blocks == image.blocks) || image.blocks < RING_A_FIRST + 8 {
+        return Ok(image.blocks);
+    }
+    for index in 0..4u8 {
+        let block = image.blocks - 4 + u64::from(index);
+        if let Ok(slot) = validate(image.read(block, 1)?, 1, index, block, image.blocks) {
+            let found = (slot.uuid, slot.total_blocks);
+            if *volume.get_or_insert(found) != found {
+                report.error("S2", format!("block {block}, at the image's end, has a superblock of another volume"));
+            }
+        }
+    }
+    Ok(volume.map_or(image.blocks, |(_, blocks)| blocks))
 }
 
 /// Section 2.5's validity test.

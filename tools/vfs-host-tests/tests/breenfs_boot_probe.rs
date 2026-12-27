@@ -155,9 +155,14 @@ mod restage {
         let partition = partition::Partition::new(Box::new(disk.clone()), FIRST, SECTORS).unwrap();
         let previous = partition::Partition::new(Box::new(disk.clone()), FIRST, 16_384 * PER_BLOCK).unwrap();
         format_image(&previous, [0x51; 16], 16_384);
-        // Old writable recovery repairs B at the GPT tail rather than the image tail.
+        // Old writable recovery repaired B at the GPT tail rather than the image tail.
         let first = recover(&partition, true).unwrap();
-        let stale_lba = FIRST + (SECTORS / PER_BLOCK - 4 + u64::from(first.slot)) * PER_BLOCK;
+        let stale_start = (SECTORS / PER_BLOCK - 4 + u64::from(first.slot)) * PER_BLOCK;
+        let old_copy = Superblock { ring: 1, ..first.clone() }.encode();
+        for (n, sector) in old_copy.chunks_exact(install::SECTOR).enumerate() {
+            partition.write_block(stale_start + n as u64, sector).unwrap();
+        }
+        let stale_lba = FIRST + stale_start;
         let stale = disk.0.lock().unwrap()[&stale_lba];
         assert_eq!(&stale[16..32], &first.fs_uuid);
 
