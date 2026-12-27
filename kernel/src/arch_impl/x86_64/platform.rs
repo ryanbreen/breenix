@@ -107,6 +107,9 @@ pub fn init(rsdp: Option<u64>, physical_memory_offset: u64) {
     if let Some(soft_off) = acpi::read_soft_off(rsdp, physical_memory_offset) {
         SOFT_OFF.call_once(|| soft_off);
     }
+    if let Some(tables) = acpi::read_power_tables(rsdp, physical_memory_offset) {
+        log_power_tables(&tables);
+    }
     if fadt.msi_not_supported() {
         MSI_ALLOWED.store(false, Ordering::Release);
     }
@@ -134,6 +137,37 @@ pub fn init(rsdp: Option<u64>, physical_memory_offset: u64) {
         fadt.boot_arch,
         if fadt.msi_not_supported() { "not-supported" } else { "allowed" }
     );
+}
+
+/// One line with everything that decides whether this machine can turn itself off.
+fn log_power_tables(tables: &acpi::PowerTables) {
+    let mut line = Line::new();
+    for (name, address) in ["pm1a", "pm1b"].into_iter().zip(tables.control) {
+        let _ = match u16::try_from(address) {
+            Ok(0) => write!(line, "{name}=none "),
+            // SAFETY: the FADT names the port as this control register, whose reads change nothing.
+            Ok(port) if tables.ports => write!(line, "{name}=io:{port:#x} reads {:#06x} ",
+                unsafe { x86_64::instructions::port::Port::<u16>::new(port).read() }),
+            _ => write!(line, "{name}={address:#x} not a port "),
+        };
+    }
+    let _ = write!(line, "smi_cmd={:#x} acpi_enable={:#x} _S5_=", tables.smi_command, tables.acpi_enable);
+    let signature = |table: [u8; 4]| table.map(char::from);
+    if tables.soft_off.table == [0; 4] {
+        let _ = line.write_str("none");
+    } else {
+        for letter in signature(tables.soft_off.table) {
+            let _ = line.write_char(letter);
+        }
+        for byte in tables.soft_off.bytes {
+            let _ = write!(line, " {byte:02x}");
+        }
+    }
+    if let Some((table, at)) = tables.soft_off.unread {
+        let [a, b, c, d] = signature(table);
+        let _ = write!(line, " unread={a}{b}{c}{d}+{at:#x}");
+    }
+    log::info!("[acpi] power-off {}: {}", if SOFT_OFF.get().is_some() { "known" } else { "unknown" }, line.as_str());
 }
 
 /// The PM timer's I/O port and whether it counts 32 bits, when the FADT names

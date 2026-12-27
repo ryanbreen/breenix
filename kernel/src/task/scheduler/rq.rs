@@ -1068,6 +1068,7 @@ fn expire_heap(local: &mut Held, mut source: Option<&mut Held>, now: u64) {
         thread.state = ThreadState::Ready;
         WAKE_SITE_TIMER.fetch_add(1, Ordering::Relaxed);
         record_ready_site(tid, READY_SITE_TIMER);
+        thread.signals.usage.timer_woken.store(now, Ordering::Relaxed);
         thread.wake_time_ns = None;
         if !was_blocked_on_io {
             thread.blocked_in_syscall = false;

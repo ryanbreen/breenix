@@ -5,7 +5,8 @@
 #[path = "../kernel/src/arch_impl/x86_64/tsc_rate.rs"]
 mod tsc_rate;
 
-use tsc_rate::{choose, ppm_apart, stated, Leaves, Stated, AGREEMENT_PPM};
+use tsc_rate::{by_pm_timer, choose, correct, pm_span, ppm_apart, stated, Leaves, PmRate, PmReading, Stated,
+    AGREEMENT_PPM, MOST_CORRECTED_PPM, PM_TIMER_HZ};
 
 /// Synthetic CPUID values, unrelated to any measured machine.
 const SYNTHETIC: Leaves = Leaves {
@@ -64,4 +65,53 @@ fn ppm_apart_is_relative_to_the_reference_and_survives_zero() {
     assert_eq!(ppm_apart(1_001_000, 1_000_000), 1000);
     assert_eq!(ppm_apart(999_000, 1_000_000), 1000);
     assert_eq!(ppm_apart(5, 0), u64::MAX);
+}
+
+/// Two readings `span_ns` of the host's time apart, of a counter that runs `ppm` faster than
+/// `reported` says. Each takes `width` cycles, and the timer is read at one end of them: the
+/// worst that the bound has to cover.
+fn readings(reported: u64, ppm: i64, span_ns: u64, width: u64, bits: u32) -> (PmReading, PmReading, u64) {
+    let actual = (reported as i64 + reported as i64 / 1_000_000 * ppm) as u64;
+    let reading = |ns: u64, at: i64| {
+        let count = (u128::from(ns) * u128::from(PM_TIMER_HZ) / 1_000_000_000) as u64 + 0xff_ff00;
+        let tsc = (u128::from(ns) * u128::from(actual) / 1_000_000_000) as i64 + 1_000_000_000 + at;
+        PmReading { count: (count & ((1 << bits) - 1)) as u32, at: tsc as u64, width }
+    };
+    let half = width as i64 / 2;
+    (reading(1_000_000, -half), reading(1_000_000 + span_ns, half), actual)
+}
+
+#[test]
+fn the_pm_timer_corrects_a_rate_that_the_hypervisor_reports_wrong() {
+    const REPORTED: u64 = 2_200_000_000;
+    // 15 us for a read, and up to a minute, in which a 24-bit timer starts over many times.
+    for (span_ms, bits) in [(1000, 24), (4700, 24), (60_000, 24), (60_000, 32)] {
+        for ppm in [-71, 71, 240] {
+            let (start, end, actual) = readings(REPORTED, ppm, span_ms * 1_000_000, 33_000, bits);
+            let measured = by_pm_timer(start, end, bits == 32, REPORTED).unwrap();
+            assert!(ppm_apart(measured.hz, actual) <= measured.within_ppm, "{span_ms} {ppm} {measured:?}");
+            let used = correct(REPORTED, measured);
+            assert_eq!(used, measured.hz);
+            assert!(ppm_apart(used, actual) < ppm_apart(REPORTED, actual), "{span_ms} {ppm} {measured:?}");
+        }
+    }
+    // The span that gives 10 ppm, and no more than a second for slow reads.
+    let (start, ..) = readings(REPORTED, 0, 0, 3_000, 24);
+    let span = pm_span(start, REPORTED);
+    assert!(span < REPORTED);
+    let (start, end, _) = readings(REPORTED, 0, span * 1_000_000_000 / REPORTED, 3_000, 24);
+    assert_eq!(by_pm_timer(start, end, false, REPORTED).unwrap().within_ppm, 10);
+    assert_eq!(pm_span(PmReading { width: 100_000, ..start }, REPORTED), REPORTED);
+}
+
+#[test]
+fn a_rate_that_the_pm_timer_does_not_disprove_stays() {
+    const REPORTED: u64 = 2_200_000_000;
+    let at = |ppm: u64, within_ppm| correct(REPORTED, PmRate { hz: REPORTED + REPORTED / 1_000_000 * ppm, within_ppm });
+    assert_eq!(at(40, 20), REPORTED, "the measurement could be the one that is off");
+    assert_ne!(at(41, 20), REPORTED);
+    assert_eq!(at(MOST_CORRECTED_PPM + 1, 1), REPORTED, "a timer that does not run at its rate");
+    let still = PmReading { count: 7, at: 1000, width: 10 };
+    assert_eq!(by_pm_timer(still, PmReading { at: 110_000_000, ..still }, false, REPORTED), None);
+    assert_eq!(by_pm_timer(still, still, false, REPORTED), None);
 }

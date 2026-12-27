@@ -808,12 +808,21 @@ fn the_soft_off_sleep_type_comes_from_the_dsdt() {
         assert_eq!((off.control, off.enable), ([Some(0x604), Some(0x704)], Some((0xb2, 2))), "{length}");
     }
     assert_eq!(read(276, 1 << 20, short), None, "no fixed hardware");
-    // No package, one that ends early, one element, a sleep type of more than three bits,
-    // and a method instead of a name.
+    // No package, one that ends early, one without its element, a sleep type of more than
+    // three bits, a method instead of a name, and a package with the second number left out.
     for aml in [&b"\x08_S4_\x12\x06\x04\x05\x05\x00\x00"[..], &short[..13], b"\x08_S5_\x12\x03\x01\x05\x00",
-        b"\x08_S5_\x12\x06\x04\x0a\x08\x00\x00", b"\x14\x08_S5_\x00\xa4\x00"] {
+        b"\x08_S5_\x12\x06\x04\x0a\x08\x00\x00", b"\x14\x08_S5_\x00\xa4\x00",
+        b"\x08_S5_\x12\x07\x02\x0b\x05\x01\x00\x00", b"\x08_S5_\x12\x04\x02\x0a\x05\x01"] {
         assert_eq!(types(aml), None, "{aml:x?}");
     }
+    // The numbers as constants of two, four, and eight bytes.
+    assert_eq!(types(b"\x08_S5_\x12\x0a\x02\x0b\x05\x00\x0c\x07\x00\x00\x00"), Some([5, 7]));
+    assert_eq!(types(b"\x08_S5_\x12\x0c\x02\x0e\x06\x00\x00\x00\x00\x00\x00\x00\x01"), Some([6, 1]));
+    // Both in one number, whose upper half is reserved.
+    assert_eq!(types(b"\x08_S5_\x12\x07\x01\x0c\x05\x07\x00\x00"), Some([5, 7]));
+    assert_eq!(types(b"\x08_S5_\x12\x05\x01\x0b\x05\x07"), Some([5, 7]));
+    assert_eq!(types(b"\x08_S5_\x12\x04\x01\x0a\x05"), Some([5, 0]));
+    assert_eq!(types(b"\x08_S5_\x12\x05\x01\x0b\x05\x08"), None);
     let mut image = soft_off_image(276, 0, short);
     // The extended block wins, and one outside I/O space is not used.
     for (space, expected) in [(1, Some([Some(0xb004), Some(0x704)])), (0, None)] {
@@ -825,8 +834,90 @@ fn the_soft_off_sleep_type_comes_from_the_dsdt() {
     }
 }
 
-/// The machine is asked for its PM1 registers once, and only one that gives them over is
-/// turned off: the kernel asks before its file systems are read-only.
+/// A machine without a System Management Mode: SMI_CMD and ACPI_ENABLE are zero, there is no
+/// PM1b block, and an SSDT holds `_S5_`. All of that the specification allows.
+#[test]
+fn a_machine_without_a_legacy_mode_is_turned_off_too() {
+    const SSDT: u64 = IMAGE_BASE + 0x0900;
+    let aml = b"\x08_S5_\x12\x06\x04\x00\x00\x00\x00";
+    let size = 36 + aml.len() as u32;
+    let mut image = soft_off_image(116, 0, b"\x08_S4_\x12\x06\x04\x05\x05\x00\x00");
+    put_sdt_header(&mut image, SSDT, b"SSDT", size);
+    image.put(SSDT + 36, aml);
+    image.seal(SSDT, size, SSDT + 9);
+    put_rsdt(&mut image, RSDT, &[FADT, SSDT]);
+    image.put_u32(FADT + 48, 0);
+    image.put(FADT + 52, &[0]);
+    image.put_u32(FADT + 68, 0);
+    image.seal(FADT, 116, FADT + 9);
+    let offset = image.physical_memory_offset();
+    let off = acpi::read_soft_off(Some(RSDP), offset).unwrap();
+    assert_eq!(off, acpi::SoftOff { control: [Some(0x604), None], sleep_type: [0, 0], enable: None });
+    assert!(off.take_over(|_| 0, |_, _| panic!("there is no port to ask")), "always in ACPI mode");
+    let tables = acpi::read_power_tables(Some(RSDP), offset).unwrap();
+    assert_eq!((tables.control, tables.ports, tables.smi_command, tables.acpi_enable), ([0x604, 0], true, 0, 0));
+    assert_eq!((&tables.soft_off.table, &tables.soft_off.bytes[..11]), (b"SSDT", &aml[1..]));
+    // The log has the bytes of a definition that is no constant package, and not of a use.
+    for (aml, expected) in [(&b"\x14\x08_S5_\x00\xa4\x00"[..], Some(&b"_S5_\x00\xa4\x00"[..])), (b"\x70_S5_\x60", None)] {
+        let image = soft_off_image(276, 0, aml);
+        let tables = acpi::read_power_tables(Some(RSDP), image.physical_memory_offset()).unwrap();
+        assert_eq!(tables.soft_off.table == *b"DSDT", expected.is_some());
+        assert_eq!(&tables.soft_off.bytes[..7], expected.unwrap_or(&[0; 7]));
+        assert_eq!(acpi::read_soft_off(Some(RSDP), image.physical_memory_offset()), None);
+    }
+}
+
+/// The bytes of a definition with the sleep type 1 stand where they define nothing, and the
+/// definition, with 5 and 7, comes after them. A wrong type would leave the machine running
+/// with its file systems shut down.
+#[test]
+fn only_a_definition_in_the_root_of_the_namespace_gives_the_sleep_type() {
+    const DECOY: &[u8] = b"\x08_S5_\x12\x06\x04\x01\x01\x00\x00";
+    const REAL: &[u8] = b"\x08_S5_\x12\x08\x04\x0a\x05\x0a\x07\x00\x00";
+    // An object with a package length, which counts itself.
+    let block = |opcode: &[u8], parts: &[&[u8]]| {
+        let body = parts.concat();
+        [opcode, &[body.len() as u8 + 1], &body].concat()
+    };
+    let read = |aml: &[u8]| {
+        let image = soft_off_image(276, 0, aml);
+        let tables = acpi::read_power_tables(Some(RSDP), image.physical_memory_offset()).unwrap();
+        let types = acpi::read_soft_off(Some(RSDP), image.physical_memory_offset()).map(|off| off.sleep_type);
+        assert_eq!(types, tables.soft_off.types);
+        (types, tables.soft_off.unread)
+    };
+    let buffer = block(b"\x11", &[b"\x0a\x0c", DECOY]);
+    for before in [
+        [b"\x08BUF_", &buffer[..]].concat(),
+        [b"\x08PKG_", &block(b"\x12", &[b"\x01", &buffer])[..]].concat(),
+        [b"\x08STR_\x0d", DECOY[..5].as_ref(), b"\0"].concat(),
+        block(b"\x14", &[b"MTH0\x00", DECOY]),
+        block(b"\x5b\x82", &[b"DEV0", DECOY]),
+        block(b"\x10", &[b"\\_SB_", DECOY]),
+        // An operation region, its field, a mutex, an external name, and a call with a buffer.
+        [b"\x5b\x80REG0\x01\x0a\x70\x72\x01\x01\x00", &block(b"\x5b\x81", &[b"REG0\x01_S5_\x08"])[..],
+            b"\x5b\x01MTX0\x03\x15\\_S5_\x04\x00MTH0\x01", &buffer].concat(),
+    ] {
+        assert_eq!(read(&[&before[..], REAL].concat()), (Some([5, 7]), None), "{before:x?}");
+        assert_eq!(read(&before), (None, None), "{before:x?}");
+    }
+    assert_eq!(read(&block(b"\x10", &[b"\\\0", REAL])).0, Some([5, 7]), "the root's own scope");
+    // The arm of an If that the firmware takes is not known: its definition counts when no
+    // other one says something else. The first definition outside an If ends the search.
+    let arm = |body: &[u8]| block(b"\xa0", &[b"\x93SS4_\x01", body]);
+    assert_eq!(read(&arm(REAL)).0, Some([5, 7]));
+    assert_eq!(read(&[arm(REAL), REAL.to_vec(), DECOY.to_vec()].concat()).0, Some([5, 7]));
+    for other in [DECOY.to_vec(), block(b"\xa1", &[DECOY])] {
+        assert_eq!(read(&[arm(REAL), other].concat()).0, None);
+    }
+    // What cannot be read in an If costs that If, and anywhere else the rest of the table.
+    assert_eq!(read(&[arm(b"\x03"), REAL.to_vec()].concat()), (Some([5, 7]), None));
+    assert_eq!(read(&arm(b"\x03")), (None, Some((*b"DSDT", 36 + 8))));
+    assert_eq!(read(&[b"\x03", REAL].concat()), (None, Some((*b"DSDT", 36))));
+}
+
+/// The firmware is asked for the PM1 registers once, and a machine whose firmware keeps
+/// them is not turned off: the kernel asks before its file systems are read-only.
 #[test]
 fn the_firmware_gives_the_pm1_registers_over_or_the_machine_stays_on() {
     // The PM1 port that shows SCI_EN after so many reads, and what is written.
@@ -845,7 +936,7 @@ fn the_firmware_gives_the_pm1_registers_over_or_the_machine_stays_on() {
         assert_eq!(take(enable, Some((port, 100))), (true, enable));
     }
     assert_eq!(take(enable, None), (false, enable), "no answer");
-    assert_eq!(take(None, None), (false, None), "nobody to ask");
+    assert_eq!(take(None, None), (true, None), "no legacy mode to leave");
 }
 
 #[test]
