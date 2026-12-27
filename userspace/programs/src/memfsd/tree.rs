@@ -101,7 +101,12 @@ impl Tree {
                 w.name(name).map_err(|_| EINVAL)?;
                 Ok(bytes)
             }
-            Op::Getattr => { r.finish().map_err(|_| EINVAL)?; self.attr(req.node) }
+            Op::Getattr => {
+                let handle = if req.payload.is_empty() { None } else { Some(r.u64().map_err(|_| EINVAL)?) };
+                r.finish().map_err(|_| EINVAL)?;
+                if let Some(handle) = handle { self.handle(handle, req.node)?; }
+                self.attr(req.node)
+            }
             Op::Setattr => {
                 if req.payload.len() == ufs_abi::payload::SetTimes::SIZE {
                     let times = ufs_abi::payload::SetTimes::decode(req.payload).map_err(|_| EINVAL)?;
@@ -110,7 +115,11 @@ impl Tree {
                     if let Some(ns) = times.mtime_ns { node.mtime_ns = ns; }
                 } else {
                     let size = r.u64().map_err(|_| EINVAL)?;
+                    let handle = if req.payload.len() == 8 { None } else { Some(r.u64().map_err(|_| EINVAL)?) };
                     r.finish().map_err(|_| EINVAL)?;
+                    if let Some(handle) = handle {
+                        if self.handle(handle, req.node)?.flags & 3 == 0 { return Err(9); }
+                    }
                     let size = usize::try_from(size).map_err(|_| 27)?;
                     self.resize(req.node, size)?;
                 }

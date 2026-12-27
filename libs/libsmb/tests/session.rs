@@ -200,8 +200,11 @@ fn a_server_without_a_common_cipher_serves_only_what_need_not_be_encrypted() {
 }
 /// MS-SMB2 2.2.10: MaximalAccess is what the account may do on the share.
 #[test]
-fn a_share_without_the_right_to_write_is_read_only() {
-    for (access, read_only) in [(0x001f_01ffu32, false), (0x0012_00a9, true)] {
+fn a_share_without_a_right_to_change_anything_is_read_only() {
+    // All, to read, and what Samba says of a share with `read only = yes`.
+    for (access, read_only) in [(0x001f_01ffu32, false), (0x0012_00a9, true), (0x001f_00a9, true),
+        // To read, and to add directories, or delete what a directory has, or delete.
+        (0x0012_00ad, false), (0x0012_00e9, false), (0x0013_00a9, false)] {
         let (mut s, keys) = authenticated(DialectCap::Default, 0);
         assert!(!s.read_only());
         s.build(Request::TreeConnect("\\\\server\\share")).unwrap();
@@ -209,7 +212,7 @@ fn a_share_without_the_right_to_write_is_read_only() {
         tree[76..80].copy_from_slice(&access.to_le_bytes());
         sign(&keys.signing, &mut tree).unwrap();
         s.consume(&tree).unwrap();
-        assert_eq!(s.read_only(), read_only);
+        assert_eq!(s.read_only(), read_only, "{access:#x}");
     }
 }
 

@@ -1253,7 +1253,7 @@ fn descriptor_stat(source: StatSource<'_>) -> Result<Stat, u64> {
     match kind {
         FstatKind::Ipc(object) => {
             if let Some(file) = object.as_any().downcast_ref::<crate::fs::ufs::file::UfsFile>() {
-                if let Err(e) = fill_user_stat(file.mount, file.node, &mut stat) { return Err(e); }
+                fill_user_stat(file.mount, file.attr()?, &mut stat)?;
             } else if let Some(file) = object.as_any().downcast_ref::<PathFile>() {
                 stat = match file.current_stat() {
                     Ok(st) => st,
@@ -4460,7 +4460,9 @@ fn stat_at(dirfd: i32, pathname: u64, flags: u32, out: StatOutput) -> SyscallRes
     match resolved.target {
         Target::User { mount, node, .. } => {
             let mut stat = Stat::zeroed();
-            if let Err(e) = fill_user_stat(mount, node, &mut stat) { return SyscallResult::Err(e); }
+            let filled = crate::fs::ufs::path::getattr(mount, node)
+                .and_then(|attr| fill_user_stat(mount, attr, &mut stat));
+            if let Err(e) = filled { return SyscallResult::Err(e); }
             return out.write(&stat);
         }
         Target::Inode { .. } => {}
@@ -5303,8 +5305,7 @@ fn ufs_status(result: Result<(), u64>) -> SyscallResult {
     match result { Ok(()) => SyscallResult::Ok(0), Err(e) => SyscallResult::Err(e) }
 }
 
-pub(crate) fn fill_user_stat(mount: u64, node: u64, stat: &mut Stat) -> Result<(), u64> {
-    let attr = crate::fs::ufs::path::getattr(mount, node)?;
+pub(crate) fn fill_user_stat(mount: u64, attr: ufs_abi::payload::Attr, stat: &mut Stat) -> Result<(), u64> {
     // The daemon's own number: every copy of the mount shows the same files.
     stat.st_dev = 0x8000_0000_0000_0000 | crate::fs::ufs::get(mount)?.id;
     stat.st_ino = attr.node;

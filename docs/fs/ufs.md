@@ -65,8 +65,8 @@ daemon uses epoch times. ctime may be synthesized from mtime by the bridge.
 | Operation | Request header node | Request payload | Successful reply payload |
 |---|---|---|---|
 | Lookup | parent | name | Attr |
-| Getattr | node | empty | Attr |
-| Setattr | node | new_size:u64 (8 bytes), or times_mask:u32, atime_ns:u64, mtime_ns:u64 (20 bytes) | Attr after update |
+| Getattr | node | empty, or handle:u64 of the open file that is asked about | Attr |
+| Setattr | node | new_size:u64 (8 bytes), or new_size:u64, handle:u64 of the open file to change (16 bytes), or times_mask:u32, atime_ns:u64, mtime_ns:u64 (20 bytes) | Attr after update |
 | Readdir | directory | cookie:u64 (0 initially) | repeated (next_cookie:u64, node:u64, mode:u32, name); empty at EOF |
 | Open | node | flags:u32 (open ABI flags) | handle:u64 |
 | Read | node | handle:u64, offset:u64, count:u32 | raw bytes (empty at EOF), at most count |
@@ -131,6 +131,13 @@ The kernel checks access from the daemon's attributes for existing files.
 A node is one file. When another file takes a node's name, a daemon that can see
 that answers Lookup with a new node. A program that has a file open can so compare
 `fstat` with `stat` of the name, for example before it reports a file as saved.
+
+Not each daemon can see it: a server may give its files no numbers. So the kernel
+asks for the size and the attributes of an open file, and sets its size, with the
+file's handle: for fstat, ftruncate, O_TRUNC, SEEK_END, and the place of an append.
+The daemon answers for the file that the handle opened, whatever has its name now.
+For O_TRUNC with O_RDONLY, the Open request asks for O_RDWR, and the descriptor
+stays read-only.
 
 Reads use at most MAX_DATA reply bytes; writes use at most MAX_WRITE data bytes.
 A short reply ends the syscall transfer, including a zero-byte reply. An error

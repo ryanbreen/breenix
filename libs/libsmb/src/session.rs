@@ -157,9 +157,19 @@ impl Session {
         self.session_encrypt || self.tree_encrypt
     }
 
-    /// The share is connected, and the account may write to none of its files.
+    /// The share is connected, and the account may change nothing on it.
     pub fn read_only(&self) -> bool {
-        self.tree_id.is_some() && self.tree_access & access_mask::WRITE_DATA == 0
+        use access_mask::*;
+        // Each of these may come without the others: to add a directory or
+        // delete a file takes no WRITE_DATA.
+        let mut changes = WRITE_DATA | APPEND_DATA | WRITE_EA | DELETE_CHILD | WRITE_ATTRIBUTES;
+        // A read-only share of Samba reports every right that is not about
+        // files alone, 0x1f00a9 in all, and refuses each delete. DELETE without
+        // WRITE_OWNER is one that somebody granted.
+        if self.tree_access & WRITE_OWNER == 0 {
+            changes |= DELETE;
+        }
+        self.tree_id.is_some() && self.tree_access & changes == 0
     }
 
     pub fn negotiated(&self) -> Option<&NegotiateResponse> {

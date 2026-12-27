@@ -174,7 +174,16 @@ fn create_write_read() -> CaseResult {
     io(duplicate.sync_all())?;
     drop(duplicate);
     expected.extend_from_slice(b"tail");
-    check(io(fs::read(path))? == expected, "append or duplicate lifetime differs")?;
+    check(io(fs::read(&path))? == expected, "append or duplicate lifetime differs")?;
+    // The daemon's handle is for writing then, and the descriptor is not.
+    let path = path.to_str().ok_or("path encoding")?;
+    let fd = sysfs::open(path, sysfs::O_RDONLY | sysfs::O_TRUNC).map_err(|e| e.to_string())?;
+    // SAFETY: open returned a fresh owned descriptor.
+    let mut emptied = unsafe { File::from_raw_fd(fd.raw() as i32) };
+    check(io(emptied.metadata())?.len() == 0, "a read-only open did not truncate")?;
+    let written = emptied.write(b"x").err().and_then(|e| e.raw_os_error());
+    check(written == Some(9), "a read-only descriptor could be written to")?;
+    drop(emptied);
     mount.finish()
 }
 fn rename_replace() -> CaseResult {

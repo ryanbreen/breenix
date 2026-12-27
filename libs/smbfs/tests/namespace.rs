@@ -28,6 +28,12 @@ struct Fake {
     reopened: usize,
     fail_retry: bool,
     deadline: Option<std::time::Instant>,
+    /// The server has no index numbers.
+    no_index: bool,
+    /// The connection is lost at the next query, and another machine puts this
+    /// at the name meanwhile.
+    drop_query: Option<Vec<u8>>,
+    replay_create: bool,
 }
 fn info(dir: bool) -> FileAllInformation {
     FileAllInformation {
@@ -119,7 +125,7 @@ impl Backend for Fake {
         options: u32,
     ) -> Result<FileId, u32> {
         if self.reconnects > 0 {
-            assert!(matches!(disposition, CreateDisposition::Open));
+            assert!(self.replay_create || matches!(disposition, CreateDisposition::Open));
             self.reopened += 1;
             if self.fail_reopen == Some(self.reopened) {
                 return Err(0xffff_ffff);
@@ -170,11 +176,20 @@ impl Backend for Fake {
     }
     fn query_file(&mut self, id: FileId) -> Result<FileAllInformation, u32> {
         self.queries += 1;
+        if let Some(theirs) = self.drop_query.take() {
+            let path = self.handles[&id.persistent].clone();
+            self.identities.insert(path.clone(), 77);
+            self.swap(&path, &theirs);
+            return Err(0xffff_ffff);
+        }
         let path = &self.handles[&id.persistent];
         let mut i = info(self.files[path]);
         let next = self.identities.len() as u64 + 1;
         i.index_number = *self.identities.entry(path.clone()).or_insert(next);
         i.creation_time = i.index_number + 100;
+        if self.no_index {
+            i.index_number = 0;
+        }
 
         if let Some(data) = self.data.get(path) {
             i.end_of_file = data.len() as u64;
@@ -208,7 +223,7 @@ impl Backend for Fake {
                 }
                 Some(DirectoryEntry {
                     name: tail.into(),
-                    file_id: 0,
+                    file_id: self.identities.get(name).copied().unwrap_or(0),
                     creation_time: 0,
                     last_access_time: 0,
                     last_write_time: 0,
@@ -513,6 +528,78 @@ fn a_node_that_is_open_never_becomes_another_file() {
     let times = ufs_abi::payload::SetTimes { atime_ns: None, mtime_ns: Some(0) };
     assert_eq!(fs.setattr(attr.node, None, Some(times), 0), Err(116));
     assert_eq!(fs.backend().basic, None);
+}
+
+/// The connection is lost after the server made the file, and another machine
+/// takes the name. EEXIST would send the kernel to that file, to empty it.
+#[test]
+fn a_create_that_was_interrupted_does_not_lead_to_another_file() {
+    let mut fs = setup();
+    fs.backend_mut().replay_create = true;
+    fs.backend_mut().drop_query = Some(b"theirs".to_vec());
+    assert_eq!(fs.create(ROOT, "file", smbfs::O_RDWR, 0), Err(5));
+    assert_eq!((fs.backend().reconnects, &fs.backend().data["file"][..]), (1, &b"theirs"[..]));
+    assert_eq!(fs.create(ROOT, "file", smbfs::O_RDWR, 0), Err(17));
+}
+/// Without index numbers two files can have one node. A size that is asked or
+/// set through a handle is that of the handle's file.
+#[test]
+fn a_size_belongs_to_the_handle_on_a_server_without_index_numbers() {
+    use ufs_abi::{payload::Attr, Op, Request};
+    let mut fs = setup();
+    fs.backend_mut().no_index = true;
+    let (attr, ours) = fs.create(ROOT, "file", smbfs::O_RDWR, 0).unwrap();
+    fs.write(ours, 0, b"ours").unwrap();
+    fs.backend_mut().swap("file", b"theirs");
+    assert_eq!(fs.lookup(ROOT, "file", 0).unwrap().node, attr.node);
+    let theirs = fs.open(attr.node, smbfs::O_RDWR).unwrap();
+    let mut ask = |op, payload: &[u8]| {
+        let reply = fs.serve(&Request { id: 1, op, node: attr.node, payload }, 0)?;
+        Ok::<_, i32>(Attr::decode(&reply).unwrap().size)
+    };
+    assert_eq!(ask(Op::Getattr, &ours.to_le_bytes()), Ok(4));
+    assert_eq!(ask(Op::Getattr, &theirs.to_le_bytes()), Ok(6));
+    assert_eq!(ask(Op::Getattr, &[]), Ok(6), "the name has the other file");
+    assert_eq!(ask(Op::Setattr, &[0u64.to_le_bytes(), theirs.to_le_bytes()].concat()), Ok(0));
+    assert_eq!(ask(Op::Getattr, &99u64.to_le_bytes()), Err(9));
+    assert_eq!(fs.backend().data["file (away)"], b"ours");
+    assert_eq!(fs.backend().data["file"], b"");
+    // A size that is set by name is that of the file with the name.
+    fs.setattr(attr.node, Some(2), None, 0).unwrap();
+    assert_eq!(fs.backend().data["file (away)"], b"ours");
+}
+/// An append that follows such an open starts where the file ends.
+#[test]
+fn an_open_of_a_replaced_file_forgets_the_size_of_the_one_before() {
+    let mut fs = setup();
+    let attr = created(&mut fs, "file");
+    fs.setattr(attr.node, Some(2), None, 0).unwrap();
+    fs.backend_mut().swap("file", b"longer than that");
+    fs.open(attr.node, smbfs::O_WRONLY).unwrap();
+    assert_eq!(fs.getattr(attr.node, 0).unwrap().size, 16);
+}
+#[test]
+fn a_listing_has_the_number_of_the_file_that_took_the_name() {
+    use ufs_abi::{payload::Reader, Op, Request};
+    let mut fs = setup();
+    let (ours, _) = fs.create(ROOT, "file", 0, 0).unwrap();
+    let listed = |fs: &mut Namespace<Fake>| {
+        let reply = fs.serve(&Request { id: 1, op: Op::Readdir, node: ROOT, payload: &[0; 8] }, 0).unwrap();
+        let mut r = Reader::new(&reply);
+        loop {
+            r.u64().unwrap();
+            let node = r.u64().unwrap();
+            r.u32().unwrap();
+            if r.name().unwrap() == b"file" { return node; }
+        }
+    };
+    let queries = fs.backend().queries;
+    assert_eq!(listed(&mut fs), ours.node);
+    assert_eq!(fs.backend().queries, queries, "the listing says enough");
+    fs.backend_mut().swap("file", b"theirs");
+    let theirs = listed(&mut fs);
+    assert_ne!(theirs, ours.node);
+    assert_eq!(fs.lookup(ROOT, "file", 0).unwrap().node, theirs);
 }
 
 #[test]

@@ -116,8 +116,9 @@ impl UfsFile {
         cred: &crate::fs::permissions::Credentials, access_override: Option<u32>,
     ) -> Result<Arc<Self>, u64> {
         use crate::syscall::fs::{O_CREAT, O_DIRECTORY, O_EXCL, O_TRUNC};
-        let mut handle = Handle::new(super::open_file(mount)?)?;
+        let lease = super::open_file(mount)?;
         let creating = node == 0;
+        let mut handle = Handle::new(lease)?;
         let entered = mount;
         let mount = handle.lease.mount.id;
         let truncates = flags & O_TRUNC != 0;
@@ -192,12 +193,13 @@ impl UfsFile {
         let truncates = truncates && !handle.opened;
         if !handle.opened {
             // O_TRUNC is performed below, after the handle has an owning object.
-            let reply = path::request(
-                mount,
-                Op::Open,
-                attr.node,
-                &(flags & !O_TRUNC).to_le_bytes(),
-            )?;
+            // It is done with this handle, which then has to be for writing;
+            // the descriptor stays read-only.
+            let mut asked = flags & !O_TRUNC;
+            if truncates && asked & 3 == 0 {
+                asked |= 2;
+            }
+            let reply = path::request(mount, Op::Open, attr.node, &asked.to_le_bytes())?;
             let mut r = Reader::new(&reply);
             let number = r.u64().map_err(|_| EIO as u64)?;
             r.finish().map_err(|_| EIO as u64)?;
@@ -220,6 +222,11 @@ impl UfsFile {
             file.truncate(0)?;
         }
         Ok(file)
+    }
+
+    /// What the daemon says of the open file now.
+    pub(crate) fn attr(&self) -> Result<Attr, u64> {
+        path::getattr_open(self.mount, self.node, self.handle.number)
     }
 
     fn transfer_read(&self, buf: u64, count: usize, offset: u64) -> Result<u64, u64> {
@@ -339,7 +346,7 @@ impl UfsFile {
     pub fn pwrite(&self, buf: u64, count: usize, offset: u64, append: bool) -> Result<u64, u64> {
         let _mutation = self.mutation.enter()?;
         let offset = if append {
-            path::getattr(self.mount, self.node)?.size
+            self.attr()?.size
         } else {
             offset
         };
@@ -404,7 +411,10 @@ impl IpcFile for UfsFile {
             crate::syscall::resource::signal_fsize();
             return Err(EFBIG as u64);
         }
-        let bytes = path::request(self.mount, Op::Setattr, self.node, &len.to_le_bytes())?;
+        let mut payload = [0; 16];
+        payload[..8].copy_from_slice(&len.to_le_bytes());
+        payload[8..].copy_from_slice(&self.handle.number.to_le_bytes());
+        let bytes = path::request(self.mount, Op::Setattr, self.node, &payload)?;
         let attr = Attr::decode(&bytes).map_err(|_| EIO as u64)?;
         if attr.node != self.node || attr.size != len {
             return Err(EIO as u64);
@@ -422,7 +432,7 @@ impl IpcFile for UfsFile {
         let _serial = self.serial.enter()?;
         let _mutation = self.mutation.enter()?;
         let pos = if append {
-            path::getattr(self.mount, self.node)?.size
+            self.attr()?.size
         } else {
             *self.position.lock()
         };
@@ -435,7 +445,7 @@ impl IpcFile for UfsFile {
         let _serial = self.serial.enter()?;
         if !self.directory && matches!(whence, SEEK_DATA | SEEK_HOLE) {
             let start = u64::try_from(offset).map_err(|_| EINVAL as u64)?;
-            let size = path::getattr(self.mount, self.node)?.size;
+            let size = self.attr()?.size;
             let pos = crate::fs::vfs::dense_region(size, start, whence == SEEK_DATA)?;
             *self.position.lock() = pos;
             return Ok(pos);
@@ -443,7 +453,7 @@ impl IpcFile for UfsFile {
         let base = match whence {
             0 => 0,
             1 => *self.position.lock(),
-            2 if !self.directory => path::getattr(self.mount, self.node)?.size,
+            2 if !self.directory => self.attr()?.size,
             _ => return Err(EINVAL as u64),
         };
         let pos = (base as i128 + offset as i128)

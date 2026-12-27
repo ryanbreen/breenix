@@ -1,5 +1,5 @@
 use std::{
-    fs::OpenOptions,
+    fs::{File, OpenOptions},
     io::{self, Write},
     os::fd::AsRawFd,
 };
@@ -7,12 +7,11 @@ use std::{
 mod request_loop;
 #[path = "smbfsd/shares.rs"]
 mod shares;
-/// From now on, errors go to the kernel's log: whoever started the daemon is
-/// about to leave.
-fn log_errors() -> io::Result<()> {
-    let log = OpenOptions::new().write(true).open("/dev/kmsg")?;
+/// From now on, errors go to `log`: whoever started the daemon is about to
+/// leave.
+fn log_errors(log: &File) -> Result<(), String> {
     let fd = |f: &dyn AsRawFd| libbreenix::types::Fd::from_raw(f.as_raw_fd() as u64);
-    libbreenix::io::dup2(fd(&log), fd(&io::stderr())).map_err(|e| io::Error::other(e.to_string()))?;
+    libbreenix::io::dup2(fd(log), fd(&io::stderr())).map_err(|e| format!("standard error: {e}"))?;
     Ok(())
 }
 fn run() -> Result<(), String> {
@@ -25,6 +24,14 @@ fn run() -> Result<(), String> {
     if a.len() != 3 {
         return Err("usage: smbfsd //HOST/SHARE DIR OPTIONS".into());
     }
+    // The kernel's log, for when whoever started the daemon has left. All that
+    // can fail comes before READY, which says that the share is mounted.
+    let log = if detached {
+        let log = OpenOptions::new().write(true).open("/dev/kmsg");
+        Some(log.map_err(|e| format!("open /dev/kmsg: {e}"))?)
+    } else {
+        None
+    };
     let o = smbfs::parse_mount_options(&a[0], &a[2]).map_err(str::to_owned)?;
     let c = smbfs::read_credentials(&o.credfile).map_err(str::to_owned)?;
     let creds = libsmb::auth::ntlm::Credentials {
@@ -52,6 +59,9 @@ fn run() -> Result<(), String> {
     let fd = dev.as_raw_fd() as u32;
     unsafe { libbreenix::fs::mount(&a[0], &a[1], "ufs", flags, (&fd as *const u32).cast()) }
         .map_err(|e| format!("mount: {e}"))?;
+    if let Some(log) = log {
+        log_errors(&log)?;
+    }
     let mut stdout = io::stdout();
     writeln!(
         stdout,
@@ -60,9 +70,6 @@ fn run() -> Result<(), String> {
     )
     .and_then(|_| stdout.flush())
     .map_err(|e| e.to_string())?;
-    if detached {
-        log_errors().map_err(|e| format!("open /dev/kmsg: {e}"))?;
-    }
     request_loop::serve_requests(
         &mut dev,
         |request, now| {

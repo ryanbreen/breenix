@@ -26,6 +26,12 @@ pub fn getattr(mount: u64, node: u64) -> Result<Attr, u64> {
     attribute(&request(mount, Op::Getattr, node, &[])?, Some(node))
 }
 
+/// The attributes of the file that `handle` has open. The daemon may not know
+/// that another file has its name now.
+pub fn getattr_open(mount: u64, node: u64, handle: u64) -> Result<Attr, u64> {
+    attribute(&request(mount, Op::Getattr, node, &handle.to_le_bytes())?, Some(node))
+}
+
 pub fn named(mount: u64, op: Op, parent: u64, name: &[u8], mode: Option<u32>) -> Result<Vec<u8>, u64> {
     let mut bytes = [0; NAME_MAX + 6];
     let mut w = Writer::new(&mut bytes);

@@ -284,7 +284,7 @@ impl Client {
         self.session.encrypted()
     }
 
-    /// The share is connected, and the account may write to none of its files.
+    /// The share is connected, and the account may change nothing on it.
     pub fn read_only(&self) -> bool {
         self.session.read_only()
     }

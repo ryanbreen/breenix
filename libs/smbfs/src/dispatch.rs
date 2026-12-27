@@ -23,8 +23,12 @@ impl<B: Backend> Namespace<B> {
                 attr(self.lookup(req.node, n, now)?)
             }
             Op::Getattr => {
+                let handle = if req.payload.is_empty() { None } else { Some(r.u64().map_err(|_| 22)?) };
                 r.finish().map_err(|_| 22)?;
-                attr(self.getattr(req.node, now)?)
+                attr(match handle {
+                    Some(handle) => self.held_attr(req.node, handle, None, now)?,
+                    None => self.getattr(req.node, now)?,
+                })
             }
             Op::Parent => {
                 r.finish().map_err(|_| 22)?;
@@ -36,14 +40,17 @@ impl<B: Backend> Namespace<B> {
                 Ok(b)
             }
             Op::Setattr => {
-                let (size, times) = if req.payload.len() == SetTimes::SIZE {
-                    (None, Some(SetTimes::decode(req.payload).map_err(|_| 22)?))
-                } else {
-                    let s = r.u64().map_err(|_| 22)?;
-                    r.finish().map_err(|_| 22)?;
-                    (Some(s), None)
-                };
-                attr(self.setattr(req.node, size, times, now)?)
+                if req.payload.len() == SetTimes::SIZE {
+                    let times = SetTimes::decode(req.payload).map_err(|_| 22)?;
+                    return attr(self.setattr(req.node, None, Some(times), now)?);
+                }
+                let size = Some(r.u64().map_err(|_| 22)?);
+                let handle = if req.payload.len() == 8 { None } else { Some(r.u64().map_err(|_| 22)?) };
+                r.finish().map_err(|_| 22)?;
+                attr(match handle {
+                    Some(handle) => self.held_attr(req.node, handle, size, now)?,
+                    None => self.setattr(req.node, size, None, now)?,
+                })
             }
             Op::Create => {
                 let _mode = r.u32().map_err(|_| 22)?;
@@ -89,8 +96,7 @@ impl<B: Backend> Namespace<B> {
                 let mut b = vec![0; MAX_DATA];
                 let mut w = Writer::new(&mut b);
                 for (i, e) in entries.iter().enumerate() {
-                    let path = self.child(req.node, &e.name)?;
-                    let node = self.node(path, req.node, 0);
+                    let node = self.listed(req.node, e, now)?;
                     let mode = if e.attributes & 16 != 0 {
                         ufs_abi::payload::S_IFDIR | 0o755
                     } else {

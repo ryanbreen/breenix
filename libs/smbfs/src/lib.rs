@@ -210,6 +210,20 @@ impl<B: Backend> Namespace<B> {
         self.nodes.insert(n, Node { path, parent, file });
         n
     }
+    /// The node of a directory's entry. A listing can be older than what is
+    /// known of the name, so when they differ the server says which file it is.
+    fn listed(&mut self, parent: u64, entry: &DirectoryEntry, now: u64) -> Result<u64, i32> {
+        let path = self.child(parent, &entry.name)?;
+        let known = self.paths.get(&path).map_or(0, |&node| self.file(node));
+        if known != 0 && entry.file_id != 0 && known != entry.file_id {
+            match self.lookup(parent, &entry.name, now) {
+                Ok(attr) => return Ok(attr.node),
+                Err(2) => return Ok(self.node(path, parent, 0)),
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(self.node(path, parent, entry.file_id))
+    }
     fn with_handle<T>(
         &mut self,
         path: &str,
@@ -256,19 +270,18 @@ impl<B: Backend> Namespace<B> {
                 return Ok(a);
             }
         }
-        let info = if let Some(handle) = self.held(node, access::READ_ATTRIBUTES) {
-            self.operation(|s| s.backend.query_file(s.file_id(handle)?))?
-        } else {
-            let path = self.path(node)?.to_owned();
-            let file = self.file(node);
-            self.with_handle(
-                &path,
-                access::READ_ATTRIBUTES,
-                CreateDisposition::Open,
-                0,
-                |b, h| b.query_file(h).and_then(|info| files::same(file, info)),
-            )?
-        };
+        if let Some(handle) = self.held(node, access::READ_ATTRIBUTES) {
+            return self.held_attr(node, handle, None, now);
+        }
+        let path = self.path(node)?.to_owned();
+        let file = self.file(node);
+        let info = self.with_handle(
+            &path,
+            access::READ_ATTRIBUTES,
+            CreateDisposition::Open,
+            0,
+            |b, h| b.query_file(h).and_then(|info| files::same(file, info)),
+        )?;
         let a = self.attr(node, &info);
         self.cache.insert(node, (now, a));
         Ok(a)

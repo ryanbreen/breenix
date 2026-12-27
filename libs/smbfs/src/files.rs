@@ -13,6 +13,11 @@ pub(super) const DISCONNECTED: u32 = 0xffff_ffff;
 pub(super) const PROTOCOL: u32 = 0xffff_fffe;
 /// A path has another file than the one that is asked about.
 pub(super) const STALE: u32 = 0xffff_fffc;
+/// STATUS_OBJECT_NAME_COLLISION.
+const NAME_TAKEN: u32 = 0xc000_0035;
+/// The connection was lost during a create, and now the name has a file: the
+/// one that was made, or another machine's.
+const UNSURE: u32 = 0xffff_fffb;
 
 /// `info`, if it is that of the file with index number `file`, or if one of
 /// the two numbers is not known (0: MS-FSCC 2.1.9 and 2.4.27).
@@ -162,12 +167,35 @@ impl<B: Backend> Namespace<B> {
         self.nodes.get(&node).map_or(0, |node| node.file)
     }
     /// An open handle of `node` that has `access`. It reaches the file itself,
-    /// whatever has its name now.
+    /// whatever has its name now. Without index numbers from the server the
+    /// handles of a node can be of several files, so none of them speaks for it.
     pub(super) fn held(&self, node: u64, access: u32) -> Option<u64> {
         self.handles
             .iter()
-            .find(|(_, h)| h.node == node && h.access & access == access && h.file_id.is_some())
+            .find(|(_, h)| {
+                h.node == node && h.access & access == access && h.file_id.is_some() && h.identity.is_some()
+            })
             .map(|(&handle, _)| handle)
+    }
+    /// What an open file is now, asked through its own handle, after its size
+    /// is set to `size` if there is one.
+    pub fn held_attr(&mut self, node: u64, handle: u64, size: Option<u64>, now: u64) -> Result<Attr, i32> {
+        let known = self.handles.get(&handle).filter(|h| h.node == node).ok_or(9)?.identity.is_some();
+        if size.is_some() {
+            self.invalidate();
+        }
+        let info = self.operation(|s| {
+            let id = s.file_id(handle)?;
+            if let Some(size) = size {
+                s.backend.set_info(id, SetInfo::EndOfFile(size))?;
+            }
+            s.backend.query_file(id)
+        })?;
+        let a = self.attr(node, &info);
+        if known {
+            self.cache.insert(node, (now, a));
+        }
+        Ok(a)
     }
     /// Keep an open file under a number of its own.
     fn hold(&mut self, handle: Handle) -> u64 {
@@ -196,8 +224,11 @@ impl<B: Backend> Namespace<B> {
         options: u32,
         file: u64,
     ) -> Result<(FileId, FileAllInformation), i32> {
+        let mut again = false;
         self.operation(|s| {
-            let id = s.backend.open(path, access, disposition, options)?;
+            let opened = s.backend.open(path, access, disposition, options);
+            let again = std::mem::replace(&mut again, true);
+            let id = opened.map_err(|status| if again && status == NAME_TAKEN { UNSURE } else { status })?;
             match s.backend.query_file(id).and_then(|info| same(file, info)) {
                 Ok(info) => Ok((id, info)),
                 Err(status) => {
@@ -241,6 +272,11 @@ impl<B: Backend> Namespace<B> {
         if let Some(node) = self.nodes.get_mut(&node) {
             node.file = info.index_number;
         }
+        // What is remembered of the node can be of the file before this one.
+        let a = self.attr(node, &info);
+        if let Some(cached) = self.cache.get_mut(&node) {
+            cached.1 = a;
+        }
         Ok(self.hold(Handle {
             node,
             path: Some(path),
@@ -252,7 +288,10 @@ impl<B: Backend> Namespace<B> {
     }
     /// Create a file, which must not be there yet, and keep it open for
     /// `flags`. The handle is of the file that the server made: another
-    /// machine can put its own file at the name at any time after that.
+    /// machine can put its own file at the name at any time after that. If the
+    /// connection is lost meanwhile and the name is taken then, that is an I/O
+    /// error and not EEXIST, after which the caller would open whatever has the
+    /// name, and may empty it.
     pub fn create(&mut self, parent: u64, name: &str, flags: u32, now: u64) -> Result<(Attr, u64), i32> {
         let path = self.child(parent, name)?;
         let access = Self::access(flags)?;
@@ -317,18 +356,11 @@ impl<B: Backend> Namespace<B> {
         times: Option<SetTimes>,
         now: u64,
     ) -> Result<Attr, i32> {
-        self.invalidate();
         // Whoever has the file open for writing means that file.
-        if let (Some(size), None, Some(handle)) = (size, times, self.held(node, access::WRITE_DATA)) {
-            let info = self.operation(|s| {
-                let id = s.file_id(handle)?;
-                s.backend.set_info(id, SetInfo::EndOfFile(size))?;
-                s.backend.query_file(id)
-            })?;
-            let a = self.attr(node, &info);
-            self.cache.insert(node, (now, a));
-            return Ok(a);
+        if let (Some(_), None, Some(handle)) = (size, times, self.held(node, access::WRITE_DATA)) {
+            return self.held_attr(node, handle, size, now);
         }
+        self.invalidate();
         let path = self.path(node)?.to_owned();
         let file = self.file(node);
         let access = access::READ_ATTRIBUTES
