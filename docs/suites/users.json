@@ -708,7 +708,7 @@
         },
         {
           "id": "userdel-home-owner-refused",
-          "title": "userdel -r refuses a home owned by another identity"
+          "title": "userdel -r leaves a home owned by another identity"
         },
         {
           "id": "usermod-groups",
@@ -812,11 +812,11 @@
         },
         {
           "id": "sudo-env-reset",
-          "title": "The command gets a reset environment, the secure PATH, and a umask that keeps the caller's bits"
+          "title": "The command gets a reset environment, the secure PATH, and the umask from /etc/login.defs"
         },
         {
           "id": "sudo-bad-policy-mode-refused",
-          "title": "An unsafe mode or malformed policy grants no authorization"
+          "title": "A policy that any user may write, and a rule that does not parse, grant no authorization"
         },
         {
           "id": "sudo-cache-session",

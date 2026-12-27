@@ -202,12 +202,14 @@ fn accounts_home_owner() -> CaseResult {
     let f = AccountFixture::new("owner");
     f.add(&["-m"])?;
     std::os::unix::fs::chown(&f.home, Some(UB), Some(UB)).map_err(|e| e.to_string())?;
-    let before = account_snapshot()?;
-    account_tool("userdel", &["-r", &f.name], false)?;
-    check(
-        before == account_snapshot()? && Path::new(&f.home).is_dir(),
-        "unowned home was removed or account changed",
-    )
+    let out = Command::new("/usr/sbin/userdel")
+        .args(["-r", &f.name])
+        .output()
+        .map_err(|e| format!("userdel: {e}"))?;
+    // userdel(8): 12 is "can't remove home directory". The account is gone.
+    check(out.status.code() == Some(12), &format!("userdel: {}", out.status))?;
+    check(f.account().is_err(), "the account is still there")?;
+    attrs(Path::new(&f.home), 0o700, UB, UB, true)
 }
 fn accounts_groups() -> CaseResult {
     let f = AccountFixture::new("groups");

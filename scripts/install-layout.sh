@@ -207,7 +207,7 @@ root ALL=(ALL:ALL) ALL
 
 @includedir /etc/sudoers.d
 SUDOERS
-printf 'UMASK 022\nROOT_LOGIN no\nFAIL_DELAY 2\nLOGIN_RETRIES 1\n' > "$root/etc/login.defs"
+printf 'UMASK 022\nHOME_MODE 0700\nROOT_LOGIN no\nFAIL_DELAY 2\nLOGIN_RETRIES 1\n' > "$root/etc/login.defs"
 printf '/bin/sh\n/bin/bsh\n' > "$root/etc/shells"
 cat >> "$root/etc/group" <<'GROUPS'
 adm:x:4:
