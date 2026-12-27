@@ -2105,21 +2105,15 @@ pub extern "C" fn handle_sync_exception(frame: *mut Aarch64ExceptionFrame, esr: 
         }
 
         _ => {
-            // An undefined instruction, a system-register access the kernel does
-            // not grant or emulate, or a trapped floating-point exception at EL0:
-            // SIGILL or SIGFPE, delivered on this exception's return, where the
-            // handler runs or the default action ends the process.
-            let from_el0 = unsafe { (*frame).spsr & 0xF } == 0;
-            if from_el0
-                && matches!(
-                    ec,
-                    exception_class::UNKNOWN
-                        | exception_class::SYSTEM_REGISTER
-                        | exception_class::FP_EXCEPTION
-                )
-            {
-                let frame_ref = unsafe { &mut *frame };
-                let pc = frame_ref.elr;
+            let frame_ref = unsafe { &mut *frame };
+            let from_el0 = frame_ref.spsr & 0xF == 0;
+            if from_el0 {
+                // A trapped floating-point exception at EL0: SIGFPE. Everything else is
+                // an instruction that the kernel does not grant or emulate: SIGILL. That
+                // is an undefined one, a system-register access, or one of an extension
+                // that is off (SVE has a class of its own), and a class that a later CPU
+                // adds. The signal is delivered on this exception's return, where the
+                // handler runs or the default action ends the process.
                 let (sig, code) = if ec != exception_class::FP_EXCEPTION {
                     (crate::signal::constants::SIGILL, crate::signal::constants::ILL_ILLOPC)
                 } else {
@@ -2135,223 +2129,11 @@ pub extern "C" fn handle_sync_exception(frame: *mut Aarch64ExceptionFrame, esr: 
                     };
                     (SIGFPE, code)
                 };
-                take_el0_fault_signal(
-                    frame_ref,
-                    sig,
-                    crate::signal::types::SigInfo::fault(code, pc).from_trap(0, esr),
-                );
-                return;
+                let info = crate::signal::types::SigInfo::fault(code, frame_ref.elr).from_trap(0, esr);
+                take_el0_fault_signal(frame_ref, sig, info);
+            } else {
+                handle_unhandled_el1_exception(frame_ref, ec, esr, far);
             }
-            if unsafe { (*frame).spsr & 0xF } != 0 {
-                handle_unhandled_el1_exception(unsafe { &*frame }, ec, esr, far);
-            }
-            // Mask all interrupts to prevent cascading exceptions on SMP
-            // (timer IRQs cause context switches that schedule more threads
-            // onto this CPU, each hitting the same unhandled exception)
-            unsafe {
-                core::arch::asm!("msr daifset, #0xf", options(nomem, nostack));
-            }
-            super::irq_mask_account::opened();
-            let frame_ref = unsafe { &mut *frame };
-            let fatal_uart_guard = acquire_fatal_postmortem_uart();
-            // Use lock-free raw UART — serial_println! acquires a spinlock that may be
-            // held by another CPU, causing deadlock when this exception fires during a
-            // context switch that already holds the scheduler lock.
-            {
-                let mut line = crate::serial_line::Line::new();
-
-                let cpu_id = crate::arch_impl::aarch64::percpu::Aarch64PerCpu::cpu_id();
-                line.text("[UNHANDLED_EC] cpu=");
-                line.dec(cpu_id as u64);
-                line.text(" EC=");
-                line.hex(ec as u64);
-                line.text(" ELR=");
-                line.hex(frame_ref.elr);
-                line.text("\n");
-
-                // Full fatal register dump. EC=0xe (Illegal Execution State) means
-                // an ERET restored an illegal PSTATE — we MUST see SPSR/ESR/FAR plus
-                // the GP registers to confirm which stale ELR/SPSR was restored.
-                // This is the fatal park path (interrupts already masked above), so
-                // a full dump is appropriate; uses the same lock-free raw_uart path
-                // as the [UNHANDLED_EC] line.
-                // SP at crash time = frame address + 272 (exception frame size),
-                // matching the convention used by the other fatal handlers.
-                let sp_at_crash = frame_ref as *const _ as u64 + 272;
-                line.text("[FATAL_REGS] cpu=");
-                line.dec(cpu_id as u64);
-                line.text(" spsr=");
-                line.hex(frame_ref.spsr);
-                line.text(" esr=");
-                line.hex(esr);
-                line.text(" far=");
-                line.hex(far);
-                line.text(" elr=");
-                line.hex(frame_ref.elr);
-                line.text(" sp=");
-                line.hex(sp_at_crash);
-                line.text("\n  x0=");
-                line.hex(frame_ref.x0);
-                line.text(" x1=");
-                line.hex(frame_ref.x1);
-                line.text(" x2=");
-                line.hex(frame_ref.x2);
-                line.text(" x3=");
-                line.hex(frame_ref.x3);
-                line.text("\n  x4=");
-                line.hex(frame_ref.x4);
-                line.text(" x5=");
-                line.hex(frame_ref.x5);
-                line.text(" x6=");
-                line.hex(frame_ref.x6);
-                line.text(" x7=");
-                line.hex(frame_ref.x7);
-                line.text("\n  x8=");
-                line.hex(frame_ref.x8);
-                line.text(" x9=");
-                line.hex(frame_ref.x9);
-                line.text(" x10=");
-                line.hex(frame_ref.x10);
-                line.text(" x11=");
-                line.hex(frame_ref.x11);
-                line.text("\n  x12=");
-                line.hex(frame_ref.x12);
-                line.text(" x13=");
-                line.hex(frame_ref.x13);
-                line.text(" x14=");
-                line.hex(frame_ref.x14);
-                line.text(" x15=");
-                line.hex(frame_ref.x15);
-                line.text("\n  x16=");
-                line.hex(frame_ref.x16);
-                line.text(" x17=");
-                line.hex(frame_ref.x17);
-                line.text(" x18=");
-                line.hex(frame_ref.x18);
-                line.text(" x19=");
-                line.hex(frame_ref.x19);
-                line.text("\n  x20=");
-                line.hex(frame_ref.x20);
-                line.text(" x21=");
-                line.hex(frame_ref.x21);
-                line.text(" x22=");
-                line.hex(frame_ref.x22);
-                line.text(" x23=");
-                line.hex(frame_ref.x23);
-                line.text("\n  x24=");
-                line.hex(frame_ref.x24);
-                line.text(" x25=");
-                line.hex(frame_ref.x25);
-                line.text(" x26=");
-                line.hex(frame_ref.x26);
-                line.text(" x27=");
-                line.hex(frame_ref.x27);
-                line.text("\n  x28=");
-                line.hex(frame_ref.x28);
-                line.text(" x29=");
-                line.hex(frame_ref.x29);
-                line.text(" x30=");
-                line.hex(frame_ref.x30);
-                line.text("\n");
-
-                // This fatal dump runs with DAIF masked on an exception-report path
-                // that an EL1 fault can reach, so it must consult only the per-CPU
-                // published thread pointer and never take the SCHEDULER lock (#597).
-                if let Some(thread) = current_thread_lock_free() {
-                    let tid = thread.id();
-                    line.text("[FATAL_THREAD] tid=");
-                    line.dec(tid);
-                    line.text(" saved_by_inline_schedule=");
-                    line.dec(if thread.saved_by_inline_schedule {
-                        1
-                    } else {
-                        0
-                    });
-                    line.text(" ctx_elr_el1=");
-                    line.hex(thread.context.elr_el1);
-                    line.text("\n");
-                }
-
-                // [SAVE_SKEW]: lock-free per-CPU record from the context-save path
-                // (context_switch.rs). Present iff the save site detected idle's
-                // register file being saved into a NON-idle thread's context — the
-                // confirmed proximate cause of this EC=0x0/EC=0xe crash. The fields
-                // distinguish the two candidate upstream writers:
-                //   - old_id != cpu_state_tid  ⇒ cpu_state/old_id skew (candidate 1):
-                //       the save target names a different thread than cpu_state
-                //       believes is current on this CPU.
-                //   - old_id == cpu_state_tid AND frame_x26 ∈ idle-loop range (or
-                //     frame_x19 == &DEFERRED_REQUEUE) ⇒ KSTACK-pool aliasing
-                //     (candidate 2): the frame on THIS thread's stack is actually
-                //     idle's register file; frame_sp / sp_reused tell whether it
-                //     sits in the reused fork-kstack region.
-                // All-CPU readout: the single faulting cpu_id's slot is not
-                // sufficient (see dump_all_save_skew_snapshots doc comment) —
-                // the bad save can happen on a peer CPU that never faults.
-                crate::arch_impl::aarch64::context_switch::dump_all_save_skew_snapshots();
-
-                // [cpu_state_history]: per-CPU (setter_id, old->new) write-history
-                // ring for cpu_state[cpu].current_thread (scheduler.rs setter-id
-                // table above dump_cpu_state_history). Names which of the known
-                // writers (commit_cpu_state_after_save, switch_to_idle,
-                // switch_to_idle_best_effort, register_idle_thread,
-                // init_with_current, set_current_thread,
-                // fix_stale_current_thread_when_idle_executing) last touched
-                // cpu_state on each implicated CPU. Dumped for the faulting
-                // CPU plus every other CPU whose SAVE_SKEW slot fired (see
-                // dump_cpu_state_history_postmortem doc comment). Lock-free
-                // (atomics only, no locks) and record-only -- no behavior
-                // change.
-                crate::task::scheduler::dump_cpu_state_history_postmortem(cpu_id as usize);
-
-                // [DISPATCH_MISMATCH]: lock-free per-CPU record from the
-                // dispatch-finalization path (context_switch.rs). Present iff
-                // a frame's elr diverged from its thread's authoritative
-                // context.elr_el1 at the moment the frame was about to be
-                // consumed for ERET or ret-based kernel resume — i.e. the
-                // frame was never (fully) rebuilt from context, which is
-                // exactly the "stale frame" hazard this crash traces back to.
-                // Diagnostic only, all-CPU (mirrors SAVE_SKEW above).
-                crate::arch_impl::aarch64::context_switch::dump_all_dispatch_mismatch_snapshots();
-
-                // [ERET_ANOMALY]: lock-free per-CPU record taken at the two
-                // ERET *consumer* sites (context_switch.rs) — right after
-                // dispatch_thread_locked returns and right before the frame
-                // is handed to aarch64_enter_exception_frame/aarch64_ret_to_
-                // kernel_context. Present iff, at that later point, the
-                // frame's elr still diverges from the thread's context.elr_el1
-                // OR the frame carries idle's live register-file fingerprint
-                // (frame_is_idle_register_file). Complements DISPATCH_MISMATCH
-                // by also catching post-finalize clobbers. Each printed line
-                // also carries the OWNER-TID CANARY (owner_tid_canary): the
-                // tid dispatch_thread_locked most recently *finalized* a frame
-                // for on that CPU, which can reveal a stale canary if an
-                // intervening dispatch path skipped finalization entirely.
-                // Diagnostic only, all-CPU (mirrors SAVE_SKEW/DISPATCH_MISMATCH
-                // above).
-                crate::arch_impl::aarch64::context_switch::dump_all_eret_frame_anomaly_snapshots();
-
-                // [INLINE_SAVE_SKEW]: lock-free per-CPU record from the
-                // inline-schedule (cooperative-yield) save path in
-                // schedule_from_kernel (context_switch.rs) -- the OTHER save
-                // writer, distinct from the exception-frame save path that
-                // SAVE_SKEW covers. Present iff idle was actually executing
-                // on this CPU but the scheduling decision picked a non-idle
-                // `old_id` with the opposite idle/non-idle class, in either
-                // direction. Diagnostic only, all-CPU (mirrors SAVE_SKEW /
-                // ERET_ANOMALY above).
-                crate::arch_impl::aarch64::context_switch::dump_all_inline_save_skew_snapshots();
-            }
-            dump_fatal_postmortem_once("UNHANDLED_EC");
-            drop(fatal_uart_guard);
-            crate::graphics::boot_screen::show_recoverable_fault(esr, far, frame_ref.elr);
-            // Redirect to idle instead of hanging — allows system to recover.
-            // CRITICAL: Set frame values BEFORE switch_to_idle_best_effort()
-            frame_ref.elr = crate::arch_impl::aarch64::idle_loop_arm64 as *const () as u64;
-            frame_ref.spsr = 0x5;
-
-            set_idle_stack_for_eret();
-            crate::task::scheduler::switch_to_idle_best_effort();
         }
     }
     #[cfg(all(

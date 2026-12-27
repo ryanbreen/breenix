@@ -32,8 +32,7 @@
    "error": "EAGAIN for fork, clone and thread creation; ENOMEM for exec and the rest; EAGAIN for sigqueue",
    "rollback": "before the process, thread or signal is published",
    "functions": [
-    "load_elf_into_page_table",
-    "load_elf_kernel_space"
+    "load_elf_into_page_table"
    ],
    "status": "converted",
    "reason": "Each segment push follows a try_reserve of one entry."

@@ -9,7 +9,7 @@ rest of the kernel or to its device:
 - frame storage: kernel/src/block/cache_storage.rs under Miri, with the host
   branch of its own `frames::Block`;
 - ELF headers: kernel/src/elf_headers.rs under Miri's alignment check, the reads
-  both x86 loaders in kernel/src/elf.rs make;
+  that the loaders in kernel/src/elf.rs and arch_impl/aarch64/elf.rs make;
 - strptime: libs/libbreenix-libc/src/locale under Miri, through tests/libc_locale.rs;
 - pixel guards: libs/libbreenix/src/graphics_framebuffer.rs over a host byte
   buffer, with the framebuffer syscalls standing in.
@@ -95,7 +95,7 @@ ELF_HEADERS = r"""
 
 #[path = "@ROOT@/kernel/src/elf_headers.rs"]
 mod elf_headers;
-use elf_headers::{read_header, read_program_header};
+use elf_headers::{read_header, read_program_header, segment_bytes};
 
 #[test]
 fn elf_headers_from_misaligned_bytes() {
@@ -119,6 +119,15 @@ fn elf_headers_from_misaligned_bytes() {
     assert_eq!((header.entry, ph.p_type, ph.p_vaddr), (0x0123_4567, 6, 0x0123_4000));
     assert!(read_header(&data[..63]).is_none());
     assert_eq!(read_program_header(&data[..119], &header, 0).err(), Some("Program header out of bounds"));
+
+    let segment = |p_offset, p_filesz, p_memsz| {
+        segment_bytes(data, &elf_headers::Elf64ProgramHeader { p_offset, p_filesz, p_memsz, ..ph })
+    };
+    assert_eq!(segment(1, 3, 9), Ok(&b"ELF"[..]));
+    // The end of this one wraps around to 64, which is inside the file.
+    assert_eq!(segment(u64::MAX - 63, 128, 128), Err("Segment file range overflow"));
+    assert_eq!(segment(119, 2, 2), Err("Segment data out of bounds"));
+    assert_eq!(segment(0, 2, 1), Err("Segment file size exceeds memory size"));
 }
 """
 

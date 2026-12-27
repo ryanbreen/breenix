@@ -1,8 +1,6 @@
 //! The ELF64 file and program header records and their reads from a file's
-//! bytes. The types and `program_header_offset` moved verbatim from elf.rs,
-//! and `read_header` and `read_program_header` are both loaders' unchanged
-//! read statements (DEV-359(4)(b)), so tests/rustiness_regressions_test.py
-//! builds this file whole under Miri's alignment check.
+//! bytes, for the loaders of both architectures. tests/rustiness_regressions_test.py
+//! builds this file whole under Miri's alignment check (DEV-359(4)(b)).
 
 use core::mem;
 
@@ -95,4 +93,13 @@ pub(super) fn read_program_header(
     // are integers, and read_unaligned copies out an owned value without
     // borrowing the bytes as a header.
     Ok(unsafe { data[ph_start..].as_ptr().cast::<Elf64ProgramHeader>().read_unaligned() })
+}
+
+/// The bytes of `data` that the segment `ph` takes from the file.
+pub(super) fn segment_bytes<'a>(data: &'a [u8], ph: &Elf64ProgramHeader) -> Result<&'a [u8], &'static str> {
+    if ph.p_filesz > ph.p_memsz {
+        return Err("Segment file size exceeds memory size");
+    }
+    let end = ph.p_offset.checked_add(ph.p_filesz).ok_or("Segment file range overflow")?;
+    data.get(ph.p_offset as usize..end as usize).ok_or("Segment data out of bounds")
 }

@@ -6161,8 +6161,8 @@ fn fatal_scheduler_census_m_a_rejects_blocking_call_at_fixed_site() {
     let exception_source = repo_text(FATAL_EXCEPTION_PATH);
     let scheduler_source = repo_text(SCHEDULER_PATH);
     let marker = exception_source
-        .find("\"[FATAL_THREAD] tid=\"")
-        .expect("M-A [FATAL_THREAD] marker");
+        .find("[EL1_INLINE_ABORT] tid=")
+        .expect("M-A [EL1_INLINE_ABORT] marker");
     let call = exception_source[..marker]
         .rfind("current_thread_lock_free()")
         .expect("M-A fixed-site lock-free call");
@@ -6178,7 +6178,7 @@ fn fatal_scheduler_census_m_a_rejects_blocking_call_at_fixed_site() {
     );
     assert_ne!(
         mutant, exception_source,
-        "M-A fixed [FATAL_THREAD] lock-free lookup mutation anchor"
+        "M-A fixed [EL1_INLINE_ABORT] lock-free lookup mutation anchor"
     );
     let aarch64_sources = aarch64_sources_with_exception(&mutant);
     assert_eq!(
