@@ -106,7 +106,7 @@ fn reject(size: usize) -> bool {
 }
 /// Count the heap requests in `run`, refusing the selected one. An ordinal of 0 counts
 /// without refusing. Use a child test process for paths with infallible sites.
-pub(super) fn sweep_allocation<T>(refuse: usize, run: impl FnOnce() -> T) -> (T, usize) {
+pub(crate) fn sweep_allocation<T>(refuse: usize, run: impl FnOnce() -> T) -> (T, usize) {
     struct Reset;
     impl Drop for Reset {
         fn drop(&mut self) { ALLOCATION_SWEEP.with(|sweep| sweep.set(None)); }

@@ -53,6 +53,9 @@ const ORDERS_SOURCE: &str = "userland/data/collation/orders";
 /// or has otherwise.
 pub(super) const FONTS: &str = "/usr/share/fonts";
 const FONTS_SOURCE: &str = "fonts";
+/// The license texts, and the script that says which file of the checkout each is.
+pub(super) const LICENSES: &str = "/usr/share/doc";
+const LICENSES_SOURCE: &str = "scripts/licenses.py";
 
 /// The shared C library and the loader that maps it. Programs of the box's own compiler use
 /// them. A sync of the whole userland builds both, and one of these names builds them alone.
@@ -787,10 +790,12 @@ impl Live<'_> {
         let said = String::from_utf8(self.script(&format!(
             "set +f\nfor file in {} {}/*.ttf; do\n\
              if [ -f \"$file\" ]; then sha256sum \"$file\"; fi\n\
-             done\nset -f\necho\ncat {}\n",
+             done\nset -f\nif [ -d {licenses} ]; then find {licenses} -type f -exec sha256sum {{}} +; fi\n\
+             echo\ncat {}\n",
             quote(&self.at(ORDERS)),
             quote(&self.at(FONTS)),
-            quote(&self.at(&format!("{TOOLCHAIN}/CURRENT")))
+            quote(&self.at(&format!("{TOOLCHAIN}/CURRENT"))),
+            licenses = quote(&self.at(LICENSES))
         ))?)?;
         let (files, current) = said.split_once("\n\n").unwrap_or(("", said.trim_start()));
         let digest = |line: &str| {
@@ -1407,13 +1412,22 @@ fn data(source: &Path) -> Result<Vec<(String, PathBuf)>> {
             }
         }
     }
+    if source.join(LICENSES_SOURCE).is_file() {
+        let mut command = Command::new("python3");
+        command.current_dir(source).args([LICENSES_SOURCE, "--list"]);
+        let listing = checked(command.output()?, LICENSES_SOURCE)?;
+        for line in String::from_utf8(listing)?.lines() {
+            let (name, file) = line.split_once('\t').ok_or("a license without a file")?;
+            found.push((format!("{LICENSES}/{name}"), source.join(file)));
+        }
+    }
     found.sort();
     Ok(found)
 }
 
 /// Whether a path that a sync is limited to is one that `data` gives.
 fn is_data(name: &str) -> bool {
-    name == ORDERS || name.starts_with(FONTS)
+    name == ORDERS || name.starts_with(FONTS) || name.starts_with(LICENSES)
 }
 
 /// Lay out the programs in `programs` under `root`, and list their owners in `owners`. With

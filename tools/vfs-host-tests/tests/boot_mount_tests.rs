@@ -233,7 +233,7 @@ fn persistent_root_is_writable_with_existing_data_binds() {
     let root = line.mount(&formats(), &point).unwrap();
     assert_eq!(root.read_only(), Ok(false));
     assert!(!flags("/generation").read_only);
-    assert!(std::str::from_utf8(&mount::mounts_text(0, b"/")).unwrap().lines()
+    assert!(std::str::from_utf8(&mount::mounts_text(0, b"/").unwrap()).unwrap().lines()
         .any(|line| line == "gen-install-42 / breenfs rw 0 0"));
     let base = root.root().unwrap();
     let etc = root.lookup(base, b"etc").unwrap();
@@ -383,7 +383,7 @@ fn root_volume_unmount_releases_staging_custody() {
     mount_root_volume(b"draft.new", 0, path, (run_id, stage), (run_id, paired), custody).unwrap();
     let id = mount::find_mount("/run/breenix/paired/stage").unwrap();
     assert_ne!(id, run_id);
-    assert!(std::str::from_utf8(&mount::mounts_text(0, b"/")).unwrap().lines()
+    assert!(std::str::from_utf8(&mount::mounts_text(0, b"/").unwrap()).unwrap().lines()
         .any(|line| line == "none /run/breenix/paired/stage breenfs rw 0 0"), "only / shows its source");
     let Some(mount::Entered::Fs(entered, staged_root)) = mount::enter((run_id, stage)) else {
         panic!("the covered directory must enter the draft");
@@ -510,7 +510,7 @@ fn cutover_serves_the_generation_with_writable_system_binds_and_home() {
     assert!(!flags("/home").read_only);
     assert!(flags("/home").nosuid);
     assert!(flags("/home").nodev);
-    assert_eq!(mount::storage_mounts(), [root_id, home_id]);
+    assert_eq!(mount::storage_mounts().unwrap(), [root_id, home_id]);
     let mut ids = Vec::new();
     let mut writer = None;
     for name in ["root", "etc", "var", "opt", "srv", "tmp", "run"] {
@@ -731,7 +731,7 @@ fn format_three_mounts_migration_cutover_and_rescue_by_uuid() {
                 mount::register(point.entry(fs).unwrap()).unwrap();
             }
         }
-        assert_eq!(mount::mounts_text(0, b"/"), expected.as_bytes());
+        assert_eq!(mount::mounts_text(0, b"/").unwrap(), expected.as_bytes());
         for (id, ..) in mount::list_mounts().into_iter().rev() {
             mount::unmount(id, true).unwrap();
         }

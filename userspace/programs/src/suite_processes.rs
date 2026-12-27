@@ -3224,6 +3224,16 @@ fn accounting_reports() -> CaseResult {
         }
     }
     check(cpus >= 2 && keys.iter().all(|k| k.is_empty()), &format!("missing stat rows {keys:?}"))?;
+    // A kernel thread without work must not wait in the state that the load average counts.
+    let mut blocked = u64::MAX;
+    for _ in 0..50 {
+        let stat = std::fs::read_to_string("/proc/stat").map_err(|e| e.to_string())?;
+        let row = stat.lines().find_map(|line| line.strip_prefix("procs_blocked "));
+        blocked = blocked.min(row.and_then(|n| n.parse().ok()).ok_or("no procs_blocked".to_string())?);
+        if blocked == 0 { break; }
+        let _ = time::sleep_ms(20);
+    }
+    check(blocked == 0, &format!("{blocked} threads in disk sleep on a machine at rest"))?;
     let private = std::fs::read_to_string("/proc/breenix/stat").map_err(|e| e.to_string())?;
     check(private.lines().any(|line| line.starts_with("cow_faults ")), "missing private CoW count")?;
     accounting_usage()

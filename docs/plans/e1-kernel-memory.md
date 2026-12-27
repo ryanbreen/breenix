@@ -3351,8 +3351,9 @@ The review found refusals that came after a change was published. Each now comes
 - `Work::try_new` is the fallible work-item constructor. Its remaining `Work::new` caller is the AHCI
   overdue scan in drivers/ahci, so that row is E1-18's (DEV-69(2)); this lane does not edit drivers/.
   The `block_wait.rs` row #3368 merged without is added for E1-18; its push links an intrusive node.
-- `BTreeMap` inserts stay in the process table and the kernel-thread registry until E1-21a's
-  fallible ordered map (plan 14.4), as in E1-15.
+- `BTreeMap` inserts stay in the kernel-thread registry until E1-21a's fallible ordered map
+  (plan 14.4), as in E1-15. The process table reserves a row's room before a fork, clone, or spawn
+  publishes anything (`process::rows::Rows`).
 - Allocations outside the textual list stay, as in E1-15: clones of owned values such as
   `exe_path`, `cmdline` and `Thread::clone`'s fields, which E1-21's `no_global_oom_handling` build
   reaches.
@@ -3570,8 +3571,8 @@ claim-lint:ok: tests/exit_walk_host.py an_exit_with_every_allocation_refused_com
   each child's parent and returns the adopter. The orphaned groups are marked next, while the
   former children are still a list of their own. Then the adopter's list takes their nodes.
 - The inventory's `exit-path` row is converted, and the E1-13 guard no longer accepts the
-  `exit-path` status. The re-keying insert in `exec_take_over_group` stays an ordered-map insert
-  for E1-21a, like the process table's other inserts.
+  `exit-path` status. The re-keying insert in `exec_take_over_group` puts the row back in
+  its own box and allocates nothing (`process::rows::Rows::put`).
 
 Deviations, one sentence of reason each:
 

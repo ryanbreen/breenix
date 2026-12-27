@@ -1,5 +1,5 @@
 //! Production statfs dispatch with a local namespace and UFS transport fixture.
-pub use crate::{mount_table, syscall_errno as errno, vfs::FileSystem};
+pub use crate::{mount_table, syscall_errno as errno, vfs::{mountinfo, FileSystem}};
 #[path = "../../../kernel/src/fs/vfs/mount.rs"]
 pub mod mount;
 
@@ -36,8 +36,8 @@ pub mod ufs {
         }
     }
     pub mod mounts_line {
-        pub fn format_mount_line(_source: &[u8], _path: &[u8]) -> Vec<u8> {
-            Vec::new()
+        pub fn push_mount_line(_: &mut Vec<u8>, _: &[u8], _: &[u8]) -> Result<(), std::collections::TryReserveError> {
+            Ok(())
         }
     }
 }

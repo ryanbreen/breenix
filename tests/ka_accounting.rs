@@ -51,6 +51,24 @@ fn system_reports() {
     assert_eq!(s,"Shmem: 36 kB\nSReclaimable: 0 kB\nSUnreclaim: 44 kB\nDirty: 28 kB\nWriteback: 8 kB\nAnonPages: 128 kB\nMapped: 68 kB\n");
 }
 
+/// A thread that a timer wakes each second, or each five seconds, for a fifth of that time is
+/// a load of 0.2, whatever the moment it wakes at.
+#[test]
+fn load_samples_keep_step_with_no_timer() {
+    let times: Vec<u64> = (1..=1000).map(sample_at).collect();
+    for (n, pair) in times.windows(2).enumerate() {
+        assert!(pair[1] > pair[0], "sample {n}");
+        assert_eq!(pair[0] / 5_000_000_000, n as u64 + 1, "one in each five seconds");
+    }
+    for period in [5_000_000u64, 10_000_000, 1_000_000_000, 5_000_000_000, 10_000_000_000] {
+        for start in 0..5 {
+            let place = |at: u64| (at + period / 5 * start) % period;
+            let running = times.iter().filter(|&&at| place(at) < period / 5).count();
+            assert!((180..=220).contains(&running), "period {period}: {running} of 1000");
+        }
+    }
+}
+
 #[test]
 fn tasks_and_status() {
     for leaf in ["stat", "status", "cmdline", "comm"] {

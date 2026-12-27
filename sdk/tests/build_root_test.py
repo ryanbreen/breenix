@@ -174,6 +174,8 @@ class ForkStagingTests(unittest.TestCase):
         (source / 'library/Cargo.toml').write_text('[patch.crates-io]\nlibc={path="../../libs/libc"}\n')
         (source / 'src').mkdir()
         (source / 'src/version').write_text('1.90.0\n')
+        for name in ('COPYRIGHT', 'LICENSE-APACHE', 'LICENSE-MIT'):
+            (source / name).write_text(name)
         self.git(self.temp, 'init', '-q', '-b', 'breenix-target', str(source))
         for key, value in (('user.email', 'test@example.com'), ('user.name', 'Test')):
             self.git(source, 'config', key, value)
@@ -218,6 +220,9 @@ class ForkStagingTests(unittest.TestCase):
         library = root / 'rust-fork/library'
         self.assertIn('_SC_THREAD_STACK_MIN', (library / 'std/src/sys/pal/unix/thread.rs').read_text())
         self.assertEqual((library / '../../libs/libc').resolve(), (root / 'libs/libc').resolve())
+        # The SDK gets the library's license texts from here.
+        for name in ('COPYRIGHT', 'LICENSE-APACHE', 'LICENSE-MIT'):
+            self.assertEqual((root / 'rust-fork' / name).read_text(), name)
 
     def test_a_clean_clone_stages_the_checkouts_worktree_library(self):
         self.assert_staged(self.stage(self.checkout / 'rust-fork/library'))

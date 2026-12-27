@@ -78,6 +78,24 @@ fn regular(path: &Path) -> Result<Vec<u8>> {
     }
     io(fs::read(path), path)
 }
+/// The mode that marks a default as a symbolic link, whose bytes are where it leads.
+/// The image's /etc/resolv.conf is one.
+const LINK: u32 = 0o120000;
+/// A default or a file in /etc: its bytes and permissions, or a link's target and [`LINK`].
+/// None for any other kind.
+fn read_kind(path: &Path) -> Result<Option<(Vec<u8>, u32)>> {
+    use std::os::unix::ffi::OsStringExt;
+    let meta = io(fs::symlink_metadata(path), path)?;
+    if meta.file_type().is_symlink() {
+        return Ok(Some((io(fs::read_link(path), path)?.into_os_string().into_vec(), LINK)));
+    }
+    if !meta.is_file() { return Ok(None); }
+    Ok(Some((regular(path)?, meta.mode() & 0o7777)))
+}
+/// What the record holds for a default. A link and a file with its target as text differ.
+fn fingerprint(bytes: &[u8], mode: u32) -> String {
+    if mode == LINK { digest(&[b"link\0", bytes].concat()) } else { digest(bytes) }
+}
 // Exact v1 image defaults establish provenance before the first v2 record.
 // Unknown or locally edited bytes still receive a .factory sibling.
 fn legacy_default(name: &str) -> Option<&'static [u8]> {
@@ -111,7 +129,10 @@ fn walk(path: &Path, prefix: &str, files: &mut BTreeMap<String, (Vec<u8>, u32)>)
         let child = entry.path();
         let meta = io(fs::symlink_metadata(&child), &child)?;
         if meta.is_dir() { walk(&child, &relative, files)?; }
-        else { files.insert(relative, (regular(&child)?, meta.mode() & 0o7777)); }
+        else {
+            let default = read_kind(&child)?.ok_or_else(|| format!("{}: expected a factory file or link", child.display()))?;
+            files.insert(relative, default);
+        }
     }
     Ok(())
 }
@@ -147,11 +168,21 @@ impl Writer<'_> {
         Ok(root.join(name))
     }
     /// A complete, synced copy of `bytes` at a scratch name beside `path`
-    /// that this call creates with O_EXCL. A name already taken is left alone.
+    /// that this call creates with O_EXCL, or the link that `mode` asks for. A name
+    /// already taken is left alone.
     fn scratch(&mut self, path: &Path, bytes: &[u8], mode: u32) -> Result<PathBuf> {
         let leaf = path.file_name().unwrap().to_string_lossy();
         for n in 0..64 {
             let scratch = path.with_file_name(if n == 0 { format!(".{leaf}.reconcile-new") } else { format!(".{leaf}.reconcile-new.{n}") });
+            if mode == LINK {
+                use std::os::unix::ffi::OsStrExt;
+                let target = Path::new(std::ffi::OsStr::from_bytes(bytes));
+                match self.change(|| Ok(std::os::unix::fs::symlink(target, &scratch)))? {
+                    Ok(()) => return Ok(scratch),
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(e) => return io(Err(e), &scratch),
+                }
+            }
             let mut file = match self.change(|| Ok(OpenOptions::new().write(true).create_new(true).mode(0o600).open(&scratch)))? {
                 Ok(file) => file,
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -198,11 +229,11 @@ impl Writer<'_> {
                 if self.create(&path, bytes, mode)? { return Ok(()); }
                 continue;
             }
-            let meta = io(fs::symlink_metadata(&path), &path)?;
-            if !meta.is_file() || meta.len() > 1024 * 1024 { continue; }
-            let occupant = io(fs::read(&path), &path)?;
-            if occupant == bytes { return Ok(()); }
-            if recorded == Some(&digest(&occupant)) { return self.write(&path, bytes, mode); }
+            if io(fs::symlink_metadata(&path), &path)?.len() > 1024 * 1024 { continue; }
+            let Some((occupant, kind)) = read_kind(&path)? else { continue };
+            let occupant = fingerprint(&occupant, kind);
+            if occupant == fingerprint(bytes, mode) { return Ok(()); }
+            if recorded == Some(&occupant) { return self.write(&path, bytes, mode); }
         }
         Err(format!("{}: no free .factory name", dir.join(name).display()))
     }
@@ -259,7 +290,7 @@ fn reconcile_root(root: &Path, generation: &str, accounts: bool, stage: Option<&
         // This image's default was already decided on. A program update can
         // bring a new default into the same generation; that one was not.
         if previous.0 == generation && !machine_owned(name)
-            && previous.1.get(name) == Some(&digest(bytes)) { continue; }
+            && previous.1.get(name) == Some(&fingerprint(bytes, *mode)) { continue; }
         let path = writer.parents(&etc, name, stage.is_none())?;
         if matches!(name.as_str(), "passwd" | "group" | "shadow") { continue; }
         // The default could grant what the waiting policy does not.
@@ -267,15 +298,15 @@ fn reconcile_root(root: &Path, generation: &str, accounts: bool, stage: Option<&
         let target = |writer: &mut Writer| writer.parents(out, name, true);
         if !exists(&path)? { let target = target(&mut writer)?; writer.write(&target, bytes, *mode)?; continue; }
         if machine_owned(name) { continue; }
-        // A symlink or another kind is a local edit. Do not follow it.
-        let existing = if io(fs::symlink_metadata(&path), &path)?.is_file() { Some(regular(&path)?) } else { None };
-        let hash = existing.as_deref().map(digest);
-        if hash.as_deref() == Some(digest(bytes).as_str()) { continue; }
+        // A symlink that was not a default, or another kind, is a local edit. Do not follow it.
+        let existing = read_kind(&path)?;
+        let hash = existing.as_ref().map(|(bytes, mode)| fingerprint(bytes, *mode));
+        if hash.as_deref() == Some(fingerprint(bytes, *mode).as_str()) { continue; }
         // The record's row is the file's baseline. Shipped history speaks
         // only for a file the record does not list.
-        let unchanged = match (existing.as_deref().zip(hash.as_deref()), previous.1.get(name)) {
+        let unchanged = match (existing.as_ref().zip(hash.as_deref()), previous.1.get(name)) {
             (Some((_, hash)), Some(recorded)) => hash == recorded,
-            (Some((existing, hash)), None) => shipped(name, existing, hash),
+            (Some(((existing, _), hash)), None) => shipped(name, existing, hash),
             (None, _) => false,
         };
         let target = target(&mut writer)?;
@@ -292,13 +323,13 @@ fn reconcile_root(root: &Path, generation: &str, accounts: bool, stage: Option<&
     for (name, hash) in &previous.1 {
         if files.contains_key(name) || machine_owned(name) { continue; }
         let path = writer.parents(&etc, name, true)?;
-        if exists(&path)? && io(fs::symlink_metadata(&path), &path)?.is_file() && digest(&regular(&path)?) == *hash {
+        if exists(&path)? && read_kind(&path)?.is_some_and(|(bytes, mode)| fingerprint(&bytes, mode) == *hash) {
             writer.change(|| io(fs::remove_file(&path), &path))?;
             writer.change(|| sync(path.parent().unwrap()))?;
         }
     }
     let mut text = format!("BREENIX-ETC 1\n{}\n", generation);
-    for (name, (bytes, _)) in &files { text.push_str(&format!("{}\t{}\n", digest(bytes), name)); }
+    for (name, (bytes, mode)) in &files { text.push_str(&format!("{}\t{}\n", fingerprint(bytes, *mode), name)); }
     if previous.0 != generation || !exists(&record)? || regular(&record).ok().as_deref() != Some(text.as_bytes()) {
         writer.write(&record, text.as_bytes(), 0o600)?;
     }
@@ -658,6 +689,41 @@ mod tests {
         assert!(reconcile(&tree.0, "b", &mut || Ok(())).is_err());
     }
 
+    /// The image's /etc/resolv.conf leads into /proc.
+    #[test]
+    fn a_default_that_is_a_link_is_installed_replaced_and_removed_as_a_link() {
+        use std::os::unix::fs::symlink;
+        let tree = Tree::new();
+        let (default, live) = (tree.0.join("usr/share/factory/etc/resolv.conf"), tree.0.join("etc/resolv.conf"));
+        let leads = || fs::read_link(&live).unwrap().into_os_string().into_string().unwrap();
+        fs::create_dir_all(default.parent().unwrap()).unwrap();
+        symlink("/proc/net/pnp", &default).unwrap();
+        tree.apply("a");
+        assert_eq!(leads(), "/proc/net/pnp");
+        assert_eq!(reconcile(&tree.0, "b", &mut || Ok(())).unwrap(), Report::default(), "the image's own link is no edit");
+        // A new default follows, for a link as for a file, and a file takes a link's place.
+        fs::remove_file(&default).unwrap();
+        symlink("/run/resolv", &default).unwrap();
+        tree.apply("c");
+        assert_eq!(leads(), "/run/resolv");
+        fs::remove_file(&default).unwrap();
+        tree.factory("resolv.conf", b"nameserver 10.0.0.1\n");
+        tree.apply("d");
+        assert_eq!(tree.read("etc/resolv.conf"), b"nameserver 10.0.0.1\n");
+        // A file that the user wrote stays, with the link beside it.
+        fs::remove_file(&default).unwrap();
+        symlink("/proc/net/pnp", &default).unwrap();
+        fs::write(&live, b"nameserver 10.0.0.2\n").unwrap();
+        assert_eq!(reconcile(&tree.0, "e", &mut || Ok(())).unwrap().conflicts, ["resolv.conf"]);
+        assert_eq!(tree.read("etc/resolv.conf"), b"nameserver 10.0.0.2\n");
+        assert_eq!(fs::read_link(tree.0.join("etc/resolv.conf.factory")).unwrap(), Path::new("/proc/net/pnp"));
+        fs::remove_file(&live).unwrap();
+        symlink("/proc/net/pnp", &live).unwrap();
+        fs::remove_file(&default).unwrap();
+        tree.apply("f");
+        assert!(!exists(&live).unwrap(), "an image without the default removes its link");
+    }
+
     #[test]
     fn home_commands_are_linked_without_touching_what_the_user_has() {
         let tree = Tree::new();
@@ -754,6 +820,30 @@ mod tests {
         assert_eq!(tree.read(&format!("etc/{SERVICES}")), include_bytes!("service-tables/x86_64"));
         assert_eq!(tree.read("etc/bshrc"), b"operator shell settings\n");
         assert_eq!(parse_record(&tree.read("etc/.breenix-factory")).unwrap().0, "next");
+    }
+
+    /// An image whose /etc/resolv.conf was a link left no record. Its bshrc set HOSTNAME, and
+    /// an earlier one greeted too.
+    #[test]
+    fn the_shell_settings_of_an_image_that_left_no_record_go_with_an_upgrade() {
+        const NEW: &str = "// Breenix Shell Configuration\n// This file is evaluated as ECMAScript by bsh on startup.\n
+// Global PATH - all standard binary directories
+if (!env(\"PATH\")) { env(\"PATH\", \"/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/bin\"); }\n
+// Home directory\nif (!env(\"HOME\")) { env(\"HOME\", \"/root\"); }\n
+// Shell identification\nenv(\"SHELL\", \"/bin/bsh\");\n";
+        let quiet = format!("{NEW}\n// Hostname\nenv(\"HOSTNAME\", \"breenix\");\n");
+        let greeting = format!("{quiet}\n// Greeting\nconsole.log(\"Welcome to Breenix OS\");\n");
+        let edit = "alias(\"ll\", \"ls -l\");\n";
+        for (old, edit, conflicts) in [(&greeting, "", vec![]), (&quiet, "", vec![]), (&quiet, edit, vec!["bshrc"])] {
+            let tree = persistent_tree("next", include_bytes!("service-tables/x86_64"));
+            let factory = tree.0.join("usr/share/factory/etc/resolv.conf");
+            std::os::unix::fs::symlink("/proc/net/pnp", &factory).unwrap();
+            tree.factory("bshrc", NEW.as_bytes());
+            let installed = old.clone() + edit;
+            tree.put("etc/bshrc", installed.as_bytes());
+            assert_eq!(prepare(&tree.0).unwrap().conflicts, conflicts);
+            assert_eq!(tree.read("etc/bshrc"), if edit.is_empty() { NEW.as_bytes() } else { installed.as_bytes() });
+        }
     }
 
     #[test]

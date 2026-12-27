@@ -13,6 +13,7 @@ use libbreenix::io;
 use breenix_suite::suite::{case, category, suite, CaseResult, Suite};
 use libbreenix::syscall::{nr, raw};
 
+mod suite_terminal;
 #[path = "suite_console_vt.rs"]
 mod vt_cases;
 use vt_cases::*;
@@ -1477,27 +1478,20 @@ fn getty_held_screen_only_prompt() -> CaseResult {
 mod gt710_wait_probe;
 
 fn bsh_completion() -> CaseResult {
-    use std::io::Write;
-    use std::process::{Command, Stdio};
+    let env = [("TERM", "xterm"), ("HOME", "/"), ("BSH_CASE_A", "one"), ("BSH_CASE_B", "two")];
     measured(|| {
-        let mut child = Command::new("/bin/bsh")
-            .env("BSH_CASE_A", "one").env("BSH_CASE_B", "two")
-            .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()
-            .map_err(|e| format!("start bsh: {e}"))?;
-        // Move back over the suffix. Only the second Tab should list the names.
-        // Backspace over é, cross 界 in both directions, and delete it.
-        child.stdin.take().unwrap().write_all(
-            b"echo $BSH_C!\x1b[D\t\tA\n echo raw\xff\n echo edit\xc3\xa9\x7f\xe7\x95\x8c\x1b[D\x1b[C\x1b[D\x1b[3~ok\n\x04")
-            .map_err(|e| format!("send keys: {e}"))?;
-        let output = child.wait_with_output().map_err(|e| format!("wait: {e}"))?;
-        require(output.status.success(), "bsh failed")?;
-        let has = |text: &[u8]| output.stdout.windows(text.len()).any(|w| w == text);
-        require(has(b"echo $BSH_CASE_!\x1b[K\x1b[1D\r\n$BSH_CASE_A  $BSH_CASE_B\r\n\rbsh "),
-            "missing prefix, choices, or prompt")?;
-        require(has(b"echo $BSH_CASE_!\x1b[K\x1b[1D\rbsh ") && has(b"echo $BSH_CASE_A!\x1b[K\x1b[1D"),
-            "cursor was not restored before the suffix")?;
-        require(has(b"\neditok\n"), "editing split a UTF-8 character")?;
-        require(has(b"\nraw\xff\n"), "raw argument changed on Enter")
+        suite_terminal::on_terminal(&["/usr/bin/psh", "-c", "exec /bin/bsh 2>&1"], &env, &[
+            // Move back over the suffix. The first Tab adds what both names have.
+            (b"bsh ", b"echo $BSH_C!\x1b[D\t"),
+            (b"echo $BSH_CASE_!", b"\t\t"),
+            // The list, and the line again. The A goes to the cursor, before the suffix.
+            (b"$BSH_CASE_A  $BSH_CASE_B\r\nbsh ", b"A\r"),
+            // Backspace over é, cross 界 in both directions, and delete it.
+            (b"\rone!\r\n\x1b[?2004hbsh ", b"echo edit\xc3\xa9\x7f\xe7\x95\x8c\x1b[D\x1b[C\x1b[D\x1b[3~ok\r"),
+            (b"\reditok\r\n\x1b[?2004hbsh ", b"echo raw\xff\r"),
+            (b"\rraw\xff\r\n\x1b[?2004hbsh ", b"\x04"),
+        ]);
+        Ok(())
     })
 }
 

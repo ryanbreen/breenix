@@ -63,7 +63,7 @@ def fingerprint(arch):
         names = subprocess.check_output(['git', '-C', str(folder), 'ls-files', '-z', '--cached', '--others',
                                          '--exclude-standard', '--', *paths])
         return {os.fsdecode(name) for name in names.split(b'\0') if name}
-    names = listed(ROOT, 'userspace', 'userland', 'libs', 'rust-toolchain.toml', f'{arch}-breenix.json',
+    names = listed(ROOT, 'userspace', 'userland', 'libs', 'bcrypt-pbkdf.toml', 'rust-toolchain.toml', f'{arch}-breenix.json',
                    f'{arch}-breenix-hosted.json', f'{E6_TARGETS}/*.json', f'{E6_TARGETS}/*.patch',
                    'toolchain/corpus/cases', *C_BUILD)
     if WONDERLAND.exists():

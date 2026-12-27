@@ -159,6 +159,29 @@ impl Ext2Inode {
         Self::read_prefix(device, inode_num, superblock, block_groups, true)
     }
 
+    /// Where inode `inode_num` lies: the first device block of its ext2 block,
+    /// and its offset in that ext2 block. A directory record can name any
+    /// number, so one past the filesystem's count, or that no block group
+    /// holds, is an error.
+    fn position(
+        device_block_size: usize,
+        inode_num: u32,
+        superblock: &super::Ext2Superblock,
+        block_groups: &[super::Ext2BlockGroupDesc],
+    ) -> Result<(u64, usize), BlockError> {
+        // Inode numbers start at 1.
+        let index = inode_num.checked_sub(1).ok_or(BlockError::OutOfBounds)?;
+        if index >= superblock.s_inodes_count {
+            return Err(BlockError::OutOfBounds);
+        }
+        let per_group = superblock.s_inodes_per_group;
+        let group = block_groups.get((index / per_group) as usize).ok_or(BlockError::OutOfBounds)?;
+        let offset = (index % per_group) as usize * superblock.inode_size();
+        let block_size = superblock.block_size();
+        let block = u64::from(group.bg_inode_table) + (offset / block_size) as u64;
+        Ok((block * (block_size / device_block_size) as u64, offset % block_size))
+    }
+
     fn read_prefix<B: BlockDevice + ?Sized>(
         device: &B,
         inode_num: u32,
@@ -166,64 +189,20 @@ impl Ext2Inode {
         block_groups: &[super::Ext2BlockGroupDesc],
         extended_times: bool,
     ) -> Result<(Self, [u32; 3]), BlockError> {
-        // Inode numbers are 1-indexed, array indices are 0-indexed
-        let inode_index = inode_num - 1;
-
-        // Calculate which block group contains this inode
-        // Safety: superblock is a packed struct, need unaligned read
-        let inodes_per_group = unsafe {
-            core::ptr::read_unaligned(core::ptr::addr_of!(superblock.s_inodes_per_group))
-        };
-        let block_group = (inode_index / inodes_per_group) as usize;
-        let local_index = inode_index % inodes_per_group;
-
-        // Get the inode table starting block for this block group
-        // Safety: block_groups is a packed struct, need unaligned read
-        let inode_table_block = unsafe {
-            core::ptr::read_unaligned(core::ptr::addr_of!(
-                block_groups[block_group].bg_inode_table
-            ))
-        };
-
-        // Calculate byte offset within the inode table
-        // Safety: superblock is a packed struct, need unaligned read
-        let s_rev_level =
-            unsafe { core::ptr::read_unaligned(core::ptr::addr_of!(superblock.s_rev_level)) };
-        let inode_size = if s_rev_level == 0 {
-            128 // Original ext2 revision uses 128-byte inodes
-        } else {
-            let s_inode_size =
-                unsafe { core::ptr::read_unaligned(core::ptr::addr_of!(superblock.s_inode_size)) };
-            s_inode_size as u32
-        };
-        let byte_offset = local_index * inode_size;
-
-        // Calculate which ext2 block and offset within that block
-        let s_log_block_size =
-            unsafe { core::ptr::read_unaligned(core::ptr::addr_of!(superblock.s_log_block_size)) };
-        let ext2_block_size = 1024u32 << s_log_block_size;
-        let ext2_block_offset = byte_offset / ext2_block_size;
-        let offset_in_ext2_block = (byte_offset % ext2_block_size) as usize;
-
-        // Calculate the ext2 block number containing the inode
-        let target_ext2_block = inode_table_block + ext2_block_offset;
-
-        // Convert ext2 block to device blocks
-        // Device uses 512-byte sectors, ext2 uses ext2_block_size (typically 1024+)
         let device_block_size = device.block_size();
-        let device_blocks_per_ext2_block = ext2_block_size as usize / device_block_size;
-        let start_device_block = (target_ext2_block as usize) * device_blocks_per_ext2_block;
+        let (start_device_block, offset_in_ext2_block) =
+            Self::position(device_block_size, inode_num, superblock, block_groups)?;
 
         // Cap the extension at this inode's length, even if the next inode
         // lies in the same device sector.
-        let tail_size = inode_size.saturating_sub(128) as usize;
+        let tail_size = superblock.inode_size().saturating_sub(128);
         let prefix_size = 128 + if extended_times { tail_size.min(16) } else { 0 };
         let first_sector = offset_in_ext2_block / device_block_size;
         let sector_end = (offset_in_ext2_block + prefix_size).div_ceil(device_block_size);
         let mut block_buf = [0u8; 4096];
         for i in first_sector..sector_end {
             device.read_block(
-                (start_device_block + i) as u64,
+                start_device_block + i as u64,
                 &mut block_buf[i * device_block_size..(i + 1) * device_block_size],
             )?;
         }
@@ -451,52 +430,9 @@ impl Ext2Inode {
         superblock: &super::Ext2Superblock,
         block_groups: &[super::Ext2BlockGroupDesc],
     ) -> Result<(), BlockError> {
-        // Inode numbers are 1-indexed, array indices are 0-indexed
-        let inode_index = inode_num - 1;
-
-        // Calculate which block group contains this inode
-        // Safety: superblock is a packed struct, need unaligned read
-        let inodes_per_group = unsafe {
-            core::ptr::read_unaligned(core::ptr::addr_of!(superblock.s_inodes_per_group))
-        };
-        let block_group = (inode_index / inodes_per_group) as usize;
-        let local_index = inode_index % inodes_per_group;
-
-        // Get the inode table starting block for this block group
-        // Safety: block_groups is a packed struct, need unaligned read
-        let inode_table_block = unsafe {
-            core::ptr::read_unaligned(core::ptr::addr_of!(
-                block_groups[block_group].bg_inode_table
-            ))
-        };
-
-        // Calculate byte offset within the inode table
-        // Safety: superblock is a packed struct, need unaligned read
-        let s_rev_level =
-            unsafe { core::ptr::read_unaligned(core::ptr::addr_of!(superblock.s_rev_level)) };
-        let inode_size = if s_rev_level == 0 {
-            128 // Original ext2 revision uses 128-byte inodes
-        } else {
-            let s_inode_size =
-                unsafe { core::ptr::read_unaligned(core::ptr::addr_of!(superblock.s_inode_size)) };
-            s_inode_size as u32
-        };
-        let byte_offset = local_index * inode_size;
-
-        // Calculate which block and offset within that block
-        let s_log_block_size =
-            unsafe { core::ptr::read_unaligned(core::ptr::addr_of!(superblock.s_log_block_size)) };
-        let ext2_block_size = 1024u32 << s_log_block_size;
-        let ext2_block_offset = byte_offset / ext2_block_size;
-        let offset_in_ext2_block = (byte_offset % ext2_block_size) as usize;
-
-        // Calculate the ext2 block number containing the inode
-        let target_ext2_block = inode_table_block + ext2_block_offset;
-
-        // Convert ext2 block to device blocks
         let device_block_size = device.block_size();
-        let device_blocks_per_ext2_block = ext2_block_size as usize / device_block_size;
-        let start_device_block = (target_ext2_block as usize) * device_blocks_per_ext2_block;
+        let (start_device_block, offset_in_ext2_block) =
+            Self::position(device_block_size, inode_num, superblock, block_groups)?;
 
         // Preserve neighboring inodes and extended inode fields, but do not
         // read or rewrite sectors this inode does not occupy.
@@ -505,7 +441,7 @@ impl Ext2Inode {
         let mut block_buf = [0u8; 4096];
         for i in first_sector..sector_end {
             device.read_block_for_update(
-                (start_device_block + i) as u64,
+                start_device_block + i as u64,
                 &mut block_buf[i * device_block_size..(i + 1) * device_block_size],
             )?;
         }
@@ -522,7 +458,7 @@ impl Ext2Inode {
         // Write back only the sectors containing this inode.
         for i in first_sector..sector_end {
             device.write_block(
-                (start_device_block + i) as u64,
+                start_device_block + i as u64,
                 &block_buf[i * device_block_size..(i + 1) * device_block_size],
             )?;
         }

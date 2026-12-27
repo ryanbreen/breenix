@@ -4,6 +4,10 @@ use crate::{
     ext2::*,
 };
 use std::sync::{Arc, Mutex};
+
+fn find_entry<'a>(data: &'a [u8], name: &str) -> Option<dir::RawEntry<'a>> {
+    dir::raw_entries(data).map(Result::unwrap).find(|entry| entry.name == name.as_bytes())
+}
 struct Disk(Arc<Mutex<Vec<u8>>>);
 impl BlockDevice for Disk {
     fn read_block(&self, b: u64, out: &mut [u8]) -> Result<(), BlockError> {
@@ -93,7 +97,7 @@ fn fifo_creation_persists_type_identity_ownership_and_timestamps() {
     let entry = find_entry(&entries, "fifo").unwrap();
     assert_eq!(entry.inode, ino);
     assert_eq!(entry.file_type, EXT2_FT_FIFO);
-    assert!(!is_directory_empty(&entries));
+    assert_eq!(is_directory_empty(&entries), Ok(false));
     assert_eq!(
         fs.create_node(2, "fifo", 0o100600, 1, 2, 0),
         Err("File already exists")
@@ -174,8 +178,9 @@ fn fifo_entry_persists_in_an_existing_indirect_directory_block() {
     let ino = fs.create_node(2, "fifo", 0o010600, 1, 2, 0).unwrap();
     fs.sync().unwrap();
     let data = fs.read_directory(&fs.read_inode(2).unwrap()).unwrap();
-    assert_eq!(dir::find_inode(&data, "fifo"), Some(ino));
+    assert_eq!(dir::find_inode(&data, "fifo"), Ok(Some(ino)));
     let entry = dir::raw_entries(&data)
+        .map(Result::unwrap)
         .find(|entry| entry.name == b"fifo")
         .unwrap();
     assert_eq!(entry.offset, 12 * 4096);

@@ -1,8 +1,7 @@
 //! Process manager - handles process lifecycle and scheduling
 
 use alloc::boxed::Box;
-use alloc::collections::BTreeMap;
-use super::child_list::ChildList;
+use super::{child_list::ChildList, rows::{RowRoom, Rows}};
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
@@ -78,7 +77,7 @@ trait ProcessRowMap {
     fn reaper_ancestor(&self, pid: &ProcessId) -> Option<(Option<ProcessId>, bool, bool)>;
 }
 
-impl ProcessRowMap for BTreeMap<ProcessId, Process> {
+impl ProcessRowMap for Rows<ProcessId, Process> {
     fn live_row(&self, pid: &ProcessId) -> Option<&Process> {
         self.get(pid).filter(|row| !row.is_tombstone())
     }
@@ -203,7 +202,7 @@ pub(crate) struct SpawnInherit {
 /// Process manager handles all processes in the system
 pub struct ProcessManager {
     /// All processes indexed by PID
-    processes: BTreeMap<ProcessId, Process>,
+    processes: Rows<ProcessId, Process>,
 
     /// Currently running process
     current_pid: Option<ProcessId>,
@@ -627,7 +626,8 @@ impl ProcessManager {
             },
             None => None,
         };
-        let mut row = self.processes.remove(&pid)?;
+        // Exec cannot fail here, so the row goes back in its own box.
+        let mut row = self.processes.take(&pid)?;
         if let Some(leader_row) = evicted.as_mut() {
             row.parent = leader_row.parent;
             row.start_ms = leader_row.start_ms;
@@ -650,7 +650,7 @@ impl ProcessManager {
         }
         crate::ipc::sysv::rename_undo(&row.namespaces.ipc(), pid, leader);
         row.publish_identity();
-        self.processes.insert(leader, row);
+        self.processes.put(leader, row);
         for queued in self.ready_queue.iter_mut().filter(|queued| **queued == pid) {
             *queued = leader;
         }
@@ -697,7 +697,7 @@ impl ProcessManager {
     /// Create a new process manager
     pub fn new() -> Self {
         ProcessManager {
-            processes: BTreeMap::new(),
+            processes: Rows::new(),
             current_pid: None,
             // PID 0 is the kernel and PID 1 is reserved for init.
             next_pid: AtomicU64::new(FIRST_ORDINARY_PID),
@@ -1151,9 +1151,10 @@ impl ProcessManager {
             "manager.create_process: SUCCESS - returning PID {}",
             pid.as_u64()
         );
+        let row = self.reserve_row()?;
         crate::task::exit_tally::record_start();
 
-        self.processes.insert(pid, unpublished.commit());
+        self.processes.insert(row, pid, unpublished.commit());
         Ok(())
     }
 
@@ -1391,9 +1392,10 @@ impl ProcessManager {
             pid.as_u64(),
             argv.len()
         );
+        let row = self.reserve_row()?;
         let copy = Self::finish_build(unpublished.as_mut(), inherit)?;
         crate::task::exit_tally::record_start();
-        self.processes.insert(pid, unpublished.commit());
+        self.processes.insert(row, pid, unpublished.commit());
         Ok(copy)
     }
 
@@ -1680,6 +1682,8 @@ impl ProcessManager {
         process.set_main_thread(thread);
         crate::serial_println!("manager.create_process [ARM64]: Main thread set on process");
 
+        let row = self.reserve_row()?;
+
         // Add to ready queue
         crate::serial_println!(
             "manager.create_process [ARM64]: Adding PID {} to ready queue",
@@ -1692,7 +1696,7 @@ impl ProcessManager {
             "manager.create_process [ARM64]: Inserting process into process table"
         );
         crate::task::exit_tally::record_start();
-        self.processes.insert(pid, unpublished.commit());
+        self.processes.insert(row, pid, unpublished.commit());
 
         log::info!("ARM64: Created process {} (PID {})", name, pid.as_u64());
         crate::serial_println!(
@@ -1941,9 +1945,10 @@ impl ProcessManager {
             "manager.create_process_with_argv [ARM64]: SUCCESS - returning PID {}",
             pid.as_u64()
         );
+        let row = self.reserve_row()?;
         let copy = Self::finish_build(unpublished.as_mut(), inherit)?;
         crate::task::exit_tally::record_start();
-        self.processes.insert(pid, unpublished.commit());
+        self.processes.insert(row, pid, unpublished.commit());
         Ok(copy)
     }
 
@@ -2325,12 +2330,24 @@ impl ProcessManager {
         admitted
     }
 
+    /// Room for a new process's row, before anything is published.
+    pub(crate) fn reserve_row(&mut self) -> Result<RowRoom<Process>, &'static str> {
+        self.processes.reserve().map_err(|_| "process allocation failed")
+    }
+
     /// Insert a fully-constructed process into the manager
-    pub fn insert_process(&mut self, pid: ProcessId, process: Process) {
+    pub(crate) fn insert_process(&mut self, room: RowRoom<Process>, pid: ProcessId, process: Process) {
         crate::task::exit_tally::record_start();
         process.publish_identity();
         process.publish_fd_table();
-        self.processes.insert(pid, process);
+        self.processes.insert(room, pid, process);
+    }
+
+    /// `insert_process`, for a boot test's own process.
+    #[cfg(feature = "boot_tests")]
+    pub(crate) fn insert_test_process(&mut self, pid: ProcessId, process: Process) {
+        let room = self.reserve_row().expect("test: process row");
+        self.insert_process(room, pid, process);
     }
 
     /// Reap arm of the two-event join: record that `reaper` collected `status`
@@ -3415,7 +3432,7 @@ impl ProcessManager {
     /// Debug print all processes
     pub fn debug_processes(&self) {
         log::info!("=== Process List ===");
-        for (pid, process) in &self.processes {
+        for (pid, process) in self.processes.iter() {
             log::info!(
                 "  PID {}: {} - {:?}",
                 pid.as_u64(),
@@ -3967,8 +3984,9 @@ impl ProcessManager {
         // NOTE: No logging in this function — runs under PM lock (interrupts disabled
         // on ARM64). Logger lock contention = permanent single-CPU deadlock.
 
-        // Room in the parent's children, before the parent's table is borrowed
-        // for the copy below (E1-13).
+        // Room for the child's row and in the parent's children, before the
+        // parent's table is borrowed for the copy below (E1-13).
+        let row = self.reserve_row()?;
         self.processes
             .live_row_mut(&parent_pid)
             .ok_or("Parent process not found during state copy")?
@@ -4090,7 +4108,7 @@ impl ProcessManager {
             child_process.fd_table = table.publish();
         }
         self.publish_fork_child(parent_pid, child_pid, &mut child_process, memory, space_slot, copy.as_mut());
-        self.processes.insert(child_pid, child_process);
+        self.processes.insert(row, child_pid, child_process);
 
         // Lock-free trace: fork exit with child PID
         crate::tracing::providers::process::trace_fork_exit(child_pid.as_u64() as u32);
@@ -4144,8 +4162,9 @@ impl ProcessManager {
     ) -> Result<(ProcessId, Option<Thread>), &'static str> {
         // The child's address space allocation, before anything is published.
         let space_slot = crate::memory::address_space::reserve()?;
-        // Room in the parent's children, before the parent's table is borrowed
-        // for the copy below (E1-13).
+        // Room for the child's row and in the parent's children, before the
+        // parent's table is borrowed for the copy below (E1-13).
+        let row = self.reserve_row()?;
         self.processes
             .live_row_mut(&parent_pid)
             .ok_or("Parent process not found during state copy")?
@@ -4278,7 +4297,7 @@ impl ProcessManager {
             child_process.fd_table = table.publish();
         }
         self.publish_fork_child(parent_pid, child_pid, &mut child_process, memory, space_slot, copy.as_mut());
-        self.processes.insert(child_pid, child_process);
+        self.processes.insert(row, child_pid, child_process);
         tls_reservation.publish();
 
         // Lock-free trace: fork exit with child PID
@@ -4554,8 +4573,9 @@ impl ProcessManager {
             // Set the child thread as the main thread of the child process
             child_process.set_main_thread(child_thread);
 
-            // Room in the parent's children and on the ready queue first, so
-            // the steps after the insert do not allocate (E1-13).
+            // Room for the row, in the parent's children, and on the ready
+            // queue first, so the steps after this do not allocate (E1-13).
+            let row = self.reserve_row()?;
             self.try_reserve_ready().map_err(|_| "fork allocation failed")?;
             self.processes
                 .live_row_mut(&parent_pid)
@@ -4572,7 +4592,7 @@ impl ProcessManager {
             child_process.publish_identity();
             child_process.publish_fd_table();
             crate::task::exit_tally::record_start();
-            self.processes.insert(child_pid, child_process);
+            self.processes.insert(row, child_pid, child_process);
 
             // Add the child to the ready queue so it can be scheduled
             crate::task::fallible::push_reserved(&mut self.ready_queue, child_pid);

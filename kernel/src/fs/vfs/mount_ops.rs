@@ -19,7 +19,7 @@ use crate::fs::vfs::{
     device_number, held_names,
     mount_request::tmpfs_options,
     mount_table::{below, InodeKey},
-    mountinfo::{device_numbers, push_line, Line},
+    mountinfo::{device_numbers, out_of_memory, push_line, Line, Text},
     names, FileSystem, MountFlags, NodeKind, VNode,
 };
 use crate::fs::errno::Errno;
@@ -51,10 +51,6 @@ pub struct Place {
     /// Keeps rmdir(2) away until the mount is registered. A mount stacked on
     /// a virtual filesystem needs none.
     pub claim: Option<registry::Claim>,
-}
-
-fn out_of_memory<E>(_: E) -> Errno {
-    Errno(ENOMEM)
 }
 
 impl Place {
@@ -246,7 +242,7 @@ pub fn info(space: usize, within: &[u8]) -> Result<Vec<u8>, Errno> {
         let mut root = row.label;
         let mut read_only = row.flags.read_only;
         let mut device = row.device_id;
-        let mut options = Text(Vec::new());
+        let mut options = Text::default();
         match &row.fs {
             Some(fs) => {
                 let node = fs.open(row.root)?;
@@ -259,7 +255,7 @@ pub fn info(space: usize, within: &[u8]) -> Result<Vec<u8>, Errno> {
             None if row.user => device = 0x8000_0000_0000_0000 | row.device_id,
             None => {}
         }
-        let mut super_options = Text(Vec::new());
+        let mut super_options = Text::default();
         core::fmt::Write::write_str(&mut super_options, if read_only { "ro" } else { "rw" })
             .map_err(out_of_memory)?;
         let options = core::str::from_utf8(&options.0).map_err(|_| Errno(EIO))?;
@@ -272,7 +268,7 @@ pub fn info(space: usize, within: &[u8]) -> Result<Vec<u8>, Errno> {
                 device: device_numbers(device),
                 root: if root.is_empty() { b"/" } else { &root },
                 point,
-                options: &row.flags.options(),
+                options: row.flags.options(),
                 kind: row.kind,
                 source: &row.source,
                 super_options: core::str::from_utf8(&super_options.0).map_err(|_| Errno(EIO))?,
@@ -280,18 +276,6 @@ pub fn info(space: usize, within: &[u8]) -> Result<Vec<u8>, Errno> {
         )?;
     }
     Ok(out)
-}
-
-
-/// Text that reports a failed allocation as an error.
-struct Text(Vec<u8>);
-
-impl core::fmt::Write for Text {
-    fn write_str(&mut self, text: &str) -> core::fmt::Result {
-        self.0.try_reserve(text.len()).map_err(|_| core::fmt::Error)?;
-        self.0.extend_from_slice(text.as_bytes());
-        Ok(())
-    }
 }
 
 #[cfg(not(test))]

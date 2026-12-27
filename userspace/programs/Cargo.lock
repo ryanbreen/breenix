@@ -30,10 +30,6 @@ name = "breengel-abi"
 version = "0.1.0"
 
 [[package]]
-name = "breenish-js"
-version = "0.1.0"
-
-[[package]]
 name = "breenix-logo"
 version = "0.1.0"
 
@@ -62,6 +58,15 @@ name = "bu-bytes"
 version = "0.1.0"
 
 [[package]]
+name = "bu-cipher"
+version = "0.1.0"
+dependencies = [
+ "bu-hash",
+ "bu-num",
+ "bu-sys",
+]
+
+[[package]]
 name = "bu-crc"
 version = "0.1.0"
 dependencies = [
@@ -72,7 +77,9 @@ dependencies = [
 name = "bu-crypt"
 version = "0.1.0"
 dependencies = [
+ "bu-cipher",
  "bu-hash",
+ "bu-ntlm",
  "bu-sys",
  "libbreenix",
 ]
@@ -92,6 +99,14 @@ name = "bu-flate"
 version = "0.1.0"
 dependencies = [
  "bu-crc",
+]
+
+[[package]]
+name = "bu-fmt"
+version = "0.1.0"
+dependencies = [
+ "bu-bytes",
+ "bu-nls",
 ]
 
 [[package]]
@@ -115,6 +130,7 @@ dependencies = [
 name = "bu-io"
 version = "0.1.0"
 dependencies = [
+ "bu-bytes",
  "bu-sys",
 ]
 
@@ -148,6 +164,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "bu-mac"
+version = "0.1.0"
+dependencies = [
+ "bu-hash",
+]
+
+[[package]]
+name = "bu-mount"
+version = "0.1.0"
+dependencies = [
+ "bu-sys",
+]
+
+[[package]]
 name = "bu-nls"
 version = "0.1.0"
 dependencies = [
@@ -155,10 +185,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "bu-ntlm"
+version = "0.1.0"
+dependencies = [
+ "bu-hash",
+ "bu-mac",
+]
+
+[[package]]
+name = "bu-num"
+version = "0.1.0"
+dependencies = [
+ "bu-fmt",
+]
+
+[[package]]
 name = "bu-opt"
 version = "0.1.0"
 dependencies = [
  "bu-bytes",
+]
+
+[[package]]
+name = "bu-pcre"
+version = "0.1.0"
+dependencies = [
+ "bu-bytes",
+]
+
+[[package]]
+name = "bu-proc"
+version = "0.1.0"
+dependencies = [
+ "bu-sys",
 ]
 
 [[package]]
@@ -184,9 +243,14 @@ dependencies = [
  "bu-accounts",
  "bu-crypt",
  "bu-diag",
+ "bu-mount",
  "bu-nls",
  "bu-opt",
+ "bu-pcre",
+ "bu-proc",
  "bu-sys",
+ "bu-syslog",
+ "bu-table",
  "bu-time",
  "bu-utmp",
 ]
@@ -197,6 +261,21 @@ version = "0.1.0"
 dependencies = [
  "bu-bytes",
  "libbreenix",
+]
+
+[[package]]
+name = "bu-syslog"
+version = "0.1.0"
+dependencies = [
+ "bu-sys",
+ "bu-time",
+]
+
+[[package]]
+name = "bu-table"
+version = "0.1.0"
+dependencies = [
+ "bu-locale",
 ]
 
 [[package]]
@@ -236,16 +315,6 @@ dependencies = [
  "breengel-abi",
  "gpu-abi",
  "input-abi",
-]
-
-[[package]]
-name = "libbsh"
-version = "0.1.0"
-dependencies = [
- "breenish-js",
- "bu-locale",
- "bu-sys",
- "libbreenix",
 ]
 
 [[package]]
@@ -385,7 +454,6 @@ dependencies = [
  "bu-utmp",
  "console-font",
  "libbreenix",
- "libbsh",
  "libbui",
  "libclipboard",
  "libfont",

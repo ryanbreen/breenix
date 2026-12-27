@@ -1097,12 +1097,18 @@ fn a_named_command_is_laid_out_as_the_image_has_it() {
         changes.into_iter().map(|(path, _)| path).collect()
     };
     for name in ["[", "bracket"] {
-        assert_eq!(files(name), ["/bin/[", "/usr/libexec/breenix/bracket"]);
+        assert_eq!(files(name), ["/bin/[", "/usr/bin/[", "/usr/libexec/breenix/bracket"]);
     }
-    let mkfs = ["/usr/sbin/mkfs-ext4", "/usr/sbin/mkfs.ext4"];
+    let mkfs = [
+        "/sbin/mkfs-ext4",
+        "/sbin/mkfs.ext4",
+        "/usr/sbin/mkfs-ext4",
+        "/usr/sbin/mkfs.ext4",
+    ];
     assert_eq!(files("mkfs-ext4"), mkfs);
     for name in ["psh", "sh"] {
-        assert_eq!(files(name), ["/bin/ash", "/bin/sh", "/usr/bin/psh"]);
+        let all = ["/bin/ash", "/bin/psh", "/bin/sh", "/usr/bin/ash", "/usr/bin/psh", "/usr/bin/sh"];
+        assert_eq!(files(name), all);
     }
     let bu = "/usr/libexec/breenix/bu";
     assert_eq!(files("bu"), [format!("{bu}/bu"), format!("{bu}/cat")]);
@@ -1150,7 +1156,7 @@ fn a_build_may_see_origin_main_move_but_not_its_own_sources() {
 }
 
 #[test]
-fn the_text_orders_and_a_new_font_go_without_a_build_and_by_themselves() {
+fn the_text_orders_a_new_font_and_a_license_go_without_a_build_and_by_themselves() {
     let files = tempfile::tempdir().unwrap();
     let repo = files.path();
     git(repo, &["init", "-q"]).unwrap();
@@ -1163,7 +1169,8 @@ fn the_text_orders_and_a_new_font_go_without_a_build_and_by_themselves() {
     let old = commit(repo, &old);
     git(repo, &["update-ref", "refs/remotes/origin/main", &old]).unwrap();
     let font = format!("{FONTS}/New.ttf");
-    let only = [ORDERS.to_owned(), font.clone()];
+    let license = format!("{LICENSES}/breenix/licenses/New.txt");
+    let only = [ORDERS.to_owned(), font.clone(), license.clone()];
     let (_built, tree) = build(repo, "aarch64", &only).unwrap();
     // An older Wonderland has no such file.
     assert!(!tree.contains_key(ORDERS));
@@ -1171,7 +1178,8 @@ fn the_text_orders_and_a_new_font_go_without_a_build_and_by_themselves() {
     let data = [
         ("userland/data/collation/orders", "a b c"),
         ("fonts/New.ttf", "letters"),
-        ("fonts/LICENSE-New", "terms"),
+        ("licenses/New.txt", "terms"),
+        ("scripts/licenses.py", "print('breenix/licenses/New.txt\\tlicenses/New.txt')\n"),
     ];
     commit(repo, &data);
     let (built, mut wanted) = build(repo, "aarch64", &only).unwrap();
@@ -1196,9 +1204,11 @@ fn the_text_orders_and_a_new_font_go_without_a_build_and_by_themselves() {
         };
         let first = changes();
         let paths: Vec<_> = first.iter().map(|change| change.path.as_str()).collect();
-        let expected = ["/usr/share", FONTS, &font, "/usr/share/wonderland", ORDERS];
+        let texts = format!("{LICENSES}/breenix");
+        let folder = format!("{texts}/licenses");
+        let expected = ["/usr/share", LICENSES, &texts, &folder, &license, FONTS, &font, "/usr/share/wonderland", ORDERS];
         assert_eq!(paths, expected);
-        let next = sync("next", "base", &[ORDERS, &font], first);
+        let next = sync("next", "base", &[ORDERS, &font, &license], first);
         let (record, _) = live.record(&image("base")).unwrap();
         live.install(record, next, built.path(), BTreeMap::new())
             .unwrap();
@@ -1212,7 +1222,11 @@ fn the_text_orders_and_a_new_font_go_without_a_build_and_by_themselves() {
         let (has, current) = live.data().unwrap();
         assert_eq!(current, "id\n");
         let digest = |text: &str| format!("{:x}", Sha256::digest(text));
-        let expected = [(font.clone(), digest("letters")), (ORDERS.into(), digest("a b c"))];
+        let expected = [
+            (license.clone(), digest("terms")),
+            (font.clone(), digest("letters")),
+            (ORDERS.into(), digest("a b c")),
+        ];
         assert_eq!(has, BTreeMap::from(expected));
     });
 }

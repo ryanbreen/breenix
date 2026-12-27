@@ -33,6 +33,8 @@ class ForkPinTests(unittest.TestCase):
         (self.source / 'library/Cargo.toml').write_text('[patch.crates-io]\nlibc={path="../../libs/libc"}\n')
         (self.source / 'src').mkdir()
         (self.source / 'src/version').write_text('1.90.0\n')
+        for name in ('COPYRIGHT', 'LICENSE-APACHE', 'LICENSE-MIT'):
+            (self.source / name).write_text(name)
         self.git('add', '.')
         self.git('commit', '-m', 'Initial library')
         self.sha = self.git('rev-parse', 'HEAD')

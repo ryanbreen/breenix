@@ -333,6 +333,15 @@ impl<T> ObjectTable<T> {
         Some(entry)
     }
 
+    /// Remove the objects `keep` refuses, and their keys, in one pass.
+    pub fn retain(&mut self, keep: impl Fn(&Entry<T>) -> bool) {
+        for slot in &mut self.slots {
+            slot.take_if(|entry| !keep(entry));
+        }
+        let slots = &self.slots;
+        self.keys.retain(|_, index| slots[*index].is_some());
+    }
+
     /// Stop the key naming the object, which its identifier still reaches;
     /// its key then reads as IPC_PRIVATE.
     pub fn forget_key(&mut self, id: i32) {

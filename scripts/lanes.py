@@ -4,6 +4,7 @@
   lanes.py run --task WORDS (--branch NAME | --commit REF) [--wonderland W] [--guskit W] -- COMMAND...
   lanes.py wonderland [W]
   lanes.py guskit [W]
+  lanes.py bcrypt-pbkdf
   lanes.py status
 
 The commands of Breenix are Wonderland's. userland/ and libs/libvt lead to build/wonderland,
@@ -11,6 +12,9 @@ this checkout's own worktree of the Wonderland repository beside the main Breeni
 at $WONDERLAND). W is what to put there: a commit or a branch, or the path of a checkout, whose
 commit it takes. It is main by default. Gus Kit is a repository of its own too: guskit leads to
 build/guskit, from the repository beside the main checkout or at $GUSKIT.
+
+The program bcrypt-pbkdf has a repository of its own too. bcrypt-pbkdf.toml names the commit that
+build/bcrypt-pbkdf holds, from a clone beside the main Breenix checkout, or else from the network.
 """
 import argparse
 import datetime
@@ -18,6 +22,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import subprocess
@@ -90,6 +95,24 @@ def place(root, repository, name='main', held=()):
         for path in git(folder, 'ls-files', '-z').strip('\0').split('\0'):
             os.utime(folder / path, follow_symlinks=False)
         os.utime(seen)
+    return commit
+
+
+def bcrypt_pbkdf(root, held=()):
+    """Put the pinned commit of bcrypt-pbkdf in build/bcrypt-pbkdf of the Breenix checkout `root`."""
+    # Not tomllib: the SDK's build comes here too, and its Python can be 3.9.
+    pin = dict(re.findall(r'^(\w+) = "(.*)"$', Path(root, 'bcrypt-pbkdf.toml').read_text(), re.MULTILINE))
+    commit, folder, clone = pin['commit'], Path(root, 'build/bcrypt-pbkdf'), beside(root, 'bcrypt-pbkdf')
+    if not (folder / '.git').exists():
+        folder.parent.mkdir(exist_ok=True)
+        source = clone if clone.exists() else pin['repo']
+        subprocess.run(['git', 'clone', '--quiet', '--no-checkout', source, folder], check=True, pass_fds=held)
+    elif git(folder, 'rev-parse', 'HEAD') == commit:
+        return commit
+    if subprocess.run(['git', '-C', folder, 'cat-file', '-e', f'{commit}^{{commit}}'],
+                      stderr=subprocess.DEVNULL).returncode:
+        git(folder, 'fetch', '--quiet', pin['repo'], commit, held=held)
+    git(folder, 'switch', '--quiet', '--detach', commit, held=held)
     return commit
 
 
@@ -207,9 +230,13 @@ def main():
     for repository in LINKS:
         action = actions.add_parser(repository)
         action.add_argument('name', nargs='?', default='main', metavar='W')
+    actions.add_parser('bcrypt-pbkdf')
     options = parser.parse_args()
     if options.action in LINKS:
         print(place(ROOT, options.action, options.name))
+        return 0
+    if options.action == 'bcrypt-pbkdf':
+        print(bcrypt_pbkdf(ROOT))
         return 0
     DIRECTORY.mkdir(parents=True, exist_ok=True)
     if options.action == 'status':

@@ -1402,7 +1402,7 @@ fn force_reclaim_queue_contention(reclaim: &PendingProcessReclaim) -> bool {
 /// Close extracted file descriptor entries outside the PM lock.
 ///
 /// This performs the same cleanup as Process::close_all_fds() but operates on
-/// a Vec of entries that were extracted from the FD table under PM lock via
+/// entries that were extracted from the FD table under PM lock via
 /// Process::take_fd_entries(). This avoids holding PM lock during pipe wakeups,
 /// PTY refcounting, TCP close, etc.
 ///
@@ -1994,13 +1994,13 @@ fn reclaim_daemon() {
     // A kernel thread may start with interrupts masked; this one sleeps on the
     // timer and must be preemptible between passes.
     unsafe { crate::arch_enable_interrupts() };
-    let mut next_load_sample = 5;
+    let mut next_load_sample = 1;
     loop {
-        super::usage::sample(&mut next_load_sample);
+        let sample_at = super::usage::sample(&mut next_load_sample);
         #[cfg(feature = "boot_tests")]
         BOOT_RECLAIM_DAEMON_PASSES.fetch_add(1, Ordering::Relaxed);
         reclaim_deferred_process_resources();
-        reclaim_daemon_sleep(if reclaim_work_queued() {
+        let pass_at = crate::signal::monotonic_nanos().saturating_add(if reclaim_work_queued() {
             // A receipt waits for every CPU to enter the scheduler.
             #[cfg(target_arch = "aarch64")]
             scheduler::tickless::hold();
@@ -2008,6 +2008,8 @@ fn reclaim_daemon() {
         } else {
             RECLAIM_DAEMON_IDLE_NS
         });
+        // The sample does not wait for the tick, which other threads wait for.
+        sleep_until(pass_at.min(sample_at), sample_at < pass_at);
     }
 }
 
@@ -2138,19 +2140,26 @@ fn reclaim_work_queued() -> bool {
 
 /// Block on the scheduler's timer heap for `interval_ns`, releasing the CPU
 /// immediately rather than retaining it in HLT until the next timer tick.
+#[cfg(feature = "boot_tests")]
 pub(super) fn reclaim_daemon_sleep(interval_ns: u64) {
+    sleep_until(crate::signal::monotonic_nanos().saturating_add(interval_ns), false);
+}
+
+/// `reclaim_daemon_sleep`, up to a monotonic time: with `fine`, by an interrupt at that time
+/// and not at the tick after it.
+fn sleep_until(wake_at: u64, fine: bool) {
     use crate::task::thread::ThreadState;
 
     let Some(tid) = scheduler::current_thread_id() else {
         crate::arch_halt_with_interrupts();
         return;
     };
-    let (seconds, nanos) = crate::time::get_monotonic_time_ns();
-    let wake_at = seconds
-        .saturating_mul(1_000_000_000)
-        .saturating_add(nanos)
-        .saturating_add(interval_ns);
-    scheduler::with_current(|sched| sched.block_current_for_timer(wake_at));
+    scheduler::with_current(|sched| {
+        sched.block_current_for_timer(wake_at);
+        if fine {
+            crate::time::wakeup::arm(wake_at);
+        }
+    });
     scheduler::yield_current();
     loop {
         crate::arch_halt_while_blocked();
@@ -3538,7 +3547,7 @@ pub fn reclaim_progress_gate_test() -> crate::test_framework::registry::TestResu
             alloc::string::String::from("p1_row_epoch_gate"),
             VirtAddr::new(0x400000),
         );
-        manager.insert_process(pid, process);
+        manager.insert_test_process(pid, process);
         retired_rows.push(manager.remove_process(pid));
         ROW_REMOVAL_EPOCH.load(Ordering::Relaxed)
     };

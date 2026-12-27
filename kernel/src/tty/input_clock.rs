@@ -24,7 +24,8 @@ fn idle_worker() {
         // A braked level selects the completion's sleeping wait (park::Braked);
         // a bare preemption_hold() would make it spin this CPU for the second.
         let braked = crate::task::park::Braked::new();
-        let _ = sleeper.wait_timeout_uninterruptible(1, 1_000_000_000);
+        // Not the uninterruptible wait, which counts as disk sleep and so as load.
+        let _ = sleeper.wait_timeout(1, 1_000_000_000);
         drop(braked);
         let now = crate::time::get_monotonic_time();
         if CLOCK.expire(now) {

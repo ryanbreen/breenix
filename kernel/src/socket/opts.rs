@@ -213,6 +213,8 @@ pub struct SockOpts {
     pub dontfrag6: bool,
     pub mtu6: Option<u32>,
     pub recvpathmtu: bool,
+    /// Its number among `paths6`'s followers, or 0 when it is not one.
+    pub path_follower: u64,
     /// TCP_KEEPIDLE, TCP_KEEPINTVL, and TCP_KEEPCNT.
     pub keep: Keepalive,
 }
@@ -273,6 +275,7 @@ impl SockOpts {
             dontfrag6: false,
             mtu6: None,
             recvpathmtu: false,
+            path_follower: 0,
             keep: Keepalive::DEFAULT,
         }
     }

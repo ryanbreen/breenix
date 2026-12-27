@@ -183,10 +183,10 @@ fn top_waiter(waiters: &[u64]) -> Option<u64> {
 }
 
 /// Compare-and-exchange the futex word: Ok(true) when it held `expected` and
-/// now holds `new`, Ok(false) when it held something else.
-fn exchange_word(uaddr: u64, expected: u32, new: u32) -> Result<bool, u64> {
-    crate::syscall::userptr::cmpxchg_user_u32(uaddr, expected, new).map(|seen| seen == expected)
-}
+/// now holds `new`, Ok(false) when another store came between. The caller tries
+/// again only once it has let go of the table: a program that keeps storing
+/// into the word would otherwise hold every processor's futex calls.
+use crate::syscall::userptr::cmpxchg_user_u32 as exchange_word;
 
 /// How an attempt to take a priority-inheritance futex ended.
 enum PiAttempt {
@@ -194,6 +194,8 @@ enum PiAttempt {
     Acquired,
     /// The caller is queued on it and its blocked state is published.
     Blocked,
+    /// Another store into the word came between: nothing changed.
+    Contended,
     Failed(u64),
 }
 
@@ -303,192 +305,189 @@ impl FutexTable {
     /// otherwise (unless `trylock`) queue on it and publish the blocked state
     /// to wake at `deadline`.
     fn pi_attempt(&mut self, key: FutexKey, uaddr: u64, me: u64, trylock: bool, deadline: Deadline) -> PiAttempt {
-        loop {
-            let word = match read_pi_word(uaddr) {
-                Ok(word) => word,
-                Err(e) => return PiAttempt::Failed(e),
-            };
-            let owner = u64::from(word & FUTEX_TID_MASK);
-            if owner == me {
-                return PiAttempt::Failed(super::errno::EDEADLK as u64);
-            }
-            let state = self.pi.get(&key);
-            let others = state.is_some_and(|state| state.waiters.iter().any(|&tid| tid != me));
-            // A killed owner is current on its CPU until the exit IPI lands;
-            // it is not taken over until it has left, or it could still be
-            // inside its critical section.
-            let owner_state = if owner == 0 { OwnerState::Gone } else { owner_state(owner) };
-            let died = if owner == 0 {
-                Some(word & FUTEX_OWNER_DIED)
-            } else if owner_state == OwnerState::Gone {
-                Some(FUTEX_OWNER_DIED)
-            } else {
-                None
-            };
-            if let Some(died) = died {
-                let new = me as u32 | died | if others { FUTEX_WAITERS } else { 0 };
-                match exchange_word(uaddr, word, new) {
-                    Ok(true) => {}
-                    Ok(false) => continue,
-                    Err(e) => return PiAttempt::Failed(e),
-                }
-                self.pi_waiting.remove(&me);
-                let mut previous = None;
-                if let Some(state) = self.pi.get_mut(&key) {
-                    state.waiters.retain(|&tid| tid != me);
-                    previous = Some(state.owner).filter(|&prev| prev != 0);
-                    state.owner = me;
-                    let empty = state.waiters.is_empty();
-                    if let Some(prev) = previous {
-                        self.disown(prev, key);
-                    }
-                    if empty {
-                        self.pi.remove(&key);
-                    } else {
-                        self.pi_owned.publish((me, key), ());
-                    }
-                }
-                if let Some(prev) = previous.filter(|&prev| prev != me) {
-                    self.propagate(prev);
-                }
-                self.propagate(me);
-                return PiAttempt::Acquired;
-            }
-            if trylock {
-                return PiAttempt::Failed(super::errno::EAGAIN as u64);
-            }
-            if self.chain_reaches(owner, me) {
-                return PiAttempt::Failed(super::errno::EDEADLK as u64);
-            }
-            if deadline.reached() {
-                return PiAttempt::Failed(super::errno::ETIMEDOUT as u64);
-            }
-            let prepared = (|| {
-                self.pi.prepare(&key)?;
-                self.pi_waiting.prepare(&me)?;
-                if self.pi_waiting.get(&me).is_none() {
-                    // Any queued waiter can be granted the lock before an
-                    // earlier grant is consumed.
-                    self.pi_granted
-                        .0
-                        .try_reserve(self.pi_waiting.0.len() + 1)
-                        .map_err(|_| ENOMEM as u64)?;
-                }
-                if let Some(state) = self.pi.get_mut(&key) {
-                    if state.owner != owner {
-                        return Err(super::errno::EINVAL as u64);
-                    }
-                    if !state.waiters.contains(&me) {
-                        state.waiters.try_reserve(1).map_err(|_| ENOMEM as u64)?;
-                    }
-                    Ok(None)
-                } else {
-                    // Keep room for one owner per contended key, including
-                    // keys whose owner has exited and been removed.
-                    self.pi_owned
-                        .0
-                        .try_reserve(self.pi.0.len() + 1 - self.pi_owned.0.len())
-                        .map_err(|_| ENOMEM as u64)?;
-                    let mut waiters = Vec::new();
-                    waiters.try_reserve(1).map_err(|_| ENOMEM as u64)?;
-                    push_reserved(&mut waiters, me);
-                    Ok(Some(PiState { owner, waiters }))
-                }
-            })();
-            let pending = match prepared {
-                Ok(pending) => pending,
-                Err(errno) => return PiAttempt::Failed(errno),
-            };
-            if word & FUTEX_WAITERS == 0 {
-                match exchange_word(uaddr, word, word | FUTEX_WAITERS) {
-                    Ok(true) => {}
-                    Ok(false) => continue,
-                    Err(e) => return PiAttempt::Failed(e),
-                }
-            }
-            if let Some(state) = pending {
-                self.pi.publish(key, state);
-            } else if let Some(state) = self.pi.get_mut(&key) {
-                if !state.waiters.contains(&me) {
-                    push_reserved(&mut state.waiters, me);
-                }
-            }
-            self.pi_owned.publish((owner, key), ());
-            self.pi_waiting.publish(me, key);
-            self.propagate(owner);
-            let realtime = matches!(deadline, Deadline::Realtime(_));
-            // Nothing wakes the waiters when a dying owner leaves its CPU:
-            // they look again shortly.
-            let published = crate::task::scheduler::with_current(|sched| {
-                // Sample under the same lock as clock-change wakeups.
-                let wake_ns = if owner_state == OwnerState::Dying {
-                    let recheck = monotonic_ns().saturating_add(PI_DYING_RECHECK_NS);
-                    Some(deadline.wake_ns().map_or(recheck, |at| at.min(recheck)))
-                } else {
-                    deadline.wake_ns()
-                };
-                if let Some(thread) = sched.current_thread_mut() {
-                    thread.realtime_sleep = realtime;
-                }
-                sched.block_current_for_io_with_timeout(wake_ns)
-            })
-            .unwrap_or(false);
-            if !published {
-                self.leave_pi(me);
-                return PiAttempt::Failed(super::errno::ESRCH as u64);
-            }
-            return PiAttempt::Blocked;
+        let word = match read_pi_word(uaddr) {
+            Ok(word) => word,
+            Err(e) => return PiAttempt::Failed(e),
+        };
+        let owner = u64::from(word & FUTEX_TID_MASK);
+        if owner == me {
+            return PiAttempt::Failed(super::errno::EDEADLK as u64);
         }
+        let state = self.pi.get(&key);
+        let others = state.is_some_and(|state| state.waiters.iter().any(|&tid| tid != me));
+        // A killed owner is current on its CPU until the exit IPI lands;
+        // it is not taken over until it has left, or it could still be
+        // inside its critical section.
+        let owner_state = if owner == 0 { OwnerState::Gone } else { owner_state(owner) };
+        let died = if owner == 0 {
+            Some(word & FUTEX_OWNER_DIED)
+        } else if owner_state == OwnerState::Gone {
+            Some(FUTEX_OWNER_DIED)
+        } else {
+            None
+        };
+        if let Some(died) = died {
+            let new = me as u32 | died | if others { FUTEX_WAITERS } else { 0 };
+            match exchange_word(uaddr, word, new) {
+                Ok(true) => {}
+                Ok(false) => return PiAttempt::Contended,
+                Err(e) => return PiAttempt::Failed(e),
+            }
+            self.pi_waiting.remove(&me);
+            let mut previous = None;
+            if let Some(state) = self.pi.get_mut(&key) {
+                state.waiters.retain(|&tid| tid != me);
+                previous = Some(state.owner).filter(|&prev| prev != 0);
+                state.owner = me;
+                let empty = state.waiters.is_empty();
+                if let Some(prev) = previous {
+                    self.disown(prev, key);
+                }
+                if empty {
+                    self.pi.remove(&key);
+                } else {
+                    self.pi_owned.publish((me, key), ());
+                }
+            }
+            if let Some(prev) = previous.filter(|&prev| prev != me) {
+                self.propagate(prev);
+            }
+            self.propagate(me);
+            return PiAttempt::Acquired;
+        }
+        if trylock {
+            return PiAttempt::Failed(super::errno::EAGAIN as u64);
+        }
+        if self.chain_reaches(owner, me) {
+            return PiAttempt::Failed(super::errno::EDEADLK as u64);
+        }
+        if deadline.reached() {
+            return PiAttempt::Failed(super::errno::ETIMEDOUT as u64);
+        }
+        let prepared = (|| {
+            self.pi.prepare(&key)?;
+            self.pi_waiting.prepare(&me)?;
+            if self.pi_waiting.get(&me).is_none() {
+                // Any queued waiter can be granted the lock before an
+                // earlier grant is consumed.
+                self.pi_granted
+                    .0
+                    .try_reserve(self.pi_waiting.0.len() + 1)
+                    .map_err(|_| ENOMEM as u64)?;
+            }
+            if let Some(state) = self.pi.get_mut(&key) {
+                if state.owner != owner {
+                    return Err(super::errno::EINVAL as u64);
+                }
+                if !state.waiters.contains(&me) {
+                    state.waiters.try_reserve(1).map_err(|_| ENOMEM as u64)?;
+                }
+                Ok(None)
+            } else {
+                // Keep room for one owner per contended key, including
+                // keys whose owner has exited and been removed.
+                self.pi_owned
+                    .0
+                    .try_reserve(self.pi.0.len() + 1 - self.pi_owned.0.len())
+                    .map_err(|_| ENOMEM as u64)?;
+                let mut waiters = Vec::new();
+                waiters.try_reserve(1).map_err(|_| ENOMEM as u64)?;
+                push_reserved(&mut waiters, me);
+                Ok(Some(PiState { owner, waiters }))
+            }
+        })();
+        let pending = match prepared {
+            Ok(pending) => pending,
+            Err(errno) => return PiAttempt::Failed(errno),
+        };
+        if word & FUTEX_WAITERS == 0 {
+            match exchange_word(uaddr, word, word | FUTEX_WAITERS) {
+                Ok(true) => {}
+                Ok(false) => return PiAttempt::Contended,
+                Err(e) => return PiAttempt::Failed(e),
+            }
+        }
+        if let Some(state) = pending {
+            self.pi.publish(key, state);
+        } else if let Some(state) = self.pi.get_mut(&key) {
+            if !state.waiters.contains(&me) {
+                push_reserved(&mut state.waiters, me);
+            }
+        }
+        self.pi_owned.publish((owner, key), ());
+        self.pi_waiting.publish(me, key);
+        self.propagate(owner);
+        let realtime = matches!(deadline, Deadline::Realtime(_));
+        // Nothing wakes the waiters when a dying owner leaves its CPU:
+        // they look again shortly.
+        let published = crate::task::scheduler::with_current(|sched| {
+            // Sample under the same lock as clock-change wakeups.
+            let wake_ns = if owner_state == OwnerState::Dying {
+                let recheck = monotonic_ns().saturating_add(PI_DYING_RECHECK_NS);
+                Some(deadline.wake_ns().map_or(recheck, |at| at.min(recheck)))
+            } else {
+                deadline.wake_ns()
+            };
+            if let Some(thread) = sched.current_thread_mut() {
+                thread.realtime_sleep = realtime;
+            }
+            sched.block_current_for_io_with_timeout(wake_ns)
+        })
+        .unwrap_or(false);
+        if !published {
+            self.leave_pi(me);
+            return PiAttempt::Failed(super::errno::ESRCH as u64);
+        }
+        PiAttempt::Blocked
     }
 
     /// Thread `me` unlocks the priority-inheritance futex `key` at `uaddr`:
-    /// hand it to the highest-ranked waiter, or leave it free.
-    fn pi_unlock(&mut self, key: FutexKey, uaddr: u64, me: u64) -> Result<(), u64> {
-        loop {
-            let word = read_pi_word(uaddr)?;
-            if u64::from(word & FUTEX_TID_MASK) != me {
-                return Err(super::errno::EPERM as u64);
-            }
-            let next = if let Some(state) = self.pi.get(&key) {
-                if state.owner != 0 && state.owner != me {
-                    return Err(super::errno::EINVAL as u64);
-                }
-                top_waiter(&state.waiters).map(|top| (top, state.waiters.len() > 1))
-            } else {
-                None
-            };
-            let Some((next, more)) = next else {
-                if !exchange_word(uaddr, word, 0)? {
-                    continue;
-                }
-                if self.pi.get(&key).is_some_and(|state| state.waiters.is_empty()) {
-                    self.pi.remove(&key);
-                }
-                self.disown(me, key);
-                self.propagate(me);
-                return Ok(());
-            };
-            let new = next as u32 | if more { FUTEX_WAITERS } else { 0 };
-            if !exchange_word(uaddr, word, new)? {
-                continue;
-            }
-            self.pi_waiting.remove(&next);
-            self.pi_granted.publish(next, ());
-            self.disown(me, key);
-            if let Some(state) = self.pi.get_mut(&key) {
-                state.waiters.retain(|&tid| tid != next);
-                state.owner = next;
-                if state.waiters.is_empty() {
-                    self.pi.remove(&key);
-                } else {
-                    self.pi_owned.publish((next, key), ());
-                }
-            }
-            self.propagate(me);
-            self.propagate(next);
-            crate::task::scheduler::wake_waitqueue_thread(next);
-            return Ok(());
+    /// hand it to the highest-ranked waiter, or leave it free. Ok(false) when
+    /// another store into the word came between, with nothing changed.
+    fn pi_unlock(&mut self, key: FutexKey, uaddr: u64, me: u64) -> Result<bool, u64> {
+        let word = read_pi_word(uaddr)?;
+        if u64::from(word & FUTEX_TID_MASK) != me {
+            return Err(super::errno::EPERM as u64);
         }
+        let next = if let Some(state) = self.pi.get(&key) {
+            if state.owner != 0 && state.owner != me {
+                return Err(super::errno::EINVAL as u64);
+            }
+            top_waiter(&state.waiters).map(|top| (top, state.waiters.len() > 1))
+        } else {
+            None
+        };
+        let Some((next, more)) = next else {
+            if !exchange_word(uaddr, word, 0)? {
+                return Ok(false);
+            }
+            if self.pi.get(&key).is_some_and(|state| state.waiters.is_empty()) {
+                self.pi.remove(&key);
+            }
+            self.disown(me, key);
+            self.propagate(me);
+            return Ok(true);
+        };
+        let new = next as u32 | if more { FUTEX_WAITERS } else { 0 };
+        if !exchange_word(uaddr, word, new)? {
+            return Ok(false);
+        }
+        self.pi_waiting.remove(&next);
+        self.pi_granted.publish(next, ());
+        self.disown(me, key);
+        if let Some(state) = self.pi.get_mut(&key) {
+            state.waiters.retain(|&tid| tid != next);
+            state.owner = next;
+            if state.waiters.is_empty() {
+                self.pi.remove(&key);
+            } else {
+                self.pi_owned.publish((next, key), ());
+            }
+        }
+        self.propagate(me);
+        self.propagate(next);
+        crate::task::scheduler::wake_waitqueue_thread(next);
+        Ok(true)
     }
 
     fn prepare_queue(&mut self, key: FutexKey, additional: usize) -> Result<(), u64> {
@@ -884,16 +883,17 @@ fn futex_lock_pi(uaddr: u64, trylock: bool, deadline: Deadline, private: bool) -
     let Some(key) = futex_key(uaddr, private) else {
         return SyscallResult::Err(super::errno::ESRCH as u64);
     };
-    match with_table(|table| table.pi_attempt(key, uaddr, me, trylock, deadline)) {
-        PiAttempt::Acquired => return SyscallResult::Ok(0),
-        PiAttempt::Failed(e) => {
+    match pi_take(key, uaddr, me, trylock, deadline, false) {
+        Ok(true) => return SyscallResult::Ok(0),
+        Ok(false) => {}
+        Err(e) => {
             finish_wait(me);
             return SyscallResult::Err(e);
         }
-        PiAttempt::Blocked => {}
     }
-    // Preemption stays disabled until the signal check below has run (#1230):
-    // see `blocking_io::wait_prepared`.
+    // Preemption stays disabled from each time the blocked state is published
+    // until the signal check below has run (#1230): see
+    // `blocking_io::wait_prepared`.
     let result = loop {
         if crate::syscall::check_signals_for_eintr().is_some() {
             break with_table(|table| {
@@ -915,25 +915,11 @@ fn futex_lock_pi(uaddr: u64, trylock: bool, deadline: Deadline, private: bool) -
         if !still_waiting {
             // Woken: handed the futex by its owner's unlock, by the deadline,
             // by CLOCK_REALTIME being set, or because the owner is gone.
-            let outcome = with_table(|table| {
-                if table.pi_granted.remove(&me).is_some() {
-                    return Some(SyscallResult::Ok(0));
-                }
-                if deadline.reached() {
-                    table.leave_pi(me);
-                    return Some(SyscallResult::Err(super::errno::ETIMEDOUT as u64));
-                }
-                match table.pi_attempt(key, uaddr, me, false, deadline) {
-                    PiAttempt::Acquired => Some(SyscallResult::Ok(0)),
-                    PiAttempt::Blocked => None,
-                    PiAttempt::Failed(e) => {
-                        table.leave_pi(me);
-                        Some(SyscallResult::Err(e))
-                    }
-                }
-            });
-            if let Some(result) = outcome {
-                break result;
+            match pi_take(key, uaddr, me, trylock, deadline, true) {
+                Ok(true) => break SyscallResult::Ok(0),
+                // Blocked again: a signal may have come before that.
+                Ok(false) => continue,
+                Err(e) => break SyscallResult::Err(e),
             }
         }
         crate::per_cpu::preemption_release();
@@ -943,6 +929,60 @@ fn futex_lock_pi(uaddr: u64, trylock: bool, deadline: Deadline, private: bool) -
     };
     finish_wait(me);
     result
+}
+
+/// Try to take the priority-inheritance futex until no other store into the word
+/// comes between: whether thread `me` now owns it, else its blocked state is
+/// published. On an error it is off the futex's queue. `woken` says that it
+/// waited before, so an unlock may have handed it the futex, also between two
+/// tries, and its deadline may be what woke it. The deadline ends no later try
+/// that finds the futex free. A signal ends the tries as it ends the wait, but a
+/// `trylock`, which does not wait, has no answer for one: only a kill ends it.
+fn pi_take(
+    key: FutexKey,
+    uaddr: u64,
+    me: u64,
+    trylock: bool,
+    deadline: Deadline,
+    mut woken: bool,
+) -> Result<bool, u64> {
+    loop {
+        let taken = with_table(|table| {
+            if table.pi_granted.remove(&me).is_some() {
+                return Some(Ok(true));
+            }
+            let failed = if core::mem::take(&mut woken) && deadline.reached() {
+                super::errno::ETIMEDOUT as u64
+            } else {
+                match table.pi_attempt(key, uaddr, me, trylock, deadline) {
+                    PiAttempt::Acquired => return Some(Ok(true)),
+                    PiAttempt::Blocked => return Some(Ok(false)),
+                    PiAttempt::Contended
+                        if crate::task::park::kill_pending()
+                            || !trylock && crate::syscall::check_signals_for_eintr().is_some() =>
+                    {
+                        super::errno::EINTR as u64
+                    }
+                    PiAttempt::Contended => return None,
+                    PiAttempt::Failed(e) => e,
+                }
+            };
+            table.leave_pi(me);
+            Some(Err(failed))
+        });
+        if let Some(taken) = taken {
+            return taken;
+        }
+        let_others_run();
+    }
+}
+
+/// Give way, between two tries, to the threads whose stores into the word come
+/// between.
+fn let_others_run() {
+    crate::per_cpu::preemption_release();
+    crate::task::scheduler::yield_current();
+    crate::per_cpu::preemption_hold();
 }
 
 /// FUTEX_UNLOCK_PI: the caller, which the word at `uaddr` names as owner,
@@ -961,9 +1001,17 @@ fn futex_unlock_pi(uaddr: u64, private: bool) -> SyscallResult {
     let Some(key) = futex_key(uaddr, private) else {
         return SyscallResult::Err(super::errno::ESRCH as u64);
     };
-    match with_table(|table| table.pi_unlock(key, uaddr, me)) {
-        Ok(()) => SyscallResult::Ok(0),
-        Err(e) => SyscallResult::Err(e),
+    loop {
+        match with_table(|table| table.pi_unlock(key, uaddr, me)) {
+            Ok(true) => return SyscallResult::Ok(0),
+            Ok(false) => {}
+            Err(e) => return SyscallResult::Err(e),
+        }
+        // Only a kill ends it early: the caller would go on with the futex held.
+        if crate::task::park::kill_pending() {
+            return SyscallResult::Err(super::errno::EINTR as u64);
+        }
+        let_others_run();
     }
 }
 

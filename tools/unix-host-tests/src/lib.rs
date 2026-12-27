@@ -4,6 +4,8 @@
 #![feature(allocator_api)]
 extern crate alloc;
 
+#[path = "../../test-support/masked.rs"]
+mod masked;
 #[path = "../../../kernel/src/socket/addr.rs"]
 pub mod addr;
 // `struct sockaddr_ll`, which addresses decode to for AF_PACKET. The frame

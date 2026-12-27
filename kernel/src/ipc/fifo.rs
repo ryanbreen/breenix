@@ -125,15 +125,15 @@ impl FifoEntry {
 
 /// Runtime pipe state, keyed by the held filesystem inode's incarnation.
 /// Weak entries keep the table from pinning an unlinked inode after last close.
+/// The lock sleeps, since an open walks every FIFO that is open and nothing caps
+/// them; only open(2) takes it.
 pub struct FifoRegistry {
-    fifos: crate::irq_safe_mutex::IrqSafeMutex<
-        Vec<((usize, u64, u64), Weak<Mutex<FifoEntry>>)>,
-    >,
+    fifos: spin::Once<crate::sync::SleepLock<Vec<((usize, u64, u64), Weak<Mutex<FifoEntry>>)>>>,
 }
 impl FifoRegistry {
     pub const fn new() -> Self {
         Self {
-            fifos: crate::irq_safe_mutex::IrqSafeMutex::new(Vec::new()),
+            fifos: spin::Once::new(),
         }
     }
     pub fn get_or_create(
@@ -141,7 +141,7 @@ impl FifoRegistry {
         handle: Arc<crate::fs::vfs::VNode>,
     ) -> Result<Arc<Mutex<FifoEntry>>, i32> {
         let key = (handle.mount, handle.ino, handle.incarnation);
-        let mut fifos = self.fifos.lock();
+        let mut fifos = self.fifos.call_once(|| crate::sync::SleepLock::new(Vec::new())).lock();
         fifos.retain(|(_, entry)| entry.strong_count() != 0);
         if let Some(entry) = fifos
             .iter()

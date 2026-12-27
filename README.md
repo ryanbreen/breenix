@@ -6,7 +6,7 @@ QEMU, and on [a real x86-64 server](docs/x86-execution-policy.md).
 
 It has a lot more than a kernel now. There's a desktop, a filesystem, a C
 library, [users and permissions](docs/users/design.md), a shell called
-[`bsh`](docs/user-guide/bsh-shell-guide.md), and a C compiler that runs on
+[`bsh`](https://github.com/ryanbreen/wonderland/blob/main/docs/commands/bsh.md), and a C compiler that runs on
 Breenix itself. And I've created a completely new, Rust-only, zero-dependency
 userland for it, [Wonderland](https://github.com/ryanbreen/wonderland), which is
 where the commands and the SSH server come from.

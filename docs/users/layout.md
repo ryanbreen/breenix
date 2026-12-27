@@ -10,11 +10,22 @@ fixtures live under `/usr/libexec/breenix`, including the libc suite's applet li
 
 The multi-call binary `bu` is installed at `/usr/libexec/breenix/bu/bu` with a
 relative symlink beside it for each command name. The `links` rows of the
-table list those names. `/bin`, `/sbin`, and `/usr/bin` keep one program per
-command. The directory is outside the default `PATH`, so a command reaches
+table list those names. The directory is outside the default `PATH`, so a command reaches
 `bu` only by its full path or by a `PATH` that names the directory. It sits
 under `/usr/libexec/breenix` with the other programs that other programs run.
 With symlinks, replacing `bu` updates the linked names at once. Hard links would not.
+
+Each command is one file, in the directory that the table names. Scripts name
+commands by the full paths of Debian, where `/bin` is `/usr/bin`, and `/sbin` is
+`/usr/sbin`. So each name in one directory of a pair has a relative symlink in the
+other: `/usr/bin/env` leads to `/bin/env`, and `/bin/gawk` to `/usr/bin/gawk`. The
+commands that Debian has in `/usr/sbin`, such as `sysctl` and `losetup`, have a link
+there too.
+
+`/usr/share/doc` holds the license texts, which `scripts/licenses.py` takes from the
+repositories: `breenix` has the license, its exceptions, and `THIRD_PARTY_NOTICES`
+with each text that it links to, those of the fonts among them; `wonderland` has
+those of the commands, and `bcrypt-pbkdf` the one of that program.
 
 `BREENIX-USERLAND 2` completion records contain the generation ID and the line
 `shared etc var opt srv tmp run`. The kernel binds those directories from
@@ -75,8 +86,8 @@ baseline: bytes equal to that row take the new default, and any other bytes
 are a local edit. A file the record does not list, and any file when there
 is no record or it cannot be read, is decided from shipped history instead:
 it takes the new default only if its bytes are a default an earlier image
-shipped. That history is the v1 `bshrc` and `hotkeys.conf` below, and the 11
-distinct service tables main shipped before the record existed on persistent
+shipped. That history is the v1 `bshrc` and `hotkeys.conf` below, the two later
+`bshrc` files that set `HOSTNAME`, and the 11 distinct service tables main shipped before the record existed on persistent
 roots (`libs/libbreenix/src/legacy_etc/shipped`, SHA-256 rows taken from the
 7 commits that changed `libs/libbreenix/src/service-tables/`). A local edit
 is preserved with a `.factory` sibling. A sibling name that holds anything

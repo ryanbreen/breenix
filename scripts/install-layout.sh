@@ -139,6 +139,31 @@ for name in true false; do
         ln -s "../bin/$name" "$root/sbin/$name"
     fi
 done
+# Debian has these in /usr/sbin, and scripts name them there.
+for name in accessdb accton adjtimex blkdiscard chcpu chmem chroot ctrlaltdel dump-acct dump-utmp \
+    filefrag fsfreeze fstrim getty hwclock ipmaddr iptunnel kbdrate losetup mkswap nameif rdate \
+    readprofile rtcwake runlevel sa swaplabel swapoff swapon sysctl; do
+    [ ! -e "$root/usr/sbin/$name" ] || continue
+    if [ -f "$root/usr/bin/$name" ]; then
+        ln -s "../bin/$name" "$root/usr/sbin/$name"
+    elif [ -f "$root/bin/$name" ]; then
+        ln -s "../../bin/$name" "$root/usr/sbin/$name"
+    fi
+done
+# On Debian /bin is /usr/bin, and /sbin is /usr/sbin, so a script names a command by either:
+# #!/usr/bin/env, or /bin/perl. Link each name into the other directory of its pair.
+link_names() {
+    for file in "$root/$1"/*; do
+        name=${file##*/}
+        if [ -e "$file" ] && [ ! -e "$root/$2/$name" ] && [ ! -L "$root/$2/$name" ]; then
+            printf '%s\0' "$3/$1/$name" "$root/$2/$name"
+        fi
+    done | xargs -0 -r -n 2 -P 6 ln -s
+}
+link_names bin usr/bin ../..
+link_names usr/bin bin ..
+link_names sbin usr/sbin ../..
+link_names usr/sbin sbin ..
 for fixture in test deep; do
     if [ -d "$root/$fixture" ]; then
         rmdir "$root/usr/libexec/breenix/$fixture"

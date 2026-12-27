@@ -42,6 +42,9 @@ class ResolverImageTests(unittest.TestCase):
             for name in ['time-zones.sh', 'locales.sh']:
                 (repo / 'scripts' / name).write_text('#!/bin/sh\n: > "$1/UTC"\n')
                 (repo / 'scripts' / name).chmod(0o755)
+            (repo / 'scripts/licenses.py').write_text('# fixture: no license texts\n')
+            (repo / 'build/bcrypt-pbkdf').mkdir(parents=True)
+            (repo / 'build/bcrypt-pbkdf/bcrypt-pbkdf.1').write_text('.Nd fixture\n')
             (repo / 'scripts/userspace-manifest.py').write_text('# fixture: manifest verified\n')
             # The image's manual pages are Wonderland's and Breenix's own.
             (repo / 'userland').symlink_to(ROOT / 'userland', target_is_directory=True)

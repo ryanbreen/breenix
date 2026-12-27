@@ -25,7 +25,7 @@ class FixtureInstall(unittest.TestCase):
             for name in names:
                 with self.subTest(name=name):
                     program = root / 'usr/bin' / name
-                    self.assertEqual(list(root.rglob(name)), [program])
+                    self.assertEqual([path for path in root.rglob(name) if not path.is_symlink()], [program])
                     self.assertEqual(program.read_bytes(), name.encode())
                     self.assertTrue(os.access(program, os.X_OK))
 

@@ -5,22 +5,18 @@
 
 #[path = "../../test-support/fail_alloc.rs"]
 mod fail_alloc;
+#[path = "../../test-support/masked.rs"]
+mod masked;
 extern crate alloc;
 
 #[allow(dead_code)]
 #[path = "../../../kernel/src/process/capability.rs"]
 pub mod capability;
 pub mod irq_safe_mutex {
-    #[derive(Debug)]
-    pub struct IrqSafeMutex<T>(std::sync::Mutex<T>);
-    impl<T> IrqSafeMutex<T> {
-        pub const fn new(value: T) -> Self {
-            Self(std::sync::Mutex::new(value))
-        }
-        pub fn lock(&self) -> std::sync::MutexGuard<'_, T> {
-            self.0.lock().unwrap()
-        }
-    }
+    pub use crate::masked::IrqSpinLock as IrqSafeMutex;
+}
+pub mod sync {
+    pub use crate::masked::{SleepGuard, SleepLock};
 }
 pub mod window {
     pub mod readers {
@@ -118,9 +114,7 @@ pub mod fs {
         }
     }
 }
-pub fn arch_without_interrupts<R>(f: impl FnOnce() -> R) -> R {
-    f()
-}
+pub use masked::without_interrupts as arch_without_interrupts;
 pub mod time {
     pub fn current_unix_time_coarse() -> i64 {
         crate::ACTIVITY_TIME.with(|t| t.get())

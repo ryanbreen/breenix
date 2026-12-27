@@ -215,15 +215,6 @@ name = "breengel_census_test"
 name = "breengel_gpu_only"
 
 [[test]]
-name = "bsh_path"
-
-[[test]]
-name = "bsh_completion"
-
-[[test]]
-name = "bsh_startup"
-
-[[test]]
 name = "bterm_exit_row"
 
 [[test]]
@@ -309,6 +300,9 @@ name = "capture_bxcap_schema_structure"
 
 [[test]]
 name = "capture_path_lock_free_structure"
+
+[[test]]
+name = "clock_rate"
 
 [[test]]
 name = "clockevent_deadline"
@@ -1253,7 +1247,7 @@ name = "xhci_recovery"
 name = "xhci_wait_evidence"
 
 [workspace]
-exclude = ["userland", "libs/breengel-abi", "libs/gpu-abi", "libs/input-abi", "libs/libvt", "libs/libicon", "libs/libimg", "libs/libimg-encode", "libs/libbreenix", "libs/screen-capture", "libs/libpixcheck", "libs/libgfx", "libs/libjson", "libs/console-font", "libs/libgfx-pixel", "libs/libgfx-ref", "libs/libfont", "libs/breenix-logo", "libs/bwm-look", "guskit"]
+exclude = ["build", "userland", "libs/breengel-abi", "libs/gpu-abi", "libs/input-abi", "libs/libvt", "libs/libicon", "libs/libimg", "libs/libimg-encode", "libs/libbreenix", "libs/screen-capture", "libs/libpixcheck", "libs/libgfx", "libs/libjson", "libs/console-font", "libs/libgfx-pixel", "libs/libgfx-ref", "libs/libfont", "libs/breenix-logo", "libs/bwm-look", "guskit"]
 members = [
     "kernel",
     "parallels-loader",

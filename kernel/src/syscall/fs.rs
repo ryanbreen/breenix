@@ -5043,7 +5043,11 @@ pub fn sys_fstatfs(fd: i32, buf: u64) -> SyscallResult {
 /// Write back dirty shared mappings and flush mounted devices. Like Linux
 /// sync, this advisory interface returns zero; fsync reports individual errors.
 pub fn sys_sync() -> SyscallResult {
-    for id in crate::fs::vfs::mount::storage_mounts() {
+    let mounts = match crate::fs::vfs::mount::storage_mounts() {
+        Ok(mounts) => mounts,
+        Err(error) => return SyscallResult::Err(error.into()),
+    };
+    for id in mounts {
         let fs = match crate::fs::vfs::mount::filesystem(id) {
             Ok(fs) => fs,
             Err(error) => return SyscallResult::Err(error.into()),

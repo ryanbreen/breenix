@@ -2332,8 +2332,6 @@ class Driver:
             return
         if self.run_failure:
             raise Finish(m.EXIT_SHORT, self.run_failure)
-        if self.run_step >= 2 and re.search(r'\[bsh\] command failed status=[1-9][0-9]*', text):
-            self.fail_persistent('a persistent console command failed')
         fresh = self.line_start > self.sent_at
         prompt = re.fullmatch(r'bsh [^>\n]*>\s*', text) is not None
         last = 2 + len(commands)

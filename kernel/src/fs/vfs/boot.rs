@@ -593,10 +593,13 @@ pub fn mount_ext2_fixture() -> Result<bool, Errno> {
 
 #[cfg(not(test))]
 fn storage() -> Result<Vec<(usize, Arc<dyn FileSystem>)>, Errno> {
-    super::mount::storage_mounts()
-        .into_iter()
-        .map(|id| super::mount::filesystem(id).map(|fs| (id, fs)))
-        .collect()
+    let ids = super::mount::storage_mounts()?;
+    let mut mounts = Vec::new();
+    mounts.try_reserve_exact(ids.len()).map_err(super::mountinfo::out_of_memory)?;
+    for id in ids {
+        mounts.push((id, super::mount::filesystem(id)?));
+    }
+    Ok(mounts)
 }
 
 #[cfg(not(test))]

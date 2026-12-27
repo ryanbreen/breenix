@@ -4,6 +4,8 @@
 extern crate alloc;
 use alloc::sync::Arc;
 
+#[path = "../../test-support/masked.rs"]
+pub mod masked;
 #[path = "../../../kernel/src/log_notice.rs"]
 pub mod log_notice;
 pub mod serial {
@@ -61,7 +63,7 @@ pub mod net;
 pub mod socket;
 /// tools/sync-host-tests checks the kernel's own.
 pub mod sync {
-    pub type IrqSpinLock<T> = spin::Mutex<T>;
+    pub use crate::masked::IrqSpinLock;
 }
 #[path = "../../../kernel/src/random/siphash.rs"]
 pub mod siphash;
@@ -175,6 +177,161 @@ mod tests {
     pub(crate) fn serial() -> std::sync::MutexGuard<'static, ()> {
         static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
         SERIAL.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+    /// Nothing caps the sockets that share a port, so interrupts are not masked
+    /// for as long as looking at each takes: not for a datagram to the port, nor
+    /// for a read of /proc/net/udp.
+    #[test]
+    fn a_port_of_many_sockets_masks_interrupts_a_few_at_a_time() {
+        let _serial = serial();
+        let bound = || {
+            let sk = endpoint();
+            sk.common.with_opts(|o| o.reuseaddr = true);
+            sk.ops().bind(&sk, &address(45311)).unwrap();
+            sk
+        };
+        let mut sharers: Vec<_> = (0..20_000).map(|_| bound()).collect();
+        let sender = endpoint();
+        let masked = masked::longest(|| {
+            assert_eq!(send(&sender, b"x", Some(address(45311))), Ok(1));
+            assert!(socket::udp::bound_sockets().unwrap().len() > sharers.len());
+        });
+        // The one bound last has it, also once the one before it is gone.
+        assert_eq!(recv(sharers.last().unwrap(), 9, 0).0, Ok(1));
+        sharers.swap_remove(sharers.len() - 2);
+        sharers.pop();
+        assert_eq!(send(&sender, b"y", Some(address(45311))), Ok(1));
+        assert_eq!(recv(&sharers[sharers.len() - 1], 9, 0).0, Ok(1));
+        assert!(masked < std::time::Duration::from_micros(100), "masked for {masked:?}");
+    }
+    /// A socket that leaves its port and binds it again while the port's sockets
+    /// are copied gets a broadcast once, and has one row in /proc/net/udp.
+    #[test]
+    fn a_socket_that_binds_again_is_copied_once() {
+        let _serial = serial();
+        let any = |port| SockAddr::Inet { addr: [0; 4], port };
+        let packet = net::ipv4::Ipv4Packet::try_build([127, 0, 0, 2], [255; 4], 17, 64, b"").unwrap();
+        let ip = net::ipv4::Ipv4Packet::parse(&packet).unwrap();
+        let arrival = socket::datagram::Arrival::of(&ip);
+        let check = |read: &dyn Fn(u16)| {
+            let sharer = || {
+                let sk = endpoint();
+                sk.common.with_opts(|o| o.reuseaddr = true);
+                sk
+            };
+            let first = sharer();
+            first.ops().connect(&first, &address(45312), false).unwrap();
+            let SockAddr::Inet { port, .. } = first.ops().local_name(&first) else { panic!() };
+            let others: Vec<_> = (0..100).map(|_| sharer()).collect();
+            others.iter().for_each(|sk| sk.ops().bind(sk, &any(port)).unwrap());
+            let mut moving = Some(first.clone());
+            masked::with_pauses(
+                move || {
+                    if let Some(sk) = moving.take() {
+                        sk.ops().connect(&sk, &SockAddr::Unspec, false).unwrap();
+                        sk.ops().bind(&sk, &any(port)).unwrap();
+                    }
+                },
+                || read(port),
+            );
+            (first, others)
+        };
+        let (first, others) = check(&|port| {
+            let taken = socket::udp::deliver(&arrival, port, [127, 0, 0, 2].into(), 5000, b"x");
+            assert_eq!(taken, socket::udp::Delivery::Taken);
+        });
+        assert_eq!(recv(&others[99], 9, 0).0, Ok(1));
+        let _ = recv(&first, 9, 0);
+        assert_eq!(recv(&first, 9, 0).0, Err(errno::EAGAIN), "delivered twice");
+        check(&|_| {
+            let bound = socket::udp::bound_sockets().unwrap();
+            let sockets: std::collections::HashSet<_> = bound.iter().map(|sk| sk.as_ptr()).collect();
+            assert_eq!(bound.len(), sockets.len(), "a socket has two rows");
+        });
+    }
+    /// A socket that leaves its port and binds another one, once it was found for
+    /// a datagram or an ICMP error and before that is queued, gets neither.
+    #[test]
+    fn what_came_for_a_port_does_not_follow_a_socket_to_another() {
+        use socket::udp::{deliver, report, Returned};
+        const LOCAL: [u8; 4] = [127, 0, 0, 1];
+        const PEER: [u8; 4] = [127, 0, 0, 2];
+        let _serial = serial();
+        // `skipped` holds of a lock end before the socket moves.
+        let check = |to: [u8; 4], skipped: usize, moves: bool, input: &dyn Fn(&socket::datagram::Arrival, u16)| {
+            let packet = net::ipv4::Ipv4Packet::try_build(PEER, to, 17, 64, b"").unwrap();
+            let ip = net::ipv4::Ipv4Packet::parse(&packet).unwrap();
+            let arrival = socket::datagram::Arrival::of(&ip);
+            // Either gives a socket without a port one. A connected socket gets
+            // no broadcast.
+            let join = move |sk: &Arc<socket::object::Socket>| {
+                let to_peer = SockAddr::Inet { addr: PEER, port: 5000 };
+                if to == LOCAL {
+                    sk.ops().connect(sk, &to_peer, false).unwrap();
+                } else {
+                    send(sk, b"", Some(to_peer)).unwrap();
+                }
+            };
+            let sk = endpoint();
+            join(&sk);
+            let SockAddr::Inet { port, .. } = sk.ops().local_name(&sk) else { panic!() };
+            let mut holds = 0;
+            let moving = sk.clone();
+            masked::with_pauses(
+                move || {
+                    holds += 1;
+                    if moves && holds == skipped + 1 {
+                        moving.ops().connect(&moving, &SockAddr::Unspec, false).unwrap();
+                        moving.ops().bind(&moving, &SockAddr::Inet { addr: [0; 4], port: 45313 }).unwrap();
+                        join(&moving);
+                    }
+                },
+                || input(&arrival, port),
+            );
+            let SockAddr::Inet { port: now, .. } = sk.ops().local_name(&sk) else { panic!() };
+            assert_eq!(now == 45313, moves);
+            recv(&sk, 9, 0).0
+        };
+        let datagram = |arrival: &_, port| {
+            deliver(arrival, port, PEER.into(), 5000, b"x");
+        };
+        let error = |arrival: &_, port| {
+            let cause = net::icmp::Cause { kind: 3, code: 3, errno: errno::ECONNREFUSED, hard: true, mtu: 0 };
+            let returned = Returned { cause, src: (LOCAL.into(), port), dst: (PEER.into(), 5000), payload: b"" };
+            report(arrival, PEER.into(), &returned);
+        };
+        for to in [LOCAL, [255; 4]] {
+            assert_eq!(check(to, 0, false, &datagram), Ok(1));
+            assert_eq!(check(to, 0, true, &datagram), Err(errno::EAGAIN), "to {to:?}, after it was found");
+            assert_eq!(check(to, 1, true, &datagram), Err(errno::EAGAIN), "to {to:?}, after it was chosen");
+        }
+        assert_eq!(check(LOCAL, 0, false, &error), Err(errno::ECONNREFUSED));
+        assert_eq!(check(LOCAL, 0, true, &error), Err(errno::EAGAIN), "after it was found");
+        assert_eq!(check(LOCAL, 1, true, &error), Err(errno::EAGAIN), "after it was chosen");
+    }
+    /// A read of /proc/net/udp ends, and has the sockets of the ports behind,
+    /// however many sockets are bound to a port meanwhile.
+    #[test]
+    fn sockets_bound_meanwhile_do_not_prolong_a_read() {
+        let _serial = serial();
+        let bind = |port| {
+            let sk = endpoint();
+            sk.common.with_opts(|o| o.reuseaddr = true);
+            sk.ops().bind(&sk, &address(port)).unwrap();
+            sk
+        };
+        let _shared: Vec<_> = (0..65).map(|_| bind(45314)).collect();
+        let behind = bind(45315);
+        let (mut added, mut holds) = (Vec::new(), 0);
+        let bound = masked::with_pauses(
+            move || {
+                holds += 1;
+                assert!(holds < 20, "the read goes on for as long as sockets are bound");
+                added.extend((0..64).map(|_| bind(45314)));
+            },
+            || socket::udp::bound_sockets().unwrap(),
+        );
+        assert!(bound.iter().any(|sk| sk.as_ptr() == Arc::as_ptr(&behind)));
     }
     #[test]
     fn e1_16_send_allocation_sweep() {
@@ -907,9 +1064,7 @@ mod tests {
     }
 }
 
-pub fn arch_without_interrupts<R>(f: impl FnOnce() -> R) -> R {
-    f()
-}
+pub use masked::without_interrupts as arch_without_interrupts;
 pub mod arch_impl {
     pub mod traits {
         pub trait CpuOps {
@@ -920,7 +1075,7 @@ pub mod arch_impl {
         pub struct Aarch64Cpu;
         impl super::traits::CpuOps for Aarch64Cpu {
             fn without_interrupts<R>(f: impl FnOnce() -> R) -> R {
-                f()
+                crate::arch_without_interrupts(f)
             }
         }
     }
@@ -928,7 +1083,7 @@ pub mod arch_impl {
         pub struct X86Cpu;
         impl super::traits::CpuOps for X86Cpu {
             fn without_interrupts<R>(f: impl FnOnce() -> R) -> R {
-                f()
+                crate::arch_without_interrupts(f)
             }
         }
     }

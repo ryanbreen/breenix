@@ -48,6 +48,7 @@ pub fn init() {
     if !tsc::is_calibrated() {
         tsc::calibrate();
     }
+    tsc::correct_rate();
 
     // Initialize PIT for periodic interrupts (channel 0)
     timer::init();

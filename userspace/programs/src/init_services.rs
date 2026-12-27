@@ -44,6 +44,7 @@ extern "C" {
 }
 
 const SOL_SOCKET: i32 = 1;
+const EBUSY: i64 = -16;
 const SO_PEERCRED: i32 = 17;
 const GRND_NONBLOCK: u64 = 1;
 /// One pass per 50 ms, the pace of the getty loop this replaces.
@@ -391,6 +392,16 @@ fn desktop_log_receipt(line: &[u8]) -> bool {
         || line.starts_with(b"VALUE bwm-check-us ")
 }
 
+/// reboot(2). It returns only a refusal, as a negative errno.
+fn reboot(command: u64) -> i64 {
+    #[cfg(target_arch = "x86_64")]
+    let number = 169;
+    #[cfg(target_arch = "aarch64")]
+    let number = 142;
+    // SAFETY: the call takes numbers only.
+    unsafe { libbreenix::syscall::raw::syscall3(number, 0xfee1dead, 672274793, command) as i64 }
+}
+
 impl Supervisor {
     pub fn running(&self, name: &str) -> bool {
         self.entries.iter().any(|e| e.def.name == name && e.state == State::Running)
@@ -720,12 +731,7 @@ impl Supervisor {
                     self.notices.alert(&format!("[shutdown] accounting: {error}"));
                 }
             }
-            use libbreenix::syscall::raw;
-            #[cfg(target_arch = "x86_64")]
-            let number = 169;
-            #[cfg(target_arch = "aarch64")]
-            let number = 142;
-            let result = unsafe { raw::syscall3(number, 0xfee1dead, 672274793, command) } as i64;
+            let result = reboot(command);
             self.notices.alert(&format!("[shutdown] kernel refused transition: {}", result));
             if self.shutdown_record {
                 if let Err(error) = bu_initctl::records().level(final_level, self.level) {
@@ -1156,9 +1162,17 @@ impl Supervisor {
                     "halt" => 0xcdef0123,
                     _ => 0x4321fedc,
                 };
-                self.begin_shutdown(command, flags.contains(&"force"), !flags.contains(&"no-wtmp"));
-                self.notices.alert(&format!("[init] shutdown requested: {}", action));
-                Ok(Some(format!("shutdown {} accepted", action)))
+                // The caller ends with the other processes, so it hears now of a refusal that
+                // is certain. The kernel has no other objection than the processes that still run.
+                let refusal = reboot(command);
+                if refusal == EBUSY {
+                    self.begin_shutdown(command, flags.contains(&"force"), !flags.contains(&"no-wtmp"));
+                    self.notices.alert(&format!("[init] shutdown requested: {}", action));
+                    Ok(Some(format!("shutdown {} accepted", action)))
+                } else {
+                    let reason = std::io::Error::from_raw_os_error(-refusal as i32);
+                    Err(format!("the kernel refuses {action} on this machine: {reason}"))
+                }
             }
             ["reload"] if uid != 0 => Err("permission denied: reload needs root".to_string()),
             ["reload"] => Ok(Some(self.reload(now))),

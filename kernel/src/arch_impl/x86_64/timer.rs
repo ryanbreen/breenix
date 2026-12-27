@@ -144,6 +144,10 @@ pub fn calibrate() {
             frequency_hz / 1_000_000,
             frequency_hz
         );
+        if let Some((port, wide)) = super::platform::pm_timer() {
+            // SAFETY: the FADT names the port as the PM timer's.
+            KVM_PM_START.call_once(|| unsafe { pm_reading(port, wide) });
+        }
         log::info!("HAL_TIMER_CALIBRATED: TSC calibration via HAL complete");
         return;
     }
@@ -245,14 +249,7 @@ pub fn calibrate() {
         None => log::info!("[tsc] pit={} Hz cpuid=none using={}", measured_hz, chosen.source),
     }
     if let Some((port, wide)) = super::platform::pm_timer().filter(|_| !crate::drivers::fw_cfg::present()) {
-        match unsafe { pm_timer_rate(port, wide, measured_hz) } {
-            Some(by_pm) => log::info!(
-                "[tsc] pm_timer={} Hz apart={} ppm from the rate in use",
-                by_pm,
-                super::tsc_rate::ppm_apart(by_pm, frequency_hz)
-            ),
-            None => log::info!("[tsc] pm_timer did not count"),
-        }
+        log_pm_timer(port, wide, measured_hz, frequency_hz);
     }
 
     // HAL boot stage marker - proves HAL timer operations are working
@@ -353,31 +350,80 @@ fn cpuid_leaves() -> super::tsc_rate::Leaves {
     }
 }
 
-/// The ACPI power-management timer's fixed rate, in Hz (ACPI 6.5, 4.8.3.3).
-const PM_TIMER_HZ: u64 = 3_579_545;
+/// The PM timer when KVM's rate was taken, for `correct_rate`.
+static KVM_PM_START: spin::Once<super::tsc_rate::PmReading> = spin::Once::new();
 
-/// The TSC rate the PM timer at `port` implies over about 50 ms, timed with
-/// the PIT-measured rate `measured_hz`. Each PM timer read is bracketed by TSC
-/// reads and placed at their midpoint. No value when the timer did not advance.
-unsafe fn pm_timer_rate(port: u16, wide: bool, measured_hz: u64) -> Option<u64> {
-    use x86_64::instructions::port::Port;
-    let mask: u32 = if wide { u32::MAX } else { 0x00ff_ffff };
-    let mut timer = Port::<u32>::new(port);
-    let mut sample = || {
-        let before = rdtsc_serialized();
-        let value = timer.read() & mask;
-        let after = rdtsc_serialized();
-        (value, before + (after - before) / 2)
-    };
-    let (start, start_at) = sample();
-    let deadline = start_at + measured_hz / 20;
-    while rdtsc() < deadline {
+/// The rate that KVM reports is the host's nominal one, in whole kHz, and the counter can run
+/// tens of ppm off it, seconds in a day. The PM timer follows the host's clock, so the time
+/// since `calibrate` on it gives the true rate. The clock goes on from where it is.
+///
+/// It runs once, on one CPU with interrupts off, before anything keeps the rate: the scheduler's
+/// tick, the LAPIC timer, and the page that programs read the clock from.
+pub fn correct_rate() {
+    use super::tsc_rate::{by_pm_timer, correct, pm_span, ppm_apart};
+    let (Some(&start), Some((port, wide))) = (KVM_PM_START.get(), super::platform::pm_timer()) else { return };
+    let reported = frequency_hz();
+    let enough = start.at + pm_span(start, reported);
+    while rdtsc() < enough {
         core::hint::spin_loop();
     }
-    let (end, end_at) = sample();
-    // One wrap at most: a 24-bit timer wraps after 4.7 s.
-    let counted = u64::from(end.wrapping_sub(start) & mask);
-    (counted != 0).then(|| (end_at - start_at) * PM_TIMER_HZ / counted)
+    // SAFETY: the FADT names the port as the PM timer's.
+    let end = unsafe { pm_reading(port, wide) };
+    let Some(measured) = by_pm_timer(start, end, wide, reported) else {
+        log::info!("[tsc] pm_timer did not count");
+        return;
+    };
+    let rate = correct(reported, measured);
+    let now = rdtsc_serialized();
+    let elapsed = now - TSC_BASE.load(Ordering::SeqCst);
+    let elapsed = (u128::from(elapsed) * u128::from(rate) / u128::from(reported)) as u64;
+    TSC_BASE.store(now - elapsed, Ordering::SeqCst);
+    TSC_FREQUENCY_HZ.store(rate, Ordering::SeqCst);
+    log::info!(
+        "[tsc] pm_timer={} Hz over {} ms (within {} ppm) apart={} ppm from KVM's rate using={}",
+        measured.hz,
+        (end.at - start.at) / (reported / 1000),
+        measured.within_ppm,
+        ppm_apart(measured.hz, reported),
+        if rate == reported { "kvm" } else { "pm_timer" }
+    );
+}
+
+/// Say how far the rate in use is from the one that the PM timer gives over 50 ms.
+fn log_pm_timer(port: u16, wide: bool, measured_hz: u64, in_use_hz: u64) {
+    // SAFETY: the FADT names the port as the PM timer's.
+    let start = unsafe { pm_reading(port, wide) };
+    while rdtsc() < start.at + measured_hz / 20 {
+        core::hint::spin_loop();
+    }
+    // SAFETY: as above.
+    let end = unsafe { pm_reading(port, wide) };
+    match super::tsc_rate::by_pm_timer(start, end, wide, measured_hz) {
+        Some(by_pm) => log::info!(
+            "[tsc] pm_timer={} Hz (within {} ppm) apart={} ppm from the rate in use",
+            by_pm.hz,
+            by_pm.within_ppm,
+            super::tsc_rate::ppm_apart(by_pm.hz, in_use_hz)
+        ),
+        None => log::info!("[tsc] pm_timer did not count"),
+    }
+}
+
+/// Read the PM timer at `port` between two reads of the TSC. A read is an exit to the host in a
+/// virtual machine, so the quickest of 32 is taken.
+unsafe fn pm_reading(port: u16, wide: bool) -> super::tsc_rate::PmReading {
+    let mask: u32 = if wide { u32::MAX } else { 0x00ff_ffff };
+    let mut timer = x86_64::instructions::port::Port::<u32>::new(port);
+    let mut best = super::tsc_rate::PmReading { count: 0, at: 0, width: u64::MAX };
+    for _ in 0..32 {
+        let before = rdtsc_serialized();
+        let count = timer.read() & mask;
+        let width = rdtsc_serialized() - before;
+        if width < best.width {
+            best = super::tsc_rate::PmReading { count, at: before + width / 2, width };
+        }
+    }
+    best
 }
 
 /// A rising edge of PIT channel 2's OUT, timed by the TSC.

@@ -77,16 +77,19 @@ class RebootTest(unittest.TestCase):
                 self.assertEqual(receive_line(), b'secret\r')
                 guest.sendall(b'bsh / > ')
                 # Console.type_line waits for each complete echo block.
-                line = bytearray()
-                while True:
-                    byte = guest.recv(1)
-                    self.assertTrue(byte)
-                    received.extend(byte)
-                    if byte == b'\r':
-                        break
-                    line.extend(byte)
-                    guest.sendall(b'\nbsh / > ' + line)
-                self.assertEqual(bytes(line), b'/sbin/reboot')
+                def echo_line():
+                    line = bytearray()
+                    while True:
+                        byte = guest.recv(1)
+                        self.assertTrue(byte)
+                        received.extend(byte)
+                        if byte == b'\r':
+                            return bytes(line)
+                        line.extend(byte)
+                        guest.sendall(byte)
+                self.assertEqual(echo_line(), b'stty size')
+                guest.sendall(b'\r\n25 80\r\nbsh / > ')
+                self.assertEqual(echo_line(), b'/sbin/reboot')
                 if reset:
                     monitor.sendall(b'{"event":"RESET","data":{"guest":true}}\r\n')
                     deadline = time.monotonic() + 5
@@ -105,7 +108,7 @@ class RebootTest(unittest.TestCase):
                     self.assertNotEqual(proc.returncode, 0)
                     self.assertIn(b'timed out', err.lower())
                     self.assertEqual((run / 'current').read_text().strip(), old)
-                self.assertEqual(bytes(received), b'\rroot\rsecret\r/sbin/reboot\r')
+                self.assertEqual(bytes(received), b'\rroot\rsecret\rstty size\r/sbin/reboot\r')
                 monitor.close()
                 guest.close()
             finally:

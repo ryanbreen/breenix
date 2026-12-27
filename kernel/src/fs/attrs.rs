@@ -85,14 +85,25 @@ impl MountFlags {
     }
 
     /// The option list `/proc/mounts` shows, `rw` or `ro` first.
-    pub fn options(&self) -> alloc::string::String {
-        let mut text = alloc::string::String::from(if self.read_only { "ro" } else { "rw" });
-        for (set, name) in [(self.nosuid, ",nosuid"), (self.nodev, ",nodev"), (self.noexec, ",noexec")] {
-            if set {
-                text.push_str(name);
-            }
+    pub const fn options(&self) -> &'static str {
+        match (self.read_only, self.nosuid, self.nodev, self.noexec) {
+            (false, false, false, false) => "rw",
+            (false, false, false, true) => "rw,noexec",
+            (false, false, true, false) => "rw,nodev",
+            (false, false, true, true) => "rw,nodev,noexec",
+            (false, true, false, false) => "rw,nosuid",
+            (false, true, false, true) => "rw,nosuid,noexec",
+            (false, true, true, false) => "rw,nosuid,nodev",
+            (false, true, true, true) => "rw,nosuid,nodev,noexec",
+            (true, false, false, false) => "ro",
+            (true, false, false, true) => "ro,noexec",
+            (true, false, true, false) => "ro,nodev",
+            (true, false, true, true) => "ro,nodev,noexec",
+            (true, true, false, false) => "ro,nosuid",
+            (true, true, false, true) => "ro,nosuid,noexec",
+            (true, true, true, false) => "ro,nosuid,nodev",
+            (true, true, true, true) => "ro,nosuid,nodev,noexec",
         }
-        text
     }
 }
 

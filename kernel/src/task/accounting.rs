@@ -99,6 +99,15 @@ pub fn decay(old: [u64; 3], active: u64) -> [u64; 3] {
             >> 32) as u64
     })
 }
+/// When the load is sampled for the `n`th time, in monotonic nanoseconds: once in each five
+/// seconds, at a place in them that moves by the golden ratio and so keeps step with nothing.
+/// Samples at equal distances would always meet, or always miss, a thread that a timer wakes
+/// at round times.
+pub fn sample_at(n: u64) -> u64 {
+    const PERIOD: u64 = 5_000_000_000;
+    let place = n.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    n * PERIOD + ((u128::from(place) * u128::from(PERIOD)) >> 64) as u64
+}
 pub fn hundredths(q: u64) -> u64 {
     (q * 100 + ONE / 2) / ONE
 }

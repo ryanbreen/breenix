@@ -9,5 +9,8 @@ license = "GPL-2.0-only"
 [lib]
 doctest = false
 
+[dependencies]
+spin = "0.9"
+
 [target.'cfg(target_arch = "x86_64")'.dependencies]
 x86_64 = { version = "=0.15.4", default-features = false }

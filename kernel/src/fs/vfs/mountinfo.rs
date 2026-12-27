@@ -59,6 +59,21 @@ pub const fn device_numbers(dev: u64) -> (u64, u64) {
     )
 }
 
+/// Text that reports a failed allocation as an error.
+#[derive(Default)]
+pub struct Text(pub Vec<u8>);
+
+impl core::fmt::Write for Text {
+    fn write_str(&mut self, part: &str) -> core::fmt::Result {
+        text(&mut self.0, part.as_bytes()).map_err(|_| core::fmt::Error)
+    }
+}
+
+/// The error of a refused allocation, or of a `Text` that could not grow.
+pub fn out_of_memory<E>(_: E) -> Errno {
+    Errno(ENOMEM)
+}
+
 fn text(out: &mut Vec<u8>, bytes: &[u8]) -> Result<(), Errno> {
     out.try_reserve(bytes.len()).map_err(|_| Errno(ENOMEM))?;
     out.extend_from_slice(bytes);

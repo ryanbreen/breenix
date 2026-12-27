@@ -19,7 +19,7 @@ pub(super) fn uptime() -> Result<String, i32> {
 }
 pub(super) fn loadavg() -> Result<String, i32> {
     let mut out = Text::default();
-    let tasks = scheduler::task_counts();
+    let tasks = scheduler::task_counts(Default::default());
     accounting::load_line(
         &mut out,
         usage::loads(),
@@ -59,7 +59,7 @@ pub(super) fn stat() -> Result<String, i32> {
     let (real, nanos) = crate::time::get_real_time_ns();
     let (up, frac) = crate::time::get_monotonic_time_ns();
     let boot = real - up as i64 - i64::from(nanos < frac as i64);
-    let tasks = scheduler::task_counts();
+    let tasks = scheduler::task_counts(Default::default());
     writeln!(
         out,
         "ctxt {}\nbtime {boot}\nprocesses {}\nprocs_running {}\nprocs_blocked {}",

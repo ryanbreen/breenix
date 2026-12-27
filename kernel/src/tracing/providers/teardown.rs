@@ -2096,7 +2096,7 @@ pub fn fork_exit_defer_reclaim_pairing_test() -> crate::test_framework::registry
         let Some(manager) = manager_guard.as_mut() else {
             return TestResult::Fail("process manager unavailable for parent insert");
         };
-        manager.insert_process(parent_pid, parent_process);
+        manager.insert_test_process(parent_pid, parent_process);
     };
 
     #[cfg(target_arch = "aarch64")]
@@ -2712,7 +2712,7 @@ pub fn tombstone_join_oracle_test() -> crate::test_framework::registry::TestResu
             alloc::string::String::from(name),
             VirtAddr::new(0x0040_0000),
         );
-        manager.insert_process(pid, process);
+        manager.insert_test_process(pid, process);
         let Some(row) = manager.get_process_mut(pid) else {
             return Err("tombstone join fixture row disappeared after insert");
         };
@@ -2978,7 +2978,7 @@ pub fn exec_supersede_cohort_test() -> crate::test_framework::registry::TestResu
         let Some(manager) = manager_guard.as_mut() else {
             return TestResult::Fail("process manager unavailable for exec cohort parent insert");
         };
-        manager.insert_process(parent_pid, parent_process);
+        manager.insert_test_process(parent_pid, parent_process);
     }
 
     // #573 production-path arm: the real x86 exec bodies must release a
@@ -3921,7 +3921,7 @@ pub fn exec_detach_oracle_test() -> crate::test_framework::registry::TestResult 
                     "process manager unavailable for exec detach member insert",
                 );
             };
-            manager.insert_process(member_pid, member);
+            manager.insert_test_process(member_pid, member);
         }
         bodies += 1;
 
@@ -3985,7 +3985,7 @@ pub fn exec_detach_oracle_test() -> crate::test_framework::registry::TestResult 
                     "process manager unavailable for exec detach sibling insert",
                 );
             };
-            manager.insert_process(sibling_pid, sibling);
+            manager.insert_test_process(sibling_pid, sibling);
         }
         let waited_exec = {
             let mut manager_guard = crate::process::manager();
@@ -4233,7 +4233,7 @@ pub fn exec_detach_oracle_test() -> crate::test_framework::registry::TestResult 
                     "process manager unavailable for exec detach sharer insert",
                 );
             };
-            manager.insert_process(sharer_pid, sharer);
+            manager.insert_test_process(sharer_pid, sharer);
         }
         let shared_exec = {
             let mut manager_guard = crate::process::manager();
@@ -5124,7 +5124,7 @@ pub fn clone_admission_oracle_test() -> crate::test_framework::registry::TestRes
             "clone_admission_a_main",
             crate::task::thread::ThreadState::Ready,
         ));
-        manager.insert_process(row_a_pid, row_a);
+        manager.insert_test_process(row_a_pid, row_a);
         let live_admitted = manager.admit_clone_into(row_a_pid);
         if let Some(row_a) = manager.get_process_mut(row_a_pid) {
             row_a.terminate_minimal(0);
@@ -5206,7 +5206,7 @@ pub fn clone_admission_oracle_test() -> crate::test_framework::registry::TestRes
                 "process manager unavailable for clone admission row B insert",
             );
         };
-        manager.insert_process(row_b_pid, row_b);
+        manager.insert_test_process(row_b_pid, row_b);
     }
 
     for (pid, unavailable_reason, missing_reason) in [
@@ -5654,7 +5654,7 @@ pub fn init_designation_oracle_test() -> crate::test_framework::registry::TestRe
         if probe.as_u64() < crate::process::FIRST_ORDINARY_PID && first_failure.is_none() {
             first_failure = Some("init designation A3 ordinary PID used the reserved range");
         }
-        manager.insert_process(
+        manager.insert_test_process(
             probe,
             synthetic_row(probe, "init_oracle_a3", "init_oracle_a3_main"),
         );
@@ -5685,7 +5685,7 @@ pub fn init_designation_oracle_test() -> crate::test_framework::registry::TestRe
         let Some(manager) = manager_guard.as_mut() else {
             return TestResult::Fail("process manager unavailable for init designation A4");
         };
-        manager.insert_process(
+        manager.insert_test_process(
             reserved,
             synthetic_row(reserved, "init_oracle_a4", "init_oracle_a4_main"),
         );
@@ -5718,7 +5718,7 @@ pub fn init_designation_oracle_test() -> crate::test_framework::registry::TestRe
         let Some(manager) = manager_guard.as_mut() else {
             return TestResult::Fail("process manager unavailable for init designation A5");
         };
-        manager.insert_process(
+        manager.insert_test_process(
             reserved,
             synthetic_row(reserved, "init_oracle_a5", "init_oracle_a5_main"),
         );
@@ -5757,7 +5757,7 @@ pub fn init_designation_oracle_test() -> crate::test_framework::registry::TestRe
         let Some(manager) = manager_guard.as_mut() else {
             return TestResult::Fail("process manager unavailable for init designation A6");
         };
-        manager.insert_process(
+        manager.insert_test_process(
             reserved,
             synthetic_row(reserved, "init_oracle_a6", "init_oracle_a6_main"),
         );
@@ -5856,8 +5856,8 @@ pub fn init_designation_oracle_test() -> crate::test_framework::registry::TestRe
             "init_oracle_a8_child_main",
         );
         child.parent = Some(parent_pid);
-        manager.insert_process(parent_pid, parent);
-        manager.insert_process(child_pid, child);
+        manager.insert_test_process(parent_pid, parent);
+        manager.insert_test_process(child_pid, child);
         manager.settle_exit_children(parent_pid, true);
         if manager
             .get_process(parent_pid)
@@ -5929,8 +5929,8 @@ pub fn init_designation_oracle_test() -> crate::test_framework::registry::TestRe
             "init_oracle_a10_child_main",
         );
         child.parent = Some(parent2);
-        manager.insert_process(parent2, parent);
-        manager.insert_process(child2, child);
+        manager.insert_test_process(parent2, parent);
+        manager.insert_test_process(child2, child);
         manager.settle_exit_children(parent2, true);
         if !manager
             .get_process(parent2)
@@ -5956,7 +5956,7 @@ pub fn init_designation_oracle_test() -> crate::test_framework::registry::TestRe
             return TestResult::Fail("process manager unavailable for init designation A11");
         };
         let epoch_before = crate::task::process_task::boot_row_removal_epoch();
-        manager.insert_process(
+        manager.insert_test_process(
             reserved,
             crate::process::Process::new(
                 reserved,
@@ -6240,7 +6240,7 @@ pub fn init_group_refusal_oracle_test() -> crate::test_framework::registry::Test
         }
 
         // Install and publish a synthetic designated init row.
-        manager.insert_process(
+        manager.insert_test_process(
             reserved,
             synthetic_row(
                 reserved,
@@ -6276,7 +6276,7 @@ pub fn init_group_refusal_oracle_test() -> crate::test_framework::registry::Test
         ));
 
         // A2: ordinary and absent non-init groups remain admitted.
-        manager.insert_process(
+        manager.insert_test_process(
             other,
             synthetic_row(
                 other,
@@ -6952,7 +6952,7 @@ pub fn kernel_stack_ownership_oracle_test() -> crate::test_framework::registry::
                             {
                                 let mut manager_guard = crate::process::manager();
                                 if let Some(manager) = manager_guard.as_mut() {
-                                    manager.insert_process(parent_pid, parent_process);
+                                    manager.insert_test_process(parent_pid, parent_process);
                                 } else {
                                     note_failure(
                                         &mut first_failure,

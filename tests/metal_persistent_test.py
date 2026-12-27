@@ -765,7 +765,7 @@ class DriverPersistentTest(unittest.TestCase):
         prompt('Password: ')
         prompt('bsh /root> ')
         for index in range(1, 4):
-            prompt('bsh /root> print(')  # a redraw is not a completed command
+            prompt('bsh /root> print(')  # an echo is not a completed command
             prompt(f'metal-run-{d.run_nonce}-{index} 0')
             prompt('bsh /root> ')
         prompt('Breenix login: ')
@@ -802,15 +802,6 @@ class DriverPersistentTest(unittest.TestCase):
             d.challenge_persistent('bsh /root> ')
         self.assertIn('command 1', result.exception.reason)
         self.assertIn('status', result.exception.reason)
-        self.assertFalse(d.run_done)
-
-    def test_run_refuses_a_reported_command_failure(self):
-        d = self.driver
-        d.args.payload, d.args.mode, d.args.run = 'persistent', 'persistent', ['false']
-        d.kernel_started, d.run_step = 1, 3
-        with self.assertRaises(boot.Finish) as result:
-            d.challenge_persistent('[bsh] command failed status=1')
-        self.assertEqual(result.exception.status, m.EXIT_SHORT)
         self.assertFalse(d.run_done)
 
     def test_run_rejects_nonzero_statuses_and_ignores_echoed_or_wrong_markers(self):

@@ -23,31 +23,68 @@ def run_probe(code):
 
 class Sampling(unittest.TestCase):
     def test_idle_and_busy(self):
-        sample = function((ROOT / "task/usage.rs").read_text(), "pub fn sample(")
+        usage = (ROOT / "task/usage.rs").read_text()
         accounting = (ROOT / "task/accounting.rs").read_text()
+        production = [function(usage, name) for name in ("pub struct Tasks {", "impl Tasks {", "pub fn sample(")]
+        production += [function(accounting, name) for name in ("pub fn decay(", "pub fn sample_at(")]
         run_probe("""
-mod time { pub fn get_monotonic_time_ns() -> (u64,) { (3600,) } }
+#![allow(dead_code)]
+mod time {
+    pub static NOW: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
+    pub fn get_monotonic_time_ns() -> (u64, u64) { let now = *NOW.lock().unwrap(); (now / 1_000_000_000, now % 1_000_000_000) }
+}
+mod thread {
+    use std::sync::atomic::AtomicU64;
+    #[derive(Clone, Copy)]
+    pub enum ThreadState { Terminated, Running, Ready, BlockedOnIO, BlockedOnTimer }
+    pub struct Usage { pub timer_woken: AtomicU64 }
+    pub struct Signals { pub usage: Usage }
+    pub struct Thread { pub state: ThreadState, pub uninterruptible_io: bool, pub signals: Signals }
+    impl Thread {
+        pub const fn new(state: ThreadState, uninterruptible_io: bool, woken: u64) -> Self {
+            Self { state, uninterruptible_io, signals: Signals { usage: Usage { timer_woken: AtomicU64::new(woken) } } }
+        }
+    }
+    // The last interrupt of the sampler's CPU, which woke the sampler.
+    pub const WOKEN: u64 = 3_600_000_000_000;
+    pub static SAMPLER: Thread = Thread::new(ThreadState::Running, false, WOKEN);
+    pub fn current_thread_signals() -> Option<&'static Signals> { Some(&SAMPLER.signals) }
+}
 mod scheduler {
-    pub struct Tasks { pub running: u64, pub blocked: u64 }
-    pub fn task_counts() -> Tasks {
-        Tasks { running: 1 + super::EXTRA.load(std::sync::atomic::Ordering::Relaxed), blocked: 0 }
+    use super::thread::{Thread, SAMPLER};
+    pub static OTHERS: std::sync::Mutex<Vec<Thread>> = std::sync::Mutex::new(Vec::new());
+    pub fn task_counts(mut counts: super::usage::Tasks) -> super::usage::Tasks {
+        counts.count(&SAMPLER);
+        for thread in OTHERS.lock().unwrap().iter() { counts.count(thread); }
+        counts
     }
 }
-static EXTRA: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 mod usage {
+    use std::sync::{Mutex, atomic::Ordering::Relaxed};
     pub const ONE: u64 = 1 << 16;
-    use std::sync::Mutex;
     static LOAD: Mutex<[u64; 3]> = Mutex::new([0; 3]);
     pub fn loads() -> [u64; 3] { *LOAD.lock().unwrap() }
-""" + function(accounting, "pub fn decay(")
-        + sample.replace("LOAD.lock()", "LOAD.lock().unwrap()") + """
+    #[derive(Default)]
+""" + "\n".join(production).replace("LOAD.lock()", "LOAD.lock().unwrap()") + """
 }
 fn main() {
-    usage::sample(&mut 5);
+    use thread::{Thread, ThreadState::*, WOKEN};
+    let at = |ns| *time::NOW.lock().unwrap() = ns;
+    let (mut next, first) = (1, usage::sample_at(1));
+    at(first - 1);
+    assert_eq!(usage::sample(&mut next), first, "not due yet");
+    // What the sampler's own interrupt woke, a sleeper, and a waiting kernel thread are no load.
+    *scheduler::OTHERS.lock().unwrap() = vec![Thread::new(Ready, false, WOKEN), Thread::new(BlockedOnTimer, false, 5),
+        Thread::new(BlockedOnIO, false, 6)];
+    at(first);
+    assert_eq!(usage::sample(&mut next), usage::sample_at(2));
     assert_eq!(usage::loads(), [0; 3]);
-    EXTRA.store(2, std::sync::atomic::Ordering::Relaxed);
-    usage::sample(&mut 3600);
-    assert_eq!(usage::loads(), usage::decay([0; 3], 2));
+    // One woke on another CPU 800 microseconds before and computes, one never slept, and one waits for a disk.
+    scheduler::OTHERS.lock().unwrap().extend([Thread::new(Running, false, WOKEN - 800_000), Thread::new(Ready, false, 0),
+        Thread::new(BlockedOnIO, true, 9)]);
+    at(usage::sample_at(3));
+    assert_eq!(usage::sample(&mut next), usage::sample_at(4));
+    assert_eq!(usage::loads(), usage::decay(usage::decay([0; 3], 3), 3), "a late pass takes the samples it missed");
 }
 """)
 

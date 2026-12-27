@@ -84,6 +84,26 @@ def writable_mounts(before):
     return generations
 
 
+# What the service of refusal-recovery needs to spoil the power token when a shutdown stops it.
+REFUSE_ONCE = '/run/reboot-suite-refuse'
+
+
+def refusing_service(name, mark):
+    """A service that makes the power token invalid when it stops, once: the kernel accepts it when init asks
+    before the shutdown, and refuses it after the services and the sessions have ended."""
+    script = ("trap 'rm " + REFUSE_ONCE + " 2>/dev/null && chmod 600 /etc/breenix/power-token; exit 0' TERM; "
+              'echo ready; while :; do sleep 1; done')
+    return '# ' + mark + '\n[' + name + ']\ncommand = /bin/sh -c ' + shlex.quote(script) + '\nuser = root\nrestart = never\n'
+
+
+def refused_at_once(result, before, after):
+    """A refusal that is certain from the start reaches the caller, and no service has stopped for it."""
+    if result.returncode != 1 or 'the kernel refuses reboot' not in result.stderr:
+        raise ValueError('a certain refusal did not reach the caller')
+    if after['sshd']['state'] != 'running' or after['sshd']['starts'] != before['sshd']['starts']:
+        raise ValueError('a certain refusal stopped sshd')
+
+
 def run(api, args):
     cases = api['REBOOT']
     print('SUITE server START cases=' + str(len(cases)), flush=True)
@@ -150,13 +170,26 @@ def run(api, args):
                         raise ValueError('kernel did not refuse the unprivileged reboot call with EPERM')
                     probe.require(probe.ssh('echo still-running'), 'still-running')
                 elif name == 'refusal-recovery':
-                    # Refuse before the filesystem barrier using the real protected-file
-                    # validation, after the services and existing sessions have stopped.
-                    offset = len(read(current, 'serial.txt'))
-                    state = probe.ssh('cat /run/breenix/services')
-                    probe.require(state)
-                    _, before = api['parse_state'](state.stdout)
+                    def states():
+                        state = probe.ssh('cat /run/breenix/services')
+                        probe.require(state)
+                        return api['parse_state'](state.stdout)[1]
+                    # The real protected-file validation refuses, first before anything stops.
+                    before = states()
                     console.run('chmod 600 /etc/breenix/power-token')
+                    refused_at_once(probe.ssh('sudo -n /sbin/reboot'), before, states())
+                    console.run('chmod 400 /etc/breenix/power-token')
+                    # Then before the filesystem barrier, after the services and existing sessions have stopped.
+                    fixture = '/run/breenix/services.d/reboot-refuse'
+                    table = refusing_service('reboot-refuse', api['FIXTURE_MARK'])
+                    console.run('touch ' + REFUSE_ONCE)
+                    console.run('sh -c ' + shlex.quote('printf %b ' + shlex.quote(table.replace('\n', r'\n')) + ' > ' + fixture))
+                    console.run('svc reload')
+                    deadline = time.monotonic() + 15
+                    while states().get('reboot-refuse', {}).get('state') != 'running':
+                        if time.monotonic() >= deadline: raise ValueError('the refusing service never started')
+                        time.sleep(.2)
+                    offset = len(read(current, 'serial.txt'))
                     console.logout()
                     # The operator's wheel rule needs no password (#3196).
                     request = api['PowerRequest'](probe, 'reboot')
@@ -172,11 +205,10 @@ def run(api, args):
                     console = connect()
                     console.run('chmod 400 /etc/breenix/power-token')
                     probe.require(probe.ssh('echo refusal-reconnected'), 'refusal-reconnected')
-                    state = probe.ssh('cat /run/breenix/services')
-                    probe.require(state)
-                    _, after = api['parse_state'](state.stdout)
+                    after = states()
                     if after['sshd']['state'] != 'running' or after['sshd']['starts'] <= before['sshd']['starts']:
                         raise ValueError('refusal did not restart sshd')
+                    console.run('rm ' + fixture)
                     console.run('svc reload')
                     records['refusalRecovery'] = dict(serial=read(current, 'serial.txt')[offset:], before=before, after=after)
                 elif name == 'panic-reset':
@@ -284,7 +316,9 @@ def run(api, args):
                     current = machine.start_persistent()
                     console = connect()
                 if name == 'refusal-recovery':
+                    console.run('rm -f ' + REFUSE_ONCE + ' /run/breenix/services.d/reboot-refuse')
                     console.run('chmod 400 /etc/breenix/power-token')
+                    console.run('svc reload')
                 for root, home, fixture in resources:
                     console.run('sh -c ' + shlex.quote('rm -f ' + fixture + '; svc reload'))
                     # Inspect the two fixture services after reload requested their removal.

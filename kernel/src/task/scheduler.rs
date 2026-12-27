@@ -7282,6 +7282,7 @@ impl Scheduler {
                     thread.state = ThreadState::Ready;
                     WAKE_SITE_TIMER.fetch_add(1, Ordering::Relaxed);
                     record_ready_site(tid, READY_SITE_TIMER);
+                    thread.signals.usage.timer_woken.store(now_ns, Ordering::Relaxed);
                     ENQUEUE_DEFERRED.fetch_add(1, Ordering::Relaxed);
                     thread.wake_time_ns = None;
                     if !was_blocked_on_io {
@@ -7328,6 +7329,7 @@ impl Scheduler {
                 thread.state = ThreadState::Ready;
                 WAKE_SITE_TIMER.fetch_add(1, Ordering::Relaxed);
                 record_ready_site(tid, READY_SITE_TIMER);
+                thread.signals.usage.timer_woken.store(now_ns, Ordering::Relaxed);
                 thread.wake_time_ns = None;
 
                 // Timer-driven I/O wakeups resume back into wait_timeout() so
@@ -12016,8 +12018,7 @@ pub fn nudge_retirement_grace_for_test() {
 }
 
 /// proc_stat(5) and proc_loadavg(5) exclude the idle tasks.
-pub(crate) fn task_counts() -> super::usage::Tasks {
-    let mut counts = super::usage::Tasks::default();
+pub(crate) fn task_counts(mut counts: super::usage::Tasks) -> super::usage::Tasks {
     #[cfg(target_arch = "x86_64")]
     if rq_live() {
         let mut idle = [0; MAX_CPUS];

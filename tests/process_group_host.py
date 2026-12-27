@@ -24,7 +24,7 @@ methods = "\n".join(item(manager, "fn " + name + "(") for name in (
 )).replace("super::credentials::", "credentials::")
 row_map = "\n".join(item(manager, signature) for signature in (
     "trait ProcessRowMap", "impl ProcessRowMap for",
-))
+)).replace("Rows<", "BTreeMap<")
 change = item(handlers, "fn change_credentials(")
 signals = (ROOT / "kernel/src/syscall/signal.rs").read_text()
 survivors = "\n".join(item(signals, signature) for signature in (
