@@ -59,6 +59,8 @@ pub fn irq_source_label(source: usize) -> (&'static str, &'static str) {
         "virtio-tablet"
     } else if crate::drivers::virtio::sound_mmio::irq() == Some(id) {
         "virtio-sound"
+    } else if crate::drivers::virtio::serial_mmio::irq() == Some(id) {
+        "virtio-serial"
     } else if crate::drivers::xhci::get_irq() == Some(id) {
         "xhci"
     } else if crate::gpu::irq() == Some(id) {
@@ -2647,6 +2649,10 @@ fn dispatch_irq_action(irq_id: u32, frame: *const Aarch64ExceptionFrame) {
                 if irq_id == sound_irq {
                     crate::drivers::virtio::sound_mmio::handle_interrupt();
                 }
+            }
+            // VirtIO serial port MMIO interrupt dispatch
+            if crate::drivers::virtio::serial_mmio::irq() == Some(irq_id) {
+                crate::drivers::virtio::serial_mmio::handle_interrupt();
             }
             // XHCI USB interrupt dispatch
             if let Some(xhci_irq) = crate::drivers::xhci::get_irq() {

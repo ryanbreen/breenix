@@ -2783,13 +2783,18 @@ fn handle_devfs_open(
         let Some(admission) = devfs::seat::admit(&cred) else { return SyscallResult::Err(13) }; // EACCES
         return open_input(Some(false), Some(admission), flags, namespace_node, reserved, None);
     }
-    // Sound is the seat's too. An assignment since the admission silences the
-    // voice as one after the open does.
+    // Sound and the host's clipboard are the seat's too. An assignment since the
+    // admission ends their use as one after the open does.
     #[cfg(target_arch = "aarch64")]
-    if device.device_type == devfs::DeviceType::Sound {
+    if matches!(device.device_type, devfs::DeviceType::Sound | devfs::DeviceType::HostClipboard) {
         let Some(admission) = devfs::seat::admit(&cred) else { return SyscallResult::Err(13) }; // EACCES
         if flags & O_DIRECTORY != 0 { return SyscallResult::Err(super::errno::ENOTDIR as u64); }
-        return match crate::sound::File::open(admission) {
+        let opened = if device.device_type == devfs::DeviceType::Sound {
+            crate::sound::File::open(admission)
+        } else {
+            devfs::host_clipboard::File::open(admission)
+        };
+        return match opened {
             Ok(object) => install_object(object, flags, namespace_node, reserved),
             Err(e) => SyscallResult::Err(e),
         };

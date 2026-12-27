@@ -227,6 +227,9 @@ name = "bsh_startup"
 name = "bterm_exit_row"
 
 [[test]]
+name = "bterm_paste"
+
+[[test]]
 name = "bterm_selection"
 
 [[test]]
@@ -246,6 +249,9 @@ name = "bwm_clipboard"
 
 [[test]]
 name = "bwm_clipboard_server"
+
+[[test]]
+name = "bwm_host_clipboard"
 
 [[test]]
 name = "bwm_clock_wake"

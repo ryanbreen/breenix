@@ -750,7 +750,7 @@ if [ "$BREENFS_DIAGNOSTIC" -eq 1 ]; then
         --serial "$SERIAL_LOG" --disk "$WRITABLE" --tools-dir "$BREENFS_TOOLS_TARGET/release" \
         --gate-timeout "$GATE_TIMEOUT" --profile "$QEMU_PROFILE" -- \
         python3 "$ROOT/scripts/qemu-arm64.py" "$QEMU" -rtc base=utc "${QEMU_PROFILE_ARGS[@]}" \
-        -m "$GUEST_MEMORY_MIB" -smp "$CPUS" -kernel "$KERNEL" "${DISPLAY_ARGS[@]}" -no-reboot \
+        -m "$GUEST_MEMORY_MIB" -smp "$CPUS" -kernel "$KERNEL" -name "Test: filesystem suite with power cuts" "${DISPLAY_ARGS[@]}" -no-reboot \
         -fw_cfg name=opt/breenix/mode,string=suite -fw_cfg name=opt/breenix/suite,string=filesystem \
         -device virtio-gpu-device -device virtio-rng-device \
         -device virtio-net-device,netdev=net0 -netdev "$NETDEV" <&3 &
@@ -879,6 +879,7 @@ fi
 if [ -n "$HOSTKEYS_SOCKET" ]; then
     QMP_ARGS+=(-qmp "unix:$HOSTKEYS_SOCKET,server=on,wait=off")
 fi
+WINDOW_NAME="Test: ${MILESTONE:-$MODE${SUITE:+ $SUITE}${PROGRAM:+ $PROGRAM}${ONLY:+ $ONLY}}"
 echo "==> Booting (serial: $SERIAL_LOG; Ctrl-A X quits)"
 [ -z "$QMP_SOCKET" ] || echo "==> QMP: $QMP_SOCKET (scripts/qmp-screendump.py $(printf '%q' "$QMP_SOCKET") out.png)"
 # Wait interruptibly and register the watcher so a signal to this script also
@@ -914,7 +915,7 @@ fi
 python3 "$ROOT/scripts/watch-qemu.py" ${WATCH_READY_ARGS[@]+"${WATCH_READY_ARGS[@]}"} --serial "$SERIAL_LOG" --mode "$WATCH_MODE" \
     --suite "$SUITE" --case "$ONLY" --idle-exit "$IDLE_EXIT" --gate-timeout "$GATE_TIMEOUT" --disk "$WRITABLE" -- python3 "$ROOT/scripts/qemu-arm64.py" "$QEMU" \
     -rtc base=utc "${QEMU_PROFILE_ARGS[@]}" -m "$GUEST_MEMORY_MIB" -smp "$CPUS" \
-    -kernel "$KERNEL" \
+    -kernel "$KERNEL" -name "${WINDOW_NAME//,/,,}" \
     "${DISPLAY_ARGS[@]}" -no-reboot \
     ${MODE_ARGS[@]+"${MODE_ARGS[@]}"} \
     ${MODE_ARGS_CAPTURE[@]+"${MODE_ARGS_CAPTURE[@]}"} \

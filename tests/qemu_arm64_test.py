@@ -15,6 +15,16 @@ LAUNCHER = ROOT / "scripts/qemu-arm64.py"
 command = runpy.run_path(str(LAUNCHER))["command"]
 default_accelerator = runpy.run_path(str(LAUNCHER))["default_accelerator"]
 sound = runpy.run_path(str(LAUNCHER))["sound"]
+title = runpy.run_path(str(LAUNCHER))["title"]
+
+
+class TitleTests(unittest.TestCase):
+    def test_a_window_without_a_name_says_that_it_is_a_test(self):
+        window = ["-kernel", "/a/kernel,new", "-display", "cocoa,gl=es"]
+        self.assertEqual(title(window), ["-name", "Test: kernel,,new"])
+        for arguments in (["-name", "Breenix", *window], ["-display", "none"], ["-nographic"]):
+            with self.subTest(arguments=arguments):
+                self.assertEqual(title(arguments), [])
 
 
 class SoundTests(unittest.TestCase):

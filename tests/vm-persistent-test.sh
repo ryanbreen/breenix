@@ -147,6 +147,8 @@ args = (root / 'qemu-args').read_text().splitlines()
 settings = [args[i + 1] for i, arg in enumerate(args[:-1]) if arg == '-fw_cfg']
 assert settings == [f'name=opt/breenix/mode,string={mode}'], args
 assert 'i6300esb' in args and 'watchdog=reset' in args
+assert args[args.index('-name') + 1] == f'Test: persistent VM boot {mode}', args
+assert not any('vdagent' in arg for arg in args), args
 # QEMU assigns virtio-mmio buses backwards; root must enumerate before home.
 assert args.index('virtio-blk-device,drive=home') < args.index('virtio-blk-device,drive=ext2'), args
 if sys.platform == 'darwin':
@@ -171,7 +173,8 @@ done
 rm -f "$fixture/qemu-args"
 if boot_fixture --mode desktop --memory-mib 4096 > /dev/null 2>&1; then fail 'a suite run chose its memory'; fi
 if boot_fixture --mode desktop --collab-port 17890 > /dev/null 2>&1; then fail 'a suite run opened a collaboration port'; fi
-[ ! -e "$fixture/qemu-args" ] || fail 'a refused memory size or collaboration port reached QEMU'
+if boot_fixture --mode desktop --share-clipboard > /dev/null 2>&1; then fail "a suite run shared the Mac's clipboard"; fi
+[ ! -e "$fixture/qemu-args" ] || fail 'a refused memory size, collaboration port, or clipboard reached QEMU'
 mv "$fixture/run/.breenix-vm-persistent" "$fixture/run/.breenix-vm-keep"
 port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
 boot_fixture --mode desktop --memory-mib 4096 --ssh-port "$port" || fail 'kept run did not boot'
@@ -181,6 +184,15 @@ grep -qx 4096 "$fixture/qemu-args" && grep -qx "user,id=net0,hostfwd=tcp:127.0.0
 boot_fixture --mode desktop --ssh-port "$port" --collab-port 17890 || fail 'kept run with a collaboration port did not boot'
 grep -qx "user,id=net0,hostfwd=tcp:127.0.0.1:$port-:22,hostfwd=tcp:0.0.0.0:17890-:7890" "$fixture/qemu-args" \
     || fail 'the collaboration port was not forwarded to the guest'
+boot_fixture --mode desktop --title Breenix --share-clipboard || fail 'kept run with the clipboard did not boot'
+python3 - "$fixture/qemu-args" <<'PY'
+import sys
+args = open(sys.argv[1]).read().splitlines()
+assert args[args.index('-name') + 1] == 'Breenix', args
+assert 'virtserialport,chardev=clipboard,name=com.redhat.spice.0' in args, args
+# The last device has the lowest address, where the kernel looks for its root disk.
+assert args.index('virtio-serial-device,max_ports=2') < args.index('virtio-blk-device,drive=home'), args
+PY
 # A tools tree sent to another Mac records its named commit and changes no setting there (DEV-646).
 rm -f "$fixture/defaults-calls"
 printf 'sent-commit\n' > "$fixture/.breenix-commit"

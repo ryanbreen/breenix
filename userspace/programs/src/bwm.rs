@@ -107,6 +107,8 @@ mod clipboard;
 mod clipboard_server;
 #[path = "bwm/clipboard_socket.rs"]
 mod clipboard_socket;
+#[path = "bwm/host_clipboard.rs"]
+mod host_clipboard;
 
 #[path = "bwm/drag.rs"]
 mod drag;
