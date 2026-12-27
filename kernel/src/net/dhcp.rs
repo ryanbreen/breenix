@@ -271,8 +271,10 @@ impl ClasslessRoutes {
             self.gateway = router;
             return;
         }
-        let mask = (u32::MAX << (32 - prefix)).to_be_bytes();
-        if let Some(route) = LeaseRoute::new(dst, mask, router) {
+        let mask = u32::MAX << (32 - prefix);
+        // RFC 3442: the bits of the destination outside its prefix count as zero.
+        let dst = (u32::from_be_bytes(dst) & mask).to_be_bytes();
+        if let Some(route) = LeaseRoute::new(dst, mask.to_be_bytes(), router) {
             if let Some(free) = self.routes.iter_mut().find(|slot| slot.is_none()) {
                 *free = Some(route);
             }
