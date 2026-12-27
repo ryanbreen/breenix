@@ -311,13 +311,15 @@ pub fn init() {
     }
 
     #[cfg(target_arch = "aarch64")]
-    {
-        if crate::drivers::virtio::sound_mmio::irq().is_some() {
-            devfs.devices.push(DeviceNode::new(DeviceType::Sound, 240, 4));
-        }
-        if crate::drivers::virtio::serial_mmio::irq().is_some() {
-            devfs.devices.push(DeviceNode::new(DeviceType::HostClipboard, 240, 5));
-        }
+    let (has_sound, has_host_clipboard) =
+        (crate::drivers::virtio::sound_mmio::irq().is_some(), crate::drivers::virtio::serial_mmio::irq().is_some());
+    #[cfg(not(target_arch = "aarch64"))]
+    let (has_sound, has_host_clipboard) = (false, false);
+    if has_sound {
+        devfs.devices.push(DeviceNode::new(DeviceType::Sound, 240, 4));
+    }
+    if has_host_clipboard {
+        devfs.devices.push(DeviceNode::new(DeviceType::HostClipboard, 240, 5));
     }
 
     #[cfg(target_arch = "aarch64")]
