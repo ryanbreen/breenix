@@ -7,6 +7,7 @@ use core::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
 use alloc::sync::Arc;
 
 use super::Thread;
+use crate::signal::ThreadSignals;
 use crate::task::{thread::ThreadWake, wake_inbox::WakeNode};
 
 const BUCKETS: usize = 1024;
@@ -28,18 +29,24 @@ impl Pin {
     }
 
     pub(super) fn lookup(&self, tid: u64) -> Option<(&WakeNode, usize)> {
-        // SAFETY: this pin defers reclamation of any record lookup can reach.
-        let wake = unsafe { find(tid).as_ref() }?;
+        let wake = self.record(find(tid))?;
         Some((&wake.node, wake.cpu.load(Ordering::Acquire)))
     }
 
     /// `tid`'s thread. The pin keeps it allocated: a thread is freed only
     /// once no pin is held (`unpinned`). Read only its atomics.
     pub(super) fn thread(&self, tid: u64) -> Option<&Thread> {
-        // SAFETY: this pin defers reclamation of any record lookup can reach,
-        // and of the thread that record names.
-        let wake = unsafe { find(tid).as_ref() }?;
-        // SAFETY: as above.
+        self.thread_of(self.record(find(tid))?)
+    }
+
+    fn record(&self, wake: *mut ThreadWake) -> Option<&ThreadWake> {
+        // SAFETY: the file's callers pass null or a link of the index, and this
+        // pin defers reclamation of any record they can reach.
+        unsafe { wake.as_ref() }
+    }
+
+    fn thread_of(&self, wake: &ThreadWake) -> Option<&Thread> {
+        // SAFETY: this pin defers reclamation of the thread the record names.
         unsafe { wake.thread.load(Ordering::Acquire).as_ref() }
     }
 
@@ -47,23 +54,36 @@ impl Pin {
         self.lookup(tid).map(|(_, cpu)| cpu)
     }
 
-    /// Timer membership is atomic; the pin keeps the record and thread alive
-    /// even if an exit unlinks either while a group is being walked.
-    pub(super) fn group_members(&self, group: usize) -> impl Iterator<Item = &ThreadWake> {
-        HEADS.iter().flat_map(|head| {
-            let mut next = head.load(Ordering::SeqCst);
-            core::iter::from_fn(move || {
-                // SAFETY: each link is reached under this reader pin.
-                let wake = unsafe { next.as_ref() }?;
-                next = wake.index_next.load(Ordering::SeqCst);
-                Some(wake)
-            })
-        }).filter(move |wake| {
-            wake.timer_group.load(Ordering::Acquire) == group
-                && !wake.terminated.load(Ordering::Acquire)
-        })
+    /// The signal state of the record's thread, if it receives the timers at
+    /// `group` and has not terminated. Membership is atomic; the pin keeps the
+    /// record and thread alive even if an exit unlinks either meanwhile.
+    fn signals_in(&self, group: usize, wake: &ThreadWake) -> Option<&ThreadSignals> {
+        if wake.timer_group.load(Ordering::Acquire) != group || wake.terminated.load(Ordering::Acquire) {
+            return None;
+        }
+        self.thread_of(wake).map(|thread| &*thread.signals)
     }
 
+    pub(super) fn member(&self, group: usize, tid: u64) -> Option<&ThreadSignals> {
+        self.signals_in(group, self.record(find(tid))?)
+    }
+
+    /// Each thread that receives the timers at `group`, with its signal state.
+    /// Returns how many entries of the index it read.
+    pub(super) fn each_of_group<'a>(&'a self, group: usize, mut f: impl FnMut(u64, &'a ThreadSignals)) -> usize {
+        let mut read = BUCKETS;
+        for head in &HEADS {
+            let mut next = head.load(Ordering::SeqCst);
+            while let Some(wake) = self.record(next) {
+                next = wake.index_next.load(Ordering::SeqCst);
+                read += 1;
+                if let Some(signals) = self.signals_in(group, wake) {
+                    f(wake.node.tid(), signals);
+                }
+            }
+        }
+        read
+    }
 }
 
 impl Drop for Pin {
@@ -116,6 +136,7 @@ pub(super) fn insert(thread: &mut Thread) {
     wake.index_next
         .store(head.load(Ordering::Relaxed), Ordering::Relaxed);
     head.store(Arc::as_ptr(wake).cast_mut(), Ordering::SeqCst);
+    thread.join_timers();
 }
 
 /// Caller is retiring the thread under the live scheduler lock. Keep its
@@ -188,5 +209,6 @@ pub(super) fn timer_group(thread: &Thread) -> usize {
 pub(super) fn publish_group(thread: &Thread) {
     if let Some(wake) = &thread.wake {
         wake.timer_group.store(timer_group(thread), Ordering::Release);
+        thread.join_timers();
     }
 }

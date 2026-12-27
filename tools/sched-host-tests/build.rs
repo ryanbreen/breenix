@@ -49,7 +49,7 @@ fn queue_operations(kernel: &Path, out: &Path) {
     let arm = read(&kernel.join("task/scheduler/rq/arm64.rs"));
     let scheduler = read(&kernel.join("task/scheduler.rs"));
     let mut code = String::new();
-    for signature in ["const RQ_HELD:", "const RQ_PEER_WORK:"] {
+    for signature in ["const RQ_HELD:", "const RQ_PEER_WORK:", "const EXPIRY_WORK:", "const WAKE_WORK:"] {
         code.push_str(item(&rq, signature, ";"));
         code.push('\n');
     }
@@ -167,9 +167,20 @@ fn queue_operations(kernel: &Path, out: &Path) {
     .unwrap();
 }
 
+/// What a pass takes of the threads that wait for the last pin, for ARM64.
+fn unlinked_threads(kernel: &Path, out: &Path) {
+    let scheduler = read(&kernel.join("task/scheduler.rs"));
+    let batch = item(&scheduler, "const FREED_BATCH:", ";");
+    let collect = item(&scheduler, "    fn collect_unlinked_threads(", "\n    }")
+        .replace("#[cfg(target_arch = \"x86_64\")]", "#[cfg(any())]")
+        .replace("#[cfg(target_arch = \"aarch64\")]", "");
+    fs::write(out.join("unlinked_threads.rs"), format!("{batch}\nimpl Scheduler {{\n{collect}\n}}\n")).unwrap();
+}
+
 fn main() {
     let kernel = PathBuf::from("../../kernel/src");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    unlinked_threads(&kernel, &out);
     let source = read(&kernel.join("arch_impl/aarch64/context_switch.rs"));
     inline_entry(&source, &out);
     queue_operations(&kernel, &out);
