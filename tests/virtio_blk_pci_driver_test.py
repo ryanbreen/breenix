@@ -47,6 +47,9 @@ class VirtioBlkPciDriver(unittest.TestCase):
     def test_a_broken_used_ring_wakes_range_and_chain_writers(self):
         self.run_case("broken_ring_wakes_writers")
 
+    def test_a_scsi_disk_loses_nothing_silently(self):
+        self.run_case("scsi_disk")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -12,11 +12,9 @@
 //! The queue address written to the device is the physical page number
 //! of the start of this region.
 
-use crate::memory::frame_allocator;
+use super::blk_queue::split_layout;
+use crate::memory::dma::DmaBuffer;
 use core::sync::atomic::{fence, Ordering};
-#[cfg(target_arch = "x86_64")]
-use x86_64::structures::paging::PhysFrame;
-use x86_64::PhysAddr;
 
 /// Descriptor flags
 pub mod desc_flags {
@@ -28,7 +26,16 @@ pub mod desc_flags {
 
 #[path = "queue_layout.rs"]
 mod layout;
-pub use layout::{VirtqAvail, VirtqDesc, VirtqUsed, VirtqUsedElem};
+pub use layout::{avail_entry, used_entry, VirtqAvail, VirtqDesc, VirtqUsed, VirtqUsedElem};
+
+/// The most descriptors used of a queue. A legacy device fixes the size of its
+/// queues, which can be thousands of entries (virtio 1.0, 4.1.5.1.3): the rings
+/// then have the device's size, and the descriptors past these stay unused.
+pub const MAX_DESCRIPTORS: u16 = super::blk_queue::MAX_DESCRIPTORS;
+/// The largest split queue (virtio 1.0, 2.4).
+const MAX_QUEUE_SIZE: u16 = 32768;
+/// The used ring of a legacy queue starts on a page boundary (2.4.2).
+const USED_ALIGN: usize = 4096;
 
 /// The free descriptors are a list through their own `next` fields, which the
 /// device does not read until a chain is offered. A chain is taken from the front
@@ -37,7 +44,7 @@ pub struct Virtqueue {
     desc: *mut VirtqDesc,
     avail: *mut VirtqAvail,
     used: *mut VirtqUsed,
-    phys_addr: u64,
+    memory: DmaBuffer,
     queue_size: u16,
     /// The first free descriptor, if `free_count` is not 0.
     free_head: u16,
@@ -46,151 +53,79 @@ pub struct Virtqueue {
     offered: u16,
     /// How many used entries were taken, modulo 2^16.
     taken: u16,
-    frames: [Option<PhysFrame>; 4],
-    num_frames: usize,
 }
 
 impl Virtqueue {
-    /// Calculate required pages for a queue of given size
-    fn required_pages(queue_size: u16) -> usize {
-        // Descriptor table size: queue_size * 16 bytes
-        let desc_size = (queue_size as usize) * 16;
-        // Available ring size: 4 + 2 * queue_size + 2 (for used_event)
-        let avail_size = 6 + 2 * (queue_size as usize);
-        // Used ring size: 4 + 8 * queue_size + 2 (for avail_event)
-        let used_size = 6 + 8 * (queue_size as usize);
-
-        // Available ring must be aligned to 2 bytes (naturally aligned)
-        // Used ring must be aligned to 4 bytes
-        let desc_avail_size = desc_size + avail_size;
-        // Align used ring to 4KB boundary for simplicity
-        let total_size = desc_avail_size + 4096 + used_size;
-
-        // Round up to pages
-        (total_size + 4095) / 4096
-    }
-
-    /// Allocate and initialize a new virtqueue
-    ///
-    /// # Arguments
-    /// * `queue_size` - Size of the queue (must be power of 2, max 256)
-    /// * `phys_offset` - Physical memory offset for virtual address calculation
-    ///
-    /// # Returns
-    /// Tuple of (Virtqueue, physical_address) on success
+    /// A queue of `queue_size` entries, a power of two, whose first
+    /// `MAX_DESCRIPTORS` descriptors at most are used.
     pub fn new(queue_size: u16) -> Result<Self, &'static str> {
-        if queue_size == 0 || queue_size > 256 || !queue_size.is_power_of_two() {
+        if queue_size > MAX_QUEUE_SIZE || !queue_size.is_power_of_two() {
             return Err("Invalid queue size");
         }
-
-        let num_pages = Self::required_pages(queue_size);
-        if num_pages > 4 {
-            return Err("Queue requires too many pages");
-        }
-
-        // Allocate contiguous physical frames
-        // IMPORTANT: VirtIO legacy requires physically contiguous memory for the queue.
         // The legacy queue address is a 32-bit page number (virtio 1.0,
         // 4.1.4.8), which reaches 16 TiB. The ring may be anywhere: a legacy
         // transport refuses a ring at or above 16 TiB when it writes the page
         // (`dma::queue_page_number`), and a modern one takes 64-bit addresses.
-        let ring = crate::memory::dma::alloc(num_pages * 4096, crate::memory::dma::Limit::Any)
+        let layout = split_layout(queue_size, USED_ALIGN);
+        let num_pages = layout.bytes.div_ceil(4096);
+        let memory = crate::memory::dma::alloc(num_pages * 4096, crate::memory::dma::Limit::Any)
             .ok_or("Failed to allocate contiguous frames for virtqueue")?;
-        let mut frames: [Option<PhysFrame>; 4] = [None; 4];
-        for (index, frame) in frames[..num_pages].iter_mut().enumerate() {
-            *frame = Some(PhysFrame::containing_address(PhysAddr::new(ring.phys() + 4096 * index as u64)));
-        }
-        let (_, phys_addr) = ring.leak();
-
-        log::debug!(
-            "VirtIO queue: Allocated {} pages starting at phys={:#x}",
-            num_pages,
-            phys_addr
-        );
-
-        // Get virtual addresses using physical memory offset
-        let phys_offset = crate::memory::physical_memory_offset();
-        let virt_base = phys_addr + phys_offset.as_u64();
-
-        // Calculate layout offsets per VirtIO legacy spec
-        // QEMU calculates: avail = desc + queue_size * 16
-        //                  used = ALIGN(avail + 4 + queue_size * 2, 4096)
-        // Note: The 4 bytes are for flags(2) + idx(2). The used_event field
-        // comes AFTER ring[queue_size], so we don't include it in alignment calc.
-        let desc_size = (queue_size as usize) * 16;
-        let avail_offset = desc_size;
-        // avail_size for alignment: flags(2) + idx(2) + ring[queue_size](2*n)
-        // NOT including used_event which comes after
-        let avail_size_for_align = 4 + 2 * (queue_size as usize);
-        // Used ring starts at next 4096-byte boundary after avail (per VIRTIO_PCI_VRING_ALIGN)
-        let used_offset = ((avail_offset + avail_size_for_align + 4095) / 4096) * 4096;
-
-        // Get pointers
-        let desc = virt_base as *mut VirtqDesc;
-        let avail = (virt_base + avail_offset as u64) as *mut VirtqAvail;
-        let used = (virt_base + used_offset as u64) as *mut VirtqUsed;
-
-        // Zero the memory
-        // Full avail size includes used_event at the end: flags(2) + idx(2) + ring(2*n) + used_event(2)
-        let avail_size_full = 6 + 2 * (queue_size as usize);
-        // Full used size includes avail_event at the end: flags(2) + idx(2) + ring(8*n) + avail_event(2)
-        let used_size_full = 6 + 8 * (queue_size as usize);
-        unsafe {
-            core::ptr::write_bytes(desc, 0, queue_size as usize);
-            core::ptr::write_bytes(avail as *mut u8, 0, avail_size_full);
-            core::ptr::write_bytes(used as *mut u8, 0, used_size_full);
-            for index in 1..queue_size {
+        let descriptors = queue_size.min(MAX_DESCRIPTORS);
+        let desc = memory.virt().cast::<VirtqDesc>();
+        // SAFETY: the parts lie in the zeroed run just allocated, and the device
+        // does not have the queue yet.
+        let (avail, used) = unsafe {
+            for index in 1..descriptors {
                 (*desc.add(index as usize - 1)).next = index;
             }
-        }
-
-        log::debug!(
-            "VirtIO queue: Layout - desc_offset=0, avail_offset={}, used_offset={}",
-            avail_offset,
-            used_offset
-        );
-        log::debug!(
-            "VirtIO queue: Pointers - desc={:p}, avail={:p}, used={:p}",
-            desc,
-            avail,
-            used
-        );
-
+            (memory.virt().add(layout.avail).cast(), memory.virt().add(layout.used).cast())
+        };
         Ok(Virtqueue {
             desc,
             avail,
             used,
-            phys_addr,
+            memory,
             queue_size,
             free_head: 0,
-            free_count: queue_size,
+            free_count: descriptors,
             offered: 0,
             taken: 0,
-            frames,
-            num_frames: num_pages,
         })
     }
 
     /// Free the queue's memory. The device must no longer use the queue: reset
     /// it, or write 0 as the queue's address, first.
     pub fn release(self) {
-        for frame in self.frames[..self.num_frames].iter().flatten() {
-            frame_allocator::deallocate_frame(*frame);
-        }
+        self.memory.free();
     }
 
     /// Get the physical address of the queue (for device configuration)
     pub fn phys_addr(&self) -> u64 {
-        self.phys_addr
+        self.memory.bus()
+    }
+
+    /// Ask the device not to interrupt when it returns buffers: a driver that
+    /// looks for them itself (virtio 1.0, 2.4.7). The device may still do so.
+    pub fn suppress_interrupts(&mut self) {
+        // SAFETY: only the driver writes the available ring.
+        unsafe { core::ptr::write_volatile(&raw mut (*self.avail).flags, 1) }
+    }
+
+    /// Whether the device wants to be told of the buffers just offered (2.4.9).
+    /// The index they were offered with is visible to it before this looks.
+    pub fn wants_notification(&self) -> bool {
+        fence(Ordering::SeqCst);
+        // SAFETY: the used ring stays mapped.
+        unsafe { core::ptr::read_volatile(&raw const (*self.used).flags) & 1 == 0 }
     }
 
     /// Physical addresses of the available and used rings for modern PCI.
     pub fn avail_phys_addr(&self) -> u64 {
-        self.phys_addr + (self.avail as u64 - self.desc as u64)
+        self.phys_addr() + (self.avail as u64 - self.desc as u64)
     }
 
     pub fn used_phys_addr(&self) -> u64 {
-        self.phys_addr + (self.used as u64 - self.desc as u64)
+        self.phys_addr() + (self.used as u64 - self.desc as u64)
     }
 
     /// The ring parts, for a driver that keeps its own chain bookkeeping
@@ -206,7 +141,7 @@ impl Virtqueue {
 
     /// Make the descriptors of a chain that `take_completed` returned free again.
     pub fn release_chain(&mut self, head: u16) {
-        if head >= self.queue_size {
+        if head >= self.queue_size.min(MAX_DESCRIPTORS) {
             return;
         }
         // SAFETY: `head` and each link name a descriptor of this queue, and the
@@ -259,12 +194,12 @@ impl Virtqueue {
         self.free_head = index;
         self.free_count -= buffers.len() as u16;
 
-        let slot = (self.offered % self.queue_size) as usize;
+        let slot = self.offered % self.queue_size;
         self.offered = self.offered.wrapping_add(1);
         // SAFETY: `slot` is below the queue size, and only the driver writes the
         // available ring.
         unsafe {
-            core::ptr::write_volatile(&raw mut (*self.avail).ring[slot], head);
+            core::ptr::write_volatile(avail_entry(self.avail, slot), head);
             // The device can use the entry as soon as it sees the index.
             fence(Ordering::Release);
             core::ptr::write_volatile(&raw mut (*self.avail).idx, self.offered);
@@ -280,71 +215,14 @@ impl Virtqueue {
             while self.taken != core::ptr::read_volatile(&raw const (*self.used).idx) {
                 // The entries below the index are read after it (virtio 1.0, 2.4.14).
                 fence(Ordering::Acquire);
-                let slot = (self.taken % self.queue_size) as usize;
-                let entry = core::ptr::read_volatile(&raw const (*self.used).ring[slot]);
+                let entry = core::ptr::read_volatile(used_entry(self.used, self.taken % self.queue_size));
                 self.taken = self.taken.wrapping_add(1);
-                if entry.id < u32::from(self.queue_size) {
+                if entry.id < u32::from(self.queue_size.min(MAX_DESCRIPTORS)) {
                     return Some((entry.id as u16, entry.len));
                 }
             }
         }
         None
-    }
-
-    /// Debug: get current used ring idx from device
-    pub fn debug_used_idx(&self) -> u16 {
-        fence(Ordering::SeqCst);
-        unsafe { core::ptr::read_volatile(&(*self.used).idx) }
-    }
-
-    /// Debug: dump descriptor chain starting at head
-    #[allow(dead_code)] // Debug utility for diagnosing virtqueue issues
-    pub fn debug_dump_chain(&self, mut head: u16) {
-        let mut i = 0;
-        loop {
-            // Use volatile reads to see what device would see
-            unsafe {
-                let desc = self.desc.add(head as usize);
-                let addr = core::ptr::read_volatile(&(*desc).addr);
-                let len = core::ptr::read_volatile(&(*desc).len);
-                let flags = core::ptr::read_volatile(&(*desc).flags);
-                let next = core::ptr::read_volatile(&(*desc).next);
-                log::debug!(
-                    "  desc[{}]: addr={:#x} len={} flags={:#x} next={}",
-                    head,
-                    addr,
-                    len,
-                    flags,
-                    next
-                );
-                if flags & desc_flags::NEXT == 0 || i > 10 {
-                    break;
-                }
-                head = next;
-            }
-            i += 1;
-        }
-        // Dump avail ring state using volatile reads
-        unsafe {
-            let flags = core::ptr::read_volatile(&(*self.avail).flags);
-            let idx = core::ptr::read_volatile(&(*self.avail).idx);
-            let ring0 = core::ptr::read_volatile(&(*self.avail).ring[0]);
-            log::debug!(
-                "  avail: flags={:#x} idx={} ring[0]={} queue_phys={:#x}",
-                flags,
-                idx,
-                ring0,
-                self.phys_addr
-            );
-            // Also show used ring state
-            let used_flags = core::ptr::read_volatile(&(*self.used).flags);
-            let used_idx = core::ptr::read_volatile(&(*self.used).idx);
-            log::debug!(
-                "  used: flags={:#x} idx={}",
-                used_flags,
-                used_idx
-            );
-        }
     }
 }
 

@@ -76,14 +76,34 @@ fn read_byte() -> u8 {
 /// Whether the fw_cfg device is there to read. ARM64 callers check
 /// `platform_config::is_qemu()` first; on x86-64 the signature says.
 #[cfg(target_arch = "aarch64")]
-fn present() -> bool {
+fn answers() -> bool {
     true
 }
 
-/// Whether the machine is QEMU: its fw_cfg device answers with the "QEMU"
-/// signature (the console rule in `serial` keys on it).
+/// Whether the machine is QEMU: its fw_cfg device answers, and does not say that
+/// the machine stands in for another one. With `opt/breenix/stand-in` the kernel
+/// does all that it does on a machine of its own (the log's port, DHCP, the write
+/// fence, the timers), so a disk made for such a machine is tried as it will run.
 #[cfg(target_arch = "x86_64")]
 pub fn present() -> bool {
+    use core::sync::atomic::{AtomicU8, Ordering};
+    const UNKNOWN: u8 = 0;
+    const NO: u8 = 1;
+    const YES: u8 = 2;
+    static QEMU: AtomicU8 = AtomicU8::new(UNKNOWN);
+    match QEMU.load(Ordering::Relaxed) {
+        UNKNOWN => {
+            let qemu = answers() && read_file("opt/breenix/stand-in", &mut []) == 0;
+            QEMU.store(if qemu { YES } else { NO }, Ordering::Relaxed);
+            qemu
+        }
+        known => known == YES,
+    }
+}
+
+/// Whether the fw_cfg device answers with the "QEMU" signature.
+#[cfg(target_arch = "x86_64")]
+fn answers() -> bool {
     select(FW_CFG_SIGNATURE);
     let mut signature = [0u8; 4];
     read_bytes(&mut signature);
@@ -117,7 +137,7 @@ pub fn read_file(name: &str, buf: &mut [u8]) -> usize {
     // Selector and byte cursor are shared by all CPUs for the whole transaction.
     static TRANSACTION: spin::Mutex<()> = spin::Mutex::new(());
     let _transaction = TRANSACTION.lock();
-    if !present() {
+    if !answers() {
         return 0;
     }
     // Select the file directory

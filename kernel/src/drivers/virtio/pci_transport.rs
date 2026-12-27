@@ -83,6 +83,7 @@ pub mod device_id {
     pub const BLOCK: u32 = 2;
     pub const CONSOLE: u32 = 3;
     pub const ENTROPY: u32 = 4;
+    pub const SCSI: u32 = 8;
     pub const GPU: u32 = 16;
     pub const INPUT: u32 = 18;
     pub const SOUND: u32 = 25;
@@ -795,6 +796,7 @@ fn pci_device_id_to_virtio(dev: &PciDevice) -> u32 {
         0x1000 => device_id::NETWORK,
         0x1001 => device_id::BLOCK,
         0x1003 => device_id::CONSOLE,
+        0x1004 => device_id::SCSI,
         0x1005 => device_id::ENTROPY,
         0x1019 => device_id::SOUND,
         _ => 0, // Unknown
@@ -828,6 +830,7 @@ pub fn device_type_name(device_id: u32) -> &'static str {
         device_id::BLOCK => "block",
         device_id::CONSOLE => "console",
         device_id::ENTROPY => "entropy",
+        device_id::SCSI => "SCSI host",
         device_id::GPU => "GPU",
         device_id::INPUT => "input",
         device_id::SOUND => "sound",

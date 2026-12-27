@@ -2,66 +2,33 @@
 // the host's, with a physical address equal to its virtual one.
 #![allow(dead_code)]
 
-extern crate self as log;
-extern crate self as x86_64;
-
-#[macro_export]
-macro_rules! debug {
-    ($($arg:tt)*) => { let _ = format_args!($($arg)*); };
-}
-
+mod blk_queue;
 mod queue;
 
-#[derive(Clone, Copy)]
-pub struct PhysAddr(u64);
-impl PhysAddr {
-    pub fn new(address: u64) -> Self {
-        Self(address)
-    }
-    pub fn as_u64(self) -> u64 {
-        self.0
-    }
-}
-pub mod structures {
-    pub mod paging {
-        #[derive(Clone, Copy)]
-        pub struct PhysFrame(crate::PhysAddr);
-        impl PhysFrame {
-            pub fn containing_address(address: crate::PhysAddr) -> Self {
-                Self(address)
-            }
-        }
-    }
-}
 mod memory {
-    pub fn physical_memory_offset() -> crate::PhysAddr {
-        crate::PhysAddr::new(0)
-    }
-    pub mod frame_allocator {
-        pub fn deallocate_frame(_: crate::structures::paging::PhysFrame) {}
-    }
     pub mod dma {
         pub enum Limit {
             Any,
         }
-        pub struct Run(*mut u8);
-        pub fn alloc(bytes: usize, _: Limit) -> Option<Run> {
+        pub struct DmaBuffer(*mut u8);
+        pub fn alloc(bytes: usize, _: Limit) -> Option<DmaBuffer> {
             let layout = std::alloc::Layout::from_size_align(bytes, 4096).unwrap();
             // SAFETY: the size is not 0. The tests leak the memory.
-            Some(Run(unsafe { std::alloc::alloc(layout) }))
+            Some(DmaBuffer(unsafe { std::alloc::alloc_zeroed(layout) }))
         }
-        impl Run {
-            pub fn phys(&self) -> u64 {
+        impl DmaBuffer {
+            pub fn bus(&self) -> u64 {
                 self.0 as u64
             }
-            pub fn leak(self) -> (*mut u8, u64) {
-                (self.0, self.0 as u64)
+            pub fn virt(&self) -> *mut u8 {
+                self.0
             }
+            pub fn free(self) {}
         }
     }
 }
 
-use queue::{desc_flags, Virtqueue};
+use queue::{desc_flags, VirtqUsedElem, Virtqueue, MAX_DESCRIPTORS};
 
 /// The device's side: it reads the available ring and writes the used ring.
 struct Device {
@@ -79,7 +46,7 @@ impl Device {
         // SAFETY: the rings are live, and each index is below the queue size.
         unsafe {
             while self.seen != (*avail).idx {
-                let head = (*avail).ring[(self.seen % queue.queue_size()) as usize];
+                let head = *(&raw const (*avail).ring).cast::<u16>().add((self.seen % queue.queue_size()) as usize);
                 let mut buffers = Vec::new();
                 let mut index = head;
                 loop {
@@ -102,7 +69,7 @@ impl Device {
         let (_, _, used) = queue.raw_rings();
         // SAFETY: the ring is live, and the slot is below the queue size.
         unsafe {
-            let entry = &mut (*used).ring[(self.used % queue.queue_size()) as usize];
+            let entry = &mut *(&raw mut (*used).ring).cast::<VirtqUsedElem>().add((self.used % queue.queue_size()) as usize);
             entry.id = id;
             entry.len = len;
             self.used = self.used.wrapping_add(1);
@@ -157,6 +124,47 @@ fn a_full_queue_refuses_a_chain_and_takes_nothing() {
     }
     assert_eq!(queue.post_buffer(9, 9, true), None);
     assert_eq!(device.offered(&queue).len(), 3);
+}
+
+/// A legacy device's queue can be larger than what the driver uses of it: the
+/// rings wrap at the device's size, and the parts do not overlap.
+#[test]
+fn a_queue_of_4096_entries_wraps_at_its_own_size() {
+    let (mut queue, mut device) = pair(4096);
+    let (desc, avail, used) = queue.raw_rings();
+    assert_eq!(avail as usize - desc as usize, 4096 * 16);
+    assert_eq!(used as usize - desc as usize, 4096 * 16 + 3 * 4096);
+    let first: Vec<u16> = (0..MAX_DESCRIPTORS).map(|n| queue.post_buffer(n.into(), 1, true).unwrap()).collect();
+    assert_eq!(queue.post_buffer(0, 1, true), None);
+    assert!(first.iter().all(|&head| head < MAX_DESCRIPTORS));
+    assert_eq!(device.offered(&queue).len(), MAX_DESCRIPTORS as usize);
+    for head in first {
+        device.finish(&queue, head.into(), 1);
+        assert_eq!(queue.take_completed(), Some((head, 1)));
+        queue.release_chain(head);
+    }
+    for round in 0..10_000 {
+        let head = queue.post_buffer(round, 7, false).unwrap();
+        assert_eq!(device.offered(&queue), [(head, vec![(round, 7, false)])]);
+        device.finish(&queue, head.into(), 3);
+        assert_eq!(queue.take_completed(), Some((head, 3)));
+        queue.release_chain(head);
+    }
+}
+
+#[test]
+fn the_two_sides_can_ask_not_to_be_told() {
+    let (mut queue, _) = pair(4);
+    let (_, avail, used) = queue.raw_rings();
+    assert!(queue.wants_notification());
+    // SAFETY: the rings are live.
+    unsafe {
+        (*used).flags = 1;
+        assert!(!queue.wants_notification());
+        assert_eq!((*avail).flags, 0);
+        queue.suppress_interrupts();
+        assert_eq!((*avail).flags, 1);
+    }
 }
 
 #[test]

@@ -139,6 +139,11 @@ fn detect_cpu() -> CpuInfo {
 }
 
 impl CpuInfo {
+    /// Whether the processor is a virtual one, which its host may stop at any time.
+    pub fn is_virtual(&self) -> bool {
+        self.features_ecx & (1 << 31) != 0
+    }
+
     /// Get vendor ID as a string slice.
     pub fn vendor_str(&self) -> &str {
         core::str::from_utf8(&self.vendor_id).unwrap_or("Unknown")
@@ -335,7 +340,7 @@ impl CpuInfo {
         if ecx & (1 << 30) != 0 {
             feature("rdrand")?;
         }
-        if ecx & (1u32 << 31) != 0 {
+        if self.is_virtual() {
             feature("hypervisor")?;
         }
 

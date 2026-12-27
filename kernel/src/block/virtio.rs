@@ -31,6 +31,8 @@ pub struct VirtioBlockWrapper {
     /// Block size for this wrapper (always 512 bytes for VirtIO)
     block_size: usize,
     stats: Option<&'static Stats>,
+    /// The disk's losses when this was opened (`BlockDevice::flush_since`).
+    known_losses: u32,
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -46,11 +48,13 @@ impl VirtioBlockWrapper {
     pub fn new(device_index: usize) -> Option<Self> {
         let device = get_device_by_index(device_index)?;
 
+        let known_losses = device.losses();
         let mut wrapper = VirtioBlockWrapper {
             device,
             device_index,
             block_size: SECTOR_SIZE,
             stats: None,
+            known_losses,
         };
         wrapper.stats = stats::of(wrapper.identity(), 0);
         Some(wrapper)
@@ -153,10 +157,18 @@ impl BlockDevice for VirtioBlockWrapper {
     }
 
     fn flush(&self) -> Result<(), BlockError> {
+        self.flush_since(self.known_losses)
+    }
+
+    fn flush_since(&self, known: u32) -> Result<(), BlockError> {
         let request = Request::begin(self.stats, Kind::Flush);
-        self.device.flush().map_err(BlockError::from)?;
+        self.device.flush(known).map_err(BlockError::from)?;
         request.completed(0);
         Ok(())
+    }
+
+    fn losses(&self) -> u32 {
+        self.device.losses()
     }
 }
 
