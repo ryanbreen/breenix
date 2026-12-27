@@ -7,7 +7,7 @@ use core::sync::atomic::Ordering;
 
 use super::interface::{self, Link, Name};
 use super::netdevice::{self, Change, Device};
-use super::{arp, config_rows, counters, dhcp, inet6, tcp};
+use super::{arp, config_rows, counters, dhcp, inet6, ipv6, notices, tcp};
 use crate::syscall::errno::{
     EINVAL, ENETDOWN, ENETUNREACH, ENODEV, ENOMEM, ENXIO, EOPNOTSUPP,
 };
@@ -55,6 +55,7 @@ pub fn interface(request: u64, ifreq: &mut [u8; netdevice::IFREQ_SIZE]) -> Resul
         Change::Up => inet6::refresh(),
         Change::None => {}
     }
+    notices::changed();
     Ok(())
 }
 
@@ -81,13 +82,13 @@ pub fn route(
     let device = device();
     let link = name.map(|name| link_named(name, &device)).transpose()?;
     let request = netdevice::route_request(entry, link)?;
-    let _guard = super::net_lock_guard();
-    let mut table = super::INTERFACES.lock();
-    if add {
-        table.add_route(&request)
-    } else {
-        table.delete_route(&request)
-    }
+    let result = {
+        let _guard = super::net_lock_guard();
+        let mut table = super::INTERFACES.lock();
+        if add { table.add_route(&request) } else { table.delete_route(&request) }
+    };
+    notices::changed();
+    result
 }
 
 /// Read, set, or delete an ARP cache entry (arp(7)).
@@ -106,6 +107,7 @@ pub fn neighbor(request: u64, arpreq: &mut [u8; netdevice::ARPREQ_SIZE]) -> Resu
         }
         netdevice::SIOCDARP => {
             if on_ethernet && arp::remove(&ask.ip) {
+                notices::changed();
                 Ok(())
             } else {
                 Err(ENXIO)
@@ -132,6 +134,7 @@ pub fn set_neighbor(ip: &[u8; 4], mac: &[u8; 6], permanent: bool) -> Result<(), 
         return Err(ENETUNREACH);
     }
     arp::set(ip, mac, permanent)?;
+    notices::changed();
     super::flush_arp_pending_packets(ip, mac);
     Ok(())
 }
@@ -167,22 +170,27 @@ pub fn private_request(
     }
 }
 
-/// Ask the kernel's DHCP client to release or renew `link`'s lease. The
-/// network worker carries it out; `/proc/breenix/dhcp` shows the result.
+/// Ask the kernel's DHCP clients to release or renew `link`'s leases. The
+/// network worker carries out IPv4's; `/proc/breenix/dhcp` and `dhcp6` show the
+/// results.
 fn dhcp_request(request: u64, link: Link) -> Result<(), i32> {
-    // An interface given a fixed address at boot has no client to ask.
-    if link != Link::Ethernet || !super::uses_dhcp() {
+    if link != Link::Ethernet {
         return Err(EOPNOTSUPP);
     }
-    if request == netdevice::BREENIX_DHCP_RELEASE {
-        dhcp::request(dhcp::Request::Release);
-        return Ok(());
-    }
-    if !super::ethernet_up() {
+    let request = if request == netdevice::BREENIX_DHCP_RELEASE {
+        dhcp::Request::Release
+    } else if super::ethernet_up() {
+        dhcp::Request::Renew
+    } else {
         return Err(ENETDOWN);
+    };
+    // An interface given a fixed address at boot has no client of IPv4 to ask,
+    // and one whose routers name no server has none of IPv6.
+    let v4 = super::uses_dhcp();
+    if v4 {
+        dhcp::request(request);
     }
-    dhcp::request(dhcp::Request::Renew);
-    Ok(())
+    if inet6::dhcp_request(request) || v4 { Ok(()) } else { Err(EOPNOTSUPP) }
 }
 
 fn text(content: &str) -> Result<String, i32> {
@@ -299,9 +307,16 @@ pub fn proc_net_dev_mcast() -> Result<String, i32> {
     };
     let mut out = String::new();
     if device().mac.is_some() {
-        let (added, joined) = (&list.0[..list.1], inet6::groups());
-        let only_joined = joined.filter(|mac| !added.contains(mac));
-        for mac in added.iter().copied().chain(only_joined) {
+        let added = &list.0[..list.1];
+        let (mut joined, mut count) = ([[0; 6]; inet6::GROUPS], 0);
+        for mac in inet6::groups().map(|(addr, _)| ipv6::group_mac(&addr)) {
+            // Two groups can share an address.
+            if !added.contains(&mac) && !joined[..count].contains(&mac) {
+                joined[count] = mac;
+                count += 1;
+            }
+        }
+        for &mac in added.iter().chain(&joined[..count]) {
             let users = (added.contains(&mac), inet6::listens(&mac));
             let (index, name) = (Link::Ethernet.index(), names.text(Link::Ethernet));
             config_rows::dev_mcast_row(&mut out, index, name, mac, users)?;
@@ -322,6 +337,11 @@ pub fn proc_net_ipv6_route() -> Result<String, i32> {
     let names = names();
     let loopback_up = super::config().loopback_up;
     inet6::ipv6_route(names.text(Link::Loopback), names.text(Link::Ethernet), loopback_up)
+}
+
+/// /proc/net/igmp6: the groups that `eth0` receives for IPv6.
+pub fn proc_net_igmp6() -> Result<String, i32> {
+    inet6::igmp6(names().text(Link::Ethernet))
 }
 
 /// /proc/net/igmp: its heading alone (`config_rows::IGMP`).

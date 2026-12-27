@@ -62,7 +62,16 @@ catalog! {
     StableSecret => "/net/ipv6/conf/default/stable_secret",
     Ipv6All => "/net/ipv6/conf/all",
     TemporaryDefault => "/net/ipv6/conf/default/use_tempaddr",
+    AcceptRaDefault => "/net/ipv6/conf/default/accept_ra",
+    AutoconfDefault => "/net/ipv6/conf/default/autoconf",
     TemporaryAll => "/net/ipv6/conf/all/use_tempaddr",
+    AcceptRaAll => "/net/ipv6/conf/all/accept_ra",
+    AutoconfAll => "/net/ipv6/conf/all/autoconf",
+    // By the name that the interface has until it is renamed.
+    Ipv6Ethernet => "/net/ipv6/conf/eth0",
+    TemporaryEthernet => "/net/ipv6/conf/eth0/use_tempaddr",
+    AcceptRaEthernet => "/net/ipv6/conf/eth0/accept_ra",
+    AutoconfEthernet => "/net/ipv6/conf/eth0/autoconf",
     Vm => "/vm",
     DirtyRatio => "/vm/dirty_ratio",
 }
@@ -111,6 +120,14 @@ impl Names {
     }
 }
 
+/// The number written to a setting of an interface, by who may configure the
+/// network.
+fn interface_setting(bytes: &[u8]) -> Result<i32, u64> {
+    require(Operation::NetAdmin)?;
+    let text = core::str::from_utf8(bytes).ok();
+    text.and_then(|text| text.trim_ascii().parse().ok()).ok_or(EINVAL as u64)
+}
+
 impl Sys {
     pub fn name(self) -> &'static str {
         self.path().rsplit('/').next().unwrap()
@@ -144,6 +161,7 @@ impl Sys {
                 | Self::Ipv6Conf
                 | Self::Ipv6Default
                 | Self::Ipv6All
+                | Self::Ipv6Ethernet
                 | Self::Vm
         )
     }
@@ -163,6 +181,13 @@ impl Sys {
                 | Self::StableSecret
                 | Self::TemporaryDefault
                 | Self::TemporaryAll
+                | Self::TemporaryEthernet
+                | Self::AcceptRaDefault
+                | Self::AcceptRaAll
+                | Self::AcceptRaEthernet
+                | Self::AutoconfDefault
+                | Self::AutoconfAll
+                | Self::AutoconfEthernet
                 | Self::CtrlAltDel
         )
     }
@@ -267,16 +292,23 @@ impl Sys {
                 crate::net::inet6::set_key(key.octets());
                 Ok(())
             }
-            Self::TemporaryDefault | Self::TemporaryAll => {
-                // networking/ip-sysctl: temporary addresses (RFC 8981) are not
-                // made, made, or sent from. One Ethernet interface has one
-                // setting, by either name.
-                require(Operation::NetAdmin)?;
-                let value: i32 = core::str::from_utf8(bytes)
-                    .ok()
-                    .and_then(|text| text.trim_ascii().parse().ok())
-                    .ok_or(EINVAL as u64)?;
-                crate::net::inet6::set_temporary(value.into());
+            // networking/ip-sysctl. One Ethernet interface has one setting, by
+            // each of the three names.
+            Self::TemporaryDefault | Self::TemporaryAll | Self::TemporaryEthernet => {
+                // Temporary addresses (RFC 8981) are not made, made, or sent
+                // from.
+                crate::net::inet6::set_temporary(interface_setting(bytes)?.into());
+                Ok(())
+            }
+            Self::AcceptRaDefault | Self::AcceptRaAll | Self::AcceptRaEthernet => {
+                let value = interface_setting(bytes)?;
+                let value = u8::try_from(value).ok().filter(|value| *value <= 2).ok_or(EINVAL as u64)?;
+                crate::net::inet6::set_trust(|trust| trust.accept_ra = value);
+                Ok(())
+            }
+            Self::AutoconfDefault | Self::AutoconfAll | Self::AutoconfEthernet => {
+                let value = interface_setting(bytes)?;
+                crate::net::inet6::set_trust(|trust| trust.autoconf = value != 0);
                 Ok(())
             }
             Self::CtrlAltDel => {

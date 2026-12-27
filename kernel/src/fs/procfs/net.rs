@@ -6,9 +6,9 @@ use crate::net::interface::Link;
 
 pub(super) fn list_entries() -> Result<Vec<String>, i32> {
     let mut entries = Vec::new();
-    entries.try_reserve_exact(13).map_err(|_| -12)?;
+    entries.try_reserve_exact(14).map_err(|_| -12)?;
     for listed in [
-        "arp", "dev", "dev_mcast", "if_inet6", "igmp", "ipv6_route", "pnp", "route", "snmp",
+        "arp", "dev", "dev_mcast", "if_inet6", "igmp", "igmp6", "ipv6_route", "pnp", "route", "snmp",
         "snmp6", "tcp", "tcp6", "tcp_stats",
     ] {
         let mut name = String::new();
@@ -23,8 +23,8 @@ pub(super) fn generate_pnp() -> Result<String, i32> {
     use core::fmt::Write;
     let mut text = String::new();
     // Three resolver addresses, three time sources, and one server fit in 256
-    // bytes, and three resolvers with IPv6 addresses in as many again.
-    text.try_reserve_exact(512).map_err(|_| -12)?;
+    // bytes, and six resolvers with IPv6 addresses in as many again.
+    text.try_reserve_exact(768 + crate::net::inet6::SEARCH_LINE + 1).map_err(|_| -12)?;
     match crate::net::dhcp::lease() {
         Some(lease) => {
             text.push_str("#PROTO: DHCP\n");
@@ -38,7 +38,12 @@ pub(super) fn generate_pnp() -> Result<String, i32> {
             let _ = writeln!(text, "bootserver {}.{}.{}.{}", a, b, c, d);
         }
         None if crate::net::dhcp::configuration_required() => text.push_str("#PROTO: DHCP\n"),
-        None => text.push_str("#MANUAL\n"),
+        None => {
+            text.push_str("#MANUAL\n");
+            if let Some([a, b, c, d]) = crate::net::static_nameserver() {
+                let _ = writeln!(text, "nameserver {a}.{b}.{c}.{d}");
+            }
+        }
     }
     // Behind the lease's, as RFC 8106 section 5.3.1 has it: resolv.conf(5)
     // takes three. A link-local one needs its link (RFC 4007 section 11).
@@ -49,5 +54,6 @@ pub(super) fn generate_pnp() -> Result<String, i32> {
         }
         text.push('\n');
     }
+    crate::net::inet6::search(&mut text);
     Ok(text)
 }

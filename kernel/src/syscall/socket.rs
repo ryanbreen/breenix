@@ -235,8 +235,9 @@ fn discard_rights(rights: impl IntoIterator<Item = FileDescriptor>) {
 /// Linux's order: the family's range (EAFNOSUPPORT), the type's (EINVAL),
 /// then the family's own checks. AF_INET has raw sockets for ICMP alone
 /// (raw(7)) and ICMP datagram sockets (icmp(7)), which `icmp::open` admits
-/// callers to. AF_INET6 is alike (ipv6(7)), without raw sockets. AF_UNIX
-/// takes SOCK_RAW as SOCK_DGRAM.
+/// callers to. AF_INET6 is alike (ipv6(7)), but its raw sockets are for any
+/// protocol that `icmp6::raw_protocol` allows. AF_UNIX takes SOCK_RAW as
+/// SOCK_DGRAM.
 fn check_kind(family: i32, kind: u16, protocol: i32) -> Result<(u16, u16, u16), i32> {
     if !(0..AF_MAX).contains(&family) {
         return Err(EAFNOSUPPORT);
@@ -254,9 +255,9 @@ fn check_kind(family: i32, kind: u16, protocol: i32) -> Result<(u16, u16, u16), 
                 SOCK_STREAM => IPPROTO_TCP,
                 SOCK_DGRAM if protocol == icmp => icmp,
                 SOCK_DGRAM => IPPROTO_UDP,
-                SOCK_RAW if family == AF_INET6 => return Err(ESOCKTNOSUPPORT),
                 // raw(7): a raw socket names its protocol, which 0 does not.
                 SOCK_RAW if protocol == 0 => return Err(EPROTONOSUPPORT),
+                SOCK_RAW if family == AF_INET6 && icmp6::raw_protocol(protocol) => protocol,
                 SOCK_RAW => icmp,
                 _ => return Err(ESOCKTNOSUPPORT),
             };
@@ -307,6 +308,7 @@ fn create(family: i32, kind: u16, protocol: i32) -> Result<Arc<Socket>, i32> {
             Socket::new(family, SOCK_STREAM, protocol, SocketProto::Tcp(TcpSock::new()))
         }
         (AF_INET, _) if i32::from(protocol) == IPPROTO_ICMP => icmp::open(kind),
+        (AF_INET6, SOCK_RAW) => icmp6::open_raw(protocol),
         (AF_INET6, _) if i32::from(protocol) == IPPROTO_ICMPV6 => icmp6::open(),
         (AF_INET | AF_INET6, _) => {
             Socket::new(family, SOCK_DGRAM, protocol, SocketProto::Udp(UdpSock::new()?))
@@ -565,7 +567,8 @@ pub fn sys_setsockopt(fd: u64, level: u64, name: u64, optval: u64, optlen: u64) 
 }
 
 /// getsockopt(fd, level, name, optval, optlen). As on Linux, a value longer
-/// than *optlen is truncated and *optlen is set to the bytes written.
+/// than *optlen is truncated and *optlen is set to the bytes written, but see
+/// `opts::told_len`.
 pub fn sys_getsockopt(fd: u64, level: u64, name: u64, optval: u64, optlen: u64) -> SyscallResult {
     to_result((|| {
         let (sk, _) = socket_from_fd(fd as i32)?;
@@ -576,8 +579,9 @@ pub fn sys_getsockopt(fd: u64, level: u64, name: u64, optval: u64, optlen: u64) 
         let mut out = OptBuf::new();
         opts::getsockopt(&sk, level as i32, name as i32, &mut out)?;
         let n = opts::result_len(level as i32, name as i32, room as usize, out.len)?;
+        let told = opts::told_len(level as i32, name as i32, n, out.len) as u32;
         user(userptr::write_user_bytes(optval, out.bytes.as_ptr(), n))?;
-        user(userptr::copy_to_user(optlen as *mut u32, &(n as u32)))?;
+        user(userptr::copy_to_user(optlen as *mut u32, &told))?;
         Ok(0)
     })())
 }

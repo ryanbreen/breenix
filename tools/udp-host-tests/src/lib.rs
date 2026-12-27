@@ -145,7 +145,11 @@ pub fn recv(
 mod fail_alloc;
 
 #[cfg(test)]
+mod dhcp6_checks;
+#[cfg(test)]
 mod fragment6_checks;
+#[cfg(test)]
+mod groups6_checks;
 #[cfg(test)]
 mod icmp_checks;
 #[cfg(test)]

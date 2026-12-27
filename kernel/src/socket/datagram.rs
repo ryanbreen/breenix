@@ -14,8 +14,8 @@ use super::addr::SockAddr;
 use super::control::{ControlList, PktInfo, PktInfo6};
 use super::object::{RecvMsg, Socket};
 use super::opts::{
-    IPPROTO_IP, IPPROTO_IPV6, IPV6_HOPLIMIT, IPV6_PKTINFO, IPV6_RECVERR, IPV6_TCLASS, IP_PKTINFO,
-    IP_RECVERR, IP_TTL, SOL_SOCKET, SO_TIMESTAMP,
+    IPPROTO_IP, IPPROTO_IPV6, IPV6_HOPLIMIT, IPV6_PATHMTU, IPV6_PKTINFO, IPV6_RECVERR,
+    IPV6_RECVPATHMTU, IPV6_TCLASS, IP_PKTINFO, IP_RECVERR, IP_TTL, SOL_SOCKET, SO_TIMESTAMP,
 };
 use crate::net::icmp::Cause;
 use crate::net::interface::{Link, NetConfig};
@@ -69,6 +69,18 @@ pub fn named(v6: bool, addr: Ip, port: u16, link: Link) -> SockAddr {
     } else {
         SockAddr::Inet { addr: addr.v4_part(), port }
     }
+}
+
+/// RFC 3542 section 11's struct ip6_mtuinfo: a struct sockaddr_in6 and the MTU
+/// of the path to it.
+pub fn mtu_info(addr: &ipv6::Addr, port: u16, mtu: u32) -> [u8; 32] {
+    let mut info = [0; 32];
+    info[..2].copy_from_slice(&AF_INET6.to_ne_bytes());
+    info[2..4].copy_from_slice(&port.to_be_bytes());
+    info[8..24].copy_from_slice(addr);
+    info[24..28].copy_from_slice(&scope_of(addr, Link::Ethernet).to_ne_bytes());
+    info[28..].copy_from_slice(&mtu.to_ne_bytes());
+    info
 }
 
 /// How a packet came in.
@@ -237,10 +249,24 @@ struct Packet {
     data: Box<[u8]>,
 }
 
-/// Received packets, in order. A queue admits packets until what it holds,
-/// with each packet's overhead, exceeds the receive buffer.
+/// What a receive gives.
+enum Item {
+    Packet(Packet),
+    /// Where a packet did not fit and the path's MTU, for a socket with
+    /// IPV6_RECVPATHMTU.
+    Path { to: (Ip, u16), mtu: u32 },
+}
+
+/// The most notices of paths that one queue has. The oldest makes room.
+const PATHS: usize = 32;
+
+/// Received packets and notices of paths, in order. A queue admits packets
+/// until what it holds, with each packet's overhead, exceeds the receive
+/// buffer.
 pub struct PacketQueue {
-    packets: VecDeque<Packet>,
+    items: VecDeque<Item>,
+    /// How many of them are notices.
+    paths: usize,
     bytes: usize,
 }
 
@@ -248,11 +274,11 @@ impl PacketQueue {
     const OVERHEAD: usize = core::mem::size_of::<Packet>();
 
     pub const fn new() -> Self {
-        Self { packets: VecDeque::new(), bytes: 0 }
+        Self { items: VecDeque::new(), paths: 0, bytes: 0 }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.packets.is_empty()
+        self.items.is_empty()
     }
 
     pub fn bytes(&self) -> usize {
@@ -260,8 +286,38 @@ impl PacketQueue {
     }
 
     pub fn clear(&mut self) {
-        self.packets.clear();
-        self.bytes = 0;
+        self.items.clear();
+        (self.paths, self.bytes) = (0, 0);
+    }
+
+    /// Queue for `sk` that a packet to `to` did not fit, and what does. It is
+    /// the one notice about that address, behind what came before it. False
+    /// when the socket did not ask, or there is no memory for it.
+    pub fn push_path(&mut self, sk: &Socket, to: (Ip, u16), mtu: u32) -> bool {
+        if to.0.is_v4() || !sk.common.with_opts(|o| o.recvpathmtu) {
+            return false;
+        }
+        if self.paths != 0 {
+            let of = |addr: Option<Ip>| move |item: &Item| matches!(item, Item::Path { to, .. } if addr.is_none_or(|addr| addr == to.0));
+            let same = self.items.iter().position(of(Some(to.0)));
+            let old = same.or_else(|| self.items.iter().position(of(None)).filter(|_| self.paths == PATHS));
+            if let Some(at) = old {
+                self.items.remove(at);
+                self.paths -= 1;
+            }
+        }
+        if self.items.try_reserve(1).is_err() {
+            return false;
+        }
+        self.items.push_back(Item::Path { to, mtu });
+        self.paths += 1;
+        true
+    }
+
+    /// Forget the notices of paths.
+    pub fn forget_paths(&mut self) {
+        self.items.retain(|item| matches!(item, Item::Packet(_)));
+        self.paths = 0;
     }
 
     /// Queue a packet from `src` whose bytes are `parts`, joined.
@@ -276,16 +332,27 @@ impl PacketQueue {
             return Err(Refused::Full);
         }
         let data = copy(parts)?;
-        self.packets.try_reserve(1).map_err(|_| Refused::NoMemory)?;
+        self.items.try_reserve(1).map_err(|_| Refused::NoMemory)?;
         self.bytes += data.len() + Self::OVERHEAD;
-        self.packets.push_back(Packet { src, arrival: *arrival, data });
+        self.items.push_back(Item::Packet(Packet { src, arrival: *arrival, data }));
         Ok(())
     }
 
-    /// Give the oldest packet to a receive, and forget it unless the receive
-    /// only peeks.
+    /// Give the oldest packet or notice to a receive, and forget it unless the
+    /// receive only peeks. A notice is no data and an IPV6_PATHMTU message (RFC
+    /// 3542 section 11.3).
     pub fn take(&mut self, msg: &mut RecvMsg, wants: Wants) -> Option<Result<usize, i32>> {
-        let packet = self.packets.front()?;
+        let packet = match self.items.front()? {
+            Item::Packet(packet) => packet,
+            &Item::Path { to: (addr, port), mtu } => {
+                msg.control.push(IPPROTO_IPV6, IPV6_PATHMTU, &mtu_info(&addr.as_v6(), port, mtu));
+                if msg.flags & MSG_PEEK == 0 {
+                    self.items.pop_front();
+                    self.paths -= 1;
+                }
+                return Some(Ok(0));
+            }
+        };
         let len = packet.data.len();
         let n = match give(&packet.data, msg) {
             Ok(n) => n,
@@ -294,7 +361,7 @@ impl PacketQueue {
         msg.from = Some(named(wants.v6, packet.src.0, packet.src.1, packet.arrival.link));
         wants.tell(&packet.arrival, &mut msg.control);
         if msg.flags & MSG_PEEK == 0 {
-            self.packets.pop_front();
+            self.items.pop_front();
             self.bytes -= len + Self::OVERHEAD;
         }
         Some(Ok(if msg.flags & MSG_TRUNC != 0 { len } else { n }))
@@ -302,7 +369,7 @@ impl PacketQueue {
 
     #[cfg(all(feature = "boot_tests", target_arch = "aarch64"))]
     pub fn count(&self, data: &[u8]) -> usize {
-        self.packets.iter().filter(|packet| *packet.data == *data).count()
+        self.items.iter().filter(|item| matches!(item, Item::Packet(packet) if *packet.data == *data)).count()
     }
 }
 
@@ -427,19 +494,24 @@ pub struct Report<'a> {
 impl Report<'_> {
     /// Tell the socket that sent the packet. With IP_RECVERR or IPV6_RECVERR
     /// each error is queued and pending; without it, only a hard error on a
-    /// connected socket is pending (udp(7), raw(7)). Returns whether there is
+    /// connected socket is pending (udp(7), raw(7)). IPV6_RECVPATHMTU adds a
+    /// notice to `rx` for one that this host found; one that came by ICMPv6 is
+    /// for more sockets than this (`paths6.rs`). Returns whether there is
     /// something to wake it for.
-    pub fn tell(&self, sk: &Socket, errors: &mut ErrorQueue, connected: bool) -> bool {
+    pub fn tell(&self, sk: &Socket, errors: &mut ErrorQueue, rx: &mut PacketQueue, connected: bool) -> bool {
         let v4 = self.to.0.is_v4();
         let (recverr, rcvbuf) = sk.common.with_opts(|o| {
             // An IPv6 socket's packets over IPv4 are under either option.
             (sk.family == AF_INET6 && o.recverr6 || v4 && o.recverr, o.rcvbuf)
         });
+        let path = self.offender.is_none()
+            && self.cause.errno == EMSGSIZE
+            && rx.push_path(sk, self.to, self.cause.mtu);
         if recverr {
             // One that does not fit is still the socket's pending error.
             let _ = errors.push(rcvbuf, self);
         } else if !(connected && self.cause.hard) {
-            return false;
+            return path;
         }
         if self.offender.is_some() {
             sk.common.set_error(self.cause.errno);
@@ -453,6 +525,12 @@ impl Report<'_> {
 pub fn forgets_errors(sk: &Socket, level: i32, name: i32) -> bool {
     matches!((level, name), (IPPROTO_IP, IP_RECVERR) | (IPPROTO_IPV6, IPV6_RECVERR))
         && sk.common.with_opts(|o| !o.recverr && !o.recverr6)
+}
+
+/// Whether `sk` has no IPV6_RECVPATHMTU any more: turning it off forgets the
+/// notices queued (`ProtoOps::option_set`).
+pub fn forgets_paths(sk: &Socket, level: i32, name: i32) -> bool {
+    (level, name) == (IPPROTO_IPV6, IPV6_RECVPATHMTU) && sk.common.with_opts(|o| !o.recvpathmtu)
 }
 
 /// A send to `to` fails with EMSGSIZE: the socket's IP_MTU_DISCOVER or

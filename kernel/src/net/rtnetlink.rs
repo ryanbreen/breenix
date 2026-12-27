@@ -6,7 +6,7 @@
 //!
 //! Not done, and refused in words: other tables than the main one, more than one
 //! gateway for a route, a route's own source address and metrics, links that
-//! are made or removed, and telling of changes to who listens.
+//! are made or removed. `notices.rs` tells who listens of changes.
 
 use alloc::vec::Vec;
 
@@ -17,10 +17,10 @@ use super::netdevice::{self, IFREQ_SIZE};
 use super::netlink::*;
 use super::own6::{self, Lifetimes, Manual, Mode};
 use super::router6::{self, Hop};
-use super::{arp, control, dhcp, inet6, ndisc};
+use super::{arp, control, dhcp, inet6, ndisc, notices};
 use crate::process::privilege::{require, Operation};
 use crate::syscall::errno::{
-    EEXIST, EHOSTUNREACH, EINVAL, ENETUNREACH, ENODEV, ENOENT, EOPNOTSUPP,
+    EEXIST, EHOSTUNREACH, EINVAL, ENETUNREACH, ENOBUFS, ENODEV, ENOENT, EOPNOTSUPP,
 };
 
 /// The flag of a link whose carrier is there, which 16 bits do not hold.
@@ -33,6 +33,9 @@ pub fn answer(data: &[u8], port: u32, options: Options, limit: usize) -> Result<
     let mut answer = Answer::new(port, limit);
     for request in requests(data) {
         let result = carry_out(&request, &mut answer);
+        if !request.lists() {
+            notices::changed();
+        }
         answer.end(&request, result, options);
         if answer.failed() {
             break;
@@ -42,7 +45,7 @@ pub fn answer(data: &[u8], port: u32, options: Options, limit: usize) -> Result<
 }
 
 fn carry_out(request: &Request, answer: &mut Answer) -> Result<(), Refusal> {
-    if !matches!(request.kind, GET_LINK | GET_ADDRESS | GET_ROUTE | GET_NEIGHBOR) {
+    if !request.lists() {
         require(Operation::NetAdmin).map_err(|errno| errno as i32)?;
     }
     match request.kind {
@@ -106,31 +109,57 @@ fn lasts(seconds: u32) -> u64 {
     if seconds == FOREVER { own6::FOREVER } else { u64::from(seconds) * 1_000 }
 }
 
+/// The links, the addresses, the routes, and the neighbors with a hardware
+/// address, for `notices.rs` to compare: their times are in seconds from the
+/// start of the clock. ENOBUFS without memory for them.
+pub fn everything() -> Result<Vec<Row>, i32> {
+    let mut rows = Vec::new();
+    let mut failed = false;
+    let mut add = |row: Row| {
+        failed |= rows.try_reserve(1).is_err();
+        if !failed {
+            rows.push(row);
+        }
+    };
+    list_links(false, &mut |row| add(Row::Link(row)));
+    list_addresses(0, 0, 0, &mut |row| add(Row::Address(row)));
+    list_routes(0, 0, &mut |row| add(Row::Route(row)))?;
+    list_neighbors(0, &mut |row| if row.mac.is_some() { add(Row::Neighbor(row)) });
+    if failed { Err(ENOBUFS) } else { Ok(rows) }
+}
+
 // ---------------------------------------------------------------------------
 // Links
 
 fn links(request: &Request, answer: &mut Answer) -> Result<(), Refusal> {
     let ask = LinkRequest::read(request)?;
+    let one = match (request.dumps(), ask.index, ask.name) {
+        (true, ..) => None,
+        (false, 0, None) => return Err(EINVAL.into()),
+        (false, 0, Some(name)) => Some(netdevice::present(control::names().exactly(&name)?, &control::device())?),
+        (false, index, _) => Some(link(index)?),
+    };
+    list_links(ask.statistics, &mut |row| {
+        if !ask.nothing && one.is_none_or(|one| one.index() == row.index) {
+            row.write(answer, request);
+        }
+    });
+    Ok(())
+}
+
+fn list_links(statistics: bool, each: &mut dyn FnMut(LinkRow)) {
     let device = control::device();
     let (names, up, mtu) = with_table(|table| {
         (*table.names(), Link::ALL.map(|link| netdevice::flags(table, link, &device)), table.mtu(Link::Ethernet))
     });
-    let present = Link::ALL.into_iter().filter(|link| netdevice::present(*link, &device).is_ok());
-    let one = match (request.dumps(), ask.index, ask.name) {
-        (true, ..) => None,
-        (false, 0, None) => return Err(EINVAL.into()),
-        (false, 0, Some(name)) => Some(netdevice::present(names.exactly(&name)?, &device)?),
-        (false, index, _) => Some(link(index)?),
-    };
-    for link in present.filter(|link| !ask.nothing && one.is_none_or(|one| one == *link)) {
+    for link in Link::ALL.into_iter().filter(|link| netdevice::present(*link, &device).is_ok()) {
         let flags = u32::from(up[link.index() as usize - 1]);
         let loopback = link == Link::Loopback;
         let is_up = flags & u32::from(netdevice::IFF_UP) != 0;
         let carrier = loopback || device.carrier;
-        let traffic = ask.statistics.then(|| control::traffic(link).as_link_stats());
-        LinkRow {
+        each(LinkRow {
             index: link.index(),
-            name: interface::text(names.get(link)),
+            name: *names.get(link),
             loopback,
             flags: flags | if is_up && carrier { IFF_LOWER_UP } else { 0 },
             mtu: if loopback { interface::LOOPBACK_MTU } else { mtu },
@@ -145,11 +174,9 @@ fn links(request: &Request, answer: &mut Answer) -> Result<(), Refusal> {
                 (true, false) => OPERATIONAL_UP,
                 _ => OPERATIONAL_DOWN,
             },
-            statistics: traffic.as_ref().map(|counts| &counts[..]),
-        }
-        .write(answer, request);
+            statistics: statistics.then(|| control::traffic(link).as_link_stats()),
+        });
     }
-    Ok(())
 }
 
 /// Set an interface's MTU, its name, and whether it is up, as the requests of
@@ -209,10 +236,16 @@ fn scope6(ip: &ipv6::Addr) -> u8 {
 
 fn addresses(request: &Request, answer: &mut Answer) -> Result<(), Refusal> {
     let (family, index) = (family(request), address_index(request));
+    list_addresses(family, index, inet6::now_ms(), &mut |row| row.write(answer, request));
+    Ok(())
+}
+
+/// The addresses of `family` that `index` has, 0 for each, with their times in
+/// seconds from `now`.
+fn list_addresses(family: u8, index: i32, now: u64, each: &mut dyn FnMut(AddressRow)) {
     let wanted = |of: u8, link: Link| (family == 0 || family == of) && (index == 0 || index == link.index());
     let present = control::device().mac.is_some();
     let (list, lease) = with_table(|table| (table.address_list(), table.lease()));
-    let now = dhcp::now() / 1_000_000;
     let ends = lease.map_or(own6::FOREVER, |lease| match lease.expires_at {
         u64::MAX => own6::FOREVER,
         at => at / 1_000_000,
@@ -225,18 +258,17 @@ fn addresses(request: &Request, answer: &mut Answer) -> Result<(), Refusal> {
         let until = if address.leased() { ends } else { own6::FOREVER };
         let network = address.network();
         let second = network.is_some() && table[..at].iter().any(|before| before.network() == network);
-        AddressRow {
+        each(AddressRow {
             index: address.link.index(),
             ip: address.ip.into(),
             prefix: u32::from_be_bytes(address.mask).count_ones() as u8,
             scope: scope4(address.ip),
             flags: if until == own6::FOREVER { IFA_F_PERMANENT } else { 0 } | if second { IFA_F_SECONDARY } else { 0 },
-            label: Some(interface::text(&address.label)),
+            label: Some(address.label),
             broadcast: Some(Ip::from(address.broadcast)).filter(|broadcast| !broadcast.is_any()),
             preferred: left(until, now),
             valid: left(until, now),
-        }
-        .write(answer, request);
+        });
     }
     let six = |ip: ipv6::Addr, link: Link, prefix: u8, flags: u32, preferred: u32, valid: u32| AddressRow {
         index: link.index(),
@@ -250,19 +282,18 @@ fn addresses(request: &Request, answer: &mut Answer) -> Result<(), Refusal> {
         valid,
     };
     if wanted(AF_INET6, Link::Loopback) && super::config().loopback_up {
-        six(ipv6::LOOPBACK, Link::Loopback, 128, IFA_F_PERMANENT, FOREVER, FOREVER).write(answer, request);
+        each(six(ipv6::LOOPBACK, Link::Loopback, 128, IFA_F_PERMANENT, FOREVER, FOREVER));
     }
     if !wanted(AF_INET6, Link::Ethernet) {
-        return Ok(());
+        return;
     }
-    let (own, now) = (inet6::own(), inet6::now_ms());
+    let (own, present) = (inet6::own(), inet6::now_ms());
     // The widest scope first.
     for own in own[1..].iter().chain(&own[..1]).flatten() {
-        let (flags, times) = (inet6::address_flags(own, now), [own.preferred_until, own.valid_until]);
+        let (flags, times) = (inet6::address_flags(own, present), [own.preferred_until, own.valid_until]);
         let [preferred, valid] = times.map(|until| left(until, now));
-        six(own.addr, Link::Ethernet, own.prefix, flags, preferred, valid).write(answer, request);
+        each(six(own.addr, Link::Ethernet, own.prefix, flags, preferred, valid));
     }
-    Ok(())
 }
 
 fn netmask(prefix: u8) -> [u8; 4] {
@@ -357,23 +388,28 @@ fn routes(request: &Request, answer: &mut Answer) -> Result<(), Refusal> {
     if wants_cached(request) {
         return Ok(());
     }
-    let mut write = |row: RouteRow| {
+    let write = &mut |row: RouteRow| {
         if table == 0 || table == row.table {
             row.write(answer, request);
         }
     };
+    Ok(list_routes(family, inet6::now_ms(), write)?)
+}
+
+/// The routes of `family`, 0 for each, with their times in seconds from `now`.
+fn list_routes(family: u8, now: u64, each: &mut dyn FnMut(RouteRow)) -> Result<(), i32> {
     if family != AF_INET6 && control::device().mac.is_some() {
-        routes4(&mut write);
+        routes4(each);
     }
     if family != AF_INET {
         for listed in inet6::list_routes(super::config().loopback_up)? {
-            write(row6(&listed));
+            each(row6(&listed, now));
         }
     }
     Ok(())
 }
 
-fn routes4(write: &mut impl FnMut(RouteRow)) {
+fn routes4(write: &mut dyn FnMut(RouteRow)) {
     let (routes, list) = with_table(|table| (table.route_list(), table.address_list()));
     let addresses = list.as_slice();
     let row = |to: [u8; 4], len: u8| RouteRow {
@@ -424,7 +460,7 @@ fn routes4(write: &mut impl FnMut(RouteRow)) {
     }
 }
 
-fn row6(listed: &inet6::ListedRoute) -> RouteRow {
+fn row6(listed: &inet6::ListedRoute, now: u64) -> RouteRow {
     let route = &listed.route;
     let (table, kind) = match listed.kind {
         inet6::Kind::Local => (TABLE_LOCAL, RTN_LOCAL),
@@ -444,7 +480,7 @@ fn row6(listed: &inet6::ListedRoute) -> RouteRow {
         index: Some(listed.link.index()),
         metric: Some(route.metric),
         source: None,
-        expires: ends.map(|until| left(until, inet6::now_ms())),
+        expires: ends.map(|until| left(until, now)),
         preference: Some(listed.preference),
         on_link: route.on_link,
         looked_up: false,
@@ -620,7 +656,18 @@ fn neighbors(request: &Request, answer: &mut Answer) -> Result<(), Refusal> {
         link(ask.index)?;
         Some(ask)
     };
-    let family = family(request);
+    let mut found = false;
+    list_neighbors(family(request), &mut |row| {
+        if one.is_none_or(|one| (one.index, one.ip) == (row.index, row.ip)) {
+            row.write(answer, request);
+            found = true;
+        }
+    });
+    if one.is_some() && !found { Err(ENOENT.into()) } else { Ok(()) }
+}
+
+/// The neighbors of `family`, 0 for each.
+fn list_neighbors(family: u8, each: &mut dyn FnMut(NeighborRow)) {
     let index = Link::Ethernet.index();
     let four = arp::entries().into_iter().flatten().map(|entry| NeighborRow {
         index,
@@ -636,14 +683,7 @@ fn neighbors(request: &Request, answer: &mut Answer) -> Result<(), Refusal> {
         state: entry.state,
         router: entry.router,
     });
-    let mut found = false;
-    for row in four.filter(|_| family != AF_INET6).chain(six.filter(|_| family != AF_INET)) {
-        if one.is_none_or(|one| (one.index, one.ip) == (row.index, row.ip)) {
-            row.write(answer, request);
-            found = true;
-        }
-    }
-    if one.is_some() && !found { Err(ENOENT.into()) } else { Ok(()) }
+    four.filter(|_| family != AF_INET6).chain(six.filter(|_| family != AF_INET)).for_each(each);
 }
 
 fn new_neighbor(request: &Request) -> Result<(), Refusal> {

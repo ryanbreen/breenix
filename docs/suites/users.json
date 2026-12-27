@@ -333,8 +333,8 @@
           "title": "Sockets bound to :: serve IPv4 too and see its addresses mapped, until IPV6_V6ONLY leaves the IPv4 port to another socket (ipv6(7))"
         },
         {
-          "id": "inet6-stubs",
-          "title": "Raw IPv6 sockets are a stub (ESOCKTNOSUPPORT), and so are IPV6_JOIN_GROUP and IPV6_LEAVE_GROUP (ENOPROTOOPT)"
+          "id": "inet6-raw",
+          "title": "A raw IPv6 socket is root's (EPERM), gets the ICMPv6 types that ICMP6_FILTER passes and the messages whose IPV6_CHECKSUM is right, and joins and leaves a group that /proc/net/igmp6 lists"
         },
         {
           "id": "mount-flags",

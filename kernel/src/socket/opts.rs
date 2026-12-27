@@ -4,7 +4,9 @@
 //! for IPv4 datagram ones, and ipv6(7)'s hop limits, IPV6_RECVERR,
 //! IPV6_RECVPKTINFO, IPV6_RECVHOPLIMIT, IPV6_V6ONLY, IPV6_MULTICAST_IF, and
 //! IPV6_MULTICAST_LOOP, IPV6_MTU_DISCOVER, and IPV6_MTU, and RFC 3542's
-//! IPV6_PKTINFO, IPV6_TCLASS, IPV6_RECVTCLASS, and IPV6_DONTFRAG for IPv6 ones.
+//! IPV6_PKTINFO, IPV6_TCLASS, IPV6_RECVTCLASS, IPV6_DONTFRAG, IPV6_RECVPATHMTU,
+//! and IPV6_PATHMTU for IPv6 ones, with IPV6_JOIN_GROUP and IPV6_LEAVE_GROUP.
+//! A raw IPv6 socket has IPV6_CHECKSUM and ICMP6_FILTER itself (`icmp6.rs`).
 //! TCP keeps the options about fragments but sizes its segments to its own path
 //! MTU, with Don't Fragment set on each IPv4 segment.
 //!
@@ -19,15 +21,17 @@
 //! other level, goes to the protocol (SO_PEERCRED is AF_UNIX's). AF_UNIX has
 //! no protocol options, so any level but SOL_SOCKET is EOPNOTSUPP there.
 //!
-//! Stubs, each ENOPROTOOPT: IPV6_JOIN_GROUP and IPV6_LEAVE_GROUP (no MLD, RFC
-//! 2710, runs here).
-//!
 //! Changing SO_BINDTODEVICE takes privilege (socket(7)), clearing it included:
 //! a socket its creator confined to one interface stays there.
 
+use alloc::sync::Arc;
+
 use super::addr::SockAddr;
 use super::control::{Control6, PktInfo6};
+use super::datagram::mtu_info;
+use super::groups6;
 use super::object::{OptBuf, Socket};
+use super::paths6;
 use crate::net::interface::{self, Link, IFNAMSIZ};
 use crate::net::inet6::{self, Fit};
 use crate::net::ip::Ip;
@@ -57,6 +61,11 @@ pub const SO_ACCEPTCONN: i32 = 30;
 pub const SO_PROTOCOL: i32 = 38;
 pub const SO_DOMAIN: i32 = 39;
 
+/// Netlink sockets' options, which `netlink.rs` has, and the one of them whose
+/// length says more than what was written.
+pub const SOL_NETLINK: i32 = 270;
+pub const NETLINK_LIST_MEMBERSHIPS: i32 = 9;
+
 pub const IPPROTO_IP: i32 = 0;
 pub const IP_TTL: i32 = 2;
 pub const IP_PKTINFO: i32 = 8;
@@ -73,10 +82,13 @@ const IP_PMTUDISC_PROBE: u8 = 3;
 
 // ipv6(7), and RFC 3542 for the control messages; the libc crate's numbers.
 pub const IPPROTO_IPV6: i32 = 41;
+pub const IPV6_CHECKSUM: i32 = 7;
 pub const IPV6_UNICAST_HOPS: i32 = 16;
 pub const IPV6_MULTICAST_IF: i32 = 17;
 pub const IPV6_MULTICAST_HOPS: i32 = 18;
 pub const IPV6_MULTICAST_LOOP: i32 = 19;
+pub const IPV6_JOIN_GROUP: i32 = 20;
+pub const IPV6_LEAVE_GROUP: i32 = 21;
 /// IPv6's own, with ip(7)'s modes.
 pub const IPV6_MTU_DISCOVER: i32 = 23;
 pub const IPV6_MTU: i32 = 24;
@@ -88,12 +100,22 @@ pub const IPV6_RECVPKTINFO: i32 = 49;
 pub const IPV6_PKTINFO: i32 = 50;
 pub const IPV6_RECVHOPLIMIT: i32 = 51;
 pub const IPV6_HOPLIMIT: i32 = 52;
+/// RFC 3542 section 11: a socket is told of the MTU of a path that its datagram
+/// did not fit, in the control message IPV6_PATHMTU. As an option that is the
+/// MTU to a connected socket's peer.
+pub const IPV6_RECVPATHMTU: i32 = 60;
+pub const IPV6_PATHMTU: i32 = 61;
 /// RFC 3542 section 11.2: a datagram too big for the path is EMSGSIZE.
 pub const IPV6_DONTFRAG: i32 = 62;
 pub const IPV6_RECVTCLASS: i32 = 66;
 /// The traffic class of the socket's packets, and the control message for one.
 pub const IPV6_TCLASS: i32 = 67;
-const IPPROTO_ICMPV6: u16 = 58;
+pub const IPPROTO_ICMPV6: i32 = 58;
+/// RFC 3542 section 3.2.
+pub const ICMP6_FILTER: i32 = 1;
+/// A raw socket's options that are no protocol's.
+pub const SOL_RAW: i32 = 255;
+const IPPROTO_UDP: i32 = 17;
 /// A multicast packet stays on its link unless told otherwise (RFC 3493
 /// section 5.2).
 pub(super) const MULTICAST_HOPS_DEFAULT: u8 = 1;
@@ -176,6 +198,7 @@ pub struct SockOpts {
     pub pmtudisc6: u8,
     pub dontfrag6: bool,
     pub mtu6: Option<u32>,
+    pub recvpathmtu: bool,
     /// TCP_KEEPIDLE, TCP_KEEPINTVL, and TCP_KEEPCNT.
     pub keep: Keepalive,
 }
@@ -232,6 +255,7 @@ impl SockOpts {
             pmtudisc6: IP_PMTUDISC_WANT,
             dontfrag6: false,
             mtu6: None,
+            recvpathmtu: false,
             keep: Keepalive::DEFAULT,
         }
     }
@@ -256,9 +280,11 @@ fn is_tcp(sk: &Socket) -> bool {
     is_ip(sk) && sk.kind == SOCK_STREAM
 }
 
-/// Whether the socket has ip(7)'s options.
+/// Whether the socket has ip(7)'s options: an IPv6 one of TCP or UDP carries
+/// IPv4 too.
 fn has_ipv4_options(sk: &Socket) -> bool {
-    sk.family == AF_INET || sk.family == AF_INET6 && sk.protocol != IPPROTO_ICMPV6
+    let both = matches!(i32::from(sk.protocol), IPPROTO_TCP | IPPROTO_UDP);
+    sk.family == AF_INET || sk.family == AF_INET6 && both
 }
 
 fn is_ip(sk: &Socket) -> bool {
@@ -375,6 +401,8 @@ pub fn value_len(level: i32, name: i32, optlen: usize) -> usize {
             return if optlen < 4 { optlen.min(1) } else { 4 }
         }
         (IPPROTO_IPV6, IPV6_PKTINFO) => PktInfo6::SIZE,
+        (IPPROTO_IPV6, IPV6_JOIN_GROUP | IPV6_LEAVE_GROUP) => groups6::REQUEST,
+        (IPPROTO_ICMPV6, ICMP6_FILTER) => OptBuf::MAX,
         (SOL_SOCKET, _) | (IPPROTO_TCP, _) | (IPPROTO_IPV6, _) => 4,
         _ => return optlen.min(16),
     };
@@ -402,10 +430,17 @@ pub fn result_len(level: i32, name: i32, room: usize, len: usize) -> Result<usiz
     }
 }
 
+/// What getsockopt says a `len`-byte value has once `written` bytes of it are:
+/// those, or for the groups of a netlink socket all of it, so that a caller
+/// learns how much room they take (netlink(7)).
+pub fn told_len(level: i32, name: i32, written: usize, len: usize) -> usize {
+    if (level, name) == (SOL_NETLINK, NETLINK_LIST_MEMBERSHIPS) { len } else { written }
+}
+
 /// setsockopt(sk, level, name, val). An option stored here is then handed
 /// to the protocol's `option_set`, so it reaches state the protocol already
 /// has.
-pub fn setsockopt(sk: &Socket, level: i32, name: i32, val: &[u8]) -> Result<(), i32> {
+pub fn setsockopt(sk: &Arc<Socket>, level: i32, name: i32, val: &[u8]) -> Result<(), i32> {
     if store(sk, level, name, val)? {
         sk.ops().option_set(sk, level, name);
     }
@@ -414,7 +449,7 @@ pub fn setsockopt(sk: &Socket, level: i32, name: i32, val: &[u8]) -> Result<(), 
 
 /// Store a shared option: true when stored here, false when the protocol
 /// took it.
-fn store(sk: &Socket, level: i32, name: i32, val: &[u8]) -> Result<bool, i32> {
+fn store(sk: &Arc<Socket>, level: i32, name: i32, val: &[u8]) -> Result<bool, i32> {
     if unix_protocol_level(sk, level) {
         return Err(EOPNOTSUPP);
     }
@@ -534,7 +569,7 @@ fn store(sk: &Socket, level: i32, name: i32, val: &[u8]) -> Result<bool, i32> {
 
 /// Store one of ipv6(7)'s options. Linux took no value shorter than an int
 /// (EINVAL), and -1 restores a hop limit's default (RFC 3493 section 5.1).
-fn set_ipv6(sk: &Socket, name: i32, val: &[u8]) -> Result<(), i32> {
+fn set_ipv6(sk: &Arc<Socket>, name: i32, val: &[u8]) -> Result<(), i32> {
     let hops = || match int_value(val)? {
         -1 => Ok(None),
         value => u8::try_from(value).map(Some).map_err(|_| EINVAL),
@@ -624,7 +659,13 @@ fn set_ipv6(sk: &Socket, name: i32, val: &[u8]) -> Result<(), i32> {
             let on = on()?;
             common.with_opts(|o| o.recvhops = on);
         }
-        _ => return Err(ENOPROTOOPT),
+        IPV6_RECVPATHMTU => {
+            let on = on()?;
+            paths6::follow(sk, on)?;
+        }
+        IPV6_JOIN_GROUP => common.groups6.join(val)?,
+        IPV6_LEAVE_GROUP => common.groups6.leave(val)?,
+        _ => return sk.ops().setsockopt(sk, IPPROTO_IPV6, name, val),
     }
     Ok(())
 }
@@ -644,6 +685,7 @@ fn get_ipv6(sk: &Socket, name: i32) -> Result<i32, i32> {
             IPV6_V6ONLY => i32::from(o.v6only),
             IPV6_RECVPKTINFO => i32::from(o.pktinfo6),
             IPV6_RECVHOPLIMIT => i32::from(o.recvhops),
+            IPV6_RECVPATHMTU => i32::from(o.recvpathmtu),
             _ => return Err(ENOPROTOOPT),
         })
     })
@@ -691,7 +733,7 @@ fn reported(sk: &Socket, name: i32) -> Option<i32> {
     Some(i32::from(argument))
 }
 
-/// getsockopt(sk, level, name): the value, at most 20 bytes, in `out`.
+/// getsockopt(sk, level, name): the value, in `out`.
 pub fn getsockopt(sk: &Socket, level: i32, name: i32, out: &mut OptBuf) -> Result<(), i32> {
     if unix_protocol_level(sk, level) {
         return Err(EOPNOTSUPP);
@@ -723,10 +765,13 @@ pub fn getsockopt(sk: &Socket, level: i32, name: i32, out: &mut OptBuf) -> Resul
             out.put(&info.map_or([0; PktInfo6::SIZE], |info| info.option()));
             return Ok(());
         }
+        if name == IPV6_CHECKSUM {
+            return sk.ops().getsockopt(sk, level, name, out);
+        }
         // The path MTU to a connected socket's peer, whatever the socket has a
         // packet be.
-        if name == IPV6_MTU {
-            let SockAddr::Inet6 { addr, .. } = sk.ops().peer_name(sk)? else {
+        if matches!(name, IPV6_MTU | IPV6_PATHMTU) {
+            let SockAddr::Inet6 { addr, port, .. } = sk.ops().peer_name(sk)? else {
                 return Err(ENOTCONN);
             };
             let (mode, mode4) = sk.common.with_opts(|o| (o.pmtudisc6, o.pmtudisc));
@@ -734,7 +779,10 @@ pub fn getsockopt(sk: &Socket, level: i32, name: i32, out: &mut OptBuf) -> Resul
                 Some(v4) => crate::net::path_mtu(v4, mode4),
                 None => inet6::path_mtu(&addr, Fit { mode, most: u32::MAX }),
             };
-            out.put_int(mtu as i32);
+            match name {
+                IPV6_MTU => out.put_int(mtu as i32),
+                _ => out.put(&mtu_info(&addr, port, mtu)),
+            }
             return Ok(());
         }
         out.put_int(get_ipv6(sk, name)?);
@@ -865,6 +913,10 @@ mod tests {
         assert_eq!(result_len(SOL_SOCKET, SO_BINDTODEVICE, 15, 3), Err(EINVAL));
         assert_eq!(result_len(SOL_SOCKET, SO_BINDTODEVICE, 16, 3), Ok(3));
         assert_eq!(result_len(SOL_SOCKET, SO_BINDTODEVICE, 4, 0), Ok(0));
+        // A caller asks how much room a list takes with none.
+        assert_eq!(result_len(SOL_NETLINK, NETLINK_LIST_MEMBERSHIPS, 0, 8), Ok(0));
+        assert_eq!([0, 4].map(|written| told_len(SOL_NETLINK, NETLINK_LIST_MEMBERSHIPS, written, 8)), [8, 8]);
+        assert_eq!(told_len(SOL_SOCKET, SO_REUSEADDR, 0, 4), 0);
     }
 
     #[test]

@@ -16,10 +16,12 @@ mod config_rows;
 pub mod control;
 pub mod counters;
 pub mod dhcp;
+mod dhcp6;
 #[cfg(target_arch = "x86_64")]
 pub(crate) mod dns_probe;
 pub mod ethernet;
 pub(crate) mod flow;
+mod domain;
 mod fragment;
 mod fragment6;
 pub mod icmp;
@@ -29,6 +31,7 @@ pub mod interface;
 pub(crate) mod ip;
 pub mod ipv4;
 pub(crate) mod ipv6;
+mod mld;
 pub mod link_layer;
 pub(crate) mod loopback_pump;
 /// The judgment of the boot test `loopback_pump_does_not_busy_spin`.
@@ -38,6 +41,7 @@ mod nd_timer;
 mod ndisc;
 pub mod netdevice;
 pub mod netlink;
+pub mod notices;
 mod own6;
 pub(crate) mod packet;
 pub mod pmtu;
@@ -295,6 +299,17 @@ struct StaticConfig {
     ip_addr: [u8; 4],
     subnet_mask: [u8; 4],
     gateway: [u8; 4],
+    /// The network's own name server.
+    nameserver: [u8; 4],
+}
+
+/// The name server of the static addressing in use, 0 without one.
+static STATIC_NAMESERVER: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// The name server that comes with an address set at boot.
+pub fn static_nameserver() -> Option<[u8; 4]> {
+    let server = STATIC_NAMESERVER.load(core::sync::atomic::Ordering::Relaxed);
+    (server != 0).then_some(server.to_be_bytes())
 }
 
 /// Default network configuration for QEMU user-mode networking (SLIRP)
@@ -304,6 +319,7 @@ const DEFAULT_CONFIG: StaticConfig = StaticConfig {
     ip_addr: [10, 0, 2, 15], // Guest IP
     subnet_mask: [255, 255, 255, 0],
     gateway: [10, 0, 2, 2], // QEMU gateway
+    nameserver: [10, 0, 2, 3],
 };
 
 /// Network configuration for macOS vmnet/bridge networking
@@ -314,6 +330,7 @@ const DEFAULT_CONFIG: StaticConfig = StaticConfig {
     ip_addr: [192, 168, 105, 100], // Static guest IP (avoiding DHCP conflicts)
     subnet_mask: [255, 255, 255, 0],
     gateway: [192, 168, 105, 1], // vmnet gateway (socket_vmnet default)
+    nameserver: [192, 168, 105, 1],
 };
 
 /// Network configuration for Parallels Desktop shared networking (NAT)
@@ -323,6 +340,7 @@ const PARALLELS_CONFIG: StaticConfig = StaticConfig {
     ip_addr: [10, 211, 55, 100], // Static guest IP (avoiding DHCP conflicts)
     subnet_mask: [255, 255, 255, 0],
     gateway: [10, 211, 55, 1], // Parallels shared network gateway
+    nameserver: [10, 211, 55, 1],
 };
 
 /// The interfaces, their addresses, and the routes. No other lock is taken
@@ -375,6 +393,8 @@ fn configure_static(config: &StaticConfig) {
     let _guard = net_lock_guard();
     let mut table = INTERFACES.lock();
     table.set_static(config.ip_addr, config.subnet_mask, config.gateway);
+    let server = u32::from_be_bytes(config.nameserver);
+    STATIC_NAMESERVER.store(server, core::sync::atomic::Ordering::Relaxed);
 }
 
 /// Configure `eth0` from the DHCP client's lease, or take the lease's address
@@ -382,13 +402,16 @@ fn configure_static(config: &StaticConfig) {
 /// stopped meanwhile: the administrator released it or set an address.
 /// `link_returned` brings back the lease's routes, those deleted by hand too.
 pub(crate) fn configure_lease(lease: Option<&dhcp::Lease>, link_returned: bool) -> bool {
-    let _guard = net_lock_guard();
+    let guard = net_lock_guard();
     let mut table = INTERFACES.lock();
     match lease {
         Some(_) if dhcp::held() => return false,
         Some(lease) => table.set_lease(lease.configuration(), link_returned),
         None => table.clear_lease(),
     }
+    drop(table);
+    drop(guard);
+    notices::changed();
     true
 }
 
@@ -1464,7 +1487,7 @@ fn process_packet_frames(packet: &net_mmio::RxFrame, batch: &mut tcp::RxBatch) -
         if let Some(ip) = ip.filter(|ip| inet6::takes_tcp(&frame.dst_mac, ip, available)) {
             tap_received_frames(frames);
             begin_frame(&frame, frames.len());
-            counters::count6(Mib::IpInReceives);
+            counters::ip6_received(ipv6::HEADER_SIZE + ip.payload_len(), false);
             counters::count6(Mib::IpInDelivers);
             let at = ethernet::ETHERNET_HEADER_SIZE + ipv6::HEADER_SIZE;
             batch.add(&ip, frames, at, ip.payload_len(), packet.replenished);

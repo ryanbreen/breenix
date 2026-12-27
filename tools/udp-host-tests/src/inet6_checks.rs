@@ -74,11 +74,17 @@ pub(super) fn link_option(kind: u8, mac: [u8; 6]) -> Vec<u8> {
 }
 
 /// The frames sent since the last call, as (destination MAC, packet), without
-/// the solicitations of routers, which router6_checks.rs reads.
+/// the solicitations of routers, which router6_checks.rs reads, and the reports
+/// of groups, which groups6_checks.rs does.
 pub(super) fn frames() -> Vec<([u8; 6], Vec<u8>)> {
     let mut frames = core::mem::take(&mut *FRAMES.lock().unwrap());
-    frames.retain(|(_, packet)| packet[6] != ipv6::ICMPV6 || packet[40] != 133);
+    frames.retain(|(_, packet)| !about_groups(packet) && (packet[6] != ipv6::ICMPV6 || packet[40] != 133));
     frames
+}
+
+/// Whether `packet` reports a group: nothing else here has a Router Alert.
+pub(super) fn about_groups(packet: &[u8]) -> bool {
+    packet[6] == ipv6::HOP_BY_HOP
 }
 
 /// What became of the link-local address.
@@ -101,7 +107,7 @@ fn probing() {
     OFFLINE.store(false, Ordering::Relaxed);
     inet6::refresh();
     for _ in 0..1000 {
-        if !FRAMES.lock().unwrap().is_empty() {
+        if FRAMES.lock().unwrap().iter().any(|(_, packet)| !about_groups(packet)) {
             return;
         }
         after(1);
@@ -197,6 +203,7 @@ fn a_hostile_header_chain_is_bounded_and_answered_as_rfc_8200_says() {
         }
         Payload::Part(part) => format!("part {} {} {}", part.offset, part.more, part.next),
         Payload::Discard => "discard".into(),
+        Payload::Other { next, message, pointer } => format!("other {next} {} {pointer}", message.len()),
         Payload::Problem { code, pointer, multicast } => format!("problem {code} {pointer} {multicast}"),
     });
     let is = |first: u8, payload: &[u8], expected: &str| {
@@ -215,9 +222,9 @@ fn a_hostile_header_chain_is_bounded_and_answered_as_rfc_8200_says() {
     is(58, &[], "icmp 0 false");
     is(59, &[1, 2, 3], "discard");
     // Next headers this host has no protocol for point at the field that named them.
-    is(UNKNOWN, &[0; 8], "problem 1 6 false");
+    is(UNKNOWN, &[0; 8], "other 253 8 6");
     is(ipv6::UDP, &[0; 8], "udp 8 false");
-    is(60, &[UNKNOWN, 0, 1, 4, 0, 0, 0, 0], "problem 1 40 false");
+    is(60, &[UNKNOWN, 0, 1, 4, 0, 0, 0, 0], "other 253 0 40");
     // Options: padding and what may be skipped, then the two top bits.
     is(0, &[58, 0, 5, 2, 0, 0, 1, 0, 9], "icmp 1 false");
     is(60, &[58, 0, 0x1e, 1, 0, 0, 0, 0, 9], "icmp 1 false");
@@ -878,10 +885,11 @@ fn ipv6_options_keep_linuxs_ranges_and_the_rest_are_refused() {
     for (value, result, stored) in [(0xb8, Ok(()), 0xb8), (256, Err(EINVAL), 0xb8), (-1, Ok(()), 0)] {
         assert_eq!((set(&sk, IPV6_TCLASS, value), get(&sk, IPV6_TCLASS)), (result, Ok(stored)));
     }
-    // Documented stubs: IPV6_JOIN_GROUP and IPV6_LEAVE_GROUP.
-    for name in [20, 21] {
-        assert_eq!((set(&sk, name, 1), get(&sk, name)), (Err(ENOPROTOOPT), Err(ENOPROTOOPT)));
+    // A group is set and not read, and a raw socket's options are its own.
+    for name in [IPV6_JOIN_GROUP, IPV6_LEAVE_GROUP] {
+        assert_eq!((set(&sk, name, 1), get(&sk, name)), (Err(EINVAL), Err(ENOPROTOOPT)));
     }
+    assert_eq!((set(&sk, IPV6_CHECKSUM, 2), get(&sk, IPV6_CHECKSUM)), (Err(ENOPROTOOPT), Err(ENOPROTOOPT)));
     // An IPv4 socket refuses them, and this one refuses IPv4's options.
     let v4 = endpoint();
     assert_eq!(opts::setsockopt(&v4, 41, IPV6_UNICAST_HOPS, &[0; 4]), Err(ENOPROTOOPT));

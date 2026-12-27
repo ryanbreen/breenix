@@ -193,6 +193,43 @@ pub mod icmp6 {
     pub fn open() -> Result<alloc::sync::Arc<super::object::Socket>, i32> {
         unreachable!()
     }
+    pub fn raw_protocol(_: i32) -> bool {
+        false
+    }
+    pub fn open_raw(_: u16) -> Result<alloc::sync::Arc<super::object::Socket>, i32> {
+        unreachable!()
+    }
+}
+/// No TCP test asks to be told of paths.
+pub mod paths6 {
+    pub fn follow(_: &alloc::sync::Arc<super::object::Socket>, _: bool) -> Result<(), i32> {
+        unreachable!()
+    }
+    pub fn forget(_: &super::object::Socket) {}
+}
+/// No TCP test joins a group.
+pub mod groups6 {
+    pub const REQUEST: usize = 20;
+    pub struct Groups6;
+    impl Groups6 {
+        pub const fn new() -> Self {
+            Self
+        }
+        pub fn join(&self, _: &[u8]) -> Result<(), i32> {
+            unreachable!()
+        }
+        pub fn leave(&self, _: &[u8]) -> Result<(), i32> {
+            unreachable!()
+        }
+        pub fn leave_all(&self) {}
+    }
+}
+pub mod netlink {
+    pub const AF_NETLINK: u16 = 16;
+    pub type NetlinkSock = super::UnusedProtocol<false>;
+    pub fn open(_: u16) -> Result<alloc::sync::Arc<super::object::Socket>, i32> {
+        unreachable!()
+    }
 }
 pub mod icmp {
     pub type IcmpSock = super::UnusedProtocol<false>;

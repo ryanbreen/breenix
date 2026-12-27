@@ -135,9 +135,17 @@ pub mod tcp {
             .is_some_and(|(mss, unacked, outstanding)| quote.smaller_mss(mss, unacked, outstanding).is_some())
     }
 }
-/// No DHCP exchange runs here. The kernel's client claims a datagram only while
-/// it awaits a reply, so with none awaited it claims nothing.
+#[path = "../../../kernel/src/net/dhcp6.rs"]
+pub mod dhcp6;
+#[path = "../../../kernel/src/net/domain.rs"]
+pub mod domain;
+/// No DHCP exchange of IPv4 runs here. The kernel's client claims a datagram
+/// only while it awaits a reply, so with none awaited it claims nothing.
 pub mod dhcp {
+    pub enum Request {
+        Release,
+        Renew,
+    }
     pub fn carrier() -> bool {
         true
     }
@@ -189,6 +197,8 @@ pub mod icmpv6;
 pub mod inet6;
 #[path = "../../../kernel/src/net/ipv6.rs"]
 pub mod ipv6;
+#[path = "../../../kernel/src/net/mld.rs"]
+pub mod mld;
 #[path = "../../../kernel/src/net/ndisc.rs"]
 pub mod ndisc;
 #[path = "../../../kernel/src/net/netlink.rs"]
@@ -213,6 +223,25 @@ pub mod nd_timer {
             DUE.store(u64::MAX, Ordering::Relaxed);
             note(super::inet6::run_due());
         }
+    }
+}
+/// Who listens on rtnetlink(7)'s groups is only counted here.
+pub mod notices {
+    use core::sync::atomic::{AtomicUsize, Ordering};
+    pub static LISTENERS: AtomicUsize = AtomicUsize::new(0);
+    pub fn changed() {}
+    pub fn listen() -> Result<(), i32> {
+        LISTENERS.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+    pub fn unlisten() {
+        LISTENERS.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+/// No request is carried out.
+pub mod rtnetlink {
+    pub fn answer(_: &[u8], _: u32, _: super::netlink::Options, _: usize) -> Result<Vec<Vec<u8>>, i32> {
+        Ok(Vec::new())
     }
 }
 /// The MTU SIOCSIFMTU set.

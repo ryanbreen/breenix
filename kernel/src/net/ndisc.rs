@@ -1,7 +1,8 @@
 //! Neighbor discovery (RFC 4861) for one Ethernet interface: its neighbors'
 //! hardware addresses, the check of its own addresses for duplicates (RFC 4862
 //! section 5.4, with RFC 7527's nonce), and what routers tell it. `own6.rs` has
-//! the addresses, and `router6.rs` the routes.
+//! the addresses, `router6.rs` the routes, `dhcp6.rs` what a server leases, and
+//! `mld.rs` the groups.
 //!
 //! Pure state, with the time passed in as monotonic milliseconds. The caller
 //! holds the lock around each call and then does what `poll` returned: this file
@@ -9,10 +10,12 @@
 //! only packets waiting for a neighbor are on the heap.
 
 
+use super::dhcp6;
 use super::fragment6::Packets;
 use super::icmpv6;
 use super::ipv6::{self, Addr, Ipv6Packet, HEADER_SIZE, ICMPV6, UNSPECIFIED};
-use super::own6::{Addresses, Maker, Manual, Mode, Probe};
+use super::mld::{self, Listener};
+use super::own6::{Addresses, Maker, Manual, Mode, Origin, Probe, FOREVER};
 pub use super::own6::{Own, Status};
 use super::router6::{self, Hop, Route, Routes, Which, ROUTER_SOLICITATION, SOURCE_LINK_ADDRESS, TARGET_LINK_ADDRESS};
 use crate::syscall::errno::{EEXIST, EINVAL, ENETDOWN, ENOBUFS, ENOENT, EOPNOTSUPP};
@@ -122,6 +125,10 @@ pub enum Action {
     /// Send `message` to the hardware address `to`. `probe` is a duplicate
     /// address probe's nonce: tell `probe_done` whether the device took it.
     Discover { to: [u8; 6], message: Message, probe: Option<[u8; 6]> },
+    /// Send `message` from the link-local address `src` to the DHCPv6 servers.
+    Dhcp { src: Addr, message: dhcp6::Message },
+    /// Send `message` about the groups this host is in.
+    Groups(mld::Message),
     /// Send a datagram that waited for `to`.
     Forward { to: [u8; 6], packets: Packets },
     /// Tell the datagrams' senders that the neighbor did not answer.
@@ -189,6 +196,17 @@ pub const NUD_DELAY: u16 = 0x08;
 pub const NUD_PROBE: u16 = 0x10;
 pub const NUD_PERMANENT: u16 = 0x80;
 
+/// What a host does with a router's advertisement, by the settings of
+/// networking/ip-sysctl with these names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Trust {
+    /// 0 is to pass over them. This host forwards nothing, so 1 and 2, of which
+    /// the second counts on a router too, are the same.
+    pub accept_ra: u8,
+    /// Whether to make addresses under the prefixes in them.
+    pub autoconf: bool,
+}
+
 struct Neighbor {
     addr: Addr,
     /// Meaningful outside `Incomplete`.
@@ -248,9 +266,12 @@ pub struct Ndisc {
     interface: Option<Interface>,
     own: Addresses,
     routes: Routes,
+    dhcp: dhcp6::Client,
+    groups: Listener,
     /// The key of addresses made from prefixes.
     key: Option<[u8; 16]>,
     temporary: Temporary,
+    trust: Trust,
     neighbors: [Option<Neighbor>; NEIGHBORS],
     /// Packets sent so far, which orders the neighbors' uses: many can fall in
     /// one millisecond.
@@ -295,8 +316,11 @@ impl Ndisc {
             interface: None,
             own: Addresses::new(),
             routes: Routes::new(),
+            dhcp: dhcp6::Client::new(),
+            groups: Listener::new(),
             key: None,
             temporary: Temporary::Off,
+            trust: Trust { accept_ra: 1, autoconf: true },
             neighbors: [const { None }; NEIGHBORS],
             sends: 0,
         }
@@ -314,6 +338,8 @@ impl Ndisc {
         // started together do not send at the same time.
         let due = now + random[1] % MAX_SOLICITATION_DELAY_MS;
         self.own.start(ipv6::link_local(mac), due, nonce);
+        self.dhcp.start(mac, temporary_key);
+        self.groups.start(random[0].rotate_left(32) ^ random[1]);
         self.interface = Some(Interface {
             maker: Maker { key: self.key.unwrap_or(boot_key), mac, temporary_key },
             base_ms: REACHABLE_MS,
@@ -327,6 +353,9 @@ impl Ndisc {
     /// stay wait for the next one.
     pub fn stop(&mut self) {
         self.interface = None;
+        self.dhcp.stop();
+        self.groups.stop();
+        self.follow_lease(0);
         self.own.stop();
         self.routes.stop();
         for slot in &mut self.neighbors {
@@ -339,6 +368,7 @@ impl Ndisc {
 
     /// The interface was taken down, and what was set by hand goes with it.
     pub fn forget_set(&mut self) {
+        self.dhcp.forget_release();
         self.own.clear();
         self.routes = Routes::new();
         self.neighbors = [const { None }; NEIGHBORS];
@@ -351,9 +381,28 @@ impl Ndisc {
         if let Some(interface) = self.interface.as_mut().filter(|interface| interface.maker.key != key) {
             interface.maker.key = key;
             self.own.forget_made();
-            if self.settled() {
-                self.routes.solicit(now, 0);
-            }
+            self.ask_routers(now, 0);
+        }
+    }
+
+    /// Ask for a router, once there is an address to ask from.
+    fn ask_routers(&mut self, now: u64, random: u64) {
+        if self.settled() && self.trust.accept_ra != 0 {
+            self.routes.solicit(now, random);
+        }
+    }
+
+    pub fn trust(&self) -> Trust {
+        self.trust
+    }
+
+    /// What earlier advertisements said stays until its time is over.
+    pub fn set_trust(&mut self, trust: Trust, now: u64) {
+        let before = core::mem::replace(&mut self.trust, trust);
+        if trust.accept_ra == 0 {
+            self.routes.stop_soliciting();
+        } else if before.accept_ra == 0 || trust.autoconf && !before.autoconf {
+            self.ask_routers(now, 0);
         }
     }
 
@@ -408,12 +457,62 @@ impl Ndisc {
     pub fn set_address(&mut self, new: &Manual, mode: Mode, now: u64, random: [u64; 2]) -> Result<(), i32> {
         let [_, _, nonce @ ..] = random[0].to_ne_bytes();
         // The other addresses were probed when the link came.
-        let due = if self.interface.is_some() { now } else { super::own6::FOREVER };
+        let due = if self.interface.is_some() { now } else { FOREVER };
         self.own.set(new, mode, now, due, nonce)
     }
 
-    pub fn remove_address(&mut self, addr: &Addr, prefix: u8) -> Result<(), i32> {
-        self.own.remove(addr, prefix)
+    /// Take an address away. With one of a lease the lease is given back, as
+    /// the next renewal would bring the address back.
+    pub fn remove_address(&mut self, addr: &Addr, prefix: u8, now: u64) -> Result<(), i32> {
+        let leased = self.own.find(addr).is_some_and(|own| own.origin == Origin::Leased);
+        self.own.remove(addr, prefix)?;
+        if leased {
+            self.release(now);
+        }
+        Ok(())
+    }
+
+    pub fn dhcp(&self) -> &dhcp6::Client {
+        &self.dhcp
+    }
+
+    pub fn groups(&self) -> &Listener {
+        &self.groups
+    }
+
+    pub fn groups_mut(&mut self) -> &mut Listener {
+        &mut self.groups
+    }
+
+    /// Give the lease back, and take none until `renew`.
+    pub fn release(&mut self, now: u64) {
+        self.dhcp.release(now);
+        self.follow_lease(now);
+    }
+
+    pub fn renew(&mut self, now: u64) {
+        self.dhcp.renew(now);
+    }
+
+    /// Take in `message`, which came to the DHCPv6 client's port. False when
+    /// no client is there.
+    pub fn dhcp_received(&mut self, message: &[u8], now: u64) -> bool {
+        let taken = self.settled() && self.dhcp.receive(message, now);
+        self.follow_lease(now);
+        taken
+    }
+
+    /// Have the addresses that are leased now.
+    fn follow_lease(&mut self, now: u64) {
+        let nonce = self.dhcp.nonce();
+        self.own.lease(self.dhcp.leased(), now, nonce);
+    }
+
+    /// Another node has the tentative address `addr`.
+    fn duplicate(&mut self, addr: &Addr, maker: &Maker, now: u64) {
+        self.own.duplicate(addr, maker, now);
+        self.dhcp.decline(addr, now);
+        self.follow_lease(now);
     }
 
     /// Set a route by hand.
@@ -576,7 +675,7 @@ impl Ndisc {
     /// Handle `message`, a router's advertisement in `ip`. `random` makes the
     /// probes of new addresses.
     pub fn router_advertised(&mut self, ip: &Ipv6Packet, message: &[u8], now: u64, random: [u64; 2]) {
-        if !self.settled() {
+        if !self.settled() || self.trust.accept_ra == 0 {
             return;
         }
         let Some(said) = self.routes.advertised(ip, message, now) else {
@@ -597,10 +696,11 @@ impl Ndisc {
         }
         // Every host on the link got the message, so the probes are spread.
         let due = now + random[1] % MAX_SOLICITATION_DELAY_MS;
-        for (at, (prefix, lifetimes)) in said.made_under().enumerate() {
+        for (at, (prefix, lifetimes)) in said.made_under().filter(|_| self.trust.autoconf).enumerate() {
             let [_, _, nonce @ ..] = random[0].wrapping_add(at as u64).to_be_bytes();
             self.own.renew(&prefix, lifetimes, &interface.maker, now, due, nonce);
         }
+        self.dhcp.told_to(said.managed, said.other, now);
     }
 
     /// Handle `message`, a redirect in `ip`.
@@ -627,7 +727,7 @@ impl Ndisc {
             // RFC 4862 section 5.4.3: another node probing for the address
             // has it as much as we do. Our own solicitation can come back.
             Status::Tentative if probing && options.nonce != Some(own.nonce) => {
-                self.own.duplicate(&target, &maker, now);
+                self.duplicate(&target, &maker, now);
                 return None;
             }
             Status::Tentative | Status::Duplicate => return None,
@@ -675,7 +775,7 @@ impl Ndisc {
         };
         if let Some(own) = self.own.find(&target) {
             if own.status == Status::Tentative {
-                self.own.duplicate(&target, &interface.maker, now);
+                self.duplicate(&target, &interface.maker, now);
             }
             return;
         }
@@ -725,6 +825,10 @@ impl Ndisc {
         let from = self.own.link_local()?.addr;
         self.own.expire(now);
         let settled = self.settled();
+        self.groups.follow(self.own.iter().map(|own| (ipv6::solicited_node(&own.addr), own.starts())), now);
+        if let Some(message) = self.groups.poll(if settled { &from } else { &UNSPECIFIED }, now) {
+            return Some(Action::Groups(message));
+        }
         for own in self.own.iter_mut().filter(|own| own.status == Status::Tentative) {
             match own.probe {
                 Probe::Due(at) if now >= at => {
@@ -743,13 +847,18 @@ impl Ndisc {
             self.own.make_temporary(&maker, now);
         }
         if !settled && self.settled() {
-            self.routes.solicit(now, spread);
+            self.ask_routers(now, spread);
+            self.groups.restate(now);
         }
         if self.routes.soliciting().is_some_and(|at| now >= at) {
             self.routes.solicited(now);
             let (group, option) = (&ipv6::ALL_ROUTERS, (SOURCE_LINK_ADDRESS, maker.mac));
             let message = Message::new((ROUTER_SOLICITATION, 0), &from, group, None, option);
             return Some(Action::Discover { to: ipv6::group_mac(group), message, probe: None });
+        }
+        if let Some(message) = self.dhcp.poll(now) {
+            self.follow_lease(now);
+            return Some(Action::Dhcp { src: from, message });
         }
         for slot in &mut self.neighbors {
             let Some(neighbor) = slot else { continue };
@@ -809,10 +918,21 @@ impl Ndisc {
         }
     }
 
+    /// When the next of what is listed reads otherwise by the time alone, which
+    /// `poll` has nothing to do for.
+    pub fn next_change(&self, now: u64) -> Option<u64> {
+        let neighbors = self.neighbors.iter().flatten().filter_map(|neighbor| match neighbor.state {
+            State::Reachable { until } => Some(until),
+            _ => None,
+        });
+        let deprecated = self.own.iter().map(|own| own.preferred_until);
+        neighbors.chain(deprecated).chain(self.routes.ends()).filter(|at| *at > now && *at != FOREVER).min()
+    }
+
     /// When `poll` next has something to do.
     pub fn next_due(&self) -> Option<u64> {
         self.interface.as_ref()?;
         let neighbors = self.neighbors.iter().flatten().filter_map(Neighbor::due);
-        neighbors.chain(self.own.next_due()).chain(self.routes.soliciting()).min()
+        neighbors.chain(self.own.next_due()).chain(self.routes.soliciting()).chain(self.dhcp.next_due()).chain(self.groups.next_due()).min()
     }
 }

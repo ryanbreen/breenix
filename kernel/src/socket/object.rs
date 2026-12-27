@@ -16,11 +16,13 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 
 use super::addr::SockAddr;
-use super::control::{Control6, ControlList, PktInfo, PktInfo6};
+use super::control::{Control6, ControlList, PktInfo};
+use super::groups6::Groups6;
 use super::icmp::IcmpSock;
 use super::icmp6::Icmp6Sock;
 use super::netlink::NetlinkSock;
 use super::packet::PacketSock;
+use super::paths6;
 use super::opts::SockOpts;
 use super::owner::{Owner, Target};
 use super::tcp::TcpSock;
@@ -228,10 +230,12 @@ impl Drop for DeferRelease {
 }
 
 impl Socket {
-    /// The protocol's release, then the descriptors a failed receive left in
-    /// the stash. Thread context, PROCESS_MANAGER not held.
+    /// The protocol's release, then its groups and the descriptors a failed
+    /// receive left in the stash. Thread context, PROCESS_MANAGER not held.
     fn finish(&self) {
         self.ops().release(self);
+        self.common.groups6.leave_all();
+        paths6::forget(self);
         self.common.discard_stash();
     }
 }
@@ -453,8 +457,8 @@ pub struct OptBuf {
 }
 
 impl OptBuf {
-    /// IPV6_PKTINFO's, the longest option's.
-    pub const MAX: usize = PktInfo6::SIZE;
+    /// ICMP6_FILTER's and IPV6_PATHMTU's, the longest options'.
+    pub const MAX: usize = 32;
 
     pub const fn new() -> Self {
         OptBuf {
@@ -518,6 +522,8 @@ pub struct SocketCommon {
     pub(crate) uid: u32,
     released: AtomicBool,
     stash: spin::Mutex<Stash>,
+    /// The IPv6 groups it is in.
+    pub groups6: Groups6,
     pub wq: WaitQueue,
 }
 
@@ -547,6 +553,7 @@ impl SocketCommon {
                 data: Vec::new(),
                 rights: Vec::new(),
             }),
+            groups6: Groups6::new(),
             wq: WaitQueue::new(),
         }
     }

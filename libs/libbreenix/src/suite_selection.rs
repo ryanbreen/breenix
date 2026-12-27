@@ -62,7 +62,7 @@ pub(crate) fn named(suite: &str, only: Option<&str>) -> Option<&'static [&'stati
         return Some(&[
             "proc-dev/net-multicast", "proc-dev/inet6-loopback", "proc-dev/inet6-link",
             "proc-dev/inet6-neighbor", "proc-dev/inet6-udp", "proc-dev/inet6-tcp", "proc-dev/inet6-dual",
-            "proc-dev/inet6-stubs",
+            "proc-dev/inet6-raw",
         ]);
     }
     if suite == "users" && only == Some("net-raw-errors") {

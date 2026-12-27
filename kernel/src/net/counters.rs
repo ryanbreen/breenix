@@ -81,6 +81,11 @@ pub enum Mib {
     IpFragFails,
     /// RFC 2011 ipFragCreates: the fragments those made.
     IpFragCreates,
+    /// RFC 4293's packets and bytes, which IPv6 alone counts here.
+    IpInMcastPkts,
+    IpOutMcastPkts,
+    IpInOctets,
+    IpOutOctets,
     IcmpInMsgs,
     IcmpInErrors,
     IcmpInCsumErrors,
@@ -146,6 +151,23 @@ pub fn count6(event: Mib) {
 
 pub fn add6(event: Mib, events: u64) {
     MIB6[event as usize].fetch_add(events, Ordering::Relaxed);
+}
+
+/// Count an IPv6 packet of `bytes` received, or one given to a link; `group`
+/// says whether it goes to a multicast group.
+pub fn ip6_received(bytes: usize, group: bool) {
+    count6(Mib::IpInReceives);
+    add6(Mib::IpInOctets, bytes as u64);
+    if group {
+        count6(Mib::IpInMcastPkts);
+    }
+}
+
+pub fn ip6_sent(bytes: usize, group: bool) {
+    add6(Mib::IpOutOctets, bytes as u64);
+    if group {
+        count6(Mib::IpOutMcastPkts);
+    }
 }
 
 /// Count an ICMPv6 message received, or one given to IP output, by its type.
@@ -271,6 +293,10 @@ const SNMP6: &[(&str, Field6)] = {
         ("Ip6FragOKs", Counted6(IpFragOKs)),
         ("Ip6FragFails", Counted6(IpFragFails)),
         ("Ip6FragCreates", Counted6(IpFragCreates)),
+        ("Ip6InMcastPkts", Counted6(IpInMcastPkts)),
+        ("Ip6OutMcastPkts", Counted6(IpOutMcastPkts)),
+        ("Ip6InOctets", Counted6(IpInOctets)),
+        ("Ip6OutOctets", Counted6(IpOutOctets)),
         ("Icmp6InMsgs", Counted6(IcmpInMsgs)),
         ("Icmp6InErrors", Counted6(IcmpInErrors)),
         ("Icmp6OutMsgs", Counted6(IcmpOutMsgs)),

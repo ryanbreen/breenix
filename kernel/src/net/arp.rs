@@ -180,7 +180,9 @@ pub fn handle_arp(eth_frame: &EthernetFrame, arp: &ArpPacket) {
     }
 
     // Always learn from ARP packets (update cache with sender info)
-    update_cache(&arp.sender_ip, &arp.sender_mac);
+    if update_cache(&arp.sender_ip, &arp.sender_mac) {
+        super::notices::changed();
+    }
     super::flush_arp_pending_packets(&arp.sender_ip, &arp.sender_mac);
 
     // Check if this ARP is for us
@@ -222,18 +224,20 @@ pub fn handle_arp(eth_frame: &EthernetFrame, arp: &ArpPacket) {
     }
 }
 
-/// Update the ARP cache with a new entry.
+/// Update the ARP cache with a new entry. Returns whether that is news.
 /// Uses bottom-half exclusion on x86_64 and IRQ masking on aarch64 because the
 /// network softirq also calls this through process_rx → handle_arp.
-fn update_cache(ip: &[u8; 4], mac: &[u8; 6]) {
+fn update_cache(ip: &[u8; 4], mac: &[u8; 6]) -> bool {
     let _guard = super::net_lock_guard();
     let mut cache = ARP_CACHE.lock();
 
     let known = cache.iter().position(|slot| slot.is_some_and(|entry| entry.ip == *ip));
-    if known.is_some_and(|at| cache[at].is_some_and(|entry| entry.permanent)) {
-        return;
+    let before = known.and_then(|at| cache[at]);
+    if before.is_some_and(|entry| entry.permanent) {
+        return false;
     }
     store(&mut cache, known, Entry { ip: *ip, mac: *mac, permanent: false });
+    before.is_none_or(|entry| entry.mac != *mac)
 }
 
 /// Put `entry` in slot `at`, else in an empty slot, else in place of the first

@@ -12,7 +12,7 @@ use crate::net::ipv6::{self, Addr, Ipv6Packet, Marks, Payload, LOOPBACK};
 use crate::net::udp::try_build_udp6_packet;
 use crate::net::{inet6, MTU, NOW_MS};
 use crate::socket::control::Control6;
-use crate::socket::object::Socket;
+use crate::socket::object::{OptBuf, Socket};
 use crate::socket::opts::{self, *};
 use std::sync::atomic::Ordering;
 
@@ -319,6 +319,82 @@ fn a_datagram_over_the_path_mtu_is_cut_or_refused_as_the_socket_asks() {
     set(&sk, IPV6_MTU, 0).unwrap();
     forget_paths();
     assert_eq!(get(&sk, IPV6_MTU), Ok(1500));
+}
+
+/// RFC 3542 section 11.3: what did not fit where comes as a message without
+/// data.
+#[test]
+fn a_socket_is_told_of_the_path_mtu_it_ran_into() {
+    let _serial = serial();
+    fresh();
+    known_peer();
+    let (sk, _) = bound(OWN, ETH);
+    let info = |port: u16, mtu: u32| {
+        let head = [&10u16.to_ne_bytes()[..], &port.to_be_bytes(), &[0; 4], &PEER, &ETH.to_ne_bytes()];
+        [&head.concat()[..], &mtu.to_ne_bytes()].concat()
+    };
+    for on in [0, 1] {
+        set(&sk, IPV6_RECVPATHMTU, on).unwrap();
+        frames();
+        send(&sk, 1452).unwrap();
+        too_big(&frames()[0].1, 1400);
+        let (n, msg) = recv(&sk, 100, 0);
+        if on == 0 {
+            assert_eq!(n, Err(EAGAIN));
+            continue;
+        }
+        assert_eq!((n, control(&msg)), (Ok(0), vec![(41, IPV6_PATHMTU, info(700, 1400))]));
+        assert_eq!(recv(&sk, 100, 0).0, Err(EAGAIN), "once");
+    }
+    let mut out = OptBuf::new();
+    assert_eq!(opts::getsockopt(&sk, 41, IPV6_PATHMTU, &mut out), Err(ENOTCONN));
+    sk.ops().connect(&sk, &at(PEER, 700, ETH), true).unwrap();
+    opts::getsockopt(&sk, 41, IPV6_PATHMTU, &mut out).unwrap();
+    assert_eq!(out.bytes, info(700, 1400)[..]);
+    forget_paths();
+}
+
+/// Each socket that asked is told of each path, whichever sent the packet, in
+/// turn with the datagrams (RFC 3542 section 11.3).
+#[test]
+fn every_socket_that_asked_is_told_of_every_path() {
+    let _serial = serial();
+    fresh();
+    known_peer();
+    let ((sender, port), (other, _), (connected, _)) = (bound(OWN, ETH), bound(OWN, ETH), bound(OWN, ETH));
+    connected.ops().connect(&connected, &at(PEER, 9, ETH), true).unwrap();
+    let raw = crate::socket::icmp6::open_raw(253).unwrap();
+    let all = [&sender, &other, &connected, &raw];
+    all.iter().for_each(|sk| set(sk, IPV6_RECVPATHMTU, 1).unwrap());
+    let report = |dst: Addr, mtu: u32| {
+        let datagram = try_build_udp6_packet(&OWN, &dst, port, 700, &[0; 1400]).unwrap();
+        too_big(&ipv6::build(&OWN, &dst, ipv6::UDP, 64, &datagram).unwrap(), mtu);
+    };
+    // The address and the MTU of the next notice, or the next datagram's bytes.
+    let next = |sk: &Arc<Socket>, flags: u32| {
+        let (n, msg) = recv(sk, 100, flags);
+        n.map(|_| match &control(&msg)[..] {
+            [(41, IPV6_PATHMTU, info)] => (info[8..24].to_vec(), u32::from_ne_bytes(info[28..].try_into().unwrap())),
+            _ => (msg.data, 0),
+        })
+    };
+    arrive(PEER, OWN, ipv6::UDP, 64, &datagram(OWN, port, b"first"));
+    report(PEER, 1400);
+    report(GLOBAL, 1300);
+    let told = [Ok((PEER.to_vec(), 1400)), Ok((GLOBAL.to_vec(), 1300)), Err(EAGAIN)];
+    assert_eq!(next(&sender, 0), Ok((b"first".to_vec(), 0)));
+    assert_eq!(next(&sender, 2), told[0], "only looked at");
+    for sk in [&sender, &other, &raw] {
+        assert_eq!([next(sk, 0), next(sk, 0), next(sk, 0)], told);
+        assert_eq!(sk.ops().poll(sk) & 1, 0);
+    }
+    assert_eq!([next(&connected, 0), next(&connected, 0)], [told[0].clone(), Err(EAGAIN)], "its peer's alone");
+    // Turning it off forgets them.
+    report(PEER, 1290);
+    set(&other, IPV6_RECVPATHMTU, 0).unwrap();
+    set(&other, IPV6_RECVPATHMTU, 1).unwrap();
+    assert_eq!((next(&other, 0), next(&raw, 0)), (Err(EAGAIN), Ok((PEER.to_vec(), 1290))));
+    forget_paths();
 }
 
 #[test]

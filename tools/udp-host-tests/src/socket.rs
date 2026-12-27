@@ -5,14 +5,17 @@ pub mod addr {
         UnspecInet { addr: [u8; 4], port: u16 },
         Inet { addr: [u8; 4], port: u16 },
         Inet6 { addr: [u8; 16], port: u16, scope_id: u32 },
+        Netlink { port: u32, groups: u32 },
         Unix,
     }
 }
 pub mod object {
     use super::addr::SockAddr;
-    use super::control::{Control6, ControlList, PktInfo, PktInfo6};
+    use super::control::{Control6, ControlList, PktInfo};
+    use super::groups6::Groups6;
     use super::icmp::IcmpSock;
     use super::icmp6::Icmp6Sock;
+    use super::netlink::NetlinkSock;
     use super::opts::SockOpts;
     use super::udp::UdpSock;
     use crate::net::interface::Link;
@@ -29,6 +32,7 @@ pub mod object {
         Udp(UdpSock),
         Icmp(IcmpSock),
         Icmp6(Icmp6Sock),
+        Netlink(NetlinkSock),
     }
     impl Socket {
         pub fn new(
@@ -50,6 +54,7 @@ pub mod object {
                 SocketProto::Udp(udp) => udp,
                 SocketProto::Icmp(icmp) => icmp,
                 SocketProto::Icmp6(icmp) => icmp,
+                SocketProto::Netlink(netlink) => netlink,
             }
         }
     }
@@ -59,7 +64,10 @@ pub mod object {
                 SocketProto::Udp(udp) => udp.detach().release(self),
                 SocketProto::Icmp(icmp) => icmp.detach().release(self),
                 SocketProto::Icmp6(icmp) => icmp.detach().release(self),
+                SocketProto::Netlink(netlink) => netlink.detach().release(self),
             }
+            self.common.groups6.leave_all();
+            super::paths6::forget(self);
         }
     }
     pub struct SocketCommon {
@@ -68,6 +76,7 @@ pub mod object {
         seq: AtomicU64,
         opts: spin::Mutex<SockOpts>,
         uid: u32,
+        pub groups6: Groups6,
     }
     impl SocketCommon {
         pub fn new() -> Self {
@@ -77,6 +86,7 @@ pub mod object {
                 seq: AtomicU64::new(0),
                 opts: spin::Mutex::new(SockOpts::new()),
                 uid: crate::process::privilege::EUID.get(),
+                groups6: Groups6::new(),
             }
         }
         pub fn set_error(&self, e: i32) {
@@ -193,7 +203,7 @@ pub mod object {
         pub len: usize,
     }
     impl OptBuf {
-        pub const MAX: usize = PktInfo6::SIZE;
+        pub const MAX: usize = 32;
         pub fn new() -> Self {
             Self { bytes: [0; Self::MAX], len: 0 }
         }
@@ -257,12 +267,18 @@ pub mod addr6;
 pub mod control;
 #[path = "../../../kernel/src/socket/datagram.rs"]
 pub mod datagram;
+#[path = "../../../kernel/src/socket/groups6.rs"]
+pub mod groups6;
 #[path = "../../../kernel/src/socket/icmp.rs"]
 pub mod icmp;
 #[path = "../../../kernel/src/socket/icmp6.rs"]
 pub mod icmp6;
+#[path = "../../../kernel/src/socket/netlink.rs"]
+pub mod netlink;
 #[path = "../../../kernel/src/socket/opts.rs"]
 pub mod opts;
+#[path = "../../../kernel/src/socket/paths6.rs"]
+pub mod paths6;
 #[path = "../../../kernel/src/socket/ping_groups.rs"]
 mod ping_groups;
 #[path = "../../../kernel/src/socket/udp.rs"]
