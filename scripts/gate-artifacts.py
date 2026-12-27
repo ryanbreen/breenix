@@ -65,9 +65,9 @@ def inputs(repo):
         '.cargo', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'x86_64-breenix.json',
         'x86_64-breenix-c.json', 'x86_64-breenix-hosted.json', 'toolchain/targets/e6', 'scripts/breenix-cc', 'scripts/libc-symbol-audit.py',
         'scripts/libc-clean-archive.py', *CONSOLE_PICTURE_SOURCES)
-    # Wonderland's own texts are beside the folders that the links lead to.
-    return names + [name for name in (b'build/wonderland/LICENSE-APACHE', b'build/wonderland/LICENSE-MIT',
-                                      b'build/wonderland/NOTICE') if (repo / os.fsdecode(name)).is_file()]
+    # Wonderland's and Gus Kit's own texts are beside the folders that the links lead to.
+    texts = [f'build/{name}/{text}' for name in ('guskit', 'wonderland') for text in ('LICENSE-APACHE', 'LICENSE-MIT', 'NOTICE')]
+    return names + [os.fsencode(name) for name in texts if (repo / name).is_file()]
 
 
 def key(repo):

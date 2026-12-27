@@ -45,7 +45,7 @@ The Classpath exception, version 2.0, unchanged. The SPDX License List has it as
 | C library, with its headers and start files | `libs/libbreenix-libc`, `toolchain/include` |
 | Runtime parts and the linker script | `toolchain/brt`, `libs/bunwind`, `userspace/programs/linker.ld` |
 | Interface definitions | `libs/input-abi`, `libs/breengel-abi`, `libs/gpu-abi`, `libs/ufs-abi` |
-| GUI libraries | `libs/breengel`, `libs/libbui`, `libs/libgfx`, `libs/libgfx-pixel`, `libs/libfont`, `libs/libimg`, `libs/libicon`, `libs/libclipboard`, `libs/bgl`, `libs/libpixcheck`, `libs/libjson`, `libs/console-font` |
+| GUI libraries | `libs/breengel`, `libs/libbui`, `libs/libgfx`, `libs/libgfx-pixel`, `libs/libfont`, `libs/libimg`, `libs/libicon`, `libs/libclipboard`, `libs/bgl`, `libs/bwm-look`, `libs/libpixcheck`, `libs/libjson`, `libs/console-font` |
 
 So a program that links them may have any license, such as Apache-2.0 alone or a
 proprietary one, and may be given to others under terms of its author's choice.
@@ -59,7 +59,9 @@ The copyright holder of these parts adds, for them alone:
 - The library may have been compiled earlier, as the SDK's is, and an "executable" may be
   a shared library.
 
-Their manifests say `GPL-2.0-only WITH Classpath-exception-2.0`. Nothing else of Breenix's
+Their manifests say `GPL-2.0-only WITH Classpath-exception-2.0`. The one source file of
+`libs/bwm-look`, `userspace/programs/src/bwm/look.rs`, is the window manager's too, and is part
+of the library. The rest of the window manager is not. Nothing else of Breenix's
 has this permission. Two things near these parts do not have it:
 
 - The dynamic loader, `libs/ld-breenix`. It is a program of its own, in its own file, and

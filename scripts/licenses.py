@@ -8,6 +8,7 @@
                     the notices link to, at the same paths as in the repository, so that the links
                     lead there. The notices name the text of each font.
   wonderland/       the licenses and notices of the commands, at their paths in that repository
+  guskit/           the licenses and the notice of Gus Kit
   bcrypt-pbkdf/     the license of that program
 
 DESTINATION is /usr/share/doc of the image. The SDK holds no command and no font, but it has the
@@ -28,6 +29,8 @@ LICENSE = re.compile(r'(^|/)licenses/|(^|/)(LICENSE|COPYRIGHT|NOTICE)[^/]*$|\.NO
 WONDERLAND = ('LICENSE-MIT', 'LICENSE-APACHE', 'NOTICE', 'userland/NOTICE', 'libs/libvt/NOTICE',
               'userland/setfont/fonts/LICENSE-DejaVu', 'userland/crates/bu-http/data/LICENSE-MPL-2.0.txt',
               'userland/data/unicode/LICENSE.txt', 'userland/data/collation/LICENSE.txt')
+
+GUSKIT = ('LICENSE-MIT', 'LICENSE-APACHE', 'NOTICE')
 
 
 def font_texts(notices, fonts):
@@ -50,6 +53,7 @@ def texts(sdk):
     if not sdk:
         bcrypt_pbkdf(ROOT)
         found.update({f'wonderland/{name}': path for name, path in wonderland(ROOT / 'build/wonderland').items()})
+        found.update({f'guskit/{name}': ROOT / 'build/guskit' / name for name in GUSKIT})
         found['bcrypt-pbkdf/LICENSE'] = ROOT / 'build/bcrypt-pbkdf/LICENSE'
     return found
 

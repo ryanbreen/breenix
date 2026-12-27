@@ -4,7 +4,7 @@
 name = "bwm-look"
 version = "0.1.0"
 edition = "2021"
-license = "GPL-2.0-only"
+license = "GPL-2.0-only WITH Classpath-exception-2.0"
 description = "The look of bwm's chrome"
 
 [workspace]
