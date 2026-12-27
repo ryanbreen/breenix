@@ -230,7 +230,7 @@
         },
         { "id": "eraser-color", "title": "Color selection and eraser" },
         { "id": "undo-redo", "title": "Undo and redo" },
-        { "id": "save-open", "title": "Save and reopen BMP and PNG" },
+        { "id": "save-open", "title": "Save, export, and reopen" },
         { "id": "save-fails-cleanly", "title": "Failed save leaves file intact" },
         { "id": "smb-save-open", "title": "Save and reopen over SMB" },
         { "id": "smb-save-fails-cleanly", "title": "Read-only SMB save fails cleanly" },

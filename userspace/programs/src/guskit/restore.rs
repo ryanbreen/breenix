@@ -115,10 +115,12 @@ fn put(path: &Path, text: &str) -> std::io::Result<()> {
 }
 /// The copy of a drawing, or else its file.
 fn load(e: Entry) -> Read {
-    let copy = e.copy.map(|copy| file_io::open_copy(copy).map(|(done, whole)| (done, if whole { From::Copy } else { From::Changed })));
+    // What is left of a damaged file is for somebody to ask for.
+    let whole = |done| if let Completion::Damaged { .. } = done { Err("This file is damaged. Open can show what is left of it".to_owned()) } else { Ok(done) };
+    let copy = e.copy.map(|copy| file_io::open_copy(copy).and_then(|(done, ours)| Ok((whole(done)?, if ours { From::Copy } else { From::Changed }))));
     match (copy, e.file) {
         (Some(Ok(done)), _) => Ok(done),
-        (_, Some(file)) => { let name = file.display().to_string(); Request::Open(file).run().map(|done| (done, From::File)).map_err(|why| format!("{name}: {why}")) }
+        (_, Some(file)) => { let name = file.display().to_string(); Request::Open(file).run().and_then(whole).map(|done| (done, From::File)).map_err(|why| format!("{name}: {why}")) }
         (Some(Err(why)), None) => Err(format!("The copy of this drawing: {why}")),
         (None, None) => Err("nothing is left of this drawing".into()),
     }
@@ -241,7 +243,7 @@ mod tests {
     #[test]
     fn the_list_comes_back_as_it_was_written() {
         let entry = |file: &str, copy: Option<&str>, name: &str, front| Entry { file: (!file.is_empty()).then(|| file.into()), known: Known::from_text(&format!("{}1", "0a".repeat(32))), copy: copy.map(Into::into), name: name.into(), look: Look { at: (-70_000, 3), zoom: 512 }, front };
-        let entries = vec![entry("/home/a b/50% \u{e9}\n=.png", None, "Untitled", false), entry("", Some("/v/x.png"), "fish.png (copy)", true)];
+        let entries = vec![entry("/home/a b/50% \u{e9}\n=.gus", None, "Untitled", false), entry("", Some("/v/x.gus"), "fish.gus (copy)", true)];
         assert_eq!(read(&write(&entries)), entries);
         // What a line does not say is left as it is, and a drawing of which nothing is left is none.
         assert!(read("copy=/a\ntab\nname=x\nlook=1 2\nwhat\n").is_empty());

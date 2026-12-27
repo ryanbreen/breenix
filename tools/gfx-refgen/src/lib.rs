@@ -62,6 +62,27 @@ pub mod surface {
         }
     }
 }
+/// An uploaded picture as libgfx::blit draws one. No reference has any.
+pub mod blit {
+    use libgfx_ref::framebuf::FrameBuf;
+    pub trait Source {
+        fn width(&self) -> usize;
+        fn height(&self) -> usize;
+    }
+    pub struct Texture(pub FrameBuf);
+    impl Source for Texture {
+        fn width(&self) -> usize {
+            self.0.width
+        }
+        fn height(&self) -> usize {
+            self.0.height
+        }
+    }
+    pub fn blit(fb: &mut crate::surface::Surface, from: &Texture, x: i32, y: i32) {
+        libgfx_ref::blit::blit(fb, &from.0, x, y);
+    }
+}
+
 /// libgfx's anti-aliased shapes. The CPU raster lacks them. Pill tabs use them, and a
 /// reference that drew one would stop here.
 pub mod smooth {

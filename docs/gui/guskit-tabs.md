@@ -45,7 +45,7 @@ the same order, the same one in front, and each at its place and zoom. The one i
 load behind it. An unsaved drawing comes back from its copy in "Gus Kit Versions" ([Saving in Gus
 Kit](guskit-saving.md#a-drawing-nobody-saved)), still unsaved, and after a crash as it was at most a minute earlier. Its steps of undo are
 gone. When somebody opened that copy and saved over it since, it is another drawing, so it comes back as an unsaved one without a
-file, called "boat (copy)" after "boat.png", and "boat.png" stays as it is. A file that cannot be opened, as from a share that does not answer, keeps its tab with the reason, and Gus Kit tries
+file, called "boat (copy)" after "boat.gus", and "boat.gus" stays as it is. A file that cannot be opened, as from a share that does not answer, keeps its tab with the reason, and Gus Kit tries
 again when it is chosen. Another member's drawing is that member's, so it is not opened again.
 
 `~/.config/breenix/guskit-open` has the list. One Gus Kit of a user has it. A second one that runs at the same time begins

@@ -50,7 +50,7 @@ fn a_drawing_of_5000_strokes_costs_what_an_empty_one_does() {
         alone.push(start.elapsed());
     }
     let (first, last) = (middle(acts[..500].to_vec()), middle(acts[4500..].to_vec()));
-    let bytes = drawing.to_bytes(None);
+    let bytes = drawing.to_bytes();
     println!("a stroke: {first:?} among the first 500, {last:?} among the last, {:?} on pixels alone; {} KiB in a file", middle(alone), bytes.len() >> 10);
     assert!(last < first * 3 + Duration::from_micros(200), "{first:?}, then {last:?}");
     assert!(bytes.len() < 3 << 20);
@@ -104,15 +104,15 @@ fn past_the_limit_the_lowest_strokes_become_ground_and_no_pixel_changes() {
     let kept = |drawing: &Drawing| (1..=30_000).filter(|&local| drawing.thing(wire::Id { peer: wire::BEFORE, local }).is_some()).count();
     let now = kept(&drawing);
     assert!((19_000..=20_000).contains(&now), "{now}");
-    let bytes = drawing.to_bytes(None).len();
+    let bytes = drawing.to_bytes().len();
     for _ in 0..3000 { let op = dot(&mut dice); drawing.act_alone(&op); flat(&mut plain, &op); }
     assert!(first_difference(&seen(&drawing, size), &plain).is_none() && kept(&drawing) <= 20_000);
-    assert!(drawing.to_bytes(None).len() < bytes + (128 << 10));
+    assert!(drawing.to_bytes().len() < bytes + (128 << 10));
     // Long strokes reach the limit on memory first.
     let long: Vec<_> = (0..2000).map(|i| (i % 300, i / 10)).collect();
     for _ in 0..3000 { let op = stroke(1, dice.paint(), &long); drawing.act_alone(&op); flat(&mut plain, &op); }
     assert!(first_difference(&seen(&drawing, size), &plain).is_none());
-    assert!(kept(&drawing) < 4000 && drawing.to_bytes(None).len() < 24 << 20);
+    assert!(kept(&drawing) < 4000 && drawing.to_bytes().len() < 24 << 20);
 }
 
 fn differences(a: &Canvas, b: &Canvas) -> Vec<(usize, usize)> {
@@ -320,12 +320,12 @@ fn looks_as_on_a_canvas() {
 }
 /// The drawing that somebody gets who opens or joins: all of it, or the test stops.
 fn again(drawing: &Drawing) -> Drawing {
-    let bytes = drawing.to_bytes(None);
+    let bytes = drawing.to_bytes();
     let same = Drawing::from_bytes(LAYOUT, &bytes, None).expect("its own bytes").0;
     let all = round(drawing);
     if i64::from(all.w) * i64::from(all.h) < 1 << 19 { assert_eq!(first_difference(&same.part(all), &drawing.part(all)), None); }
     assert_eq!(same.used(), drawing.used());
-    assert!(same.to_bytes(None) == bytes && same.state() == drawing.state());
+    assert!(same.to_bytes() == bytes && same.state() == drawing.state());
     same
 }
 /// Whatever width a template gives a line, and however large a circle is on the largest pictures, it comes back.
@@ -338,7 +338,7 @@ fn the_widest_line_and_the_largest_circle_come_back() {
         let mut wide = ops::look(width, Some(red), Some(blue));
         wide.edge = Some((width, blue.into()));
         for op in [stroke(width, red, &[(3, 5), end]), DrawOp::Shape { gesture: 1, tool: 9, look: wide, points: [(0, 0), end, (0, end.1)].into() }, ops::shape(4, width, Some(red), Some(blue), &[(0, 0), end])] { drawing.act_alone(&op); }
-        if size.0 < 4000 && size.1 < 4000 { assert_eq!(saved(&drawing).to_bytes(None), drawing.to_bytes(None), "{size:?}"); }
+        if size.0 < 4000 && size.1 < 4000 { assert_eq!(saved(&drawing).to_bytes(), drawing.to_bytes(), "{size:?}"); }
         again(&drawing);
     }
 }
@@ -507,8 +507,7 @@ fn a_drag_under_a_resized_text_costs_no_more_than_the_text_does_once() {
 }
 fn saved(drawing: &Drawing) -> Drawing {
     let look = files::Look { at: (-7, 1 << 20), zoom: 90 };
-    let png = files::encode("cat.png", drawing, look, files::Picture::Whole).unwrap();
-    let opened = files::decode("cat.png", &png).unwrap();
+    let opened = files::decode(&files::encode(drawing, look).unwrap()).unwrap_or_else(|why| panic!("{why}"));
     assert_eq!(opened.look, Some(look));
     opened.drawing
 }
@@ -547,7 +546,7 @@ fn comes_back_the_same() {
         let Some(all) = drawing.used() else { continue };
         if all.w > 16_384 || all.h > 16_384 || i64::from(all.w) * i64::from(all.h) > 16_777_216 { continue; }
         let opened = saved(&drawing);
-        assert!(opened.to_bytes(None) == drawing.to_bytes(None) && opened.state() == drawing.state() && opened.used() == Some(all), "seed {seed}");
+        assert!(opened.to_bytes() == drawing.to_bytes() && opened.state() == drawing.state() && opened.used() == Some(all), "seed {seed}");
     }
 }
 /// The same operation elsewhere. A change says where a thing is, which was elsewhere already.
@@ -623,19 +622,19 @@ fn a_fill_finds_an_edge_far_away_or_is_the_paper() {
     again(&drawing);
 }
 /// Two dots at the farthest corners, and a drawing spread over 100,000 pixels, take what is drawn on them: in memory, in a
-/// file, and to paint a window anywhere. The picture says that it is too large, and one that is smaller keeps it all.
+/// file, and to paint a window anywhere.
 #[test]
 fn a_drawing_takes_what_is_drawn_and_not_its_distances() {
     let far = wire::FAR / 2;
     let red = Paint::plain([200, 0, 0]);
     let mut dots = Drawing::default();
     for at in [(-far, -far), (far, far)] { dots.act_alone(&stroke(9, red, &[at])); }
-    assert!(dots.to_bytes(None).len() < 100);
+    assert!(dots.to_bytes().len() < 100);
     let look = files::Look { at: (0, 0), zoom: 256 };
-    assert_eq!(files::encode("cat.png", &dots, look, files::Picture::Whole), Err(files::Error::TooLarge(2 * far + 9, 2 * far + 9)));
-    let png = files::encode("cat.png", &dots, look, files::Picture::Smaller).unwrap();
-    println!("two dots {} pixels apart: {} KiB in a smaller picture", 2 * far, png.len() >> 10);
-    assert_eq!(files::decode("cat.png", &png).unwrap().drawing.to_bytes(None), dots.to_bytes(None));
+    let file = files::encode(&dots, look).unwrap();
+    println!("two dots {} pixels apart: {} bytes in a file", 2 * far, file.len());
+    assert!(file.len() < 8 << 10);
+    assert_eq!(files::decode(&file).unwrap_or_else(|why| panic!("{why}")).drawing.to_bytes(), dots.to_bytes());
 
     let mut dice = Dice(3, true, (0, 0));
     let mut drawing = Drawing::default();
@@ -644,7 +643,7 @@ fn a_drawing_takes_what_is_drawn_and_not_its_distances() {
         moved(&mut op, (dice.next(100_000) as i32 - 50_000, dice.next(100_000) as i32 - 50_000));
         drawing.act_alone(&op);
     }
-    assert!(drawing.to_bytes(None).len() < 3 << 20);
+    assert!(drawing.to_bytes().len() < 3 << 20);
     let mut view = View::new(Area::new(-2_000, 900, 1148, 654), 0);
     let start = Instant::now();
     view.show(&drawing, Vec::new());
@@ -668,11 +667,11 @@ fn a_picture_is_a_thing() {
     drawing.act_alone(&stroke(3, green, &[(-9, 60), (90, 60)]));
     drawing.act_alone(&ops::place(id, Area::new(-50, 10, 130, 70), (-50, 10)));
     assert_eq!((color(&drawing, -30, 30), color(&drawing, 50, 40), color(&drawing, 10, 40)), ([0, 180, 0], [255; 3], [60, 90, 200]));
-    assert_eq!(saved(&drawing).to_bytes(None), drawing.to_bytes(None));
+    assert_eq!(saved(&drawing).to_bytes(), drawing.to_bytes());
     drawing.act_alone(&ops::place(id, Area::new(-50, 10, 260, 140), (-50, 10)));
     assert_eq!((color(&drawing, -50 + 41, 51), color(&drawing, -50 + 121, 50)), ([0, 180, 0], [60, 90, 200]));
     again(&drawing);
-    assert_eq!(saved(&drawing).to_bytes(None), drawing.to_bytes(None));
+    assert_eq!(saved(&drawing).to_bytes(), drawing.to_bytes());
 }
 /// What was erased from a line stays where it was cut, but a line never goes for that alone: one whose ends are dragged so
 /// that all of it would lie in the gap is whole again. And one whose box is still there while none of it shows is none.
@@ -808,9 +807,9 @@ fn a_large_pour_between_lines_takes_its_edge() {
         let empty = drawing.clone();
         let start = Instant::now();
         drawing.act_alone(&ops::fill((900, 900), paint));
-        println!("a pour of 625 million pixels: {:?}, {} KiB in a file, {} MiB here", start.elapsed(), drawing.to_bytes(None).len() >> 10, canvas::Kept::beside(&drawing, &empty) >> 20);
+        println!("a pour of 625 million pixels: {:?}, {} KiB in a file, {} MiB here", start.elapsed(), drawing.to_bytes().len() >> 10, canvas::Kept::beside(&drawing, &empty) >> 20);
         assert_eq!([(3, 3), (12_345, 23_456), (FAR - 3, FAR - 3), (0, 50), (-3, 50)].map(|(x, y)| color(&drawing, x, y)), [shows, shows, shows, [0; 3], [255; 3]]);
-        assert!(drawing.to_bytes(None).len() < 4 << 20 && canvas::Kept::beside(&drawing, &empty) < 64 << 20);
+        assert!(drawing.to_bytes().len() < 4 << 20 && canvas::Kept::beside(&drawing, &empty) < 64 << 20);
     }
     drawing = again(&drawing);
     drawing.act_alone(&ops::erase(40, &[(9_000, 9_000)]));

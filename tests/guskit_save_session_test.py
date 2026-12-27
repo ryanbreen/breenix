@@ -9,10 +9,9 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class SaveSession(unittest.TestCase):
-    def test_both_formats_reopen_in_new_processes_under_one_session(self):
+    def test_the_drawing_and_its_picture_reopen_in_new_processes_under_one_session(self):
         source = (ROOT / 'userspace/programs/src/guiapps_suite/guskit.rs').read_text()
-        # The case leaves each process through the unsaved-changes question's Don't Save.
-        case = item(source, 'fn title(') + '\n' + item(source, 'pub fn save_open()') + '\n' + item(source, 'pub(super) fn dont_save(').replace('pub(super) ', '')
+        case = '\n'.join(item(source, name) for name in ['fn title(', 'fn reopened(', 'pub fn save_open()'])
         # This fixture checks process/session ownership, not semantic-tree values.
         # The guest still evaluates those predicates and exact canvas digests.
         case = re.sub(r'\.wait_node\([^\n]+\)\?;', '.wait_node()?;', case)
@@ -20,7 +19,7 @@ class SaveSession(unittest.TestCase):
         run_rust(self, r'''
 use std::sync::Mutex;
 type CaseResult = Result<(), String>;
-enum Modifier { Ctrl }
+enum Modifier { Ctrl, Shift }
 struct Expected;
 impl Expected { fn white() -> Self { Self } fn horizontal(&mut self, _: i32, _: i32, _: i32) {} }
 #[derive(Default)]
@@ -32,7 +31,7 @@ impl App {
         { let mut s = STATE.lock().unwrap();
           if s.consumed { return Err("case did not declare a session".into()); }
           s.consumed = true; }
-        let mut app = Self { file:String::new() }; app.launch_next(argv, "a.bmp")?; Ok(app)
+        let mut app = Self { file:String::new() }; app.launch_next(argv, "a.gus")?; Ok(app)
     }
     fn launch_next(&mut self, argv: &[&[u8]], _: &str) -> Result<(), String> {
         let mut s = STATE.lock().unwrap();
@@ -43,10 +42,12 @@ impl App {
     }
     fn wait_node(&mut self) -> Result<(), String> { Ok(()) }
     fn key(&mut self, code: u16, _: &[Modifier]) -> Result<(), String> {
-        if code == 31 { STATE.lock().unwrap().saved.push(self.file.clone()); } Ok(())
+        // Save, and Return in Export's picker.
+        match code { 31 => STATE.lock().unwrap().saved.push(self.file.clone()), 28 => STATE.lock().unwrap().saved.push(self.file.replace(".gus", ".png")), _ => {} }
+        Ok(())
     }
-    pub fn key_exit(&mut self, _: u16, status: i32) -> Result<(), String> {
-        assert_eq!(status, 0); let mut s=STATE.lock().unwrap(); assert!(s.live); s.live=false; s.exits+=1; Ok(())
+    fn close_exit(&mut self) -> Result<(), String> {
+        let mut s=STATE.lock().unwrap(); assert!(s.live); s.live=false; s.exits+=1; Ok(())
     }
     fn finish(self) -> Result<(), String> { let mut s=STATE.lock().unwrap(); s.live=false; s.finished=true; Ok(()) }
 }
@@ -57,9 +58,9 @@ CASE
 #[test] fn round_trips() {
     save_open().unwrap();
     let s=STATE.lock().unwrap();
-    assert_eq!(s.saved, ["/tmp/a.bmp", "/tmp/a.png"]);
+    assert_eq!(s.saved, ["/tmp/a.gus", "/tmp/a.png"]);
     assert_eq!(s.reopened, s.saved);
-    assert_eq!(s.exits, 4, "each writer and reader must exit before the next launch");
+    assert_eq!(s.exits, 3, "the writer and each reader must exit before the next launch");
     assert!(s.finished && !s.live);
 }
 '''.replace('CASE', case))

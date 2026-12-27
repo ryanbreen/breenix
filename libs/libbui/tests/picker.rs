@@ -119,6 +119,39 @@ fn a_saved_name_keeps_or_takes_its_kind_s_ending_and_replaces_only_when_answered
     assert_eq!(p.key(&key(Key::Space)), PickerEvent::Replace(b"/home/gus/art.png".to_vec()));
 }
 
+#[test]
+fn a_kind_takes_the_place_of_the_endings_it_replaces() {
+    let kinds = || vec![FileKind::new("Drawing", &["gus"]).in_place_of(&["png"])];
+    for (typed, saved) in [("fish.PNG", Some("fish.gus")), ("fish", Some("fish.gus")), ("fish.Gus", Some("fish.Gus")), ("fish.txt", None)] {
+        let mut p = FilePicker::save(WINDOW, "Save As", places(), b"/home/gus", b"/home/gus", kinds(), b"", Theme::active());
+        p.exchange(&mut disk());
+        p.key(&cmd("a"));
+        type_in(&mut p, typed);
+        assert_eq!(p.key(&key(Key::Enter)), saved.map_or(PickerEvent::None, |name| PickerEvent::Save(format!("/home/gus/{name}").into_bytes())), "{typed}");
+    }
+}
+
+/// The app is asked once for the picture of each file in view that can be opened, and of nothing else.
+#[test]
+fn each_file_in_view_wants_its_small_picture_once() {
+    let kinds = vec![FileKind::new("Images", &["png", "gus"])];
+    let mut p = FilePicker::open(WINDOW, places(), b"/home/gus", b"/home/gus", kinds.clone(), Theme::active());
+    let mut d = disk();
+    let home = d.folders.get_mut(&b"/home/gus"[..]).unwrap();
+    home.extend([Entry::file(b"cat.gus", 9), Entry::file(b"old.bmp", 9)]);
+    home.extend((0..100).map(|i| Entry::file(format!("sketch {i:02}.gus").as_bytes(), 9)));
+    p.exchange(&mut d);
+    assert!(p.browser().wanted_pictures().is_empty(), "nobody asked for pictures");
+    let mut p = p.with_pictures();
+    let wanted = p.browser().wanted_pictures();
+    assert_eq!(wanted[..3], [&b"/home/gus/art.png"[..], b"/home/gus/cat.gus", b"/home/gus/sketch 00.gus"]);
+    assert!(wanted.len() < 30, "only those in view: {}", wanted.len());
+    for path in wanted {
+        p.set_picture(path, None);
+    }
+    assert!(p.browser().wanted_pictures().is_empty());
+}
+
 /// A save waiting for its folder's listing is for that folder: leaving it drops the save, so the
 /// listing that lands later does not save.
 #[test]

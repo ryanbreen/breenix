@@ -86,7 +86,7 @@ static SUITE: Suite = suite("gui-apps", "GUI applications", &[
         case("fill", "Fill inside an outline", guskit::fill).session(libuitest::supervisor::serve),
         case("eraser-color", "Color selection and eraser", guskit::eraser_color).session(libuitest::supervisor::serve),
         case("undo-redo", "Undo and redo", guskit::undo_redo).session(libuitest::supervisor::serve),
-        case("save-open", "Save and reopen BMP and PNG", guskit::save_open).session(libuitest::supervisor::serve),
+        case("save-open", "Save, export, and reopen", guskit::save_open).session(libuitest::supervisor::serve),
         case("save-fails-cleanly", "Failed save leaves file intact", guskit::save_fails_cleanly).session(libuitest::supervisor::serve),
         case("smb-save-open", "Save and reopen over SMB", guskit::smb_save_open).session(libuitest::supervisor::serve),
         case("smb-save-fails-cleanly", "Read-only SMB save fails cleanly", guskit::smb_save_fails_cleanly).session(libuitest::supervisor::serve),

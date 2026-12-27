@@ -7,7 +7,7 @@ outlines to color in. A click on one opens it, or the arrow keys and Return. Esc
 than have room, they scroll.
 
 What opens is a new drawing with no name, in a tab of its own, as after New. Nothing done to it reaches the template, which
-opens the same way every time. Save puts the drawing in a new file, under the first free name of `untitled-1.png`, `untitled-2.png`, and so
+opens the same way every time. Save puts the drawing in a new file, under the first free name of `untitled-1.gus`, `untitled-2.gus`, and so
 on, and Save As asks for a name. Closing a template that nobody has drawn on yet asks nothing.
 
 The pictures of Gus Kit use what a hand has: every shape, thin and thick lines, plain colors, all the textures, and many of
@@ -20,11 +20,12 @@ so there is always room beside the picture.
 
 **File, Save as Template...** asks for a name and keeps the open drawing as a template. Its shapes stay shapes, with their
 textures, texts, and fonts. The open drawing stays as it is: its name, its file, and whether it counts as saved. A template
-has all of the drawing, as a saved picture does, however large that is. It opens in its own size with all of it in the
+has all of the drawing, as a saved one does, however large that is. It opens in its own size with all of it in the
 view.
 
-A template is an ordinary Gus Kit picture in the folder `Gus Kit Templates` of the home folder, called as its file is. So a
-PNG or a BMP that somebody copies there, from another computer too, is a template. In a name, the characters that a share or
+A template is an ordinary `.gus` file in the folder `Gus Kit Templates` of the home folder, called as its file is. So a
+drawing, a PNG, or a BMP that somebody copies there, from another computer too, is a template, and so are the PNGs that an older Gus
+Kit kept there. In a name, the characters that a share or
 a Mac refuses become "-". A name that is taken asks, as a save does: Replace, Cancel, or Keep Both. What is replaced goes to
 `Gus Kit Versions` in the home folder first ([Saving in Gus Kit](guskit-saving.md)).
 
@@ -35,11 +36,11 @@ the card showed is deleted: when somebody has saved another template under the n
 question says so.
 
 A file that is damaged has a card that says so. It opens nothing, and can be renamed and deleted. A file that is no
-picture is passed over.
+drawing and no picture is passed over.
 
 The code is `guskit/shelf.rs`. It looks into the folder when Gus Kit starts, whenever the sheet opens, and after a change of
 its own. A thread reads the files and makes the small pictures, one after another, so the sheet is there at once: a card is
-white until its picture comes. The pictures are kept while the program runs, and made again only for a file that has changed
+white until its picture comes. That of a `.gus` file is in the file. The pictures are kept while the program runs, and made again only for a file that has changed
 or for cards of another size.
 
 ## How a template of Gus Kit is drawn

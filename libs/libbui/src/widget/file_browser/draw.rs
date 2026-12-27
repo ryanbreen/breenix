@@ -4,6 +4,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use libgfx::blit::{self, Source};
 use libgfx::color::Color;
 use libgfx::surface::Surface as FrameBuf;
 
@@ -213,9 +214,19 @@ pub(super) fn draw(b: &FileBrowser, fb: &mut FrameBuf, theme: &Theme) {
             let icon = if expanded { Icon::Opened } else { Icon::Closed };
             icons::draw(fb, icon, d.x + 2, r.y + (r.h - l.icon) / 2, l.icon, &mark_palette);
         }
-        let ix = d.right();
-        icons::draw(fb, Icon::of(entry.kind(), expanded), ix, r.y + (r.h - l.icon) / 2, l.icon, &dot);
-        let nx = ix + l.icon + theme.space.s * 2;
+        let (ix, w) = (d.right(), l.mark);
+        match b.pictures.as_ref().and_then(|pictures| pictures.get(&full)?.as_ref()) {
+            Some(picture) => {
+                let scale = fb.ui_scale() as i32;
+                let (pw, ph) = (picture.width() as i32, picture.height() as i32);
+                let (x, y) = (ix * scale + (w * scale - pw) / 2, r.y * scale + (r.h * scale - ph) / 2);
+                // A line round it, so that white paper has an edge on a white row.
+                libgfx::shapes::fill_rect(fb, x - scale, y - scale, pw + 2 * scale, ph + 2 * scale, theme.border);
+                blit::blit(fb, picture, x, y);
+            }
+            None => icons::draw(fb, Icon::of(entry.kind(), expanded), ix + (w - l.icon) / 2, r.y + (r.h - l.icon) / 2, l.icon, &dot),
+        }
+        let nx = ix + w + theme.space.s * 2;
         // A name being edited is drawn by its field; the row's size and date stay.
         if !b.rename.as_ref().is_some_and(|rn| rn.path == full) {
             let name = fit(&entry.name, b.name_end() - nx, body, theme);

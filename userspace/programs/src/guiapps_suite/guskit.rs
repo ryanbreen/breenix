@@ -31,11 +31,11 @@ fn expect(t: &mut App, image: &Expected) -> Result<(), String> {
     let digest = image.digest();
     t.wait_node("canvas", |v| v["width"] == 200 && v["height"] == 120 && v["sha256"] == digest)
 }
-/// What `stroke(t, 10)` leaves once it is saved as `file` and opened: a PNG keeps its place in the drawing, and a BMP is a
-/// picture as large as what was drawn, which lies in the corner.
+/// What `stroke(t, 10)` leaves in that file: a drawing has it at its place, and an exported picture is as large as what was
+/// drawn, and opens in the corner.
 fn reopened(file: &str) -> Expected {
     let mut image = Expected::white();
-    if file.ends_with(".png") { image.horizontal(10, 40, 10); } else { image.horizontal(0, 30, 0); }
+    if file.ends_with(".gus") { image.horizontal(10, 40, 10); } else { image.horizontal(0, 30, 0); }
     image
 }
 /// The hue bar and the square appear once the colour well opens them.
@@ -197,7 +197,7 @@ pub fn quit_unsaved() -> CaseResult {
 }
 
 pub fn shortcuts() -> CaseResult {
-    const FILE: &str = "/tmp/guskit-shortcuts.png";
+    const FILE: &str = "/tmp/guskit-shortcuts.gus";
     match std::fs::remove_file(FILE) { Ok(()) => (), Err(e) if e.kind() == std::io::ErrorKind::NotFound => (), Err(e) => return Err(e.to_string().into()) }
     let mut t = App::launch(&[b"/usr/bin/guskit", b"--canvas", b"200x120", FILE.as_bytes()], title(FILE))?;
     for (key, name) in [(25,"pencil"), (48,"brush"), (38,"line"), (19,"rectangle"), (46,"circle"), (33,"fill"), (18,"eraser")] {
@@ -224,29 +224,31 @@ pub fn shortcuts() -> CaseResult {
     let saved = tree.children.iter().find(|n| n.key == "status").and_then(|n| n.value["file"].as_str()).ok_or("missing untitled path")?;
     let bytes = std::fs::read(saved).map_err(|e| e.to_string())?;
     if std::fs::read(FILE).map_err(|e| e.to_string())? != original { return Err("New and Save changed the opened drawing".into()); }
-    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") { return Err("saved file is not PNG".into()); }
+    if !saved.ends_with(".gus") || !bytes.starts_with(b"\x89GUS") { return Err("saved file is no drawing".into()); }
     t.key(24, &[Modifier::Ctrl])?; t.wait_node("open", |_| true)?;
     t.key(1, &[])?; absent(&mut t, "open")?;
     Ok(t.finish()?)
 }
 
 pub fn save_open() -> CaseResult {
-    let files = ["/tmp/a.bmp", "/tmp/a.png"];
+    let files = ["/tmp/a.gus", "/tmp/a.png"];
     for file in files {
         match std::fs::remove_file(file) { Ok(()) => (), Err(e) if e.kind() == std::io::ErrorKind::NotFound => (), Err(e) => return Err(e.to_string().into()) }
     }
     let mut t = App::launch(&[b"/usr/bin/guskit", b"--canvas", b"200x120", files[0].as_bytes()], title(files[0]))?;
-    for (index, file) in files.into_iter().enumerate() {
-        let argv: &[&[u8]] = &[b"/usr/bin/guskit", b"--canvas", b"200x120", file.as_bytes()];
-        if index != 0 { t.launch_next(argv, title(file))?; }
-        stroke(&mut t, 10)?;
-        let mut image = Expected::white(); image.horizontal(10, 40, 10);
-        expect(&mut t, &image)?;
-        t.wait_node("status", |v| v["dirty"] == true)?;
-        t.key(31, &[Modifier::Ctrl])?;
-        t.wait_node("status", |v| v["dirty"] == false && v["message"] == "Saved")?;
-        t.close_exit()?;
-        t.launch_next(argv, title(file))?;
+    stroke(&mut t, 10)?;
+    expect(&mut t, &reopened(files[0]))?;
+    t.wait_node("status", |v| v["dirty"] == true)?;
+    t.key(31, &[Modifier::Ctrl])?;
+    t.wait_node("status", |v| v["dirty"] == false && v["message"] == "Saved")?;
+    // Export offers the drawing's name in its folder, and the drawing keeps its file.
+    t.key(18, &[Modifier::Ctrl, Modifier::Shift])?;
+    t.wait_node("save-as", |v| v["loading"] == false)?;
+    t.key(28, &[])?;
+    t.wait_node("status", |v| v["file"] == files[0] && v["message"] == "Exported \u{201c}a.png\u{201d}")?;
+    t.close_exit()?;
+    for file in files {
+        t.launch_next(&[b"/usr/bin/guskit", b"--canvas", b"200x120", file.as_bytes()], title(file))?;
         expect(&mut t, &reopened(file))?;
         t.close_exit()?;
     }
@@ -288,7 +290,7 @@ pub fn save_fails_cleanly() -> CaseResult {
 pub fn open_malformed() -> CaseResult {
     const DIR: &str = "/tmp/guskit-malformed";
     const FILE: &str = "/tmp/guskit-malformed/bad.png";
-    const INITIAL: &str = "/tmp/guskit-malformed/new.png";
+    const INITIAL: &str = "/tmp/guskit-malformed/new.gus";
     match std::fs::remove_dir_all(DIR) { Ok(()) => (), Err(e) if e.kind() == std::io::ErrorKind::NotFound => (), Err(e) => return Err(e.to_string().into()) }
     std::fs::create_dir_all(DIR).map_err(|e| e.to_string())?;
     std::fs::write(FILE, b"\x89PNG\r\n\x1a\n\0\0").map_err(|e| e.to_string())?;
@@ -342,7 +344,7 @@ fn save_as(t: &mut App, path: &str) -> Result<(), String> {
 fn smb_questions(t: &mut App, dir: &str) -> Result<(), String> {
     let read = |path: &str| std::fs::read(path).map_err(|e| e.to_string());
     let write = |path: &str, bytes: &[u8]| std::fs::write(path, bytes).map_err(|e| e.to_string());
-    let (cat, second, versions) = (format!("{dir}/cat.png"), format!("{dir}/cat 2.png"), format!("{dir}/Gus Kit Versions"));
+    let (cat, second, versions) = (format!("{dir}/cat.gus"), format!("{dir}/cat 2.gus"), format!("{dir}/Gus Kit Versions"));
     save_as(t, &cat)?;
     t.wait_node("status", |v| v["file"] == cat && v["message"] == "Saved")?;
     let ours = read(&cat)?;
@@ -367,7 +369,7 @@ fn smb_questions(t: &mut App, dir: &str) -> Result<(), String> {
     t.wait_node("status", |v| v["file"] == second && v["message"] == "Saved")?;
     let kept = directory_names(&versions)?;
     let name = kept.first().and_then(|n| n.to_str()).unwrap_or_default();
-    if kept.len() != 1 || !name.starts_with("cat 2 (") || !name.ends_with(").png") { return Err(format!("unexpected versions: {kept:?}")); }
+    if kept.len() != 1 || !name.starts_with("cat 2 (") || !name.ends_with(").gus") { return Err(format!("unexpected versions: {kept:?}")); }
     if read(&second)? != ours || read(&format!("{versions}/{name}"))? != theirs { return Err("the replaced drawing was not kept".into()); }
     // Nobody else saved since: a save over our own asks nothing, and leaves no other file.
     let names = directory_names(dir)?;
@@ -393,19 +395,14 @@ pub fn smb_save_open() -> CaseResult {
     stroke(&mut t, 10)?;
     let mut image = Expected::white(); image.horizontal(10, 40, 10);
     expect(&mut t, &image)?;
-    for ext in ["png", "bmp"] {
-        let file = format!("{}/drawing.{ext}", folder.0);
-        save_as(&mut t, &file)?;
-        t.wait_node("status", |v| v["file"] == file && v["dirty"] == false && v["message"] == "Saved")?;
-    }
+    let file = format!("{}/drawing.gus", folder.0);
+    save_as(&mut t, &file)?;
+    t.wait_node("status", |v| v["file"] == file && v["dirty"] == false && v["message"] == "Saved")?;
     smb_questions(&mut t, &folder.0)?;
     t.close_exit()?;
-    for ext in ["png", "bmp"] {
-        let file = format!("{}/drawing.{ext}", folder.0);
-        t.launch_next(&[b"/usr/bin/guskit", b"--canvas", b"200x120", file.as_bytes()], title(&file))?;
-        expect(&mut t, &reopened(&file))?;
-        t.close_exit()?;
-    }
+    t.launch_next(&[b"/usr/bin/guskit", b"--canvas", b"200x120", file.as_bytes()], title(&file))?;
+    expect(&mut t, &reopened(&file))?;
+    t.close_exit()?;
     t.finish()?;
     std::fs::remove_dir_all(&folder.0).map_err(|e| e.to_string())?;
     std::mem::forget(folder);
@@ -449,7 +446,7 @@ pub fn smb_save_fails_cleanly() -> CaseResult {
     expect(&mut t, &image)?;
     if directory_names("/mnt/guskit-ro")? != names { return Err("read-only save changed directory entries".into()); }
     let after = std::fs::read(FILE).map_err(|e| e.to_string())?;
-    if hash(&after) != SHA256 || after != before { return Err("read-only save changed the overwritten drawing".into()); }
+    if hash(&after) != SHA256 || after != before { return Err("read-only save changed the picture that was opened".into()); }
     use std::io::Write;
     let mut output = SMB_RESTART_OUTPUT.get().ok_or("missing SMB diagnostic output")?;
     writeln!(output, "GUSKIT_SMB_EVIDENCE guskit/smb-save-fails-cleanly bytes={} sha256={SHA256} listing=README.txt,drawing.png", after.len())
@@ -494,7 +491,7 @@ pub fn smb_share_gone() -> CaseResult {
     struct Folder(String);
     impl Drop for Folder { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
     let folder = Folder(dir.clone());
-    let file = format!("{dir}/drawing.png");
+    let file = format!("{dir}/drawing.gus");
     phase("launch-begin");
     let mut t = launch()?;
     phase("launch-done");
@@ -536,7 +533,7 @@ pub fn smb_share_gone() -> CaseResult {
         if std::fs::read(&watch_file).map_err(|e| e.to_string())? != watch_before { return Err("partial save replaced old file".into()); }
         let temps: Vec<_> = std::fs::read_dir(&watch_dir).map_err(|e| e.to_string())?
             .collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?.into_iter()
-            .filter(|e| e.file_name().to_string_lossy().starts_with(".drawing.png.atomic-")).collect();
+            .filter(|e| e.file_name().to_string_lossy().starts_with(".drawing.gus.atomic-")).collect();
         if temps.len() != 1 || temps[0].metadata().map_err(|e| e.to_string())?.len() != 16 {
             return Err("save has not written a partial temporary".into());
         }

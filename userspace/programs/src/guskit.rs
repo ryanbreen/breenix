@@ -3,7 +3,7 @@ use breengel::{Color, Event, Handled, Surface, Window};
 use libbui::{InputState, Rect, Theme, pointer::Followed, shortcut::Shortcut, widget::menu_bar::{Menu, MenuBar, MenuEvent, MenuItem}};
 use libgfx;
 use libgfx::{bitmap_font, shapes, ttf_font::{self, CachedFont}, surface::Rect as Clip};
-use libbui::widget::{file_browser::Held, file_picker::{FileKind, FilePicker, PickerEvent}, status_line::{StatusKind, StatusLine}};
+use libbui::widget::{file_browser::Held, file_picker::{FilePicker, PickerEvent}, status_line::{StatusKind, StatusLine}};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -36,7 +36,10 @@ use libbui::widget::{dialog::{replace, Dialog, DialogEvent, Kind}, form::{Form, 
 #[path = "no_replace.rs"] mod no_replace;
 #[path = "guskit/versions.rs"] mod versions;
 #[path = "guskit/file_io.rs"] mod file_io;
+#[path = "guskit/asking.rs"] mod asking;
+#[path = "guskit/glimpse.rs"] mod glimpse;
 #[path = "guskit/keeper.rs"] mod keeper;
+use asking::{Asking, Picks, SAVED};
 use file_io::{Over, Picture};
 use keeper::Keeper;
 use versions::Seen;
@@ -155,10 +158,8 @@ const SOUNDS: u16 = 12;
 const SIDEBAR: u16 = 13;
 const SAVE_AS_TEMPLATE: u16 = 14;
 const CLOSE: u16 = 15;
-/// What the status line says after a save, until the drawing changes again.
-const SAVED: &str = "Saved";
-const SAVED_STILL: &str = "Saved as a still picture; a PNG keeps lava and slime moving";
-/// What it says to a save of a drawing that has nothing on it.
+const EXPORT: u16 = 16;
+/// What the status line says to a save of a drawing that has nothing on it.
 const NOTHING: &str = "There is nothing to save yet. Draw something first";
 /// What it says of a drawing from the last run that is still being read.
 const COMING: &str = "Opening this drawing";
@@ -222,29 +223,14 @@ impl SessionDialog {
 /// What the file picker keeps between uses in a run: the reader that lists and makes folders off
 /// the drawing thread, the last folder shown, and what the pointer's events do not carry (the
 /// modifiers last reported, whether their Shift keeps what is drawn regular, and whether the left button
-/// is held), and the text of a Command chord the picker took, which bwm sends again as typed text.
+/// is held), the text of a Command chord the picker took, which bwm sends again as typed text, what it
+/// picks a file for, and the small pictures of the files that it shows.
 #[derive(Default)]
-struct Picking { files: breengel::folders::Reader, last: Option<Vec<u8>>, held: Held, regular: bool, down: bool, chord: Option<String> }
-/// The images Gus Kit opens, and the kinds it saves.
-fn image_kinds() -> Vec<FileKind> { vec![FileKind::new("Images", &["png", "bmp"])] }
-fn save_kinds() -> Vec<FileKind> { vec![FileKind::new("PNG image", &["png"]), FileKind::new("BMP image", &["bmp"])] }
+struct Picking { files: breengel::folders::Reader, last: Option<Vec<u8>>, held: Held, regular: bool, down: bool, chord: Option<String>, picks: Picks, glimpses: glimpse::Glimpses }
 /// The colours the colour popover shows: the hue, the saturation and the value chosen, the
 /// chosen swatch, the recent colors, and the texture; and the letters' font and size.
 type Colors = (u16, u8, u8, Option<[u8; 3]>, [[u8; 3]; 8], u8, (usize, usize));
-/// A question of a save about the file at `path`. With `large` it is whether a smaller picture will do, for a save that
-/// does that about a file at its path.
-struct Asking { dialog: Dialog, path: Option<PathBuf>, large: Option<Over> }
-impl Asking {
-    const CANCEL: u32 = 0;
-    const SMALLER: u32 = 1;
-    fn too_large((w, h): (i32, i32), window: Rect) -> Dialog {
-        let grouped = |n: i32| { let mut text = n.to_string(); let mut at = text.len(); while at > 3 { at -= 3; text.insert(at, ','); } text };
-        Dialog::new("This drawing is too large for one picture", &format!("It is {} by {} pixels, more than other programs can open. Gus Kit can save a smaller picture of it. Nothing is lost: here it opens again as large as it is now.", grouped(w), grouped(h)))
-            .button(Self::CANCEL, "Cancel", Kind::Cancel)
-            .button(Self::SMALLER, "Save Smaller Picture", Kind::Default)
-            .open(window, Theme::active())
-    }
-}
+
 struct App {
     layout: Layout,
     /// The window's size.
@@ -283,7 +269,7 @@ struct App {
     known: Option<file_io::Known>,
     message: String, picker: Option<FilePicker>, picking: Picking,
     file_io: file_io::State,
-    /// Save's question about another file at the drawing's name, or about a drawing that is too large for a picture.
+    /// The question that work with a file ended in.
     asking: Option<Asking>,
     /// Whether the picker named the save under way, which it then asks about.
     picked: bool,
@@ -535,7 +521,7 @@ impl App {
     fn can_undo(&self) -> bool { self.select.changes().is_some() || self.live().is_some() || self.polygon.is_some() || self.undo_depth() > 0 }
     fn redo_depth(&self) -> usize { if self.session.is_some() {0} else {self.history.redo_depth()} }
     fn status(&self) -> &str {
-        let holds = match self.message.as_str() { "" => false, SAVED | SAVED_STILL => !self.dirty(), shelf::SAVED => self.whole().state() == self.pictures.own.saved, _ => true };
+        let holds = match self.message.as_str() { "" => false, saved if asking::is_saved(saved) => !self.dirty(), shelf::SAVED => self.whole().state() == self.pictures.own.saved, _ => true };
         if holds { return &self.message; }
         if self.is_loading() { return COMING; }
         if let Some(news) = self.news() { return news; }
@@ -546,8 +532,9 @@ impl App {
     /// left is the reason something the user asked for did not happen.
     fn status_kind(&self) -> StatusKind {
         match self.status() {
-            SAVED | shelf::SAVED => StatusKind::Success,
-            SAVED_STILL | NOTHING | CORNERS => StatusKind::Note,
+            shelf::SAVED => StatusKind::Success,
+            text if asking::is_saved(text) || asking::is_exported(text) => StatusKind::Success,
+            NOTHING | CORNERS => StatusKind::Note,
             text if text.ends_with(tabs::YOURS) || self.file_busy() || text != self.message => StatusKind::Note,
             _ => StatusKind::Error,
         }
@@ -718,7 +705,7 @@ impl App {
                 if let Some(now) = &mut self.confirm { now.dialog.set_error(q.dialog.error()); }
             },
             unsaved::Step::Name => {
-                self.open_picker(true);
+                self.open_picker(Picks::Save);
                 if self.picker.is_none() {
                     let step = self.confirm.as_mut().map_or(unsaved::Step::Wait, |q| q.naming_cancelled());
                     self.step(step);
@@ -732,7 +719,7 @@ impl App {
     fn settle_question(&mut self) -> bool {
         let saving = self.confirm.as_ref().is_some_and(|q| q.phase == unsaved::Phase::Saving);
         if !saving || self.file_busy() || self.asking.is_some() { return false; }
-        let failed = self.dirty().then(|| if matches!(self.message.as_str(), SAVED | SAVED_STILL) { "Somebody drew on it while it was saved".into() } else { self.message.clone() });
+        let failed = self.dirty().then(|| if asking::is_saved(&self.message) { "Somebody drew on it while it was saved".into() } else { self.message.clone() });
         let mut step = self.confirm.as_mut().map_or(unsaved::Step::Wait, |q| q.saved(failed.as_deref().map_or(Ok(()), Err)));
         // Somebody can have drawn on one that was saved before the last one was.
         if step == unsaved::Step::Proceed(unsaved::Pending::Quit) && (0..self.tabs.pages.len()).any(|i| self.unsaved_at(i)) { step = unsaved::Step::Again; }
@@ -753,18 +740,8 @@ impl App {
     fn answer(&mut self, event: DialogEvent) {
         if self.asking.is_some() {
             let DialogEvent::Chose(choice) = event else { return };
-            let Some(Asking { path, large, .. }) = self.asking.take() else { return };
-            return match (large, path, choice) {
-                (Some(over), path, Asking::SMALLER) => {
-                    // Only a PNG can hold the drawing beside its picture.
-                    let path = path.map(|path| if file_io::holds_all(&path) { path } else { path.with_extension("png") });
-                    if let Some(q) = &mut self.confirm { q.named(); }
-                    self.save_to(path, over, Picture::Smaller);
-                }
-                (None, Some(path), replace::REPLACE) => self.replace(path, None),
-                (None, Some(path), replace::KEEP_BOTH) => self.save_named(path, Over::KeepBoth),
-                _ => self.unnamed(),
-            };
+            if let Some(Asking { about, .. }) = self.asking.take() { self.answer_about(about, choice); }
+            return;
         }
         if self.confirm.as_ref().is_some_and(|q| q.shown()) {
             let named = self.file.is_some();
@@ -784,8 +761,7 @@ impl App {
     fn save_template(&mut self, path: PathBuf, drawing: Option<Drawing>, over: Over) {
         let image = drawing.unwrap_or_else(|| self.whole().clone());
         if let Some(Err(why)) = path.parent().map(std::fs::create_dir_all) { self.message = format!("{}: {why}", shelf::FOLDER); return; }
-        // One that is too large for a picture has a smaller one beside it, which its card shows.
-        if self.request_file(file_io::Request::Save { path: Some(path), image: image.clone(), look: self.look_kept(), picture: Picture::Smaller, over, known: None }) { self.pictures.own.errand = Some(Errand::Save(image)); }
+        if self.request_file(file_io::Request::Save { path: Some(path), image: image.clone(), look: self.look_kept(), over, known: None }) { self.pictures.own.errand = Some(Errand::Save(image)); }
     }
     /// The topmost dialog, which alone takes the keyboard and the pointer: the question about a
     /// file there, the unsaved-changes question while it asks (while its save runs, no dialog
@@ -829,20 +805,21 @@ impl App {
         if action == UNDO && self.select.put_back() { return; }
         // What a menu does is done to the drawing with what is in hand on it, and Undo takes that back.
         if !self.place_all() { return; }
-        if matches!(action, SAVE | SAVE_AS | SAVE_AS_TEMPLATE) && !self.can_save() { return; }
+        if matches!(action, SAVE | SAVE_AS | SAVE_AS_TEMPLATE | EXPORT) && !self.can_save() { return; }
         match action {
             HOST_SESSION if self.can_host() => self.session_dialog = Some(SessionDialog::new(session_dialog::Mode::Host, self.logical_window())),
             JOIN_SESSION if self.can_join() => self.session_dialog = Some(SessionDialog::new(session_dialog::Mode::Join, self.logical_window())),
-            OPEN => self.open_picker(false),
+            OPEN => self.open_picker(Picks::Open),
             OPEN_VERSION => {
                 let Some(folder) = self.keeper.folder().map(Path::to_path_buf) else { return };
                 // Before the first copy there is no folder yet; the picker shows it empty.
                 match std::fs::create_dir_all(&folder) {
-                    Ok(()) => self.open_picker_in(false, folder.into_os_string().into_vec()),
+                    Ok(()) => self.open_picker_in(Picks::Open, folder.into_os_string().into_vec()),
                     Err(e) => self.message = format!("{}: {e}", versions::FOLDER),
                 }
             }
-            SAVE_AS => self.open_picker(true),
+            SAVE_AS => self.open_picker(Picks::Save),
+            EXPORT => self.open_picker(Picks::Export),
             SAVE => self.save(),
             NEW => { self.new_page(false); }
             CLOSE => self.request_close(self.tabs.front),
@@ -942,10 +919,12 @@ impl App {
     }
     /// Open a file in a tab, or go to the one that has it.
     fn open_file(&mut self, path: PathBuf) { if !self.show_file(&path) { self.request_file(file_io::Request::Open(path)); } }
-    fn save_to(&mut self, path: Option<PathBuf>, over: Over, picture: Picture) {
+    /// Save the drawing to a file of its own: one that was opened from a picture, beside that.
+    fn save_to(&mut self, path: Option<PathBuf>, over: Over) {
+        let path = path.map(file_io::drawing_beside);
         let known = self.known.filter(|_| path == self.file);
         self.tabs.saves = self.page().id;
-        self.request_file(file_io::Request::Save { path, image: self.whole().clone(), look: self.look_kept(), picture, over, known });
+        self.request_file(file_io::Request::Save { path, image: self.whole().clone(), look: self.look_kept(), over, known });
     }
     /// Whether there is anything to save; the status line says so if not.
     fn can_save(&mut self) -> bool {
@@ -955,20 +934,24 @@ impl App {
     }
     fn save(&mut self) {
         self.picked = false;
-        self.save_to(self.file.clone(), Over::Ask, Picture::Whole);
+        self.save_to(self.file.clone(), Over::Ask);
     }
     /// Save to the name the picker or a question's answer gave, for the unsaved-changes question
     /// when that asked.
     fn save_named(&mut self, path: PathBuf, over: Over) {
         if let Some(q) = &mut self.confirm { q.named(); }
-        self.save_to(Some(path), over, Picture::Whole);
+        self.save_to(Some(path), over);
+    }
+    /// Do with the name that the picker gave what it was opened for.
+    fn write_named(&mut self, path: PathBuf, over: Over) {
+        if self.picking.picks == Picks::Export { self.export(path, over, Picture::Whole) } else { self.save_named(path, over) }
     }
     /// The user agreed to replace the file at `path`: the one the save found there, or else the one
     /// the picker's listing showed.
     fn replace(&mut self, path: PathBuf, listed: Option<Seen>) {
         let found = self.seen.take().filter(|(at, _)| *at == path).map(|(_, seen)| seen);
         let over = found.or(listed).map_or(Over::Ask, Over::Replace);
-        self.save_named(path, over);
+        if self.picked { self.write_named(path, over) } else { self.save_named(path, over) }
     }
     /// The unsaved-changes question comes back if the save it asked for got no name.
     fn unnamed(&mut self) {
@@ -981,12 +964,9 @@ impl App {
         self.message.clear();
         self.seen = Some((path.clone(), seen));
         if self.picked {
-            self.open_picker(true);
+            self.open_picker(self.picking.picks);
             if let Some(picker) = &mut self.picker { picker.ask_replace(path.as_os_str().as_bytes()); }
-        } else {
-            let name = path.file_name().unwrap_or_default().to_string_lossy();
-            self.asking = Some(Asking { dialog: Dialog::replace_existing(&name).open(self.logical_window(), Theme::active()), path: Some(path), large: None });
-        }
+        } else { self.asking = Some(Asking::exists(path, self.logical_window())); }
     }
     fn start_file_io(&mut self) -> bool {
         if let Err(e) = self.file_io.start() { self.pictures.own.errand = None; self.message = e; true } else { false }
@@ -1005,10 +985,11 @@ impl App {
     }
     fn apply_drawing_result(&mut self, result: Result<file_io::Completion, String>) {
         match result {
-            Ok(file_io::Completion::Saved { path, clean, known, still }) => {
+            Ok(file_io::Completion::Saved { path, clean, known }) => {
                 let Some(i) = self.tabs.at(self.tabs.saves) else { return };
+                let message = asking::saved(self.file_at(i), &path);
                 self.has_saved(i, path, clean, known);
-                self.set_message(i, if still { SAVED_STILL } else { SAVED }.into());
+                self.set_message(i, message);
                 // It can have gone over the copy of another drawing.
                 self.keeper.check();
             }
@@ -1025,10 +1006,14 @@ impl App {
                     (None, None) => self.look_home(),
                 }
             }
+            Ok(file_io::Completion::Exported { path, still }) => self.message = asking::exported(&path, still),
             Ok(file_io::Completion::TooLarge { path, over, size }) => {
-                if let Some(q) = &mut self.confirm { q.renaming(); }
                 self.message.clear();
-                self.asking = Some(Asking { dialog: Asking::too_large(size, self.logical_window()), path, large: Some(over) });
+                self.asking = Some(Asking::too_large(path, over, size, self.logical_window()));
+            }
+            Ok(file_io::Completion::Damaged { path, image, look }) => {
+                self.message.clear();
+                self.asking = Some(Asking::damaged(path, image, look, self.logical_window()));
             }
             Ok(file_io::Completion::Exists { path, seen }) => self.ask_replace(path, seen),
             Err(e) => self.message = e,
@@ -1043,28 +1028,29 @@ impl App {
         file.and_then(Path::parent).and_then(|p| if versions::is_folder(p) { p.parent() } else { Some(p) }).filter(|p| !p.as_os_str().is_empty()).map(Path::to_path_buf)
             .or_else(|| home.filter(|h| !h.is_empty()).map(PathBuf::from)).unwrap_or_else(|| PathBuf::from("."))
     }
-    /// Open the picker for Open or Save As in the last folder used this run, else the open
-    /// drawing's folder, else home.
-    fn open_picker(&mut self, save_as: bool) {
+    /// Open the picker in the last folder used this run, else the open drawing's folder, else
+    /// home. An export starts in the drawing's own folder, if it has one.
+    fn open_picker(&mut self, picks: Picks) {
         let home = breengel::folders::home();
-        let start = self.picking.last.clone().unwrap_or_else(|| {
+        let start = self.picking.last.clone().filter(|_| picks != Picks::Export || self.file.is_none()).unwrap_or_else(|| {
             let home = Some(std::ffi::OsString::from_vec(home.clone()));
             let dir = Self::start_directory(self.file.as_deref(), home);
             std::path::absolute(&dir).unwrap_or(dir).into_os_string().into_vec()
         });
-        self.open_picker_in(save_as, start);
+        self.open_picker_in(picks, start);
     }
-    fn open_picker_in(&mut self, save_as: bool, start: Vec<u8>) {
+    fn open_picker_in(&mut self, picks: Picks, start: Vec<u8>) {
         let home = breengel::folders::home();
         let places = breengel::folders::places(&home);
         let (window, theme) = (self.logical_window(), Theme::active());
-        self.picker = Some(if save_as {
-            let name = self.file.as_deref().and_then(Path::file_name).map(|n| n.as_bytes().to_vec())
-                .or_else(|| versions::file_name(&self.name_at(self.tabs.front), ".png").map(String::into_bytes)).unwrap_or_else(|| b"Untitled.png".to_vec());
-            FilePicker::save(window, "Save As", places, &home, &start, save_kinds(), &name, theme)
-        } else {
-            FilePicker::open(window, places, &home, &start, image_kinds(), theme)
-        });
+        let name = picks.name(self.file.as_deref(), &self.name_at(self.tabs.front));
+        let save = |title| FilePicker::save(window, title, places.clone(), &home, &start, picks.kinds(), name.as_os_str().as_bytes(), theme);
+        self.picker = Some(match picks {
+            Picks::Open => FilePicker::open(window, places, &home, &start, picks.kinds(), theme),
+            Picks::Save => save("Save As"),
+            Picks::Export => save("Export as PNG").with_button("Export"),
+        }.with_pictures());
+        (self.picking.picks, self.picking.glimpses) = (picks, glimpse::Glimpses::default());
         self.poll_picker();
     }
     /// Hand the picker's reads and new folders to the reader and act on what came back; whether
@@ -1072,6 +1058,7 @@ impl App {
     fn poll_picker(&mut self) -> bool {
         let Some(picker) = &mut self.picker else { return false };
         let event = picker.exchange(&mut self.picking.files);
+        self.picking.glimpses.fill(picker, self.layout.scale);
         let changed = picker.take_redraw() || event != PickerEvent::None;
         self.picker_event(event);
         changed
@@ -1086,7 +1073,7 @@ impl App {
         self.picked = true;
         match event {
             PickerEvent::Open(p) => self.open_file(path(p)),
-            PickerEvent::Save(p) => self.save_named(path(p), Over::Ask),
+            PickerEvent::Save(p) => self.write_named(path(p), Over::Ask),
             PickerEvent::Replace(p) => {
                 let (dir, name) = libbui::widget::file_browser::path::split(&p);
                 let entry = picker.browser().listing(if dir.is_empty() { b"/".as_slice() } else { dir }).and_then(Result::ok)
@@ -1094,7 +1081,7 @@ impl App {
                 let listed = entry.map(|e| Seen::Listed { size: e.size, modified: e.modified });
                 self.replace(path(p), listed);
             }
-            PickerEvent::KeepBoth(p) => self.save_named(path(p), Over::KeepBoth),
+            PickerEvent::KeepBoth(p) => self.write_named(path(p), Over::KeepBoth),
             // A picker the unsaved-changes question opened brings the question back.
             PickerEvent::Cancel | PickerEvent::None => self.unnamed(),
         }
@@ -1377,7 +1364,7 @@ fn menu_among(members: bool) -> MenuBar {
     if members { view.extend([MenuItem::separator(), MenuItem::new(b"Sidebar", SIDEBAR, Shortcut::NONE)]); }
     let view = [Menu { label: b"View", items: view }];
     let menus = vec![
-        Menu { label: b"File", items: vec![MenuItem::new(b"New", NEW, Shortcut::cmd(b'N')), MenuItem::new(b"New from Template...", FROM_TEMPLATE, Shortcut::cmd_shift(b'N')), MenuItem::new(b"Open...", OPEN, Shortcut::cmd(b'O')), MenuItem::new(b"Open Version...", OPEN_VERSION, Shortcut::cmd_shift(b'O')), MenuItem::new(b"Save", SAVE, Shortcut::cmd(b'S')), MenuItem::new(b"Save As...", SAVE_AS, Shortcut::cmd_shift(b'S')), MenuItem::new(b"Save as Template...", SAVE_AS_TEMPLATE, Shortcut::NONE), MenuItem::separator(), MenuItem::new(b"Close Drawing", CLOSE, Shortcut::cmd(b'W')), MenuItem::new(b"Quit", QUIT, Shortcut::cmd(b'Q'))] },
+        Menu { label: b"File", items: vec![MenuItem::new(b"New", NEW, Shortcut::cmd(b'N')), MenuItem::new(b"New from Template...", FROM_TEMPLATE, Shortcut::cmd_shift(b'N')), MenuItem::new(b"Open...", OPEN, Shortcut::cmd(b'O')), MenuItem::new(b"Open Version...", OPEN_VERSION, Shortcut::cmd_shift(b'O')), MenuItem::new(b"Save", SAVE, Shortcut::cmd(b'S')), MenuItem::new(b"Save As...", SAVE_AS, Shortcut::cmd_shift(b'S')), MenuItem::new(b"Save as Template...", SAVE_AS_TEMPLATE, Shortcut::NONE), MenuItem::new(b"Export as PNG...", EXPORT, Shortcut::cmd_shift(b'E')), MenuItem::separator(), MenuItem::new(b"Close Drawing", CLOSE, Shortcut::cmd(b'W')), MenuItem::new(b"Quit", QUIT, Shortcut::cmd(b'Q'))] },
         Menu { label: b"Session", items: vec![MenuItem::new(b"Host Session...", HOST_SESSION, Shortcut::NONE), MenuItem::new(b"Join Session...", JOIN_SESSION, Shortcut::NONE)] },
         Menu { label: b"Edit", items: vec![MenuItem::disabled(b"Undo", UNDO, Shortcut::cmd(b'Z')), MenuItem::disabled(b"Redo", REDO, Shortcut::cmd_shift(b'Z')), MenuItem::separator(), MenuItem::new(b"Sounds", SOUNDS, Shortcut::NONE)] },
     ];
@@ -1475,9 +1462,9 @@ fn publish(win: &mut Window, app: &App, menu: &MenuBar, font_size: f32) {
     if let Some(dialog) = &app.session_dialog { children.extend(dialog.nodes(&app.message, app.logical_window(), l.scale)); }
     if let Some(q) = app.confirm.as_ref().filter(|q| q.shown()) { children.extend(node::dialog(q.dialog.tree_nodes("confirm", Some("root"), app.logical_window()), "confirm", &[], serde_json::json!({"error": q.dialog.error()}), l.scale)); }
     if let Some((d, _)) = &app.pictures.own.asking { children.extend(node::dialog(d.tree_nodes("template", Some("root"), app.logical_window()), "template", &[], serde_json::json!({"error": d.error()}), l.scale)); }
-    if let Some(Asking { dialog, large, .. }) = &app.asking {
-        let key = if large.is_some() { "too-large" } else { "replace" };
-        children.extend(node::dialog(dialog.tree_nodes(key, Some("root"), app.logical_window()), key, &[], serde_json::Value::Null, l.scale));
+    if let Some(asking) = &app.asking {
+        let key = asking.key();
+        children.extend(node::dialog(asking.dialog.tree_nodes(key, Some("root"), app.logical_window()), key, &[], serde_json::Value::Null, l.scale));
     }
     win.set_tree(Tree { root: Node { key: "root".into(), parent: None, role: Role::Window, name: app.live().map_or_else(||"Gus Kit".into(),|s|format!("Gus Kit ({})",s.core.model.name)), value: serde_json::Value::Null, bounds, clip: bounds, flags: vec![Flag::Enabled, Flag::Visible] }, children });
 }
@@ -1883,7 +1870,7 @@ fn main() {
         let connected = app.has_sockets();
         // A folder being read or made, a file being read or saved, or a sheet with pictures to draw wakes
         // the loop soon to show it.
-        let working = app.file_busy() || app.reads_again() || app.pictures.own.working() || app.sheet.as_ref().is_some_and(|sheet| !app.pictures.ready(sheet.picture_size(app.layout.scale))) || app.picker.as_ref().is_some_and(FilePicker::loading);
+        let working = app.file_busy() || app.reads_again() || app.pictures.own.working() || app.sheet.as_ref().is_some_and(|sheet| !app.pictures.ready(sheet.picture_size(app.layout.scale))) || app.picker.as_ref().is_some_and(|picker| picker.loading() || app.picking.glimpses.working());
         let wait = Duration::from_millis(if working { 16 } else { 100 });
         let now = Instant::now();
         // The first frame with something that moves has drawn it by now.
@@ -2029,10 +2016,10 @@ mod tests {
     fn session_title_updates_the_registered_window_once_per_new_name() {
         for (name, file, previous, expected) in [
             (None, None, "Gus Kit", None),
-            (None, Some("/home/gus/fish.png"), "Gus Kit", Some("fish.png")),
-            (None, Some("/home/gus/a\u{1}b.png"), "fish.png", Some("a\u{fffd}b.png")),
-            (None, None, "fish.png", Some("Gus Kit")),
-            (Some("Host"), Some("/home/gus/fish.png"), "fish.png", Some("Gus Kit (Host)")),
+            (None, Some("/home/gus/fish.gus"), "Gus Kit", Some("fish.gus")),
+            (None, Some("/home/gus/a\u{1}b.gus"), "fish.gus", Some("a\u{fffd}b.gus")),
+            (None, None, "fish.gus", Some("Gus Kit")),
+            (Some("Host"), Some("/home/gus/fish.gus"), "fish.gus", Some("Gus Kit (Host)")),
             (Some("Peer"), None, "Gus Kit (Host)", Some("Gus Kit (Peer)")),
             (Some("Host"), None, "Gus Kit (Host)", None),
         ] {
@@ -2326,9 +2313,9 @@ mod tests {
             image.digest()
         };
         let first = write(&mut app, &mut pointer, 60);
-        app.file = Some(dir.join("a.png"));
+        app.file = Some(dir.join("a.gus"));
         pointer.key(&mut app, 31, "s", Modifiers { logo: true, ..Modifiers::default() });
-        assert_eq!((saved(&mut app, "a.png"), app.dirty()), (first, false));
+        assert_eq!((saved(&mut app, "a.gus"), app.dirty()), (first, false));
         sync(&mut app, &mut host);
         assert_eq!((app.canvas().digest(), host.model.canvas.digest(), app.dirty()), (first, first, false));
 
@@ -2343,7 +2330,7 @@ mod tests {
         pointer.key(&mut app, 35, "h", Modifiers::default());
         let third = app.picture().digest();
         pointer.key(&mut app, 31, "s", Modifiers { logo: true, ..Modifiers::default() });
-        assert_eq!((saved(&mut app, "a.png"), third != second), (third, true));
+        assert_eq!((saved(&mut app, "a.gus"), third != second), (third, true));
         std::fs::remove_dir_all(dir).unwrap();
     }
     /// What cannot be drawn stays where it can be made smaller, and nothing goes on without it.
@@ -2506,31 +2493,31 @@ mod tests {
         let (blue, red) = (figure(3, 5, Style::Filled, [20, 20, 220], &[(300, 100), (339, 139)]), figure(3, 5, Style::Filled, [220, 20, 20], &[(100, 100), (199, 179)]));
         let (mut app, mut pointer, at) = select_app(vec![blue, red]);
         app.keeper = Keeper::new(dir.join(versions::FOLDER));
-        app.file = Some(dir.join("cat.png"));
+        app.file = Some(dir.join("cat.gus"));
         let save = |app: &mut App| { app.action(SAVE); app.start_file_io(); while app.file_busy() { app.settle(); std::thread::yield_now(); } };
         drag(&mut app, &mut pointer, at(320, 120), at(150, 140));
         assert_eq!(chosen_place(&app), [130, 120, 40, 40]);
         save(&mut app);
         assert!(!app.dirty() && app.asking.is_none(), "{}", app.status());
-        let (shown, first) = (app.canvas().clone(), std::fs::read(dir.join("cat.png")).unwrap());
+        let (shown, first) = (app.canvas().clone(), std::fs::read(dir.join("cat.gus")).unwrap());
         pointer.key(&mut app, 111, "", Modifiers::default());
         assert!(app.canvas().same(&shown) && app.dirty() && app.selected().is_none());
         app.keep();
         app.keeper.finish().unwrap();
         assert_eq!(std::fs::read_dir(dir.join(versions::FOLDER)).unwrap().count(), 1, "a copy is kept");
         save(&mut app);
-        assert!(!app.dirty() && app.asking.is_none() && std::fs::read(dir.join("cat.png")).unwrap() != first);
+        assert!(!app.dirty() && app.asking.is_none() && std::fs::read(dir.join("cat.gus")).unwrap() != first);
         // Opened again, there is nothing behind the larger one.
-        app.open_file(dir.join("cat.png"));
+        app.open_file(dir.join("cat.gus"));
         app.start_file_io();
         while app.file_busy() { app.settle(); std::thread::yield_now(); }
         app.choose(Choice::Tool(SELECT));
         drag(&mut app, &mut pointer, at(150, 140), at(450, 140));
         assert_eq!(app.canvas().color(150, 140), [255; 3]);
         // A file with another picture's things asks, though it looks the same.
-        std::fs::write(dir.join("dog.png"), &first).unwrap();
+        std::fs::write(dir.join("dog.gus"), &first).unwrap();
         app.action(UNDO);
-        app.save_named(dir.join("dog.png"), Over::Ask);
+        app.save_named(dir.join("dog.gus"), Over::Ask);
         app.start_file_io();
         while app.file_busy() { app.settle(); std::thread::yield_now(); }
         assert!(app.asking.is_some());
@@ -2573,9 +2560,7 @@ mod tests {
         let faces = Faces::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../fonts"));
         for size in [(300, 200), (1000, 600), (1148, 654), (2400, 1600)] { for template in &templates::TEMPLATES {
             let drawing = sheet::picture(template, size, &faces);
-            let png = file_io::encode("cat.png", &drawing, file_io::Look::default()).unwrap();
-            assert!(png.windows(4).any(|name| name == b"gkOB"));
-            let (same, _) = Drawing::from_bytes(scene::pack::LAYOUT, &drawing.to_bytes(None), None).unwrap_or_else(|| panic!("{} at {size:?}", template.name));
+            let (same, _) = Drawing::from_bytes(scene::pack::LAYOUT, &drawing.to_bytes(), None).unwrap_or_else(|| panic!("{} at {size:?}", template.name));
             assert!(same.state() == drawing.state() && same.same(&drawing), "{} at {size:?}", template.name);
             let mut host = collab::Core::host("Father", drawing.clone());
             host.submit_stroke(pen(&[(5, 5), (9, 9)], [1, 2, 3]));
@@ -2774,7 +2759,7 @@ mod tests {
         pointer.key(&mut app, 25, "p", Modifiers::default());
         let paint = |app: &mut App, pointer: &mut Pointer| for (pressed, x) in [(true, 20), (false, 60)] { pointer.button(app, pressed, (l.view.x + x, l.view.y + 20)); };
         paint(&mut app, &mut pointer);
-        app.save_to(Some(dir.join("mine.png")), Over::Ask, Picture::Whole);
+        app.save_to(Some(dir.join("mine.gus")), Over::Ask);
         app.start_file_io();
         while app.file_busy() { app.poll_file_io(); std::thread::yield_now(); }
         assert!(!app.dirty() && app.file.is_some() && !app.canvas().same(&first));
@@ -2878,7 +2863,7 @@ mod tests {
         app.put(pen(&[(5, 5), (9, 9)], [1, 2, 3]));
         assert!(app.status().is_empty(), "what is drawn after that is in no template");
         app.action(UNDO);
-        let path = home.join(shelf::FOLDER).join("Miez- 1-2 \u{1f431}.png");
+        let path = home.join(shelf::FOLDER).join("Miez- 1-2 \u{1f431}.gus");
         assert!(picture_in(&path).same(&drawn));
 
         open_sheet(&mut app);
@@ -2923,12 +2908,14 @@ mod tests {
         app.sheet = None;
 
         let folder = home.join(shelf::FOLDER);
-        std::fs::create_dir_all(folder.join("a folder.png")).unwrap();
+        std::fs::create_dir_all(folder.join("a folder.gus")).unwrap();
         let mut page = Drawing::default();
         for op in lava_and_line() { page.act_alone(&op); }
-        let png = file_io::encode("a.png", &page, file_io::Look::default()).unwrap();
-        for i in 0..50 { std::fs::write(folder.join(format!("Picture {i:02}.png")), &png).unwrap(); }
-        for (name, bytes) in [("Broken.png", &png[..png.len() / 2]), ("Empty.png", b""), ("notes.txt", b"\x89PNG"), ("letter.png", b"Dear cat"), (".hidden.png", &png)] { std::fs::write(folder.join(name), bytes).unwrap(); }
+        let file = file_io::encode(&page, file_io::Look::default()).unwrap();
+        // One is still a picture, as Gus Kit saved them before.
+        std::fs::write(folder.join("Picture 00.png"), include_bytes!("../../../tests/fixtures/guskit_moving.png")).unwrap();
+        for i in 1..50 { std::fs::write(folder.join(format!("Picture {i:02}.gus")), &file).unwrap(); }
+        for (name, bytes) in [("Broken.gus", &file[..file.len() / 2]), ("Empty.gus", b""), ("notes.txt", b"\x89PNG"), ("letter.gus", b"Dear cat"), (".hidden.gus", &file)] { std::fs::write(folder.join(name), bytes).unwrap(); }
         open_sheet(&mut app);
         let own: Vec<_> = app.sheet_nodes().into_iter().filter(|n| n.key.starts_with("own-") && !n.key.ends_with("-more")).collect();
         assert_eq!((own.len(), own[0].name.as_str(), &own[0].value["damaged"]), (51, "Broken", &serde_json::json!(true)));
@@ -2950,17 +2937,17 @@ mod tests {
         assert!(app.pictures.own.asking.as_ref().unwrap().0.error().is_some());
         name_it(&mut app, &mut pointer, "Aunt");
         let_work_end(&mut app);
-        assert!(app.pictures.own.asking.is_none() && folder.join("Aunt.png").exists() && !folder.join("Picture 49.png").exists());
+        assert!(app.pictures.own.asking.is_none() && folder.join("Aunt.gus").exists() && !folder.join("Picture 49.gus").exists());
         assert_eq!((sheet_node(&app, "own-0").name, app.sheet.as_ref().unwrap().chosen), ("Aunt".into(), 0));
         // Delete asks, and Return keeps it.
         pointer.key(&mut app, 111, "", Modifiers::default());
         assert!(app.pictures.own.asking.as_ref().unwrap().0.title().contains("Aunt"));
         pointer.key(&mut app, 28, "\r", Modifiers::default());
-        assert!(app.pictures.own.asking.is_none() && folder.join("Aunt.png").exists() && app.sheet.is_some());
+        assert!(app.pictures.own.asking.is_none() && folder.join("Aunt.gus").exists() && app.sheet.is_some());
         pointer.key(&mut app, 111, "", Modifiers::default());
         app.answer(DialogEvent::Chose(shelf::DO));
         let_work_end(&mut app);
-        assert!(!folder.join("Aunt.png").exists() && app.sheet.is_some());
+        assert!(!folder.join("Aunt.gus").exists() && app.sheet.is_some());
         assert_eq!(app.sheet_nodes().iter().filter(|n| n.key.ends_with("-more")).count(), 50);
         assert_eq!(std::fs::read_dir(home.join(versions::FOLDER)).unwrap().count(), 1);
         std::fs::remove_dir_all(home).unwrap();
@@ -2979,9 +2966,9 @@ mod tests {
     #[test]
     fn a_delete_takes_only_the_template_that_was_asked_about() {
         let (home, mut app, mut pointer) = shelf_app("shelf-delete");
-        let path = home.join(shelf::FOLDER).join("Cat.png");
+        let path = home.join(shelf::FOLDER).join("Cat.gus");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let (old, new) = (file_io::encode("a.png", &drawn(lava_and_line()), file_io::Look::default()).unwrap(), file_io::encode("a.png", &photo(), file_io::Look::default()).unwrap());
+        let (old, new) = (file_io::encode(&drawn(lava_and_line()), file_io::Look::default()).unwrap(), file_io::encode(&photo(), file_io::Look::default()).unwrap());
         std::fs::write(&path, old).unwrap();
         let ask = |app: &mut App, pointer: &mut Pointer| {
             pointer.key(app, 111, "", Modifiers::default());
@@ -3043,7 +3030,7 @@ mod tests {
         let at = |ms: u64| started + Duration::from_millis(ms);
         let begin = |app: &mut App| app.joining = Some(Joining::new(collab::session_fixture(collab::Core::join("Child")), started));
         let hear = |app: &mut App, bytes: &[u8]| app.joining.as_mut().unwrap().session.core.receive(1, bytes);
-        let (mut app, _) = unsaved_app(PathBuf::from("/nowhere/cat.png"));
+        let (mut app, _) = unsaved_app(PathBuf::from("/nowhere/cat.gus"));
         let was = (app.canvas().digest(), app.title(), app.undo_depth(), app.file.clone());
         let unchanged = |app: &App| (app.canvas().digest(), app.title(), app.undo_depth(), app.file.clone()) == was && app.dirty();
 
@@ -3079,7 +3066,7 @@ mod tests {
         app.message.clear();
 
         // The drawing comes while a question about this one is open, which is answered first.
-        let blank = Drawing::default().to_bytes(None);
+        let blank = Drawing::default().to_bytes();
         let welcome = encode(&Message::Welcome { peer: 1, sight: Sight::default(), bytes: blank.len() as u32 }).unwrap();
         begin(&mut app);
         for bytes in [welcome, encode(&Message::SyncChunk { offset: 0, data: blank.clone() }).unwrap(), encode(&Message::SyncEnd).unwrap()] { hear(&mut app, &bytes); }
@@ -3118,7 +3105,7 @@ mod tests {
         let own = |file: &str| unsaved_app(PathBuf::from(file)).0;
 
         // All of the picture and all but the last of what was drawn on it.
-        let mut app = own("/nowhere/cat.png");
+        let mut app = own("/nowhere/cat.gus");
         let was = app.canvas().digest();
         begin(&mut app, &sent.0[..sent.0.len() - 1]);
         assert!(!app.join_on(started));
@@ -3127,7 +3114,7 @@ mod tests {
         assert_eq!(app.status(), "Could not join: the drawing stopped coming 15 seconds ago");
 
         for (waits, reason, status) in [(false, "disconnected", "The session has ended"), (true, "disconnected", "The session has ended"), (true, "receive", "The session has ended: the connection broke")] {
-            let mut app = own("/nowhere/cat.png");
+            let mut app = own("/nowhere/cat.gus");
             app.keeper = Keeper::new(dir.join(versions::FOLDER));
             begin(&mut app, &sent.0);
             if waits {
@@ -3274,7 +3261,7 @@ mod tests {
         for (key, text) in [(31, "s"), (17, "w"), (24, "o")] {
             let (mut app, mut pointer) = (canvas_area_app(1), Pointer::new());
             app.lay_out_tabs();
-            let path = dir.join(format!("{text}.png"));
+            let path = dir.join(format!("{text}.gus"));
             app.file = Some(path.clone());
             app.put(pen(&[(5, 5), (60, 60)], [200, 0, 0]));
             let plus = strip_point(&app, "New Tab");
@@ -3294,10 +3281,10 @@ mod tests {
         // What was saved is said of the drawing that it was, wherever that is by then.
         let mut app = canvas_area_app(1);
         app.put(pen(&[(5, 5), (60, 60)], [200, 0, 0]));
-        app.save_named(dir.join("fish.png"), Over::Ask);
+        app.save_named(dir.join("fish.gus"), Over::Ask);
         app.new_page(false);
         work_ends(&mut app);
-        assert!(app.file.is_none() && app.known.is_none() && names(&app) == ["fish.png", "Untitled 2"] && !app.unsaved_at(0));
+        assert!(app.file.is_none() && app.known.is_none() && names(&app) == ["fish.gus", "Untitled 2"] && !app.unsaved_at(0));
         std::fs::remove_dir_all(dir).unwrap();
     }
     /// A key brings another tab to the front while the pointer has one. Whatever the drag does then, each drawing stays in its tab,
@@ -3332,7 +3319,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let mut app = canvas_area_app(1);
-        for (i, name) in ["a.png", "b.png"].into_iter().enumerate() {
+        for (i, name) in ["a.gus", "b.gus"].into_iter().enumerate() {
             if i > 0 { app.action(NEW); }
             app.put(pen(&[(5, 5), (60, 60)], [200, 0, 0]));
             app.file = Some(dir.join(name));
@@ -3345,10 +3332,10 @@ mod tests {
         let more = with(&saved, pen(&[(9, 90), (60, 99)], [0, 0, 200]));
         app.set_drawing(0, History::new(more.clone()), saved.state(), known);
         while app.file_busy() { app.start_file_io(); app.settle(); }
-        assert_eq!((app.quit, app.confirm.as_ref().map(|q| q.dialog.title())), (false, Some("Save changes to \u{201c}a.png\u{201d}?")));
+        assert_eq!((app.quit, app.confirm.as_ref().map(|q| q.dialog.title())), (false, Some("Save changes to \u{201c}a.gus\u{201d}?")));
         app.answer(DialogEvent::Chose(libbui::widget::dialog::unsaved::SAVE));
         while app.file_busy() { app.start_file_io(); app.settle(); }
-        assert!(app.quit && picture_in(&dir.join("a.png")).state() == more.state());
+        assert!(app.quit && picture_in(&dir.join("a.gus")).state() == more.state());
         std::fs::remove_dir_all(dir).unwrap();
     }
     /// The copy of unsaved work that somebody opens, draws on, and saves is that drawing's from then on. The one that it was made
@@ -3367,7 +3354,7 @@ mod tests {
         };
         let mut app = begin();
         app.put(pen(&[(5, 5), (60, 9)], [200, 0, 0]));
-        app.save_named(home.join("boat.png"), Over::Ask);
+        app.save_named(home.join("boat.gus"), Over::Ask);
         work_ends(&mut app);
         let saved = app.whole().state();
         app.put(pen(&[(9, 90), (60, 99)], [0, 0, 200]));
@@ -3397,7 +3384,7 @@ mod tests {
         app.close_book();
         drop(app);
         let mut app = begin();
-        assert_eq!((names(&app), app.whole_at(0).state(), app.unsaved_at(0)), (vec!["boat.png".to_owned(), copy.file_name().unwrap().to_string_lossy().into_owned()], boat, true));
+        assert_eq!((names(&app), app.whole_at(0).state(), app.unsaved_at(0)), (vec!["boat.gus".to_owned(), copy.file_name().unwrap().to_string_lossy().into_owned()], boat, true));
         app.close_book();
         drop(app);
 
@@ -3407,8 +3394,8 @@ mod tests {
         app.settle();
         app.keeper.finish().unwrap();
         assert_eq!((names(&app), app.whole().state(), app.dirty(), app.file.as_ref(), app.known), (vec!["boat (copy)".to_owned()], other, true, None, None));
-        assert_eq!((app.status(), app.status_kind()), ("The copy of unsaved work on \u{201c}boat.png\u{201d} was changed since. This copy is yours, not saved yet", StatusKind::Note));
-        assert!(picture_in(&home.join("boat.png")).state() == saved && app.keeper.copy(app.page().id).is_some_and(|path| path != copy));
+        assert_eq!((app.status(), app.status_kind()), ("The copy of unsaved work on \u{201c}boat.gus\u{201d} was changed since. This copy is yours, not saved yet", StatusKind::Note));
+        assert!(picture_in(&home.join("boat.gus")).state() == saved && app.keeper.copy(app.page().id).is_some_and(|path| path != copy));
         std::fs::remove_dir_all(home).unwrap();
     }
     /// A drawing that somebody else hosted at an address is this user's own once that session has ended, also when nothing was
@@ -3466,7 +3453,7 @@ mod tests {
             let mut app = begin();
             assert_eq!((app.tabs.pages.len(), app.canvas().is_empty()), (1, true), "nothing was open yet");
             // One that is saved, one with changes since, one without a file, and one with nothing on it.
-            for (n, name) in ["boat.png", "cat.png", ""].into_iter().enumerate() {
+            for (n, name) in ["boat.gus", "cat.gus", ""].into_iter().enumerate() {
                 if n > 0 { app.action(NEW); }
                 app.put(pen(&[(5, 5 + n as i32), (60, 9)], [200, 0, 0]));
                 if !name.is_empty() { app.save_named(home.join(name), Over::Ask); settle(&mut app); assert!(!app.dirty()); }
@@ -3495,7 +3482,7 @@ mod tests {
             drop(app);
 
             let mut app = begin();
-            assert_eq!((names(&app), app.tabs.front, app.takes_strokes()), (vec!["boat.png".to_owned(), "cat.png".into(), "Untitled".into()], 1, false));
+            assert_eq!((names(&app), app.tabs.front, app.takes_strokes()), (vec!["boat.gus".to_owned(), "cat.gus".into(), "Untitled".into()], 1, false));
             assert!(app.status() == COMING && !app.dirty());
             settle(&mut app);
             assert_eq!((0..3).map(|i| app.whole_at(i).state()).collect::<Vec<_>>(), states, "killed: {killed}");
@@ -3515,14 +3502,14 @@ mod tests {
             // A file that is gone keeps its tab, says why, and is tried again when it is chosen.
             app.close_book();
             drop(app);
-            std::fs::rename(home.join("boat.png"), home.join("away.png")).unwrap();
+            std::fs::rename(home.join("boat.gus"), home.join("away.gus")).unwrap();
             let mut app = begin();
             settle(&mut app);
             app.turn_to(0);
             assert!(matches!(app.page().load, restore::Load::Waits(_)), "it is tried again");
             settle(&mut app);
-            assert!(app.status().contains("boat.png") && app.status_kind() == StatusKind::Error && !app.takes_strokes(), "{}", app.status());
-            std::fs::rename(home.join("away.png"), home.join("boat.png")).unwrap();
+            assert!(app.status().contains("boat.gus") && app.status_kind() == StatusKind::Error && !app.takes_strokes(), "{}", app.status());
+            std::fs::rename(home.join("away.gus"), home.join("boat.gus")).unwrap();
             app.turn_to(1);
             app.turn_to(0);
             settle(&mut app);
@@ -3690,11 +3677,11 @@ mod tests {
     fn saved_lasts_until_an_edit() {
         let dir = std::env::temp_dir().join(format!("guskit-saved-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let mut app = unsaved_app(dir.join("cat.png")).0;
+        let mut app = unsaved_app(dir.join("cat.gus")).0;
         app.save();
         app.start_file_io();
         while app.file_busy() { app.settle(); std::thread::yield_now(); }
-        assert_eq!((app.status(), app.title().as_str()), ("Saved", "cat.png"));
+        assert_eq!((app.status(), app.title().as_str()), ("Saved", "cat.gus"));
         app.stroke = Some(vec![(2, 2)]);
         app.finish_stroke();
         assert_eq!(app.status(), "", "the drawing has changed since");
@@ -4031,31 +4018,37 @@ mod tests {
         assert!(!app.travel_nodes().iter().any(|n| n.key == "arrow-0"));
     }
 
-    /// An empty drawing has nothing to save. One that no program could open asks, and the smaller picture has all of it.
-    /// What is drawn after New is not saved over the picture that was open before, nor over a drawing that is there
-    /// already, and a picture that is too large to open leaves the drawing as it is.
+    /// A picture opens as a drawing, also with what a Gus Kit of before put beside the pixels. Its first save goes to a file
+    /// beside it, whose name the tab and the title have from then on, and the picture stays as it was. What is drawn after
+    /// New is not saved over a drawing that is there already, and a picture that is too large to open leaves the drawing
+    /// as it is.
     #[test]
-    fn a_new_drawing_is_saved_beside_the_photo_and_a_picture_too_large_changes_nothing() {
+    fn a_picture_is_saved_as_a_drawing_beside_it_and_stays_as_it_was() {
         let dir = std::env::temp_dir().join(format!("guskit-beside-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let finish = |app: &mut App| { app.start_file_io(); while app.file_busy() { app.settle(); std::thread::yield_now(); } };
-        for name in ["photo.png", "photo.bmp"] {
-            let path = dir.join(name);
-            let picture = with(&drawn(pen(&[(-3, 1), (40, 9)], [12, 34, 56])), pen(&[(900, -700)], [17, 42, 201]));
-            let photo = file_io::encode(name, &picture, file_io::Look { at: (0, 0), zoom: 256 }).unwrap();
-            std::fs::write(&path, &photo).unwrap();
+        let bmp = libimg::bmp::encode_bmp_24(904, 710, &[90; 904 * 710 * 3]);
+        for (name, photo, moves) in [("Boat.PNG", &include_bytes!("../../../tests/fixtures/guskit_moving.png")[..], true), ("photo.bmp", &bmp, false)] {
+            let (path, beside) = (dir.join(name), dir.join(name).with_extension("gus"));
+            std::fs::write(&path, photo).unwrap();
             let mut app = canvas_area_app(1);
             app.open_file(path.clone());
             finish(&mut app);
-            assert_eq!((app.file.as_deref(), app.status(), app.dirty()), (Some(path.as_path()), "", false));
-            let used = app.canvas().used().unwrap();
-            assert_eq!((used.w, used.h), (904, 710));
-            // Saved again as it is, it loses nothing that the window does not show.
+            assert_eq!((app.file.as_deref(), app.status(), app.dirty(), app.title().as_str()), (Some(path.as_path()), "", false, name));
+            assert!(app.canvas().moves() == moves);
+            app.put(pen(&[(-90, 1), (40, 9)], [12, 34, 56]));
+            let state = app.canvas().state();
             app.save();
             finish(&mut app);
-            assert_eq!((app.status(), app.dirty()), ("Saved", false));
-            if name.ends_with("png") { assert_eq!(app.canvas().state(), picture.state()); assert!(std::fs::read(&path).unwrap() == photo); }
+            let now = beside.file_name().unwrap().to_str().unwrap().to_owned();
+            assert_eq!((app.status(), app.status_kind()), (format!("Saved as \u{201c}{now}\u{201d}. \u{201c}{name}\u{201d} stays as it was").as_str(), StatusKind::Success));
+            assert_eq!((app.file.as_deref(), app.dirty(), app.title(), names(&app)), (Some(beside.as_path()), false, now.clone(), vec![now]));
+            assert!(std::fs::read(&path).unwrap() == photo && picture_in(&beside).state() == state);
+            app.put(pen(&[(-90, 9), (40, 1)], [12, 34, 56]));
+            app.save();
+            finish(&mut app);
+            assert_eq!((app.status(), app.dirty(), app.asking.is_some()), ("Saved", false, false));
             app.action(NEW);
             assert!(app.file.is_none() && app.canvas().is_empty());
             app.put(pen(&[(5, 5), (7, 5)], [7, 8, 9]));
@@ -4069,10 +4062,11 @@ mod tests {
             finish(&mut app);
             assert!(app.status().contains("too large"), "{}", app.status());
             assert_eq!((app.canvas().state(), app.undo_depth(), app.file.is_none(), app.dirty()), (state, undo, true, true));
-            // The name of the photo is taken, and asked about.
+            // Beside the photo is a drawing by now, which is asked about.
+            let there = std::fs::read(&beside).unwrap();
             app.save_named(path.clone(), Over::Ask);
             finish(&mut app);
-            assert!(app.asking.is_some() && app.dirty() && std::fs::read(&path).unwrap() == photo || name.ends_with("bmp"));
+            assert!(app.asking.is_some() && app.dirty() && std::fs::read(&beside).unwrap() == there && std::fs::read(&path).unwrap() == photo);
         }
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -4093,7 +4087,7 @@ mod tests {
     }
 
     #[test]
-    fn nothing_is_not_saved_and_too_much_is_saved_smaller_and_whole() {
+    fn nothing_is_not_saved_and_too_much_for_a_picture_is_saved_whole_and_exported_smaller() {
         let dir = std::env::temp_dir().join(format!("guskit-large-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -4103,7 +4097,7 @@ mod tests {
         for ops in [Vec::new(), pen(&[(50, 50), (90, 60)], [9; 3])] {
             app.put(ops);
             if !app.canvas().is_empty() { app.put(collab::stroke(ERASER, 40, Style::Outline, app.canvas().base(), &[(50, 50), (90, 60)])); }
-            for action in [SAVE, SAVE_AS] {
+            for action in [SAVE, SAVE_AS, EXPORT] {
                 app.message.clear();
                 app.action(action);
                 assert!(app.status() == NOTHING && app.status_kind() == StatusKind::Note && app.picker.is_none() && !app.file_busy() && !app.dirty());
@@ -4112,25 +4106,64 @@ mod tests {
         app.put(pen(&[(-20_000, 3)], [200, 0, 0]));
         app.put(pen(&[(80_000, 500)], [0, 0, 200]));
         let state = app.canvas().state();
-        app.save_named(dir.join("dots.bmp"), Over::Ask);
-        finish(&mut app);
+        let export = |app: &mut App| { app.action(EXPORT); app.picker_event(PickerEvent::Save(dir.join("dots.png").into_os_string().into_vec())); finish(app); };
+        export(&mut app);
         let asking = app.asking.as_ref().expect("it says that the drawing is too large");
         let says = format!("{:?}", asking.dialog.tree_nodes("asking", None, app.logical_window()));
-        assert!(says.contains("100,001 by 498"), "{says}");
+        assert!(says.contains("100,001 by 498") && says.contains("Export Smaller Picture"), "{says}");
         app.answer(DialogEvent::Chose(Asking::CANCEL));
         assert!(app.asking.is_none() && std::fs::read_dir(&dir).unwrap().count() == 0 && app.dirty());
-        app.save_named(dir.join("dots.bmp"), Over::Ask);
+        export(&mut app);
+        app.answer(DialogEvent::Chose(Asking::DO));
         finish(&mut app);
-        app.answer(DialogEvent::Chose(Asking::SMALLER));
+        // An export is no save.
+        assert_eq!((app.file.as_deref(), app.status(), app.status_kind(), app.dirty()), (None, "Exported \u{201c}dots.png\u{201d}", StatusKind::Success, true));
+        let png = std::fs::read(dir.join("dots.png")).unwrap();
+        let image = libimg::png::decode(&png).unwrap();
+        assert!(image.width > 8000 && image.width <= 16_384, "{}", image.width);
+        // Another file there is asked about in the picker, and kept as a version.
+        app.put(pen(&[(80_000, 90)], [0, 0, 200]));
+        app.action(EXPORT);
+        app.picker_event(PickerEvent::Save(dir.join("dots.png").into_os_string().into_vec()));
         finish(&mut app);
-        assert_eq!((app.file.as_deref(), app.status(), app.dirty()), (Some(dir.join("dots.png").as_path()), "Saved", false));
+        app.answer(DialogEvent::Chose(Asking::DO));
+        finish(&mut app);
+        assert!(app.picker.as_ref().is_some_and(FilePicker::asking) && std::fs::read(dir.join("dots.png")).unwrap() == png);
+        app.picker_event(PickerEvent::Cancel);
+        assert!(app.picker.is_none() && app.dirty() && app.file.is_none());
+        app.action(UNDO);
+
+        app.save_named(dir.join("dots.gus"), Over::Ask);
+        finish(&mut app);
+        assert_eq!((app.file.as_deref(), app.status(), app.dirty()), (Some(dir.join("dots.gus").as_path()), "Saved", false));
         app.action(NEW);
         app.close_page(0);
-        app.open_file(dir.join("dots.png"));
+        app.open_file(dir.join("dots.gus"));
         finish(&mut app);
         assert_eq!(app.canvas().state(), state);
-        let image = libimg::png::decode(&std::fs::read(dir.join("dots.png")).unwrap()).unwrap();
-        assert!(image.width > 8000 && image.width <= 16_384, "{}", image.width);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    /// What can be read of a damaged file is offered, and opens as a new drawing, so that no save goes over the file.
+    #[test]
+    fn what_is_left_of_a_damaged_drawing_opens_as_a_new_one() {
+        let dir = std::env::temp_dir().join(format!("guskit-damaged-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("cat.gus");
+        let mut file = file_io::encode(&photo(), file_io::Look::default()).unwrap();
+        // The last part, which says how many things there are.
+        file.truncate(file.len() - 21);
+        std::fs::write(&path, &file).unwrap();
+        let mut app = canvas_area_app(1);
+        for choice in [Asking::CANCEL, Asking::DO] {
+            app.open_file(path.clone());
+            app.start_file_io();
+            while app.file_busy() { app.settle(); std::thread::yield_now(); }
+            assert_eq!(app.asking.as_ref().map(|asking| asking.dialog.title()), Some("\u{201c}cat.gus\u{201d} is damaged"));
+            app.answer(DialogEvent::Chose(choice));
+        }
+        assert!(app.canvas().same(&photo()) && app.file.is_none() && app.dirty() && names(&app) == ["cat (what is left)"]);
+        assert_eq!(app.status_kind(), StatusKind::Note);
+        assert!(std::fs::read(&path).unwrap() == file);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -4296,7 +4329,7 @@ mod tests {
     fn escape_gives_up_an_open_and_never_a_save() {
         let dir = std::env::temp_dir().join(format!("guskit-give-up-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("drawing.png");
+        let path = dir.join("drawing.gus");
         let mut app = unsaved_app(path.clone()).0;
         let mut menu = menu();
         let mut escape = |app: &mut App| handle(app, &mut menu, &Delivered { serial: 1, time_ns: 1, clicks: 0,
@@ -4310,13 +4343,13 @@ mod tests {
         app.stroke = Some(vec![(2, 2)]);
         app.finish_stroke();
         let digest = app.canvas().digest();
-        std::fs::copy(path, dir.join("other.png")).unwrap();
-        app.open_file(dir.join("other.png"));
+        std::fs::copy(path, dir.join("other.gus")).unwrap();
+        app.open_file(dir.join("other.gus"));
         assert_eq!((app.status(), app.status_kind()), ("Loading", StatusKind::Note));
         app.start_file_io();
         assert!(escape(&mut app) == Handled::Redraw && !app.file_busy());
         assert!(!app.settle() && app.canvas().digest() == digest && app.status().is_empty());
-        app.open_file(dir.join("missing.png"));
+        app.open_file(dir.join("missing.gus"));
         app.start_file_io();
         while app.file_busy() { app.settle(); std::thread::yield_now(); }
         assert_eq!(app.status_kind(), StatusKind::Error);
@@ -4348,12 +4381,12 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("guskit-unsaved-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("drawing.png");
+        let path = dir.join("drawing.gus");
         let command = Modifiers { logo: true, ..Modifiers::default() };
         let (mut app, mut menu) = unsaved_app(path.clone());
         app.request_quit();
         let asked = app.confirm.as_ref().expect("a dirty drawing asks before quitting");
-        assert_eq!(asked.dialog.title(), "Save changes to \u{201c}drawing.png\u{201d}?");
+        assert_eq!(asked.dialog.title(), "Save changes to \u{201c}drawing.gus\u{201d}?");
         press(&mut app, &mut menu, 1, Modifiers::default(), "");
         assert!(app.confirm.is_none() && !app.quit, "Cancel keeps the drawing open");
         app.request_quit();
@@ -4363,7 +4396,7 @@ mod tests {
         app.request_quit();
         press(&mut app, &mut menu, 28, Modifiers::default(), "");
         assert!(app.quit, "Save then quits");
-        assert!(std::fs::read(&path).unwrap().starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert!(std::fs::read(&path).unwrap().starts_with(b"\x89GUS"));
         assert!(!app.dirty());
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -4372,7 +4405,7 @@ mod tests {
     /// person chose not to give is no error.
     #[test]
     fn an_untouched_new_drawing_and_a_cancelled_name_bring_no_complaint() {
-        let (mut app, mut menu) = unsaved_app(PathBuf::from("/nowhere/drawing.png"));
+        let (mut app, mut menu) = unsaved_app(PathBuf::from("/nowhere/drawing.gus"));
         app.action(NEW);
         app.close_page(0);
         assert!(app.confirm.is_none() && app.file.is_none() && !app.dirty());
@@ -4398,7 +4431,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("guskit-save-asks-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("cat.png");
+        let path = dir.join("cat.gus");
         std::fs::write(&path, b"theirs").unwrap();
         let plain = Modifiers::default();
         let command = Modifiers { logo: true, ..plain };
@@ -4406,7 +4439,7 @@ mod tests {
         app.request_quit();
         press(&mut app, &mut menu, 28, plain, "");
         let asked = |app: &App| app.asking.as_ref().map(|asking| asking.dialog.title().to_owned());
-        assert_eq!(asked(&app).as_deref(), Some("\u{201c}cat.png\u{201d} already exists. Do you want to replace it?"));
+        assert_eq!(asked(&app).as_deref(), Some("\u{201c}cat.gus\u{201d} already exists. Do you want to replace it?"));
         press(&mut app, &mut menu, 1, plain, "");
         assert!(asked(&app).is_none() && !app.quit && app.confirm.as_ref().is_some_and(|q| q.shown() && q.dialog.error().is_none()));
         press(&mut app, &mut menu, 1, plain, "");
@@ -4414,7 +4447,7 @@ mod tests {
 
         press(&mut app, &mut menu, 31, command, "s");
         press(&mut app, &mut menu, 28, plain, "");
-        assert_eq!((app.file.as_deref(), app.status(), app.dirty()), (Some(dir.join("cat 2.png").as_path()), "Saved", false));
+        assert_eq!((app.file.as_deref(), app.status(), app.dirty()), (Some(dir.join("cat 2.gus").as_path()), "Saved", false));
         assert_eq!(std::fs::read(&path).unwrap(), b"theirs");
 
         let (mut app, mut menu) = unsaved_app(path.clone());
@@ -4427,7 +4460,7 @@ mod tests {
         assert!(app.quit, "the save it asked for is done: {}", app.status());
         let kept: Vec<_> = std::fs::read_dir(dir.join(versions::FOLDER)).unwrap().map(|e| std::fs::read(e.unwrap().path()).unwrap()).collect();
         assert_eq!(kept, [b"theirs"]);
-        assert!(std::fs::read(&path).unwrap().starts_with(b"\x89PNG"));
+        assert!(std::fs::read(&path).unwrap().starts_with(b"\x89GUS"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -4439,7 +4472,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("guskit-own-file-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let (path, other) = (dir.join("cat.png"), dir.join("dog.png"));
+        let (path, other) = (dir.join("cat.gus"), dir.join("dog.gus"));
         let finish = |app: &mut App| { app.start_file_io(); while app.file_busy() { app.settle(); std::thread::yield_now(); } };
         // Each stroke is a pixel no other has drawn.
         let mut drawn = 0;
@@ -4457,7 +4490,7 @@ mod tests {
         for _ in 0..3 {
             draw(&mut app);
             assert!(save(&mut app), "a save over our own save asked");
-            assert_eq!((names(&dir), holds(&path, &app)), (vec!["cat.png".to_owned()], true));
+            assert_eq!((names(&dir), holds(&path, &app)), (vec!["cat.gus".to_owned()], true));
         }
 
         for opened in 1..3 {
@@ -4505,7 +4538,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("guskit-keeper-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let folder = dir.join(versions::FOLDER);
-        let (mut app, _) = unsaved_app(PathBuf::from("/nowhere/cat.png"));
+        let (mut app, _) = unsaved_app(PathBuf::from("/nowhere/cat.gus"));
         app.keeper = Keeper::new(folder.clone());
         let finish = |app: &mut App| app.keeper.finish().unwrap();
         let states = || -> Vec<(String, [u8; 32])> {
@@ -4560,7 +4593,7 @@ mod tests {
     }
 
     /// White slime on white paper is a drawing, though its pixels are as white as the paper's. Its version
-    /// goes on moving, also when the drawing's own file is of a kind that would flatten it.
+    /// goes on moving, and is a drawing's file also when the drawing was opened from a picture.
     #[test]
     fn white_slime_on_white_paper_is_kept() {
         let dir = std::env::temp_dir().join(format!("guskit-white-slime-{}", std::process::id()));
@@ -4576,7 +4609,7 @@ mod tests {
             let kept: Vec<_> = std::fs::read_dir(&dir).into_iter().flatten().map(|e| e.unwrap().path()).collect();
             assert!(app.quit && kept.len() == 1, "{kept:?}");
             let name = kept[0].file_name().unwrap().to_str().unwrap();
-            assert!(name.starts_with(version) && name.ends_with(".png"), "{name}");
+            assert!(name.starts_with(version) && name.ends_with(".gus"), "{name}");
             let Ok(file_io::Completion::Opened { image, .. }) = file_io::Request::Open(kept[0].clone()).run() else { panic!("{kept:?}") };
             assert!(image.same(app.canvas()), "{name}");
         }
@@ -4588,13 +4621,13 @@ mod tests {
     fn a_failed_save_keeps_the_window_and_shows_the_reason() {
         let dir = std::env::temp_dir().join(format!("guskit-unsaved-fail-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let (mut app, mut menu) = unsaved_app(dir.join("missing/drawing.png"));
+        let (mut app, mut menu) = unsaved_app(dir.join("missing/drawing.gus"));
         app.request_quit();
         press(&mut app, &mut menu, 28, Modifiers::default(), "");
         assert!(!app.quit, "a failed save keeps the window");
         let q = app.confirm.as_ref().expect("the question stays");
         assert!(q.shown() && q.phase == unsaved::Phase::Asking);
-        assert!(q.dialog.error().is_some_and(|e| e.contains("drawing.png")), "{:?}", q.dialog.error());
+        assert!(q.dialog.error().is_some_and(|e| e.contains("drawing.gus")), "{:?}", q.dialog.error());
         // The question still answers: Control D, Don't Save on a PC keyboard, now quits.
         press(&mut app, &mut menu, 32, Modifiers { ctrl: true, ..Modifiers::default() }, "\u{4}");
         assert!(app.quit);
@@ -4607,7 +4640,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("guskit-join-ask-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("drawing.png");
+        let path = dir.join("drawing.gus");
         let (mut app, mut menu) = unsaved_app(path.clone());
         app.action(JOIN_SESSION);
         assert!(app.session_dialog.take().is_some_and(|d| d.dialog.title() == "Join a Session") && app.confirm.is_none());
@@ -4616,7 +4649,7 @@ mod tests {
         assert!(app.confirm.is_some() && app.session_dialog.is_none(), "the question takes the form's place");
         press(&mut app, &mut menu, 28, Modifiers::default(), "");
         assert!(app.quit && app.session.is_none(), "Return answered the question: Save, then quit");
-        assert!(std::fs::read(&path).unwrap().starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert!(std::fs::read(&path).unwrap().starts_with(b"\x89GUS"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -4629,8 +4662,8 @@ mod tests {
         std::os::unix::fs::symlink(dir.join("share"), dir.join("home-Shared")).unwrap();
         std::os::unix::fs::symlink(dir.join("missing"), dir.join("dangling")).unwrap();
         assert_eq!(App::start_directory(None, Some(dir.clone().into())), dir);
-        assert_eq!(App::start_directory(Some(Path::new("/elsewhere/a.png")), Some(dir.clone().into())), Path::new("/elsewhere"));
-        assert_eq!(App::start_directory(Some(Path::new("a.png")), None), Path::new("."));
+        assert_eq!(App::start_directory(Some(Path::new("/elsewhere/a.gus")), Some(dir.clone().into())), Path::new("/elsewhere"));
+        assert_eq!(App::start_directory(Some(Path::new("a.gus")), None), Path::new("."));
         let entries = breengel::folders::read(dir.as_os_str().as_bytes()).unwrap();
         let is_dir = |name: &[u8]| entries.iter().find(|e| e.name == name).map(|e| e.is_dir);
         std::fs::remove_dir_all(&dir).unwrap();
@@ -4647,7 +4680,7 @@ mod tests {
         std::fs::create_dir_all(dir.join("sub")).unwrap();
         let mut app = canvas_area_app(1);
         app.put(pen(&[(1, 1)], [9, 9, 9]));
-        app.file = Some(dir.join("a.png"));
+        app.file = Some(dir.join("a.gus"));
         let mut menu = menu();
         // The main loop's work between events: the picker's folder reads, then the file write.
         let settle = |app: &mut App| {
@@ -4674,18 +4707,18 @@ mod tests {
         let save_as = |app: &mut App, menu: &mut MenuBar| key(app, menu, 31, "\x13", Modifiers { ctrl:true, shift:true, ..Modifiers::default() });
 
         save_as(&mut app, &mut menu);
-        assert_eq!(app.picker.as_ref().map(FilePicker::name), Some("a.png"), "Save As offers the drawing's name");
+        assert_eq!(app.picker.as_ref().map(FilePicker::name), Some("a.gus"), "Save As offers the drawing's name");
         typed(&mut app, &mut menu, "sub/b");
         key(&mut app, &mut menu, 28, "\r", plain);
-        let saved = dir.join("sub/b.png");
+        let saved = dir.join("sub/b.gus");
         assert!(app.picker.is_none(), "{:?}", app.picker.as_ref().and_then(FilePicker::error));
-        assert!(std::fs::read(&saved).unwrap().starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert!(std::fs::read(&saved).unwrap().starts_with(b"\x89GUS"));
         assert_eq!((app.file.as_ref(), app.message.as_str()), (Some(&saved), "Saved"));
 
         // Save As again starts in the folder last used; the same name asks, and Escape answers Cancel.
         std::fs::write(&saved, b"keep").unwrap();
         save_as(&mut app, &mut menu);
-        assert_eq!(app.picker.as_ref().map(FilePicker::name), Some("b.png"));
+        assert_eq!(app.picker.as_ref().map(FilePicker::name), Some("b.gus"));
         key(&mut app, &mut menu, 28, "\r", plain);
         assert!(app.picker.as_ref().is_some_and(FilePicker::asking), "an existing name asks before replacing it");
         key(&mut app, &mut menu, 1, "\x1b", plain);
@@ -4697,7 +4730,7 @@ mod tests {
         typed(&mut app, &mut menu, "bad.txt");
         assert_eq!(app.picker.as_ref().map(FilePicker::name), Some("bad.txt"), "Command A selects the whole name");
         key(&mut app, &mut menu, 28, "\r", plain);
-        assert!(app.picker.as_ref().and_then(FilePicker::error).is_some_and(|e| e.contains(".png")));
+        assert!(app.picker.as_ref().and_then(FilePicker::error).is_some_and(|e| e.contains(".gus")));
         key(&mut app, &mut menu, 1, "\x1b", plain);
         assert!(app.picker.is_none());
         assert!(!dir.join("bad.txt").exists() && !dir.join("sub/bad.txt").exists());
@@ -4706,20 +4739,35 @@ mod tests {
         // A file made after the picker listed the folder is kept: the save finds it, and the
         // picker comes back there and asks. Cancel keeps the file; Replace writes over it.
         save_as(&mut app, &mut menu);
-        let late = dir.join("sub/c.png");
+        let late = dir.join("sub/c.gus");
         std::fs::write(&late, b"other").unwrap();
         typed(&mut app, &mut menu, "c");
         key(&mut app, &mut menu, 28, "\r", plain);
         assert!(app.picker.as_ref().is_some_and(FilePicker::asking), "a file the listing missed asks before replacing it");
-        assert_eq!(app.picker.as_ref().map(|p| (p.folder(), p.name())), Some((dir.join("sub").as_os_str().as_bytes(), "c.png")));
+        assert_eq!(app.picker.as_ref().map(|p| (p.folder(), p.name())), Some((dir.join("sub").as_os_str().as_bytes(), "c.gus")));
         assert_eq!(std::fs::read(&late).unwrap(), b"other");
         key(&mut app, &mut menu, 1, "\x1b", plain);
         assert!(app.picker.as_ref().is_some_and(|p| !p.asking()), "Cancel keeps the picker open");
         assert_eq!(std::fs::read(&late).unwrap(), b"other");
         app.picker_event(PickerEvent::Replace(late.clone().into_os_string().into_vec()));
         settle(&mut app);
-        assert!(std::fs::read(&late).unwrap().starts_with(b"\x89PNG\r\n\x1a\n"), "Replace writes over it");
+        assert!(std::fs::read(&late).unwrap().starts_with(b"\x89GUS"), "Replace writes over it");
         assert_eq!(app.file.as_ref(), Some(&late));
+
+        // A picture's ending makes no picture: the drawing is saved, under its own ending.
+        save_as(&mut app, &mut menu);
+        key(&mut app, &mut menu, 30, "a", Modifiers { logo:true, ..Modifiers::default() });
+        typed(&mut app, &mut menu, "fish.PNG");
+        key(&mut app, &mut menu, 28, "\r", plain);
+        let fish = dir.join("sub/fish.gus");
+        assert!(app.picker.is_none() && !dir.join("sub/fish.PNG").exists() && std::fs::read(&fish).unwrap().starts_with(b"\x89GUS"));
+        // Export offers the drawing's name and folder.
+        app.picking.last = Some(dir.clone().into_os_string().into_vec());
+        key(&mut app, &mut menu, 18, "\x05", Modifiers { ctrl:true, shift:true, ..Modifiers::default() });
+        assert_eq!(app.picker.as_ref().map(|p| (p.folder(), p.name())), Some((dir.join("sub").as_os_str().as_bytes(), "fish.png")));
+        key(&mut app, &mut menu, 28, "\r", plain);
+        assert_eq!((app.file.as_ref(), app.message.as_str()), (Some(&fish), "Exported \u{201c}fish.png\u{201d}"));
+        assert!(std::fs::read(dir.join("sub/fish.png")).unwrap().starts_with(b"\x89PNG"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

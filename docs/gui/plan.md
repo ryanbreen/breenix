@@ -2737,7 +2737,7 @@ Probe and the suite panels are covered by `breengel/panel`.
     the loss is logged with its count.
   - blogd sets SIGXFSZ to `SIG_IGN` at startup, so a file-size limit surfaces as EFBIG (section 11).
 - **Gus Kit.** Undo and Redo become real, with 32 steps. Save As uses a text field. PNG open and save are
-  added. Images larger than the canvas are cropped with a visible notice. Saves follow the saving protocol
+  added (since then a drawing has a file of its own, and a PNG is an export: [guskit-format.md](guskit-format.md)). Images larger than the canvas are cropped with a visible notice. Saves follow the saving protocol
   above, except that a replaced drawing is kept and a file nobody agreed to replace stays
   ([guskit-saving.md](guskit-saving.md)), and Gus Kit sets SIGXFSZ to `SIG_IGN` at startup. The save directory is under the config root, and file
   names never collide across sessions. **Collaboration:** the host sequences every operation. A peer sends an

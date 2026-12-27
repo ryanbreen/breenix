@@ -54,8 +54,8 @@ fn fitted(stem: &str, rest: &str) -> String {
     format!("{}{rest}", &stem[..end])
 }
 
-/// The names to try for a drawing beside the taken `name`: "cat 2.png", then "cat 3.png". After
-/// "cat 2.png" comes "cat 3.png" too.
+/// The names to try for a drawing beside the taken `name`: "cat 2.gus", then "cat 3.gus". After
+/// "cat 2.gus" comes "cat 3.gus" too.
 pub fn next_names(name: &str) -> impl Iterator<Item = String> + '_ {
     let (stem, ending) = split(name);
     let (stem, first) = match stem.rsplit_once(' ') {
@@ -66,7 +66,7 @@ pub fn next_names(name: &str) -> impl Iterator<Item = String> + '_ {
     (first.max(2)..).map(move |n| fitted(stem, &format!(" {n}{ending}")))
 }
 
-/// The names to try for the version of `name` made at `when`: "cat (Dec 25, 7.32.10 PM).png", then
+/// The names to try for the version of `name` made at `when`: "cat (Dec 25, 7.32.10 PM).gus", then
 /// the same with a number. A share or a Mac refuses none of them.
 pub fn version_names(name: &str, when: &str) -> impl Iterator<Item = String> {
     let (stem, ending) = split(name);
@@ -223,18 +223,18 @@ mod tests {
     #[test]
     fn names_count_up_keep_one_date_and_hold_nothing_a_share_or_a_mac_refuses() {
         let next = |name: &str| next_names(name).take(2).collect::<Vec<_>>();
-        assert_eq!(next("first gus kit.png"), ["first gus kit 2.png", "first gus kit 3.png"]);
-        assert_eq!(next("cat 2.png"), ["cat 3.png", "cat 4.png"]);
-        assert_eq!(next("party 2026.png")[0], "party 2026 2.png", "a year is not a count");
+        assert_eq!(next("first gus kit.gus"), ["first gus kit 2.gus", "first gus kit 3.gus"]);
+        assert_eq!(next("cat 2.gus"), ["cat 3.gus", "cat 4.gus"]);
+        assert_eq!(next("party 2026.gus")[0], "party 2026 2.gus", "a year is not a count");
         let when = "Dec 25, 7.32.10 PM";
         let versions = |name: &str| version_names(name, when).take(2).collect::<Vec<_>>();
-        let first = versions("first gus kit.png");
-        assert_eq!(first, ["first gus kit (Dec 25, 7.32.10 PM).png", "first gus kit (Dec 25, 7.32.10 PM) 2.png"]);
-        assert_eq!(version_names(&first[1], "Dec 26, 9.00.00 AM").next().unwrap(), "first gus kit (Dec 26, 9.00.00 AM).png");
-        assert_eq!(versions("a:b*c?\u{7}.png")[0], "a-b-c-- (Dec 25, 7.32.10 PM).png");
-        assert_eq!(versions("sky (blue).png")[0], "sky (blue) (Dec 25, 7.32.10 PM).png");
-        for name in [versions(&format!("{}.png", "\u{e9}".repeat(125))), next(&format!("{}.png", "x".repeat(251)))].concat() {
-            assert!((250..=255).contains(&name.len()) && name.ends_with(".png"), "{} bytes", name.len());
+        let first = versions("first gus kit.gus");
+        assert_eq!(first, ["first gus kit (Dec 25, 7.32.10 PM).gus", "first gus kit (Dec 25, 7.32.10 PM) 2.gus"]);
+        assert_eq!(version_names(&first[1], "Dec 26, 9.00.00 AM").next().unwrap(), "first gus kit (Dec 26, 9.00.00 AM).gus");
+        assert_eq!(versions("a:b*c?\u{7}.gus")[0], "a-b-c-- (Dec 25, 7.32.10 PM).gus");
+        assert_eq!(versions("sky (blue).gus")[0], "sky (blue) (Dec 25, 7.32.10 PM).gus");
+        for name in [versions(&format!("{}.gus", "\u{e9}".repeat(125))), next(&format!("{}.gus", "x".repeat(251)))].concat() {
+            assert!((250..=255).contains(&name.len()) && name.ends_with(".gus"), "{} bytes", name.len());
         }
     }
 }

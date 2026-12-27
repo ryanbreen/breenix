@@ -4,7 +4,7 @@
 //!
 //! What else can be done with one of one's own is in the menu under the button with three dots beside its name. A click on
 //! the card itself only ever opens it.
-use super::{canvas::Canvas, file_io, scene::Drawing, libgfx, shelf::{Look, Own, Shelf}, templates::{Template, TEMPLATES}, text::Faces};
+use super::{file_io::{png, shrink}, scene::Drawing, libgfx, shelf::{Look, Own, Shelf}, templates::{Template, TEMPLATES}, text::Faces};
 use libbui::{input::{InputState, Key, KeyInput}, shortcut::Shortcut, text, tree::{Flag, Node, Role}, widget::{button::Button, context_menu::ContextMenu, dialog::{centered, draw_backdrop, draw_panel, Kind}, menu_panel::{MenuEvent, MenuItem}, scroll_bar::ScrollBar, scroll_view::ScrollView, Widget}, Rect, Theme};
 use libcollab::wire::Area;
 use libgfx::{blit::{self, Source, Texture}, color::Color, surface::Surface};
@@ -336,22 +336,7 @@ fn small(template: &Template, (w, h): (usize, usize), faces: &Faces) -> Result<V
     let by = DRAWN.div_ceil(w);
     let (from_w, from_h) = (w * by, h * by);
     let still = picture(template, (from_w, from_h), faces).part(Area::new(0, 0, from_w as i32, from_h as i32)).still();
-    shrink(&still, (from_w, from_h), (w, h)).ok_or("template picture: size")?
-}
-/// Those pixels in a smaller size, or a larger one, each the mean of the ones it stands for, as a PNG.
-pub fn shrink(still: &[u8], (from_w, from_h): (usize, usize), (w, h): (usize, usize)) -> Option<Result<Vec<u8>, String>> {
-    let span = |i: usize, from: usize, to: usize| { let start = i * from / to; start..((i + 1) * from / to).max(start + 1) };
-    let mut rgb = Vec::with_capacity(w * h * 3);
-    for y in 0..h {
-        for x in 0..w {
-            let (rows, columns) = (span(y, from_h, h), span(x, from_w, w));
-            let mut sums = [0; 3];
-            for j in rows.clone() { for pixel in still.get((j * from_w + columns.start) * 3..(j * from_w + columns.end) * 3)?.as_chunks::<3>().0 { for part in 0..3 { sums[part] += usize::from(pixel[part]); } } }
-            rgb.extend(sums.map(|sum| (sum / (rows.len() * columns.len())) as u8));
-        }
-    }
-    let small = Drawing::of_picture(Canvas::from_pixels(w, h, &rgb)?.into())?;
-    Some(file_io::encode("small.png", &small, file_io::Look::default()))
+    shrink(&still, (from_w, from_h), (w, h)).and_then(|rgb| png(rgb, (w, h))).ok_or("template picture: size".into())
 }
 /// A template on a piece of paper of that size.
 pub fn picture(template: &Template, (w, h): (usize, usize), faces: &Faces) -> Drawing {
