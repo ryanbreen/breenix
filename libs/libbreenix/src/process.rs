@@ -529,6 +529,11 @@ pub fn fchdir(fd: Fd) -> Result<(), Error> {
     Error::from_syscall(ret as i64).map(|_| ())
 }
 
+/// prctl(2)'s requests about who may look into the process, with their
+/// published numbers.
+pub const PR_GET_DUMPABLE: i32 = 3;
+pub const PR_SET_DUMPABLE: i32 = 4;
+
 #[cfg(test)]
 mod tests {
     use super::chdir;

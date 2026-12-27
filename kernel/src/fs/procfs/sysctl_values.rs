@@ -75,6 +75,8 @@ pub(super) fn read(node: Sys) -> Result<Vec<u8>, i32> {
         Sys::Rmem | Sys::Wmem => line!(crate::socket::opts::BUF_MAX),
         Sys::SynRetries => line!(crate::net::tcp::MAX_SYN_RETRIES),
         Sys::Retries2 => line!(crate::net::tcp::MAX_RETRIES),
+        // tcp(7): 0, for neither end (`socket::opts::TCP_FASTOPEN`).
+        Sys::Fastopen => line!(0),
         Sys::PingGroupRange => {
             let (low, high) = crate::socket::icmp::ping_groups();
             render(format_args!("{low}\t{high}\n"))

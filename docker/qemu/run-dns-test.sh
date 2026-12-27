@@ -82,6 +82,7 @@ timeout 120 docker run --rm \
     -v "$OUTPUT_DIR:/output" \
     "$IMAGE_NAME" \
     qemu-system-x86_64 \
+        -fw_cfg name=opt/breenix/launcher,string=run-dns-test \
         -pflash /output/OVMF_CODE.fd \
         -pflash /output/OVMF_VARS.fd \
         -drive if=none,id=hd,format=raw,media=disk,readonly=on,file=/breenix/breenix-uefi.img \

@@ -3204,15 +3204,16 @@ fn panic(info: &PanicInfo) -> ! {
     }
 
     // A panic cannot safely flush filesystem state. Preserve the failure
-    // capture, then reset through the prepared FADT register without locks.
+    // capture, then reset without locks.
     #[cfg(not(feature = "testing"))]
-    if kernel::arch_impl::x86_64::platform::reset_available() {
-        kernel::arch_impl::x86_64::platform::reset();
-    }
+    kernel::arch_impl::x86_64::platform::reset();
     // Disable interrupts and halt
-    x86_64::instructions::interrupts::disable();
-    loop {
-        x86_64::instructions::hlt();
+    #[cfg(feature = "testing")]
+    {
+        x86_64::instructions::interrupts::disable();
+        loop {
+            x86_64::instructions::hlt();
+        }
     }
 }
 

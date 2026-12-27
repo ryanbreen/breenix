@@ -252,6 +252,7 @@ while [ "$boot" -le "$BOOTS" ]; do
     echo "Booting the x86_64 production profile with the TTY oracle (boot $boot/$BOOTS)..."
     qemu_host_lock_acquire qemu-system-x86_64
     qemu-system-x86_64 \
+        -fw_cfg name=opt/breenix/launcher,string=run-x86-tty-oracle-gate \
         -pflash "$OUTPUT_ROOT/OVMF_CODE.fd" \
         -pflash "$OUTPUT_ROOT/OVMF_VARS.fd" \
         -drive "if=none,id=hd,format=raw,readonly=on,file=$UEFI_IMG" \

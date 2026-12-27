@@ -129,7 +129,7 @@ fn read_kmsg(entry: &FileDescriptor, vectors: &[IoVec], len: usize) -> Result<u6
     // Log producers cannot wake a queue from arbitrary contexts.
     // Use poll's timed, signal-interruptible rescan for this device.
     let mut wait = super::multiplex::WaitSet::new(thread);
-    wait.watch(entry, crate::ipc::poll::events::POLLIN)?;
+    wait.watch(entry, crate::ipc::poll::events::POLLIN, None)?;
     // A single record fits in the existing read staging budget.
     let mut bytes = regular_read::zeroed(len.min(regular_read::CHUNK))
         .map_err(|_| errno::ENOMEM as u64)?;
@@ -154,7 +154,7 @@ fn read_rtc(entry: &FileDescriptor, vectors: &[IoVec], len: usize) -> Result<u64
     let thread = crate::task::scheduler::current_thread_id().ok_or(errno::ESRCH as u64)?;
     // The clock interrupts nothing, so wait as poll does, with a look at it at times.
     let mut wait = super::multiplex::WaitSet::new(thread);
-    wait.watch(entry, crate::ipc::poll::events::POLLIN)?;
+    wait.watch(entry, crate::ipc::poll::events::POLLIN, None)?;
     let nonblocking = entry.status_flags() & O_NONBLOCK != 0;
     let interrupts = rtc_tick::read(seconds, alarms, nonblocking, || {
         wait.park(u64::MAX, || rtc_tick::ready(seconds, alarms))

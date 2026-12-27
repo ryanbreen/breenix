@@ -1183,7 +1183,8 @@ fn configure_from_dhcp() -> Option<[u8; 4]> {
 #[cfg(target_arch = "x86_64")]
 static DHCP_POLICY: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
-/// Physical x86 and bridged VMware obtain their addressing from DHCP.
+/// An x86 machine that no launcher of Breenix's started and bridged VMware obtain
+/// their addressing from DHCP.
 pub fn uses_dhcp() -> bool {
     #[cfg(target_arch = "x86_64")]
     { DHCP_POLICY.load(core::sync::atomic::Ordering::Acquire) }

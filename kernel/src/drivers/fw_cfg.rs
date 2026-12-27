@@ -80,22 +80,25 @@ fn answers() -> bool {
     true
 }
 
-/// Whether the machine is QEMU: its fw_cfg device answers, and does not say that
-/// the machine stands in for another one. With `opt/breenix/stand-in` the kernel
-/// does all that it does on a machine of its own (the log's port, DHCP, the write
-/// fence, the timers), so a disk made for such a machine is tried as it will run.
+/// Whether a launcher of Breenix's started this machine (`fw_cfg_names`). On any
+/// other, and on one that stands in for another (`opt/breenix/stand-in`), the kernel
+/// does all that it does on a machine of its own: the log's port, DHCP, the write
+/// fence, and the timers. So a disk made for such a machine is tried as it will run.
 #[cfg(target_arch = "x86_64")]
 pub fn present() -> bool {
     use core::sync::atomic::{AtomicU8, Ordering};
     const UNKNOWN: u8 = 0;
     const NO: u8 = 1;
     const YES: u8 = 2;
-    static QEMU: AtomicU8 = AtomicU8::new(UNKNOWN);
-    match QEMU.load(Ordering::Relaxed) {
+    static OURS: AtomicU8 = AtomicU8::new(UNKNOWN);
+    match OURS.load(Ordering::Relaxed) {
         UNKNOWN => {
-            let qemu = answers() && read_file("opt/breenix/stand-in", &mut []) == 0;
-            QEMU.store(if qemu { YES } else { NO }, Ordering::Relaxed);
-            qemu
+            let ours = {
+                let _transaction = TRANSACTION.lock();
+                super::fw_cfg_names::launched_by_us(directory())
+            };
+            OURS.store(if ours { YES } else { NO }, Ordering::Relaxed);
+            ours
         }
         known => known == YES,
     }
@@ -131,43 +134,57 @@ fn read_be16() -> u16 {
     u16::from_be_bytes(buf)
 }
 
+/// Selector and byte cursor are shared by all CPUs for the whole transaction.
+static TRANSACTION: spin::Mutex<()> = spin::Mutex::new(());
+
+/// An entry of the file directory: { be32 size, be16 select, u16 reserved, char[56] name }
+struct Entry {
+    size: u32,
+    selector: u16,
+    name: [u8; 56],
+}
+
+impl AsRef<str> for Entry {
+    /// The name, which ends at its first zero byte.
+    fn as_ref(&self) -> &str {
+        let len = self.name.iter().position(|&b| b == 0).unwrap_or(self.name.len());
+        core::str::from_utf8(&self.name[..len]).unwrap_or("")
+    }
+}
+
+/// More entries than any QEMU's directory has.
+const MOST_ENTRIES: u32 = 1024;
+
+/// The file directory, read as the iterator goes. The caller holds `TRANSACTION`.
+fn directory() -> impl Iterator<Item = Entry> {
+    let count = if answers() {
+        select(FW_CFG_FILE_DIR);
+        // A machine that only copies the device may answer with all ones here.
+        read_be32().min(MOST_ENTRIES)
+    } else {
+        0
+    };
+    (0..count).map(|_| {
+        let size = read_be32();
+        let selector = read_be16();
+        let _reserved = read_be16();
+        let mut name = [0u8; 56];
+        read_bytes(&mut name);
+        Entry { size, selector, name }
+    })
+}
+
 /// Look up a named file in fw_cfg and read its contents into buf (as much as
 /// fits). Returns the file's full size, or 0 if it is not found.
 pub fn read_file(name: &str, buf: &mut [u8]) -> usize {
-    // Selector and byte cursor are shared by all CPUs for the whole transaction.
-    static TRANSACTION: spin::Mutex<()> = spin::Mutex::new(());
     let _transaction = TRANSACTION.lock();
-    if !answers() {
+    let Some(entry) = directory().find(|entry| entry.as_ref() == name) else {
         return 0;
-    }
-    // Select the file directory
-    select(FW_CFG_FILE_DIR);
-    // Read file count (BE u32)
-    let count = read_be32();
-
-    // Each directory entry is 64 bytes: { be32 size, be16 select, u16 reserved, char[56] name }
-    for _ in 0..count {
-        let size = read_be32();
-        let sel = read_be16();
-        let _reserved = read_be16();
-
-        let mut entry_name = [0u8; 56];
-        read_bytes(&mut entry_name);
-
-        // Compare name (null-terminated in entry)
-        let entry_len = entry_name.iter().position(|&b| b == 0).unwrap_or(56);
-        let entry_str = core::str::from_utf8(&entry_name[..entry_len]).unwrap_or("");
-
-        if entry_str == name {
-            // Found it — select this file and read its data
-            let to_read = core::cmp::min(size as usize, buf.len());
-            select(sel);
-            read_bytes(&mut buf[..to_read]);
-            return size as usize;
-        }
-    }
-
-    0 // Not found
+    };
+    let to_read = core::cmp::min(entry.size as usize, buf.len());
+    select(entry.selector);
+    read_bytes(&mut buf[..to_read]);
+    entry.size as usize
 }
 
 /// Read a string value from fw_cfg. Returns None if not found. A value too long

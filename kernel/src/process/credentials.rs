@@ -254,6 +254,16 @@ impl ProcessCredentials {
         self.euid != self.uid || self.egid != self.gid
     }
 
+    /// prctl(2)'s "dumpable": false once the effective IDs changed, or the
+    /// program asked for it, and true again after an ordinary exec.
+    pub fn dumpable(&self) -> bool {
+        !self.inspection_blocked
+    }
+
+    pub fn set_dumpable(&mut self, dumpable: bool) {
+        self.inspection_blocked = !dumpable;
+    }
+
     /// Whether this process may read `target`'s private state
     /// (`privilege::may_inspect`): with CAP_SYS_PTRACE it may; otherwise this
     /// process's real user and group must equal each of the target's three, the target

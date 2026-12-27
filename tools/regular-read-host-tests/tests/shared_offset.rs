@@ -103,6 +103,7 @@ fn run_fixture(kind: &str, filter: Option<&str>) {
             "// FILE_HANDLERS",
             &[
                 "write_regular_file",
+                "write_entered_file",
                 "read_positional_file",
                 "may_write_contents",
                 "write_positional_file",

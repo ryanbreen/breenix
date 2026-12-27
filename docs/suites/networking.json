@@ -693,6 +693,60 @@
       ]
     },
     {
+      "id": "web",
+      "title": "What a web server asks for",
+      "cases": [
+        {
+          "id": "sendfile-socket",
+          "title": "sendfile sends a file over TCP byte for byte from an offset it moves, or from the file's position, and ends at the end of the file"
+        },
+        {
+          "id": "sendfile-file",
+          "title": "sendfile copies a file to a file, a pipe, and a Unix socket, and moves both positions"
+        },
+        {
+          "id": "sendfile-errors",
+          "title": "sendfile refuses a bad descriptor, a socket or a pipe as its source, an appending target, and a negative offset"
+        },
+        {
+          "id": "sendfile-nonblock",
+          "title": "sendfile to a full nonblocking socket sends a part, and then fails with EAGAIN"
+        },
+        {
+          "id": "sendfile-shared",
+          "title": "Two processes that share a file's position send its two halves, though the first waits for room in its socket"
+        },
+        {
+          "id": "sendfile-shrunk",
+          "title": "sendfile sends what is left of a file that became shorter while it waited for room"
+        },
+        {
+          "id": "sendfile-datagram",
+          "title": "sendfile sends a file as one datagram, and none at the end of the file"
+        },
+        {
+          "id": "epoll-exclusive",
+          "title": "One connection wakes one of four processes that watch a listener with EPOLLEXCLUSIVE, and the rest sleep on"
+        },
+        {
+          "id": "epoll-exclusive-rules",
+          "title": "EPOLLEXCLUSIVE is refused with EPOLL_CTL_MOD, with EPOLLONESHOT, and on an epoll descriptor (EINVAL)"
+        },
+        {
+          "id": "tcp-cork",
+          "title": "TCP_CORK holds a short write for 200 ms at most, and sends it at once when it is turned off"
+        },
+        {
+          "id": "tcp-defer-accept",
+          "title": "TCP_DEFER_ACCEPT rounds its seconds up, and accept waits until the connection has data"
+        },
+        {
+          "id": "tcp-fastopen-off",
+          "title": "TCP Fast Open is off: tcp_fastopen reads 0, a listener keeps its queue length, and a client is refused (EOPNOTSUPP)"
+        }
+      ]
+    },
+    {
       "id": "resolve",
       "title": "Name resolution",
       "cases": [

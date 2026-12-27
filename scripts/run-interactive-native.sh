@@ -69,6 +69,7 @@ fi
 # Build the QEMU command
 QEMU_CMD=(
     qemu-system-x86_64
+    -fw_cfg name=opt/breenix/launcher,string=run-interactive-native
     -drive "if=pflash,format=raw,readonly=on,file=$OUTPUT_DIR/OVMF_CODE.fd"
     -drive "if=pflash,format=raw,file=$OUTPUT_DIR/OVMF_VARS.fd"
     -drive "if=none,id=hd,format=raw,media=disk,readonly=on,file=$UEFI_IMG"

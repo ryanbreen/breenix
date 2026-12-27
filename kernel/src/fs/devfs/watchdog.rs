@@ -108,9 +108,6 @@ impl File {
                     STATE.lock().hardware = Some(timer);
                     return Ok(());
                 }
-                if !crate::arch_impl::x86_64::platform::reset_available() {
-                    return Err(errno::ENODEV as u64);
-                }
             }
             crate::task::kthread::kthread_run(software, "dev-watchdog")
                 .map(|_| ()).map_err(|_| errno::ENOMEM as u64)

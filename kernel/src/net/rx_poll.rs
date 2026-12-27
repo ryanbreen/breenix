@@ -12,7 +12,7 @@
 //! interrupt-driven NIC takes.
 //!
 //! x86-64: both cards interrupt, by message or INTx, so their frames need no poller.
-//! Without fw_cfg the stack takes its address from DHCP (`net::uses_dhcp`),
+//! Unless a launcher of Breenix's started it, the stack takes its address from DHCP (`net::uses_dhcp`),
 //! whose client runs from a thread: the BCM5720 runs it on its own worker,
 //! and for the others knetdhcp calls `dhcp::maintain`, then sleeps
 //! `DHCP_INTERVAL_MS`; the lease state machine keeps its own retry, renew and

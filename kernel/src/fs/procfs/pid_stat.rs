@@ -38,6 +38,10 @@ pub(super) struct PidStat<'a> {
     /// Scheduling policy, as sched_setscheduler numbers it.
     pub policy: u32,
     pub exit_code: i32,
+    /// Where the arguments and the environment start and end, which a program
+    /// that sets its title reads here. 0 for a reader who may not look into
+    /// the process.
+    pub strings: [u64; 4],
 }
 
 const SCHED_FIFO: u32 = 1;
@@ -117,8 +121,9 @@ pub(super) fn write(out: &mut impl core::fmt::Write, s: &PidStat) -> core::fmt::
     // exit_code
     writeln!(
         out,
-        " 0 0 0 0 0 {} {} {} {} 0 0 0 17 {} {} {} 0 0 0 0 0 0 0 0 0 0 {}",
-        s.pending, s.blocked, s.ignored, s.caught, s.processor, s.rt_priority, s.policy, s.exit_code
+        " 0 0 0 0 0 {} {} {} {} 0 0 0 17 {} {} {} 0 0 0 0 0 0 {} {} {} {} {}",
+        s.pending, s.blocked, s.ignored, s.caught, s.processor, s.rt_priority, s.policy,
+        s.strings[0], s.strings[1], s.strings[2], s.strings[3], s.exit_code
     )
 }
 
@@ -154,6 +159,7 @@ mod tests {
             rt_priority: 0,
             policy: 0,
             exit_code: 0,
+            strings: [0; 4],
         }
     }
 
@@ -202,7 +208,7 @@ mod tests {
         (s.num_threads, s.start_ms, s.vsize, s.rss_pages) = (u64::MAX, u64::MAX, u64::MAX, u64::MAX);
         (s.pending, s.blocked, s.ignored, s.caught) = (u64::MAX, u64::MAX, u64::MAX, u64::MAX);
         (s.rt_priority, s.policy) = (99, 2);
-        s.exit_code = i32::MIN;
+        (s.exit_code, s.strings) = (i32::MIN, [u64::MAX; 4]);
         assert!(line(&s).len() <= MAX_LEN);
     }
 
@@ -236,6 +242,14 @@ mod tests {
         assert_eq!(fields[17], "-11");
         assert_eq!(&fields[30..34], &["16384", "512", "4096", "2"]);
         assert_eq!(&fields[39..41], &["10", "1"]);
+    }
+
+    #[test]
+    fn strings_are_fields_48_to_51() {
+        let s = PidStat { strings: [0x100, 0x10a, 0x10a, 0x200], ..sample() };
+        let text = line(&s);
+        let fields: Vec<&str> = text.trim_end().split(' ').collect();
+        assert_eq!(&fields[47..], &["256", "266", "266", "512", "0"]);
     }
 
     #[test]

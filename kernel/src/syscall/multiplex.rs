@@ -6,7 +6,7 @@ use crate::ipc::{
     pipe::PipeBuffer,
     poll::{self, events, PollFd},
 };
-use crate::socket::object::{DeferRelease, Socket};
+use crate::socket::object::{DeferRelease, Side, Socket};
 use crate::task::waitqueue::WaitQueue;
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
@@ -33,6 +33,10 @@ enum Source {
     PipeReader(Arc<spin::Mutex<PipeBuffer>>),
     /// A socket whose protocol publishes through `notify`.
     Socket(Weak<Socket>),
+    /// One side of such a socket, a change of which wakes one of these waits,
+    /// not all; the epoll interest that asked for it; and whether the last sleep
+    /// got such a wake.
+    Exclusive(Weak<Socket>, Side, u64, bool),
     /// A wait queue: a pipe's writers, an epoll instance's waiters.
     Queue(Arc<WaitQueue>),
 }
@@ -60,10 +64,14 @@ impl WaitSet {
         Ok(())
     }
 
-    /// Sleep on what wakes `entry` for `wanted` (poll events).
-    pub(super) fn watch(&mut self, entry: &FileDescriptor, wanted: i16) -> Result<(), u64> {
+    /// Sleep on what wakes `entry` for `wanted` (poll events). `exclusive`, the
+    /// epoll interest that asks for it, counts for a socket: a change of another
+    /// file wakes every wait.
+    pub(super) fn watch(&mut self, entry: &FileDescriptor, wanted: i16, exclusive: Option<u64>) -> Result<(), u64> {
         let mut watched = false;
-        if wanted & (events::POLLIN | events::POLLPRI | events::POLLRDHUP) != 0 {
+        let reads = wanted & (events::POLLIN | events::POLLPRI | events::POLLRDHUP) != 0;
+        let writes = wanted & events::POLLOUT != 0;
+        if reads {
             match &entry.kind {
                 FdKind::PipeRead(pipe) | FdKind::FifoRead(_, pipe, _) | FdKind::FifoReadWrite(_, pipe, _) => {
                     self.add(Source::PipeReader(pipe.clone()))?;
@@ -97,7 +105,17 @@ impl WaitSet {
             // A socket whose protocol publishes through notify() wakes the
             // wait; one that still wakes by thread id keeps the rescan.
             FdKind::Socket(socket) if socket.notifies() => {
-                self.add(Source::Socket(Arc::downgrade(socket)))?;
+                let weak = Arc::downgrade(socket);
+                // A wait for neither side is one for the socket's end alone.
+                let Some(interest) = exclusive.filter(|_| reads || writes) else {
+                    return self.add(Source::Socket(weak));
+                };
+                if reads {
+                    self.add(Source::Exclusive(weak.clone(), Side::Receive, interest, false))?;
+                }
+                if writes {
+                    self.add(Source::Exclusive(weak, Side::Send, interest, false))?;
+                }
             }
             _ if watched => {}
             _ => self.notified = false,
@@ -118,6 +136,9 @@ impl WaitSet {
             all &= match source {
                 Source::PipeReader(pipe) => pipe.lock().try_add_read_waiter(self.tid).is_ok(),
                 Source::Socket(socket) => socket.upgrade().is_none_or(|socket| socket.common.wq.add_waiter(self.tid)),
+                Source::Exclusive(socket, side, ..) => {
+                    socket.upgrade().is_none_or(|socket| socket.common.exclusive(*side).add_waiter(self.tid))
+                }
                 Source::Queue(queue) => queue.add_waiter(self.tid),
             };
         }
@@ -133,12 +154,16 @@ impl WaitSet {
         self.sources.iter().all(|source| match source {
             Source::PipeReader(pipe) => pipe.lock().has_read_waiter(self.tid),
             Source::Socket(socket) => socket.upgrade().is_none_or(|socket| socket.common.wq.contains_waiter(self.tid)),
+            Source::Exclusive(socket, side, ..) => {
+                socket.upgrade().is_none_or(|socket| socket.common.exclusive(*side).contains_waiter(self.tid))
+            }
             Source::Queue(queue) => queue.contains_waiter(self.tid),
         })
     }
 
-    fn unregister(&self) {
-        for source in &self.sources {
+    /// Take this thread off every source's waiters.
+    fn unregister(&mut self) {
+        for source in &mut self.sources {
             match source {
                 Source::PipeReader(pipe) => pipe.lock().remove_read_waiter(self.tid),
                 Source::Socket(socket) => {
@@ -146,11 +171,28 @@ impl WaitSet {
                         socket.common.wq.take_waiter(self.tid);
                     }
                 }
+                Source::Exclusive(socket, side, _, woken) => {
+                    *woken = socket.upgrade().is_some_and(|socket| !socket.common.exclusive(*side).take_waiter(self.tid));
+                }
                 Source::Queue(queue) => {
                     queue.take_waiter(self.tid);
                 }
             }
         }
+    }
+
+    /// Empty the set after a sleep and the look at its files that follows. A
+    /// wake that was for this thread alone goes to the next wait in line, unless
+    /// the interest that asked for it was `looked` at.
+    pub(super) fn pass_on(&mut self, looked: impl Fn(u64) -> bool) {
+        for source in self.sources.drain(..) {
+            if let Source::Exclusive(socket, side, interest, true) = source {
+                if let Some(socket) = socket.upgrade().filter(|_| !looked(interest)) {
+                    socket.common.exclusive(side).notify_one();
+                }
+            }
+        }
+        self.notified = true;
     }
 
     /// Sleep until a source wakes the thread, `deadline` passes or a signal
@@ -171,7 +213,7 @@ impl WaitSet {
     /// the lock, for good: the writer that would wake it spins on that lock
     /// first. The signal check runs before it too (#1230): see
     /// `blocking_io::wait_prepared`.
-    pub(super) fn park(&self, deadline: u64, ready: impl FnOnce() -> bool) -> Result<(), u64> {
+    pub(super) fn park(&mut self, deadline: u64, ready: impl FnOnce() -> bool) -> Result<(), u64> {
         if !self.register() {
             self.unregister();
             return Err(ENOMEM as u64);
@@ -306,7 +348,7 @@ fn wait(fds: &mut [PollFd], timeout: Option<u64>, select: bool) -> Result<u64, u
         let mut waits = WaitSet::new(tid);
         for (f, entry) in fds.iter().zip(&entries) {
             if let (true, Some(entry)) = (f.fd >= 0, entry) {
-                waits.watch(entry, f.events)?;
+                waits.watch(entry, f.events, None)?;
             }
         }
         let ret = waits.park(deadline, || {

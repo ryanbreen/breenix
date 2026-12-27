@@ -2020,6 +2020,8 @@ fn kthread_stress_docker() -> Result<()> {
     docker_args.extend([
         "breenix-qemu".to_string(),
         "qemu-system-x86_64".to_string(),
+        "-fw_cfg".to_string(),
+        "name=opt/breenix/launcher,string=xtask".to_string(),
         "-pflash".to_string(),
         "/output/OVMF_CODE.fd".to_string(),
         "-pflash".to_string(),

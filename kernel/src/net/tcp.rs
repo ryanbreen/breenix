@@ -341,6 +341,10 @@ fn note_timer_deadline(deadline: u64) {
     }
 }
 
+/// tcp(7), TCP_CORK: "there is a 200 millisecond ceiling on the time for which
+/// output is corked".
+const CORK_MS: u64 = 200;
+
 /// Notices `run_timers` takes per pass of the table; a fuller batch runs another
 /// pass at once, so a notice never needs memory.
 const NOTICE_BATCH: usize = 16;
@@ -365,6 +369,12 @@ pub(crate) fn run_timers() -> Option<u64> {
                 if conn.ack_deadline_ms.is_some_and(|deadline| now >= deadline) {
                     conn.ack_deadline_ms = None;
                     conn.try_send_ack();
+                }
+                if conn.cork_deadline_ms.is_some_and(|deadline| now >= deadline) {
+                    conn.push_held();
+                }
+                if conn.defer_until_ms.is_some_and(|deadline| now >= deadline) {
+                    conn.end_deferral();
                 }
                 if conn.keepalive_due(now) {
                     conn.keepalive_timeout();
@@ -1058,6 +1068,10 @@ pub struct TcpConnection {
     parent_owner: Option<Weak<Socket>>,
     /// The order in which unaccepted children finished their handshakes.
     accept_order: u64,
+    /// The listener's TCP_DEFER_ACCEPT seconds, and until when accept leaves
+    /// this child for want of data.
+    defer_seconds: u16,
+    defer_until_ms: Option<u64>,
     /// Bytes the receive buffer holds at most.
     rcv_cap: usize,
     /// Bytes the send buffer holds at most.
@@ -1072,6 +1086,12 @@ pub struct TcpConnection {
     keepalive: Option<Keepalive>,
     /// TCP_NODELAY disables Nagle for new data on this connection.
     nodelay: bool,
+    /// TCP_CORK holds a short segment, until this instant once one is held.
+    cork: bool,
+    cork_deadline_ms: Option<u64>,
+    /// The end of the data that was asked to go though its last segment is
+    /// short, until it has gone.
+    push_end: Option<u32>,
     /// When the last acceptable segment arrived, for keepalive.
     last_recv_ms: u64,
     /// Keepalive probes sent without an answer.
@@ -1451,6 +1471,8 @@ impl TcpConnection {
             parent: None,
             parent_owner: None,
             accept_order: 0,
+            defer_seconds: 0,
+            defer_until_ms: None,
             rcv_cap: DEFAULT_RCVBUF,
             snd_cap: DEFAULT_SNDBUF,
             claim: Claim::default(),
@@ -1458,6 +1480,9 @@ impl TcpConnection {
             v6_socket: false,
             keepalive: None,
             nodelay: false,
+            cork: false,
+            cork_deadline_ms: None,
+            push_end: None,
             last_recv_ms: now_ms(),
             keepalive_probes: 0,
             last_probe_ms: None,
@@ -1680,7 +1705,14 @@ impl TcpConnection {
     /// True for a listener's child that accept may take: its handshake has
     /// finished and it has not closed.
     fn acceptable(&self) -> bool {
-        !matches!(self.state, TcpState::SynReceived | TcpState::Closed)
+        !matches!(self.state, TcpState::SynReceived | TcpState::Closed) && self.defer_until_ms.is_none()
+    }
+
+    /// A deferred child has data, or its time is up: accept may take it.
+    fn end_deferral(&mut self) {
+        if self.defer_until_ms.take().is_some() {
+            self.accept_order = NEXT_ACCEPT_ORDER.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     /// True when a segment occupying `len` sequence numbers from `seq` falls in
@@ -1847,6 +1879,8 @@ impl TcpConnection {
     /// new and nothing else is being timed, and run the retransmission timer.
     fn sent_through_next(&mut self) {
         self.last_send_ms = now_ms();
+        self.cork_deadline_ms = None;
+        self.push_end = self.push_end.filter(|&end| seq_lt(self.send_next, end));
         if seq_lt(self.send_max, self.send_next) {
             self.send_max = self.send_next;
             if self.rtt_probe.is_none() && self.retries == 0 {
@@ -1909,15 +1943,21 @@ impl TcpConnection {
                 want = want.min(self.send_max.wrapping_sub(seq) as usize);
             }
             let len = want.min(room);
-            // RFC 9293 3.7.4: hold short new data while any is in flight.
-            // Urgent notification and the data ahead of a FIN bypass Nagle.
+            // RFC 9293 3.7.4: hold short new data while any is in flight, and
+            // while corked for up to CORK_MS. Urgent notification, the data
+            // ahead of a FIN, and what `push_held` asked for bypass both.
             if new_data
                 && len < mss
-                && self.send_unack != self.send_max
-                && !self.nodelay
+                && (self.cork || self.send_unack != self.send_max && !self.nodelay)
                 && !self.fin_queued
                 && !self.snd_up.is_some_and(|up| seq_lt(seq, up))
+                && !self.push_end.is_some_and(|end| seq_lt(seq, end))
             {
+                if self.cork && self.cork_deadline_ms.is_none() {
+                    let deadline = now_ms() + CORK_MS;
+                    self.cork_deadline_ms = Some(deadline);
+                    note_timer_deadline(deadline);
+                }
                 return true;
             }
             // `tx_sent` is what has left from `send_unack` to `send_next`: the
@@ -2025,6 +2065,15 @@ impl TcpConnection {
         }
     }
 
+    /// Send what the cork or Nagle holds. What the windows have no room for now
+    /// goes when they do, and only data written later is held again.
+    fn push_held(&mut self) {
+        self.cork_deadline_ms = None;
+        let queued = self.tx_buffer.len() - self.tx_sent;
+        self.push_end = Some(self.send_next.wrapping_add(queued as u32));
+        self.push_output();
+    }
+
     /// Stop sending: queue a FIN after the buffered data and move to the state
     /// that waits for its acknowledgement.
     fn queue_fin(&mut self) {
@@ -2064,6 +2113,8 @@ impl TcpConnection {
         self.state = TcpState::Closed;
         self.pending_rx.clear();
         self.ack_deadline_ms = None;
+        self.cork_deadline_ms = None;
+        self.defer_until_ms = None;
         self.tx_buffer.clear();
         self.tx_pool_retry_ms = None;
         self.tx_sent = 0;
@@ -2131,6 +2182,11 @@ impl TcpConnection {
         self.restart_retransmit();
         if self.parent.is_some() {
             self.accept_order = NEXT_ACCEPT_ORDER.fetch_add(1, Ordering::Relaxed);
+            if self.defer_seconds != 0 {
+                let deadline = now_ms() + u64::from(self.defer_seconds) * 1000;
+                self.defer_until_ms = Some(deadline);
+                note_timer_deadline(deadline);
+            }
         }
         wake_connection_waiters(self);
     }
@@ -2710,6 +2766,8 @@ impl TcpConnection {
             .into_iter()
             .chain(self.ack_deadline_ms)
             .chain(self.tx_pool_retry_ms)
+            .chain(self.cork_deadline_ms)
+            .chain(self.defer_until_ms)
             .min()
     }
 
@@ -2787,6 +2845,8 @@ struct ListenSocket {
     /// Whether the listening socket is an IPv6 one.
     v6_socket: bool,
     rcv_cap: usize,
+    /// TCP_DEFER_ACCEPT's seconds.
+    defer_seconds: u16,
     /// The listening socket, told when a connection is ready for accept.
     owner: Option<Weak<Socket>>,
 }
@@ -3282,6 +3342,10 @@ pub struct ConnOptions {
     pub sndbuf: usize,
     pub keepalive: Option<Keepalive>,
     pub nodelay: bool,
+    pub cork: bool,
+    /// TCP_NODELAY was just turned on, which sends even what a cork holds
+    /// (tcp(7)).
+    pub push: bool,
     pub reuse: bool,
     pub device: Option<Link>,
     pub fields: IpFields,
@@ -3290,8 +3354,10 @@ pub struct ConnOptions {
     pub signals_urgent: bool,
 }
 
-/// Apply the socket's options. True if enabling NODELAY ran queued output and
-/// the caller should drain any resulting loopback packets after releasing its locks.
+/// Apply the socket's options. True if enabling NODELAY or taking the cork out
+/// (tcp(7): "queued partial frames are sent when the option is cleared again")
+/// ran queued output, and the caller should drain any resulting loopback packets
+/// after releasing its locks.
 pub fn tcp_set_options(conn_id: &ConnectionId, options: impl FnOnce() -> ConnOptions) -> bool {
     with_tcp_connections(|connections| {
         let Some(conn) = connections.get_mut(conn_id) else {
@@ -3319,10 +3385,15 @@ pub fn tcp_set_options(conn_id: &ConnectionId, options: impl FnOnce() -> ConnOpt
             conn.restart_keepalive();
         }
         conn.keepalive = options.keepalive;
-        let flush = options.nodelay && !conn.nodelay && conn.has_output();
+        let flush = conn.has_output()
+            && (options.nodelay && !conn.nodelay || conn.cork && (!options.cork || options.push));
         conn.nodelay = options.nodelay;
+        conn.cork = options.cork;
+        if !conn.cork {
+            conn.cork_deadline_ms = None;
+        }
         if flush {
-            conn.push_output();
+            conn.push_held();
         }
         if let Some(deadline) = conn.keepalive_deadline() {
             note_timer_deadline(deadline);
@@ -4043,6 +4114,9 @@ fn handle_tcp_for_connection<'a>(
             _ => {}
         }
     }
+    if advanced != 0 || reached_fin {
+        conn.end_deferral();
+    }
     if advanced != 0 || reached_fin || (!was_held && conn.receive_held() && !conn.rx_is_empty()) {
         wake_connection_readers(conn);
     }
@@ -4159,6 +4233,7 @@ fn handle_syn_for_listener(
     let isn = generate_isn(&conn_id);
     let mut child = TcpConnection::new(conn_id, TcpState::SynReceived, isn, listener.owner_pid);
     child.rcv_cap = listener.rcv_cap;
+    child.defer_seconds = listener.defer_seconds;
     child.recv_shift = header.window_shift.map(|_| {
         window_shift(child.rcv_cap.min(child.rx_fragment_space()))
     });
@@ -4351,6 +4426,7 @@ fn connect(
 /// Start listening on `at`:`port`, which the socket bound with `claim`, taking
 /// over its binding. EADDRINUSE when a listener outside its SO_REUSEPORT group
 /// holds an overlapping address on the port; ENOMEM without memory for the listener or its timer thread.
+/// `defer_seconds` is TCP_DEFER_ACCEPT's: a connection can arrive at once.
 /// `owner` is told when a connection is ready for accept.
 pub fn tcp_listen(
     at: impl Into<Bound>,
@@ -4360,6 +4436,7 @@ pub fn tcp_listen(
     claim: impl Into<Claim>,
     fields: impl Into<IpFields>,
     rcvbuf: usize,
+    defer_seconds: u16,
     owner: Option<Weak<Socket>>,
 ) -> Result<ListenerId, i32> {
     // Children retransmit their SYN+ACKs; the timer thread must be there for them.
@@ -4388,6 +4465,7 @@ pub fn tcp_listen(
             fields: fields.into(),
             v6_socket,
             rcv_cap: (rcvbuf / 2).max(1),
+            defer_seconds,
             owner,
         })?;
         Ok(id)
@@ -4409,11 +4487,12 @@ fn listen_backlog(backlog: usize) -> usize {
 /// Options set on a listener apply to later SYN+ACKs and their children.
 pub fn tcp_set_listener_options(
     id: ListenerId,
-    options: impl FnOnce() -> (IpFields, usize, Option<Link>),
+    options: impl FnOnce() -> (IpFields, usize, Option<Link>, u16),
 ) {
     with_tcp(|tables| {
         if let Some(listener) = tables.listener(id) {
-            let (fields, rcvbuf, device) = options();
+            let (fields, rcvbuf, device, defer) = options();
+            listener.defer_seconds = defer;
             listener.fields = fields;
             listener.claim.device = device;
             listener.rcv_cap = (rcvbuf / 2).max(1);

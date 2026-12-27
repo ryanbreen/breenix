@@ -422,6 +422,7 @@ else
     cp target/ovmf/x64/vars.fd "$OUTPUT_DIR/OVMF_VARS.fd"
     qemu_host_lock_acquire qemu-system-x86_64
     timeout "${X86_BOOT_TIMEOUT:-1800}" qemu-system-x86_64 \
+        -fw_cfg name=opt/breenix/launcher,string=run-ext2-lock-race-gate \
         -pflash "$OUTPUT_DIR/OVMF_CODE.fd" \
         -pflash "$OUTPUT_DIR/OVMF_VARS.fd" \
         -drive "if=none,id=hd,format=raw,readonly=on,file=$BREENIX_ROOT/$UEFI_IMG" \

@@ -399,7 +399,7 @@ pub mod syscall {
         use crate::fd::{FdKind, FileDescriptor};
         use crate::ipc::poll::events;
         use crate::pipe::PipeBuffer;
-        use crate::socket::object::{DeferRelease, Socket};
+        use crate::socket::object::{DeferRelease, Side, Socket};
         use crate::task::waitqueue::WaitQueue;
         use crate::time::MONO;
         use alloc::sync::{Arc, Weak};
@@ -420,7 +420,7 @@ pub mod syscall {
         }
         include!(concat!(env!("OUT_DIR"), "/wait_set.rs"));
         impl WaitSet {
-            pub fn park(&self, deadline: u64, ready: impl FnOnce() -> bool) -> Result<(), u64> {
+            pub fn park(&mut self, deadline: u64, ready: impl FnOnce() -> bool) -> Result<(), u64> {
                 assert!(self.register());
                 if !ready() {
                     BEFORE_SLEEP.take().into_iter().for_each(|others| others());
@@ -436,6 +436,58 @@ pub mod syscall {
                 self.unregister();
                 Ok(())
             }
+        }
+        /// A socket and the exclusive waits on it, one for each of `wanted`, all
+        /// asleep.
+        fn exclusive_waits<const N: usize>(wanted: [i16; N]) -> (Arc<Socket>, [WaitSet; N]) {
+            let socket = Arc::new(Socket { family: 2, kind: 1, common: Default::default() });
+            let entry = FileDescriptor::new(FdKind::Socket(socket.clone()));
+            let mut tid = 0;
+            let waits = wanted.map(|wanted| {
+                tid += 1;
+                let mut wait = WaitSet::new(tid);
+                wait.watch(&entry, wanted, Some(tid)).unwrap();
+                assert!(wait.register());
+                wait
+            });
+            (socket, waits)
+        }
+        fn asleep<const N: usize>(waits: &[WaitSet; N]) -> [bool; N] {
+            waits.each_ref().map(WaitSet::still_registered)
+        }
+        /// A change wakes one of the waits that ask for EPOLLEXCLUSIVE. When that
+        /// one ends without a look at the socket, as a signal ends it, the next
+        /// one gets the wake.
+        #[test]
+        fn an_exclusive_wake_that_a_signal_cut_short_goes_to_the_next_wait() {
+            let (socket, mut waits) = exclusive_waits([events::POLLIN; 3]);
+            socket.common.notify_readable();
+            assert_eq!(asleep(&waits), [false, true, true]);
+            waits[0].unregister();
+            waits[0].pass_on(|_| false);
+            assert_eq!(asleep(&waits)[1..], [false, true]);
+            waits[1].unregister();
+            waits[1].pass_on(|interest| interest == 2);
+            assert_eq!(asleep(&waits)[2..], [true]);
+            // A wait that no change woke has nothing to pass on.
+            let (socket, mut waits) = exclusive_waits([events::POLLIN; 2]);
+            waits[0].unregister();
+            waits[0].pass_on(|_| false);
+            assert_eq!(asleep(&waits)[1..], [true]);
+            drop(socket);
+        }
+        /// The one woken is one that waits for what changed, whoever is first in
+        /// line.
+        #[test]
+        fn an_exclusive_wake_goes_to_a_wait_for_the_side_that_changed() {
+            use events::{POLLERR, POLLIN, POLLOUT};
+            let (socket, waits) = exclusive_waits([POLLOUT, POLLIN, POLLIN | POLLOUT, POLLERR]);
+            socket.common.notify_readable();
+            assert_eq!(asleep(&waits), [true, false, true, false]);
+            socket.common.notify_writable();
+            assert_eq!(asleep(&waits), [false, false, true, false]);
+            socket.common.notify_writable();
+            assert_eq!(asleep(&waits), [false; 4]);
         }
     }
     pub fn check_signals_for_wait() -> Option<i32> {
@@ -760,8 +812,16 @@ pub mod task {
                 }
                 true
             }
-            pub fn take_waiter(&self, tid: u64) {
-                self.waiters.lock().retain(|waiter| *waiter != tid);
+            pub fn take_waiter(&self, tid: u64) -> bool {
+                let mut waiters = self.waiters.lock();
+                let place = waiters.iter().position(|waiter| *waiter == tid);
+                place.map(|place| waiters.remove(place)).is_some()
+            }
+            pub fn notify_one(&self) {
+                let mut waiters = self.waiters.lock();
+                if !waiters.is_empty() {
+                    waiters.remove(0);
+                }
             }
             pub fn contains_waiter(&self, tid: u64) -> bool {
                 self.waiters.lock().contains(&tid)
@@ -1415,15 +1475,18 @@ pub mod socket {
                 0
             }
         }
+        use crate::task::waitqueue::WaitQueue;
+        use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
         #[derive(Default)]
         pub struct Common {
-            pub wq: crate::task::waitqueue::WaitQueue,
+            pub wq: WaitQueue,
+            exclusive: [WaitQueue; 2],
+            has_exclusive: AtomicBool,
+            seq: AtomicU64,
+            rx_seq: AtomicU64,
+            tx_seq: AtomicU64,
         }
-        impl Common {
-            pub fn edges(&self) -> (u64, u64) {
-                (0, 0)
-            }
-        }
+        include!(concat!(env!("OUT_DIR"), "/socket_wakes.rs"));
         /// The host releases a socket wherever its last reference goes.
         pub struct DeferRelease;
         impl DeferRelease {

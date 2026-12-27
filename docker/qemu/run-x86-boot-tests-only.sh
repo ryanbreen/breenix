@@ -44,6 +44,7 @@ dd if=/dev/zero of="$OUTPUT_DIR/placeholder.img" bs=1048576 count=16 2>/dev/null
 touch "$OUTPUT_DIR/serial_user.txt" "$OUTPUT_DIR/serial_kernel.txt"
 qemu_host_lock_acquire qemu-system-x86_64
 qemu-system-x86_64 \
+    -fw_cfg name=opt/breenix/launcher,string=run-x86-boot-tests-only \
     -pflash "$OUTPUT_DIR/OVMF_CODE.fd" -pflash "$OUTPUT_DIR/OVMF_VARS.fd" \
     -drive "if=none,id=hd,format=raw,readonly=on,file=$UEFI_IMG" \
     -device virtio-blk-pci,drive=hd,bootindex=0,disable-modern=on,disable-legacy=off \

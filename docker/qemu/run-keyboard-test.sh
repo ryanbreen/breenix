@@ -49,6 +49,7 @@ echo "Capturing both COM1 and COM2 serial ports..."
 # Capture BOTH serial ports (COM1 = user output, COM2 = boot stages)
 qemu_host_lock_acquire qemu-system-x86_64
 qemu-system-x86_64 \
+    -fw_cfg name=opt/breenix/launcher,string=run-keyboard-test \
     -drive if=pflash,format=raw,readonly=on,file="$OVMF_CODE" \
     -drive format=raw,file="$UEFI_IMG" \
     -m 512M \

@@ -64,6 +64,12 @@ pub const USERSPACE_BASE: u64 = 0x40000000; // 1GB - avoids kernel conflict
 #[cfg(target_arch = "aarch64")]
 pub const USERSPACE_BASE: u64 = aarch64_const::USERSPACE_BASE;
 
+/// The lowest address of a user mapping. An executable linked below
+/// `USERSPACE_BASE`, as a static one of another system is, runs where its headers
+/// say, so its pointers are good from here on. The 64 KiB below stay refused, so
+/// that a null pointer with an offset never names memory (mmap(2), mmap_min_addr).
+pub const USER_LOWEST_ADDRESS: u64 = 0x1_0000;
+
 /// End of user code/data region (2GB)
 /// This defines the upper boundary of the region where user programs' code and data
 /// can be loaded. The stack lives in a separate, higher region.
@@ -397,16 +403,16 @@ fn log_control_structures() {
 
 /// Check if an address is in userspace code/data region
 ///
-/// The code/data region spans from USERSPACE_BASE (1GB) to USERSPACE_CODE_DATA_END (2GB).
-/// This is where ELF programs are loaded and where their .text, .data, .rodata, and .bss
-/// sections reside. `USERSPACE_BASE`/`USERSPACE_CODE_DATA_END` are already
+/// The code/data region spans from USER_LOWEST_ADDRESS to USERSPACE_CODE_DATA_END (2GB).
+/// Breenix's own programs start at USERSPACE_BASE (1GB). This is where ELF programs
+/// are loaded and where their .text, .data, .rodata, and .bss sections reside. `USERSPACE_BASE`/`USERSPACE_CODE_DATA_END` are already
 /// per-arch (via `#[cfg]` at their own declarations above), so this body
 /// does not need to be duplicated per arch too -- an identical-by-coincidence
 /// `#[cfg]`-split pair with no shared logic is exactly the shape that let
 /// the mmap and stack arms silently diverge (#729 B4-a).
 #[inline]
 pub fn is_user_code_data_address(addr: u64) -> bool {
-    addr >= USERSPACE_BASE && addr < USERSPACE_CODE_DATA_END
+    addr >= USER_LOWEST_ADDRESS && addr < USERSPACE_CODE_DATA_END
 }
 
 /// Check if an address is in userspace stack region
@@ -493,9 +499,9 @@ pub const fn is_valid_user_range(addr: u64, len: usize) -> bool {
         None => return false,
     };
 
-    let in_code_data = addr >= USERSPACE_BASE
+    let in_code_data = addr >= USER_LOWEST_ADDRESS
         && addr < USERSPACE_CODE_DATA_END
-        && last >= USERSPACE_BASE
+        && last >= USER_LOWEST_ADDRESS
         && last < USERSPACE_CODE_DATA_END;
     let in_mmap = addr >= MMAP_REGION_START
         && addr < MMAP_REGION_END
@@ -686,6 +692,10 @@ const _: () = assert!(
 
 // code/data: both ends of the real ELF load region, not just one interior
 // point.
+const _: () = assert!(
+    is_valid_user_range(USER_LOWEST_ADDRESS, 1) && !is_valid_user_range(USER_LOWEST_ADDRESS - 1, 2),
+    "an executable linked below USERSPACE_BASE must be accepted, and a null pointer with an offset refused"
+);
 const _: () = assert!(
     is_valid_user_range(USERSPACE_BASE, 1),
     "the bottom of the userspace code/data region must be accepted"

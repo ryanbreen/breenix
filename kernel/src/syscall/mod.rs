@@ -82,6 +82,7 @@ pub mod pty;
 pub mod random;
 pub mod reboot;
 pub mod rusage;
+mod sendfile;
 pub mod session;
 pub mod signal;
 pub mod socket;
@@ -1049,6 +1050,10 @@ const PREADV_SYSCALL_NUMBER: u64 = 295;
 #[cfg(target_arch = "aarch64")]
 const PREADV_SYSCALL_NUMBER: u64 = 69;
 #[cfg(target_arch = "x86_64")]
+const SENDFILE_SYSCALL_NUMBER: u64 = 40;
+#[cfg(target_arch = "aarch64")]
+const SENDFILE_SYSCALL_NUMBER: u64 = 71;
+#[cfg(target_arch = "x86_64")]
 const PWRITEV_SYSCALL_NUMBER: u64 = 296;
 #[cfg(target_arch = "aarch64")]
 const PWRITEV_SYSCALL_NUMBER: u64 = 70;
@@ -1151,6 +1156,7 @@ pub fn dispatch_numbered(number: u64, a: [u64; 6]) -> Option<SyscallResult> {
         RENAMEAT2_SYSCALL_NUMBER => fs::sys_renameat2(a[0] as i32, a[1], a[2] as i32, a[3], a[4] as u32),
         FADVISE_SYSCALL_NUMBER => fs::sys_fadvise(a[0] as i32, a[1] as i64, a[2] as i64, a[3] as i32),
         FALLOCATE_SYSCALL_NUMBER => fs::sys_fallocate(a[0] as i32, a[1] as u32, a[2] as i64, a[3] as i64),
+        SENDFILE_SYSCALL_NUMBER => sendfile::sys_sendfile(a[0] as i32, a[1] as i32, a[2], a[3]),
         PREADV_SYSCALL_NUMBER => iovec::sys_preadv(a[0] as i32, a[1], a[2] as i32, a[3] as i64),
         PWRITEV_SYSCALL_NUMBER => iovec::sys_pwritev(a[0] as i32, a[1], a[2] as i32, a[3] as i64),
         PRCTL_SYSCALL_NUMBER => prctl::sys_prctl(a[0], a[1], a[2], a[3], a[4]),

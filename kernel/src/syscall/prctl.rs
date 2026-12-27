@@ -1,5 +1,5 @@
 //! Shared process-control extensions in the C library's reserved BR namespace,
-//! prctl(2)'s signal for the end of a parent, its requests about capabilities and no_new_privs
+//! prctl(2)'s signal for the end of a parent, its "dumpable" setting, its requests about capabilities and no_new_privs
 //! (`syscall::capability`) and about seccomp filters (`syscall::seccomp`), and
 //! its PR_SCHED_CORE, which Breenix does not support.
 
@@ -10,6 +10,12 @@ use super::{userptr::copy_to_user, SyscallResult};
 /// gets when its parent ends (rust-lang libc crate, 1 and 2).
 const PR_SET_PDEATHSIG: u32 = 1;
 const PR_GET_PDEATHSIG: u32 = 2;
+
+/// PR_GET_DUMPABLE(2const) and PR_SET_DUMPABLE(2const): whether other
+/// processes of the same user may look into this one (rust-lang libc crate, 3
+/// and 4).
+const PR_GET_DUMPABLE: u32 = 3;
+const PR_SET_DUMPABLE: u32 = 4;
 
 const PR_SET_CHILD_SUBREAPER: u64 = 0x42520007;
 const PR_GET_CHILD_SUBREAPER: u64 = 0x42520008;
@@ -47,6 +53,8 @@ pub fn sys_prctl(option: u64, arg: u64, arg2: u64, arg3: u64, arg4: u64) -> Sysc
     match option as u32 {
         PR_SET_PDEATHSIG => return result(set_death_signal(arg)),
         PR_GET_PDEATHSIG => return result(death_signal(arg)),
+        PR_GET_DUMPABLE => return result(dumpable()),
+        PR_SET_DUMPABLE => return result(set_dumpable(arg)),
         _ => (),
     }
     match option {
@@ -96,6 +104,33 @@ fn set_death_signal(signal: u64) -> Result<u64, u64> {
 fn death_signal(at: u64) -> Result<u64, u64> {
     let signal = caller_state()?.death_signal();
     copy_to_user(at as *mut i32, &(signal as i32)).map(|()| 0)
+}
+
+/// 1 while the caller may be looked into, else 0.
+fn dumpable() -> Result<u64, u64> {
+    let tid = crate::task::scheduler::current_thread_id().ok_or(ESRCH as u64)?;
+    let guard = crate::process::manager();
+    guard.as_ref().and_then(|manager| manager.find_process_by_thread(tid))
+        .map(|(_, row)| u64::from(row.cred.dumpable()))
+        .ok_or(ESRCH as u64)
+}
+
+/// The setting is the process's, so each row of its thread group takes it.
+/// The page's third value, 2, is not one a program may set.
+fn set_dumpable(value: u64) -> Result<u64, u64> {
+    if value > 1 {
+        return Err(EINVAL as u64);
+    }
+    let tid = crate::task::scheduler::current_thread_id().ok_or(ESRCH as u64)?;
+    let mut guard = crate::process::manager();
+    let manager = guard.as_mut().ok_or(ESRCH as u64)?;
+    let group = manager.find_process_by_thread(tid)
+        .map(|(pid, row)| row.thread_group_id.unwrap_or(pid.as_u64()))
+        .ok_or(ESRCH as u64)?;
+    for row in manager.group_rows_mut(group) {
+        row.cred.set_dumpable(value == 1);
+    }
+    Ok(0)
 }
 
 fn result(r: Result<u64, u64>) -> SyscallResult {

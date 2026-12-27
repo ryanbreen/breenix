@@ -736,11 +736,24 @@ pub(crate) fn write_regular_file(
     buffer: &[u8],
     signal_limit: bool,
 ) -> Result<u64, u64> {
+    let mut position = file.position.enter()?;
+    write_entered_file(file, description, &mut position, unprivileged, size_limit, buffer, signal_limit)
+}
+
+/// `write_regular_file` for a caller that has entered the file's `position`.
+pub(crate) fn write_entered_file(
+    file: &crate::ipc::fd::RegularFile,
+    description: &crate::ipc::fd::OpenFileDescription,
+    position: &mut u64,
+    unprivileged: bool,
+    size_limit: u64,
+    buffer: &[u8],
+    signal_limit: bool,
+) -> Result<u64, u64> {
     use crate::fs::vfs::{WriteAt, WriteReq};
 
     let append = description.status_flags() & crate::ipc::fd::status_flags::O_APPEND != 0;
     may_write_contents(file.open.fs.as_ref(), file.open.node.ino, append)?;
-    let mut position = file.position.enter()?;
     let req = WriteReq {
         at: if append {
             WriteAt::Append
@@ -758,7 +771,6 @@ pub(crate) fn write_regular_file(
             Ok(written.bytes as u64)
         }
         Err(error) => {
-            drop(position);
             if matches!(error, crate::fs::vfs::WriteError::FileSizeLimit) && signal_limit {
                 super::resource::signal_fsize();
             }

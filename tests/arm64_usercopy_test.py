@@ -565,7 +565,7 @@ mod memory {{
 {constants(arm, {"USERSPACE_BASE", "USER_STACK_REGION_START", "USER_STACK_REGION_END"})}
         }}
 {constants(STACK_GROWTH.read_text(), {"MAX_USER_STACK_SIZE"})}
-{constants(layout, {"USERSPACE_BASE", "USERSPACE_CODE_DATA_END", "MMAP_REGION_START",
+{constants(layout, {"USERSPACE_BASE", "USER_LOWEST_ADDRESS", "USERSPACE_CODE_DATA_END", "MMAP_REGION_START",
                     "MMAP_REGION_END", "USER_STACK_REGION_START", "USER_STACK_REGION_END",
                     "USER_STACK_GROWTH_BOTTOM", "USER_STACK_ADDRESS_END"})}
 {item(layout, "pub const fn is_valid_user_range(")}

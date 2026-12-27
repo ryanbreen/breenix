@@ -166,6 +166,7 @@ pub mod task {
                 Self
             }
             pub fn notify_all(&self) {}
+            pub fn notify_one(&self) {}
         }
     }
 
@@ -384,6 +385,7 @@ mod ack_checks;
 mod tcp6_checks;
 mod newreno_checks;
 mod offload_checks;
+mod web_checks;
 mod window_checks;
 
 mod lookup_checks;

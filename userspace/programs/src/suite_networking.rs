@@ -2588,6 +2588,324 @@ fn mux_epoll_hup() -> CaseResult {
 }
 
 // ---------------------------------------------------------------------------
+// What a web server asks for.
+
+const TCP_CORK: i32 = 3;
+const TCP_DEFER_ACCEPT: i32 = 9;
+const TCP_FASTOPEN: i32 = 23;
+const TCP_FASTOPEN_CONNECT: i32 = 30;
+const MSG_FASTOPEN: i32 = 0x2000_0000;
+const EPOLLEXCLUSIVE: u32 = 1 << 28;
+const EBADF: i64 = 9;
+const EFAULT: i64 = 14;
+const ESPIPE: i64 = 29;
+const F_SETFL: i32 = 4;
+#[cfg(target_arch = "x86_64")]
+const NR_SENDFILE: u64 = 40;
+#[cfg(target_arch = "aarch64")]
+const NR_SENDFILE: u64 = 71;
+
+/// The path of a file that goes with the value.
+struct TempFile(String);
+
+impl Drop for TempFile {
+    fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); }
+}
+
+/// A file of `len` bytes that differ from place to place, open to read.
+fn web_file(name: &str, len: usize) -> Result<(TempFile, Vec<u8>, std::fs::File), CaseError> {
+    let path = format!("/tmp/suite-web-{name}");
+    let bytes: Vec<u8> = (0..len).map(|i| (i as u32).wrapping_mul(2_654_435_761).to_be_bytes()[0]).collect();
+    std::fs::write(&path, &bytes).map_err(|e| format!("writing {path} failed: {e}"))?;
+    let file = std::fs::File::open(&path).map_err(|e| format!("opening {path} failed: {e}"))?;
+    Ok((TempFile(path), bytes, file))
+}
+
+fn sendfile(out: i32, from: &std::fs::File, offset: Option<&mut i64>, count: usize) -> i64 {
+    use std::os::fd::AsRawFd;
+    let at = offset.map_or(0, |at| at as *mut i64 as u64);
+    sc(NR_SENDFILE, &[out as u64, from.as_raw_fd() as u64, at, count as u64])
+}
+
+fn position(file: &std::fs::File) -> Result<u64, CaseError> {
+    use std::io::Seek;
+    let mut file = file;
+    Ok(file.stream_position().map_err(|e| format!("reading the position failed: {e}"))?)
+}
+
+/// Read until the peer's end, in a process of its own, and compare.
+fn reads_exactly(fd: &Fd, want: &[u8]) -> Result<Child, CaseError> {
+    let fd = fd.0;
+    spawn(|| {
+        let mut got = Vec::new();
+        let mut piece = vec![0u8; 65536];
+        while got.len() < want.len() {
+            let n = sc(libbreenix::syscall::nr::READ, &[fd as u64, piece.as_mut_ptr() as u64, piece.len() as u64]);
+            if n <= 0 { return fail(format!("read after {} bytes returned {}", got.len(), shown(n))); }
+            got.extend_from_slice(&piece[..n as usize]);
+        }
+        check(got == want, "the bytes that came are not the file's")
+    })
+}
+
+fn web_sendfile_socket() -> CaseResult {
+    let (_path, bytes, file) = web_file("socket", 700_001)?;
+    let t = tcp_pair()?;
+    let mut reader = reads_exactly(&t.c, &[&bytes[1000..], &bytes[..]].concat())?;
+    let mut at = 1000i64;
+    while (at as usize) < bytes.len() {
+        ok("sendfile from an offset", sendfile(t.s.0, &file, Some(&mut at), bytes.len()))?;
+    }
+    check(at as usize == bytes.len() && position(&file)? == 0, "an offset moves the file's position, or not itself")?;
+    check(sendfile(t.s.0, &file, Some(&mut at), 10) == 0, "sendfile at the end of the file does not return 0")?;
+    while (position(&file)? as usize) < bytes.len() {
+        ok("sendfile from the position", sendfile(t.s.0, &file, None, 1 << 30))?;
+    }
+    reader.finish(CLEANUP_MS, "the reader")
+}
+
+fn web_sendfile_file() -> CaseResult {
+    use std::io::{Read, Write};
+    let (_path, bytes, file) = web_file("from", 200_003)?;
+    let to = TempFile("/tmp/suite-web-to".into());
+    let mut copy = std::fs::File::create(&to.0).map_err(|e| format!("creating a file failed: {e}"))?;
+    copy.write_all(b"head").map_err(|e| format!("writing failed: {e}"))?;
+    let out = std::os::fd::AsRawFd::as_raw_fd(&copy);
+    let n = sendfile(out, &file, None, bytes.len() + 1);
+    check(n == bytes.len() as i64, &format!("sendfile to a file returned {}", shown(n)))?;
+    check(position(&copy)? == 4 + bytes.len() as u64 && position(&file)? == bytes.len() as u64, "a position did not move")?;
+    let read = std::fs::read(&to.0).map_err(|e| format!("reading the copy failed: {e}"))?;
+    check(read[..4] == *b"head" && read[4..] == bytes[..], "the copy differs")?;
+    let (mut from, into) = std::io::pipe().map_err(|e| format!("pipe failed: {e}"))?;
+    let mut at = 5i64;
+    let n = sendfile(std::os::fd::AsRawFd::as_raw_fd(&into), &file, Some(&mut at), 3000);
+    let mut got = vec![0u8; 3000];
+    check(n == 3000 && at == 3005, &format!("sendfile to a pipe returned {} and moved to {at}", shown(n)))?;
+    from.read_exact(&mut got).map_err(|e| format!("reading the pipe failed: {e}"))?;
+    check(got == bytes[5..3005], "the pipe's bytes differ")?;
+    let (a, b) = pair(SOCK_STREAM)?;
+    let n = sendfile(a.0, &file, Some(&mut at), 100);
+    check(n == 100, &format!("sendfile to a Unix socket returned {}", shown(n)))?;
+    reads_exactly(&b, &bytes[3005..3105])?.finish(CLEANUP_MS, "the reader")
+}
+
+fn web_sendfile_errors() -> CaseResult {
+    use std::os::fd::AsRawFd;
+    let (path, _bytes, file) = web_file("errors", 100)?;
+    let t = tcp_pair()?;
+    let from = file.as_raw_fd() as u64;
+    let to = t.s.0 as u64;
+    let (pipe, _into) = std::io::pipe().map_err(|e| format!("pipe failed: {e}"))?;
+    let append = std::fs::File::options().append(true).open(&path.0).map_err(|e| format!("opening failed: {e}"))?;
+    let null = std::fs::File::open("/dev/null").map_err(|e| format!("opening /dev/null failed: {e}"))?;
+    let (minus, zero_at) = (-1i64, 0i64);
+    let at = |at: &i64| at as *const i64 as u64;
+    for (what, args, errno) in [
+        ("no source", [to, 999, 0, 0], EBADF),
+        ("no target", [999, from, 0, 0], EBADF),
+        ("a target only open for reading", [null.as_raw_fd() as u64, from, 0, 1], EBADF),
+        ("a source only open for writing", [to, append.as_raw_fd() as u64, 0, 1], EBADF),
+        ("a socket as the source", [to, t.c.0 as u64, 0, 1], EINVAL),
+        ("a pipe as the source", [to, pipe.as_raw_fd() as u64, 0, 1], EINVAL),
+        ("a pipe and an offset", [to, pipe.as_raw_fd() as u64, at(&zero_at), 1], ESPIPE),
+        ("a target that appends", [append.as_raw_fd() as u64, from, 0, 1], EINVAL),
+        ("a negative offset", [to, from, at(&minus), 1], EINVAL),
+        ("a bad pointer", [to, from, 8, 1], EFAULT),
+    ] {
+        let r = sc(NR_SENDFILE, &args);
+        check(r == -errno, &format!("{what}: expected {}, got {}", errname(errno), shown(r)))?;
+    }
+    Ok(())
+}
+
+fn web_sendfile_nonblock() -> CaseResult {
+    let (_path, bytes, file) = web_file("nonblock", 4 << 20)?;
+    let t = tcp_pair()?;
+    ok("fcntl(F_SETFL)", fcntl(t.s.0, F_SETFL, O_NONBLOCK as _)?)?;
+    let mut at = 0i64;
+    let mut last = 0;
+    for _ in 0..10_000 {
+        last = sendfile(t.s.0, &file, Some(&mut at), bytes.len());
+        if last < 0 { break; }
+    }
+    check(last == -EAGAIN && at > 0 && (at as usize) < bytes.len(),
+        &format!("sendfile to a socket nobody reads ended with {} after {at} bytes", shown(last)))
+}
+
+/// Write until `fd` has no room at all, and return how much went. The peer has
+/// read nothing, so the next blocking write waits.
+fn filled(fd: &Fd) -> Result<usize, CaseError> {
+    let piece = vec![0u8; 65536];
+    let (mut sent, mut refused) = (0, 0);
+    // Room can still come as what is on its way reaches the peer.
+    while refused < 20 {
+        let len = if refused == 0 { piece.len() } else { 1 };
+        let n = send(fd.0, piece.as_ptr(), len, MSG_DONTWAIT)?;
+        check(n > 0 || n == -EAGAIN, &format!("filling the socket: send returned {}", shown(n)))?;
+        if n > 0 { sent += n as usize; refused = 0; } else { refused += 1; nap(); }
+    }
+    Ok(sent)
+}
+
+/// Two processes share the file's position, and the first one's socket is full
+/// when the second one asks.
+fn web_sendfile_shared() -> CaseResult {
+    const HALF: usize = 4096;
+    let (_path, bytes, file) = web_file("shared", 2 * HALF)?;
+    let slow = tcp_pair()?;
+    let (to, from) = (connected(slow.port)?, accepted(&slow.l)?);
+    let before = filled(&slow.s)?;
+    let send_half = |fd: &Fd| spawn(|| {
+        let n = sendfile(fd.0, &file, None, HALF);
+        check(n == HALF as i64, &format!("sendfile of {HALF} bytes returned {}", shown(n)))
+    });
+    let mut first = send_half(&slow.s)?;
+    sleep_ms(200);
+    let mut second = send_half(&to)?;
+    sleep_ms(200);
+    let one = recv_exact(&slow.c, before + HALF, ARRIVE_MS, "the first reader")?.split_off(before);
+    first.finish(ARRIVE_MS, "the first sender")?;
+    second.finish(ARRIVE_MS, "the second sender")?;
+    let two = recv_exact(&from, HALF, ARRIVE_MS, "the second reader")?;
+    check(one != two, "two calls sent the same bytes")?;
+    check([&one[..], &two].concat() == bytes || [&two[..], &one].concat() == bytes, "the two parts are not the file")?;
+    check(position(&file)? as usize == bytes.len(), "the position is not at the end")
+}
+
+/// The file loses all but its first bytes while sendfile waits for room.
+fn web_sendfile_shrunk() -> CaseResult {
+    const LEFT: usize = 100;
+    let (path, bytes, file) = web_file("shrunk", 100_000)?;
+    let t = tcp_pair()?;
+    let before = filled(&t.s)?;
+    let mut sender = spawn(|| {
+        let n = sendfile(t.s.0, &file, None, 100_000);
+        check(n == LEFT as i64, &format!("sendfile returned {}, not the {LEFT} bytes that are left", shown(n)))?;
+        check(sendfile(t.s.0, &file, None, 100_000) == 0, "sendfile at the new end does not return 0")
+    })?;
+    sleep_ms(200);
+    std::fs::File::options().write(true).open(&path.0).and_then(|file| file.set_len(LEFT as u64))
+        .map_err(|e| format!("shortening the file failed: {e}"))?;
+    let got = recv_exact(&t.c, before + LEFT, ARRIVE_MS, "the reader");
+    sender.finish(ARRIVE_MS, "the sender")?;
+    check(got?[before..] == bytes[..LEFT], "the bytes that came are not the file's")
+}
+
+fn web_sendfile_datagram() -> CaseResult {
+    let (_path, bytes, file) = web_file("datagram", 100)?;
+    let to = udp_at(port(0))?;
+    let from = udp()?;
+    zero("connect", connect_in(&from, LOOPBACK, port(0))?)?;
+    for (at, sent) in [(100i64, 0), (0, 100)] {
+        let mut at = at;
+        let n = sendfile(from.0, &file, Some(&mut at), 100);
+        check(n == sent && at == 100, &format!("sendfile returned {} and moved to {at}", shown(n)))?;
+    }
+    let ep = epoll_on(&to, EPOLLIN)?;
+    check(epoll_one(&ep, ARRIVE_MS as i32)?.0 == 1, "no datagram came")?;
+    let mut got = [0u8; 200];
+    let n = recv(to.0, got.as_mut_ptr(), got.len(), MSG_DONTWAIT)?;
+    check(n == 100 && got[..100] == bytes[..], &format!("the first datagram: recv returned {}", shown(n)))
+}
+
+fn web_epoll_exclusive() -> CaseResult {
+    let l = listener(port(0))?;
+    let woken = page()?;
+    let mut waiters = Vec::new();
+    for _ in 0..4 {
+        waiters.push(spawn(|| {
+            let ep = epoll_on(&l, EPOLLIN | EPOLLEXCLUSIVE)?;
+            woken.w[1].fetch_add(1, SeqCst);
+            let (n, ev) = epoll_one(&ep, 1500)?;
+            if n == 0 { return Ok(()); }
+            woken.w[0].fetch_add(1, SeqCst);
+            check(n == 1, &format!("epoll_wait returned {}", ev_text(n, ev)))?;
+            // Those that a second wake would reach find the connection still there.
+            sleep_ms(200);
+            accepted(&l).map(|_| ())
+        })?);
+    }
+    check(until(1000, || woken.get(1) == 4), "the watchers did not start")?;
+    sleep_ms(200);
+    let _c = connected(port(0))?;
+    for waiter in &mut waiters { waiter.finish(4000, "a watcher")?; }
+    let n = woken.get(0);
+    check(n == 1, &format!("one connection woke {n} of 4 processes"))
+}
+
+fn web_epoll_exclusive_rules() -> CaseResult {
+    let l = listener(port(0))?;
+    let ep = epoll_on(&l, EPOLLIN | EPOLLEXCLUSIVE)?;
+    let other = epoll_on(&l, EPOLLIN)?;
+    let plain = udp()?;
+    for (what, op, fd, events) in [
+        ("a change of such an entry", EPOLL_CTL_MOD, l.0, EPOLLIN),
+        ("a change to it", EPOLL_CTL_MOD, l.0, EPOLLIN | EPOLLEXCLUSIVE),
+        ("it with EPOLLONESHOT", EPOLL_CTL_ADD, plain.0, EPOLLIN | EPOLLEXCLUSIVE | EPOLLONESHOT),
+        ("it on an epoll descriptor", EPOLL_CTL_ADD, other.0, EPOLLIN | EPOLLEXCLUSIVE),
+    ] {
+        let mut ev = EpollEvent { events, data: 0 };
+        let r = epoll_ctl(ep.0, op, fd, &mut ev)?;
+        check(r == -EINVAL, &format!("{what}: expected EINVAL, got {}", shown(r)))?;
+    }
+    Ok(())
+}
+
+/// When `fd` has something to read, in ms from now, or None after 1.5 s.
+fn readable_after(fd: &Fd) -> Result<Option<i64>, CaseError> {
+    let ep = epoll_on(fd, EPOLLIN)?;
+    let start = mono();
+    let (n, _) = epoll_one(&ep, 1500)?;
+    Ok((n == 1).then(|| (mono() - start) / 1_000_000))
+}
+
+fn web_cork() -> CaseResult {
+    let t = tcp_pair()?;
+    set_on(&t.s, IPPROTO_TCP, TCP_CORK, "TCP_CORK")?;
+    check(get_int(&t.s, IPPROTO_TCP, TCP_CORK, "TCP_CORK")? == 1, "TCP_CORK does not read back")?;
+    send_all(&t.s, b"held", "the server")?;
+    let after = readable_after(&t.c)?;
+    check(after.is_some_and(|ms| (150..1200).contains(&ms)), &format!("a corked write came after {after:?} ms, not 200"))?;
+    let mut buf = [0u8; 16];
+    ok("recv", recv(t.c.0, buf.as_mut_ptr(), 16, 0)?)?;
+    send_all(&t.s, b"again", "the server")?;
+    let start = mono();
+    zero("setsockopt(TCP_CORK, 0)", set_int(&t.s, IPPROTO_TCP, TCP_CORK, 0)?)?;
+    let after = readable_after(&t.c)?;
+    check(after.is_some() && mono() - start < 150_000_000, &format!("taking the cork out sent after {after:?} ms"))
+}
+
+fn web_defer() -> CaseResult {
+    let l = listener(port(0))?;
+    zero("setsockopt(TCP_DEFER_ACCEPT, 5)", set_int(&l, IPPROTO_TCP, TCP_DEFER_ACCEPT, 5)?)?;
+    let seconds = get_int(&l, IPPROTO_TCP, TCP_DEFER_ACCEPT, "TCP_DEFER_ACCEPT")?;
+    check(seconds == 7, &format!("5 seconds read back as {seconds}, not 7"))?;
+    let c = connected(port(0))?;
+    let ep = epoll_on(&l, EPOLLIN)?;
+    let (n, ev) = epoll_one(&ep, 300)?;
+    check(n == 0, &format!("a silent connection made epoll_wait return {}", ev_text(n, ev)))?;
+    send_all(&c, b"GET", "the client")?;
+    let (n, ev) = epoll_one(&ep, ARRIVE_MS as i32)?;
+    check(n == 1, &format!("epoll_wait after the client wrote returned {}", ev_text(n, ev)))?;
+    let s = accepted(&l)?;
+    check(get_int(&s, IPPROTO_TCP, TCP_DEFER_ACCEPT, "TCP_DEFER_ACCEPT")? == 0, "the accepted socket has the option")
+}
+
+fn web_fastopen() -> CaseResult {
+    let text = std::fs::read_to_string("/proc/sys/net/ipv4/tcp_fastopen").map_err(|e| format!("reading tcp_fastopen failed: {e}"))?;
+    check(text == "0\n", &format!("tcp_fastopen is {text:?}"))?;
+    let l = listener(port(0))?;
+    zero("setsockopt(TCP_FASTOPEN, 5)", set_int(&l, IPPROTO_TCP, TCP_FASTOPEN, 5)?)?;
+    check(get_int(&l, IPPROTO_TCP, TCP_FASTOPEN, "TCP_FASTOPEN")? == 5, "TCP_FASTOPEN does not read back")?;
+    let c = tcp()?;
+    let r = set_int(&c, IPPROTO_TCP, TCP_FASTOPEN_CONNECT, 1)?;
+    check(r == -EOPNOTSUPP, &format!("TCP_FASTOPEN_CONNECT returned {}", shown(r)))?;
+    let to = sin(LOOPBACK, port(0));
+    let r = sendto(c.0, b"x".as_ptr(), 1, MSG_FASTOPEN, sa(&to), SIN_LEN)?;
+    check(r == -EOPNOTSUPP, &format!("sendto with MSG_FASTOPEN returned {}", shown(r)))
+}
+
+// ---------------------------------------------------------------------------
 // Name resolution.
 
 const AI_PASSIVE: i32 = 1;
@@ -3084,6 +3402,20 @@ static SUITE: Suite = suite("networking", "Networking & sockets", &[
         case("epoll-edge", "EPOLLET reports a datagram's arrival once", mux_epoll_edge),
         case("epoll-oneshot", "EPOLLONESHOT reports once until re-armed with EPOLL_CTL_MOD", mux_epoll_oneshot),
         case("epoll-hup", "epoll_wait reports EPOLLHUP on a socketpair end whose peer closed", mux_epoll_hup),
+    ]),
+    category("web", "What a web server asks for", &[
+        case("sendfile-socket", "sendfile sends a file over TCP byte for byte from an offset it moves, or from the file's position, and ends at the end of the file", web_sendfile_socket),
+        case("sendfile-file", "sendfile copies a file to a file, a pipe, and a Unix socket, and moves both positions", web_sendfile_file),
+        case("sendfile-errors", "sendfile refuses a bad descriptor, a socket or a pipe as its source, an appending target, and a negative offset", web_sendfile_errors),
+        case("sendfile-nonblock", "sendfile to a full nonblocking socket sends a part, and then fails with EAGAIN", web_sendfile_nonblock),
+        case("sendfile-shared", "Two processes that share a file's position send its two halves, though the first waits for room in its socket", web_sendfile_shared),
+        case("sendfile-shrunk", "sendfile sends what is left of a file that became shorter while it waited for room", web_sendfile_shrunk),
+        case("sendfile-datagram", "sendfile sends a file as one datagram, and none at the end of the file", web_sendfile_datagram),
+        case("epoll-exclusive", "One connection wakes one of four processes that watch a listener with EPOLLEXCLUSIVE, and the rest sleep on", web_epoll_exclusive),
+        case("epoll-exclusive-rules", "EPOLLEXCLUSIVE is refused with EPOLL_CTL_MOD, with EPOLLONESHOT, and on an epoll descriptor (EINVAL)", web_epoll_exclusive_rules),
+        case("tcp-cork", "TCP_CORK holds a short write for 200 ms at most, and sends it at once when it is turned off", web_cork),
+        case("tcp-defer-accept", "TCP_DEFER_ACCEPT rounds its seconds up, and accept waits until the connection has data", web_defer),
+        case("tcp-fastopen-off", "TCP Fast Open is off: tcp_fastopen reads 0, a listener keeps its queue length, and a client is refused (EOPNOTSUPP)", web_fastopen),
     ]),
     category("resolve", "Name resolution", &[
         case("gai-numeric", "getaddrinfo of 127.0.0.1 and port 80 gives one AF_INET TCP address", || resolved(res_gai_numeric)),

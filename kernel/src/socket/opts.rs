@@ -122,9 +122,18 @@ pub(super) const MULTICAST_HOPS_DEFAULT: u8 = 1;
 
 pub const IPPROTO_TCP: i32 = 6;
 pub const TCP_NODELAY: i32 = 1;
+pub const TCP_CORK: i32 = 3;
 pub const TCP_KEEPIDLE: i32 = 4;
 pub const TCP_KEEPINTVL: i32 = 5;
 pub const TCP_KEEPCNT: i32 = 6;
+pub const TCP_DEFER_ACCEPT: i32 = 9;
+/// TCP Fast Open (RFC 7413) is off, as /proc/sys/net/ipv4/tcp_fastopen says. A
+/// listener may name the length of its queue, and nothing comes of it; a
+/// connection cannot ask for it.
+pub const TCP_FASTOPEN: i32 = 23;
+pub const TCP_FASTOPEN_CONNECT: i32 = 30;
+/// Linux caps the length at net.core.somaxconn.
+const FASTOPEN_MAX: i32 = 4096;
 
 const AF_UNIX: u16 = 1;
 const AF_INET: u16 = 2;
@@ -152,6 +161,11 @@ pub struct SockOpts {
     /// SO_OOBINLINE: urgent data stays in the stream.
     pub oobinline: bool,
     pub nodelay: bool,
+    pub cork: bool,
+    /// TCP_DEFER_ACCEPT's seconds, as they read back.
+    pub defer_accept: u16,
+    /// TCP_FASTOPEN's queue length.
+    pub fastopen: u16,
     /// Some(seconds) when SO_LINGER is on.
     pub linger: Option<u32>,
     pub rcvbuf: usize,
@@ -227,6 +241,9 @@ impl SockOpts {
             keepalive: false,
             oobinline: false,
             nodelay: false,
+            cork: false,
+            defer_accept: 0,
+            fastopen: 0,
             linger: None,
             rcvbuf: BUF_DEFAULT,
             sndbuf: BUF_DEFAULT,
@@ -691,6 +708,25 @@ fn get_ipv6(sk: &Socket, name: i32) -> Result<i32, i32> {
     })
 }
 
+/// The seconds a listener waits for data, as TCP_DEFER_ACCEPT reads them back.
+/// Linux counts them in the SYN+ACKs it would send, each at twice the wait of
+/// the one before and at most two minutes later, so it rounds up to 1, 3, 7,
+/// and so on to 127, and then in steps of 120, for 255 of them at most.
+fn defer_seconds(asked: i32) -> u16 {
+    if asked <= 0 {
+        return 0;
+    }
+    let (mut wait, mut total) = (1, 1);
+    for _ in 1..255 {
+        if total >= asked {
+            break;
+        }
+        wait = (wait * 2).min(120);
+        total += wait;
+    }
+    total as u16
+}
+
 fn set_tcp(sk: &Socket, name: i32, val: &[u8]) -> Result<bool, i32> {
     if !is_tcp(sk) {
         return Err(ENOPROTOOPT);
@@ -701,6 +737,25 @@ fn set_tcp(sk: &Socket, name: i32, val: &[u8]) -> Result<bool, i32> {
             sk.common.with_opts(|o| o.nodelay = on);
             Ok(true)
         }
+        TCP_CORK => {
+            let on = int_value(val)? != 0;
+            sk.common.with_opts(|o| o.cork = on);
+            Ok(true)
+        }
+        TCP_DEFER_ACCEPT => {
+            let seconds = defer_seconds(int_value(val)?);
+            sk.common.with_opts(|o| o.defer_accept = seconds);
+            Ok(true)
+        }
+        TCP_FASTOPEN => {
+            let len = int_value(val)?;
+            if len < 0 || sk.ops().peer_name(sk).is_ok() {
+                return Err(EINVAL);
+            }
+            sk.common.with_opts(|o| o.fastopen = len.min(FASTOPEN_MAX) as u16);
+            Ok(true)
+        }
+        TCP_FASTOPEN_CONNECT => Err(EOPNOTSUPP),
         TCP_KEEPIDLE | TCP_KEEPINTVL | TCP_KEEPCNT => {
             let max = if name == TCP_KEEPCNT { KEEPALIVE_PROBES_MAX } else { KEEPALIVE_SECONDS_MAX };
             let value = int_value(val)?;
@@ -745,6 +800,15 @@ pub fn getsockopt(sk: &Socket, level: i32, name: i32, out: &mut OptBuf) -> Resul
         return match name {
             TCP_NODELAY => {
                 out.put_int(sk.common.nodelay() as i32);
+                Ok(())
+            }
+            TCP_CORK | TCP_DEFER_ACCEPT | TCP_FASTOPEN | TCP_FASTOPEN_CONNECT => {
+                out.put_int(sk.common.with_opts(|o| match name {
+                    TCP_CORK => i32::from(o.cork),
+                    TCP_DEFER_ACCEPT => o.defer_accept.into(),
+                    TCP_FASTOPEN => o.fastopen.into(),
+                    _ => 0,
+                }));
                 Ok(())
             }
             TCP_KEEPIDLE | TCP_KEEPINTVL | TCP_KEEPCNT => {
@@ -917,6 +981,12 @@ mod tests {
         assert_eq!(result_len(SOL_NETLINK, NETLINK_LIST_MEMBERSHIPS, 0, 8), Ok(0));
         assert_eq!([0, 4].map(|written| told_len(SOL_NETLINK, NETLINK_LIST_MEMBERSHIPS, written, 8)), [8, 8]);
         assert_eq!(told_len(SOL_SOCKET, SO_REUSEADDR, 0, 4), 0);
+    }
+
+    #[test]
+    fn deferred_accept_reads_back_as_on_linux() {
+        let asked = [i32::MIN, 0, 1, 2, 4, 8, 30, 100, 1000, i32::MAX];
+        assert_eq!(asked.map(defer_seconds), [0, 0, 1, 3, 7, 15, 31, 127, 1087, 29_887]);
     }
 
     #[test]

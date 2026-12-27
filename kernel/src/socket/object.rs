@@ -507,7 +507,15 @@ struct Stash {
     rights: Vec<FileDescriptor>,
 }
 
-/// Shared options, the pending error, endpoint flags and the wait queue that
+/// The side of a socket that a change is on. Exclusive waits are queued by it,
+/// so that the one woken for data is one that waits for data.
+#[derive(Clone, Copy)]
+pub(crate) enum Side {
+    Receive,
+    Send,
+}
+
+/// Shared options, the pending error, endpoint flags and the wait queues that
 /// `notify` wakes.
 pub struct SocketCommon {
     opts: spin::Mutex<SockOpts>,
@@ -525,6 +533,10 @@ pub struct SocketCommon {
     /// The IPv6 groups it is in.
     pub groups6: Groups6,
     pub wq: WaitQueue,
+    /// The waits a change wakes one of (EPOLLEXCLUSIVE), by `Side`, and whether
+    /// there ever was one: most sockets have none, and their changes skip these.
+    exclusive: [WaitQueue; 2],
+    has_exclusive: AtomicBool,
 }
 
 impl SocketCommon {
@@ -555,6 +567,8 @@ impl SocketCommon {
             }),
             groups6: Groups6::new(),
             wq: WaitQueue::new(),
+            exclusive: [WaitQueue::new(), WaitQueue::new()],
+            has_exclusive: AtomicBool::new(false),
         }
     }
 
@@ -699,13 +713,30 @@ impl SocketCommon {
         else { self.state_flags.fetch_and(!ROOT_ONLY_BIT, Ordering::AcqRel); }
     }
 
+    /// The queue whose waiters a change on `side` wakes one at a time.
+    pub(crate) fn exclusive(&self, side: Side) -> &WaitQueue {
+        // A change made before this is seen by the look that a waiter takes at
+        // the socket once it is on the queue: both take the protocol's lock.
+        self.has_exclusive.store(true, Ordering::Release);
+        &self.exclusive[side as usize]
+    }
+
+    fn wake(&self, sides: &[Side]) {
+        self.wq.notify_all();
+        if self.has_exclusive.load(Ordering::Acquire) {
+            for &side in sides {
+                self.exclusive[side as usize].notify_one();
+            }
+        }
+    }
+
     /// Publish a state change and wake every waiter. Thread or softirq
     /// context, with no protocol lock and no PROCESS_MANAGER held.
     pub fn notify(&self) {
         self.rx_seq.fetch_add(1, Ordering::AcqRel);
         self.tx_seq.fetch_add(1, Ordering::AcqRel);
         self.seq.fetch_add(1, Ordering::AcqRel);
-        self.wq.notify_all();
+        self.wake(&[Side::Receive, Side::Send]);
     }
 
     /// `notify` for a change on the receive side only (data, a FIN, a queued
@@ -714,7 +745,7 @@ impl SocketCommon {
     pub fn notify_readable(&self) {
         self.rx_seq.fetch_add(1, Ordering::AcqRel);
         self.seq.fetch_add(1, Ordering::AcqRel);
-        self.wq.notify_all();
+        self.wake(&[Side::Receive]);
     }
 
     /// `notify` for send space freed: an edge-triggered epoll watching only
@@ -722,7 +753,7 @@ impl SocketCommon {
     pub fn notify_writable(&self) {
         self.tx_seq.fetch_add(1, Ordering::AcqRel);
         self.seq.fetch_add(1, Ordering::AcqRel);
-        self.wq.notify_all();
+        self.wake(&[Side::Send]);
     }
 
     /// The receive-side and send-side change counts, for edge-triggered

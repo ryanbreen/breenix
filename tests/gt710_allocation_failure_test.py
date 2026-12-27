@@ -175,7 +175,7 @@ fn snapshots(bytes:usize)->Result<[Vec<u8>;2],&'static str>{CODE
 
     def test_console_shadow_does_not_require_a_large_heap_allocation(self):
         source=(ROOT/'kernel/src/console/mod.rs').read_text();prepare=item(source,'fn prepare(')
-        code=x86(prepare[prepare.index('    let layout = display.layout();')+len('    let layout = display.layout();'):prepare.index('    size_terminals(')]).replace('return;','return None;')
+        code=x86(prepare[prepare.index('    let layout = display.layout();')+len('    let layout = display.layout();'):prepare.index('    with_grid(')]).replace('return;','return None;')
         # The buffer type is taken from the actual retained console state.
         retained=item(source,'struct Attached');typ=retained.split('shadow:',1)[1].split(',',1)[0].strip()
         fixture=ALLOC+r'''

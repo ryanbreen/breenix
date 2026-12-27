@@ -430,7 +430,7 @@ fn handshake(port: u16, seq: u32, options: &[u8]) -> (ConnectionId, u32, Vec<u8>
         remote_port: 44000,
     };
     let listener =
-        tcp::tcp_listen(LOCAL, port, 4, 1, false, ipv4::DEFAULT_TTL, 212_992, None).unwrap();
+        tcp::tcp_listen(LOCAL, port, 4, 1, false, ipv4::DEFAULT_TTL, 212_992, 0, None).unwrap();
     receive(id, seq.wrapping_sub(1), 0, TcpFlags::syn(), options, &[]);
     tcp::drain_deferred_tx();
     let syn_ack = take_output().pop().unwrap();
@@ -516,6 +516,8 @@ fn receive_path_scales_only_after_syn_and_reopens_a_closed_window() {
         device: None,
         fields: 64.into(),
         nodelay: false,
+        cork: false,
+        push: false,
         oobinline: false,
         signals_urgent: false,
     });
@@ -596,6 +598,8 @@ fn receive_path_read_preserves_pending_ack_unless_window_closed() {
         device: None,
         fields: 64.into(),
         nodelay: false,
+        cork: false,
+        push: false,
         oobinline: false,
         signals_urgent: false,
     });
@@ -710,6 +714,8 @@ fn receive_path_uses_scaled_peer_window_only_after_active_handshake() {
         device: None,
         fields: 64.into(),
         nodelay: false,
+        cork: false,
+        push: false,
         oobinline: false,
         signals_urgent: false,
     });
@@ -749,7 +755,7 @@ fn syn_ack_leaves_while_the_syn_is_processed() {
         remote_ip: PEER.into(),
         remote_port: 44100,
     };
-    tcp::tcp_listen(LOCAL, 40100, 4, 1, false, ipv4::DEFAULT_TTL, 212_992, None).unwrap();
+    tcp::tcp_listen(LOCAL, 40100, 4, 1, false, ipv4::DEFAULT_TTL, 212_992, 0, None).unwrap();
     take_output();
     receive(id, 9, 0, TcpFlags::syn(), &MSS, &[]);
     let output = take_output();

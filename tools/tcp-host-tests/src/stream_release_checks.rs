@@ -34,7 +34,7 @@ struct Accepted {
 impl Accepted {
     fn new(port: u16) -> Self {
         let listener =
-            tcp_listen(LOCAL_IP, port, 4, ProcessId(1), false, 64, DEFAULT_RCVBUF, None).unwrap();
+            tcp_listen(LOCAL_IP, port, 4, ProcessId(1), false, 64, DEFAULT_RCVBUF, 0, None).unwrap();
         segment(port, 19, 0, SYN, &[]);
         let reply = harness::take_sent(port);
         assert_eq!(reply.len(), 1, "the SYN+ACK: {reply:?}");

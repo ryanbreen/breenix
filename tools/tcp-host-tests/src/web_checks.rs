@@ -1,0 +1,179 @@
+//! The options a web server sets: TCP_CORK, TCP_DEFER_ACCEPT, and TCP_FASTOPEN,
+//! by tcp(7), with the values and the times that Linux showed from outside.
+use crate::errno::{EINVAL, EOPNOTSUPP};
+use crate::harness::{self, data, Flow, PEER_IP, PEER_PORT};
+use crate::net::interface::Link;
+use crate::net::ipv4::Ipv4Packet;
+use crate::net::tcp::{self, TcpFlags};
+use crate::net::LOCAL_IP;
+use crate::socket::addr::SockAddr;
+use crate::socket::object::{OptBuf, Socket, SocketProto};
+use crate::socket::opts::{
+    self, IPPROTO_TCP, TCP_CORK, TCP_DEFER_ACCEPT, TCP_FASTOPEN, TCP_FASTOPEN_CONNECT, TCP_NODELAY,
+};
+use crate::socket::tcp::TcpSock;
+use std::sync::Arc;
+
+fn set(sk: &Arc<Socket>, name: i32, value: i32) -> Result<(), i32> {
+    opts::setsockopt(sk, IPPROTO_TCP, name, &value.to_ne_bytes())
+}
+
+fn get(sk: &Socket, name: i32) -> i32 {
+    let mut out = OptBuf::new();
+    opts::getsockopt(sk, IPPROTO_TCP, name, &mut out).unwrap();
+    i32::from_ne_bytes(out.bytes[..4].try_into().unwrap())
+}
+
+/// Our data's sequence number, `n` bytes in.
+fn at(flow: &Flow, n: u32) -> u32 {
+    flow.data_start.wrapping_add(n)
+}
+
+/// An open flow and the socket over it, with the cork in.
+fn corked(port: u16) -> (Flow, Arc<Socket>) {
+    let flow = Flow::open(port, 700, false);
+    flow.sent();
+    let sk = Socket::new(2, 1, 6, SocketProto::Tcp(TcpSock::connected(flow.id))).unwrap();
+    assert_eq!(get(&sk, TCP_CORK), 0);
+    set(&sk, TCP_CORK, 1).unwrap();
+    assert_eq!(get(&sk, TCP_CORK), 1);
+    (flow, sk)
+}
+
+#[test]
+fn a_cork_holds_a_short_segment_until_it_is_taken_out() {
+    let _serial = harness::lock(5_000_000);
+    let (flow, sk) = corked(41701);
+    flow.write(300);
+    assert_eq!(data(&flow.sent()), [], "nothing is in flight, and still it waits");
+    flow.write(500);
+    assert_eq!(data(&flow.sent()), [(at(&flow, 0), 700)], "a whole segment goes");
+    set(&sk, TCP_CORK, 0).unwrap();
+    assert_eq!(data(&flow.sent()), [(at(&flow, 700), 100)], "Nagle does not hold it for the 700 in flight");
+    flow.write(50);
+    assert!(flow.sent().is_empty(), "Nagle holds what comes later");
+    flow.ack(at(&flow, 800));
+    assert_eq!(data(&flow.sent()), [(at(&flow, 800), 50)]);
+    flow.ack(at(&flow, 850));
+}
+
+/// What the peer's window has no room for when the cork is taken out goes once
+/// it does, and does not wait until all before it is acknowledged.
+#[test]
+fn a_cork_taken_out_with_the_window_full_lets_go_of_all_it_held() {
+    let _serial = harness::lock(5_005_000);
+    let (mut flow, sk) = corked(41704);
+    flow.set_window(1400);
+    flow.ack(at(&flow, 0));
+    flow.write(1500);
+    assert_eq!(data(&flow.sent()), [(at(&flow, 0), 700), (at(&flow, 700), 700)]);
+    set(&sk, TCP_CORK, 0).unwrap();
+    assert!(flow.sent().is_empty(), "the window is full");
+    flow.ack(at(&flow, 700));
+    assert_eq!(data(&flow.sent()), [(at(&flow, 1400), 100)]);
+    flow.ack(at(&flow, 1500));
+}
+
+#[test]
+fn a_cork_lets_go_after_200_ms_and_for_nodelay_and_a_fin() {
+    let _serial = harness::lock(5_010_000);
+    let (flow, sk) = corked(41702);
+    flow.write(10);
+    harness::advance(199);
+    tcp::run_timers();
+    assert_eq!(data(&flow.sent()), []);
+    harness::advance(1);
+    tcp::run_timers();
+    assert_eq!(data(&flow.sent()), [(at(&flow, 0), 10)]);
+
+    // The next one is held anew, and TCP_NODELAY sends it with the cork in.
+    flow.write(20);
+    assert_eq!(data(&flow.sent()), []);
+    set(&sk, TCP_NODELAY, 1).unwrap();
+    assert_eq!(data(&flow.sent()), [(at(&flow, 10), 20)]);
+    flow.write(30);
+    assert!(flow.sent().is_empty(), "the cork outlasts TCP_NODELAY");
+    tcp::tcp_shutdown(&flow.id, false, true);
+    assert_eq!(data(&flow.sent()), [(at(&flow, 30), 30)]);
+}
+
+/// A listener with the option, and a function that brings one client to it.
+fn deferring(port: u16, seconds: i32) -> Arc<Socket> {
+    let sk = Socket::new(2, 1, 6, SocketProto::Tcp(TcpSock::new())).unwrap();
+    sk.ops().bind(&sk, &SockAddr::Inet { addr: LOCAL_IP, port }).unwrap();
+    set(&sk, TCP_DEFER_ACCEPT, seconds).unwrap();
+    sk.ops().listen(&sk, 8).unwrap();
+    sk
+}
+
+fn deliver(peer_port: u16, port: u16, seq: u32, ack: u32, flags: TcpFlags, payload: &[u8]) {
+    let segment = tcp::build_tcp_packet_with_checksum(
+        PEER_IP, LOCAL_IP, peer_port, port, seq, ack, flags, u16::MAX, payload,
+    );
+    let ip = Ipv4Packet { src_ip: PEER_IP, dst_ip: LOCAL_IP, link: Link::Ethernet, payload: &segment, ttl: 64, tos: 0 };
+    tcp::handle_tcp(&ip, segment.as_slice());
+}
+
+/// The three-way handshake, and the acknowledgment the client sends with data.
+fn arrive(peer_port: u16, port: u16) -> u32 {
+    deliver(peer_port, port, 100, 0, TcpFlags::syn(), &[]);
+    let ack = harness::take_sent(port).pop().expect("a SYN+ACK").seq.wrapping_add(1);
+    deliver(peer_port, port, 101, ack, TcpFlags::ack(), &[]);
+    ack
+}
+
+fn accepted(sk: &Arc<Socket>) -> Option<(Arc<Socket>, u16)> {
+    match sk.ops().accept(sk, true) {
+        Ok((child, SockAddr::Inet { port, .. })) => Some((child, port)),
+        Ok(_) => panic!("an IPv4 peer"),
+        Err(_) => None,
+    }
+}
+
+#[test]
+fn a_deferred_connection_waits_for_data_a_fin_or_its_time() {
+    let _serial = harness::lock(5_020_000);
+    let port = 15401;
+    let sk = deferring(port, 5);
+    assert_eq!(get(&sk, TCP_DEFER_ACCEPT), 7);
+    let silent = arrive(PEER_PORT, port);
+    let speaks = arrive(PEER_PORT + 1, port);
+    let leaves = arrive(PEER_PORT + 2, port);
+    let _ = silent;
+    assert!(accepted(&sk).is_none(), "none has said anything");
+
+    deliver(PEER_PORT + 1, port, 101, speaks, TcpFlags::ack(), b"GET /");
+    let (child, peer) = accepted(&sk).expect("the one with data");
+    assert_eq!((peer, get(&child, TCP_DEFER_ACCEPT)), (PEER_PORT + 1, 0));
+    deliver(PEER_PORT + 2, port, 101, leaves, TcpFlags::fin_ack(), &[]);
+    assert_eq!(accepted(&sk).map(|(_, peer)| peer), Some(PEER_PORT + 2));
+
+    harness::advance(6_999);
+    tcp::run_timers();
+    assert!(accepted(&sk).is_none());
+    harness::advance(1);
+    tcp::run_timers();
+    assert_eq!(accepted(&sk).map(|(_, peer)| peer), Some(PEER_PORT));
+}
+
+#[test]
+fn a_listener_without_the_option_does_not_wait_for_data() {
+    let _serial = harness::lock(5_030_000);
+    let sk = deferring(15402, 0);
+    arrive(PEER_PORT, 15402);
+    assert!(accepted(&sk).is_some());
+}
+
+/// As Linux answers with tcp_fastopen at 0.
+#[test]
+fn fast_open_is_off_and_says_so() {
+    let _serial = harness::lock(5_040_000);
+    let sk = deferring(15403, 0);
+    assert_eq!((set(&sk, TCP_FASTOPEN, 5), get(&sk, TCP_FASTOPEN)), (Ok(()), 5));
+    assert_eq!((set(&sk, TCP_FASTOPEN, 1 << 20), get(&sk, TCP_FASTOPEN)), (Ok(()), 4096));
+    assert_eq!(set(&sk, TCP_FASTOPEN, -1), Err(EINVAL));
+    let flow = Flow::open(41703, 700, false);
+    let connected = Socket::new(2, 1, 6, SocketProto::Tcp(TcpSock::connected(flow.id))).unwrap();
+    assert_eq!(set(&connected, TCP_FASTOPEN, 5), Err(EINVAL));
+    assert_eq!(set(&connected, TCP_FASTOPEN_CONNECT, 1), Err(EOPNOTSUPP));
+}

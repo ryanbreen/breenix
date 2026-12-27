@@ -9,6 +9,7 @@ mod x86_qemu_policy;
 fn main() {
     x86_qemu_policy::require_operator_override();
     let mut qemu = Command::new("qemu-system-x86_64");
+    qemu.args(["-fw_cfg", "name=opt/breenix/launcher,string=qemu-bios"]);
     qemu.arg("-drive");
     qemu.arg(format!("format=raw,file={}", env!("BIOS_IMAGE")));
 
