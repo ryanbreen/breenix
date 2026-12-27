@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Select the accelerator for an ARM64 QEMU launch, preserving TCG profiles, and give a
-machine that has a window on a Mac its sound (docs/devices/sound.md)."""
+machine that has a window on a Mac its sound (docs/devices/sound.md), and its window a name."""
 
 import os
 import platform
@@ -63,6 +63,16 @@ def command(binary, arguments, accelerator, system=None, machine=None):
 SPEAKER = "coreaudio,timer-period=5000,out.frequency=48000,out.buffer-count=2,out.buffer-length=5334"
 
 
+def title(arguments):
+    """The name of the window. A boot that does not say what it tests has its kernel's in it, so
+    that no window looks like the machine that somebody works on."""
+    pairs = list(zip(arguments, arguments[1:]))
+    if "-name" in arguments or not any(pair[0] == "-display" and pair[1] != "none" for pair in pairs):
+        return []
+    kernel = next((Path(value).name for option, value in pairs if option == "-kernel"), "a boot")
+    return ["-name", f"Test: {kernel}".replace(",", ",,")]
+
+
 def sound(binary, arguments, choice=None, system=None):
     """The sound device's options. BREENIX_QEMU_AUDIO names another backend, such as none, or
     wav,path=FILE. A QEMU that has no speaker backend starts without the device."""
@@ -106,7 +116,7 @@ def main():
             accelerator = "tcg" if any(cpu not in ("max", "host") for cpu in cpus) else default_accelerator()
         # First, because the last device has the lowest address, where the kernel looks for its root disk.
         audio = [] if print_profile else sound(arguments[0], arguments[1:], os.environ.get("BREENIX_QEMU_AUDIO"))
-        argv = command(arguments[0], audio + arguments[1:], accelerator)
+        argv = command(arguments[0], audio + title(arguments[1:]) + arguments[1:], accelerator)
         cpu = argv[argv.index("-cpu") + 1] if "-cpu" in argv else "default"
         if print_profile:
             print(f"{accelerator}-{cpu}")

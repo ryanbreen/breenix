@@ -459,6 +459,12 @@ fn init_virtio_mmio() -> usize {
         Err(e) => serial_println!("[drivers] VirtIO sound: {}", e),
     }
 
+    // The host's clipboard, on a machine that shares it (fs::devfs::host_clipboard).
+    match virtio::serial_mmio::init() {
+        Ok(()) => serial_println!("[drivers] VirtIO serial port driver initialized"),
+        Err(e) => serial_println!("[drivers] VirtIO serial port: {}", e),
+    }
+
     serial_println!("[drivers] Driver subsystem initialized (MMIO)");
     device_count
 }

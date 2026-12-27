@@ -124,6 +124,7 @@ fi
 # and this session's serial monitor needs this script's own stdin attached.
 qemu_host_lock_acquire
 python3 "$BREENIX_ROOT/scripts/qemu-arm64.py" qemu-system-aarch64 \
+    -name "Test: interactive boot" \
     -M virt \
     -cpu cortex-a72 \
     -m 512M \

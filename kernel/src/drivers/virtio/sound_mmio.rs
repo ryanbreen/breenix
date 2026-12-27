@@ -8,9 +8,10 @@
 
 use super::barrier;
 use super::mmio::{device_id, VirtioMmioDevice, VIRTIO_MMIO_BASE, VIRTIO_MMIO_COUNT, VIRTIO_MMIO_SIZE};
+use super::small_queue::{attach, offer, take_used, Descriptor, Queue, EMPTY, NEXT, WRITE};
 use crate::arch_impl::aarch64::gic;
 use crate::arch_impl::traits::InterruptController;
-use crate::memory::dma::{bus_of, queue_page_number};
+use crate::memory::dma::bus_of;
 use crate::sound::mixer::{Frame, PERIOD};
 use crate::sync::SpinLock;
 use crate::window::events::now_ns;
@@ -25,7 +26,6 @@ const CONTROL_TIMEOUT_NS: u64 = 2_000_000_000;
 
 const CONTROL: u32 = 0;
 const TRANSMIT: u32 = 2;
-const QUEUE_SIZE: usize = 16;
 /// The periods in the device's hands: 11 ms of sound.
 pub const BUFFERS: usize = 2;
 /// A buffer is three descriptors: the stream, the samples, and the status.
@@ -43,47 +43,6 @@ const CHANNELS: u8 = 2;
 const FORMAT_S16: u8 = 5;
 const RATE_48000: u8 = 7;
 
-const NEXT: u16 = 1;
-const WRITE: u16 = 2;
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct Descriptor {
-    addr: u64,
-    len: u32,
-    flags: u16,
-    next: u16,
-}
-
-#[repr(C)]
-struct Available {
-    flags: u16,
-    idx: u16,
-    ring: [u16; QUEUE_SIZE],
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct UsedElement {
-    id: u32,
-    len: u32,
-}
-
-#[repr(C, align(4096))]
-struct Used {
-    flags: u16,
-    idx: u16,
-    ring: [UsedElement; QUEUE_SIZE],
-}
-
-/// A split virtqueue as the legacy interface lays it out (2.7.2).
-#[repr(C, align(4096))]
-struct Queue {
-    desc: [Descriptor; QUEUE_SIZE],
-    avail: Available,
-    used: Used,
-}
-
 /// All that the device reads and writes.
 #[repr(C)]
 struct Shared {
@@ -99,12 +58,6 @@ struct Shared {
 struct Memory(UnsafeCell<Shared>);
 // SAFETY: only the one `Device` and the device itself touch it.
 unsafe impl Sync for Memory {}
-
-const EMPTY: Queue = Queue {
-    desc: [Descriptor { addr: 0, len: 0, flags: 0, next: 0 }; QUEUE_SIZE],
-    avail: Available { flags: 0, idx: 0, ring: [0; QUEUE_SIZE] },
-    used: Used { flags: 0, idx: 0, ring: [UsedElement { id: 0, len: 0 }; QUEUE_SIZE] },
-};
 
 static MEMORY: Memory = Memory(UnsafeCell::new(Shared {
     control: EMPTY,
@@ -176,69 +129,18 @@ pub fn handle_interrupt() {
     crate::sound::device_event();
 }
 
-/// Hand the device the chain that begins at descriptor `head`.
-fn offer(queue: *mut Queue, head: usize) {
-    // SAFETY: the driver's side of a queue in `MEMORY`, which the caller owns.
-    unsafe {
-        let idx = (*queue).avail.idx;
-        write_volatile(&raw mut (*queue).avail.ring[usize::from(idx) % QUEUE_SIZE], head as u16);
-        barrier::write();
-        write_volatile(&raw mut (*queue).avail.idx, idx.wrapping_add(1));
-    }
-    barrier::full();
-}
-
-/// The head of the next chain the device is done with, after `seen` of them.
-fn take_used(queue: *const Queue, seen: &mut u16) -> Option<usize> {
-    // SAFETY: the device's side of a queue in `MEMORY`, read only.
-    unsafe {
-        if read_volatile(&raw const (*queue).used.idx) == *seen {
-            return None;
-        }
-        // The entry below the index is read after it (2.7.14).
-        barrier::read();
-        let id = read_volatile(&raw const (*queue).used.ring[usize::from(*seen) % QUEUE_SIZE].id);
-        *seen = seen.wrapping_add(1);
-        Some(id as usize)
-    }
-}
-
 impl Device {
     /// Bring the device to its first state, with nothing in its hands.
     pub fn reset(&mut self) -> Result<(), &'static str> {
-        let version = self.mmio.version();
         self.mmio.init(0)?;
         (self.answered, self.returned, self.held, self.asked) = (0, 0, 0, false);
-        if version == 1 {
-            self.mmio.set_guest_page_size(4096);
-        }
         let memory = MEMORY.0.get();
         // SAFETY: the reset device has no queue, and `self` is the one owner.
-        let queues = unsafe {
+        unsafe {
             (*memory).control = EMPTY;
             (*memory).transmit = EMPTY;
-            [(CONTROL, &raw const (*memory).control), (TRANSMIT, &raw const (*memory).transmit)]
-        };
-        for (index, queue) in queues {
-            self.mmio.select_queue(index);
-            if (self.mmio.get_queue_num_max() as usize) < QUEUE_SIZE {
-                return Err("its queues are too short");
-            }
-            self.mmio.set_queue_num(QUEUE_SIZE as u32);
-            // SAFETY: only the addresses of the parts are taken.
-            let [desc, avail, used] = unsafe {
-                [&raw const (*queue).desc as u64, &raw const (*queue).avail as u64, &raw const (*queue).used as u64]
-            }
-            .map(bus_of);
-            if version == 1 {
-                self.mmio.set_queue_align(4096);
-                self.mmio.set_queue_pfn(queue_page_number(desc)?);
-            } else {
-                self.mmio.set_queue_desc(desc);
-                self.mmio.set_queue_avail(avail);
-                self.mmio.set_queue_used(used);
-                self.mmio.set_queue_ready(true);
-            }
+            attach(&self.mmio, CONTROL, &raw const (*memory).control)?;
+            attach(&self.mmio, TRANSMIT, &raw const (*memory).transmit)?;
         }
         self.mmio.driver_ok();
         Ok(())
@@ -355,7 +257,7 @@ impl Device {
     pub fn reclaim(&mut self) -> bool {
         let before = self.held;
         // SAFETY: as in `take_used`.
-        while let Some(head) = take_used(unsafe { &raw const (*MEMORY.0.get()).transmit }, &mut self.returned) {
+        while let Some((head, _)) = take_used(unsafe { &raw const (*MEMORY.0.get()).transmit }, &mut self.returned) {
             self.held &= !(1u8.checked_shl((head / CHAIN) as u32).unwrap_or(0));
         }
         self.held != before

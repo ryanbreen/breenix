@@ -47,6 +47,9 @@ pub enum DeviceType {
     /// /dev/sound - samples to play, mixed with every other program's
     /// (`crate::sound`)
     Sound,
+    /// /dev/host-clipboard - bytes to and from the host, for its clipboard
+    /// (`host_clipboard`)
+    HostClipboard,
     /// /dev/ptmx - pseudo-terminal multiplexor: each open makes a new master
     Ptmx,
     /// /dev/tty0 - the foreground virtual terminal at each operation
@@ -124,6 +127,7 @@ impl DeviceType {
             DeviceType::Rtc => 6,
             DeviceType::Seat => 53,
             DeviceType::Sound => 55,
+            DeviceType::HostClipboard => 56,
             DeviceType::Ptmx => 7,
             DeviceType::Tty0 => 8,
             DeviceType::Vt(n) => 10 + *n as u64,

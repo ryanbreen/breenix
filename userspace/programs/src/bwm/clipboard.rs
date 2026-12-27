@@ -1,6 +1,7 @@
 //! BCLIP001 framing and clipboard state; transport and peer authorization are separate.
 
 pub const MAX_PAYLOAD: usize = 16 * 1024 * 1024;
+pub const GET: u32 = 2;
 const HEADER_LEN: usize = 24;
 const EINVAL: i32 = 22;
 const E2BIG: i32 = 7;
@@ -114,16 +115,44 @@ impl Reply {
 pub struct Store {
     serial: u64,
     payload: Vec<u8>,
+    /// Whether the newest copy is a text that the host still has.
+    outside: bool,
+    /// Whether something was copied here since `take_copied`.
+    copied: bool,
 }
 impl Store {
     pub fn new() -> Self {
         Self {
             serial: 1,
             payload: Vec::new(),
+            outside: false,
+            copied: false,
         }
     }
     pub fn serial(&self) -> u64 {
         self.serial
+    }
+    pub fn outside(&self) -> bool {
+        self.outside
+    }
+    pub fn take_copied(&mut self) -> bool {
+        std::mem::take(&mut self.copied)
+    }
+    pub fn len(&self) -> usize {
+        self.payload.len()
+    }
+    /// Something was copied on the host. What was copied here before is gone.
+    pub fn give_way(&mut self, text: bool) {
+        self.serial = self.serial.saturating_add(1);
+        self.payload = Vec::new();
+        (self.outside, self.copied) = (text, false);
+    }
+    pub fn read(&self) -> Reply {
+        Reply {
+            status: 0,
+            serial: self.serial,
+            payload: self.payload.clone(),
+        }
     }
     pub fn execute(&mut self, request: Request) -> Reply {
         match request.op {
@@ -131,6 +160,7 @@ impl Store {
                 if let Some(serial) = self.serial().checked_add(1) {
                     self.serial = serial;
                     self.payload = request.payload;
+                    (self.outside, self.copied) = (false, true);
                     Reply {
                         status: 0,
                         serial,
@@ -141,11 +171,7 @@ impl Store {
                 }
             }
             1 => Reply::error(-E2BIG, self.serial),
-            2 if request.payload.is_empty() => Reply {
-                status: 0,
-                serial: self.serial,
-                payload: self.payload.clone(),
-            },
+            GET if request.payload.is_empty() => self.read(),
             _ => Reply::error(-EINVAL, self.serial),
         }
     }

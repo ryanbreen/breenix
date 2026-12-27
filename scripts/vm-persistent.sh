@@ -6,6 +6,7 @@
 # vm-persistent.sh qemu build --run-dir DIR [--system-image IMAGE] --operator-account FILE [--fault panic-reboot|watchdog]
 # vm-persistent.sh qemu boot --run-dir DIR --mode console|desktop [--no-display] [--kernel FILE] [--slot current|next]
 #                               [--memory-mib MIB] [--ssh-port PORT] [--collab-port PORT] [--resolution WxH[@SCALE]]
+#                               [--title NAME] [--share-clipboard]
 # vm-persistent.sh qemu promote|rollback --run-dir DIR
 # vm-persistent.sh qemu stage-candidate --run-dir DIR
 # vm-persistent.sh qemu install --run-dir DIR
@@ -20,22 +21,30 @@
 #
 # stop deletes the run. The development VM (scripts/devvm.sh) is marked
 # .breenix-vm-keep instead of .breenix-vm-persistent: it can only be stopped with
-# --keep, only its boots may name their memory, ports, and resolution, and they take
-# no mac-boot lease. --collab-port forwards that host port, bound on 0.0.0.0, to Gus Kit's
-# collaboration port, 7890 (docs/gui/guskit-sharing.md).
+# --keep, only its boots may name their memory, ports, resolution, title, and
+# clipboard, and they take no mac-boot lease. --collab-port forwards that host port,
+# bound on 0.0.0.0, to Gus Kit's collaboration port, 7890 (docs/gui/guskit-sharing.md).
+# --title names its window, and --share-clipboard joins its clipboard with the Mac's
+# (docs/gui/shared-clipboard.md).
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 umask 077
-usage() { echo 'usage: vm-persistent.sh qemu build|boot|fault-boot|reboot|stop|promote|rollback|stage-candidate|install|migrate|check-manifests|cutover|rescue|return|probe-migration|begin-retirement|reclaim-ext2 --run-dir DIR [--operator-account FILE [--system-image IMAGE | --fault panic-reboot|watchdog] | --mode console|desktop [--no-display] [--kernel FILE] [--slot current|next] [--memory-mib MIB] [--ssh-port PORT] [--collab-port PORT] [--resolution WxH[@SCALE]] | --keep | --inject feeder-hang|health-hang | --identity FILE --host-key FILE]' >&2; exit 2; }
+usage() { echo 'usage: vm-persistent.sh qemu build|boot|fault-boot|reboot|stop|promote|rollback|stage-candidate|install|migrate|check-manifests|cutover|rescue|return|probe-migration|begin-retirement|reclaim-ext2 --run-dir DIR [--operator-account FILE [--system-image IMAGE | --fault panic-reboot|watchdog] | --mode console|desktop [--no-display] [--kernel FILE] [--slot current|next] [--memory-mib MIB] [--ssh-port PORT] [--collab-port PORT] [--resolution WxH[@SCALE]] [--title NAME] [--share-clipboard] | --keep | --inject feeder-hang|health-hang | --identity FILE --host-key FILE]' >&2; exit 2; }
 [ "$#" -ge 2 ] && [ "$1" = qemu ] || usage
 op=$2; shift 2
 case "$op" in build|boot|fault-boot|reboot|stop|promote|rollback|stage-candidate|install|migrate|check-manifests|cutover|rescue|return|probe-migration|begin-retirement|reclaim-ext2) ;; *) usage ;; esac
-run= system= account= kernel= mode= fault= inject= slot= identity= host_key= memory= ssh_port= collab_port= resolution= keep=
+run= system= account= kernel= mode= fault= inject= slot= identity= host_key= memory= ssh_port= collab_port= resolution= title= clipboard= keep=
 display_option=()
 while [ "$#" -gt 0 ]; do
     if [ "$1" = --no-display ]; then
         [ "$op" = boot ] && [ "${#display_option[@]}" -eq 0 ] || usage
         display_option=(--no-display)
+        shift
+        continue
+    fi
+    if [ "$1" = --share-clipboard ]; then
+        [ "$op" = boot ] && [ -z "$clipboard" ] || usage
+        clipboard=1
         shift
         continue
     fi
@@ -61,20 +70,24 @@ while [ "$#" -gt 0 ]; do
         --ssh-port) [ -z "$ssh_port" ] || usage; ssh_port=$2 ;;
         --collab-port) [ -z "$collab_port" ] || usage; collab_port=$2 ;;
         --resolution) [ -z "$resolution" ] || usage; resolution=$2 ;;
+        --title) [ -z "$title" ] || usage; title=$2 ;;
         *) usage ;;
     esac
     shift 2
 done
 [ -n "$run" ] || usage
 [ "$op" = probe-migration ] || [ -z "$identity$host_key" ] || usage
-[ "$op" = boot ] || [ -z "$memory$ssh_port$collab_port$resolution" ] || usage
+[ "$op" = boot ] || [ -z "$memory$ssh_port$collab_port$resolution$title" ] || usage
 case "$memory$ssh_port$collab_port" in *[!0-9]*) usage ;; esac
 [ -z "$resolution" ] || [[ "$resolution" =~ ^([0-9]+)x([0-9]+)(@[12])?$ ]] || usage
+case "$title" in *[!a-zA-Z0-9_.:\ -]*) usage ;; esac
 launch_option=()
 [ -z "$memory" ] || launch_option+=(--memory-mib "$memory")
 [ -z "$ssh_port" ] || launch_option+=(--ssh-port "$ssh_port")
 [ -z "$collab_port" ] || launch_option+=(--collab-port "$collab_port")
 [ -z "$resolution" ] || launch_option+=(--resolution "$resolution")
+[ -z "$title" ] || launch_option+=(--title "$title")
+[ -z "$clipboard" ] || launch_option+=(--share-clipboard)
 case "$op" in
     build) [ -z "$inject$slot" ] && [ -n "$account" ] && [ -z "$kernel" ] && [ -z "$mode" ] || usage
            case "$fault" in ""|panic-reboot|watchdog) ;; *) usage ;; esac
@@ -174,7 +187,7 @@ fi
 kept=
 [ ! -f "$run/.breenix-vm-keep" ] || kept=1
 [ -d "$run" ] && [ ! -L "$run" ] && { [ -n "$kept" ] || [ -f "$run/.breenix-vm-persistent" ]; } || { echo 'not a persistent VM run directory' >&2; exit 1; }
-[ -n "$kept" ] || [ -z "$memory$ssh_port$collab_port$resolution$keep" ] || { echo '--memory-mib, --ssh-port, --collab-port, --resolution, and --keep are for the development VM' >&2; exit 2; }
+[ -n "$kept" ] || [ -z "$memory$ssh_port$collab_port$resolution$title$clipboard$keep" ] || { echo '--memory-mib, --ssh-port, --collab-port, --resolution, --title, --share-clipboard, and --keep are for the development VM' >&2; exit 2; }
 if [ -n "$kept" ]; then
     case "$op:$keep" in
         boot:|stop:1) ;;
@@ -466,6 +479,11 @@ case "$cycle_phase" in
         disks=(-device virtio-blk-device,drive=home -drive "if=none,id=home,format=raw,file=$run/home.img,readonly=on"
                -device virtio-blk-device,drive=ext2 -drive "if=none,id=ext2,format=raw,file=$run/system.img,readonly=on") ;;
 esac
+# The Mac's clipboard, over the port that the published SPICE agent protocol names. Before the
+# disks, because the last device has the lowest address, where the kernel looks for its root disk.
+share=()
+[ -z "$clipboard" ] || share=(-chardev qemu-vdagent,id=clipboard,clipboard=on,mouse=off -device virtio-serial-device,max_ports=2
+                              -device virtserialport,chardev=clipboard,name=com.redhat.spice.0)
 action=(-device i6300esb -action watchdog=reset)
 if [ "$op" = fault-boot ] && [ "$fault_kind" = panic-reboot ]; then disks=(); action+=(-action reboot=shutdown); fi
 if [ "$headless" -eq 1 ] && ! python3 -c 'import os, sys; sys.exit(os.getloadavg()[0] > 8)'; then
@@ -492,6 +510,7 @@ set +e
 # ${name[@]+...} keeps an empty array legal under set -u in macOS's own bash 3.2, which a Mac
 # that received the VM from devvm.sh send may be running this with.
 python3 "$ROOT/scripts/qemu-arm64.py" "$qemu" -rtc base=utc -M virt,gic-version=3 -cpu max -m "${memory:-512}" -smp 4 \
+    -name "${title:-Test: persistent VM $op $mode}" ${share[@]+"${share[@]}"} \
     -kernel "$kernel" -fw_cfg "name=opt/breenix/mode,string=$mode" ${slot_args[@]+"${slot_args[@]}"} "${display[@]}" -qmp "unix:$run/qmp.sock,server=on,wait=off" -qmp "unix:$run/events.sock,server=on,wait=off" \
     ${gpu[@]+"${gpu[@]}"} -device virtio-gpu-device -device virtio-keyboard-device -device virtio-tablet-device \
     ${disks[@]+"${disks[@]}"} "${action[@]}" \
