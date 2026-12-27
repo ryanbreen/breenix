@@ -72,8 +72,6 @@ pub struct Shelf {
     /// What the last one that was saved held.
     pub saved: [u8; 32],
     pub asking: Option<(Dialog, Ask)>,
-    /// The template that is to be opened once the drawing here may go.
-    pub wanted: Option<PathBuf>,
 }
 impl Shelf {
     pub fn new(folder: PathBuf) -> Self { Self { folder: Some(folder), ..Self::default() } }

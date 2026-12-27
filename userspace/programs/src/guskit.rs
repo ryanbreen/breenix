@@ -3,7 +3,7 @@ use breengel::{Color, Event, Handled, Surface, Window};
 use libbui::{InputState, Rect, Theme, pointer::Followed, shortcut::Shortcut, widget::menu_bar::{Menu, MenuBar, MenuEvent, MenuItem}};
 use libgfx;
 use libgfx::{bitmap_font, shapes, ttf_font::{self, CachedFont}, surface::Rect as Clip};
-use libbui::widget::{file_browser::Held, file_picker::{FileKind, FilePicker, PickerEvent}, status_line::StatusKind};
+use libbui::widget::{file_browser::Held, file_picker::{FileKind, FilePicker, PickerEvent}, status_line::{StatusKind, StatusLine}};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -23,6 +23,11 @@ use cursors::Cursors;
 #[path = "guskit/sidebar.rs"] mod sidebar;
 #[path = "guskit/group.rs"] mod group;
 use group::Group;
+#[path = "guskit/lines.rs"] mod lines;
+#[path = "guskit/tabs.rs"] mod tabs;
+use tabs::Tabs;
+#[path = "guskit/restore.rs"] mod restore;
+use restore::Load;
 #[path = "guskit/joining.rs"] mod joining;
 use joining::Joining;
 #[path = "guskit/unsaved.rs"] mod unsaved;
@@ -32,7 +37,7 @@ use libbui::widget::{dialog::{replace, Dialog, DialogEvent, Kind}, form::{Form, 
 #[path = "guskit/versions.rs"] mod versions;
 #[path = "guskit/file_io.rs"] mod file_io;
 #[path = "guskit/keeper.rs"] mod keeper;
-use file_io::Over;
+use file_io::{Over, Picture};
 use keeper::Keeper;
 use versions::Seen;
 use canvas::{textures::TEXTURES, History, Point};
@@ -87,8 +92,6 @@ fn chrome() -> &'static look::Look {
 }
 #[path = "guskit/layout.rs"] mod layout;
 use layout::Layout;
-#[path = "guskit/status_row.rs"] mod status_row;
-use status_row::StatusRow;
 #[path = "guskit/panel.rs"] mod panel;
 use panel::{Choice, Panel, Well};
 #[path = "guskit/view.rs"] mod view;
@@ -151,17 +154,22 @@ const FROM_TEMPLATE: u16 = 11;
 const SOUNDS: u16 = 12;
 const SIDEBAR: u16 = 13;
 const SAVE_AS_TEMPLATE: u16 = 14;
+const CLOSE: u16 = 15;
 /// What the status line says after a save, until the drawing changes again.
 const SAVED: &str = "Saved";
 const SAVED_STILL: &str = "Saved as a still picture; a PNG keeps lava and slime moving";
 /// What it says to a save of a drawing that has nothing on it.
 const NOTHING: &str = "There is nothing to save yet. Draw something first";
+/// What it says of a drawing from the last run that is still being read.
+const COMING: &str = "Opening this drawing";
 /// The timer that shows a tooltip once the pointer has rested.
 const TIP: u64 = 2;
 /// The timer that a held press on the track of the sidebar's scroll bar scrolls on by.
 const PEOPLE: u64 = 3;
 /// `SCROLL`, for the sheet of templates.
 const CARDS: u64 = 4;
+/// How often the window asks whether anybody can see it, for the others to know where this user looks.
+const LOOKS: Duration = Duration::from_millis(500);
 
 /// Host Session and Join Session (ruling DEV-650 (4)): the toolkit's dialog around a form, its
 /// fields checked by `session_dialog`'s model.
@@ -281,11 +289,12 @@ struct App {
     picked: bool,
     /// The file the open question is about: Replace is about this one alone.
     seen: Option<(PathBuf, Seen)>,
-    /// The drawing that the open question or picker is about, once somebody else's new one has taken its place here: the
-    /// answer saves that one.
-    before: Option<file_io::Left>,
-    /// Keeps the drawings nobody saved.
-    keeper: Keeper,
+    /// Keeps the drawings nobody saved, and knows which are open, for the next run.
+    keeper: Keeper, book: Option<restore::Book>,
+    /// The open drawings. What is here in the App is of the one in front.
+    tabs: Tabs,
+    /// Whether the window is out of sight, by when that was asked last.
+    hidden: bool, looked: Option<Instant>,
     palette: Option<(u16, Surface)>,
     /// The palette's retained controls, and the choices they show.
     controls: Option<(panel::Controls, Surface)>,
@@ -297,7 +306,7 @@ struct App {
     /// What the Select tool chose, and the things that this user and the others have in hand, as they are there.
     select: Select, hands: Vec<(Id, Thing)>,
     session: Option<collab::Session>,
-    /// The session that is being joined, while the window still has its own drawing.
+    /// The session that is being joined, until its drawing is here and gets a tab.
     joining: Option<Joining>,
     /// Where the others in the session point.
     cursors: Cursors,
@@ -317,7 +326,7 @@ impl App {
             text: None, faces: Faces::default(), font: 0, letters: 3, stroke: None, aim: (0, 0), polygon: None,
             selected_color: None, recent: [[0, 0, 0], [255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 0], [255, 0, 255], [0, 255, 255], [128, 128, 128]], quit: false,
             sheet: None, pictures: sheet::Pictures::default(), confirm: None, panel: Panel::new(&layout), file: None, known: None,
-            message: String::new(), picker: None, picking: Picking::default(), file_io: file_io::State::default(), asking: None, picked: false, seen: None, before: None, keeper: Keeper::default(),
+            message: String::new(), picker: None, picking: Picking::default(), file_io: file_io::State::default(), asking: None, picked: false, seen: None, keeper: Keeper::default(), book: None, tabs: Tabs::default(), hidden: false, looked: None,
             palette: None, controls: None, living: Living::default(), progress: Progress::default(), jiggle: Jiggle::default(), sounds: Sounds::default(),
             select: Select::default(), hands: Vec::new(), session: None, joining: None, cursors: Cursors::default(), tree_stale: true, session_dialog: None, group: None,
         }
@@ -330,6 +339,7 @@ impl App {
         self.view.set_window(part_of(self.layout.view));
         self.panel.lay_out(&self.layout, Theme::active());
         self.lay_out_people();
+        self.lay_out_tabs();
         self.cursors.measure_again();
         let window = self.logical_window();
         if let Some(p) = &mut self.picker { p.set_window(window, Theme::active()); }
@@ -522,93 +532,65 @@ impl App {
     fn canvas(&self) -> &Drawing { self.session.as_ref().map_or_else(|| self.history.canvas(), |s| &s.core.model.canvas) }
     fn undo_depth(&self) -> usize { self.session.as_ref().map_or_else(||self.history.undo_depth(),|s|s.core.model.undo_depth()) }
     /// Undo takes back a polygon's corner before anything on the drawing.
-    fn can_undo(&self) -> bool { self.joining.is_none() && (self.select.changes().is_some() ||!self.can_start_session() || self.polygon.is_some() || self.undo_depth() > 0) }
-    fn redo_depth(&self) -> usize { if self.session.is_some() || self.joining.is_some() {0} else {self.history.redo_depth()} }
+    fn can_undo(&self) -> bool { self.select.changes().is_some() || self.live().is_some() || self.polygon.is_some() || self.undo_depth() > 0 }
+    fn redo_depth(&self) -> usize { if self.session.is_some() {0} else {self.history.redo_depth()} }
     fn status(&self) -> &str {
         let holds = match self.message.as_str() { "" => false, SAVED | SAVED_STILL => !self.dirty(), shelf::SAVED => self.whole().state() == self.pictures.own.saved, _ => true };
         if holds { return &self.message; }
+        if self.is_loading() { return COMING; }
+        if let Some(news) = self.news() { return news; }
         if let Some(joining) = &self.joining { return &joining.status; }
-        self.visit_over().or_else(|| Some(self.session.as_ref()?.core.model.status.as_str())).unwrap_or("")
+        self.session.as_ref().map_or("", |s| s.core.model.status.as_str())
     }
     /// What the status line's text is. A session's own news and work under way are notes; what is
     /// left is the reason something the user asked for did not happen.
     fn status_kind(&self) -> StatusKind {
         match self.status() {
             SAVED | shelf::SAVED => StatusKind::Success,
-            SAVED_STILL | file_io::EARLIER_SAVED | file_io::EARLIER_KEPT | group::KEPT | NOTHING => StatusKind::Note,
-            text if text == CORNERS || self.file_busy() || text != self.message => StatusKind::Note,
+            SAVED_STILL | NOTHING | CORNERS => StatusKind::Note,
+            text if text.ends_with(tabs::YOURS) || self.file_busy() || text != self.message => StatusKind::Note,
             _ => StatusKind::Error,
         }
     }
-    // Keep the ended session’s drawing and status available until another starts.
-    fn can_start_session(&self) -> bool { self.joining.is_none() && self.live().is_none() }
     /// The session, unless it has ended.
     fn live(&self) -> Option<&collab::Session> { self.session.as_ref().filter(|s| s.core.model.state != "disconnected") }
     /// The session that is being joined, else the present or the last one: what the window's tree tells of.
     fn told_session(&self) -> Option<&collab::Session> { self.joining.as_ref().map(|j| &j.session).or(self.session.as_ref()) }
-    /// Whether something new can be begun on the drawing: not once its session has ended, and not while
-    /// another drawing is on its way here.
-    fn takes_strokes(&self) -> bool { self.joining.is_none() && self.session.as_ref().is_none_or(|s| s.core.model.state == "connected") }
+    /// Whether something new can be begun on the drawing: not before it is here. One whose session has ended is this user's
+    /// own from the first thing on that is done to it.
+    fn takes_strokes(&self) -> bool { self.page().load == Load::Done && self.session.as_ref().is_none_or(|s| s.core.model.complete) }
     /// The drawing with what this user did that a session's host has not answered yet: what there is to
     /// save, and to lose.
     fn whole(&self) -> &Drawing { self.session.as_ref().map_or_else(|| self.history.canvas(), |s| s.core.model.whole()) }
-    /// Whether there is work to lose. A drawing without a name that has nothing on it is none.
-    fn dirty(&self) -> bool { self.whole().state() != self.clean && (self.file.is_some() || !self.whole().is_bare()) }
+    /// Whether there is work to lose. A drawing without a name that has nothing on it is none, and another's is not this
+    /// user's to lose.
+    fn dirty(&self) -> bool { self.unsaved_at(self.tabs.front) }
     /// Whether a picker or a dialog lies over the drawing.
     fn covered(&self) -> bool { self.picker.is_some() || self.session_dialog.is_some() || self.sheet.is_some() || self.confirm.is_some() || self.asking.is_some() || self.pictures.own.asking.is_some() }
-    /// Keep the drawing's unsaved state, if it has one: before something takes its place, and while
+    /// Keep a drawing's unsaved state, if it has one: before another comes to the front, and while
     /// it is drawn on once a minute.
-    fn keep(&mut self) {
-        if !self.dirty() { return; }
+    fn keep_at(&mut self, i: usize) {
+        if !self.unsaved_at(i) { return; }
         // Cloning a drawing shares all that is on it.
-        let (image, look) = (self.whole().clone(), self.look_kept());
-        self.keeper.keep(&image, look, self.file.as_deref(), Instant::now());
+        let (id, image, look, file) = (self.tabs.pages[i].id, self.whole_at(i).clone(), self.look_kept_at(i), self.file_at(i).map(Path::to_path_buf));
+        self.keeper.keep(id, &image, look, file.as_deref(), Instant::now());
     }
+    fn keep(&mut self) { self.keep_at(self.tabs.front); }
     /// Where the user looks, as a file has it.
-    fn look_kept(&self) -> file_io::Look { let Sight { at, zoom } = self.sight(); file_io::Look { at, zoom } }
+    fn look_kept(&self) -> file_io::Look { self.look_kept_at(self.tabs.front) }
     /// How far a polygon's clicks reach at this zoom.
     fn polygon_reach(&self) -> Reach { Reach::new(|units| self.view.units(units)) }
-    /// Keep each drawing that somebody in the session cleared for a new one, and the last state of a session that
-    /// ended. What this user has in hand stays with the drawing it was begun on. Returns whether there was a new one.
-    fn keep_session(&mut self) -> bool {
-        let look = self.look_kept();
-        let Some(session) = &mut self.session else { return false };
-        let model = &mut session.core.model;
-        let ended = model.state == "disconnected";
-        let cleared = std::mem::take(&mut model.cleared);
-        let new = !cleared.is_empty();
-        // This window's drawing was the first that somebody else cleared after this user's own last New. With that
-        // New still on its way to the host, nobody has cleared it.
-        let mine = if model.begins() { cleared.len() } else { cleared.iter().rposition(|(by, _)| Some(*by) == model.id).map_or(0, |own| own + 1) };
-        // What somebody else has begun starts in the middle, as one's own does.
-        let begun = !model.begins() && cleared.last().is_some_and(|(by, _)| Some(*by) != model.id);
-        for (i, (_, mut image)) in cleared.into_iter().enumerate() {
-            if i == mine {
-                let (hand, _) = self.let_go(usize::MAX, &image);
-                for op in hand.iter().flatten() { image.act_alone(op); }
-                self.leave_save(&image);
-            }
-            if image.state() != self.clean { self.keeper.keep(&image, look, self.file.as_deref(), Instant::now()); }
-            self.keeper.next_drawing();
-            // The file holds the drawing that was cleared: a save of the new one asks.
-            self.known = None;
-            // The other members are told the name of the drawing that is here now, which has none.
-            if self.group.is_some() { self.file = None; }
-        }
-        if ended { self.keep(); }
-        if begun { self.wait_at_home(); }
-        self.see_first();
-        new
-    }
     /// The minute's copy, and what the last one brought; whether the status line changed.
     fn keep_up(&mut self) -> bool {
-        if self.keeper.due(Instant::now()) { self.keep(); }
+        let now = Instant::now();
+        self.keeper.look(now);
+        for i in 0..self.tabs.pages.len() { if self.keeper.due(self.tabs.pages[i].id, now) { self.keep_at(i); } }
         let Some(why) = self.keeper.poll() else { return false };
         self.message = why;
         true
     }
     fn request_quit(&mut self) {
-        if self.place_all() { self.request(unsaved::Pending::Quit); }
+        if self.place_all() { self.ask(unsaved::Pending::Quit); }
     }
     /// The window in logical units, which a dialog centres itself over.
     fn logical_window(&self) -> Rect {
@@ -617,43 +599,43 @@ impl App {
     }
     /// A point outside the window, in device pixels.
     fn outside(&self) -> (i32, i32) { (-self.layout.scale, -self.layout.scale) }
-    /// Do `pending` now, or first ask about the unsaved changes it would lose.
-    fn request(&mut self, pending: unsaved::Pending) {
+    /// Do `pending` now, or first ask about the unsaved work and the visitors that it would lose.
+    fn ask(&mut self, pending: unsaved::Pending) {
         // One question at a time: a close while one is open, or while the picker it opened
         // names the drawing, is already being answered.
         if self.confirm.is_some() || self.asking.is_some() { return; }
-        if self.visiting() || !self.dirty() { return self.perform(pending); }
+        let goes: Vec<usize> = if pending == unsaved::Pending::Quit { (0..self.tabs.pages.len()).collect() } else { vec![self.tabs.front] };
+        let unsaved: Vec<usize> = goes.iter().copied().filter(|&i| self.unsaved_at(i)).collect();
+        let guests = self.guests_of(&goes);
+        if unsaved.is_empty() && guests.is_none() { return self.perform(pending); }
+        // The question about one drawing is about the one that is seen.
+        if let [i] = unsaved[..] { self.turn_to(i); }
         // The question takes the session form's place, so the dialog shown is the one that
         // takes the keyboard and the pointer.
-        (self.session_dialog, self.sheet) = (None, None);
-        let name = self.file.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
-        self.confirm = Some(unsaved::Question::ask(pending, name.as_deref(), self.logical_window(), Theme::active()));
+        (self.session_dialog, self.sheet, self.picker) = (None, None, None);
+        let file = |i: usize| self.file_at(i).and_then(Path::file_name).map(|n| n.to_string_lossy().into_owned());
+        self.confirm = Some(unsaved::Question::ask(unsaved::About {
+            pending, unsaved: unsaved.iter().map(|&i| (self.tabs.pages[i].id, file(i))).collect(), untitled: unsaved.iter().map(|&i| self.name_at(i)).collect(),
+            guests, returns: self.book.is_some(), window: self.logical_window(), theme: Theme::active(),
+        }));
+    }
+    /// Who else has some of these drawings open, for the question before they close.
+    fn guests_of(&self, pages: &[usize]) -> Option<String> {
+        let open: Vec<usize> = pages.iter().copied().filter(|&i| !self.guests_at(i).is_empty()).collect();
+        let mut names: Vec<String> = Vec::new();
+        for name in open.iter().flat_map(|&i| self.guests_at(i)) { if !names.contains(&name) { names.push(name); } }
+        let has = if names.len() == 1 { "has" } else { "have" };
+        let last = names.pop()?;
+        let who = match &names[..] { [] => last, [one] => format!("{one} and {last}"), more => format!("{}, and {last}", more.join(", ")) };
+        let what = match open[..] { [i] => format!("\u{201c}{}\u{201d}", self.name_at(i)), _ => format!("{} of your drawings", open.len()) };
+        let copies = if open.len() == 1 && has == "has" { "keeps a copy" } else if open.len() == 1 { "keep a copy each" } else if has == "has" { "keeps copies" } else { "keep copies" };
+        Some(format!("{who} {has} {what} open, and {copies}."))
     }
     fn perform(&mut self, pending: unsaved::Pending) {
-        // What another member's drawing has no part in is done to the own one, which has its own question.
-        let own = match pending { unsaved::Pending::Quit | unsaved::Pending::Open | unsaved::Pending::OpenVersion => true, unsaved::Pending::New | unsaved::Pending::Template(_) | unsaved::Pending::Own => !self.visiting(), unsaved::Pending::Join => false };
-        if own && self.is_away() {
-            self.come_back();
-            return self.request(pending);
-        }
-        self.keep();
+        self.keeper.check();
         match pending {
-            unsaved::Pending::Quit => self.quit = true,
-            unsaved::Pending::Open => self.open_picker(false),
-            unsaved::Pending::OpenVersion => {
-                let Some(folder) = self.keeper.folder().map(Path::to_path_buf) else { return };
-                // Before the first copy there is no folder yet; the picker shows it empty.
-                match std::fs::create_dir_all(&folder) {
-                    Ok(()) => self.open_picker_in(false, folder.into_os_string().into_vec()),
-                    Err(e) => self.message = format!("{}: {e}", versions::FOLDER),
-                }
-            }
-            unsaved::Pending::New => self.begin(Vec::new()),
-            unsaved::Pending::Template(i) => { self.faces.load(); let ops = templates::TEMPLATES[i].ops(self.first_view(), &self.faces); self.begin(ops); }
-            unsaved::Pending::Own => if let Some(path) = self.pictures.own.wanted.take() {
-                if self.request_file(file_io::Request::Open(path)) { self.pictures.own.errand = Some(Errand::Open); }
-            },
-            unsaved::Pending::Join => self.session_dialog = Some(SessionDialog::new(session_dialog::Mode::Join, self.logical_window())),
+            unsaved::Pending::Quit => { for i in 0..self.tabs.pages.len() { self.keep_at(i); } self.quit = true; }
+            unsaved::Pending::Close => { self.keep(); self.close_page(self.tabs.front); }
         }
     }
     /// The part of a new drawing that the window shows.
@@ -664,34 +646,24 @@ impl App {
         let (x, y) = view.place(view.window.x, view.window.y);
         Area::new(x, y, w.max(1), h.max(1))
     }
-    /// A new drawing with no name takes the place of the one there is: bare paper, and what `ops` draw on it.
-    fn begin(&mut self, ops: Vec<DrawOp>) {
+    /// A new drawing in a tab: bare paper, and what `ops` draw on it.
+    fn begin(&mut self, ops: &[DrawOp]) {
         let mut drawing = Drawing::default();
-        for op in &ops { drawing.act_alone(op); }
-        self.begin_with(drawing, ops);
+        for op in ops { drawing.act_alone(op); }
+        self.begin_with(drawing);
     }
-    /// A new drawing starts from a template of one's own, in its own size, and all of it shows. A session gets it in parts.
+    /// A new drawing starts from a template of one's own, in its own size, and all of it shows.
     fn begin_own(&mut self, image: Drawing) {
-        let ops = if self.live().is_some() { collab::whole(&image, false) } else { Vec::new() };
-        if self.live().is_some() && ops.is_empty() { self.message = "This template is too large for a session".into(); return; }
         let used = image.used();
-        self.begin_with(image, ops);
+        if !self.begin_with(image) { return; }
         if let Some(used) = used.filter(|_| self.stage.is_none()) { self.view.go_to(used, true); }
     }
-    /// That drawing, which `ops` draw on bare paper, takes the place of the one there is.
-    fn begin_with(&mut self, drawing: Drawing, ops: Vec<DrawOp>) {
-        self.deselect();
-        self.leave_save(&self.whole().clone());
-        // The drawing that a session left behind when it ended is this window's own again.
-        if self.live().is_none() { if let Some(ended) = self.session.take() { (self.history, self.cursors) = (History::new(ended.core.model.whole().clone()), self.fresh_cursors()); } }
+    fn begin_with(&mut self, drawing: Drawing) -> bool {
+        if !self.new_page(true) { return false; }
         // Nobody has drawn on it yet, so there is no work to lose.
         self.clean = drawing.state();
-        if let Some(session) = &mut self.session {
-            session.core.begin(ops);
-        } else { self.history.push(drawing); }
-        self.keeper.next_drawing();
-        self.file = None; self.known = None; self.message.clear();
-        self.look_home();
+        self.history = History::new(drawing);
+        true
     }
     /// What a key or the pointer did in the sheet of templates.
     fn sheet_answer(&mut self, answer: Answer) {
@@ -699,8 +671,11 @@ impl App {
         match answer {
             Answer::Stay => {}
             Answer::Close => self.sheet = None,
-            Answer::Open(i) => { self.sheet = None; self.request(unsaved::Pending::Template(i)); }
-            Answer::Own(i) => if let Some(path) = own.opens(i) { (own.wanted, self.sheet) = (Some(path), None); self.request(unsaved::Pending::Own); },
+            Answer::Open(i) => { self.sheet = None; self.faces.load(); let ops = templates::TEMPLATES[i].ops(self.first_view(), &self.faces); self.begin(&ops); }
+            Answer::Own(i) => if let Some(path) = own.opens(i) {
+                self.sheet = None;
+                if self.request_file(file_io::Request::Open(path)) { self.pictures.own.errand = Some(Errand::Open); }
+            },
             Answer::Rename(i) => own.ask_rename(i, window, theme),
             Answer::Delete(i) => own.ask_delete(i, window, theme),
         }
@@ -732,6 +707,16 @@ impl App {
             unsaved::Step::Dismiss => self.confirm = None,
             unsaved::Step::Proceed(pending) => { self.confirm = None; self.perform(pending); }
             unsaved::Step::Save => self.save(),
+            unsaved::Step::Next(id) => {
+                let there = self.tabs.at(id).is_some_and(|i| self.turn_to(i));
+                let named = self.file.is_some();
+                let step = self.confirm.as_mut().map_or(unsaved::Step::Wait, |q| if there { q.save(named) } else { unsaved::Step::Again });
+                self.step(step);
+            }
+            unsaved::Step::Again => if let Some(q) = self.confirm.take() {
+                self.ask(q.pending);
+                if let Some(now) = &mut self.confirm { now.dialog.set_error(q.dialog.error()); }
+            },
             unsaved::Step::Name => {
                 self.open_picker(true);
                 if self.picker.is_none() {
@@ -747,8 +732,10 @@ impl App {
     fn settle_question(&mut self) -> bool {
         let saving = self.confirm.as_ref().is_some_and(|q| q.phase == unsaved::Phase::Saving);
         if !saving || self.file_busy() || self.asking.is_some() { return false; }
-        let failed = self.dirty().then(|| self.message.clone());
-        let step = self.confirm.as_mut().map_or(unsaved::Step::Wait, |q| q.saved(failed.as_deref().map_or(Ok(()), Err)));
+        let failed = self.dirty().then(|| if matches!(self.message.as_str(), SAVED | SAVED_STILL) { "Somebody drew on it while it was saved".into() } else { self.message.clone() });
+        let mut step = self.confirm.as_mut().map_or(unsaved::Step::Wait, |q| q.saved(failed.as_deref().map_or(Ok(()), Err)));
+        // Somebody can have drawn on one that was saved before the last one was.
+        if step == unsaved::Step::Proceed(unsaved::Pending::Quit) && (0..self.tabs.pages.len()).any(|i| self.unsaved_at(i)) { step = unsaved::Step::Again; }
         self.step(step);
         true
     }
@@ -757,9 +744,10 @@ impl App {
     fn settle(&mut self) -> bool {
         let (read, picked) = (self.poll_file_io(), self.poll_picker());
         let asked = self.settle_question() | self.keep_up();
-        read || picked || asked
+        let book = self.keep_book(Instant::now());
+        read || picked || asked || book
     }
-    fn title(&self) -> String { self.title_among().unwrap_or_else(|| window_title(self.live().map(|s| s.core.model.name.as_str()), self.file.as_deref())) }
+    fn title(&self) -> String { tabs::title(self).unwrap_or_else(|| window_title(self.live().map(|s| s.core.model.name.as_str()), self.file.as_deref())) }
     /// An answer from the topmost dialog: the question about a file there, the unsaved-changes
     /// question, the session form, then one about a template.
     fn answer(&mut self, event: DialogEvent) {
@@ -771,7 +759,7 @@ impl App {
                     // Only a PNG can hold the drawing beside its picture.
                     let path = path.map(|path| if file_io::holds_all(&path) { path } else { path.with_extension("png") });
                     if let Some(q) = &mut self.confirm { q.named(); }
-                    self.save_to(path, over, true);
+                    self.save_to(path, over, Picture::Smaller);
                 }
                 (None, Some(path), replace::REPLACE) => self.replace(path, None),
                 (None, Some(path), replace::KEEP_BOTH) => self.save_named(path, Over::KeepBoth),
@@ -797,15 +785,7 @@ impl App {
         let image = drawing.unwrap_or_else(|| self.whole().clone());
         if let Some(Err(why)) = path.parent().map(std::fs::create_dir_all) { self.message = format!("{}: {why}", shelf::FOLDER); return; }
         // One that is too large for a picture has a smaller one beside it, which its card shows.
-        if self.request_file(file_io::Request::Save { path: Some(path), image: image.clone(), look: self.look_kept(), smaller: true, over, known: None }) { self.pictures.own.errand = Some(Errand::Save(image)); }
-    }
-    /// Another drawing takes the place of the one here, `image`, which a save under way or a question about one was for. The
-    /// save of a template goes on as it is: whichever drawing is open, a taken name is asked about.
-    fn leave_save(&mut self, image: &Drawing) {
-        if self.before.is_none() && (self.asking.is_some() || self.picker.is_some()) {
-            self.before = Some(file_io::Left { image: image.clone(), look: self.look_kept(), file: self.file.clone(), known: self.known });
-        }
-        if !matches!(self.pictures.own.errand, Some(Errand::Save(_))) { self.file_io.leave(); }
+        if self.request_file(file_io::Request::Save { path: Some(path), image: image.clone(), look: self.look_kept(), picture: Picture::Smaller, over, known: None }) { self.pictures.own.errand = Some(Errand::Save(image)); }
     }
     /// The topmost dialog, which alone takes the keyboard and the pointer: the question about a
     /// file there, the unsaved-changes question while it asks (while its save runs, no dialog
@@ -825,27 +805,11 @@ impl App {
         if let Some(q) = self.confirm.as_ref().filter(|q| q.shown()) { q.dialog.draw(fb, theme); }
         if let Some(asking) = &self.asking { asking.dialog.draw(fb, theme); }
     }
-    /// The file's name and what last happened, up to the zoom's control.
-    fn status_row(&self) -> StatusRow {
-        let l = &self.layout;
-        StatusRow::new(l.logical(l.status), 2 * l.grid.step, self.status_kind(), self.status())
-    }
-    /// The file's name as the status row has room for it, in the font and size `draw_label` draws.
-    fn fit_name(&self, font: Option<&mut CachedFont>, size: f32, name: &str, theme: &Theme) -> String {
-        let s = self.layout.scale;
-        let (size, raster) = libbui::text::scaled_font(size, s as u32);
-        let logical = |width: i32| (width + s - 1) / s;
-        let row = self.status_row();
-        match font {
-            Some(font) => row.name(name, "\u{2026}", theme, |text| logical(ttf_font::text_width(font, text, size))),
-            // The bitmap font has no ellipsis.
-            None => row.name(name, "...", theme, |text| logical((text.len() * bitmap_font::metrics_at(raster).char_width) as i32)),
-        }.into_owned()
-    }
-    /// Say what last happened, after a name `name_w` pixels wide.
-    fn draw_status(&self, fb: &mut Surface, name_w: i32, theme: &Theme) {
-        let s = self.layout.scale;
-        self.status_row().draw(fb, (name_w + s - 1) / s, theme);
+    /// Say what last happened, up to the zoom's control.
+    fn draw_status(&self, fb: &mut Surface, theme: &Theme) {
+        let mut line = StatusLine::new(self.layout.logical(self.layout.status));
+        if !self.status().is_empty() { line.show(self.status_kind(), self.status(), 0); }
+        line.draw(fb, theme);
     }
     /// Draw the buttons and the slider on the palette's retained surface.
     fn draw_controls(&self, fb: &mut Surface, theme: &Theme) {
@@ -865,22 +829,23 @@ impl App {
         if action == UNDO && self.select.put_back() { return; }
         // What a menu does is done to the drawing with what is in hand on it, and Undo takes that back.
         if !self.place_all() { return; }
-        // The drawing stays as it is until the host's is here.
-        if self.joining.is_some() && !matches!(action, SAVE | SAVE_AS | QUIT) { return; }
         if matches!(action, SAVE | SAVE_AS | SAVE_AS_TEMPLATE) && !self.can_save() { return; }
         match action {
-            HOST_SESSION if self.can_host() => {
-                self.come_back();
-                self.session_dialog = Some(SessionDialog::new(session_dialog::Mode::Host, self.logical_window()));
+            HOST_SESSION if self.can_host() => self.session_dialog = Some(SessionDialog::new(session_dialog::Mode::Host, self.logical_window())),
+            JOIN_SESSION if self.can_join() => self.session_dialog = Some(SessionDialog::new(session_dialog::Mode::Join, self.logical_window())),
+            OPEN => self.open_picker(false),
+            OPEN_VERSION => {
+                let Some(folder) = self.keeper.folder().map(Path::to_path_buf) else { return };
+                // Before the first copy there is no folder yet; the picker shows it empty.
+                match std::fs::create_dir_all(&folder) {
+                    Ok(()) => self.open_picker_in(false, folder.into_os_string().into_vec()),
+                    Err(e) => self.message = format!("{}: {e}", versions::FOLDER),
+                }
             }
-            // Joining shows the host's drawing in place of this one, so it asks first.
-            JOIN_SESSION if self.can_join() => self.request(unsaved::Pending::Join),
-            OPEN | OPEN_VERSION if self.session.is_some() && self.group.is_none() => self.message = "Open an image before starting a session".into(),
-            OPEN => self.request(unsaved::Pending::Open),
-            OPEN_VERSION => self.request(unsaved::Pending::OpenVersion),
             SAVE_AS => self.open_picker(true),
             SAVE => self.save(),
-            NEW => self.request(unsaved::Pending::New),
+            NEW => { self.new_page(false); }
+            CLOSE => self.request_close(self.tabs.front),
             FROM_TEMPLATE => {
                 self.faces.load();
                 self.pictures.own.refresh();
@@ -916,50 +881,55 @@ impl App {
                 group.door.listen(Instant::now());
                 if group.door.listens() && group.door.port() == port {
                     group.door.open = true;
+                    self.tabs.hosted = Some(self.page().id);
                     self.share(Some(&name));
                     return Ok(());
                 }
-                self.close_session();
             }
+            // One that the members have open has a session, which they leave with a copy each. One whose session has ended
+            // is this user's own.
+            self.leave_page(self.tabs.front);
             let session = collab::Session::host(address, port, &name, self.canvas().clone())?;
-            self.attach_session(session, true);
+            // The things have other numbers from now on.
+            self.deselect();
+            (self.session, self.tabs.hosted) = (Some(session), Some(self.page().id));
+            self.cursors = self.fresh_cursors();
         } else {
             self.joining = Some(Joining::new(collab::Session::join(address, port, &name)?, Instant::now()));
         }
         Ok(())
     }
-    /// Take the join on: the host's drawing takes this one's place once all of it is here, and a join that
+    /// Take the join on: the host's drawing gets a tab once all of it is here, and a join that
     /// fails leaves the window as it was and says why. Returns whether the window changed.
     fn join_on(&mut self, now: Instant) -> bool {
-        // A question, a picker, or a save is about the drawing that is here.
+        // A question, a picker, or a save is about the drawing that is in front.
         let taken = self.covered() || self.file_busy();
         let Some(joining) = &mut self.joining else { return false };
         match joining.step(now) {
             joining::Step::Joined if !taken => {
-                if let Some(Joining { session, .. }) = self.joining.take() { self.attach_session(session, false); }
+                // A text that a session does not take stays in hand, and the other drawing waits.
+                if !self.place_all() { return false; }
+                let Some(joining) = self.joining.take() else { return false };
+                self.new_page(true);
+                self.show_joined(joining);
             }
-            joining::Step::Failed(why) => { self.joining = None; self.message = why; if let Some(group) = &mut self.group { group.stay(); } }
+            joining::Step::Failed(why) => { self.leave_join(); self.joining = None; self.message = why; }
             _ => return false,
         }
         true
     }
-    /// Show the session that started. A joined drawing is the host's, not the file this window
-    /// had open, so no later Save writes the host's drawing over that file.
-    fn attach_session(&mut self, session: collab::Session, host: bool) {
-        // The things have other numbers from now on.
-        self.deselect();
-        if !host {
-            self.keep();
-            self.keeper.next_drawing();
-            if self.group.is_some() { self.put_aside(); self.arrived(); }
-            self.file = None;
-            self.known = None;
-            let model = &session.core.model;
-            // On an empty drawing nobody has any work to lose.
-            if model.canvas.is_empty() { self.clean = model.canvas.state(); }
-            // The view begins where the host looks.
-            if self.stage.is_some() { self.look_home(); } else { self.look_from(model.sight); }
+    /// The host's drawing is here, for the new tab in front.
+    fn show_joined(&mut self, Joining { session, visit, .. }: Joining) {
+        let model = &session.core.model;
+        if visit.is_none() {
+            let host = model.peers.get(&0).map_or("Somebody", |name| name.as_str());
+            self.page_mut().name = group::plain(&format!("{host}\u{2019}s drawing"));
         }
+        // On an empty drawing nobody has any work to lose.
+        if model.canvas.is_empty() { self.clean = model.canvas.state(); }
+        // The view begins where the host looks.
+        if self.stage.is_some() { self.look_home(); } else { self.look_from(model.sight); }
+        self.page_mut().visit = visit;
         self.session = Some(session); self.cursors = self.fresh_cursors(); self.session_dialog = None; self.message.clear();
     }
     fn file_busy(&self) -> bool { self.file_io.busy() }
@@ -970,17 +940,12 @@ impl App {
         self.message = queued.map_or_else(|e| e, Into::into);
         taken
     }
-    fn open_file(&mut self, path: PathBuf) { self.request_file(file_io::Request::Open(path)); }
-    fn save_to(&mut self, path: Option<PathBuf>, over: Over, smaller: bool) {
-        if let Some(left) = self.before.take() { return self.save_left(left, path, over, smaller); }
+    /// Open a file in a tab, or go to the one that has it.
+    fn open_file(&mut self, path: PathBuf) { if !self.show_file(&path) { self.request_file(file_io::Request::Open(path)); } }
+    fn save_to(&mut self, path: Option<PathBuf>, over: Over, picture: Picture) {
         let known = self.known.filter(|_| path == self.file);
-        self.request_file(file_io::Request::Save { path, image: self.whole().clone(), look: self.look_kept(), smaller, over, known });
-    }
-    /// Save the drawing that was here when the question came. The one that is here now stays without a file.
-    fn save_left(&mut self, left: file_io::Left, path: Option<PathBuf>, over: Over, smaller: bool) {
-        let file_io::Left { image, look, file, known } = left;
-        let known = known.filter(|_| path == file);
-        if self.request_file(file_io::Request::Save { path, image, look, smaller, over, known }) { self.file_io.leave(); }
+        self.tabs.saves = self.page().id;
+        self.request_file(file_io::Request::Save { path, image: self.whole().clone(), look: self.look_kept(), picture, over, known });
     }
     /// Whether there is anything to save; the status line says so if not.
     fn can_save(&mut self) -> bool {
@@ -990,13 +955,13 @@ impl App {
     }
     fn save(&mut self) {
         self.picked = false;
-        self.save_to(self.file.clone(), Over::Ask, false);
+        self.save_to(self.file.clone(), Over::Ask, Picture::Whole);
     }
     /// Save to the name the picker or a question's answer gave, for the unsaved-changes question
     /// when that asked.
     fn save_named(&mut self, path: PathBuf, over: Over) {
         if let Some(q) = &mut self.confirm { q.named(); }
-        self.save_to(Some(path), over, false);
+        self.save_to(Some(path), over, Picture::Whole);
     }
     /// The user agreed to replace the file at `path`: the one the save found there, or else the one
     /// the picker's listing showed.
@@ -1007,7 +972,6 @@ impl App {
     }
     /// The unsaved-changes question comes back if the save it asked for got no name.
     fn unnamed(&mut self) {
-        self.before = None;
         let step = self.confirm.as_mut().map_or(unsaved::Step::Wait, |q| q.naming_cancelled());
         self.step(step);
     }
@@ -1041,14 +1005,17 @@ impl App {
     }
     fn apply_drawing_result(&mut self, result: Result<file_io::Completion, String>) {
         match result {
-            Ok(file_io::Completion::Saved { path, clean, known, still }) => { self.clean = clean; self.file = Some(path); self.known = Some(known); self.message = if still { SAVED_STILL } else { SAVED }.into(); }
+            Ok(file_io::Completion::Saved { path, clean, known, still }) => {
+                let Some(i) = self.tabs.at(self.tabs.saves) else { return };
+                self.has_saved(i, path, clean, known);
+                self.set_message(i, if still { SAVED_STILL } else { SAVED }.into());
+                // It can have gone over the copy of another drawing.
+                self.keeper.check();
+            }
             Ok(file_io::Completion::Opened { path, image, look, known }) => {
-                self.deselect();
-                self.keep();
-                self.keeper.next_drawing();
-                self.close_session();
+                if !self.new_page(true) { return; }
                 let used = image.used();
-                self.clean = image.state(); self.history.push(image);
+                self.clean = image.state(); self.history = History::new(image);
                 self.file = Some(path); self.known = Some(known); self.message.clear();
                 // A drawing opens as its user looked at it, and a picture from elsewhere with its middle in the view.
                 match (look, used) {
@@ -1058,15 +1025,12 @@ impl App {
                     (None, None) => self.look_home(),
                 }
             }
-            Ok(file_io::Completion::TooLarge { path, over, size, of, left }) => {
-                if left { self.before = Some(*of); }
+            Ok(file_io::Completion::TooLarge { path, over, size }) => {
                 if let Some(q) = &mut self.confirm { q.renaming(); }
                 self.message.clear();
                 self.asking = Some(Asking { dialog: Asking::too_large(size, self.logical_window()), path, large: Some(over) });
             }
             Ok(file_io::Completion::Exists { path, seen }) => self.ask_replace(path, seen),
-            // The drawing that is here now has no file by it.
-            Ok(file_io::Completion::Earlier(what)) => self.message = what.into(),
             Err(e) => self.message = e,
         }
     }
@@ -1095,7 +1059,8 @@ impl App {
         let places = breengel::folders::places(&home);
         let (window, theme) = (self.logical_window(), Theme::active());
         self.picker = Some(if save_as {
-            let name = self.file.as_deref().and_then(Path::file_name).map_or_else(|| b"Untitled.png".to_vec(), |n| n.as_bytes().to_vec());
+            let name = self.file.as_deref().and_then(Path::file_name).map(|n| n.as_bytes().to_vec())
+                .or_else(|| versions::file_name(&self.name_at(self.tabs.front), ".png").map(String::into_bytes)).unwrap_or_else(|| b"Untitled.png".to_vec());
             FilePicker::save(window, "Save As", places, &home, &start, save_kinds(), &name, theme)
         } else {
             FilePicker::open(window, places, &home, &start, image_kinds(), theme)
@@ -1120,7 +1085,7 @@ impl App {
         if !versions::is_folder(&folder) { self.picking.last = Some(folder.into_os_string().into_vec()); }
         self.picked = true;
         match event {
-            PickerEvent::Open(p) => { self.before = None; self.open_file(path(p)); }
+            PickerEvent::Open(p) => self.open_file(path(p)),
             PickerEvent::Save(p) => self.save_named(path(p), Over::Ask),
             PickerEvent::Replace(p) => {
                 let (dir, name) = libbui::widget::file_browser::path::split(&p);
@@ -1235,6 +1200,7 @@ impl App {
     fn put(&mut self, ops: Vec<DrawOp>) {
         if ops.is_empty() { return; }
         self.hear_put();
+        self.own_again();
         if let Some(session) = &mut self.session { return session.core.submit_stroke(ops); }
         let mut image = self.canvas().clone();
         for op in &ops { image.act_alone(op); }
@@ -1252,12 +1218,10 @@ impl App {
     }
     /// Take what is in hand out of it, each thing as what draws it: a stroke whose button is still down, a
     /// polygon that is not closed, a change of a thing on `drawing`, and a text. Returns with them whether that is
-    /// all: a text of more than `most` bytes stays in hand, and the status line says why. All that ends an edit goes through here, for
-    /// the drawing (`place_all`) or for the one that somebody's New took away (`keep_session`), which is sent
-    /// to nobody and takes a text of any size.
-    fn let_go(&mut self, most: usize, drawing: &Drawing) -> (Vec<Vec<DrawOp>>, bool) {
+    /// all: a text of more bytes than a session takes stays in hand, and the status line says why.
+    fn let_go(&mut self, drawing: &Drawing) -> (Vec<Vec<DrawOp>>, bool) {
         let mut hand = vec![self.take_stroke(), self.take_polygon(), self.take_change(drawing)];
-        let text = self.text.as_ref().map_or(Ok(Vec::new()), |text| text.ops(self.paint(), most));
+        let text = self.text.as_ref().map_or(Ok(Vec::new()), |text| text.ops(self.paint(), text::SENT));
         match text {
             Ok(ops) => { self.text = None; hand.push(ops); (hand, true) }
             Err(why) => { self.message = why.into(); (hand, false) }
@@ -1266,7 +1230,7 @@ impl App {
     /// What is in hand becomes a part of the drawing. Returns false if a text cannot; what was asked for
     /// must not go on without it.
     fn place_all(&mut self) -> bool {
-        let (hand, all) = self.let_go(text::SENT, &self.whole().clone());
+        let (hand, all) = self.let_go(&self.whole().clone());
         for ops in hand { self.put(ops); }
         all
     }
@@ -1413,7 +1377,7 @@ fn menu_among(members: bool) -> MenuBar {
     if members { view.extend([MenuItem::separator(), MenuItem::new(b"Sidebar", SIDEBAR, Shortcut::NONE)]); }
     let view = [Menu { label: b"View", items: view }];
     let menus = vec![
-        Menu { label: b"File", items: vec![MenuItem::new(b"New", NEW, Shortcut::cmd(b'N')), MenuItem::new(b"New from Template...", FROM_TEMPLATE, Shortcut::cmd_shift(b'N')), MenuItem::new(b"Open...", OPEN, Shortcut::cmd(b'O')), MenuItem::new(b"Open Version...", OPEN_VERSION, Shortcut::cmd_shift(b'O')), MenuItem::new(b"Save", SAVE, Shortcut::cmd(b'S')), MenuItem::new(b"Save As...", SAVE_AS, Shortcut::cmd_shift(b'S')), MenuItem::new(b"Save as Template...", SAVE_AS_TEMPLATE, Shortcut::NONE), MenuItem::separator(), MenuItem::new(b"Close Window", QUIT, Shortcut::cmd(b'W')), MenuItem::new(b"Quit", QUIT, Shortcut::cmd(b'Q'))] },
+        Menu { label: b"File", items: vec![MenuItem::new(b"New", NEW, Shortcut::cmd(b'N')), MenuItem::new(b"New from Template...", FROM_TEMPLATE, Shortcut::cmd_shift(b'N')), MenuItem::new(b"Open...", OPEN, Shortcut::cmd(b'O')), MenuItem::new(b"Open Version...", OPEN_VERSION, Shortcut::cmd_shift(b'O')), MenuItem::new(b"Save", SAVE, Shortcut::cmd(b'S')), MenuItem::new(b"Save As...", SAVE_AS, Shortcut::cmd_shift(b'S')), MenuItem::new(b"Save as Template...", SAVE_AS_TEMPLATE, Shortcut::NONE), MenuItem::separator(), MenuItem::new(b"Close Drawing", CLOSE, Shortcut::cmd(b'W')), MenuItem::new(b"Quit", QUIT, Shortcut::cmd(b'Q'))] },
         Menu { label: b"Session", items: vec![MenuItem::new(b"Host Session...", HOST_SESSION, Shortcut::NONE), MenuItem::new(b"Join Session...", JOIN_SESSION, Shortcut::NONE)] },
         Menu { label: b"Edit", items: vec![MenuItem::disabled(b"Undo", UNDO, Shortcut::cmd(b'Z')), MenuItem::disabled(b"Redo", REDO, Shortcut::cmd_shift(b'Z')), MenuItem::separator(), MenuItem::new(b"Sounds", SOUNDS, Shortcut::NONE)] },
     ];
@@ -1506,6 +1470,7 @@ fn publish(win: &mut Window, app: &App, menu: &MenuBar, font_size: f32) {
         children.extend(p.tree_nodes(key, Some("root"), logical).into_iter().map(scaled));
     }
     children.extend(app.people_nodes().into_iter().map(scaled));
+    children.extend(app.tab_nodes().into_iter().map(scaled));
     children.extend(app.sheet_nodes());
     if let Some(dialog) = &app.session_dialog { children.extend(dialog.nodes(&app.message, app.logical_window(), l.scale)); }
     if let Some(q) = app.confirm.as_ref().filter(|q| q.shown()) { children.extend(node::dialog(q.dialog.tree_nodes("confirm", Some("root"), app.logical_window()), "confirm", &[], serde_json::json!({"error": q.dialog.error()}), l.scale)); }
@@ -1579,6 +1544,7 @@ fn handle(app: &mut App, menu: &mut MenuBar, delivered: &breengel::Delivered) ->
             }
             // An open menu takes the keys, so Escape closes it before it closes the colour picker.
             else if menu.is_open() { if let MenuEvent::Activated(action) = delivered.event.key_input().map_or(MenuEvent::None, |input| menu.key(&input)) { let middle = app.outside(); if !app.look_about(action, middle) { app.command(action); } } }
+            else if delivered.event.key_input().is_some_and(|input| app.tab_key(&input)) {}
             else if delivered.event.key_input().is_some_and(|input| app.panel.key(&input)) {}
             else if delivered.event.key_input().is_some_and(|input| app.polygon_key(&input) || app.select_key(&input)) {
                 if matches!(keycode, breengel::keys::UP | breengel::keys::DOWN | breengel::keys::LEFT | breengel::keys::RIGHT) { app.select.arrow = keycode; }
@@ -1739,7 +1705,7 @@ fn deliver(app: &mut App, menu: &mut MenuBar, delivered: &breengel::Delivered, r
         Event::PointerLeave { .. } if !app.panel.down => app.pointed = app.outside(),
         _ => {}
     }
-    if let Some(handled) = group::pointer(app, menu, delivered, redraw) { return handled; }
+    if let Some(handled) = group::pointer(app, menu, delivered, redraw).or_else(|| tabs::pointer(app, menu, delivered, redraw)) { return handled; }
     let changed = match delivered.event {
         Event::Timer { id: TIP, .. } => {
             let shows = change_panel(app, redraw, |p| { p.tooltip.tick(delivered.time_ns / 1_000_000); });
@@ -1835,13 +1801,21 @@ fn main() {
     let layout = Group::layout(group.as_ref(), scale, window_width, window_height);
     let mut app = App::new(layout, (window_width, window_height));
     app.stage = options.explicit_canvas.then_some((options.width as i32, options.height as i32));
-    app.file = options.file.map(PathBuf::from);
-    (app.sounds, app.keeper, app.group) = (Sounds::new(home.clone()), Keeper::new(home.join(versions::FOLDER)), group);
+    (app.sounds, app.keeper) = (Sounds::new(home.clone()), Keeper::new(home.join(versions::FOLDER)));
+    app.have_group(group);
+    app.lay_out_tabs();
     // The folder is looked into now, for the sheet to have its cards from the first time on.
     app.pictures.own = shelf::Shelf::new(home.join(shelf::FOLDER));
     app.pictures.own.refresh();
     app.look_home();
-    if let Some(path) = app.file.clone() { if path.exists() { app.apply_file_result(file_io::Request::Open(path).run()); } }
+    // What was open the last time is open again, unless this run is for one drawing alone.
+    if !options.explicit_canvas && options.session.is_none() {
+        app.book = restore::Book::of(&home);
+        app.open_again();
+    }
+    if let Some(path) = options.file.map(PathBuf::from) {
+        if path.exists() { if !app.show_file(&path) { app.apply_file_result(file_io::Request::Open(path).run()); } } else if app.new_page(true) { app.file = Some(path); }
+    }
     if let Some(session)=options.session {
         let port = session.2;
         app.start_session(session).unwrap_or_else(|e| {eprintln!("Gus Kit: {}", session_trouble(port, e));std::process::exit(1)});
@@ -1872,10 +1846,11 @@ fn main() {
         // Its menus stay inside the client however the window is sized.
         menu.set_area(window);
         if app.settle() | app.fill_sheet() { app.tree_stale = true; invalidate(&mut app, &mut redraw, None); }
+        // The drawing in front can be another one now, and so can what the tabs say.
+        if let Some(part) = app.follow_tabs() { invalidate(&mut app, &mut redraw, Some(part)); }
         retitle(&mut title, app.title(), win.id(), libbreenix::window::set_title)
             .unwrap_or_else(|e| { eprintln!("Gus Kit title: {e}"); std::process::exit(1) });
         menu.set_enabled(HOST_SESSION, app.can_host()); menu.set_enabled(JOIN_SESSION, app.can_join());
-        for action in [NEW, FROM_TEMPLATE, OPEN, OPEN_VERSION, SAVE_AS_TEMPLATE] { menu.set_enabled(action, app.joining.is_none()); }
         menu.set_enabled(UNDO, app.can_undo()); menu.set_enabled(REDO, app.redo_depth() > 0);
         // The view goes on, and the others' pointers stay on the drawing with it.
         let now = Instant::now();
@@ -1905,10 +1880,10 @@ fn main() {
         let mut pointer_motion = false;
         let mut reload_font = false;
         let mut resize = None;
-        let collaborating=!app.can_start_session();
+        let connected = app.has_sockets();
         // A folder being read or made, a file being read or saved, or a sheet with pictures to draw wakes
         // the loop soon to show it.
-        let working = app.file_busy() || app.pictures.own.working() || app.sheet.as_ref().is_some_and(|sheet| !app.pictures.ready(sheet.picture_size(app.layout.scale))) || app.picker.as_ref().is_some_and(FilePicker::loading);
+        let working = app.file_busy() || app.reads_again() || app.pictures.own.working() || app.sheet.as_ref().is_some_and(|sheet| !app.pictures.ready(sheet.picture_size(app.layout.scale))) || app.picker.as_ref().is_some_and(FilePicker::loading);
         let wait = Duration::from_millis(if working { 16 } else { 100 });
         let now = Instant::now();
         // The first frame with something that moves has drawn it by now.
@@ -1918,11 +1893,9 @@ fn main() {
         let wait = app.cursors.wake(now).into_iter().chain(next).chain(wobble).chain(behind).chain(app.go_wake(now)).fold(wait, Duration::min);
         let wait_ns = wait.as_nanos() as u64;
         // One wait for this window's events, the session's sockets, and the next thing due.
-        let mut waits = (collaborating || app.group.is_some()).then(|| {
+        let mut waits = connected.then(|| {
             let events = events.get_or_insert_with(|| win.event_fd().unwrap_or_else(|e| { eprintln!("Gus Kit events: {e}"); std::process::exit(1) })).fd();
-            let mut waits = app.others_wait(events);
-            if let Some(session) = app.told_session().filter(|_| collaborating) { waits.extend(session.waits(events)); }
-            waits
+            app.waits(events)
         });
         let mut dispatch = |delivered: &breengel::Delivered| {
             pointer_motion |= matches!(delivered.event, Event::MouseMove { .. });
@@ -1965,24 +1938,32 @@ fn main() {
             let (width, height) = app.window;
             app.resize_view(width, height);
         }
+        // The others' turn, once what this user draws and points at can leave with it.
+        let now = Instant::now();
+        if app.group.is_some() && app.looked.is_none_or(|at| now.duration_since(at) >= LOOKS) { (app.hidden, app.looked) = (win.hidden(), Some(now)); }
+        app.tell(now, app.pointed, menu.is_open());
+        let sight = app.sight();
+        let said = app.session.as_mut().map(|session| { session.core.look(sight); session.core.model.status.clone() });
+        app.attend(now);
+        app.converse(now);
+        if app.mind_the_rest(now) | app.end_visits(now) { app.bring_up(); invalidate(&mut app, &mut redraw, None); }
         if let Some(joining) = &mut app.joining {
             let status = joining.status.clone();
             joining.session.poll(0);
             if app.join_on(Instant::now()) { invalidate(&mut app, &mut redraw, None); }
             else if app.joining.as_ref().is_some_and(|j| j.status != status) { let part = app.content_damage(); invalidate(&mut app, &mut redraw, Some(part)); }
         }
-        if app.attend(Instant::now()) { let part = app.people_damage(); if part.is_some() { invalidate(&mut app, &mut redraw, part); } }
+        if app.follow_people() { let part = app.people_damage(); if part.is_some() { invalidate(&mut app, &mut redraw, part); } }
         let mut session_changed = false;
-        // Before the session's turn, so that what this user draws and points at leaves with it.
-        app.tell(Instant::now(), app.pointed, menu.is_open());
-        let sight = app.sight();
+        let mut ended = false;
         if let Some(session)=&mut app.session {
-            session.core.look(sight);
-            let status=session.core.model.status.clone();
-            session_changed = session.poll(0);
-            if session.core.model.status != status { app.message.clear(); }
+            session.poll(0);
+            session_changed = session.news();
+            ended = session_changed && session.core.model.state == "disconnected";
+            if said.is_some_and(|said| said != session.core.model.status) { app.message.clear(); }
         }
-        if collaborating && app.keep_session() { invalidate(&mut app, &mut redraw, None); }
+        // The last state of a drawing that somebody else hosted.
+        if ended { app.keep(); }
         if session_changed {
             app.bring_up();
             let delta = if menu.is_open() || app.covered() { None }
@@ -1998,7 +1979,13 @@ fn main() {
         }
         if count != 0 && !redraw { let _ = win.commit_no_change(); }
     }
+    // The others hear of it first, for a copy can take a while.
+    app.hear_out(0..app.tabs.pages.len());
+    // What came until now is on a drawing that others had open, too.
+    for i in 0..app.tabs.pages.len() { app.leave_page(i); app.keep_at(i); }
+    if let Some(group) = &mut app.group { group.lines.finish(); }
     if let Err(why) = app.keeper.finish() { eprintln!("Gus Kit: {why}"); }
+    app.close_book();
 }
 
 #[cfg(test)]
@@ -2345,17 +2332,14 @@ mod tests {
         sync(&mut app, &mut host);
         assert_eq!((app.canvas().digest(), host.model.canvas.digest(), app.dirty()), (first, first, false));
 
-        // A close asks about one, and the end of the session leaves it in the drawing.
+        // A close, which asks nothing about another's drawing, places one, and the end of the session leaves it there.
         let second = write(&mut app, &mut pointer, 160);
         app.request_quit();
-        assert!(!app.quit && app.confirm.is_some());
-        app.step(unsaved::Step::Dismiss);
+        assert!(std::mem::take(&mut app.quit) && app.confirm.is_none() && app.text.is_none());
         app.session.as_mut().unwrap().core.closed(1, "disconnected");
         assert_eq!(app.canvas().digest(), second);
-        // So does one that was being written when the session ended.
+        // What it left is this user's own, to write on and to save.
         pointer.click(&mut app, at(40, 260));
-        assert!(app.text.is_none(), "nobody writes on an ended session's drawing");
-        app.text = Text::new((40, 260), WIDE, &app.faces, 0, 3);
         pointer.key(&mut app, 35, "h", Modifiers::default());
         let third = app.picture().digest();
         pointer.key(&mut app, 31, "s", Modifiers { logo: true, ..Modifiers::default() });
@@ -2379,39 +2363,6 @@ mod tests {
         app.request_quit();
         app.choose(Choice::Tool(1));
         assert!(app.text.is_some() && !app.quit && app.tool == TEXT);
-    }
-    /// One that is too much to send stays with the old drawing too when somebody else begins a new one, and
-    /// no later choice paints it there.
-    #[test]
-    fn another_s_new_keeps_a_text_that_is_too_much_with_the_old_drawing() {
-        let dir = std::env::temp_dir().join(format!("guskit-much-text-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let (mut app, _) = writing_app();
-        app.keeper = Keeper::new(dir.clone());
-        let mut host = joined(&mut app);
-        (app.font, app.letters) = (6, 7);
-        let mut text = Text::new((0, 0), 3000, &app.faces, app.font, app.letters).unwrap();
-        text.type_in(&"MW@g&".repeat(100), &app.faces);
-        assert!(text.ops(app.paint(), text::SENT).is_err());
-        let mut old = app.canvas().clone();
-        for op in text.ops(app.paint(), usize::MAX).unwrap() { old.act_alone(&op); }
-        app.text = Some(text);
-        host.submit(DrawOp::Clear);
-        exchange(&mut app, &mut host);
-        app.keep_session();
-        // A smaller size would let it through.
-        app.choose(Choice::Letters(0));
-        app.choose(Choice::Tool(1));
-        exchange(&mut app, &mut host);
-        assert!(app.text.is_none() && app.canvas().is_empty() && host.model.canvas.is_empty());
-        app.keeper.finish().unwrap();
-        let kept: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).collect();
-        assert_eq!(kept.len(), 1);
-        let image = libimg::png::decode(&std::fs::read(&kept[0]).unwrap()).unwrap();
-        let all = old.part(old.used().unwrap());
-        assert_eq!((image.width as usize, image.height as usize), all.dimensions());
-        assert!(image.pixels.chunks_exact(4).map(|p| [p[2], p[1], p[0]]).eq(all.pixels().chunks_exact(3).map(|p| [p[0], p[1], p[2]])));
-        std::fs::remove_dir_all(dir).unwrap();
     }
     /// An app with the Polygon tool in a red pen five pixels wide, and three corners clicked, the pointer
     /// at a fourth place.
@@ -2545,8 +2496,6 @@ mod tests {
         pointer.key(&mut app, 25, "p", Modifiers::default());
         assert!(app.selected().is_none() && app.marks_bounds().is_none());
     }
-    /// The window has nothing unsaved, as after a save.
-    fn as_saved(app: &mut App) { app.clean = app.whole().state(); }
     /// A shape that went behind a larger one is on the drawing, though no pixel shows it: without it, there is something
     /// to save, and the file that is saved then does not have it.
     #[test]
@@ -2825,57 +2774,41 @@ mod tests {
         pointer.key(&mut app, 25, "p", Modifiers::default());
         let paint = |app: &mut App, pointer: &mut Pointer| for (pressed, x) in [(true, 20), (false, 60)] { pointer.button(app, pressed, (l.view.x + x, l.view.y + 20)); };
         paint(&mut app, &mut pointer);
-        app.save_to(Some(dir.join("mine.png")), Over::Ask, false);
+        app.save_to(Some(dir.join("mine.png")), Over::Ask, Picture::Whole);
         app.start_file_io();
         while app.file_busy() { app.poll_file_io(); std::thread::yield_now(); }
         assert!(!app.dirty() && app.file.is_some() && !app.canvas().same(&first));
         open_template(&mut app, &mut pointer, 1);
         assert!(app.canvas().same(&first) && app.file.is_none() && app.confirm.is_none());
-        // What was drawn since is asked about, as New asks.
+        // What was drawn since stays in its tab, as with New.
         paint(&mut app, &mut pointer);
         let drawn = app.canvas().digest();
         open_template(&mut app, &mut pointer, 0);
-        assert!(app.confirm.is_some() && app.canvas().digest() == drawn);
-        app.answer(DialogEvent::Chose(libbui::widget::dialog::unsaved::DONT_SAVE));
-        assert!(app.confirm.is_none() && app.canvas().digest() != drawn && !app.canvas().same(&first));
+        assert!(app.confirm.is_none() && app.canvas().digest() != drawn && !app.canvas().same(&first) && app.tabs.pages.len() == 3);
+        assert!(app.turn_to(1) && app.canvas().digest() == drawn && app.dirty());
         std::fs::remove_dir_all(&dir).unwrap();
     }
-    /// In a session everybody gets the template, whoever opens it, and one Undo takes all of it back. After
-    /// the session it is a drawing like any other.
+    /// A template is a drawing of its own also while the one in front is somebody else's: that one stays as it is, and in its
+    /// tab. Once its host is gone it is this user's own, from the first thing that is done to it.
     #[test]
-    fn a_template_opened_in_a_session_is_everybody_s() {
+    fn a_template_leaves_a_shared_drawing_to_the_others() {
         let (mut app, mut pointer) = writing_app();
-        let l = app.layout;
-        let alone = |i: usize, faces: &Faces| sheet::picture(&templates::TEMPLATES[i], (WIDE as usize, HIGH as usize), faces);
-        // This user hosts.
-        let mut host = collab::Core::host("Child", Drawing::default());
-        host.connect(1);
-        app.session = Some(collab::session_fixture(host));
-        let mut guest = collab::Core::join("Father");
-        for _ in 0..3 { carry(&mut guest, 1, &mut app.session.as_mut().unwrap().core, 1); carry(&mut app.session.as_mut().unwrap().core, 1, &mut guest, 1); }
-        open_template(&mut app, &mut pointer, 2);
-        assert!(app.live().is_some() && app.canvas().same(&alone(2, &app.faces)) && !app.dirty());
-        carry(&mut app.session.as_mut().unwrap().core, 1, &mut guest, 1);
-        assert!(guest.model.canvas.same(app.canvas()));
-        app.action(UNDO);
-        carry(&mut app.session.as_mut().unwrap().core, 1, &mut guest, 1);
-        assert!(app.canvas().is_empty() && guest.model.canvas.is_empty());
-        // This user is a guest.
         let mut host = joined(&mut app);
-        app.clean = app.canvas().state();
-        open_template(&mut app, &mut pointer, 7);
+        app.put(pen(&[(5, 5), (60, 9)], [1, 2, 3]));
         exchange(&mut app, &mut host);
-        assert!(host.model.canvas.same(&alone(7, &app.faces)));
-        assert!(app.canvas().same(&host.model.canvas));
-        assert!(!app.dirty());
-        // The host is gone, and nobody can draw on what it left; on a template one can.
+        let shared = host.model.canvas.digest();
+        open_template(&mut app, &mut pointer, 2);
+        let alone = sheet::picture(&templates::TEMPLATES[2], (WIDE as usize, HIGH as usize), &app.faces);
+        assert!(app.session.is_none() && app.canvas().same(&alone) && !app.dirty() && app.tabs.pages.len() == 2);
+        app.put(pen(&[(5, 5), (60, 9)], [1, 2, 3]));
+        assert!(app.dirty() && app.turn_to(0) && app.live().is_some() && !app.dirty());
+        exchange(&mut app, &mut host);
+        assert!(app.canvas().digest() == shared && host.model.canvas.digest() == shared);
         app.session.as_mut().unwrap().core.closed(1, "disconnected");
-        assert!(!app.takes_strokes());
-        open_template(&mut app, &mut pointer, 0);
-        assert!(app.takes_strokes() && app.canvas().same(&alone(0, &app.faces)));
-        pointer.key(&mut app, 25, "p", Modifiers::default());
-        for (pressed, x) in [(true, 20), (false, 60)] { pointer.button(&mut app, pressed, (l.view.x + x, l.view.y + 20)); }
-        assert!(app.dirty());
+        app.put(pen(&[(5, 50), (60, 90)], [1, 2, 3]));
+        assert!(app.session.is_none() && app.dirty() && app.canvas().digest() != shared);
+        app.action(UNDO);
+        assert_eq!(app.canvas().digest(), shared);
     }
     /// An empty home folder, and an app that keeps its templates and versions there.
     fn shelf_app(name: &str) -> (PathBuf, App, Pointer) {
@@ -2951,9 +2884,8 @@ mod tests {
         open_sheet(&mut app);
         assert_eq!((sheet_node(&app, "own-0").name.as_str(), &sheet_node(&app, "own-0").value["drawn"]), ("Miez- 1-2 \u{1f431}", &serde_json::json!(true)));
         press_node(&mut app, &mut pointer, "own-0");
-        // The drawing that is here has work to lose.
-        app.answer(DialogEvent::Chose(libbui::widget::dialog::unsaved::DONT_SAVE));
         let_work_end(&mut app);
+        assert!(app.unsaved_at(0) && app.tabs.front == 1, "the other drawing is in its tab");
         assert!(app.canvas().same(&drawn) && app.canvas().moves() && app.file.is_none() && !app.dirty() && app.message.is_empty());
         let l = app.layout;
         let at = |x: i32, y: i32| (l.view.x + x, l.view.y + y);
@@ -3033,89 +2965,15 @@ mod tests {
         assert_eq!(std::fs::read_dir(home.join(versions::FOLDER)).unwrap().count(), 1);
         std::fs::remove_dir_all(home).unwrap();
     }
-    /// In a session a template of one's own is everybody's, with its shapes as shapes and its paper, though nobody else
-    /// has its file; and one Undo takes all of it back.
+    /// A picture that comes in parts is there with its last one, and not at all if one of them is missing or is none.
     #[test]
-    fn a_template_of_one_s_own_opened_in_a_session_is_everybody_s() {
-        let (home, mut app, mut pointer) = shelf_app("own-session");
-        std::fs::create_dir_all(home.join(shelf::FOLDER)).unwrap();
+    fn a_picture_in_parts_is_there_whole_or_not_at_all() {
         let page = photo();
-        std::fs::write(home.join(shelf::FOLDER).join("Photo.png"), file_io::encode("a.png", &page, file_io::Look::default()).unwrap()).unwrap();
-        assert!(collab::whole(&page, false).len() > 2);
-        for hosts in [true, false] {
-            app.session = None;
-            app.history = History::new(Drawing::default());
-            app.clean = app.canvas().state();
-            let mut other = if hosts {
-                let mut host = collab::Core::host("Child", app.canvas().clone());
-                host.connect(7);
-                app.session = Some(collab::session_fixture(host));
-                collab::Core::join("Father")
-            } else { joined(&mut app) };
-            let talk = |app: &mut App, other: &mut collab::Core| for _ in 0..3 {
-                let own = &mut app.session.as_mut().unwrap().core;
-                if hosts { carry(other, 1, own, 7); carry(own, 7, other, 1); } else { carry(own, 1, other, 7); carry(other, 7, own, 1); }
-            };
-            talk(&mut app, &mut other);
-            open_sheet(&mut app);
-            press_node(&mut app, &mut pointer, "own-0");
-            let_work_end(&mut app);
-            talk(&mut app, &mut other);
-            assert!(app.canvas().same(&page) && other.model.canvas.same(app.canvas()) && !app.dirty() && app.file.is_none(), "hosts: {hosts}");
-            // Father takes the square away, which is a thing on his side too, and what he draws after that has a number of its own.
-            let square = other.model.canvas.shows((150, 110), 0).expect("the square");
-            other.submit(DrawOp::Change { thing: square, change: Change::Remove });
-            other.submit_stroke(pen(&[(5, 5), (90, 9)], [1, 2, 3]));
-            talk(&mut app, &mut other);
-            assert!(other.model.canvas.same(app.canvas()) && !app.canvas().same(&page));
-            other.submit(DrawOp::Undo);
-            other.submit(DrawOp::Undo);
-            app.action(UNDO);
-            talk(&mut app, &mut other);
-            assert!(app.canvas().is_bare() && other.model.canvas.is_bare(), "hosts: {hosts}");
-        }
-        // A part that is missing, or that is none, puts nothing there.
-        let mut parts = collab::whole(&page, false);
-        let mut drawing = Drawing::default();
-        for op in parts.split_off(1) { drawing.act_alone(&op); }
-        drawing.act_alone(&DrawOp::Put { gesture: 1, part: 0, rest: libcollab::wire::Rest::Things, bytes: [1, 2, 3].into() });
+        let parts = collab::whole(&page);
+        assert!(parts.len() > 2 && drawn(parts.clone()).same(&page));
+        let mut drawing = drawn(parts[1..].to_vec());
+        drawing.act_alone(&DrawOp::Put { gesture: 1, part: 0, rest: libcollab::wire::Rest::Paper, bytes: [1, 2, 3].into() });
         assert!(drawing.is_bare());
-        std::fs::remove_dir_all(home).unwrap();
-    }
-    /// Others go on while a template comes in parts. Nothing of it is there to be taken before all of it is, and then it
-    /// lies under what they drew and poured meanwhile, whose shapes are still shapes.
-    #[test]
-    fn what_others_draw_while_a_template_comes_stays_on_it() {
-        let (app, _) = writing_app();
-        let size = (WIDE as usize, HIGH as usize);
-        let night = templates::TEMPLATES.iter().find(|t| t.name == "Saturn Night").unwrap();
-        let page = photo();
-        for (ops, alone) in [(night.ops(Area::new(0, 0, WIDE, HIGH), &app.faces), sheet::picture(night, size, &app.faces)), (collab::whole(&page, false), page)] {
-            assert!(ops.len() > 1, "{} parts", ops.len());
-            for bytes in [30_000, 62_000] {
-                let mut host = collab::Core::host("Father", Drawing::default());
-                host.connect(7);
-                let mut guest = collab::Core::join("Child");
-                let talk = |guest: &mut collab::Core, host: &mut collab::Core| for _ in 0..3 { carry(guest, 1, host, 7); carry(host, 7, guest, 1); };
-                talk(&mut guest, &mut host);
-                guest.begin(ops.clone());
-                guest.flush(1, &mut Part(&mut host, 7, bytes));
-                assert!(host.model.peer.log().len() > 1 && guest.pending(1) && host.model.canvas.is_empty());
-                let square = figure(3, 5, Style::Filled, [220, 20, 20], &[(100, 100), (199, 179)]);
-                host.submit_stroke(vec![square.clone()]);
-                host.submit_stroke(vec![DrawOp::Fill { gesture: 0, at: (250, 20), paint: canvas::textures::Paint::plain([0, 90, 0]).into() }]);
-                talk(&mut guest, &mut host);
-                assert!(guest.model.canvas.same(&host.model.canvas) && host.model.canvas.color(250, 20) == [0, 90, 0]);
-                let taken = host.model.canvas.shows((150, 140), 0).and_then(|id| host.model.canvas.thing(id)).expect("the square");
-                assert_eq!((taken.place().x, taken.place().y), (100, 100));
-                // Without the fill the template is as whole as when it opens alone.
-                host.submit(DrawOp::Undo);
-                talk(&mut guest, &mut host);
-                let mut both = alone.clone();
-                both.act_alone(&square);
-                assert!(host.model.canvas.same(&both) && guest.model.canvas.same(&host.model.canvas), "after {bytes} bytes");
-            }
-        }
     }
     /// What somebody saves as a template while another one deletes the one of that name is not what was to be deleted.
     #[test]
@@ -3147,76 +3005,9 @@ mod tests {
         assert!(app.pictures.own.asking.is_none() && !path.exists() && kept == [new]);
         std::fs::remove_dir_all(home).unwrap();
     }
-    /// A template is saved whatever becomes of the drawing it was made of: when somebody begins a new one meanwhile, a name
-    /// that is taken is still asked about, and Replace saves the drawing that was there.
+    /// A template of one's own opens in its own size with all of it in the view, wherever it lies.
     #[test]
-    fn a_template_s_save_asks_about_its_name_though_somebody_began_a_new_drawing() {
-        let (home, mut app, mut pointer) = shelf_app("shelf-session");
-        let mut host = joined(&mut app);
-        for op in lava_and_line() { app.put(vec![op]); }
-        exchange(&mut app, &mut host);
-        let drawn = app.canvas().clone();
-        let folder = home.join(shelf::FOLDER);
-        std::fs::create_dir_all(&folder).unwrap();
-        let old = file_io::encode("a.png", &photo(), file_io::Look::default()).unwrap();
-        std::fs::write(folder.join("Cat.png"), &old).unwrap();
-        for (name, asks) in [("Cat", true), ("Dog", false)] {
-            app.action(SAVE_AS_TEMPLATE);
-            name_it(&mut app, &mut pointer, name);
-            assert!(app.file_busy());
-            host.begin(Vec::new());
-            exchange(&mut app, &mut host);
-            assert!(app.keep_session() && app.canvas().is_bare());
-            let_work_end(&mut app);
-            assert_eq!(app.pictures.own.asking.is_some(), asks);
-            if asks {
-                assert!(std::fs::read(folder.join("Cat.png")).unwrap() == old);
-                app.answer(DialogEvent::Chose(replace::REPLACE));
-                let_work_end(&mut app);
-                assert!(home.join(versions::FOLDER).read_dir().unwrap().map(|e| std::fs::read(e.unwrap().path()).unwrap()).eq([old.clone()]));
-            }
-            assert!(app.pictures.own.asking.is_none() && picture_in(&folder.join(format!("{name}.png"))).same(&drawn) && app.file.is_none(), "{name}");
-            for op in lava_and_line() { app.put(vec![op]); }
-            exchange(&mut app, &mut host);
-        }
-        std::fs::remove_dir_all(home).unwrap();
-    }
-    /// Whether a smaller picture will do is asked about one drawing. The answer saves that one, also when somebody else has
-    /// begun another meanwhile, or did while the save ran, and the new one has no part in it.
-    #[test]
-    fn an_answer_saves_the_drawing_that_the_question_was_about() {
-        let dir = std::env::temp_dir().join(format!("guskit-answer-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        for asked_first in [true, false] {
-            let mut app = canvas_area_app(1);
-            let mut host = joined(&mut app);
-            for at in [(-20_000, 3), (80_000, 500)] { app.put(pen(&[at], [200, 0, 0])); }
-            exchange(&mut app, &mut host);
-            let drawn = app.canvas().clone();
-            let path = dir.join(format!("dots-{asked_first}.png"));
-            app.save_named(path.clone(), Over::Ask);
-            if asked_first { let_work_end(&mut app); }
-            host.begin(Vec::new());
-            exchange(&mut app, &mut host);
-            assert!(app.keep_session() && app.canvas().is_bare());
-            let_work_end(&mut app);
-            app.put(pen(&[(5, 5)], [0, 0, 200]));
-            exchange(&mut app, &mut host);
-            assert!(app.asking.is_some() && !path.exists());
-            app.answer(DialogEvent::Chose(Asking::SMALLER));
-            let_work_end(&mut app);
-            assert!(picture_in(&path).same(&drawn) && app.file.is_none() && app.dirty() && app.status() == file_io::EARLIER_SAVED, "{asked_first}: {}", app.status());
-            // The next save is of what is here now.
-            app.save_named(dir.join(format!("new-{asked_first}.png")), Over::Ask);
-            let_work_end(&mut app);
-            assert!(picture_in(&dir.join(format!("new-{asked_first}.png"))).same(app.canvas()) && !app.dirty());
-        }
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-    /// A template of one's own opens in its own size with all of it in the view, wherever it lies, for everybody.
-    #[test]
-    fn a_template_from_far_away_shows_whole_to_everybody() {
+    fn a_template_from_far_away_shows_whole() {
         let far = drawn(vec![figure(3, 5, Style::Filled, [220, 20, 20], &[(50_000, -9_000), (58_000, -4_000)])]);
         let used = far.used().unwrap();
         let shows = |app: &App| app.view.area().shared(used) == used;
@@ -3224,13 +3015,6 @@ mod tests {
         app.stage = None;
         app.view.show((7, 7), 400.0);
         app.begin_own(far.clone());
-        assert!(shows(&app) && app.canvas().state() == far.state());
-        // Somebody else opens it, and this user looked elsewhere.
-        let mut host = joined(&mut app);
-        app.view.show((7, 7), 400.0);
-        host.begin(collab::whole(&far, false));
-        exchange(&mut app, &mut host);
-        app.keep_session();
         assert!(shows(&app) && app.canvas().state() == far.state());
     }
     /// The night is a background: no press of the arrow takes any of it, and what is drawn on it is taken alone.
@@ -3250,81 +3034,6 @@ mod tests {
         drag(&mut app, &mut pointer, at(150, 140), at(170, 150));
         assert_eq!(chosen_place(&app), [120, 110, 100, 80]);
     }
-    /// Send that many bytes, and no more.
-    struct Part<'a>(&'a mut collab::Core, u32, usize);
-    impl libcollab::queue::Transport for Part<'_> {
-        type Error = ();
-        fn send(&mut self, _: u32, bytes: &[u8]) -> Result<usize, libcollab::queue::SendError<()>> {
-            let n = bytes.len().min(self.2);
-            if n == 0 { return Err(libcollab::queue::SendError::WouldBlock); }
-            self.0.receive(self.1, &bytes[..n]);
-            self.2 -= n;
-            Ok(n)
-        }
-    }
-    /// Two others open templates at the same moment, before this window hears of either. Everybody gets the last one
-    /// whole and nothing of the other. The drawing that was here is kept with the stroke in hand on it, and a save of
-    /// it that was under way gives the template neither its name nor the leave to write over its file.
-    #[test]
-    fn two_templates_at_once_leave_one_whole_and_lose_nothing_of_the_drawing_before() {
-        let dir = std::env::temp_dir().join(format!("guskit-two-templates-{}", std::process::id()));
-        // How much of the first template is with the host when the second one comes: its Clear, or some of its parts.
-        // Nothing can be begun while a save is under way.
-        for (first, saving) in [(12, false), (12, true), (20_000, false), (20_000, true)] {
-            let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir_all(&dir).unwrap();
-            let (mut app, mut pointer) = writing_app();
-            app.keeper = Keeper::new(dir.join(versions::FOLDER));
-            let (l, size) = (app.layout, (WIDE as usize, HIGH as usize));
-            let at = |x: i32, y: i32| (l.view.x + x, l.view.y + y);
-            let mut host = joined(&mut app);
-            let mut other = collab::Core::join("Mother");
-            host.connect(8);
-            for _ in 0..3 { carry(&mut other, 1, &mut host, 8); carry(&mut host, 8, &mut other, 1); }
-            app.choose(Choice::Tool(1));
-            pointer.click(&mut app, at(300, 300));
-            exchange(&mut app, &mut host);
-            carry(&mut host, 8, &mut other, 1);
-            let saved = app.canvas().digest();
-            let mut drawn = app.canvas().clone();
-            if saving { app.save_to(Some(dir.join("mine.png")), Over::Ask, false); } else {
-                pointer.button(&mut app, true, at(20, 20));
-                pointer.move_to(&mut app, at(60, 30));
-                for op in app.ops(app.stroke.as_ref().unwrap()) { drawn.act_alone(&op); }
-            }
-
-            let picture = |i: usize| templates::TEMPLATES[i].ops(Area::new(0, 0, WIDE, HIGH), &app.faces);
-            other.begin(picture(0));
-            other.flush(1, &mut Part(&mut host, 8, first));
-            assert!(host.model.peer.log().len() > 1);
-            host.begin(picture(2));
-            let last = sheet::picture(&templates::TEMPLATES[2], size, &app.faces);
-            for _ in 0..3 { carry(&mut host, 8, &mut other, 1); carry(&mut other, 1, &mut host, 8); }
-            exchange(&mut app, &mut host);
-            assert!(app.keep_session() && app.stroke.is_none());
-            for core in [&host, &other, &app.session.as_ref().unwrap().core] {
-                assert!(core.model.canvas.same(&last) && core.model.whole().same(&last), "{} after {first} bytes", core.model.name);
-            }
-            // What the one who lost the race has kept is his whole template.
-            assert!(other.model.cleared.last().unwrap().1.same(&sheet::picture(&templates::TEMPLATES[0], size, &app.faces)));
-
-            app.keeper.finish().unwrap();
-            let digest = |path: PathBuf| {
-                let Ok(file_io::Completion::Opened { image, .. }) = file_io::Request::Open(path).run() else { panic!() };
-                image.digest()
-            };
-            if saving {
-                app.start_file_io();
-                while app.file_busy() { app.poll_file_io(); std::thread::yield_now(); }
-                assert_eq!((app.status(), app.status_kind()), (file_io::EARLIER_SAVED, StatusKind::Note));
-                assert!(app.file.is_none() && app.known.is_none() && app.dirty());
-                assert_eq!(digest(dir.join("mine.png")), saved);
-            }
-            let kept: Vec<_> = std::fs::read_dir(dir.join(versions::FOLDER)).unwrap().map(|e| digest(e.unwrap().path())).collect();
-            assert!(kept.contains(&drawn.digest()), "the drawing with its stroke is not among the {} that were kept", kept.len());
-        }
-        std::fs::remove_dir_all(dir).unwrap();
-    }
     /// A join leaves the window alone until the host's whole drawing is here, and one that fails says why
     /// and leaves it alone for good.
     #[test]
@@ -3341,9 +3050,7 @@ mod tests {
         // Nothing at all, and a drawing that stops coming.
         begin(&mut app);
         assert_eq!((app.status(), app.status_kind()), ("Joining: waiting for the host", StatusKind::Note));
-        app.action(NEW);
-        app.action(UNDO);
-        assert!(!app.can_start_session() && !app.takes_strokes() && app.confirm.is_none() && app.joining.is_some());
+        assert!(!app.can_join() && app.takes_strokes(), "the drawings that are here can be drawn on");
         assert!(!app.join_on(at(14_999)) && app.join_on(at(15_000)) && app.joining.is_none());
         assert_eq!((app.status(), app.status_kind()), ("Could not join: no answer for 15 seconds", StatusKind::Error));
         app.message.clear();
@@ -3358,7 +3065,7 @@ mod tests {
         assert_eq!(app.status(), "Joining: 99% of the drawing is here");
         assert!(app.canvas().digest() == was.0 && !app.join_on(at(42_999)) && app.join_on(at(43_000)));
         assert_eq!(app.status(), "Could not join: the drawing stopped coming 15 seconds ago");
-        assert!(unchanged(&app) && app.can_start_session() && app.takes_strokes() && app.can_undo());
+        assert!(unchanged(&app) && app.can_join() && app.takes_strokes() && app.can_undo());
 
         // What the other end says, and what the network does.
         for (reason, words) in [("receive", "nobody answers at that address"), ("disconnected", "nobody hosts a session there")] {
@@ -3380,13 +3087,14 @@ mod tests {
         assert!(app.confirm.is_some() && !app.join_on(started) && app.canvas().digest() == was.0);
         app.confirm = None;
         assert!(app.join_on(started) && app.joining.is_none());
-        assert_eq!((app.canvas().is_empty(), app.title().as_str(), &app.file), (true, "Gus Kit (Child)", &None));
+        assert_eq!((app.canvas().is_empty(), app.title().as_str(), &app.file, app.tabs.front), (true, "Gus Kit (Child)", &None, 1));
         // Nobody has drawn on it, so closing it asks nothing, and its name goes with the session.
         assert!(!app.dirty());
         app.session.as_mut().unwrap().core.closed(1, "disconnected");
         assert_eq!((app.status(), app.title().as_str()), ("The session has ended", "Gus Kit"));
-        app.request_quit();
-        assert!(app.quit);
+        app.request_close(1);
+        app.message.clear();
+        assert!(app.confirm.is_none() && !app.quit && unchanged(&app), "the other drawing is as it was");
     }
     /// A host's drawing is whole with the last of what was drawn in its session, and no sooner. It is shown
     /// then and kept, also when the host closes right behind it or while a dialog here keeps it waiting.
@@ -3433,8 +3141,8 @@ mod tests {
             }
             assert!(app.join_on(started) && app.joining.is_none());
             assert_eq!((app.canvas().digest(), app.status(), app.title().as_str()), (host.model.canvas.digest(), status, "Gus Kit"));
-            assert!(app.dirty() && app.can_start_session());
-            app.keep_session();
+            assert!(app.dirty() && app.can_join());
+            app.keep();
             app.keeper.finish().unwrap();
             let kept: Vec<_> = std::fs::read_dir(dir.join(versions::FOLDER)).unwrap().map(|e| {
                 let Ok(file_io::Completion::Opened { image, .. }) = file_io::Request::Open(e.unwrap().path()).run() else { panic!() };
@@ -3501,75 +3209,369 @@ mod tests {
             assert!(!app.can_undo(), "Undo is offered only while there is something to take back");
         }
     }
-    /// Somebody else's New takes the drawing away from under what is in hand, which stays with that
-    /// drawing among the versions, and none of it comes to the new one.
+    fn tab_node(app: &App, name: &str) -> breengel::tree::Node { app.tab_nodes().into_iter().find(|n| n.name == name).unwrap_or_else(|| panic!("no {name}: {:?}", app.tab_nodes())) }
+    fn names(app: &App) -> Vec<String> { (0..app.tabs.pages.len()).map(|i| app.name_at(i)).collect() }
+    /// The keys and the pointer change, add, move, and close tabs, at either scale, and the tools take no part in it.
     #[test]
-    fn another_s_new_leaves_what_is_in_hand_with_the_drawing_it_was_begun_on() {
-        let dir = std::env::temp_dir().join(format!("guskit-another-new-{}", std::process::id()));
-        // The last is a shape that was let go of, and the host has not heard of it yet.
-        for what in ["polygon", "stroke", "text", "drag", "dropped"] {
-            let _ = std::fs::remove_dir_all(&dir);
+    fn tabs_change_by_keys_and_by_the_pointer() {
+        let command = Modifiers { logo: true, ..Modifiers::default() };
+        for scale in [1, 2] {
+            let (mut app, mut pointer) = (canvas_area_app(scale), Pointer::new());
+            app.lay_out_tabs();
+            let at = |app: &App, name: &str| centre(app.layout.device({ let b = tab_node(app, name).bounds.map(|v| v as i32); Rect::new(b[0], b[1], b[2], b[3]) }));
+            pointer.key(&mut app, 20, "t", command);
+            assert_eq!((names(&app), app.tool), (vec!["Untitled".to_owned(), "Untitled 2".into()], 0), "Command T is no text and chooses no tool");
+            app.put(pen(&[(5, 5), (60, 60)], [200, 0, 0]));
+            pointer.key(&mut app, 20, "t", command);
+            app.follow_tabs();
+            assert!(tab_node(&app, "Untitled 2").value == "unsaved" && app.tabs.front == 2);
+            for (key, text, front) in [(2, "1", 0), (3, "2", 1), (9, "8", 1), (10, "9", 2)] { pointer.key(&mut app, key, text, command); assert_eq!(app.tabs.front, front, "Command {text}"); }
+            for (shift, front) in [(false, 0), (false, 1), (true, 0), (true, 2)] { pointer.key(&mut app, 15, "", Modifiers { ctrl: true, shift, ..Modifiers::default() }); assert_eq!(app.tabs.front, front); }
+            // The pointer: another tab, a new one, and one that is dragged past its neighbor.
+            let (first, second) = (at(&app, "Untitled"), at(&app, "Untitled 2"));
+            pointer.click(&mut app, first);
+            assert_eq!((app.tabs.front, app.canvas().is_empty()), (0, true));
+            pointer.button(&mut app, true, first);
+            pointer.move_to(&mut app, second);
+            let over = (second.0 + 9 * scale as i32, app.layout.view.y + 90);
+            pointer.move_to(&mut app, over);
+            pointer.button(&mut app, false, over);
+            assert_eq!((names(&app), app.tabs.front), (vec!["Untitled 2".to_owned(), "Untitled".into(), "Untitled 3".into()], 1));
+            assert!(app.canvas().is_empty() && !app.whole_at(0).is_empty(), "a release over the drawing draws nothing");
+            // The close buttons: one with nothing on it goes at once, one with work asks and shows it.
+            for name in ["Untitled 3", "Untitled 2"] {
+                let over = at(&app, name);
+                pointer.move_to(&mut app, over);
+                let close = at(&app, &format!("Close {name}"));
+                pointer.click(&mut app, close);
+            }
+            assert!(app.confirm.is_some() && app.tabs.front == 0 && names(&app) == ["Untitled 2", "Untitled"]);
+            app.answer(DialogEvent::Chose(libbui::widget::dialog::unsaved::DONT_SAVE));
+            assert!(names(&app) == ["Untitled"] && !app.quit);
+            pointer.key(&mut app, 17, "w", command);
+            assert!(app.quit && app.tabs.closed, "the window closes with the last one");
+        }
+    }
+    /// Run the file worker, the keeper, and the reader of what was open until all of them rest.
+    fn work_ends(app: &mut App) {
+        for _ in 0..4000 {
+            app.start_file_io();
+            app.settle();
+            if !app.reads_again() && !app.file_busy() { return app.keeper.finish().unwrap(); }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        panic!("the work goes on");
+    }
+    fn strip_point(app: &App, name: &str) -> (i32, i32) { let b = tab_node(app, name).bounds.map(|v| v as i32); centre(app.layout.device(Rect::new(b[0], b[1], b[2], b[3]))) }
+    /// What a key begins is about the drawing in front, so a press on the strip that was there before it does nothing any more:
+    /// no new tab takes the file that is being saved, or the question.
+    #[test]
+    fn a_press_on_the_strip_ends_when_a_key_begins_something() {
+        let command = Modifiers { logo: true, ..Modifiers::default() };
+        let dir = std::env::temp_dir().join(format!("guskit-strip-press-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for (key, text) in [(31, "s"), (17, "w"), (24, "o")] {
+            let (mut app, mut pointer) = (canvas_area_app(1), Pointer::new());
+            app.lay_out_tabs();
+            let path = dir.join(format!("{text}.png"));
+            app.file = Some(path.clone());
+            app.put(pen(&[(5, 5), (60, 60)], [200, 0, 0]));
+            let plus = strip_point(&app, "New Tab");
+            pointer.button(&mut app, true, plus);
+            pointer.key(&mut app, key, text, command);
+            assert!(app.file_busy() || app.covered(), "Command {text}");
+            pointer.button(&mut app, false, plus);
+            assert_eq!((app.tabs.pages.len(), app.file.as_ref()), (1, Some(&path)), "Command {text}");
+            app.picker = None;
+            work_ends(&mut app);
+            assert_eq!((app.dirty(), path.exists()), (text != "s", text == "s"));
+            // The same press does what it says once nothing else goes on.
+            app.confirm = None;
+            pointer.click(&mut app, plus);
+            assert_eq!(app.tabs.pages.len(), 2);
+        }
+        // What was saved is said of the drawing that it was, wherever that is by then.
+        let mut app = canvas_area_app(1);
+        app.put(pen(&[(5, 5), (60, 60)], [200, 0, 0]));
+        app.save_named(dir.join("fish.png"), Over::Ask);
+        app.new_page(false);
+        work_ends(&mut app);
+        assert!(app.file.is_none() && app.known.is_none() && names(&app) == ["fish.png", "Untitled 2"] && !app.unsaved_at(0));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    /// A key brings another tab to the front while the pointer has one. Whatever the drag does then, each drawing stays in its tab,
+    /// and the strip shows which one is in front.
+    #[test]
+    fn a_drag_after_a_key_leaves_each_drawing_in_its_tab() {
+        let (mut app, mut pointer) = (canvas_area_app(1), Pointer::new());
+        app.lay_out_tabs();
+        app.put(pen(&[(5, 5), (60, 60)], [200, 0, 0]));
+        app.action(NEW);
+        app.put(pen(&[(5, 90), (60, 90)], [0, 0, 200]));
+        let states = [app.whole_at(0).state(), app.whole_at(1).state()];
+        let (first, second) = (strip_point(&app, "Untitled"), strip_point(&app, "Untitled 2"));
+        app.follow_tabs();
+        pointer.button(&mut app, true, first);
+        assert!(app.follow_tabs().is_some() && app.follow_tabs().is_none());
+        pointer.key(&mut app, 15, "", Modifiers { ctrl: true, ..Modifiers::default() });
+        // The strip has another tab in front, which no label says.
+        let part = app.follow_tabs().expect("the strip is drawn again");
+        assert!(app.tabs.front == 1 && union(part, app.tabs_damage()) == part && union(part, part_of(app.layout.zoom_control())) == part);
+        pointer.move_to(&mut app, (second.0 + 9, second.1));
+        assert_eq!((names(&app), app.tabs.front, app.tabs.bar.selected()), (vec!["Untitled 2".to_owned(), "Untitled".into()], 0, 0));
+        assert!(app.canvas().state() == states[1] && app.whole_at(1).state() == states[0]);
+        let over = (second.0, app.layout.view.y + 90);
+        pointer.button(&mut app, false, over);
+        for i in [1, 0] { app.turn_to(i); assert!(app.canvas().state() == states[1 - i] && app.tabs.bar.selected() == i); }
+    }
+    /// Somebody draws on a drawing that Save All saved already, while the next one is being saved.
+    #[test]
+    fn save_all_asks_again_about_what_changed_meanwhile() {
+        let dir = std::env::temp_dir().join(format!("guskit-save-all-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut app = canvas_area_app(1);
+        for (i, name) in ["a.png", "b.png"].into_iter().enumerate() {
+            if i > 0 { app.action(NEW); }
+            app.put(pen(&[(5, 5), (60, 60)], [200, 0, 0]));
+            app.file = Some(dir.join(name));
+        }
+        app.request_quit();
+        app.answer(DialogEvent::Chose(libbui::widget::dialog::unsaved::SAVE));
+        while app.tabs.front == 0 { app.start_file_io(); app.settle(); }
+        assert!(app.file_busy() && !app.unsaved_at(0));
+        let (saved, known) = (app.whole_at(0).clone(), app.known_at(0));
+        let more = with(&saved, pen(&[(9, 90), (60, 99)], [0, 0, 200]));
+        app.set_drawing(0, History::new(more.clone()), saved.state(), known);
+        while app.file_busy() { app.start_file_io(); app.settle(); }
+        assert_eq!((app.quit, app.confirm.as_ref().map(|q| q.dialog.title())), (false, Some("Save changes to \u{201c}a.png\u{201d}?")));
+        app.answer(DialogEvent::Chose(libbui::widget::dialog::unsaved::SAVE));
+        while app.file_busy() { app.start_file_io(); app.settle(); }
+        assert!(app.quit && picture_in(&dir.join("a.png")).state() == more.state());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    /// The copy of unsaved work that somebody opens, draws on, and saves is that drawing's from then on. The one that it was made
+    /// of gets another copy, and never takes the other's work for its own.
+    #[test]
+    fn a_copy_that_was_saved_over_is_not_taken_for_the_drawing_it_was_made_of() {
+        let home = std::env::temp_dir().join(format!("guskit-copy-over-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let begin = || {
+            let mut app = canvas_area_app(1);
+            (app.stage, app.keeper, app.book) = (None, Keeper::new(home.join(versions::FOLDER)), restore::Book::of(&home));
+            app.open_again();
+            work_ends(&mut app);
+            app
+        };
+        let mut app = begin();
+        app.put(pen(&[(5, 5), (60, 9)], [200, 0, 0]));
+        app.save_named(home.join("boat.png"), Over::Ask);
+        work_ends(&mut app);
+        let saved = app.whole().state();
+        app.put(pen(&[(9, 90), (60, 99)], [0, 0, 200]));
+        app.keep();
+        app.keeper.finish().unwrap();
+        let (boat, id) = (app.whole().state(), app.page().id);
+        let copy = app.keeper.copy(id).unwrap().to_path_buf();
+        app.close_book();
+        let list = std::fs::read_to_string(home.join(restore::FILE)).unwrap();
+        app.book = restore::Book::of(&home);
+
+        app.open_file(copy.clone());
+        work_ends(&mut app);
+        app.put(pen(&[(9, 190), (60, 199)], [0, 200, 0]));
+        let other = app.whole().state();
+        app.save();
+        work_ends(&mut app);
+        assert!(!app.dirty() && app.asking.is_none() && picture_in(&copy).state() == other);
+        // The other tab's work has a file of its own again, without a change to it.
+        app.settle();
+        app.keeper.finish().unwrap();
+        let new = app.keeper.copy(id).unwrap().to_path_buf();
+        assert!(new != copy && picture_in(&new).state() == boat);
+        app.request_quit();
+        app.answer(DialogEvent::Chose(libbui::widget::dialog::unsaved::DONT_SAVE));
+        app.keeper.finish().unwrap();
+        app.close_book();
+        drop(app);
+        let mut app = begin();
+        assert_eq!((names(&app), app.whole_at(0).state(), app.unsaved_at(0)), (vec!["boat.png".to_owned(), copy.file_name().unwrap().to_string_lossy().into_owned()], boat, true));
+        app.close_book();
+        drop(app);
+
+        // One that ended before it could make the new copy: what is in the old one goes into no file of the first drawing.
+        std::fs::write(home.join(restore::FILE), list).unwrap();
+        let mut app = begin();
+        app.settle();
+        app.keeper.finish().unwrap();
+        assert_eq!((names(&app), app.whole().state(), app.dirty(), app.file.as_ref(), app.known), (vec!["boat (copy)".to_owned()], other, true, None, None));
+        assert_eq!((app.status(), app.status_kind()), ("The copy of unsaved work on \u{201c}boat.png\u{201d} was changed since. This copy is yours, not saved yet", StatusKind::Note));
+        assert!(picture_in(&home.join("boat.png")).state() == saved && app.keeper.copy(app.page().id).is_some_and(|path| path != copy));
+        std::fs::remove_dir_all(home).unwrap();
+    }
+    /// A drawing that somebody else hosted at an address is this user's own once that session has ended, also when nothing was
+    /// done to it since: what Host Session begins with, and what is open again the next time.
+    #[test]
+    fn a_drawing_whose_session_ended_stays_when_its_tab_leaves_the_session() {
+        let mut app = canvas_area_app(1);
+        let mut host = joined(&mut app);
+        app.put(pen(&[(1, 6), (50, 60)], [0; 3]));
+        exchange(&mut app, &mut host);
+        app.session.as_mut().unwrap().core.closed(1, "disconnected");
+        let (state, i) = (app.whole().state(), app.tabs.front);
+        app.leave_page(i);
+        assert!(app.session.is_none() && app.canvas().state() == state && app.dirty() && app.undo_depth() == 1);
+    }
+    /// More tabs than there is room for: the one in front shows whole, and the wheel brings the others.
+    #[test]
+    fn every_one_of_thirty_tabs_is_within_reach() {
+        let mut app = canvas_area_app(1);
+        app.lay_out_tabs();
+        for _ in 1..30 { app.action(NEW); }
+        app.follow_tabs();
+        let whole = |app: &App, name: &str| app.tab_nodes().iter().any(|n| n.name == name && n.bounds == n.clip);
+        assert!(whole(&app, "Untitled 30") && !whole(&app, "Untitled"));
+        let (mut pointer, strip) = (Pointer::new(), centre(app.layout.tabs));
+        pointer.move_to(&mut app, strip);
+        for _ in 0..30 { pointer.send(&mut app, Event::Scroll { delta_x: 0, delta_y: 1 }); }
+        assert!(whole(&app, "Untitled") && !whole(&app, "Untitled 30"));
+        app.turn_to(17);
+        assert!(whole(&app, "Untitled 18"));
+    }
+    /// What was open when Gus Kit ended is open again in the same order: files, work that is on no file, and where one looked.
+    /// It makes no difference whether it ended by itself or was killed, as long as the last copy was made.
+    #[test]
+    fn what_was_open_is_open_again() {
+        let home = std::env::temp_dir().join(format!("guskit-again-{}", std::process::id()));
+        for killed in [false, true] {
+            let _ = std::fs::remove_dir_all(&home);
+            std::fs::create_dir_all(&home).unwrap();
+            let begin = || {
+                let mut app = canvas_area_app(1);
+                app.stage = None;
+                app.keeper = Keeper::new(home.join(versions::FOLDER));
+                app.book = restore::Book::of(&home);
+                assert!(app.book.is_some());
+                app.open_again();
+                app
+            };
+            let settle = |app: &mut App| for _ in 0..4000 {
+                app.start_file_io();
+                app.settle();
+                if !app.reads_again() && !app.file_busy() { return; }
+                std::thread::sleep(Duration::from_millis(1));
+            };
+            let mut app = begin();
+            assert_eq!((app.tabs.pages.len(), app.canvas().is_empty()), (1, true), "nothing was open yet");
+            // One that is saved, one with changes since, one without a file, and one with nothing on it.
+            for (n, name) in ["boat.png", "cat.png", ""].into_iter().enumerate() {
+                if n > 0 { app.action(NEW); }
+                app.put(pen(&[(5, 5 + n as i32), (60, 9)], [200, 0, 0]));
+                if !name.is_empty() { app.save_named(home.join(name), Over::Ask); settle(&mut app); assert!(!app.dirty()); }
+                if n == 1 { app.put(pen(&[(9, 90), (60, 99)], [0, 0, 200])); }
+            }
+            app.action(NEW);
+            app.turn_to(1);
+            app.view.show((-40, 700), 200.0);
+            let states: Vec<_> = (0..3).map(|i| app.whole_at(i).state()).collect();
+            // A second Gus Kit of this user begins with nothing, and leaves the list alone.
+            assert!(restore::Book::of(&home).is_none());
+            if killed {
+                app.keep();
+                app.keeper.finish().unwrap();
+                // The list is written a moment later, without an end.
+                assert!(!app.keep_book(Instant::now() + Duration::from_secs(9)));
+                let list = home.join(restore::FILE);
+                for _ in 0..4000 { if std::fs::read_to_string(&list).is_ok_and(|text| text.matches("copy=").count() == 2) { break; } app.keep_book(Instant::now() + Duration::from_secs(9)); std::thread::sleep(Duration::from_millis(1)); }
+            } else {
+                app.request_quit();
+                app.answer(DialogEvent::Chose(libbui::widget::dialog::unsaved::DONT_SAVE));
+                assert!(app.quit);
+                app.keeper.finish().unwrap();
+                app.close_book();
+            }
+            drop(app);
+
+            let mut app = begin();
+            assert_eq!((names(&app), app.tabs.front, app.takes_strokes()), (vec!["boat.png".to_owned(), "cat.png".into(), "Untitled".into()], 1, false));
+            assert!(app.status() == COMING && !app.dirty());
+            settle(&mut app);
+            assert_eq!((0..3).map(|i| app.whole_at(i).state()).collect::<Vec<_>>(), states, "killed: {killed}");
+            assert_eq!((0..3).map(|i| app.unsaved_at(i)).collect::<Vec<_>>(), [false, true, true]);
+            assert_eq!((app.view.middle(), app.takes_strokes(), app.status()), (((-40, 700), 200.0), true, ""));
+            // Its file is still its own: a save asks nothing. And a copy goes on in the same file.
+            app.save();
+            settle(&mut app);
+            assert!(app.asking.is_none() && !app.dirty() && app.status() == SAVED, "{}", app.status());
+            app.turn_to(2);
+            let copies = || std::fs::read_dir(home.join(versions::FOLDER)).unwrap().count();
+            let before = copies();
+            app.put(pen(&[(9, 90), (60, 99)], [0, 200, 0]));
+            app.keep();
+            app.keeper.finish().unwrap();
+            assert_eq!(copies(), before);
+            // A file that is gone keeps its tab, says why, and is tried again when it is chosen.
+            app.close_book();
+            drop(app);
+            std::fs::rename(home.join("boat.png"), home.join("away.png")).unwrap();
+            let mut app = begin();
+            settle(&mut app);
+            app.turn_to(0);
+            assert!(matches!(app.page().load, restore::Load::Waits(_)), "it is tried again");
+            settle(&mut app);
+            assert!(app.status().contains("boat.png") && app.status_kind() == StatusKind::Error && !app.takes_strokes(), "{}", app.status());
+            std::fs::rename(home.join("away.png"), home.join("boat.png")).unwrap();
+            app.turn_to(1);
+            app.turn_to(0);
+            settle(&mut app);
+            assert!(app.takes_strokes() && app.canvas().state() == states[0] && app.status().is_empty());
+        }
+        std::fs::remove_dir_all(home).unwrap();
+    }
+    /// What is in hand when another tab comes to the front is a part of the drawing that it was begun on, and none of it comes
+    /// to the other one.
+    #[test]
+    fn what_is_in_hand_stays_with_the_drawing_it_was_begun_on() {
+        let command = Modifiers { logo: true, ..Modifiers::default() };
+        for what in ["polygon", "stroke", "text", "drag"] {
             let (mut app, mut pointer) = writing_app();
-            app.keeper = Keeper::new(dir.join(versions::FOLDER));
             let l = app.layout;
             let at = |x: i32, y: i32| (l.view.x + x, l.view.y + y);
-            let mut host = joined(&mut app);
             app.choose(Choice::Tool(1));
             pointer.click(&mut app, at(300, 300));
-            exchange(&mut app, &mut host);
-            // What the old drawing is with it, as finishing it would have made it.
-            let mut alone = canvas_area_app(1);
-            alone.history.push(app.canvas().clone());
-            alone.faces = Faces::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../fonts"));
-            // What is in hand is then all that there is to keep.
-            as_saved(&mut app);
-            for app in [&mut app, &mut alone] {
-                match what {
-                    "drag" | "dropped" => {
-                        app.choose(Choice::Tool(SELECT));
-                        pointer.button(app, true, at(300, 300));
-                        pointer.move_to(app, at(340, 320));
-                        assert!(app.select.changes().is_some());
-                        if what == "dropped" { pointer.button(app, false, at(340, 320)); assert!(app.select.changes().is_none()); }
-                    }
-                    "polygon" => {
-                        app.choose(Choice::Tool(POLYGON));
-                        for (x, y) in [(50, 50), (150, 60), (120, 140)] { pointer.move_to(app, at(x, y)); pointer.click(app, at(x, y)); }
-                    }
-                    "stroke" => {
-                        app.choose(Choice::Tool(1));
-                        pointer.button(app, true, at(20, 20));
-                        pointer.move_to(app, at(60, 30));
-                    }
-                    _ => {
-                        app.choose(Choice::Tool(TEXT));
-                        pointer.click(app, at(40, 60));
-                        for (key, text) in [(35, "h"), (23, "i")] { pointer.key(app, key, text, Modifiers::default()); }
-                    }
+            let before = app.canvas().digest();
+            match what {
+                "drag" => {
+                    app.choose(Choice::Tool(SELECT));
+                    pointer.button(&mut app, true, at(300, 300));
+                    pointer.move_to(&mut app, at(340, 320));
+                    assert!(app.select.changes().is_some());
+                }
+                "polygon" => {
+                    app.choose(Choice::Tool(POLYGON));
+                    for (x, y) in [(50, 50), (150, 60), (120, 140)] { pointer.move_to(&mut app, at(x, y)); pointer.click(&mut app, at(x, y)); }
+                }
+                "stroke" => {
+                    pointer.button(&mut app, true, at(20, 20));
+                    pointer.move_to(&mut app, at(60, 30));
+                }
+                _ => {
+                    app.choose(Choice::Tool(TEXT));
+                    pointer.click(&mut app, at(40, 60));
+                    for (key, text) in [(35, "h"), (23, "i")] { pointer.key(&mut app, key, text, Modifiers::default()); }
                 }
             }
-            alone.place_all();
-            host.submit(DrawOp::Clear);
-            exchange(&mut app, &mut host);
-            app.keep_session();
-            assert!(app.polygon.is_none() && app.stroke.is_none() && app.text.is_none() && app.message.is_empty(), "{what}");
-            app.choose(Choice::Tool(3));
-            exchange(&mut app, &mut host);
-            assert!(app.canvas().is_empty() && host.model.canvas.is_empty(), "{what} came to the new drawing");
-            app.keeper.finish().unwrap();
-            let kept: Vec<_> = std::fs::read_dir(dir.join(versions::FOLDER)).unwrap().map(|e| {
-                let Ok(file_io::Completion::Opened { image, .. }) = file_io::Request::Open(e.unwrap().path()).run() else { panic!() };
-                image.state()
-            }).collect();
-            assert_eq!(kept, [alone.canvas().state()], "{what}");
-            // This user's own New comes back from the host while the next polygon is begun already.
-            app.perform(unsaved::Pending::New);
-            app.choose(Choice::Tool(POLYGON));
-            pointer.click(&mut app, at(50, 50));
-            exchange(&mut app, &mut host);
-            assert!(app.keep_session() && app.polygon.is_some());
+            let tool = app.tool;
+            pointer.key(&mut app, 20, "t", command);
+            assert!(app.polygon.is_none() && app.stroke.is_none() && app.text.is_none() && app.select.changes().is_none() && app.message.is_empty(), "{what}");
+            assert!(app.canvas().is_empty() && app.tabs.front == 1 && app.tool == tool, "{what} came to the new drawing");
+            pointer.button(&mut app, false, at(70, 40));
+            assert!(app.canvas().is_empty() && app.turn_to(0) && app.canvas().digest() != before, "{what}");
+            app.action(UNDO);
+            assert_eq!((app.canvas().digest(), app.undo_depth()), (before, 1), "{what}");
         }
-        std::fs::remove_dir_all(dir).unwrap();
     }
     /// A Shift that comes with or after Command is a part of a shortcut and turns nothing. What an earlier
     /// one made regular is saved as it showed.
@@ -4123,6 +4125,7 @@ mod tests {
         finish(&mut app);
         assert_eq!((app.file.as_deref(), app.status(), app.dirty()), (Some(dir.join("dots.png").as_path()), "Saved", false));
         app.action(NEW);
+        app.close_page(0);
         app.open_file(dir.join("dots.png"));
         finish(&mut app);
         assert_eq!(app.canvas().state(), state);
@@ -4182,15 +4185,20 @@ mod tests {
     }
 
     #[test]
-    fn failed_and_ended_joins_allow_another_session_without_losing_the_canvas() {
-        for end in [None, Some(libcollab::wire::Message::JoinRefused { reason: b"full".to_vec() }), Some(libcollab::wire::Message::Bye)] {
+    fn ended_sessions_allow_another_one_without_losing_the_canvas() {
+        for end in [None, Some(libcollab::wire::Message::Bye)] {
             let mut app = canvas_area_app(1);
-            app.session = Some(collab::session_fixture(collab::Core::join("Peer")));
+            app.joining = Some(Joining::new(collab::session_fixture(collab::Core::join("Peer")), Instant::now()));
             app.action(JOIN_SESSION);
-            assert!(app.session_dialog.is_none(), "a pending join still owns its session");
+            assert!(app.session_dialog.is_none(), "one join at a time");
+            app.joining = None;
+            let mut host = joined(&mut app);
+            app.action(HOST_SESSION);
+            assert!(app.session_dialog.is_none(), "nobody hosts another's drawing");
+            app.put(pen(&[(1, 1)], [3, 4, 5]));
+            exchange(&mut app, &mut host);
+            let digest = app.canvas().digest();
             let core = &mut app.session.as_mut().unwrap().core;
-            core.model.canvas = drawn(pen(&[(1, 1)], [3, 4, 5]));
-            let digest = core.model.canvas.digest();
             match end {
                 None => core.closed(1, "send"),
                 Some(message) => core.receive(1, &libcollab::wire::encode(&message).unwrap()),
@@ -4198,11 +4206,7 @@ mod tests {
             assert_eq!(core.model.state, "disconnected");
             for action in [HOST_SESSION, JOIN_SESSION] {
                 app.action(action);
-                // Joining replaces the ended session's unsaved drawing, so Join asks first.
-                if action == JOIN_SESSION { app.answer(DialogEvent::Chose(libbui::widget::dialog::unsaved::DONT_SAVE)); }
-                assert!(app.session_dialog.is_some(), "ended joins must allow Host and Join");
-                assert_eq!(app.canvas().digest(), digest, "keep the drawing available for saving");
-                app.session_dialog = None;
+                assert!(app.session_dialog.take().is_some() && app.canvas().digest() == digest);
             }
         }
     }
@@ -4306,7 +4310,8 @@ mod tests {
         app.stroke = Some(vec![(2, 2)]);
         app.finish_stroke();
         let digest = app.canvas().digest();
-        app.open_file(path);
+        std::fs::copy(path, dir.join("other.png")).unwrap();
+        app.open_file(dir.join("other.png"));
         assert_eq!((app.status(), app.status_kind()), ("Loading", StatusKind::Note));
         app.start_file_io();
         assert!(escape(&mut app) == Handled::Redraw && !app.file_busy());
@@ -4367,10 +4372,9 @@ mod tests {
     /// person chose not to give is no error.
     #[test]
     fn an_untouched_new_drawing_and_a_cancelled_name_bring_no_complaint() {
-        let command = Modifiers { logo: true, ..Modifiers::default() };
         let (mut app, mut menu) = unsaved_app(PathBuf::from("/nowhere/drawing.png"));
         app.action(NEW);
-        press(&mut app, &mut menu, 32, command, "d");
+        app.close_page(0);
         assert!(app.confirm.is_none() && app.file.is_none() && !app.dirty());
         app.history.push(drawn(pen(&[(1, 1)], [9, 9, 9])));
         app.request_quit();
@@ -4381,7 +4385,7 @@ mod tests {
         assert!(q.shown() && q.dialog.error().is_none(), "{:?}", q.dialog.error());
         app.step(unsaved::Step::Dismiss);
         app.action(NEW);
-        press(&mut app, &mut menu, 32, command, "d");
+        app.close_page(0);
         app.request_quit();
         assert!(app.quit && app.confirm.is_none(), "an untouched new drawing closes at once");
     }
@@ -4429,7 +4433,7 @@ mod tests {
 
     /// Save over the file this window opened or saved asks nothing while the file holds that, and
     /// keeps the opened drawing among the versions, once for each time it is opened. A file somebody
-    /// else saved, another drawing's file, and somebody else's new drawing in a session ask.
+    /// else saved and another drawing's file ask.
     #[test]
     fn save_over_its_own_file_asks_nothing_and_keeps_the_opened_drawing_once() {
         let dir = std::env::temp_dir().join(format!("guskit-own-file-{}", std::process::id()));
@@ -4458,6 +4462,8 @@ mod tests {
 
         for opened in 1..3 {
             let before = std::fs::read(&path).unwrap();
+            app.action(NEW);
+            app.close_page(0);
             app.open_file(path.clone());
             finish(&mut app);
             assert!(save(&mut app), "the opened drawing, unchanged");
@@ -4489,14 +4495,6 @@ mod tests {
         assert!(app.asking.is_some() && std::fs::read(&other).unwrap() == ours);
         app.answer(DialogEvent::Chose(replace::CANCEL));
         assert!(save(&mut app), "its own file is as it was");
-
-        // Somebody in the session begins a new drawing: the file holds the old one.
-        let mut core = collab::Core::host("Host", app.canvas().clone());
-        core.submit(DrawOp::Clear);
-        core.submit_stroke(pen(&[(1, 5)], [0; 3]));
-        app.attach_session(collab::session_fixture(core), true);
-        app.keep_session();
-        assert!(!save(&mut app), "the new drawing took the old one's file");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -4530,28 +4528,32 @@ mod tests {
         finish(&mut app);
         assert_eq!(states(), [("cat".into(), first)], "not again within the minute");
         app.action(NEW);
-        app.answer(DialogEvent::Chose(libbui::widget::dialog::unsaved::DONT_SAVE));
         finish(&mut app);
-        assert_eq!(states(), [("cat".into(), second)], "Don't Save leaves the last state in the same file");
+        assert_eq!(states(), [("cat".into(), second)], "the last state is in the same file once another tab comes to the front");
         app.settle();
-        app.perform(unsaved::Pending::New);
+        app.action(NEW);
         finish(&mut app);
         assert_eq!(states().len(), 1, "an empty canvas leaves nothing");
-
-        // Someone in the session begins a new drawing, which the others keep the old one of; then the
-        // session ends.
-        let pencil = |y| pen(&[(1, y)], [0; 3]);
-        let mut core = collab::Core::host("Host", Drawing::default());
-        core.submit_stroke(pencil(5));
-        let shared = core.model.canvas.digest();
-        core.submit(DrawOp::Clear);
-        core.submit_stroke(pencil(6));
-        let last = core.model.canvas.digest();
-        core.model.state = "disconnected";
-        app.attach_session(collab::session_fixture(core), true);
-        app.keep_session();
+        // Each tab has a copy of its own, and Don't Save leaves the last state there.
+        app.put(pen(&[(1, 5)], [0; 3]));
+        let third = app.canvas().digest();
+        app.action(CLOSE);
+        app.answer(DialogEvent::Chose(libbui::widget::dialog::unsaved::DONT_SAVE));
         finish(&mut app);
-        let mut expected = vec![("Unsaved drawing".to_owned(), shared), ("Unsaved drawing".to_owned(), last), ("cat".to_owned(), second)];
+        assert_eq!((states(), app.tabs.pages.len()), (vec![("Unsaved drawing".into(), third), ("cat".into(), second)], 2));
+
+        // What somebody else hosted is kept once the session ends.
+        let mut host = joined(&mut app);
+        app.put(pen(&[(1, 6)], [0; 3]));
+        exchange(&mut app, &mut host);
+        app.settle();
+        finish(&mut app);
+        assert_eq!(states().len(), 2, "another's drawing is not this user's to keep");
+        let last = app.canvas().digest();
+        app.session.as_mut().unwrap().core.closed(1, "disconnected");
+        app.keep();
+        finish(&mut app);
+        let mut expected = vec![("Unsaved drawing".to_owned(), third), ("Unsaved drawing".to_owned(), last), ("cat".to_owned(), second)];
         expected.sort();
         assert_eq!(states(), expected);
         std::fs::remove_dir_all(dir).unwrap();
@@ -4598,27 +4600,17 @@ mod tests {
         assert!(app.quit);
     }
 
-    /// Join over unsaved edits asks first, and once joined the window no longer names its file;
-    /// a close over the Host form asks too, and the question, not the form, takes Return.
+    /// Join leaves unsaved work in its tab and so asks nothing. A close over the Host form asks, and the question, not the
+    /// form, takes Return.
     #[test]
-    fn join_and_a_close_over_the_session_form_ask_and_the_question_takes_the_keys() {
+    fn a_close_over_the_session_form_asks_and_the_question_takes_the_keys() {
         let dir = std::env::temp_dir().join(format!("guskit-join-ask-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("drawing.png");
-        let command = Modifiers { logo: true, ..Modifiers::default() };
         let (mut app, mut menu) = unsaved_app(path.clone());
         app.action(JOIN_SESSION);
-        assert!(app.confirm.is_some() && app.session_dialog.is_none(), "Join asks before showing the host's drawing");
-        press(&mut app, &mut menu, 1, Modifiers::default(), "");
-        assert!(app.confirm.is_none() && app.session_dialog.is_none() && app.dirty(), "Cancel keeps the drawing");
-        app.action(JOIN_SESSION);
-        press(&mut app, &mut menu, 32, command, "d");
-        assert!(app.session_dialog.as_ref().is_some_and(|d| d.dialog.title() == "Join a Session"), "Don't Save goes on to Join");
-        app.attach_session(collab::session_fixture(collab::Core::join("Peer")), false);
-        assert_eq!(app.file, None, "no Save writes the host's drawing over the window's file");
-
-        let (mut app, mut menu) = unsaved_app(path.clone());
+        assert!(app.session_dialog.take().is_some_and(|d| d.dialog.title() == "Join a Session") && app.confirm.is_none());
         app.action(HOST_SESSION);
         handle(&mut app, &mut menu, &Delivered { serial:1, time_ns:1, clicks:0, event:Event::CloseRequested });
         assert!(app.confirm.is_some() && app.session_dialog.is_none(), "the question takes the form's place");

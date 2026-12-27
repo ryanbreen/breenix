@@ -48,7 +48,7 @@ def stand_ins(source, methods):
     methods = re.sub(r'\n *let used = image.used\(\);', '', methods)
     methods = re.sub(r'\n *// A drawing opens as its user looked at it.*?\n                }', '', methods, flags=re.S).replace('path, image, look, known', 'path, image, known, ..')
     methods = methods.replace('look: self.look_kept()', 'look: files::Look { at: (0, 0), zoom: 256 }')
-    methods = re.sub(r'(Completion::TooLarge \{) path, over, size, of, left \}\) => \{.*?\n            \}', r'\1 .. }) => panic!("too large"),', methods, flags=re.S)
+    methods = re.sub(r'(Completion::TooLarge \{) path, over, size \}\) => \{.*?\n            \}', r'\1 .. }) => panic!("too large"),', methods, flags=re.S)
     # Nor can another drawing take the place of the one that a question is about.
     methods = methods.replace('if let Some(left) = self.before.take() { return self.save_left(left, path, over, smaller); }', '')
     # Nor is there a user group, whose drawings the window could show.
@@ -74,7 +74,7 @@ def nest_file_module(source):
     return (f'#[allow(dead_code)] #[path = "{ROOT / "libs/libbreenix/src/crypto/sha256.rs"}"] mod sha256;\n'
             f'#[path = "{programs / "no_replace.rs"}"] mod no_replace;\n'
             + nested('versions', (programs / 'guskit/versions.rs').read_text())
-            + nested('file_io', job_module() + source) + '#[allow(unused_imports)] use file_io::Over;\n')
+            + nested('file_io', job_module() + source) + '#[allow(unused_imports)] use file_io::{Over, Picture};\n')
 
 
 def job_module():

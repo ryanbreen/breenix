@@ -507,7 +507,7 @@ fn a_drag_under_a_resized_text_costs_no_more_than_the_text_does_once() {
 }
 fn saved(drawing: &Drawing) -> Drawing {
     let look = files::Look { at: (-7, 1 << 20), zoom: 90 };
-    let png = files::encode("cat.png", drawing, look, false).unwrap();
+    let png = files::encode("cat.png", drawing, look, files::Picture::Whole).unwrap();
     let opened = files::decode("cat.png", &png).unwrap();
     assert_eq!(opened.look, Some(look));
     opened.drawing
@@ -632,8 +632,8 @@ fn a_drawing_takes_what_is_drawn_and_not_its_distances() {
     for at in [(-far, -far), (far, far)] { dots.act_alone(&stroke(9, red, &[at])); }
     assert!(dots.to_bytes(None).len() < 100);
     let look = files::Look { at: (0, 0), zoom: 256 };
-    assert_eq!(files::encode("cat.png", &dots, look, false), Err(files::Error::TooLarge(2 * far + 9, 2 * far + 9)));
-    let png = files::encode("cat.png", &dots, look, true).unwrap();
+    assert_eq!(files::encode("cat.png", &dots, look, files::Picture::Whole), Err(files::Error::TooLarge(2 * far + 9, 2 * far + 9)));
+    let png = files::encode("cat.png", &dots, look, files::Picture::Smaller).unwrap();
     println!("two dots {} pixels apart: {} KiB in a smaller picture", 2 * far, png.len() >> 10);
     assert_eq!(files::decode("cat.png", &png).unwrap().drawing.to_bytes(None), dots.to_bytes(None));
 

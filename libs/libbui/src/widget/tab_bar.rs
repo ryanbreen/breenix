@@ -9,7 +9,12 @@
 //! bar.update(&InputState) -> TabEvent       // Selected(i), Close(i), or Add, on a release
 //! bar.key(&KeyInput) -> TabEvent            // Selected(i)
 //! bar.scroll_by(tabs)                       // the wheel, when there are too many to fit
+//! bar.set_mark(i, true)                     // a dot: the tab has something unsaved
 //! ```
+//!
+//! With `movable()` a press selects a tab at once, and a drag along the strip carries it to
+//! another place: `Moved` says so each time it passes a neighbour, for the app to move what the
+//! tab shows too.
 //!
 //! The bar selects a tab itself. `Close` and `Add` are requests: the app does what they ask,
 //! and then calls `remove_tab` or `add_tab`. Tabs share the strip, down to the look's narrowest
@@ -41,6 +46,8 @@ pub enum TabEvent {
     Close(usize),
     /// The add button was pressed.
     Add,
+    /// A drag carried a tab from one place to another. The tabs between them made room.
+    Moved { from: usize, to: usize },
 }
 
 /// A part of the bar the pointer can press.
@@ -62,7 +69,10 @@ pub struct TabBar {
     redraw: bool,
     rect: Rect,
     labels: Vec<String>,
+    /// Which tabs have something unsaved.
+    marks: Vec<bool>,
     closable: bool,
+    movable: bool,
     add: bool,
     selected: usize,
     /// The first tab in view, when there are too many to fit.
@@ -71,7 +81,13 @@ pub struct TabBar {
     /// The button is down, and the part it went down on.
     down: bool,
     held: Option<Part>,
+    /// How far from the left end of the tab that a drag carries the pointer took it, and whether
+    /// it has gone far enough to be a drag.
+    grab: Option<(i32, bool)>,
 }
+
+/// How far the pointer goes with a tab before it is a drag, in logical units.
+const DRAG: i32 = 5;
 
 impl TabBar {
     pub fn new(rect: Rect, labels: Vec<&[u8]>, theme: &Theme) -> Self {
@@ -81,20 +97,28 @@ impl TabBar {
             focused: false,
             redraw: false,
             rect,
+            marks: alloc::vec![false; labels.len()],
             labels: labels.into_iter().map(widget::name).collect(),
             closable: false,
+            movable: false,
             add: false,
             selected: 0,
             first: 0,
             pointer: None,
             down: false,
             held: None,
+            grab: None,
         }
     }
     /// Give each tab a close button. The selected tab shows its own, and another tab shows its
     /// own under the pointer.
     pub fn closable(mut self) -> Self {
         self.closable = true;
+        self
+    }
+    /// Let a drag carry a tab to another place.
+    pub fn movable(mut self) -> Self {
+        self.movable = true;
         self
     }
     /// Put an add button after the last tab.
@@ -133,8 +157,13 @@ impl TabBar {
             _ => false,
         }
     }
+    /// Mark a tab as one with something unsaved. Whether that changed.
+    pub fn set_mark(&mut self, index: usize, mark: bool) -> bool {
+        self.marks.get_mut(index).is_some_and(|old| core::mem::replace(old, mark) != mark)
+    }
     /// Add a tab after the last. Returns its index.
     pub fn add_tab(&mut self, label: impl AsRef<[u8]>) -> usize {
+        self.marks.push(false);
         self.labels.push(widget::name(label.as_ref()));
         crate::layout::layout_changed();
         self.labels.len() - 1
@@ -146,6 +175,7 @@ impl TabBar {
             return;
         }
         self.labels.remove(index);
+        self.marks.remove(index);
         let moved = |i: usize| if index < i { i - 1 } else { i };
         self.selected = moved(self.selected).min(self.labels.len().saturating_sub(1));
         self.first = moved(self.first);
@@ -156,8 +186,13 @@ impl TabBar {
             Some(Part::Close(i)) => Some(Part::Close(moved(i))),
             held => held,
         };
+        self.grab = self.grab.filter(|_| self.held.is_some());
         self.show(self.selected);
         crate::layout::layout_changed();
+    }
+    /// Whether a drag has a tab now.
+    pub fn drags(&self) -> bool {
+        self.dragged().is_some()
     }
 
     pub fn set_rect(&mut self, rect: Rect) {
@@ -181,7 +216,7 @@ impl TabBar {
     pub fn set_enabled(&mut self, enabled: bool) {
         self.enabled = enabled;
         if !enabled {
-            self.held = None;
+            (self.held, self.grab) = (None, None);
         }
     }
     pub fn set_focused(&mut self, focused: bool) {
@@ -237,6 +272,13 @@ impl TabBar {
         let area = self.area();
         Rect::new(area.x + self.before(index) - self.offset(), area.y, self.width(index), area.h)
     }
+    /// The tab that a drag carries, and where it is.
+    fn dragged(&self) -> Option<(usize, Rect)> {
+        let (Some(Part::Tab(i)), Some((from, true)), Some((x, _))) = (self.held, self.grab, self.pointer) else { return None };
+        let (area, tab) = (self.area(), self.tab_rect(i));
+        let end = (area.x + self.before(self.labels.len()) - self.offset()).min(area.right());
+        Some((i, Rect::new((x - from).min(end - tab.w).max(area.x), tab.y, tab.w, tab.h)))
+    }
     /// The part of a tab that is filled.
     fn body(&self, tab: Rect) -> Rect {
         let strip = &self.look.strip;
@@ -288,7 +330,7 @@ impl TabBar {
         }
     }
     fn shows_close(&self, index: usize) -> bool {
-        self.closable && self.enabled && (index == self.selected || self.lit_tab() == Some(index))
+        self.closable && self.enabled && (index == self.selected && !self.marks[index] || self.lit_tab() == Some(index)) && self.dragged().is_none()
     }
 
     // ── Input ──────────────────────────────────────────────────────────
@@ -331,24 +373,71 @@ impl TabBar {
         TabEvent::Selected(index)
     }
 
+    /// A drag passes a neighbour where its middle passes the neighbour's.
+    fn carry(&mut self) -> TabEvent {
+        let Some((x, _)) = self.pointer else { return TabEvent::None };
+        let (Some(Part::Tab(from)), Some((grab, far))) = (self.held, self.grab) else { return TabEvent::None };
+        if !far && (x - grab - self.tab_rect(from).x).abs() < DRAG {
+            return TabEvent::None;
+        }
+        self.grab = Some((grab, true));
+        let Some((_, at)) = self.dragged() else { return TabEvent::None };
+        let middle = |r: Rect| r.x + r.w / 2;
+        let to = if from > 0 && at.x < middle(self.tab_rect(from - 1)) {
+            from - 1
+        } else if from + 1 < self.labels.len() && at.right() > middle(self.tab_rect(from + 1)) {
+            from + 1
+        } else {
+            return TabEvent::None;
+        };
+        self.labels.swap(from, to);
+        self.marks.swap(from, to);
+        self.held = Some(Part::Tab(to));
+        // The selected tab stays so, which need not be this one: a key can have chosen another since the press.
+        if self.selected == from {
+            self.selected = to;
+        } else if self.selected == to {
+            self.selected = from;
+        }
+        self.show(to);
+        crate::layout::layout_changed();
+        TabEvent::Moved { from, to }
+    }
+
     /// The pointer: a part acts on a release over it after a press on it.
     pub fn update(&mut self, input: &InputState) -> TabEvent {
         self.redraw = false;
         if !self.enabled {
             return TabEvent::None;
         }
-        let looks = |bar: &Self| (bar.lit(), bar.lit().is_some() && bar.down, bar.selected, bar.offset());
+        let looks = |bar: &Self| (bar.lit(), bar.lit().is_some() && bar.down, bar.selected, bar.offset(), bar.dragged().map(|(i, r)| (i, r.x)));
         let before = looks(self);
         let (x, y) = (input.mouse_x, input.mouse_y);
         self.pointer = Some((x, y));
         let part = self.part_at(x, y);
         if input.mouse_pressed {
             self.held = part;
+            self.grab = None;
+            if let Some(Part::Tab(i)) = part.filter(|_| self.movable) {
+                let event = self.choose(i);
+                // It can have moved into view under the pointer.
+                self.grab = Some((x - self.tab_rect(i).x, false));
+                self.down = input.mouse_down;
+                self.redraw = before != looks(self);
+                return event;
+            }
+        }
+        if self.movable && input.mouse_down && !input.mouse_released {
+            let event = self.carry();
+            if event != TabEvent::None {
+                self.redraw = true;
+                return event;
+            }
         }
         let acts = if input.mouse_released { self.held.filter(|held| part == Some(*held)) } else { None };
         self.down = input.mouse_down && !input.mouse_released;
         if !self.down {
-            self.held = None;
+            (self.held, self.grab) = (None, None);
         }
         let event = match acts {
             Some(Part::Tab(i)) => self.choose(i),
@@ -392,8 +481,10 @@ impl TabBar {
         push_clip(fb, r);
         shapes::fill_rect(fb, r.x, r.y, r.w, r.h, if square { theme.panel_bg } else { theme.strip.back });
         push_clip(fb, window);
-        for i in 0..self.labels.len() {
-            let tab = self.tab_rect(i);
+        let dragged = self.dragged();
+        // The one that a drag carries lies over the others.
+        let order = (0..self.labels.len()).filter(|&i| dragged.is_none_or(|(at, _)| at != i)).map(|i| (i, self.tab_rect(i)));
+        for (i, tab) in order.chain(dragged) {
             if tab.right() <= window.x || tab.x >= window.right() {
                 continue;
             }
@@ -494,6 +585,10 @@ impl TabBar {
         } else {
             text::draw_in(fb, &label, &room, if width <= room.w { Align::Right } else { Align::Left }, size, ink, theme);
         }
+        if self.marks[i] && !self.shows_close(i) {
+            let side = close.w * 2 / 5;
+            shapes::rounded_rect(fb, close.x + (close.w - side) / 2, close.y + (close.h - side) / 2, side, side, side / 2, ink);
+        }
         if self.shows_close(i) {
             let ink = self.draw_button(fb, Part::Close(i), close, theme);
             let s = fb.ui_scale() as i32;
@@ -581,6 +676,9 @@ impl super::Widget for TabBar {
             super::flag(&mut n, Flag::Selected, i == self.selected);
             super::flag(&mut n, Flag::Focused, self.focused && i == self.selected);
             super::flag(&mut n, Flag::Hovered, self.lit_tab() == Some(i));
+            if self.marks[i] {
+                n.value = "unsaved".into();
+            }
             nodes.push(n);
             if self.shows_close(i) {
                 nodes.extend(button(&format!("{id}/close"), &id, &format!("Close {label}"), self.close_rect(tab), Part::Close(i), within));

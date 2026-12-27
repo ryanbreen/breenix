@@ -71,7 +71,7 @@ fn slow_reader_is_closed_without_affecting_other_connections() {
 
 #[test]
 fn a_drawing_goes_on_demand_below_low_water_and_its_end_comes_after_the_log() {
-    let entry = |global: u64| Message::Apply { global, peer: 0, local: global as u32, op: DrawOp::Clear };
+    let entry = |global: u64| Message::Apply { global, peer: 0, local: global as u32, op: DrawOp::Undo };
     let mut log: Vec<_> = (1..=40_000).map(entry).collect();
     let canvas: Vec<u8> = (0..800 * 600 * 4).map(|i| i as u8).collect();
     let mut q = OutputQueues::new();

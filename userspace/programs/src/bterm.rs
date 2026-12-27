@@ -453,7 +453,7 @@ impl Terminal {
             TabEvent::Selected(_) => self.tab().emu.invalidate(),
             TabEvent::Close(index) => self.close_tab(index, ui),
             TabEvent::Add => self.act(Action::NewTab, ui),
-            TabEvent::None => return self.screen.bar.last_update_redraw(),
+            TabEvent::None | TabEvent::Moved { .. } => return self.screen.bar.last_update_redraw(),
         }
         true
     }
