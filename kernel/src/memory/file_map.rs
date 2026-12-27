@@ -354,6 +354,17 @@ struct MapShared {
     /// generation that held the file's changes fails. Each open file
     /// description records the sequence it has seen.
     wb_err: AtomicU64,
+    /// Where a directory was when rmdir(2) or rename(2) removed it, for a
+    /// process that is still in it.
+    removed: spin::Once<Box<RemovedFrom>>,
+}
+
+/// The last place of a removed directory. It holds no reference to the
+/// parent: `incarnation` tells whether an inode of that number is still it.
+pub struct RemovedFrom {
+    pub parent: u64,
+    pub incarnation: u64,
+    pub name: Vec<u8>,
 }
 
 impl MapShared {
@@ -2453,6 +2464,7 @@ impl MapState {
                 disk_write_seq: AtomicU64::new(0),
                 syncers: AtomicUsize::new(0),
                 last_change: AtomicU64::new(0),
+                removed: spin::Once::new(),
                 wb_err: AtomicU64::new(0),
             })
             .map_err(|_| Errno(crate::syscall::errno::ENOMEM))?,
@@ -3338,6 +3350,15 @@ impl MapState {
     /// Record that generation `generation` changed the file (11.6).
     pub(crate) fn note_change(&self, generation: u64) {
         self.state.last_change.fetch_max(generation, Ordering::AcqRel);
+    }
+
+    /// Record where this directory was. Its first removal is its only one.
+    pub(crate) fn set_removed(&self, from: Box<RemovedFrom>) {
+        self.state.removed.call_once(|| from);
+    }
+
+    pub(crate) fn removed(&self) -> Option<&RemovedFrom> {
+        self.state.removed.get().map(|from| &**from)
     }
 
     /// The generation that last changed the file (11.6).

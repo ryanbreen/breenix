@@ -1,5 +1,9 @@
 //! Mount crossings and directory ancestry for pathname resolution.
 use super::*;
+use crate::fs::errno::Errno;
+
+/// The inode number of a directory that is no more. No filesystem has it.
+pub(super) const GONE: u64 = u64::MAX;
 
 /// The root of the namespace a walk is in, from the walk's copy of the mount
 /// table, or the live table for the live view and for another namespace.
@@ -53,7 +57,9 @@ pub(super) fn is_mount_point(target: Target, path: &[u8]) -> bool {
 
 /// Walk `..` entries from directory `ino` up to its filesystem's root,
 /// naming each pinned directory by its parent's current entry. A concurrent
-/// rename that removes that entry returns ENOENT. The mounts lead on to the
+/// rename that removes that entry returns ENOENT. A removed directory is
+/// still below the one it was removed from, or below `GONE` when that one
+/// went as well and nobody held it. The mounts lead on to the
 /// root of the mount namespace, returned with the frames.
 pub(super) fn ancestry<'a>(mount: Mount, mut node: Arc<VNode>) -> Result<(Vec<Frame<'a>>, usize), u64> {
     let mut frames = Vec::<Frame<'a>>::new();
@@ -62,7 +68,18 @@ pub(super) fn ancestry<'a>(mount: Mount, mut node: Arc<VNode>) -> Result<(Vec<Fr
     while node.ino != root {
         #[cfg(all(target_arch = "aarch64", feature = "profile"))]
         let mut lap = crate::profile::Lap::start();
-        let (parent, name) = crate::fs::vfs::names::parent_name(&node)?;
+        let (parent, name) = match crate::fs::vfs::names::removed_from(&node) {
+            Ok(Some(place)) => place,
+            Ok(None) => crate::fs::vfs::names::parent_name(&node)?,
+            Err(Errno(ENOENT)) => {
+                frames.try_reserve(2).map_err(|_| 12u64)?;
+                frames.push(Frame { name: Cow::Borrowed(b"."), node: Node::Fs(mount, node.ino), pin: Some(node) });
+                frames.push(Frame { name: Cow::Borrowed(b".."), node: Node::Fs(mount, GONE), pin: None });
+                node = crate::fs::vfs::mount::filesystem(mount.0)?.open(root)?;
+                break;
+            }
+            Err(errno) => return Err(errno.into()),
+        };
         #[cfg(all(target_arch = "aarch64", feature = "profile"))]
         lap.skip();
         length = length.saturating_add(name.len() + 1);

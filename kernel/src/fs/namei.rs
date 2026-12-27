@@ -17,8 +17,8 @@
 //! itself, by walking `..` entries, whenever it is needed. A rename of the
 //! directory or of an ancestor is therefore seen at once, and the handle keeps
 //! the directory's inode from being reused while it is anyone's working
-//! directory. rmdir can still remove it: looking up a name from a removed
-//! directory, `.` and `..` included, is ENOENT.
+//! directory. rmdir can still remove it: `.` and `..` lead from a removed
+//! directory as before, and looking up any other name there is ENOENT.
 //!
 //! A process's root directory is `/` unless it has called chroot: then an
 //! absolute pathname, and an absolute symlink target, start from that
@@ -72,7 +72,7 @@ mod path_bytes;
 mod namespace_walk;
 #[path = "path_prefix.rs"]
 mod path_prefix;
-use namespace_walk::{ancestry, namespace_root, top, virtual_mount, virtual_text};
+use namespace_walk::{ancestry, GONE, namespace_root, top, virtual_mount, virtual_text};
 use path_bytes::{copy_bytes, is_root, join, push_components, push_link_components, relative_path, text_path};
 pub use path_bytes::{NAME_MAX, PATH_MAX};
 
@@ -292,8 +292,15 @@ fn directory(node: &VNode) -> Result<NodeAttrs, u64> {
 }
 
 fn live_directory(attrs: NodeAttrs) -> Result<NodeAttrs, u64> {
-    if attrs.kind != NodeKind::Directory { return Err(ENOTDIR as u64); }
+    let attrs = any_directory(attrs)?;
     if attrs.nlink == 0 { return Err(ENOENT as u64); }
+    Ok(attrs)
+}
+
+/// A directory, removed or not: one that a process holds is still a place to
+/// be in, and `.` and `..` still lead from it.
+fn any_directory(attrs: NodeAttrs) -> Result<NodeAttrs, u64> {
+    if attrs.kind != NodeKind::Directory { return Err(ENOTDIR as u64); }
     Ok(attrs)
 }
 
@@ -305,6 +312,7 @@ fn walk_node(
     component_attrs: Option<NodeAttrs>,
     cache: path_cache::OpenCache,
 ) -> Result<(Arc<VNode>, NodeAttrs), u64> {
+    if ino == GONE { return Err(ENOENT as u64); }
     if let Some(node) = frame.and_then(|frame| frame.pin.clone()) {
         let attrs = match component_attrs {
             Some(attrs) => attrs,
@@ -847,7 +855,8 @@ fn walk_in(
             None
         } else if let Node::Fs(mount, dir) = current {
             let (node, inode) = walk_node(view, stack.last(), mount, dir, previous_attrs, parent_cache)?;
-            let inode = live_directory(inode)?;
+            // A removed directory has no entry but these two.
+            let inode = if matches!(&*name, b"." | b"..") { any_directory(inode)? } else { live_directory(inode)? };
             if !crate::fs::vfs::acl::may(cred, node.filesystem.as_ref(), node.ino, inode.attrs, 1) {
                 return Err(crate::syscall::errno::EACCES as u64);
             }
@@ -1705,7 +1714,7 @@ pub(crate) fn may_search(
         Some(node) => node.clone(),
         None => mounts::filesystem(mount.0)?.open(mount.root_inode())?,
     };
-    let inode = directory(&node)?;
+    let inode = any_directory(node.filesystem.getattr(node.ino)?)?;
     if !crate::fs::vfs::acl::may(cred, node.filesystem.as_ref(), node.ino, inode.attrs, 1) {
         return Err(crate::syscall::errno::EACCES as u64);
     }
@@ -1735,8 +1744,19 @@ pub(crate) fn working_dir_path_bytes(dir: &WorkingDir) -> Result<Vec<u8>, u64> {
     relative_path(&stack, &root)
 }
 
-/// The pathname proc_pid_fd(5) and proc_pid_cwd(5) show for a held directory.
+/// The pathname proc_pid_fd(5) and proc_pid_cwd(5) show for a held directory,
+/// with " (deleted)" after that of a removed one.
 pub(crate) fn shown_dir(dir: &WorkingDir) -> Result<Vec<u8>, u64> {
+    if let WorkingDir::Fs { dir: node, .. } = dir {
+        if any_directory(node.filesystem.getattr(node.ino)?)?.nlink == 0 {
+            let (stack, _) = frames_with_cache(dir, path_cache::OpenCache::Fill, mounts::INITIAL)?;
+            if stack.iter().any(|frame| matches!(frame.node, Node::Fs(_, GONE))) { return Err(ENOENT as u64); }
+            let (mut path, _) = shown_path(join(&stack)?);
+            path.try_reserve_exact(10).map_err(|_| 12u64)?;
+            path.extend_from_slice(b" (deleted)");
+            return Ok(path);
+        }
+    }
     Ok(shown_path(physical_path(dir)?).0)
 }
 
@@ -1777,7 +1797,11 @@ pub(crate) fn shown_path(path: Vec<u8>) -> (Vec<u8>, bool) {
 /// The physical directory stack of a working directory, retaining each
 /// ancestor, and the mount namespace it is in. `space` is that of the process
 /// the directory belongs to, whose `/` and virtual names it can be.
+/// One that was removed has no pathname: ENOENT.
 fn frames<'a>(dir: &WorkingDir, space: usize) -> Result<(Vec<Frame<'a>>, usize), u64> {
+    if let WorkingDir::Fs { dir, .. } = dir {
+        directory(dir)?;
+    }
     frames_with_cache(dir, path_cache::OpenCache::Fill, space)
 }
 
@@ -1791,7 +1815,7 @@ fn frames_with_cache<'a>(
         WorkingDir::Virtual { mount, path } => virtual_frames(*mount, path),
         WorkingDir::User { mount, node, .. } => user_frames(*mount, *node),
         WorkingDir::Fs { mount, dir } => {
-            live_directory(cache.attrs(dir.filesystem.as_ref(), dir.ino)?)?;
+            any_directory(cache.attrs(dir.filesystem.as_ref(), dir.ino)?)?;
             ancestry(*mount, dir.clone())
         }
     }
