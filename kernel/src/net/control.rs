@@ -7,7 +7,7 @@ use core::sync::atomic::Ordering;
 
 use super::interface::{self, Link, Name};
 use super::netdevice::{self, Change, Device};
-use super::{arp, config_rows, counters, dhcp, inet6, tcp};
+use super::{arp, config_rows, counters, dhcp, inet6, ipv6, tcp};
 use crate::syscall::errno::{
     EINVAL, ENETDOWN, ENETUNREACH, ENODEV, ENOMEM, ENXIO, EOPNOTSUPP,
 };
@@ -304,9 +304,16 @@ pub fn proc_net_dev_mcast() -> Result<String, i32> {
     };
     let mut out = String::new();
     if device().mac.is_some() {
-        let (added, joined) = (&list.0[..list.1], inet6::groups());
-        let only_joined = joined.filter(|mac| !added.contains(mac));
-        for mac in added.iter().copied().chain(only_joined) {
+        let added = &list.0[..list.1];
+        let (mut joined, mut count) = ([[0; 6]; inet6::GROUPS], 0);
+        for mac in inet6::groups().map(|(addr, _)| ipv6::group_mac(&addr)) {
+            // Two groups can share an address.
+            if !added.contains(&mac) && !joined[..count].contains(&mac) {
+                joined[count] = mac;
+                count += 1;
+            }
+        }
+        for &mac in added.iter().chain(&joined[..count]) {
             let users = (added.contains(&mac), inet6::listens(&mac));
             let (index, name) = (Link::Ethernet.index(), names.text(Link::Ethernet));
             config_rows::dev_mcast_row(&mut out, index, name, mac, users)?;
@@ -327,6 +334,11 @@ pub fn proc_net_ipv6_route() -> Result<String, i32> {
     let names = names();
     let loopback_up = super::config().loopback_up;
     inet6::ipv6_route(names.text(Link::Loopback), names.text(Link::Ethernet), loopback_up)
+}
+
+/// /proc/net/igmp6: the groups that `eth0` receives for IPv6.
+pub fn proc_net_igmp6() -> Result<String, i32> {
+    inet6::igmp6(names().text(Link::Ethernet))
 }
 
 /// /proc/net/igmp: its heading alone (`config_rows::IGMP`).

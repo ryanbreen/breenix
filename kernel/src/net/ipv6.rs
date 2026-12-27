@@ -31,7 +31,7 @@ pub const INTERFACE_ALL_NODES: Addr = [0xff, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 pub const ALL_ROUTERS: Addr = [0xff, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2];
 
 // Next Header values (the libc crate's IPPROTO_* numbers).
-const HOP_BY_HOP: u8 = 0;
+pub const HOP_BY_HOP: u8 = 0;
 const ROUTING: u8 = 43;
 pub const FRAGMENT: u8 = 44;
 pub const ICMPV6: u8 = 58;
@@ -39,6 +39,8 @@ pub const TCP: u8 = 6;
 pub const UDP: u8 = 17;
 const NO_NEXT_HEADER: u8 = 59;
 const DESTINATION_OPTIONS: u8 = 60;
+/// The option that has each router look at a packet (RFC 2711).
+pub const ROUTER_ALERT: u8 = 5;
 /// Where the fixed header names the first of them.
 pub const NEXT_HEADER_AT: usize = 6;
 
@@ -46,6 +48,11 @@ pub const NEXT_HEADER_AT: usize = 6;
 const ERRONEOUS_FIELD: u8 = 0;
 pub const UNRECOGNIZED_NEXT_HEADER: u8 = 1;
 const UNRECOGNIZED_OPTION: u8 = 2;
+
+/// Whether `next` names an extension header, or that nothing follows.
+pub fn is_extension(next: u8) -> bool {
+    matches!(next, HOP_BY_HOP | ROUTING | FRAGMENT | NO_NEXT_HEADER | DESTINATION_OPTIONS)
+}
 
 pub fn is_multicast(addr: &Addr) -> bool {
     addr[0] == 0xff
@@ -192,6 +199,9 @@ pub enum Payload<'a> {
         /// It came in fragments, or in one that is all of it (RFC 6946).
         fragment: bool,
     },
+    /// A message of a protocol that only a raw socket takes. Without one the
+    /// sender is told that byte `pointer` names it.
+    Other { next: u8, message: &'a [u8], pointer: u32 },
     /// A part of a packet, whose data is the rest of this one.
     Part(Fragment),
     /// Drop the packet without an answer.
@@ -243,17 +253,18 @@ impl<'a> Ipv6Packet<'a> {
         let mut fragment = self.reassembled;
         loop {
             let rest = &self.bytes[at..];
-            let unrecognized = Payload::Problem {
-                code: UNRECOGNIZED_NEXT_HEADER,
-                pointer: named_at as u32,
-                multicast: false,
-            };
             match next {
                 ICMPV6 | TCP | UDP => return Payload::Upper { next, message: rest, fragment },
                 NO_NEXT_HEADER => return Payload::Discard,
-                HOP_BY_HOP if at != HEADER_SIZE => return unrecognized,
+                HOP_BY_HOP if at != HEADER_SIZE => {
+                    return Payload::Problem {
+                        code: UNRECOGNIZED_NEXT_HEADER,
+                        pointer: named_at as u32,
+                        multicast: false,
+                    };
+                }
                 HOP_BY_HOP | DESTINATION_OPTIONS | ROUTING | FRAGMENT => {}
-                _ => return unrecognized,
+                _ => return Payload::Other { next, message: rest, pointer: named_at as u32 },
             }
             let Some(header) = extension(next, rest) else {
                 return Payload::Discard;
@@ -288,6 +299,15 @@ impl<'a> Ipv6Packet<'a> {
             }
             (next, named_at, at) = (header[0], at, at + header.len());
         }
+    }
+
+    /// Whether it has the option that has routers look at it, for Multicast
+    /// Listener Discovery (RFC 2711 section 2.1).
+    pub fn alerts_routers(&self) -> bool {
+        let Some(header) = extension(HOP_BY_HOP, &self.bytes[HEADER_SIZE..]) else {
+            return false;
+        };
+        self.first() == HOP_BY_HOP && options(&header[2..]).any(|(_, option)| option == Some(&[ROUTER_ALERT, 2, 0, 0]))
     }
 
     /// Whether this packet may be answered with an error (RFC 4443 section
@@ -328,24 +348,31 @@ fn extension(kind: u8, rest: &[u8]) -> Option<&[u8]> {
     rest.get(..len)
 }
 
+/// The options in `area` but the one-byte padding, each with where it starts
+/// (RFC 8200 section 4.2). One that is cut short is None, and the last.
+fn options(area: &[u8]) -> impl Iterator<Item = (usize, Option<&[u8]>)> {
+    const PAD1: u8 = 0;
+    let mut here = 0;
+    core::iter::from_fn(move || {
+        here += area.get(here..)?.iter().position(|&kind| kind != PAD1)?;
+        let len = area.get(here + 1).map(|&len| 2 + usize::from(len));
+        let (at, option) = (here, len.and_then(|len| area.get(here..here + len)));
+        here = option.map_or(area.len(), |option| at + option.len());
+        Some((at, option))
+    })
+}
+
 /// How the options in `area`, at `at` in the packet, end the packet's
 /// processing, if they do (RFC 8200 section 4.2). No option here has a
 /// meaning beyond being passed over; the top two bits of an unknown one say
-/// what to do.
+/// what to do. A Router Alert is a router's.
 fn refused_option(area: &[u8], at: usize) -> Option<Payload<'static>> {
-    const PAD1: u8 = 0;
     const PADN: u8 = 1;
-    let mut here = 0;
-    while here < area.len() {
-        let kind = area[here];
-        if kind == PAD1 {
-            here += 1;
-            continue;
-        }
-        let end = here + 2 + usize::from(area.get(here + 1).copied().unwrap_or(u8::MAX));
-        if end > area.len() {
+    for (here, option) in options(area) {
+        let Some(option) = option else {
             return Some(Payload::Discard);
-        }
+        };
+        let kind = option[0];
         let problem = |multicast| Payload::Problem {
             code: UNRECOGNIZED_OPTION,
             pointer: (at + here) as u32,
@@ -358,7 +385,6 @@ fn refused_option(area: &[u8], at: usize) -> Option<Payload<'static>> {
             2 => return Some(problem(true)),
             _ => return Some(problem(false)),
         }
-        here = end;
     }
     None
 }

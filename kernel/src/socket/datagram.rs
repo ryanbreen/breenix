@@ -14,8 +14,8 @@ use super::addr::SockAddr;
 use super::control::{ControlList, PktInfo, PktInfo6};
 use super::object::{RecvMsg, Socket};
 use super::opts::{
-    IPPROTO_IP, IPPROTO_IPV6, IPV6_HOPLIMIT, IPV6_PKTINFO, IPV6_RECVERR, IPV6_TCLASS, IP_PKTINFO,
-    IP_RECVERR, IP_TTL, SOL_SOCKET, SO_TIMESTAMP,
+    IPPROTO_IP, IPPROTO_IPV6, IPV6_HOPLIMIT, IPV6_PATHMTU, IPV6_PKTINFO, IPV6_RECVERR, IPV6_TCLASS,
+    IP_PKTINFO, IP_RECVERR, IP_TTL, SOL_SOCKET, SO_TIMESTAMP,
 };
 use crate::net::icmp::Cause;
 use crate::net::interface::{Link, NetConfig};
@@ -69,6 +69,18 @@ pub fn named(v6: bool, addr: Ip, port: u16, link: Link) -> SockAddr {
     } else {
         SockAddr::Inet { addr: addr.v4_part(), port }
     }
+}
+
+/// RFC 3542 section 11's struct ip6_mtuinfo: a struct sockaddr_in6 and the MTU
+/// of the path to it.
+pub fn mtu_info(addr: &ipv6::Addr, port: u16, mtu: u32) -> [u8; 32] {
+    let mut info = [0; 32];
+    info[..2].copy_from_slice(&AF_INET6.to_ne_bytes());
+    info[2..4].copy_from_slice(&port.to_be_bytes());
+    info[8..24].copy_from_slice(addr);
+    info[24..28].copy_from_slice(&scope_of(addr, Link::Ethernet).to_ne_bytes());
+    info[28..].copy_from_slice(&mtu.to_ne_bytes());
+    info
 }
 
 /// How a packet came in.
@@ -134,6 +146,7 @@ pub struct Wants {
     pktinfo6: bool,
     hop_limit: bool,
     traffic_class: bool,
+    path_mtu: bool,
 }
 
 impl Wants {
@@ -147,6 +160,7 @@ impl Wants {
             pktinfo6: v6 && o.pktinfo6,
             hop_limit: v6 && o.recvhops,
             traffic_class: v6 && o.recvtclass,
+            path_mtu: v6 && o.recvpathmtu,
         })
     }
 
@@ -163,6 +177,7 @@ impl Wants {
         pktinfo6: false,
         hop_limit: false,
         traffic_class: false,
+        path_mtu: false,
     };
 
     fn tell(self, arrival: &Arrival, control: &mut ControlList) {
@@ -323,13 +338,16 @@ struct QueuedError {
 pub struct ErrorQueue {
     errors: VecDeque<QueuedError>,
     bytes: usize,
+    /// Where a packet did not fit and the path's MTU, for a socket with
+    /// IPV6_RECVPATHMTU that has not read it yet.
+    path: Option<((Ip, u16), u32)>,
 }
 
 impl ErrorQueue {
     const OVERHEAD: usize = core::mem::size_of::<QueuedError>();
 
     pub const fn new() -> Self {
-        Self { errors: VecDeque::new(), bytes: 0 }
+        Self { errors: VecDeque::new(), bytes: 0, path: None }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -357,6 +375,19 @@ impl ErrorQueue {
             data,
         });
         Ok(())
+    }
+
+    pub fn has_path(&self) -> bool {
+        self.path.is_some()
+    }
+
+    /// The notice that IPV6_RECVPATHMTU asks for, as a receive gives it: no
+    /// data, and an IPV6_PATHMTU message (RFC 3542 section 11.3).
+    pub fn take_path(&mut self, msg: &mut RecvMsg, wants: Wants) -> Option<Result<usize, i32>> {
+        self.path = self.path.filter(|_| wants.path_mtu);
+        let ((addr, port), mtu) = if msg.flags & MSG_PEEK == 0 { self.path.take()? } else { self.path? };
+        msg.control.push(IPPROTO_IPV6, IPV6_PATHMTU, &mtu_info(&addr.as_v6(), port, mtu));
+        Some(Ok(0))
     }
 
     /// recv(2) with MSG_ERRQUEUE: the oldest error, or EAGAIN at once. The
@@ -427,19 +458,24 @@ pub struct Report<'a> {
 impl Report<'_> {
     /// Tell the socket that sent the packet. With IP_RECVERR or IPV6_RECVERR
     /// each error is queued and pending; without it, only a hard error on a
-    /// connected socket is pending (udp(7), raw(7)). Returns whether there is
+    /// connected socket is pending (udp(7), raw(7)). IPV6_RECVPATHMTU adds a
+    /// notice of its own. Returns whether there is
     /// something to wake it for.
     pub fn tell(&self, sk: &Socket, errors: &mut ErrorQueue, connected: bool) -> bool {
         let v4 = self.to.0.is_v4();
-        let (recverr, rcvbuf) = sk.common.with_opts(|o| {
+        let (recverr, path, rcvbuf) = sk.common.with_opts(|o| {
             // An IPv6 socket's packets over IPv4 are under either option.
-            (sk.family == AF_INET6 && o.recverr6 || v4 && o.recverr, o.rcvbuf)
+            (sk.family == AF_INET6 && o.recverr6 || v4 && o.recverr, !v4 && o.recvpathmtu, o.rcvbuf)
         });
+        let path = path && self.cause.errno == EMSGSIZE;
+        if path {
+            errors.path = Some((self.to, self.cause.mtu));
+        }
         if recverr {
             // One that does not fit is still the socket's pending error.
             let _ = errors.push(rcvbuf, self);
         } else if !(connected && self.cause.hard) {
-            return false;
+            return path;
         }
         if self.offender.is_some() {
             sk.common.set_error(self.cause.errno);

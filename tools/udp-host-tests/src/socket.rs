@@ -10,7 +10,8 @@ pub mod addr {
 }
 pub mod object {
     use super::addr::SockAddr;
-    use super::control::{Control6, ControlList, PktInfo, PktInfo6};
+    use super::control::{Control6, ControlList, PktInfo};
+    use super::groups6::Groups6;
     use super::icmp::IcmpSock;
     use super::icmp6::Icmp6Sock;
     use super::opts::SockOpts;
@@ -60,6 +61,7 @@ pub mod object {
                 SocketProto::Icmp(icmp) => icmp.detach().release(self),
                 SocketProto::Icmp6(icmp) => icmp.detach().release(self),
             }
+            self.common.groups6.leave_all();
         }
     }
     pub struct SocketCommon {
@@ -68,6 +70,7 @@ pub mod object {
         seq: AtomicU64,
         opts: spin::Mutex<SockOpts>,
         uid: u32,
+        pub groups6: Groups6,
     }
     impl SocketCommon {
         pub fn new() -> Self {
@@ -77,6 +80,7 @@ pub mod object {
                 seq: AtomicU64::new(0),
                 opts: spin::Mutex::new(SockOpts::new()),
                 uid: crate::process::privilege::EUID.get(),
+                groups6: Groups6::new(),
             }
         }
         pub fn set_error(&self, e: i32) {
@@ -193,7 +197,7 @@ pub mod object {
         pub len: usize,
     }
     impl OptBuf {
-        pub const MAX: usize = PktInfo6::SIZE;
+        pub const MAX: usize = 32;
         pub fn new() -> Self {
             Self { bytes: [0; Self::MAX], len: 0 }
         }
@@ -257,6 +261,8 @@ pub mod addr6;
 pub mod control;
 #[path = "../../../kernel/src/socket/datagram.rs"]
 pub mod datagram;
+#[path = "../../../kernel/src/socket/groups6.rs"]
+pub mod groups6;
 #[path = "../../../kernel/src/socket/icmp.rs"]
 pub mod icmp;
 #[path = "../../../kernel/src/socket/icmp6.rs"]

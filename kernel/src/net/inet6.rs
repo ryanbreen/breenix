@@ -2,8 +2,8 @@
 //! each prefix that a router lets hosts make addresses under, and those that a
 //! server leases or that are set by hand.
 //!
-//! `ipv6.rs`, `icmpv6.rs`, `own6.rs`, `router6.rs`, `dhcp6.rs`, `fragment6.rs`,
-//! and `ndisc.rs` parse and decide; this file holds their state and carries out what
+//! `ipv6.rs`, `icmpv6.rs`, `own6.rs`, `router6.rs`, `dhcp6.rs`, `mld.rs`,
+//! `fragment6.rs`, and `ndisc.rs` parse and decide; this file holds their state and carries out what
 //! they ask. `ND` is held only inside `with_nd`, which returns before a packet is
 //! sent, and `PARTS` only to put a fragment in or take a packet out.
 
@@ -24,7 +24,7 @@ use super::own6::{self, ADDRESSES};
 use super::packet::{Fragments, Head};
 use super::router6::{self, Hop, Route};
 use super::domain::Domain;
-use super::{dhcp, dhcp6, ethernet, nd_timer, pmtu, tcp, udp, BatchError, TxError};
+use super::{dhcp, dhcp6, ethernet, mld, nd_timer, pmtu, tcp, udp, BatchError, TxError};
 use crate::socket::icmp6::Watchers;
 use crate::sync::IrqSpinLock;
 use crate::syscall::errno::{ENOENT, ENOMEM};
@@ -340,6 +340,12 @@ fn carry_out(action: Action) {
                 }
             }
         }
+        // One that is lost is made up for by the next.
+        Action::Groups(message) => {
+            counters::count6(Mib::IpOutRequests);
+            counters::icmp6_sent(message.kind());
+            let _ = transmit(&ipv6::group_mac(&message.to), message.bytes());
+        }
         // The send was accepted when the packets were queued. The MTU may have
         // been lowered since.
         Action::Forward { to, packets } => {
@@ -372,7 +378,9 @@ fn report_unreachable(packet: &[u8]) -> Result<(), TxError> {
 }
 
 fn transmit(to: &[u8; 6], packet: &[u8]) -> Result<(), TxError> {
-    super::send_ethernet(to, ethernet::ETHERTYPE_IPV6, packet).map_err(|_| TxError::NoBufs)
+    super::send_ethernet(to, ethernet::ETHERTYPE_IPV6, packet).map_err(|_| TxError::NoBufs)?;
+    counters::ip6_sent(packet.len(), to[0] & 1 != 0);
+    Ok(())
 }
 
 /// A datagram the device takes part of is lost.
@@ -380,27 +388,56 @@ fn transmit_all(to: &[u8; 6], packets: &Packets) -> Result<(), TxError> {
     packets.iter().try_for_each(|packet| transmit(to, packet))
 }
 
-/// The Ethernet groups `eth0` receives for IPv6: the all-nodes group (RFC 4291
-/// section 2.7.1) and the solicited-node group of each of its addresses.
-pub fn groups() -> impl Iterator<Item = [u8; 6]> {
-    let own = own();
-    let all = own[0].map(|_| ipv6::group_mac(&ipv6::ALL_NODES));
-    let of = move |at: usize| own[at].map(|own| ipv6::group_mac(&ipv6::solicited_node(&own.addr)));
-    // Two addresses can end alike, and share theirs.
-    let each = (0..ADDRESSES).filter(move |&at| (0..at).all(|before| of(before) != of(at)));
-    all.into_iter().chain(each.filter_map(of))
+/// The most `groups` gives.
+pub const GROUPS: usize = 1 + mld::GROUPS;
+
+/// The groups `eth0` receives, with how many use each: the all-nodes group (RFC
+/// 4291 section 2.7.1), the solicited-node group of each of its addresses, and
+/// those that sockets joined.
+pub fn groups() -> impl Iterator<Item = (Addr, u32)> {
+    let mut list = [None; GROUPS];
+    if on() {
+        let all = core::iter::once((&ipv6::ALL_NODES, 1));
+        with_nd(|nd| {
+            let groups = all.chain(nd.groups().iter());
+            list.iter_mut().zip(groups).for_each(|(slot, (addr, users))| *slot = Some((*addr, users)));
+        });
+    }
+    list.into_iter().flatten()
 }
 
 /// Whether `eth0` receives frames to `mac` for IPv6.
 pub fn listens(mac: &[u8; 6]) -> bool {
-    on() && mac[..2] == [0x33; 2] && groups().any(|group| group == *mac)
+    on()
+        && mac[..2] == [0x33; 2]
+        && (*mac == ipv6::group_mac(&ipv6::ALL_NODES)
+            || with_nd(|nd| nd.groups().iter().any(|(addr, _)| ipv6::group_mac(addr) == *mac)))
 }
 
 /// Whether this host is in the group `addr`.
 fn member(nd: &Ndisc, addr: &Addr) -> bool {
-    *addr == ipv6::ALL_NODES
-        || *addr == ipv6::INTERFACE_ALL_NODES
-        || nd.own().iter().any(|own| ipv6::solicited_node(&own.addr) == *addr)
+    *addr == ipv6::ALL_NODES || *addr == ipv6::INTERFACE_ALL_NODES || nd.groups().joined(addr)
+}
+
+/// One more socket is in the group `addr`, or one less. `pump` has the link
+/// told.
+pub fn join(addr: &Addr) -> Result<(), i32> {
+    let now = now_ms();
+    with_nd(|nd| nd.groups_mut().join(addr, now))
+}
+
+pub fn leave(addr: &Addr) {
+    let now = now_ms();
+    with_nd(|nd| nd.groups_mut().leave(addr, now));
+}
+
+/// /proc/net/igmp6, for an interface with this name.
+pub fn igmp6(ethernet: &str) -> Result<String, i32> {
+    let mut out = String::new();
+    groups().try_for_each(|(addr, users)| {
+        config_rows::igmp6_row(&mut out, Link::Ethernet.index(), ethernet, &addr, users)
+    })?;
+    Ok(out)
 }
 
 /// Who a packet is from.
@@ -485,11 +522,13 @@ fn route_output(
             return Err(TxError::NoRoute);
         }
         return packets()?.into_iter().try_for_each(|packet| {
-            let bytes = ethernet::ETHERNET_HEADER_SIZE + packet.len();
+            let len = packet.len();
+            let bytes = ethernet::ETHERNET_HEADER_SIZE + len;
             let queued = super::enqueue_local_packet(packet, link);
             counters::LOOPBACK.sent(bytes, queued.is_ok());
             if queued.is_ok() {
                 counters::LOOPBACK.received(bytes, &[0; 6]);
+                counters::ip6_sent(len, false);
             }
             queued
         });
@@ -558,6 +597,7 @@ pub fn send_tcp_fragments(
     let header = header.ok_or(BatchError::Unavailable)?;
     ipv6::write_header(header, src, dst, ipv6::TCP, marks, len);
     counters::count6(Mib::IpOutRequests);
+    counters::ip6_sent(ipv6::HEADER_SIZE + usize::from(len), false);
     super::send_gathered(&mac, ethernet::ETHERTYPE_IPV6, head, fragments, None)
 }
 
@@ -586,7 +626,7 @@ pub fn receive(mac: &[u8; 6], data: &[u8]) {
         Payload::Upper { next: ipv6::ICMPV6, message, .. } => message.first().copied(),
         _ => None,
     };
-    counters::count6(Mib::IpInReceives);
+    counters::ip6_received(ip.bytes.len(), ipv6::is_multicast(&ip.dst));
     if !admits(mac, &ip, kind) {
         counters::count6(Mib::IpInAddrErrors);
     } else if handle(&ip) == Handled::Retry {
@@ -633,7 +673,7 @@ pub fn handle_local(data: &[u8], link: Link) -> Handled {
     };
     let handled = handle(&ip);
     if handled == Handled::Done {
-        counters::count6(Mib::IpInReceives);
+        counters::ip6_received(ip.bytes.len(), ipv6::is_multicast(&ip.dst));
     }
     handled
 }
@@ -655,6 +695,17 @@ fn take(ip: &Ipv6Packet, payload: Payload) -> Handled {
         Payload::Upper { next: ipv6::TCP, .. } if ipv6::is_multicast(&ip.dst) => {}
         Payload::Upper { next: ipv6::TCP, message, .. } => tcp::handle_tcp(ip, message),
         Payload::Upper { message, fragment, .. } => return handle_icmp(ip, message, fragment),
+        Payload::Other { next, message, pointer } => {
+            let Some(watchers) = Watchers::of(None) else {
+                return Handled::Retry;
+            };
+            if watchers.deliver(ip, next, message) {
+                counters::count6(Mib::IpInDelivers);
+            } else {
+                counters::count6(Mib::IpInUnknownProtos);
+                complain(ip, (icmpv6::PARAMETER_PROBLEM, ipv6::UNRECOGNIZED_NEXT_HEADER), pointer);
+            }
+        }
         Payload::Part(fragment) => put_together(ip, &fragment),
         Payload::Discard => {}
         Payload::Problem { code, pointer, multicast } => {
@@ -735,32 +786,40 @@ fn handle_icmp(ip: &Ipv6Packet, message: &[u8], fragment: bool) -> Handled {
         }
         return Handled::Done;
     }
-    let handled = handle_intact(ip, message, fragment);
+    // The sockets it is for, before anything is done with it (`icmp::Watchers`):
+    // the raw ones, and the one with its identifier or that of what it quotes.
+    let ident = match message[0] {
+        icmpv6::ECHO_REPLY => Some(icmpv6::echo_ident(message)),
+        _ => Quote::of(message).and_then(|quote| quote.echo_ident()),
+    };
+    let Some(watchers) = Watchers::of(ident) else {
+        return Handled::Retry;
+    };
+    let handled = handle_intact(ip, message, fragment, &watchers);
     if handled == Handled::Done {
         counters::icmp6_received(message[0]);
+        watchers.deliver(ip, ipv6::ICMPV6, message);
     }
     handled
 }
 
-fn handle_intact(ip: &Ipv6Packet, message: &[u8], fragment: bool) -> Handled {
+/// Do what `message` asks of this host. Its sockets get it afterwards.
+fn handle_intact(ip: &Ipv6Packet, message: &[u8], fragment: bool, watchers: &Watchers) -> Handled {
     match message[0] {
         // Neighbor discovery is the wire's, and not in fragments (RFC 6980).
         kind @ (router6::ROUTER_SOLICITATION
         | router6::ROUTER_ADVERTISEMENT
         | ndisc::NEIGHBOR_SOLICITATION
         | ndisc::NEIGHBOR_ADVERTISEMENT
-        | icmpv6::REDIRECT) => {
+        | icmpv6::REDIRECT
+        | mld::QUERY
+        | mld::REPORT) => {
             if ip.link == Link::Ethernet && !fragment {
                 discover(ip, kind, message);
             }
         }
         icmpv6::ECHO_REQUEST => answer_echo(ip, message),
-        icmpv6::ECHO_REPLY => {
-            let Some(watchers) = Watchers::of(icmpv6::echo_ident(message)) else {
-                return Handled::Retry;
-            };
-            watchers.deliver(ip, message);
-        }
+        icmpv6::ECHO_REPLY => {}
         _ => {
             // An error goes to the source of the packet it quotes, which was
             // one of this host's addresses if a socket here sent it.
@@ -777,12 +836,9 @@ fn handle_intact(ip: &Ipv6Packet, message: &[u8], fragment: bool) -> Handled {
                     }
                     return Handled::Done;
                 }
-                let Some(ident) = quote.echo_ident() else {
+                if quote.next == ipv6::UDP {
                     return udp::udp_icmp6_error(ip, &quote);
-                };
-                let Some(watchers) = Watchers::of(ident) else {
-                    return Handled::Retry;
-                };
+                }
                 watchers.report(ip, &quote);
             }
         }
@@ -790,17 +846,18 @@ fn handle_intact(ip: &Ipv6Packet, message: &[u8], fragment: bool) -> Handled {
     Handled::Done
 }
 
-/// Handle `message`, of neighbor discovery's `kind`. A host does nothing with
-/// a router's solicitation.
+/// Handle `message`, of neighbor discovery's `kind` or about groups. A host
+/// does nothing with a router's solicitation.
 fn discover(ip: &Ipv6Packet, kind: u8, message: &[u8]) {
     let (now, random, mtu) = (now_ms(), random(), link_mtu());
     let answer = with_nd(|nd| {
         match kind {
             ndisc::NEIGHBOR_SOLICITATION => return nd.solicited(ip, message, now),
             ndisc::NEIGHBOR_ADVERTISEMENT => nd.advertised(ip, message, now),
+            router6::ROUTER_SOLICITATION => {}
             router6::ROUTER_ADVERTISEMENT => nd.router_advertised(ip, message, now, random),
             icmpv6::REDIRECT => nd.redirected(ip, message, now),
-            _ => {}
+            _ => nd.groups_mut().received(ip, message, now),
         }
         None
     });

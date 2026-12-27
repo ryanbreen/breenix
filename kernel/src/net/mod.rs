@@ -31,6 +31,7 @@ pub mod interface;
 pub(crate) mod ip;
 pub mod ipv4;
 pub(crate) mod ipv6;
+mod mld;
 pub mod link_layer;
 pub(crate) mod loopback_pump;
 /// The judgment of the boot test `loopback_pump_does_not_busy_spin`.
@@ -1482,7 +1483,7 @@ fn process_packet_frames(packet: &net_mmio::RxFrame, batch: &mut tcp::RxBatch) -
         if let Some(ip) = ip.filter(|ip| inet6::takes_tcp(&frame.dst_mac, ip, available)) {
             tap_received_frames(frames);
             begin_frame(&frame, frames.len());
-            counters::count6(Mib::IpInReceives);
+            counters::ip6_received(ipv6::HEADER_SIZE + ip.payload_len(), false);
             counters::count6(Mib::IpInDelivers);
             let at = ethernet::ETHERNET_HEADER_SIZE + ipv6::HEADER_SIZE;
             batch.add(&ip, frames, at, ip.payload_len(), packet.replenished);

@@ -206,6 +206,18 @@ pub fn ipv6_route_row(out: &mut String, route: &Route6, device: &str) -> Result<
 /// or joins an IPv4 group, so the file is this line alone.
 pub const IGMP: &str = "Idx\tDevice    : Count Querier\tGroup    Users Timer\tReporter\n";
 
+/// One line of /proc/net/igmp6: the interface's index and name, the group in
+/// hex, how many use it, and flags and a timer that this stack does not show.
+pub fn igmp6_row(out: &mut String, index: i32, device: &str, group: &[u8; 16], users: u32) -> Result<(), i32> {
+    append(out, 80, |out| {
+        write!(out, "{index:<4} {device:<15} ")?;
+        for byte in group {
+            write!(out, "{byte:02x}")?;
+        }
+        writeln!(out, " {users:5} {:08X} {}", 0, 0)
+    })
+}
+
 /// One line of /proc/net/dev_mcast: the interface's index and name, the
 /// address's users and global users, and the address in hex, in the columns
 /// Linux printed. An address SIOCADDMULTI added has one user, a `global` one;

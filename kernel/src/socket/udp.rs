@@ -685,7 +685,8 @@ impl ProtoOps for UdpSock {
                 if pending != 0 {
                     return Some(Err(pending));
                 }
-                crate::socket::udp::with_locked_masked(self, |s| s.rx.take(msg, wants))
+                let take = |s: &mut UdpState| s.errors.take_path(msg, wants).or_else(|| s.rx.take(msg, wants));
+                crate::socket::udp::with_locked_masked(self, take)
                     .or_else(|| sk.common.shut_rd().then_some(Ok(0)))
             },
         )
@@ -717,7 +718,7 @@ impl ProtoOps for UdpSock {
     }
     fn poll(&self, sk: &Socket) -> u16 {
         let (readable, writable) = crate::socket::udp::with_locked_masked(self, |s| {
-            (!s.rx.is_empty(), !s.flushing_cork)
+            (!s.rx.is_empty() || s.errors.has_path(), !s.flushing_cork)
         });
         let errors = crate::socket::udp::with_locked_masked(self, |s| !s.errors.is_empty());
         poll_bits(sk, readable, writable, errors)

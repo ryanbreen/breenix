@@ -197,6 +197,8 @@ pub mod icmpv6;
 pub mod inet6;
 #[path = "../../../kernel/src/net/ipv6.rs"]
 pub mod ipv6;
+#[path = "../../../kernel/src/net/mld.rs"]
+pub mod mld;
 #[path = "../../../kernel/src/net/ndisc.rs"]
 pub mod ndisc;
 #[path = "../../../kernel/src/net/netlink.rs"]

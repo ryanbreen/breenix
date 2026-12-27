@@ -233,6 +233,8 @@ pub enum ProcEntryType {
     NetIfInet6,
     /// /proc/net/igmp - IPv4 multicast groups joined, proc_pid_net(5)
     NetIgmp,
+    /// /proc/net/igmp6 - the IPv6 groups that the interfaces receive
+    NetIgmp6,
     /// /proc/net/route - the routing table
     NetRoute,
     /// /proc/net/snmp - IP, ICMP, TCP, and UDP counters
@@ -385,6 +387,7 @@ impl ProcEntryType {
             ProcEntryType::NetDevMcast => "dev_mcast",
             ProcEntryType::NetIfInet6 => "if_inet6",
             ProcEntryType::NetIgmp => "igmp",
+            ProcEntryType::NetIgmp6 => "igmp6",
             ProcEntryType::NetRoute => "route",
             ProcEntryType::NetSnmp => "snmp",
             ProcEntryType::NetIpv6Route => "ipv6_route",
@@ -519,6 +522,7 @@ impl ProcEntryType {
             ProcEntryType::NetDevMcast => "/proc/net/dev_mcast",
             ProcEntryType::NetIfInet6 => "/proc/net/if_inet6",
             ProcEntryType::NetIgmp => "/proc/net/igmp",
+            ProcEntryType::NetIgmp6 => "/proc/net/igmp6",
             ProcEntryType::NetRoute => "/proc/net/route",
             ProcEntryType::NetSnmp => "/proc/net/snmp",
             ProcEntryType::NetIpv6Route => "/proc/net/ipv6_route",
@@ -660,6 +664,7 @@ impl ProcEntryType {
             ProcEntryType::Dhcp6 => 418,
             ProcEntryType::NetDevMcast => 411,
             ProcEntryType::NetIgmp => 412,
+            ProcEntryType::NetIgmp6 => 419,
             ProcEntryType::NetIfInet6 => 413,
             ProcEntryType::NetTcp6 => 414,
             ProcEntryType::NetUdp6 => 415,
@@ -879,6 +884,7 @@ pub fn init() {
         NetDevMcast,
         NetIfInet6,
         NetIgmp,
+        NetIgmp6,
         NetRoute,
         NetSnmp,
         NetIpv6Route,
@@ -1058,6 +1064,7 @@ pub fn list_entries() -> Result<Vec<String>, i32> {
                     | ProcEntryType::NetDevMcast
                     | ProcEntryType::NetIfInet6
                     | ProcEntryType::NetIgmp
+                    | ProcEntryType::NetIgmp6
                     | ProcEntryType::NetRoute
                     | ProcEntryType::NetSnmp
                     | ProcEntryType::NetIpv6Route
@@ -1536,6 +1543,7 @@ pub fn read_entry(entry_type: ProcEntryType) -> Result<Vec<u8>, i32> {
         ProcEntryType::NetDevMcast => crate::net::control::proc_net_dev_mcast().map(String::into_bytes),
         ProcEntryType::NetIfInet6 => crate::net::control::proc_net_if_inet6().map(String::into_bytes),
         ProcEntryType::NetIgmp => crate::net::control::proc_net_igmp().map(String::into_bytes),
+        ProcEntryType::NetIgmp6 => crate::net::control::proc_net_igmp6().map(String::into_bytes),
         ProcEntryType::NetRoute => crate::net::control::proc_net_route().map(String::into_bytes),
         ProcEntryType::NetSnmp => crate::net::control::proc_net_snmp().map(String::into_bytes),
         ProcEntryType::Dhcp => crate::net::dhcp::proc_dhcp().map(String::into_bytes),

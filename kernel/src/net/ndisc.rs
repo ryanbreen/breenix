@@ -1,7 +1,8 @@
 //! Neighbor discovery (RFC 4861) for one Ethernet interface: its neighbors'
 //! hardware addresses, the check of its own addresses for duplicates (RFC 4862
 //! section 5.4, with RFC 7527's nonce), and what routers tell it. `own6.rs` has
-//! the addresses, `router6.rs` the routes, and `dhcp6.rs` what a server leases.
+//! the addresses, `router6.rs` the routes, `dhcp6.rs` what a server leases, and
+//! `mld.rs` the groups.
 //!
 //! Pure state, with the time passed in as monotonic milliseconds. The caller
 //! holds the lock around each call and then does what `poll` returned: this file
@@ -13,6 +14,7 @@ use super::dhcp6;
 use super::fragment6::Packets;
 use super::icmpv6;
 use super::ipv6::{self, Addr, Ipv6Packet, HEADER_SIZE, ICMPV6, UNSPECIFIED};
+use super::mld::{self, Listener};
 use super::own6::{Addresses, Maker, Manual, Mode, Origin, Probe};
 pub use super::own6::{Own, Status};
 use super::router6::{self, Hop, Route, Routes, Which, ROUTER_SOLICITATION, SOURCE_LINK_ADDRESS, TARGET_LINK_ADDRESS};
@@ -125,6 +127,8 @@ pub enum Action {
     Discover { to: [u8; 6], message: Message, probe: Option<[u8; 6]> },
     /// Send `message` from the link-local address `src` to the DHCPv6 servers.
     Dhcp { src: Addr, message: dhcp6::Message },
+    /// Send `message` about the groups this host is in.
+    Groups(mld::Message),
     /// Send a datagram that waited for `to`.
     Forward { to: [u8; 6], packets: Packets },
     /// Tell the datagrams' senders that the neighbor did not answer.
@@ -252,6 +256,7 @@ pub struct Ndisc {
     own: Addresses,
     routes: Routes,
     dhcp: dhcp6::Client,
+    groups: Listener,
     /// The key of addresses made from prefixes.
     key: Option<[u8; 16]>,
     temporary: Temporary,
@@ -300,6 +305,7 @@ impl Ndisc {
             own: Addresses::new(),
             routes: Routes::new(),
             dhcp: dhcp6::Client::new(),
+            groups: Listener::new(),
             key: None,
             temporary: Temporary::Off,
             neighbors: [const { None }; NEIGHBORS],
@@ -320,6 +326,7 @@ impl Ndisc {
         let due = now + random[1] % MAX_SOLICITATION_DELAY_MS;
         self.own.start(ipv6::link_local(mac), due, nonce);
         self.dhcp.start(mac, temporary_key);
+        self.groups.start(random[0].rotate_left(32) ^ random[1]);
         self.interface = Some(Interface {
             maker: Maker { key: self.key.unwrap_or(boot_key), mac, temporary_key },
             base_ms: REACHABLE_MS,
@@ -334,6 +341,7 @@ impl Ndisc {
     pub fn stop(&mut self) {
         self.interface = None;
         self.dhcp.stop();
+        self.groups.stop();
         self.follow_lease(0);
         self.own.stop();
         self.routes.stop();
@@ -433,6 +441,14 @@ impl Ndisc {
 
     pub fn dhcp(&self) -> &dhcp6::Client {
         &self.dhcp
+    }
+
+    pub fn groups(&self) -> &Listener {
+        &self.groups
+    }
+
+    pub fn groups_mut(&mut self) -> &mut Listener {
+        &mut self.groups
     }
 
     /// Give the lease back, and take none until `renew`.
@@ -776,6 +792,10 @@ impl Ndisc {
         let from = self.own.link_local()?.addr;
         self.own.expire(now);
         let settled = self.settled();
+        self.groups.follow(self.own.iter().map(|own| (ipv6::solicited_node(&own.addr), own.starts())), now);
+        if let Some(message) = self.groups.poll(if settled { &from } else { &UNSPECIFIED }, now) {
+            return Some(Action::Groups(message));
+        }
         for own in self.own.iter_mut().filter(|own| own.status == Status::Tentative) {
             match own.probe {
                 Probe::Due(at) if now >= at => {
@@ -795,6 +815,7 @@ impl Ndisc {
         }
         if !settled && self.settled() {
             self.routes.solicit(now, spread);
+            self.groups.restate(now);
         }
         if self.routes.soliciting().is_some_and(|at| now >= at) {
             self.routes.solicited(now);
@@ -868,6 +889,6 @@ impl Ndisc {
     pub fn next_due(&self) -> Option<u64> {
         self.interface.as_ref()?;
         let neighbors = self.neighbors.iter().flatten().filter_map(Neighbor::due);
-        neighbors.chain(self.own.next_due()).chain(self.routes.soliciting()).chain(self.dhcp.next_due()).min()
+        neighbors.chain(self.own.next_due()).chain(self.routes.soliciting()).chain(self.dhcp.next_due()).chain(self.groups.next_due()).min()
     }
 }

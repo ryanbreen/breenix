@@ -8,7 +8,7 @@ pub(super) fn list_entries() -> Result<Vec<String>, i32> {
     let mut entries = Vec::new();
     entries.try_reserve_exact(13).map_err(|_| -12)?;
     for listed in [
-        "arp", "dev", "dev_mcast", "if_inet6", "igmp", "ipv6_route", "pnp", "route", "snmp",
+        "arp", "dev", "dev_mcast", "if_inet6", "igmp", "igmp6", "ipv6_route", "pnp", "route", "snmp",
         "snmp6", "tcp", "tcp6", "tcp_stats",
     ] {
         let mut name = String::new();

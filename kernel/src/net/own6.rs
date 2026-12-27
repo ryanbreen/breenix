@@ -120,6 +120,11 @@ impl Own {
         }
     }
 
+    /// When it is first probed, or 0 once it was.
+    pub fn starts(&self) -> u64 {
+        if let Probe::Due(at) = self.probe { at } else { 0 }
+    }
+
     pub fn deprecated(&self, now: u64) -> bool {
         now >= self.preferred_until
     }
@@ -301,7 +306,7 @@ impl Addresses {
         self.0[1..].iter_mut().find(|slot| slot.is_none())
     }
 
-    pub fn iter(&self) -> impl Iterator<Item = &Own> {
+    pub fn iter(&self) -> impl Iterator<Item = &Own> + Clone {
         self.0.iter().flatten()
     }
 

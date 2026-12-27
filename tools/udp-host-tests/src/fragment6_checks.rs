@@ -12,7 +12,7 @@ use crate::net::ipv6::{self, Addr, Ipv6Packet, Marks, Payload, LOOPBACK};
 use crate::net::udp::try_build_udp6_packet;
 use crate::net::{inet6, MTU, NOW_MS};
 use crate::socket::control::Control6;
-use crate::socket::object::Socket;
+use crate::socket::object::{OptBuf, Socket};
 use crate::socket::opts::{self, *};
 use std::sync::atomic::Ordering;
 
@@ -319,6 +319,39 @@ fn a_datagram_over_the_path_mtu_is_cut_or_refused_as_the_socket_asks() {
     set(&sk, IPV6_MTU, 0).unwrap();
     forget_paths();
     assert_eq!(get(&sk, IPV6_MTU), Ok(1500));
+}
+
+/// RFC 3542 section 11.3: what did not fit where comes as a message without
+/// data.
+#[test]
+fn a_socket_is_told_of_the_path_mtu_it_ran_into() {
+    let _serial = serial();
+    fresh();
+    known_peer();
+    let (sk, _) = bound(OWN, ETH);
+    let info = |port: u16, mtu: u32| {
+        let head = [&10u16.to_ne_bytes()[..], &port.to_be_bytes(), &[0; 4], &PEER, &ETH.to_ne_bytes()];
+        [&head.concat()[..], &mtu.to_ne_bytes()].concat()
+    };
+    for on in [0, 1] {
+        set(&sk, IPV6_RECVPATHMTU, on).unwrap();
+        frames();
+        send(&sk, 1452).unwrap();
+        too_big(&frames()[0].1, 1400);
+        let (n, msg) = recv(&sk, 100, 0);
+        if on == 0 {
+            assert_eq!(n, Err(EAGAIN));
+            continue;
+        }
+        assert_eq!((n, control(&msg)), (Ok(0), vec![(41, IPV6_PATHMTU, info(700, 1400))]));
+        assert_eq!(recv(&sk, 100, 0).0, Err(EAGAIN), "once");
+    }
+    let mut out = OptBuf::new();
+    assert_eq!(opts::getsockopt(&sk, 41, IPV6_PATHMTU, &mut out), Err(ENOTCONN));
+    sk.ops().connect(&sk, &at(PEER, 700, ETH), true).unwrap();
+    opts::getsockopt(&sk, 41, IPV6_PATHMTU, &mut out).unwrap();
+    assert_eq!(out.bytes, info(700, 1400)[..]);
+    forget_paths();
 }
 
 #[test]
