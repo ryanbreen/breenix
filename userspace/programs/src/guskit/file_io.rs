@@ -7,7 +7,7 @@
 //! as `Exists`.
 use super::{canvas::Canvas, scene::{self, Drawing}, save_barrier, versions::{self, Publish, Seen, Stat}};
 use files::{Error, Trouble};
-pub use files::{begins, fit, is_drawing, pack, pack_copy, png, shrink, small, Look, Picture, ENDING, TINY_WITHIN};
+pub use files::{begins, fit, glimpse, is_drawing, pack, pack_copy, png, shrink, Look, Picture, ENDING};
 use breengel::job::Job;
 use libbreenix::atomic_file::{SaveResult, StdOperations};
 use libbreenix::crypto::sha256::sha256;

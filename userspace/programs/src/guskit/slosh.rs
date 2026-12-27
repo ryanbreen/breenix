@@ -10,7 +10,7 @@
 //! A thing in which something flows is shown with patterns that have a name of its own (`Thing::named`). So the window has
 //! the exact parts in which it shows, whatever lies over it, and fills those with what is here (`Slosh::draw`): the skin,
 //! moved by a lattice with walls (`lattice`), and on it the bubbles, each as round as ever.
-use super::{bend::{Bend, BLOCK}, canvas::materials::LAVA, cursors::overlap, jiggle::{Sway, OWN}, lattice::{Field, Grid, Lattice, Stir, STEP, V}, libgfx, relief::Relief, living::{unnamed, Kind, Living, NAMED}, scene::{Drawing, Thing}, screen::Screen, union, view::View, Clip, Point, Surface};
+use super::{bend::{Bend, Copy, BLOCK}, canvas::materials::LAVA, cursors::overlap, jiggle::{Sway, OWN}, lattice::{Field, Grid, Lattice, Stir, STEP, V}, libgfx, relief::Relief, living::{unnamed, Kind, Living, NAMED}, scene::{Drawing, Thing}, screen::Screen, union, view::View, Clip, Point, Surface};
 use libcollab::wire::{Area, Id};
 use std::{collections::BTreeSet, time::{Duration, Instant}};
 
@@ -25,7 +25,7 @@ const LOOK: i32 = 192;
 const SOFT: f32 = 0.045;
 /// How fast what is inside is thrown at most, in squares of its grid in a second.
 const THROW: f32 = 70.0;
-/// The skin is made ready in squares of this size, in texels: no copy is larger.
+/// The skin is made ready in squares of this size, in texels.
 const SKIN: i32 = 64;
 /// How far a wall takes what lies at it along at most, of the size of the thing.
 const ALONG: f32 = 0.45;
@@ -283,8 +283,7 @@ impl Slosh {
             let near = std::cell::Cell::new([0.0; 2]);
             let copies = self.bend.flows(area, |p| { near.set(field.came(at_home(p), near.get())); near.get().map(|v| v / by) });
             // The skin that shows can come from beside what the window has of it at rest.
-            let from: BTreeSet<Point> = copies.iter().flat_map(|(r, (x, y))| [(*x, *y), (x + r.w - 1, y + r.h - 1)]).map(|(x, y)| (x.div_euclid(SKIN), y.div_euclid(SKIN))).collect();
-            living.prepare_texels(*kind, &from.into_iter().map(|(x, y)| Clip::new(x * SKIN, y * SKIN, SKIN, SKIN)).collect::<Vec<_>>())?;
+            living.prepare_texels(*kind, &skin(&copies))?;
             let i = self.shown.iter().position(|shown| shown.kind == *kind).or_else(|| self.shown.iter().position(|shown| !shown.there && !kinds.contains(&shown.kind))).unwrap_or(self.shown.len());
             if self.shown.get(i).is_none_or(|shown| (shown.surface.width() as i32) < area.w || (shown.surface.height() as i32) < area.h) {
                 let up = |v: i32| (v + 63) / 64 * 64;
@@ -327,6 +326,12 @@ impl Slosh {
         libgfx::blit::blit_parts(fb, &shown.surface, &copies, 1);
         true
     }
+}
+/// The squares of the skin that copies take something from. One copy can go over many of them.
+fn skin(copies: &[Copy]) -> Vec<Clip> {
+    let last = |at: i32, size: i32| (at + size - 1).div_euclid(SKIN);
+    let of = |(r, (x, y)): &Copy| { let (x, y, w, h) = (*x, *y, r.w, r.h); (y.div_euclid(SKIN)..=last(y, h)).flat_map(move |j| (x.div_euclid(SKIN)..=last(x, w)).map(move |i| (i, j))) };
+    copies.iter().flat_map(of).collect::<BTreeSet<Point>>().into_iter().map(|(x, y)| Clip::new(x * SKIN, y * SKIN, SKIN, SKIN)).collect()
 }
 /// The one that flows in a kind, as a view from that level knows it.
 fn body(flows: &[Flow], kind: Kind, level: u8) -> Option<(&Flow, &Body)> {
@@ -390,6 +395,12 @@ mod tests {
             slosh.feel(now, Duration::ZERO, &drawing, &[], None);
             assert!(slosh.shown(Vec::new()).is_empty() && slosh.wake(now).is_none());
         }
+    }
+    #[test]
+    fn a_large_copy_has_all_of_its_skin_made() {
+        let from = |copies: &[Copy]| skin(copies).iter().map(|r| (r.x / SKIN, r.y / SKIN)).collect::<Vec<_>>();
+        assert_eq!(from(&[(Clip::new(500, 0, 200, 130), (10, -20)), (Clip::new(700, 0, 4, 4), (64, 0))]), (0..4).flat_map(|x| (-1..2).map(move |y| (x, y))).collect::<Vec<_>>());
+        assert_eq!(from(&[(Clip::new(0, 0, 64, 64), (-64, 64))]), [(-1, 1)]);
     }
     #[test]
     fn it_shows_in_just_the_pixels_that_the_thing_has_of_it() {

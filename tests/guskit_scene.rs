@@ -345,6 +345,63 @@ fn a_part_of_scaled_letters_is_that_part_of_the_whole() {
         assert!(written::reach(&parts, from, to, part) || scaled.iter().all(|&level| level == 0));
     }
 }
+/// The system's memory, with the most bytes that each thread asked for at once.
+struct Asked;
+thread_local! { static MOST: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+fn asks(layout: std::alloc::Layout) -> std::alloc::Layout { let _ = MOST.try_with(|most| most.set(most.get().max(layout.size()))); layout }
+// SAFETY: every call goes to the system's allocator as it came.
+unsafe impl std::alloc::GlobalAlloc for Asked {
+    unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 { std::alloc::System.alloc(asks(layout)) }
+    unsafe fn alloc_zeroed(&self, layout: std::alloc::Layout) -> *mut u8 { std::alloc::System.alloc_zeroed(asks(layout)) }
+    unsafe fn dealloc(&self, at: *mut u8, layout: std::alloc::Layout) { std::alloc::System.dealloc(at, layout) }
+}
+#[global_allocator]
+static ASKED: Asked = Asked;
+/// Two blocks of letters with far more bare room between them than any memory holds, made as small as a stamp: each shows
+/// in its corner, nothing else does, and no memory goes to the room between them.
+#[test]
+fn letters_that_lie_far_apart_shrink_without_the_room_between_them() {
+    for (far, shows) in [(40_000, true), (16_000_000, false)] {
+        let block = |part, at| DrawOp::Letters { gesture: 1, part, paint: Paint::plain([0; 3]).into(), area: Area::new(at, at, 1000, 1000), coverage: libcollab::coverage::pack(&vec![15; 1_000_000]).into() };
+        let mut drawing = Drawing::default();
+        for op in [block(0, 0), block(1, far - 1000)] { drawing.act_alone(&op); }
+        let id = wire::Id { peer: wire::BEFORE, local: 1 };
+        assert_eq!(drawing.thing(id).unwrap().place(), Area::new(0, 0, far, far));
+        drawing.act_alone(&ops::place(id, Area::new(0, 0, 64, 64), (0, 0)));
+        MOST.set(0);
+        let small = drawing.part(Area::new(0, 0, 64, 64));
+        assert!(MOST.get() <= 4 << 20, "{} bytes for {far} pixels", MOST.get());
+        let dark: Vec<Point> = (0..64 * 64).map(|i| (i % 64, i / 64)).filter(|&(x, y)| small.color(x as usize, y as usize) != [255; 3]).collect();
+        // Of the second pixel a part is letters. From farther off, no place that a pixel looks at has any.
+        assert_eq!(dark, if shows { vec![(0, 0), (1, 0), (0, 1), (1, 1), (62, 62), (63, 62), (62, 63), (63, 63)] } else { Vec::new() });
+        if shows { assert_eq!((small.color(0, 0), small.color(63, 63)), ([0; 3], [0; 3])); }
+    }
+}
+/// What was poured into the opening of a letter is there in every size while a hand resizes it, also where a part of the
+/// window has nothing of the letter itself.
+#[test]
+fn a_fill_inside_a_letter_shows_while_it_is_resized() {
+    let ring: Vec<u8> = (0..200 * 200).map(|i| (i % 200, i / 200)).map(|(x, y): (i32, i32)| if x.min(y).min(199 - x).min(199 - y) < 20 { 15 } else { 0 }).collect();
+    let mut drawing = Drawing::default();
+    drawing.act_alone(&DrawOp::Letters { gesture: 1, part: 0, paint: Paint::plain([0; 3]).into(), area: Area::new(0, 0, 200, 200), coverage: libcollab::coverage::pack(&ring).into() });
+    drawing.act_alone(&ops::fill((100, 100), Paint::plain([200, 0, 0])));
+    let id = drawing.shows((100, 100), 0).expect("the fill is the letter's");
+    for level in 0..3 {
+        let mut view = View::new(Area::new(-20, -20, 400, 400), level);
+        view.show(&drawing, Vec::new());
+        for side in [230, 330, 150] {
+            let change = Change::Place { to: Area::new(0, 0, side, side), shift: (0, 0) };
+            view.show(&drawing, vec![(id, drawing.thing(id).unwrap().changed(&change).unwrap())]);
+            let mut done = drawing.clone();
+            done.act_alone(&DrawOp::Change { thing: id, change });
+            let mut fresh = View::new(view.area, level);
+            fresh.show(&done, Vec::new());
+            assert_eq!(first_difference(&view.shown, &fresh.shown), None, "{side}, level {level}");
+            let middle = (side / 2 >> level) as usize + 20;
+            assert_eq!(view.shown.color(middle, middle), [200, 0, 0], "{side}, level {level}");
+        }
+    }
+}
 /// From far off a line one pixel wide stays a line without a gap that shows clearly, wherever it runs, and a pattern is
 /// calm: its mean color.
 #[test]

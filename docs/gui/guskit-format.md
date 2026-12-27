@@ -61,7 +61,11 @@ those of the pieces of paper on which something is. A reader stops at the first 
 unpacks the part. Few drawings need more, such as several large pictures of one color. For those the writer adds a `ROOM` as
 long as it takes, so whatever is saved opens again.
 
-A drawing has at most 20,000 things. Gus Kit itself makes older ones a part of the paper before there are more.
+A drawing has at most 20,000 things, and if there is more than one, they take at most 25,165,824 bytes in memory. A thing takes
+160 bytes there, and 8 for each of its points, 40 for each part of its letters and the bytes of that, 64 for each mark, 8
+for each point of an eraser, and 12 for each stretch that was poured. Gus Kit itself makes the lowest things a part of
+the paper before there is more, so it writes no such file, and it refuses one. Otherwise somebody who joins a session would have
+fewer things than the one who opened the file.
 
 ## The paper and the things
 

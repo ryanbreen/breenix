@@ -473,10 +473,12 @@ impl Thing {
         let levels = if size(self.from) == size(self.to) { written::levels(parts, part.moved((self.from.x - self.to.x, self.from.y - self.to.y))).cells } else { written::scaled(parts, self.from, self.to, part) };
         Some(Grid { area: part, cells: levels })
     }
-    /// Whether it can paint any of an area, for less than it takes to say what: where not, it paints nothing.
+    /// Whether it can paint any of an area, for less than it takes to say what: where not, it paints nothing. What was
+    /// poured into letters lies where they are not.
     fn reaches(&self, area: Area) -> bool {
         let part = area.shared(self.bounds());
-        !part.is_empty() && match &self.form { Form::Letters(parts) => written::reach(parts, self.from, self.to, part), _ => true }
+        let poured = || self.marks.iter().any(|mark| matches!(mark.what, What::Pour { .. }));
+        !part.is_empty() && match &self.form { Form::Letters(parts) if !poured() => written::reach(parts, self.from, self.to, part), _ => true }
     }
     /// Whether it is letters, and nothing was poured into them or erased.
     fn is_written(&self) -> bool { self.marks.is_empty() && matches!(self.form, Form::Letters(_)) }

@@ -4,7 +4,7 @@
 //! A run says nothing about where it lies. So each part of a text has a list of the pixels that every 64th of its bytes
 //! begins with, and a map of the squares of 8 pixels that have any letter, both made once, when somebody first looks. With
 //! the list a small window on a long text costs what the window has, and with the map one where nothing is costs nothing.
-use super::{Area, Grid, Point};
+use super::{Area, Grid, Point, WHOLE};
 use libcollab::coverage::{self, FULL};
 use std::sync::{Arc, OnceLock};
 
@@ -128,10 +128,19 @@ impl Places {
         let (first, last) = (self.place(self.part.start, 0) >> 8, self.place(self.part.end - 1, self.many - 1) >> 8);
         (first as i32, ((last + 1).min(self.from - 1) + 1 - first) as i32)
     }
-    /// All of them, from the first old pixel that they need on: a text is no wider than a message can say.
-    fn all(&self) -> Vec<i32> {
-        let first = i64::from(self.needs().0) * 256;
-        self.part.clone().flat_map(|i| (0..self.many).map(move |n| (self.place(i, n) - first) as i32)).collect()
+    /// The most old pixels that they take something from: of a side that gets much shorter only a few.
+    fn most(&self) -> i64 { i64::from(self.needs().1).min(2 * self.many * self.part.len() as i64) }
+    /// Those old pixels, in order, and all the places: each by the first of the two pixels that it lies between, as a
+    /// number in that list, and how far from there, in 256ths.
+    fn all(&self) -> (Vec<i32>, Vec<(usize, i32)>) {
+        let mut old: Vec<i32> = Vec::with_capacity(self.most() as usize);
+        let places = self.part.clone().flat_map(|i| (0..self.many).map(move |n| (i, n))).map(|(i, n)| {
+            let place = self.place(i, n);
+            let (at, last) = ((place >> 8) as i32, self.from as i32 - 1);
+            for at in at..=(at + 1).min(last) { if old.last().is_none_or(|old| *old < at) { old.push(at); } }
+            (old.len() - 1 - usize::from(old[old.len() - 1] > at), (place & 255) as i32)
+        }).collect();
+        (old, places)
     }
 }
 /// The pixels in the box `from` that a part of the box `to` takes its own from.
@@ -148,31 +157,56 @@ pub fn reach(parts: &[Part], from: Area, to: Area, part: Area) -> bool {
     if (from.w, from.h) == (to.w, to.h) { return any(parts, part.moved((from.x - to.x, from.y - to.y))); }
     any(parts, source(from, to, part).2)
 }
+/// How much letters cover of the pixels that some rows and some columns have in common, both in order.
+fn crossings(parts: &[Part], columns: &[i32], rows: &[i32]) -> Vec<u8> {
+    let mut levels = vec![0; columns.len() * rows.len()];
+    let (Some(&first), Some(&last)) = (columns.first(), columns.last()) else { return levels };
+    for (&y, line) in rows.iter().zip(levels.chunks_exact_mut(columns.len())) {
+        for part in parts {
+            part.rows(Area::new(first, y, last + 1 - first, 1), |(x, _), level, many| {
+                let at = |x: i32| columns.partition_point(|column| *column < x);
+                line[at(x)..at(x + many as i32)].fill(level);
+                false
+            });
+        }
+    }
+    levels
+}
 /// The levels of the box `from` in another size, for a part of the box `to`: between the pixels when it grows, with the
-/// edges as sharp as they were, and the mean of all that a pixel stands for when it shrinks.
+/// edges as sharp as they were, and the mean of some of those that a pixel stands for when it shrinks. That takes memory
+/// for the pixels that it looks at, at most `WHOLE` at once, and not for the bare room between letters that lie far apart.
 pub fn scaled(parts: &[Part], from: Area, to: Area, part: Area) -> Vec<u8> {
     let (columns, rows, area) = source(from, to, part);
-    let old = levels(parts, area);
+    if columns.most() * rows.most() > WHOLE && (part.w > 1 || part.h > 1) {
+        // One half after the other: first the rows, and then the pixels of one.
+        let (first, second) = if part.h > 1 { let h = part.h / 2; (Area { h, ..part }, Area::new(part.x, part.y + h, part.w, part.h - h)) } else { let w = part.w / 2; (Area { w, ..part }, Area::new(part.x + w, part.y, part.w - w, 1)) };
+        let mut new = scaled(parts, from, to, first);
+        new.append(&mut scaled(parts, from, to, second));
+        return new;
+    }
+    let ((across, right), (down, below)) = (columns.all(), rows.all());
+    let (wide, foot) = (across.len(), down.len() - 1);
+    let old = if (wide as i32, foot as i32 + 1) == (area.w, area.h) { levels(parts, area).cells } else {
+        let on = |old: Vec<i32>, first: i32| old.into_iter().map(|at| at + first).collect::<Vec<_>>();
+        crossings(parts, &on(across, from.x), &on(down, from.y))
+    };
     let size = part.w as usize * part.h as usize;
     // Where all are the same, so are the new ones.
-    if let Some(&one) = old.cells.first().filter(|&&one| (one == 0 || one == FULL) && old.cells.iter().all(|&level| level == one)) { return vec![one; size]; }
+    if let Some(&one) = old.first().filter(|&&one| (one == 0 || one == FULL) && old.iter().all(|&level| level == one)) { return vec![one; size]; }
     let grows = (i64::from(to.w) * 256 / i64::from(from.w).max(1)).max(i64::from(to.h) * 256 / i64::from(from.h).max(1)).max(256);
-    let (wide, foot) = (area.w as usize, area.h as usize - 1);
-    let (across, down) = (columns.all(), rows.all());
     let samples = columns.many * rows.many;
     let mut new = Vec::with_capacity(size);
     // What the old columns come to in a new row, and the last of them once more, for a place in it to have one beside it.
     let mut line = vec![0i32; wide + 1];
-    for down in down.chunks_exact(rows.many as usize) {
+    for places in below.chunks_exact(rows.many as usize) {
         line.fill(0);
-        for &y in down {
-            let (j, v) = ((y >> 8) as usize, y & 255);
-            let (above, below) = (&old.cells[j * wide..][..wide], &old.cells[(j + 1).min(foot) * wide..][..wide]);
+        for &(j, v) in places {
+            let (above, below) = (&old[j * wide..][..wide], &old[(j + 1).min(foot) * wide..][..wide]);
             for ((sum, a), b) in line.iter_mut().zip(above).zip(below) { *sum += i32::from(*a) * (256 - v) + i32::from(*b) * v; }
         }
         line[wide] = line[wide - 1];
-        for across in across.chunks_exact(columns.many as usize) {
-            let sum: i32 = across.iter().map(|&x| { let (i, u) = ((x >> 8) as usize, x & 255); line[i] * (256 - u) + line[i + 1] * u }).sum();
+        for places in right.chunks_exact(columns.many as usize) {
+            let sum: i32 = places.iter().map(|&(i, u)| line[i] * (256 - u) + line[i + 1] * u).sum();
             // Fifteenths of 65536, spread about the middle by as much as it grows.
             let mean = if samples == 1 { i64::from(sum) } else { i64::from(sum) / samples };
             let half = 15 * 32768;

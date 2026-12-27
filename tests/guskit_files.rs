@@ -198,7 +198,7 @@ fn a_drawing_s_file_has_a_small_picture_and_a_copy_says_what_it_is() {
     let wide = drawing([ops::stroke(200, RED, &[(-9000, 0), (9000, 0)]), ops::stroke(200, SLIME, &[(-9000, 4000), (9000, 4000)])]);
     for (drawn, size) in [(&moving(), None), (&wide, Some((480, 112)))] {
         let file = encode(drawn);
-        let (pixels, (w, h)) = files::small(&file[..file.len() - 100]).unwrap();
+        let (pixels, (w, h)) = files::glimpse(&file[..file.len() - 100]).unwrap();
         let used = drawn.used().unwrap();
         assert_eq!((w, h), size.unwrap_or((used.w as usize, used.h as usize)));
         assert_eq!(pixels.len(), w * h * 3);
@@ -206,6 +206,51 @@ fn a_drawing_s_file_has_a_small_picture_and_a_copy_says_what_it_is() {
         let copy = files::pack_copy(drawn, LOOK).unwrap();
         assert!(files::is_copy(&copy) && !files::is_copy(&file) && decode(&copy).state() == drawn.state());
     }
+}
+
+/// What a list of files shows of one that nobody chose takes little of it, however long it is: of a drawing only its
+/// beginning, and of a picture nothing once it is longer than any that is shown. A picture is shown as it is, and one of
+/// before without the white paper round what is drawn.
+#[test]
+fn a_small_picture_of_any_file_takes_little_memory() {
+    /// A file that begins so and never ends.
+    struct Endless<'a> { first: &'a [u8], read: usize }
+    impl std::io::Read for Endless<'_> {
+        fn read(&mut self, to: &mut [u8]) -> std::io::Result<usize> {
+            for (i, b) in to.iter_mut().enumerate() { *b = self.first.get(self.read + i).copied().unwrap_or(0); }
+            self.read += to.len();
+            Ok(to.len())
+        }
+    }
+    let mut white = Canvas::new(60, 40);
+    white.pencil(&[(10, 12), (20, 12)], [1, 2, 3]);
+    let page = files::export(&Drawing::of_picture(white.into()).unwrap(), LOOK, Picture::Whole).unwrap();
+    let bare = file_of(parts(&encode(&moving())).iter().filter(|part| part.0 != *b"TINY").map(|(kind, how, body)| (kind, *how, &body[..])));
+    for (first, most) in [(&bare[..], 1 << 20), (&page[..page.len() - 12], (32 << 20) + 1), (b"BM", (32 << 20) + 1), (b"some text", 1 << 20)] {
+        let mut file = Endless { first, read: 0 };
+        assert!(files::glimpse(&mut file).is_none());
+        assert!(file.read <= most, "{} bytes", file.read);
+    }
+    let glimpse = |file: &[u8]| files::glimpse(file).map(|(pixels, size)| (size, pixels));
+    let moving = &include_bytes!("fixtures/guskit_moving.png")[..];
+    assert!(glimpse(&bare).is_none() && glimpse(&page) == Some(seen(&page)) && glimpse(moving) == Some(seen(moving)));
+    let (at, end) = (chunk(moving, b"gkOB").unwrap(), page.len() - 12);
+    let before = [&page[..end], &moving[at], &page[end..]].concat();
+    assert!(glimpse(&before) == Some(((11, 1), [1, 2, 3].repeat(11))));
+}
+/// A drawing's file has no more in it than a drawing keeps, so that somebody who joins has every thing that the one with
+/// the file has.
+#[test]
+fn a_file_with_more_than_a_drawing_keeps_is_refused() {
+    // 2.4 MB each in memory, of 25.2.
+    let long: Vec<(i32, i32)> = (0..300_000).map(|i| (i % 2, i % 3)).collect();
+    let one = things(&drawing([ops::stroke(1, RED, &long)])).remove(0);
+    let paper = Drawing::default().paper_to_bytes();
+    let file = |many: usize| file_of([(b"PAPR", MUST, &paper[..])].into_iter().chain(std::iter::repeat_n((b"THNG", MUST, &one[..]), many)).chain([(b"DONE", MUST, &(many as u32).to_be_bytes()[..])]));
+    let host = decode(&file(10));
+    let (guest, _) = Drawing::from_bytes(scene::pack::LAYOUT, &host.to_bytes(), None).unwrap();
+    assert!((host.count(), guest.count()) == (10, 10) && guest.state() == host.state());
+    assert!(matches!(files::decode(&file(11)), Err(Trouble::TooLarge)));
 }
 
 /// The picture is exactly what is drawn, with nothing else in its file, and a picture from elsewhere opens as one thing

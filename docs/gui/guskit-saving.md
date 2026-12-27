@@ -33,7 +33,8 @@ far apart don't fill the memory.
 ## What Open takes
 
 Open shows drawings, PNGs, and BMPs, each with a small picture of what is in it. A drawing's file has that picture near its
-beginning, so a large one on a share shows at once.
+beginning, so a large one on a share shows at once. The list reads no more of it than that. A drawing's file without the
+picture shows none, and neither does a PNG or a BMP of more than 32 MiB. Both open all the same.
 
 - **A `.gus` file** opens as the drawing.
 - **A PNG that Gus Kit saved before it had files of its own** opens as the whole drawing too, with its shapes and its view.

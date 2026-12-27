@@ -34,7 +34,7 @@
 use super::{scene::{pack::{FIRST, LAYOUT}, Drawing}, Canvas};
 use libimg::crc::{crc32, crc32_parts};
 use libcollab::wire::Area;
-use std::path::Path;
+use std::{io::Read, path::Path};
 
 #[path = "gus.rs"]
 mod gus;
@@ -157,9 +157,8 @@ fn tiny(drawing: &Drawing, look: Look) -> Option<Vec<u8>> {
     let to = fit(from, (most, most));
     png(shrink(&still, from, to)?, to)
 }
-/// The pixels and the size of the picture that a file shows of itself, for a drawing's file from its first `TINY_WITHIN`
-/// bytes alone.
-pub fn small(file: &[u8]) -> Option<(Vec<u8>, (usize, usize))> {
+/// The pixels and the size of the small picture in a drawing's file, from its first `TINY_WITHIN` bytes alone.
+fn small(file: &[u8]) -> Option<(Vec<u8>, (usize, usize))> {
     let png = gus::small(file)?;
     let side = |at: usize| Some(u32::from_be_bytes(png.get(at..at + 4)?.try_into().ok()?) as usize);
     let size = (side(16)?, side(20)?);
@@ -167,17 +166,42 @@ pub fn small(file: &[u8]) -> Option<(Vec<u8>, (usize, usize))> {
     let image = libimg::png::decode(png).ok()?;
     Some((image.pixels.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0]]).collect(), size))
 }
-pub const TINY_WITHIN: u64 = 1 << 20;
+const TINY_WITHIN: u64 = 1 << 20;
+/// The longest file of a picture that is read only to show it small.
+const GLIMPSED: u64 = 32 << 20;
+/// What a file shows before anybody opens it, as pixels and their size. Nobody chose the file, so it takes little memory
+/// whatever it is: of a drawing only the small picture in it is read, and of a picture for other programs its pixels, but
+/// no drawing beside them. `None` for a drawing without a small picture, for a picture in a longer file than `GLIMPSED`,
+/// and for what Gus Kit cannot open.
+pub fn glimpse(mut file: impl Read) -> Option<(Vec<u8>, (usize, usize))> {
+    let mut bytes = Vec::new();
+    file.by_ref().take(TINY_WITHIN).read_to_end(&mut bytes).ok()?;
+    if !begins(&bytes) || gus::is_ours(&bytes) { return small(&bytes); }
+    file.take(GLIMPSED + 1 - bytes.len() as u64).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > GLIMPSED { return None; }
+    let (rest, drawn) = take(THINGS, &bytes);
+    let (plain, moving) = take(MOVES, &rest);
+    let (w, h, rgb) = pixels(&plain).ok()?;
+    let (w, h) = (w as usize, h as usize);
+    if w == 0 || rgb.len() != w * h * 3 { return None; }
+    // One of before can have much white paper round what is drawn.
+    let ends = |row: &[u8]| { let is = |p: &[u8]| p != [255; 3]; Some((row.chunks_exact(3).position(is)?, row.chunks_exact(3).rposition(is)?)) };
+    let used = rgb.chunks_exact(w * 3).enumerate().filter_map(|(y, row)| ends(row).map(|(first, last)| (first, y, last, y))).reduce(|a, b| (a.0.min(b.0), a.1, a.2.max(b.2), b.3));
+    let Some((left, top, right, foot)) = used.filter(|_| drawn.is_some() || moving.is_some()) else { return Some((rgb, (w, h))) };
+    let rows = rgb.chunks_exact(w * 3).take(foot + 1).skip(top);
+    Some((rows.flat_map(|row| &row[left * 3..(right + 1) * 3]).copied().collect(), (right + 1 - left, foot + 1 - top)))
+}
 /// Whether a file is a copy that Gus Kit made of unsaved work, and nobody wrote over it since.
-pub fn is_copy(file: &[u8]) -> bool { gus::is_copy(file) || file.starts_with(PNG) && take(COPY, file).1.is_some() }
+pub fn is_copy(file: &[u8]) -> bool { gus::is_copy(file) || take(COPY, file).1.is_some() }
 
 /// The CRC-32 of those of a picture's strips, by which a chunk says that it belongs to it.
 fn sum(rgb: &[u8], width: u32) -> u32 {
     crc32(&rgb.chunks((width as usize * 3 * STRIP as usize).max(1)).flat_map(|strip| crc32(strip).to_be_bytes()).collect::<Vec<_>>())
 }
 /// A PNG without its first chunk of that name, and what that holds if it is whole. The picture's own
-/// decoder refuses a file with any damaged chunk.
+/// decoder refuses a file with any damaged chunk. A file of another kind stays as it is.
 fn take<'a>(name: &[u8; 4], png: &'a [u8]) -> (std::borrow::Cow<'a, [u8]>, Option<&'a [u8]>) {
+    if !png.starts_with(PNG) { return (png.into(), None); }
     let mut at = PNG.len();
     while let Some(head) = png.get(at..at + 8) {
         let length = u32::from_be_bytes([head[0], head[1], head[2], head[3]]) as usize;
@@ -243,7 +267,8 @@ pub struct Opened { pub drawing: Drawing, pub look: Option<Look> }
 pub fn decode(bytes: &[u8]) -> Result<Opened, Trouble> {
     if gus::is_ours(bytes) { gus::read(bytes) } else { picture(bytes).map_err(Trouble::Other) }
 }
-fn picture(bytes: &[u8]) -> Result<Opened, String> {
+/// The size and the RGB pixels of a picture that any program can have made, on white where it is transparent.
+fn pixels(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
     let bmp = bytes.starts_with(b"BM");
     if !bmp && !bytes.starts_with(PNG) { return Err("This is no drawing and no picture that Gus Kit opens".into()); }
     // Inspect dimensions before the decoder allocates its native-size buffers: an image that is too large is refused
@@ -267,25 +292,23 @@ fn picture(bytes: &[u8]) -> Result<Opened, String> {
     if let Some((w, h)) = native {
         if w > LONGEST.into() || h > LONGEST.into() || w * h > LARGEST { return Err(format!("Image {w}x{h} is too large ({LONGEST} per side, 16 megapixels); drawing unchanged")); }
     }
-    let (w, h, rgb) = match bmp {
-        true => { let image = libimg::bmp::decode_bmp(bytes).map_err(|e| format!("BMP decode: {e:?}"))?; (image.width, image.height, image.rgb) },
-        false => {
-            let (rest, drawn) = take(THINGS, bytes);
-            let (picture, chunk) = take(MOVES, &rest);
-            let image = libimg::png::decode(&picture).map_err(|e| format!("PNG decode: {e:?}"))?;
-            // Decoded PNG is premultiplied BGRA; composite transparent pixels on white.
-            let rgb: Vec<u8> = image.pixels.chunks_exact(4).flat_map(|p| [p[2].saturating_add(255-p[3]), p[1].saturating_add(255-p[3]), p[0].saturating_add(255-p[3])]).collect();
-            let (w, h) = (image.width, image.height);
-            drop(image);
-            if let Some(opened) = drawn.and_then(|body| things(body, w, h, &rgb)) { return Ok(opened); }
-            if let Some((cells, rgb)) = chunk.and_then(|body| moves(body, w, h, &rgb)) {
-                let mut canvas = Canvas::from_pixels(w as usize, h as usize, &rgb).ok_or("PNG decode: size")?;
-                canvas.set_materials(cells);
-                return Ok(Opened { drawing: Drawing::on_paper(&canvas), look: Some(middle((0, 0), w, h)) });
-            }
-            (w, h, rgb)
-        }
-    };
+    if bmp { return libimg::bmp::decode_bmp(bytes).map(|image| (image.width, image.height, image.rgb)).map_err(|e| format!("BMP decode: {e:?}")); }
+    let image = libimg::png::decode(bytes).map_err(|e| format!("PNG decode: {e:?}"))?;
+    // Decoded PNG is premultiplied BGRA; composite transparent pixels on white.
+    let rgb = image.pixels.chunks_exact(4).flat_map(|p| [p[2].saturating_add(255-p[3]), p[1].saturating_add(255-p[3]), p[0].saturating_add(255-p[3])]).collect();
+    Ok((image.width, image.height, rgb))
+}
+/// What a picture shows, and the drawing that one of before has beside that.
+fn picture(bytes: &[u8]) -> Result<Opened, String> {
+    let (rest, drawn) = take(THINGS, bytes);
+    let (plain, chunk) = take(MOVES, &rest);
+    let (w, h, rgb) = pixels(&plain)?;
+    if let Some(opened) = drawn.and_then(|body| things(body, w, h, &rgb)) { return Ok(opened); }
+    if let Some((cells, rgb)) = chunk.and_then(|body| moves(body, w, h, &rgb)) {
+        let mut canvas = Canvas::from_pixels(w as usize, h as usize, &rgb).ok_or("PNG decode: size")?;
+        canvas.set_materials(cells);
+        return Ok(Opened { drawing: Drawing::on_paper(&canvas), look: Some(middle((0, 0), w, h)) });
+    }
     let drawing = Canvas::from_pixels(w as usize, h as usize, &rgb).and_then(|canvas| Drawing::of_picture(canvas.into())).ok_or("the image has no pixels")?;
     Ok(Opened { drawing, look: None })
 }

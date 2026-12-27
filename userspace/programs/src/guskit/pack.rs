@@ -74,8 +74,8 @@ impl Scene {
         for _ in 0..r.count().ok()? {
             self.last += 1;
             self.push(Id { peer: BEFORE, local: self.last }, Thing::take(r, shown, room)?);
-            // `press` leaves no drawing with more.
-            if self.count > MOST || self.weight > 2 * ROOM && self.count > 1 { *room = -1; return None; }
+            // `press` leaves no drawing with more, and each side of a session has to have the same things.
+            if self.count > MOST || self.weight > ROOM && self.count > 1 { *room = -1; return None; }
         }
         Some(())
     }
@@ -155,7 +155,6 @@ impl Drawing {
         all.scene.take_paper(layout, &mut r, shown, &mut all.room)?;
         all.scene.take_things(&mut r, shown, &mut all.room)?;
         if !r.is_done() { return None; }
-        all.scene.press(MOST, ROOM);
         Some((all.drawing(), corner))
     }
     /// What a picture of before shows as the paper itself, white where nothing was.

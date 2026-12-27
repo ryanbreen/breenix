@@ -481,6 +481,25 @@ fn finished(app: &App) -> Canvas {
     part(&done)
 }
 
+/// A dot that comes to the next cell in one frame is gone from the one before, although the picture of it has not all that
+/// the two cells show together.
+#[test]
+fn a_dot_that_moves_leaves_nothing_behind() {
+    use canvas::shape::Style;
+    for (from, by) in [((44, 44), (48, 0)), ((44, 44), (0, 48)), ((100, 60), (-60, 0)), ((300, 200), (70, 40))] {
+        let mut image = Drawing::default();
+        for op in collab::stroke(1, 1, Style::Outline, Paint::plain([20, 60, 220]), &[from]) { image.act_alone(&op); }
+        let dot = image.shows(from, 0).unwrap();
+        let mut app = App::new(image);
+        let mut kept = window();
+        render(&mut kept, &mut app);
+        app.hands = vec![(dot, app.image.thing(dot).unwrap().moved(by))];
+        app.damage = Some(app.view.window);
+        render(&mut kept, &mut app);
+        app.image.act_alone(&DrawOp::Change { thing: dot, change: Change::Place { to: app.hands[0].1.place(), shift: by } });
+        assert_canvas(&kept, &app, &part(&app.image));
+    }
+}
 /// A selected thing in hand shows as it will be, and a frame that redraws only what the hand changed shows all of it:
 /// what the thing leaves, what it covers now, what moves in it, and the marks round it.
 #[test]

@@ -46,7 +46,7 @@ impl std::fmt::Display for Trouble {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::Newer => "A newer Gus Kit made this file, and this one cannot open it",
-            Self::TooLarge => "This drawing would need more memory than its file accounts for",
+            Self::TooLarge => "This drawing needs more memory than Gus Kit gives it",
             Self::Damaged(_) => "This file is damaged",
             Self::Other(why) => why,
         })

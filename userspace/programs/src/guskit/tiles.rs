@@ -265,8 +265,11 @@ impl Tiles {
     fn together(&self, at: Point, of: u16, id: Id) -> (Area, u16, Lies) {
         let lies = |(area, bits): (Area, u16)| (area, bits, self.lies(&self.drawing.scene, &self.held, id, area));
         let one = side_by_side(at, of, 1);
+        // Some cells can have the thing in one of them and go beyond the picture with another, which only the paper has. One
+        // that the thing touches never does.
+        let has = |area: Area| self.picture().is_some_and(|(all, by)| by.is_some_and(|by| { let from = area.moved((-by.0, -by.1)); all.shared(from) == from }));
         [Some((area_of(at), ALL)).filter(|_| of == ALL), Some(side_by_side(at, of, CELLS)).filter(|row| row.1 != one.1)].into_iter().flatten()
-            .map(lies).find(|(_, _, lies)| *lies != Lies::Others).unwrap_or_else(|| lies(one))
+            .map(lies).find(|(area, _, lies)| match lies { Lies::Nothing => true, Lies::Alone => has(*area), Lies::Others => false }).unwrap_or_else(|| lies(one))
     }
     /// The next step for a piece that needs no more than the picture and the paper, if there is one.
     fn step(&mut self, at: Point) -> Option<Step> {
