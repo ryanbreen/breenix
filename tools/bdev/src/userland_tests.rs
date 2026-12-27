@@ -1346,6 +1346,18 @@ fn a_local_command_with_a_shipped_name_stays() {
 }
 
 #[test]
+fn a_link_of_the_box_s_own_to_a_shipped_program_stays_and_follows_it() {
+    let fixture = Fixture::new();
+    fixture.installed("usr/bin/teapot", "old");
+    symlink("teapot", fixture.path("box/usr/bin/nginx")).unwrap();
+    let wanted = Tree::from([fixture.built("usr/bin/teapot", "new", "755")]);
+    fixture.with(|live| sync_to(&fixture, live, "next", 1, &wanted).unwrap());
+    let nginx = fixture.path("box/usr/bin/nginx");
+    assert_eq!(fs::read_link(&nginx).unwrap(), Path::new("teapot"));
+    assert_eq!(fs::read_to_string(&nginx).unwrap(), "new");
+}
+
+#[test]
 fn a_whole_sync_takes_an_old_image_s_busybox_off_the_box() {
     let fixture = Fixture::new();
     let corpus = "usr/libexec/breenix/libc/bin";

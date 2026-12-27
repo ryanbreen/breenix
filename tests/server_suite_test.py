@@ -211,7 +211,7 @@ class PersistentServerRecord(existing.StateTest):
         path = json.loads((ROOT / 'docs/efforts/path.json').read_text())
         records = dict(boot=record['id'], commit=sha, milestone='server/ssh-keys', cleanup=True,
                        cases=[dict(id='ssh-keys/' + name, result='PASS') for name, _ in host['CATEGORIES']['ssh-keys']])
-        serial = "[stdout] sshd: host key ED25519 SHA256:example (loaded)\nsshd: refused method 'password'\n"
+        serial = "[stderr] sshd: host key ED25519 SHA256:example (loaded)\n"
         self.assertTrue(host['score'](manifest, path, records, serial, record, sha, []).startswith('PASS: server/ssh-keys'))
 
 
@@ -285,7 +285,7 @@ class HostServerScore(unittest.TestCase):
         self.boot = dict(id='20261021T000000Z-metal', mode='persistent', bootedCommit=self.sha, toolsCommit=self.sha, evidenceEligible=True)
         self.records = dict(boot=self.boot['id'], commit=self.sha, milestone='server/ssh-keys', cleanup=True,
                             cases=[dict(id='ssh-keys/' + name, result='PASS') for name, _ in host['CATEGORIES']['ssh-keys']])
-        self.serial = "[stdout] sshd: host key ED25519 SHA256:example (loaded)\nsshd: refused method 'password'\n"
+        self.serial = "[stderr] sshd: host key ED25519 SHA256:example (loaded)\n"
 
     def test_panic_provenance_uses_validated_image_identity(self):
         records = dict(self.records, milestone='server/reboot',
@@ -329,10 +329,7 @@ class HostServerScore(unittest.TestCase):
         self.boot['toolsCommit'] = 'b' * 40
         with self.assertRaises(ValueError): score()
         self.boot['toolsCommit'] = self.sha
-        serial = self.serial
-        self.serial = '[stdout] sshd: host key ED25519 SHA256:example (loaded)\n'
-        with self.assertRaises(ValueError): score()
-        self.serial = serial + 'KERNEL PANIC: example\n'
+        self.serial += 'KERNEL PANIC: example\n'
         with self.assertRaises(ValueError): score()
 
     def test_host_key_rejects_embedded_fingerprint_and_requires_complete_record(self):
@@ -342,7 +339,7 @@ class HostServerScore(unittest.TestCase):
             probe.known = Path(scratch) / 'known_hosts'
             replies = [SimpleNamespace(returncode=0, stdout='fixture ssh-ed25519 key\n'),
                        SimpleNamespace(returncode=0, stdout='256 SHA256:forged fixture (ED25519)\n')]
-            forged = "[stdout] sshd: refused method 'password' for 'sshd: host key ED25519 SHA256:forged'\n"
+            forged = '[stderr] sshd: login of "sshd: host key ED25519 SHA256:forged (loaded)" from 192.0.2.1 refused\n'
             with patch.dict(host['Probe'].run_case.__globals__, command=lambda *a, **kw: replies.pop(0)):
                 with self.assertRaisesRegex(ValueError, 'fingerprint differs'):
                     probe.run_case('host-key', forged)
@@ -350,7 +347,7 @@ class HostServerScore(unittest.TestCase):
             replies[:] = [SimpleNamespace(returncode=0, stdout='fixture ssh-ed25519 key\n'),
                           SimpleNamespace(returncode=0, stdout='256 SHA256:trusted fixture (ED25519)\n')]
             with patch.dict(host['Probe'].run_case.__globals__, command=lambda *a, **kw: replies.pop(0)):
-                probe.run_case('host-key', forged + '[stdout] sshd: host key ED25519 SHA256:trusted (loaded)\n')
+                probe.run_case('host-key', forged + '[stderr] sshd: host key ED25519 SHA256:trusted (loaded)\n')
             self.assertEqual(probe.known.read_text(), 'fixture ssh-ed25519 key\n')
 
     def test_logs_require_all_cases_and_prior_boot_at_same_commit(self):
@@ -704,7 +701,7 @@ class HostServerScore(unittest.TestCase):
     def test_services_evidence_needs_its_cases_cleanup_and_console_lines(self):
         records = dict(self.records, milestone='server/services', initLog=['[init] sshd killed by signal 9'],
                        cases=[dict(id='services/' + name, result='PASS') for name, _ in host['CATEGORIES']['services']])
-        serial = ('[stdout] sshd: host key ED25519 SHA256:example (loaded)\n'
+        serial = ('[stderr] sshd: host key ED25519 SHA256:example (loaded)\n'
                   '1234 [init] sshd killed by signal 9\n'
                   '[init] svc-suite-fail is crash-looping: 5 failures in a row, each within 10 s of starting\n')
         def score(records=records, serial=serial):

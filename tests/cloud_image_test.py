@@ -109,10 +109,19 @@ class Disk(unittest.TestCase):
         self.assertIn('[sshd]\ncommand = /usr/sbin/sshd -D\nneeds = entropy\n', image.services(table))
 
     def test_a_sync_leaves_out_the_tests_and_the_servers_etc(self):
-        kept = ['/bin/ls', '/usr/bin/nginx', '/usr/libexec/breenix/bu/true', '/usr/share/doc/breenix']
+        kept = ['/bin/ls', '/usr/bin/teapot', '/usr/libexec/breenix/bu/true', '/usr/share/doc/breenix']
         dropped = ['/sbin/suite-files', '/usr/bin/fixtured', '/usr/bin/btest', '/usr/libexec/breenix/dup_test',
                    '/usr/libexec/breenix/test/a', '/usr/share/factory/etc/passwd']
         self.assertEqual([path for path in kept + dropped if image.left_out.left_out(path)], dropped)
+
+    def test_the_old_names_of_the_web_server_and_the_certificate_tool_are_links(self):
+        pages = [('/usr/share/man/man5', 'teapot.conf.5'), ('/usr/share/man/man8', 'teapot.8'),
+                 ('/usr/share/man/man1', 'waxseal.1'), ('/usr/share/man/man1', 'ls.1')]
+        self.assertEqual(dict(image.old_names({'ls', 'teapot', 'waxseal'}, pages)), {
+            '/usr/bin/nginx': 'teapot', '/bin/nginx': '../usr/bin/nginx',
+            '/usr/share/man/man5/nginx.conf.5': 'teapot.conf.5', '/usr/share/man/man8/nginx.8': 'teapot.8',
+            '/usr/bin/certbot': 'waxseal', '/bin/certbot': '../usr/bin/certbot',
+            '/usr/share/man/man1/certbot.1': 'waxseal.1'})
 
     def test_a_private_key_is_seen_and_a_program_that_reads_keys_is_not(self):
         first, last = b'-----BEGIN OPENSSH PRIVATE KEY-----', b'-----END OPENSSH PRIVATE KEY-----'

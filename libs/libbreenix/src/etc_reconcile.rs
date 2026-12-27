@@ -602,6 +602,19 @@ mod tests {
     }
 
     #[test]
+    fn a_machine_without_settings_for_sshd_gets_them_and_its_own_stay() {
+        let tree = Tree::new();
+        for name in ["etc/ssh", "usr/share/factory/etc/ssh"] { fs::create_dir(tree.0.join(name)).unwrap(); }
+        tree.factory("ssh/sshd_config", b"PermitRootLogin no\n");
+        tree.apply("old");
+        assert_eq!(tree.read("etc/ssh/sshd_config"), b"PermitRootLogin no\n");
+        tree.put("etc/ssh/sshd_config", b"Port 2022\n");
+        tree.factory("ssh/sshd_config", b"new");
+        tree.apply("new");
+        assert_eq!(tree.read("etc/ssh/sshd_config"), b"Port 2022\n");
+    }
+
+    #[test]
     fn upgrade_and_rollback_preserve_edits_and_machine_accounts() {
         let tree = upgrade_tree(); tree.apply("new"); assert_upgrade(&tree);
         tree.factory("unchanged", b"old"); tree.factory("local", b"old");

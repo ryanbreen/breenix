@@ -137,6 +137,19 @@ def write_etc(root, name, text, mode):
         root.write('/usr/share/factory/etc/' + name, text, mode)
 
 
+def old_names(programs, pages):
+    """The links from the names that nginx(8) and certbot(1) have elsewhere to ours, as (path, target).
+
+    These are the links that Wonderland's `bu --install --symlink --original-names` makes, and those of its container's
+    manual pages. /bin has the names too, as it has all of /usr/bin."""
+    links = []
+    for name, ours in (('nginx', 'teapot'), ('certbot', 'waxseal')):
+        if ours in programs:
+            links += [(f'/usr/bin/{name}', ours), (f'/bin/{name}', f'../usr/bin/{name}')]
+        links += [(f'{folder}/{name}{page[len(ours):]}', page) for folder, page in pages if page.startswith(ours + '.')]
+    return links
+
+
 def account_files(root, site):
     """/etc/passwd, group, and shadow without the test accounts and with the operator's."""
     fixtures = {'passwd': set(), 'group': set(), 'shadow': set()}
@@ -196,6 +209,10 @@ def prepare_root(image, site, keep_tests):
     write_etc(root, 'hostname', site['host'] + '\n', 0o644)
     write_etc(root, 'hosts', f'127.0.0.1 localhost\n127.0.1.1 {site["host"]}\n', 0o644)
     write_etc(root, 'breenix/services', services(root.ask('cat /etc/breenix/services').decode()), 0o644)
+    folders = [f'/usr/share/man/man{section}' for section in (1, 5, 8)]
+    links = old_names({name for name, _ in root.entries('/usr/bin')},
+                      [(folder, name) for folder in folders for name, _ in root.entries(folder)])
+    root.change([f'symlink {path} {target}' for path, target in links])
 
 
 def home_volume(output, size, site, tools, scratch):

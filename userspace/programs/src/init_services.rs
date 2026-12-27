@@ -782,7 +782,7 @@ impl Supervisor {
                                 let readiness = entry.def.name == "sshd"
                                     && line == receipt.trim_matches('\n').as_bytes();
                                 let desktop = entry.def.name == DESKTOP && desktop_log_receipt(line);
-                                if output.stream == "stdout" && readiness {
+                                if readiness {
                                     // Getty writes its prompt from another process. Send the
                                     // line break and receipt together so the receipt starts a line.
                                     to_serial(receipt);

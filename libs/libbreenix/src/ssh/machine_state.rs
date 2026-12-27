@@ -11,7 +11,8 @@
 //!   changes afterward stays, and one that is staged again arrives. Once an
 //!   install has made the store the `/etc` of v2 generations (`LIVE`), this is
 //!   their shadow file. A v1 generation still takes its lines and removes none.
-//! - `etc/ssh/`: the SSH host key files, copied into `/etc/ssh`.
+//! - `etc/ssh/`: the SSH host key files, copied into `/etc/ssh`. In the store of v2 generations this
+//!   is `/etc/ssh` itself, so it has other files too, such as `sshd_config`. They are left alone.
 //! - `var/lib/accounts/pending/<account>`: public key lines `install-persistent`
 //!   staged for the account. They are added to the account's
 //!   `~/.ssh/authorized_keys` once the home partition is mounted, then removed.
@@ -258,6 +259,7 @@ pub fn reconcile(root: &Path, home_mounted: bool) -> Result<Option<Report>, Refu
         let mut names: Vec<String> = fs::read_dir(&keys)
             .or_else(|e| refuse(format!("{}: {}", keys.display(), e)))?
             .filter_map(|entry| entry.ok().and_then(|entry| entry.file_name().into_string().ok()))
+            .filter(|name| name.starts_with("ssh_host_"))
             .collect();
         names.sort();
         let directory = root.join(host_keys::DIRECTORY);
@@ -625,6 +627,8 @@ mod tests {
         let stored = tree.root.join(STORE).join("etc/ssh").join(host_keys::PRIVATE);
         assert_eq!(fs::metadata(&stored).unwrap().mode() & 0o777, 0o600);
         assert_eq!(fs::metadata(tree.root.join(STORE).join("etc/ssh")).unwrap().mode() & 0o777, 0o700);
+        // The settings of sshd, which all may read, are no host key.
+        tree.store_file("etc/ssh/sshd_config", "PermitRootLogin no\n", 0o644);
         // An upgrade: the new generation's /etc has no key until init reconciles.
         fs::remove_dir_all(tree.root.join("etc/ssh")).unwrap();
         let report = reconcile(&tree.root, true).unwrap().unwrap();

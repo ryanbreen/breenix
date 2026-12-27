@@ -35,7 +35,7 @@
         },
         {
           "id": "password-refused",
-          "title": "A password-only login is refused to OpenSSH and to ssh on the machine itself, with serial evidence"
+          "title": "A password-only login is refused to OpenSSH and to ssh on the machine itself, as sshd offers keys alone"
         },
         {
           "id": "wrong-key-refused",

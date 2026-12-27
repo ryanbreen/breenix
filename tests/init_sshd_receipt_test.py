@@ -18,7 +18,7 @@ class SshdReceipt(unittest.TestCase):
         init = (ROOT / 'userspace/programs/src/init_services.rs').read_text()
         getty = (ROOT / 'userland/crates/bu-login/src/getty.rs').read_text()
         # The first prompt as getty writes it: the screen clear, then the unterminated prompt.
-        prompt = getty.split('const FIRST_PROMPT: &[u8] = ', 1)[1].split(';', 1)[0]
+        clear = getty.split('const CLEAR: &[u8] = ', 1)[1].split(';', 1)[0]
         forward = item(item(init, 'fn drain_logs('), '|line| {')
         desktop_filter = item(init, 'fn desktop_log_receipt(')
         # On the host /dev/console-serial cannot be opened, so the receipt takes
@@ -31,16 +31,15 @@ use std::io::Write;
 
 struct Entry {{ def: Definition }}
 struct Definition {{ name: &'static str }}
-struct Output {{ stream: &'static str }}
 
 fn observe(line: &[u8], forward: impl FnOnce(&[u8])) {{ forward(line); }}
 
 fn main() {{
     println!("[boot] breenfs root filesystem mounted");
-    std::io::stdout().write_all({prompt}).unwrap();
+    std::io::stdout().write_all({clear}).unwrap();
+    std::io::stdout().write_all(b"breenix login: ").unwrap();
     std::io::stdout().flush().unwrap();
     let entry = Entry {{ def: Definition {{ name: "sshd" }} }};
-    let output = Output {{ stream: "stdout" }};
     observe(b"sshd: listening on 0.0.0.0:22", {forward});
 }}
 '''

@@ -160,17 +160,20 @@ fn lease(
     let log_path = format!("/tmp/transfer-{nonce}.log");
     let output = OpenOptions::new()
         .create_new(true)
-        .write(true)
+        .append(true)
         .mode(0o600)
         .open(&log_path)
         .map_err(|error| error.to_string())?;
+    let errors = output.try_clone().map_err(|error| error.to_string())?;
     let result = (|| {
         let log = File::open(&log_path).map_err(|error| error.to_string())?;
         let mut child = Command::new("/usr/sbin/sshd")
-            .args(["--allow-peer", &peer.to_string(), "--lease-done"])
+            // -e keeps the log out of syslog.
+            .args(["-e", "--allow-peer", &peer.to_string(), "--lease-done"])
             .arg(done)
             .stdin(Stdio::null())
             .stdout(output)
+            .stderr(errors)
             .spawn()
             .map_err(|error| error.to_string())?;
         let result = observe(

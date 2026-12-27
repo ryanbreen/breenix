@@ -48,7 +48,7 @@ class ServerTarget(unittest.TestCase):
     def test_qemu_watchdog_runner_retains_each_verdict_before_poweroff_and_files_vigil(self):
         helper = runpy.run_path(str(ROOT / 'scripts/metal/server_watchdog.py'))
         sha = 'a' * 40
-        keyline = '[stdout] sshd: host key ED25519 SHA256:fixture (loaded)\n'
+        keyline = '[stderr] sshd: host key ED25519 SHA256:fixture (loaded)\n'
         calls = []
         with tempfile.TemporaryDirectory() as scratch:
             run = Path(scratch)
@@ -227,7 +227,7 @@ class ServerTarget(unittest.TestCase):
             return dict(id=name, target='qemu', mode='persistent', bootedCommit=sha,
                         toolsCommit=sha, evidenceEligible=True, runId='private-run', qemuProcess=process)
         baseline = boot('baseline', 'baseline-process')
-        serial = '[stdout] sshd: host key ED25519 SHA256:fixture (loaded)\n'
+        serial = '[stderr] sshd: host key ED25519 SHA256:fixture (loaded)\n'
         records = dict(boot='baseline', commit=sha, milestone='server/watchdog', cleanup=True,
                        cases=[dict(id='watchdog/' + name, result='PASS') for name, _ in HOST['WATCHDOG']],
                        faultBoots=[])
@@ -346,7 +346,7 @@ class ServerTarget(unittest.TestCase):
                         toolsCommit=sha, evidenceEligible=True, runId='private-run', qemuProcess=process)
         before, after = boot('before'), boot('after')
         final = boot('final', 'launch-two')
-        serial = '[stdout] sshd: host key ED25519 SHA256:fixture (loaded)\nsshd: listening on 0.0.0.0:22\n'
+        serial = '[stderr] sshd: host key ED25519 SHA256:fixture (loaded)\nsshd: listening on 0.0.0.0:22\n'
         records = dict(boot=final['id'], commit=sha, milestone='server/reboot', cleanup=True,
                        cases=[dict(id='reboot/' + name, result='PASS') for name, _ in HOST['REBOOT']],
                        refusalRecovery=dict(serial='[shutdown] kernel refused transition: -13\n[shutdown] refused; resuming services'),
@@ -520,7 +520,7 @@ class ServerTarget(unittest.TestCase):
             probe = HOST['Probe']('guest.invalid', 'fixture-user', directory / 'identity', directory)
             console = target.console('fixture-root', 'fixture-password')
             console.login()
-            probe.run_case('host-key', '[stdout] sshd: host key ED25519 SHA256:fixture (loaded)\n')
+            probe.run_case('host-key', '[stderr] sshd: host key ED25519 SHA256:fixture (loaded)\n')
             self.assertEqual(probe.known.read_text(), 'guest.invalid ssh-ed25519 fixture\n')
             probe.run_case('aes256-gcm', '')
             services = HOST['Services'](probe, console, target.capture)
@@ -748,7 +748,7 @@ class ServerTarget(unittest.TestCase):
                 probe.run_case('port-22', '')
                 connect.assert_called_once_with(('127.0.0.1', 2222), timeout=10)
                 probe.wrong.with_suffix('.pub').write_text('ssh-ed25519 wrong\n')
-                probe.run_case('strict-login', '[stdout] sshd: host key ED25519 SHA256:fixture (loaded)\n')
+                probe.run_case('strict-login', '[stderr] sshd: host key ED25519 SHA256:fixture (loaded)\n')
 
     def test_vigil_filing_for_scored_qemu_categories_only(self):
         import contextlib
