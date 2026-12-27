@@ -305,6 +305,11 @@ impl Ext2Fs {
         self.live_inodes.pin(self.mount_pin, inode_num, size)
     }
 
+    /// The live entry of an inode that someone holds.
+    pub(crate) fn held_inode(&self, inode_num: u32) -> Option<alloc::sync::Arc<live_inode::LiveInode>> {
+        self.live_inodes.get(inode_num).filter(|object| !object.unused())
+    }
+
     /// Service metadata and unbound clean pages before the orphan commit window.
     fn finalize_metadata(&mut self) -> Finalize {
         if self.is_read_only() { return Finalize::Idle; }

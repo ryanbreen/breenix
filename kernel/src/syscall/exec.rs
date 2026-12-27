@@ -410,27 +410,20 @@ pub(crate) fn display_path(mut path: &[u8]) -> Result<String, u64> {
     Ok(unsafe { String::from_utf8_unchecked(text) })
 }
 
-/// Build the first convenience-ABI candidate: /bin for a bare name,
-/// or the working directory for a relative pathname containing a slash.
-fn convenience_path(path: Vec<u8>) -> Result<Vec<u8>, u64> {
-    if path.starts_with(b"/") {
-        return Ok(path);
-    }
-    let base = if path.contains(&b'/') {
-        crate::fs::namei::working_dir_path_bytes(&crate::fs::namei::current_working_dir())?
-    } else {
-        let mut base = Vec::new();
-        base.try_reserve_exact(4).map_err(|_| ENOMEM as u64)?;
-        super::staging::append_bytes(&mut base, b"/bin");
-        base
-    };
-    let mut resolved = Vec::new();
-    resolved.try_reserve_exact(base.len() + 1 + path.len()).map_err(|_| ENOMEM as u64)?;
-    super::staging::append_bytes(&mut resolved, &base);
-    if !base.ends_with(b"/") { super::staging::push_reserved(&mut resolved, b'/'); }
-    super::staging::append_bytes(&mut resolved, &path);
-    Ok(resolved)
+/// Where the program of an exec is looked for. A pathname with a slash is
+/// resolved as it was given, from the working directory when it is relative.
+/// A bare name is a convenience of Breenix: /bin, then /usr/bin, and then the
+/// working directory, which is the only place that execve(2) knows for it.
+fn candidate(path: &[u8], place: usize) -> Result<Vec<u8>, u64> {
+    let folder: &[u8] = if path.contains(&b'/') { b"" } else { BARE_PLACES[place] };
+    let mut candidate = Vec::new();
+    candidate.try_reserve_exact(folder.len() + path.len()).map_err(|_| ENOMEM as u64)?;
+    super::staging::append_bytes(&mut candidate, folder);
+    super::staging::append_bytes(&mut candidate, path);
+    Ok(candidate)
 }
+
+const BARE_PLACES: [&[u8]; 3] = [b"/bin/", b"/usr/bin/", b""];
 
 /// Resolve scripts using byte pathnames and preserve every argument byte.
 /// `read` maps an ELF as it reads it, so the program comes back ready for
@@ -446,19 +439,16 @@ pub(crate) fn read_image<I>(
     path.try_reserve_exact(input.len()).map_err(|_| ENOMEM as u64)?;
     super::staging::append_bytes(&mut path, input);
     for depth in 0..=5 {
-        let bare = !path.contains(&b'/');
-        path = convenience_path(path)?;
-        let mut image = read(&path);
-        // User programs moved to /usr/bin; essential /bin commands keep priority.
+        let places = if path.contains(&b'/') { 1 } else { BARE_PLACES.len() };
+        let mut found = candidate(&path, 0)?;
+        let mut image = read(&found);
         // Advance the convenience search on ENOENT; return other errors directly.
-        if bare && matches!(&image, Err(errno) if *errno == ENOENT) {
-            let mut candidate = Vec::new();
-            candidate.try_reserve_exact(4 + path.len()).map_err(|_| ENOMEM as u64)?;
-            super::staging::append_bytes(&mut candidate, b"/usr");
-            super::staging::append_bytes(&mut candidate, &path);
-            path = candidate;
-            image = read(&path);
+        for place in 1..places {
+            if !matches!(&image, Err(errno) if *errno == ENOENT) { break; }
+            found = candidate(&path, place)?;
+            image = read(&found);
         }
+        path = found;
         let (image, identity) = image.map_err(|errno| if errno == EISDIR { EACCES as u64 } else { errno as u64 })?;
         let script = match image {
             Image::Elf(elf) => return Ok((ProcessImage::Mapped(elf), identity)),
@@ -552,8 +542,8 @@ fn validate_elf(data: &[u8]) -> Result<(), u64> {
 }
 
 /// Map enough initial stack for the full strings, pointers, static-image auxv,
-/// alignment and 64 KiB of runtime stack below them.
-pub(crate) fn stack_size(argv: &[&[u8]], envp: &[&[u8]]) -> Result<usize, &'static str> {
+/// the pathname of the exec, alignment, and 64 KiB of runtime stack below them.
+pub(crate) fn stack_size(path: &[u8], argv: &[&[u8]], envp: &[&[u8]]) -> Result<usize, &'static str> {
     let mut size = (argv.len() + envp.len())
         .checked_mul(8)
         .ok_or("exec arguments too large")?;
@@ -564,7 +554,7 @@ pub(crate) fn stack_size(argv: &[&[u8]], envp: &[&[u8]]) -> Result<usize, &'stat
     if size > ARG_MAX {
         return Err("exec arguments too large");
     }
-    // argc, two NULL pointers, auxv, AT_RANDOM bytes, and alignment.
-    let metadata = 3 * 8 + crate::exec_elf::ExecPlan::STATIC_AUXV_SIZE + 16 + 23;
+    // argc, two NULL pointers, auxv, AT_RANDOM bytes, alignment, and AT_EXECFN's string.
+    let metadata = path.len() + 1 + 3 * 8 + crate::exec_elf::ExecPlan::STATIC_AUXV_SIZE + 16 + 23;
     Ok((size + metadata + 64 * 1024 + 4095) & !4095)
 }

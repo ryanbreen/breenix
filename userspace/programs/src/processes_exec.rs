@@ -1,8 +1,8 @@
 //! Exec target for the Processes suite. No serial output: every result goes back to
 //! the case through the descriptor named on the command line, or the exit status.
 //!
-//! - `report FD`: write argv (each NUL-terminated), a 0x01 byte, then the environment
-//!   (each NUL-terminated) to FD.
+//! - `report FD`: write argv (each NUL-terminated), a 0x01 byte, the environment
+//!   (each NUL-terminated), a 0x01 byte, and the pathname of AT_EXECFN to FD.
 //! - run as `#!HELPER script` or `#!HELPER`: the same report, to the descriptor named
 //!   by the argument after the script path.
 //! - `state FD [N...]`: write `key=value` lines describing the process image exec kept,
@@ -143,6 +143,18 @@ fn report(fd: Fd, args: &[String]) -> ! {
         out.extend_from_slice(value.as_encoded_bytes());
         out.push(0);
     }
+    out.push(1);
+    extern "C" {
+        fn getauxval(kind: u64) -> u64;
+    }
+    const AT_EXECFN: u64 = 31;
+    // SAFETY: AT_EXECFN's value is 0, or the address of a string that the
+    // kernel put above the first stack frame, which lives as long as the process.
+    let name = unsafe {
+        let name = getauxval(AT_EXECFN) as *const std::ffi::c_char;
+        if name.is_null() { c"none" } else { std::ffi::CStr::from_ptr(name) }
+    };
+    out.extend_from_slice(name.to_bytes());
     write_all(fd, &out);
     process::exit(0)
 }
@@ -308,7 +320,7 @@ fn main() {
         Some("report") => report(fd_arg(args.get(2)), &args),
         Some("stack") => stack(fd_arg(args.get(2)), &args),
         Some("script") => report(fd_arg(args.get(3)), &args),
-        Some(path) if path.starts_with('/') => report(fd_arg(args.get(2)), &args),
+        Some(path) if path.starts_with(['/', '.']) => report(fd_arg(args.get(2)), &args),
         Some("state") => state(fd_arg(args.get(2)), &args[3..]),
         Some("threads") => threads(fd_arg(args.get(2)), &args[3..]),
         Some("hold") => {

@@ -391,6 +391,7 @@ impl Dispatch {
             return None;
         }
 
+        crate::task::usage::switched_out();
         if let Some(thread) = self.get_thread_mut(next) {
             Scheduler::set_selected_running(thread, cpu);
         }

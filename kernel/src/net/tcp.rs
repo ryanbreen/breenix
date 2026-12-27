@@ -3658,7 +3658,7 @@ pub fn tcp_set_listener_owner(id: ListenerId, owner: Weak<Socket>) {
     });
 }
 
-/// An ICMPv6 error came for a segment this host sent on `id` whose sequence
+/// An ICMP or ICMPv6 error came for a segment this host sent on `id` whose sequence
 /// number was `seq`: `errno`. It ends an attempt to connect, so that a
 /// program can go on to another address. An open connection goes on, as RFC
 /// 9293 section 3.9.2.2 has it, and its timer decides.

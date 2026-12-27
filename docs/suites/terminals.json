@@ -67,6 +67,10 @@
           "title": "The KILL character deletes the line before it"
         },
         {
+          "id": "vkill-long",
+          "title": "The KILL character erases every column of a line of 2,000 characters"
+        },
+        {
           "id": "veof",
           "title": "The EOF character at the start of a line makes a read return 0"
         },

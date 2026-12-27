@@ -191,6 +191,13 @@ fn pathname(fd: i32, pathname: u64, follow: bool, empty: bool, change: Change) -
         Ok(r) => r,
         Err(errno) => return SyscallResult::Err(errno),
     };
+    // proc_pid_fd(5): the link leads to the open object itself.
+    if let (namei::Target::Virtual, Some(held)) = (resolved.target, resolved.held.as_ref()) {
+        return match held.try_snapshot() {
+            Ok(entry) => by_entry(entry, change),
+            Err(errno) => SyscallResult::Err(errno as u64),
+        };
+    }
     match resolved.target {
         namei::Target::Absent { .. } | namei::Target::User { node: 0, .. } => return SyscallResult::Err(ENOENT as u64),
         namei::Target::Virtual | namei::Target::User { .. } => return SyscallResult::Err(EOPNOTSUPP as u64),
@@ -307,6 +314,10 @@ fn by_entry(entry: FileDescriptor, change: Change) -> SyscallResult {
     }
     let kind = entry.kind;
     match kind {
+        FdKind::PipeRead(pipe) | FdKind::PipeWrite(pipe) => match pipe.lock().change(change, &cred) {
+            Ok(()) => SyscallResult::Ok(0),
+            Err(error) => SyscallResult::Err(error.into()),
+        },
         FdKind::PtySlave(pair) => {
             let result = match change {
                 Change::Mode(mode) => pair.change_slave_metadata(Some(mode), None, &cred),

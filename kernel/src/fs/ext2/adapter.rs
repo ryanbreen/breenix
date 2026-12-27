@@ -13,6 +13,7 @@ use crate::fs::{
         StatFs, Timestamp, VNode, MappingIo, WriteAt, WriteError, WriteReq, WriteResult, Xattr,
     },
 };
+use crate::memory::file_map::RemovedFrom;
 use crate::syscall::errno::*;
 use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use core::sync::atomic::Ordering;
@@ -723,12 +724,22 @@ impl FileSystem for Ext2Adapter {
             return Err(Errno(EAGAIN));
         }
         // No guard release between the precondition and the namespace writes.
-        if which.directory {
-            fs.remove_directory_in(dir, name)
-        } else {
-            fs.unlink_in_dir(dir, name)
+        if !which.directory {
+            return fs.unlink_in_dir(dir, name).map_err(errno);
         }
-        .map_err(errno)
+        let held = fs.held_inode(victim);
+        fs.remove_directory_in(dir, name).map_err(errno)?;
+        // For whoever holds it: `..` still leads to the parent, which is held
+        // too, since the inode table would give it another incarnation.
+        if let Some(held) = held {
+            let incarnation = parent.object.key.incarnation;
+            let from = Arc::try_new(parent).ok()
+                .and_then(|parent| RemovedFrom::new(dir.into(), incarnation, name, Some(parent)));
+            if let Some(from) = from {
+                held.map.set_removed(from);
+            }
+        }
+        Ok(())
     }
 
     fn rename(

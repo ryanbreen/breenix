@@ -65,6 +65,7 @@ pub mod iflag {
     pub const IGNCR: u32 = 0x0080;
     pub const ICRNL: u32 = 0x0100;
     pub const IXON: u32 = 0x0400;
+    pub const IUTF8: u32 = 0x4000;
 }
 
 /// Output mode flags

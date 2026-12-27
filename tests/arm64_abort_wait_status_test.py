@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class AbortWaitStatus(unittest.TestCase):
-    def test_uncaught_data_abort_preserves_core_dump_status(self):
+    def test_uncaught_data_abort_reports_its_signal_and_no_core(self):
         arm = (ROOT / 'kernel/src/arch_impl/aarch64/exception.rs').read_text()
         delivery = (ROOT / 'kernel/src/signal/delivery.rs').read_text()
         types = (ROOT / 'kernel/src/signal/types.rs').read_text()
@@ -45,7 +45,7 @@ fn abort_exit_code(fsc: u32) -> i32 {{
 }}
 fn main() {{
     // Unmapped access (SIGSEGV) and misaligned access (SIGBUS).
-    for (fsc, expected) in [(0x04, 139), (0x21, 135)] {{
+    for (fsc, expected) in [(0x04, 11), (0x21, 7)] {{
         let status = wait_status(Event::Exited(abort_exit_code(fsc)));
         assert_eq!(status, expected, "ARM uncaught data abort fsc={{fsc:#x}}");
         let (sig, _) = el0_abort_signal(fsc);

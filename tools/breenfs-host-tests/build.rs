@@ -210,6 +210,8 @@ fn main() {
         out.push_str(&source[start..=end]);
         out.push('\n');
     }
+    out.push_str(&item(&source, "pub struct RemovedFrom"));
+    out.push_str(&item(&source, "impl RemovedFrom {"));
     out.push_str(&item(&source, "pub(crate) fn absent_bound("));
     out.push('\n');
     out.push_str("impl MapInner {\n");
@@ -247,6 +249,8 @@ fn main() {
         "    pub(crate) fn cached_frame(",
         "    pub(crate) fn note_change(",
         "    pub(crate) fn last_change(",
+        "    pub(crate) fn set_removed(",
+        "    pub(crate) fn removed(",
         "    pub(crate) fn wb_err_seq(",
         "    pub(crate) fn note_wb_err(",
         "    pub(crate) fn page_generation(",

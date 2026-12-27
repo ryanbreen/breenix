@@ -1639,6 +1639,7 @@ fn sys_exec_aarch64(
         process_image,
         Some(&process_name),
         Some(exe),
+        &program_name,
         &argv_slices,
         &envp_slices,
         image_identity,
@@ -2028,7 +2029,7 @@ fn sys_spawn_aarch64(path_ptr: u64, argv_ptr: u64, envp_ptr: u64) -> u64 {
     let child = {
         let mut manager_guard = crate::process::manager();
         if let Some(ref mut manager) = *manager_guard {
-            manager.spawn_process(parent_pid, process_name, elf_vec, &argv_slices, &envp_slices, Some(exe), reclaim_room)
+            manager.spawn_process(parent_pid, process_name, elf_vec, program_path.as_bytes(), &argv_slices, &envp_slices, Some(exe), reclaim_room)
         } else {
             Err("Process manager not available")
         }

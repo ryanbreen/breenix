@@ -68,6 +68,17 @@ pub mod tcp {
         unreachable!("wire tests never deliver TCP")
     }
 
+    pub struct ConnectionId {
+        pub local_ip: crate::ip::Ip,
+        pub local_port: u16,
+        pub remote_ip: crate::ip::Ip,
+        pub remote_port: u16,
+    }
+
+    pub fn handle_unreachable(id: &ConnectionId, _: u32, _: i32) {
+        assert_ne!((id.local_ip, id.local_port), (id.remote_ip, id.remote_port));
+    }
+
     /// Records the report; no connection here accepts it.
     pub(crate) fn handle_path_mtu(quote: TcpMtuQuote) -> bool {
         MTU_QUOTE.set(Some(quote));

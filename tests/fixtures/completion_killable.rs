@@ -50,6 +50,7 @@ mod time {
     }
 }
 mod process {
+    #[path = "@ROOT@/kernel/src/process/capability.rs"] pub mod capability;
     pub mod seccomp {
         // No thread of this check has a seccomp filter.
         #[derive(Default)] pub struct EntryHook;
@@ -211,7 +212,7 @@ mod task {
     }
 }
 mod syscall {
-    pub mod errno { pub const EINTR:i32=4; }
+    #[path = "@ROOT@/kernel/src/syscall/errno.rs"] pub mod errno;
     @CHECK_SIGNALS@
     @FATAL_SIGNAL@
     @WAIT_SIGNALS@

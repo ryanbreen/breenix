@@ -8,7 +8,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 source = (ROOT / "kernel/src/syscall/exec.rs").read_text()
 arguments = source[source.index("pub(crate) struct Arguments"):source.index("pub(crate) fn copy_string")]
-images = source[source.index("fn convenience_path"):source.index("/// Map enough initial stack")]
+images = source[source.index("fn candidate("):source.index("/// Map enough initial stack")]
 harness = r'''
 extern crate alloc;
 use alloc::vec::Vec;
@@ -46,10 +46,6 @@ mod userptr {
     }
 }
 mod memory { pub mod layout { pub const USER_STACK_REGION_END: u64 = 0x800000000000; } }
-mod fs { pub mod namei {
-    pub fn current_working_dir() {}
-    pub fn working_dir_path_bytes(_: &()) -> Result<Vec<u8>, u64> { Ok(b"/tmp/cwd".to_vec()) }
-} }
 fn elf() -> Vec<u8> {
     let mut b = vec![0; 120];
     b[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
@@ -68,13 +64,13 @@ fn elf() -> Vec<u8> {
     b
 }
 #[test]
-fn relative_image_path_is_absolute() {
+fn a_pathname_with_a_slash_is_read_as_it_was_given() {
     let arg = b"argument\0";
     let vector = [arg.as_ptr() as u64, 0];
     let copied = Arguments::copy_from_user(b"/bin/child", vector.as_ptr() as u64, 0).unwrap();
     assert_eq!(copied.slices().unwrap().0, [arg.as_slice()]);
-    for (input, expected) in [(b"./child".as_slice(), b"/tmp/cwd/./child".as_slice()),
-                              (b"tools/child".as_slice(), b"/tmp/cwd/tools/child".as_slice()),
+    for (input, expected) in [(b"./child".as_slice(), b"./child".as_slice()),
+                              (b"tools/child".as_slice(), b"tools/child".as_slice()),
                               (b"child".as_slice(), b"/bin/child".as_slice())] {
         let mut args = Arguments::copy_from_user(input, 0, 0).unwrap();
         let (image, ()) = read_image(input, &mut args, |path| {
@@ -83,6 +79,38 @@ fn relative_image_path_is_absolute() {
         }).unwrap();
         assert!(matches!(image, ProcessImage::Owned(data) if data == elf()));
     }
+}
+/// Linux names a script to its interpreter as execve(2) was given it, and an
+/// interpreter line may be relative too.
+#[test]
+fn a_script_keeps_the_name_that_it_was_started_by() {
+    for (input, line, interpreter, expected) in [
+        (b"./s.sh".as_slice(), b"#!/bin/sh\n".as_slice(), b"/bin/sh".as_slice(), [b"/bin/sh\0".as_slice(), b"./s.sh\0"]),
+        (b".//s.sh", b"#!./interp\n", b"./interp", [b"./interp\0", b".//s.sh\0"]),
+        (b"../d/s.sh", b"#!/bin/sh\n", b"/bin/sh", [b"/bin/sh\0", b"../d/s.sh\0"]),
+    ] {
+        let mut args = Arguments::copy_from_user(input, 0, 0).unwrap();
+        let mut seen = Vec::new();
+        read_image(input, &mut args, |path| {
+            seen.push(path.to_vec());
+            Ok((Image::Bytes(if seen.len() == 1 { line.to_vec() } else { elf() }), ()))
+        }).unwrap();
+        assert_eq!(seen, [input, interpreter]);
+        assert_eq!(args.slices().unwrap().0, expected);
+    }
+}
+#[test]
+fn a_bare_name_is_looked_for_in_the_working_directory_last() {
+    let mut args = Arguments::copy_from_user(b"child", 0, 0).unwrap();
+    let mut seen = Vec::new();
+    read_image(b"child", &mut args, |path| {
+        seen.push(path.to_vec());
+        if seen.len() < 3 { Err(2) } else { Ok((Image::Bytes(elf()), ())) }
+    }).unwrap();
+    assert_eq!(seen, [b"/bin/child".as_slice(), b"/usr/bin/child", b"child"]);
+    let mut reads = 0;
+    assert_eq!(read_image(b"child", &mut args, |_| { reads += 1; Err::<(Image, ()), _>(13) }).unwrap_err(), 13);
+    assert_eq!(reads, 1);
 }
 #[test]
 fn spawn_keeps_every_argument_past_sixty_four() {
@@ -188,7 +216,7 @@ builders = (ROOT / "kernel/src/process/manager.rs").read_text().split("    fn bu
 assert len(builders) == 2
 for builder in builders:
     builder = builder[:builder.index("Self::finish_build(")]
-    assert "exec::stack_size(argv, envp)?" in builder, "a spawned child's stack ignores its arguments"
+    assert "exec::stack_size(path, argv, envp)?" in builder, "a spawned child's stack ignores its arguments"
 # The production module's super is the harness root in this isolated compilation.
 production = (arguments + images).replace("super::", "")
 staging = f'#[allow(dead_code)] #[path = "{ROOT / "kernel/src/syscall/staging.rs"}"] mod staging;'

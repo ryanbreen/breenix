@@ -92,12 +92,26 @@ impl LiveInode {
     // asynchronous orphan finalizer is outside this harness.
     pub fn defer(&self) {}
 }
+/// The inode that someone holds, and what its removal recorded.
+pub mod recorded {
+    use core::{any::Any, cell::{Cell, RefCell}};
+    std::thread_local! {
+        static HELD: Cell<Option<u64>> = const { Cell::new(None) };
+        static PLACE: RefCell<Option<Box<dyn Any>>> = const { RefCell::new(None) };
+    }
+    pub fn hold(ino: Option<u64>) { HELD.set(ino) }
+    pub fn take() -> Option<Box<dyn Any>> { PLACE.take() }
+    pub(super) fn held(ino: u32) -> bool { HELD.get() == Some(ino.into()) }
+    pub(super) fn set<T: 'static>(place: T) { PLACE.replace(Some(Box::new(place))); }
+}
 pub struct FileMap;
 fn content_privilege(mode: u16) -> u16 {
     0o4000 | if mode & 0o0010 != 0 { 0o2000 } else { 0 }
 }
 impl FileMap {
     pub fn restore_disk_epoch(&self, _epoch: u64) {}
+
+    pub fn set_removed<T: 'static>(&self, from: T) { recorded::set(from) }
 
     pub fn has_dirty(&self) -> bool { false }
 
@@ -209,6 +223,11 @@ impl Ext2Fs {
     pub fn pin_inode(&self, ino: u32) -> Result<live_inode::FileHandle, &'static str> {
         let inode = self.read_inode(ino)?;
         self.pin_loaded_inode(ino, inode.size())
+    }
+
+    // This table counts no holders: a test names the one (`recorded`).
+    pub fn held_inode(&self, ino: u32) -> Option<alloc::sync::Arc<LiveInode>> {
+        recorded::held(ino).then(|| alloc::sync::Arc::new(self.pin_loaded_inode(ino, 0).unwrap().object))
     }
 
     pub(crate) fn pin_loaded_inode(&self, ino: u32, _size: u64) -> Result<live_inode::FileHandle, &'static str> {

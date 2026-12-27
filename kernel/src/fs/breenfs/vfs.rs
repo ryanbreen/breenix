@@ -76,7 +76,7 @@ use crate::{
         BlockDevice, BlockError,
     },
     fs::{attrs::InodeAttrs, errno::Errno, vfs::{path_cache::{AttrSnapshot, PathCache, TouchVersion}, *}},
-    memory::file_map::{FillBatch, FillPage, GenFrame, MapState, MapWeak},
+    memory::file_map::{FillBatch, FillPage, GenFrame, MapState, MapWeak, RemovedFrom},
     syscall::errno::*,
 };
 use alloc::{
@@ -3746,6 +3746,11 @@ impl<W: Wait> MountState<W> {
         }
         entry.removed.as_deref_mut()
     }
+    /// The node of a removed directory that someone still holds.
+    fn removed_node(&mut self, ino: u64) -> Option<Arc<VNode>> {
+        self.removed(ino)?;
+        self.nodes.get(&ino)?.vnode(self.overlay.as_deref())
+    }
     /// An attribute change through a removed directory's holder. ENOENT for
     /// any other inode the tree does not hold.
     fn set_removed(&mut self, ino: u64, attrs: &SetAttr) -> Result<(), Errno> {
@@ -5867,15 +5872,20 @@ fn store_inode<W: Wait + 'static>(files: &mut FilesView<W>, ino: u64, inode: Ino
     let ((), prepared) = files.prepare(|files| files.put_inode(ino, inode))?;
     files.apply_prepared(prepared)
 }
-/// Apply coarse touch stamps (seconds + 1; 0 means no stamp). True if changed.
+/// The time of a touch stamp (nanoseconds since 1970, plus 1).
+fn stamp_time(stamp: u64) -> Time {
+    let at = stamp - 1;
+    Time { seconds: (at / 1_000_000_000) as i64, nanos: (at % 1_000_000_000) as u32 }
+}
+/// Apply touch stamps (`stamp_time`; 0 means no stamp). True if changed.
 fn touched_inode(inode: &mut Inode, Stamps { access, modify }: Stamps) -> bool {
     let before = *inode;
     if modify != 0 {
-        inode.mtime = Time { seconds: (modify - 1) as i64, nanos: 0 };
+        inode.mtime = stamp_time(modify);
         inode.ctime = inode.mtime;
     }
     if access != 0 {
-        let at = Time { seconds: (access - 1) as i64, nanos: 0 };
+        let at = stamp_time(access);
         if needs_atime_update(inode, at) {
             inode.atime = at;
         }
@@ -5890,6 +5900,17 @@ impl<W: Wait + 'static> Clone for BreenFs<W> {
     }
 }
 impl<W: Wait + 'static> BreenFs<W> {
+    /// `found` in the tree, or what `held` finds of a removed directory that
+    /// someone still holds, which the tree no longer has.
+    fn or_removed<T>(
+        &self,
+        found: Result<T, Errno>,
+        held: impl FnOnce(&mut MountState<W>) -> Option<Result<T, Errno>>,
+    ) -> Result<T, Errno> {
+        if !matches!(found, Err(Errno(ENOENT))) { return found; }
+        held(&mut *self.inner.state.lock_interruptible()?).unwrap_or(found)
+    }
+
     pub(crate) fn read_attrs(&self, ino: u64) -> Result<NodeAttrs, Errno> {
         self.passes(&mut Plain {
             run: |_: &Self, state: &mut MountState<W>| state.attrs(ino),
@@ -6360,6 +6381,9 @@ impl<W: Wait + 'static> BreenFs<W> {
             };
             storage_record(format_args!("[breenfs] mount={} selected={} repair={} replay={} records={}",
                 name, recovery.selected, u8::from(recovery.repair), u8::from(recovery.replay), recovery.records));
+            if recovery.deleted {
+                storage_record(format_args!("[breenfs] freed deleted files that were still open at the last shutdown, on {name}"));
+            }
             Ok(fs)
         };
         let durable = recovered.superblock;
@@ -7398,7 +7422,10 @@ impl<W: Wait + 'static> BreenFs<W> {
                 if held {
                     // Allocated before the first change, so a refusal is ENOMEM.
                     let last = Inode { nlink: 0, acl: 0, ctime: now(), ..inode };
-                    removed = Some(Box::try_new(last).map_err(|_| Errno(ENOMEM))?);
+                    let last = Box::try_new(last).map_err(|_| Errno(ENOMEM))?;
+                    let place = state.inode(dir)?.created_generation;
+                    let from = RemovedFrom::new(dir, place, name, None).ok_or(Errno(ENOMEM))?;
+                    removed = Some((last, from));
                 }
             }
             state.root_change(dir, &self.inner.root_frozen)?;
@@ -7437,9 +7464,18 @@ impl<W: Wait + 'static> BreenFs<W> {
         if !directory {
             state.ask_for_orphans(ORPHAN_LIMIT);
         }
-        if let Some(entry) = state.nodes.get_mut(&victim).filter(|_| removed.is_some()) {
-            entry.links = 0;
-            entry.removed = removed;
+        let mut holder = None;
+        if let Some((last, from)) = removed {
+            let state = &mut *state;
+            if let Some(entry) = state.nodes.get_mut(&victim) {
+                entry.links = 0;
+                entry.removed = Some(last);
+                // `..` still leads to `dir` for whoever holds it.
+                holder = entry.vnode(state.overlay.as_deref());
+                if let Some(node) = &holder {
+                    node.map.set_removed(from);
+                }
+            }
         }
         let orphan = Self::take_orphan_cache_pin(&mut state, victim);
         state.forget_unlinked_cache(victim);
@@ -7447,6 +7483,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         lap.lap(crate::profile::WORK_RE_EDIT);
         drop(state);
         drop(orphan);
+        drop(holder);
         drop(pin);
         #[cfg(all(target_arch = "aarch64", feature = "profile"))]
         lap.lap(crate::profile::WORK_RE_RELEASE);
@@ -12013,24 +12050,21 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
                 None => self.read_attrs(ino),
             },
         };
-        match attrs {
-            Err(Errno(ENOENT)) => {
-                let mut state = self.inner.state.lock_interruptible()?;
-                attributes(ino, *state.removed(ino).ok_or(Errno(ENOENT))?)
-            }
-            attrs => attrs,
-        }
+        self.or_removed(attrs, |state| state.removed(ino).map(|inode| attributes(ino, *inode)))
     }
     fn getattr_for_directory_open(&self, ino: u64) -> Result<NodeAttrs, Errno> {
         if self.inner.overlay.get().is_some() { return self.getattr(ino); }
         match self.pathname_cache(ino).and_then(|cache| cache.attrs_for_directory_open(ino)) {
             Some(attrs) => Ok(attrs),
-            None => self.read_attrs(ino),
+            None => self.or_removed(self.read_attrs(ino), |state| state.removed(ino).map(|inode| attributes(ino, *inode))),
         }
     }
     fn open(&self, ino: u64) -> Result<Arc<VNode>, Errno> {
-        if let Some(opened) = self.open_deferred(ino, None) { return opened; }
-        self.passes(&mut front_metadata(|fs: &Self, state: &mut MountState<W>| fs.open_locked(state, ino, None)))
+        let opened = match self.open_deferred(ino, None) {
+            Some(opened) => opened,
+            None => self.passes(&mut front_metadata(|fs: &Self, state: &mut MountState<W>| fs.open_locked(state, ino, None))),
+        };
+        self.or_removed(opened, |state| state.removed_node(ino).map(Ok))
     }
     fn lookup(&self, dir: u64, name: &[u8]) -> Result<u64, Errno> {
         if let Some(found) = self.read_deferred(dir, |view, store| view.lookup(store, dir, name)) { return found; }
@@ -12138,10 +12172,11 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             }
         }
         // FIFO callers can hold PM and stream locks: record only atomics here.
-        #[cfg(not(test))]
-        let seconds = crate::time::current_unix_time_coarse() as u64;
-        #[cfg(test)]
-        let seconds = crate::time::current_unix_time();
+        // The clock itself takes no lock. In whole seconds, a read within the
+        // second of a change would not be after it.
+        let at = now();
+        let stamp = (at.seconds.max(0) as u64).saturating_mul(1_000_000_000)
+            .saturating_add(u64::from(at.nanos)).saturating_add(1);
         let mut generation = self.inner.generation.load(Ordering::SeqCst);
         #[cfg(test)]
         super::preempt::context::observe(super::preempt::context::Event::Touch);
@@ -12153,7 +12188,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         // re-read sees the new generation. A stamp recorded in two slots
         // carries the same time each time it is applied.
         loop {
-            pin.touched.record(generation, read, seconds.saturating_add(1));
+            pin.touched.record(generation, read, stamp);
             let current = self.inner.generation.load(Ordering::SeqCst);
             if current == generation { break; }
             generation = current;

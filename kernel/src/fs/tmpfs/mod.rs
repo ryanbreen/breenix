@@ -23,7 +23,7 @@ use crate::fs::{
         RenameCheck, RenameMode, SetAttr, StatFs, Timestamp, VNode, WriteAt, WriteError, WriteReq, WriteResult,
     },
 };
-use crate::memory::file_map::{MapState, EVICT_BUDGET};
+use crate::memory::file_map::{MapState, RemovedFrom, EVICT_BUDGET};
 use crate::sync::{SleepRwLock, SleepWriteGuard};
 use crate::syscall::errno::*;
 use alloc::{
@@ -46,8 +46,6 @@ const ROOT: u64 = 1;
 const NAME_MAX: usize = 255;
 /// An `off_t` is signed (POSIX sys/types.h).
 const MAX_SIZE: u64 = i64::MAX as u64;
-/// relatime: a read refreshes an access time this old (mount(2)).
-const DAY: i64 = 86_400;
 
 /// What an inode's open handles share with it, reachable without the lock.
 struct Live {
@@ -241,13 +239,9 @@ impl Node {
         }
     }
 
-    /// relatime (mount(2)): a read refreshes an access time that is not
-    /// after the last change, or is a day old.
     fn read_now(&self) {
-        let (times, now) = (self.times(), now());
-        let old = (times.atime.sec, times.atime.nsec);
-        let before = |time: Timestamp| old <= (time.sec, time.nsec);
-        if before(times.mtime) || before(times.ctime) || now.sec.saturating_sub(times.atime.sec) >= DAY {
+        let now = now();
+        if self.times().read_refreshes(now) {
             self.live.read_at.store(pack(now), Ordering::Release);
         }
     }
@@ -1143,10 +1137,17 @@ fn empty(state: &State, ino: u64) -> Result<(), Errno> {
 /// Take `name` in `dir`, which names `ino`, away.
 fn unlink(state: &mut State, dir: u64, name: &[u8], ino: u64) -> Result<(), Errno> {
     state.dir_mut(dir)?.remove(name);
+    let place = state.node(dir)?.incarnation;
     let node = state.node_mut(ino)?;
     node.changed(false);
     if node.kind == NodeKind::Directory {
         node.nlink = 0;
+        // For whoever holds it: `..` still leads to `dir`.
+        if let Some(map) = node.map.as_ref().filter(|_| node.live.opens.load(Ordering::SeqCst) != 0) {
+            if let Some(from) = RemovedFrom::new(dir, place, name, None) {
+                map.set_removed(from);
+            }
+        }
         state.node_mut(dir)?.nlink -= 1;
     } else {
         node.nlink -= 1;

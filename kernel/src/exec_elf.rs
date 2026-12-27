@@ -711,7 +711,7 @@ mod test_auxv;
 
 impl ExecPlan {
     const PREFIX_PAIRS: usize = 5;
-    const SUFFIX_PAIRS: usize = 9;
+    const SUFFIX_PAIRS: usize = 10;
     const PAIR_SIZE: usize = size_of::<(u64, u64)>();
     const BASE_AUXV_SIZE: usize =
         (Self::PREFIX_PAIRS + Self::SUFFIX_PAIRS + 1) * Self::PAIR_SIZE; // Includes AT_NULL.
@@ -755,6 +755,7 @@ impl ExecPlan {
     pub(crate) fn auxv(
         &self,
         random_addr: u64,
+        path_addr: u64,
         [uid, euid, gid, egid, secure]: [u64; 5],
     ) -> impl Iterator<Item = (u64, u64)> {
         let prefix: [_; Self::PREFIX_PAIRS] = [
@@ -778,6 +779,7 @@ impl ExecPlan {
         let minimum = crate::signal::minimum_alt_stack() as u64;
         let suffix: [_; Self::SUFFIX_PAIRS] = [
             (25, random_addr), // AT_RANDOM
+            (31, path_addr),   // AT_EXECFN
             (11, uid),         // AT_UID
             (12, euid),        // AT_EUID
             (13, gid),         // AT_GID
