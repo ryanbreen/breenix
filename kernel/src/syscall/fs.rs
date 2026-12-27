@@ -5040,19 +5040,18 @@ pub fn sys_fstatfs(fd: i32, buf: u64) -> SyscallResult {
     }
 }
 
-/// Write back dirty shared mappings and flush mounted devices. Like Linux
-/// sync, this advisory interface returns zero; fsync reports individual errors.
+/// Write back dirty shared mappings and flush mounted devices. sync(2) is
+/// always successful, so an error goes to the console, and the other mounts
+/// are synced all the same; fsync reports a file's own errors.
 pub fn sys_sync() -> SyscallResult {
     let mounts = match crate::fs::vfs::mount::storage_mounts() {
         Ok(mounts) => mounts,
         Err(error) => return SyscallResult::Err(error.into()),
     };
     for id in mounts {
-        let fs = match crate::fs::vfs::mount::filesystem(id) {
-            Ok(fs) => fs,
-            Err(error) => return SyscallResult::Err(error.into()),
-        };
-        let _ = fs.sync();
+        if let Err(error) = crate::fs::vfs::mount::filesystem(id).and_then(|fs| fs.sync()) {
+            log::error!("sync: a mounted disk was not written in full (errno {})", error.0);
+        }
     }
     SyscallResult::Ok(0)
 }

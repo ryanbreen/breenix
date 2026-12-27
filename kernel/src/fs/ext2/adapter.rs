@@ -356,13 +356,20 @@ impl FileSystem for Ext2Adapter {
             };
             let _sync = handles.as_ref().ok()
                 .map(|handles| crate::memory::file_map::SyncMaps::new(handles));
-            if let (Ok(handles), Ok(mut bytes)) = (&handles, crate::memory::file_map::writeback_buffer()) {
-                for handle in handles {
-                    let _ = crate::memory::file_map::stage_range_with_buffer(handle, 0, u64::MAX, &mut bytes);
+            // What can be staged is, and the barrier runs in any case. The
+            // caller gets the first failure.
+            let mut staged = Ok(());
+            if let Ok(handles) = &handles {
+                match crate::memory::file_map::writeback_buffer() {
+                    Ok(mut bytes) => for handle in handles {
+                        staged = staged.and(crate::memory::file_map::stage_range_with_buffer(handle, 0, u64::MAX, &mut bytes));
+                    },
+                    Err(error) => staged = Err(errno(error)),
                 }
             }
-            let staged = handles.as_deref().unwrap_or(&[]);
-            return ext2::mapped_io::sync_mount(self.mount, staged).map_err(errno);
+            let flushed = ext2::mapped_io::sync_mount(self.mount, handles.as_deref().unwrap_or(&[]));
+            let listed = handles.as_ref().map(|_| ()).map_err(|error| *error);
+            return listed.and(staged).and(flushed.map_err(errno));
         }
         #[cfg(test)]
         {

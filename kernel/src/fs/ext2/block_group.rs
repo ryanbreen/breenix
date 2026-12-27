@@ -33,6 +33,13 @@ pub struct Ext2BlockGroupDesc {
 
 const _: () = assert!(mem::size_of::<Ext2BlockGroupDesc>() == 32);
 
+/// The mount's error for a request to its device that failed: `message`, or
+/// ENOMEM's if it found no memory. A caller can make that one again, and swap
+/// does; an I/O error ends its use of the disk.
+pub(super) fn device_error(message: &'static str) -> impl Fn(BlockError) -> &'static str {
+    move |error| if error == BlockError::OutOfMemory { "No memory for ext2 transfer" } else { message }
+}
+
 /// The mount's error for a failed descriptor-table read: a refused buffer is
 /// ENOMEM, not the I/O error a failed read is (E1-15 review M5).
 pub fn table_error(error: BlockError) -> &'static str {
@@ -255,7 +262,7 @@ fn allocate_block_inner<B: BlockDevice + ?Sized>(
             block_size,
             &mut bitmap_buf[..block_size],
         )
-        .map_err(|_| "Failed to read block bitmap")?;
+        .map_err(device_error("Failed to read block bitmap"))?;
 
         // Search for a free block in this group
         // Bitmap bit N corresponds to block (s_first_data_block + bg_index * blocks_per_group + N)
@@ -270,11 +277,8 @@ fn allocate_block_inner<B: BlockDevice + ?Sized>(
             bitmap_buf[byte_index] |= 1 << bit_index;
 
             // Write the updated bitmap back to disk
-            if let Err(_) =
-                write_ext2_block(device, bitmap_block, block_size, &bitmap_buf[..block_size])
-            {
-                return Err("Failed to write block bitmap");
-            }
+            write_ext2_block(device, bitmap_block, block_size, &bitmap_buf[..block_size])
+                .map_err(device_error("Failed to write block bitmap"))?;
 
             // Update the free block count in the block group descriptor
             // Safety: Writing to packed struct
@@ -289,7 +293,7 @@ fn allocate_block_inner<B: BlockDevice + ?Sized>(
                 // Zero out the newly allocated block. Nothing references it
                 // yet, so a failure hands the block back to the bitmap.
                 let zero_buf = [0u8; 4096]; // Max block size
-                if let Err(_) =
+                if let Err(error) =
                     write_ext2_block(device, global_block, block_size, &zero_buf[..block_size])
                 {
                     bitmap_buf[byte_index] &= !(1 << bit_index);
@@ -303,7 +307,7 @@ fn allocate_block_inner<B: BlockDevice + ?Sized>(
                             );
                         }
                     }
-                    return Err("Failed to zero allocated block");
+                    return Err(device_error("Failed to zero allocated block")(error));
                 }
             }
 
@@ -436,7 +440,7 @@ impl OrphanBlockRelease {
         let size = sb.block_size();
         let mut bitmap = [0u8; 4096];
         read_ext2_block(device, groups[index].bg_block_bitmap, size, &mut bitmap[..size])
-            .map_err(|_| "Failed to read orphan bitmap")?;
+            .map_err(device_error("Failed to read orphan bitmap"))?;
         let mut release = Self { group, remaining: 0, allocated: 0 };
         for (offset, &block) in blocks.iter().take(64).enumerate() {
             if orphan_group(block, sb, groups) != group { break; }
@@ -469,7 +473,7 @@ impl OrphanBlockRelease {
                 let size = sb.block_size();
                 let mut bitmap = [0u8; 4096];
                 read_ext2_block(device, groups[group].bg_block_bitmap, size, &mut bitmap[..size])
-                    .map_err(|_| "Failed to read orphan bitmap")?;
+                    .map_err(device_error("Failed to read orphan bitmap"))?;
                 let mut changed = false;
                 for (offset, &block) in blocks.iter().take(count).enumerate() {
                     if mask & (1u64 << offset) == 0 { continue; }
@@ -481,7 +485,7 @@ impl OrphanBlockRelease {
                 }
                 if changed {
                     write_ext2_block(device, groups[group].bg_block_bitmap, size, &bitmap[..size])
-                        .map_err(|_| "Failed to write orphan bitmap")?;
+                        .map_err(device_error("Failed to write orphan bitmap"))?;
                 }
                 groups[group].bg_free_blocks_count += freed as u16;
             }
@@ -550,7 +554,7 @@ pub fn free_block<B: BlockDevice + ?Sized>(
         block_size,
         &mut bitmap_buf[..block_size],
     )
-    .map_err(|_| "Failed to read block bitmap")?;
+    .map_err(device_error("Failed to read block bitmap"))?;
 
     // Clear the bit for this block
     let byte_index = (local_block / 8) as usize;
@@ -562,7 +566,7 @@ pub fn free_block<B: BlockDevice + ?Sized>(
 
     // Write the updated bitmap back
     write_ext2_block(device, bitmap_block, block_size, &bitmap_buf[..block_size])
-        .map_err(|_| "Failed to write block bitmap")?;
+        .map_err(device_error("Failed to write block bitmap"))?;
 
     // Update the free block count
     let free_blocks =

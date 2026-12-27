@@ -399,13 +399,13 @@ pub(super) fn release_orphan_inode<B: BlockDevice + ?Sized>(
     if local as usize / 8 >= size { return Ok(false); }
     let mut bitmap = [0u8; 4096];
     read_ext2_block(device, group.bg_inode_bitmap, size, &mut bitmap[..size])
-        .map_err(|_| "Failed to read inode bitmap")?;
+        .map_err(super::block_group::device_error("Failed to read inode bitmap"))?;
     let bit = 1 << (local % 8);
     if bitmap[local as usize / 8] & bit != 0 {
         bitmap[local as usize / 8] &= !bit;
         *write_attempted = true;
         write_ext2_block(device, group.bg_inode_bitmap, size, &bitmap[..size])
-            .map_err(|_| "Failed to write inode bitmap")?;
+            .map_err(super::block_group::device_error("Failed to write inode bitmap"))?;
     } else if !*write_attempted {
         return Ok(false);
     }

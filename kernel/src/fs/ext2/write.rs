@@ -125,19 +125,24 @@ impl Ext2Fs {
         let counts_changed =
             free_before != free_after || self.superblock.s_free_blocks_count != free_after;
         if counts_changed {
+            let on_disk = self.superblock.s_free_blocks_count;
             self.superblock.s_free_blocks_count = free_after;
             persisted = self
                 .superblock
                 .write_to(self.device.as_ref())
-                .map_err(|_| "Failed to persist allocation count")
+                .map_err(super::block_group::device_error("Failed to persist allocation count"))
                 .and_then(|_| {
                     Ext2BlockGroupDesc::write_table(
                         self.device.as_ref(),
                         &self.superblock,
                         &self.block_groups,
                     )
-                    .map_err(|_| "Failed to persist allocation groups")
+                    .map_err(super::block_group::device_error("Failed to persist allocation groups"))
                 });
+            if persisted.is_err() {
+                // The next write sees that the disk has the old counts.
+                self.superblock.s_free_blocks_count = on_disk;
+            }
         }
 
         // The bitmaps record the blocks allocated by this write, and the
@@ -151,7 +156,7 @@ impl Ext2Fs {
                 &self.superblock,
                 &self.block_groups,
             )
-            .map_err(|_| "Failed to write inode");
+            .map_err(super::block_group::device_error("Failed to write inode"));
         if matches!(range, file::RangeData::Preallocate { .. }) {
             if let Err(error) = persisted.and(linked) {
                 self.fail_writes();

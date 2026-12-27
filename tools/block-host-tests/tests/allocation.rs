@@ -45,6 +45,26 @@ fn read_refusal_precedes_io_and_optional_copies_cannot_fail_the_read() {
     assert!(copy_refusals > 0);
 }
 
+/// swapd reads a block of pointers with no memory left, and that read has to
+/// succeed: the copy for the next reader is all that needs memory (#4552).
+#[test]
+fn a_block_read_needs_memory_only_for_its_copy() {
+    for nth in 0.. {
+        let device = CountingDevice::patterned(8);
+        let cache = BufferCache::new(YieldWait::default());
+        // The admission's own record is made here, once for a device.
+        cache.read(&device, 7, &mut [0; SIZE]).unwrap();
+        let mut bytes = [0; SIZE];
+        let (result, failed) = fail_alloc::fail_nth(nth, || cache.read(&device, 2, &mut bytes));
+        assert_eq!((result, bytes), (Ok(()), pattern(2)), "allocation {nth}");
+        cache.read(&device, 2, &mut bytes).unwrap();
+        assert_eq!(bytes, pattern(2));
+        if !failed {
+            break;
+        }
+    }
+}
+
 #[test]
 fn refused_group_creation_cannot_submit_io() {
     let device = Arc::new(CountingDevice::new(8));

@@ -16,6 +16,8 @@ pub mod writeback {
 }
 #[path = "../../../kernel/src/fs/ext2/data_ops.rs"]
 mod data_ops;
+#[path = "../../../kernel/src/fs/ext2/durability.rs"]
+pub mod durability;
 #[path = "../../../kernel/src/fs/ext2/errno.rs"]
 pub mod errno;
 #[path = "../../../kernel/src/fs/ext2/block_group.rs"]
@@ -136,6 +138,14 @@ impl HostDevice {
     /// The device as the kernel's `fs.device.as_ref()` gives it.
     pub fn as_ref(&self) -> &dyn crate::block::BlockDevice {
         &**self
+    }
+
+    /// The disk past the mount's copy of recent blocks.
+    pub fn uncached(&self) -> &dyn crate::block::BlockDevice {
+        match self {
+            Self::Mount(mount) => mount.uncached(),
+            Self::Bare(device) => device.as_ref(),
+        }
     }
 
     pub fn into_inner(self) -> Box<dyn crate::block::BlockDevice> {

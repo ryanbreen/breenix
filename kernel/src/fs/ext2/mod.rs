@@ -19,6 +19,7 @@ pub mod errno;
 mod directory_io;
 mod data_ops;
 mod directory_extension;
+mod durability;
 mod fifo_times;
 pub mod file;
 pub mod generation;
@@ -204,7 +205,7 @@ impl Ext2Fs {
             Refused::NoMemory => "No memory for ext2 mount",
         })?;
         let superblock = Ext2Superblock::read_from(device.as_ref())
-            .map_err(|_| "Failed to read ext2 superblock")?;
+            .map_err(block_group::device_error("Failed to read ext2 superblock"))?;
 
         if !superblock.is_valid() {
             return Err("Invalid ext2 magic number");
@@ -240,7 +241,7 @@ impl Ext2Fs {
         crate::serial_println!("[storage] {} prior state={}", name, prior);
         if !self.is_read_only() {
             self.superblock.s_state &= !1;
-            self.superblock.write_to(self.device.as_ref()).map_err(|_| "Failed to mark mount dirty")?;
+            self.superblock.write_to(self.device.as_ref()).map_err(block_group::device_error("Failed to mark mount dirty"))?;
             self.sync()?;
         }
         Ok(())
@@ -285,7 +286,7 @@ impl Ext2Fs {
     /// mount's counts with what reached the disk.
     pub fn persisted_metadata(&self) -> Result<(Ext2Superblock, Vec<Ext2BlockGroupDesc>), &'static str> {
         let device = self.device.uncached();
-        let superblock = Ext2Superblock::read_from(device).map_err(|_| "Failed to read superblock")?;
+        let superblock = Ext2Superblock::read_from(device).map_err(block_group::device_error("Failed to read superblock"))?;
         let groups = Ext2BlockGroupDesc::read_table(device, &superblock)
             .map_err(block_group::table_error)?;
         Ok((superblock, groups))
@@ -568,7 +569,7 @@ impl Ext2Fs {
                 &self.superblock,
                 &self.block_groups,
             )
-            .map_err(|_| "Failed to read inode")?;
+            .map_err(block_group::device_error("Failed to read inode"))?;
             fifo_times::apply(&mut inode, atime, mtime, ctime);
             self.write_inode_disk(inode_num, &inode)
         })();
@@ -598,7 +599,7 @@ impl Ext2Fs {
     /// Read file content from an inode
     fn read_file_content(&self, inode: &Ext2Inode) -> Result<Vec<u8>, &'static str> {
         read_file(self.device.as_ref(), inode, &self.superblock)
-            .map_err(|_| "Failed to read file content")
+            .map_err(block_group::device_error("Failed to read file content"))
     }
 
     /// External readers, including exec, use the resident inode cache while
@@ -660,7 +661,7 @@ impl Ext2Fs {
             let offset = bytes.len() as u64;
             let chunk = self
                 .read_file_range_coherent(ino, inode, offset, CHUNK.min(size - offset) as usize)
-                .map_err(|_| EIO)?;
+                .map_err(|error| errno::errno(error).0)?;
             if chunk.is_empty() {
                 break;
             }
@@ -768,7 +769,7 @@ impl Ext2Fs {
                 &self.superblock,
                 &self.block_groups,
             )
-            .map_err(|_| "Failed to write inode")
+            .map_err(block_group::device_error("Failed to write inode"))
     }
 
     /// Create a new file in the filesystem
@@ -839,7 +840,7 @@ impl Ext2Fs {
     pub fn sync(&self) -> Result<(), &'static str> {
         self.device
             .flush()
-            .map_err(|_| "Failed to flush filesystem")?;
+            .map_err(block_group::device_error("Failed to flush filesystem"))?;
         self.live_inodes.record_durable();
         Ok(())
     }
@@ -2380,12 +2381,7 @@ fn shutdown_mount(pin: live_inode::MountPin, name: &str, deadline: u64) -> Resul
             if fs.failed.load(Ordering::Acquire) || fs.superblock.s_state & EXT2_ERROR_FS != 0 {
                 return Err("Filesystem has errors; refusing clean shutdown");
             }
-            fs.sync()?;
-            fs.superblock.s_state = 1;
-            fs.superblock.write_to(fs.device.as_ref()).map_err(|_| "Failed to mark filesystem clean")?;
-            fs.sync()?;
-            let sb = Ext2Superblock::read_from(fs.device.uncached()).map_err(|_| "Failed to read clean state")?;
-            if sb.s_state != 1 { return Err("Clean state did not reach disk"); }
+            fs.mark_clean()?;
             fs.device.remount_read_only();
             crate::fs::vfs::mount::remount_read_only(fs.mount_id)?;
             crate::serial_println!("[shutdown] {} clean read-only", name);
@@ -2427,7 +2423,7 @@ fn report_mount(pin: live_inode::MountPin, report: crate::fs::vfs::Report,
         crate::fs::vfs::Report::State => {
             let guard = read_mount(pin)?;
             let fs = guard.as_ref().ok_or("Missing mount")?;
-            let sb = Ext2Superblock::read_from(fs.device.uncached()).map_err(|_| "Failed to read disk state")?;
+            let sb = Ext2Superblock::read_from(fs.device.uncached()).map_err(block_group::device_error("Failed to read disk state"))?;
             writeln!(text, "{} mounted={}", name,
                 if sb.s_state == 0 { "dirty" } else if sb.s_state == 1 { "clean" } else { "error" })
                 .map_err(|_| "No memory for ext2 report")?;
