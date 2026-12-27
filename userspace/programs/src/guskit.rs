@@ -31,7 +31,7 @@ use restore::Load;
 #[path = "guskit/joining.rs"] mod joining;
 use joining::Joining;
 #[path = "guskit/unsaved.rs"] mod unsaved;
-use libbui::widget::{dialog::{replace, Dialog, DialogEvent, Kind}, form::{Form, Row, Section}};
+use libbui::widget::{dialog::{Dialog, DialogEvent, Kind}, form::{Form, Row, Section}};
 #[path = "guskit/save_barrier.rs"] mod save_barrier;
 #[path = "no_replace.rs"] mod no_replace;
 #[path = "guskit/versions.rs"] mod versions;
@@ -39,7 +39,7 @@ use libbui::widget::{dialog::{replace, Dialog, DialogEvent, Kind}, form::{Form, 
 #[path = "guskit/asking.rs"] mod asking;
 #[path = "guskit/glimpse.rs"] mod glimpse;
 #[path = "guskit/keeper.rs"] mod keeper;
-use asking::{Asking, Picks, SAVED};
+use asking::{Asking, Picks};
 use file_io::{Over, Picture};
 use keeper::Keeper;
 use versions::Seen;
@@ -1978,8 +1978,10 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use asking::SAVED;
     use breengel::{Delivered, Modifiers};
     use canvas::Canvas;
+    use libbui::widget::dialog::replace;
 
     /// The layout of the smallest client a first window gets.
     fn smallest(scale: u32) -> Layout { Layout::new(scale, dimensions::MIN_WIDTH * scale, dimensions::MIN_HEIGHT * scale) }
