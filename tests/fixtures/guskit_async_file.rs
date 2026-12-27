@@ -108,7 +108,7 @@ fn scenario(open:bool,save_as:bool) {
     *OBS.lock().unwrap()=Observation::default();
     let dir=std::env::temp_dir().join(format!("guskit-async-{}-{open}-{save_as}",std::process::id()));std::fs::create_dir(&dir).unwrap();
     let path=dir.join("drawing.gus");let image=line();
-    let encoded=files::encode(&image,files::Look{at:(0,0),zoom:256}).unwrap();std::fs::write(&path,&encoded).unwrap();
+    let encoded=files::pack(&image,files::Look{at:(0,0),zoom:256}).unwrap();std::fs::write(&path,&encoded).unwrap();
     let expected=image.state();
     let ui=std::thread::spawn(move || {
         let blank=Drawing::default();

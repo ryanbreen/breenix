@@ -7,8 +7,7 @@
 //! What a file unpacks to and how many pixels it gives are limited by how long it is (`allowed`), so that a small file from
 //! a stranger takes no large memory. A drawing that needs more gets a part that only makes its file longer.
 use super::{super::scene::{pack::Gathered, Drawing}, tiny, Error, Look, Opened};
-use libimg::{crc::crc32, inflate::zlib_decompress_exact};
-use libimg_encode::deflate::zlib_compact;
+use libimg::{crc::crc32, deflate::zlib_compact, inflate::zlib_decompress_exact};
 
 /// The first byte is no letter, so that nothing takes the file for a text.
 const MAGIC: [u8; 4] = *b"\x89GUS";

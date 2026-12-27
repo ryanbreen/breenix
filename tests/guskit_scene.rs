@@ -663,7 +663,7 @@ fn a_drag_under_a_resized_text_costs_no_more_than_the_text_does_once() {
 }
 fn saved(drawing: &Drawing) -> Drawing {
     let look = files::Look { at: (-7, 1 << 20), zoom: 90 };
-    let opened = files::decode(&files::encode(drawing, look).unwrap()).unwrap_or_else(|why| panic!("{why}"));
+    let opened = files::decode(&files::pack(drawing, look).unwrap()).unwrap_or_else(|why| panic!("{why}"));
     assert_eq!(opened.look, Some(look));
     opened.drawing
 }
@@ -787,7 +787,7 @@ fn a_drawing_takes_what_is_drawn_and_not_its_distances() {
     for at in [(-far, -far), (far, far)] { dots.act_alone(&stroke(9, red, &[at])); }
     assert!(dots.to_bytes().len() < 100);
     let look = files::Look { at: (0, 0), zoom: 256 };
-    let file = files::encode(&dots, look).unwrap();
+    let file = files::pack(&dots, look).unwrap();
     println!("two dots {} pixels apart: {} bytes in a file", 2 * far, file.len());
     assert!(file.len() < 8 << 10);
     assert_eq!(files::decode(&file).unwrap_or_else(|why| panic!("{why}")).drawing.to_bytes(), dots.to_bytes());

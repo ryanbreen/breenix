@@ -2921,7 +2921,7 @@ mod tests {
         std::fs::create_dir_all(folder.join("a folder.gus")).unwrap();
         let mut page = Drawing::default();
         for op in lava_and_line() { page.act_alone(&op); }
-        let file = file_io::encode(&page, file_io::Look::default()).unwrap();
+        let file = file_io::pack(&page, file_io::Look::default()).unwrap();
         // One is still a picture, as Gus Kit saved them before.
         std::fs::write(folder.join("Picture 00.png"), include_bytes!("../../../tests/fixtures/guskit_moving.png")).unwrap();
         for i in 1..50 { std::fs::write(folder.join(format!("Picture {i:02}.gus")), &file).unwrap(); }
@@ -2978,7 +2978,7 @@ mod tests {
         let (home, mut app, mut pointer) = shelf_app("shelf-delete");
         let path = home.join(shelf::FOLDER).join("Cat.gus");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let (old, new) = (file_io::encode(&drawn(lava_and_line()), file_io::Look::default()).unwrap(), file_io::encode(&photo(), file_io::Look::default()).unwrap());
+        let (old, new) = (file_io::pack(&drawn(lava_and_line()), file_io::Look::default()).unwrap(), file_io::pack(&photo(), file_io::Look::default()).unwrap());
         std::fs::write(&path, old).unwrap();
         let ask = |app: &mut App, pointer: &mut Pointer| {
             pointer.key(app, 111, "", Modifiers::default());
@@ -4159,7 +4159,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("guskit-damaged-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("cat.gus");
-        let mut file = file_io::encode(&photo(), file_io::Look::default()).unwrap();
+        let mut file = file_io::pack(&photo(), file_io::Look::default()).unwrap();
         // The last part, which says how many things there are.
         file.truncate(file.len() - 21);
         std::fs::write(&path, &file).unwrap();

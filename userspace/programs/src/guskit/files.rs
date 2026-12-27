@@ -109,9 +109,13 @@ fn from_afar(a: Area, far: u8) -> Area {
 }
 
 /// The bytes of a drawing's file, with all of it.
-pub fn encode(drawing: &Drawing, look: Look) -> Result<Vec<u8>, Error> { gus::write(drawing, look, false) }
+pub fn pack(drawing: &Drawing, look: Look) -> Result<Vec<u8>, Error> { gus::write(drawing, look, false) }
 /// The same for a copy that Gus Kit makes of unsaved work.
-pub fn encode_copy(drawing: &Drawing, look: Look) -> Result<Vec<u8>, Error> { gus::write(drawing, look, true) }
+pub fn pack_copy(drawing: &Drawing, look: Look) -> Result<Vec<u8>, Error> { gus::write(drawing, look, true) }
+/// The bytes of a PNG with these strips of RGB pixels, one below the other. All that Gus Kit makes PNGs of comes here.
+pub(super) fn encode((w, h): (u32, u32), strips: impl Iterator<Item = Vec<u8>>) -> Result<Vec<u8>, libimg::png::PngError> {
+    libimg_encode::encode((w, h, strips, Vec::new))
+}
 /// The bytes of a PNG with a picture of a drawing, and nothing else.
 pub fn export(drawing: &Drawing, look: Look, picture: Picture) -> Result<Vec<u8>, Error> {
     if drawing.is_bare() { return Err(Error::Empty); }
@@ -120,10 +124,10 @@ pub fn export(drawing: &Drawing, look: Look, picture: Picture) -> Result<Vec<u8>
     let far = if fits(&0) { 0 } else if picture == Picture::Smaller { (1..31).find(fits).unwrap_or(30) } else { return Err(Error::TooLarge(used.w, used.h)) };
     let Area { x, y, w, h } = from_afar(used, far);
     let strips = (0..h).step_by(STRIP as usize).map(|row| drawing.part_from(Area::new(x, y + row, w, STRIP.min(h - row)), far).still());
-    libimg_encode::encode((w as u32, h as u32, strips, Vec::new)).map_err(|e| Error::Other(format!("PNG encode: {e:?}")))
+    encode((w as u32, h as u32), strips).map_err(|e| Error::Other(format!("PNG encode: {e:?}")))
 }
 /// RGB pixels as a PNG.
-pub fn png(rgb: Vec<u8>, (w, h): (usize, usize)) -> Option<Vec<u8>> { libimg_encode::encode((w as u32, h as u32, std::iter::once(rgb), Vec::new)).ok() }
+pub fn png(rgb: Vec<u8>, (w, h): (usize, usize)) -> Option<Vec<u8>> { encode((w as u32, h as u32), std::iter::once(rgb)).ok() }
 /// RGB pixels in a smaller size, or a larger one, each the mean of the ones it stands for.
 pub fn shrink(rgb: &[u8], (from_w, from_h): (usize, usize), (w, h): (usize, usize)) -> Option<Vec<u8>> {
     let span = |i: usize, from: usize, to: usize| { let start = i * from / to; start..((i + 1) * from / to).max(start + 1) };

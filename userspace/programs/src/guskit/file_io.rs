@@ -7,7 +7,7 @@
 //! as `Exists`.
 use super::{canvas::Canvas, scene::{self, Drawing}, save_barrier, versions::{self, Publish, Seen, Stat}};
 use files::{Error, Trouble};
-pub use files::{begins, encode, encode_copy, fit, is_drawing, png, shrink, small, Look, Picture, ENDING, TINY_WITHIN};
+pub use files::{begins, fit, is_drawing, pack, pack_copy, png, shrink, small, Look, Picture, ENDING, TINY_WITHIN};
 use breengel::job::Job;
 use libbreenix::atomic_file::{SaveResult, StdOperations};
 use libbreenix::crypto::sha256::sha256;
@@ -107,7 +107,7 @@ impl Request {
                 opened(path, &bytes)
             }
             Self::Save { path, image, look, over, known } => {
-                let bytes = encode(&image, look).map_err(|e| e.to_string())?;
+                let bytes = pack(&image, look).map_err(|e| e.to_string())?;
                 Saving { image, bytes, known }.write(path, over)
             }
             Self::Export { path, image, look, picture, over } => {
@@ -281,7 +281,7 @@ mod tests {
         let path = dir.join("cat.gus");
         let picture = |x: i32| { let mut c = Canvas::new(8, 8); c.pencil(&[(x, 1)], [9, 9, 9]); Drawing::on_paper(&c) };
         let save = |x: i32, over: Over| Request::Save { path: Some(path.clone()), image: picture(x), look: Look::default(), over, known: None }.run();
-        let bytes = |x: i32| encode(&picture(x), Look::default()).unwrap();
+        let bytes = |x: i32| pack(&picture(x), Look::default()).unwrap();
         let exists = |result: Result<Completion, String>| match result { Ok(Completion::Exists { seen, .. }) => seen, _ => panic!("the save did not ask") };
         let saved = |result: Result<Completion, String>| match result { Ok(Completion::Saved { path, .. }) => path, Err(e) => panic!("{e}"), _ => panic!("asked") };
 

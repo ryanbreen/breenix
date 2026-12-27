@@ -22,7 +22,7 @@ const LOOK: Look = Look { at: (-30, 12), zoom: 300 };
 const MUST: u8 = 1;
 const PACKED: u8 = 2;
 fn drawing(ops: impl IntoIterator<Item = libcollab::wire::DrawOp>) -> Drawing { let mut d = Drawing::default(); for op in ops { d.act_alone(&op); } d }
-fn encode(drawing: &Drawing) -> Vec<u8> { files::encode(drawing, LOOK).unwrap() }
+fn encode(drawing: &Drawing) -> Vec<u8> { files::pack(drawing, LOOK).unwrap() }
 fn decode(file: &[u8]) -> Drawing { files::decode(file).unwrap_or_else(|why| panic!("{why}")).drawing }
 /// What every other program sees of a PNG: its size and its RGB pixels.
 fn seen(png: &[u8]) -> ((usize, usize), Vec<u8>) {
@@ -203,7 +203,7 @@ fn a_drawing_s_file_has_a_small_picture_and_a_copy_says_what_it_is() {
         assert_eq!((w, h), size.unwrap_or((used.w as usize, used.h as usize)));
         assert_eq!(pixels.len(), w * h * 3);
         if size.is_none() { assert_eq!(pixels, drawn.part(used).still()); } else { assert_eq!((pixels[(2 * w + 240) * 3], pixels[(h / 2 * w + 240) * 3]), (200, 255)); }
-        let copy = files::encode_copy(drawn, LOOK).unwrap();
+        let copy = files::pack_copy(drawn, LOOK).unwrap();
         assert!(files::is_copy(&copy) && !files::is_copy(&file) && decode(&copy).state() == drawn.state());
     }
 }
@@ -235,7 +235,7 @@ fn an_export_is_the_used_rectangle_and_nothing_else_and_opens_as_a_thing() {
 #[test]
 fn malformed_unknown_and_empty_are_refused() {
     for bytes in [&b""[..], b"not an image", b"BM", b"\x89PNG\r\n\x1a\n", b"\x89GUS"] { assert!(files::decode(bytes).is_err()); }
-    assert_eq!(files::encode(&Drawing::default(), LOOK), Err(files::Error::Empty));
+    assert_eq!(files::pack(&Drawing::default(), LOOK), Err(files::Error::Empty));
     assert_eq!(files::export(&Drawing::default(), LOOK, Picture::Smaller), Err(files::Error::Empty));
 }
 /// The largest picture that is written opens again, and what is larger is written only as a smaller one, which has the

@@ -122,7 +122,7 @@ impl Keeper {
 /// Write `copy` over the drawing's earlier copy, or to a new file if there is none or somebody
 /// changed it since. Returns the drawing's file, and why the write failed.
 fn write(folder: &Path, copy: Copy, written: Option<Written>) -> (Option<Written>, Result<(), String>) {
-    let encode = || file_io::encode_copy(&copy.image, copy.look).map_err(|e| e.to_string());
+    let encode = || file_io::pack_copy(&copy.image, copy.look).map_err(|e| e.to_string());
     let done = |path: PathBuf, result: SaveResult| match result {
         SaveResult::Saved => match Stat::of(&path) {
             Ok(stat) => (Some(Written { path, stat }), Ok(())),
