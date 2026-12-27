@@ -803,3 +803,54 @@ fn a_new_syn_takes_the_place_of_a_connection_in_time_wait() {
     assert_eq!(tcp::tcp_get_state(&id), Some(tcp::TcpState::Established));
     receive(id, 5001, 0, TcpFlags::rst(), &[], &[]);
 }
+
+/// The kernel's allocator maps a block above 512 KiB page by page, which it
+/// refuses to do in an interrupt.
+struct InInterrupt;
+thread_local!(static IN_INTERRUPT: Cell<bool> = const { Cell::new(false) });
+impl InInterrupt {
+    fn refuses(size: usize) -> bool {
+        size > 512 << 10 && IN_INTERRUPT.try_with(Cell::get).unwrap_or(false)
+    }
+}
+// SAFETY: a request is refused with null, or passed to `System` as it is.
+unsafe impl std::alloc::GlobalAlloc for InInterrupt {
+    unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
+        if Self::refuses(layout.size()) {
+            return std::ptr::null_mut();
+        }
+        unsafe { std::alloc::System.alloc(layout) }
+    }
+    unsafe fn realloc(&self, at: *mut u8, layout: std::alloc::Layout, size: usize) -> *mut u8 {
+        if Self::refuses(size) {
+            return std::ptr::null_mut();
+        }
+        unsafe { std::alloc::System.realloc(at, layout, size) }
+    }
+    unsafe fn dealloc(&self, at: *mut u8, layout: std::alloc::Layout) {
+        unsafe { std::alloc::System.dealloc(at, layout) }
+    }
+}
+#[global_allocator]
+static ALLOCATOR: InInterrupt = InInterrupt;
+
+#[test]
+fn a_table_grows_in_a_thread_before_an_interrupt_finds_it_full() {
+    let _serial = serial();
+    tcp::tcp_listen(LOCAL, 40111, 4096, 1, false, ipv4::DEFAULT_TTL, 212_992, 0, None).unwrap();
+    let ids: Vec<_> = (0..3000)
+        .map(|n| ConnectionId { local_ip: LOCAL.into(), local_port: 40111, remote_ip: PEER.into(), remote_port: 20000 + n })
+        .collect();
+    for (n, &id) in ids.iter().enumerate() {
+        take_output();
+        IN_INTERRUPT.set(true);
+        receive(id, 700, 0, TcpFlags::syn(), &MSS, &[]);
+        IN_INTERRUPT.set(false);
+        assert_eq!(take_output().len(), 1, "SYN {n} got no answer");
+        tcp::make_room();
+    }
+    for id in ids {
+        assert_eq!(tcp::tcp_get_state(&id), Some(tcp::TcpState::SynReceived));
+        receive(id, 701, 0, TcpFlags::rst(), &[], &[]);
+    }
+}

@@ -25,6 +25,22 @@ pub(super) struct Buckets<T> {
     entries: Vec<Entry<T>>,
 }
 
+/// Memory for a larger table, taken before the lock is.
+pub(super) struct Room<T> {
+    heads: Vec<usize>,
+    entries: Vec<Entry<T>>,
+}
+
+impl<T> Room<T> {
+    pub fn new(size: usize) -> Result<Self, i32> {
+        let mut room = Self { heads: Vec::new(), entries: Vec::new() };
+        room.heads.try_reserve_exact(size).map_err(|_| ENOMEM)?;
+        room.entries.try_reserve_exact(size).map_err(|_| ENOMEM)?;
+        room.heads.resize(size, NONE);
+        Ok(room)
+    }
+}
+
 impl<T> Buckets<T> {
     pub const fn new() -> Self {
         Self {
@@ -100,6 +116,29 @@ impl<T> Buckets<T> {
             self.link(index);
         }
         Ok(())
+    }
+
+    /// The size to grow to, once less than a quarter of the present entries still
+    /// fits. An interrupt cannot always grow a table: a block above 512 KiB is mapped
+    /// page by page, which only a thread may do. So a thread does it, in time.
+    pub fn wants_room(&self) -> Option<usize> {
+        let size = self.entries.capacity().min(self.heads.len());
+        (size - self.len() < self.len() / 4).then(|| (size * 2).next_power_of_two())
+    }
+
+    /// Move into `room` if it is larger. What is left in it is for the caller to
+    /// free, after the lock.
+    pub fn move_into(&mut self, room: &mut Room<T>) {
+        if room.entries.capacity() > self.entries.capacity() {
+            room.entries.append(&mut self.entries);
+            core::mem::swap(&mut room.entries, &mut self.entries);
+        }
+        if room.heads.len() > self.heads.len() {
+            core::mem::swap(&mut room.heads, &mut self.heads);
+            for index in 0..self.entries.len() {
+                self.link(index);
+            }
+        }
     }
 
     pub fn push_reserved(&mut self, key: &[u8], value: T) {

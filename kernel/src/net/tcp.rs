@@ -59,7 +59,7 @@ mod wire;
 
 #[cfg(any(target_arch = "aarch64", not(target_os = "none")))]
 pub use aggregate::RxBatch;
-use buckets::Buckets;
+use buckets::{Buckets, Room};
 
 use super::counters::{self, Mib};
 use super::flow;
@@ -416,6 +416,30 @@ pub(crate) fn run_timers() -> Option<u64> {
     next
 }
 
+/// Set when a table is nearly full, or was too full for a connection.
+static ROOM_WANTED: AtomicBool = AtomicBool::new(false);
+
+/// Have `ktcptimerd` grow the tables. Called with them held, from thread or softirq.
+fn want_room() {
+    ROOM_WANTED.store(true, Ordering::Release);
+    note_timer_deadline(0);
+}
+
+/// Grow the tables that are nearly full. The memory comes and goes without the lock.
+/// Without memory they stay as they are, and the next connection asks again.
+pub(crate) fn make_room() {
+    if !ROOM_WANTED.swap(false, Ordering::AcqRel) {
+        return;
+    }
+    let (conns, binds) = with_tcp_connections(|table| (table.established.wants_room(), table.binds.wants_room()));
+    if let Some(Ok(mut room)) = conns.map(Room::new) {
+        with_tcp_connections(|table| table.established.move_into(&mut room));
+    }
+    if let Some(Ok(mut room)) = binds.map(Room::new) {
+        with_tcp_connections(|table| table.binds.move_into(&mut room));
+    }
+}
+
 fn tcp_timer_thread() {
     let Some(tid) = crate::task::scheduler::current_thread_id() else {
         return;
@@ -423,6 +447,7 @@ fn tcp_timer_thread() {
     loop {
         TIMER_KICK.store(false, Ordering::Release);
         let next = run_timers();
+        make_room();
         // Retransmissions over loopback are queued for delivery; deliver them
         // and send what the deferred queue holds.
         crate::net::drain_loopback_queue();
@@ -4349,6 +4374,7 @@ fn handle_syn_for_listener(
     // The SYN+ACK is outstanding until the final ACK comes; the child's timer
     // sends it again and eventually gives up on the child.
     if tables.conns.reserve_connection().is_err() {
+        want_room();
         RX_ADMISSION_DROPS.fetch_add(1, Ordering::Relaxed);
         return;
     }
@@ -4362,6 +4388,9 @@ fn handle_syn_for_listener(
     // The table lock also covers output. An ACK cannot see the indexes before
     // this reserved insertion, and allocation failure leaves no child behind.
     tables.conns.insert_reserved(child);
+    if tables.conns.established.wants_room().or(tables.conns.binds.wants_room()).is_some() {
+        want_room();
+    }
 }
 
 /// Answer a segment no connection or listener takes with a reset
