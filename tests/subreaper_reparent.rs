@@ -27,7 +27,7 @@ fn item<'a>(source: &'a str, signature: &str) -> &'a str {
 fn reaper_state() -> String {
     let relatives = item(PROCESS, "struct Relatives");
     let deaths = item(PROCESS, "struct ParentDeaths");
-    format!("{}\n{relatives}\n#[derive(Default)]\n{deaths}\n{}",
+    format!("{}\n{relatives}\n{deaths}\n{}",
         item(PROCESS, "pub struct ReaperState"), item(PROCESS, "impl ReaperState"))
 }
 

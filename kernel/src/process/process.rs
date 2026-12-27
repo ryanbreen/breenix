@@ -66,13 +66,14 @@ struct Relatives {
 
 /// The signals owed for the parents that ended, the oldest first: each the signal,
 /// and the parent's process and real user IDs. An exit cannot be refused memory
-/// (E1-13b), so one has its room here, and a later one that is refused it is owed as a
-/// bit of `nameless` (signal 1 is bit 0), without the parent's IDs.
-#[derive(Default)]
+/// (E1-13b), so one has its room here, and a later one that is refused it is counted in
+/// `nameless` (signal 1 is the first), without the parent's IDs. signal(7): a real-time
+/// signal is queued as often as it is sent, and a standard one that is pending already is
+/// not sent again, so of those one is counted.
 struct ParentDeaths {
     first: Option<(u32, u32, u32)>,
     later: alloc::collections::VecDeque<(u32, u32, u32)>,
-    nameless: u64,
+    nameless: [u16; 64],
 }
 
 impl ReaperState {
@@ -82,7 +83,11 @@ impl ReaperState {
         Ok(Self { shared: alloc::sync::Arc::try_new(Relatives {
             child_subreaper: Default::default(),
             death_signal: Default::default(),
-            parent_deaths: crate::sync::SpinLock::new(Default::default()),
+            parent_deaths: crate::sync::SpinLock::new(ParentDeaths {
+                first: None,
+                later: Default::default(),
+                nameless: [0; 64],
+            }),
         })? })
     }
 
@@ -120,7 +125,8 @@ impl ReaperState {
         } else if deaths.later.try_reserve(1).is_ok() {
             deaths.later.push_back((signal, pid, uid));
         } else {
-            deaths.nameless |= 1 << (signal - 1);
+            let owed = &mut deaths.nameless[signal as usize - 1];
+            *owed = if signal < 32 { 1 } else { owed.saturating_add(1) };
         }
     }
 
@@ -132,9 +138,9 @@ impl ReaperState {
             deaths.first = deaths.later.pop_front();
             return Some(death);
         }
-        let nameless = deaths.nameless;
-        deaths.nameless &= nameless.wrapping_sub(1);
-        (nameless != 0).then(|| (nameless.trailing_zeros() + 1, 0, 0))
+        let index = deaths.nameless.iter().position(|&owed| owed != 0)?;
+        deaths.nameless[index] -= 1;
+        Some((index as u32 + 1, 0, 0))
     }
 
     pub fn is_subreaper(&self) -> bool {

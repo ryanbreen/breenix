@@ -347,6 +347,9 @@ fn k62_no_half_written_alarm_matches() {
             let told = done.matched || registers[usize::from(STATUS_C)] != 0;
             let whole = (was_on && day == 0 && hits(old, now)) || hits(new, now);
             assert!(whole || !told, "{old:?} to {new:?}, on {was_on}, day {day:#x}: {now:?} at step {at} counts");
+            // An alarm that is set again to its own time has it throughout.
+            let kept = was_on && day == 0 && old == new && hits(new, now) && at < step;
+            assert!(!kept || told, "{new:?} set again, {now:?} at step {at}: the match is lost");
         }
     }
 }
@@ -389,6 +392,10 @@ fn k62_a_counter_alarm_leaves_no_match_to_the_next() {
             let (told, set) = change(true, NOW + 20, NOW + 1, enable, at);
             assert_eq!(told as u32 + set as u32, u32::from((1..4).contains(&at)), "the new alarm's match at step {at}");
         }
+        // An alarm that is replaced by one that is off is told of if it matched before that.
+        let (told, _) = change(true, NOW + 20, NOW + 1, Some(false), at);
+        assert!(!told, "the match of an alarm that is off, at step {at}");
+        assert_eq!(change(true, NOW + 1, NOW + 20, Some(false), at).0, at == 0, "the old alarm's match at step {at}");
     }
 }
 

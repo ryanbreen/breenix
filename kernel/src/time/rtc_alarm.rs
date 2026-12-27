@@ -203,7 +203,8 @@ const NEVER: u8 = 0x7f;
 /// An update of the clock can come at any step, when something such as a system
 /// management interrupt holds the caller up. The seconds byte is `NEVER` while the
 /// others change, so a match is the whole old alarm's before the flag is read, or the
-/// whole new one's after it.
+/// whole new one's after it. Bytes that have the new time already stay as they are, so
+/// that an alarm which is set again to its own time matches at each step.
 pub fn program(
     cmos: &mut dyn FnMut(u8, Option<u8>) -> u8,
     fields: Option<[i32; 3]>,
@@ -215,13 +216,17 @@ pub fn program(
     if !on {
         cmos(STATUS_B, Some(status & !AIE));
     }
-    if fields.is_some() {
+    let changed = fields.filter(|&fields| {
+        ALARM_REGISTERS.map(|register| cmos(register, None)) != daily_bytes(fields, status)
+            || cmos(STATUS_D, None) & DATE_ALARM != 0
+    });
+    if changed.is_some() {
         cmos(ALARM_REGISTERS[0], Some(NEVER));
     }
     // The flag is set while the interrupt is off too, and is then nobody's match.
     let matched = cmos(STATUS_C, None) & AF != 0 && was_on;
     let mut held = true;
-    if let Some(fields) = fields {
+    if let Some(fields) = changed {
         if cmos(STATUS_D, None) & DATE_ALARM != 0 {
             // Intel 300641-004US: bits 7 and 6 are written as 0.
             cmos(STATUS_D, Some(0));
@@ -254,12 +259,17 @@ pub const COUNTER_CLEAR: usize = 0x01c;
 /// new value, from when on the old alarm cannot match, so no match of an alarm that was
 /// off is left for the new one. It is cleared only if it was set, so a match that the new
 /// alarm has just after the read stays.
+///
+/// A new alarm that is off has no match to tell of, so then what counts is the status from
+/// before the match register changed.
 pub fn program_counter(
     pl031: &mut dyn FnMut(usize, Option<u32>) -> u32,
     at: Option<u32>,
     enable: Option<bool>,
 ) -> bool {
     let was_on = pl031(COUNTER_MASK, None) & 1 != 0;
+    let on = enable.unwrap_or(was_on);
+    let before = !on && pl031(COUNTER_STATUS, None) & 1 != 0;
     if let Some(at) = at {
         pl031(COUNTER_MATCH, Some(at));
     }
@@ -267,8 +277,8 @@ pub fn program_counter(
     if matched {
         pl031(COUNTER_CLEAR, Some(1));
     }
-    pl031(COUNTER_MASK, Some(u32::from(enable.unwrap_or(was_on))));
-    matched && was_on
+    pl031(COUNTER_MASK, Some(u32::from(on)));
+    was_on && if on { matched } else { before }
 }
 
 /// The don't-care code in a PC RTC alarm byte: its top two bits set.

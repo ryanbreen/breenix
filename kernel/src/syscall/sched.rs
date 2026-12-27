@@ -99,8 +99,10 @@ fn apply(
     priority: i32,
     nice: Option<i8>,
 ) -> Result<u64, u64> {
-    let (tid, may, rtprio) = target(pid)?;
+    // The limit is read under the lock: one that an administrator lowers while this call waits
+    // for it counts.
     let _serial = POLICY_CHANGE.lock();
+    let (tid, may, rtprio) = target(pid)?;
     let old = crate::task::scheduler::sched_policy(tid).ok_or(ESRCH as u64)?;
     let policy = policy.unwrap_or(old.policy);
     let reset_on_fork = reset_on_fork.unwrap_or(old.reset_on_fork);
