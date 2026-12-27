@@ -32,7 +32,7 @@ impl Page {
     fn follow(&mut self, event: TabEvent, by: &str) -> bool {
         let name = |bar: &TabBar, i| format!("\u{201c}{}\u{201d}", bar.label(i).unwrap_or_default());
         self.report = match event {
-            TabEvent::None => return false,
+            TabEvent::None | TabEvent::Moved { .. } => return false,
             TabEvent::Selected(i) => format!("Selected {}{by}", name(&self.live, i)),
             TabEvent::Close(i) => {
                 let closed = name(&self.live, i);

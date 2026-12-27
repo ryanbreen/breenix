@@ -44,8 +44,6 @@ pub struct Travel {
     went: Option<Instant>,
     /// The arrow to the drawing, as the last frame showed it.
     back: Option<Arrow>,
-    /// Where the view stood when somebody else began the drawing, until there is something on it.
-    waits: Option<super::view::Look>,
 }
 impl Travel {
     /// Whether a press belongs to the view's own moves.
@@ -124,7 +122,7 @@ pub fn travel(app: &mut App, menu: &mut MenuBar, delivered: &breengel::Delivered
 
 impl App {
     /// Whether the button is down for something that is drawn, moved, or pulled.
-    fn hand_is_down(&self) -> bool { self.stroke.is_some() || self.select.drags() || self.jiggle.held.is_some() || self.text.as_ref().is_some_and(text::Text::is_held) }
+    pub fn hand_is_down(&self) -> bool { self.stroke.is_some() || self.select.drags() || self.jiggle.held.is_some() || self.text.as_ref().is_some_and(text::Text::is_held) }
     /// The place of the view that is nearest to one of the window.
     pub fn at_edge(&self, (x, y): (i32, i32)) -> (i32, i32) {
         let w = self.view.window;
@@ -134,15 +132,6 @@ impl App {
     pub fn nearest_place(&self, at: (i32, i32)) -> Point { let (x, y) = self.at_edge(at); self.view.place(x, y) }
     /// Where the user looks at a new drawing: at its middle, or for the test suites at a part that they name.
     pub fn look_home(&mut self) { if self.stage.is_some() { self.view.start_at((0, 0)); } else { self.view.home(); } }
-    /// Somebody else began a new drawing.
-    pub fn wait_at_home(&mut self) { self.look_home(); self.travel.waits = Some(self.view.look()); }
-    /// Its first things show wherever they lie, as a whole template may, unless this user looks about already.
-    pub fn see_first(&mut self) {
-        let Some(home) = self.travel.waits else { return };
-        let Some(used) = self.whole().used() else { return };
-        self.travel.waits = None;
-        if self.stage.is_none() && self.view.look() == home && !self.hand_is_down() && self.view.area().shared(used) != used { self.view.go_to(used, true); }
-    }
     /// Where this user looks, for a file and for who joins.
     pub fn sight(&self) -> Sight { let (at, percent) = self.view.middle(); Sight { at, zoom: (percent * 2.56).round() as u32 } }
     pub fn look_from(&mut self, Sight { at, zoom }: Sight) { self.view.show(at, f64::from(zoom) / 2.56); }

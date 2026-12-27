@@ -9,7 +9,7 @@ mod scene;
 #[path = "fixtures/guskit_ops.rs"]
 mod ops;
 use canvas::{textures::Paint, Canvas};
-use files::Look;
+use files::{Look, Picture};
 use libcollab::wire::Area;
 use scene::Drawing;
 
@@ -18,7 +18,7 @@ const SLIME: Paint = Paint { texture: 10, color: [40, 200, 60] };
 const LAVA: Paint = Paint { texture: 9, color: [7; 3] };
 const LOOK: Look = Look { at: (-30, 12), zoom: 300 };
 fn drawing(ops: impl IntoIterator<Item = libcollab::wire::DrawOp>) -> Drawing { let mut d = Drawing::default(); for op in ops { d.act_alone(&op); } d }
-fn encode(drawing: &Drawing) -> Vec<u8> { files::encode("x.png", drawing, LOOK, false).unwrap() }
+fn encode(drawing: &Drawing) -> Vec<u8> { files::encode("x.png", drawing, LOOK, Picture::Whole).unwrap() }
 fn decode(png: &[u8]) -> Drawing { files::decode("x.png", png).unwrap().drawing }
 /// What every other program sees of a PNG: its size and its RGB pixels.
 fn seen(png: &[u8]) -> ((usize, usize), Vec<u8>) {
@@ -39,7 +39,7 @@ fn a_picture_is_the_used_rectangle_and_comes_back_as_a_thing() {
     assert_eq!(drawn.used(), Some(used));
     let png = encode(&drawn);
     assert_eq!(seen(&png), ((37, 39), drawn.part(used).pixels().to_vec()));
-    let bmp = files::encode("x.bmp", &drawn, LOOK, false).unwrap();
+    let bmp = files::encode("x.bmp", &drawn, LOOK, Picture::Whole).unwrap();
     let opened = files::decode("x.bmp", &bmp).unwrap();
     assert!(opened.look.is_none() && opened.drawing.used() == Some(Area::new(0, 0, 37, 39)));
     let mut opened = opened.drawing;
@@ -53,8 +53,8 @@ fn a_picture_is_the_used_rectangle_and_comes_back_as_a_thing() {
 #[test]
 fn malformed_unknown_and_empty_are_refused() {
     for name in ["x.bmp", "x.png", "x.gif"] { assert!(files::decode(name, b"not an image").is_err()); }
-    assert!(files::encode("x.gif", &moving(), LOOK, false).is_err());
-    for name in ["x.bmp", "x.png"] { assert_eq!(files::encode(name, &Drawing::default(), LOOK, true), Err(files::Error::Empty)); }
+    assert!(files::encode("x.gif", &moving(), LOOK, Picture::Whole).is_err());
+    for name in ["x.bmp", "x.png"] { assert_eq!(files::encode(name, &Drawing::default(), LOOK, Picture::Smaller), Err(files::Error::Empty)); }
 }
 
 /// Where a chunk of that name begins, with the four bytes of its length, and where it ends.
@@ -185,11 +185,23 @@ fn the_paper_fills_what_lies_between_and_comes_back() {
         }
     }
 }
+/// The copy of unsaved work has a small picture, which costs little for a large drawing, and all of the drawing beside it.
+#[test]
+fn a_copy_has_a_small_picture_and_all_of_the_drawing() {
+    let lava = |i: i32| ops::stroke(9, Paint { texture: 9, color: [232, 84, 20] }, &[(0, i * 90), (4000, i * 90 + 40)]);
+    let large = drawing((0..30).map(lava));
+    let start = std::time::Instant::now();
+    let png = files::encode("copy.png", &large, LOOK, Picture::Small).unwrap();
+    println!("a copy of a drawing of {:?}: {} KiB in {:?}", large.used().unwrap(), png.len() >> 10, start.elapsed());
+    let ((w, h), _) = seen(&png);
+    assert!((512..=1024).contains(&w) && h <= 1024 && png.len() < 2 << 20, "{w} by {h}, {} bytes", png.len());
+    assert!(files::decode("copy.png", &png).unwrap().drawing.state() == large.state());
+}
 /// A smaller picture has the first and the last of what is drawn, wherever a pixel of it starts.
 #[test]
 fn a_smaller_picture_has_both_ends() {
     for (left, right) in [(1, 16_386), (0, 16_385), (-3, 16_384), (-16_385, 1)] {
-        let png = files::encode("x.png", &drawing([left, right].map(|x| ops::stroke(1, RED, &[(x, 0)]))), LOOK, true).unwrap();
+        let png = files::encode("x.png", &drawing([left, right].map(|x| ops::stroke(1, RED, &[(x, 0)]))), LOOK, Picture::Smaller).unwrap();
         let ((w, h), pixels) = seen(&png);
         let shows = |x: usize| (0..h).any(|y| pixels[(y * w + x) * 3..][..3] != [255; 3]);
         assert!(shows(0) && shows(w - 1) && w <= 16_384, "{left} to {right}: {w} by {h}");

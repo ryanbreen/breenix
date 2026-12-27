@@ -117,6 +117,12 @@ pub struct Screen {
     behind: bool,
 }
 impl Screen {
+    /// Another drawing comes: nothing of the one before it is left, but for the room that it had on the graphics card.
+    pub fn turn(&mut self) {
+        (self.tiles, self.look, self.plan) = Default::default();
+        self.moving.clear();
+        if let Some(sheet) = &mut self.sheet { for slot in &mut sheet.slots { *slot = None; } }
+    }
     pub fn moving(&self) -> &[Clip] { &self.moving }
     /// Whether some of what the view shows is not made yet.
     pub fn is_behind(&self) -> bool { self.behind }

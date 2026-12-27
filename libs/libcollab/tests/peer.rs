@@ -1,9 +1,11 @@
 use libcollab::{host::{HostCore, Output, VERSION}, live_ops, peer::{PeerCore, Response}, wire::{decode, encode, DrawOp, Message, Paint}};
 
+const FILL: DrawOp = DrawOp::Fill { gesture: 7, at: (1, 1), paint: Paint { texture: 0, color: [3, 2, 1] } };
+
 #[test]
 fn join_replays_base_and_log_including_undo() {
     let mut host = HostCore::with_drawing(vec![1, 2, 3, 4]);
-    host.submit(DrawOp::Clear);
+    host.submit(FILL);
     host.submit(DrawOp::Undo);
     host.submit(DrawOp::Fill { gesture: 1, at: (1, 1), paint: Paint { texture: 0, color: [3, 2, 1] } });
     host.connect(8);
@@ -20,13 +22,13 @@ fn join_replays_base_and_log_including_undo() {
 #[test]
 fn peer_tracks_answers_order_and_disconnect() {
     let mut peer = PeerCore::new();
-    assert_eq!(peer.submit(DrawOp::Clear), 1);
+    assert_eq!(peer.submit(FILL), 1);
     assert_eq!(peer.submit(DrawOp::Undo), 2);
-    assert_eq!(peer.submit(DrawOp::Clear), 3);
+    assert_eq!(peer.submit(FILL), 3);
     peer.receive(Message::Ack { local: 1, global: 1 }).unwrap();
     peer.receive(Message::Refused { local: 2, reason: b"nothing-to-undo".to_vec() }).unwrap();
-    peer.receive(Message::Apply { global: 1, peer: 1, local: 1, op: DrawOp::Clear }).unwrap();
-    assert!(peer.receive(Message::Apply { global: 3, peer: 2, local: 1, op: DrawOp::Clear }).is_err());
+    peer.receive(Message::Apply { global: 1, peer: 1, local: 1, op: FILL }).unwrap();
+    assert!(peer.receive(Message::Apply { global: 3, peer: 2, local: 1, op: FILL }).is_err());
     assert_eq!(peer.log().len(), 1);
     peer.disconnect();
     assert_eq!(peer.response(1), Some(&Response::Ack { global: 1 }));

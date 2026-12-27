@@ -1,5 +1,4 @@
 use libcollab::host::{Event, HostCore, Output, VERSION};
-use libcollab::sheets::REPLACED;
 use libcollab::wire::{decode, encode, Area, Change, DrawOp, Id, Look, Message, Paint, Point, Presence, FAR, MAX_POINTS};
 
 const PLAIN: Paint = Paint { texture: 0, color: [1, 2, 3] };
@@ -99,31 +98,20 @@ fn invalid_coordinates_are_refused_without_apply() {
     assert!(out.contains(&frame(1, Message::Ack { local: 2, global: 1 })));
 }
 
-/// Two users each begin a new drawing with a picture on it. Once the second is there, the rest of the first one's
-/// picture is refused, also when none of it had come before, and what that user draws next is taken.
+/// The host closes its drawing: whoever has it hears so behind all of it, and the host lets go of them.
 #[test]
-fn a_picture_whose_drawing_was_replaced_stops_there() {
-    let part = |gesture, x| DrawOp::Letters { gesture, part: 0, paint: PLAIN, area: Area::new(x, 0, 1, 1), coverage: [0xf0].into() };
-    for before in 0..3 {
-        let mut h = small();
-        join(&mut h, 1); join(&mut h, 2);
-        let mut locals = [0; 3];
-        let mut give = |h: &mut HostCore, peer: u8, op: DrawOp| {
-            let local = &mut locals[usize::from(peer)];
-            *local += 1;
-            let out = send(h, peer.into(), Message::Op { local: *local, op });
-            if out.contains(&frame(peer.into(), Message::Refused { local: *local, reason: REPLACED.to_vec() })) { return false; }
-            assert!(matches!(h.log().last(), Some(Message::Apply { peer: by, .. }) if *by == peer));
-            true
-        };
-        let picture = [DrawOp::Begin { gesture: 2 }, part(2, 0), part(2, 1)];
-        assert!(give(&mut h, 1, DrawOp::Clear));
-        for op in &picture[..before] { assert!(give(&mut h, 1, op.clone())); }
-        assert!(give(&mut h, 2, DrawOp::Clear));
-        for op in &picture[before..] { assert!(!give(&mut h, 1, op.clone()), "after {before} parts"); }
-        for op in &picture { assert!(give(&mut h, 2, op.clone())); }
-        assert!(give(&mut h, 1, part(5, 3)) && give(&mut h, 1, fill(0)));
+fn an_end_says_goodbye_to_everybody_behind_the_drawing() {
+    let mut h = small();
+    join(&mut h, 1); join(&mut h, 2);
+    h.submit(fill(1));
+    let out = h.end();
+    for conn in 1..=2 {
+        let of = |o: &Output| matches!(o, Output::Frame { conn: to, .. } | Output::Event(Event::Close { conn: to, .. }) if *to == conn);
+        let mine: Vec<_> = out.iter().filter(|o| of(o)).collect();
+        let at = mine.iter().position(|o| **o == frame(conn, Message::Bye)).unwrap();
+        assert_eq!(mine[at + 1..], [&Output::Event(Event::Close { conn, reason: b"disconnected".to_vec() })]);
     }
+    assert!(h.submit(fill(2)).iter().all(|o| !matches!(o, Output::Frame { .. })));
 }
 
 #[test]
@@ -200,7 +188,7 @@ fn host_undo_cannot_remove_a_peers_operation() {
     join(&mut h, 1);
     send(&mut h, 1, op(1, 0));
     assert_eq!(h.submit(DrawOp::Undo), vec![Output::Event(Event::Refused { local: 1, reason: b"nothing-to-undo".to_vec() })]);
-    h.submit(DrawOp::Clear);
+    h.submit(fill(3));
     h.submit(DrawOp::Undo);
     assert_eq!(libcollab::live_ops(h.log()).len(), 1);
 }

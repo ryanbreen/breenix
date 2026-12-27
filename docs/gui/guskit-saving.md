@@ -32,15 +32,13 @@ Save asks nothing when no file has the name, or when the file there already hold
 that lie hidden behind others too. It also asks nothing over the drawing's own file, while that holds what
 this window last opened or saved there. Gus Kit
 knows it by its SHA-256, because a size and a time can stay the same on a share. Save asks when the file
-holds anything else, which somebody else has saved, and when somebody else in a session has begun a new
-drawing since. Save As asks over any other file.
+holds anything else, which somebody else has saved. Save As asks over any other file.
 
 The first save over a drawing that was opened from a file moves the opened one to "Gus Kit Versions", once
 for each time it is opened. The saves after it, and those of a drawing that began in this window, replace
 this window's own last save and add no version.
 
-A question is about one drawing. When somebody else in a session begins a new one while it is open, the answer still saves
-the drawing that it was about, and the new one stays without a file.
+A question is about the drawing in front, and no other one comes there before it is answered.
 
 In a session that somebody else hosts, a save has all that this window's user drew and wrote, also what the
 host has not answered yet.
@@ -73,10 +71,17 @@ While a drawing has unsaved changes, also ones that no pixel shows, a copy goes 
 home folder, at once and then at
 most once a minute. Each drawing has one file there, named after its own file or "Unsaved drawing", with the
 time of its first copy. It is always a PNG, also when the drawing was opened from a BMP, so lava and slime go on
-moving in it, and a drawing that is too large for a picture has a smaller one there with all of it. New, Open, Join, a session that ends, Don't Save, and closing the window each leave the
-last state there, and so does somebody else's New in a session, with what was still in hand. An empty canvas
+moving in it. It has all of the drawing, and beside that a small picture of at most 1,024 pixels each way, because writing a full
+one of lava took seconds and 30 MB. Going to another tab, a session that ends, Don't Save, and closing the tab or the window each leave the
+last state there. An empty canvas
 leaves nothing, but white slime or a white shape on it is a drawing. The copies are written on a thread of their own, and a copy that
 fails is reported once in the status line.
+
+A copy that you open and save is yours from then on: Gus Kit writes no more to it, and makes a new copy of the unsaved drawing.
+In the file, an empty chunk `gkCP` marks a copy that nobody saved over.
+
+What was unsaved when Gus Kit ended is open again the next time, from these copies ([Many drawings in Gus
+Kit](guskit-tabs.md#what-is-open-again)).
 
 **File > Open Version...** (Command Shift O) opens the picker in that folder. Gus Kit never removes a version.
 

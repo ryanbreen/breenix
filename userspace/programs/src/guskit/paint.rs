@@ -228,7 +228,7 @@ pub(super) fn render(fb: &mut Surface, app: &mut App, menu: &MenuBar, font: &mut
     let line = l.line;
     let radius = theme.launcher.row_radius * s;
     let small = theme.launcher.inner_radius * s;
-    let (body, label) = (look.label_size, theme.strip.text_size);
+    let label = theme.strip.text_size;
     let side = rgb(look.focused.title_bottom);
     let edge = rgb(look.focused.border);
     let accent = rgb(look.accent);
@@ -314,13 +314,10 @@ pub(super) fn render(fb: &mut Surface, app: &mut App, menu: &MenuBar, font: &mut
     let r = Rect::new(l.view.x, l.view.y - line, l.view.w, line);
     shapes::fill_rect(fb, r.x, r.y, r.w, r.h, edge);
     if seen(l.people) { app.draw_people(fb, theme); }
-    // The status row names the drawing, then says what last happened to it, and has the zoom at its end.
-    let r = l.status;
-    if seen(r) {
-    let name = app.fit_name(font.as_mut(), body, &app.drawing_name(), theme);
-    let name_w = draw_label(fb, font.as_mut(), body, &name, r.x, clip(r), strong);
-    app.draw_status(fb, name_w, theme);
-    }
+    // The tabs name the drawings, and the row below says what last happened to the one in front, with the zoom at its end.
+    if seen(l.tabs) { app.draw_tabs(fb, theme); }
+    shapes::fill_rect(fb, l.view.x, l.tabs.bottom(), l.view.w, r.y - l.tabs.bottom(), side);
+    if seen(l.status) { app.draw_status(fb, theme); }
     if seen(l.zoom_control()) { app.draw_zoom(fb, font.as_mut(), theme, (strong, quiet)); }
     if app.panel.is_open() { app.draw_popover(fb, theme); }
     // One of the swatches: a rounded box round what `fill` draws in it, and the chosen one inside a

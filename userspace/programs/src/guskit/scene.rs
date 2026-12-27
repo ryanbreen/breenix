@@ -1260,7 +1260,6 @@ impl Drawing {
                     None => {}
                 }
             }
-            DrawOp::Clear => self.scene = Scene { last: self.scene.last, ..Scene::default() },
             DrawOp::Put { part, rest, bytes, .. } => self.put(id, *part, *rest, bytes),
             DrawOp::Begin { .. } | DrawOp::Undo => {}
         }
@@ -1277,7 +1276,7 @@ impl Drawing {
         Arc::make_mut(&mut parts).push(bytes.clone());
         if rest == Rest::More { self.scene.coming = Some((first, parts)); return; }
         let Some((Self { scene: mut put, .. }, _)) = Self::from_bytes(pack::LAYOUT, &parts.concat(), None) else { return };
-        if rest == Rest::Paper { put.press(0, 0); }
+        put.press(0, 0);
         // The numbers of its things are the same on every side, and far from those of what is drawn with a tool.
         let mut next = local.wrapping_mul(MOST as u32 + 1);
         for chunk in &mut put.chunks { for thing in &mut Arc::make_mut(chunk).things { next = next.wrapping_add(1); thing.0 = Id { peer: id.peer, local: next | 1 << 31 }; } }

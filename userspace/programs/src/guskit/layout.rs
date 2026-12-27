@@ -4,8 +4,8 @@
 //! and its spacing the gap between neighbouring controls, and a control row is three steps.
 //! The line widths are drawing sizes in image pixels.
 //! The tools, the line's sizes with the slider between them, the color well, the texture well, and for a
-//! shape its styles sit in a palette down the window's left edge; the drawing takes the rest, below a one-row status line
-//! with the zoom's control at its end. The well opens the picker in a
+//! shape its styles sit in a palette down the window's left edge; the drawing takes the rest, below the tabs and a one-row
+//! status line with the zoom's control at its end. The well opens the picker in a
 //! popover over the drawing: the hue bar, the saturation and value square, the preset swatches,
 //! and the recent colors, sized from the same grid. The texture well opens a popover of its own, with
 //! a swatch of each texture. While the Text tool is chosen, a well with the letters' font and size takes
@@ -125,6 +125,8 @@ pub struct Layout {
     pub hue: Rect,
     pub sv: Rect,
     pub preview: Rect,
+    /// The tabs of the open drawings, right of the palette.
+    pub tabs: Rect,
     pub status: Rect,
     /// The zoom's control at the end of the status line: farther off, the percent, and nearer.
     pub zoom: [Rect; 3],
@@ -149,7 +151,9 @@ impl Layout {
         let r = |x: i32, y, w, h| Rect::new((people + x) * scale, y * scale, w * scale, h * scale);
         // Content starts under the menu bar, as tall as the look makes it.
         let top = bar_height(theme);
-        let head = row.max(HEAD);
+        // Beside the palette the tabs are first, and then the status line.
+        let strip = theme.strip.height;
+        let head = strip + row.max(HEAD);
         // The palette is sixteen steps wide; its controls keep one step from each side.
         let side = 16 * step;
         let (left, inner) = (step, side - 2 * step);
@@ -279,7 +283,7 @@ impl Layout {
         let mut zoom = ZOOM.map(|_| Rect::new(0, 0, 0, 0));
         for (of, wide) in zoom.iter_mut().zip(ZOOM).rev() {
             right -= wide;
-            *of = r(right, top, wide, head - line);
+            *of = r(right, top + strip, wide, head - strip - line);
         }
         Self {
             scale, grid: g, client: Rect::new(people, 0, client_w, client_h), people: r(-people, top, people, 4096),
@@ -288,7 +292,8 @@ impl Layout {
             textures_header, texture_well, texture_popover, textures,
             letters_well, letters_popover, fonts, letters,
             popover, presets_label, presets, recent_label, recent, palette, hue, sv, preview,
-            status: r(side + step, top, (right - side - 2 * step).max(0), head),
+            tabs: r(side, top, (client_w - side).max(0), strip),
+            status: r(side + step, top + strip, (right - side - 2 * step).max(0), head - strip),
             zoom,
             view: Rect::new(canvas_x, canvas_y, (width as i32 - canvas_x).max(0), (height as i32 - canvas_y).max(0)),
             line: line * scale,
