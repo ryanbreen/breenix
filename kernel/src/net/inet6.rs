@@ -18,13 +18,14 @@ use super::icmpv6::{self, Quote};
 use super::interface::{Link, LOOPBACK_MTU};
 use super::ipv4::Handled;
 use super::ipv6::{self, Addr, Ipv6Packet, Marks, Payload};
-use super::ndisc::{self, Action, Ndisc, Own, Sent, Status};
+use super::ndisc::{self, Action, Ndisc, Own, Sent, Status, Temporary};
 use super::own6::{self, ADDRESSES};
 use super::packet::{Fragments, Head};
-use super::router6;
+use super::router6::{self, Hop, Route};
 use super::{dhcp, ethernet, nd_timer, pmtu, tcp, udp, BatchError, TxError};
 use crate::socket::icmp6::Watchers;
 use crate::sync::IrqSpinLock;
+use crate::syscall::errno::{ENOENT, ENOMEM};
 
 /// The hop limit of a packet whose sender did not choose one, while no router
 /// gave another: RFC 1700's recommended default, which RFC 4861 section 6.3.2
@@ -47,7 +48,7 @@ fn with_nd<R>(f: impl FnOnce(&mut Ndisc) -> R) -> R {
     f(&mut ND.lock())
 }
 
-fn now_ms() -> u64 {
+pub fn now_ms() -> u64 {
     super::monotonic_ns() / 1_000_000
 }
 
@@ -78,7 +79,7 @@ pub fn reaches(dst: &Addr, on_link: bool) -> bool {
 /// The address to send from to `dst`, while there is one to use.
 pub fn source_to(dst: &Addr) -> Option<Addr> {
     let now = now_ms();
-    with_nd(|nd| nd.own().source_to(dst, now))
+    with_nd(|nd| nd.source_to(dst, now))
 }
 
 /// `eth0`'s MTU for IPv6: a router can lower it (RFC 4861 section 6.3.4).
@@ -167,17 +168,15 @@ pub fn refresh() {
     };
     let mut mac = wanted();
     loop {
-        let (random, boot_key) = (random(), random());
-        let mut key = [0; 16];
-        key[..8].copy_from_slice(&boot_key[0].to_ne_bytes());
-        key[8..].copy_from_slice(&boot_key[1].to_ne_bytes());
+        let (random, mut keys) = (random(), [[0; 16]; 2]);
+        keys.iter_mut().for_each(|key| crate::random::fill(key));
         let now = now_ms();
         let changed = with_nd(|nd| {
             if nd.mac() == mac {
                 return false;
             }
             match mac {
-                Some(mac) => nd.start(mac, now, random, key),
+                Some(mac) => nd.start(mac, now, random, keys),
                 None => nd.stop(),
             }
             ON.store(mac.is_some(), Ordering::Release);
@@ -780,55 +779,173 @@ fn send_error(ip: &Ipv6Packet, kind: (u8, u8), word: u32) {
     }
 }
 
-/// /proc/net/ipv6_route, for interfaces with these names: the ways on the link,
-/// the routers, and this host's own addresses. The metrics are the ones Linux
-/// gives such routes.
+/// Change what neighbor discovery holds by hand, and do what follows from it.
+fn change<R>(f: impl FnOnce(&mut Ndisc, u64) -> Result<R, i32>) -> Result<R, i32> {
+    let now = now_ms();
+    let result = with_nd(|nd| f(nd, now))?;
+    pump();
+    Ok(result)
+}
+
+/// Set an address of `eth0`'s by hand.
+pub fn set_address(new: &own6::Manual, mode: own6::Mode) -> Result<(), i32> {
+    let random = random();
+    change(|nd, now| nd.set_address(new, mode, now, random))
+}
+
+pub fn remove_address(addr: &Addr, prefix: u8) -> Result<(), i32> {
+    change(|nd, _| nd.remove_address(addr, prefix))
+}
+
+/// Set a route through `eth0` by hand.
+pub fn set_route(route: router6::Route, mode: own6::Mode) -> Result<(), i32> {
+    change(|nd, now| nd.set_route(route, mode, now))
+}
+
+pub fn remove_route(which: &router6::Which) -> Result<(), i32> {
+    change(|nd, now| nd.remove_route(which, now))
+}
+
+/// Set a neighbor of `eth0`'s by hand, in one of `ndisc`'s states.
+pub fn set_neighbor(addr: &Addr, mac: [u8; 6], state: u16, mode: own6::Mode) -> Result<(), i32> {
+    change(|nd, now| nd.set_neighbor(addr, mac, state, mode, now))
+}
+
+pub fn remove_neighbor(addr: &Addr) -> Result<(), i32> {
+    change(|nd, _| if nd.remove_neighbor(addr) { Ok(()) } else { Err(ENOENT) })
+}
+
+/// `eth0`'s neighbors.
+pub fn neighbors() -> [Option<ndisc::Listed>; ndisc::NEIGHBORS] {
+    let mut list = [None; ndisc::NEIGHBORS];
+    let now = now_ms();
+    with_nd(|nd| list.iter_mut().zip(nd.neighbors(now)).for_each(|(slot, neighbor)| *slot = Some(neighbor)));
+    list
+}
+
+/// The neighbor a packet to the unicast address `dst` goes to.
+pub fn next_hop(dst: &Addr) -> Option<Addr> {
+    let now = now_ms();
+    with_nd(|nd| nd.next_hop(dst, now))
+}
+
+/// What becomes of temporary addresses (RFC 8981).
+pub fn temporary() -> Temporary {
+    with_nd(|nd| nd.temporary())
+}
+
+pub fn set_temporary(temporary: Temporary) {
+    with_nd(|nd| nd.set_temporary(temporary));
+    pump();
+}
+
+/// `eth0` was taken down, and what was set by hand on it is gone.
+pub fn forget_set() {
+    with_nd(Ndisc::forget_set);
+}
+
+/// Whose a route is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// The way to other hosts.
+    Unicast,
+    /// To an address of this host's own.
+    Local,
+    /// To the groups.
+    Multicast,
+}
+
+/// A route as this host's lists have it.
+#[derive(Clone, Copy, Debug)]
+pub struct ListedRoute {
+    pub kind: Kind,
+    pub link: Link,
+    /// RFC 4191's: 1 is high, 0 medium, and -1 low.
+    pub preference: i8,
+    pub route: Route,
+}
+
+/// This host's routes: the ways on the link, the ones set by hand, the routers,
+/// and its own addresses.
+pub fn list_routes(loopback_up: bool) -> Result<Vec<ListedRoute>, i32> {
+    const MOST: usize = 3 + router6::PREFIXES + router6::MANUAL + router6::ROUTERS + 2 * ADDRESSES;
+    let mut list = Vec::new();
+    // Before the lock, under which nothing grows.
+    list.try_reserve_exact(MOST).map_err(|_| ENOMEM)?;
+    let now = now_ms();
+    let on_link = |dst: Addr, len: u8, protocol: u8, until: u64| {
+        let route = Route { dst, len, to: Hop::Link, metric: router6::LINK_METRIC, protocol, until, on_link: false };
+        ListedRoute { kind: Kind::Unicast, link: Link::Ethernet, preference: 0, route }
+    };
+    let direct = |dst: Addr, len: u8| on_link(dst, len, router6::BY_KERNEL, own6::FOREVER);
+    let local = |addr: Addr, link: Link| {
+        let route = Route { metric: 0, ..direct(addr, 128).route };
+        ListedRoute { kind: Kind::Local, link, preference: 0, route }
+    };
+    if loopback_up {
+        list.push(local(ipv6::LOOPBACK, Link::Loopback));
+    }
+    with_nd(|nd| {
+        let (table, own) = (nd.routes(), nd.own());
+        list.extend(table.prefixes(now).map(|told| on_link(told.addr, told.len, router6::BY_ROUTER, told.until)));
+        list.extend(own.connecting().map(|(prefix, len)| direct(prefix, len)));
+        if on() {
+            let link_local = [0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+            list.push(direct(link_local, own6::PREFIX));
+        }
+        list.extend(table.manual(now).map(|route| {
+            let link = if route.to == Hop::Refused { Link::Loopback } else { Link::Ethernet };
+            ListedRoute { kind: Kind::Unicast, link, preference: 0, route: *route }
+        }));
+        list.extend(table.routers(now).map(|router| {
+            let (to, metric) = (Hop::Via(router.addr), router6::ROUTER_METRIC);
+            let told = on_link(ipv6::UNSPECIFIED, 0, router6::BY_ROUTER, router.until);
+            ListedRoute { route: Route { to, metric, ..told.route }, preference: router.preference, ..told }
+        }));
+        let usable = own.iter().filter(|own| own.status == Status::Valid);
+        list.extend(usable.map(|own| local(own.addr, Link::Ethernet)));
+        if on() {
+            let groups = [0xff, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+            list.push(ListedRoute { kind: Kind::Multicast, ..direct(groups, 8) });
+        }
+    });
+    Ok(list)
+}
+
+/// /proc/net/ipv6_route, for interfaces with these names.
 pub fn ipv6_route(loopback: &str, ethernet: &str, loopback_up: bool) -> Result<String, i32> {
     use config_rows::*;
-    const LINK_METRIC: u32 = 256;
-    const ROUTER_METRIC: u32 = 1024;
-    let now = now_ms();
-    let mut prefixes = [None; router6::PREFIXES];
-    let mut routers = [None; router6::ROUTERS];
-    with_nd(|nd| {
-        let ends = |until: u64| if until == own6::FOREVER { 0 } else { RTF6_EXPIRES };
-        prefixes.iter_mut().zip(nd.routes().prefixes(now)).for_each(|(slot, prefix)| {
-            let flags = RTF6_UP | RTF6_ADDRCONF | ends(prefix.until);
-            let (dst, len) = (prefix.addr, prefix.len);
-            *slot = Some(Route6 { dst, len, via: ipv6::UNSPECIFIED, metric: LINK_METRIC, flags });
-        });
-        routers.iter_mut().zip(nd.routes().routers(now)).for_each(|(slot, router)| {
-            let flags = RTF6_UP | RTF6_GATEWAY | RTF6_DEFAULT | RTF6_ADDRCONF | ends(router.until);
-            let (dst, via) = (ipv6::UNSPECIFIED, router.addr);
-            *slot = Some(Route6 { dst, len: 0, via, metric: ROUTER_METRIC, flags });
-        });
-    });
-    let direct = |dst: Addr, len: u8| {
-        Route6 { dst, len, via: ipv6::UNSPECIFIED, metric: LINK_METRIC, flags: RTF6_UP }
-    };
-    let local = |dst: Addr| Route6 { metric: 0, flags: RTF6_UP | RTF6_NONEXTHOP | RTF6_LOCAL, ..direct(dst, 128) };
     let mut out = String::new();
-    if loopback_up {
-        ipv6_route_row(&mut out, &local(ipv6::LOOPBACK), loopback)?;
-    }
-    for route in prefixes.iter().flatten() {
-        ipv6_route_row(&mut out, route, ethernet)?;
-    }
-    if on() {
-        let link_local = [0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-        ipv6_route_row(&mut out, &direct(link_local, own6::PREFIX), ethernet)?;
-    }
-    for route in routers.iter().flatten() {
-        ipv6_route_row(&mut out, route, ethernet)?;
-    }
-    for own in own().iter().flatten().filter(|own| own.status == Status::Valid) {
-        ipv6_route_row(&mut out, &local(own.addr), ethernet)?;
-    }
-    if on() {
-        let groups = [0xff, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-        ipv6_route_row(&mut out, &direct(groups, 8), ethernet)?;
+    for ListedRoute { kind, link, route, .. } in list_routes(loopback_up)? {
+        let told = route.protocol == router6::BY_ROUTER;
+        let via = if let Hop::Via(via) = route.to { via } else { ipv6::UNSPECIFIED };
+        let flags = [
+            (true, RTF6_UP),
+            (matches!(route.to, Hop::Via(_)), RTF6_GATEWAY),
+            (route.to == Hop::Refused, RTF6_REJECT | RTF6_NONEXTHOP),
+            (told, RTF6_ADDRCONF),
+            (told && route.len == 0, RTF6_DEFAULT),
+            (route.until != own6::FOREVER, RTF6_EXPIRES),
+            (kind == Kind::Local, RTF6_NONEXTHOP | RTF6_LOCAL),
+        ];
+        let flags = flags.iter().filter(|(on, _)| *on).fold(0, |all, (_, flag)| all | flag);
+        let row = Route6 { dst: route.dst, len: route.len, via, metric: route.metric, flags };
+        ipv6_route_row(&mut out, &row, if link == Link::Loopback { loopback } else { ethernet })?;
     }
     Ok(out)
+}
+
+/// rtnetlink(7)'s flags of an address of `eth0`'s: IFA_F_PERMANENT and the
+/// rest, of which if_inet6 has the first eight.
+pub fn address_flags(own: &Own, now: u64) -> u32 {
+    use config_rows::*;
+    let is = |on: bool, flag: u8| if on { u32::from(flag) } else { 0 };
+    is(own.valid_until == own6::FOREVER, IFA_F_PERMANENT)
+        | is(own.deprecated(now), IFA_F_DEPRECATED)
+        | is(matches!(own.origin, own6::Origin::Temporary { .. }), IFA_F_TEMPORARY)
+        | is(!own.checked, IFA_F_NODAD)
+        | is(own.status != Status::Valid, IFA_F_TENTATIVE)
+        | is(own.status == Status::Duplicate, IFA_F_DADFAILED)
 }
 
 /// /proc/net/if_inet6 (proc_pid_net(5)), for interfaces with these names.
@@ -846,23 +963,16 @@ pub fn if_inet6(loopback: &str, ethernet: &str, loopback_up: bool) -> Result<Str
     }
     let now = now_ms();
     for own in own().iter().flatten() {
-        let lasting = own.valid_until == own6::FOREVER;
         config_rows::if_inet6_row(&mut out, &Inet6Row {
             addr: own.addr,
             index: Link::Ethernet.index(),
-            prefix: own6::PREFIX,
+            prefix: own.prefix,
             scope: match own.addr {
                 addr if ipv6::is_link_local(&addr) => config_rows::SCOPE_LINK,
                 addr if own6::is_site_local(&addr) => config_rows::SCOPE_SITE,
                 _ => config_rows::SCOPE_GLOBAL,
             },
-            flags: u8::from(lasting) * config_rows::IFA_F_PERMANENT
-                | u8::from(own.deprecated(now)) * config_rows::IFA_F_DEPRECATED
-                | match own.status {
-                    Status::Valid => 0,
-                    Status::Tentative => config_rows::IFA_F_TENTATIVE,
-                    Status::Duplicate => config_rows::IFA_F_TENTATIVE | config_rows::IFA_F_DADFAILED,
-                },
+            flags: address_flags(own, now) as u8,
             device: ethernet,
         })?;
     }

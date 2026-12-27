@@ -63,6 +63,7 @@ mod stdlib;
 mod string;
 mod inet;
 mod netdb;
+mod netif;
 mod regex;
 mod mqueue;
 mod shm;
@@ -2238,14 +2239,11 @@ pub unsafe extern "C" fn dns_resolve(
     ];
 
     match libbreenix::dns::resolve(hostname, dns_server) {
-        Ok(result) => {
-            *result_ip = result.addr[0];
-            *result_ip.add(1) = result.addr[1];
-            *result_ip.add(2) = result.addr[2];
-            *result_ip.add(3) = result.addr[3];
+        Ok(libbreenix::dns::DnsResult { addr: core::net::IpAddr::V4(addr), .. }) => {
+            result_ip.copy_from_nonoverlapping(addr.octets().as_ptr(), 4);
             0
         }
-        Err(_) => -(5), // EIO
+        _ => -(5), // EIO
     }
 }
 

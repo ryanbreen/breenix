@@ -22,6 +22,10 @@ has a guest of about 4112x2516. `start --resolution 2560x1600` names a fixed siz
 cannot be read, as in a login over SSH, or the size is less than 640x512 at `@1` or 1280x1024
 at `@2`, the guest is 2560x1600, which is also what suite boots have.
 
+The window is called `Breenix`, and shares the Mac's clipboard: Command-C and Command-V carry text between
+programs of the two ([shared-clipboard.md](gui/shared-clipboard.md)). A VM in another `BREENIX_DEVVM_DIR` is a
+builder's. Its window is called `Test: VM` and the folder's name, and it leaves the clipboard alone.
+
 Everything lives in `~/Library/Caches/breenix-devvm/aarch64/`, or in
 `BREENIX_DEVVM_DIR` when that is set:
 

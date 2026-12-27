@@ -151,9 +151,10 @@ digits with commas. `ls -l` keeps 24 hours, as Debian's does.
 ## Desktop logins
 
 `/usr/sbin/bdm` is a desktop's one root process. It holds `/dev/seat0` and gives the seat to `greeter` whenever no
-session runs. Assigning the seat takes back the four rights its previous owner held through it
+session runs. Assigning the seat takes back the five rights its previous owner held through it
 (`kernel/src/fs/devfs/seat.rs`): the compositor claim, the display, the input readers it had open (they then read
-end of file), and the sound stream. For a session, bdm
+end of file), the sound stream, and the Mac's clipboard ([shared-clipboard.md](../gui/shared-clipboard.md)).
+For a session, bdm
 checks the account as login does (a strict passwd entry, a shadow line, not expired, and a listed shell), refuses
 root, and gives the seat to the account. It makes `/run/bwm` and `/run/user/<uid>` the account's (0700), and forks
 the session leader. The leader starts a new session, closes the descriptors above the standard three, takes the

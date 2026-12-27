@@ -22,6 +22,7 @@ use crate::socket::object::{
     caller_ucred, socket_from_fd, OptBuf, RecvMsg, SendMsg, Socket, SocketProto, UCred,
 };
 use crate::socket::{control::{Control6, ControlList, PktInfo, PktInfo6}, datagram::MSG_ERRQUEUE};
+use crate::socket::netlink::AF_NETLINK;
 use crate::socket::{icmp, icmp6, opts, tcp::TcpSock, udp::UdpSock, unix::UnixSock};
 
 const AF_UNIX: u16 = 1;
@@ -29,6 +30,8 @@ const AF_INET: u16 = 2;
 const AF_INET6: u16 = 10;
 /// The libc crate's AF_PACKET (packet(7)).
 const AF_PACKET: u16 = 17;
+/// The libc crate's NETLINK_ROUTE, the one protocol of AF_NETLINK's here.
+const NETLINK_ROUTE: i32 = 0;
 /// Linux's AF_MAX (NPROTO): a family at or past it is EAFNOSUPPORT.
 const AF_MAX: i32 = 46;
 const SOCK_STREAM: u16 = 1;
@@ -282,6 +285,16 @@ fn check_kind(family: i32, kind: u16, protocol: i32) -> Result<(u16, u16, u16), 
             let protocol = u16::try_from(protocol).map_err(|_| EINVAL)?;
             Ok((AF_PACKET, kind, protocol))
         }
+        // netlink(7): of either type, which are alike.
+        AF_NETLINK => {
+            if kind != SOCK_RAW && kind != SOCK_DGRAM {
+                return Err(ESOCKTNOSUPPORT);
+            }
+            if protocol != NETLINK_ROUTE {
+                return Err(EPROTONOSUPPORT);
+            }
+            Ok((AF_NETLINK, kind, 0))
+        }
         _ => Err(EAFNOSUPPORT),
     }
 }
@@ -299,6 +312,7 @@ fn create(family: i32, kind: u16, protocol: i32) -> Result<Arc<Socket>, i32> {
             Socket::new(family, SOCK_DGRAM, protocol, SocketProto::Udp(UdpSock::new()?))
         }
         (AF_PACKET, _) => crate::socket::packet::open(kind, protocol),
+        (AF_NETLINK, _) => crate::socket::netlink::open(kind),
         _ => Socket::new(AF_UNIX, kind, 0, SocketProto::Unix(UnixSock::new(kind))),
     }
 }

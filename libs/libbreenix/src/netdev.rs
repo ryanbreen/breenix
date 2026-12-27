@@ -191,6 +191,15 @@ pub fn interface(socket: Fd, request: u64, about: &mut InterfaceRequest) -> Resu
     ioctl(socket, request, about)
 }
 
+/// The index of the interface called `name`, or None if there is none.
+pub fn index(name: &str) -> Option<u32> {
+    use crate::socket::{socket, AF_INET, SOCK_CLOEXEC, SOCK_DGRAM};
+    let fd = crate::types::OwnedFd::new(socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0).ok()?);
+    let mut about = InterfaceRequest::new(name);
+    let known = about.name() == name && interface(fd.fd(), SIOCGIFINDEX, &mut about).is_ok();
+    u32::try_from(about.int()).ok().filter(|_| known)
+}
+
 /// Fill `rows` with the configured addresses; returns how many it holds.
 pub fn configured(socket: Fd, rows: &mut [InterfaceRequest]) -> Result<usize, Error> {
     let size = core::mem::size_of::<InterfaceRequest>();

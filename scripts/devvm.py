@@ -470,13 +470,18 @@ def start(vm, display=True, collab_port=None, resolution=None, collab_asked=True
     Unless somebody asked for that port, the VM starts without it when it is taken, and start says so.
 
     Its window shows a guest of that resolution, or else of the one that fills the screen. If the
-    screen cannot be read, the guest has its own 2560x1600."""
+    screen cannot be read, the guest has its own 2560x1600. The window of the default VM says
+    Breenix, and Command C and V go across its edge (docs/gui/shared-clipboard.md)."""
     command = [LAUNCHER, 'qemu', 'boot', '--run-dir', vm.run.resolve(), '--mode', 'desktop',
                '--memory-mib', str(MEMORY_MIB), '--ssh-port', str(vm.port)]
     if not display:
         command.append('--no-display')
-    elif resolution := resolution or mac_screen.window_resolution():
-        command += ['--resolution', resolution]
+    else:
+        # The machine somebody works on. Any other is a builder's, which leaves the Mac's clipboard alone.
+        command += (['--title', 'Breenix', '--share-clipboard'] if vm.base == default_base() else
+                    ['--title', 'Test: VM ' + re.sub(r'[^\w.-]', '-', vm.base.name, flags=re.ASCII)])
+        if resolution := resolution or mac_screen.window_resolution():
+            command += ['--resolution', resolution]
     if collab_port is not None:
         if not 1 <= collab_port <= 65535:
             raise ValueError('--collab-host needs a port from 1 to 65535')

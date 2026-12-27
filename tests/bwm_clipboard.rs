@@ -1,4 +1,5 @@
 #[path = "../userspace/programs/src/bwm/clipboard.rs"]
+#[allow(dead_code)]
 mod clipboard;
 
 use clipboard::{Decoder, Request, Store, MAX_PAYLOAD};

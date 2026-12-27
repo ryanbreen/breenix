@@ -177,7 +177,8 @@ pub fn poll_fd(fd_entry: &FileDescriptor, events: i16) -> i16 {
                         revents |= events & events::POLLIN;
                     }
                 }
-                DeviceType::InputEvents | DeviceType::Uinput | DeviceType::Ufs | DeviceType::Sound => {}
+                DeviceType::InputEvents | DeviceType::Uinput | DeviceType::Ufs | DeviceType::Sound
+                | DeviceType::HostClipboard => {}
                 DeviceType::Seat | DeviceType::LoopControl => {} // Only its ioctl.
                 DeviceType::Disk(_) | DeviceType::Partition(..) | DeviceType::Loop(_) => {} // Open as a `DiskFile`.
                 DeviceType::Ptmx => {} // Never an open descriptor: open gives a master.

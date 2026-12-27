@@ -50,7 +50,7 @@ else:
         cmd+=['-device',f'virtio-blk-device,drive={name}','-drive',f'if=none,id={name},format=raw,'+('readonly=on,' if ro else '')+f'file={out}/{name}.img']
     cmd+=['-device','virtio-net-device,netdev=net0','-netdev','user,id=net0','-serial',f'file:{serial}']
     profile='tcg-cortex-a72'; cpus='4'; deadline=90
-cmd+=['-display','cocoa','-no-reboot','-trace',f'enable=virtio_blk_handle_write,file={trace}']
+cmd+=['-name',f'Test: ext2 acceptance on {arch}','-display','cocoa','-no-reboot','-trace',f'enable=virtio_blk_handle_write,file={trace}']
 (out/'command.json').write_text(json.dumps(cmd,indent=2))
 serial.touch(); user.touch()
 started=int(time.time()); identifier=time.strftime('%Y%m%dT%H%M%SZ',time.gmtime())+'-ext2-'+arch+'-'+leg

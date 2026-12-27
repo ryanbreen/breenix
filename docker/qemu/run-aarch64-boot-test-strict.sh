@@ -1062,7 +1062,7 @@ run_single_test() {
         -M virt,gic-version=3 -cpu cortex-a72 -m 512 -smp 4 \
         -kernel "$KERNEL" \
         -qmp unix:"$QMP_SOCK",server=on,wait=off \
-        -display "${BREENIX_QEMU_DISPLAY:-none}" -no-reboot \
+        -name "Test: strict boot" -display "${BREENIX_QEMU_DISPLAY:-none}" -no-reboot \
         -device virtio-gpu-device \
         -device virtio-keyboard-device \
         -device virtio-tablet-device \

@@ -2894,7 +2894,7 @@ fn res_gateway_dns_query() -> CaseResult {
         if fields.next()? != "nameserver" { return None; }
         fields.next()?.parse::<std::net::Ipv4Addr>().ok()
     }).ok_or("/etc/resolv.conf has no IPv4 nameserver")?;
-    let answer = libbreenix::dns::resolve_all("example.com", server.octets())
+    let answer = libbreenix::dns::resolve_all("example.com", (server, 53).into(), libbreenix::dns::Families::V4)
         .map_err(|e| format!("DNS query to {server}:53 failed: {e:?}"))?;
     check(answer.len != 0, "the DNS reply for example.com carries no A record")
 }

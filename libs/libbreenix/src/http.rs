@@ -18,9 +18,11 @@
 //! }
 //! ```
 
-use crate::dns::{resolve_auto, DnsError, DnsResult};
+use core::net::{IpAddr, Ipv6Addr, SocketAddr};
+
+use crate::dns::{lookup_auto, DnsError};
 use crate::error::Error;
-use crate::socket::{connect_inet, recv, send, socket, AF_INET, SOCK_STREAM, SockAddrIn};
+use crate::socket::{recv, send, TcpStream};
 use crate::syscall::{nr, raw};
 #[cfg(feature = "std")]
 use crate::time::now_monotonic;
@@ -190,7 +192,8 @@ fn parse_url(url: &str) -> Result<ParsedUrl<'_>, HttpError> {
     };
 
     // Check for port
-    let (host, port) = match host_port.rfind(':') {
+    let bracket = host_port.rfind(']').unwrap_or(0);
+    let (host, port) = match host_port.rfind(':').filter(|at| *at > bracket) {
         Some(idx) => {
             let port_str = &host_port[idx + 1..];
             let port = parse_port(port_str).ok_or(HttpError::InvalidUrl)?;
@@ -712,12 +715,27 @@ fn http_elapsed_ms(start: &Timespec) -> u64 {
     now_ms.saturating_sub(start_ms)
 }
 
-/// Numeric IPv4 URL hosts identify the peer directly; names use resolver policy.
-fn resolve_multi(hostname: &str) -> Result<DnsResult, HttpError> {
-    if let Ok(address) = hostname.parse::<core::net::Ipv4Addr>() {
-        return Ok(DnsResult { addr: address.octets(), ttl: 0 });
+/// The peer that a numeric URL host names: an IPv4 address, or an IPv6 one in
+/// brackets (RFC 3986 section 3.2.2).
+fn numeric_host(host: &str) -> Option<IpAddr> {
+    match host.strip_prefix('[').and_then(|host| host.strip_suffix(']')) {
+        Some(inner) => inner.parse::<Ipv6Addr>().ok().map(IpAddr::V6),
+        None => host.parse().ok().map(IpAddr::V4),
     }
-    resolve_auto(hostname).map_err(HttpError::DnsError)
+}
+
+/// Connect to `host`. A name's addresses are tried one by one, in the
+/// resolver's order.
+fn connect(host: &str, port: u16) -> Result<TcpStream, HttpError> {
+    let connect = |addr| TcpStream::connect(&SocketAddr::new(addr, port)).ok();
+    let stream = match numeric_host(host) {
+        Some(addr) => connect(addr),
+        None => {
+            let found = lookup_auto(host).map_err(HttpError::DnsError)?;
+            found.addresses().iter().find_map(|answer| connect(answer.addr))
+        }
+    };
+    stream.ok_or(HttpError::ConnectError)
 }
 
 // ============================================================================
@@ -748,36 +766,21 @@ pub fn http_request(
             parsed.host, parsed.port, parsed.path, parsed.is_tls);
     }
 
-    // Resolve hostname to IP
     #[cfg(feature = "std")]
     let request_start = now_monotonic().unwrap_or(Timespec { tv_sec: 0, tv_nsec: 0 });
-    #[cfg(feature = "std")]
-    if verbose { eprint!("* Resolving {}...\n", parsed.host); }
-    let dns_result = resolve_multi(parsed.host)?;
-    let ip = dns_result.addr;
-    #[cfg(feature = "std")]
-    {
-        let dns_ms = http_elapsed_ms(&request_start);
-        eprint!("[http] DNS resolved {}.{}.{}.{} ({}ms)\n", ip[0], ip[1], ip[2], ip[3], dns_ms);
-    }
-
-    // Create TCP socket
-    #[cfg(feature = "std")]
-    if verbose { eprint!("* Creating TCP socket...\n"); }
-    let fd = socket(AF_INET, SOCK_STREAM, 0).map_err(|_| HttpError::SocketError)?;
-
-    // Connect to server
+    // Resolve the name, and connect to the server
     #[cfg(feature = "std")]
     let connect_start = now_monotonic().unwrap_or(Timespec { tv_sec: 0, tv_nsec: 0 });
     #[cfg(feature = "std")]
-    if verbose { eprint!("* Connecting to port {}...\n", parsed.port); }
-    let server_addr = SockAddrIn::new(ip, parsed.port);
-    if let Err(_e) = connect_inet(fd, &server_addr) {
-        #[cfg(feature = "std")]
-        eprint!("[http] TCP connect FAILED ({}ms)\n", http_elapsed_ms(&connect_start));
-        close_fd(fd);
-        return Err(HttpError::ConnectError);
-    }
+    if verbose { eprint!("* Connecting to {} port {}...\n", parsed.host, parsed.port); }
+    let fd = match connect(parsed.host, parsed.port) {
+        Ok(stream) => stream.into_raw_fd(),
+        Err(e) => {
+            #[cfg(feature = "std")]
+            eprint!("[http] TCP connect FAILED: {e:?} ({}ms)\n", http_elapsed_ms(&connect_start));
+            return Err(e);
+        }
+    };
     if crate::socket::start_recv_deadline().is_err() {
         close_fd(fd);
         return Err(HttpError::RecvError);
@@ -995,12 +998,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ipv4_url_host_uses_literal_address() {
-        let url = parse_url("http://192.0.2.10:8080/fixture").unwrap();
-        let peer = resolve_multi(url.host).unwrap();
-        assert_eq!(peer.addr, [192, 0, 2, 10]);
-        assert_eq!(peer.ttl, 0);
-        assert_eq!(url.port, 8080);
-        assert_eq!(url.path, "/fixture");
+    fn numeric_url_hosts_are_addresses() {
+        for (text, addr, port) in [
+            ("http://192.0.2.10:8080/fixture", "192.0.2.10", 8080),
+            ("http://[2001:db8::1]:8080/fixture", "2001:db8::1", 8080),
+            ("http://[2001:db8::1]/fixture", "2001:db8::1", HTTP_PORT),
+        ] {
+            let url = parse_url(text).unwrap();
+            assert_eq!(numeric_host(url.host), addr.parse().ok());
+            assert_eq!((url.port, url.path), (port, "/fixture"));
+        }
+        assert_eq!(numeric_host("2001:db8::1"), None);
+        assert_eq!(numeric_host("[192.0.2.10]"), None);
     }
 }

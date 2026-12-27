@@ -1,6 +1,8 @@
 #[path = "../userspace/programs/src/bwm/clipboard.rs"]
+#[allow(dead_code)]
 mod clipboard;
 #[path = "../userspace/programs/src/bwm/clipboard_server.rs"]
+#[allow(dead_code)]
 mod clipboard_server;
 
 use clipboard::Store;

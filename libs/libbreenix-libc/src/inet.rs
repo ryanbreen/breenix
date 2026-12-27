@@ -1,8 +1,11 @@
 //! Address conversion written from the POSIX interface and RFC 3493.
 
+use core::fmt::{self, Write};
+use core::net::Ipv6Addr;
 use libbreenix::errno::Errno;
 
 pub(crate) const AF_INET: i32 = 2;
+pub(crate) const AF_INET6: i32 = 10;
 
 /// Strict dotted decimal: four octets, no whitespace, signs, or octal forms.
 pub(crate) fn parse_ipv4(text: &[u8]) -> Option<[u8; 4]> {
@@ -125,19 +128,52 @@ pub(crate) unsafe fn c_bytes<'a>(ptr: *const u8, max: usize) -> Option<&'a [u8]>
     None
 }
 
+/// Text that fills an array and does not go past it.
+pub(crate) struct Text<const N: usize> {
+    bytes: [u8; N],
+    len: usize,
+}
+impl<const N: usize> Text<N> {
+    pub(crate) fn of(what: impl fmt::Display) -> Option<Self> {
+        let mut text = Self { bytes: [0; N], len: 0 };
+        write!(text, "{what}").ok().map(|()| text)
+    }
+    pub(crate) fn text(&self) -> &[u8] {
+        &self.bytes[..self.len]
+    }
+}
+impl<const N: usize> Write for Text<N> {
+    fn write_str(&mut self, more: &str) -> fmt::Result {
+        let free = self.bytes.get_mut(self.len..self.len + more.len()).ok_or(fmt::Error)?;
+        free.copy_from_slice(more.as_bytes());
+        self.len += more.len();
+        Ok(())
+    }
+}
+/// The longest IPv6 address as text (INET6_ADDRSTRLEN without its end).
+pub(crate) const INET6_TEXT: usize = 45;
+
+pub(crate) fn parse_ipv6(text: &[u8]) -> Option<[u8; 16]> {
+    let addr: Ipv6Addr = core::str::from_utf8(text).ok()?.parse().ok()?;
+    Some(addr.octets())
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn inet_pton(family: i32, src: *const u8, dst: *mut u8) -> i32 {
-    if family != AF_INET {
-        *crate::__errno_location() = Errno::EAFNOSUPPORT as i32;
-        return -1;
+    match family {
+        AF_INET => match c_bytes(src, 15).and_then(parse_ipv4) {
+            Some(addr) => dst.copy_from_nonoverlapping(addr.as_ptr(), 4),
+            None => return 0,
+        },
+        AF_INET6 => match c_bytes(src, INET6_TEXT).and_then(parse_ipv6) {
+            Some(addr) => dst.copy_from_nonoverlapping(addr.as_ptr(), 16),
+            None => return 0,
+        },
+        _ => {
+            *crate::__errno_location() = Errno::EAFNOSUPPORT as i32;
+            return -1;
+        }
     }
-    let Some(text) = c_bytes(src, 15) else {
-        return 0;
-    };
-    let Some(addr) = parse_ipv4(text) else {
-        return 0;
-    };
-    core::ptr::copy_nonoverlapping(addr.as_ptr(), dst, 4);
     1
 }
 
@@ -148,17 +184,20 @@ pub unsafe extern "C" fn inet_ntop(
     dst: *mut u8,
     size: u32,
 ) -> *const u8 {
-    if family != AF_INET {
-        *crate::__errno_location() = Errno::EAFNOSUPPORT as i32;
-        return core::ptr::null();
-    }
-    let mut text = [0; 16];
-    let n = format_ipv4(core::ptr::read_unaligned(src as *const [u8; 4]), &mut text);
-    if size as usize <= n {
+    let text = match family {
+        AF_INET => Text::<INET6_TEXT>::of(core::net::Ipv4Addr::from(*src.cast::<[u8; 4]>())),
+        AF_INET6 => Text::of(Ipv6Addr::from(*src.cast::<[u8; 16]>())),
+        _ => {
+            *crate::__errno_location() = Errno::EAFNOSUPPORT as i32;
+            return core::ptr::null();
+        }
+    };
+    let Some(text) = text.filter(|text| text.len < size as usize) else {
         *crate::__errno_location() = Errno::ENOSPC as i32;
         return core::ptr::null();
-    }
-    core::ptr::copy_nonoverlapping(text.as_ptr(), dst, n + 1);
+    };
+    dst.copy_from_nonoverlapping(text.bytes.as_ptr(), text.len);
+    *dst.add(text.len) = 0;
     dst
 }
 

@@ -8,6 +8,7 @@ pub mod control;
 pub mod datagram;
 pub mod icmp;
 pub mod icmp6;
+pub mod netlink;
 pub mod object;
 pub mod opts;
 pub mod owner;

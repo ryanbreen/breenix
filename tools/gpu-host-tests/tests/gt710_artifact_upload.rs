@@ -63,7 +63,7 @@ pub mod time {
 
 pub mod dns {
     pub struct Address {
-        pub addr: [u8; 4],
+        pub addr: std::net::IpAddr,
     }
 
     pub fn resolve_auto(_: &str) -> Result<Address, ()> {
@@ -109,14 +109,11 @@ pub mod io {
 static TRANSMITTED: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 
 pub mod socket {
-    pub const AF_INET: u32 = 2;
+    const AF_INET: u32 = 2;
     pub const SOCK_STREAM: u32 = 1;
-    pub struct SockAddrIn([u8; 4], u16);
 
-    impl SockAddrIn {
-        pub fn new(ip: [u8; 4], port: u16) -> Self {
-            Self(ip, port)
-        }
+    pub fn family(_: &std::net::SocketAddr) -> u32 {
+        AF_INET
     }
 
     pub fn socket(domain: u32, kind: u32, protocol: u32) -> Result<i32, ()> {
@@ -124,8 +121,8 @@ pub mod socket {
         Ok(1)
     }
 
-    pub fn connect_inet(fd: i32, address: &SockAddrIn) -> Result<(), ()> {
-        assert_eq!((fd, address.0, address.1), (1, [192, 0, 2, 1], 8000));
+    pub fn connect(fd: i32, address: &std::net::SocketAddr) -> Result<(), ()> {
+        assert_eq!((fd, *address), (1, ([192, 0, 2, 1], 8000).into()));
         Ok(())
     }
 

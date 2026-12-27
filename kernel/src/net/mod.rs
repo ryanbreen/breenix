@@ -37,10 +37,12 @@ pub mod loopback_pump_window;
 mod nd_timer;
 mod ndisc;
 pub mod netdevice;
+pub mod netlink;
 mod own6;
 pub(crate) mod packet;
 pub mod pmtu;
 mod router6;
+pub mod rtnetlink;
 mod rx_claim;
 mod rx_poll;
 

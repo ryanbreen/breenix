@@ -114,16 +114,17 @@ pub(super) fn transfer(data: &[u8], suffix: &str) -> Result<(), String> {
         if std::fs::read_to_string("/proc/net/pnp").is_ok_and(|s|s.lines().any(|l|l.starts_with("bootserver "))) {break;}
         time::sleep_ms(100).map_err(|_|"native lease wait")?;
     }
-    let ip=match host.parse::<std::net::Ipv4Addr>() {
-        Ok(address)=>address.octets(),
+    let ip=match host.parse::<std::net::IpAddr>() {
+        Ok(address)=>address,
         Err(_)=>dns::resolve_auto(host).map_err(|_|"native upload resolution")?.addr,
     };
     breenix_suite::suite::evidence_reserve(body.len())?;
-    let fd=socket::socket(socket::AF_INET,socket::SOCK_STREAM,0).map_err(|_|"native upload socket")?;
+    let peer=std::net::SocketAddr::new(ip,port);
+    let fd=socket::socket(socket::family(&peer),socket::SOCK_STREAM,0).map_err(|_|"native upload socket")?;
     let wire_digest=if reference.is_some() { sha256(body) } else { data_digest };
     let digest:String=wire_digest.iter().map(|b|format!("{b:02x}")).collect();
     let result=(|| {
-        socket::connect_inet(fd,&socket::SockAddrIn::new(ip,port)).map_err(|_|"native upload connect")?;
+        socket::connect(fd,&peer).map_err(|_|"native upload connect")?;
         let reference_header=if reference.is_some() { "X-Breenix-Picture-Reference: 1\r\n" } else { "" };
         let header=format!("PUT /{} HTTP/1.1\r\nHost: {}\r\nContent-Length: {}\r\nX-Content-SHA256: {}\r\n{}Connection: close\r\n\r\n",path,authority,body.len(),digest,reference_header);
         for bytes in [header.as_bytes(),body] {
