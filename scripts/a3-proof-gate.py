@@ -32,7 +32,7 @@ ACCEPTED_BUNDLES = {
     '10.0.12-utm-4d73aaf0-b10': 'aef7d625a034aca3f155879cb255c396ec4c9539ec81306d29e20af10190c4c9',
     '10.0.12-utm-4d73aaf0-b11': 'a292e7cccc1767659facb869b7620d78022babd8acf64abaff5a693e7a5147f1',
     '10.0.12-utm-4d73aaf0-b12': '8483f6ed236804758a11b3296ec11b037c88948f555440d9b71e83e2abba2a71',
-    '10.0.12-utm-4d73aaf0-b13': 'adc328914a2a360d09f6002071ceb1e0a2892fdaa0e7bf943bb94e7520750ec3',
+    '10.0.12-utm-4d73aaf0-b13': '546e7d501b232a71f646ab4d1b4c8d9018397fa103c9856864477f3fcdd9d66d',
 }
 SUITE_LABELS = ('wm-elapsed', 'supervisor-restart', 'first-composite', 'positive-click',
                 'click-release', 'reap', 'latency-median', 'latency-max',

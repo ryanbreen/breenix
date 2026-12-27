@@ -38,7 +38,7 @@ set -euo pipefail
 
 UTM_COMMIT=4d73aaf0d284f1c22e3e1c1072e729988e134268
 QEMU_REPO=https://github.com/ryanbreen/breenix-qemu.git
-QEMU_COMMIT=09e25f306cb67baadc690854e4e6b3c9f497437d
+QEMU_COMMIT=c98463ad4b59669a11cbeaedc8837386ebe5818b
 SPICE_PROTOCOL_URL=https://www.spice-space.org/download/releases/spice-protocol-0.14.4.tar.xz
 SPICE_PROTOCOL_SHA256=04ffba610d9fd441cfc47dfaa135d70096e60b1046d2119d8db2f8ea0d17d912
 SPICE_SERVER_URL=https://www.spice-space.org/download/releases/spice-server/spice-0.14.3.tar.bz2

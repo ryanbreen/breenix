@@ -9,7 +9,7 @@ class QemuForkSource(unittest.TestCase):
     def test_recipe_fetches_the_fork_without_in_tree_qemu_patches(self):
         recipe = (ROOT / 'scripts/build-qemu-gl.sh').read_text()
         self.assertIn('QEMU_REPO=https://github.com/ryanbreen/breenix-qemu.git', recipe)
-        self.assertRegex(recipe, r'(?m)^QEMU_COMMIT=09e25f306cb67baadc690854e4e6b3c9f497437d$')
+        self.assertRegex(recipe, r'(?m)^QEMU_COMMIT=c98463ad4b59669a11cbeaedc8837386ebe5818b$')
         self.assertIn('git_pin "$QEMU_REPO" "$QEMU_COMMIT" "$QEMU_DIR"', recipe)
         self.assertIn('qemu $QEMU_REPO $QEMU_COMMIT', recipe)
         self.assertFalse(list((ROOT / 'scripts/qemu-gl').glob('*.patch')),
