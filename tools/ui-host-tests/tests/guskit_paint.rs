@@ -288,8 +288,19 @@ mod jiggle {
     impl Jiggle {
         pub fn kinds(&self) -> impl Iterator<Item = Kind> { std::iter::empty() }
         pub fn prepare(&mut self, _: &mut Living) -> Result<(), String> { Ok(()) }
-        pub fn draw(&self, _: &mut Surface, _: Point) { assert!(self.region.is_none()) }
+        pub fn draw(&self, _: &mut Surface, _: Clip, _: Point) { assert!(self.region.is_none()) }
         pub fn draw_drops(&self, _: &mut Surface, _: &View, _: std::time::Instant, _: impl Fn(u8) -> Color) {}
+    }
+}
+/// And nothing flows.
+mod slosh {
+    use super::{living::{Kind, Living}, screen::Screen, view::View, Clip, Point, Surface};
+    #[derive(Default)]
+    pub struct Slosh;
+    impl Slosh {
+        pub fn flows(&self, _: Kind, _: u8) -> bool { false }
+        pub fn prepare(&mut self, _: &mut Living, _: &Screen, _: &View) -> Result<(), String> { Ok(()) }
+        pub fn draw(&self, _: &mut Surface, _: Kind, _: &[Clip], _: Point) -> bool { false }
     }
 }
 fn draw_label(
@@ -347,6 +358,7 @@ struct App {
     texture: u8,
     living: living::Living,
     jiggle: jiggle::Jiggle,
+    slosh: slosh::Slosh,
     stroke: Option<Vec<Point>>,
     text: Option<Text>,
     faces: text::Faces,
@@ -387,6 +399,7 @@ impl App {
             texture: 0,
             living: living::Living::default(),
             jiggle: jiggle::Jiggle::default(),
+            slosh: slosh::Slosh,
             stroke: None,
             text: None,
             faces: text::Faces,
@@ -468,6 +481,25 @@ fn finished(app: &App) -> Canvas {
     part(&done)
 }
 
+/// A dot that comes to the next cell in one frame is gone from the one before, although the picture of it has not all that
+/// the two cells show together.
+#[test]
+fn a_dot_that_moves_leaves_nothing_behind() {
+    use canvas::shape::Style;
+    for (from, by) in [((44, 44), (48, 0)), ((44, 44), (0, 48)), ((100, 60), (-60, 0)), ((300, 200), (70, 40))] {
+        let mut image = Drawing::default();
+        for op in collab::stroke(1, 1, Style::Outline, Paint::plain([20, 60, 220]), &[from]) { image.act_alone(&op); }
+        let dot = image.shows(from, 0).unwrap();
+        let mut app = App::new(image);
+        let mut kept = window();
+        render(&mut kept, &mut app);
+        app.hands = vec![(dot, app.image.thing(dot).unwrap().moved(by))];
+        app.damage = Some(app.view.window);
+        render(&mut kept, &mut app);
+        app.image.act_alone(&DrawOp::Change { thing: dot, change: Change::Place { to: app.hands[0].1.place(), shift: by } });
+        assert_canvas(&kept, &app, &part(&app.image));
+    }
+}
 /// A selected thing in hand shows as it will be, and a frame that redraws only what the hand changed shows all of it:
 /// what the thing leaves, what it covers now, what moves in it, and the marks round it.
 #[test]
@@ -506,6 +538,50 @@ fn a_thing_in_hand_and_its_marks_redraw_what_they_cover() {
             assert!(kept.pixels == whole.pixels, "{percent}%, step {step}: a frame that redraws {:?} misses a change", app.damage);
             assert!(plain != kept.pixels, "{percent}%, step {step}: nothing shows");
             plain.clone_from(&kept.pixels);
+        }
+    }
+}
+
+/// A text keeps its pixels on the graphics card while it moves, and is made in each size while it is resized. In every step
+/// the window shows it as at first sight, alone and with something over and under it, plain, with slime, and with lava, and
+/// at rest exactly as it is once it is let go.
+#[test]
+fn a_text_in_hand_shows_as_at_first_sight() {
+    use canvas::shape::Style;
+    let levels: Vec<u8> = (0..90).flat_map(|y| (0..330).map(move |x| match (x * 3 + y) % 101 { n @ 0..15 => n as u8, 15..38 => 15, n @ 38..53 => 53 - n as u8, _ => 0 })).collect();
+    for (texture, among, percent) in [(0, false, 100.0), (0, true, 100.0), (10, false, 100.0), (9, true, 230.0), (0, true, 40.0), (10, true, 40.0), (0, false, 24.0)] {
+        let mut image = Drawing::default();
+        let rect = |at: Point, color: [u8; 3]| collab::stroke(3, 1, Style::Filled, Paint::plain(color), &[at, (at.0 + 70, at.1 + 50)]);
+        if among { for op in rect((90, 50), [230, 200, 60]) { image.act_alone(&op); } }
+        image.act_alone(&DrawOp::Letters { gesture: 1, part: 0, paint: Paint { texture, color: [40, 90, 210] }.into(), area: Area::new(20, 40, 330, 90), coverage: libcollab::coverage::pack(&levels).into() });
+        if among { for op in rect((200, 80), [180, 60, 60]) { image.act_alone(&op); } }
+        let text = image.around((21, 41)).unwrap();
+        let mut app = App::new(image);
+        app.tool = SELECT;
+        app.view.show((200, 100), percent);
+        app.select.id = Some(text);
+        let mut kept = window();
+        render(&mut kept, &mut app);
+        for step in 1..14 {
+            let before = app.marks_bounds();
+            let thing = app.image.thing(text).unwrap();
+            let grip = if (6..10).contains(&step) { select::Grip::Pull(1, 1) } else { select::Grip::Move };
+            let change = select::moved(thing, grip, (step * 29 - 90, step * 13 - 40), false);
+            app.hands = vec![(text, thing.changed(&change).unwrap())];
+            // In the middle of a drag the graphics card runs out of room.
+            if among && step == 3 { app.screen = app.screen.again(); }
+            app.damage = Some(before.into_iter().chain(app.marks_bounds()).reduce(union).unwrap());
+            render(&mut kept, &mut app);
+            let whole = from_scratch(&mut app);
+            assert!(kept.pixels == whole.pixels, "texture {texture}, {among}, {percent}%, step {step}");
+            if step != 9 && step != 13 { continue; }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            render(&mut kept, &mut app);
+            // Let go: that is the drawing now.
+            app.image.act_alone(&DrawOp::Change { thing: text, change });
+            app.hands.clear();
+            let whole = from_scratch(&mut app);
+            assert!(kept.pixels == whole.pixels, "texture {texture}, {among}, {percent}%, step {step}: at rest");
         }
     }
 }

@@ -73,7 +73,7 @@ impl Tabs {
 }
 fn at_home(path: &Path) -> PathBuf { std::fs::canonicalize(path).unwrap_or_else(|_| path.into()) }
 /// A drawing's name without the ending of its file.
-pub fn stem(name: &str) -> &str { name.strip_suffix(".png").or(name.strip_suffix(".bmp")).unwrap_or(name) }
+pub fn stem(name: &str) -> &str { name.rsplit_once('.').filter(|(stem, ending)| !stem.is_empty() && ["gus", "png", "bmp"].iter().any(|e| ending.eq_ignore_ascii_case(e))).map_or(name, |(stem, _)| stem) }
 fn file_name(file: Option<&Path>) -> Option<String> { file.and_then(Path::file_name).map(|name| super::group::plain(&name.to_string_lossy())) }
 
 impl App {
@@ -203,7 +203,7 @@ impl App {
     fn come_to_front(&mut self) {
         // The window can have another size by now.
         self.view.set_window(part_of(self.layout.view));
-        (self.travel, self.jiggle, self.progress) = Default::default();
+        (self.travel, self.jiggle, self.slosh, self.progress) = Default::default();
         self.hands = Vec::new();
         self.cursors = self.fresh_cursors();
         self.screen.turn();

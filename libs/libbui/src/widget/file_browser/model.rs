@@ -42,7 +42,7 @@ impl Entry {
             _ => &b""[..],
         };
         let is = |list: &[&[u8]]| list.iter().any(|e| ext.eq_ignore_ascii_case(e));
-        if is(&[b"png", b"jpg", b"jpeg", b"gif", b"bmp", b"ppm", b"pgm", b"qoi", b"webp", b"tga", b"ico", b"svg"]) {
+        if is(&[b"gus", b"png", b"jpg", b"jpeg", b"gif", b"bmp", b"ppm", b"pgm", b"qoi", b"webp", b"tga", b"ico", b"svg"]) {
             Kind::Image
         } else if is(&[
             b"txt", b"md", b"rs", b"c", b"h", b"cc", b"cpp", b"hpp", b"py", b"sh", b"json", b"toml",

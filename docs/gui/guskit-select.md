@@ -27,16 +27,32 @@ at which some of it shows, where a press finds it again. What was erased stays e
 A thing moves as it looks. What was poured into it with Fill goes with it, and what was erased from it stays erased.
 It keeps its place in the order: what lay over it still does, and what lay under it shows again. A larger shape gets more
 of its texture, with pixels of the same size, and the line round it stays as thick as it was. A shape can become as large as
-the canvas is, and at the edge of the window the view goes on with the hand. Slime and lava keep
-moving during the drag. A resize is always reckoned from what was drawn, so resizing back and forth loses nothing. A dot
+the canvas is, and at the edge of the window the view goes on with the hand. A resize is always reckoned from what was drawn, so resizing back and forth loses nothing. A dot
 of the pen is as large as the pen, and so another size makes it larger or smaller about its middle.
+
+## Slime and lava in a thing
+
+The outline goes exactly with the hand, and what is inside has weight. Move a thing with slime in it, and the slime stays
+behind, runs up against the far side, and sloshes back. Pull an edge out, and it streams into the new room, thin and
+bright at first. Push an edge in, and it bunches up there. Once the hand lets go it sloshes on, less each time, for three to
+four seconds. Lava is heavier: it cracks open and glows where it is stretched, crowds its crust where it is
+pushed together, and rests in about one. Both are heard while they do ([Sounds in Gus Kit](guskit-sounds.md)).
+
+It is only for the eye. The drawing has the thing as the hand made it from the first moment, so a file, an Undo, and a
+session know nothing of the flow. Each side of a session finds it from the things that somebody holds, and
+sees it whoever drags.
+
+`guskit/slosh.rs` does it, on the masses that [Pull](guskit-jiggle.md#how-it-works) has too, with the outline as walls:
+what lies at a wall goes along with it and can slide on it, but not leave. The window fills just the pixels that the thing
+has of a material with the skin as those masses bend it, and lays the bubbles on it, each as round as ever. At most eight things
+flow at once.
 
 ## What a drawing remembers
 
 `guskit/scene.rs` keeps the things of a drawing in their order. A thing is a recipe: the points it was drawn with, its
 paint, the box it is in now, and marks for what was poured into it and erased from it. It has no pixels of its own but
 the coverage of a text's letters. Places are signed numbers on a drawing that has no size and no edge, and the picture in
-the window is one part of it. So neither a thing, nor an operation of a session, nor the chunk in a file goes by a
+the window is one part of it. So neither a thing, nor an operation of a session, nor a file goes by a
 picture's width and height. What a session takes is decided
 in one place (`DrawOp::valid` in `libs/libcollab/src/wire.rs`): everything on [the endless canvas](guskit-canvas.md).
 
@@ -45,8 +61,15 @@ nothing else is touched. A change of a thing paints again only the things that t
 are found by the boxes round each 64 of them.
 
 While a hand holds something, `guskit/tiles.rs` keeps two pictures for each piece of 32 by 32 pixels that the hand comes to:
-what lies under the thing there, and what lies over it. A frame paints the thing alone between them. Of a text only
-the part that a frame needs is unpacked and brought to its size, once.
+what lies under the thing there, and what lies over it. A frame paints the thing alone between them, and of a shape that gets
+another size only the pieces where it looks otherwise than before.
+
+What is only moved keeps its pixels, so it is painted once, alone, on a surface of its own. Where nothing else lies, the
+graphics card copies it from there, and a move paints nothing again, however large a text is. A text that is resized gets such a picture
+in each size, and shows in that size once all that is seen of it is made. So it is always whole and sharp. From far off, where a pixel of the
+window is several of the drawing, a moving thing goes by whole pixels of the window, and lies exactly where it is once the
+hand has rested for 80 ms. `guskit/written.rs` has a text's letters with an index by place, so that a part of them is found without
+a look at the rest.
 
 Whether there is something to save goes by `Drawing::state`, a SHA-256 of the paper and all things in their order. Two
 drawings with the same pixels can differ: one has a shape that lies hidden behind another.
@@ -66,12 +89,28 @@ Measured with 5,000 strokes (each of five points):
 | | |
 |---|---|
 | A stroke, on the drawing's side | 0.6 µs, with 5,000 strokes below it and with none |
-| In the file | 589 KiB |
+| In the file, before it is packed | 589 KiB |
 | Finding what lies under the pointer | 2.1 µs |
 | One step of a drag | 1.1 ms in the median, 3.2 ms at most |
 | Opening the file | 5 ms |
 
-[The endless canvas](guskit-canvas.md#measured) has the times in a running desktop.
+[The endless canvas](guskit-canvas.md#measured) has the times in a running desktop, and these are a frame's own work there
+while a hand drags, in the median and at most, in a window of 1596 by 908 pixels:
+
+| | Before | Now |
+|---|---|---|
+| Moving a text as large as most of the window | 72 ms, 84 ms, and never whole | 5.9 ms, 13 ms |
+| Resizing it | 1,553 ms, 1,761 ms | 12 ms, 18 ms |
+| Moving a text of many lines | 69 ms, 78 ms, and never whole | 6.4 ms, 15 ms |
+| Resizing it | 3,495 ms, 8,049 ms | 16 ms, 31 ms, with a new size 21 times a second |
+
+And with slime and lava, in one of 1020 by 548, where before nothing flowed:
+
+| | Before | Now |
+|---|---|---|
+| Resizing slime that is most of the window | 11 ms, 20 ms | 10 ms, 18 ms |
+| The same with lava | 14 ms, 21 ms | 14 ms, 29 ms |
+| After the hand let go, slime and lava | 2.3 ms and 0.9 ms | 5.4 ms and 1.0 ms |
 
 ## In a session
 
@@ -94,12 +133,10 @@ and compares the drawings at the end.
 
 ## In a file
 
-A PNG has the whole drawing in a chunk of its own beside the picture, `gkOB`: ancillary, private, and unsafe to copy. Other
-programs show the plain picture. The chunk is one byte for its version, 2, how much smaller the picture is than the
-drawing, a sum of the picture, where the user looked, and the drawing as `guskit/pack.rs` describes it: the color of the paper,
-the things, and their places. `guskit/files.rs` has each byte. Where the paper is as the picture shows it, the chunk does not
-repeat its pixels.
+A drawing's file, `cat.gus`, has the color of the paper and all the things in their order, with their places, as
+`guskit/pack.rs` packs them. [The format of a .gus file](guskit-format.md) has each byte. So everything can be selected again
+when the drawing is opened. An exported PNG is a plain picture, and opens as one thing.
 
-A chunk that is damaged, or that was made for another picture, is ignored, and the picture opens as one thing. So a program
-that changes the picture leaves nothing wrong behind. A BMP has the picture alone. Files of an older Gus Kit open as they
-were.
+A PNG of an older Gus Kit has the drawing in a chunk beside its picture, `gkOB`, and still opens as that drawing. A chunk that is
+damaged, or that was made for another picture, is ignored, and the picture opens as one thing. So a program that changed the
+picture left nothing wrong behind.

@@ -107,8 +107,8 @@ fn scenario(open:bool,save_as:bool) {
     let _guard=TEST.lock().unwrap_or_else(|e|e.into_inner());
     *OBS.lock().unwrap()=Observation::default();
     let dir=std::env::temp_dir().join(format!("guskit-async-{}-{open}-{save_as}",std::process::id()));std::fs::create_dir(&dir).unwrap();
-    let path=dir.join("drawing.png");let image=line();
-    let encoded=files::encode("drawing.png",&image,files::Look{at:(0,0),zoom:256},files::Picture::Whole).unwrap();std::fs::write(&path,&encoded).unwrap();
+    let path=dir.join("drawing.gus");let image=line();
+    let encoded=files::pack(&image,files::Look{at:(0,0),zoom:256}).unwrap();std::fs::write(&path,&encoded).unwrap();
     let expected=image.state();
     let ui=std::thread::spawn(move || {
         let blank=Drawing::default();
@@ -117,7 +117,7 @@ fn scenario(open:bool,save_as:bool) {
         };
         let mut win=Window{handled:0,since_pixel:vec![],font_watcher:FontWatcher,held:0,tree:String::new(),fail:false};
         win.deliver(&[abi::WindowEvent{serial:41}],&mut |_| {
-            if open {app.open_file(path.clone())} else if save_as {let seen=versions::Stat::of(&path).unwrap().seen();app.save_to(Some(path.clone()),Over::Replace(seen),Picture::Whole)} else {app.save()}
+            if open {app.open_file(path.clone())} else if save_as {let seen=versions::Stat::of(&path).unwrap().seen();app.save_to(Some(path.clone()),Over::Replace(seen))} else {app.save()}
             Handled::Redraw
         });
         // A refused presentation must not let pending I/O escape.

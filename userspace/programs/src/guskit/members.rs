@@ -214,7 +214,7 @@ mod tests {
     use std::net::TcpListener;
 
     fn answer(version: u16) -> Vec<u8> {
-        let drawings = vec![Open { id: 1, name: b"fish.png".to_vec() }];
+        let drawings = vec![Open { id: 1, name: b"fish.gus".to_vec() }];
         wire::encode(&Message::Answer { version, key: 9, looks: Looks::Mine(1), drawings }).unwrap()
     }
     fn question() -> Vec<u8> { wire::encode(&Message::Ask { version: VERSION, key: 5, name: b"Alex".to_vec() }).unwrap() }

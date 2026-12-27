@@ -37,18 +37,19 @@ def scene_module():
     return f'extern crate alloc; #[allow(dead_code, unused_imports)] #[path = "{path}"] mod scene; use scene::Drawing;'
 
 
-def stand_ins(source, methods):
-    # These fixtures have no scroll view, picker, text or polygon in hand, kept copies, join on its way, or name for what a save says.
-    saved = re.search(r'const SAVED: &str = ("[^"]*");', source).group(1)
-    still = re.search(r'const SAVED_STILL: &str = ("[^"]*");', source).group(1)
-    methods = methods.replace('SAVED_STILL', still).replace('SAVED', saved)
+def stand_ins(methods):
+    # These fixtures have no scroll view, picker, text or polygon in hand, kept copies, join on its way, or question about a file.
+    asking = (ROOT / 'userspace/programs/src/guskit/asking.rs').read_text()
+    saved = re.search(r'const SAVED: &str = ("[^"]*");', asking).group(1)
+    methods = methods.replace('asking::saved(self.file_at(i), &path)', f'{saved}.to_owned()')
     for left_out in ['self.deselect();', 'if action == UNDO && self.select.put_back() { return; }', 'self.keeper.next_drawing();', 'self.keep();', 'self.close_session();', 'self.picked = false;', 'if !self.place_all() { return; }', 'if self.joining.is_some() && !matches!(action, SAVE | SAVE_AS | QUIT) { return; }', 'if action == UNDO && self.polygon.is_some() { return self.take_back(); }']:
         methods = methods.replace(left_out, '')
-    # Nor do they have a view on the drawing, or one that is too large for a picture.
+    # Nor do they have a view on the drawing, one that is too large for a picture, or a damaged file.
     methods = re.sub(r'\n *let used = image.used\(\);', '', methods)
     methods = re.sub(r'\n *// A drawing opens as its user looked at it.*?\n                }', '', methods, flags=re.S).replace('path, image, look, known', 'path, image, known, ..')
     methods = methods.replace('look: self.look_kept()', 'look: files::Look { at: (0, 0), zoom: 256 }')
-    methods = re.sub(r'(Completion::TooLarge \{) path, over, size \}\) => \{.*?\n            \}', r'\1 .. }) => panic!("too large"),', methods, flags=re.S)
+    methods = re.sub(r'(Completion::(?:TooLarge|Damaged) \{) [a-z, ]* \}\) => \{.*?\n            \}', r'\1 .. }) => panic!("a question"),', methods, flags=re.S)
+    methods = re.sub(r'(Completion::Exported \{) path, still \}\) => .*', r'\1 .. }) => panic!("a picture"),', methods)
     # Nor can another drawing take the place of the one that a question is about.
     methods = methods.replace('if let Some(left) = self.before.take() { return self.save_left(left, path, over, smaller); }', '')
     # Nor is there a user group, whose drawings the window could show.
@@ -66,7 +67,7 @@ def nest_file_module(source):
     def nested(name, source):
         source = source.replace('//!', '//').split('#[cfg(test)]\nmod tests')[0]
         source = source.replace('libbreenix::crypto::sha256::sha256', 'super::sha256::sha256')
-        return f'#[allow(dead_code)] mod {name} {{ use super::libbreenix;\n' + source + '\n}\n'
+        return f'#[allow(dead_code, unused_imports)] mod {name} {{ use super::libbreenix;\n' + source + '\n}\n'
 
     programs = ROOT / 'userspace/programs/src'
     # Only the image formats, which the fixture has beside this, take these from here.
@@ -93,7 +94,7 @@ class AsyncFiles(unittest.TestCase):
         names = ['save', 'save_to', 'open_file', 'file_busy', 'request_file', 'start_file_io', 'poll_file_io', 'apply_drawing_result']
         methods = '\n'.join(item(app, f'    fn {name}(') for name in names if f'    fn {name}(' in app)
         io_module = source('userspace/programs/src/guskit/file_io.rs') if 'mod file_io;' in app else ''
-        methods = stand_ins(app, methods)
+        methods = stand_ins(methods)
         # These are the I/O boundary replacements, including baseline synchronous I/O.
         methods = methods.replace('std::fs::read(&path)', 'blocked_read(&path)')
         io_module = io_module.replace('std::fs::read(&path)', 'crate::check::blocked_read(&path)')

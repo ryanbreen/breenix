@@ -24,8 +24,8 @@ than about twenty windows does not fit, and shows a part. Sizes in the side pane
 and the pointer's circle is as large as what the tool paints there. The handles of Select, the marks, the pointers, the names, and
 the arrows keep their size on the screen.
 
-The view is one's own. It is no part of the drawing, of Undo, of whether there is something to save, or of the picture
-that is saved. Each person in a session has their own.
+The view is one's own. It is no part of the drawing, of Undo, of whether there is something to save, or of an exported
+picture. Each person in a session has their own, and a drawing's file keeps the one of who saved it.
 
 **The farthest place** the view goes to is 8,388,608 pixels from the middle, each way. At true size a wheel turned
 without a stop takes hours to get there. A drawing may reach twice as far, to 16,777,216, so that what is drawn at the
@@ -47,11 +47,11 @@ The search for an edge goes by pieces of 128 by 128 pixels. A piece with nothing
 drawn there is only paper, so where the view is makes no difference. A region of more than 8 million pixels goes on by its
 rows in place of its pixels.
 
-## The picture that is saved
+## The picture that is exported
 
-A picture is exactly the used rectangle: the smallest one that holds everything drawn, with its thickness, and no margin.
-What was wiped out or taken back does not count, and a white shape does. The color of the paper fills what lies between.
-[Saving in Gus Kit](guskit-saving.md) has the rest.
+A drawing's file has all of it, however far it reaches. An exported PNG is exactly the used rectangle: the smallest one that holds
+everything drawn, with its thickness, and no margin. What was wiped out or taken back does not count, and a white shape does.
+The color of the paper fills what lies between. [Saving in Gus Kit](guskit-saving.md) has the rest.
 
 ## How it works
 
@@ -66,6 +66,7 @@ always stays, however large the picture is that it took away.
 |---|---|
 | `view.rs` | The place and the zoom of the view, and how it goes on to the next |
 | `travel.rs` | The wheel, the space bar, the keys, the zoom's buttons, the edge, and the arrow |
+| `written.rs` | The letters of a text, found by their place |
 | `tiles.rs` | The pixels of the drawing in pieces of 128 by 128, made where somebody looks |
 | `screen.rs` | Those pieces on the GPU, and a frame made of them |
 | `progress.rs` | What is still being drawn |
@@ -84,7 +85,9 @@ smaller at once and then sharpens. Slime and lava are drawn under holes in the p
 of the pattern that repeats.
 
 **One surface has all of it.** The pieces lie on one surface of at most 56 MB, because QEMU's graphics card takes none of
-more than 16,384 separate pages. In a window that is so large that it would show more, a square is twice as wide.
+more than 16,384 separate pages. In a window that is so large that it would show more, a square is twice as wide. While a thing is
+moved there is a second one with its picture, as large as the part of it that the window can show. If the card has no room for that, each move
+paints the thing.
 
 ## Measured
 
@@ -109,4 +112,4 @@ Lava shows a new picture 60 times a second at every one of those zooms. A moving
 take 34 to 110 MB of the 192 MB that a program may have.
 
 On the drawing's side alone, a fill that finds its edge round 78 million pixels takes 0.11 s, one that colors the paper
-0.5 ms, and a file of two dots 16,777,216 pixels apart is 84 KiB.
+0.5 ms, and a file of two dots 16,777,216 pixels apart is 6.3 KiB, nearly all of it its small picture.

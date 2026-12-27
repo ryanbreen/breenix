@@ -500,7 +500,7 @@ pub(super) mod tests {
         assert_eq!((alex.status(), alex.status_kind()), ("Sam closed this drawing. This copy is yours, not saved yet", StatusKind::Note));
         assert_eq!(faces(&alex)[0], on("moon (copy)", &["Alex"]));
         alex.action(super::super::SAVE_AS);
-        assert_eq!(alex.picker.take().unwrap().name(), "moon (copy).png");
+        assert_eq!(alex.picker.take().unwrap().name(), "moon (copy).gus");
         alex.action(UNDO);
         assert!(alex.whole().state() != moon && alex.can_undo() == (alex.undo_depth() > 0));
         // The computer of the other goes, and what is behind another tab stays as well.
@@ -543,7 +543,7 @@ pub(super) mod tests {
     /// What this user did on another's drawing just before it closes, and its owner never answers, is kept here.
     #[test]
     fn work_that_the_owner_did_not_answer_is_kept_when_the_drawing_closes() {
-        let dir = std::env::temp_dir().join(format!("guskit-unanswered-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("guskit-unanswered-save-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let (mut alex, mut sam) = two();
         for name in ["fish", "dog", "moon"] { click(&mut alex, name); turns(&mut [&mut alex, &mut sam]); alex.put(line((10, 300), (200, 300))); turns(&mut [&mut alex, &mut sam]); }
@@ -679,14 +679,14 @@ pub(super) mod tests {
         let mut app = alone("Alex", 5);
         app.put(line((5, 5), (50, 60)));
         app.put(line((9, 80), (50, 60)));
-        (app.file, app.clean) = (Some("boat.png".into()), app.whole().state());
+        (app.file, app.clean) = (Some("boat.gus".into()), app.whole().state());
         app.view.show((40, -3000), 50.0);
         let (own, look) = (app.whole().state(), app.sight());
         app.action(NEW);
         (app.tool, app.selected_color) = (3, Some([1, 2, 3]));
         assert_eq!((app.drawing_name(), app.view.percent(), app.undo_depth(), app.file.is_none()), (UNTITLED.into(), 100, 0, true));
         app.turn_to(0);
-        assert_eq!((app.whole().state(), app.sight(), app.undo_depth(), app.drawing_name(), app.dirty()), (own, look, 2, "boat.png".into(), false));
+        assert_eq!((app.whole().state(), app.sight(), app.undo_depth(), app.drawing_name(), app.dirty()), (own, look, 2, "boat.gus".into(), false));
         assert_eq!((app.tool, app.selected_color), (3, Some([1, 2, 3])));
     }
     /// The kernel refuses a longer title, and Gus Kit ends then.
@@ -695,8 +695,8 @@ pub(super) mod tests {
         let most = libbreenix::window::abi::limits::MAX_TITLE;
         let long = "\u{e9}".repeat(MAX_NAME / 2);
         assert_eq!(title_of(&"x".repeat(60), "Sam"), format!("{} (Sam)", "x".repeat(58)));
-        assert_eq!(title_of("a.png", &long[..56]), format!("a.png ({})", &long[..56]));
-        for (drawing, member) in [(&long[..], &long[..]), (&long, "Sam"), ("fish.png", &long), ("", &long)] {
+        assert_eq!(title_of("a.gus", &long[..56]), format!("a.gus ({})", &long[..56]));
+        for (drawing, member) in [(&long[..], &long[..]), (&long, "Sam"), ("fish.gus", &long), ("", &long)] {
             let title = title_of(drawing, member);
             assert!(title.len() <= most && title.len() + 4 > most, "{title}: {}", title.len());
         }

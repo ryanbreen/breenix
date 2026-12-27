@@ -1,6 +1,6 @@
 //! Clean-room RFC 1951 §3.2.4 stored-block writer and RFC 1950 §2 wrapper.
 use alloc::vec::Vec;
-use libimg::{inflate::adler32, work};
+use crate::{inflate::adler32, work};
 use alloc::vec;
 pub fn deflate(input: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(input.len() + input.len().div_ceil(65535) * 5 + 5);
@@ -28,18 +28,18 @@ pub fn zlib_compress(input: &[u8]) -> Vec<u8> {
 
 // RFC 1951 sections 3.1.1, 3.2.5 and 3.2.6. This bounded search targets
 // repeated pixel channels; the stored encoder remains the fallback for noise.
-pub(crate) struct Bits { pub(crate) bytes: Vec<u8>, pending: u32, count: u32 }
+pub struct Bits { pub bytes: Vec<u8>, pending: u32, count: u32 }
 impl Bits {
-    pub(crate) fn new() -> Self { Self { bytes: Vec::new(), pending: 0, count: 0 } }
+    pub fn new() -> Self { Self { bytes: Vec::new(), pending: 0, count: 0 } }
     /// Where it is now, for `reset` to go back there.
-    pub(crate) fn mark(&self) -> (usize, u32, u32) { (self.bytes.len(), self.pending, self.count) }
-    pub(crate) fn reset(&mut self, (length, pending, count): (usize, u32, u32)) {
+    pub fn mark(&self) -> (usize, u32, u32) { (self.bytes.len(), self.pending, self.count) }
+    pub fn reset(&mut self, (length, pending, count): (usize, u32, u32)) {
         self.bytes.truncate(length);
         (self.pending, self.count) = (pending, count);
     }
     /// Go on at the start of a byte.
-    pub(crate) fn align(&mut self) { if self.count > 0 { self.put(0, 8 - self.count); } }
-    pub(crate) fn put(&mut self, value: u32, bits: u32) {
+    pub fn align(&mut self) { if self.count > 0 { self.put(0, 8 - self.count); } }
+    pub fn put(&mut self, value: u32, bits: u32) {
         self.pending |= value << self.count;
         self.count += bits;
         while self.count >= 8 {
@@ -48,7 +48,7 @@ impl Bits {
             self.count -= 8;
         }
     }
-    pub(crate) fn symbol(&mut self, symbol: u32) {
+    pub fn symbol(&mut self, symbol: u32) {
         let (code, bits) = match symbol {
             0..=143 => (0x30 + symbol, 8),
             144..=255 => (0x190 + symbol - 144, 9),
@@ -62,7 +62,7 @@ impl Bits {
         self.bytes
     }
     /// The symbols of some bytes for a block with the fixed trees.
-    pub(crate) fn matches(&mut self, input: &[u8]) {
+    pub fn matches(&mut self, input: &[u8]) {
         const BASE: [usize; 29] = [3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258];
         const EXTRA: [u32; 29] = [0,0,0,0,0,0,0,0,1,1,1,1,2,2,2,2,3,3,3,3,4,4,4,4,5,5,5,5,0];
         let mut at = 0;

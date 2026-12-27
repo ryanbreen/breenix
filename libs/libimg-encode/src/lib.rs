@@ -1,7 +1,7 @@
 //! PNG encoding for capture/export consumers without GPU upload authority.
 #![no_std]
 extern crate alloc;
-pub mod deflate;
+pub use libimg::deflate;
 mod strips;
 use alloc::vec::Vec;
 use libimg::{crc::crc32_parts, work};

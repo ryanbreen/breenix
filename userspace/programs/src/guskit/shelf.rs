@@ -1,14 +1,13 @@
-//! One's own templates: the pictures in the folder "Gus Kit Templates" of the user's home, each called as its file is. They
-//! are drawings as File, Save writes them, so one that somebody puts there is a template too.
+//! One's own templates: the drawings and pictures in the folder "Gus Kit Templates" of the user's home, each called as its
+//! file is. They are as File, Save writes them, so one that somebody puts there is a template too.
 //!
 //! The folder is read and the small pictures for the sheet (`super::sheet`) are made on a thread of their own, one after
 //! another, and kept while the program runs, for the sheet to open at once however many there are. A file that is no
 //! picture is passed over, and one that is damaged says so on its card.
-use super::{file_io::{Completion, Over, Request}, no_replace::rename_no_replace, scene::Drawing, sheet::shrink, versions::{self, Publish, Seen, Stat}};
+use super::{file_io::{begins, is_drawing, Over, ENDING}, glimpse, no_replace::rename_no_replace, scene::Drawing, tabs::stem, versions::{self, Publish, Seen, Stat}};
 use breengel::job::Job;
 use libbreenix::atomic_file::StdOperations;
 use libbui::{widget::{button::Kind, dialog::Dialog}, Rect, Theme};
-use libcollab::wire::Area;
 use libgfx::blit::Texture;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
@@ -166,9 +165,11 @@ impl Shelf {
         match (ask, choice) {
             (Ask::Replace(path, seen, drawing), replace::REPLACE) => return Some((path, Some(drawing), Over::Replace(seen))),
             (Ask::Replace(path, _, drawing), replace::KEEP_BOTH) => return Some((path, Some(drawing), Over::KeepBoth)),
-            (ask @ (Ask::Name | Ask::Rename(_)), DO) if versions::file_name(&typed, ".png").is_none() => self.asking = no(dialog, ask, "Give it a name first."),
+            (ask @ (Ask::Name | Ask::Rename(_)), DO) if versions::file_name(&typed, "").is_none() => self.asking = no(dialog, ask, "Give it a name first."),
             (Ask::Name, DO) => {
-                let path = self.folder.as_ref()?.join(versions::file_name(&typed, ".png")?);
+                let path = self.folder.as_ref()?.join(versions::file_name(stem(typed.trim()), &format!(".{ENDING}"))?);
+                // A picture there is another file, and would be a second template with the name.
+                if self.all.iter().any(|own| !is_drawing(&own.path) && own.path.file_stem() == path.file_stem()) { self.asking = no(dialog, Ask::Name, "Another template has this name."); return None; }
                 return Some((path, None, Over::Ask));
             }
             (Ask::Rename(path), DO) => {
@@ -220,30 +221,16 @@ fn look(folder: &Path, size: (usize, usize), known: &[(PathBuf, Stat)], to: &Sen
     // Nobody has opened the sheet yet.
     if size.0 == 0 { return None; }
     for (path, stat) in files.into_iter().filter(|file| !known.contains(file)) {
-        // A file that nobody could foresee stops this card alone.
-        let picture = std::panic::catch_unwind(|| small(&path, size)).ok().flatten();
-        to.send(News::Drawn(path, stat, picture)).ok()?;
+
+        to.send(News::Drawn(path.clone(), stat, glimpse::of(&path, size))).ok()?;
     }
     Some(())
 }
-/// Whether a file begins as a picture that Gus Kit opens.
+/// Whether a file is called and begins as one that Gus Kit opens.
 fn is_picture(path: &Path) -> bool {
     use std::io::Read;
-    let ending = path.extension().map(|e| e.to_string_lossy().to_lowercase());
+    let named = path.extension().is_some_and(|e| ["gus", "png", "bmp"].iter().any(|ending| e.eq_ignore_ascii_case(ending)));
     let hidden = path.file_name().is_some_and(|name| name.to_string_lossy().starts_with('.'));
-    let begins: &[u8] = match ending.as_deref() { Some("png") => b"\x89PNG", Some("bmp") => b"BM", _ => return false };
-    let mut head = vec![0; begins.len()];
-    !hidden && path.is_file() && std::fs::File::open(path).and_then(|mut file| file.read_exact(&mut head)).is_ok() && head == begins
-}
-/// The picture in a file as large as it fits in that size, as a PNG.
-fn small(path: &Path, (w, h): (usize, usize)) -> Option<Vec<u8>> {
-    let Ok(Completion::Opened { image, .. }) = Request::Open(path.into()).run() else { return None };
-    // Colored paper with nothing on it is as large as the card.
-    let used = image.used().unwrap_or(Area::new(0, 0, w as i32, h as i32));
-    // From so far off that a pixel of the card is the mean of a few.
-    let far = (0..31).take_while(|far| used.w >> far >= 2 * w as i32 || used.h >> far >= 2 * h as i32).last().unwrap_or(0);
-    let seen = Area::new(used.x >> far, used.y >> far, (used.w >> far).max(1), (used.h >> far).max(1));
-    let from = (seen.w as usize, seen.h as usize);
-    let size = if from.0 * h > from.1 * w { (w, (from.1 * w / from.0).max(1)) } else { ((from.0 * h / from.1).max(1), h) };
-    shrink(&image.part_from(seen, far).still(), from, size)?.ok()
+    let mut head = Vec::new();
+    named && !hidden && path.is_file() && std::fs::File::open(path).and_then(|file| file.take(8).read_to_end(&mut head)).is_ok() && begins(&head)
 }

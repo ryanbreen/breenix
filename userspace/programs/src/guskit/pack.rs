@@ -1,15 +1,16 @@
-//! A drawing as bytes: what a session sends to somebody who joins, and what a PNG has beside its picture
-//! (`super::super::files`). Numbers are as in a message (`libcollab::wire`), places are those on the drawing, also
-//! below 0, and nothing in it goes by the size of a picture.
+//! A drawing as bytes: what a session sends to somebody who joins, and what a file has of it, the paper and the things in
+//! parts of their own (`super::super::gus`). Numbers are as in a message (`libcollab::wire`), places are those on the
+//! drawing, also below 0, and nothing in it goes by the size of a picture.
 //!
 //! | what | how |
 //! | --- | --- |
-//! | the picture's corner | where its first pixel lies on the drawing |
+//! | a corner, which a file has not | (0, 0) |
 //! | the paper's paint | its texture and its color |
-//! | the pieces of the paper on which something else is | how many, and for each its place in 64ths, and runs of pixels, each as 8 times its length and its kind: 0 the paper's paint, 1 as the picture shows them, 2 one color, 3 a material with its color and the anchor of its pattern, and 4 a color for each, or 5 for a piece that is all one paint, with that and its anchor |
+//! | the pieces of the paper on which something else is | how many, and for each its place in 64ths, and runs of pixels, each as 8 times its length and its kind: 0 the paper's paint, 2 one color, 3 a material with its color and the anchor of its pattern, and 4 a color for each, or 5 for a piece that is all one paint, with that and its anchor |
 //! | the things, the lowest first | how many, and for each its form with its points, its letters, or its picture's size and pieces, its paints with how far it had moved when it got each, its box and how far it moved, and its marks |
 //!
-//! Files of before, when a picture had a size, have no paint for the paper, which was white (`FIRST`).
+//! A PNG of before had these beside its picture. Their corner is where the picture's first pixel lies on the drawing, and
+//! runs of kind 1 look as the picture shows them. The oldest have no paint for the paper, which was white (`FIRST`).
 use super::*;
 use super::super::canvas::BARE;
 use libcollab::wire::{put_area, put_count, put_int, put_paint, put_points, Reader};
@@ -25,32 +26,107 @@ const LARGEST: i64 = 1 << 24;
 /// A picture that shows some of the drawing: where it lies there, and its RGB pixels.
 #[derive(Clone, Copy)]
 struct Shown<'a> { area: Area, rgb: &'a [u8] }
-/// The same while it is written: the area, and the drawing itself, for the picture is never whole in memory. `by` is how
-/// far what is written has been moved from the place that it goes by.
-#[derive(Clone, Copy)]
-struct Showing<'a> { area: Area, drawing: &'a Drawing, by: Point }
 
 fn put_place((x, y): Point, b: &mut Vec<u8>) { put_int(x, b); put_int(y, b); }
 fn put_ink(ink: &Ink, b: &mut Vec<u8>) { put_paint(ink.paint.into(), b); put_place(ink.since, b); }
 
+/// A drawing that is put together from the parts of a file, of which some can be missing.
+pub struct Gathered {
+    scene: Scene,
+    /// How many pixels with a color for each it can still have.
+    pub room: i64,
+}
+impl Gathered {
+    pub fn new(room: i64) -> Self { Self { scene: Scene::default(), room } }
+    /// Take what `Drawing::paper_to_bytes` gave; `None` for bytes that are no paper, or for one without room.
+    pub fn paper(&mut self, bytes: &[u8]) -> Option<()> {
+        let mut r = Reader::new(bytes);
+        self.scene.take_paper(LAYOUT, &mut r, None, &mut self.room)?;
+        r.is_done().then_some(())
+    }
+    /// The same for the next of `Drawing::things_to_bytes`.
+    pub fn things(&mut self, bytes: &[u8]) -> Option<()> {
+        let mut r = Reader::new(bytes);
+        self.scene.take_things(&mut r, None, &mut self.room)?;
+        r.is_done().then_some(())
+    }
+    pub fn count(&self) -> usize { self.scene.count }
+    pub fn drawing(self) -> Drawing { Drawing { scene: self.scene, ..Drawing::default() } }
+}
+impl Scene {
+    fn take_paper(&mut self, layout: u8, r: &mut Reader<'_>, shown: Option<Shown<'_>>, room: &mut i64) -> Option<()> {
+        match layout { FIRST => {} LAYOUT => self.base = r.paint().ok()?.into(), _ => return None }
+        let mut paper = BTreeMap::new();
+        for _ in 0..r.count().ok()? {
+            let at = r.point().ok()?;
+            // A place that a pixel of the drawing can have.
+            if at.0.abs().max(at.1.abs()) > wire::FAR / TILE { return None; }
+            let mut one = r.clone();
+            let piece = if one.count().ok()? == ALL_ONE { *r = one; Piece::One(r.paint().ok()?.into(), r.point().ok()?) } else { spend(room, PIXELS as i64)?; Piece::Each(tile(r, at, shown)?) };
+            paper.insert(at, Arc::new(piece));
+        }
+        paper.retain(|_, piece: &mut Arc<Piece>| !piece.is_bare());
+        self.paper = Arc::new(paper.into());
+        Some(())
+    }
+    /// The next things over those that are here.
+    fn take_things(&mut self, r: &mut Reader<'_>, shown: Option<Shown<'_>>, room: &mut i64) -> Option<()> {
+        for _ in 0..r.count().ok()? {
+            self.last += 1;
+            self.push(Id { peer: BEFORE, local: self.last }, Thing::take(r, shown, room)?);
+            // `press` leaves no drawing with more, and each side of a session has to have the same things.
+            if self.count > MOST || self.weight > ROOM && self.count > 1 { *room = -1; return None; }
+        }
+        Some(())
+    }
+}
+/// Take pixels from what there is room for.
+fn spend(room: &mut i64, pixels: i64) -> Option<()> { *room -= pixels; (*room >= 0).then_some(()) }
+
 impl Drawing {
-    /// All of it. `shown` is the area that a picture shows which goes with the bytes, if one does.
-    pub fn to_bytes(&self, shown: Option<Area>) -> Vec<u8> {
+    /// All of it.
+    pub fn to_bytes(&self) -> Vec<u8> {
         let mut b = Vec::new();
-        put_place(shown.map_or((0, 0), |area| (area.x, area.y)), &mut b);
-        let shown = shown.map(|area| Showing { area, drawing: self, by: (0, 0) });
+        put_place((0, 0), &mut b);
+        b.extend_from_slice(&self.paper_to_bytes());
+        put_count(self.scene.count as u32, &mut b);
+        for (_, _, thing) in self.scene.chunks.iter().flat_map(|chunk| &chunk.things) { thing.put(&mut b); }
+        b
+    }
+    /// The paper alone: its paint, and its pieces.
+    pub fn paper_to_bytes(&self) -> Vec<u8> {
+        let mut b = Vec::new();
         put_paint(self.scene.base.into(), &mut b);
         put_count(self.scene.paper.len() as u32, &mut b);
         for (at, piece) in self.scene.paper.iter() {
             put_place(*at, &mut b);
             match &**piece {
                 Piece::One(paint, anchor) => { put_count(ALL_ONE, &mut b); put_paint((*paint).into(), &mut b); put_place(*anchor, &mut b); }
-                Piece::Each(tile) => put_tile(*at, tile, shown, &mut b),
+                Piece::Each(tile) => put_tile(tile, &mut b),
             }
         }
-        put_count(self.scene.count as u32, &mut b);
-        for (_, _, thing) in self.scene.chunks.iter().flat_map(|chunk| &chunk.things) { thing.put(shown, &mut b); }
         b
+    }
+    /// The things alone, the lowest first, some at a time: each time how many, and they themselves, with one that brings
+    /// the bytes to `large` as the last.
+    pub fn things_to_bytes(&self, large: usize) -> impl Iterator<Item = Vec<u8>> + '_ {
+        let mut things = self.scene.chunks.iter().flat_map(|chunk| &chunk.things);
+        std::iter::from_fn(move || {
+            let (mut count, mut b) = (0, Vec::new());
+            while b.len() < large { let Some((_, _, thing)) = things.next() else { break }; thing.put(&mut b); count += 1; }
+            let mut all = Vec::with_capacity(b.len() + 4);
+            put_count(count, &mut all);
+            all.append(&mut b);
+            (count > 0).then_some(all)
+        })
+    }
+    pub fn count(&self) -> usize { self.scene.count }
+    /// How many of its pixels have a color for each in memory: those of its pictures, and of the paper on which something
+    /// is.
+    pub fn pixels(&self) -> i64 {
+        let paper = self.scene.paper.values().filter(|piece| matches!(***piece, Piece::Each(_))).count() * PIXELS;
+        let pictures = self.scene.chunks.iter().flat_map(|chunk| &chunk.things).filter_map(|(_, _, thing)| match &thing.form { Form::Picture(image) => Some(image.size()), _ => None });
+        paper as i64 + pictures.map(|(w, h)| i64::from(w) * i64::from(h)).sum::<i64>()
     }
     /// The SHA-256 of all of it: the paper and each thing, in their order, also where another hides it. The numbers of
     /// the things are not in it, for a new session changes those alone.
@@ -70,28 +146,16 @@ impl Drawing {
         })
     }
     /// The drawing that `to_bytes` gave, in that layout; `None` for bytes that are none. `shown` are the width, the
-    /// height, and the pixels of the picture that they went with. Gives where that lies, too.
+    /// height, and the pixels of the picture that they went with in a PNG of before. Gives where that lies, too.
     pub fn from_bytes(layout: u8, bytes: &[u8], shown: Option<(Point, &[u8])>) -> Option<(Self, Point)> {
         let mut r = Reader::new(bytes);
         let corner = r.point().ok()?;
         let shown = match shown { Some(((w, h), rgb)) => Some(Shown { area: Area::new(corner.0, corner.1, w, h), rgb }).filter(|_| rgb.len() as i64 == 3 * i64::from(w) * i64::from(h)), None => None };
-        let mut scene = Scene::default();
-        match layout { FIRST => {} LAYOUT => scene.base = r.paint().ok()?.into(), _ => return None }
-        let mut paper = BTreeMap::new();
-        for _ in 0..r.count().ok()? {
-            let at = r.point().ok()?;
-            // A place that a pixel of the drawing can have.
-            if at.0.abs().max(at.1.abs()) > wire::FAR / TILE { return None; }
-            let mut one = r.clone();
-            let piece = if one.count().ok()? == ALL_ONE { r = one; Piece::One(r.paint().ok()?.into(), r.point().ok()?) } else { Piece::Each(tile(&mut r, at, shown)?) };
-            paper.insert(at, Arc::new(piece));
-        }
-        paper.retain(|_, piece: &mut Arc<Piece>| !piece.is_bare());
-        scene.paper = Arc::new(paper.into());
-        for local in 1..=r.count().ok()? { scene.push(Id { peer: BEFORE, local }, Thing::take(&mut r, shown)?); scene.last = local; }
+        let mut all = Gathered::new(i64::MAX);
+        all.scene.take_paper(layout, &mut r, shown, &mut all.room)?;
+        all.scene.take_things(&mut r, shown, &mut all.room)?;
         if !r.is_done() { return None; }
-        scene.press(MOST, ROOM);
-        Some((Self { scene, ..Self::default() }, corner))
+        Some((all.drawing(), corner))
     }
     /// What a picture of before shows as the paper itself, white where nothing was.
     pub fn on_paper(picture: &Canvas) -> Self {
@@ -114,21 +178,12 @@ impl Drawing {
     }
 }
 /// The runs of a piece, by what each is.
-fn put_tile((i, j): Point, tile: &Canvas, shown: Option<Showing<'_>>, b: &mut Vec<u8>) {
+fn put_tile(tile: &Canvas, b: &mut Vec<u8>) {
     #[derive(PartialEq)]
-    enum Kind { Bare, Shown, One([u8; 3]), Moves([u8; 3], u8, Point) }
+    enum Kind { Bare, One([u8; 3]), Moves([u8; 3], u8, Point) }
     let mut kinds: Vec<(Kind, usize)> = Vec::new();
-    // What the picture shows of it.
-    let shown = shown.map(|Showing { area, drawing, by }| {
-        let area = area.shared(Area::new(i * TILE + by.0, j * TILE + by.1, TILE, TILE));
-        (area.moved((-by.0, -by.1)), drawing.part(area).still())
-    });
     tile.each_run(None, |run| {
-        let row = Area::new(i * TILE + run.x as i32, j * TILE + run.y as i32, run.width as i32, 1);
-        let kind = if run.material == BARE { Kind::Bare } else if run.material != 0 { Kind::Moves(run.color, run.material, run.anchor) } else if shown.as_ref().is_some_and(|(area, rgb)| row.shared(*area) == row && {
-            let from = ((row.y - area.y) as usize * area.w as usize + (row.x - area.x) as usize) * 3;
-            rgb[from..from + 3 * run.width].chunks_exact(3).all(|p| p == run.color)
-        }) { Kind::Shown } else { Kind::One(run.color) };
+        let kind = if run.material == BARE { Kind::Bare } else if run.material != 0 { Kind::Moves(run.color, run.material, run.anchor) } else { Kind::One(run.color) };
         match kinds.last_mut() { Some((last, n)) if *last == kind => *n += run.width, _ => kinds.push((kind, run.width)) }
     });
     let mut i = 0;
@@ -144,7 +199,6 @@ fn put_tile((i, j): Point, tile: &Canvas, shown: Option<Showing<'_>>, b: &mut Ve
         let head = |kind: u32, b: &mut Vec<u8>| put_count((*n as u32) << 3 | kind, b);
         match kind {
             Kind::Bare => head(0, b),
-            Kind::Shown => head(1, b),
             Kind::One(color) => { head(2, b); b.extend_from_slice(color); }
             Kind::Moves(color, material, anchor) => { head(3, b); b.push(*material); b.extend_from_slice(color); put_place(*anchor, b); }
         }
@@ -201,27 +255,25 @@ impl Thing {
                 b.push(8);
                 put_place(image.size(), &mut b);
                 b.extend_from_slice(&image.pixels().digest());
-            } else { self.put_form(None, &mut b); }
+            } else { self.put_form(&mut b); }
             self.put_rest(&mut b);
             libpixcheck::sha256(&b)
         })
     }
-    fn put(&self, shown: Option<Showing<'_>>, b: &mut Vec<u8>) {
-        self.put_form(shown, b);
+    fn put(&self, b: &mut Vec<u8>) {
+        self.put_form(b);
         self.put_rest(b);
     }
-    fn put_form(&self, shown: Option<Showing<'_>>, b: &mut Vec<u8>) {
+    fn put_form(&self, b: &mut Vec<u8>) {
         match &self.form {
             Form::Picture(image) => {
                 b.push(8);
                 let (w, h) = image.size();
                 put_place((w, h), b);
-                // The drawing's picture shows it pixel for pixel only while it has its own size.
-                let shown = shown.filter(|_| (w, h) == size(self.to)).map(|shown| Showing { by: (self.to.x, self.to.y), ..shown });
                 each_piece(w, h, |at| {
                     let mut tile = Canvas::bare(TILE as usize, TILE as usize);
                     tile.copy(image.pixels(), (-at.0 * TILE, -at.1 * TILE), &(0..TILE, 0..TILE));
-                    put_tile(at, &tile, shown, b);
+                    put_tile(&tile, b);
                     Some(())
                 });
             }
@@ -230,7 +282,7 @@ impl Thing {
             Form::Letters(parts) => {
                 b.push(7);
                 put_count(parts.len() as u32, b);
-                for (area, coverage) in parts.iter() { put_area(*area, b); put_count(coverage.len() as u32, b); b.extend_from_slice(coverage); }
+                for part in parts.iter() { put_area(part.area, b); put_count(part.bytes.len() as u32, b); b.extend_from_slice(&part.bytes); }
             }
         }
     }
@@ -260,12 +312,13 @@ impl Thing {
             }
         }
     }
-    fn take(r: &mut Reader<'_>, shown: Option<Shown<'_>>) -> Option<Self> {
+    fn take(r: &mut Reader<'_>, shown: Option<Shown<'_>>, room: &mut i64) -> Option<Self> {
         let points = |r: &mut Reader<'_>| Some(Arc::<[Point]>::from(r.points(usize::MAX).ok().filter(|points| !points.is_empty())?));
         let form = match r.u8().ok()? {
             8 => {
                 let (w, h) = r.point().ok()?;
                 if w < 1 || h < 1 || i64::from(w) * i64::from(h) > LARGEST { return None; }
+                spend(room, i64::from(w) * i64::from(h))?;
                 return Self::take_picture(r, (w, h), shown);
             }
             0 => Form::Stroke(points(r)?),
@@ -276,8 +329,8 @@ impl Thing {
                     let area = r.area().ok()?;
                     let n = r.count().ok()? as usize;
                     let bytes = r.take(n).ok()?;
-                    if !coverage::fits(bytes, u16::try_from(area.w).ok()?, u16::try_from(area.h).ok()?) { return None; }
-                    parts.push((area, bytes.into()));
+                    if !libcollab::coverage::fits(bytes, u16::try_from(area.w).ok()?, u16::try_from(area.h).ok()?) { return None; }
+                    parts.push(written::Part::new(area, bytes.into()));
                 }
                 Form::Letters(parts.into())
             }

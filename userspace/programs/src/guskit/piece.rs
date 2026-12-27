@@ -8,7 +8,8 @@ const NEAR: i32 = 6;
 /// How far outside a piece the colors that show in its place are looked for: beyond the outline that
 /// a drawing often has round it.
 const ROUND: std::ops::Range<u16> = 14..40;
-/// A color is one of those with at least one in so many of the pixels there.
+/// A color is one of those with at least one in so many of the pixels there, if those are more than half of them: a glow
+/// or a sky has many colors, each of them rare.
 const COMMON: usize = 50;
 
 #[derive(PartialEq)]
@@ -23,6 +24,8 @@ pub struct Piece {
     counts: Vec<u32>,
     /// The same pixels as few rectangles of the image.
     pub parts: Vec<Clip>,
+    /// Those of them that are of another material, or stay still.
+    pub others: Vec<Clip>,
     /// What shows in their place, by kind; a still color is material 0.
     pub under: Vec<(Kind, Vec<Clip>)>,
 }
@@ -82,9 +85,10 @@ impl Piece {
             living::parts(runs)
         };
         let parts = rows(&|i| cells[i].then_some((0, [0; 3], (0, 0)))).into_iter().flat_map(|(_, parts)| parts).collect();
+        let others = rows(&|i| (cells[i] && materials[(top + i / aw) * w + left + i % aw] != material).then_some((0, [0; 3], (0, 0)))).into_iter().flat_map(|(_, parts)| parts).collect();
         let round = surroundings(canvas, area, &cells);
         let under = rows(&|i| cells[i].then(|| round[i]));
-        Some(Self { material, area, cells, counts, parts, under })
+        Some(Self { material, area, cells, counts, parts, others, under })
     }
     /// How many of its pixels lie in a part of the image.
     pub fn count(&self, r: Clip) -> u32 {
@@ -183,7 +187,8 @@ fn surroundings(canvas: &Canvas, area: Clip, cells: &[bool]) -> Vec<Kind> {
         }
         if let Some((k, n)) = last { *counts.entry(k).or_default() += n; }
         let total: usize = counts.values().sum();
-        counts.retain(|_, n| *n * COMMON >= total);
+        let many: usize = counts.values().filter(|n| **n * COMMON >= total).sum();
+        if many * 2 > total { counts.retain(|_, n| *n * COMMON >= total); }
         counts
     };
     let mut colors = common(ROUND);

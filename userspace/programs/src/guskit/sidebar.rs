@@ -214,7 +214,7 @@ mod tests {
         let (theme, r) = (&Theme::current(), Rect::new(0, 20, 196, 600));
         let mut sidebar = Sidebar::default();
         let drawing = |place, name: &str| Row::new(Item::Drawing { place, faces: Vec::new(), shown: false }, name);
-        let rows = vec![Row::new(Item::Member, "Alex"), drawing((0, 1), "fish.png"), Row::new(Item::Member, "Sam"), drawing((1, 1), "Untitled"), Row::new(Item::Away, "Kim is away"),
+        let rows = vec![Row::new(Item::Member, "Alex"), drawing((0, 1), "fish.gus"), Row::new(Item::Member, "Sam"), drawing((1, 1), "Untitled"), Row::new(Item::Away, "Kim is away"),
             Row::new(Item::Member, "Pat"), Row::new(Item::Note, "Pat has a newer Gus Kit. Update this one to see the drawings.")];
         assert!(sidebar.show(rows.clone(), r, theme) && !sidebar.show(rows, r, theme) && !sidebar.scroll.can_scroll());
         let places = sidebar.places(r, theme);

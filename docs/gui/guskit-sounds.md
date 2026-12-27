@@ -26,7 +26,9 @@ Gus Kit remembers it in the line `sounds=off` or `sounds=on` of `~/.config/breen
 - A shape sounds like what it is filled with, while it is drawn, while [Select](guskit-select.md) moves or resizes it,
   and while [Pull](guskit-jiggle.md) stretches it. Let go, and it lands with a small thud or a plop of the same.
 - The faster slime moves or wobbles, the more bubbles there are, and the sooner each one pops.
-- Slime and lava sound for as long as they wobble. Everything else is silent as soon as the hand is still.
+- What is heard of slime and lava goes by what moves in them and not by the hand: it is wet where they are squashed, and
+  each time all of it runs up against a side there is a slap. So a shape whose slime still sloshes is heard after the hand has stopped.
+- Slime and lava sound for as long as they move. Everything else is silent as soon as the hand is still.
 - A fill pours. Undo and Redo each have a small sound, and so has a press of Pull beside every piece.
 - A quick hand sounds louder and brighter than a slow one, a wide brush lower than a narrow one, and the left side of
   the drawing a little more to the left.

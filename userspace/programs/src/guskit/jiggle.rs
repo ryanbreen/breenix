@@ -8,7 +8,7 @@
 //! none, nothing here has a time at which it is due.
 //!
 //! All of it happens on a part of the drawing round the view (`Scope`), by the texels that the view shows it by.
-use super::{bend::Bend, canvas::Canvas, lattice::{Lattice, STEP}, libgfx, living::{Fills, Kind, Living}, piece::Piece, screen::moving_parts, shapes, union, view::View, Clip, Color, Drawing, Point, Surface};
+use super::{bend::Bend, canvas::{materials::{self, Bubble, LAVA}, Canvas}, cursors::overlap, lattice::{Field, Grid, Lattice, Stir, STEP}, libgfx, living::{Fills, Kind, Living}, piece::Piece, relief::Relief, screen::moving_parts, shapes, union, view::View, Clip, Color, Drawing, Point, Surface};
 use libcollab::wire::Area;
 use std::time::{Duration, Instant};
 
@@ -30,13 +30,14 @@ pub struct Pull { pub owner: u8, pub press: Point, pub at: Point }
 /// The user's own number: the others' are the session's.
 pub const OWN: u8 = u8::MAX;
 
-/// A piece that somebody holds or that wobbles, as it is heard: which one it is, who holds it, where it is, how far
-/// what moves in it has come so far, and its size across.
-pub struct Sway { pub id: u32, pub lava: bool, pub held: Option<u8>, pub at: [f32; 2], pub way: f32, pub size: f32 }
+/// A piece that somebody holds or that flows, as it is heard: which one it is, who holds it, where it is, how far what
+/// moves in it has come so far, its size across, how much it is pushed together, and how hard it ran up against its sides
+/// since the last look.
+pub struct Sway { pub id: u32, pub lava: bool, pub held: Option<u8>, pub at: [f32; 2], pub way: f32, pub size: f32, pub wet: f32, pub slaps: Vec<f32> }
 
 struct Body {
     id: u32,
-    way: f32,
+    stir: Stir,
     canvas: Canvas,
     piece: Piece,
     lattice: Lattice,
@@ -46,8 +47,13 @@ struct Body {
 impl Body {
     fn new(canvas: &Canvas, at: Point, id: u32) -> Option<Self> {
         let piece = Piece::at(canvas, at)?;
-        let lattice = Lattice::new(&piece);
-        Some(Self { id, way: 0.0, canvas: canvas.clone(), piece, lattice, sprite: None })
+        let (area, size) = (piece.area, piece.size() as f32);
+        let mut lattice = Lattice::new(piece.material == LAVA, Grid::over(area, size), size, false, |r| piece.count(r) as f32);
+        // Where the scope ends the piece goes on.
+        let ((w, h), near) = (canvas.dimensions(), lattice.step);
+        let cut = [area.x == 0, area.y == 0, area.x + area.w == w as i32, area.y + area.h == h as i32];
+        if cut.contains(&true) { lattice.fix(|[x, y]| cut[0] && x < near || cut[1] && y < near || cut[2] && x > w as f32 - near || cut[3] && y > h as f32 - near); }
+        Some(Self { id, stir: Stir::default(), canvas: canvas.clone(), piece, lattice, sprite: None })
     }
     /// Whether the piece, as it is now, shows at a point of the image.
     fn shows(&self, (x, y): Point) -> bool {
@@ -62,7 +68,7 @@ impl Body {
         let Some(mut new) = self.piece.left_on(canvas).and_then(|at| Self::new(canvas, at, self.id)) else { return false };
         if new.piece == self.piece { self.canvas = canvas.clone(); return true; }
         new.lattice.take_over(&mut self.lattice);
-        new.way = self.way;
+        new.stir = std::mem::take(&mut self.stir);
         *self = new;
         true
     }
@@ -82,14 +88,15 @@ struct Scope {
     /// What moves on it, and the moment that the picture shows.
     parts: Vec<(Kind, Vec<Clip>)>,
     picture: Option<Surface>,
-    frame: Option<u32>,
+    frame: Option<(u32, Clip)>,
 }
 impl Scope {
     fn new(drawing: &Drawing, view: &View) -> Self {
         let shows = view.texels(view.window);
-        let more = |size: i32, other: i32| (size / 2).min((SCOPE / other.max(1) - size).max(0) / 2);
-        let across = more(shows.w, shows.h);
-        let down = more(shows.h, shows.w + 2 * across);
+        // As much on each side, up to half as much again as shows.
+        let beside = |by: i32| (by.min(shows.w / 2), by.min(shows.h / 2));
+        let fits = |by: i32| { let (x, y) = beside(by); i64::from(shows.w + 2 * x) * i64::from(shows.h + 2 * y) <= i64::from(SCOPE) };
+        let (across, down) = beside((0..=shows.w.max(shows.h) / 2 / 16).rev().map(|n| n * 16).find(|by| fits(*by)).unwrap_or(0));
         let area = Area::new(shows.x - across, shows.y - down, shows.w + 2 * across, shows.h + 2 * down);
         let canvas = drawing.part_from(area, view.level());
         Self { parts: moving_parts(&canvas), canvas, corner: (area.x, area.y), level: view.level(), state: drawing.state(), picture: None, frame: None }
@@ -110,19 +117,26 @@ impl Scope {
     fn on(&self, (x, y): Point) -> Point { ((x >> self.level) - self.corner.0, (y >> self.level) - self.corner.1) }
     /// The place of the drawing that lies there.
     fn place(&self, [x, y]: [f32; 2]) -> [f32; 2] { let by = (1 << self.level) as f32; [(x + self.corner.0 as f32) * by, (y + self.corner.1 as f32) * by] }
-    /// Have its picture show the moment that `living` is at.
-    fn show(&mut self, living: &mut Living) -> Result<(), String> {
+    /// Have its picture show the moment that `living` is at, in a part of it.
+    fn show(&mut self, living: &mut Living, part: Clip) -> Result<(), String> {
         if self.picture.is_none() {
             let (w, h) = self.canvas.dimensions();
             let mut picture = Surface::new(w, h, libgfx::surface::Format::BGRX).map_err(|e| format!("pulled surface: {e}"))?;
             still(&mut picture, &self.canvas, None);
             self.picture = Some(picture);
         }
-        if self.frame == Some(living.frame()) { return Ok(()); }
-        self.frame = Some(living.frame());
-        for (kind, parts) in &self.parts { living.prepare_texels(*kind, parts)?; }
-        if let Some(picture) = &mut self.picture { picture.batch(|fb| for (kind, parts) in &self.parts { living.draw_texels(fb, *kind, parts, (0, 0)); }); }
+        if self.frame.is_some_and(|(frame, had)| frame == living.frame() && union(had, part) == had) { return Ok(()); }
+        self.frame = Some((living.frame(), part));
+        for (kind, parts) in self.within(part) {
+            living.prepare_texels(kind, &parts)?;
+            if let Some(picture) = &mut self.picture { picture.batch(|fb| living.draw_texels(fb, kind, &parts, (0, 0))); }
+        }
         Ok(())
+    }
+    /// What moves in a part of it.
+    fn within(&self, part: Clip) -> Vec<(Kind, Vec<Clip>)> {
+        let near = |parts: &[Clip]| parts.iter().map(|r| overlap(*r, part)).filter(|r| !r.is_empty()).collect::<Vec<_>>();
+        self.parts.iter().map(|(kind, parts)| (*kind, near(parts))).filter(|(_, parts)| !parts.is_empty()).collect()
     }
 }
 /// Draw the pixels of a canvas that another one does not have.
@@ -145,13 +159,21 @@ pub struct Jiggle {
     count: u32,
     pops: Vec<Pop>,
     stepped: Option<Instant>,
+    /// How long until the patterns have their next moment (`Living::wake`), and when to go on with that, so that one frame
+    /// shows both.
+    pub beat: Duration,
+    next: Option<Instant>,
     /// The time, in seconds, that has passed and that no step has taken yet.
     left: f32,
-    /// The part of the image that does not show as it was drawn.
+    /// The part of the image that does not show as it was drawn, and the part that the view shows.
     region: Option<Clip>,
+    seen: Option<Clip>,
+    relief: Relief,
     bend: Bend,
+    field: Field,
     scope: Option<Scope>,
-    /// A bent piece alone, and the image with all of them, both as large as the image.
+    /// A piece in its light, a bent one alone, and the image with all of them, each as large as the image.
+    lit: Option<Surface>,
     bent: Option<Surface>,
     stage: Option<Surface>,
 }
@@ -171,6 +193,8 @@ impl Jiggle {
         if self.scope.as_ref().is_none_or(|scope| self.bodies.is_empty() && self.pops.is_empty() && !covers(scope)) { self.scope = Some(Scope::new(drawing, view)); }
         let Some(mut scope) = self.scope.take() else { return };
         scope.follow(drawing);
+        let shows = view.texels(view.window);
+        self.seen = Some(Clip::new(shows.x - scope.corner.0, shows.y - scope.corner.1, shows.w, shows.h));
         let (w, h) = scope.canvas.dimensions();
         let pulls: Vec<Pull> = pulls.into_iter().map(|pull| Pull { press: scope.on(pull.press), at: scope.on(pull.at), ..pull })
             .filter(|Pull { press: (x, y), .. }| *x >= 0 && *y >= 0 && (*x as usize) < w && (*y as usize) < h).collect();
@@ -219,7 +243,7 @@ impl Jiggle {
     pub fn busy(&self) -> bool { !self.bodies.is_empty() || !self.pops.is_empty() || self.region.is_some() }
     /// How long until the next frame, while there is one to come.
     pub fn wake(&self, now: Instant) -> Option<Duration> {
-        self.busy().then(|| self.stepped.map_or(Duration::ZERO, |last| (last + FRAME).saturating_duration_since(now)))
+        self.busy().then(|| self.next.or(self.stepped.map(|last| last + FRAME)).map_or(Duration::ZERO, |next| next.saturating_duration_since(now)))
     }
     /// Go on to `now`, and return the part of the window to draw again.
     pub fn go_on(&mut self, now: Instant, view: &View) -> Option<Clip> {
@@ -242,6 +266,7 @@ impl Jiggle {
     /// The same, and return the part of the scope to draw again.
     fn advance(&mut self, now: Instant, size: (usize, usize)) -> Option<Clip> {
         let last = self.stepped.replace(now).unwrap_or(now);
+        self.next = Some(now + if self.beat.is_zero() { FRAME } else { self.beat });
         self.left += now.duration_since(last).as_secs_f32().min(LATE);
         let mut time = 0.0;
         while self.left >= STEP {
@@ -249,27 +274,27 @@ impl Jiggle {
             time += STEP;
             for body in &mut self.bodies { body.lattice.advance(); }
         }
-        for body in &mut self.bodies { body.way += body.lattice.stir().0 * time; }
+        for body in &mut self.bodies { body.stir.go_on(&body.lattice, time, (body.piece.size() as f32).sqrt()); }
         self.bodies.retain(|body| !body.lattice.at_rest());
         self.pops.retain(|pop| now.duration_since(pop.since) < POP);
         let reach = (POP_REACH + DROP) as i32;
         let pops = self.pops.iter().map(|pop| Clip::new(pop.at.0 - reach, pop.at.1 - reach, 2 * reach + 1, 2 * reach + 1));
         let region = self.bodies.iter().filter_map(|body| body.lattice.moved()).chain(pops).reduce(union).map(|r| within(r, size)).filter(|r| !r.is_empty());
         let before = std::mem::replace(&mut self.region, region);
-        if !self.busy() { (self.stepped, self.left, self.bent, self.stage, self.bend) = Default::default(); }
+        if !self.busy() { (self.stepped, self.next, self.left, self.lit, self.bent, self.stage, self.bend) = Default::default(); }
         before.into_iter().chain(region).reduce(union)
     }
 
     /// The pieces that are held or wobble, by the pixels of the drawing.
-    pub fn sways(&self) -> impl Iterator<Item = Sway> + '_ {
+    pub fn sways(&mut self) -> impl Iterator<Item = Sway> + '_ {
         let (scope, by) = (self.scope.as_ref(), self.scope.as_ref().map_or(1.0, |scope| (1 << scope.level) as f32));
-        self.bodies.iter().map(move |body| {
+        self.bodies.iter_mut().map(move |body| {
             let (area, off) = (body.piece.area, body.lattice.stir().1);
             let hands = || body.lattice.hands.iter().map(|hand| hand.owner);
             Sway {
-                id: body.id, lava: body.piece.material == super::canvas::materials::LAVA, held: hands().find(|o| *o == OWN).or_else(|| hands().next()),
+                id: body.id, lava: body.piece.material == LAVA, held: hands().find(|o| *o == OWN).or_else(|| hands().next()),
                 at: { let at = [area.x as f32 + area.w as f32 / 2.0 + off[0], area.y as f32 + area.h as f32 / 2.0 + off[1]]; scope.map_or(at, |scope| scope.place(at)) },
-                way: body.way * by, size: (body.piece.size() as f32).sqrt() * by,
+                way: body.stir.way * by, size: (body.piece.size() as f32).sqrt() * by, wet: body.stir.wet, slaps: std::mem::take(&mut body.stir.slaps),
             }
         })
     }
@@ -286,15 +311,16 @@ impl Jiggle {
     pub fn prepare(&mut self, living: &mut Living) -> Result<(), String> {
         if self.bodies.is_empty() || self.region.is_none() { return Ok(()); }
         let Some(scope) = &mut self.scope else { return Ok(()) };
-        scope.show(living)?;
+        let size = scope.canvas.dimensions();
+        let Some(region) = self.region.map(|r| within(self.seen.map_or(r, |seen| overlap(r, seen)), size)).filter(|r| !r.is_empty()) else { return Ok(()) };
+        scope.show(living, self.bodies.iter().map(|body| body.piece.area).fold(region, union))?;
         let Some(picture) = &scope.picture else { return Ok(()) };
-        let size = (picture.width(), picture.height());
-        let Some(region) = self.region.map(|r| within(r, size)).filter(|r| !r.is_empty()) else { return Ok(()) };
         let surface = |(w, h): (usize, usize), format| Surface::new(w, h, format).map_err(|e| format!("pulled surface: {e}"));
         let fits = |s: &Option<Surface>| s.as_ref().is_some_and(|s| (s.width(), s.height()) == size);
         if !fits(&self.stage) { self.stage = Some(surface(size, libgfx::surface::Format::BGRX)?); }
+        if !fits(&self.lit) { self.lit = Some(surface(size, libgfx::surface::Format::BGRX)?); }
         if !fits(&self.bent) { self.bent = Some(surface(size, libgfx::surface::Format::BGRA_PREMULTIPLIED)?); }
-        let (Some(stage), Some(bent)) = (&mut self.stage, &mut self.bent) else { return Ok(()) };
+        let (Some(stage), Some(lit), Some(bent)) = (&mut self.stage, &mut self.lit, &mut self.bent) else { return Ok(()) };
         for (kind, parts) in self.bodies.iter().flat_map(|body| &body.piece.under).filter(|((material, ..), _)| *material != 0) { living.prepare_texels(*kind, parts)?; }
         // The image without the pieces, and what is round them in their places.
         stage.batch(|fb| {
@@ -315,9 +341,31 @@ impl Jiggle {
                 body.sprite = Some(sprite);
             }
             let Some(sprite) = &mut body.sprite else { continue };
-            let parts: Vec<_> = body.piece.parts.iter().map(|r| (Clip::new(r.x - area.x, r.y - area.y, r.w, r.h), (r.x, r.y))).collect();
-            sprite.batch(|fb| libgfx::blit::blit_parts(fb, picture, &parts, 1));
-            let copies: Vec<_> = self.bend.copies(&body.piece, &body.lattice, region).into_iter()
+            self.field.take(&body.lattice, false);
+            let (field, piece) = (&self.field, &body.piece);
+            // The skin in its light, and on it those of its bubbles that its edge cuts, which bend with that. The others stay
+            // round, each where its middle has come to.
+            let skins: Vec<_> = scope.within(area).into_iter().filter(|(kind, _)| kind.0 == piece.material).collect();
+            let near = Clip::new(area.x - materials::LARGEST, area.y - materials::LARGEST, area.w + 2 * materials::LARGEST, area.h + 2 * materials::LARGEST);
+            let whole = |bubble: &Bubble| {
+                let reach = materials::radius(bubble.shape);
+                let r = Clip::new(bubble.x - reach, bubble.y - reach, 2 * reach + 1, 2 * reach + 1);
+                piece.count(r) as i32 == r.w * r.h && piece.others.iter().all(|other| overlap(*other, r).is_empty())
+            };
+            let bubbles: Vec<(Kind, [(Vec<Bubble>, Vec<Bubble>); materials::LAYERS as usize])> = skins.iter().map(|(kind, _)| (*kind, living.bubbles(*kind, near).map(|layer| layer.into_iter().partition(&whole)))).collect();
+            let relief = &mut self.relief;
+            lit.batch(|fb| {
+                fb.push_clip(area);
+                for (kind, parts) in &skins { living.draw_skin(fb, *kind, parts.iter().map(|r| (*r, (r.x, r.y))), (0, 0)); }
+                let light = relief.draw(fb, piece.material == LAVA, area, (0, 0), |p| field.swell(p));
+                for (kind, layers) in &bubbles { for (_, cut) in layers { living.draw_bubbles(fb, *kind, cut.iter().map(|bubble| (bubble.shape, (bubble.x, bubble.y)))); } }
+                libgfx::blit::blit_parts(fb, picture, &piece.others.iter().map(|r| (*r, (r.x, r.y))).collect::<Vec<_>>(), 1);
+                fb.pop_clip();
+                light
+            })?;
+            let parts: Vec<_> = piece.parts.iter().map(|r| (Clip::new(r.x - area.x, r.y - area.y, r.w, r.h), (r.x, r.y))).collect();
+            sprite.batch(|fb| libgfx::blit::blit_parts(fb, lit, &parts, 1));
+            let copies: Vec<_> = self.bend.copies(&body.piece, &self.field, region).into_iter()
                 .map(|(r, (x, y))| (r, (x - area.x, y - area.y))).collect();
             bent.batch(|fb| {
                 shapes::clear_rects(fb, &[region]);
@@ -326,16 +374,25 @@ impl Jiggle {
             stage.batch(|fb| {
                 fb.push_clip(region);
                 libgfx::blit::blit_over(fb, bent, 0, 0);
+                for (kind, layers) in &bubbles { for (whole, _) in layers {
+                    living.draw_bubbles(fb, *kind, whole.iter().map(|bubble| {
+                        let off = field.at([bubble.x as f32, bubble.y as f32]);
+                        (bubble.shape, (bubble.x + off[0].round() as i32, bubble.y + off[1].round() as i32))
+                    }));
+                } }
                 fb.pop_clip();
             });
         }
         Ok(())
     }
-    /// Draw the pulled pieces on a surface that has the drawing's first texel at `origin`.
-    pub fn draw(&self, fb: &mut Surface, origin: Point) {
+    /// Draw the pulled pieces in a part of the drawing, in texels, on a surface that has the drawing's first one at `origin`.
+    pub fn draw(&self, fb: &mut Surface, part: Clip, origin: Point) {
         let (Some(r), Some(stage), Some(scope), false) = (self.region, &self.stage, &self.scope, self.bodies.is_empty()) else { return };
-        let r = within(r, (stage.width(), stage.height()));
-        libgfx::blit::blit_parts(fb, stage, &[(Clip::new(origin.0 + scope.corner.0 + r.x, origin.1 + scope.corner.1 + r.y, r.w, r.h), (r.x, r.y))], 1);
+        let (x, y) = scope.corner;
+        // Only what lies on the surface: a copy that began beside it would show what lies farther to the right and down.
+        let r = overlap(within(r, (stage.width(), stage.height())), Clip::new(part.x - x, part.y - y, part.w, part.h));
+        if r.is_empty() { return; }
+        libgfx::blit::blit_parts(fb, stage, &[(Clip::new(origin.0 + x + r.x, origin.1 + y + r.y, r.w, r.h), (r.x, r.y))], 1);
     }
     /// Draw the drops in the window. `color` gives a person's.
     pub fn draw_drops(&self, fb: &mut Surface, view: &View, now: Instant, color: impl Fn(u8) -> Color) {
@@ -406,7 +463,7 @@ mod tests {
     }
 
     #[test]
-    fn two_people_stretch_a_piece_between_them_and_it_springs_back_past_its_place() {
+    fn two_people_stretch_a_piece_between_them_and_it_goes_back_in_a_soft_wave() {
         let (canvas, mut jiggle, mut now) = (piece(SLIME, (460, 480), (230, 220), 85), Jiggle::default(), Instant::now());
         let hands = |a: Point, b: Point| [Pull { owner: 1, press: (160, 220), at: a }, Pull { owner: 2, press: (300, 220), at: b }];
         for pulls in [hands((160, 220), (300, 220)), hands((45, 195), (420, 250))] {
@@ -417,13 +474,12 @@ mod tests {
             let from = jiggle.bodies[0].lattice.from([now.0, now.1]);
             assert!((from[0] - held.0).abs() < 4.0 && (from[1] - held.1).abs() < 4.0, "{now:?} shows {from:?}, not {held:?}");
         }
-        // Let go: the left side swings past its place, to the right.
-        let mut past = 0.0f32;
-        for _ in 0..60 {
+        // Let go: the left side goes back by itself, 115 pixels, and hardly past its place.
+        let ways: Vec<f32> = (0..60).map(|_| {
             now = go(&mut jiggle, &canvas, now, 16, &[]);
-            past = past.max(jiggle.bodies[0].lattice.offset([160.0, 220.0])[0]);
-        }
-        assert!((10.0..80.0).contains(&past), "{past} pixels past its place");
+            jiggle.bodies[0].lattice.offset([160.0, 220.0])[0]
+        }).collect();
+        assert!(ways[5] < -40.0 && ways[59].abs() < 12.0 && ways.iter().all(|x| *x < 30.0), "{ways:?}");
         // One that is painted over in the middle of it is forgotten.
         now = go(&mut jiggle, &Canvas::new(460, 480), now, 16, &[]);
         assert!(jiggle.bodies.is_empty());
@@ -455,7 +511,9 @@ mod tests {
         let region = Clip::new(0, 0, w as i32, h as i32);
         let drawn = |body: &Body| {
             let mut drawn: Vec<Option<Point>> = vec![None; w * h];
-            for (r, (x, y)) in Bend::default().copies(&body.piece, &body.lattice, region) {
+            let mut field = Field::default();
+            field.take(&body.lattice, false);
+            for (r, (x, y)) in Bend::default().copies(&body.piece, &field, region) {
                 for dy in 0..r.h { for dx in 0..r.w {
                     let to = &mut drawn[(r.y + dy) as usize * w + (r.x + dx) as usize];
                     assert_eq!(*to, None, "{r:?} lies on another copy");

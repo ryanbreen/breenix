@@ -36,7 +36,7 @@ impl Looks for Drawing {
 const SIGHT: Sight = Sight { at: (-300, 40), zoom: 128 };
 /// The drawing as a host sends it to somebody who joins.
 fn sent(drawing: &Drawing) -> [Message; 3] {
-    let data = drawing.to_bytes(None);
+    let data = drawing.to_bytes();
     [Message::Welcome { peer: 1, sight: SIGHT, bytes: data.len() as u32 }, Message::SyncChunk { offset: 0, data }, Message::SyncEnd]
 }
 fn join(host: &mut Core, conn: u32, name: &str) {
@@ -459,7 +459,7 @@ fn whatever_two_sides_do_at_once_they_and_who_joins_later_have_the_same_drawing(
             }
         }
         sync(&mut sides);
-        let all = |core: &Core| core.model.canvas.to_bytes(None);
+        let all = |core: &Core| core.model.canvas.to_bytes();
         for side in &sides[1..] {
             assert_eq!(side.model.state, "connected", "seed {seed}: {:?}", side.model.reason);
             assert!(side.model.canvas.same(&sides[0].model.canvas), "seed {seed}");
@@ -514,7 +514,7 @@ fn a_session_on_a_drawing_with_a_very_wide_line_takes_an_undo_and_a_guest() {
     host.connect(7);
     for _ in 0..4 { carry(&mut child, 1, &mut host, 7); carry(&mut host, 7, &mut child, 1); }
     assert_eq!(child.model.state, "connected", "{:?}", child.model.reason);
-    assert!(child.model.canvas.same(&start) && child.model.canvas.to_bytes(None) == host.model.canvas.to_bytes(None));
+    assert!(child.model.canvas.same(&start) && child.model.canvas.to_bytes() == host.model.canvas.to_bytes());
     host.submit(pencil(4, [1, 2, 3]));
     host.submit(DrawOp::Undo);
     for _ in 0..4 { carry(&mut child, 1, &mut host, 7); carry(&mut host, 7, &mut child, 1); }
