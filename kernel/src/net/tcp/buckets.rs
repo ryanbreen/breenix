@@ -53,10 +53,6 @@ impl<T> Buckets<T> {
         (&mut entry.value, others)
     }
 
-    pub fn values(&self) -> impl Iterator<Item = &T> {
-        self.entries.iter().map(|entry| &entry.value)
-    }
-
     fn bucket(&self, hash: u64) -> usize {
         hash as usize & (self.heads.len() - 1)
     }

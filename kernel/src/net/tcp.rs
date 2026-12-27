@@ -1184,6 +1184,8 @@ static SIGNALS_OWED: AtomicBool = AtomicBool::new(false);
 
 /// Orders the children whose handshakes finished, for accept.
 static NEXT_ACCEPT_ORDER: AtomicU64 = AtomicU64::new(0);
+/// The number of the next connection. A connection has its own from within the
+/// hold of the table that enters it (`snapshot`).
 static NEXT_CONNECTION: AtomicU64 = AtomicU64::new(1);
 static NEXT_READER: AtomicU64 = AtomicU64::new(1);
 
@@ -2832,6 +2834,7 @@ pub struct ListenerId {
     generation: u64,
 }
 
+/// The generation of the next listener, taken as a connection's number is.
 static NEXT_LISTENER_ID: AtomicU64 = AtomicU64::new(1);
 
 /// Listening socket info.
@@ -2984,11 +2987,11 @@ impl ConnTable {
     /// down, until it says to stop. Returns where the next hold goes on, 0 at the
     /// end. It may remove the one it is shown. A removal, here or between two
     /// holds, moves only the last connection, and only down: none is missed,
-    /// though one that moved may be shown again.
+    /// though one that moved may be shown again. `snapshot` has each once.
     fn sweep(&mut self, end: usize, mut visit: impl FnMut(&mut Self, usize) -> bool) -> usize {
-        let end = end.min(self.established.len());
-        let stop = end.saturating_sub(SWEPT_AT_ONCE);
-        (stop..end).rev().find(|&at| !visit(self, at)).unwrap_or(stop)
+        let part = swept(end, self.established.len());
+        let stop = part.start;
+        part.rev().find(|&at| !visit(self, at)).unwrap_or(stop)
     }
 
     /// Remove the connection at `at` if it has expired.
@@ -3147,9 +3150,39 @@ pub(crate) fn with_tcp_connections<R>(f: impl FnOnce(&mut ConnTable) -> R) -> R 
     with_tcp(|tables| f(&mut tables.conns))
 }
 
-/// Connections looked at per hold of the table. Nothing caps how many there are,
-/// and the lock keeps interrupts out on ARM64.
+/// Connections or listeners looked at per hold of the table. Nothing caps how many
+/// there are, and the lock keeps interrupts out on ARM64.
 const SWEPT_AT_ONCE: usize = 64;
+
+/// The part of a table of `len` entries that a hold looks at, when the holds
+/// before it have looked at the entries from `end` on.
+fn swept(end: usize, len: usize) -> core::ops::Range<usize> {
+    let end = end.min(len);
+    end.saturating_sub(SWEPT_AT_ONCE)..end
+}
+
+/// What `hold` finds in a table, with the number of the entry each comes from, in
+/// the order of the numbers. `hold` adds what it finds in one part of the table
+/// (`swept`), and returns where that part starts. An entry that moved between two
+/// holds is found again, and only counts once. One made since the call, whose
+/// number is `next` or higher, is left out: it can have the addresses of one that
+/// was found before it ended.
+fn snapshot<T>(
+    next: &AtomicU64,
+    mut hold: impl FnMut(&mut TcpTables, usize, &mut Vec<(u64, T)>) -> usize,
+) -> Result<Vec<(u64, T)>, i32> {
+    let next = next.load(Ordering::Acquire);
+    let mut found = Vec::new();
+    let mut end = usize::MAX;
+    while end != 0 {
+        found.try_reserve(SWEPT_AT_ONCE).map_err(|_| ENOMEM)?;
+        end = with_tcp(|tables| hold(tables, end, &mut found));
+    }
+    found.retain(|(number, _)| *number < next);
+    found.sort_unstable_by_key(|(number, _)| *number);
+    found.dedup_by_key(|(number, _)| *number);
+    Ok(found)
+}
 
 /// Run `f` on each connection, SWEPT_AT_ONCE per hold (`ConnTable::sweep`).
 fn each_connection(mut f: impl FnMut(&mut TcpConnection)) {
@@ -3248,21 +3281,20 @@ pub fn tcp_sender_info(conn_id: &ConnectionId) -> Option<SenderInfo> {
 /// `v6` gives the AF_INET6 sockets, those that carry IPv4 included.
 pub fn proc_net_tcp(v6: bool) -> Result<alloc::string::String, i32> {
     use super::socket_rows::{heading, Inet};
-    let mut rows = with_tcp(|tables| {
-        let mut rows = Vec::new();
-        rows.try_reserve_exact(tables.listeners.len()).map_err(|_| ENOMEM)?;
-        for listener in tables.listeners.values().filter(|listener| listener.v6_socket == v6) {
-            let at = (listener.id.at.addr, listener.id.port);
-            rows.push((Inet::new(at, 0x0a), listener.owner.clone()));
+    let listeners = snapshot(&NEXT_LISTENER_ID, |tables, end, rows| {
+        let part = swept(end, tables.listeners.len());
+        for at in part.clone() {
+            let listener = tables.listeners.get(at);
+            if listener.v6_socket == v6 {
+                let at = (listener.id.at.addr, listener.id.port);
+                rows.push((listener.id.generation, (Inet::new(at, 0x0a), listener.owner.clone())));
+            }
         }
-        Ok::<_, i32>(rows)
+        part.start
     })?;
-    let listeners = rows.len();
-    let mut end = usize::MAX;
-    while end != 0 {
-        rows.try_reserve(SWEPT_AT_ONCE).map_err(|_| ENOMEM)?;
+    let connections = snapshot(&NEXT_CONNECTION, |tables, end, rows| {
         let now = now_ms();
-        end = with_tcp_connections(|connections| connections.sweep(end, |connections, at| {
+        tables.conns.sweep(end, |connections, at| {
             if connections.reap_at(at, now) {
                 return true;
             }
@@ -3295,22 +3327,20 @@ pub fn proc_net_tcp(v6: bool) -> Result<alloc::string::String, i32> {
                 }
                 Some(_) => 2,
             };
-            rows.push((Inet {
+            rows.push((conn.incarnation, (Inet {
                 local: (conn.id.local_ip, conn.id.local_port),
                 peer: (conn.id.remote_ip, conn.id.remote_port),
                 state, tx: conn.tx_buffer.len(), rx: conn.rx_len(), timer,
                 ticks: deadline.unwrap_or(0).saturating_sub(now) / 10,
                 retries: conn.retries, probes: conn.probes,
-            }, conn.owner.clone()));
+            }, conn.owner.clone())));
             true
-        }));
-    }
-    // The sweep goes from the last connection down.
-    rows[listeners..].reverse();
+        })
+    })?;
     let mut text = alloc::string::String::new();
     text.try_reserve(heading(v6).len()).map_err(|_| ENOMEM)?;
     text.push_str(heading(v6));
-    for (slot, (row, owner)) in rows.into_iter().enumerate() {
+    for (slot, (_, (row, owner))) in listeners.into_iter().chain(connections).enumerate() {
         // Half-open children and orphaned TIME_WAIT records have no fd inode.
         let (uid, ino) = owner.and_then(|w| w.upgrade())
             .map_or((0, 0), |s| (s.common.uid, s.common.ino()));
@@ -3655,18 +3685,22 @@ pub(crate) fn limit_mss(mtu: u16) {
 }
 
 /// The counters /proc/net/snmp takes from TCP's own state.
-pub(crate) fn snmp_counters() -> counters::Tcp {
-    let mut established = 0;
-    each_connection(|conn| {
-        let current = matches!(conn.state, TcpState::Established | TcpState::CloseWait);
-        established += u64::from(current);
-    });
-    counters::Tcp {
+pub(crate) fn snmp_counters() -> Result<counters::Tcp, i32> {
+    let established = snapshot(&NEXT_CONNECTION, |tables, end, found| {
+        tables.conns.sweep(end, |connections, at| {
+            let conn = connections.established.get(at);
+            if matches!(conn.state, TcpState::Established | TcpState::CloseWait) {
+                found.push((conn.incarnation, ()));
+            }
+            true
+        })
+    })?;
+    Ok(counters::Tcp {
         rto_min_ms: RTO_MIN_MS,
         rto_max_ms: RTO_MAX_MS,
-        established,
+        established: established.len() as u64,
         retransmitted: TX_RETRANSMITTED_SEGMENTS.load(Ordering::Relaxed),
-    }
+    })
 }
 
 /// A driver's borrowed byte slice must be copied before it can enter TCP's
@@ -4431,6 +4465,8 @@ fn connect(
         if prepare_stream {
             conn.try_prepare_stream()?;
         }
+        // The table may have changed since `new` numbered it.
+        conn.incarnation = NEXT_CONNECTION.fetch_add(1, Ordering::Relaxed);
         if let Some(old) = old {
             conn.arm_retransmit();
             *old = conn;
@@ -4471,11 +4507,6 @@ pub fn tcp_listen(
     ensure_timer_thread()?;
     let at = at.into();
     let v6_socket = owner.as_ref().is_some_and(is_v6);
-    let id = ListenerId {
-        at,
-        port,
-        generation: NEXT_LISTENER_ID.fetch_add(1, Ordering::Relaxed),
-    };
     let claim = claim.into();
     with_tcp(|tables| {
         let conflict = tables.conns.bind_owners(port).any(|owner| {
@@ -4485,6 +4516,7 @@ pub fn tcp_listen(
         if conflict {
             return Err(EADDRINUSE);
         }
+        let id = ListenerId { at, port, generation: NEXT_LISTENER_ID.fetch_add(1, Ordering::Relaxed) };
         tables.insert_listener(ListenSocket {
             id,
             backlog: listen_backlog(backlog),

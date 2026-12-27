@@ -370,6 +370,31 @@ fn many_sockets_are_told_a_few_at_a_time() {
     assert!(masked < std::time::Duration::from_micros(100), "masked for {masked:?}");
 }
 
+/// A socket that reads its notice and asks anew, while the others are still
+/// told, is not told again.
+#[test]
+fn a_socket_that_asks_anew_is_told_once() {
+    let _serial = serial();
+    fresh();
+    known_peer();
+    let sockets: Vec<_> = (0..100).map(|_| crate::socket::icmp6::open_raw(253).unwrap()).collect();
+    sockets.iter().for_each(|sk| set(sk, IPV6_RECVPATHMTU, 1).unwrap());
+    let first = sockets[0].clone();
+    let mut told = false;
+    let pause = move || {
+        if !told && recv(&first, 100, 0).0.is_ok() {
+            told = true;
+            set(&first, IPV6_RECVPATHMTU, 0).unwrap();
+            set(&first, IPV6_RECVPATHMTU, 1).unwrap();
+        }
+    };
+    crate::masked::with_pauses(pause, || crate::socket::paths6::tell((PEER.into(), 0), 1400));
+    assert_eq!(recv(&sockets[0], 100, 0).0, Err(EAGAIN), "told twice, or never");
+    assert_eq!(control(&recv(&sockets[99], 100, 0).1).len(), 1);
+    crate::socket::paths6::tell((PEER.into(), 0), 1300);
+    assert_eq!(control(&recv(&sockets[0], 100, 0).1).len(), 1, "it follows again");
+}
+
 /// Each socket that asked is told of each path, whichever sent the packet, in
 /// turn with the datagrams (RFC 3542 section 11.3).
 #[test]

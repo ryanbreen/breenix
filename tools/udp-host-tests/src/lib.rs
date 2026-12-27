@@ -204,6 +204,51 @@ mod tests {
         assert_eq!(recv(&sharers[sharers.len() - 1], 9, 0).0, Ok(1));
         assert!(masked < std::time::Duration::from_micros(100), "masked for {masked:?}");
     }
+    /// A socket that leaves its port and binds it again while the port's sockets
+    /// are copied gets a broadcast once, and has one row in /proc/net/udp.
+    #[test]
+    fn a_socket_that_binds_again_is_copied_once() {
+        let _serial = serial();
+        let any = |port| SockAddr::Inet { addr: [0; 4], port };
+        let packet = net::ipv4::Ipv4Packet::try_build([127, 0, 0, 2], [255; 4], 17, 64, b"").unwrap();
+        let ip = net::ipv4::Ipv4Packet::parse(&packet).unwrap();
+        let arrival = socket::datagram::Arrival::of(&ip);
+        let check = |read: &dyn Fn(u16)| {
+            let sharer = || {
+                let sk = endpoint();
+                sk.common.with_opts(|o| o.reuseaddr = true);
+                sk
+            };
+            let first = sharer();
+            first.ops().connect(&first, &address(45312), false).unwrap();
+            let SockAddr::Inet { port, .. } = first.ops().local_name(&first) else { panic!() };
+            let others: Vec<_> = (0..100).map(|_| sharer()).collect();
+            others.iter().for_each(|sk| sk.ops().bind(sk, &any(port)).unwrap());
+            let mut moving = Some(first.clone());
+            masked::with_pauses(
+                move || {
+                    if let Some(sk) = moving.take() {
+                        sk.ops().connect(&sk, &SockAddr::Unspec, false).unwrap();
+                        sk.ops().bind(&sk, &any(port)).unwrap();
+                    }
+                },
+                || read(port),
+            );
+            (first, others)
+        };
+        let (first, others) = check(&|port| {
+            let taken = socket::udp::deliver(&arrival, port, [127, 0, 0, 2].into(), 5000, b"x");
+            assert_eq!(taken, socket::udp::Delivery::Taken);
+        });
+        assert_eq!(recv(&others[99], 9, 0).0, Ok(1));
+        let _ = recv(&first, 9, 0);
+        assert_eq!(recv(&first, 9, 0).0, Err(errno::EAGAIN), "delivered twice");
+        check(&|_| {
+            let bound = socket::udp::bound_sockets().unwrap();
+            let sockets: std::collections::HashSet<_> = bound.iter().map(|sk| sk.as_ptr()).collect();
+            assert_eq!(bound.len(), sockets.len(), "a socket has two rows");
+        });
+    }
     #[test]
     fn e1_16_send_allocation_sweep() {
         let _serial = serial();

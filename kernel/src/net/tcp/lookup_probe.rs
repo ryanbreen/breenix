@@ -53,12 +53,12 @@ pub(crate) fn seed_wildcard(
     port: u16,
     owner_pid: crate::process::process::ProcessId,
 ) -> ListenerId {
-    let id = ListenerId {
-        at: Ip::ANY_V4.into(),
-        port,
-        generation: 0,
-    };
     with_tcp(|tables| {
+        let id = ListenerId {
+            at: Ip::ANY_V4.into(),
+            port,
+            generation: NEXT_LISTENER_ID.fetch_add(1, Ordering::Relaxed),
+        };
         tables
             .insert_listener(ListenSocket {
                 id,
@@ -71,9 +71,9 @@ pub(crate) fn seed_wildcard(
                 defer_seconds: 0,
                 owner: None,
             })
-            .unwrap()
-    });
-    id
+            .unwrap();
+        id
+    })
 }
 
 /// The entries a connection's send and receive buffers hold memory for.
@@ -87,6 +87,10 @@ pub(crate) fn stream_capacity(id: &ConnectionId) -> Option<(usize, usize)> {
 
 pub(crate) fn parent(id: &ConnectionId) -> Option<ListenerId> {
     with_tcp_connections(|conns| conns.get(id).and_then(|conn| conn.parent))
+}
+
+pub(crate) fn remove(id: &ConnectionId) {
+    with_tcp_connections(|conns| conns.remove(id));
 }
 
 pub(crate) fn has_listener(id: ListenerId) -> bool {

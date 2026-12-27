@@ -2,6 +2,7 @@
 //! kernel's interrupt mask and its `IrqSpinLock`. A hold is measured in the
 //! thread's own processor time, so a busy host does not lengthen it.
 use std::cell::Cell;
+use std::mem::ManuallyDrop;
 use std::ops::{Deref, DerefMut};
 use std::time::Duration;
 
@@ -11,6 +12,8 @@ thread_local! {
     static DEPTH: Cell<u32> = const { Cell::new(0) };
     static SINCE: Cell<Duration> = const { Cell::new(Duration::ZERO) };
     static LONGEST: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+    /// Kept from a destructor, whose registration allocates in what a check counts.
+    static PAUSE: Cell<Option<ManuallyDrop<Box<dyn FnMut()>>>> = const { Cell::new(None) };
 }
 
 fn thread_time() -> Duration {
@@ -41,6 +44,11 @@ impl Drop for Masked {
         DEPTH.set(DEPTH.get() - 1);
         if DEPTH.get() == 0 {
             LONGEST.set(LONGEST.get().max(thread_time() - SINCE.get()));
+            // Out of its place meanwhile: what it calls masks interrupts too.
+            if let Some(mut pause) = PAUSE.take() {
+                (*pause)();
+                PAUSE.set(Some(pause));
+            }
         }
     }
 }
@@ -57,6 +65,16 @@ pub fn longest(f: impl FnOnce()) -> Duration {
     LONGEST.set(Duration::ZERO);
     f();
     LONGEST.get()
+}
+
+/// Run `f`, and `pause` each time that `f` lets interrupts in again, where the
+/// calls of other programs can come between.
+#[allow(dead_code)]
+pub fn with_pauses<R>(pause: impl FnMut() + 'static, f: impl FnOnce() -> R) -> R {
+    PAUSE.set(Some(ManuallyDrop::new(Box::new(pause))));
+    let result = f();
+    drop(PAUSE.take().map(ManuallyDrop::into_inner));
+    result
 }
 
 #[derive(Debug, Default)]

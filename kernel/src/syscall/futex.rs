@@ -883,16 +883,17 @@ fn futex_lock_pi(uaddr: u64, trylock: bool, deadline: Deadline, private: bool) -
     let Some(key) = futex_key(uaddr, private) else {
         return SyscallResult::Err(super::errno::ESRCH as u64);
     };
-    match with_table(|table| table.pi_attempt(key, uaddr, me, trylock, deadline)) {
-        PiAttempt::Acquired => return SyscallResult::Ok(0),
-        PiAttempt::Failed(e) => {
+    match pi_take(key, uaddr, me, trylock, deadline, false) {
+        Ok(true) => return SyscallResult::Ok(0),
+        Ok(false) => {}
+        Err(e) => {
             finish_wait(me);
             return SyscallResult::Err(e);
         }
-        PiAttempt::Blocked | PiAttempt::Contended => {}
     }
-    // Preemption stays disabled until the signal check below has run (#1230):
-    // see `blocking_io::wait_prepared`.
+    // Preemption stays disabled from each time the blocked state is published
+    // until the signal check below has run (#1230): see
+    // `blocking_io::wait_prepared`.
     let result = loop {
         if crate::syscall::check_signals_for_eintr().is_some() {
             break with_table(|table| {
@@ -913,27 +914,12 @@ fn futex_lock_pi(uaddr: u64, trylock: bool, deadline: Deadline, private: bool) -
         .unwrap_or(false);
         if !still_waiting {
             // Woken: handed the futex by its owner's unlock, by the deadline,
-            // by CLOCK_REALTIME being set, or because the owner is gone. Or
-            // never blocked: another store into the word came between.
-            let outcome = with_table(|table| {
-                if table.pi_granted.remove(&me).is_some() {
-                    return Some(SyscallResult::Ok(0));
-                }
-                if deadline.reached() {
-                    table.leave_pi(me);
-                    return Some(SyscallResult::Err(super::errno::ETIMEDOUT as u64));
-                }
-                match table.pi_attempt(key, uaddr, me, trylock, deadline) {
-                    PiAttempt::Acquired => Some(SyscallResult::Ok(0)),
-                    PiAttempt::Blocked | PiAttempt::Contended => None,
-                    PiAttempt::Failed(e) => {
-                        table.leave_pi(me);
-                        Some(SyscallResult::Err(e))
-                    }
-                }
-            });
-            if let Some(result) = outcome {
-                break result;
+            // by CLOCK_REALTIME being set, or because the owner is gone.
+            match pi_take(key, uaddr, me, trylock, deadline, true) {
+                Ok(true) => break SyscallResult::Ok(0),
+                // Blocked again: a signal may have come before that.
+                Ok(false) => continue,
+                Err(e) => break SyscallResult::Err(e),
             }
         }
         crate::per_cpu::preemption_release();
@@ -943,6 +929,55 @@ fn futex_lock_pi(uaddr: u64, trylock: bool, deadline: Deadline, private: bool) -
     };
     finish_wait(me);
     result
+}
+
+/// Try to take the priority-inheritance futex until no other store into the word
+/// comes between: whether thread `me` now owns it, else its blocked state is
+/// published. On an error it is off the futex's queue. `woken` says that it
+/// waited before, so an unlock may have handed it the futex, also between two
+/// tries, and its deadline may be what woke it. The deadline ends no later try
+/// that finds the futex free.
+fn pi_take(
+    key: FutexKey,
+    uaddr: u64,
+    me: u64,
+    trylock: bool,
+    deadline: Deadline,
+    mut woken: bool,
+) -> Result<bool, u64> {
+    loop {
+        let taken = with_table(|table| {
+            if table.pi_granted.remove(&me).is_some() {
+                return Some(Ok(true));
+            }
+            let failed = if core::mem::take(&mut woken) && deadline.reached() {
+                super::errno::ETIMEDOUT as u64
+            } else {
+                match table.pi_attempt(key, uaddr, me, trylock, deadline) {
+                    PiAttempt::Acquired => return Some(Ok(true)),
+                    PiAttempt::Blocked => return Some(Ok(false)),
+                    // Only a kill ends it early, as in `futex_unlock_pi`.
+                    PiAttempt::Contended if crate::task::park::kill_pending() => super::errno::EINTR as u64,
+                    PiAttempt::Contended => return None,
+                    PiAttempt::Failed(e) => e,
+                }
+            };
+            table.leave_pi(me);
+            Some(Err(failed))
+        });
+        if let Some(taken) = taken {
+            return taken;
+        }
+        let_others_run();
+    }
+}
+
+/// Give way, between two tries, to the threads whose stores into the word come
+/// between.
+fn let_others_run() {
+    crate::per_cpu::preemption_release();
+    crate::task::scheduler::yield_current();
+    crate::per_cpu::preemption_hold();
 }
 
 /// FUTEX_UNLOCK_PI: the caller, which the word at `uaddr` names as owner,
@@ -971,9 +1006,7 @@ fn futex_unlock_pi(uaddr: u64, private: bool) -> SyscallResult {
         if crate::task::park::kill_pending() {
             return SyscallResult::Err(super::errno::EINTR as u64);
         }
-        crate::per_cpu::preemption_release();
-        crate::task::scheduler::yield_current();
-        crate::per_cpu::preemption_hold();
+        let_others_run();
     }
 }
 

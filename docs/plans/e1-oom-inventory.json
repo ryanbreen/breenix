@@ -5146,6 +5146,7 @@
     "copy_rx_fragments",
     "handle_syn_for_listener",
     "proc_net_tcp",
+    "snmp_counters",
     "tcp_bind_port",
     "tcp_connect",
     "tcp_listen",

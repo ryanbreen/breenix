@@ -21,9 +21,10 @@ const SOCK_STREAM: u16 = 1;
 const TOLD_AT_ONCE: usize = 32;
 
 /// The sockets by their number (`SockOpts::path_follower`), the last to ask at
-/// the end.
+/// the end. LAST, which changes under this lock, is the last number given.
 static FOLLOWERS: IrqSpinLock<Vec<(u64, Weak<Socket>)>> = IrqSpinLock::new(Vec::new());
-/// Their number, so that a report takes no lock while nobody asked.
+static LAST: AtomicU64 = AtomicU64::new(0);
+/// How many they are, so that a report takes no lock while nobody asked.
 static COUNT: AtomicUsize = AtomicUsize::new(0);
 
 fn with_followers<R>(f: impl FnOnce(&mut Vec<(u64, Weak<Socket>)>) -> R) -> R {
@@ -36,7 +37,6 @@ fn with_followers<R>(f: impl FnOnce(&mut Vec<(u64, Weak<Socket>)>) -> R) -> R {
 /// Turn IPV6_RECVPATHMTU on or off. ENOBUFS without the memory for one more. A
 /// stream has no message to be told in, so its option is only kept.
 pub fn follow(sk: &Arc<Socket>, on: bool) -> Result<(), i32> {
-    static LAST: AtomicU64 = AtomicU64::new(0);
     with_followers(|followers| {
         let mut number = sk.common.with_opts(|o| o.path_follower);
         if !on {
@@ -72,13 +72,18 @@ pub fn tell(to: (Ip, u16), mtu: u32) {
     if COUNT.load(Ordering::Acquire) == 0 {
         return;
     }
-    let mut last = 0;
+    // A socket that asks once this has begun is left out: it can have been told
+    // under an earlier number, have read that, and have turned the option off
+    // and on again.
+    let (mut last, mut newest) = (0, u64::MAX);
     loop {
         let mut found = [const { Weak::<Socket>::new() }; TOLD_AT_ONCE];
         let mut copied = 0;
         with_followers(|followers| {
+            newest = newest.min(LAST.load(Ordering::Relaxed));
             let at = followers.partition_point(|(number, _)| *number <= last);
-            for (slot, (number, weak)) in found.iter_mut().zip(&followers[at..]) {
+            let next = followers[at..].iter().take_while(|(number, _)| *number <= newest);
+            for (slot, (number, weak)) in found.iter_mut().zip(next) {
                 *slot = weak.clone();
                 last = *number;
                 copied += 1;

@@ -397,7 +397,9 @@ fn receivers(dst: Ip, port: u16) -> Result<Vec<Weak<Socket>>, Delivery> {
     // A later hold waits a little for the lock, whose holders mask interrupts
     // and are brief: else a port of many sockets might never have all of them
     // copied, and its datagram be offered again for ever.
-    let (mut last, mut tries) = (0, 1);
+    // A binding made since the first hold is left out: its socket can have had
+    // another one here, which was copied, and it would have the datagram twice.
+    let (mut last, mut newest, mut tries) = (0, u64::MAX, 1);
     loop {
         let copied = crate::arch_without_interrupts(|| {
             let registry = match (0..tries).find_map(|_| SOCKET_REGISTRY.try_lock()) {
@@ -407,8 +409,9 @@ fn receivers(dst: Ip, port: u16) -> Result<Vec<Weak<Socket>>, Delivery> {
                     return Err(Delivery::RegistryBusy);
                 }
             };
+            newest = newest.min(registry.last);
             let next = registry.after((port, last));
-            let next = &next[..next.partition_point(|b| b.port == port)];
+            let next = &next[..next.partition_point(|b| b.port == port && b.number <= newest)];
             out.try_reserve(next.len()).map_err(|_| {
                 UDP_RX_ALLOC_DROPS.fetch_add(1, Ordering::Relaxed);
                 Delivery::Taken
@@ -842,17 +845,22 @@ fn transmit(sk: &Socket, header: &Header, data: &[u8]) -> Result<(), crate::net:
     inet6::output(src, dst, ipv6::UDP, marks, &packet, sender)
 }
 
-/// Upgrade and drop socket references outside the registry lock.
+/// Every socket bound when the first hold of the registry begins, once: one that
+/// binds again meanwhile gets a later number. Upgrade and drop socket references
+/// outside the registry lock.
 pub fn bound_sockets() -> Result<Vec<Weak<Socket>>, i32> {
     let mut sockets = Vec::new();
-    let mut last = (0, 0);
+    let (mut last, mut newest) = ((0, 0), u64::MAX);
     loop {
         sockets.try_reserve(COPIED_AT_ONCE).map_err(|_| ENOMEM)?;
         let copied = with_registry(|registry| {
+            newest = newest.min(registry.last);
             let next = registry.after(last);
             for binding in next {
                 last = (binding.port, binding.number);
-                sockets.push(binding.owner.clone());
+                if binding.number <= newest {
+                    sockets.push(binding.owner.clone());
+                }
             }
             next.len()
         });

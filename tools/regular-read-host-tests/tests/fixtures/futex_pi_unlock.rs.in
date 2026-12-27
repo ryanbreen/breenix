@@ -12,7 +12,16 @@ thread_local! {
     static WOKEN: Cell<u64> = const { Cell::new(0) };
     /// How many more exchanges another thread's stores will spoil.
     static SPOILED: Cell<u32> = const { Cell::new(0) };
+    /// Whether the thread's blocked state is published.
+    static BLOCKED: Cell<bool> = const { Cell::new(false) };
+    static SIGNALED: Cell<bool> = const { Cell::new(false) };
+    /// A signal comes during the next exchange that nothing spoils.
+    static SIGNAL_DUE: Cell<bool> = const { Cell::new(false) };
+    /// How many more times the thread yields before it is killed.
+    static LIFE: Cell<u32> = const { Cell::new(u32::MAX) };
 }
+
+fn arch_halt_while_blocked() {}
 
 struct Heap;
 
@@ -36,6 +45,7 @@ static HEAP: Heap = Heap;
 mod errno {
     pub const ENOMEM: i32 = 12;
     pub const EPERM: i32 = 1;
+    pub const EINTR: i32 = 4;
     pub const ESRCH: i32 = 3;
     pub const EAGAIN: i32 = 11;
     pub const EINVAL: i32 = 22;
@@ -43,9 +53,31 @@ mod errno {
     pub const ETIMEDOUT: i32 = 110;
 }
 
+mod per_cpu {
+    pub fn preemption_release() {}
+    pub fn preemption_hold() {}
+}
+
 mod task {
+    pub mod park {
+        pub fn kill_pending() -> bool {
+            crate::LIFE.get() == 0
+        }
+    }
+
+    pub mod thread {
+        #[derive(PartialEq)]
+        pub enum ThreadState {
+            Running,
+            BlockedOnIO,
+        }
+    }
+
     pub mod scheduler {
+        use super::thread::ThreadState;
+
         pub struct Sched {
+            pub state: ThreadState,
             pub inherited: u8,
             pub realtime_sleep: bool,
         }
@@ -60,12 +92,27 @@ mod task {
             }
 
             pub fn block_current_for_io_with_timeout(&mut self, _: Option<u64>) -> bool {
+                crate::BLOCKED.set(true);
                 true
             }
+
+            pub fn wake_expired_timers(&mut self) {}
+        }
+
+        pub fn current_thread_id() -> Option<u64> {
+            Some(1)
+        }
+
+        /// A blocked thread is switched out here, and nothing wakes it for a
+        /// signal that came before it blocked.
+        pub fn yield_current() {
+            assert!(!(crate::BLOCKED.get() && crate::SIGNALED.get()), "asleep with a signal pending");
+            crate::LIFE.set(crate::LIFE.get() - 1);
         }
 
         pub fn sched_policy(_: u64) -> Option<Sched> {
-            Some(Sched { inherited: 0, realtime_sleep: false })
+            let state = if crate::BLOCKED.get() { ThreadState::BlockedOnIO } else { ThreadState::Running };
+            Some(Sched { state, inherited: 0, realtime_sleep: false })
         }
 
         pub fn update_sched_boost(tid: u64, update: impl FnOnce(&mut Sched)) -> Option<Sched> {
@@ -89,11 +136,18 @@ mod task {
 }
 
 mod syscall {
+    pub fn check_signals_for_eintr() -> Option<i32> {
+        crate::SIGNALED.get().then_some(crate::errno::EINTR)
+    }
+
     pub mod userptr {
         pub fn cmpxchg_user_u32(index: u64, expected: u32, new: u32) -> Result<bool, u64> {
             if crate::SPOILED.get() > 0 {
                 crate::SPOILED.set(crate::SPOILED.get() - 1);
                 return Ok(false);
+            }
+            if crate::SIGNAL_DUE.replace(false) {
+                crate::SIGNALED.set(true);
             }
             Ok(crate::WORDS.with_borrow_mut(|words| {
                 let word = &mut words[index as usize];
@@ -113,8 +167,17 @@ mod staging;
 
 #[allow(dead_code)] // Non-PI table fields and unused operations in the extracted source.
 mod futex {
-    use super::{errno::ENOMEM, staging::push_reserved, EXHAUSTED, SPOILED, WOKEN, WORDS};
+    use super::{
+        errno::ENOMEM, staging::push_reserved, task::thread::ThreadState, BLOCKED, EXHAUSTED, LIFE, SIGNALED,
+        SIGNAL_DUE, SPOILED, WOKEN, WORDS,
+    };
     use alloc::{collections::VecDeque, vec::Vec};
+
+    #[derive(Debug, PartialEq)]
+    enum SyscallResult {
+        Ok(u64),
+        Err(u64),
+    }
 
     #[derive(Clone, Copy)]
     enum Deadline {
@@ -124,7 +187,7 @@ mod futex {
 
     impl Deadline {
         fn reached(&self) -> bool {
-            false
+            matches!(self, Deadline::Realtime(0))
         }
 
         fn wake_ns(&self) -> Option<u64> {
@@ -141,6 +204,51 @@ mod futex {
     }
 
     // PI_TABLE
+
+    std::thread_local! {
+        static TABLE: std::cell::RefCell<FutexTable> = const { std::cell::RefCell::new(FutexTable::new()) };
+    }
+
+    fn with_table<R>(f: impl FnOnce(&mut FutexTable) -> R) -> R {
+        TABLE.with_borrow_mut(f)
+    }
+
+    fn futex_key(uaddr: u64, _: bool) -> Option<FutexKey> {
+        Some((0, uaddr))
+    }
+
+    fn finish_wait(_: u64) {
+        BLOCKED.set(false);
+    }
+
+    // PI_CALLS
+
+    /// Another store into the word delays a lock and changes no answer: a signal
+    /// that comes before the thread blocks still ends the wait, a free futex is
+    /// taken however late, and a caller that never gets its turn can be killed.
+    #[test]
+    fn a_spoiled_lock_is_tried_again() {
+        const WORD: u64 = 4;
+        let lock = |deadline| futex_lock_pi(WORD, false, deadline, true);
+        let interrupted = SyscallResult::Err(crate::errno::EINTR as u64);
+        let waiting = || with_table(|table| table.pi_waiting.get(&1).is_some());
+
+        SPOILED.set(1);
+        SIGNAL_DUE.set(true);
+        assert_eq!((lock(Deadline::Never), waiting()), (interrupted, false));
+        SIGNALED.set(false);
+
+        WORDS.with_borrow_mut(|words| words[WORD as usize] = 0);
+        SPOILED.set(2);
+        assert_eq!(lock(Deadline::Realtime(0)), SyscallResult::Ok(0));
+        assert_eq!(read_pi_word(WORD), Ok(1));
+
+        WORDS.with_borrow_mut(|words| words[WORD as usize] = 10);
+        SPOILED.set(1000);
+        LIFE.set(3);
+        assert_eq!((lock(Deadline::Never), waiting()), (SyscallResult::Err(crate::errno::EINTR as u64), false));
+        assert_eq!(SPOILED.replace(0), 996);
+    }
 
     /// `owners` threads from 1 up, each blocked on a futex the next one owns.
     /// The last runs, or with `cycle` is blocked on one that ME owns.
