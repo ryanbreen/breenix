@@ -112,6 +112,8 @@ pub mod memory {
 pub use vfs::mount_table;
 #[path = "../tests/ext2_flags.rs"]
 mod ext2_flags;
+#[path = "../tests/ext2_live_inodes.rs"]
+mod ext2_live_inodes;
 #[path = "../tests/mount_table_tests.rs"]
 mod mount_table_tests;
 #[path = "../tests/mount_request.rs"]
