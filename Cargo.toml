@@ -386,6 +386,12 @@ name = "dhcp_client"
 name = "dispatch_fact_census_structure"
 
 [[test]]
+name = "pc_reset"
+
+[[test]]
+name = "fw_cfg_names"
+
+[[test]]
 name = "dispatch_path_lock_free_structure"
 
 [[test]]

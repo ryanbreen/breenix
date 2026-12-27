@@ -148,11 +148,24 @@ pub fn msi_allowed() -> bool {
     MSI_ALLOWED.load(Ordering::Acquire)
 }
 
-/// Whether a validated FADT reset register was prepared during boot.
-pub fn reset_available() -> bool { RESET.get().is_some() }
+struct ResetPorts;
 
-/// ACPI 6.5 section 4.8.3.6: an 8-bit access at the FADT's reset address.
-/// No locks or allocation: panic uses the same prepared register.
+impl crate::drivers::pc_reset::Ports for ResetPorts {
+    fn read(&mut self, port: u16) -> u8 {
+        // SAFETY: only the keyboard controller's status, which has no effect.
+        unsafe { x86_64::instructions::port::Port::new(port).read() }
+    }
+
+    fn write(&mut self, port: u16, value: u8) {
+        // SAFETY: the machine is being reset, and nothing else runs here.
+        unsafe { x86_64::instructions::port::Port::new(port).write(value) }
+    }
+}
+
+/// ACPI 6.5 section 4.8.3.6: an 8-bit access at the FADT's reset address, if the
+/// firmware names one; then the resets that PC hardware has without ACPI; and
+/// last a triple fault, which shuts the processor down and so resets a PC.
+/// No locks or allocation: panic uses the same way.
 pub fn reset() -> ! {
     x86_64::instructions::interrupts::disable();
     if let Some((gas, value)) = RESET.get() {
@@ -163,6 +176,15 @@ pub fn reset() -> ! {
                 _ => {}
             }
         }
+        crate::drivers::pc_reset::settle(&mut ResetPorts);
+    }
+    crate::drivers::pc_reset::reset(&mut ResetPorts);
+    let none = x86_64::structures::DescriptorTablePointer { limit: 0, base: x86_64::VirtAddr::zero() };
+    // SAFETY: with no vectors, the breakpoint, the fault it causes, and the
+    // double fault after it have no handler, and the processor stops.
+    unsafe {
+        x86_64::instructions::tables::lidt(&none);
+        core::arch::asm!("int3");
     }
     loop { x86_64::instructions::hlt(); }
 }

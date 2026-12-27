@@ -11,7 +11,7 @@ class PanicReset(unittest.TestCase):
         body=source[source.index('    if kernel::gpu::console::active() {',source.index('fn panic(info:')):]
         body=body[:body.index('    // Disable interrupts and halt')]
         fixture=r'''
-#![allow(dead_code)] // Three build profiles exercise different terminal branches.
+#![allow(dead_code,unreachable_code)] // Three build profiles exercise different terminal branches.
 use std::sync::{Mutex,atomic::{AtomicBool,Ordering}};
 static ACTIVE:AtomicBool=AtomicBool::new(true);static EVENTS:Mutex<Vec<&str>>=Mutex::new(Vec::new());
 fn event(s:&'static str){EVENTS.lock().unwrap().push(s);}
@@ -26,7 +26,6 @@ mod kernel {
  pub enum QemuExitCode{Failed}
  pub fn exit_qemu(_:QemuExitCode){crate::event("exit");panic!("exit")}
  pub mod arch_impl {pub mod x86_64 {pub mod platform {
-  pub fn reset_available()->bool{true}
   pub fn reset()->!{crate::event("reset");panic!("reset")}
  }}}
 }

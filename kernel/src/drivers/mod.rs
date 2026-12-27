@@ -16,6 +16,10 @@ pub mod bcm5720;
 pub mod device_class;
 pub mod e1000;
 pub mod fw_cfg;
+#[cfg(target_arch = "x86_64")]
+mod fw_cfg_names;
+#[cfg(target_arch = "x86_64")]
+pub(crate) mod pc_reset;
 pub mod hid_boot;
 #[cfg(target_arch = "x86_64")]
 pub mod nvme;

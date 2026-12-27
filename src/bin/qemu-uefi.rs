@@ -113,6 +113,7 @@ fn main() {
         );
     }
     let mut qemu = Command::new("qemu-system-x86_64");
+    qemu.args(["-fw_cfg", "name=opt/breenix/launcher,string=qemu-uefi"]);
     // CMOS has no time-zone metadata; the kernel consumes it as UTC.
     qemu.args(["-rtc", "base=utc"]);
     // Verify UEFI image exists

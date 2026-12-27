@@ -41,12 +41,7 @@ pub fn take_ctrl_alt_del() {
     if !CTRL_ALT_DEL_PENDING.swap(false, Ordering::AcqRel) {
         return;
     }
-    // x86-64 without a reset register cannot restart: PID 1 is told instead.
-    #[cfg(target_arch = "x86_64")]
-    let can_restart = crate::arch_impl::x86_64::platform::reset_available();
-    #[cfg(target_arch = "aarch64")]
-    let can_restart = true;
-    if ctrl_alt_del_restarts() && can_restart {
+    if ctrl_alt_del_restarts() {
         crate::serial_println!("[shutdown] ctrl-alt-del restart");
         let _ = crate::fs::vfs::shutdown();
         #[cfg(target_arch = "x86_64")]
@@ -131,10 +126,6 @@ pub fn sys_reboot(magic: u64, magic2: u64, command: u64) -> SyscallResult {
             Err(errno) => return SyscallResult::Err(errno),
         }
     };
-    #[cfg(target_arch = "x86_64")]
-    if action == Action::Restart && !crate::arch_impl::x86_64::platform::reset_available() {
-        return SyscallResult::Err(super::errno::ENODEV as u64);
-    }
     // Halt never delegates a power transition or emits a host receipt.
     let token = match if action == Action::Halt { Ok(None) } else { power_token() } {
         Ok(token) => token,
