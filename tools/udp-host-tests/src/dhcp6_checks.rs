@@ -266,6 +266,14 @@ fn a_lease_is_given_back() {
     after(1000);
     inet6::remove_address(&LEASED, 128).unwrap();
     assert_eq!(asked().pop().unwrap().kind, 8);
+    // That holds on the next link too, until the interface is taken down.
+    for asks in [false, true] {
+        fresh();
+        hear(ROUTER, advert(0, MANAGED, 1800, &[]));
+        after(10_000);
+        assert_eq!(asked().iter().any(|message| message.kind == 1), asks);
+        inet6::forget_set();
+    }
 
     lease(3600, 7200);
     arrive_icmp(PEER, ipv6::ALL_NODES, 255, neighbor(136, 0x20, LEASED, &link_option(2, PEER_MAC)));

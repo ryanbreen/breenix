@@ -532,6 +532,12 @@ impl Client {
         }
     }
 
+    /// The interface was taken down, so that a release has no effect on the
+    /// next link.
+    pub fn forget_release(&mut self) {
+        self.held = false;
+    }
+
     /// Renew the lease now, or look for one, also after `release`.
     pub fn renew(&mut self, now: u64) {
         self.held = false;

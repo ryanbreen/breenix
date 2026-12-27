@@ -14,10 +14,12 @@ file for each RFC or two, named below.
 | By hand | `ip address add`, `ifconfig`, or rtnetlink(7) | `rtnetlink.rs` |
 
 The DHCPv6 client is the kernel's, as the one for IPv4 is. It renews a lease,
-asks any server when its own is silent, removes the address when the lease is
-over, and gives it back when the interface goes down. Where a router offers
-other settings alone, the client asks for the name servers and search domains
-alone. `/proc/breenix/dhcp6` shows what it does and its lease.
+asks any server when its own is silent, and removes the address when the lease is
+over. `dhcp release`, or removing the address by hand, gives it back, and ifdown(8)
+does that. The client then waits for `dhcp renew`, or for the interface to be taken
+down and set up again. Where a router offers other settings alone, the client asks for the name
+servers and search domains alone. `/proc/breenix/dhcp6` shows what it does and its
+lease.
 
 These settings are in `/proc/sys/net/ipv6/conf/`, under `eth0`, `all`, and
 `default`, which are one setting by three names, because there is one interface.

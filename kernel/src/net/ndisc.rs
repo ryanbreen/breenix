@@ -368,6 +368,7 @@ impl Ndisc {
 
     /// The interface was taken down, and what was set by hand goes with it.
     pub fn forget_set(&mut self) {
+        self.dhcp.forget_release();
         self.own.clear();
         self.routes = Routes::new();
         self.neighbors = [const { None }; NEIGHBORS];
