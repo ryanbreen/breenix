@@ -97,7 +97,8 @@ class SerialPumpTest(unittest.TestCase):
         # What the shell writes at a terminal for the lines below, with the Ctrl-C after each.
         clear = b'^C\r\r\n\x1b[?2004l\r\x1b[?2004hbsh root> '
         echo, exit_echo = b'print("xxxxxxxxx', b'exit'
-        output = echo + clear + exit_echo + clear
+        prompt = b'\x1b[?2004hbsh root> '
+        output = prompt + echo + clear + exit_echo + clear
         with tempfile.TemporaryDirectory(prefix='pump-', dir='/tmp') as tmp:
             run = Path(tmp)
             process = subprocess.Popen(['python3', str(PUMP), str(run), str(run / 'whole.txt')])
@@ -110,6 +111,7 @@ class SerialPumpTest(unittest.TestCase):
                 target.directory = run / 'boots' / target.boot
                 target.holds_lease = lambda: True  # Socket peer replaces QEMU in this host test.
                 console = target.console('', '')
+                guest.sendall(prompt)
                 original_send = console.send
                 sent = []
                 def send(text, enter=True):

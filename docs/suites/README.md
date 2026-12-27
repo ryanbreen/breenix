@@ -1611,8 +1611,10 @@ For `server/services`, run the same sequence with `--milestone server/services`.
 The runner checks the shipped table and the published state over SSH as the operator,
 and acts as root by logging in on the boot's SOL console with the site's console
 account (`CONSOLE_USER`, `CONSOLE_PASSWORD`) through the driver's own console pane,
-typing in blocks of 16 printable ASCII bytes and waiting for bsh to echo each
-block before sending another one or Enter. The runner refuses a typed
+typing in blocks of 16 printable ASCII bytes and waiting for each to be on the
+screen that bsh's output makes before sending another one or Enter: bsh writes only
+what changes there, so a long line that scrolls can have no echo. The size of the
+screen is what `stty size` tells after the login. The runner refuses a typed
 line over 4095 bytes (the console TTY input bound excluding its terminator), or a
 line containing editing/control bytes, before sending any of it. bsh edits in raw
 mode; fixed-rate typing can still outrun what it draws over SOL. Each

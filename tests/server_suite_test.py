@@ -21,6 +21,7 @@ import metal_tools_test as existing
 
 ROOT = Path(__file__).resolve().parents[1]
 host = runpy.run_path(str(ROOT / 'scripts/metal/server-suite'))
+SerialCleaner = runpy.run_path(str(ROOT / 'scripts/metal/metal_lib.py'))['SerialCleaner']
 
 
 class PersistentSuite(unittest.TestCase):
@@ -214,6 +215,68 @@ class PersistentServerRecord(existing.StateTest):
         self.assertTrue(host['score'](manifest, path, records, serial, record, sha, []).startswith('PASS: server/ssh-keys'))
 
 
+class Editor:
+    """Writes what the editor of bsh writes for a line that is typed at its end: only what changes."""
+
+    PROMPT = b'bsh root> '
+
+    def __init__(self, rows=24, columns=80):
+        self.rows, self.columns, self.out, self.entered = rows, columns, bytearray(), []
+        self.start()
+
+    def start(self):
+        self.line, self.shown, self.cursor = b'', [b''], (0, 0)
+        self.out += b'\x1b[?2004h'
+        self.draw()
+
+    def tick(self, now):
+        pass
+
+    def send(self, text, enter=True):
+        if text == '\x03':
+            self.out += b'^C\r\n\x1b[?2004l\r'
+            self.start()
+            return
+        if text: self.type(text.encode())
+        if enter:
+            self.entered.append(self.line)
+            self.out += b'\r\n\x1b[?2004l\r'
+
+    def type(self, data):
+        for at in range(0, len(data), 4):
+            self.line += data[at:at + 4]
+            self.draw()
+
+    def move(self, row, column):
+        for count, way in ((self.cursor[0] - row, b'A'), (row - self.cursor[0], b'B'),
+                           (self.cursor[1] - column, b'D'), (column - self.cursor[1], b'C')):
+            if count > 0: self.out += b'\x1b[%d%c' % (count, way[0])
+        self.cursor = row, column
+
+    def draw(self):
+        whole = self.PROMPT + self.line
+        rows = [whole[at:at + self.columns] for at in range(0, len(whole) + 1, self.columns)][-self.rows:]
+        wrapped = False
+        for number, row in enumerate(rows):
+            old = self.shown[number] if number < len(self.shown) else b''
+            same = 0 if wrapped else next((at for at, pair in enumerate(zip(old, row)) if pair[0] != pair[1]),
+                                          min(len(old), len(row)))
+            wrapped = False
+            if same < len(row):
+                self.move(number, same)
+                self.out += row[same:]
+                self.cursor = number, len(row)
+            if len(row) < len(old):
+                self.move(number, len(row))
+                self.out += b'\x1b[K'
+            if self.cursor == (number, self.columns):
+                # The terminal goes to the next row only with more text.
+                if not rows[number + 1]: self.out += b' \r'
+                self.cursor, wrapped = (number + 1, 0), True
+        self.move(len(rows) - 1, len(rows[-1]))
+        self.shown = rows
+
+
 class HostServerScore(unittest.TestCase):
     def setUp(self):
         self.manifest = json.loads((ROOT / 'docs/suites/server.json').read_text())
@@ -364,59 +427,94 @@ class HostServerScore(unittest.TestCase):
             if rewrites: self.assertIn('printf %s ' + quote(original) + ' > "$tmp"', rewrites[0])
             self.assertIn('printf %s ' + quote(appended) + ' >> "$HOME/.ssh/authorized_keys"', scripts)
 
+    def console_with(self, editor, clock):
+        """A console whose captures are what the editor writes."""
+        console = object.__new__(host['Console'])
+        console.serial, console.raw = 'serial.txt', 'serial.raw'
+        console.window = editor.rows, editor.columns
+        console.send = editor.send
+        def capture(path):
+            return bytes(editor.out) if path == console.raw else SerialCleaner().feed(bytes(editor.out)).encode()
+        console.size = lambda path=console.serial: len(capture(path))
+        console.read = lambda offset, path: capture(path)[offset:]
+        def sleep(seconds):
+            clock[0] += seconds
+            editor.tick(clock[0])
+        patches = [patch.object(host['time'], 'monotonic', side_effect=lambda: clock[0]),
+                   patch.object(host['time'], 'sleep', side_effect=sleep)]
+        for each in patches:
+            each.start()
+            self.addCleanup(each.stop)
+        return console
+
     def test_console_waits_for_a_slow_echo_before_sending_more_or_enter(self):
         # A slow console finishes an echo seven seconds after the sender
         # pauses. A bounded receive queue loses anything sent beyond it.
-        console = object.__new__(host['Console'])
-        clock, pending, visible, capture, entered = [0.0], [b''], [b''], [''], []
-        due = [None]
-        def sleep(seconds):
-            clock[0] += seconds
-            if due[0] is not None and clock[0] >= due[0]:
-                visible[0] += pending[0]
-                capture[0] += pending[0].decode()
-                pending[0] = b''
-                due[0] = None
-        def send(text, enter=True):
-            if text == '\x03':
-                visible[0] = pending[0] = b''
-                capture[0] += '\nbsh root> '
-                return
-            pending[0] += text.encode()[:max(0, 32 - len(pending[0]))]
-            if text: due[0] = clock[0] + 7
-            if enter:
-                entered.append(visible[0])
-        console.send = send
-        console.size = lambda: len(capture[0])
-        console.since = lambda offset: capture[0][offset:]
+        clock = [0.0]
+        class Slow(Editor):
+            pending, due = b'', None
+            def send(self, text, enter=True):
+                if text == '\x03' or enter: return super().send(text, enter)
+                self.pending += text.encode()[:max(0, 32 - len(self.pending))]
+                self.due = clock[0] + 7
+            def tick(self, now):
+                if self.due is not None and now >= self.due:
+                    self.type(self.pending)
+                    self.pending, self.due = b'', None
+        editor = Slow()
         text = 'printf ' + 'x' * 673
-        with patch.object(host['time'], 'monotonic', side_effect=lambda: clock[0]), \
-             patch.object(host['time'], 'sleep', side_effect=sleep):
-            console.type_line(text)
-        self.assertEqual(entered, [text.encode()])
-        self.assertEqual(pending[0], b'')
+        self.console_with(editor, clock).type_line(text)
+        self.assertEqual(editor.entered, [text.encode()])
+        self.assertEqual(editor.pending, b'')
+
+    def test_console_accepts_a_long_line_whose_rows_look_alike(self):
+        # Where such a line scrolls, the editor writes no byte of it and moves the cursor.
+        for rows, columns, length in ((24, 80, 4095), (25, 80, 2048), (6, 132, 1500), (24, 80, 1910)):
+            with self.subTest(rows=rows, columns=columns, length=length):
+                clock, editor = [0.0], Editor(rows, columns)
+                text = 'x' * length
+                self.console_with(editor, clock).type_line(text, attempts=1)
+                self.assertEqual(editor.entered, [text.encode()])
+                self.assertEqual(clock[0], 0.0)
+
+    def test_console_drops_a_long_line_that_lost_a_byte_where_it_scrolls(self):
+        clock = [0.0]
+        class Lossy(Editor):
+            lost = False
+            def type(self, data):
+                if not self.lost and len(self.line) > 2000:
+                    self.lost, data = True, data[1:]
+                super().type(data)
+        editor = Lossy()
+        text = 'x' * 2100
+        self.console_with(editor, clock).type_line(text, attempts=2)
+        self.assertTrue(editor.lost)
+        self.assertEqual(editor.entered, [text.encode()])
 
     def test_console_echo_and_clear_allow_async_init_output(self):
-        console = object.__new__(host['Console'])
-        clock, capture, cleared, entered = [0.0], [''], [False], []
-        def send(text, enter=True):
-            if text == '\x03':
-                cleared[0] = True
-                capture[0] += '\nbsh root> [init] fixture exited (code 0)\n'
-            elif enter:
-                entered.append(text)
-            elif cleared[0]:
-                capture[0] += text[:4] + '[init] fixture exited (code 0)\n' + text[4:]
-        console.send = send
-        console.size = lambda: len(capture[0])
-        console.since = lambda offset: capture[0][offset:]
-        def sleep(seconds):
-            clock[0] += seconds
-        with patch.object(host['time'], 'monotonic', side_effect=lambda: clock[0]), \
-             patch.object(host['time'], 'sleep', side_effect=sleep):
-            console.type_line('printf ok', attempts=2)
-        self.assertTrue(cleared[0])
-        self.assertEqual(entered, [''])
+        # The kernel goes to a new row before a record of its own.
+        clock, record = [0.0], b'[init] fixture exited (code 0)\r\n'
+        kernel = b'\r\n[watchdog] healthy feeds=3\n[ WARN] kernel::syscall::signal: sys_sigaction: refused\n'
+        class Interrupted(Editor):
+            deaf = True
+            def send(self, text, enter=True):
+                super().send(text, enter)
+                if text == '\x03':
+                    self.deaf = False
+                    self.out += record + b'sshd: listening on 0.0.0.0:22\n'
+            def type(self, data):
+                if self.deaf: return
+                super().type(data[:4])
+                self.out += record
+                super().type(data[4:8])
+                self.out += kernel
+                super().type(data[8:])
+        editor = Interrupted()
+        editor.out += kernel
+        console = self.console_with(editor, clock)
+        console.type_line('printf ok', attempts=2)
+        self.assertFalse(editor.deaf)
+        self.assertEqual(editor.entered, [b'printf ok'])
 
     def test_console_refuses_oversized_or_editing_input_before_typing(self):
         console = object.__new__(host['Console'])
@@ -653,16 +751,17 @@ class HostServerScore(unittest.TestCase):
             self.assertEqual(services.init_start, 1)
             self.assertEqual(services.init_log, ['[init] blogd started (PID 9)'])
 
-    def test_restart_matches_submitted_line_and_fresh_prompt_before_reconnect(self):
+    def test_restart_waits_for_the_prompt_after_the_kill_before_reconnect(self):
+        # The echo of the line has no prompt before it: the one that it was typed at came earlier.
         for prefix, prompt in (('', 'bsh /> '),
-                               ('bsh /> kill -9\nbsh /> \n', 'bsh /> '),
+                               ('kill -9^C\nbsh /> ', 'bsh /> '),
                                ('', 'bsh /> [init] ntp is crash-looping\n')):
             for prompt_delay in (1, 11):
                 with self.subTest(prefix=prefix, prompt=prompt, prompt_delay=prompt_delay):
                     services = object.__new__(host['Services'])
                     clock, states, notices = [0.0], [0], []
-                    stale = 'bsh /> \n'
-                    submitted = stale + prefix + 'bsh /> kill -9 42\n'
+                    before = 'init-log-read\nbsh /> ' + prefix
+                    submitted = before + 'kill -9 42\n'
                     def state(timeout=45):
                         states[0] += 1
                         if states[0] == 1: return {}, {'sshd': dict(pid=42, starts=1)}
@@ -670,10 +769,12 @@ class HostServerScore(unittest.TestCase):
                         return {}, {'sshd': dict(pid=43, starts=2, state='running', exit='signal:9')}
                     console = object.__new__(host['Console'])
                     console.login = lambda: None
-                    console.size = lambda: len(stale.encode())
-                    console.type_line = lambda line: self.assertEqual(line, 'kill -9 42')
+                    def type_line(line):
+                        self.assertEqual(line, 'kill -9 42')
+                        return len(before)
+                    console.type_line = type_line
                     # Replay cleaned capture through the real wait: the retry's
-                    # cleared prompt precedes submission; completion arrives later.
+                    # new prompt precedes submission; completion arrives later.
                     def since(offset):
                         text = submitted + (prompt if clock[0] >= prompt_delay else '')
                         return text.encode()[offset:].decode()
@@ -706,7 +807,7 @@ class HostServerScore(unittest.TestCase):
         services = object.__new__(host['Services'])
         services.state = lambda: ({}, {'sshd': {'pid': 42}})
         services.console = SimpleNamespace(size=lambda: 0, login=lambda: None,
-                                          type_line=lambda line: None, wait=lambda *args, **kwargs: ('kill\n', re.search('kill\n', 'kill\n')))
+                                          type_line=lambda line: 0, wait=lambda *args, **kwargs: None)
         clock = [0.0]
         timeouts = []
         def ssh(script, timeout):
@@ -746,7 +847,7 @@ class HostServerScore(unittest.TestCase):
                 services.init_records = lambda: []
                 services.await_init_line = notice
                 services.console = SimpleNamespace(login=lambda: None, size=lambda: 0,
-                                                   type_line=lambda line: None, wait=lambda *args, **kwargs: ('kill\n', re.search('kill\n', 'kill\n')))
+                                                   type_line=lambda line: 0, wait=lambda *args, **kwargs: None)
                 services.probe = SimpleNamespace(ssh=ssh, transcript=[])
                 with patch.object(host['time'], 'monotonic', side_effect=lambda: clock[0]):
                     if state_delay:

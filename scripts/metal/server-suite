@@ -12,6 +12,7 @@ through metal-run.
 import argparse
 import calendar
 from contextlib import ExitStack
+import copy
 import hashlib
 import json
 import os
@@ -20,7 +21,6 @@ import re
 import runpy
 import shlex
 import socket
-import string
 import subprocess
 import tempfile
 import time
@@ -975,6 +975,61 @@ class PowerRequest:
         self.process.wait(timeout=10)
 
 
+class LineScreen:
+    """What a terminal shows of the line that bsh edits, from the bytes that bsh writes.
+
+    bsh writes only what changes on the screen, so the bytes alone do not tell what it accepted: when a long line
+    scrolls, a row that looks like the one before it is not written again, and only the cursor moves.
+    """
+    PROMPT = re.compile(rb'bsh [^>\r\n]*> ')
+    TOKEN = re.compile(rb'\x1b\[([0-9;?]*)([@-~])|[^\x1b]')
+    # A record of init or the kernel can interrupt the line, and the kernel goes to a new row for its own. The editor
+    # writes no newline while a line is typed, so each newline belongs to a record.
+    RECORD = re.compile(rb'(?:\r?\n)*(?<!\x1b)\[[^\[\]\x1b\r\n]*\][^\r\n]*\r?\n')
+
+    def __init__(self, columns):
+        self.columns, self.rows, self.row, self.column = columns, [bytearray()], 0, 0
+
+    def write(self, data):
+        """Show the bytes, and return how many are left: a control sequence that is not complete."""
+        data, at = self.RECORD.sub(b'', data), 0
+        while found := self.TOKEN.match(data, at):
+            at = found.end()
+            count = int(found[1]) if found[1] and found[1].isdigit() else 0
+            if found[2] is None:
+                self.character(found[0])
+            elif found[2] == b'A': self.row = max(0, self.row - max(1, count))
+            elif found[2] == b'B': self.move(self.row + max(1, count))
+            elif found[2] == b'C': self.column = min(self.columns - 1, self.column + max(1, count))
+            elif found[2] == b'D': self.column = max(0, self.column - max(1, count))
+            elif found[2] in (b'J', b'K') and not count:
+                del self.rows[self.row][self.column:]
+                if found[2] == b'J': del self.rows[self.row + 1:]
+        return len(data) - at
+
+    def move(self, row):
+        self.row = row
+        while len(self.rows) <= row: self.rows.append(bytearray())
+
+    def character(self, byte):
+        if byte == b'\r': self.column = 0
+        elif byte == b'\n': self.move(self.row + 1)
+        elif byte == b'\b': self.column = max(0, self.column - 1)
+        elif byte >= b' ':
+            if self.column == self.columns:
+                self.move(self.row + 1)
+                self.column = 0
+            row = self.rows[self.row]
+            row.extend(b' ' * (self.column - len(row)))
+            row[self.column:self.column + 1] = byte
+            self.column += 1
+
+    def shown(self):
+        """The text before the cursor."""
+        return b''.join(bytes(row).ljust(self.columns) for row in self.rows[:self.row]) \
+            + bytes(self.rows[self.row][:self.column]).ljust(self.column)
+
+
 class Console:
     """Root commands on the leased SOL console, with echo-driven backpressure."""
 
@@ -987,23 +1042,30 @@ class Console:
     PROMPT = r'bsh [^>\n]*>'
     LOGIN = 'Breenix login: '
 
+    # The rows and columns of a terminal that does not tell its size, as bsh counts them.
+    USUAL_WINDOW = (24, 80)
+    window = USUAL_WINDOW
+
     def __init__(self, in_metal, boot, directory, user, password, transport=None):
         self.in_metal, self.tmux = in_metal, 'tmux -L metal-' + boot
-        self.serial = directory + '/serial.txt'
+        self.serial, self.raw = directory + '/serial.txt', directory + '/serial.raw'
         self.user, self.password = user, password
         self.transport = transport
         self.step, self.logged_in = 0, False
         self.boot_id = None
 
-    def size(self):
-        result = self.in_metal('stat', '-c', '%s', self.serial, capture_output=True, text=True)
+    def size(self, path=None):
+        result = self.in_metal('stat', '-c', '%s', path or self.serial, capture_output=True, text=True)
         if result.returncode: raise ValueError('cannot read the console capture')
         return int(result.stdout)
 
-    def since(self, offset):
-        result = self.in_metal('tail', '-c', '+' + str(offset + 1), self.serial, capture_output=True)
+    def read(self, offset, path):
+        result = self.in_metal('tail', '-c', '+' + str(offset + 1), path, capture_output=True)
         if result.returncode: raise ValueError('cannot read the console capture')
-        return result.stdout.decode(errors='replace')
+        return result.stdout
+
+    def since(self, offset):
+        return self.read(offset, self.serial).decode(errors='replace')
 
     def send(self, text, enter=True):
         data = (text + ('\r' if enter else '')).encode()
@@ -1029,11 +1091,33 @@ class Console:
             if time.monotonic() >= deadline: raise ValueError('the console did not show ' + what)
             time.sleep(0.5)
 
-    def type_line(self, text, attempts=4):
-        """Acknowledge each block's complete echo before sending more input.
+    def newest_prompt(self, timeout=30):
+        """The newest prompt in the capture as received, and where the echo of what is typed at it can start: after
+        the prompt, and after the whole lines that init, the kernel, or a service wrote since."""
+        start = max(0, self.size(self.raw) - 65536)
+        deadline = time.monotonic() + timeout
+        while not (found := list(LineScreen.PROMPT.finditer(data := self.read(start, self.raw)))):
+            if time.monotonic() >= deadline: raise ValueError('the console did not show a prompt to type at')
+            time.sleep(0.5)
+        return found[-1][0], start + max(found[-1].end(), data.rfind(b'\n') + 1)
 
-        bsh draws only what changed: the new bytes, or the whole screen when a
-        long line scrolls it. Either way the block ends what it has drawn.
+    def wait_for_line(self, line, screen, offset, timeout=30):
+        """Wait until the screen shows the line, or the part of it that fits, and the cursor after it."""
+        rows, columns = self.window
+        top = max(0, len(line) // columns + 1 - rows)
+        deadline = time.monotonic() + timeout
+        while True:
+            now, data = copy.deepcopy(screen), self.read(offset, self.raw)
+            rest = now.write(data)
+            if now.shown() == line[top * columns:]: return now, offset + len(data) - rest
+            if time.monotonic() >= deadline: raise ValueError('the console did not show the complete console echo')
+            time.sleep(0.5)
+
+    def type_line(self, text, attempts=4):
+        """Acknowledge each block on the screen before sending more input, then enter the line.
+
+        Returns where the output after the prompt of the line starts, so a prompt after that place follows the
+        line's command.
         """
         if len(text.encode()) > self.MAX_LINE_BYTES:
             raise ValueError('console line exceeds the 4095-byte input limit')
@@ -1042,14 +1126,15 @@ class Console:
         for attempt in range(attempts):
             offset = self.size()
             try:
+                prompt, at = self.newest_prompt()
+                screen = LineScreen(self.window[1])
+                screen.write(prompt)
                 for start in range(0, len(text), self.ECHO_BLOCK):
                     end = min(start + self.ECHO_BLOCK, len(text))
                     self.send(text[start:end], enter=False)
-                    self.wait(offset, re.escape(text[start:end]) + ' ?$', 'the complete console echo',
-                              timeout=30, transform=editor_echo)
-                    offset = self.size()
+                    screen, at = self.wait_for_line(prompt + text[:end].encode(), screen, at)
                 self.send('')
-                return
+                return offset
             except ValueError:
                 # No Enter was sent. Ctrl-C drops the refused line, and the new prompt
                 # acknowledges that before a retry adds to queued input.
@@ -1079,9 +1164,16 @@ class Console:
             text, found = self.wait(offset, self.PROMPT + '|Login incorrect', 'a shell prompt')
             if found.group(0) != 'Login incorrect':
                 self.logged_in = True
+                self.learn_window()
                 return
             self.wait(offset + len(text[:found.end()].encode()), re.escape(self.LOGIN), 'a login prompt after a refusal')
         raise ValueError('the console account was refused ' + str(attempts) + ' times')
+
+    def learn_window(self):
+        offset = self.type_line('stty size')
+        text, found = self.wait(offset, r'(?m)^([0-9]+) ([0-9]+)\r?$', 'the size of the terminal')
+        self.wait(offset + len(text[:found.end()].encode()), r'(?m)^' + self.PROMPT + r' ', 'the shell prompt')
+        self.window = tuple(int(told) or usual for told, usual in zip(found.groups(), self.USUAL_WINDOW))
 
     def run(self, command, timeout=30, done=None):
         """Run one command and require its exit status before typing again.
@@ -1136,13 +1228,6 @@ class Console:
         self.logged_in = False
 
 
-def editor_echo(text):
-    # At the right edge the editor writes a blank and a return, which the capture
-    # has as a newline, to go to the next row. A record of init or the kernel can
-    # interrupt the echo, and ends with its own newline.
-    return re.sub(r'\[[^\[\]\n]*\][^\n]*\n', '', text.replace(' \n', ''))
-
-
 def canonical_echo(text):
     # Kernel records start their own bracket-led row. Exclude those rows,
     # including a still-arriving record, without counting any of their bytes
@@ -1159,11 +1244,10 @@ class ConsoleInput:
         if name != 'long-line': raise ValueError('unknown console input case')
         c = self.console
         c.login()
-        # Exercise bsh's editor past the reported stall. The period of the text differs
-        # from the usual widths, so that rows that scroll differ and are drawn whole.
-        period = string.ascii_letters + string.digits[:9]
+        # Exercise bsh's editor past the reported stall. The rows of this text look alike,
+        # so where it scrolls, the editor only moves the cursor.
         for length in (288, 1024, 4095):
-            payload = (period * 68)[:length - len('print("")')]
+            payload = 'x' * (length - len('print("")'))
             offset = c.size()
             c.type_line('print("' + payload + '")', attempts=1)
             text, done = c.wait(offset, r'(?m)^' + payload + r'\r?$', 'the complete shell result', timeout=90)
@@ -1344,19 +1428,10 @@ class Services:
         before = services['sshd']
         self.console.login()
         after_records = len(self.init_records())
-        kill_offset = self.console.size()
-        kill_command = 'kill -9 ' + str(before['pid'])
-        self.console.type_line(kill_command)
+        kill_offset = self.console.type_line('kill -9 ' + str(before['pid']))
         sent = time.monotonic()
         deadline = sent + RESTART_WINDOW_S
-        # A Ctrl-U retry can leave a bare prompt before the kill ran. Start
-        # the completion wait only after the submitted command's newline.
-        text, echoed = self.console.wait(
-            kill_offset, r'(?m)^' + Console.PROMPT + ' ' + re.escape(kill_command)
-            + r'[ \t]*(?:\[init\][^\n]*)?\n', 'the submitted SIGKILL command',
-            timeout=max(0, deadline - time.monotonic()))
-        self.console.wait(kill_offset + len(text[:echoed.end()].encode()),
-                          r'(?m)^' + Console.PROMPT + r'[ \t]*(?=\[init\]|\n|$)',
+        self.console.wait(kill_offset, r'(?m)^' + Console.PROMPT + r'[ \t]*(?=\[init\]|\n|$)',
                           'the shell prompt after SIGKILL', timeout=max(0, deadline - time.monotonic()))
         # Keep slow protected-log input outside the restart window. The state
         # check below requires the new listener, not a surviving old child.
