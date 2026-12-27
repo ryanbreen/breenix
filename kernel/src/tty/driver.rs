@@ -399,9 +399,12 @@ impl TtyDevice {
     }
 
     fn try_new(num: u32) -> Result<Self, i32> {
+        let mut ldisc = LineDiscipline::try_new()?;
+        // The screen and the keyboard are UTF-8.
+        ldisc.termios_mut().c_iflag |= super::termios::IUTF8;
         Ok(Self {
             num,
-            ldisc: Mutex::new(LineDiscipline::try_new()?),
+            ldisc: Mutex::new(ldisc),
             input_sources: super::input_source::InputSources::new(),
             foreground_pgrp: Mutex::new(None),
             session: Mutex::new(None),

@@ -69,6 +69,9 @@ pub const OPOST: u32 = 0o000001;
 /// Map NL to CR-NL on output
 pub const ONLCR: u32 = 0o000004;
 
+/// On this terminal, a newline returns to the first column by itself
+pub const ONLRET: u32 = 0o000040;
+
 // =============================================================================
 // Local Flags (c_lflag)
 // =============================================================================
@@ -293,7 +296,8 @@ impl Default for Termios {
         c_cc[VWERASE] = CTRL_W; // Ctrl+W for word erase
 
         Self {
-            // Input: map CR to NL
+            // Input: map CR to NL. IUTF8 is for whoever draws the screen to say:
+            // `TtyDevice` for its own, and a program for its pseudo-terminal.
             c_iflag: ICRNL,
 
             // Output: enable processing, map NL to CR-NL

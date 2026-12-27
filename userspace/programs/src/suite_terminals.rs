@@ -155,6 +155,9 @@ const ONLCR: u32 = 0o4;
 const ISIG: u32 = 0o1;
 const ICANON: u32 = 0o2;
 const ECHO: u32 = 0o10;
+const ECHOE: u32 = 0o20;
+const ECHOK: u32 = 0o40;
+const ECHOKE: u32 = 0o4000;
 const ECHONL: u32 = 0o100;
 const NOFLSH: u32 = 0o200;
 const TOSTOP: u32 = 0o400;
@@ -1235,6 +1238,22 @@ fn t_verase() -> CaseResult {
 fn t_vkill() -> CaseResult {
     let pty = line_pty(|t| t.cc[VKILL] = 0x15)?;
     put(pty.master, b"junk\x15ok\n", "the master")?;
+    expect_read(pty.slave, 64, b"ok\n", 1000, "the slave")
+}
+
+// Three bytes erase a column, and the master reads none of them before the
+// last one is made.
+fn t_vkill_long() -> CaseResult {
+    let pty = line_pty(|t| {
+        t.cc[VKILL] = 0x15;
+        t.lflag |= ECHO | ECHOE | ECHOK | ECHOKE;
+    })?;
+    let line = vec![b'x'; 2000];
+    put(pty.master, &line, "the master")?;
+    expect_bytes(pty.master, &line, 1000, "the echo of the line")?;
+    put(pty.master, b"\x15", "the master")?;
+    expect_bytes(pty.master, &b"\x08 \x08".repeat(2000), 1000, "the erasure of the line")?;
+    put(pty.master, b"ok\n", "the master")?;
     expect_read(pty.slave, 64, b"ok\n", 1000, "the slave")
 }
 
@@ -2671,6 +2690,7 @@ static SUITE: Suite = suite("terminals", "Terminals & job control", &[
         case("canonical-short-read", "A canonical read asking for less than the line returns that much, and the rest comes next", t_canonical_short_read),
         case("verase", "The ERASE character deletes the character before it", t_verase),
         case("vkill", "The KILL character deletes the line before it", t_vkill),
+        case("vkill-long", "The KILL character erases every column of a line of 2,000 characters", t_vkill_long),
         case("veof", "The EOF character at the start of a line makes a read return 0", t_veof),
         case("veof-mid-line", "The EOF character after text passes the text on without a newline", t_veof_mid_line),
         case("veol", "The EOL character ends a line, and the read returns it", t_veol),

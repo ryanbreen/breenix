@@ -413,9 +413,11 @@ impl PtyPair {
     /// Input for the slave, up to the first character that sends a signal.
     /// Echo gets the slave's output processing, and is lost when there is no
     /// room to keep it: a master that writes before it reads must not wait here.
+    /// The room is this ring's and the output's, 2,730 columns of an erased line.
     fn receive(self: &Arc<Self>, data: &[u8]) -> usize {
         let mut consumed = 0;
         let mut signal = None;
+        let mut sent = false;
         let (readable, room_made) = {
             let mut ldisc = self.ldisc.lock();
             let mut echo = self.pending_echo.lock();
@@ -426,9 +428,18 @@ impl PtyPair {
                 if !ldisc.can_receive(byte) {
                     break;
                 }
-                let earlier = echo.available();
+                let mut earlier = echo.available();
+                let stopped = self.output_stopped.load(Ordering::SeqCst) || ldisc.flow_stopped();
                 let raised = ldisc.input_char(byte, &mut |c| {
-                    Self::put_output(&mut echo, &[c], onlcr);
+                    if Self::put_output(&mut echo, &[c], onlcr) == 0 && !stopped {
+                        // Erasing a long line takes three bytes for a column.
+                        let moved = echo.move_to(&mut self.slave_to_master.lock());
+                        if moved > 0 {
+                            sent = true;
+                            earlier = earlier.saturating_sub(moved);
+                            Self::put_output(&mut echo, &[c], onlcr);
+                        }
+                    }
                 });
                 consumed += 1;
                 if let Some(sig) = raised {
@@ -449,6 +460,9 @@ impl PtyPair {
         };
         // Publishes a START or STOP, sends the echo, and wakes slave writers.
         self.update_input_flow();
+        if sent {
+            self.master_readers.notify_all();
+        }
         if readable {
             self.slave_readers.notify_all();
         }

@@ -248,6 +248,15 @@ fn spawn_child(program: &[u8], args: &[&[u8]], size: &termios::Winsize) -> (Fd, 
     if let Err(error) = termios::set_winsize(master_fd, size) {
         eprintln!("[bterm] initial PTY size: {error}");
     }
+    // This window shows and sends UTF-8, so ERASE takes a whole character.
+    let mut attrs: termios::Termios = termios::IoctlTermios::default().into();
+    let utf8 = termios::tcgetattr(master_fd, &mut attrs).and_then(|()| {
+        attrs.c_iflag |= termios::iflag::IUTF8;
+        termios::tcsetattr(master_fd, termios::TCSANOW, &attrs)
+    });
+    if let Err(error) = utf8 {
+        eprintln!("[bterm] UTF-8 input: {error}");
+    }
 
     // Build slave path on the STACK (not heap) to avoid CoW corruption after fork.
     // slave_name is [u8; 32] containing e.g. "/dev/pts/0\0..."

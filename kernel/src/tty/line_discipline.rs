@@ -18,7 +18,7 @@ use alloc::sync::Arc;
 use core::sync::atomic::{AtomicU64, Ordering};
 use alloc::vec::Vec;
 
-use super::termios::{Termios, ECHO, ECHOCTL, ECHOE, ECHOK, ECHOKE, ICRNL, IUTF8, ISIG, VWERASE, ECHONL, IGNCR, INLCR, ISTRIP, IEXTEN, NOFLSH, VEOL, VEOL2, IXON, IXANY, VSTART, VSTOP};
+use super::termios::{Termios, ECHO, ECHOCTL, ECHOE, ECHOK, ECHOKE, ICRNL, IUTF8, ISIG, VWERASE, ECHONL, IGNCR, INLCR, ISTRIP, IEXTEN, NOFLSH, VEOL, VEOL2, IXON, IXANY, ONLCR, ONLRET, VSTART, VSTOP};
 
 // Signal numbers from kernel/src/signal/constants.rs
 const SIGINT: u32 = 2;
@@ -513,10 +513,17 @@ impl LineDiscipline {
         }
     }
 
+    /// Whether the cursor returns to the first column at `c`: at a newline only
+    /// when output processing sends a CR before it, or the terminal does it.
+    fn returns(&self, c: u8) -> bool {
+        let newline = self.termios.is_opost() && self.termios.c_oflag & (ONLCR | ONLRET) != 0;
+        c == b'\r' || c == b'\n' && newline
+    }
+
     /// Move the cursor's column by one byte that the terminal shows.
     fn advance(&mut self, c: u8) {
         self.column = match c {
-            b'\n' | b'\r' => 0,
+            _ if self.returns(c) => 0,
             0x08 => self.column.saturating_sub(1),
             b'\t' => (self.column + 8) & !7,
             0..=0x1f | 0x7f => self.column,
@@ -529,7 +536,7 @@ impl LineDiscipline {
     /// a prompt, is where the next line typed starts. Escape sequences count as
     /// their characters do, as on Linux.
     pub fn wrote(&mut self, data: &[u8]) {
-        let line = data.iter().rposition(|c| matches!(c, b'\n' | b'\r')).unwrap_or(0);
+        let line = data.iter().rposition(|&c| self.returns(c)).unwrap_or(0);
         for &c in &data[line..] {
             self.advance(c);
         }
@@ -644,6 +651,7 @@ impl Default for LineDiscipline {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::termios::OPOST;
 
     fn null_echo(_c: u8) {}
 
@@ -1439,6 +1447,18 @@ mod tests {
         for (prompt, columns) in [(&b""[..], 7), (b"$ ", 5), (b"abcdef$ ", 7), (b"x\n$ ", 5), (b"x\r", 7),
             (b"1234567", 8), (b"ab\x08", 6), (b"\x1b[1m$ ", 2)] {
             assert_eq!(echo(prompt, b"a\t\x7f", 0, 0), [b"a\t".as_slice(), &vec![8; columns]].concat(), "{}", prompt.escape_ascii());
+        }
+        // A newline without a CR leaves the column.
+        for (oflag, output, columns) in [
+            (OPOST, &b"abc\n"[..], 5), (OPOST, b"abc\r", 8), (OPOST, b"x\nabc", 4), (OPOST, b"abc", 5),
+            (OPOST | ONLRET, b"abc\n", 8), (OPOST | ONLCR, b"abc\n", 8), (OPOST | ONLCR, b"x\nabc", 5),
+        ] {
+            let mut ld = LineDiscipline::new();
+            ld.termios_mut().c_oflag = oflag;
+            ld.wrote(output);
+            let mut echo = Vec::new();
+            for &c in b"\t\x7f" { ld.input_char(c, &mut |c| echo.push(c)); }
+            assert_eq!(echo, [b"\t".as_slice(), &vec![8; columns]].concat(), "{oflag:o} {}", output.escape_ascii());
         }
         assert_eq!(echo(b"", b"a\tb\x15", 0, 0), b"a\tb\x08 \x08\x08\x08\x08\x08\x08\x08\x08\x08 \x08");
         // Without a flag of the three, KILL is echoed; ECHOK adds the newline.
