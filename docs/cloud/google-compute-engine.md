@@ -130,10 +130,12 @@ bdev --host HOST sync-userland curl nginx                  # these programs, fro
 bdev --host HOST sync-userland --commit origin/main        # all of them, and Breenix's own
 ```
 
-A sync sends the files that differ, and changes `/bin`, `/sbin`, `/lib`, and `/usr` alone. It leaves `/etc`, `/home`,
-`/root`, `/var`, and `/usr/local` as they are, so what the machine is there for, such as its services, a web site, or
-certificates, stays. It also leaves out what the image leaves out (`scripts/cloud/left_out.py`): the test programs,
-and `/usr/share/factory`, which on this machine has its own accounts.
+The first sync after a new image is one with `--commit`, as the image does not say which Breenix commit its programs
+are from. The machine keeps a record from then on. A sync sends the files that differ, and changes `/bin`, `/sbin`,
+`/lib`, and `/usr` alone. It leaves `/etc`, `/home`, `/root`, `/var`, and `/usr/local` as they are, so what the
+machine is there for, such as its services, a web site, or certificates, stays. It also leaves out what the image
+leaves out (`scripts/cloud/left_out.py`): the test programs, and `/usr/share/factory`, which on this machine has its
+own accounts.
 
 **The kernel** comes with `update-kernel`, and a restart:
 
