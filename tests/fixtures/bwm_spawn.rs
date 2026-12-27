@@ -88,7 +88,7 @@ mod signal {
     #[path = "@ROOT@/kernel/src/signal/types.rs"] pub mod types;
 }
 use signal::{constants::*, types::{SignalState, SignalAction, SignalDefaultAction, default_action}};
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)] pub struct ProcessId(u64);
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)] pub struct ProcessId(u64);
 impl ProcessId {
     fn new(value: u64) -> Self { Self(value) }
     fn as_u64(self) -> u64 { self.0 }
@@ -100,6 +100,10 @@ mod fs {
             pub struct Adj { pub value: i16, pub floor: i16 }
         }
     }
+    pub mod vfs { pub mod exec {
+        /// The program's file: what a spawn hands on is the same one.
+        #[derive(Debug)] pub struct Executable;
+    } }
     pub mod namei {
         pub struct SharedWorkingDir(pub &'static str);
         impl SharedWorkingDir {
@@ -112,7 +116,7 @@ use child_list::ChildList;
 struct Thread;
 @SPAWN_INHERIT@
 struct Process {
-    signals: SignalState, pgid: ProcessId, cwd: SharedWorkingDir, cred: (), nice: i8, ioprio: u16,
+    signals: SignalState, exe: Option<Arc<fs::vfs::exec::Executable>>, parent: Option<ProcessId>, pgid: ProcessId, cwd: SharedWorkingDir, cred: (), nice: i8, ioprio: u16,
     oom_score_adj: fs::procfs::oom_score_adj::Adj, persona: u32, login_tag: u64, group_end_status: Option<i32>,
     namespaces: process::namespaces::Namespaces,
     limits: Arc<process::limits::Limits>, children: ChildList, environment: Vec<Vec<u8>>,
@@ -120,7 +124,7 @@ struct Process {
 impl Process {
     fn loaded() -> Result<Self, std::alloc::AllocError> {
         Ok(Self {
-            signals: @SIGNALS@, pgid: ProcessId(1), cwd: SharedWorkingDir("/"), cred: (), nice: 0, ioprio: 0,
+            signals: @SIGNALS@, exe: None, parent: None, pgid: ProcessId(1), cwd: SharedWorkingDir("/"), cred: (), nice: 0, ioprio: 0,
             oom_score_adj: fs::procfs::oom_score_adj::Adj::default(), persona: 0, login_tag: 0, group_end_status: None,
             namespaces: process::namespaces::Namespaces(0),
             limits: Arc::new(process::limits::Limits), children: ChildList::new(), environment: Vec::new(),
@@ -138,6 +142,7 @@ mod syscall {
     #[path = "@ROOT@/kernel/src/syscall/errno.rs"] pub mod errno;
 }
 mod process {
+    #[path = "@ROOT@/kernel/src/process/capability.rs"] pub mod capability;
     #[path = "@ROOT@/kernel/src/process/seccomp.rs"] pub mod seccomp;
     pub mod namespaces {
         /// Told apart by a number, to see that a child has its parent's.
@@ -176,13 +181,17 @@ impl Manager {
     // Substitute ELF loading and page-table setup. The child signal state
     // uses the production Process initializer and SignalState implementation.
     fn build_process_with_argv_at(
-        &mut self, pid: ProcessId, _: String, _: exec_elf::ProcessImage<'_>, _: &[&[u8]],
-        environment: &[&[u8]], _: &(), _: Option<ProcessId>, inherit: Option<SpawnInherit>,
+        &mut self, pid: ProcessId, _: String, _: exec_elf::ProcessImage<'_>, path: &[u8], _: &[&[u8]],
+        environment: &[&[u8]], _: &(), parent: Option<ProcessId>, inherit: Option<SpawnInherit>,
         _: task::process_task::ReclaimRoom,
     ) -> Result<Option<Thread>, &'static str> {
         self.events.push("load-child");
         let mut child = Process::loaded().map_err(|_| "process allocation failed")?;
         let inherit = inherit.expect("spawn carries the parent attributes");
+        assert_eq!(path, b"/usr/bin/bterm");
+        assert_eq!(parent, Some(inherit.parent));
+        child.exe = inherit.exe;
+        child.parent = Some(inherit.parent);
         child.pgid = inherit.pgid;
         child.cwd = inherit.cwd;
         let process = &mut child;
@@ -200,6 +209,13 @@ impl Manager {
     @SPAWN_ARM@
 }
 thread_local! { static KERNEL: RefCell<Option<Manager>> = const { RefCell::new(None) }; }
+// The library's own error numbers, at the path that its crate has them.
+mod errno {
+    pub enum Errno { EINVAL }
+    impl From<Errno> for crate::libbreenix::error::Error {
+        fn from(value: Errno) -> Self { match value { Errno::EINVAL => Self::Os(22) } }
+    }
+}
 mod libbreenix {
     pub mod error {
         #[derive(Debug)] pub enum Error { Os(i32) }
@@ -231,11 +247,16 @@ mod libbreenix {
                     let room = crate::task::process_task::ReclaimRoom;
                     let name = "bterm".into();
                     let parent = crate::ProcessId(1);
+                    let path = b"/usr/bin/bterm";
+                    let exe = std::sync::Arc::new(crate::fs::vfs::exec::Executable);
                     let (pid, _) = if m.arm {
-                        m.spawn_arm(parent, name, &[][..], &[], &environment, None, room)
+                        m.spawn_arm(parent, name, &[][..], path, &[], &environment, Some(exe.clone()), room)
                     } else {
-                        m.spawn_process(parent, name, &[][..], &[], &environment, None, room)
+                        m.spawn_process(parent, name, &[][..], path, &[], &environment, Some(exe.clone()), room)
                     }.unwrap();
+                    let child = m.processes.live_row(&pid).unwrap();
+                    assert!(std::sync::Arc::ptr_eq(child.exe.as_ref().unwrap(), &exe));
+                    assert_eq!(child.parent, Some(parent));
                     pid.as_u64()
                 })
             }
