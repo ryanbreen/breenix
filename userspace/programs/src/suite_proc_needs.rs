@@ -20,6 +20,7 @@ const EBUSY: i64 = 16;
 const EISDIR: i64 = 21;
 const EINVAL: i64 = 22;
 
+const PR_SET_DUMPABLE: u64 = 4;
 const O_NONBLOCK: u64 = 0o4000;
 const F_GETFD: u64 = 1;
 const F_GETFL: u64 = 3;
@@ -407,6 +408,9 @@ pub(super) fn oom_score_adj() -> CaseResult {
         want(status == 0, "a forked child inherits the value")?;
         ok("root sets 250", write_text(own, "250"))?;
         become_account(A)?;
+        // The change of user leaves the process not dumpable, and its files root's.
+        refused("a user opening the file after the change of user", open(own, O_WRONLY, 0), EACCES)?;
+        ok("PR_SET_DUMPABLE", sc(nr::PRCTL, &[PR_SET_DUMPABLE, 1]))?;
         ok("a user raises to 300", write_text(own, "300"))?;
         ok("a user lowers back to 250", write_text(own, "250"))?;
         refused("a user below the floor root set", write_text(own, "100"), EACCES)?;

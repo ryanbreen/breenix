@@ -5,7 +5,7 @@
 //! Scope, stated so the boundary is not inferred from the name: this module
 //! READS fixed tables and reports what they say. It programs no APIC
 //! register, starts no processor, installs no mapping, and interprets no AML: of
-//! the DSDT it reads the constant package `_S5_` alone (`read_soft_off`).
+//! the DSDT and the SSDTs it reads the constant package `_S5_` alone (`read_soft_off`).
 //! It supplies processor enumeration and interrupt topology to `smp` and `irq`,
 //! the console UART to `serial` (`read_spcr_port`), and the root table's
 //! census and the FADT to `platform`.
@@ -973,17 +973,23 @@ pub struct SoftOff {
 
 impl SoftOff {
     /// Whether the PM1 registers are the operating system's, so that they turn the
-    /// machine off. While SCI_EN is clear they are the firmware's (ACPI 6.5, 4.8.3.2.1),
-    /// which is then asked for them through `ask`, once, and has a second or so to answer:
-    /// each `read` of a port is a bus cycle of about a microsecond. SCI_EN can be in
-    /// either register of the two.
+    /// machine off. A machine with a legacy mode starts in it, with SCI_EN clear and the
+    /// registers the firmware's ("Legacy/ACPI Select and the SCI Interrupt" in the
+    /// specification's hardware chapter). The firmware is then asked for them through
+    /// `ask`, once, and has a second or so to answer: each `read` of a port is a bus cycle
+    /// of about a microsecond. SCI_EN can be in either register of the two.
+    ///
+    /// SMI_CMD is zero without a System Management Mode, and ACPI_ENABLE without a legacy
+    /// mode (the FADT's table). Such a machine is always in ACPI mode, and there is no
+    /// transition to make. The specification has its SCI_EN read 1, but a machine that
+    /// leaves the bit clear has no other owner of the registers either.
     pub fn take_over(&self, mut read: impl FnMut(u16) -> u16, ask: impl FnOnce(u16, u8)) -> bool {
         const SCI_EN: u16 = 1;
         let mut ours = || self.control.iter().flatten().any(|&port| read(port) & SCI_EN != 0);
         if ours() {
             return true;
         }
-        let Some((command, value)) = self.enable else { return false };
+        let Some((command, value)) = self.enable else { return true };
         ask(command, value);
         (0..1_000_000).any(|_| ours())
     }
@@ -1001,8 +1007,8 @@ const FADT_X_PM1_CNT_BLK: u64 = 172;
 const MAX_DSDT_LENGTH: u32 = 1024 * 1024;
 
 /// Find how this machine is turned off (ACPI 6.5, 4.8.3.2 and 7.4.2); no value for
-/// hardware-reduced ACPI, for PM1 registers outside I/O space, and for a DSDT
-/// without a constant `_S5_`.
+/// hardware-reduced ACPI, for PM1 registers outside I/O space, and for tables without
+/// a constant `_S5_`.
 pub fn read_soft_off(rsdp_phys: Option<u64>, physical_memory_offset: u64) -> Option<SoftOff> {
     if read_fadt(rsdp_phys, physical_memory_offset)?.hardware_reduced() {
         return None;
@@ -1022,27 +1028,96 @@ pub fn read_soft_off(rsdp_phys: Option<u64>, physical_memory_offset: u64) -> Opt
         *port = Some(u16::try_from(address).ok()?).filter(|&port| port != 0);
     }
     control[0]?;
-    let wide = if extended(FADT_X_DSDT, 8) { reader.u64_at(table + FADT_X_DSDT)? } else { 0 };
-    let dsdt = if wide != 0 { wide } else { u64::from(reader.u32_at(table + FADT_DSDT)?) };
-    let size = reader.u32_at(dsdt + 4)?;
-    if !reader.signature_is(dsdt, b"DSDT")?
-        || !(SDT_HEADER_LENGTH..=MAX_DSDT_LENGTH).contains(&size)
-        || !reader.sums_to_zero(dsdt, size)?
-    {
-        return None;
-    }
-    let byte = |at: u32| if at < size { reader.u8_at(dsdt + u64::from(at)) } else { None };
-    let sleep_type = (SDT_HEADER_LENGTH..size).find_map(|at| soft_off_types(&byte, at))?;
+    let mut sleep_type = None;
+    each_definition_block(&reader, rsdp_phys?, table, length, |_, size, byte| {
+        sleep_type = (SDT_HEADER_LENGTH..size).find_map(|at| soft_off_types(byte, at));
+        sleep_type.is_some()
+    });
     let command = u16::try_from(reader.u32_at(table + FADT_SMI_CMD)?).ok()?;
     let value = reader.u8_at(table + FADT_ACPI_ENABLE)?;
     let enable = (command != 0 && value != 0).then_some((command, value));
-    Some(SoftOff { control, sleep_type, enable })
+    Some(SoftOff { control, sleep_type: sleep_type?, enable })
+}
+
+/// Visit the AML of the DSDT, and then of each SSDT, which add to the same namespace
+/// (ACPI 6.5, 5.2.11.2), until `visit` returns true. It gets the table's signature, its
+/// length, and a reader of its bytes. A table whose checksum is wrong is left out.
+fn each_definition_block(reader: &PhysReader, rsdp: u64, fadt: u64, fadt_length: u32,
+    mut visit: impl FnMut([u8; 4], u32, &dyn Fn(u32) -> Option<u8>) -> bool) {
+    let wide = if FADT_X_DSDT + 8 <= u64::from(fadt_length) { reader.u64_at(fadt + FADT_X_DSDT) } else { None };
+    let dsdt = wide.filter(|&at| at != 0).or_else(|| reader.u32_at(fadt + FADT_DSDT).map(u64::from));
+    let dsdt = dsdt.and_then(|at| {
+        let size = reader.u32_at(at + 4)?;
+        (reader.signature_is(at, b"DSDT")? && (SDT_HEADER_LENGTH..=MAX_DSDT_LENGTH).contains(&size)
+            && reader.sums_to_zero(at, size)?).then_some((at, size))
+    });
+    let mut table = |signature, start: u64, size| {
+        visit(signature, size, &|at| if at < size { reader.u8_at(start + u64::from(at)) } else { None })
+    };
+    if dsdt.is_some_and(|(at, size)| table(*b"DSDT", at, size)) {
+        return;
+    }
+    let table = core::cell::RefCell::new(table);
+    find_table_where(reader, rsdp, b"SSDT", |at, size| (table.borrow_mut())(*b"SSDT", at, size));
+}
+
+/// What the tables say about turning the machine off, as they say it: for the log, also
+/// where `read_soft_off` finds no way.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PowerTables {
+    /// The addresses of the PM1a and PM1b control registers, 0 for none.
+    pub control: [u64; 2],
+    /// Whether they are in I/O space.
+    pub ports: bool,
+    pub smi_command: u32,
+    pub acpi_enable: u8,
+    /// The table that defines `_S5_`, zeros for none, and the bytes from its name on.
+    pub soft_off_in: [u8; 4],
+    pub soft_off: [u8; 16],
+}
+
+pub fn read_power_tables(rsdp_phys: Option<u64>, physical_memory_offset: u64) -> Option<PowerTables> {
+    let reader = PhysReader::new(physical_memory_offset);
+    let (table, length) = find_table(&reader, rsdp_phys?, b"FACP")?;
+    if length < FADT_MIN_LENGTH {
+        return None;
+    }
+    let mut tables = PowerTables {
+        ports: true,
+        smi_command: reader.u32_at(table + FADT_SMI_CMD)?,
+        acpi_enable: reader.u8_at(table + FADT_ACPI_ENABLE)?,
+        ..Default::default()
+    };
+    for (index, control) in (0..).zip(&mut tables.control) {
+        let at = FADT_X_PM1_CNT_BLK + 12 * index;
+        let register = if at + 12 <= u64::from(length) { generic_address(&reader, table + at) } else { None };
+        *control = match register.filter(|gas| gas.address != 0) {
+            Some(gas) => { tables.ports &= gas.space == 1; gas.address }
+            None => u64::from(reader.u32_at(table + FADT_PM1_CNT_BLK + 4 * index)?),
+        };
+    }
+    each_definition_block(&reader, rsdp_phys?, table, length, |signature, size, byte| {
+        // A name is defined by NameOp (0x08) or MethodOp with its length before it; any
+        // other place is a use of it.
+        let named = (SDT_HEADER_LENGTH + 1..size).find(|&at| {
+            (0..4).all(|i| byte(at + i) == Some(b"_S5_"[i as usize]))
+                && (1..5).any(|back| matches!(byte(at - back), Some(0x08 | 0x14)))
+        });
+        if let Some(at) = named {
+            tables.soft_off_in = signature;
+            for (to, from) in tables.soft_off.iter_mut().zip(at..) {
+                *to = byte(from).unwrap_or(0);
+            }
+        }
+        named.is_some()
+    });
+    Some(tables)
 }
 
 /// The first two numbers of `Name (_S5_, Package () {...})`, when its bytes start at
 /// `at` (ACPI 6.5, 20.2): NameOp, the name with or without the root's prefix, PackageOp,
 /// the package's length and count, and its elements.
-fn soft_off_types(byte: &impl Fn(u32) -> Option<u8>, mut at: u32) -> Option<[u8; 2]> {
+fn soft_off_types(byte: &dyn Fn(u32) -> Option<u8>, mut at: u32) -> Option<[u8; 2]> {
     let mut next = || {
         at += 1;
         byte(at - 1)
@@ -1064,10 +1139,18 @@ fn soft_off_types(byte: &impl Fn(u32) -> Option<u8>, mut at: u32) -> Option<[u8;
     if next()? < 2 {
         return None;
     }
-    let mut number = || match next()? {
-        small @ 0..=1 => Some(small),
-        0x0a => next().filter(|&kind| kind < 8),
-        _ => None,
+    // ZeroOp, OneOp, or a constant of 1, 2, 4, or 8 bytes: a compiler may write any of them.
+    let mut number = || {
+        let more = match next()? {
+            small @ 0..=1 => return Some(small),
+            0x0a => 0,
+            0x0b => 1,
+            0x0c => 3,
+            0x0e => 7,
+            _ => return None,
+        };
+        let kind = next().filter(|&kind| kind < 8)?;
+        (0..more).all(|_| next() == Some(0)).then_some(kind)
     };
     Some([number()?, number()?])
 }

@@ -99,6 +99,11 @@ pub fn decay(old: [u64; 3], active: u64) -> [u64; 3] {
             >> 32) as u64
     })
 }
+/// Whether a deadline woke a thread at `woken` together with the load sampler, which woke at
+/// `sampler` (0: no sampler). Each CPU has its own tick, a little apart from the others'.
+pub fn one_tick(sampler: u64, woken: u64) -> bool {
+    sampler != 0 && sampler.abs_diff(woken) < 1_000_000
+}
 pub fn hundredths(q: u64) -> u64 {
     (q * 100 + ONE / 2) / ONE
 }

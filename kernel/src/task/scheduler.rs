@@ -12016,8 +12016,7 @@ pub fn nudge_retirement_grace_for_test() {
 }
 
 /// proc_stat(5) and proc_loadavg(5) exclude the idle tasks.
-pub(crate) fn task_counts() -> super::usage::Tasks {
-    let mut counts = super::usage::Tasks::default();
+pub(crate) fn task_counts(mut counts: super::usage::Tasks) -> super::usage::Tasks {
     #[cfg(target_arch = "x86_64")]
     if rq_live() {
         let mut idle = [0; MAX_CPUS];

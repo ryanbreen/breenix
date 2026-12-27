@@ -1,5 +1,5 @@
 //! Accounting shared by procfs, sysinfo(2), getrusage(2) and wait4(2).
-use super::accounting::{decay, Usage};
+use super::accounting::{self, decay, Usage};
 use super::cpu_time::{Clock, Mode};
 use crate::tracing::counter::TraceCounter;
 use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -119,12 +119,15 @@ pub struct Tasks {
     pub running: u64,
     pub total: u64,
     pub blocked: u64,
+    /// The load sampler's own wake, or 0 for a count of what runs now.
+    pub woken_with: u64,
 }
 impl Tasks {
     pub fn count(&mut self, t: &super::thread::Thread) {
         use super::thread::ThreadState::*;
         match t.state {
             Terminated => return,
+            Running | Ready if accounting::one_tick(self.woken_with, t.signals.usage.timer_woken.load(Relaxed)) => {}
             Running | Ready => self.running += 1,
             BlockedOnIO if t.uninterruptible_io => self.blocked += 1,
             _ => {}
@@ -144,9 +147,12 @@ pub fn sample(next: &mut u64) {
     if now < *next {
         return;
     }
-    let tasks = super::scheduler::task_counts();
-    // kreclaimd is running because it woke to take this sample.
-    let active = tasks.running.saturating_sub(1) + tasks.blocked;
+    // The tick that woke this thread woke others that were due, which run for microseconds
+    // and would be in each sample: count what already ran when the tick came.
+    let woken_with = super::thread::current_thread_signals()
+        .map_or(0, |signals| signals.usage.timer_woken.load(Relaxed));
+    let tasks = super::scheduler::task_counts(Tasks { woken_with, ..Tasks::default() });
+    let active = tasks.running + tasks.blocked;
     let mut values = loads();
     while now >= *next {
         values = decay(values, active);

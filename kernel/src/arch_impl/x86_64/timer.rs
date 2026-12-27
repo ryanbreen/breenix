@@ -144,6 +144,11 @@ pub fn calibrate() {
             frequency_hz / 1_000_000,
             frequency_hz
         );
+        // The rate is the host's nominal one, whole kHz, and its counter can run some tens of
+        // ppm off it. The PM timer follows the host's clock: this line says how far it is.
+        if let Some((port, wide)) = super::platform::pm_timer() {
+            log_pm_timer(port, wide, frequency_hz, frequency_hz);
+        }
         log::info!("HAL_TIMER_CALIBRATED: TSC calibration via HAL complete");
         return;
     }
@@ -245,14 +250,7 @@ pub fn calibrate() {
         None => log::info!("[tsc] pit={} Hz cpuid=none using={}", measured_hz, chosen.source),
     }
     if let Some((port, wide)) = super::platform::pm_timer().filter(|_| !crate::drivers::fw_cfg::present()) {
-        match unsafe { pm_timer_rate(port, wide, measured_hz) } {
-            Some(by_pm) => log::info!(
-                "[tsc] pm_timer={} Hz apart={} ppm from the rate in use",
-                by_pm,
-                super::tsc_rate::ppm_apart(by_pm, frequency_hz)
-            ),
-            None => log::info!("[tsc] pm_timer did not count"),
-        }
+        log_pm_timer(port, wide, measured_hz, frequency_hz);
     }
 
     // HAL boot stage marker - proves HAL timer operations are working
@@ -356,28 +354,50 @@ fn cpuid_leaves() -> super::tsc_rate::Leaves {
 /// The ACPI power-management timer's fixed rate, in Hz (ACPI 6.5, 4.8.3.3).
 const PM_TIMER_HZ: u64 = 3_579_545;
 
+fn log_pm_timer(port: u16, wide: bool, measured_hz: u64, in_use_hz: u64) {
+    // SAFETY: the FADT names the port as the PM timer's.
+    match unsafe { pm_timer_rate(port, wide, measured_hz) } {
+        Some((by_pm, within_ns)) => log::info!(
+            "[tsc] pm_timer={by_pm} Hz (within {} ppm) apart={} ppm from the rate in use",
+            within_ns / 50,
+            super::tsc_rate::ppm_apart(by_pm, in_use_hz)
+        ),
+        None => log::info!("[tsc] pm_timer did not count"),
+    }
+}
+
 /// The TSC rate the PM timer at `port` implies over about 50 ms, timed with
-/// the PIT-measured rate `measured_hz`. Each PM timer read is bracketed by TSC
-/// reads and placed at their midpoint. No value when the timer did not advance.
-unsafe fn pm_timer_rate(port: u16, wide: bool, measured_hz: u64) -> Option<u64> {
+/// the rate `measured_hz`, and how many nanoseconds the two ends are known to.
+/// Each PM timer read is bracketed by TSC reads and placed at their midpoint; a read
+/// is an exit to the host in a virtual machine, so the quickest of 32 is taken at
+/// each end. No value when the timer did not advance.
+unsafe fn pm_timer_rate(port: u16, wide: bool, measured_hz: u64) -> Option<(u64, u64)> {
     use x86_64::instructions::port::Port;
     let mask: u32 = if wide { u32::MAX } else { 0x00ff_ffff };
     let mut timer = Port::<u32>::new(port);
     let mut sample = || {
-        let before = rdtsc_serialized();
-        let value = timer.read() & mask;
-        let after = rdtsc_serialized();
-        (value, before + (after - before) / 2)
+        let mut best = (0, 0, u64::MAX);
+        for _ in 0..32 {
+            let before = rdtsc_serialized();
+            let value = timer.read() & mask;
+            let after = rdtsc_serialized();
+            if after - before < best.2 {
+                best = (value, before + (after - before) / 2, after - before);
+            }
+        }
+        best
     };
-    let (start, start_at) = sample();
+    let (start, start_at, start_width) = sample();
     let deadline = start_at + measured_hz / 20;
     while rdtsc() < deadline {
         core::hint::spin_loop();
     }
-    let (end, end_at) = sample();
+    let (end, end_at, end_width) = sample();
     // One wrap at most: a 24-bit timer wraps after 4.7 s.
     let counted = u64::from(end.wrapping_sub(start) & mask);
-    (counted != 0).then(|| (end_at - start_at) * PM_TIMER_HZ / counted)
+    // Half of each read, and the timer's own step of 280 ns.
+    let within = (start_width + end_width) / 2 * 1_000_000_000 / measured_hz + 1_000_000_000 / PM_TIMER_HZ;
+    (counted != 0).then(|| ((end_at - start_at) * PM_TIMER_HZ / counted, within))
 }
 
 /// A rising edge of PIT channel 2's OUT, timed by the TSC.

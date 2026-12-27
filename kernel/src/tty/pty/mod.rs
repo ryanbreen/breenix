@@ -298,7 +298,8 @@ fn hangup_daemon() {
         // preemption_hold() is a held level at baseline 0, and the wait would
         // spin this CPU for the whole timeout.
         let braked = crate::task::park::Braked::new();
-        let _ = HANGUP_KICK.wait_timeout_uninterruptible(1, HANGUP_DAEMON_IDLE_NS);
+        // Not the uninterruptible wait, which counts as disk sleep and so as load.
+        let _ = HANGUP_KICK.wait_timeout(1, HANGUP_DAEMON_IDLE_NS);
         drop(braked);
     }
 }

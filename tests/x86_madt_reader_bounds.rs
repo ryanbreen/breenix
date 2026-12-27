@@ -811,9 +811,13 @@ fn the_soft_off_sleep_type_comes_from_the_dsdt() {
     // No package, one that ends early, one element, a sleep type of more than three bits,
     // and a method instead of a name.
     for aml in [&b"\x08_S4_\x12\x06\x04\x05\x05\x00\x00"[..], &short[..13], b"\x08_S5_\x12\x03\x01\x05\x00",
-        b"\x08_S5_\x12\x06\x04\x0a\x08\x00\x00", b"\x14\x08_S5_\x00\xa4\x00"] {
+        b"\x08_S5_\x12\x06\x04\x0a\x08\x00\x00", b"\x14\x08_S5_\x00\xa4\x00",
+        b"\x08_S5_\x12\x08\x02\x0b\x05\x01\x00\x00"] {
         assert_eq!(types(aml), None, "{aml:x?}");
     }
+    // The numbers as constants of two, four, and eight bytes.
+    assert_eq!(types(b"\x08_S5_\x12\x0a\x02\x0b\x05\x00\x0c\x07\x00\x00\x00"), Some([5, 7]));
+    assert_eq!(types(b"\x08_S5_\x12\x0c\x02\x0e\x06\x00\x00\x00\x00\x00\x00\x00\x01"), Some([6, 1]));
     let mut image = soft_off_image(276, 0, short);
     // The extended block wins, and one outside I/O space is not used.
     for (space, expected) in [(1, Some([Some(0xb004), Some(0x704)])), (0, None)] {
@@ -825,8 +829,41 @@ fn the_soft_off_sleep_type_comes_from_the_dsdt() {
     }
 }
 
-/// The machine is asked for its PM1 registers once, and only one that gives them over is
-/// turned off: the kernel asks before its file systems are read-only.
+/// A machine without a System Management Mode: SMI_CMD and ACPI_ENABLE are zero, there is no
+/// PM1b block, and an SSDT holds `_S5_`. All of that the specification allows.
+#[test]
+fn a_machine_without_a_legacy_mode_is_turned_off_too() {
+    const SSDT: u64 = IMAGE_BASE + 0x0900;
+    let aml = b"\x08_S5_\x12\x06\x04\x00\x00\x00\x00";
+    let size = 36 + aml.len() as u32;
+    let mut image = soft_off_image(116, 0, b"\x08_S4_\x12\x06\x04\x05\x05\x00\x00");
+    put_sdt_header(&mut image, SSDT, b"SSDT", size);
+    image.put(SSDT + 36, aml);
+    image.seal(SSDT, size, SSDT + 9);
+    put_rsdt(&mut image, RSDT, &[FADT, SSDT]);
+    image.put_u32(FADT + 48, 0);
+    image.put(FADT + 52, &[0]);
+    image.put_u32(FADT + 68, 0);
+    image.seal(FADT, 116, FADT + 9);
+    let offset = image.physical_memory_offset();
+    let off = acpi::read_soft_off(Some(RSDP), offset).unwrap();
+    assert_eq!(off, acpi::SoftOff { control: [Some(0x604), None], sleep_type: [0, 0], enable: None });
+    assert!(off.take_over(|_| 0, |_, _| panic!("there is no port to ask")), "always in ACPI mode");
+    let tables = acpi::read_power_tables(Some(RSDP), offset).unwrap();
+    assert_eq!((tables.control, tables.ports, tables.smi_command, tables.acpi_enable), ([0x604, 0], true, 0, 0));
+    assert_eq!((&tables.soft_off_in, &tables.soft_off[..11]), (b"SSDT", &aml[1..]));
+    // The log has the bytes of a definition that is no constant package, and not of a use.
+    for (aml, expected) in [(&b"\x14\x08_S5_\x00\xa4\x00"[..], Some(&b"_S5_\x00\xa4\x00"[..])), (b"\x70_S5_\x60", None)] {
+        let image = soft_off_image(276, 0, aml);
+        let tables = acpi::read_power_tables(Some(RSDP), image.physical_memory_offset()).unwrap();
+        assert_eq!(tables.soft_off_in == *b"DSDT", expected.is_some());
+        assert_eq!(&tables.soft_off[..7], expected.unwrap_or(&[0; 7]));
+        assert_eq!(acpi::read_soft_off(Some(RSDP), image.physical_memory_offset()), None);
+    }
+}
+
+/// The firmware is asked for the PM1 registers once, and a machine whose firmware keeps
+/// them is not turned off: the kernel asks before its file systems are read-only.
 #[test]
 fn the_firmware_gives_the_pm1_registers_over_or_the_machine_stays_on() {
     // The PM1 port that shows SCI_EN after so many reads, and what is written.
@@ -845,7 +882,7 @@ fn the_firmware_gives_the_pm1_registers_over_or_the_machine_stays_on() {
         assert_eq!(take(enable, Some((port, 100))), (true, enable));
     }
     assert_eq!(take(enable, None), (false, enable), "no answer");
-    assert_eq!(take(None, None), (false, None), "nobody to ask");
+    assert_eq!(take(None, None), (true, None), "no legacy mode to leave");
 }
 
 #[test]

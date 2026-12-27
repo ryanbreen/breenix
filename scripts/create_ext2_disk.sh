@@ -385,9 +385,6 @@ env("SHELL", "/bin/bsh");
 
 // Hostname
 env("HOSTNAME", "breenix");
-
-// Greeting
-console.log("Welcome to Breenix OS");
 BSHRC
 
             # The personal startup file useradd -m copies into a new home: an example only
@@ -733,9 +730,6 @@ env("SHELL", "/bin/bsh");
 
 // Hostname
 env("HOSTNAME", "breenix");
-
-// Greeting
-console.log("Welcome to Breenix OS");
 BSHRC
 
     # The personal startup file useradd -m copies into a new home: an example only

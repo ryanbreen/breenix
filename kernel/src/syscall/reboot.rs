@@ -112,7 +112,7 @@ pub fn sys_reboot(magic: u64, magic2: u64, command: u64) -> SyscallResult {
         SyscallResult::Ok(pid) => crate::process::ProcessId::new(pid),
         SyscallResult::Err(errno) => return SyscallResult::Err(errno),
     };
-    let action: Action = {
+    let (action, others): (Action, bool) = {
         let manager = crate::process::manager();
         let Some(manager) = manager.as_ref() else {
             return SyscallResult::Err(super::errno::EPERM as u64);
@@ -121,8 +121,8 @@ pub fn sys_reboot(magic: u64, magic2: u64, command: u64) -> SyscallResult {
             return SyscallResult::Err(super::errno::EPERM as u64);
         };
         let others = manager.iter_processes().any(|(pid, process)| pid != init && !process.is_terminated());
-        match transition(command, caller == init, others) {
-            Ok(action) => action,
+        match transition(command, caller == init, false) {
+            Ok(action) => (action, others),
             Err(errno) => return SyscallResult::Err(errno),
         }
     };
@@ -136,6 +136,11 @@ pub fn sys_reboot(magic: u64, magic2: u64, command: u64) -> SyscallResult {
     #[cfg(target_arch = "x86_64")]
     if action == Action::PowerOff && token.is_none() && !crate::arch_impl::x86_64::platform::prepare_power_off() {
         return SyscallResult::Err(super::errno::ENODEV as u64);
+    }
+    // Last of the refusals: PID 1 asks while its services still run, and EBUSY then says that
+    // nothing else is in the way.
+    if let Err(errno) = transition(command, true, others) {
+        return SyscallResult::Err(errno);
     }
     if crate::fs::vfs::shutdown().is_err() {
         return SyscallResult::Err(super::errno::EIO as u64);
