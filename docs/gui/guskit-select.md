@@ -36,7 +36,7 @@ of the pen is as large as the pen, and so another size makes it larger or smalle
 `guskit/scene.rs` keeps the things of a drawing in their order. A thing is a recipe: the points it was drawn with, its
 paint, the box it is in now, and marks for what was poured into it and erased from it. It has no pixels of its own but
 the coverage of a text's letters. Places are signed numbers on a drawing that has no size and no edge, and the picture in
-the window is one part of it. So neither a thing, nor an operation of a session, nor the chunk in a file goes by a
+the window is one part of it. So neither a thing, nor an operation of a session, nor a file goes by a
 picture's width and height. What a session takes is decided
 in one place (`DrawOp::valid` in `libs/libcollab/src/wire.rs`): everything on [the endless canvas](guskit-canvas.md).
 
@@ -66,7 +66,7 @@ Measured with 5,000 strokes (each of five points):
 | | |
 |---|---|
 | A stroke, on the drawing's side | 0.6 µs, with 5,000 strokes below it and with none |
-| In the file | 589 KiB |
+| In the file, before it is packed | 589 KiB |
 | Finding what lies under the pointer | 2.1 µs |
 | One step of a drag | 1.1 ms in the median, 3.2 ms at most |
 | Opening the file | 5 ms |
@@ -94,12 +94,10 @@ and compares the drawings at the end.
 
 ## In a file
 
-A PNG has the whole drawing in a chunk of its own beside the picture, `gkOB`: ancillary, private, and unsafe to copy. Other
-programs show the plain picture. The chunk is one byte for its version, 2, how much smaller the picture is than the
-drawing, a sum of the picture, where the user looked, and the drawing as `guskit/pack.rs` describes it: the color of the paper,
-the things, and their places. `guskit/files.rs` has each byte. Where the paper is as the picture shows it, the chunk does not
-repeat its pixels.
+A drawing's file, `cat.gus`, has the color of the paper and all the things in their order, with their places, as
+`guskit/pack.rs` packs them. [The format of a .gus file](guskit-format.md) has each byte. So everything can be selected again
+when the drawing is opened. An exported PNG is a plain picture, and opens as one thing.
 
-A chunk that is damaged, or that was made for another picture, is ignored, and the picture opens as one thing. So a program
-that changes the picture leaves nothing wrong behind. A BMP has the picture alone. Files of an older Gus Kit open as they
-were.
+A PNG of an older Gus Kit has the drawing in a chunk beside its picture, `gkOB`, and still opens as that drawing. A chunk that is
+damaged, or that was made for another picture, is ignored, and the picture opens as one thing. So a program that changed the
+picture left nothing wrong behind.

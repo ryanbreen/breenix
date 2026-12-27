@@ -246,7 +246,7 @@ pub fn look(width: i32, style: Style, paint: Paint) -> Look {
 }
 /// The operations that put all of a drawing on another one's paper, or none if it is too large for that.
 pub fn whole(drawing: &Drawing) -> Vec<DrawOp> {
-    let bytes = drawing.to_bytes(None);
+    let bytes = drawing.to_bytes();
     if bytes.len() > wire::MAX_PUT { return Vec::new(); }
     let parts = bytes.chunks(wire::MAX_PART);
     let last = parts.len() - 1;
@@ -291,7 +291,7 @@ impl Core {
     pub fn host(name: &str, mut canvas: Drawing) -> Self {
         // A guest numbers the things of the drawing that it gets in the same way.
         canvas.settle();
-        let base = canvas.to_bytes(None);
+        let base = canvas.to_bytes();
         let host = HostCore::session(base.clone(), name.as_bytes().to_vec());
         let mut model = Model::new("host", name, canvas);
         model.bytes = base.len() as u32;

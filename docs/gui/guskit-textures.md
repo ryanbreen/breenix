@@ -72,10 +72,10 @@ A drawing operation carries the texture with the color. One that this Gus Kit do
 
 ## In a file
 
-A PNG holds one moment as its picture, which every program can show, and the drawing itself beside it, which moves again in Gus
-Kit ([Selecting, moving, and resizing](guskit-select.md#in-a-file)).
+A drawing's file has the texture of each paint by its number, and so slime and lava move again when it is opened ([The format of a
+.gus file](guskit-format.md)). An exported PNG holds one moment, and the status line says so after the export.
 
-Files from before Gus Kit remembered shapes have what moves in a chunk `gkMT` instead, and still open. It is ancillary,
+The PNGs from before Gus Kit remembered shapes have what moves in a chunk `gkMT`, and still open. It is ancillary,
 private, and unsafe to copy, so a program that changes the picture drops it. All numbers are big-endian:
 
 | Bytes | |
@@ -87,5 +87,3 @@ private, and unsafe to copy, so a program that changes the picture drops it. All
 
 A chunk that is damaged, that was made for another picture, or that names an unknown material is ignored, and the
 still picture opens.
-
-A BMP holds the one moment only. When something in the drawing moves, the status line says so after the save.

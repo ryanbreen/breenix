@@ -126,6 +126,13 @@ fn a_drop_follows_rows_that_a_key_scrolled_under_a_still_pointer() {
 }
 
 #[test]
+fn a_drawing_opens_in_gus_kit() {
+    let entry = libbui::widget::file_browser::Entry::file(b"Cat.GUS", 9);
+    assert_eq!(open::command("/home/Cat.GUS", &entry), Ok(vec!["/usr/bin/guskit".to_owned(), "/home/Cat.GUS".to_owned()]));
+    assert_eq!(open::describe(&entry), "Gus Kit drawing");
+}
+
+#[test]
 fn a_pointer_that_leaves_takes_the_highlight_with_it() {
     let mut files = Files::open("leave");
     files.app.pointer(&InputState::from_raw(SIZE.0 / 2, SIZE.1 / 2, 0, 0, 1));

@@ -37,6 +37,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use libgfx::blit::Texture;
 use libgfx::surface::Surface as FrameBuf;
 
 use crate::drawing as shapes;
@@ -66,11 +67,20 @@ pub struct FileKind {
     pub label: String,
     /// Endings without the dot, in lowercase; the first is the one a saved name gets.
     pub extensions: Vec<String>,
+    /// Endings whose place the first of those takes in a name to save.
+    replaced: Vec<String>,
 }
 
 impl FileKind {
     pub fn new(label: &str, extensions: &[&str]) -> Self {
-        Self { label: label.into(), extensions: extensions.iter().map(|e| e.to_ascii_lowercase()).collect() }
+        Self { label: label.into(), extensions: extensions.iter().map(|e| e.to_ascii_lowercase()).collect(), replaced: Vec::new() }
+    }
+
+    /// A kind that was saved under other endings before, or that somebody may take for one of
+    /// those: a name typed with one is saved with this kind's own instead.
+    pub fn in_place_of(mut self, extensions: &[&str]) -> Self {
+        self.replaced = extensions.iter().map(|e| e.to_ascii_lowercase()).collect();
+        self
     }
 
     /// Whether `name` ends in one of this kind's endings, in any case.
@@ -145,6 +155,8 @@ const PANEL_H: i32 = 560;
 pub struct FilePicker {
     mode: Mode,
     title: String,
+    /// What the default button says.
+    button: &'static str,
     window: Rect,
     theme: Theme,
     browser: FileBrowser,
@@ -191,6 +203,7 @@ impl FilePicker {
         let mut p = Self {
             mode,
             title: title.into(),
+            button: if mode == Mode::Open { "Open" } else { "Save" },
             window,
             theme: *theme,
             browser,
@@ -241,6 +254,24 @@ impl FilePicker {
     /// The browser the picker wraps.
     pub fn browser(&self) -> &FileBrowser {
         &self.browser
+    }
+
+    /// The same with another word on the default button.
+    pub fn with_button(mut self, label: &'static str) -> Self {
+        self.button = label;
+        self
+    }
+
+    /// The same with a small picture of each file, which the app makes: it asks
+    /// [`FileBrowser::wanted_pictures`] after each call and gives them to [`Self::set_picture`].
+    pub fn with_pictures(mut self) -> Self {
+        self.browser.show_pictures();
+        self
+    }
+
+    /// [`FileBrowser::set_picture`].
+    pub fn set_picture(&mut self, path: Vec<u8>, picture: Option<Texture>) {
+        self.browser.set_picture(path, picture);
     }
 
     /// Whether a question is open over the picker.
@@ -623,8 +654,8 @@ impl FilePicker {
         self.settle_save(&target)
     }
 
-    /// `name` with an ending of the kind chosen: added when it lacks one, and a name ending in
-    /// another offered kind's ending switches to that kind.
+    /// `name` with an ending of the kind chosen: added when it lacks one, or in place of one that
+    /// the kind replaces, and a name ending in another offered kind's ending switches to that kind.
     fn with_extension(&mut self, name: &[u8]) -> Result<Vec<u8>, String> {
         if self.kinds.is_empty() {
             return Ok(name.to_vec());
@@ -636,10 +667,13 @@ impl FilePicker {
             self.set_kind(k);
             return Ok(name.to_vec());
         }
-        if extension(name).is_none() {
-            let mut n = name.to_vec();
+        let kind = &self.kinds[self.kind];
+        let ending = extension(name);
+        let replaced = ending.as_ref().filter(|e| kind.replaced.iter().any(|r| r.as_bytes() == e.as_slice()));
+        if ending.is_none() || replaced.is_some() {
+            let mut n = name[..name.len() - replaced.map_or(0, |e| e.len() + 1)].to_vec();
             n.push(b'.');
-            n.extend_from_slice(self.kinds[self.kind].extensions[0].as_bytes());
+            n.extend_from_slice(kind.extensions[0].as_bytes());
             return Ok(n);
         }
         let endings: Vec<String> = self.kinds.iter().flat_map(|k| k.extensions.iter().map(|e| format!(".{e}"))).collect();
@@ -849,10 +883,7 @@ impl FilePicker {
     }
 
     fn default_label(&self) -> &'static str {
-        match self.mode {
-            Mode::Open => "Open",
-            Mode::Save => "Save",
-        }
+        self.button
     }
 
     fn shown(&self, part: Part) -> bool {

@@ -1,5 +1,5 @@
-//! Which app opens a file: pictures Gus Kit can read open in Gus Kit, text opens in the
-//! pager in a Terminal window, and a program runs in a Terminal window.
+//! Which app opens a file: drawings, and pictures that Gus Kit can read, open in Gus Kit, text
+//! opens in the pager in a Terminal window, and a program runs in a Terminal window.
 
 use libbui::widget::file_browser::{Entry, Kind};
 
@@ -13,8 +13,8 @@ pub fn command(path: &str, entry: &Entry) -> Result<Vec<String>, String> {
     let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
     match entry.kind() {
         Kind::Folder => Err(format!("\u{201c}{name}\u{201d} is a folder.")),
-        Kind::Image if matches!(ext.as_str(), "png" | "bmp") => Ok(vec![GUS_KIT.into(), path.into()]),
-        Kind::Image => Err(format!("Gus Kit opens PNG and BMP pictures; \u{201c}{name}\u{201d} is a {} picture.", ext.to_ascii_uppercase())),
+        Kind::Image if matches!(ext.as_str(), "gus" | "png" | "bmp") => Ok(vec![GUS_KIT.into(), path.into()]),
+        Kind::Image => Err(format!("Gus Kit opens drawings, and PNG and BMP pictures; \u{201c}{name}\u{201d} is a {} picture.", ext.to_ascii_uppercase())),
         Kind::Text => Ok(vec![TERMINAL.into(), "-e".into(), PAGER.into(), path.into()]),
         Kind::Program => Ok(vec![TERMINAL.into(), "-e".into(), path.into()]),
         Kind::Other if entry.size == 0 => Ok(vec![TERMINAL.into(), "-e".into(), PAGER.into(), path.into()]),
@@ -26,6 +26,7 @@ pub fn command(path: &str, entry: &Entry) -> Result<Vec<String>, String> {
 pub fn describe(entry: &Entry) -> &'static str {
     match entry.kind() {
         Kind::Folder => "Folder",
+        Kind::Image if entry.name.to_ascii_lowercase().ends_with(b".gus") => "Gus Kit drawing",
         Kind::Image => "Picture",
         Kind::Text => "Text document",
         Kind::Program => "Program",

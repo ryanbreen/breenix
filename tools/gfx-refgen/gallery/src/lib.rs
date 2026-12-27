@@ -95,6 +95,23 @@ pub mod surface {
 /// libgfx::blit's parts, one pixel at a time.
 pub mod blit {
     use crate::surface::{Rect, Surface};
+    use libgfx_ref::framebuf::FrameBuf;
+    pub trait Source {
+        fn width(&self) -> usize;
+        fn height(&self) -> usize;
+    }
+    pub struct Texture(pub FrameBuf);
+    impl Source for Texture {
+        fn width(&self) -> usize {
+            self.0.width
+        }
+        fn height(&self) -> usize {
+            self.0.height
+        }
+    }
+    pub fn blit(fb: &mut Surface, from: &Texture, x: i32, y: i32) {
+        libgfx_ref::blit::blit(fb, &from.0, x, y);
+    }
     fn parts(fb: &mut Surface, from: &Surface, parts: &[(Rect, (i32, i32))], mix: impl Fn([u8; 4], [u8; 4]) -> [u8; 4]) {
         for &(place, (sx, sy)) in parts {
             for (x, y) in (0..place.h).flat_map(|y| (0..place.w).map(move |x| (x, y))) {

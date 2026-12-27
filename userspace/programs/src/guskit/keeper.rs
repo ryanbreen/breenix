@@ -76,8 +76,7 @@ impl Keeper {
         kept.at = Some(now);
         // A newer state takes the place of one still waiting.
         self.queue.retain(|copy| copy.drawing != drawing);
-        // A PNG, whatever the drawing's own file is: the others flatten lava and slime.
-        let name = Path::new(file.and_then(Path::file_name).unwrap_or("Unsaved drawing".as_ref())).with_extension("png").to_string_lossy().into_owned();
+        let name = file_io::drawing_beside(file.and_then(Path::file_name).unwrap_or("Unsaved drawing".as_ref()).into()).to_string_lossy().into_owned();
         self.queue.push_back(Copy { drawing, name, image: image.clone(), look });
         self.start();
     }
@@ -123,7 +122,7 @@ impl Keeper {
 /// Write `copy` over the drawing's earlier copy, or to a new file if there is none or somebody
 /// changed it since. Returns the drawing's file, and why the write failed.
 fn write(folder: &Path, copy: Copy, written: Option<Written>) -> (Option<Written>, Result<(), String>) {
-    let encode = |name: &str| file_io::encode_copy(name, &copy.image, copy.look);
+    let encode = || file_io::encode_copy(&copy.image, copy.look).map_err(|e| e.to_string());
     let done = |path: PathBuf, result: SaveResult| match result {
         SaveResult::Saved => match Stat::of(&path) {
             Ok(stat) => (Some(Written { path, stat }), Ok(())),
@@ -131,8 +130,9 @@ fn write(folder: &Path, copy: Copy, written: Option<Written>) -> (Option<Written
         },
         SaveResult::Failed(e) | SaveResult::Unconfirmed(e) => (None, Err(e.to_string())),
     };
-    if let Some(Written { path, stat }) = written.filter(|w| Stat::of(&w.path).is_ok_and(|now| now == w.stat)) {
-        return match encode(&path.to_string_lossy()) {
+    // A PNG that a Gus Kit of before made stays as it is.
+    if let Some(Written { path, stat }) = written.filter(|w| file_io::is_drawing(&w.path) && Stat::of(&w.path).is_ok_and(|now| now == w.stat)) {
+        return match encode() {
             Ok(bytes) => match atomic_file::save(&path, &bytes) {
                 // The earlier copy is still whole; the next try writes over it.
                 SaveResult::Failed(e) => (Some(Written { path, stat }), Err(e.to_string())),
@@ -141,7 +141,7 @@ fn write(folder: &Path, copy: Copy, written: Option<Written>) -> (Option<Written
             Err(e) => (Some(Written { path, stat }), Err(e)),
         };
     }
-    let bytes = match encode(&copy.name) { Ok(bytes) => bytes, Err(e) => return (None, Err(e)) };
+    let bytes = match encode() { Ok(bytes) => bytes, Err(e) => return (None, Err(e)) };
     if let Err(e) = std::fs::create_dir_all(folder) { return (None, Err(e.to_string())); }
     let when = breengel::local_time::in_file_name(breengel::local_time::now());
     for name in versions::version_names(&copy.name, &when) {

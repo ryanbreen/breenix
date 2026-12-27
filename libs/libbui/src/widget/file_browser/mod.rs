@@ -47,6 +47,8 @@
 //! Places ([`Place`]), the first folder, one or several selected ([`Choose`]), which files
 //! are dimmed and cannot be opened ([`FileBrowser::set_filter`]), and the clock the Modified
 //! column reads dates against, for a source without a clock ([`FileBrowser::set_clock`]).
+//! After [`FileBrowser::show_pictures`] the rows are taller, and the shell gives each file in
+//! [`FileBrowser::wanted_pictures`] a small picture of what it holds.
 
 pub mod format;
 pub mod icons;
@@ -56,9 +58,10 @@ mod draw;
 pub(crate) use draw::fit;
 
 use alloc::boxed::Box;
-use alloc::collections::BTreeSet;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
+use libgfx::blit::Texture;
 use libgfx::surface::Surface as FrameBuf;
 
 pub use model::{Column, Entry, Kind, Sort};
@@ -226,6 +229,8 @@ struct Layout {
     list: Rect,
     indent: i32,
     icon: i32,
+    /// The width of what a row has before its name: its icon, or a file's small picture.
+    mark: i32,
     size_w: i32,
     date_w: i32,
 }
@@ -263,7 +268,13 @@ pub struct FileBrowser {
     at: Option<(i32, i32)>,
     /// What a waiting "Go to" did, until `take_event`.
     arrived: Event,
+    /// The small pictures of files, by path, for a browser that shows them; `None` for a file
+    /// that has none.
+    pictures: Option<BTreeMap<Vec<u8>, Option<Texture>>>,
 }
+
+/// The largest small picture, in logical units.
+pub const PICTURE: (i32, i32) = (56, 36);
 
 /// What the pointer is over.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -295,6 +306,7 @@ impl FileBrowser {
                 list: rect,
                 indent: 0,
                 icon: 0,
+                mark: 0,
                 size_w: 0,
                 date_w: 0,
             },
@@ -321,6 +333,7 @@ impl FileBrowser {
             bar_room: (0, 0),
             at: None,
             arrived: Event::None,
+            pictures: None,
         };
         b.lay_out();
         let start = if start.is_empty() { home.to_vec() } else { path::resolve(start, home, home) };
@@ -377,6 +390,36 @@ impl FileBrowser {
 
     pub fn rect(&self) -> Rect {
         self.rect
+    }
+
+    /// Show a small picture of each picture file in its row, once the shell gives it.
+    pub fn show_pictures(&mut self) {
+        self.pictures = Some(BTreeMap::new());
+        self.lay_out();
+        self.relayout();
+    }
+
+    /// The files in view that still need a small picture, from the top.
+    pub fn wanted_pictures(&self) -> Vec<Vec<u8>> {
+        let Some(pictures) = &self.pictures else { return Vec::new() };
+        self.rows
+            .visible()
+            .filter_map(|row| {
+                let info = self.model.rows[row];
+                let entry = self.model.entry(&info).filter(|e| e.kind() == Kind::Image && self.allowed(e))?;
+                Some(path::join(self.model.folder_path(info.folder), &entry.name))
+            })
+            .filter(|path| !pictures.contains_key(path))
+            .collect()
+    }
+
+    /// Take the small picture of a file, at most [`PICTURE`] in logical units; `None` if it has
+    /// none, and keeps its icon.
+    pub fn set_picture(&mut self, path: Vec<u8>, picture: Option<Texture>) {
+        if let Some(pictures) = &mut self.pictures {
+            pictures.insert(path, picture);
+            self.redraw = true;
+        }
     }
 
     /// Move or resize the browser, or draw it in another look.
@@ -1337,11 +1380,13 @@ impl FileBrowser {
             list,
             indent: icon + t.space.xs,
             icon,
+            mark: if self.pictures.is_some() { PICTURE.0 } else { icon },
             size_w,
             date_w,
         };
+        let row = if self.pictures.is_some() { t.row_height.max(PICTURE.1 + 2 * t.space.xs) } else { t.row_height };
         // A little room after the last row, so it does not sit on the frame.
-        self.rows.place(list, t.row_height, 0, t.space.m);
+        self.rows.place(list, row, 0, t.space.m);
         if self.goto.is_some() {
             let field = self.goto_field_rect(&self.goto_panel());
             if let Some(g) = &mut self.goto {
@@ -1405,7 +1450,7 @@ impl FileBrowser {
     fn name_cell(&self, row: usize) -> Rect {
         let r = self.rows.row_rect(row);
         let d = self.disclosure(row);
-        let x = d.right() + self.layout.icon + self.theme.space.s * 2;
+        let x = d.right() + self.layout.mark + self.theme.space.s * 2;
         Rect::new(x - TextField::pad(&self.theme, r.h - 2), r.y + 1, (self.name_end() - x).max(40), r.h - 2)
     }
 

@@ -1,9 +1,12 @@
-//! A drawing as a picture file, and back.
+//! The files that Gus Kit opens and writes. A drawing is one of its own (`gus`), and a PNG is a picture of one for other
+//! programs, with nothing else in it.
 //!
 //! The picture is the smallest one with everything that is drawn (`Drawing::used`), one still frame of what moves
 //! (`Canvas::still`). Of paper that was colored and has nothing on it, it is a piece (`SWATCH`). It is made and written
-//! `STRIP` rows at a time, so that a picture of any size takes little memory. A PNG has the drawing itself in a chunk of its
-//! own, `THINGS`, which every other program passes over:
+//! `STRIP` rows at a time, so that a picture of any size takes little memory.
+//!
+//! Before Gus Kit had files of its own it saved a PNG that had the drawing itself beside the picture, in a chunk `THINGS`,
+//! which every other program passes over. These open as drawings for good:
 //!
 //! | bytes | what |
 //! | --- | --- |
@@ -11,10 +14,10 @@
 //! | 1 | how much smaller the picture is than the drawing: 2 to the power of this |
 //! | 4 | the sum of the picture (`Sum`) |
 //! | 4, 4, 4 | the place in the middle of the view, and its zoom in 256ths of true size |
-//! | the rest | the drawing (`Drawing::to_bytes`), whose paper leaves out what a picture of its own size shows |
+//! | the rest | the drawing (`Drawing::from_bytes`), which leaves out what a picture of its own size shows |
 //!
-//! Files of before are 4096 pixels on a side at most and show all of the paper that a window had. In their `THINGS`,
-//! version 1, the CRC-32 of the still picture's RGB bytes comes before the drawing. Older ones have what moves in
+//! Older ones are 4096 pixels on a side at most and show all of the paper that a window had. In their `THINGS`,
+//! version 1, the CRC-32 of the still picture's RGB bytes comes before the drawing. The oldest have what moves in
 //! `MOVES`:
 //!
 //! | bytes | what |
@@ -24,42 +27,41 @@
 //! | 4 | the CRC-32 of the still picture's RGB bytes |
 //! | 5 or 8 each | runs that cover the image row by row: a material's number or 0, the pixels, and for a material the RGB color it was painted with |
 //!
-//! A copy of unsaved work that Gus Kit wrote by itself has an empty chunk `COPY` as well. A save over it has none, so the
-//! next run knows a copy that somebody opened and saved from one that is still what it was.
+//! A copy of unsaved work that Gus Kit wrote by itself has an empty chunk `COPY` as well.
 //!
 //! Integers are big-endian, as elsewhere in a PNG. A chunk that says anything else, or belongs to another picture, is left
 //! out, and the still picture opens.
 use super::{scene::{pack::{FIRST, LAYOUT}, Drawing}, Canvas};
 use libimg::crc::{crc32, crc32_parts};
 use libcollab::wire::Area;
-use std::cell::RefCell;
+use std::path::Path;
+
+#[path = "gus.rs"]
+mod gus;
+pub use gus::Trouble;
 
 /// Ancillary, private, and not safe to copy into a picture that another program changed.
 const MOVES: &[u8; 4] = b"gkMT";
 const THINGS: &[u8; 4] = b"gkOB";
 const COPY: &[u8; 4] = b"gkCP";
-/// The bytes of a chunk without any data, as a PNG's last one is.
-const BARE: usize = 12;
-const SIGNATURE: usize = 8;
+const PNG: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 /// The rows of a picture that are in memory at once.
 const STRIP: i32 = 64;
 /// The longest side of a picture, and the most pixels of one: what our own reader takes, and other programs open.
 const LONGEST: u32 = 16_384;
 const LARGEST: u64 = 16_777_216;
-/// The longest side of the picture in a copy of unsaved work.
-const SMALL: i32 = 1024;
+/// The longest side of the small picture in a drawing's file.
+const TINY: i32 = 480;
 /// The picture of paper with nothing on it.
 const SWATCH: (i32, i32) = (640, 400);
 
-/// The picture beside a drawing in its file.
+/// What a picture of a drawing is like.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Picture {
     /// As large as the drawing. One that is too large for that is refused.
     Whole,
     /// As much smaller as it must be.
     Smaller,
-    /// Small, for a file that Gus Kit alone opens: a large drawing's own is most of what a file takes, in time and in room.
-    Small,
 }
 
 /// Where somebody looks on a drawing: the place in the middle, and the zoom in 256ths of true size.
@@ -72,7 +74,7 @@ impl Default for Look { fn default() -> Self { Self { at: (0, 0), zoom: 256 } } 
 pub enum Error {
     /// Nothing is drawn.
     Empty,
-    /// No picture can be that large. A smaller one can carry the drawing.
+    /// No picture can be that large.
     TooLarge(i32, i32),
     Other(String),
 }
@@ -86,69 +88,93 @@ impl std::fmt::Display for Error {
     }
 }
 
-fn format(name: &str) -> Result<&str, String> {
-    match name.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() {
-        "bmp" => Ok("bmp"),
-        "png" => Ok("png"),
-        _ => Err("unsupported image extension".into()),
-    }
-}
+/// The ending of a drawing's file.
+pub const ENDING: &str = "gus";
+/// Whether a file of that name is a drawing's.
+pub fn is_drawing(path: &Path) -> bool { path.extension().is_some_and(|e| e.eq_ignore_ascii_case(ENDING)) }
+/// Whether these are the first bytes of a file that Gus Kit opens.
+pub fn begins(file: &[u8]) -> bool { gus::is_ours(file) || file.starts_with(PNG) || file.starts_with(b"BM") }
 /// Whether a picture can have that size.
 fn is_picture(w: i32, h: i32) -> bool { w as u32 <= LONGEST && h as u32 <= LONGEST && i64::from(w) * i64::from(h) <= LARGEST as i64 }
 
-/// What a chunk says to belong to a picture: the CRC-32 of those of its strips.
-#[derive(Default)]
-struct Sum(Vec<u8>);
-impl Sum {
-    fn add(&mut self, strip: &[u8]) { self.0.extend_from_slice(&crc32(strip).to_be_bytes()); }
-    fn of(rgb: &[u8], width: u32) -> u32 {
-        let mut sum = Self::default();
-        for strip in rgb.chunks((width as usize * 3 * STRIP as usize).max(1)) { sum.add(strip); }
-        crc32(&sum.0)
-    }
+/// What a picture shows of a drawing on which somebody looks there: everything, or of paper without anything on it a piece.
+fn shown(drawing: &Drawing, look: Look) -> Area {
+    drawing.used().unwrap_or(Area::new(look.at.0.saturating_sub(SWATCH.0 / 2), look.at.1.saturating_sub(SWATCH.1 / 2), SWATCH.0, SWATCH.1))
+}
+/// An area from so far off that a pixel stands for 2 to the power of `far` on each side: from the one that has its first
+/// pixel to the one that has the last, wherever these begin on the drawing.
+fn from_afar(a: Area, far: u8) -> Area {
+    let (x, y) = (a.x >> far, a.y >> far);
+    Area::new(x, y, (a.x + a.w - 1 >> far) - x + 1, (a.y + a.h - 1 >> far) - y + 1)
 }
 
-/// The bytes of the file `name` that holds a drawing. Whatever its picture is, the drawing in it is whole.
-pub(super) fn encode(name: &str, drawing: &Drawing, look: Look, picture: Picture) -> Result<Vec<u8>, Error> {
-    let format = format(name).map_err(Error::Other)?;
+/// The bytes of a drawing's file, with all of it.
+pub fn encode(drawing: &Drawing, look: Look) -> Result<Vec<u8>, Error> { gus::write(drawing, look, false) }
+/// The same for a copy that Gus Kit makes of unsaved work.
+pub fn encode_copy(drawing: &Drawing, look: Look) -> Result<Vec<u8>, Error> { gus::write(drawing, look, true) }
+/// The bytes of a PNG with a picture of a drawing, and nothing else.
+pub fn export(drawing: &Drawing, look: Look, picture: Picture) -> Result<Vec<u8>, Error> {
     if drawing.is_bare() { return Err(Error::Empty); }
-    let used = drawing.used().unwrap_or(Area::new(look.at.0 - SWATCH.0 / 2, look.at.1 - SWATCH.1 / 2, SWATCH.0, SWATCH.1));
-    // From the square that has the first pixel to the one that has the last, wherever these begin on the drawing.
-    let size = |far: u8| ((used.x + used.w - 1 >> far) - (used.x >> far) + 1, (used.y + used.h - 1 >> far) - (used.y >> far) + 1);
-    let fits = |far: u8| { let (w, h) = size(far); is_picture(w, h) && (picture != Picture::Small || w.max(h) <= SMALL) };
-    let far = if fits(0) { 0 } else if picture != Picture::Whole && format == "png" { (1..31).find(|&far| fits(far)).unwrap_or(30) } else { return Err(Error::TooLarge(used.w, used.h)) };
-    if format == "bmp" { return Ok(libimg::bmp::encode_bmp_24(used.w as u32, used.h as u32, &drawing.part(used).still())); }
-    let (w, h) = size(far);
-    let sum = RefCell::new(Sum::default());
-    let strips = (0..h).step_by(STRIP as usize).map(|y| {
-        let rgb = drawing.part_from(Area::new(used.x >> far, (used.y >> far) + y, w, STRIP.min(h - y)), far).still();
-        sum.borrow_mut().add(&rgb);
-        rgb
-    });
-    let things = || {
-        let mut body = vec![LAYOUT, far];
-        for n in [crc32(&sum.borrow().0), look.at.0 as u32, look.at.1 as u32, look.zoom] { body.extend_from_slice(&n.to_be_bytes()); }
-        body.extend_from_slice(&drawing.to_bytes((far == 0).then_some(used)));
-        vec![(*THINGS, body)]
-    };
-    libimg_encode::encode((w as u32, h as u32, strips, things)).map_err(|e| Error::Other(format!("PNG encode: {e:?}")))
+    let used = shown(drawing, look);
+    let fits = |far: &u8| { let a = from_afar(used, *far); is_picture(a.w, a.h) };
+    let far = if fits(&0) { 0 } else if picture == Picture::Smaller { (1..31).find(fits).unwrap_or(30) } else { return Err(Error::TooLarge(used.w, used.h)) };
+    let Area { x, y, w, h } = from_afar(used, far);
+    let strips = (0..h).step_by(STRIP as usize).map(|row| drawing.part_from(Area::new(x, y + row, w, STRIP.min(h - row)), far).still());
+    libimg_encode::encode((w as u32, h as u32, strips, Vec::new)).map_err(|e| Error::Other(format!("PNG encode: {e:?}")))
 }
-/// The same for the copy that Gus Kit makes of unsaved work, a PNG.
-pub(super) fn encode_copy(name: &str, drawing: &Drawing, look: Look) -> Result<Vec<u8>, Error> {
-    let mut png = encode(name, drawing, look, Picture::Small)?;
-    let end = png.len() - BARE;
-    png.splice(end..end, [&[0; 4][..], COPY, &crc32(COPY).to_be_bytes()].concat());
-    Ok(png)
+/// RGB pixels as a PNG.
+pub fn png(rgb: Vec<u8>, (w, h): (usize, usize)) -> Option<Vec<u8>> { libimg_encode::encode((w as u32, h as u32, std::iter::once(rgb), Vec::new)).ok() }
+/// RGB pixels in a smaller size, or a larger one, each the mean of the ones it stands for.
+pub fn shrink(rgb: &[u8], (from_w, from_h): (usize, usize), (w, h): (usize, usize)) -> Option<Vec<u8>> {
+    let span = |i: usize, from: usize, to: usize| { let start = i * from / to; start..((i + 1) * from / to).max(start + 1) };
+    let mut small = Vec::with_capacity(w * h * 3);
+    for y in 0..h {
+        for x in 0..w {
+            let (rows, columns) = (span(y, from_h, h), span(x, from_w, w));
+            let mut sums = [0; 3];
+            for j in rows.clone() { for pixel in rgb.get((j * from_w + columns.start) * 3..(j * from_w + columns.end) * 3)?.as_chunks::<3>().0 { for part in 0..3 { sums[part] += usize::from(pixel[part]); } } }
+            small.extend(sums.map(|sum| (sum / (rows.len() * columns.len())) as u8));
+        }
+    }
+    Some(small)
 }
-/// Whether a file is such a copy, and nobody wrote over it since.
-pub(super) fn is_copy(png: &[u8]) -> bool { take(COPY, png).1.is_some() }
-/// Whether a file of that name keeps what moves.
-pub fn keeps_movement(name: &str) -> bool { format(name) == Ok("png") }
+/// The size of a picture as large as it fits into another size.
+pub fn fit((from_w, from_h): (usize, usize), (w, h): (usize, usize)) -> (usize, usize) {
+    if from_w * h > from_h * w { (w, (from_h * w / from_w).max(1)) } else { ((from_w * h / from_h).max(1), h) }
+}
+/// The small picture of a drawing, a PNG: drawn up to twice as large, and then each pixel the mean of the ones it stands for.
+fn tiny(drawing: &Drawing, look: Look) -> Option<Vec<u8>> {
+    let used = shown(drawing, look);
+    let seen = (0..31).map(|far| (from_afar(used, far), far)).find(|(a, _)| a.w.max(a.h) <= 2 * TINY);
+    let (area, far) = seen?;
+    let (still, from) = (drawing.part_from(area, far).still(), (area.w as usize, area.h as usize));
+    let most = TINY as usize;
+    if from.0.max(from.1) <= most { return png(still, from); }
+    let to = fit(from, (most, most));
+    png(shrink(&still, from, to)?, to)
+}
+/// The pixels and the size of the picture that a file shows of itself, for a drawing's file from its first `TINY_WITHIN`
+/// bytes alone.
+pub fn small(file: &[u8]) -> Option<(Vec<u8>, (usize, usize))> {
+    let png = gus::small(file)?;
+    let side = |at: usize| Some(u32::from_be_bytes(png.get(at..at + 4)?.try_into().ok()?) as usize);
+    let size = (side(16)?, side(20)?);
+    if size.0.max(size.1) > TINY as usize { return None; }
+    let image = libimg::png::decode(png).ok()?;
+    Some((image.pixels.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0]]).collect(), size))
+}
+pub const TINY_WITHIN: u64 = 1 << 20;
+/// Whether a file is a copy that Gus Kit made of unsaved work, and nobody wrote over it since.
+pub fn is_copy(file: &[u8]) -> bool { gus::is_copy(file) || file.starts_with(PNG) && take(COPY, file).1.is_some() }
 
+/// The CRC-32 of those of a picture's strips, by which a chunk says that it belongs to it.
+fn sum(rgb: &[u8], width: u32) -> u32 {
+    crc32(&rgb.chunks((width as usize * 3 * STRIP as usize).max(1)).flat_map(|strip| crc32(strip).to_be_bytes()).collect::<Vec<_>>())
+}
 /// A PNG without its first chunk of that name, and what that holds if it is whole. The picture's own
 /// decoder refuses a file with any damaged chunk.
 fn take<'a>(name: &[u8; 4], png: &'a [u8]) -> (std::borrow::Cow<'a, [u8]>, Option<&'a [u8]>) {
-    let mut at = SIGNATURE;
+    let mut at = PNG.len();
     while let Some(head) = png.get(at..at + 8) {
         let length = u32::from_be_bytes([head[0], head[1], head[2], head[3]]) as usize;
         let Some(end) = at.checked_add(length).and_then(|n| n.checked_add(12)).filter(|&end| end <= png.len()) else { break };
@@ -197,7 +223,7 @@ fn things(body: &[u8], width: u32, height: u32, still: &[u8]) -> Option<Opened> 
         }
         LAYOUT => {
             let (head, bytes) = body.split_at_checked(18)?;
-            if word(&head[2..6])? != Sum::of(still, width) { return None; }
+            if word(&head[2..6])? != sum(still, width) { return None; }
             let (drawing, _) = Drawing::from_bytes(LAYOUT, bytes, (head[1] == 0).then_some(shown))?;
             Some(Opened { drawing, look: Some(Look { at: (word(&head[6..10])? as i32, word(&head[10..14])? as i32), zoom: word(&head[14..18])? }) })
         }
@@ -209,11 +235,17 @@ fn middle((x, y): (i32, i32), width: u32, height: u32) -> Look { Look { at: (x +
 /// A drawing from a file, and where to look on it if the file says so.
 pub struct Opened { pub drawing: Drawing, pub look: Option<Look> }
 
-pub fn decode(name: &str, bytes: &[u8]) -> Result<Opened, String> {
+/// A drawing from any file that Gus Kit opens, by what is in it and not by its name.
+pub fn decode(bytes: &[u8]) -> Result<Opened, Trouble> {
+    if gus::is_ours(bytes) { gus::read(bytes) } else { picture(bytes).map_err(Trouble::Other) }
+}
+fn picture(bytes: &[u8]) -> Result<Opened, String> {
+    let bmp = bytes.starts_with(b"BM");
+    if !bmp && !bytes.starts_with(PNG) { return Err("This is no drawing and no picture that Gus Kit opens".into()); }
     // Inspect dimensions before the decoder allocates its native-size buffers: an image that is too large is refused
     // without replacing the drawing.
-    let native = match format(name)? {
-        "bmp" if bytes.len() >= 26 && &bytes[..2] == b"BM" => {
+    let native = match bmp {
+        true if bytes.len() >= 26 => {
             if u32::from_le_bytes(bytes[14..18].try_into().unwrap()) == 12 {
                 Some((u64::from(u16::from_le_bytes(bytes[18..20].try_into().unwrap())),
                       u64::from(u16::from_le_bytes(bytes[20..22].try_into().unwrap()))))
@@ -223,7 +255,7 @@ pub fn decode(name: &str, bytes: &[u8]) -> Result<Opened, String> {
                 Some((u64::from(w), u64::from(h.unsigned_abs())))
             }
         }
-        "png" if bytes.len() >= 24 && &bytes[..8] == b"\x89PNG\r\n\x1a\n" && &bytes[12..16] == b"IHDR" =>
+        false if bytes.len() >= 24 && &bytes[12..16] == b"IHDR" =>
             Some((u64::from(u32::from_be_bytes(bytes[16..20].try_into().unwrap())),
                   u64::from(u32::from_be_bytes(bytes[20..24].try_into().unwrap())))),
         _ => None,
@@ -231,9 +263,9 @@ pub fn decode(name: &str, bytes: &[u8]) -> Result<Opened, String> {
     if let Some((w, h)) = native {
         if w > LONGEST.into() || h > LONGEST.into() || w * h > LARGEST { return Err(format!("Image {w}x{h} is too large ({LONGEST} per side, 16 megapixels); drawing unchanged")); }
     }
-    let (w, h, rgb) = match format(name)? {
-        "bmp" => { let image = libimg::bmp::decode_bmp(bytes).map_err(|e| format!("BMP decode: {e:?}"))?; (image.width, image.height, image.rgb) },
-        _ => {
+    let (w, h, rgb) = match bmp {
+        true => { let image = libimg::bmp::decode_bmp(bytes).map_err(|e| format!("BMP decode: {e:?}"))?; (image.width, image.height, image.rgb) },
+        false => {
             let (rest, drawn) = take(THINGS, bytes);
             let (picture, chunk) = take(MOVES, &rest);
             let image = libimg::png::decode(&picture).map_err(|e| format!("PNG decode: {e:?}"))?;
