@@ -536,6 +536,8 @@ fn a_text_in_hand_shows_as_at_first_sight() {
             let grip = if (6..10).contains(&step) { select::Grip::Pull(1, 1) } else { select::Grip::Move };
             let change = select::moved(thing, grip, (step * 29 - 90, step * 13 - 40), false);
             app.hands = vec![(text, thing.changed(&change).unwrap())];
+            // In the middle of a drag the graphics card runs out of room.
+            if among && step == 3 { app.screen = app.screen.again(); }
             app.damage = Some(before.into_iter().chain(app.marks_bounds()).reduce(union).unwrap());
             render(&mut kept, &mut app);
             let whole = from_scratch(&mut app);

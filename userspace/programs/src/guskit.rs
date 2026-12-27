@@ -377,7 +377,8 @@ impl App {
     /// After a frame that the graphics card refused: what it should have drawn may be missing, so the next one makes all
     /// of it again, with less memory for what moves.
     fn start_over(&mut self) {
-        (self.screen, self.controls, self.palette) = Default::default();
+        self.screen = self.screen.again();
+        (self.controls, self.palette) = Default::default();
         self.living.yield_room();
         // Their memory is free when the work that is under way is done, and what comes after that waits for all of it.
         if let Ok(mut last) = Surface::new(1, 1, libgfx::surface::Format::BGRX) { last.clear(Color::rgb(0, 0, 0)); let _ = last.wait(); }

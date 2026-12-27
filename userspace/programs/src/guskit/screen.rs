@@ -122,6 +122,8 @@ pub struct Screen {
     sheet: Option<Sheet>,
     /// The picture of the thing that is being moved.
     picture: Option<Sheet>,
+    /// Whether the graphics card has no room for that, until the hands are empty.
+    cramped: bool,
     /// Where the things in hand are, and since when.
     hands: Vec<(Id, Area)>,
     since: Option<Instant>,
@@ -145,6 +147,9 @@ impl Screen {
         self.moving.clear();
         if let Some(sheet) = &mut self.sheet { for slot in &mut sheet.slots { *slot = None; } }
     }
+    /// The same after the graphics card refused something, with all to be made again, and without the room that a picture of
+    /// what is in hand takes.
+    pub fn again(&self) -> Self { Self { cramped: self.cramped || self.picture.is_some(), ..Self::default() } }
     pub fn moving(&self) -> &[Clip] { &self.moving }
     /// Whether the view does not show all as it is by now.
     pub fn is_behind(&self) -> bool { self.behind || self.waits }
@@ -248,6 +253,8 @@ impl Screen {
     /// needs, and those of its texels that the drawing's sheet has, if the view did not move. With no room for it, each move
     /// is painted.
     fn room_for_picture(&mut self, first: Point, last: Point, mut kept: Vec<Area>, moves: bool) {
+        self.cramped &= !self.given.is_empty();
+        if self.cramped { self.tiles.put_down(); }
         let (Some((all, by)), Some(sheet)) = (self.tiles.picture(), &self.sheet) else { self.picture = None; return };
         if moves && !kept.is_empty() { kept.clear(); self.tiles.retain_picture(|_| false); }
         let Some(by) = by else { return };
@@ -257,10 +264,10 @@ impl Screen {
         let size = ((to.0 + 1 - from.0).min(sheet.across + 1), (to.1 + 1 - from.1).min(sheet.down + 1));
         if self.picture.as_ref().is_none_or(|p| (p.across, p.down, p.level) != (size.0, size.1, sheet.level)) {
             self.picture = Sheet::new(size, sheet.level).ok();
-            // One that the graphics card had no memory for says so once it is drawn on.
+            // On a new one is nothing yet but what it takes from the drawing's sheet now.
             self.tiles.retain_picture(|_| !kept.is_empty());
         }
-        let Some(picture) = &mut self.picture else { return self.tiles.put_down() };
+        let Some(picture) = &mut self.picture else { self.cramped = true; return self.tiles.put_down() };
         let seen = Area::new((first.0 - 1) * SIDE - by.0, (first.1 - 1) * SIDE - by.1, (last.0 + 3 - first.0) * SIDE, (last.1 + 3 - first.1) * SIDE).shared(all);
         if !seen.is_empty() {
             let (from, to) = ends(seen);
