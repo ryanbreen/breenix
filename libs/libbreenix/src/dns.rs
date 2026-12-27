@@ -1,6 +1,7 @@
 //! DNS client library for Breenix: a host's addresses from the servers of its
-//! network, over UDP. `message.rs` has the messages, `order.rs` the order to try
-//! addresses in, and `conf.rs` resolv.conf(5).
+//! network, over UDP, or TCP for an answer that does not fit. `message.rs` has
+//! the messages, `order.rs` the order to try addresses in, and `conf.rs`
+//! resolv.conf(5).
 //!
 //! # Example
 //!
@@ -27,8 +28,8 @@ pub use message::{
 use core::net::{IpAddr, SocketAddr};
 
 use crate::error::Error;
-use crate::io::{poll, PollFd};
-use crate::socket::{self, socket, SOCK_CLOEXEC, SOCK_DGRAM, SOCK_NONBLOCK};
+use crate::io::{poll, poll_events::{POLLIN, POLLOUT}, PollFd};
+use crate::socket::{self, socket, SOCK_CLOEXEC, SOCK_DGRAM, SOCK_NONBLOCK, SOCK_STREAM};
 use crate::syscall::{nr, raw};
 use crate::time::now_monotonic;
 use crate::types::Fd;
@@ -49,6 +50,17 @@ pub const MAX_HOSTNAME_LEN: usize = 255;
 
 /// DNS query/response buffer size (RFC 1035)
 pub const DNS_BUF_SIZE: usize = 512;
+
+/// How much of an answer over TCP is read. The addresses are at its start, and
+/// the most that count here fit.
+const STREAM_BUF_SIZE: usize = 4096;
+
+/// How long a server has to answer over TCP.
+const STREAM_MS: u64 = 1_500;
+
+/// How long a program that has addresses of one kind waits for the other (RFC
+/// 8305 section 3's Resolution Delay).
+const RESOLUTION_DELAY_MS: u64 = 50;
 
 /// Independent budget for automatic resolution, including configuration discovery.
 pub const RESOLUTION_DEADLINE_MS: u64 = 20_000;
@@ -88,6 +100,8 @@ pub enum DnsError {
     ServerError(u8),
     /// The name has no address of the kinds asked for
     NoAddress,
+    /// The answer did not fit in a datagram, and did not come whole over TCP
+    Truncated,
     /// Hostname too long
     HostnameTooLong,
     /// Invalid hostname format
@@ -169,9 +183,15 @@ pub fn resolve(hostname: &str, dns_server: [u8; 4]) -> Result<DnsResult, DnsErro
 }
 
 /// The addresses of the kinds in `families` that `server` gives for `hostname`,
-/// asked for at the same time.
+/// asked for at the same time. It waits for the answer about each kind.
 pub fn resolve_all(hostname: &str, server: SocketAddr, families: Families) -> Result<DnsLookup, DnsError> {
-    resolve_all_until(hostname, server, families, u64::MAX)
+    resolve_until(hostname, server, families, u64::MAX, u64::MAX)
+}
+
+/// The same, for a program that can do with one kind: once it has addresses,
+/// the other kind's are only waited for a moment.
+pub fn resolve_soon(hostname: &str, server: SocketAddr, families: Families) -> Result<DnsLookup, DnsError> {
+    resolve_until(hostname, server, families, RESOLUTION_DELAY_MS, u64::MAX)
 }
 
 fn monotonic_ms() -> Result<u64, DnsError> {
@@ -189,10 +209,13 @@ fn check_resolution_deadline(deadline: u64) -> Result<(), DnsError> {
     }
 }
 
-fn resolve_all_until(
+/// `patience` is how many milliseconds the second answer has after addresses
+/// came in the first.
+fn resolve_until(
     hostname: &str,
     server: SocketAddr,
     families: Families,
+    patience: u64,
     resolution_deadline: u64,
 ) -> Result<DnsLookup, DnsError> {
     if hostname.is_empty() {
@@ -205,15 +228,102 @@ fn resolve_all_until(
     let mut asked = Questions::new(hostname, families, [generate_txid()?, generate_txid()?]);
     let fd = socket(socket::family(&server), SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0)
         .map_err(|_| DnsError::SocketError)?;
-    let result = exchange(fd, &server, &mut asked, resolution_deadline);
+    let result = exchange(fd, &server, &mut asked, patience, resolution_deadline);
     close_fd(fd);
     result?;
+    for at in 0..2 {
+        let mut question = [0; DNS_BUF_SIZE];
+        if let Some(len) = asked.reopen(at, &mut question) {
+            let mut answer = [0; STREAM_BUF_SIZE];
+            let deadline = monotonic_ms()?.saturating_add(STREAM_MS).min(resolution_deadline);
+            // Without it, there may still be addresses of the other kind.
+            let len = ask_by_stream(&server, &question[..len], &mut answer, deadline).unwrap_or(0);
+            check_resolution_deadline(resolution_deadline)?;
+            asked.take(&answer[..len]);
+        }
+    }
     asked.finish()
+}
+
+/// Wait until `fd` is ready for `events`. False once it is `deadline`.
+fn ready(fd: Fd, events: i16, deadline: u64) -> Result<bool, DnsError> {
+    loop {
+        let remaining = deadline.saturating_sub(monotonic_ms()?);
+        if remaining == 0 {
+            return Ok(false);
+        }
+        match poll(&mut [PollFd::new(fd, events)], remaining.min(i32::MAX as u64) as i32) {
+            Ok(0) => return Ok(false),
+            Ok(_) => return Ok(true),
+            Err(Error::Os(e)) if e == crate::errno::Errno::EINTR => {}
+            Err(_) => return Err(DnsError::RecvError),
+        }
+    }
+}
+
+/// Ask `server` over TCP, where each message has its length before it (RFC
+/// 7766). Returns the length of the answer, or of as much as `answer` holds.
+fn ask_by_stream(server: &SocketAddr, question: &[u8], answer: &mut [u8], deadline: u64) -> Result<usize, DnsError> {
+    let fd = socket(socket::family(server), SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0)
+        .map_err(|_| DnsError::SocketError)?;
+    let result = converse(fd, server, question, answer, deadline);
+    close_fd(fd);
+    result
+}
+
+fn converse(
+    fd: Fd,
+    server: &SocketAddr,
+    question: &[u8],
+    answer: &mut [u8],
+    deadline: u64,
+) -> Result<usize, DnsError> {
+    let in_time = |events| match ready(fd, events, deadline) {
+        Ok(false) => Err(DnsError::Timeout),
+        result => result,
+    };
+    match socket::connect(fd, server) {
+        Ok(()) | Err(Error::Os(crate::errno::Errno::EINPROGRESS | crate::errno::Errno::EINTR)) => {}
+        Err(_) => return Err(DnsError::SendError),
+    }
+    in_time(POLLOUT)?;
+    let mut message = [0; 2 + DNS_BUF_SIZE];
+    message[..2].copy_from_slice(&(question.len() as u16).to_be_bytes());
+    let message = &mut message[..2 + question.len()];
+    message[2..].copy_from_slice(question);
+    // A new connection has room for it all. One that failed says so here.
+    if socket::send_quietly(fd, message).ok() != Some(message.len()) {
+        return Err(DnsError::SendError);
+    }
+    let receive = |buf: &mut [u8]| {
+        let mut got = 0;
+        while got < buf.len() {
+            in_time(POLLIN)?;
+            match socket::recv_from(fd, &mut buf[got..]) {
+                Ok((0, _)) => return Err(DnsError::RecvError),
+                Ok((more, _)) => got += more,
+                Err(Error::Os(crate::errno::Errno::EAGAIN | crate::errno::Errno::EINTR)) => {}
+                Err(_) => return Err(DnsError::RecvError),
+            }
+        }
+        Ok(())
+    };
+    let mut len = [0; 2];
+    receive(&mut len)?;
+    let len = usize::from(u16::from_be_bytes(len)).min(answer.len());
+    receive(&mut answer[..len])?;
+    Ok(len)
 }
 
 /// Ask `server` what is open of `asked`, up to three times. The time for its
 /// answers can run out, which `asked` shows.
-fn exchange(fd: Fd, server: &SocketAddr, asked: &mut Questions, resolution_deadline: u64) -> Result<(), DnsError> {
+fn exchange(
+    fd: Fd,
+    server: &SocketAddr,
+    asked: &mut Questions,
+    patience: u64,
+    resolution_deadline: u64,
+) -> Result<(), DnsError> {
     let mut buf = [0; DNS_BUF_SIZE];
     for _ in 0..3 {
         check_resolution_deadline(resolution_deadline)?;
@@ -225,20 +335,9 @@ fn exchange(fd: Fd, server: &SocketAddr, asked: &mut Questions, resolution_deadl
             socket::send_to(fd, &buf[..len], server).map_err(|_| DnsError::SendError)?;
             sent += 1;
         }
-        let deadline = monotonic_ms()?.saturating_add(500).min(resolution_deadline);
-        loop {
+        let mut deadline = monotonic_ms()?.saturating_add(500).min(resolution_deadline);
+        while ready(fd, POLLIN, deadline)? {
             check_resolution_deadline(resolution_deadline)?;
-            let remaining = deadline.saturating_sub(monotonic_ms()?);
-            if remaining == 0 {
-                break;
-            }
-            let mut ready = [PollFd::new(fd, 1)];
-            match poll(&mut ready, remaining as i32) {
-                Ok(0) => break,
-                Ok(_) => {}
-                Err(Error::Os(e)) if e == crate::errno::Errno::EINTR => continue,
-                Err(_) => return Err(DnsError::RecvError),
-            }
             let (n, source) = match socket::recv_from(fd, &mut buf) {
                 Ok(got) => got,
                 Err(Error::Os(e)) if e == crate::errno::Errno::EAGAIN || e == crate::errno::Errno::EINTR => {
@@ -246,9 +345,18 @@ fn exchange(fd: Fd, server: &SocketAddr, asked: &mut Questions, resolution_deadl
                 }
                 Err(_) => return Err(DnsError::RecvError),
             };
-            if source.is_some_and(|source| expected_source(&source, server)) && asked.take(&buf[..n]) {
+            if source.is_none_or(|source| !expected_source(&source, server)) {
+                continue;
+            }
+            if asked.take(&buf[..n]) {
                 return Ok(());
             }
+            if asked.found() {
+                deadline = deadline.min(monotonic_ms()?.saturating_add(patience));
+            }
+        }
+        if asked.found() && patience != u64::MAX {
+            break;
         }
     }
     Ok(())
@@ -358,6 +466,9 @@ fn trace(message: core::fmt::Arguments<'_>) {
 /// the network this host is on. They are of both kinds if it has an IPv6 address
 /// that reaches past its link: nothing is asked for that it cannot use.
 ///
+/// Of a name with addresses of one kind, the other kind's are only waited for a
+/// moment. An address that no other host has is left out.
+///
 /// Interfaces that DHCP manages use only the servers the network told of. Others
 /// try the established static servers for their virtual network too.
 pub fn lookup_auto(hostname: &str) -> Result<DnsLookup, DnsError> {
@@ -378,7 +489,7 @@ pub fn lookup_auto(hostname: &str) -> Result<DnsLookup, DnsError> {
     for server in nearest.iter().chain(resolver_candidates(required, told).iter().flatten()) {
         #[cfg(feature = "std")]
         let attempt_start = now_monotonic().unwrap_or(Timespec { tv_sec: 0, tv_nsec: 0 });
-        let result = resolve_all_until(hostname, *server, families, resolution_deadline);
+        let result = resolve_until(hostname, *server, families, RESOLUTION_DELAY_MS, resolution_deadline);
         check_resolution_deadline(resolution_deadline)?;
         #[cfg(feature = "std")]
         trace(format_args!(
@@ -388,11 +499,14 @@ pub fn lookup_auto(hostname: &str) -> Result<DnsLookup, DnsError> {
             elapsed_ms(&total_start)
         ));
         match result {
-            Ok(mut found) if !found.addresses().iter().any(|answer| useless(&answer.addr)) => {
-                put_in_order(&mut found, &own);
-                return Ok(found);
+            Ok(mut found) => {
+                found.retain(|addr| !useless(addr));
+                if found.len != 0 {
+                    put_in_order(&mut found, &own);
+                    return Ok(found);
+                }
+                last_err = DnsError::NoAddress;
             }
-            Ok(_) => {}
             Err(DnsError::ResolutionDeadline) => return Err(DnsError::ResolutionDeadline),
             Err(e) => last_err = e,
         }
@@ -444,6 +558,19 @@ mod tests {
         assert_eq!(candidates("#PROTO: DHCP\nnameserver 192.0.2.53\nnameserver fe80::1%eth0\n"),
             ["192.0.2.53:53", "[fe80::1%2]:53"]);
         assert_eq!(candidates("#MANUAL\n").len(), 3);
+    }
+
+    #[test]
+    fn an_address_that_no_other_host_has_does_not_hide_the_others() {
+        let list = ["::1", "192.0.2.7", "0.0.0.0", "2001:db8::7", "127.0.0.1", "::"].map(|text| text.parse().unwrap());
+        let mut found = DnsLookup {
+            answers: core::array::from_fn(|at| DnsResult { addr: list[at % list.len()], ttl: 60 }),
+            len: list.len(),
+            canonical: [0; 256],
+            canonical_len: 0,
+        };
+        found.retain(|addr| !useless(addr));
+        assert_eq!(found.addresses().iter().map(|answer| answer.addr).collect::<Vec<_>>(), [list[1], list[3]]);
     }
 
     #[test]

@@ -39,7 +39,7 @@ mod netif {
         (index == 2).then_some(Name)
     }
     pub fn has_ipv4() -> bool {
-        true
+        crate::V4.with(std::cell::Cell::get)
     }
     /// 192.0.2.2 is this host's, and with `V6` 2001:db8::2 too.
     pub fn source(ip: IpAddr, _scope: u32) -> Option<IpAddr> {
@@ -61,6 +61,7 @@ thread_local! {
     static STAT_DEV: Cell<u64> = const { Cell::new(1) };
     static STAT_ERROR: Cell<i32> = const { Cell::new(0) };
     static READ_ERROR: Cell<i32> = const { Cell::new(0) };
+    static V4: Cell<bool> = const { Cell::new(true) };
     static V6: Cell<bool> = const { Cell::new(false) };
     static ASKED: RefCell<Vec<(String, dns::Families)>> = const { RefCell::new(Vec::new()) };
 }
@@ -177,6 +178,7 @@ pub mod dns {
         }
         if reply.len == 0 { Err(DnsError::NoAddress) } else { Ok(reply) }
     }
+    pub use resolve_all as resolve_soon;
 }
 #[repr(C)]
 struct Utsname {
@@ -553,14 +555,24 @@ fn names_have_addresses_of_both_kinds() {
     const CONFIG: i32 = 0x20;
     reset();
     file("/etc/resolv.conf", b"nameserver 192.0.2.1\nsearch example\n");
-    file("/etc/hosts", b"127.0.0.1 localhost\n::1 localhost\nfe80::9%eth0 printer\n");
+    file("/etc/hosts", b"127.0.0.1 localhost\n::1 localhost\nfe80::9%eth0 printer\n192.0.2.9 four\n");
     let link = b"fe800000000000000000000000000002 02 40 20 80 eth0\n".as_slice();
     file("/proc/net/if_inet6", link);
     V6.with(|v6| v6.set(false));
     // With no IPv6 address that reaches out, one question for IPv4's goes out.
     assert_eq!(addresses("both.example", 0, 0).unwrap(), ["198.51.100.7"]);
     assert_eq!(asked(), [("both.example".into(), true, false)]);
-    assert_eq!(addresses("both.example", 10, MAPPED).unwrap(), ["::ffff:198.51.100.7"]);
+    // Mapped addresses are for a name without IPv6 ones, or a host without.
+    assert_eq!(addresses("both.example", 10, MAPPED).unwrap(), ["2001:db8::7"]);
+    assert_eq!(addresses("www.example", 10, MAPPED).unwrap(), ["::ffff:198.51.100.7"]);
+    assert_eq!(addresses("both.example", 10, MAPPED | CONFIG).unwrap(), ["::ffff:198.51.100.7"]);
+    assert_eq!(asked(), [("both.example".into(), true, false)]);
+    // Of the kind that this host has no address of, nothing is asked or given.
+    for name in ["both.example", "localhost", "printer"] {
+        assert_eq!(addresses(name, 10, CONFIG), Err(-2));
+        assert_eq!(asked(), []);
+    }
+    assert_eq!(addresses("printer", 0, CONFIG), Err(-2));
     // What a name has besides is asked for unless the program wants no such answer.
     assert_eq!(addresses("new.example", 0, CONFIG), Err(-2));
     assert_eq!(addresses("new.example", 0, 0).unwrap(), ["2001:db8::7"]);
@@ -570,13 +582,23 @@ fn names_have_addresses_of_both_kinds() {
     assert_eq!(addresses("localhost", 0, CONFIG).unwrap(), ["127.0.0.1"]);
     assert_eq!(addresses("printer", 0, 0).unwrap(), ["fe80::9%eth0"]);
 
-    file("/proc/net/if_inet6", &[link, b"20010db8000000000000000000000002 02 40 00 00 eth0\n"].concat());
+    let both = [link, b"20010db8000000000000000000000002 02 40 00 00 eth0\n"].concat();
+    file("/proc/net/if_inet6", &both);
     V6.with(|v6| v6.set(true));
     assert_eq!(addresses("both.example", 0, CONFIG).unwrap(), ["2001:db8::7", "198.51.100.7"]);
     assert_eq!(asked(), [("both.example".into(), true, true)]);
     assert_eq!(addresses("both.example", 2, 0).unwrap(), ["198.51.100.7"]);
     assert_eq!(addresses("both.example", 10, MAPPED).unwrap(), ["2001:db8::7"]);
     assert_eq!(addresses("both.example", 10, MAPPED | ALL).unwrap(), ["2001:db8::7", "::ffff:198.51.100.7"]);
+    V4.with(|v4| v4.set(false));
+    assert_eq!(addresses("both.example", 0, CONFIG).unwrap(), ["2001:db8::7"]);
+    assert_eq!(addresses("four", 0, CONFIG), Err(-2));
+    assert_eq!(addresses("four", 0, 0).unwrap(), ["192.0.2.9"]);
+    // On no network, a host still has its own names.
+    file("/proc/net/if_inet6", link);
+    assert_eq!(addresses("localhost", 2, CONFIG).unwrap(), ["127.0.0.1"]);
+    file("/proc/net/if_inet6", &both);
+    V4.with(|v4| v4.set(true));
     // The administrator's order, and the search list.
     file("/etc/gai.conf", b"precedence ::ffff:0:0/96 100\n");
     assert_eq!(addresses("both", 0, 0).unwrap(), ["198.51.100.7", "2001:db8::7"]);

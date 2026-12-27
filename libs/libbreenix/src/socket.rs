@@ -485,6 +485,16 @@ pub fn send_to(fd: Fd, buf: &[u8], to: &SocketAddr) -> Result<usize, Error> {
     Error::from_syscall(ret).map(|n| n as usize)
 }
 
+/// Send to the peer of a connected socket. One that is gone is an error, and no
+/// signal (send(2)'s MSG_NOSIGNAL).
+pub fn send_quietly(fd: Fd, buf: &[u8]) -> Result<usize, Error> {
+    const MSG_NOSIGNAL: u64 = 0x4000;
+    let (from, size) = (buf.as_ptr() as u64, buf.len() as u64);
+    // SAFETY: the kernel reads `buf`, and no address.
+    let ret = unsafe { raw::syscall6(nr::SENDTO, fd.raw(), from, size, MSG_NOSIGNAL, 0, 0) as i64 };
+    Error::from_syscall(ret).map(|n| n as usize)
+}
+
 /// Receive a datagram, and whose it is if that is an address of IP.
 pub fn recv_from(fd: Fd, buf: &mut [u8]) -> Result<(usize, Option<SocketAddr>), Error> {
     let mut from = AnyAddress::NONE;

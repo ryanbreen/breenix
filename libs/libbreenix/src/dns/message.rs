@@ -61,6 +61,18 @@ impl DnsLookup {
         &self.answers[..self.len]
     }
 
+    /// Keep the addresses that `wanted` takes.
+    pub(super) fn retain(&mut self, wanted: impl Fn(&IpAddr) -> bool) {
+        let mut kept = 0;
+        for at in 0..self.len {
+            if wanted(&self.answers[at].addr) {
+                self.answers[kept] = self.answers[at];
+                kept += 1;
+            }
+        }
+        self.len = kept;
+    }
+
     fn add(&mut self, answer: DnsResult) {
         if let Some(free) = self.answers.get_mut(self.len) {
             *free = answer;
@@ -199,24 +211,19 @@ fn read(buf: &[u8], id: u16, kind: u16, hostname: &str) -> Option<Result<DnsLook
     if code != 0 {
         return Some(Err(DnsError::ServerError(code)));
     }
+    // What did fit is not to be used (RFC 2181 section 9).
+    if flags & TRUNCATED != 0 {
+        return Some(Err(DnsError::Truncated));
+    }
     let count = usize::from(word(buf, 6)?);
     if count > MAX_ANSWERS {
         return Some(Err(DnsError::ParseError));
     }
     let mut records = [Record::default(); MAX_ANSWERS];
-    let mut found = 0;
     for slot in &mut records[..count] {
-        let Some((record, next)) = record(buf, at) else {
-            // One that was cut short has the addresses that did fit.
-            if flags & TRUNCATED != 0 {
-                break;
-            }
-            return None;
-        };
-        (*slot, at) = (record, next);
-        found += 1;
+        (*slot, at) = record(buf, at)?;
     }
-    let records = &records[..found];
+    let records = &records[..count];
     // Only the records of the name's own chain of aliases count.
     let (mut canonical, mut canonical_len) = (question, question_len);
     let owned = |record: &Record, name: &[u8]| {
@@ -243,11 +250,7 @@ fn read(buf: &[u8], id: u16, kind: u16, hostname: &str) -> Option<Result<DnsLook
             }
         }
     }
-    Some(match (lookup.len, flags & TRUNCATED) {
-        (0, 0) => Err(DnsError::NoAddress),
-        (0, _) => Err(DnsError::ParseError),
-        _ => Ok(lookup),
-    })
+    Some(if lookup.len == 0 { Err(DnsError::NoAddress) } else { Ok(lookup) })
 }
 
 /// The questions about one name that one server gets at the same time, and
@@ -290,6 +293,24 @@ impl<'a> Questions<'a> {
         }
         let answers = || self.list.iter().flatten().map(|question| &question.answer);
         answers().all(Option::is_some) || answers().any(|answer| matches!(answer, Some(Err(DnsError::ServerError(3)))))
+    }
+
+    /// Whether the name has addresses of one kind at least, which came or did
+    /// not fit.
+    pub fn found(&self) -> bool {
+        let answers = self.list.iter().flatten().map(|question| &question.answer);
+        answers.flatten().any(|answer| matches!(answer, Ok(_) | Err(DnsError::Truncated)))
+    }
+
+    /// Open the `at`th question again if its answer did not fit, and write its
+    /// message. Returns the length.
+    pub fn reopen(&mut self, at: usize, buf: &mut [u8]) -> Option<usize> {
+        let question = self.list[at].as_mut()?;
+        if !matches!(question.answer, Some(Err(DnsError::Truncated))) {
+            return None;
+        }
+        question.answer = None;
+        Some(encode_question(self.hostname, question.kind, question.id, buf))
     }
 
     /// The answer of it all: the addresses that came, or else why there are
@@ -404,18 +425,38 @@ mod tests {
         assert_eq!(asked.finish().err(), Some(DnsError::ServerError(3)));
     }
 
+    /// RFC 2181 section 9: the addresses in an answer that did not fit do not
+    /// count, and it is asked for again.
+    #[test]
+    fn an_answer_that_did_not_fit_is_asked_for_again() {
+        let (v4, v6) = (ips(&["192.0.2.1"]), ips(&["2001:db8::1", "2001:db8::2"]));
+        let mut asked = Questions::new(ALIAS, Families::BOTH, [7, 8]);
+        let mut cut = reply(TYPE_AAAA, 8, &v6[..1]);
+        cut[2] |= 2;
+        assert!(!asked.found() && !asked.take(&cut));
+        // There are some, and the other question is still open.
+        let mut buf = [0; DNS_BUF_SIZE];
+        assert!(asked.found() && asked.open(1, &mut buf).is_none());
+        assert!(asked.take(&reply(TYPE_A, 7, &v4)));
+        assert_eq!(asked.reopen(0, &mut buf), None);
+        let len = asked.reopen(1, &mut buf).unwrap();
+        let mut question = [0; DNS_BUF_SIZE];
+        assert_eq!(len, encode_question(ALIAS, TYPE_AAAA, 8, &mut question));
+        assert_eq!(buf[..len], question[..len]);
+        assert!(asked.take(&reply(TYPE_AAAA, 8, &v6)));
+        assert_eq!(addresses(&asked.finish().unwrap()), [v4, v6].concat());
+        // Without another answer, that is what is wrong.
+        let mut asked = Questions::new(ALIAS, Families::V6, [7, 8]);
+        assert!(asked.take(&cut));
+        assert_eq!(asked.finish().err(), Some(DnsError::Truncated));
+    }
+
     #[test]
     fn cut_long_and_random_messages_are_read_within_their_bounds() {
         let many: Vec<IpAddr> = (1..=9).map(|n| format!("2001:db8::{n}").parse().unwrap()).collect();
         let whole = reply(TYPE_AAAA, 9, &many);
-        let mut cut = whole.clone();
-        // The truncated bit: what is there counts.
-        cut[2] |= 2;
         for end in 0..whole.len() {
             assert!(read(&whole[..end], 9, TYPE_AAAA, ALIAS).is_none_or(|answer| answer.is_err()));
-            if let Some(Ok(found)) = read(&cut[..end], 9, TYPE_AAAA, ALIAS) {
-                assert_eq!(addresses(&found), many[..found.len]);
-            }
         }
         // A name that points to itself.
         let mut cycle = whole.clone();

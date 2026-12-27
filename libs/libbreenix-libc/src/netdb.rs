@@ -284,20 +284,26 @@ impl Here {
     }
 }
 
+/// What is asked of the servers.
+#[derive(Clone, Copy)]
+struct Wanted {
+    families: Families,
+    /// Whether it matters that there is none of a kind. Otherwise a program that
+    /// has addresses of one does not wait long for the other.
+    each: bool,
+    /// The interface that link-local addresses are on.
+    link: u32,
+}
+
 /// Ask `server` for the addresses of `hostname`. A computer on this network that
 /// names itself has its IPv6 addresses on the link of this host.
-fn ask(
-    hostname: &str,
-    server: SocketAddr,
-    families: Families,
-    link: u32,
-    out: &mut Addresses,
-) -> Result<(), DnsError> {
-    let answer = libbreenix::dns::resolve_all(hostname, server, families)?;
+fn ask(hostname: &str, server: SocketAddr, wanted: Wanted, out: &mut Addresses) -> Result<(), DnsError> {
+    let resolve = if wanted.each { libbreenix::dns::resolve_all } else { libbreenix::dns::resolve_soon };
+    let answer = resolve(hostname, server, wanted.families)?;
     for record in answer.addresses() {
         let near = matches!(record.addr, IpAddr::V6(addr) if on_link(&addr));
         // As many as the list has room for are enough.
-        let _ = out.add(Address { ip: record.addr, scope: if near { link } else { 0 } });
+        let _ = out.add(Address { ip: record.addr, scope: if near { wanted.link } else { 0 } });
     }
     out.canon = Name::new(&answer.canonical[..answer.canonical_len]).map_err(|_| DnsError::ParseError)?;
     Ok(())
@@ -309,14 +315,21 @@ fn on_link(addr: &Ipv6Addr) -> bool {
 }
 
 /// Ask the servers in turn for the addresses of `hostname`.
-fn ask_servers(hostname: &str, config: &Config, families: Families, link: u32, out: &mut Addresses) -> Result<(), i32> {
+fn ask_servers(hostname: &str, config: &Config, wanted: Wanted, out: &mut Addresses) -> Result<(), i32> {
     // The computers on the network are asked for their own names before a server is.
     if libbreenix::dns::is_local(hostname) {
-        // One of them that has no address of a kind does not say so, so the
-        // second kind is asked for only without one of the first.
-        let turns = [Families { v6: false, ..families }, Families { v4: false, ..families }];
+        // One of them that has no address of a kind does not say so. Unless
+        // that matters, the second kind is asked for only without one of the
+        // first.
+        let families = wanted.families;
+        let turns = if wanted.each {
+            [families, Families { v4: false, v6: false }]
+        } else {
+            [Families { v6: false, ..families }, Families { v4: false, ..families }]
+        };
         for families in turns.into_iter().filter(|kind| kind.v4 || kind.v6) {
-            if ask(hostname, (libbreenix::dns::LOCAL_NAMES, 0).into(), families, link, out).is_ok() {
+            let wanted = Wanted { families, ..wanted };
+            if ask(hostname, (libbreenix::dns::LOCAL_NAMES, 0).into(), wanted, out).is_ok() {
                 return Ok(());
             }
         }
@@ -325,7 +338,7 @@ fn ask_servers(hostname: &str, config: &Config, families: Families, link: u32, o
     let here = nobody.then_some((Ipv4Addr::LOCALHOST, libbreenix::dns::DNS_PORT).into());
     let mut failure = EAI_AGAIN;
     for server in config.servers().chain(here) {
-        failure = match ask(hostname, server, families, link, out) {
+        failure = match ask(hostname, server, wanted, out) {
             Ok(()) => return Ok(()),
             Err(
                 DnsError::ServerError(3)
@@ -342,7 +355,7 @@ fn ask_servers(hostname: &str, config: &Config, families: Families, link: u32, o
 }
 
 /// The addresses of `name` from name servers, as resolv.conf(5) says.
-fn dns_lookup(name: &[u8], families: Families, link: u32, out: &mut Addresses) -> Result<(), i32> {
+fn dns_lookup(name: &[u8], wanted: Wanted, out: &mut Addresses) -> Result<(), i32> {
     let mut config = Config::new();
     lines(b"/etc/resolv.conf\0", |line| {
         config.line(fields(line), netif::index);
@@ -351,7 +364,7 @@ fn dns_lookup(name: &[u8], families: Families, link: u32, out: &mut Addresses) -
     let mut failure = EAI_NONAME;
     for name in config.names(name) {
         let hostname = core::str::from_utf8(name.text()).map_err(|_| EAI_NONAME)?;
-        match ask_servers(hostname, &config, families, link, out) {
+        match ask_servers(hostname, &config, wanted, out) {
             Ok(()) => return Ok(()),
             // Where nobody answers, nobody does for the next name.
             Err(EAI_AGAIN) => return Err(EAI_AGAIN),
@@ -366,7 +379,7 @@ fn dns_lookup(name: &[u8], families: Families, link: u32, out: &mut Addresses) -
 /// order to try them.
 fn node_addresses(node: Option<&[u8]>, family: i32, flags: i32) -> Result<Addresses, i32> {
     let mapped = family == AF_INET6 && flags & AI_V4MAPPED != 0;
-    let families = match family {
+    let mut families = match family {
         AF_INET => Families::V4,
         AF_INET6 if !mapped => Families::V6,
         _ => Families::BOTH,
@@ -396,6 +409,18 @@ fn node_addresses(node: Option<&[u8]>, family: i32, flags: i32) -> Result<Addres
                 if flags & AI_NUMERICHOST != 0 || name.is_empty() || reserved(name, b"invalid") {
                     return Err(EAI_NONAME);
                 }
+                if flags & AI_ADDRCONFIG != 0 {
+                    // The kind goes that this host has no address of. On no
+                    // network it has neither, and still knows its own names.
+                    let v6 = here.insert(Here::read()?).reaches_out();
+                    let v4 = netif::has_ipv4();
+                    if v4 || v6 {
+                        families = Families { v4: families.v4 && v4, v6: families.v6 && v6 };
+                    }
+                    if !families.v4 && !families.v6 {
+                        return Err(EAI_NONAME);
+                    }
+                }
                 hosts_forward(name, families, &mut out)?;
                 if out.len == 0 && reserved(name, b"localhost") {
                     out.canon = Name::new(b"localhost")?;
@@ -406,31 +431,26 @@ fn node_addresses(node: Option<&[u8]>, family: i32, flags: i32) -> Result<Addres
                     }
                 }
                 if out.len == 0 {
-                    let host = here.insert(Here::read()?);
-                    let configured = flags & AI_ADDRCONFIG != 0;
-                    let asked = Families {
-                        v4: families.v4 && !(configured && !netif::has_ipv4()),
-                        // Without a word from the program, only what this host
-                        // can use is asked for: nobody waits for the rest.
-                        v6: families.v6 && (host.reaches_out() || family == AF_INET6 && !mapped && !configured),
+                    let host = match &here {
+                        Some(host) => host,
+                        None => here.insert(Here::read()?),
                     };
-                    // One that has no address of either kind asks for both.
-                    let asked = if asked.v4 || asked.v6 { asked } else { families };
+                    // Without a word from the program, only what this host can
+                    // use is asked for: nobody waits for the rest.
+                    let v6 = families.v6 && (host.reaches_out() || family == AF_INET6);
+                    let asked = Families { v6, ..families };
                     let link = host.own().iter().find(|own| on_link(&own.addr)).map_or(0, |own| own.index);
-                    match dns_lookup(name, asked, link, &mut out) {
+                    // IPv4's addresses are given for IPv6 ones where the name
+                    // has none of those (RFC 3493 section 6.1).
+                    let wanted = Wanted { families: asked, each: mapped, link };
+                    match dns_lookup(name, wanted, &mut out) {
                         // It has addresses of the other kind perhaps, which
                         // the program did not say it cannot use.
-                        Err(NO_ADDRESS) if asked != families && !configured => {
-                            dns_lookup(name, families, link, &mut out)?
+                        Err(NO_ADDRESS) if asked != families => {
+                            dns_lookup(name, Wanted { families, ..wanted }, &mut out)?
                         }
                         other => other?,
                     }
-                } else if flags & AI_ADDRCONFIG != 0 && out.has(IpAddr::is_ipv4) && out.has(IpAddr::is_ipv6) {
-                    // Of a name that this host has itself, the kind goes that
-                    // the host has no address of.
-                    let v6 = here.insert(Here::read()?).reaches_out();
-                    let v4 = netif::has_ipv4();
-                    out.retain(|addr| if addr.ip.is_ipv4() { v4 || !v6 } else { v6 });
                 }
                 put_in_order(&mut out, here)?;
             }
