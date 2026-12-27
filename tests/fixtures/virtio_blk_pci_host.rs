@@ -236,6 +236,8 @@ impl Completion {
 mod blk_queue;
 #[path = "../../kernel/src/drivers/virtio/blk_wait.rs"]
 mod blk_wait;
+#[path = "../../kernel/src/drivers/virtio/scsi_command.rs"]
+mod scsi_command;
 #[path = "../../kernel/src/drivers/virtio/queue_layout.rs"]
 mod queue_layout;
 #[path = "virtio_blk_pci_host_modules.rs"]

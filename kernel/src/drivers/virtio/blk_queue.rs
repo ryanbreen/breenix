@@ -28,11 +28,20 @@
 //! wait behind it, so a stream of requests on other sectors cannot keep it
 //! out.
 //!
+//! Virtio-scsi's request queue has the same chains with other ends (section
+//! 5.6.6.1): a longer header, and an answer that comes before the data of a
+//! read. `submit_command`, `answer`, and `finish_command` are its three steps,
+//! and what the answer means is its driver's to say.
+//!
 //! Pure computation over the `RingMemory` and `DmaMemory` traits, so the host
 //! tests compile this file as is.
 
-/// Largest split queue the engine tracks.
-pub const MAX_QUEUE_SIZE: u16 = 256;
+/// The most descriptors the engine uses of a queue. A legacy device fixes its
+/// queue's size, which can be larger: the rings then wrap at that size, and the
+/// descriptors past these stay unused.
+pub const MAX_DESCRIPTORS: u16 = 256;
+/// The largest split queue (section 2.7).
+pub const MAX_QUEUE_SIZE: u16 = 32768;
 /// Chain slots per device.
 pub const MAX_CHAINS: usize = 16;
 /// Data frames per chain.
@@ -126,6 +135,16 @@ pub fn split_queue_size(device_max: u32, limit: u16) -> u16 {
     } else {
         1 << (31 - limit.leading_zeros())
     }
+}
+
+/// What a chain has beside its data.
+struct Ends<'a> {
+    /// What the device reads first.
+    header: &'a [u8],
+    /// Bytes that the device writes about the request.
+    answer: u32,
+    /// The answer comes before the data that the device writes.
+    answer_first: bool,
 }
 
 /// One chain slot's buffers, fixed when the device is set up.
@@ -223,7 +242,7 @@ impl Limits {
         if descriptors == 0 {
             return 0;
         }
-        (size as usize / (descriptors + 2)).min(MAX_CHAINS)
+        (size.min(MAX_DESCRIPTORS) as usize / (descriptors + 2)).min(MAX_CHAINS)
     }
 
     /// The chains a device gets, as (chains, frames per chain): the longest
@@ -311,7 +330,10 @@ pub enum Drain {
 
 pub struct BlkQueue<R> {
     ring: R,
+    /// The entries of the rings.
     size: u16,
+    /// The descriptors in use, from the first on.
+    descriptors: u16,
     limits: Limits,
     storage: [ChainStorage; MAX_CHAINS],
     slot_bytes: [usize; MAX_CHAINS],
@@ -320,10 +342,10 @@ pub struct BlkQueue<R> {
     tags: [u32; MAX_CHAINS],
     chains: usize,
     /// Driver-private descriptor free list and chain links.
-    next_free: [u16; MAX_QUEUE_SIZE as usize],
-    links: [u16; MAX_QUEUE_SIZE as usize],
-    chain_len: [u16; MAX_QUEUE_SIZE as usize],
-    head_slot: [u8; MAX_QUEUE_SIZE as usize],
+    next_free: [u16; MAX_DESCRIPTORS as usize],
+    links: [u16; MAX_DESCRIPTORS as usize],
+    chain_len: [u16; MAX_DESCRIPTORS as usize],
+    head_slot: [u8; MAX_DESCRIPTORS as usize],
     free_head: u16,
     free_count: u16,
     avail_idx: u16,
@@ -334,9 +356,10 @@ pub struct BlkQueue<R> {
 }
 
 impl<R: RingMemory> BlkQueue<R> {
-    /// A queue of `size` descriptors (a power of two up to MAX_QUEUE_SIZE)
+    /// A queue of `size` entries (a power of two up to MAX_QUEUE_SIZE)
     /// whose rings were cleared, with one slot per entry of `storage`. The
-    /// slots, each at its largest chain, must fit in the ring together.
+    /// slots, each at its largest chain, must fit in the ring together, and in
+    /// MAX_DESCRIPTORS.
     pub fn new(ring: R, size: u16, limits: Limits, storage: &[ChainStorage]) -> Result<Self, SetupError> {
         if size == 0 || size > MAX_QUEUE_SIZE || !size.is_power_of_two() {
             return Err(SetupError::QueueSize);
@@ -344,21 +367,23 @@ impl<R: RingMemory> BlkQueue<R> {
         if storage.is_empty() || storage.len() > MAX_CHAINS {
             return Err(SetupError::NoChains);
         }
+        let usable = size.min(MAX_DESCRIPTORS);
         let mut queue = Self {
             ring,
             size,
+            descriptors: usable,
             limits,
             storage: [ChainStorage::EMPTY; MAX_CHAINS],
             slot_bytes: [0; MAX_CHAINS],
             slots: [Slot::Free; MAX_CHAINS],
             tags: [0; MAX_CHAINS],
             chains: storage.len(),
-            next_free: [0; MAX_QUEUE_SIZE as usize],
-            links: [0; MAX_QUEUE_SIZE as usize],
-            chain_len: [0; MAX_QUEUE_SIZE as usize],
-            head_slot: [NO_SLOT; MAX_QUEUE_SIZE as usize],
+            next_free: [0; MAX_DESCRIPTORS as usize],
+            links: [0; MAX_DESCRIPTORS as usize],
+            chain_len: [0; MAX_DESCRIPTORS as usize],
+            head_slot: [NO_SLOT; MAX_DESCRIPTORS as usize],
             free_head: 0,
-            free_count: size,
+            free_count: usable,
             avail_idx: 0,
             published_idx: 0,
             last_used: 0,
@@ -373,7 +398,7 @@ impl<R: RingMemory> BlkQueue<R> {
             let mut data_descriptors = 0;
             let mut bytes = 0;
             let storage_cap = if chain.contiguous_bytes == 0 { MAX_SEGMENTS } else { usize::MAX };
-            let max_descriptors = limits.segment_cap().min(storage_cap).min(size.saturating_sub(2) as usize);
+            let max_descriptors = limits.segment_cap().min(storage_cap).min(usable.saturating_sub(2) as usize);
             let descriptor_bytes = limits.descriptor_cap();
             if descriptor_bytes == 0 {
                 return Err(SetupError::SegmentLimit);
@@ -392,10 +417,10 @@ impl<R: RingMemory> BlkQueue<R> {
             queue.slot_bytes[index] = bytes;
             descriptors += data_descriptors + 2;
         }
-        if descriptors > size as usize {
+        if descriptors > usable as usize {
             return Err(SetupError::SegmentLimit);
         }
-        for index in 0..size {
+        for index in 0..usable {
             queue.next_free[index as usize] = index.wrapping_add(1);
         }
         Ok(queue)
@@ -559,14 +584,56 @@ impl<R: RingMemory> BlkQueue<R> {
         write_data: Option<&[u8]>,
         len: usize,
     ) -> Result<u16, SubmitError> {
+        let flush = kind == request_type::FLUSH;
+        if len % SECTOR_BYTES != 0 {
+            return Err(SubmitError::Length);
+        }
+        let mut header = [0u8; HEADER_BYTES as usize];
+        header[0..4].copy_from_slice(&kind.to_le_bytes());
+        header[8..16].copy_from_slice(&if flush { 0 } else { sector }.to_le_bytes());
+        let ends = Ends { header: &header, answer: 1, answer_first: false };
+        self.build_chain(dma, slot, kind, ends, write_data, len)
+    }
+
+    /// Build a reserved slot's chain for a command whose header is `request`
+    /// and whose answer has `answer` bytes. `kind` says which way its `len`
+    /// bytes of data go: IN to the driver, OUT to the device, or FLUSH for none.
+    /// The slot's header and answer buffers have room for both. The device sees
+    /// the chain only after `publish`.
+    #[cfg_attr(target_arch = "aarch64", allow(dead_code))] // Virtio-scsi is driven on x86-64 only.
+    pub fn submit_command(
+        &mut self,
+        dma: &mut impl DmaMemory,
+        slot: usize,
+        kind: u32,
+        request: &[u8],
+        answer: u32,
+        write_data: Option<&[u8]>,
+        len: usize,
+    ) -> Result<u16, SubmitError> {
+        if (kind == request_type::OUT) != write_data.is_some() || write_data.is_some_and(|data| data.len() != len) {
+            return Err(SubmitError::Length);
+        }
+        let ends = Ends { header: request, answer, answer_first: true };
+        self.build_chain(dma, slot, kind, ends, write_data, len)
+    }
+
+    fn build_chain(
+        &mut self,
+        dma: &mut impl DmaMemory,
+        slot: usize,
+        kind: u32,
+        ends: Ends<'_>,
+        write_data: Option<&[u8]>,
+        len: usize,
+    ) -> Result<u16, SubmitError> {
         if self.stopped {
             return Err(SubmitError::Stopped);
         }
         if self.slots.get(slot) != Some(&Slot::Reserved) {
             return Err(SubmitError::NotReserved);
         }
-        let flush = kind == request_type::FLUSH;
-        if flush != (len == 0) || len % SECTOR_BYTES != 0 || len > self.slot_bytes[slot] {
+        if (kind == request_type::FLUSH) != (len == 0) || len > self.slot_bytes[slot] {
             return Err(SubmitError::Length);
         }
         let storage = self.storage[slot];
@@ -582,11 +649,9 @@ impl<R: RingMemory> BlkQueue<R> {
         }
 
         // The buffers are ready before any descriptor names them.
-        let mut header = [0u8; HEADER_BYTES as usize];
-        header[0..4].copy_from_slice(&kind.to_le_bytes());
-        header[8..16].copy_from_slice(&if flush { 0 } else { sector }.to_le_bytes());
-        dma.write_bytes(storage.header, &header);
-        dma.write_bytes(storage.status, &[STATUS_UNWRITTEN]);
+        dma.write_bytes(storage.header, ends.header);
+        // A command's status is in the first bytes of its answer too.
+        dma.write_bytes(storage.status, &[STATUS_UNWRITTEN; 16][..ends.answer.min(16) as usize]);
         if let Some(data) = write_data {
             let mut rest = data;
             for (addr, bytes) in storage.regions() {
@@ -600,17 +665,27 @@ impl<R: RingMemory> BlkQueue<R> {
         let head = self.take_desc();
         let data_flags = if kind == request_type::IN { DESC_F_WRITE } else { 0 };
         let mut current = head;
-        let mut emit = |queue: &mut Self, addr: u64, bytes: u32, flags: u16, last: bool| {
+        let mut left = needed;
+        let mut emit = |queue: &mut Self, addr: u64, bytes: u32, flags: u16| {
+            left -= 1;
+            let last = left == 0;
             let next = if last { 0 } else { queue.take_desc() };
             queue.links[current as usize] = next;
             queue.ring.write_desc(current, Desc { addr, len: bytes, flags: flags | if last { 0 } else { DESC_F_NEXT }, next });
             current = next;
         };
-        emit(self, storage.header, HEADER_BYTES, 0, false);
+        // What the device reads comes before what it writes (section 2.7.4.2).
+        let answer_first = ends.answer_first && kind == request_type::IN;
+        emit(self, storage.header, ends.header.len() as u32, 0);
+        if answer_first {
+            emit(self, storage.status, ends.answer, DESC_F_WRITE);
+        }
         Self::for_each_segment(&storage, len, descriptor_bytes, |addr, bytes| {
-            emit(self, addr, bytes, data_flags, false);
+            emit(self, addr, bytes, data_flags);
         });
-        emit(self, storage.status, 1, DESC_F_WRITE, true);
+        if !answer_first {
+            emit(self, storage.status, ends.answer, DESC_F_WRITE);
+        }
 
         self.chain_len[head as usize] = needed;
         self.head_slot[head as usize] = slot as u8;
@@ -657,7 +732,7 @@ impl<R: RingMemory> BlkQueue<R> {
         let mut count = 0;
         while self.last_used != used_idx {
             let (id, used_len) = self.ring.read_used_elem(self.last_used % self.size);
-            let slot = if id < u32::from(self.size) { self.head_slot[id as usize] } else { NO_SLOT };
+            let slot = if id < u32::from(self.descriptors) { self.head_slot[id as usize] } else { NO_SLOT };
             let issued = match self.slots.get(slot as usize) {
                 Some(&Slot::Issued { head, kind, data_len }) if u32::from(head) == id => Some((kind, data_len)),
                 _ => None,
@@ -701,14 +776,49 @@ impl<R: RingMemory> BlkQueue<R> {
         }
         if kind == request_type::IN {
             let out = read_out.filter(|out| out.len() == data_len).ok_or(RequestError::NotIssued)?;
-            let storage = self.storage[slot];
-            let mut rest = out;
-            for (addr, bytes) in storage.regions() {
-                if rest.is_empty() { break; }
-                let (chunk, tail) = rest.split_at_mut(rest.len().min(bytes));
-                dma.read_bytes(addr, chunk);
-                rest = tail;
+            Self::copy_out(dma, &self.storage[slot], out);
+        }
+        Ok(())
+    }
+
+    /// Copy the first `out.len()` bytes of a slot's data.
+    fn copy_out(dma: &mut impl DmaMemory, storage: &ChainStorage, out: &mut [u8]) {
+        let mut rest = out;
+        for (addr, bytes) in storage.regions() {
+            if rest.is_empty() { break; }
+            let (chunk, tail) = rest.split_at_mut(rest.len().min(bytes));
+            dma.read_bytes(addr, chunk);
+            rest = tail;
+        }
+    }
+
+    /// Read the answer to a returned command. The slot stays its owner's until
+    /// `finish_command`.
+    #[cfg_attr(target_arch = "aarch64", allow(dead_code))] // As `submit_command`.
+    pub fn answer(&self, dma: &mut impl DmaMemory, slot: usize, out: &mut [u8]) -> Result<(), RequestError> {
+        match self.slots.get(slot) {
+            Some(Slot::Done { .. }) => dma.read_bytes(self.storage[slot].status, out),
+            Some(Slot::Staged { .. } | Slot::Issued { .. }) => return Err(RequestError::Pending),
+            Some(Slot::Lost) => return Err(RequestError::Lost),
+            _ => return Err(RequestError::NotIssued),
+        }
+        Ok(())
+    }
+
+    /// Free a returned command's slot, after its data was copied to `read_out`:
+    /// only for a command that succeeded, as the caller read in its answer.
+    #[cfg_attr(target_arch = "aarch64", allow(dead_code))] // As `submit_command`.
+    pub fn finish_command(&mut self, dma: &mut impl DmaMemory, slot: usize, read_out: Option<&mut [u8]>) -> Result<(), RequestError> {
+        let Some(&Slot::Done { data_len, .. }) = self.slots.get(slot) else {
+            return Err(RequestError::NotIssued);
+        };
+        self.slots[slot] = Slot::Free;
+        self.tags[slot] = 0;
+        if let Some(out) = read_out {
+            if out.len() > data_len {
+                return Err(RequestError::NotIssued);
             }
+            Self::copy_out(dma, &self.storage[slot], out);
         }
         Ok(())
     }

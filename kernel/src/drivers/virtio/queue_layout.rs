@@ -45,3 +45,20 @@ pub struct VirtqUsed {
     /// Ring of used elements (actual size is queue_size)
     pub ring: [VirtqUsedElem; 256], // Max queue size
 }
+
+/// Entry `position` of an available ring, which may have more entries than its
+/// type says.
+///
+/// # Safety
+/// `avail` is a ring with more than `position` entries.
+pub unsafe fn avail_entry(avail: *mut VirtqAvail, position: u16) -> *mut u16 {
+    (&raw mut (*avail).ring).cast::<u16>().add(position as usize)
+}
+
+/// Entry `position` of a used ring, as `avail_entry`.
+///
+/// # Safety
+/// `used` is a ring with more than `position` entries.
+pub unsafe fn used_entry(used: *mut VirtqUsed, position: u16) -> *mut VirtqUsedElem {
+    (&raw mut (*used).ring).cast::<VirtqUsedElem>().add(position as usize)
+}

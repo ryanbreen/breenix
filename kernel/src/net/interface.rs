@@ -17,12 +17,14 @@ pub type Name = [u8; IFNAMSIZ];
 
 /// `lo`, `eth0`'s own address, and six more.
 pub const MAX_ADDRESSES: usize = 8;
-pub const MAX_ROUTES: usize = 16;
+pub const MAX_ROUTES: usize = 20;
 /// Link-layer multicast addresses `eth0` keeps; SIOCADDMULTI past them is ENOBUFS.
 pub const MAX_MULTICAST: usize = 16;
+/// Routes a DHCP lease can bring beside its default route.
+pub const LEASE_EXTRA_ROUTES: usize = 4;
 /// Route slots that routes added by hand and aliases leave free, for the route
-/// to the network of `eth0`'s own address and a DHCP lease's default route.
-const LEASE_ROUTES: usize = 2;
+/// to the network of `eth0`'s own address and a DHCP lease's routes.
+const LEASE_ROUTES: usize = 2 + LEASE_EXTRA_ROUTES;
 
 /// The smallest interface MTU: the datagram RFC 791 requires an internet
 /// module to forward unfragmented.
@@ -436,8 +438,12 @@ impl NetConfig {
 pub struct Lease {
     pub ip: [u8; 4],
     pub mask: [u8; 4],
-    /// 0.0.0.0 when the server named no router.
+    /// 0.0.0.0 when the server named no router. It need not be on the network of
+    /// `ip`: a machine with a netmask of 32 bits has no other host on its own.
     pub gateway: [u8; 4],
+    pub routes: [Option<LeaseRoute>; LEASE_EXTRA_ROUTES],
+    /// The MTU of the network, when the server named one that `eth0` can have.
+    pub mtu: Option<u16>,
     /// Monotonic nanoseconds.
     pub expires_at: u64,
 }
@@ -454,6 +460,22 @@ pub struct AddressRequest {
     pub broadcast: Option<[u8; 4]>,
     /// Absent for the interface's name, and to delete one whatever its label is.
     pub label: Option<Name>,
+}
+
+/// A route that a DHCP lease brings beside its default route.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LeaseRoute {
+    pub dst: [u8; 4],
+    pub mask: [u8; 4],
+    /// 0.0.0.0 for a directly connected destination.
+    pub gateway: [u8; 4],
+}
+
+impl LeaseRoute {
+    /// `None` unless `mask` is a prefix, and `dst` has no bit outside of it.
+    pub fn new(dst: [u8; 4], mask: [u8; 4], gateway: [u8; 4]) -> Option<Self> {
+        (contiguous(mask) && masked(dst, mask) == dst).then_some(Self { dst, mask, gateway })
+    }
 }
 
 /// A route to add or delete, as `struct rtentry` carries it.
@@ -825,7 +847,7 @@ impl Table {
                 self.connect(*address);
             }
             if link == Link::Ethernet {
-                self.add_lease_gateway();
+                self.add_lease_routes();
             }
         } else {
             self.routes.retain(|route| route.link != Some(link));
@@ -932,7 +954,7 @@ impl Table {
     /// deleted, unless `reinstall` says the link came back.
     pub fn set_lease(&mut self, lease: Lease, reinstall: bool) {
         let held = self.lease.filter(|old| {
-            (old.ip, old.mask, old.gateway) == (lease.ip, lease.mask, lease.gateway)
+            Lease { expires_at: lease.expires_at, ..*old } == lease
         });
         self.lease = Some(lease);
         if held.is_some() && !reinstall {
@@ -966,41 +988,53 @@ impl Table {
                 address
             }
         };
-        self.routes.retain(|route| !(route.leased && route.gateway != ANY));
+        self.routes.retain(|route| !route.leased);
         self.connect(address);
-        self.add_lease_gateway();
+        self.add_lease_routes();
+        if let Some(mtu) = lease.mtu {
+            self.mtu = u32::from(mtu).clamp(MIN_MTU, MAX_MTU);
+        }
         self.refresh();
     }
 
-    /// Add the lease's default route, unless `eth0` is down or the lease has no gateway.
-    fn add_lease_gateway(&mut self) {
-        let Some(lease) = self.lease.filter(|lease| lease.gateway != ANY && self.up) else {
+    /// Add the lease's default route, if it has one, and its other routes, unless
+    /// `eth0` is down.
+    fn add_lease_routes(&mut self) {
+        let Some(lease) = self.lease.filter(|_| self.up) else {
             return;
         };
-        if self.routes.len < MAX_ROUTES {
-            self.insert_route(Route {
-                gateway: lease.gateway,
-                link: Some(Link::Ethernet),
-                protocol: BY_DHCP,
-                leased: true,
-                ..Route::EMPTY
-            });
+        let default = (lease.gateway != ANY).then_some(LeaseRoute { dst: ANY, mask: ANY, gateway: lease.gateway });
+        for route in [default].into_iter().chain(lease.routes).flatten() {
+            if self.routes.len < MAX_ROUTES {
+                self.insert_route(Route {
+                    dst: route.dst,
+                    mask: route.mask,
+                    gateway: route.gateway,
+                    link: Some(Link::Ethernet),
+                    protocol: BY_DHCP,
+                    leased: true,
+                    ..Route::EMPTY
+                });
+            }
         }
     }
 
-    /// Remove the lease's address and routes.
+    /// Remove the lease's address and routes, and the MTU it named.
     pub fn clear_lease(&mut self) {
-        self.lease = None;
+        if self.lease.take().is_some_and(|lease| lease.mtu.is_some()) {
+            self.mtu = MAX_MTU;
+        }
         if let Some(at) = self.addresses().iter().position(|address| address.leased) {
             self.remove_address(at);
         }
-        self.routes.retain(|route| !(route.leased && route.gateway != ANY));
+        self.routes.retain(|route| !route.leased);
         self.refresh();
     }
 
     /// Configure `eth0` without DHCP, replacing what it had.
     pub fn set_static(&mut self, ip: [u8; 4], mask: [u8; 4], gateway: [u8; 4]) {
-        self.set_lease(Lease { ip, mask, gateway, expires_at: u64::MAX }, true);
+        let routes = [None; LEASE_EXTRA_ROUTES];
+        self.set_lease(Lease { ip, mask, gateway, routes, mtu: None, expires_at: u64::MAX }, true);
         self.take_over_lease();
     }
 
