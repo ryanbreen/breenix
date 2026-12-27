@@ -8,7 +8,7 @@ use core::mem;
 
 #[path = "elf_headers.rs"]
 mod elf_headers;
-use elf_headers::{read_header, read_program_header};
+use elf_headers::{read_header, read_program_header, segment_bytes};
 pub use elf_headers::{Elf64Header, Elf64ProgramHeader};
 use x86_64::{
     structures::paging::{Mapper, Page, PageTableFlags, Size4KiB},
@@ -228,13 +228,10 @@ fn load_segment(
     base_offset: VirtAddr,
 ) -> Result<(), &'static str> {
     // Validate segment
-    let file_start = ph.p_offset as usize;
-    let file_size = ph.p_filesz as usize;
+    let file = segment_bytes(data, ph)?;
+    let file_size = file.len();
     let mem_size = ph.p_memsz as usize;
 
-    if file_size > mem_size {
-        return Err("Segment file size exceeds memory size");
-    }
     if mem_size == 0 {
         return Ok(());
     }
@@ -242,14 +239,6 @@ fn load_segment(
     // Our userspace binaries use absolute addressing starting at USERSPACE_BASE
     // Don't add base_offset for absolute addresses in the userspace range
     let vaddr = biased_address(ph.p_vaddr, base_offset)?;
-
-    if file_start
-        .checked_add(file_size)
-        .ok_or("Segment file range overflow")?
-        > data.len()
-    {
-        return Err("Segment data out of bounds");
-    }
 
     log::trace!(
         "Loading segment: vaddr={:#x}, filesz={:#x}, memsz={:#x}, flags={:#x}",
@@ -320,9 +309,8 @@ fn load_segment(
 
     // Copy segment data
     if file_size > 0 {
-        let segment_data = &data[file_start..file_start + file_size];
         unsafe {
-            core::ptr::copy_nonoverlapping(segment_data.as_ptr(), vaddr.as_mut_ptr(), file_size);
+            core::ptr::copy_nonoverlapping(file.as_ptr(), vaddr.as_mut_ptr(), file_size);
         }
     }
 
@@ -467,27 +455,16 @@ fn load_segment_into_page_table(
     page_table: &mut crate::memory::process_memory::ProcessPageTable,
 ) -> Result<(), &'static str> {
     // Validate segment
-    let file_start = ph.p_offset as usize;
-    let file_size = ph.p_filesz as usize;
+    let file = segment_bytes(data, ph)?;
+    let file_size = file.len();
     let mem_size = ph.p_memsz as usize;
 
-    if file_size > mem_size {
-        return Err("Segment file size exceeds memory size");
-    }
     if mem_size == 0 {
         return Ok(());
     }
 
     // Use the virtual address directly - processes have their own address space
     let vaddr = user_address(ph.p_vaddr)?;
-
-    if file_start
-        .checked_add(file_size)
-        .ok_or("Segment file range overflow")?
-        > data.len()
-    {
-        return Err("Segment data out of bounds");
-    }
 
     log::trace!(
         "Loading segment into page table: vaddr={:#x}, filesz={:#x}, memsz={:#x}, flags={:#x}",
@@ -551,18 +528,16 @@ fn load_segment_into_page_table(
             core::cmp::min(page_file_offset + bytes_available_in_page, file_size as u64);
 
         if copy_start_in_file < file_size as u64 && copy_end_in_file > copy_start_in_file {
-            let file_data_start = (file_start as u64 + copy_start_in_file) as usize;
-            let copy_size = (copy_end_in_file - copy_start_in_file) as usize;
+            let bytes = &file[copy_start_in_file as usize..copy_end_in_file as usize];
 
             unsafe {
-                let src = data.as_ptr().add(file_data_start);
                 let dst = phys_ptr.add(page_offset);
-                core::ptr::copy_nonoverlapping(src, dst, copy_size);
+                core::ptr::copy_nonoverlapping(bytes.as_ptr(), dst, bytes.len());
             }
 
             log::trace!(
                 "Copied {} bytes to page {:#x} at offset {} using physical access",
-                copy_size,
+                bytes.len(),
                 page_start_vaddr.as_u64(),
                 page_offset
             );

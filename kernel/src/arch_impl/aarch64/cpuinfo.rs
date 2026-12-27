@@ -312,12 +312,8 @@ impl CpuInfo {
             feature("i8mm")?;
         }
 
-        // PFR0: SVE, EL levels, etc.
-        let sve = (self.pfr0 >> 32) & 0xF;
-        if sve >= 1 {
-            feature("sve")?;
-        }
-
+        // SVE is not reported: the kernel leaves it off (CPACR_EL1.ZEN), as it does
+        // not save its registers, so a program cannot use it.
         let dit = (self.pfr0 >> 48) & 0xF;
         if dit >= 1 {
             feature("dit")?;
