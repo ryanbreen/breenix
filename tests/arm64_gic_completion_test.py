@@ -11,6 +11,13 @@ they are, over recorded register accesses:
 * A CPU uses the redistributor that names it, wherever that is, and no other, by all
   four fields of its affinity.
 * A software-generated interrupt names its target by all four fields too.
+* A redistributor is known by its identification register. An address that reads as 0
+  is none, wherever the firmware says that they are, and neither is the distributor,
+  whose own identification register is at the same offset and reads the same.
+* The distributor's affinity routing is never turned off, and is turned on only once
+  each interrupt group is off, which the distributor reports by a bit of its own
+  (Arm IHI 0069, "GICD_CTLR, Distributor Control Register"). One that never reports
+  it is refused with the routing still off.
 * The CPUs that are online are 0 to `cpus_online()` - 1 at every moment, in
   whatever order they start, and also when one of them fails (smp.rs).
 
@@ -48,11 +55,13 @@ ITEMS = "\n".join([
         "pub fn acknowledge_irq(", "pub fn priority_drop_irq(", "pub fn deactivate_irq(", "fn write_gicv3_eoir(",
         "pub fn init_cpu_interface_secondary(", "fn init_gicv3_redistributor(", "fn typer_affinity(",
         "fn cpu_affinity(", "fn get_cpu_id_from_mpidr(", "fn sgi1r(", "fn gicr_rd_base_for_cpu(",
-        "fn find_own_redistributor(")),
+        "fn find_own_redistributor(", "fn probe_and_validate_gicr(", "fn init_gicv3_distributor(",
+        "fn gicd_ctlr_enable_grp0(", "fn gicd_ctlr_enable_grp1_ns(", "fn gicd_ctlr_are_ns(", "fn gicd_ctlr_ds(")),
+    *(block(GIC, head) for head in ("fn gicd_write_ctlr(",) if head in GIC),
     *re.findall(r"^static CPU_GROUP:[^;]*;", GIC, re.M),
     re.search(r"^static GICR_RD_BASES:.*?\];$", GIC, re.M | re.S).group(),
     *re.findall(r"^(?:pub )?const (?:GICC_IAR|GICC_EOIR|GICC_PMR|GICC_BPR|GICC_CTLR|MAX_VALID_IRQ|MPIDR_AFF0|GICR_WAKER\w*|GICR_WAKE_READS|"
-                r"GICR_TYPER\w*|GICR_FRAME_SIZE|GICR_SGI_OFFSET|GICR_IGROUPR0|GICR_ISENABLER0|GICR_ICENABLER0|GICR_IPRIORITYR0):[^;]*;", GIC, re.M),
+                r"GICR_TYPER\w*|GICR_PIDR2|GICD_CTLR\w*|GICD_TYPER|GICD_ICENABLER|GICD_ICPENDR|GICD_IGROUPR|GICD_IPRIORITYR|GICR_FRAME_SIZE|GICR_SGI_OFFSET|GICR_IGROUPR0|GICR_ISENABLER0|GICR_ICENABLER0|GICR_IPRIORITYR0):[^;]*;", GIC, re.M),
 ])
 JOIN = "\n".join([
     *re.findall(r"^static CPUS_ONLINE:[^;]*;", SMP, re.M),
@@ -77,7 +86,11 @@ mod constants {
 mod platform_config {
     use super::*;
     pub static SIZE: AtomicUsize = AtomicUsize::new(0);
-    pub fn gicr_base_phys() -> u64 { 0x080A_0000 }
+    pub static BASE: AtomicU64 = AtomicU64::new(0x080A_0000);
+    pub fn gicr_base_phys() -> u64 { BASE.load(Ordering::Relaxed) }
+    pub fn set_gicr_base_phys(base: u64) { BASE.store(base, Ordering::Relaxed); }
+    pub fn gicd_base_phys() -> u64 { 0x0800_0000 }
+    pub fn is_qemu() -> bool { true }
     pub fn gicr_size() -> u64 { SIZE.load(Ordering::Relaxed) as u64 }
 }
 
@@ -128,6 +141,7 @@ mod gic {
     static EFFECTIVE_SPLIT_EOI: AtomicBool = AtomicBool::new(false);
     static LAST_ACK_GROUP: AtomicU32 = AtomicU32::new(1);
     static GICR_VALID: AtomicBool = AtomicBool::new(true);
+    static GICR_PROBED: AtomicBool = AtomicBool::new(false);
     const RD_BASE: usize = 0x080A_0000;
 
     #[derive(Clone, Copy, PartialEq, Debug)]
@@ -162,6 +176,50 @@ mod gic {
 
     fn gicc_read(offset: usize) -> u32 { assert_eq!(offset, GICC_IAR); IAR.get() }
     fn gicc_write(offset: usize, value: u32) { log(Did::Gicc(offset, value)); }
+    /// One address space: nothing answers at the first base, which reads as 0, the
+    /// distributor is at the second, a redistributor whose GICR_WAKER is 0 is at
+    /// RD_BASE, and the rest faults.
+    fn probe_mmio_u32(address: usize) -> Option<u32> {
+        match address {
+            0x0700_0000..=0x0701_FFFF => Some(0),
+            0x0800_FFE8 => Some(0x3B),
+            _ if address == RD_BASE + 0xFFE8 => Some(0x3B),
+            _ if (RD_BASE..RD_BASE + GICR_FRAME_SIZE).contains(&address) => Some(0),
+            _ => None,
+        }
+    }
+
+    const GROUPS: u32 = 0b11;
+    const ROUTING: u32 = 1 << 4;
+    const PENDING: u32 = 1 << 31;
+    thread_local! {
+        static CTLR: Cell<u32> = const { Cell::new(0) };
+        /// Reads of GICD_CTLR until the groups that were turned off are off.
+        static TURNING_OFF: Cell<u32> = const { Cell::new(0) };
+        /// How many reads that takes.
+        static SLOW: Cell<u32> = const { Cell::new(5) };
+    }
+    fn gicd_read(offset: usize) -> u32 {
+        match offset {
+            GICD_CTLR => {
+                let left = TURNING_OFF.get();
+                TURNING_OFF.set(left.saturating_sub(1));
+                CTLR.get() | if left != 0 { PENDING } else { 0 }
+            }
+            // 64 interrupts.
+            GICD_TYPER => 1,
+            _ => panic!("read of {offset:#x}"),
+        }
+    }
+    fn gicd_write(offset: usize, value: u32) {
+        if offset != GICD_CTLR { return; }
+        let old = CTLR.get();
+        let on = old & GROUPS != 0 || TURNING_OFF.get() != 0;
+        assert!(old & ROUTING == 0 || value & ROUTING != 0, "affinity routing is turned off");
+        assert!(old & ROUTING != 0 || value & ROUTING == 0 || !on, "affinity routing is turned on while a group is on");
+        if old & !value & GROUPS != 0 { TURNING_OFF.set(SLOW.get()); }
+        CTLR.set(value & !PENDING);
+    }
     fn initial_priority_mask() -> u8 { 0xF8 }
     fn default_irq_priority() -> u8 { 0xA0 }
     fn own_affinity() -> u64 { CPU.get() }
@@ -272,6 +330,29 @@ __ITEMS__
         assert!(init_cpu_interface_secondary());
         assert_eq!(logged(), whole);
         assert_eq!(gicr_rd_base_for_cpu(1), Some(own_base()));
+
+        // The firmware names a place where nothing answers, or the distributor's.
+        for reported in [0x0700_0000, platform_config::gicd_base_phys()] {
+            platform_config::BASE.store(reported, Ordering::Relaxed);
+            GICR_VALID.store(false, Ordering::Relaxed);
+            GICR_PROBED.store(false, Ordering::Relaxed);
+            assert!(probe_and_validate_gicr());
+            assert_eq!(platform_config::gicr_base_phys(), RD_BASE as u64);
+        }
+    }
+
+    #[test]
+    fn affinity_routing_changes_only_with_the_groups_off() {
+        for left_by_firmware in [0, GROUPS, ROUTING, ROUTING | GROUPS] {
+            CTLR.set(left_by_firmware);
+            assert!(init_gicv3_distributor());
+            assert_eq!(CTLR.get() & (ROUTING | GROUPS), ROUTING | GROUPS);
+        }
+        // The groups never go off: gicd_write refuses the routing.
+        SLOW.set(u32::MAX);
+        CTLR.set(GROUPS);
+        assert!(!init_gicv3_distributor());
+        assert_eq!(CTLR.get(), 0);
     }
 
     #[test]
