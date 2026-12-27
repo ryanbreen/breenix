@@ -330,12 +330,16 @@ fn daemon_death() -> CaseResult {
     mount.finish()
 }
 /// More reads than a mount has room for in its table of requests: the last
-/// ones wait until the first have timed out, and are not refused.
+/// ones wait until the first have timed out, and are not refused. The files are
+/// open before that, so each thread has one request to wait for: an open that
+/// found room only then would be followed by a read that waits as long again.
 fn timeout_eio() -> CaseResult {
     let mount = Mount::start(true)?;
     let paths: Vec<_> = (0..70).map(|n| mount.dir.join(format!("blocked-{n}"))).collect();
     for path in &paths { io(fs::write(path, b"timeout"))?; }
-    let readers: Vec<_> = paths.into_iter().map(|path| std::thread::spawn(move || fs::read(path))).collect();
+    let files = io(paths.iter().map(File::open).collect::<std::io::Result<Vec<_>>>())?;
+    let readers: Vec<_> = files.into_iter()
+        .map(|mut file| std::thread::spawn(move || file.read(&mut [0; 16]))).collect();
     for reader in readers {
         let result = reader.join().map_err(|_| "reader thread panicked")?;
         check(result.as_ref().err().and_then(|e| e.raw_os_error()) == Some(5), &format!("stalled read expected EIO: {result:?}"))?;
