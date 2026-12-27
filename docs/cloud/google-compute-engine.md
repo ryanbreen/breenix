@@ -91,9 +91,10 @@ The programs and the kernel are the ones of the disk of the x86-64 server. The r
   (`--size-gb`, `--home-gb`): a larger disk leaves space at its end that nothing uses.
 - The site file gives the account's name, its public SSH key, and the name of the machine. The image has no other
   account that can sign in. The test accounts, the test keys, and the suites of the test image are left out.
-- sshd takes public keys only, and never root, as `/etc/ssh/sshd_config` says. The login on the serial console needs a
-  password, and without `OPERATOR_PASSWORD_HASH` there is none, so that nobody can sign in there. The machine makes its
-  SSH host key at its first start.
+- sshd takes public keys only, and never root, as `/etc/ssh/sshd_config` says. If the root given with `--root` has
+  that file, it stays as it is, with its port and all else, and otherwise the image gets ours. The login on the serial
+  console needs a password, and without `OPERATOR_PASSWORD_HASH` there is none, so that nobody can sign in there. The
+  machine makes its SSH host key at its first start.
 - Names and the time come from the metadata server.
 - There is no login screen, and no login on a terminal other than the serial console.
 - `nginx` and `certbot` are links to `teapot` and `waxseal`, our web server and certificate tool, and so are the names

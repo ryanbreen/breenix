@@ -4,6 +4,7 @@ from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -122,6 +123,21 @@ class Disk(unittest.TestCase):
             '/usr/share/man/man5/nginx.conf.5': 'teapot.conf.5', '/usr/share/man/man8/nginx.8': 'teapot.8',
             '/usr/bin/certbot': 'waxseal', '/bin/certbot': '../usr/bin/certbot',
             '/usr/share/man/man1/certbot.1': 'waxseal.1'})
+
+    def test_a_root_keeps_its_own_settings_for_sshd_and_one_without_gets_the_images(self):
+        mke2fs, = image.metal_root.require_e2fsprogs('mke2fs')
+        shipped = image.SSHD_SETTINGS.read_text()
+        for own, expected in ((None, shipped), ('Port 2222\n', 'Port 2222\n')):
+            with self.subTest(own=own), tempfile.TemporaryDirectory() as folder:
+                tree, volume = Path(folder) / 'tree', Path(folder) / 'root.img'
+                (tree / 'etc/ssh').mkdir(parents=True)
+                if own:
+                    (tree / 'etc/ssh/sshd_config').write_text(own)
+                subprocess.run([mke2fs, '-q', '-t', 'ext2', '-d', str(tree), str(volume), '4M'], check=True,
+                               capture_output=True)
+                root = image.Ext2(volume)
+                image.sshd_settings(root)
+                self.assertEqual(root.ask('cat ' + image.SSHD_CONFIG).decode(), expected)
 
     def test_a_private_key_is_seen_and_a_program_that_reads_keys_is_not(self):
         first, last = b'-----BEGIN OPENSSH PRIVATE KEY-----', b'-----END OPENSSH PRIVATE KEY-----'

@@ -1367,14 +1367,48 @@ fn an_sshd_brings_its_settings_to_a_box_that_has_none() {
     };
     send("usr/bin/teapot", "first");
     assert!(!settings.exists());
+    // Files of the administrator, one of them with a name that bdev could think of.
+    let folder = settings.parent().unwrap();
+    fs::create_dir_all(folder).unwrap();
+    let own = ["sshd_config.bdev-new", "sshd_config.old"].map(|name| folder.join(name));
+    for path in &own {
+        fs::write(path, "Port 2222\n").unwrap();
+    }
     send("usr/sbin/sshd", "second");
+    for path in &own {
+        assert_eq!(fs::read_to_string(path).unwrap(), "Port 2222\n");
+    }
     let text = fs::read_to_string(&settings).unwrap();
     assert!(text.contains("\nPasswordAuthentication no\n") && text.contains("\nPermitRootLogin no\n"));
     assert_eq!(settings.metadata().unwrap().mode() & 0o7777, 0o644);
-    assert_eq!(fs::read_dir(settings.parent().unwrap()).unwrap().count(), 1);
+    assert_eq!(fs::read_dir(folder).unwrap().count(), 3);
     fs::write(&settings, "Port 2022\n").unwrap();
     send("usr/sbin/sshd", "third");
     assert_eq!(fs::read_to_string(&settings).unwrap(), "Port 2022\n");
+}
+
+#[test]
+fn the_settings_for_sshd_take_no_name_that_is_in_use() {
+    let fixture = Fixture::new();
+    let folder = fixture.path("box/etc/ssh");
+    let names = || fs::read_dir(&folder).unwrap().count();
+    let wanted = Tree::from([fixture.built("usr/sbin/sshd", "new", "755")]);
+    // The name of the sync's own directory is taken.
+    let taken = folder.join(".userland-sync-1");
+    fs::create_dir_all(&taken).unwrap();
+    fs::write(taken.join("new-0"), "Port 2222\n").unwrap();
+    fixture.with(|live| sync_to(&fixture, live, "next", 1, &wanted).unwrap_err());
+    assert_eq!(fs::read_to_string(taken.join("new-0")).unwrap(), "Port 2222\n");
+    assert_eq!(names(), 1);
+    // Someone writes the settings while the sync does.
+    let settings = folder.join("sshd_config");
+    let line = format!("printf 'Port 2222\\n' > '{}'", settings.display());
+    let sync = fixture.first("sync", &line);
+    fixture.with(|live| sync_to(&fixture, live, "next", 2, &wanted).unwrap_err());
+    fs::write(fixture.path("tools/sync"), sync).unwrap();
+    assert_eq!(fs::read_to_string(&settings).unwrap(), "Port 2222\n");
+    assert_eq!(names(), 2);
+    assert!(!fixture.path("box/usr/sbin/sshd").exists());
 }
 
 #[test]

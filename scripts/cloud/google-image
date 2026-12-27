@@ -53,6 +53,7 @@ FIXTURES = '/etc/breenix/test-fixtures'
 # The test image's accounts, its private key, and the keys that its root takes. Never in a machine on the internet.
 SECRETS = ('/etc/breenix/test-ssh', '/etc/breenix/test-users', FIXTURES, '/root/.ssh')
 TESTS = ('/empty.txt', '/hello.txt', '/lines.txt', '/trunctest.txt', *left_out.TEST_FOLDERS)
+SSHD_CONFIG = '/etc/ssh/sshd_config'
 SSHD_SETTINGS = ROOT / 'libs/libbreenix/src/ssh/sshd_config'
 PRIVATE_KEY = re.compile(rb'-----BEGIN [A-Z ]*PRIVATE KEY-----\s+[A-Za-z0-9+/=]{40}')
 
@@ -191,6 +192,13 @@ def services(table):
             + '\n'.join(re.sub(r'(?m)^(?:#.*)?\n', '', stanza) for stanza in kept))
 
 
+def sshd_settings(root):
+    """Give a root that was built before the image had settings for sshd the image's. A root's own stay: they can name
+    the only port that the machine's firewall lets through."""
+    if not root.exists(SSHD_CONFIG):
+        root.write(SSHD_CONFIG, SSHD_SETTINGS.read_text(), 0o644)
+
+
 def prepare_root(image, site, keep_tests):
     root = Ext2(image)
     account_files(root, site)
@@ -209,8 +217,7 @@ def prepare_root(image, site, keep_tests):
     write_etc(root, 'breenix/sntp-servers', '\n'.join(site['SNTP_SERVERS']) + '\n', 0o644)
     write_etc(root, 'hostname', site['host'] + '\n', 0o644)
     write_etc(root, 'hosts', f'127.0.0.1 localhost\n127.0.1.1 {site["host"]}\n', 0o644)
-    # A root that was built before the file was in the image has none.
-    root.write('/etc/ssh/sshd_config', SSHD_SETTINGS.read_text(), 0o644)
+    sshd_settings(root)
     write_etc(root, 'breenix/services', services(root.ask('cat /etc/breenix/services').decode()), 0o644)
     folders = [f'/usr/share/man/man{section}' for section in (1, 5, 8)]
     links = old_names({name for name, _ in root.entries('/usr/bin')},
