@@ -11,7 +11,7 @@ use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::io::{self, ErrorKind, Read, Write};
 
-/// How long a paste waits for the host's text, all of it included.
+/// How long each paste waits for the host's text, all of it included.
 pub const WAIT_NS: u64 = 1_000_000_000;
 
 const ETIMEDOUT: i32 = 110;
@@ -128,8 +128,9 @@ pub struct Host<S> {
     /// their grabs together, so that they agree on which came last.
     mine: u32,
     next: u32,
-    /// When the pastes that wait for the host give up.
+    /// When the first of the pastes that wait for the host gives up. None waits without it.
     until: Option<u64>,
+    /// The host's text, from when it came until the next `serve`.
     answer: Option<Vec<u8>>,
 }
 
@@ -194,31 +195,25 @@ impl<S: Read + Write> Host<S> {
         if store.take_copied() && self.met {
             self.offer(store);
         }
-        let mut waiting = clients.iter_mut().filter(|client| client.waiting()).peekable();
-        if waiting.peek().is_none() {
-            // Whoever asked has gone.
-            self.until = None;
-            return;
-        }
-        let reply = if !store.outside() {
-            // Another copy was made here meanwhile.
-            store.read()
-        } else if let Some(text) = self.answer.take() {
-            Reply { status: 0, serial: store.serial(), payload: text }
-        } else {
-            match self.until {
-                None => {
-                    self.until = Some(now.saturating_add(WAIT_NS));
+        // It is for the pastes that already waited when it came, and is not kept for a later one.
+        let answer = self.answer.take().map(|payload| Reply { status: 0, serial: store.serial(), payload });
+        let mut asked = self.until.take().is_some() && answer.is_none();
+        for client in clients.iter_mut().filter(|client| client.waiting()) {
+            if client.until.is_some_and(|until| until <= now) {
+                // Also when the text is here now: a program that gave up on it must not get it.
+                client.answer(&Reply::error(-ETIMEDOUT, store.serial()));
+            } else if !store.outside() {
+                // Another copy was made here meanwhile.
+                client.answer(&store.read());
+            } else if let (Some(_), Some(answer)) = (client.until, &answer) {
+                client.answer(answer);
+            } else {
+                let until = *client.until.get_or_insert(now.saturating_add(WAIT_NS));
+                self.until = Some(self.until.map_or(until, |first| first.min(until)));
+                if !std::mem::replace(&mut asked, true) {
                     self.say(kind::REQUEST, &TEXT.to_le_bytes());
-                    return;
                 }
-                Some(until) if now < until => return,
-                Some(_) => Reply::error(-ETIMEDOUT, store.serial()),
             }
-        };
-        self.until = None;
-        for client in waiting {
-            client.answer(&reply);
         }
     }
 

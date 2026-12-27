@@ -8,8 +8,10 @@ clipboard takes. More is refused, and nothing else changes.
 - **The newest copy of either side wins.** A picture or an empty clipboard on the Mac is a copy too, and
   pastes nothing.
 - **The Mac's text comes only when something here pastes.** bwm learns that the Mac has a new text, and
-  never what it says. It asks for the text at each paste and does not keep it.
-- **A paste waits for the Mac for at most a second,** and then pastes nothing.
+  never what it says. It asks for the text when a paste comes and does not keep it. Pastes that wait at
+  the same time share one answer.
+- **A paste waits for the Mac for at most a second,** and then pastes nothing, even if the text comes just
+  after. Each paste has a second of its own.
 - **The clipboard is the seat's.** `/dev/host-clipboard` opens for root and for the account whose desktop is
   in front, to one program at a time, which is that account's bwm. A descriptor of an account that no longer
   has the seat reads end of file. The login screen's bwm opens no clipboard.

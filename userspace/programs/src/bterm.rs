@@ -25,6 +25,8 @@ mod clear;
 mod exit_row;
 #[path = "bterm/grid.rs"]
 mod grid;
+#[path = "bterm/input.rs"]
+mod input;
 #[path = "bterm/keys.rs"]
 mod keys;
 #[path = "bterm/paint.rs"]
@@ -148,23 +150,11 @@ impl Tab {
     }
 
     fn flush_input(&mut self) {
-        while !self.pending_input.is_empty() {
-            let (first, _) = self.pending_input.as_slices();
-            match io::write(self.master_fd, first) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => { self.pending_input.drain(..n); }
-            }
-        }
+        input::flush(&mut self.pending_input, |piece| io::write(self.master_fd, piece).ok());
     }
 
     fn flush_replies(&mut self) {
-        while !self.emu.vt.replies.is_empty() {
-            let (first, _) = self.emu.vt.replies.as_slices();
-            match io::write(self.master_fd, first) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => { self.emu.vt.replies.drain(..n); }
-            }
-        }
+        input::flush(&mut self.emu.vt.replies, |piece| io::write(self.master_fd, piece).ok());
     }
 
     fn feed(&mut self, bytes: &[u8]) {

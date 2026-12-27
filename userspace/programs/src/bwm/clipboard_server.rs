@@ -25,6 +25,8 @@ pub struct Connection<S> {
     authorized: bool,
     /// Whether it pastes a text that the host is still to send.
     waiting: bool,
+    /// When it gives up on that text, once the host has been asked for it.
+    pub until: Option<u64>,
     reply: Option<Vec<u8>>,
     written: usize,
     done: bool,
@@ -32,7 +34,7 @@ pub struct Connection<S> {
 }
 impl<S: Read + Write> Connection<S> {
     pub fn new(stream: S, peer: u32) -> Self {
-        Self { stream, peer, decoder: Decoder::new(), authorized: false, waiting: false, reply: None, written: 0, done: false, deadline: u64::MAX }
+        Self { stream, peer, decoder: Decoder::new(), authorized: false, waiting: false, until: None, reply: None, written: 0, done: false, deadline: u64::MAX }
     }
     pub fn accepted(stream: S, peer: u32, now: u64) -> Self {
         let mut connection = Self::new(stream, peer);

@@ -62,6 +62,12 @@ impl Desk {
     }
     fn hears(&mut self, bytes: &[u8]) -> io::Result<()> { self.hears_by(bytes, usize::MAX) }
     fn hears_by(&mut self, bytes: &[u8], piece: usize) -> io::Result<()> {
+        self.takes_in(bytes, piece)?;
+        self.turn();
+        Ok(())
+    }
+    /// The first half of a turn: what the host says is read, and nobody has been answered.
+    fn takes_in(&mut self, bytes: &[u8], piece: usize) -> io::Result<()> {
         let port = self.host.stream().clone();
         {
             let mut pipe = port.0.borrow_mut();
@@ -70,7 +76,6 @@ impl Desk {
         while port.0.borrow().read < bytes.len() {
             self.host.advance(true, false, &mut self.store)?;
         }
-        self.turn();
         Ok(())
     }
     fn turn(&mut self) {
@@ -107,12 +112,17 @@ impl Desk {
     }
     /// A program asks for the clipboard. Its number among the clients.
     fn paste(&mut self) -> usize {
+        let paste = self.asks();
+        self.turn();
+        paste
+    }
+    /// Its question is read, and nothing more of that turn has happened.
+    fn asks(&mut self) -> usize {
         let mut request = b"BCLIP001".to_vec();
         request.extend(words(&[2, 0, 7, 0]));
         let mut client = Connection::new(End(Rc::new(RefCell::new(Pipe { input: request, piece: 64, ..Pipe::default() }))), 42);
         client.advance(true, false, &mut self.store, |_, _| true).unwrap();
         self.clients.push(client);
-        self.turn();
         self.clients.len() - 1
     }
     /// The status and the text that the program got, if it has its answer.
@@ -180,6 +190,70 @@ fn a_host_that_does_not_answer_holds_no_paste_longer_than_a_second() {
     desk.clients.clear();
     desk.turn();
     assert_eq!(desk.host.deadline(), None);
+}
+
+#[test]
+fn a_text_that_nobody_waits_for_any_more_is_not_kept_for_the_next_paste() {
+    let mut desk = Desk::new();
+    desk.hears(&message(GRAB, &words(&[0, 0, 1]), 1024)).unwrap();
+    // The program goes in the turn that brings the text, and in the second round
+    // another one asks in that same turn.
+    for another in [false, true] {
+        desk.paste();
+        assert_eq!(desk.says(), [(REQUEST, words(&[0, 1]))]);
+        desk.takes_in(&message(DATA, &text(b"stale"), 1024), usize::MAX).unwrap();
+        desk.clients.clear();
+        if !another { desk.turn(); }
+        let paste = desk.paste();
+        assert_eq!(desk.got(paste), None);
+        assert_eq!(desk.says(), [(REQUEST, words(&[0, 1]))], "it asks anew");
+        desk.hears(&message(DATA, &text(b"fresh"), 1024)).unwrap();
+        assert_eq!(desk.got(paste), Some((0, b"fresh".to_vec())));
+    }
+    // One that asks in the turn that answers another gets a text of its own.
+    let one = desk.paste();
+    desk.takes_in(&message(DATA, &text(b"one"), 1024), usize::MAX).unwrap();
+    let two = desk.paste();
+    assert_eq!((desk.got(one), desk.got(two)), (Some((0, b"one".to_vec())), None));
+    assert_eq!(desk.says(), [(REQUEST, words(&[0, 1])), (REQUEST, words(&[0, 1]))]);
+    desk.hears(&message(DATA, &text(b"two"), 1024)).unwrap();
+    assert_eq!(desk.got(two), Some((0, b"two".to_vec())));
+}
+
+#[test]
+fn a_text_that_comes_after_the_second_is_not_pasted() {
+    let mut desk = Desk::new();
+    desk.hears(&message(GRAB, &words(&[0, 0, 1]), 1024)).unwrap();
+    let paste = desk.paste();
+    // bwm looks again only now, and finds the text there.
+    desk.now += WAIT_NS;
+    desk.hears(&message(DATA, &text(b"late"), 1024)).unwrap();
+    assert_eq!(desk.got(paste), Some((-110, vec![])));
+    let paste = desk.paste();
+    desk.now += WAIT_NS - 1;
+    desk.hears(&message(DATA, &text(b"in time"), 1024)).unwrap();
+    assert_eq!(desk.got(paste), Some((0, b"in time".to_vec())));
+}
+
+#[test]
+fn every_paste_has_a_second_of_its_own() {
+    let mut desk = Desk::new();
+    desk.hears(&message(GRAB, &words(&[0, 0, 1]), 1024)).unwrap();
+    let start = desk.now;
+    let one = desk.paste();
+    desk.now += WAIT_NS / 100 * 99;
+    let second = desk.now;
+    let two = desk.paste();
+    assert_eq!(desk.host.deadline(), Some(start + WAIT_NS));
+    desk.now = start + WAIT_NS;
+    desk.turn();
+    assert_eq!((desk.got(one), desk.got(two)), (Some((-110, vec![])), None));
+    assert_eq!(desk.host.deadline(), Some(second + WAIT_NS));
+    desk.now = second + WAIT_NS - 1;
+    desk.hears(&message(DATA, &text(b"text"), 1024)).unwrap();
+    assert_eq!(desk.got(two), Some((0, b"text".to_vec())));
+    assert_eq!(desk.host.deadline(), None);
+    assert_eq!(desk.says(), [(REQUEST, words(&[0, 1]))], "the host is asked once for both");
 }
 
 #[test]
