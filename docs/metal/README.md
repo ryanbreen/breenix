@@ -1188,7 +1188,8 @@ handled by the legacy installer. Edit the live account and key files to administ
 
 | In the store | Reconciled as |
 |---|---|
-| `etc/passwd`, `etc/group`, `etc/shadow` | Each line replaces the generation's line for the same name or is added; a passwd line with uid 0, or with a uid another account has, is refused |
+| `etc/passwd`, `etc/group` | Each line replaces the generation's line for the same name or is added; a passwd line with uid 0, or with a uid another account has, is refused |
+| `etc/shadow` | The same, once: a line that `/etc/shadow` has taken is removed here, so that a password which its owner changes afterward stays |
 | `etc/ssh/*` | Copied into `/etc/ssh` with its mode; sshd adds a key it generates here |
 | `var/lib/accounts/pending/<account>` | Once the home partition is mounted, added to the account's `~/.ssh/authorized_keys` (home and `~/.ssh` 0700, the file 0600, created when absent), then removed |
 
