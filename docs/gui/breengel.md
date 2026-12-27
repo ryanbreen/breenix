@@ -1522,6 +1522,10 @@ pointer, and `app::run` sends the last one asked for when it changes. A context 
 after it closes the app gets the pointer once more where it is, so the shape is right before the next move. An app
 with its own loop, as Files and Gus Kit have, does the same with `libbui::pointer::Followed`.
 
+A window that draws what the hand holds at the pointer's place itself, as Gus Kit draws a brush, sends `HIDDEN`: bwm
+then draws no pointer over that window's content. Its frame, the rest of the desktop, and a drag still have theirs, and
+the shape goes with the window. The desktop's own tree calls it `hidden`.
+
 ## 20. Scanout observation
 
 ### 20.1 `SCANOUT_READBACK`

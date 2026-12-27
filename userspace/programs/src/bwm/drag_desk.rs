@@ -84,7 +84,7 @@ impl DragDesk {
                 self.send(notices);
             }
             Request::Pointer(shape) if owned => {
-                let known = shape <= cursor_shape::RESIZE_NESW || matches!(shape, cursor_shape::TEXT | cursor_shape::HAND);
+                let known = shape <= cursor_shape::RESIZE_NESW || matches!(shape, cursor_shape::TEXT | cursor_shape::HAND | cursor_shape::HIDDEN);
                 self.shapes.insert(window, if known { shape } else { cursor_shape::ARROW });
             }
             _ => {}

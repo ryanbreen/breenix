@@ -1317,6 +1317,8 @@ fn pointer_bitmap(shape: u32) -> &'static [&'static [u8]] {
         cursor_shape::RESIZE_NESW => RESIZE_NESW,
         cursor_shape::TEXT => TEXT,
         cursor_shape::HAND => HAND,
+        // The window under it draws what the hand holds.
+        cursor_shape::HIDDEN => &[],
         _ => ARROW,
     }
 }

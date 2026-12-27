@@ -246,6 +246,7 @@ pub fn pointer(window: u64, shape: Shape) -> io::Result<()> {
         Shape::ResizeRows => cursor_shape::RESIZE_NS,
         Shape::ResizeFalling => cursor_shape::RESIZE_NWSE,
         Shape::ResizeRising => cursor_shape::RESIZE_NESW,
+        Shape::Hidden => cursor_shape::HIDDEN,
     };
     send(window, &Request::Pointer(shape)).map(|_| ())
 }

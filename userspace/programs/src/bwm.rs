@@ -1022,6 +1022,8 @@ fn main() {
         }
 
         cursor_dirty |= drags.follow(&mut gpu, (mouse_x, mouse_y));
+        // A pointer that the window under it draws itself moves with that window's own frame.
+        mouse_moved_this_frame &= active_cursor_shape != cursor_shape::HIDDEN;
 
         // ── 4. Update chrome on real UI-clock seconds ──
         if clock.due() && clock_pace.ready(pacing_ns(),
