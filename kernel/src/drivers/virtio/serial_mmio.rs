@@ -120,7 +120,8 @@ pub fn init() -> Result<(), &'static str> {
         for queue in 0..QUEUES {
             attach(&mmio, queue as u32, device.queue(queue))?;
         }
-        WAKE.call_once(|| Arc::new(WaitQueue::new()));
+        let wake = Arc::try_new(WaitQueue::new()).map_err(|_| "no memory for its wait queue")?;
+        WAKE.call_once(|| wake);
         REGISTERS.store(mmio.base(), Ordering::Relaxed);
         mmio.driver_ok();
         for buffer in 0..QUEUE_SIZE {

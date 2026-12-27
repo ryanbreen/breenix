@@ -44,11 +44,12 @@ mod grid_tests {
             .to_string()
     }
 
-    /// getty's first prompt as the bytes it writes (`FIRST_PROMPT` in getty.rs).
+    /// getty's first prompt as the bytes it writes: `CLEAR` in getty.rs, then the host's
+    /// name and "login: ".
     fn getty_first_prompt() -> Vec<u8> {
         let source = include_str!("../../../userland/crates/bu-login/src/getty.rs");
-        let literal = source.split("const FIRST_PROMPT: &[u8] = b\"").nth(1).expect("FIRST_PROMPT")
-            .split("\";").next().expect("FIRST_PROMPT literal");
+        let literal = source.split("const CLEAR: &[u8] = b\"").nth(1).expect("CLEAR")
+            .split("\";").next().expect("CLEAR literal");
         let mut bytes = Vec::new();
         let mut chars = literal.chars();
         while let Some(c) = chars.next() {
@@ -65,6 +66,7 @@ mod grid_tests {
                 other => bytes.push(other as u8),
             }
         }
+        bytes.extend(b"Breenix login: ");
         bytes
     }
 

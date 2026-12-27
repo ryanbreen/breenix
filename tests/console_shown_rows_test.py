@@ -111,11 +111,13 @@ impl Display {
 }
 extern crate alloc;
 mod raster {
+    #[derive(Default)]
     pub struct Typeface;
-    pub fn draw_text(frame: &mut [u8], layout: &super::Layout, row: usize, text: &[super::grid::Cell], cursor: Option<usize>, _: &Typeface) {
+    pub type Palette = [[u8; 3]; 16];
+    pub fn draw_text(frame: &mut [u8], layout: &super::Layout, row: usize, text: &[super::grid::Cell], cursor: Option<usize>, _: &Typeface, _: &Palette) {
         draw_row(frame, layout, row, text, cursor)
     }
-    pub fn clear(_frame: &mut [u8], _layout: &super::Layout) {}
+    pub fn clear_to(_frame: &mut [u8], _layout: &super::Layout, _background: [u8; 3]) {}
     pub fn draw_row(_frame: &mut [u8], _layout: &super::Layout, row: usize, _text: &[super::grid::Cell], _cursor: Option<usize>) {
         super::DRAWN.with(|d| d.borrow_mut().push(row));
     }
@@ -139,6 +141,7 @@ const COLS: usize = 200;
 fn screen() -> Screen {
     Screen {
         face: None,
+        palette: [[0; 3]; 16],
         display: Box::leak(Box::new(Display)),
         layout: Layout { height: ROWS * LINE, font: Font },
         shadow: vec![0u8; 64],
@@ -156,7 +159,7 @@ fn screen() -> Screen {
 
 fn snapshot(seed: u16) -> Snapshot {
     let cells = (0..ROWS * COLS).map(|i| grid::Cell { glyph: b'a' as u16 + seed + (i / COLS) as u16, colours: 7, flags: 0 }).collect();
-    Snapshot { cols: COLS, rows: ROWS, cells, cursor_visible: false, cursor: (0, 0), generation: 0, fg: 0, epoch: 0 }
+    Snapshot { cols: COLS, rows: ROWS, cells, cursor_visible: false, cursor: (0, 0), generation: 0, fg: 0, epoch: 0, blank: false }
 }
 
 /// One pass: the rows it drew and the allocations it made.

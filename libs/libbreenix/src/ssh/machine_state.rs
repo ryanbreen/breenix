@@ -4,8 +4,13 @@
 //! machine itself owns lives in a store on the system partition that each
 //! generation binds at `/.breenix-shared` (kernel/src/fs/ext2/generation.rs):
 //!
-//! - `etc/passwd`, `etc/group`, `etc/shadow`: the machine's own account lines.
-//!   Each replaces the generation's line for the same name, or is added.
+//! - `etc/passwd`, `etc/group`: the machine's own account lines. Each replaces
+//!   the generation's line for the same name, or is added.
+//! - `etc/shadow`: staged passwords, used in the same way but once. A line that
+//!   `/etc/shadow` has taken is removed here, so that a password which its owner
+//!   changes afterward stays, and one that is staged again arrives. Once an
+//!   install has made the store the `/etc` of v2 generations (`LIVE`), this is
+//!   their shadow file. A v1 generation still takes its lines and removes none.
 //! - `etc/ssh/`: the SSH host key files, copied into `/etc/ssh`.
 //! - `var/lib/accounts/pending/<account>`: public key lines `install-persistent`
 //!   staged for the account. They are added to the account's
@@ -28,6 +33,9 @@ use super::keys;
 
 /// The store, under the root.
 pub const STORE: &str = ".breenix-shared";
+/// What persistent-install writes in the store when its directories have become those of
+/// the v2 generations (`seed_shared`).
+const LIVE: &str = ".layout-v2";
 /// The account files the store may hold, with the mode each has in `/etc`.
 pub const ACCOUNT_FILES: [(&str, u32); 3] = [("passwd", 0o644), ("group", 0o644), ("shadow", 0o600)];
 /// Staged public keys, one file per account, under the store.
@@ -224,6 +232,20 @@ pub fn reconcile(root: &Path, home_mounted: bool) -> Result<Option<Report>, Refu
         let merged = merge_lines(&existing, &lines);
         if merged != existing {
             replace_file(&target, &merged, mode)?;
+        }
+        // A store whose mark cannot be read counts as live, so nothing is removed from it.
+        let staged_only = || matches!(fs::symlink_metadata(store.join(LIVE)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+        if file == "shadow" && !lines.is_empty() && staged_only() {
+            // Only now is the line safe in /etc. Lines that were refused stay for the operator.
+            let staged = store.join("etc/shadow");
+            let left: Vec<&str> = entries.lines().filter(|line| !line.trim().is_empty() && !lines.contains(line)).collect();
+            if left.is_empty() {
+                fs::remove_file(&staged).or_else(|e| refuse(format!("remove {}: {}", staged.display(), e)))?;
+                sync_directory(&store.join("etc"))?;
+            } else {
+                replace_file(&staged, &(left.join("\n") + "\n"), mode)?;
+            }
         }
         if file == "passwd" {
             report.accounts = lines.iter().map(|line| line_name(line).to_string()).collect();
@@ -488,6 +510,44 @@ mod tests {
         assert!(tree.read("etc/passwd").ends_with("/bin/bsh\n"));
         assert!(tree.read("etc/shadow").ends_with(shadow));
         assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    }
+
+    #[test]
+    fn a_changed_password_stays_until_another_is_staged() {
+        let tree = Tree::new("changed-password");
+        tree.stage_operator(&key(13));
+        let boot = || reconcile(&tree.root, true).unwrap().unwrap();
+        // One staged line is used, and one that is no shadow line stays.
+        tree.store_file("etc/shadow", "operator:staged:::::::\nother:short\n", 0o600);
+        assert_eq!(boot().problems.len(), 1);
+        assert_eq!(tree.read("etc/shadow"), "root:$6$console:::::::\noperator:staged:::::::\n");
+        assert_eq!(tree.read(".breenix-shared/etc/shadow"), "other:short\n");
+        // Its owner changes the password, and it stays through each later boot.
+        let changed = "root:$6$console:::::::\noperator:chosen:20000::::::\n";
+        fs::write(tree.root.join("etc/shadow"), changed).unwrap();
+        for _ in 0..2 {
+            boot();
+            assert_eq!(tree.read("etc/shadow"), changed);
+        }
+        // The same password staged again arrives, once.
+        tree.store_file("etc/shadow", "operator:staged:::::::\n", 0o600);
+        assert!(boot().problems.is_empty());
+        assert!(tree.read("etc/shadow").ends_with("\noperator:staged:::::::\n"));
+        assert!(!tree.root.join(STORE).join("etc/shadow").exists());
+        assert!(tree.root.join(STORE).join("etc/passwd").exists());
+    }
+
+    #[test]
+    fn a_v1_generation_leaves_the_shadow_file_of_v2_generations() {
+        let tree = Tree::new("live-store");
+        let live = "root:$6$console:::::::\noperator:chosen:20000::::::\n";
+        tree.store_file("etc/shadow", live, 0o600);
+        tree.store_file(LIVE, "BREENIX-SHARED 2\n", 0o600);
+        for _ in 0..2 {
+            assert!(reconcile(&tree.root, true).unwrap().unwrap().problems.is_empty());
+            assert_eq!(tree.read("etc/shadow"), live);
+            assert_eq!(tree.read(".breenix-shared/etc/shadow"), live);
+        }
     }
 
     #[test]

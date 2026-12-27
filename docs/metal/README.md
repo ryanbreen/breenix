@@ -1188,7 +1188,8 @@ handled by the legacy installer. Edit the live account and key files to administ
 
 | In the store | Reconciled as |
 |---|---|
-| `etc/passwd`, `etc/group`, `etc/shadow` | Each line replaces the generation's line for the same name or is added; a passwd line with uid 0, or with a uid another account has, is refused |
+| `etc/passwd`, `etc/group` | Each line replaces the generation's line for the same name or is added; a passwd line with uid 0, or with a uid another account has, is refused |
+| `etc/shadow` | The same, once: a line that `/etc/shadow` has taken is removed here, so that a password which its owner changes afterward stays. A store with `.layout-v2` is the `/etc` of v2 generations: a v1 generation removes nothing there |
 | `etc/ssh/*` | Copied into `/etc/ssh` with its mode; sshd adds a key it generates here |
 | `var/lib/accounts/pending/<account>` | Once the home partition is mounted, added to the account's `~/.ssh/authorized_keys` (home and `~/.ssh` 0700, the file 0600, created when absent), then removed |
 
@@ -1357,8 +1358,12 @@ earlier boots. The nonce is emitted only after the logger and sessions stop.
 
 The x86 reset uses the validated FADT RESET_REG and RESET_VALUE (ACPI 6.5 section
 4.8.3.6). Power-off follows the server plan: the halted kernel emits its clean
-shutdown receipt and the leased lab driver powers it off; ACPI S5 AML evaluation
-is not implemented. A requested reset keeps the persistent session and lease through firmware and
+shutdown receipt and the leased lab driver powers it off. A system without
+`/etc/breenix/power-token` has no such driver, so there the kernel enters ACPI S5
+itself, with the sleep types of the constant `_S5_` package in the DSDT. If the
+tables do not say how, or the firmware does not give its PM1 registers over (SCI_EN
+stays clear), the request is ENODEV before the file systems are made read-only.
+A requested reset keeps the persistent session and lease through firmware and
 the return to SSH on the selected slot; the case requires clean state readback
 from that autonomous return. Power-off readback uses a new leased boot. A panic keeps its failure capture and uses the
 prepared reset register without acquiring filesystem locks; it does not claim a

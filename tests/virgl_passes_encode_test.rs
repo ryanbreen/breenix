@@ -228,6 +228,20 @@ fn the_estimate_charges_what_the_copies_take() {
     assert_eq!(sizes.iter().filter(|&&size| size > 1).count(), 256, "a submission's copies take a bounded number of such pixels");
 }
 
+/// The 65th place that a pass draws into ends it, and what is drawn there is copied once.
+#[test]
+fn a_draw_that_a_pass_has_no_room_for_is_copied_with_the_next_ones() {
+    let mut words = Vec::new();
+    stream::encode::begin(&mut words, 1);
+    over(&mut words, &[instance([0, 0, 1, 1], 0, false)]);
+    for n in 0..63 { stream::encode::draw(&mut words, pipeline::SOLID, 0xff00_0000, &[[2 * n, 2000, 2 * n + 1, 2001]]); }
+    over(&mut words, &[instance([1, 1, 513, 513], 0, false)]);
+    let plan = stream::validate(&words[..], &Wide).unwrap();
+    let sizes = copied(&words);
+    let charged = plan.estimate - plan.area * draw::steps(pipeline::OVER).unwrap();
+    assert_eq!(sizes, [1, 512 * 512], "{charged} charged");
+}
+
 struct Random(u64);
 impl Random {
     fn below(&mut self, n: u32) -> u32 {

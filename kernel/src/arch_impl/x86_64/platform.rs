@@ -10,6 +10,9 @@ use super::acpi::{self, GenericAddress};
 /// The validated firmware reset register and value.
 static RESET: spin::Once<(GenericAddress, u8)> = spin::Once::new();
 
+/// How the firmware says that this machine is turned off.
+static SOFT_OFF: spin::Once<acpi::SoftOff> = spin::Once::new();
+
 /// The PM timer's system I/O port, or 0 when the FADT names no timer in I/O
 /// space.
 static PM_TIMER_PORT: AtomicU32 = AtomicU32::new(0);
@@ -101,6 +104,9 @@ pub fn init(rsdp: Option<u64>, physical_memory_offset: u64) {
         };
         if supported { RESET.call_once(|| (gas, value)); }
     }
+    if let Some(soft_off) = acpi::read_soft_off(rsdp, physical_memory_offset) {
+        SOFT_OFF.call_once(|| soft_off);
+    }
     if fadt.msi_not_supported() {
         MSI_ALLOWED.store(false, Ordering::Release);
     }
@@ -155,6 +161,37 @@ pub fn reset() -> ! {
                 1 => x86_64::instructions::port::Port::<u8>::new(gas.address as u16).write(*value),
                 0 => core::ptr::write_volatile(gas.address as *mut u8, *value),
                 _ => {}
+            }
+        }
+    }
+    loop { x86_64::instructions::hlt(); }
+}
+
+/// Whether `power_off` can turn this machine off: the firmware's tables say how, and it
+/// has given the PM1 registers over. The caller asks while it can still go back.
+pub fn prepare_power_off() -> bool {
+    use x86_64::instructions::port::Port;
+    SOFT_OFF.get().is_some_and(|off| off.take_over(
+        // SAFETY: the FADT names these ports for these uses.
+        |port| unsafe { Port::new(port).read() },
+        |port, value| unsafe { Port::new(port).write(value) },
+    ))
+}
+
+/// ACPI 6.5 section 16.1.7: write the sleep type of S5 with SLP_EN to the PM1 control
+/// registers, which `prepare_power_off` has made the kernel's.
+pub fn power_off() -> ! {
+    use x86_64::instructions::port::Port;
+    const SLP_EN: u16 = 1 << 13;
+    x86_64::instructions::interrupts::disable();
+    if let Some(off) = SOFT_OFF.get() {
+        let ports = || off.control.iter().zip(off.sleep_type).filter_map(|(port, kind)| Some((Port::<u16>::new((*port)?), kind)));
+        for enable in [0, SLP_EN] {
+            for (mut port, kind) in ports() {
+                unsafe {
+                    let kept = port.read() & !(7 << 10 | SLP_EN);
+                    port.write(kept | u16::from(kind) << 10 | enable);
+                }
             }
         }
     }

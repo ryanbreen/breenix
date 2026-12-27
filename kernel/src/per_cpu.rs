@@ -465,9 +465,9 @@ pub fn current_thread_id_lock_free() -> Option<u64> {
 ///
 /// Called from the kernel's park primitives -- `crate::arch_halt_with_interrupts`,
 /// `crate::arch_halt` and the private one in `graphics/render_task.rs` --
-/// immediately before the halt, and by hand from the two loops that park on a
-/// raw `enable_and_hlt`/`wfi` of their own (`task/executor.rs`'s
-/// `sleep_if_idle` and `task/spawn.rs`'s `idle_thread_fn`). Every blocking
+/// immediately before the halt, and by hand from the loop that parks on a
+/// raw `enable_and_hlt`/`wfi` of its own (`task/executor.rs`'s
+/// `sleep_if_idle`). Every blocking
 /// wait loop in the kernel therefore reaches a bump at its own park point with
 /// no per-site call to keep in sync. The
 /// 6 idle and terminal halt loops that park on a raw `enable_and_hlt` --

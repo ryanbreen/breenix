@@ -667,6 +667,17 @@
    "status": "converted"
   },
   {
+   "file": "kernel/src/drivers/virtio/block.rs",
+   "owner": "E1-18",
+   "error": "an error from the driver's start",
+   "rollback": "before the kernel's list of disks changes",
+   "functions": [
+    "publish"
+   ],
+   "status": "converted",
+   "reason": "try_reserve_exact secures the whole list before the lock, and the appends move the disks into it."
+  },
+  {
    "file": "kernel/src/drivers/virtio/block_mmio.rs",
    "owner": "E1-18",
    "error": "slot waiter allocation can refuse a request before its first chain; queue reporting uses stack storage",
@@ -700,6 +711,18 @@
     "init",
     "transmit"
    ]
+  },
+  {
+   "file": "kernel/src/drivers/virtio/net_legacy.rs",
+   "owner": "E1-19",
+   "error": "an error from the driver's start",
+   "rollback": "before the device is told that the driver is ready",
+   "functions": [
+    "Queues::fill_buffers",
+    "Queues::reclaim_tx"
+   ],
+   "status": "converted",
+   "reason": "init reserves RX_BUFFERS and TX_BUFFERS entries. The transmit list never holds more than the transmit buffers, each once."
   },
   {
    "file": "kernel/src/drivers/virtio/net_mmio.rs",
@@ -3919,6 +3942,18 @@
    ]
   },
   {
+   "file": "kernel/src/gpu/virgl/encode.rs",
+   "owner": "E1-19",
+   "error": "none: no memory is taken",
+   "rollback": "a full array ends the pass",
+   "functions": [
+    "Boxes::join",
+    "stage"
+   ],
+   "status": "converted",
+   "reason": "The push is Boxes::push, which writes into a fixed array."
+  },
+  {
    "file": "kernel/src/gpu/virgl/mod.rs",
    "owner": "E1-19",
    "error": "a counted drop, or the call's errno",
@@ -4966,6 +5001,17 @@
    "reason": "try_reserve_exact secures the request's bytes, which the reply copies."
   },
   {
+   "file": "kernel/src/net/inet6.rs",
+   "owner": "E1-16",
+   "error": "ENOMEM",
+   "rollback": "before the lock, and before anything is listed",
+   "functions": [
+    "list_routes"
+   ],
+   "status": "converted",
+   "reason": "try_reserve_exact secures the most routes that the tables hold."
+  },
+  {
    "file": "kernel/src/net/ipv4.rs",
    "owner": "E1-16",
    "error": "ENOBUFS",
@@ -5141,6 +5187,17 @@
    ],
    "status": "converted",
    "reason": "try_reserve_exact secures the whole datagram before the header and payload extends fill it."
+  },
+  {
+   "file": "kernel/src/net/udp.rs",
+   "owner": "E1-16",
+   "error": "ENOBUFS",
+   "rollback": "before the datagram is given to IP",
+   "functions": [
+    "without_checksum"
+   ],
+   "status": "converted",
+   "reason": "try_reserve_exact secures the whole datagram before the extends fill it."
   },
   {
    "file": "kernel/src/process/acct.rs",
@@ -6712,6 +6769,17 @@
    "reason": "The push links an intrusive wait node, not a heap collection; #3368 merged the site without a row (added by E1-13)."
   },
   {
+   "file": "kernel/src/drivers/virtio/scsi.rs",
+   "owner": "E1-18",
+   "error": "an error from the driver's start",
+   "rollback": "before a disk is published",
+   "functions": [
+    "find_disks"
+   ],
+   "status": "converted",
+   "reason": "Each push follows a try_reserve of one entry."
+  },
+  {
    "file": "kernel/src/fs/breenfs/deferred.rs",
    "owner": "E1-15",
    "error": "none after creation: with_slots' try_reserve_exact refusal is ENOMEM when the overlay is created; a full batch or uncovered credit returns the record to the caller",
@@ -7150,6 +7218,17 @@
    "reason": "copied reserves the value's exact length with try_reserve_exact before copying it."
   },
   {
+   "file": "kernel/src/fs/devfs/host_clipboard.rs",
+   "owner": "E1-19",
+   "error": "ENOMEM",
+   "rollback": "before bytes are taken from the device",
+   "functions": [
+    "File::read_with_status"
+   ],
+   "status": "converted",
+   "reason": "try_reserve_exact secures the buffer before it is filled with zeros."
+  },
+  {
    "file": "kernel/src/fs/vfs/path_cache.rs",
    "owner": "E1-14",
    "error": "none: a refused page leaves the name uncached",
@@ -7327,6 +7406,20 @@
    "reason": "Reports::reserve_room reserves the slots' room once at boot, after the span arenas are installed, with try_reserve_exact, then resizes within it; the block is never freed, so every reading's baseline holds it (#3714)."
   },
   {
+   "file": "kernel/src/net/fragment6.rs",
+   "owner": "E1-16",
+   "error": "ENOBUFS on send; a dropped packet on receive",
+   "rollback": "before a fragment is sent, or the piece is kept",
+   "functions": [
+    "Partial::whole",
+    "Piece::of",
+    "Reassembly::take",
+    "cut"
+   ],
+   "status": "converted",
+   "reason": "Each buffer and list is reserved with try_reserve or try_reserve_exact before it grows."
+  },
+  {
    "file": "kernel/src/net/mod.rs",
    "owner": "E1-16",
    "error": "ENOBUFS",
@@ -7337,6 +7430,31 @@
    ],
    "status": "converted",
    "reason": "datagram_packets reserves each packet slot before its push and try_build_as reserves the packet; route_output reserves the broadcast frame list exactly before its pushes."
+  },
+  {
+   "file": "kernel/src/net/netlink.rs",
+   "owner": "E1-16",
+   "error": "ENOBUFS on the socket",
+   "rollback": "the answer is dropped whole",
+   "functions": [
+    "Answer::close",
+    "Answer::message",
+    "Writer::put"
+   ],
+   "status": "converted",
+   "reason": "Each append follows a try_reserve, and a refused one marks the answer as failed."
+  },
+  {
+   "file": "kernel/src/socket/netlink.rs",
+   "owner": "E1-16",
+   "error": "ENOBUFS on send; ENOMEM on receive",
+   "rollback": "before the answers are queued, or one is taken from the queue",
+   "functions": [
+    "NetlinkSock::queue",
+    "NetlinkSock::recvmsg"
+   ],
+   "status": "converted",
+   "reason": "try_reserve secures the entries, or the bytes to copy, before the extend."
   },
   {
    "file": "kernel/src/socket/packet.rs",

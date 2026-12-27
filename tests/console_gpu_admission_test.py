@@ -19,7 +19,7 @@ class Admission(unittest.TestCase):
     def test_kernel_contexts_do_not_warm_client_catalogues(self):
         core=(ROOT/'kernel/src/gpu/mod.rs').read_text()
         self.assertTrue('fn create_kernel_context(' in core,'kernel contexts still enter client warm-up')
-        for path,marker in [('screen.rs','fn new()'),('console.rs','pub(super) fn new()')]:
+        for path,marker in [('screen.rs','fn create(backing'),('console.rs','pub(super) fn new()')]:
             constructor=item((ROOT/'kernel/src/gpu'/path).read_text(),marker)
             self.assertIn('create_kernel_context()',constructor,path)
         helper=x86(item(core,'fn create_kernel_context('))
@@ -36,14 +36,16 @@ HELPER
     def test_backend_changes_only_at_a_pass_boundary_and_layout_is_opaque(self):
         source=(ROOT/'kernel/src/console/display/linear.rs').read_text()
         self.assertTrue('pub fn begin_pass(' in source,'linear backend is selected independently for each row')
-        functions=x86('\n'.join(item(source,m) for m in ('pub fn uses_gpu(','pub fn begin_pass(','pub fn layout('))).replace('super::super::raster','crate::raster')
+        functions=x86('\n'.join(item(source,m) for m in ('pub fn uses_gpu(','pub fn begin_pass(','fn gpu(','pub fn layout('))).replace('super::super::raster','crate::raster').replace('super::gpu_core','crate::gpu_core')
         kind=x86(item((ROOT/'kernel/src/console/display/mod.rs').read_text(),'pub fn kind('))
         run("""
 use std::sync::{OnceLock,atomic::{AtomicBool,Ordering}};
 static ADMITTED:AtomicBool=AtomicBool::new(false);
 mod gpu {pub fn display_active()->bool{crate::ADMITTED.load(crate::Ordering::Acquire)}pub mod console {pub fn active()->bool{false}}}
 mod raster {#[derive(Clone,Copy)]pub struct Font;impl Font{pub fn for_display(_:usize,_:usize)->Self{Self}}}
-#[derive(Clone,Copy)]struct Layout{width:usize,height:usize,stride_bytes:usize,bytes_per_pixel:usize,reserved:u8,bgr:bool,font:raster::Font}
+#[derive(Clone,Copy)]struct Layout{width:usize,height:usize,stride_bytes:usize,bytes_per_pixel:usize,reserved:u8,bgr:bool,font:raster::Font,limit:Option<(usize,usize)>,suite_panel:bool}
+mod gpu_core {pub struct GpuCore;impl GpuCore{pub fn new()->Option<Self>{Some(Self)}pub fn layout(&self)->crate::Layout{crate::Layout{width:16,..crate::FIRMWARE}}}}
+const FIRMWARE:Layout=Layout{width:1,height:1,stride_bytes:4,bytes_per_pixel:4,reserved:0,bgr:true,font:raster::Font,limit:None,suite_panel:false};
 struct Surface{width:usize,height:usize,pitch:usize}
 struct Linear{native:OnceLock<Surface>,gpu_active:AtomicBool,layout:Layout}
 impl Linear{FUNCTIONS}
@@ -51,12 +53,14 @@ enum Display{Linear(Linear)}
 impl Display{KIND}
 #[test]fn read_source_is_stable_until_the_next_pass(){
  let native=OnceLock::new();assert!(native.set(Surface{width:8,height:4,pitch:32}).is_ok());
- let l=Linear{native,gpu_active:AtomicBool::new(false),layout:Layout{width:1,height:1,stride_bytes:4,bytes_per_pixel:4,reserved:0,bgr:true,font:raster::Font}};
- assert!(!l.uses_gpu());ADMITTED.store(true,Ordering::Release);
+ let l=Linear{native,gpu_active:AtomicBool::new(false),layout:FIRMWARE};
+ assert!(!l.uses_gpu());
+ let layout=l.layout();assert_eq!((layout.width,layout.height,layout.stride_bytes,layout.bytes_per_pixel,layout.reserved,layout.bgr),(8,4,32,4,255,true));let _=(layout.font,layout.limit,layout.suite_panel);
+ ADMITTED.store(true,Ordering::Release);
  assert!(!l.uses_gpu(),"admission changed the source during a check");
  assert!(l.begin_pass());assert!(l.uses_gpu());assert!(!l.begin_pass());
  ADMITTED.store(false,Ordering::Release);assert!(l.uses_gpu(),"GPU loss resumed CPU BAR writes");
- let layout=l.layout();assert_eq!((layout.width,layout.height,layout.stride_bytes,layout.bytes_per_pixel,layout.reserved,layout.bgr),(8,4,32,4,255,true));let _=layout.font;
+ assert_eq!(l.layout().width,16,"rows go to the core and the layout is not the core's");
  assert_eq!(Display::Linear(l).kind(),"GPU core scanout target");
 }
 """.replace('FUNCTIONS',functions).replace('KIND',kind))

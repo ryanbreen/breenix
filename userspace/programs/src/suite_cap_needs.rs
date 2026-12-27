@@ -26,7 +26,7 @@ const CHOWN: u64 = 0;
 const SYS_ADMIN: u64 = 21;
 /// CAP_SYSLOG in the second word, and syslog(2)'s SYSLOG_ACTION_SIZE_UNREAD.
 const SYSLOG_HIGH: u32 = 1 << (34 - 32);
-const SIZE_UNREAD: u64 = 10;
+const SIZE_UNREAD: u64 = 9;
 /// The last capability.
 const LAST_CAP: u64 = 40;
 /// The two data words of a full set.

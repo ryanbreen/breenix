@@ -377,6 +377,14 @@ pub fn run_all_tests() -> u32 {
             return 1;
         }
     }
+    // The boot thread waits here for its test threads and lets no other thread have
+    // its CPU, so without a second one it would wait for them forever.
+    #[cfg(target_arch = "aarch64")]
+    if crate::arch_impl::aarch64::smp::cpus_online() < 2 {
+        SELECTION_REFUSED.store(true, Ordering::Release);
+        serial_println!("[BOOT_TESTS:FAIL:ONE_CPU] The boot tests need a second processor");
+        return 1;
+    }
     serial_println!("[STAGE:{}:ADVANCE]", TestStage::SerialBoot.name());
     #[cfg(not(target_arch = "aarch64"))]
     crate::task::strand_oracle::sample_now();
@@ -734,16 +742,15 @@ fn count_arch_filtered_tests(subsystem: &Subsystem) -> u32 {
 /// kernel built without it runs the registry as before.
 const SELECTION: Option<&str> = option_env!("BREENIX_BOOT_TESTS_ONLY");
 
-/// Set when the selection names a test this architecture does not register.
-/// The run has failed, and `selected` then answers false, so later stages
+/// Set when the selection names a test this architecture does not register, or
+/// ARM64 has one CPU. The run has failed, and `selected` then answers false, so later stages
 /// find no pending test and print no pass.
 static SELECTION_REFUSED: AtomicBool = AtomicBool::new(false);
 
 /// Whether registry test `name` is in this kernel's selection.
 fn selected(name: &str) -> bool {
-    SELECTION.is_none_or(|list| {
-        !SELECTION_REFUSED.load(Ordering::Acquire) && super::selection::selects(list, name)
-    })
+    !SELECTION_REFUSED.load(Ordering::Acquire)
+        && SELECTION.is_none_or(|list| super::selection::selects(list, name))
 }
 
 /// Whether a test named `name` is registered for this architecture.

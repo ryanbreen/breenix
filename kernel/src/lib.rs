@@ -528,10 +528,10 @@ pub fn arch_halt() {
 /// the lines that only name a primitive in prose.
 /// Counted: 25 of 25 call sites of this primitive, 24 of 24 call sites of
 /// `arch_halt`, the 2 call sites of the private halt primitive in
-/// `graphics/render_task.rs` (which bumps in the same shape), and the two
-/// loops that park on a raw `enable_and_hlt`/`wfi` of their own and call
+/// `graphics/render_task.rs` (which bumps in the same shape), and the
+/// loop that parks on a raw `enable_and_hlt`/`wfi` of its own and calls
 /// `per_cpu::note_wait_loop_park` directly -- `task/executor.rs`'s
-/// `sleep_if_idle` and `task/spawn.rs`'s `idle_thread_fn`.
+/// `sleep_if_idle`.
 /// NOT counted, in two families. First, the 6 idle and terminal halt loops
 /// that park on a raw `enable_and_hlt`: 5 in `main.rs` (three feature-gated
 /// test mains' idle loops, the boot thread's terminal loop, and that file's

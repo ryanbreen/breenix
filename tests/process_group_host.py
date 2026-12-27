@@ -387,6 +387,23 @@ PERMISSION
                 crate::credentials::ProcessCredentials::root();
             assert_eq!((setpriority(-20), nice()), (SyscallResult::Ok(0), -20));
         }
+        /// setpriority(2): a process of another user is refused with EPERM whatever its limit
+        /// is, and the caller's effective ID has to be the target's real or effective one.
+        #[test]
+        fn a_process_of_another_user_keeps_its_nice_value() {
+            for (caller, target, may) in [((5, 5), (1000, 1000), false), ((1000, 5), (1000, 1000), false),
+                ((5, 1000), (1000, 7), true), ((5, 1000), (7, 1000), true)] {
+                pair(crate::process::limits::NICE, u64::MAX, u64::MAX);
+                let mut state = crate::process::manager();
+                for (pid, (real, effective)) in [(10, caller), (20, target)] {
+                    let cred = &mut state.as_mut().unwrap().processes.live_row_mut(&ProcessId(pid)).unwrap().cred;
+                    (cred.uid, cred.euid) = (real, effective);
+                }
+                drop(state);
+                let (done, result) = if may { (SyscallResult::Ok(0), 5) } else { (SyscallResult::Err(1), 10) };
+                assert_eq!((super::priority::sys_setpriority(0, 20, 5), nice()), (done, result), "{caller:?} {target:?}");
+            }
+        }
         /// RLIMIT_RTPRIO of the thread that a call names bounds its real-time priority.
         #[test]
         fn the_targets_limit_bounds_its_real_time_priority() {
@@ -579,12 +596,13 @@ fn no_signal_for_a_parents_end_is_lost_without_memory() {
     };
     assert_eq!(child.take_parent_death(), None); // The lock of the shim takes memory once.
     REFUSED.set(true);
-    for (parent, signal) in [(10, 15), (11, 9), (12, 64), (13, 1), (14, 9)] {
+    // A real-time signal comes as often as it is owed, and a standard one once.
+    for (parent, signal) in [(10, 15), (11, 9), (12, 64), (13, 1), (14, 9), (15, 64), (16, 64)] {
         ends(parent, signal);
     }
-    let owed: [_; 5] = std::array::from_fn(|_| child.take_parent_death());
+    let owed: [_; 7] = std::array::from_fn(|_| child.take_parent_death());
     REFUSED.set(false);
-    assert_eq!(owed, [Some((15, 10, 5)), Some((1, 0, 0)), Some((9, 0, 0)), Some((64, 0, 0)), None]);
+    assert_eq!(owed, [Some((15, 10, 5)), Some((1, 0, 0)), Some((9, 0, 0)), Some((64, 0, 0)), Some((64, 0, 0)), Some((64, 0, 0)), None]);
     // With memory each has its parent again.
     ends(20, 9);
     ends(21, 9);

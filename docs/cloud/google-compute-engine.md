@@ -128,6 +128,8 @@ What was seen on December 26, 2026, with emulated processors:
 | Idle for 60 seconds | About 1% of the two processors |
 | 200 MB over SSH, legacy and modern | The same checksum, 41 seconds up, 13 to 15 seconds down |
 | Power cuts in the middle of writes | 1785 synced files (130 MB) intact each time, and both file systems clean, with up to 2870 blocks lost |
+| `sudo poweroff` | Both file systems are committed, and QEMU ends after 4 seconds |
+| `sudo reboot` | Refused, and the services come back: the firmware's tables name no reset register |
 
 QEMU shows that the kernel follows the standards. These need the real machine: which interface and which queue sizes
 its devices have, the clock that it shows to a guest, its firmware, its network's leases, and its speed.

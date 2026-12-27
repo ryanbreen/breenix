@@ -13,6 +13,15 @@ fn daemon_is_cpu_local_and_checks_pending_after_park_publication() {
     let park = kthread.split("pub fn kthread_park_if").nth(1).unwrap();
     assert!(park.find("parked.store(true").unwrap() < park.find("!should_park()").unwrap());
 }
+/// The boot thread keeps its CPU while it waits for the test threads.
+#[test]
+fn boot_tests_on_one_arm64_cpu_fail_before_they_wait() {
+    let source = include_str!("../kernel/src/test_framework/executor.rs");
+    let alone = source.find("cpus_online() < 2 {").unwrap();
+    assert!(source[alone..].split("return 1;").next().unwrap().contains("[BOOT_TESTS:FAIL:ONE_CPU]"));
+    assert!(alone < source.find("run_staged_tests(TestStage::SerialBoot)").unwrap());
+    assert!(include_str!("../scripts/run-arm64-qemu.sh").contains("-smp 4"));
+}
 #[test]
 fn oracle_requires_daemon_dispatch_and_guest_ticks() {
     let source = read("kernel/src/task/softirq_tests.rs");
@@ -23,6 +32,9 @@ fn oracle_requires_daemon_dispatch_and_guest_ticks() {
     assert!(source.contains("SOFTIRQ_DEFERRAL_ORACLE:"));
     assert!(source.contains("\"lost\""));
     assert!(source.contains("\"starved\""));
+    // One ARM64 CPU cannot run the probe while it waits, so there it does not wait.
+    let alone = source.split("cpus_online() > 1 {").nth(1).unwrap().split("while !GUEST_DONE").next().unwrap();
+    assert!(alone.split("} else {").nth(1).unwrap().contains("GUEST_DONE.store(true"));
     assert!(!source.contains("ksoftirqd should have processed deferred softirqs"));
 }
 #[test]
@@ -67,6 +79,10 @@ for ns in (0, 123, 14999999999):
     assert m.score(line(dispatches=0,iterations=10,verdict='starved',ns=ns))[0] == 1
 assert m.score(line(dispatches=0,iterations=10,verdict='starved',ns=15000000001))[0] == 2
 assert m.score(line(ticks=250,dispatches=0,verdict='starved'))[0] == 1
+alone = line(ticks=0,dispatches=0,iterations=0,verdict='one_cpu',ns=0)
+assert m.score(alone.replace('x86', 'aarch64'))[0] == 2
+assert m.score(alone)[0] == 1
+assert m.score(line(verdict='one_cpu').replace('x86', 'aarch64'))[0] == 1
 assert m.score('')[0] == 1
 assert m.score(line()+'\n'+line())[0] == 1
 "#]).status().unwrap();

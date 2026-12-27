@@ -773,6 +773,81 @@ fn the_fadt_gives_its_pm_timer_reset_register_and_boot_flags() {
     assert!(fadt.hardware_reduced());
 }
 
+/// A FADT whose DSDT holds `aml`, with PM1a at 0x604 and PM1b at 0x704, and an
+/// ACPI_ENABLE of 2 for port 0xb2.
+fn soft_off_image(length: u32, flags: u32, aml: &[u8]) -> Image {
+    const DSDT: u64 = IMAGE_BASE + 0x0800;
+    let mut image = fadt_image(length, 0x608, flags, 0, 0);
+    image.put_u32(FADT + 40, DSDT as u32);
+    image.put_u32(FADT + 48, 0xb2);
+    image.put(FADT + 52, &[2]);
+    image.put_u32(FADT + 64, 0x604);
+    image.put_u32(FADT + 68, 0x704);
+    image.seal(FADT, length, FADT + 9);
+    let size = 36 + aml.len() as u32;
+    put_sdt_header(&mut image, DSDT, b"DSDT", size);
+    image.put(DSDT + 36, aml);
+    image.seal(DSDT, size, DSDT + 9);
+    image
+}
+
+#[test]
+fn the_soft_off_sleep_type_comes_from_the_dsdt() {
+    let read = |length, flags, aml: &[u8]| {
+        let image = soft_off_image(length, flags, aml);
+        acpi::read_soft_off(Some(RSDP), image.physical_memory_offset())
+    };
+    let types = |aml: &[u8]| read(276, 0, aml).map(|off| off.sleep_type);
+    // A use of the name first, then the package as two compilers write it.
+    let short = b"\x70_S5_\x60\x08_S5_\x12\x06\x04\x00\x01\x00\x00";
+    let long = b"\x08\\_S5_\x12\x48\x00\x04\x0a\x05\x0a\x07\x00\x00";
+    assert_eq!(types(short), Some([0, 1]));
+    assert_eq!(types(long), Some([5, 7]));
+    for length in [116, 276] {
+        let off = read(length, 0, short).unwrap();
+        assert_eq!((off.control, off.enable), ([Some(0x604), Some(0x704)], Some((0xb2, 2))), "{length}");
+    }
+    assert_eq!(read(276, 1 << 20, short), None, "no fixed hardware");
+    // No package, one that ends early, one element, a sleep type of more than three bits,
+    // and a method instead of a name.
+    for aml in [&b"\x08_S4_\x12\x06\x04\x05\x05\x00\x00"[..], &short[..13], b"\x08_S5_\x12\x03\x01\x05\x00",
+        b"\x08_S5_\x12\x06\x04\x0a\x08\x00\x00", b"\x14\x08_S5_\x00\xa4\x00"] {
+        assert_eq!(types(aml), None, "{aml:x?}");
+    }
+    let mut image = soft_off_image(276, 0, short);
+    // The extended block wins, and one outside I/O space is not used.
+    for (space, expected) in [(1, Some([Some(0xb004), Some(0x704)])), (0, None)] {
+        image.put(FADT + 172, &[space, 16, 0, 2]);
+        image.put_u64(FADT + 176, 0xb004);
+        image.seal(FADT, 276, FADT + 9);
+        let off = acpi::read_soft_off(Some(RSDP), image.physical_memory_offset());
+        assert_eq!(off.map(|off| off.control), expected);
+    }
+}
+
+/// The machine is asked for its PM1 registers once, and only one that gives them over is
+/// turned off: the kernel asks before its file systems are read-only.
+#[test]
+fn the_firmware_gives_the_pm1_registers_over_or_the_machine_stays_on() {
+    // The PM1 port that shows SCI_EN after so many reads, and what is written.
+    let take = |enable, shown: Option<(u16, u32)>| {
+        let off = acpi::SoftOff { control: [Some(0x604), Some(0x704)], sleep_type: [5, 5], enable };
+        let (mut reads, mut asked) = (0, None);
+        let ours = off.take_over(|port| {
+            reads += 1;
+            u16::from(shown.is_some_and(|(at, after)| port == at && reads > after))
+        }, |command, value| asked = Some((command, value)));
+        (ours, asked)
+    };
+    let enable = Some((0xb2, 2));
+    for port in [0x604, 0x704] {
+        assert_eq!(take(enable, Some((port, 0))), (true, None), "its own from the start");
+        assert_eq!(take(enable, Some((port, 100))), (true, enable));
+    }
+    assert_eq!(take(enable, None), (false, enable), "no answer");
+    assert_eq!(take(None, None), (false, None), "nobody to ask");
+}
+
 #[test]
 fn a_fadt_too_short_or_with_a_bad_checksum_is_refused() {
     assert_eq!(fadt_of(&fadt_image(115, 0x608, 0, 0, 0)), None, "shorter than ACPI 1.0");

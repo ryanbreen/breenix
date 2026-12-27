@@ -168,11 +168,11 @@ pub(crate) fn resize(request: super::requests::Consize) -> Result<i32, i32> {
 
 /// Give the suite's status panel the rows at the bottom of the screen: the boot runs a
 /// suite. The splash may still be up. The renderer takes the new grid at its first pass
-/// after it, so the splash keeps the canvas.
-pub(super) fn reserve_suite_panel() -> Result<(), i64> {
+/// after it, so the splash keeps the canvas. Without `runs` the rows are the terminals' again.
+pub(super) fn reserve_suite_panel(runs: bool) -> Result<(), i64> {
     let _writer = Writer::acquire()?;
     let mut layout = layout()?;
-    layout.suite_panel = true;
+    layout.suite_panel = runs;
     apply(layout, None, || Ok(None))
 }
 

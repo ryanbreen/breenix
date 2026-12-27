@@ -987,8 +987,11 @@ impl<const N: usize> Boxes<N> {
     fn iter(&self) -> impl Iterator<Item = [u32; 4]> + '_ {
         self.at[..self.len].iter().copied()
     }
+    fn has_room(&self) -> bool {
+        self.len < N
+    }
     fn push(&mut self, value: [u32; 4]) -> bool {
-        let room = self.len < N;
+        let room = self.has_room();
         if room {
             self.at[self.len] = value;
             self.len += 1;
@@ -1063,6 +1066,8 @@ fn stage(words: &(impl Words + ?Sized), mut at: usize, b: &impl Bindings, handle
             }
             gpu_abi::draw::COMMAND => {
                 if let Some(r) = drawn_box(words, at, b, target, scissor) {
+                    // Before its copy is taken, or it would be made again with the next ones.
+                    if !drawn.has_room() { break; }
                     if gpu_abi::draw::blended(words.word(at + 2)) {
                         if drawn.iter().any(|d| meets(d, r)) || !copies.join(r, between) { break; }
                     }

@@ -4,7 +4,8 @@
 //!
 //! Scope, stated so the boundary is not inferred from the name: this module
 //! READS fixed tables and reports what they say. It programs no APIC
-//! register, starts no processor, installs no mapping, and interprets no AML.
+//! register, starts no processor, installs no mapping, and interprets no AML: of
+//! the DSDT it reads the constant package `_S5_` alone (`read_soft_off`).
 //! It supplies processor enumeration and interrupt topology to `smp` and `irq`,
 //! the console UART to `serial` (`read_spcr_port`), and the root table's
 //! census and the FADT to `platform`.
@@ -375,6 +376,10 @@ impl PhysReader {
         if length == 0 || length > MAX_TABLE_LENGTH {
             return None;
         }
+        self.sums_to_zero(phys, length)
+    }
+
+    fn sums_to_zero(&self, phys: u64, length: u32) -> Option<bool> {
         let mut sum: u8 = 0;
         for index in 0..u64::from(length) {
             sum = sum.wrapping_add(self.u8_at(phys + index)?);
@@ -954,6 +959,117 @@ pub fn read_fadt(rsdp_phys: Option<u64>, physical_memory_offset: u64) -> Option<
         ]),
         flags,
     })
+}
+
+/// What turns the machine off: the PM1 control ports, the sleep type that the
+/// firmware's `_S5_` names for each, and the port and value that hand the PM1
+/// registers to the operating system, where they are not its own from the start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SoftOff {
+    pub control: [Option<u16>; 2],
+    pub sleep_type: [u8; 2],
+    pub enable: Option<(u16, u8)>,
+}
+
+impl SoftOff {
+    /// Whether the PM1 registers are the operating system's, so that they turn the
+    /// machine off. While SCI_EN is clear they are the firmware's (ACPI 6.5, 4.8.3.2.1),
+    /// which is then asked for them through `ask`, once, and has a second or so to answer:
+    /// each `read` of a port is a bus cycle of about a microsecond. SCI_EN can be in
+    /// either register of the two.
+    pub fn take_over(&self, mut read: impl FnMut(u16) -> u16, ask: impl FnOnce(u16, u8)) -> bool {
+        const SCI_EN: u16 = 1;
+        let mut ours = || self.control.iter().flatten().any(|&port| read(port) & SCI_EN != 0);
+        if ours() {
+            return true;
+        }
+        let Some((command, value)) = self.enable else { return false };
+        ask(command, value);
+        (0..1_000_000).any(|_| ours())
+    }
+}
+
+const FADT_DSDT: u64 = 40;
+const FADT_SMI_CMD: u64 = 48;
+const FADT_ACPI_ENABLE: u64 = 52;
+/// `PM1a_CNT_BLK`, then `PM1b_CNT_BLK`.
+const FADT_PM1_CNT_BLK: u64 = 64;
+const FADT_X_DSDT: u64 = 140;
+const FADT_X_PM1_CNT_BLK: u64 = 172;
+
+/// Longest DSDT that is searched. A server's is a few hundred KiB.
+const MAX_DSDT_LENGTH: u32 = 1024 * 1024;
+
+/// Find how this machine is turned off (ACPI 6.5, 4.8.3.2 and 7.4.2); no value for
+/// hardware-reduced ACPI, for PM1 registers outside I/O space, and for a DSDT
+/// without a constant `_S5_`.
+pub fn read_soft_off(rsdp_phys: Option<u64>, physical_memory_offset: u64) -> Option<SoftOff> {
+    if read_fadt(rsdp_phys, physical_memory_offset)?.hardware_reduced() {
+        return None;
+    }
+    let reader = PhysReader::new(physical_memory_offset);
+    let (table, length) = find_table(&reader, rsdp_phys?, b"FACP")?;
+    let extended = |at: u64, size: u64| at + size <= u64::from(length);
+    let mut control = [None; 2];
+    for (index, port) in (0..).zip(&mut control) {
+        let at = FADT_X_PM1_CNT_BLK + 12 * index;
+        let register = if extended(at, 12) { Some(generic_address(&reader, table + at)?) } else { None };
+        let address = match register.filter(|gas| gas.address != 0) {
+            Some(gas) if gas.space != 1 => return None,
+            Some(gas) => gas.address,
+            None => u64::from(reader.u32_at(table + FADT_PM1_CNT_BLK + 4 * index)?),
+        };
+        *port = Some(u16::try_from(address).ok()?).filter(|&port| port != 0);
+    }
+    control[0]?;
+    let wide = if extended(FADT_X_DSDT, 8) { reader.u64_at(table + FADT_X_DSDT)? } else { 0 };
+    let dsdt = if wide != 0 { wide } else { u64::from(reader.u32_at(table + FADT_DSDT)?) };
+    let size = reader.u32_at(dsdt + 4)?;
+    if !reader.signature_is(dsdt, b"DSDT")?
+        || !(SDT_HEADER_LENGTH..=MAX_DSDT_LENGTH).contains(&size)
+        || !reader.sums_to_zero(dsdt, size)?
+    {
+        return None;
+    }
+    let byte = |at: u32| if at < size { reader.u8_at(dsdt + u64::from(at)) } else { None };
+    let sleep_type = (SDT_HEADER_LENGTH..size).find_map(|at| soft_off_types(&byte, at))?;
+    let command = u16::try_from(reader.u32_at(table + FADT_SMI_CMD)?).ok()?;
+    let value = reader.u8_at(table + FADT_ACPI_ENABLE)?;
+    let enable = (command != 0 && value != 0).then_some((command, value));
+    Some(SoftOff { control, sleep_type, enable })
+}
+
+/// The first two numbers of `Name (_S5_, Package () {...})`, when its bytes start at
+/// `at` (ACPI 6.5, 20.2): NameOp, the name with or without the root's prefix, PackageOp,
+/// the package's length and count, and its elements.
+fn soft_off_types(byte: &impl Fn(u32) -> Option<u8>, mut at: u32) -> Option<[u8; 2]> {
+    let mut next = || {
+        at += 1;
+        byte(at - 1)
+    };
+    if next()? != 0x08 {
+        return None;
+    }
+    let mut first = next()?;
+    if first == b'\\' {
+        first = next()?;
+    }
+    if [first, next()?, next()?, next()?] != *b"_S5_" || next()? != 0x12 {
+        return None;
+    }
+    // The two high bits of a package's length say how many bytes of it follow.
+    for _ in 0..next()? >> 6 {
+        next()?;
+    }
+    if next()? < 2 {
+        return None;
+    }
+    let mut number = || match next()? {
+        small @ 0..=1 => Some(small),
+        0x0a => next().filter(|&kind| kind < 8),
+        _ => None,
+    };
+    Some([number()?, number()?])
 }
 
 // The delivery stub and installed manager preserve UEFI's SMBIOS pointer in a

@@ -56,6 +56,10 @@ pub const HDR_CTX: usize = 16;
 pub const CAPSET_VIRGL: u32 = 1;
 pub const CAPSET_VIRGL2: u32 = 2;
 
+/// The most entries one RESOURCE_ATTACH_BACKING may have. Section 5.7.6.8 gives no limit, and
+/// QEMU's card answers a command with more with an error (seen in runs, #4635).
+pub const MAX_BACKING_ENTRIES: usize = 16_384;
+
 /// `virtio_gpu_resp_display_info` (section 5.7.6.8): 16 entries of `{ rect, enabled,
 /// flags }` after the header.
 pub const MAX_SCANOUTS: usize = 16;

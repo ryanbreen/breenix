@@ -716,13 +716,15 @@ fn a_machine_alone_on_its_network_reaches_all_through_the_gateway() {
     let gateway = config.route([192, 0, 2, 1]).unwrap();
     assert!(gateway.on_link());
     assert_eq!((gateway.next_hop([192, 0, 2, 1]), gateway.source), ([192, 0, 2, 1], ADDRESS));
-    // The last of the routes has a destination with bits past its prefix, which
-    // leaves it out.
-    for far in [[203, 0, 113, 9], [192, 0, 2, 2], [198, 51, 1, 1]] {
+    for far in [[203, 0, 113, 9], [192, 0, 2, 2], [198, 64, 1, 1]] {
         let hop = config.route(far).unwrap();
         assert_eq!((hop.next_hop(far), hop.source), ([192, 0, 2, 1], ADDRESS), "{far:?}");
     }
-    assert_eq!(config.route([10, 9, 8, 7]).unwrap().next_hop([10, 9, 8, 7]), [192, 0, 2, 3]);
+    // The last of the routes, 198.51.0.0/12, has bits past its prefix. RFC 3442 has the
+    // client clear them, so it is the one to 198.48.0.0/12.
+    for near in [[10, 9, 8, 7], [198, 51, 1, 1], [198, 48, 0, 1], [198, 63, 255, 254]] {
+        assert_eq!(config.route(near).unwrap().next_hop(near), [192, 0, 2, 3], "{near:?}");
+    }
     assert!(!config.is_broadcast([192, 0, 2, 255]) && !config.is_broadcast(ADDRESS));
     {
         // RFC 3442: the classless routes are asked for ahead of the router.
@@ -736,7 +738,7 @@ fn a_machine_alone_on_its_network_reaches_all_through_the_gateway() {
     // A link that goes and comes back brings the same routes.
     let mut table = INTERFACES.lock().unwrap();
     let before = table.routes().to_vec();
-    assert_eq!(before.len(), 3);
+    assert_eq!(before.len(), 4);
     let eth0 = interface::name("eth0");
     table.set_up(&eth0, false).unwrap();
     assert!(table.routes().is_empty());

@@ -745,7 +745,7 @@ impl Channel {
     pub(super) fn poll_command(&self, request: &[u8], data: &mut [u8]) -> Result<Verdict, &'static str> {
         let kind = if data.is_empty() { request_type::FLUSH } else { request_type::IN };
         let slot = self.with_engine(|engine| {
-            let slot = engine.reserve(self.next_completion_token()).ok_or(WEDGED_ERROR)?;
+            let slot = BlkQueue::reserve(engine, self.next_completion_token()).ok_or(WEDGED_ERROR)?;
             engine
                 .submit_command(&mut DirectMap, slot, kind, request, ANSWER_BYTES as u32, None, data.len())
                 .map_err(|_| "a SCSI request does not fit its chain")?;
