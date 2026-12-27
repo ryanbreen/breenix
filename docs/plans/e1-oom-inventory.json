@@ -4957,6 +4957,30 @@
    "reason": "The insert is a PageTableFlags bit operation and allocates nothing."
   },
   {
+   "file": "kernel/src/net/dhcp6.rs",
+   "owner": "E1-16",
+   "error": "none",
+   "rollback": "none",
+   "functions": [
+    "Client::message",
+    "Message::new",
+    "Message::option"
+   ],
+   "status": "converted",
+   "reason": "No heap allocation: Message::push copies into the message's own array, which has room for the longest message made here."
+  },
+  {
+   "file": "kernel/src/net/domain.rs",
+   "owner": "E1-16",
+   "error": "none",
+   "rollback": "none",
+   "functions": [
+    "Domain::split"
+   ],
+   "status": "converted",
+   "reason": "No heap allocation: Domain::push copies into the name's own array and refuses a longer one."
+  },
+  {
    "file": "kernel/src/net/ethernet.rs",
    "owner": "E1-16",
    "error": "ENOBUFS at IP output",
@@ -4995,10 +5019,11 @@
    "error": "an echo reply lost, as on a wire",
    "rollback": "Reserve the whole reply before any of it is written",
    "functions": [
-    "answer_echo"
+    "answer_echo",
+    "search"
    ],
    "status": "converted",
-   "reason": "try_reserve_exact secures the request's bytes, which the reply copies."
+   "reason": "try_reserve_exact secures the request's bytes, which the reply copies. The caller reserves SEARCH_LINE and a newline before it takes neighbor discovery's lock, and search adds no more than that."
   },
   {
    "file": "kernel/src/net/inet6.rs",
@@ -5102,6 +5127,17 @@
    ],
    "status": "converted",
    "reason": "The first call that adds slots reserves the full N entries. Each later push is bounded by the target, which never exceeds N."
+  },
+  {
+   "file": "kernel/src/net/rtnetlink.rs",
+   "owner": "E1-16",
+   "error": "ENOBUFS",
+   "rollback": "discard the unpublished list",
+   "functions": [
+    "everything"
+   ],
+   "status": "converted",
+   "reason": "Each push follows a try_reserve of one row, and the first refusal ends the pushes."
   },
   {
    "file": "kernel/src/net/socket_rows.rs",
@@ -5495,15 +5531,28 @@
     "ErrorQueue::push",
     "ErrorQueue::take",
     "PacketQueue::push_back",
+    "PacketQueue::push_path",
+    "PacketQueue::take",
     "Report::tell",
+    "Wants::tell",
     "_::tell_pktinfo",
     "_::tell_ttl",
-    "Wants::tell",
     "copy",
     "give"
    ],
    "status": "converted",
-   "reason": "copy and give reserve exactly what they extend by, and both queues reserve a slot before push_back. ErrorQueue::take, Wants::tell, tell_pktinfo, and tell_ttl push to ControlList, a fixed array, and Report::tell calls ErrorQueue::push."
+   "reason": "copy and give reserve exactly what they extend by, and both queues reserve a slot before push_back. ErrorQueue::take, Wants::tell, tell_pktinfo, and tell_ttl push to ControlList, a fixed array, and Report::tell calls ErrorQueue::push. push_path reserves one entry before the push. take pushes into the message's fixed control list."
+  },
+  {
+   "file": "kernel/src/socket/groups6.rs",
+   "owner": "E1-16",
+   "error": "ENOBUFS",
+   "rollback": "before the host joins the group",
+   "functions": [
+    "Groups6::join"
+   ],
+   "status": "converted",
+   "reason": "One entry is reserved before the group is joined and pushed."
   },
   {
    "file": "kernel/src/socket/icmp.rs",
@@ -5513,11 +5562,12 @@
    "functions": [
     "IcmpSock::echo_request",
     "Watchers::deliver",
+    "Watchers::in_registry",
     "Watchers::of",
     "enter"
    ],
    "status": "converted",
-   "reason": "enter reserves its slot before the push, echo_request its exact length before the extend, and Watchers::of the exact count before it clones the weak references. Watchers::deliver calls PacketQueue::push_back, which reserves."
+   "reason": "enter reserves its slot before the push, echo_request its exact length before the extend, and Watchers::of the exact count before it clones the weak references. Watchers::deliver calls PacketQueue::push_back, which reserves. The list is reserved exactly before the extend; without memory the sockets miss the message."
   },
   {
    "file": "kernel/src/socket/icmp6.rs",
@@ -5526,10 +5576,11 @@
    "rollback": "Reserve the request before IP output",
    "functions": [
     "Icmp6Sock::sendmsg",
-    "Watchers::deliver"
+    "Watchers::deliver",
+    "copy"
    ],
    "status": "converted",
-   "reason": "try_reserve_exact secures the request the extend copies. Watchers::deliver calls PacketQueue::push_back, which reserves."
+   "reason": "try_reserve_exact secures the request the extend copies. Watchers::deliver calls PacketQueue::push_back, which reserves. The message is reserved exactly before the copy."
   },
   {
    "file": "kernel/src/socket/object.rs",
@@ -5555,6 +5606,18 @@
    ],
    "status": "converted",
    "reason": "#3891: Socket::new prunes dead entries and reserves one slot when the Unix registry is full before pushing the new socket's Weak; unix_sockets reserves exactly the registry's length before extend clones it."
+  },
+  {
+   "file": "kernel/src/socket/paths6.rs",
+   "owner": "E1-16",
+   "error": "ENOBUFS",
+   "rollback": "before the option is set; without memory for the list the sockets miss the report",
+   "functions": [
+    "follow",
+    "tell"
+   ],
+   "status": "converted",
+   "reason": "One entry is reserved before the push, and the list is reserved exactly before the extend."
   },
   {
    "file": "kernel/src/socket/tcp.rs",
@@ -7450,11 +7513,14 @@
    "error": "ENOBUFS on send; ENOMEM on receive",
    "rollback": "before the answers are queued, or one is taken from the queue",
    "functions": [
+    "Listeners::now",
+    "Listeners::tell",
     "NetlinkSock::queue",
-    "NetlinkSock::recvmsg"
+    "NetlinkSock::recvmsg",
+    "open"
    ],
    "status": "converted",
-   "reason": "try_reserve secures the entries, or the bytes to copy, before the extend."
+   "reason": "try_reserve secures the entries, or the bytes to copy, before the extend. The registry entry, the list of listeners, and each copy of a notice are reserved before the push or extend."
   },
   {
    "file": "kernel/src/socket/packet.rs",
