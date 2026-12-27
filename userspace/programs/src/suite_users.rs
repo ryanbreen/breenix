@@ -190,6 +190,8 @@ static SUITE: Suite = suite(
             case("seccomp-refusals", "Invalid seccomp programs are refused (EINVAL, EFAULT), a thread's filters are bounded (ENOMEM), and strict mode, notification sizes, and five filter flags (EINVAL) and four actions (EOPNOTSUPP) are stubs", suite_seccomp::refusals),
             case("proc-fd-other", "Refuse descriptor and private process access across users", proc_fd_other),
             case("proc-environ-other", "Refuse another user’s initial environment", proc_environ_other),
+            case("proc-dumpable", "PR_SET_DUMPABLE closes a user's own process to that user: its /proc files belong to root, the private ones are refused (EACCES), and a child inherits the setting", proc_dumpable),
+            case("proc-title", "A program finds its arguments through /proc/self/stat, and the title it writes over them and the environment is its cmdline, while another user sees no address", proc_title),
             case("proc-exe-other-eacces", "A user cannot read another user's /proc/<pid>/exe (EACCES) and may read their own", proc_exe_other),
             case("kernel-output-other-eacces", "A user cannot read another user's thread kernel_output (EACCES) and may read their own", kernel_output_other),
             case("kmsg-user-eacces", "/proc/kmsg is root's alone (EACCES)", kmsg_user),
@@ -1606,6 +1608,72 @@ fn proc_environ_other() -> CaseResult {
         refused(&path, try_open(&path, O_RDONLY), EACCES)?;
         ok("own initial environment", try_open("/proc/self/environ", O_RDONLY)).map(|_| ())
     })
+}
+
+/// prctl(2)'s "dumpable": a user may look into their own processes, but not into
+/// one that asked not to be looked into, whose files are root's meanwhile.
+fn proc_dumpable() -> CaseResult {
+    use libbreenix::syscall::nr::PRCTL;
+    const EINVAL: i64 = 22;
+    const GET: u64 = 3;
+    const SET: u64 = 4;
+    const PRIVATE: [&str; 9] = ["environ", "maps", "smaps", "io", "fd", "fdinfo", "exe", "cwd", "root"];
+    as_user(B, || {
+        let get = || sc(PRCTL, &[GET]);
+        want(get() == 0, "a change of effective IDs leaves the process dumpable")?;
+        for value in [2, u64::MAX, 1 << 32] {
+            refused("PR_SET_DUMPABLE of another value", sc(PRCTL, &[SET, value]), EINVAL)?;
+        }
+        for (value, owner) in [(1, B.uid), (0, 0)] {
+            ok("PR_SET_DUMPABLE", sc(PRCTL, &[SET, value]))?;
+            want(get() == value as i64, "PR_GET_DUMPABLE does not read back what was set")?;
+            // The child has its parent's setting.
+            let (target, _) = Holder::start_with(None, || Ok(String::new())).map_err(|e| match e {
+                CaseError::Fail(m) | CaseError::Skip(m) => m,
+            })?;
+            for leaf in PRIVATE {
+                let path = format!("/proc/{}/{leaf}", target.pid);
+                let opened = try_open(&path, O_RDONLY);
+                if value == 1 { ok(&path, opened).map(|_| ())? } else { refused(&path, opened, EACCES)? }
+            }
+            for (leaf, uid) in [("status", owner), ("stat", owner), ("environ", owner), ("", B.uid), ("fdinfo", B.uid)] {
+                let path = format!("/proc/{}/{leaf}", target.pid);
+                want(stat(&path)?.st_uid == uid, format!("{path} belongs to another user than {uid}"))?;
+            }
+            for leaf in ["status", "stat", "cmdline", "comm"] {
+                let path = format!("/proc/{}/{leaf}", target.pid);
+                ok(&path, try_open(&path, O_RDONLY))?;
+            }
+        }
+        Ok(())
+    })
+}
+
+/// Where /proc/<pid>/stat says the arguments and the environment start and end.
+fn string_fields(pid: &str) -> Result<[usize; 4], String> {
+    let line = std::fs::read_to_string(format!("/proc/{pid}/stat")).map_err(|e| format!("reading stat failed: {e}"))?;
+    let fields: Vec<usize> = line.rsplit(')').next().unwrap_or("").split_whitespace().skip(45).take(4).filter_map(|f| f.parse().ok()).collect();
+    fields.try_into().map_err(|_| format!("no fields 48 to 51 in {line}"))
+}
+
+/// A program shows a title by writing over its arguments, which /proc tells it
+/// the place of, and over the environment behind them when the title is longer.
+fn proc_title() -> CaseResult {
+    let (target, title) = Holder::start_with(None, || {
+        let [start, end, more, last] = string_fields("self")?;
+        want(start != 0 && start < end && end == more && more <= last, format!("the areas are {start:#x} {end:#x} {more:#x} {last:#x}"))?;
+        let len = end - start + (last - more).min(8);
+        // SAFETY: the kernel put these strings on this process's own stack, and
+        // the child reads none of them again.
+        let strings = unsafe { std::slice::from_raw_parts_mut(start as *mut u8, len) };
+        strings.fill(b't');
+        strings[len - 1] = 0;
+        Ok("t".repeat(len - 1))
+    })?;
+    let shown = std::fs::read(format!("/proc/{}/cmdline", target.pid)).map_err(|e| format!("reading cmdline failed: {e}"))?;
+    check(shown == [title.as_bytes(), &[0]].concat(), &format!("cmdline is {:?}, not the title {title:?}", String::from_utf8_lossy(&shown)))?;
+    let pid = target.pid.to_string();
+    as_user(A, || want(string_fields(&pid)? == [0; 4], "another user sees where the strings are"))
 }
 
 fn proc_exe_other() -> CaseResult {

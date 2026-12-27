@@ -59,6 +59,7 @@ const MSG_CTRUNC: u32 = 0x8;
 const MSG_DONTWAIT: u32 = 0x40;
 const MSG_WAITALL: u32 = 0x100;
 const MSG_NOSIGNAL: u32 = 0x4000;
+const MSG_FASTOPEN: u32 = 0x2000_0000;
 const MSG_CMSG_CLOEXEC: u32 = 0x4000_0000;
 
 const SOL_SOCKET: i32 = 1;
@@ -634,6 +635,10 @@ fn send_all(
 ) -> Result<usize, i32> {
     if let SocketProto::Tcp(tcp) = &sk.proto {
         discard_rights(control()?.rights);
+        // tcp(7): Fast Open is off (`socket::opts::TCP_FASTOPEN`).
+        if flags & MSG_FASTOPEN != 0 {
+            return Err(EOPNOTSUPP);
+        }
         let pending = sk.common.take_error();
         let result = if pending == 0 {
             tcp.send_user(sk, len, flags, nonblock, fill)
@@ -781,6 +786,16 @@ pub(crate) fn socket_write(sk: &Arc<Socket>, data: &[u8], nonblock: bool) -> Sys
         })
         .map(|n| n as u64),
     )
+}
+
+/// A write of `len` bytes that `fill(offset, piece)` provides (sendfile).
+pub(super) fn socket_send_from(
+    sk: &Arc<Socket>,
+    len: usize,
+    nonblock: bool,
+    fill: impl FnMut(usize, &mut [u8]) -> Result<(), i32>,
+) -> Result<usize, i32> {
+    send_all(sk, len, 0, nonblock, None, || Ok(SendControl::default()), fill)
 }
 
 /// write(2) on a TCP socket, before creating a generic descriptor snapshot.

@@ -41,6 +41,10 @@ const EPOLLHUP: u32 = 0x010;
 const EPOLLRDHUP: u32 = 0x2000;
 /// The events a change of a file's receive side can bring.
 const READ_EVENTS: u32 = EPOLLIN | EPOLLPRI | EPOLLRDHUP;
+/// epoll_ctl(2): of the epoll instances that watch one socket with this, a
+/// change wakes one, not all.
+const EPOLLEXCLUSIVE: u32 = 1 << 28;
+const EPOLLWAKEUP: u32 = 1 << 29;
 const EPOLLONESHOT: u32 = 1 << 30;
 const EPOLLET: u32 = 1 << 31;
 
@@ -121,6 +125,14 @@ impl Interest {
 
 /// What a look at an interest found: the ready events, and for EPOLLET the
 /// change counts they were read after, if the file keeps any.
+/// epoll_ctl(2), EINVAL: "EPOLLEXCLUSIVE was specified in op.events and the
+/// target file descriptor fd refers to an epoll instance", an event that may
+/// not go with it, or it in an EPOLL_CTL_MOD.
+fn exclusive_allowed(op: i32, events: u32, nested: bool) -> bool {
+    const WITH: u32 = EPOLLIN | EPOLLOUT | EPOLLERR | EPOLLHUP | EPOLLWAKEUP | EPOLLET | EPOLLEXCLUSIVE;
+    events & EPOLLEXCLUSIVE == 0 || op == EPOLL_CTL_ADD && !nested && events & !WITH == 0
+}
+
 struct Found {
     ready: u32,
     changes: Option<(u64, u64)>,
@@ -323,6 +335,9 @@ impl EpollInstance {
                 interests.prune();
                 let gen = interests.next_gen();
                 let at = interests.find(fd, file).ok_or(errno::ENOENT)?;
+                if interests.entries[at].events & EPOLLEXCLUSIVE != 0 {
+                    return Err(errno::EINVAL);
+                }
                 let entry = interests.entries.remove(at);
                 // Modifying an interest re-arms it, one-shot or edge-triggered.
                 super::staging::push_reserved(&mut interests.entries, Interest {
@@ -585,6 +600,9 @@ pub fn sys_epoll_ctl(epfd: i32, op: i32, fd: i32, event_ptr: u64) -> SyscallResu
         } else {
             (0, 0)
         };
+        if !exclusive_allowed(op, events, matches!(file.kind, FdKind::Epoll(_))) {
+            return Err(errno::EINVAL);
+        }
         match &file.kind {
             FdKind::Epoll(inner) => epoll.ctl_nested(op, fd, &file, inner, events, data)?,
             _ => epoll.ctl(op, fd, &file, events, data)?,
@@ -676,7 +694,7 @@ fn wait(epfd: i32, events_ptr: u64, maxevents: i32, timeout: i32) -> Result<u64,
         waits.watch_queue(epoll.waiters.clone()).map_err(|e| e as i32)?;
         for interest in interests.iter().filter(|interest| !interest.disabled) {
             if let Some(file) = interest.file.view() {
-                waits.watch(&file, interest.wanted()).map_err(|e| e as i32)?;
+                waits.watch(&file, interest.wanted(), interest.events & EPOLLEXCLUSIVE != 0).map_err(|e| e as i32)?;
             }
         }
         let ready = || {

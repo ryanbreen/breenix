@@ -585,6 +585,14 @@
           "title": "Refuse another user’s initial environment"
         },
         {
+          "id": "proc-dumpable",
+          "title": "PR_SET_DUMPABLE closes a user's own process to that user: its /proc files belong to root, the private ones are refused (EACCES), and a child inherits the setting"
+        },
+        {
+          "id": "proc-title",
+          "title": "A program finds its arguments through /proc/self/stat, and the title it writes over them and the environment is its cmdline, while another user sees no address"
+        },
+        {
           "id": "proc-exe-other-eacces",
           "title": "A user cannot read another user's /proc/<pid>/exe (EACCES) and may read their own"
         },

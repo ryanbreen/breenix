@@ -33,6 +33,8 @@ enum Source {
     PipeReader(Arc<spin::Mutex<PipeBuffer>>),
     /// A socket whose protocol publishes through `notify`.
     Socket(Weak<Socket>),
+    /// Such a socket, a change of which wakes one of these waits, not all.
+    Exclusive(Weak<Socket>),
     /// A wait queue: a pipe's writers, an epoll instance's waiters.
     Queue(Arc<WaitQueue>),
 }
@@ -60,8 +62,9 @@ impl WaitSet {
         Ok(())
     }
 
-    /// Sleep on what wakes `entry` for `wanted` (poll events).
-    pub(super) fn watch(&mut self, entry: &FileDescriptor, wanted: i16) -> Result<(), u64> {
+    /// Sleep on what wakes `entry` for `wanted` (poll events). `exclusive`
+    /// counts for a socket: a change of another file wakes every wait.
+    pub(super) fn watch(&mut self, entry: &FileDescriptor, wanted: i16, exclusive: bool) -> Result<(), u64> {
         let mut watched = false;
         if wanted & (events::POLLIN | events::POLLPRI | events::POLLRDHUP) != 0 {
             match &entry.kind {
@@ -97,7 +100,8 @@ impl WaitSet {
             // A socket whose protocol publishes through notify() wakes the
             // wait; one that still wakes by thread id keeps the rescan.
             FdKind::Socket(socket) if socket.notifies() => {
-                self.add(Source::Socket(Arc::downgrade(socket)))?;
+                let weak = Arc::downgrade(socket);
+                self.add(if exclusive { Source::Exclusive(weak) } else { Source::Socket(weak) })?;
             }
             _ if watched => {}
             _ => self.notified = false,
@@ -118,6 +122,7 @@ impl WaitSet {
             all &= match source {
                 Source::PipeReader(pipe) => pipe.lock().try_add_read_waiter(self.tid).is_ok(),
                 Source::Socket(socket) => socket.upgrade().is_none_or(|socket| socket.common.wq.add_waiter(self.tid)),
+                Source::Exclusive(socket) => socket.upgrade().is_none_or(|socket| socket.common.exclusive().add_waiter(self.tid)),
                 Source::Queue(queue) => queue.add_waiter(self.tid),
             };
         }
@@ -133,17 +138,30 @@ impl WaitSet {
         self.sources.iter().all(|source| match source {
             Source::PipeReader(pipe) => pipe.lock().has_read_waiter(self.tid),
             Source::Socket(socket) => socket.upgrade().is_none_or(|socket| socket.common.wq.contains_waiter(self.tid)),
+            Source::Exclusive(socket) => {
+                socket.upgrade().is_none_or(|socket| socket.common.exclusive().contains_waiter(self.tid))
+            }
             Source::Queue(queue) => queue.contains_waiter(self.tid),
         })
     }
 
-    fn unregister(&self) {
+    /// Take this thread off every source's waiters. `pass` hands a wake that
+    /// was for this thread alone to the next: a signal ends its wait, so it
+    /// will not look at the socket.
+    fn unregister(&self, pass: bool) {
         for source in &self.sources {
             match source {
                 Source::PipeReader(pipe) => pipe.lock().remove_read_waiter(self.tid),
                 Source::Socket(socket) => {
                     if let Some(socket) = socket.upgrade() {
                         socket.common.wq.take_waiter(self.tid);
+                    }
+                }
+                Source::Exclusive(socket) => {
+                    if let Some(socket) = socket.upgrade() {
+                        if !socket.common.exclusive().take_waiter(self.tid) && pass {
+                            socket.common.exclusive().notify_one();
+                        }
                     }
                 }
                 Source::Queue(queue) => {
@@ -173,11 +191,11 @@ impl WaitSet {
     /// `blocking_io::wait_prepared`.
     pub(super) fn park(&self, deadline: u64, ready: impl FnOnce() -> bool) -> Result<(), u64> {
         if !self.register() {
-            self.unregister();
+            self.unregister(false);
             return Err(ENOMEM as u64);
         }
         if ready() {
-            self.unregister();
+            self.unregister(false);
             return Ok(());
         }
         let wake = if self.notified {
@@ -223,7 +241,7 @@ impl WaitSet {
                 }
             }
         });
-        self.unregister();
+        self.unregister(interrupted);
         #[cfg(target_arch = "aarch64")]
         super::handlers::poll_ensure_address_space();
         if interrupted {
@@ -306,7 +324,7 @@ fn wait(fds: &mut [PollFd], timeout: Option<u64>, select: bool) -> Result<u64, u
         let mut waits = WaitSet::new(tid);
         for (f, entry) in fds.iter().zip(&entries) {
             if let (true, Some(entry)) = (f.fd >= 0, entry) {
-                waits.watch(entry, f.events)?;
+                waits.watch(entry, f.events, false)?;
             }
         }
         let ret = waits.park(deadline, || {

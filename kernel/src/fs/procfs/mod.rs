@@ -2640,6 +2640,7 @@ fn generate_pid_stat(pid: u64, tid: Option<u64>) -> Result<Vec<u8>, i32> {
     // The memory fields come from the address space, read under its own
     // locks before PROCESS_MANAGER is taken, as /proc/[pid]/status does.
     let memory = crate::memory::address_space::MemorySnapshot::of_process(pid);
+    let private = crate::process::privilege::require_inspect(pid).is_ok();
     let manager_guard = crate::process::manager();
     let manager = manager_guard.as_ref().ok_or(ENOENT)?;
     let process = manager.get_process(ProcessId::new(pid)).ok_or(ENOENT)?;
@@ -2742,6 +2743,9 @@ fn generate_pid_stat(pid: u64, tid: Option<u64>) -> Result<Vec<u8>, i32> {
             .exit_code
             .filter(|_| process.is_terminated())
             .map_or(0, pid_stat::exit_status),
+        strings: process.cmdline_area.filter(|_| private).map_or([0; 4], |(at, args, env)| {
+            [at, at + args, at + args, at + args + env]
+        }),
     };
     // proc_pid_stat(5), field 8. PM serializes terminal reassignment.
     // The terminal control locks are leaves below PM (tty::ctty).
@@ -2812,7 +2816,8 @@ pub fn write_oom_score_adj(pid: u64, bytes: &[u8]) -> Result<(), u64> {
 /// wrote to the process's memory, each ending in a NUL byte, read from that
 /// memory now, so a program that rewrites its arguments shows the new bytes.
 /// When the last byte is no longer NUL, the program has written one title
-/// over them (setproctitle), and the title ends at its first NUL, as on
+/// over them (setproctitle), and the title ends after its first NUL, which may
+/// be in the environment after them, as on
 /// Linux. Empty for a process the kernel built without an exec, as for a
 /// Linux kernel thread.
 fn generate_pid_cmdline(pid: u64) -> Result<Vec<u8>, i32> {
@@ -2836,9 +2841,35 @@ fn generate_pid_cmdline(pid: u64) -> Result<Vec<u8>, i32> {
         return Ok(Vec::new());
     };
     let mut content = Vec::new();
-    let len = area.map_or(copy.len() as u64, |(_, len, _)| len);
-    content.try_reserve_exact(len as usize).map_err(|_| ENOMEM)?;
-    let read = area.is_some_and(|(addr, len, env)| {
+    let args = area.map_or(copy.len() as u64, |(_, args, _)| args);
+    content.try_reserve_exact(args as usize).map_err(|_| ENOMEM)?;
+    if !read_strings(id, area, args, &mut content) {
+        content.clear();
+        content.extend_from_slice(&copy[..copy.len().min(content.capacity())]);
+    }
+    if content.last().is_some_and(|&byte| byte != 0) {
+        if let (false, Some((_, _, env))) = (content.contains(&0), area) {
+            // The title goes on into the environment. Without that memory,
+            // as the arguments were before it.
+            content.try_reserve_exact(env as usize).map_err(|_| ENOMEM)?;
+            let shown = content.len();
+            content.clear();
+            if !read_strings(id, area, args + env, &mut content) {
+                content.clear();
+                content.extend_from_slice(&copy[..copy.len().min(shown)]);
+            }
+        }
+        if let Some(end) = content.iter().position(|&byte| byte == 0) {
+            content.truncate(end + 1);
+        }
+    }
+    Ok(content)
+}
+
+/// Append the first `len` bytes of the strings exec wrote for process `id` at
+/// `area`, read from its memory. False when the process or that memory is gone.
+fn read_strings(id: crate::process::ProcessId, area: Option<(u64, u64, u64)>, len: u64, content: &mut Vec<u8>) -> bool {
+    area.is_some_and(|(addr, args, env)| {
         let guard = crate::process::manager();
         let Some(manager) = guard.as_ref() else {
             return false;
@@ -2846,7 +2877,7 @@ fn generate_pid_cmdline(pid: u64) -> Result<Vec<u8>, i32> {
         let Some(process) = manager.get_process(id) else {
             return false;
         };
-        if process.cmdline_area != Some((addr, len, env)) {
+        if process.cmdline_area != Some((addr, args, env)) {
             return false;
         }
         // The address space the row runs on, through its page-table lock,
@@ -2858,37 +2889,31 @@ fn generate_pid_cmdline(pid: u64) -> Result<Vec<u8>, i32> {
         let Some(table) = tables.table.as_deref() else {
             return false;
         };
-        table.read_user_bytes(addr, len, &mut content);
+        table.read_user_bytes(addr, len, content);
         true
-    });
-    if !read {
-        content.clear();
-        content.extend_from_slice(&copy[..copy.len().min(content.capacity())]);
-    }
-    if content.last().is_some_and(|&byte| byte != 0) {
-        if let Some(end) = content.iter().position(|&byte| byte == 0) {
-            content.truncate(end);
-        }
-    }
-    Ok(content)
+    })
 }
 
 /// The owner of a procfs entry: a process's directory and the files in it
 /// belong to the process's effective user and group, as on Linux, and every
-/// other entry to root.
+/// other entry to root. While the process is not dumpable, only the
+/// directories that anyone may list stay its own (proc_pid(5)).
 pub fn owner(path: &str) -> (u32, u32) {
-    let pid = match pid_path::parse(path) {
-        Some((pid_path::Pid::Caller, _)) => current_pid(),
-        Some((pid_path::Pid::Number(pid), _)) => Some(pid),
-        None => None,
+    use pid_path::Entry;
+    let (pid, entry) = match pid_path::parse(path) {
+        Some((pid_path::Pid::Caller, entry)) => (current_pid(), entry),
+        Some((pid_path::Pid::Number(pid), entry)) => (Some(pid), entry),
+        None => return (0, 0),
     };
     let Some(pid) = pid else {
         return (0, 0);
     };
+    let open = matches!(entry, Entry::Directory | Entry::Tasks | Entry::Task(_) | Entry::Holds(Hold::FdInfo));
     let guard = crate::process::manager();
     guard
         .as_ref()
         .and_then(|manager| manager.get_process(crate::process::ProcessId::new(pid)))
+        .filter(|process| open || process.cred.dumpable())
         .map_or((0, 0), |process| (process.cred.euid, process.cred.egid))
 }
 
@@ -2953,7 +2978,8 @@ pub fn readlink(path: &str) -> Result<Vec<u8>, u64> {
     }
 }
 
-/// Ownership of a procfs link for lstat: the process's effective IDs.
+/// Ownership of a procfs link for lstat: the process's effective IDs, or root
+/// while it is not dumpable (`owner`).
 pub fn link_owner(path: &str) -> Option<(u64, u32, u32, Option<(bool, bool)>)> {
     let entry = lookup_by_path(path)?;
     let pid = match entry.entry_type {
@@ -2972,5 +2998,7 @@ pub fn link_owner(path: &str) -> Option<(u64, u32, u32, Option<(bool, bool)>)> {
     } else {
         None
     };
-    Some((entry.entry_type.inode(), process.cred.euid, process.cred.egid, access))
+    let open = process.cred.dumpable() || matches!(entry.entry_type, ProcEntryType::SelfLink);
+    let (user, group) = if open { (process.cred.euid, process.cred.egid) } else { (0, 0) };
+    Some((entry.entry_type.inode(), user, group, access))
 }

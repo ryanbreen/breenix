@@ -433,9 +433,34 @@ pub mod syscall {
                         MONO.set(wake);
                     }
                 }
-                self.unregister();
+                self.unregister(false);
                 Ok(())
             }
+        }
+        /// A change wakes one of the waits that ask for EPOLLEXCLUSIVE. When a
+        /// signal ends that wait, the next one gets the wake.
+        #[test]
+        fn an_exclusive_wake_that_a_signal_cut_short_goes_to_the_next_wait() {
+            let socket = Arc::new(Socket { family: 2, kind: 1, common: Default::default() });
+            let entry = FileDescriptor::new(FdKind::Socket(socket.clone()));
+            let waits: Vec<WaitSet> = (1..=3)
+                .map(|tid| {
+                    let mut wait = WaitSet::new(tid);
+                    wait.watch(&entry, events::POLLIN, true).unwrap();
+                    assert!(wait.register());
+                    wait
+                })
+                .collect();
+            let asleep = || waits.iter().map(WaitSet::still_registered).collect::<Vec<_>>();
+            socket.common.exclusive().notify_one();
+            assert_eq!(asleep(), [false, true, true]);
+            waits[0].unregister(true);
+            assert_eq!(asleep(), [false, false, true]);
+            waits[1].unregister(false);
+            assert_eq!(asleep(), [false, false, true]);
+            // A wait that no change woke has nothing to pass on.
+            waits[2].unregister(true);
+            assert_eq!(asleep(), [false; 3]);
         }
     }
     pub fn check_signals_for_wait() -> Option<i32> {
@@ -760,8 +785,16 @@ pub mod task {
                 }
                 true
             }
-            pub fn take_waiter(&self, tid: u64) {
-                self.waiters.lock().retain(|waiter| *waiter != tid);
+            pub fn take_waiter(&self, tid: u64) -> bool {
+                let mut waiters = self.waiters.lock();
+                let place = waiters.iter().position(|waiter| *waiter == tid);
+                place.map(|place| waiters.remove(place)).is_some()
+            }
+            pub fn notify_one(&self) {
+                let mut waiters = self.waiters.lock();
+                if !waiters.is_empty() {
+                    waiters.remove(0);
+                }
             }
             pub fn contains_waiter(&self, tid: u64) -> bool {
                 self.waiters.lock().contains(&tid)
@@ -1418,8 +1451,12 @@ pub mod socket {
         #[derive(Default)]
         pub struct Common {
             pub wq: crate::task::waitqueue::WaitQueue,
+            exclusive: crate::task::waitqueue::WaitQueue,
         }
         impl Common {
+            pub fn exclusive(&self) -> &crate::task::waitqueue::WaitQueue {
+                &self.exclusive
+            }
             pub fn edges(&self) -> (u64, u64) {
                 (0, 0)
             }

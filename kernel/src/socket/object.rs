@@ -525,6 +525,10 @@ pub struct SocketCommon {
     /// The IPv6 groups it is in.
     pub groups6: Groups6,
     pub wq: WaitQueue,
+    /// The waits a change wakes one of (EPOLLEXCLUSIVE), and whether there
+    /// ever was one: most sockets have none, and their changes skip the queue.
+    exclusive: WaitQueue,
+    has_exclusive: AtomicBool,
 }
 
 impl SocketCommon {
@@ -555,6 +559,8 @@ impl SocketCommon {
             }),
             groups6: Groups6::new(),
             wq: WaitQueue::new(),
+            exclusive: WaitQueue::new(),
+            has_exclusive: AtomicBool::new(false),
         }
     }
 
@@ -699,13 +705,28 @@ impl SocketCommon {
         else { self.state_flags.fetch_and(!ROOT_ONLY_BIT, Ordering::AcqRel); }
     }
 
+    /// The queue whose waiters are woken one at a time.
+    pub(crate) fn exclusive(&self) -> &WaitQueue {
+        // A change made before this is seen by the look that a waiter takes at
+        // the socket once it is on the queue: both take the protocol's lock.
+        self.has_exclusive.store(true, Ordering::Release);
+        &self.exclusive
+    }
+
+    fn wake(&self) {
+        self.wq.notify_all();
+        if self.has_exclusive.load(Ordering::Acquire) {
+            self.exclusive.notify_one();
+        }
+    }
+
     /// Publish a state change and wake every waiter. Thread or softirq
     /// context, with no protocol lock and no PROCESS_MANAGER held.
     pub fn notify(&self) {
         self.rx_seq.fetch_add(1, Ordering::AcqRel);
         self.tx_seq.fetch_add(1, Ordering::AcqRel);
         self.seq.fetch_add(1, Ordering::AcqRel);
-        self.wq.notify_all();
+        self.wake();
     }
 
     /// `notify` for a change on the receive side only (data, a FIN, a queued
@@ -714,7 +735,7 @@ impl SocketCommon {
     pub fn notify_readable(&self) {
         self.rx_seq.fetch_add(1, Ordering::AcqRel);
         self.seq.fetch_add(1, Ordering::AcqRel);
-        self.wq.notify_all();
+        self.wake();
     }
 
     /// `notify` for send space freed: an edge-triggered epoll watching only
@@ -722,7 +743,7 @@ impl SocketCommon {
     pub fn notify_writable(&self) {
         self.tx_seq.fetch_add(1, Ordering::AcqRel);
         self.seq.fetch_add(1, Ordering::AcqRel);
-        self.wq.notify_all();
+        self.wake();
     }
 
     /// The receive-side and send-side change counts, for edge-triggered

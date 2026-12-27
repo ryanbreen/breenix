@@ -516,6 +516,8 @@ fn receive_path_scales_only_after_syn_and_reopens_a_closed_window() {
         device: None,
         fields: 64.into(),
         nodelay: false,
+        cork: false,
+        push: false,
         oobinline: false,
         signals_urgent: false,
     });
@@ -596,6 +598,8 @@ fn receive_path_read_preserves_pending_ack_unless_window_closed() {
         device: None,
         fields: 64.into(),
         nodelay: false,
+        cork: false,
+        push: false,
         oobinline: false,
         signals_urgent: false,
     });
@@ -710,6 +714,8 @@ fn receive_path_uses_scaled_peer_window_only_after_active_handshake() {
         device: None,
         fields: 64.into(),
         nodelay: false,
+        cork: false,
+        push: false,
         oobinline: false,
         signals_urgent: false,
     });

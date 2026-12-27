@@ -55,6 +55,7 @@ catalog! {
     Ipv4 => "/net/ipv4",
     SynRetries => "/net/ipv4/tcp_syn_retries",
     Retries2 => "/net/ipv4/tcp_retries2",
+    Fastopen => "/net/ipv4/tcp_fastopen",
     PingGroupRange => "/net/ipv4/ping_group_range",
     Ipv6 => "/net/ipv6",
     Ipv6Conf => "/net/ipv6/conf",

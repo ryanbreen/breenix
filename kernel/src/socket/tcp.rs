@@ -21,6 +21,7 @@ use super::addr::SockAddr;
 use super::addr6::{self, Asked, Name, Way};
 use super::datagram::named;
 use super::object::{deliver_or_stash, ProtoOps, RecvMsg, SendMsg, Socket, SocketProto};
+use super::opts::{IPPROTO_TCP, TCP_NODELAY};
 use super::wait::{now_ns, wait_until};
 use crate::net::interface::Link;
 use crate::net::ip::{Bound, Ip};
@@ -391,8 +392,16 @@ fn fields(sk: &Socket) -> IpFields {
     })
 }
 
+fn listener_options(sk: &Socket, id: ListenerId) {
+    tcp::tcp_set_listener_options(id, || {
+        let (rcvbuf, device, defer) = sk.common.with_opts(|o| (o.rcvbuf, o.device, o.defer_accept));
+        (fields(sk), rcvbuf, device, defer)
+    });
+}
+
 /// Apply the socket's options when a connection is made and as they change.
-fn apply_options(sk: &Socket, conn: &ConnectionId) -> bool {
+/// `changed` is the TCP option that was just set.
+fn apply_options(sk: &Socket, conn: &ConnectionId, changed: Option<i32>) -> bool {
     tcp::tcp_set_options(conn, || {
         let fields = fields(sk);
         sk.common.with_opts(|o| tcp::ConnOptions {
@@ -400,6 +409,8 @@ fn apply_options(sk: &Socket, conn: &ConnectionId) -> bool {
             sndbuf: o.sndbuf,
             keepalive: o.keepalive.then_some(o.keep),
             nodelay: o.nodelay,
+            cork: o.cork,
+            push: changed == Some(TCP_NODELAY) && o.nodelay,
             reuse: o.reuseaddr,
             device: o.device,
             fields,
@@ -502,6 +513,7 @@ impl ProtoOps for TcpSock {
         ) {
             Ok(id) => {
                 inner.enter(TcpSockState::Listening { at, port, id });
+                listener_options(sk, id);
                 Ok(())
             }
             // A socket that bound keeps its binding; an ephemeral one gives
@@ -535,9 +547,10 @@ impl ProtoOps for TcpSock {
                         (o.hops, o.traffic_class) = (Some(marks.hop_limit), marks.traffic_class);
                     }
                     o.rcvbuf = rcvbuf;
+                    (o.defer_accept, o.fastopen) = (0, 0);
                 });
                 tcp::tcp_set_owner(&conn, Arc::downgrade(&socket));
-                apply_options(&socket, &conn);
+                apply_options(&socket, &conn, None);
                 Ok((socket, peer))
             }
             Err(error) => {
@@ -606,7 +619,7 @@ impl ProtoOps for TcpSock {
                 }
             };
             tcp::tcp_set_owner(&conn, Arc::downgrade(sk));
-            apply_options(sk, &conn);
+            apply_options(sk, &conn, None);
             inner.enter(TcpSockState::Connected(conn));
             (conn, inner.changes)
         };
@@ -786,26 +799,21 @@ impl ProtoOps for TcpSock {
         true
     }
 
-    fn option_set(&self, sk: &Socket, _level: i32, _name: i32) {
+    fn option_set(&self, sk: &Socket, level: i32, name: i32) {
         match self.state() {
             TcpSockState::Connected(conn) => {
-                if apply_options(sk, &conn) {
+                if apply_options(sk, &conn, (level == IPPROTO_TCP).then_some(name)) {
                     crate::net::drain_loopback_queue();
                 }
             }
-            TcpSockState::Listening { id, .. } => {
-                tcp::tcp_set_listener_options(id, || {
-                    let (rcvbuf, device) = sk.common.with_opts(|o| (o.rcvbuf, o.device));
-                    (fields(sk), rcvbuf, device)
-                });
-            }
+            TcpSockState::Listening { id, .. } => listener_options(sk, id),
             _ => {}
         }
     }
 
     fn owner_set(&self, sk: &Socket) {
         if let TcpSockState::Connected(conn) = self.state() {
-            apply_options(sk, &conn);
+            apply_options(sk, &conn, None);
         }
     }
 
