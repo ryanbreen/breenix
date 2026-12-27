@@ -2,8 +2,19 @@ extern crate alloc;
 
 #[path = "../kernel/src/fs/ufs/table.rs"]
 mod table;
+#[path = "../tools/test-support/fail_alloc.rs"]
+mod fail_alloc;
+
+use fail_alloc::fail_nth;
 
 use table::{Error, RequestTable, QUEUE_CAP};
+
+/// The waiters of the requests that expire at `now`.
+fn expired<R, W, A>(table: &mut RequestTable<R, W, A>, now: u64) -> Vec<W> {
+    let mut waiters = Vec::new();
+    table.expire(now, |waiter| waiters.push(waiter));
+    waiters
+}
 
 #[test]
 fn matches_replies_and_sends_oldest_first() {
@@ -27,7 +38,7 @@ fn a_copy_racing_expiry_does_not_consume_the_next_record() {
     let old = table.submit("copying", 1, 10).unwrap();
     let live = table.submit("queued", 2, 20).unwrap();
     assert_eq!(table.peek_next(), Some((old, &"copying")));
-    assert_eq!(table.expire(10), vec![(1, Err(Error::Eio))]);
+    assert_eq!(expired(&mut table, 10), [1]);
     table.mark_sent(old);
     assert_eq!(table.peek_next(), Some((live, &"queued")));
     table.mark_sent(live);
@@ -54,13 +65,13 @@ fn limits_in_flight_requests_until_completion() {
 #[test]
 fn expiry_fails_waiters_and_discards_late_replies() {
     let mut table = RequestTable::<_, _, &str>::new();
-    let expired = table.submit("sent", 1, 10).unwrap();
+    let sent = table.submit("sent", 1, 10).unwrap();
     let unsent = table.submit("unsent", 2, 10).unwrap();
     let live = table.submit("live", 3, 11).unwrap();
-    assert_eq!(table.take_next(), Some((expired, "sent")));
-    assert!(table.expire(9).is_empty());
-    assert_eq!(table.expire(10), vec![(1, Err(Error::Eio)), (2, Err(Error::Eio))]);
-    assert_eq!(table.complete(expired, "late"), None);
+    assert_eq!(table.take_next(), Some((sent, "sent")));
+    assert!(expired(&mut table, 9).is_empty());
+    assert_eq!(expired(&mut table, 10), [1, 2]);
+    assert_eq!(table.complete(sent, "late"), None);
     assert_eq!(table.take_next(), Some((live, "live")));
     assert_eq!(table.complete(live, "ok"), Some((3, Ok("ok"))));
     assert_eq!(table.complete(unsent, "late"), None);
@@ -72,10 +83,16 @@ fn death_returns_pending_waiters_and_rejects_new_requests() {
     let sent = table.submit("sent", 1, 10).unwrap();
     table.submit("unsent", 2, 10).unwrap();
     assert_eq!(table.take_next(), Some((sent, "sent")));
-    assert_eq!(table.dead(), vec![(1, Err(Error::Enotconn)), (2, Err(Error::Enotconn))]);
+    assert!(table.take_ended().next().is_none());
+    // The close that ends a daemon comes with the process manager's lock, and
+    // so may neither allocate nor free: what waits is taken out later.
+    let (_, allocated) = fail_nth(0, || table.end());
+    assert!(!allocated);
+    assert_eq!(table.submit("late", 4, 10), Err(Error::Enotconn));
+    assert_eq!(table.take_ended().collect::<Vec<_>>(), [1, 2]);
     assert_eq!(table.take_next(), None);
     assert_eq!(table.complete(sent, ()), None);
-    assert!(table.dead().is_empty());
+    assert!(table.take_ended().next().is_none());
     assert_eq!(table.submit("new", 3, 10), Err(Error::Enotconn));
     // A refused request is not one that arrived.
     assert_eq!(table.submitted(), 2);

@@ -2433,7 +2433,10 @@ fn access_resolved(
     use crate::fs::namei::Target;
     match resolved.target {
         Target::User { mount, node, .. } => return match crate::fs::ufs::path::getattr(mount, node) {
-            Ok(attr) if cred.may(crate::fs::ufs::path::attrs(attr), mode) => SyscallResult::Ok(0),
+            Ok(attr) if cred.may(crate::fs::ufs::path::attrs(attr), mode) => match crate::fs::ufs::may_write(mount) {
+                Err(errno) if mode & 2 != 0 => SyscallResult::Err(errno),
+                _ => SyscallResult::Ok(0),
+            },
             Ok(_) => SyscallResult::Err(EACCES as u64),
             Err(e) => SyscallResult::Err(e),
         },

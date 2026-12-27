@@ -16,6 +16,27 @@ fn chunks_respect_payload_limits_and_stop_on_short_reply() {
     assert!(write.complete(65_521).is_err());
 }
 
+/// telldir(3) and seekdir(3) use a record's d_off: after `.` it was that of
+/// the start, and after `..` too, so a program that went back there read the
+/// dot records again.
+#[test]
+fn each_place_in_a_listing_has_a_position_of_its_own() {
+    use io_split::Place;
+    let start = Place::at(0);
+    let after_dot = Place { dots: 1, ..start };
+    let after_dots = Place { dots: 2, ..start };
+    let named = after_dots.after(1).unwrap();
+    let positions = [start, after_dot, after_dots, named].map(Place::position);
+    assert_eq!(positions.map(Place::at), [start, after_dot, after_dots, named]);
+    assert!((1..4).all(|i| !positions[..i].contains(&positions[i])));
+    assert!(positions.iter().all(|position| i64::try_from(*position).is_ok()));
+    // A daemon's cookie is itself, and cannot be one of the kernel's places.
+    assert_eq!(positions[3], 1);
+    for next in [0, 1, positions[1], positions[2], u64::MAX] {
+        assert_eq!(named.after(next), None, "{next:#x}");
+    }
+}
+
 #[test]
 fn dirent_records_are_aligned_and_keep_the_resume_cookie() {
     let mut out = [0xa5; 64];

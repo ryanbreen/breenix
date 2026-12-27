@@ -59,7 +59,7 @@ impl State { fn disconnect(&mut self) { self.dead = true; } }
 struct Pin(Arc<AtomicBool>);
 impl Drop for Pin { fn drop(&mut self) { self.0.store(true, Ordering::SeqCst); } }
 struct Mount { id: u64, state: Mutex<State>, woken: AtomicBool }
-impl Mount { fn wake(&self) { self.woken.store(true, Ordering::SeqCst); } }
+impl Mount { fn finish_ended(&self) { self.woken.store(true, Ordering::SeqCst); } }
 #[path = "@ROOT@/kernel/src/fs/ufs/detach.rs"]
 mod detach;
 static MOUNTS: Mutex<Vec<Arc<Mount>>> = Mutex(StdMutex::new(Vec::new()));

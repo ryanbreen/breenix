@@ -15,8 +15,24 @@ fn request(t: &mut Tree, op: Op, node: u64, payload: &[u8]) -> Vec<u8> {
     t.serve(&Request { id: 7, op, node, payload }).unwrap()
 }
 fn create(t: &mut Tree, parent: u64, name: &str, op: Op) -> Attr {
-    let p = payload(|w| { w.u32(0o755).unwrap(); w.name(name.as_bytes()).unwrap(); });
-    Attr::decode(&request(t, op, parent, &p)).unwrap()
+    let p = payload(|w| {
+        w.u32(0o755).unwrap();
+        if op == Op::Create { w.u32(2).unwrap(); }
+        w.name(name.as_bytes()).unwrap();
+    });
+    let reply = request(t, op, parent, &p);
+    let (attr, handle) = reply.split_at(Attr::SIZE);
+    let attr = Attr::decode(attr).unwrap();
+    if op == Op::Create {
+        // The file that Create made is open for reading and writing.
+        let data = [handle, &[0; 8], b"x"].concat();
+        assert_eq!(request(t, Op::Write, attr.node, &data), 1u32.to_le_bytes());
+        request(t, Op::Setattr, attr.node, &0u64.to_le_bytes());
+        request(t, Op::Release, attr.node, handle);
+    } else {
+        assert!(handle.is_empty());
+    }
+    attr
 }
 
 #[test]

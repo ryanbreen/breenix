@@ -34,6 +34,6 @@ pub(super) fn mounted(target: crate::fs::namei::Target, flags: u64) -> Result<()
         drop(state);
         mounts.remove(index)
     };
-    mount.wake();
+    mount.finish_ended();
     Ok(())
 }

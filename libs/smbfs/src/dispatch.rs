@@ -1,4 +1,4 @@
-use crate::{Backend, Namespace, O_CREAT, O_EXCL};
+use crate::{Backend, Namespace};
 use ufs_abi::{
     payload::{Attr, Reader, SetTimes, Writer},
     Op, Request, MAX_DATA,
@@ -45,15 +45,21 @@ impl<B: Backend> Namespace<B> {
                 };
                 attr(self.setattr(req.node, size, times, now)?)
             }
-            Op::Create | Op::Mkdir => {
+            Op::Create => {
+                let _mode = r.u32().map_err(|_| 22)?;
+                let flags = r.u32().map_err(|_| 22)?;
+                let n = name(&mut r)?;
+                r.finish().map_err(|_| 22)?;
+                let (a, handle) = self.create(req.node, n, flags, now)?;
+                let mut b = attr(a)?;
+                b.extend_from_slice(&handle.to_le_bytes());
+                Ok(b)
+            }
+            Op::Mkdir => {
                 let _mode = r.u32().map_err(|_| 22)?;
                 let n = name(&mut r)?;
                 r.finish().map_err(|_| 22)?;
-                attr(if req.op == Op::Create {
-                    self.create(req.node, n, O_CREAT | O_EXCL, now)?
-                } else {
-                    self.mkdir(req.node, n, now)?
-                })
+                attr(self.mkdir(req.node, n, now)?)
             }
             Op::Open => {
                 let flags = r.u32().map_err(|_| 22)?;
@@ -84,7 +90,7 @@ impl<B: Backend> Namespace<B> {
                 let mut w = Writer::new(&mut b);
                 for (i, e) in entries.iter().enumerate() {
                     let path = self.child(req.node, &e.name)?;
-                    let node = self.node(path, req.node);
+                    let node = self.node(path, req.node, 0);
                     let mode = if e.attributes & 16 != 0 {
                         ufs_abi::payload::S_IFDIR | 0o755
                     } else {

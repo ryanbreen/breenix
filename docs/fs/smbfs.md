@@ -41,6 +41,22 @@ attempted and the command exits with status 1 if any failed. A missing
 `/etc/shares` is silently accepted. Running `mount` without arguments lists
 current mounts.
 
+Two paths to one directory are one entry: a trailing slash, repeated slashes, and
+symbolic links do not matter.
+
+A share on which the account may write nothing is mounted read-only: `mount`
+lists it as `ro`, and a change fails with EROFS. The server says so when the
+daemon connects (MS-SMB2 2.2.10, MaximalAccess). A share that only some files'
+permissions protect is `rw`, and the server refuses each change.
+
+`mount` prints why the daemon could not mount a share. Once the share is
+mounted, the daemon's messages go to the kernel's log (`dmesg`), such as the count
+of its connections that were lost and made again.
+
+A new file is written through the handle with which the server created it. When
+another machine renames that file and puts its own at the name, the open file
+stays the first one, and the name gets another inode number.
+
 ## QEMU suite fixture
 
 `gui-apps` selections that use Gus Kit SMB and the `network-shares` suite

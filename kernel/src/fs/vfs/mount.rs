@@ -1203,7 +1203,7 @@ pub fn mounts_text(space: usize, within: &[u8]) -> Result<Vec<u8>, Errno> {
             let given = named.as_deref().unwrap_or(&row.path);
             let Some(path) = super::mount_table::below(given, within) else { continue };
             if user {
-                ufs::mounts_line::push_mount_line(&mut out.0, &row.source, path).map_err(out_of_memory)?;
+                ufs::mounts_line::push_mount_line(&mut out.0, &row.source, path, row.flags.options()).map_err(out_of_memory)?;
                 continue;
             }
             let failure = row.fs.as_ref().and_then(|fs| fs.failure());

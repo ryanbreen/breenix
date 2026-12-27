@@ -293,6 +293,21 @@ impl Backend for Fake {
         Ok(())
     }
 }
+impl Fake {
+    /// Another machine renames the file at `path` away and puts its own there.
+    fn swap(&mut self, path: &str, theirs: &[u8]) {
+        let away = format!("{path} (away)");
+        for held in self.handles.values_mut().filter(|held| *held == path) {
+            *held = away.clone();
+        }
+        let known = self.identities.len() as u64 + 1000;
+        let id = self.identities.insert(path.into(), known).unwrap();
+        self.identities.insert(away.clone(), id);
+        let ours = self.data.insert(path.into(), theirs.to_vec()).unwrap_or_default();
+        self.data.insert(away.clone(), ours);
+        self.files.insert(away, false);
+    }
+}
 fn setup() -> Namespace<Fake> {
     let mut b = Fake::default();
     for (p, d) in [
@@ -305,6 +320,12 @@ fn setup() -> Namespace<Fake> {
         b.files.insert(p.into(), d);
     }
     Namespace::new(b)
+}
+/// A new file that nobody has open.
+fn created(fs: &mut Namespace<Fake>, name: &str) -> ufs_abi::payload::Attr {
+    let (attr, handle) = fs.create(ROOT, name, 0, 0).unwrap();
+    fs.release(handle).unwrap();
+    attr
 }
 #[test]
 fn nested_lookup_listing_and_cache() {
@@ -387,17 +408,17 @@ fn mount_owner_is_reported_by_every_attribute_path() {
     assert!(owned(dir));
     assert!(owned(fs.getattr(ROOT, 0).unwrap()));
     assert!(owned(fs.mkdir(ROOT, "new", 0).unwrap()));
-    let file = fs.create(ROOT, "drawing.png", smbfs::O_EXCL, 0).unwrap();
+    let file = created(&mut fs, "drawing.png");
     assert!(owned(file));
     assert!(owned(fs.setattr(file.node, Some(0), None, 0).unwrap()));
 }
 #[test]
 fn file_operations_preserve_bytes_metadata_and_lifetimes() {
-    use smbfs::{O_EXCL, O_RDWR, O_TRUNC};
+    use smbfs::{O_RDWR, O_TRUNC};
     use ufs_abi::payload::{SetTimes, MAX_WRITE};
     let mut fs = setup();
-    let a = fs.create(ROOT, "file", O_EXCL, 0).unwrap();
-    assert_eq!(fs.create(ROOT, "file", O_EXCL, 0), Err(17));
+    let a = created(&mut fs, "file");
+    assert_eq!(fs.create(ROOT, "file", 0, 0), Err(17));
     let h = fs.open(a.node, O_RDWR).unwrap();
     let bytes: Vec<_> = (0..MAX_WRITE * 2 + 37).map(|i| (i % 251) as u8).collect();
     assert_eq!(fs.write(h, 19, &bytes).unwrap(), bytes.len());
@@ -452,11 +473,53 @@ fn file_operations_preserve_bytes_metadata_and_lifetimes() {
     fs.release(h).unwrap();
 }
 
+/// A program that saves a drawing under a new name writes into the file that
+/// it created, also when another machine takes the name at that moment, and
+/// can see that the name has another file now.
+#[test]
+fn a_created_file_is_written_through_the_handle_that_create_returned() {
+    use ufs_abi::{payload::Attr, Op, Request};
+    let mut fs = setup();
+    let payload = [&0o644u32.to_le_bytes()[..], &1u32.to_le_bytes(), &4u16.to_le_bytes(), b"file"].concat();
+    let reply = fs.serve(&Request { id: 1, op: Op::Create, node: ROOT, payload: &payload }, 0).unwrap();
+    let (attr, handle) = reply.split_at(Attr::SIZE);
+    let ours = Attr::decode(attr).unwrap().node;
+    fs.backend_mut().swap("file", b"theirs");
+    let data = [handle, &0u64.to_le_bytes(), b"ours and longer"].concat();
+    fs.serve(&Request { id: 2, op: Op::Write, node: ours, payload: &data }, 0).unwrap();
+    assert_eq!(fs.backend().data["file"], b"theirs");
+    assert_eq!(fs.backend().data["file (away)"], b"ours and longer");
+    // The program's own file is what fstat and ftruncate are about.
+    assert_eq!(fs.getattr(ours, 0).unwrap().size, 15);
+    assert_eq!(fs.setattr(ours, Some(4), None, 0).unwrap().size, 4);
+    assert_eq!(fs.backend().data["file"], b"theirs");
+    // The name has a file with another number.
+    let theirs = fs.lookup(ROOT, "file", 0).unwrap();
+    assert_eq!((theirs.node == ours, theirs.size), (false, 6));
+    assert_eq!(fs.getattr(ours, 2_000_000_000).unwrap().size, 4);
+    fs.release(u64::from_le_bytes(handle.try_into().unwrap())).unwrap();
+}
+/// Each open of a node reaches the same file, or none.
+#[test]
+fn a_node_that_is_open_never_becomes_another_file() {
+    let mut fs = setup();
+    let (attr, handle) = fs.create(ROOT, "file", smbfs::O_RDWR, 0).unwrap();
+    fs.backend_mut().swap("file", b"theirs");
+    let open = fs.backend().handles.len();
+    assert_eq!(fs.open(attr.node, 0), Err(116));
+    assert_eq!(fs.backend().handles.len(), open, "the other file is closed again");
+    fs.release(handle).unwrap();
+    // Nobody has it open: its time stamps are not those of the other file.
+    let times = ufs_abi::payload::SetTimes { atime_ns: None, mtime_ns: Some(0) };
+    assert_eq!(fs.setattr(attr.node, None, Some(times), 0), Err(116));
+    assert_eq!(fs.backend().basic, None);
+}
+
 #[test]
 fn reconnect_reopens_held_paths_without_replaying_create_or_truncate() {
-    use smbfs::{O_EXCL, O_RDWR, O_TRUNC};
+    use smbfs::{O_RDWR, O_TRUNC};
     let mut fs = setup();
-    let a = fs.create(ROOT, "file", O_EXCL, 0).unwrap();
+    let a = created(&mut fs, "file");
     let h = fs.open(a.node, O_RDWR | O_TRUNC).unwrap();
     fs.write(h, 0, b"saved bytes").unwrap();
     let other = fs.open(a.node, 0).unwrap();
@@ -476,7 +539,7 @@ fn reconnect_reopens_held_paths_without_replaying_create_or_truncate() {
 fn second_connection_failure_invalidates_every_file_id() {
     for during_reopen in [true, false] {
         let mut fs = setup();
-        let a = fs.create(ROOT, "file", smbfs::O_EXCL, 0).unwrap();
+        let a = created(&mut fs, "file");
         let h = fs.open(a.node, smbfs::O_RDWR).unwrap();
         let other = fs.open(a.node, 0).unwrap();
         fs.write(h, 0, b"intact").unwrap();
@@ -501,7 +564,7 @@ fn second_connection_failure_invalidates_every_file_id() {
 #[test]
 fn protocol_failure_returns_eio_then_recovers_on_the_next_operation() {
     let mut fs = setup();
-    let a = fs.create(ROOT, "file", smbfs::O_EXCL, 0).unwrap();
+    let a = created(&mut fs, "file");
     let h = fs.open(a.node, smbfs::O_RDWR).unwrap();
     fs.write(h, 0, b"intact").unwrap();
     fs.backend_mut().protocol_read = true;
@@ -515,10 +578,10 @@ fn protocol_failure_returns_eio_then_recovers_on_the_next_operation() {
 #[test]
 fn reconnect_rejects_a_replaced_file_without_blocking_other_handles() {
     let mut fs = setup();
-    let a = fs.create(ROOT, "file", smbfs::O_EXCL, 0).unwrap();
+    let a = created(&mut fs, "file");
     let h = fs.open(a.node, smbfs::O_RDWR).unwrap();
     fs.write(h, 0, b"original").unwrap();
-    let b = fs.create(ROOT, "other", smbfs::O_EXCL, 0).unwrap();
+    let b = created(&mut fs, "other");
     let other = fs.open(b.node, smbfs::O_RDWR).unwrap();
     fs.write(other, 0, b"unaffected").unwrap();
     // Another client atomically replaces this path while the transport is lost.

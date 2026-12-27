@@ -1,6 +1,6 @@
 //! Open daemon handles. Only the short state updates hold spin locks.
 use super::{
-    io_split::{pack_dirent, Transfer},
+    io_split::{pack_dirent, Place, Transfer},
     path, FileLease, Pending, Release,
 };
 use crate::ipc::object::IpcFile;
@@ -24,13 +24,51 @@ pub struct UfsFile {
     pub node: u64,
     pub directory: bool,
     parent: u64,
-    handle: u64,
+    handle: Handle,
     position: Mutex<u64>,
-    dots: Mutex<u8>,
     serial: Gate,
     mutation: Arc<Gate>,
-    lease: FileLease,
+}
+
+/// A handle of the daemon, which its drop queues for release.
+struct Handle {
+    number: u64,
+    /// The release, once there is a handle to release. Its memory is there
+    /// before the daemon is asked for one.
     release: Option<Box<Release>>,
+    opened: bool,
+    lease: FileLease,
+}
+
+impl Handle {
+    fn new(lease: FileLease) -> Result<Self, u64> {
+        let pending = Arc::try_new(Pending {
+            answer: Mutex::new(None),
+        })
+        .map_err(|_| ENOMEM as u64)?;
+        let bytes = buffer(ufs_abi::REQUEST_HEADER + 8)?;
+        let release = Box::try_new(Release {
+            bytes,
+            pending,
+            next: None,
+        })
+        .map_err(|_| ENOMEM as u64)?;
+        Ok(Self { number: 0, release: Some(release), opened: false, lease })
+    }
+
+    fn opened(&mut self, node: u64, number: u64) -> Result<(), u64> {
+        self.number = number;
+        Request {
+            id: 0,
+            op: Op::Release,
+            node,
+            payload: &number.to_le_bytes(),
+        }
+        .encode(&mut self.release.as_mut().ok_or(EIO as u64)?.bytes)
+        .map_err(|_| EIO as u64)?;
+        self.opened = true;
+        Ok(())
+    }
 }
 impl core::fmt::Debug for UfsFile {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -78,14 +116,11 @@ impl UfsFile {
         cred: &crate::fs::permissions::Credentials, access_override: Option<u32>,
     ) -> Result<Arc<Self>, u64> {
         use crate::syscall::fs::{O_CREAT, O_DIRECTORY, O_EXCL, O_TRUNC};
-        let lease = super::open_file(mount)?;
+        let mut handle = Handle::new(super::open_file(mount)?)?;
         let creating = node == 0;
         let entered = mount;
-        let mount = lease.mount.id;
-        let mut created = false;
-        if flags & O_TRUNC != 0 && flags & 3 == 0 {
-            return Err(EACCES as u64);
-        }
+        let mount = handle.lease.mount.id;
+        let truncates = flags & O_TRUNC != 0;
         if flags & 3 == 3 {
             return Err(EINVAL as u64);
         }
@@ -103,11 +138,12 @@ impl UfsFile {
             } else {
                 cred.egid
             };
+            super::may_write(entered)?;
             let mode = crate::syscall::fifo_policy::creation_mode(mode, cred, gid, false) as u32;
-            match path::named(mount, Op::Create, parent, name, Some(mode)) {
-                Ok(bytes) => {
-                    created = true;
-                    Attr::decode(&bytes).map_err(|_| EIO as u64)?
+            match path::create(mount, parent, name, mode, flags & !(O_TRUNC | O_CREAT | O_EXCL)) {
+                Ok((attr, number)) => {
+                    handle.opened(attr.node, number)?;
+                    attr
                 }
                 Err(e) if e == EEXIST as u64 && flags & O_EXCL == 0 => {
                     path::lookup(mount, parent, name)?
@@ -127,48 +163,47 @@ impl UfsFile {
         {
             return Err(EIO as u64);
         }
-        if directory && (flags & 3 != 0 || flags & O_TRUNC != 0) {
+        if directory && (flags & 3 != 0 || truncates) {
             return Err(EISDIR as u64);
         }
         if !directory && flags & O_DIRECTORY != 0 {
             return Err(ENOTDIR as u64);
         }
+        // open(2) leaves O_TRUNC with O_RDONLY open. As on this kernel's own
+        // filesystems, and on Linux, it truncates, and needs write permission.
         let access = access_override.unwrap_or(match flags & 3 {
+            0 if truncates => 6,
             0 => 4,
             1 => 2,
             2 => 6,
             _ => return Err(EINVAL as u64),
         });
+        if access & 2 != 0 {
+            super::may_write(entered)?;
+        }
         if flags & crate::syscall::fs::O_NOATIME != 0 && !cred.owns(path::attrs(attr).uid) {
             return Err(EPERM as u64);
         }
-        if !created && !cred.may(path::attrs(attr), access) {
+        if !handle.opened && !cred.may(path::attrs(attr), access) {
             return Err(EACCES as u64);
         }
-        let mutation = lease.mount.mutation_gate(attr.node)?;
-        // Allocate the close record before acquiring the daemon handle.
-        let pending = Arc::try_new(Pending {
-            answer: Mutex::new(None),
-        })
-        .map_err(|_| ENOMEM as u64)?;
-        let bytes = buffer(ufs_abi::REQUEST_HEADER + 8)?;
-        let release = Box::try_new(Release {
-            bytes,
-            pending,
-            next: None,
-        })
-        .map_err(|_| ENOMEM as u64)?;
-        // O_TRUNC is performed below, after the handle has an owning object.
-        let reply = path::request(
-            mount,
-            Op::Open,
-            attr.node,
-            &(flags & !O_TRUNC).to_le_bytes(),
-        )?;
-        let mut r = Reader::new(&reply);
-        let handle = r.u64().map_err(|_| EIO as u64)?;
-        r.finish().map_err(|_| EIO as u64)?;
-        let mut file = Self {
+        let mutation = handle.lease.mount.mutation_gate(attr.node)?;
+        // A file just made is open, and empty.
+        let truncates = truncates && !handle.opened;
+        if !handle.opened {
+            // O_TRUNC is performed below, after the handle has an owning object.
+            let reply = path::request(
+                mount,
+                Op::Open,
+                attr.node,
+                &(flags & !O_TRUNC).to_le_bytes(),
+            )?;
+            let mut r = Reader::new(&reply);
+            let number = r.u64().map_err(|_| EIO as u64)?;
+            r.finish().map_err(|_| EIO as u64)?;
+            handle.opened(attr.node, number)?;
+        }
+        let file = Self {
             mount,
             entered,
             node: attr.node,
@@ -176,24 +211,12 @@ impl UfsFile {
             parent: parent.unwrap_or(attr.node),
             handle,
             position: Mutex::new(0),
-            dots: Mutex::new(0),
             serial: Gate::new(()),
             mutation,
-            lease,
-            release: Some(release),
         };
-        let release = file.release.as_mut().ok_or(EIO as u64)?;
-        Request {
-            id: 0,
-            op: Op::Release,
-            node: file.node,
-            payload: &handle.to_le_bytes(),
-        }
-        .encode(&mut release.bytes)
-        .map_err(|_| EIO as u64)?;
         // A failed allocation drops file and queues the acquired handle too.
         let file = Arc::try_new(file).map_err(|_| ENOMEM as u64)?;
-        if flags & O_TRUNC != 0 {
+        if truncates {
             file.truncate(0)?;
         }
         Ok(file)
@@ -230,7 +253,7 @@ impl UfsFile {
 
     fn read_chunk(&self, offset: u64, len: usize) -> Result<Vec<u8>, u64> {
         let mut payload = [0; 20];
-        payload[..8].copy_from_slice(&self.handle.to_le_bytes());
+        payload[..8].copy_from_slice(&self.handle.number.to_le_bytes());
         payload[8..16].copy_from_slice(&offset.to_le_bytes());
         payload[16..].copy_from_slice(&(len as u32).to_le_bytes());
         path::request(self.mount, Op::Read, self.node, &payload)
@@ -292,7 +315,7 @@ impl UfsFile {
                     .filter(|n| *n <= i64::MAX as u64)
                     .ok_or(EFBIG as u64)?;
                 let mut payload = buffer(16 + len)?;
-                payload[..8].copy_from_slice(&self.handle.to_le_bytes());
+                payload[..8].copy_from_slice(&self.handle.number.to_le_bytes());
                 payload[8..16].copy_from_slice(&at.to_le_bytes());
                 payload[16..].copy_from_slice(&bytes[total..total + len]);
                 let reply = path::request(self.mount, Op::Write, self.node, &payload)?;
@@ -348,7 +371,7 @@ impl UfsFile {
             self.mount,
             Op::Fsync,
             self.node,
-            &self.handle.to_le_bytes(),
+            &self.handle.number.to_le_bytes(),
         )?)
     }
 }
@@ -430,9 +453,6 @@ impl IpcFile for UfsFile {
             return Err(EINVAL as u64);
         }
         *self.position.lock() = pos;
-        if self.directory {
-            *self.dots.lock() = if pos == 0 { 0 } else { 2 };
-        }
         Ok(pos)
     }
     fn getdents(&self, dirp: u64, count: usize) -> Result<u64, u64> {
@@ -443,26 +463,24 @@ impl IpcFile for UfsFile {
             return Err(EINVAL as u64);
         }
         let _serial = self.serial.enter()?;
-        let original = *self.position.lock();
-        // Dot progress is separate: daemon cookies are opaque and unmodified.
-        let mut cookie = original;
-        let mut dots = *self.dots.lock();
+        let mut place = Place::at(*self.position.lock());
         let mut out = buffer(count.min(ufs_abi::MAX_DATA))?;
         let mut used = 0;
-        while dots < 2 {
-            let (ino, name): (u64, &[u8]) = if dots == 0 {
+        while place.dots < 2 {
+            let (ino, name): (u64, &[u8]) = if place.dots == 0 {
                 (self.node, b".")
             } else {
                 (self.parent, b"..")
             };
-            let Some(n) = pack_dirent(&mut out[used..], ino, cookie, 4, name) else {
+            let next = Place { dots: place.dots + 1, ..place };
+            let Some(n) = pack_dirent(&mut out[used..], ino, next.position(), 4, name) else {
                 break;
             };
             used += n;
-            dots += 1;
+            place = next;
         }
-        if dots >= 2 {
-            let reply = path::request(self.mount, Op::Readdir, self.node, &cookie.to_le_bytes());
+        if place.dots >= 2 {
+            let reply = path::request(self.mount, Op::Readdir, self.node, &place.cookie.to_le_bytes());
             match reply {
                 Ok(bytes) => {
                     let mut r = Reader::new(&bytes);
@@ -473,10 +491,7 @@ impl IpcFile for UfsFile {
                         let mode = r.u32().map_err(|_| EIO as u64)?;
                         let name = r.name().map_err(|_| EIO as u64)?;
                         consumed += 22 + name.len();
-                        if next == cookie {
-                            return Err(EIO as u64);
-                        }
-                        let resume = next;
+                        let resume = place.after(next).ok_or(EIO as u64)?;
                         let kind = match mode & 0o170000 {
                             0o040000 => 4,
                             0o100000 => 8,
@@ -485,12 +500,12 @@ impl IpcFile for UfsFile {
                         if node == 0 {
                             return Err(EIO as u64);
                         }
-                        let Some(n) = pack_dirent(&mut out[used..], node, resume, kind, name)
+                        let Some(n) = pack_dirent(&mut out[used..], node, resume.position(), kind, name)
                         else {
                             break;
                         };
                         used += n;
-                        cookie = resume;
+                        place = resume;
                     }
                     if used == 0 && !bytes.is_empty() {
                         return Err(EINVAL as u64);
@@ -500,18 +515,17 @@ impl IpcFile for UfsFile {
                 Err(_) => {}
             }
         }
-        if used == 0 && dots < 2 {
+        if used == 0 && place.dots < 2 {
             return Err(EINVAL as u64);
         }
         userptr::write_user_bytes(dirp, out.as_ptr(), used)?;
-        *self.position.lock() = cookie;
-        *self.dots.lock() = dots;
+        *self.position.lock() = place.position();
         Ok(used as u64)
     }
 }
-impl Drop for UfsFile {
+impl Drop for Handle {
     fn drop(&mut self) {
-        let Some(mut release) = self.release.take() else {
+        let Some(mut release) = self.release.take().filter(|_| self.opened) else {
             return;
         };
         let mount = &self.lease.mount;

@@ -52,14 +52,24 @@ pub fn parse_shares(text: &str) -> (Vec<Share>, Vec<ShareError>) {
     (entries, errors)
 }
 
-/// Select shares whose directories are not already mounted.
-pub fn plan_mount_all<'a>(shares: &'a [Share], mounts: &str) -> Vec<&'a Share> {
+/// Select shares whose directories are not already mounted, each with the
+/// directory that its path leads to. `mounts` names directories like that;
+/// `resolve` finds it for a path with links or superfluous slashes.
+pub fn plan_mount_all<'a>(
+    shares: &'a [Share],
+    mounts: &str,
+    resolve: impl Fn(&str) -> String,
+) -> Vec<(String, &'a Share)> {
     let mounted: Vec<_> = mounts.lines().filter_map(|line| {
         let mut fields = line.split_whitespace();
         fields.next()?;
         Some(decode_mount_field(fields.next()?))
     }).collect();
-    shares.iter().filter(|share| !mounted.contains(&share.directory)).collect()
+    shares
+        .iter()
+        .map(|share| (resolve(&share.directory), share))
+        .filter(|(directory, _)| !mounted.contains(directory))
+        .collect()
 }
 
 /// Render the source, directory, type and options from each proc mount entry.

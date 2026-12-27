@@ -8,7 +8,7 @@ mod connection;
 mod files;
 pub use connection::Connection;
 pub use files::{
-    Statfs, OPERATION_TIMEOUT, O_CREAT, O_DIRECTORY, O_EXCL, O_RDWR, O_TRUNC, O_WRONLY,
+    Statfs, OPERATION_TIMEOUT, O_DIRECTORY, O_RDWR, O_TRUNC, O_WRONLY,
 };
 pub use ufs_abi::payload::ROOT;
 use ufs_abi::payload::{Attr, S_IFDIR, S_IFREG};
@@ -55,6 +55,7 @@ pub fn errno(status: u32) -> i32 {
         0xc000_0043 => 16,
         0xc000_000d | 0xc000_0033 => 22,
         0xc000_0106 => 36,
+        files::STALE => 116,
         _ => 5,
     }
 }
@@ -96,6 +97,8 @@ fn within(path: &str, root: &str) -> bool {
 struct Node {
     path: String,
     parent: u64,
+    /// The file's index number on the server, or 0 until it is known.
+    file: u64,
 }
 struct DirectoryScan {
     id: Option<FileId>,
@@ -125,6 +128,7 @@ impl<B: Backend> Namespace<B> {
             Node {
                 path: String::new(),
                 parent: ROOT,
+                file: 0,
             },
         );
         let mut paths = BTreeMap::new();
@@ -187,14 +191,23 @@ impl<B: Backend> Namespace<B> {
             format!("{p}\\{name}")
         })
     }
-    fn node(&mut self, path: String, parent: u64) -> u64 {
-        if let Some(&n) = self.paths.get(&path) {
-            return n;
+    /// The node of the file at `path`, whose index number is `file` (0 if not
+    /// known). Another file at the path is another node: another machine
+    /// renamed or deleted the old one, which whoever has it open still has.
+    fn node(&mut self, path: String, parent: u64, file: u64) -> u64 {
+        if let Some((&n, node)) = self.paths.get(&path).and_then(|n| Some((n, self.nodes.get_mut(n)?))) {
+            if node.file == 0 {
+                node.file = file;
+            }
+            if file == 0 || node.file == file {
+                return n;
+            }
+            self.forget(&path);
         }
         let n = self.next;
         self.next += 1;
         self.paths.insert(path.clone(), n);
-        self.nodes.insert(n, Node { path, parent });
+        self.nodes.insert(n, Node { path, parent, file });
         n
     }
     fn with_handle<T>(
@@ -232,7 +245,7 @@ impl<B: Backend> Namespace<B> {
             0,
             |b, h| b.query_file(h),
         )?;
-        let n = self.node(path, parent);
+        let n = self.node(path, parent, info.index_number);
         let a = self.attr(n, &info);
         self.cache.insert(n, (now, a));
         Ok(a)
@@ -243,14 +256,19 @@ impl<B: Backend> Namespace<B> {
                 return Ok(a);
             }
         }
-        let path = self.path(node)?.to_owned();
-        let info = self.with_handle(
-            &path,
-            access::READ_ATTRIBUTES,
-            CreateDisposition::Open,
-            0,
-            |b, h| b.query_file(h),
-        )?;
+        let info = if let Some(handle) = self.held(node, access::READ_ATTRIBUTES) {
+            self.operation(|s| s.backend.query_file(s.file_id(handle)?))?
+        } else {
+            let path = self.path(node)?.to_owned();
+            let file = self.file(node);
+            self.with_handle(
+                &path,
+                access::READ_ATTRIBUTES,
+                CreateDisposition::Open,
+                0,
+                |b, h| b.query_file(h).and_then(|info| files::same(file, info)),
+            )?
+        };
         let a = self.attr(node, &info);
         self.cache.insert(node, (now, a));
         Ok(a)
@@ -275,7 +293,7 @@ impl<B: Backend> Namespace<B> {
             options::DIRECTORY_FILE,
             |b, h| b.query_file(h),
         )?;
-        let n = self.node(path, parent);
+        let n = self.node(path, parent, info.index_number);
         let a = self.attr(n, &info);
         self.cache.insert(n, (now, a));
         Ok(a)

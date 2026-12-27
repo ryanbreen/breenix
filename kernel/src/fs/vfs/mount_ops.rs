@@ -196,7 +196,7 @@ pub fn move_mount(id: usize, place: Place) -> Result<(), Errno> {
 /// `mount_only` false its filesystem's read-only state and options as well.
 /// A refusal leaves the mount as it was.
 pub fn remount(id: usize, mount_only: bool, flags: MountFlags, data: &[u8]) -> Result<(), Errno> {
-    // A `ufs` mount takes no flags: its daemon would go on changing files.
+    // A `ufs` mount keeps its flags: its daemon would go on changing files.
     let fs = registry::filesystem(id).map_err(|_| Errno(EINVAL))?;
     if mount_only {
         return registry::set_flags(id, flags);

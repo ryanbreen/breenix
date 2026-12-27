@@ -57,7 +57,9 @@ pub(super) fn serve_requests(
             Err(e) => (-e, vec![]),
         };
         if recoveries != reported_recoveries {
-            let _ = writeln!(io::stderr(), "SMB recoveries={recoveries}");
+            // One write, so one line where this is the kernel's log.
+            let line = format!("smbfsd: SMB recoveries={recoveries}\n");
+            let _ = io::stderr().write_all(line.as_bytes());
             reported_recoveries = recoveries;
         }
         let n = Reply {

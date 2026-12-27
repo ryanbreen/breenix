@@ -65,6 +65,12 @@ impl Tree {
     fn handle(&self, handle: u64, node: u64) -> Result<&Handle> {
         self.handles.get(&handle).filter(|h| h.node == node).ok_or(9)
     }
+    fn open(&mut self, node: u64, flags: u32) -> u64 {
+        let handle = self.next_handle;
+        self.next_handle += 1;
+        self.handles.insert(handle, Handle { node, flags });
+        handle
+    }
     fn collect(&mut self, node: u64) {
         if self.nodes.get(&node).is_some_and(|n| !n.linked)
             && !self.handles.values().any(|h| h.node == node) { self.nodes.remove(&node); }
@@ -112,6 +118,8 @@ impl Tree {
             }
             Op::Create | Op::Mkdir => {
                 let mode = r.u32().map_err(|_| EINVAL)? & 0o777;
+                let flags = if req.op == Op::Create { r.u32().map_err(|_| EINVAL)? } else { 0 };
+                if flags & 3 == 3 { return Err(EINVAL); }
                 let name = r.name().map_err(|_| EINVAL)?.to_vec();
                 r.finish().map_err(|_| EINVAL)?;
                 if self.dir(req.node)?.children.contains_key(&name) { return Err(17); }
@@ -121,7 +129,9 @@ impl Tree {
                 let kind = if req.op == Op::Mkdir { S_IFDIR } else { S_IFREG };
                 self.nodes.insert(id, Node::new(req.node, kind | mode));
                 self.nodes.get_mut(&req.node).unwrap().children.insert(name, id);
-                self.attr(id)
+                let mut made = self.attr(id)?;
+                if req.op == Op::Create { made.extend_from_slice(&self.open(id, flags).to_le_bytes()); }
+                Ok(made)
             }
             Op::Open => {
                 let flags = r.u32().map_err(|_| EINVAL)?;
@@ -133,10 +143,7 @@ impl Tree {
                     if flags & 3 == 0 { return Err(13); }
                     self.resize(req.node, 0)?;
                 }
-                let h = self.next_handle;
-                self.next_handle += 1;
-                self.handles.insert(h, Handle { node: req.node, flags });
-                Ok(h.to_le_bytes().to_vec())
+                Ok(self.open(req.node, flags).to_le_bytes().to_vec())
             }
             Op::Read | Op::Write => {
                 let handle = r.u64().map_err(|_| EINVAL)?;

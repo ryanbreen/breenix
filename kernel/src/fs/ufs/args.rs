@@ -1,7 +1,7 @@
 //! Pure validation of the native-fd mount contract in docs/fs/ufs.md.
 
-pub fn parse(fstype: &[u8], flags: u64, data: &[u8]) -> Result<i32, u64> {
-    if fstype != b"ufs" || flags != 0 {
+pub fn parse(fstype: &[u8], data: &[u8]) -> Result<i32, u64> {
+    if fstype != b"ufs" {
         return Err(22); // EINVAL
     }
     let bytes: [u8; 4] = data.try_into().map_err(|_| 22u64)?;

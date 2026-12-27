@@ -8,13 +8,15 @@ ordinary filesystem operations; it does not import a third-party filesystem ABI.
 ## Mount and endpoint lifetime
 
 A root daemon opens `/dev/ufs` with read/write access, then calls
-`mount(source, directory, "ufs", 0, &fd)`. The data argument points to a
+`mount(source, directory, "ufs", flags, &fd)`. The data argument points to a
 native-endian `u32` containing that daemon's endpoint descriptor. The kernel
 copies it during the syscall and binds that endpoint to one mount. `source` is
 a descriptive label (`memfs` for the test daemon), not a path to open. The mount
 root's node id is `payload::ROOT` (1). Mount and umount require effective uid 0;
 the credential check precedes endpoint and path validation. An endpoint can be
-bound only once. Nonzero mount flags are refused in this initial interface.
+bound only once. The one mount flag is MS_RDONLY (1): the kernel then refuses
+every change with EROFS, sends the daemon none, and lists the mount as `ro`.
+Other flags are refused.
 
 An endpoint read obtains one complete request. A buffer too small for the next
 message fails without consuming it. An endpoint write submits one complete
@@ -41,6 +43,8 @@ retaining a reference that prevents endpoint death detection.
 Requests expire after `payload::REQUEST_TIMEOUT_MS` (5 seconds) with EIO.
 Expiry does not disconnect a living endpoint. Late and unknown replies cannot
 complete a different request. NS.1's request table bounds pending work to 64.
+A caller that finds it full waits until there is room. That wait counts toward
+the request's 5 seconds, and a signal can interrupt it.
 
 ## Messages and operation payloads
 
@@ -67,7 +71,7 @@ daemon uses epoch times. ctime may be synthesized from mtime by the bridge.
 | Open | node | flags:u32 (open ABI flags) | handle:u64 |
 | Read | node | handle:u64, offset:u64, count:u32 | raw bytes (empty at EOF), at most count |
 | Write | node | handle:u64, offset:u64, raw bytes | written:u32 |
-| Create | parent | mode:u32, name | Attr; open follows separately |
+| Create | parent | mode:u32, flags:u32 (open ABI flags), name | Attr, handle:u64; EEXIST when the name is taken |
 | Mkdir | parent | mode:u32, name | Attr |
 | Unlink | parent | name | empty |
 | Rmdir | parent | name | empty |
@@ -92,7 +96,8 @@ checks ownership/write permission before sending explicit epoch nanoseconds.
 Read data is bounded by MAX_DATA. Write data is bounded by `payload::MAX_WRITE`
 (MAX_DATA minus the 16-byte handle/offset prefix); larger user I/O is chunked
 by the kernel. Readdir returns complete records fitting MAX_DATA; cookies are
-opaque resume positions, not byte offsets. The test daemon enumerates sorted
+opaque resume positions, not byte offsets. A cookie is never 0, 2^63-2, or
+2^63-1: the kernel uses these for the start and the dot entries. The test daemon enumerates sorted
 names with one-based next cookies; enumeration during mutation is unspecified.
 Statfs is translated to the native syscall structure, with filesystem type
 `payload::MAGIC`, fragment size equal to bsize and unsupported fields zeroed.
@@ -115,10 +120,17 @@ suite result records. They are test-helper behavior, not kernel test hooks.
 
 `UfsFile` shares the daemon handle and cursor across duplicate descriptors and
 fork. The kernel reserves a descriptor before a creating or truncating open.
-Create returns attributes, followed by Open as in the payload table. An Open
-request omits O_TRUNC; the kernel applies the size Setattr after taking ownership
-of the returned handle. A failed truncation therefore still releases the handle.
+Create returns the handle of the file that it made. There is no Open by name
+after it, because another user of the same tree can put another file at the name
+in between. An Open request omits O_TRUNC; the kernel applies the size Setattr
+after taking ownership of the returned handle. A failed truncation therefore
+still releases the handle. O_TRUNC needs write permission and truncates with
+O_RDONLY too, as on Linux.
 The kernel checks access from the daemon's attributes for existing files.
+
+A node is one file. When another file takes a node's name, a daemon that can see
+that answers Lookup with a new node. A program that has a file open can so compare
+`fstat` with `stat` of the name, for example before it reports a file as saved.
 
 Reads use at most MAX_DATA reply bytes; writes use at most MAX_WRITE data bytes.
 A short reply ends the syscall transfer, including a zero-byte reply. An error
@@ -131,7 +143,9 @@ is decided by the daemon's atomic Create operation.
 
 Directory enumeration keeps dot-entry progress separately from the daemon's
 opaque cookie. Native dirent64 d_off values contain the daemon's next cookie
-without arithmetic encoding. A user-copy failure leaves enumeration progress
+without arithmetic encoding, 2^63-2 after `.`, and 2^63-1 after `..`, so a program
+can continue after any entry. The root of a mount lists its own node number for
+`..` too, as the file systems of Linux do. A user-copy failure leaves enumeration progress
 unchanged. Files and directories both send Fsync using their opened handle;
 fstat and fstatfs fetch daemon replies and propagate their errors.
 
@@ -139,7 +153,9 @@ Final object destruction links preallocated Release work into the mount. A
 release waiting for the bounded request table does not wait inside close and
 does not disappear when the table is full. Daemon reads drain that work as
 capacity opens. Wake delivery uses the bridge's deferred reclaim path, which
-avoids scheduler calls in process-manager close contexts. A disconnected or
+avoids scheduler calls in process-manager close contexts. The end of a daemon
+only marks its mount there, and the same path answers the waiting requests, since
+a close may neither allocate nor free. A disconnected or
 detached mount discards the close work. The bridge has no mapped-file path:
 file-backed mmap refuses a UfsFile descriptor with ENODEV, and namei refuses an
 executable from a user mount with EACCES.
