@@ -116,6 +116,12 @@ pub trait BlockDevice: Send + Sync {
     /// Request persistence of cached writes.
     /// Implementations that don't cache writes may return Ok(()) immediately.
     fn flush(&self) -> Result<(), BlockError>;
+    /// Mirrors kernel/src/block/mod.rs: a device that loses no writes.
+    fn flush_since(&self, known: u32) -> Result<(), BlockError> {
+        let _ = known;
+        self.flush()
+    }
+    fn losses(&self) -> u32 { 0 }
     /// Mirrors kernel/src/block/mod.rs: the default writes synchronously.
     fn start_write(&self, start_block: u64, buf: &[u8]) -> Result<Option<WriteTicket>, BlockError> {
         let size = self.block_size();

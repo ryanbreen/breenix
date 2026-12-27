@@ -4,6 +4,7 @@ use crate::{
     block_wait_host, fence, AtomicUsize, OnceLock, StdMutex, CAN_SLEEP, PARK_HOOK, REFUSE_WAITER_ALLOCATION,
     SHARED_PUBLISH,
 };
+use crate::virtio::pci_transport::VirtioPciDevice;
 use core::ptr::{read_volatile, write_volatile};
 static DEV: OnceLock<&'static VirtioBlockDevice> = OnceLock::new();
 fn dev() -> &'static VirtioBlockDevice {
@@ -20,6 +21,7 @@ struct Device {
     used_idx: u16,
     disk: Vec<u8>,
     log: Vec<(u32, u64)>,
+    scsi: bool,
 }
 static DEVICE: StdMutex<Option<Device>> = StdMutex::new(None);
 
@@ -65,6 +67,16 @@ fn device_complete_all() {
             }
             index = d.3;
         }
+        if dev.scsi {
+            let written = scsi_answer(&mut dev.disk, &mut dev.log, &chain);
+            let pos = dev.used + 4 + 8 * (dev.used_idx % dev.size) as usize;
+            wr::<u32>(pos, u32::from(head));
+            wr::<u32>(pos + 4, written);
+            fence(Ordering::SeqCst);
+            dev.used_idx = dev.used_idx.wrapping_add(1);
+            wr::<u16>(dev.used + 2, dev.used_idx);
+            continue;
+        }
         let kind: u32 = rd(chain[0].0);
         let sector: u64 = rd(chain[0].0 + 8);
         let mut offset = sector as usize * 512;
@@ -90,6 +102,59 @@ fn device_complete_all() {
     }
 }
 
+/// An answer of the SCSI disk, and whether the command was done. The sense data
+/// is in the fixed form: its code, key, additional code, and qualifier.
+#[derive(Clone, Copy)]
+struct Trouble {
+    status: u8,
+    response: u8,
+    residual: u32,
+    sense: [u8; 4],
+    done: bool,
+}
+const NO_TROUBLE: Trouble = Trouble { status: 0, response: 0, residual: 0, sense: [0; 4], done: true };
+const BUSY: Trouble = Trouble { status: 8, done: false, ..NO_TROUBLE };
+/// The disk was reset since the last command.
+const WAS_RESET: Trouble = Trouble { status: 2, sense: [0x70, 6, 0x29, 0], done: false, ..NO_TROUBLE };
+/// An earlier write failed after it was reported as completed.
+const DEFERRED: Trouble = Trouble { status: 2, sense: [0x71, 3, 0x0c, 0], done: false, ..NO_TROUBLE };
+const MEDIUM: Trouble = Trouble { status: 2, sense: [0x70, 3, 0x11, 0], done: false, ..NO_TROUBLE };
+static TROUBLES: StdMutex<Vec<Trouble>> = StdMutex::new(Vec::new());
+
+/// Do one SCSI command, or answer with the next trouble. Returns the bytes written.
+fn scsi_answer(disk: &mut [u8], log: &mut Vec<(u32, u64)>, chain: &[(usize, usize, u16, u16)]) -> u32 {
+    let request = unsafe { std::slice::from_raw_parts(chain[0].0 as *const u8, chain[0].1) };
+    assert_eq!((request.len(), chain[0].2 & 2), (51, 0), "the request is 51 bytes that the device reads");
+    assert_eq!(request[..8], [1, 3, 0x40, 2, 0, 0, 0, 0], "the address of target 3, unit 2");
+    let block = &request[19..];
+    let sector = u64::from(u32::from_be_bytes(block[2..6].try_into().unwrap()));
+    let blocks = usize::from(u16::from_be_bytes(block[7..9].try_into().unwrap()));
+    // A read's answer comes before its data, a write's after it.
+    let read = block[0] == 0x28;
+    let (answer, data) = if read { (chain[1], &chain[2..]) } else { (chain[chain.len() - 1], &chain[1..chain.len() - 1]) };
+    assert_eq!((answer.1, answer.2 & 2), (108, 2), "the answer is 108 bytes that the device writes");
+    assert_eq!(data.iter().map(|part| part.1).sum::<usize>(), blocks * 512);
+    let trouble = TROUBLES.lock().unwrap().pop().unwrap_or(NO_TROUBLE);
+    if trouble.done {
+        log.push((block[0].into(), sector));
+        let mut at = sector as usize * 512;
+        for &(addr, len, flags, _) in data {
+            let bytes = unsafe { std::slice::from_raw_parts_mut(addr as *mut u8, len) };
+            assert_eq!(flags & 2 != 0, read);
+            if read { bytes.copy_from_slice(&disk[at..at + len]) } else { disk[at..at + len].copy_from_slice(bytes) }
+            at += len;
+        }
+    }
+    let mut out = [0u8; 108];
+    out[0..4].copy_from_slice(&(if trouble.status == 2 { 18u32 } else { 0 }).to_le_bytes());
+    out[4..8].copy_from_slice(&trouble.residual.to_le_bytes());
+    out[10..13].copy_from_slice(&[trouble.status, trouble.response, trouble.sense[0]]);
+    out[14] = trouble.sense[1];
+    out[24..26].copy_from_slice(&trouble.sense[2..]);
+    unsafe { core::ptr::copy_nonoverlapping(out.as_ptr(), answer.0 as *mut u8, 108) };
+    108 + if read { blocks as u32 * 512 } else { 0 }
+}
+
 fn device_log() -> Vec<(u32, u64)> {
     DEVICE.lock().unwrap().as_ref().unwrap().log.clone()
 }
@@ -101,6 +166,10 @@ fn leak(bytes: usize) -> u64 {
 
 /// One modern device with FLUSH: a 16-entry ring and two one-frame chains.
 fn setup() {
+    setup_disk(None);
+}
+
+fn setup_disk(scsi: Option<scsi_command::Disk>) {
     const SIZE: u16 = 16;
     let desc = leak(16 * 256) as *mut VirtqDesc;
     let avail = leak(core::mem::size_of::<VirtqAvail>()) as *mut VirtqAvail;
@@ -108,8 +177,8 @@ fn setup() {
     let mut storage = Vec::new();
     for _ in 0..2 {
         let mut chain = ChainStorage::EMPTY;
-        chain.header = leak(16);
-        chain.status = leak(16);
+        chain.header = leak(64);
+        chain.status = leak(128);
         chain.frames[0] = leak(4096);
         chain.frame_count = 1;
         storage.push(chain);
@@ -122,18 +191,26 @@ fn setup() {
     let engine =
         BlkQueue::new(PciRing { desc, avail, used }, SIZE, limits, &storage).expect("engine");
     let chain_bytes = engine.chain_bytes();
-    let device = Box::leak(Box::new(VirtioBlockDevice {
-        device: BlockTransport::Modern(VirtioPciDevice),
+    let is_scsi = scsi.is_some();
+    let channel = Arc::new(Channel {
+        device: Transport::Modern(VirtioPciDevice),
+        interrupt: Interrupt::Line(11),
+        queue_index: 0,
         _queue: Virtqueue,
-        interrupt_line: 11,
         engine: IrqSpinLock::new(engine),
-        request_gate: BlockRequestGate::new(),
         completions: [const { SlotCompletion::new() }; MAX_CHAINS],
         next_token: AtomicU32::new(0),
+        chain_bytes,
+        waiters: crate::WaitQueue::new(),
+        write_chains: AdmissionWait::new(),
+    });
+    let device = Box::leak(Box::new(VirtioBlockDevice {
+        channel,
+        scsi,
+        request_gate: BlockRequestGate::new(),
         capacity: 4096,
         flush_supported: true,
         read_only: false,
-        chain_bytes,
         writes_pending: AtomicBool::new(true),
         ops_completed: AtomicU64::new(0),
         cache: None,
@@ -149,17 +226,24 @@ fn setup() {
         used_idx: 0,
         disk: vec![0; 4096 * 512],
         log: Vec::new(),
+        scsi: is_scsi,
     });
 }
+
+/// The driver polls: the device has done its work by the next look at the ring.
+static POLLED: AtomicBool = AtomicBool::new(false);
 
 /// shared_publish: just before writer W's own publish, with W's chain
 /// staged, a reader on sectors 200..208 stages and publishes its chain.
 pub(crate) fn before_masked_section() {
+    if POLLED.load(Ordering::SeqCst) {
+        device_complete_all();
+    }
     if !SHARED_PUBLISH.load(Ordering::SeqCst) {
         return;
     }
     let staged = {
-        let engine = dev().engine.raw_lock();
+        let engine = dev().channel.engine.raw_lock();
         engine.outstanding() > engine.published_idx().wrapping_sub(engine.last_used())
     };
     if !staged || !SHARED_PUBLISH.swap(false, Ordering::SeqCst) {
@@ -170,18 +254,18 @@ pub(crate) fn before_masked_section() {
         .request_gate
         .try_admit(200, 208, false)
         .expect("the reader's range");
-    device.with_engine(|engine| {
+    device.channel.with_engine(|engine| {
         let slot = engine.reserve(0x99).expect("a slot for the reader");
-        device.completions[slot].completion.reset();
+        device.channel.completions[slot].completion.reset();
         engine
             .submit(&mut DirectMap, slot, request_type::IN, 200, None, 512)
             .unwrap();
     });
     assert!(
-        device.with_engine(|engine| engine.publish()),
+        device.channel.with_engine(|engine| engine.publish()),
         "the reader published nothing"
     );
-    device.device.notify_queue(0);
+    device.channel.device.notify_queue(0);
     device.request_gate.release(entry);
 }
 
@@ -189,7 +273,7 @@ fn shared_publish() {
     setup();
     let device = dev();
     // The device starts clean: the first flush covers nothing yet written.
-    assert_eq!(device.flush(), Ok(()));
+    assert_eq!(device.flush(0), Ok(()));
     assert_eq!(device_log(), [(request_type::FLUSH, 0)]);
     let guard = device.request_gate.admit(0, 8, true).unwrap();
     SHARED_PUBLISH.store(true, Ordering::SeqCst);
@@ -204,7 +288,7 @@ fn shared_publish() {
         "the write did not reach the device: {log:?}"
     );
     // fsync after the completed write.
-    assert_eq!(device.flush(), Ok(()));
+    assert_eq!(device.flush(0), Ok(()));
     let flushes = device_log()
         .iter()
         .filter(|(kind, _)| *kind == request_type::FLUSH)
@@ -248,7 +332,7 @@ fn flush_turn() {
         Ordering::SeqCst,
     );
     *PARK_HOOK.lock().unwrap() = Some(flush_park);
-    assert_eq!(device.flush(), Ok(()));
+    assert_eq!(device.flush(0), Ok(()));
     *PARK_HOOK.lock().unwrap() = None;
     assert_eq!(
         OVERTAKER.load(Ordering::SeqCst),
@@ -265,7 +349,7 @@ fn flush_turn() {
     // A flush that cannot wait gives its turn back.
     let held = gate.try_admit(0, 8, true).unwrap();
     CAN_SLEEP.store(false, Ordering::SeqCst);
-    assert!(device.flush().is_err());
+    assert!(device.flush(0).is_err());
     CAN_SLEEP.store(true, Ordering::SeqCst);
     let entry = gate
         .try_admit(200, 208, true)
@@ -284,7 +368,7 @@ fn release_write_blocker() {
         // A flush (thread 2) queues behind the held write and is killed
         // while it waits.
         0 => block_wait_host::as_thread(2, || {
-            let flush = block_wait_host::during_sleep(block_wait_host::cancel_current, || device.flush());
+            let flush = block_wait_host::during_sleep(block_wait_host::cancel_current, || device.flush(0));
             assert!(flush.is_err());
         }),
         1 => device.request_gate.release(HELD.load(Ordering::SeqCst)),
@@ -292,7 +376,7 @@ fn release_write_blocker() {
         // other sectors (thread 3) takes the slot and retires its chain
         // through the driver.
         2 => {
-            device.with_engine(|engine| {
+            device.channel.with_engine(|engine| {
                 assert_eq!(engine.free_slots(), 0);
                 engine.unreserve(1);
             });
@@ -306,7 +390,7 @@ fn write_under_refusal() {
     setup();
     let device = dev();
     HELD.store(device.request_gate.try_admit(0, 8, true).unwrap(), Ordering::SeqCst);
-    device.with_engine(|engine| {
+    device.channel.with_engine(|engine| {
         assert_eq!(engine.reserve(0x51), Some(0));
         assert_eq!(engine.reserve(0x52), Some(1));
     });
@@ -328,8 +412,8 @@ fn release_killed_commit() {
     match PARKS.fetch_add(1, Ordering::SeqCst) {
         0 => device.request_gate.release(HELD.load(Ordering::SeqCst)),
         1 => {
-            device.with_engine(|engine| engine.unreserve(1));
-            device.request_gate.write_chains.wake_one();
+            device.channel.with_engine(|engine| engine.unreserve(1));
+            device.channel.write_chains.wake_one();
         }
         _ => panic!("the killed write did not sleep for its turn"),
     }
@@ -339,7 +423,7 @@ fn killed_commit() {
     setup();
     let device = dev();
     HELD.store(device.request_gate.try_admit(0, 8, true).unwrap(), Ordering::SeqCst);
-    device.with_engine(|engine| {
+    device.channel.with_engine(|engine| {
         assert_eq!(engine.reserve(0x51), Some(0));
         assert_eq!(engine.reserve(0x52), Some(1));
     });
@@ -353,7 +437,7 @@ fn killed_commit() {
         drop(section);
         let held = device.request_gate.try_admit(0, 8, true).unwrap();
         assert_eq!(device.write_sectors(0, &[0x5a; 512]), Err(crate::block::read_failure::KILLED_ERROR));
-        assert_eq!(device.flush(), Err(crate::block::read_failure::KILLED_ERROR));
+        assert_eq!(device.flush(0), Err(crate::block::read_failure::KILLED_ERROR));
         device.request_gate.release(held);
     });
     assert_eq!(PARKS.load(Ordering::SeqCst), 2);
@@ -400,7 +484,7 @@ fn stop_wakes_writers(by_interrupt: bool) {
     let device = dev();
     STOP_BY_INTERRUPT.store(by_interrupt, Ordering::SeqCst);
     HELD.store(device.request_gate.try_admit(0, 8, true).unwrap(), Ordering::SeqCst);
-    device.with_engine(|engine| {
+    device.channel.with_engine(|engine| {
         assert_eq!(engine.reserve(0x51), Some(0));
         assert_eq!(engine.reserve(0x52), Some(1));
     });
@@ -408,6 +492,104 @@ fn stop_wakes_writers(by_interrupt: bool) {
     assert_eq!(device.write_sectors(100, &[0x11; 512]), Err(WEDGED_ERROR));
     assert_eq!(PARKS.load(Ordering::SeqCst), 1);
     assert!(device_log().is_empty());
+}
+
+/// Commands to a SCSI disk, and what the driver makes of its answers.
+fn scsi_disk() {
+    setup_disk(Some(scsi_command::Disk::new(scsi_command::Unit { target: 3, lun: 2 }, true)));
+    let device = dev();
+    // Troubles come back in the order they are listed here.
+    let trouble = |list: &[Trouble]| *TROUBLES.lock().unwrap() = list.iter().rev().copied().collect();
+    let pattern = |seed: u8, bytes: usize| (0..bytes).map(|at| seed ^ (at / 512) as u8 ^ at as u8).collect::<Vec<u8>>();
+    let on_disk = |sector: usize, bytes: usize| DEVICE.lock().unwrap().as_ref().unwrap().disk[sector * 512..][..bytes].to_vec();
+
+    // Three chains of a write, and the data back.
+    let data = pattern(0x5a, 2 * 4096 + 512);
+    assert_eq!(device.write_sectors(40, &data), Ok(()));
+    assert_eq!(on_disk(40, data.len()), data);
+    let mut back = vec![0; data.len()];
+    assert_eq!(device.read_sectors(40, &mut back), Ok(()));
+    assert_eq!(back, data);
+    assert_eq!(device.flush(0), Ok(()));
+    assert_eq!(device_log(), [(0x2a, 40), (0x2a, 48), (0x2a, 56), (0x28, 40), (0x28, 48), (0x28, 56), (0x35, 0)]);
+
+    // A busy disk is asked again, and the data is whole.
+    let data = pattern(0x11, 3 * 4096);
+    trouble(&[BUSY, BUSY, NO_TROUBLE, BUSY]);
+    assert_eq!(device.write_sectors(100, &data), Ok(()));
+    assert_eq!(on_disk(100, data.len()), data);
+    assert_eq!(device.flush(0), Ok(()));
+
+    // A reset between a write and its flush: the next flush of each holder of
+    // the disk says so, whichever is the first. One that opens it then is not
+    // told.
+    let (root, home) = (device.losses(), device.losses());
+    assert_eq!(device.write_sectors(200, &data), Ok(()));
+    trouble(&[WAS_RESET]);
+    assert_eq!(device.read_sectors(100, &mut back), Ok(()));
+    assert_eq!(back, data[..back.len()]);
+    for known in [root, home, root] {
+        assert!(device.flush(known).unwrap_err().contains("may have lost"));
+    }
+    assert_eq!(device.flush(device.losses()), Ok(()));
+    // One after a flush lost nothing.
+    let known = device.losses();
+    trouble(&[WAS_RESET]);
+    assert_eq!(device.read_sectors(100, &mut back), Ok(()));
+    assert_eq!(device.write_sectors(100, &data), Ok(()));
+    assert_eq!(device.flush(known), Ok(()));
+    // The flush itself may be the command that learns of the reset.
+    assert_eq!(device.write_sectors(100, &data), Ok(()));
+    trouble(&[WAS_RESET]);
+    assert!(device.flush(known).is_err());
+    let known = device.losses();
+    assert_eq!(device.flush(known), Ok(()));
+    // An error that comes after a write's answer belongs to the next flush.
+    assert_eq!(device.write_sectors(300, &data), Ok(()));
+    trouble(&[DEFERRED]);
+    assert_eq!(device.write_sectors(400, &data), Ok(()));
+    assert_eq!(on_disk(400, data.len()), data);
+    assert!(device.flush(known).is_err());
+    let known = device.losses();
+    assert_eq!(device.flush(known), Ok(()));
+    // A flush that failed is news to the others too, and its error is its own.
+    let (known, other) = (device.losses(), device.losses());
+    assert_eq!(device.write_sectors(300, &data), Ok(()));
+    trouble(&[MEDIUM]);
+    assert!(device.flush(known).unwrap_err().contains("medium"));
+    let known = device.losses();
+    assert_eq!(device.flush(known), Ok(()));
+    assert!(device.flush(other).unwrap_err().contains("may have lost"));
+    // Nothing is left to flush, and the next flush says it all the same.
+    trouble(&[DEFERRED]);
+    assert_eq!(device.read_sectors(100, &mut back), Ok(()));
+    assert!(device.flush(known).is_err());
+
+    // Errors, each of the command that had it: a bad block, a transfer that
+    // moved too little, and a disk that never does what it is told.
+    trouble(&[NO_TROUBLE, MEDIUM]);
+    assert!(device.read_sectors(100, &mut back).unwrap_err().contains("medium"));
+    trouble(&[Trouble { residual: 512, ..NO_TROUBLE }]);
+    assert!(device.write_sectors(100, &data).unwrap_err().contains("fewer"));
+    trouble(&[Trouble { status: 2, sense: [0x70, 0xb, 0, 0], done: false, ..NO_TROUBLE }; 64]);
+    assert!(device.write_sectors(100, &data).unwrap_err().contains("again and again"));
+    trouble(&[Trouble { response: 3, done: false, ..NO_TROUBLE }]);
+    assert!(device.read_sectors(500, &mut back).unwrap_err().contains("gone"));
+    // At start too, the data of a recovered error is the command's.
+    trouble(&[Trouble { status: 2, sense: [0x70, 1, 0x17, 0], ..NO_TROUBLE }, MEDIUM]);
+    let request = scsi_command::request(scsi_command::Unit { target: 3, lun: 2 }, 0, &scsi_command::Command::read(400, 1));
+    let mut sector = [0; 512];
+    POLLED.store(true, Ordering::SeqCst);
+    assert_eq!(device.channel.poll_command(&request, &mut sector), Ok(Verdict::Good));
+    assert_eq!(sector, data[..512]);
+    let mut sector = [0; 512];
+    assert!(matches!(device.channel.poll_command(&request, &mut sector), Ok(Verdict::Failed(_))));
+    assert_eq!(sector, [0; 512]);
+    POLLED.store(false, Ordering::SeqCst);
+    trouble(&[]);
+    assert_eq!(device.write_sectors(100, &data), Ok(()));
+    assert_eq!(on_disk(100, data.len()), data);
+    assert_eq!(device.channel.with_engine(|engine| (engine.free_slots(), engine.free_descriptors())), (2, 16));
 }
 
 pub(crate) fn complete_device_request() {
@@ -424,6 +606,7 @@ fn pci_interleaving() {
         "killed_commit" => killed_commit(),
         "stop_wakes_writers" => stop_wakes_writers(false),
         "broken_ring_wakes_writers" => stop_wakes_writers(true),
+        "scsi_disk" => scsi_disk(),
         case => panic!("unknown case {case}"),
     }
 }

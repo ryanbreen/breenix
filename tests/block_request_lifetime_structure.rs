@@ -9,7 +9,9 @@ use std::path::{Path, PathBuf};
 // AHCI, two NVMe waits, two virtio waits, and the xHCI ready wait.
 // 77689dd3 removed the ninth wait with the unused legacy GPU driver, and
 // the sound drivers' two went with their gates (#591).
-const DRIVER_COMPLETION_WAIT_POPULATION: usize = 6;
+// The seventh is the virtio disks' pause of 10 ms before a busy SCSI disk is
+// asked again: a timeout with nothing to complete it.
+const DRIVER_COMPLETION_WAIT_POPULATION: usize = 7;
 const INTERRUPTIBLE_WAIT: &str = ".wait_timeout(";
 const UNINTERRUPTIBLE_WAIT: &str = ".wait_timeout_uninterruptible(";
 const OBSERVED_UNINTERRUPTIBLE_WAIT: &str = ".wait_timeout_uninterruptible_observed(";

@@ -3,10 +3,15 @@
 //! out of order across index wrap, with exact data, descriptor credits and
 //! per-head status; a stopped queue that keeps an abandoned chain's memory and
 //! completes no chain a stale used entry names; and the same-range ordering.
+//! Virtio-scsi's commands and answers are checked here too.
 #![cfg(test)]
 
 #[path = "../../../kernel/src/drivers/virtio/blk_queue.rs"]
 mod blk_queue;
+#[allow(dead_code)] // The commands that find the disks.
+#[path = "../../../kernel/src/drivers/virtio/scsi_command.rs"]
+mod scsi_command;
 
 mod device;
 mod queue_checks;
+mod scsi_checks;

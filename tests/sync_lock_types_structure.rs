@@ -560,12 +560,14 @@ const ISR_FILES: &[IsrFile] = &[
     },
     IsrFile {
         file: "kernel/src/drivers/virtio/block.rs",
-        functions: &["get_device_by_index", "handle_interrupt_on_line", "handle_interrupt"],
+        functions: &[
+            "get_device_by_index", "handle_interrupt_on_line", "handle_interrupt", "message_interrupt", "take_returned",
+        ],
         follow: true,
     },
     IsrFile { file: "kernel/src/drivers/nvme/mod.rs", functions: &["handle_interrupt", "drain_io_cq"], follow: true },
     IsrFile { file: "kernel/src/drivers/e1000/mod.rs", functions: &["handle_interrupt"], follow: true },
-    IsrFile { file: "kernel/src/drivers/virtio/net_legacy.rs", functions: &["handle_interrupt"], follow: true },
+    IsrFile { file: "kernel/src/drivers/virtio/net_legacy.rs", functions: &["handle_interrupt", "message_interrupt"], follow: true },
     IsrFile { file: "kernel/src/drivers/rtl8139.rs", functions: &["handle_interrupt"], follow: true },
     IsrFile { file: "kernel/src/drivers/xhci/mod.rs", functions: &["handle_interrupt"], follow: true },
     IsrFile { file: "kernel/src/drivers/bcm5720/mod.rs", functions: &["interrupt_slot_0", "interrupt_slot_1"], follow: true },
@@ -636,7 +638,7 @@ const ISR_LOCKS: &[IsrLock] = &[
     },
     IsrLock {
         file: "kernel/src/drivers/virtio/block.rs",
-        function: "handle_interrupt",
+        function: "take_returned",
         receiver: "self.engine",
         acquire: "lock",
         declared_in: "kernel/src/drivers/virtio/block.rs",
@@ -682,15 +684,18 @@ const INTERRUPT_GATES: &[&str] = &[
     "serial_interrupt_handler",
 ];
 
-/// The 5 MSI vector registrations: (file, arguments with whitespace removed).
+/// The MSI and MSI-X vector registrations: (file, arguments with whitespace
+/// removed).
 /// The handler named in each is a listed root (xHCI passes its own
 /// `handle_interrupt` through `platform::enable_interrupt`, and BCM5720's
-/// `HANDLERS` holds `interrupt_slot_0` and `interrupt_slot_1`).
+/// `HANDLERS` holds `interrupt_slot_0` and `interrupt_slot_1`; the virtio
+/// drivers pass their `message_interrupt` through `Transport::open`).
 const MSI_REGISTRATIONS: &[(&str, &str)] = &[
     ("kernel/src/arch_impl/x86_64/apic/wakeup.rs", "interrupt"),
     ("kernel/src/drivers/ahci/mod.rs", "pci_dev,timeout_msi::interrupt_entry"),
     ("kernel/src/drivers/bcm5720/mod.rs", "&f.device,HANDLERS[slot]"),
     ("kernel/src/drivers/e1000/mod.rs", "&device,handle_interrupt"),
+    ("kernel/src/drivers/virtio/pci_x86.rs", "pci,handler"),
     ("kernel/src/drivers/xhci/platform.rs", "device,handler"),
 ];
 
@@ -951,7 +956,7 @@ fn x86_interrupt_gates_and_vectors_are_inventoried() {
     for path in files {
         let rel = path.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/");
         let code = code_of(&rel);
-        for needle in ["msi::enable(", "msi::reserve("] {
+        for needle in ["msi::enable(", "msi::enable_msix(", "msi::reserve("] {
             for (at, _) in code.match_indices(needle) {
                 let rest = &code[at + needle.len()..];
                 let mut depth = 1usize;
