@@ -19,6 +19,7 @@ class BasicLinks(unittest.TestCase):
             names.extend('cp mv install dd chmod chown chgrp'.split())
             names.extend('date df du ls stat touch tree'.split())
             names += 'arch groups id link logname mkfifo mknod nproc sync tty uname unlink whoami'.split()
+            (bins / 'mount.elf').write_text('mount')
             names.extend('mkdir rmdir rm ln cat head tail wc tee truncate mktemp readlink realpath'.split())
             names.extend('cut paste comm expand unexpand fold nl tac rev'.split())
             names.extend('sort uniq tr shuf split'.split())
@@ -49,6 +50,10 @@ class BasicLinks(unittest.TestCase):
                 self.assertEqual((root / 'bin' / name).read_text(), 'psh')
             self.assertEqual(os.readlink(root / 'bin/bash'), '../usr/bin/bash')
             self.assertEqual((root / 'usr/sbin/mkfs.ext4').read_text(), 'mkfs-ext4')
+            # An ssh command by a user has no sbin on its path. The service tables say /sbin/mount.
+            self.assertEqual((root / 'usr/bin/mount').read_text(), 'mount')
+            self.assertFalse((root / 'usr/bin/mount').is_symlink())
+            self.assertEqual(os.readlink(root / 'sbin/mount'), '../usr/bin/mount')
             for name in extra:
                 self.assertEqual((root / 'usr/bin' / name).read_text(), name)
             self.assertTrue((root / 'usr/bin/sync').samefile(root / 'bin/sync'))

@@ -243,7 +243,6 @@ bin stty bin 0755 0
 bin openvt usr/bin 0755 0
 bin deallocvt usr/bin 0755 0
 bin setconsole usr/sbin 0755 0
-bin setlogcons usr/sbin 0755 0
 bin chvt usr/bin 0755 0
 bin fgconsole usr/bin 0755 0
 bin setfont usr/bin 0755 0
@@ -663,6 +662,5 @@ bin bprefs-helper usr/libexec/breenix 4755 0
 bin bdm usr/sbin 0755 0
 bin *_test usr/libexec/breenix 0755 0
 bin test_* usr/libexec/breenix 0755 0
-bin mount sbin 0755 0
 bin smbfsd sbin 0755 0
 bin * usr/bin 0755 0

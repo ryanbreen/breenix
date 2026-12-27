@@ -130,6 +130,10 @@ fi
 if [ -f "$binaries/nologin.elf" ]; then
     ln -s ../../bin/nologin "$root/usr/sbin/nologin"
 fi
+# The service table of an installed system says /sbin/mount.
+if [ -f "$binaries/mount.elf" ]; then
+    ln -s ../usr/bin/mount "$root/sbin/mount"
+fi
 for name in true false; do
     if [ -f "$binaries/$name.elf" ]; then
         ln -s "../bin/$name" "$root/sbin/$name"
