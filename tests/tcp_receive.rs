@@ -768,3 +768,38 @@ fn syn_ack_leaves_while_the_syn_is_processed() {
     receive(id, 10, 0, TcpFlags::rst(), &[], &[]);
     assert_ne!(tcp::tcp_get_state(&id), Some(tcp::TcpState::SynReceived));
 }
+
+/// Whoever connects again from the port of a connection that this side closed a
+/// moment ago gets a new one at once, whose sequence numbers come after the old
+/// one's. A late duplicate of the old SYN does not, and without a listener the
+/// peer hears that at once.
+#[test]
+fn a_new_syn_takes_the_place_of_a_connection_in_time_wait() {
+    let _serial = serial();
+    let (id, ack, _) = handshake(40110, 700, &MSS);
+    let sent = vec![7; 3000];
+    assert_eq!(tcp::tcp_send(&id, &sent), Ok(3000));
+    tcp::tcp_close(&id).unwrap();
+    tcp::drain_deferred_tx();
+    let end = ack.wrapping_add(3001);
+    receive(id, 700, end, TcpFlags::fin_ack(), &[], &[]);
+    assert_eq!(tcp::tcp_get_state(&id), Some(tcp::TcpState::TimeWait));
+
+    let answer = |seq| {
+        take_output();
+        receive(id, seq, 0, TcpFlags::syn(), &MSS, &[]);
+        let output = take_output();
+        assert_eq!(output.len(), 1);
+        TcpHeader::parse(&output[0]).unwrap().0
+    };
+    assert!(answer(5000).flags.rst, "nobody listens");
+    tcp::tcp_listen(LOCAL, 40110, 4, 1, false, ipv4::DEFAULT_TTL, 212_992, 0, None).unwrap();
+    let late = answer(699);
+    assert!(late.flags.ack && !late.flags.syn && late.ack_num == 701, "a duplicate");
+    let new = answer(5000);
+    assert!(new.flags.syn && new.flags.ack && new.ack_num == 5001);
+    assert!(new.seq_num.wrapping_sub(end) < 1 << 31, "{} after {end}", new.seq_num);
+    receive(id, 5001, new.seq_num.wrapping_add(1), TcpFlags::ack(), &[], &[]);
+    assert_eq!(tcp::tcp_get_state(&id), Some(tcp::TcpState::Established));
+    receive(id, 5001, 0, TcpFlags::rst(), &[], &[]);
+}
