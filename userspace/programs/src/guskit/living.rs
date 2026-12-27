@@ -121,6 +121,29 @@ impl Fills {
     }
 }
 
+/// Joins runs that come row by row from the left to the right, where one lies under another that is as wide and has the
+/// same color.
+#[derive(Default)]
+pub struct Stack { above: Vec<(Clip, [u8; 3])>, row: Vec<(Clip, [u8; 3])>, at: usize }
+impl Stack {
+    /// One more run. `to` gets the rectangles to which nothing more comes.
+    pub fn add(&mut self, run: Clip, color: [u8; 3], mut to: impl FnMut(Clip, [u8; 3])) {
+        if self.row.last().is_some_and(|(last, _)| last.y + last.h != run.y + 1) { self.turn(&mut to); }
+        while let Some((r, c)) = self.above.get(self.at).filter(|(r, _)| r.x < run.x) { to(*r, *c); self.at += 1; }
+        let joined = self.above.get(self.at).filter(|(r, c)| (r.x, r.w, r.y + r.h, *c) == (run.x, run.w, run.y, color));
+        let r = joined.map_or(run, |(r, _)| Clip::new(r.x, r.y, r.w, r.h + 1));
+        self.at += usize::from(joined.is_some());
+        self.row.push((r, color));
+    }
+    fn turn(&mut self, to: &mut impl FnMut(Clip, [u8; 3])) {
+        for (r, c) in self.above.drain(..).skip(self.at) { to(r, c); }
+        std::mem::swap(&mut self.above, &mut self.row);
+        self.at = 0;
+    }
+    /// The picture ends.
+    pub fn end(&mut self, mut to: impl FnMut(Clip, [u8; 3])) { self.turn(&mut to); self.turn(&mut to); }
+}
+
 /// Which of a material's pictures a tile keeps: all of them, those of larger steps, or what one moment shows, in
 /// steps of the first or of the second size.
 #[derive(Clone, Copy, PartialEq)]

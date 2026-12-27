@@ -16,13 +16,14 @@
 //! a drawing that has more of them than `MOST` or takes more memory for them than `ROOM`. These look as before, and can no
 //! more be taken alone.
 use super::canvas::{BARE, shape::{self, along, Path, Row, Within}, textures::Paint, Canvas, Color, Kept};
-use libcollab::{coverage, wire::{self, Area, Change, DrawOp, Id, Look, Point, Rest, BEFORE}};
+use libcollab::wire::{self, Area, Change, DrawOp, Id, Look, Point, Rest, BEFORE};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 
 #[path = "pour.rs"] mod pour;
 #[path = "pack.rs"] pub mod pack;
 #[path = "tiles.rs"] pub mod tiles;
+#[path = "written.rs"] pub mod written;
 #[path = "image.rs"] pub mod image;
 use image::Image;
 #[cfg(test)] #[allow(unused_imports)] pub use pour::LIMIT;
@@ -43,6 +44,10 @@ fn parts(a: Area) -> impl Iterator<Item = Area> {
     let wide = a.w.clamp(1, (WHOLE / 16) as i32);
     let high = (WHOLE / i64::from(wide)) as i32;
     (0..a.h).step_by(high as usize).flat_map(move |y| (0..a.w).step_by(wide as usize).map(move |x| Area::new(a.x + x, a.y + y, wide.min(a.w - x), high.min(a.h - y))))
+}
+/// An area in squares with sides of `side` pixels, the last ones as large as is left.
+fn squares(a: Area, side: i32) -> impl Iterator<Item = Area> {
+    (0..a.h).step_by(side as usize).flat_map(move |y| (0..a.w).step_by(side as usize).map(move |x| Area::new(a.x + x, a.y + y, side.min(a.w - x), side.min(a.h - y))))
 }
 fn pixels(a: Area) -> i64 { i64::from(a.w.max(0)) * i64::from(a.h.max(0)) }
 fn all_rows(a: Area) -> Vec<Row> { (a.y..a.y + a.h).map(|y| (y, a.x..a.x + a.w)).collect() }
@@ -67,7 +72,7 @@ enum Form {
     /// A line, a rectangle, a circle, or a polygon, by its tool.
     Shape(u8, Arc<[Point]>),
     /// Parts of the drawing, and how much of each of their pixels the letters cover.
-    Letters(Arc<[(Area, Arc<[u8]>)]>),
+    Letters(Arc<[written::Part]>),
     /// A picture from elsewhere.
     Picture(Arc<Image>),
 }
@@ -308,7 +313,7 @@ impl Thing {
                 Area::new(middle.0 - r, middle.1 - r, 2 * r + 1, 2 * r + 1)
             }
             Form::Shape(_, points) => Area::round(points.iter().copied())?,
-            Form::Letters(parts) => parts.iter().map(|part| part.0).reduce(Area::with)?,
+            Form::Letters(parts) => parts.iter().map(|part| part.area).reduce(Area::with)?,
             Form::Picture(image) => { let (w, h) = image.size(); Area::new(0, 0, w, h) }
         };
         // Its box is one that a message and a file can say.
@@ -424,7 +429,7 @@ impl Thing {
     fn weight(&self) -> usize {
         160 + match &self.form {
             Form::Stroke(points) | Form::Shape(_, points) => points.len() * 8,
-            Form::Letters(parts) => parts.iter().map(|p| 40 + p.1.len()).sum(),
+            Form::Letters(parts) => parts.iter().map(|p| 40 + p.bytes.len()).sum(),
             // As large as a file may be, and none comes to it. A history counts it (`Scene::beside`).
             Form::Picture(_) => 0,
         } + self.marks.iter().map(|mark| 64 + match &mark.what { What::Cut { points, .. } => points.len() * 8, What::Pour { rows, .. } => rows.len() * 12 }).sum::<usize>()
@@ -463,26 +468,32 @@ impl Thing {
     /// How much its letters cover of each pixel of its box in a window. No more of the text than shows there is unpacked.
     fn letters(&self, window: &Within) -> Option<Grid<u8>> {
         let Form::Letters(parts) = &self.form else { return None };
-        let unpacked = |area: Area| {
-            let mut levels = Grid::new(area, 0u8);
-            for (from, bytes) in parts.iter().filter(|part| part.0.touches(area)) {
-                let (mut x, mut y) = (0, from.y);
-                for (level, mut count) in coverage::runs(bytes) {
-                    if y >= area.y + area.h { break; }
-                    while count > 0 {
-                        let part = count.min((from.w - x) as usize);
-                        each_part(area, &[(y, from.x + x..from.x + x + part as i32)], |cells| levels.cells[cells].fill(level));
-                        (x, count) = (x + part as i32, count - part);
-                        if x == from.w { (x, y) = (0, y + 1); }
-                    }
-                }
-            }
-            levels
-        };
         let part = self.to.shared(Area::new(window.0.start, window.1.start, window.0.end - window.0.start, window.1.end - window.1.start));
         if part.is_empty() { return Some(Grid::new(Area::default(), 0)); }
-        let levels = if size(self.from) == size(self.to) { unpacked(part.moved((self.from.x - self.to.x, self.from.y - self.to.y))).cells } else { scaled(unpacked, self.from, self.to, part) };
+        let levels = if size(self.from) == size(self.to) { written::levels(parts, part.moved((self.from.x - self.to.x, self.from.y - self.to.y))).cells } else { written::scaled(parts, self.from, self.to, part) };
         Some(Grid { area: part, cells: levels })
+    }
+    /// Whether it can paint any of an area, for less than it takes to say what: where not, it paints nothing.
+    fn reaches(&self, area: Area) -> bool {
+        let part = area.shared(self.bounds());
+        !part.is_empty() && match &self.form { Form::Letters(parts) => written::reach(parts, self.from, self.to, part), _ => true }
+    }
+    /// Whether it is letters, and nothing was poured into them or erased.
+    fn is_written(&self) -> bool { self.marks.is_empty() && matches!(self.form, Form::Letters(_)) }
+    /// It so much farther on.
+    pub fn moved(&self, by: Point) -> Self {
+        let mut new = Self { to: self.to.moved(by), shift: (self.shift.0 + by.0, self.shift.1 + by.1), small: OnceLock::new(), digest: OnceLock::new(), ..self.clone() };
+        // From far off it is the same too, if it lies on the pixels there as before.
+        if let Some((from, small)) = self.small.get() {
+            let whole = |n: i32| n & ((1 << from.far) - 1) == 0;
+            if whole(by.0) && whole(by.1) { new.small = OnceLock::from((*from, Arc::new(small.moved((by.0 >> from.far, by.1 >> from.far))))); }
+        }
+        new
+    }
+    /// How far it is from here to the other, if that is this very thing after a move.
+    fn way_to(&self, other: &Self) -> Option<Point> {
+        let by = (other.to.x - self.to.x, other.to.y - self.to.y);
+        self.moved(by).same(other).then_some(by)
     }
     /// What it paints in a window, one layer over the other.
     pub fn layers(&self, window: &Within) -> Vec<Layer> {
@@ -558,9 +569,9 @@ impl Thing {
         let Form::Letters(parts) = &self.form else { return all };
         if !self.marks.is_empty() || size(from) == size(to) || pixels(all) <= WHOLE { return all; }
         let mut found: Option<Area> = None;
-        for (part, bytes) in parts.iter().filter(|part| part.0.w > 0) {
+        for (part, bytes) in parts.iter().filter(|part| part.area.w > 0).map(|part| (part.area, &part.bytes)) {
             let mut at = 0;
-            for (level, count) in coverage::runs(bytes) {
+            for (level, count) in libcollab::coverage::runs(bytes) {
                 let (first, last) = (at, at + count as i32 - 1);
                 at = last + 1;
                 if level == 0 || count == 0 { continue; }
@@ -697,9 +708,8 @@ impl Thing {
                 new.to = Area { w: if wide { to.w } else { self.to.w }, h: if high { to.h } else { self.to.h }, ..*to };
                 new.shift = *shift;
                 if !fits(new.to) { return None; }
-                new.small.take();
                 let by = (new.to.x - self.to.x, new.to.y - self.to.y);
-                if size(new.to) != size(self.to) || by != (shift.0 - self.shift.0, shift.1 - self.shift.1) { new = new.renewed(); }
+                new = if size(new.to) != size(self.to) || by != (shift.0 - self.shift.0, shift.1 - self.shift.1) { new.renewed() } else { self.moved(by) };
             }
             Change::Points(points) => {
                 let Form::Shape(tool @ (2 | 9), old) = &self.form else { return None };
@@ -751,8 +761,12 @@ impl Thing {
         new.marks.push(mark);
         new
     }
-    /// Whether it paints anything.
-    fn shows(&self) -> bool { self.strips(false).flat_map(|strip| self.parts(strip)).any(|part| !self.layers(&within(part)).is_empty()) }
+    /// Whether it paints anything. Of a text a little is looked at after another, for most show in the first of it.
+    pub fn shows(&self) -> bool {
+        let little = self.is_written();
+        let paints = |part: Area| self.reaches(part) && !self.layers(&within(part)).is_empty();
+        self.strips(false).any(|strip| if little { squares(strip, TILE).any(paints) } else { self.parts(strip).any(paints) })
+    }
     /// The same thing seen from far off, without the specks of a grain.
     fn far_off(&self, Far { far, least }: Far) -> Self {
         let less = |n: i32| n >> far;
@@ -846,42 +860,6 @@ fn settle(poured: &mut Grid<bool>, solid: &Grid<bool>) {
         else if !open && with * 10 >= part.len() * 8 { for &i in &part { poured.cells[i] = true; } }
     }
 }
-/// Levels of the box `from` in another size, for a part of the box `to`: between the pixels when it grows, with the edges
-/// as sharp as they were, and the mean of all that a pixel stands for when it shrinks. `unpacked` gives those of an area.
-fn scaled(unpacked: impl Fn(Area) -> Grid<u8>, from: Area, to: Area, part: Area) -> Vec<u8> {
-    /// For some new pixels some places among the old ones, in 256ths, and the first and the last pixel that these need.
-    fn places(from: i32, to: i32, part: std::ops::Range<i32>) -> (Vec<Vec<i64>>, i32, i32) {
-        let (from, to) = (i64::from(from), i64::from(to));
-        let many = ((from + to - 1) / to).clamp(1, 16);
-        let places: Vec<Vec<i64>> = (i64::from(part.start)..i64::from(part.end)).map(|i| (0..many).map(|n| ((2 * (i * many + n) + 1) * from * 128 / (to * many) - 128).clamp(0, (from - 1) * 256)).collect()).collect();
-        let (first, last) = (places[0][0] >> 8, places[places.len() - 1][many as usize - 1] >> 8);
-        (places, first as i32, (last + 1).min(from - 1) as i32)
-    }
-    let ((w, h), (to_w, to_h)) = (size(from), size(to));
-    let (columns, left, right) = places(w, to_w, part.x - to.x..part.x - to.x + part.w);
-    let (rows, top, foot) = places(h, to_h, part.y - to.y..part.y - to.y + part.h);
-    let old = unpacked(Area::new(from.x + left, from.y + top, right + 1 - left, foot + 1 - top));
-    let grows = i64::from(to_w) * 256 / i64::from(w).max(1);
-    let grows = grows.max(i64::from(to_h) * 256 / i64::from(h).max(1)).max(256);
-    let at = |x: i64, y: i64| i64::from(old.cells[((y.min(foot.into()) - i64::from(top)) * i64::from(old.area.w) + x.min(right.into()) - i64::from(left)) as usize]);
-    let mut new = Vec::with_capacity((part.w * part.h) as usize);
-    for down in &rows {
-        for across in &columns {
-            let mut sum = 0;
-            for &y in down { for &x in across {
-                let (i, j, u, v) = (x >> 8, y >> 8, x & 255, y & 255);
-                let line = |j: i64| at(i, j) * (256 - u) + at(i + 1, j) * u;
-                sum += line(j) * (256 - v) + line(j + 1) * v;
-            } }
-            // Fifteenths of 65536, spread about the middle by as much as it grows.
-            let mean = sum / (down.len() * across.len()) as i64;
-            let half = 15 * 32768;
-            new.push((((mean - half) * grows / 256 + half + 32768) >> 16).clamp(0, 15) as u8);
-        }
-    }
-    new
-}
-
 /// Some things that were drawn one after another, each with its name and the area that it paints on, and one that has
 /// all of these.
 #[derive(Clone, Default)]
@@ -1265,7 +1243,7 @@ impl Drawing {
             DrawOp::Shape { tool, look, points, .. } => self.add(id, Thing::new(Form::Shape(*tool, points.clone()), look)),
             DrawOp::Letters { part, paint, area, coverage, .. } => match self.begun(id, *part) {
                 Some((_, Some(spot))) => self.write_on(spot, *area, coverage),
-                Some((id, None)) => self.add(id, Thing::new(Form::Letters([(*area, coverage.clone())].into()), &Look { width: 1, line: Some(*paint), inside: None, edge: None })),
+                Some((id, None)) => self.add(id, Thing::new(Form::Letters([written::Part::new(*area, coverage.clone())].into()), &Look { width: 1, line: Some(*paint), inside: None, edge: None })),
                 None => {}
             },
             DrawOp::Fill { at, paint, .. } => self.pour(*at, (*paint).into()),
@@ -1338,7 +1316,7 @@ impl Drawing {
     fn write_on(&mut self, spot: Spot, area: Area, coverage: &Arc<[u8]>) {
         let old = &self.scene.chunks[spot.0].things[spot.1].2;
         let Form::Letters(parts) = &old.form else { return };
-        let mut new = Thing { form: Form::Letters(parts.iter().cloned().chain([(area, coverage.clone())]).collect()), ..(**old).clone() }.renewed();
+        let mut new = Thing { form: Form::Letters(parts.iter().cloned().chain([written::Part::new(area, coverage.clone())]).collect()), ..(**old).clone() }.renewed();
         new.from = old.from.with(area);
         // The new part is as much larger as the first ones are by now.
         let (first, last) = (moved((new.from.x, new.from.y), old.from, old.to), moved((new.from.x + new.from.w - 1, new.from.y + new.from.h - 1), old.from, old.to));
