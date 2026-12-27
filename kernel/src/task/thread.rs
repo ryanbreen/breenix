@@ -2386,6 +2386,9 @@ impl Thread {
     pub fn set_ready(&mut self) {
         self.stop_timer_cpu();
         if self.state != ThreadState::Terminated {
+            if self.state.is_blocked() {
+                self.signals.usage.note_woken();
+            }
             #[cfg(target_arch = "aarch64")]
             self.wait_site.clear();
             self.state = ThreadState::Ready;

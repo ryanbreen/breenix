@@ -44,7 +44,7 @@ pub fn wait(ms: u64) -> Result<(), &'static str> {
     scheduler::yield_current();
     loop {
         #[cfg(target_arch = "x86_64")]
-        crate::arch_halt_with_interrupts();
+        crate::arch_halt_while_blocked();
         #[cfg(target_arch = "aarch64")]
         {
             let _ = scheduler::take_resched_wanted();

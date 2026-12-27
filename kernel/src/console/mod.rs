@@ -1370,7 +1370,7 @@ fn sleep_ms(ms: u64) {
     {
         scheduler::yield_current();
         while scheduler::thread_state(tid) == Some(ThreadState::BlockedOnTimer) {
-            crate::arch_halt_with_interrupts();
+            crate::arch_halt_while_blocked();
         }
     }
     // Give up the CPU at once rather than waiting in WFI as its current thread,

@@ -32,29 +32,31 @@ class Sampling(unittest.TestCase):
 mod time {
     pub static NOW: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
     pub fn get_monotonic_time_ns() -> (u64, u64) { let now = *NOW.lock().unwrap(); (now / 1_000_000_000, now % 1_000_000_000) }
+    // Two counts in a nanosecond.
+    pub mod tsc {
+        pub fn read_tsc() -> u64 { *super::NOW.lock().unwrap() * 2 }
+        pub fn frequency_hz() -> u64 { 2_000_000_000 }
+    }
 }
 mod thread {
     use std::sync::atomic::AtomicU64;
     #[derive(Clone, Copy)]
     pub enum ThreadState { Terminated, Running, Ready, BlockedOnIO, BlockedOnTimer }
-    pub struct Usage { pub timer_woken: AtomicU64 }
+    pub struct Usage { pub stopped: AtomicU64, pub woken: AtomicU64 }
     pub struct Signals { pub usage: Usage }
     pub struct Thread { pub state: ThreadState, pub uninterruptible_io: bool, pub signals: Signals }
     impl Thread {
-        pub const fn new(state: ThreadState, uninterruptible_io: bool, woken: u64) -> Self {
-            Self { state, uninterruptible_io, signals: Signals { usage: Usage { timer_woken: AtomicU64::new(woken) } } }
+        /// A thread that stopped running and was woken at these nanoseconds.
+        pub const fn new(state: ThreadState, uninterruptible_io: bool, stopped: u64, woken: u64) -> Self {
+            let usage = Usage { stopped: AtomicU64::new(stopped * 2), woken: AtomicU64::new(woken * 2) };
+            Self { state, uninterruptible_io, signals: Signals { usage } }
         }
     }
-    // The last interrupt of the sampler's CPU, which woke the sampler.
-    pub const WOKEN: u64 = 3_600_000_000_000;
-    pub static SAMPLER: Thread = Thread::new(ThreadState::Running, false, WOKEN);
-    pub fn current_thread_signals() -> Option<&'static Signals> { Some(&SAMPLER.signals) }
 }
 mod scheduler {
-    use super::thread::{Thread, SAMPLER};
+    use super::thread::Thread;
     pub static OTHERS: std::sync::Mutex<Vec<Thread>> = std::sync::Mutex::new(Vec::new());
     pub fn task_counts(mut counts: super::usage::Tasks) -> super::usage::Tasks {
-        counts.count(&SAMPLER);
         for thread in OTHERS.lock().unwrap().iter() { counts.count(thread); }
         counts
     }
@@ -68,23 +70,37 @@ mod usage {
 """ + "\n".join(production).replace("LOAD.lock()", "LOAD.lock().unwrap()") + """
 }
 fn main() {
-    use thread::{Thread, ThreadState::*, WOKEN};
+    use thread::{Thread, ThreadState::*};
     let at = |ns| *time::NOW.lock().unwrap() = ns;
     let (mut next, first) = (1, usage::sample_at(1));
     at(first - 1);
     assert_eq!(usage::sample(&mut next), first, "not due yet");
-    // What the sampler's own interrupt woke, a sleeper, and a waiting kernel thread are no load.
-    *scheduler::OTHERS.lock().unwrap() = vec![Thread::new(Ready, false, WOKEN), Thread::new(BlockedOnTimer, false, 5),
-        Thread::new(BlockedOnIO, false, 6)];
-    at(first);
+    // The host stopped the machine from 40 ms before the sample was due until 30 ms after it.
+    // What slept then and woke with the sampler, by the same interrupt or by a packet, is no
+    // load, and neither are a sleeper and a waiting kernel thread.
+    let (before, back) = (first - 40_000_000, first + 30_000_000);
+    *scheduler::OTHERS.lock().unwrap() = vec![
+        Thread::new(Running, false, before - 9_000_000, back), // the sampler
+        Thread::new(Ready, false, before - 500_000, back),
+        Thread::new(Ready, false, before - 7_000_000, back + 90_000),
+        Thread::new(BlockedOnTimer, false, 5, 4),
+        Thread::new(BlockedOnIO, false, 6, 4),
+    ];
+    at(back + 100_000);
     assert_eq!(usage::sample(&mut next), usage::sample_at(2));
     assert_eq!(usage::loads(), [0; 3]);
-    // One woke on another CPU 800 microseconds before and computes, one never slept, and one waits for a disk.
-    scheduler::OTHERS.lock().unwrap().extend([Thread::new(Running, false, WOKEN - 800_000), Thread::new(Ready, false, 0),
-        Thread::new(BlockedOnIO, true, 9)]);
-    at(usage::sample_at(3));
+    // One computes since before the sample was due, one never slept, one waits for a disk, and
+    // one of two threads that pass work back and forth slept only after it was due.
+    let due = usage::sample_at(3);
+    *scheduler::OTHERS.lock().unwrap() = vec![
+        Thread::new(Running, false, due - 900_000, due - 800_000),
+        Thread::new(Ready, false, 0, 0),
+        Thread::new(BlockedOnIO, true, 9, 8),
+        Thread::new(Running, false, due + 10_000, due + 14_000),
+    ];
+    at(due + 20_000);
     assert_eq!(usage::sample(&mut next), usage::sample_at(4));
-    assert_eq!(usage::loads(), usage::decay(usage::decay([0; 3], 3), 3), "a late pass takes the samples it missed");
+    assert_eq!(usage::loads(), usage::decay(usage::decay([0; 3], 4), 4), "a late pass takes the samples it missed");
 }
 """)
 

@@ -119,17 +119,18 @@ pub struct Tasks {
     pub running: u64,
     pub total: u64,
     pub blocked: u64,
-    /// When the timer woke the load sampler, or 0 for a count of what runs now.
-    pub sampler_woken: u64,
+    /// Leave out what slept at this counter value and has woken since. None counts what runs now.
+    pub at: Option<u64>,
 }
 impl Tasks {
     pub fn count(&mut self, t: &super::thread::Thread) {
         use super::thread::ThreadState::*;
         match t.state {
             Terminated => return,
-            // The sampler, and what the same pass over the deadlines woke: it ran no moment before.
-            Running | Ready if self.sampler_woken != 0
-                && self.sampler_woken == t.signals.usage.timer_woken.load(Relaxed) => {}
+            Running | Ready if self.at.is_some_and(|at| {
+                let usage = &t.signals.usage;
+                usage.stopped.load(Relaxed) < at && at < usage.woken.load(Relaxed)
+            }) => {}
             Running | Ready => self.running += 1,
             BlockedOnIO if t.uninterruptible_io => self.blocked += 1,
             _ => {}
@@ -145,21 +146,26 @@ pub fn loads() -> [u64; 3] {
 /// The reclamation thread takes sample `next` when it is due, and gets the time of the one
 /// after it. Sample the run queues outside the load lock.
 ///
-/// A timer interrupt wakes each thread whose time has come since the last one, and most of them
-/// run for microseconds. They would be in the sample of a thread that wakes with them, so it
-/// leaves them out. A thread that computes is still in the samples: they are at places in the
-/// tick, the second, and the five seconds that change (`sample_at`), so it seldom wakes with one.
+/// A sample is of the moment it was due, and not of the later one at which this thread runs. What
+/// makes this thread late also gathers others: one interrupt wakes every thread whose time has
+/// come since the last one, and a virtual machine whose host stopped it for a while wakes at once
+/// all that the time without a processor held up. They run for microseconds, and slept when the
+/// sample was due, so they are no load. That goes for this thread too.
 pub fn sample(next: &mut u64) -> u64 {
     let (seconds, nanos) = crate::time::get_monotonic_time_ns();
     let now = seconds * 1_000_000_000 + nanos;
-    if now >= sample_at(*next) {
-        let sampler_woken = super::thread::current_thread_signals()
-            .map_or(0, |signals| signals.usage.timer_woken.load(Relaxed));
-        let tasks = super::scheduler::task_counts(Tasks { sampler_woken, ..Tasks::default() });
+    let first = *next;
+    while now >= sample_at(*next) {
+        *next += 1;
+    }
+    if *next > first {
+        let late = u128::from(now - sample_at(*next - 1));
+        let ticks = late * u128::from(crate::time::tsc::frequency_hz()) / 1_000_000_000;
+        let at = crate::time::tsc::read_tsc().saturating_sub(ticks as u64);
+        let tasks = super::scheduler::task_counts(Tasks { at: Some(at), ..Tasks::default() });
         let mut values = loads();
-        while now >= sample_at(*next) {
+        for _ in first..*next {
             values = decay(values, tasks.running + tasks.blocked);
-            *next += 1;
         }
         *LOAD.lock() = values;
     }

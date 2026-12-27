@@ -550,7 +550,7 @@ fn sleep_one_interval(interval_ns: u64) {
     super::scheduler::yield_current();
 
     loop {
-        crate::arch_halt_with_interrupts();
+        crate::arch_halt_while_blocked();
         if super::scheduler::thread_state(tid) != Some(ThreadState::BlockedOnTimer) {
             break;
         }

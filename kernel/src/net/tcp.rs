@@ -439,7 +439,7 @@ fn tcp_timer_thread() {
         });
         // A halting waiter keeps its CPU until it yields: yield before halting.
         crate::task::scheduler::yield_current();
-        crate::arch_halt_with_interrupts();
+        crate::arch_halt_while_blocked();
     }
 }
 
