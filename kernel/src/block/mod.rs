@@ -43,7 +43,7 @@ pub mod testing_fixture;
 mod write_policy;
 pub use write_policy::{hardware_read_only, hardware_disk_read_only, hardware_write_allowed, HardwareDisk};
 #[cfg(target_arch = "x86_64")]
-pub use write_policy::{fence, fence_seal, init_hardware_policy, Fence};
+pub use write_policy::{fence, fence_seal, init_hardware_policy, Fence, Opening};
 #[cfg(target_arch = "x86_64")]
 use write_policy::{fence_add, fence_clear};
 
@@ -443,6 +443,18 @@ pub fn devices() -> alloc::vec::Vec<alloc::boxed::Box<dyn BlockDevice>> {
 
 #[cfg(target_arch = "x86_64")]
 pub(crate) fn try_devices() -> Result<alloc::vec::Vec<alloc::boxed::Box<dyn BlockDevice>>, BlockError> {
+    enumerate(false)
+}
+
+/// The same disks, in the same order, for a node that root opens for writing: the disk that the write fence names
+/// comes without the read-only barrier. The fence, not the device, keeps its writes in the node's sectors (`Opening`).
+#[cfg(target_arch = "x86_64")]
+pub(crate) fn devices_to_write() -> Result<alloc::vec::Vec<alloc::boxed::Box<dyn BlockDevice>>, BlockError> {
+    enumerate(true)
+}
+
+#[cfg(target_arch = "x86_64")]
+fn enumerate(to_write: bool) -> Result<alloc::vec::Vec<alloc::boxed::Box<dyn BlockDevice>>, BlockError> {
     use alloc::boxed::Box;
     let mut devices = discovered()?;
     if !hardware_read_only() {
@@ -452,7 +464,8 @@ pub(crate) fn try_devices() -> Result<alloc::vec::Vec<alloc::boxed::Box<dyn Bloc
     let mut protected = alloc::vec::Vec::new();
     protected.try_reserve_exact(devices.len() + fixtures.len()).map_err(|_| BlockError::IoError)?;
     for device in devices.drain(..) {
-        protected.push(read_only::try_device(device)?);
+        let fenced = to_write && device.hardware_disk().is_some_and(|disk| !hardware_disk_read_only(disk));
+        protected.push(if fenced { device } else { read_only::try_device(device)? });
     }
     // In the four-disk fixture the first volume is read-only. A single
     // scratch volume uses the test-root write grant.

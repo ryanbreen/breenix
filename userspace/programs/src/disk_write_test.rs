@@ -198,14 +198,14 @@ impl Drop for Mounted {
     }
 }
 
-/// A mount and an open for writing keep each other off one disk, whichever of
-/// its partitions each is of.
+/// A mount and an open for writing keep each other off the sectors they share:
+/// one partition or the whole disk, and not a partition beside it.
 fn mounts(path: &str) -> Checked {
     const TARGET: &str = "/tmp/disk-write-test";
     let (plain, volume) = (format!("{path}p1"), format!("{path}p2"));
     ok("mkdir", fs::create_dir_all(TARGET))?;
 
-    for node in [&volume, &plain, path] {
+    for node in [volume.as_str(), path] {
         let _writer = ok("open a node for writing", writing(node))?;
         let error = Mounted::at(&volume, TARGET).err().ok_or(format!("mounted with {node} open for writing"))?;
         want(error.contains("EBUSY") || error.contains("busy"), &error)?;
@@ -219,12 +219,17 @@ fn mounts(path: &str) -> Checked {
     want(numbers(&handle)? == numbers(&writer)?, "the handle's node")?;
     drop(writer);
 
+    let neighbour = ok("open the neighbour for writing", writing(&plain))?;
     let mounted = Mounted::at(&volume, TARGET)?;
     drop(handle);
+    drop(neighbour);
     ok("write a file on the volume", fs::write(format!("{TARGET}/file"), b"mounted"))?;
     refused("open the mounted partition for writing", writing(&volume), EBUSY)?;
     refused("open its disk for writing", writing(path), EBUSY)?;
-    refused("open its neighbour for writing", writing(&plain), EBUSY)?;
+    let neighbour = ok("open its neighbour for writing", writing(&plain))?;
+    ok("write to its neighbour", neighbour.write_all_at(&[8; SECTOR as usize], 0))?;
+    ok("fsync its neighbour", neighbour.sync_all())?;
+    drop(neighbour);
     let disk = ok("open its disk for reading", reading(path))?;
     drop(ok("open the mounted partition for reading", reading(&volume))?);
     refused("BLKRRPART while a partition is mounted", ioctl(&disk, BLKRRPART, 0), EBUSY)?;

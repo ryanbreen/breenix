@@ -1,6 +1,6 @@
 //! E24 ledger 309 C4 / 314: one writer, claimed before recovery touches storage.
 use crate::{
-    block::{cache::BufferCache, BlockDevice, BlockError},
+    block::{cache::BufferCache, claims::Extent, BlockDevice, BlockError},
     breenfs::{
         commit::{Committer, DeviceStore},
         format::Superblock,
@@ -38,6 +38,7 @@ impl Device {
 }
 impl BlockDevice for Device {
     fn identity(&self) -> usize { self.disk.identity() }
+    fn extent(&self) -> Extent { self.disk.extent() }
     fn read_block(&self, block: u64, bytes: &mut [u8]) -> Result<(), BlockError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         let pause = self.pause.lock().unwrap().take();
@@ -119,6 +120,28 @@ fn failed_mount_releases_its_claim() {
     let missing = BreenFs::mount_writable(device.clone(), Arc::new(BufferCache::new(NoWait)), 424, 999);
     assert!(missing.is_err());
     assert!(writer(device).is_ok());
+}
+
+/// Another device over sectors of the same disk, with an identity of its own.
+struct Slice(Arc<Disk>, u64);
+impl BlockDevice for Slice {
+    fn identity(&self) -> usize { self.0.identity() ^ self.1 as usize }
+    fn extent(&self) -> Extent { Extent { first: self.1, ..self.0.extent() } }
+    fn read_block(&self, block: u64, bytes: &mut [u8]) -> Result<(), BlockError> { self.0.read_block(block, bytes) }
+    fn write_block(&self, block: u64, bytes: &[u8]) -> Result<(), BlockError> { self.0.write_block(block, bytes) }
+    fn block_size(&self) -> usize { self.0.block_size() }
+    fn num_blocks(&self) -> u64 { self.0.num_blocks() }
+    fn flush(&self) -> Result<(), BlockError> { self.0.flush() }
+}
+
+#[test]
+fn a_second_writer_is_refused_by_the_sectors_and_not_by_the_device() {
+    let disk = fixture();
+    let _first = writer(Device::new(disk.clone())).unwrap();
+    let mount = |slice| BreenFs::mount_writable(Arc::new(slice), Arc::new(BufferCache::new(NoWait)), 424, 1);
+    assert_eq!(mount(Slice(disk.clone(), 8)).err(), Some(Errno(EBUSY)));
+    // Past the first one's end.
+    assert_ne!(mount(Slice(disk.clone(), disk.num_blocks())).err(), Some(Errno(EBUSY)));
 }
 
 #[test]

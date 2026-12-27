@@ -135,6 +135,25 @@ fn a_kernel_input_is_named_and_a_userland_change_is_not() {
 }
 
 #[test]
+fn a_cloud_machine_keeps_its_syncs_under_a_kernel_written_alone() {
+    let fixture = Fixture::new();
+    let wanted = before(&fixture);
+    let on = |commit: &str| Image { root: "none".into(), ..image(commit) };
+    fixture.with(|live| {
+        let cloud = Live { vm: false, cloud: true, ..*live };
+        let (record, _) = cloud.record(&on("base")).unwrap();
+        let found = cloud.inventory(&candidates(&wanted)).unwrap();
+        let only = ["cat".to_owned()];
+        let changes = select(&wanted, &found, &BTreeSet::new(), &only, &Tree::new()).unwrap();
+        let sync = sync("target", "base", &["cat"], changes);
+        cloud.install(record, sync, &fixture.path("built"), BTreeMap::new()).unwrap();
+        assert_eq!(cloud.record(&on("kernel")).unwrap().0.syncs.len(), 1);
+        // On another box a new kernel with no paired root came with a new system.
+        assert_eq!(live.record(&on("kernel")).unwrap().0.syncs.len(), 0);
+    });
+}
+
+#[test]
 fn a_kernel_flash_keeps_the_syncs_of_the_same_root() {
     let fixture = Fixture::new();
     let wanted = before(&fixture);
@@ -415,6 +434,7 @@ impl Fixture {
             root: self.path("box").to_str().unwrap(),
             tools: &tools,
             vm: true,
+            cloud: false,
         })
     }
 
@@ -1221,6 +1241,10 @@ fn the_text_orders_a_new_font_and_a_license_go_without_a_build_and_by_themselves
         fs::write(current.join("CURRENT"), "id\n").unwrap();
         let (has, current) = live.data().unwrap();
         assert_eq!(current, "id\n");
+        // An image without a toolchain names its processor.
+        fs::remove_file(fixture.path("box").join(&TOOLCHAIN[1..]).join("CURRENT")).unwrap();
+        let (_, current) = live.data().unwrap();
+        assert!(["arm64\n", "aarch64\n", "x86_64\n"].contains(&current.as_str()), "{current}");
         let digest = |text: &str| format!("{:x}", Sha256::digest(text));
         let expected = [
             (license.clone(), digest("terms")),

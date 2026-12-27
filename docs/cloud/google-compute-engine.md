@@ -96,8 +96,7 @@ The programs and the kernel are the ones of the disk of the x86-64 server. The r
 - Names and the time come from the metadata server.
 - There is no login screen, and no login on a terminal other than the serial console.
 
-The account is in `wheel`, whose members use `sudo` without a password. A new kernel means a new image: the running
-system cannot write to the EFI partition.
+The account is in `wheel`, whose members use `sudo` without a password.
 
 Google's pages describe the upload and the start of a machine. They are not part of the script, and cost money:
 
@@ -107,6 +106,51 @@ gcloud compute images create breenix --source-uri=gs://BUCKET/breenix.tar.gz --g
 gcloud compute instances create NAME --zone=ZONE --machine-type=e2-micro --image=breenix
 gcloud compute instances get-serial-port-output NAME --zone=ZONE
 ```
+
+## Updates
+
+A machine that runs gets new programs and a new kernel in place, over SSH. It needs no new image for either.
+
+**Programs, libraries, fonts, and manual pages** come with
+[`bdev sync-userland`](../../tools/bdev/README.md#update-a-running-boxs-programs), without a restart. The machine's
+configuration, `~/.config/breenix-devbox/HOST.json`, has `"cloud": true`:
+
+```json
+{
+  "host": "HOST",
+  "source": "/tmp/cloud/source",
+  "cache": "/tmp/cloud/cache",
+  "btest_path": "/usr/bin/btest",
+  "cloud": true
+}
+```
+
+```sh
+bdev --host HOST sync-userland curl nginx                  # these programs, from Wonderland's main
+bdev --host HOST sync-userland --commit origin/main        # all of them, and Breenix's own
+```
+
+The first sync after a new image is one with `--commit`, as the image does not say which Breenix commit its programs
+are from. The machine keeps a record from then on. A sync sends the files that differ, and changes `/bin`, `/sbin`,
+`/lib`, and `/usr` alone, besides its record in `/var/lib/btest`. It leaves `/etc`, `/home`, `/root`, the rest of
+`/var`, and `/usr/local` as they are, so what the machine is there for, such as its services, a web site, or
+certificates, stays. It also leaves out what the image leaves out (`scripts/cloud/left_out.py`): the test programs, and
+`/usr/share/factory`, which on this machine has its own accounts.
+
+**The kernel** comes with `update-kernel`, and a restart:
+
+```sh
+scripts/lanes.py run --task 'cloud kernel' --branch main -- scripts/cloud/update-kernel HOST
+```
+
+It checks that the machine's partition table is the one that `google-image` makes, and that the running kernel has the
+EFI partition where the table does. Then it makes a new EFI volume, writes the used part of it to the EFI partition,
+reads it back, compares it, restarts the machine, and waits until a new kernel answers. It fails when that kernel is of
+another commit than the one it sent. The EFI partition is not mounted, so root may write to it while the system runs.
+The partitions of the system and of `/home` are mounted, and nothing opens them, or the whole disk, for writing. A
+machine keeps no spare kernel. One that does not start again needs a new image.
+
+The kernel first had this rule on December 27, 2026. An older one refuses the write, and changes nothing.
 
 ## In QEMU
 

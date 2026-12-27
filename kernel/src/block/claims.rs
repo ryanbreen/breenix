@@ -3,19 +3,19 @@
 //!
 //! A filesystem mounted from a disk or a partition claims its sectors for as
 //! long as it holds the device. A device node open for writing claims its own.
-//! The two exclude each other anywhere on one disk: while one partition is
-//! mounted, neither its disk nor another partition of it opens for writing, and
-//! while any of them is open for writing, no partition of the disk is mounted.
-//! open(2) and mount(2) both report that as EBUSY. An open for reading makes no
-//! claim.
+//! The two exclude each other where their sectors overlap: while a partition is
+//! mounted, neither it, its whole disk, nor a partition that shares a sector
+//! with it opens for writing, and while one is open for writing, none that
+//! shares a sector with it is mounted. A partition beside a mounted one opens.
+//! open(2) and mount(2) both report the refusal as EBUSY. An open for reading
+//! makes no claim.
 //!
 //! Mounts do not exclude mounts (BreenFS decides which of its mounts may share
 //! a device), and writers do not exclude writers, as open(2) has no rule
 //! against two.
 //!
 //! A swap area claims its sectors against a mount, a writer, and another swap
-//! area. It does not hold the rest of its disk: a swap partition sits
-//! beside the partitions the system mounts.
+//! area.
 
 use crate::block::BlockDevice;
 use crate::irq_safe_mutex::IrqSafeMutex;
@@ -47,11 +47,7 @@ enum Role {
 }
 
 fn excludes((held, by): &(Extent, Role), extent: &Extent, role: Role) -> bool {
-    if *by == Role::Swap || role == Role::Swap {
-        held.overlaps(extent)
-    } else {
-        *by != role && held.disk == extent.disk
-    }
+    (*by != role || role == Role::Swap) && held.overlaps(extent)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -128,9 +124,9 @@ pub fn find_claimed(
     }
 }
 
-/// Whether a filesystem is mounted from the disk these sectors are on.
+/// Whether a filesystem is mounted from any of these sectors.
 pub fn mounted(extent: Extent) -> bool {
-    CLAIMS.lock().iter().any(|(held, role)| *role == Role::Mount && held.disk == extent.disk)
+    CLAIMS.lock().iter().any(|(held, role)| *role == Role::Mount && held.overlaps(&extent))
 }
 
 /// Whether any of these sectors are in a swap area.
@@ -161,20 +157,29 @@ mod tests {
     }
 
     #[test]
-    fn a_mount_and_a_writer_exclude_each_other_anywhere_on_one_disk() {
+    fn a_mount_and_a_writer_exclude_each_other_where_their_sectors_overlap() {
         const DISK: usize = 0xc1a1_0001;
         let (whole, one, two) = (at(DISK, 0, 1000), at(DISK, 100, 100), at(DISK, 200, 100));
+        // A table read with BLKPG can name parts of a partition.
+        let (first, last) = (at(DISK, 50, 51), at(DISK, 199, 1));
+        let beside = [two, at(DISK, 0, 100), at(DISK + 1, 100, 100)];
         let mount = Claim::mount(one).unwrap();
-        for extent in [one, two, whole] {
+        for extent in [one, whole, first, last] {
             assert_eq!(Claim::writer(extent).unwrap_err(), Refused::Busy, "{extent:?}");
             assert!(mounted(extent), "{extent:?}");
         }
-        drop(Claim::writer(at(DISK + 1, 100, 100)).unwrap());
+        for extent in beside {
+            assert!(!mounted(extent), "{extent:?}");
+            drop(Claim::writer(extent).unwrap());
+        }
         drop(mount);
         assert!(!mounted(whole));
-        let writer = Claim::writer(two).unwrap();
-        for extent in [one, two, whole] {
+        let writer = Claim::writer(one).unwrap();
+        for extent in [one, whole, first, last] {
             assert_eq!(Claim::mount(extent).unwrap_err(), Refused::Busy, "{extent:?}");
+        }
+        for extent in beside {
+            drop(Claim::mount(extent).unwrap());
         }
         drop(writer);
         drop(Claim::mount(one).unwrap());
