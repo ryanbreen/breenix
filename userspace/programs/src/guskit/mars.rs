@@ -181,7 +181,7 @@ fn ripples(e: &mut Easel, dice: &mut Dice) {
         let edge = move |part: i32, up: i32| { let u = part as f32 / 10.0; let round = 1.0 - u * u; (x * 10 + long * part, y * 10 + (bow as f32 * round) as i32 + (up as f32 * thick as f32 * round) as i32) };
         (-10..=10).map(|i| edge(i, -1)).chain((-10..=10).rev().map(|i| edge(i, 1))).collect()
     };
-    let mut draw = |e: &mut Easel, points: Vec<Spot>, color: u32| { e.stage().area(&points.into_iter().map(|(x, y)| ((x as f32 / 10.0).round() as i32, (y as f32 / 10.0).round() as i32)).collect::<Vec<Spot>>(), plain(color)); };
+    let draw = |e: &mut Easel, points: Vec<Spot>, color: u32| { e.stage().area(&points.into_iter().map(|(x, y)| ((x as f32 / 10.0).round() as i32, (y as f32 / 10.0).round() as i32)).collect::<Vec<Spot>>(), plain(color)); };
     for i in 0..60 {
         let y = HORIZON + 16 + i * i * 214 / 3600;
         let (at, near) = ((dice.next(1100) - 50, y), near(y));
