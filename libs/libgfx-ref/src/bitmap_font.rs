@@ -74,28 +74,34 @@ pub fn draw_char_at(fb: &mut FrameBuf, ch: char, x0: usize, y0: usize, fg: Color
     fb.mark(cell);
 }
 
-/// Draw a string of ASCII bytes at (x, y) with the given foreground color.
+/// The characters of UTF-8 `text`, with U+FFFD for what is not UTF-8. Each takes one cell.
+pub fn chars(text: &[u8]) -> impl Iterator<Item = char> + '_ {
+    text.utf8_chunks().flat_map(|part| {
+        part.valid().chars().chain((!part.invalid().is_empty()).then_some('\u{fffd}'))
+    })
+}
+
+/// Draw a string of UTF-8 at (x, y) with the given foreground color.
 ///
 /// Characters are spaced at the font's monospace advance width (no letter spacing).
 pub fn draw_text(fb: &mut FrameBuf, text: &[u8], x: usize, y: usize, fg: Color) {
     let m = metrics();
-    work::add(text.len() as u64);
-    for (i, &ch) in text.iter().enumerate() {
+    for (i, ch) in chars(text).enumerate() {
+        work::add(1);
         let Some(cx) = i.checked_mul(m.char_width).and_then(|dx| x.checked_add(dx)) else { return };
-        draw_char(fb, ch as char, cx, y, fg);
+        draw_char(fb, ch, cx, y, fg);
     }
 }
 
-/// Draw a string of ASCII bytes from the raster of size `height`, as `draw_text` does at 16 px.
+/// Draw a string of UTF-8 from the raster of size `height`, as `draw_text` does at 16 px.
 pub fn draw_text_at(fb: &mut FrameBuf, text: &[u8], x: usize, y: usize, fg: Color, height: RasterHeight) {
     let advance = metrics_at(height).char_width;
-    for (i, &ch) in text.iter().enumerate() {
-        draw_char_at(fb, ch as char, x.saturating_add(i.saturating_mul(advance)), y, fg, height);
+    for (i, ch) in chars(text).enumerate() {
+        draw_char_at(fb, ch, x.saturating_add(i.saturating_mul(advance)), y, fg, height);
     }
 }
 
-/// Measure the pixel width of a byte string.
+/// Measure the pixel width of a string of UTF-8.
 pub fn text_width(text: &[u8]) -> usize {
-    let m = metrics();
-    text.len() * m.char_width
+    chars(text).count() * metrics().char_width
 }

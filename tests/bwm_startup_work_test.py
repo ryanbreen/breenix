@@ -69,7 +69,7 @@ mod ttf_font{use super::*;
  pub fn draw_runs_subpixel(f:&mut Surface,font:&mut CachedFont,r:&[TextRun<'_>]){draw_runs(f,font,r);LCD.set(true);}
  pub fn draw_runs(f:&mut Surface,_:&mut CachedFont,r:&[TextRun<'_>]){LCD.set(false);f.submits+=1;for r in r{let _=r.clip;assert_eq!(r.size,28.0);for(i,b)in r.bytes.iter().enumerate(){f.pixels.push((*b,r.x+8*i as i32,r.y,r.fg));}}}
 }
-mod bitmap_font{use super::*;pub fn draw_text_at(f:&mut Surface,t:&[u8],x:usize,y:usize,c:Color,_:u32){for(i,b)in t.iter().enumerate(){f.pixels.push((*b,x as i32+8*i as i32,y as i32,c));}}}
+mod bitmap_font{use super::*;pub fn chars(t:&[u8])->impl Iterator<Item=char>+'_{t.iter().map(|&b|char::from(b))}pub fn draw_text_at(f:&mut Surface,t:&[u8],x:usize,y:usize,c:Color,_:u32){for(i,b)in t.iter().enumerate(){f.pixels.push((*b,x as i32+8*i as i32,y as i32,c));}}}
 @BODY@
 #[test]fn chrome_lcd_pixels_and_draw_count(){
  look();

@@ -188,9 +188,9 @@ pub(crate) fn audit_begin()->Option<(ga::Counters,uploads::Mark)>{
     uploads::start();
     declare_fixture(&libgfx::font::FONT_TABLE);
     // Declare each complete size table, including replacement, before rendering.
-    use console_font::RasterHeight;
-    for height in [RasterHeight::Size16,RasterHeight::Size32] {
-        declare_fixture(libgfx::bitmap_font::table(height));
+    use libgfx::bitmap_font::{tables,RasterHeight};
+    for table in [RasterHeight::Size16,RasterHeight::Size32].into_iter().flat_map(tables) {
+        declare_fixture(table);
     }
     counters().ok().map(|c|(c,uploads::mark()))
 }

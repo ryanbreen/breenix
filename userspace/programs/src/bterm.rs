@@ -63,6 +63,7 @@ use libbui::{InputState, Key, KeyInput};
 
 use grid::TermEmu;
 use screen::{tab_name, Fit, Screen, HEIGHT, WIDTH};
+use session::{Closing, Posix};
 use shortcuts::Action;
 
 /// How often the PTYs are read, since a PTY cannot wake the window: often for a moment after
@@ -97,19 +98,6 @@ struct Tab {
     seen: String,
 }
 
-impl Drop for Tab {
-    fn drop(&mut self) {
-        if self.session_pid > 1 {
-            let child = (self.child_pid > 0).then_some(self.child_pid as i32);
-            if let Err(error) = session::hangup_and_reap(self.session_pid as i32, child, self.master_fd.raw() as i32) {
-                eprintln!("[bterm] close tab: {error}");
-            }
-        } else {
-            let _ = io::close(self.master_fd);
-        }
-    }
-}
-
 fn winsize(fit: Fit) -> termios::Winsize {
     termios::Winsize { ws_row: fit.rows as u16, ws_col: fit.cols as u16, ws_xpixel: fit.width as u16, ws_ypixel: fit.height as u16 }
 }
@@ -142,6 +130,16 @@ impl Tab {
             program: name.clone(),
             seen: name,
         }
+    }
+
+    /// Hang up its session, which is then waited for.
+    fn close(self) -> Option<Closing> {
+        if self.session_pid <= 1 {
+            let _ = io::close(self.master_fd);
+            return None;
+        }
+        let child = (self.child_pid > 0).then_some(self.child_pid as i32);
+        Some(Closing::start(&mut Posix, self.session_pid as i32, child, self.master_fd.raw() as i32))
     }
 
     fn send_input(&mut self, bytes: &[u8]) {
@@ -329,6 +327,8 @@ struct Terminal {
     fit: Fit,
     /// Windows opened with Command N, reaped when they close.
     windows: Vec<i32>,
+    /// The sessions of closed tabs, until they have ended.
+    closing: Vec<Closing>,
     /// The pointer's last place in the window: a drag that leaves it selects to there.
     pointer: (i32, i32),
     /// Polls in a row without output.
@@ -354,6 +354,7 @@ impl Terminal {
             command,
             fit: Fit::default(),
             windows: Vec::new(),
+            closing: Vec::new(),
             pointer: (0, 0),
             quiet: 0,
             speaker: None,
@@ -404,7 +405,7 @@ impl Terminal {
         if self.tabs.len() == 1 {
             return ui.quit();
         }
-        self.tabs.remove(index);
+        self.closing.extend(self.tabs.remove(index).close());
         self.screen.remove_tab(index);
         self.tab().emu.invalidate();
     }
@@ -597,6 +598,7 @@ impl Terminal {
             self.ring();
         }
         self.windows.retain(|&pid| reap(pid).is_none());
+        session::step_all(&mut self.closing);
         // The highest first, so the ones below keep their places.
         for &index in exited.iter().rev() {
             self.close_tab(index, ui);
@@ -608,6 +610,20 @@ impl Terminal {
 
     fn trace(&self, stage: u32) {
         let _ = libbreenix::window::frame_stage(self.window, self.frame, stage);
+    }
+}
+
+/// The window is gone. End what its tabs run, all at once, before the terminal ends too.
+impl Drop for Terminal {
+    fn drop(&mut self) {
+        self.closing.extend(self.tabs.drain(..).filter_map(Tab::close));
+        loop {
+            session::step_all(&mut self.closing);
+            if self.closing.is_empty() {
+                return;
+            }
+            std::thread::sleep(LIVELY);
+        }
     }
 }
 

@@ -114,16 +114,14 @@ impl TermEmu {
             let mut i = 0;
             while i < glyphs.len() {
                 let (col, row, fg) = glyphs[i];
-                let first = self.vt.view_cell(col, row).display_char();
-                let mut text = vec![if first.is_ascii() { first as u8 } else { b'?' }];
+                let mut text = String::from(self.vt.view_cell(col, row).display_char());
                 let mut j = i + 1;
                 while j < glyphs.len() && glyphs[j].1 == row && glyphs[j].2 == fg
-                    && glyphs[j].0 == col + text.len() && cell_w == bitmap_font::metrics_at(bitmap_height).char_width {
-                    let ch = self.vt.view_cell(glyphs[j].0, row).display_char();
-                    text.push(if ch.is_ascii() { ch as u8 } else { b'?' });
+                    && glyphs[j].0 == col + (j - i) && cell_w == bitmap_font::metrics_at(bitmap_height).char_width {
+                    text.push(self.vt.view_cell(glyphs[j].0, row).display_char());
                     j += 1;
                 }
-                bitmap_font::draw_text_at(fb, &text, x_off + col * cell_w, y_off + row * cell_h, fg, bitmap_height);
+                bitmap_font::draw_text_at(fb, text.as_bytes(), x_off + col * cell_w, y_off + row * cell_h, fg, bitmap_height);
                 i = j;
             }
         }

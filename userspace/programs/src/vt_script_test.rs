@@ -26,9 +26,14 @@ fn main() {
         }
         return;
     }
-    if name == "--session" {
+    if name == "--session" || name == "--deaf" {
+        if name == "--deaf" {
+            use libbreenix::signal::{sigaction, Sigaction, SIGHUP};
+            sigaction(SIGHUP, Some(&Sigaction::ignore()), None).expect("sigaction");
+        }
         let session = libbreenix::process::getsid(0).expect("getsid");
         println!("SESSION {}", session.raw());
+        while name == "--deaf" { let _ = libbreenix::signal::pause(); }
         return;
     }
     if name == "--size" {
