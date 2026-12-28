@@ -84,12 +84,14 @@ impl TouchedTimes {
         }
     }
     /// The stamps an edit would take, left in place: those of the generation
-    /// `frozen` that no edit inherited, and the latest of the slots.
+    /// `frozen` that no edit inherited, and the latest of the slots. One hold of
+    /// the lock covers both reads: a preparation moves stamps from a slot into
+    /// the sample under it, without the mount lock.
     pub fn peek(&self, frozen: Option<u64>) -> (Stamps, Stamps) {
-        let older = {
-            let saved = self.frozen.lock();
-            if Some(saved.generation) == frozen && !saved.inherited { saved.stamps } else { Stamps::default() }
-        };
+        let saved = self.frozen.lock();
+        let older = if Some(saved.generation) == frozen && !saved.inherited { saved.stamps } else { Stamps::default() };
+        #[cfg(test)]
+        super::super::preempt::context::observe(super::super::preempt::context::Event::Peek);
         let latest = |slots: &[AtomicU64; 2]| {
             slots[0].load(Ordering::SeqCst).max(slots[1].load(Ordering::SeqCst))
         };
@@ -187,6 +189,32 @@ impl Drop for Events {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::super::preempt::context::{self, Event};
+
+    /// The preparation of a frozen generation moves its stamps from the slots
+    /// into the sample without the mount lock, so also while a stat reads both.
+    #[test]
+    fn a_peek_sees_a_stamp_that_a_preparation_moves_meanwhile() {
+        let times = Arc::new(TouchedTimes::new(1));
+        times.record(3, false, 50);
+        assert_eq!(times.for_publication(3).modify, 50);
+        times.record(4, false, 78);
+        let preparation = times.clone();
+        context::observer(Some(alloc::boxed::Box::new(move |event| {
+            // Where the lock is held, the preparation waits for its end.
+            if matches!(event, Event::Peek) && preparation.frozen.try_lock().is_some() {
+                preparation.for_publication(4);
+            }
+        })));
+        let (older, open) = times.peek(Some(4));
+        context::observer(None);
+        assert_eq!(older.modify.max(open.modify), 78, "the stat shows the time before the write");
+        // Once moved, the stamp is in the sample.
+        assert_eq!(times.for_publication(4).modify, 78);
+        let (older, open) = times.peek(Some(4));
+        assert_eq!((older.modify, open.modify), (78, 0));
+    }
+
     #[test]
     fn detached_batch_allows_requeue_without_losing_its_tail() {
         let queue = NodeEvents::default();
