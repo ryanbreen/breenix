@@ -54,17 +54,40 @@ the way can need some: a loop device's worker looks up blocks of its file. `swap
 a read from swap, and the loop worker while it serves swap run under
 `task::park::Paging`. So does a commit of BreenFS: the loop worker syncs its file
 after each 1 MiB of swap's writes, and with a swap file on BreenFS that sync waits
-for the commit. A commit copies the data that it writes in pieces, and frees each
-once it is written, so it takes at most 2.5 MiB for data, however much any program
-wrote to that filesystem since the last commit. Its metadata stays in memory until
-it is durable, and grows with the number of separate extents and names that
-changed. On the host, 16 MiB written as separate pages of 4 KiB took 2.7 MiB in all.
-A commit whose metadata alone needs more than is set aside still waits for good.
+for the commit. A commit copies the data that it writes in pieces of at most 1 MiB,
+and frees each once it is written, so its data and the least metadata take 1.2 MiB,
+however much any program wrote to that filesystem since the last commit. The rest of
+its metadata stays in memory until it is durable, and grows with the number of
+separate extents, files, and names that changed. On the host, a commit took this
+much in all:
+
+| What changed since the last commit | Memory |
+|---|---|
+| 16 MiB in one piece | 1.2 MiB |
+| 16 MiB in separate pages of 4 KiB in one file | 2.7 MiB |
+| 4096 new files | 4.2 MiB |
+| a page in each of 256 files spread over 16384 | 9.5 MiB |
 
 A request of any of these that is refused is made
-once more with the frames below the zones' `min` mark, which no other request takes,
-and the heap's emergency reserve (`Ctx::Paging`). A read of an ext2 file goes
-straight into the caller's buffer.
+once more with the frames below the zones' `min` mark, of which no other request
+takes more than an interrupt handler's half, and the heap's emergency reserve
+(`Ctx::Paging`). A read of an ext2 file goes straight into the caller's buffer.
+
+`min` is a 1024th of memory and at least 0.5 MiB. On a machine with 1 GB or less
+that is no more than one piece of a commit's data. While an area is on a loop
+device, 4 MiB more are set aside, whatever the size of the machine:
+
+| Memory | Set aside with no swap file | With one |
+|---|---|---|
+| 512 MB | 0.5 MiB | 4.5 MiB |
+| 1 GB | 1 MiB | 5 MiB |
+| 2 GB | 2 MiB | 6 MiB |
+| 32 GB | 32 MiB | 36 MiB |
+
+A commit can need more than that, as the first table shows. When it is refused, and
+again after memory could have come free, it asks `oomd` for a process to end (**When
+memory runs out**), and goes on with the memory of that one. If each process is
+exempt, it waits until one ends or gives memory back.
 
 **When.** The `swapd` kernel thread starts at the first `swapon`. The page daemon
 asks it for frames of the zones that are short when clean file pages were not

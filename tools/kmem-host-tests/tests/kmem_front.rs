@@ -320,6 +320,65 @@ fn a_paging_request_waits_for_the_reserve() {
     assert_eq!(world.stats.reserve_hits.load(Ordering::Relaxed), 1);
 }
 
+/// A slab layer with no page left but those set aside for swap, which it reaches
+/// only in an attempt that may wait (`frame_allocator::allocate_slab_frame`).
+struct SetAside(Arena);
+
+impl Small for SetAside {
+    fn serves(&self, layout: Layout) -> bool {
+        layout.size() <= PAGE
+    }
+
+    fn take(&self, layout: Layout, wait: bool) -> Result<NonNull<u8>, Miss> {
+        if wait { Pool::take(&self.0, layout, true) } else { Err(Miss::Exhausted) }
+    }
+
+    unsafe fn give(&self, ptr: NonNull<u8>, _: Layout) {
+        unsafe { Pool::give(&self.0, ptr) }
+    }
+
+    fn same_object(&self, _: Layout, _: Layout) -> bool {
+        false
+    }
+
+    fn drain_own(&self, _: bool) {}
+
+    fn drain(&self, _: usize) -> bool {
+        true
+    }
+
+    fn cpus(&self) -> usize {
+        0
+    }
+
+    fn release_freed(&self, _: usize) -> usize {
+        0
+    }
+}
+
+/// Defect: the small requests of a commit that swap waits for had only the heap's
+/// emergency reserve, 0.5 MiB with 1 GB, which they share with interrupt handlers.
+#[test]
+fn a_small_paging_request_gets_a_page_set_aside_before_the_reserve() {
+    let world = World::full();
+    let small = SetAside(Arena::new(ARENA_BYTES));
+    let front = Front {
+        large: &world.main,
+        reserve: &world.reserve,
+        small: &small,
+        shrinkers: &world.shrinkers,
+        reclaim: &world.reclaim,
+        stats: &world.stats,
+    };
+    let layout = Layout::from_size_align(64, 8).unwrap();
+    let cpu = SimCpu { interrupt: false };
+    let block = front.allocate(layout, Ctx::Paging, &cpu).unwrap();
+    assert!(Pool::contains(&small.0, block));
+    // An interrupt handler's still comes from the reserve.
+    let block = front.allocate(layout, Ctx::Atomic, &cpu).unwrap();
+    assert!(Pool::contains(&world.reserve, block));
+}
+
 #[test]
 fn a_noreclaim_request_runs_no_shrinker() {
     let world = World::full();

@@ -362,7 +362,9 @@ pub(crate) fn with_waiting_reclaim<T>(
     let wait = may_wait_for_reclaim(ctx);
     match page_cache_cpu::wait_for_reclaim(frames, wait, &ZoneReclaim { limit }, |shrink| attempt(shrink, ctx)) {
         // Interrupts can be off here: a wait queue grows with them masked.
-        Err(_) if lowered(ctx).may_shrink() && crate::task::park::paging() => attempt(false, Ctx::Paging),
+        Err(_) if lowered(ctx).may_shrink() && crate::task::park::paging() => {
+            crate::task::park::last_attempt(|| attempt(false, Ctx::Paging))
+        }
         result => result,
     }
 }
@@ -695,6 +697,12 @@ fn seed_zones(ranges: &RangeSet, meta: &FrameMetaMap) {
     KernelZones.with(NORMAL, true, |z| z.seal(0));
 }
 
+/// Set `frames` frames aside for the threads that move pages between memory and
+/// swap (`Ctx::Paging`), in place of what was before.
+pub(crate) fn set_aside_for_paging(frames: u64) {
+    zone::set_aside(&KernelZones, frames);
+}
+
 /// Whether the testing build's simulated frame exhaustion is on.
 pub(super) fn simulated_oom() -> bool {
     #[cfg(feature = "testing")]
@@ -843,9 +851,17 @@ fn try_allocate_for_site(site: u16, owner: u8, class: Mobility) -> Result<FrameL
 ///
 /// Heap memory is not DMA memory (E1-9), so slab pages come from `NORMAL`
 /// first, as any kernel frame does, and leave `DMA32` for devices.
+///
+/// The last attempt of a thread that moves pages between memory and swap takes
+/// its page from what is set aside for that (`Ctx::Paging`): most of a commit's
+/// requests are for a page or less.
 #[track_caller]
 pub(crate) fn allocate_slab_frame(wait: bool) -> Result<PhysFrame, SlabFrameMiss> {
-    let ctx = if wait { Ctx::NoReclaim } else { Ctx::Atomic };
+    let ctx = match wait {
+        true if crate::task::park::makes_last_attempt() => Ctx::Paging,
+        true => Ctx::NoReclaim,
+        false => Ctx::Atomic,
+    };
     allocate_claimed(frame_site(Location::caller()), 0, Mobility::Unmovable, Want::Any, ctx, false)
         .map(FrameLease::frame)
         .map_err(|error| if error == AllocError::Refused { SlabFrameMiss::Busy } else { SlabFrameMiss::Exhausted })

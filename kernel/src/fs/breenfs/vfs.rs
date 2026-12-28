@@ -632,11 +632,26 @@ mod memory {
         refused.is_none_or(|refused| refused != epoch()
             || !crate::memory::frame_allocator::zone_stats().iter().any(|zone| zone.pressure))
     }
+    /// A step was refused, and again after memory could have come free. While
+    /// pages go to swap through a filesystem, this may be the commit that they
+    /// wait for, and every fault with them. Then no memory comes free by itself,
+    /// so a process has to end.
+    #[cfg(not(test))]
+    pub(super) fn ran_out() {
+        if crate::memory::swap::in_a_file() {
+            let _ = crate::memory::oom::end_a_process(None);
+        }
+    }
     // The host has no page daemon: memory is available again unless a check
     // holds it short (`hold`).
     #[cfg(test)]
     std::thread_local! {
         static HELD: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+        pub(super) static RAN_OUT: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    }
+    #[cfg(test)]
+    pub(super) fn ran_out() {
+        RAN_OUT.with(|times| times.set(times.get() + 1));
     }
     #[cfg(test)]
     pub(super) fn epoch() -> u64 { 0 }
@@ -3545,6 +3560,14 @@ impl<W: Wait> MountState<W> {
     fn wait_for_memory(&mut self) {
         self.memory_wait = Some(memory::epoch());
         self.memory_waits += 1;
+    }
+    /// `wait_for_memory` for a commit, which must not wait for good.
+    fn commit_waits_for_memory(&mut self) {
+        // It ran once more since the last refusal, and no commit was installed.
+        if self.memory_wait.is_some() && memory::ready(self.memory_wait) {
+            memory::ran_out();
+        }
+        self.wait_for_memory();
     }
     /// Whether a publication waits for memory now, and the refusals so far.
     fn memory_waiting(&self) -> (bool, u64) {
@@ -9428,7 +9451,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 match self.publication_storage() {
                     Ok(storage) => (group, prepared_slot) = storage,
                     Err(error) => {
-                        guard.wait_for_memory();
+                        guard.commit_waits_for_memory();
                         return Err(error);
                     }
                 }
@@ -9545,7 +9568,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 // A throttled writer's ask, too (#3384 review).
                 if asked { state.dirty_charge.ask(); }
                 state.reservation_pressure |= reservation_pressure;
-                state.wait_for_memory();
+                state.commit_waits_for_memory();
                 Err(error)
             };
             if !protected && !memory::ready(state.memory_wait) {
@@ -10666,7 +10689,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         let copy = frozen.files.take();
         {
             let mut state = self.mutation_lock(CostOp::Commit);
-            state.wait_for_memory();
+            state.commit_waits_for_memory();
             state.parked = Some(frozen);
         }
         drop(copy);

@@ -57,6 +57,17 @@ static AREAS: IrqSafeMutex<Areas<Backing>> = IrqSafeMutex::new(Areas::new());
 /// The areas that are on.
 static ON: AtomicUsize = AtomicUsize::new(0);
 
+/// The frames set aside for the way to swap while an area is a file behind a
+/// loop device: 4 MiB. A page then goes out only once the filesystem of that file
+/// has committed it, and the commit needs memory that no other can give
+/// (docs/devices/swap.md). 1.2 MiB of it is for data, of which a commit holds one
+/// run of 1 MiB and what it has yet to write of those before. The rest is for the
+/// metadata, which stays in memory until it is durable.
+const FOR_THE_WAY: u64 = 4 * 1024 * 1024 / PAGE;
+
+/// Whether an area is a file behind a loop device.
+static IN_A_FILE: AtomicBool = AtomicBool::new(false);
+
 /// Pages read from and written to swap since boot (proc_vmstat(5) pswpin and
 /// pswpout).
 static PAGES_IN: AtomicU64 = AtomicU64::new(0);
@@ -69,6 +80,21 @@ static PAGES_OUT: AtomicU64 = AtomicU64::new(0);
 #[inline]
 pub(crate) fn on() -> bool {
     ON.load(Ordering::Relaxed) != 0
+}
+
+/// Whether pages go to swap through a filesystem, so that its commit must not
+/// wait for memory for good.
+pub(crate) fn in_a_file() -> bool {
+    IN_A_FILE.load(Ordering::Relaxed)
+}
+
+/// After an area came or went: set memory aside for the way, or give it back.
+/// The caller is the only one (`Changing`).
+fn set_aside() {
+    let in_a_file = AREAS.lock().iter().any(|(_, area)| area.device.device.stacked());
+    if IN_A_FILE.swap(in_a_file, Ordering::Relaxed) != in_a_file {
+        super::frame_allocator::set_aside_for_paging(if in_a_file { FOR_THE_WAY } else { 0 });
+    }
 }
 
 /// One page of `device`, at the direct map's `bytes`.
@@ -238,6 +264,7 @@ pub(crate) fn turn_on(
     };
     ON.fetch_add(1, Ordering::Relaxed);
     let added = AREAS.lock().add(backing, slots, priority);
+    set_aside();
     // swapon(2): EPERM when the most areas there can be are on.
     added.map(|_| ()).map_err(|_refused| {
         ON.fetch_sub(1, Ordering::Relaxed);
@@ -299,6 +326,7 @@ fn empty(index: usize) -> Result<(), u64> {
         };
         if let Some(area) = removed {
             ON.fetch_sub(1, Ordering::Relaxed);
+            set_aside();
             // The claim, the device, and the slots go with no lock held.
             drop(area);
             return Ok(());

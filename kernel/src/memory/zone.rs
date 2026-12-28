@@ -45,7 +45,10 @@ impl Watermarks {
     /// `min` = min(max(128, frames / 1024), frames / 16), `low` = 5/4 and
     /// `high` = 3/2 of it. The frames / 16 term keeps a small zone usable.
     pub fn for_frames(frames: u64) -> Self {
-        let min = (frames / 1024).max(128).min(frames / 16);
+        Self::from_min((frames / 1024).max(128).min(frames / 16))
+    }
+
+    fn from_min(min: u64) -> Self {
         Self { min, low: min * 5 / 4, high: min * 3 / 2 }
     }
 }
@@ -62,6 +65,8 @@ pub struct Zone {
     marks: Watermarks,
     /// Frames held back from `NORMAL` fallback requests; 0 outside `DMA32`.
     reserve: u64,
+    /// The part of `min` that only `Paging` requests may take (`set_aside`).
+    aside: u64,
     /// Set when free frames cross below `low`, cleared at `high` (5.3); E3's
     /// page daemon will wait on it.
     pressure: bool,
@@ -69,7 +74,7 @@ pub struct Zone {
 
 impl Zone {
     pub const fn new(id: usize) -> Self {
-        Self { buddy: Buddy::new(id as u8), marks: Watermarks { min: 0, low: 0, high: 0 }, reserve: 0, pressure: false }
+        Self { buddy: Buddy::new(id as u8), marks: Watermarks { min: 0, low: 0, high: 0 }, reserve: 0, aside: 0, pressure: false }
     }
 
     /// Fix the watermarks from the frames seeded, once seeding is done.
@@ -77,6 +82,17 @@ impl Zone {
         self.marks = Watermarks::for_frames(self.buddy.present_frames());
         self.reserve = reserve;
         self.note_level();
+    }
+
+    /// Raise the watermarks so that `frames` more frames stay free for
+    /// `Paging` requests, in place of what was set aside before: a sixteenth of
+    /// the zone at most. Returns how many it is.
+    pub fn set_aside(&mut self, frames: u64) -> u64 {
+        let present = self.buddy.present_frames();
+        self.aside = frames.min(present / 16);
+        self.marks = Watermarks::from_min(Watermarks::for_frames(present).min + self.aside);
+        self.note_level();
+        self.aside
     }
 
     pub fn marks(&self) -> Watermarks {
@@ -95,14 +111,15 @@ impl Zone {
         self.buddy.free_frames()
     }
 
-    /// The free frames a request in `ctx` must leave: `min`, or half of it
-    /// for an `Atomic` request (the emergency reserve), or none for a
+    /// The free frames a request in `ctx` must leave: `min`, or for an
+    /// `Atomic` request half of what `min` is without `set_aside`, which it
+    /// leaves whole (the emergency reserve), or none for a
     /// `Paging` one, whose work frees memory. Plus the fallback
     /// reserve when the request falls back from `NORMAL`.
     pub fn floor(&self, ctx: Ctx, fallback: bool) -> u64 {
         let base = match ctx {
             Ctx::Normal | Ctx::NoReclaim => self.marks.min,
-            Ctx::Atomic => self.marks.min / 2,
+            Ctx::Atomic => self.aside + (self.marks.min - self.aside) / 2,
             Ctx::Paging => 0,
         };
         base + if fallback { self.reserve } else { 0 }
@@ -172,6 +189,13 @@ pub fn order(zones: &impl ZoneLocks, want: Want) -> ([(usize, bool); 2], usize) 
         Want::Any if zones.exists(NORMAL) => ([(NORMAL, false), (DMA32, true)], 2),
         _ => ([(DMA32, false), (DMA32, false)], 1),
     }
+}
+
+/// Set `frames` frames aside for `Paging` requests, in the zone that the
+/// kernel's memory comes from first as far as that one can (`Zone::set_aside`).
+pub fn set_aside(zones: &impl ZoneLocks, frames: u64) {
+    let normal = zones.with(NORMAL, true, |z| z.set_aside(frames)).unwrap_or(0);
+    zones.with(DMA32, true, |z| z.set_aside(frames - normal));
 }
 
 /// The error for a request of `order` that found no frame, naming the last

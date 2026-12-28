@@ -566,6 +566,45 @@ fn ordinary_requests_stop_at_min_atomic_ones_at_half_and_paging_ones_at_none() {
     assert_eq!(world.zones.zone(DMA32).free_frames(), 0);
 }
 
+/// Defect: a commit of the filesystem that holds a swap file asks for up to 1 MiB
+/// at once, and a machine with less than 1 GB for its zone set fewer frames than
+/// that aside for it. With memory full, the commit, `swapd`, and each fault then
+/// waited for good. What is set aside while swap is in a file does not depend on
+/// the machine's size, and no other request takes any of it.
+#[test]
+fn a_commit_finds_what_is_set_aside_for_swap_however_small_the_machine_is() {
+    const RUN: u64 = 256;
+    const ASIDE: u64 = 1024;
+    // The frames of a machine, and `min` before and with a swap file.
+    for (frames, min) in [(512 * MIB / PAGE, 128), (943 * MIB / PAGE, 235), (2 * GIB / PAGE, 512)] {
+        let world = one_zone(frames, Mobility::Movable);
+        let take = |count, ctx| zone::alloc_run(&world.map, &world.zones, Want::Any, count, ctx);
+        let free = || world.zones.zone(DMA32).free_frames();
+        assert_eq!(world.zones.zone(DMA32).marks().min, min);
+        zone::set_aside(&world.zones, ASIDE);
+        assert_eq!(world.zones.zone(DMA32).marks().min, min + ASIDE);
+        while take(1, Ctx::Normal).is_ok() {}
+        assert_eq!(free(), min + ASIDE);
+        while take(1, Ctx::Atomic).is_ok() {}
+        // An interrupt handler has its half of `min`, and no more.
+        assert_eq!(free(), min / 2 + ASIDE);
+        for _ in 0..ASIDE / RUN {
+            assert!(take(RUN, Ctx::Paging).is_ok(), "{frames} frames: a run was refused");
+        }
+        zone::set_aside(&world.zones, 0);
+        assert_eq!(world.zones.zone(DMA32).marks(), Watermarks::for_frames(frames));
+    }
+    // Little memory above 4 GiB: that zone gives a sixteenth, and the other the rest.
+    let world = World::new(&[(GIB, GIB + 128 * MIB)]);
+    world.seed(DMA32, BASE, BASE + 24_576, Mobility::Movable);
+    world.seed(NORMAL, BASE + 24_576, BASE + 28_672, Mobility::Movable);
+    world.seal(16);
+    let before = [DMA32, NORMAL].map(|id| world.zones.zone(id).marks().min);
+    zone::set_aside(&world.zones, ASIDE);
+    let after = [DMA32, NORMAL].map(|id| world.zones.zone(id).marks().min);
+    assert_eq!([after[0] - before[0], after[1] - before[1]], [ASIDE - 256, 256]);
+}
+
 /// OOM (7.2): with each frame allocated, a block request drains the page
 /// caches, runs the shrinkers once, and returns `AllocError`.
 #[test]

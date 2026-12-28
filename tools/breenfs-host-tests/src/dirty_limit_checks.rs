@@ -439,6 +439,27 @@ fn a_commit_needs_no_more_memory_for_more_data() {
     }
 }
 
+/// Defect: a commit that needs more than is set aside for swap waited for good,
+/// and with it `swapd` and each fault that waits for a pass. Once it was refused,
+/// and again after memory could have come free, a process has to end for it
+/// (`memory::ran_out`). One refusal alone is no reason, nor is a wait.
+#[test]
+fn a_commit_refused_twice_asks_for_a_process_to_end() {
+    let (_disk, fs) = formatted(0x9c, 3_409_040, 16_384);
+    let node = create(&fs, b"large");
+    write_at(&fs, &node, 0, &[0x5a; MIB]);
+    let generation = durable(&fs) + 1;
+    let asked = || super::memory::RAN_OUT.with(core::cell::Cell::get);
+    let commit = || measurement::as_worker(&fs, || fs.commit_generation_up_to(0, generation, true));
+    let short = || super::dirty_heap_bound::with_heap_cap(MIB / 2, commit);
+    assert_eq!((short(), asked()), (Err(Errno(ENOMEM)), 0));
+    super::memory::hold(true);
+    assert_eq!((short(), asked()), (Err(Errno(ENOMEM)), 0));
+    super::memory::hold(false);
+    assert_eq!((short(), asked()), (Err(Errno(ENOMEM)), 1));
+    assert_eq!((commit(), durable(&fs), asked()), (Ok(true), generation, 1));
+}
+
 /// #3384 review (Major): a throttled writer asks each mount holding dirty
 /// pages to freeze (`DirtyPool::ask_all`). A mount below its share of
 /// `background` freezes only for that ask, so a pass the heap refuses before
