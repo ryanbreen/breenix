@@ -56,6 +56,8 @@ pub mod freeze;
 pub mod names;
 pub mod open_retries;
 pub mod path_cache;
+pub mod write_bytes;
+pub use write_bytes::{WriteBytes, WriteSource};
 #[cfg(not(test))]
 pub mod mount;
 #[cfg(not(test))]
@@ -314,6 +316,39 @@ impl ReadTarget for [u8] {
     }
     fn zero(&mut self, at: usize, count: usize) {
         self[at..at + count].fill(0);
+    }
+}
+
+/// Buffers of one size, but for the last, as one target.
+pub struct Pieces<'a>(pub &'a mut [Vec<u8>]);
+
+impl Pieces<'_> {
+    fn each(&mut self, mut at: usize, count: usize, mut put: impl FnMut(&mut [u8], usize)) {
+        let size = self.0[0].len();
+        let mut done = 0;
+        while done < count {
+            let (piece, within) = (&mut self.0[at / size], at % size);
+            let part = (count - done).min(size - within);
+            put(&mut piece[within..within + part], done);
+            done += part;
+            at += part;
+        }
+    }
+}
+
+impl ReadTarget for Pieces<'_> {
+    fn wanted(&self) -> usize {
+        self.0.iter().map(Vec::len).sum()
+    }
+    unsafe fn put(&mut self, at: usize, src: *const u8, count: usize) {
+        // SAFETY: `each` stays below `count` in `src`, which the method's
+        // contract makes readable; the buffers are borrowed mutably.
+        self.each(at, count, |part, done| unsafe {
+            core::ptr::copy_nonoverlapping(src.add(done), part.as_mut_ptr(), part.len())
+        });
+    }
+    fn zero(&mut self, at: usize, count: usize) {
+        self.each(at, count, |part, _| part.fill(0));
     }
 }
 
@@ -742,6 +777,24 @@ pub trait FileSystem: core::any::Any + Send + Sync {
     fn read_atime(&self, node: &VNode, off: u64, buf: &mut [u8], _atime: bool) -> Result<usize, Errno> {
         self.read(node, off, buf)
     }
+    /// `read_atime` into buffers of one size, but for the last, in turn. A
+    /// filesystem that changes files makes this one read: no write or
+    /// truncation comes between two of the buffers. An error after some bytes
+    /// ends the read with those.
+    fn read_pieces(&self, node: &VNode, off: u64, pieces: &mut [Vec<u8>], atime: bool) -> Result<usize, Errno> {
+        let mut done = 0;
+        for piece in pieces {
+            match self.read_atime(node, off + done as u64, piece, atime) {
+                Ok(read) => done += read,
+                Err(_) if done != 0 => break,
+                Err(error) => return Err(error),
+            }
+            if done % piece.len().max(1) != 0 {
+                break;
+            }
+        }
+        Ok(done)
+    }
     // Data
     fn read(&self, _node: &VNode, _off: u64, _buf: &mut [u8]) -> Result<usize, Errno> {
         Err(Errno(EOPNOTSUPP))
@@ -752,8 +805,14 @@ pub trait FileSystem: core::any::Any + Send + Sync {
     fn read_direct(&self, _node: &VNode, _off: u64, _target: &mut dyn ReadTarget) -> Option<Result<DirectRead, Errno>> {
         None
     }
-    fn write(&self, _node: &VNode, _req: WriteReq, _buf: &[u8]) -> Result<WriteResult, WriteError> {
+    /// Write `bytes` as one write: the offset of an append is chosen, and
+    /// other changes of the file are kept out, once for all of them.
+    fn write_from(&self, _node: &VNode, _req: WriteReq, _bytes: WriteBytes<'_>) -> Result<WriteResult, WriteError> {
         Err(Errno(EOPNOTSUPP).into())
+    }
+    /// `write_from` a kernel buffer.
+    fn write(&self, node: &VNode, req: WriteReq, buf: &[u8]) -> Result<WriteResult, WriteError> {
+        self.write_from(node, req, buf.into())
     }
     /// Promote a lookup to a working directory or directory descriptor.
     fn hold_directory(&self, node: Arc<VNode>) -> Result<Arc<VNode>, Errno> {

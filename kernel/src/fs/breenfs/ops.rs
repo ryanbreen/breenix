@@ -754,6 +754,10 @@ pub struct Files<'a, S: NodeStore + 'a> {
     // extents are served from data until the next Files view is opened.
     space_root: BlockPtr,
     data: OrderedMap<u64, StagedRun>,
+    // The runs that a checkpoint's drain wrote already, by their length in
+    // bytes. Only the device has their bytes: nothing reads a drained run in
+    // the view that drained it.
+    written: OrderedMap<u64, usize>,
     // While a checkpoint's drain records them (DEV-312(3)): the addresses
     // of the data runs placed since its last `take_placed`.
     placed: Option<Vec<u64>>,
@@ -976,6 +980,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             cookies: None,
             space_root: sb.space_root,
             data: OrderedMap::new(),
+            written: OrderedMap::new(),
             placed: None,
             open_inodes: Inodes::default(),
             journal_replay: false,
@@ -1065,6 +1070,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             cookies: None,
             space_root: sb.space_root,
             data: OrderedMap::new(),
+            written: OrderedMap::new(),
             placed: None,
             open_inodes: Inodes::default(),
             journal_replay: false,
@@ -1723,7 +1729,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     /// replay. A restartable copy takes them whole; its seed has no staged
     /// operation and no private data.
     fn copy_state(&self, whole: bool) -> Result<CopiedState, Error> {
-        if whole && !self.data.is_empty() {
+        if whole && !(self.data.is_empty() && self.written.is_empty()) {
             return Err(Error::EIO);
         }
         self.copy_state_without_data(whole)
@@ -1782,6 +1788,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             space_root: state.space_root,
             // N's private data is written only by preparation.
             data: OrderedMap::new(),
+            written: OrderedMap::new(),
             placed: None,
             open_inodes: state.open_inodes,
             journal_replay: state.journal_replay,
@@ -3726,11 +3733,9 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
                 _ => StagedRun::copy(&source.bytes()[done * BLOCK_SIZE..next * BLOCK_SIZE], checkpoint)?,
             };
             self.data.put(addr, staged).map_err(|_| Error::ENOMEM)?;
-            // A run not recorded (no room) is written by `write_cached`.
             if let Some(placed) = self.placed.as_mut() {
-                if placed.try_reserve(1).is_ok() {
-                    placed.push(addr);
-                }
+                placed.try_reserve(1).map_err(|_| Error::ENOMEM)?;
+                placed.push(addr);
             }
             #[cfg(test)]
             super::preempt::context::observe(super::preempt::context::Event::CheckpointDataCopy((next - done) * BLOCK_SIZE));
@@ -3869,20 +3874,27 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         self.whole(|files| files.write_edits(device, ino, offset, Placed::Staged(run), None, !funded)).map(drop)
     }
     /// Record the data runs placed from now on (`take_placed`), or stop
-    /// recording (DEV-312(3)): a checkpoint's drain starts their writes.
+    /// recording (DEV-312(3)): a checkpoint's drain writes them.
     pub fn record_placed(&mut self, on: bool) {
         self.placed = on.then(Vec::new);
     }
-    /// Each data run placed since the last call, as its address and its
-    /// staged bytes, then forget them.
-    pub fn take_placed(&mut self, mut each: impl FnMut(u64, &[u8])) {
-        let Some(placed) = self.placed.as_mut() else { return };
-        for &addr in placed.iter() {
-            if let Some(run) = self.data.get(&addr) {
-                each(addr, run);
-            }
+    /// A data run placed and not taken yet, by its address.
+    pub(super) fn take_placed(&mut self) -> Option<u64> {
+        self.placed.as_mut()?.pop()
+    }
+    /// The staged bytes of the data run at `addr`.
+    pub(super) fn staged_run(&self, addr: u64) -> Option<&[u8]> {
+        self.data.get(&addr).map(|run| &**run)
+    }
+    /// Room for `release_run` of `runs` more, before their writes.
+    pub(super) fn reserve_written(&mut self, runs: usize) -> Result<(), Error> {
+        self.written.reserve_inserts(runs).map_err(|_| Error::ENOMEM)
+    }
+    /// The device has the bytes of the run at `addr`: free their copy.
+    pub(super) fn release_run(&mut self, addr: u64) {
+        if let Some(run) = self.data.remove(&addr) {
+            self.written.insert_reserved(addr, run.len());
         }
-        placed.clear();
     }
     fn write_edits(
         &mut self,
@@ -4580,14 +4592,18 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     }
     pub(crate) fn commit_buffers(
         &mut self,
-    ) -> (&mut Transaction<'a, S>, &mut OrderedMap<u64, StagedRun>) {
+    ) -> (&mut Transaction<'a, S>, &mut OrderedMap<u64, StagedRun>, &mut OrderedMap<u64, usize>) {
         // Reap can also release a private extent, so filter just before
         // serialization after the last settling pass.
         self.data.retain(|addr, _| {
             preemption_point();
             self.txn.data_is_live(*addr)
         });
-        (&mut self.txn, &mut self.data)
+        self.written.retain(|addr, _| {
+            preemption_point();
+            self.txn.data_is_live(*addr)
+        });
+        (&mut self.txn, &mut self.data, &mut self.written)
     }
 }
 pub(super) const ORPHAN_OBJECT: u64 = 0xffff_ffff_ffff_ff00;

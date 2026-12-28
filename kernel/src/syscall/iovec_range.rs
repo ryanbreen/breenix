@@ -53,16 +53,30 @@ pub(super) fn vector_prefix(
     vectors: &[IoVec],
     length: usize,
 ) -> impl Iterator<Item = (u64, Range<usize>)> + '_ {
+    vector_range(vectors, 0..length)
+}
+
+/// The nonempty buffer spans that hold the bytes `range` of the request, each
+/// with its place in the range.
+pub(super) fn vector_range(
+    vectors: &[IoVec],
+    range: Range<usize>,
+) -> impl Iterator<Item = (u64, Range<usize>)> + '_ {
     vectors
         .iter()
         .scan(0usize, move |cursor, vector| {
-            if *cursor == length {
+            if *cursor >= range.end {
                 return None;
             }
-            let end = *cursor + (vector.iov_len as usize).min(length - *cursor);
-            let span = *cursor..end;
-            *cursor = end;
-            Some((vector.iov_base, span))
+            let first = *cursor;
+            // `snapshot_vectors` checked the sum of the lengths.
+            *cursor += vector.iov_len as usize;
+            let (from, to) = (first.max(range.start), (*cursor).min(range.end));
+            if from >= to {
+                return Some((0, 0..0));
+            }
+            let address = vector.iov_base.wrapping_add((from - first) as u64);
+            Some((address, from - range.start..to - range.start))
         })
         .filter(|(_, span)| !span.is_empty())
 }

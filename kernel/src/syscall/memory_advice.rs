@@ -126,7 +126,7 @@ pub(crate) fn record_future(tables: &mut crate::memory::address_space::Tables, s
         // prepare_future reserved the single insertion, under the same lock.
         tables
             .memory_locks
-            .insert_reserved(start, end)
+            .insert_future(start, end)
             .expect("reserved memory lock interval");
     }
 }
@@ -172,6 +172,8 @@ enum Population {
     Retry,
     Anonymous,
     Swapped,
+    /// The page is absent, and its mapping, which ends here, allows no access.
+    Inaccessible(u64),
 }
 
 // The anonymous leaf frame is prepared outside the locks and revalidated on publication.
@@ -209,6 +211,11 @@ fn populate_page(
         return Ok(Population::Retry);
     }
     let vma = vma.ok_or(ENOMEM as u64)?;
+    // No access could make this page present, and a leaf without user access
+    // has no custody record, which a later munmap would refuse.
+    if vma.prot == crate::memory::vma::Protection::NONE {
+        return Ok(Population::Inaccessible(vma.end.as_u64()));
+    }
     if vma.backing.is_some() {
         use crate::memory::file_map::{Access, FaultOutcome};
         let access = if vma.prot.contains(crate::memory::vma::Protection::WRITE) {
@@ -235,6 +242,10 @@ fn populate_page(
         }
         return Ok(Population::Resident);
     }
+    // Past the pages that a shared mapping was made with (mremap).
+    if vma.flags.contains(MmapFlags::SHARED) {
+        return Err(ENOMEM as u64);
+    }
     let Some(frame) = prepared.as_ref() else {
         return Ok(Population::Anonymous);
     };
@@ -250,9 +261,12 @@ fn populate_page(
     Ok(Population::Resident)
 }
 
+/// Make the pages of `[start, end)` present. ENOMEM when one cannot be, after
+/// the rest where only its mapping's protection is in the way.
 pub(crate) fn populate(start: u64, end: u64) -> Result<(), u64> {
     let mut address = start;
-    while address < end {
+    let mut populated = Ok(());
+    'pages: while address < end {
         let mut prepared = None;
         // An absent page of a file mapping fills first, with no VM lock held
         // (docs/plans/e3-page-cache.md 9.1, E3-11).
@@ -275,6 +289,11 @@ pub(crate) fn populate(start: u64, end: u64) -> Result<(), u64> {
                 Population::Swapped => {
                     crate::memory::swap::bring_back(address).map_err(|error| error.errno())?;
                 }
+                Population::Inaccessible(next) => {
+                    populated = Err(ENOMEM as u64);
+                    address = next;
+                    continue 'pages;
+                }
                 // Another thread is installing the page. Let it run here: the
                 // back-off releases the syscall's brake for its halt.
                 Population::Retry => crate::task::park::retry_pause(),
@@ -282,7 +301,7 @@ pub(crate) fn populate(start: u64, end: u64) -> Result<(), u64> {
         }
         address += PAGE_SIZE;
     }
-    Ok(())
+    populated
 }
 
 pub fn sys_mlock(addr: u64, length: u64) -> SyscallResult {
@@ -325,17 +344,18 @@ pub fn sys_mlockall(flags: u64) -> SyscallResult {
     if flags & !(CURRENT | FUTURE | ONFAULT) != 0 || flags & (CURRENT | FUTURE) == 0 {
         return SyscallResult::Err(EINVAL as u64);
     }
+    let on_fault = flags & ONFAULT != 0;
     result((|| {
         let ranges = {
             let space = current_space()?;
             let p = &mut space.change_current();
             let mut locks = MemoryLocks::default();
             if flags & CURRENT != 0 {
-                for &(start, end) in &p.tables.memory_locks.ranges {
-                    locks.insert(start, end)?;
+                for &(start, end, _) in &p.tables.memory_locks.ranges {
+                    locks.insert_as(start, end, on_fault)?;
                 }
                 for vma in p.mapping.vmas.iter() {
-                    locks.insert(vma.start.as_u64(), vma.end.as_u64())?;
+                    locks.insert_as(vma.start.as_u64(), vma.end.as_u64(), on_fault)?;
                 }
                 let mut failure = None;
                 p.tables.table
@@ -344,7 +364,7 @@ pub fn sys_mlockall(flags: u64) -> SyscallResult {
                     .walk_mapped_pages(|address, _, f| {
                         if failure.is_none() && f.contains(PageTableFlags::USER_ACCESSIBLE) {
                             let start = address.as_u64();
-                            failure = locks.insert(start, start + PAGE_SIZE).err();
+                            failure = locks.insert_as(start, start + PAGE_SIZE, on_fault).err();
                         }
                     })
                     .map_err(|_| ENOMEM as u64)?;
@@ -354,12 +374,12 @@ pub fn sys_mlockall(flags: u64) -> SyscallResult {
                 check_limit(p.privileged, p.mapping.caller_limits(), &p.tables.memory_locks, locks.bytes().saturating_sub(p.tables.memory_locks.bytes()))?;
             } else {
                 check_limit(p.privileged, p.mapping.caller_limits(), &p.tables.memory_locks, 0)?;
-                for &(start, end) in &p.tables.memory_locks.ranges {
-                    locks.insert(start, end)?;
+                for &(start, end, on_fault) in &p.tables.memory_locks.ranges {
+                    locks.insert_as(start, end, on_fault)?;
                 }
             }
             let mut ranges = alloc::vec::Vec::new();
-            if flags & CURRENT != 0 && flags & ONFAULT == 0 {
+            if flags & CURRENT != 0 && !on_fault {
                 ranges
                     .try_reserve_exact(locks.ranges.len())
                     .map_err(|_| ENOMEM as u64)?;
@@ -367,11 +387,11 @@ pub fn sys_mlockall(flags: u64) -> SyscallResult {
             }
             locks.reserve_split()?;
             locks.future = flags & FUTURE != 0;
-            locks.onfault = flags & ONFAULT != 0;
+            locks.onfault = on_fault;
             p.tables.memory_locks = locks;
             ranges
         };
-        for (start, end) in ranges {
+        for (start, end, _) in ranges {
             // mlockall installs policy even when a mapping cannot be populated.
             let _ = populate(start, end);
         }

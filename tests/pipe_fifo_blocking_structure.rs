@@ -137,8 +137,10 @@ fn writer_edges(pipe: &str, helper: &str) -> Result<(), &'static str> {
     {
         return Err("writer queue");
     }
-    let read = compact(&function(pipe, "read"));
-    if !read.contains("ifread>0{self.write_waiters.notify_all();}") {
+    let consume = compact(&function(pipe, "consume"));
+    if !compact(&function(pipe, "read")).contains("self.consume(read)")
+        || !consume.contains("ifcount>0{self.write_waiters.notify_all();}")
+    {
         return Err("drain wake");
     }
     let close = compact(&function(pipe, "close_read"));
@@ -148,7 +150,7 @@ fn writer_edges(pipe: &str, helper: &str) -> Result<(), &'static str> {
         return Err("close wake");
     }
     let write = compact(&function(pipe, "try_write"));
-    if !write.contains("self.buffer[self.write_pos]=buf[written]")
+    if !write.contains("self.buffer[self.write_pos..][..front.len()].copy_from_slice(front);self.buffer[..back.len()].copy_from_slice(back)")
         || !write.contains("self.len+=written")
         || !write.contains("Ok(written)")
     {
@@ -160,7 +162,11 @@ fn writer_edges(pipe: &str, helper: &str) -> Result<(), &'static str> {
         return Err("atomic readiness");
     }
     let adapter = compact(&function(helper, "write_pipe"));
-    if !adapter.contains("atomic_request=data.len()<=PIPE_BUF") {
+    // The request's length counts, not that of a piece of it.
+    if !adapter.contains("atomic_request=request<=PIPE_BUF")
+        || !compact(&function(helper, "write_pipe_from"))
+            .contains("write_pipe(pipe_buffer,&buffer,count,is_nonblocking)")
+    {
         return Err("atomic threshold");
     }
     if !adapter.contains("pipe.try_write(&data[offset..],atomic_request)")
@@ -199,7 +205,7 @@ fn queue_wake_copy_and_threshold_mutations_are_detected() {
         ),
         ("queue.notify_all();", "", "close wake"),
         (
-            "self.buffer[self.write_pos] = buf[written];",
+            "self.buffer[..back.len()].copy_from_slice(back);",
             "",
             "copy/count",
         ),
@@ -209,9 +215,14 @@ fn queue_wake_copy_and_threshold_mutations_are_detected() {
         assert_ne!(mutated, pipe, "mutation not applied: {from}");
         assert_eq!(writer_edges(&mutated, &helper), Err(expected));
     }
-    let weak = helper.replace("data.len() <= PIPE_BUF", "data.len() < PIPE_BUF");
-    assert_ne!(weak, helper);
-    assert_eq!(writer_edges(&pipe, &weak), Err("atomic threshold"));
+    for (from, to) in [
+        ("request <= PIPE_BUF", "request < PIPE_BUF"),
+        ("&buffer, count, is_nonblocking", "&buffer, buffer.len(), is_nonblocking"),
+    ] {
+        let weak = helper.replace(from, to);
+        assert_ne!(weak, helper);
+        assert_eq!(writer_edges(&pipe, &weak), Err("atomic threshold"));
+    }
     let fabricated = helper.replace(
         "pipe.try_write(&data[offset..], atomic_request)",
         "Ok(data.len())",
@@ -980,7 +991,7 @@ fn aggregate_writev(source: &str) -> bool {
         && body.contains("forvectorin&vectors")
         && body.contains("copy_from_user(addressas*constu8)")
         && body.contains(
-            "let result=super::blocking_io::write_pipe(&buffer,&gathered,nonblocking);"
+            "let result=super::blocking_io::write_pipe(&buffer,&gathered,gathered.len(),nonblocking);"
                 .replace(' ', "")
                 .as_str(),
         )
@@ -996,7 +1007,7 @@ fn writev_aggregate_atomicity_rejects_per_iovec_mutation() {
         "small pipe/FIFO writev must gather into one transfer"
     );
     let mutation = source.replace(
-        "let result = super::blocking_io::write_pipe(&buffer, &gathered, nonblocking);",
+        "let result = super::blocking_io::write_pipe(&buffer, &gathered, gathered.len(), nonblocking);",
         "for vector in &vectors { handlers::write_vector(fd, vector.iov_base, vector.iov_len, true); }",
     );
     assert_ne!(mutation, source);

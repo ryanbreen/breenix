@@ -39,7 +39,7 @@ policy = item(thread, "pub struct SchedPolicy") + "\n" + item(thread, "impl Sche
 limits = (ROOT / "kernel/src/process/limits.rs").read_text()
 limits = "\n".join(line for line in limits.splitlines() if line.startswith(("pub const NICE:", "pub const RTPRIO:")))
 permission = "static POLICY_CHANGE: crate::sync::SpinLock<()> = crate::sync::SpinLock::new(());\n" + "\n".join(
-    item(sched, signature) for signature in ("fn target(", "fn apply("))
+    item(sched, signature) for signature in ("fn target(", "fn thread_arg(", "fn apply("))
 threadless = signals.index("static THREADLESS_ASKS")
 survivors += "\n" + signals[threadless:signals.index("\n\n", threadless)]
 harness = r'''
@@ -563,8 +563,8 @@ CHANGE
 fn waits_include_sibling_children_and_respect_wnothread() {
     let mut m = manager();
     m.processes.live_row_mut(&ProcessId(10)).unwrap().terminated = true;
-    assert_eq!(m.wait_children(ProcessId(11), false).unwrap(), [ProcessId(11), ProcessId(20), ProcessId(21)]);
-    assert_eq!(m.wait_children(ProcessId(11), true).unwrap(), [ProcessId(21)]);
+    assert_eq!(m.wait_children(ProcessId(11), false).unwrap().collect::<Vec<_>>(), [ProcessId(11), ProcessId(20), ProcessId(21)]);
+    assert_eq!(m.wait_children(ProcessId(11), true).unwrap().collect::<Vec<_>>(), [ProcessId(21)]);
 }
 /// A subreaper is found above a process that a second thread made, although the
 /// thread that made that one has been reaped: 40 is the child of thread 11 of
@@ -596,7 +596,7 @@ fn children_remain_in_group_when_spawning_thread_exits() {
     m.settle_exit_children(ProcessId(10), true);
     assert_eq!(m.processes.live_row(&ProcessId(20)).unwrap().parent, Some(ProcessId(11)));
     assert_ne!(m.processes.live_row(&ProcessId(11)).unwrap().parent, Some(ProcessId(11)));
-    assert!(m.wait_children(ProcessId(11), true).unwrap().contains(&ProcessId(20)));
+    assert!(m.wait_children(ProcessId(11), true).unwrap().any(|child| child == ProcessId(20)));
     m.processes.live_row_mut(&ProcessId(11)).unwrap().terminated = true;
     m.settle_exit_children(ProcessId(11), true);
     assert_eq!(m.processes.live_row(&ProcessId(20)).unwrap().parent, Some(ProcessId(1)));

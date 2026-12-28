@@ -493,10 +493,14 @@ pub trait ParkHooks: QueueHooks {
     fn now_ns(&self) -> u64;
     /// A pending signal that `mode` admits.
     fn pending_signal(&self, mode: WaitMode) -> Option<SignalEnd>;
-    /// Publish the current thread `tid` blocked again, with no queue lock
+    /// Publish the current thread `tid` blocked, with no queue lock
     /// (multi-queue waits and a wait that did not end). False when it may
-    /// not sleep (a claimed kill).
-    fn republish(&self, tid: u64, deadline_ns: Option<u64>) -> bool;
+    /// not sleep (a claimed kill), or its wait has `ended`. A wake ends the
+    /// wait first and then looks for a blocked thread, so `ended` is asked
+    /// under the lock with which it looks: a wake that found this thread
+    /// running makes nothing runnable later, and an interrupt exit would
+    /// switch the published thread out for good.
+    fn republish(&self, tid: u64, deadline_ns: Option<u64>, ended: impl Fn() -> bool) -> bool;
     /// Switch out while published blocked, with depth 0; return once
     /// runnable again (or spuriously).
     fn sleep(&self);
@@ -613,9 +617,9 @@ fn commit_loop<H: ParkHooks>(
         }
         // Runnable without an end of this wait: a wake meant for an earlier
         // wait, or a signal this mode does not admit. Sleep again.
-        if !hooks.republish(tid, deadline_ns) {
-            // Publication refused: a kill has claimed the thread. An arrival
-            // that ended the wait meanwhile keeps its reason.
+        if !hooks.republish(tid, deadline_ns, || word.ended(seq).is_some()) {
+            // Publication refused: an arrival has ended the wait, and keeps
+            // its reason, or a kill has claimed the thread.
             word.arrive(seq, Arrival::Killed);
             return end_of(word.ended(seq).unwrap_or(Arrival::Killed), errno);
         }
@@ -680,8 +684,8 @@ pub fn wait_any<H: ParkHooks>(
             }
             added += 1;
         }
-        if !hooks.republish(tid, deadline_ns) {
-            break 'end WaitEnd::Killed;
+        if !hooks.republish(tid, deadline_ns, || word.ended(seq).is_some()) {
+            break 'end word.ended(seq).map_or(WaitEnd::Killed, |arrival| end_of(arrival, 0));
         }
         hooks.point(Point::Published);
         if done() {

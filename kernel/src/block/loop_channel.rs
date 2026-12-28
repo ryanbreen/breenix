@@ -65,6 +65,11 @@ pub struct Channel {
 /// dirty limit (`stacked`), so past this it syncs the file itself.
 const MOST_UNSYNCED: u64 = 8 << 20;
 
+/// The same for swap's writes. There can be no memory for their sync but what
+/// is set aside for swap, and a filesystem's commit needs some for the metadata
+/// of what was written since the last.
+const MOST_UNSYNCED_SWAP: u64 = 1 << 20;
+
 /// How long a call to the file is made again while it finds no memory. The
 /// filesystem on the device fails for good on a write error, and a shortage
 /// passes. It is not waited for without end, as that filesystem's own dirty
@@ -245,20 +250,25 @@ impl Unsynced {
 
     fn write(&mut self, file: &impl Backing, offset: u64, data: &[u8], patient: bool) -> Result<(), BlockError> {
         let call = |once: &dyn Fn() -> Result<(), BlockError>| if patient { patiently(once) } else { once() };
-        let mut result = call(&|| file.write(offset, data));
-        self.bytes += data.len() as u64;
-        let full = result.is_ok() && self.bytes >= MOST_UNSYNCED;
-        if full {
+        // A caller that is not patient makes a write that found no memory again,
+        // so no data is missing.
+        let again = |result| !patient && result == Err(BlockError::OutOfMemory);
+        let mut result = Ok(());
+        // Before the write, not after the last one: that one is done, and swap
+        // has its page's frame back, though this finds no memory. No more is
+        // written until it does.
+        if self.bytes >= if patient { MOST_UNSYNCED } else { MOST_UNSYNCED_SWAP } {
             result = call(&|| file.sync());
+            if !again(result) {
+                self.bytes = 0;
+            }
         }
-        // A caller that is not patient makes the write again, and with it a sync
-        // that found no memory, so no data is missing.
-        let again = !patient && result == Err(BlockError::OutOfMemory);
-        if full && !again {
-            self.bytes = 0;
+        if result.is_ok() {
+            result = call(&|| file.write(offset, data));
+            self.bytes += data.len() as u64;
         }
         if let Err(error) = result {
-            if !again {
+            if !again(result) {
                 self.failed = Some(error);
             }
         }

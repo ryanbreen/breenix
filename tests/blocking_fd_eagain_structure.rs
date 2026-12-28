@@ -431,6 +431,7 @@ fn inspect(
                     // Device result-route primitives: copying cannot return EAGAIN;
                     // device_read serves the non-Console/Tty fallback only.
                     "copy_to_user",
+                    "read_user_bytes",
                     "device_read",
                     // The virtual terminals' read route: `Vt(_)` is the device
                     // pattern, and vt_input selects a terminal's queue.

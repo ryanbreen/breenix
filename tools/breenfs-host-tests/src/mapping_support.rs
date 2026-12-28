@@ -7,7 +7,7 @@ use crate::{
         readahead::{self, Cost, Readahead},
     },
     sync::{SleepReadGuard, SleepRwLock, SleepWriteGuard},
-    vfs::{CachePolicy, DirectRead, FileSystem, MappingIo, MappingRead, ReadTarget, VNode},
+    vfs::{CachePolicy, DirectRead, FileSystem, MappingIo, MappingRead, ReadTarget, VNode, WriteBytes},
 };
 use alloc::{boxed::Box, collections::VecDeque, sync::{Arc, Weak}, vec::Vec};
 // The kernel's SpinLock raises the preemption depth, which the host does not model.

@@ -3214,18 +3214,19 @@ impl ProcessManager {
     }
 
     /// Children wait may collect across all rows in its POSIX thread group,
-    /// including an exited leader whose children still belong to the group.
-    pub(crate) fn wait_children(&self, pid: ProcessId, own_only: bool) -> Result<Vec<ProcessId>, u64> {
+    /// including an exited leader whose children still belong to the group. No
+    /// list is made of them: a wait has no error for a lack of memory.
+    pub(crate) fn wait_children(
+        &self,
+        pid: ProcessId,
+        own_only: bool,
+    ) -> Result<impl Iterator<Item = ProcessId> + '_, u64> {
         let caller = self.processes.live_row(&pid).ok_or(crate::syscall::errno::ECHILD as u64)?;
         let group = caller.thread_group_id.unwrap_or(pid.as_u64());
-        let mut children = Vec::new();
-        for (&owner, row) in self.processes.iter() {
-            if owner == pid || (!own_only && row.thread_group_id.unwrap_or(owner.as_u64()) == group) {
-                children.try_reserve(row.children.len()).map_err(|_| crate::syscall::errno::ENOMEM as u64)?;
-                children.extend(row.children.iter().copied());
-            }
-        }
-        Ok(children)
+        let owners = self.processes.iter().filter(move |(&owner, row)| {
+            owner == pid || (!own_only && row.thread_group_id.unwrap_or(owner.as_u64()) == group)
+        });
+        Ok(owners.flat_map(|(_, row)| row.children.iter().copied()))
     }
 
     /// Apply `mark` to each other live row of `pid`'s thread group, in place,

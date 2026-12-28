@@ -24,6 +24,8 @@ use x86_64::{
     PhysAddr, VirtAddr,
 };
 
+#[path = "leaf_move.rs"]
+mod leaf_move;
 #[path = "leaf_audit.rs"]
 mod leaf_audit;
 use leaf_audit::LeafAudit;
