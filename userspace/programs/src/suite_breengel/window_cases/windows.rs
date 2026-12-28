@@ -830,7 +830,7 @@ fn windows_resize_error() -> CaseResult {
     interface()?;
     let w = W::new(20, 10, 2)?;
     let _ = read_events(w.id());
-    for (rw, rh) in [(0u32, 10u32), (5000, 10)] {
+    for (rw, rh) in [(0u32, 10u32), (abi::limits::MAX_DIMENSION + 1, 10)] {
         let mut r = abi::Resize::ZERO;
         r.id = w.id();
         r.width = rw;

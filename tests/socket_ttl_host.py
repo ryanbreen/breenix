@@ -1,5 +1,6 @@
 """Execute production TTL parsing and copy-length helpers on the host."""
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 
@@ -14,7 +15,18 @@ def function(name):
         depth += (source[end] == "{") - (source[end] == "}")
         end += 1
     return source[start:end]
-code = "const IPPROTO_IP:i32=0; const IP_TTL:i32=2; const SOL_SOCKET:i32=1; const IPPROTO_TCP:i32=6; const SO_RCVTIMEO:i32=20; const SO_SNDTIMEO:i32=21; const SO_LINGER:i32=13; const EINVAL:i32=22; const DEFAULT_TTL:u8=64; const IP_PKTINFO:i32=8; const IP_RECVERR:i32=11; const IP_RECVTTL:i32=12; const SO_BINDTODEVICE:i32=25; const IFNAMSIZ:usize=16; const IP_MTU_DISCOVER:i32=10; const IP_MTU:i32=14; const IPPROTO_IPV6:i32=41; const IPV6_PKTINFO:i32=50; struct PktInfo6; impl PktInfo6 { const SIZE:usize=20; }\n"
+# The option numbers are the module's own, and what it takes from its neighbors is read from them.
+constants = "\n".join(re.findall(r"^(?:pub )?const \w+: \w+ = [\w, ]+;$", source, re.M))
+def neighbor(path, name):
+    return re.search(rf"\bconst {name}: \w+ = (\d+);", (ROOT / path).read_text())[1]
+code = "#![allow(dead_code)]\n" + constants + f"""
+const EINVAL: i32 = 22;
+const DEFAULT_TTL: u8 = {neighbor("kernel/src/net/ipv4.rs", "DEFAULT_TTL")};
+const IFNAMSIZ: usize = {neighbor("kernel/src/net/interface.rs", "IFNAMSIZ")};
+mod groups6 {{ pub const REQUEST: usize = {neighbor("kernel/src/socket/groups6.rs", "REQUEST")}; }}
+struct PktInfo6; impl PktInfo6 {{ const SIZE: usize = 20; }}
+struct OptBuf; impl OptBuf {{ const MAX: usize = {neighbor("kernel/src/socket/object.rs", "MAX")}; }}
+"""
 code += "\n".join(function(name) for name in ("value_len", "result_len", "ttl_value", "int_value"))
 code += r'''
 fn main() {
@@ -29,6 +41,9 @@ fn main() {
         assert_eq!(result_len(IPPROTO_IPV6, 16, room, 4), Ok(room.min(4)));
     }
     assert_eq!((value_len(IPPROTO_IPV6, IPV6_PKTINFO, 19), value_len(IPPROTO_IPV6, IPV6_PKTINFO, 64)), (4, 20));
+    // ipv6(7)'s struct ipv6_mreq, and RFC 3542's 256 bits of an ICMPv6 filter.
+    assert_eq!((value_len(IPPROTO_IPV6, IPV6_JOIN_GROUP, 19), value_len(IPPROTO_IPV6, IPV6_JOIN_GROUP, 64)), (4, 20));
+    assert_eq!((value_len(IPPROTO_ICMPV6, ICMP6_FILTER, 31), value_len(IPPROTO_ICMPV6, ICMP6_FILTER, 64)), (4, 32));
     assert_eq!(ttl_value(&[42]), Ok(42));
     assert_eq!(ttl_value(&(-1i32).to_ne_bytes()), Ok(64));
     assert_eq!(ttl_value(&[0]), Err(22));

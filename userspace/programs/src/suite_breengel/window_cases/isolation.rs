@@ -565,9 +565,10 @@ fn isolation_efault_create() -> CaseResult {
     want_errno(r, EFAULT, "17.5", "CREATE with an unmapped argument")?;
     let r = call_at(op::CREATE, page.addr(), core::mem::size_of::<abi::Create>());
     want_errno(r, EFAULT, "17.5", "CREATE whose argument is read-only")?;
+    // Read before the counters: reading their text can take memory of this process.
+    let vm_after = vm_size().cite("17.2")?;
     let allocs_after = counter("window_buffer_allocs").cite("18")?;
     ensure(allocs_after == allocs, "17.5", format!("CREATE calls that failed with EFAULT allocated {} buffers", allocs_after - allocs))?;
-    let vm_after = vm_size().cite("17.2")?;
     ensure(vm_after == vm, "17.5", format!("CREATE calls that failed with EFAULT changed VmSize from {vm} to {vm_after}"))
 }
 

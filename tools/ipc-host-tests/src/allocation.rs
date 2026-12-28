@@ -173,7 +173,7 @@ fn ext2_fifo_oom_precedes_disk_changes() {
 }
 
 #[test]
-fn cache_read_finish_oom_leaves_no_snapshot_and_can_retry() {
+fn cache_read_without_memory_for_a_copy_gives_the_bytes_and_keeps_none() {
     use crate::block::{cache::BufferCache, cache::Wait, BlockDevice, BlockError};
     use std::cell::Cell;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -217,9 +217,12 @@ fn cache_read_finish_oom_leaves_no_snapshot_and_can_retry() {
             true
         });
         drop(reset);
-        assert_eq!(result, Err(BlockError::OutOfMemory), "budget {budget}");
+        // The device gave the bytes, and a copy of them is optional.
+        assert_eq!(result, Ok(()), "budget {budget}");
+        assert_eq!(bytes, [42; 512]);
         assert!(cache.status(&disk, 0).is_none());
         assert_eq!(cache.resident_bytes(), 0);
+        bytes.fill(0);
         assert!(cache.read(&disk, 0, &mut bytes).is_ok());
         assert_eq!(bytes, [42; 512]);
         assert_eq!(disk.0.load(Ordering::Relaxed), 2);

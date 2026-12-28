@@ -3183,8 +3183,8 @@ W10a Q1 exception. Stale captures containing the removed case are refused.
 
 ### 20.4 Fonts and licensing
 
-- *(checked against `fonts/LICENSE-*`)* The repo's fonts are under OFL-1.1 (the Google Fonts set, Cascadia
-  Code, Inconsolata and JetBrains Mono), the Ubuntu Font Licence (Ubuntu, Ubuntu Mono), DejaVu's Bitstream Vera
+- *(checked against `fonts/LICENSE-*`)* The repo's fonts are under OFL-1.1 (the Google Fonts set,
+  Inconsolata, and JetBrains Mono), the Ubuntu Font Licence (Ubuntu, Ubuntu Mono), DejaVu's Bitstream Vera
   licence, and an MIT notice for Hack. All allow redistribution on the disk image. Rendered
   reference PNGs are documents, not font software. **Fix first:** `fonts/LICENSE-GoogleFonts` describes Hack as
   plain MIT, but Hack's licence also carries the Bitstream Vera terms for its derived glyphs.

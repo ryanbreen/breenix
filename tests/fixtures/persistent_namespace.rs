@@ -17,9 +17,20 @@ mod syscall {
 }
 
 pub mod vfs {
+    pub mod mount {
+        pub(crate) use crate::mounts::filesystem;
+    }
     pub mod names {
-        use crate::{VNode, PARENTS};
+        use crate::{errno::Errno, VNode, GONE_WITH_PARENT, PARENTS, REMOVED};
         use std::sync::Arc;
+
+        pub(crate) fn removed_from(node: &VNode) -> Result<Option<(Arc<VNode>, Vec<u8>)>, Errno> {
+            if node.ino == GONE_WITH_PARENT {
+                return Err(Errno(2));
+            }
+            let (ino, parent, name) = REMOVED;
+            Ok((node.ino == ino).then(|| (Arc::new(VNode { ino: parent }), name.to_vec())))
+        }
 
         pub(crate) fn parent_name(node: &VNode) -> Result<(Arc<VNode>, Vec<u8>), u64> {
             let (parent, name) = PARENTS
@@ -47,7 +58,10 @@ const PARENTS: &[(u64, u64, &[u8])] = &[
     (11, GENERATION, b"root"),
     (13, 11, b"data"),
 ];
-struct VNode {
+/// A directory that was removed from `/bin`, and one whose parent went as well.
+const REMOVED: (u64, u64, &[u8]) = (202, 200, b"old");
+const GONE_WITH_PARENT: u64 = 203;
+pub struct VNode {
     ino: u64,
 }
 
@@ -177,7 +191,7 @@ mod ufs_abi {
 
 #[path = "../../kernel/src/fs/namespace_walk.rs"]
 mod namespace_walk;
-use namespace_walk::{ancestry, is_mount_point, top, virtual_mount, virtual_text};
+use namespace_walk::{ancestry, is_mount_point, top, virtual_mount, virtual_text, GONE};
 
 fn assert_path(mount: usize, ino: u64, path: &[u8]) {
     let (frames, space) = ancestry(Mount(mount), Arc::new(VNode { ino })).unwrap();
@@ -225,6 +239,15 @@ fn directory_storage_identity_recovers_bind_ancestry() {
     // An open descriptor can start from the native mount rather than its bind.
     assert_path(ROOT, 12, b"/etc/config");
     assert_path(ROOT, 13, b"/root/data");
+}
+
+/// `..` of a removed directory leads to where it was, or to a directory that is no more.
+#[test]
+fn a_removed_directory_is_still_below_the_one_it_was_in() {
+    assert_path(ROOT, REMOVED.0, b"/bin/old");
+    let (frames, _) = ancestry(Mount(ROOT), Arc::new(VNode { ino: GONE_WITH_PARENT })).unwrap();
+    let nodes: Vec<_> = frames.iter().map(|frame| frame.node).collect();
+    assert_eq!(nodes, [Node::Fs(Mount(ROOT), GONE), Node::Fs(Mount(ROOT), GONE_WITH_PARENT)]);
 }
 
 #[test]

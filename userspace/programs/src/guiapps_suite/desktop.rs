@@ -27,6 +27,22 @@ pub fn copy_paste() -> CaseResult {
 }
 
 
+/// The box around the pixels that two captures of a window do not share.
+fn difference(before: &(u32, u32, Vec<u8>), after: &(u32, u32, Vec<u8>)) -> String {
+    if (before.0, before.1) != (after.0, after.1) {
+        return format!("{}x{} became {}x{}", before.0, before.1, after.0, after.1);
+    }
+    let changed = before.2.chunks_exact(4).zip(after.2.chunks_exact(4)).enumerate()
+        .filter(|(_, (a, b))| a != b).map(|(i, _)| (i as u32 % before.0, i as u32 / before.0));
+    let (mut count, mut least, mut most) = (0, (u32::MAX, u32::MAX), (0, 0));
+    for (x, y) in changed {
+        count += 1;
+        least = (least.0.min(x), least.1.min(y));
+        most = (most.0.max(x), most.1.max(y));
+    }
+    format!("{count} pixels of {}x{} from {least:?} to {most:?}", before.0, before.1)
+}
+
 pub fn font_everywhere() -> CaseResult {
     use super::bfontpicker::{self, FIRST, PLAIN, FAKE};
     let mut t = bfontpicker::launch()?;
@@ -49,6 +65,7 @@ pub fn font_everywhere() -> CaseResult {
     t.launch_next(&[b"/usr/bin/guskit", b"--canvas", b"200x120"], "Gus Kit")?;
     t.wait_node("status", |v| v["font"]["path"] == FIRST && v["font"]["size"].as_f64() == Some(17.0))?;
     let guskit = t.window();
+    super::guskit::capture(&mut t, &super::guskit::guskit_expect::Expected::white())?;
     let guskit_before = bfontpicker::pixels(guskit)?;
     t.launch_next(&[b"/usr/bin/blauncher"], "\u{1}Launcher")?;
     t.wait_node("apps", |v| v["font"]["path"] == FIRST && v["font"]["size"].as_f64() == Some(17.0))?;
@@ -59,7 +76,10 @@ pub fn font_everywhere() -> CaseResult {
     t.step(250)?;
     t.attach("Gus Kit")?;
     t.wait_node("status", |v| v["font"]["path"] == FIRST && v["font"]["size"].as_f64() == Some(17.0))?;
-    if bfontpicker::pixels(guskit)? != guskit_before { return Err("mono-only change altered Gus Kit display pixels".into()); }
+    let guskit_after = bfontpicker::pixels(guskit)?;
+    if guskit_after != guskit_before {
+        return Err(format!("mono-only change altered Gus Kit display pixels: {}", difference(&guskit_before, &guskit_after)).into());
+    }
     t.attach("Font Picker")?;
     t.key(108, &[])?;
     t.wait_node("fonts", |v| v["selected"] == 2 && v["rows"][2]["path"] == FAKE)?;
@@ -102,6 +122,8 @@ pub fn launch_each() -> CaseResult {
     // removals and mode changes that would otherwise silently escape this case.
     let outcomes = [
         ("Terminal", "gui", "Terminal", ""),
+        // Its window has the name of the folder that it shows.
+        ("Files", "gui", "Home", ""),
         ("System Check", "gui", "Self-Check", ""),
         ("Log Viewer", "gui", "Log Viewer", ""),
         ("Bounce", "gui", "Bounce", ""),
@@ -216,9 +238,9 @@ pub fn crash_isolated() -> CaseResult {
     t.wait_node("status", |v| v["tool"] == "pencil")?;
     t.launch_next(&[b"/usr/libexec/breenix/ack-app_test", b"--window", b"Crash", b"--fault-key"], "Crash")?;
     let crash = t.window();
-    // kernel/src/signal/delivery.rs:1758-1761 and kernel/src/syscall/wait.rs:290-296:
-    // SIGSEGV's core-dump signal is returned as raw wait status 0x80 | 11.
-    t.key_exit(33, 0x8b)?;
+    // The raw wait status of a death by SIGSEGV. No core file is written, so the bit that
+    // says one was (WCOREDUMP, 0x80) is clear.
+    t.key_exit(33, 11)?;
     if window_ids()?.contains(&crash) { return Err("faulted window still registered".into()); }
     t.attach("Terminal")?;
     t.type_line("echo alive")?;

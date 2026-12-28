@@ -284,7 +284,7 @@ fn events_resized() -> CaseResult {
 fn events_resize_failed() -> CaseResult {
     interface()?;
     let w = W::new(32, 24, 2)?;
-    for (width, height) in [(0u32, 10u32), (5000, 10)] {
+    for (width, height) in [(0u32, 10u32), (abi::limits::MAX_DIMENSION + 1, 10)] {
         let mut r = abi::Resize::ZERO;
         r.id = w.id();
         r.width = width;
