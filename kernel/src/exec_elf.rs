@@ -384,8 +384,10 @@ impl Headers {
         Ok(bias)
     }
 
+    /// Choose where a program linked to run at any address (ET_DYN) runs: with
+    /// an interpreter, or a static one, which relocates itself.
     pub(crate) fn position_program(mut self, region: Range<u64>) -> Result<Self, Errno> {
-        if self.kind == ET_DYN && self.interpreter_path().is_some() {
+        if self.kind == ET_DYN {
             self.program_bias = Some(self.bias_in(region)?);
         }
         Ok(self)
@@ -1016,12 +1018,8 @@ impl MappedElf {
         let headers = Headers::read(header, file_len, machine,
             crate::memory::layout::USER_STACK_REGION_END, read)?;
         let needs_interpreter = purpose == Purpose::Exec && headers.interpreter_path().is_some();
-        let headers = if needs_interpreter {
-            use crate::memory::layout::{USERSPACE_BASE, USERSPACE_CODE_DATA_END};
-            headers.position_program(USERSPACE_BASE..USERSPACE_CODE_DATA_END)?
-        } else {
-            headers
-        };
+        use crate::memory::layout::{USERSPACE_BASE, USERSPACE_CODE_DATA_END};
+        let headers = headers.position_program(USERSPACE_BASE..USERSPACE_CODE_DATA_END)?;
         let plan = if needs_interpreter {
             headers.program_plan()?
         } else {

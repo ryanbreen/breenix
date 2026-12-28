@@ -946,6 +946,9 @@ pub const SETRESGID_SYSCALL_NUMBER: u64 = 149;
 pub const GETRESGID_SYSCALL_NUMBER: u64 = 120;
 #[cfg(target_arch = "aarch64")]
 pub const GETRESGID_SYSCALL_NUMBER: u64 = 150;
+/// vfork(2), which ARM64 has only as a clone (rust-lang libc crate, SYS_vfork).
+#[cfg(target_arch = "x86_64")]
+pub const VFORK_SYSCALL_NUMBER: u64 = 58;
 #[cfg(target_arch = "x86_64")]
 pub const VHANGUP_SYSCALL_NUMBER: u64 = 153;
 #[cfg(target_arch = "aarch64")]

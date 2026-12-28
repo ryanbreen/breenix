@@ -9,9 +9,9 @@ use super::SyscallResult;
 use crate::process::credentials::ProcessCredentials;
 use crate::process::{Process, ProcessId};
 
-const PRIO_PROCESS: u64 = 0;
-const PRIO_PGRP: u64 = 1;
-const PRIO_USER: u64 = 2;
+const PRIO_PROCESS: u32 = 0;
+const PRIO_PGRP: u32 = 1;
+const PRIO_USER: u32 = 2;
 
 /// The nice values a process may hold.
 const NICE_MIN: i32 = -20;
@@ -34,7 +34,7 @@ impl Selector {
             n if n < 0 => Selector::Nothing,
             n => Selector::Process(ProcessId::new(n as u64)),
         };
-        match which {
+        match which as u32 {
             PRIO_PROCESS => Ok(pid(caller_pid)),
             PRIO_PGRP => Ok(match pid(caller.pgid) {
                 Selector::Process(group) => Selector::Group(group),

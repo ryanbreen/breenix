@@ -680,6 +680,9 @@ name = "input_stream_structure"
 name = "input_synthetic_tag"
 
 [[test]]
+name = "int_arguments"
+
+[[test]]
 name = "ipv4_packets"
 
 [[test]]

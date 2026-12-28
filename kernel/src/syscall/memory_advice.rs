@@ -321,6 +321,7 @@ pub fn sys_mlockall(flags: u64) -> SyscallResult {
     const CURRENT: u64 = 1;
     const FUTURE: u64 = 2;
     const ONFAULT: u64 = 4;
+    let flags = u64::from(flags as u32);
     if flags & !(CURRENT | FUTURE | ONFAULT) != 0 || flags & (CURRENT | FUTURE) == 0 {
         return SyscallResult::Err(EINVAL as u64);
     }
@@ -517,6 +518,7 @@ fn write_back_files(start: u64, end: u64) -> Result<(), u64> {
 }
 
 pub fn sys_madvise(addr: u64, length: u64, advice: u64) -> SyscallResult {
+    let advice = u64::from(advice as u32);
     if !matches!(advice, 0..=4 | 8..=11 | MADV_PAGEOUT) {
         return SyscallResult::Err(EINVAL as u64);
     }

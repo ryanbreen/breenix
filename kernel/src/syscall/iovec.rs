@@ -16,6 +16,7 @@ use crate::ipc::FdKind;
 /// Writes data described by the array of iovec structures to the file descriptor.
 /// Returns total bytes written or negative errno on error.
 pub fn sys_writev(fd: u64, iov_ptr: u64, iovcnt: u64) -> SyscallResult {
+    let iovcnt = u64::from(iovcnt as u32);
     if iovcnt == 0 {
         return transfer_result(handlers::validate_fd_for_degenerate_transfer(fd as i32, true).map(|()| 0));
     }
@@ -309,6 +310,7 @@ fn transfer_at(fd: i32, ptr: u64, count: i32, offset: i64, write: bool) -> Resul
 /// Reads data from the file descriptor into the buffers described by the
 /// array of iovec structures. Returns total bytes read or negative errno.
 pub fn sys_readv(fd: u64, iov_ptr: u64, iovcnt: u64) -> SyscallResult {
+    let iovcnt = u64::from(iovcnt as u32);
     if iovcnt == 0 {
         return transfer_result(handlers::validate_fd_for_degenerate_transfer(fd as i32, false).map(|()| 0));
     }

@@ -2289,7 +2289,7 @@ fn validate_clone_publication_lifecycle(clone: &str) -> Result<(), String> {
     if !fd_prepare.contains("letparent_fds=&manager.get_process(parent_pid).expect(")
         || !fd_prepare.contains(".fd_table;")
         || !fd_prepare.contains(
-            "letprivate_fds=ifflags&CLONE_FILES!=0{None}else{matchparent_fds.prepare_copy(false){Ok(copy)=>Some(copy),Err(error)=>returnSyscallResult::Err(errorasu64),}"
+            "letprivate_fds=ifflags&CLONE_FILES!=0{None}else{matchparent_fds.prepare_copy(vfork.is_some()){Ok(copy)=>Some(copy),Err(error)=>returnSyscallResult::Err(errorasu64),}"
         )
         || !(fd_start..fd_end).contains(&fd_prepares[0])
         || compact_code(fd_acquire_block)

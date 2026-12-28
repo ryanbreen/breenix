@@ -69,7 +69,7 @@ pub fn sys_mmap(
     length: u64,
     prot: u32,
     flags: u32,
-    fd: i64,
+    fd: i32,
     offset: u64,
 ) -> SyscallResult {
     let prot = Protection::from_bits_truncate(prot);
@@ -106,7 +106,7 @@ pub fn sys_mmap(
         }
         None
     } else {
-        match mapping_source(fd as i32, length, prot, flags, offset) {
+        match mapping_source(fd, length, prot, flags, offset) {
             Ok(_) if huge => return refuse_huge(),
             Ok(MappingSource::Regular(file)) => Some(file),
             Ok(MappingSource::Shm(file)) => {

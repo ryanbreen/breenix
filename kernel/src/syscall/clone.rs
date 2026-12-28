@@ -29,14 +29,17 @@ const CLONE_PARENT_SETTID: u64 = 0x00100000;
 const CSIGNAL: u64 = 0xff;
 const SIGCHLD: u64 = 17;
 
-/// Whether a clone asks for a new process rather than a thread, and so runs as
-/// fork: without CLONE_VM (how Linux libcs fork), or with CLONE_VFORK and no
-/// child stack, the form vfork takes as a system call. That child would run on
-/// the parent's own stack, where it may only exec or _exit; POSIX and the
-/// Linux vfork page let vfork be fork, so the child gets a copy of the address
-/// space instead and the parent is not suspended.
-pub fn is_fork_style(flags: u64, child_stack: u64) -> bool {
-    flags & CLONE_VM == 0 || (flags & CLONE_VFORK != 0 && child_stack == 0)
+/// The flags vfork(2) is: a child on its parent's memory, whose parent waits
+/// until it has a successful exec or ends (clone(2), CLONE_VFORK).
+#[cfg(target_arch = "x86_64")]
+pub const VFORK: u64 = CLONE_VM | CLONE_VFORK | SIGCHLD;
+
+/// Whether a clone asks for a new process rather than a thread, and so returns
+/// twice, with clone(2)'s arguments: without CLONE_VM (how Linux libcs fork),
+/// or in vfork's form, with a stack of its own (how they posix_spawn) or
+/// without one.
+pub fn is_fork_style(flags: u64) -> bool {
+    flags & CLONE_VM == 0 || flags & (CLONE_VFORK | CLONE_THREAD) == CLONE_VFORK
 }
 
 /// What a fork-style clone asks of its child beyond a plain fork's copy
@@ -99,8 +102,8 @@ impl ForkClone {
         if flags & !SUPPORTED != 0 || flags & CSIGNAL != SIGCHLD {
             return einval;
         }
-        // CLONE_VM reaches here only as the stackless vfork (`is_fork_style`).
-        if flags & CLONE_VM != 0 && (flags & CLONE_VFORK == 0 || stack != 0) {
+        // CLONE_VM reaches here only in vfork's form (`is_fork_style`).
+        if flags & CLONE_VM != 0 && flags & CLONE_VFORK == 0 {
             return einval;
         }
         #[cfg(target_arch = "x86_64")]
@@ -160,6 +163,52 @@ impl ForkClone {
     }
 }
 
+/// How a vfork child starts, for `sys_clone_thread`.
+pub struct Vfork<'a> {
+    /// Its creator's registers, with 0 as the system call's result.
+    context: CpuContext,
+    /// What its creator waits on (`process::vfork`).
+    hold: crate::process::vfork::Hold,
+    clone: &'a ForkClone,
+}
+
+/// A fork-style clone with CLONE_VM (`is_fork_style`): vfork(2). The child
+/// returns from the system call as its creator does, on the creator's memory,
+/// and on its stack unless `clone` gives another; the creator sleeps until the
+/// child's exec or its end. `context` is the creator's registers.
+///
+/// `None` asks for a fork instead, a copy whose creator does not wait: without
+/// CLONE_VM, and for init, whose memory no other process may run on
+/// (`refuses_init_group_clone`). POSIX and vfork(2) let vfork be fork.
+pub fn sys_vfork(flags: u64, clone: &ForkClone, context: impl FnOnce() -> CpuContext) -> Option<SyscallResult> {
+    if flags & CLONE_VM == 0 {
+        return None;
+    }
+    let Ok((wait, hold)) = crate::process::vfork::begin() else {
+        return Some(SyscallResult::Err(super::errno::ENOMEM as u64));
+    };
+    let mut context = context();
+    clone.apply_to_context(&mut context);
+    #[cfg(target_arch = "x86_64")]
+    let (stack, pc) = {
+        context.rax = 0;
+        (context.rsp, context.rip)
+    };
+    #[cfg(target_arch = "aarch64")]
+    let (stack, pc) = {
+        context.x0 = 0;
+        (context.sp_el0, context.elr_el1)
+    };
+    let start = Vfork { context, hold, clone };
+    let created = sys_clone_thread(flags, stack, pc, 0, 0, 0, Some(start));
+    match created {
+        SyscallResult::Ok(child) => wait.wait(child),
+        SyscallResult::Err(errno) if errno == super::errno::EINVAL as u64 => return None,
+        SyscallResult::Err(_) => {}
+    }
+    Some(created)
+}
+
 /// P5b: the designated init cannot acquire `CLONE_VM` siblings.
 ///
 /// The sole consultation of the init authority on the clone path. `derived_tg_id` is the
@@ -200,6 +249,10 @@ pub fn refuses_init_group_clone(
 ///   - arg4 (R10): fn_arg (argument to pass in RDI)
 ///   - arg5 (R8):  child_tidptr (for CLONE_CHILD_CLEARTID / CLONE_CHILD_SETTID)
 ///   - arg6 (R9):  tls (for CLONE_SETTLS)
+///
+/// `vfork` is a new process in clone(2)'s own form instead (`sys_vfork`), whose
+/// other arguments it carries: `child_stack` and `fn_ptr` are then where the
+/// child's registers point.
 pub fn sys_clone_thread(
     flags: u64,
     child_stack: u64,
@@ -207,6 +260,7 @@ pub fn sys_clone_thread(
     fn_arg: u64,
     child_tidptr: u64,
     tls: u64,
+    vfork: Option<Vfork<'_>>,
 ) -> SyscallResult {
     // Validate required flags
     if flags & CLONE_VM == 0 {
@@ -230,6 +284,9 @@ pub fn sys_clone_thread(
     if flags & CLONE_SETTLS != 0 && tls >= crate::memory::layout::USER_STACK_REGION_END {
         return SyscallResult::Err(super::errno::EPERM as u64);
     }
+    let child_tidptr = vfork.as_ref().map_or(child_tidptr, |vfork| {
+        vfork.clone.child_set_tid.or(vfork.clone.child_clear_tid).unwrap_or(0)
+    });
 
     // Get current thread/process info
     let thread_id = match crate::task::scheduler::current_thread_id() {
@@ -247,7 +304,7 @@ pub fn sys_clone_thread(
 
     // The namespaces the flags ask for, made before the process manager is
     // taken. A refused clone drops them after it.
-    let namespaces = match Fresh::for_clone(flags) {
+    let namespaces = match vfork.as_ref().map_or_else(|| Fresh::for_clone(flags), |vfork| Ok(vfork.clone.namespaces.clone())) {
         Ok(namespaces) => namespaces,
         Err(errno) => return SyscallResult::Err(errno),
     };
@@ -363,7 +420,8 @@ pub fn sys_clone_thread(
     let private_fds = if flags & CLONE_FILES != 0 {
         None
     } else {
-        match parent_fds.prepare_copy(false) {
+        // A vfork child is a fork's child to FD_CLOFORK (POSIX fcntl).
+        match parent_fds.prepare_copy(vfork.is_some()) {
             Ok(copy) => Some(copy),
             Err(error) => return SyscallResult::Err(error as u64),
         }
@@ -456,6 +514,18 @@ pub fn sys_clone_thread(
             creator
         };
         ctx
+    };
+    // A vfork child goes on from its creator's registers instead.
+    let (child_context, hold, clone_args) = match vfork {
+        None => (child_context, None, None),
+        #[allow(unused_mut)]
+        Some(Vfork { mut context, hold, clone }) => {
+            #[cfg(target_arch = "aarch64")]
+            {
+                context.sp = kernel_stack_top.as_u64();
+            }
+            (context, Some(hold), Some(clone))
+        }
     };
 
     // Set up TLS for child
@@ -583,7 +653,11 @@ pub fn sys_clone_thread(
         return enomem();
     };
     child_process.forked_without_exec = flags & CLONE_THREAD == 0;
-    child_process.limits = parent.limits.clone();
+    // A vfork child has limits of its own, as a fork child has.
+    if hold.is_none() {
+        child_process.limits = parent.limits.clone();
+    }
+    child_process.vfork = hold;
     child_process.cred = parent.cred.clone();
     child_process.nice = parent.nice;
     child_process.oom_score_adj = parent.oom_score_adj;
@@ -728,6 +802,9 @@ pub fn sys_clone_thread(
 
     drop(manager_guard);
 
+    if let Some(clone) = clone_args {
+        clone.store_parent_tid(child_thread_id);
+    }
     if let Some((ptr, tid)) = child_tid_write {
         let _ = super::userptr::copy_to_user(ptr, &tid);
     }

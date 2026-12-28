@@ -545,7 +545,7 @@ pub fn sys_mount(source: u64, target: u64, fstype: u64, flags: u64, data: u64) -
 }
 
 pub fn sys_umount2(target: u64, flags: u64) -> SyscallResult {
-    match umount(target, flags) {
+    match umount(target, u64::from(flags as u32)) {
         Ok(()) => SyscallResult::Ok(0),
         Err(e) => SyscallResult::Err(e),
     }

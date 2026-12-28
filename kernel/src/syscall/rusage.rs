@@ -67,17 +67,19 @@ fn resources(who: i64) -> Result<crate::task::accounting::Usage, u64> {
 }
 
 pub fn sys_getrusage(who: u64, usage_ptr: u64) -> SyscallResult {
+    // An int, so RUSAGE_CHILDREN may arrive as 0xffff_ffff.
+    let who = i64::from(who as i32);
     let (thread, own, children) = match cpu_split() {
         Ok(split) => split,
         Err(errno) => return SyscallResult::Err(errno),
     };
-    let (user, system) = match who as i64 {
+    let (user, system) = match who {
         RUSAGE_SELF => own,
         RUSAGE_CHILDREN => children,
         RUSAGE_THREAD => thread,
         _ => return SyscallResult::Err(EINVAL as u64),
     };
-    let usage = match resources(who as i64) {
+    let usage = match resources(who) {
         Ok(u) => u.abi((user, system)),
         Err(errno) => return SyscallResult::Err(errno),
     };
