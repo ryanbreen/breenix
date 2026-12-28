@@ -172,6 +172,8 @@ impl FileLocks {
                 *self.deferred_next.lock() = head.take();
                 *head = Some(self.clone());
             }
+            drop(head);
+            crate::task::process_task::release_deferred();
         } else {
             self.waiters.notify_all();
         }

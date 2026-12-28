@@ -505,8 +505,8 @@ impl EpollInstance {
     }
 
     /// The queue that EPOLL_CTL_ADD and MOD wake.
-    pub(super) fn waiters(&self) -> &WaitQueue {
-        &self.waiters
+    pub(super) fn waiters(&self) -> Arc<WaitQueue> {
+        self.waiters.clone()
     }
 
     /// A number that EPOLL_CTL_ADD and MOD change.

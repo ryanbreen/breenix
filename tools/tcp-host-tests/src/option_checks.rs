@@ -12,7 +12,7 @@ use crate::socket::addr::SockAddr;
 use crate::socket::object::{OptBuf, Socket, SocketProto};
 use crate::socket::opts::{
     self, IPPROTO_TCP, SOL_SOCKET, SO_ACCEPTCONN, SO_BINDTODEVICE, SO_DOMAIN, SO_ERROR,
-    SO_KEEPALIVE, SO_PEERCRED, SO_PROTOCOL, SO_REUSEPORT, SO_TYPE, TCP_KEEPCNT, TCP_KEEPIDLE,
+    SO_KEEPALIVE, SO_PEERCRED, SO_PROTOCOL, SO_REUSEPORT, SO_SNDBUF, SO_TYPE, TCP_KEEPCNT, TCP_KEEPIDLE,
     TCP_KEEPINTVL,
 };
 use crate::socket::tcp::TcpSock;
@@ -498,4 +498,37 @@ fn a_connect_made_again_gets_the_outcome_of_the_first() {
             assert!(harness::take_sent(port).iter().all(|sent| sent.flags & 2 == 0), "{case}: one SYN only");
         }
     }
+}
+
+/// A larger SO_SNDBUF is room for another thread that waits to send; other
+/// options, and a value that is refused, tell it nothing.
+#[test]
+fn a_new_send_buffer_size_wakes_a_wait_for_room() {
+    let sk = socket();
+    let before = sk.common.edges();
+    assert_eq!(opts::setsockopt(&sk, SOL_SOCKET, SO_SNDBUF, &[1]), Err(EINVAL));
+    assert_eq!(set(&sk, SOL_SOCKET, SO_KEEPALIVE, 1), Ok(()));
+    assert_eq!(sk.common.edges(), before);
+    assert_eq!(set(&sk, SOL_SOCKET, SO_SNDBUF, 262_144), Ok(()));
+    assert_eq!(sk.common.edges(), (before.0, before.1 + 1));
+}
+
+/// A last reference that goes under PROCESS_MANAGER leaves the release to the
+/// reclaim daemon, and tells it so. A pass that leaves some of them tells it again.
+#[test]
+fn a_release_left_to_the_reclaim_daemon_is_told_to_it() {
+    use crate::process::PROCESS_MANAGER_HELD;
+    use crate::socket::object::drain_release_queue;
+    use crate::task::process_task::RELEASES_DEFERRED;
+    drop(socket());
+    assert_eq!(RELEASES_DEFERRED.get(), 0);
+    let sockets: Vec<_> = (0..65).map(|_| socket()).collect();
+    PROCESS_MANAGER_HELD.set(true);
+    drop(sockets);
+    PROCESS_MANAGER_HELD.set(false);
+    assert_eq!(RELEASES_DEFERRED.get(), 65);
+    drain_release_queue();
+    assert_eq!(RELEASES_DEFERRED.get(), 66);
+    drain_release_queue();
+    assert_eq!(RELEASES_DEFERRED.get(), 66);
 }

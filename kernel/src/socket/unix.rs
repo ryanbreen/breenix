@@ -909,6 +909,21 @@ impl ProtoOps for UnixSock {
     fn notifies(&self) -> bool {
         true
     }
+    /// A datagram socket's peer need not be connected back, and then knows it only
+    /// from a send that waits. A wait asks as that send does to be told of the room
+    /// that the peer makes, of its shutdown, and of its end.
+    fn expect_changes(&self, sk: &Arc<Socket>) -> Result<(), i32> {
+        if self.kind != DGRAM {
+            return Ok(());
+        }
+        let Some(peer) = self.peer() else {
+            return Ok(());
+        };
+        let asked = Self::register_writer(&mut Self::of(&peer).inner.lock(), sk);
+        // Perhaps the peer's last reference, which goes with no lock held.
+        drop(peer);
+        asked
+    }
     fn is_listening(&self, _sk: &Socket) -> bool {
         self.inner.lock().listening
     }

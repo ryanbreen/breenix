@@ -463,6 +463,10 @@ pub fn told_len(level: i32, name: i32, written: usize, len: usize) -> usize {
 pub fn setsockopt(sk: &Arc<Socket>, level: i32, name: i32, val: &[u8]) -> Result<(), i32> {
     if store(sk, level, name, val)? {
         sk.ops().option_set(sk, level, name);
+        // A larger buffer has room at once, which another thread may wait for.
+        if (level, name) == (SOL_SOCKET, SO_SNDBUF) {
+            sk.common.notify_writable();
+        }
     }
     Ok(())
 }

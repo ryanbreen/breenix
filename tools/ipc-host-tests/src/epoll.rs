@@ -369,6 +369,27 @@ fn a_wait_on_a_nested_instance_sleeps_until_its_files_change() {
     }
 }
 
+/// An instance that is closed leaves its chain at once, also while a wait on one
+/// that watches it sleeps.
+#[test]
+fn a_sleeping_wait_keeps_no_closed_instance_in_its_chain() {
+    in_process(|| {
+        let [outer, a, b, c, d, e, f] = [(); 7].map(|()| epoll());
+        for (watcher, inner) in [(outer, a), (a, b), (c, d), (d, e), (e, f)] {
+            add(watcher, inner, EPOLLIN);
+        }
+        assert_eq!(ctl(b, ADD, c, EPOLLIN), SyscallResult::Err(ELOOP));
+        let joined = Arc::new(std::sync::Mutex::new(None));
+        let result = joined.clone();
+        multiplex::ASLEEP.set(Some(Box::new(move || {
+            close(a);
+            *result.lock().unwrap() = Some(ctl(b, ADD, c, EPOLLIN));
+        })));
+        assert_eq!(wait(outer, 8, 5), []);
+        assert_eq!(joined.lock().unwrap().take(), Some(SyscallResult::Ok(0)));
+    });
+}
+
 /// A procfs file inside a nested instance counts like any other: it is
 /// readable until its open file description has read it all.
 #[test]

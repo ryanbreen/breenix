@@ -34,12 +34,13 @@ pub struct PidFd {
     waits: Arc<WaitQueue>,
 }
 
-/// Who polls a pidfd, whatever it names: each exit and each reaping wakes them
-/// to look. Made for the first pidfd.
+/// Who polls a pidfd, whatever it names: each exit (`publish_exit`) and each
+/// reaping (`ProcessManager::reap_row`) wakes them to look. Made for the first
+/// pidfd.
 static WAITS: spin::Once<Arc<WaitQueue>> = spin::Once::new();
 
-/// A row has ended or has been reaped, and has published it. The caller may hold
-/// PROCESS_MANAGER.
+/// A row has ended, has been reaped, or has gone to an exec's leader, and has
+/// published it. The caller may hold PROCESS_MANAGER.
 pub(crate) fn ended_or_reaped() {
     if let Some(waits) = WAITS.get() {
         waits.notify_all_deferred();

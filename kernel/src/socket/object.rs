@@ -169,6 +169,13 @@ impl Socket {
         self.ops().notifies()
     }
 
+    /// Called by a poll-style wait once its thread is on `common`'s waiters and
+    /// before it looks. An error says that a change may come without a wake, so
+    /// that the wait has to look again.
+    pub(crate) fn expect_changes(self: &Arc<Self>) -> Result<(), i32> {
+        self.ops().expect_changes(self)
+    }
+
     /// The protocol's readiness, with POLLIN while a receive left stream
     /// bytes in the stash, and POLLERR while an error is pending.
     pub fn poll(&self) -> u16 {
@@ -266,6 +273,7 @@ impl Drop for Socket {
             LIVE_SOCKETS.fetch_sub(1, Ordering::Relaxed);
             queue.push(carcass);
         });
+        crate::task::process_task::release_deferred();
     }
 }
 
@@ -282,6 +290,9 @@ pub(crate) fn drain_release_queue() {
         };
         carcass.finish();
         carcass.common.released.store(true, Ordering::Relaxed);
+    }
+    if with_release_queue(|queue| !queue.is_empty()) {
+        crate::task::process_task::release_deferred();
     }
 }
 
@@ -388,6 +399,11 @@ pub trait ProtoOps: Send + Sync {
     /// leaves this false and is rescanned every millisecond.
     fn notifies(&self) -> bool {
         false
+    }
+    /// A wait on `sk` begins (`Socket::expect_changes`). A protocol asks here for
+    /// the changes that another socket makes and tells only those who asked of.
+    fn expect_changes(&self, _sk: &Arc<Socket>) -> Result<(), i32> {
+        Ok(())
     }
     fn getsockopt(
         &self,

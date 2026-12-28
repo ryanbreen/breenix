@@ -1709,7 +1709,6 @@ impl ProcessScheduler {
         {
             // Condition C8: a row the auto-reap removed is destroyed outside PM.
             drop(auto_reaped);
-            crate::syscall::pidfd::ended_or_reaped();
             if let Some(exited) = group_exited {
                 wake_group_parent(exited, pid);
             }
@@ -1984,11 +1983,12 @@ const RECLAIM_DAEMON_PRESSURED_NS: u64 = 1_000_000;
 /// idle meanwhile, and the next exit, usually retire it first.
 pub(crate) const RECLAIM_DAEMON_IDLE_NS: u64 = 100_000_000;
 
-/// Where the daemon sleeps while both queues are empty.
+/// Where the daemon sleeps while both queues are empty and no release waits.
 static RECLAIM_IDLE: crate::task::waitqueue::WaitQueue = crate::task::waitqueue::WaitQueue::new();
 
-/// A receipt went onto one of the queues, whose lock the caller has released.
-/// It may hold others and be on an exit path, so this waits for no lock.
+/// A receipt went onto one of the queues, whose lock the caller has released, or
+/// a close left the rest of its work (`release_deferred`). The caller may hold
+/// other locks and be on an exit path, so this waits for no lock.
 fn wake_idle_reclaim_daemon() {
     RECLAIM_IDLE.try_notify_from_irq(1);
 }
@@ -2031,19 +2031,21 @@ fn reclaim_daemon() {
                 RECLAIM_DAEMON_RETRY_NS
             }
         } else {
-            // Until a receipt is queued or the next load sample is due. The
-            // sample does not wait for the tick, which other threads wait for.
+            // Until a receipt is queued, a release is left to a pass, or the next
+            // load sample is due. The sample does not wait for the tick, which
+            // other threads wait for.
+            let work = || reclaim_work_queued() || reclaim_drain::release_waits();
             let _ = crate::task::park::wait(
                 &RECLAIM_IDLE,
                 || {
-                    let queued = reclaim_work_queued();
+                    let queued = work();
                     if !queued { crate::time::wakeup::arm(sample_at); }
                     queued
                 },
                 Some(sample_at),
                 crate::task::park::WaitMode::Uninterruptible,
             );
-            if !reclaim_work_queued() { continue; }
+            if !work() { continue; }
             RECLAIM_DAEMON_IDLE_NS
         };
         let pass_at = crate::signal::monotonic_nanos().saturating_add(pause);
@@ -2527,6 +2529,7 @@ impl exit_receipt::ExitTables for crate::process::Process {
 #[path = "reclaim_drain.rs"]
 mod reclaim_drain;
 pub use reclaim_drain::reclaim_deferred_process_resources;
+pub(crate) use reclaim_drain::release_deferred;
 #[cfg(target_arch = "x86_64")]
 pub use reclaim_drain::reclaim_while_idle;
 

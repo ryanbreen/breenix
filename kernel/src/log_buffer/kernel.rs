@@ -32,9 +32,10 @@ pub(super) fn wait_read(ready: impl Fn() -> bool) -> Result<(), u64> {
     }
 }
 
-/// A record is there to read. Whoever publishes one may hold any lock or be an
-/// interrupt handler, so this waits for none: it is an interrupt's wake.
-pub(super) fn wake_readers() {
+/// A record is there to read, or a seek went back to one. Whoever publishes a
+/// record may hold any lock or be an interrupt handler, so this waits for none: it
+/// is an interrupt's wake.
+pub(crate) fn wake_readers() {
     READERS.try_notify_from_irq(u32::MAX);
 }
 

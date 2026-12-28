@@ -7,6 +7,7 @@ use crate::ipc::{
     pipe::PipeBuffer,
     poll::{self, events, PollFd, Wakes},
 };
+use crate::fs::devfs::DeviceType;
 use crate::socket::object::{DeferRelease, Side, Socket};
 use crate::task::waitqueue::WaitQueue;
 use crate::tty::pty::PtyPair;
@@ -47,22 +48,25 @@ enum Source {
 enum Waiters {
     /// A pipe's writers, an IPC object's pollers, an epoll instance's waiters.
     Shared(Arc<WaitQueue>),
-    /// A console terminal's readers, the kernel log's.
+    /// A console terminal's readers.
     Static(&'static WaitQueue),
+    /// What a device's changes woke when it was watched. /dev/tty0's is another
+    /// terminal's once the foreground has changed.
+    Device(DeviceType, &'static WaitQueue),
     /// One of a pseudo-terminal's.
     Terminal(Arc<PtyPair>, fn(&PtyPair) -> &WaitQueue),
     /// A watched epoll instance's, which EPOLL_CTL_ADD and MOD wake, and its
-    /// generation from before the files in it were watched.
-    Nested(Arc<EpollInstance>, u64),
+    /// generation from before the files in it were watched. The instance itself is
+    /// not held, so that the last close ends its nestings (`epoll::NESTINGS`).
+    Nested(Arc<WaitQueue>, Weak<EpollInstance>, u64),
 }
 
 impl Waiters {
     fn queue(&self) -> &WaitQueue {
         match self {
-            Waiters::Shared(queue) => queue,
-            Waiters::Static(queue) => queue,
+            Waiters::Shared(queue) | Waiters::Nested(queue, ..) => queue,
+            Waiters::Static(queue) | Waiters::Device(_, queue) => queue,
             Waiters::Terminal(pair, side) => side(pair),
-            Waiters::Nested(instance, _) => instance.waiters(),
         }
     }
 }
@@ -160,7 +164,7 @@ impl WaitSet {
             }
             FdKind::StdIo(0) => self.add_queue(Waiters::Static(&crate::ipc::stdin::INPUT_READERS)),
             FdKind::Device(device) => match poll::device_wakes(*device) {
-                Wakes::By(queue) => self.add_queue(Waiters::Static(queue)),
+                Wakes::By(queue) => self.add_queue(Waiters::Device(*device, queue)),
                 Wakes::Never => Ok(()),
                 Wakes::Unannounced => {
                     self.notified = false;
@@ -168,8 +172,8 @@ impl WaitSet {
                 }
             },
             FdKind::Epoll(instance) => self.watch_nested(instance),
-            // The same answer at each look, but for what a read or a seek through
-            // this open file description does to a procfs file's.
+            // The same answer at each look. Reading a procfs file only takes its
+            // readiness away, and it has no seek to bring it back.
             FdKind::StdIo(_) | FdKind::RegularFile(_) | FdKind::Directory(_) | FdKind::DevfsDirectory { .. }
             | FdKind::DevptsDirectory { .. } | FdKind::ProcfsFile(_) | FdKind::ProcfsDirectory { .. } => Ok(()),
         }
@@ -185,23 +189,30 @@ impl WaitSet {
     /// than a look goes (`epoll::Walk`).
     fn watch_nested(&mut self, instance: &Arc<EpollInstance>) -> Result<(), u64> {
         let watched = |source: &Source| {
-            matches!(source, Source::Queue(Waiters::Nested(known, _)) if Arc::ptr_eq(known, instance))
+            matches!(source, Source::Queue(Waiters::Nested(_, known, _)) if known.as_ptr() == Arc::as_ptr(instance))
         };
         if self.depth == MAX_NESTING || self.sources.iter().any(watched) {
             return Ok(());
         }
-        self.add_queue(Waiters::Nested(instance.clone(), instance.generation()))?;
+        self.add_queue(Waiters::Nested(instance.waiters(), Arc::downgrade(instance), instance.generation()))?;
         self.depth += 1;
         let result = instance.watch_files(self);
         self.depth -= 1;
         result
     }
 
-    /// Whether a watched epoll instance has got another interest since: one that
-    /// was added before this thread was on the instance's waiters.
+    /// Whether a source changed before this thread was on its waiters, so that it
+    /// waits on too little: an epoll instance got another interest, or /dev/tty0
+    /// became another terminal.
     fn outdated(&self) -> bool {
-        self.sources.iter().any(|source| {
-            matches!(source, Source::Queue(Waiters::Nested(instance, seen)) if instance.generation() != *seen)
+        self.sources.iter().any(|source| match source {
+            Source::Queue(Waiters::Nested(_, instance, seen)) => {
+                instance.upgrade().is_some_and(|instance| instance.generation() != *seen)
+            }
+            Source::Queue(Waiters::Device(device, queue)) => {
+                !matches!(poll::device_wakes(*device), Wakes::By(now) if core::ptr::eq(now, *queue))
+            }
+            _ => false,
         })
     }
 
@@ -212,17 +223,27 @@ impl WaitSet {
 
     /// Put this thread on every source's waiters. False when one could not
     /// take it (no memory).
-    fn register(&self) -> bool {
+    fn register(&mut self) -> bool {
         let mut all = true;
         for source in &self.sources {
-            all &= match source {
-                Source::PipeReader(pipe) => pipe.lock().try_add_read_waiter(self.tid).is_ok(),
-                Source::Socket(socket) => socket.upgrade().is_none_or(|socket| socket.common.wq.add_waiter(self.tid)),
-                Source::Exclusive(socket, side, ..) => {
-                    socket.upgrade().is_none_or(|socket| socket.common.exclusive(*side).add_waiter(self.tid))
+            let (socket, side) = match source {
+                Source::PipeReader(pipe) => {
+                    all &= pipe.lock().try_add_read_waiter(self.tid).is_ok();
+                    continue;
                 }
-                Source::Queue(waiters) => waiters.queue().add_waiter(self.tid),
+                Source::Queue(waiters) => {
+                    all &= waiters.queue().add_waiter(self.tid);
+                    continue;
+                }
+                Source::Socket(socket) => (socket, None),
+                Source::Exclusive(socket, side, ..) => (socket, Some(*side)),
             };
+            let Some(socket) = socket.upgrade() else { continue };
+            all &= side.map_or(&socket.common.wq, |side| socket.common.exclusive(side)).add_waiter(self.tid);
+            // After the waiter, which what this asks for is to wake.
+            if socket.expect_changes().is_err() {
+                self.notified = false;
+            }
         }
         all
     }

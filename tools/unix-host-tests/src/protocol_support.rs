@@ -195,6 +195,9 @@ pub mod object {
         fn notifies(&self) -> bool {
             false
         }
+        fn expect_changes(&self, _sk: &Arc<Socket>) -> Result<(), i32> {
+            Ok(())
+        }
         fn is_listening(&self, sk: &Socket) -> bool;
         fn at_mark(&self, sk: &Socket) -> Result<bool, i32>;
         fn getsockopt(

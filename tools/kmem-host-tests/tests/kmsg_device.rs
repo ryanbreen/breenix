@@ -42,6 +42,12 @@ fn audit(line: &str) {
 mod log_buffer {
     use crate::errno::*;
     pub use crate::records::write_user;
+    std::thread_local! {
+        pub static WAKES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+    pub fn wake_readers() {
+        WAKES.set(WAKES.get() + 1);
+    }
     pub fn oldest_cursor() -> u64 {
         5
     }
@@ -75,6 +81,18 @@ fn open() -> Arc<AtomicU64> {
     let cursor = Arc::new(AtomicU64::new(0));
     kmsg::open(&cursor);
     cursor
+}
+
+/// A seek through one descriptor may give another's wait something to read.
+#[test]
+fn a_seek_wakes_the_readers() {
+    let fd = open();
+    let mut wakes = log_buffer::WAKES.get();
+    for (offset, whence, woken) in [(0, 2, 1), (0, 0, 1), (0, 3, 1), (1, 0, 0), (0, 9, 0)] {
+        assert_eq!(kmsg::seek(&fd, offset, whence).is_ok(), woken == 1);
+        wakes += woken;
+        assert_eq!(log_buffer::WAKES.get(), wakes);
+    }
 }
 
 #[test]

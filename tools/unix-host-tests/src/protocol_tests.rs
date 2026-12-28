@@ -896,3 +896,35 @@ fn e1_16_name_queries_report_enobufs_when_the_copy_is_refused() {
     assert_eq!(s.ops().try_local_name(&s), Ok(name.clone()));
     assert_eq!(c.ops().peer_name(&c), Ok(name));
 }
+
+/// connect(2) of a datagram socket is one-way: a wait on it learns of the room its
+/// peer makes, of the peer's shutdown, and of its end, though the peer is not
+/// connected back.
+#[test]
+fn a_wait_on_a_datagram_socket_learns_of_its_one_way_peer() {
+    use std::sync::atomic::Ordering;
+    let told = |sk: &std::sync::Arc<Socket>, change: &mut dyn FnMut()| {
+        assert_eq!(sk.ops().expect_changes(sk), Ok(()));
+        let before = sk.common.seq.load(Ordering::Acquire);
+        change();
+        sk.common.seq.load(Ordering::Acquire) != before
+    };
+    let name = SockAddr::Unix(UnixName::Abstract(b"one-way".to_vec()));
+    let elsewhere = SockAddr::Unix(UnixName::Abstract(b"one-way-elsewhere".to_vec()));
+    let (a, b, c) = (sk(2), sk(2), sk(2));
+    b.ops().bind(&b, &name).unwrap();
+    a.ops().connect(&a, &name, true).unwrap();
+    c.ops().bind(&c, &elsewhere).unwrap();
+    while send(&a, &[7; 1024]).is_ok() {}
+    assert_eq!(a.ops().poll(&a) & 4, 0);
+    assert!(told(&a, &mut || drop(receive(&b, 1024, 0).unwrap())), "the room");
+    assert_eq!(a.ops().poll(&a) & 4, 4);
+    // Only a connected socket can be shut down.
+    b.ops().connect(&b, &elsewhere, true).unwrap();
+    assert!(told(&a, &mut || b.ops().shutdown(&b, 0).unwrap()), "the shutdown");
+    let mut b = Some(b);
+    assert!(told(&a, &mut || drop(b.take())), "the end");
+    assert_ne!(a.ops().poll(&a) & 8, 0);
+    // With no peer there is nothing to be told of.
+    assert!(!told(&a, &mut || ()));
+}

@@ -42,8 +42,12 @@ pub mod time {
 pub mod process {
     pub use process::ProcessId;
 
+    thread_local! {
+        /// Whether this thread holds PROCESS_MANAGER, as a check sets it.
+        pub static PROCESS_MANAGER_HELD: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+    }
     pub fn process_manager_held_on_current_cpu() -> bool {
-        false
+        PROCESS_MANAGER_HELD.get()
     }
 
     pub mod privilege {
@@ -196,6 +200,13 @@ pub mod task {
     pub mod process_task {
         pub fn close_extracted_fd(_: crate::ipc::fd::FileDescriptor) {
             unreachable!("the TCP fixture has no stashed descriptors");
+        }
+        pub fn release_deferred() {
+            RELEASES_DEFERRED.set(RELEASES_DEFERRED.get() + 1);
+        }
+        thread_local! {
+            /// How often this thread told the reclaim daemon of a release left to it.
+            pub static RELEASES_DEFERRED: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
         }
     }
 

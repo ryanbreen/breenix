@@ -80,6 +80,13 @@ fn main() {
     let wakes = item_range(&object, "    /// The queue whose waiters", "    /// The number of state changes");
     std::fs::write(output.join("socket_wakes.rs"), format!("{side}impl Common {{\n{wakes}}}\n")).unwrap();
 
+    // How a pseudo-terminal counts its slave's references, and whom that wakes.
+    let source = "../../kernel/src/tty/pty/pair.rs";
+    println!("cargo:rerun-if-changed={source}");
+    let pair = std::fs::read_to_string(source).unwrap();
+    let references = item_range(&pair, "    /// Increment slave reference count", "    /// Record that the last master reference");
+    std::fs::write(output.join("slave_references.rs"), format!("impl PtyPair {{\n{references}}}\n")).unwrap();
+
     // The /dev/mqueue listing, from its record kinds to the end of the file.
     let source = "../../kernel/src/ipc/mqueue/dev.rs";
     println!("cargo:rerun-if-changed={source}");

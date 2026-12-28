@@ -104,6 +104,8 @@ impl Mount {
             *self.deferred_next.lock() = head.take();
             *head = Some(self.clone());
         }
+        drop(head);
+        crate::task::process_task::release_deferred();
     }
     fn wake(&self) {
         self.callers.notify_all();

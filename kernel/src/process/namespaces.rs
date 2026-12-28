@@ -70,6 +70,7 @@ impl Room {
     fn fill(&self, remains: Remains) {
         crate::memory::kmem::push_back_reserved(&mut ENDED.lock().queue, remains);
         WAITING.store(true, Ordering::Release);
+        crate::task::process_task::release_deferred();
     }
 }
 

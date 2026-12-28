@@ -487,7 +487,6 @@ fn complete_wait(
         // Condition C8: the row destructor runs after the guard is released, so
         // no `Process` drop happens inside the DAIF-masked PM window.
         drop(evicted);
-        super::pidfd::ended_or_reaped();
         crate::task::process_task::wake_child_waiters(waiters, child_pid);
         log::debug!(
             "complete_wait: reap arm for child {} ({})",
