@@ -48,7 +48,7 @@ const SSH: &str = "/usr/bin/ssh";
 const STAMP: &str = ".btest-tree.json";
 const TOOLCHAIN: &str = "/opt/breenix/rust";
 const USAGE: &str =
-    "usage: bdev [--config FILE | --host ALIAS] test [--links DIR] <prog>... | test --changed [--base REF]\n       bdev --host ALIAS sync [--delete] | build PACKAGE\n       bdev --host ALIAS sync-userland [COMMAND]... [--wonderland PATH|REF] [--guskit PATH|REF] [--commit REF] | sync-userland --status\n       bdev --host USER@HOST --source /BOX/SOURCE --cache /BOX/CACHE sync [--delete] | build PACKAGE";
+    "usage: bdev [--config FILE | --host ALIAS] test [--installed] <prog>... | test --changed [--base REF]\n       bdev --host ALIAS sync [--delete] | build PACKAGE\n       bdev --host ALIAS sync-userland [COMMAND]... [--wonderland PATH|REF] [--guskit PATH|REF] [--commit REF] | sync-userland --status\n       bdev --host USER@HOST --source /BOX/SOURCE --cache /BOX/CACHE sync [--delete] | build PACKAGE";
 
 /// The workspaces of the commands: Wonderland's, and Breenix's own.
 const WORKSPACES: [&str; 2] = ["userland", "userspace/commands"];
@@ -105,11 +105,8 @@ struct MetadataPackage {
 impl MetadataPackage {
     /// Whether an image has this package's program, as scripts/userland_programs.py says it.
     /// Cargo also finds programs in src/bin that only btest builds.
-    fn installs(&self) -> Result<bool> {
-        let manifest = Path::new(&self.manifest_path);
-        let declared = |line: &str| line.trim_start().starts_with("[[bin]]");
-        Ok(manifest.with_file_name("src").join("main.rs").is_file()
-            || fs::read_to_string(manifest)?.lines().any(declared))
+    fn installs(&self) -> bool {
+        Path::new(&self.manifest_path).with_file_name("src").join("main.rs").is_file()
     }
 }
 

@@ -184,8 +184,7 @@ def run(task, branch, commit, names, command):
     def taken(state):
         state['lanes'][number - 1].update(task=task, branch=branch, since=now())
         state['waiting'] = [entry for entry in state['waiting'] if entry['pid'] != os.getpid()]
-    busy = sum(lane['task'] is not None for lane in update(taken)['lanes'])
-    jobs = min(12, max(4, os.cpu_count() // busy))
+    update(taken)
     try:
         if not folder.exists():
             git(ROOT, 'worktree', 'add', '--quiet', '--lock', '--detach', folder, held=held)
@@ -201,8 +200,7 @@ def run(task, branch, commit, names, command):
                 sys.exit(f'lanes: this Breenix has a {TITLES[repository]} of its own, so it cannot take {name}')
         environment = {name: value for name, value in os.environ.items() if name not in (
             'CARGO_TARGET_DIR', 'CARGO_BUILD_TARGET_DIR', 'BREENIX_RUST_FORK_LIBRARY')}
-        with subprocess.Popen(command, cwd=folder, env={**environment, 'CARGO_BUILD_JOBS': str(jobs)},
-                              pass_fds=held) as child:
+        with subprocess.Popen(command, cwd=folder, env=environment, pass_fds=held) as child:
             for name in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
                 signal.signal(name, lambda received, _: child.send_signal(received))
             status = child.wait()

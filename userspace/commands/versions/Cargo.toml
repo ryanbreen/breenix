@@ -1,6 +1,4 @@
-# Breenix's own programs' version check (DEV-600(3)(d)). Wonderland's crates/bu-versions
-# checks the Wonderland commands and leaves these out, because Wonderland's workspace
-# does not have them.
+# Breenix's own programs' version check (DEV-600(3)(d)).
 [package]
 name = "breenix-versions"
 version = "0.1.0"

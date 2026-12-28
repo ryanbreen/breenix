@@ -2,7 +2,6 @@
 from fnmatch import fnmatchcase
 import os
 from pathlib import Path
-import re
 import subprocess
 import sys
 import tempfile
@@ -12,8 +11,6 @@ PROGRAMS = ROOT / 'userspace/programs'
 TABLE = ROOT / 'libs/libbreenix/src/layout.tsv'
 sys.path.insert(0, str(ROOT / 'scripts'))
 from devbox.dev_base import WORKSPACES, metadata, programs
-
-BU = Path('usr/libexec/breenix/bu')
 
 
 def place(name):
@@ -40,7 +37,6 @@ def expected():
         if name == 'init':
             continue  # PID 1 holds this command's library (scripts/userland_programs.py).
         yield place(name)
-    yield 'bu', BU / 'bu'
 
 
 def own_repositories():
@@ -52,31 +48,24 @@ def own_repositories():
                 yield place(target['name'])
 
 
-def bu_names():
-    table = (ROOT / 'userland/crates/bu/src/table.rs').read_text()
-    return set(re.findall(r'^    \("([^"]+)", ', table, re.M))
-
-
 def recipe(work, arch):
-    # Run the selection, build loop and staging list without compiling a guest.
+    # Run the selection, build loop, staging list, and installation without compiling a guest.
     source = (PROGRAMS / 'build.sh').read_text()
     driver = work / 'recipe.sh'
-    driver.write_text('set -e\n'
+    driver.write_text('set -e\nmkdir "$RELEASE_DIR"\n'
                       'WHOLE_PLAN="$(python3 "$SCRIPT_DIR/build_plan.py")"\nBUILD_PLAN="$WHOLE_PLAN"\n' +
                       source[source.index('# Ordinary seeds'):source.index('# Step 2: Build all')] +
                       'build_programs() { :; }\n'
-                      'build_packages() { shift 2; for name; do touch "$TESTS_DIR/$name.built"; done; }\n'
-                      'build_guskit() { for name; do case $name in --bin) ;; *) touch "$TESTS_DIR/$name.built" ;; esac; done; }\n' +
+                      'build_packages() { shift 2; for name; do printf %s "$name" > "$RELEASE_DIR/$name"; done; }\n'
+                      'build_guskit() { for name; do case $name in --bin) ;; *) printf %s "$name" > "$RELEASE_DIR/$name" ;; esac; done; }\n' +
                       source[source.index('# Make each call that'):source.index('build_rust_programs() (')] +
                       'build_plan\n' +
                       source[source.index('# Each -p build'):source.index('# Check producer names')] +
-                      'printf "%s\\n" "${STD_BINARIES[@]}"\n')
-    entries = subprocess.check_output(['bash', driver], cwd=work, text=True, env=dict(
-        os.environ, ARCH=arch, PROJECT_ROOT=str(ROOT), SCRIPT_DIR=str(PROGRAMS), TESTS_DIR=str(work)))
-    for entry in entries.splitlines():
-        name, _, alias = entry.partition(':')
-        if (work / f'{name}.built').exists():
-            (work / f'{alias or name}.elf').write_text(name)
+                      source[source.index('INSTALLS=()'):source.index('echo "  STD BUILD COMPLETE')])
+    # What the stubs above do not build is missing, which the installation only counts here.
+    subprocess.run(['bash', driver], cwd=work, stdout=subprocess.DEVNULL, check=True, env=dict(
+        os.environ, ARCH=arch, PROJECT_ROOT=str(ROOT), SCRIPT_DIR=str(PROGRAMS), TESTS_DIR=str(work),
+        RELEASE_DIR=str(work / 'release')))
 
 
 def main():
@@ -98,7 +87,6 @@ def main():
             root = work / 'image'
             (root / 'etc/breenix').mkdir(parents=True)
             recipe(work, arch)
-            (work / 'bu-names.db').write_text('\n'.join(sorted(bu_names())) + '\n')
             subprocess.run(['sh', ROOT / 'scripts/install-layout.sh', root, work, TABLE],
                            env=dict(os.environ, BREENIX_EXT2_OWNERS=str(work / 'owners')), check=True)
             owners = (work / 'owners').read_text(errors='surrogateescape').splitlines()
@@ -117,12 +105,6 @@ def main():
                 failures.append(f'{arch} missing: {" ".join(sorted(missing))}')
             elif not extra:
                 print(arch, 'installed', len(paths))
-            # Guest commands are in the table as well as the portable ones.
-            links = {p.name for p in (root / BU).iterdir() if p.is_symlink() and os.readlink(p) == 'bu'}
-            if links != bu_names():
-                failures.append(f'{arch} bu links differ: {" ".join(sorted(links ^ bu_names()))}')
-            else:
-                print(arch, 'linked', len(links), 'names to bu')
     if failures:
         raise SystemExit('\n'.join(failures))
 
