@@ -6,7 +6,7 @@
 
 use core::cell::UnsafeCell;
 use core::ptr::null_mut;
-use core::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
 
 pub(crate) type ArrayEntry = unsafe extern "C" fn();
 
@@ -22,18 +22,61 @@ pub(crate) unsafe fn run_main<T>(
     main()
 }
 
-pub(crate) unsafe fn run_exit(
+pub(crate) unsafe fn run_exit<'a>(
     next: impl FnMut() -> Option<Handler>,
-    fini: &[ArrayEntry],
+    fini: impl FnOnce() -> &'a [ArrayEntry],
     flush: impl FnOnce(),
 ) {
     // SAFETY: the caller supplies registered callbacks and their arguments.
     unsafe { run_handlers(next) };
-    for &entry in fini.iter().rev() {
+    for &entry in fini().iter().rev() {
         // SAFETY: the caller supplies callable entries from the fini array.
         unsafe { entry() };
     }
     flush();
+}
+
+/// Which thread ends the process. Another one that calls exit or quick_exit
+/// meanwhile waits until the process is gone. The same one, from a handler,
+/// goes on with the handlers that are left, and its status counts. Debian 13
+/// does both.
+pub(crate) struct Ending {
+    /// A thread ID, or 0.
+    thread: AtomicU32,
+    /// Whether the fini array has begun. An exit out of it does not run the
+    /// rest, as on Debian 13, and must not run it again.
+    arrays: AtomicBool,
+}
+
+impl Ending {
+    pub(crate) const fn new() -> Self {
+        Self { thread: AtomicU32::new(0), arrays: AtomicBool::new(false) }
+    }
+
+    /// Return once `thread` is the one that ends the process. `wait` sleeps
+    /// while the word that it gets still has the value that it gets.
+    pub(crate) fn begin(&self, thread: u32, wait: impl Fn(&AtomicU32, u32)) {
+        while let Err(other) =
+            self.thread.compare_exchange(0, thread, Ordering::Acquire, Ordering::Acquire)
+        {
+            if other == thread {
+                return;
+            }
+            wait(&self.thread, other);
+        }
+    }
+
+    /// True for the first caller only.
+    pub(crate) fn take_arrays(&self) -> bool {
+        !self.arrays.swap(true, Ordering::AcqRel)
+    }
+
+    /// In the child of a fork by thread `parent`, which is thread `child` now.
+    /// When another thread was ending the process, no thread is in the child.
+    pub(crate) fn after_fork(&self, parent: u32, child: u32) {
+        let mine = parent != 0 && self.thread.load(Ordering::Relaxed) == parent;
+        self.thread.store(if mine { child } else { 0 }, Ordering::Release);
+    }
 }
 
 pub(crate) unsafe fn run_thread_exit(

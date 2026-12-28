@@ -1915,7 +1915,7 @@ impl AhciController {
             if uses_msi(pci_dev) {
                 // A failure leaves AHCI_IRQ at 0: the controller then has no
                 // completion source, and its sleeping commands are refused.
-                match crate::arch_impl::x86_64::msi::enable(pci_dev, timeout_msi::interrupt_entry) {
+                match crate::arch_impl::x86_64::msi::enable(pci_dev, timeout_msi::interrupt_entry, "ahci") {
                     Ok(vector) => {
                         AHCI_IRQ_EDGE.store(true, Ordering::Relaxed);
                         AHCI_IRQ.store(u32::from(vector), Ordering::Release);

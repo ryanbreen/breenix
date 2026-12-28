@@ -6,7 +6,7 @@ use super::{
 };
 use crate::dl_abi::{DlInfo, DlRuntime, ObjectInfo};
 use crate::elf::{Bytes, PT_LOAD};
-use crate::object::{Bindings, ResolutionCache, Resolver};
+use crate::object::{late_tls, static_tls, Bindings, ResolutionCache, Resolver};
 use crate::order::{Order, Set};
 use crate::symbol_hash::SymbolName;
 use crate::{Error, InitState};
@@ -36,6 +36,9 @@ struct Registry {
     interpreter_info: ObjectInfo,
     page: u64,
     modules: usize,
+    /// How many of `modules` the program started with. Theirs is the static
+    /// thread-local data.
+    static_modules: usize,
     order: Order<OBJECTS>,
     symbol_cache: ResolutionCache<'static, u64>,
     /// Storage for relocation's per-index binding table, kept here, not
@@ -279,23 +282,47 @@ impl Registry {
         let mut pending = [None; OBJECTS];
         let mut modules = [TlsModule::default(); OBJECTS];
         let mut module_count = 0;
+        // The module ID of each slot, or 0. All have one before the first
+        // relocation, which can name another object's thread-local data.
+        let mut module_ids = [0; OBJECTS];
+        for (id, entry) in module_ids.iter_mut().zip(self.entries()) {
+            *id = entry.info.object.tls_module_id;
+        }
+        for (&object, &slot) in scope.objects().iter().zip(slots) {
+            if let Some(tls) = object.tls_module().filter(|_| slot >= self.count) {
+                modules[module_count] = tls;
+                module_count += 1;
+                module_ids[slot] = self.modules + module_count;
+            }
+        }
+        let late_resolver = if cfg!(target_arch = "aarch64") {
+            libc_function(self.entries(), b"__breenix_libc_tlsdesc")
+        } else {
+            None
+        };
         for (i, (&object, &slot)) in scope.objects().iter().zip(slots).enumerate() {
             if slot < self.count {
                 continue;
             }
-            let module = if let Some(tls) = object.tls_module() {
-                modules[module_count] = tls;
-                module_count += 1;
-                self.modules + module_count
-            } else {
-                0
-            };
+            let module = module_ids[slot];
             let info = object.info(module).ok()?;
             let identity = files.identity(object)?;
             let (dependencies, dependency_count) = dependencies(&scope, i, slots);
             resolver.bound = 0;
+            let entries = &self.entries[..self.count];
+            let static_modules = self.static_modules;
+            let tls_base = |symbol: usize| {
+                let slot = usize::from(symbol_slots[symbol]);
+                match module_ids[slot] {
+                    0 => None,
+                    module if module <= static_modules => {
+                        static_tls(entries.iter().map(|entry| entry.object), slot)
+                    }
+                    module => Some(late_tls(late_resolver?, module)),
+                }
+            };
             object
-                .relocate_with_module(&mut resolver, &mut self.bindings, module, |patch| {
+                .relocate_with_module(&mut resolver, &mut self.bindings, module, &tls_base, |patch| {
                     // SAFETY: relocation bounds this store to a writable pending load.
                     unsafe { (patch.address as *mut u64).write_unaligned(patch.value.to_le()) };
                 })
@@ -348,11 +375,15 @@ fn dependencies(scope: &Scope<'_, '_>, index: usize, slots: &[usize]) -> ([u8; O
     (dependencies, count)
 }
 
-fn register_tls(entries: &[Entry], modules: &[TlsModule]) -> Option<()> {
+fn libc_function(entries: &[Entry], name: &[u8]) -> Option<u64> {
     let libc = entries
         .iter()
         .find(|entry| entry.object.matches_name(b"libc.so"))?;
-    let address = libc.object.lookup(b"__breenix_libc_register_tls").ok()??;
+    libc.object.lookup(name).ok()?
+}
+
+fn register_tls(entries: &[Entry], modules: &[TlsModule]) -> Option<()> {
+    let address = libc_function(entries, b"__breenix_libc_register_tls")?;
     // SAFETY: this export of the hosted libc implements the private TLS ABI.
     let register: unsafe extern "C" fn(*const TlsModule, usize) -> c_int =
         unsafe { core::mem::transmute(address as usize) };
@@ -661,6 +692,7 @@ pub(super) unsafe fn publish_initial(
         global_references: 0,
         interpreter_info,
         modules,
+        static_modules: modules,
         page,
         order: Order::new(),
         symbol_cache: ResolutionCache::new(),

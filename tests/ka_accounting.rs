@@ -15,8 +15,8 @@ use accounting::*;
 #[test]
 fn system_reports() {
     let mut s = String::new();
-    cpu_line(&mut s, "cpu2", [210_000_000, 30_000_000, 9_000_000], 125).unwrap();
-    assert_eq!(s, "cpu2 21 3 0 12 0 0 0 0 0 0\n");
+    cpu_line(&mut s, "cpu2", [21, 3, 0, 12, 4]).unwrap();
+    assert_eq!(s, "cpu2 21 3 0 12 0 0 0 4 0 0\n");
     let loads = decay([0; 3], 10);
     assert_eq!(hundredths(loads[0]), 80);
     assert_eq!(hundredths(loads[1]), 17);
@@ -123,12 +123,27 @@ fn switches_and_short_idle_conserve_cpu_time() {
         enter(Nice, start + 9);
     }
     let mut out = String::new();
-    let [user, nice, system, idle] = cpu.sample(|| 1_000_000_000);
-    let (ns, idle_ms) = ([user, nice, system], idle / 1_000_000);
-    cpu_line(&mut out, "cpu", ns, idle_ms).unwrap();
+    let ns = cpu.sample(|| 1_000_000_000);
+    cpu_line(&mut out, "cpu", CpuReport::new().read(ns, 0)).unwrap();
     let columns: Vec<u64> = out.split_whitespace().skip(1).map(|s| s.parse().unwrap()).collect();
     assert_eq!(columns.iter().sum::<u64>(), 100, "{out}");
     assert_eq!(columns, [40, 10, 20, 30, 0, 0, 0, 0, 0, 0]);
+}
+
+#[test]
+fn stolen_time_comes_out_of_the_columns_whose_clock_ran_on() {
+    const TICK: u64 = 10_000_000;
+    let mut report = CpuReport::new();
+    let mut read = |ticks: [u64; 4], stolen_ns| report.read(ticks.map(|n| n * TICK), stolen_ns);
+    // Seven eighths of the busy time was stolen, and none of the idle time.
+    assert_eq!(read([80, 0, 20, 100], 87 * TICK + 5), [10, 0, 3, 100, 87]);
+    // Nothing more was: what the first reading took stays taken.
+    assert_eq!(read([90, 0, 20, 100], 87 * TICK + 5), [20, 0, 3, 100, 87]);
+    // The host can count a wait before this clock leaves idle. What exceeds
+    // the busy time comes out of the idle time, and what exceeds that is
+    // left for the next reading, so no column ever falls.
+    assert_eq!(read([92, 0, 20, 103], 95 * TICK), [20, 0, 3, 100, 92]);
+    assert_eq!(read([92, 0, 20, 113], 95 * TICK), [20, 0, 3, 107, 95]);
 }
 
 #[test]

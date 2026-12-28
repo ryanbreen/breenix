@@ -15,7 +15,8 @@
         {"id": "dso-relocs-and-tls", "title": "X2 relocation values and independent zeroed TLS"},
         {"id": "panic-across-dso", "title": "Rust panic crosses a loaded DSO and runs its cleanup"},
         {"id": "destructors-at-exit", "title": "Exit runs the destructors of each object, in the order of Debian"},
-        {"id": "lookup-in-constructor", "title": "While a constructor runs, a thread can unwind, a lookup waits, and a child can load"}
+        {"id": "lookup-in-constructor", "title": "While a constructor runs, a thread can unwind, a lookup waits, and a child can load"},
+        {"id": "tls-of-opened-library", "title": "Each thread, old or new, has its own thread-local data of a library that dlopen adds"}
       ]
     }
   ]

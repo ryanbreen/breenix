@@ -17,6 +17,13 @@ pub mod owner;
 #[path = "../../../kernel/src/socket/tcp.rs"]
 pub mod tcp;
 
+pub mod unix_msg {
+    pub struct RightsSender {
+        pub uid: u32,
+        pub limit: Option<u64>,
+    }
+}
+
 pub mod addr {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum SockAddr {

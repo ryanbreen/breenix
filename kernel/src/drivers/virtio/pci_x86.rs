@@ -69,10 +69,15 @@ impl Transport {
     /// Reset the device of `pci`, agree on those of the features `wanted` that
     /// it has, and choose its interrupt, whose handler is `handler`. Returns
     /// the features in force: VERSION_1 is one of them with the modern
-    /// interface only.
-    pub fn open(pci: &PciDevice, wanted: u64, handler: fn()) -> Result<(Self, u64, Interrupt), &'static str> {
+    /// interface only. `name` is what /proc/interrupts calls the device.
+    pub fn open(
+        pci: &PciDevice,
+        wanted: u64,
+        handler: fn(),
+        name: &'static str,
+    ) -> Result<(Self, u64, Interrupt), &'static str> {
         let (mut transport, features) = Self::negotiate(pci, wanted)?;
-        let interrupt = match crate::arch_impl::x86_64::msi::enable_msix(pci, handler) {
+        let interrupt = match crate::arch_impl::x86_64::msi::enable_msix(pci, handler, name) {
             Ok(vector) => {
                 if let Self::Legacy(device) = &mut transport {
                     device.msix_enabled();

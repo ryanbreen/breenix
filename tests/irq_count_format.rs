@@ -1,10 +1,49 @@
 //! /proc/stat's `intr` line and /proc/interrupts, in the layouts proc(5)
-//! gives them, from per-CPU, per-source interrupt counts (DEV-54(3b)).
+//! gives them, from per-CPU, per-source interrupt counts (DEV-54(3b)), and the
+//! soft interrupts of proc_softirqs(5) and of /proc/stat's last line.
 
 #[path = "../kernel/src/irq_count.rs"]
 mod irq_count;
 
-use irq_count::IrqCounts;
+use irq_count::{write_named_row, write_softirq_line, write_softirqs, IrqCounts};
+
+fn rows(text: &str) -> Vec<Vec<&str>> {
+    text.lines().map(|line| line.split_whitespace().collect()).collect()
+}
+
+#[test]
+fn a_named_row_stands_under_the_numbered_ones() {
+    let mut out = String::new();
+    sample().write_table(&mut out, 2, |_| ("PCI-MSI", "ahci")).unwrap();
+    write_named_row(&mut out, 2, "LOC", |cpu| 7 + cpu as u64, "Local timer interrupts").unwrap();
+    assert_eq!(rows(&out)[3], ["LOC:", "7", "8", "Local", "timer", "interrupts"]);
+    let colons: Vec<_> = out.lines().skip(1).map(|line| line.find(':')).collect();
+    assert_eq!(colons, [Some(4); 3]);
+    let ends: Vec<_> = out.lines().skip(1).map(|line| line[..27].trim_end().len()).collect();
+    assert_eq!(ends, [27; 3], "{out}");
+}
+
+#[test]
+fn soft_interrupts_have_a_row_each_and_a_number_each_in_the_stat_line() {
+    let count = |cpu, name: &str| match name {
+        "TIMER" => 10 + cpu as u64,
+        "NET_RX" => 3,
+        "TASKLET" => cpu as u64,
+        _ => 0,
+    };
+    let mut out = String::new();
+    write_softirqs(&mut out, 2, count).unwrap();
+    let names = ["HI", "TIMER", "NET_TX", "NET_RX", "BLOCK", "IRQ_POLL", "TASKLET", "SCHED", "HRTIMER", "RCU"];
+    let table = rows(&out);
+    assert_eq!(table[0], ["CPU0", "CPU1"]);
+    assert!(table[1..].iter().map(|row| row[0]).eq(names.map(|name| format!("{name}:"))));
+    assert_eq!(table[2], ["TIMER:", "10", "11"]);
+    assert_eq!(table[7], ["TASKLET:", "0", "1"]);
+
+    let mut line = String::new();
+    write_softirq_line(&mut line, 2, count).unwrap();
+    assert_eq!(line, "softirq 28 0 21 0 6 0 0 1 0 0 0\n");
+}
 
 fn sample() -> IrqCounts<4, 64> {
     let counts = IrqCounts::new();

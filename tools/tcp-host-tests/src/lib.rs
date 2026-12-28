@@ -107,10 +107,30 @@ pub mod process {
         pub fd_table: crate::ipc::fd::FdTableInner,
         pub id: ProcessId,
         pub lock_owner: LockOwner,
+        pub limits: limits::Limits,
     }
     pub struct Credentials {
+        pub uid: u32,
         pub euid: u32,
         pub egid: u32,
+    }
+    impl Credentials {
+        pub fn past_user_limits(&self) -> bool {
+            true
+        }
+    }
+    /// Only a sender of rights asks for a limit, and no TCP socket is one.
+    pub mod limits {
+        pub const NOFILE: usize = 7;
+        pub struct Limits;
+        pub struct Limit {
+            pub soft: u64,
+        }
+        impl Limits {
+            pub fn get(&self, _: usize) -> Limit {
+                unreachable!("TCP sends no rights")
+            }
+        }
     }
     impl Manager {
         pub fn find_process_by_thread(&self, _: u64) -> Option<(ProcessId, &Process)> {
@@ -137,10 +157,11 @@ pub mod process {
         Some(Manager {
             process: Process {
                 thread_group_id: None,
-                cred: Credentials { euid: EUID.get(), egid: 0 },
+                cred: Credentials { uid: EUID.get(), euid: EUID.get(), egid: 0 },
                 fd_table: crate::ipc::fd::FdTableInner(fd),
                 id: ProcessId(1),
                 lock_owner: LockOwner,
+                limits: limits::Limits,
             },
         })
     }

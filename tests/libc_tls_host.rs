@@ -2,6 +2,7 @@
 
 #[path = "../libs/libbreenix-libc/src/pthread/hosted_tls.rs"]
 mod hosted_tls;
+#[allow(dead_code)]
 #[path = "../libs/libbreenix-libc/src/tls_module.rs"]
 mod tls_module;
 

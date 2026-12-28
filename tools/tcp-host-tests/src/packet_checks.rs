@@ -387,7 +387,8 @@ fn connection_ack_releases_fragment_admission() {
 #[test]
 fn shared_pressure_keeps_a_borrowed_receiver_moving() {
     let _serial = harness::lock(5_400_000);
-    let mut slow: Vec<_> = (40510..40514).map(Flow::connect).collect();
+    let mut slow: Vec<_> =
+        (41100..).take(tcp::COPY_RX_FRAMES / 96 + 1).map(Flow::connect).collect();
     for flow in &mut slow {
         for _ in 0..96 {
             flow.send(64);
@@ -409,10 +410,13 @@ fn shared_pressure_keeps_a_borrowed_receiver_moving() {
 #[test]
 fn shared_pressure_keeps_a_full_loopback_segment_moving() {
     let _serial = harness::lock(5_450_000);
-    // Three unread streams hold 224 of the 224 shared copy frames. Each small
-    // borrowed segment occupies one frame, regardless of its byte length.
-    let mut slow: Vec<_> = (40560..40563).map(Flow::connect).collect();
-    for (flow, segments) in slow.iter_mut().zip([96, 96, 32]) {
+    // Unread streams hold all the shared copy frames, which are all but the 32
+    // of the reserve. Each small borrowed segment occupies one frame,
+    // regardless of its byte length.
+    let shared = tcp::COPY_RX_FRAMES - 32;
+    let mut slow: Vec<_> = (41120..).take(shared.div_ceil(96)).map(Flow::connect).collect();
+    for (at, flow) in slow.iter_mut().enumerate() {
+        let segments = (shared - at * 96).min(96);
         for _ in 0..segments {
             flow.send(64);
         }
@@ -797,19 +801,23 @@ fn peek_waitall_returns_when_silly_window_avoidance_holds_the_window_closed() {
 }
 
 #[test]
-fn full_gap_budget_makes_room_for_a_third_connection() {
+fn full_gap_budget_makes_room_for_one_more_connection() {
     let _serial = harness::lock(5_480_000);
     let first = Flow::connect(40565);
+    // 32 spans each, the budget of a connection, up to a quarter of the pool.
+    let others: Vec<_> =
+        (41140..).take(tcp::COPY_RX_FRAMES / 4 / 32 - 2).map(Flow::connect).collect();
     let second = Flow::connect(40566);
     let third = Flow::connect(40567);
     let drops = harness::stat("rx_admission_drops");
-    for (flow, spans) in [(&first, 32), (&second, 31)] {
+    let full = [&first].into_iter().chain(&others).map(|flow| (flow, 32));
+    for (flow, spans) in full.chain([(&second, 31)]) {
         for i in 1..=spans {
             flow.send_at(flow.peer_next().wrapping_add(i * 2), &[0x5a]);
         }
     }
     third.send_at(third.peer_next().wrapping_add(2), &[0xa5]);
-    assert_eq!(harness::stat("rx_admission_drops"), drops, "64 spans fit");
+    assert_eq!(harness::stat("rx_admission_drops"), drops, "the whole budget fits");
     // The second span needs to reclaim a slot from the largest holder.
     third.send_at(third.peer_next().wrapping_add(4), &[0xa5]);
     // Repair around both spans without covering them, so the bytes read
@@ -824,7 +832,7 @@ fn full_gap_budget_makes_room_for_a_third_connection() {
     let first_read = first.read(65);
     second.send_at(second.peer_next(), &[0; 62]);
     let second_read = second.read(63);
-    for flow in [&first, &second, &third] {
+    for flow in [&first, &second, &third].into_iter().chain(&others) {
         tcp::tcp_close_connection(&flow.id, true, false).unwrap();
     }
     assert_eq!(third_read, Ok(5));
@@ -837,7 +845,10 @@ fn shared_pressure_keeps_mmio_receive_moving() {
     let _serial = harness::lock(5_500_000);
     mmio_device();
 
-    let gaps: Vec<_> = (40520..40523).map(Flow::connect).collect();
+    // One more connection than the shared gap budget has room for.
+    let gap_budget = tcp::COPY_RX_FRAMES / 4;
+    let holders = gap_budget / 32 + 1;
+    let gaps: Vec<_> = (41160..).take(holders).map(Flow::connect).collect();
     let drops = harness::stat("rx_admission_drops");
     for flow in &gaps {
         for i in 1..=32 {
@@ -847,7 +858,9 @@ fn shared_pressure_keeps_mmio_receive_moving() {
     }
     let gap_drops = harness::stat("rx_admission_drops") - drops;
 
-    let slow: Vec<_> = (40523..40529).map(Flow::connect).collect();
+    // More than the driver's 192 spare frames and the pool hold together.
+    let slow: Vec<_> =
+        (41180..).take((192 + tcp::COPY_RX_FRAMES) / 96 + 1).map(Flow::connect).collect();
     let packet = [0x5a; 64];
     for flow in &slow {
         for i in 0..96 {
@@ -864,9 +877,10 @@ fn shared_pressure_keeps_mmio_receive_moving() {
         tcp::tcp_close_connection(&flow.id, true, false).unwrap();
     }
     assert!(!replenished, "the reader needed the copy pool to make progress");
-    // The third holder can retain a third of the 64-span budget by
-    // reclaiming slots from the first two. Its remaining arrivals hit its share.
-    assert_eq!((gap_drops, read, bytes), (32 - 64 / 3, Ok(64), packet));
+    // The last holder can retain an equal share of the budget by reclaiming
+    // slots from the others. Its remaining arrivals hit its share.
+    let share = (gap_budget / holders) as u64;
+    assert_eq!((gap_drops, read, bytes), (32 - share, Ok(64), packet));
 }
 
 #[test]

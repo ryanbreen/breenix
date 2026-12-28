@@ -47,6 +47,11 @@ static SUITE: Suite = suite(
                 "While a constructor runs, a thread can unwind, a lookup waits, and a child can load",
                 lookup_in_constructor,
             ),
+            case(
+                "tls-of-opened-library",
+                "Each thread, old or new, has its own thread-local data of a library that dlopen adds",
+                tls_of_opened_library,
+            ),
         ],
     )],
 );
@@ -140,4 +145,8 @@ fn destructors_at_exit() -> CaseResult {
 
 fn lookup_in_constructor() -> CaseResult {
     run_probe(LOADER_PROBE, Some(c"lock"))
+}
+
+fn tls_of_opened_library() -> CaseResult {
+    run_probe(LOADER_PROBE, Some(c"tls"))
 }

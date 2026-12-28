@@ -96,6 +96,7 @@ fn manifest_matches_guest_table() {
         "panic-across-dso",
         "destructors-at-exit",
         "lookup-in-constructor",
+        "tls-of-opened-library",
     ];
     let cases = category["cases"].as_array().unwrap();
     assert_eq!(

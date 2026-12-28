@@ -40,7 +40,7 @@ pub(super) fn map_registers(phys: u64, _size: usize) -> Result<usize, &'static s
 
 #[cfg(target_arch = "x86_64")]
 pub(super) fn enable_interrupt(device: &pci::Device, handler: fn()) -> Result<u32, &'static str> {
-    crate::arch_impl::x86_64::msi::enable(device, handler).map(u32::from)
+    crate::arch_impl::x86_64::msi::enable(device, handler, "xhci").map(u32::from)
 }
 
 /// Cold delivery evidence; the ARM counterpart reports its bound SPI and CPU state.
