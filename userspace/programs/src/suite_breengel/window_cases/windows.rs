@@ -43,6 +43,7 @@ pub(crate) const WINDOWS: &[Case] = &[
     pictured!("raw-client", "A client using the raw libbreenix calls, without Breengel, creates, commits and destroys a window", windows_raw_client),
     pictured!("every-target", "Window creation works on this target's backend and reports the backend by name", windows_every_target),
     pictured!("commit-waits-render", "Pending render fences are not composed and failed renders cannot replace the front", windows_commit_waits_render),
+    pictured!("lost-frame", "When the watchdog ends a Breengel window's drawing, and when it ends the replay into its next buffer, the window asks for a frame once and shows it whole", windows_lost_frame),
 ];
 
 // ---------------------------------------------------------------------------------------
@@ -2127,6 +2128,43 @@ interface()?;
     let word=|o|u32::from_le_bytes(record[o..o+4].try_into().unwrap());
     ensure(word(0)==2 && word(16)==caps.backend && word(20)==row.boundary,"20.2","gpu-window: target readback is not this GPU backend's record v2")
 }
+/// What a program does after a lost frame (issue #4601): it applies the size it is asked for,
+/// and draws all of its window.
+fn windows_lost_frame() -> CaseResult {
+    use breengel::{Color, Event, Handled, Window};
+    use libbreenix::{errno::Errno, error::Error, gpu::abi::test_point};
+    interface()?;
+    let draw = |win: &mut Window, red: u8| {
+        win.surface()?.clear(Color::rgb(red, 2, 3));
+        win.present()
+    };
+    let mut win = Window::new_without_fonts(b"lost-frame", 16, 16).cite("17.3")?;
+    draw(&mut win, 1).cite("17.3")?;
+    for (red, what) in [(20, "the drawing"), (40, "the replay")] {
+        // The drawing goes into a buffer that is held, so the fence after this is its own.
+        if red == 20 { win.acquire(u64::MAX).cite("17.3")?; }
+        libbreenix::test_control::arm(test_point::WITHHOLD_FENCE, 0, test_point::WITHHOLD_ONE).cite("21")?;
+        let lost = draw(&mut win, red);
+        ensure(matches!(lost, Err(Error::Os(Errno::EIO | Errno::ESTALE))), "17.3", format!("{what} was withheld, and the frame gave {lost:?}"))?;
+        let mut asked = Vec::new();
+        for _ in 0..4 {
+            match win.wait_dispatch(100_000_000, |d| {
+                if let Event::ResizeRequested { width, height } = d.event { asked.push((width, height)); }
+                Handled::NoChange
+            }) {
+                Ok(_) | Err(Error::Os(Errno::ETIMEDOUT)) => {}
+                Err(e) => return at("17.3", format!("waiting for events after {what} was lost: {e}")),
+            }
+        }
+        ensure(asked == [(16, 16)], "17.3", format!("after {what} was lost the window asked for {asked:?}"))?;
+        win.apply_resize(16, 16).cite("17.3")?;
+        draw(&mut win, red + 1).cite("17.3")?;
+        let (_, px) = capture(win.id(), 16, 16, None).map_err(|e| format!("CAPTURE {}", outcome(e))).cite("17.3")?;
+        window_pixels(&px, 16, 16, "the frame after a lost one", "17.3", |_, _| [3, 2, red + 1, 255])?;
+    }
+    Ok(())
+}
+
 // gpu-window: §2.2 render handoff must not publish a pending target, and must refuse a failed render fence.
 fn windows_commit_waits_render()->CaseResult {
     interface()?;

@@ -98,6 +98,9 @@ pub mod errno {
     pub const EINVAL: i64 = 22;
     pub const ENOSYS: i64 = 38;
     pub const ETIMEDOUT: i64 = 110;
+    /// The context is gone: the watchdog gave it up or the device was reset. No call in it
+    /// succeeds again; the program makes a new one (`docs/gui/gpu-abi.md`, "A lost context").
+    pub const ESTALE: i64 = 116;
     pub const EDQUOT: i64 = 122;
 }
 
@@ -322,9 +325,9 @@ pub mod context_state {
     /// Live, with its fixed rendering catalogue's warm-up complete.
     pub const LIVE: u64 = 0;
     /// The watchdog, or two device errors in a row, quarantined it: further submissions
-    /// are refused with EIO.
+    /// are refused with ESTALE.
     pub const QUARANTINED: u64 = 1;
-    /// The device was reset under it: every op on it is refused with EIO.
+    /// The device was reset under it: further submissions are refused with ESTALE.
     pub const RESET: u64 = 2;
     /// Live, with its fixed rendering catalogue still warming on the GPU worker; it accepts
     /// the same operations as `LIVE` (ruling 33, #1725).

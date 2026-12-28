@@ -114,6 +114,8 @@ pub enum Errno {
     EALREADY = 114,
     /// Operation now in progress
     EINPROGRESS = 115,
+    /// What the handle stood for is gone: a graphics context the kernel gave up, say
+    ESTALE = 116,
     /// Bad message
     EBADMSG = 74,
     /// Message too long
@@ -222,6 +224,7 @@ impl Errno {
             111 => Errno::ECONNREFUSED,
             114 => Errno::EALREADY,
             115 => Errno::EINPROGRESS,
+            116 => Errno::ESTALE,
             74 => Errno::EBADMSG,
             90 => Errno::EMSGSIZE,
             33 => Errno::EDOM,

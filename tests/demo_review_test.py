@@ -81,7 +81,7 @@ let mut fb=surface::Surface::default();fb.batch(|fb|s.draw(fb));assert!(fb.submi
             tail = text[text.rfind('\n', 0, text.rindex('win.present()')) + 1:]
             tail = tail[:tail.rfind('}')].rstrip()
             tail = tail[:tail.rfind('}')].rstrip()
-            code = 'struct Win;impl Win{fn present(&mut self)->Result<(), &str>{Err("latched GPU error")}}\nfn main(){let mut win=Win;\n' + tail + '\n}'
+            code = 'struct Win;impl Win{fn present(&mut self)->Result<(), String>{Err("latched GPU error".into())}fn pausing(&self)->bool{false}}\nfn main(){let mut win=Win;\n' + tail + '\n}'
             self.assert_reported(self.execute(code, test=False))
         # The others leave their window to the runner: run each one's `main` on its error.
         runner = (ROOT / 'libs/breengel/src/app.rs').read_text()

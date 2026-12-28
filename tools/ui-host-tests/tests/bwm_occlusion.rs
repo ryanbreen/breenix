@@ -57,7 +57,7 @@ fn scene() -> (Compositor, Vec<Layer>) {
         framed(4, 210, 210, false),
         framed(6, 450, 400, true),
     ];
-    let gpu = Compositor::open(WIDTH, HEIGHT, APPBAR, 1).unwrap_or_else(|e| panic!("{e}"));
+    let gpu = Compositor::open_during(WIDTH, HEIGHT, APPBAR, 1, || ()).0.unwrap_or_else(|e| panic!("{e}"));
     (gpu, layers)
 }
 
@@ -160,7 +160,7 @@ fn a_window_is_covered_when_no_pixel_of_its_client_shows() {
     let [width, height] = SMALL;
     let bar = height - APPBAR as i32;
     DISPLAY.set((width as u32, height as u32));
-    let mut gpu = Compositor::open(width as u32, height as u32, APPBAR, 1).unwrap_or_else(|e| panic!("{e}"));
+    let mut gpu = Compositor::open_during(width as u32, height as u32, APPBAR, 1, || ()).0.unwrap_or_else(|e| panic!("{e}"));
     let mut check = |what: &str, layers: &[Layer], expected: &[u64]| {
         SCENE.set(layers.iter().map(|l| (l.window_id, l.content[2] as u32, l.content[3] as u32)).collect());
         assert_eq!(covered(layers), expected, "{what}");

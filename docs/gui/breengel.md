@@ -917,10 +917,10 @@ architecture only.
 | 3 | `REGISTER` | `Title` (24) | 0 | EINVAL title; ENOENT |
 | 4 | `SET_TITLE` | `Title` (24) | 0 | EINVAL title; ENOENT |
 | 5 | `LIST` | `List` (16) | registered entries visible to the caller under section 17.4 | — |
-| 6 | `ACQUIRE` | `Acquire` (296) | 0 | EINVAL, ETIMEDOUT, EINTR, ENOENT, ENOMEM replay resources, ENODEV unavailable core, EIO replay/render/reset or one-shot late failure |
+| 6 | `ACQUIRE` | `Acquire` (296) | 0 | EINVAL, ETIMEDOUT, EINTR, ENOENT, ENOMEM replay resources, ENODEV unavailable core, EIO replay/render or one-shot late failure, ESTALE buffers a device reset took |
 | 7 | `COMMIT` | `Commit` (304) | 0 | EBUSY double commit; EINVAL buffer or damage; ENOENT; EIO already-failed render; EINTR publication-order wait |
 | 8 | `COMMIT_NO_CHANGE` | `NoChange` (32) | 0 | ENOENT; EINTR pending-publication wait |
-| 9 | `RESIZE` | `Resize` (48) | 0 | EINVAL size; ENOMEM; ENOENT |
+| 9 | `RESIZE` | `Resize` (48) | 0 | EINVAL size; ENOMEM; ENOENT; EINTR, with no `ResizeFailed`; EIO, ESTALE copying the old front |
 | 10 | `READ_EVENTS` | `ReadEvents` (40) | events copied | ETIMEDOUT, EINTR, ENOENT |
 | 11 | `WRITE_EVENTS` | `WriteEvents` (24) | events queued | EINVAL type or length; ENOENT |
 | 12 | `EVENT_FD` | `WinId` (8) | a descriptor; window 0, for the compositor, the scene descriptor (section 19.2) | ENOENT, EMFILE |
@@ -930,7 +930,7 @@ architecture only.
 | 16 | `MAP_TREE` | `MapTree` (24) | 0 | ENOENT |
 | 17 | `CLAIM_COMPOSITOR` | `Claim` (16) | 0 | EBUSY while a claim lives |
 | 18 | `RELEASE_COMPOSITOR` | none (0) | 0 | — |
-| 19 | `COMPOSITE` | `CompositeSubmit` (112) | 0 | EPERM, ENOENT, EINTR, EIO, EAGAIN, ENOMEM, EBUSY, ENODEV, EINVAL, EDQUOT; detailed effects in gpu-abi.md B13 |
+| 19 | `COMPOSITE` | `CompositeSubmit` (112) | 0 | EPERM, ENOENT, EINTR, EIO, EAGAIN, ENOMEM, EBUSY, ENODEV, EINVAL, EDQUOT; ESTALE; detailed effects in gpu-abi.md B13 |
 | 20 | `COMPOSITE_RECORD` | `RecordQuery` (24) | 0 | ENOENT serial no longer kept; EINVAL short length |
 | 21 | retired `MAP_COMPOSITOR_TEXTURE` | `MapTree` (24) | ENOSYS | after size validation |
 | 22 | `SCANOUT_READBACK` | `Readback` (48) | 0 | EPERM, EINVAL, ENOMEM, ENODEV, EINTR, EAGAIN pending composition, EIO reason 1–12 |
@@ -940,7 +940,7 @@ architecture only.
 | 26 | `RELEASE_REMNANT` | `WinId` (8) | 0 | ENOENT |
 | 27 | `GIVE_DISPLAY` | `Give` (8) | 0 | EPERM, EINVAL, ESRCH, EBUSY, ENODEV, ENOMEM, EINTR, EIO; core custody rules in section 18 |
 | 28 | `READ_META` | `MetaQuery` (24) | 0 | ENOENT |
-| 29 | `COMPOSITE_SNAPSHOT` | `SceneSnapshot` (96) | 0 | EPERM, EINVAL, EBUSY, EAGAIN pending render, ENOMEM, ENODEV, EIO |
+| 29 | `COMPOSITE_SNAPSHOT` | `SceneSnapshot` (96) | 0 | EPERM, EINVAL, EBUSY, EAGAIN pending render, ENOMEM, ENODEV, EIO, ESTALE lost context |
 | 32 | `HIT_TEST` | `HitTest` (32) | 0 | EPERM, EINVAL flags or reserved |
 | 33 | `MAP_TREE_READERS` | `MapTree` (24) | 0 | owner only; EPERM, ENOENT, ENOMEM, EFAULT |
 | 34 | `CAPTURE_TREE` | `Capture` (56) | 0 | EINVAL missing or short tree destination; ENOENT; EINTR pending-publication wait; EIO failed pending publication |
@@ -1163,8 +1163,13 @@ A CAPTURE begun while a candidate is pending waits killably for that render deci
   device work they submit. With two buffers ACQUIRE may wait for one admitted composite and capture;
   it never returns an in-use buffer, adds a third, or falls back to a CPU copy. Timeout zero with no
   free buffer is ETIMEDOUT. The complete ACQUIRE errors are EINVAL, EFAULT, EPERM, ENOENT,
-  ETIMEDOUT, EINTR, ENOMEM (replay resources), ENODEV (core unavailable), EIO (failed replay,
-  render/reset, or the one-shot late failure). No failure publishes an output buffer.
+  ETIMEDOUT, EINTR, ENOMEM (replay resources), ENODEV (core unavailable), EIO (failed replay or
+  render, or the one-shot late failure), and ESTALE. No failure publishes an output buffer.
+- **Lost graphics.** A replay runs in a context that the kernel makes for the owner. When the watchdog
+  gives that context up, the `ACQUIRE` returns EIO, and the next one replays in a new context. After a
+  device reset the pixels of every buffer are gone: a window that had a front has none, is composed as if
+  it had never committed, and gets a `ResizeRequested` with its own size; its `ACQUIRE` returns ESTALE
+  until `RESIZE` has made new buffers (`docs/gui/gpu-abi.md`, "A lost context").
 - **Remnants.** A root process registered with `HOLD_EVIDENCE` as a window's evidence holder keeps, when the
   owner exits or crashes, the window's last front and tree page as a read-only remnant: outside the dead
   owner's pool, counted against the holder's `RLIMIT_AS`, at most 16 per holder, read with `READ_REMNANT` and

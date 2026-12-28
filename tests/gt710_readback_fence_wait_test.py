@@ -45,24 +45,18 @@ class ReadbackFenceWait(unittest.TestCase):
     def test_window_replay_completes_without_a_tick_handoff(self):
         source = (ROOT / 'kernel/src/gpu/window_targets.rs').read_text()
         execute = item(source, '    fn execute_taken(')
-        if 'let mut send =' in execute:
-            send = execute.split('let mut send =', 1)[1].split('match chunks', 1)[0]
-            if 'replay_request(' not in send:
-                self.assertIn('exec_req(', send)
-                self.run_receipt_wait('false')
-                return
-            replay = item(source, 'fn replay_request(')
-        else:
-            replay = item(execute, 'for (request, serial, fence) in requests {')
-            self.assertIn('send_sync(serial, request,', replay)
-        policy = re.search(r'await_sync_traced\(serial,\s*#\[cfg\(target_arch = "x86_64"\)\] None,\s*#\[cfg\(target_arch = "x86_64"\)\] (true|false)', replay)
+        replay = item(execute, 'for (request, serial, fence) in requests {')
+        self.assertIn('send_sync(serial, request,', replay)
+        self.assertIn('await_replay(serial)', replay)
+        wait = item((ROOT / 'kernel/src/gpu/mod.rs').read_text(), 'fn await_replay(')
+        policy = re.search(r'}, #\[cfg\(target_arch = "x86_64"\)\] None,\s*#\[cfg\(target_arch = "x86_64"\)\] (true|false)', wait)
         self.assertIsNotNone(policy, 'run the production replay request wait policy')
         self.run_receipt_wait(policy[1])
 
     def test_window_source_attachment_uses_replay_receipt_wait(self):
         source = (ROOT / 'kernel/src/gpu/window_targets.rs').read_text()
         execute = item(source, '    fn execute(')
-        attachment = execute.split('if let Some(src) = source.filter(', 1)[1].split('wait_for(', 1)[0]
+        attachment = execute.split('dev::ctx_attach(', 1)[1].split('wait_for(', 1)[0]
         self.assertIn('replay_request(', attachment,
                       'source attachment must not hand a preceding native draw to the timer worker')
 
@@ -116,7 +110,7 @@ mod arch {
  }
  // PAUSE
 }
-mod syscall {pub fn check_signals_for_wait()->Option<()>{crate::SIGNAL.with(|s|s.get().then_some(()))}}
+mod syscall {pub mod errno {pub const RESTART_CALL:i32=i32::MAX;} pub fn check_signals_for_wait()->Option<()>{crate::SIGNAL.with(|s|s.get().then_some(()))}}
 mod time {pub fn get_ticks()->u64{crate::now_ns()/5_000_000}}
 mod gk208 {pub mod timing {
  pub struct Readback;

@@ -235,11 +235,7 @@ impl Compositor {
     /// Open the GPU core for a `width` x `height` screen: a context, the scene target and two
     /// scanout targets, each cleared by a completed GPU clear, and the desktop and background
     /// targets, which the caller draws. The pointer is drawn at `scale` pixels per bitmap cell.
-    pub fn open(width: u32, height: u32, appbar_height: u32, scale: u32) -> Result<Self, String> {
-        Self::open_during(width, height, appbar_height, scale, || ()).0
-    }
-
-    /// Allocate context-independent targets while the caller's renderer claim is pending.
+    /// The context-independent targets are allocated while the caller's renderer claim is pending.
     /// Only after `ready` returns may CONTEXT_CREATE consume the reserved renderer.
     pub fn open_during<T>(width: u32, height: u32, appbar_height: u32, scale: u32,
         ready: impl FnOnce() -> T,
@@ -247,15 +243,20 @@ impl Compositor {
         let allocated = Self::allocate(width, height, appbar_height, scale);
         let ready = ready();
         let opened = allocated.and_then(|mut c| {
-            libuitest::startup::mark("context-begin");
-            c.context = gpu::context_create_for(super::render_requirements::SCENE_PIPELINES)
-                .map_err(|e| format!("context: errno {}", -e))?;
-            libuitest::startup::mark("context-ready");
-            c.clear_targets()?;
-            c.paint_atlas()?;
+            c.make_context()?;
             Ok(c)
         });
         (opened, ready)
+    }
+
+    /// A context, and in it the first drawing on the targets.
+    fn make_context(&mut self) -> Result<(), String> {
+        libuitest::startup::mark("context-begin");
+        self.context = gpu::context_create_for(super::render_requirements::SCENE_PIPELINES)
+            .map_err(|e| format!("context: errno {}", -e))?;
+        libuitest::startup::mark("context-ready");
+        self.clear_targets()?;
+        self.paint_atlas()
     }
 
     fn allocate(width: u32, height: u32, appbar_height: u32, scale: u32) -> Result<Self, String> {
@@ -372,10 +373,21 @@ impl Compositor {
     }
 
     /// Replace the context and its targets after a failed frame (a quarantined context or
-    /// a device reset). The caller draws the background and the desktop again.
+    /// a device reset). The caller draws the background and the desktop again. Each goes before
+    /// the one that replaces it is made: two whole sets, with the copies that the contexts keep,
+    /// are more than a process may have on a large screen, and no later try would fit either.
     pub fn reopen(&mut self) -> Result<(), String> {
-        let appbar = self.height - self.appbar_top as u32;
-        *self = Self::open(self.width, self.height, appbar, self.scale as u32)?;
+        self.destroy_targets();
+        if self.context != 0 { gpu::context_destroy(core::mem::take(&mut self.context)); }
+        wait_for_admission()?;
+        for surface in [&mut self.desktop, &mut self.background] {
+            *surface = Surface::new(self.width as usize, self.height as usize, Format::BGRX)
+                .map_err(|e| format!("desktop targets: {e:?}"))?;
+        }
+        self.make_targets()?;
+        self.make_context()?;
+        (self.last_serial, self.last_timing, self.label) = (0, super::pace::Timing::default(), None);
+        self.sampled.clear();
         Ok(())
     }
 

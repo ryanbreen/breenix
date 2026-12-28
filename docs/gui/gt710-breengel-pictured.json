@@ -118,6 +118,7 @@
     "windows/capture-across-destroy",
     "windows/remnant-on-death",
     "windows/raw-client",
+    "windows/lost-frame",
     "windows/commit-waits-render",
     "isolation/list-by-user",
     "isolation/other-commit",

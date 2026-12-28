@@ -66,7 +66,7 @@ impl Kept {
         Kept { target: 0, width: 0, height: 0, segments: Vec::new(), sent: Vec::new() }
     }
 
-    /// Send the kept draws on `context`. Returns whether the core no longer runs it (EIO).
+    /// Send the kept draws on `context`. Returns whether the core no longer runs it (`lost`).
     fn send(&mut self, context: &mut Context) -> bool {
         let segments = core::mem::take(&mut self.segments);
         if segments.is_empty() { return false; }
@@ -85,8 +85,38 @@ impl Kept {
         let sent = &mut self.sent[at];
         sent.fence = last.or(sent.fence);
         sent.error = sent.error.or(result.err());
-        result == Err(-libbreenix::gpu::abi::errno::EIO)
+        result.is_err_and(lost)
     }
+}
+
+/// Whether `error` says that the context is of no more use: it is gone (ESTALE), or what it did
+/// failed on the device (EIO).
+pub(crate) fn lost(error: i64) -> bool {
+    use libbreenix::gpu::abi::errno::{EIO, ESTALE};
+    error == -ESTALE || error == -EIO
+}
+
+/// The contexts this process has lost and replaced.
+static LOSSES: AtomicU64 = AtomicU64::new(0);
+pub(crate) fn losses() -> u64 { LOSSES.load(Ordering::Relaxed) }
+
+/// Let go of the slot's lost context; the next use of the device makes a new one.
+fn give_up(slot: &mut Option<Device>) {
+    if slot.take().is_some() { LOSSES.fetch_add(1, Ordering::Relaxed); }
+}
+
+/// Wait for `fence` of this process's context. When the context is lost with it, or was
+/// replaced since, that is ESTALE, and the next draw is made in a new one.
+pub(crate) fn wait(fence: Fence) -> Result<(), i64> {
+    use libbreenix::gpu::abi::errno::{EINVAL, ESTALE};
+    let error = match fence.wait(u64::MAX) {
+        Ok(()) => return Ok(()),
+        Err(error) => error,
+    };
+    let (_held, slot, _) = hold()?;
+    let here = slot.as_ref().is_some_and(|device| device.context.handle() == fence.context());
+    if here && lost(error) { give_up(slot); }
+    Err(if !here && error == -EINVAL { -ESTALE } else { error })
 }
 
 /// When a use of the device sends the kept draws first.
@@ -109,7 +139,7 @@ pub(crate) fn pid() -> u64 {
 }
 
 /// Run `f` with this process's device, creating its context on first use (or first use
-/// after `fork`). A context that the core no longer runs (EIO) is replaced on the next call.
+/// after `fork`). A context that the core no longer runs (`lost`) is replaced on the next call.
 pub(crate) fn with<R>(f: impl FnOnce(&mut Device) -> Result<R, i64>) -> Result<R, i64> {
     with_requirements(None, f)
 }
@@ -166,7 +196,7 @@ fn run<R>(requirements: Option<u32>, order: Order,
         Order::Aside => false,
     };
     if first && slot.as_mut().is_some_and(|device| kept.send(&mut device.context)) {
-        *slot = None;
+        give_up(slot);
         make(slot)?;
     }
     let device = slot.as_mut().expect("device made above");
@@ -174,9 +204,7 @@ fn run<R>(requirements: Option<u32>, order: Order,
         return Err(-libbreenix::gpu::abi::errno::EINVAL);
     }
     let result = f(device, kept);
-    if result.as_ref().err() == Some(&-libbreenix::gpu::abi::errno::EIO) {
-        *slot = None;
-    }
+    if result.as_ref().err().is_some_and(|&error| lost(error)) { give_up(slot); }
     result
 }
 
@@ -195,7 +223,7 @@ pub(crate) fn keep(target: u64, width: u32, height: u32, clip: [i32; 4],
         kept.segments.push(context.commands()[start..].to_vec());
         context.discard();
         if kept.segments.len() >= KEPT_DRAWS && kept.send(context) {
-            return Err(-libbreenix::gpu::abi::errno::EIO);
+            return Err(-libbreenix::gpu::abi::errno::ESTALE);
         }
         Ok(())
     })
@@ -216,7 +244,7 @@ pub(crate) fn finish(target: u64) -> (Option<Fence>, Option<i64>) {
 /// Send any kept draws: the caller is about to destroy a resource they may sample.
 pub(crate) fn settle() {
     let Ok((_held, slot, kept)) = hold() else { return };
-    if slot.as_mut().is_some_and(|device| kept.send(&mut device.context)) { *slot = None; }
+    if slot.as_mut().is_some_and(|device| kept.send(&mut device.context)) { give_up(slot); }
 }
 
 impl Drop for Device {

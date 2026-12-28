@@ -24,7 +24,9 @@ fn accepted_flip_survives_attributed_recovery() {
         let (mut d,s)=device();
         assert!(d.send(gk208::present_request(8000)).is_ok());
         s.borrow_mut().release=1;
+        assert!(!d.flipping());
         assert!(matches!(d.reap(),Reap::Accepted(Tag::Sync(8000))));
+        assert!(d.flipping(),"the watchdog cannot see the kernel's own flip");
         let bad=Tag::Submit{ctx:7,serial:9001,last:true};
         assert!(d.send(Request::undefined_command(bad,7,9001).unwrap()).is_ok());
         mmu_fault(&s,2);
@@ -42,12 +44,14 @@ fn accepted_flip_survives_attributed_recovery() {
             "GR recovery retired the independent accepted display flip as reset");
         assert!(matches!(d.reap(),Reap::Empty),"display completion needs its own latch");
         assert_eq!(d.outstanding(),1);
+        assert!(d.flipping());
         s.borrow_mut().display_latched=true;
         let Reap::Done(done)=d.reap() else {panic!("accepted flip lost after GR recovery")};
         assert_eq!((done.tag,done.fence,done.native_fence,done.echoed),
             (Tag::Sync(8000),Some(8000),Some(1),1));
         assert_eq!(done.answer,gpu_abi::gk208::SUCCESS);
         assert!(done.fenced);
+        assert!(!d.flipping());
         assert_eq!(d.outstanding(),0);
         assert_eq!(s.borrow().events.iter().filter(|&&e|e=="display-update").count(),1,
             "recovery must not replay a display update");

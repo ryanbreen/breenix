@@ -6,7 +6,7 @@ extern crate self as libgfx;
 
 use std::cell::RefCell;
 
-pub use breengel::{clock, font, timer, tree};
+pub use breengel::{clock, font, pace, timer, tree};
 use input::abi::derived_serial;
 pub use real_breenix::{errno, error, input, time};
 pub use real_gfx::ttf_font;

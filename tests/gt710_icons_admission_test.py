@@ -35,7 +35,7 @@ use rows::Rows;
 const SPIN_POLL_NS:u64=1_000_000;
 const SPIN_POLL_PAUSE:u32=1;
 const EXAMINE_NS:u64=250_000_000;
-const EINVAL:i64=-22; const EIO:i64=-5; const EINTR:i64=-4; const ENOMEM:i64=-12;
+const EINVAL:i64=-22; const ESTALE:i64=-116; const EINTR:i64=-4; const ENOMEM:i64=-12;
 static EVENTS:AtomicU64=AtomicU64::new(0);
 static REAPER:AtomicU64=AtomicU64::new(1);
 static SENT:AtomicU64=AtomicU64::new(0);
@@ -55,7 +55,7 @@ mod task { pub mod park {
  pub fn braked_for_prepared_wait()->Option<Braked>{None}
  pub fn with_baseline_released<R>(f:impl FnOnce()->R)->R{f()}
 }}
-mod syscall {pub fn check_signals_for_wait()->Option<()>{None}}
+mod syscall {pub mod errno {pub const RESTART_CALL:i32=i32::MAX;} pub fn check_signals_for_wait()->Option<()>{None}}
 mod time {pub fn get_ticks()->u64{crate::now_ns()/5_000_000}}
 mod gk208 {pub mod timing {
  pub struct Readback;
@@ -124,6 +124,7 @@ fn admit()->Result<(Arc<window_targets::Writer>,bool),i64>{
 }
 struct Answer{fence:u64}
 mod gpu {
+ pub fn uninterrupted(mut call:impl FnMut()->i64)->i64 {call()}
  pub fn submit(handle:u64,words:&[u32])->(i64,crate::Answer){
   assert_eq!(handle,1);assert!(!words.is_empty());
   crate::CALLS.with(|c|c.set(c.get()+1));

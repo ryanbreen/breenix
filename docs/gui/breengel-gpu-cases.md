@@ -429,6 +429,7 @@ source/runner integrity only; this contract-only PR has no boot or GPU acceptanc
 | `windows/raw-client` | kept | unchanged | gpu.md 2.2 windows Keep row |
 | `windows/every-target` | changed | gpu-window | gpu.md 2.2 windows GPU-only row |
 | `windows/commit-waits-render` | added | gpu-window | gpu.md 2.2 New GPU-only row; COMMIT publication waits for successful GPU rendering. |
+| `windows/lost-frame` | added | gpu-window | Issue #4601: a Breengel window recovers from a lost drawing and from a lost replay. |
 | `isolation/other-register` | kept | unchanged | gpu.md 2.2 isolation Keep row |
 | `isolation/other-commit` | kept | unchanged | gpu.md 2.2 isolation Keep row |
 | `isolation/other-position` | kept | unchanged | gpu.md 2.2 isolation Keep row |
