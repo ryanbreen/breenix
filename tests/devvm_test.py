@@ -422,6 +422,8 @@ class DevVmTest(unittest.TestCase):
         others = 'root:other-secret:::::::\nvisitor2:third-secret:::::::\n'
         for name, files, expected in (
                 ('chosen', dict(live=others + chosen + '\n'), chosen),
+                # An old init left the site's line there at each boot.
+                ('stale', dict(live=others + chosen + '\n', staged=site + '\n'), chosen),
                 # An upgraded disk that has not booted yet holds the password there.
                 ('waiting', dict(live=others, staged=chosen + '\n'), chosen),
                 ('locked', dict(live=others + 'visitor:!:20800::::::\n'), 'visitor:!:20800::::::'),

@@ -210,8 +210,10 @@ def stage_host_key(image):
 def password_entry(image, user, environment):
     """The account's shadow line on the system disk of a stopped VM, for its next system disk.
 
-    It is the line that waits for the next boot, or else the one that the machine has. None if there is
-    neither. The line is a secret: no message, file, or report here shows it."""
+    It is the line that the machine has, or else the one that waits for its first boot. None if there is
+    neither. The account comes with the first boot, so a machine that has its line has booted, and the
+    waiting line is then the site's: until f991c2ebb903, init left it there after it had used it.
+    The line is a secret: no message, file, or report here shows it."""
     crate = ROOT / 'tools/breenfs'
     subprocess.run(['cargo', 'build', '--quiet', '--release', '--locked', '--manifest-path', crate / 'Cargo.toml',
                     '--bin', 'breenfs-extract'], check=True, env=environment)
@@ -223,7 +225,7 @@ def password_entry(image, user, environment):
                              f'{result.stderr.decode(errors="replace").strip()}')
         return result.stdout.decode()
 
-    for path in (STAGED_SHADOW, '/etc/shadow'):
+    for path in ('/etc/shadow', STAGED_SHADOW):
         # Each line of ls is a kind and the path in hexadecimal.
         listed = [line.split('\t')[1] for line in extract('ls', str(Path(path).parent)).splitlines()]
         if path.encode().hex() not in listed:
