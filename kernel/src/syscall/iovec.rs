@@ -365,3 +365,7 @@ pub fn sys_readv(fd: u64, iov_ptr: u64, iovcnt: u64) -> SyscallResult {
     }
     SyscallResult::Ok(total)
 }
+
+crate::syscall::plain_data::plain_data! {
+    IoVec { iov_base, iov_len }
+}

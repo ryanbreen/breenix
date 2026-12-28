@@ -424,6 +424,8 @@ pub mod ipc {
 pub mod syscall {
     #[path = "../../../kernel/src/syscall/epoll.rs"]
     pub mod epoll;
+    #[path = "../../../kernel/src/syscall/plain_data.rs"]
+    pub mod plain_data;
     #[allow(dead_code)]
     #[path = "../../../kernel/src/syscall/staging.rs"]
     pub mod staging;

@@ -2494,3 +2494,27 @@ pub fn sys_sigtimedwait(set_ptr: u64, info_ptr: u64, timeout_ptr: u64, size: u64
     finish_signal_wait(tid);
     result
 }
+
+crate::syscall::plain_data::plain_data! {
+    crate::signal::LinuxSigInfo { 0 }
+    SignalAction { handler, flags, restorer, mask }
+    crate::signal::types::StackT { ss_sp, ss_flags, _pad, ss_size }
+    crate::signal::types::Timeval { tv_sec, tv_usec }
+    crate::signal::types::Itimerval { it_interval, it_value }
+}
+#[cfg(target_arch = "x86_64")]
+crate::syscall::plain_data::plain_data! {
+    crate::signal::types::SignalFrame { return_address, uc, info }
+    crate::signal::types::UContext { uc_flags, uc_link, uc_stack, uc_mcontext, uc_sigmask }
+    crate::signal::types::SigContext {
+        r8, r9, r10, r11, r12, r13, r14, r15, rdi, rsi, rbp, rbx, rdx, rax, rcx, rsp, rip, eflags, cs, gs, fs, ss, err,
+        trapno, oldmask, cr2, fpstate, reserved,
+    }
+}
+#[cfg(target_arch = "aarch64")]
+crate::syscall::plain_data::plain_data! {
+    crate::signal::types::SignalFrame { info, uc, frame_record }
+    crate::signal::types::UContext { uc_flags, uc_link, uc_stack, uc_sigmask, unused, _pad, uc_mcontext }
+    crate::signal::types::SigContext { fault_address, regs, sp, pc, pstate, _pad, reserved }
+    crate::signal::types::SigContextReserved { 0 }
+}

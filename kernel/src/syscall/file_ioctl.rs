@@ -132,3 +132,8 @@ fn freeze(node: &VNode, freeze: bool) -> Result<u64, i32> {
     let result = if freeze { fs.freeze() } else { fs.thaw() };
     result.map(|()| 0).map_err(|error| error.0)
 }
+
+crate::syscall::plain_data::plain_data! {
+    Fiemap { start, length, flags, mapped_extents, extent_count, reserved }
+    FstrimRange { start, len, minlen }
+}

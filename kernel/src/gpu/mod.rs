@@ -3267,11 +3267,18 @@ pub(crate) fn caller() -> Result<u64, i64> {
     }
 }
 
+/// A structure of the GPU interface, whose own trait says that any bytes are one.
+#[repr(transparent)]
+#[derive(Clone, Copy)]
+pub(crate) struct Argument<T>(pub T);
+// SAFETY: `gpu_abi::Plain` promises it of `T`, which `Argument` is laid out as.
+unsafe impl<T: Plain> crate::syscall::plain_data::PlainData for Argument<T> {}
+
 fn read_arg<T: Plain>(arg: u64, len: u64) -> Result<T, i64> {
     if len != core::mem::size_of::<T>() as u64 {
         return Err(EINVAL);
     }
-    crate::syscall::userptr::copy_from_user(arg as *const T).map_err(|_| EFAULT)
+    crate::syscall::userptr::copy_from_user(arg as *const Argument<T>).map(|given| given.0).map_err(|_| EFAULT)
 }
 
 fn write_arg<T: Plain>(arg: u64, value: &T) -> Result<(), i64> {

@@ -4088,3 +4088,8 @@ pub(super) fn write_positional_file(
         }
     }
 }
+
+crate::syscall::plain_data::plain_data! {
+    Flock { l_type, l_whence, l_start, l_len, l_pid }
+    crate::process::limits::Rlimit { soft, hard }
+}

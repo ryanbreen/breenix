@@ -460,6 +460,10 @@ fn get_fd_state(fd: i32) -> Result<(FdKind, bool, bool), u64> {
     fd_state(&process.fd_table, fd as u64)
 }
 
+crate::syscall::plain_data::plain_data! {
+    crate::time::rtc_alarm::WkAlrm { enabled, pending, pad, time }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

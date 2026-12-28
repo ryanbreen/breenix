@@ -129,6 +129,10 @@ pub fn wait_on(q: &WaitQueue, d: &IpcDeadline, cond: impl FnOnce() -> bool) -> W
     }
 }
 
+crate::syscall::plain_data::plain_data! {
+    Timespec { sec, nsec }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

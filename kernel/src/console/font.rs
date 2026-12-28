@@ -309,3 +309,9 @@ fn apply(
     }
     Ok(())
 }
+
+crate::syscall::plain_data::plain_data! {
+    ConsoleFontDesc { charcount, charheight, padding, chardata }
+    UnimapDesc { entry_ct, padding, entries }
+    UnimapInit { advised_hashsize, advised_hashstep, advised_hashlevel }
+}

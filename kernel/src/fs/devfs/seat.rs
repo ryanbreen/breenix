@@ -180,3 +180,7 @@ pub fn group_is_root(group: u64) -> bool {
     })
     .unwrap_or(false)
 }
+
+crate::syscall::plain_data::plain_data! {
+    input_abi::seat::Assign { uid, gid }
+}

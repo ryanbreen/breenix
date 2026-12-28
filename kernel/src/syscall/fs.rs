@@ -5428,3 +5428,7 @@ fn user_statfs(mount: u64, node: u64) -> Result<Statfs, u64> {
     if stat.bsize == 0 || stat.namelen > ufs_abi::NAME_MAX as u64 { return Err(super::errno::EIO as u64); }
     mounted_statfs(usize::try_from(mount).map_err(|_| super::errno::ENOENT as u64)?, stat)
 }
+
+crate::syscall::plain_data::plain_data! {
+    UtimeTimespec { tv_sec, tv_nsec }
+}

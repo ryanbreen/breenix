@@ -434,6 +434,11 @@ pub fn tty_ioctl(tty: &Arc<TtyDevice>, request: u64, arg: u64) -> Result<i32, i3
     }
 }
 
+crate::syscall::plain_data::plain_data! {
+    IoctlTermios { c_iflag, c_oflag, c_cflag, c_lflag, c_line, c_cc }
+    Winsize { ws_row, ws_col, ws_xpixel, ws_ypixel }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

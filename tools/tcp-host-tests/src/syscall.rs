@@ -11,6 +11,9 @@ pub enum SyscallResult {
     Err(u64),
 }
 
+#[path = "../../../kernel/src/syscall/plain_data.rs"]
+pub mod plain_data;
+
 pub mod userptr {
     pub fn read_user_bytes(dst: *mut u8, src: u64, len: usize) -> Result<(), u64> {
         if len != 0 {

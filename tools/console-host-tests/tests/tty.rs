@@ -289,8 +289,11 @@ mod signal {
 }
 
 #[path = "../../../kernel/src/syscall"]
+#[path = "../../../kernel/src/syscall/plain_data.rs"]
+mod plain_data;
 mod syscall {
     pub mod errno;
+    pub use crate::plain_data;
 
     #[derive(Debug, PartialEq, Eq)]
     pub enum SyscallResult {

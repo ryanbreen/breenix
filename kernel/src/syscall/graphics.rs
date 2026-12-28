@@ -413,3 +413,7 @@ fn fbmmap(width_out: u64) -> SyscallResult {
 
     SyscallResult::Ok(start_addr)
 }
+
+crate::syscall::plain_data::plain_data! {
+    FbDrawCmd { op, p1, p2, p3, p4, color }
+}
