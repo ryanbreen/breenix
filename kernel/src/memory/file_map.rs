@@ -1890,8 +1890,8 @@ pub(crate) fn wake_page_daemon() {
     PAGE_DAEMON_NUDGE.raise();
 }
 
-/// How soon the page daemon tries again to relieve a pressure that its last
-/// pass could not.
+/// The least time between two looks of the page daemon while its passes free
+/// nothing.
 const DAEMON_PERIOD_NS: u64 = 200_000_000;
 
 /// Register the page cache's shrinker and start the page daemon, once,
@@ -1979,14 +1979,15 @@ fn page_daemon() {
             pressure_wants,
             |early| {
                 sleeper.lower();
-                let refused = super::frame_allocator::refusals() != reported.seen;
-                if early() || refused {
+                if early() {
                     return;
                 }
-                // Pressure that the last pass could not relieve is the clock's.
-                let pressed = pressure_wants().iter().any(|&want| want != 0);
+                // Pressure that the last pass could not relieve is the clock's, and
+                // refusals in a row are one report.
+                let due = super::frame_allocator::refusals() != reported.seen
+                    || pressure_wants().iter().any(|&want| want != 0);
                 let next = now_ns().saturating_add(DAEMON_PERIOD_NS);
-                sleeper.rest(if pressed { next } else { 0 }, pressed.then_some(next));
+                sleeper.rest(next, due.then_some(next));
             },
             |zones, want| {
                 let freed = page_daemon_pass_in(zones, want).freed;
