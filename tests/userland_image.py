@@ -2,7 +2,6 @@
 from fnmatch import fnmatchcase
 import os
 from pathlib import Path
-import re
 import subprocess
 import sys
 import tempfile
@@ -12,8 +11,6 @@ PROGRAMS = ROOT / 'userspace/programs'
 TABLE = ROOT / 'libs/libbreenix/src/layout.tsv'
 sys.path.insert(0, str(ROOT / 'scripts'))
 from devbox.dev_base import WORKSPACES, metadata, programs
-
-BU = Path('usr/libexec/breenix/bu')
 
 
 def place(name):
@@ -40,7 +37,6 @@ def expected():
         if name == 'init':
             continue  # PID 1 holds this command's library (scripts/userland_programs.py).
         yield place(name)
-    yield 'bu', BU / 'bu'
 
 
 def own_repositories():
@@ -50,11 +46,6 @@ def own_repositories():
         for target in package['targets']:
             if 'bin' in target['kind']:
                 yield place(target['name'])
-
-
-def bu_names():
-    table = (ROOT / 'userland/crates/bu/src/table.rs').read_text()
-    return set(re.findall(r'^    \("([^"]+)", ', table, re.M))
 
 
 def recipe(work, arch):
@@ -98,7 +89,6 @@ def main():
             root = work / 'image'
             (root / 'etc/breenix').mkdir(parents=True)
             recipe(work, arch)
-            (work / 'bu-names.db').write_text('\n'.join(sorted(bu_names())) + '\n')
             subprocess.run(['sh', ROOT / 'scripts/install-layout.sh', root, work, TABLE],
                            env=dict(os.environ, BREENIX_EXT2_OWNERS=str(work / 'owners')), check=True)
             owners = (work / 'owners').read_text(errors='surrogateescape').splitlines()
@@ -117,12 +107,6 @@ def main():
                 failures.append(f'{arch} missing: {" ".join(sorted(missing))}')
             elif not extra:
                 print(arch, 'installed', len(paths))
-            # Guest commands are in the table as well as the portable ones.
-            links = {p.name for p in (root / BU).iterdir() if p.is_symlink() and os.readlink(p) == 'bu'}
-            if links != bu_names():
-                failures.append(f'{arch} bu links differ: {" ".join(sorted(links ^ bu_names()))}')
-            else:
-                print(arch, 'linked', len(links), 'names to bu')
     if failures:
         raise SystemExit('\n'.join(failures))
 

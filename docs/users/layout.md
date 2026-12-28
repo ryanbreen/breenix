@@ -8,13 +8,6 @@ metadata with its directory and file rows. The installer uses the same table
 for generation mount-point modes. Test programs and the `test` and `deep`
 fixtures live under `/usr/libexec/breenix`, including the libc suite's applet links.
 
-The multi-call binary `bu` is installed at `/usr/libexec/breenix/bu/bu` with a
-relative symlink beside it for each command name. The names come from
-Wonderland's own table of commands. The directory is outside the default `PATH`, so a command reaches
-`bu` only by its full path or by a `PATH` that names the directory. It sits
-under `/usr/libexec/breenix` with the other programs that other programs run.
-With symlinks, replacing `bu` updates the linked names at once. Hard links would not.
-
 Each command is one file, in the directory that the table names. Scripts name
 commands by the full paths of Debian, where `/bin` is `/usr/bin`, and `/sbin` is
 `/usr/sbin`. So each name in one directory of a pair has a relative symlink in the

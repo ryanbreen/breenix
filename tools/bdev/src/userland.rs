@@ -516,7 +516,7 @@ pub(super) fn select(
     let mut chosen = candidates(wanted);
     chosen.retain(|path| only.iter().any(|command| is(path, command)));
     // A chosen link needs what it leads to. A link to a chosen program is one more name of it,
-    // whatever that name is: mkfs.ext4 of mkfs-ext4, sh of psh, and each command of bu.
+    // whatever that name is: mkfs.ext4 of mkfs-ext4, and sh of psh.
     loop {
         let before = chosen.len();
         for path in wanted.keys() {
@@ -1600,7 +1600,7 @@ pub(super) fn sources(source: &Path, embeds: bool) -> Result<BTreeMap<String, So
         for package in &metadata.packages {
             let directory = directories.get(package.id.as_str());
             if directory.is_some_and(|path| Path::new(path).starts_with(workspace))
-                && package.installs()?
+                && package.installs()
             {
                 programs.push(package);
             }

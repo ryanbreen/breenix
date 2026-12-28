@@ -1,4 +1,4 @@
-// Breenix's own programs, which Wonderland's crates/bu-versions table leaves out.
+// Breenix's own programs.
 #[rustfmt::skip]
 const COMMANDS: &[Row] = &[
     ("bbench", "bbench", system!(::bbench::main)),

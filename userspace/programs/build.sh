@@ -673,11 +673,6 @@ build_packages() {
         --target-dir "$SCRIPT_DIR/target" --target "$TARGET_JSON" --profile "$profile" "${CARGO_FORMAT[@]}" "${packages[@]}"
 }
 
-# The names bu answers to. scripts/install-layout.sh links each to it.
-bu_names() {
-    sed -n 's/^    ("\([^"]*\)", .*/\1/p' "$PROJECT_ROOT/userland/crates/bu/src/table.rs"
-}
-
 # These programs link crates of Wonderland, so what the lock file says of those can change
 # without a change here. Cargo brings a copy up to date. The outside packages stay as locked.
 mkdir -p "$SCRIPT_DIR/target/lock"
@@ -919,7 +914,6 @@ if [[ ${#NAMED[@]} -gt 0 ]]; then
                 # As STD_BINARIES below has it.
                 [[ "$name" != hello_std_real ]] || installed=hello_world
                 cp "$built/$name" "$STAGE/$installed.elf"
-                [[ "$name" != bu ]] || bu_names > "$STAGE/bu-names.db"
             done
         done <<< "$BUILD_PLAN"
     fi

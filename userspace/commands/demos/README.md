@@ -46,13 +46,10 @@ bcapture (`build/wonderland/tools/bcapture/README.md`), add GNU patch, and build
 
 ```sh
 docker build -t breenix-demos -f userspace/commands/demos/linux.Dockerfile userspace/commands/demos
-CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld cargo build --release \
-  --manifest-path userland/Cargo.toml -p bu --target aarch64-unknown-linux-musl
+sh build/wonderland/scripts/install.sh --target aarch64-unknown-linux-musl --privileged linux-programs
 userspace/commands/demos/linux.py breenix-demos --write
-userspace/commands/demos/linux.py breenix-demos userland/target/aarch64-unknown-linux-musl/release/bu
+userspace/commands/demos/linux.py breenix-demos linux-programs
 ```
 
 The last command runs the 11 cases twice, with the image's tools and with ours first on `PATH`,
 as an ordinary user. It also runs `faults.sh` with each.
-A few commands of ours build only for Breenix, such as `ps` and `free`. The image's versions
-stand in for those on Linux, and the suite on a box runs ours.

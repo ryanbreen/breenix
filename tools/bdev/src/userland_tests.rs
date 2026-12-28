@@ -970,12 +970,7 @@ fn a_program_s_sources_are_what_it_embeds_too_and_an_adapter_is_not_a_program() 
         format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n{rest}")
     };
     let members = |names: &str| format!("[workspace]\nresolver = \"2\"\nmembers = [{names}]\n");
-    write("userland/Cargo.toml", &members(r#""bu", "sys", "cat""#));
-    write(
-        "userland/bu/Cargo.toml",
-        &package("bu", "[[bin]]\nname = \"bu\"\npath = \"src/bin/bu.rs\"\n"),
-    );
-    write("userland/bu/src/bin/bu.rs", "fn main() {}");
+    write("userland/Cargo.toml", &members(r#""sys", "cat""#));
     write("userland/sys/Cargo.toml", &package("sys", ""));
     write(
         "userland/sys/src/lib.rs",
@@ -1000,7 +995,6 @@ fn a_program_s_sources_are_what_it_embeds_too_and_an_adapter_is_not_a_program() 
         .collect();
     let expected = [
         ("btest", "userland/cat/fonts/a userspace/commands/btest"),
-        ("bu", "userland/bu"),
         ("cat", "userland/RELEASE userland/cat userland/sys"),
     ];
     assert_eq!(
@@ -1092,8 +1086,6 @@ fn a_named_command_is_laid_out_as_the_image_has_it() {
     fs::write(at("programs/bracket.elf"), "bracket").unwrap();
     fs::write(at("programs/psh.elf"), "psh").unwrap();
     fs::write(at("programs/mkfs-ext4.elf"), "mkfs-ext4").unwrap();
-    fs::write(at("programs/bu.elf"), "bu").unwrap();
-    fs::write(at("programs/bu-names.db"), "cat\n").unwrap();
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let [root, programs, owners] =
         ["root", "programs", "owners"].map(|name| at(name).display().to_string());
@@ -1130,8 +1122,6 @@ fn a_named_command_is_laid_out_as_the_image_has_it() {
         let all = ["/bin/ash", "/bin/psh", "/bin/sh", "/usr/bin/ash", "/usr/bin/psh", "/usr/bin/sh"];
         assert_eq!(files(name), all);
     }
-    let bu = "/usr/libexec/breenix/bu";
-    assert_eq!(files("bu"), [format!("{bu}/bu"), format!("{bu}/cat")]);
 }
 
 #[test]

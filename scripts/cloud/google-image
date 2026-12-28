@@ -142,7 +142,7 @@ def write_etc(root, name, text, mode):
 def old_names(programs, pages):
     """The links from the names that nginx(8) and certbot(1) have elsewhere to ours, as (path, target).
 
-    These are the links that Wonderland's `bu --install --symlink --original-names` makes, and those of its container's
+    These are the links that Wonderland's `install.sh --original-names` makes, and those of its container's
     manual pages. /bin has the names too, as it has all of /usr/bin."""
     links = []
     for name, ours in (('nginx', 'teapot'), ('certbot', 'waxseal')):

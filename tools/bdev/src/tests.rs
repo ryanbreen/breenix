@@ -485,7 +485,7 @@ fn test_names_the_whole_core_set_in_batches() {
         let names = &[("userland", names.to_vec())];
         let mut output = Vec::new();
         let status =
-            crate::testing::run_btest(&remote, "btest", None, names, None, &receipt, &mut output)
+            crate::testing::run_btest(&remote, "btest", false, names, None, &receipt, &mut output)
                 .unwrap();
         let saved = fs::read(receipt).unwrap();
         // The stream ends with the one summary that was saved.
@@ -521,7 +521,7 @@ fn test_names_the_whole_core_set_in_batches() {
     let error = crate::testing::run_btest(
         &remote,
         "btest",
-        None,
+        false,
         &[("userland", names)],
         None,
         &receipt,
@@ -538,7 +538,7 @@ fn test_keeps_the_summary_and_returns_the_runner_status() {
     let script = files.path().join("ssh");
     fs::write(&script, concat!(
         "#!/bin/sh\nfor request do :; done\n",
-        "case \"$request\" in *\"'/remote/home/bin/btest' 'run' '--links' '/opt/bu' 'yes' '--json'\") ;; *) exit 90;; esac\n",
+        "case \"$request\" in *\"'/remote/home/bin/btest' 'run' '--installed' 'yes' '--json'\") ;; *) exit 90;; esac\n",
         "printf '%s\\n' '{\"kind\":\"case\",\"pkg\":\"yes\",\"id\":\"default-y\",\"status\":\"fail\",\"diff\":\"--- expected.out\\n+++ actual.out\"}'\n",
         "printf '%s\\n' '{\"kind\":\"summary\",\"suites\":[]}'\nexit 7\n",
     )).unwrap();
@@ -555,7 +555,7 @@ fn test_keeps_the_summary_and_returns_the_runner_status() {
     let status = crate::testing::run_btest(
         &remote,
         "/remote/home/bin/btest",
-        Some("/opt/bu"),
+        true,
         &[
             ("userland", vec!["yes".into()]),
             ("userspace/commands", vec![]),

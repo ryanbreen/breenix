@@ -110,7 +110,7 @@ class Disk(unittest.TestCase):
         self.assertIn('[sshd]\ncommand = /usr/sbin/sshd -D\nneeds = entropy\n', image.services(table))
 
     def test_a_sync_leaves_out_the_tests_and_the_servers_etc(self):
-        kept = ['/bin/ls', '/usr/bin/teapot', '/usr/libexec/breenix/bu/true', '/usr/share/doc/breenix']
+        kept = ['/bin/ls', '/usr/bin/teapot', '/usr/libexec/breenix/bracket', '/usr/share/doc/breenix']
         dropped = ['/sbin/suite-files', '/usr/bin/fixtured', '/usr/bin/btest', '/usr/libexec/breenix/dup_test',
                    '/usr/libexec/breenix/test/a', '/usr/share/factory/etc/passwd']
         self.assertEqual([path for path in kept + dropped if image.left_out.left_out(path)], dropped)
