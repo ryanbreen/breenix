@@ -694,8 +694,8 @@ source (`main_aarch64.rs:878-899`), and into `/proc/breenix/kmem` once it exists
 - An ordinary allocation that would take the zone below `min` enters the slow path (section 7.2).
 - Allocations from interrupt context, and from inside reclaim, may use half of `min` (the emergency
   reserve) before failing.
-- A thread that moves pages between memory and swap may use all of `min`, once, after its ordinary attempt was
-  refused (`Ctx::Paging`, docs/devices/swap.md).
+- A thread that moves pages between memory and swap, or commits a BreenFS mount, may use all of `min`, once,
+  after its ordinary attempt was refused (`Ctx::Paging`, docs/devices/swap.md).
 - Crossing `low` sets the zone's pressure flag, which E3's page daemon will wait on. In E1 the slow path
   reads it.
 
@@ -3298,7 +3298,9 @@ The review found refusals that came after a change was published. Each now comes
   follow it; clearing set-ID bits only removes privilege.
 - mmap under MCL_FUTURE returns EAGAIN past RLIMIT_MEMLOCK and ENOMEM when the lock record is
   refused (`prepare_future_mapping`). A failed eager mapping removes its locks through
-  `MemoryLocks::try_remove`, which needs only the interval a removal can split.
+  `MemoryLocks::try_remove`, which needs only the interval a removal can split. Every call that
+  changes the locks also leaves room for the one interval that a growth of the stack can add,
+  or fails: the page fault takes no memory for it.
 - x86 `ProcessPageTable::new` reserves custody and finds the master root before it takes the
   root frame, and returns the root when the PDPT frame is refused.
 - libc `brk` succeeds only when the kernel returns the requested break (`program_break.rs`).

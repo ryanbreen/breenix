@@ -412,7 +412,7 @@ fn covered_bytes(space: &crate::memory::address_space::SpaceMut<'_>, start: u64,
 /// `process`'s RLIMIT_AS and RLIMIT_DATA, given the bytes of the live mappings
 /// it replaces and how many of those are private and writable (`covered`),
 /// which are not charged again.
-fn within_limits(
+pub(super) fn within_limits(
     space: &crate::memory::address_space::SpaceMut<'_>,
     length: u64,
     covered: (u64, u64),

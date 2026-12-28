@@ -52,10 +52,19 @@ A kernel copy that may not sleep gets EFAULT, as it does for an absent page of a
 **Memory for the way.** A page often goes and comes when there is no memory, and
 the way can need some: a loop device's worker looks up blocks of its file. `swapd`,
 a read from swap, and the loop worker while it serves swap run under
-`task::park::Paging`. A request of theirs that is refused is made once more with the
-frames below the zones' `min` mark, which no other request takes, and the heap's
-emergency reserve (`Ctx::Paging`). A read of an ext2 file goes straight into the
-caller's buffer.
+`task::park::Paging`. So does a commit of BreenFS: the loop worker syncs its file
+after each 1 MiB of swap's writes, and with a swap file on BreenFS that sync waits
+for the commit. A commit copies the data that it writes in pieces, and frees each
+once it is written, so it takes at most 2.5 MiB for data, however much any program
+wrote to that filesystem since the last commit. Its metadata stays in memory until
+it is durable, and grows with the number of separate extents and names that
+changed. On the host, 16 MiB written as separate pages of 4 KiB took 2.7 MiB in all.
+A commit whose metadata alone needs more than is set aside still waits for good.
+
+A request of any of these that is refused is made
+once more with the frames below the zones' `min` mark, which no other request takes,
+and the heap's emergency reserve (`Ctx::Paging`). A read of an ext2 file goes
+straight into the caller's buffer.
 
 **When.** The `swapd` kernel thread starts at the first `swapon`. The page daemon
 asks it for frames of the zones that are short when clean file pages were not
@@ -63,7 +72,9 @@ enough, and a fault that finds no frame, for a new page, a copy-on-write copy, o
 a page to read from a file or from swap, waits for one of its passes, at most four
 times in all. So does a fault whose filesystem or disk has no memory for the read
 of a file's page. An open of a file in `/proc` that finds no memory for the text waits
-in the same way. Most other system calls that the kernel has no memory for fail
+in the same way, but no process is ended for it. So a wait in which memory came
+free, which others can have taken, does not count for the first 30 seconds.
+Most other system calls that the kernel has no memory for fail
 with ENOMEM at once, although pages could go to swap. `swapd` goes round the
 address spaces in turn; a process made during a round has its turn in the next. On
 x86-64 a page used since the last pass gets another

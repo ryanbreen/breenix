@@ -388,7 +388,9 @@ impl Default for Braked {
     }
 }
 
-/// The current thread moves pages between memory and swap until this drops.
+/// The current thread moves pages between memory and swap, or does work that
+/// swap can wait for (a commit of the filesystem that holds a swap file),
+/// until this drops.
 /// Its requests for memory may then use what is set aside for that
 /// (`Ctx::Paging`): it runs when there is no other memory, and to end the
 /// shortage. It moves with the thread across a sleep.
@@ -791,9 +793,8 @@ impl ParkHooks for KernelHooks {
         }
     }
 
-    fn republish(&self, tid: u64, deadline_ns: Option<u64>) -> bool {
-        use super::event_queue::Hooks;
-        self.publish_blocked(tid, deadline_ns, 0)
+    fn republish(&self, tid: u64, deadline_ns: Option<u64>, ended: impl Fn() -> bool) -> bool {
+        super::waitqueue::publish_unless(tid, deadline_ns, 0, ended)
     }
 
     fn sleep(&self) {

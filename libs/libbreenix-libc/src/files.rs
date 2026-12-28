@@ -74,8 +74,7 @@ pub extern "C" fn munlockall() -> i32 {
     syscall_result_to_c_int(result as i64)
 }
 
-/// mremap(2). The kernel moves and grows no mapping yet: each call fails with
-/// ENOMEM, and the mapping stays as it is.
+/// mremap(2): shrink, grow, or move a mapping.
 #[cfg_attr(not(test), no_mangle)]
 pub unsafe extern "C" fn mremap(old: *mut c_void, size: usize, new_size: usize, flags: i32, mut args: ...) -> *mut c_void {
     const MREMAP_FIXED: i32 = 2;

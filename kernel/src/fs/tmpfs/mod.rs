@@ -20,7 +20,7 @@ use crate::fs::{
         falloc,
         mount_request::{tmpfs_options, TmpfsOptions},
         DirEnt, DirName, FileSystem, LinkCheck, MappingIo, NewNode, NodeAttrs, NodeKind, NodeTimes, Remove,
-        RenameCheck, RenameMode, SetAttr, StatFs, Timestamp, VNode, WriteAt, WriteError, WriteReq, WriteResult,
+        RenameCheck, RenameMode, SetAttr, StatFs, Timestamp, VNode, WriteAt, WriteBytes, WriteError, WriteReq, WriteResult,
     },
 };
 use crate::memory::file_map::{MapState, RemovedFrom, EVICT_BUDGET};
@@ -568,6 +568,41 @@ impl Tmpfs {
         }
         added.map(|()| ino)
     }
+
+    /// One read of the file from `off` into `parts` in turn.
+    fn read_parts(
+        &self,
+        node: &VNode,
+        off: u64,
+        parts: &mut dyn Iterator<Item = &mut [u8]>,
+        atime: bool,
+    ) -> Result<usize, Errno> {
+        let state = self.state.read();
+        let held = state.held(node)?;
+        let Body::Regular(pages) = &held.body else {
+            return Err(Errno(if held.kind == NodeKind::Directory { EISDIR } else { EINVAL }));
+        };
+        let mut done = 0;
+        for buf in parts {
+            let at = off.saturating_add(done as u64);
+            let length = held.size().saturating_sub(at).min(buf.len() as u64) as usize;
+            pages.read(at, &mut buf[..length]);
+            if node.map.overlay(at, &mut buf[..length]).is_err() {
+                if done == 0 {
+                    return Err(Errno(EIO));
+                }
+                break;
+            }
+            done += length;
+            if length < buf.len() {
+                break;
+            }
+        }
+        if atime && done != 0 && !self.read_only.load(Ordering::Acquire) {
+            held.read_now();
+        }
+        Ok(done)
+    }
 }
 
 pub fn ram_pages() -> u64 {
@@ -910,21 +945,14 @@ impl FileSystem for Tmpfs {
     }
 
     fn read_atime(&self, node: &VNode, off: u64, buf: &mut [u8], atime: bool) -> Result<usize, Errno> {
-        let state = self.state.read();
-        let held = state.held(node)?;
-        let Body::Regular(pages) = &held.body else {
-            return Err(Errno(if held.kind == NodeKind::Directory { EISDIR } else { EINVAL }));
-        };
-        let length = held.size().saturating_sub(off).min(buf.len() as u64) as usize;
-        pages.read(off, &mut buf[..length]);
-        node.map.overlay(off, &mut buf[..length]).map_err(|_| Errno(EIO))?;
-        if atime && length != 0 && !self.read_only.load(Ordering::Acquire) {
-            held.read_now();
-        }
-        Ok(length)
+        self.read_parts(node, off, &mut core::iter::once(buf), atime)
     }
 
-    fn write(&self, node: &VNode, req: WriteReq, buf: &[u8]) -> Result<WriteResult, WriteError> {
+    fn read_pieces(&self, node: &VNode, off: u64, pieces: &mut [Vec<u8>], atime: bool) -> Result<usize, Errno> {
+        self.read_parts(node, off, &mut pieces.iter_mut().map(Vec::as_mut_slice), atime)
+    }
+
+    fn write_from(&self, node: &VNode, req: WriteReq, buf: WriteBytes<'_>) -> Result<WriteResult, WriteError> {
         let mut state = self.change();
         self.writable()?;
         let (held, available) = state.regular(node)?;
@@ -961,7 +989,7 @@ impl FileSystem for Tmpfs {
             }
             (length, None)
         })?;
-        let bytes = &buf[..fits as usize];
+        let bytes = buf.slice(0..fits as usize);
         let prepared = match refused {
             Some(errno) if fits == 0 => Err(errno),
             _ => node.map.prepare_write(offset, bytes.len()).map_err(no_memory),
@@ -1006,7 +1034,7 @@ impl FileSystem for Tmpfs {
             for (low, high) in edges.into_iter().filter(|(low, high)| low < high) {
                 node.map.prepare_write(low, (high - low) as usize).map_err(no_memory)?;
                 state.with_pages(node.ino, |pages| pages.zero(low, high - low))?;
-                node.map.commit_write(low, &[0; PAGE as usize][..(high - low) as usize]);
+                node.map.commit_write(low, [0; PAGE as usize][..(high - low) as usize].into());
             }
             if first < last {
                 state.with_pages(node.ino, |pages| pages.free(first, last))?;

@@ -155,6 +155,19 @@ fn munmap_rejoins_its_first_file_split_when_the_second_is_refused() {
     at(&only("kernel/src/memory/file_map.rs", "rejoin"), "bindings", "file_map::rejoin");
 }
 
+/// A truncation revokes a file's bindings by increasing id and drops the locks
+/// between them. A join gives the pages of the second to the first, whose id it
+/// may have passed, so the joined binding goes to the end under a new id.
+#[test]
+fn a_joined_file_mapping_is_still_ahead_of_a_revocation() {
+    let what = "file_map::rejoin";
+    let rejoin = only("kernel/src/memory/file_map.rs", "rejoin");
+    before(&rejoin, "head.id=next_binding()", "inner.bindings.push(head)", what);
+    before(&rejoin, "inner.bindings.push(head)", "binding.id=joined", what);
+    let revoke = only("kernel/src/memory/file_map.rs", "revoke");
+    at(&revoke, "partition_point(|rec|rec.id<id)", "MapState::revoke");
+}
+
 /// The mapper links each missing table into its parent before it asks for
 /// the next one, so a refusal partway leaves tables linked that no mapping
 /// asked for. map_page_as makes the tables a user page needs before the

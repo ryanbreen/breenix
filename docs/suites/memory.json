@@ -515,6 +515,52 @@
           "title": "Linux ABI: mincore at an address that is not page-aligned fails with EINVAL"
         }
       ]
+    },
+    {
+      "id": "mremap",
+      "title": "mremap",
+      "cases": [
+        {
+          "id": "in-place",
+          "title": "mremap keeps a mapping's address when it shrinks, unmapping its end, and when it grows over free addresses, which read zero; without MREMAP_MAYMOVE, growth into another mapping fails with ENOMEM"
+        },
+        {
+          "id": "move",
+          "title": "With MREMAP_MAYMOVE a mapping, or a part of one, moves with its data, its resident pages, and its protection, to MREMAP_FIXED's address if given, and its old addresses fault"
+        },
+        {
+          "id": "dontunmap",
+          "title": "MREMAP_DONTUNMAP leaves the old mapping: private memory reads zero there, shared memory is in both, and a private file mapping reads its file"
+        },
+        {
+          "id": "fork",
+          "title": "Parent and child each move pages they share since a fork, and see only their own stores"
+        },
+        {
+          "id": "file",
+          "title": "Shared and private file mappings grow and move with their pages, their changes, and their place in the file, and a truncation finds them where they are"
+        },
+        {
+          "id": "shared-memory",
+          "title": "Moved shared memory stays shared, old_size 0 makes a second mapping of it, growth past its end raises SIGBUS, and a segment detaches at its new address"
+        },
+        {
+          "id": "limits",
+          "title": "Locked memory stays locked and resident as it moves and grows, and growth over RLIMIT_AS fails with ENOMEM and over RLIMIT_MEMLOCK with EAGAIN, also after mlockall(MCL_FUTURE)"
+        },
+        {
+          "id": "refusals",
+          "title": "mremap refuses the arguments its page names (EINVAL, EFAULT) and changes neither the mapping nor the target"
+        },
+        {
+          "id": "other-processors",
+          "title": "Once mremap has moved a page, threads on other processors fault at its old address (50 rounds)"
+        },
+        {
+          "id": "random",
+          "title": "After each of 3000 random maps, unmaps, stores, protection changes, forks, resizes, and moves in 64 pages, every page has its own data and nothing else is mapped"
+        }
+      ]
     }
   ]
 }

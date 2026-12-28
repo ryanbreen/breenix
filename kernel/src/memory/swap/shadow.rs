@@ -15,7 +15,7 @@
 //! that reference up.
 
 use super::areas::Entry;
-use alloc::boxed::Box;
+use alloc::{boxed::Box, vec::Vec};
 
 /// Told each entry that is taken out and its page's address; false to stop.
 type Out<'a> = dyn FnMut(u64, Entry) -> bool + 'a;
@@ -58,6 +58,10 @@ impl Spare {
         Ok(unsafe { Box::from_raw(Box::into_raw(chunk).cast()) })
     }
 }
+
+/// Chunks for one `Shadow::shift` to use, taken before it.
+#[derive(Default)]
+pub struct Room(Vec<Box<Chunk>>);
 
 /// A table of one level.
 ///
@@ -232,6 +236,45 @@ impl Shadow {
         let mut found = None;
         self.clear(page, page.saturating_add(1), |entry| found = Some(entry));
         found
+    }
+
+    /// The memory that `shift` of the same range needs.
+    pub fn room_to_shift(&self, start: u64, end: u64, to: u64) -> Result<Room, NoMemory> {
+        let mut room = Room::default();
+        let mut last = None;
+        let mut from = start;
+        while let Some((address, _)) = self.next(from, end) {
+            let new = address - start + to;
+            // A table of each level that the entry before this one is not in.
+            // The root is there, as this space has entries.
+            for shift in [Pages::SHIFT, Table::<Pages>::SHIFT, Table::<Table<Pages>>::SHIFT] {
+                let table = |address: u64| address >> shift >> PLACES.trailing_zeros();
+                if last.is_none_or(|last| table(last) != table(new)) {
+                    room.0.try_reserve(1).map_err(|_| NoMemory)?;
+                    room.0.push(chunk().ok_or(NoMemory)?);
+                }
+            }
+            last = Some(new);
+            // The next entry that is in another table of entries at `to`.
+            from = address + (Table::<Pages>::after(new) - new);
+        }
+        Ok(room)
+    }
+
+    /// Move the entries of `[start, end)` to `to`, where there are none. The
+    /// ranges do not overlap. `room` is `room_to_shift`'s for them.
+    pub fn shift(&mut self, start: u64, end: u64, to: u64, mut room: Room) {
+        let mut spare = Spare::default();
+        let mut from = start;
+        while let Some((address, entry)) = self.next(from, end) {
+            from = address + (1 << PAGE_SHIFT);
+            for empty in spare.0.iter_mut().filter(|spare| spare.is_none()) {
+                *empty = room.0.pop();
+            }
+            self.insert(address - start + to, entry, &mut spare).expect("the room was taken before");
+            // The entry keeps its reference to the slot.
+            self.remove(address);
+        }
     }
 
     /// The first swapped page at or after `from` and before `end`.

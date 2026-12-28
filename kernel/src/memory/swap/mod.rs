@@ -135,11 +135,22 @@ pub(crate) fn share(entry: Entry) -> Result<(), shadow::NoMemory> {
 
 /// Make a system call's request with `attempt`, and again while it is `refused`
 /// for want of memory, after a wait for `swapd` as a fault without a frame makes
-/// it, and as often. The caller holds no lock and may sleep, and a refused
-/// `attempt` has changed nothing.
+/// it. It makes as many in which no memory comes free. Others can have taken what
+/// did, so for 30 seconds those waits do not count. The caller holds no lock and
+/// may sleep, and a refused `attempt` has changed nothing.
 pub(crate) fn again<T>(refused: impl Fn(&T) -> bool, attempt: impl FnMut() -> T) -> T {
+    let freed = || super::oom::freed().map(|(_, seen)| seen);
+    let until = now() + paging::PATIENCE_NS;
     let mut waits = 0;
-    retry::again(refused, || paging::wait_for_memory(&mut waits).is_ok(), attempt)
+    let wait = || {
+        let before = freed();
+        let waited = paging::wait_for_memory(&mut waits);
+        if freed() != before && now() < until {
+            waits = 0;
+        }
+        waited.is_ok()
+    };
+    retry::again(refused, wait, attempt)
 }
 
 /// The forks that failed for a page in swap that the parent is to have back

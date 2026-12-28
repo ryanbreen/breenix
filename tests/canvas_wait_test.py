@@ -162,6 +162,7 @@ mod syscall {
     }
     pub enum SyscallResult { Ok(u64), Err(u64) }
     pub mod signal { pub fn raise_sigpipe() { unreachable!() } }
+    pub mod userptr { pub fn read_user_bytes(_: *mut u8, _: u64, _: usize) -> Result<(), u64> { unreachable!() } }
     pub fn fatal_signal_pending() -> bool { unreachable!() }
     pub fn check_signals_for_restartable_wait() -> Option<i32> { None }
     #[path = "@ROOT@/kernel/src/syscall/blocking_io.rs"]

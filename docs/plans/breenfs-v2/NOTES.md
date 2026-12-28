@@ -903,12 +903,16 @@ that waits for its own chains.
 - `BufferCache::start_uncached` / `finish_uncached` keep `write_uncached`'s admission and its
   removal of stale clean buffers; the write counts as pending until finished.
 - `commit::WriteStream` holds at most `STREAM_CHAINS` (8) tickets, waits for the oldest when
-  full, remembers each run it started (address, staged bytes) so `write_streamed` skips it, and
-  its `Drop` finishes each ticket it still holds. The skip matches address, buffer address and
-  length; that cannot alias a different run, because a transaction hands an address out once
-  (a release is quarantined to PENDING until G+2, design 2.5). `Files::record_placed` collects
-  the addresses `place_extent` places during `drain_dirty`, and the drain starts each one after
-  its `write_checkpoint_filled` returns.
+  full, and its `Drop` finishes each ticket it still holds. `Files::record_placed` collects
+  the addresses `place_extent` places during `drain_dirty`, and `WriteStream::write_placed`
+  writes the runs after each `drain_filled` and frees their staged copies (#2400): a run of
+  `RUN_BYTES` at once where the device starts writes, the others together, joined, when more
+  than `MOST_HELD` (256 KiB) are held. `Files::written` keeps a written run's length, for
+  preparation's checks. So a commit's memory for data does not grow with what was written: 64 MiB in
+  one file took 1.1 MiB of heap on the host, and 65.9 MiB before. Its metadata still grows. A
+  commit that `swapd` waits for has only the memory set aside for swap. The writes that do not
+  wait for publication go to FREE blocks of N, as the started ones did, and the ordering
+  argument above holds for them.
 - Simulator: `Disk::start_write` books the device asynchronously from the submission time (the
   caller pays the copy at `GUEST_MEMCPY_NS_PER_MIB`) and the crash track records the write at
   submission, so a crash cut can fall between a started write and its completion.
@@ -1208,9 +1212,9 @@ Measurements in `rig-check-15.md`. Lane `fs/breenfs-seq-write-20261209`.
   allocator), the data FLUSH (64 ms, the device's, with stalls of 364-384 ms in 3 of 13
   samples) and preparation's data check (70.7 ms), a second CRC32C pass over each data byte.
 - **Fix** (65ffd3ca9). Preparation skips the byte pass for a run the drain's `WriteStream`
-  started from exactly those bytes: the drain computed its CRCs from them and copied them to
+  wrote: the drain computed its CRCs from them and copied them to
   the device in the same hold. Each run's REF kind, generation and length are still checked,
-  and a run the stream did not start is still checksummed. Host test
+  and a run the stream did not write is still checksummed. Host test
   `a_checkpoint_checksums_each_started_data_block_once` (4 MiB checksummed once; 8 MiB before).
 - **Result.** Publication 318 -> 262 ms per GiB, CRC32C 115 -> 46 ms, dirty wait 93 -> 58 ms.
   Paired, 6 pairs: sequential-write 1.108 [0.995, 1.148] -> 0.918 [0.799, 0.939], moved down;
