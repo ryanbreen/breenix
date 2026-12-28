@@ -15,7 +15,7 @@ use super::{
     PORT_CHANGES, REPLUG, SECOND, STATE, STATE_READY,
 };
 use crate::drivers::hid_boot::{interface, report};
-use alloc::vec::Vec;
+use alloc::{collections::VecDeque, vec::Vec};
 use core::sync::atomic::{fence, Ordering};
 
 /// Interrupt-IN errors in a row after which the keyboard is torn down.
@@ -71,7 +71,9 @@ impl Controller {
             }
         }
         for index in 0..self.devices.len() {
-            self.publish_device(index)?;
+            if let Err(error) = self.publish_device(index) {
+                log::error!("[usb] port {}: {error}", self.devices[index].port);
+            }
         }
         STATE.store(STATE_READY, Ordering::Release);
         loop {
@@ -198,10 +200,13 @@ impl Controller {
         )))
     }
 
+    /// One port's change, the devices that left, and the waiting input.
+    /// `next_deadline` brings the worker back at once for the ports that wait.
     pub(super) fn dispatch(&mut self) {
-        while let Some(port) = self.port_events.pop_front() {
-            self.port_changed(port);
-        }
+        recovery::dispatch(self);
+    }
+
+    fn deliver_input(&mut self) {
         let ready = self.completions.len();
         for _ in 0..ready {
             let Some(event) = self.completions.pop_front() else { break };
@@ -615,24 +620,19 @@ impl Controller {
         }
         let status = self.portsc(port);
         self.port_action(port, status & PORT_CHANGES);
-        let connected = status & CCS != 0;
-        if let Some(index) = self.devices.iter().position(|d| d.port == port) {
-            if connected && status & PED != 0 && status & CSC == 0 {
-                return;
-            }
-            let why = if !connected {
-                "disconnected"
-            } else if status & PED == 0 {
-                "port disabled"
-            } else {
-                "reconnected"
-            };
-            self.teardown(index, why);
-        }
+        self.detach_departed(port, status);
         // Only a connect change attaches: our own port resets also post
         // events, and a device whose attach used its resets is not retried.
-        if connected && status & CSC != 0 {
+        if status & CCS != 0 && status & CSC != 0 {
             self.attach(port);
+        }
+    }
+
+    /// Tear down the device on `port` when the port's `status` says that it
+    /// left or was replaced.
+    fn detach_departed(&mut self, port: u8, status: u32) {
+        if let (Some(why), Some(index)) = (departure(status), self.devices.iter().position(|d| d.port == port)) {
+            self.teardown(index, why);
         }
     }
 
@@ -837,6 +837,42 @@ impl Controller {
                 self.attach(port);
             }
         }
+    }
+}
+
+/// Why the device that was attached on a port is not there any more, by the
+/// port's PORTSC. None while it is.
+fn departure(status: u32) -> Option<&'static str> {
+    if status & CCS == 0 {
+        Some("disconnected")
+    } else if status & PED == 0 {
+        Some("port disabled")
+    } else if status & CSC != 0 {
+        Some("reconnected")
+    } else {
+        None
+    }
+}
+
+impl recovery::Events for Controller {
+    fn next_port(&mut self) -> Option<u8> {
+        self.port_events.pop_front()
+    }
+    fn waiting(&self) -> &VecDeque<u8> {
+        &self.port_events
+    }
+    fn departed(&self, port: u8) -> bool {
+        self.devices.iter().any(|d| d.port == port) && departure(self.portsc(port)).is_some()
+    }
+    /// The change bits stay latched for `port_changed`, which attaches by them.
+    fn detach(&mut self, port: u8) {
+        self.detach_departed(port, self.portsc(port));
+    }
+    fn port_changed(&mut self, port: u8) {
+        Controller::port_changed(self, port);
+    }
+    fn deliver_input(&mut self) {
+        Controller::deliver_input(self);
     }
 }
 

@@ -620,12 +620,6 @@ pub struct Process {
     /// those rows, or releases it once it is the last (#1321).
     pub address_space_release_deferred: bool,
 
-    /// The exit status of a fatal signal's default action whose deferred exit
-    /// (`defer_fault_exit`) could not be queued: the per-CPU ring was full and
-    /// the overflow list could not grow. The deferred-exit drain finds the
-    /// row by this and ends its thread group as a queued exit would.
-    pub unqueued_fatal_exit: Option<i32>,
-
     /// This row leads a thread group whose last row has ended, and its parent
     /// has been told (`ProcessManager::group_exited`): it is told once.
     pub group_exit_reported: bool,
@@ -761,7 +755,6 @@ impl Process {
             job: JobControl::default(),
             has_exec: false,
             address_space_release_deferred: false,
-            unqueued_fatal_exit: None,
             group_exit_reported: false,
             adopted: Adopted::Settled,
         })

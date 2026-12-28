@@ -212,7 +212,7 @@ pub(crate) fn handle_el0_syscall(frame: &mut Aarch64ExceptionFrame) {
                 crate::syscall::SyscallResult::Ok(_) => {
                     crate::task::thread::syscall_return_braked(class);
                     drop(custody);
-                    check_and_deliver_signals_aarch64(frame);
+                    deliver_on_syscall_return(frame);
                     Aarch64PerCpu::preemption_release();
                     return;
                 }
@@ -303,7 +303,7 @@ pub(crate) fn handle_el0_syscall(frame: &mut Aarch64ExceptionFrame) {
     // Check for pending signals before returning to userspace. User CPU time
     // starts only at the reschedule check that follows, the last work before
     // the ERET (`check_need_resched_and_switch_arm64`).
-    check_and_deliver_signals_aarch64(frame);
+    deliver_on_syscall_return(frame);
 
     // Trace: about to return from syscall handler to assembly (will ERET)
     super::trace::trace_exec(b'D');
@@ -338,7 +338,7 @@ fn refused_at_entry(thread: &crate::signal::ThreadSignals, frame: &mut Aarch64Ex
     trace_entry(number);
     trace_exit(value as i64);
     frame.set_return_value(value);
-    check_and_deliver_signals_aarch64(frame);
+    deliver_on_syscall_return(frame);
     Aarch64PerCpu::preemption_release();
     true
 }
@@ -366,8 +366,9 @@ pub extern "C" fn trace_eret_to_el0(_elr: u64, _spsr: u64) {
 /// (`signal::user_work`, E2.9). Task context: it may wait for
 /// PROCESS_MANAGER, and the frame write may fault and sleep.
 ///
-/// `Abandon` when the thread must not run EL0 code again; a reschedule is
-/// then pending.
+/// `Abandon` when the thread must not run EL0 code again. The caller keeps it
+/// in the kernel: the switch decision before the return can be put off, when
+/// another CPU holds this one's queue, and would let it run on.
 pub(crate) fn check_and_deliver_signals_aarch64(frame: &mut Aarch64ExceptionFrame) -> crate::signal::user_work::WorkEnd {
     // A stop holds the thread, outside PM, until SIGCONT; what is pending then
     // is checked again, in this loop rather than by recursion.
@@ -379,6 +380,14 @@ pub(crate) fn check_and_deliver_signals_aarch64(frame: &mut Aarch64ExceptionFram
         crate::signal::user_work::WorkEnd::Abandon
     } else {
         crate::signal::user_work::WorkEnd::Return
+    }
+}
+
+/// The syscall return's delivery. Does not return for a thread that must not
+/// run EL0 code again.
+fn deliver_on_syscall_return(frame: &mut Aarch64ExceptionFrame) {
+    if check_and_deliver_signals_aarch64(frame) == crate::signal::user_work::WorkEnd::Abandon {
+        crate::signal::delivery::abandon_syscall_return();
     }
 }
 

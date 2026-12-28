@@ -317,6 +317,18 @@ pub fn kthread_unpark(handle: &KthreadHandle) {
     scheduler::set_resched_wanted();
 }
 
+/// `kthread_unpark` from a caller that may hold a scheduler lock, or that has
+/// interrupted one that does. The wake goes through the thread's wake inbox
+/// (`scheduler::publish_thread_wake`), which is applied under the scheduler
+/// lock that `kthread_park_if` takes for its last look at `parked`: before that
+/// look, the thread reads the cleared flag and stays awake; after it, the wake
+/// finds the thread blocked.
+#[cfg(target_arch = "aarch64")]
+pub fn kthread_unpark_lock_free(handle: &KthreadHandle) {
+    handle.inner.parked.store(false, Ordering::Release);
+    scheduler::publish_thread_wake(handle.inner.tid);
+}
+
 /// Test-only, non-blocking probe of whether a kthread has exited.
 ///
 /// Boot-test coordinators (which run synchronously on CPU 0) use this to bound

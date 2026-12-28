@@ -151,7 +151,7 @@ pub fn commit_planned_frame_waiting(plan: &FramePlan) -> bool {
 /// so the process dies as a bad user-stack access, through the deferred
 /// SIGSEGV exit a kernel-mode user fault takes. No PROCESS_MANAGER needed.
 pub fn planned_frame_fault(plan: &FramePlan) -> SignalDeliveryResult {
-    let _ = crate::task::process_task::defer_fault_sigsegv_exit(plan.thread_id);
+    crate::task::process_task::defer_fault_sigsegv_exit(plan.thread_id);
     crate::task::scheduler::terminate_thread(plan.thread_id);
     SignalDeliveryResult::FrameFault
 }
@@ -379,10 +379,7 @@ fn deliver_default_action(process: &mut Process, sig: u32) -> DeliverResult {
             // only after the worker releases cwd/root and takes custody of
             // descriptors and mappings. Reaping hides it from the worker.
             crate::task::scheduler::terminate_thread(thread_id);
-            if !crate::task::process_task::defer_fault_exit(thread_id, exit_code) {
-                process.unqueued_fatal_exit = Some(exit_code);
-                crate::task::process_task::note_unqueued_fatal_exit();
-            }
+            crate::task::process_task::defer_fault_exit(thread_id, exit_code);
             return DeliverResult::DeferredExit;
         }
     }

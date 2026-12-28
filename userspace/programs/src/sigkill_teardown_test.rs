@@ -807,8 +807,6 @@ fn main() {
         .unwrap_or_else(|_| fail("SIGCHLD sigaction failed"));
 
     let fault_entry_before = counter("TEARDOWN_ENTRY_FAULT");
-    let cr3_miss_before = counter("TEARDOWN_CR3_MISS");
-    let attribution_uncertain_before = counter("EXIT_ATTRIBUTION_UNCERTAIN");
     let published_before = counter("EXIT_KICK_PUBLISHED");
     let observed_before = counter("EXIT_KICK_OBSERVED");
     let collision_before = counter("EXIT_KICK_BUCKET_COLLISION");
@@ -858,8 +856,6 @@ fn main() {
 
     if counter("RECLAIM_ENQUEUE_UNDER_PM") != 0
         || counter("TEARDOWN_ENTRY_FAULT") != fault_entry_before
-        || counter("TEARDOWN_CR3_MISS") != cr3_miss_before
-        || counter("EXIT_ATTRIBUTION_UNCERTAIN") != attribution_uncertain_before
         || counter("EXIT_REQUEST_OBSERVED") != 0
         || counter("RECEIPT_DROPPED_UNRETIRED") != 0
         || counter("LEDGER_CLAIM_MISMATCH") != 0

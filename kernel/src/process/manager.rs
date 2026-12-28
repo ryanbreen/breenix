@@ -3406,16 +3406,6 @@ impl ProcessManager {
         }
     }
 
-    /// A row whose fatal signal's deferred exit could not be queued
-    /// (`Process::unqueued_fatal_exit`): its thread and exit status, taken
-    /// off the row so the deferred-exit drain carries it out once.
-    pub(crate) fn take_unqueued_fatal_exit(&mut self) -> Option<(u64, i32)> {
-        self.processes.values_mut().find_map(|row| {
-            let tid = row.main_thread.as_ref()?.id;
-            row.unqueued_fatal_exit.take().map(|code| (tid, code))
-        })
-    }
-
 /// A thread group's address space lives as long as any of its rows does
     /// (#1321). `pid` is ending: when another row still runs on its address
     /// space (`AddressSpace::rows`), this row leaves it to them and is left
