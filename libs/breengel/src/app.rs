@@ -47,7 +47,7 @@ use libbui::{InputState, Key, KeyInput, Theme};
 use libgfx::surface::Surface;
 use libgfx::ttf_font::CachedFont;
 
-use crate::event::{buttons, Delivered, Event};
+use crate::event::{buttons, Delivered, Event, Modifiers};
 use crate::window::{Handled, Window};
 
 /// What the runner tells an app. Positions are logical and window-local.
@@ -61,6 +61,9 @@ pub enum UiEvent<'a> {
     Pointer(InputState),
     /// The right button went down here.
     SecondaryPress { x: i32, y: i32 },
+    /// The right button came up here, or the middle one changed, for an app that hands the whole
+    /// mouse on.
+    OtherButton { button: u32, pressed: bool, x: i32, y: i32 },
     /// Wheel steps at `ui.pointer()`: `dy` > 0 scrolls up, `dx` > 0 right.
     Wheel { dx: i32, dy: i32 },
     /// A key, with the text it types. Typed text arrives here, once.
@@ -109,6 +112,7 @@ pub struct Ui {
     scale: u32,
     window: u64,
     pointer: (i32, i32),
+    modifiers: Modifiers,
     held: bool,
     raised: bool,
     now_ms: u64,
@@ -139,6 +143,7 @@ impl Ui {
             scale: scale.max(1),
             window,
             pointer: (-1, -1),
+            modifiers: Default::default(),
             held: false,
             raised: false,
             now_ms: 0,
@@ -169,6 +174,10 @@ impl Ui {
     /// Where the pointer is, or (-1, -1) outside the window.
     pub fn pointer(&self) -> (i32, i32) {
         self.pointer
+    }
+    /// The keys held at the pointer or wheel event being handled.
+    pub fn modifiers(&self) -> Modifiers {
+        self.modifiers
     }
     /// The event's time in UI milliseconds.
     pub fn now_ms(&self) -> u64 {
@@ -387,6 +396,7 @@ impl<'a, A: App> Runner<'a, A> {
         }
         let outside = -(self.ui.scale as i32);
         self.ui.raised = false;
+        self.ui.modifiers = delivered.modifiers;
         match &delivered.event {
             Event::MouseMove { x, y } | Event::PointerEnter { x, y } => self.pointer(*x, *y, self.ui.held),
             Event::PointerLeave { .. } => self.pointer(outside, outside, self.ui.held),
@@ -397,6 +407,10 @@ impl<'a, A: App> Runner<'a, A> {
             Event::MouseButton { button: buttons::RIGHT, pressed: true, x, y } => {
                 let scale = self.ui.scale as i32;
                 self.send(&UiEvent::SecondaryPress { x: x.div_euclid(scale), y: y.div_euclid(scale) })
+            }
+            Event::MouseButton { button, pressed, x, y } => {
+                let scale = self.ui.scale as i32;
+                self.send(&UiEvent::OtherButton { button: *button, pressed: *pressed, x: x.div_euclid(scale), y: y.div_euclid(scale) })
             }
             Event::FocusGained => {
                 self.focused_by = derived_source(serial).map(|(source, _)| source);

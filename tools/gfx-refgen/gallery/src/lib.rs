@@ -26,6 +26,17 @@ pub mod ttf_font {
             fb.pop_clip();
         }
     }
+    /// The same leaning to the right, a row of pixels at a time, where libgfx slants the outline.
+    pub fn draw_cells_slanted(fb: &mut Surface, font: &mut CachedFont, cells: &[CellGlyph], size: f32, cell_w: usize, cell_h: usize) {
+        for cell in cells {
+            for row in 0..cell_h as i32 {
+                let lean = ((cell_h as i32 * 3 / 5 - row) as f32 * 0.2).round() as i32;
+                fb.push_clip(crate::surface::Rect::new(cell.x, cell.y + row, cell_w as i32, 1));
+                draw_char(fb, font, cell.ch, cell.x + lean, cell.y, size, cell.fg);
+                fb.pop_clip();
+            }
+        }
+    }
 }
 
 pub mod surface {

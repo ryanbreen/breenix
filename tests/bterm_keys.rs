@@ -39,4 +39,21 @@ fn typed_text_goes_as_it_is_and_control_letters_as_control_bytes() {
             assert_eq!(keys::encode(&ctrl(text), false), [control]);
         }
     }
+    // The other keys that xterm has a control byte for, and one that it has none for.
+    for (text, byte) in [("2", 0), (" ", 0), ("@", 0), ("3", 0x1b), ("[", 0x1b), ("4", 0x1c), ("\\", 0x1c), ("5", 0x1d), ("]", 0x1d),
+        ("6", 0x1e), ("^", 0x1e), ("7", 0x1f), ("/", 0x1f), ("_", 0x1f), ("8", 0x7f), ("?", 0x7f), (";", b';')] {
+        assert_eq!(keys::encode(&ctrl(text), false), [byte], "Control {text}");
+    }
+}
+
+/// Option puts ESC before what a key sends, and a key that types nothing sends nothing.
+#[test]
+fn option_and_the_editing_keys() {
+    let with = |input: KeyInput<'static>, shift, ctrl, alt| keys::encode(&input.with_modifiers(shift, ctrl, alt, false), false);
+    assert_eq!(with(KeyInput::text("b"), false, false, true), b"\x1bb");
+    assert_eq!(with(KeyInput::text("\u{1}"), false, true, true), b"\x1b\x01");
+    assert_eq!(with(KeyInput::text(""), false, false, true), b"");
+    assert_eq!(with(KeyInput::new(Key::Enter), false, false, true), b"\x1b\r");
+    assert_eq!(with(KeyInput::new(Key::Backspace), false, false, true), b"\x1b\x7f");
+    assert_eq!(with(KeyInput::new(Key::Backspace), false, true, false), b"\x08");
 }

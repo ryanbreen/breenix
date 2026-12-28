@@ -52,7 +52,7 @@ impl App for Notes {
 }
 
 fn event(serial: u64, event: Event) -> Delivered {
-    Delivered { serial, time_ns: 1_000_000, clicks: 0, event }
+    Delivered { serial, time_ns: 1_000_000, clicks: 0, modifiers: Modifiers::default(), event }
 }
 fn key(serial: u64, keycode: u32, text: &str, modifiers: Modifiers) -> Delivered {
     event(serial, Event::KeyPress { ascii: 0, keycode, modifiers, text: text.into(), repeat: false })

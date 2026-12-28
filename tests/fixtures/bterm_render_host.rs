@@ -63,6 +63,9 @@ mod ttf_font {
         pub fn new()->Self{Self{images:Vec::with_capacity(256),misses:0}}
         fn glyph_index(&self,ch:char)->u16{ch as u16}
         fn phase(&self,_:&'static str){}
+        fn slanted(&mut self)->&mut Self{self}
+        pub fn font(&self)->&Self{self}
+        pub fn centered(&self,_:char,_:f32,_:usize)->Option<i32>{Some(0)}
         fn cache_stats(&self)->Stats{Stats{entries:self.images.len(),misses:self.misses}}
         fn run(&mut self,p:&[(u16,i64)],s:i32,out:impl FnMut(Result<(Arc<AtlasGlyph>,i64),Error>)){self.run_mode(p,s,false,out)}
         fn run_mode(&mut self,p:&[(u16,i64)],_:i32,_:bool,mut out:impl FnMut(Result<(Arc<AtlasGlyph>,i64),Error>)){
@@ -77,7 +80,7 @@ mod ttf_font {
     fn visible(_: &Surface,_:&mut CachedFont,g:Vec<u16>,_:i32,_:i32,_:f32)->(Vec<(u16,i64)>,i32){(g.into_iter().enumerate().map(|(i,g)|(g,i as i64*6)).collect(),0)}
     fn draw_text_bytes(_: &mut Surface,_:&mut CachedFont,_:&[u8],_:i32,_:i32,_:f32,_:Color){panic!("unexpected eviction");}
     fn draw_glyphs_subpixel(_: &mut Surface,_:&mut CachedFont,_:Vec<u16>,_:i32,_:i32,_:f32,_:Color)->i32{panic!("grayscale fixture used LCD");}
-    fn draw_char(fb:&mut Surface,font:&mut CachedFont,ch:char,x:i32,y:i32,size:f32,fg:Color)->i32 {
+    pub fn draw_char(fb:&mut Surface,font:&mut CachedFont,ch:char,x:i32,y:i32,size:f32,fg:Color)->i32 {
         let mut bytes=[0;4];let bytes=ch.encode_utf8(&mut bytes).as_bytes();
         draw_runs(fb,font,&[TextRun{bytes,x,y,size,fg,clip:fb.clip_box()}]);0
     }
@@ -138,6 +141,15 @@ fn main(){
     assert_ne!(fb.pixels,expected.pixels,"selection was not painted");
     term.selection.clear();term.dirty=true;draw(&mut term,&mut fb,&mut font);
     let expected=full(&mut term,&mut font);assert_eq!(fb.pixels,expected.pixels,"selection damage survived clearing");
+    // Half a second with nothing that blinks draws nothing, and else only what blinks.
+    term.blink();assert!(!term.dirty,"a terminal at rest is drawn again");
+    term.feed(b"\x1b[?25l\x1b[9;1H\x1b[5mz\x1b[m");draw(&mut term,&mut fb,&mut font);let shown=fb.pixels.clone();
+    for (glyphs,same) in [(0,false),(1,true)]{
+        (fb.glyphs,fb.fills)=(0,0);term.blink();assert!(term.dirty);draw(&mut term,&mut fb,&mut font);
+        assert_eq!((fb.glyphs,fb.fills,fb.pixels==shown),(glyphs,1,same));
+    }
+    term.feed(b"\x1b[9;1H \x1b[?25h");draw(&mut term,&mut fb,&mut font);term.blink();assert!(!term.dirty);
+    let expected=full(&mut term,&mut font);
     fb.pixels.fill(0);term.invalidate();draw(&mut term,&mut fb,&mut font);
     assert_eq!(fb.pixels,expected.pixels,"tab/font invalidation did not repaint retained pixels");
     assert!(allocations<512,"cold terminal frame allocates per cell: {allocations}");
