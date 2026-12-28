@@ -31,24 +31,8 @@ impl Hooks for KernelHooks {
         crate::task::scheduler::current_thread_id()
     }
 
-    /// ARM64 records `queue` in the thread's wait-site record for the lockup
-    /// capture.
-    #[cfg(target_arch = "aarch64")]
     fn publish_blocked(&self, tid: u64, deadline_ns: Option<u64>, queue: usize) -> bool {
-        crate::task::scheduler::with_scheduler(|sched| {
-            sched.block_current_for_io_publish(deadline_ns, queue as u64) == Some(tid)
-        })
-        .unwrap_or(false)
-    }
-
-    /// x86-64 publishes under this CPU's run-queue lock. It keeps no
-    /// wait-site record, so the queue identity has no use here.
-    #[cfg(not(target_arch = "aarch64"))]
-    fn publish_blocked(&self, tid: u64, deadline_ns: Option<u64>, _queue: usize) -> bool {
-        crate::task::scheduler::with_current(|sched| {
-            sched.current_thread_id_inner() == Some(tid) && sched.block_current_for_io_with_timeout(deadline_ns)
-        })
-        .unwrap_or(false)
+        publish_unless(tid, deadline_ns, queue, || false)
     }
 
     fn end_wait(&self, tid: u64) {
@@ -74,6 +58,30 @@ impl Hooks for KernelHooks {
         super::park::arrive_woken(tid);
         crate::task::scheduler::isr_unblock_for_io(tid);
     }
+}
+
+/// Publish the current thread `tid` blocked, unless its wait has `ended`, which
+/// is asked under the lock that a wake takes to look at the thread's state.
+/// ARM64 records `queue` in the thread's wait-site record for the lockup
+/// capture.
+#[cfg(target_arch = "aarch64")]
+pub(super) fn publish_unless(tid: u64, deadline_ns: Option<u64>, queue: usize, ended: impl Fn() -> bool) -> bool {
+    crate::task::scheduler::with_scheduler(|sched| {
+        !ended() && sched.block_current_for_io_publish(deadline_ns, queue as u64) == Some(tid)
+    })
+    .unwrap_or(false)
+}
+
+/// x86-64 publishes under this CPU's run-queue lock. It keeps no
+/// wait-site record, so the queue identity has no use here.
+#[cfg(not(target_arch = "aarch64"))]
+pub(super) fn publish_unless(tid: u64, deadline_ns: Option<u64>, _queue: usize, ended: impl Fn() -> bool) -> bool {
+    crate::task::scheduler::with_current(|sched| {
+        !ended()
+            && sched.current_thread_id_inner() == Some(tid)
+            && sched.block_current_for_io_with_timeout(deadline_ns)
+    })
+    .unwrap_or(false)
 }
 
 /// A queue of threads that wait for one event: an `EventQueue` on the kernel's

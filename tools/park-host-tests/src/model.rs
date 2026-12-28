@@ -53,6 +53,9 @@ pub enum Action {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum At {
     Point(Point),
+    /// As the thread publishes itself outside a queue's lock (`republish`),
+    /// before it has the scheduler's.
+    Republishing,
     /// During the thread's n-th switch out (1-based).
     Asleep(u32),
 }
@@ -315,7 +318,11 @@ impl Hooks for Model {
     }
 
     fn publish_blocked(&self, _tid: u64, deadline_ns: Option<u64>, _queue: usize) -> bool {
-        self.republish(TID, deadline_ns)
+        if self.must_not_sleep.get() {
+            return false;
+        }
+        self.state.set(State::Blocked { deadline_ns });
+        true
     }
 
     fn end_wait(&self, _tid: u64) {
@@ -396,12 +403,9 @@ impl ParkHooks for Model {
         }
     }
 
-    fn republish(&self, _tid: u64, deadline_ns: Option<u64>) -> bool {
-        if self.must_not_sleep.get() {
-            return false;
-        }
-        self.state.set(State::Blocked { deadline_ns });
-        true
+    fn republish(&self, tid: u64, deadline_ns: Option<u64>, ended: impl Fn() -> bool) -> bool {
+        self.run_script(At::Republishing);
+        !ended() && self.publish_blocked(tid, deadline_ns, 0)
     }
 
     /// The switch: interrupts on, as the halt or the dispatch leaves them;

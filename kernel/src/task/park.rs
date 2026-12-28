@@ -793,9 +793,8 @@ impl ParkHooks for KernelHooks {
         }
     }
 
-    fn republish(&self, tid: u64, deadline_ns: Option<u64>) -> bool {
-        use super::event_queue::Hooks;
-        self.publish_blocked(tid, deadline_ns, 0)
+    fn republish(&self, tid: u64, deadline_ns: Option<u64>, ended: impl Fn() -> bool) -> bool {
+        super::waitqueue::publish_unless(tid, deadline_ns, 0, ended)
     }
 
     fn sleep(&self) {
