@@ -1,6 +1,6 @@
 //! Scheduler and shared-object boundaries for the production Unix protocol.
 pub mod object {
-    use crate::{addr::SockAddr, ipc::fd::FileDescriptor, proto::UnixSock};
+    use crate::{addr::SockAddr, ipc::fd::FileDescriptor, proto::UnixSock, unix_msg::RightsSender};
     use std::sync::{
         atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering},
         Arc, Condvar, Mutex,
@@ -18,6 +18,17 @@ pub mod object {
             uid: EFFECTIVE_UID.with(|current|current.get()),
             gid: 3,
         }
+    }
+    std::thread_local! {
+        static RIGHTS_SENDER: std::cell::Cell<RightsSender> =
+            const { std::cell::Cell::new(RightsSender { uid: 2, limit: Some(1024) }) };
+    }
+    /// The real user that this thread sends rights as, and its RLIMIT_NOFILE.
+    pub fn set_rights_sender(uid: u32, limit: Option<u64>) {
+        RIGHTS_SENDER.set(RightsSender { uid, limit });
+    }
+    pub fn rights_sender() -> Result<RightsSender, i32> {
+        Ok(RIGHTS_SENDER.get())
     }
     pub struct Socket {
         pub family: u16,

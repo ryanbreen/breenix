@@ -33,7 +33,10 @@ pub mod opts {
 pub mod socket {
     pub use crate::{addr, object, proto as unix, unix_msg, unix_ns, wait};
 }
+#[path = "../../../kernel/src/ipc/user_ledger.rs"]
+pub mod user_ledger;
 pub mod ipc {
+    pub use crate::user_ledger;
     pub mod fd {
         pub enum FdKind {
             Socket(std::sync::Arc<crate::object::Socket>),

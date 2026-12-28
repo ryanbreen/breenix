@@ -4,6 +4,7 @@
 use super::addr::UnixName;
 use super::object::UCred;
 use crate::ipc::fd::{FdKind, FileDescriptor};
+use crate::ipc::user_ledger::{Refused, UserCharge, UserLedger};
 use crate::irq_safe_mutex::IrqSafeMutex;
 use crate::syscall::errno::{EAGAIN, EMSGSIZE, ENOMEM};
 use alloc::collections::VecDeque;
@@ -20,6 +21,18 @@ const MAX_INFLIGHT: usize = 16384;
 const ETOOMANYREFS: i32 = 109;
 static INFLIGHT: AtomicUsize = AtomicUsize::new(0);
 static NEXT_MESSAGE: AtomicUsize = AtomicUsize::new(1);
+
+/// The descriptors that each user has in flight.
+static USER_RIGHTS: UserLedger = UserLedger::new();
+
+/// Who sends rights.
+#[derive(Clone, Copy)]
+pub struct RightsSender {
+    /// The real user, whom they are charged to while they are in flight.
+    pub uid: u32,
+    /// The sending process's RLIMIT_NOFILE; None for a privileged one.
+    pub limit: Option<u64>,
+}
 
 /// The place of a socket in the graph's nodes.
 type Place = u16;
@@ -196,6 +209,7 @@ pub struct UnixMsg {
     pub from: UnixName,
     offset: usize,
     flight_charge: usize,
+    user_charge: Option<UserCharge>,
     graph_id: usize,
 }
 
@@ -213,6 +227,7 @@ impl UnixMsg {
             from,
             offset: 0,
             flight_charge: 0,
+            user_charge: None,
             graph_id: 0,
         };
         if msg.rights.len() > MAX_RIGHTS || data.len() > MAX_DATA {
@@ -228,6 +243,21 @@ impl UnixMsg {
         msg.data.try_reserve_exact(data.len()).map_err(|_| ENOMEM)?;
         msg.data.extend_from_slice(data);
         Ok(msg)
+    }
+
+    /// Charge the rights to `sender`. unix(7) ETOOMANYREFS: "the number of
+    /// "in-flight" file descriptors exceeds the RLIMIT_NOFILE resource limit and
+    /// the caller has neither the CAP_SYS_RESOURCE nor the CAP_SYS_ADMIN
+    /// capability". As on Linux, the number is the user's, over all processes,
+    /// and what counts is how many were in flight before this message.
+    pub fn charge_sender(&mut self, sender: RightsSender) -> Result<(), i32> {
+        let count = self.rights.len();
+        let admit = |total: usize| sender.limit.is_none_or(|limit| (total - count) as u64 <= limit);
+        self.user_charge = Some(USER_RIGHTS.charge(sender.uid, count, admit).map_err(|refused| match refused {
+            Refused::Limit => ETOOMANYREFS,
+            Refused::Memory => ENOMEM,
+        })?);
+        Ok(())
     }
 
     pub fn register_rights(&mut self, receiver: usize) -> Result<(), i32> {
@@ -256,6 +286,7 @@ impl UnixMsg {
             self.graph_id = 0;
         }
         INFLIGHT.fetch_sub(core::mem::take(&mut self.flight_charge), Ordering::AcqRel);
+        self.user_charge = None;
     }
     pub fn bytes(&self) -> &[u8] {
         &self.data[self.offset..]

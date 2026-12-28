@@ -444,6 +444,80 @@ fn rights_graph_rejects_depth_growth_from_either_end() {
         .unwrap();
 }
 
+/// Send `rights` over `from`.
+fn send_rights(from: &std::sync::Arc<Socket>, rights: Vec<crate::ipc::fd::FdKind>) -> Result<usize, i32> {
+    let rights = rights.into_iter().map(|kind| crate::ipc::fd::FileDescriptor { kind }).collect();
+    from.ops().sendmsg(
+        from,
+        &mut SendMsg { data: b"x", dest: None, flags: 0, nonblock: true, rights, cred: caller_ucred() },
+    )
+}
+
+/// A socket sent over itself, or two sent over each other, would keep each
+/// other after the last descriptor for them closes. Both sends are refused, so
+/// nothing has to be collected later. A socket in flight that can still be
+/// received stays.
+#[test]
+fn sockets_never_hold_each_other_in_a_circle() {
+    use crate::ipc::fd::FdKind;
+    use std::sync::Arc;
+    for kind in [1, 2, 5] {
+        let (a, b) = pair(kind);
+        assert_eq!(send_rights(&a, vec![FdKind::Socket(b.clone())]), Err(109), "over itself");
+
+        let (c, d) = pair(kind);
+        assert_eq!(send_rights(&a, vec![FdKind::Socket(d.clone())]), Ok(1));
+        assert_eq!(send_rights(&c, vec![FdKind::Socket(b.clone())]), Err(109), "over each other");
+        let ends = [&a, &b, &c, &d].map(Arc::downgrade);
+        drop((a, c, d));
+        assert!(ends[3].upgrade().is_some(), "b can still receive it");
+        let received = receive(&b, 64, 0).unwrap();
+        assert_eq!(received.rights.len(), 1);
+        drop((received, b));
+        assert!(ends.iter().all(|end| end.upgrade().is_none()));
+    }
+}
+
+/// unix(7) ETOOMANYREFS: a user has as many descriptors in flight as the
+/// RLIMIT_NOFILE of the process that sends more, and one message past it. The
+/// numbers are those of Linux 7.0 in black-box runs.
+#[test]
+fn rights_in_flight_are_limited_for_each_user() {
+    use crate::ipc::fd::FdKind;
+    use crate::object::set_rights_sender;
+    let file = std::sync::Arc::new(());
+    let some = |count: usize| (0..count).map(|_| FdKind::File(file.clone())).collect::<Vec<_>>();
+    let (a, b) = pair(2);
+    let (c, d) = pair(2);
+    set_rights_sender(81, Some(64));
+    let sent = (0..100).take_while(|_| send_rights(&a, some(10)).is_ok()).count();
+    assert_eq!(sent, 7);
+    assert_eq!(send_rights(&a, some(1)), Err(109));
+    assert_eq!(send(&a, b"plain"), Ok(5));
+    assert_eq!(std::sync::Arc::strong_count(&file), 71, "a refused send keeps nothing");
+    // Another process of the user has its own limit for the same number.
+    set_rights_sender(81, Some(32));
+    assert_eq!(send_rights(&c, some(1)), Err(109));
+    set_rights_sender(81, Some(200));
+    assert_eq!(send_rights(&c, some(1)), Ok(1));
+    // A privileged sender and another user go on.
+    set_rights_sender(81, None);
+    assert_eq!(send_rights(&c, some(1)), Ok(1));
+    set_rights_sender(82, Some(64));
+    assert_eq!(send_rights(&c, some(1)), Ok(1));
+    // Received, or closed with its socket, a descriptor is no longer in flight.
+    set_rights_sender(81, Some(64));
+    drop(receive(&b, 64, 0).unwrap());
+    assert_eq!(send_rights(&c, some(1)), Ok(1));
+    drop((a, b, c, d));
+    set_rights_sender(81, Some(0));
+    let (a, b) = pair(2);
+    assert_eq!(send_rights(&a, some(10)), Ok(1));
+    assert_eq!(send_rights(&a, some(1)), Err(109));
+    drop((a, b));
+    assert_eq!(std::sync::Arc::strong_count(&file), 1);
+}
+
 /// With thousands of sockets in flight, a send of one more neither sorts nor
 /// searches for all of them while interrupts are masked. Its chain is still
 /// found, also through sockets whose places others had before.

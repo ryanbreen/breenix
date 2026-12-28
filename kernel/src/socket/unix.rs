@@ -4,7 +4,7 @@
 // socket. Peer links are weak; pending accepts retain the server endpoint.
 // No wake, filesystem lookup, user copy or descriptor close runs under it.
 use super::addr::{SockAddr, UnixName};
-use super::object::{OptBuf, ProtoOps, RecvMsg, SendMsg, Socket, SocketProto, UCred};
+use super::object::{rights_sender, OptBuf, ProtoOps, RecvMsg, SendMsg, Socket, SocketProto, UCred};
 use super::unix_msg::{PendingLink, UnixMsg, UnixQueue};
 use super::unix_ns;
 use super::wait::wait_until;
@@ -677,6 +677,9 @@ impl ProtoOps for UnixSock {
                 Err(_) if sent > 0 => return Ok(sent),
                 Err(error) => return Err(buffer_errno(error)),
             };
+            if let Some(message) = pending.as_mut().filter(|message| !message.rights.is_empty()) {
+                message.charge_sender(rights_sender()?).map_err(buffer_errno)?;
+            }
             let n = wait_until(sk, msg.nonblock, deadline, || {
                 if sk.common.shut_wr() {
                     return Some(Err(EPIPE));

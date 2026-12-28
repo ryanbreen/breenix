@@ -14,6 +14,7 @@ pub mod pipe;
 pub mod poll;
 pub(crate) mod sleep_mutex;
 pub mod stdin;
+pub mod user_ledger;
 
 // Re-export public API - some of these are not used yet but are part of the public API
 pub use fd::{FdKind, FdTable, MAX_FDS};
