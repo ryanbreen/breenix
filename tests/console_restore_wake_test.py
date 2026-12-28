@@ -1,4 +1,5 @@
-"""A restore request ends the render thread's wait at once, not at its next look."""
+"""What the render thread waits for ends its wait at once: a restore request, a display owner, and
+the first frame of the GPU core. A core that failed after that frame leaves the thread asleep."""
 from pathlib import Path
 import re
 import unittest
@@ -7,18 +8,19 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def function(source, name):
-    start = re.search(rf'(?m)^(?:pub(?:\(super\))? )?fn {name}\(', source).start()
+    start = re.search(rf'(?m)^(?:pub(?:\((?:super|crate)\))? )?fn {name}\(', source).start()
     return source[start:source.index('\n}\n', start) + 3]
 
 
 class RestoreWake(unittest.TestCase):
-    def test_restore_request_ends_the_wait(self):
+    def test_the_waits_of_the_render_thread(self):
         # The production queue, wait, and console functions, with a scheduler of one thread:
-        # `sleep` runs once, asks for a restore, and drains the wake inbox.
+        # `sleep` runs once, does what `EVENT` says, and drains the wake inbox.
         console = (ROOT / 'kernel/src/gpu/console.rs').read_text()
         task = ROOT / 'kernel/src/task'
         functions = '\n'.join(function(console, name)
-                              for name in ('request_restore', 'wake_render_thread', 'wait_for_work'))
+                              for name in ('request_restore', 'wake_render_thread', 'wait_for_work',
+                                           'owner_took_display', 'wait_for_owner'))
         run_rust(self, (r'''
 #![allow(dead_code)] // The production files hold more than this wait uses.
 extern crate alloc;
@@ -74,14 +76,24 @@ impl ParkHooks for One {
     }
     fn sleep(&self) {
         if SLEEPS.fetch_add(1, Ordering::SeqCst) == 0 {
-            request_restore(3);
+            match EVENT.load(Ordering::SeqCst) {
+                RESTORED => request_restore(3),
+                OWNED => {
+                    syscall::display::DISPLAY_OWNER_PID.store(12, Ordering::SeqCst);
+                    owner_took_display();
+                }
+                _ => {
+                    HANDOFF.store(true, Ordering::SeqCst);
+                    wake_render_thread();
+                }
+            }
         } else {
             // Nothing else is coming, so only the deadline ends this sleep.
             NOW.fetch_add(DRAW_INTERVAL_NS, Ordering::SeqCst);
             WORD.arrive_current(Arrival::Timeout);
             INBOX.store(true, Ordering::SeqCst);
         }
-        assert!(INBOX.swap(false, Ordering::SeqCst), "the restore request woke nobody");
+        assert!(INBOX.swap(false, Ordering::SeqCst), "the event woke nobody");
         BLOCKED.store(false, Ordering::SeqCst);
     }
 }
@@ -97,6 +109,21 @@ mod task {
         ) -> Result<WaitEnd, ParkError> { crate::park_core::wait(&crate::One, 0, &queue.0, done, deadline, mode) }
     }
 }
+/// What happens during the first sleep.
+static EVENT: AtomicU32 = AtomicU32::new(RESTORED);
+const RESTORED: u32 = 0;
+const OWNED: u32 = 1;
+const FIRST_FRAME: u32 = 2;
+mod display {
+    /// Whether the GPU core drives the display.
+    pub static ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    pub fn active() -> bool { ACTIVE.load(std::sync::atomic::Ordering::SeqCst) }
+}
+mod syscall {
+    pub mod display {
+        pub static DISPLAY_OWNER_PID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+    }
+}
 static WORK: WaitQueue = WaitQueue(event_queue::EventQueue::new());
 static RESTORE: AtomicBool = AtomicBool::new(false);
 static RESTORE_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -106,11 +133,26 @@ static NEXT_RESTORE: AtomicU64 = AtomicU64::new(0);
 const DRAW_INTERVAL_NS: u64 = 250_000_000;
 fn now_ns() -> u64 { NOW.load(Ordering::SeqCst) }
 @FUNCTIONS@
+/// How often the thread sleeps in `wait_for_owner` when `event` comes in its first sleep.
+fn sleeps_for_owner(taken: bool, active: bool, event: u32) -> u32 {
+    syscall::display::DISPLAY_OWNER_PID.store(u64::MAX, Ordering::SeqCst);
+    HANDOFF.store(taken, Ordering::SeqCst);
+    display::ACTIVE.store(active, Ordering::SeqCst);
+    EVENT.store(event, Ordering::SeqCst);
+    SLEEPS.store(0, Ordering::SeqCst);
+    assert!(wait_for_owner());
+    SLEEPS.load(Ordering::SeqCst)
+}
+// One test, as the thread and its clock are one.
 #[test]
-fn a_restore_request_ends_the_wait() {
+fn each_event_ends_the_wait_for_it() {
     assert!(wait_for_work());
     assert_eq!(SLEEPS.load(Ordering::SeqCst), 1, "the render thread slept again with a restore pending");
     assert_eq!(now_ns(), 1);
+    assert_eq!(sleeps_for_owner(false, false, OWNED), 1, "without a core, an owner ends the wait");
+    assert_eq!(sleeps_for_owner(false, true, FIRST_FRAME), 1, "the core's first frame ends the wait");
+    assert_eq!(sleeps_for_owner(true, true, OWNED), 0, "a core that drives the display has work for the thread");
+    assert_eq!(sleeps_for_owner(true, false, OWNED), 1, "the thread does not sleep once the core has failed");
 }
 ''').replace('@EVENT_QUEUE@', (task / 'event_queue.rs').read_text().replace('use spin::', 'use crate::spin::'))
             .replace('@PARK_CORE@', (task / 'park_core.rs').read_text())

@@ -163,20 +163,28 @@ pub fn work_ms() -> Option<u64> {
     (cfg!(feature = "capture_panic_oracle") || display::active()).then_some(DRAW_INTERVAL_NS / 1_000_000)
 }
 
-/// A process took a display that the GPU core does not drive: the render thread
-/// draws its framebuffer and cursor from here on.
+/// A process took the display. The render thread draws its framebuffer and
+/// cursor from here on when the GPU core does not drive the display.
 #[cfg(target_arch = "aarch64")]
 pub(crate) fn owner_took_display() {
     wake_render_thread();
 }
 
 /// Block the render thread while no process owns the display and the GPU core
-/// has not taken the screen. Returns whether it could block.
+/// has not taken the screen. A core that took it and is not active any more has
+/// failed for good, and then only an owner ends the wait. Returns whether it
+/// could block.
 #[cfg(target_arch = "aarch64")]
 pub fn wait_for_owner() -> bool {
     use crate::task::park::{self, WaitMode};
+    // Asked before the wait: `due` runs under the queue's lock, and those who
+    // wake the queue hold the core's.
+    let taken = HANDOFF.load(Ordering::Acquire);
+    if taken && display::active() {
+        return true;
+    }
     let due = || {
-        HANDOFF.load(Ordering::Acquire)
+        (!taken && HANDOFF.load(Ordering::Acquire))
             || crate::syscall::display::DISPLAY_OWNER_PID.load(Ordering::Acquire) != u64::MAX
     };
     park::wait(&WORK, due, None, WaitMode::Uninterruptible).is_ok()

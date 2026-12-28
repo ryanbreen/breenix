@@ -1,6 +1,6 @@
 //! pthread_setname_np(3) and pthread_getname_np(3): prctl(2) for the calling
 //! thread, and /proc/self/task/TID/comm for another. errno stays as it was.
-use super::{current, find, EINTR, ESRCH, REGISTRY};
+use super::{current, find, EINTR, EINVAL, ESRCH, REGISTRY};
 use core::sync::atomic::Ordering::Relaxed;
 use libbreenix::process::{PR_GET_NAME, PR_SET_NAME};
 use libbreenix::syscall::{nr, raw};
@@ -63,9 +63,12 @@ fn status(result: Result<usize, i32>) -> i32 {
     result.map_or_else(|errno| errno, |_| 0)
 }
 
-/// ERANGE for a name of more than 15 bytes.
+/// ERANGE for a name of more than 15 bytes, and EINVAL for a null pointer.
 #[no_mangle]
 pub unsafe extern "C" fn pthread_setname_np(handle: usize, name: *const u8) -> i32 {
+    if name.is_null() {
+        return EINVAL;
+    }
     let mut len = 0;
     while *name.add(len) != 0 {
         len += 1;

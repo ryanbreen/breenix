@@ -4207,6 +4207,9 @@ fn lc_names() -> CaseResult {
         named("the buffer of PR_GET_NAME", &buffer, b"abcdefghijklmno\0qrst\0")?;
         named("the other thread's name", &comm(&task)?, b"the first")?;
         want("a name of 16 bytes", pthread_setname_np(th.handle, c"0123456789abcdef".as_ptr().cast())?, ERANGE)?;
+        want("a null name", pthread_setname_np(th.handle, null())?, EINVAL)?;
+        rc("pthread_setname_np(thread, \"\")", pthread_setname_np(th.handle, c"".as_ptr().cast())?)?;
+        named("the other thread's empty name", &comm(&task)?, b"")?;
         want("a buffer of 15 bytes", pthread_getname_np(th.handle, buffer.as_mut_ptr(), 15)?, ERANGE)?;
         rc("pthread_setname_np(thread)", pthread_setname_np(th.handle, c"a) b\\\nc".as_ptr().cast())?)?;
         rc("pthread_getname_np(thread)", pthread_getname_np(th.handle, buffer.as_mut_ptr(), 16)?)?;
