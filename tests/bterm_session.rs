@@ -47,10 +47,6 @@ impl session::SessionOps for Fake {
     fn now(&self) -> Instant {
         self.now
     }
-
-    fn pause(&mut self) {
-        self.now += Duration::from_secs(10);
-    }
 }
 
 #[test]
@@ -61,10 +57,8 @@ fn closing_a_tab_hangs_up_its_group_and_reaps_the_shell() {
         group_exists: true,
         polls_before_exit: 0,
     };
-    assert_eq!(
-        session::hangup_and_reap_with(&mut fake, 42, Some(42), 5).unwrap(),
-        Some(73 << 8)
-    );
+    let mut closing = session::Closing::start(&mut fake, 42, Some(42), 5);
+    assert!(matches!(closing.step(&mut fake), Some(Ok(()))));
     assert_eq!(
         fake.calls,
         [Call::Signal(-42, 1), Call::Close(5), Call::Reap(42)]
@@ -79,10 +73,12 @@ fn closing_before_setsid_signals_the_child_and_forces_cleanup_after_grace() {
         group_exists: false,
         polls_before_exit: 2,
     };
-    assert_eq!(
-        session::hangup_and_reap_with(&mut fake, 42, Some(42), 5).unwrap(),
-        Some(73 << 8)
-    );
+    let mut closing = session::Closing::start(&mut fake, 42, Some(42), 5);
+    // Each step comes back at once, so the window goes on while a program takes its time.
+    assert!(closing.step(&mut fake).is_none());
+    fake.now += Duration::from_secs(10);
+    assert!(closing.step(&mut fake).is_none());
+    assert!(matches!(closing.step(&mut fake), Some(Ok(()))));
     assert_eq!(
         fake.calls,
         [

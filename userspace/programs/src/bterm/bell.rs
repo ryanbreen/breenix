@@ -3,6 +3,8 @@
 //! sequences). This file does not call breengel or libbreenix.
 
 const BEL: u8 = 0x07;
+const CANCEL: u8 = 0x18;
+const SUBSTITUTE: u8 = 0x1a;
 const ESCAPE: u8 = 0x1b;
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -31,18 +33,19 @@ impl Listener {
                 }
                 (State::Text, ESCAPE) => State::Escape,
                 (State::Text, _) => continue,
-                (State::Escape, b']') => State::String(true),
-                (State::Escape, b'P' | b'X' | b'^' | b'_') => State::String(false),
-                (State::Escape, ESCAPE) => State::Escape,
-                (State::Escape, BEL) => {
-                    rang = true;
-                    State::Text
-                }
-                (State::Escape, _) => State::Text,
+                (_, CANCEL | SUBSTITUTE) => State::Text,
                 (State::String(true) | State::StringEscape(true), BEL) => State::Text,
                 (State::String(command) | State::StringEscape(command), ESCAPE) => State::StringEscape(command),
-                (State::StringEscape(_), b'\\') => State::Text,
-                (State::String(command) | State::StringEscape(command), _) => State::String(command),
+                (State::String(command), _) => State::String(command),
+                // An ESC that begins no ST gives the string up, and begins a sequence.
+                (State::Escape | State::StringEscape(_), b']') => State::String(true),
+                (State::Escape | State::StringEscape(_), b'P' | b'X' | b'^' | b'_') => State::String(false),
+                (State::Escape | State::StringEscape(_), BEL) => {
+                    rang = true;
+                    State::Escape
+                }
+                (State::Escape, ESCAPE) => State::Escape,
+                (State::Escape | State::StringEscape(_), _) => State::Text,
             };
         }
         rang
@@ -65,6 +68,9 @@ mod tests {
         // BEL is one more byte of a device control string.
         assert!(!hears(b"\x1bPq\x07"));
         assert!(hears(b"\x1bPq\x1b\\\x07"));
+        // A title without an end does not keep the bell quiet for good.
+        assert!(hears(b"\x1b]0;a title\x1b[m\x07"));
+        assert!(hears(b"\x1b]0;a title\x18\x07"));
     }
 
     #[test]

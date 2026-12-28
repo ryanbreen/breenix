@@ -178,9 +178,9 @@ pub fn draw_text_at(fb:&mut Surface,text:&[u8],x:i32,y:i32,size:f32,c:Color,them
     if theme.use_bitmap_font {
         let advance=bitmap_font::metrics_at(height).char_width as i32;
         let (x,y)=(x.saturating_mul(s),y.saturating_mul(s));
-        for (i,&ch) in text.iter().enumerate() {
+        for (i,ch) in bitmap_font::chars(text).enumerate() {
             let px=x as i64+i as i64*advance as i64;
-            if px>=0 && y>=0 {bitmap_font::draw_char_at(fb,ch as char,px as usize,y as usize,c,height);}
+            if px>=0 && y>=0 {bitmap_font::draw_char_at(fb,ch,px as usize,y as usize,c,height);}
         }
     } else {
         with_fonts(|fonts|fonts.draw(fb,text,x.saturating_mul(s),y.saturating_mul(s),size,c));

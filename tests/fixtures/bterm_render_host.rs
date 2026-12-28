@@ -19,9 +19,9 @@ impl Box64 {
     fn is_empty(&self)->bool{self.x0>=self.x1||self.y0>=self.y1}
     fn corners(&self)->[i32;4]{[self.x0 as i32,self.y0 as i32,self.x1 as i32,self.y1 as i32]}
 }
-pub struct Surface{clip:Box64,stack:Vec<Box64>,pixels:Vec<u64>,glyphs:usize,fills:usize}
+pub struct Surface{clip:Box64,stack:Vec<Box64>,pixels:Vec<u64>,glyphs:usize,fills:usize,bitmap:Vec<String>}
 impl Surface {
-    fn new()->Self{Self{clip:Box64::new(0,0,750,550),stack:Vec::new(),pixels:vec![0;750*550],glyphs:0,fills:0}}
+    fn new()->Self{Self{clip:Box64::new(0,0,750,550),stack:Vec::new(),pixels:vec![0;750*550],glyphs:0,fills:0,bitmap:Vec::new()}}
     fn width(&self)->usize{750} fn height(&self)->usize{550}
     fn batch(&mut self,f:impl FnOnce(&mut Self)){f(self)}
     fn push_clip(&mut self,b:Box64){self.stack.push(self.clip);self.clip=self.clip.intersect(&b);}
@@ -48,7 +48,7 @@ mod bitmap_font {
     pub struct Metrics{pub char_width:usize}
     #[derive(Clone,Copy)] pub enum RasterHeight{Size16}
     pub fn metrics_at(_:RasterHeight)->Metrics{Metrics{char_width:7}}
-    pub fn draw_text_at(_: &mut Surface,_:&[u8],_:usize,_:usize,_:Color,_:RasterHeight){panic!("TTF fixture used bitmap");}
+    pub fn draw_text_at(f:&mut Surface,t:&[u8],_:usize,_:usize,_:Color,_:RasterHeight){f.bitmap.push(String::from_utf8(t.to_vec()).unwrap());}
 }
 #[path = "SELECTION_PATH"] mod selection;
 mod ttf_font {
@@ -142,6 +142,12 @@ fn main(){
     assert_eq!(fb.pixels,expected.pixels,"tab/font invalidation did not repaint retained pixels");
     assert!(allocations<512,"cold terminal frame allocates per cell: {allocations}");
     assert_eq!(unchanged,(0,0),"unchanged output must not repaint the grid");
+    assert!(fb.bitmap.is_empty(),"TTF fixture used bitmap");
+    // Without a TTF font, the bitmap one draws lines with the characters that it has.
+    let mut term=TermEmu::new(20,8);let mut fb=Surface::new();
+    term.feed("\u{250c}\u{2500}\u{2500}\u{2510}\r\n\u{2502}\u{25c6}\u{25c6}\u{2502}\r\n\u{256d}\u{2550}\u{256e}\u{e9}".as_bytes());
+    term.render(&mut fb,AREA,GRID,7,18,14.,bitmap_font::RasterHeight::Size16,None);
+    assert_eq!(fb.bitmap,["+--+","|++|","+-+\u{e9}"]);
     // Exercise the remaining production selection methods without suppressions.
     assert!(term.selection.text(&term.vt).is_none());
 }

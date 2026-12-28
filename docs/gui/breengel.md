@@ -358,7 +358,9 @@ These cells and checks stand, drawn by GPU `bitmap_text`.
 `draw_char(fb, ch, x, y, fg)` draws the cell (`Regular`, `Size16`) that `libs/console-font` has for `ch`
 with its top-left at `(x, y)`, each pixel by the coverage blend (section 2) of `fg` over the pixel already
 there. The font's own cell is the reference (`text/noto-ascii`, named for the font used until December 2026): the
-suite links the same crate and reads the cell directly. A character the font lacks draws the cell of `?`.
+suite links the same crate and reads the cell directly. The font has printable ASCII, U+00A1 to U+017F, and
+U+FFFD. A character that it lacks draws the cell of `?`. Text is UTF-8: each character takes one cell, and what
+is not UTF-8 draws U+FFFD.
 
 ### 8.3 TrueType text (`libgfx::ttf_font`, `libfont`)
 
