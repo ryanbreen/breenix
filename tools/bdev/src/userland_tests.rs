@@ -988,6 +988,10 @@ fn a_program_s_sources_are_what_it_embeds_too_and_an_adapter_is_not_a_program() 
         "userspace/commands/btest/src/main.rs",
         r#"const A: &[u8] = include_bytes!("../../../../userland/cat/fonts/a"); fn main() {}"#,
     );
+    let kit = "[workspace]\n[[bin]]\nname = \"guskit\"\npath = \"src/guskit.rs\"\n";
+    write("build/guskit/app/Cargo.toml", &package("guskit", kit));
+    write("build/guskit/app/src/guskit.rs", "fn main() {}");
+    symlink("build/guskit", source.join("guskit")).unwrap();
     let found: Vec<_> = sources(&source, true)
         .unwrap()
         .into_iter()
@@ -996,6 +1000,7 @@ fn a_program_s_sources_are_what_it_embeds_too_and_an_adapter_is_not_a_program() 
     let expected = [
         ("btest", "userland/cat/fonts/a userspace/commands/btest"),
         ("cat", "userland/RELEASE userland/cat userland/sys"),
+        ("guskit", "guskit/app"),
     ];
     assert_eq!(
         found,

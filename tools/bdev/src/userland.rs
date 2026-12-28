@@ -1600,7 +1600,8 @@ pub(super) fn sources(source: &Path, embeds: bool) -> Result<BTreeMap<String, So
         for package in &metadata.packages {
             let directory = directories.get(package.id.as_str());
             if directory.is_some_and(|path| Path::new(path).starts_with(workspace))
-                && package.installs()
+                // The one package of Gus Kit's workspace has its program in src/guskit.rs.
+                && (workspace == GUSKIT_APP || package.installs())
             {
                 programs.push(package);
             }

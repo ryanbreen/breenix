@@ -51,5 +51,5 @@ userspace/commands/demos/linux.py breenix-demos --write
 userspace/commands/demos/linux.py breenix-demos linux-programs
 ```
 
-The last command runs the 11 cases twice, with the image's tools and with ours first on `PATH`,
+The last command runs the 11 cases twice, with the image's tools and then with ours alone on `PATH`,
 as an ordinary user. It also runs `faults.sh` with each.

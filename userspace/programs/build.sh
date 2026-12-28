@@ -1310,7 +1310,6 @@ INSTALLS=()
 FAILED=0
 
 mkdir -p "$TESTS_DIR"
-bu_names > "$TESTS_DIR/bu-names.db"
 
 # Remove stale ELFs absent from the current producer list before image packing.
 INSTALL_NAMES="$UTILITY_NAMES"

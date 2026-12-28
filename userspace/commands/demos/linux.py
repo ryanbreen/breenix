@@ -6,8 +6,8 @@
 
 IMAGE is the one that tools/bcapture/linux.Dockerfile builds, with GNU patch added by
 linux.Dockerfile here. PROGRAMS is a folder that Wonderland's scripts/install.sh made for
-Linux. The first set is the image's own tools under bash --posix. The second puts that folder
-first on PATH and runs psh.
+Linux. The first set is the image's own tools under bash --posix. The second has only that folder
+on PATH, so a program that it lacks is a failure, and runs psh.
 
 Both sets run as UID 1000, because a box's user is an ordinary one. Each also runs faults.sh,
 which breaks one thing at a time around the demos and checks that they notice.
@@ -23,7 +23,7 @@ import sys
 HERE = Path(__file__).resolve().parent
 # A demo's own `sh` has to be psh too.
 OURS = """ln -s /ours/psh /box/sh
-PATH=/box:/ours:/usr/bin:/bin"""
+PATH=/box:/ours"""
 
 
 def run(image, argv, programs=None, faults=False):
