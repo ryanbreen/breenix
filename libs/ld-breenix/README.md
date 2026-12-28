@@ -116,8 +116,13 @@ The exceptions are a constructor that opens its own object, and constructors who
 opens lead back to one of them. Exit takes the lock to wait for a `dlopen` in another
 thread, settles which objects end, and lets go before the first destructor. So a
 destructor can wait for a thread that calls the loader. What starts from then on
-does not end. When a library that has ended is opened again, its constructors run
-again. Both are as in Debian.
+does not end, as in Debian. When a library that has ended is opened again, or ends
+while an open that needs it runs, its constructors run again. Debian does the same, but
+returns a library that `dlopen` had opened by itself before as it is, and in the second
+case the order of the dependencies decides. A library counts as ended from its first
+destructor on, and an open does not start again an ended `RTLD_GLOBAL` library that an
+object uses without naming it, so constructors can run between two destructors of their
+library, or use a library that has ended, as in Debian.
 
 The program and the libraries that it is linked with start without the lock. Another
 thread can open one of these before it is ready. It can also be the one that starts it,

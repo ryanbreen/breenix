@@ -71,11 +71,11 @@ impl<const N: usize> Order<N> {
     }
 
     /// Take the next object of `group` whose constructors have not begun. An open
-    /// calls this until nothing is left, and `group` loses what needs no more
-    /// from it: an object that ends meanwhile does not start again.
+    /// calls this until nothing is left. What it takes leaves `group`, so it starts
+    /// nothing twice. What it found started stays, and starts again if it ends meanwhile.
     pub fn start(&mut self, group: &mut Set) -> Option<usize> {
-        *group &= !self.started;
-        let next = *self.starts[..self.count].iter().find(|&&object| *group >> object & 1 != 0)?;
+        let waiting = *group & !self.started;
+        let next = *self.starts[..self.count].iter().find(|&&object| waiting >> object & 1 != 0)?;
         *group &= !(1 << next);
         self.started |= 1 << next;
         Some(usize::from(next))
@@ -235,6 +235,24 @@ mod tests {
         assert_eq!(letters(|| order.end()), "ped");
         add(&mut order, "q", &["qe"], &[]);
         assert_eq!(letters(starts(&mut order, 1 << b'd' | 1 << b'e' | 1 << b'q')), "deq");
+        assert_eq!(order.end(), None);
+    }
+
+    /// While the program exits, another thread opens q, which needs a and the new
+    /// b, and a ends while b starts. Debian starts a again when q names it before b.
+    #[test]
+    fn an_open_starts_again_what_ends_beside_it() {
+        let mut order = Order::new();
+        add(&mut order, "p", &[], &[]);
+        add(&mut order, "a", &[], &[]);
+        assert_eq!(letters(starts(&mut order, Set::MAX)), "pa");
+        order.finish();
+        assert_eq!(order.end(), Some(b'p'.into()));
+        add(&mut order, "bq", &["qa", "qb"], &[]);
+        let mut group = 1 << b'a' | 1 << b'b' | 1 << b'q';
+        assert_eq!(order.start(&mut group), Some(b'b'.into()));
+        assert_eq!(order.end(), Some(b'a'.into()));
+        assert_eq!(letters(starts(&mut order, group)), "aq");
         assert_eq!(order.end(), None);
     }
 
