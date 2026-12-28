@@ -564,10 +564,11 @@ impl<B: Backing> Kmem<B> {
 
     /// Fill an empty magazine from the class's slabs; at least one round on
     /// success. The round slots hold initialized pointers: `new_magazine`
-    /// writes them null, and a reused magazine's hold earlier rounds.
+    /// writes them null, and a reused magazine's hold earlier rounds. A request
+    /// that gets a page set aside (`Backing::set_aside`) takes its own object only.
     unsafe fn fill(&self, class: usize, magazine: *mut Magazine, wait: bool) -> Result<(), Short> {
         unsafe {
-            let capacity = (*magazine).capacity as usize;
+            let capacity = if self.backing.set_aside() { 1 } else { (*magazine).capacity as usize };
             let out = core::slice::from_raw_parts_mut(round(magazine, 0), capacity);
             let taken = self.classes[class].take(out, wait, &self.backing, &self.descriptors)?;
             (*magazine).rounds = taken as u32;
@@ -582,7 +583,11 @@ impl<B: Backing> Kmem<B> {
         Ok(unsafe { NonNull::new_unchecked(one[0]) })
     }
 
+    /// None too for a request that gets a page set aside, which fills no magazine.
     fn new_magazine(&self, size: usize, wait: bool) -> Option<*mut Magazine> {
+        if self.backing.set_aside() {
+            return None;
+        }
         let mut one = [ptr::null_mut(); 1];
         self.magazines[size].take(&mut one, wait, &self.backing, &self.descriptors).ok()?;
         let magazine = one[0].cast::<Magazine>();
@@ -636,6 +641,19 @@ impl<B: Backing> Kmem<B> {
             pages += unsafe { self.free_magazine(magazine) };
         }
         pages
+    }
+
+    /// Whether `object`, in use, is on a page that was set aside. Then
+    /// `free_set_aside` frees it, as a magazine would give it to any request.
+    #[inline]
+    pub fn is_set_aside(&self, object: NonNull<u8>, class: usize) -> bool {
+        self.classes[class].is_set_aside(object, &self.backing)
+    }
+
+    /// Free such an object of `class` to its slab, checked as `free` checks one.
+    pub fn free_set_aside(&self, object: NonNull<u8>, class: usize) {
+        self.classes[class].check(object, &self.backing);
+        self.classes[class].put(&[object.as_ptr()], &self.backing, &self.descriptors);
     }
 
     /// Free an object of `class` on CPU `cpu`. The object is checked against

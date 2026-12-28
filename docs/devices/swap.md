@@ -52,14 +52,17 @@ A kernel copy that may not sleep gets EFAULT, as it does for an absent page of a
 **Memory for the way.** A page often goes and comes when there is no memory, and
 the way can need some: a loop device's worker looks up blocks of its file. `swapd`,
 a read from swap, and the loop worker while it serves swap run under
-`task::park::Paging`. So does a commit of BreenFS: the loop worker syncs its file
-after each 1 MiB of swap's writes, and with a swap file on BreenFS that sync waits
-for the commit. A commit copies the data that it writes in pieces of at most 1 MiB,
-and frees each once it is written, so its data and the least metadata take 1.2 MiB,
-however much any program wrote to that filesystem since the last commit. The rest of
-its metadata stays in memory until it is durable, and grows with the number of
-separate extents, files, and names that changed. On the host, a commit took this
-much in all:
+`task::park::Paging`. So does a commit of a BreenFS filesystem that swap goes
+through: the loop worker syncs its file after each 1 MiB of swap's writes, and with
+the swap file there that sync waits for the commit. The same holds for one that has
+the filesystem of the swap file in a file of its own, and so on down
+(`block::loops::serves_swap`). A commit of any other filesystem gets nothing that is
+set aside, and waits for ordinary memory. A commit copies the data that it writes in
+pieces of at most 1 MiB, and frees each once it is written, so its data and the least
+metadata take 1.2 MiB, however much any program wrote to that filesystem since the
+last commit. The rest of its metadata stays in memory until it is durable, and grows
+with the number of separate extents, files, and names that changed. On the host, a
+commit took this much in all:
 
 | What changed since the last commit | Memory |
 |---|---|
@@ -71,7 +74,9 @@ much in all:
 A request of any of these that is refused is made
 once more with the frames below the zones' `min` mark, of which no other request
 takes more than an interrupt handler's half, and the heap's emergency reserve
-(`Ctx::Paging`). A read of an ext2 file goes straight into the caller's buffer.
+(`Ctx::Paging`). Such a request for a page or less takes one page at most, and what
+is left of that page serves only these requests until the page goes back. A read of
+an ext2 file goes straight into the caller's buffer.
 
 `min` is a 1024th of memory and at least 0.5 MiB. On a machine with 1 GB or less
 that is no more than one piece of a commit's data. While an area is on a loop
@@ -88,8 +93,10 @@ would find none for each of them:
 
 A commit can need more than that, as the first table shows. When it is refused, and
 again after memory could have come free, it asks `oomd` for a process to end (**When
-memory runs out**), and goes on with the memory of that one. If each process is
-exempt, it waits until one ends or gives memory back.
+memory runs out**), and goes on with the memory of that one. It has given back what
+it had by then, so `oomd` can find a free frame and end none. From the next refusal
+on, the commit therefore insists. If each process is exempt, it waits until one ends
+or gives memory back.
 
 **When.** The `swapd` kernel thread starts at the first `swapon`. The page daemon
 asks it for frames of the zones that are short when clean file pages were not

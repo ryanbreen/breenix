@@ -384,7 +384,7 @@ pub(crate) fn with_waiting_reclaim<T>(
     }
 }
 
-/// `zone::only_aside_is_left` in `limit`'s zones, as each one's last lock hold
+/// `zone::only_aside_is_left` for `limit`, with each zone as its last lock hold
 /// left it.
 fn only_aside_is_left(limit: Want, frames: u64) -> bool {
     let levels = ZONE_MIRROR.each_ref().map(|zone| zone::Level {
@@ -392,8 +392,9 @@ fn only_aside_is_left(limit: Want, frames: u64) -> bool {
         min: zone.min.load(Ordering::Relaxed),
         // Read without the lock: never more than `min`.
         aside: zone.aside.load(Ordering::Relaxed).min(zone.min.load(Ordering::Relaxed)),
+        reserve: zone.reserve.load(Ordering::Relaxed),
     });
-    zone::only_aside_is_left(if limit == Want::Dma32 { &levels[DMA32..=DMA32] } else { &levels }, frames)
+    zone::only_aside_is_left(&levels, limit, frames)
 }
 
 /// `ctx` as it is on this CPU now (6.6): `Atomic` in an interrupt handler or
@@ -882,7 +883,8 @@ fn try_allocate_for_site(site: u16, owner: u8, class: Mobility) -> Result<FrameL
 ///
 /// A thread that moves pages between memory and swap takes its page from what is
 /// set aside for that in an attempt that may (`Ctx::Paging`): most of a commit's
-/// requests are for a page or less.
+/// requests are for a page or less. No other request gets any of that page
+/// (`slab_cache::Backing::set_aside`).
 #[track_caller]
 pub(crate) fn allocate_slab_frame(wait: bool) -> Result<PhysFrame, SlabFrameMiss> {
     let ctx = match wait {

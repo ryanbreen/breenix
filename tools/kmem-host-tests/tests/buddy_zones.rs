@@ -566,6 +566,14 @@ fn ordinary_requests_stop_at_min_atomic_ones_at_half_and_paging_ones_at_none() {
     assert_eq!(world.zones.zone(DMA32).free_frames(), 0);
 }
 
+/// The zones as `frame_allocator::only_aside_is_left` sees them.
+fn levels(world: &World) -> [zone::Level; 2] {
+    [DMA32, NORMAL].map(|id| {
+        let zone = world.zones.zone(id);
+        zone::Level { free: zone.free_frames(), min: zone.marks().min, aside: zone.aside(), reserve: zone.reserve_frames() }
+    })
+}
+
 /// Defect: a commit of the filesystem that holds a swap file asks for up to 1 MiB
 /// at once, and a machine with less than 1 GB for its zone set fewer frames than
 /// that aside for it. With memory full, the commit, `swapd`, and each fault then
@@ -587,9 +595,8 @@ fn a_commit_finds_what_is_set_aside_for_swap_however_small_the_machine_is() {
         assert_eq!(free(), min + ASIDE);
         // A thread that frees memory takes these at once, while they last.
         let only_aside = |free, count| {
-            let marks = world.zones.zone(DMA32).marks();
-            let level = zone::Level { free, min: marks.min, aside: world.zones.zone(DMA32).aside() };
-            zone::only_aside_is_left(&[level, zone::Level { free: 0, min: 0, aside: 0 }], count)
+            let [dma32, normal] = levels(&world);
+            zone::only_aside_is_left(&[zone::Level { free, ..dma32 }, normal], Want::Any, count)
         };
         assert!(only_aside(free(), 1) && only_aside(free(), ASIDE) && only_aside(min + 1, 1));
         assert!(!only_aside(free() + 1, 1) && !only_aside(min, 1) && !only_aside(free(), ASIDE + 1));
@@ -611,6 +618,34 @@ fn a_commit_finds_what_is_set_aside_for_swap_however_small_the_machine_is() {
     zone::set_aside(&world.zones, ASIDE);
     let after = [DMA32, NORMAL].map(|id| world.zones.zone(id).marks().min);
     assert_eq!([after[0] - before[0], after[1] - before[1]], [ASIDE - 256, 256]);
+}
+
+/// Defect: with two zones, a request for others that falls back to `DMA32` leaves
+/// that zone's reserve too, and the frames of the reserve counted as free for it.
+/// Each request of a thread that frees memory then looked at every page first.
+#[test]
+fn only_what_is_set_aside_is_left_when_a_fallback_meets_the_reserve() {
+    let world = World::new(&[(GIB, GIB + 128 * MIB)]);
+    world.seed(DMA32, BASE, BASE + 24_576, Mobility::Movable);
+    world.seed(NORMAL, BASE + 24_576, BASE + 28_672, Mobility::Movable);
+    world.seal(4096);
+    zone::set_aside(&world.zones, 1024);
+    let take = |want, ctx| zone::alloc_block(&world.map, &world.zones, want, 0, Mobility::Movable, ctx).is_ok();
+    let only_aside = |want| zone::only_aside_is_left(&levels(&world), want, 1);
+    // `only_aside` holds from the first request that finds no frame, and not before.
+    while !only_aside(Want::Any) {
+        assert!(take(Want::Any, Ctx::Normal));
+    }
+    assert!(!take(Want::Any, Ctx::Normal));
+    let [dma32, normal] = levels(&world);
+    assert_eq!((dma32.free, dma32.reserve, normal.free), (dma32.min + 16, 16, normal.min));
+    // A device's request leaves no reserve, so it still finds those frames.
+    while !only_aside(Want::Dma32) {
+        assert!(take(Want::Dma32, Ctx::Normal));
+    }
+    assert!(!take(Want::Dma32, Ctx::Normal));
+    assert_eq!(levels(&world)[DMA32].free, dma32.min);
+    assert!(only_aside(Want::Any) && take(Want::Any, Ctx::Paging));
 }
 
 /// OOM (7.2): with each frame allocated, a block request drains the page

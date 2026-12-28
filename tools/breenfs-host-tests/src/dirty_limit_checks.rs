@@ -367,6 +367,7 @@ fn a_failed_worker_restart_leaves_admission_closed() {
 /// good, and so would they.
 #[test]
 fn a_commit_goes_on_with_the_memory_set_aside_for_swap() {
+    super::memory::SERVES_SWAP.set(true);
     let (disk, fs) = formatted(0x99, 3_409_022, 16_384);
     let node = create(&fs, b"area");
     write_at(&fs, &node, 0, &[0x5a; 4 * BS]);
@@ -442,22 +443,53 @@ fn a_commit_needs_no_more_memory_for_more_data() {
 /// Defect: a commit that needs more than is set aside for swap waited for good,
 /// and with it `swapd` and each fault that waits for a pass. Once it was refused,
 /// and again after memory could have come free, a process has to end for it
-/// (`memory::ran_out`). One refusal alone is no reason, nor is a wait.
+/// (`memory::ran_out`). One refusal alone is no reason, nor is a wait. `oomd` ends
+/// none for that if one frame is free, which the refused commit itself can have
+/// given back. So from then on the commit insists, but on no second process when
+/// one has ended since its last try.
 #[test]
-fn a_commit_refused_twice_asks_for_a_process_to_end() {
+fn a_commit_refused_twice_asks_for_a_process_to_end_and_then_insists() {
+    super::memory::SERVES_SWAP.set(true);
     let (_disk, fs) = formatted(0x9c, 3_409_040, 16_384);
     let node = create(&fs, b"large");
     write_at(&fs, &node, 0, &[0x5a; MIB]);
     let generation = durable(&fs) + 1;
-    let asked = || super::memory::RAN_OUT.with(core::cell::Cell::get);
-    let commit = || measurement::as_worker(&fs, || fs.commit_generation_up_to(0, generation, true));
-    let short = || super::dirty_heap_bound::with_heap_cap(MIB / 2, commit);
-    assert_eq!((short(), asked()), (Err(Errno(ENOMEM)), 0));
+    let commit = || measurement::as_worker(&fs, || fs.commit_generation_up_to(0, durable(&fs) + 1, true));
+    // What a refused commit asked for.
+    let short = || {
+        assert_eq!(super::dirty_heap_bound::with_heap_cap(MIB / 2, commit), Err(Errno(ENOMEM)));
+        super::memory::ASKED.take()
+    };
+    assert_eq!(short(), []);
     super::memory::hold(true);
-    assert_eq!((short(), asked()), (Err(Errno(ENOMEM)), 0));
+    assert_eq!(short(), []);
     super::memory::hold(false);
-    assert_eq!((short(), asked()), (Err(Errno(ENOMEM)), 1));
-    assert_eq!((commit(), durable(&fs), asked()), (Ok(true), generation, 1));
+    assert_eq!(short(), [None]);
+    assert_eq!([short(), short()], [[Some(0)], [Some(0)]]);
+    // One ended after the last try. The next request says so by its count.
+    super::memory::ENDINGS.set(1);
+    assert_eq!([short(), short()], [[Some(0)], [Some(1)]]);
+    assert_eq!((commit(), durable(&fs), super::memory::ASKED.take()), (Ok(true), generation, vec![]));
+    // A commit went through, so the next one begins again.
+    write_at(&fs, &node, 0, &[0xa5; MIB]);
+    assert_eq!([short(), short()], [vec![], vec![None]]);
+}
+
+/// Defect: with swap in a file of one filesystem, the commits of all others took the
+/// memory set aside for it, and asked for a process to end when that was not enough.
+/// Nothing that frees memory waits for those, so they wait for ordinary memory.
+#[test]
+fn a_commit_that_swap_does_not_wait_for_leaves_its_memory_and_ends_nothing() {
+    let (_disk, fs) = formatted(0x9d, 3_409_041, 16_384);
+    let node = create(&fs, b"elsewhere");
+    write_at(&fs, &node, 0, &[0x5a; 4 * BS]);
+    let generation = durable(&fs) + 1;
+    let commit = || measurement::as_worker(&fs, || fs.commit_generation_up_to(0, generation, true));
+    for _ in 0..3 {
+        assert_eq!(super::dirty_heap_bound::with_the_reserve_only(commit), Err(Errno(ENOMEM)));
+    }
+    assert_eq!(super::memory::ASKED.take(), []);
+    assert_eq!((commit(), durable(&fs)), (Ok(true), generation));
 }
 
 /// #3384 review (Major): a throttled writer asks each mount holding dirty

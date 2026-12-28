@@ -337,6 +337,11 @@ impl Backing for KernelPages {
     fn now_ms(&self) -> u64 {
         crate::time::get_monotonic_time()
     }
+
+    fn set_aside(&self) -> bool {
+        // An interrupt handler's request is not the interrupted thread's.
+        crate::task::park::takes_the_set_aside() && !KernelCpu.in_irq_context()
+    }
 }
 
 /// The size classes, their depots and the per-CPU magazines.
@@ -399,6 +404,9 @@ impl Small for KernelSmall {
                 layout.align()
             );
         };
+        if KMEM.is_set_aside(ptr, class) {
+            return crate::arch_without_interrupts(|| KMEM.free_set_aside(ptr, class));
+        }
         #[cfg(target_arch = "aarch64")]
         {
             KMEM.check(ptr, class);

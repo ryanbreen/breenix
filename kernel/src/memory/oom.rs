@@ -98,8 +98,8 @@ pub(crate) fn kills() -> u64 {
     KILLS.load(Ordering::Relaxed)
 }
 
-/// `FaultEnv::endings`.
-pub(super) fn endings() -> u64 {
+/// `FaultEnv::endings`, and what a commit that insists counts from.
+pub(crate) fn endings() -> u64 {
     ENDINGS.load(Ordering::SeqCst)
 }
 

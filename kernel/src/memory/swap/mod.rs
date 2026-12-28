@@ -83,7 +83,7 @@ pub(crate) fn on() -> bool {
 }
 
 /// Whether pages go to swap through a filesystem, so that its commit must not
-/// wait for memory for good.
+/// wait for memory for good. `block::loops::serves_swap` says which one.
 pub(crate) fn in_a_file() -> bool {
     IN_A_FILE.load(Ordering::Relaxed)
 }

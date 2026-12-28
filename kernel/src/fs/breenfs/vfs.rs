@@ -620,43 +620,74 @@ pub mod measurement {
 /// became available after the refusal, which a page-daemon pass or the end of
 /// the zones' pressure shows, rather than on a timer or at each caller.
 mod memory {
+    /// The last refusal of a step that has not succeeded since.
+    #[derive(Clone, Copy)]
+    pub(super) struct Refused {
+        /// The reclaim epoch at the refusal.
+        pub(super) epoch: u64,
+        /// What `ran_out` gave, if a commit has asked it.
+        pub(super) asked: Option<u64>,
+    }
     /// The reclaim epoch to record at a refusal.
     #[cfg(not(test))]
     pub(super) fn epoch() -> u64 {
         crate::memory::file_map::page_daemon_passes()
     }
-    /// Whether a step refused at reclaim epoch `refused` may retry; a step
-    /// with no refusal recorded runs.
+    /// Whether a refused step may retry; a step with no refusal recorded runs.
     #[cfg(not(test))]
-    pub(super) fn ready(refused: Option<u64>) -> bool {
-        refused.is_none_or(|refused| refused != epoch()
+    pub(super) fn ready(refused: Option<Refused>) -> bool {
+        refused.is_none_or(|refused| refused.epoch != epoch()
             || !crate::memory::frame_allocator::zone_stats().iter().any(|zone| zone.pressure))
     }
-    /// A step was refused, and again after memory could have come free. While
-    /// pages go to swap through a filesystem, this may be the commit that they
-    /// wait for, and every fault with them. Then no memory comes free by itself,
-    /// so a process has to end.
+    /// Whether pages go to swap through the filesystem `mount`, so that they,
+    /// and every fault that needs a page, can wait for its commit.
     #[cfg(not(test))]
-    pub(super) fn ran_out() {
-        if crate::memory::swap::in_a_file() {
-            let _ = crate::memory::oom::end_a_process(None);
+    pub(super) fn serves_swap(mount: usize) -> bool {
+        crate::memory::swap::in_a_file() && crate::block::loops::serves_swap(mount)
+    }
+    /// A commit was refused, and again after memory could have come free. If swap
+    /// waits for it (`Paging`), no memory comes free by itself, so a process has
+    /// to end. The first call gives way to one free frame, or to memory on its
+    /// way (`oom_score::turn`). The refused commit has given its own back, so
+    /// that frame can be there each time. So a later call insists: `asked` is
+    /// what the last one gave, and a process ends unless one has since then.
+    pub(super) fn ran_out(asked: Option<u64>) -> Option<u64> {
+        if !crate::task::park::paging() {
+            return None;
         }
+        // Before the commit's next try, which that one can help.
+        let endings = endings();
+        end_a_process(asked);
+        Some(endings)
+    }
+    #[cfg(not(test))]
+    use crate::memory::oom::endings;
+    #[cfg(not(test))]
+    fn end_a_process(insist: Option<u64>) {
+        let _ = crate::memory::oom::end_a_process(insist);
     }
     // The host has no page daemon: memory is available again unless a check
     // holds it short (`hold`).
     #[cfg(test)]
     std::thread_local! {
         static HELD: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
-        pub(super) static RAN_OUT: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+        /// Whether this thread's commits are of a filesystem that serves swap.
+        pub(super) static SERVES_SWAP: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+        /// Each request for a process to end, and the processes that have ended.
+        pub(super) static ASKED: core::cell::RefCell<alloc::vec::Vec<Option<u64>>> =
+            const { core::cell::RefCell::new(alloc::vec::Vec::new()) };
+        pub(super) static ENDINGS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
     }
     #[cfg(test)]
-    pub(super) fn ran_out() {
-        RAN_OUT.with(|times| times.set(times.get() + 1));
-    }
+    pub(super) fn serves_swap(_mount: usize) -> bool { SERVES_SWAP.with(core::cell::Cell::get) }
+    #[cfg(test)]
+    fn endings() -> u64 { ENDINGS.with(core::cell::Cell::get) }
+    #[cfg(test)]
+    fn end_a_process(insist: Option<u64>) { ASKED.with(|asked| asked.borrow_mut().push(insist)); }
     #[cfg(test)]
     pub(super) fn epoch() -> u64 { 0 }
     #[cfg(test)]
-    pub(super) fn ready(refused: Option<u64>) -> bool {
+    pub(super) fn ready(refused: Option<Refused>) -> bool {
         refused.is_none() || !HELD.with(core::cell::Cell::get)
     }
     /// Model memory that stays short after a refusal (host checks only).
@@ -1460,9 +1491,9 @@ struct MountState<W: Wait + 'static> {
     parked: Option<Box<FrozenGeneration<W>>>,
     // Short data writes share one join buffer. Frozen N borrows it until install.
     write_join: Vec<u8>,
-    // The memory epoch of the last refused publication step, which a retry
-    // waits to see change (`memory::ready`).
-    memory_wait: Option<u64>,
+    // The last refused publication step, whose memory epoch a retry waits to
+    // see change (`memory::ready`).
+    memory_wait: Option<memory::Refused>,
     // Refused publication steps since mount. Install clears `memory_wait`;
     // this count lets a caller that waited see that one happened (review C2).
     memory_waits: u64,
@@ -3558,14 +3589,16 @@ impl<W: Wait> MountState<W> {
     /// Record a refused publication step: a retry waits for the memory epoch
     /// to move.
     fn wait_for_memory(&mut self) {
-        self.memory_wait = Some(memory::epoch());
+        let asked = self.memory_wait.and_then(|refused| refused.asked);
+        self.memory_wait = Some(memory::Refused { epoch: memory::epoch(), asked });
         self.memory_waits += 1;
     }
     /// `wait_for_memory` for a commit, which must not wait for good.
     fn commit_waits_for_memory(&mut self) {
         // It ran once more since the last refusal, and no commit was installed.
-        if self.memory_wait.is_some() && memory::ready(self.memory_wait) {
-            memory::ran_out();
+        let again = memory::ready(self.memory_wait);
+        if let Some(refused) = self.memory_wait.as_mut().filter(|_| again) {
+            refused.asked = memory::ran_out(refused.asked);
         }
         self.wait_for_memory();
     }
@@ -9365,9 +9398,9 @@ impl<W: Wait + 'static> BreenFs<W> {
     fn commit_generation_up_to(&self, now_ns: u64, last: u64, force: bool) -> Result<bool, Errno> {
         #[cfg(all(target_arch = "aarch64", feature = "profile"))]
         let _stage = crate::profile::Stage::enter(crate::profile::TAG_CHECKPOINT);
-        // Swap can wait for this: the area may be a file here, behind a loop
-        // device whose worker syncs it (docs/devices/swap.md).
-        let _paging = crate::task::park::Paging::new();
+        // Swap waits for this if the area is a file here, behind a loop device
+        // whose worker syncs it (docs/devices/swap.md).
+        let _paging = memory::serves_swap(self.inner.id).then(crate::task::park::Paging::new);
         if !self.inner.deferred_admission.load(Ordering::Acquire) {
             return self.commit_generation_attempt(now_ns, last, force, false, None);
         }
@@ -12067,6 +12100,9 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
     fn stacked(&self) -> bool {
         self.inner.device.stacked()
     }
+    fn disk(&self) -> Option<usize> {
+        Some(self.inner.device.extent().disk)
+    }
     fn ioctl(&self, node: &VNode, request: u64, arg: u64) -> Result<u64, Errno> {
         self.check_node(node)?;
         // The requests that change the volume wait out a freeze. A snapshot
@@ -13859,6 +13895,9 @@ impl<W: Wait + 'static> GenerationView<W> {
 impl<W: Wait + 'static> FileSystem for GenerationView<W> {
     fn stacked(&self) -> bool {
         self.writer.stacked()
+    }
+    fn disk(&self) -> Option<usize> {
+        self.writer.disk()
     }
     fn kind(&self) -> Result<&'static str, Errno> {
         self.writer.kind()

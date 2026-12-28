@@ -431,7 +431,7 @@ pub(crate) fn paging() -> bool {
 }
 
 /// Run `attempt`, a [`Paging`] thread's for memory that is set aside for it. A
-/// page for small requests then comes from there too.
+/// page for small requests then comes from there too, and serves no others.
 pub(crate) fn from_the_set_aside<R>(attempt: impl FnOnce() -> R) -> R {
     let Some(thread) = current_thread() else { return attempt() };
     let outer = thread.park.set_aside.swap(true, Ordering::Relaxed);

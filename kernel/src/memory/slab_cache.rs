@@ -187,6 +187,12 @@ pub trait Backing {
     fn slab(&self, page: NonNull<u8>) -> *mut Slab;
     /// Milliseconds on a monotonic clock, for the depot's working set.
     fn now_ms(&self) -> u64;
+    /// Whether `take_page` can now give a page of those that are set aside for the
+    /// caller (`Ctx::Paging`). It then serves such requests alone until it goes
+    /// back: it is on a list of its own, and no magazine gets an object of it.
+    fn set_aside(&self) -> bool {
+        false
+    }
 }
 
 /// Why a cache could not hand out an object.
@@ -201,6 +207,8 @@ pub enum Short {
 const PARTIAL: u32 = 0;
 const FULL: u32 = 1;
 const EMPTY: u32 = 2;
+/// Slabs with free objects over pages set aside (`Backing::set_aside`).
+const ASIDE: u32 = 3;
 
 /// A slab's descriptor (6.2): its cache, its page, the free objects threaded
 /// through their own first words, the in-use count and its list links.
@@ -214,6 +222,8 @@ pub struct Slab {
     prev: *mut Slab,
     next: *mut Slab,
     on: u32,
+    /// Its page is one that was set aside (`Backing::set_aside`).
+    aside: bool,
 }
 
 /// A descriptor's object size in the descriptor cache.
@@ -263,6 +273,7 @@ pub struct Lists {
     partial: List,
     full: List,
     empty: List,
+    aside: List,
 }
 
 impl Lists {
@@ -271,6 +282,7 @@ impl Lists {
         match on {
             FULL => &mut self.full,
             EMPTY => &mut self.empty,
+            ASIDE => &mut self.aside,
             _ => &mut self.partial,
         }
     }
@@ -301,6 +313,8 @@ pub struct SlabCache {
     slabs: AtomicUsize,
     objects: AtomicUsize,
     empty: AtomicUsize,
+    /// Slabs over pages set aside.
+    asides: AtomicUsize,
 }
 
 impl SlabCache {
@@ -323,10 +337,11 @@ impl SlabCache {
             size,
             per_slab: PAGE / size,
             reserved,
-            lists: SpinLock::new(Lists { partial: List::new(), full: List::new(), empty: List::new() }),
+            lists: SpinLock::new(Lists { partial: List::new(), full: List::new(), empty: List::new(), aside: List::new() }),
             slabs: AtomicUsize::new(0),
             objects: AtomicUsize::new(0),
             empty: AtomicUsize::new(0),
+            asides: AtomicUsize::new(0),
         }
     }
 
@@ -380,6 +395,8 @@ impl SlabCache {
         backing: &B,
         descriptors: &SlabCache,
     ) -> Result<usize, Short> {
+        // A descriptor slab is for all: a new slab needs a page of its own too.
+        let aside = self.reserved == 0 && backing.set_aside();
         let mut taken = 0;
         let mut short = Short::NoPage;
         while taken < out.len() {
@@ -394,11 +411,14 @@ impl SlabCache {
                 }
                 self.empty.fetch_sub(1, Ordering::Relaxed);
                 slab
+            } else if aside && !lists.aside.head.is_null() {
+                lists.aside.head
             } else {
-                match self.grow(wait, backing, descriptors) {
+                match self.grow(aside, wait, backing, descriptors) {
                     Ok(slab) => {
+                        let on = if aside { ASIDE } else { PARTIAL };
                         // SAFETY: a new slab is on no list.
-                        unsafe { lists.partial.link(slab, PARTIAL) };
+                        unsafe { lists.list(on).link(slab, on) };
                         slab
                     }
                     Err(reason) => {
@@ -407,8 +427,8 @@ impl SlabCache {
                     }
                 }
             };
-            // SAFETY: the slab is on the partial list, which the lock guards,
-            // and its free objects are owned by the cache.
+            // SAFETY: the slab is on the partial or the aside list, which the
+            // lock guards, and its free objects are owned by the cache.
             unsafe {
                 while taken < out.len() && !(*slab).free.is_null() {
                     let object = (*slab).free;
@@ -418,7 +438,7 @@ impl SlabCache {
                     taken += 1;
                 }
                 if (*slab).free.is_null() {
-                    lists.partial.remove(slab);
+                    lists.list((*slab).on).remove(slab);
                     lists.full.link(slab, FULL);
                 }
             }
@@ -430,7 +450,8 @@ impl SlabCache {
         Ok(taken)
     }
 
-    /// A slab over a new page. The caller holds this cache's lock.
+    /// A slab over a new page, which `aside` says was set aside. The caller
+    /// holds this cache's lock.
     ///
     /// The descriptor comes first, and the descriptor cache's lock stays held
     /// until the page is had, so a page that cannot be had returns the
@@ -439,14 +460,14 @@ impl SlabCache {
     /// are each one `try_lock` (6.6). The descriptor goes back to the slab it
     /// came from, which holds another object, or is the cache's only empty
     /// slab, so returning it gives no page back.
-    fn grow<B: Backing>(&self, wait: bool, backing: &B, descriptors: &SlabCache) -> Result<*mut Slab, Short> {
+    fn grow<B: Backing>(&self, aside: bool, wait: bool, backing: &B, descriptors: &SlabCache) -> Result<*mut Slab, Short> {
         if self.reserved == 1 {
             let page = backing.take_page(wait)?;
             let slab = page.as_ptr().cast::<Slab>();
             // SAFETY: the page is this cache's alone, and its descriptor is
             // at its start; no slab records it until `format` does.
             unsafe { ptr::addr_of_mut!((*slab).cache).write(self) };
-            return Ok(self.format(page, slab, backing));
+            return Ok(self.format(page, slab, aside, backing));
         }
         let mut held = descriptors.lists.lock_if(wait).ok_or(Short::Busy)?;
         let mut one = [ptr::null_mut(); 1];
@@ -460,7 +481,7 @@ impl SlabCache {
         match backing.take_page(wait) {
             Ok(page) => {
                 drop(held);
-                Ok(self.format(page, one[0].cast(), backing))
+                Ok(self.format(page, one[0].cast(), aside, backing))
             }
             Err(reason) => {
                 descriptors.put_locked(&mut held, &one, backing, descriptors);
@@ -475,7 +496,7 @@ impl SlabCache {
     /// a descriptor taken from the descriptor cache can be read by `pack`
     /// once that cache's lock is let go, and `pack` reads `cache` to decide
     /// whether it may move the descriptor (#3716).
-    fn format<B: Backing>(&self, page: NonNull<u8>, slab: *mut Slab, backing: &B) -> *mut Slab {
+    fn format<B: Backing>(&self, page: NonNull<u8>, slab: *mut Slab, aside: bool, backing: &B) -> *mut Slab {
         let base = page.as_ptr();
         // SAFETY: the page and the descriptor are this cache's alone; `pack`
         // reads only the descriptor's `cache` word, which is left as it is.
@@ -493,9 +514,13 @@ impl SlabCache {
             ptr::addr_of_mut!((*slab).prev).write(ptr::null_mut());
             ptr::addr_of_mut!((*slab).next).write(ptr::null_mut());
             ptr::addr_of_mut!((*slab).on).write(PARTIAL);
+            ptr::addr_of_mut!((*slab).aside).write(aside);
         }
         backing.set_slab(page, slab);
         self.slabs.fetch_add(1, Ordering::Relaxed);
+        if aside {
+            self.asides.fetch_add(1, Ordering::Relaxed);
+        }
         slab
     }
 
@@ -546,9 +571,32 @@ impl SlabCache {
         }
     }
 
+    /// Whether the page of `object`, which is in use, was set aside
+    /// (`Backing::set_aside`). One load while the cache has no such page.
+    #[inline]
+    pub fn is_set_aside<B: Backing>(&self, object: NonNull<u8>, backing: &B) -> bool {
+        self.asides.load(Ordering::Relaxed) != 0 && {
+            let page = object.as_ptr() as usize & !(PAGE - 1);
+            let record = || NonNull::new(page as *mut u8).map_or(ptr::null_mut(), |page| backing.slab(page));
+            loop {
+                let slab = record();
+                if slab.is_null() {
+                    // Not an object: `check` says so.
+                    break false;
+                }
+                // SAFETY: as in `check`, whose second look at the record this has too.
+                let aside = unsafe { ptr::addr_of!((*slab).aside).cast::<u8>().read_volatile() };
+                fence(Ordering::Acquire);
+                if record() == slab {
+                    break aside != 0;
+                }
+            }
+        }
+    }
+
     /// Return checked objects to their slabs. An emptied slab is kept if
     /// the cache has no empty slab, and goes back to the page layer if it has
-    /// one.
+    /// one, or if its page was set aside.
     /// Returns the pages it gave back to the page layer.
     pub fn put<B: Backing>(&self, objects: &[*mut u8], backing: &B, descriptors: &SlabCache) -> usize {
         if objects.is_empty() {
@@ -571,12 +619,13 @@ impl SlabCache {
                 (*slab).free = object;
                 (*slab).inuse -= 1;
                 if (*slab).on == FULL {
+                    let on = if (*slab).aside { ASIDE } else { PARTIAL };
                     lists.full.remove(slab);
-                    lists.partial.link(slab, PARTIAL);
+                    lists.list(on).link(slab, on);
                 }
                 if (*slab).inuse == self.reserved {
-                    lists.partial.remove(slab);
-                    if lists.empty.len == 0 {
+                    lists.list((*slab).on).remove(slab);
+                    if lists.empty.len == 0 && !(*slab).aside {
                         lists.empty.link(slab, EMPTY);
                         self.empty.fetch_add(1, Ordering::Relaxed);
                     } else {
@@ -594,7 +643,7 @@ impl SlabCache {
     /// back: the slab's, and a descriptor slab's that the descriptor emptied.
     unsafe fn release<B: Backing>(&self, slab: *mut Slab, backing: &B, descriptors: &SlabCache) -> usize {
         // SAFETY: the slab is unlinked and empty, so it is the caller's.
-        let page = unsafe { NonNull::new_unchecked((*slab).base) };
+        let (page, aside) = unsafe { (NonNull::new_unchecked((*slab).base), (*slab).aside) };
         backing.set_slab(page, ptr::null_mut());
         let mut pages = 1;
         if self.reserved == 0 {
@@ -602,6 +651,9 @@ impl SlabCache {
         }
         backing.give_page(page);
         self.slabs.fetch_sub(1, Ordering::Relaxed);
+        if aside {
+            self.asides.fetch_sub(1, Ordering::Relaxed);
+        }
         pages
     }
 
@@ -643,14 +695,14 @@ impl SlabCache {
             return false;
         };
         while lists.empty.len < count {
-            let Ok(slab) = self.grow(false, backing, descriptors) else { break };
+            let Ok(slab) = self.grow(false, false, backing, descriptors) else { break };
             // SAFETY: a new slab is on no list and has handed out no object
             // (`format` sets its in-use count to `reserved`), so it is empty;
             // the lock guards the list.
             unsafe { lists.empty.link(slab, EMPTY) };
             self.empty.fetch_add(1, Ordering::Relaxed);
         }
-        lists.empty.len >= count && lists.partial.len == 0 && lists.full.len == 0
+        lists.empty.len >= count && lists.partial.len == 0 && lists.full.len == 0 && lists.aside.len == 0
     }
 
     /// The descriptor cache's slabs holding a descriptor, past

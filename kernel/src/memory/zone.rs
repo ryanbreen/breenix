@@ -203,19 +203,27 @@ pub fn set_aside(zones: &impl ZoneLocks, frames: u64) {
     zones.with(DMA32, true, |z| z.set_aside(frames - normal));
 }
 
-/// A zone's free frames, its `min`, and the part of that which is set aside.
+/// A zone's free frames, its `min`, the part of that which is set aside, and
+/// its reserve against requests that fall back to it.
 #[derive(Clone, Copy, Debug)]
 pub struct Level {
     pub free: u64,
     pub min: u64,
     pub aside: u64,
+    pub reserve: u64,
 }
 
-/// Whether `frames` frames are free for `Paging` requests alone: no zone has them
-/// for others, and one has them without what is not set aside.
-pub fn only_aside_is_left(zones: &[Level], frames: u64) -> bool {
-    zones.iter().all(|zone| zone.free < zone.min + frames)
-        && zones.iter().any(|zone| zone.free >= zone.min - zone.aside + frames)
+/// Whether `frames` frames for `want` are free for `Paging` requests alone: no
+/// zone has them for others (`Zone::floor`), and one has them without what is not
+/// set aside. Without a `NORMAL` zone `DMA32` has no reserve.
+pub fn only_aside_is_left(zones: &[Level; ZONES], want: Want, frames: u64) -> bool {
+    let (zones, falls_back) = match want {
+        Want::Dma32 => (&zones[DMA32..=DMA32], false),
+        Want::Any => (&zones[..], true),
+    };
+    let kept = |zone: &Level| if falls_back { zone.reserve } else { 0 };
+    zones.iter().all(|zone| zone.free < zone.min + kept(zone) + frames)
+        && zones.iter().any(|zone| zone.free >= zone.min - zone.aside + kept(zone) + frames)
 }
 
 /// The error for a request of `order` that found no frame, naming the last

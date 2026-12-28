@@ -105,6 +105,10 @@ struct SimPages {
     frame_lock_held: Cell<bool>,
     /// Page requests that waited for that held lock.
     frame_waits: Cell<u64>,
+    /// The pages past `limit` for a thread that frees memory, and whether it is
+    /// one that asks.
+    aside: Cell<usize>,
+    paging: Cell<bool>,
 }
 
 fn page_layout() -> Layout {
@@ -121,7 +125,8 @@ impl Backing for SimPages {
             // modelled as releasing it.
             self.frame_waits.set(self.frame_waits.get() + 1);
         }
-        if self.in_use.borrow().len() >= self.limit.get() {
+        let aside = if self.paging.get() { self.aside.get() } else { 0 };
+        if self.in_use.borrow().len() >= self.limit.get().saturating_add(aside) {
             return Err(Short::NoPage);
         }
         let page = NonNull::new(unsafe { std::alloc::alloc(page_layout()) }).ok_or(Short::NoPage)?;
@@ -153,6 +158,10 @@ impl Backing for SimPages {
     fn now_ms(&self) -> u64 {
         self.now.get()
     }
+
+    fn set_aside(&self) -> bool {
+        self.paging.get()
+    }
 }
 
 /// The small-object layer as the kernel's `KernelSmall` presents it, over the
@@ -183,7 +192,11 @@ impl Small for SimSmall<'_> {
     }
 
     unsafe fn give(&self, ptr: NonNull<u8>, layout: Layout) {
-        self.kmem.free(ptr, class_of(layout.size(), layout.align()).unwrap(), self.cpu);
+        let class = class_of(layout.size(), layout.align()).unwrap();
+        if self.kmem.is_set_aside(ptr, class) {
+            return self.kmem.free_set_aside(ptr, class);
+        }
+        self.kmem.free(ptr, class, self.cpu);
     }
 
     fn same_object(&self, old: Layout, new: Layout) -> bool {
@@ -275,6 +288,8 @@ impl World {
                 now: Cell::new(0),
                 frame_lock_held: Cell::new(false),
                 frame_waits: Cell::new(0),
+                aside: Cell::new(0),
+                paging: Cell::new(false),
             }),
             shrinkers: Registry::new(),
             reclaim: Reclaim::new(),
@@ -1098,4 +1113,54 @@ fn a_reading_stamp_counts_populated_slots_not_the_table() {
     world.free(first, layout);
     world.on(200);
     world.free(second, layout);
+}
+
+/// Defect: one small request of a commit that swap waits for filled a whole magazine
+/// with the pages set aside for it, and any other request took the rest: a queued
+/// message kept them for good. Each such request takes one page at most, and no other
+/// gets any of that page, neither while it is in use nor after.
+#[test]
+fn a_page_set_aside_serves_only_the_requests_it_is_set_aside_for() {
+    let world = World::registered(1);
+    world.on(0);
+    // A descriptor slab with room, as there always is one on a running machine.
+    let _running = world.alloc(bytes(2048));
+    let pages = world.kmem.backing();
+    let full = world.pages_in_use();
+    pages.limit.set(full);
+    pages.aside.set(4);
+    let take = |size, paging| {
+        pages.paging.set(paging);
+        let object = world.kmem.alloc(class_of(size, 8).unwrap(), Some(0), true);
+        pages.paging.set(false);
+        object
+    };
+    let free = |object, size| world.free(object, bytes(size));
+    let whole: Vec<_> = (1..=3)
+        .map(|taken| {
+            let object = take(4096, true).expect("a page set aside");
+            assert_eq!(world.pages_in_use(), full + taken);
+            assert_eq!(take(4096, false), Err(Short::NoPage), "another request got a page set aside");
+            object
+        })
+        .collect();
+    // Small objects share a page, but with none of the others' requests.
+    let small = [take(64, true).unwrap(), take(64, true).unwrap()];
+    assert_eq!(world.pages_in_use(), full + 4);
+    assert_eq!(take(64, false), Err(Short::NoPage));
+    free(small[0], 64);
+    assert_eq!(take(64, false), Err(Short::NoPage), "a freed object went to another request");
+    assert_eq!(take(64, true), Ok(small[0]));
+    // A full slab, and back.
+    let rest: Vec<_> = (2..PAGE / 64).map(|_| take(64, true).unwrap()).collect();
+    assert_eq!((world.pages_in_use(), take(64, true)), (full + 4, Err(Short::NoPage)));
+    for object in rest.into_iter().chain(small) {
+        free(object, 64);
+    }
+    assert_eq!(world.pages_in_use(), full + 3, "the emptied page was kept");
+    for object in whole {
+        free(object, 4096);
+        assert_eq!(take(4096, false), Err(Short::NoPage), "a freed page went to another request");
+    }
+    assert_eq!(world.pages_in_use(), full);
 }
