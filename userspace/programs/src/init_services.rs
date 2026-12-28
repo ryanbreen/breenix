@@ -747,14 +747,12 @@ impl Supervisor {
             return;
         }
         if phase == 2 {
-            let mut status = 0;
-            let reaped = matches!(process::waitpid(-1, &mut status, process::WNOHANG),
-                Err(libbreenix::error::Error::Os(libbreenix::Errno::ECHILD)));
+            let reaped = matches!(self.reap_children(None).1, Ok(true));
             if !reaped && now < deadline { return; }
             thaw_logs();
             self.drain_logs();
-            // The freeze refused the record of a logout too.
-            if self.sweep_pending { self.sweep_pending = crate::sweep_logins(); }
+            // The freeze refused the record of a logout too, and a login can have ended just now.
+            self.sweep_pending = crate::sweep_logins();
             // A process that is left keeps its end of the output open.
             let undrained = self.entries.iter().any(|e| !e.outputs.is_empty());
             if (undrained || self.sweep_pending) && now < deadline { return; }

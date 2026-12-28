@@ -18,17 +18,6 @@ fn event(text: &str) { LINES.with(|lines| lines.borrow_mut().push(text.into()));
 static STUCK: AtomicBool = AtomicBool::new(false);
 /// The login records are on a frozen file system.
 static FROZEN: AtomicBool = AtomicBool::new(false);
-mod libbreenix {
- #[derive(Debug)] pub enum Errno { ECHILD }
- pub mod error { #[derive(Debug)] pub enum Error { Os(super::Errno) } }
-}
-mod process {
- pub const WNOHANG: i32 = 1;
- pub fn waitpid(_: i32, _: &mut i32, _: i32) -> Result<i32, super::libbreenix::error::Error> {
-  if super::STUCK.load(super::Ordering::Relaxed) { Ok(0) }
-  else { Err(super::libbreenix::error::Error::Os(super::libbreenix::Errno::ECHILD)) }
- }
-}
 mod signal {
  pub const SIGTERM: i32 = 15; pub const SIGKILL: i32 = 9;
  pub fn kill(pid: i32, sig: i32) -> Result<(), String> { super::event(&format!("kill {pid} {sig}")); Ok(()) }
@@ -67,6 +56,9 @@ CONSTANT
 impl Supervisor {
  fn drain_logs(&mut self) {}
  fn write_state(&mut self) {}
+ fn reap_children(&mut self, _: Option<i32>) -> (Option<i32>, Result<bool, ()>) {
+  (None, Ok(!STUCK.load(Ordering::Relaxed)))
+ }
  fn resume_after_refusal(&mut self, _: u64) { event("resumed"); self.shutdown = None; }
  FUNCTIONS
 }
@@ -75,7 +67,8 @@ fn service(name: &str, pid: i32) -> Entry {
   stop_deadline_ms: 0, killed: false, left_behind: false, after_stop: AfterStop::Stay, outputs: vec![] }
 }
 /// Tick until the shutdown is over. With `stuck`, no signal ends process 7. With
-/// `frozen`, a login has ended whose record the file system refused.
+/// `frozen`, a login has ended whose record the file system refused. Without it, one
+/// can have ended after the last look, of which `sweep_pending` knows nothing.
 fn run(stuck: bool, frozen: bool) -> (Vec<String>, u64) {
  STUCK.store(stuck, Ordering::Relaxed);
  FROZEN.store(frozen, Ordering::Relaxed);
@@ -101,7 +94,7 @@ fn run(stuck: bool, frozen: bool) -> (Vec<String>, u64) {
 fn main() {
  let (lines, ended) = run(false, false);
  assert_eq!(lines, ["[shutdown] stopping disk", "kill 7 15", "[shutdown] stopping web", "kill 8 15", "kill -1 15", "kill -1 9",
-  "thaw", "[shutdown] services stopped and processes reaped", "reboot 4321fedc", "[shutdown] kernel refused transition: -16", "resumed"]);
+  "thaw", "logout recorded", "[shutdown] services stopped and processes reaped", "reboot 4321fedc", "[shutdown] kernel refused transition: -16", "resumed"]);
  assert!(ended < 3_000, "{ended}");
  let (lines, ended) = run(false, true);
  assert_eq!(lines[6..9], ["thaw", "logout recorded", "[shutdown] services stopped and processes reaped"]);
@@ -112,7 +105,7 @@ fn main() {
   "[init] disk did not stop within 5 s of SIGTERM; sending SIGKILL", "kill 7 9",
   "[shutdown] disk process 7 did not exit after SIGKILL; going on without it",
   "[shutdown] stopping web", "kill 8 15", "kill -1 15", "kill -1 9",
-  "thaw", "[shutdown] did not exit after SIGKILL and left behind: disk process 7",
+  "thaw", "logout recorded", "[shutdown] did not exit after SIGKILL and left behind: disk process 7",
   "reboot 4321fedc", "[shutdown] kernel refused transition: -16", "resumed"]);
  assert!((27_000..28_000).contains(&ended), "{ended}");
 }
