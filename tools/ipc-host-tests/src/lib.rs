@@ -603,17 +603,15 @@ pub mod syscall {
             socket.common.notify_writable();
             assert_eq!(asleep(&waits), [false; 4]);
         }
-        /// A change after which the rest would hear of nothing more wakes each.
+        /// A change that each wait asked to hear of wakes them all.
         #[test]
         fn a_change_for_every_wait_leaves_no_exclusive_one_asleep() {
             use events::{POLLIN, POLLOUT};
             let (socket, waits) = exclusive_waits([POLLOUT, POLLOUT, POLLOUT, POLLIN, POLLIN]);
             socket.common.notify();
             assert_eq!(asleep(&waits), [false, true, true, false, true]);
-            assert!(socket.common.has_exclusive_waits());
             socket.common.notify_every_wait();
             assert_eq!(asleep(&waits), [false; 5]);
-            assert!(!socket.common.has_exclusive_waits());
         }
     }
     pub fn check_signals_for_wait() -> Option<i32> {

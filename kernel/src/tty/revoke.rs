@@ -62,7 +62,8 @@ pub fn revoke(terminal: &TtyRef) {
                 stamp.fetch_max(at, Ordering::SeqCst);
                 crate::console::kbd::reset(number);
             }
-            tty.screen_writers.notify_all();
+            // The next session's output is not stopped. Wakes the writers.
+            tty.set_output_stopped(false);
             match crate::ipc::stdin::vt_input(number - 1) {
                 Some(input) => input.readers.notify_all(),
                 None => crate::ipc::stdin::INPUT_READERS.notify_all(),

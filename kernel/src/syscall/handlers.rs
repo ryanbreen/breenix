@@ -440,6 +440,7 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
             device_type: crate::fs::devfs::DeviceType,
             description: alloc::sync::Arc<crate::ipc::fd::OpenFileDescription>,
             is_nonblocking: bool,
+            opened: u64,
         },
         PtyMaster {
             hold: crate::tty::pty::PtyHold,
@@ -513,6 +514,7 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
                     device_type: device_type.clone(),
                     description: fd_entry.open_description(),
                     is_nonblocking: fd_entry.status_flags() & crate::ipc::fd::status_flags::O_NONBLOCK != 0,
+                    opened: fd_entry.opened(),
                 },
                 FdKind::DevfsDirectory { .. } => WriteOperation::Eisdir,
                 FdKind::DevptsDirectory { .. } => WriteOperation::Eisdir,
@@ -669,7 +671,7 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
             socket,
             is_nonblocking,
         } => super::socket::socket_write(&socket, &buffer, is_nonblocking),
-        WriteOperation::Device { device_type, description: _description, is_nonblocking } => {
+        WriteOperation::Device { device_type, description: _description, is_nonblocking, opened } => {
             use crate::fs::devfs::DeviceType;
             if let Some(tty) = device_type.terminal().and_then(crate::tty::driver::vt) {
                 use crate::tty::{ctty::TtyRef, jobctl::{check, JobOp}};
@@ -680,6 +682,11 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
             if matches!(device_type, DeviceType::Console | DeviceType::Tty0) {
                 if let Some(result) = crate::tty::vt_ioctl::redirected_write(&buffer, is_nonblocking) {
                     return result;
+                }
+            }
+            if let Some(tty) = device_type.terminal().and_then(crate::tty::driver::vt) {
+                if let Err(e) = tty.wait_for_output(is_nonblocking, opened) {
+                    return SyscallResult::Err(e as u64);
                 }
             }
             match device_type {

@@ -13,7 +13,7 @@ use crate::syscall::errno::*;
 use alloc::collections::VecDeque;
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 const ESOCKTNOSUPPORT: i32 = 94;
 const STREAM: u16 = 1;
@@ -40,6 +40,29 @@ struct Pending {
     _link: PendingLink,
 }
 
+/// What a datagram socket's senders learn of its changes by. connect(2) of such a
+/// socket is one-way: its peer need not be connected back, and does not know it. So
+/// each sender holds this beside its peer, and it outlives the peer.
+struct Changes {
+    /// Goes up by one after each change that can give a sender another answer (a
+    /// datagram taken, a shutdown, the end), whether or not anybody asked.
+    count: AtomicU64,
+    /// The senders on which a wait begins. The next change wakes every wait on each
+    /// of them, once: a wait asks again when it sleeps again.
+    asking: IrqSafeMutex<Vec<Weak<Socket>>>,
+}
+impl Changes {
+    /// Called with no protocol lock held, once the change is there for `poll` to see.
+    /// A wait asks and then looks, so its look sees the count, or this finds it asking.
+    fn one_more(&self) {
+        self.count.fetch_add(1, Ordering::AcqRel);
+        let asking = core::mem::take(&mut *self.asking.lock());
+        for sender in asking.iter().filter_map(Weak::upgrade) {
+            sender.common.notify_every_wait();
+        }
+    }
+}
+
 struct UnixState {
     name: UnixName,
     bound: bool,
@@ -60,6 +83,11 @@ struct UnixState {
     released: bool,
     rx: UnixQueue,
     receiving: bool,
+    /// A datagram socket's own changes, from the first connection to it on.
+    changes: Option<Arc<Changes>>,
+    /// Those of its peer, and what `peer_count` adds to their count.
+    followed: Option<Arc<Changes>>,
+    past: u64,
 }
 impl UnixState {
     fn new() -> Self {
@@ -91,7 +119,34 @@ impl UnixState {
             released: false,
             rx: UnixQueue::new(),
             receiving: false,
+            changes: None,
+            followed: None,
+            past: 0,
         }
+    }
+
+    fn changes(&mut self) -> Result<Arc<Changes>, i32> {
+        if let Some(changes) = &self.changes {
+            return Ok(changes.clone());
+        }
+        let changes = Changes { count: AtomicU64::new(0), asking: IrqSafeMutex::new(Vec::new()) };
+        let changes = Arc::try_new(changes).map_err(|_| ENOMEM)?;
+        self.changes = Some(changes.clone());
+        Ok(changes)
+    }
+
+    /// Goes up with each change of the peer and with each change of who that is.
+    fn peer_count(&self) -> u64 {
+        self.past.wrapping_add(self.followed.as_ref().map_or(0, |peer| peer.count.load(Ordering::Acquire)))
+    }
+
+    /// The peer's changes are these from now on. Called under the lock that `peer`
+    /// changes under. `peer_count` goes on from where it is, plus one.
+    fn follow(&mut self, changes: Option<Arc<Changes>>) {
+        let next = self.peer_count().wrapping_add(1);
+        self.followed = changes;
+        self.past = 0;
+        self.past = next.wrapping_sub(self.peer_count());
     }
 }
 
@@ -118,6 +173,13 @@ impl UnixSock {
         let a = Socket::new(1, kind, 0, SocketProto::Unix(Self::new(kind)))?;
         let b = Socket::new(1, kind, 0, SocketProto::Unix(Self::new(kind)))?;
         Self::link(&a, &b, UnixName::Unnamed, UnixName::Unnamed, &cred, &cred);
+        if kind == DGRAM {
+            // Each may be connected to another later, and is then a one-way peer.
+            for (sender, peer) in [(&a, &b), (&b, &a)] {
+                let changes = Self::of(peer).inner.lock().changes()?;
+                Self::of(sender).inner.lock().follow(Some(changes));
+            }
+        }
         Ok((a, b))
     }
 
@@ -165,40 +227,34 @@ impl UnixSock {
     fn peer(&self) -> Option<Arc<Socket>> {
         self.inner.lock().peer.as_ref().and_then(Weak::upgrade)
     }
-    fn register_writer(state: &mut UnixState, sk: &Arc<Socket>) -> Result<(), i32> {
-        state.writers.retain(|weak| weak.strong_count() != 0);
-        if state
-            .writers
+    fn register_writer(writers: &mut Vec<Weak<Socket>>, sk: &Arc<Socket>) -> Result<(), i32> {
+        writers.retain(|weak| weak.strong_count() != 0);
+        if writers
             .iter()
             .any(|weak| weak.as_ptr() == Arc::as_ptr(sk))
         {
             return Ok(());
         }
-        if state.writers.len() == MAX_BACKLOG {
+        if writers.len() == MAX_BACKLOG {
             return Err(ENOBUFS);
         }
-        state.writers.try_reserve(1).map_err(|_| ENOMEM)?;
-        state.writers.push(Arc::downgrade(sk));
+        writers.try_reserve(1).map_err(|_| ENOMEM)?;
+        writers.push(Arc::downgrade(sk));
         Ok(())
     }
-    /// Tell the sockets that asked (`register_writer`) of a change, once.
-    ///
-    /// A datagram socket asks for all the waits on it, and its exclusive waits but
-    /// one sleep on. For them it goes on asking, and before the wake, so that a
-    /// change after this one finds it here or comes before the wake.
+    /// Tell the calls that wait for room or for a place in the backlog, and a datagram
+    /// socket's senders, of a change.
     fn notify_writers(&self) {
         let writers = core::mem::take(&mut self.inner.lock().writers);
         for weak in writers {
             if let Some(writer) = weak.upgrade() {
-                let asks_on = self.kind == DGRAM
-                    && writer.common.has_exclusive_waits()
-                    && Self::of(&writer).peer().is_some_and(|peer| core::ptr::eq(Self::of(&peer), self));
-                if asks_on && Self::register_writer(&mut self.inner.lock(), &writer).is_err() {
-                    // Each asks again, or looks again without a wake.
-                    writer.common.notify_every_wait();
-                } else {
-                    writer.common.notify();
-                }
+                writer.common.notify();
+            }
+        }
+        if self.kind == DGRAM {
+            let changes = self.inner.lock().changes.clone();
+            if let Some(changes) = changes {
+                changes.one_more();
             }
         }
     }
@@ -478,10 +534,11 @@ impl ProtoOps for UnixSock {
         if matches!(addr, SockAddr::Unspec) && self.kind == DGRAM {
             let mut s = self.inner.lock();
             s.peer = None;
+            s.follow(None);
             s.connected = false;
             s.peer_name = UnixName::Unnamed;
             drop(s);
-            sk.common.notify();
+            sk.common.notify_every_wait();
             return Ok(());
         }
         let SockAddr::Unix(name) = addr else {
@@ -500,7 +557,10 @@ impl ProtoOps for UnixSock {
         }
         if self.kind == DGRAM {
             let _connections = CONNECT_LOCK.lock();
-            let remote_name = copy_name(&proto.inner.lock().name)?;
+            let (remote_name, changes) = {
+                let mut remote = proto.inner.lock();
+                (copy_name(&remote.name)?, remote.changes()?)
+            };
             if !Arc::ptr_eq(sk, &listener) {
                 let remote = proto.inner.lock();
                 if remote
@@ -513,6 +573,7 @@ impl ProtoOps for UnixSock {
             }
             let mut s = self.inner.lock();
             s.peer = Some(Arc::downgrade(&listener));
+            s.follow(Some(changes));
             s.peer_name = remote_name;
             // Linux leaves datagram SO_PEERCRED unset; it is not the caller.
             s.peer_cred = UCred {
@@ -551,7 +612,7 @@ impl ProtoOps for UnixSock {
                     return Err(ECONNREFUSED);
                 }
                 if state.pending.len() >= state.backlog {
-                    Self::register_writer(&mut state, sk)?;
+                    Self::register_writer(&mut state.writers, sk)?;
                     return Ok(false);
                 }
                 state.pending.try_reserve(1).map_err(|_| ENOMEM)?;
@@ -756,7 +817,7 @@ impl ProtoOps for UnixSock {
                             return Some(Err(e));
                         }
                     }
-                    if let Err(e) = Self::register_writer(&mut state, sk) {
+                    if let Err(e) = Self::register_writer(&mut state.writers, sk) {
                         return Some(Err(e));
                     }
                     return None;
@@ -784,7 +845,7 @@ impl ProtoOps for UnixSock {
                     Ok(()) => Some(Ok(n)),
                     Err((EAGAIN, message)) => {
                         pending = Some(message);
-                        if let Err(e) = Self::register_writer(&mut state, sk) {
+                        if let Err(e) = Self::register_writer(&mut state.writers, sk) {
                             return Some(Err(e));
                         }
                         None
@@ -920,35 +981,29 @@ impl ProtoOps for UnixSock {
         }
         events
     }
-    /// A datagram socket's peer that is not connected back tells of its end only
-    /// those who asked, and a socket that no wait slept on has not. The top bit of
-    /// the counts is that end: they differ before it and after it, told or not.
+    /// A datagram socket's own counts, with its peer's changes in both.
     fn edges(&self, sk: &Socket) -> (u64, u64) {
-        let ended = self.kind == DGRAM && {
-            let s = self.inner.lock();
-            s.connected && s.peer.as_ref().is_none_or(|peer| peer.strong_count() == 0)
-        };
+        if self.kind != DGRAM {
+            return sk.common.edges();
+        }
+        let s = self.inner.lock();
         let (rx, tx) = sk.common.edges();
-        let end = u64::from(ended) << 63;
-        (rx | end, tx | end)
+        (rx.wrapping_add(s.peer_count()), tx.wrapping_add(s.peer_count()))
     }
     fn notifies(&self) -> bool {
         true
     }
-    /// A datagram socket's peer need not be connected back, and then knows it only
-    /// from a send that waits. A wait asks as that send does to be told of the room
-    /// that the peer makes, of its shutdown, and of its end.
+    /// A datagram socket's peer wakes the waits of those who ask (`Changes`). Its
+    /// last reference may be gone already, and its end not counted yet.
     fn expect_changes(&self, sk: &Arc<Socket>) -> Result<(), i32> {
         if self.kind != DGRAM {
             return Ok(());
         }
-        let Some(peer) = self.peer() else {
+        let Some(changes) = self.inner.lock().followed.clone() else {
             return Ok(());
         };
-        let asked = Self::register_writer(&mut Self::of(&peer).inner.lock(), sk);
-        // Perhaps the peer's last reference, which goes with no lock held.
-        drop(peer);
-        asked
+        let mut asking = changes.asking.lock();
+        Self::register_writer(&mut asking, sk)
     }
     fn is_listening(&self, _sk: &Socket) -> bool {
         self.inner.lock().listening
@@ -1005,8 +1060,11 @@ impl ProtoOps for UnixSock {
         }
         for weak in &old.writers {
             if let Some(writer) = weak.upgrade() {
-                writer.common.notify_every_wait();
+                writer.common.notify();
             }
+        }
+        if let Some(changes) = &old.changes {
+            changes.one_more();
         }
         drop(old);
     }

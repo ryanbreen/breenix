@@ -45,6 +45,7 @@ const KDGETMODE: u64 = 0x4B3B;
 const VT_SCROLLVIEW: u64 = 0x56B0;
 const TCGETS: u64 = 0x5401;
 const TCSETS: u64 = 0x5402;
+const TCXONC: u64 = 0x540A;
 const TCFLSH: u64 = 0x540B;
 const TIOCSCTTY: u64 = 0x540E;
 const TIOCGPGRP: u64 = 0x540F;
@@ -601,6 +602,58 @@ pub fn vt_devices_ctty_per_vt() -> CaseResult {
             require(session == sid, "tty2 is not the first session's terminal")
         })?
         .finish(5000)
+    })
+}
+
+pub fn vt_devices_stopped_output() -> CaseResult {
+    /// A login terminal: its device outlives VT_DISALLOCATE.
+    const VT: usize = 6;
+    let stop = |terminal: &Term| terminal.ok("TCXONC 0", TCXONC, 0).map(drop);
+    // A write to the terminal, opened again, returns.
+    let writes = |after: &str| -> Verdict {
+        let terminal = Term::vt(VT)?;
+        let written = Child::spawn(|| terminal.write(b"\r")).and_then(|mut child| {
+            let finished = child.finish(1000);
+            // The child can only end once the output goes on.
+            let _ = terminal.ioctl(TCXONC, 1);
+            finished
+        });
+        written.map_err(|e| format!("a write after {after}: {e}"))
+    };
+    measured(|| {
+        let terminal = Term::vt(VT)?;
+        stop(&terminal)?;
+        let interrupted = Child::spawn(|| {
+            handle(signal::SIGUSR1, on_interrupt)?;
+            let result = io::write(terminal.fd, b"\r");
+            require(format!("{result:?}").contains("EINTR"), &format!("the write returned {result:?}"))
+        })
+        .and_then(|mut child| {
+            sleep(200);
+            require(child.running(), "a write to a stopped terminal did not wait")?;
+            let _ = signal::kill(child.pid, signal::SIGUSR1);
+            let finished = child.finish(1000);
+            let _ = terminal.ioctl(TCXONC, 1);
+            finished
+        });
+        interrupted.map_err(|e| format!("a signal: {e}"))?;
+
+        stop(&terminal)?;
+        drop(terminal);
+        tty0()?.ok("VT_DISALLOCATE", text::VT_DISALLOCATE, VT as u64)?;
+        writes("VT_DISALLOCATE")?;
+
+        Child::spawn(|| {
+            libbreenix::process::setsid().map_err(|e| format!("setsid: {e}"))?;
+            let terminal = Term::vt(VT)?;
+            terminal.ok("TIOCSCTTY", TIOCSCTTY, 0)?;
+            stop(&terminal)?;
+            // SAFETY: vhangup(2) takes no argument.
+            let ret = unsafe { raw::syscall0(nr::VHANGUP) } as i64;
+            require(ret == 0, &format!("vhangup returned {ret}"))
+        })?
+        .finish(1000)?;
+        writes("vhangup")
     })
 }
 

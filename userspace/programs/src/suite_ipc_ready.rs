@@ -1646,8 +1646,9 @@ impl Found {
     }
 }
 
-/// Two ends of a peer that is not connected back, which tells only those who asked it.
-fn one_way_ends(sleepers: &Sleepers) -> CaseResult {
+/// A datagram socket's peer that is not connected back: its room and its end reach a wait
+/// that had not begun, and every exclusive one.
+fn one_way_peers(sleepers: &Sleepers) -> CaseResult {
     let connected = || -> Result<(Fd, Fd), CaseError> {
         let (from, to, name) = (socket(AF_UNIX, SOCK_DGRAM, 0)?, socket(AF_UNIX, SOCK_DGRAM, 0)?, unix_name());
         zero("bind", bind(to.0, &name))?;
@@ -1666,23 +1667,38 @@ fn one_way_ends(sleepers: &Sleepers) -> CaseResult {
         watch.asleep = false;
         Ok(())
     };
-    // It ends before any wait has slept, so it knows of none.
+    // To the last byte: with a byte of room, poll says that the socket can be written.
+    let fill = |fd: i32| {
+        for n in [1024, 1] { all(|| send(fd, n, 0, None)); }
+        if state(fd) & OUT != 0 { err("a datagram socket still has room after it was filled") } else { Ok(()) }
+    };
     let (from, to) = connected()?;
     let mut edge = watch(0, from.0, EDGE)?;
     if (edge.wait.call(false), edge.wait.call(false)) != (1, 0) { return err("EPOLLET did not report a socket with room once"); }
+    fill(from.0)?;
+    if edge.wait.call(false) != 0 { return err("EPOLLET reported a full socket"); }
+    receive(to.0, 65536, 0);
+    if edge.wait.call(false) != 1 { return err("EPOLLET did not report the room that a one-way peer had made"); }
+    // It ends before any wait has slept, so it knows of none.
     drop(to);
     sleep(&mut edge);
     returns(&mut edge, "the end of a one-way peer")?;
-    // The room that it makes wakes one of two, and its end the other.
+    // One change wakes both, and so does the next.
     let (from, to) = connected()?;
-    all(|| send(from.0, 1000, 0, None));
+    let mut to = Some(to);
     let mut two = [watch(1, from.0, EXCLUSIVE)?, watch(2, from.0, EXCLUSIVE)?];
-    two.iter_mut().for_each(sleep);
-    pause_us(5000);
-    receive(to.0, 65536, 0);
-    pause_us(5000);
-    drop(to);
-    two.iter_mut().try_for_each(|watch| returns(watch, "room at a one-way peer, and its end"))
+    for what in ["room at a one-way peer", "the end of a one-way peer"] {
+        fill(from.0)?;
+        if two.iter().any(|watch| watch.wait.call(false) != 0) { return err("epoll reported a full socket"); }
+        two.iter_mut().for_each(sleep);
+        pause_us(5000);
+        match &to {
+            Some(peer) if what.starts_with("room") => { receive(peer.0, 65536, 0); }
+            _ => to = None,
+        }
+        two.iter_mut().try_for_each(|watch| returns(watch, what))?;
+    }
+    Ok(())
 }
 
 /// The last steps in words.
@@ -1701,12 +1717,21 @@ pub fn ready_means_woken() -> CaseResult {
     if let Err(why) = &console { case_diagnostic(&format!("console terminals left alone: {why}")); }
     let mut found = Found::default();
     let mut r = Rng(seed.max(1));
-    one_way_ends(&sleepers)?;
+    one_way_peers(&sleepers)?;
     if let Ok(console) = &console { Screen::gives_back(console, &mut r)?; }
     let mut sums = std::collections::BTreeMap::new();
     let from = clock_ns(CLOCK_MONOTONIC);
     let only = std::env::var("IPC_KIND").ok();
     let root = sc(GETEUID, &[]) == 0;
+    match (only.as_deref(), &console) {
+        (Some("a console terminal"), Err(why)) => return err(format!("IPC_KIND: no console terminal can be tested: {why}")),
+        (Some("a file server's /dev/ufs"), _) if !root => return err("IPC_KIND: only root can serve files"),
+        (Some(only), _) if !KINDS.iter().any(|(kind, _)| *kind == only) => {
+            let kinds: Vec<&str> = KINDS.iter().map(|(kind, _)| *kind).collect();
+            return err(format!("IPC_KIND names no kind of file: {only:?}. The kinds: {}", kinds.join(", ")));
+        }
+        _ => (),
+    }
     // How many rounds of each kind there are in one turn, by how much can be done to it.
     for _ in 0..TURNS {
         for (kind, rounds) in KINDS.iter().filter(|(kind, _)| only.as_ref().is_none_or(|only| only == kind)) {
@@ -1750,6 +1775,7 @@ pub fn ready_means_woken() -> CaseResult {
     value("returns", found.wakes, "", None);
     value("slowest-return", found.slowest_us, "us", Some((0, RETURN_MS * 1000)));
     value("took", (clock_ns(CLOCK_MONOTONIC) - from) / MS, "ms", None);
+    if found.steps == 0 { return err("no kind of file was tested"); }
     if found.faults.is_empty() { return Ok(()); }
     fail(found.faults.into_iter().map(|(.., text)| text).collect::<Vec<_>>().join(" // "))
 }

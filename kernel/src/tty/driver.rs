@@ -966,8 +966,10 @@ impl TtyDevice {
         self.to_echo_sinks(unit);
     }
 
-    /// D5 sends serial first. Only the screen waits for TCXONC/IXON.
-    pub(super) fn write_redirected(&self, bytes: &[u8], nonblocking: bool, opened: u64) -> Result<(), i32> {
+    /// Wait while TCXONC or IXON stops the output: for a write that has written
+    /// nothing yet, on a description `opened` then. A signal ends the wait, and so does
+    /// vhangup.
+    pub(crate) fn wait_for_output(&self, nonblocking: bool, opened: u64) -> Result<(), i32> {
         use crate::syscall::errno::{EAGAIN, EIO};
         let revoked = || super::revoke::vt_revoked_since(self.vt(), opened);
         while self.transmission_stopped() {
@@ -979,7 +981,12 @@ impl TtyDevice {
             );
             crate::syscall::blocking_io::wait_prepared(&self.screen_writers, outcome)?;
         }
-        if revoked() { return Err(EIO); }
+        if revoked() { Err(EIO) } else { Ok(()) }
+    }
+
+    /// D5 sends serial first. Only the screen waits for TCXONC/IXON.
+    pub(super) fn write_redirected(&self, bytes: &[u8], nonblocking: bool, opened: u64) -> Result<(), i32> {
+        self.wait_for_output(nonblocking, opened)?;
         self.drain_echo();
         let attrs = self.output_settings(bytes);
         for_each_line_segment(bytes, |line| {

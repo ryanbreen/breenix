@@ -936,79 +936,138 @@ fn named(name: &[u8]) -> (std::sync::Arc<Socket>, SockAddr) {
     (socket, name)
 }
 
-/// The end of a one-way peer that no wait asked is news to edge-triggered epoll,
-/// which compares counts: also after a connection to another, whose end is news too.
+/// How a datagram socket's peer can change, for a socket connected to it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Change {
+    /// It takes a datagram.
+    Room,
+    /// It shuts its receive side down.
+    Shutdown,
+    /// Its last reference goes, and its release runs then or later.
+    End,
+    /// The socket connects to another peer.
+    Elsewhere,
+    /// To another, and to the first again.
+    ElsewhereAndBack,
+    /// To none.
+    Nowhere,
+}
+
+/// What epoll_wait does with one EPOLLET interest for output, step by step, so that a
+/// change can come between any two.
+const STEPS: usize = 7;
+
+/// A change of a peer that is not connected back is never both unseen and counted as
+/// seen, wherever it falls: before a look, between its counts and its answer, before
+/// the wait is registered or before it asks, and in its sleep. What the socket can do
+/// after it is reported by a look, or the wait is woken, each of several exclusive ones.
 #[test]
-fn the_untold_end_of_a_one_way_peer_changes_the_edges() {
-    let a = sk(2);
-    let mut seen = Vec::new();
-    for name in [&b"edge-first"[..], b"edge-second"] {
-        let (b, name) = named(name);
-        a.ops().connect(&a, &name, true).unwrap();
-        assert_eq!(a.ops().poll(&a) & 12, 4);
-        let connected = a.ops().edges(&a);
-        assert_eq!(a.ops().edges(&a), connected);
-        drop(b);
-        assert_eq!(a.ops().poll(&a) & 12, 12);
-        let ended = a.ops().edges(&a);
-        assert_eq!(a.ops().edges(&a), ended);
-        seen.extend([connected, ended]);
+fn a_change_of_a_one_way_peer_is_news_wherever_it_falls() {
+    use Change::*;
+    let mut cases = Vec::new();
+    for at in 0..STEPS {
+        for change in [Room, Shutdown, Elsewhere, ElsewhereAndBack, Nowhere] {
+            cases.push((change, at, at));
+        }
+        // The release that tells of an end can come after the end shows.
+        cases.extend((at..STEPS).map(|told| (End, at, told)));
     }
-    for (i, one) in seen.iter().enumerate() {
-        assert!(seen[..i].iter().all(|other| other.0 != one.0 && other.1 != one.1), "{seen:?}");
+    for (change, at, told) in cases {
+        // 208 datagrams of 1,024 bytes fill the queue to the last byte.
+        for full in [true, false] {
+            news(change, at, told, full);
+        }
     }
 }
 
-/// A one-way peer's change wakes one exclusive wait. The socket stays registered for
-/// those that sleep on, and what ends the registration wakes them all: the peer's
-/// end, a connection to another peer, and no memory to stay registered.
-#[test]
-fn exclusive_waits_left_asleep_hear_of_the_next_change() {
+fn news(change: Change, at: usize, told: usize, full: bool) {
+    use crate::object::LATER;
+    use Change::*;
     use std::sync::atomic::Ordering;
-    let asleep = |sk: &std::sync::Arc<Socket>| sk.common.exclusive.load(Ordering::Acquire);
-    let (c, elsewhere) = named(b"exclusive-elsewhere");
-    for ends in 0..3 {
-        let (b, name) = named(b"exclusive-one-way");
-        let a = sk(2);
-        a.ops().connect(&a, &name, true).unwrap();
-        while send(&a, &[7; 1024]).is_ok() {}
-        a.common.exclusive.store(5, Ordering::Release);
-        assert_eq!(a.ops().expect_changes(&a), Ok(()));
-        receive(&b, 1024, 0).unwrap();
-        assert_eq!(asleep(&a), 4);
-        receive(&b, 1024, 0).unwrap();
-        assert_eq!(asleep(&a), 3);
-        match ends {
-            0 => drop(b),
-            1 => a.ops().connect(&a, &elsewhere, true).unwrap(),
-            _ => {
-                // Only a connected socket can be shut down.
-                b.ops().connect(&b, &elsewhere, true).unwrap();
-                let (result, failed) = crate::fail_alloc::fail_nth(0, || b.ops().shutdown(&b, 0));
-                assert_eq!((result, failed), (Ok(()), true));
+    const OUT_OR_ERR: u16 = 4 | 8;
+    let case = format!("{change:?} at {at}, told at {told}, {}", if full { "full" } else { "not full" });
+    let ((b, name), (_c, elsewhere)) = (named(b"news"), named(b"news-elsewhere"));
+    let a = sk(2);
+    a.common.sndbuf.store(208 * 1024, Ordering::Release);
+    a.ops().connect(&a, &name, true).unwrap();
+    // The interest is reported with room.
+    let seen = std::cell::Cell::new(a.ops().edges(&a));
+    let before = seen.get();
+    assert_eq!(a.ops().poll(&a) & OUT_OR_ERR, 4);
+    for sent in 0..if full { 208 } else { 1 } {
+        assert_eq!(send(&a, &[7; 1024]), Ok(1024), "{sent}");
+    }
+    assert_eq!(a.ops().poll(&a) & 4 == 0, full);
+
+    let mut b = Some(b);
+    let mut step = |now: usize| {
+        if now == at {
+            match change {
+                Room => drop(receive(b.as_ref().unwrap(), 1024, 0).unwrap()),
+                Shutdown => {
+                    // Only a connected socket can be shut down.
+                    let b = b.as_ref().unwrap();
+                    b.ops().connect(b, &elsewhere, true).unwrap();
+                    b.ops().shutdown(b, 0).unwrap();
+                }
+                End => {
+                    LATER.set(Some(Vec::new()));
+                    drop(b.take());
+                }
+                Elsewhere => a.ops().connect(&a, &elsewhere, true).unwrap(),
+                ElsewhereAndBack => {
+                    a.ops().connect(&a, &elsewhere, true).unwrap();
+                    a.ops().connect(&a, &name, true).unwrap();
+                }
+                Nowhere => a.ops().connect(&a, &SockAddr::Unspec, true).unwrap(),
             }
         }
-        assert_eq!(asleep(&a), 0, "{ends}");
-    }
-    drop(c);
+        if now == told && change == End {
+            drop(LATER.take());
+        }
+    };
+    // `Interest::look`: the counts, and then the answer.
+    let look = |between: &mut dyn FnMut()| {
+        let counts = a.ops().edges(&a);
+        between();
+        let news = a.ops().poll(&a) & OUT_OR_ERR != 0 && counts != seen.get();
+        if news {
+            seen.set(counts);
+        }
+        news
+    };
+    let asleep = &a.common.exclusive;
+
+    step(0);
+    let mut reported = look(&mut || step(1));
+    step(2);
+    // `WaitSet::park`: on the waiters, asking, a look, and the sleep.
+    asleep.store(3, Ordering::Release);
+    step(3);
+    assert_eq!(a.ops().expect_changes(&a), Ok(()), "{case}");
+    step(4);
+    reported |= look(&mut || step(5));
+    step(6);
+    let ready = a.ops().poll(&a) & OUT_OR_ERR != 0;
+    let woken = asleep.load(Ordering::Acquire) == 0;
+    assert!(!ready || reported || woken, "a wait sleeps on: {case}");
+    assert!(told < 4 || woken, "a wait that asked was not woken: {case}");
+    // A wait of time 0 is one look.
+    reported |= look(&mut || ());
+    assert_eq!(reported, ready, "a look says nothing of it: {case}");
+    let after = a.ops().edges(&a);
+    assert!(after.0 > before.0 && after.1 > before.1, "{case}");
+    assert_eq!(a.ops().edges(&a), after);
 }
 
-/// Once no exclusive wait sleeps, the registration ends with the next change.
+/// Either end of a socketpair is a one-way peer once the other connects elsewhere.
 #[test]
-fn a_one_way_peer_forgets_a_socket_that_nothing_waits_on() {
-    use std::sync::atomic::Ordering;
-    let (b, name) = named(b"exclusive-none-left");
-    let a = sk(2);
-    a.ops().connect(&a, &name, true).unwrap();
-    (0..4).for_each(|_| assert_eq!(send(&a, b"x"), Ok(1)));
-    a.common.exclusive.store(1, Ordering::Release);
-    assert_eq!(a.ops().expect_changes(&a), Ok(()));
-    let told: Vec<bool> = (0..4)
-        .map(|_| {
-            let before = a.common.seq.load(Ordering::Acquire);
-            receive(&b, 1, 0).unwrap();
-            a.common.seq.load(Ordering::Acquire) != before
-        })
-        .collect();
-    assert_eq!(told, [true, true, false, false]);
+fn an_end_of_a_pair_that_connects_elsewhere_still_tells_the_other() {
+    let ((a, b), (_c, elsewhere)) = (pair(2), named(b"pair-elsewhere"));
+    b.ops().connect(&b, &elsewhere, true).unwrap();
+    let before = a.ops().edges(&a);
+    drop(b);
+    assert_ne!(a.ops().poll(&a) & 8, 0);
+    let after = a.ops().edges(&a);
+    assert!(after.0 > before.0 && after.1 > before.1);
 }

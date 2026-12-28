@@ -771,13 +771,8 @@ impl SocketCommon {
         }
     }
 
-    /// Whether a wait that a change wakes one of sleeps here.
-    pub(crate) fn has_exclusive_waits(&self) -> bool {
-        self.has_exclusive.load(Ordering::Acquire) && self.exclusive.iter().any(WaitQueue::has_waiters)
-    }
-
-    /// `notify`, and each exclusive wait wakes, not one: for a change after which
-    /// the ones left asleep would hear of nothing more.
+    /// `notify`, and each exclusive wait wakes, not one: for a change of the peer of
+    /// a Unix datagram socket, which each wait asks to hear of once.
     pub(crate) fn notify_every_wait(&self) {
         self.notify();
         if self.has_exclusive.load(Ordering::Acquire) {

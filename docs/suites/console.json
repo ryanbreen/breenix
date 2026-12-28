@@ -164,6 +164,10 @@
           "title": "Each terminal is the controlling terminal of its own session"
         },
         {
+          "id": "stopped-output",
+          "title": "A signal ends a write that stopped output holds back, and vhangup and VT_DISALLOCATE resume the output"
+        },
+        {
           "id": "winsize-per-vt",
           "title": "TIOCGWINSZ reports the size rule's grid on each terminal"
         },

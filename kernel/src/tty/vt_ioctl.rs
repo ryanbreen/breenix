@@ -209,8 +209,9 @@ pub fn ioctl(vt: usize, request: u64, arg: u64) -> Result<i32, i32> {
         VT_DISALLOCATE => {
             permit(&caller()?, vt, false)?;
             if arg > vt::VT_COUNT as u64 { return Err(crate::syscall::errno::ENXIO); }
-            let _guard = crate::process::manager();
+            let guard = crate::process::manager();
             let open = crate::ipc::fd::vt_open_mask();
+            let mut released = 0;
             for n in 1..=vt::VT_COUNT {
                 if arg != 0 && arg != n as u64 { continue; }
                 let busy = open & (1 << n) != 0 || crate::console::log_console() == n
@@ -225,9 +226,13 @@ pub fn ioctl(vt: usize, request: u64, arg: u64) -> Result<i32, i32> {
                         }
                         super::driver::remove_spare(n);
                     }
-                    Ok(()) => {}
+                    Ok(()) => released |= 1 << n,
                 }
             }
+            drop(guard);
+            // A login terminal's device stays: who opens it next can write.
+            let terminals = (1..=vt::LOGIN_COUNT).filter(|n| released & (1 << n) != 0);
+            terminals.filter_map(super::driver::vt).for_each(|tty| tty.set_output_stopped(false));
             Ok(0)
         }
         VT_OPENQRY => {

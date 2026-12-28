@@ -86,9 +86,29 @@ pub mod object {
             }
         }
     }
+    std::thread_local! {
+        /// Where a socket's last reference leaves its release for later, as the
+        /// kernel's does under the process manager; None releases at once.
+        pub static LATER: std::cell::RefCell<Option<Vec<Socket>>> = const { std::cell::RefCell::new(None) };
+    }
     impl Drop for Socket {
         fn drop(&mut self) {
-            self.ops().release(self)
+            let later = LATER.with_borrow_mut(|later| match later {
+                Some(later) => {
+                    later.push(Socket {
+                        family: self.family,
+                        kind: self.kind,
+                        protocol: self.protocol,
+                        common: std::mem::replace(&mut self.common, SocketCommon::new()),
+                        proto: self.proto.detach(),
+                    });
+                    true
+                }
+                None => false,
+            });
+            if !later {
+                self.ops().release(self)
+            }
         }
     }
     pub struct SocketCommon {
@@ -139,9 +159,6 @@ pub mod object {
             self.seq.fetch_add(1, Ordering::Release);
             let _ = self.exclusive.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1));
             self.changed.notify_all();
-        }
-        pub fn has_exclusive_waits(&self) -> bool {
-            self.exclusive.load(Ordering::Acquire) != 0
         }
         pub fn notify_every_wait(&self) {
             self.notify();
