@@ -654,6 +654,8 @@ impl ProtoOps for UnixSock {
             return Err(EMSGSIZE);
         }
         let deadline = sk.common.snd_deadline();
+        // Read here, because the sends below hold protocol locks.
+        let sender = if msg.rights.is_empty() { None } else { Some(rights_sender()?) };
         let mut sent = 0;
         loop {
             let from = match copy_name(&self.inner.lock().name) {
@@ -677,9 +679,6 @@ impl ProtoOps for UnixSock {
                 Err(_) if sent > 0 => return Ok(sent),
                 Err(error) => return Err(buffer_errno(error)),
             };
-            if let Some(message) = pending.as_mut().filter(|message| !message.rights.is_empty()) {
-                message.charge_sender(rights_sender()?).map_err(buffer_errno)?;
-            }
             let n = wait_until(sk, msg.nonblock, deadline, || {
                 if sk.common.shut_wr() {
                     return Some(Err(EPIPE));
@@ -712,7 +711,9 @@ impl ProtoOps for UnixSock {
                         }
                     }
                 }
-                let message = pending.as_ref().unwrap();
+                let message = pending.as_mut().unwrap();
+                let sender = sender.filter(|_| !message.rights.is_empty());
+                let receiver = Arc::as_ptr(&peer) as usize;
                 let room = if self.kind == STREAM && message.rights.is_empty() {
                     state.rx.stream_room(limit)
                 } else {
@@ -720,18 +721,27 @@ impl ProtoOps for UnixSock {
                 };
                 let rights_charge =
                     message.rights.len() * core::mem::size_of::<crate::ipc::fd::FileDescriptor>();
-                if room <= rights_charge {
+                // A stream takes what fits, and a record goes whole. The push below
+                // finds this room too, so rights in flight never wait again.
+                let needed = if self.kind == STREAM { rights_charge + 1 } else { message.charge() };
+                if needed > limit {
+                    return Some(Err(EMSGSIZE));
+                }
+                if room < needed {
+                    if let Some(sender) = sender.filter(|_| !msg.nonblock) {
+                        if let Err(e) = message.wait_for_room(sender, receiver) {
+                            return Some(Err(e));
+                        }
+                    }
                     if let Err(e) = Self::register_writer(&mut state, sk) {
                         return Some(Err(e));
                     }
                     return None;
                 }
-                if let Err(e) = pending
-                    .as_mut()
-                    .unwrap()
-                    .register_rights(Arc::as_ptr(&peer) as usize)
-                {
-                    return Some(Err(e));
+                if let Some(sender) = sender {
+                    if let Err(e) = message.enter_flight(sender, receiver) {
+                        return Some(Err(e));
+                    }
                 }
                 let mut message = pending.take().unwrap();
                 let n = if self.kind == STREAM {

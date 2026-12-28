@@ -24,6 +24,11 @@ static NEXT_MESSAGE: AtomicUsize = AtomicUsize::new(1);
 
 /// The descriptors that each user has in flight.
 static USER_RIGHTS: UserLedger = UserLedger::new();
+/// Those of each user's sends that wait for room in a queue. They are not in
+/// flight yet, but they take from the same MAX_INFLIGHT, so they have a limit of
+/// their own: MAX_WAITING, and one message past it.
+static USER_WAITING: UserLedger = UserLedger::new();
+const MAX_WAITING: u64 = 1024;
 
 /// Who sends rights.
 #[derive(Clone, Copy)]
@@ -245,15 +250,33 @@ impl UnixMsg {
         Ok(msg)
     }
 
-    /// Charge the rights to `sender`. unix(7) ETOOMANYREFS: "the number of
-    /// "in-flight" file descriptors exceeds the RLIMIT_NOFILE resource limit and
-    /// the caller has neither the CAP_SYS_RESOURCE nor the CAP_SYS_ADMIN
-    /// capability". As on Linux, the number is the user's, over all processes,
-    /// and what counts is how many were in flight before this message.
-    pub fn charge_sender(&mut self, sender: RightsSender) -> Result<(), i32> {
+    /// The rights go in flight: `receiver`'s queue has room for the message.
+    /// unix(7) ETOOMANYREFS: "the number of "in-flight" file descriptors exceeds
+    /// the RLIMIT_NOFILE resource limit and the caller has neither the
+    /// CAP_SYS_RESOURCE nor the CAP_SYS_ADMIN capability". As on Linux, the number
+    /// is the user's, over all processes, what counts is how many were in flight
+    /// before this message, and a send that waits has none in flight.
+    pub fn enter_flight(&mut self, sender: RightsSender, receiver: usize) -> Result<(), i32> {
+        self.charge_sender(&USER_RIGHTS, sender.uid, sender.limit)?;
+        self.register_rights(receiver)
+    }
+
+    /// The send waits for room in `receiver`'s queue, and holds the rights
+    /// meanwhile. So they count in the graph as if they were in that queue: if one
+    /// of them is what keeps the receiver, and so nobody else may ever read from
+    /// it, the send is refused, and so is a later one that would bring that about.
+    pub fn wait_for_room(&mut self, sender: RightsSender, receiver: usize) -> Result<(), i32> {
+        if self.user_charge.is_none() {
+            self.charge_sender(&USER_WAITING, sender.uid, sender.limit.map(|_| MAX_WAITING))?;
+        }
+        self.register_rights(receiver)
+    }
+
+    /// Charge the rights to `uid` in `ledger`, in place of what they were charged to.
+    fn charge_sender(&mut self, ledger: &'static UserLedger, uid: u32, limit: Option<u64>) -> Result<(), i32> {
         let count = self.rights.len();
-        let admit = |total: usize| sender.limit.is_none_or(|limit| (total - count) as u64 <= limit);
-        self.user_charge = Some(USER_RIGHTS.charge(sender.uid, count, admit).map_err(|refused| match refused {
+        let admit = |total: usize| limit.is_none_or(|limit| (total - count) as u64 <= limit);
+        self.user_charge = Some(ledger.charge(uid, count, admit).map_err(|refused| match refused {
             Refused::Limit => ETOOMANYREFS,
             Refused::Memory => ENOMEM,
         })?);
@@ -294,7 +317,8 @@ impl UnixMsg {
     pub fn consume(&mut self, bytes: usize) {
         self.offset += bytes.min(self.bytes().len());
     }
-    fn charge(&self) -> usize {
+    /// What the message takes of its queue's limit.
+    pub fn charge(&self) -> usize {
         self.bytes().len().max(1) + self.rights.len() * core::mem::size_of::<FileDescriptor>()
     }
 }

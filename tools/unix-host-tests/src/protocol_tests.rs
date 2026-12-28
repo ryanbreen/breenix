@@ -444,13 +444,28 @@ fn rights_graph_rejects_depth_growth_from_either_end() {
         .unwrap();
 }
 
-/// Send `rights` over `from`.
-fn send_rights(from: &std::sync::Arc<Socket>, rights: Vec<crate::ipc::fd::FdKind>) -> Result<usize, i32> {
+/// Send `rights` with `data` over `from`.
+fn send_with(
+    from: &std::sync::Arc<Socket>,
+    data: &[u8],
+    rights: Vec<crate::ipc::fd::FdKind>,
+    nonblock: bool,
+) -> Result<usize, i32> {
     let rights = rights.into_iter().map(|kind| crate::ipc::fd::FileDescriptor { kind }).collect();
-    from.ops().sendmsg(
-        from,
-        &mut SendMsg { data: b"x", dest: None, flags: 0, nonblock: true, rights, cred: caller_ucred() },
-    )
+    from.ops().sendmsg(from, &mut SendMsg { data, dest: None, flags: 0, nonblock, rights, cred: caller_ucred() })
+}
+fn send_rights(from: &std::sync::Arc<Socket>, rights: Vec<crate::ipc::fd::FdKind>) -> Result<usize, i32> {
+    send_with(from, b"x", rights, true)
+}
+/// Send over `from` until the other end's queue is full.
+fn fill(from: &std::sync::Arc<Socket>) {
+    while send(from, &[0; 4096]).is_ok() {}
+}
+/// Wait until a send over `from` waits for room.
+fn until_it_waits(from: &std::sync::Arc<Socket>) {
+    while !from.common.waiting.load(std::sync::atomic::Ordering::Acquire) {
+        std::thread::yield_now();
+    }
 }
 
 /// A socket sent over itself, or two sent over each other, would keep each
@@ -476,6 +491,80 @@ fn sockets_never_hold_each_other_in_a_circle() {
         drop((received, b));
         assert!(ends.iter().all(|end| end.upgrade().is_none()));
     }
+}
+
+/// A send that waits for room keeps the socket that it sends. If that one holds
+/// the receiver, nobody could make room after the last descriptor closes, and the
+/// send would wait for good: it is refused, whichever of the two comes first.
+#[test]
+fn a_send_that_waits_closes_no_circle() {
+    use crate::ipc::fd::FdKind;
+    use std::sync::Arc;
+    for kind in [1, 2, 5] {
+        let (a, b) = pair(kind);
+        let (c, d) = pair(kind);
+        fill(&c);
+        assert_eq!(send_rights(&a, vec![FdKind::Socket(d.clone())]), Ok(1));
+        assert_eq!(send_with(&c, b"x", vec![FdKind::Socket(b.clone())], false), Err(109), "d is in b's queue");
+        drop(receive(&b, 64, 0).unwrap());
+
+        std::thread::scope(|scope| {
+            let waits = scope.spawn(|| send_with(&c, b"x", vec![FdKind::Socket(b.clone())], false));
+            until_it_waits(&c);
+            assert_eq!(send_rights(&a, vec![FdKind::Socket(d.clone())]), Err(109), "b waits for d's queue");
+            while !waits.is_finished() {
+                let _ = receive(&d, 4096, 0);
+            }
+            assert_eq!(waits.join().unwrap(), Ok(1));
+        });
+        let ends = [&a, &b, &c, &d].map(Arc::downgrade);
+        drop((a, b, c, d));
+        assert!(ends.iter().all(|end| end.upgrade().is_none()));
+    }
+}
+
+/// A send that waits for room has nothing in flight, so it takes nothing from the
+/// user's other sends, as on Linux 7.0 in black-box runs. What it holds has a
+/// limit of its own.
+#[test]
+fn a_send_that_waits_has_no_rights_in_flight() {
+    use crate::ipc::fd::FdKind;
+    use crate::object::set_rights_sender;
+    let file = std::sync::Arc::new(());
+    let some = |count: usize| (0..count).map(|_| FdKind::File(file.clone())).collect::<Vec<_>>();
+    let (a, b) = pair(2);
+    let (c, _d) = pair(2);
+    fill(&a);
+    set_rights_sender(91, Some(16));
+    std::thread::scope(|scope| {
+        let waits = scope.spawn(|| {
+            set_rights_sender(91, Some(16));
+            send_with(&a, b"x", some(17), false)
+        });
+        until_it_waits(&a);
+        assert_eq!(send_rights(&c, some(1)), Ok(1));
+        receive(&b, 4096, 0).unwrap();
+        assert_eq!(waits.join().unwrap(), Ok(1));
+    });
+    assert_eq!(send_rights(&c, some(1)), Err(109), "18 are in flight now");
+
+    let pairs: Vec<_> = (0..6).map(|_| pair(2)).collect();
+    pairs.iter().for_each(|(from, _)| fill(from));
+    std::thread::scope(|scope| {
+        for (from, _) in &pairs[..5] {
+            scope.spawn(|| {
+                set_rights_sender(92, Some(16));
+                send_with(from, b"x", some(253), false)
+            });
+            until_it_waits(from);
+        }
+        set_rights_sender(92, Some(16));
+        assert_eq!(send_with(&pairs[5].0, b"x", some(1), false), Err(109), "5 * 253 wait");
+        pairs.iter().for_each(|(_, to)| drop(receive(to, 4096, 0).unwrap()));
+    });
+    set_rights_sender(2, Some(1024));
+    let (a, _b) = pair(2);
+    assert_eq!(send_with(&a, &[0; 65500], some(253), false), Err(90), "no queue has room for it");
 }
 
 /// unix(7) ETOOMANYREFS: a user has as many descriptors in flight as the
