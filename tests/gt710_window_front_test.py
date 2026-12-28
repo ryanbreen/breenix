@@ -68,6 +68,7 @@ class WindowFronts(unittest.TestCase):
             'fn pick_free(', 'fn since(', 'fn replay(', 'pub fn acquire(',
             'struct Gate {', 'impl Gate {', 'impl Drop for Gate {',
             'fn overlaps(', 'fn rect_in(', 'pub fn commit(', 'pub fn publish_ready(',
+            'pub fn pools_lost(', 'fn drop_lost_front(',
             'fn pending_decision(', 'fn pixels_out(', 'fn bytes_out(',
             'struct TreePin {', 'impl Drop for TreePin {', 'pub fn capture(')))
         # Exercise backend 6 on the ARM host, without selecting a guest target.

@@ -64,6 +64,10 @@ use libgfx::ttf_font;
 use libgfx::color::Color;
 use libgfx::surface::{Rect as Clip, Surface};
 
+/// How often bwm asks for a new graphics context before it gives up: about ten seconds, which
+/// a device that stands still for a while needs.
+const GPU_REOPENS: u32 = 16;
+
 #[path = "bwm/config.rs"]
 mod config;
 use config::*;
@@ -471,6 +475,7 @@ fn main() {
     }
     libuitest::startup::mark("desktop-ready");
     let mut frame_failed = false;
+    let mut gpu_pace = breengel::pace::Pace::default();
     // Another process holds the display: bwm composes again when it has it back.
     let mut display_lost = false;
     // The pointer the last composed frame drew, so a move repaints where it was.
@@ -1110,6 +1115,7 @@ fn main() {
                         }
                         pacing.presented(gpu.last_timing);
                         frame_failed = false;
+                        gpu_pace.worked();
                         if display_lost {
                             display_lost = false;
                             print!("[bwm] display back: composing again\n");
@@ -1133,14 +1139,22 @@ fn main() {
                     Err(FrameError::Failed(e)) => {
                         validation.invalidate_scene();
                         // Start again with a fresh context and targets; the next frame
-                        // repaints everything.
+                        // repaints everything. The first try follows at once.
                         if !frame_failed {
                             print!("[bwm] GPU frame failed: {}\n", e);
                         }
                         frame_failed = true;
-                        if let Err(reopen_error) = gpu.reopen() {
-                            eprintln!("BWM_FAILURE site=gpu-reopen frame_error={e} reopen_error={reopen_error}");
-                            process::exit(1);
+                        gpu_pace.wait();
+                        gpu_pace.refused();
+                        let mut tries = 1;
+                        while let Err(reopen_error) = gpu.reopen() {
+                            if tries == GPU_REOPENS {
+                                eprintln!("BWM_FAILURE site=gpu-reopen frame_error={e} reopen_error={reopen_error}");
+                                process::exit(1);
+                            }
+                            tries += 1;
+                            gpu_pace.wait();
+                            gpu_pace.refused();
                         }
                         paint_background(&mut gpu.background);
                         compose_full_redraw(&mut gpu, &windows, &stack, &clock_text, &mut ui_font);

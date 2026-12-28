@@ -8,7 +8,7 @@
 use alloc::{sync::Arc, vec::Vec};
 
 use breengel_abi::errno::{
-    EAGAIN, EBUSY, EFAULT, EINTR, EINVAL, EMFILE, ENOENT, ENOMEM, EPERM, ETIMEDOUT,
+    EAGAIN, EBUSY, EFAULT, EINVAL, EMFILE, ENOENT, ENOMEM, EPERM, ETIMEDOUT,
 };
 use breengel_abi::{
     event_kind, limits, Acquire, Capture, Claim, Commit, Create, Geometry, List, MapTree, Meta,
@@ -34,13 +34,16 @@ fn deadline(timeout_ns: u64) -> IpcDeadline {
     }
 }
 
-/// Wait on `queue` while `pending` holds, until `deadline`. EINTR for a signal (whether or not
-/// its handler restarts calls), ETIMEDOUT at the deadline.
+/// Wait on `queue` while `pending` holds, until `deadline`; the caller looks again after Ok.
+/// EINTR for a signal that is caught (whether or not its handler restarts calls) or ends the
+/// process, ETIMEDOUT at the deadline. A stop is held here until SIGCONT, and the wait goes on.
 fn wait(queue: &WaitQueue, deadline: &IpcDeadline, pending: impl FnOnce() -> bool) -> Result<(), i32> {
     match wait_on(queue, deadline, pending) {
         WaitEnd::Woken => Ok(()),
         WaitEnd::TimedOut => Err(ETIMEDOUT),
-        WaitEnd::Interrupted(_) => Err(EINTR),
+        WaitEnd::Interrupted(e) if e == crate::syscall::errno::RESTART_CALL as u64 =>
+            crate::syscall::check_signals_for_wait().map_or(Ok(()), Err),
+        WaitEnd::Interrupted(e) => Err(e as i32),
     }
 }
 
@@ -845,6 +848,55 @@ pub fn publish_ready() {
     }
 }
 
+/// Called by kgpu after it reset the device: a front the reset took is nobody's to show, and
+/// one such window would refuse every scene. Its window has no front from here on, and its
+/// owner is asked for a frame of the size it has; `ACQUIRE` answers ESTALE until `RESIZE` has
+/// made new buffers.
+pub fn pools_lost() {
+    use core::ops::Bound::Excluded;
+
+    let mut cursor = 0;
+    loop {
+        let next = REGISTRY.lock().windows.from_bound(Excluded(cursor)).next().map(|(&id, _)| id);
+        let Some(id) = next else { break };
+        cursor = id;
+        drop_lost_front(id);
+    }
+}
+
+/// Take window `id`'s front from it when a device reset took the front's pixels, and ask its
+/// owner to draw again. A window that never had a front asks for nothing.
+fn drop_lost_front(id: u64) {
+    let front = {
+        let reg = REGISTRY.lock();
+        reg.windows.get(&id).and_then(|w| w.front.map(|f| (w.buffers[f].uid, w.buffers[f].mem.clone())))
+    };
+    let Some((uid, target)) = front else { return };
+    if target.available().is_ok() { return; }
+    let (width, height) = {
+        let mut reg = REGISTRY.lock();
+        let Some(w) = reg.windows.get_mut(&id) else { return };
+        // A resize meanwhile gave the window buffers of its own again.
+        let Some(f) = w.front.filter(|&f| w.buffers[f].uid == uid) else { return };
+        let lost = &mut w.buffers[f];
+        if lost.pins == 0 {
+            lost.state = BufState::Free;
+        } else {
+            lost.state = BufState::Retired;
+        }
+        lost.base = 0;
+        w.front = None;
+        w.present.pending.set_full();
+        (w.width, w.height)
+    };
+    super::scene::changed();
+    tell(id, |ev| {
+        ev.kind = event_kind::RESIZE_REQUESTED;
+        ev.width = width;
+        ev.height = height;
+    });
+}
+
 /// Wait for a publication decision without holding the registry or the GPU core lock.
 fn pending_decision(id: u64, caller: &Caller, allow: fn(bool, bool, &Caller) -> bool, report_failure: bool) -> Result<(), i32> {
     let before = REGISTRY.lock().window(id, caller, allow)?.failed_publications;
@@ -1024,11 +1076,14 @@ pub fn resize(caller: &Caller, r: &mut Resize, out: u64) -> Result<u64, i32> {
         (w.width, w.height, w.buffers.len())
     };
     let refuse = |e: i32| {
-        tell(r.id, |ev| {
-            ev.kind = event_kind::RESIZE_FAILED;
-            ev.width = old_w;
-            ev.height = old_h;
-        });
+        // A call that a signal ended is made again; it refused nothing.
+        if e != breengel_abi::errno::EINTR {
+            tell(r.id, |ev| {
+                ev.kind = event_kind::RESIZE_FAILED;
+                ev.width = old_w;
+                ev.height = old_h;
+            });
+        }
         Err(e)
     };
     if r.reserved != 0 || !valid_size(r.width, r.height) {
@@ -1050,6 +1105,7 @@ pub fn resize(caller: &Caller, r: &mut Resize, out: u64) -> Result<u64, i32> {
             }
         }
     }
+    drop_lost_front(r.id);
     // Copy the front, pinned so it cannot change under the copy, at the size it has now. A
     // commit landing meanwhile makes a newer front, and another resize replaces the front's
     // buffer (keeping its commit id): either way the copy is made again, from a cleared start.
@@ -1070,17 +1126,24 @@ pub fn resize(caller: &Caller, r: &mut Resize, out: u64) -> Result<u64, i32> {
             let front_uid = w.front.map(|f| w.buffers[f].uid);
             (w.front_commit, w.front, front_uid, source, w.width, w.height)
         };
-        if copied {
-            for b in buffers.iter() {
-                b.mem.clear().map_err(|e| e as i32)?;
+        let filled = (|| -> Result<(), i32> {
+            if copied {
+                for b in buffers.iter() {
+                    b.mem.clear().map_err(|e| e as i32)?;
+                }
             }
-        }
-        if let Some(src) = source.as_ref() {
-            let rect = Rect::new(0,0,src_w.min(r.width) as i32,src_h.min(r.height) as i32);
-            for b in buffers.iter() { b.mem.copy_from(src.mem(), &[rect])?; }
-            copied = true;
-        }
+            if let Some(src) = source.as_ref() {
+                let rect = Rect::new(0,0,src_w.min(r.width) as i32,src_h.min(r.height) as i32);
+                for b in buffers.iter() { b.mem.copy_from(src.mem(), &[rect])?; }
+                copied = true;
+            }
+            Ok(())
+        })();
         drop(source);
+        if let Err(e) = filled {
+            unmap_all(&buffers, None);
+            return refuse(e);
+        }
         r.stride = r.width * 4;
         r.buffer = [0; 3];
         for (i, b) in buffers.iter().enumerate() {
@@ -1099,15 +1162,17 @@ pub fn resize(caller: &Caller, r: &mut Resize, out: u64) -> Result<u64, i32> {
         if w.front_commit != front_commit || w.front.map(|f| w.buffers[f].uid) != front_uid {
             continue;
         }
-        // The commit point.
+        // The commit point. Without a front the new buffers hold no generation.
         for b in buffers.iter_mut() {
-            b.base = front_commit;
+            b.base = if front.is_some() { front_commit } else { 0 };
         }
         if let Some(f) = front {
             buffers[f].state = BufState::Front;
             w.pixel_gen = w.accepted_pixel_gen + 1;
             w.accepted_pixel_gen = w.pixel_gen;
         }
+        // A frame that failed late was in one of the old buffers.
+        w.acquire_error = false;
         let old = core::mem::replace(&mut w.buffers, core::mem::take(&mut buffers));
         // A capture of a replaced buffer whose copy ends from here on waits for the frames.
         for b in &old { b.mem.let_go(); }

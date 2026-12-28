@@ -161,6 +161,12 @@ pub fn generation() -> u64 {
     GENERATION.load(Relaxed)
 }
 
+/// How often this process has lost the context that it draws in, and got a new one. Where this
+/// has moved, a frame failed for that, and not because it wanted too much.
+pub fn losses() -> u64 {
+    device::losses()
+}
+
 /// The canonical BGRA colour word of an opaque colour (gpu-abi.md: B in bits 0 to 7).
 pub(crate) fn word(c: Color) -> u32 {
     c.b as u32 | (c.g as u32) << 8 | (c.r as u32) << 16 | 0xFF << 24
@@ -392,7 +398,7 @@ impl Surface {
     pub fn wait(&self) -> Result<(), i64> {
         if self.batching { return Err(-abi::errno::EAGAIN); }
         if let Some(error) = self.error { return Err(error); }
-        self.render.map_or(Ok(()), |fence| fence.wait(u64::MAX))
+        self.render.map_or(Ok(()), device::wait)
     }
 
     // ---- pixels ---------------------------------------------------------------------
@@ -437,7 +443,7 @@ impl Surface {
         let mut r = [0u32; 4];
         for (to, &v) in r.iter_mut().zip(&rect) { *to = u32::try_from(v).map_err(|_| -abi::errno::EINVAL)?; }
         let mut record = [0u8; abi::record::SIZE];
-        match gpu::readback(self.target, r, pixels, stride, &mut record) {
+        match gpu::uninterrupted(|| gpu::readback(self.target, r, pixels, stride, &mut record)) {
             0 => Ok(()),
             e => Err(e),
         }
@@ -468,7 +474,7 @@ pub(crate) fn send_batch(segments: &[Vec<u32>], submit: &mut impl FnMut(&[u32]) 
     words.extend_from_slice(&pending);
     match submit(&words) {
         Ok(()) => Ok(()),
-        Err(e) if segments.len() <= 1 => Err(e),
+        Err(e) if segments.len() <= 1 || device::lost(e) => Err(e),
         Err(_) => {
             let (first, second) = segments.split_at(segments.len() / 2);
             let first = send_batch(first, submit);

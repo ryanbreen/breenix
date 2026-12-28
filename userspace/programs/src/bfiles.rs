@@ -177,7 +177,8 @@ fn run_browser(start: Option<PathBuf>) -> Result<(), String> {
             children.extend(scaled(app.tree_nodes(), i64::from(scale)));
             let tree = Tree { root: root("Files", &win), children };
             if let Err(e) = present(&mut win, tree, |fb| app.draw(fb)) {
-                eprintln!("bfiles: presentation refused: {e}");
+                // A window that lost a frame says so once, and asks for the next itself.
+                if !win.pausing() { eprintln!("bfiles: presentation refused: {e}"); }
             }
         }
         let timeout = rest.as_nanos() as u64;
@@ -300,7 +301,7 @@ fn run_info(path: &Path) -> Result<(), String> {
             let name = Node { key: "name".into(), parent: Some("root".into()), role: Role::Label, name: info.name(), value: libjson::json!({"kind": info.kind, "size": info.size_line(), "mode": format!("{:o}", info.mode & 0o7777), "owner": info.owner, "group": info.group}), bounds: b, clip: b, flags: vec![Flag::Visible] };
             let tree = Tree { root: root(&title, &win), children: vec![name] };
             if let Err(e) = present(&mut win, tree, |fb| info::draw(fb, &info, local_time::offset, local_time::hours_24(), Theme::active())) {
-                eprintln!("bfiles: presentation refused: {e}");
+                if !win.pausing() { eprintln!("bfiles: presentation refused: {e}"); }
             }
         }
         let timeout = if info.busy() { 50_000_000 } else { 1_000_000_000 };
@@ -321,7 +322,7 @@ fn run_info(path: &Path) -> Result<(), String> {
                 }
                 Handled::NoChange
             }
-            Event::Resized { .. } | Event::FocusGained | Event::FocusLost | Event::FontChanged => {
+            Event::ResizeRequested { .. } | Event::Resized { .. } | Event::FocusGained | Event::FocusLost | Event::FontChanged => {
                 changed = true;
                 redraw = true;
                 Handled::Redraw

@@ -98,6 +98,9 @@ pub mod errno {
     pub const EMFILE: i32 = 24;
     pub const ENOSYS: i32 = 38;
     pub const ETIMEDOUT: i32 = 110;
+    /// A device reset took the window's buffers (`ACQUIRE`), or the compositor's context is
+    /// gone (`COMPOSITE_SNAPSHOT`, `COMPOSITE`): `RESIZE` or a new context makes new ones.
+    pub const ESTALE: i32 = 116;
 }
 
 /// The limits of sections 17.2, 17.3 and 19.2.

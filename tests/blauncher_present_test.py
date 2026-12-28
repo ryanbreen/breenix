@@ -54,6 +54,7 @@ pub mod image {{
     pub fn static_rows(_: &[&[u8]])->bool {{true}}
 }}
 pub mod error {{ #[derive(Debug)] pub enum Error {{ Os(u8) }} }}
+pub mod time {{ pub fn now_monotonic()->Result<std::time::Duration,super::error::Error> {{Ok(std::time::Duration::ZERO)}} }}
 pub mod process {{
     pub struct Pid;
     impl Pid {{pub fn raw(&self)->u64 {{1}}}}

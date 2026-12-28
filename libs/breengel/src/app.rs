@@ -471,6 +471,8 @@ impl<'a, A: App> Runner<'a, A> {
     fn settle(&mut self, win: &mut Window) {
         let resized = self.resize.take().is_some_and(|(width, height)| match win.apply_resize(width, height) {
             Ok(()) => true,
+            // The window has said that it lost a frame, and asks again.
+            Err(_) if win.pausing() => false,
             Err(e) => {
                 eprintln!("{}: resize to {width}x{height}: {e}", program());
                 false
@@ -565,8 +567,7 @@ impl std::error::Error for AppError {}
 /// How long an idle app sleeps before it looks whether the user changed the font or a test
 /// began to read its tree, neither of which wakes it.
 const IDLE: Duration = Duration::from_secs(1);
-/// How often a frame is tried. A frame before it can fail late, which the next try reports,
-/// and the one after that starts clean.
+/// How often a frame is tried that the window refuses without having lost it.
 const TRIES: u32 = 3;
 
 /// Open a window titled `title` with a `size` in logical units, at the display's scale, and
@@ -611,8 +612,12 @@ pub fn run<A: App>(title: &str, size: (i32, i32), app: &mut A) -> Result<(), App
 
 fn frame<A: App>(runner: &mut Runner<'_, A>, win: &mut Window) -> Result<(), AppError> {
     for tried in 1.. {
+        // A frame lost with its graphics context: the window asks for the next one, all of it,
+        // when the pause is over. The app has its events until then.
+        if win.pausing() { break; }
         match runner.draw(win) {
             Ok(()) => break,
+            Err(_) if win.pausing() => break,
             Err(e) if tried == TRIES || matches!(e, Error::Os(Errno::ENOENT)) => {
                 return Err(AppError::Window("frame", e));
             }

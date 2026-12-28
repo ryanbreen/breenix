@@ -19,7 +19,7 @@ when the waiter releases it and gives up the CPU. Cases:
   - a caught signal pending through a non-interruptible wait: it must return
     once `kgpu` answers, and must not spin;
   - a kill arriving while it sleeps on a device that never answers ends it;
-  - an interruptible wait still ends at once on a caught signal.
+  - an interruptible wait still ends at once on a caught signal, and goes on after a stop.
 
 Run with the repository's toolchain (rust-toolchain.toml): rustc --test.
 """
@@ -68,6 +68,9 @@ static PREEMPT_HELD: AtomicBool = AtomicBool::new(true);
 static BLOCKED: AtomicBool = AtomicBool::new(false);
 static CAUGHT: AtomicBool = AtomicBool::new(false);
 static KILLED: AtomicBool = AtomicBool::new(false);
+/// A job-control stop reaches the waiter after it looked at its signals and before it sleeps.
+static STOP_ON_PASS: AtomicBool = AtomicBool::new(false);
+static STOPPED: AtomicBool = AtomicBool::new(false);
 /// The device's answer, which only `kgpu` takes.
 static ANSWERED: AtomicBool = AtomicBool::new(false);
 /// The device never answers (a wedged device).
@@ -81,7 +84,7 @@ const SPIN_LIMIT: usize = 100_000;
 
 fn reset() {
     PREEMPT_HELD.store(true, Ordering::SeqCst);
-    for flag in [&BLOCKED, &CAUGHT, &KILLED, &ANSWERED, &SILENT, &KILL_ON_SLEEP] {
+    for flag in [&BLOCKED, &CAUGHT, &KILLED, &ANSWERED, &SILENT, &KILL_ON_SLEEP, &STOP_ON_PASS, &STOPPED] {
         flag.store(false, Ordering::SeqCst);
     }
     KGPU_RAN.store(0, Ordering::SeqCst);
@@ -133,6 +136,7 @@ mod task {
             pub fn block_current_for_io_with_timeout(&mut self, _wake: Option<u64>) -> bool {
                 if crate::KILLED.load(Ordering::SeqCst) { return false; }
                 crate::BLOCKED.store(true, Ordering::SeqCst);
+                if crate::STOP_ON_PASS.swap(false, Ordering::SeqCst) { crate::STOPPED.store(true, Ordering::SeqCst); }
                 true
             }
         }
@@ -169,11 +173,13 @@ mod syscall {
     }
     pub fn fatal_signal_pending() -> bool { crate::KILLED.load(Ordering::SeqCst) }
     pub fn check_signals_for_wait() -> Option<i32> {
+        // As production: a stop is held here until SIGCONT, and does not end the wait.
+        crate::STOPPED.store(false, Ordering::SeqCst);
         (crate::KILLED.load(Ordering::SeqCst) || crate::CAUGHT.load(Ordering::SeqCst)).then_some(errno::EINTR)
     }
     pub fn check_signals_for_restartable_wait() -> Option<i32> {
         if crate::KILLED.load(Ordering::SeqCst) { return Some(errno::EINTR); }
-        crate::CAUGHT.load(Ordering::SeqCst).then_some(errno::RESTART_CALL)
+        (crate::CAUGHT.load(Ordering::SeqCst) || crate::STOPPED.load(Ordering::SeqCst)).then_some(errno::RESTART_CALL)
     }
     pub mod blocking_io {
         use super::errno;
@@ -199,6 +205,7 @@ const SPIN_POLL_NS: u64 = 1_000_000;
 const SPIN_POLL_PAUSE: u32 = 64;
 const EXAMINE_NS: u64 = 250_000_000;
 fn now_ns() -> u64 { CLOCK.fetch_add(1_000, Ordering::SeqCst) }
+/// Called between the look at the signals and the sleep.
 fn wake_reaper() {}
 mod abi { pub mod backend { pub const VIRGL: u32 = 1; pub const SVGA3D_DX: u32 = 2; pub const GK208: u32 = 3; } }
 mod dev { pub fn backend() -> u32 { super::abi::backend::VIRGL } }
@@ -251,6 +258,15 @@ fn an_interruptible_wait_still_ends_on_a_caught_signal() {
     CAUGHT.store(true, Ordering::SeqCst);
     let ended = wait_for(None, true, |_| ANSWERED.load(Ordering::SeqCst).then_some(()));
     assert!(matches!(ended, Err(Stop::Interrupted)), "an interruptible wait did not end on a caught signal");
+}
+
+/// SIGSTOP and SIGCONT are no signal that a handler takes: the wait goes on after them (#4601).
+#[test]
+fn a_stop_does_not_end_an_interruptible_wait() {
+    reset();
+    STOP_ON_PASS.store(true, Ordering::SeqCst);
+    let ended = wait_for(None, true, |_| ANSWERED.load(Ordering::SeqCst).then_some(()));
+    assert!(ended.is_ok(), "a stop ended the wait as a caught signal does");
 }
 '''
 

@@ -21,15 +21,31 @@ pub struct Fence {
     handle: u64,
 }
 impl Fence {
+    /// Wait for the submission, through any signals. -ESTALE says that its context is gone
+    /// with it: the watchdog gave the context up, or the device was reset.
     pub fn wait(self, timeout_ns: u64) -> Result<(), i64> {
         // A suspended terminal's PRESENT sends no work and returns fence 0 (#2296).
         if self.handle == 0 { return Ok(()); }
-        let (r, _) = gpu::wait(self.context, self.handle, timeout_ns);
-        if r == 0 {
-            Ok(())
-        } else {
-            Err(r)
+        let now = || libbreenix::time::now_monotonic().map_or(0, |t| t.as_nanos() as u64);
+        let until = if timeout_ns == u64::MAX { u64::MAX } else { now().saturating_add(timeout_ns) };
+        let mut left = timeout_ns;
+        loop {
+            let (r, a) = gpu::wait(self.context, self.handle, left);
+            match r {
+                0 => return Ok(()),
+                r if r == -gpu::abi::errno::EINTR => {
+                    if until != u64::MAX { left = until.saturating_sub(now()); }
+                }
+                r if r == -gpu::abi::errno::EIO && matches!(a.status,
+                    gpu::abi::fence_status::DEVICE_HUNG | gpu::abi::fence_status::DEVICE_RESET) =>
+                    return Err(-gpu::abi::errno::ESTALE),
+                r => return Err(r),
+            }
         }
+    }
+    /// The context the submission was made on.
+    pub fn context(self) -> u64 {
+        self.context
     }
     pub fn handle(self) -> u64 {
         self.handle
@@ -155,7 +171,12 @@ impl Context {
         }
     }
     pub fn submit(&mut self) -> Result<Fence, i64> {
-        let (r, a) = gpu::submit(self.handle, &self.words);
+        let mut fence = 0;
+        let r = gpu::uninterrupted(|| {
+            let (r, a) = gpu::submit(self.handle, &self.words);
+            fence = a.fence;
+            r
+        });
         if r != 0 {
             return Err(r);
         }
@@ -163,14 +184,19 @@ impl Context {
         self.handed.set(false);
         Ok(Fence {
             context: self.handle,
-            handle: a.fence,
+            handle: fence,
         })
     }
     /// Present a scanout target in this context's fence sequence.
     pub fn present(&self, target: u64) -> Result<Fence, i64> {
-        let (r, a) = gpu::present(self.handle, target);
+        let mut fence = 0;
+        let r = gpu::uninterrupted(|| {
+            let (r, a) = gpu::present(self.handle, target);
+            fence = a.fence;
+            r
+        });
         if r != 0 { return Err(r); }
-        Ok(Fence { context: self.handle, handle: a.fence })
+        Ok(Fence { context: self.handle, handle: fence })
     }
     /// Drop commands encoded since the last successful `submit`, after a refused submission.
     pub fn discard(&mut self) {
@@ -220,9 +246,9 @@ impl Texture {
         })?.raw();
         let handle = gpu::texture_create(gpu::abi::format::B8G8R8A8, image.width(), image.height())?;
         let texture = Self { handle, owner, width: image.width(), height: image.height() };
-        let (result, _) = gpu::upload(context.handle, handle,
+        let result = gpu::uninterrupted(|| gpu::upload(context.handle, handle,
             [0, 0, image.width(), image.height()], image.pixels(), image.width() * 4,
-            gpu::abi::upload_source::B8G8R8A8, gpu::abi::purpose::IMAGE);
+            gpu::abi::upload_source::B8G8R8A8, gpu::abi::purpose::IMAGE).0);
         if result != 0 { return Err(result); }
         Ok(texture)
     }
@@ -288,7 +314,7 @@ pub fn fixture_upload(
         }
         _ => return Err(-gpu::abi::errno::EINVAL),
     };
-    match gpu::upload(context.handle, resource, rect, bytes, stride, source, gpu::abi::purpose::FIXTURE).0 {
+    match gpu::uninterrupted(|| gpu::upload(context.handle, resource, rect, bytes, stride, source, gpu::abi::purpose::FIXTURE).0) {
         0 => Ok(()),
         e => Err(e),
     }
@@ -353,8 +379,8 @@ pub fn geometry_upload(table: libfont::crossings::CrossingTable, context: &Conte
     let bytes = table.bytes();
     // A buffer upload is one row of bytes: x the first byte, width the byte count, height 1, R8 source.
     let len = u32::try_from(bytes.len()).map_err(|_| -gpu::abi::errno::EINVAL)?;
-    match gpu::upload(context.handle(), buffer, [0, 0, len, 1], bytes, len, gpu::abi::upload_source::R8,
-        gpu::abi::purpose::FIXTURE).0 {
+    match gpu::uninterrupted(|| gpu::upload(context.handle(), buffer, [0, 0, len, 1], bytes, len, gpu::abi::upload_source::R8,
+        gpu::abi::purpose::FIXTURE).0) {
         0 => Ok(()), e => Err(e),
     }
 }

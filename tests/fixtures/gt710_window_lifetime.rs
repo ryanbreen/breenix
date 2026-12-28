@@ -1,7 +1,7 @@
 #![allow(dead_code)] // Production records include fields exercised by the other native harnesses.
 #![feature(allocator_api)]
 extern crate alloc;
-use std::{cell::{Cell,RefCell},collections::BTreeMap,sync::{Arc,Mutex,MutexGuard,atomic::{AtomicBool,AtomicU64,Ordering}}};
+use std::{cell::{Cell,RefCell},collections::BTreeMap,sync::{Arc,Mutex,MutexGuard,atomic::{AtomicBool,AtomicU32,AtomicU64,Ordering}}};
 #[path="ROOT/kernel/src/gpu/rows.rs"] mod rows;
 use rows::Rows;
 const PAGE:usize=4096;
