@@ -3104,6 +3104,11 @@ boundary) are not recorded here: the builder stops and asks the coordinator.
   An unbind whose whole range another binding covers no longer asks. (Starts of a program of 60 MB took about
   0.7 ms longer in a run that had its whole file cached than in one that did not, which led here; no run
   isolated this change.)
+- **E3-12, a file fault's frames (9.2).** The fault takes the page's tables before the map lock, as it did a
+  private copy's frame, and drops the lock to take a Hole's frame. Reclaim only tries the lock, and since
+  E3-12 the pages it could take may all be of the program that faults, so an allocation under the lock could
+  fail and end the program with SIGBUS. When no frame is left after reclaim, the fault is out of memory, as an
+  anonymous one is.
 
 ## 23. Rustc launch regression (DEV-99(2), November 29)
 

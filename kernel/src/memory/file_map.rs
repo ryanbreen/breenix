@@ -2414,8 +2414,8 @@ impl MapInner {
 
     /// The cache frame a fault maps for the bound index `index` below EOF.
     /// An error is SIGBUS for the access. Called under the map lock, so it
-    /// does no I/O.
-    fn fault_frame(&mut self, index: u64) -> Result<PhysFrame, &'static str> {
+    /// does no I/O. A Hole takes the cleared frame `blank` when there is one.
+    fn fault_frame(&mut self, index: u64, blank: &mut Option<CachePage>) -> Result<PhysFrame, &'static str> {
         if self.poisoned.contains(index) {
             return Err("Unknown mapped file bytes");
         }
@@ -2430,11 +2430,17 @@ impl MapInner {
         }
         // A Hole: its file bytes read as 00 (see the module invariant). The
         // bindings share the one frame it gets here.
-        let page = CachePage::allocate()?;
+        let page = blank.take().map_or_else(CachePage::allocate, Ok)?;
         let frame = page.frame;
         self.pages.try_insert(index, page)?;
         self.holes.remove(index);
         Ok(frame)
+    }
+
+    /// Whether the page the binding `id` maps at `address` is a Hole.
+    fn hole_at(&self, id: u64, address: u64) -> bool {
+        !self.holes.is_empty()
+            && self.bindings.iter().any(|rec| rec.id == id && address >= rec.va && self.holes.contains(rec.index(address)))
     }
 
     fn rec_mut(&mut self, id: u64) -> Option<&mut BindingRec> {
@@ -5462,7 +5468,7 @@ impl<'a> ExecImage<'a> {
             // fault gives one.
             *slot = Some(match inner.pages.get(index) {
                 Some(page) => page.frame,
-                None if inner.holes.contains(index) => inner.fault_frame(index)?,
+                None if inner.holes.contains(index) => inner.fault_frame(index, &mut None)?,
                 None => return Err("Absent exec image page"),
             });
             if executable {
@@ -6422,6 +6428,16 @@ fn resolve_file_page(
         }
         return FaultOutcome::NotFile;
     }
+    // Each frame this fault may need is taken before the map lock or with it
+    // dropped: reclaim only tries that lock, so under it an allocation could
+    // not have the pages of this file back, and a running program's own pages
+    // can be the ones left to take (`MapInner::kept`). First the page's
+    // tables, so `map_page` below allocates nothing. Fault-around's window
+    // lies under the same last table.
+    let at = page.start_address().as_u64();
+    if pt.prepare_user_range(at, at + PAGE_SIZE).is_err() {
+        return super::anon_map::out_of_memory();
+    }
     // A store to a private writable mapping maps a copy of the page at once
     // (`private_store`): its frame is taken before the map lock, so the
     // allocator does not run under it. Unused, it goes back on return. The
@@ -6437,10 +6453,22 @@ fn resolve_file_page(
         .flatten(),
     );
     let object = &binding.handle;
-    let Some(mut inner) = object.map.state.inner.try_lock() else {
-        // Delivery runs with interrupts masked. A contended cache requests a
-        // retry, just like the in-progress size transition below.
-        return FaultOutcome::Resolved;
+    // The frame of a Hole's first use, which only the map lock can tell.
+    let mut blank = None;
+    let mut inner = loop {
+        let Some(inner) = object.map.state.inner.try_lock() else {
+            // Delivery runs with interrupts masked. A contended cache requests a
+            // retry, just like the in-progress size transition below.
+            return FaultOutcome::Resolved;
+        };
+        if blank.is_some() || !inner.hole_at(binding.id, address) {
+            break inner;
+        }
+        drop(inner);
+        let Ok(frame) = CachePage::allocate() else {
+            return super::anon_map::out_of_memory();
+        };
+        blank = Some(frame);
     };
     let mapped_size = inner.mapped_size;
     let Some(rec) = inner.rec_mut(binding.id) else {
@@ -6491,7 +6519,7 @@ fn resolve_file_page(
         *fill = Some(FaultFill { handle: object.clone(), index, cluster });
         return FaultOutcome::Resolved;
     }
-    let Ok(frame) = inner.fault_frame(index) else {
+    let Ok(frame) = inner.fault_frame(index, &mut blank) else {
         return FaultOutcome::Signal(SIGBUS);
     };
     object.map.state.resident.store(true, Ordering::Release);

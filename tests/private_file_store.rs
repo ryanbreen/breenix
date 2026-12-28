@@ -353,3 +353,23 @@ fn the_kernel_fault_decides_the_copy_from_the_access_and_the_mapping() {
     let copy = compact_function(&file_map[table_at..], "copy_resident");
     assert!(copy.contains("letcopy=self.spare.0.take()?;"), "copy_resident does not take the spare frame");
 }
+
+/// Reclaim only tries a file's map lock, so an allocation under it cannot have
+/// that file's own pages back. Those can be the only ones left to take when a
+/// program that exec mapped in part faults under pressure: its valid access
+/// would get SIGBUS. So the page's tables, the copy's frame, and a Hole's frame
+/// are taken while the fault does not hold the lock.
+#[test]
+fn the_kernel_fault_takes_its_frames_without_the_map_lock() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("kernel/src/memory/file_map.rs");
+    let file_map = std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+    let resolve = compact_function(&file_map, "resolve_file_page");
+    let at = |need: &str| resolve.find(need).unwrap_or_else(|| panic!("resolve_file_page lacks `{need}`"));
+    let lock = at("object.map.state.inner.try_lock()");
+    assert_eq!(resolve.matches("inner.try_lock()").count(), 1, "resolve_file_page takes the map lock in two places");
+    assert!(at("pt.prepare_user_range(at,at+PAGE_SIZE)") < lock, "the page's tables are made under the map lock");
+    assert!(at("super::anon_map::user_frame") < lock, "the copy's frame is taken under the map lock");
+    assert!(resolve[lock..].contains("drop(inner);letOk(frame)=CachePage::allocate()else{"), "a Hole's frame is taken under the map lock");
+    assert_eq!(resolve.matches("allocate()").count(), 1, "resolve_file_page allocates in another place");
+    assert!(resolve.contains("inner.fault_frame(index,&mutblank)"), "the fault does not use the frame it took for a Hole");
+}

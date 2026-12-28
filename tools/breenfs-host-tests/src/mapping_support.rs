@@ -763,7 +763,7 @@ impl HostBinding {
         assert!(store.is_none() || inner.bindings[slot].writable);
         // The page a fault maps is production's choice (`fault_frame`, which
         // `resolve_page` calls); only the page-table install is modeled.
-        let frame = inner.fault_frame(index).map_err(|_| HostFault::Sigbus)?;
+        let frame = inner.fault_frame(index, &mut None).map_err(|_| HostFault::Sigbus)?;
         let shared = inner.bindings[slot].shared;
         let cache = inner.pages.get(index).unwrap();
         if store.is_some() && shared {
@@ -827,7 +827,7 @@ impl HostBinding {
                 fill_for_fault(node, index, first, last).map_err(|_| HostFault::Sigbus)?;
                 continue;
             }
-            match inner.fault_frame(index) {
+            match inner.fault_frame(index, &mut None) {
                 Ok(frame) => {
                     let flags = entry_flags(prot, shared);
                     assert!(table.map(page, frame, flags));
