@@ -135,10 +135,10 @@ impl FileLocks {
                         PrepareOutcome::OutOfMemory => return Err(errno::ENOLCK),
                         PrepareOutcome::Queued => {}
                     }
-                    let mut signal = crate::syscall::check_signals_for_wait();
+                    let mut signal = crate::syscall::check_signals_for_restartable_wait();
                     if signal.is_none() {
                         schedule_current_wait();
-                        signal = crate::syscall::check_signals_for_wait();
+                        signal = crate::syscall::check_signals_for_restartable_wait();
                     }
                     self.waiters.leave();
                     if let Some(error) = signal {

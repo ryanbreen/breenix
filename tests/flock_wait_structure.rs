@@ -8,7 +8,8 @@ fn contended_flock_sleeps_on_the_files_wait_queue() {
     let blocked = wait.find("ThreadState::BlockedOnIO").expect("publish scheduler blocked state");
     let recheck = wait.find("should_wait(").expect("recheck contention under the wait queue lock");
     let queued = wait.find("PrepareOutcome::Queued").expect("sleep after publishing");
-    let signal = wait.find("check_signals_for_wait()").expect("check pending signals before sleeping");
+    let signal = wait.find("check_signals_for_restartable_wait()")
+        .expect("check pending signals before sleeping, and restart after a handler with SA_RESTART");
     let sleep = wait.find("schedule_current_wait()").expect("schedule the blocked waiter");
     let cleanup = wait.find("self.waiters.leave()").expect("unregister the waiter");
     assert!(prepare < blocked && blocked < recheck && recheck < queued);
