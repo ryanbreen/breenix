@@ -48,10 +48,10 @@ fn core_keys_keep_linux_codes_modifiers_and_releases() {
 
 #[test]
 fn printable_and_terminal_control_presses_emit_text() {
-    assert_eq!(input_keys::chord_key(key::ENTER), b'\r');
-    assert_eq!(input_keys::chord_key(key::TAB), b'\t');
-    assert_eq!(input_keys::chord_key(key::ESC), 27);
-    assert_eq!(input_keys::chord_key(key::C), b'c');
+    assert_eq!(input_keys::chord_key(key::ENTER, 0), b'\r');
+    assert_eq!(input_keys::chord_key(key::TAB, 0), b'\t');
+    assert_eq!(input_keys::chord_key(key::ESC, 0), 27);
+    assert_eq!(input_keys::chord_key(key::C, 0), b'c');
     for (code, flags, text) in [(key::A, 0, b'a'), (key::A, modifier::SHIFT, b'A'),
                               (2, modifier::SHIFT, b'!'), (57, 0, b' ')] {
         let events = input_keys::events(source(code, 1, flags), &[]);
@@ -80,6 +80,31 @@ fn printable_and_terminal_control_presses_emit_text() {
         }
     }
     assert_eq!(input_keys::events(source(key::A, 0, 0), &[]).len(), 1);
+}
+
+/// The number pad types until Num Lock goes off, and with Shift it moves. No other test here changes that key.
+#[test]
+fn the_number_pad_types_with_num_lock() {
+    const PAD: [(u16, u8); 17] = [(71, b'7'), (72, b'8'), (73, b'9'), (74, b'-'), (75, b'4'), (76, b'5'), (77, b'6'), (78, b'+'), (79, b'1'),
+        (80, b'2'), (81, b'3'), (82, b'0'), (83, b'.'), (55, b'*'), (98, b'/'), (117, b'='), (96, b'\r')];
+    let typed = |code, flags| {
+        let events = input_keys::events(source(code, 1, flags), &[]);
+        assert_eq!((events[0].keycode, events.len()), (code as u32, 1 + events[0].text_len as usize));
+        ((events[0].text_len == 1).then_some(events[0].text[0]), events[0].flags & abi::EVENT_NUM_LOCK != 0)
+    };
+    for num_lock in [true, false, true] {
+        for (code, text) in PAD {
+            let moves = !b"-+*/=\r".contains(&text);
+            assert_eq!(typed(code, 0), ((num_lock || !moves).then_some(text), num_lock), "{code}");
+            assert_eq!(typed(code, modifier::CTRL), typed(code, 0), "{code} with Control");
+            assert_eq!(typed(code, modifier::SHIFT), ((!moves).then_some(text), num_lock), "{code} with Shift");
+            // A shortcut with a digit is not for a key that moves.
+            for (held, digit) in [(modifier::ALT, num_lock || !moves), (modifier::ALT | modifier::SHIFT, !moves)] {
+                assert_eq!(input_keys::chord_key(code, held), if digit { text } else { 0 }, "{code} with {held}");
+            }
+        }
+        for value in [1, 2, 0] { input_keys::follow_num_lock(&source(key::NUM_LOCK, value, 0)); }
+    }
 }
 
 #[test]

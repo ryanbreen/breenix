@@ -23,7 +23,7 @@ pub mod theme;
 pub mod tree;
 pub mod widget;
 
-pub use input::{InputState, Key, KeyInput, WidgetEvent};
+pub use input::{InputState, Key, KeyInput, Pad, WidgetEvent};
 pub use rect::Rect;
 pub use theme::Theme;
 

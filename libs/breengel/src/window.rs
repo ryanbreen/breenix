@@ -586,14 +586,14 @@ impl Window {
         let elapsed = (self.ui_stamp.now_ns / 1_000_000).saturating_sub(self.timers.now());
         let fired = if moves {
             self.timers.advance(elapsed, |time_ms| {
-                let event = Delivered { serial: 0, time_ns: time_ms * 1_000_000, clicks: 0, modifiers: Default::default(),
+                let event = Delivered { serial: 0, time_ns: time_ms * 1_000_000, clicks: 0, modifiers: Default::default(), num_lock: false,
                     event: Event::AnimationTick { time_ms } };
                 redraw |= handler(&event) == Handled::Redraw;
                 count += 1;
             })
         } else { self.timers.step(elapsed) };
         for (id, missed) in fired {
-            let event = Delivered { serial: 0, time_ns: self.ui_stamp.now_ns, clicks: 0, modifiers: Default::default(),
+            let event = Delivered { serial: 0, time_ns: self.ui_stamp.now_ns, clicks: 0, modifiers: Default::default(), num_lock: false,
                 event: Event::Timer { id, missed } };
             redraw |= handler(&event) == Handled::Redraw;
             count += 1;
@@ -629,7 +629,7 @@ impl Window {
             }
         }
         if matches!(self.font_watcher.poll(), Ok(Some(_))) {
-            handler(&Delivered { serial: 0, time_ns: 0, clicks: 0, modifiers: Default::default(), event: Event::FontChanged });
+            handler(&Delivered { serial: 0, time_ns: 0, clicks: 0, modifiers: Default::default(), num_lock: false, event: Event::FontChanged });
             count += 1;
         }
         count

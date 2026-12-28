@@ -190,13 +190,16 @@ fn removal_cancels_grab_without_transferring_it_to_another_id() {
 
 #[test]
 fn minimizing_cancels_grab_and_release_does_not_reach_new_focus() {
-    let (mut s, windows, mut r) = scene();
-    r.route(&mut s, &windows, 1, (20, 30), true, button(0x110, 1));
-    s.minimize(10);
-    assert!(has(&r.reconcile(&s, &windows), 10, NoticeKind::Cancel, 10, 10));
-    s.restore(10);
-    let out = r.route(&mut s, &windows, 1, (20, 30), true, button(0x110, 0));
-    assert!(!out.notices.iter().any(|n| matches!(n.kind, NoticeKind::Button { .. })));
+    for code in [0x110, 0x111, 0x112] {
+        let (mut s, windows, mut r) = scene();
+        r.route(&mut s, &windows, 1, (20, 30), true, button(code, 1));
+        r.route(&mut s, &windows, 1, (30, 30), true, Action::Move);
+        s.minimize(10);
+        assert!(has(&r.reconcile(&s, &windows), 10, NoticeKind::Cancel, 20, 10), "{code:#x}");
+        s.restore(10);
+        let out = r.route(&mut s, &windows, 1, (30, 30), true, button(code, 0));
+        assert!(!out.notices.iter().any(|n| matches!(n.kind, NoticeKind::Button { .. })), "{code:#x}");
+    }
 }
 
 #[test]

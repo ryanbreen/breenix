@@ -136,11 +136,22 @@ fn panel_kernel_screens() -> CaseResult {
     let (ret,modes)=libbreenix::gpu::modes();
     ensure(ret==0 && modes.console_resource!=0,"23","gpu-display: kernel screens have no GPU console resource")?;
     interface()?;
+    // A line that the kernel logs between the captures scrolls the text, so they are taken again.
+    for last in [false, false, true] {
+        if kernel_screens_agree(last)? { break; }
+    }
+    Ok(())
+}
+
+/// Compare the console before and after a child had the display. Without `last`, a console that got
+/// another line in between is not compared, and the answer is false.
+fn kernel_screens_agree(last: bool) -> Result<bool, breenix_suite::suite::CaseError> {
     // This runner owns the display; giving it back shows the kernel's console screen.
     let gave = give_back();
     ensure(gave >= 0, "18", format!("give_back_display by the runner {}", outcome(gave)))?;
-    let serial = std::fs::read_to_string("/proc/breenix/boot-serial-timed")
-        .map_err(|e| format!("captured producer serial: {e}")).cite("23.7")?;
+    let read_serial = || std::fs::read_to_string("/proc/breenix/boot-serial-timed")
+        .map_err(|e| format!("captured producer serial: {e}")).cite("23.7");
+    let serial = read_serial()?;
     let heading = kernel_restore::Heading::read(&serial).ok_or("suite heading is absent from captured serial").cite("23.7")?;
     let shown_start = now_ms();
     let shown = console_screen();
@@ -161,11 +172,13 @@ fn panel_kernel_screens() -> CaseResult {
     let again_start = now_ms();
     let again = console_screen();
     let again_end = now_ms();
+    let same_text = last || read_serial()? == serial;
     let retook = take_over();
     let (console, rec) = shown?;
     let (redrawn, _) = again?;
     ensure(retook >= 0, "18", format!("the runner's take_over_display {}", outcome(retook)))?;
     ensure(matches!(ended.cite("23")?, Ended::Exit(0)), "23", "the display-taking child did not take, paint and give back the display")?;
+    if !same_text { return Ok(false); }
     use libbreenix::gpu::abi::record;
     let (width,height) = (super::handoff::word(&rec,record::WIDTH) as usize,
         super::handoff::word(&rec,record::HEIGHT) as usize);
@@ -173,5 +186,5 @@ fn panel_kernel_screens() -> CaseResult {
     kernel_restore::compare(&console,&redrawn,width,height,&heading,[(shown_start,shown_end),(again_start,again_end)]).cite("23.7")?;
     let fixed = crate::console_picture::picture("panel/kernel-screens", &redrawn, width, height).cite("23.7")?;
     crate::remember_frame(&fixed,width,height,Some(fixed.clone()));
-    Ok(())
+    Ok(true)
 }
