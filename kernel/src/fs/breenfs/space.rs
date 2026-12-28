@@ -35,6 +35,10 @@ pub const PROMOTE_BATCH: usize = 64;
 const GOAL_PROBE: usize = 16;
 /// Blocks in one FS or SPACE node allocation (design 2.4).
 pub(super) const NODE_BLOCKS: u64 = 4;
+/// Free ranges `choose_joining` examines before it falls back to the best
+/// fit, and the runs it follows on each side of one.
+const JOIN_PROBE: usize = 64;
+const JOIN_STEPS: usize = 16;
 /// A free range of this many blocks takes the node cursor when it leaves
 /// its range: room for sixteen nodes, so one commit's copies share a write.
 const NODE_CLUSTER: u64 = 16 * NODE_BLOCKS;
@@ -579,6 +583,52 @@ impl FreeIndex {
         }
         self.choose(NODE_BLOCKS, None, false)
     }
+    /// Choose one node so that the free node units fall by exactly one, both
+    /// now and once every run of `pending` is FREE: the smallest range that
+    /// has such a position, lowest address first. Taking a range's first
+    /// node, as the best fit does, can cost a second unit when a release will
+    /// join the range there (#3576): 4 blocks from the start of a free
+    /// (48, 7) next to a pending (47, 1) leave no unit of the two that the
+    /// joined run would hold. A range's possible positions are its two ends
+    /// and the first and last ones that keep a joined run's node boundary.
+    /// Without one among JOIN_PROBE ranges it is the best fit.
+    pub fn choose_joining(&self, pending: &OrderedMap<u64, Pending>) -> Option<(u64, u64)> {
+        for &(length, start) in self.by_length.range((NODE_BLOCKS, 0)..).take(JOIN_PROBE) {
+            preemption_point();
+            let (left, right) = self.joined(pending, start, start + length);
+            let rest = length - NODE_BLOCKS;
+            let to = |edge: u64| (NODE_BLOCKS - edge % NODE_BLOCKS) % NODE_BLOCKS;
+            let offsets = [Some(0), Some(rest), Some(to(left)), rest.checked_sub(to(right))];
+            for offset in offsets.into_iter().flatten().filter(|&offset| offset <= rest) {
+                let units = |left: u64, right: u64| (left + offset) / NODE_BLOCKS + (rest - offset + right) / NODE_BLOCKS;
+                if units(0, 0) + 1 == length / NODE_BLOCKS
+                    && units(left, right) + 1 == (left + length + right) / NODE_BLOCKS
+                {
+                    return Some((start + offset, NODE_BLOCKS));
+                }
+            }
+        }
+        self.choose(NODE_BLOCKS, None, false)
+    }
+    /// The blocks that adjoin `[start, stop)` on its left and its right once
+    /// `pending` is FREE too, through at most JOIN_STEPS runs on each side.
+    fn joined(&self, pending: &OrderedMap<u64, Pending>, start: u64, stop: u64) -> (u64, u64) {
+        let (mut low, mut high) = (start, stop);
+        for _ in 0..JOIN_STEPS {
+            let free = self.by_start.range(..low).next_back().map(|(&s, &l)| (s, l));
+            let released = pending.range(..low).next_back().map(|(&s, p)| (s, p.length));
+            let Some((s, _)) = [free, released].into_iter().flatten()
+                .find(|&(s, l)| s.checked_add(l) == Some(low)) else { break };
+            low = s;
+        }
+        for _ in 0..JOIN_STEPS {
+            let Some(length) = self.by_start.get(&high).copied()
+                .or_else(|| pending.get(&high).map(|p| p.length)) else { break };
+            let Some(next) = high.checked_add(length) else { break };
+            high = next;
+        }
+        (start - low, high - stop)
+    }
     /// Select a data allocation that leaves the queued edits' blocks and
     /// complete node units intact. Prefer the normal placement, then try
     /// taking the same length from a run end before shortening the request.
@@ -617,6 +667,83 @@ impl FreeIndex {
     pub fn ranges(&self) -> impl Iterator<Item = (u64, u64)> + '_ {
         self.by_start.iter().map(|(&s, &l)| (s, l))
     }
+}
+
+/// A chain of adjoining FREE and eligible PENDING runs: the node units that
+/// releasing its `records` PENDING runs, from `first` on, adds to FREE.
+#[derive(Clone, Copy, Default)]
+struct Chain {
+    gain: u64,
+    records: usize,
+    first: u64,
+}
+
+/// Fill `runs` with the PENDING runs released at or before `bound` whose
+/// promotion adds the most node units to `free`, and return how many: whole
+/// chains of adjoining runs, largest gain first. A chain longer than `runs`
+/// is cut there, and a run that adds no unit is left out. The runs are in
+/// address order. `item` is called for each run read.
+pub fn best_releases<E>(
+    free: &FreeIndex,
+    pending: &OrderedMap<u64, Pending>,
+    bound: u64,
+    runs: &mut [(u64, Pending)],
+    mut item: impl FnMut() -> Result<(), E>,
+) -> Result<usize, E> {
+    const KEPT: usize = 16;
+    let mut best = [Chain::default(); KEPT];
+    let mut kept = 0;
+    let mut close = |chain: Chain, blocks: u64, units: u64| {
+        let chain = Chain { gain: (blocks / NODE_BLOCKS).saturating_sub(units), ..chain };
+        if chain.records == 0 || chain.gain == 0 { return; }
+        // Address order breaks a tie, and chains arrive in it.
+        let at = best[..kept].iter()
+            .position(|other| (other.gain, chain.records) < (chain.gain, other.records))
+            .unwrap_or(kept);
+        if at == KEPT { return; }
+        kept = (kept + 1).min(KEPT);
+        best[at..kept].rotate_right(1);
+        best[at] = chain;
+    };
+    let eligible = |p: &Pending| p.released_generation <= bound;
+    let mut ranges = free.ranges().peekable();
+    let mut released = pending.iter().filter(|(_, p)| eligible(p)).map(|(&s, p)| (s, p.length)).peekable();
+    let (mut chain, mut blocks, mut units, mut stop) = (Chain::default(), 0, 0, 0);
+    loop {
+        let from_free = match (ranges.peek(), released.peek()) {
+            (Some(range), Some(run)) => range.0 < run.0,
+            (Some(_), None) => true,
+            (None, Some(_)) => false,
+            (None, None) => break,
+        };
+        let Some((start, length)) = (if from_free { ranges.next() } else { released.next() }) else { break };
+        preemption_point();
+        item()?;
+        if start != stop || (!from_free && chain.records == runs.len()) {
+            close(chain, blocks, units);
+            (chain, blocks, units) = (Chain::default(), 0, 0);
+        }
+        stop = start.saturating_add(length);
+        blocks += length;
+        if from_free {
+            units += length / NODE_BLOCKS;
+        } else {
+            if chain.records == 0 { chain.first = start; }
+            chain.records += 1;
+        }
+    }
+    close(chain, blocks, units);
+    let mut filled = 0;
+    for chain in &best[..kept] {
+        if chain.records > runs.len() - filled { continue; }
+        let found = pending.range(chain.first..).filter(|(_, p)| eligible(p)).take(chain.records);
+        for (&start, &run) in found {
+            runs[filled] = (start, run);
+            filled += 1;
+        }
+    }
+    runs[..filled].sort_unstable_by_key(|&(start, _)| start);
+    Ok(filled)
 }
 
 /// A fixed-size account of an installed generation's quarantine.

@@ -588,17 +588,21 @@ fn single_root_statfs_is_main_less_at_most_the_hold() {
 }
 
 // DEV-250(2e): three units, below R, with only a stock-lowering reap
-// available. No non-decreasing schedule reaches R, so writers get the
-// recovery-space EIO before any write and readers keep the cut.
+// available. No schedule reaches the floor, so recovery reports EIO before
+// any write, and a mount asked for writing is read-only (#3576): its files
+// can be read, and a change is refused.
 #[test]
-fn single_root_below_floor_without_a_schedule_refuses_writable() {
+fn single_root_below_floor_without_a_schedule_mounts_read_only() {
     let recorder = recovery_fixture("dead-edge");
     let (initial, floor) = installed_stock(&recorder);
     assert_eq!(initial, 3);
     assert!(initial < floor);
     assert_eq!(recover::recover(recorder.as_ref(), true).err(), Some(super::super::commit::Error::EIO));
     assert!(recorder.events().is_empty());
-    assert!(BreenFs::mount_writable(recorder.clone(), Arc::new(BufferCache::new(NoWait)), 151, 1).is_err());
+    let fs = BreenFs::mount_writable(recorder.clone(), Arc::new(BufferCache::new(NoWait)), 151, 1).unwrap();
+    let ino = fs.lookup(2, b"next").unwrap();
+    assert!(fs.getattr(ino).is_ok());
+    assert_eq!(fs.create(2, b"again", NewNode::Regular { attrs: InodeAttrs::new(0o644, 0, 0) }), Err(Errno(EROFS)));
     assert!(recorder.events().is_empty());
 }
 
@@ -616,6 +620,46 @@ fn single_root_closed_unlink_spends_down_to_the_floor() {
     let (units, floor) = installed_stock(&recorder);
     assert!(units >= floor, "the release left {units} units against floor {floor}");
     fs.shutdown("unlink-edge-11", u64::MAX).unwrap();
+}
+
+// #3576: recovery can leave a volume between R0 (139 units at heights (2, 1))
+// and R (971), and a closed file is deleted there. This one has 1,800
+// extents, so it goes to the cleanup service, a batch at a time. Every
+// publication keeps R0, so a cut after it mounts writable as it is, and the
+// volume ends above R. With the file open none of its blocks return yet: the
+// unlink is refused, and nothing changes.
+#[test]
+fn single_root_between_the_floors_deletes_a_closed_file() {
+    let recorder = recovery_fixture("linked-300");
+    let fs = mount_fixture(recorder.clone());
+    let (units, floor) = installed_stock(&recorder);
+    assert!(units == 300 && units < floor, "{units} units, R = {floor}");
+    let open = fs.open(fs.lookup(2, b"next").unwrap()).unwrap();
+    assert_eq!(fs.unlink_file(2, b"next", &|_, _| Ok(())), Some(Err(Errno(ENOSPC))));
+    assert_eq!(fs.lookup(2, b"next").unwrap(), open.ino);
+    drop(open);
+    assert_eq!(fs.unlink_file(2, b"next", &|_, _| Ok(())), Some(Ok(())));
+    assert_eq!(fs.lookup(2, b"next"), Err(Errno(ENOENT)));
+    fs.sync().unwrap();
+    let mut publications = 0;
+    loop {
+        let sb = recover::recover(recorder.as_ref(), false).unwrap();
+        let files = Files::new(DeviceStore(recorder.as_ref()), &sb, 1, false).unwrap();
+        assert!(files.free_capacity().1 >= files.single_root_service_floor().unwrap().units);
+        if !files.has_orphans() { break; }
+        assert!(publications < 200, "the deletion does not end");
+        if publications % 16 == 0 {
+            let cut = RecordingDevice::new(recorder.durable_image()).unwrap();
+            assert_eq!(recover::recover(&cut, true), Ok(sb), "the cut mounts writable as it is");
+        }
+        publications += 1;
+        measurement::service_at(&fs, publications * COMMIT_INTERVAL_NS).unwrap();
+    }
+    fs.sync().unwrap();
+    let (units, floor) = installed_stock(&recorder);
+    assert!(units > floor, "{units} units after {publications} publications, R = {floor}");
+    fs.create(2, b"again", NewNode::Regular { attrs: InodeAttrs::new(0o644, 0, 0) }).unwrap();
+    fs.shutdown("linked-300", u64::MAX).unwrap();
 }
 
 // DEV-250(2b), DEV-222(3): at U = R any release would leave less than R. A
@@ -773,12 +817,13 @@ fn single_root_release_waits_for_publication() {
 // transition into the single-root contract. With four COW units, main's
 // exact delete installs (4,080 blocks, 0 units), a cut that writable
 // recovery under the contract rejects. The successor's FS and SPACE trees
-// are level 1, so its step-bound R is 690 units (DEV-251(2)): a delete
-// starting at R would leave less and is refused intact, and one starting at
-// 700 or 1,024 units installs a successor that still holds R.
+// are level 1, so its R0 is 100 units and its R 690. This ROOT leaves no
+// DEAD node, so its release keeps R0 (#3576), the floor of a writable mount:
+// a delete that would leave less is refused intact, and one from 110 units
+// up installs a successor that mounts writable as it is.
 #[test]
 fn single_root_snapshot_delete_prices_the_installed_successor() {
-    for (units, expected) in [(4, Err(Errno(ENOSPC))), (690, Err(Errno(ENOSPC))), (700, Ok(0)), (1024, Ok(0))] {
+    for (units, expected) in [(4, Err(Errno(ENOSPC))), (100, Err(Errno(ENOSPC))), (110, Ok(0)), (690, Ok(0)), (1024, Ok(0))] {
         let path = std::env::temp_dir()
             .join(std::format!("breenfs-snapshot-exit-{}-{units}.img", std::process::id()));
         let fixture = concat!(env!("CARGO_MANIFEST_DIR"),
@@ -804,9 +849,12 @@ fn single_root_snapshot_delete_prices_the_installed_successor() {
         } else {
             assert_eq!(low_stock_status(fs.as_ref(), &dir).roots, 1);
             assert!(after.generation > before.generation);
-            let (units, floor) = installed_stock(&recorder);
-            assert!(units >= floor, "installed {units} units against floor {floor}");
+            let files = Files::new(DeviceStore(recorder.as_ref()), &after, 1, false).unwrap();
+            let (left, floor) = (files.free_capacity().1, files.single_root_service_floor().unwrap().units);
+            assert!(left >= floor, "installed {left} units against floor {floor}");
+            drop(files);
             // The single-root successor opens writable under the contract.
+            assert_eq!(recover::recover(recorder.as_ref(), true), Ok(after));
             let cold = Arc::new(RecordingDevice::new(recorder.durable_image()).unwrap());
             mount_fixture(cold).shutdown("snapshot-exit", u64::MAX).unwrap();
         }

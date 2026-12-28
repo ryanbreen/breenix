@@ -1,5 +1,49 @@
 # D10 · BreenFS recovery space contract
 
+## #3576: a second schedule below R0, and releases that keep R0
+
+A one-ROOT cut below R0 mounted writable only when one placement rule, best
+fit, led to a certified schedule of steps that never lower FREE. Two cuts in
+the tree have enough PENDING to restore R0, and no such schedule: the best
+fit places a SPACE copy at the start of the one FREE run that a later
+release has to join (`fragmented-seed` at 60 units against an R0 of 61, and
+`node-goal-restart` at 6 against 7). The mount failed with EIO.
+
+**Second policy.** `recovery_service::certify` runs with one of two
+policies, and the certificate names it for the replay:
+
+| Policy | Node placement | Releases of one promotion | A cleanup step below R0 |
+| --- | --- | --- | --- |
+| `BestFit`, always first | the smallest FREE range that fits | the first 16 by address | may not lower FREE |
+| `KeepJoins`, only when `BestFit` certifies nothing | the smallest FREE range with a place that costs one unit now, and one unit once every PENDING run is FREE | at most 16, whole chains of adjoining runs, those that add the most units first | may lower FREE when what is left covers the step's own peak, since its releases return later in the schedule |
+
+Each policy is a function of the durable cut alone. So the remainder of a
+certified schedule is certified from each of its cuts, by the same policy,
+or by `BestFit` before it; a cut that main recovers takes the steps that it
+took before. The reuse rule is as before: a promotion takes only runs
+released two generations ago, so no step writes over a block that the last
+two durable roots or a snapshot reach. `recovery_space.rs` cuts the power
+after each superblock, before each flush, and among the node writes, with
+the writes in order and with the last one alone, and mounts each cut again.
+
+With `KeepJoins` the volume recovers when its PENDING, its deleted files,
+and its FREE can restore R0. When they cannot (`dead-edge` at 3 units, a
+volume with no FREE unit), the mount is read-only and nothing is written:
+`Recovered::unwritable` is `Space`, and the log says what the owner can do.
+Before, that mount failed.
+
+**Releases keep R0 when they free something.** A cut between R0 and R mounts
+writable (DEV-259), but every release had to keep R, so nothing could be
+deleted there. `trial_release` now asks for R only from a release whose
+blocks all wait for a later step (the unlink of an open file, or a deleted
+ROOT that leaves DEAD nodes), which the service step funded by the rest of R
+frees. Any other release keeps R0. A closed file whose whole deletion does
+not fit is settled a second time as an orphan of the cleanup service, with
+the service's first step in the same post-image: the 1,800-extent file of
+`linked-300` (R0 = 139, R = 971) goes in batches of 16, and each publication
+on the way keeps R0. The names "stops at R" in the sections below are older
+than this rule.
+
 ## DEV-259: the writable mount and the service floor are one predicate
 
 #3542 merged as 5d64203e6 with an open review Critical
