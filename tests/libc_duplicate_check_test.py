@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Fixture checks for scripts/libc-duplicate-check.py."""
 import importlib.util
+import json
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -59,6 +61,34 @@ class DuplicateTests(unittest.TestCase):
         libc = self.archive('libc.a', {'core': self.define(symbol)})
         other = self.archive('libcore.rlib', {'core': self.define(symbol)})
         self.assertEqual(check.duplicates(NM, libc, [other]), [])
+
+    def test_only_the_libraries_of_this_build_are_read(self):
+        libc = self.archive('libc.a', {'env': self.define('getenv')})
+        clean = self.archive('libclean.rlib', {'clean': self.define('other')})
+        second = self.archive('libsecond.rlib', {'second': self.define('getenv')})
+        messages = self.dir / 'messages.jsonl'
+
+        def run(*built):
+            # One of the build machine's own, outside the target's folder, comes first.
+            messages.write_text(''.join(json.dumps(message) + '\n' for message in [
+                {'reason': 'compiler-artifact', 'filenames': ['/host/libmacro.rlib']},
+                *({'reason': 'compiler-artifact', 'fresh': True,
+                   'filenames': [str(path), str(path.with_suffix('.rmeta'))]} for path in built),
+                {'reason': 'build-finished', 'success': True}]))
+            return subprocess.run([sys.executable, str(ROOT / 'scripts/libc-duplicate-check.py'), '--archive', str(libc),
+                                   '--tool-dir', str(TOOLS), '--cargo-messages', str(messages),
+                                   '--target-dir', str(self.dir)], capture_output=True, text=True)
+
+        # A library that an earlier build left in the folder is not an input of this one.
+        old = run(clean)
+        self.assertEqual(old.returncode, 0, old.stderr)
+        self.assertIn('1 other link input(s)', old.stdout)
+        # One that Cargo names is, also when it had nothing to compile.
+        current = run(clean, second)
+        self.assertEqual(current.returncode, 1)
+        self.assertIn('getenv is defined more than once: libc.a[env.o], libsecond.rlib[second.o]', current.stderr)
+        # A build that names no library was not looked at.
+        self.assertEqual(run().returncode, 1)
 
 
 if __name__ == '__main__':

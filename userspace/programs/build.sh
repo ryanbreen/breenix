@@ -670,7 +670,7 @@ build_packages() {
     # scripts/devbox/dev_base.py and userspace/commands/btest/bootstrap/bcargo set the same.
     CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 \
     cargo build --manifest-path "$PROJECT_ROOT/$workspace/Cargo.toml" \
-        --target-dir "$SCRIPT_DIR/target" --target "$TARGET_JSON" --profile "$profile" "${packages[@]}"
+        --target-dir "$SCRIPT_DIR/target" --target "$TARGET_JSON" --profile "$profile" "${CARGO_FORMAT[@]}" "${packages[@]}"
 }
 
 # The names bu answers to. scripts/install-layout.sh links each to it.
@@ -687,18 +687,20 @@ CARGO_LOCK=(-Zunstable-options --lockfile-path "$SCRIPT_DIR/target/lock/Cargo.lo
 # build_programs [ARGUMENT...]: the binaries of userspace/programs. After a change to what
 # they depend on, `cargo update --workspace` there brings Cargo.lock up to date.
 build_programs() {
-    cargo build "${CARGO_LOCK[@]}" --release --target "$TARGET_JSON" "${LEGACY_GRAPHICS_FEATURES[@]}" "$@"
+    cargo build "${CARGO_LOCK[@]}" --release --target "$TARGET_JSON" "${CARGO_FORMAT[@]}" "${LEGACY_GRAPHICS_FEATURES[@]}" "$@"
 }
 
 # Gus Kit's checkout is a workspace of its own, whose profile is the one of this directory.
 build_guskit() {
     cargo build --manifest-path "$PROJECT_ROOT/guskit/app/Cargo.toml" --release \
-        --target-dir "$SCRIPT_DIR/target" --target "$TARGET_JSON" "$@"
+        --target-dir "$SCRIPT_DIR/target" --target "$TARGET_JSON" "${CARGO_FORMAT[@]}" "$@"
 }
 
-# Make each call that build_plan.py printed.
+# Make each call that build_plan.py printed. Cargo's messages, which name each library that
+# the programs link, new or not, go to standard output.
+CARGO_FORMAT=()
 build_plan() {
-    local group names name bins
+    local group names name bins CARGO_FORMAT=(--message-format=json-render-diagnostics)
     while read -r group names; do
         bins=()
         for name in $names; do
@@ -717,6 +719,7 @@ build_plan() {
     done <<< "$BUILD_PLAN"
 }
 
+CARGO_MESSAGES="$SCRIPT_DIR/target/cargo-messages-$ARCH.jsonl"
 build_rust_programs() (
     set -o pipefail
     cd "$SCRIPT_DIR" || exit 1
@@ -752,7 +755,7 @@ build_rust_programs() (
         STD_METADATA_SEED="${BREENIX_STD_METADATA_SEED:-$FORK_COMMIT}"
         export __CARGO_TESTS_ONLY_SRC_ROOT="$RUST_FORK_LIBRARY"
         export RUSTFLAGS="$STD_RUSTFLAGS $IMAGE_SEED -C metadata=breenix_std_$STD_METADATA_SEED"
-        build_plan || exit 1
+        build_plan > "$CARGO_MESSAGES" || exit 1
         [[ ${#NAMED[@]} -eq 0 ]] || exit 0
         printf "%s\n" "$STD_METADATA_SEED" > "$SCRIPT_DIR/target/$TARGET_DIR/release/std-metadata-seed"
     fi 2>&1 | sed 's/^/  /'
@@ -976,13 +979,14 @@ if ! wait "$SUITE_JOB"; then
     exit 1
 fi
 # And refuse a C symbol that libc.a and another input of the std link both define:
-# the std programs would link whichever came first.
+# the std programs would link whichever came first. deps/ also keeps the libraries of
+# earlier builds, so take those that Cargo named in this one.
 # The rlibs' objects are LLVM bitcode from rustc's own LLVM, which an older system
 # llvm-nm cannot read; the pinned toolchain's llvm-tools always can.
 RUST_TOOLS="$(cd "$PROJECT_ROOT" && rustc --print sysroot)/lib/rustlib/$(cd "$PROJECT_ROOT" && rustc -vV | sed -n 's/^host: //p')/bin"
 python3 "$PROJECT_ROOT/scripts/libc-duplicate-check.py" \
     --archive "$LIBC_RELEASE_DIR/libc.a" --tool-dir "$RUST_TOOLS" \
-    --link-inputs "$SCRIPT_DIR/target/$TARGET_DIR/release/deps"
+    --cargo-messages "$CARGO_MESSAGES" --target-dir "$SCRIPT_DIR/target/$TARGET_DIR"
 echo ""
 
 # Step 3: Copy all binaries as .elf to userspace/programs/ for ext2 inclusion
