@@ -8,7 +8,7 @@ use crate::dl_abi::{DlInfo, DlRuntime, ObjectInfo};
 use crate::elf::{Bytes, PT_LOAD};
 use crate::finish::Finish;
 use crate::object::{Bindings, ResolutionCache, Resolver};
-use crate::start::{Starts, Step};
+use crate::start::{Exit, Starts, Step};
 use crate::symbol_hash::SymbolName;
 use crate::{Error, InitState};
 use core::cell::{OnceCell, UnsafeCell};
@@ -27,9 +27,6 @@ pub(super) struct Entry {
     dependencies: [u8; OBJECTS],
     dependency_count: usize,
     references: usize,
-    /// Opened with RTLD_GLOBAL, or part of the program. `Registry::is_global`
-    /// says from when on that counts.
-    global: bool,
 }
 
 struct Registry {
@@ -82,21 +79,23 @@ impl Registry {
         }
     }
 
-    /// Take the destructors of the next object to end.
-    fn finish(&mut self) -> Option<(Option<Range<u64>>, Option<u64>)> {
+    /// What exit does next.
+    fn finish(&mut self) -> End {
         let me = thread();
+        match self.starts.exit(me) {
+            Exit::End => {}
+            Exit::Wait => return End::Wait,
+            Exit::Leave => return End::Done,
+        }
         let starts = &self.starts;
-        let slot = self.finish.next(
+        let next = self.finish.next(
             |slot| starts.may_end(slot, me),
-            |from, to| starts.needs(from, to),
-        )?;
-        Some(self.entries[slot].object.finalizers())
-    }
-
-    /// Whether `slot` is in the global scope, as thread `me` sees it. Another
-    /// thread could call into an object whose constructors have not returned.
-    fn is_global(&self, slot: usize, me: u64) -> bool {
-        self.entries[slot].global && self.starts.is_visible(slot, me)
+            |from, to| starts.uses(from, to),
+        );
+        next.map_or(End::Done, |slot| {
+            let (array, function) = self.entries[slot].object.finalizers();
+            End::Run(array, function)
+        })
     }
 
     fn position(&self, object: Object<'_>) -> Option<usize> {
@@ -128,13 +127,21 @@ impl Registry {
         let entry = &mut self.entries[index];
         entry.references = entry.references.checked_add(1)?;
         if global {
-            // Promotion can insert an earlier definition in the global scope.
-            self.symbol_cache = ResolutionCache::new();
-            for slot in self.group(index) {
-                self.entries[slot].global = true;
-            }
+            self.starts.offer(index, thread());
         }
         Some(index + 1)
+    }
+
+    /// End the open that gave `handle`, whose objects are ready or never will be.
+    fn settle(&mut self, handle: usize, global: bool, succeeded: bool) {
+        if global {
+            self.starts.settle(handle - 1, thread(), succeeded);
+            // This can insert an earlier definition in the global scope.
+            self.symbol_cache = ResolutionCache::new();
+        }
+        if !succeeded {
+            self.close(handle);
+        }
     }
 
     fn symbol(&mut self, handle: usize, name: &[u8]) -> Option<u64> {
@@ -158,7 +165,7 @@ impl Registry {
         let (canonical_name, address) = if global {
             Object::lookup_named_scope(
                 (0..self.count)
-                    .filter(|&slot| self.is_global(slot, me))
+                    .filter(|&slot| self.starts.is_global(slot, me))
                     .map(|slot| self.entries[slot].object),
                 &query,
             )
@@ -288,17 +295,20 @@ impl Registry {
         }
 
         let mut symbols = [main; OBJECTS];
+        let mut symbol_slots = [0; OBJECTS];
         let mut symbol_count = 0;
         let me = thread();
         for (i, entry) in self.entries().iter().enumerate() {
-            if self.is_global(i, me) || slots.contains(&i) {
+            if self.starts.is_global(i, me) || slots.contains(&i) {
                 symbols[symbol_count] = entry.object;
+                symbol_slots[symbol_count] = i as u8;
                 symbol_count += 1;
             }
         }
         for (&object, &slot) in scope.objects().iter().zip(slots) {
             if slot >= self.count {
                 symbols[symbol_count] = object;
+                symbol_slots[symbol_count] = slot as u8;
                 symbol_count += 1;
             }
         }
@@ -321,12 +331,15 @@ impl Registry {
             let info = object.info(module).ok()?;
             let identity = files.identity(object)?;
             let (dependencies, dependency_count) = dependencies(&scope, i, slots);
+            resolver.bound = 0;
             object
                 .relocate_with_module(&mut resolver, &mut self.bindings, module, |patch| {
                     // SAFETY: relocation bounds this store to a writable pending load.
                     unsafe { (patch.address as *mut u64).write_unaligned(patch.value.to_le()) };
                 })
                 .ok()?;
+            let bound = symbol_slots.iter().enumerate().filter(|&(at, _)| resolver.bound >> at & 1 != 0);
+            self.starts.bind(slot, bound.fold(0, |to, (_, &slot)| to | 1 << slot));
             if let Some(range) = object.relro() {
                 protect_relro(range.start, range.end, self.page).ok()?;
             }
@@ -349,7 +362,6 @@ impl Registry {
                 info,
                 dependencies,
                 dependency_count,
-                global: false,
                 references: 0,
             };
         }
@@ -490,10 +502,25 @@ pub(super) fn start(root: usize) -> bool {
     }
 }
 
+enum End {
+    /// Run the destructors of an object: its FINI_ARRAY, and then its DT_FINI.
+    Run(Option<Range<u64>>, Option<u64>),
+    /// Ask again.
+    Wait,
+    Done,
+}
+
 /// exit(3): end the objects that have started.
 extern "C" fn finish() {
-    while let Some((array, function)) = with_registry(Registry::finish) {
-        let array = array.unwrap_or_default();
+    loop {
+        let (array, function) = match with_registry(Registry::finish) {
+            End::Run(array, function) => (array.unwrap_or_default(), function),
+            End::Wait => {
+                let _ = process::yield_now();
+                continue;
+            }
+            End::Done => return,
+        };
         for slot in (array.start as usize..array.end as usize).step_by(8).rev() {
             // SAFETY: this slot lies in a FINI_ARRAY that the loader validated and relocated.
             let address = unsafe { (slot as *const usize).read_unaligned() };
@@ -574,11 +601,11 @@ fn load(name: &[u8], global: bool) -> usize {
     let Some(handle) = with_registry(|registry| registry.open(name, global)) else {
         return 0;
     };
-    if !start(handle - 1) {
-        close(handle);
-        return 0;
+    let ready = start(handle - 1);
+    if global || !ready {
+        with_registry(|registry| registry.settle(handle, global, ready));
     }
-    handle
+    if ready { handle } else { 0 }
 }
 
 extern "C" fn close(handle: usize) -> c_int {
@@ -663,7 +690,6 @@ pub(super) unsafe fn publish_initial(
             dependencies,
             dependency_count,
             references: 0,
-            global: true,
         }
     };
     let root = entry(0, scope.objects()[0]);

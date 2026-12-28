@@ -480,8 +480,8 @@ mke2fs -q -t ext2 -b 4096 -F -d disk-root target/ext2-aarch64.img 16M
             "missing-interp-fails": ([dynamic, kd / "missing-interp"], []),
             "dso-relocs-and-tls": probe,
             "panic-across-dso": ([dynamic, kd / "dynamic-panic-probe", interpreter], [kd / "libkd-panic.so", libc]),
-            "destructors-at-exit": ([dynamic, *[kd / "dynamic-loader-probe", interpreter] * 2],
-                                    [kd / "libkd-linked.so", kd / "libkd-opened.so", libc] * 2),
+            "destructors-at-exit": ([dynamic, *[kd / "dynamic-loader-probe", interpreter] * 3],
+                                    [kd / "libkd-linked.so", kd / "libkd-opened.so", libc] * 3),
             "lookup-in-constructor": ([dynamic, kd / "dynamic-loader-probe", interpreter],
                                       [kd / "libkd-linked.so", kd / "libkd-opened.so", libc]),
         })

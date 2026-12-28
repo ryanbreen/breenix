@@ -4,8 +4,8 @@
 //! order in which the objects started. Objects that `dlopen` brought in come
 //! after those that the program started with, as in Debian 13's C library, so a
 //! destructor of the program can still use a plug-in. Before both rules, an
-//! object ends before the objects that it needs. Objects that need one another
-//! have no such order among themselves, but all end before what they need.
+//! object ends before the objects that it uses (`start.rs`). Objects that use one
+//! another have no such order among themselves, but all end before what they use.
 
 pub struct Finish<const N: usize> {
     order: [u8; N],
@@ -35,19 +35,19 @@ impl<const N: usize> Finish<N> {
         self.started[object] = true;
     }
 
-    /// Take the next object that has started and is `ready`. `needs` says
-    /// whether its first object depends on its second, directly or not.
+    /// Take the next object that has started and is `ready`. `uses` says
+    /// whether its first object uses its second, directly or not.
     pub fn next(
         &mut self,
         ready: impl Fn(usize) -> bool,
-        needs: impl Fn(usize, usize) -> bool,
+        uses: impl Fn(usize, usize) -> bool,
     ) -> Option<usize> {
         let due = self.order[..self.count]
             .iter()
             .map(|&object| usize::from(object))
             .filter(|&object| self.started[object] && ready(object));
         let next = due.clone().find(|&object| {
-            !due.clone().any(|other| needs(other, object) && !needs(object, other))
+            !due.clone().any(|other| uses(other, object) && !uses(object, other))
         })?;
         self.started[next] = false;
         Some(next)
@@ -62,18 +62,27 @@ mod tests {
 
     /// Start each load, whose objects are named by letters, and end them all.
     fn ends(loads: &[&str], needs: &[&str]) -> String {
+        ends_bound(loads, needs, &[])
+    }
+
+    /// The same, where the symbols of the first of each pair of `bound` are
+    /// bound to the second.
+    fn ends_bound(loads: &[&str], needs: &[&str], bound: &[&str]) -> String {
         let mut finish = Finish::<128>::new();
         for load in loads {
             finish.add(load.as_bytes());
             load.bytes().for_each(|object| finish.start(object.into()));
         }
-        let edge = |a: usize, b: usize| needs.contains(&core::str::from_utf8(&[a as u8, b as u8]).unwrap());
-        // As the loader does it: the objects of a load with all that they need.
+        let to = |pairs: &[&str], a: usize| {
+            pairs.iter().filter(|pair| usize::from(pair.as_bytes()[0]) == a).fold(0, |set, pair| set | 1 << pair.as_bytes()[1])
+        };
+        // As the loader does it: the objects of a load with all that they use.
         let mut starts = Starts::<128>::new();
         for load in loads {
-            starts.add(load.as_bytes(), 1, |a| (0..128).filter(|&b| edge(a, b)).fold(0, |set, b| set | 1 << b));
+            load.bytes().for_each(|a| starts.bind(a.into(), to(bound, a.into())));
+            starts.add(load.as_bytes(), 1, |a| to(needs, a));
         }
-        core::iter::from_fn(|| finish.next(|_| true, |a, b| starts.needs(a, b)))
+        core::iter::from_fn(|| finish.next(|_| true, |a, b| starts.uses(a, b)))
             .map(|object| char::from(object as u8))
             .collect()
     }
@@ -88,6 +97,15 @@ mod tests {
         assert_eq!(ends(&["yxp", "o", "q"], &["px", "py", "qx"]), "pyoqx");
         assert_eq!(ends(&["yxp", "or"], &["px", "py", "ro"]), "pxyro");
         assert_eq!(ends(&["xyzp", "o"], &["pz", "py", "zx"]), "pzyxo");
+    }
+
+    /// Here `b` calls `a` and does not name it as a dependency. Debian's orders again.
+    #[test]
+    fn an_object_ends_before_one_that_its_symbols_are_bound_to() {
+        assert_eq!(ends_bound(&["p", "a", "b"], &[], &["ba"]), "pba");
+        let needs = ["ra", "rb"];
+        assert_eq!(ends_bound(&["p", "bar"], &needs, &["ba"]), "prba");
+        assert_eq!(ends_bound(&["p", "abr"], &needs, &["ba"]), "prba");
     }
 
     /// Debian ends x last here too. Among a and b no order is right.

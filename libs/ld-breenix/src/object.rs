@@ -810,6 +810,7 @@ impl<'a> Object<'a> {
                 return self.symbol_address(symbol);
             }
         } else if let Some((slot, definition)) = resolver.lookup_hashed(symbol.name, hash)? {
+            resolver.bound |= 1u128.checked_shl(slot as u32).unwrap_or(0);
             return resolver.objects[slot].symbol_address(definition);
         }
         if symbol.section == SHN_UNDEF && symbol.binding == STB_WEAK {
@@ -1103,6 +1104,9 @@ type Definition<'a> = (usize, Symbol<'a>);
 pub(crate) struct Resolver<'scope, 'a> {
     objects: &'scope [Object<'a>],
     cache: ResolutionCache<'a, Option<Definition<'a>>>,
+    /// The objects, by index, whose definitions relocations have taken.
+    #[cfg_attr(not(feature = "interpreter"), allow(dead_code))]
+    pub(crate) bound: u128,
 }
 
 impl<'scope, 'a> Resolver<'scope, 'a> {
@@ -1110,6 +1114,7 @@ impl<'scope, 'a> Resolver<'scope, 'a> {
         Self {
             objects,
             cache: ResolutionCache::new(),
+            bound: 0,
         }
     }
 
