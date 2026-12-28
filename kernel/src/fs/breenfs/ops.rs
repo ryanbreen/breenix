@@ -855,6 +855,9 @@ struct Staged {
     edits: Vec<StagedEdit>,
     counts: Vec<StagedCount>,
     follow: Vec<Follow>,
+    /// What the staged inodes add to `Files::incompat_seen`. The superblock
+    /// keeps such a bit for good, so an operation that is refused adds none.
+    incompat: u64,
 }
 /// Edits `Files::prepare` planned and reserved, for `apply_prepared`.
 pub(super) struct Prepared(Staged);
@@ -1399,7 +1402,12 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     /// it against a staged edit list: its reads, copies and encodings, with the
     /// transaction unchanged, so a refusal there is ENOMEM with the
     /// transaction as it was. The second applies the list as one unit (`whole`).
-    fn staged_whole<T>(&mut self, op: impl FnOnce(&mut Self) -> Result<T, Error>) -> Result<T, Error> {
+    /// Inside another operation's first pass, `op`'s edits join that
+    /// operation's list, and are planned and applied with it.
+    pub(super) fn staged_whole<T>(&mut self, op: impl FnOnce(&mut Self) -> Result<T, Error>) -> Result<T, Error> {
+        if self.staged.is_some() {
+            return op(self);
+        }
         let (value, prepared) = self.prepare(op)?;
         self.apply_prepared(prepared)?;
         Ok(value)
@@ -1505,6 +1513,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             for follow in staged.follow {
                 files.apply_follow(follow)?;
             }
+            files.incompat_seen |= staged.incompat;
             Ok(())
         });
         self.txn.end_planned();
@@ -1634,6 +1643,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             for follow in staged.follow {
                 files.apply_follow(follow)?;
             }
+            files.incompat_seen |= staged.incompat;
             Ok(())
         });
         self.txn.end_planned();
@@ -1888,18 +1898,6 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     /// Whether an error has poisoned this view's transaction.
     pub fn poisoned(&self) -> bool {
         self.txn.poisoned()
-    }
-    /// The transaction's change count, before an operation made of several
-    /// calls that must land whole, as `whole` makes one call land.
-    pub fn changes(&self) -> u64 {
-        self.txn.changes()
-    }
-    /// That operation failed: poison the transaction if it changed since
-    /// `before`, so commit refuses the part that ran.
-    pub fn poison_if_changed(&mut self, before: u64) {
-        if self.txn.changes() != before {
-            self.txn.poison();
-        }
     }
     /// The caller closes dirty-page admission before taking this tree view.
     /// Share only the root; descendants acquire extra references on later COW.
@@ -2196,8 +2194,10 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         parent.next_index = parent.next_index.checked_add(1).ok_or(Error::EMLINK)?;
         parent.mtime = at;
         parent.ctime = at;
-        self.put_inode(dir, parent)?;
-        self.follow(Follow::NextInode { dir, next: ino + 1 })
+        self.staged_whole(|files| {
+            files.put_inode(dir, parent)?;
+            files.follow(Follow::NextInode { dir, next: ino + 1 })
+        })
     }
     /// The booted tree's next inode number.
     pub fn next_local_inode(&self) -> u64 { self.root.next_inode }
@@ -2445,9 +2445,11 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         #[cfg(test)]
         btree::measurement::mutation(4, 1);
         self.require_writable()?;
-        self.incompat_seen |= inode.incompat();
         inode.parent ^= self.tag(inode.parent);
-        self.insert(ino, self.inode_key(ino, format::INODE, 0), &inode.encode())
+        self.insert(ino, self.inode_key(ino, format::INODE, 0), &inode.encode())?;
+        let incompat = self.staged.as_mut().map_or(&mut self.incompat_seen, |staged| &mut staged.incompat);
+        *incompat |= inode.incompat();
+        Ok(())
     }
     fn regular(&self, ino: u64) -> Result<Inode, Error> {
         let inode = self.inode(ino)?;
@@ -3986,7 +3988,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     /// batches (`trim_step`) finish the trim. Returns the file's nblocks after
     /// this batch.
     pub fn trim(&mut self, ino: u64, size: u64) -> Result<u64, Error> {
-        self.whole(|files| {
+        self.staged_whole(|files| {
             files.require_writable()?;
             files.trim_batch(ino, size).map(|(nblocks, _)| nblocks)
         })
@@ -4014,7 +4016,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     /// The next batch of `ino`'s pending trim, with the inode's nblocks
     /// (DEV-97(3)). Returns whether the trim is still pending after it.
     pub fn trim_step(&mut self, ino: u64) -> Result<bool, Error> {
-        self.whole(|files| {
+        self.staged_whole(|files| {
             files.require_writable()?;
             let Some(&end) = files.trims.get(&ino) else { return Ok(false) };
             let mut inode = files.stored_inode(ino)?;

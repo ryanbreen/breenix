@@ -27,7 +27,8 @@ const RETAINED_BOUND: usize = MIB;
 
 std::thread_local! {
     static FAIL: Cell<Option<(usize, usize)>> = const { Cell::new(None) };
-    static ALLOCATION_SWEEP: Cell<Option<(usize, usize)>> = const { Cell::new(None) };
+    // The first refused request, how many are refused, and the requests so far.
+    static ALLOCATION_SWEEP: Cell<Option<(usize, usize, usize)>> = const { Cell::new(None) };
     static LIVE: Cell<isize> = const { Cell::new(0) };
     static PEAK: Cell<isize> = const { Cell::new(0) };
     static LARGEST: Cell<usize> = const { Cell::new(0) };
@@ -103,10 +104,10 @@ pub(super) fn largest_allocation<T>(run: impl FnOnce() -> T) -> (T, usize) {
 }
 fn reject(size: usize) -> bool {
     if ALLOCATION_SWEEP.try_with(|sweep| {
-        let Some((refuse, seen)) = sweep.get() else { return false; };
+        let Some((first, length, seen)) = sweep.get() else { return false; };
         let next = seen + 1;
-        sweep.set(Some((refuse, next)));
-        refuse == next
+        sweep.set(Some((first, length, next)));
+        first != 0 && next >= first && next - first < length
     }).unwrap_or(false) {
         return true;
     }
@@ -119,14 +120,27 @@ fn reject(size: usize) -> bool {
 /// Count the heap requests in `run`, refusing the selected one. An ordinal of 0 counts
 /// without refusing. Use a child test process for paths with infallible sites.
 pub(crate) fn sweep_allocation<T>(refuse: usize, run: impl FnOnce() -> T) -> (T, usize) {
+    sweep_window(refuse, 1, run)
+}
+/// Run `run` with no request counted or refused, inside a sweep: a disk's or
+/// a check's own memory.
+pub(super) fn unswept<T>(run: impl FnOnce() -> T) -> T {
+    struct Restore(Option<(usize, usize, usize)>);
+    impl Drop for Restore { fn drop(&mut self) { ALLOCATION_SWEEP.with(|sweep| sweep.set(self.0)); } }
+    let _restore = Restore(ALLOCATION_SWEEP.with(Cell::take));
+    run()
+}
+/// `sweep_allocation`, refusing `length` requests from the `refuse`th on:
+/// memory that stays full for a while.
+pub(super) fn sweep_window<T>(refuse: usize, length: usize, run: impl FnOnce() -> T) -> (T, usize) {
     struct Reset;
     impl Drop for Reset {
         fn drop(&mut self) { ALLOCATION_SWEEP.with(|sweep| sweep.set(None)); }
     }
-    ALLOCATION_SWEEP.with(|sweep| assert!(sweep.replace(Some((refuse, 0))).is_none()));
+    ALLOCATION_SWEEP.with(|sweep| assert!(sweep.replace(Some((refuse, length, 0))).is_none()));
     let _reset = Reset;
     let result = run();
-    (result, ALLOCATION_SWEEP.with(|sweep| sweep.get().unwrap().1))
+    (result, ALLOCATION_SWEEP.with(|sweep| sweep.get().unwrap().2))
 }
 fn reject_nth() -> bool {
     if !super::super::ops::cache_allocations::active() {

@@ -3110,6 +3110,25 @@ E1-17 follow-up, review of #3387 (DEV-39(2)):
   - Check: `tools/breenfs-host-tests/src/nomem_latch.rs` refuses each allocation fifteen edits
     reach, on a fresh mount per ordinal. It was red on 9b3a8ebd8 in 5 of 15 sweeps (touch, chmod,
     utimes, xattr set and remove, each EIO with the mount latched).
+  - The same latch, left in two places (2026-12-28). A 1 GB machine whose memory was full latched
+    its root read-only twice.
+    - An edit that the front end does not take first settles the front end: it makes the deferred
+      changes in the open view's tree. An inode change (`Change::Inode`), a trim, and a create that
+      its unlink canceled were made there without a plan, so a refused request inside one latched
+      the mount.
+    - An ACL edit made each attribute and the inode as an operation of its own, and a refusal after
+      the first latched it.
+    - Each is now one planned operation (`Files::staged_whole`), which a planned operation may
+      call: the inner one's edits join its list.
+    - Check: `tools/breenfs-host-tests/src/full_memory.rs`, on a journaled mount that keeps no
+      decoded node. It refuses each memory request of each kind of edit, first with nothing else
+      under way, and then with changes deferred, during a commit, and after one. Before the repair,
+      1,058 of 40,642 refusals latched the mount, by 18 of 33 kinds of edit. Now none does.
+    - Review of #4706: a refused first ACL or inode flag left its incompat bit in the open view, and
+      the next commit stored it for good, so that older kernels refused a volume that needs no such
+      bit. A planned operation now keeps the bits of its inodes (`Staged::incompat`) and adds them
+      when it is applied. The same check compares the superblock's bits with what the inode needs.
+      Before, 516 of 6,632 refusals in the sweeps of these two edits left a bit. Now none does.
   - The OOM inventory gains eight E1-15 rows for the 11 BreenFS sites the scan reported unowned,
     each a push or extend into room a `try_reserve` took for it.
   - Review of #3581:
