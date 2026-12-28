@@ -1,7 +1,7 @@
 //! System-wide proc(5) reports.
 use super::{oom, procfs_online_cpus, Text};
-use crate::task::{accounting, scheduler, usage};
-use crate::tracing::providers::counters::{CTX_SWITCH_TOTAL, IRQ_TOTAL};
+use crate::task::{accounting, deferred_work, scheduler, usage};
+use crate::tracing::providers::counters::CTX_SWITCH_TOTAL;
 use alloc::string::String;
 use core::{fmt::Write, sync::atomic::Ordering::Relaxed};
 
@@ -35,27 +35,23 @@ pub(super) fn loadavg() -> Result<String, i32> {
 pub(super) fn stat() -> Result<String, i32> {
     let mut rows = Text::default();
     let mut out = Text::default();
-    let mut sum = [0u64; 3];
-    let mut idle = 0;
+    let mut sum: accounting::CpuTicks = [0; 5];
     let n = procfs_online_cpus();
     for i in 0..n {
-        let [user, nice, system, idle_ns] = usage::cpu_sample(i);
-        let ns = [user, nice, system];
-        let ms = idle_ns / 1_000_000;
-        accounting::cpu_line(&mut rows, format_args!("cpu{i}"), ns, ms).map_err(oom)?;
-        for (total, value) in sum.iter_mut().zip(ns) {
+        let ticks = usage::cpu_report(i);
+        accounting::cpu_line(&mut rows, format_args!("cpu{i}"), ticks).map_err(oom)?;
+        for (total, value) in sum.iter_mut().zip(ticks) {
             *total += value;
         }
-        idle += ms;
     }
-    accounting::cpu_line(&mut out, "cpu", sum, idle).map_err(oom)?;
+    accounting::cpu_line(&mut out, "cpu", sum).map_err(oom)?;
     out.write_str(rows.as_str()).map_err(oom)?;
     #[cfg(target_arch = "aarch64")]
     crate::arch_impl::aarch64::exception::IRQ_SOURCES
-        .write_intr_line(&mut out, n, IRQ_TOTAL.aggregate())
+        .write_intr_line(&mut out, n, crate::tracing::providers::counters::IRQ_TOTAL.aggregate())
         .map_err(oom)?;
     #[cfg(target_arch = "x86_64")]
-    writeln!(out, "intr {}", IRQ_TOTAL.aggregate()).map_err(oom)?;
+    crate::arch_impl::x86_64::irq::write_intr_line(&mut out, n).map_err(oom)?;
     let (real, nanos) = crate::time::get_real_time_ns();
     let (up, frac) = crate::time::get_monotonic_time_ns();
     let boot = real - up as i64 - i64::from(nanos < frac as i64);
@@ -69,6 +65,14 @@ pub(super) fn stat() -> Result<String, i32> {
         tasks.blocked
     )
     .map_err(oom)?;
+    crate::irq_count::write_softirq_line(&mut out, n, deferred_work::softirqs).map_err(oom)?;
+    Ok(out.finish())
+}
+
+/// proc_softirqs(5).
+pub(super) fn softirqs() -> Result<String, i32> {
+    let mut out = Text::default();
+    crate::irq_count::write_softirqs(&mut out, procfs_online_cpus(), deferred_work::softirqs).map_err(oom)?;
     Ok(out.finish())
 }
 fn vm() -> accounting::Vm {

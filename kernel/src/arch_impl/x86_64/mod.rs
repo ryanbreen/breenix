@@ -40,6 +40,7 @@ pub mod percpu;
 pub mod pic;
 pub mod privilege;
 pub mod smp;
+pub mod steal;
 pub mod tick_census;
 pub mod timer;
 pub mod tsc_rate;

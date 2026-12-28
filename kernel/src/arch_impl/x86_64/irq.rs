@@ -10,9 +10,13 @@
 //! question the MADT does not answer (that is ACPI `_PRT`, which this kernel
 //! does not interpret). `pci_intx_routing_known` answers it only for the QEMU
 //! chipsets whose wiring is fixed; elsewhere a PCI device interrupts by MSI.
+use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use super::{acpi, apic, ioapic};
+use super::{acpi, apic, ioapic, msi};
+use crate::irq_count::{self, IrqCounts};
+use crate::task::scheduler::MAX_CPUS;
+use crate::tracing::providers::counters::TIMER_TICK_TOTAL;
 use x86_64::instructions::port::Port;
 
 static PCI_INTX_ROUTING_KNOWN: AtomicBool = AtomicBool::new(false);
@@ -132,9 +136,49 @@ pub fn enabled(irq: u8) -> bool {
     }
 }
 
+/// The number that /proc/interrupts gives the first MSI vector: the ISA
+/// interrupts have those below.
+const FIRST_MSI: usize = 16;
+
+/// The device interrupts that each CPU took.
+static TAKEN: IrqCounts<MAX_CPUS, { FIRST_MSI + msi::VECTORS }> = IrqCounts::new();
+
+/// Count the message of the MSI vector `index`.
+#[inline(always)]
+pub(super) fn note_message(index: usize) {
+    TAKEN.note(crate::per_cpu::cpu_id(), FIRST_MSI + index);
+}
+
+/// /proc/interrupts: the ISA interrupts, the MSI vectors, and each CPU's own timer.
+pub fn write_interrupts(out: &mut impl Write, cpus: usize) -> fmt::Result {
+    let isa = if apic::active() { "IO-APIC" } else { "XT-PIC" };
+    TAKEN.write_table(out, cpus, |source| match source {
+        1 => (isa, "keyboard"),
+        4 => (isa, "serial"),
+        // The handlers of these lines ask every driver whose device can be on them.
+        10 | 11 => (isa, "PCI devices"),
+        FIRST_MSI.. => msi::label(source - FIRST_MSI),
+        _ => (isa, ""),
+    })?;
+    let ticks = |cpu| TIMER_TICK_TOTAL.get_cpu(cpu);
+    irq_count::write_named_row(out, cpus, "LOC", ticks, "Local timer interrupts")
+}
+
+/// /proc/stat's `intr` line. The total has the timer's, which have no number.
+/// The interrupts that one CPU sends another are not counted.
+pub fn write_intr_line(out: &mut impl Write, cpus: usize) -> fmt::Result {
+    let total = TAKEN.total(cpus) + (0..cpus).map(|cpu| TIMER_TICK_TOTAL.get_cpu(cpu)).sum::<u64>();
+    TAKEN.write_intr_line(out, cpus, total)
+}
+
 /// Hot path: acknowledge the executing CPU, never wait on a contended lock.
-#[inline]
+/// Every caller names its vector, so the test for the timer's, whose ticks
+/// have a count of their own, is not in the code.
+#[inline(always)]
 pub fn eoi(vector: u8) {
+    if vector != super::constants::TIMER_VECTOR {
+        TAKEN.note(crate::per_cpu::cpu_id(), usize::from(vector - super::constants::PIC_IRQ_OFFSET));
+    }
     if apic::active() {
         apic::eoi();
     } else {

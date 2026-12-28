@@ -49,9 +49,14 @@ def select_aarch64_hosted_tls(crate):
         ('\nmod spin;\n',
          '\nmod spin;\n#[path = "pthread/hosted_tls_aarch64.rs"]\npub(crate) mod hosted_tls;\n'),
         ('\n    reads: *mut ReadBlock,\n',
-         "\n    reads: *mut ReadBlock,\n    dl_error: core::cell::Cell<Option<&'static core::ffi::CStr>>,\n"),
+         "\n    reads: *mut ReadBlock,\n    dl_error: core::cell::Cell<Option<&'static core::ffi::CStr>>,\n"
+         '    dtv: hosted_tls::Dtv,\n'),
         ('\n            reads: null_mut(),\n',
-         '\n            reads: null_mut(),\n            dl_error: core::cell::Cell::new(None),\n'),
+         '\n            reads: null_mut(),\n            dl_error: core::cell::Cell::new(None),\n'
+         '            dtv: hosted_tls::Dtv::new(),\n'),
+        ('\n        unsafe { run_thread_exit(|| take_cxa_destructor(p), || destructors(p)) };\n',
+         '\n        unsafe { run_thread_exit(|| take_cxa_destructor(p), || destructors(p)) };\n'
+         '        unsafe { (*p).dtv = hosted_tls::Dtv::new() };\n'),
         ('unsafe fn control_len() -> Option<usize> {\n    let align = TLS_ALIGN.max(16);',
          'unsafe fn control_len() -> Option<usize> {\n'
          '    let (size, align) = hosted_tls::layout()\n'

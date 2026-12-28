@@ -59,7 +59,7 @@ pub fn init() {
 
 /// Start the host of `pci`, and give its disks to the block driver.
 fn start(pci: &PciDevice) -> Result<usize, &'static str> {
-    let (mut device, features, interrupt) = Transport::open(pci, 0, block::message_interrupt)?;
+    let (mut device, features, interrupt) = Transport::open(pci, 0, block::message_interrupt, "virtio-scsi")?;
     if device.config_bytes() < config::BYTES {
         return Err("the configuration is incomplete");
     }

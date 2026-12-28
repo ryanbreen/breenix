@@ -689,14 +689,15 @@ const INTERRUPT_GATES: &[&str] = &[
 /// The handler named in each is a listed root (xHCI passes its own
 /// `handle_interrupt` through `platform::enable_interrupt`, and BCM5720's
 /// `HANDLERS` holds `interrupt_slot_0` and `interrupt_slot_1`; the virtio
-/// drivers pass their `message_interrupt` through `Transport::open`).
+/// drivers pass their `message_interrupt` through `Transport::open`). The last
+/// argument is the name for /proc/interrupts, whose text `code_of` takes out.
 const MSI_REGISTRATIONS: &[(&str, &str)] = &[
-    ("kernel/src/arch_impl/x86_64/apic/wakeup.rs", "interrupt"),
-    ("kernel/src/drivers/ahci/mod.rs", "pci_dev,timeout_msi::interrupt_entry"),
-    ("kernel/src/drivers/bcm5720/mod.rs", "&f.device,HANDLERS[slot]"),
-    ("kernel/src/drivers/e1000/mod.rs", "&device,handle_interrupt"),
-    ("kernel/src/drivers/virtio/pci_x86.rs", "pci,handler"),
-    ("kernel/src/drivers/xhci/platform.rs", "device,handler"),
+    ("kernel/src/arch_impl/x86_64/apic/wakeup.rs", "interrupt,"),
+    ("kernel/src/drivers/ahci/mod.rs", "pci_dev,timeout_msi::interrupt_entry,"),
+    ("kernel/src/drivers/bcm5720/mod.rs", "&f.device,HANDLERS[slot],"),
+    ("kernel/src/drivers/e1000/mod.rs", "&device,handle_interrupt,"),
+    ("kernel/src/drivers/virtio/pci_x86.rs", "pci,handler,name"),
+    ("kernel/src/drivers/xhci/platform.rs", "device,handler,"),
 ];
 
 /// `crate::drivers::` paths that name a function re-exported from a child.

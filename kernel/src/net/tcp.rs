@@ -76,6 +76,8 @@ struct PacketFrames {
     copy_rx: FramePool<32>,
 }
 
+pub(crate) const COPY_RX_FRAMES: usize = 1024;
+
 static PACKET_FRAMES: spin::Once<PacketFrames> = spin::Once::new();
 
 fn send_frames() -> &'static FramePool<64> {
@@ -91,6 +93,13 @@ fn copy_rx_frames() -> &'static FramePool<32> {
 // receive window fits in this budget, with room to bring a gap back in order.
 const RX_FRAGMENTS_PER_CONNECTION: usize = 96;
 const RX_GAP_FRAGMENTS: usize = 32;
+/// How often a connection's receive buffer may double (`grow_window`), and these
+/// two budgets with it. The copy pool holds two and a half connections that
+/// grew all the way.
+const RX_DOUBLINGS: u8 = 2;
+/// The shortest round trip over which the buffer grows. Below it, the first
+/// size already carries 50 MB/s.
+const RX_GROWS_FROM_MS: u64 = 2;
 const TX_FRAGMENTS_PER_CONNECTION: usize = 64;
 const TX_POOL_RETRY_MS: u64 = 1;
 
@@ -99,9 +108,9 @@ pub(crate) fn provision_packet_frames() {
         return;
     }
     let mut send = FramePoolBuilder::<1024>::new();
-    let mut copy_rx = FramePoolBuilder::<256>::new();
+    let mut copy_rx = FramePoolBuilder::<COPY_RX_FRAMES>::new();
     send.provision(1024);
-    copy_rx.provision(256);
+    copy_rx.provision(COPY_RX_FRAMES);
     let frames = PacketFrames { send: send.finish(), copy_rx: copy_rx.finish() };
     PACKET_FRAMES.call_once(|| frames);
 }
@@ -640,7 +649,8 @@ pub struct TcpHeader {
     pub urgent_ptr: u16,
     /// The MSS option's value, when the segment carries one.
     pub mss_option: Option<u16>,
-    window_shift: Option<u8>,
+    /// The window scale option's value.
+    pub window_shift: Option<u8>,
     sack_permitted: bool,
     /// Bytes of data after the header.
     pub payload_len: usize,
@@ -1100,8 +1110,15 @@ pub struct TcpConnection {
     /// this child for want of data.
     defer_seconds: u16,
     defer_until_ms: Option<u64>,
-    /// Bytes the receive buffer holds at most.
+    /// Bytes the receive buffer holds at most, before `rx_doublings`.
     rcv_cap: usize,
+    /// How often `grow_window` doubled that.
+    rx_doublings: u8,
+    /// A right edge that was on offer, and since when `grow_window` waits for
+    /// the peer to reach it.
+    rx_mark: (u32, u64),
+    /// The handshake's round trip, 0 if its SYN was sent again.
+    handshake_ms: u64,
     /// Bytes the send buffer holds at most.
     snd_cap: usize,
     claim: Claim,
@@ -1441,7 +1458,11 @@ impl TcpConnection {
 
     /// Set the receive and send buffer sizes, as SO_RCVBUF and SO_SNDBUF do.
     pub fn set_buffer_sizes(&mut self, rcvbuf: usize, sndbuf: usize) {
-        self.rcv_cap = rcvbuf.max(1);
+        let rcv_cap = rcvbuf.max(1);
+        if rcv_cap != self.rcv_cap {
+            self.rcv_cap = rcv_cap;
+            self.rx_doublings = 0;
+        }
         self.snd_cap = sndbuf.max(1);
     }
 
@@ -1504,6 +1525,9 @@ impl TcpConnection {
             defer_seconds: 0,
             defer_until_ms: None,
             rcv_cap: DEFAULT_RCVBUF,
+            rx_doublings: 0,
+            rx_mark: (0, 0),
+            handshake_ms: 0,
             snd_cap: DEFAULT_SNDBUF,
             claim: Claim::default(),
             marks: super::ipv4::DEFAULT_TTL.into(),
@@ -1549,7 +1573,47 @@ impl TcpConnection {
 
     /// Free space in the receive buffer.
     fn rcv_space(&self) -> usize {
-        self.rcv_cap.saturating_sub(self.rx_len())
+        self.rcv_limit().saturating_sub(self.rx_len())
+    }
+
+    fn rcv_limit(&self) -> usize {
+        self.rcv_cap << self.rx_doublings
+    }
+
+    /// The buffer of a socket that never set SO_RCVBUF may grow.
+    fn may_grow(&self) -> bool {
+        self.rcv_cap == DEFAULT_RCVBUF
+    }
+
+    /// The window shift to offer. It holds for the connection's life, so it
+    /// has to fit the largest window.
+    fn shift_to_offer(&self) -> u8 {
+        let doublings = if self.may_grow() { RX_DOUBLINGS } else { 0 };
+        window_shift(self.rcv_cap.min(self.rx_fragment_space()) << doublings)
+    }
+
+    /// Double the receive buffer where the window is what holds the peer back.
+    /// A peer can send one window per round trip, so over a long one a small
+    /// window sets the rate, whatever the line takes. Such a peer reaches the
+    /// right edge that was on offer one round trip after it was offered; any
+    /// other takes longer. Two are allowed, since the handshake's may have
+    /// been a quick one. A reader that leaves half the buffer full would only
+    /// get more of the same.
+    fn grow_window(&mut self) {
+        let (edge, since) = self.rx_mark;
+        if seq_lt(self.recv_next, edge) {
+            return;
+        }
+        let now = now_ms();
+        if self.rx_doublings < RX_DOUBLINGS
+            && self.may_grow()
+            && self.handshake_ms >= RX_GROWS_FROM_MS
+            && now.saturating_sub(since) <= 2 * self.handshake_ms
+            && self.rx_len() < self.rcv_limit() / 2
+        {
+            self.rx_doublings += 1;
+        }
+        self.rx_mark = (self.recv_right, now);
     }
 
     fn advertised_space(&self) -> usize {
@@ -1609,7 +1673,7 @@ impl TcpConnection {
         let fragment_space = self.rx_fragment_space();
         let available = self.rcv_space().min(fragment_space);
         let offered = self.offered_space();
-        let threshold = (self.mss as usize).min(self.rcv_cap / 2).max(1);
+        let threshold = (self.mss as usize).min(self.rcv_limit() / 2).max(1);
         let fragment_closed = offered == 0 && self.rcv_space() >= threshold && fragment_space != 0;
         let space = if syn || fragment_closed || available >= offered + threshold {
             available
@@ -2163,6 +2227,9 @@ impl TcpConnection {
         if self.retries > 0 {
             self.rto_ms = RTO_AFTER_HANDSHAKE_TIMEOUT_MS;
             self.cc.on_handshake_loss(u32::from(self.mss));
+        } else {
+            // Nothing has left since the SYN.
+            self.handshake_ms = now_ms().saturating_sub(self.last_send_ms);
         }
         self.retries = 0;
     }
@@ -2238,6 +2305,7 @@ impl TcpConnection {
         self.recv_next = header.seq_num.wrapping_add(1);
         self.recv_right = self.recv_next.wrapping_add(syn_window);
         self.recv_offered_right = self.recv_right;
+        self.rx_mark = (self.recv_right, now_ms());
         self.peer_shift = header.window_shift;
         if self.peer_shift.is_none() {
             self.recv_shift = None;
@@ -2571,7 +2639,7 @@ impl TcpConnection {
             self.pending_rx.insert(
                 seq,
                 payload,
-                room.saturating_sub(1).min(RX_GAP_FRAGMENTS),
+                room.saturating_sub(1).min(RX_GAP_FRAGMENTS << self.rx_doublings),
                 copy_rx_frames().capacity() / 4,
                 others.map(|conn| &mut conn.pending_rx),
             )?;
@@ -3758,15 +3826,13 @@ impl Inbound<'_> {
         self.len() == 0
     }
 
-    fn retention_limit(&self) -> usize {
+    /// How many fragments a connection whose budget is `most` may hold of
+    /// what this segment is kept in.
+    fn retention_limit(&self, most: usize) -> usize {
         match self {
-            Self::Borrowed(_) => RX_FRAGMENTS_PER_CONNECTION.min(copy_rx_frames().capacity() / 2),
             #[cfg(any(target_arch = "aarch64", not(target_os = "none")))]
-            Self::Owned { replenished: true, .. } => RX_FRAGMENTS_PER_CONNECTION,
-            #[cfg(any(target_arch = "aarch64", not(target_os = "none")))]
-            Self::Owned { replenished: false, .. } => {
-                RX_FRAGMENTS_PER_CONNECTION.min(copy_rx_frames().capacity() / 2)
-            }
+            Self::Owned { replenished: true, .. } => most,
+            _ => most.min(copy_rx_frames().capacity() / 2),
         }
     }
 
@@ -4169,7 +4235,8 @@ fn handle_tcp_for_connection<'a>(
     }
     let was_held = conn.receive_held();
     let advanced = if len != 0 {
-        conn.rx_fragment_limit = payload.retention_limit();
+        conn.rx_fragment_limit =
+            payload.retention_limit(RX_FRAGMENTS_PER_CONNECTION << conn.rx_doublings);
         let progress = (seq == start && conn.rx_is_empty()).then(|| {
             (conn.incarnation, usize::from(conn.recv_mss).div_ceil(FRAME_SIZE))
         });
@@ -4206,6 +4273,7 @@ fn handle_tcp_for_connection<'a>(
         }
     }
     if advanced != 0 || reached_fin {
+        conn.grow_window();
         conn.end_deferral();
     }
     if advanced != 0 || reached_fin || (!was_held && conn.receive_held() && !conn.rx_is_empty()) {
@@ -4325,9 +4393,7 @@ fn handle_syn_for_listener(
     let mut child = TcpConnection::new(conn_id, TcpState::SynReceived, isn, listener.owner_pid);
     child.rcv_cap = listener.rcv_cap;
     child.defer_seconds = listener.defer_seconds;
-    child.recv_shift = header.window_shift.map(|_| {
-        window_shift(child.rcv_cap.min(child.rx_fragment_space()))
-    });
+    child.recv_shift = header.window_shift.map(|_| child.shift_to_offer());
     child.start_as(&listener.fields);
     child.take_peer_syn(header);
     child.parent = Some(id);
@@ -4481,7 +4547,7 @@ fn connect(
     conn.start_as(&fields);
     conn.claim = claim;
     conn.rcv_cap = (rcvbuf / 2).max(1);
-    let shift = window_shift(conn.rcv_cap.min(conn.rx_fragment_space()));
+    let shift = conn.shift_to_offer();
     conn.recv_shift = Some(shift);
     let syn = conn.segment(isn, TcpFlags::syn());
     conn.recv_right = u32::from(syn.window);
@@ -5194,7 +5260,7 @@ fn update_window(conn: &mut TcpConnection) {
     // window, so the update goes now, with any pending ACK, rather than at the
     // delayed-ACK timer: a peer that fills the window each round trip would
     // otherwise wait that timer out on each round. A closed window is below it.
-    if window > offered && (conn.ack_deadline_ms.is_none() || offered < conn.rcv_cap / 2) {
+    if window > offered && (conn.ack_deadline_ms.is_none() || offered < conn.rcv_limit() / 2) {
         conn.send_ack();
     }
 }

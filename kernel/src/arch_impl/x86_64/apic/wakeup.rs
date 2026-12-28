@@ -12,7 +12,7 @@ unsafe impl Sync for Slot {}
 static EVENTS: [Slot; crate::task::scheduler::MAX_CPUS] =
     [const { Slot(UnsafeCell::new(ClockEvent::new())) }; crate::task::scheduler::MAX_CPUS];
 pub(super) fn init() {
-    let vector = super::super::msi::reserve(interrupt).expect("clock-event interrupt vector");
+    let vector = super::super::msi::reserve(interrupt, "sleep timer").expect("clock-event interrupt vector");
     VECTOR.store(vector, Ordering::Release);
 }
 fn now_ns() -> u64 { crate::signal::monotonic_nanos() }

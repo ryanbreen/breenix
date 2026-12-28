@@ -2174,6 +2174,10 @@ the target's X2 values and TLS descriptor, then checks that a spawned thread
 starts with a distinct zeroed 48-byte TLS block. On AArch64 it checks the
 TLSDESC result against TPIDR_EL0 in both threads. The panic probe catches a
 Rust panic across a DSO boundary and checks that the DSO cleanup ran.
+The loader probe opens `libkd-probe.so` while a second thread runs: that thread, the
+opener, and a later thread each get zeroed words of their own, and on AArch64 the
+descriptor's resolver changes no other register. The same source passes with Debian
+13's C library.
 
 The original KD plan set these provisional R240 allowances.
 

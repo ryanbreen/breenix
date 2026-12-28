@@ -41,6 +41,7 @@ pub fn init_cpu(cpu: usize) -> Result<(), &'static str> {
         // not bill it for the time before its timer started.
         crate::per_cpu::take_quantum_ticks(crate::time::get_ticks());
         crate::interrupts::timer::reset_quantum();
+        super::steal::init_local(cpu);
 
         let apic_id = if apic::active() {
             apic::init_local();

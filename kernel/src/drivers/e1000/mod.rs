@@ -480,7 +480,7 @@ pub fn interrupt_by_msi() -> Result<u8, &'static str> {
         slot.as_ref().map(|driver| driver.device.clone())
     };
     let device = device.ok_or("e1000 not initialized")?;
-    let vector = crate::arch_impl::x86_64::msi::enable(&device, handle_interrupt)?;
+    let vector = crate::arch_impl::x86_64::msi::enable(&device, handle_interrupt, "e1000")?;
     let owed = {
         let _guard = crate::net::net_lock_guard();
         let mut slot = DRIVER.lock();

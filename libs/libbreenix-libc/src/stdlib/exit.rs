@@ -2,10 +2,11 @@
 //! (ISO C17 7.22.4, POSIX.1-2024).
 //!
 //! exit drains one list of atexit and C++ destructors, runs the ELF fini array,
-//! flushes stdio and ends the process with _Exit.
+//! flushes stdio and ends the process with _Exit. One thread does this: see
+//! `Ending`.
 
 use super::malloc::{free, malloc};
-use crate::lifecycle::{run_exit, run_handlers, Handler, HandlerNode, ProcessHandlers};
+use crate::lifecycle::{run_exit, run_handlers, Ending, Handler, HandlerNode, ProcessHandlers};
 use core::ptr::null_mut;
 use core::sync::atomic::{AtomicBool, Ordering};
 
@@ -41,6 +42,8 @@ unsafe impl Sync for Handlers {}
 
 static AT_EXIT: ProcessHandlers = ProcessHandlers::new();
 static AT_QUICK_EXIT: Handlers = Handlers::new();
+static ENDING: Ending = Ending::new();
+
 
 impl Handlers {
     const fn new() -> Self {
@@ -110,9 +113,19 @@ fn register(handler: Handler) -> i32 {
     0
 }
 
-pub(crate) unsafe fn after_fork() {
+/// `parent` is the ID that the forking thread had in the parent, or 0.
+pub(crate) unsafe fn after_fork(parent: u32) {
     // SAFETY: the single-threaded child inherited a complete link chain.
     unsafe { AT_EXIT.unlock() };
+    ENDING.after_fork(parent, crate::pthread::tid());
+}
+
+/// Wait for the end of the process if another thread brings it about. A child
+/// of vfork that calls exit has its parent's ID here, so the parent can end.
+fn begin_ending() {
+    let thread = crate::pthread::malloc_thread_id();
+    // SAFETY: the word is static.
+    ENDING.begin(thread, |word, value| unsafe { crate::pthread::wait(word, value) });
 }
 
 #[no_mangle]
@@ -147,13 +160,14 @@ pub unsafe extern "C" fn at_quick_exit(f: extern "C" fn()) -> i32 {
 
 #[no_mangle]
 pub extern "C" fn exit(status: i32) -> ! {
+    begin_ending();
     unsafe {
         // C++ [basic.start.term] destroys the calling thread's C++ TLS before
         // static objects. POSIX key destructors belong to pthread_exit.
         crate::pthread::run_current_cxa_destructors();
         run_exit(
             || AT_EXIT.take(null_mut()).map(|node| release_handler(node)),
-            crate::crt::fini_array(),
+            || if ENDING.take_arrays() { crate::crt::fini_array() } else { &[] },
             || {
                 crate::stdio::flush_all();
             },
@@ -166,6 +180,7 @@ pub extern "C" fn exit(status: i32) -> ! {
 
 #[no_mangle]
 pub extern "C" fn quick_exit(status: i32) -> ! {
+    begin_ending();
     AT_QUICK_EXIT.run();
     _Exit(status)
 }

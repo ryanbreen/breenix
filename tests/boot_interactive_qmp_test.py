@@ -484,6 +484,8 @@ mke2fs -q -t ext2 -b 4096 -F -d disk-root target/ext2-aarch64.img 16M
                                     [kd / "libkd-linked.so", kd / "libkd-opened.so", libc] * 3),
             "lookup-in-constructor": ([dynamic, kd / "dynamic-loader-probe", interpreter],
                                       [kd / "libkd-linked.so", kd / "libkd-opened.so", libc]),
+            "tls-of-opened-library": ([dynamic, kd / "dynamic-loader-probe", interpreter],
+                                      [kd / "libkd-linked.so", kd / "libkd-probe.so", libc]),
         })
         totals = {}
         for case, (programs, dsos) in inputs.items():

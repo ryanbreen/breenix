@@ -80,7 +80,7 @@ unsafe fn futex(p: *const AtomicU32, op: u64, v: u32, timeout: *const i64) -> i3
 unsafe fn wake(p: &AtomicU32, n: u32) {
     futex(p, FUTEX_WAKE, n, null());
 }
-unsafe fn wait(p: &AtomicU32, v: u32) {
+pub(crate) unsafe fn wait(p: &AtomicU32, v: u32) {
     futex(p, FUTEX_WAIT, v, null());
 }
 
@@ -123,7 +123,7 @@ unsafe fn unmap(p: *mut u8, len: usize) {
         raw::syscall2(nr::MUNMAP, p as u64, len as u64);
     }
 }
-fn tid() -> u32 {
+pub(crate) fn tid() -> u32 {
     unsafe { raw::syscall0(nr::GETTID) as u32 }
 }
 fn pid() -> u32 {
@@ -558,7 +558,7 @@ pub unsafe extern "C" fn __breenix_after_fork() {
     REGISTRY.0.store(0, Relaxed);
     KEY_LOCK.0.store(0, Relaxed);
     STACK_CACHE_LOCK.0.store(0, Relaxed);
-    crate::stdlib::exit::after_fork();
+    crate::stdlib::exit::after_fork(if survivor.is_null() { 0 } else { (*survivor).id.load(Relaxed) });
     HEAD = survivor;
     if !survivor.is_null() {
         let id = tid();
