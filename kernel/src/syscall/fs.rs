@@ -226,6 +226,15 @@ pub(crate) fn fill_device_stat(stat: &mut Stat, device: crate::fs::devfs::Device
     stat.st_rdev = rdev;
 }
 
+/// What a node that is on no disk starts from, by its name and by a descriptor
+/// alike: one that keeps no times shows those of the boot.
+fn stat_since_boot() -> Stat {
+    let mut stat = Stat::zeroed();
+    stat.st_blksize = 4096; // Standard block size
+    fill_times(&mut stat, crate::tty::times::since_boot());
+    stat
+}
+
 fn fill_times(stat: &mut Stat, times: crate::tty::times::Shown) {
     stat.st_atime = times.accessed;
     stat.st_mtime = times.modified;
@@ -1268,8 +1277,7 @@ fn descriptor_stat(source: StatSource<'_>) -> Result<Stat, u64> {
 
     // Build file and directory attributes through the backend after releasing
     // the PM lock and restoring IRQs.
-    let mut stat = Stat::zeroed();
-    stat.st_blksize = 4096; // Standard block size
+    let mut stat = stat_since_boot();
 
     match kind {
         FstatKind::Ipc(object) => {

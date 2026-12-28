@@ -9,7 +9,7 @@ use bobj::elf::amd64::{R_64, R_GOTPCREL, R_PC32, R_PLT32, R_TPOFF32};
 use bobj::elf::{
     write_rel, RelSection, RelSymbol, Rela, EM_X86_64, SHF_ALLOC, SHF_EXECINSTR, SHF_TLS,
     SHF_WRITE, SHN_UNDEF, SHT_NOBITS, SHT_PROGBITS, STB_GLOBAL, STB_LOCAL, STB_WEAK,
-    STT_NOTYPE, STT_TLS,
+    STT_NOTYPE, STT_OBJECT, STT_TLS,
 };
 
 use crate::aarch64::Relocation;
@@ -220,6 +220,18 @@ impl Object {
         index
     }
 
+    /// The type of a symbol. An object in a thread-local section is `STT_TLS`
+    /// (gABI §5.3), as GNU as makes it, whether `.type` or the label comes first.
+    pub(crate) fn set_kind(&mut self, index: usize, kind: u8) {
+        let symbol = &mut self.symbols[index];
+        let thread_local = symbol.section != SHN_UNDEF
+            && self.sections[usize::from(symbol.section) - 1].flags & SHF_TLS != 0;
+        symbol.kind = match kind {
+            STT_NOTYPE | STT_OBJECT if thread_local => STT_TLS,
+            _ => kind,
+        };
+    }
+
     pub(crate) fn define_label(&mut self, index: usize, at: Location) -> Result<()> {
         let symbol = &mut self.symbols[index];
         if symbol.section != SHN_UNDEF || symbol.alias.is_some() {
@@ -228,9 +240,8 @@ impl Object {
         let section = &self.sections[self.current];
         symbol.section = self.current as u16 + 1;
         symbol.value = section.size;
-        if symbol.kind == STT_NOTYPE && section.flags & SHF_TLS != 0 {
-            symbol.kind = STT_TLS;
-        }
+        let kind = symbol.kind;
+        self.set_kind(index, kind);
         Ok(())
     }
 

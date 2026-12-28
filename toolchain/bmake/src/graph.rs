@@ -75,7 +75,13 @@ impl<'a> Graph<'a> {
                 if !rule.inference.as_ref().is_some_and(|rule| rule.implicit)
                     && default_target.is_none()
                 {
-                    default_target = rule.targets.first().map(String::as_str);
+                    // POSIX.1-2024 make, "Target Rules": a name such as
+                    // .DELETE_ON_ERROR is no goal, unless it is a path.
+                    default_target = rule
+                        .targets
+                        .iter()
+                        .map(String::as_str)
+                        .find(|name| !name.starts_with('.') || name.contains('/'));
                 }
                 graph.add_rule(rule)?;
             }
@@ -199,9 +205,8 @@ impl<'a> Graph<'a> {
         // Each stack frame records a node and the next edge to visit. Use a
         // heap-backed stack so a long dependency chain cannot exhaust the call stack.
         let mut stack = Vec::new();
-        let selected = roots.iter().copied().map(|root| (root, true));
-        let remaining = (0..self.nodes.len()).map(|root| (root, false));
-        for (root, build) in selected.chain(remaining) {
+        // A cycle among rules that no root needs is not in the way.
+        for &root in roots {
             if !matches!(visits[root], Visit::Unseen) {
                 continue;
             }
@@ -210,9 +215,7 @@ impl<'a> Graph<'a> {
             while let Some((node, next_edge)) = stack.last_mut() {
                 let Some(edge) = self.nodes[*node].prerequisites.get(*next_edge) else {
                     visits[*node] = Visit::Done;
-                    if build {
-                        default_build_order.push(*node);
-                    }
+                    default_build_order.push(*node);
                     stack.pop();
                     continue;
                 };

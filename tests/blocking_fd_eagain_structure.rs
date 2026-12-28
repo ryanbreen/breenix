@@ -436,6 +436,13 @@ fn inspect(
                     // pattern, and vt_input selects a terminal's queue.
                     "Vt",
                     "vt_input",
+                    // The terminal that job control asks about, and its answer
+                    // for a read: go on, EIO, or the stop signal's restart.
+                    "console",
+                    "vt",
+                    "map",
+                    "live",
+                    "check",
                 ];
                 let empty_vec = token == "new"
                     && args.is_empty()

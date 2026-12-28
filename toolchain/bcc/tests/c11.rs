@@ -412,7 +412,31 @@ int main(void) {
     return 42;
 }
 ";
-    let result = build_and_check("automatic", input);
+    returns_42("automatic", input);
+}
+
+// C has no reserved register names, so the assembler must not take them.
+#[test]
+fn functions_and_variables_may_be_named_like_registers() {
+    returns_42(
+        "registers",
+        r"
+int ch = 5;
+static int cl = 7;
+int rip[2] = { 1, 2 };
+int si(int di) { return di + ch; }
+static int far(int ax) { return si(ax) + cl; }
+int main(void) {
+    int (*bx)(int) = far, *dx = &ch;
+    *dx += 1;
+    return bx(10) + si(11) + rip[1];
+}
+",
+    );
+}
+
+fn returns_42(case: &str, input: &str) {
+    let result = build_and_check(case, input);
     let executable = result.0.join("c11.elf");
     let toolchain = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
 

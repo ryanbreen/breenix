@@ -211,9 +211,9 @@ fi
 # that lock: on the unrepaired kernel it does, and `entry_us` reads out the
 # peer's whole 20 ms window.
 #
-# Four of the sixteen fields are the anti-vacuity set. `fg_unset_before=1` is
-# the precondition -- the deferring branch is only live while no foreground
-# pgrp is set, so a console that already had one cannot score.
+# Four of the thirteen fields are the anti-vacuity set. `fg_unset_before=1` is
+# the precondition: with `pgrp_set_by_entry=0` it says that input chose no
+# foreground group for a console that had none.
 # `pm_busy_probe=1` is an independent try-lock reading that the peer really
 # owned the lock at the instant of the injection. `hold_us` is the peer's own
 # measurement of that window, pinned to at least five digits so a hold that
@@ -226,7 +226,7 @@ fi
 # is used to score a boot.
 # claim-lint:ok: the 13 scoring legs behind this pin are recorded in
 # planning/green-program/irq-locks/serials/821/05-a64-gate-mutations.txt
-TTY_IRQ_PM_ORACLE_PATTERN='\[TTY_IRQ_PM_ORACLE:aarch64:fg_unset_before=1:pm_blocking_acquires=0:deferred=2:pgrp_set_by_entry=0:processed=2:buffered=2:irqs_enabled_before=1:holder_cpu=[0-9]+:pm_busy_probe=1:hold_us=[2-9][0-9]{4,}:entry_us=[0-9]{1,3}:joined=1:adopted=1:adopted_pgrp=821:restored=1:PASS:peer_hold\]'
+TTY_IRQ_PM_ORACLE_PATTERN='\[TTY_IRQ_PM_ORACLE:aarch64:fg_unset_before=1:pm_blocking_acquires=0:pgrp_set_by_entry=0:processed=2:buffered=2:irqs_enabled_before=1:holder_cpu=[0-9]+:pm_busy_probe=1:hold_us=[2-9][0-9]{4,}:entry_us=[0-9]{1,3}:joined=1:restored=1:PASS:peer_hold\]'
 # TTY_IRQ_PM_SELFCHECK, for the reason IRQ_HOLD_SELFCHECK below gives: entry_us
 # is this gate's only gate-side reading that the entry did not sit out the
 # remote hold, so check that the pattern separates the two cases BEFORE it
@@ -234,7 +234,7 @@ TTY_IRQ_PM_ORACLE_PATTERN='\[TTY_IRQ_PM_ORACLE:aarch64:fg_unset_before=1:pm_bloc
 # recorded: 2 us repaired, 20022 us with the blocking call restored
 # (planning/green-program/irq-locks/serials/821/).
 tty_irq_pm_oracle_sample() {
-    printf '[TTY_IRQ_PM_ORACLE:aarch64:fg_unset_before=1:pm_blocking_acquires=0:deferred=2:pgrp_set_by_entry=0:processed=2:buffered=2:irqs_enabled_before=1:holder_cpu=1:pm_busy_probe=1:hold_us=20000:entry_us=%s:joined=1:adopted=1:adopted_pgrp=821:restored=1:PASS:peer_hold]\n' "$1"
+    printf '[TTY_IRQ_PM_ORACLE:aarch64:fg_unset_before=1:pm_blocking_acquires=0:pgrp_set_by_entry=0:processed=2:buffered=2:irqs_enabled_before=1:holder_cpu=1:pm_busy_probe=1:hold_us=20000:entry_us=%s:joined=1:restored=1:PASS:peer_hold]\n' "$1"
 }
 if tty_irq_pm_oracle_sample 20022 | grep -qE "$TTY_IRQ_PM_ORACLE_PATTERN"; then
     echo "FAIL: TTY_IRQ_PM_ORACLE_PATTERN accepts entry_us=20022, so this gate would score green on an input IRQ entry that waited out the whole remote hold"

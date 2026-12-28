@@ -20,20 +20,38 @@ SECTIONS {
         *(.text .text.*)
     } :text
 
+    /* Each load starts on a page of its own, also when its first section is
+     * empty: a linker drops that section, and its alignment with it. */
+    . = ALIGN(4K);
     .rodata : ALIGN(4K) {
         *(.rodata .rodata.*)
-        /* Static references have relocations resolved by this fixed-address link.
-         * Their descriptors must remain read-only, like the tables they name. */
+    } :rodata
+
+    /* Static references have relocations resolved by this fixed-address link.
+     * Their descriptors must remain read-only, like the tables they name. They
+     * have an output section of their own, because their input sections are
+     * writable and would mark .rodata so. */
+    .data.rel.ro : {
         *(.data.rel.ro .data.rel.ro.*)
     } :rodata
 
+    . = ALIGN(4K);
     .data : ALIGN(4K) {
         *(.data .data.*)
     } :data
 
+    /* The global offset table. A linker puts a section that no rule names
+     * after one like it, which was the TLS template or .bss: the first made
+     * the table a part of PT_TLS, and the second put .bss into the file. */
+    .got : {
+        *(.got .got.*)
+    } :data
+
     /* Thread-local storage template, ahead of .bss so .bss stays out of the
-     * file. The C library reads it through PT_TLS. */
-    .tdata : {
+     * file. The C library reads it through PT_TLS, and gives the copy of a
+     * thread the alignment of the segment, so the template starts at it too:
+     * the offsets that the linker writes into the code count on that. */
+    .tdata : ALIGN(MAX(ALIGNOF(.tdata), ALIGNOF(.tbss))) {
         *(.tdata .tdata.*)
     } :data :tls
 

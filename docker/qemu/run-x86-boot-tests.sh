@@ -429,8 +429,8 @@ UDP_PORTS_LOCK_ORACLE_LITERAL='[UDP_PORTS_LOCK_ORACLE:x86:arm=none:reason=unipro
 #
 # `pm_blocking_acquires=0` is the property: a production counter that each of
 # the 3 blocking PROCESS_MANAGER accessors bumps while the input IRQ entry's
-# no-blocking scope is open. `fg_unset_before=1` is the precondition, since the
-# deferring branch is only live while no foreground pgrp is set.
+# no-blocking scope is open. `fg_unset_before=1` is the precondition of
+# `pgrp_set_by_entry=0`: input chose no foreground group for the console.
 # `pm_held_during_entry=1` and `irqs_enabled_before=1` are the pair that says
 # the injection really ran under a held, unmasked lock -- and on this
 # uniprocessor profile the entry's mere completion under that hold is the
@@ -444,7 +444,7 @@ UDP_PORTS_LOCK_ORACLE_LITERAL='[UDP_PORTS_LOCK_ORACLE:x86:arm=none:reason=unipro
 # resolution fallback would make a tight pin a flake rather than a reading.
 # The aarch64 gate carries the timed reading; this one carries the
 # completed-under-hold reading.
-TTY_IRQ_PM_ORACLE_PATTERN='\[TTY_IRQ_PM_ORACLE:x86:fg_unset_before=1:pm_blocking_acquires=0:deferred=2:pgrp_set_by_entry=0:processed=2:buffered=2:irqs_enabled_before=1:pm_held_during_entry=1:entry_us=[0-9]+:adopted=1:adopted_pgrp=821:restored=1:PASS:local_hold\]'
+TTY_IRQ_PM_ORACLE_PATTERN='\[TTY_IRQ_PM_ORACLE:x86:fg_unset_before=1:pm_blocking_acquires=0:pgrp_set_by_entry=0:processed=2:buffered=2:irqs_enabled_before=1:pm_held_during_entry=1:entry_us=[0-9]+:restored=1:PASS:local_hold\]'
 # #822's oracle, on the same entry and the console's own foreground_pgrp
 # mutex. `fg_lock_touches=0` is the property, `fg_blocking_acquires=0` its
 # blocking subset, and `sig_calls=1:sig_pid=822:sig_num=2` is the injected

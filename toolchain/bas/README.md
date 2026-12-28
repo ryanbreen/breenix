@@ -19,6 +19,8 @@ The initial section is `.text`, where instructions go.
   symbol for references resolved at link time. `.weak NAME` requests weak
   binding for a definition or reference. `.internal`, `.hidden` and
   `.protected NAME` set the ELF visibility (gABI §5.4).
+- A register name or a word such as `far` is a symbol where it is quoted, as in
+  `call "si"` and `[rip + "ch"]`. A label, a data field, and a directive need no quotes.
 - `.section "NAME", FLAGS, @TYPE` selects a named section with explicit ELF
   attributes. Use `a` for allocated data, `aw` for writable data, `ax` for
   executable code or `awT` for thread-local data. The type is `progbits`
@@ -59,6 +61,7 @@ The initial section is `.text`, where instructions go.
   The default fill is `0x90` in executable x86-64 sections and `0x00` elsewhere. For `.bss` and
   `.tbss`, use a fill of `0x00`. They record their sizes as `SHT_NOBITS`. <!-- claim-lint:ok: toolchain/tests/bas/run.py checks the .zero directive and NOBITS layout. -->
 - `.type NAME, @function`, `@object`, `@tls` or `@notype` sets the ELF symbol type.
+  `@object` in a thread-local section means `@tls`.
   `.size NAME, SIZE` accepts a nonnegative integer or a difference between
   offsets in one section, such as `. - NAME`. A dot in that expression
   denotes the directive's offset.
@@ -115,7 +118,7 @@ The pinned NASM manual and Intel SDM are in the
   `cdq` and `cqo`.
 - `add`, `adc`, `sub`, `sbb`, `and`, `or`, `xor` and `cmp` take a
   register with a register or memory operand, or an immediate source.
-  `test` takes a register or immediate source. `inc`, `dec`, `not`, `neg`,
+  `test` takes its register and memory operands in either order, or an immediate source. `inc`, `dec`, `not`, `neg`,
   `mul`, `div` and `idiv` take one register or memory operand. `imul`
   also accepts a register destination with a register or memory source,
   optionally followed by an immediate. `imul REG, IMM` uses REG as both
@@ -221,6 +224,10 @@ python3 tests/bas/run.py --bas "$PWD/target/release/bas" --elfcheck "$PWD/target
 python3 tests/bas/run.py --machine aarch64 --bas "$PWD/target/release/bas" --elfcheck "$PWD/target/release/elfcheck"
 cargo test --locked -p bas
 ```
+
+`python3 tests/bas/cross_check.py LLVM_MC` compares the same tables with what
+`llvm-mc` assembles, and lists equivalent encodings and the rows it does not
+accept. The manuals stay the authority.
 
 The runner checks the x86-64 fixtures and the AArch64 branch corpus with
 the independent elfcheck. The byte expectations cite the pinned ISA tables

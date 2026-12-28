@@ -133,8 +133,9 @@ pub mod ufs {
             pub node: u64,
         }
 
-        pub fn getattr(_: u64, _: u64) -> Result<Attr, u64> {
-            Err(ENOENT as u64)
+        /// The daemon's root, a directory without names.
+        pub fn getattr(_: u64, node: u64) -> Result<Attr, u64> {
+            Ok(Attr { node })
         }
 
         pub fn lookup(_: u64, _: u64, _: &[u8]) -> Result<Attr, u64> {
@@ -146,7 +147,7 @@ pub mod ufs {
         }
 
         pub fn attrs(_: Attr) -> InodeAttrs {
-            unreachable!("no daemon mounted")
+            InodeAttrs::new(0o040755, 0, 0)
         }
     }
 

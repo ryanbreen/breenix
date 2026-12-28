@@ -121,21 +121,20 @@ pub(crate) fn fill_queue_stat(file: &MqFile, st: &mut Stat) {
     st.st_dev = device();
 }
 
-pub fn stat_path(path: &str) -> Option<Result<(Stat, Option<MqFile>), u64>> {
-    let mut st = Stat::zeroed();
-    let filled = match entry(path)? {
+/// Fill `st` for the directory, or for a queue, which is returned.
+pub fn stat_path(path: &str, st: &mut Stat) -> Option<Result<Option<MqFile>, u64>> {
+    Some(match entry(path)? {
         Entry::Directory => {
-            fill_directory(&mut st);
+            fill_directory(st);
             Ok(None)
         }
         Entry::Name(name) => lookup(name).ok_or(ENOENT as u64).map(|queue| {
             let file = MqFile::new(queue);
-            fill_queue_stat(&file, &mut st);
+            fill_queue_stat(&file, st);
             Some(file)
         }),
         Entry::Nothing => Err(ENOENT as u64),
-    };
-    Some(filled.map(|file| (st, file)))
+    })
 }
 
 /// access(2): the directory's mode, or the queue's owner and mode.

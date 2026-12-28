@@ -2094,7 +2094,7 @@ fn many_shared_memory_names_mask_no_interrupts() {
     let mut bytes = [0u8; 512];
     let masked = masked::longest(|| {
         assert_eq!(dir.getdents(bytes.as_mut_ptr() as u64, bytes.len()), Ok(0));
-        assert!(object::stat_path(paths.last().unwrap()).unwrap().is_ok());
+        assert!(object::stat_path(paths.last().unwrap(), &mut syscall::fs::Stat::zeroed()).unwrap().is_ok());
     });
     for path in &paths {
         assert_eq!(object::unlink_path(path), Some(Success(0)));

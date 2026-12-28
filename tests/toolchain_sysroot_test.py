@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
@@ -105,6 +106,60 @@ class toolchain_sysroot_test(unittest.TestCase):
                 self.assertIn("-MD", record["flags"]["clang"][0])
                 self.assertIn("--trace", record["flags"]["lld"])
                 self.assertTrue(any(flag.startswith("-Map=") for flag in record["flags"]["lld"]))
+
+    def test_tls_segment_holds_the_template_alone(self):
+        # The weak reference needs a slot in the global offset table, and the
+        # template has an initialized and a zero-filled part.
+        self.source.write_text(
+            "extern int absent(void) __attribute__((weak));\n"
+            "_Thread_local volatile int set = 17;\n"
+            "_Alignas(64) _Thread_local volatile int zero[4];\n"
+            "int (*volatile address)(void);\n"
+            "void _start(void) { address = absent; zero[3] = set; }\n"
+        )
+        for arch in TARGETS:
+            with self.subTest(arch=arch):
+                result = self.build(arch)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                elf = self.output.read_bytes()
+                offset, = struct.unpack_from("<Q", elf, 32)
+                count, = struct.unpack_from("<H", elf, 56)
+                headers = [struct.unpack_from("<IIQQQQQQ", elf, offset + 56 * index)
+                           for index in range(count)]
+                # ELF gABI 7.5 and 7.7: 4 bytes in the file, then the
+                # 16 zero bytes at the next multiple of 64.
+                tls = [header for header in headers if header[0] == 7]
+                self.assertEqual([header[5:] for header in tls], [(4, 80, 64)])
+                # .bss, which is last, takes no room in the file.
+                data = [header for header in headers if header[:2] == (1, 6)]
+                self.assertEqual(len(data), 1)
+                self.assertGreater(data[0][6], data[0][5])
+
+    def test_loads_share_no_page_when_their_first_section_is_empty(self):
+        # Neither .rodata nor .data, but a descriptor in .data.rel.ro and a slot
+        # in the global offset table. A page of code that another load maps
+        # too cannot be run on x86-64.
+        self.source.write_text(
+            "extern int absent(void) __attribute__((weak));\n"
+            "static int target;\n"
+            "__attribute__((section(\".data.rel.ro\"))) int *volatile descriptor = &target;\n"
+            "int (*volatile address)(void);\n"
+            "void _start(void) { address = absent; *descriptor = 1; }\n"
+        )
+        for arch in TARGETS:
+            with self.subTest(arch=arch):
+                result = self.build(arch)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                elf = self.output.read_bytes()
+                offset, = struct.unpack_from("<Q", elf, 32)
+                count, = struct.unpack_from("<H", elf, 56)
+                headers = [struct.unpack_from("<IIQQQQQQ", elf, offset + 56 * index)
+                           for index in range(count)]
+                loads = [(header[1], header[3] // 4096, (header[3] + header[6] - 1) // 4096)
+                         for header in headers if header[0] == 1]
+                self.assertEqual([flags for flags, _, _ in loads], [5, 4, 6])
+                for (_, _, last), (_, first, _) in zip(loads, loads[1:]):
+                    self.assertGreater(first, last, loads)
 
     def test_external_archive_is_refused(self):
         self.source.write_text("void _start(void) {}\n")

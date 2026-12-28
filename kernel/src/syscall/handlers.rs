@@ -1082,12 +1082,9 @@ pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
         }
     }
     let manager_guard = crate::process::manager();
-    // #821 keeps `reader_pid`: the stdin arm below is the console's
-    // thread-context consumer, and the pid the input IRQ entry must not block
-    // on PROCESS_MANAGER to resolve is already in hand right here.
-    let (reader_pid, process) = match &*manager_guard {
+    let process = match &*manager_guard {
         Some(manager) => match manager.find_process_by_thread(thread_id) {
-            Some((pid, p)) => (pid, p),
+            Some((_, p)) => p,
             None => {
                 // Fall back to stdin behavior for kernel threads
                 return SyscallResult::Ok(0);
@@ -1140,7 +1137,6 @@ pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
             let Ok(mut user_buf) = regular_read::zeroed(count as usize) else {
                 return SyscallResult::Err(super::errno::ENOMEM as u64);
             };
-            crate::tty::driver::adopt_foreground_pgrp_from_reader(reader_pid);
             // Inherited stdin needs the same guarded check-and-park as an
             // opened console: input arriving before park must keep it awake.
             match super::blocking_io::read_console(&mut user_buf, is_nonblocking, &|| true) {

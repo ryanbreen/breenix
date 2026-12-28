@@ -628,7 +628,8 @@ BUNWIND_RELEASE_DIR="$SCRIPT_DIR/target/hosted/bunwind/$TARGET_DIR-hosted/releas
 # don't match reliably when --target is a relative path (the path prefix
 # prevents matching against the normalized target name).
 LINK_RUSTFLAGS="$REMAP_FLAGS -L native=$LIBC_RELEASE_DIR"
-STD_RUSTFLAGS="$LINK_RUSTFLAGS -C link-arg=-T$SCRIPT_DIR/linker.ld -C link-arg=--allow-multiple-definition -C default-linker-libraries=no ${BREENIX_USERSPACE_RUSTFLAGS:-}"
+# A warning stops the build, as it does the development toolchain's build of the commands (scripts/devbox/dev_base.py).
+STD_RUSTFLAGS="$LINK_RUSTFLAGS -D warnings -C link-arg=-T$SCRIPT_DIR/linker.ld -C link-arg=--allow-multiple-definition -C default-linker-libraries=no ${BREENIX_USERSPACE_RUSTFLAGS:-}"
 # The hosted suites and probes keep their names, which their host checks read (tests/rust_host_probe_test.py).
 HOSTED_RUSTFLAGS="$REMAP_FLAGS -L native=$HOSTED_LIBC_RELEASE_DIR -L native=$BUNWIND_RELEASE_DIR -C link-arg=--allow-multiple-definition -C default-linker-libraries=no -C strip=debuginfo"
 

@@ -55,6 +55,7 @@ const TIOCGSID: u64 = 0x5429;
 
 const EPERM: i64 = 1;
 const EINTR: i64 = 4;
+const EIO: i64 = 5;
 const ENXIO: i64 = 6;
 const EBUSY: i64 = 16;
 const EINVAL: i64 = 22;
@@ -66,6 +67,7 @@ const VT_ACKACQ: u64 = 2;
 const KD_TEXT: u64 = 0;
 const KD_GRAPHICS: u64 = 1;
 const WNOHANG: i32 = 1;
+const WUNTRACED: i32 = 2;
 
 /// `struct termios` as TCGETS and TCSETS carry it (termios(3), ioctl_tty(2), contract 1.1).
 #[repr(C)]
@@ -738,9 +740,6 @@ pub fn vt_devices_background_read_waits() -> CaseResult {
 pub fn vt_devices_switch_sends_no_signal() -> CaseResult {
     measured(|| {
         let _back = BackToTty1;
-        let tty1 = Term::vt(1)?;
-        let mut group = 0i32;
-        tty1.ok("TIOCGPGRP", TIOCGPGRP, &mut group as *mut i32 as u64)?;
         let (ready, done) = (Gate::new()?, Gate::new()?);
         let mut child = Child::spawn(|| {
             libbreenix::process::setsid().map_err(|e| format!("setsid: {e}"))?;
@@ -763,10 +762,52 @@ pub fn vt_devices_switch_sends_no_signal() -> CaseResult {
             switch_to(n)?;
         }
         done.open();
-        child.finish(3000)?;
-        let mut after = 0i32;
-        tty1.ok("TIOCGPGRP", TIOCGPGRP, &mut after as *mut i32 as u64)?;
-        require(after == group, "a switch changed tty1's foreground process group")
+        child.finish(3000)
+    })
+}
+
+/// tcgetpgrp(3), and POSIX.1-2024 11.1.4 for a read of a controlling terminal
+/// from a group that is not in front.
+pub fn vt_devices_job_control_read() -> CaseResult {
+    measured(|| {
+        let mut session = Child::spawn(|| {
+            libbreenix::process::setsid().map_err(|e| format!("setsid: {e}"))?;
+            let tty3 = Term::vt(3)?;
+            tty3.ok("TIOCSCTTY", TIOCSCTTY, 0)?;
+            let group = || {
+                let mut group = 0i32;
+                tty3.ok("TIOCGPGRP", TIOCGPGRP, &mut group as *mut i32 as u64).map(|_| group)
+            };
+            let front = group()?;
+            require(i64::from(front) == libbreenix::process::getpid().map_or(0, |pid| pid.raw() as i64),
+                "the session leader is not in tty3's foreground group")?;
+            let background = |ignores: bool| {
+                let fd = tty3.fd;
+                Child::spawn(move || {
+                    libbreenix::process::setpgid(0, 0).map_err(|e| format!("setpgid: {e}"))?;
+                    if ignores {
+                        signal::sigaction(signal::SIGTTIN, Some(&signal::Sigaction::ignore()), None)
+                            .map_err(|e| format!("sigaction: {e}"))?;
+                    }
+                    let mut byte = [0u8; 1];
+                    // SAFETY: `byte` is live and one byte long.
+                    let got = unsafe { raw::syscall3(nr::READ, fd.raw(), byte.as_mut_ptr() as u64, 1) as i64 };
+                    require(got == -EIO, &format!("a background read returned {got}, expected errno {EIO}"))
+                })
+            };
+            let reader = background(false)?;
+            let mut status = 0;
+            let stopped = within(3000, || {
+                libbreenix::process::waitpid(reader.pid, &mut status, WNOHANG | WUNTRACED).is_ok_and(|pid| pid.raw() != 0)
+            });
+            require(stopped && status == (signal::SIGTTIN << 8 | 0x7f),
+                &format!("a background read did not stop by SIGTTIN (stopped {stopped}, status {status:#x})"))?;
+            drop(reader);
+            background(true)?.finish(3000)?;
+            require(group()? == front, "a background read changed tty3's foreground group")?;
+            Term::vt(2)?.fails("TIOCGPGRP of another session's terminal", TIOCGPGRP, &mut status as *mut i32 as u64, ENOTTY)
+        })?;
+        session.finish(9000)
     })
 }
 

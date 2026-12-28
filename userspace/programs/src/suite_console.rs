@@ -68,6 +68,7 @@ pub(crate) static SUITE: Suite = suite("console", "Screen console & virtual term
         case("background-process-runs", "A process on a terminal in the background keeps running", vt_devices_background_process_runs),
         case("background-read-waits", "A read on a terminal in the background waits and takes keyboard input once it is in the foreground", vt_devices_background_read_waits),
         case("switch-sends-no-signal", "A switch sends no signal and leaves each foreground process group unchanged", vt_devices_switch_sends_no_signal),
+        case("job-control-read", "The foreground group alone reads a terminal: SIGTTIN stops a background reader, and EIO meets one that ignores it", vt_devices_job_control_read),
     ]),
     category("text", "Text terminal I/O", &[
         case("font-resize", "FONTX preserves text, updates every grid, and signals a background terminal group", font_resize),

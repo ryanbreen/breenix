@@ -13,10 +13,12 @@ use std::{
 
 const DEFAULT_SUFFIXES: &[&str] = &[".o", ".c", ".y", ".l", ".a", ".sh", ".s"];
 
+// POSIX's .c.o and .c.a name no output, and a compiler then writes into the
+// current directory, not beside a source in another one. GNU make names it.
 const DEFAULT_RULES: &[(&str, &[&str])] = &[
     (".c", &["$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $<"]),
     (".sh", &["cp $< $@", "chmod a+x $@"]),
-    (".c.o", &["$(CC) $(CFLAGS) -c $<"]),
+    (".c.o", &["$(CC) $(CFLAGS) -c -o $@ $<"]),
     (
         ".y.o",
         &[
@@ -40,7 +42,7 @@ const DEFAULT_RULES: &[(&str, &[&str])] = &[
     (
         ".c.a",
         &[
-            "$(CC) -c $(CFLAGS) $<",
+            "$(CC) -c $(CFLAGS) -o $*.o $<",
             "$(AR) $(ARFLAGS) $@ $*.o",
             "rm -f $*.o",
         ],

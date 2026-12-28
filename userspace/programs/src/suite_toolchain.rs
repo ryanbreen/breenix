@@ -969,6 +969,15 @@ fn project_header_rebuild() -> CaseResult {
         .iter()
         .map(|name| project_snapshot(&scratch, name))
         .collect::<Result<Vec<_>, _>>()?;
+    // main.c holds one of the two values, and util.c the other: the program
+    // fails if either object is of the old header.
+    let header = scratch.join("util.h");
+    let text = io_at(&header, fs::read_to_string(&header))?;
+    let edited = text.replace("BASE 40", "BASE 50").replace("TOTAL 42", "TOTAL 52");
+    if edited.matches(" 5").count() != 2 {
+        return Err("util.h does not have the two values that this case edits".into());
+    }
+    io_at(&header, fs::write(&header, edited))?;
     touch_make_files(&scratch, "2000-01-02 00:00:00", &["util.h"])?;
     let (_, header_time) = project_snapshot(&scratch, "util.h")?;
     if before.iter().any(|(_, modified)| header_time <= *modified) {
@@ -986,7 +995,7 @@ fn project_header_rebuild() -> CaseResult {
             return Err(format!("header rebuild did not update {name}").into());
         }
     }
-    Ok(())
+    run_expected(&scratch.join("project"), &scratch.join("project.expect"))
 }
 
 struct AssemblyCase {
@@ -1167,15 +1176,21 @@ fn assembler_bad_input_located() -> CaseResult {
     let source = case.corpus.join("bad-input.s");
     let object = case.scratch.join("bad-input.o");
     let result = case.run(&source, &object)?;
+    #[cfg(target_arch = "x86_64")]
+    let reason = "expected an address register, label or displacement";
+    #[cfg(target_arch = "aarch64")]
+    let reason = "unknown AArch64 instruction";
     let location = format!("{}:2:", source.display());
+    let stderr = String::from_utf8_lossy(&result.stderr);
     if !result.status.code().is_some_and(|code| code != 0)
-        || !String::from_utf8_lossy(&result.stderr).starts_with(&location)
+        || !stderr.starts_with(&location)
+        || !stderr.trim_end().ends_with(reason)
         || object.exists()
     {
         return Err(format!(
-            "expected nonzero exit and {location} with no output object, got {}: {}",
+            "expected nonzero exit and {location} {reason}, with no output object, got {}: {}",
             result.status,
-            String::from_utf8_lossy(&result.stderr).trim_end()
+            stderr.trim_end()
         )
         .into());
     }
