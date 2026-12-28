@@ -1,7 +1,7 @@
 use alloc::boxed::Box;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use core::sync::atomic::{fence, AtomicBool, AtomicI32, Ordering};
 
 use spin::Mutex;
 
@@ -240,6 +240,14 @@ pub fn kthread_park_if(should_park: impl FnOnce() -> bool) {
 
     // Set parked flag first
     handle.inner.parked.store(true, Ordering::Release);
+    // The flag must be visible to every CPU before the predicate is read. A
+    // store may otherwise wait in this CPU's store buffer while the later loads
+    // complete (Intel SDM volume 3, 10.2.3.4): a waker's clear would then come
+    // first in memory, and the flag would overwrite it after the predicate had
+    // missed the waker's work. With the fence, a predicate that misses the
+    // work means that the waker's clear, which follows the work, lands after
+    // the flag. A waker needs no fence, so a wake costs what it did.
+    fence(Ordering::SeqCst);
 
     // CRITICAL: Check should_stop AFTER setting parked to handle race with kthread_stop().
     // If kthread_stop() was called before we set parked, we need to return immediately.
