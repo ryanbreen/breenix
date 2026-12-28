@@ -1,6 +1,6 @@
 # Sysop demos
 
-Ten POSIX sh scripts that chain the system's own commands the way an administrator
+Eleven POSIX sh scripts that chain the system's own commands the way an administrator
 would, and `demos`, which lists them:
 
 ```sh
@@ -9,6 +9,9 @@ demo-dashboard          # press q to leave
 demo-logs /var/log/kernel.log
 demos backup ~/src      # the same as demo-backup ~/src
 ```
+
+`demo-jq` stops after each step until a key is pressed, and ends at a prompt for filters of
+your own. The web server's log is part of it for an account that may read the log.
 
 Each takes `--help`. Each also takes `--check`, a fixed run for the suite: its input does
 not change, it draws no colors, and it stays off the network. Exit status 1 means that a
@@ -51,5 +54,5 @@ userspace/commands/demos/linux.py breenix-demos --write
 userspace/commands/demos/linux.py breenix-demos linux-programs
 ```
 
-The last command runs the 11 cases twice, with the image's tools and then with ours alone on `PATH`,
+The last command runs the 12 cases twice, with the image's tools and then with ours alone on `PATH`,
 as an ordinary user. It also runs `faults.sh` with each.

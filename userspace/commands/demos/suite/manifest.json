@@ -8,6 +8,7 @@
     {"id": "compress", "argv": ["demo-compress", "--check"], "source": "manual", "timeout_ms": 20000},
     {"id": "dashboard", "argv": ["demo-dashboard", "--check"], "source": "manual", "timeout_ms": 20000},
     {"id": "disk", "argv": ["demo-disk", "--check"], "source": "manual", "timeout_ms": 20000},
+    {"id": "jq", "argv": ["demo-jq", "--check"], "source": "manual", "timeout_ms": 20000},
     {"id": "logs", "argv": ["demo-logs", "--check"], "source": "manual", "timeout_ms": 20000},
     {"id": "network", "argv": ["demo-network", "--check"], "source": "manual", "timeout_ms": 20000},
     {"id": "patch", "argv": ["demo-patch", "--check"], "source": "manual", "timeout_ms": 20000},

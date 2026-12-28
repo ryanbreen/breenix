@@ -1,0 +1,246 @@
+#!/bin/sh
+# demo-jq: Ask this machine about itself in JSON, and let jq answer
+#
+# Usage: demo-jq [--once | --check]
+#
+# Each step shows a command as you would type it, runs it on this machine's own data, and
+# waits for a key: q leaves. The last one lets you type filters of your own.
+# --once goes through without a stop. --check reads a fixed machine instead of this one.
+self=$(readlink -f "$0")
+. "${self%/*}/lib.sh"
+fixed="9 programs weighed, 8 requests grouped, and 2000 sales added up"
+# Without it, only the last command of a pipeline could fail a step.
+set -o pipefail
+cd "$work" || exit 1
+
+if [ -n "$check" ]; then
+    sales=2000
+    log=access.log
+    ip() {
+        case $* in
+            '-j route show default') echo '[{"dst":"default","gateway":"192.0.2.1","dev":"eth0","protocol":"dhcp","flags":[]}]' ;;
+            '-j addr') echo '[{"ifname":"lo","mtu":65536,"operstate":"UNKNOWN","addr_info":[{"local":"127.0.0.1"},{"local":"::1"}]},{"ifname":"eth0","mtu":1500,"operstate":"UP","addr_info":[{"local":"192.0.2.15"}]}]' ;;
+        esac
+    }
+    lscpu() {
+        echo '{"lscpu":[{"field":"Architecture:","data":"aarch64"},{"field":"CPU(s):","data":"4"},{"field":"Model name:","data":"Lantern 2"},{"field":"Byte Order:","data":"Little Endian"}]}'
+    }
+    lsirq() {
+        echo '{"interrupts":[{"irq":"27","total":9000,"name":"timer"},{"irq":"74","total":3100,"name":"virtio-blk"},{"irq":"2","total":4,"name":"wake"},{"irq":"9","total":0,"name":"power button"}]}'
+    }
+    tree() {
+        case $2 in
+            /usr/bin) jq -n '[{type: "directory", name: "/usr/bin", contents: (
+                [["awk", 610304], ["bash", 1812480], ["curl", 1406976], ["ls", 301056], ["sed", 250880],
+                 ["sort", 338944], ["ssh", 1689600], ["vi", 1200128], ["wc", 120832]]
+                | map({type: "file", name: .[0], size: .[1]}) + [{type: "link", name: "sh", size: 4}])}]' ;;
+            *) jq -n '[{type: "directory", name: "/usr/share/man/man1", contents: (
+                [["bash", 46129], ["curl", 91200], ["ls", 5120], ["orphan", 99999], ["ssh", 20480]]
+                | map({type: "file", name: (.[0] + ".1"), size: .[1]}))}]' ;;
+        esac
+    }
+    cat > access.log <<'END' || fail "cannot write the fixed log"
+192.0.2.7 - - [27/Dec/2026:09:12:01 +0000] "GET / HTTP/2.0" 200 5120 "-" "Lantern/1.0"
+192.0.2.7 - - [27/Dec/2026:09:12:01 +0000] "GET /style.css HTTP/2.0" 200 910 "-" "Lantern/1.0"
+192.0.2.8 - - [27/Dec/2026:13:40:09 +0000] "GET /?from=mail HTTP/1.1" 200 5120 "-" "Lantern/1.0"
+192.0.2.9 - - [27/Dec/2026:21:03:54 +0000] "HEAD /.env HTTP/1.1" 404 0 "-" "scan \"all\""
+192.0.2.9 - - [27/Dec/2026:21:03:55 +0000] "HEAD /.env?again HTTP/1.1" 404 0 "-" "scan"
+192.0.2.9 - - [27/Dec/2026:21:03:56 +0000] "\x16\x03\x01" 400 157 "-" "-"
+192.0.2.9 - - [27/Dec/2026:21:03:57 +0000] "POST /login HTTP/1.1" 405 157 "-" "scan"
+192.0.2.7 - - [28/Dec/2026:09:30:00 +0000] "GET / HTTP/2.0" 304 0 "-" "Lantern/1.0"
+192.0.2.7 - - [28/Dec/2026:09:30:02 +0000] "GET /style.css HTTP/2.0" 304 0 "-" "Lantern/1.0"
+END
+else
+    sales=500000
+    log=/var/log/nginx/access.log
+fi
+
+# A person is at a terminal, and one who is not there is not waited for.
+person=
+if [ -z "$once" ] && [ -t 0 ] && [ -t 1 ]; then person=1; fi
+terminal=
+trap 'if [ -n "$terminal" ]; then stty "$terminal"; fi; echo; exit 130' INT
+
+# pause: wait for a key. An arrow key sends several bytes, so more than one is read.
+pause() {
+    if [ -z "$person" ]; then return; fi
+    printf '\n%sAny key goes on, and q leaves.%s' "$dim" "$reset"
+    terminal=$(stty -g) && stty -icanon -echo min 1 time 0 || exit 1
+    key=$(dd bs=16 count=1 2> /dev/null)
+    stty "$terminal"
+    terminal=
+    printf '\r%s%s' "$(tput el)" "$(tput cuu1)"
+    if [ "$key" = q ]; then exit 0; fi
+}
+
+say() { printf '%s\n\n' "$1"; }
+
+# typed COMMAND: show the command as one types it
+typed() { printf '%s$ %s%s\n' "$bold$green" "$1" "$reset"; }
+
+# run COMMAND: show it, and run it. jq has the terminal itself, so it chooses its own colors.
+run() {
+    typed "$1"
+    eval "$1" || fail "that command failed"
+}
+
+# draw COMMAND: the same for a table, with its heading and its bars picked out
+draw() {
+    typed "$1"
+    eval "$1" | sed -e "1s/.*/$bold&$reset/" -e "s/██*/$cyan&$reset/" || fail "that command failed"
+}
+
+# measure COMMAND: the same, with the time and the memory that it took
+measure() {
+    if [ -n "$check" ]; then
+        run "$1"
+        return
+    fi
+    typed "$1"
+    command time -o used -f '%e %M' sh -c "$1" || fail "that command failed"
+    read -r seconds memory < used || fail "cannot read the time"
+    printf '%s  %s seconds, %s of memory%s\n' "$yellow" "$seconds" "$(human $((memory * 1024)))" "$reset"
+}
+
+banner "jq on $(if [ -n "$check" ]; then echo breenix; else uname -n; fi)" \
+    "Every answer comes from this machine, now"
+
+section "JSON as a program writes it, and as jq shows it"
+run 'ip -j route show default'
+echo
+run 'ip -j route show default | jq .'
+pause
+
+section "Pick the fields you want"
+run 'ip -j addr | jq -c '\''.[] | {ifname, mtu, on: [.addr_info[].local]}'\'
+echo
+run 'lscpu -J | jq '\''.lscpu | map({(.field | rtrimstr(":")): .data}) | add
+    | {"Model name", "CPU(s)", "Architecture"}'\'
+pause
+
+section "Select and sort: the largest programs here"
+run 'tree -Js /usr/bin > programs.json'
+run 'jq -c '\''[.. | objects | select(.type == "file" and .size > 1e6)]
+    | sort_by(-.size)[:8][] | {name, size}'\'' programs.json'
+pause
+
+section "A table with bars: who interrupts the processors"
+draw 'lsirq -J | jq -r '\''.interrupts | (map(.total) | max) as $top | .[:8][]
+    | [.total, .name, "█" * (30 * .total / $top | ceil)] | @tsv'\'' |
+    column -t -s $'\''\t'\'' -R 1 -N TOTAL,NAME,SHARE'
+pause
+
+section "Join two answers: the longest manual pages, and their programs"
+run 'tree -Js /usr/share/man/man1 > pages.json'
+draw 'jq -r --slurpfile pages pages.json '\''
+    def files: [.. | objects | select(.type == "file")];
+    INDEX(files[]; .name) as $program
+    | $pages | files | map(.name |= sub("\\.1(\\.gz)?$"; ""))
+    | map(select($program[.name])) | sort_by(-.size)[:8][]
+    | [.name, .size, $program[.name].size] | @tsv'\'' programs.json |
+    column -t -s $'\''\t'\'' -R 2,3 -N COMMAND,PAGE,PROGRAM'
+pause
+
+requests=no
+section "A web server's log becomes JSON"
+if [ -r "$log" ]; then
+    run 'jq -cR '\''capture("\\[(?<day>[^:]+):(?<hour>..)[^\"]*\"(?<method>[A-Z]+) "
+    + "(?<path>/[^ ?\"]*)[^\"]*\" (?<status>[0-9]+)")'\'' \
+    '"$log"' > web.jsonl'
+    run 'jq -n -c '\''first(inputs), last(inputs)'\'' web.jsonl'
+    requests=$(lines web.jsonl) || fail "cannot count the requests"
+    if [ "$requests" -gt 0 ]; then
+        pause
+        section "What $requests requests asked for, what they got, and when (UTC)"
+        run 'jq -rs '\''group_by(.path) | sort_by(-length)[:8][]
+    | "\(length)\t\(.[0].path[:60])"'\'' web.jsonl'
+        echo
+        run 'jq -cs '\''group_by(.status) | map({(.[0].status): length}) | add'\'' web.jsonl'
+        echo
+        run 'jq -rs '\''[range(24) as $h | map(select((.hour | tonumber) == $h)) | length]
+    | max as $top | map("▁▂▃▄▅▆▇█"[(. * 7 / $top | ceil):][:1])
+    | "00h \(add) 23h"'\'' web.jsonl'
+    fi
+elif [ -e "$log" ]; then
+    echo "This account may not read $log, so this step is left out."
+    echo "To see it too: sudo $self"
+else
+    echo "No web server keeps a log here, so this step is left out."
+fi
+pause
+
+section "Speed: $sales sales, made up here and added up while you watch"
+measure 'jq -nc '\''["Boston", "Lagos", "Oslo", "Quito", "Tokyo"] as $city | range('$sales')
+    | {id: ., city: $city[. % 5], cents: (. * 7919 % 10007)}'\'' > sales.jsonl'
+echo
+run 'tail -n 2 sales.jsonl | jq -c .'
+echo
+measure 'jq -n '\''reduce inputs as $sale ({}; .[$sale.city] += $sale.cents)
+    | map_values(. / 100)'\'' sales.jsonl'
+if [ -n "$check" ]; then
+    added=$sales
+else
+    added=$(lines sales.jsonl) || fail "cannot count the sales"
+fi
+pause
+
+programs=$(jq '[.. | objects | select(.type == "file")] | length' programs.json) ||
+    fail "cannot count the programs"
+summary="$programs programs weighed, $requests requests grouped, and $added sales added up"
+if [ -z "$person" ]; then
+    if [ -n "$check" ]; then
+        section "Live sources"
+        answers() { command "$@" | jq -e 'length > 0' > answer; }
+        expect ip answers ip -j addr
+        expect lscpu answers lscpu -J
+        expect tree answers tree -Js /usr/bin
+    fi
+    finish "$summary"
+fi
+
+section "Your turn"
+ip -j -s link > links.json && lsblk -J > disks.json && lsirq -J > interrupts.json &&
+    findmnt -J -l > mounts.json && lscpu -J > cpu.json &&
+    jq -n '[inputs] as [$links, $disks, $interrupts, $mounts, $cpu, $programs]
+        | {cpu: ($cpu.lscpu | map({(.field | rtrimstr(":")): .data}) | add),
+           disks: $disks.blockdevices, interrupts: $interrupts.interrupts, links: $links,
+           mounts: $mounts.filesystems, programs: [$programs[0].contents[] | {name, size, type}]}' \
+        links.json disks.json interrupts.json mounts.json cpu.json programs.json > machine.json ||
+    fail "cannot write machine.json"
+say "machine.json holds what this machine said about itself. Type a filter, such as"
+printf '  %s%s%s\n' "$cyan" 'map_values(length)' "$reset" \
+    "$cyan" '.disks[] | {name, size}' "$reset" \
+    "$cyan" '[.programs[].size] | add / length | floor' "$reset" \
+    "$cyan" '.programs | map(select(.name | startswith("z"))) | sort_by(.size) | last' "$reset"
+rows=$(tput lines 2> /dev/null)
+rows=$((${rows:-24} - 4))
+color=
+if [ -n "$bold" ]; then color=-C; fi
+# Ctrl-C ends the filter that runs, or clears the line, and leaves the demo alone.
+interrupted=
+trap 'interrupted=1' INT
+while printf '\n%sjq, or q to leave>%s ' "$bold$green" "$reset"; do
+    if ! read -r filter; then
+        echo
+        if [ -z "$interrupted" ]; then break; fi
+        interrupted=
+        continue
+    fi
+    case $filter in
+        '') continue ;;
+        q | quit | exit) break ;;
+    esac
+    # A filter can run forever or ask for all of the memory, and this machine has other work.
+    # head ends one that writes too much.
+    (
+        ulimit -v 200000
+        timeout --foreground 20 jq $color -- "$filter" machine.json 2>&1
+        status=$?
+        case $status in
+            124) echo "Stopped after 20 seconds." ;;
+            134) echo "Stopped: this demo gives a filter 200 MB of memory." ;;
+        esac
+    ) | awk -v rows="$rows" 'NR > rows { print "… and more"; exit } { print }'
+    interrupted=
+done
+finish "$summary"

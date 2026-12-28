@@ -192,6 +192,7 @@ demo-backup find sort xargs sha256sum tar pv xz
 demo-compress gzip bzip2 xz lzop cmp
 demo-dashboard column numfmt ps ss sort uniq vmstat
 demo-disk column du file find head numfmt sort stat uniq xargs
+demo-jq column ip jq lscpu tail tree
 demo-logs column grep sort uniq
 demo-network column curl nc ss
 demo-patch cmp diff diff3 patch
