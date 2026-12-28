@@ -2676,6 +2676,10 @@ Probe and the suite panels are covered by `breengel/panel`.
 - **bterm.** It sets `TERM=xterm-256color` and does what that entry of terminfo says, keys and mouse included,
   which `tests/bterm_terminfo.rs` goes through capability by capability (Terminal has no printer, so `mc0`, `mc4`,
   and `mc5` print nothing, and `smm` changes nothing: Option always puts ESC before a key).
+  The keys of the number pad type while Num Lock is on, as it is from the start. bwm keeps that state, since a Mac's
+  keyboard has no such key, and a program finds it in the event (`EVENT_NUM_LOCK`). Without Num Lock, or with Shift,
+  the pad's digits move the cursor. In application mode (`ESC =`, which is in `smkx`), its operators and Enter then send
+  xterm's codes, and with mode 1035 off they and the digits do so under Num Lock too.
   Before 28 Dec 2026 it set `TERM=bterm`. That entry stays in the database for whoever sets it by hand. Its
   capabilities are: `am`, `xenl`, `cols`, `lines`, `colors#256`, `bold`,
   `rev`, `smul`, `rmul`, `sgr0`, `sgr`, `setaf`, `setab`, `op`, `cup`, `home`, `clear`, `cuu`, `cud`,
@@ -2687,8 +2691,9 @@ Probe and the suite panels are covered by `breengel/panel`.
   when no character has both, is drawn over it, at most two on a letter.
   Parser bounds: at most 16 CSI parameters, each clamped to 9,999; a sequence longer than
   256 bytes or an OSC longer than 512 bytes is discarded; CAN and SUB abort a sequence; invalid UTF-8 becomes
-  one U+FFFD per maximal invalid subpart. Scrollback keeps 1,000 lines. Mouse selection copies through the
-  bwm clipboard. A tab is either a **shell tab** (Command T, and the default first tab, so a new window shows a
+  one U+FFFD per maximal invalid subpart. Scrollback keeps 1,000 lines. When the window gets another width, lines
+  that were wrapped are wrapped again, in the scrollback too, but not on the alternate screen, whose program draws it
+  again. Mouse selection copies through the bwm clipboard, with a wrapped line as one line. A tab is either a **shell tab** (Command T, and the default first tab, so a new window shows a
   prompt) or an **exec tab** (`-e`). An exec tab shows its child's exit status and stays until closed.
   Closing a tab sends SIGHUP to its session. bterm propagates its size with
   `TIOCSWINSZ`, which sends SIGWINCH to the foreground process group. **Streaming witnesses:** the `terminal`

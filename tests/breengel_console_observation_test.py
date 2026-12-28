@@ -17,7 +17,7 @@ class ConsoleObservation(unittest.TestCase):
         show = (ROOT / 'userspace/programs/src/suite_breengel/show.rs').read_text()
         # Both production cases use the same readback after releasing ownership.
         ribbon = item(show, 'fn panel_boot_ribbon(').split('ensure(give_back()>=0', 1)[1]
-        kernel = item(panel, 'fn panel_kernel_screens(').split('let gave = give_back();', 1)[1]
+        kernel = item(panel, 'fn kernel_screens_agree(').split('let gave = give_back();', 1)[1]
         self.assertRegex(ribbon, r'let result\s*=\s*console_screen\(\)')
         self.assertRegex(kernel, r'let shown\s*=\s*console_screen\(\)')
         code = f'\ninclude!({json.dumps(str(ROOT / "tests/fixtures/breengel_console_observation.rs"))});\n'
