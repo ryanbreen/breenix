@@ -322,6 +322,19 @@ impl Backing for KernelPages {
         }
     }
 
+    fn give_page_set_aside(&self, page: NonNull<u8>) {
+        if let Some(frame) = frame_of(page) {
+            let op = begin_slab_page_op();
+            // As in `give_page`.
+            if super::frame_allocator::deallocate_set_aside_frame(frame)
+                == super::frame_allocator::ReturnOutcome::Returned
+            {
+                op.moved();
+            }
+            note_heap_frames(-1);
+        }
+    }
+
     fn set_slab(&self, page: NonNull<u8>, slab: *mut Slab) {
         if let Some(entry) = frame_of(page).and_then(super::frame_allocator::frame_entry) {
             entry.set_slab(slab as u64);

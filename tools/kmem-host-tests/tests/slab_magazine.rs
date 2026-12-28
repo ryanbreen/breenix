@@ -109,6 +109,8 @@ struct SimPages {
     /// one that asks.
     aside: Cell<usize>,
     paging: Cell<bool>,
+    /// The pages that went back as set aside ones.
+    aside_back: Cell<usize>,
 }
 
 fn page_layout() -> Layout {
@@ -139,6 +141,11 @@ impl Backing for SimPages {
         assert!(self.in_use.borrow_mut().remove(&address), "a page given back twice or never taken");
         assert!(!self.slabs.borrow().contains_key(&address), "a page given back with its slab record set");
         unsafe { std::alloc::dealloc(page.as_ptr(), page_layout()) };
+    }
+
+    fn give_page_set_aside(&self, page: NonNull<u8>) {
+        self.aside_back.set(self.aside_back.get() + 1);
+        self.give_page(page);
     }
 
     fn set_slab(&self, page: NonNull<u8>, slab: *mut Slab) {
@@ -290,6 +297,7 @@ impl World {
                 frame_waits: Cell::new(0),
                 aside: Cell::new(0),
                 paging: Cell::new(false),
+                aside_back: Cell::new(0),
             }),
             shrinkers: Registry::new(),
             reclaim: Reclaim::new(),
@@ -1118,7 +1126,9 @@ fn a_reading_stamp_counts_populated_slots_not_the_table() {
 /// Defect: one small request of a commit that swap waits for filled a whole magazine
 /// with the pages set aside for it, and any other request took the rest: a queued
 /// message kept them for good. Each such request takes one page at most, and no other
-/// gets any of that page, neither while it is in use nor after.
+/// gets any of that page, neither while it is in use nor after. So an emptied one
+/// goes back as what it is, and not to the CPU's cache of frames, which gives a
+/// frame to anyone.
 #[test]
 fn a_page_set_aside_serves_only_the_requests_it_is_set_aside_for() {
     let world = World::registered(1);
@@ -1158,9 +1168,16 @@ fn a_page_set_aside_serves_only_the_requests_it_is_set_aside_for() {
         free(object, 64);
     }
     assert_eq!(world.pages_in_use(), full + 3, "the emptied page was kept");
+    assert_eq!(pages.aside_back.get(), 1);
     for object in whole {
         free(object, 4096);
         assert_eq!(take(4096, false), Err(Short::NoPage), "a freed page went to another request");
     }
-    assert_eq!(world.pages_in_use(), full);
+    assert_eq!((world.pages_in_use(), pages.aside_back.get()), (full, 4));
+    // An ordinary page goes back as one.
+    pages.limit.set(usize::MAX);
+    let ordinary = [take(4096, false).unwrap(), take(4096, false).unwrap()];
+    ordinary.map(|object| free(object, 4096));
+    world.kmem.shrink(usize::MAX);
+    assert_eq!(pages.aside_back.get(), 4);
 }

@@ -88,6 +88,12 @@ pub(crate) fn in_a_file() -> bool {
     IN_A_FILE.load(Ordering::Relaxed)
 }
 
+/// Whether loop device `number` is an area that is on.
+pub(crate) fn is_loop_area(number: u8) -> bool {
+    let extent = crate::block::loops::extent(number);
+    AREAS.lock().iter().any(|(_, area)| area.device.device.extent().overlaps(&extent))
+}
+
 /// After an area came or went: set memory aside for the way, or give it back.
 /// The caller is the only one (`Changing`).
 fn set_aside() {

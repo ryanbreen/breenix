@@ -1165,6 +1165,19 @@ pub(crate) fn deallocate_slab_frame(frame: PhysFrame) -> ReturnOutcome {
     return_lease(current_lease_for_frame(frame))
 }
 
+/// `deallocate_slab_frame` for a page that was set aside: on to its zone, with
+/// what else this CPU's page cache has. From there any request on this CPU would
+/// take it, however few frames the zone has.
+pub(crate) fn deallocate_set_aside_frame(frame: PhysFrame) -> ReturnOutcome {
+    crate::arch_without_interrupts(|| {
+        let outcome = deallocate_slab_frame(frame);
+        if let (Some(meta), Some(cpu)) = (frame_meta(), super::kmem::named_cpu()) {
+            KernelCaches.with(cpu, true, |cache| page_cache_cpu::drain(cache, meta, &KernelZones, true));
+        }
+        outcome
+    })
+}
+
 /// Return a leaf whose mapping refcount reached zero without adding logging,
 /// formatting, allocation, or blocking lock acquisition to the drain path.
 pub(crate) fn deallocate_leaf_frame(frame: PhysFrame) -> ReturnOutcome {

@@ -791,7 +791,8 @@ fn k40_a_memory_shortage_is_waited_out() {
 
 /// Defect: any BreenFS mount took the memory set aside for swap for its commits, and
 /// had a process ended for them, when swap was in a file of another one. The mounts
-/// that serve swap are the one that holds the file and those further down.
+/// that serve swap are the one that holds the file and those further down. A swapon
+/// that has its claim and is not finished counts for none: it can still fail.
 #[test]
 fn a_mount_serves_swap_only_if_pages_go_through_it() {
     // Swap is a file of 0x71, which is on device 71, a file of 0x72. 0x73 holds a
@@ -800,11 +801,12 @@ fn a_mount_serves_swap_only_if_pages_go_through_it() {
     for (number, mount, on) in [(70, 0x71, Some(71)), (71, 0x72, None), (72, 0x73, None)] {
         loops::attach(number, File(image(512)), FileId { mount, on, ..FILE }, Settings::NEW).unwrap();
     }
-    let serving = || [0x71, 0x72, 0x73].map(loops::serves_swap);
-    assert_eq!(serving(), [false; 3]);
-    let swap = Claim::swap(loops::extent(70)).unwrap();
-    assert_eq!(serving(), [true, true, false]);
-    drop(swap);
-    assert_eq!(serving(), [false; 3]);
+    let serving = |area| [0x71, 0x72, 0x73].map(|mount| loops::serves_swap(mount, |number| Some(number) == area));
+    assert_eq!(serving(None), [false; 3]);
+    // Device 70 is an area, and a swapon of device 72 is at work.
+    let claims = [70, 72].map(|number| Claim::swap(loops::extent(number)).unwrap());
+    assert_eq!(serving(Some(70)), [true, true, false]);
+    drop(claims);
+    assert_eq!(serving(None), [false; 3]);
     let _: [(); 3] = [70, 71, 72].map(|number| loops::detach(number).unwrap());
 }

@@ -181,6 +181,11 @@ pub trait Backing {
     fn take_page(&self, wait: bool) -> Result<NonNull<u8>, Short>;
     /// Return a page `take_page` gave, after its slab record is cleared.
     fn give_page(&self, page: NonNull<u8>);
+    /// `give_page` for a page that was set aside (`set_aside`): to where only such
+    /// requests get it while memory is short.
+    fn give_page_set_aside(&self, page: NonNull<u8>) {
+        self.give_page(page);
+    }
     /// Record `slab` as the descriptor of `page`; null clears the record.
     fn set_slab(&self, page: NonNull<u8>, slab: *mut Slab);
     /// The descriptor recorded for `page`, or null.
@@ -649,10 +654,12 @@ impl SlabCache {
         if self.reserved == 0 {
             pages += descriptors.put(&[slab.cast()], backing, descriptors);
         }
-        backing.give_page(page);
         self.slabs.fetch_sub(1, Ordering::Relaxed);
         if aside {
+            backing.give_page_set_aside(page);
             self.asides.fetch_sub(1, Ordering::Relaxed);
+        } else {
+            backing.give_page(page);
         }
         pages
     }

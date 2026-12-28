@@ -96,7 +96,9 @@ again after memory could have come free, it asks `oomd` for a process to end (**
 memory runs out**), and goes on with the memory of that one. It has given back what
 it had by then, so `oomd` can find a free frame and end none. From the next refusal
 on, the commit therefore insists. If each process is exempt, it waits until one ends
-or gives memory back.
+or gives memory back. A limit: a commit does not know how much it needs in all, so
+when it insists a process ends even if enough memory has come free by other means
+since its last try.
 
 **When.** The `swapd` kernel thread starts at the first `swapon`. The page daemon
 asks it for frames of the zones that are short when clean file pages were not

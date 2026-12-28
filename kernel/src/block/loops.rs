@@ -528,11 +528,13 @@ fn mounted(number: u8) -> bool {
 /// Whether pages go to swap through a file of `mount` (`FileId::mount`): the one
 /// behind a swap area, or one that holds the filesystem of such a file, and so on
 /// down. Neither a detach nor an unmount can change that while the area is on.
-pub fn serves_swap(mount: usize) -> bool {
+/// `is_area` says whether a device is an area that is on. A claim does not say it:
+/// a swapon has one before it has looked at the device, and can still fail.
+pub fn serves_swap(mount: usize, is_area: impl Fn(u8) -> bool) -> bool {
     let file = |number: u8| slot(number).lock().attached.as_ref().map(|attached| attached.file);
     (0..=u8::MAX).any(|number| {
         let mut files = core::iter::successors(file(number), |file_there| file_there.on.and_then(file));
-        files.any(|file| file.mount == mount) && claims::swap_on(extent(number))
+        files.any(|file| file.mount == mount) && is_area(number)
     })
 }
 

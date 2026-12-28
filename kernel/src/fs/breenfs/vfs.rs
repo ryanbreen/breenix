@@ -643,7 +643,8 @@ mod memory {
     /// and every fault that needs a page, can wait for its commit.
     #[cfg(not(test))]
     pub(super) fn serves_swap(mount: usize) -> bool {
-        crate::memory::swap::in_a_file() && crate::block::loops::serves_swap(mount)
+        use crate::memory::swap;
+        swap::in_a_file() && crate::block::loops::serves_swap(mount, swap::is_loop_area)
     }
     /// A commit was refused, and again after memory could have come free. If swap
     /// waits for it (`Paging`), no memory comes free by itself, so a process has
