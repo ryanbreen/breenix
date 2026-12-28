@@ -95,8 +95,8 @@ fn all_shell_scripts() -> Vec<(String, String)> {
 
 /// A real invocation of create_ext2_disk.sh: a non-comment line whose
 /// trimmed text, after stripping an optional leading `if ! ` or `if ` and
-/// then an optional `run_build ` (run.sh's and boot-interactive.sh's
-/// wrapper that runs a build at nice 15), starts
+/// then an optional `run_build ` (boot-interactive.sh's
+/// name for running a build), starts
 /// with one of the invocation idioms real call sites in this tree use -- a
 /// relative `./scripts/create_ext2_disk.sh` (callers already running from
 /// the repo root) or a quoted `"$BREENIX_ROOT/scripts/create_ext2_disk.sh"`

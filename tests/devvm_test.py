@@ -107,10 +107,9 @@ class DevVmTest(unittest.TestCase):
                 patch.object(vm, 'processes', return_value=[]), \
                 patch.object(vm, 'qemu', side_effect=[None, os.getpid(), os.getpid()]), \
                 patch.object(vm, 'guest', return_value=subprocess.CompletedProcess([], 255)), \
-                patch.object(devvm.subprocess, 'Popen'), patch.object(devvm.os, 'setpriority') as priority, \
+                patch.object(devvm.subprocess, 'Popen'), \
                 self.assertRaisesRegex(ValueError, 'SSH'):
             devvm.start(vm)
-        priority.assert_not_called()
         self.assertFalse(vm.qemu_pid.exists())
 
     def test_build_signal_removes_private_staging(self):
@@ -409,7 +408,7 @@ class DevVmTest(unittest.TestCase):
             for name in ('kernel', 'system.img', 'source-commit'):
                 (self.vm.run / name).write_text('old')
             with patch.object(devvm, 'ROOT', Path(temporary)), patch.object(devvm.subprocess, 'run') as cargo, \
-                    patch.object(devvm.os, 'setpriority'), patch('sys.stdout', io.StringIO()):
+                    patch('sys.stdout', io.StringIO()):
                 devvm.kernel(self.vm)
             self.assertEqual(cargo.call_count, 1)
             found = {path.name: path.read_text() for path in self.vm.run.iterdir() if path.stat().st_size}
@@ -426,7 +425,7 @@ class DevVmTest(unittest.TestCase):
                 built.parent.mkdir(parents=True)
                 built.write_text(text)
                 with patch.object(devvm, 'ROOT', Path(temporary)), patch.object(devvm.subprocess, 'run'), \
-                        patch.object(devvm.os, 'setpriority'), patch('sys.stdout', io.StringIO()):
+                        patch('sys.stdout', io.StringIO()):
                     devvm.kernel(vm)
 
         def start(login):
@@ -436,11 +435,8 @@ class DevVmTest(unittest.TestCase):
                     patch.object(vm, 'processes', return_value=[]), \
                     patch.object(vm, 'qemu', side_effect=[None, 123]), \
                     patch.object(vm, 'guest', return_value=subprocess.CompletedProcess([], login)), \
-                    patch.object(devvm.subprocess, 'Popen', side_effect=launch), \
-                    patch.object(devvm.os, 'setpriority') as priority:
+                    patch.object(devvm.subprocess, 'Popen', side_effect=launch):
                 devvm.start(vm)
-            # Somebody works in the VM's window, so it goes before every compile.
-            priority.assert_not_called()
 
         start(0)
         for broken in ('second', 'third'):

@@ -43,9 +43,9 @@ has two more tables, which `import_oils.py` writes.
 ## Running
 
 ```sh
-nice -n 15 python3 scripts/shell-acid.py macos
-nice -n 15 python3 scripts/shell-acid.py linux
-nice -n 15 python3 scripts/shell-acid.py breenix --guest arm64-dev
+python3 scripts/shell-acid.py macos
+python3 scripts/shell-acid.py linux
+python3 scripts/shell-acid.py breenix --guest arm64-dev
 ```
 
 Each command builds psh for that host. `linux` uses the container image that

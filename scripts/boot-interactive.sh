@@ -430,15 +430,8 @@ case "$MODE" in
     suite) echo "==> Mode: suite $SUITE" ;;
     *) echo "==> Mode: $MODE" ;;
 esac
-# Only build subprocesses run at nice 15. The QEMU launcher sets the boot's
-# priority itself, immediately before exec.
-run_build() {
-    if [ "$(uname)" = Darwin ]; then
-        "$ROOT/scripts/build-background.sh" "$@"
-    else
-        "$@"
-    fi
-}
+# The host tests put their own run_build before parts of this script, to see the builds.
+run_build() { "$@"; }
 if [ "$BUILD" -eq 1 ]; then
     echo "==> Building userspace"
     run_build "$ROOT/userspace/programs/build.sh" --arch aarch64

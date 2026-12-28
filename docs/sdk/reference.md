@@ -135,8 +135,8 @@ absolute path and select `BREENIX_ARCH=aarch64` or `x86_64`:
 
 ```sh
 export CARGO_BUILD_JOBS=4
-nice -n 15 "$BREENIX_CHECKOUT/userspace/programs/build.sh" --arch "$BREENIX_ARCH"
-nice -n 15 "$BREENIX_CHECKOUT/scripts/create_ext2_disk.sh" --arch "$BREENIX_ARCH"
+"$BREENIX_CHECKOUT/userspace/programs/build.sh" --arch "$BREENIX_ARCH"
+"$BREENIX_CHECKOUT/scripts/create_ext2_disk.sh" --arch "$BREENIX_ARCH"
 ```
 
 Copy `target/ext2-aarch64.img` (ARM64) or

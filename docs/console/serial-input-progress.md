@@ -42,7 +42,7 @@ queue and its failure reporter are x86-specific.
 The deterministic host checks use the production recorder and RX body:
 
 ```sh
-CARGO_BUILD_JOBS=4 nice -n 15 cargo test --manifest-path tests/serial_rx_host/Cargo.toml
+CARGO_BUILD_JOBS=4 cargo test --manifest-path tests/serial_rx_host/Cargo.toml
 ```
 
 They check nested-site restoration, silent success, first-snapshot retention,

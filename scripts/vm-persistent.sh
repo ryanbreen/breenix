@@ -121,18 +121,18 @@ if [ "$op" = build ]; then
         source_commit=$(git -C "$ROOT" rev-parse HEAD)
         export CARGO_BUILD_JOBS=4
         unset CARGO_TARGET_DIR CARGO_BUILD_TARGET_DIR
-        (cd "$ROOT" && "$ROOT/scripts/build-background.sh" cargo build --release --target aarch64-breenix-kernel.json -Z build-std=core,alloc -Z build-std-features=compiler-builtins-mem -p kernel --bin kernel-aarch64)
+        (cd "$ROOT" && cargo build --release --target aarch64-breenix-kernel.json -Z build-std=core,alloc -Z build-std-features=compiler-builtins-mem -p kernel --bin kernel-aarch64)
         cp "$ROOT/target/aarch64-breenix-kernel/release/kernel-aarch64" "$run/kernel"
         if [ -n "$fault" ]; then
             feature=server_reboot_fault
             [ "$fault" != watchdog ] || feature=watchdog_fault_inject
-            (cd "$ROOT" && "$ROOT/scripts/build-background.sh" cargo build --release --target aarch64-breenix-kernel.json -Z build-std=core,alloc -Z build-std-features=compiler-builtins-mem -p kernel --bin kernel-aarch64 --features "$feature")
+            (cd "$ROOT" && cargo build --release --target aarch64-breenix-kernel.json -Z build-std=core,alloc -Z build-std-features=compiler-builtins-mem -p kernel --bin kernel-aarch64 --features "$feature")
             cp "$ROOT/target/aarch64-breenix-kernel/release/kernel-aarch64" "$run/fault-kernel"
             printf '%s\n' "$fault" > "$run/fault-kind"
             cp "$run/kernel" "$ROOT/target/aarch64-breenix-kernel/release/kernel-aarch64"
         fi
-        "$ROOT/scripts/build-background.sh" "$ROOT/userspace/programs/build.sh" --arch aarch64
-        BREENIX_REPRODUCIBLE_EXT2=1 "$ROOT/scripts/build-background.sh" "$ROOT/scripts/create_ext2_disk.sh" --arch aarch64
+        "$ROOT/userspace/programs/build.sh" --arch aarch64
+        BREENIX_REPRODUCIBLE_EXT2=1 "$ROOT/scripts/create_ext2_disk.sh" --arch aarch64
         [ "$source_commit" = "$(git -C "$ROOT" rev-parse HEAD)" ] && [ -z "$(git -C "$ROOT" status --porcelain)" ] || { echo 'sources changed during build' >&2; exit 1; }
         system="$ROOT/target/ext2-aarch64.img"
     elif [ -f "$ROOT/target/aarch64-breenix-kernel/release/kernel-aarch64" ]; then
@@ -171,7 +171,7 @@ if [ "$op" = build ]; then
     mke2fs -q -t ext2 -F "$run/home.img"
     if [ -z "${BREENFS_TOOLS_DIR:-}" ]; then
         export CARGO_BUILD_JOBS=4
-        CARGO_TARGET_DIR="$(dirname "$breenfs_tools")" "$ROOT/scripts/build-background.sh" cargo build --release \
+        CARGO_TARGET_DIR="$(dirname "$breenfs_tools")" cargo build --release \
             --manifest-path "$ROOT/tools/breenfs/Cargo.toml" \
             --bin breenfs-mkfs --bin breenfs-check --bin breenfs-extract
     fi
@@ -224,8 +224,8 @@ if [ "$op" = stage-candidate ]; then
     source_commit=$(git -C "$ROOT" rev-parse HEAD)
     export CARGO_BUILD_JOBS=4
     unset CARGO_TARGET_DIR CARGO_BUILD_TARGET_DIR
-    "$ROOT/scripts/build-background.sh" "$ROOT/userspace/programs/build.sh" --arch aarch64
-    (cd "$ROOT" && BREENIX_REPRODUCIBLE_EXT2=1 "$ROOT/scripts/build-background.sh" "$ROOT/scripts/create_ext2_disk.sh" --arch aarch64)
+    "$ROOT/userspace/programs/build.sh" --arch aarch64
+    (cd "$ROOT" && BREENIX_REPRODUCIBLE_EXT2=1 "$ROOT/scripts/create_ext2_disk.sh" --arch aarch64)
     [ "$source_commit" = "$(git -C "$ROOT" rev-parse HEAD)" ] && [ -z "$(git -C "$ROOT" status --porcelain)" ] || { echo 'sources changed during build' >&2; exit 1; }
     cp "$ROOT/target/ext2-aarch64.img" "$candidate_tmp/image"
     python3 -B "$ROOT/scripts/vm_site.py" operator-account --out "$candidate_tmp/account"

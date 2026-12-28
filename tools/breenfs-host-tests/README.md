@@ -6,7 +6,7 @@ the kernel runtime; integration tests run the host formatter and checker on
 temporary files. Run it with:
 
 ```sh
-CARGO_BUILD_JOBS=4 nice -n 15 cargo test --manifest-path tools/breenfs-host-tests/Cargo.toml
+CARGO_BUILD_JOBS=4 cargo test --manifest-path tools/breenfs-host-tests/Cargo.toml
 ```
 
 Test tiers (ruling DEV-300(2)):
@@ -279,7 +279,7 @@ acknowledged-to-issued commit interval. This device carries no recording oracle.
 Run the focused check with:
 
 ```sh
-CARGO_BUILD_JOBS=4 nice -n 15 cargo test \
+CARGO_BUILD_JOBS=4 cargo test \
   --manifest-path tools/breenfs-host-tests/Cargo.toml --test crash_images \
   subset_images_recover_to_an_acknowledged_commit -- --exact --nocapture
 ```
@@ -330,7 +330,7 @@ the last acknowledged fsync and no later than the last issued superblock.
 Failures identify the seed, operation, boundary, mask index and tail kind.
 
 ```sh
-CARGO_BUILD_JOBS=4 nice -n 15 cargo test \
+CARGO_BUILD_JOBS=4 cargo test \
   --manifest-path tools/breenfs-host-tests/Cargo.toml --test crash_images \
   torn_images_recover_to_an_acknowledged_commit -- --exact --nocapture
 ```
@@ -375,7 +375,7 @@ line, or name the node CRC that forced abandonment of a newer generation.
 Data EIO enforcement remains step 24.13.
 
 ```sh
-CARGO_BUILD_JOBS=4 nice -n 15 cargo test \
+CARGO_BUILD_JOBS=4 cargo test \
   --manifest-path tools/breenfs-host-tests/Cargo.toml --test corruption \
   bit_flips_error_never_panic_and_checker_names_the_block -- --exact --nocapture
 ```
@@ -414,7 +414,7 @@ after the kept fsync and the corpus observer for flip rows. A row whose boundary
 write count, fsync or block kind is absent from its run is `Inapplicable`.
 
 ```sh
-CARGO_BUILD_JOBS=4 nice -n 15 cargo test \
+CARGO_BUILD_JOBS=4 cargo test \
   --manifest-path tools/breenfs-host-tests/Cargo.toml --test minimize --test crash_regressions
 ```
 
@@ -448,11 +448,11 @@ Parallels and VMware runtime acceptance. This unit runs no boot.
 Build and run the host binary with an independent checker:
 
 ```sh
-CARGO_BUILD_JOBS=4 nice -n 15 cargo build \
+CARGO_BUILD_JOBS=4 cargo build \
   --manifest-path tools/breenfs/Cargo.toml --bin breenfs-check
-CARGO_BUILD_JOBS=4 nice -n 15 cargo build \
+CARGO_BUILD_JOBS=4 cargo build \
   --manifest-path tools/breenfs-host-tests/Cargo.toml --bin breenfs-torture
-nice -n 15 tools/breenfs-host-tests/target/debug/breenfs-torture \
+tools/breenfs-host-tests/target/debug/breenfs-torture \
   --seeds 2 --seed-start 1 \
   --checker tools/breenfs/target/debug/breenfs-check --out /tmp/breenfs-torture
 ```
@@ -497,7 +497,7 @@ exit 1.
 the exact one-seed range and a failure count of 0. The original duration-based
 check-first commit was `75ba4f78`; seed-range parsing is checked by `61ad8d8e`.
 Coordinator ledger line 267 replaces timed acceptance with seeds 1-8, run after
-the acceptance boot as four processes of two seeds each at nice 15.
+the acceptance boot as four processes of two seeds each.
 The PR records the range, image count and failures.
 
 This host driver adds no architecture-specific path. ARM still lacks VFS

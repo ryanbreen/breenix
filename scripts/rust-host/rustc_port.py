@@ -286,7 +286,7 @@ def record_twin(fork, cache, arch):
         'pinned_status_before': before,
         'pinned_status_after': after,
         'bootstrap': {
-            'command': ['nice', '-n', '15', 'python3', 'x.py', 'build',
+            'command': ['python3', 'x.py', 'build',
                         '--stage', '1', 'compiler/rustc', 'library/std',
                         '--config', '<cache>/bootstrap.toml', '--verbose'],
             'hosts': hosts,

@@ -787,7 +787,7 @@ class Rig:
 
         for profile in ("bbench", "bbench-oz", "bbench-o3"):
             guest.ssh(f"cd {home}/src/userspace/commands && PATH={LINUX_TOOLCHAIN}:/usr/bin:/bin "
-                      f"nice -n 15 {LINUX_TOOLCHAIN}/cargo build -j {CPUS} -q --offline --frozen "
+                      f"{LINUX_TOOLCHAIN}/cargo build -j {CPUS} -q --offline --frozen "
                       f"-p bbench --bin bbench --profile {profile} --target-dir {target}",
                       timeout=1800)
         guest.ssh(" && ".join(f"cp {target}/{path} {home}/bbench/bin/{name}"
@@ -1577,7 +1577,7 @@ def linux_host_check():
             guest.ssh(["tar", "-xf", tar, "-C", remote])
             command = ["env", f"PATH={LINUX_TOOLCHAIN}:/usr/bin:/bin", f"CARGO_BUILD_JOBS={CPUS}",
                        "RAYON_NUM_THREADS=4", "PYTHONDONTWRITEBYTECODE=1", "CARGO_NET_OFFLINE=true",
-                       "RUSTFLAGS=-Dwarnings", "nice", "-n", "15", "python3", "toolchain/tests/host-check.py",
+                       "RUSTFLAGS=-Dwarnings", "python3", "toolchain/tests/host-check.py",
                        "toolchain/tests/bcc/linux_dev.py"]
             result = guest.ssh(f"cd {shlex.quote(remote)} && {shlex.join(command)}", check=False)
             (run_dir / "stdout.log").write_bytes(result.stdout)

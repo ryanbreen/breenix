@@ -296,7 +296,6 @@ def main():
     prerequisites()
     cache = Path.home() / 'Library/Caches/breenix-metal'
     cache.mkdir(parents=True, exist_ok=True)
-    os.setpriority(os.PRIO_PROCESS, 0, max(15, os.getpriority(os.PRIO_PROCESS, 0)))
     prune(cache)
     try:
         build(args, Path(args.source_repo), Path(git(Path.cwd(), 'rev-parse', '--show-toplevel')), cache)

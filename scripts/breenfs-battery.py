@@ -76,11 +76,6 @@ def write_json_atomic(path: Path, value: object) -> None:
     os.replace(tmp, path)
 
 
-def command_prefix() -> list[str]:
-    """Every command runs at nice 15."""
-    return ["nice", "-n", "15"]
-
-
 def command_env() -> dict[str, str]:
     env = dict(os.environ)
     env["CARGO_BUILD_JOBS"] = "4"
@@ -467,7 +462,7 @@ class TortureStage(Stage):
 
 def cargo_target(manifest: Path) -> Path:
     output = subprocess.run(
-        command_prefix() + ["cargo", "metadata", "--no-deps", "--format-version", "1", "--manifest-path", str(manifest)],
+        ["cargo", "metadata", "--no-deps", "--format-version", "1", "--manifest-path", str(manifest)],
         cwd=REPO, env=command_env(), capture_output=True, text=True, check=True,
     ).stdout
     return Path(json.loads(output)["target_directory"])
@@ -547,7 +542,6 @@ class Battery:
         self.profile = profile
         self.torture_seeds = torture_seeds
         self.repo = repo
-        self.prefix = command_prefix()
         self.stopping = False
         self._stop_at = 0.0
         self._termed: set[int] = set()
@@ -629,7 +623,7 @@ class Battery:
               prefix: str = "") -> subprocess.Popen:
         self.log_line(f"$ {' '.join(argv)}\n")
         proc = subprocess.Popen(
-            self.prefix + argv, cwd=cwd, env=command_env(), stdin=subprocess.DEVNULL,
+            argv, cwd=cwd, env=command_env(), stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True,
         )
 

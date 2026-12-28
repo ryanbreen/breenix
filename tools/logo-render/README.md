@@ -8,7 +8,7 @@ art does not build the kernel. No font files or external artwork are used.
 From the repository root:
 
 ```sh
-CARGO_BUILD_JOBS=4 nice -n 15 cargo run --release --manifest-path tools/logo-render/Cargo.toml -- docs/images/logo
+CARGO_BUILD_JOBS=4 cargo run --release --manifest-path tools/logo-render/Cargo.toml -- docs/images/logo
 ```
 
 An optional second directory receives copies for visual review:

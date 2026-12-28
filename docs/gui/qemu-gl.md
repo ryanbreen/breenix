@@ -22,7 +22,7 @@ Metal reports and submissions that share a command buffer, and since b13 the
 access is required to build it. QEMU's `COPYING`, `COPYING.LIB`, `LICENSE` and per-file GPL-2.0-or-later and
 LGPL-2.1-or-later notices stay in that repository; Breenix carries the fetching recipe.
 
-- **Install:** `scripts/build-qemu-gl.sh` (about 9 minutes from clean at nice 15 with
+- **Install:** `scripts/build-qemu-gl.sh` (about 9 minutes from clean with
   4 jobs; ANGLE is about half of it). It installs `QEMU-GL.app` under
   `~/Library/Caches/breenix/qemu-gl/<pin>/`, ad-hoc signed with the hypervisor entitlement, with
   App Nap off. `--print-path` prints the executable. Builds share one build tree under `/tmp`, so

@@ -37,7 +37,7 @@ for crate in "${CRATES[@]}"; do
         continue
     fi
     echo "==> $crate"
-    if ! (cd "$ROOT" && scripts/build-background.sh cargo test --manifest-path "$manifest" --quiet -- --test-threads=1); then
+    if ! (cd "$ROOT" && cargo test --manifest-path "$manifest" --quiet -- --test-threads=1); then
         failed+=("$crate")
     fi
 done

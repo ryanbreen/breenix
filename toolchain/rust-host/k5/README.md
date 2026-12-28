@@ -27,7 +27,7 @@ process with the K5 budget. Here `cache` is the run directory under
 ```sh
 export CARGO_BUILD_JOBS=4 CARGO_NET_OFFLINE=true
 git status --porcelain --ignore-submodules=none -- compiler src/llvm-project > "$cache/o5-before"
-nice -n 15 python3 x.py build --stage 1 compiler/rustc library/std \
+python3 x.py build --stage 1 compiler/rustc library/std \
     --config "$cache/bootstrap.toml" --verbose
 ```
 
@@ -133,7 +133,7 @@ checkout is inside a Cargo workspace, add an empty `[workspace]` table to its
 Build the PIC runtime first. Pass its `build/` directory as `--cxx-build`.
 
 ```sh
-nice -n 15 python3 scripts/rust-host/cxx_runtime.py "$arch" --pic \
+python3 scripts/rust-host/cxx_runtime.py "$arch" --pic \
     --scratch "$runtime" --record "$runtime.json"
 ```
 
@@ -146,7 +146,7 @@ rust_src="$(rustup run nightly-2025-06-24 rustc --print sysroot)/lib/rustlib/src
 CARGO_ENCODED_RUSTFLAGS="$(printf '%s\037%s\037%s\037%s' \
     -Crelocation-model=pic -Dwarnings "--remap-path-prefix=$PWD=/breenix" \
     "--remap-path-prefix=$rust_src=/breenix-stage0")" \
-nice -n 15 rustup run nightly-2025-06-24 cargo build --locked --offline --release \
+rustup run nightly-2025-06-24 cargo build --locked --offline --release \
     --lib -Z build-std=core --manifest-path libs/bunwind/Cargo.toml \
     --target "$PWD/x86_64-breenix-hosted.json" --target-dir "$unwind" -j 8
 ```
@@ -160,7 +160,7 @@ hosted and Mac libc bindings. Pass the seed's `release/deps` directory as
 `hosted_dso_handle.o` as `--kd`, and the PIC unwind static library as `--bunwind`.
 
 ```sh
-nice -n 15 python3 scripts/rust-host/rebuild_hosted_rustc.py "$link_set" "$arch" \
+python3 scripts/rust-host/rebuild_hosted_rustc.py "$link_set" "$arch" \
     --out "$build" --fork "$fork" --stage0 "$stage0" --cargo-home "$cargo_home" \
     --cargo-inputs "$fork/.breenix-hosted-inputs" --native-llvm-config "$native_config" \
     --hosted-llvm "$cross_llvm" --llvm-source "$llvm_source" --llvm-bin "$llvm_bin" \
@@ -295,8 +295,8 @@ merge the profiles and check for executed functions in both LLVM and
 `rustc_interface`.
 
 ```sh
-nice -n 15 llvm-profdata merge --num-threads=8 -o "$output" "$raw"/*.profraw
-nice -n 15 llvm-profdata show --all-functions --counts --covered "$output"
+llvm-profdata merge --num-threads=8 -o "$output" "$raw"/*.profraw
+llvm-profdata show --all-functions --counts --covered "$output"
 ```
 
 Pass the full merged profile to both Rust and LLVM in each clean build. The

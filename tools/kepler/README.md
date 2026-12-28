@@ -15,8 +15,7 @@ On macOS the checked environment used AppleClang 21; GNU cpp is Homebrew's
 `brew install cmake ninja gcc bison flex`. The Flex version supplied by the
 system may already match. The build records the actual C/C++ compiler versions
 and flags in `manifest.json`. It uses assertions, `-Werror`, `-O2`, no fast math,
-and no floating-point contraction. macOS builds run at nice 15;
-parallelism is limited to four jobs.
+and no floating-point contraction. Parallelism is limited to four jobs.
 
 ```sh
 export CARGO_BUILD_JOBS=4

@@ -106,10 +106,10 @@ results="target/gui-style-guard/$look"
 mkdir -p "$results"
 echo "gui-style-guard: $((${#checks[@]} + ${#native[@]})) checks under look '$look'; logs in $results"
 export BREENIX_LOOK="$look" RAYON_NUM_THREADS=8 CARGO_BUILD_JOBS=8
-nice -n 15 python3 scripts/host-checks.py run --results "$results" --jobs "$jobs" "${args[@]}" || status=1
+python3 scripts/host-checks.py run --results "$results" --jobs "$jobs" "${args[@]}" || status=1
 for name in "${native[@]}"; do
     log="$results/cargo-test-$name.log"
-    if nice -n 15 cargo test -p breenix -j "$jobs" --test "$name" -- --test-threads "$jobs" > "$log" 2>&1; then
+    if cargo test -p breenix -j "$jobs" --test "$name" -- --test-threads "$jobs" > "$log" 2>&1; then
         echo "pass         cargo-test:$name"
     else
         echo "fail         cargo-test:$name (log: $log)"
