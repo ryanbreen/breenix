@@ -68,6 +68,12 @@ impl Database {
         self.pos = 0;
     }
 
+    /// The whole file.
+    pub(crate) fn bytes(&self) -> &[u8] {
+        // SAFETY: an open database holds `len` bytes at `data`.
+        if self.data.is_null() { &[] } else { unsafe { core::slice::from_raw_parts(self.data, self.len) } }
+    }
+
     pub(crate) fn is_open(&self) -> bool {
         !self.data.is_null()
     }

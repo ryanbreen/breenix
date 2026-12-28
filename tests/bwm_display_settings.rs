@@ -4,37 +4,45 @@ pub mod settings;
 use settings::{with_display, Settings};
 
 #[test]
-fn display_settings_parse_with_nonfatal_warnings() {
-    let defaults = Settings::parse("").unwrap();
-    assert_eq!(defaults.display_mode, None);
-    assert_eq!(defaults.display_scale, None);
-    assert!(defaults.warnings.is_empty());
-    let valid = Settings::parse("font.size=12\nclock.visible=false\ndisplay.mode=1920x1080\ndisplay.scale=2\n").unwrap();
-    assert_eq!(valid.display_mode, Some((1920, 1080)));
-    assert_eq!(valid.display_scale, Some(2));
-    assert_eq!(valid.font_size, 12.0);
-    assert!(!valid.clock_visible);
-    assert_eq!(Settings::parse("clock.24-hour=true\n"), Ok(Settings::default()), "breengel::local_time reads it");
-    assert!(valid.warnings.is_empty());
-    assert_eq!(Settings::parse("display.scale=1\n").unwrap().display_scale, Some(1));
-    assert_eq!(defaults.look, None);
-    assert_eq!(Settings::parse("look=alt\n").unwrap().look.as_deref(), Some("alt"));
-    assert!(Settings::parse("look=alt\nlook=current\n").is_err());
-    for data in ["1024x", "0x768", " 1024x768", "1024x768 ", "1024X768", "4294967296x768"] {
-        let parsed = Settings::parse(&format!("display.mode={data}\n")).unwrap();
-        assert_eq!(parsed.display_mode, None, "{data:?}");
-        assert_eq!(parsed.warnings.len(), 1, "{data:?}");
-        assert!(parsed.warnings[0].contains("display.mode"));
+fn settings_are_read_from_their_lines() {
+    let valid = Settings::parse("# mine\n\nfont.size=12\nclock.visible=false\ndisplay.mode=1920x1080\ndisplay.scale=2\nclock.24-hour=true\nlook=alt\n");
+    assert_eq!(valid, Settings { font_size: 12.0, clock_visible: false, display_mode: Some((1920, 1080)), display_scale: Some(2),
+        look: Some("alt".into()), warnings: Vec::new() });
+    assert_eq!(Settings::parse("display.scale=1\n").display_scale, Some(1));
+    assert_eq!(Settings::parse(""), Settings::default());
+}
+
+/// #2799: one typo used to leave no desktop.
+#[test]
+fn a_bad_line_costs_only_itself_and_is_named() {
+    let good = "clock.visible=false\ndisplay.scale=2\n";
+    for bad in ["unknown=1", "font.szie=12", "font.size = 12", "font.size", "font.size=NaN", "font.size=0", "font.size=12pt", "clock.24-hour=on",
+        "display.mode=1024x", "display.mode=0x768", "display.mode= 1024x768", "display.mode=1024x768 ", "display.mode=1024X768",
+        "display.mode=4294967296x768", "display.mode=+1x768", "clock.visible=true", "display.scale=1"] {
+        // After the good lines, and as a last line without its end.
+        for text in [format!("{good}{bad}\n"), format!("{good}{bad}")] {
+            let parsed = Settings::parse(&text);
+            assert_eq!((parsed.warnings.len(), parsed.clock_visible, parsed.display_scale, parsed.display_mode), (1, false, Some(2), None), "{bad:?}");
+            assert_eq!(parsed.font_size, 14.0, "{bad:?}");
+            assert!(parsed.warnings[0].starts_with("line 3 ") && parsed.warnings[0].ends_with(bad), "{:?}", parsed.warnings);
+        }
     }
-    for data in ["3", " 1", "2 ", "0"] {
-        let parsed = Settings::parse(&format!("display.scale={data}\n")).unwrap();
-        assert_eq!(parsed.display_scale, None, "{data:?}");
-        assert_eq!(parsed.warnings.len(), 1, "{data:?}");
-        assert!(parsed.warnings[0].contains("display.scale"));
-    }
-    for bad in ["display.mode=bad\ndisplay.mode=1024x768\n", "display.scale=3\ndisplay.scale=1\n", "unknown=1\n", "clock.visible=yes\n", "clock.24-hour=on\n", "font.size=NaN\n"] {
-        assert!(Settings::parse(bad).is_err(), "{bad:?}");
-    }
+    // A line that was passed over does not count as the setting's first.
+    let parsed = Settings::parse("display.scale=3\ndisplay.scale=2");
+    assert_eq!((parsed.display_scale, parsed.warnings.len()), (Some(2), 1));
+}
+
+#[test]
+fn a_file_that_cannot_be_read_as_text_keeps_its_good_lines() {
+    let root = std::env::temp_dir().join(format!("bwm-settings-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let path = root.join("bwm.conf");
+    std::fs::write(&path, b"look=\xff\nfont.size=12\n").unwrap();
+    assert_eq!(Settings::load(&path).font_size, 12.0);
+    // The directory in place of a file.
+    let unread = Settings::load(&root);
+    assert_eq!((unread.font_size, unread.warnings.len()), (14.0, 1));
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]

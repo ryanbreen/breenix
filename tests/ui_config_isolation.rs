@@ -22,24 +22,19 @@ fn paths_and_settings_follow_the_root_without_falling_back_to_global_files() {
     let root = std::env::temp_dir().join(format!("bwm-config-{}", std::process::id()));
     fs::create_dir_all(root.join("etc")).unwrap();
     let paths = settings::Paths::from_root(Some(&root));
-    assert_eq!(settings::Settings::load(&paths.bwm).unwrap(), settings::Settings::default());
+    assert_eq!(settings::Settings::load(&paths.bwm), settings::Settings::default());
     fs::write(&paths.bwm, b"font.size=12\nclock.visible=false\n").unwrap();
-    let loaded = settings::Settings::load(&paths.bwm).unwrap();
+    let loaded = settings::Settings::load(&paths.bwm);
     assert_eq!(loaded.font_size, 12.0);
     assert!(!loaded.clock_visible);
-    fs::write(&paths.bwm, b"font.size=NaN\n").unwrap();
-    assert!(settings::Settings::load(&paths.bwm).is_err());
     fs::remove_dir_all(root).unwrap();
     assert_eq!(settings::Settings::default().font_size, 14.0);
     assert!(settings::Settings::default().clock_visible);
-    let a = settings::Settings::parse("font.size=12\nclock.visible=false\n").unwrap();
-    let b = settings::Settings::parse("clock.visible=false\nfont.size=12\n").unwrap();
+    let a = settings::Settings::parse("font.size=12\nclock.visible=false\n");
+    let b = settings::Settings::parse("clock.visible=false\nfont.size=12\n");
     assert_eq!(a, b);
     assert_eq!(a.font_size, 12.0);
     assert!(!a.clock_visible);
-    for bad in ["font.size=NaN\n", "font.size=0\n", "clock.visible=yes\n", "clock.visible=true\nclock.visible=false\n", "unknown=1\n", "font.size=12"] {
-        assert!(settings::Settings::parse(bad).is_err(), "{bad:?}");
-    }
 }
 
 #[test]

@@ -11,11 +11,11 @@ fn cursor_option_is_session_only_and_absence_keeps_main_defaults() {
     std::fs::create_dir_all(root.join("etc")).unwrap();
     assert!(cursor::load(None).unwrap());
     assert!(cursor::load(Some(&root)).unwrap());
-    let baseline = settings::Settings::parse("font.size=14\nclock.visible=true\n").unwrap();
+    let baseline = settings::Settings::parse("font.size=14\nclock.visible=true\n");
     assert_eq!(baseline, settings::Settings::default());
     fixtures::prepare(&root).unwrap();
     assert!(!cursor::load(Some(&root)).unwrap());
-    assert_eq!(settings::Settings::load(&root.join("etc/bwm.conf")).unwrap(), baseline);
+    assert_eq!(settings::Settings::load(&root.join("etc/bwm.conf")), baseline);
     assert_eq!(cursor::choose(false, (12, 34, 0)), None);
     assert_eq!(cursor::choose(true, (12, 34, 0)), Some((12, 34, 0)));
     std::fs::write(root.join("etc/uitest-cursor.conf"), "visible=true\n").unwrap();

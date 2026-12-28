@@ -1,5 +1,5 @@
 //! Clean-room POSIX terminal functions using Breenix's Linux-compatible ioctl ABI.
-use libbreenix::termios::{Termios, IoctlTermios, Winsize, request};
+use libbreenix::termios::{cc::{VMIN, VTIME}, Termios, IoctlTermios, Winsize, request};
 
 fn invalid() -> i32 {
     unsafe { *crate::__errno_location() = 22; }
@@ -48,6 +48,43 @@ pub unsafe extern "C" fn cfsetispeed(attrs: *mut Termios, speed: u32) -> i32 {
     (*attrs).c_cflag = ((*attrs).c_cflag & !CIBAUD) | (speed << 16);
     (*attrs).c_ispeed = if speed == 0 { cfgetospeed(attrs) } else { speed };
     0
+}
+/// The rates of the B constants from B0 to B38400, and from B57600 on.
+const RATES: [[u32; 16]; 2] = [
+    [0, 50, 75, 110, 134, 150, 200, 300, 600, 1200, 1800, 2400, 4800, 9600, 19200, 38400],
+    [0, 57600, 115200, 230400, 460800, 500000, 576000, 921600, 1000000, 1152000, 1500000, 2000000, 2500000,
+     3000000, 3500000, 4000000],
+];
+/// cfsetspeed(3): both speeds, given as a B constant or in bits a second.
+#[no_mangle]
+pub unsafe extern "C" fn cfsetspeed(attrs: *mut Termios, speed: u32) -> i32 {
+    let rate = || {
+        let (high, rates) = RATES.iter().enumerate().find(|(_, rates)| rates.contains(&speed))?;
+        Some(high as u32 * 0x1000 + rates.iter().position(|&rate| rate == speed)? as u32)
+    };
+    let Some(speed) = Some(speed).filter(|&speed| valid_speed(speed)).or_else(rate) else { return invalid() };
+    cfsetospeed(attrs, speed);
+    // The input speed that says "as the output speed".
+    cfsetispeed(attrs, 0)
+}
+/// cfmakeraw(3): input byte by byte, with nothing echoed or changed on the way.
+#[no_mangle]
+pub unsafe extern "C" fn cfmakeraw(attrs: *mut Termios) {
+    // <termios.h>: IGNBRK, BRKINT, PARMRK, ISTRIP, INLCR, IGNCR, ICRNL, and IXON.
+    const INPUT: u32 = 0x1 | 0x2 | 0x8 | 0x20 | 0x40 | 0x80 | 0x100 | 0x400;
+    const OPOST: u32 = 0x1;
+    // ECHO, ECHONL, ICANON, ISIG, and IEXTEN.
+    const LOCAL: u32 = 0x8 | 0x40 | 0x2 | 0x1 | 0x8000;
+    const CS8: u32 = 0x30;
+    const PARENB: u32 = 0x100;
+    let attrs = &mut *attrs;
+    attrs.c_iflag &= !INPUT;
+    attrs.c_oflag &= !OPOST;
+    attrs.c_lflag &= !LOCAL;
+    // CS8 is also the mask of the character sizes, CSIZE.
+    attrs.c_cflag = (attrs.c_cflag & !PARENB) | CS8;
+    attrs.c_cc[VMIN] = 1;
+    attrs.c_cc[VTIME] = 0;
 }
 #[no_mangle]
 pub unsafe extern "C" fn tcflush(fd: i32, selector: i32) -> i32 {

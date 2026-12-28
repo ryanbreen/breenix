@@ -83,7 +83,9 @@
         { "id": "atexit-order", "title": "atexit handlers run in reverse order of registration when exit is called" },
         { "id": "setenv-rules", "title": "setenv honours overwrite, unsetenv removes, and names that are empty or contain = fail with EINVAL" },
         { "id": "div-abs", "title": "div and ldiv truncate toward zero, and abs, labs and llabs return magnitudes" },
-        { "id": "rand-repeats", "title": "rand returns values in 0..RAND_MAX and repeats its sequence after the same srand seed" }
+        { "id": "rand-repeats", "title": "rand returns values in 0..RAND_MAX and repeats its sequence after the same srand seed" },
+        { "id": "tsearch-ordered-keys", "title": "tsearch, tfind, tdelete, and twalk keep 4096 keys that come in order in a balanced tree, and visit them in order" },
+        { "id": "hsearch-entries", "title": "hsearch enters 500 keys, finds each, and keeps the entry of a key that comes again" }
       ]
     },
     {
@@ -186,7 +188,8 @@
         { "id": "fnmatch-period", "title": "With FNM_PERIOD a leading period, also after a slash with FNM_PATHNAME, is matched only explicitly" },
         { "id": "fnmatch-escape", "title": "A backslash in fnmatch quotes the next character, unless FNM_NOESCAPE" },
         { "id": "fnmatch-brackets", "title": "fnmatch bracket expressions: ranges, negation, ] and - as members, and character classes" },
-        { "id": "fnmatch-casefold", "title": "FNM_CASEFOLD matches without regard to case" }
+        { "id": "fnmatch-casefold", "title": "FNM_CASEFOLD matches without regard to case" },
+        { "id": "nftw-tree", "title": "nftw reports each object once with its type, base, and level, for FTW_PHYS, FTW_DEPTH, and FTW_CHDIR, follows links without them, and walks a deep tree on a small stack and with one descriptor" }
       ]
     },
     {
@@ -299,7 +302,12 @@
         { "id": "regex-ere", "title": "Extended regular expressions match leftmost-longest with +, alternation, intervals, and bracket classes, and regerror describes a compile error" },
         { "id": "ctype-c-locale", "title": "Every <ctype.h> class and toupper and tolower match the POSIX locale's definitions for all 256 byte values and EOF" },
         { "id": "libgen-paths", "title": "basename and dirname follow POSIX for ordinary, trailing-slash, root, empty, dot-dot, and null paths" },
-        { "id": "gmtime-strftime", "title": "gmtime_r and gmtime break times before, at, and after the epoch and in a leap year into fields that strftime formats, and strftime returns 0 when the buffer is too small" }
+        { "id": "gmtime-strftime", "title": "gmtime_r and gmtime break times before, at, and after the epoch and in a leap year into fields that strftime formats, and strftime returns 0 when the buffer is too small" },
+        { "id": "system-status", "title": "system returns the exit status or the signal of its command, SIGINT and SIGQUIT are ignored only while it waits, and a thread that waits in it can be canceled" },
+        { "id": "fexecve-descriptor", "title": "fexecve runs the program or script open on a descriptor, with O_EXEC too, with the arguments and environment given, and fails with EBADF for a closed one" },
+        { "id": "pselect-ppoll-mask", "title": "pselect and ppoll wait with the signal mask given, and return EINTR for a pending signal that it lets through" },
+        { "id": "lockf-processes", "title": "lockf locks bytes from the file offset against other processes, and F_TEST and F_TLOCK report them" },
+        { "id": "refusals", "title": "fstatat refuses an unknown flag, seteuid and setegid refuse -1, and syncfs refuses a closed descriptor and takes a file or a pipe" }
       ]
     }
   ]

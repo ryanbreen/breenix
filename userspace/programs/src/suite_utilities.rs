@@ -217,7 +217,7 @@ static SUITE: Suite = suite("utilities", "Shell & POSIX utilities", &[
         case("test-utility", "test found through PATH exits 1 when its integer comparison is false", proc_test_utility),
         case("umask", "umask sets the mask new files are created under, and umask -S writes it symbolically", proc_umask),
         case("getconf", "getconf writes ARG_MAX of at least 4096 and a PATH that finds the standard utilities", proc_getconf),
-        case("getconf-names", "getconf answers option, limits.h, processor and programming-environment names, and -v rejects an unsupported environment", proc_getconf_names),
+        case("getconf-names", "getconf answers option, limits.h, processor, and programming-environment names, and answers undefined for an environment that the system lacks", proc_getconf_names),
         case("command-v", "command -v writes the path of a utility, the name of a built-in or function, and fails for neither", proc_command_v),
         case("time", "time -p runs a command, writes real, user and sys times to stderr and exits with its status", proc_time),
         case("time-signal", "time -p exits 128 plus the signal number when a signal ends the command", proc_time_signal),
@@ -1328,9 +1328,9 @@ fn proc_getconf() -> CaseResult {
 }
 
 fn proc_getconf_names() -> CaseResult {
-    sh(r#"[ $(getconf _POSIX_VERSION) -ge 200809 ] && echo version; getconf -v POSIX_V7_LP64_OFF64 _POSIX_V7_LP64_OFF64; getconf INT_MAX; [ $(getconf NPROCESSORS_ONLN) -ge 1 ] && echo cpus; [ $(getconf OPEN_MAX) -ge 20 ] && echo open; getconf POSIX_V7_LP64_OFF64_CFLAGS >/dev/null && echo flags; getconf -v POSIX_V7_ILP32_OFF32 PATH 2>/dev/null || echo unsupported"#)
+    sh(r#"[ $(getconf _POSIX_VERSION) -ge 200809 ] && echo version; getconf -v POSIX_V7_LP64_OFF64 _POSIX_V7_LP64_OFF64; getconf INT_MAX; [ $(getconf NPROCESSORS_ONLN) -ge 1 ] && echo cpus; [ $(getconf OPEN_MAX) -ge 20 ] && echo open; getconf POSIX_V7_LP64_OFF64_CFLAGS >/dev/null && echo flags; getconf -v POSIX_V7_ILP32_OFF32 _POSIX_V7_ILP32_OFF32"#)
         .needs(&["getconf"])
-        .expect("version\n1\n2147483647\ncpus\nopen\nflags\nunsupported\n", 0, Empty)
+        .expect("version\n1\n2147483647\ncpus\nopen\nflags\nundefined\n", 0, Empty)
 }
 
 fn proc_command_v() -> CaseResult {

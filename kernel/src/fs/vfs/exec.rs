@@ -39,10 +39,7 @@ impl Executable {
     /// has the name the file was opened by, not the link's, and the mount it
     /// was opened through, which can have left the table.
     fn resolved(found: &Resolved<Vec<u8>>, node: &Arc<VNode>) -> Result<Arc<Self>, Errno> {
-        let opened = found.held.as_ref().and_then(|held| match &held.kind {
-            crate::ipc::fd::FdKind::RegularFile(file) => file.name.clone(),
-            _ => None,
-        });
+        let opened = found.held.as_ref().and_then(crate::syscall::fs::regular_file).and_then(|(_, name)| name.cloned());
         let Some(name) = opened else {
             return Self::new(found.mount().map_or(node.mount, |mount| mount.0), node.clone(), &found.path);
         };

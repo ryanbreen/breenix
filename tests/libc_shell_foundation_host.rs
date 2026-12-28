@@ -131,6 +131,7 @@ pub mod syscall {
     pub mod nr {
         pub const GETPGID: u64 = 155;
         pub const SETSID: u64 = 157;
+        pub const SETHOSTNAME: u64 = 161;
     }
 }
 pub mod raw {
@@ -202,6 +203,9 @@ fn syscall_result_to_c_int(r: i64) -> i32 {
 }
 fn kill(pid: i32, sig: i32) -> i32 {
     unsafe { syscall_result_to_c_int(raw::syscall2(129, pid as i64 as u64, sig as u64) as i64) }
+}
+fn setpgid(pid: i32, group: i32) -> i32 {
+    syscall_result_to_c_int(unsafe { raw::syscall2(154, pid as i64 as u64, group as i64 as u64) } as i64)
 }
 unsafe fn stat(_: *const u8, out: *mut u8) -> i32 {
     out.cast::<u64>().write(STAT_DEV.with(Cell::get));
@@ -641,12 +645,16 @@ fn a_machine_knows_its_own_name() {
     assert_eq!(name(), "machine");
 }
 #[test]
-fn hostname_setter_returns_enosys_without_syscall() {
+fn hostname_setter_asks_the_kernel() {
     unsafe {
         reset();
-        assert_eq!(process::sethostname(b"new\0".as_ptr(), 3), -1);
-        assert_eq!(pthread::errno(), 38);
-        CALLS.with(|c| assert!(c.borrow().is_empty()));
+        // The kernel decides who may set the name, and sethostname passes its answer on.
+        let name = b"new\0".as_ptr();
+        REPLIES.with(|r| r.borrow_mut().extend([0, -1]));
+        assert_eq!(process::sethostname(name, 3), 0);
+        assert_eq!(process::sethostname(name, 3), -1);
+        assert_eq!(pthread::errno(), 1);
+        CALLS.with(|c| assert_eq!(c.take(), [(161, vec![name as u64, 3]), (161, vec![name as u64, 3])]));
     }
 }
 

@@ -82,11 +82,30 @@ pub mod task {{ pub mod scheduler {{
 pub mod signal {{ pub mod constants {{ pub const NSIG: u32 = 64; }} }}
 pub mod process {{
     pub mod process {{ pub use crate::ReaperState; }}
-    pub struct Row {{ pub reaper: super::ReaperState }}
-    pub struct Manager {{ pub row: Row }}
+    #[derive(Clone, Copy, PartialEq)]
+    pub struct ProcessId(u64);
+    impl ProcessId {{ pub fn as_u64(self) -> u64 {{ self.0 }} }}
+    pub struct Cred(bool);
+    impl Cred {{
+        pub fn dumpable(&self) -> bool {{ self.0 }}
+        pub fn set_dumpable(&mut self, dumpable: bool) {{ self.0 = dumpable; }}
+    }}
+    pub struct Row {{ pub reaper: super::ReaperState, pub thread_group_id: Option<u64>, pub cred: Cred }}
+    impl Row {{
+        pub fn new(thread_group_id: Option<u64>) -> Self {{
+            Self {{ reaper: super::ReaperState::try_new_process().unwrap(), thread_group_id, cred: Cred(true) }}
+        }}
+    }}
+    // The caller is thread 9 of process 10. `others` are rows it must reach
+    // through its group alone.
+    pub struct Manager {{ pub row: Row, pub others: Vec<(u64, Row)> }}
     impl Manager {{
-        pub fn find_process_by_thread(&self, tid: u64) -> Option<(u64, &Row)> {{
-            (tid == 9).then_some((10, &self.row))
+        pub fn find_process_by_thread(&self, tid: u64) -> Option<(ProcessId, &Row)> {{
+            (tid == 9).then_some((ProcessId(10), &self.row))
+        }}
+        pub fn group_rows_mut(&mut self, group: u64) -> impl Iterator<Item = &mut Row> {{
+            std::iter::once((10, &mut self.row)).chain(self.others.iter_mut().map(|(id, row)| (*id, row)))
+                .filter(move |(id, row)| row.thread_group_id.unwrap_or(*id) == group).map(|(_, row)| row)
         }}
     }}
     pub fn manager() -> std::sync::MutexGuard<'static, Option<Manager>> {{
@@ -135,11 +154,14 @@ pub mod syscall {{
 fn requests() {{
     use syscall::{{prctl, SyscallResult::{{Ok, Err}}}};
     let sys_prctl = |option, a, b| prctl::sys_prctl(option, a, b, 0, 0);
-    *process::manager() = Some(process::Manager {{ row: process::Row {{ reaper: ReaperState::try_new_process().unwrap() }} }});
+    *process::manager() = Some(process::Manager {{
+        row: process::Row::new(None),
+        others: vec![(11, process::Row::new(Some(10))), (12, process::Row::new(None))],
+    }});
     let mut value = [99i32, 123i32];
     assert_eq!(sys_prctl(0x42520008, value.as_mut_ptr() as u64, 0), Ok(0));
     assert_eq!(value, [0, 123]);
-    for option in [0, 3, 36, 37, 0x42520001, 0x42520009, u64::MAX] {{
+    for option in [0, 5, 36, 37, 0x42520001, 0x42520009, u64::MAX] {{
         assert_eq!(sys_prctl(option, 0, 0), Err(38));
     }}
     assert_eq!(sys_prctl(0x42520007, 2, 0), Ok(0));
@@ -174,12 +196,30 @@ fn requests() {{
     assert_eq!(sys_prctl(1, 0, 0), Ok(0));
     assert_eq!(sys_prctl(2, value.as_mut_ptr() as u64, 0), Ok(0));
     assert_eq!(value, [0, 123]);
+    // PR_SET_DUMPABLE(2const): 0 or 1, for each thread of the caller's process
+    // and for no other process.
+    let settings = || {{
+        let manager = process::manager();
+        let manager = manager.as_ref().unwrap();
+        let mut all = vec![manager.row.cred.dumpable()];
+        all.extend(manager.others.iter().map(|(_, row)| row.cred.dumpable()));
+        all
+    }};
+    assert_eq!(sys_prctl(3, 0, 0), Ok(1));
+    assert_eq!(sys_prctl(4, 0, 0), Ok(0));
+    assert_eq!(sys_prctl(3, 0, 0), Ok(0));
+    assert_eq!(settings(), [false, false, true]);
+    assert_eq!(sys_prctl(4, 2, 0), Err(22));
+    assert_eq!(settings(), [false, false, true]);
+    assert_eq!(sys_prctl(4, 1, 0), Ok(0));
+    assert_eq!(settings(), [true, true, true]);
     // Exercise the other state constructors here too, with warnings denied.
     let state = ReaperState::try_new_process().unwrap();
     assert!(!state.try_fork_child().unwrap().is_subreaper());
     assert!(!state.share_thread().is_subreaper());
     *process::manager() = None;
     assert_eq!(sys_prctl(0x42520007, 1, 0), Err(3));
+    assert_eq!((sys_prctl(3, 0, 0), sys_prctl(4, 1, 0)), (Err(3), Err(3)));
     // PR_SCHED_CORE is refused with EINVAL, the option read as an int.
     assert_eq!(sys_prctl(62, 0, 0), Err(22));
     assert_eq!(sys_prctl(0x1_0000_003e, 1, 0), Err(22));
