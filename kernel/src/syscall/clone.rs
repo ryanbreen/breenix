@@ -665,7 +665,10 @@ pub fn sys_clone_thread(
         child_process.limits = parent.limits.clone();
     }
     // The parent of a vfork child waits for each of its threads, and for a
-    // vfork child that it leaves behind.
+    // vfork child that it leaves behind. Another process that it starts on the
+    // same memory (CLONE_VM without CLONE_VFORK) holds nobody, as on Linux: the
+    // parent goes on once the direct child has run a program or ended. The
+    // memory stays for that process, whose row is counted (`add_row`, below).
     child_process.vfork = match hold {
         Some(hold) => Some(hold.within(parent.vfork.as_ref())),
         None if flags & CLONE_THREAD != 0 => parent.vfork.clone(),
@@ -701,8 +704,8 @@ pub fn sys_clone_thread(
     // the space's rows below, once no refusal follows: a refused clone drops
     // this row without leaving the space.
     child_process.address_space = parent.address_space.clone();
-    if let Some(space) = child_process.address_space.as_deref().filter(|_| flags & CLONE_THREAD == 0) {
-        child_process.cpu.join_space(space);
+    if flags & CLONE_THREAD == 0 {
+        child_process.cpu.borrow_space();
     }
     child_process.thread_group_id = (flags & CLONE_THREAD != 0).then_some(parent_tg_id);
     // A thread shares its process's record locks (POSIX fcntl).

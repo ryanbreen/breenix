@@ -504,11 +504,6 @@ impl AddressSpace {
         SpaceMut { tables, mapping, privileged }
     }
 
-    /// The resident user pages, while the space has its table.
-    pub fn resident(&self) -> Option<crate::task::accounting::Resident> {
-        self.tables().table.as_ref().map(|table| table.resident)
-    }
-
     /// `change` for the current thread's own mapping syscall.
     #[track_caller]
     pub fn change_current(&self) -> SpaceMut<'_> {

@@ -221,37 +221,3 @@ fn live_interval_and_switch_agree_across_tick_boundaries() {
         last = sample;
     }
 }
-
-/// A vfork child is on its parent's memory from millisecond 1000 to 1010, and
-/// each of the two is charged what the memory held while it was there.
-#[test]
-fn processes_on_one_address_space_are_each_charged_their_time_there() {
-    let mut pages = Resident::default();
-    for _ in 0..50 {
-        pages.add(0);
-    }
-    for _ in 0..40 {
-        pages.remove(100);
-    }
-    let mut parent = Residence::default();
-    let mut child = Residence::start(7, pages, 1000);
-    pages.add(1005);
-    // The parent's other thread execs first, and the child ends later.
-    assert_eq!(parent.owed(7, &pages, 1005), Some((50, 50 * 100 + 10 * 905)));
-    assert_eq!(parent.charge(7, &pages, 1005), Some((50, 50 * 100 + 10 * 905)));
-    assert_eq!(child.charge(7, &pages, 1010), Some((11, 10 * 5 + 11 * 5)));
-    // A thread that leaves after another charges only what came since.
-    assert_eq!(child.charge(7, &pages, 1012), Some((11, 11 * 2)));
-    // After an exec, a late thread of the old image charges nothing.
-    let mut parent = Residence::start(8, Resident::default(), 0);
-    assert_eq!(parent.charge(7, &pages, 1012), None);
-    // A peak that the child itself made is its own.
-    let mut child = Residence::start(7, pages, 1012);
-    for _ in 0..60 {
-        pages.add(1012);
-    }
-    for _ in 0..60 {
-        pages.remove(1012);
-    }
-    assert_eq!(child.charge(7, &pages, 1012), Some((71, 0)));
-}

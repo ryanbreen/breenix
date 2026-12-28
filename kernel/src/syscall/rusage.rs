@@ -46,20 +46,26 @@ fn cpu_split() -> Result<(Split, Split, Split), u64> {
 /// getrusage(2). Sample the address space outside the process manager.
 fn resources(who: i64) -> Result<crate::task::accounting::Usage, u64> {
     let tid = crate::task::scheduler::current_thread_id().ok_or(ESRCH as u64)?;
-    let (mut usage, account, space) = {
+    let (mut usage, space) = {
         let guard = crate::process::manager();
         let m = guard.as_ref().ok_or(ESRCH as u64)?;
         let (_, p) = m.find_process_by_thread(tid).ok_or(ESRCH as u64)?;
         let result = match who {
-            RUSAGE_THREAD => crate::task::usage::thread(&p.signals.thread),
+            // The peak is the process's.
+            RUSAGE_THREAD => crate::task::accounting::Usage {
+                maxrss: p.cpu.finished.read().maxrss,
+                ..crate::task::usage::thread(&p.signals.thread)
+            },
             RUSAGE_SELF => crate::task::usage::group(m, &p.cpu),
             RUSAGE_CHILDREN => return Ok(p.cpu.waited.read()),
             _ => return Err(EINVAL as u64),
         };
-        (result, p.cpu.clone(), p.address_space.clone())
+        (result, p.address_space.clone())
     };
     if let Some(space) = space {
-        usage.maxrss = usage.maxrss.max(account.resident_peak(&space) * 4);
+        if let Some(table) = space.tables().table.as_ref() {
+            usage.maxrss = usage.maxrss.max(table.resident.peak * 4);
+        }
     }
     Ok(usage)
 }

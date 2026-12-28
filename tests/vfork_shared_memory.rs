@@ -1,7 +1,8 @@
 //! A vfork child runs on its parent's memory. What the kernel does for the two
 //! of them is taken out of its source as it is and run on stand-ins for the
 //! scheduler and the threads: who holds the parent, whose limits a mapping
-//! change is held to, and which failure turns a vfork into a fork.
+//! change is held to, which failure turns a vfork into a fork, and what each
+//! process reports of the memory.
 use std::{fs, path::PathBuf, process::Command};
 
 fn path(name: &str) -> PathBuf {
@@ -230,4 +231,138 @@ fn main() {
 }
 "#;
     run("vfork-fallback", &program.replace("@VFORK@", &vfork));
+}
+
+/// The peak of resident memory is the address space's, and every process and
+/// thread that ran there reports it. The page-time goes to one process at a
+/// time. Debian 13's Linux gives the same peaks.
+#[test]
+fn the_peak_is_the_memorys_and_its_page_time_is_charged_once() {
+    let spaces = between("task/thread.rs", "    pub fn leave_space(", "(BORROWED_SPACE, Ordering::Relaxed);\n    }\n");
+    let borrowed = between("task/thread.rs", "const BORROWED_SPACE", ";\n");
+    let totals = between("task/usage.rs", "pub struct Totals(", "\n}\n");
+    let resources = between("syscall/rusage.rs", "fn resources(", "\n}\n");
+    let program = r#"
+use std::{cell::Cell, sync::{atomic::{AtomicU64, Ordering}, Arc, Mutex}};
+mod memory { pub mod address_space { pub use crate::AddressSpace; } }
+mod time { pub fn get_monotonic_time() -> u64 { crate::NOW.get() } }
+mod process { pub fn manager() -> Option<&'static crate::Manager> { crate::MANAGER.get() } }
+mod task {
+    #[path = "@ACCOUNTING@"]
+    pub mod accounting;
+    pub mod scheduler { pub fn current_thread_id() -> Option<u64> { Some(1) } }
+    pub mod usage {
+        use super::accounting::Usage;
+        use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+        #[derive(Default)]
+@TOTALS@
+        pub fn thread(minor: &u64) -> Usage { Usage { minor: *minor, ..Default::default() } }
+        pub fn group(_: &crate::Manager, cpu: &crate::CpuAccount) -> Usage { cpu.finished.read() }
+    }
+}
+use task::accounting::Resident;
+pub struct Table { resident: Resident }
+pub struct Tables { table: Option<Table> }
+pub struct AddressSpace { id: u64, rows: Cell<usize>, tables: Mutex<Tables> }
+impl AddressSpace {
+    fn new(id: u64) -> Arc<Self> {
+        Arc::new(Self { id, rows: Cell::new(1), tables: Mutex::new(Tables { table: Some(Table { resident: Resident::default() }) }) })
+    }
+    fn id(&self) -> u64 { self.id }
+    fn rows(&self) -> usize { self.rows.get() }
+    fn tables(&self) -> std::sync::MutexGuard<'_, Tables> { self.tables.try_lock().unwrap() }
+    fn hold(&self, pages: u64) {
+        let mut tables = self.tables();
+        let resident = &mut tables.table.as_mut().unwrap().resident;
+        while resident.pages < pages { resident.add(NOW.get()) }
+        while resident.pages > pages { resident.remove(NOW.get()) }
+    }
+}
+#[derive(Default)]
+pub struct CpuAccount { finished: task::usage::Totals, waited: task::usage::Totals, resident_area: AtomicU64, counted_space: AtomicU64 }
+@BORROWED@
+impl CpuAccount {
+@SPACES@
+}
+pub struct Signals { thread: u64 }
+pub struct Process { cpu: Arc<CpuAccount>, address_space: Option<Arc<AddressSpace>>, signals: Signals }
+pub struct Manager(Process);
+impl Manager { fn find_process_by_thread(&self, _: u64) -> Option<(u64, &Process)> { Some((1, &self.0)) } }
+thread_local! {
+    static NOW: Cell<u64> = const { Cell::new(0) };
+    static MANAGER: Cell<Option<&'static Manager>> = const { Cell::new(None) };
+}
+const RUSAGE_SELF: i64 = 0;
+const RUSAGE_CHILDREN: i64 = -1;
+const RUSAGE_THREAD: i64 = 1;
+const EINVAL: i32 = 22;
+const ESRCH: i32 = 3;
+@RESOURCES@
+/// A row's end, or its exec's way out of the space.
+fn leave(cpu: &CpuAccount, space: &AddressSpace) {
+    cpu.leave_space(space);
+    space.rows.set(space.rows.get() - 1);
+}
+fn child_on(space: &AddressSpace) -> CpuAccount {
+    let child = CpuAccount::default();
+    child.borrow_space();
+    space.rows.set(space.rows.get() + 1);
+    child
+}
+fn kb(cpu: &CpuAccount) -> u64 { cpu.finished.read().maxrss }
+fn area(cpu: &CpuAccount) -> u64 { cpu.resident_area.load(Ordering::Relaxed) }
+fn asks(cpu: &Arc<CpuAccount>, space: &Arc<AddressSpace>) -> [u64; 2] {
+    let row = Process { cpu: cpu.clone(), address_space: Some(space.clone()), signals: Signals { thread: 5 } };
+    MANAGER.set(Some(Box::leak(Box::new(Manager(row)))));
+    assert_eq!(resources(RUSAGE_THREAD).unwrap().minor, 5, "a thread's other counts are its own");
+    [RUSAGE_THREAD, RUSAGE_SELF].map(|who| resources(who).unwrap().maxrss)
+}
+fn main() {
+    // The parent peaked at 100 pages and holds 10. Its vfork child grows to 60,
+    // or to 90, and is back at 10 when it ends.
+    let space = AddressSpace::new(7);
+    let parent = Arc::new(CpuAccount::default());
+    space.hold(100);
+    space.hold(10);
+    for pages in [60, 90] {
+        let child = child_on(&space);
+        NOW.set(NOW.get() + 10);
+        space.hold(pages);
+        space.hold(10);
+        leave(&child, &space);
+        assert_eq!((kb(&child), area(&child)), (400, 0), "{pages}");
+    }
+
+    // The parent's worker ends after the large allocation was let go. No
+    // thread's peak goes down, and none differs from the process's.
+    assert_eq!(asks(&parent, &space), [400, 400]);
+    space.rows.set(space.rows.get() + 1);
+    leave(&parent, &space);
+    assert_eq!(asks(&parent, &space), [400, 400]);
+    assert_eq!(area(&parent), 10 * 20);
+
+    // A child's exec: its new space held 30 pages for 5 ms before the commit.
+    let child = child_on(&space);
+    let image = AddressSpace::new(8);
+    image.hold(30);
+    NOW.set(25);
+    leave(&child, &space);
+    child.enter_new_space(&image);
+    assert_eq!((kb(&child), area(&child)), (400, 0));
+    NOW.set(35);
+    leave(&child, &image);
+    assert_eq!((kb(&child), area(&child)), (400, 30 * 10));
+
+    // The parent is killed first: the rest is the child's that stays there.
+    let child = child_on(&space);
+    leave(&parent, &space);
+    assert_eq!((kb(&parent), area(&parent)), (400, 10 * 35));
+    NOW.set(37);
+    leave(&child, &space);
+    assert_eq!((kb(&child), area(&child)), (400, 10 * 2));
+}
+"#;
+    let program = program.replace("@ACCOUNTING@", path("task/accounting.rs").to_str().unwrap()).replace("@TOTALS@", &totals)
+        .replace("@BORROWED@", &borrowed).replace("@SPACES@", &spaces).replace("@RESOURCES@", &resources);
+    run("shared-peak", &program);
 }
