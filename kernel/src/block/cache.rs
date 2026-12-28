@@ -557,31 +557,22 @@ impl State {
     }
 
     /// Drop up to `limit` staged blocks of a group that no one can submit,
-    /// but none that a reader waits for. The caller has its own handle on
-    /// `group`, so its last one goes outside the state lock. Each block leaves
-    /// the chain with its entry, so the rest is whole at the end of a hold.
+    /// also those that a queued reader has marked: it reads the device then,
+    /// as any later reader does. The caller has its own handle on `group`, so
+    /// its last one goes outside the state lock. Each block leaves the chain
+    /// with its entry, so the rest is whole at the end of a hold.
     /// Returns whether to go on.
     fn drop_stranded(&mut self, group: &Arc<HoldGroup>, limit: usize) -> bool {
         if !Self::stranded(group, 1) { return false; }
         let mut staged = group.staged.lock();
-        let (mut kept, mut next, mut dropped) = (None, staged.head, 0);
         for _ in 0..limit {
-            let Some(block) = next else { return false };
+            let Some(block) = staged.head else { return false };
             let key = (group.device, block);
-            next = *self.staged_link(key);
-            if self.buffers.get(&key).is_some_and(|entry| entry.waiters != 0) {
-                kept = Some(block);
-                continue;
-            }
-            match kept {
-                Some(kept) => *self.staged_link((group.device, kept)) = next,
-                None => staged.head = next,
-            }
+            staged.head = *self.staged_link(key);
             staged.len -= 1;
             self.remove(key);
-            dropped += 1;
         }
-        dropped != 0
+        true
     }
 
     /// Sort a group's staged chain by block in place and return its new

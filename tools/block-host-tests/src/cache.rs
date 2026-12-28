@@ -68,6 +68,46 @@ fn a_forgotten_device_gives_back_what_a_failed_commit_staged() {
     cache.submit(&*device, &next).wait().unwrap();
 }
 
+/// Readers that wait for the device do not keep a failed commit's blocks, not
+/// even as many of them as a hold of the state lock looks at. They read what
+/// the device has.
+#[test]
+fn queued_readers_do_not_keep_what_a_failed_commit_staged() {
+    const LAST: u64 = 130;
+    let device = Arc::new(RecordingDevice::with_blocks(LAST + 1));
+    let cache = Arc::new(BufferCache::new(HostWait::new(device.clone())));
+    let group = WriteGroup::hold(&*device, Arc::new(|| {}));
+    for block in 2..=LAST {
+        cache.write(&*device, group.clone(), block, &[9; SIZE]).unwrap();
+    }
+    drop(group);
+    device.hold(true, false);
+    let writer = {
+        let (c, d) = (cache.clone(), device.clone());
+        spawn("writer", move || c.write(&*d, WriteGroup::WriteThrough, 1, &[1; SIZE]).unwrap())
+    };
+    device.until(|e| e.contains(&Event::Issue(Op::Write(1))));
+    // The blocks staged last are the first on the group's chain.
+    let readers: Vec<_> = (LAST - 63..=LAST).map(|block| {
+        let (c, d) = (cache.clone(), device.clone());
+        spawn("reader", move || {
+            let mut bytes = [7; SIZE];
+            c.read(&*d, block, &mut bytes).unwrap();
+            assert!(bytes == [0; SIZE], "block {block} was not written");
+        })
+    }).collect();
+    device.until(|e| e.iter().filter(|e| **e == Event::Waiting("reader".into())).count() >= 64);
+    cache.discard_abandoned(device.identity());
+    let left = (2..=LAST).filter(|block| cache.status(&*device, *block).is_some()).count();
+    device.hold(false, false);
+    writer.join().unwrap();
+    let read: Vec<_> = readers.into_iter().map(JoinHandle::join).collect();
+    assert_eq!(left, 0, "staged blocks that no one can submit");
+    assert!(read.iter().all(Result::is_ok));
+    cache.discard_clean(&*device);
+    assert_eq!(cache.resident_bytes(), 0);
+}
+
 /// No walk of the cache masks interrupts for a time that grows with it, and
 /// the parts of a walk still do the whole work (#3014).
 #[test]
