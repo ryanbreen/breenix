@@ -733,7 +733,7 @@ fn fill_host_hole(inner: &mut MapInner, index: u64) {
         return;
     }
     let mut blank = Blank { page: CachePage::allocate().ok(), nodes: NodeList::new() };
-    blank.nodes.fill_from(&mut CacheNodes, inner.pages.tree.nodes_needed(index)).unwrap();
+    blank.nodes.fill_from(&mut CacheNodes, inner.pages.nodes_short(index)).unwrap();
     inner.fill_hole(index, &mut blank);
     assert!(blank.page.is_none() && inner.pages.contains(index) && !inner.holes.contains(index));
 }

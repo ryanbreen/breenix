@@ -3108,8 +3108,10 @@ boundary) are not recorded here: the builder stops and asks the coordinator.
   lock to take what it lacks: the page's tables, a Hole's frame and tree nodes, and a private copy's frame
   (`memory/fault_frames.rs`). Reclaim only tries the lock, and since E3-12 the pages it could take may all be
   of the program that faults, so an allocation under the lock could fail and end the program with SIGBUS.
-  When no frame is left after reclaim, the fault is out of memory, as an anonymous one is. Three rules follow
-  from the dropped lock. An access past EOF, or to an absent page, ends before it takes a frame. The fault
+  When no frame is left after reclaim, the fault is out of memory, as an anonymous one is. These rules follow
+  from the dropped lock. An access past EOF ends before it takes a frame. An absent page is read after the
+  tables are there, because its fill also reads the pages around it, which the binding then keeps, and they
+  could take the tables' frame. A Hole's tree nodes come from the cache's spare ones first. The fault
   holds a reference to the cache page it will map, or reclaim could take that page for the copy's frame, and
   the fault would fill it and lose it again without end. And one fault at a time takes a frame for a Hole of a
   file, while the others try again: a second one could find no frame because the first had the last one, for

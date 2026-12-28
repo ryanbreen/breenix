@@ -408,6 +408,25 @@ fn a_page_truncated_while_isolated_is_freed_off_the_lists() {
     assert_eq!(page_daemon_pass(64).isolated, 0, "the lists still hold the truncated pages");
 }
 
+/// A mapped file of two pages is cut to one and extended again. Its second
+/// page is then a Hole, and the tree node that held both pages is spare. A
+/// fault on the Hole stores its frame with that node, so it needs no other.
+#[test]
+fn a_fault_on_a_hole_uses_the_node_a_truncation_left() {
+    use super::dirty_heap_bound::refuse_allocation;
+    let (fs, made) = files(3_406_023, &[b"again"], &[2]);
+    let node = fs.open(made[0].0).unwrap();
+    let page = BLOCK_SIZE as u64;
+    let map = bind_host(node.clone(), 2 * page, true, false, true);
+    fs.resize(&node, page, false, &|_| Ok(())).unwrap();
+    fs.resize(&node, 2 * page, false, &|_| Ok(())).unwrap();
+    assert_eq!(cached(&node), 1, "the second page is not a Hole");
+    let size = size_of::<crate::memory::page_tree::Node>();
+    let (byte, refused) = refuse_allocation(size, 1, || map.load(page));
+    assert_eq!((byte, refused), (Ok(0), false), "the fault asked for a node");
+    assert_eq!(cached(&node), 2);
+}
+
 /// A writeback snapshot names its pages' frames, then copies them after a
 /// gap with the map lock released. A second fsync in that gap writes the
 /// pages and makes them clean, and reclaim frees them; the first fsync's

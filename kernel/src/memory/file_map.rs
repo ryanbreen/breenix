@@ -1414,6 +1414,11 @@ impl PageMap {
         Ok(())
     }
 
+    /// The nodes that storing a page at `index` takes and the spare list lacks.
+    fn nodes_short(&self, index: u64) -> usize {
+        self.tree.nodes_needed(index).saturating_sub(self.spare.len())
+    }
+
     /// Store `page` at `index` with reserved nodes, onto its zone's
     /// inactive list (12.1). An index already present keeps its page, and
     /// `page` is dropped. A short reservation gives `page` back.
@@ -2446,7 +2451,9 @@ impl MapInner {
             return;
         }
         let Some(page) = blank.page.take() else { return };
-        match self.pages.insert_from(index, page, &mut blank.nodes) {
+        let short = self.pages.nodes_short(index);
+        self.pages.spare.take_from(&mut blank.nodes, short);
+        match self.pages.insert_reserved(index, page) {
             Ok(()) => drop(self.holes.remove(index)),
             Err(page) => blank.page = Some(page),
         }
@@ -6537,7 +6544,8 @@ fn resolve_file_page(
     }
 }
 
-/// A Hole's cleared cache frame, and the tree nodes that storing it takes.
+/// A Hole's cleared cache frame, and the tree nodes that storing it takes
+/// beyond those the cache has spare (`PageMap::nodes_short`).
 struct Blank {
     page: Option<CachePage>,
     nodes: NodeList<CacheNodes>,
@@ -6594,7 +6602,7 @@ impl<'a> super::fault_frames::FaultFrames for FileFrames<'a> {
     }
 
     fn look(&mut self, inner: &mut Self::Cache) -> super::fault_frames::CachePageState<FaultOutcome> {
-        use super::fault_frames::CachePageState::{End, Hole, Resident};
+        use super::fault_frames::CachePageState::{Absent, End, Hole, Resident};
         let Some(slot) = inner.bindings.iter().position(|rec| rec.id == self.id) else {
             return End(FaultOutcome::NotFile);
         };
@@ -6624,13 +6632,8 @@ impl<'a> super::fault_frames::FaultFrames for FileFrames<'a> {
             // The binding has its own copy, which reclaim does not take.
             return Resident;
         }
-        let (low, high) = (rec.pgoff, rec.pgoff + rec.pages);
-        if inner.absent(index) {
-            if let Some(fill) = self.fill.as_deref_mut() {
-                let cluster = fault_cluster(index, low, high, valid);
-                *fill = Some(FaultFill { handle: self.object.clone(), index, cluster });
-                return End(FaultOutcome::Resolved);
-            }
+        if self.fill.is_some() && inner.absent(index) {
+            return Absent;
         }
         if !inner.poisoned.contains(index) {
             if let Some(page) = inner.pages.get(index) {
@@ -6638,7 +6641,7 @@ impl<'a> super::fault_frames::FaultFrames for FileFrames<'a> {
                 return Resident;
             }
             if inner.holes.contains(index) {
-                self.nodes_wanted = inner.pages.tree.nodes_needed(index);
+                self.nodes_wanted = inner.pages.nodes_short(index);
                 return Hole;
             }
         }
@@ -6655,6 +6658,15 @@ impl<'a> super::fault_frames::FaultFrames for FileFrames<'a> {
 
     fn has_blank(&self) -> bool {
         self.blank.page.is_some() && self.blank.nodes.len() >= self.nodes_wanted
+    }
+
+    fn leave_fill(&mut self, inner: &Self::Cache) -> FaultOutcome {
+        let rec = &inner.bindings[self.slot];
+        let cluster = fault_cluster(self.index, rec.pgoff, rec.pgoff + rec.pages, pages(inner.mapped_size));
+        if let Some(fill) = self.fill.as_deref_mut() {
+            *fill = Some(FaultFill { handle: self.object.clone(), index: self.index, cluster });
+        }
+        FaultOutcome::Resolved
     }
 
     fn hold(&mut self, _: &Self::Cache) {
