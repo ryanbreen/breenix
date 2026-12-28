@@ -23,5 +23,9 @@ pub trait Emulator {
     fn mouse(&mut self, _event: u8, _released: bool, _x: usize, _y: usize) {}
     fn wheel(&mut self, _up: i32, _right: i32, _modifiers: u8, _x: usize, _y: usize) -> bool { false }
     fn focus(&mut self, _gained: bool) {}
+    /// Whether the number pad's keys send codes where they would type.
+    fn keypad_codes(&self, _num_lock: bool) -> bool { false }
+    /// Whether the text of a row of the view goes on in the next one.
+    fn view_wraps(&self, _y: usize) -> bool { false }
 }
 impl Emulator for libvt::TermEmu {}

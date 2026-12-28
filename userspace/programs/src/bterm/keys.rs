@@ -3,8 +3,9 @@
 use libbui::shortcut::typed;
 use libbui::{Key, KeyInput};
 
-/// What a program reads for a key. `application` is the cursor keys' application mode.
-pub fn encode(input: &KeyInput<'_>, application: bool) -> Vec<u8> {
+/// What a program reads for a key. `application` is the cursor keys' application mode, and `codes` that
+/// the number pad's keys send codes where they would type.
+pub fn encode(input: &KeyInput<'_>, application: bool, codes: bool) -> Vec<u8> {
     let held = 1 + u8::from(input.shift) + 2 * u8::from(input.alt) + 4 * u8::from(input.ctrl);
     // With Shift, Option, or Control a key has their number as a parameter.
     let cursor = |last: char| match (held, application) {
@@ -14,6 +15,18 @@ pub fn encode(input: &KeyInput<'_>, application: bool) -> Vec<u8> {
     };
     let numbered = |number: u8| if held == 1 { format!("\x1b[{number}~") } else { format!("\x1b[{number};{held}~") };
     let sequence = match input.key {
+        // What xterm sends for the number pad. The 5 without Num Lock is Begin.
+        Key::Char if input.text.is_empty() && input.pad.is_some_and(|pad| pad.types == '5') => cursor('E'),
+        Key::Char | Key::Enter if codes && input.pad.is_some() => {
+            let last = match input.pad.map_or('\r', |pad| pad.types) {
+                '\r' => 'M',
+                '=' => 'X',
+                // From * to 9 they are in the order of ASCII, from j on.
+                types => char::from(types as u8 - b'*' + b'j'),
+            };
+            if held == 1 { format!("\x1bO{last}") } else { format!("\x1bO{held}{last}") }
+        }
+        Key::Char if input.pad.is_some() => escaped(input, input.text.as_bytes()),
         Key::Up => cursor('A'),
         Key::Down => cursor('B'),
         Key::Right => cursor('C'),

@@ -1418,6 +1418,7 @@ impl Suite {
             }
         } else { true };
         if recording && self.gui { crate::suite_stage::memory_owners("before"); }
+        if recording { map_own_program(); }
         let mut before_census = None;
         let before = if recording && baseline_ready {
             memory_sample(self.id, "before", &mut before_census)
@@ -1767,6 +1768,22 @@ mod outcome;
 include!("suite_panel_reasons.rs");
 use outcome::{publish_outcome, Counts, ReasonPanels};
 pub(super) use outcome::{Outcome, State};
+
+/// Touch each page of the runner's own program. The page cache keeps those for as long as the program
+/// runs, so the ones that a case is the first to need would count as memory that the suite kept.
+fn map_own_program() {
+    let (Ok(maps), Ok(program)) = (std::fs::read_to_string("/proc/self/maps"), std::fs::read_link("/proc/self/exe")) else { return };
+    for line in maps.lines().filter(|line| line.split_whitespace().last().map(std::path::Path::new) == Some(&program)) {
+        let Some((range, access)) = line.split_once(' ') else { continue };
+        let number = |digits| usize::from_str_radix(digits, 16).ok();
+        let Some((start, end)) = range.split_once('-').and_then(|(start, end)| number(start).zip(number(end))) else { continue };
+        if !access.starts_with('r') { continue; }
+        for page in (start..end).step_by(4096) {
+            // SAFETY: the kernel lists the page as this program's own, and readable. It stays mapped while it runs.
+            unsafe { (page as *const u8).read_volatile() };
+        }
+    }
+}
 
 /// Print a settled memory sample as `SUITE <id> MEMORY <when> ...`, or an ERROR
 /// line saying why it could not be read.

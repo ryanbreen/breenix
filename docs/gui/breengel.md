@@ -1388,7 +1388,7 @@ The claim is singleton, not an ownership-stack entry. The stage normally needs n
 | 8 | `time_ns: u64` | timestamp |
 | 16 | `epoch: u64` | the new epoch, `CompositorChanged` only |
 | 24 | `kind: u16` | the type below |
-| 26 | `flags: u16` | bit 0: a repeat |
+| 26 | `flags: u16` | bit 0: a repeat; bit 1, for a key: Num Lock was on |
 | 28 | `modifiers: u32` | bit 0 Shift, 1 Ctrl, 2 Alt, 3 Super |
 | 32 | `keycode: u32` | Linux key code |
 | 36 | `button: u32` | Linux button code: 0x110 left, 0x111 right, 0x112 middle |

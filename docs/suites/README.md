@@ -283,7 +283,9 @@ SUITE <id> MEMORY reclaimed=PASS|FAIL free_before=<pages> free_after=<pages> all
   PID, and the aggregate can include tracked frames with no user mapping.
 - What the runner keeps for its final panel exists before `MEMORY before`, so both samples
   count it: a framebuffer suite's mapping of the display, and the GPU suite's view, a GPU
-  context and its 2560x1600 scanout target (4013 pages).
+  context and its 2560x1600 scanout target (4013 pages). So do all the pages of the runner's own
+  program, which the page cache keeps while it runs: it reads one byte of each. Before, `gui-apps`
+  counted the 96 to 112 pages of it that its cases were the first to run.
 - `free` is MemFree in 4 KiB pages as the reading's op 6 release recorded it (below), and
   `heap_free_kb` is `/proc/meminfo`'s KernelHeapFree.
   The owners are the `owner` rows of `/proc/breenix/frames`: allocated frames by what holds

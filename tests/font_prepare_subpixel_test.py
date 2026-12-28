@@ -7,7 +7,7 @@ ROOT=Path(__file__).resolve().parents[1]
 class Prepare(unittest.TestCase):
  def test_glyph_preparation_keeps_device_errors_and_shared_cache(self):
   source=(ROOT/'libs/libgfx/src/ttf_font.rs').read_text()
-  body=item(source,'pub fn prepare_subpixel(') if 'pub fn prepare_subpixel(' in source else 'pub fn prepare_subpixel(&mut self,_:&[&[u8]],_:f32)->Result<(),Error>{Ok(())}'
+  body=item(source,'pub fn prepare_subpixel(')+item(source,'pub fn prepare(')
   run_rust(self,r'''
 use std::{collections::BTreeSet,sync::Arc};
 #[derive(Debug,PartialEq)]enum Error{Device(i64),Other}

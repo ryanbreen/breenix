@@ -163,8 +163,15 @@ fn modes_and_questions() {
 #[test]
 fn what_the_keys_send() {
     let send = |key, shift, ctrl, alt, application| {
-        String::from_utf8(keys::encode(&KeyInput::new(key).with_modifiers(shift, ctrl, alt, false), application)).unwrap()
+        String::from_utf8(keys::encode(&KeyInput::new(key).with_modifiers(shift, ctrl, alt, false), application, false)).unwrap()
     };
+    // kent and kb2, which are the number pad's Enter and 5 without Num Lock.
+    let pad = |key, types, codes| {
+        let input = KeyInput { pad: Some(libbui::Pad { types, num_lock: false }), ..KeyInput::new(key) };
+        String::from_utf8(keys::encode(&input, true, codes)).unwrap()
+    };
+    let codes = after("\x1b[?1h\x1b=").keypad_codes(false);
+    assert_eq!([pad(Key::Enter, '\r', codes), pad(Key::Char, '5', codes)], ["\x1bOM", "\x1bOE"]);
     // The programs that read this entry turn application mode on with smkx.
     for (name, key, expected) in [
         ("kcuu1", Key::Up, "\x1bOA"), ("kcud1", Key::Down, "\x1bOB"), ("kcuf1", Key::Right, "\x1bOC"), ("kcub1", Key::Left, "\x1bOD"),

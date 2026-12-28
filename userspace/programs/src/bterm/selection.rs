@@ -51,14 +51,17 @@ impl Selection {
         let (a, b) = self.bounds()?;
         let (cols, rows) = vt.size();
         if b.1 >= rows || b.0 >= cols { return None; }
-        let mut lines = Vec::new();
+        let mut text = String::new();
         for y in a.1..=b.1 {
             let start = if y == a.1 { a.0 } else { 0 };
             let end = if y == b.1 { b.0 + 1 } else { cols };
             let line: String = (start..end).filter_map(|x| Some((vt.view_text_char(x, y)?, vt.marks(vt.view_cell(x, y)))))
                 .flat_map(|(ch, marks)| core::iter::once(ch).chain(marks.iter().copied())).collect();
-            lines.push(line.trim_end_matches(' ').to_owned());
+            // A line that was wrapped is one line in the copy.
+            let goes_on = vt.view_wraps(y);
+            text += if goes_on { &line } else { line.trim_end_matches(' ') };
+            if y != b.1 && !goes_on { text.push('\n'); }
         }
-        Some(lines.join("\n"))
+        Some(text)
     }
 }

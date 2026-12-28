@@ -35,6 +35,20 @@ fn drag_selects_rows_in_either_direction() {
 }
 
 #[test]
+fn a_wrapped_line_is_copied_as_one() {
+    let mut vt = libvt::TermEmu::new_wide(6, 4);
+    vt.feed("ab cd ef gh日\r\nxy".as_bytes());
+    let g = Geometry { x: 0, y: 0, w: 1, h: 1 };
+    for cols in [6, 5, 9] {
+        vt.resize(cols, 4);
+        let mut s = Selection::default();
+        s.press(0, 0, g, vt.size());
+        s.release(8, 3, g, vt.size());
+        assert_eq!(s.text(&vt).as_deref().map(str::trim_end), Some("ab cd ef gh日\nxy"), "{cols}");
+    }
+}
+
+#[test]
 fn drag_clamps_and_click_clears() {
     let (vt, g) = fixture();
     let mut s = Selection::default();
