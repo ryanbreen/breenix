@@ -6,8 +6,9 @@
 
 `programs` are binaries of userspace/programs. `artifacts` are the ones built apart with
 ui-suite-artifacts. guskit/app is Gus Kit, from its own checkout. The other groups are workspaces,
-userland (Wonderland's commands) and userspace/commands (Breenix's own), and build/bcrypt-pbkdf, a program with a repository of its own
-(bcrypt-pbkdf.toml). A line is one call for their packages. Cargo joins the
+userland (Wonderland's commands) and userspace/commands (Breenix's own), and build/bcrypt-pbkdf and
+build/yescrypt-hash, programs with a repository of their own (bcrypt-pbkdf.toml and yescrypt-hash.toml).
+A line is one call for their packages. Cargo joins the
 features that one call's packages ask of a shared dependency, so packages that would change
 each other's dependencies get separate calls, and each program is the one its own call builds.
 """
@@ -19,7 +20,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts'))
-from lanes import bcrypt_pbkdf
+from lanes import APART, pinned
 from userland_programs import program_name
 
 # Built with a feature that must not reach libuitest in the ordinary applications.
@@ -28,8 +29,6 @@ HOSTED = ('suite-rust-host',)
 GUSKIT = 'guskit/app'
 # Where the packages with one program each are.
 WORKSPACES = ('userland', 'userspace/commands')
-# A program with a repository of its own.
-APART = 'build/bcrypt-pbkdf'
 # Installed names of a program with another name: links that scripts/install-layout.sh makes,
 # and the one program that build.sh renames.
 LINKS = {'[': 'bracket', 'sh': 'psh', 'ash': 'psh', 'c++filt': 'cxxfilt', 'mklost+found': 'mklost-found',
@@ -134,9 +133,10 @@ def main():
     guskit = [name for package in metadata(f'{GUSKIT}/Cargo.toml', '--no-deps')['packages'] for name in binaries(package)]
     layout = (ROOT / 'libs/libbreenix/src/layout.tsv').read_text()
     groups = WORKSPACES
-    if not names or 'bcrypt-pbkdf' in names:
-        bcrypt_pbkdf(ROOT)
-        groups += (APART,)
+    for name in APART:
+        if not names or name in names:
+            pinned(ROOT, name)
+            groups += (f'build/{name}',)
     workspaces = {group: metadata(f'{group}/Cargo.toml') for group in groups}
     for group, members in plan(names, workspaces, programs, layout, guskit):
         print(group, *members)

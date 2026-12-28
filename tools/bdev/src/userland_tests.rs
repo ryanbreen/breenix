@@ -1091,6 +1091,7 @@ fn a_named_command_is_laid_out_as_the_image_has_it() {
     fs::write(at("programs/bracket.elf"), "bracket").unwrap();
     fs::write(at("programs/psh.elf"), "psh").unwrap();
     fs::write(at("programs/mkfs-ext4.elf"), "mkfs-ext4").unwrap();
+    fs::write(at("programs/yescrypt-hash.elf"), "yescrypt-hash").unwrap();
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let [root, programs, owners] =
         ["root", "programs", "owners"].map(|name| at(name).display().to_string());
@@ -1116,6 +1117,9 @@ fn a_named_command_is_laid_out_as_the_image_has_it() {
     for name in ["[", "bracket"] {
         assert_eq!(files(name), ["/bin/[", "/usr/bin/[", "/usr/libexec/breenix/bracket"]);
     }
+    let helper = "/usr/libexec/yescrypt-hash";
+    assert_eq!(tree[helper].node, file("yescrypt-hash", "755", 0));
+    assert_eq!(files("yescrypt-hash"), [helper]);
     let mkfs = [
         "/sbin/mkfs-ext4",
         "/sbin/mkfs.ext4",

@@ -1,0 +1,6 @@
+# The commit of the program yescrypt-hash that images hold. login, su, sudo, passwd, sshd, and
+# the others of Wonderland that check a password run it for a yescrypt hash ($y$).
+# `scripts/lanes.py yescrypt-hash` puts it in build/yescrypt-hash, and userspace/programs/build.sh
+# builds it from there.
+repo = "https://github.com/ryanbreen/yescrypt-hash"
+commit = "b766d3b79f2ae0a829f425970acc12fb804af84b"

@@ -42,6 +42,7 @@ def expected():
 def own_repositories():
     """The programs that an image has and the development commands do not."""
     yield place('bcrypt-pbkdf')
+    yield place('yescrypt-hash')
     for package in metadata('guskit/app/Cargo.toml', '--no-deps')['packages']:
         for target in package['targets']:
             if 'bin' in target['kind']:
