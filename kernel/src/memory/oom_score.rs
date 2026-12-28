@@ -9,16 +9,56 @@
 //!
 //! The module has no kernel dependency.
 
-/// More frames than one fault takes at once: its page, the page tables above
-/// it, and what the heap needs to record them.
-pub const ENOUGH_FRAMES: u64 = 256;
+/// What the faults that wait ask of the next turn of `oomd`.
+pub struct Requests {
+    next: u64,
+    asker: Option<u64>,
+    insist: Option<u64>,
+}
+
+/// A turn that has begun, for a fault of the process `asker`, the last that
+/// asked for it. `insist` is for `turn`.
+pub struct Request {
+    pub number: u64,
+    pub asker: u64,
+    pub insist: Option<u64>,
+}
+
+impl Requests {
+    pub const fn new() -> Self {
+        Self { next: 0, asker: None, insist: None }
+    }
+
+    /// Ask for a turn. The number of the one that will see this: the next, as
+    /// the one at work now does not.
+    pub fn ask(&mut self, asker: u64, insist: Option<u64>) -> u64 {
+        self.asker = Some(asker);
+        // The newest count of several. The fault that has it tried after every
+        // ending that it counts, and did not get enough. If none came since, a
+        // process has to end for it, and the others need no second one then. If
+        // one did, it came after the last try of each of them.
+        self.insist = self.insist.max(insist);
+        self.next
+    }
+
+    pub fn waiting(&self) -> bool {
+        self.asker.is_some()
+    }
+
+    /// Begin the next turn, if a fault asked for it.
+    pub fn take(&mut self) -> Option<Request> {
+        let request = Request { number: self.next, asker: self.asker.take()?, insist: self.insist.take() };
+        self.next += 1;
+        Some(request)
+    }
+}
 
 /// What a turn of `oomd` needs from the kernel.
 pub trait Turn {
     /// Whether a request for one frame finds one.
     fn finds_a_frame(&mut self) -> bool;
-    /// The free frames above the zones' low watermarks.
-    fn headroom(&mut self) -> u64;
+    /// How many of the processes that were ended have given their memory back.
+    fn endings(&mut self) -> u64;
     /// Whether memory is on its way, from a process that is gone or from `swapd`.
     fn is_coming(&mut self) -> bool;
     /// Wait a short time for memory to come free. Whether it did.
@@ -30,18 +70,16 @@ pub trait Turn {
 /// Find out whether memory came free, and otherwise end a process.
 ///
 /// One free frame ends the turn of a fault that has just begun to ask. It can
-/// need more than one, and then gives back what it got and asks again. So for a
-/// fault that `insist`s, only `ENOUGH_FRAMES` end the turn.
-pub fn turn(kernel: &mut impl Turn, insist: bool) {
-    let free = if insist { kernel.headroom() >= ENOUGH_FRAMES } else { kernel.finds_a_frame() };
-    if free {
-        return;
-    }
-    let coming = kernel.is_coming();
-    if coming && !insist && kernel.wait() {
-        return;
-    }
-    if !kernel.end_one() {
+/// need more than one, and then gives back what it got and asks again, until it
+/// insists. Free frames say nothing then, as only the fault knows what is enough.
+/// `insist` is `Turn::endings` from before its last try. The turn ends a process
+/// unless one gave its memory back since, which the fault has yet to try with.
+pub fn turn(kernel: &mut impl Turn, insist: Option<u64>) {
+    let try_again = match insist {
+        Some(tried) => kernel.endings() != tried,
+        None => kernel.finds_a_frame() || (kernel.is_coming() && kernel.wait()),
+    };
+    if !try_again && !kernel.end_one() {
         // A process that is on its way out, or one that gives memory back by
         // itself, can still help.
         kernel.wait();

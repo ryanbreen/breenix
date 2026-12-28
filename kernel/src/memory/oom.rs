@@ -9,28 +9,30 @@
 
 use super::address_space::AddressSpace;
 use super::anon_map;
-use super::oom_score::{self, Row};
+use super::oom_score::{self, Requests, Row};
 use crate::process::{Process, ProcessId, ProcessManager};
 use crate::signal::constants::SIGKILL;
-use crate::sync::{Progress, ProgressEnd};
+use crate::sync::{IrqSpinLock, Progress, ProgressEnd};
 use crate::task::park::{self, WaitMode};
 use crate::task::waitqueue::WaitQueue;
 use alloc::sync::Arc;
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU64, Ordering};
 
 /// Moves when frames came free by the page daemon, `swapd`, or the end of an
 /// address space. Set by `start`, as `TURNS` is.
 static FREED: spin::Once<Progress> = spin::Once::new();
-/// Moves at the end of each of `oomd`'s turns.
-static TURNS: spin::Once<Progress> = spin::Once::new();
+/// Move at the end of `oomd`'s turns with an even and with an odd number. So the
+/// end of one turn wakes nobody who waits for the next.
+static TURNS: spin::Once<[Progress; 2]> = spin::Once::new();
 static WAKE: WaitQueue = WaitQueue::new();
-/// The process that asked last, for the log. 0 when none waits.
-static ASKER: AtomicU64 = AtomicU64::new(0);
-static INSIST: AtomicBool = AtomicBool::new(false);
+/// No other lock is taken under this one.
+static REQUESTS: IrqSpinLock<Requests> = IrqSpinLock::new(Requests::new());
 /// The address space (`ProcessPageTable::address_space`) whose end `oomd` waits
 /// for.
 static ENDING: AtomicU64 = AtomicU64::new(0);
 static KILLS: AtomicU64 = AtomicU64::new(0);
+/// Those of them that have given their memory back.
+static ENDINGS: AtomicU64 = AtomicU64::new(0);
 
 /// The waiters that need no memory to wait with. Others look again after a pause.
 const WAITERS: usize = 64;
@@ -43,7 +45,9 @@ const MOST_TO_END_NS: u64 = 5_000_000_000;
 /// Start `oomd`. Called once, before any user process exists.
 pub fn start() {
     FREED.call_once(Progress::new).try_reserve(WAITERS);
-    TURNS.call_once(Progress::new).try_reserve(WAITERS);
+    for turns in TURNS.call_once(|| [Progress::new(), Progress::new()]) {
+        turns.try_reserve(WAITERS);
+    }
     WAKE.try_reserve_waiters(1);
     crate::task::kthread::kthread_run(oomd, "oomd").expect("could not spawn the out-of-memory kernel thread");
 }
@@ -64,7 +68,11 @@ pub(crate) fn note_freed() {
 /// The address space `space` is gone, with its frames. The caller can hold any
 /// lock.
 pub(crate) fn note_gone(space: u64) {
-    let _ = ENDING.compare_exchange(space, 0, Ordering::SeqCst, Ordering::Relaxed);
+    if ENDING.load(Ordering::SeqCst) == space {
+        // Before `oomd` goes on: its next turn has to see it.
+        ENDINGS.fetch_add(1, Ordering::SeqCst);
+        let _ = ENDING.compare_exchange(space, 0, Ordering::SeqCst, Ordering::Relaxed);
+    }
     if let Some(freed) = FREED.get() {
         freed.advance_deferred();
     }
@@ -90,16 +98,23 @@ pub(crate) fn kills() -> u64 {
     KILLS.load(Ordering::Relaxed)
 }
 
+/// `FaultEnv::endings`.
+pub(super) fn endings() -> u64 {
+    ENDINGS.load(Ordering::SeqCst)
+}
+
 /// `FaultEnv::end_a_process`.
-pub(super) fn end_a_process(insist: bool) -> Option<(&'static Progress, u64)> {
+pub(super) fn end_a_process(insist: Option<u64>) -> Option<(&'static Progress, u64)> {
     let turns = TURNS.get()?;
     let asker = super::address_space::current_pid();
-    // Read before the request: the turn that sees the request ends later.
-    let seen = turns.seq();
-    INSIST.fetch_or(insist, Ordering::SeqCst);
-    ASKER.store(asker.max(1), Ordering::SeqCst);
+    let end = {
+        let mut requests = REQUESTS.lock();
+        let turn = &turns[requests.ask(asker, insist) as usize % 2];
+        // Under the lock: that turn has not begun.
+        (turn, turn.seq())
+    };
     WAKE.notify_all();
-    Some((turns, seen))
+    Some(end)
 }
 
 /// The process that the system does not go on without.
@@ -118,17 +133,13 @@ fn oomd() {
     // SAFETY: the thread holds no lock.
     unsafe { crate::arch_enable_interrupts() };
     loop {
-        let _ = park::wait(&WAKE, || ASKER.load(Ordering::SeqCst) != 0, None, WaitMode::Uninterruptible);
-        let asker = ASKER.swap(0, Ordering::SeqCst);
-        if asker == 0 {
-            continue;
-        }
-        let insist = INSIST.swap(false, Ordering::SeqCst);
+        let _ = park::wait(&WAKE, || REQUESTS.lock().waiting(), None, WaitMode::Uninterruptible);
+        let Some(request) = REQUESTS.lock().take() else { continue };
         if let Some(freed) = freed() {
-            oom_score::turn(&mut Turn { asker: ProcessId::new(asker), freed }, insist);
+            oom_score::turn(&mut Turn { asker: ProcessId::new(request.asker), freed }, request.insist);
         }
         if let Some(turns) = TURNS.get() {
-            turns.advance();
+            turns[request.number as usize % 2].advance();
         }
     }
 }
@@ -150,8 +161,8 @@ impl oom_score::Turn for Turn {
         true
     }
 
-    fn headroom(&mut self) -> u64 {
-        super::frame_allocator::fault_ahead_headroom()
+    fn endings(&mut self) -> u64 {
+        endings()
     }
 
     fn is_coming(&mut self) -> bool {

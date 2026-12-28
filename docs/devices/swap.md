@@ -90,12 +90,14 @@ its memory back, or after five seconds. A system call that finds no memory fails
 with ENOMEM and ends no process.
 
 A turn of `oomd` ends no process while a frame is free. A fault can need more than
-one, for a page table, for example, and then asks again. For its sixteenth turn, 1 MiB
-has to be free above the zones' low watermarks, or a process is ended.
+one, for a page table, for example, and then asks again. In the last four of its 16
+turns it insists, and a process is ended however much is free. Only if one that was
+ended has given its memory back since the fault last tried does it try again first.
 
-A fault that got no memory after 16 turns of `oomd` ends its own program with
-SIGKILL, for example when every process is exempt. The first process waits on
-instead, since the system ends with it. A login shell has no exemption, as on Linux:
+A fault that got no memory after these turns ends its own program with
+SIGKILL, for example when every process is exempt. The first process goes on to
+insist instead, since the system ends with it. When nobody is left to end, each turn
+waits up to 200 ms for memory. A login shell has no exemption, as on Linux:
 when it has the most points, it is ended, and the programs in the foreground of its
 terminal get SIGHUP.
 

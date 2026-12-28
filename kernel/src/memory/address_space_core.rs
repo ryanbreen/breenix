@@ -393,13 +393,16 @@ pub trait FaultEnv {
     /// checks it: read after a wait that ended by a wake or an advance, which
     /// can win the park word ahead of the kill.
     fn kill_pending(&self) -> bool;
+    /// How many processes that were ended for their memory have given it back.
+    fn endings(&self) -> u64;
     /// Reclaim has not helped: ask for a process to be ended for its memory.
     /// The progress moves once it has given that up, or when memory came free
     /// without that. The process can be the faulting one, which then has a kill
     /// pending. `insist` is for a fault that has asked so often that memory which
-    /// comes free goes to others, or is less than it needs. None when nobody can
-    /// end one.
-    fn end_a_process(&self, insist: bool) -> Option<(&Progress, u64)>;
+    /// comes free goes to others, or is less than it needs: `endings` from before
+    /// its last lookup, as one that ended since can be enough. None when nobody
+    /// can end one.
+    fn end_a_process(&self, insist: Option<u64>) -> Option<(&Progress, u64)>;
     /// Give others the CPU for a moment, without memory for a wait.
     fn pause(&self);
     /// Whether the system ends with the faulting process, as it does with the
@@ -410,8 +413,10 @@ pub trait FaultEnv {
 /// How many times a fault waits for reclaim before it has a process ended.
 pub const FAULT_MEMORY_WAITS: u32 = 4;
 /// How often it does that before it fails as out of memory. A user access of a
-/// vital process (`FaultEnv::is_vital`) starts to count again then.
+/// vital process (`FaultEnv::is_vital`) goes on instead, and insists each time.
 pub const FAULT_ENDS: u32 = 16;
+/// How many of these times, the last ones, it insists.
+pub const FAULT_INSISTS: u32 = 4;
 
 /// The waits of one resolution. Its lookups, and the work they leave
 /// (`resolve_fault_then`), share them, so `FAULT_MEMORY_WAITS` bounds the whole.
@@ -420,6 +425,8 @@ struct FaultWaits {
     restarts: u32,
     memory: u32,
     ends: u32,
+    /// `FaultEnv::endings` from before the last lookup.
+    endings: u64,
 }
 
 impl FaultWaits {
@@ -445,17 +452,15 @@ impl FaultWaits {
         if env.kill_pending() {
             return Some(Resolution::Killed);
         }
-        if self.ends == FAULT_ENDS {
-            // A kernel copy fails without ending its process, and its system
-            // call can hold what another one needs in order to exit.
-            if !(from_user && env.is_vital()) {
-                return Some(Resolution::OutOfMemory);
-            }
-            self.ends = 0;
+        // A kernel copy fails without ending its process, and its system call can
+        // hold what another one needs in order to exit.
+        if self.ends == FAULT_ENDS && !(from_user && env.is_vital()) {
+            return Some(Resolution::OutOfMemory);
         }
-        self.ends += 1;
+        self.ends = FAULT_ENDS.min(self.ends + 1);
         self.memory = 0;
-        let Some((turn, seen)) = env.end_a_process(self.ends == FAULT_ENDS) else {
+        let insist = (self.ends > FAULT_ENDS - FAULT_INSISTS).then_some(self.endings);
+        let Some((turn, seen)) = env.end_a_process(insist) else {
             return Some(Resolution::OutOfMemory);
         };
         let end = loop {
@@ -480,6 +485,7 @@ impl FaultWaits {
             ProgressEnd::Advanced | ProgressEnd::Woken => {
                 self.restarts += 1;
                 env.restarted(self.restarts);
+                self.endings = env.endings();
                 None
             }
             ProgressEnd::Killed => Some(Resolution::Killed),
