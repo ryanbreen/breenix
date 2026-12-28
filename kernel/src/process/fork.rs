@@ -179,8 +179,12 @@ pub fn setup_cow_pages_with_vmas(
 ) -> Result<usize, &'static str> {
     let mut pages_shared = 0;
     parent_page_table.share_user_leaves(|virt_addr, phys_addr, flags| {
-        // Only process user-accessible pages
-        if !flags.contains(PageTableFlags::USER_ACCESSIBLE) {
+        // A page protected against all access (PROT_NONE) has no user access
+        // and is the process's all the same: the child gets its contents
+        // (fork(2)). Its custody record tells it from a kernel page.
+        if !flags.contains(PageTableFlags::USER_ACCESSIBLE)
+            && !parent_page_table.has_leaf_record(virt_addr.as_u64())
+        {
             return Ok(None);
         }
 
@@ -206,7 +210,7 @@ pub fn setup_cow_pages_with_vmas(
         // Both parent and child write to the SAME physical frame — no CoW.
         if is_in_shared_vma(virt_addr, vmas) {
             child_page_table
-                .map_page(page, frame, flags)
+                .map_page_as(page, frame, flags, true)
                 .map_err(|_| "Failed to share MAP_SHARED page")?;
             pages_shared += 1;
             return Ok(None);
@@ -218,16 +222,17 @@ pub fn setup_cow_pages_with_vmas(
             // descriptor and flushes the parent's translations of it.
             let cow_flags = make_cow_flags(flags);
             child_page_table
-                .map_page(page, frame, cow_flags)
+                .map_page_as(page, frame, cow_flags, true)
                 .map_err(|_| "Failed to map CoW page in child")?;
             pages_shared += 1;
             return Ok(Some(cow_flags));
         }
 
-        // Read-only page (e.g., code) - share directly without CoW flag.
+        // Read-only page (e.g., code) or one without access - share directly
+        // without CoW flag.
         // mprotect(2) copies one before it may be written (`unshare_page`).
         child_page_table
-            .map_page(page, frame, flags)
+            .map_page_as(page, frame, flags, true)
             .map_err(|_| "Failed to share read-only page")?;
         pages_shared += 1;
         Ok(None)
