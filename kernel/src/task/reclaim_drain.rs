@@ -5,11 +5,28 @@ use super::{
     next_reclaim_pass_id, reclaim_deferred_process_resources_for_pass, reclaim_preempt_disable,
     reclaim_preempt_enable, RECLAIM_DRAIN_ACTIVE, RECLAIM_PASS_ID,
 };
-use core::sync::atomic::Ordering;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 #[cfg(target_arch = "x86_64")]
 #[path = "idle_reclaim.rs"]
 mod idle_reclaim;
+
+/// Whether a close left work for the next pass, besides receipts.
+static RELEASE_DEFERRED: AtomicBool = AtomicBool::new(false);
+
+/// A close that may not finish where it was made has queued the rest: a socket's
+/// release, the wakes of a UFS mount or an flock, or a namespace's end. Wakes the
+/// reclaim daemon, for a machine with no idle CPU to make the pass. The caller may
+/// hold any lock, or be an interrupt handler.
+pub(crate) fn release_deferred() {
+    RELEASE_DEFERRED.store(true, Ordering::SeqCst);
+    super::wake_idle_reclaim_daemon();
+}
+
+/// Whether `release_deferred` was called since the last pass began.
+pub(super) fn release_waits() -> bool {
+    RELEASE_DEFERRED.load(Ordering::SeqCst)
+}
 
 /// An idle CPU's drain (DEV-359(3)(b)): bounded passes, one after another,
 /// until a pass makes no progress or `work_waiting` reports work for this
@@ -75,7 +92,8 @@ pub fn reclaim_deferred_process_resources() -> bool {
 
     // Keep deferred socket, UFS and flock releases inside the
     // existing preemption/ownership bracket, after PM and scheduler-scope
-    // refusal.
+    // refusal. The mark goes first: a close from here on makes another pass.
+    RELEASE_DEFERRED.store(false, Ordering::SeqCst);
     crate::socket::object::drain_release_queue();
     crate::fs::ufs::wake_deferred();
     crate::fs::flock::wake_deferred();

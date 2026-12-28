@@ -23,7 +23,7 @@ pub trait IpcFile: Send + Sync + core::fmt::Debug {
         0
     }
     /// The queue woken when `poll_events` may have changed, for poll, select and epoll to
-    /// sleep on; None makes them rescan the descriptor every millisecond.
+    /// sleep on; None says that it never changes.
     fn poll_queue(&self) -> Option<alloc::sync::Arc<crate::task::waitqueue::WaitQueue>> {
         None
     }

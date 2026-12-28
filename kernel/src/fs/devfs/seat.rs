@@ -127,6 +127,11 @@ fn reassign(uid: u32, gid: u32, mode: u32) {
     crate::window::ops::seat_revoked();
     revoke_display();
     crate::input::stream::seat_revoked();
+    // Whoever waits for the host's clipboard finds its port ended.
+    #[cfg(target_arch = "aarch64")]
+    if let Some(waits) = crate::drivers::virtio::serial_mmio::wake() {
+        waits.notify_all();
+    }
     // `crate::sound` asks each voice's admission before every period it mixes.
 }
 

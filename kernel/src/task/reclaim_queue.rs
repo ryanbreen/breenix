@@ -139,6 +139,9 @@ pub(super) fn push_pending_or_abandon(mut reclaim: PendingProcessReclaim, room: 
             true
         }
     });
+    if queued {
+        wake_idle_reclaim_daemon();
+    }
     if !queued {
         let reclaim = reclaim.take().expect("unqueued reclaim retained");
         let pid = reclaim.pid;

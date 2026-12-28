@@ -595,6 +595,16 @@
           "title": "Another user's shmat of a 0600 segment fails with EACCES"
         }
       ]
+    },
+    {
+      "id": "waits",
+      "title": "Waits for a file to be ready",
+      "cases": [
+        {
+          "id": "ready-means-woken",
+          "title": "A thread asleep in poll, select, or epoll returns once a fresh look finds its file ready, whatever changed it"
+        }
+      ]
     }
   ]
 }

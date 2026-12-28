@@ -126,8 +126,7 @@ fn read_kmsg(entry: &FileDescriptor, vectors: &[IoVec], len: usize) -> Result<u6
     use devfs::kmsg;
     let thread = crate::task::scheduler::current_thread_id().ok_or(errno::ESRCH as u64)?;
     let nonblocking = entry.status_flags() & O_NONBLOCK != 0;
-    // Log producers cannot wake a queue from arbitrary contexts.
-    // Use poll's timed, signal-interruptible rescan for this device.
+    // Poll's wait, which a signal ends: a record published wakes it.
     let mut wait = super::multiplex::WaitSet::new(thread);
     wait.watch(entry, crate::ipc::poll::events::POLLIN, None)?;
     // A single record fits in the existing read staging budget.

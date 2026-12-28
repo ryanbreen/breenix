@@ -30,6 +30,8 @@ use breenix_suite::suite::prerequisites;
 use breenix_suite::suite::{case, case_ms_left, category, check, fail, suite, value, wait_for, CaseError, CaseResult, Suite};
 #[cfg(target_arch = "aarch64")]
 use libbreenix::syscall::raw;
+#[path = "suite_ipc_ready.rs"]
+mod ready;
 use std::cell::UnsafeCell;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicI64, AtomicU32, AtomicU64, AtomicU8, Ordering::Relaxed, Ordering::SeqCst};
@@ -3128,6 +3130,9 @@ static SUITE: Suite = suite("ipc", "IPC", &[
         case("shm-rdonly", "A store through a SHM_RDONLY attachment faults", || cleaned(sysv_shm_rdonly)),
         case("shmget-einval", "shmget of an existing key asking for more than the segment's size fails with EINVAL", || cleaned(sysv_shmget_einval)),
         case("shm-perm", "Another user's shmat of a 0600 segment fails with EACCES", || cleaned(sysv_shm_perm)),
+    ]),
+    category("waits", "Waits for a file to be ready", &[
+        case("ready-means-woken", "A thread asleep in poll, select, or epoll returns once a fresh look finds its file ready, whatever changed it", || cleaned(ready::ready_means_woken)),
     ]),
 ]);
 

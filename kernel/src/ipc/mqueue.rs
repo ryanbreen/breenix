@@ -226,6 +226,8 @@ pub struct MessageQueue {
     /// are woken to look.
     senders: WaitQueue,
     receivers: WaitQueue,
+    /// Who polls a descriptor of it.
+    pollers: Arc<WaitQueue>,
 }
 
 fn realtime_ns() -> i64 {
@@ -234,7 +236,9 @@ fn realtime_ns() -> i64 {
 }
 
 impl MessageQueue {
-    fn new(maxmsg: usize, msgsize: usize, mode: u32, uid: u32, gid: u32, charge: (u32, u64)) -> Self {
+    fn new(
+        maxmsg: usize, msgsize: usize, mode: u32, uid: u32, gid: u32, charge: (u32, u64), pollers: Arc<WaitQueue>,
+    ) -> Self {
         Self {
             ino: NEXT_INO.fetch_add(1, Ordering::Relaxed),
             maxmsg,
@@ -256,6 +260,7 @@ impl MessageQueue {
             }),
             senders: WaitQueue::new(),
             receivers: WaitQueue::new(),
+            pollers,
         }
     }
 
@@ -295,7 +300,7 @@ impl MessageQueue {
         self.attr(&inner, flags & status_flags::O_NONBLOCK != 0)
     }
 
-    /// Record that `inner`'s messages changed.
+    /// Record that `inner`'s messages changed, and tell the polls.
     fn changed(&self, inner: &MqInner) {
         // The depth first (`IpcFile::changes`).
         self.depth.store(inner.msgs.len(), Ordering::Release);
@@ -311,6 +316,7 @@ impl MessageQueue {
         self.handovers.store(inner.msgs.handovers(), Ordering::Release);
         self.admissions.store(inner.msgs.admissions(), Ordering::Release);
         self.changed_ns.store(realtime_ns(), Ordering::Relaxed);
+        self.pollers.notify_all_deferred();
     }
 
     /// Queue `msg`, waiting for room (POSIX mq_send, mq_timedsend). The
@@ -539,9 +545,10 @@ fn open(
     let privileged = cred.has(crate::process::capability::SYS_RESOURCE);
     let (maxmsg, msgsize) = store::check_attr(attr.as_ref(), privileged)?;
     let charge = (creator.uid, MessageStore::<Caller>::footprint(maxmsg, msgsize));
+    let pollers = Arc::try_new(WaitQueue::new()).map_err(|_| ENOMEM as u64)?;
     MQ_USAGE.lock().charge(charge.0, charge.1, creator.limit, privileged)?;
     // From here a failure drops the queue, whose Drop releases the charge.
-    let queue = MessageQueue::new(maxmsg, msgsize, mode & 0o777 & !cred.umask, cred.euid, cred.egid, charge);
+    let queue = MessageQueue::new(maxmsg, msgsize, mode & 0o777 & !cred.umask, cred.euid, cred.egid, charge, pollers);
     let queue = Arc::try_new(queue).map_err(|_| ENOMEM as u64)?;
     let entry = descriptor(queue.clone())?;
     names.insert(name, queue).map_err(|(errno, _)| errno)?;
@@ -679,6 +686,10 @@ impl IpcFile for MqFile {
             events |= POLLOUT | POLLWRNORM;
         }
         events
+    }
+
+    fn poll_queue(&self) -> Option<Arc<WaitQueue>> {
+        Some(self.0.pollers.clone())
     }
 
     fn changes(&self) -> Option<(u64, u64)> {

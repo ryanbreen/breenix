@@ -1,6 +1,7 @@
 //! Interruptible IPC waits. Callers retry their operation after `Woken`.
 use crate::syscall::{errno, userptr::copy_from_user};
-use crate::task::{thread::ThreadState, waitqueue::WaitQueue};
+use crate::syscall::sleep::WallClockWait;
+use crate::task::{thread::ThreadState, waitqueue::{PrepareOutcome, WaitQueue}};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IpcDeadline {
@@ -96,12 +97,8 @@ impl IpcDeadline {
         match *self {
             Self::Never => None,
             Self::Monotonic(at) => Some(at),
-            Self::Realtime(at) => {
-                // Recheck the wall clock after a bounded sleep: clock_settime
-                // can move a realtime deadline while the scheduler uses monotonic time.
-                let remaining = at.saturating_sub(realtime_ns()).min(10_000_000);
-                Some(monotonic_ns().saturating_add(remaining))
-            }
+            // For the clock as it goes now. A set of it wakes the waiter.
+            Self::Realtime(at) => Some(crate::time::wall_sample().wake_ns(i128::from(at))),
         }
     }
 }
@@ -110,10 +107,11 @@ impl IpcDeadline {
 /// lock. Producers release their object lock before waking this queue.
 /// Syscall entry already disables preemption; wait_prepared restores that
 /// invariant after sleeping. No caller guard may survive entry here; the caller retries after a wake,
-/// including a realtime recheck, and checks timeout validity only if blocked.
+/// including a set of the wall clock, and checks timeout validity only if blocked.
 pub fn wait_on(q: &WaitQueue, d: &IpcDeadline, cond: impl FnOnce() -> bool) -> WaitEnd {
     let mut expired = false;
     let mut needed = false;
+    let wall_clock = matches!(d, IpcDeadline::Realtime(_)).then(WallClockWait::begin);
     let outcome = q.begin_wait_if(ThreadState::BlockedOnIO, d.wake_ns(), || {
         if !cond() {
             return false;
@@ -122,6 +120,7 @@ pub fn wait_on(q: &WaitQueue, d: &IpcDeadline, cond: impl FnOnce() -> bool) -> W
         expired = d.reached();
         !expired
     });
+    let outcome = if wall_clock.as_ref().is_some_and(WallClockWait::moved) { PrepareOutcome::Mismatch } else { outcome };
     let result = crate::syscall::blocking_io::wait_prepared(q, outcome);
     match result {
         Err(error) => WaitEnd::Interrupted(error as u64),

@@ -41,6 +41,10 @@ pub(super) fn retire_and_wake(number: usize) {
     let at = CLOCK.fetch_add(1, Ordering::SeqCst) + 1;
     VT_REVOKED[number - 1].fetch_max(at, Ordering::SeqCst);
     crate::console::kbd::reset(number);
+    // A write or a read of /dev/tty0 can still be on it.
+    if let Some(tty) = super::driver::vt(number) {
+        tty.end_output();
+    }
     if let Some(input) = crate::ipc::stdin::vt_input(number - 1) {
         input.readers.notify_all_deferred();
     }
@@ -62,7 +66,7 @@ pub fn revoke(terminal: &TtyRef) {
                 stamp.fetch_max(at, Ordering::SeqCst);
                 crate::console::kbd::reset(number);
             }
-            tty.screen_writers.notify_all();
+            tty.end_output();
             match crate::ipc::stdin::vt_input(number - 1) {
                 Some(input) => input.readers.notify_all(),
                 None => crate::ipc::stdin::INPUT_READERS.notify_all(),

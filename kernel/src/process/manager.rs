@@ -2501,6 +2501,8 @@ impl ProcessManager {
         if evicted.is_some() {
             crate::trace_count!(crate::tracing::providers::teardown::TOMBSTONE_JOIN_REAP_SECOND);
         }
+        // Here, so that no path that reaps, an adopter's included, can leave it out.
+        crate::syscall::pidfd::ended_or_reaped();
         ReapOutcome::Claimed(evicted)
     }
 

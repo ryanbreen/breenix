@@ -49,15 +49,17 @@ const TARGET_TIMER_HZ: u64 = 1000;
 /// Set during init() and used by the interrupt handler for consistent timing
 pub static TICKS_PER_INTERRUPT: AtomicU64 = AtomicU64::new(DEFAULT_TICKS_PER_INTERRUPT);
 
-/// `CPU_LAST_TICK` and `CPU_FIRST_TICK` before a CPU's first timer interrupt.
+/// `CPU_LAST_TICK` before a CPU's first timer interrupt, and `CPU_FIRST_TICK`
+/// before its timer starts.
 const NO_TICK_YET: u64 = u64::MAX;
 
 /// Each CPU's global tick at its previous timer interrupt.
 static CPU_LAST_TICK: [AtomicU64; crate::arch_impl::aarch64::constants::MAX_CPUS] =
     [const { AtomicU64::new(NO_TICK_YET) }; crate::arch_impl::aarch64::constants::MAX_CPUS];
 
-/// Each CPU's global tick at its first timer interrupt, which its count in
-/// /proc/breenix/stat starts at.
+/// The global tick at which each CPU's timer started, or at its first timer
+/// interrupt on CPU 0, which its count in /proc/breenix/stat starts at. A CPU
+/// may sleep before that interrupt, and its idle time counts the sleep.
 static CPU_FIRST_TICK: [AtomicU64; crate::arch_impl::aarch64::constants::MAX_CPUS] =
     [const { AtomicU64::new(NO_TICK_YET) }; crate::arch_impl::aarch64::constants::MAX_CPUS];
 
@@ -113,7 +115,7 @@ pub fn note_cpu_idle_change(cpu: usize, idle: bool) {
     }
 }
 
-/// Ticks since `cpu`'s first timer interrupt.
+/// Ticks since `cpu`'s timer started (`CPU_FIRST_TICK`).
 pub fn cpu_elapsed_ticks(cpu: usize) -> u64 {
     match CPU_FIRST_TICK.get(cpu).map(|first| first.load(Ordering::Relaxed)) {
         None | Some(NO_TICK_YET) => 0,
@@ -658,8 +660,9 @@ pub fn arm_idle_wait(from: u64, ns: u64, ahead: impl FnOnce(u64, u64) -> u64) ->
         super::irq_mask_account::disarmed();
     } else {
         let armed = ahead(due, TICKS_PER_INTERRUPT.load(Ordering::Relaxed));
-        set_virtual_compare(from.saturating_add(armed));
-        super::irq_mask_account::armed(armed);
+        let compare = from.saturating_add(armed);
+        set_virtual_compare(compare);
+        super::irq_mask_account::armed_at(compare);
     }
     due
 }
@@ -903,7 +906,7 @@ pub extern "C" fn timer_interrupt_handler(frame: *const Aarch64ExceptionFrame) {
     let elapsed_ticks = if cpu_id < crate::arch_impl::aarch64::constants::MAX_CPUS {
         let last = CPU_LAST_TICK[cpu_id].swap(tick, Ordering::Relaxed);
         if last == NO_TICK_YET {
-            CPU_FIRST_TICK[cpu_id].store(tick, Ordering::Relaxed);
+            CPU_FIRST_TICK[cpu_id].fetch_min(tick, Ordering::Relaxed);
         }
         if scheduler::is_cpu_idle(cpu_id) {
             credit_idle(cpu_id, tick, true);
@@ -1436,6 +1439,10 @@ pub fn init_secondary() {
 
     super::timer::grant_el0_virtual_counter();
     prepare_first_arm();
+    let cpu = crate::arch_impl::aarch64::percpu::Aarch64PerCpu::cpu_id() as usize;
+    if let Some(first) = CPU_FIRST_TICK.get(cpu) {
+        first.fetch_min(tick_now(), Ordering::Relaxed);
+    }
     let ticks = TICKS_PER_INTERRUPT.load(Ordering::Acquire);
     if crate::platform_config::is_vmware() {
         arm_both_timers(fine_interval(ticks, false));

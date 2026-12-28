@@ -399,8 +399,13 @@ On a pseudo-terminal or any other device they fail with ENOTTY. "The descriptor'
 - **`VT_DISALLOCATE`** leaves open, foreground, session-owned and switching terminals alone.
   The selected log terminal is also busy, including when the argument is 0. Naming a busy
   terminal fails with EBUSY. Freeing a spare revokes it before reuse and wakes its
-  readers. A blocked `/dev/tty0` read stays bound to the original terminal and
-  returns EOF on revocation, even after the foreground changes.
+  readers and writers. A blocked `/dev/tty0` read or write stays bound to the original
+  terminal, even after the foreground changes. On revocation the read returns EOF, and
+  the write fails with EIO. Freeing a login terminal resumes output that `TCXONC` stopped,
+  as `vhangup` does. Echo that stopped output held back is discarded, so the next session does not see it.
+- **Stopped output.** While `TCXONC` or `^S` stops a terminal's output, a write waits, or fails with
+  EAGAIN with `O_NONBLOCK`, and poll(2) does not report the terminal as writable. A signal ends a write that
+  has put nothing out yet.
 - **Rights fixture.** The Breenix `text/spare-revoke` case queues one descriptor
   over a local stream socket. Its native message has a null address and
   address length 0 (u32), a pointer to one byte vector (base and native length)

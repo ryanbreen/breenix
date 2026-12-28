@@ -12,7 +12,8 @@ pub use pair::PtyPair;
 use crate::ipc::fd::{FdKind, FileDescriptor};
 use crate::syscall::errno::{EACCES, EIO, ENOENT, ENOMEM, ENOSPC, ESRCH};
 use crate::syscall::SyscallResult;
-use crate::task::completion::Completion;
+use crate::task::park::{self, WaitMode};
+use crate::task::waitqueue::WaitQueue;
 use core::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use alloc::sync::Arc;
 use spin::Mutex;
@@ -129,7 +130,7 @@ pub fn close_master_ref(pair: &Arc<PtyPair>) {
         if HANGUP_DAEMON_STATE.load(Ordering::Acquire) == DAEMON_RUNNING {
             PENDING_HANGUPS[pair.pty_num as usize / 64]
                 .fetch_or(1 << (pair.pty_num % 64), Ordering::SeqCst);
-            HANGUP_KICK.complete(1);
+            HANGUP_WORK.try_notify_from_irq(1);
         } else {
             // Only a pair the kernel allocated for itself, never a master
             // descriptor (open_master refuses without the thread), gets here.
@@ -225,16 +226,14 @@ pub fn reopen_slave(pair: &Arc<PtyPair>) -> Result<(), i32> {
 static PENDING_HANGUPS: [AtomicU64; (MAX_PTYS as usize).div_ceil(64)] =
     [const { AtomicU64::new(0) }; (MAX_PTYS as usize).div_ceil(64)];
 
-/// Wakes the hangup thread; completed lock-free from any context.
-static HANGUP_KICK: Completion = Completion::new();
+/// Where the hangup thread sleeps. A closer sets its pair's bit and then wakes
+/// it, without waiting for a lock.
+static HANGUP_WORK: WaitQueue = WaitQueue::new();
 
 const DAEMON_STOPPED: u8 = 0;
 const DAEMON_STARTING: u8 = 1;
 const DAEMON_RUNNING: u8 = 2;
 static HANGUP_DAEMON_STATE: AtomicU8 = AtomicU8::new(DAEMON_STOPPED);
-
-/// How long the idle hangup thread sleeps before looking again unprompted.
-const HANGUP_DAEMON_IDLE_NS: u64 = 10_000_000_000;
 
 /// Start the hangup thread at boot, once kernel threads can be made. It lives
 /// for the rest of the boot; the first master starts it only if this failed.
@@ -278,8 +277,13 @@ pub fn ensure_hangup_daemon() -> Result<(), i32> {
 
 /// Runs the hangups `close_master_ref` could not run itself.
 fn hangup_daemon() {
+    HANGUP_WORK.try_reserve_waiters(1);
     loop {
-        HANGUP_KICK.reset();
+        // The bits are checked under the queue's lock before the sleep, so one
+        // set before the wake is seen there, and one set later finds this
+        // thread asleep.
+        let asked = || PENDING_HANGUPS.iter().any(|pending| pending.load(Ordering::SeqCst) != 0);
+        let _ = park::wait(&HANGUP_WORK, asked, None, WaitMode::Uninterruptible);
         for (word, pending) in PENDING_HANGUPS.iter().enumerate() {
             let mut bits = pending.swap(0, Ordering::SeqCst);
             while bits != 0 {
@@ -290,17 +294,6 @@ fn hangup_daemon() {
                 }
             }
         }
-        if PENDING_HANGUPS.iter().any(|pending| pending.load(Ordering::SeqCst) != 0) {
-            continue;
-        }
-        // A braked level, depth and baseline together, selects the
-        // completion's sleeping wait, as in a syscall (park::Braked). A bare
-        // preemption_hold() is a held level at baseline 0, and the wait would
-        // spin this CPU for the whole timeout.
-        let braked = crate::task::park::Braked::new();
-        // Not the uninterruptible wait, which counts as disk sleep and so as load.
-        let _ = HANGUP_KICK.wait_timeout(1, HANGUP_DAEMON_IDLE_NS);
-        drop(braked);
     }
 }
 

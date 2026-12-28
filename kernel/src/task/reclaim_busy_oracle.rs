@@ -36,9 +36,9 @@
 //!
 //! # The timing estimate
 //!
-//! The daemon sleeps `RECLAIM_DAEMON_IDLE_NS` (100 ms) while both reclaim
-//! queues are empty and `RECLAIM_DAEMON_RETRY_NS` (10 ms) while a receipt
-//! waits. `mechanism_ms` adds those sleeps and two dispatch estimates of one
+//! A receipt queued while both reclaim queues are empty wakes the daemon, which
+//! makes its first pass `RECLAIM_DAEMON_IDLE_NS` (100 ms) later, and one each
+//! `RECLAIM_DAEMON_RETRY_NS` (10 ms) while a receipt waits. `mechanism_ms` adds those sleeps and two dispatch estimates of one
 //! quantum plus a tick. Timer wakes are promoted only when promotion is open;
 //! otherwise runnable peers ahead of the daemon can add dispatch delay. This
 //! estimate is not a worst-case bound. `BOUND_MS` is the measured gate limit,
