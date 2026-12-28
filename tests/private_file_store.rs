@@ -8,9 +8,16 @@
 //! (`resolve_cow_write`), which copies and replaces a valid entry.
 #[path = "../kernel/src/memory/private_store.rs"]
 mod private_store;
+/// The order in which that fault takes its frames, run below over a memory of
+/// a few frames.
+#[path = "../kernel/src/memory/fault_frames.rs"]
+mod fault_frames;
 
+use fault_frames::{gather, CachePageState, FaultFrames};
 use private_store::{copies_at_once, map_absent, AbsentTable};
+use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 const PAGE: u64 = 4096;
 const BASE: u64 = 0x40_0000_0000;
@@ -306,6 +313,308 @@ fn a_refused_install_fails_the_fault_and_keeps_no_copy() {
     space.assert_cache_untouched();
 }
 
+/// What a file's cache has for the one page that the tests of `gather` fault on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Cached {
+    PastEof,
+    Absent,
+    Hole,
+    Resident,
+}
+
+/// A few frames, and one file page that can be the only one reclaim may take.
+struct Memory {
+    free: u32,
+    page: Cached,
+    /// The pages a fill reads at once, that one among them (`fault_cluster`).
+    cluster: u32,
+    /// A binding that is not a running image's covers the pages, so reclaim
+    /// takes none of them (`MapInner::kept`).
+    bound: bool,
+    /// References to the page from faults and from page tables.
+    held: u32,
+    mapped: u32,
+    locked: bool,
+    hole_claimed: bool,
+    fills: u32,
+    /// Set when a refusal comes just as a write takes the last frame for the Hole.
+    write_at_refusal: bool,
+    /// Set when the allocator has the Hole's frame and refuses its tree node,
+    /// just as a cut of the file leaves the cache a spare one.
+    node_at_refusal: bool,
+}
+
+type Shared = Rc<RefCell<Memory>>;
+
+fn memory(free: u32, page: Cached) -> Shared {
+    Rc::new(RefCell::new(Memory {
+        free, page, cluster: 1, bound: false, held: 0, mapped: 0, locked: false, hole_claimed: false, fills: 0,
+        write_at_refusal: false, node_at_refusal: false,
+    }))
+}
+
+impl Memory {
+    /// A frame from the free ones, or from the cache page if reclaim may have it.
+    fn allocate(&mut self) -> bool {
+        assert!(!self.locked, "a frame was asked for under the cache's lock");
+        if self.free > 0 {
+            self.free -= 1;
+            return true;
+        }
+        let taken = self.page == Cached::Resident && !self.bound && self.held == 0 && self.mapped == 0;
+        if taken {
+            self.page = Cached::Absent;
+        }
+        taken
+    }
+
+    /// `fill_for_fault`: frames for the whole cluster before a page is read,
+    /// or, when they are refused, for the faulting page alone.
+    fn fill(&mut self) -> bool {
+        if self.free >= self.cluster {
+            self.free -= self.cluster;
+        } else if !self.allocate() {
+            return false;
+        }
+        self.page = Cached::Resident;
+        self.fills += 1;
+        true
+    }
+}
+
+struct CacheLock(Shared);
+
+impl Drop for CacheLock {
+    fn drop(&mut self) {
+        self.0.borrow_mut().locked = false;
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum End {
+    Again,
+    Fill,
+    Bus,
+    OutOfMemory,
+}
+
+/// How a fault ended: with its page mapped, or as `gather` said.
+#[derive(Debug, PartialEq, Eq)]
+enum Faulted {
+    Mapped { copy: bool },
+    Ended(End),
+}
+
+/// One process's fault. `tables` outlives it, as page tables do.
+struct Taking<'a> {
+    memory: Shared,
+    tables: &'a mut bool,
+    held: bool,
+    claimed: bool,
+    blank: bool,
+    copy: bool,
+    /// Runs once this fault has taken a Hole's frame, before it has the lock again.
+    with_blank: Option<&'a mut dyn FnMut()>,
+}
+
+impl Drop for Taking<'_> {
+    fn drop(&mut self) {
+        let mut memory = self.memory.borrow_mut();
+        memory.free += u32::from(self.blank) + u32::from(self.copy);
+        memory.held -= u32::from(self.held);
+        if self.claimed {
+            memory.hole_claimed = false;
+        }
+    }
+}
+
+impl FaultFrames for Taking<'_> {
+    type Cache = CacheLock;
+    type End = End;
+
+    fn lock_cache(&mut self) -> Option<CacheLock> {
+        assert!(!std::mem::replace(&mut self.memory.borrow_mut().locked, true));
+        Some(CacheLock(self.memory.clone()))
+    }
+
+    fn look(&mut self, _: &mut CacheLock) -> CachePageState<End> {
+        match self.memory.borrow().page {
+            Cached::PastEof => CachePageState::End(End::Bus),
+            Cached::Absent => CachePageState::Absent,
+            Cached::Hole => CachePageState::Hole,
+            Cached::Resident => CachePageState::Resident,
+        }
+    }
+
+    fn has_tables(&mut self) -> bool {
+        *self.tables
+    }
+
+    fn has_blank(&self) -> bool {
+        self.blank
+    }
+
+    fn leave_fill(&mut self, _: &CacheLock) -> End {
+        End::Fill
+    }
+
+    fn hold(&mut self, _: &CacheLock) {
+        if !std::mem::replace(&mut self.held, true) {
+            self.memory.borrow_mut().held += 1;
+        }
+    }
+
+    fn claim_hole(&mut self, _: &CacheLock) -> bool {
+        if !self.claimed {
+            self.claimed = !std::mem::replace(&mut self.memory.borrow_mut().hole_claimed, true);
+        }
+        self.claimed
+    }
+
+    fn take_tables(&mut self) -> bool {
+        *self.tables = self.memory.borrow_mut().allocate();
+        *self.tables
+    }
+
+    fn take_blank(&mut self) -> bool {
+        self.blank = self.memory.borrow_mut().allocate();
+        if !self.blank && self.memory.borrow().write_at_refusal {
+            self.memory.borrow_mut().page = Cached::Resident;
+        }
+        if let Some(other) = self.with_blank.take().filter(|_| self.blank) {
+            other();
+        }
+        self.blank && !std::mem::take(&mut self.memory.borrow_mut().node_at_refusal)
+    }
+
+    fn take_copy(&mut self) {
+        self.copy = self.memory.borrow_mut().allocate();
+    }
+
+    fn again(&self) -> End {
+        End::Again
+    }
+
+    fn out_of_memory(&self) -> End {
+        End::OutOfMemory
+    }
+}
+
+/// One fault, as `resolve_file_page` and then `mapping_fault` run it: `gather`,
+/// then the mapping under the lock, or the fill with no lock and no frame.
+fn fault_once<'a>(memory: &Shared, tables: &'a mut bool, store: bool, with_blank: Option<&'a mut dyn FnMut()>) -> Faulted {
+    let mut taking =
+        Taking { memory: memory.clone(), tables, held: false, claimed: false, blank: false, copy: false, with_blank };
+    let end = match gather(&mut taking, store) {
+        Ok(_lock) => {
+            let mut memory = memory.borrow_mut();
+            if memory.page == Cached::Hole {
+                assert!(std::mem::take(&mut taking.blank), "a Hole was mapped without a frame");
+                memory.page = Cached::Resident;
+            }
+            assert_eq!(memory.page, Cached::Resident);
+            let copy = std::mem::take(&mut taking.copy);
+            memory.mapped += u32::from(!copy);
+            return Faulted::Mapped { copy };
+        }
+        Err(end) => end,
+    };
+    drop(taking);
+    if end == End::Fill {
+        if !memory.borrow_mut().fill() {
+            return Faulted::Ended(End::OutOfMemory);
+        }
+    }
+    Faulted::Ended(end)
+}
+
+/// The access runs again after each fault that lets it, at most 8 times.
+fn fault_until_mapped(memory: &Shared, tables: &mut bool, store: bool) -> Faulted {
+    for _ in 0..8 {
+        match fault_once(memory, tables, store, None) {
+            Faulted::Ended(End::Again | End::Fill) => {}
+            done => return done,
+        }
+    }
+    panic!("the access faulted 8 times, with {} fills of its page", memory.borrow().fills);
+}
+
+/// The page table takes the last free frame, and the store's own cache page is
+/// all that reclaim could still take. Taken for the copy, it would be filled
+/// and taken again at each try. The store maps it read-only instead.
+#[test]
+fn a_store_does_not_lose_its_page_to_its_own_copy() {
+    for (free, page, fills) in [(1, Cached::Resident, 0), (2, Cached::Absent, 1)] {
+        let memory = memory(free, page);
+        assert_eq!(fault_until_mapped(&memory, &mut false, true), Faulted::Mapped { copy: false });
+        let memory = memory.borrow();
+        assert_eq!((memory.fills, memory.free, memory.held, memory.mapped), (fills, 0, 0, 1));
+    }
+    // The same with the tables there already, and with a frame for the copy.
+    let short = memory(0, Cached::Resident);
+    assert_eq!(fault_until_mapped(&short, &mut true, true), Faulted::Mapped { copy: false });
+    let enough = memory(2, Cached::Resident);
+    assert_eq!(fault_until_mapped(&enough, &mut false, true), Faulted::Mapped { copy: true });
+    assert_eq!((enough.borrow().free, enough.borrow().held), (0, 0));
+}
+
+/// A load faults on the first of two absent pages, with no page table for it
+/// and frames for the table and one page. Reclaim takes no page of the
+/// mapping, so the fill must not have the table's frame for the second page.
+#[test]
+fn a_fill_leaves_the_frame_for_the_page_table() {
+    for (free, left) in [(2, 0), (3, 0), (4, 1)] {
+        let memory = memory(free, Cached::Absent);
+        (memory.borrow_mut().cluster, memory.borrow_mut().bound) = (2, true);
+        assert_eq!(fault_until_mapped(&memory, &mut false, false), Faulted::Mapped { copy: false }, "{free} frames");
+        assert_eq!((memory.borrow().fills, memory.borrow().free), (1, left));
+    }
+    // One frame is too few for the two, and no page is read for nothing.
+    let short = memory(1, Cached::Absent);
+    assert_eq!(fault_until_mapped(&short, &mut false, false), Faulted::Ended(End::OutOfMemory));
+    assert_eq!(short.borrow().fills, 0);
+}
+
+/// Two processes fault on one Hole with one frame left. The second faults
+/// while the first has the frame and not yet the lock: it tries again, and
+/// then maps the page the first one made resident.
+#[test]
+fn the_last_frame_serves_each_fault_on_one_hole() {
+    let memory = memory(1, Cached::Hole);
+    let mut second = None;
+    let mut other = || second = Some(fault_once(&memory, &mut true, false, None));
+    assert_eq!(fault_once(&memory, &mut true, false, Some(&mut other)), Faulted::Mapped { copy: false });
+    assert_eq!(second, Some(Faulted::Ended(End::Again)));
+    assert_eq!(fault_once(&memory, &mut true, false, None), Faulted::Mapped { copy: false });
+    assert_eq!((memory.borrow().free, memory.borrow().mapped), (0, 2));
+}
+
+/// A refusal ends a fault only while its page is still a Hole that it cannot fill.
+#[test]
+fn a_fault_without_a_frame_for_a_hole_looks_at_the_cache_again() {
+    let written = memory(0, Cached::Hole);
+    written.borrow_mut().write_at_refusal = true;
+    assert_eq!(fault_once(&written, &mut true, false, None), Faulted::Mapped { copy: false });
+    let cut = memory(1, Cached::Hole);
+    cut.borrow_mut().node_at_refusal = true;
+    assert_eq!(fault_once(&cut, &mut true, true, None), Faulted::Mapped { copy: false });
+    let empty = memory(0, Cached::Hole);
+    assert_eq!(fault_once(&empty, &mut true, false, None), Faulted::Ended(End::OutOfMemory));
+    assert!(!empty.borrow().hole_claimed, "the Hole stayed claimed");
+}
+
+/// An access past EOF is SIGBUS with no frame free, and takes none when there are some.
+#[test]
+fn an_access_past_eof_takes_no_frame() {
+    for free in [0, 4] {
+        let memory = memory(free, Cached::PastEof);
+        let mut tables = false;
+        assert_eq!(fault_once(&memory, &mut tables, true, None), Faulted::Ended(End::Bus));
+        assert!(!tables, "the access made page tables");
+        assert_eq!(memory.borrow().free, free);
+    }
+}
+
 /// The text of `fn name` in `text`, up to the next top-level item, with its
 /// whitespace removed so a reflow does not move the match.
 fn compact_function(text: &str, name: &str) -> String {
@@ -328,10 +637,12 @@ fn the_kernel_fault_decides_the_copy_from_the_access_and_the_mapping() {
     let file_map = std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
     let resolve = compact_function(&file_map, "resolve_file_page");
     let needs = [
-        // The spare frame, taken before the map lock, for exactly a store
-        // to a private writable mapping.
-        "letspare=SpareFrame(super::private_store::copies_at_once(vma.flags.contains(MmapFlags::SHARED),\
-         vma.prot.contains(Protection::WRITE),access==Access::Write,).then(super::anon_map::user_frame).flatten(),);",
+        // The spare frame, which `gather` takes for exactly a store to a
+        // private writable mapping.
+        "letcopy=super::private_store::copies_at_once(vma.flags.contains(MmapFlags::SHARED),\
+         vma.prot.contains(Protection::WRITE),access==Access::Write,);",
+        "super::fault_frames::gather(&mutframes,copy)",
+        "mutblank,spare,..}=frames;",
         // Under the map lock, the binding's own record and the access.
         "letprot=rec.prot;letshared=rec.shared;",
         "letwritable=prot.contains(Protection::WRITE);letstore=access==Access::Write;",
@@ -342,7 +653,7 @@ fn the_kernel_fault_decides_the_copy_from_the_access_and_the_mapping() {
         assert!(resolve.contains(need), "resolve_file_page lacks `{need}`");
     }
     assert_eq!(resolve.matches("map_absent(").count(), 1, "resolve_file_page calls map_absent more than once");
-    for name in ["shared", "writable", "store", "spare", "prot"] {
+    for name in ["shared", "writable", "store", "copy", "prot"] {
         assert_eq!(resolve.matches(&format!("let{name}=")).count(), 1, "resolve_file_page binds `{name}` again");
         assert!(!resolve.contains(&format!("letmut{name}=")), "resolve_file_page makes `{name}` mutable");
     }
@@ -352,4 +663,33 @@ fn the_kernel_fault_decides_the_copy_from_the_access_and_the_mapping() {
         .expect("FileFault implements AbsentTable");
     let copy = compact_function(&file_map[table_at..], "copy_resident");
     assert!(copy.contains("letcopy=self.spare.0.take()?;"), "copy_resident does not take the spare frame");
+    let take = compact_function(&file_map, "take_copy");
+    assert!(take.contains("self.spare=SpareFrame(super::anon_map::user_frame());"), "take_copy takes no spare frame");
+}
+
+/// What `FileFrames` must do for the tests above to hold in the kernel: each
+/// frame comes from `gather`, which `resolve_file_page` calls once, and the
+/// held page is a reference that reclaim's `Isolated::free` counts.
+#[test]
+fn the_kernel_fault_takes_its_frames_through_gather() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("kernel/src/memory/file_map.rs");
+    let file_map = std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+    let resolve = compact_function(&file_map, "resolve_file_page");
+    assert_eq!(resolve.matches("super::fault_frames::gather(&mutframes,copy)").count(), 1, "resolve_file_page does not call gather once");
+    for other in ["try_lock()", ".lock()", "allocate()", "user_frame", "prepare_user_range"] {
+        assert!(!resolve.contains(other), "resolve_file_page has `{other}` beside gather");
+    }
+    let filled = resolve.find("inner.fill_hole(index,&mutblank);").expect("the fault uses the frame it took for a Hole");
+    assert!(filled < resolve.find("inner.fault_frame(index)").expect("the fault finds its cache frame"));
+    let frames = &file_map[file_map.find("FaultFrames for FileFrames").expect("FileFrames implements FaultFrames")..];
+    // A fill is left where `gather` asks for one, and `look` leaves none.
+    assert!(compact_function(frames, "look").split("fnhas_tables(").next().unwrap().contains("ifself.fill.is_some()&&inner.absent(index){returnAbsent;}"));
+    assert_eq!(compact_function(frames, "look").matches("FaultFill{").count(), 1, "a fill is left outside leave_fill");
+    assert!(compact_function(frames, "hold").contains("self.held=self.resident.and_then(|frame|CachePage::retain(frame).ok());"));
+    assert!(compact_function(&file_map, "free").contains("letunreferenced=frame_refs(frame)==2;"), "reclaim no longer counts references");
+    // What a fault did not use is free before another can claim the Hole.
+    let fields = &file_map[file_map.find("struct FileFrames").expect("struct FileFrames")..];
+    let field = |name: &str| fields.find(name).unwrap_or_else(|| panic!("FileFrames lacks `{name}`"));
+    assert!(field("    blank: Blank,") < field("    hole: Option<HoleClaim"));
+    assert!(field("    spare: SpareFrame,") < field("    hole: Option<HoleClaim"));
 }

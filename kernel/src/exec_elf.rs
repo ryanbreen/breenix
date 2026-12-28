@@ -121,6 +121,17 @@ const PF_X: u32 = 1;
 const PF_W: u32 = 2;
 const PAGE_MASK: u64 = PAGE as u64 - 1;
 
+/// An image whose loads map at most this many whole file pages has them all
+/// read and mapped before it starts. An entry made then costs a small part of
+/// a fault, and a program of this size touches much of itself. (The
+/// measurements behind both numbers: docs/plans/e3-page-cache.md 22, E3-12.)
+const WHOLE_PAGES: u64 = 256;
+/// What a larger image has mapped before it starts: the aligned block of this
+/// many pages around its entry point, and each writable load of at most as
+/// many. Its other pages come with their first faults
+/// (docs/plans/e3-page-cache.md 10.2).
+const START_PAGES: u64 = 16;
+
 /// The mmap protection bits (PROT_READ 1, PROT_WRITE 2, PROT_EXEC 4) of ELF
 /// segment flags (PF_X 1, PF_W 2, PF_R 4): PF_R and PF_X occupy the opposite
 /// bits from PROT_READ and PROT_EXEC, and PF_W and PROT_WRITE both bit 1.
@@ -158,8 +169,10 @@ pub(crate) trait ImageTarget {
     /// Read file pages `[first, first + count)` into the cache, held until
     /// the load ends.
     fn populate(&mut self, first: u64, count: u64) -> Result<(), Errno>;
-    /// Map `[start, end)` from cached file page `pgoff` on with ELF `flags`.
-    fn map_file(&mut self, start: u64, end: u64, pgoff: u64, flags: u32) -> Result<(), Errno>;
+    /// Map `[start, end)` from file page `pgoff` on with ELF `flags`. The
+    /// pages of `now`, a part of it that `populate` holds, get their entries
+    /// here, and the others at their first faults.
+    fn map_file(&mut self, start: u64, end: u64, pgoff: u64, flags: u32, now: Range<u64>) -> Result<(), Errno>;
     /// Copy the first `len` bytes of cached file page `index` to `dst`.
     fn copy_file(&mut self, index: u64, dst: *mut u8, len: usize) -> Result<(), Errno>;
     /// Make `[start, end)` anonymous memory with ELF `flags`, its pages
@@ -587,6 +600,9 @@ impl Headers {
     /// Load the PT_LOADs, moved by `bias` beyond the program's own, into
     /// `target`: through the image's file cache when the target has it and
     /// the plan allows (E3-3), else by copying its pages (`load_segments`).
+    /// Of a large image the cache is asked only for what the start needs
+    /// (`WHOLE_PAGES`, `START_PAGES`), so an exec takes as long for a large
+    /// file as for a small one.
     /// Returns whether the cache served the image.
     ///
     /// # Safety
@@ -620,14 +636,35 @@ impl Headers {
             }
             return Ok(false);
         };
-        // Populate only the file pages a piece maps or copies, one run per
-        // stretch of adjacent pages, so a gap between two loads is not read.
         let page = PAGE as u64;
+        let entry = self.entry + self.program_bias.unwrap_or(0) + bias;
+        let whole = pieces.iter().map(|piece| match *piece {
+            Piece::File { start, end, .. } => (end - start) / page,
+            _ => 0,
+        }).sum::<u64>() <= WHOLE_PAGES;
+        // The part of a file piece that has entries before the program runs.
+        let now = |start: u64, end: u64, flags: u32| {
+            if whole || (flags & PF_W != 0 && (end - start) / page <= START_PAGES) {
+                start..end
+            } else if (start..end).contains(&entry) {
+                let block = entry - entry % (START_PAGES * page);
+                block.max(start)..(block + START_PAGES * page).min(end)
+            } else {
+                start..start
+            }
+        };
+        // Populate only the file pages mapped now or copied, one run per
+        // stretch of adjacent pages, so a gap between two loads is not read.
         let mut runs: Vec<(u64, u64)> = Vec::new();
         runs.try_reserve(pieces.len()).map_err(|_| Errno(ENOMEM))?;
         for piece in &pieces {
             match *piece {
-                Piece::File { start, end, pgoff, .. } => runs.push((pgoff, pgoff + (end - start) / page)),
+                Piece::File { start, end, pgoff, flags } => {
+                    let now = now(start, end, flags);
+                    if !now.is_empty() {
+                        runs.push((pgoff + (now.start - start) / page, pgoff + (now.end - start) / page));
+                    }
+                }
                 Piece::Tail { pgoff, .. } => runs.push((pgoff, pgoff + 1)),
                 Piece::Zero { .. } => {}
             }
@@ -649,7 +686,9 @@ impl Headers {
         }
         for piece in pieces {
             match piece {
-                Piece::File { start, end, pgoff, flags } => target.map_file(start, end, pgoff, flags)?,
+                Piece::File { start, end, pgoff, flags } => {
+                    target.map_file(start, end, pgoff, flags, now(start, end, flags))?;
+                }
                 Piece::Tail { address, pgoff, keep, flags } => {
                     let ptr = target.private_page(address, flags)?;
                     target.copy_file(pgoff, ptr, keep)?;
@@ -897,11 +936,11 @@ impl ImageTarget for KernelImage<'_, '_> {
         exec.populate(first, count).map_err(|error| Errno(error.errno()))
     }
 
-    fn map_file(&mut self, start: u64, end: u64, pgoff: u64, flags: u32) -> Result<(), Errno> {
+    fn map_file(&mut self, start: u64, end: u64, pgoff: u64, flags: u32, now: Range<u64>) -> Result<(), Errno> {
         let exec = self.exec.as_ref().ok_or(Errno(ENOEXEC))?;
         self.vmas.try_reserve(1).map_err(|_| Errno(ENOMEM))?;
         let vma = exec
-            .map(self.table, start, end, pgoff, protection(flags))
+            .map(self.table, start, end, pgoff, protection(flags), now)
             .map_err(|_| Errno(ENOMEM))?;
         self.vmas.insert(vma);
         Ok(())
