@@ -60,8 +60,11 @@ use breengel::app::{run, App, AppError, Ui, UiEvent};
 use breengel::tree::Tree;
 use breengel::{buttons, Handled, Surface, Theme};
 use libbreenix::audio::Output;
-use libbreenix::process::{execv, fork, setsid, ForkResult};
-use libbreenix::types::Fd;
+use libbreenix::errno::Errno;
+use libbreenix::error::Error;
+use libbreenix::io::{poll_events, PollFd};
+use libbreenix::process::{execv, fork, pidfd_open, setsid, ForkResult};
+use libbreenix::types::{Fd, OwnedFd, Pid};
 use libbreenix::window::abi::frame_stage;
 use libbreenix::{fs, io, pty, termios};
 use libbui::widget::tab_bar::TabEvent;
@@ -74,18 +77,17 @@ use selection::Selection;
 use session::{Closing, Posix};
 use shortcuts::Action;
 
-/// How often the PTYs are read, since a PTY cannot wake the window: often for a moment after
-/// a key or some output, when more is likely.
-const LIVELY: Duration = Duration::from_millis(1);
-const QUIET: Duration = Duration::from_millis(10);
-const LIVELY_POLLS: u32 = 20;
+/// The least time from one read with output to the next, so that a program which writes little by
+/// little is not drawn at every piece.
+const PACE: Duration = Duration::from_millis(1);
 /// The most a tab reads of its PTY at a time, so a program that goes on writing does not keep
 /// the window from its events.
 const MOST: usize = 64 * 1024;
-/// How often a tab looks at which program its terminal has in front.
-const LOOK: Duration = Duration::from_millis(500);
-/// How long what blinks is there, and how long it is not.
-const BLINK: Duration = Duration::from_millis(500);
+/// How often a tab looks at which program its terminal has in front, how long what blinks is
+/// there, and how long it is not. Everything else waits for a descriptor.
+const BEAT: Duration = Duration::from_millis(500);
+/// The timer for a press held on the scroll bar's track.
+const SCROLL: u64 = 1;
 /// The bell, in Hertz and in milliseconds, and the least time from one to the next, so that a
 /// flood of them is a few a second.
 const BELL: (u32, u16) = (660, 60);
@@ -99,6 +101,9 @@ struct Tab {
     /// What waits to go to the program: keys, pastes, and the terminal's answers, in their order.
     /// An answer inside a paste could make the mark that ends it.
     pending_input: VecDeque<u8>,
+    /// No program has the terminal open. Its descriptor is ready all the time then, so it is read
+    /// only at each beat.
+    hung: bool,
     bell: bell::Listener,
     mouse: Mouse,
     /// It has the keyboard, as its program knows if it asked.
@@ -137,6 +142,7 @@ impl Tab {
             emu: TermEmu::new(fit.cols, fit.rows),
             master_fd,
             pending_input: VecDeque::new(),
+            hung: false,
             bell: bell::Listener::default(),
             mouse: Mouse::default(),
             focused: false,
@@ -211,7 +217,9 @@ impl Tab {
         let mut buffer = [0u8; 4096];
         let mut taken = 0;
         while taken < most {
-            match io::read(self.master_fd, &mut buffer) {
+            let result = io::read(self.master_fd, &mut buffer);
+            self.hung = matches!(result, Err(Error::Os(Errno::EIO)));
+            match result {
                 // No more now, or an error the child's exit explains.
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
@@ -221,6 +229,12 @@ impl Tab {
             }
         }
         taken != 0
+    }
+
+    /// What to wait for on its PTY.
+    fn wants(&self) -> Option<PollFd> {
+        let room = if self.pending_input.is_empty() { 0 } else { poll_events::POLLOUT };
+        (!self.hung).then(|| PollFd::new(self.master_fd, poll_events::POLLIN | room))
     }
 
     /// Collect the child if it exited. Whether the tab closes with it: a tab that shows how its
@@ -363,18 +377,18 @@ struct Terminal {
     windows: Vec<i32>,
     /// The sessions of closed tabs, until they have ended.
     closing: Vec<Closing>,
+    /// A descriptor for each child that is waited for: a tab's, a window's, or a closed tab's.
+    children: Vec<(i32, OwnedFd)>,
     /// The pointer's last place in the window: a drag that leaves it selects to there.
     pointer: (i32, i32),
     /// The window has the keyboard.
     focused: bool,
-    /// Polls in a row without output.
-    quiet: u32,
+    /// The last poll read some output.
+    wrote: bool,
     /// Where the bell sounds, once it has rung, and when it last did.
     speaker: Option<Output>,
     rang: Option<Instant>,
-    looked: Instant,
-    /// When what blinks last went or came back.
-    blinked: Instant,
+    beat: Instant,
     read_back: bool,
     window: u64,
     frame: u64,
@@ -393,13 +407,13 @@ impl Terminal {
             fit: Fit::default(),
             windows: Vec::new(),
             closing: Vec::new(),
+            children: Vec::new(),
             pointer: (0, 0),
             focused: false,
-            quiet: 0,
+            wrote: false,
             speaker: None,
             rang: None,
-            looked: Instant::now(),
-            blinked: Instant::now(),
+            beat: Instant::now(),
             read_back: false,
             window: 0,
             frame: 0,
@@ -429,6 +443,7 @@ impl Terminal {
         self.refit();
         if self.tabs.is_empty() {
             self.window = ui.window();
+            ui.poll_every(Some(PACE));
             println!("[bterm] config: mono_size={} font_path={}", ui.mono_size(), ui.mono_path());
             self.tabs.push(match self.command.take() {
                 Some(command) => {
@@ -720,9 +735,10 @@ impl Terminal {
             let capture = |pixels: &mut [u8]| libbreenix::window::capture(ui.window(), pixels, None).map(|_| ());
             println!("[bterm] {}", readback::tab_strip(ui.size(), ui.scale() as i32, capture));
         }
-        let look = self.looked.elapsed() >= LOOK;
-        if look {
-            self.looked = Instant::now();
+        // The interval began a moment before the last beat was noted.
+        let beat = self.beat.elapsed() + PACE >= BEAT;
+        if beat {
+            self.beat = Instant::now();
         }
         let (mut wrote, mut renamed, mut rang, mut exited) = (false, false, false, Vec::new());
         for (index, tab) in self.tabs.iter_mut().enumerate() {
@@ -731,7 +747,7 @@ impl Terminal {
             rang |= std::mem::take(&mut tab.rang);
             if tab.exited() {
                 exited.push(index);
-            } else if look {
+            } else if beat {
                 tab.look();
             }
             renamed |= self.screen.bar.set_label(index, tab_name(tab.emu.vt.title(), &tab.program));
@@ -745,13 +761,32 @@ impl Terminal {
         for &index in exited.iter().rev() {
             self.close_tab(index, ui);
         }
-        self.quiet = if wrote { 0 } else { self.quiet.saturating_add(1) };
-        if self.blinked.elapsed() >= BLINK {
-            self.blinked = Instant::now();
+        self.wrote = wrote;
+        if beat {
             self.tab().emu.blink();
         }
-        self.screen.scroll_tick(ui.now_ms(), &mut self.tabs[self.screen.bar.selected()].emu);
+        ui.poll_every(Some(if wrote { PACE } else { BEAT.saturating_sub(self.beat.elapsed()) }));
         self.tab().emu.dirty || renamed || !exited.is_empty()
+    }
+
+    /// Wait for output and for room for input, and for the end of each child.
+    fn watch(&mut self, ui: &mut Ui) {
+        let tabs = self.tabs.iter().map(|tab| tab.child_pid as i32);
+        let closing = self.closing.iter().filter_map(Closing::child);
+        let pids: Vec<i32> = tabs.chain(closing).chain(self.windows.iter().copied()).filter(|&pid| pid > 0).collect();
+        self.children.retain(|(pid, _)| pids.contains(pid));
+        for pid in pids {
+            if !self.children.iter().any(|(known, _)| *known == pid) {
+                // Without one, the end is seen at the next beat.
+                self.children.extend(pidfd_open(Pid::from_raw(pid as u64)).ok().map(|fd| (pid, fd)));
+            }
+        }
+        let ends = self.children.iter().map(|(_, fd)| PollFd::new(fd.fd(), poll_events::POLLIN));
+        let ptys = self.tabs.iter().filter(|_| !self.wrote).filter_map(Tab::wants);
+        ui.poll_on(ends.chain(ptys).collect());
+        if let Some(delay_ms) = self.screen.scroll_wake() {
+            ui.timer(SCROLL, delay_ms, 0);
+        }
     }
 
     fn trace(&self, stage: u32) {
@@ -768,7 +803,7 @@ impl Drop for Terminal {
             if self.closing.is_empty() {
                 return;
             }
-            std::thread::sleep(LIVELY);
+            std::thread::sleep(PACE);
         }
     }
 }
@@ -785,9 +820,10 @@ impl App for Terminal {
             UiEvent::SecondaryPress { x, y } => self.other_button(buttons::RIGHT, true, (*x, *y), ui),
             UiEvent::OtherButton { button, pressed, x, y } => self.other_button(*button, *pressed, (*x, *y), ui),
             UiEvent::Wheel { dx, dy } => self.wheel(*dy, *dx, ui),
-            UiEvent::Key(key) => {
-                self.quiet = 0;
-                self.key(key, ui)
+            UiEvent::Key(key) => self.key(key, ui),
+            UiEvent::Timer { id: SCROLL, .. } => {
+                let selected = self.screen.bar.selected();
+                self.screen.scroll_tick(ui.now_ms(), &mut self.tabs[selected].emu)
             }
             UiEvent::WindowFocus(focused) => {
                 self.focused = *focused;
@@ -796,7 +832,7 @@ impl App for Terminal {
             _ => false,
         };
         self.settle_focus();
-        ui.poll_every(Some(if self.quiet < LIVELY_POLLS { LIVELY } else { QUIET }));
+        self.watch(ui);
         if changed { Handled::Redraw } else { Handled::NoChange }
     }
 

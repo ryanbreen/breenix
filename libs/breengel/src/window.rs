@@ -660,7 +660,8 @@ impl Window {
     }
 
     /// Like `wait_dispatch`, but what ends the wait is any of `fds`: this window's `event_fd`, and
-    /// whatever else its owner waits for, as sockets. Returns 0 when it ends with no event.
+    /// whatever else its owner waits for, as sockets. Returns 0 when it ends with no event. What
+    /// `fds` say is of now also when an event was there already.
     pub fn wait_dispatch_or(&mut self, timeout_ns: u64, fds: &mut [PollFd], mut handler: impl FnMut(&Delivered) -> Handled) -> Result<usize, Error> {
         let epoch = self.ui_stamp.epoch;
         let mut raw = self.events(false, 0)?;
@@ -669,6 +670,8 @@ impl Window {
         if raw.is_empty() && !stepped {
             self.wait_or(timeout_ns, fds)?;
             raw = self.events(false, 0)?;
+        } else {
+            io::poll_ns(fds, Some(0))?;
         }
         crate::clipboard::speak_for(self.id);
         let count = self.deliver(&raw, &mut handler);

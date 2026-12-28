@@ -5,7 +5,7 @@
 
 use crate::error::Error;
 use crate::syscall::{nr, raw};
-use crate::types::{Fd, Pid, Tid};
+use crate::types::{Fd, OwnedFd, Pid, Tid};
 
 /// Breenix process-control request IDs, also published by sys/prctl.h.
 pub const PR_SET_CHILD_SUBREAPER: i32 = 0x42520007;
@@ -80,6 +80,12 @@ pub fn kill_login_tag(tag: u64, sig: i32) -> Result<(), Error> {
     let ret = unsafe { raw::syscall3(nr::PRCTL, PR_KILL_LOGIN_TAG, tag, sig as u64) };
     Error::from_syscall(ret as i64)?;
     Ok(())
+}
+
+/// pidfd_open(2): a descriptor that polls readable once process `pid` has ended.
+pub fn pidfd_open(pid: Pid) -> Result<OwnedFd, Error> {
+    let ret = unsafe { raw::syscall2(nr::PIDFD_OPEN, pid.raw(), 0) };
+    Error::from_syscall(ret as i64).map(|fd| OwnedFd::new(Fd::from_raw(fd)))
 }
 
 /// Result of a fork() call.

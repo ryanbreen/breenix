@@ -166,7 +166,13 @@ impl Screen {
 
     /// Scroll on toward a press held on the bar's track. Whether the view moved.
     pub fn scroll_tick(&mut self, now_ms: u64, emu: &mut TermEmu) -> bool {
-        self.scroll.held() && self.scroll.tick(now_ms) && self.follow_scroll(emu)
+        self.scroll.tick(now_ms) && self.follow_scroll(emu)
+    }
+
+    /// After how many milliseconds a press held on the bar's track needs `scroll_tick`. It says so
+    /// once.
+    pub fn scroll_wake(&mut self) -> Option<u64> {
+        self.scroll.wake()
     }
 
     fn follow_scroll(&mut self, emu: &mut TermEmu) -> bool {
