@@ -865,44 +865,6 @@ fn hold_pipe_wake(thread_id: u64) {
     PIPE_WAKE_HOLD_TID.store(0, Ordering::Release);
 }
 
-/// What a pipe holds, up to `count` bytes, into the caller's memory at
-/// `address`, through `piece`. It waits for nothing: EAGAIN when the pipe is
-/// empty, and 0 at the end of file. Bytes leave the pipe only once they have
-/// reached the caller, so a read that meets memory it cannot write reports what
-/// came before, or EFAULT, and loses nothing.
-fn read_buffered(
-    pipe: &spin::Mutex<crate::ipc::pipe::PipeBuffer>,
-    piece: &mut [u8],
-    address: u64,
-    count: usize,
-) -> Result<usize, i32> {
-    let mut read = 0;
-    loop {
-        let want = (count - read).min(piece.len());
-        let peeked = pipe.lock().peek(&mut piece[..want]);
-        let (found, mark) = match peeked {
-            Ok(found) => found,
-            Err(_) if read > 0 => return Ok(read),
-            Err(error) => return Err(error),
-        };
-        if found == 0 {
-            return Ok(read);
-        }
-        let copied = super::userptr::write_user_prefix(address + read as u64, piece.as_ptr(), found);
-        if copied == 0 {
-            return if read > 0 { Ok(read) } else { Err(super::errno::EFAULT) };
-        }
-        // Another reader took these bytes meanwhile: the next ones are due here.
-        if !pipe.lock().consume(mark, copied) {
-            continue;
-        }
-        read += copied;
-        if copied < found || found < piece.len() || read == count {
-            return Ok(read);
-        }
-    }
-}
-
 /// sys_read - Read from a file descriptor
 ///
 /// Supports stdin (with blocking), stdout/stderr (error), and pipe read ends.
@@ -922,7 +884,7 @@ fn read_pipe(
 
     // Try to read - if empty and blocking, we'll enter blocking path
     loop {
-        match read_buffered(&pipe_buffer_clone, &mut user_buf, buf_ptr, count as usize) {
+        match crate::ipc::pipe::read_to_user(&pipe_buffer_clone, &mut user_buf, buf_ptr, count as usize) {
             Ok(n) => {
                 log::debug!("sys_read: Read {} bytes from pipe", n);
                 return SyscallResult::Ok(n as u64);
@@ -1233,7 +1195,7 @@ pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
 
             // Try to read - if empty and blocking, we'll enter blocking path
             loop {
-                match read_buffered(&pipe_buffer_clone, &mut user_buf, buf_ptr, read_count) {
+                match crate::ipc::pipe::read_to_user(&pipe_buffer_clone, &mut user_buf, buf_ptr, read_count) {
                     Ok(n) => {
                         log::debug!("sys_read: Read {} bytes from FIFO", n);
                         if n > 0 {

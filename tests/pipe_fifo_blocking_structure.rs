@@ -137,8 +137,10 @@ fn writer_edges(pipe: &str, helper: &str) -> Result<(), &'static str> {
     {
         return Err("writer queue");
     }
-    let read = compact(&function(pipe, "read"));
-    if !read.contains("ifread>0{self.write_waiters.notify_all();}") {
+    let consume = compact(&function(pipe, "consume"));
+    if !compact(&function(pipe, "read")).contains("self.consume(read)")
+        || !consume.contains("ifcount>0{self.write_waiters.notify_all();}")
+    {
         return Err("drain wake");
     }
     let close = compact(&function(pipe, "close_read"));
