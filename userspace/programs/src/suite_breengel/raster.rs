@@ -1602,7 +1602,7 @@ fn div255(x: u32) -> u8 {
 fn text_noto_coverage() -> CaseResult {
     use console_font::{FontWeight, RasterHeight};
     let (fg, bg) = (Color::rgb(200, 100, 50), Color::rgb(20, 40, 60));
-    for ch in ['@', 'g', 'W', '%', '&'] {
+    for ch in ['@', 'g', 'é', 'Ł', 'ž', 'ÿ', 'W', '%', '&'] {
         let raster = console_font::glyph(ch, FontWeight::Regular, RasterHeight::Size16).unwrap();
         let mut g = Drawn::bgrx(16, 16);
         g.reset(bg);

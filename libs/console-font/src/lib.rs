@@ -42,8 +42,8 @@ pub enum FontWeight {
 
 /// How many characters are in the table that `ascii` gives.
 pub const ASCII: usize = 96;
-/// U+00A1 to U+017F without the soft hyphen, U+00AD.
-const LATIN: usize = 222;
+/// How many characters are in the table that `latin` gives.
+pub const LATIN: usize = 222;
 
 macro_rules! tables {
     ($($name:ident $size:literal $weight:literal $width:literal;)*) => {$(
@@ -90,6 +90,25 @@ pub const fn ascii(weight: FontWeight, height: RasterHeight) -> &'static [u8] {
     table!(ASCII, weight, height)
 }
 
+/// The same of U+00A1 to U+017F without the soft hyphen, U+00AD.
+#[inline(always)]
+pub const fn latin(weight: FontWeight, height: RasterHeight) -> &'static [u8] {
+    table!(LATIN, weight, height)
+}
+
+/// The place of `character` in the table that `ascii` gives, or if it is in the other one, then
+/// that place and `true`.
+pub const fn place(character: char) -> Option<(usize, bool)> {
+    let c = character as usize;
+    match c {
+        0x20..=0x7e => Some((c - 0x20, false)),
+        0xfffd => Some((ASCII - 1, false)),
+        0xa1..=0xac => Some((c - 0xa1, true)),
+        0xae..=0x17f => Some((c - 0xa2, true)),
+        _ => None,
+    }
+}
+
 /// One character's cell. A pixel's coverage goes from 0, all background, to 255, all ink.
 #[derive(Clone, Copy, Debug)]
 pub struct Glyph {
@@ -125,14 +144,8 @@ impl Glyph {
 /// The cell of `character`, or `None` if the font does not have it.
 #[inline(always)]
 pub fn glyph(character: char, weight: FontWeight, height: RasterHeight) -> Option<Glyph> {
-    let c = character as usize;
-    let (table, index): (&'static [u8], usize) = match c {
-        0x20..=0x7e => (ascii(weight, height), c - 0x20),
-        0xfffd => (ascii(weight, height), ASCII - 1),
-        0xa1..=0xac => (table!(LATIN, weight, height), c - 0xa1),
-        0xae..=0x17f => (table!(LATIN, weight, height), c - 0xa2),
-        _ => return None,
-    };
+    let (index, other) = place(character)?;
+    let table = if other { latin(weight, height) } else { ascii(weight, height) };
     let size = height.val() * height.width();
     Some(Glyph { width: height.width(), cell: &table[index * size..][..size] })
 }

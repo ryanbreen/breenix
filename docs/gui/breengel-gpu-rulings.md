@@ -48,6 +48,8 @@ B10 (2026-10-20, 8:05 PM ET; coordinator requests closure of #2182). The bitmap 
    fixes one so the suite can compare by identity. The upload rule's written scope is every raster case, which is what
    the code checks. The three remaining Minors (buffer uploads not content-checked, 'static not enforced against
    Vec::leak, a declared row matching a later CPU fill) are filed as one issue for the gpu-raster lane.
+   Since 2026-12-28 each size has a second table with U+00A1 to U+017F without U+00AD, in the same layout, so that text
+   in the bitmap font has the letters of European names (issue 4616).
 B11 (2026-10-20, 8:20 PM ET). Window buffers are BGRX, and breengel.md's X-byte rule governs every check of them:
    comparisons normalize X to 0xFF and compare the three colour bytes; only raster/x-byte checks X itself. So "a new
    window's buffers are all zero" (17.2) means B, G and R are zero in every pixel. windows/create

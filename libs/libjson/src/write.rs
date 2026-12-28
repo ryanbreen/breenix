@@ -1,4 +1,5 @@
-//! The writer. Equal values have equal text, and reading the text gives the value again.
+//! The writer. Equal values have equal text, but for a zero, which keeps its sign, and reading the
+//! text gives the value again.
 
 use alloc::format;
 use alloc::string::String;

@@ -18,14 +18,14 @@ use crate::theme::Theme;
 use crate::tree::{Flag, Node, Role};
 use crate::widget::rows::fill_round as round;
 
-/// `label` as the look's font can draw it: the bitmap font has only ASCII, so the few other
+/// `label` as the look's font can draw it: the bitmap font has only Latin letters, so the few other
 /// characters the browser writes become their ASCII spellings there.
 fn plain(label: &[u8], theme: &Theme) -> Vec<u8> {
     if !theme.use_bitmap_font || label.is_ascii() {
         return label.to_vec();
     }
     let mut s = String::from_utf8_lossy(label).into_owned();
-    for (from, to) in [("\u{2026}", "..."), ("\u{2014}", "--"), ("\u{2019}", "'"), ("\u{b7}", "-"), ("\u{2191}", "Up"), ("\u{2193}", "Down")] {
+    for (from, to) in [("\u{2026}", "..."), ("\u{2014}", "--"), ("\u{2019}", "'"), ("\u{2191}", "Up"), ("\u{2193}", "Down")] {
         s = s.replace(from, to);
     }
     s.into_bytes()
