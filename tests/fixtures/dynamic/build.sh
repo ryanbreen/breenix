@@ -32,7 +32,7 @@ for name in main outer inner; do
         -c "$src/$name.c" -o "$name.o"
 done
 
-"$lld" -shared --hash-style="$hash_style" -z relro -z now --soname=libinner.so \
+"$lld" -shared --hash-style="$hash_style" -z relro -z now --soname=libinner.so -fini=inner_fini \
     -o lib/private/libinner.so inner.o
 "$lld" -shared --hash-style="$hash_style" -z relro -z now --soname=libouter.so \
     --enable-new-dtags -rpath '${ORIGIN}/private' -o lib/libouter.so \

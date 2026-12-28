@@ -1,4 +1,4 @@
-//! Final power transition, after PID 1 has stopped services and reaped users.
+//! Final power transition, after PID 1 has stopped services and ended users.
 //! The ABI uses the published reboot magic words and command values.
 use super::SyscallResult;
 #[path = "power_token_validation.rs"]
@@ -120,7 +120,11 @@ pub fn sys_reboot(magic: u64, magic2: u64, command: u64) -> SyscallResult {
         let Some(init) = manager.designated_init() else {
             return SyscallResult::Err(super::errno::EPERM as u64);
         };
-        let others = manager.iter_processes().any(|(pid, process)| pid != init && !process.is_terminated());
+        // One that is ending already (SIGKILL, or an exit) and has not ended is stuck in the
+        // kernel. It runs no more user code, and waiting for it would keep the machine up.
+        let others = manager.iter_processes().any(|(pid, process)| {
+            pid != init && !process.is_terminated() && process.group_end_status.is_none()
+        });
         match transition(command, caller == init, false) {
             Ok(action) => (action, others),
             Err(errno) => return SyscallResult::Err(errno),

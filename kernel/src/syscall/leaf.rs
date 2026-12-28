@@ -17,11 +17,10 @@ pub fn sys_getpid() -> SyscallResult {
     result
 }
 
-/// The calling thread's process ID (`sys_getpid`).
-fn current_pid() -> SyscallResult {
-    // The running thread's shared CPU account has the immutable group ID.
-    // No process-manager or scheduler serialization is needed to read it.
-    let group = crate::arch_without_interrupts(|| {
+/// The process ID in the running thread's shared CPU account, if it has one. It
+/// is immutable, so no process-manager or scheduler serialization is needed.
+pub(crate) fn account_pid() -> Option<u64> {
+    crate::arch_without_interrupts(|| {
         #[cfg(target_arch = "x86_64")]
         let ptr = {
             use crate::arch_impl::PerCpuOps;
@@ -41,8 +40,13 @@ fn current_pid() -> SyscallResult {
                 .as_ref()
                 .map(|account| account.process_id)
         }
-    });
-    if let Some(group) = group.filter(|&id| id != 0) {
+    })
+    .filter(|&id| id != 0)
+}
+
+/// The calling thread's process ID (`sys_getpid`).
+fn current_pid() -> SyscallResult {
+    if let Some(group) = account_pid() {
         return SyscallResult::Ok(group);
     }
     // Disable interrupts when accessing process manager

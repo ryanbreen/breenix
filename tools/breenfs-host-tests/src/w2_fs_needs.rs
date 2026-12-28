@@ -304,6 +304,44 @@ fn a_freeze_waits_for_a_background_pass_under_way() {
     gate.end_pass();
 }
 
+/// A frozen filesystem refuses init's changes at once and takes them after the
+/// thaw, so that a freeze which nobody ends cannot keep init from a shutdown.
+#[test]
+fn a_freeze_does_not_hold_init() {
+    use crate::fs::vfs::freeze::AS_INIT;
+    let disk = formatted(0x7a);
+    let fs = mount(&disk, 3_649_001);
+    let log = fs.create(ROOT_DIR, b"init.log", NewNode::Regular { attrs: InodeAttrs::new(0o640, 0, 4) }).unwrap();
+    let node = fs.open(log).unwrap();
+    let append = || {
+        let request = crate::fs::vfs::WriteReq { at: crate::fs::vfs::WriteAt::Append, limit: u64::MAX, clear_setid: false };
+        fs.write(&node, request, b"line").map(|_| ()).map_err(crate::fs::vfs::WriteError::errno)
+    };
+    let again = Err(Errno(crate::syscall::errno::EAGAIN));
+    AS_INIT.set(true);
+    FileSystem::freeze(fs.as_ref()).unwrap();
+    assert_eq!(append(), again);
+    assert_eq!(fs.create(ROOT_DIR, b"new.log", NewNode::Regular { attrs: InodeAttrs::new(0o640, 0, 4) }).map(|_| ()), again);
+    assert_eq!(fs.setattr(log, SetAttr { mode: Some(0o600), ..SetAttr::default() }).map(|_| ()), again);
+    FileSystem::thaw(fs.as_ref()).unwrap();
+    append().unwrap();
+    assert_eq!(fs.getattr(log).unwrap().size, 4);
+
+    // A pause ends by itself, so init waits for it as others do.
+    let gate = &crate::fs::vfs::freeze::FreezeGate::new();
+    let hold = gate.enter().unwrap();
+    let pause = gate.pause(&hold).unwrap().unwrap();
+    std::thread::scope(|scope| {
+        let init = scope.spawn(|| {
+            AS_INIT.set(true);
+            gate.enter().map(drop)
+        });
+        while gate.waiting_for_thaw() == 0 && !init.is_finished() { std::thread::yield_now(); }
+        drop(pause);
+        assert_eq!(init.join().unwrap(), Ok(()));
+    });
+}
+
 /// Loop devices' workers whose writes overlap do not hold a freeze off: once
 /// the ordinary writers have gone it admits no more workers.
 #[test]

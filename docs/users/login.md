@@ -262,8 +262,8 @@ install lock: the shadow field alone cannot tell an administrator's lock of a ha
 
 The ARM64 dev VM's operator account is reset to `!` once by `scripts/devvm.sh provision` (a marker in the VM's base
 directory records it), and provision then restarts bdm, so the first-boot form appears and the operator chooses that
-password there. Dev VM builds and upgrades
-still stage the site's password hash as before; an upgrade before the first-boot form is used puts that hash back.
+password there. A dev VM build stages the site's password hash. An upgrade keeps the account's shadow line: the
+password that the operator chose, or `!` when the form has not been used.
 R240 test roots keep staging their passwords.
 
 ### The test switch
