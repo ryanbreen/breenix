@@ -524,6 +524,14 @@ fn put_in_order(out: &mut Addresses, here: Option<Here>) -> Result<(), i32> {
     Ok(())
 }
 
+/// The first IPv4 address of a node, for gethostid.
+pub(crate) fn ipv4(node: &[u8]) -> Option<[u8; 4]> {
+    node_addresses(Some(node), AF_INET, 0).ok()?.all().iter().find_map(|address| match address.ip {
+        IpAddr::V4(ip) => Some(ip.octets()),
+        IpAddr::V6(_) => None,
+    })
+}
+
 fn numeric_port(text: &[u8]) -> Option<u16> {
     if text.is_empty() {
         return None;

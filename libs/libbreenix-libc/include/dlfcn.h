@@ -1,4 +1,5 @@
-/* POSIX.1-2024 <dlfcn.h>. The dynamic functions use the hosted runtime. */
+/* POSIX.1-2024 <dlfcn.h>. A statically linked program cannot load a
+ * shared object: there, each function fails, and dlerror says why. */
 #ifndef __BREENIX_DLFCN_H
 #define __BREENIX_DLFCN_H
 #include <__breenix/features.h>

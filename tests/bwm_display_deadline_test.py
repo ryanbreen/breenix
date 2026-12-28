@@ -16,6 +16,7 @@ pub mod ui_clock {
     pub fn now_ns()->u64 {4_900_000_000}
 }
 #[path="PROTOCOL"] mod display_protocol;
+#[path="VIEWER"] mod viewer;
 mod display_socket {
 SOURCE
 #[test] fn late_request_gets_reply() {
@@ -36,7 +37,7 @@ SOURCE
     drop(server); std::fs::remove_file(path).unwrap();
 }
 }
-'''.replace('PROTOCOL',str(ROOT/'userspace/programs/src/bwm/display_protocol.rs')).replace('SOURCE',(ROOT/'userspace/programs/src/bwm/display_socket.rs').read_text().replace('//!','//'))
+'''.replace('PROTOCOL',str(ROOT/'userspace/programs/src/bwm/display_protocol.rs')).replace('VIEWER',str(ROOT/'userspace/programs/src/bwm/viewer.rs')).replace('SOURCE',(ROOT/'userspace/programs/src/bwm/display_socket.rs').read_text().replace('//!','//'))
         with tempfile.TemporaryDirectory() as directory:
             p=Path(directory);(p/'test.rs').write_text(harness)
             for cmd in [['rustc','--edition=2021','--test',str(p/'test.rs'),'-o',str(p/'test')],[str(p/'test')]]:

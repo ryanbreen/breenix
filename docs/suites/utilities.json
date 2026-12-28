@@ -187,7 +187,7 @@
         { "id": "test-utility", "title": "test found through PATH exits 1 when its integer comparison is false" },
         { "id": "umask", "title": "umask sets the mask new files are created under, and umask -S writes it symbolically" },
         { "id": "getconf", "title": "getconf writes ARG_MAX of at least 4096 and a PATH that finds the standard utilities" },
-        { "id": "getconf-names", "title": "getconf answers option, limits.h, processor and programming-environment names, and -v rejects an unsupported environment" },
+        { "id": "getconf-names", "title": "getconf answers option, limits.h, processor, and programming-environment names, and answers undefined for an environment that the system lacks" },
         { "id": "command-v", "title": "command -v writes the path of a utility, the name of a built-in or function, and fails for neither" },
         { "id": "time", "title": "time -p runs a command, writes real, user and sys times to stderr and exits with its status" },
         { "id": "time-signal", "title": "time -p exits 128 plus the signal number when a signal ends the command" },

@@ -86,7 +86,8 @@ pub enum Input {
     Cancel { x: i32, y: i32 },
     /// `button` 1 left, 2 right, 3 middle.
     Button { button: u32, pressed: bool, x: i32, y: i32, clicks: u32 },
-    Scroll { x: i32, y: i32, delta_y: i32 },
+    /// Wheel steps: `delta_y` > 0 is up, and `delta_x` > 0 right.
+    Scroll { x: i32, y: i32, delta_x: i32, delta_y: i32 },
     FocusGained,
     FocusLost,
     Close,
@@ -149,10 +150,10 @@ pub fn event(input: Input) -> abi::WindowEvent {
             event.clicks = clicks;
             (event.x, event.y) = (x, y);
         }
-        Input::Scroll { x, y, delta_y } => {
+        Input::Scroll { x, y, delta_x, delta_y } => {
             event.kind = kind::SCROLL;
             (event.x, event.y) = (x, y);
-            event.scroll_y = delta_y;
+            (event.scroll_x, event.scroll_y) = (delta_x, delta_y);
         }
         Input::FocusGained => event.kind = kind::FOCUS_GAINED,
         Input::FocusLost => event.kind = kind::FOCUS_LOST,

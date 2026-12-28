@@ -45,6 +45,9 @@ mod process;
 mod spawn;
 mod threads;
 mod uchar;
+mod login;
+mod system;
+mod syslog;
 mod conf;
 mod cwd;
 mod program_break;
@@ -53,16 +56,21 @@ mod sysinfo;
 mod mntent;
 mod statfs;
 mod dirent;
+mod entropy;
+mod files;
+mod ftw;
 mod env;
 mod fnmatch;
 mod getopt;
 mod glob;
 mod locale;
 mod math;
+mod search;
 mod stdlib;
 mod string;
 mod inet;
 mod netdb;
+mod netdb_files;
 mod netif;
 mod regex;
 mod mqueue;
@@ -1908,6 +1916,51 @@ pub unsafe extern "C" fn poll(fds: *mut u8, nfds: u64, timeout: i32) -> i32 {
     syscall_result_to_c_int(result)
 }
 
+/// The caller's signal mask as the kernel takes it for the time of a wait: the
+/// reserved cancel signal stays as the thread has it.
+unsafe fn wait_mask(mask: *const u64) -> Option<u64> {
+    (!mask.is_null()).then(|| (*mask & !signal::CANCEL_MASK) | pthread::reserved_block())
+}
+
+/// pselect: select with a timespec, which the call leaves as it is, and a signal
+/// mask for the time of the wait. A cancellation point.
+#[no_mangle]
+pub unsafe extern "C" fn pselect(
+    nfds: i32,
+    readfds: *mut u8,
+    writefds: *mut u8,
+    exceptfds: *mut u8,
+    timeout: *const [i64; 2],
+    mask: *const u64,
+) -> i32 {
+    let limit = (!timeout.is_null()).then(|| *timeout);
+    let mask = wait_mask(mask);
+    let mask = mask.as_ref().map(|mask| [mask as *const u64 as u64, 8]);
+    syscall_result_to_c_int(pthread::cancel_syscall(libbreenix::syscall::nr::PSELECT6, [
+        nfds as u64,
+        readfds as u64,
+        writefds as u64,
+        exceptfds as u64,
+        limit.as_ref().map_or(0, |limit| limit.as_ptr() as u64),
+        mask.as_ref().map_or(0, |mask| mask.as_ptr() as u64),
+    ]))
+}
+
+/// ppoll: poll with a timespec and a signal mask, as pselect has them.
+#[no_mangle]
+pub unsafe extern "C" fn ppoll(fds: *mut u8, nfds: u64, timeout: *const [i64; 2], mask: *const u64) -> i32 {
+    let limit = (!timeout.is_null()).then(|| *timeout);
+    let mask = wait_mask(mask);
+    syscall_result_to_c_int(pthread::cancel_syscall(libbreenix::syscall::nr::PPOLL, [
+        fds as u64,
+        nfds,
+        limit.as_ref().map_or(0, |limit| limit.as_ptr() as u64),
+        mask.as_ref().map_or(0, |mask| mask as *const u64 as u64),
+        8,
+        0,
+    ]))
+}
+
 // =============================================================================
 // Syscall and Synchronization Functions
 // =============================================================================
@@ -2265,6 +2318,3 @@ pub unsafe extern "C" fn _Unwind_Backtrace(
 pub unsafe extern "C" fn _Unwind_GetIP(_context: *mut u8) -> usize {
     0
 }
-
-#[cfg(feature = "hosted-llvm")]
-mod llvm_host;

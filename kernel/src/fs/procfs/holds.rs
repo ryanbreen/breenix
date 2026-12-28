@@ -5,7 +5,7 @@ use crate::fs::namei::{self, Mount, WorkingDir};
 use crate::ipc::fd::{FdKind, FileDescriptor};
 use crate::fs::vfs::{exec::Executable, mount, mount_ops};
 use crate::process::{namespace, namespaces, privilege, process::Process, ProcessId};
-use crate::syscall::{held_open::PathOnly, namespace::NamespaceFile};
+use crate::syscall::{fs::regular_file, held_open::PathOnly, namespace::NamespaceFile};
 use alloc::{string::String, vec::Vec};
 use core::fmt::{self, Write};
 pub(crate) type HeldFd = FileDescriptor;
@@ -152,11 +152,10 @@ pub(crate) fn follow_dir(path: &str) -> Option<Result<(WorkingDir, usize), u64>>
 }
 
 pub(crate) fn held_node(fd: &HeldFd) -> Option<(usize, alloc::sync::Arc<crate::fs::vfs::VNode>)> {
+    if let Some((node, name)) = regular_file(fd) {
+        return Some((name.map_or(node.mount, |name| name.mount), node.clone()));
+    }
     match &fd.kind {
-        FdKind::RegularFile(file) => Some((
-            file.name.as_ref().map_or(file.mount_id, |name| name.mount),
-            file.open.node.clone(),
-        )),
         FdKind::Directory(d) => {
             let dir = d.lock();
             Some((dir.namespace_mount, dir.open.node.clone()))
@@ -230,8 +229,11 @@ fn fd_target(fd: HeldFd) -> Result<Vec<u8>, u64> {
     if let Some(namespace) = NamespaceFile::of(&fd.kind) {
         return namespace_text(namespace);
     }
+    if let Some((_, name)) = regular_file(&fd) {
+        return name.ok_or(2u64)?.shown();
+    }
     let name = match &fd.kind {
-        RegularFile(f) => return f.name.as_ref().ok_or(2u64)?.shown(),
+        RegularFile(_) => return Err(2),
         Directory(d) => {
             let dir = {
                 let d = d.lock();

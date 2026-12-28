@@ -133,9 +133,10 @@ fn clock_in(zone: &Zone, secs: i64, seconds: bool, hours_24: bool) -> String {
     format!("{} {label}", libbui::clock::time_of_day(second, seconds, hours_24))
 }
 
-/// Whether `settings`, bwm.conf's text, asks for 24 hours.
+/// Whether `settings`, bwm.conf's text, asks for 24 hours. As in bwm, which names the lines that it
+/// passes over in its log, the first line with `true` or `false` counts.
 fn asks_24(settings: &str) -> bool {
-    settings.lines().any(|line| line.strip_prefix(HOURS_24) == Some("true"))
+    settings.lines().filter_map(|line| line.strip_prefix(HOURS_24)).find(|value| matches!(*value, "true" | "false")) == Some("true")
 }
 
 /// bwm.conf's text with the 24-hour setting on or off, and its other lines as they were.
@@ -232,6 +233,10 @@ mod tests {
     #[test]
     fn the_24_hour_setting_reads_back_and_keeps_the_other_lines() {
         assert!(!asks_24("") && !asks_24("clock.visible=true\n"), "12 hours unless it is set");
+        // bwm says of the second line that it is passed over, or of the first one that has no usable value.
+        for (settings, hours_24) in [("false\nclock.24-hour=true", false), ("true\nclock.24-hour=false", true), ("on\nclock.24-hour=true", true)] {
+            assert_eq!(asks_24(&format!("clock.24-hour={settings}\n")), hours_24, "{settings:?}");
+        }
         let on = with_hours_24("# mine\nclock.visible=false", true);
         assert_eq!(on, "# mine\nclock.visible=false\nclock.24-hour=true\n");
         let off = with_hours_24(&on, false);
