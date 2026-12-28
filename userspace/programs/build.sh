@@ -10,6 +10,7 @@
 #   - build/wonderland (the commands of userland/; scripts/lanes.py wonderland moves it)
 #   - build/guskit (Gus Kit, where guskit leads; scripts/lanes.py guskit moves it)
 #   - build/bcrypt-pbkdf (at the commit of bcrypt-pbkdf.toml, where build_plan.py puts it)
+#   - build/yescrypt-hash (at the commit of yescrypt-hash.toml, likewise)
 #
 # Environment:
 #   BREENIX_RUST_FORK_LIBRARY  Override the forked Rust library path
@@ -705,7 +706,7 @@ build_plan() {
             programs) build_programs ${bins[@]+"${bins[@]}"} || return 1 ;;
             guskit/app) build_guskit "${bins[@]}" || return 1 ;;
             # shellcheck disable=SC2086 # The names are separated by spaces.
-            userland | userspace/commands | build/bcrypt-pbkdf) build_packages "$group" release $names || return 1 ;;
+            userland | userspace/commands | build/bcrypt-pbkdf | build/yescrypt-hash) build_packages "$group" release $names || return 1 ;;
             # A separate Cargo invocation, so feature unification cannot enable
             # libuitest's encoder for ordinary applications.
             artifacts) build_programs --features ui-suite-artifacts "${bins[@]}" || return 1 ;;
@@ -955,7 +956,7 @@ while read -r group names; do
     case "$group" in
         userland | userspace/commands) USERLAND_BINS+=($names) ;;
         guskit/app) GUSKIT_BINS+=($names) ;;
-        build/bcrypt-pbkdf) APART_BINS+=($names) ;;
+        build/bcrypt-pbkdf | build/yescrypt-hash) APART_BINS+=($names) ;;
     esac
 done <<< "$WHOLE_PLAN"
 
