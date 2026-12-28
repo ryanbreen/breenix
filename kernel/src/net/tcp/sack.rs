@@ -105,10 +105,13 @@ impl Scoreboard {
     /// `end` sent. True when they name bytes not known before.
     pub fn take(&mut self, blocks: &Blocks, una: u32, end: u32) -> bool {
         let mut news = false;
+        // Measured from `una`, since `seq_lt` takes what is half the sequence
+        // space beyond `end` for something before it.
+        let at = |seq: u32| seq.wrapping_sub(una);
         for (left, right) in blocks.iter() {
             // One at or before the acknowledgement reports a duplicate (RFC
             // 2883), and one beyond `end` nothing this end sent.
-            if seq_lt(una, left) && seq_lt(left, right) && !seq_lt(end, right) {
+            if left != una && at(left) < at(right) && at(right) <= at(end) {
                 news |= self.add(left, right);
             }
         }
@@ -210,14 +213,22 @@ impl Scoreboard {
         self.held_since_resent(una, (DUP_THRESHOLD as u32 - 1) * smss)
     }
 
-    /// The oldest hole was sent again, and the peer holds something that was
-    /// sent after it.
-    pub fn passed_again(&self, una: u32) -> bool {
-        self.held_since_resent(una, 0)
+    /// The peer holds something that was sent after the oldest hole last went,
+    /// but too little to call that lost.
+    pub fn oldest_late(&self, una: u32, smss: u32) -> bool {
+        if self.oldest_resent(una) {
+            self.held_since_resent(una, 0)
+        } else {
+            !self.is_empty() && !self.oldest_lost(una, smss)
+        }
+    }
+
+    fn oldest_resent(&self, una: u32) -> bool {
+        self.resent_to.is_some_and(|to| seq_lt(una, to))
     }
 
     fn held_since_resent(&self, una: u32, more_than: u32) -> bool {
-        self.resent_to.is_some_and(|to| seq_lt(una, to))
+        self.oldest_resent(una)
             && self.ranges[..self.count]
                 .last()
                 .is_some_and(|last| seq_lt(self.oldest_sent_at.wrapping_add(more_than), last.1))
@@ -322,5 +333,11 @@ mod tests {
         let blocks = Blocks { blocks: [(at(30), at(41)), (UNA, at(1)), (at(3), at(2)), (0, 0)], count: 3 };
         assert!(!board.take(&blocks, UNA, at(40)));
         assert!(board.is_empty());
+        // More than half the sequence space beyond the end compares as before it.
+        let mut board = holding(&[(1, 2)]);
+        let block = (UNA.wrapping_add((1 << 31) - 1), at(41).wrapping_add(1 << 31));
+        let blocks = Blocks { blocks: [block, (0, 0), (0, 0), (0, 0)], count: 1 };
+        assert!(!board.take(&blocks, UNA, at(40)));
+        assert_eq!(board.ranges[..board.count], [(at(1), at(2))]);
     }
 }

@@ -1962,8 +1962,8 @@ impl TcpConnection {
         self.fin_seq.is_some_and(|fin| seq_lt(fin, self.send_next))
     }
 
-    /// True when queued data or a queued FIN has not been sent, or a repair is
-    /// owed.
+    /// True when queued data or a queued FIN has not been sent, a repair is
+    /// owed, or SACK blocks show something lost that has not gone again.
     fn has_output(&self) -> bool {
         let sending = matches!(
             self.state,
@@ -1976,7 +1976,9 @@ impl TcpConnection {
         sending
             && (self.tx_buffer.len() > self.tx_sent
                 || (self.fin_queued && !self.fin_in_flight() && !self.fin_acked)
-                || self.repair.is_some())
+                || self.repair.is_some()
+                || self.recovery.by_sack()
+                    && self.sacked.next_lost(self.send_unack, u32::from(self.mss)).is_some())
     }
 
     /// Data bytes sent and not yet acknowledged: FlightSize (RFC 5681 2),
@@ -2279,7 +2281,9 @@ impl TcpConnection {
     /// late: a quarter of a round trip (RFC 8985 section 6.2, step 4).
     fn arm_late(&mut self) {
         let wanted = if self.recovery.active() {
-            self.recovery.by_sack() && self.repair.is_none() && self.sacked.passed_again(self.send_unack)
+            self.recovery.by_sack()
+                && self.repair.is_none()
+                && self.sacked.oldest_late(self.send_unack, u32::from(self.mss))
         } else {
             !self.sacked.is_empty()
         };

@@ -210,6 +210,43 @@ fn a_burst_of_loss_is_repaired_without_a_timeout() {
     assert!(run.ms < 1_000, "the line alone takes 800 ms: {run:?}");
 }
 
+/// Ten segments lose the first and `second`, with nothing left to send. The
+/// repair of `second` leaves within a round trip of the first one's, and not
+/// at the retransmission timer.
+fn two_losses(port: u16, second: u32) {
+    let (flow, _) = Flow::connect_over(port, 30, true);
+    let one = harness::SMSS as usize;
+    flow.write(10 * one);
+    assert_eq!(harness::data(&flow.sent()).len(), 10);
+    harness::advance(30);
+    for n in (2..=10).filter(|&n| n != second + 1) {
+        let below = (flow.at(1), flow.at(n.min(second)));
+        let above = (flow.at(second + 1), flow.at(n));
+        let blocks = if n > second { vec![above, below] } else { vec![below] };
+        flow.ack_sacked(flow.at(0), &blocks);
+    }
+    let mut again = harness::data(&flow.sent());
+    harness::advance(30);
+    flow.ack_sacked(flow.at(second), &[(flow.at(second + 1), flow.at(10))]);
+    for _ in 0..30 {
+        harness::advance(1);
+        tcp::run_timers();
+    }
+    again.extend(harness::data(&flow.sent()));
+    assert_eq!(again, [(flow.at(0), one), (flow.at(second), one)], "second lost: {second}");
+    flow.ack(flow.at(10));
+    tcp::tcp_close_connection(&flow.id, true, false).unwrap();
+}
+
+/// SACK blocks that come once all data has left still show what is lost.
+#[test]
+fn a_second_loss_after_all_was_sent_goes_again_at_once() {
+    let _serial = harness::lock(13_000_000);
+    two_losses(42_401, 5);
+    // Too little follows this one to call it lost, so time does.
+    two_losses(42_402, 8);
+}
+
 /// Of a short answer, the last segments have nothing behind them that would
 /// say they are lost: a probe, and the time the answer to it took, do.
 #[test]
