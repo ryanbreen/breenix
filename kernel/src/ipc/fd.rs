@@ -980,6 +980,9 @@ impl NullStdio {
 /// prepares a private table, and `share` returns another handle to this one.
 pub struct FdTable {
     shared: Arc<SharedFdTable>,
+    /// The row's RLIMIT_NOFILE, which a change through this handle is held
+    /// to: processes with limits of their own can share a table.
+    limit: usize,
 }
 
 /// The table behind every `FdTable` handle that shares it.
@@ -1046,7 +1049,12 @@ impl core::ops::DerefMut for FdTable {
     fn deref_mut(&mut self) -> &mut FdTableInner {
         self.shared.claim_for_change();
         // SAFETY: see `SharedFdTable`.
-        unsafe { &mut *self.shared.inner.get() }
+        let inner = unsafe { &mut *self.shared.inner.get() };
+        // A closed table, which has no slots, stays closed.
+        if !inner.fds.is_empty() {
+            inner.allocation_limit = self.limit;
+        }
+        inner
     }
 }
 
@@ -1058,7 +1066,8 @@ pub struct FdTableRef(alloc::sync::Weak<SharedFdTable>);
 impl FdTableRef {
     /// The table, while its process still holds it.
     pub fn upgrade(&self) -> Option<FdTable> {
-        self.0.upgrade().map(|shared| FdTable { shared })
+        // For reading alone: the handle that a change goes through is the row's.
+        self.0.upgrade().map(|shared| FdTable { shared, limit: 0 })
     }
 }
 
@@ -1086,7 +1095,7 @@ impl FdTable {
 
         let table = Self::try_from_inner(FdTableInner {
             fds: self.fds.try_empty_like()?,
-            allocation_limit: self.allocation_limit,
+            allocation_limit: self.limit,
             // Reservations belong to opens in progress in the source table.
             reserved: Vec::new(),
         })?;
@@ -1100,13 +1109,20 @@ impl FdTable {
         Ok(PreparedFdTable { table, entries: prepared })
     }
 
+    /// The row's RLIMIT_NOFILE. Lowering a limit leaves already open
+    /// descriptors usable.
+    pub fn set_limit(&mut self, limit: u64) {
+        self.limit = limit.min(MAX_FDS as u64) as usize;
+    }
+
     fn try_from_inner(inner: FdTableInner) -> Result<Self, i32> {
+        let limit = inner.allocation_limit;
         let shared = Arc::try_new(SharedFdTable {
             inner: core::cell::UnsafeCell::new(inner),
             access: AtomicU64::new(0),
         })
         .map_err(|_| ENOMEM)?;
-        Ok(Self { shared })
+        Ok(Self { shared, limit })
     }
 
     /// Allocate the initial empty table of an unpublished fork child.
@@ -1138,6 +1154,7 @@ impl FdTable {
 
     fn from_inner(inner: FdTableInner) -> Self {
         Self {
+            limit: inner.allocation_limit,
             shared: Arc::new(SharedFdTable {
                 inner: core::cell::UnsafeCell::new(inner),
                 access: AtomicU64::new(0),
@@ -1205,6 +1222,7 @@ impl FdTable {
     pub fn share(&self) -> Self {
         Self {
             shared: self.shared.clone(),
+            limit: self.limit,
         }
     }
 
@@ -1244,7 +1262,6 @@ impl FdTable {
                 .expect("private fd table")
                 .inner
                 .get_mut();
-            inner.allocation_limit = self.allocation_limit;
             for (index, slot) in self.fds.iter().enumerate() {
                 let Some(source) = slot.as_ref() else {
                     continue;
@@ -1261,6 +1278,7 @@ impl FdTable {
                 inner.fds[index] = Some(PreparedDescriptor { source, path }.publish());
             }
         }
+        private.limit = self.limit;
         *self = private;
     }
 }
@@ -1299,7 +1317,7 @@ impl ExecFdRoom {
             None => {
                 self.table = Some(FdTable::try_from_inner(FdTableInner {
                     fds: table.fds.try_empty_like()?,
-                    allocation_limit: table.allocation_limit,
+                    allocation_limit: table.limit,
                     reserved: Vec::new(),
                 })?);
             }
@@ -1416,6 +1434,7 @@ pub(crate) fn refuse_marked_installer() -> Result<(), i32> {
 pub struct FdTableInner {
     /// The file descriptors (None = unused slot)
     fds: FdSlots,
+    /// The limit of the row that makes the change in progress (`FdTable::limit`).
     allocation_limit: usize,
     /// Free slots an open holds for the descriptor it installs once it has
     /// changed the disk (`reserve_slot`). No other allocation takes them.
@@ -1423,14 +1442,6 @@ pub struct FdTableInner {
 }
 
 impl FdTableInner {
-    /// Lowering a limit leaves already open descriptors usable. A closed
-    /// table, which has no slots, stays closed.
-    pub fn set_limit(&mut self, limit: u64) {
-        if !self.fds.is_empty() {
-            self.allocation_limit = limit.min(MAX_FDS as u64) as usize;
-        }
-    }
-
     /// A table with standard I/O pre-allocated.
     fn new() -> Self {
         let mut table = Self::empty();

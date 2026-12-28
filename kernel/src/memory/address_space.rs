@@ -57,8 +57,12 @@ pub struct Mapping {
     pub memory_usage: crate::process::process::MemoryUsage,
     /// Framebuffer mmap info, if the space has an mmap'd framebuffer.
     pub fb_mmap: Option<crate::process::process::FbMmapInfo>,
-    /// The resource limits of the rows on this space, which CLONE_VM shares.
+    /// The resource limits of the process this space was made for, which the
+    /// space's GPU reservations are charged to. A change is held to the
+    /// caller's (`caller_limits`).
     pub limits: Arc<crate::process::limits::Limits>,
+    /// The space's identity (`AddressSpaceCore::id`), 0 while it is being built.
+    space: u64,
     /// The thread group whose window memory counts against the space's limit.
     pub group: u64,
 }
@@ -79,8 +83,24 @@ impl Mapping {
             memory_usage: Default::default(),
             fb_mmap: None,
             limits,
+            space: 0,
             group,
         }
+    }
+
+    /// The limits that hold for a change of this space, whose lock is held:
+    /// those of the calling thread's process when it runs on the space, since
+    /// a vfork child has limits of its own on its parent's memory. Another
+    /// caller changes it for the process it was made for.
+    pub fn caller_limits(&self) -> &crate::process::limits::Limits {
+        #[cfg(target_arch = "x86_64")]
+        let thread = crate::per_cpu::current_thread();
+        #[cfg(target_arch = "aarch64")]
+        let thread = crate::per_cpu_aarch64::current_thread();
+        thread
+            .filter(|thread| thread.address_space.as_ref().is_some_and(|space| space.id() == self.space))
+            .and_then(|thread| thread.resource_limits.as_deref())
+            .unwrap_or(&self.limits)
     }
 
     pub(crate) fn vma_at(&self, address: u64) -> Option<&Vma> {
@@ -148,6 +168,7 @@ fn new_space(mut mapping: Mapping, tables: Tables) -> AddressSpace {
     let id = tables.table.as_ref().map(|t| t.address_space()).unwrap_or_else(|| {
         NEXT_EMPTY_ID.fetch_add(1, core::sync::atomic::Ordering::Relaxed)
     });
+    mapping.space = id;
     let root = tables.table.as_ref().map_or(0, |t| t.level_4_frame().start_address().as_u64());
     let space = AddressSpace::new(id, mapping, tables);
     space.set_root(root);
@@ -284,7 +305,7 @@ pub fn fits_address_limit(space: &AddressSpace, bytes: u64) -> bool {
     let mapping = space.read();
     let tables = space.tables();
     crate::process::limits::mapped_bytes(&mapping, &tables).saturating_add(bytes)
-        <= mapping.limits.get(crate::process::limits::AS).soft
+        <= mapping.caller_limits().get(crate::process::limits::AS).soft
 }
 
 /// Reserve `bytes` of GPU backing against the space's RLIMIT_AS, under the
@@ -481,6 +502,11 @@ impl AddressSpace {
         let mapping = self.write();
         let tables = self.tables();
         SpaceMut { tables, mapping, privileged }
+    }
+
+    /// The resident user pages, while the space has its table.
+    pub fn resident(&self) -> Option<crate::task::accounting::Resident> {
+        self.tables().table.as_ref().map(|table| table.resident)
     }
 
     /// `change` for the current thread's own mapping syscall.

@@ -139,6 +139,10 @@ pub mod address_space {
         pub limits: Arc<crate::process::limits::Limits>,
     }
     impl Mapping {
+        pub fn caller_limits(&self) -> &crate::process::limits::Limits {
+            &self.limits
+        }
+
         pub(crate) fn vma_at(&self, address: u64) -> Option<&crate::memory::vma::Vma> {
             self.vmas.iter().find(|vma| vma.start.as_u64() <= address && address < vma.end.as_u64())
         }

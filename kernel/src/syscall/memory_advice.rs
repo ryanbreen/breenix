@@ -99,7 +99,7 @@ pub(crate) fn prepare_future(
     bytes: u64,
 ) -> Result<(), u64> {
     if tables.memory_locks.future {
-        check_limit(privileged, &mapping.limits, &tables.memory_locks, bytes)?;
+        check_limit(privileged, mapping.caller_limits(), &tables.memory_locks, bytes)?;
         tables.memory_locks.reserve_split()?;
     }
     Ok(())
@@ -115,7 +115,7 @@ pub(crate) fn prepare_future_mapping(
     bytes: u64,
 ) -> Result<(), u64> {
     if tables.memory_locks.future {
-        check_limit(privileged, &mapping.limits, &tables.memory_locks, bytes).map_err(|_| EAGAIN as u64)?;
+        check_limit(privileged, mapping.caller_limits(), &tables.memory_locks, bytes).map_err(|_| EAGAIN as u64)?;
         tables.memory_locks.reserve_split()?;
     }
     Ok(())
@@ -291,7 +291,7 @@ pub fn sys_mlock(addr: u64, length: u64) -> SyscallResult {
         {
             let space = current_space()?;
             let p = &mut space.change_current();
-            check_limit(p.privileged, &p.mapping.limits, &p.tables.memory_locks, p.tables.memory_locks.additional(start, end))?;
+            check_limit(p.privileged, p.mapping.caller_limits(), &p.tables.memory_locks, p.tables.memory_locks.additional(start, end))?;
             if !covered(p, start, end) {
                 return Err(ENOMEM as u64);
             }
@@ -351,9 +351,9 @@ pub fn sys_mlockall(flags: u64) -> SyscallResult {
                 if let Some(errno) = failure {
                     return Err(errno);
                 }
-                check_limit(p.privileged, &p.mapping.limits, &p.tables.memory_locks, locks.bytes().saturating_sub(p.tables.memory_locks.bytes()))?;
+                check_limit(p.privileged, p.mapping.caller_limits(), &p.tables.memory_locks, locks.bytes().saturating_sub(p.tables.memory_locks.bytes()))?;
             } else {
-                check_limit(p.privileged, &p.mapping.limits, &p.tables.memory_locks, 0)?;
+                check_limit(p.privileged, p.mapping.caller_limits(), &p.tables.memory_locks, 0)?;
                 for &(start, end) in &p.tables.memory_locks.ranges {
                     locks.insert(start, end)?;
                 }

@@ -157,7 +157,7 @@ fn map_range_with_reader(
         if locked {
             let refused = crate::syscall::memory_advice::check_limit(
                 process.privileged,
-                &process.mapping.limits,
+                process.mapping.caller_limits(),
                 &process.tables.memory_locks,
                 process.tables.memory_locks.additional(start, start + len),
             )

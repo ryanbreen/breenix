@@ -534,13 +534,23 @@ pub struct CpuAccount {
     /// is written, so queueing it only links this account (`process::acct`).
     pub(crate) acct: crate::process::acct::Cell,
     /// acct(5) ac_mem: the resident page-milliseconds of the address spaces
-    /// this process has left (`retire_resident`).
+    /// this process has left (`leave_space`).
     resident_area: AtomicU64,
+    /// Its share of the address space it runs on now.
+    residence: ResidenceCell,
     /// pidfd_open(2): the thread group's last live row has ended, and its
     /// leader has been reaped, published for pidfds to read without
     /// PROCESS_MANAGER (`syscall::pidfd`).
     exited: core::sync::atomic::AtomicBool,
     reaped: core::sync::atomic::AtomicBool,
+}
+
+struct ResidenceCell(crate::sync::IrqSpinLock<super::accounting::Residence>);
+
+impl Default for ResidenceCell {
+    fn default() -> Self {
+        Self(crate::sync::IrqSpinLock::new(Default::default()))
+    }
 }
 
 impl CpuAccount {
@@ -562,13 +572,39 @@ impl CpuAccount {
         !self.accounted.swap(true, Ordering::AcqRel)
     }
 
-    /// The process has left an address space whose resident pages were
-    /// `resident`: its peak for getrusage's ru_maxrss, and its area to date
-    /// for acct(5)'s average.
-    pub fn retire_resident(&self, resident: &super::accounting::Resident) {
-        self.finished.peak(resident.peak * 4);
-        let area = resident.area_at(crate::time::get_monotonic_time());
-        self.resident_area.fetch_add(area, Ordering::Relaxed);
+    /// A row of the process leaves `space`, before `AddressSpace::leave_row`:
+    /// charge the process what the space held while it ran there, its peak for
+    /// getrusage's ru_maxrss and its area for acct(5)'s average. Other rows may
+    /// stay, of this process or of another one.
+    pub fn leave_space(&self, space: &crate::memory::address_space::AddressSpace) {
+        let Some(resident) = space.resident() else {
+            return;
+        };
+        let charged = self.residence.0.lock().charge(space.id(), &resident, crate::time::get_monotonic_time());
+        if let Some((peak, area)) = charged {
+            self.finished.peak(peak * 4);
+            self.resident_area.fetch_add(area, Ordering::Relaxed);
+        }
+    }
+
+    /// The process runs on `space`, which exec made for it.
+    pub fn enter_new_space(&self, space: &crate::memory::address_space::AddressSpace) {
+        *self.residence.0.lock() = super::accounting::Residence::start(space.id(), Default::default(), 0);
+    }
+
+    /// The process, a new one, runs on its creator's `space` (CLONE_VM).
+    pub fn join_space(&self, space: &crate::memory::address_space::AddressSpace) {
+        let resident = space.resident().unwrap_or_default();
+        let now = crate::time::get_monotonic_time();
+        *self.residence.0.lock() = super::accounting::Residence::start(space.id(), resident, now);
+    }
+
+    /// The peak in pages of `space` while the process runs on it.
+    pub fn resident_peak(&self, space: &crate::memory::address_space::AddressSpace) -> u64 {
+        let Some(resident) = space.resident() else {
+            return 0;
+        };
+        self.residence.0.lock().owed(space.id(), &resident, 0).map_or(0, |(peak, _)| peak)
     }
 
     /// Resident page-milliseconds of the address spaces left so far.

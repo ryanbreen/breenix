@@ -34,6 +34,40 @@ impl Resident {
     }
 }
 
+/// Which of its address space's resident pages count for a process. Processes can
+/// share a space (vfork, CLONE_VM), and each is charged the time it ran there.
+#[derive(Default, Debug, Clone, Copy)]
+pub struct Residence {
+    /// The space's identity; 0 for the space that was made with the process.
+    space: u64,
+    /// What the space held when the process came, or was last charged.
+    from: Resident,
+}
+impl Residence {
+    /// The process runs on `space` from millisecond `now` on, when it held `resident`.
+    pub fn start(space: u64, resident: Resident, now: u64) -> Self {
+        let mut from = resident;
+        from.settle(now);
+        Self { space, from }
+    }
+    /// The peak in pages and the area of `space`, which holds `resident`, not yet charged to
+    /// the process. None when it has left that space.
+    pub fn owed(&self, space: u64, resident: &Resident, now: u64) -> Option<(u64, u64)> {
+        if self.space != 0 && self.space != space {
+            return None;
+        }
+        // An older peak was reached without the process.
+        let peak = if resident.peak > self.from.peak { resident.peak } else { resident.pages.max(self.from.pages) };
+        Some((peak, resident.area_at(now).saturating_sub(self.from.area)))
+    }
+    /// Charge what is `owed`, once.
+    pub fn charge(&mut self, space: u64, resident: &Resident, now: u64) -> Option<(u64, u64)> {
+        let owed = self.owed(space, resident, now)?;
+        *self = Self::start(space, *resident, now);
+        Some(owed)
+    }
+}
+
 /// getrusage(2). Block counts are operations. Only the largest RSS (KiB) survives a merge.
 #[derive(Default, Debug, Clone, Copy)]
 pub struct Usage {

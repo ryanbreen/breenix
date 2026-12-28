@@ -35,8 +35,8 @@ fn narrowed(file: &str, name: &str, arg: &str) -> String {
     between(&body[at..], &binding, ";").to_string()
 }
 
-fn run(cases: &str) {
-    let dir = std::env::temp_dir().join(format!("breenix-int-arguments-{}", std::process::id()));
+fn run(name: &str, cases: &str) {
+    let dir = std::env::temp_dir().join(format!("breenix-int-{name}-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     let (source, program) = (dir.join("cases.rs"), dir.join("cases"));
     fs::write(&source, cases).unwrap();
@@ -94,7 +94,7 @@ fn an_int_argument_is_the_low_half_of_its_register() {
     let source = kernel(ENTRIES[0]);
     let code = between(&source[source.find("const ARCH_GET_FS").unwrap()..], "match ", " {").replace("args.0", "code");
     case("arch_prctl's code", "code", &code, false);
-    run(&(cases + "}\n"));
+    run("arguments", &(cases + "}\n"));
 }
 
 /// mmap(2) with MAP_ANONYMOUS takes an fd of -1 as the GNU C library passes
@@ -114,5 +114,5 @@ fn an_anonymous_mapping_takes_minus_one_whatever_the_upper_half() {
              let fd: {taken} = {passed};\n\
              assert_eq!({refused}, no, \"{passed}: {{arg5:x}}\"); }}\n");
     }
-    run(&(cases + "}\n"));
+    run("mapping", &(cases + "}\n"));
 }

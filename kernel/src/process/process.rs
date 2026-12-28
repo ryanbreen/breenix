@@ -589,8 +589,8 @@ pub struct Process {
     /// Address to write 0 to and futex-wake when this thread exits (CLONE_CHILD_CLEARTID).
     pub clear_child_tid: Option<u64>,
 
-    /// This row is a vfork child still on its parent's memory: the parent
-    /// waits until the row's exec or its end lets go of this.
+    /// This row is a thread of a vfork child still on its parent's memory: the
+    /// parent waits until each such row's exec or end lets go of this.
     pub vfork: Option<super::vfork::Hold>,
 
     /// Set by exit, under PROCESS_MANAGER, before the thread's
@@ -793,9 +793,7 @@ impl Process {
     pub fn note_exec(&mut self) {
         self.forked_without_exec = false;
         self.has_exec = true;
-        if let Some(vfork) = self.vfork.take() {
-            vfork.exec();
-        }
+        self.vfork = None;
     }
 
     /// Set the main thread for this process
@@ -939,8 +937,9 @@ impl Process {
 
         self.cpu.finished.add(crate::task::usage::thread(&self.signals.thread));
         self.state = ProcessState::Terminated(exit_code);
-        self.vfork = None;
         self.signals.thread.row_ended.store(true, core::sync::atomic::Ordering::Release);
+        // After `row_ended`, which the parent looks for on each CPU.
+        self.vfork = None;
         self.exit_code = Some(exit_code);
         // An exited row's queued realtime signals are never delivered.
         self.signals.release_queued();
@@ -982,8 +981,9 @@ impl Process {
         self.leave_record_locks();
         self.cpu.finished.add(crate::task::usage::thread(&self.signals.thread));
         self.state = ProcessState::Terminated(exit_code);
-        self.vfork = None;
         self.signals.thread.row_ended.store(true, core::sync::atomic::Ordering::Release);
+        // After `row_ended`, which the parent looks for on each CPU.
+        self.vfork = None;
         self.exit_code = Some(exit_code);
         // An exited row's queued realtime signals are never delivered.
         self.signals.release_queued();

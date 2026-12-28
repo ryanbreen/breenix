@@ -196,8 +196,8 @@ pub(crate) struct Headers {
     entry: u64,
     table: Vec<u8>,
     interpreter_path: Option<Vec<u8>>,
-    /// `HeaderTable::address`, or 0 when the headers are not in memory.
-    phdr_vaddr: u64,
+    /// `HeaderTable::address`: none when the headers are not in memory.
+    phdr_vaddr: Option<u64>,
     first_page: u64,
     segments_end: u64,
     load_align: u64,
@@ -317,7 +317,7 @@ impl Headers {
             entry,
             table,
             interpreter_path,
-            phdr_vaddr: phdr_vaddr.unwrap_or(0),
+            phdr_vaddr,
             first_page,
             segments_end: (max_end + PAGE as u64 - 1) & !(PAGE as u64 - 1),
             load_align,
@@ -365,8 +365,10 @@ impl Headers {
             return Err(Errno(ENOEXEC));
         }
         let bias = self.program_bias.unwrap_or(0);
+        // Headers that are not in memory have no address to move: AT_PHDR stays 0.
+        let phdr_vaddr = self.phdr_vaddr.map_or(0, |at| at + bias);
         let plan = ExecPlan::static_image(
-            self.phdr_vaddr + bias, (self.table.len() / PHDR) as u16, PHDR as u16, self.entry + bias,
+            phdr_vaddr, (self.table.len() / PHDR) as u16, PHDR as u16, self.entry + bias,
         );
         #[cfg(test)]
         let plan = ExecPlan { test_machine: self.machine, ..plan };
@@ -482,7 +484,7 @@ impl Headers {
     /// writable size the process is built with.
     #[cfg(test)]
     pub(crate) fn summary(&self) -> [u64; 5] {
-        [self.entry, self.phdr_vaddr, self.segments_end, self.image_size, self.data_size]
+        [self.entry, self.phdr_vaddr.unwrap_or(0), self.segments_end, self.image_size, self.data_size]
     }
 
     /// Map pages in PT_LOAD order and read each consecutive physical run into

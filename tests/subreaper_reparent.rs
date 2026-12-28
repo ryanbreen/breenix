@@ -278,7 +278,7 @@ mod limits {{
 mod persona {{ pub const PER_LINUX: u32 = 0; }}
 // What a vfork's parent waits for (process::vfork).
 struct Hold(std::sync::Arc<std::sync::atomic::AtomicBool>);
-impl Hold {{ fn exec(self) {{ self.0.store(true, std::sync::atomic::Ordering::Release); }} }}
+impl Drop for Hold {{ fn drop(&mut self) {{ self.0.store(true, std::sync::atomic::Ordering::Release); }} }}
 struct Process {{
     vfork: Option<Hold>,
     reaper: ReaperState, forked_without_exec: bool, has_exec: bool, limits: std::sync::Arc<limits::Limits>,

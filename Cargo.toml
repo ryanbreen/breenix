@@ -680,6 +680,9 @@ name = "input_stream_structure"
 name = "input_synthetic_tag"
 
 [[test]]
+name = "vfork_shared_memory"
+
+[[test]]
 name = "int_arguments"
 
 [[test]]

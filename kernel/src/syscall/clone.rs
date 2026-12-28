@@ -170,6 +170,8 @@ pub struct Vfork<'a> {
     /// What its creator waits on (`process::vfork`).
     hold: crate::process::vfork::Hold,
     clone: &'a ForkClone,
+    /// Set when init is refused, whose vfork is a fork.
+    refused_init: &'a mut bool,
 }
 
 /// A fork-style clone with CLONE_VM (`is_fork_style`): vfork(2). The child
@@ -199,11 +201,12 @@ pub fn sys_vfork(flags: u64, clone: &ForkClone, context: impl FnOnce() -> CpuCon
         context.x0 = 0;
         (context.sp_el0, context.elr_el1)
     };
-    let start = Vfork { context, hold, clone };
+    let mut refused_init = false;
+    let start = Vfork { context, hold, clone, refused_init: &mut refused_init };
     let created = sys_clone_thread(flags, stack, pc, 0, 0, 0, Some(start));
     match created {
-        SyscallResult::Ok(_) => wait.wait(),
-        SyscallResult::Err(errno) if errno == super::errno::EINVAL as u64 => return None,
+        SyscallResult::Ok(_) => wait.wait(crate::memory::address_space::current().as_deref()),
+        SyscallResult::Err(_) if refused_init => return None,
         SyscallResult::Err(_) => {}
     }
     Some(created)
@@ -389,6 +392,9 @@ pub fn sys_clone_thread(
     // P5b: refuse a CLONE_VM join into the designated init's thread group. This returns
     // above `allocate_pid`, so a refused clone allocates nothing and creates no row.
     if refuses_init_group_clone(manager, parent_tg_id) {
+        if let Some(vfork) = vfork {
+            *vfork.refused_init = true;
+        }
         crate::tracing::providers::teardown::record_init_group_refusal();
         #[cfg(feature = "boot_tests")]
         let walk = crate::tracing::providers::teardown::init_group_walk_census(manager);
@@ -520,12 +526,11 @@ pub fn sys_clone_thread(
     let (child_context, hold, clone_args) = match vfork {
         None => (child_context, None, None),
         #[allow(unused_mut)]
-        Some(Vfork { mut context, hold, clone }) => {
+        Some(Vfork { mut context, hold, clone, .. }) => {
             #[cfg(target_arch = "aarch64")]
             {
                 context.sp = kernel_stack_top.as_u64();
             }
-            hold.set_thread(child_thread_id);
             (context, Some(hold), Some(clone))
         }
     };
@@ -659,7 +664,13 @@ pub fn sys_clone_thread(
     if hold.is_none() {
         child_process.limits = parent.limits.clone();
     }
-    child_process.vfork = hold;
+    // The parent of a vfork child waits for each of its threads, and for a
+    // vfork child that it leaves behind.
+    child_process.vfork = match hold {
+        Some(hold) => Some(hold.within(parent.vfork.as_ref())),
+        None if flags & CLONE_THREAD != 0 => parent.vfork.clone(),
+        None => None,
+    };
     child_process.cred = parent.cred.clone();
     child_process.nice = parent.nice;
     child_process.oom_score_adj = parent.oom_score_adj;
@@ -690,6 +701,9 @@ pub fn sys_clone_thread(
     // the space's rows below, once no refusal follows: a refused clone drops
     // this row without leaving the space.
     child_process.address_space = parent.address_space.clone();
+    if let Some(space) = child_process.address_space.as_deref().filter(|_| flags & CLONE_THREAD == 0) {
+        child_process.cpu.join_space(space);
+    }
     child_process.thread_group_id = (flags & CLONE_THREAD != 0).then_some(parent_tg_id);
     // A thread shares its process's record locks (POSIX fcntl).
     if flags & CLONE_THREAD != 0 {

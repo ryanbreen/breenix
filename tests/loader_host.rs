@@ -400,6 +400,13 @@ fn a_static_pie_starts_where_it_is_placed() {
         assert_eq!((auxv[&3], auxv[&9]), (bias + INTERP_BASE + 64, bias + INTERP_ENTRY));
         assert_eq!(auxv.get(&7).copied().unwrap_or(0), 0, "AT_BASE names an interpreter");
     }
+    // Headers that no PT_LOAD holds are nowhere: AT_PHDR is 0, not the bias.
+    let mut bare = elf(3, INTERP_BASE, INTERP_ENTRY, None);
+    move_load(&mut bare, 0, 0x300, INTERP_BASE + 0x300, PAGE - 0x300);
+    let headers = read(&bare, 62).unwrap().position_program(region.clone()).unwrap();
+    let auxv: std::collections::BTreeMap<_, _> =
+        headers.exec_plan(None).unwrap().auxv(RANDOM, EXECFN, IDS).collect();
+    assert_eq!((auxv[&3], auxv[&9]), (0, PROGRAM_BASE - INTERP_BASE + INTERP_ENTRY));
     // A program linked at an address stays there.
     let headers = read(&elf(2, PROGRAM_BASE, PROGRAM_ENTRY, None), 62).unwrap()
         .position_program(PROGRAM_BASE + 0x8000..PROGRAM_BASE + 0x10000).unwrap();
