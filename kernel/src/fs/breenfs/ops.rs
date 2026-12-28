@@ -622,34 +622,29 @@ pub struct SetAttr {
     pub mtime: Option<Time>,
 }
 
-// DIR_ENTRY is ordered by name hash, DIR_INDEX by cookie. Keep the most
-// recently searched directory per Files view, bounded to 512 v1 names.
-// A larger directory or an allocation failure uses a streaming lookup.
-const COOKIE_CACHE_ENTRIES: usize = 512;
+// DIR_ENTRY is ordered by name hash, DIR_INDEX by cookie. Keep the cookies
+// of the most recently searched directory per Files view, by name hash, so a
+// directory is emptied without a walk of DIR_INDEX for each name (#3078). A
+// larger directory than this, whose cookies would take some megabytes, or an
+// allocation failure uses a streaming lookup.
+const COOKIE_CACHE_ENTRIES: usize = 128 * 1024;
+/// The first lookup in a directory with more entries than this streams, since
+/// it can be the only one. The next one reads all the cookies.
+const COOKIE_CACHE_AT_ONCE: u64 = 512;
 struct DirectoryCookies {
     dir: u64,
-    names: Vec<(Vec<u8>, u64)>,
+    /// (name hash, cookie) of each entry, or None before the second lookup.
+    cookies: Option<OrderedSet<(u64, u64)>>,
 }
 
 impl DirectoryCookies {
-    fn new(dir: u64) -> Option<Self> {
-        let mut names = Vec::new();
-        names.try_reserve_exact(COOKIE_CACHE_ENTRIES).ok()?;
-        Some(Self { dir, names })
+    /// The cookies of the names that hash to `hash`.
+    fn of(cookies: &OrderedSet<(u64, u64)>, hash: u64) -> impl Iterator<Item = u64> + '_ {
+        cookies.range((hash, 0)..=(hash, u64::MAX)).map(|&(_, cookie)| cookie)
     }
 
-    fn position(&self, name: &[u8]) -> Result<usize, usize> {
-        self.names.binary_search_by(|(cached, _)| cached.as_slice().cmp(name))
-    }
-
-    fn insert(&mut self, position: usize, name: &[u8], cookie: u64) -> bool {
-        let mut owned = Vec::new();
-        if self.names.len() == COOKIE_CACHE_ENTRIES || owned.try_reserve_exact(name.len()).is_err() {
-            return false;
-        }
-        owned.extend_from_slice(name);
-        self.names.insert(position, (owned, cookie));
-        true
+    fn insert(cookies: &mut OrderedSet<(u64, u64)>, hash: u64, cookie: u64) -> bool {
+        cookies.len() < COOKIE_CACHE_ENTRIES && cookies.try_insert((hash, cookie)).is_ok()
     }
 }
 
@@ -2063,8 +2058,10 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         }
         Arc::get_mut(&mut self.open_inodes).ok_or(Error::EIO)
     }
-    /// Give back the transaction's idle edit pool (`Transaction::release_idle_pool`).
+    /// Give back the transaction's idle edit pool (`Transaction::release_idle_pool`)
+    /// and the directory cookies.
     pub fn release_idle_pool(&mut self) {
+        self.cookies = None;
         self.txn.release_idle_pool();
     }
     /// The shells and spares the transaction's edit pool keeps.
@@ -2631,27 +2628,38 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         parent.mtime = at;
         parent.ctime = at;
         self.put_inode(dir, parent)?;
-        if let Some(cache) = self.cookies.as_mut().filter(|cache| cache.dir == dir) {
-            let inserted = cache.position(name).err()
-                .is_some_and(|position| cache.insert(position, name, cookie));
-            if !inserted {
+        if let Some(cookies) = self.cookies.as_mut().filter(|cache| cache.dir == dir)
+            .and_then(|cache| cache.cookies.as_mut())
+        {
+            if !DirectoryCookies::insert(cookies, k.offset, cookie) {
                 self.cookies = None;
             }
         }
         Ok(())
     }
 
-    fn directory_cookie(&mut self, dir: u64, parent: &Inode, name: &[u8]) -> Result<u64, Error> {
-        if let Some(cache) = self.cookies.as_ref().filter(|cache| cache.dir == dir) {
-            let position = cache.position(name).map_err(|_| Error::EIO)?;
-            return Ok(cache.names[position].1);
+    /// The cookie of `name`, whose hash is `hash`, in a directory that has it.
+    fn directory_cookie(&mut self, dir: u64, parent: &Inode, name: &[u8], hash: u64) -> Result<u64, Error> {
+        let known = self.cookies.as_ref().filter(|cache| cache.dir == dir);
+        if let Some(cookies) = known.and_then(|cache| cache.cookies.as_ref()) {
+            // The caller compares the record of the cookie with the entry, so
+            // only names with the same hash are read here.
+            let mut same = DirectoryCookies::of(cookies, hash);
+            let first = same.next().ok_or(Error::EIO)?;
+            let Some(second) = same.next() else { return Ok(first) };
+            let mut found = None;
+            for cookie in [first, second].into_iter().chain(same) {
+                let record = self.search(dir, self.inode_key(dir, format::DIR_INDEX, cookie))?.ok_or(Error::EIO)?;
+                if DirRecord::decode_name(&record)? == name && found.replace(cookie).is_some() {
+                    return Err(Error::EIO);
+                }
+            }
+            return found.ok_or(Error::EIO);
         }
+        let reads_all = parent.size <= COOKIE_CACHE_AT_ONCE
+            || (known.is_some() && parent.size <= COOKIE_CACHE_ENTRIES as u64);
+        let mut cache = reads_all.then(OrderedSet::new);
         self.cookies = None;
-        let mut cache = if parent.size <= COOKIE_CACHE_ENTRIES as u64 {
-            DirectoryCookies::new(dir)
-        } else {
-            None
-        };
         let mut cookie = None;
         #[cfg(test)]
         super::preempt::context::observe(super::preempt::context::Event::ReadDirectoryCookie);
@@ -2668,20 +2676,14 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
                     return Err(Error::EIO);
                 }
                 if let Some(building) = &mut cache {
-                    if !building.insert(building.names.len(), entry, key.offset) {
+                    if !DirectoryCookies::insert(building, siphash::hash(&self.hash_key, entry), key.offset) {
                         cache = None;
                     }
                 }
                 Ok(cache.is_some() || cookie.is_none())
             },
         )?;
-        if let Some(cache) = &mut cache {
-            cache.names.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
-            if cache.names.windows(2).any(|pair| pair[0].0 == pair[1].0) {
-                return Err(Error::EIO);
-            }
-        }
-        self.cookies = cache;
+        self.cookies = Some(DirectoryCookies { dir, cookies: cache });
         cookie.ok_or(Error::EIO)
     }
 
@@ -2705,7 +2707,8 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             .position(|r| r.name == name)
             .ok_or(Error::ENOENT)?;
         let record = records.remove(pos);
-        let cookie = self.directory_cookie(dir, &parent, name)?;
+        let hash = k.offset;
+        let cookie = self.directory_cookie(dir, &parent, name, hash)?;
         let index = self.inode_key(dir, format::DIR_INDEX, cookie);
         let indexed = self.search(dir, index)?.ok_or(Error::EIO)?;
         if indexed != record.encode()? { return Err(Error::EIO); }
@@ -2723,10 +2726,8 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         parent.mtime = at;
         parent.ctime = at;
         self.put_inode(dir, parent)?;
-        if let Some(cache) = &mut self.cookies {
-            if let Ok(position) = cache.position(name) {
-                cache.names.remove(position);
-            }
+        if let Some(cookies) = self.cookies.as_mut().and_then(|cache| cache.cookies.as_mut()) {
+            cookies.remove(&(hash, cookie));
         }
         Ok(record)
     }

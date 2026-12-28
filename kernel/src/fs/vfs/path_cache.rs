@@ -82,9 +82,24 @@ pub fn invalidation_sites() -> [u64; 4] {
 #[cfg(not(test))]
 #[path = "path_cache_page.rs"]
 mod page;
+// The process-wide sets of a host check belong to no test, so their pages are
+// kept off the heap that a test counts, as the kernel's frames are.
 #[cfg(test)]
-use alloc::boxed::Box as Page;
-#[cfg(not(test))]
+mod page {
+    pub(super) struct Page<T>(alloc::boxed::Box<T, std::alloc::System>);
+    impl<T> Page<T> {
+        pub(super) fn try_new(value: T) -> Result<Self, core::alloc::AllocError> {
+            alloc::boxed::Box::try_new_in(value, std::alloc::System).map(Self)
+        }
+    }
+    impl<T> core::ops::Deref for Page<T> {
+        type Target = T;
+        fn deref(&self) -> &T { &self.0 }
+    }
+    impl<T> core::ops::DerefMut for Page<T> {
+        fn deref_mut(&mut self) -> &mut T { &mut self.0 }
+    }
+}
 use page::Page;
 
 struct Allocating;

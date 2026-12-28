@@ -153,6 +153,10 @@ impl Committer {
     pub fn record_scrub(&mut self, generation: u64, errors: u64) {
         self.pending_scrub = Some((generation, errors));
     }
+    /// Whether a completed walk waits for the next generation prepared.
+    pub fn scrub_waits(&self) -> bool {
+        self.pending_scrub.is_some()
+    }
     pub fn read_only(&self) -> bool {
         self.failed || self.durable.ro_compat & !format::RO_COMPAT_KNOWN != 0
     }

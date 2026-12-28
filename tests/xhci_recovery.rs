@@ -207,6 +207,16 @@ fn a_port_that_keeps_changing_leaves_input_and_other_ports_their_turn() {
     assert_eq!(worker.ports, [1]);
 }
 
+/// Port changes come while the controller is served, which has no way to report
+/// that memory ran out.
+#[test]
+fn a_change_of_every_port_takes_no_memory() {
+    let mut waiting = recovery::port_queue().unwrap();
+    let room = waiting.capacity();
+    for port in (0..=u8::MAX).chain(0..=u8::MAX) { recovery::queue_port(&mut waiting, port); }
+    assert_eq!((waiting.len(), waiting.capacity()), (256, room));
+}
+
 /// A worker with keyboards on ports 2, 3, and 4, each with a key held. Port 1's
 /// attach takes longer than the time to the first repeat, and the keyboard on
 /// port 2 is pulled out during it. The one on port 4, which has another change

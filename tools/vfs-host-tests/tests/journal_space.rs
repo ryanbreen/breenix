@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 const TOTAL: u64 = 16384;
 
 /// An empty checkpoint, converted to a journalled volume as breenfs-convert does.
-fn journalled() -> Arc<Disk> {
+pub(crate) fn journalled() -> Arc<Disk> {
     let device = Arc::new(Disk { bytes: Mutex::new(vec![0; TOTAL as usize * 4096]), writable: true });
     let sb = Superblock { fs_uuid: [0x6b; 16], generation: 1, slot: 1, total_blocks: TOTAL, global_reserve: 4096,
         next_root_id: 2, dirhash_key: [0x31; 16], ..Superblock::default() };
@@ -38,7 +38,7 @@ fn checkpoint(device: &Arc<Disk>) -> u64 {
     recover::recover(device.as_ref(), false).unwrap().generation
 }
 
-fn file(fs: &BreenFs<NoWait>, name: &[u8], bytes: &[u8]) -> u64 {
+pub(crate) fn file(fs: &BreenFs<NoWait>, name: &[u8], bytes: &[u8]) -> u64 {
     let ino = fs.create(2, name, NewNode::Regular { attrs: InodeAttrs::new(0o600, 0, 0) }).unwrap();
     let node = fs.open(ino).unwrap();
     let request = WriteReq { at: WriteAt::Offset(0), limit: u64::MAX, clear_setid: false };
@@ -47,7 +47,7 @@ fn file(fs: &BreenFs<NoWait>, name: &[u8], bytes: &[u8]) -> u64 {
     ino
 }
 
-fn read(fs: &BreenFs<NoWait>, name: &[u8]) -> Vec<u8> {
+pub(crate) fn read(fs: &BreenFs<NoWait>, name: &[u8]) -> Vec<u8> {
     let node = fs.open(fs.lookup(2, name).unwrap()).unwrap();
     let mut bytes = vec![0; 64 * 1024];
     let n = fs.read(&node, 0, &mut bytes).unwrap();
