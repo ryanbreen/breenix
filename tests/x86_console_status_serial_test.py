@@ -38,6 +38,9 @@ pub mod console {#[path="ROOT/kernel/src/console/status.rs"] pub mod status;}
 #[path="ROOT/kernel/src/log_buffer.rs"] pub mod log_buffer;
 #[path="ROOT/kernel/src/graphics/boot_producer.rs"] pub mod boot_producer;
 #[path="ROOT/kernel/src/graphics/boot_ribbon.rs"] pub mod boot_ribbon;
+// The host is ARM64 too. There the tickless idle loop asks this, which is not part of this check.
+#[cfg(target_arch = "aarch64")]
+const _: fn() -> bool = serial_writer::terminal_waiting;
 fn main() {
  use serial_writer::Writer;
  log_buffer::init();
