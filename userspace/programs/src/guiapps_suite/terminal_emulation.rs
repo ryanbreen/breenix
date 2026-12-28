@@ -58,5 +58,18 @@ pub fn keys() -> CaseResult {
         t.key(key, &[])?;
         t.expect_text(expected)?;
     }
+    // Insert, F12, Control with an arrow, and Shift with Tab.
+    for (key, held, expected) in [(110, None, "1b5b327e"), (88, None, "1b5b32347e"),
+        (106, Some(Modifier::Ctrl), "1b5b313b3543"), (15, Some(Modifier::Shift), "1b5b5a")] {
+        t.key(key, held.as_slice())?;
+        t.expect_text(expected)?;
+    }
+    // A program that asks for the mouse gets a press and a release in the third column of the second row.
+    t.expect_text("MOUSE READY")?;
+    let cell = t.tree()?.root.value["cell"].clone();
+    let [x, y, w, h] = ["x", "y", "w", "h"].map(|key| cell[key].as_i64().unwrap_or(0) as i32);
+    t.drag("grid", (x + 2 * w + w / 2, y + h + h / 2), &[(1, 0)])?;
+    t.expect_text("1b5b3c303b333b324d")?;
+    t.expect_text("1b5b3c303b333b326d")?;
     Ok(t.finish()?)
 }

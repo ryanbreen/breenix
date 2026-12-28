@@ -23,6 +23,7 @@ pub mod keys {
     pub const END: u32 = 107;
     pub const DOWN: u32 = 108;
     pub const PAGE_DOWN: u32 = 109;
+    pub const INSERT: u32 = 110;
     pub const DELETE: u32 = 111;
 }
 
@@ -123,6 +124,8 @@ pub struct Delivered {
     pub time_ns: u64,
     /// Pointer-button click count.
     pub clicks: u32,
+    /// The keys held with a key, a pointer, or a scroll event.
+    pub modifiers: Modifiers,
     pub event: Event,
 }
 
@@ -198,6 +201,7 @@ impl Event {
             keys::END => Key::End,
             keys::DOWN => Key::Down,
             keys::PAGE_DOWN => Key::PageDown,
+            keys::INSERT => Key::Insert,
             keys::DELETE => Key::Delete,
             code @ 59..=68 => Key::F((code - 58) as u8),
             code @ 87..=88 => Key::F((code - 76) as u8),
@@ -234,6 +238,7 @@ impl Event {
 
 impl Delivered {
     pub fn from_raw(raw: &WindowEvent) -> Self {
-        Delivered { serial: raw.serial, time_ns: raw.time_ns, clicks: raw.clicks, event: Event::from_raw(raw) }
+        Delivered { serial: raw.serial, time_ns: raw.time_ns, clicks: raw.clicks,
+            modifiers: Modifiers::from_bits(raw.modifiers), event: Event::from_raw(raw) }
     }
 }

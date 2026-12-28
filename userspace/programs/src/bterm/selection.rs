@@ -1,4 +1,8 @@
+#[path = "newer.rs"]
+pub mod newer;
 use libvt::TermEmu;
+#[allow(unused_imports)]
+use newer::Emulator as _;
 
 #[derive(Clone, Copy)]
 pub struct Geometry { pub x: i32, pub y: i32, pub w: usize, pub h: usize }
@@ -12,7 +16,8 @@ pub struct Selection {
 }
 
 impl Selection {
-    fn cell(x: i32, y: i32, g: Geometry, size: (usize, usize)) -> (usize, usize) {
+    /// The cell at a place in device pixels, or the nearest one.
+    pub fn cell(x: i32, y: i32, g: Geometry, size: (usize, usize)) -> (usize, usize) {
         let col = (i64::from(x) - i64::from(g.x)).max(0) as usize / g.w.max(1);
         let row = (i64::from(y) - i64::from(g.y)).max(0) as usize / g.h.max(1);
         (col.min(size.0.saturating_sub(1)), row.min(size.1.saturating_sub(1)))
@@ -50,7 +55,8 @@ impl Selection {
         for y in a.1..=b.1 {
             let start = if y == a.1 { a.0 } else { 0 };
             let end = if y == b.1 { b.0 + 1 } else { cols };
-            let line: String = (start..end).filter_map(|x| vt.view_text_char(x, y)).collect();
+            let line: String = (start..end).filter_map(|x| Some((vt.view_text_char(x, y)?, vt.marks(vt.view_cell(x, y)))))
+                .flat_map(|(ch, marks)| core::iter::once(ch).chain(marks.iter().copied())).collect();
             lines.push(line.trim_end_matches(' ').to_owned());
         }
         Some(lines.join("\n"))

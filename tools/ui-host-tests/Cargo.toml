@@ -33,6 +33,10 @@ name = "bterm_keys"
 path = "../../tests/bterm_keys.rs"
 
 [[test]]
+name = "bterm_terminfo"
+path = "../../tests/bterm_terminfo.rs"
+
+[[test]]
 name = "ui_artifacts"
 path = "../../tests/ui_artifacts.rs"
 

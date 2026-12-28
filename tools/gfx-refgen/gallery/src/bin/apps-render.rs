@@ -159,6 +159,12 @@ fn main() {
             \x1b[1;32muser@breenix\x1b[0m:\x1b[1;34m~/src\x1b[0m$ grep -n TODO main.c\r\n\
             \x1b[32m118\x1b[0m:    /* \x1b[1;31mTODO\x1b[0m: resize */\r\n\
             \x1b[1;32muser@breenix\x1b[0m:\x1b[1;34m~/src\x1b[0m$ ";
+        // Each style, letters with marks that no character has, and the block elements.
+        let styles = "\x1b[H\x1b[2JPlain \x1b[3mItalic fjgly\x1b[23m \x1b[1;3mBold\x1b[22;23m \x1b[9mStruck\x1b[29m \x1b[4mUnder\x1b[24m \x1b[3;4;9;31mAll\x1b[m\r\n\
+            x\u{301} m\u{303} q\u{308}\u{301} j\u{30c} n\u{323} e\u{301}\r\n\
+            \u{2580}\u{2581}\u{2582}\u{2583}\u{2584}\u{2585}\u{2586}\u{2587}\u{2588} \u{2589}\u{258a}\u{258b}\u{258c}\u{258d}\u{258e}\u{258f}\u{2590} \u{2591}\u{2592}\u{2593} \u{2594}\u{2595} \
+            \u{2596} \u{2597} \u{2598} \u{2599} \u{259a} \u{259b} \u{259c} \u{259d} \u{259e} \u{259f}\r\n\
+            \x1b[34m\u{2580}\x1b[31;42m\u{2580}\u{2584}\x1b[m\r\n\x1b[5 q";
         let (w, h) = (terminal::WIDTH, terminal::HEIGHT);
         for (name, tabs, size, at) in [
             ("term", &["psh"][..], (w, h), (-1, -1)),
@@ -167,13 +173,15 @@ fn main() {
             ("term-menu", &["psh", "top"][..], (w, h), (-1, -1)),
             ("term-selected", &["psh"][..], (w, h), (-1, -1)),
             ("term-history", &["psh"][..], (w, h), (-1, -1)),
+            ("term-styles", &["psh"][..], (w, h), (-1, -1)),
+            ("term-styles-bitmap", &["psh"][..], (w, h), (-1, -1)),
             ("term-small", &["psh", "top", "make"][..], (320, 200), (-1, -1)),
         ] {
             let mut screen = terminal::Screen::new(tabs[0]);
             for tab in &tabs[1..] {
                 screen.bar.add_tab(tab);
             }
-            screen.mono.font = Some(font(mono));
+            screen.mono.font = (name != "term-styles-bitmap").then(|| font(mono));
             screen.mono.size = MONO;
             screen.layout(size, scale);
             screen.bar.set_selected(tabs.len() / 2);
@@ -181,6 +189,9 @@ fn main() {
             let fit = screen.fit();
             let mut emu = TermEmu::new(fit.cols, fit.rows);
             emu.feed(session.as_bytes());
+            if name.starts_with("term-styles") {
+                emu.feed(styles.as_bytes());
+            }
             if name == "term-history" {
                 emu.feed((1..=90).map(|i| format!("\r\nline {i}")).collect::<String>().as_bytes());
                 emu.scroll(40);

@@ -35,7 +35,9 @@ when it did not, so an idle app does not draw. The events are:
 - `Layout`: place everything for `ui.size()`. It comes before the first frame, after a resize,
   after the user chose another font or size, when the widths you measured are out of date, and
   after a frame was lost in the graphics, so that all of the window is drawn again;
-- `Pointer`, `SecondaryPress`, and `Wheel`: the pointer, in the units you lay out in;
+- `Pointer`, `SecondaryPress`, and `Wheel`: the pointer, in the units you lay out in. `OtherButton` is the
+  middle button, and the right one coming up. `ui.modifiers()` says which of Shift, Control, Option, and
+  Command are held;
 - `Key`: a key and the text it types. Typed text arrives here once;
 - `Focus`: Tab or a press moved the keyboard to another stop of `ui.focus`;
 - `Timer`, `Frame`, and `Poll`: what you asked for with `ui.timer`, `ui.set_animating`, and
