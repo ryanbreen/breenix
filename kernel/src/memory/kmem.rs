@@ -322,6 +322,19 @@ impl Backing for KernelPages {
         }
     }
 
+    fn give_page_set_aside(&self, page: NonNull<u8>) {
+        if let Some(frame) = frame_of(page) {
+            let op = begin_slab_page_op();
+            // As in `give_page`.
+            if super::frame_allocator::deallocate_set_aside_frame(frame)
+                == super::frame_allocator::ReturnOutcome::Returned
+            {
+                op.moved();
+            }
+            note_heap_frames(-1);
+        }
+    }
+
     fn set_slab(&self, page: NonNull<u8>, slab: *mut Slab) {
         if let Some(entry) = frame_of(page).and_then(super::frame_allocator::frame_entry) {
             entry.set_slab(slab as u64);
@@ -336,6 +349,11 @@ impl Backing for KernelPages {
 
     fn now_ms(&self) -> u64 {
         crate::time::get_monotonic_time()
+    }
+
+    fn set_aside(&self) -> bool {
+        // An interrupt handler's request is not the interrupted thread's.
+        crate::task::park::takes_the_set_aside() && !KernelCpu.in_irq_context()
     }
 }
 
@@ -399,6 +417,9 @@ impl Small for KernelSmall {
                 layout.align()
             );
         };
+        if KMEM.is_set_aside(ptr, class) {
+            return crate::arch_without_interrupts(|| KMEM.free_set_aside(ptr, class));
+        }
         #[cfg(target_arch = "aarch64")]
         {
             KMEM.check(ptr, class);

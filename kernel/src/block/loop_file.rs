@@ -6,7 +6,7 @@
 //! written, other writes to the file are refused (`MapState::back_disk`).
 
 use super::loop_channel::Backing;
-use super::loops::FileId;
+use super::loops::{number_of, FileId};
 use super::BlockError;
 use crate::fs::errno::Errno;
 use crate::fs::vfs::{device_number, FileSystem, VNode, WriteAt, WriteReq};
@@ -38,6 +38,7 @@ impl File {
             mount: file.open.node.mount,
             device: device_number(file.mount_id, file.open.node.ino),
             inode: file.open.node.ino,
+            on: file.open.fs.disk().and_then(number_of),
         };
         if !entry.readable() {
             return Err(EBADF);
