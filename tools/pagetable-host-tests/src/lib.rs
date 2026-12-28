@@ -22,6 +22,12 @@ pub mod address_space_core;
 #[path = "../../../kernel/src/memory/fault_ahead.rs"]
 pub mod fault_ahead;
 
+// What a turn of `oomd` does, compiled unchanged. The points and the choice of
+// a process are checked in pagecache-host-tests.
+#[allow(dead_code)]
+#[path = "../../../kernel/src/memory/oom_score.rs"]
+pub mod oom_score;
+
 // A fork's claim and copy states, compiled unchanged. The host does not run
 // the kernel's fork, so the child-table half (`forming`) has no caller here.
 #[allow(dead_code)]

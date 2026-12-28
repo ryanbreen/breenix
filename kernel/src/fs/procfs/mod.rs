@@ -293,6 +293,8 @@ pub enum ProcEntryType {
     PidCmdline(u64),
     /// /proc/[pid]/oom_score_adj (proc_pid_oom_score_adj(5)), read and write
     PidOomScoreAdj(u64),
+    /// /proc/[pid]/oom_score (proc_pid_oom_score(5))
+    PidOomScore(u64),
     /// /proc/self - symlink to the caller's process directory
     SelfLink,
     /// /proc/[pid]/task - a directory per thread of the process
@@ -428,6 +430,7 @@ impl ProcEntryType {
             ProcEntryType::PidStat(_) => "stat",
             ProcEntryType::PidCmdline(_) => "cmdline",
             ProcEntryType::PidOomScoreAdj(_) => "oom_score_adj",
+            ProcEntryType::PidOomScore(_) => "oom_score",
             ProcEntryType::SelfLink => "self",
             ProcEntryType::PidTasks(_) => "task",
             ProcEntryType::PidTask(_, _) => "tid",
@@ -564,6 +567,7 @@ impl ProcEntryType {
             ProcEntryType::PidStat(_) => "/proc/<pid>/stat",
             ProcEntryType::PidCmdline(_) => "/proc/<pid>/cmdline",
             ProcEntryType::PidOomScoreAdj(_) => "/proc/<pid>/oom_score_adj",
+            ProcEntryType::PidOomScore(_) => "/proc/<pid>/oom_score",
             ProcEntryType::SelfLink => "/proc/self",
             ProcEntryType::PidTasks(_) => "/proc/<pid>/task",
             ProcEntryType::PidTask(_, _) => "/proc/<pid>/task/<tid>",
@@ -701,6 +705,8 @@ impl ProcEntryType {
             ProcEntryType::PidStat(pid) => pid_inode(*pid, 4),
             ProcEntryType::PidCmdline(pid) => pid_inode(*pid, 5),
             ProcEntryType::PidOomScoreAdj(pid) => pid_inode(*pid, 7),
+            // `pid_inode` has no slot left. This one is past the holds'.
+            ProcEntryType::PidOomScore(pid) => (1 << 63) | (*pid << 32) | 0x100,
             ProcEntryType::SelfLink => 11,
             ProcEntryType::PidTasks(pid) => pid_inode(*pid, 6),
             ProcEntryType::PidTask(_, tid) => task_inode(*tid, 0),
@@ -759,9 +765,10 @@ pub fn task_inode(tid: u64, slot: u64) -> u64 {
 }
 
 /// The names in a process directory, in listing order.
-pub const PID_DIR_ENTRIES: [&str; 21] = [
+pub const PID_DIR_ENTRIES: [&str; 22] = [
     "status", "stat", "cmdline", "exe", "task", "fd", "fdinfo", "cwd", "root", "environ", "comm", "limits",
-    "statm", "io", "maps", "smaps", "mountinfo", "oom_score_adj", "personality", "ns", "mounts",
+    "statm", "io", "maps", "smaps", "mountinfo", "oom_score", "oom_score_adj", "personality", "ns",
+    "mounts",
 ];
 
 /// The names in /proc/xhci.
@@ -1135,6 +1142,7 @@ pub fn directory_child(dir: &str, name: &str) -> Option<ProcEntryType> {
             "stat" => Some(ProcEntryType::PidStat(pid)),
             "cmdline" => Some(ProcEntryType::PidCmdline(pid)),
             "oom_score_adj" => Some(ProcEntryType::PidOomScoreAdj(pid)),
+            "oom_score" => Some(ProcEntryType::PidOomScore(pid)),
             "exe" => Some(ProcEntryType::PidExe(pid)),
             "task" => Some(ProcEntryType::PidTasks(pid)),
             _ => Hold::parse(name).map(|h| ProcEntryType::Holds(pid, h)),
@@ -1601,6 +1609,10 @@ pub fn read_entry(entry_type: ProcEntryType) -> Result<Vec<u8>, i32> {
         ProcEntryType::PidStat(pid) => generate_pid_stat(pid, None),
         ProcEntryType::PidCmdline(pid) => generate_pid_cmdline(pid),
         ProcEntryType::PidOomScoreAdj(pid) => text(generate_oom_score_adj(pid)),
+        ProcEntryType::PidOomScore(pid) => {
+            let score = crate::memory::oom::score(pid).ok_or(crate::syscall::errno::ENOENT)?;
+            text(render(format_args!("{score}\n")))
+        }
         ProcEntryType::PidTasks(pid) => {
             let mut listing = Text::default();
             for tid in thread_ids(pid)? {
@@ -2354,6 +2366,7 @@ fn resolve_pid_entry((pid, entry): (pid_path::Pid, pid_path::Entry)) -> Option<P
         pid_path::Entry::Stat => ProcEntryType::PidStat(pid),
         pid_path::Entry::Cmdline => ProcEntryType::PidCmdline(pid),
         pid_path::Entry::OomScoreAdj => ProcEntryType::PidOomScoreAdj(pid),
+        pid_path::Entry::OomScore => ProcEntryType::PidOomScore(pid),
     }))
 }
 

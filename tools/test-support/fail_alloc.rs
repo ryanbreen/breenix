@@ -5,6 +5,19 @@ use std::cell::Cell;
 thread_local! {
     static REMAINING: Cell<Option<usize>> = const { Cell::new(None) };
     static PAGE_ALIGNED: Cell<isize> = const { Cell::new(0) };
+    static ASKED: Cell<usize> = const { Cell::new(0) };
+}
+
+/// What `operation` returns, and all the bytes it asked for.
+#[allow(dead_code)]
+pub fn bytes_asked<T>(operation: impl FnOnce() -> T) -> (T, usize) {
+    let before = ASKED.get();
+    let result = operation();
+    (result, ASKED.get() - before)
+}
+
+fn note_asked(size: usize) {
+    let _ = ASKED.try_with(|asked| asked.set(asked.get().wrapping_add(size)));
 }
 
 /// Bytes this thread holds in page-aligned allocations, which a host fixture
@@ -40,6 +53,7 @@ fn fails_now() -> bool {
 
 unsafe impl GlobalAlloc for TestAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        note_asked(layout.size());
         if fails_now() {
             return std::ptr::null_mut();
         }
@@ -56,6 +70,7 @@ unsafe impl GlobalAlloc for TestAllocator {
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+        note_asked(size);
         if fails_now() {
             return std::ptr::null_mut();
         }

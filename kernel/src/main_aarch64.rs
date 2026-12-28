@@ -1091,6 +1091,7 @@ pub extern "C" fn kernel_main(hw_config_ptr: u64) -> ! {
     // Deferred reclamation drains on a timer too, not only when a CPU idles
     // or a process starts or ends (ruling S26).
     kernel::task::process_task::start_reclaim_daemon();
+    kernel::memory::oom::start();
     // Terminal signals the input interrupt generates are sent from a thread.
     kernel::tty::driver::start_foreground_signal_thread();
     kernel::tty::pty::init_hangup_daemon();

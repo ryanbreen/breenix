@@ -4640,6 +4640,9 @@ const INIT_GROUP_REFUSAL_CONSULTATIONS: &[(&str, &str, usize)] = &[
 const DESIGNATED_INIT_READS: &[(&str, &str, usize)] = &[
     ("kernel/src/main_aarch64.rs", "#[cfg(target_arch=aarch64)] fn start_init_from_elf", 1),
     ("kernel/src/syscall/clone.rs", "fn refuses_init_group_clone", 1),
+    // #1632: init is never ended for memory, neither as the process that has
+    // the most nor for a fault of its own.
+    ("kernel/src/memory/oom.rs", "fn first", 1),
     // #2629 repairs a395d3ec's literal-PID shutdown authority. Pin the one
     // designation read used for both caller authorization and survivor checks.
     ("kernel/src/syscall/reboot.rs", "fn sys_reboot", 1),

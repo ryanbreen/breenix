@@ -11,6 +11,7 @@
 use super::loops::{now_ns, pause};
 use super::{stacked, BlockError};
 use crate::sync::{Progress, SleepLock, SpinLock};
+use crate::task::park::Paging;
 use crate::task::thread::KillCustody;
 
 /// The file behind a loop device. Only the worker calls it, and the worker
@@ -31,7 +32,8 @@ pub trait Backing: Send {
 
 #[derive(Clone, Copy)]
 enum Request {
-    /// `patient`: made again while it finds no memory (`patiently`).
+    /// `patient`: made again while it finds no memory (`patiently`). One that
+    /// is not is swap's, and is served from what is set aside (`Paging`).
     Read { offset: u64, data: *mut u8, len: usize, patient: bool },
     Write { offset: u64, data: *const u8, len: usize, patient: bool },
     Sync { patient: bool },
@@ -195,14 +197,19 @@ impl Channel {
                     // SAFETY: the caller lent `len` bytes for writing and waits for the reply.
                     let buf = unsafe { core::slice::from_raw_parts_mut(data, len) };
                     let mut read = || file.read(offset, buf);
+                    let _paging = (!patient).then(Paging::new);
                     if patient { patiently(read) } else { read() }.map(|()| 0)
                 }
                 Request::Write { offset, data, len, patient } => {
                     // SAFETY: the caller lent `len` bytes and waits for the reply.
                     let data = unsafe { core::slice::from_raw_parts(data, len) };
+                    let _paging = (!patient).then(Paging::new);
                     writes.write(&file, offset, data, patient).map(|()| 0)
                 }
-                Request::Sync { patient } => writes.sync(&file, patient).map(|()| 0),
+                Request::Sync { patient } => {
+                    let _paging = (!patient).then(Paging::new);
+                    writes.sync(&file, patient).map(|()| 0)
+                }
                 Request::Size => patiently(|| file.size()),
                 Request::Private => patiently(|| file.private()).map(u64::from),
                 Request::WrittenElsewhere => file.written_elsewhere().map(u64::from),

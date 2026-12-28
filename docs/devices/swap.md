@@ -36,18 +36,26 @@ the pages written. A slot names its page's frame until the write has reached the
 device, so a page wanted back early comes from memory. After a failed write the
 page stays in its frame and the area takes no more pages, whatever a later
 `swapoff` that fails does. A device that had no memory for the write, as a loop
-device on a file can, is asked again 200 ms later, and until then new pages go to
-the other areas.
+device on a file can, is asked again when memory comes free, 200 ms later at the
+latest, and until then new pages go to the other areas.
 
 **In.** A fault on a swapped page takes a reference to the slot, drops the
 locks, reads the page into a new frame, and maps it if the entry is still the
 same. A read error is SIGBUS, and maps no page, unless another fault has brought
-the page back. A read that the device had no memory for is made again 200 ms
-later, for at most 30 seconds. A swap-in that finds no frame waits as any other
+the page back. A read that the device had no memory for is made again when memory
+comes free, 200 ms later at the latest, for at most 30 seconds. A swap-in that finds no frame waits as any other
 fault does (**When**), and the fault then looks again. It counts as a major fault.
 A kernel copy that may not sleep gets EFAULT, as it does for an absent page of a file;
 `futex(2)` brings the page back and tries again, with the deadline it had. So does
 `clone(2)` with `CLONE_CHILD_SETTID` when the page for the ID is in swap.
+
+**Memory for the way.** A page often goes and comes when there is no memory, and
+the way can need some: a loop device's worker looks up blocks of its file. `swapd`,
+a read from swap, and the loop worker while it serves swap run under
+`task::park::Paging`. A request of theirs that is refused is made once more with the
+frames below the zones' `min` mark, which no other request takes, and the heap's
+emergency reserve (`Ctx::Paging`). A read of an ext2 file goes straight into the
+caller's buffer.
 
 **When.** The `swapd` kernel thread starts at the first `swapon`. The page daemon
 asks it for frames of the zones that are short when clean file pages were not
@@ -67,6 +75,31 @@ again that the device had no memory for. A kill ends it between batches. With or
 without swap, it also starts the writeback of the dirty pages of shared file
 mappings in the range, as `msync(MS_ASYNC)` does. Those pages stay in memory. When
 part of the range is not mapped, the rest is done and the call gives ENOMEM.
+
+**When memory runs out.** A fault that `swapd` could not help, or that has no swap to
+wait for, asks the kernel thread `oomd` to end a process (`memory/oom.rs`). It waits
+first for memory that is on its way: of a process that has just ended, or from
+`swapd`. Then it sends SIGKILL to the process with the most points
+(`memory/oom_score.rs`): its pages in memory, in swap, and as page tables, and
+`/proc/PID/oom_score_adj` thousandths of all memory and swap. The first process and
+those with an adjustment of -1000 are exempt, with all that share their memory.
+`/proc/PID/oom_score` shows the number that Linux 7.0 shows for the same sizes. The
+kernel log names the process that asked and the one that was killed, and `oom_kill`
+in `/proc/vmstat` counts them. The next process is chosen when the first has given
+its memory back, or after five seconds. A system call that finds no memory fails
+with ENOMEM and ends no process.
+
+A turn of `oomd` ends no process while a frame is free. A fault can need more than
+one, for a page table, for example, and then asks again. In the last four of its 16
+turns it insists, and a process is ended however much is free. Only if one that was
+ended has given its memory back since the fault last tried does it try again first.
+
+A fault that got no memory after these turns ends its own program with
+SIGKILL, for example when every process is exempt. The first process goes on to
+insist instead, since the system ends with it. When nobody is left to end, each turn
+waits up to 200 ms for memory. A login shell has no exemption, as on Linux:
+when it has the most points, it is ended, and the programs in the foreground of its
+terminal get SIGHUP.
 
 **Off.** `swapoff` closes the area to new pages, brings each address space's
 pages back, and removes the area when no slot is in use. A page that several

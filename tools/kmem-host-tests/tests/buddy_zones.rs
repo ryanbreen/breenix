@@ -550,9 +550,10 @@ fn a_remote_cache_is_drained_or_skipped_when_busy() {
 }
 
 /// Watermarks (5.3): an ordinary allocation stops at `min`; an `Atomic` one
-/// may go on to half of `min`.
+/// may go on to half of `min`; and the rest is there for a thread that writes
+/// pages to swap or reads them back.
 #[test]
-fn ordinary_requests_stop_at_min_and_atomic_ones_at_half() {
+fn ordinary_requests_stop_at_min_atomic_ones_at_half_and_paging_ones_at_none() {
     let world = one_zone(4096, Mobility::Movable);
     let min = world.zones.zone(DMA32).marks().min;
     let take = |ctx| zone::alloc_block(&world.map, &world.zones, Want::Any, 0, Mobility::Movable, ctx);
@@ -561,6 +562,8 @@ fn ordinary_requests_stop_at_min_and_atomic_ones_at_half() {
     assert!(take(Ctx::NoReclaim).is_err());
     while take(Ctx::Atomic).is_ok() {}
     assert_eq!(world.zones.zone(DMA32).free_frames(), min / 2);
+    while take(Ctx::Paging).is_ok() {}
+    assert_eq!(world.zones.zone(DMA32).free_frames(), 0);
 }
 
 /// OOM (7.2): with each frame allocated, a block request drains the page

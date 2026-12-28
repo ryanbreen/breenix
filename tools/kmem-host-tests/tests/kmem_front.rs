@@ -307,6 +307,19 @@ fn an_atomic_request_the_reserve_cannot_serve_fails_without_waiting() {
     assert_eq!(world.scans.get(), 0);
 }
 
+/// A thread that brings a page back from swap can wait for a lock, and must not
+/// be refused for one that is busy.
+#[test]
+fn a_paging_request_waits_for_the_reserve() {
+    let world = World::full();
+    world.main.lock.hold_elsewhere(Some(3));
+    world.reserve.lock.hold_elsewhere(Some(3));
+    let result = allocate(world, Request { layout: page(), ctx: Ctx::Paging, in_irq_context: false });
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(world.scans.get(), 0, "a Paging request ran a shrinker");
+    assert_eq!(world.stats.reserve_hits.load(Ordering::Relaxed), 1);
+}
+
 #[test]
 fn a_noreclaim_request_runs_no_shrinker() {
     let world = World::full();

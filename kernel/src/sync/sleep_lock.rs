@@ -413,21 +413,41 @@ impl Progress {
         self.parker.released_deferred();
     }
 
+    /// Make room for `waiters` waits at once, which then need no memory to wait
+    /// with.
+    #[cfg(not(test))]
+    pub fn try_reserve(&self, waiters: usize) -> bool {
+        self.parker.queue.try_reserve_waiters(waiters)
+    }
+
     /// Park until the sequence differs from `seen`. Killable, with no
     /// deadline: the object's next change wakes it.
     #[cfg(not(test))]
     #[track_caller]
     pub fn wait_past(&self, seen: u64) -> ProgressEnd {
+        self.wait(seen, None)
+    }
+
+    /// `wait_past`, or until monotonic time `until`, which ends it as `Woken`.
+    #[cfg(not(test))]
+    #[track_caller]
+    pub fn wait_past_by(&self, seen: u64, until: u64) -> ProgressEnd {
+        self.wait(seen, Some(until))
+    }
+
+    #[cfg(not(test))]
+    #[track_caller]
+    fn wait(&self, seen: u64, until: Option<u64>) -> ProgressEnd {
         use crate::task::park::{self, WaitEnd, WaitMode};
         park::announce(&self.parker.waiters);
-        let end = park::wait(&self.parker.queue, || self.seq() != seen, None, WaitMode::Killable);
+        let end = park::wait(&self.parker.queue, || self.seq() != seen, until, WaitMode::Killable);
         park::withdraw(&self.parker.waiters);
         match end {
             Err(_) => ProgressEnd::NotSleepable,
             Ok(WaitEnd::Condition) => ProgressEnd::Advanced,
             Ok(WaitEnd::Killed) => ProgressEnd::Killed,
             Ok(WaitEnd::NoMemory) => ProgressEnd::NoMemory,
-            // A killable wait with no deadline ends otherwise only by a wake.
+            // A killable wait ends otherwise by a wake or at its deadline.
             Ok(WaitEnd::Woken | WaitEnd::Timeout | WaitEnd::Interrupted(_)) => ProgressEnd::Woken,
         }
     }

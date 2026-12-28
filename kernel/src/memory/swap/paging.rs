@@ -11,12 +11,13 @@ use crate::memory::anon_map;
 use crate::memory::arch_stub::{Page, PageTableFlags, PhysAddr, PhysFrame, Size4KiB, VirtAddr};
 use crate::memory::file_map::{Access, FaultOutcome};
 use crate::memory::frame_allocator::{acquire_leaf_mapping, zone_of};
+use crate::memory::oom;
 use crate::memory::process_memory::{make_cow_flags, LeafBatch, ProcessPageTable};
 use crate::memory::vma::{MmapFlags, Protection, Vma};
 use crate::signal::constants::{SIGBUS, SIGSEGV};
 use crate::sync::ProgressEnd;
 use crate::syscall::errno::{EINTR, EINVAL, EIO, ENOMEM};
-use crate::task::park::WaitMode;
+use crate::task::park;
 use core::ops::Range;
 use core::sync::atomic::Ordering;
 #[cfg(target_arch = "x86_64")]
@@ -224,6 +225,9 @@ impl Batch {
                 super::free(frame);
             }
         }
+        if freed != 0 {
+            oom::note_freed();
+        }
         freed
     }
 
@@ -263,7 +267,7 @@ pub(crate) fn page_out_current(range: Range<u64>) -> Result<(), u64> {
     let mut batch = Batch::new();
     let mut from = range.start;
     while from < range.end {
-        if crate::task::park::kill_pending() {
+        if park::kill_pending() {
             return Err(EINTR as u64);
         }
         batch.spare.fill();
@@ -358,7 +362,7 @@ pub(super) fn wait_for_memory(waits: &mut u32) -> Result<(), Failed> {
     *waits += 1;
     let (passes, seen) = super::ask(BATCH, ANY_ZONE).ok_or(Failed::NoMemory)?;
     match passes.wait_past(seen) {
-        ProgressEnd::Advanced | ProgressEnd::Woken if crate::task::park::kill_pending() => Err(Failed::Killed),
+        ProgressEnd::Advanced | ProgressEnd::Woken if park::kill_pending() => Err(Failed::Killed),
         ProgressEnd::Advanced | ProgressEnd::Woken => Ok(()),
         ProgressEnd::Killed => Err(Failed::Killed),
         ProgressEnd::NoMemory | ProgressEnd::NotSleepable => Err(Failed::NoMemory),
@@ -471,7 +475,10 @@ impl SwapIn {
             }
         };
         let mut until = None;
-        while let Err(error) = self.read(&frame) {
+        loop {
+            // Read before the attempt, so memory that comes free after it counts.
+            let memory = oom::freed();
+            let Err(error) = self.read(&frame) else { break };
             let now = super::now();
             if error != Failed::NoMemory || now >= *until.get_or_insert(now + READ_PATIENCE_NS) {
                 // This patience was the fault's last.
@@ -481,8 +488,12 @@ impl SwapIn {
             // `swapd` may help, but the device's own writes can be what it waits
             // for, and an area that is being emptied has no pass to wait for.
             let _ = super::ask(BATCH, ANY_ZONE);
-            if !super::sleep_until(now + RETRY_NS, WaitMode::Killable) {
-                return Err(Failed::Killed);
+            match memory.map(|(freed, seen)| freed.wait_past_by(seen, now + RETRY_NS)) {
+                Some(ProgressEnd::Killed) => return Err(Failed::Killed),
+                _ if park::kill_pending() => return Err(Failed::Killed),
+                Some(ProgressEnd::Advanced | ProgressEnd::Woken) => {}
+                // There was no memory to wait with. Others get the CPU even so.
+                Some(ProgressEnd::NoMemory | ProgressEnd::NotSleepable) | None => park::retry_pause(),
             }
         }
         let mut areas = AREAS.lock();

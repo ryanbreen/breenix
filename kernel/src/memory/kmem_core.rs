@@ -31,6 +31,12 @@ pub enum Ctx {
     /// Takes each refill lock with one `try_lock`, runs no reclaim, and may
     /// use the emergency reserve. Interrupt handlers and shrinkers get this.
     Atomic,
+    /// The last attempt of a thread that brings pages back from swap or
+    /// writes them out (`task::park::Paging`), after `Normal` was refused. It
+    /// may wait for a refill lock, use the emergency reserve, and take the
+    /// frames that every other request leaves (`Zone::floor`). It runs no
+    /// shrinker: `Normal`'s attempt has.
+    Paging,
 }
 
 impl Ctx {
@@ -62,7 +68,16 @@ impl Ctx {
 
     /// Whether the emergency reserve may be used (5.3).
     pub fn may_use_reserve(self) -> bool {
-        self == Ctx::Atomic
+        matches!(self, Ctx::Atomic | Ctx::Paging)
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Ctx::Normal => "normal",
+            Ctx::NoReclaim => "noreclaim",
+            Ctx::Atomic => "atomic",
+            Ctx::Paging => "paging",
+        }
     }
 
     fn index(self) -> usize {
@@ -70,6 +85,7 @@ impl Ctx {
             Ctx::Normal => 0,
             Ctx::NoReclaim => 1,
             Ctx::Atomic => 2,
+            Ctx::Paging => 3,
         }
     }
 }
@@ -374,12 +390,12 @@ fn add(counter: &AtomicU64, n: u64) {
 /// `/proc/breenix/kmem` and the OOM record.
 pub struct Stats {
     /// Requests that left the fast path, per context.
-    pub slow: [AtomicU64; 3],
+    pub slow: [AtomicU64; 4],
     /// Steps refused by the context, per context: a busy lock not waited for
     /// (`Atomic`), or reclaim not run (`NoReclaim`, `Atomic`).
-    pub refused: [AtomicU64; 3],
+    pub refused: [AtomicU64; 4],
     /// Failed requests, per context.
-    pub failed: [AtomicU64; 3],
+    pub failed: [AtomicU64; 4],
     pub reserve_hits: AtomicU64,
     pub reclaim_runs: AtomicU64,
     pub reclaim_frames: AtomicU64,
@@ -395,9 +411,9 @@ impl Stats {
     pub const fn new() -> Self {
         const ZERO: AtomicU64 = AtomicU64::new(0);
         Self {
-            slow: [ZERO; 3],
-            refused: [ZERO; 3],
-            failed: [ZERO; 3],
+            slow: [ZERO; 4],
+            refused: [ZERO; 4],
+            failed: [ZERO; 4],
             reserve_hits: ZERO,
             reclaim_runs: ZERO,
             reclaim_frames: ZERO,
@@ -439,7 +455,7 @@ impl Stats {
     pub fn last_failure(&self) -> Option<(AllocError, Ctx)> {
         let word = self.last_cause.load(Ordering::Relaxed);
         let cause = AllocError::from_code(word >> 8)?;
-        let ctx = [Ctx::Normal, Ctx::NoReclaim, Ctx::Atomic][(word & 3) as usize % 3];
+        let ctx = [Ctx::Normal, Ctx::NoReclaim, Ctx::Atomic, Ctx::Paging][(word & 3) as usize];
         Some((cause, ctx))
     }
 }
@@ -604,7 +620,7 @@ impl<L: Large, R: Pool, S: Small> Front<'_, L, R, S> {
     /// After a miss, in the context the request is lowered to (7.2):
     /// - `Normal` and `NoReclaim` wait for a busy lock and try again;
     /// - `Atomic` drains this CPU's magazines with `try_lock` only, then
-    ///   tries the emergency reserve;
+    ///   tries the emergency reserve, as `Paging` does;
     /// - with no page to be had, `Normal` and `NoReclaim` drain this CPU's
     ///   magazines (step 1) and, with `try_lock`, each other CPU's (step 2);
     ///   `Normal` runs the shrinkers, the slab shrinker first (steps 3-4);
@@ -633,7 +649,7 @@ impl<L: Large, R: Pool, S: Small> Front<'_, L, R, S> {
                 add(&self.stats.refused[ctx.index()], 1);
             }
             self.small.drain_own(false);
-            return match self.reserve.take(layout, false) {
+            return match self.reserve.take(layout, ctx.may_wait()) {
                 Ok(ptr) => {
                     add(&self.stats.reserve_hits, 1);
                     Ok(ptr)
@@ -676,7 +692,7 @@ impl<L: Large, R: Pool, S: Small> Front<'_, L, R, S> {
         };
         add(&self.stats.slow[ctx.index()], 1);
         if ctx.may_use_reserve() {
-            return match self.reserve.take(layout, false) {
+            return match self.reserve.take(layout, ctx.may_wait()) {
                 Ok(ptr) => {
                     add(&self.stats.reserve_hits, 1);
                     Ok(ptr)

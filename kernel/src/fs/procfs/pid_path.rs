@@ -17,6 +17,8 @@ pub(super) enum Entry {
     Cmdline,
     /// proc_pid_oom_score_adj(5).
     OomScoreAdj,
+    /// proc_pid_oom_score(5).
+    OomScore,
     /// `task`: one directory per thread of the process.
     Tasks,
     /// `task/<tid>`.
@@ -203,6 +205,7 @@ pub(super) fn parse_relative(relative: &str) -> Option<(Pid, Entry)> {
         "stat" => Entry::Stat,
         "cmdline" => Entry::Cmdline,
         "oom_score_adj" => Entry::OomScoreAdj,
+        "oom_score" => Entry::OomScore,
         "task" => Entry::Tasks,
         _ => {
             if let Some(h) = Hold::parse(tail) {

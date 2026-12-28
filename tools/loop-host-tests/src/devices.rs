@@ -25,6 +25,8 @@ struct Shared {
     frozen: AtomicBool,
     /// This many more calls find no memory.
     no_memory: AtomicUsize,
+    /// How many of the calls may use the memory that is set aside for swap.
+    paging: AtomicUsize,
     /// The threads that did I/O, and whether each was known as a worker.
     callers: Mutex<Vec<(ThreadId, bool)>>,
     closed: AtomicBool,
@@ -45,6 +47,7 @@ impl File {
     fn note(&self) {
         let caller = (std::thread::current().id(), stacked::is_worker(loops::thread_token()));
         self.0.callers.lock().unwrap().push(caller);
+        self.0.paging.fetch_add(usize::from(crate::task::park::paging()), Ordering::SeqCst);
     }
 }
 
@@ -571,6 +574,8 @@ fn k41_swap_without_memory_is_answered_at_once() {
     assert_eq!(device.read_blocks(0, 1, &mut bytes), Err(BlockError::OutOfMemory));
     assert_eq!(device.read_blocks(0, 1, &mut bytes), Ok(()));
     assert_eq!(bytes, [7; 512]);
+    let calls = shared.callers.lock().unwrap().len();
+    assert_eq!((calls, shared.paging.load(Ordering::SeqCst)), (5, 5), "a call without the memory set aside for swap");
     drop((device, swap));
     loops::detach(56).unwrap();
 }
@@ -751,5 +756,6 @@ fn k40_a_memory_shortage_is_waited_out() {
         assert_eq!(node.read_block(1, &mut [0; 512]), Ok(()), "a read after {refusals} refusals");
     }
     loops::detach(42).unwrap();
+    assert_eq!(shared.paging.load(Ordering::SeqCst), 0, "a mounted device used the memory set aside for swap");
     assert_eq!(shared.bytes.lock().unwrap()[512..1024], [7; 512]);
 }
