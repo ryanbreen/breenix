@@ -107,7 +107,6 @@ fn send_over(port: u16, line: Line, total: usize) -> Run {
             signals_urgent: false,
         });
     }
-    let timeouts = harness::stat("retransmit_timeouts");
     let start = harness::now_ms();
     let end = flow.data_start.wrapping_add(total as u32);
     let mut peer = Peer { next: flow.data_start, held: Vec::new() };
@@ -132,7 +131,11 @@ fn send_over(port: u16, line: Line, total: usize) -> Run {
             let (_, ack, blocks) = acks.pop_front().unwrap();
             flow.ack_sacked(ack, &blocks);
         }
+        // A timeout doubles this connection's RTO. The counter of all timeouts
+        // also has those of connections that other checks left.
+        let rto = flow.info().rto_ms;
         tcp::run_timers();
+        run.timeouts += u64::from(flow.info().rto_ms > rto);
         while unwritten > 0 {
             match tcp::tcp_sendmsg(&flow.id, &vec![0x5a; unwritten.min(32_768)], false) {
                 Ok(took) => unwritten -= took,
@@ -177,7 +180,6 @@ fn send_over(port: u16, line: Line, total: usize) -> Run {
         harness::advance(1);
     }
     run.ms = harness::now_ms() - start;
-    run.timeouts = harness::stat("retransmit_timeouts") - timeouts;
     tcp::tcp_close_connection(&flow.id, true, false).unwrap();
     run
 }
