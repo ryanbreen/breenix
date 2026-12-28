@@ -39,7 +39,7 @@ pub struct RightsSender {
     pub limit: Option<u64>,
 }
 
-/// The place of a socket in the graph's nodes.
+/// The place of a socket in the graph's nodes, or of an edge in its edges.
 type Place = u16;
 const NOWHERE: Place = Place::MAX;
 const BUCKETS: usize = 4096;
@@ -50,6 +50,8 @@ struct Edge {
     from: Place,
     to: Place,
     weight: u8,
+    /// The next edge that leads to the same node, as the last check linked them.
+    next: Place,
 }
 
 /// A socket that an edge touches.
@@ -61,31 +63,55 @@ struct Node {
     next: Place,
 }
 
-/// Interrupts are masked while it is held, so a check costs a few passes over
-/// the edges and sorts or searches nothing: an edge names its sockets by their
-/// places, and a socket's place is found through its bucket.
+/// What a check finds of a node.
+#[derive(Clone, Copy)]
+struct Reach {
+    /// How long a chain the node begins.
+    depth: u8,
+    /// Whether it is on the list of the nodes that rose.
+    listed: bool,
+    /// The next node on that list.
+    next: Place,
+    /// The first edge that leads to it.
+    edges: Place,
+}
+const UNREACHED: Reach = Reach { depth: 0, listed: false, next: NOWHERE, edges: NOWHERE };
+const MAX_DEPTH: u8 = 4;
+
+/// Interrupts are masked while it is held, so a check costs a few looks at each
+/// edge (see `measure`) and sorts or searches nothing: an edge names its sockets by
+/// their places, and a socket's place is found through its bucket.
 struct Graph {
     edges: Vec<Edge>,
     nodes: Vec<Node>,
-    /// How long a chain each node begins, as the last check found.
-    depths: Vec<u8>,
+    /// One for each node.
+    reaches: Vec<Reach>,
     buckets: [Place; BUCKETS],
     free: Place,
+    /// How often a check followed an edge.
+    #[cfg(test)]
+    followed: usize,
 }
 
-static RIGHTS_GRAPH: IrqSafeMutex<Graph> = IrqSafeMutex::new(Graph {
-    edges: Vec::new(),
-    nodes: Vec::new(),
-    depths: Vec::new(),
-    buckets: [NOWHERE; BUCKETS],
-    free: NOWHERE,
-});
+static RIGHTS_GRAPH: IrqSafeMutex<Graph> = IrqSafeMutex::new(Graph::new());
 
 fn bucket(socket: usize) -> usize {
     (socket as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) as usize >> (usize::BITS - BUCKETS.ilog2())
 }
 
 impl Graph {
+    const fn new() -> Self {
+        Self {
+            edges: Vec::new(),
+            nodes: Vec::new(),
+            reaches: Vec::new(),
+            buckets: [NOWHERE; BUCKETS],
+            free: NOWHERE,
+            #[cfg(test)]
+            followed: 0,
+        }
+    }
+
     /// Room for `count` more edges.
     fn try_reserve(&mut self, count: usize) -> Result<(), i32> {
         if self.edges.len() + count > MAX_INFLIGHT {
@@ -93,7 +119,7 @@ impl Graph {
         }
         self.edges.try_reserve(count).map_err(|_| ENOMEM)?;
         self.nodes.try_reserve(2 * count).map_err(|_| ENOMEM)?;
-        self.depths.try_reserve(2 * count).map_err(|_| ENOMEM)
+        self.reaches.try_reserve(2 * count).map_err(|_| ENOMEM)
     }
 
     /// The place of `socket`, which one more edge touches. There is room for it.
@@ -112,7 +138,7 @@ impl Graph {
         if self.free == NOWHERE {
             *head = self.nodes.len() as Place;
             self.nodes.push(node);
-            self.depths.push(0);
+            self.reaches.push(UNREACHED);
         } else {
             *head = self.free;
             self.free = core::mem::replace(&mut self.nodes[usize::from(*head)], node).next;
@@ -140,7 +166,7 @@ impl Graph {
     /// Add an edge that there is room for.
     fn add(&mut self, message: usize, from: usize, to: usize, weight: u8) {
         let (from, to) = (self.enter(from), self.enter(to));
-        self.edges.push(Edge { message, from, to, weight });
+        self.edges.push(Edge { message, from, to, weight, next: NOWHERE });
     }
 
     fn remove(&mut self, message: usize) {
@@ -165,26 +191,61 @@ impl Graph {
         checked
     }
 
+    /// Find how long a chain each node begins, unless one is too long.
+    ///
+    /// Each edge is followed five times at most, however long a chain or a circle the
+    /// edges of weight 0 make and in whatever order they stand: once at first, and then
+    /// once each time that the node it leads to is taken from the list. A node is on
+    /// that list only after its depth rose, and a depth never falls, so that is
+    /// MAX_DEPTH times at most. Nothing is allocated: the links are in the edges and in
+    /// `reaches`.
     fn measure(&mut self) -> Result<(), i32> {
-        self.depths.fill(0);
-        for _ in 0..10 {
-            let mut changed = false;
-            for edge in &self.edges {
-                let depth = self.depths[usize::from(edge.to)] + edge.weight;
-                if depth > 4 {
-                    return Err(ETOOMANYREFS);
-                }
-                let from = &mut self.depths[usize::from(edge.from)];
-                if depth > *from {
-                    *from = depth;
-                    changed = true;
-                }
-            }
-            if !changed {
-                return Ok(());
+        for edge in &self.edges {
+            self.reaches[usize::from(edge.from)] = UNREACHED;
+            self.reaches[usize::from(edge.to)] = UNREACHED;
+        }
+        for (at, edge) in self.edges.iter_mut().enumerate() {
+            let first = &mut self.reaches[usize::from(edge.to)].edges;
+            edge.next = core::mem::replace(first, at as Place);
+        }
+        let mut rose = NOWHERE;
+        for at in 0..self.edges.len() {
+            self.follow(at, &mut rose)?;
+        }
+        while rose != NOWHERE {
+            let node = &mut self.reaches[usize::from(rose)];
+            node.listed = false;
+            rose = node.next;
+            let mut at = node.edges;
+            while at != NOWHERE {
+                self.follow(usize::from(at), &mut rose)?;
+                at = self.edges[usize::from(at)].next;
             }
         }
-        Err(ETOOMANYREFS)
+        Ok(())
+    }
+
+    /// The node that the edge at `at` leaves begins a chain over it. If that raises the
+    /// node's depth, it goes on the list that begins with `rose`.
+    fn follow(&mut self, at: usize, rose: &mut Place) -> Result<(), i32> {
+        #[cfg(test)]
+        {
+            self.followed += 1;
+        }
+        let edge = &self.edges[at];
+        let depth = self.reaches[usize::from(edge.to)].depth + edge.weight;
+        if depth > MAX_DEPTH {
+            return Err(ETOOMANYREFS);
+        }
+        let from = &mut self.reaches[usize::from(edge.from)];
+        if depth > from.depth {
+            from.depth = depth;
+            if !from.listed {
+                from.listed = true;
+                from.next = core::mem::replace(rose, edge.from);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -457,5 +518,65 @@ impl UnixQueue {
         let rights = core::mem::take(&mut msg.rights);
         self.bytes -= before - msg.charge();
         rights
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A graph with an edge of each `(from, to, weight)`, in that order.
+    fn graph(edges: impl ExactSizeIterator<Item = (usize, usize, u8)>) -> Graph {
+        let mut graph = Graph::new();
+        graph.try_reserve(edges.len()).unwrap();
+        edges.enumerate().for_each(|(message, (from, to, weight))| graph.add(message, from, to, weight));
+        graph
+    }
+
+    #[test]
+    fn a_circle_that_costs_nothing_is_measured_and_allowed() {
+        for count in [1, 2, 20] {
+            let mut graph = graph((0..count).map(|at| (at, (at + 1) % count, 0)));
+            assert_eq!(graph.measure(), Ok(()));
+            assert!(graph.followed <= 5 * count);
+            graph.try_reserve(1).unwrap();
+            graph.add(count, 0, count, 1);
+            assert_eq!(graph.measure(), Ok(()), "a right that the circle holds");
+            assert!(graph.reaches[..count].iter().all(|reach| reach.depth == 1));
+        }
+    }
+
+    /// As many edges as there may be, but one: a chain of sends that wait, whose free
+    /// end holds chains of one, two, and four rights. Each edge is followed five times
+    /// at most, in whatever order they stand, and a chain of five is still found.
+    #[test]
+    fn a_check_of_the_longest_chain_follows_each_edge_five_times_at_most() {
+        const RIGHTS: [(usize, usize, u8); 7] = [
+            (0, MAX_INFLIGHT, 1),
+            (0, MAX_INFLIGHT + 1, 1),
+            (MAX_INFLIGHT + 1, MAX_INFLIGHT + 2, 1),
+            (0, MAX_INFLIGHT + 3, 1),
+            (MAX_INFLIGHT + 3, MAX_INFLIGHT + 4, 1),
+            (MAX_INFLIGHT + 4, MAX_INFLIGHT + 5, 1),
+            (MAX_INFLIGHT + 5, MAX_INFLIGHT + 6, 1),
+        ];
+        const COUNT: usize = MAX_INFLIGHT - 1;
+        const LINKS: usize = COUNT - RIGHTS.len();
+        let edge = |at: usize| if at < LINKS { (at + 1, at, 0) } else { RIGHTS[at - LINKS] };
+        let orders: [fn(usize) -> usize; 3] = [|at| at, |at| COUNT - 1 - at, |at| at * 7919 % COUNT];
+        for order in orders {
+            let mut graph = graph((0..COUNT).map(|at| edge(order(at))));
+            assert_eq!(graph.measure(), Ok(()));
+            assert!(graph.followed <= 5 * COUNT, "{} for {COUNT} edges", graph.followed);
+            let end = graph.enter(LINKS);
+            assert_eq!(graph.reaches[usize::from(end)].depth, MAX_DEPTH);
+            graph.leave(end);
+            graph.followed = 0;
+            graph.try_reserve(1).unwrap();
+            graph.add(COUNT, 2 * MAX_INFLIGHT, LINKS, 1);
+            assert_eq!(graph.check(COUNT), Err(ETOOMANYREFS), "a chain of five");
+            assert!(graph.followed <= 5 * MAX_INFLIGHT);
+            assert_eq!(graph.edges.len(), COUNT);
+        }
     }
 }

@@ -577,6 +577,51 @@ fn a_send_that_waits_keeps_its_own_socket() {
     assert_eq!(Arc::strong_count(&file), 1);
 }
 
+/// Sends that wait for each other's sockets make a chain that may be as long as it
+/// likes, for its edges cost nothing: a right that goes in at its free end is a chain
+/// of one, whatever the order in which the sends began. A right that closes the chain
+/// to a circle is refused, and one more send that waits is not.
+#[test]
+fn a_long_chain_of_sends_that_wait_refuses_only_a_circle_of_rights() {
+    use crate::ipc::fd::{FdKind, FileDescriptor};
+    use std::sync::Arc;
+    const SENDS: usize = 20;
+    let file = Arc::new(());
+    let name = |at: usize| Some(SockAddr::Unix(UnixName::Abstract(format!("chain-{at}").into_bytes())));
+    let send_to = |from: &Arc<Socket>, to: usize, right: Option<FdKind>, data: &[u8], nonblock: bool| {
+        let rights = right.into_iter().map(|kind| FileDescriptor { kind }).collect();
+        from.ops().sendmsg(from, &mut SendMsg { data, dest: name(to), flags: 0, nonblock, rights, cred: caller_ucred() })
+    };
+    let chain: Vec<_> = (0..=SENDS).map(|_| sk(2)).collect();
+    for (at, socket) in chain.iter().enumerate() {
+        socket.ops().bind(socket, &name(at).unwrap()).unwrap();
+    }
+    let other = sk(2);
+    let fill = |to: usize| while send_to(&other, to, None, &[0; 4096], true).is_ok() {};
+    std::thread::scope(|scope| {
+        let mut sends = Vec::new();
+        let mut wait = |from: usize, to: usize| {
+            fill(to);
+            let (socket, right) = (&chain[from], FdKind::File(file.clone()));
+            sends.push(scope.spawn(move || send_to(socket, to, Some(right), b"x", false)));
+            until_it_waits(socket);
+        };
+        // The last link first, so that a pass over the edges in their order brings what
+        // the free end holds one socket further.
+        (0..SENDS).rev().for_each(|at| wait(at, at + 1));
+        assert_eq!(send_to(&other, 0, Some(FdKind::Socket(sk(2))), b"x", true), Ok(1), "a chain of one");
+        assert_eq!(send_to(&other, 0, Some(FdKind::Socket(chain[SENDS].clone())), b"x", true), Err(109), "a circle");
+        drop(receive(&chain[0], 64, 0).unwrap());
+        wait(SENDS, 0);
+        while !sends.iter().all(|send| send.is_finished()) {
+            chain.iter().for_each(|socket| drop(receive(socket, 4096, 0)));
+        }
+        assert!(sends.into_iter().all(|send| send.join().unwrap() == Ok(1)));
+    });
+    drop(chain);
+    assert_eq!(Arc::strong_count(&file), 1);
+}
+
 /// No reader can make room for rights that take more than the whole send buffer, so
 /// a stream does not wait for it. A byte with them is enough.
 #[test]
