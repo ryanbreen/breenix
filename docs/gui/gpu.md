@@ -351,10 +351,10 @@ and 415 (`652a4494`) was reverted (`0f53872e`) and is not reapplied.
 - **The watchdog.** A submission whose fence has not completed 2 s after it was sent is treated as hung: its
   context is quarantined (its pending fences complete with EIO `device-hung`, its targets become invalid,
   further submissions to it are refused with ESTALE) and the kernel destroys the device context. If the device's queue
-  makes no progress for another 2 s after that quarantine, or a flip that a GK208 accepted has not latched by
-  then, whatever other work progresses, the kernel resets the device (virtio-gpu reset and
-  reinitialization; SVGA3's restart in the VMware backend), every context gets EIO `device-reset`, and the
-  display owner and compositor recreate their resources; the console is redrawn. virtio-gpu defines no
+  makes no progress for another 2 s after that quarantine, or a flip that a GK208 accepted, a program's or the
+  kernel's own, has not latched after 4 s, whatever other work progresses, the kernel resets the device
+  (virtio-gpu reset and reinitialization; SVGA3's restart in the VMware backend), every context gets EIO
+  `device-reset`, and the display owner and compositor recreate their resources; the console is redrawn. virtio-gpu defines no
   per-context cancellation, so destroying a context is not assumed to stop host work. Completing a fence
   with EIO reports failure to callers; it does not prove that device access has ended. DMA backing remains
   held until actual device completion or a successfully confirmed reset proves that the device can no

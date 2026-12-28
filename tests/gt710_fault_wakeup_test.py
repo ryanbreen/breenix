@@ -43,7 +43,7 @@ fn now_ns()->u64{123}
 struct Sync{upload:Option<(u32,u32)>}
 struct Resource{invalid:bool,invalidated_by:u64}
 mod completion{pub fn finish_write(_: &mut bool,_:&mut u64,_:u64,_:bool,_:bool){}}
-struct Core{dev:Option<CoreDevice>,stalled:bool,reset_wanted:bool,last_progress:u64,
+struct Core{dev:Option<CoreDevice>,stalled:bool,reset_wanted:bool,last_progress:u64,flip_accepted:u64,
  syncs:BTreeMap<u64,Sync>,resources:BTreeMap<u32,Resource>,answers:Vec<(Tag,u32)>}
 impl Core{
  REAP
@@ -59,7 +59,7 @@ impl gk208::gr::channel::NativeChannel{pub fn record_refusal(&self)->Result<(),&
  assert!(d.send(Request::undefined_command(bad,7,9001).unwrap()).is_ok());
  mmu_fault(&s,1);
  let seen=EVENTS.load(Ordering::Acquire);
- let mut c=Core{dev:Some(CoreDevice::Gk208(d)),stalled:false,reset_wanted:false,last_progress:0,
+ let mut c=Core{dev:Some(CoreDevice::Gk208(d)),stalled:false,reset_wanted:false,last_progress:0,flip_accepted:0,
   syncs:BTreeMap::new(),resources:BTreeMap::new(),answers:vec![]};
  // kgpu has checked for work; a caller's WAIT now discovers the fault.
  c.reap_all();

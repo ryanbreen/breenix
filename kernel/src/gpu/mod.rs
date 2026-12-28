@@ -691,6 +691,8 @@ struct Core {
     stalled: bool,
     quarantined_at: Option<u64>,
     last_progress: u64,
+    /// When the native head last accepted a flip, a PRESENT's or the kernel's own.
+    flip_accepted: u64,
     reset_wanted: bool,
     resetting: bool,
     /// The one catalogue warm-up step the device has, if any.
@@ -958,6 +960,7 @@ impl Core {
             stalled: false,
             quarantined_at: None,
             last_progress: 0,
+            flip_accepted: 0,
             reset_wanted: false,
             resetting: false,
             warm_step: None,
@@ -1538,6 +1541,7 @@ impl Core {
                 Reap::Accepted(Tag::Submit { serial, .. }) => {
                     any = true;
                     self.last_progress = now_ns();
+                    self.flip_accepted = self.last_progress;
                     self.present_accepted(serial);
                 }
                 #[cfg(target_arch = "x86_64")]
@@ -1545,6 +1549,7 @@ impl Core {
                     // Kernel screen presents remain synchronous until the latch.
                     any = true;
                     self.last_progress = now_ns();
+                    self.flip_accepted = self.last_progress;
                 }
                 #[cfg(target_arch = "x86_64")]
                 Reap::Accepted(_) => { self.fault(); break; }
@@ -1889,9 +1894,10 @@ impl Core {
 
     /// The watchdog (section 1.4.1): quarantine the context of a submission or a
     /// synchronous request the device has not answered 2 s after it was sent, and have the
-    /// device reset when it then makes no progress for 2 s. A native flip that still has not
-    /// latched then resets it whatever else progresses: the head answers apart from the
-    /// engines that draw, and every later flip and display change waits for that latch.
+    /// device reset when it then makes no progress for 2 s. A native flip that has not latched
+    /// 4 s after the head accepted it resets it whatever else progresses: the head answers
+    /// apart from the engines that draw, and every later flip waits for that latch. The
+    /// device says whether one is owed, a PRESENT's or the kernel's own (`Tag::Sync`).
     fn watchdog(&mut self, now: u64) {
         if self.dev.is_none() || self.reset_wanted {
             return;
@@ -1901,9 +1907,8 @@ impl Core {
             if !busy {
                 self.quarantined_at = None;
             }
-            let unlatched = dev::backend() == abi::backend::GK208 && self.subs.values().any(|s|
-                s.published && s.present.is_some()
-                    && s.sent_ns.is_some_and(|sent| now.saturating_sub(sent) >= 2 * limits::WATCHDOG_NS));
+            let unlatched = self.dev.as_ref().is_some_and(|d| d.flipping())
+                && now.saturating_sub(self.flip_accepted) >= 2 * limits::WATCHDOG_NS;
             let since = if unlatched { at } else { at.max(self.last_progress) };
             if busy && now.saturating_sub(since) >= limits::WATCHDOG_NS {
                 self.reset_wanted = true;
