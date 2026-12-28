@@ -45,6 +45,7 @@ typedef __breenix_mode_t mode_t;
 #define MADV_DONTNEED 4
 #define MREMAP_MAYMOVE 1
 #define MREMAP_FIXED 2
+#define MREMAP_DONTUNMAP 4
 #endif
 
 __BREENIX_BEGIN_DECLS

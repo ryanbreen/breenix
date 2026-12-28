@@ -70,7 +70,7 @@
 #[cfg(not(target_arch = "x86_64"))]
 use super::arch_stub::{Page, PageTableFlags, PhysAddr, PhysFrame, Size4KiB, VirtAddr};
 use crate::fs::errno::Errno;
-use crate::fs::vfs::{CachePolicy, DirectRead, FileSystem, MappingIo, MappingRead, ReadTarget, VNode};
+use crate::fs::vfs::{CachePolicy, DirectRead, FileSystem, MappingIo, MappingRead, ReadTarget, VNode, WriteBytes};
 use alloc::{boxed::Box, collections::VecDeque, sync::{Arc, Weak}};
 use crate::memory::{
     lru::{self, PageLinks},
@@ -2069,6 +2069,61 @@ impl Binding {
         }
     }
 
+    /// The file page at `address`, or `None` when the record is gone.
+    pub(crate) fn index(&self, address: u64) -> Option<u64> {
+        self.handle.map.state.inner.lock().rec_mut(self.id).map(|rec| rec.index(address))
+    }
+
+    /// A second binding of the same file, for a mapping from the file page at
+    /// `address` on. It covers no page until `move_to`, as for `bind_pending`.
+    pub(crate) fn second(&self, address: u64) -> Result<Binding, &'static str> {
+        let mut inner = self.handle.map.state.inner.lock();
+        inner.bindings.try_reserve(1).map_err(|_| "Out of memory for file binding")?;
+        let first = inner.rec_mut(self.id).ok_or("File binding missing from its reverse map")?;
+        let rec = BindingRec {
+            id: next_binding(),
+            pid: first.pid,
+            space: first.space,
+            va: address,
+            pages: 0,
+            pgoff: first.index(address),
+            prot: first.prot,
+            shared: first.shared,
+            may_write: first.may_write,
+            exec: first.exec,
+            parked: Vec::new(),
+        };
+        let id = rec.id;
+        if rec.writable_shared() {
+            inner.writable_shared += 1;
+        }
+        inner.bindings.push(rec);
+        Ok(Binding { id, handle: self.handle.clone() })
+    }
+
+    /// The binding's first file page is at `va` now, and it covers `pages`:
+    /// mremap has moved its page table entries there under the page-table lock,
+    /// which `revoke` holds while it reads the address. Private copies kept for
+    /// pages it no longer covers go.
+    pub(crate) fn move_to(&self, va: u64, pages: u64) {
+        let mut inner = self.handle.map.state.inner.lock();
+        if let Some(rec) = inner.rec_mut(self.id) {
+            (rec.va, rec.pages) = (va, pages);
+            let end = rec.pgoff + pages;
+            rec.parked.truncate(rec.parked.partition_point(|(index, _)| *index < end));
+        }
+    }
+
+    /// Hand the private copies kept for faults to `other`, a `second` binding
+    /// of the same pages, which has none.
+    pub(crate) fn give_parked(&self, other: &Binding) {
+        let mut inner = self.handle.map.state.inner.lock();
+        let parked = inner.rec_mut(self.id).map(|rec| core::mem::take(&mut rec.parked));
+        if let (Some(parked), Some(rec)) = (parked, inner.rec_mut(other.id)) {
+            rec.parked = parked;
+        }
+    }
+
     /// The profiler's identity of the file this binding maps (its mount and
     /// inode) and the file page at `address`, or `u64::MAX` when the cache is
     /// busy or the binding's record is gone.
@@ -3480,7 +3535,7 @@ impl MapState {
     /// Copies into pages already in the cache, drops the Hole entries the
     /// write reached (`prepare_write` gave the bound ones frames), and marks
     /// populations' claims on the others; does not allocate.
-    pub(crate) fn commit_write(&self, offset: u64, bytes: &[u8]) {
+    pub(crate) fn commit_write(&self, offset: u64, bytes: WriteBytes<'_>) {
         let end = offset + bytes.len() as u64;
         #[cfg(test)]
         fill_window::committing(offset / PAGE_SIZE);
@@ -3493,15 +3548,15 @@ impl MapState {
         for (index, page) in inner.pages.range(offset / PAGE_SIZE, pages(end)) {
             let start = offset.max(index * PAGE_SIZE);
             let stop = end.min((index + 1) * PAGE_SIZE);
-            // SAFETY: the cache holds the frame; the range lies within the
-            // page and within `bytes`.
-            unsafe {
-                core::ptr::copy_nonoverlapping(
-                    bytes.as_ptr().add((start - offset) as usize),
+            // SAFETY: the cache holds the frame, and the range lies within
+            // the page.
+            let target = unsafe {
+                core::slice::from_raw_parts_mut(
                     page.ptr().add((start % PAGE_SIZE) as usize),
                     (stop - start) as usize,
-                );
-            }
+                )
+            };
+            bytes.copy_to((start - offset) as usize, target);
             inner.sync_if_executable(index);
         }
     }

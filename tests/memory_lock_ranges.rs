@@ -34,6 +34,33 @@ fn unlock_middle_preserves_both_sides_and_empty_ranges() {
     assert_eq!(locks.ranges, [(4096, 20480)]);
 }
 
+/// mremap(2): the locks go with the pages, and what a smaller size leaves out
+/// loses its.
+#[test]
+fn a_move_takes_the_locks_of_its_range_along() {
+    const PAGE: u64 = 4096;
+    let before = [(PAGE, 5 * PAGE), (6 * PAGE, 7 * PAGE), (8 * PAGE, 12 * PAGE)];
+    for (old, new, after) in [
+        (4..9, 20..25, vec![(1, 4), (9, 12), (20, 21), (22, 23), (24, 25)]),
+        (4..9, 20..22, vec![(1, 4), (9, 12), (20, 21)]),
+        (2..3, 20..29, vec![(1, 2), (3, 5), (6, 7), (8, 12), (20, 21)]),
+        (3..3, 20..29, vec![(1, 5), (6, 7), (8, 12)]),
+        (5..6, 20..21, vec![(1, 5), (6, 7), (8, 12)]),
+    ] {
+        let mut locks = MemoryLocks::default();
+        for (start, end) in before {
+            locks.insert(start, end).unwrap();
+        }
+        let bytes = |pages: std::ops::Range<u64>| pages.start * PAGE..pages.end * PAGE;
+        locks.reserve_relocation(bytes(old.clone())).unwrap();
+        let room = locks.ranges.capacity();
+        locks.relocate(bytes(old.clone()), bytes(new.clone()));
+        assert_eq!(locks.ranges.capacity(), room, "{old:?} to {new:?} allocated");
+        let ranges: Vec<_> = locks.ranges.iter().map(|&(start, end)| (start / PAGE, end / PAGE)).collect();
+        assert_eq!(ranges, after, "{old:?} to {new:?}");
+    }
+}
+
 #[test]
 fn unmapping_and_clearing_release_charges_and_future_policy() {
     let mut locks = MemoryLocks::default();

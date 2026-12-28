@@ -68,7 +68,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 state,
                 node,
                 req,
-                &ZERO[..(stop - at) as usize],
+                ZERO[..(stop - at) as usize].into(),
                 keep,
             )
             .map_err(WriteError::errno)?;

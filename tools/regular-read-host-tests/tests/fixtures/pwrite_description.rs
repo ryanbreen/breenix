@@ -48,11 +48,13 @@ thread_local! {
 }
 
 mod memory {
-    pub mod layout {
-        pub fn is_valid_user_range(ptr: u64, len: usize) -> bool {
-            ptr != 0 && ptr.checked_add(len as u64).is_some()
-        }
+
+    pub mod address_space {
+        pub struct AddressSpace;
+        pub fn current() -> Option<std::sync::Arc<AddressSpace>> { Some(std::sync::Arc::new(AddressSpace)) }
     }
+    #[path = HELD_PAGES_PATH]
+    pub mod user_source;
 }
 
 mod task {
@@ -102,8 +104,12 @@ mod fs {
         pub trait FileSystem {
             fn inode_flags(&self) -> u32;
             fn getattr(&self, ino: u64) -> Result<Attrs, super::errno::Errno>;
-            fn write(&self, node: &VNode, req: WriteReq, input: &[u8]) -> Result<WriteResult, WriteError>;
+            fn write_from(&self, node: &VNode, req: WriteReq, input: WriteBytes<'_>) -> Result<WriteResult, WriteError>;
         }
+        #[allow(dead_code)] // The fixture's backend copies whole requests.
+        #[path = WRITE_BYTES_PATH]
+        mod write_bytes;
+        pub use write_bytes::{WriteBytes, WriteSource};
         pub mod file {
             pub struct OpenFile {
                 pub fs: std::sync::Arc<dyn super::FileSystem>,
@@ -205,6 +211,14 @@ mod syscall {
             Ok(())
         }
     }
+    #[allow(dead_code)] // The arm writes one buffer at a given offset.
+    #[path = STAGING_PATH]
+    mod staging;
+    #[allow(dead_code)]
+    #[path = IOVEC_RANGE_PATH]
+    mod iovec_range;
+    #[path = USER_BYTES_PATH]
+    mod user_bytes;
     pub mod resource {
         pub fn current_fsize() -> u64 { u64::MAX }
         pub fn write_length(_: u64, count: usize, _: u64) -> Result<usize, u64> { Ok(count) }
@@ -212,6 +226,9 @@ mod syscall {
     }
     pub mod handlers {
         use super::SyscallResult;
+        #[allow(dead_code)] // The arm only writes.
+        #[path = REGULAR_READ_PATH]
+        pub mod regular_read;
         fn validate_fd_for_degenerate_transfer(_: i32, _: bool) -> Result<(), u64> { Ok(()) }
         // PWRITE64
     }
@@ -231,8 +248,8 @@ impl fs::vfs::FileSystem for ClosingBackend {
         Ok(fs::vfs::Attrs { flags: 0 })
     }
 
-    fn write(
-        &self, _: &fs::vfs::VNode, req: fs::vfs::WriteReq, input: &[u8],
+    fn write_from(
+        &self, _: &fs::vfs::VNode, req: fs::vfs::WriteReq, input: fs::vfs::WriteBytes<'_>,
     ) -> Result<fs::vfs::WriteResult, fs::vfs::WriteError> {
         let fs::vfs::WriteAt::Offset(offset) = req.at;
         assert_eq!((offset, req.limit, req.clear_setid), (64, u64::MAX, true));

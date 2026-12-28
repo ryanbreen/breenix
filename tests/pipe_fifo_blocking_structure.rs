@@ -148,7 +148,7 @@ fn writer_edges(pipe: &str, helper: &str) -> Result<(), &'static str> {
         return Err("close wake");
     }
     let write = compact(&function(pipe, "try_write"));
-    if !write.contains("self.buffer[self.write_pos]=buf[written]")
+    if !write.contains("self.buffer[self.write_pos..][..front.len()].copy_from_slice(front);self.buffer[..back.len()].copy_from_slice(back)")
         || !write.contains("self.len+=written")
         || !write.contains("Ok(written)")
     {
@@ -199,7 +199,7 @@ fn queue_wake_copy_and_threshold_mutations_are_detected() {
         ),
         ("queue.notify_all();", "", "close wake"),
         (
-            "self.buffer[self.write_pos] = buf[written];",
+            "self.buffer[..back.len()].copy_from_slice(back);",
             "",
             "copy/count",
         ),

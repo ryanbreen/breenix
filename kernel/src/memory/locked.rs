@@ -1,6 +1,7 @@
 //! Page-aligned memory-lock reservations, owned by an address space under PM.
 use crate::syscall::errno::ENOMEM;
 use alloc::vec::Vec;
+use core::ops::Range;
 
 #[derive(Default)]
 pub struct MemoryLocks {
@@ -109,6 +110,26 @@ impl MemoryLocks {
         }
         self.remove(start, end);
         Ok(())
+    }
+
+    /// Make room for `relocate` of `old`, and for one interval more.
+    pub fn reserve_relocation(&mut self, old: Range<u64>) -> Result<(), u64> {
+        let locked = self.ranges.iter().filter(|&&(a, b)| a < old.end && old.start < b).count();
+        // Cutting the old range out can split one interval, and unmapping a
+        // fixed target another.
+        self.ranges.try_reserve(locked + 3).map_err(|_| ENOMEM as u64)
+    }
+
+    /// The locks in `old` go to `new`, which has none and does not overlap it,
+    /// as far as they fit. `reserve_relocation` made the room.
+    pub fn relocate(&mut self, old: Range<u64>, new: Range<u64>) {
+        let in_old = |&&(a, b): &&(u64, u64)| !old.is_empty() && a < old.end && old.start < b;
+        while let Some(&(a, b)) = self.ranges.iter().find(in_old) {
+            let (a, b) = (a.max(old.start), b.min(old.end));
+            self.remove(a, b);
+            let moved = |address: u64| (address - old.start + new.start).min(new.end);
+            self.insert_reserved(moved(a), moved(b)).expect("reserved memory lock interval");
+        }
     }
 
     pub fn clear(&mut self) {

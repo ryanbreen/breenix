@@ -614,6 +614,13 @@ impl ShmMapping {
     pub fn origin(&self) -> MappingOrigin {
         self.origin
     }
+    /// The mapping has moved, and the first byte of the object is, or would
+    /// be, at `address`: an attachment is found there from now on.
+    pub fn attach_at(&mut self, address: u64) {
+        if self.attachment().is_some() {
+            self.origin = MappingOrigin::attached(address);
+        }
+    }
     /// The attachment this VMA is part of, if shmat made it.
     pub fn attachment(&self) -> Option<Attachment> {
         match self.origin {

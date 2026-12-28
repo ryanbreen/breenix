@@ -20,7 +20,7 @@ use crate::fs::{
         falloc,
         mount_request::{tmpfs_options, TmpfsOptions},
         DirEnt, DirName, FileSystem, LinkCheck, MappingIo, NewNode, NodeAttrs, NodeKind, NodeTimes, Remove,
-        RenameCheck, RenameMode, SetAttr, StatFs, Timestamp, VNode, WriteAt, WriteError, WriteReq, WriteResult,
+        RenameCheck, RenameMode, SetAttr, StatFs, Timestamp, VNode, WriteAt, WriteBytes, WriteError, WriteReq, WriteResult,
     },
 };
 use crate::memory::file_map::{MapState, RemovedFrom, EVICT_BUDGET};
@@ -915,7 +915,7 @@ impl FileSystem for Tmpfs {
         Ok(length)
     }
 
-    fn write(&self, node: &VNode, req: WriteReq, buf: &[u8]) -> Result<WriteResult, WriteError> {
+    fn write_from(&self, node: &VNode, req: WriteReq, buf: WriteBytes<'_>) -> Result<WriteResult, WriteError> {
         let mut state = self.change();
         self.writable()?;
         let (held, available) = state.regular(node)?;
@@ -952,7 +952,7 @@ impl FileSystem for Tmpfs {
             }
             (length, None)
         })?;
-        let bytes = &buf[..fits as usize];
+        let bytes = buf.slice(0..fits as usize);
         let prepared = match refused {
             Some(errno) if fits == 0 => Err(errno),
             _ => node.map.prepare_write(offset, bytes.len()).map_err(no_memory),
@@ -997,7 +997,7 @@ impl FileSystem for Tmpfs {
             for (low, high) in edges.into_iter().filter(|(low, high)| low < high) {
                 node.map.prepare_write(low, (high - low) as usize).map_err(no_memory)?;
                 state.with_pages(node.ino, |pages| pages.zero(low, high - low))?;
-                node.map.commit_write(low, &[0; PAGE as usize][..(high - low) as usize]);
+                node.map.commit_write(low, [0; PAGE as usize][..(high - low) as usize].into());
             }
             if first < last {
                 state.with_pages(node.ino, |pages| pages.free(first, last))?;

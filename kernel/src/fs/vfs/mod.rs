@@ -56,6 +56,8 @@ pub mod freeze;
 pub mod names;
 pub mod open_retries;
 pub mod path_cache;
+pub mod write_bytes;
+pub use write_bytes::{WriteBytes, WriteSource};
 #[cfg(not(test))]
 pub mod mount;
 #[cfg(not(test))]
@@ -752,8 +754,14 @@ pub trait FileSystem: core::any::Any + Send + Sync {
     fn read_direct(&self, _node: &VNode, _off: u64, _target: &mut dyn ReadTarget) -> Option<Result<DirectRead, Errno>> {
         None
     }
-    fn write(&self, _node: &VNode, _req: WriteReq, _buf: &[u8]) -> Result<WriteResult, WriteError> {
+    /// Write `bytes` as one write: the offset of an append is chosen, and
+    /// other changes of the file are kept out, once for all of them.
+    fn write_from(&self, _node: &VNode, _req: WriteReq, _bytes: WriteBytes<'_>) -> Result<WriteResult, WriteError> {
         Err(Errno(EOPNOTSUPP).into())
+    }
+    /// `write_from` a kernel buffer.
+    fn write(&self, node: &VNode, req: WriteReq, buf: &[u8]) -> Result<WriteResult, WriteError> {
+        self.write_from(node, req, buf.into())
     }
     /// Promote a lookup to a working directory or directory descriptor.
     fn hold_directory(&self, node: Arc<VNode>) -> Result<Arc<VNode>, Errno> {

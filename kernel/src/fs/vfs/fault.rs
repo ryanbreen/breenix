@@ -404,8 +404,8 @@ impl<F: FileSystem + ?Sized> FileSystem for FaultFs<F> {
     fn read(&self, node: &VNode, off: u64, buf: &mut [u8]) -> Result<usize, Errno> {
         self.inner.read(node, off, buf)
     }
-    fn write(&self, node: &VNode, req: WriteReq, buf: &[u8]) -> Result<WriteResult, WriteError> {
-        self.inner.write(node, req, buf)
+    fn write_from(&self, node: &VNode, req: WriteReq, bytes: WriteBytes<'_>) -> Result<WriteResult, WriteError> {
+        self.inner.write_from(node, req, bytes)
     }
     fn resize(
         &self,

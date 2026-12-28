@@ -11,6 +11,7 @@ use crate::task::waitqueue::{PrepareOutcome, WaitQueue};
 use crate::tty::ctty::TtyRef;
 use crate::tty::jobctl::{self, JobOp};
 use alloc::sync::Arc;
+use alloc::vec::Vec;
 use spin::Mutex;
 
 /// Complete a checked publication after the caller has released object/PM locks.
@@ -117,6 +118,37 @@ pub(crate) fn write_pipe(
         // The pipe guard is gone before preemption, signals, or sleeping.
         if let Err(error) = wait_prepared(&queue, outcome) {
             return progress_or_error(offset, error);
+        }
+    }
+}
+
+/// `write_pipe` for the `count` bytes at `address`, of which `buffer` holds the
+/// first, all through that buffer: a write above PIPE_BUF is not atomic
+/// (pipe(7)), so it needs no buffer of its size (#2400).
+pub(crate) fn write_pipe_from(
+    pipe_buffer: &Arc<Mutex<PipeBuffer>>,
+    mut buffer: Vec<u8>,
+    address: u64,
+    count: usize,
+    is_nonblocking: bool,
+) -> SyscallResult {
+    let mut offset = 0;
+    loop {
+        match write_pipe(pipe_buffer, &buffer, is_nonblocking) {
+            SyscallResult::Ok(written) => {
+                offset += written as usize;
+                // A short count is a pipe without room or readers, or a signal.
+                if offset == count || (written as usize) < buffer.len() {
+                    return SyscallResult::Ok(offset as u64);
+                }
+            }
+            SyscallResult::Err(_) if offset > 0 => return SyscallResult::Ok(offset as u64),
+            error => return error,
+        }
+        buffer.truncate(count - offset);
+        let next = super::userptr::read_user_bytes(buffer.as_mut_ptr(), address + offset as u64, buffer.len());
+        if next.is_err() {
+            return SyscallResult::Ok(offset as u64);
         }
     }
 }

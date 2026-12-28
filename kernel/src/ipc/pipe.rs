@@ -246,14 +246,12 @@ impl PipeBuffer {
         }
 
         // Read up to buf.len() bytes
-        let to_read = buf.len().min(self.len);
-        let mut read = 0;
-
-        while read < to_read {
-            buf[read] = self.buffer[self.read_pos];
-            self.read_pos = (self.read_pos + 1) % self.buffer.len();
-            read += 1;
-        }
+        let read = buf.len().min(self.len);
+        // The bytes up to the end of the storage, and then those at its start.
+        let (front, back) = buf[..read].split_at_mut(read.min(self.buffer.len() - self.read_pos));
+        front.copy_from_slice(&self.buffer[self.read_pos..][..front.len()]);
+        back.copy_from_slice(&self.buffer[..back.len()]);
+        self.read_pos = (self.read_pos + read) % self.buffer.len();
 
         self.len -= read;
         self.tx_changes = self.tx_changes.wrapping_add(u64::from(read > 0));
@@ -294,14 +292,11 @@ impl PipeBuffer {
         let available = self.buffer.len() - self.len;
 
         // Write up to available space
-        let to_write = buf.len().min(available);
-        let mut written = 0;
-
-        while written < to_write {
-            self.buffer[self.write_pos] = buf[written];
-            self.write_pos = (self.write_pos + 1) % self.buffer.len();
-            written += 1;
-        }
+        let written = buf.len().min(available);
+        let (front, back) = buf[..written].split_at(written.min(self.buffer.len() - self.write_pos));
+        self.buffer[self.write_pos..][..front.len()].copy_from_slice(front);
+        self.buffer[..back.len()].copy_from_slice(back);
+        self.write_pos = (self.write_pos + written) % self.buffer.len();
 
         self.len += written;
 

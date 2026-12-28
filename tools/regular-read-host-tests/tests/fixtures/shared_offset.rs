@@ -8,6 +8,22 @@ use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::Arc;
 use std::cell::{Cell, RefCell};
 use std::time::Duration;
+use std::alloc::{GlobalAlloc, Layout, System};
+
+thread_local! {
+    /// While set, an allocation on this thread above this size fails.
+    static REFUSE_ABOVE: Cell<Option<usize>> = const { Cell::new(None) };
+}
+struct Heap;
+#[global_allocator]
+static HEAP: Heap = Heap;
+unsafe impl GlobalAlloc for Heap {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        let limit = REFUSE_ABOVE.try_with(Cell::get).ok().flatten();
+        if limit.is_some_and(|limit| layout.size() > limit) { std::ptr::null_mut() } else { System.alloc(layout) }
+    }
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) { System.dealloc(ptr, layout) }
+}
 
 #[path = REGULAR_READ_PATH]
 mod regular_read;
@@ -21,8 +37,10 @@ mod memory {
     // does not reach the caller's pages directly here.
     pub mod address_space {
         pub struct AddressSpace;
-        pub fn current() -> Option<std::sync::Arc<AddressSpace>> { None }
+        pub fn current() -> Option<std::sync::Arc<AddressSpace>> { Some(std::sync::Arc::new(AddressSpace)) }
     }
+    #[path = HELD_PAGES_PATH]
+    pub mod user_source;
     pub mod layout {
         pub fn is_valid_user_range(_: u64, _: usize) -> bool { true }
     }
@@ -132,8 +150,15 @@ mod fs {
             fn seek_region(&self, node: &VNode, start: u64, data: bool) -> Result<u64, super::errno::Errno> {
                 dense_region(self.getattr(node.ino)?.size, start, data)
             }
-            fn write(&self, node: &VNode, req: WriteReq, input: &[u8]) -> Result<WriteResult, WriteError>;
+            fn read_direct(
+                &self, node: &VNode, offset: u64, target: &mut crate::memory::user_target::UserPages,
+            ) -> Option<Result<DirectRead, super::errno::Errno>>;
+            fn write_from(&self, node: &VNode, req: WriteReq, input: WriteBytes<'_>) -> Result<WriteResult, WriteError>;
         }
+        #[allow(dead_code)] // The fixture's backend copies whole requests.
+        #[path = WRITE_BYTES_PATH]
+        mod write_bytes;
+        pub use write_bytes::{WriteBytes, WriteSource};
         pub mod file {
             pub struct OpenFile {
                 pub fs: std::sync::Arc<crate::Backend>,
@@ -286,6 +311,8 @@ thread_local! {
     static REPLACEMENT: RefCell<Option<FileDescriptor>> = const { RefCell::new(None) };
     static PM_LOCKED: Cell<bool> = const { Cell::new(false) };
     static EVENTS: RefCell<Option<SyncSender<Event>>> = const { RefCell::new(None) };
+    /// Writes that reached the backend from this thread.
+    static WRITES: Cell<usize> = const { Cell::new(0) };
 }
 
 fn assert_unlocked() { PM_LOCKED.with(|locked| assert!(!locked.get())); }
@@ -329,6 +356,8 @@ mod syscall {
     mod staging;
     #[path = IOVEC_RANGE_PATH]
     mod iovec_range;
+    #[path = USER_BYTES_PATH]
+    mod user_bytes;
     #[allow(dead_code)] // Exercise the implicit-offset entry points.
     #[path = IOVEC_PATH]
     pub mod iovec;
@@ -399,7 +428,6 @@ mod syscall {
         pub const EISDIR: i32 = 21;
         pub const EINVAL: i32 = 22;
         pub const ESPIPE: i32 = 29;
-        pub const EIO: i32 = 5;
     }
     pub mod resource {
         pub fn current_fsize() -> u64 { u64::MAX }
@@ -408,19 +436,24 @@ mod syscall {
     }
     pub mod handlers {
         use super::*;
+        use crate::fs::vfs::FileSystem;
+        pub(crate) use crate::regular_read;
         pub fn sys_read(_: u64, buf: u64, count: u64) -> SyscallResult { calls::read(buf, count) }
         pub fn write_vector(fd: u64, buf: u64, count: u64, _: bool) -> SyscallResult {
             let entry = metadata::descriptor_entry(fd as i32).unwrap();
             let data = unsafe { std::slice::from_raw_parts(buf as *const u8, count as usize) };
             calls::write(&entry, data)
         }
-        // Each fixture transfer has at least one byte.
-        pub fn validate_fd_for_degenerate_transfer(_: i32, _: bool) -> Result<(), u64> { unreachable!() }
+        pub fn validate_fd_for_degenerate_transfer(_: i32, _: bool) -> Result<(), u64> {
+            unreachable!("each fixture transfer has at least one byte")
+        }
         // FILE_HANDLERS
     }
     pub mod calls {
         use super::super::*;
         use crate::fs::vfs::FileSystem;
+
+        // READ_FILE_AT
 
         pub fn read(buf_ptr: u64, count: u64) -> SyscallResult {
             let manager_guard = crate::process::manager();
@@ -434,7 +467,7 @@ mod syscall {
 
         pub fn write(entry: &FileDescriptor, buffer: &[u8]) -> SyscallResult {
             let FdKind::RegularFile(file) = &entry.kind else { unreachable!() };
-            match super::handlers::write_regular_file(file, &entry.description, true, u64::MAX, buffer, true) {
+            match super::handlers::write_regular_file(file, &entry.description, true, u64::MAX, buffer.into(), true) {
                 Ok(bytes) => SyscallResult::Ok(bytes),
                 Err(error) => SyscallResult::Err(error),
             }
@@ -510,16 +543,11 @@ impl Backend {
         Ok(count)
     }
 
-    fn read_direct(
-        &self, _: &Node, _: u64, _: &mut memory::user_target::UserPages,
-    ) -> Option<Result<fs::vfs::DirectRead, fs::errno::Errno>> {
-        unreachable!("the fixture has no address space to read into")
-    }
-
-    fn write(&self, _: &Node, req: fs::vfs::WriteReq, input: &[u8]) -> Result<fs::vfs::WriteResult, fs::vfs::WriteError> {
+    fn write(&self, _: &Node, req: fs::vfs::WriteReq, input: fs::vfs::WriteBytes<'_>) -> Result<fs::vfs::WriteResult, fs::vfs::WriteError> {
         use fs::vfs::{WriteAt, WriteError, WriteResult};
 
         assert_unlocked();
+        WRITES.set(WRITES.get() + 1);
         assert!(req.clear_setid);
         let mut bytes = self.bytes.lock();
         let offset = match req.at {
@@ -533,7 +561,7 @@ impl Backend {
         if end > bytes.len() {
             bytes.resize(end, 0);
         }
-        bytes[offset as usize..end].copy_from_slice(input);
+        input.copy_to(0, &mut bytes[offset as usize..end]);
         drop(bytes);
         self.stop_after(Pause::Append);
         Ok(WriteResult { offset, bytes: input.len() })
@@ -547,7 +575,13 @@ impl fs::vfs::FileSystem for Backend {
     fn read(&self, node: &Node, offset: u64, out: &mut [u8]) -> Result<usize, fs::errno::Errno> {
         self.read(node, offset, out)
     }
-    fn write(&self, node: &Node, req: fs::vfs::WriteReq, input: &[u8]) -> Result<fs::vfs::WriteResult, fs::vfs::WriteError> {
+    /// This backend reads only through the kernel buffer.
+    fn read_direct(
+        &self, _: &Node, _: u64, _: &mut memory::user_target::UserPages,
+    ) -> Option<Result<fs::vfs::DirectRead, fs::errno::Errno>> {
+        None
+    }
+    fn write_from(&self, node: &Node, req: fs::vfs::WriteReq, input: fs::vfs::WriteBytes<'_>) -> Result<fs::vfs::WriteResult, fs::vfs::WriteError> {
         self.write(node, req, input)
     }
 }
@@ -721,6 +755,39 @@ fn vector_append_is_one_record_across_independent_opens() {
     assert_eq!(b, SyscallResult::Ok(3));
     assert_eq!(bytes, b"startABbbb");
     assert_eq!(position, SyscallResult::Ok(7));
+}
+
+/// Defect: a transfer that needs a kernel buffer of its size (#3044), or an
+/// append that becomes several records because it goes without one.
+#[test]
+fn vector_large_transfers_need_no_buffer_of_their_size() {
+    const LEN: usize = 4 << 20;
+    let fs = Arc::new(Backend {
+        bytes: Mutex::new(Vec::with_capacity(LEN + 5)),
+        pause: Mutex::new(None),
+        entered: mpsc::sync_channel(0).0,
+        resume: Mutex::new(mpsc::sync_channel(0).1),
+    });
+    fs.bytes.lock().extend_from_slice(b"start");
+    let entry = ipc::fd::open(
+        fs::vfs::file::OpenFile { fs, node: Arc::new(Node { ino: 1 }) }, ipc::fd::status_flags::O_APPEND,
+    ).ok().unwrap();
+    DESCRIPTOR.with(|slot| slot.replace(Some(entry)));
+    let data: Vec<u8> = (0..LEN).map(|at| (at % 251) as u8).collect();
+    let mut back = vec![0u8; LEN];
+    let split = |base: u64| [
+        UserVector { base, len: 100_001 },
+        UserVector { base: base + 100_001, len: (LEN - 100_001) as u64 },
+    ];
+    let (output, input) = (split(data.as_ptr() as u64), split(back.as_mut_ptr() as u64));
+    REFUSE_ABOVE.set(Some(1 << 20));
+    let written = syscall::iovec::sys_writev(3, output.as_ptr() as u64, 2);
+    let seek = syscall::calls::sys_lseek(3, 5, SEEK_SET);
+    let read = syscall::iovec::sys_readv(3, input.as_ptr() as u64, 2);
+    REFUSE_ABOVE.set(None);
+    assert_eq!((written, WRITES.get()), (SyscallResult::Ok(LEN as u64), 1));
+    assert_eq!((seek, read), (SyscallResult::Ok(5), SyscallResult::Ok(LEN as u64)));
+    assert!(back == data);
 }
 
 #[repr(C)]

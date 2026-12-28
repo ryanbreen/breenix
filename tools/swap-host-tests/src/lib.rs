@@ -455,6 +455,36 @@ fn a_shadow_agrees_with_a_map() {
     assert_eq!(rest, map.into_values().collect::<Vec<_>>());
 }
 
+/// mremap(2) moves a mapping whose pages are in swap, once it has the memory
+/// for it: the entries keep their slots, and no more memory is asked for.
+#[test]
+fn a_moved_range_keeps_its_entries() {
+    const MIB: u64 = 1 << 20;
+    const GIB: u64 = 1 << 30;
+    let offsets = [0, 4096, 2 * MIB - 4096, 2 * MIB, 3 * MIB, GIB - 4096, GIB, 600 * GIB];
+    let end = 601 * GIB;
+    for (from, to) in [(0, 700 * GIB), (4096, 5000 * GIB + 7 * 4096), (5000 * GIB - 4096, 3 * MIB)] {
+        let mut areas = Areas::new();
+        add(&mut areas, "disk", 63, None);
+        let entries: Vec<Entry> = offsets.iter().map(|_| areas.take(7).unwrap()).collect();
+        let outside = areas.take(7).unwrap();
+        let mut shadow = Shadow::new();
+        for (&offset, &entry) in offsets.iter().zip(&entries) {
+            shadow.insert(from + offset, entry, &mut Spare::default()).unwrap();
+        }
+        shadow.insert(from + end, outside, &mut Spare::default()).unwrap();
+        let room = shadow.room_to_shift(from, from + end, to).ok().unwrap();
+        shadow.shift(from, from + end, to, room);
+        assert_eq!(shadow.pages(), offsets.len() as u64 + 1);
+        for (&offset, &entry) in offsets.iter().zip(&entries) {
+            assert_eq!(shadow.get(to + offset), Some(entry), "{from:#x} to {to:#x}, {offset:#x}");
+            assert_eq!(shadow.get(from + offset), None);
+        }
+        assert_eq!(shadow.get(from + end), Some(outside));
+        shadow.clear(0, u64::MAX, |_| ());
+    }
+}
+
 /// mlock(2) or futex(2) looks for a page as another thread's fault brings it
 /// back. The fault runs whole between the lookup and its reference if the lock
 /// lets it, and would free the slot that the reference is about to be to.

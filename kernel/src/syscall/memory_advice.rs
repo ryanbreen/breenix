@@ -235,6 +235,10 @@ fn populate_page(
         }
         return Ok(Population::Resident);
     }
+    // Past the pages that a shared mapping was made with (mremap).
+    if vma.flags.contains(MmapFlags::SHARED) {
+        return Err(ENOMEM as u64);
+    }
     let Some(frame) = prepared.as_ref() else {
         return Ok(Population::Anonymous);
     };

@@ -375,7 +375,7 @@ fn io_is_the_outermost_lock_and_is_never_taken_under_process_manager() {
         [
             "kernel/src/fs/breenfs/overlay.rs write_deferred_birth",
             "kernel/src/fs/breenfs/vfs.rs resize",
-            "kernel/src/fs/breenfs/vfs.rs write",
+            "kernel/src/fs/breenfs/vfs.rs write_from",
             "kernel/src/memory/file_map.rs back_disk",
             "kernel/src/memory/file_map.rs read_cached_into",
         ],

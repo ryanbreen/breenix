@@ -10,7 +10,7 @@ use crate::fs::{
     },
     vfs::{
         DirEnt, FileSystem, NewNode, NodeAttrs, NodeKind, NodeTimes, Remove, RenameMode, SetAttr,
-        StatFs, Timestamp, VNode, MappingIo, WriteAt, WriteError, WriteReq, WriteResult, Xattr,
+        StatFs, Timestamp, VNode, MappingIo, WriteAt, WriteBytes, WriteError, WriteReq, WriteResult, Xattr,
     },
 };
 use crate::memory::file_map::RemovedFrom;
@@ -853,8 +853,17 @@ impl FileSystem for Ext2Adapter {
         })();
     }
 
-    fn write(&self, node: &VNode, req: WriteReq, buf: &[u8]) -> Result<WriteResult, WriteError> {
+    fn write_from(&self, node: &VNode, req: WriteReq, buf: WriteBytes<'_>) -> Result<WriteResult, WriteError> {
+        /// What the disk write takes at a time of bytes that no kernel buffer
+        /// holds.
+        const PIECE: usize = 256 * 1024;
         let ino = ext2::ino32(node.ino)?;
+        let mut piece = Vec::new();
+        if buf.as_slice().is_none() {
+            let room = buf.len().min(PIECE);
+            piece.try_reserve_exact(room).map_err(|_| Errno(ENOMEM))?;
+            piece.resize(room, 0);
+        }
         let mut guard = write_mount(self.mount)
             .map_err(errno)?
             .wait_for_inode(ino)
@@ -886,12 +895,32 @@ impl FileSystem for Ext2Adapter {
         {
             return Err(Errno(EFBIG).into());
         }
-        let result = fs
-            .write_file_range_as(ino, offset, &buf[..length], req.clear_setid)
+        let mut store = |offset, bytes: &[u8]| fs.write_file_range_as(ino, offset, bytes, req.clear_setid);
+        let written = match buf.as_slice() {
+            Some(bytes) => store(offset, &bytes[..length]),
+            None => {
+                // One write under one guard. As write(2) reports a transfer
+                // that an error cuts short, the bytes before it count.
+                let mut done = 0;
+                loop {
+                    let part = &mut piece[..(length - done).min(PIECE)];
+                    buf.copy_to(done, part);
+                    match store(offset + done as u64, part) {
+                        Ok(bytes) => done += bytes,
+                        Err(error) if done == 0 => break Err(error),
+                        Err(_) => break Ok(done),
+                    }
+                    if done == length {
+                        break Ok(done);
+                    }
+                }
+            }
+        };
+        let result = written
             .map(|bytes| WriteResult {
                 offset,
                 bytes,
-                limited: length < buf.len(),
+                limited: bytes == length && length < buf.len(),
             })
             .map_err(errno).map_err(WriteError::from);
         if let Ok(inode) = fs.read_inode(ino) {

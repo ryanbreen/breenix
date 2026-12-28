@@ -19,6 +19,7 @@
 //! store and a call, each at a known address, so a fault anywhere else still kills the
 //! case. Every expected fault is checked for its signal, si_code and si_addr. Children
 //! report back through pipes, never through the memory under test.
+mod suite_memory_mremap;
 use libbreenix::process::{self, ForkResult};
 use libbreenix::signal::Sigaction;
 use breenix_suite::suite::prerequisites;
@@ -2712,6 +2713,18 @@ static SUITE: Suite = suite(
             case("mincore", "Linux ABI: mincore reports the touched pages of an anonymous mapping resident and the untouched ones not", lk_mincore),
             case("mincore-enomem", "Linux ABI: mincore of a range that includes an unmapped page fails with ENOMEM", lk_mincore_enomem),
             case("mincore-einval", "Linux ABI: mincore at an address that is not page-aligned fails with EINVAL", lk_mincore_einval),
+        ]),
+        category("mremap", "mremap", &[
+            case("in-place", "mremap keeps a mapping's address when it shrinks, unmapping its end, and when it grows over free addresses, which read zero; without MREMAP_MAYMOVE, growth into another mapping fails with ENOMEM", suite_memory_mremap::in_place),
+            case("move", "With MREMAP_MAYMOVE a mapping, or a part of one, moves with its data, its resident pages, and its protection, to MREMAP_FIXED's address if given, and its old addresses fault", suite_memory_mremap::moves),
+            case("dontunmap", "MREMAP_DONTUNMAP leaves the old mapping: private memory reads zero there, shared memory is in both, and a private file mapping reads its file", suite_memory_mremap::keeps_old),
+            case("fork", "Parent and child each move pages they share since a fork, and see only their own stores", suite_memory_mremap::after_fork),
+            case("file", "Shared and private file mappings grow and move with their pages, their changes, and their place in the file, and a truncation finds them where they are", suite_memory_mremap::files),
+            case("shared-memory", "Moved shared memory stays shared, old_size 0 makes a second mapping of it, growth past its end raises SIGBUS, and a segment detaches at its new address", suite_memory_mremap::shared_memory),
+            case("limits", "Locked memory stays locked and resident as it moves and grows, and growth over RLIMIT_AS fails with ENOMEM and over RLIMIT_MEMLOCK with EAGAIN", suite_memory_mremap::limits),
+            case("refusals", "mremap refuses the arguments its page names (EINVAL, EFAULT) and changes neither the mapping nor the target", suite_memory_mremap::refusals),
+            case("other-processors", "Once mremap has moved a page, threads on other processors fault at its old address (50 rounds)", suite_memory_mremap::other_processors),
+            case("random", "After each of 3000 random maps, unmaps, stores, protection changes, forks, resizes, and moves in 64 pages, every page has its own data and nothing else is mapped", suite_memory_mremap::random),
         ]),
     ],
 );

@@ -171,6 +171,18 @@
    "reason": "A table is made with try_new_zeroed, and the inserts store into one."
   },
   {
+   "file": "kernel/src/memory/swap/shadow.rs",
+   "owner": "E1-12",
+   "error": "ENOMEM from mremap",
+   "rollback": "before the mapping changes",
+   "functions": [
+    "Shadow::room_to_shift",
+    "Shadow::shift"
+   ],
+   "status": "converted",
+   "reason": "room_to_shift reserves the tables that shift's inserts take."
+  },
+  {
    "file": "kernel/src/memory/swap/slots.rs",
    "owner": "E1-12",
    "error": "ENOMEM from swapon(2)",
@@ -1786,6 +1798,17 @@
     "owned"
    ],
    "status": "converted"
+  },
+  {
+   "file": "kernel/src/fs/ext2/adapter.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM",
+   "rollback": "before the mount is locked and before any disk change",
+   "functions": [
+    "Ext2Adapter::write_from"
+   ],
+   "status": "converted",
+   "reason": "The buffer for pieces of the caller's pages is reserved first; resize fills that room."
   },
   {
    "file": "kernel/src/fs/ext2/block_group.rs",
@@ -5920,7 +5943,6 @@
    "error": "ENOMEM",
    "rollback": "before any user-visible effect of the call",
    "functions": [
-    "gather",
     "sys_writev"
    ],
    "status": "converted"
@@ -6155,6 +6177,16 @@
    "rollback": "before any user-visible effect of the call",
    "functions": [
     "copy_path_bytes_from_user"
+   ],
+   "status": "converted"
+  },
+  {
+   "file": "kernel/src/syscall/user_bytes.rs",
+   "owner": "E1-11",
+   "error": "ENOMEM",
+   "rollback": "before any user-visible effect of the call",
+   "functions": [
+    "gather"
    ],
    "status": "converted"
   },
@@ -7611,6 +7643,43 @@
    ],
    "status": "converted",
    "reason": "try_reserve_exact and Box::try_new precede the copy."
+  },
+  {
+   "file": "kernel/src/memory/file_map.rs",
+   "owner": "E1-12",
+   "error": "ENOMEM from mremap",
+   "rollback": "before the mapping changes",
+   "functions": [
+    "Binding::second"
+   ],
+   "status": "converted",
+   "reason": "The record's room is reserved before the push."
+  },
+  {
+   "file": "kernel/src/memory/leaf_move.rs",
+   "owner": "E1-12",
+   "error": "none: Move::prepare takes the memory of a move, or refuses it with ENOMEM",
+   "rollback": "before the mapping changes",
+   "functions": [
+    "ProcessPageTable::move_leaves",
+    "ProcessPageTable::drop_leaves"
+   ],
+   "status": "converted",
+   "reason": "prepare_move made the tables and custody chunks, and LeafBatch is an array."
+  },
+  {
+   "file": "kernel/src/memory/user_source.rs",
+   "owner": "E1-12",
+   "error": "ENOMEM from the write",
+   "rollback": "the buffer's pages that are held are given up, and nothing is written",
+   "functions": [
+    "HeldPages::hold",
+    "HeldPages::hold_pages",
+    "HeldPages::push",
+    "HeldPages::reserve"
+   ],
+   "status": "converted",
+   "reason": "The list grows by blocks of 512 frames, each reserved before its pushes."
   },
   {
    "file": "kernel/src/net/tcp/buckets.rs",

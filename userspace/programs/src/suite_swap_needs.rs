@@ -21,7 +21,7 @@ use super::{
 use breenix_suite::suite::{case_ms_left, CaseResult};
 use libbreenix::io;
 use libbreenix::process::{self, ForkResult};
-use libbreenix::syscall::nr::{MADVISE, MMAP, MUNMAP, SWAPOFF, SWAPON, SYSLOG};
+use libbreenix::syscall::nr::{MADVISE, MMAP, MREMAP, MUNMAP, SWAPOFF, SWAPON, SYSLOG};
 use std::cell::Cell;
 use std::fs::{File, OpenOptions};
 use std::io::Read;
@@ -514,6 +514,32 @@ pub(super) fn across_fork() -> CaseResult {
     pages.check(0..PAGES / 2, 1, "after the child ended")?;
     drop(pages);
     area.want_used(0, "with both processes' pages gone")?;
+    area.turn_off()?;
+    Ok(())
+}
+
+/// mremap(2) takes the slots along; no page has to come back for it.
+pub(super) fn moved() -> CaseResult {
+    const PAGES: usize = 256;
+    const MAYMOVE_FIXED: u64 = 3;
+    let area = Area::new("swap-mremap", 3 * PAGES as u32)?;
+    area.turn_on(0)?;
+    let mut pages = Pages::new(PAGES)?;
+    pages.fill(0..PAGES, 1);
+    pages.page_out()?;
+    area.want_used(PAGES, "before the move")?;
+    let back = figure("/proc/vmstat", "pswpin")?;
+    for (length, used) in [(2 * PAGES, PAGES), (PAGES / 2, PAGES / 2)] {
+        let target = map(length * PAGE, MAP_PRIVATE)?;
+        let old = (pages.pages * PAGE) as u64;
+        pages.at = ok("mremap", sc(MREMAP, &[pages.at, old, (length * PAGE) as u64, MAYMOVE_FIXED, target]))? as u64;
+        pages.pages = length;
+        area.want_used(used, "after a move")?;
+    }
+    want(figure("/proc/vmstat", "pswpin")? == back, "a move read pages from swap")?;
+    pages.check(0..PAGES / 2, 1, "after two moves")?;
+    drop(pages);
+    area.want_used(0, "with the pages unmapped")?;
     area.turn_off()?;
     Ok(())
 }

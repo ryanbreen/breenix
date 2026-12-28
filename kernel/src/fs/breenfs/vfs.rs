@@ -8507,7 +8507,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         state: MountGuard<'_, MountState<W>>,
         node: &VNode,
         req: WriteReq,
-        bytes: &[u8],
+        bytes: WriteBytes<'_>,
         keep_size: bool,
     ) -> Result<WriteResult, WriteError> {
         let split = if state.nodes.get(&node.ino).is_some_and(|n| n.splitting) {
@@ -8709,8 +8709,10 @@ impl<W: Wait + 'static> BreenFs<W> {
         node.map.transition(inode.size);
         let written = write.publish(&node.map, open_generation, |index, page| {
             let (start, stop) = ((index * block).max(offset), ((index + 1) * block).min(end));
-            page[(start - index * block) as usize..(stop - index * block) as usize]
-                .copy_from_slice(&bytes[(start - offset) as usize..(stop - offset) as usize]);
+            bytes.copy_to(
+                (start - offset) as usize,
+                &mut page[(start - index * block) as usize..(stop - index * block) as usize],
+            );
         });
         #[cfg(test)]
         measurement::part_copied();
@@ -8773,7 +8775,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         first: MountGuard<'_, MountState<W>>,
         node: &VNode,
         req: WriteReq,
-        bytes: &[u8],
+        bytes: WriteBytes<'_>,
         part_bytes: usize,
     ) -> Result<WriteResult, WriteError> {
         let mut state = Some(first);
@@ -8788,7 +8790,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                     .admit_data(node.ino, touched_bytes(end - done), Split::Held, CostOp::Write)
                     .map_err(WriteError::from),
             }
-            .and_then(|guard| self.write_part(CostOp::Write, guard, node, part, &bytes[done..end], false));
+            .and_then(|guard| self.write_part(CostOp::Write, guard, node, part, bytes.slice(done..end), false));
             let written = match (written, start) {
                 (Ok(written), _) => written,
                 (Err(error), None) => return Err(error),
@@ -13288,7 +13290,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         drop(pin);
         Ok(())
     }
-    fn write(&self, node: &VNode, req: WriteReq, bytes: &[u8]) -> Result<WriteResult, WriteError> {
+    fn write_from(&self, node: &VNode, req: WriteReq, bytes: WriteBytes<'_>) -> Result<WriteResult, WriteError> {
         let _frozen = self.enter_file_change()?;
         // The work runs in a closure so an ENOMEM it returns is reported (`report_nomem`).
         let result = (|| -> Result<WriteResult, WriteError> {
@@ -13297,8 +13299,10 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             #[cfg(any(test, feature = "profile"))]
             let entry = self.inner.costs.span(CostOp::Write, CostPhase::WriteEntry);
             self.check_node(node)?;
-            if let Some(written) = self.write_deferred_birth(node, req, bytes)? {
-                return Ok(written);
+            if let Some(bytes) = bytes.as_slice() {
+                if let Some(written) = self.write_deferred_birth(node, req, bytes)? {
+                    return Ok(written);
+                }
             }
             let _exact = self.begin_exact_file_edit(node.ino, CostOp::Write)?;
             // From the first part to the last, before the mount lock (E3 plan
@@ -13961,7 +13965,7 @@ impl<W: Wait + 'static> FileSystem for GenerationView<W> {
     fn rename(&self, _: u64, _: &[u8], _: u64, _: &[u8], _: RenameMode, _: &RenameCheck<'_>) -> Result<(), Errno> {
         Err(Errno(EROFS))
     }
-    fn write(&self, _: &VNode, _: WriteReq, _: &[u8]) -> Result<WriteResult, WriteError> {
+    fn write_from(&self, _: &VNode, _: WriteReq, _: WriteBytes<'_>) -> Result<WriteResult, WriteError> {
         Err(Errno(EROFS).into())
     }
     fn resize(&self, _: &VNode, _: u64, _: bool, _: &dyn Fn(NodeAttrs) -> Result<(), Errno>) -> Result<(), Errno> {
