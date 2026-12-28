@@ -5,7 +5,7 @@ mod lifecycle;
 
 mod libc_host {
     use super::lifecycle::{
-        run_exit, run_handlers, run_main, run_thread_exit, Handler, HandlerList, HandlerNode,
+        run_exit, run_handlers, run_main, run_thread_exit, Ending, Handler, HandlerList, HandlerNode,
         ProcessHandlers,
     };
     use std::cell::RefCell;
@@ -105,15 +105,42 @@ mod libc_host {
             run_handlers(|| pop(handlers.take(dso)));
             run_exit(
                 || pop(handlers.take(null_mut())),
-                &[third, fourth],
+                || &[third, fourth],
                 || record(10),
             );
             run_handlers(|| pop(handlers.take(null_mut())));
         }
         assert_eq!(trace(), [8, 9, 6, 7, 2, 5, 1, 4, 3, 10]);
 
-        unsafe { run_exit(|| pop(handlers.take(null_mut())), &[], || record(10)) };
+        unsafe { run_exit(|| pop(handlers.take(null_mut())), || &[], || record(10)) };
         assert_eq!(trace(), [10]);
+    }
+
+    /// What Debian 13 does: a second thread waits, and a handler that calls exit
+    /// goes on with what is left, without the fini array if that has begun.
+    #[test]
+    fn one_thread_ends_the_process() {
+        let ending = Ending::new();
+        ending.begin(7, |_, _| panic!("nothing to wait for"));
+        ending.begin(7, |_, _| panic!("a handler that calls exit waits for itself"));
+        let waits = std::cell::Cell::new(0);
+        ending.begin(8, |word, value| {
+            assert_eq!((value, word.load(std::sync::atomic::Ordering::Relaxed)), (7, 7));
+            waits.set(waits.get() + 1);
+            // Only a wake without cause can bring it back. The process ends in truth.
+            if waits.get() == 3 {
+                ending.after_fork(0, 0);
+            }
+        });
+        assert_eq!(waits.get(), 3);
+        assert!(ending.take_arrays());
+        assert!(!ending.take_arrays());
+
+        // In the child of a fork by the thread that ends the process, and by another one.
+        ending.after_fork(8, 20);
+        ending.begin(20, |_, _| panic!("the child's thread is the one that was ending it"));
+        ending.after_fork(9, 30);
+        ending.begin(30, |_, _| panic!("no such thread is in the child"));
     }
 
     #[test]
