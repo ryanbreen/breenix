@@ -1,66 +1,10 @@
 //! AMD64 psABI §§4.4.1 and 10.3 local-dynamic TLS for the hosted compiler.
 
-use crate::stdlib::malloc::{free, posix_memalign};
-use crate::tls_module::{TlsModule, MAX_TLS_MODULES};
-use core::ptr::{self, null_mut};
-
-/// The LP64 pair addressed by the local-dynamic GOT reference.
-#[repr(C)]
-pub(super) struct TlsIndex {
-    pub module: usize,
-    pub offset: usize,
-}
-
-pub(super) struct Dtv {
-    blocks: [*mut u8; MAX_TLS_MODULES],
-}
-
-impl Dtv {
-    pub const fn new() -> Self {
-        Self {
-            blocks: [null_mut(); MAX_TLS_MODULES],
-        }
-    }
-
-    /// Each template's initialized bytes remain readable for the process's life.
-    pub unsafe fn get_addr(&mut self, modules: &[TlsModule], index: &TlsIndex) -> *mut u8 {
-        let Some(slot) = index.module.checked_sub(1) else {
-            return null_mut();
-        };
-        let Some((module, block)) = modules.get(slot).zip(self.blocks.get_mut(slot)) else {
-            return null_mut();
-        };
-        if index.offset >= module.mem_size {
-            return null_mut();
-        }
-        if block.is_null() {
-            let align = module.align.max(core::mem::size_of::<usize>());
-            // SAFETY: block is a writable pointer slot for the allocator.
-            if unsafe { posix_memalign(block, align, module.mem_size) } != 0 {
-                return null_mut();
-            }
-            if module.file_size != 0 {
-                // SAFETY: the relocated template is disjoint from this new block.
-                unsafe { ptr::copy_nonoverlapping(module.image, *block, module.file_size) };
-            }
-            // SAFETY: file_size <= mem_size, and the allocation holds mem_size bytes.
-            let tbss = unsafe { block.add(module.file_size) };
-            // SAFETY: the remainder of this allocation belongs to tbss.
-            unsafe { tbss.write_bytes(0, module.mem_size - module.file_size) };
-        }
-        // SAFETY: offset is in bounds for the thread's live TLS allocation.
-        unsafe { block.add(index.offset) }
-    }
-}
-
-impl Drop for Dtv {
-    fn drop(&mut self) {
-        for &block in self.blocks.iter().filter(|block| !block.is_null()) {
-            // SAFETY: this non-null slot owns its posix_memalign allocation.
-            unsafe { free(block) };
-        }
-    }
-}
+#[path = "dtv.rs"]
+mod dtv;
+pub(super) use dtv::Dtv;
+#[cfg(test)]
+pub(super) use dtv::TlsIndex;
 
 #[cfg(not(test))]
 pub(crate) use runtime::{replace_dl_error, tls_data};
@@ -68,7 +12,8 @@ pub(crate) use runtime::{replace_dl_error, tls_data};
 #[cfg(not(test))]
 mod runtime {
     use super::super::{descriptor_from_tp, RUNTIME_READY};
-    use super::{TlsIndex, TlsModule, MAX_TLS_MODULES};
+    use super::dtv::TlsIndex;
+    use crate::tls_module::{TlsModule, MAX_TLS_MODULES};
     use core::ffi::{c_void, CStr};
     use core::mem::MaybeUninit;
     use core::ptr;
