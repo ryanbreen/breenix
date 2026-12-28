@@ -216,10 +216,13 @@ second while the DHCP client is working toward a lease. An administrator's chang
 - `interface IFACE dhcp|static ADDRESS NETMASK GATEWAY` replaces that interface's `inet` stanza in
   `/etc/network/interfaces`, marks it `auto`, and keeps the other lines (claim-lint:ok:
   tests/bprefs_netconf.rs). Then it runs `ifdown --force IFACE` and `ifup IFACE` for a static address, or
-  `ifup --force IFACE` for DHCP; when ifup fails, the file gets back what it held. The interface must be
+  ifup alone for DHCP. An interface that ifup has on record as configured gets `ifup --state-dir` with an empty
+  record, because `ifup --force` answers 0 there also when a command failed. When ifup fails, the file gets back
+  what it held. The interface must be
   listed in `/proc/net/dev` and must not be `lo`. A static address must be unicast and not its network's network or broadcast address. The gateway, when given, must be on the address's
-  network. Choosing DHCP asks the kernel's client to renew without taking the interface down; a kernel with no
-  client for it (an address fixed at boot, as on ARM64 QEMU) refuses, and the interface keeps its address.
+  network. Choosing DHCP asks the kernel's client to renew without taking the interface down. Where the kernel
+  has no client for IPv4 (an address fixed at boot, as on ARM64 QEMU), `/proc/breenix/dhcp` says `client: no`, and
+  the helper refuses before it changes the file or runs ifup.
 - `dns` replaces the `nameserver` lines of `/etc/resolv.conf` with up to three addresses and keeps the other lines.
 - `hostname` writes `/etc/hostname` and runs `hostname NAME`. The name is at most 64 bytes of dot-separated labels
   of letters, digits, and hyphens.

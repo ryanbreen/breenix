@@ -297,6 +297,7 @@ pub mod syscall {
     pub mod pidfd {
         pub struct Target { pub nonblocking: bool, pub pid: crate::ProcessId }
         pub fn target(_fd: i32) -> Result<Target, u64> { Err(9) }
+        pub fn ended_or_reaped() {}
     }
     pub fn check_signals_for_restartable_wait() -> Option<i32> { None }
     pub mod wait {

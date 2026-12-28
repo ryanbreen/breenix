@@ -100,13 +100,14 @@ The anonymous workload took 1.39 µs per native page on the R240 and
 0.74 µs on the Mac, including map and teardown.
 
 Sequential I/O, small-file churn, directory walks and standalone fsync
-are deferred on the R240 to [#3226](https://github.com/ryanbreen/breenix/issues/3226).
+were deferred on the R240 to [#3226](https://github.com/ryanbreen/breenix/issues/3226),
+which is closed: on December 15 the large writes and the directory walks each
+finished in 42 of 42 runs there. The table above is older than those runs.
 The create, stat and unlink rows above retain the measurements from
 before `small-files` was deferred. In the earlier session, the box reset
 during the fifth 1 GiB sequential write and later panicked during the
 second 10,000-file walk. Five `small-files` samples ran before that walk
-and together created and unlinked 50,000 files on `/home`. The source
-of the allocation that failed in that boot remains under investigation.
+and together created and unlinked 50,000 files on `/home`.
 
 ## What the runs measure
 
@@ -255,8 +256,7 @@ ssh "$BOX_LOGIN" /bin/chmod 755 bin/bbench-exit
 
 Run the default R240 series from the Mac with Python 3.11 or later and
 a fresh receipt directory. The remote defaults exclude `sequential`,
-`small-files`, `walk` and `fsync`. Keep those cases off the R240 while
-#3226 is open.
+`small-files`, `walk`, and `fsync`; name them with `--cases` to run them.
 
 ```sh
 python3 userspace/commands/bbench/run.py --run "$RUN_ID" --out "$BOX_RECEIPTS" \

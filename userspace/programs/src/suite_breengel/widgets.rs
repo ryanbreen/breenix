@@ -1138,7 +1138,7 @@ fn test_menus() -> Vec<Menu> {
 
 /// A menu bar at (10, 5), 300 wide, with File open. Under the fixture look the bar is 36 tall
 /// (rows 1.9 lines of 19), the File title is (13, 5, 47, 36), and File's panel is
-/// (13, 44, 206, 160): 4 above its first row, rows of 36, an 8-unit separator, and 4 below.
+/// (13, 44, 190, 160): 4 above its first row, rows of 36, an 8-unit separator, and 4 below.
 fn open_menu() -> (MenuBar, Theme) {
     let theme = Theme::fixture();
     let mut m = MenuBar::new(Rect::new(10, 5, 300, 22), test_menus());
@@ -1163,8 +1163,12 @@ fn widgets_menubar_open() -> CaseResult {
     snapshot(&g)?;
     // Each side pads the labels and shortcuts by 10; the panel stands 3 below the bar on a
     // 3-unit rim of the look's shadow, a hairline (2) lower than its sides.
-    let width=10+sans_width(b"Save As")+20+sans_width(b"Ctrl+Shift+S")+10;
-    let (dx,dy,dw,dh)=(13usize,44usize,width as usize,160usize);
+    // No panel is narrower than ten lines of 19. With its modifier keys drawn as symbols, the
+    // widest row here is narrower than that: the two symbols take 0.9 of the body type each and
+    // 0.12 of it after them, and the key the room of the widest one.
+    let symbols=(1.92*theme.text.body).round() as i32;
+    let row=10+sans_width(b"Save As")+20+symbols+sans_width(b"W")+10;
+    let (dx,dy,dw,dh)=(13usize,44usize,row.max(190) as usize,160usize);
     for (x, y, want, what) in [
         (dx, dy + 30, theme.border, "its left border"),
         (dx + dw - 1, dy + 30, theme.border, "its right border"),
@@ -1185,7 +1189,7 @@ fn widgets_menubar_open() -> CaseResult {
             ),
         )?;
     }
-    // The first row is (13, 48, 206, 36); its label starts 10 in, its 16-unit em centred.
+    // The first row is (13, 48, 190, 36); its label starts 10 in, its 16-unit em centred.
     let mut want = Guarded::bgrx(sans_width(b"New") as usize*scale, 16*scale);
     want.reset(theme.group.back);
     sans_draw(&mut want.fb(),b"New",0,0,theme.text_primary);

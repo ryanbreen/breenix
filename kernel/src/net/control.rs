@@ -172,7 +172,8 @@ pub fn private_request(
 
 /// Ask the kernel's DHCP clients to release or renew `link`'s leases. The
 /// network worker carries out IPv4's; `/proc/breenix/dhcp` and `dhcp6` show the
-/// results.
+/// results. It is one request for both, and works when either has a client:
+/// `client: no` in `/proc/breenix/dhcp` says that IPv4 has none.
 fn dhcp_request(request: u64, link: Link) -> Result<(), i32> {
     if link != Link::Ethernet {
         return Err(EOPNOTSUPP);

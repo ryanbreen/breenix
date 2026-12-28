@@ -21,7 +21,8 @@ fn micros() -> u64 {
     1234567
 }
 static NESTED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-fn wait_read() -> Result<(), u64> {
+fn wake_readers() {}
+fn wait_read(_: impl Fn() -> bool) -> Result<(), u64> {
     Err(errno::EINTR as u64)
 }
 fn copy_out(addr: u64, bytes: &[u8]) -> Result<(), u64> {

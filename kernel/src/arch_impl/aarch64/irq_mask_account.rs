@@ -199,8 +199,14 @@ mod accounting {
     /// at or after the deadline the arm set.
     #[inline(always)]
     pub fn armed(ticks: u64) {
+        armed_at(now().saturating_add(ticks));
+    }
+
+    /// The timer was just armed to fire when the counter reaches `due`.
+    #[inline(always)]
+    pub fn armed_at(due: u64) {
         if let Some(cpu) = cpu() {
-            TICK_DUE[cpu].store(now().saturating_add(ticks), Ordering::Relaxed);
+            TICK_DUE[cpu].store(due, Ordering::Relaxed);
         }
     }
 
@@ -267,6 +273,9 @@ mod accounting {
 
     #[inline(always)]
     pub fn armed(_ticks: u64) {}
+
+    #[inline(always)]
+    pub fn armed_at(_due: u64) {}
 
     #[inline(always)]
     pub fn disarmed() {}

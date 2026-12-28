@@ -284,7 +284,14 @@ pub mod process {
     }
 }
 
-pub mod syscall { pub mod signal {
+pub mod syscall { pub mod pidfd {
+    thread_local! {
+        /// How often who polls a pidfd was told to look.
+        pub static TOLD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+    pub fn ended_or_reaped() { TOLD.set(TOLD.get() + 1); }
+}
+pub mod signal {
     /// The kill ends the row (a stand-in for the scheduler's teardown).
     pub fn kill_process_now(peer: crate::ProcessId, _exit_code: i32, _claim: Option<bool>) {
         crate::KILLS.with(|kills| crate::task::fallible::push_reserved(&mut kills.borrow_mut(), peer));
@@ -326,6 +333,25 @@ fn with_rows<T>(f: impl FnOnce(&mut BTreeMap<ProcessId, Row>) -> T) -> T {
 fn kills() -> Vec<u64> { KILLS.with(|kills| kills.borrow().iter().map(|p| p.0).collect()) }
 
 @@GLUE@@
+
+/// Whoever reaps a process, its adopter included, tells who polls a pidfd for it.
+/// A reap that finds nothing to take does not.
+#[test]
+fn each_reaping_tells_who_polls_a_pidfd() {
+    use syscall::pidfd::TOLD;
+    install(vec![row(1, 1, 0, 1, 1), row(20, 20, 1, 20, 20)], 1);
+    let reap = || process::with_process_manager(|m| {
+        matches!(m.reap_row(ProcessId(20), ProcessId(1), 0), ReapOutcome::Claimed(_))
+    }).unwrap();
+    let before = TOLD.get();
+    assert!(!reap(), "a live process was reaped");
+    assert_eq!(TOLD.get(), before);
+    with_rows(|rows| rows.get_mut(&ProcessId(20)).unwrap().terminated = true);
+    assert!(reap());
+    assert_eq!(TOLD.get(), before + 1);
+    assert!(!reap(), "a process was reaped twice");
+    assert_eq!(TOLD.get(), before + 1);
+}
 
 /// The group kill meets rows created, exiting and reaped between its kills:
 /// a row created during the walk is killed, a row that exited or was reaped

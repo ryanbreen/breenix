@@ -39,10 +39,6 @@ use core::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Interrupted;
 
-/// One park round. A missed wake becomes a retry at this granularity.
-#[cfg(not(test))]
-const PARK_ROUND_NS: u64 = 200_000_000;
-
 /// The contenders' side of a sleeping lock: the announced count and the
 /// queue they park on.
 struct Parker {
@@ -91,8 +87,13 @@ impl Parker {
         }
     }
 
-    /// Park for one round until `free()` holds. False when an interruptible
-    /// acquisition must unwind for a kill.
+    /// Park until a release or, for an interruptible acquisition, a kill; the
+    /// caller tries again. False when that acquisition must unwind for a kill.
+    ///
+    /// There is no deadline. Each release stores first and then calls
+    /// `released` or `released_deferred`, whose barrier pairs with `announce`'s:
+    /// either the releaser reads this thread's count and wakes the queue, or
+    /// `free`, checked under the queue's lock, reads the release.
     #[cfg(not(test))]
     fn park(&self, free: impl Fn() -> bool, interruptible: bool) -> bool {
         use crate::task::{
@@ -102,9 +103,7 @@ impl Parker {
         // An acquisition that no kill ends sleeps through a pending one.
         let _custody = if interruptible { None } else { KillCustody::try_enter() };
         park::announce(&self.waiters);
-        let (seconds, nanos) = crate::time::get_monotonic_time_ns();
-        let now = (seconds as u64).saturating_mul(1_000_000_000).saturating_add(nanos as u64);
-        let end = park::wait(&self.queue, free, Some(now.saturating_add(PARK_ROUND_NS)), WaitMode::Uninterruptible);
+        let end = park::wait(&self.queue, free, None, WaitMode::Uninterruptible);
         park::withdraw(&self.waiters);
         match end {
             // A context that may not park: the receipt is written; spin.
@@ -141,7 +140,8 @@ impl Parker {
                 sleep = self.host.sleep.lock().unwrap();
                 continue;
             }
-            sleep = self.host.wake.wait_timeout(sleep, std::time::Duration::from_millis(50)).unwrap().0;
+            // No deadline, as in the kernel: a release that wakes nobody hangs the test.
+            sleep = self.host.wake.wait(sleep).unwrap();
         }
         drop(sleep);
         self.waiters.fetch_sub(1, Ordering::SeqCst);

@@ -32,8 +32,8 @@ builds are run on stable/beta/nightly, but are the only ones that do so.
 
 The remaining architectures look like:
 
-* Android runs in a [docker image][android-docker] with an emulator, the NDK,
-  and the SDK already set up. The entire build happens within the docker image.
+* Android does not run here. Breenix's copy leaves out the emulator's image,
+  whose package description holds the Android SDK's license agreement.
 * The MIPS, ARM, and AArch64 builds all use the QEMU userspace emulator to run
   the generated binary to actually verify the tests pass.
 * The MUSL build just has to download a MUSL compiler and target libraries and
@@ -45,7 +45,6 @@ The remaining architectures look like:
 
 [Actions config]: https://github.com/rust-lang/libc/tree/HEAD/.github/workflows
 [Cirrus config]: https://github.com/rust-lang/libc/blob/HEAD/.cirrus.yml
-[android-docker]: https://github.com/rust-lang/libc/blob/HEAD/ci/docker/x86_64-linux-android/Dockerfile
 
 ## QEMU
 

@@ -50,7 +50,7 @@ mod time {
 }
 mod arch {
     pub mod constants { pub const MAX_CPUS: usize = 1; }
-    pub mod irq_mask_account { pub fn armed(_: u64) {} pub fn disarmed() {} }
+    pub mod irq_mask_account { pub fn armed_at(_: u64) {} pub fn disarmed() {} }
     pub mod timer {
         pub fn frequency_hz() -> u64 { 1_000_000_000 }
         pub fn rdtsc_serialized() -> u64 { crate::read_counter() }

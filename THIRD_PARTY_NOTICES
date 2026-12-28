@@ -22,8 +22,7 @@ most files were obtained through [Google Fonts](https://github.com/google/fonts)
 as recorded in fonts/LICENSE-GoogleFonts. Full OFL texts linked below were
 fetched from each family's `ofl/<family>/OFL.txt` in that repository on
 2026-10-25, and those of Bangers, Creepster, Press Start 2P, Rubik Bubbles, and
-Rubik Wet Paint on 2026-12-26 with the fonts; Cascadia's was fetched from its
-project's LICENSE. These current
+Rubik Wet Paint on 2026-12-26 with the fonts. These current
 upstream texts supplement, rather than replace, the embedded copyright
 statements of the bundled versions. The full OFL is also already present in
 fonts/LICENSE-Inconsolata and fonts/LICENSE-JetBrainsMono. The full DejaVu,
@@ -33,7 +32,6 @@ Hack's MIT and Bitstream Vera notices are in fonts/LICENSE-Hack.
 | File in fonts/ | Source | Copyright notice of bundled file | License and full text |
 |---|---|---|---|
 | `Bangers-Regular.ttf` | [Project](https://github.com/googlefonts/bangers) | Copyright 2010 The Bangers Project Authors (https://github.com/googlefonts/bangers) | OFL-1.1 ([text](licenses/OFL-bangers.txt)) |
-| `CascadiaCode-Regular.ttf` | [Project](https://github.com/microsoft/cascadia-code) | © 2021 Microsoft Corporation. All Rights Reserved. | Unresolved: conflicting embedded terms; upstream OFL-1.1 ([text](licenses/OFL-cascadia.txt), [embedded notice](licenses/CascadiaCode-embedded-notice.txt)) |
 | `Chewy-Regular.ttf` | [Project](https://github.com/googlefonts/chewy) | Copyright (c) 2010 by Font Diner, Inc DBA Sideshow. All rights reserved. | Apache-2.0 ([text](licenses/Apache-2.0.txt)) |
 | `Creepster-Regular.ttf` | [Project](https://github.com/googlefonts/creepster) | Copyright (c) 2011, Font Diner, Inc (diner@fontdiner.com), with Reserved Font Names "Creepster" | OFL-1.1 ([text](licenses/OFL-creepster.txt)) |
 | `DejaVuSans.ttf` | [Project](https://dejavu-fonts.github.io/) | Copyright (c) 2003 by Bitstream, Inc. All Rights Reserved.<br>Copyright (c) 2006 by Tavmjong Bah. All Rights Reserved.<br>DejaVu changes are in public domain | Bitstream Vera / Arev; DejaVu changes public domain ([text](fonts/LICENSE-DejaVu)) |
@@ -69,13 +67,6 @@ Hack's MIT and Bitstream Vera notices are in fonts/LICENSE-Hack.
 | `SourceSerif4-Regular.ttf` | [Project](https://github.com/adobe-fonts/source-serif) | © 2014 - 2021 Adobe Systems Incorporated (http://www.adobe.com/), with Reserved Font Name ‘Source’. | OFL-1.1 ([text](licenses/OFL-sourceserif4.txt)) |
 | `Ubuntu-Regular.ttf` | [Project](https://design.ubuntu.com/font) | Copyright 2011 Canonical Ltd.  Licensed under the Ubuntu Font Licence 1.0 | Ubuntu Font Licence 1.0 ([text](licenses/UFL-1.0.txt)) |
 | `UbuntuMono-Regular.ttf` | [Project](https://design.ubuntu.com/font) | Copyright 2011 Canonical Ltd.  Licensed under the Ubuntu Font Licence 1.0 | Ubuntu Font Licence 1.0 ([text](licenses/UFL-1.0.txt)) |
-
-Cascadia Code's embedded name record 13 starts with restrictive Microsoft
-product-font terms and then gives an OFL-based permission. The existing
-fonts/LICENSE-GoogleFonts calls it OFL; upstream's LICENSE is OFL-1.1 with the
-reserved name Cascadia Code. The provenance and applicable grant for this exact
-binary remain unresolved; the upstream license alone does not resolve that
-conflict. Both notices are retained without asserting a resolution.
 
 ## Vendored source, data and fixtures
 
@@ -152,14 +143,6 @@ they change, not Breenix's. So do Breenix's lines in the Rust fork that
 | `toolchain/rust-host/k7/patches/rustix-1.0.7-breenix.patch` | [rustix](https://github.com/bytecodealliance/rustix) 1.0.7 | Rustix's contributors | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT: [Apache text](licenses/Apache-2.0.txt) |
 | `toolchain/rust-host/k7/patches/socket2-0.5.10-breenix.patch` | [socket2](https://github.com/rust-lang/socket2) 0.5.10 | Copyright (c) 2014 Alex Crichton | MIT OR Apache-2.0: [Apache text](licenses/Apache-2.0.txt) |
 | `toolchain/targets/e6/std-thread-stack-min.patch` | The Rust standard library, in [Rust](https://github.com/rust-lang/rust) 1.90.0 | The Rust Project's contributors | MIT OR Apache-2.0: [Apache text](licenses/Apache-2.0.txt) |
-
-## Unresolved provenance and license checks
-
-- `fonts/CascadiaCode-Regular.ttf`: conflicting embedded and upstream license
-  records, described above; copyright © 2021 Microsoft Corporation.
-- `libs/libc/ci/android-emulator-package.xml`: contains Google's Android SDK
-  License Agreement in package metadata. The agreement is preserved in that
-  file; the grant to redistribute this metadata itself is not established here.
 
 ## Future GPU source notices
 

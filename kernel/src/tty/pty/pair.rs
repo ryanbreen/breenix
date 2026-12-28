@@ -270,8 +270,13 @@ impl PtyPair {
     /// descriptor yet. The slave counts as opened (for the master's EIO and
     /// POLLHUP) only once `mark_slave_opened` follows, so an open that fails
     /// and gives the reference back leaves the pair as it found it.
+    ///
+    /// The first after a hangup ends it, and the master can be written again. The
+    /// wake is deferred, as `slave_close`'s is: opens hold the process manager.
     pub(super) fn take_slave_ref(&self) {
-        self.slave_refcount.fetch_add(1, Ordering::SeqCst);
+        if self.slave_refcount.fetch_add(1, Ordering::SeqCst) == 0 {
+            self.master_writers.notify_all_deferred();
+        }
     }
 
     /// The open that took a slave reference installed its descriptor.

@@ -34,6 +34,8 @@ pub(crate) fn seek(cursor: &AtomicU64, offset: i64, whence: i32) -> Result<u64, 
         _ => return Err(EINVAL),
     };
     cursor.store(position, Ordering::Release);
+    // Records may be there to read again, for whoever waits on a dup(2) of it.
+    log_buffer::wake_readers();
     Ok(0)
 }
 

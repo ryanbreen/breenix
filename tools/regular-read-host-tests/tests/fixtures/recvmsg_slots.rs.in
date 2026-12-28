@@ -229,8 +229,8 @@ impl Control {
 }
 struct ControlList(Vec<Control>);
 impl ControlList {
-    fn as_slice(&self) -> &[Control] {
-        &self.0
+    fn iter(&self) -> impl Iterator<Item = &Control> {
+        self.0.iter()
     }
 }
 fn new_recv(cap: usize, _flags: u32, _nonblock: bool) -> RecvMsg {
