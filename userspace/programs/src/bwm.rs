@@ -737,9 +737,9 @@ fn main() {
                             full_redraw = true;
                         }
                         consumed = true;
-                    } else if input_keys::chord_key(event.code) != 0 {
+                    } else if input_keys::chord_key(event.code, current_mods.into()) != 0 {
                         match hotkey_mgr.key_pressed(current_mods, current_mods,
-                            input_keys::chord_key(event.code), Some(event.value == 2)) {
+                            input_keys::chord_key(event.code, current_mods.into()), Some(event.value == 2)) {
                             Chord::Fire(action) => { hotkey_actions.push(action); consumed = true; }
                             Chord::Consumed => consumed = true,
                             Chord::None => {}

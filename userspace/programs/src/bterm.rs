@@ -71,8 +71,6 @@ use grid::TermEmu;
 use mouse::Mouse;
 use screen::{tab_name, Fit, Screen, HEIGHT, WIDTH};
 use selection::Selection;
-#[allow(unused_imports)]
-use selection::newer::Emulator as _;
 use session::{Closing, Posix};
 use shortcuts::Action;
 

@@ -64,8 +64,11 @@ fn key_text(code: u16, mods: u32) -> Option<u8> {
     }
 }
 
-pub(super) fn chord_key(code: u16) -> u8 {
+/// The key as a shortcut names it, or 0 if it has no such name. A key of the number pad that moves is
+/// an arrow or the like, and not its digit.
+pub(super) fn chord_key(code: u16, mods: u32) -> u8 {
     match code {
+        _ if moves(code, mods) => 0,
         input::key::ENTER => b'\r',
         input::key::TAB => b'\t',
         input::key::ESC => 27,

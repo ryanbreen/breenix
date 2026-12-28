@@ -1,8 +1,4 @@
-#[path = "newer.rs"]
-pub mod newer;
 use libvt::TermEmu;
-#[allow(unused_imports)]
-use newer::Emulator as _;
 
 #[derive(Clone, Copy)]
 pub struct Geometry { pub x: i32, pub y: i32, pub w: usize, pub h: usize }

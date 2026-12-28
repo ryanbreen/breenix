@@ -48,10 +48,10 @@ fn core_keys_keep_linux_codes_modifiers_and_releases() {
 
 #[test]
 fn printable_and_terminal_control_presses_emit_text() {
-    assert_eq!(input_keys::chord_key(key::ENTER), b'\r');
-    assert_eq!(input_keys::chord_key(key::TAB), b'\t');
-    assert_eq!(input_keys::chord_key(key::ESC), 27);
-    assert_eq!(input_keys::chord_key(key::C), b'c');
+    assert_eq!(input_keys::chord_key(key::ENTER, 0), b'\r');
+    assert_eq!(input_keys::chord_key(key::TAB, 0), b'\t');
+    assert_eq!(input_keys::chord_key(key::ESC, 0), 27);
+    assert_eq!(input_keys::chord_key(key::C, 0), b'c');
     for (code, flags, text) in [(key::A, 0, b'a'), (key::A, modifier::SHIFT, b'A'),
                               (2, modifier::SHIFT, b'!'), (57, 0, b' ')] {
         let events = input_keys::events(source(code, 1, flags), &[]);
@@ -98,6 +98,10 @@ fn the_number_pad_types_with_num_lock() {
             assert_eq!(typed(code, 0), ((num_lock || !moves).then_some(text), num_lock), "{code}");
             assert_eq!(typed(code, modifier::CTRL), typed(code, 0), "{code} with Control");
             assert_eq!(typed(code, modifier::SHIFT), ((!moves).then_some(text), num_lock), "{code} with Shift");
+            // A shortcut with a digit is not for a key that moves.
+            for (held, digit) in [(modifier::ALT, num_lock || !moves), (modifier::ALT | modifier::SHIFT, !moves)] {
+                assert_eq!(input_keys::chord_key(code, held), if digit { text } else { 0 }, "{code} with {held}");
+            }
         }
         for value in [1, 2, 0] { input_keys::follow_num_lock(&source(key::NUM_LOCK, value, 0)); }
     }

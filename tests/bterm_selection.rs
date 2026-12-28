@@ -49,6 +49,20 @@ fn a_wrapped_line_is_copied_as_one() {
 }
 
 #[test]
+fn a_line_that_a_full_screen_program_let_wrap_is_copied_as_one() {
+    let vt = {
+        let mut vt = libvt::TermEmu::new_wide(6, 4);
+        vt.feed(b"\x1b[?1049h\x1b[Hab cd ef gh\x1b[3;1Habcdef\x1b[4;1Hxy");
+        vt
+    };
+    let mut s = Selection::default();
+    let g = Geometry { x: 0, y: 0, w: 1, h: 1 };
+    s.press(0, 0, g, vt.size());
+    s.release(5, 3, g, vt.size());
+    assert_eq!(s.text(&vt).as_deref(), Some("ab cd ef gh\nabcdef\nxy"));
+}
+
+#[test]
 fn drag_clamps_and_click_clears() {
     let (vt, g) = fixture();
     let mut s = Selection::default();

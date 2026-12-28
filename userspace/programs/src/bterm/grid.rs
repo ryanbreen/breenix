@@ -8,8 +8,6 @@ use libgfx::{bitmap_font, shapes};
 
 use super::paint::{Look, Paint};
 use super::selection::Selection;
-#[allow(unused_imports)]
-use super::selection::newer::{Cell as _, Emulator as _};
 
 pub struct TermEmu {
     pub vt: libvt::TermEmu,

@@ -3,13 +3,9 @@
 //! capability names is what the key sends.
 #[path = "../userspace/programs/src/bterm/keys.rs"]
 mod keys;
-#[path = "../userspace/programs/src/bterm/newer.rs"]
-mod newer;
 
 use libbui::{Key, KeyInput};
 use libvt::{Color, TermEmu, BG_COLOR, FG_COLOR};
-#[allow(unused_imports)]
-use newer::{Cell as _, Emulator as _};
 
 /// Five rows of ten letters, with the cursor in the middle one, and then `input`.
 fn after(input: &str) -> TermEmu {
