@@ -401,6 +401,74 @@ class DevVmTest(unittest.TestCase):
                         devvm.upgrade(vm, 'HEAD')
             assemble.assert_not_called()
 
+    def test_an_upgrade_carries_the_operators_password_entry(self):
+        """The old disk's entry, made up here, reaches the new disk whole, and no message shows it."""
+        environment, base = devvm.build_environment(), self.vm.base
+        tools = devvm.ROOT / 'tools/breenfs'
+        subprocess.run(['cargo', 'build', '--quiet', '--release', '--locked', '--manifest-path', tools / 'Cargo.toml',
+                        '--bin', 'breenfs-mkfs'], check=True, env=environment)
+
+        def old_disk(name, **files):
+            """A BreenFS image with these lines in /etc/shadow and in the staged file."""
+            tree, image = base / name, base / f'{name}.img'
+            for part, where in (('live', 'etc'), ('staged', '.breenix-shared/etc')):
+                (tree / where).mkdir(parents=True)
+                if part in files:
+                    (tree / where / 'shadow').write_text(files[part])
+            subprocess.run([tools / 'target/release/breenfs-mkfs', '--populate', tree, '--size', str(64 << 20), image],
+                           check=True, capture_output=True)
+            return image
+
+        site, chosen = 'visitor:from-the-site:::::::', 'visitor:chosen-at-the-form:20800:0:99999:7:::'
+        others = 'root:other-secret:::::::\nvisitor2:third-secret:::::::\n'
+        for name, files, expected in (
+                ('chosen', dict(live=others + chosen + '\n'), chosen),
+                # An upgraded disk that has not booted yet holds the password there.
+                ('waiting', dict(live=others, staged=chosen + '\n'), chosen),
+                ('locked', dict(live=others + 'visitor:!:20800::::::\n'), 'visitor:!:20800::::::'),
+                ('absent', dict(live=others), None)):
+            with self.subTest(name):
+                self.assertEqual(devvm.password_entry(old_disk(name, **files), 'visitor', environment), expected)
+        for name, lines in (('short', 'visitor:short-secret:::\n'), ('twice', 2 * (chosen + '\n'))):
+            with self.subTest(name), self.assertRaises(ValueError) as refused:
+                devvm.password_entry(old_disk(name, live=others + lines), 'visitor', environment)
+            self.assertNotRegex(str(refused.exception), 'secret|chosen')
+        (base / 'broken.img').write_bytes(bytes(1 << 20))
+        with self.assertRaisesRegex(ValueError, 'cannot read'):
+            devvm.password_entry(base / 'broken.img', 'visitor', environment)
+
+        new, tree = base / 'new.img', base / 'new'
+        (tree / '.breenix-shared/etc').mkdir(parents=True)
+        (tree / '.breenix-shared/etc/shadow').write_text(site + '\n')
+        mke2fs, = devvm.toolchain.require_e2fsprogs('mke2fs')
+        subprocess.run([mke2fs, '-q', '-t', 'ext2', '-d', tree, new, '4M'], check=True, capture_output=True)
+        before = set(base.iterdir())
+        devvm.stage_password(new, chosen)
+        self.assertEqual(devvm.debugfs(new, f'cat {devvm.STAGED_SHADOW}'), chosen + '\n')
+        self.assertRegex(devvm.debugfs(new, f'stat {devvm.STAGED_SHADOW}'), r'Mode:  0600[^$]*User: +0 +Group: +0 ')
+        self.assertEqual(set(base.iterdir()), before)
+
+    def test_only_an_upgrade_takes_the_password_of_the_old_disk(self):
+        for commit, expected in (('c' * 40, 'visitor:chosen:::::::'), (None, None)):
+            with self.subTest(commit=commit), \
+                    patch.object(devvm.vm_site, 'load_site', return_value={'OPERATOR_USER': 'visitor'}), \
+                    patch.object(devvm.devvm_share, 'load', return_value=None), \
+                    patch.object(devvm.toolchain, 'verify_version'), patch.object(devvm.signal, 'signal'), \
+                    patch.object(devvm.os, 'setpriority'), \
+                    patch.object(devvm, 'password_entry', return_value='visitor:chosen:::::::') as entry, \
+                    patch.object(devvm.subprocess, 'check_output', return_value='c' * 40), \
+                    patch.object(devvm.subprocess, 'run', side_effect=lambda command, **_: (
+                        Path(command[-1]).write_text('') if 'operator-account' in command else None)), \
+                    patch.object(devvm.subprocess, 'Popen') as builder, \
+                    patch.object(devvm.json, 'loads', return_value={'commit': commit}), \
+                    patch.object(devvm.Path, 'read_text', return_value=''), \
+                    patch.object(devvm, 'finish_build', side_effect=InterruptedError) as finish:
+                builder.return_value.__enter__.return_value.wait.return_value = 0
+                with self.assertRaises(InterruptedError):
+                    devvm.assemble(self.vm, Path('unused'), commit)
+                self.assertEqual(finish.call_args.args[-1], expected)
+                self.assertEqual(entry.called, commit is not None)
+
     def test_a_kernel_swap_leaves_the_disks_and_their_commit(self):
         with tempfile.TemporaryDirectory() as temporary:
             built = Path(temporary) / 'target/aarch64-breenix-kernel/release/kernel-aarch64'
