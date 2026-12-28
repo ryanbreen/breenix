@@ -215,9 +215,9 @@ def mode_deadline_seconds(args, suite=None):
     if args.mode == 'suite':
         milestone = getattr(args, 'milestone', None)
         if milestone == KERNEL_ASSEMBLY_MILESTONE:
-            # Case budgets (seconds): toolchain 1415, processes 1540, signals 1270,
-            # time 935. Keep the existing toolchain deadline and at least 25% reserve per suite.
-            deadlines = {'toolchain': 1969, 'processes': 1925, 'signals': 1588, 'time': 1169}
+            # Case budgets (seconds): toolchain 1255, processes 1660, signals 1290,
+            # time 965. Keep the existing toolchain deadline and at least 25% reserve per suite.
+            deadlines = {'toolchain': 1969, 'processes': 2075, 'signals': 1613, 'time': 1207}
             if name in deadlines:
                 return deadlines[name]
         if milestone == 'toolchain/c-workload-on-box':

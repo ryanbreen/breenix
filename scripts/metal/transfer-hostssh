@@ -226,9 +226,13 @@ def watch_qemu(args):
             return False
         return True
 
+    def serial():
+        # A suite may print any byte, and the last character may be half written.
+        return args.serial.read_text(errors='replace')
+
     config = json.loads((args.run_dir / 'client.json').read_text())
     if args.toolchain:
-        request = wait_ready(args.serial.read_text, lambda: not alive(), args.wait, toolchain=True)
+        request = wait_ready(serial, lambda: not alive(), args.wait, toolchain=True)
         client = Client(QEMU_HOST, config['port'], config['user'], QEMU_PEER, args.run_dir / 'identity', alive)
         def retain_toolchain(records):
             (args.run_dir / transfer.TOOLCHAIN_RECEIPT).write_text(json.dumps(records) + '\n')
@@ -237,7 +241,7 @@ def watch_qemu(args):
     facts = transfer.identity(boot, boot['toolsCommit'])
     if metal_prebuilt.facts(args.run_dir / transfer.ARTIFACT) != facts:
         raise ValueError('QEMU transfer input differs from the launch record')
-    request = wait_ready(args.serial.read_text, lambda: not alive(), args.wait)
+    request = wait_ready(serial, lambda: not alive(), args.wait)
     client = Client(QEMU_HOST, config['port'], config['user'], QEMU_PEER, args.run_dir / 'identity', alive)
     def retain(records):
         (args.run_dir / transfer.RECEIPT).write_text(json.dumps(records) + '\n')

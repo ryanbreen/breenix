@@ -76,15 +76,13 @@ mod tty {
         impl Sources { fn record(&self, _: super::InputSource) {} }
         pub struct TtyDevice {
             num: u8, ldisc: PreemptMutex<Discipline>, input_sources: Sources,
-            input_flow_stopped: AtomicBool,
         }
         impl TtyDevice {
             pub fn new() -> Self {
-                Self { num: 0, ldisc: PreemptMutex::new(Discipline), input_sources: Sources,
-                       input_flow_stopped: AtomicBool::new(false) }
+                Self { num: 0, ldisc: PreemptMutex::new(Discipline), input_sources: Sources }
             }
             fn echo_char(&self, _: u8, _: &u8) {}
-            fn publish_serial_flow(&self) {}
+            fn input_flow(&self, _: bool) {}
             fn transfer_input(&self, _: &mut Discipline) -> bool { true }
             fn send_signal_to_foreground(&self, _: u32) {}
             fn wake_blocked_readers() {}

@@ -7,6 +7,10 @@ name = "libjson"
 version = "0.1.0"
 
 [[package]]
+name = "libpixcheck"
+version = "0.1.0"
+
+[[package]]
 name = "proc-macro2"
 version = "1.0.103"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -29,6 +33,7 @@ name = "structure-deps"
 version = "0.1.0"
 dependencies = [
  "libjson",
+ "libpixcheck",
  "proc-macro2",
  "quote",
  "syn",

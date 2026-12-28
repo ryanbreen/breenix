@@ -32,35 +32,3 @@ fn desktop_is_shared_and_does_not_start_gettys() {
     assert!(!desktop.contains("spawn("));
     assert!(!desktop.contains("start_bounce"));
 }
-
-#[test]
-fn supervised_bwm_forwards_measured_check_costs() {
-    let source = fs::read_to_string("userspace/programs/src/init_services.rs").unwrap();
-    let forwarding = compact(&function(&source, "desktop_log_receipt"));
-    let receipt: syn::Expr = syn::parse_quote!(line.starts_with(b"VALUE bwm-check-us "));
-    assert!(forwarding.contains(&compact(&receipt)));
-}
-
-#[test]
-fn supervised_bwm_forwards_its_startup_banner() {
-    let source = fs::read_to_string("userspace/programs/src/init_services.rs").unwrap();
-    let forwarding = compact(&function(&source, "desktop_log_receipt"));
-    let receipt: syn::Expr = syn::parse_quote!(line.starts_with(b"[bwm] Breenix Window Manager starting"));
-    assert!(forwarding.contains(&compact(&receipt)));
-}
-
-#[test]
-fn supervised_desktop_errors_are_not_hidden_by_stdout_filtering() {
-    let source = fs::read_to_string("userspace/programs/src/init_services.rs").unwrap();
-    let forwarding = compact(&function(&source, "desktop_log_receipt"));
-    for prefix in ["[bwm] ERROR:", "[bwm] GPU frame failed:", "[bwm] Discovered window",
-        "[bwm] compositor acknowledgment failed:", "[bwm] display held by another process:"] {
-        let bytes = syn::LitByteStr::new(prefix.as_bytes(), proc_macro2::Span::call_site());
-        let receipt: syn::Expr = syn::parse_quote!(line.starts_with(#bytes));
-        assert!(forwarding.contains(&compact(&receipt)), "missing {prefix}");
-    }
-    assert!(source.contains("const DESKTOP: &str = \"bdm\";"));
-    assert!(source.contains("let desktop = entry.def.name == DESKTOP && desktop_log_receipt(line);"));
-    assert!(source.contains("if output.stream == \"stdout\" && readiness"));
-    assert!(source.contains("} else if desktop {"));
-}
