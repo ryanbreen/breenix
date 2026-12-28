@@ -125,6 +125,11 @@ pub fn read<E>(
 /// `fill` reads them all, in one call, into buffers of at most `CHUNK` bytes,
 /// and only then do they go to the caller. The kernel holds at most `most` bytes
 /// so, and fewer when memory is short: a longer read ends there.
+///
+/// What a `direct` step that stopped had read by then is one read of the file,
+/// too, and the caller has it: the call reports no less. When there is no memory
+/// to read it all again, or the file has fewer bytes now or cannot be read, the
+/// call ends with that count, and nothing more is written.
 pub fn read_whole<E>(
     position: u64,
     length: usize,
@@ -133,29 +138,39 @@ pub fn read_whole<E>(
     fill: impl FnOnce(u64, &mut [Vec<u8>]) -> Result<usize, E>,
     mut deliver: impl FnMut(usize, &[u8]) -> usize,
 ) -> Result<usize, Failure<E>> {
-    match direct(position, 0, length) {
+    let before = match direct(position, 0, length) {
         Some(Ok(Direct::Done(read))) => return Ok(read.min(length)),
         Some(Err(error)) => return Err(Failure::Backend(error)),
         // What reached the caller is read again with the rest.
-        Some(Ok(Direct::Blocked(_))) | None => {}
-    }
+        Some(Ok(Direct::Blocked(read))) => read.min(length),
+        None => 0,
+    };
+    let ended = |failure| if before > 0 { Ok(before) } else { Err(failure) };
     let most = length.min(most);
     // One, though empty, for a read of no bytes: the file is asked all the same.
     let count = most.div_ceil(CHUNK).max(1);
     let mut pieces: Vec<Vec<u8>> = Vec::new();
-    pieces.try_reserve_exact(count).map_err(|_| Failure::NoMemory)?;
+    if pieces.try_reserve_exact(count).is_err() {
+        return ended(Failure::NoMemory);
+    }
     pieces.resize_with(count, Vec::new);
     let mut held = 0;
     for piece in &mut pieces {
         match zeroed((most - held * CHUNK).min(CHUNK)) {
             Ok(buffer) => *piece = buffer,
-            Err(_) if held == 0 => return Err(Failure::NoMemory),
+            Err(_) if held == 0 => return ended(Failure::NoMemory),
             Err(_) => break,
         }
         held += 1;
     }
     pieces.truncate(held);
-    let read = fill(position, &mut pieces).map_err(Failure::Backend)?;
+    let read = match fill(position, &mut pieces) {
+        Ok(read) => read,
+        Err(error) => return ended(Failure::Backend(error)),
+    };
+    if read < before {
+        return Ok(before);
+    }
     let mut done = 0;
     for piece in &pieces {
         let bytes = &piece[..piece.len().min(read - done)];
@@ -165,7 +180,7 @@ pub fn read_whole<E>(
         let taken = deliver(done, bytes);
         done += taken;
         if taken < bytes.len() {
-            return if done == 0 { Err(Failure::Fault) } else { Ok(done) };
+            return if done == 0 { ended(Failure::Fault) } else { Ok(done) };
         }
     }
     Ok(done)

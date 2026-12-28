@@ -354,6 +354,34 @@ fn a_whole_read_asks_the_file_once() {
     assert_eq!(run(&caller, true, usize::MAX, end), (Ok(LEN), 1));
     assert_eq!(caller.borrow().directs.len(), 1);
     assert!(right(&caller.borrow().bytes));
+    // Defect: the file has fewer bytes, cannot be read, or finds no memory by
+    // then, and the call reports less than what had reached the caller.
+    let direct = 20 * 4096;
+    for (heap, size) in [(CHUNK, Ok(position)), (CHUNK, Ok(position + direct as u64 - 1)), (CHUNK, Err(5)), (100, Ok(end)), (64, Ok(end))] {
+        let caller = RefCell::new(Caller::new(LEN, &[20], &[]));
+        let (result, _) = with_heap_limit(heap, || {
+            read_whole(
+                position,
+                LEN,
+                usize::MAX,
+                |offset, at, len| Some(Ok(caller.borrow_mut().direct(offset, at, len))),
+                |offset, pieces: &mut [Vec<u8>]| {
+                    let mut backend = file(size?);
+                    let mut done = 0;
+                    for piece in pieces {
+                        piece.fill(0xdd);
+                        done += backend(offset + done as u64, piece)?;
+                    }
+                    Ok::<usize, i32>(done)
+                },
+                |at, bytes| caller.borrow_mut().deliver(at, bytes),
+            )
+        });
+        let caller = caller.borrow();
+        assert_eq!(result, Ok(direct), "{heap} {size:?}");
+        assert!(right(&caller.bytes[..direct]));
+        assert!(caller.bytes[direct..].iter().all(|byte| *byte == 0xee));
+    }
     // The file ends sooner, or the kernel holds no more.
     for (most, size, expected) in [(usize::MAX, position + 70_000, 70_000), (CHUNK + 5, end, CHUNK + 5)] {
         let caller = RefCell::new(Caller::new(LEN, &[], &[]));
