@@ -245,7 +245,9 @@ pub fn note_irq_enabled(irq: u8) {
 }
 
 pub fn note_softirq(_kind: crate::task::deferred_work::DeferredKind) {
-    with(|d| d.softirqs += 1);
+    if let Some(d) = DEVICE.lock().unwrap().as_mut() {
+        d.softirqs += 1;
+    }
 }
 
 fn split(address: u64) -> Option<u64> {

@@ -32,6 +32,8 @@ use super::barrier;
 use super::mmio::{
     device_id, VirtioMmioDevice, VIRTIO_MMIO_BASE, VIRTIO_MMIO_COUNT, VIRTIO_MMIO_SIZE,
 };
+use super::net_offload::{offload_header, ETHERNET_HEADER, MAX_TSO_FRAME};
+pub use super::net_offload::{OffloadError, TxOffload};
 use super::net_tx_queue::{
     need_event, split_queue_size, TxError, TxQueue, TxRing, MAX_CHAIN, USED_F_NO_NOTIFY,
 };
@@ -42,10 +44,9 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 
 /// Feature bits (virtio 1.2 sections 5.1.3 and 6).
 pub mod features {
-    pub const CSUM: u64 = 1 << 0;
+    pub use super::super::net_offload::{CSUM, HOST_TSO4};
     pub const MTU: u64 = 1 << 3;
     pub const MAC: u64 = 1 << 5;
-    pub const HOST_TSO4: u64 = 1 << 11;
     pub const MRG_RXBUF: u64 = 1 << 15;
     pub const STATUS: u64 = 1 << 16;
     pub const CTRL_VQ: u64 = 1 << 17;
@@ -55,17 +56,8 @@ pub mod features {
     pub const VERSION_1: u64 = 1 << 32;
 }
 
-/// virtio_net_hdr flags and GSO types (section 5.1.6).
-const HDR_F_NEEDS_CSUM: u8 = 1;
-const GSO_NONE: u8 = 0;
-const GSO_TCPV4: u8 = 1;
-
 /// The largest Ethernet frame without a negotiated MTU (section 5.1.6.3).
 pub const MAX_PACKET_SIZE: usize = 1514;
-const ETHERNET_HEADER: usize = 14;
-/// The largest frame a TCPv4 segmentation request can describe: an IPv4
-/// packet of 65535 bytes behind the Ethernet header.
-const MAX_TSO_FRAME: usize = ETHERNET_HEADER + 65535;
 
 /// Descriptor flags (section 2.7.5).
 const DESC_F_NEXT: u16 = 1;
@@ -1007,72 +999,6 @@ fn tx_queue_for(frame: &[u8], pairs: usize) -> usize {
     hash as usize % pairs
 }
 
-/// Hardware offload for one transmitted frame (section 5.1.6.2).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TxOffload {
-    /// An IPv4 TCP frame whose TCP checksum field holds the pseudo-header sum:
-    /// the device completes the checksum and, if the payload is longer than
-    /// `mss`, cuts the frame into segments of `mss` payload bytes.
-    Tcp4 { mss: u16 },
-}
-
-/// The virtio_net_hdr bytes for `offload` on `frame`, or why the frame cannot
-/// be offloaded. The header lengths and the TCP checksum offsets come from the
-/// frame itself, checked against it.
-fn offload_header(
-    neg: &Negotiated,
-    frame: &[u8],
-    frame_len: usize,
-    offload: TxOffload,
-) -> Result<[u8; 12], &'static str> {
-    let TxOffload::Tcp4 { mss } = offload;
-    if !neg.has(features::CSUM) {
-        return Err("checksum offload not negotiated");
-    }
-    if mss == 0 || frame.len() < ETHERNET_HEADER + 20 || frame[12..14] != [0x08, 0x00] {
-        return Err("not an IPv4 frame");
-    }
-    let ip = &frame[ETHERNET_HEADER..];
-    let ihl = usize::from(ip[0] & 0x0f) * 4;
-    let total = usize::from(u16::from_be_bytes([ip[2], ip[3]]));
-    if ip[0] >> 4 != 4
-        || ihl < 20
-        || ip[9] != 6
-        || total != frame_len - ETHERNET_HEADER
-        || ip.len() < ihl + 20
-    {
-        return Err("not a whole IPv4 TCP packet");
-    }
-    let tcp_header = usize::from(ip[ihl + 12] >> 4) * 4;
-    let headers = ETHERNET_HEADER + ihl + tcp_header;
-    if tcp_header < 20 || headers > frame.len() {
-        return Err("TCP header runs past the frame");
-    }
-    let segment = frame_len - headers > usize::from(mss);
-    if segment && (!neg.has(features::HOST_TSO4) || frame_len > MAX_TSO_FRAME) {
-        return Err("segmentation offload cannot take this frame");
-    }
-    let csum_start = (ETHERNET_HEADER + ihl) as u16;
-    let mut h = [0u8; 12];
-    h[0] = HDR_F_NEEDS_CSUM;
-    h[1] = if segment { GSO_TCPV4 } else { GSO_NONE };
-    h[2..4].copy_from_slice(&(headers as u16).to_le_bytes());
-    h[4..6].copy_from_slice(&(if segment { mss } else { 0 }).to_le_bytes());
-    h[6..8].copy_from_slice(&csum_start.to_le_bytes());
-    h[8..10].copy_from_slice(&16u16.to_le_bytes());
-    Ok(h)
-}
-
-/// Why `transmit_offload` did not send a frame.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OffloadError {
-    /// The frame or the negotiated features cannot carry this offload; the
-    /// caller sends the frame in software instead.
-    Unsupported(&'static str),
-    /// The device is not ready or its queue is full; try again later.
-    Device(&'static str),
-}
-
 /// The largest frame `transmit_offload` segments in one request, when the
 /// device negotiated TCPv4 segmentation offload.
 pub fn tso_max_frame() -> Option<usize> {
@@ -1087,7 +1013,7 @@ pub fn tso_max_frame() -> Option<usize> {
 /// caller then sends it in software.
 pub fn transmit_offload(frame: &[u8], offload: TxOffload) -> Result<(), OffloadError> {
     let info = DEVICE.get().ok_or(OffloadError::Device("Network device not initialized"))?;
-    let header = offload_header(&info.neg, frame, frame.len(), offload)
+    let header = offload_header(info.neg.features, frame, frame.len(), offload)
         .map_err(OffloadError::Unsupported)?;
     submit(info, frame, &header).map_err(|e| match e {
         TxError::TooLong => OffloadError::Unsupported("Packet too large"),
@@ -1124,7 +1050,7 @@ pub fn transmit_fragments(
         .ok_or(OffloadError::Device("Network device not initialized"))?;
     let frame_len = head.len() + fragments.len();
     let header = match offload {
-        Some(offload) => offload_header(&info.neg, head, frame_len, offload)
+        Some(offload) => offload_header(info.neg.features, head, frame_len, offload)
             .map_err(OffloadError::Unsupported)?,
         None if frame_len <= info.neg.max_frame => [0; 12],
         None => return Err(OffloadError::Unsupported("Packet too large")),
