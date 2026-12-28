@@ -19,7 +19,7 @@ key known before the first login and a launcher detached from its shell.
                                        goes to Gus Kit, or 7890 if it is free, unless
                                        --no-collab-host
   devvm.sh provision --toolchain VERSION
-                                       install the toolchain and btest's account
+                                       install, try, and select the toolchain, and make btest's account
   devvm.sh send --host HOST | --home DIR
                                        copy the stopped VM, its scripts and QEMU to another Mac
   devvm.sh receive --from DIR          on that Mac: install what send staged, keeping /home
@@ -671,6 +671,34 @@ def reset_operator_once(vm, user, uid):
         print(f'{user} now chooses a password at the login screen')
 
 
+PROOF = 'fn main() { println!("{}", std::env::args().skip(1).collect::<Vec<_>>().join(" ")); }'
+
+
+def prove_toolchain(vm, name):
+    """Compile and run a small program in the VM with an installed toolchain.
+
+    The compiler runs with the machine's own /lib, which a sync of its programs may have made newer
+    than the runtime of the toolchain's manifest, so what counts is that it works there."""
+    version = f'{TOOLCHAINS}/{name}'
+    # The flags are bcargo's.
+    script = f'''set -eu
+work=$(/bin/mktemp -d "$HOME/.toolchain-proof.XXXXXX")
+trap 'cd / && /bin/rm -rf "$work"' EXIT
+cd "$work"
+printf '%s\\n' {shlex.quote(PROOF)} > proof.rs
+export TMPDIR="$work" RUST_TARGET_PATH={version}/targets
+{version}/bin/rustc --edition=2021 -Dwarnings --sysroot={version}/sysroot \\
+    --target={version}/targets/{toolchain.toolchain_arch(name)}-breenix.json \\
+    -Clinker={version}/bin/bld -Clink-arg=-T{version}/lib/linker.ld -Lnative={version}/lib \\
+    -Clink-arg=--allow-multiple-definition -Cdefault-linker-libraries=no proof.rs -o proof
+./proof compiled here
+'''
+    result = vm.guest(f'/bin/sh -c {shlex.quote(script)}', capture_output=True, text=True)
+    if result.returncode or result.stdout != 'compiled here\n':
+        raise ValueError(f'{name} is installed but not selected, because it cannot compile and run a program there '
+                         f'(exit {result.returncode}): {(result.stderr or result.stdout).strip()}')
+
+
 def provision(vm, version):
     """Install a staged toolchain and btest's account, as the devbox READMEs describe."""
     version = Path(version)
@@ -685,13 +713,16 @@ def provision(vm, version):
     subprocess.run(['cargo', 'run', '--quiet', '--release', '--locked', '--manifest-path',
                     ROOT / 'tools/bsync/Cargo.toml', '--', '--sudo', '--ssh-config', vm.ssh_config, version,
                     f'{site["OPERATOR_USER"]}@{ALIAS}:{TOOLCHAINS}/{version.name}'], check=True, cwd=ROOT)
-    installed = run('/bin/sha256sum /lib/ld-breenix.so /lib/libc.so', capture_output=True, text=True).stdout
-    selected = toolchain.current_line(version.parent, version.name, installed.splitlines())
-    # The root image carries the selection, as a paired root does.
-    if run('/bin/cat /usr/lib/breenix/rust-current', capture_output=True, text=True).stdout != f'{selected}\n':
-        raise ValueError(f'the system disk selects another toolchain than {selected}; build it with this one')
+    prove_toolchain(vm, version.name)
+    # The root image carries a selection, as a paired root does. The system disk may be older than this toolchain.
+    selection = toolchain.SELECTION
+    select = (f'printf "%s\\n" {version.name} > {selection}.new && /bin/chmod 0644 {selection}.new && '
+              f'/bin/mv -f {selection}.new {selection}')
+    run(f'sudo -n /bin/sh -c {shlex.quote(select)}')
+    # The next upgrade builds its system disk with it.
+    (vm.run / 'toolchain-path').write_text(f'{version}\n')
     if vm.guest(f'/bin/test -L {TOOLCHAINS}/CURRENT').returncode != 0:
-        run(f'sudo -n /bin/ln -s /usr/lib/breenix/rust-current {TOOLCHAINS}/CURRENT')
+        run(f'sudo -n /bin/ln -s {selection} {TOOLCHAINS}/CURRENT')
     if vm.guest('/bin/id btest', capture_output=True).returncode != 0:
         run('sudo -n /usr/sbin/useradd -d /var/lib/btest btest')
     state = '/var/lib/btest'
@@ -704,7 +735,7 @@ def provision(vm, version):
     run('/bin/mkdir -p src/breenix bin .cache/btest')
     devvm_share.provision(vm.guest, site)
     reset_operator_once(vm, site['OPERATOR_USER'], site['OPERATOR_UID'])
-    print(f'installed {selected}')
+    print(f'installed and selected {version.name}')
 
 
 def qemu_bundles():

@@ -32,7 +32,7 @@ class BcargoTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn("libbreenix v", result.stdout)
 
-    def test_verify_checks_manifest_version_and_hello(self):
+    def test_verify_checks_the_toolchain_and_runs_a_program(self):
         with TemporaryDirectory() as directory:
             home = Path(directory)
             root = home / "rust"
@@ -41,8 +41,9 @@ class BcargoTest(unittest.TestCase):
             compiler.parent.mkdir(parents=True)
             (root / "CURRENT").write_text(version.name)
             compiler.write_text(
-                '#!/bin/sh\nif [ "$1" = -vV ]; then cat "$HOME/version"; '
-                'else cp "$HOME/object" hello.o; fi\n'
+                '#!/bin/sh\ncase "$*" in\n-vV) cat "$HOME/version" ;;\n'
+                '*proof.rs*) printf "%s\\n" "$@" > "$HOME/arguments"; cp "$HOME/program" proof ;;\n'
+                '*) cp "$HOME/object" hello.o ;;\nesac\n'
             )
             compiler.chmod(0o755)
             (home / "version").write_text(
@@ -52,6 +53,9 @@ class BcargoTest(unittest.TestCase):
             )
             obj = home / "object"
             obj.write_bytes(b"twin")
+            program = home / "program"
+            program.write_text('#!/bin/sh\necho "$@"\n')
+            program.chmod(0o755)
             runtime = home / "runtime"
             runtime.write_bytes(b"runtime")
             manifest = version / "MANIFEST.json"
@@ -76,7 +80,16 @@ class BcargoTest(unittest.TestCase):
             result = verify()
             self.assertTrue(other.is_dir())
             self.assertEqual(result.returncode, 0, result.stderr)
-            for file in [runtime, compiler, manifest, home / "version", obj]:
+            arguments = (home / "arguments").read_text().splitlines()
+            self.assertIn(f"-Clink-arg=-T{version}/lib/linker.ld", arguments)
+            self.assertIn(f"{version}/targets/x86_64-breenix.json", arguments)
+            self.assertNotIn("", arguments)
+
+            # A sync of the machine's programs brings a newer runtime than the manifest's.
+            runtime.write_bytes(b"newer")
+            result = verify()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            for file in [compiler, manifest, home / "version", obj, program]:
                 before = file.read_bytes()
                 file.write_bytes(b"wrong")
                 self.assertNotEqual(verify().returncode, 0, file)

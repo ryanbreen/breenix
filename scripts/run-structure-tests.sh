@@ -12,8 +12,9 @@
 # compiled, and it is unrelated to what the test reads. The structure test files
 # depend on no crate in this workspace -- they read the tree from disk -- so
 # `rustc --test` compiles and runs them directly. Most are std-only; the few
-# that parse source with syn/quote/proc-macro2 or read JSON with libs/libjson get
-# those crates from the standalone tools/structure-deps crate (see below).
+# that parse source with syn/quote/proc-macro2, read JSON with libs/libjson, or compare
+# frames with libs/libpixcheck get those crates from the standalone
+# tools/structure-deps crate (see below).
 #
 # Usage:
 #   scripts/run-structure-tests.sh                       # the suites that read what this branch changed
@@ -52,9 +53,10 @@ RUSTC_BIN="$(command -v rustc || true)"
 if [[ -z "$RUSTC_BIN" ]]; then
     RUSTC_BIN="${CARGO_HOME:-$HOME/.cargo}/bin/rustc"
 fi
-# A few suites parse kernel source with syn, quote and proc-macro2 or read JSON
-# with libs/libjson (the root Cargo.toml's dev-dependencies). Build exactly those
-# crates from tools/structure-deps (its own workspace, committed Cargo.lock,
+# A few suites parse kernel source with syn, quote, and proc-macro2, read JSON
+# with libs/libjson, or compare frames with libs/libpixcheck (the root
+# Cargo.toml's dev-dependencies). Build exactly those crates from
+# tools/structure-deps (its own workspace, committed Cargo.lock,
 # its own target directory tools/structure-deps/target, not the root target/)
 # with the toolchain that compiles the suite, and pass them with --extern. A
 # std-only suite does not reference them, so rustc does not load them. A tree

@@ -4,7 +4,7 @@ import subprocess
 import tempfile
 import unittest
 
-from gt710_display_restore_test import fixture_source, ROOT
+from gt710_display_restore_test import fixture_source, ROOT, x86_set_mode
 from gt710_gr_live_unwind_test import item
 
 
@@ -30,9 +30,7 @@ class ResetMode(unittest.TestCase):
           }
         ''')
         # Run the real SET_MODE syscall path if stage takeover needs it.
-        mode = item(display, 'pub(super) fn set_mode(').replace('#[cfg(target_arch = "x86_64")]', '')
-        mode = mode.replace('            #[cfg(target_arch = "aarch64")]\n            { c.display.mode = a.index; }', '')
-        fixture = fixture.replace('mod display {\n use super::*;', 'mod display {\n use super::*;\n' + mode)
+        fixture = fixture.replace('mod display {\n use super::*;', 'mod display {\n use super::*;\n' + x86_set_mode(display))
         fixture += r'''
 fn read_arg<T:Copy>(arg:u64,len:u64)->Result<T,i64>{
  assert_eq!(len as usize,std::mem::size_of::<T>());Ok(unsafe{*(arg as *const T)})

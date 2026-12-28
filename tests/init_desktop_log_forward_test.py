@@ -22,13 +22,20 @@ class DesktopLogForward(unittest.TestCase):
         harness = function + r'''
 fn main() {
     for line in [
-        &b"[bwm] terminal prompt read back: commit=1"[..],
-        &b"[bwm] terminal prompt check FAILED: empty"[..],
-        &b"[bwm] client frame check FAILED: mismatch"[..],
+        &b"[bwm] Breenix Window Manager starting"[..],
+        b"[bwm] terminal prompt read back: commit=1",
+        b"[bwm] Discovered window 3",
+        b"VALUE bwm-check-us 12",
+        b"[bwm] ERROR: no font",
+        b"[bwm] terminal prompt check FAILED: empty",
+        b"[bwm] client frame check FAILED: mismatch",
+        b"[bwm] GPU frame failed: 5",
+        b"[bwm] compositor acknowledgment failed: 5",
+        b"[bwm] display held by another process: 7",
     ] {
-        println!("{}", desktop_log_receipt(line));
+        assert!(desktop_log_receipt(line), "{}", String::from_utf8_lossy(line));
     }
-    println!("{}", desktop_log_receipt(b"ordinary daemon output"));
+    assert!(!desktop_log_receipt(b"ordinary daemon output"));
 }
 '''
         with tempfile.TemporaryDirectory() as tmp:
@@ -39,7 +46,6 @@ fn main() {
             subprocess.run(command, check=True)
             result = subprocess.run([str(path / 'check')], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(result.stdout.splitlines(), ["true", "true", "true", "false"])
 
 
 if __name__ == '__main__':

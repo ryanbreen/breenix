@@ -46,7 +46,8 @@ class ImageInputsTests(unittest.TestCase):
         for name in filter(None, names):
             path = ROOT / name.decode()
             if path.is_file() and name.decode() not in CONTAINER_TESTS:
-                text = path.read_text()
+                # The boot manager's glyphs are among these, and are not text.
+                text = path.read_text(errors='replace')
                 if name.decode() == SCANNER:
                     text = without_scanner_marks(text)
                 self.assertNotIn('musl', text.lower(), str(path.relative_to(ROOT)))

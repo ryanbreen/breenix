@@ -4,6 +4,7 @@ The production stack, binding publication, screen upload/bind/flush and native
 adapter dispatch run on the host. Hardware latch/pixels stay with metal acceptance.
 """
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -12,6 +13,12 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tests'))
 from gt710_gr_live_unwind_test import item
+
+
+def x86_set_mode(display):
+    """SET_MODE without the statements that only ARM64 has."""
+    mode = re.sub(r'(?m)^ *#\[cfg\(target_arch = "aarch64"\)\]\n.*\n', '', item(display, 'pub(super) fn set_mode('))
+    return mode.replace('#[cfg(target_arch = "x86_64")]', '')
 
 
 def fixture_source(scripted_modes=False):
@@ -36,12 +43,12 @@ def fixture_source(scripted_modes=False):
     functions = '\n'.join(item(display, marker) for marker in [
         'pub(super) fn owner(', 'fn publish_owner(', 'pub(super) fn restored(',
         'pub(super) fn readable(', 'pub(super) fn binding(',
-        'pub(super) fn activate_mode(',
+        'pub(super) fn activate_mode(', 'fn publish_mode(',
     ])
     functions += f'\ninclude!("{ROOT / "kernel/src/gpu/display_restore.rs"}");'
     if scripted_modes:
         functions += f'\ninclude!("{ROOT / "kernel/src/gpu/display_take.rs"}");'
-        functions += '\n' + item(display, 'pub(super) fn set_mode(')
+        functions += '\n' + x86_set_mode(display)
     if 'fn activate_mode_report(' in display:
         functions += '\n' + item(display, 'fn activate_mode_report(')
         functions = functions.replace('    { activate_mode_report(mode).map(|_| ()).map_err(|report| report.errno) }',
@@ -58,7 +65,7 @@ def fixture_source(scripted_modes=False):
     present = item(display, 'pub(super) fn present_as(')
     present = present[present.index('    if !owner(tgid)'):present.index('    // Wait for')]
     mode = item(display, 'pub(super) fn set_mode(')
-    mode = mode[mode.index('    let tgid = caller()?;'):mode.index('    let ', mode.index('    if !owner(tgid)') + 1)]
+    mode = mode[mode.index('    let tgid = caller()?;'):mode.index('    let detailed =')]
     readback = item(source, 'fn read_back_impl(')
     readback = (readback[readback.index('    let window ='):readback.index('    let deadline =')]
         + readback[readback.index('    let _presentation ='):readback.index('    let _scanout =')])
@@ -105,7 +112,7 @@ def fixture_source(scripted_modes=False):
         fixture = fixture.replace('->Option<Command>{Some(Command{kind:"virgl",id,fence})}',
                                   '->Command{Command{kind:"virgl",id,fence}}')
     fixture = fixture.replace('#[cfg(target_arch = "x86_64")]', '')
-    fixture = fixture.replace('    #[cfg(target_arch = "aarch64")]\n    { with_core(|c| c.display.mode = mode).ok_or(ENODEV) }', '')
+    fixture = fixture.replace('    #[cfg(target_arch = "aarch64")]\n    { with_core(|c| publish_mode(c, mode)).ok_or(ENODEV) }', '')
     fixture = fixture.replace('#[cfg(target_arch = "aarch64")]\n        { true }', '')
     fixture = fixture.replace('{ !self.disabled.load(Ordering::Acquire) }', '!self.disabled.load(Ordering::Acquire)')
     if scripted_modes:

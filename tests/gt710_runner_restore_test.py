@@ -38,6 +38,7 @@ class RunnerRestore(unittest.TestCase):
         fixture += r'''
 static RUNNER:AtomicU64=AtomicU64::new(0);
 static RUNNER_RESOURCE:AtomicU64=AtomicU64::new(0);
+static RUNNER_OWNS:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(true);
 mod r {pub const SIZE:usize=32;pub const CONTEXT:usize=0;pub const RESOURCE:usize=8;}
 fn quad(r:&[u8],at:usize)->u64{u64::from_le_bytes(r[at..at+8].try_into().unwrap())}
 fn runner_begin(){ BEGIN }
@@ -47,6 +48,7 @@ fn non_case_binding(known:bool,id:u64,console:u64,runner:u64)->bool{known&&(id==
 fn snapshot_preflight()->Result<(),String>{ SNAPSHOT Ok(()) }
 '''.replace('BEGIN',begin).replace('SNAPSHOT',snapshot)
         fixture = fixture.replace('mod gpu {pub fn display_active()', r'''mod gpu {
+ pub use gpu_abi as abi;
  pub fn readback(_:u64,_:[u32;4],_:&mut [u8],_:u32,rec:&mut [u8])->i64{
   let binding=crate::with_core(|c|c.display.binding.filter(|_|c.display.known)).flatten();
   let Some(binding)=binding else{return -5};

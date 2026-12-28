@@ -18,6 +18,10 @@ case "$id" in
     ''|*[!a-zA-Z0-9_-]*) echo 'bcargo: invalid CURRENT' >&2; exit 2 ;;
 esac
 toolchain="$root/$id"
+flags=$(printf '%s\037' "--sysroot=$toolchain/sysroot" "-Clinker=$toolchain/bin/bld" \
+    "-Clink-arg=-T$toolchain/lib/linker.ld" "-Lnative=$toolchain/lib" \
+    -Clink-arg=--allow-multiple-definition -Cdefault-linker-libraries=no \
+    "--remap-path-prefix=$tree=/breenix-src")
 /bin/mkdir -p "$cache/cargo-home/registry" "$cache/tmp" "$cache/target"
 if [ "$1" = --verify ]; then
     fail() { echo "bcargo: $*" >&2; exit 1; }
@@ -35,9 +39,11 @@ if [ "$1" = --verify ]; then
     trap 'cd / && /bin/rm -rf "$work"' EXIT
     cd "$toolchain"
     check MANIFEST.json "$manifest_sha"
+    # The runtime of the manifest, named by absolute paths, is that of the images built with it. A
+    # machine whose programs were synced since has a newer one: the program below shows that it works.
     /bin/awk -F '"' '
         /^    "[^"]+": \{/ { path = $2 }
-        /^      "sha256":/ { print path, $4 }
+        /^      "sha256":/ && path !~ /^\// { print path, $4 }
     ' MANIFEST.json > "$work/files"
     count=0
     while read -r file hash; do
@@ -62,13 +68,20 @@ if [ "$1" = --verify ]; then
         --target "$toolchain/targets/x86_64-breenix.json" --crate-type=lib hello.rs -o hello.o
     check hello.o "$hello_sha"
     echo "K5 hello.o: $hello_sha"
+    printf '%s\n' 'fn main() { println!("{}", std::env::args().skip(1).collect::<Vec<_>>().join(" ")); }' > proof.rs
+    # Each flag ends with the separator that Cargo wants.
+    (
+        set -f
+        IFS=$(printf '\037')
+        # shellcheck disable=SC2086 # Split into the flags.
+        TMPDIR="$work" "$toolchain/bin/rustc" --edition=2021 -Dwarnings $flags \
+            --target "$toolchain/targets/${id%%-*}-breenix.json" proof.rs -o proof
+    ) || fail 'cannot compile a program'
+    [ "$(./proof compiled here)" = 'compiled here' ] || fail 'the compiled program does not run'
+    echo 'compiled and ran a program'
     exit 0
 fi
 
-flags=$(printf '%s\037' "--sysroot=$toolchain/sysroot" "-Clinker=$toolchain/bin/bld" \
-    "-Clink-arg=-T$toolchain/lib/linker.ld" "-Lnative=$toolchain/lib" \
-    -Clink-arg=--allow-multiple-definition -Cdefault-linker-libraries=no \
-    "--remap-path-prefix=$tree=/breenix-src")
 if [ "$1" = build ] && [ -f "$recipe" ]; then
     # Reuse the first free path for stable rustflags. A view left after
     # interruption is indistinguishable from a live standalone build.

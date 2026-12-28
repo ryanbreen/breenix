@@ -42,8 +42,9 @@ class TransferHostSsh(unittest.TestCase):
             root = Path(tmp)
             (root / "client.json").write_text(json.dumps({"user": user, "port": 12345}))
             serial = root / "serial.txt"
-            serial.write_text(f"SUITE toolchain HOSTSSH c-core/hello-over-ssh nonce={nonce} "
-                              f"fp={fingerprint} peer=10.0.2.2 user={user} uid=1000 gid=1001\n")
+            # An earlier suite printed a byte that is not UTF-8.
+            serial.write_bytes(b"SUITE terminal \xff\n" + f"SUITE toolchain HOSTSSH c-core/hello-over-ssh nonce={nonce} "
+                               f"fp={fingerprint} peer=10.0.2.2 user={user} uid=1000 gid=1001\n".encode())
             args = SimpleNamespace(run_dir=root, serial=serial, parent=os.getpid(), wait=1, toolchain=True)
             client = host.Client("127.0.0.1", 12345, user, "10.0.2.2", root / "identity", lambda: True)
             client.pin = Mock(return_value=True)
