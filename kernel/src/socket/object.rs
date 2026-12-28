@@ -303,6 +303,20 @@ pub fn caller_ucred() -> UCred {
         .unwrap_or_default()
 }
 
+/// Whom the rights that the calling process sends are charged to, or ESRCH.
+/// Takes PROCESS_MANAGER briefly: call it before any protocol lock.
+pub(super) fn rights_sender() -> Result<super::unix_msg::RightsSender, i32> {
+    use crate::process::limits::NOFILE;
+    use crate::syscall::errno::ESRCH;
+    let tid = crate::task::scheduler::current_thread_id().ok_or(ESRCH)?;
+    let guard = crate::process::manager();
+    let (_, process) = guard.as_ref().and_then(|manager| manager.find_process_by_thread(tid)).ok_or(ESRCH)?;
+    Ok(super::unix_msg::RightsSender {
+        uid: process.cred.uid,
+        limit: (!process.cred.past_user_limits()).then(|| process.limits.get(NOFILE).soft),
+    })
+}
+
 /// The calling process's id, for the protocol tables that record an owner.
 pub(crate) fn caller_pid() -> crate::process::ProcessId {
     crate::process::ProcessId::new(u64::from(caller_ucred().pid))

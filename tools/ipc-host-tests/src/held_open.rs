@@ -34,7 +34,7 @@ fn open_as(fd: &FileDescriptor, flags: u32, id: u32) -> Result<FileDescriptor, u
 }
 
 fn pipe_end(uid: u32, write: bool) -> FileDescriptor {
-    let (reader, writer) = pipe::create_pipe().unwrap();
+    let (reader, writer) = pipe::create_pipe(pipe::PipeUser::KERNEL).unwrap();
     reader.lock().owner = (uid, uid);
     let (kind, flags) = if write { (FdKind::PipeWrite(writer), O_WRONLY) } else { (FdKind::PipeRead(reader), O_RDONLY) };
     FileDescriptor::try_opened(kind, flags).unwrap()
@@ -43,7 +43,7 @@ fn pipe_end(uid: u32, write: bool) -> FileDescriptor {
 fn fifo_end(uid: u32, mode: u32) -> FileDescriptor {
     let node = crate::handle_with(21, 1, InodeAttrs::new(0o010000 | mode, uid, uid));
     let entry = fifo::FifoRegistry::new().get_or_create(node).unwrap();
-    let fifo::FifoOpenResult::Ready(buffer) = fifo::open_fifo_readwrite(&entry) else {
+    let fifo::FifoOpenResult::Ready(buffer) = fifo::open_fifo_readwrite(&entry, pipe::PipeUser::KERNEL) else {
         panic!("duplex open");
     };
     FileDescriptor::try_opened(FdKind::FifoReadWrite("/f".into(), buffer, entry), O_RDWR).unwrap()

@@ -73,6 +73,9 @@ pub const EISDIR: i32 = 21;
 /// Invalid argument
 pub const EINVAL: i32 = 22;
 
+/// Too many open files in the system (or a user's hard limit on pipe memory)
+pub const ENFILE: i32 = 23;
+
 /// Too many open files
 pub const EMFILE: i32 = 24;
 

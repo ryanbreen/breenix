@@ -3953,6 +3953,11 @@ fn handle_fifo_open(
         None => return SyscallResult::Err(3), // ESRCH
     };
 
+    let user = match super::pipe::current_pipe_user() {
+        Ok(user) => user,
+        Err(errno) => return SyscallResult::Err(errno),
+    };
+
     // From the moment the open takes its reader or writer reference until a
     // descriptor owns it or the row records it (`PendingFifoOpen`), a SIGKILL
     // that terminated this thread would leave the reference counted for
@@ -3984,11 +3989,11 @@ fn handle_fifo_open(
 
     // Attempt to open the FIFO
     let result = if access_mode == O_RDWR {
-        open_fifo_readwrite(&entry)
+        open_fifo_readwrite(&entry, user)
     } else if for_write {
-        open_fifo_write(&entry, nonblock)
+        open_fifo_write(&entry, user, nonblock)
     } else {
-        open_fifo_read(&entry, nonblock)
+        open_fifo_read(&entry, user, nonblock)
     };
 
     match result {

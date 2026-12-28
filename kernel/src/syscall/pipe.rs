@@ -5,8 +5,23 @@
 use super::userptr::copy_to_user;
 use super::SyscallResult;
 use crate::ipc::fd::{flags, status_flags, FileDescriptor};
+use crate::ipc::pipe::PipeUser;
 use crate::ipc::{create_pipe, FdKind};
+use crate::process::credentials::ProcessCredentials;
 use crate::process::manager;
+
+/// Whom a pipe that a process with `cred` makes is charged to.
+fn pipe_user(cred: &ProcessCredentials) -> PipeUser {
+    PipeUser { uid: cred.uid, exempt: cred.past_user_limits() }
+}
+
+/// The calling process's, or ESRCH.
+pub(super) fn current_pipe_user() -> Result<PipeUser, u64> {
+    let tid = crate::task::scheduler::current_thread_id().ok_or(3u64)?;
+    let guard = manager();
+    let (_, process) = guard.as_ref().and_then(|manager| manager.find_process_by_thread(tid)).ok_or(3u64)?;
+    Ok(pipe_user(&process.cred))
+}
 
 fn close_pipe_fds_for_thread(thread_id: u64, pipefd: [i32; 2]) {
     let mut manager_guard = manager();
@@ -31,6 +46,7 @@ fn close_pipe_fds_for_thread(thread_id: u64, pipefd: [i32; 2]) {
 /// * `Err(errno)` on failure:
 ///   - EFAULT (14): Invalid pointer
 ///   - EMFILE (24): Too many open files
+///   - ENFILE (23): The user's hard limit on pipe memory (pipe(7))
 ///   - ESRCH (3): Process not found
 pub fn sys_pipe(pipefd_ptr: u64) -> SyscallResult {
     log::debug!("sys_pipe: Creating pipe, pipefd_ptr={:#x}", pipefd_ptr);
@@ -66,7 +82,7 @@ pub fn sys_pipe(pipefd_ptr: u64) -> SyscallResult {
         };
 
         // Create the pipe buffer (shared between read and write ends)
-        let (read_buffer, write_buffer) = match create_pipe() {
+        let (read_buffer, write_buffer) = match create_pipe(pipe_user(&process.cred)) {
             Ok(ends) => {
                 ends.0.lock().owner = (process.cred.euid, process.cred.egid);
                 ends
@@ -335,7 +351,7 @@ pub fn sys_pipe2(pipefd_ptr: u64, pipe_flags: u64) -> SyscallResult {
         };
 
         // Create the pipe buffer (shared between read and write ends)
-        let (read_buffer, write_buffer) = match create_pipe() {
+        let (read_buffer, write_buffer) = match create_pipe(pipe_user(&process.cred)) {
             Ok(ends) => {
                 ends.0.lock().owner = (process.cred.euid, process.cred.egid);
                 ends

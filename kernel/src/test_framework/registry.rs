@@ -9769,7 +9769,7 @@ fn test_kernel_heap() -> TestResult {
 fn test_pipe_buffer_basic() -> TestResult {
     use crate::ipc::pipe::PipeBuffer;
 
-    let mut pipe = PipeBuffer::try_new().expect("fixture pipe buffer");
+    let mut pipe = PipeBuffer::try_new(crate::ipc::pipe::PipeUser::KERNEL).expect("fixture pipe buffer");
 
     // Verify initial state
     if pipe.available() != 0 {
@@ -9812,7 +9812,7 @@ fn test_pipe_buffer_basic() -> TestResult {
 fn test_pipe_eof() -> TestResult {
     use crate::ipc::pipe::PipeBuffer;
 
-    let mut pipe = PipeBuffer::try_new().expect("fixture pipe buffer");
+    let mut pipe = PipeBuffer::try_new(crate::ipc::pipe::PipeUser::KERNEL).expect("fixture pipe buffer");
 
     // Empty pipe with writer - should return EAGAIN
     let mut buf = [0u8; 10];
@@ -9841,7 +9841,7 @@ fn test_pipe_eof() -> TestResult {
 fn test_pipe_broken() -> TestResult {
     use crate::ipc::pipe::PipeBuffer;
 
-    let mut pipe = PipeBuffer::try_new().expect("fixture pipe buffer");
+    let mut pipe = PipeBuffer::try_new(crate::ipc::pipe::PipeUser::KERNEL).expect("fixture pipe buffer");
 
     // Close the read end
     pipe.close_read().deliver();
@@ -9944,7 +9944,7 @@ fn test_fd_alloc_close() -> TestResult {
 fn test_create_pipe() -> TestResult {
     use crate::ipc::pipe::create_pipe;
 
-    let (read_end, write_end) = match create_pipe() {
+    let (read_end, write_end) = match create_pipe(crate::ipc::pipe::PipeUser::KERNEL) {
         Ok(ends) => ends,
         Err(_) => return TestResult::Fail("pipe allocation failed"),
     };
@@ -9999,7 +9999,7 @@ fn test_pipe_wake_mechanism() -> TestResult {
     let count_before = scheduler::unblock_call_count();
 
     // Step 2: Create a pipe and add a waiter
-    let mut pipe = PipeBuffer::try_new().expect("fixture pipe buffer");
+    let mut pipe = PipeBuffer::try_new(crate::ipc::pipe::PipeUser::KERNEL).expect("fixture pipe buffer");
 
     // Add a fake thread ID as a waiting reader.
     // The thread ID doesn't need to exist - we just need to verify that

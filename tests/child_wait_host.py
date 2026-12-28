@@ -116,6 +116,7 @@ pub struct Thread { pub id: u64 }
 pub struct Cred { pub uid: u32 }
 
 @@JOB@@
+@@ADOPTED@@
 
 pub struct Row {
     pub id: ProcessId,
@@ -127,6 +128,7 @@ pub struct Row {
     pub job: JobControl,
     pub exit_code: Option<i32>,
     pub reaped: bool,
+    pub adopted: Adopted,
     pub main_thread: Option<Thread>,
     pub signals: Signals,
     pub cpu: Cpu,
@@ -175,7 +177,7 @@ static RIVAL: Mutex<Option<(usize, u64)>> = Mutex::new(None);
 
 pub mod process {
     pub use crate::{Manager as ProcessManager, ProcessId};
-    pub mod process { pub use crate::{JobReport, Row as Process}; }
+    pub mod process { pub use crate::{Adopted, JobReport, Row as Process}; }
     pub mod manager {
         use crate::{ProcessId, Row as Process};
         pub enum ReapOutcome { Claimed(Option<Process>), Refused }
@@ -310,7 +312,7 @@ const ECHILD: SyscallResult = SyscallResult::Err(10);
 fn row(id: u64, group: u64, parent: u64) -> Row {
     Row {
         id: ProcessId(id), parent: Some(ProcessId(parent)), children: Vec::new(), thread_group_id: Some(group),
-        pgid: ProcessId(group), cred: Cred::default(), job: JobControl::default(), exit_code: None, reaped: false,
+        pgid: ProcessId(group), cred: Cred::default(), job: JobControl::default(), exit_code: None, reaped: false, adopted: Adopted::Settled,
         main_thread: Some(Thread { id: id + 1000 }), signals: Signals::default(), cpu: Cpu::default(),
     }
 }
@@ -366,6 +368,24 @@ fn a_wait_that_loses_a_child_reports_the_next() {
     with_rival(&[(21, 1), (22, 2)], 1);
     assert_eq!(sys_waitid(0, 0, &mut info as *mut _ as u64, WEXITED), SyscallResult::Ok(0));
     assert_eq!((info[0], info[4], info[6]), (17, 22, 2), "si_signo, si_pid, and si_status");
+}
+
+/// A process that declines zombies adopted 21, which had ended, and has not been
+/// told: 21 is no child for a wait, by either call, and stays for the reap.
+#[test]
+fn a_wait_passes_over_a_zombie_its_process_declined() {
+    let mut info = [0i32; 32];
+    let to_info = &mut info as *mut _ as u64;
+    for adopted in [Adopted::Unseen, Adopted::Untold, Adopted::Declined] {
+        let declined = adopted == Adopted::Declined;
+        let mut child = exited(row(21, 21, 10), 1);
+        child.adopted = adopted;
+        install(vec![row(10, 10, 1), child], 10);
+        let found = |pid| if declined { ECHILD } else { SyscallResult::Ok(pid) };
+        assert_eq!(sys_waitid(1, 21, to_info, WEXITED | WNOWAIT), found(0));
+        assert_eq!(sys_waitpid(-1, 0, WNOHANG, 0), found(21));
+        assert_eq!(MANAGER.lock().unwrap().as_ref().unwrap().get_process(ProcessId(21)).is_some(), declined);
+    }
 }
 
 /// A child's change wakes every thread of its parent's process that is left,
@@ -456,6 +476,7 @@ fn a_stop_is_reported_after_the_first_thread_has_ended() {
 
 waiters = block(manager, "pub(crate) struct ChildWaiters {") + "\n" + block(manager, "impl ChildWaiters {")
 for name, text in {
+    "ADOPTED": "#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]\n" + block(process, "pub enum Adopted"),
     "JOB": process[job_start:process.index("/// Where the row sits", job_start)],
     "MANAGER": "\n".join(block(manager, "fn " + name + "(") for name in MANAGER),
     # The fields are private to manager.rs, which holds the walk that fills them.
