@@ -211,6 +211,14 @@ impl Ext2Fs {
         if !superblock.is_valid() {
             return Err("Invalid ext2 magic number");
         }
+        let access = superblock.access();
+        if access != Access::Write {
+            log::warn!("ext2: features {:#x} and {:#x}: {}", { superblock.s_feature_incompat }, { superblock.s_feature_ro_compat },
+                if access == Access::Read { "mounted read-only" } else { "not mounted" });
+        }
+        if access == Access::None {
+            return Err("ext2 features that this driver does not have");
+        }
 
         // Read block group descriptors
         let block_groups = Ext2BlockGroupDesc::read_table(device.as_ref(), &superblock)
@@ -220,6 +228,9 @@ impl Ext2Fs {
             .map_err(|_| "No memory for ext2 mount")?;
         let device = alloc::sync::Arc::try_new(mount_device::MountDevice::new(device, claim, failed.clone(), cached))
             .map_err(|_| "No memory for ext2 mount")?;
+        if access == Access::Read {
+            device.remount_read_only();
+        }
         Ok(Self {
             namespace: generation::Namespace::RAW,
             superblock,

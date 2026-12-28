@@ -12,7 +12,7 @@
 //!
 //! Only the directory blocks whose records change are written, so the writes
 //! of a change do not grow with the directory.
-use super::{block_group, dir, file, Ext2BlockGroupDesc, Ext2Fs, Ext2Inode, Ext2Superblock};
+use super::{block_group, dir, file, Ext2BlockGroupDesc, Ext2Fs, Ext2Inode, Ext2Superblock, EXT2_INDEX_FL};
 use crate::block::BlockError;
 use alloc::vec::Vec;
 use super::directory_extension::Extension;
@@ -155,7 +155,24 @@ impl Ext2Fs {
 }
 
 impl Ext2Fs {
-    /// Make room in the directory `dir_ino` for an entry with a `name_len`-byte name.
+    /// Take the index of the directory `ino` away before its records change:
+    /// this driver does not keep one, and an index that misses a name, or
+    /// whose root an entry took the place of, is damage to whoever reads it.
+    /// A complete change of its own, on the disk before any that needs it: the
+    /// records say everything that the index did. `inode` is the caller's copy.
+    pub(super) fn drop_index(&mut self, ino: u32, inode: &mut Ext2Inode) -> Result<(), &'static str> {
+        if inode.i_flags & EXT2_INDEX_FL == 0 {
+            return Ok(());
+        }
+        let mut plain = *inode;
+        plain.i_flags &= !EXT2_INDEX_FL;
+        self.write_inode(ino, &plain)?;
+        *inode = plain;
+        Ok(())
+    }
+
+    /// Make room in the directory `dir_ino` for an entry with a `name_len`-byte name,
+    /// which takes the directory's index away (`drop_index`).
     /// `data` holds the directory's records and `inode` is the caller's copy of its inode.
     /// When no record has room, the directory gets one more block holding a single empty
     /// record: the block is written first, then linked at the directory's end with the
@@ -168,6 +185,7 @@ impl Ext2Fs {
         data: &mut Vec<u8>,
         name_len: usize,
     ) -> Result<(), &'static str> {
+        self.drop_index(dir_ino, inode)?;
         if dir::has_room(data, name_len)? {
             return Ok(());
         }

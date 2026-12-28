@@ -1,0 +1,211 @@
+//! Directories with an index, which Linux and `e2fsck -D` make and this
+//! driver neither reads nor keeps. The images are e2fsprogs' own, and its
+//! checker judges what each change leaves, whole and cut short.
+use crate::block::{BlockDevice, BlockError};
+use crate::ext2::{dir::raw_entries, Access, Ext2BlockGroupDesc, Ext2Fs, Ext2Superblock, EXT2_INDEX_FL};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{Arc, Mutex};
+
+/// The disk's bytes, and each write that reached it.
+#[derive(Clone)]
+struct Disk {
+    bytes: Arc<Mutex<Vec<u8>>>,
+    writes: Arc<Mutex<Vec<(usize, Vec<u8>)>>>,
+}
+
+impl BlockDevice for Disk {
+    fn read_block(&self, block: u64, buf: &mut [u8]) -> Result<(), BlockError> {
+        let at = block as usize * 512;
+        buf[..512].copy_from_slice(&self.bytes.lock().unwrap()[at..at + 512]);
+        Ok(())
+    }
+    fn write_block(&self, block: u64, buf: &[u8]) -> Result<(), BlockError> {
+        let at = block as usize * 512;
+        self.bytes.lock().unwrap()[at..at + 512].copy_from_slice(&buf[..512]);
+        self.writes.lock().unwrap().push((at, buf[..512].to_vec()));
+        Ok(())
+    }
+    fn block_size(&self) -> usize { 512 }
+    fn num_blocks(&self) -> u64 { self.bytes.lock().unwrap().len() as u64 / 512 }
+    fn flush(&self) -> Result<(), BlockError> { Ok(()) }
+}
+
+fn mount(image: &[u8]) -> (Ext2Fs, Disk) {
+    let disk = Disk { bytes: Arc::new(Mutex::new(image.to_vec())), writes: Arc::default() };
+    let superblock = Ext2Superblock::read_from(&disk).unwrap();
+    let groups = Ext2BlockGroupDesc::read_table(&disk, &superblock).unwrap();
+    (Ext2Fs::host_new(Box::new(disk.clone()), superblock, groups), disk)
+}
+
+/// The exit status and the output of a program of e2fsprogs.
+fn e2fsprogs(program: &str, args: &[&str]) -> (i32, String) {
+    // Homebrew does not link them.
+    let path = format!("{}:/opt/homebrew/opt/e2fsprogs/sbin:/usr/local/opt/e2fsprogs/sbin:/usr/sbin", std::env::var("PATH").unwrap());
+    let done = Command::new(program).args(args).env("PATH", path).output().unwrap_or_else(|error| panic!("{program}: {error}"));
+    (done.status.code().unwrap(), String::from_utf8_lossy(&[done.stdout, done.stderr].concat()).into_owned())
+}
+
+/// e2fsck's exit status for these bytes, and what it says of them.
+fn check(file: &Path, bytes: &[u8]) -> (i32, String) {
+    std::fs::write(file, bytes).unwrap();
+    e2fsprogs("e2fsck", &["-fn", file.to_str().unwrap()])
+}
+
+/// Whether e2fsck could read every directory and every index.
+fn sound(said: &str) -> bool {
+    !["HTREE", "corrupted", "Salvage"].iter().any(|damage| said.contains(damage))
+}
+
+fn folder(name: &str) -> PathBuf {
+    let folder = std::env::temp_dir().join(format!("ext2-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    folder
+}
+
+fn names(fs: &Ext2Fs, path: &str) -> Vec<Vec<u8>> {
+    let inode = fs.read_inode(fs.resolve_path(path).unwrap()).unwrap();
+    let data = fs.read_directory(&inode).unwrap();
+    let mut names: Vec<_> = raw_entries(&data).map(|entry| entry.unwrap().name.to_vec()).collect();
+    names.sort();
+    names
+}
+
+fn indexed(fs: &Ext2Fs, path: &str) -> bool {
+    fs.read_inode(fs.resolve_path(path).unwrap()).unwrap().i_flags & EXT2_INDEX_FL != 0
+}
+
+/// What changes a directory: its name, the change, the directories it changes,
+/// and those that keep their index.
+type Change = (&'static str, fn(&mut Ext2Fs), &'static [&'static str], &'static [&'static str]);
+
+const LONG: &str = "a name so long that no block of a kilobyte with the names of this test in it has the room for it, and so another block has to come: \
+    a name so long that no block of a kilobyte with the names of this test in it has the room for it, and so another";
+
+const CHANGES: [Change; 12] = [
+    ("create", |fs| {
+        let dir = fs.resolve_path("/a").unwrap();
+        fs.create_node(dir, "new", 0o100644, 0, 0, 0).unwrap();
+    }, &["/a"], &["/b"]),
+    ("fill", |fs| {
+        let dir = fs.resolve_path("/a").unwrap();
+        for i in 0..60 {
+            fs.create_node(dir, format!("{LONG}{i}"), 0o100644, 0, 0, 0).unwrap();
+        }
+    }, &["/a"], &["/b"]),
+    ("mkdir", |fs| {
+        let dir = fs.resolve_path("/a").unwrap();
+        fs.create_directory_in(dir, "new", 0o755, 0, 0).unwrap();
+    }, &["/a"], &["/b"]),
+    ("symlink", |fs| {
+        let dir = fs.resolve_path("/a").unwrap();
+        fs.create_symlink_in("file-1", dir, "new", 0, 0).unwrap();
+    }, &["/a"], &["/b"]),
+    ("link", |fs| {
+        let (file, dir) = (fs.resolve_path("/a/file-1").unwrap(), fs.resolve_path("/b").unwrap());
+        fs.link_in_dir(file, dir, "new").unwrap();
+    }, &["/b"], &["/a"]),
+    ("unlink", |fs| {
+        let dir = fs.resolve_path("/a").unwrap();
+        fs.unlink_in_dir(dir, "file-link").unwrap();
+    }, &["/a"], &["/b"]),
+    ("rmdir", |fs| {
+        let dir = fs.resolve_path("/a").unwrap();
+        fs.remove_directory_in(dir, "empty").unwrap();
+    }, &["/a"], &["/b"]),
+    ("rename", |fs| rename(fs, "/a", "file-1", "/a", "new"), &["/a"], &["/b"]),
+    ("rename to a long name", |fs| rename(fs, "/a", "file-1", "/a", LONG), &["/a"], &["/b"]),
+    ("rename over", |fs| rename(fs, "/a", "file-1", "/a", "file-link"), &["/a"], &["/b"]),
+    ("move", |fs| rename(fs, "/a", "file-1", "/b", "new"), &["/a", "/b"], &["/b/below"]),
+    // Its `..` changes, and no name in it.
+    ("move a directory", |fs| rename(fs, "/b", "below", "/a", "new"), &["/a", "/b"], &["/a/new"]),
+];
+
+fn rename(fs: &mut Ext2Fs, from: &str, old: &str, to: &str, new: &str) {
+    let [from, to] = [from, to].map(|dir| fs.pin_inode(fs.resolve_path(dir).unwrap()).unwrap());
+    fs.rename(&from, old, &to, new, false).unwrap();
+}
+
+#[test]
+fn a_change_to_an_indexed_directory_takes_its_index_away_first() {
+    crate::time::UNIX_TIME.set(1_798_000_000);
+    let folder = folder("indexed");
+    let (tree, image) = (folder.join("tree"), folder.join("image"));
+    for dir in ["a", "b", "b/below"] {
+        std::fs::create_dir_all(tree.join(dir)).unwrap();
+        for i in 0..200 {
+            std::fs::write(tree.join(dir).join(format!("file-{i}")), "").unwrap();
+        }
+    }
+    std::fs::create_dir(tree.join("a/empty")).unwrap();
+    std::fs::hard_link(tree.join("a/file-0"), tree.join("a/file-link")).unwrap();
+    let (tree, path) = (tree.to_str().unwrap(), image.to_str().unwrap());
+    let (status, said) = e2fsprogs("mke2fs", &["-q", "-F", "-t", "ext2", "-b", "1024", "-N", "1024", "-d", tree, path, "2M"]);
+    assert_eq!(status, 0, "{said}");
+    // -D gives each directory of more than a few blocks an index.
+    e2fsprogs("e2fsck", &["-fyD", path]);
+    let made = std::fs::read(&image).unwrap();
+
+    for (name, change, changed, kept) in CHANGES {
+        let (mut fs, disk) = mount(&made);
+        assert!(["/a", "/b", "/b/below"].iter().all(|dir| indexed(&fs, dir)), "{name}: no index to lose");
+        change(&mut fs);
+        let (status, said) = check(&image, &disk.bytes.lock().unwrap());
+        // The kernel frees a removed directory later, and nothing here does.
+        assert!(status == 0 || name == "rmdir" && sound(&said), "{name}: {said}");
+        assert!(changed.iter().all(|dir| !indexed(&fs, dir)), "{name}: an index is left");
+        assert!(kept.iter().all(|dir| indexed(&fs, dir)), "{name}: an index is lost for nothing");
+        // Cut after each write, but never inside a block, of two sectors. A
+        // check may find counts too high and space that nothing uses, but no
+        // directory it cannot read.
+        let writes = disk.writes.lock().unwrap();
+        let mut bytes = made.clone();
+        for (done, (at, sector)) in writes.iter().enumerate().take(80) {
+            bytes[*at..at + 512].copy_from_slice(sector);
+            if at % 1024 == 0 && writes.get(done + 1).is_some_and(|(next, _)| *next == at + 512) {
+                continue;
+            }
+            let (_, said) = check(&image, &bytes);
+            assert!(sound(&said), "{name}, cut after write {done}: {said}");
+        }
+    }
+
+    // The blocks of an index hold names like any other afterwards, and none of
+    // the old names is lost.
+    let (mut fs, disk) = mount(&made);
+    let before = names(&fs, "/a");
+    CHANGES[1].1(&mut fs);
+    let after = names(&fs, "/a");
+    assert!(after.len() == before.len() + 60 && before.iter().all(|name| after.contains(name)));
+    drop(fs);
+    let (fs, _) = mount(&disk.bytes.lock().unwrap());
+    assert_eq!(names(&fs, "/a"), after);
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn a_disk_of_ext4_is_only_read_or_not_mounted() {
+    use Access::{None, Read, Write};
+    let folder = folder("features");
+    let image = folder.join("image");
+    for (kind, features, access) in [
+        ("ext2", "none,filetype,dir_index,sparse_super,large_file", Write),
+        ("ext3", "has_journal", Write),
+        // Every record we write has a type.
+        ("ext2", "none", Read),
+        ("ext2", "metadata_csum", Read),
+        ("ext2", "dir_nlink", Read),
+        ("ext2", "extra_isize,huge_file", Read),
+        ("ext2", "large_dir", None),
+        ("ext2", "encrypt", None),
+        ("ext2", "casefold", None),
+        ("ext2", "meta_bg,^resize_inode", None),
+        ("ext4", "extent", None),
+    ] {
+        let (status, said) = e2fsprogs("mke2fs", &["-q", "-F", "-t", kind, "-O", features, image.to_str().unwrap(), "8M"]);
+        assert_eq!(status, 0, "{features}: {said}");
+        let bytes = std::fs::read(&image).unwrap();
+        assert_eq!(Ext2Superblock::from_bytes(&bytes[1024..]).unwrap().access(), access, "{kind} {features}");
+    }
+    std::fs::remove_dir_all(folder).unwrap();
+}
