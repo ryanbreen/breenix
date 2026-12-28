@@ -3298,7 +3298,9 @@ The review found refusals that came after a change was published. Each now comes
   follow it; clearing set-ID bits only removes privilege.
 - mmap under MCL_FUTURE returns EAGAIN past RLIMIT_MEMLOCK and ENOMEM when the lock record is
   refused (`prepare_future_mapping`). A failed eager mapping removes its locks through
-  `MemoryLocks::try_remove`, which needs only the interval a removal can split.
+  `MemoryLocks::try_remove`, which needs only the interval a removal can split. Every call that
+  changes the locks also leaves room for the one interval that a growth of the stack can add,
+  or fails: the page fault takes no memory for it.
 - x86 `ProcessPageTable::new` reserves custody and finds the master root before it takes the
   root frame, and returns the root when the PDPT frame is refused.
 - libc `brk` succeeds only when the kernel returns the requested break (`program_break.rs`).

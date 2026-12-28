@@ -3,6 +3,11 @@ use crate::syscall::errno::ENOMEM;
 use alloc::vec::Vec;
 use core::ops::Range;
 
+/// The intervals that a page fault may add before the next system call: one, for
+/// the stack, as each growth extends the one before it. A fault takes no memory for
+/// it: every call that changes the locks leaves this much room, or fails itself.
+const FOR_FAULTS: usize = 1;
+
 #[derive(Default)]
 pub struct MemoryLocks {
     // Sorted disjoint intervals; overlapping locks are counted only once. The
@@ -125,9 +130,10 @@ impl MemoryLocks {
     }
 
     // Reserve before any unmap or insertion: either can split one interval, and
-    // an insertion adds its own.
+    // an insertion adds its own. One reservation is enough for a call that clears
+    // a range and then locks it.
     pub fn reserve_split(&mut self) -> Result<(), u64> {
-        self.ranges.try_reserve(2).map_err(|_| ENOMEM as u64)
+        self.ranges.try_reserve(2 + FOR_FAULTS).map_err(|_| ENOMEM as u64)
     }
 
     pub fn remove(&mut self, start: u64, end: u64) {
@@ -162,8 +168,8 @@ impl MemoryLocks {
     /// used without allocating; otherwise the heap's refusal is ENOMEM and
     /// the list is unchanged.
     pub fn try_remove(&mut self, start: u64, end: u64) -> Result<(), u64> {
-        if self.ranges.len() == self.ranges.capacity() {
-            self.ranges.try_reserve(1).map_err(|_| ENOMEM as u64)?;
+        if self.ranges.iter().any(|&(a, b, _)| a < start && end < b) {
+            self.ranges.try_reserve(1 + FOR_FAULTS).map_err(|_| ENOMEM as u64)?;
         }
         self.remove(start, end);
         Ok(())
@@ -175,7 +181,7 @@ impl MemoryLocks {
         let locked = self.ranges.iter().filter(|&&(a, b, _)| a < old.end && old.start < b).count();
         // Cutting the old range out can split one interval, and unmapping a
         // fixed target another. Each that moves can split the covering one.
-        self.ranges.try_reserve(2 * locked + 3).map_err(|_| ENOMEM as u64)
+        self.ranges.try_reserve(2 * locked + 3 + FOR_FAULTS).map_err(|_| ENOMEM as u64)
     }
 
     /// The locks in `old` go to `new`, which does not overlap it, as far as they
