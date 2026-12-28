@@ -611,6 +611,8 @@ pub trait FileSystem: core::any::Any + Send + Sync {
     /// Whether its device's sectors are a file on another filesystem
     /// (`BlockDevice::stacked`).
     fn stacked(&self) -> bool { false }
+    /// The disk it is on (`block::claims::Extent::disk`), if it is on one.
+    fn disk(&self) -> Option<usize> { None }
     fn statfs(&self) -> Result<StatFs, Errno>;
     fn sync(&self) -> Result<(), Errno>;
     /// Verify mounted storage with backend I/O before a watchdog feed.

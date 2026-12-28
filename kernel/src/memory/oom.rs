@@ -98,13 +98,14 @@ pub(crate) fn kills() -> u64 {
     KILLS.load(Ordering::Relaxed)
 }
 
-/// `FaultEnv::endings`.
-pub(super) fn endings() -> u64 {
+/// `FaultEnv::endings`, and what a commit that insists counts from.
+pub(crate) fn endings() -> u64 {
     ENDINGS.load(Ordering::SeqCst)
 }
 
-/// `FaultEnv::end_a_process`.
-pub(super) fn end_a_process(insist: Option<u64>) -> Option<(&'static Progress, u64)> {
+/// `FaultEnv::end_a_process`. Also for a commit that swap waits for and that found
+/// no memory twice: it does not wait here, and tries again when memory came free.
+pub(crate) fn end_a_process(insist: Option<u64>) -> Option<(&'static Progress, u64)> {
     let turns = TURNS.get()?;
     let asker = super::address_space::current_pid();
     let end = {

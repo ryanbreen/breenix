@@ -113,7 +113,7 @@ fn image(len: usize) -> Arc<Shared> {
     shared
 }
 
-const FILE: FileId = FileId { mount: 3, device: 1, inode: 2 };
+const FILE: FileId = FileId { mount: 3, device: 1, inode: 2, on: None };
 
 fn attach(number: u8, shared: &Arc<Shared>, settings: Settings) -> Result<(), i32> {
     loops::attach(number, File(shared.clone()), FILE, settings)
@@ -478,7 +478,7 @@ fn k40_a_view_keeps_its_geometry() {
 /// Two filesystems on the same bytes of one file would each write them.
 #[test]
 fn k40_a_part_of_a_file_is_mounted_through_one_device() {
-    let file = FileId { mount: 0x51, device: 1, inode: 9 };
+    let file = FileId { mount: 0x51, device: 1, inode: 9, on: None };
     let shared = image(16 * 512);
     let window = |offset, sectors: u64| Settings { offset, size_limit: sectors * 512, ..Settings::NEW };
     let attach = |number, id, settings| loops::attach(number, File(shared.clone()), id, settings);
@@ -519,7 +519,7 @@ fn k40_a_part_of_a_file_is_mounted_through_one_device() {
 /// since it can be opened later.
 #[test]
 fn k41_no_other_device_has_the_bytes_of_a_swap_area() {
-    let file = FileId { mount: 0x67, device: 1, inode: 9 };
+    let file = FileId { mount: 0x67, device: 1, inode: 9, on: None };
     let shared = image(16 * 512);
     let window = |offset, sectors: u64| Settings { offset, size_limit: sectors * 512, ..Settings::NEW };
     let attach = |number, settings| loops::attach(number, File(shared.clone()), file, settings);
@@ -549,7 +549,7 @@ fn k41_no_other_device_has_the_bytes_of_a_swap_area() {
 /// A device grows when its file does, which must not reach a swap area's bytes.
 #[test]
 fn k41_a_device_does_not_grow_into_a_swap_area() {
-    let file = FileId { mount: 0x68, device: 1, inode: 9 };
+    let file = FileId { mount: 0x68, device: 1, inode: 9, on: None };
     let shared = image(4 * 512);
     let nodes = [53, 54].map(opened);
     let attach = |number, settings| loops::attach(number, File(shared.clone()), file, settings);
@@ -569,7 +569,7 @@ fn k41_a_device_does_not_grow_into_a_swap_area() {
 /// A write to a device that was detached can still be on its way to the file.
 #[test]
 fn k41_a_device_that_closes_the_file_still_has_its_bytes() {
-    let file = FileId { mount: 0x6b, device: 1, inode: 9 };
+    let file = FileId { mount: 0x6b, device: 1, inode: 9, on: None };
     let shared = image(512);
     let nodes = [57, 58].map(opened);
     for number in [57, 58] {
@@ -635,7 +635,7 @@ fn k41_a_file_that_another_can_write_is_not_for_swap() {
 
 #[test]
 fn k40_a_mounted_device_does_not_grow_into_another() {
-    let file = FileId { mount: 0x53, device: 1, inode: 9 };
+    let file = FileId { mount: 0x53, device: 1, inode: 9, on: None };
     let shared = image(4 * 512);
     let nodes = [35, 36].map(opened);
     let attach = |number, settings| loops::attach(number, File(shared.clone()), file, settings);
@@ -653,7 +653,7 @@ fn k40_a_mounted_device_does_not_grow_into_another() {
 /// Two that cannot be written share a file: neither changes it.
 #[test]
 fn k40_read_only_devices_share_a_file() {
-    let file = FileId { mount: 0x54, device: 1, inode: 9 };
+    let file = FileId { mount: 0x54, device: 1, inode: 9, on: None };
     let shared = image(4 * 512);
     let _nodes = [37, 38, 39].map(opened);
     for (number, read_only) in [(37, true), (38, true), (39, false)] {
@@ -787,4 +787,26 @@ fn k40_a_memory_shortage_is_waited_out() {
     loops::detach(42).unwrap();
     assert_eq!(shared.paging.load(Ordering::SeqCst), 0, "a mounted device used the memory set aside for swap");
     assert_eq!(shared.bytes.lock().unwrap()[512..1024], [7; 512]);
+}
+
+/// Defect: any BreenFS mount took the memory set aside for swap for its commits, and
+/// had a process ended for them, when swap was in a file of another one. The mounts
+/// that serve swap are the one that holds the file and those further down. A swapon
+/// that has its claim and is not finished counts for none: it can still fail.
+#[test]
+fn a_mount_serves_swap_only_if_pages_go_through_it() {
+    // Swap is a file of 0x71, which is on device 71, a file of 0x72. 0x73 holds a
+    // file of no concern to swap.
+    let _nodes = [70, 71, 72].map(opened);
+    for (number, mount, on) in [(70, 0x71, Some(71)), (71, 0x72, None), (72, 0x73, None)] {
+        loops::attach(number, File(image(512)), FileId { mount, on, ..FILE }, Settings::NEW).unwrap();
+    }
+    let serving = |area| [0x71, 0x72, 0x73].map(|mount| loops::serves_swap(mount, |number| Some(number) == area));
+    assert_eq!(serving(None), [false; 3]);
+    // Device 70 is an area, and a swapon of device 72 is at work.
+    let claims = [70, 72].map(|number| Claim::swap(loops::extent(number)).unwrap());
+    assert_eq!(serving(Some(70)), [true, true, false]);
+    drop(claims);
+    assert_eq!(serving(None), [false; 3]);
+    let _: [(); 3] = [70, 71, 72].map(|number| loops::detach(number).unwrap());
 }

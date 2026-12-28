@@ -372,6 +372,11 @@ impl FileSystem for Ext2Adapter {
         Ok("ext2")
     }
 
+    fn disk(&self) -> Option<usize> {
+        let guard = read_mount(self.mount).ok()?;
+        guard.as_ref().map(|fs| crate::block::BlockDevice::extent(&*fs.device).disk)
+    }
+
     fn root(&self) -> Result<u64, Errno> {
         let guard = read_mount(self.mount).map_err(errno)?;
         Ok(guard.as_ref().ok_or(Errno(EIO))?.namespace().root.into())

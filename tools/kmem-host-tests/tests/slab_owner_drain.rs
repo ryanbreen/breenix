@@ -58,6 +58,8 @@ struct SimPages {
     limit: Cell<usize>,
     in_use: RefCell<HashSet<usize>>,
     slabs: RefCell<HashMap<usize, usize>>,
+    /// The next pages are of those set aside for a thread that frees memory.
+    paging: Cell<bool>,
 }
 
 fn page_layout() -> std::alloc::Layout {
@@ -95,6 +97,10 @@ impl Backing for SimPages {
     fn now_ms(&self) -> u64 {
         0
     }
+
+    fn set_aside(&self) -> bool {
+        self.paging.get()
+    }
 }
 
 /// `cpus` registered CPUs over an ample page layer.
@@ -103,6 +109,7 @@ fn world(cpus: usize) -> &'static Kmem<SimPages> {
         limit: Cell::new(usize::MAX),
         in_use: RefCell::new(HashSet::new()),
         slabs: RefCell::new(HashMap::new()),
+        paging: Cell::new(false),
     })));
     let slots: Vec<AtomicPtr<CpuCaches>> = (0..cpus).map(|_| AtomicPtr::new(std::ptr::null_mut())).collect();
     assert!(kmem.install_slots(Box::leak(slots.into_boxed_slice())));
@@ -293,6 +300,9 @@ impl Small for OwnerSmall {
 
     unsafe fn give(&self, ptr: NonNull<u8>, layout: Layout) {
         let class = layout_class(layout).expect("a slab layout");
+        if self.kmem.is_set_aside(ptr, class) {
+            return self.kmem.free_set_aside(ptr, class);
+        }
         self.kmem.check(ptr, class);
         let cpu = self.step();
         self.kmem.owner_free(ptr, class, Some(cpu));
@@ -914,4 +924,27 @@ fn magazines_each_owner_makes_for_every_class_after_a_reading_release_take_no_pa
     );
     assert!(reading_release(kmem, CPUS), "the second release reported itself incomplete");
     assert_eq!(kmem.magazine_pages(), released, "the second release left the magazine caches different pages");
+}
+
+/// `a_page_set_aside_serves_only_the_requests_it_is_set_aside_for` of slab_magazine.rs,
+/// for an owner's slow path: no magazine gets a page that was set aside, and a free
+/// knows such an object by its slab.
+#[test]
+fn an_owner_puts_no_page_set_aside_in_a_magazine() {
+    let kmem = world(1);
+    let class = class_of(PAGE, 8).unwrap();
+    let pages = || kmem.backing().in_use.borrow().len();
+    // The class has a magazine, and it is empty.
+    let mut ordinary = vec![kmem.owner_alloc(class, Some(0), true).unwrap()];
+    while kmem.class_stats(class).cpu_rounds != 0 {
+        ordinary.push(kmem.owner_alloc(class, Some(0), true).unwrap());
+    }
+    let before = pages();
+    kmem.backing().paging.set(true);
+    let object = kmem.owner_alloc(class, Some(0), true).unwrap();
+    kmem.backing().paging.set(false);
+    assert_eq!((pages(), kmem.class_stats(class).cpu_rounds), (before + 1, 0));
+    assert!(!kmem.is_set_aside(ordinary[0], class) && kmem.is_set_aside(object, class));
+    kmem.free_set_aside(object, class);
+    assert_eq!(pages(), before);
 }
