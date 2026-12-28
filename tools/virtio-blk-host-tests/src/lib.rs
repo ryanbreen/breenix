@@ -5,12 +5,17 @@
 //! completes no chain a stale used entry names; and the same-range ordering.
 //! Virtio-scsi's commands and answers are checked here too.
 #![cfg(test)]
+extern crate alloc;
 
 #[path = "../../../kernel/src/drivers/virtio/blk_queue.rs"]
 mod blk_queue;
 #[allow(dead_code)] // The commands that find the disks.
 #[path = "../../../kernel/src/drivers/virtio/scsi_command.rs"]
 mod scsi_command;
+
+mod sync {
+    pub use spin::Mutex as IrqSpinLock;
+}
 
 mod device;
 mod queue_checks;

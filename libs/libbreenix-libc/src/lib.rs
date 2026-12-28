@@ -240,6 +240,47 @@ pub(crate) unsafe fn write(fd: i32, buf: *const u8, count: usize) -> isize {
     write_impl(false, fd, buf, count)
 }
 
+/// A datagram socket, or -1, connecting it to the one at `path`, which never waits, and sending on it,
+/// for this library's own callers: never cancellation points. The descriptor is close-on-exec, and stays
+/// the caller's to close. A send waits at most a second for room, and EAGAIN is that there was none, at
+/// once without `wait`.
+pub(crate) fn datagram_socket() -> i32 {
+    use libbreenix::socket::{socket, AF_UNIX, SOCK_CLOEXEC, SOCK_DGRAM};
+    socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0).map_or(-1, |fd| fd.raw() as i32)
+}
+pub(crate) fn connect_datagram(socket: i32, path: &[u8]) -> bool {
+    use libbreenix::socket::{connect_unix, SockAddrUn};
+    const SOL_SOCKET: i32 = 1;
+    const SO_SNDTIMEO: i32 = 21;
+    let second = [1i64, 0];
+    // SAFETY: SO_SNDTIMEO (socket(7)) reads a struct timeval, two words, from `second`.
+    let bounded = unsafe {
+        setsockopt(socket, SOL_SOCKET, SO_SNDTIMEO, second.as_ptr().cast(), core::mem::size_of_val(&second) as u32)
+    } == 0;
+    bounded && connect_unix(Fd::from_raw(socket as u64), &SockAddrUn::new(path)).is_ok()
+}
+pub(crate) fn send_datagram(fd: i32, data: &[u8], wait: bool) -> Result<(), i32> {
+    const MSG_DONTWAIT: u64 = 0x40;
+    const MSG_NOSIGNAL: u64 = 0x4000;
+    let flags = MSG_NOSIGNAL | if wait { 0 } else { MSG_DONTWAIT };
+    // SAFETY: the kernel reads `data`, and no address. A datagram goes whole.
+    let result = unsafe {
+        libbreenix::raw::syscall6(libbreenix::syscall::nr::SENDTO,
+            fd as u64, data.as_ptr() as u64, data.len() as u64, flags, 0, 0) as i64
+    };
+    if result < 0 { Err(-result as i32) } else { Ok(()) }
+}
+/// The device and inode of an open file, which no other open socket has.
+pub(crate) fn file_identity(fd: i32) -> Option<(u64, u64)> {
+    let stat = libbreenix::fs::fstat(Fd::from_raw(fd as u64)).ok()?;
+    Some((stat.st_dev, stat.st_ino))
+}
+/// The file of `fd` at the first free number from `lowest` on too, close-on-exec, or -1.
+pub(crate) fn duplicate_from(fd: i32, lowest: i32) -> i32 {
+    use libbreenix::io::{fcntl, fcntl_cmd::F_DUPFD_CLOEXEC};
+    fcntl(Fd::from_raw(fd as u64), F_DUPFD_CLOEXEC, i64::from(lowest)).map_or(-1, |fd| fd as i32)
+}
+
 /// Read bytes from a file descriptor: C's read, a cancellation point.
 #[export_name = "read"]
 pub unsafe extern "C" fn read_point(fd: i32, buf: *mut u8, count: usize) -> isize {

@@ -1,7 +1,7 @@
 #![allow(dead_code, unused_imports)] // Unused production attachment and diagnostic APIs.
 extern crate alloc;
 use std::sync::atomic::{fence, AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Mutex as StdMutex, OnceLock};
+use std::sync::Mutex as StdMutex;
 extern crate self as log;
 extern crate self as spin;
 extern crate self as x86_64;
@@ -234,6 +234,8 @@ impl Completion {
 
 #[path = "../../kernel/src/drivers/virtio/blk_queue.rs"]
 mod blk_queue;
+#[path = "../../kernel/src/drivers/virtio/blk_config.rs"]
+mod blk_config;
 #[path = "../../kernel/src/drivers/virtio/blk_wait.rs"]
 mod blk_wait;
 #[path = "../../kernel/src/drivers/virtio/scsi_command.rs"]

@@ -369,8 +369,8 @@ pub struct RemovedFrom {
     pub parent: u64,
     pub incarnation: u64,
     pub name: Vec<u8>,
-    /// A hold on the parent, for a filesystem that gives an inode another
-    /// incarnation once nobody holds it. It goes with the removed directory.
+    /// Keeps the parent for `..`, also when it is removed as well. It goes with
+    /// the removed directory.
     _hold: Option<Arc<dyn core::any::Any + Send + Sync>>,
 }
 

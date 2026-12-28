@@ -33,7 +33,10 @@ fn requests_have_the_layout_of_the_standards() {
     // A block past 32 bits takes the 16-byte form.
     let bytes = request(unit, 0, &Command::write(1 << 32, 8));
     assert_eq!(bytes[19..35], [0x8a, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 8, 0, 0]);
-    let flush = Disk::new(unit, true).request(1, request_type::FLUSH, 0, 0);
+    // Commands count in the disk's blocks, whatever their size.
+    let disk = Disk::new(unit, true, 4096).unwrap();
+    assert_eq!(disk.request(1, request_type::OUT, 80, 8192)[19..29], [0x2a, 0, 0, 0, 0, 10, 0, 0, 2, 0]);
+    let flush = disk.request(1, request_type::FLUSH, 0, 0);
     // All blocks, and no answer before they are on the medium.
     assert_eq!(flush[19..29], [0x35, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
 }
@@ -83,41 +86,169 @@ fn sense_data_in_either_form_means_the_same() {
     assert!(matches!(judge(&answer(2, 0, 0, &[]), true).verdict, Verdict::Failed(_)));
 }
 
-#[test]
-fn a_reset_is_no_loss_without_a_write_cache() {
-    let unit = Unit { target: 0, lun: 0 };
-    for cached in [true, false] {
-        let disk = Disk::new(unit, cached);
-        disk.given(request_type::OUT);
-        assert_eq!(disk.settle(request_type::OUT, &answer(0, 0, 0, &[])), Verdict::Good);
-        // The host's own reset, which it reports in its response.
-        assert_eq!(disk.settle(request_type::IN, &answer(0, 4, 0, &[])), Verdict::Again);
-        assert_eq!(disk.settle(request_type::FLUSH, &answer(0, 0, 0, &[])), Verdict::Good);
-        assert_eq!(disk.lost_since(0), cached);
+/// A disk with blocks of 512 bytes, and what happens to it.
+struct Unlucky(Disk);
+
+impl Unlucky {
+    fn new(cached: bool) -> Self {
+        Self(Disk::new(Unit { target: 0, lun: 0 }, cached, 512).unwrap())
+    }
+    fn give(&self, kind: u32, sector: u64, answer: &[u8; ANSWER_BYTES]) -> Verdict {
+        self.0.given(kind, sector, 512);
+        self.0.settle(kind, sector, 512, answer)
+    }
+    fn write(&self, sector: u64) {
+        assert_eq!(self.give(request_type::OUT, sector, &answer(0, 0, 0, &[])), Verdict::Good);
+    }
+    fn flush(&self) {
+        assert_eq!(self.0.settle(request_type::FLUSH, 0, 0, &answer(0, 0, 0, &[])), Verdict::Good);
+    }
+    /// The host's own reset, which it reports in its response to a read.
+    fn reset(&self) {
+        assert_eq!(self.give(request_type::IN, 0, &answer(0, 4, 0, &[])), Verdict::Again);
     }
 }
 
 #[test]
-fn a_loss_is_news_to_each_holder_of_a_disk() {
-    let disk = Disk::new(Unit { target: 0, lun: 0 }, true);
-    let write = || {
-        disk.given(request_type::OUT);
-        assert_eq!(disk.settle(request_type::OUT, &answer(0, 0, 0, &[])), Verdict::Good);
-    };
-    let first = disk.told();
-    write();
-    disk.settle(request_type::IN, &answer(0, 4, 0, &[]));
+fn a_reset_is_no_loss_without_a_write_cache() {
+    for cached in [true, false] {
+        let disk = Unlucky::new(cached);
+        disk.write(0);
+        disk.reset();
+        disk.flush();
+        assert_eq!(disk.0.lost_since(0, 0..8), cached);
+    }
+}
+
+#[test]
+fn a_loss_is_news_to_each_holder_of_the_sectors() {
+    let disk = Unlucky::new(true);
+    let told = || disk.0.hold(0..100);
+    let lost = |known| disk.0.lost_since(known, 0..100);
+    let first = told();
+    disk.write(0);
+    disk.reset();
     // Nobody was told yet, so it is news to one that comes now also.
-    let second = disk.told();
-    assert!(disk.lost_since(first) && disk.lost_since(second) && disk.lost_since(first));
-    let third = disk.told();
-    assert!(!disk.lost_since(third));
-    // A flush that the medium refused, for all that hold the disk.
-    write();
+    let second = told();
+    assert!(lost(first) && lost(second) && lost(first));
+    let third = told();
+    assert!(!lost(third));
+    // A flush that the medium refused, for all that hold the sectors.
+    disk.write(0);
     let refused = answer(2, 0, 0, &sense(false, 3, 0x0c, 0)[0]);
-    assert!(matches!(disk.settle(request_type::FLUSH, &refused), Verdict::Failed(_)));
-    assert_eq!(disk.settle(request_type::FLUSH, &answer(0, 0, 0, &[])), Verdict::Good);
-    assert!(disk.lost_since(third) && disk.lost_since(first));
+    assert!(matches!(disk.0.settle(request_type::FLUSH, 0, 0, &refused), Verdict::Failed(_)));
+    disk.flush();
+    assert!(lost(third) && lost(first));
+}
+
+#[test]
+fn a_loss_is_no_news_to_a_holder_of_other_sectors() {
+    let disk = Unlucky::new(true);
+    let (root, home) = (10..50, 50..100);
+    let (at_root, at_home) = (disk.0.hold(root.clone()), disk.0.hold(home.clone()));
+    let lost = || (disk.0.lost_since(at_root, root.clone()), disk.0.lost_since(at_home, home.clone()));
+    // What was flushed is safe, whoever flushed it.
+    disk.write(60);
+    disk.flush();
+    disk.write(49);
+    disk.reset();
+    assert_eq!(lost(), (true, false));
+    // A holder of the whole disk has lost it also.
+    assert!(disk.0.lost_since(0, 0..100));
+    // The disk may have done a write that is still out, and lost it.
+    disk.0.given(request_type::OUT, 50, 512);
+    disk.reset();
+    assert_eq!(lost(), (true, true));
+    disk.0.settle(request_type::OUT, 50, 512, &answer(0, 0, 0, &[]));
+    // An error of a write that nobody knows of can be anyone's.
+    let (at_root, at_home) = (disk.0.hold(root.clone()), disk.0.hold(home.clone()));
+    assert!(!disk.0.lost_since(at_root, root.clone()) && !disk.0.lost_since(at_home, home.clone()));
+    disk.flush();
+    disk.give(request_type::IN, 0, &answer(2, 0, 0, &sense(true, 3, 0x0c, 0)[0]));
+    assert!(disk.0.lost_since(at_root, root) && disk.0.lost_since(at_home, home));
+}
+
+/// More partitions than have a device number, with sectors between them, on a
+/// disk that is open as a whole.
+#[test]
+fn many_partitions_keep_their_losses() {
+    let disk = Unlucky::new(true);
+    disk.0.hold(0..10_000);
+    let place = |part: u64| part * 10 + 5..part * 10 + 10;
+    let known: Vec<u32> = (0..600).map(|part| disk.0.hold(place(part))).collect();
+    disk.write(2547);
+    disk.reset();
+    let lost: Vec<u64> = (0..600).filter(|&part| disk.0.lost_since(known[part as usize], place(part))).collect();
+    assert_eq!(lost, [254]);
+}
+
+/// The parts of an old partition table are gone with the last holder of each,
+/// however often the table changes. Two partitions in the place of one have
+/// their losses apart, and one that stayed open has its own.
+#[test]
+fn partitions_in_the_place_of_old_ones_keep_their_losses() {
+    let disk = Unlucky::new(true);
+    disk.0.hold(0..1_000_000);
+    let stayed = 900_000..900_100;
+    let at_stayed = disk.0.hold(stayed.clone());
+    disk.write(900_050);
+    for table in 0..100 {
+        let place = |part: u64| part * 1000 + table..part * 1000 + 900;
+        let known: Vec<u32> = (0..255).map(|part| disk.0.hold(place(part))).collect();
+        assert!((0..255).all(|part| !disk.0.lost_since(known[part as usize], place(part))));
+        (0..255).for_each(|part| disk.0.release(place(part)));
+    }
+    assert!(disk.0.parts() < 2 * 512, "{}", disk.0.parts());
+    let (one, two) = (3100..3400, 3400..3800);
+    let (at_one, at_two) = (disk.0.hold(one.clone()), disk.0.hold(two.clone()));
+    assert!(!disk.0.lost_since(at_stayed, stayed.clone()));
+    disk.flush();
+    disk.write(3399);
+    disk.reset();
+    assert!(disk.0.lost_since(at_one, one) && !disk.0.lost_since(at_two, two));
+    assert!(!disk.0.lost_since(at_stayed, stayed.clone()));
+    // One of two holders that is gone takes nothing from the other.
+    disk.0.hold(stayed.clone());
+    disk.0.release(stayed.clone());
+    let beside = 900_100..900_200;
+    let at_beside = disk.0.hold(beside.clone());
+    disk.write(900_100);
+    disk.reset();
+    assert!(!disk.0.lost_since(at_stayed, stayed) && disk.0.lost_since(at_beside, beside));
+}
+
+/// Nobody was open when the disk lost a write, or nobody flushed since. The next
+/// holder of those sectors is told, and no other is.
+#[test]
+fn a_loss_that_nobody_was_told_of_stays_where_it_is() {
+    let disk = Unlucky::new(true);
+    let (root, home) = (10..50, 50..100);
+    for write_before in [true, false] {
+        for part in [&root, &home] {
+            disk.0.hold(part.clone());
+        }
+        disk.write(60);
+        if write_before {
+            disk.reset();
+        }
+        for part in [&root, &home] {
+            disk.0.release(part.clone());
+        }
+        // One that comes and goes elsewhere changes nothing.
+        disk.0.hold(200..300);
+        disk.0.release(200..300);
+        if !write_before {
+            disk.reset();
+        }
+        let (at_root, at_home) = (disk.0.hold(root.clone()), disk.0.hold(home.clone()));
+        assert!(!disk.0.lost_since(at_root, root.clone()) && disk.0.lost_since(at_home, home.clone()));
+        disk.0.release(root.clone());
+        disk.0.release(home.clone());
+        disk.flush();
+        let at_disk = disk.0.hold(0..100);
+        assert!(!disk.0.lost_since(at_disk, 0..100));
+        disk.0.release(0..100);
+    }
 }
 
 #[test]

@@ -17,7 +17,7 @@ mod slew;
 pub(crate) mod rtc_tick;
 mod discipline;
 use discipline::Discipline;
-pub(crate) use discipline::READ as ADJ_READ;
+pub(crate) use discipline::changes as adjtimex_changes;
 pub(crate) use discipline::WallSample;
 pub mod time;
 pub mod timer;
@@ -175,45 +175,53 @@ static WALL_OFFSET_NANOS: AtomicU64 = AtomicU64::new(0);
 
 static RATE: AtomicI64 = AtomicI64::new(0);
 
-/// What the readers' snapshot leaves out. Only the odd half of the sequence
-/// takes it, so nothing ever waits for it. Its base counts from the boot RTC
-/// time, as the snapshot's does.
+/// What the readers' snapshot leaves out. A writer holds it from before the
+/// sequence is odd until after, so a call that only asks for the clock's state
+/// makes no reader wait. Its base counts from the boot RTC time, as the
+/// snapshot's does.
 static DISCIPLINE: crate::sync::IrqSpinLock<Discipline> = crate::sync::IrqSpinLock::new(Discipline::new());
+
+/// The monotonic time in nanoseconds, and the boot RTC time in the same.
+fn clock_bases() -> (u64, i128) {
+    let (seconds, nanos) = get_monotonic_time_ns();
+    let mono = seconds.saturating_mul(1_000_000_000).saturating_add(nanos);
+    (mono, i128::from(rtc::get_boot_wall_time()) * 1_000_000_000)
+}
+
+/// The clock as it is, and the monotonic time.
+fn read_wall() -> (Discipline, u64) {
+    let mut clock = *DISCIPLINE.lock();
+    let (mono, boot) = clock_bases();
+    clock.base_ns += boot;
+    (clock, mono)
+}
 
 /// Run `f` on the clock at the given monotonic time, and publish what it did.
 /// After an error nothing has changed.
 fn update_wall<T>(f: impl FnOnce(&mut Discipline, u64) -> Result<T, u64>) -> Result<T, u64> {
-    crate::arch_without_interrupts(|| {
-        let seq = loop {
-            let seq = WALL_SEQUENCE.load(Ordering::Acquire);
-            if seq & 1 == 0 && WALL_SEQUENCE.compare_exchange(
-                seq, seq.wrapping_add(1), Ordering::AcqRel, Ordering::Relaxed).is_ok() { break seq; }
-            core::hint::spin_loop();
-        };
-        core::sync::atomic::fence(Ordering::Release);
-        let (seconds, nanos) = get_monotonic_time_ns();
-        let mono = seconds.saturating_mul(1_000_000_000).saturating_add(nanos);
-        let mut held = DISCIPLINE.lock();
-        let mut clock = *held;
-        let boot = i128::from(rtc::get_boot_wall_time()) * 1_000_000_000;
-        clock.base_ns += boot;
-        let result = f(&mut clock, mono);
-        clock.base_ns -= boot;
-        if result.is_ok() && clock != *held {
-            *held = clock;
-            let secs = clock.base_ns.div_euclid(1_000_000_000) as i64;
-            let nanos = clock.base_ns.rem_euclid(1_000_000_000) as u64;
-            WALL_OFFSET_SECS.store(secs, Ordering::Relaxed);
-            WALL_OFFSET_NANOS.store(nanos, Ordering::Relaxed);
-            SLEW_START.store(clock.start, Ordering::Relaxed);
-            SLEW_DELTA.store(clock.delta, Ordering::Relaxed);
-            RATE.store(clock.rate(), Ordering::Relaxed);
-            user_clock::publish_wall(secs, nanos, clock.start, clock.delta, clock.rate());
-        }
-        drop(held);
-        WALL_SEQUENCE.store(seq.wrapping_add(2), Ordering::Release);
-        result
-    })
+    // It masks interrupts, and keeps other writers out.
+    let mut held = DISCIPLINE.lock();
+    let seq = WALL_SEQUENCE.load(Ordering::Relaxed);
+    WALL_SEQUENCE.store(seq.wrapping_add(1), Ordering::Relaxed);
+    core::sync::atomic::fence(Ordering::Release);
+    let (mono, boot) = clock_bases();
+    let mut clock = *held;
+    clock.base_ns += boot;
+    let result = f(&mut clock, mono);
+    clock.base_ns -= boot;
+    if result.is_ok() && clock != *held {
+        *held = clock;
+        let secs = clock.base_ns.div_euclid(1_000_000_000) as i64;
+        let nanos = clock.base_ns.rem_euclid(1_000_000_000) as u64;
+        WALL_OFFSET_SECS.store(secs, Ordering::Relaxed);
+        WALL_OFFSET_NANOS.store(nanos, Ordering::Relaxed);
+        SLEW_START.store(clock.start, Ordering::Relaxed);
+        SLEW_DELTA.store(clock.delta, Ordering::Relaxed);
+        RATE.store(clock.rate(), Ordering::Relaxed);
+        user_clock::publish_wall(secs, nanos, clock.start, clock.delta, clock.rate());
+    }
+    WALL_SEQUENCE.store(seq.wrapping_add(2), Ordering::Release);
+    result
 }
 
 pub fn set_real_time_ns(secs: i64, nanos: i64) {
@@ -227,6 +235,10 @@ pub fn set_real_time_ns(secs: i64, nanos: i64) {
 /// After an error nothing has changed, so the thread that a leap second needs is
 /// there before the clock changes.
 pub fn adjtimex(tx: &mut [i64; 26], root: bool) -> Result<i64, u64> {
+    if !discipline::changes(tx) {
+        let (mut clock, now) = read_wall();
+        return clock.adjust(tx, root, now);
+    }
     let service = if root && discipline::asks_leap(tx) { Some(leap_thread()?) } else { None };
     let state = update_wall(|clock, now| clock.adjust(tx, root, now))?;
     if let Some(service) = service {
@@ -262,7 +274,7 @@ fn leap_service() {
                 // It fails only without a thread context, which this thread has.
                 let _ = crate::drivers::watchdog_round::wait((left / 1_000_000 + 1).min(1000));
             }
-            None => kthread::kthread_park_if(|| !update_wall(|clock, _| Ok(clock.leaps())).unwrap_or(false)),
+            None => kthread::kthread_park_if(|| !read_wall().0.leaps()),
         }
     }
 }

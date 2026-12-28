@@ -53,21 +53,25 @@ class BootRootFsTest(unittest.TestCase):
             source = Path(tmp) / 'declaration.rs'
             source.write_text(f'''#[path = "{ROOT}/userspace/programs/src/filesystem_root.rs"]
 mod filesystem_root;
-use filesystem_root::{{parse, RootFs}};
+use filesystem_root::{{mounted, parse, RootFs}};
 fn main() {{
     let _ = filesystem_root::declared as fn() -> Result<RootFs, String>;
-    assert_eq!(parse(None).unwrap(), RootFs::Ext2);
+    // An installed system declares nothing. The last mount at / is the one in use.
+    let boot = "/dev/disk1 / ext2 rw 0 0\\nproc /proc proc rw 0 0\\n";
+    assert_eq!(mounted(boot).unwrap(), RootFs::Ext2);
+    assert_eq!(mounted(&format!("{{boot}}/dev/disk2 / breenfs rw 0 0\\n/dev/disk1 /old ext2 rw 0 0\\n")).unwrap(), RootFs::Breenfs);
+    assert!(mounted("proc /proc proc rw 0 0\\n").is_err());
     for (name, kind, magic) in [("ext2", RootFs::Ext2, 0xef53),
         ("breenfs", RootFs::Breenfs, u64::from_le_bytes(*b"BREENFSS"))] {{
         let declaration = format!("root-fs {{name}}\\n");
-        let parsed = parse(Some(&declaration)).unwrap();
+        let parsed = parse(&declaration).unwrap();
         assert_eq!(parsed, kind);
         assert_eq!(parsed.name(), name);
         assert_eq!(parsed.magic(), magic);
     }}
     for invalid in ["root-fs unknown\\n", "root-fs\\n", "", "breenfs\\n",
         "root-fs breenfs extra\\n", "root-fs ext2\\nroot-fs breenfs\\n"] {{
-        assert!(parse(Some(invalid)).is_err(), "accepted {{invalid:?}}");
+        assert!(parse(invalid).is_err(), "accepted {{invalid:?}}");
     }}
 }}
 ''')

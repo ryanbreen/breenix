@@ -123,6 +123,30 @@ fn ext2(guid: &str) -> Box<dyn BlockDevice> {
     device
 }
 
+/// The same bytes in blocks of 4096.
+struct Large(Box<dyn BlockDevice>);
+
+impl BlockDevice for Large {
+    fn block_size(&self) -> usize { 4096 }
+    fn num_blocks(&self) -> u64 { self.0.num_blocks() / 8 }
+    fn flush(&self) -> Result<(), BlockError> { self.0.flush() }
+    fn read_block(&self, block: u64, buf: &mut [u8]) -> Result<(), BlockError> {
+        assert_eq!(buf.len(), 4096);
+        self.0.read_blocks(block * 8, 8, buf)
+    }
+    fn write_block(&self, block: u64, buf: &[u8]) -> Result<(), BlockError> {
+        assert_eq!(buf.len(), 4096);
+        self.0.write_blocks(block * 8, 8, buf)
+    }
+}
+
+#[test]
+fn ext2_is_known_on_a_disk_with_blocks_of_4096_bytes() {
+    let disk = Large(ext2(HOME));
+    assert_eq!((crate::ext2_format::FORMAT.probe)(&disk), Ok(true));
+    assert_eq!((crate::ext2_format::FORMAT.uuid)(&disk), Ok(uuid(HOME)));
+}
+
 const BREENFS_BLOCKS: u64 = 16_384;
 const BREENFS_SECTORS: u64 =
     BREENFS_BLOCKS * (crate::breenfs::format::BLOCK_SIZE / gpt::SECTOR) as u64;
