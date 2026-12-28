@@ -404,8 +404,9 @@ On a pseudo-terminal or any other device they fail with ENOTTY. "The descriptor'
   the write fails with EIO. Freeing a login terminal resumes output that `TCXONC` stopped,
   as `vhangup` does. Echo that stopped output held back is discarded, so the next session does not see it.
 - **Stopped output.** While `TCXONC` or `^S` stops a terminal's output, a write waits, or fails with
-  EAGAIN with `O_NONBLOCK`, and poll(2) does not report the terminal as writable. A signal ends a write that
-  has put nothing out yet.
+  EAGAIN with `O_NONBLOCK`, and poll(2) does not report the terminal as writable. A signal ends the wait. A
+  write that is stopped in the middle goes on from there, or returns the count of the bytes that went out; other
+  terminals are written to meanwhile. While `TIOCCONS` redirects a console alias, all of this is the target's.
 - **Rights fixture.** The Breenix `text/spare-revoke` case queues one descriptor
   over a local stream socket. Its native message has a null address and
   address length 0 (u32), a pointer to one byte vector (base and native length)

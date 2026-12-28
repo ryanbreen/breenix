@@ -35,6 +35,7 @@ mod tty {
         use super::super::*;
         static CONSOLE_TTY: Mutex<Option<Arc<TtyDevice>>> = Mutex::new(None);
         static OTHER_VTS: std::sync::OnceLock<[Arc<TtyDevice>; 5]> = std::sync::OnceLock::new();
+        static SPARES: Mutex<[Option<Arc<TtyDevice>>; 2]> = Mutex::new([None, None]);
         static INPUT: Mutex<Vec<u8>> = Mutex::new(Vec::new());
         static PENDING_KEYS: [Mutex<Keys>; 6] = [const { Mutex::new(Keys(Vec::new())) }; 6];
         const KEY_QUEUE_SPINS: usize = 1;
