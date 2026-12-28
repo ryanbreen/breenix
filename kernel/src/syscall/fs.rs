@@ -5117,10 +5117,19 @@ pub fn sys_syncfs(fd: i32) -> SyscallResult {
         Ok(entry) => entry,
         Err(errno) => return SyscallResult::Err(errno),
     };
+    if let FdKind::Ipc(object) = &entry.kind {
+        // By the file, not by `fd` again: another thread can close that number
+        // and open another file at it meanwhile.
+        if let Some(file) = object.as_any().downcast_ref::<crate::fs::ufs::file::UfsFile>() {
+            return match file.sync() {
+                Ok(()) => SyscallResult::Ok(0),
+                Err(errno) => SyscallResult::Err(errno),
+            };
+        }
+    }
     let fs = match &entry.kind {
         FdKind::RegularFile(file) => Some(file.open.fs.clone()),
         FdKind::Directory(dir) => Some(dir.lock().open.fs.clone()),
-        FdKind::Ipc(object) if object.as_any().is::<crate::fs::ufs::file::UfsFile>() => return sys_fsync(fd),
         FdKind::FifoRead(_, _, fifo) | FdKind::FifoWrite(_, _, fifo) | FdKind::FifoReadWrite(_, _, fifo) => {
             crate::arch_without_interrupts(|| fifo.lock().handle.clone()).map(|node| node.filesystem.clone())
         }
