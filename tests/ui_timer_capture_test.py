@@ -33,7 +33,7 @@ fn main() {
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
             (path / 'test.rs').write_text(harness)
-            result = subprocess.run(['taskpolicy', '-b', 'rustc', '--edition=2021', '-Dwarnings', str(path / 'test.rs'), '-o', str(path / 'test')], capture_output=True, text=True)
+            result = subprocess.run(['rustc', '--edition=2021', '-Dwarnings', str(path / 'test.rs'), '-o', str(path / 'test')], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             result = subprocess.run([str(path / 'test')], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)

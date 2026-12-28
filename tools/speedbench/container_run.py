@@ -15,7 +15,7 @@ def command(image, cache, binary=None, settings=None):
         args.extend(["-v", f"{binary}:/ours/{binary.name}:ro"])
     for key, value in (settings or {}).items():
         args.extend(["--env", f"{key}={value}"])
-    return [*args, image, "/usr/bin/nice", "-n", "15"]
+    return [*args, image]
 
 
 def preflight(image, cache):

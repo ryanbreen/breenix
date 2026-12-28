@@ -120,7 +120,7 @@ fn never_progressing_owner_leaves_one_terminated_line_and_intact_records() {
             path = Path(directory)
             (path / 'check.rs').write_text(harness)
             subprocess.run([
-                'taskpolicy', '-b', os.environ.get('RUSTC', 'rustc'),
+                os.environ.get('RUSTC', 'rustc'),
                 '--edition=2021', '--test', '-Dwarnings', str(path / 'check.rs'),
                 '-o', str(path / 'check'),
             ], check=True)

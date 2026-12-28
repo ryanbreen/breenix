@@ -10,7 +10,7 @@ selects raw syscall numbers by CPU. The terminal dependencies of `top`
 also require Linux for host tests.
 
 Before native execution outside the runner, use
-`nice -n 15 python3 scripts/host_safety.py check --manifest-path userland/Cargo.toml -p PACKAGE`.
+`python3 scripts/host_safety.py check --manifest-path userland/Cargo.toml -p PACKAGE`.
 Proceed only on exit 0, with a binary built from the checked package and features.
 
 Use a local Docker daemon and Wonderland's bcapture Linux recipe
@@ -26,10 +26,10 @@ For example, from the checkout root on ARM64,
 ```sh
 mkdir -p target
 W=build/wonderland
-nice -n 15 docker build --iidfile target/host-image.id -f "$W/tools/bcapture/linux.Dockerfile" "$W/tools/bcapture"
+docker build --iidfile target/host-image.id -f "$W/tools/bcapture/linux.Dockerfile" "$W/tools/bcapture"
 export BCAPTURE_LINUX_IMAGE=$(cat target/host-image.id)
 export CARGO_BUILD_JOBS=8 RUST_TEST_THREADS=8 RAYON_NUM_THREADS=8
-nice -n 15 python3 scripts/host-checks.py run --check rust-userland:fuser --jobs 1
+python3 scripts/host-checks.py run --check rust-userland:fuser --jobs 1
 ```
 
 The guard cross-builds with `cargo test --no-run` and `rust-lld`. Cargo then
@@ -68,7 +68,7 @@ The toolchain port checks read inputs staged for the current commit. Stage them
 in this order before a full `scripts/host-checks.py` run:
 
 ```sh
-nice -n 15 python3 toolchain/tests/host-check.py stage-python-tests
+python3 toolchain/tests/host-check.py stage-python-tests
 ~/.claude/tools/deploy-lock.sh run breenix-bench-sitting -- \
     scripts/bench-qemu-arm64.sh linux-host-check
 ```
@@ -79,7 +79,7 @@ Staging checks the reference Clang, `rust-interop.o` and the linker parity corpu
 against the SHA-256 pins in `toolchain/rust-host/host-fixtures.json`. The input
 store holds one file per input, named by its SHA-256; a directory input is one
 archive. On a mismatch, staging names the re-pin command,
-`nice -n 15 python3 toolchain/tests/host-check.py repin-host-fixture NAME`.
+`python3 toolchain/tests/host-check.py repin-host-fixture NAME`.
 
 `tests/arm64_el2_handoff_test.py` runs a few instructions of `boot.S`, and the
 PSCI call of `psci.rs`, as bare-metal images on QEMU TCG, so the runner puts it in
@@ -89,7 +89,7 @@ for the pinned toolchain, and is skipped without it.
 
 The console staging tests locate the helper in `target/host-test-tools` after
 that preparation command. `CONSOLE_HASH_HELPER` can select an existing executable.
-Run Python discovery at normal CPU priority:
+Run Python discovery:
 
 ```sh
 python3 -m unittest discover -s tests -p '*_test.py'
@@ -104,8 +104,7 @@ normal policy, and background policy can exhaust subprocess deadlines.
 
 The Rust host checks are the root integration tests, xtask, and the standalone
 `tools/*-host-tests` crates. Build their test executables with `cargo test
---no-run` under `scripts/build-background.sh`, then run the executables at normal
-priority. When invoking root test executables directly, export
+--no-run`, then run them. When invoking root test executables directly, export
 `CARGO_MANIFEST_DIR="$PWD"`, which Cargo normally supplies at runtime.
 The root command uses `--release --features testing,external_test_bins
 --tests`; do not also run `scripts/run-structure-tests.sh`, since Cargo includes
@@ -143,10 +142,9 @@ Run the standalone `tests/*_host.py` programs separately: discovery's
 `*_test.py` pattern does not include them. The SDK Python checks use
 `python3 -m unittest discover -s sdk/tests -p '*_test.py'`. The run inspector's
 Swift tests require the packaged app: run
-`scripts/build-background.sh make -C tools/breenix-runs app-debug` before
+`make -C tools/breenix-runs app-debug` before
 `swift test --package-path tools/breenix-runs`. Its import hook check is `python3 tools/breenix-runs/scripts/test-import-hook.py`.
-On macOS, run compilation subprocesses under `scripts/build-background.sh`
-while keeping test executables and discovery at normal priority. The
+Builds, tests, and checks run at the normal priority. The
 production-cleanliness host checks build their own kernel images; the root host run does not require a prior guest boot.
 
 ## Opt-in Mac determinism checks
@@ -157,8 +155,8 @@ commit, run only the `port-check` command with the same exports.
 
 ```sh
 export CARGO_BUILD_JOBS=4 RAYON_NUM_THREADS=8 RUST_TEST_THREADS=8
-nice -n 15 python3 toolchain/tests/host-check.py stage-python-tests k6 k5-compilers k7-twins selfhost
-nice -n 15 python3 toolchain/tests/host-check.py port-check scripts/rust-host/determinism.py k5-compilers k7-twins selfhost
+python3 toolchain/tests/host-check.py stage-python-tests k6 k5-compilers k7-twins selfhost
+python3 toolchain/tests/host-check.py port-check scripts/rust-host/determinism.py k5-compilers k7-twins selfhost
 ```
 
 The `selfhost` stage combines E6 tool inputs and K6 hosted inputs in

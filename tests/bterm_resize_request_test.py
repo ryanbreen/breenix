@@ -2,7 +2,6 @@
 from pathlib import Path
 import os
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -66,8 +65,7 @@ fn main() {
         with tempfile.TemporaryDirectory(prefix="bterm-resize-") as directory:
             path = Path(directory)
             (path / "main.rs").write_text(code)
-            priority = ["taskpolicy", "-b"] if sys.platform == "darwin" else []
-            subprocess.run(priority + ["rustc", "--edition=2021", "-Dwarnings",
+            subprocess.run(["rustc", "--edition=2021", "-Dwarnings",
                            str(path / "main.rs"), "-o", str(path / "check")],
                            check=True, env=dict(os.environ, CARGO_BUILD_JOBS="4"))
             subprocess.run([str(path / "check")], check=True)

@@ -3,7 +3,6 @@
 timer, retry self-IPI and reschedule IPI deliveries."""
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -96,7 +95,6 @@ fn only_timer_expiries_count_as_delivered_ticks() {
 with tempfile.TemporaryDirectory(prefix='breenix-x86-timer-') as tmp:
     path = Path(tmp)
     (path / 'test.rs').write_text(harness + quantum + '\n' + handler)
-    subprocess.run((['taskpolicy', '-b'] if sys.platform == 'darwin' else []) +
-                   ['rustc', '--edition=2021', '--test', '-Dwarnings', str(path / 'test.rs'),
+    subprocess.run(['rustc', '--edition=2021', '--test', '-Dwarnings', str(path / 'test.rs'),
                     '-o', str(path / 'test')], cwd=ROOT, check=True)
     subprocess.run([str(path / 'test')], check=True)

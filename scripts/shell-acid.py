@@ -160,7 +160,7 @@ def cargo(manifest, *words, target=None):
              "--manifest-path", manifest, *words, *(["--target", target] if target else [])]
     env = {**os.environ, "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER": "rust-lld",
            "CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER": "rust-lld"}
-    built = [json.loads(line) for line in output("nice", "-n", "15", *words, env=env, cwd=ROOT).splitlines()]
+    built = [json.loads(line) for line in output(*words, env=env, cwd=ROOT).splitlines()]
     found = [item["executable"] for item in built if item.get("executable")]
     if len(found) != 1:
         raise ValueError(f"expected one executable from {manifest}")

@@ -92,13 +92,12 @@ pub(crate) fn prepare(frame:Frame, backing:alloc::sync::Arc<crate::Pages>)
             (p / 'encode.rs').write_text(native)
             fixture = fixture.replace('NATIVE', str(p / 'encode.rs')).replace('ROOT', str(ROOT))
             (p / 'front.rs').write_text(fixture)
-            priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
             for crate in ('gpu-abi', 'breengel-abi'):
                 name = crate.replace('-', '_')
-                subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings', '--crate-name', name,
+                subprocess.run(['rustc', '--edition=2021', '-Dwarnings', '--crate-name', name,
                     '--crate-type', 'rlib', '--cfg', 'feature="alloc"', str(ROOT / f'libs/{crate}/src/lib.rs'),
                     '-o', str(p / f'lib{name}.rlib')], check=True)
-            subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings', '--test',
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings', '--test',
                 '--extern', f'gpu_abi={p / "libgpu_abi.rlib"}',
                 '--extern', f'breengel_abi={p / "libbreengel_abi.rlib"}',
                 str(p / 'front.rs'), '-o', str(p / 'front')], check=True)

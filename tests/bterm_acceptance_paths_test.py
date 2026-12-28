@@ -4,7 +4,6 @@ import os
 from pathlib import Path
 import re
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -15,8 +14,7 @@ def execute(source, *args):
     with tempfile.TemporaryDirectory(prefix="bterm-path-") as directory:
         path = Path(directory)
         (path / "main.rs").write_text(source)
-        prefix = ["taskpolicy", "-b"] if sys.platform == "darwin" else []
-        subprocess.run(prefix + ["rustc", "--edition=2021", "-Dwarnings",
+        subprocess.run(["rustc", "--edition=2021", "-Dwarnings",
                         str(path / "main.rs"), "-o", str(path / "check")], check=True,
                        env=dict(os.environ, CARGO_BUILD_JOBS="4"))
         subprocess.run([str(path / "check"), *args], check=True)

@@ -527,7 +527,7 @@ userland gen-1
 INTENT
 cycle migrate
 intent_is "$fixture/migrate.intent"
-CARGO_BUILD_JOBS=4 "$root/scripts/build-background.sh" rustc --edition=2021 -Dwarnings \
+CARGO_BUILD_JOBS=4 rustc --edition=2021 -Dwarnings \
     "$root/tests/persistent_migrate_fixture.rs" -o "$fixture/migrate-guest"
 python3 - "$root" "$fixture" <<'PYMIGRATE'
 import sys

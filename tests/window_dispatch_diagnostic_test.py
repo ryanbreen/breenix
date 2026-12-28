@@ -8,7 +8,6 @@ waits for an event that a frame it committed without waiting was lost.
 """
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -129,7 +128,7 @@ fn main() {
         with tempfile.TemporaryDirectory(prefix='window-dispatch-diagnostic-') as directory:
             path = Path(directory)
             (path / 'check.rs').write_text(fixture)
-            compiler = (['taskpolicy', '-b'] if sys.platform == 'darwin' else []) + ['rustc', '--edition=2021']
+            compiler = ['rustc', '--edition=2021']
             # These two helpers are used only after diagnostics are added.
             if not diagnostic:
                 fixture = fixture.replace(' pub fn configured() -> bool { false }', '')

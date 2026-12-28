@@ -17,13 +17,12 @@ import gt710_upload as upload
 API = runpy.run_path(str(ROOT / 'scripts/metal/gt710-suite'))
 # The BreenGL case count, as the suite runs them.
 TOTAL = len(API['breengel_names']())
-PRIORITY = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
 
 
 def rust(source, directory, name, args=()):
     path = directory / (name + '.rs')
     path.write_text(source)
-    subprocess.run(PRIORITY + ['rustc', '--edition=2021', '-Dwarnings', str(path),
+    subprocess.run(['rustc', '--edition=2021', '-Dwarnings', str(path),
                               '-o', str(directory / name)] + list(args), check=True,
                    env=dict(os.environ, CARGO_BUILD_JOBS='4'))
     return subprocess.check_output([str(directory / name)], text=True)
@@ -143,7 +142,7 @@ fn main(){print!("{}",String::from_utf8(heap::fixture()).unwrap());}
 '''.replace('SOURCE', source).replace('@TOTAL@', str(TOTAL)).replace('@ROWS@', str(TOTAL + 1))
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp)
-            subprocess.run(PRIORITY + ['rustc', '--edition=2021', '--crate-name', 'gpu_abi',
+            subprocess.run(['rustc', '--edition=2021', '--crate-name', 'gpu_abi',
                 '--cfg', 'feature="alloc"', '--crate-type', 'rlib',
                 str(ROOT / 'libs/gpu-abi/src/lib.rs'), '-o', str(p / 'libgpu_abi.rlib')], check=True)
             text = rust(code, p, 'heap', ['--extern', f'gpu_abi={p / "libgpu_abi.rlib"}'])

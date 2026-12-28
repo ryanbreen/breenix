@@ -1,7 +1,6 @@
 """Native address packets must not allocate temporary payload vectors."""
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 from gt710_gr_live_unwind_test import item
@@ -47,8 +46,7 @@ fn main() {
         with tempfile.TemporaryDirectory(prefix='gt710-address-') as tmp:
             p = Path(tmp)
             (p / 'check.rs').write_text(code)
-            priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
-            subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings', str(p / 'check.rs'), '-o', str(p / 'check')], check=True)
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings', str(p / 'check.rs'), '-o', str(p / 'check')], check=True)
             subprocess.run([str(p / 'check')], check=True)
 
 if __name__ == '__main__':

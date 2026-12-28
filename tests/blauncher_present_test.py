@@ -7,7 +7,6 @@ from pathlib import Path
 import os
 import re
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -103,8 +102,7 @@ fn main() {{
     }}
 }}
 ''')
-            priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
-            subprocess.run(priority + ['cargo', 'run', '--offline', '--quiet', '--manifest-path',
+            subprocess.run(['cargo', 'run', '--offline', '--quiet', '--manifest-path',
                            str(path / 'app/Cargo.toml'), '--bin', 'check'], check=True,
                            env=dict(os.environ, CARGO_BUILD_JOBS='4', RUSTFLAGS='-Dwarnings'))
 

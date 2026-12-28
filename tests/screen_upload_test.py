@@ -2,7 +2,6 @@
 import os
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 ROOT = Path(__file__).resolve().parents[1]
@@ -82,13 +81,12 @@ pub mod crypto { #[path="SHA"] pub mod sha256; }
                                ('QUEUE','libs/libbreenix/src/suite_screen_upload.rs')]:
                 code = code.replace('"'+key+'"', '"'+str(ROOT/value)+'"')
             (path/'test.rs').write_text(code)
-            priority = ['taskpolicy','-b'] if sys.platform == 'darwin' else []
             commands = [
                 ['rustc','--edition=2021','--crate-name','libpixcheck','--crate-type=rlib',str(ROOT/'libs/libpixcheck/src/lib.rs'),'-o',str(path/'liblibpixcheck.rlib')],
                 ['rustc','--edition=2021','--crate-name','screen_capture','--crate-type=rlib',str(ROOT/'libs/screen-capture/src/lib.rs'),'--extern','libpixcheck='+str(path/'liblibpixcheck.rlib'),'-L',str(path),'-o',str(path/'libscreen_capture.rlib')],
                 ['rustc','--edition=2021','--test','-Dwarnings',str(path/'test.rs'),'--extern','libpixcheck='+str(path/'liblibpixcheck.rlib'),'--extern','screen_capture='+str(path/'libscreen_capture.rlib'),'-L',str(path),'-o',str(path/'test')]]
             for cmd in commands:
-                result = subprocess.run(priority+cmd,capture_output=True,text=True)
+                result = subprocess.run(cmd,capture_output=True,text=True)
                 self.assertEqual(result.returncode,0,result.stdout+result.stderr)
             result = subprocess.run([str(path/'test')],capture_output=True,text=True,env=dict(os.environ,QUEUE_DIR=tmp))
             self.assertEqual(result.returncode,0,result.stdout+result.stderr)

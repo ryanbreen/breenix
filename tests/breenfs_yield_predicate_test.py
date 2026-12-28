@@ -27,7 +27,7 @@ def run_rust(source):
         path = Path(tmp) / 'check.rs'
         path.write_text(source)
         binary = path.with_suffix('')
-        subprocess.run(['taskpolicy', '-b', 'rustc', '--edition=2021', '-Dwarnings',
+        subprocess.run(['rustc', '--edition=2021', '-Dwarnings',
                         str(path), '-o', str(binary)], check=True, timeout=30)
         subprocess.run([str(binary)], check=True, timeout=10)
 

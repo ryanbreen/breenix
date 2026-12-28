@@ -48,7 +48,7 @@ class CxxRuntimeTest(unittest.TestCase):
                 providers = [lib / name for name in
                              ('libc++.a', 'libc++abi.a', 'libc.a', 'compiler_builtins.rlib')]
                 subprocess.run(
-                    ['taskpolicy', '-b', lld, '-flavor', 'gnu', '-static', '--gc-sections',
+                    [lld, '-flavor', 'gnu', '-static', '--gc-sections',
                      '--eh-frame-hdr', '--fatal-warnings', '-T', ROOT / 'userspace/programs/linker-hosted.ld',
                      '-o', elf, obj, '--start-group', *providers, '--end-group'],
                     check=True, timeout=10,
@@ -285,7 +285,7 @@ class CxxRuntimeTest(unittest.TestCase):
                     text=True, check=True, timeout=10,
                 )
                 subprocess.run(
-                    ['taskpolicy', '-b', lld, '-flavor', 'gnu', '-static', '--gc-sections',
+                    [lld, '-flavor', 'gnu', '-static', '--gc-sections',
                      '--eh-frame-hdr', '--fatal-warnings', '-T', ROOT / 'userspace/programs/linker-hosted.ld',
                      '-o', elf, obj, '--start-group', *providers, '--end-group'],
                     check=True, timeout=10,

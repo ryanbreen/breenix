@@ -1,7 +1,6 @@
 """Exercise the native console ribbon's paint and dropped-stage control."""
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -52,6 +51,6 @@ fn main(){
 with tempfile.TemporaryDirectory() as tmp:
     path = Path(tmp)
     (path / 'test.rs').write_text(source)
-    command = (['taskpolicy', '-b'] if sys.platform == 'darwin' else []) + ['rustc', '--edition=2021', '-Dwarnings', str(path / 'test.rs'), '-o', str(path / 'test')]
+    command = ['rustc', '--edition=2021', '-Dwarnings', str(path / 'test.rs'), '-o', str(path / 'test')]
     subprocess.run(command, check=True)
     subprocess.run([str(path / 'test')], check=True)

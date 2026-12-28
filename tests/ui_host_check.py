@@ -32,8 +32,6 @@ def run(*targets, test_args=()):
         command.extend(("--test", target))
     command.extend(test_args)
     command.extend(sys.argv[1:])
-    if sys.platform == "darwin":
-        command = ["taskpolicy", "-b", *command]
     flags = (os.environ.get("RUSTFLAGS", "") + " -Dwarnings").strip()
     return subprocess.run(command, cwd=ROOT, env=dict(os.environ, RUSTFLAGS=flags)).returncode
 
@@ -46,8 +44,6 @@ def _library_artifacts():
     if PROTECTED:
         _, target = fixture_platform()
         command.extend(["--target", target, "--config", f'target.{target}.linker="rust-lld"'])
-    if sys.platform == "darwin":
-        command = ["taskpolicy", "-b", *command]
     flags = (os.environ.get("RUSTFLAGS", "") + " -Dwarnings").strip()
     result = subprocess.run(command, cwd=ROOT, env=dict(os.environ, RUSTFLAGS=flags),
                             capture_output=True, text=True)

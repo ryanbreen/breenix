@@ -1,7 +1,6 @@
 """Run reset, native restoration and stage takeover with independent mode state."""
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -93,14 +92,13 @@ fn catalogue(c:&mut Core){
  assert_eq!(with_core(|c|c.display.mode),Some(display::KERNEL_MODE as u32));
 }
 '''.replace('TAKE_DISPLAY', item(stage, 'pub(super) fn take_display()'))
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
             (path / 'reset.rs').write_text(fixture)
-            subprocess.run(priority + ['rustc', '--edition=2021', '--crate-name', 'gpu_abi',
+            subprocess.run(['rustc', '--edition=2021', '--crate-name', 'gpu_abi',
                 '--crate-type', 'rlib', str(ROOT / 'libs/gpu-abi/src/lib.rs'),
                 '-o', str(path / 'libgpu_abi.rlib')], check=True)
-            subprocess.run(priority + ['rustc', '--edition=2021', '--test', '-Dwarnings',
+            subprocess.run(['rustc', '--edition=2021', '--test', '-Dwarnings',
                 '--extern', f'gpu_abi={path / "libgpu_abi.rlib"}', str(path / 'reset.rs'),
                 '-o', str(path / 'reset')], check=True)
             subprocess.run([str(path / 'reset'), '--exact', 'reset_then_restore_then_stage_takeover',

@@ -61,12 +61,11 @@ fn main(){
  }
 }
 '''.replace('"CAPS"', '"' + str(ROOT / "kernel/src/gpu/gk208/caps.rs") + '"').replace("// METHOD", method)
-        priority = ["taskpolicy", "-b"] if sys.platform == "darwin" else []
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
             (path / "reprobe.rs").write_text(source)
-            subprocess.run(priority + ["rustc", "--edition=2021", "--crate-name", "gpu_abi", "--crate-type", "rlib", str(ROOT / "libs/gpu-abi/src/lib.rs"), "-o", str(path / "libgpu_abi.rlib")], check=True)
-            subprocess.run(priority + ["rustc", "--edition=2021", "-Dwarnings", "--extern", f"gpu_abi={path / 'libgpu_abi.rlib'}", str(path / "reprobe.rs"), "-o", str(path / "reprobe")], check=True)
+            subprocess.run(["rustc", "--edition=2021", "--crate-name", "gpu_abi", "--crate-type", "rlib", str(ROOT / "libs/gpu-abi/src/lib.rs"), "-o", str(path / "libgpu_abi.rlib")], check=True)
+            subprocess.run(["rustc", "--edition=2021", "-Dwarnings", "--extern", f"gpu_abi={path / 'libgpu_abi.rlib'}", str(path / "reprobe.rs"), "-o", str(path / "reprobe")], check=True)
             subprocess.run([str(path / "reprobe")], check=True)
 
 if __name__ == "__main__": unittest.main()

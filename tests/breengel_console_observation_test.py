@@ -3,7 +3,6 @@ from pathlib import Path
 import json
 import os
 import subprocess
-import sys
 import tempfile
 import unittest
 from gt710_display_restore_test import fixture_source
@@ -22,14 +21,13 @@ class ConsoleObservation(unittest.TestCase):
         self.assertRegex(ribbon, r'let result\s*=\s*console_screen\(\)')
         self.assertRegex(kernel, r'let shown\s*=\s*console_screen\(\)')
         code = f'\ninclude!({json.dumps(str(ROOT / "tests/fixtures/breengel_console_observation.rs"))});\n'
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
             (path / 'case.rs').write_text(fixture_source() + code)
-            subprocess.run(priority + ['rustc', '--edition=2021', '--crate-name', 'gpu_abi',
+            subprocess.run(['rustc', '--edition=2021', '--crate-name', 'gpu_abi',
                 '--crate-type', 'rlib', str(ROOT / 'libs/gpu-abi/src/lib.rs'),
                 '-o', str(path / 'libgpu_abi.rlib')], check=True)
-            subprocess.run(priority + ['rustc', '--edition=2021', '--test', '-Dwarnings',
+            subprocess.run(['rustc', '--edition=2021', '--test', '-Dwarnings',
                 '--extern', f'gpu_abi={path / "libgpu_abi.rlib"}', str(path / 'case.rs'),
                 '-o', str(path / 'case')], check=True, env=dict(os.environ, BREENIX_SOURCE=str(ROOT)))
             subprocess.run([str(path / 'case'), 'kernel_screen_readback_', '--nocapture'], check=True)

@@ -192,7 +192,7 @@ class SequenceRoles(unittest.TestCase):
         with tempfile.TemporaryDirectory() as scratch:
             source, binary = Path(scratch) / 'watchdog.rs', Path(scratch) / 'watchdog'
             source.write_text(STUBS + sequence + '\n' + sweep_ms + checks)
-            subprocess.run(['taskpolicy', '-b', 'rustc', '--edition=2021', '-Dwarnings', '--test',
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings', '--test',
                             str(source), '-o', str(binary)], check=True)
             result = subprocess.run([str(binary)], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -236,7 +236,7 @@ fn mount_fixture() -> Result<PathBuf, String> {
         with tempfile.TemporaryDirectory() as scratch:
             source, binary = Path(scratch) / 'd1.rs', Path(scratch) / 'd1'
             source.write_text(harness + callback + '\n' + main)
-            subprocess.run(['taskpolicy', '-b', 'rustc', '--edition=2021', '-Dwarnings',
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings',
                             str(source), '-o', str(binary)], check=True)
             result = subprocess.run([str(binary)], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -347,7 +347,7 @@ finalize();
         with tempfile.TemporaryDirectory() as scratch:
             path, binary = Path(scratch) / 'table.rs', Path(scratch) / 'table'
             path.write_text(STUBS + source + checks)
-            subprocess.run(['taskpolicy', '-b', 'rustc', '--edition=2021', '-Dwarnings', '--test', str(path), '-o', str(binary)], check=True)
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings', '--test', str(path), '-o', str(binary)], check=True)
             import os
             result = subprocess.run([str(binary), '--exact', 'harness::sequence::desktop_table_lifetime'], env=dict(os.environ, TEST_SEQUENCE_DIR=scratch), capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -372,7 +372,7 @@ fn main() { harness::sequence::owner_handoff(); }
         with tempfile.TemporaryDirectory() as scratch:
             path, binary = Path(scratch) / 'owner.rs', Path(scratch) / 'owner'
             path.write_text(STUBS + source + checks)
-            subprocess.run(['taskpolicy', '-b', 'rustc', '--edition=2021', '-Dwarnings', str(path), '-o', str(binary)], check=True)
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings', str(path), '-o', str(binary)], check=True)
             import os
             env = dict(os.environ, TEST_SEQUENCE_DIR=scratch)
             env.pop('TEST_HOSTKEYS', None)

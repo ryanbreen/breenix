@@ -2,7 +2,6 @@
 from pathlib import Path
 import re
 import subprocess
-import sys
 import tempfile
 import unittest
 from screen_evidence_test import function
@@ -40,8 +39,7 @@ ENTRY
 '''.replace('CONSTANTS',constants).replace('POLICY',policy).replace('ENTRY',entry)
         with tempfile.TemporaryDirectory() as tmp:
             path=Path(tmp);(path/'test.rs').write_text(code)
-            priority=['taskpolicy','-b'] if sys.platform=='darwin' else []
-            subprocess.run(priority+['rustc','--edition=2021','-Dwarnings','--test',str(path/'test.rs'),'-o',str(path/'test')],check=True)
+            subprocess.run(['rustc','--edition=2021','-Dwarnings','--test',str(path/'test.rs'),'-o',str(path/'test')],check=True)
             subprocess.run([str(path/'test')],check=True)
 
 if __name__=='__main__':unittest.main()

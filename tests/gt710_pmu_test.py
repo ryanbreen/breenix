@@ -3,14 +3,13 @@ from pathlib import Path
 import hashlib
 import json
 import subprocess
-import sys
 import tempfile
 import unittest
 ROOT=Path(__file__).resolve().parents[1]
 class Pmu(unittest.TestCase):
     def test_init_sequence(self):
         with tempfile.TemporaryDirectory() as tmp:
-            cmd=(['taskpolicy','-b'] if sys.platform=='darwin' else [])+['rustc','--edition=2021','-Dwarnings','--test',str(ROOT/'tests/gt710_pmu_test.rs'),'-o',tmp+'/pmu']
+            cmd=['rustc','--edition=2021','-Dwarnings','--test',str(ROOT/'tests/gt710_pmu_test.rs'),'-o',tmp+'/pmu']
             subprocess.run(cmd,check=True)
             subprocess.run([tmp+'/pmu'],check=True)
     def test_pinned_firmware(self):

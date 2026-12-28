@@ -92,7 +92,7 @@ fn launch_decision() {
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
             (path / 'launch.rs').write_text(harness)
-            subprocess.run(['taskpolicy', '-b', 'rustc', '--edition=2021', '-Dwarnings', '--test',
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings', '--test',
                             str(path / 'launch.rs'), '-o', str(path / 'launch')], check=True)
             subprocess.run([str(path / 'launch')], check=True)
 
@@ -332,7 +332,7 @@ fn stalled_shares_still_launches_other_cases() {
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
             (path / 'lifecycle.rs').write_text(harness)
-            subprocess.run(['taskpolicy', '-b', 'rustc', '--edition=2021', '-Dwarnings', '--test',
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings', '--test',
                             str(path / 'lifecycle.rs'), '-o', str(path / 'lifecycle')], check=True)
             subprocess.run([str(path / 'lifecycle'), '--test-threads=1'], check=True)
 

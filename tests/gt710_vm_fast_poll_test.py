@@ -1,7 +1,6 @@
 """Short VM invalidation acknowledgements should precede coarse backoff."""
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -32,10 +31,9 @@ fn main(){for free_after in [1,2,5,12]{for ack_after in [1,2,5,12]{
  assert_eq!(io.writes,[(0x70000,1),(0x100cb8,0x123450),(0x100cbc,0x80000001)]);
 }}}
 '''.replace('ROOT',str(ROOT))
-        priority=['taskpolicy','-b']if sys.platform=='darwin'else[]
         with tempfile.TemporaryDirectory(prefix='gt710-vm-fast-')as directory:
             p=Path(directory);(p/'check.rs').write_text(source)
-            subprocess.run(priority+['rustc','--edition=2021','-Dwarnings',str(p/'check.rs'),'-o',str(p/'check')],check=True)
+            subprocess.run(['rustc','--edition=2021','-Dwarnings',str(p/'check.rs'),'-o',str(p/'check')],check=True)
             subprocess.run([str(p/'check')],check=True)
 
 

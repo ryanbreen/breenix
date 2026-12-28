@@ -95,7 +95,7 @@ fn failed_compositor_opens_login_scope() {
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
             (path / 'fallback.rs').write_text(harness)
-            subprocess.run(['taskpolicy', '-b', 'rustc', '--edition=2021', '-Dwarnings',
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings',
                             '--test', str(path / 'fallback.rs'), '-o', str(path / 'fallback')], check=True)
             subprocess.run([str(path / 'fallback'), '--test-threads=1'], check=True)
             child_harness = harness.split('#[test]')[0].replace(
@@ -129,7 +129,7 @@ fn main() {
 }
 '''
             (path / 'child.rs').write_text(child_harness)
-            subprocess.run(['taskpolicy', '-b', 'rustc', '--edition=2021', '-Dwarnings',
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings',
                             str(path / 'child.rs'), '-o', str(path / 'child')], check=True)
             child = subprocess.run([str(path / 'child')], capture_output=True, text=True)
             self.assertEqual(child.returncode, 1, child.stdout)

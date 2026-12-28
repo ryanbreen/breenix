@@ -46,13 +46,12 @@ fn main(){
  }
 }
 '''.replace('// HELPERS',helpers).replace('// PREFIX',prefix)
-        priority=['taskpolicy','-b'] if sys.platform=='darwin' else []
         with tempfile.TemporaryDirectory() as tmp:
             p=Path(tmp);(p/'view.rs').write_text(harness)
             abi = p/'libgpu_abi.rlib'
-            subprocess.run(priority+['rustc','--edition=2021','-Dwarnings','--crate-name','gpu_abi',
+            subprocess.run(['rustc','--edition=2021','-Dwarnings','--crate-name','gpu_abi',
                 '--crate-type','rlib',str(ROOT/'libs/gpu-abi/src/lib.rs'),'-o',str(abi)],check=True)
-            subprocess.run(priority+['rustc','--edition=2021','-Adead_code','-Dwarnings',
+            subprocess.run(['rustc','--edition=2021','-Adead_code','-Dwarnings',
                 '--extern',f'gpu_abi={abi}',str(p/'view.rs'),'-o',str(p/'view')],check=True)
             subprocess.run([str(p/'view')],check=True)
 if __name__=='__main__': unittest.main()

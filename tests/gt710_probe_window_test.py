@@ -109,8 +109,7 @@ fn run(corrupt: bool, fail: bool) -> Result<(), &'static str> {
             path = evidence / 'probe-window.rs'
             binary = evidence / 'probe-window'
             path.write_text(fixture)
-            priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
-            subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings', '--test', str(path), '-o', str(binary)], check=True)
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings', '--test', str(path), '-o', str(binary)], check=True)
             subprocess.run([str(binary)], check=True)
 
 

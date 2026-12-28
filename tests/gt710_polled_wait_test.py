@@ -34,10 +34,9 @@ fn main(){for reaper in [0,1]{for backend in [4,5,abi::backend::GK208]{
  assert_eq!(c.events,if refilled{vec!["reap","watchdog","flush"]}else{vec!["reap","watchdog"]});
 }}}
 '''.replace('POLL',source)
-  priority=['taskpolicy','-b'] if sys.platform=='darwin' else []
   with tempfile.TemporaryDirectory() as tmp:
    p=Path(tmp);(p/'poll.rs').write_text(fixture)
-   subprocess.run(priority+['rustc','--edition=2021','-Dwarnings',str(p/'poll.rs'),'-o',str(p/'poll')],check=True)
+   subprocess.run(['rustc','--edition=2021','-Dwarnings',str(p/'poll.rs'),'-o',str(p/'poll')],check=True)
    subprocess.run([str(p/'poll')],check=True)
 
  def test_native_waits_poll_without_a_quarter_second_sleep(self):
@@ -124,9 +123,8 @@ fn main(){
  assert_eq!(SENT.load(Ordering::Acquire),0);assert_eq!(WAKES.load(Ordering::Acquire),0);
 }
 '''.replace('// DEADLINE',deadline).replace('// COMPLETION_TIMING', f'#[path = "{ROOT / "kernel/src/gpu/completion_timing.rs"}"] mod completion_timing;').replace('// WAIT',wait).replace('// NATIVE_PAUSE',item((ROOT/'kernel/src/gpu/arch.rs').read_text(),'pub(super) fn poll_pause('))
-  priority=['taskpolicy','-b'] if sys.platform=='darwin' else []
   with tempfile.TemporaryDirectory() as tmp:
    p=Path(tmp);(p/'wait.rs').write_text(fixture)
-   subprocess.run(priority+['rustc','--edition=2021','-Dwarnings',str(p/'wait.rs'),'-o',str(p/'wait')],check=True)
+   subprocess.run(['rustc','--edition=2021','-Dwarnings',str(p/'wait.rs'),'-o',str(p/'wait')],check=True)
    subprocess.run([str(p/'wait')],check=True)
 if __name__=='__main__':unittest.main()

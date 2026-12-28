@@ -49,9 +49,8 @@ fn main(){
  test_control::POINT.disarm();
 }
 '''.replace('"POINT"', '"' + str(ROOT / 'kernel/src/test_control/point.rs') + '"').replace('// HELPER', helper)
-        priority=['taskpolicy','-b'] if sys.platform=='darwin' else []
         with tempfile.TemporaryDirectory() as tmp:
             p=Path(tmp);(p/'prepare.rs').write_text(source)
-            subprocess.run(priority+['rustc','--edition=2021','-Dwarnings',str(p/'prepare.rs'),'-o',str(p/'prepare')],check=True)
+            subprocess.run(['rustc','--edition=2021','-Dwarnings',str(p/'prepare.rs'),'-o',str(p/'prepare')],check=True)
             subprocess.run([str(p/'prepare')],check=True)
 if __name__=='__main__':unittest.main()

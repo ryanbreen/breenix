@@ -9,7 +9,6 @@ import importlib.util
 import json
 import re
 import subprocess
-import sys
 import tempfile
 
 from fixtures.libtest_evidence import run_with_evidence
@@ -300,7 +299,7 @@ with tempfile.TemporaryDirectory(prefix="breenix-sigkill-ticks-") as tmp:
     test = Path(tmp) / "tests.rs"
     test.write_text(harness + constants + "\n" + slot + assertion)
     binary = Path(tmp) / "tests"
-    subprocess.run((["taskpolicy", "-b"] if sys.platform == "darwin" else []) + [
+    subprocess.run([
         "rustc", "--edition=2021", "--test", "-Dwarnings", "--cfg", 'feature="testing"',
         str(test), "-o", str(binary)], cwd=ROOT, check=True)
     subprocess.run([str(binary), "--test-threads=1"], check=True)

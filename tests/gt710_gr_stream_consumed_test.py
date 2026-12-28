@@ -1,7 +1,6 @@
 """Exercise the production GR consumption predicate and cold wait on host IO."""
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -130,8 +129,7 @@ fn saved_channel_progress_and_reference() {
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
             (path / 'stream.rs').write_text(fixture)
-            priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
-            subprocess.run(priority + ['rustc', '--edition=2021', '--test', '-Dwarnings',
+            subprocess.run(['rustc', '--edition=2021', '--test', '-Dwarnings',
                                       str(path / 'stream.rs'), '-o', str(path / 'stream')], check=True, cwd=ROOT)
             subprocess.run([str(path / 'stream')], check=True)
 

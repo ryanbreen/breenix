@@ -2,7 +2,6 @@
 from pathlib import Path
 import re
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -80,11 +79,10 @@ fn stage_faults_are_gated_targeted_and_one_shot() {
 }
 '''.replace('CONSTANT', constant).replace('ROOT/kernel', str(ROOT / 'kernel'))
         fixture = fixture.replace('PRODUCTION_ARM', body)
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory(prefix='x86-stage-control-') as directory:
             path = Path(directory)
             (path / 'test.rs').write_text(fixture)
-            subprocess.run(priority + ['rustc', '--edition=2021', '--test', '-Dwarnings',
+            subprocess.run(['rustc', '--edition=2021', '--test', '-Dwarnings',
                                        str(path / 'test.rs'), '-o', str(path / 'test')], check=True)
             subprocess.run([str(path / 'test')], check=True, timeout=10)
 

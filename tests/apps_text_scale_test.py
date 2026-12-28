@@ -8,7 +8,6 @@ from pathlib import Path
 import os
 import re
 import subprocess
-import sys
 import tempfile
 import unittest
 from gt710_gr_live_unwind_test import item
@@ -30,13 +29,12 @@ class AppsTextScale(unittest.TestCase):
         cls.tmp = tempfile.TemporaryDirectory(prefix='apps-text-scale-')
         cls.addClassCleanup(cls.tmp.cleanup)
         cls.path = Path(cls.tmp.name)
-        cls.priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         cls.compile(['--crate-name=libfont', '--crate-type=rlib', str(ROOT / 'libs/libfont/src/lib.rs'),
                      '-o', str(cls.path / 'libfont.rlib')])
 
     @classmethod
     def compile(cls, args):
-        subprocess.run(cls.priority + ['rustc', '--edition=2021', '-Dwarnings', *args], check=True)
+        subprocess.run(['rustc', '--edition=2021', '-Dwarnings', *args], check=True)
 
     def check_app(self, app, projection, size='600 * scale as i32, 540 * scale as i32'):
         app_source = source(f'userspace/programs/src/{app}.rs')

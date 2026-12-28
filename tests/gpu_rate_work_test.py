@@ -2,7 +2,6 @@
 from pathlib import Path
 import re
 import subprocess
-import sys
 import tempfile
 import unittest
 from gt710_gr_live_unwind_test import item
@@ -19,14 +18,13 @@ class RateWork(unittest.TestCase):
         code = code.replace('// CONSTANTS', constants).replace('// PRESENT', helpers)
         for name in ['colour', 'rate_met', 'clear_rate_2560', 'present_rate_2560']:
             code += '\n' + item(source, ('pub fn ' if name.endswith('2560') else 'fn ') + name + '(')
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp)
             (p / 'check.rs').write_text(code)
             lib = p / 'libgpu_abi.rlib'
-            subprocess.run(priority + ['rustc', '--edition=2021', '--crate-name', 'gpu_abi', '--crate-type', 'rlib',
+            subprocess.run(['rustc', '--edition=2021', '--crate-name', 'gpu_abi', '--crate-type', 'rlib',
                             str(ROOT / 'libs/gpu-abi/src/lib.rs'), '-o', str(lib)], check=True)
-            subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings', str(p / 'check.rs'),
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings', str(p / 'check.rs'),
                             '--extern', f'gpu_abi={lib}', '-o', str(p / 'check')], check=True)
             for case in ['clear', 'present']:
                 with self.subTest(case=case):

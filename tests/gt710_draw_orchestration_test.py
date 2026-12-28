@@ -38,8 +38,7 @@ class DrawOrchestration(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
             (path / 'draw.rs').write_text(fixture)
-            priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
-            subprocess.run(priority + ['rustc', '--edition=2021', '--test', '-Dwarnings', str(path / 'draw.rs'), '-o', str(path / 'draw')], check=True, cwd=ROOT)
+            subprocess.run(['rustc', '--edition=2021', '--test', '-Dwarnings', str(path / 'draw.rs'), '-o', str(path / 'draw')], check=True, cwd=ROOT)
             result = run_with_evidence(path / 'draw', check=True)
             print('\n'.join(line for line in result.stdout.splitlines() if not line.startswith('GT710_DRAW_IMAGE ')))
             rows = [line for line in result.stdout.splitlines() if line.startswith('GT710_DRAW_IMAGE ')]

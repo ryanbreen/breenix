@@ -1,7 +1,6 @@
 """Run recovery's pause and prepared-wait helper with a counted PREEMPT model."""
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -152,8 +151,7 @@ fn main() {
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
             (path / "pause.rs").write_text(harness)
-            priority = ["taskpolicy", "-b"] if sys.platform == "darwin" else []
-            subprocess.run(priority + ["rustc", "--edition=2021", "-Dwarnings", str(path / "pause.rs"), "-o", str(path / "pause")], check=True, cwd=ROOT)
+            subprocess.run(["rustc", "--edition=2021", "-Dwarnings", str(path / "pause.rs"), "-o", str(path / "pause")], check=True, cwd=ROOT)
             subprocess.run([str(path / "pause")], check=True)
 
 

@@ -52,8 +52,7 @@ class Present(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
             (path / 'present.rs').write_text(fixture)
-            priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
-            subprocess.run(priority + ['rustc', '--edition=2021', '--test', '-Dwarnings', str(path / 'present.rs'), '-o', str(path / 'present')], check=True, cwd=ROOT)
+            subprocess.run(['rustc', '--edition=2021', '--test', '-Dwarnings', str(path / 'present.rs'), '-o', str(path / 'present')], check=True, cwd=ROOT)
             result = subprocess.run([str(path / 'present'), '--nocapture'], check=True, capture_output=True, text=True)
             print(result.stdout)
 

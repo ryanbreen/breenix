@@ -29,8 +29,7 @@ class ContextsOrchestration(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
             (path / 'submission.rs').write_text(fixture)
-            priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
-            subprocess.run(priority + ['rustc', '--edition=2021', '--test', '-Dwarnings',
+            subprocess.run(['rustc', '--edition=2021', '--test', '-Dwarnings',
                                       str(path / 'submission.rs'), '-o', str(path / 'submission')], check=True)
             subprocess.run([str(path / 'submission'), '--nocapture'], check=True)
 
@@ -54,8 +53,7 @@ class ContextsOrchestration(unittest.TestCase):
             for variant, data in [('v1', triangle(V1)), ('v2', triangle(V2))]:
                 (path / (variant + '.bin')).write_bytes(data)
             (path / 'contexts.rs').write_text(fixture)
-            priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
-            subprocess.run(priority + ['rustc', '--edition=2021', '--test', '-Dwarnings',
+            subprocess.run(['rustc', '--edition=2021', '--test', '-Dwarnings',
                                       str(path / 'contexts.rs'), '-o', str(path / 'contexts')], check=True)
             result = run_with_evidence(path / 'contexts', 'context_')
             if result.returncode:

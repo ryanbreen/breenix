@@ -1,7 +1,6 @@
 """A failed evidence transport must not satisfy a negative pixel comparison."""
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 from screen_evidence_test import function
@@ -35,8 +34,7 @@ impl Canvas { COMPARE }
             path = Path(directory)
             source = path / 'test.rs'
             source.write_text(fixture)
-            priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
-            subprocess.run(priority + ['rustc', '--edition=2021', '--test', '-Dwarnings', str(source), '-o', str(path / 'test')], check=True)
+            subprocess.run(['rustc', '--edition=2021', '--test', '-Dwarnings', str(source), '-o', str(path / 'test')], check=True)
             subprocess.run([str(path / 'test')], check=True)
 
 

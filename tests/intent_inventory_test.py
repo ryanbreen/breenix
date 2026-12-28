@@ -65,7 +65,7 @@ mod checks {
             src=Path(tmp)/'panel.rs'
             exe=Path(tmp)/'panel'
             src.write_text(harness)
-            subprocess.run(['taskpolicy','-b','rustc','--edition=2021','-Dwarnings',str(src),'-o',str(exe)],check=True,capture_output=True,text=True)
+            subprocess.run(['rustc','--edition=2021','-Dwarnings',str(src),'-o',str(exe)],check=True,capture_output=True,text=True)
             output=iter(subprocess.check_output([str(exe)],text=True).splitlines())
         for row,fixtures in panels:
             _,w,h=map(int,next(output).split())

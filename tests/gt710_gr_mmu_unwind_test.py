@@ -68,8 +68,7 @@ fn regs(instance:u32,fail:bool)->Registers{Registers{values:[(0x259c,1),(0x2800,
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
             (path / 'unwind.rs').write_text(harness)
-            priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
-            subprocess.run(priority + ['rustc', '--edition=2021', '--test', '-Dwarnings', str(path / 'unwind.rs'), '-o', str(path / 'unwind')], check=True)
+            subprocess.run(['rustc', '--edition=2021', '--test', '-Dwarnings', str(path / 'unwind.rs'), '-o', str(path / 'unwind')], check=True)
             subprocess.run([str(path / 'unwind')], check=True)
 
 

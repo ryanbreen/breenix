@@ -1,14 +1,12 @@
 """Count aperture transactions made by the production VM publisher."""
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 
 from gt710_gr_live_unwind_test import item
 
 ROOT = Path(__file__).resolve().parents[1]
-PRIORITY = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
 
 
 class VmBatch(unittest.TestCase):
@@ -101,7 +99,7 @@ mod gk208 {
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp)
             (p / 'check.rs').write_text(source)
-            subprocess.run(PRIORITY + ['rustc', '--edition=2021', '-Dwarnings', '--test',
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings', '--test',
                 str(p / 'check.rs'), '-o', str(p / 'check')], check=True)
             subprocess.run([str(p / 'check'), '--nocapture'], check=True)
 

@@ -52,7 +52,6 @@ fn main() {
  assert_eq!(tracing::providers::window::maximum(),0);
 }
 '''.replace('RESET', reset).replace('BODY', body)
-        prefix = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
             for arch in ['x86_64', 'aarch64']:
@@ -62,7 +61,7 @@ fn main() {
                         selected = selected.replace(f'target_arch = "{target}"',
                                                     'all()' if target == arch else 'any()')
                     (path / 'disarm.rs').write_text(selected)
-                    subprocess.run(prefix + ['rustc', '--edition=2021', '-Dwarnings',
+                    subprocess.run(['rustc', '--edition=2021', '-Dwarnings',
                                    str(path / 'disarm.rs'), '-o', str(path / 'disarm')], check=True)
                     subprocess.run([str(path / 'disarm')], check=True)
 

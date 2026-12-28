@@ -3,7 +3,6 @@
 from pathlib import Path
 import os
 import subprocess
-import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -124,8 +123,7 @@ with tempfile.TemporaryDirectory(prefix="arm64-boot-disks-") as temporary:
     path = Path(temporary)
     source, binary = path / "selection.rs", path / "selection"
     source.write_text(harness.replace("@FUNCTIONS@", functions))
-    priority = ["taskpolicy", "-b"] if sys.platform == "darwin" else []
-    subprocess.run(priority + [os.environ.get("RUSTC", "rustc"), "--edition=2021",
+    subprocess.run([os.environ.get("RUSTC", "rustc"), "--edition=2021",
                    "-Dwarnings", "--cfg", 'feature="host_arm64"', "--test",
                    str(source), "-o", str(binary)], check=True)
     subprocess.run([str(binary), "--nocapture"], check=True)

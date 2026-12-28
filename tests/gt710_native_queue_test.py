@@ -141,8 +141,7 @@ fn sample(r:&mut Registers)->Result<(u32,u64,bool),&'static str>{
         with tempfile.TemporaryDirectory() as directory:
             out = Path(directory)
             (out / 'queue.rs').write_text(harness)
-            priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
-            subprocess.run(priority + ['rustc', '--edition=2021', '--test', '-Dwarnings', str(out / 'queue.rs'), '-o', str(out / 'queue')], check=True)
+            subprocess.run(['rustc', '--edition=2021', '--test', '-Dwarnings', str(out / 'queue.rs'), '-o', str(out / 'queue')], check=True)
             subprocess.run([str(out / 'queue'), '--test-threads=1'], check=True)
 
 if __name__ == '__main__':
