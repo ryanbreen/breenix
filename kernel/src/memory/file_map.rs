@@ -2024,12 +2024,7 @@ fn report_refusals(reported: &mut Reported) {
                 super::kmem::AllocError::NoFrames { zone, order } => (zone as i64, order as i64),
                 _ => (-1, -1),
             };
-            let ctx = match ctx {
-                super::kmem::Ctx::Normal => "normal",
-                super::kmem::Ctx::NoReclaim => "noreclaim",
-                super::kmem::Ctx::Atomic => "atomic",
-            };
-            (cause.name(), zone, order, ctx, size)
+            (cause.name(), zone, order, ctx.name(), size)
         }
         None => ("none", -1, -1, "none", 0),
     };

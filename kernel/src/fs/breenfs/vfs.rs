@@ -5886,7 +5886,7 @@ impl core::fmt::Display for LastRefusal {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         #[cfg(all(any(target_os = "none", target_os = "breenix"), not(test)))]
         {
-            use crate::memory::kmem::{AllocError, Ctx};
+            use crate::memory::kmem::AllocError;
             if let Some((cause, ctx, size)) = crate::memory::kmem::last_failure() {
                 write!(f, "kmem_cause={}", cause.name())?;
                 match cause {
@@ -5894,8 +5894,7 @@ impl core::fmt::Display for LastRefusal {
                     AllocError::NoVa { window } => write!(f, " kmem_window={window}")?,
                     AllocError::Refused => {}
                 }
-                let ctx = match ctx { Ctx::Normal => "normal", Ctx::NoReclaim => "noreclaim", Ctx::Atomic => "atomic" };
-                return write!(f, " kmem_ctx={ctx} kmem_size={size}");
+                return write!(f, " kmem_ctx={} kmem_size={size}", ctx.name());
             }
         }
         write!(f, "kmem_cause=none")
