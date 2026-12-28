@@ -38,6 +38,8 @@ mod virtual_node {
     }
 }
 
+/// The name of a file on a disk, which no file here is.
+type HeldName = ();
 include!(concat!(env!("OUT_DIR"), "/path_file.rs"));
 
 #[test]
@@ -46,6 +48,7 @@ fn path_file_follows_size_changes_across_name_replacement() {
     virtual_node::NAME.set(original.clone());
     let held = PathFile::lookup("/dev/shm/x".into()).unwrap();
     assert_eq!(held.kind, S_IFREG);
+    assert!(held.name.is_none());
     assert_eq!(held.current_stat().unwrap().st_size, 5);
     virtual_node::NAME.set(Default::default());
     original.set(37);

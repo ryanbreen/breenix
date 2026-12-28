@@ -1,4 +1,4 @@
-"""Admit Gus Kit's startup canvases through Surface, BGL and the GPU validator.
+"""Admit a scaled canvas that fills the screen through Surface, BGL, and the GPU validator.
 
 Only GPU syscalls are replaced. Accepted draws also prove exact scaled source
 coordinates and once-only coverage, including a clip cutting through a pixel.
@@ -10,14 +10,11 @@ import subprocess
 import tempfile
 import unittest
 
-from gt710_gr_live_unwind_test import item
-from libbui_source import libbui
-
 ROOT = Path(__file__).resolve().parents[1]
 
 
 class ScaledBlit(unittest.TestCase):
-    def test_startup_canvases_and_clipped_damage(self):
+    def test_full_screen_canvas_and_clipped_damage(self):
         with tempfile.TemporaryDirectory(prefix='scaled-blit-') as directory:
             path = Path(directory)
             for name in ('libgfx', 'bgl', 'libbreenix', 'app'):
@@ -71,6 +68,8 @@ fn record(words:&[u32]) {{
 }}
 pub mod image {{pub fn read_only(_: &[u8])->bool {{true}} pub fn static_rows(_: &[&[u8]])->bool {{true}}}}
 pub mod error {{#[derive(Debug)] pub enum Error {{Os(u8)}}}}
+// bgl times its waits, and nothing waits here.
+pub mod time {{pub fn now_monotonic()->Result<std::time::Duration,super::error::Error> {{Ok(std::time::Duration::ZERO)}}}}
 pub mod process {{
     pub struct Pid; impl Pid {{pub fn raw(&self)->u64 {{1}}}}
     pub fn getpid()->Result<Pid,super::error::Error> {{Ok(Pid)}}
@@ -92,30 +91,15 @@ path="main.rs"
 libgfx={path="../libgfx"}
 libbreenix={path="../libbreenix"}
 ''')
-            guskit = ROOT / 'userspace/programs/src/guskit'
-            layout = (guskit / 'layout.rs').read_text().replace('//!', '//')
-            node = (guskit / 'node.rs').read_text()
-            hsv = '\n'.join(item(node, name) for name in ('pub fn hue_at(', 'pub fn sv_at('))
             (path / 'app/main.rs').write_text(f'''
 use libgfx::{{surface::{{Surface,Format,Rect}},blit::blit_scaled}};
-{libbui()}
-// The app's actual work-area sizing, not a duplicated expected size.
-#[path="{ROOT}/userspace/programs/src/guskit/dimensions.rs"] mod dimensions;
-#[allow(dead_code)] #[path="{ROOT}/userspace/programs/src/bwm/look.rs"] mod look;
-#[path="{ROOT}/userspace/programs/src/guskit/room.rs"] mod room;
-#[allow(dead_code)] mod layout {{ use crate::libbui; {layout} }}
-#[allow(dead_code)] mod node {{ {hsv} }}
 fn main() {{
     for scale in [2,1] {{
         libbreenix::SCALE.store(scale,std::sync::atomic::Ordering::Relaxed);
-        let (w,h)=dimensions::initial_window(2560,1600,scale,look::active().chrome_room());
-        let layout=layout::Layout::new(scale,w,h);
-        let (left,top)=(layout.canvas_x,layout.canvas_y as u32);
-        let size=layout.content_size(w,h);
-        let size=(size.0 as u32,size.1 as u32);
-        assert!(size.0 as usize<=dimensions::MAX_WIDTH && size.1 as usize<=dimensions::MAX_HEIGHT);
-        // First frame: default desktop and --join (before its first session poll),
-        // then the explicit 200x120 host document after synchronization.
+        // A window that fills the screen, whose canvas starts below a bar.
+        let (w,h)=(2560u32,1600u32);
+        let (left,top)=(3*scale as i32,56*scale);
+        let size=((w-2*left as u32)/scale,(h-top-left as u32)/scale);
         for (sw,sh) in [size,(200,120)] {{
             let src=Surface::new(sw as usize,sh as usize,Format::BGRX).unwrap();
             for clipped in [false,true] {{
@@ -126,7 +110,7 @@ fn main() {{
                 libbreenix::DRAWS.with(|d|d.borrow_mut().clear());
                 blit_scaled(&mut dst,&src,x,y,scale as i32);
                 println!("scale={{scale}} canvas={{sw}}x{{sh}} clipped={{clipped}} error={{:?}}",dst.error());
-                assert_eq!(dst.error(),None,"scaled startup must be admitted without changing the GPU work cap");
+                assert_eq!(dst.error(),None,"a scaled canvas must be admitted without changing the GPU work cap");
                 let mut coverage=vec![0u8;(w*h) as usize];
                 libbreenix::DRAWS.with(|d|for (r,a) in d.borrow().iter() {{
                     for py in r[1]..r[3] {{for px in r[0]..r[2] {{

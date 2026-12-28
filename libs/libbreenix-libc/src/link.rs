@@ -4,6 +4,9 @@
 use core::ffi::{c_char, c_int, c_ulonglong, c_void};
 use core::mem::size_of;
 use core::ptr;
+use core::sync::atomic::{AtomicU32, Ordering::{AcqRel, Acquire}};
+
+use crate::pthread;
 
 // ELF gABI, Program Header and Thread-Local Storage.
 const PT_TLS: u32 = 7;
@@ -35,6 +38,68 @@ pub(crate) struct DlPhdrInfo {
     pub dlpi_subs: c_ulonglong,
     pub dlpi_tls_modid: usize,
     pub dlpi_tls_data: *mut c_void,
+}
+
+/// The message for a program that asks a static executable for more objects.
+const STATIC: &core::ffi::CStr = c"this program is statically linked, and cannot load or search a shared object";
+
+/// Marks the threads whose last failure dlerror has not told yet. The key is made by the first
+/// failure, so that a program that opens nothing pays nothing for it.
+static UNTOLD: AtomicU32 = AtomicU32::new(NO_KEY);
+const NO_KEY: u32 = u32::MAX;
+
+/// Fail, with the message for dlerror.
+fn refuse() {
+    let mut key = UNTOLD.load(Acquire);
+    if key == NO_KEY {
+        // SAFETY: the key's place is a live local, and nothing else has a new key yet.
+        unsafe {
+            if pthread::pthread_key_create(&mut key, None) != 0 {
+                return;
+            }
+            if let Err(first) = UNTOLD.compare_exchange(NO_KEY, key, AcqRel, Acquire) {
+                pthread::pthread_key_delete(key);
+                key = first;
+            }
+        }
+    }
+    // SAFETY: the key is live, and its value is only compared with null.
+    unsafe { pthread::pthread_setspecific(key, STATIC.as_ptr().cast_mut().cast()) };
+}
+
+/// POSIX.1-2024 dlopen(). A program linked with this library has no dynamic
+/// linker and no table of its own symbols, so there is nothing to open, not
+/// even the program itself (a null name).
+#[cfg_attr(not(test), no_mangle)]
+pub(crate) extern "C" fn dlopen(_name: *const c_char, _mode: c_int) -> *mut c_void {
+    refuse();
+    ptr::null_mut()
+}
+
+#[cfg_attr(not(test), no_mangle)]
+pub(crate) extern "C" fn dlsym(_handle: *mut c_void, _name: *const c_char) -> *mut c_void {
+    refuse();
+    ptr::null_mut()
+}
+
+#[cfg_attr(not(test), no_mangle)]
+pub(crate) extern "C" fn dlclose(_handle: *mut c_void) -> c_int {
+    refuse();
+    -1
+}
+
+/// The thread's last failure, once.
+#[cfg_attr(not(test), no_mangle)]
+pub(crate) extern "C" fn dlerror() -> *mut c_char {
+    let key = UNTOLD.load(Acquire);
+    // SAFETY: a key other than NO_KEY is live, and a thread's value for it is null or STATIC.
+    unsafe {
+        if key == NO_KEY || pthread::pthread_getspecific(key).is_null() {
+            return ptr::null_mut();
+        }
+        pthread::pthread_setspecific(key, ptr::null_mut());
+    }
+    STATIC.as_ptr().cast_mut()
 }
 
 type Callback = unsafe extern "C" fn(*mut DlPhdrInfo, usize, *mut c_void) -> c_int;

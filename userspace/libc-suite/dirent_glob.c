@@ -1,5 +1,5 @@
 /*
- * libc suite, dirent-glob category: <dirent.h>, <glob.h> and <fnmatch.h>. Each case
+ * libc suite, dirent-glob category: <dirent.h>, <glob.h>, <fnmatch.h>, and <ftw.h>. Each case
  * builds its own tree in the scratch directory the suite runs it in. No case assumes
  * readdir's order.
  */
@@ -10,11 +10,14 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <fnmatch.h>
+#include <ftw.h>
 #include <glob.h>
 #include <locale.h>
+#include <pthread.h>
 #include <regex.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -402,6 +405,140 @@ static const char *fnmatch_casefold(void) {
     return PASS;
 }
 
+static int walk_flags, walk_seen[5];
+static const char *walk_wrong;
+
+static int walk_object(const char *path, const struct stat *st, int type, struct FTW *ftw) {
+    static const struct { const char *path; int type, base, level; } objects[] = {
+        { "t", FTW_D, 0, 0 }, { "t/d", FTW_D, 2, 1 }, { "t/d/f", FTW_F, 4, 2 }, { "t/link", FTW_SL, 2, 1 },
+        { "t/none", FTW_SL, 2, 1 },
+    };
+    struct stat here;
+    for (int i = 0; i < 5; i++) {
+        if (!h_streq(path, objects[i].path))
+            continue;
+        int want = objects[i].type;
+        if (want == FTW_D && walk_flags & FTW_DEPTH)
+            want = FTW_DP;
+        if (want == FTW_SL && !(walk_flags & FTW_PHYS))
+            want = FTW_SLN;
+        if (type != want || ftw->base != objects[i].base || ftw->level != objects[i].level)
+            walk_wrong = "nftw gave another type, base, or level for an object";
+        /* What a directory holds comes after it, and with FTW_DEPTH before it. */
+        if (i < 2 && walk_seen[i + 1] != !!(walk_flags & FTW_DEPTH))
+            walk_wrong = "nftw reported a directory and what it holds in the wrong order";
+        if (walk_flags & FTW_CHDIR && (lstat(path + ftw->base, &here) != 0 || here.st_ino != st->st_ino))
+            walk_wrong = "with FTW_CHDIR an object is not in the current directory";
+        walk_seen[i]++;
+        return 0;
+    }
+    walk_wrong = "nftw reported a path that is not in the tree";
+    return 0;
+}
+
+static int walk_objects;
+
+static int count_object(const char *path, const struct stat *st, int type, struct FTW *ftw) {
+    struct stat here;
+    if (walk_flags & FTW_CHDIR && (lstat(path + ftw->base, &here) != 0 || here.st_ino != st->st_ino))
+        walk_wrong = "with FTW_CHDIR and one descriptor an object is not in the current directory";
+    if (type == FTW_NS || type == FTW_DNR)
+        walk_wrong = "nftw could not read a directory";
+    walk_objects++;
+    return 0;
+}
+
+static void *walk_deep(void *unused) {
+    (void)unused;
+    return (void *)(long)nftw("deep", count_object, 1, FTW_PHYS | FTW_DEPTH);
+}
+
+/* A tree as deep as a path can be, on the smallest stack of a thread. */
+static const char *nftw_deep(void) {
+    enum { DEPTH = 500 };
+    char path[2 * DEPTH + 8] = "deep";
+    pthread_attr_t attr;
+    pthread_t thread;
+    void *result;
+    CHECK(mkdir(path, 0755) == 0, "mkdir failed");
+    for (int i = 0; i < DEPTH; i++) {
+        path[4 + 2 * i] = '/', path[5 + 2 * i] = 'd', path[6 + 2 * i] = 0;
+        CHECK(mkdir(path, 0755) == 0, "could not make the deep tree");
+    }
+    walk_flags = walk_objects = 0;
+    CHECK(pthread_attr_init(&attr) == 0 && pthread_attr_setstacksize(&attr, 65536) == 0
+              && pthread_create(&thread, &attr, walk_deep, NULL) == 0 && pthread_join(thread, &result) == 0,
+          "could not run a thread");
+    for (int i = DEPTH; i >= 0; i--) {
+        path[4 + 2 * i] = 0;
+        CHECK(rmdir(path) == 0, "could not remove the deep tree");
+    }
+    EXPECT_INT("nftw of a deep tree", (long)result, 0);
+    EXPECT_INT("objects in the deep tree", walk_objects, DEPTH + 1);
+    return walk_wrong ? fail_text(walk_wrong) : PASS;
+}
+
+/* A limit of one is kept where the program can open only one more, and may be a path from the root. */
+static const char *nftw_one_descriptor(void) {
+    char root[256];
+    struct rlimit limit;
+    int next = open(".", O_RDONLY);
+    CHECK(next >= 0 && getcwd(root, sizeof root - 2) != NULL, "could not open the current directory");
+    close(next);
+    for (int i = 0; ; i++)
+        if (root[i] == 0) {
+            root[i] = '/', root[i + 1] = 't', root[i + 2] = 0;
+            break;
+        }
+    CHECK(getrlimit(RLIMIT_NOFILE, &limit) == 0, "getrlimit failed");
+    limit.rlim_cur = next + 1;
+    CHECK(setrlimit(RLIMIT_NOFILE, &limit) == 0, "setrlimit failed");
+    for (int i = 0; i < 2; i++) {
+        walk_flags = FTW_PHYS | FTW_CHDIR, walk_objects = 0;
+        EXPECT_INT("nftw with FTW_CHDIR and one descriptor", nftw(i ? root : "t", count_object, 1, walk_flags), 0);
+        CHECK(walk_wrong == NULL, walk_wrong);
+        EXPECT_INT("objects in the tree", walk_objects, 5);
+        CHECK(access("t/d/f", F_OK) == 0, "nftw with one descriptor left another current directory");
+    }
+    return PASS;
+}
+
+static int stop_at_first(const char *path, const struct stat *st, int type) {
+    (void)path, (void)st;
+    return type == FTW_D ? 17 : 1;
+}
+
+static const char *nftw_tree(void) {
+    static const int flags[] = { FTW_PHYS, FTW_PHYS | FTW_DEPTH, FTW_PHYS | FTW_CHDIR,
+                                 FTW_PHYS | FTW_CHDIR | FTW_DEPTH };
+    CHECK(mkdir("t", 0755) == 0 && mkdir("t/d", 0755) == 0 && make("t/d/f") == 0 && symlink("../t", "t/link") == 0
+              && symlink("gone", "t/none") == 0, "could not build the tree");
+    for (int i = 0; i < 8; i++) {
+        walk_flags = flags[i % 4];
+        for (int k = 0; k < 5; k++)
+            walk_seen[k] = 0;
+        /* Limits of one directory and of two are less than the tree is deep. */
+        EXPECT_INT("nftw", nftw("t", walk_object, 1 + i / 4, walk_flags), 0);
+        CHECK(walk_wrong == NULL, walk_wrong);
+        for (int k = 0; k < 5; k++)
+            EXPECT_INT("times that nftw reported an object", walk_seen[k], 1);
+        CHECK(access("t/d/f", F_OK) == 0, "nftw left another current directory");
+    }
+    /* Without FTW_PHYS the link to the tree is followed, and its directory comes only once. */
+    walk_flags = 0;
+    for (int k = 0; k < 5; k++)
+        walk_seen[k] = 0;
+    EXPECT_INT("nftw that follows links", nftw("t", walk_object, 1, 0), 0);
+    CHECK(walk_wrong == NULL, walk_wrong);
+    EXPECT_INT("times that the link to nothing came", walk_seen[4], 1);
+    EXPECT_INT("times that the link to the tree came", walk_seen[3], 0);
+    EXPECT_INT("ftw whose function returns 17", ftw("t", stop_at_first, 1), 17);
+    errno = 0;
+    EXPECT_RET_ERRNO("nftw of a missing path", nftw("absent", walk_object, 1, 0), -1, ENOENT);
+    const char *failed = nftw_deep();
+    return failed ? failed : nftw_one_descriptor();
+}
+
 const struct libc_case libc_cases[] = {
     { "opendir-errors", opendir_errors },
     { "readdir-lists", readdir_lists },
@@ -426,5 +563,6 @@ const struct libc_case libc_cases[] = {
     { "fnmatch-escape", fnmatch_escape },
     { "fnmatch-brackets", fnmatch_brackets },
     { "fnmatch-casefold", fnmatch_casefold },
+    { "nftw-tree", nftw_tree },
     { 0, 0 },
 };

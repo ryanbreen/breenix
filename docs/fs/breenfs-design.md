@@ -243,7 +243,9 @@ otherwise the smallest range that fits. A node aims at the end of the mount's la
 goal, then the nearest range of at least 64 blocks after it, then before it, each within 16 ranges, then the smallest
 such range, then the smallest range that fits. That goal applies only to the mounted, exposed writer's
 publications. Recovery (below-R0 certification and its trials, and mount-time orphan reclaim) places each node in
-the smallest range that fits, so its placement depends only on the durable free index (DEV-271).
+the smallest range that fits, so its placement depends only on the durable free index (DEV-271). On a volume that no
+such schedule restores, the certification's second attempt places a node where it costs exactly one node unit now and
+once every PENDING run is FREE, so that a release still joins the runs beside it (#3576, step 6 of Recovery below).
 A node is always the first node of its range, so one commit's copies are written together and their space edits stay in the same SPACE leaves (DEV-264(3)). FREE is used before PENDING; only when nothing fits does the
 transaction's eligible PENDING become allocatable. Each count change to one REF in a transaction folds into one
 delayed reference head that settles as a single REF edit, and matching increments and releases edit nothing. A
@@ -312,6 +314,13 @@ otherwise. EIO from fsync leaves the outcome unknown, as POSIX permits. <!-- cla
    generation. If a usable checkpoint survives, recovery mounts it read-only before any slot repair or reclamation.
 5. A writable mount zeroes valid slots above *M*, writes *M*'s superblock to the slot of *M* in any ring where that
    copy is missing or invalid, and flushes, before its first commit. A read-only mount changes nothing on disk. <!-- claim-lint:ok: Normative recovery contract in docs/fs/breenfs-design.md section 2.5, authorized by E24 coordinator ruling line 217 for #3020. -->
+6. A volume with one root needs a small stock of free nodes to be changed safely, R0 (1 to 4 MiB at the usual tree
+   heights). Below it, recovery first looks for a schedule of cleanup commits that restores R0, without a write: each
+   promotes releases that the reuse rule allows, frees a batch of a deleted file, or reaps a node. The first attempt
+   takes releases in address order and accepts no step that lowers the stock. The second takes the releases
+   that add the most nodes first, and may spend free nodes on a step whose own releases return them later. A schedule
+   depends only on the durable cut, so a power cut between two of its commits leaves a volume that recovers again. With
+   no schedule the volume is mounted read-only, nothing is written to it, and the log says so (2.8). <!-- claim-lint:ok: tools/breenfs-host-tests/tests/recovery_space.rs a_volume_below_r0_keeps_the_run_a_release_joins and a_volume_below_r0_spends_free_that_a_deleted_file_repays cut the power on the way; src/recovery_step.rs single_root_below_floor_without_a_schedule_mounts_read_only. -->
 
 On a v1 volume, orphan reclaim, pending trims (TRIM items) and DEAD reaping resume without journal replay. Image writers write all eight slots, zeroing
 unused ones, so a stale superblock from an earlier image never wins. <!-- claim-lint:ok: Normative breenfs design requirement from docs/fs/breenfs-design.md section 2.5, not a measured result. -->
@@ -329,10 +338,10 @@ reaching zero becomes DEAD. The reaper takes one DEAD node per step, decrements 
 reaching zero become DEAD, extents PENDING), then makes it PENDING. Each commit is consistent mid-deletion, so
 deletion is O(1) to request and resumes after a crash. <!-- claim-lint:ok: Normative breenfs design requirement from docs/fs/breenfs-design.md section 2.6, not a measured result. -->
 
-A create, and the delete of the last snapshot, need a moment at which the volume is as it was last written out. When
-other programs have changed it again after each of three tries, the request holds their changes back until it is done,
+A create, the delete of the last snapshot, and the attach of a staging tree need a moment at which the volume is as it
+was last written out. When other programs have changed it again after each of three tries, the request holds their changes back until it is done,
 so it ends however busy they are. To them that is a slow write: no call is refused, only reads made meanwhile leave no
-access time. <!-- claim-lint:ok: tools/breenfs-host-tests/src/busy_snapshot.rs a_snapshot_request_ends_while_others_write. -->
+access time. <!-- claim-lint:ok: tools/breenfs-host-tests/src/busy_snapshot.rs a_snapshot_or_attach_request_ends_while_others_write. -->
 
 The snapshot wire interface uses `SNAPSHOT_CREATE`, `SNAPSHOT_DELETE` and `SNAPSHOT_STATUS` ioctls on a file in the target mount. Create requests name a root and set `READ_ONLY` for a snapshot or clear it for a writable clone; delete names the root to remove. Status reports the mounted root ID and flags, root count and remaining DEAD nodes. Mount data `root=NAME` selects a named root; absent mount data selects the default root. The `breenfs snapshot` command exposes create, clone, delete, status and wait; wait polls until no DEAD nodes remain.
 
@@ -371,6 +380,19 @@ outstanding reservations. `f_bavail` can remain positive after a write refuses b
 A refused write can succeed on retry once commits release quarantined blocks; the reserve is never granted to a write.
 Overwrites need new blocks and can return ENOSPC. A commit that runs out of space is a bug:
 the mount turns read-only and the harness fails. <!-- claim-lint:ok: Normative breenfs design requirement from docs/fs/breenfs-design.md section 2.8, not a measured result. -->
+
+**A volume that is almost full** still deletes files. On a volume with one root, an operation that frees space is
+settled on a private copy when its worst-case estimate does not fit, and it is admitted when the result keeps R0
+(2.5), the stock that the next writable mount needs. A file too fragmented to go in one commit is deleted in batches
+after its name is gone. An operation whose blocks all wait for later, such as the unlink of a file that is still open,
+has to keep a larger stock (R, 11 to 33 MiB at the usual tree heights), and returns ENOSPC with nothing changed below
+it: close the file, or delete other files first. <!-- claim-lint:ok: tools/breenfs-host-tests/src/recovery_step.rs single_root_between_the_floors_deletes_a_closed_file. -->
+
+A volume that mounts read-only for want of space (2.5, Recovery, step 6) can be read, and its log line says why.
+Nothing on it can be deleted, since even a delete needs free nodes to be safe. Copy its files to another volume, make
+the volume again, and copy them back; for the volume of the root filesystem, do it from another root. The kernel refuses
+a change of a volume with one root that would leave less than R0, so a volume gets there from an older kernel, or from
+an image that was written almost full.
 
 ### 2.9 Limits, features and versions
 

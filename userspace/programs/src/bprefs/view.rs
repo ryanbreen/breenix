@@ -117,6 +117,8 @@ impl Prefs {
     pub fn choose_pane(&mut self, pane: Pane) {
         if pane != self.app.pane {
             self.app.pane = pane;
+            // What another program changed since the last read, such as an account removed.
+            self.app.reload = true;
             self.panes.select(PANES.iter().position(|p| *p == pane));
             // Each pane starts at its top.
             self.form = Form::new(self.form.rect());

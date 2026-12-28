@@ -6,7 +6,7 @@ use breenfs_host_tests::{
     ops::{self, Files},
     recording::{Event, RecordingDevice, SECTOR_SIZE},
     recover,
-    recovery_service::{self, Action, Receipt},
+    recovery_service::{self, Action, Policy, Receipt},
     reserve::{Estimate, Stock},
 };
 use std::{
@@ -579,8 +579,8 @@ fn below_r0_best_fit_reopen_after_first_publication_keeps_the_certified_schedule
 /// against an R0 of 61) with its two FREE runs' sizes swapped, (24, 64) and
 /// (229, 179). Design 2.5's best fit spends the 64-block run and origin/main
 /// recovers the cut; a node goal at the SPACE root's end, block 208, spends
-/// block 229, the start of the run the 9-block release must join. The
-/// unswapped cut fails on origin/main too (#3576).
+/// block 229, the start of the run the 9-block release must join. Best fit
+/// fails on the unswapped cut, which `Policy::KeepJoins` recovers (#3576).
 #[test]
 fn below_r0_recovery_places_nodes_by_best_fit() {
     let kind = "fragmented-seed-mirror";
@@ -594,6 +594,101 @@ fn below_r0_recovery_places_nodes_by_best_fit() {
     // The full checker's RS1 test holds the mounted cut to R0 at its own tree
     // heights: recovery can leave a shorter SPACE tree with a lower R0.
     full_check(&disk, kind);
+}
+
+/// The writable mount of `image` cut after each superblock it writes, before
+/// each flush, and in the middle of the nodes: once with every write before
+/// the cut on the disk, and once with only the last one since the flush
+/// before it, as a reordering cache can leave them. Each cut must mount
+/// writable again. `RecordingDevice` refuses a write over a block
+/// that one of the two newest durable generations reaches.
+fn recovers_from_each_cut(image: &[u8], tag: &str) {
+    let disk = RecordingDevice::new(image.to_vec()).unwrap();
+    let start = recover::recover(&disk, false).unwrap();
+    recover::recover(&disk, true).unwrap();
+    full_check(&disk, tag);
+    let events = disk.events();
+    let (mut arrived, mut durable) = (image.to_vec(), image.to_vec());
+    let put = |image: &mut Vec<u8>, event: &Event| {
+        if let Event::Write { sector, bytes } = event {
+            let at = *sector as usize * SECTOR_SIZE;
+            image[at..at + SECTOR_SIZE].copy_from_slice(bytes);
+        }
+    };
+    let (mut blocks, mut cuts) = (0, 0);
+    for (n, event) in events.iter().enumerate() {
+        put(&mut arrived, event);
+        if matches!(event, Event::Flush) {
+            durable.copy_from_slice(&arrived);
+        }
+        let block = |event: Option<&Event>| match event {
+            Some(Event::Write { sector, .. }) => Some(sector / (BLOCK_SIZE / SECTOR_SIZE) as u64),
+            _ => None,
+        };
+        let next = events.get(n + 1);
+        let superblock = block(Some(event)).is_some_and(|block| block < 20 || block >= start.total_blocks - 4);
+        if block(Some(event)) == block(next) {
+            continue;
+        }
+        blocks += 1;
+        if !superblock && next != Some(&Event::Flush) && blocks % 32 != 0 {
+            continue;
+        }
+        let mut alone = durable.clone();
+        for event in events[..=n].iter().rev().take_while(|other| block(Some(other)) == block(Some(event))) {
+            put(&mut alone, event);
+        }
+        for (order, cut) in [("in order", arrived.clone()), ("alone", alone)] {
+            let reopened = RecordingDevice::new(cut).unwrap();
+            let again = recover::recover(&reopened, true)
+                .unwrap_or_else(|error| panic!("{tag}: write {n} {order}: {error:?}"));
+            assert!(again.generation >= start.generation);
+            // The full checker's RS1 test holds the mounted cut to R0. One
+            // process for each 8th cut keeps this test to seconds.
+            if cuts % 8 == 0 {
+                full_check(&reopened, &format!("{tag}-{n}"));
+            }
+            cuts += 1;
+        }
+    }
+    assert!(cuts >= 8, "{tag}: only {cuts} cuts");
+}
+
+/// #3576: two volumes just below R0 whose releases fund a writable mount,
+/// though design 2.5's best fit spends the one FREE run that a release must
+/// join. BestFit certifies neither; KeepJoins does, from every power cut.
+#[test]
+fn a_volume_below_r0_keeps_the_run_a_release_joins() {
+    for (script, kind) in [("fragmented_seed.py", "fragmented-seed"), ("node_goal_restart.py", "node-goal-restart")] {
+        let image = generated_bytes(script, kind);
+        let disk = RecordingDevice::new(image.clone()).unwrap();
+        let start = recover::recover(&disk, false).unwrap();
+        let price = recovery_service::single_root_price;
+        let refused = recovery_service::certify(&disk, &start, &price, Policy::BestFit, &|| false);
+        assert_eq!(refused.err(), Some(recovery_service::Error::RecoverySpace), "{kind}");
+        let certificate = recovery_service::evaluate(&disk, &start, &price).unwrap();
+        assert_eq!(certificate.policy(), Policy::KeepJoins);
+        assert!(disk.events().is_empty());
+        recovers_from_each_cut(&image, kind);
+    }
+}
+
+/// #3576: a deleted file whose blocks no commit has released yet is what a
+/// volume below R0 has to give back, but its first release costs FREE. The
+/// schedule spends it, waits for the release, and ends above R0; each power
+/// cut on the way, below the units it started with too, mounts writable.
+#[test]
+fn a_volume_below_r0_spends_free_that_a_deleted_file_repays() {
+    let image = fixture_bytes("orphan-100");
+    let disk = RecordingDevice::new(image.clone()).unwrap();
+    let start = recover::recover(&disk, false).unwrap();
+    let certificate = recovery_service::evaluate(&disk, &start, &recovery_service::single_root_price).unwrap();
+    let first = &certificate.receipts()[0];
+    assert!(matches!(first.action, Action::Orphan { .. }), "{first:?}");
+    assert!(first.budget.after.free.units < first.budget.before.free.units);
+    let last = certificate.receipts().last().unwrap();
+    assert!(last.budget.after.free.units >= last.budget.after.deletion_floor.units);
+    recovers_from_each_cut(&image, "orphan-100");
 }
 
 #[test]

@@ -3,8 +3,10 @@
 #define _POLL_H
 
 #include <__breenix/types.h>
+#include <__breenix/timespec.h>
 
 typedef __breenix_nfds_t nfds_t;
+typedef __breenix_sigset_t sigset_t;
 
 struct pollfd {
     int fd;
@@ -29,11 +31,7 @@ struct pollfd {
 __BREENIX_BEGIN_DECLS
 
 int poll(struct pollfd[], nfds_t, int);
-
-#ifdef __BREENIX_EXT
-#include <__breenix/timespec.h>
-int ppoll(struct pollfd *, nfds_t, const struct timespec *, const __breenix_sigset_t *);
-#endif
+int ppoll(struct pollfd[], nfds_t, const struct timespec *__BREENIX_RESTRICT, const sigset_t *__BREENIX_RESTRICT);
 
 __BREENIX_END_DECLS
 

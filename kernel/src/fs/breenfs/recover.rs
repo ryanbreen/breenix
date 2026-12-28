@@ -63,18 +63,36 @@ pub struct Recovery {
     pub records: u64,
 }
 
+/// Why a volume that was asked for writing is only readable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Unwritable {
+    /// A newer generation's journal was rejected.
+    Journal,
+    /// FREE is below the recovery floor, and no schedule restores it.
+    Space,
+}
+
 pub struct Recovered {
     pub recovery: Recovery,
     pub(crate) superblock: Superblock,
-    pub(crate) journal_rejected: bool,
+    pub(crate) unwritable: Option<Unwritable>,
+}
+
+/// What `recover_capped` decides about a cut before it writes.
+enum Admission {
+    /// The cut holds the floor, or has more than one ROOT.
+    Writable,
+    Certified(service::Certificate),
+    NoSpace,
 }
 
 impl Recovered {
     pub(crate) fn into_superblock(self, require_writable: bool) -> Result<Superblock, Error> {
-        if require_writable && self.journal_rejected {
-            return Err(Error::ReadOnly);
+        match self.unwritable {
+            Some(Unwritable::Journal) if require_writable => Err(Error::ReadOnly),
+            Some(Unwritable::Space) if require_writable => Err(Error::EIO),
+            _ => Ok(self.superblock),
         }
-        Ok(self.superblock)
     }
 }
 
@@ -114,11 +132,11 @@ struct Census {
 impl Census {
     /// DEV-251(1), DEV-259(3a): a single-ROOT cut whose FREE stock holds R0,
     /// the cleanup service's floor, mounts writable without evaluating a
-    /// schedule. Below R only recovery's first COW edit and the cleanup
-    /// service allocate: releases stop at R, and an orphan no release
-    /// priced (found at mount, or unlinked while open) is the service's
-    /// (#3571 review). The service installs only cuts that hold R0, so a
-    /// cut it leaves passes this same test. A count that disagrees
+    /// schedule. Below R only recovery's first COW edit, the cleanup
+    /// service, and a release that frees something at once (#3576) allocate;
+    /// an orphan no release priced (found at mount, or unlinked while open)
+    /// is the service's (#3571 review). Each installs only cuts that hold
+    /// R0, so a cut it leaves passes this same test. A count that disagrees
     /// with the superblock leaves the decision to the evaluator, which
     /// refuses it.
     fn holds_service_floor(&self, sb: &Superblock) -> bool {
@@ -267,6 +285,7 @@ fn recover_capped(
     }
     let (chosen_block, mut chosen) = chosen.ok_or_else(|| Failure::new(Error::NoGeneration, "generation", rejected, "valid-generation"))?;
     let mut recovery = Recovery { selected: chosen.generation, ..Recovery::default() };
+    let unwritable = journal_rejected.then_some(Unwritable::Journal);
     if writable && !journal_rejected {
         if chosen.ro_compat & !format::RO_COMPAT_KNOWN != 0 {
             return Err(Failure::new(Error::ReadOnly, "writable-features", chosen_block, "writable-features"));
@@ -275,22 +294,37 @@ fn recover_capped(
         // is writable when its FREE stock holds R0, the floor the cleanup
         // service keeps, with no schedule evaluated; its orphan and TRIM
         // work is the writer's bounded service. Below R0 it is writable only
-        // when the bounded service certifies, within the cap, a
-        // non-decreasing schedule that restores R0. Decide before any
-        // write, including slot repair (DEV-225(4a)).
-        let price = |chosen: &Superblock, census: &Census| -> Result<Option<service::Certificate>, Failure> {
+        // when the bounded service certifies, within the cap, a schedule
+        // that restores R0; without one it stays read-only (#3576). Decide
+        // before any write, including slot repair (DEV-225(4a)).
+        let price = |chosen: &Superblock, census: &Census| -> Result<Admission, Failure> {
             if census.roots != 1 || census.holds_service_floor(chosen) {
-                return Ok(None);
+                return Ok(Admission::Writable);
             }
-            let cap = kernel_cap();
-            let certificate = service::evaluate_within(device, chosen, &service::single_root_price,
-                expired.unwrap_or(&cap))
-                .map_err(|error| service_failure(error, "recovery-evaluate", chosen.space_root.addr))?;
-            report_evaluation(chosen, &certificate);
-            Ok(Some(certificate))
+            // Each policy has the whole cap, so a schedule that KeepJoins
+            // certified before a power cut is certified after it as well.
+            let certify = |policy| {
+                let cap = kernel_cap();
+                service::certify(device, chosen, &service::single_root_price, policy, expired.unwrap_or(&cap))
+            };
+            let certificate = match certify(service::Policy::BestFit) {
+                Err(service::Error::RecoverySpace | service::Error::Deadline) => certify(service::Policy::KeepJoins),
+                result => result,
+            };
+            match certificate {
+                Ok(certificate) => {
+                    report_evaluation(chosen, &certificate);
+                    Ok(Admission::Certified(certificate))
+                }
+                Err(service::Error::RecoverySpace | service::Error::Deadline | service::Error::Limit) => Ok(Admission::NoSpace),
+                Err(error) => Err(service_failure(error, "recovery-evaluate", chosen.space_root.addr)),
+            }
         };
         let mut single_root = census.roots == 1;
-        let mut certificate = price(&chosen, &census)?;
+        let mut admission = price(&chosen, &census)?;
+        if matches!(admission, Admission::NoSpace) {
+            return Ok(Recovered { superblock: chosen, unwritable: Some(Unwritable::Space), recovery });
+        }
         let certified_from = chosen.generation;
         let mut changed = false;
         let write = |block, bytes: &[u8]| commit::write(device, block, bytes)
@@ -340,7 +374,7 @@ fn recover_capped(
             let census = count_census(device, &chosen).and_then(|census| census.ok_or(Error::InvalidGeneration))
                 .map_err(|error| Failure::new(error, "space-tree", chosen.space_root.addr, "readable-roots-and-journal-ref"))?;
             single_root = census.roots == 1;
-            certificate = price(&chosen, &census)?;
+            admission = price(&chosen, &census)?;
         }
         if let Some(readers) = &readers {
             (readers.published)(&chosen);
@@ -351,7 +385,10 @@ fn recover_capped(
                 report_repair(ring, restored.0, restored.1);
             }
         }
-        if let Some(certificate) = certificate {
+        if matches!(admission, Admission::NoSpace) {
+            return Ok(Recovered { superblock: chosen, unwritable: Some(Unwritable::Space), recovery });
+        }
+        if let Admission::Certified(certificate) = admission {
             let bound = || readers.as_ref().map_or(u64::MAX, |readers| {
                 readers.reuse_bound.load(core::sync::atomic::Ordering::Acquire)
             });
@@ -363,16 +400,16 @@ fn recover_capped(
                 }
             })
             .map_err(|error| service_failure(error, "recovery-commit", space))?;
-            return Ok(Recovered { superblock: chosen, journal_rejected, recovery });
+            return Ok(Recovered { superblock: chosen, unwritable, recovery });
         }
         if single_root {
-            return Ok(Recovered { superblock: chosen, journal_rejected, recovery });
+            return Ok(Recovered { superblock: chosen, unwritable, recovery });
         }
         let before = chosen.generation;
         chosen = reclaim_orphans(device, chosen, &readers)?;
         recovery.deleted = chosen.generation != before;
     }
-    Ok(Recovered { superblock: chosen, journal_rejected, recovery })
+    Ok(Recovered { superblock: chosen, unwritable, recovery })
 }
 
 fn read_slot(device: &dyn BlockDevice, block: u64) -> Result<Vec<u8>, Failure> {
@@ -543,8 +580,7 @@ fn report_evaluation(chosen: &Superblock, certificate: &service::Certificate) {
 /// Distinguish a space refusal from a failed scan or replay.
 fn service_failure(error: service::Error, stage: &'static str, block: u64) -> Failure {
     let (error, stage, expected) = match error {
-        service::Error::RecoverySpace => (Error::EIO, "recovery-space", "certified-cleanup"),
-        service::Error::Deadline => (Error::EIO, "recovery-space", "certified-within-cap"),
+        service::Error::RecoverySpace | service::Error::Deadline => (Error::EIO, "recovery-space", "certified-cleanup"),
         service::Error::Memory => (no_memory(()), stage, "certified-cleanup"),
         service::Error::Tree(error) => (tree_error(error), stage, "readable-cleanup"),
         service::Error::Commit(error) => (error, stage, "durable-cleanup"),

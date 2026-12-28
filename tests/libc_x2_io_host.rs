@@ -1,13 +1,12 @@
 //! Run with rustc --edition=2021 --test tests/libc_x2_io_host.rs.
 //! Exercise the hosted wrappers at the raw syscall boundary without a guest boot.
+#![feature(c_variadic)]
 
 extern crate self as libbreenix;
 extern crate alloc;
 
-#[path = "../libs/libbreenix-libc/src/hosted_io.rs"]
-mod hosted_io;
-#[path = "../libs/libbreenix-libc/src/llvm_host.rs"]
-mod llvm_host;
+#[path = "../libs/libbreenix-libc/src/files.rs"]
+mod files;
 #[path = "../kernel/src/syscall/iovec_range.rs"]
 mod iovec_range;
 #[allow(dead_code)] // Only the metadata append is used by this fixture.
@@ -101,6 +100,10 @@ mod raw {
         call(number, &[a, b, c, d])
     }
 
+    pub unsafe fn syscall5(number: u64, a: u64, b: u64, c: u64, d: u64, e: u64) -> u64 {
+        call(number, &[a, b, c, d, e])
+    }
+
     fn call(number: u64, args: &[u64]) -> u64 {
         let behavior = super::KERNEL.with(|slot| slot.take().expect("unexpected syscall"));
         behavior(number, args) as u64
@@ -119,6 +122,11 @@ mod syscall {
             28
         } else {
             233
+        };
+        pub const MREMAP: u64 = if cfg!(target_arch = "x86_64") {
+            25
+        } else {
+            216
         };
         pub const MKDIRAT: u64 = if cfg!(target_arch = "x86_64") {
             258
@@ -158,10 +166,10 @@ mod libc_host {
     #[test]
     fn getsid_queries_the_requested_process_and_propagates_esrch() {
         setup(syscall::nr::GETSID, [0], 42);
-        assert_eq!(hosted_io::getsid(0), 42);
+        assert_eq!(files::getsid(0), 42);
         observed(71);
         setup(syscall::nr::GETSID, [900], -i64::from(ESRCH));
-        assert_eq!(hosted_io::getsid(900), -1);
+        assert_eq!(files::getsid(900), -1);
         observed(ESRCH);
     }
 
@@ -171,27 +179,27 @@ mod libc_host {
         let mut bytes = [0u8; 31];
         let address = bytes.as_mut_ptr().cast();
         setup(nr, [bytes.as_ptr() as u64, 31], 0);
-        assert_eq!(unsafe { hosted_io::mlock(address, 31) }, 0);
+        assert_eq!(unsafe { files::mlock(address, 31) }, 0);
         observed(71);
         setup(nr, [0, 31], -i64::from(ENOMEM));
-        assert_eq!(unsafe { hosted_io::mlock(std::ptr::null(), 31) }, -1);
+        assert_eq!(unsafe { files::mlock(std::ptr::null(), 31) }, -1);
         observed(ENOMEM);
     }
 
     #[test]
     fn dup3_returns_replaced_descriptor_with_cloexec() {
         setup(syscall::nr::DUP3, [5, 19, 0x80000], 19);
-        assert_eq!(unsafe { hosted_io::dup3(5, 19, 0x80000) }, 19);
+        assert_eq!(unsafe { files::dup3(5, 19, 0x80000) }, 19);
         observed(71);
         setup(syscall::nr::DUP3, [5, 5, 0], -i64::from(EINVAL));
-        assert_eq!(unsafe { hosted_io::dup3(5, 5, 0) }, -1);
+        assert_eq!(unsafe { files::dup3(5, 5, 0) }, -1);
         observed(EINVAL);
     }
 
     #[test]
     fn faccessat_checks_relative_path_with_effective_ids() {
         setup(439, [DIR as u64, PATH as u64, 2, 0x200], -i64::from(EACCES));
-        assert_eq!(unsafe { hosted_io::faccessat(DIR, PATH, 2, 0x200) }, -1);
+        assert_eq!(unsafe { files::faccessat(DIR, PATH, 2, 0x200) }, -1);
         observed(EACCES);
     }
 
@@ -213,7 +221,7 @@ mod libc_host {
             0
         });
         assert_eq!(
-            unsafe { hosted_io::fstatat(DIR, PATH, status.cast(), 0x100) },
+            unsafe { files::fstatat(DIR, PATH, status.cast(), 0x100) },
             0
         );
         assert_eq!(
@@ -240,7 +248,7 @@ mod libc_host {
             unsafe { status.cast::<[i64; 4]>().write([7, 400, 2, 84]) };
             0
         });
-        assert_eq!(unsafe { llvm_host::getrusage(-1, status.cast()) }, 0);
+        assert_eq!(unsafe { files::getrusage(-1, status.cast()) }, 0);
         assert_eq!(usage[..4], [7, 400, 2, 84]);
         observed(71);
     }
@@ -248,7 +256,7 @@ mod libc_host {
     #[test]
     fn mkdirat_creates_under_the_directory_descriptor() {
         setup(syscall::nr::MKDIRAT, [DIR as u64, PATH as u64, 0o750], 0);
-        assert_eq!(unsafe { hosted_io::mkdirat(DIR, PATH, 0o750) }, 0);
+        assert_eq!(unsafe { files::mkdirat(DIR, PATH, 0o750) }, 0);
         observed(71);
     }
 
@@ -264,7 +272,7 @@ mod libc_host {
             [address as u64, 8192, 4],
             -5,
         );
-        assert_eq!(unsafe { hosted_io::msync(address, 8192, 4) }, -1);
+        assert_eq!(unsafe { files::msync(address, 8192, 4) }, -1);
         observed(5);
     }
 
@@ -274,7 +282,7 @@ mod libc_host {
         let address = bytes.as_mut_ptr();
         // The destructive MADV_DONTNEED is not a valid implementation of this hint.
         setup(syscall::nr::MADVISE, [address as u64, 32, 0], 0);
-        assert_eq!(unsafe { llvm_host::posix_madvise(address, 32, 4) }, 0);
+        assert_eq!(unsafe { files::posix_madvise(address, 32, 4) }, 0);
         assert_eq!(bytes, [7; 32]);
         observed(71);
         setup(
@@ -282,7 +290,7 @@ mod libc_host {
             [address as u64, 32, 3],
             -i64::from(ENOMEM),
         );
-        assert_eq!(unsafe { llvm_host::posix_madvise(address, 32, 3) }, ENOMEM);
+        assert_eq!(unsafe { files::posix_madvise(address, 32, 3) }, ENOMEM);
         observed(71);
     }
 
@@ -294,10 +302,10 @@ mod libc_host {
             223
         };
         setup(number, [5, 8192, 0, 3], 0);
-        assert_eq!(unsafe { hosted_io::posix_fadvise(5, 8192, 0, 3) }, 0);
+        assert_eq!(unsafe { files::posix_fadvise(5, 8192, 0, 3) }, 0);
         observed(71);
         setup(number, [5, 8192, 0, 3], -29);
-        assert_eq!(unsafe { hosted_io::posix_fadvise(5, 8192, 0, 3) }, 29);
+        assert_eq!(unsafe { files::posix_fadvise(5, 8192, 0, 3) }, 29);
         observed(71);
     }
 
@@ -309,10 +317,10 @@ mod libc_host {
             47
         };
         setup(number, [5, 0, 8192, 4096], 0);
-        assert_eq!(unsafe { hosted_io::posix_fallocate(5, 8192, 4096) }, 0);
+        assert_eq!(unsafe { files::posix_fallocate(5, 8192, 4096) }, 0);
         observed(71);
         setup(number, [5, 0, 8192, 4096], -28);
-        assert_eq!(unsafe { hosted_io::posix_fallocate(5, 8192, 4096) }, 28);
+        assert_eq!(unsafe { files::posix_fallocate(5, 8192, 4096) }, 28);
         observed(71);
     }
 
@@ -340,12 +348,12 @@ mod libc_host {
             }
             data.len() as i64
         });
-        assert_eq!(unsafe { hosted_io::preadv(5, iov.as_ptr(), 2, 3) }, 3);
+        assert_eq!(unsafe { files::preadv(5, iov.as_ptr(), 2, 3) }, 3);
         assert_eq!((&first, &second), (b"34", b"5!!!"));
         observed(71);
 
         setup(number, [9, iov.as_ptr() as u64, 2, 3], -i64::from(ESPIPE));
-        assert_eq!(unsafe { hosted_io::preadv(9, iov.as_ptr(), 2, 3) }, -1);
+        assert_eq!(unsafe { files::preadv(9, iov.as_ptr(), 2, 3) }, -1);
         observed(ESPIPE);
     }
 
@@ -376,7 +384,7 @@ mod libc_host {
             assert_eq!(file[cursor], b'5');
             len as i64
         });
-        assert_eq!(unsafe { hosted_io::pwritev(5, iov.as_ptr(), 2, 2) }, 5);
+        assert_eq!(unsafe { files::pwritev(5, iov.as_ptr(), 2, 2) }, 5);
         observed(71);
 
         for (count, offset) in [(2, -1), (0, 2), (1025, 2), (-1, 2)] {
@@ -385,7 +393,7 @@ mod libc_host {
                 let error = positioned_offset(args[3] as i64, args[2] as i32).unwrap_err();
                 -(error as i64)
             });
-            assert_eq!(unsafe { hosted_io::pwritev(5, iov.as_ptr(), count, offset) }, -1);
+            assert_eq!(unsafe { files::pwritev(5, iov.as_ptr(), count, offset) }, -1);
             observed(EINVAL);
         }
         let overflow = |address| Ok(IoVec {
@@ -405,7 +413,7 @@ mod libc_host {
             unsafe { buffer.cast::<[u8; 3]>().write(*b"des") };
             3
         });
-        assert_eq!(unsafe { hosted_io::readlinkat(DIR, PATH, buffer, 3) }, 3);
+        assert_eq!(unsafe { files::readlinkat(DIR, PATH, buffer, 3) }, 3);
         assert_eq!(&bytes, b"des\xcc\xcc");
         observed(71);
     }
@@ -417,14 +425,14 @@ mod libc_host {
             [TARGET as u64, DIR as u64, PATH as u64],
             -i64::from(ENOENT),
         );
-        assert_eq!(unsafe { hosted_io::symlinkat(TARGET, DIR, PATH) }, -1);
+        assert_eq!(unsafe { files::symlinkat(TARGET, DIR, PATH) }, -1);
         observed(ENOENT);
     }
 
     #[test]
     fn sync_dispatches_system_wide_writeback() {
         setup(syscall::nr::SYNC, [], 0);
-        hosted_io::sync();
+        files::sync();
         observed(71);
     }
 }

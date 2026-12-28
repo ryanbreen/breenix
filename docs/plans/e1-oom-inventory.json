@@ -7021,7 +7021,7 @@
    "error": "Memory: recovery_service::Error::Memory from the list's try_reserve or try_reserve_exact, before the push or extend",
    "rollback": "nothing to roll back: the trials run on an in-memory overlay, so a refusal returns Error::Memory before the device is written, and recover.rs reports it as a memory failure (BlockError::OutOfMemory)",
    "functions": [
-    "evaluate_within",
+    "certify",
     "prepare_trial"
    ],
    "status": "converted",

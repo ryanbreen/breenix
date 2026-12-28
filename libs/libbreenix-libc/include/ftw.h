@@ -1,5 +1,4 @@
-/* <ftw.h>: POSIX.1-2024 file tree walks. libc does not define this header's functions yet
- * (issue #1593), so it declares only the types and constants. */
+/* <ftw.h>: POSIX.1-2024 file tree walks. */
 #ifndef __BREENIX_FTW_H
 #define __BREENIX_FTW_H
 #include <__breenix/features.h>
@@ -14,14 +13,19 @@ struct FTW {
 #define FTW_F 0
 #define FTW_D 1
 #define FTW_DNR 2
-#define FTW_DP 3
-#define FTW_NS 4
-#define FTW_SL 5
+#define FTW_NS 3
+#define FTW_SL 4
+#define FTW_DP 5
 #define FTW_SLN 6
 
 #define FTW_PHYS 1
 #define FTW_MOUNT 2
 #define FTW_DEPTH 4
 #define FTW_CHDIR 8
+
+__BREENIX_BEGIN_DECLS
+int ftw(const char *, int (*)(const char *, const struct stat *, int), int);
+int nftw(const char *, int (*)(const char *, const struct stat *, int, struct FTW *), int, int);
+__BREENIX_END_DECLS
 #endif /* __BREENIX_POSIX */
 #endif

@@ -38,6 +38,12 @@ fn main() {
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     fs::write(out.join("path_file.rs"), &text[text.find("struct PathFile {").unwrap()
         ..text.find("impl core::fmt::Debug for PathFile").unwrap()]).unwrap();
+    // Run fsync and syncfs over descriptors that the host fixture supplies.
+    let sync = ["pub fn sys_fsync(", "pub fn sys_syncfs("].map(|marker| {
+        let start = text.find(marker).unwrap();
+        &text[start..start + text[start..].find("\n}").unwrap() + 2]
+    });
+    fs::write(out.join("syncfs.rs"), sync.join("\n").replace("crate::fs::ufs::", "super::ufs::")).unwrap();
     let stat = &text[text.find("/// stat structure (Linux").unwrap()
         ..text.find("use crate::fs::permissions::Credentials as FileCredentials").unwrap()];
     let source = "../../kernel/src/syscall/fs/virtual_node.rs";

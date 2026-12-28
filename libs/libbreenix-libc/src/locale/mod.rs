@@ -9,7 +9,7 @@ pub(crate) mod calendar;
 /// iswctype/wctype, towlower/towupper and wcwidth follow the thread's LC_CTYPE.
 pub(crate) mod classify;
 #[cfg(not(test))]
-mod clocks;
+pub(crate) mod clocks;
 #[cfg(not(test))]
 mod format;
 mod multibyte;

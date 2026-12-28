@@ -8,8 +8,8 @@ use libbreenix::{raw, syscall::nr};
 
 const RESETIDS: i16 = 1;
 const SETPGROUP: i16 = 2;
-const SETSIGDEF: i16 = 4;
-const SETSIGMASK: i16 = 8;
+pub(crate) const SETSIGDEF: i16 = 4;
+pub(crate) const SETSIGMASK: i16 = 8;
 const SETSCHEDPARAM: i16 = 16;
 const SETSCHEDULER: i16 = 32;
 const SETSID: i16 = 64;

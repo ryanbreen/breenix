@@ -125,6 +125,7 @@ pub mod nr {
     pub const FLOCK: u64 = 73;
     pub const FSYNC: u64 = 74;
     pub const SYNC: u64 = 162;
+    pub const SYNCFS: u64 = 306;
     pub const FDATASYNC: u64 = 75;
     pub const TRUNCATE: u64 = 76;
     pub const FTRUNCATE: u64 = 77;
@@ -357,6 +358,7 @@ pub mod nr {
     pub const UMOUNT2: u64 = 39;
     pub const FSYNC: u64 = 82;
     pub const SYNC: u64 = 81;
+    pub const SYNCFS: u64 = 267;
     pub const FDATASYNC: u64 = 83;
 
     // Process management
