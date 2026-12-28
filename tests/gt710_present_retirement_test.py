@@ -95,11 +95,10 @@ fn main(){
  repaint(true);assert_eq!(NOTIFIED.load(Ordering::Acquire),1); // no duplicate retirement
 }
 '''.replace('// MODES',modes).replace('// METHOD',method).replace('// HELPER',helper).replace('// DESCRIBE',describe).replace('// COMPLETED',completed)
-        priority=['taskpolicy','-b'] if sys.platform=='darwin' else []
         with tempfile.TemporaryDirectory() as tmp:
             p=Path(tmp);(p/'repaint.rs').write_text(harness)
-            subprocess.run(priority+['rustc','--edition=2021','--crate-name','gpu_abi','--crate-type','rlib',str(ROOT/'libs/gpu-abi/src/lib.rs'),'-o',str(p/'libgpu_abi.rlib')],check=True)
-            subprocess.run(priority+['rustc','--edition=2021','-Dwarnings','--extern',f'gpu_abi={p / "libgpu_abi.rlib"}',str(p/'repaint.rs'),'-o',str(p/'repaint')],check=True)
+            subprocess.run(['rustc','--edition=2021','--crate-name','gpu_abi','--crate-type','rlib',str(ROOT/'libs/gpu-abi/src/lib.rs'),'-o',str(p/'libgpu_abi.rlib')],check=True)
+            subprocess.run(['rustc','--edition=2021','-Dwarnings','--extern',f'gpu_abi={p / "libgpu_abi.rlib"}',str(p/'repaint.rs'),'-o',str(p/'repaint')],check=True)
             subprocess.run([str(p/'repaint')],check=True)
 
     def test_return_to_console_releases_copy_sources_but_preserves_pending_count(self):
@@ -132,9 +131,8 @@ fn main(){
  }
 }
 '''.replace('// METHOD',method)
-        priority=['taskpolicy','-b'] if sys.platform=='darwin' else []
         with tempfile.TemporaryDirectory() as tmp:
             p=Path(tmp);(p/'retire.rs').write_text(harness)
-            subprocess.run(priority+['rustc','--edition=2021','-Dwarnings',str(p/'retire.rs'),'-o',str(p/'retire')],check=True)
+            subprocess.run(['rustc','--edition=2021','-Dwarnings',str(p/'retire.rs'),'-o',str(p/'retire')],check=True)
             subprocess.run([str(p/'retire')],check=True)
 if __name__=='__main__':unittest.main()

@@ -2,7 +2,6 @@
 from pathlib import Path
 import os
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -74,14 +73,13 @@ fn main() {
  assert_eq!(log_buffer::read_all().unwrap(),"[metal] kernel idle\n");
 }
 '''.replace('ROOT', str(ROOT))
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory(prefix='x86-console-status-') as tmp:
             directory = Path(tmp)
             (directory / 'boot_ribbon.rs').write_text('&["[metal] kernel idle"]')
             (directory / 'check.rs').write_text(fixture)
             # These host-compatible modules gate native capture on x86-64.
             # Enable that branch when running their software fixture on ARM.
-            subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings',
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings',
                                       '-Aexplicit_builtin_cfgs_in_flags', '--cfg', 'target_arch="x86_64"',
                                       str(directory / 'check.rs'), '-o', str(directory / 'check')],
                            check=True, env=dict(os.environ, OUT_DIR=tmp, CARGO_BUILD_JOBS='4'))

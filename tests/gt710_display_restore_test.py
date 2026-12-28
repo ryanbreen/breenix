@@ -127,14 +127,13 @@ def fixture_source(scripted_modes=False):
 class DisplayRestore(unittest.TestCase):
     def test_ownership_and_console_device_flow(self):
         fixture = fixture_source()
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
             (path / 'restore.rs').write_text(fixture)
-            subprocess.run(priority + ['rustc', '--edition=2021', '--crate-name', 'gpu_abi',
+            subprocess.run(['rustc', '--edition=2021', '--crate-name', 'gpu_abi',
                 '--crate-type', 'rlib', str(ROOT / 'libs/gpu-abi/src/lib.rs'),
                 '-o', str(path / 'libgpu_abi.rlib')], check=True)
-            subprocess.run(priority + ['rustc', '--edition=2021', '--test', '-Dwarnings',
+            subprocess.run(['rustc', '--edition=2021', '--test', '-Dwarnings',
                 '--extern', f'gpu_abi={path / "libgpu_abi.rlib"}', str(path / 'restore.rs'),
                 '-o', str(path / 'restore')], check=True)
             subprocess.run([str(path / 'restore'), '--nocapture', '--test-threads=1'], check=True)

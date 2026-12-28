@@ -49,8 +49,7 @@ class WindowResidency(unittest.TestCase):
             fixture = fixture.replace('// RESOURCE_MODULE',
                 f'#[allow(dead_code)] // Full storage module; tests exercise allocation and retirement.\n#[path = "{p / "resource.rs"}"] pub mod resource;')
             (p / 'window.rs').write_text(fixture)
-            priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
-            subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings', '--test',
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings', '--test',
                 str(p / 'window.rs'), '-o', str(p / 'window')], check=True)
             subprocess.run([str(p / 'window'), '--test-threads=1'], check=True)
 

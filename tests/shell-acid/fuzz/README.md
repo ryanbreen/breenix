@@ -72,7 +72,7 @@ Run the focused host checks with
 ```sh
 cd tests/shell-acid/fuzz
 export RAYON_NUM_THREADS=8
-nice -n 15 cargo clippy --offline -j 8 --all-targets --no-deps -- -D warnings
-nice -n 15 cargo test --offline -j 8 -- --test-threads 8
-nice -n 15 python3 -B test_score.py
+cargo clippy --offline -j 8 --all-targets --no-deps -- -D warnings
+cargo test --offline -j 8 -- --test-threads 8
+python3 -B test_score.py
 ```

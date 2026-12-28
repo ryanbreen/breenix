@@ -190,11 +190,10 @@ mod gk208 {
         if helper:
             fixture = fixture.replace('pub struct Registers',
                 'pub(super) use process::test_ownership;\n  pub struct Registers')
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
             (path / 'ownership.rs').write_text(fixture)
-            subprocess.run(priority + ['rustc', '--edition=2021', '--test', '-Dwarnings',
+            subprocess.run(['rustc', '--edition=2021', '--test', '-Dwarnings',
                 str(path / 'ownership.rs'), '-o', str(path / 'ownership')], check=True)
             subprocess.run([str(path / 'ownership'), '--nocapture'], check=True, timeout=10)
 

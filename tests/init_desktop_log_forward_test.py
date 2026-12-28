@@ -1,7 +1,6 @@
 """Exercise init's production desktop serial receipt filter."""
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -37,8 +36,6 @@ fn main() {
             (path / 'check.rs').write_text(harness)
             command = ['rustc', '--edition=2021', '-Dwarnings',
                        str(path / 'check.rs'), '-o', str(path / 'check')]
-            if sys.platform == 'darwin':
-                command = ['taskpolicy', '-b', *command]
             subprocess.run(command, check=True)
             result = subprocess.run([str(path / 'check')], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)

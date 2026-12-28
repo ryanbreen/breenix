@@ -76,12 +76,11 @@ mod console { pub fn request_repaint() { super::installation::event("repaint"); 
         fixture = fixture.replace('pub mod dev {',
             'pub mod dev { pub enum Device { Gk208(crate::gk208::adapter::Device), Other }')
         fixture = fixture.replace('../../kernel/', str(ROOT / 'kernel') + '/').replace('../kernel/', str(ROOT / 'kernel') + '/')
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
             (path / 'install.rs').write_text(fixture)
-            subprocess.run(priority + ['rustc', '--edition=2021', '--crate-name', 'gpu_abi', '--crate-type', 'rlib', str(ROOT / 'libs/gpu-abi/src/lib.rs'), '-o', str(path / 'libgpu_abi.rlib')], check=True)
-            subprocess.run(priority + ['rustc', '--edition=2021', '--test', '-Dwarnings', '--extern', f'gpu_abi={path / "libgpu_abi.rlib"}', str(path / 'install.rs'), '-o', str(path / 'install')], check=True)
+            subprocess.run(['rustc', '--edition=2021', '--crate-name', 'gpu_abi', '--crate-type', 'rlib', str(ROOT / 'libs/gpu-abi/src/lib.rs'), '-o', str(path / 'libgpu_abi.rlib')], check=True)
+            subprocess.run(['rustc', '--edition=2021', '--test', '-Dwarnings', '--extern', f'gpu_abi={path / "libgpu_abi.rlib"}', str(path / 'install.rs'), '-o', str(path / 'install')], check=True)
             subprocess.run([str(path / 'install'), 'installation::', '--nocapture'], check=True)
 
     def test_production_caps_initializes_before_reading_the_core(self):
@@ -152,11 +151,10 @@ fn main(){
  assert_eq!(CALLS.with(Cell::get),0,"failed startup must not retry hardware");
 }
 """.replace('// CAPS', function)
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
             (path / 'caps.rs').write_text(fixture)
-            subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings', str(path / 'caps.rs'), '-o', str(path / 'caps')], check=True)
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings', str(path / 'caps.rs'), '-o', str(path / 'caps')], check=True)
             subprocess.run([str(path / 'caps')], check=True)
 
 

@@ -39,11 +39,10 @@ RECEIPT
 }
 #[test] fn gpu_repaint_keeps_the_shared_binding(){native_repainted();assert!(!CLEARED.load(Ordering::Acquire),"native CPU receipt erased the GPU binding");}
 '''.replace('TAIL', tail).replace('RECEIPT', receipt.replace('pub(crate)', ''))
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
             (path / 'handoff.rs').write_text(fixture)
-            subprocess.run(priority + ['rustc', '--edition=2021', '--test', '-Dwarnings',
+            subprocess.run(['rustc', '--edition=2021', '--test', '-Dwarnings',
                 str(path / 'handoff.rs'), '-o', str(path / 'handoff')], check=True)
             subprocess.run([str(path / 'handoff'), '--nocapture'], check=True)
 

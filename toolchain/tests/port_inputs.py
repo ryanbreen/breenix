@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[2]
 TARGET = ROOT / "userspace/programs/target"
 RECORDS = ROOT / "toolchain/rust-host"
 STAGES = ROOT / "target/host-checks/toolchain-port"
-SETUP = "nice -n 15 python3 toolchain/tests/host-check.py stage-python-tests"
+SETUP = "python3 toolchain/tests/host-check.py stage-python-tests"
 CACHE = Path.home() / "Library/Caches/breenix-e25"
 INSTALLED = Path.home() / ".local/share/breenix/toolchain"
 PINNED_INPUTS = Path.home() / ".local/share/breenix/pinned-inputs"
@@ -134,7 +134,7 @@ def extract_input(sha256, destination):
 
 
 def repin_command(name):
-    return f"nice -n 15 python3 toolchain/tests/host-check.py repin-host-fixture {name}"
+    return f"python3 toolchain/tests/host-check.py repin-host-fixture {name}"
 
 
 def host_fixture_record():

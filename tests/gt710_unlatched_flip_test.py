@@ -7,7 +7,6 @@ flip is a program's PRESENT, or the kernel's own, as when it restores a saved fr
 """
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -188,11 +187,10 @@ class UnlatchedFlip(unittest.TestCase):
                    .replace('// WATCHDOG', item(core, '    fn watchdog('))
                    .replace('// PRESENT_TIME', item(display, 'pub(super) fn composite_present_time(')
                             .replace('pub(super) ', '')).replace('#[cfg(target_arch = "x86_64")]', ''))
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
             (path / 'flip.rs').write_text(fixture)
-            subprocess.run(priority + ['rustc', '--edition=2021', '--test', str(path / 'flip.rs'),
+            subprocess.run(['rustc', '--edition=2021', '--test', str(path / 'flip.rs'),
                                        '-o', str(path / 'flip')], check=True)
             subprocess.run([str(path / 'flip')], check=True)
 

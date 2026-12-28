@@ -5,7 +5,6 @@ unchanged, so propagating the GR error loses the console and fails this test.
 """
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -130,11 +129,10 @@ fn clean_and_refused_gr_both_deliver_the_native_console() {
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
             (path / 'probe.rs').write_text(harness)
-            priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
-            subprocess.run(priority + ['rustc', '--edition=2021', '--crate-name', 'gpu_abi',
+            subprocess.run(['rustc', '--edition=2021', '--crate-name', 'gpu_abi',
                             '--crate-type', 'rlib', '-Dwarnings', str(ROOT / 'libs/gpu-abi/src/lib.rs'),
                             '-o', str(path / 'libgpu_abi.rlib')], check=True)
-            subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings', '--test',
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings', '--test',
                             '--extern', f'gpu_abi={path / "libgpu_abi.rlib"}',
                             str(path / 'probe.rs'), '-o', str(path / 'probe')], check=True, cwd=ROOT)
             subprocess.run([str(path / 'probe')], check=True)

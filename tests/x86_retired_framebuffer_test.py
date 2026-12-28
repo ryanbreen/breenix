@@ -119,8 +119,6 @@ fn testing_fbdraw_rejects_unsupported_ops() {
                             '--test', '-Dwarnings', str(source), '-o', str(binary)]
                     if testing:
                         args += ['--cfg', 'feature="testing"']
-                    if sys.platform == 'darwin':
-                        args = ['taskpolicy', '-b', *args]
                     build = subprocess.run(args, capture_output=True, text=True)
                     self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
                     run = subprocess.run([str(binary), '--nocapture'], capture_output=True, text=True)

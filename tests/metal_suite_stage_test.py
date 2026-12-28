@@ -4,7 +4,6 @@ from pathlib import Path
 import runpy
 import struct
 import subprocess
-import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -344,8 +343,7 @@ printf '0 1\n%s 1\n' "$((size / 4096 - 1))"
                 f'#[allow(dead_code)]\n#[path = "{EFI / "uefi.rs"}"]\nmod uefi;\n'
                 + chunk.removeprefix('pub(super) ') + '\n' + install + MODEL
             )
-            priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
-            subprocess.run([*priority, 'rustc', '--edition=2021', '-Dwarnings', '--test',
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings', '--test',
                             path, '-o', test], check=True, timeout=30)
             subprocess.run([test], check=True, timeout=10)
 

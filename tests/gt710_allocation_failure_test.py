@@ -72,11 +72,10 @@ static DMA_TRANSLATED:AtomicBool=AtomicBool::new(false);
 
 def run(fixture,test,hits):
     if "extern crate alloc;" not in fixture:fixture="extern crate alloc;\n"+fixture
-    priority=['taskpolicy','-b'] if sys.platform=='darwin' else []
     with tempfile.TemporaryDirectory() as tmp:
         p=Path(tmp);(p/'case.rs').write_text(fixture)
-        subprocess.run(priority+['rustc','--edition=2021','--crate-name','gpu_abi','--cfg','feature="alloc"','--crate-type','rlib',str(ROOT/'libs/gpu-abi/src/lib.rs'),'-o',str(p/'libgpu_abi.rlib')],check=True)
-        subprocess.run(priority+['rustc','--edition=2021','--test','-Dwarnings','--extern',f'gpu_abi={p/"libgpu_abi.rlib"}',str(p/'case.rs'),'-o',str(p/'case')],check=True)
+        subprocess.run(['rustc','--edition=2021','--crate-name','gpu_abi','--cfg','feature="alloc"','--crate-type','rlib',str(ROOT/'libs/gpu-abi/src/lib.rs'),'-o',str(p/'libgpu_abi.rlib')],check=True)
+        subprocess.run(['rustc','--edition=2021','--test','-Dwarnings','--extern',f'gpu_abi={p/"libgpu_abi.rlib"}',str(p/'case.rs'),'-o',str(p/'case')],check=True)
         for n in hits:
             r=subprocess.run([str(p/'case'),test,'--exact','--nocapture'],env=dict(os.environ,FAIL_HIT=str(n)),stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
             if r.returncode:raise AssertionError(f'large allocation {n} aborted or was accepted:\n{r.stdout}')

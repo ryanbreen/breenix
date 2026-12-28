@@ -14,8 +14,6 @@ class DisplayAdmissionTest(unittest.TestCase):
         target = 'x86_64-apple-darwin' if sys.platform == 'darwin' else 'x86_64-unknown-linux-gnu'
         def rustc(*args):
             cmd = ['rustc', '--edition=2021', '--target', target, '-Dwarnings', *args]
-            if sys.platform == 'darwin':
-                cmd = ['taskpolicy', '-b', *cmd]
             result = subprocess.run(cmd, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         with tempfile.TemporaryDirectory() as tmp:

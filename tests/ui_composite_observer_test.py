@@ -1,7 +1,6 @@
 """Run the production record reader with a deterministic registry and credentials."""
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 from gt710_gr_live_unwind_test import item
@@ -58,7 +57,7 @@ fn main() {
             path = Path(tmp) / 'check.rs'
             path.write_text(source)
             binary = Path(tmp) / 'check'
-            build = subprocess.run((['taskpolicy', '-b'] if sys.platform == 'darwin' else []) + ['rustc', '--edition=2021', str(path), '-o', str(binary)], capture_output=True, text=True)
+            build = subprocess.run(['rustc', '--edition=2021', str(path), '-o', str(binary)], capture_output=True, text=True)
             self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
             run = subprocess.run([str(binary)], capture_output=True, text=True)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
@@ -106,7 +105,7 @@ fn main() {
         with tempfile.TemporaryDirectory(prefix='uitest-wm-watermark-') as tmp:
             path = Path(tmp) / 'check.rs'; path.write_text(program)
             binary = Path(tmp) / 'check'
-            command = (['taskpolicy', '-b'] if sys.platform == 'darwin' else []) + ['rustc', '--edition=2021', '-Dwarnings', str(path), '-o', str(binary)]
+            command = ['rustc', '--edition=2021', '-Dwarnings', str(path), '-o', str(binary)]
             build = subprocess.run(command, capture_output=True, text=True)
             self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
             run = subprocess.run([str(binary)], capture_output=True, text=True)

@@ -42,7 +42,7 @@ same sysroot that built Cargo.
 
 ```sh
 export CARGO_BUILD_JOBS=4 CARGO_NET_OFFLINE=true
-taskpolicy -b nice -n 15 python3 x.py build --stage 1 src/tools/cargo \
+python3 x.py build --stage 1 src/tools/cargo \
     --config "$cache/bootstrap.toml" \
     --keep-stage 0 --keep-stage 1 --keep-stage-std 0 --keep-stage-std 1 -j 4
 ```
@@ -94,8 +94,8 @@ needs a new pin.
 Stage the inputs at the commit you intend to test, then run the group.
 
 ```sh
-nice -n 15 python3 toolchain/tests/host-check.py stage-python-tests
-nice -n 15 python3 scripts/host-checks.py run --group python-tests --jobs 8
+python3 toolchain/tests/host-check.py stage-python-tests
+python3 scripts/host-checks.py run --group python-tests --jobs 8
 ```
 
 The staging command creates the Python test environment from
@@ -155,7 +155,7 @@ the kernel entropy syscall. The X1 libcrypto archive references that export.
 [OpenSSL target configuration](https://github.com/openssl/openssl/blob/openssl-3.5.0/Configurations/README.md),
 [OpenSSL build options](https://github.com/openssl/openssl/blob/openssl-3.5.0/INSTALL.md).
 
-Run `x.py build --stage 1 src/tools/cargo` under `taskpolicy -b` with four jobs.
+Run `x.py build --stage 1 src/tools/cargo` with four jobs.
 In the bootstrap Cargo invocation, select `--lib --features all-static
 --keep-going` and use the retained Mac stage-1 compiler to build for each
 host. Pass the Clang target, Breenix include directories and the archiver

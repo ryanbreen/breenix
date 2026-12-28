@@ -1,7 +1,6 @@
 """Run the stage's actual sampling commands through the production work validator."""
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 from gt710_gr_live_unwind_test import item
@@ -87,14 +86,13 @@ fn exact_bins(g:&Gpu,tile:usize){
 '''
         code = code.replace('CELL', item(source, 'fn cell('))
         code = code.replace('SAMPLED', item(source, 'fn sampled(')).replace('METHODS', methods)
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
             (path / 'case.rs').write_text(code)
-            subprocess.run(priority + ['rustc', '--edition=2021', '--crate-name', 'gpu_abi',
+            subprocess.run(['rustc', '--edition=2021', '--crate-name', 'gpu_abi',
                 '--crate-type', 'rlib', '--cfg', 'feature="alloc"', str(ROOT / 'libs/gpu-abi/src/lib.rs'),
                 '-o', str(path / 'libgpu_abi.rlib')], check=True)
-            subprocess.run(priority + ['rustc', '--edition=2021', '--test', '-Dwarnings',
+            subprocess.run(['rustc', '--edition=2021', '--test', '-Dwarnings',
                 '--extern', f'gpu_abi={path / "libgpu_abi.rlib"}', str(path / 'case.rs'),
                 '-o', str(path / 'case')], check=True)
             subprocess.run([str(path / 'case'), '--nocapture'], check=True)

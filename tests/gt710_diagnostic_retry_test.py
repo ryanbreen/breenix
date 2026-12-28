@@ -33,11 +33,10 @@ emit_try_print("BREENGEL-EMIT-DIAGNOSTIC-PAYLOAD");
 assert_eq!(CALLS.with(Cell::get),calls);assert_eq!(BYTES.with(Cell::get),bytes);
 }}
 '''.replace('HELPER', helper)
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory(prefix='gt710-diagnostic-') as tmp:
             p = Path(tmp)
             (p / 'retry.rs').write_text(code)
-            subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings', str(p / 'retry.rs'), '-o', str(p / 'retry')], check=True)
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings', str(p / 'retry.rs'), '-o', str(p / 'retry')], check=True)
             subprocess.run([str(p / 'retry')], check=True)
 
 

@@ -87,7 +87,7 @@ fn main() {
 }
 '''
 with tempfile.TemporaryDirectory(prefix='e21-4-press-order-') as d:
- p=Path(d);compiler=(['taskpolicy','-b'] if sys.platform=='darwin' else [])+['rustc','--edition=2021','-Dwarnings']
+ p=Path(d);compiler=['rustc','--edition=2021','-Dwarnings']
  subprocess.run(compiler+['--crate-name','breengel_abi','--crate-type','rlib',str(root/'libs/breengel-abi/src/lib.rs'),'--out-dir',d],check=True)
  (p/'check.rs').write_text(program)
  subprocess.run(compiler+[str(p/'check.rs'),'--extern',f'breengel_abi={p}/libbreengel_abi.rlib','-o',str(p/'check')],check=True)

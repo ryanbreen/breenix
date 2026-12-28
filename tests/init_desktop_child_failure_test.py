@@ -43,7 +43,7 @@ fn main() { run_desktop_mode() }
         with tempfile.TemporaryDirectory(prefix='init-child-') as tmp:
             path = Path(tmp)
             (path / 'check.rs').write_text(harness)
-            subprocess.run(['taskpolicy', '-b', 'rustc', '--edition=2021', '-Dwarnings',
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings',
                             str(path / 'check.rs'), '-o', str(path / 'check')], check=True)
             for failure in ['gpu', 'bdm']:
                 child = subprocess.run([str(path / 'check'), 'child', failure], capture_output=True, text=True)

@@ -51,11 +51,10 @@ CODE
     assert_eq!(writes, 0); assert!(reads > 0 && reads <= 1024);
 }
 '''.replace('CODE', code)
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory() as directory:
             p = Path(directory)
             (p / 'serial.rs').write_text(fixture)
-            subprocess.run(priority + ['rustc', '--edition=2021', '--test', '-Dwarnings',
+            subprocess.run(['rustc', '--edition=2021', '--test', '-Dwarnings',
                 str(p / 'serial.rs'), '-o', str(p / 'serial')], check=True)
             subprocess.run([str(p / 'serial'), '--test-threads=1', '--nocapture'], check=True)
 
@@ -79,11 +78,10 @@ fn main() {
     assert_eq!(w.bytes, 1);
 }
 '''.replace('CODE', code)
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory() as directory:
             p = Path(directory)
             (p / 'writer.rs').write_text(fixture)
-            subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings',
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings',
                 str(p / 'writer.rs'), '-o', str(p / 'writer')], check=True)
             subprocess.run([str(p / 'writer')], check=True)
 

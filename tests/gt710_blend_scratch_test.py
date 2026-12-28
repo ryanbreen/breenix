@@ -123,7 +123,6 @@ class BlendScratch(unittest.TestCase):
         harness += (ROOT / 'tests/fixtures/gt710_coverage_scratch.rs').read_text().replace('PREPARE', preparation)
         harness = boundary + harness.replace('// OWNERSHIP', ownership).replace(
             '// RETIRE', item(core, '    fn retire_if_done(').replace('#[cfg(target_arch = "x86_64")]', ''))
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp)
             resource = (ROOT / 'kernel/src/gpu/gk208/resource.rs').read_text()
@@ -136,10 +135,10 @@ class BlendScratch(unittest.TestCase):
             (p / 'adapter.rs').write_text(adapter)
             harness = harness.replace('// ADAPTER', f'#[allow(dead_code)] // The fixture uses only scratch retirement from the complete adapter.\n#[path = "{p / "adapter.rs"}"] pub mod adapter;')
             (p / 'scratch.rs').write_text(harness)
-            subprocess.run(priority + ['rustc', '--edition=2021', '--crate-name', 'gpu_abi',
+            subprocess.run(['rustc', '--edition=2021', '--crate-name', 'gpu_abi',
                            '--crate-type', 'rlib', '--cfg', 'feature="alloc"', '-Dwarnings',
                            str(ROOT / 'libs/gpu-abi/src/lib.rs'), '-o', str(p / 'libgpu_abi.rlib')], check=True)
-            subprocess.run(priority + ['rustc', '--edition=2021', '--test', '-Dwarnings',
+            subprocess.run(['rustc', '--edition=2021', '--test', '-Dwarnings',
                            '--extern', f'gpu_abi={p / "libgpu_abi.rlib"}',
                            str(p / 'scratch.rs'), '-o', str(p / 'scratch')], check=True)
             subprocess.run([str(p / 'scratch'), '--test-threads=1'], check=True)

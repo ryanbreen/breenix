@@ -156,7 +156,7 @@ fn main() {
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
             (path / 'model.rs').write_text(constants + '\n' + errors + '\n' + gate + '\n' + harness)
-            subprocess.run(['taskpolicy', '-b', 'rustc', '--edition=2021', '-Adead_code',
+            subprocess.run(['rustc', '--edition=2021', '-Adead_code',
                             str(path / 'model.rs'), '-o', str(path / 'model')], check=True, timeout=45)
             subprocess.run([str(path / 'model')], check=True, timeout=5)
 

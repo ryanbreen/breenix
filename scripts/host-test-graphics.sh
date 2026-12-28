@@ -27,10 +27,6 @@ fi
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
 export CARGO_TARGET_DIR="${BREENIX_HOST_GRAPHICS_TARGET:-$ROOT/target/host-graphics}"
 export RUSTFLAGS="-D warnings"
-LOW=()
-if [[ "$(uname)" == "Darwin" ]]; then
-    LOW=(taskpolicy -b)
-fi
 
 failed=()
 for crate in "${CRATES[@]}"; do
@@ -41,7 +37,7 @@ for crate in "${CRATES[@]}"; do
         continue
     fi
     echo "==> $crate"
-    if ! (cd "$ROOT" && "${LOW[@]}" cargo test --manifest-path "$manifest" --quiet -- --test-threads=1); then
+    if ! (cd "$ROOT" && cargo test --manifest-path "$manifest" --quiet -- --test-threads=1); then
         failed+=("$crate")
     fi
 done

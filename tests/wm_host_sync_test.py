@@ -5,7 +5,6 @@ bodies, deadline loop and ACK reader run from the production sources.
 """
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -21,7 +20,7 @@ class HostSync(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='wm-native-input-') as directory:
             temp = Path(directory)
             (temp / 'check.rs').write_text(program)
-            compiler = (['taskpolicy', '-b'] if sys.platform == 'darwin' else []) + ['rustc', '--edition=2021', '-Dwarnings']
+            compiler = ['rustc', '--edition=2021', '-Dwarnings']
             subprocess.run(compiler + ['--test', str(temp / 'check.rs'), '-o', str(temp / 'check')], check=True)
             subprocess.run([str(temp / 'check'), '--test-threads=1'], check=True)
 
@@ -53,7 +52,7 @@ pub mod host_input {
         with tempfile.TemporaryDirectory(prefix='wm-native-sync-') as directory:
             temp = Path(directory)
             (temp / 'check.rs').write_text(program)
-            compiler = (['taskpolicy', '-b'] if sys.platform == 'darwin' else []) + ['rustc', '--edition=2021', '-Dwarnings']
+            compiler = ['rustc', '--edition=2021', '-Dwarnings']
             subprocess.run(compiler + ['--test', str(temp / 'check.rs'), '-o', str(temp / 'check')], check=True)
             subprocess.run([str(temp / 'check')], check=True)
 
@@ -81,7 +80,7 @@ pub mod host_input {
             # Only redirect the proc file boundary. Parsing and polling stay real.
             program = program.replace('/proc/kmsg', str(temp / 'kmsg'))
             (temp / 'check.rs').write_text(program)
-            compiler = (['taskpolicy', '-b'] if sys.platform == 'darwin' else []) + ['rustc', '--edition=2021', '-Dwarnings']
+            compiler = ['rustc', '--edition=2021', '-Dwarnings']
             subprocess.run(compiler + ['--test', str(temp / 'check.rs'), '-o', str(temp / 'check')], check=True)
             subprocess.run([str(temp / 'check'), '--test-threads=1', '--nocapture'], check=True)
 
@@ -179,7 +178,7 @@ fn emit(ack: host::Ack) {
             program = program.replace('HOST_PATH', str(ROOT / 'kernel/src/input/host.rs'))
             program = program.replace('WIRE_PATH', str(temp / 'wire')).replace('EMISSION', emission)
             (temp / 'check.rs').write_text(program)
-            compiler = (['taskpolicy', '-b'] if sys.platform == 'darwin' else []) + ['rustc', '--edition=2021', '-Dwarnings']
+            compiler = ['rustc', '--edition=2021', '-Dwarnings']
             subprocess.run(compiler + ['--test', str(temp / 'check.rs'), '-o', str(temp / 'check')], check=True)
             subprocess.run([str(temp / 'check'), '--nocapture'], check=True)
 

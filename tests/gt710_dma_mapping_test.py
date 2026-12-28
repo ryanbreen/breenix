@@ -1,7 +1,6 @@
 """Run production DMA admission repeatedly without leaking register mappings."""
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -71,11 +70,10 @@ fn main(){
  assert_eq!(MAPS.load(Ordering::Relaxed),2);
 }
 '''.replace('POLICY', str(ROOT / 'kernel/src/gpu/gk208/dma_policy.rs')).replace('// ADMISSION', admission)
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
             (path / 'admission.rs').write_text(harness)
-            subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings', str(path / 'admission.rs'), '-o', str(path / 'admission')], check=True)
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings', str(path / 'admission.rs'), '-o', str(path / 'admission')], check=True)
             subprocess.run([str(path / 'admission')], check=True)
 
 

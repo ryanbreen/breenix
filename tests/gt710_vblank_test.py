@@ -32,10 +32,9 @@ METHOD
  assert_eq!(2u16.wrapping_sub(65535),3);
 }
 '''.replace('METHOD', method)
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory() as tmp:
             p=Path(tmp); (p/'counter.rs').write_text(code)
-            subprocess.run(priority+['rustc','--edition=2021','--test','-Dwarnings',str(p/'counter.rs'),'-o',str(p/'counter')],check=True)
+            subprocess.run(['rustc','--edition=2021','--test','-Dwarnings',str(p/'counter.rs'),'-o',str(p/'counter')],check=True)
             subprocess.run([str(p/'counter')],check=True)
     def test_proc_samples_survive_suppressed_case_stdout(self):
         source = (ROOT / 'kernel/src/gpu/gk208/mod.rs').read_text()
@@ -58,10 +57,9 @@ METHOD
  ROWS.with(|r|assert_eq!(*r.borrow(),["123456789 65535"]));
 }
 '''.replace('FORMATTING', formatting).replace('METHOD', method)
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp)
             (p / 'sample.rs').write_text(code)
-            subprocess.run(priority + ['rustc', '--edition=2021', '--test', '-Dwarnings', str(p / 'sample.rs'), '-o', str(p / 'sample')], check=True)
+            subprocess.run(['rustc', '--edition=2021', '--test', '-Dwarnings', str(p / 'sample.rs'), '-o', str(p / 'sample')], check=True)
             subprocess.run([str(p / 'sample')], check=True)
 if __name__=='__main__':unittest.main()

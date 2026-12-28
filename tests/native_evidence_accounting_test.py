@@ -1,7 +1,6 @@
 """Execute the native sender's preflight before the transport with shared bytes."""
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 ROOT=Path(__file__).resolve().parents[1]
@@ -35,8 +34,7 @@ mod breenix_suite {pub mod suite {
 '''
         with tempfile.TemporaryDirectory() as tmp:
             p=Path(tmp); (p/'test.rs').write_text(code)
-            priority=['taskpolicy','-b'] if sys.platform=='darwin' else []
-            result=subprocess.run(priority+['rustc','--edition=2021','--test','-Dwarnings',str(p/'test.rs'),'-o',str(p/'test')],capture_output=True,text=True)
+            result=subprocess.run(['rustc','--edition=2021','--test','-Dwarnings',str(p/'test.rs'),'-o',str(p/'test')],capture_output=True,text=True)
             self.assertEqual(result.returncode,0,result.stdout+result.stderr)
             result=subprocess.run([str(p/'test')],capture_output=True,text=True)
             self.assertEqual(result.returncode,0,result.stdout+result.stderr)
@@ -122,8 +120,7 @@ mod screen {
         with tempfile.TemporaryDirectory() as tmp:
             p=Path(tmp); (p/'test.rs').write_text(code)
             pending=p/'pending'; pending.touch()
-            priority=['taskpolicy','-b'] if sys.platform=='darwin' else []
-            r=subprocess.run(priority+['rustc','--edition=2021','--test','-Dwarnings',str(p/'test.rs'),'-O','-o',str(p/'test')],capture_output=True,text=True)
+            r=subprocess.run(['rustc','--edition=2021','--test','-Dwarnings',str(p/'test.rs'),'-O','-o',str(p/'test')],capture_output=True,text=True)
             self.assertEqual(r.returncode,0,r.stdout+r.stderr)
             import os
             r=subprocess.run([str(p/'test'),'screen_setup_obeys_runtime_envelope_and_whole_record_preflight'],capture_output=True,text=True,env=dict(os.environ,PENDING=str(pending)))
@@ -162,8 +159,7 @@ mod screen {
 '''.replace('BOUND',str(bound)).replace('BREENGL',str(breengel_bound))
         with tempfile.TemporaryDirectory() as tmp:
             p=Path(tmp);(p/'test.rs').write_text(code)
-            priority=['taskpolicy','-b'] if sys.platform=='darwin' else []
-            r=subprocess.run(priority+['rustc','--edition=2021','--test','-Dwarnings',str(p/'test.rs'),'-o',str(p/'test')],capture_output=True,text=True)
+            r=subprocess.run(['rustc','--edition=2021','--test','-Dwarnings',str(p/'test.rs'),'-o',str(p/'test')],capture_output=True,text=True)
             self.assertEqual(r.returncode,0,r.stdout+r.stderr)
             r=subprocess.run([str(p/'test')],capture_output=True,text=True)
             self.assertEqual(r.returncode,0,r.stdout+r.stderr)

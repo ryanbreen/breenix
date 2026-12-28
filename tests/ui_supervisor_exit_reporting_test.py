@@ -28,7 +28,7 @@ class ExitReporting(unittest.TestCase):
             source = Path(tmp) / 'check.rs'
             binary = Path(tmp) / 'check'
             source.write_text(fixture.replace('// PRODUCTION_RUNTIME', ring + runtime).replace('// PRODUCTION_KILL_CALL', kill_call))
-            built = subprocess.run(['taskpolicy', '-b', 'rustc', '--edition=2021', str(source), '-o', str(binary)], capture_output=True, text=True)
+            built = subprocess.run(['rustc', '--edition=2021', str(source), '-o', str(binary)], capture_output=True, text=True)
             self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
             self.assertEqual(built.stderr, '', built.stderr)
             ran = subprocess.run([str(binary)], capture_output=True, text=True, timeout=20)

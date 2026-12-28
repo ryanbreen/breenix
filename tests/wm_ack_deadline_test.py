@@ -1,7 +1,6 @@
 """W14: the published ACK time, rather than poll latency, anchors delivery."""
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 from gt710_gr_live_unwind_test import item
@@ -40,7 +39,7 @@ DEADLINE
         with tempfile.TemporaryDirectory(prefix='wm-ack-deadline-') as directory:
             temp = Path(directory)
             (temp / 'check.rs').write_text(program)
-            compiler = (['taskpolicy', '-b'] if sys.platform == 'darwin' else []) + ['rustc', '--edition=2021', '-Dwarnings']
+            compiler = ['rustc', '--edition=2021', '-Dwarnings']
             subprocess.run(compiler + ['--test', str(temp / 'check.rs'), '-o', str(temp / 'check')], check=True)
             subprocess.run([str(temp / 'check')], check=True)
 

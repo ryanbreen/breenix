@@ -41,7 +41,7 @@ def main(image, binary, driver, *args):
                "--read-only", "--cap-drop=ALL", "--tmpfs", "/tmp:rw,noexec,nosuid,nodev",
                "--workdir", "/tmp", "-v", f"{binary}:/psh:ro", "-v", f"{driver}:/fuzz:ro",
                "-v", f"{ROOT}/tests/shell-acid/fuzz:/cases:rw", image,
-               "/usr/bin/nice", "-n", "15", "/fuzz", *args]
+               "/fuzz", *args]
     result = subprocess.run(command, stdout=subprocess.PIPE)
     sys.stdout.buffer.write(result.stdout)
     if result.returncode not in (0, 1) or not result.stdout:

@@ -27,10 +27,9 @@ fn main(){arch::driver::check();}
 fixture=fixture.replace('QUEUE',str(root/'kernel/src/time/deadlines.rs')).replace('STATIC',static).replace('BODY',body).replace('INIT',init)
 if 'FineDeadlines' in static: fixture=fixture.replace('pub const POLL_NS:u64=250_000;','')
 else: fixture=fixture.replace('#[path="'+str(root/'kernel/src/time/deadlines.rs')+'"] pub mod deadlines;','')
-import tempfile, sys
+import tempfile
 with tempfile.TemporaryDirectory(prefix='arm-fine-') as tmp:
     p=Path(tmp)/'check.rs'; p.write_text(fixture)
     command=['rustc','--edition=2021','-Dwarnings',str(p),'-o',str(p.with_suffix(''))]
-    if sys.platform == 'darwin': command=['taskpolicy','-b']+command
     subprocess.run(command,check=True)
     subprocess.run([str(p.with_suffix(''))],check=True)

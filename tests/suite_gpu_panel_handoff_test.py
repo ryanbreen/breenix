@@ -74,7 +74,6 @@ fn ownership_is_resolved_at_the_exec_boundary() {
             (path / 'check.rs').write_text(fixture)
             target = 'x86_64-apple-darwin' if sys.platform == 'darwin' else 'x86_64-unknown-linux-gnu'
             command = ['rustc', '--edition=2021', '--target', target, '--test', '-Dwarnings', str(path / 'check.rs'), '-o', str(path / 'check')]
-            if sys.platform == 'darwin': command = ['taskpolicy', '-b', *command]
             result = subprocess.run(command, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             result = subprocess.run([str(path / 'check')], capture_output=True, text=True)

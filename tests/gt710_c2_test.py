@@ -2,7 +2,6 @@
 from pathlib import Path
 import os
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -15,8 +14,7 @@ class CoreClock(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             out = Path(directory)
             subprocess.run(['cc', '-Wall', '-Wextra', '-Werror', str(ROOT / 'tests/fixtures/gt710_pll_oracle.c'), '-o', str(out / 'oracle')], check=True)
-            priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
-            subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings', '--test', str(ROOT / 'tests/gt710_c2_test.rs'), '-o', str(out / 'check')], check=True)
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings', '--test', str(ROOT / 'tests/gt710_c2_test.rs'), '-o', str(out / 'check')], check=True)
             subprocess.run([str(out / 'check'), '--nocapture'], env=dict(os.environ, GT710_PLL_ORACLE=str(out / 'oracle')), check=True)
 
 if __name__ == '__main__':

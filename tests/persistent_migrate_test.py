@@ -24,7 +24,7 @@ class PersistentMigration(unittest.TestCase):
         cls.addClassCleanup(scratch.cleanup)
         cls.driver = Path(scratch.name) / "copy"
         subprocess.run(
-            [ROOT / "scripts/build-background.sh", "rustc", "--edition=2021",
+            ["rustc", "--edition=2021",
              "-Dwarnings", ROOT / "tests/persistent_migrate_fixture.rs", "-o", cls.driver],
             check=True,
         )

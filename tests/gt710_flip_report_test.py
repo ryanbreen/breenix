@@ -125,8 +125,7 @@ CODE
         with tempfile.TemporaryDirectory() as directory:
             p = Path(directory)
             (p/'flip.rs').write_text(fixture)
-            priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
-            subprocess.run(priority+['rustc', '--edition=2021', '--test', '-Dwarnings',
+            subprocess.run(['rustc', '--edition=2021', '--test', '-Dwarnings',
                                     str(p/'flip.rs'), '-o', str(p/'flip')], check=True)
             subprocess.run([str(p/'flip')], check=True)
 

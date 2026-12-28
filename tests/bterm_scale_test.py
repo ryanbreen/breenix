@@ -2,7 +2,6 @@
 from pathlib import Path
 import os
 import subprocess
-import sys
 import tempfile
 import unittest
 from gt710_gr_live_unwind_test import item
@@ -23,13 +22,12 @@ class TerminalScale(unittest.TestCase):
         cls.directory = tempfile.TemporaryDirectory(prefix='bterm-scale-')
         cls.addClassCleanup(cls.directory.cleanup)
         cls.path = Path(cls.directory.name)
-        cls.priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         cls.compile(['--crate-name=libfont', '--crate-type=rlib',
                      str(ROOT / 'libs/libfont/src/lib.rs'), '-o', str(cls.path / 'libfont.rlib')])
 
     @classmethod
     def compile(cls, args):
-        subprocess.run(cls.priority + ['rustc', '--edition=2021', '-Dwarnings', *args],
+        subprocess.run(['rustc', '--edition=2021', '-Dwarnings', *args],
                        check=True, env=dict(os.environ, CARGO_BUILD_JOBS='4'))
 
     def run_rust(self, code):

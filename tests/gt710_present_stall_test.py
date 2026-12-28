@@ -30,9 +30,8 @@ fn candidate(c:&mut Core,a:Arg)->Option<Result<(),i64>>{let tgid=7;CODE
  c.stalled=false;assert_eq!(candidate(&mut c,Arg{context:1,target:1}),Some(Ok(())));
 }
 '''.replace('CODE',code)
-        priority=['taskpolicy','-b'] if sys.platform=='darwin' else []
         with tempfile.TemporaryDirectory() as tmp:
             p=Path(tmp);(p/'stall.rs').write_text(fixture)
-            subprocess.run(priority+['rustc','--edition=2021','--test','-Dwarnings',str(p/'stall.rs'),'-o',str(p/'stall')],check=True)
+            subprocess.run(['rustc','--edition=2021','--test','-Dwarnings',str(p/'stall.rs'),'-o',str(p/'stall')],check=True)
             subprocess.run([str(p/'stall'),'--nocapture'],check=True)
 if __name__=='__main__':unittest.main()

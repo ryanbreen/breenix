@@ -6,7 +6,6 @@ from pathlib import Path
 import runpy
 import tempfile
 import subprocess
-import sys
 import unittest
 from unittest.mock import patch
 from gt710_runtime_catalogue_test import BOARD_TEXT, row
@@ -70,10 +69,9 @@ class DisplayEvidence(unittest.TestCase):
         completion=completion.replace('super::super::','').replace('&mut Registers(s.registers)','regs')
         completion=completion.replace('surface:present::Surface)', 'surface:present::Surface, regs:&mut Registers)')
         source=source.replace('// PROCESS_PRESENT',process+'\n'+completion)
-        priority=['taskpolicy','-b'] if sys.platform=='darwin' else []
         with tempfile.TemporaryDirectory() as tmp:
             p=Path(tmp);(p/'display.rs').write_text(source)
-            subprocess.run(priority+['rustc','--edition=2021','--test','-Dwarnings',str(p/'display.rs'),'-o',str(p/'display')],check=True)
+            subprocess.run(['rustc','--edition=2021','--test','-Dwarnings',str(p/'display.rs'),'-o',str(p/'display')],check=True)
             subprocess.run([str(p/'display'),'--nocapture'],check=True)
 
     def test_console_sample_transport_keeps_raw_mismatch_bytes_authenticated(self):

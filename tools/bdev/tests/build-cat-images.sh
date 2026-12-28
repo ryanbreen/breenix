@@ -25,10 +25,10 @@ build() ( # LANE CHECKOUT
     stage=$scratch/$1
     mkdir -p "$stage"/{bin,sbin,usr}
     cd "$2"
-    nice -n 15 userspace/programs/build.sh --arch aarch64 -p cat
+    userspace/programs/build.sh --arch aarch64 -p cat
     cp userspace/programs/target/aarch64-breenix/release/cat "$stage/bin/cat"
     # C commands also carry Rust code from the image's static libc.
-    nice -n 15 scripts/breenix-cc --arch aarch64 -O2 userspace/sdk-suite/hello.c -o "$stage/bin/hello"
+    scripts/breenix-cc --arch aarch64 -O2 userspace/sdk-suite/hello.c -o "$stage/bin/hello"
 )
 BREENIX_RUST_FORK_LIBRARY="$root/rust-fork/library" CARGO_BUILD_JOBS=4 build image "$root" &
 image=$!

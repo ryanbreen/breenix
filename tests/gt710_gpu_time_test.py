@@ -1,7 +1,6 @@
 """Check sparse native timestamp packet extents and device-written samples."""
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -24,11 +23,10 @@ fn main(){
  assert_eq!(*events.borrow(),[1,2,1,0x9410,0x9400,0x9410,1,2,1]);
 }
 '''.replace('MODULE', str(ROOT / 'kernel/src/gpu/gk208/gpu_time.rs'))
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory(prefix='gt710-clock-order-') as directory:
             p = Path(directory)
             (p / 'order.rs').write_text(source)
-            subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings',
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings',
                            str(p / 'order.rs'), '-o', str(p / 'order')], check=True)
             subprocess.run([str(p / 'order')], check=True)
 
@@ -56,11 +54,10 @@ fn main() {
  assert_eq!(gpu_time::clock_sample(||1,|_|0,||{}),Some([1,0,1]));
 }
 '''.replace('MODULE', str(ROOT / 'kernel/src/gpu/gk208/gpu_time.rs'))
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory(prefix='gt710-gpu-clock-') as directory:
             p = Path(directory)
             (p / 'clock.rs').write_text(source)
-            subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings',
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings',
                            str(p / 'clock.rs'), '-o', str(p / 'clock')], check=True)
             subprocess.run([str(p / 'clock')], check=True)
 
@@ -98,11 +95,10 @@ fn main() {
  assert_eq!(gpu_time::clock_sample(||1,|_|0,||{}),Some([1,0,1]));
 }
 '''.replace('MODULE', str(module))
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory(prefix='gt710-gpu-time-') as directory:
             p = Path(directory)
             (p / 'time.rs').write_text(source)
-            subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings',
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings',
                            str(p / 'time.rs'), '-o', str(p / 'time')], check=True)
             subprocess.run([str(p / 'time')], check=True)
 

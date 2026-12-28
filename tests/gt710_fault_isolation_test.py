@@ -64,11 +64,10 @@ fn main(){
  assert_eq!(c.contexts[&8].state,CtxState::Live);assert_eq!(c.faults,0);
 }
 '''.replace('// METHODS', methods)
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp)
             (p / 'isolation.rs').write_text(source)
-            subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings', str(p / 'isolation.rs'), '-o', str(p / 'isolation')], check=True)
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings', str(p / 'isolation.rs'), '-o', str(p / 'isolation')], check=True)
             subprocess.run([str(p / 'isolation')], check=True)
 
 if __name__ == '__main__':

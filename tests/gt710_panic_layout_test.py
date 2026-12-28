@@ -2,7 +2,6 @@
 from pathlib import Path
 import re
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -70,13 +69,12 @@ fn every_cell_and_pixel_is_present(){
  }
 }
 '''.replace('LAYOUT', layout_source).replace('STREAM_CALL', stream_call).replace('EXPECTED_CALL', expected_call).replace('STREAM', stream).replace('ORACLE', oracle)
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp)
             lib = p / 'libgpu_abi.rlib'
-            subprocess.run(priority + ['rustc', '--edition=2021', '--crate-type=rlib', '--crate-name=gpu_abi', '--cfg', 'feature="alloc"', '-Dwarnings', str(ROOT / 'libs/gpu-abi/src/lib.rs'), '-o', str(lib)], check=True)
+            subprocess.run(['rustc', '--edition=2021', '--crate-type=rlib', '--crate-name=gpu_abi', '--cfg', 'feature="alloc"', '-Dwarnings', str(ROOT / 'libs/gpu-abi/src/lib.rs'), '-o', str(lib)], check=True)
             (p / 'check.rs').write_text(code)
-            subprocess.run(priority + ['rustc', '--edition=2021', '--test', '-Dwarnings', '--extern', f'gpu_abi={lib}', str(p / 'check.rs'), '-o', str(p / 'check')], check=True)
+            subprocess.run(['rustc', '--edition=2021', '--test', '-Dwarnings', '--extern', f'gpu_abi={lib}', str(p / 'check.rs'), '-o', str(p / 'check')], check=True)
             subprocess.run([str(p / 'check')], check=True)
 
 
