@@ -1,4 +1,5 @@
-//! The host's root choice, independent of the mount and statfs calls under test.
+//! The filesystem of the root: the host's choice, which is independent of the
+//! mount and statfs calls under test, and the mount table where no host made one.
 use std::fs;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -23,9 +24,7 @@ impl RootFs {
     }
 }
 
-pub fn parse(text: Option<&str>) -> Result<RootFs, String> {
-    // Boot paths without a declaration build ext2 (E24 coordinator line 278).
-    let Some(text) = text else { return Ok(RootFs::Ext2) };
+pub fn parse(text: &str) -> Result<RootFs, String> {
     match text.split_whitespace().collect::<Vec<_>>().as_slice() {
         ["root-fs", "ext2"] => Ok(RootFs::Ext2),
         ["root-fs", "breenfs"] => Ok(RootFs::Breenfs),
@@ -33,10 +32,23 @@ pub fn parse(text: Option<&str>) -> Result<RootFs, String> {
     }
 }
 
+/// What proc_mounts(5) says is mounted at / last.
+pub fn mounted(mounts: &str) -> Result<RootFs, String> {
+    let root = mounts.lines().rev().map(|line| line.split_whitespace().collect::<Vec<_>>())
+        .find(|fields| fields.get(1) == Some(&"/"));
+    match root.as_ref().and_then(|fields| fields.get(2)) {
+        Some(&"ext2") => Ok(RootFs::Ext2),
+        Some(&"breenfs") => Ok(RootFs::Breenfs),
+        other => Err(format!("the mount table names no known root filesystem: {other:?}")),
+    }
+}
+
 pub fn declared() -> Result<RootFs, String> {
     match fs::read_to_string("/etc/breenix/root-fs") {
-        Ok(text) => parse(Some(&text)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => parse(None),
+        Ok(text) => parse(&text),
+        // Only a suite boot writes one. An installed system runs suites too.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound =>
+            mounted(&fs::read_to_string("/proc/mounts").map_err(|e| format!("/proc/mounts: {e}"))?),
         Err(error) => Err(format!("read host root filesystem declaration: {error}")),
     }
 }
