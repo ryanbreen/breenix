@@ -58,9 +58,9 @@ pub(super) fn is_mount_point(target: Target, path: &[u8]) -> bool {
 /// Walk `..` entries from directory `ino` up to its filesystem's root,
 /// naming each pinned directory by its parent's current entry. A concurrent
 /// rename that removes that entry returns ENOENT. A removed directory is
-/// still below the one it was removed from, or below `GONE` when that one
-/// went as well and nobody held it. The mounts lead on to the
-/// root of the mount namespace, returned with the frames.
+/// still below the one it was removed from, which it keeps when that one goes
+/// as well, or below `GONE` where memory was too short to keep it. The mounts
+/// lead on to the root of the mount namespace, returned with the frames.
 pub(super) fn ancestry<'a>(mount: Mount, mut node: Arc<VNode>) -> Result<(Vec<Frame<'a>>, usize), u64> {
     let mut frames = Vec::<Frame<'a>>::new();
     let root = mount.root_inode();

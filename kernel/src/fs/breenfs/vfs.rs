@@ -7557,6 +7557,41 @@ impl<W: Wait + 'static> BreenFs<W> {
         if pin.is_some() { self.open_locked(state, ino, None)?; }
         Ok(pin)
     }
+    /// What the holder of the empty directory `victim` keeps when `name` in
+    /// `dir` ceases to name it, or None when nobody holds it. Allocated before
+    /// the first change, so a refusal is ENOMEM.
+    fn kept_directory(state: &mut MountState<W>, dir: u64, name: &[u8], victim: u64, inode: Inode)
+        -> Result<Option<(Box<Inode>, Box<RemovedFrom>)>, Errno>
+    {
+        let held = match &state.overlay {
+            Some(readers) => readers.pins.lock().has_open((victim, inode.created_generation)),
+            None => state.nodes.get(&victim).is_some_and(|entry| entry.vnode_count(None) != 0),
+        };
+        if !held {
+            return Ok(None);
+        }
+        let last = Inode { nlink: 0, acl: 0, ctime: now(), ..inode };
+        let last = Box::try_new(last).map_err(|_| Errno(ENOMEM))?;
+        let place = state.inode(dir)?.created_generation;
+        // The caller found `name` through the parent's node.
+        let parent = state.nodes.get(&dir).and_then(|entry| entry.vnode(state.overlay.as_deref()));
+        let from = RemovedFrom::new(dir, place, name, parent.map(|parent| parent as Arc<_>))
+            .ok_or(Errno(ENOMEM))?;
+        Ok(Some((last, from)))
+    }
+    /// Give the holder of `victim`, which is removed now, what
+    /// `kept_directory` made. The returned node drops outside the mount lock.
+    fn keep_directory(state: &mut MountState<W>, victim: u64, (last, from): (Box<Inode>, Box<RemovedFrom>))
+        -> Option<Arc<VNode>>
+    {
+        let entry = state.nodes.get_mut(&victim)?;
+        entry.links = 0;
+        entry.removed = Some(last);
+        // `..` still leads to the parent for whoever holds it.
+        let holder = entry.vnode(state.overlay.as_deref())?;
+        holder.map.set_removed(from);
+        Some(holder)
+    }
     fn remove_entry(
         &self,
         dir: u64,
@@ -7622,18 +7657,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                     return Err(Errno(ENOTEMPTY).into());
                 }
                 state.path_cache.invalidate_name(dir, name, true);
-                let held = match &state.overlay {
-                    Some(readers) => readers.pins.lock().has_open((victim, inode.created_generation)),
-                    None => state.nodes.get(&victim).is_some_and(|entry| entry.vnode_count(None) != 0),
-                };
-                if held {
-                    // Allocated before the first change, so a refusal is ENOMEM.
-                    let last = Inode { nlink: 0, acl: 0, ctime: now(), ..inode };
-                    let last = Box::try_new(last).map_err(|_| Errno(ENOMEM))?;
-                    let place = state.inode(dir)?.created_generation;
-                    let from = RemovedFrom::new(dir, place, name, None).ok_or(Errno(ENOMEM))?;
-                    removed = Some((last, from));
-                }
+                removed = Self::kept_directory(state, dir, name, victim, inode)?;
             }
             state.root_change(dir, &self.inner.root_frozen)?;
             let pin = if removed.is_some() || !directory && inode.nlink == 1 {
@@ -7671,19 +7695,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         if !directory {
             state.ask_for_orphans(ORPHAN_LIMIT);
         }
-        let mut holder = None;
-        if let Some((last, from)) = removed {
-            let state = &mut *state;
-            if let Some(entry) = state.nodes.get_mut(&victim) {
-                entry.links = 0;
-                entry.removed = Some(last);
-                // `..` still leads to `dir` for whoever holds it.
-                holder = entry.vnode(state.overlay.as_deref());
-                if let Some(node) = &holder {
-                    node.map.set_removed(from);
-                }
-            }
-        }
+        let holder = removed.and_then(|kept| Self::keep_directory(&mut state, victim, kept));
         let orphan = Self::take_orphan_cache_pin(&mut state, victim);
         state.forget_unlinked_cache(victim);
         #[cfg(all(target_arch = "aarch64", feature = "profile"))]
@@ -13212,7 +13224,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             return Err(Errno(EXDEV));
         }
         let exchange = mode == RenameMode::Exchange;
-        let (mut state, (grant, objects, replaced, pin)) = self.reserve_with_pressure(CostOp::Rename, state, || self.mutation_admission_lock(CostOp::Rename), |state| {
+        let (mut state, (grant, objects, replaced, pin, removed)) = self.reserve_with_pressure(CostOp::Rename, state, || self.mutation_admission_lock(CostOp::Rename), |state| {
             let parent = state.directory(from_dir)?;
             let dest_parent = state.directory(to_dir)?;
             let result = state.files.lookup(from_dir, from);
@@ -13239,10 +13251,21 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             if exchange {
                 // Two removals and two additions; neither inode loses a link.
                 let grant = state.reserve_metadata(&objects, 16, false, false, Operation::Allocate)?;
-                return Ok((Some(grant), objects, None, None));
+                return Ok((Some(grant), objects, None, None, None));
+            }
+            // An empty directory that another one replaces is removed as by
+            // rmdir(2). The edit refuses one that is not empty.
+            let mut removed = None;
+            if let Some(dest) = dest.filter(|dest| {
+                dest.ino != source.ino && dest.kind == NodeKind::Directory && source.kind == NodeKind::Directory
+            }) {
+                let inode = state.inode(dest.ino)?;
+                if inode.size == 0 {
+                    removed = Self::kept_directory(state, to_dir, to, dest.ino, inode)?;
+                }
             }
             let pin = if let Some(dest) = dest.filter(|dest| {
-                state.overlay.is_some() && dest.ino != source.ino && dest.nlink == 1
+                removed.is_some() || state.overlay.is_some() && dest.ino != source.ino && dest.nlink == 1
             }) {
                 let inode = state.inode(dest.ino)?;
                 self.retain_namespace_victim(state, dest.ino, inode)?
@@ -13260,7 +13283,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
                 Some(estimated?)
             };
 
-            Ok((grant, objects, dest.map(|dest| dest.ino), pin))
+            Ok((grant, objects, dest.map(|dest| dest.ino), pin, removed))
         })?;
         let _edit = self.inner.costs.span(CostOp::Rename, CostPhase::Edit);
         state.path_cache.invalidate_name(from_dir, from, true);
@@ -13279,12 +13302,14 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         if replaced.is_some() {
             state.ask_for_orphans(ORPHAN_LIMIT);
         }
+        let holder = replaced.zip(removed).and_then(|(ino, kept)| Self::keep_directory(&mut state, ino, kept));
         let orphan = replaced.and_then(|ino| Self::take_orphan_cache_pin(&mut state, ino));
         if let Some(ino) = replaced {
             state.forget_unlinked_cache(ino);
         }
         drop(state);
         drop(orphan);
+        drop(holder);
         drop(pin);
         Ok(())
     }

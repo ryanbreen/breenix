@@ -1,5 +1,4 @@
-pub(crate) use crate::{blk_queue, blk_wait, scsi_command};
-pub mod blk_config {}
+pub(crate) use crate::{blk_config, blk_queue, blk_wait, scsi_command};
 pub mod queue {
     pub use crate::queue_layout::*;
     pub struct Virtqueue;

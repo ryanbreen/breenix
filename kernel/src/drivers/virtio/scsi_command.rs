@@ -5,8 +5,11 @@
 //!
 //! Pure computation, so the host tests compile this file as is.
 
-use super::blk_queue::{request_type, SECTOR_BYTES};
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use super::blk_queue::{request_type, MAX_CHAINS, SECTOR_BYTES};
+use alloc::vec::Vec;
+use core::ops::Range;
+use core::sync::atomic::{AtomicBool, Ordering};
+use crate::sync::IrqSpinLock;
 
 /// A request as the device reads it: 19 bytes, and the command block.
 pub const REQUEST_BYTES: usize = 19 + COMMAND_BYTES;
@@ -300,50 +303,193 @@ pub fn caching(data: &[u8]) -> (bool, Option<bool>) {
 /// reset empties. The disk then says once, to whichever command comes next,
 /// that it was reset. A file system learns it from its next flush, which
 /// fails: it asked for those writes to be on the medium, and they may not be.
-/// Several file systems can share the disk, on partitions of it, and nothing
-/// here says whose writes are gone. So the losses are counted, and each holder
-/// of the disk compares the count with the one it began with.
+/// Several file systems can share the disk, on partitions of it, so what is not
+/// flushed yet is known for each part of the disk that a holder has (`Writes`).
 pub struct Disk {
     unit: Unit,
     /// The write cache is on, or the disk does not say.
     cached: bool,
-    /// A write was completed since the last flush.
-    unflushed: AtomicBool,
-    /// Writes given to the disk and not returned.
-    writes_out: AtomicU32,
+    /// The bytes of a logical block, which commands count in.
+    block_bytes: usize,
     /// Completed writes may be gone since the last flush.
     lost: AtomicBool,
-    /// How often that happened, and the last of these that a holder was told of.
-    losses: AtomicU32,
-    told: AtomicU32,
+    /// Taken with the queue locked for a command, and alone by a holder that
+    /// comes or goes. No other lock is taken under it.
+    writes: IrqSpinLock<Writes>,
+}
+
+/// A part of a disk, up to the first sector of the next.
+#[derive(Clone, Copy)]
+struct Part {
+    first: u64,
+    /// A write to it was completed since the last flush.
+    unflushed: bool,
+    /// The disk's losses when it last lost a write, and whether no holder was
+    /// told of that yet.
+    lost: u32,
+    untold: bool,
+    /// The holders whose sectors begin or end where it begins.
+    holders: u32,
+}
+
+/// The parts that a disk has room for at first: those of eight partitions.
+const FIRST_PARTS: usize = 16;
+
+/// The writes that a flush has not put on the medium, by the parts of the disk
+/// that its holders have.
+struct Writes {
+    /// In order, the first one from sector 0 on. They get more room in `hold`
+    /// alone, so nothing is allocated with the lock held.
+    parts: Vec<Part>,
+    /// The writes given to the disk and not returned.
+    out: [Option<(u64, u64)>; MAX_CHAINS],
+    /// How often completed writes were lost.
+    losses: u32,
+}
+
+impl Writes {
+    fn new() -> Option<Self> {
+        let mut parts = Vec::new();
+        parts.try_reserve_exact(FIRST_PARTS).ok()?;
+        parts.push(Part { first: 0, unflushed: false, lost: 0, untold: false, holders: 0 });
+        Some(Self { parts, out: [None; MAX_CHAINS], losses: 0 })
+    }
+
+    /// The part that has `sector`.
+    fn at(&self, sector: u64) -> usize {
+        self.parts.partition_point(|part| part.first <= sector) - 1
+    }
+
+    /// Let a part begin at `sector`, for one more holder. Both halves of the one
+    /// that is cut there may have what it had. Without room, the part stays
+    /// whole, and its holders can hear of each other's losses.
+    fn cut(&mut self, sector: u64) {
+        let mut at = self.at(sector);
+        let part = self.parts[at];
+        if part.first != sector {
+            if self.parts.len() == self.parts.capacity() {
+                return;
+            }
+            at += 1;
+            self.parts.insert(at, Part { first: sector, holders: 0, ..part });
+        }
+        self.parts[at].holders += 1;
+    }
+
+    /// Join the parts that are apart for no holder now. Each holder has both of
+    /// two such parts or none, so the later loss stands for both. Those of which
+    /// one alone has a write to lose, or a loss to tell, stay apart until a flush
+    /// or the next holder, who may have only the other.
+    fn join(&mut self) {
+        self.parts.dedup_by(|part, before| {
+            let same = part.holders == 0 && (part.unflushed, part.untold) == (before.unflushed, before.untold);
+            if same {
+                before.lost = before.lost.max(part.lost);
+            }
+            same
+        });
+    }
+
+    /// Run `each` for the parts that have some of `sectors`.
+    fn within(&mut self, sectors: &Range<u64>, each: impl FnMut(&mut Part)) {
+        let first = self.at(sectors.start);
+        self.parts[first..].iter_mut().take_while(|part| part.first < sectors.end).for_each(each);
+    }
+
+    /// The writes that are not flushed are lost. The ones that are out may have
+    /// been completed before the reset, with their answers not read yet.
+    /// `certain` says that one was lost, so if none is known, it can be anywhere.
+    /// Returns whether there was a loss.
+    fn lose(&mut self, certain: bool) -> bool {
+        let out = self.out;
+        for write in out.into_iter().flatten() {
+            self.within(&(write.0..write.1), |part| part.unflushed = true);
+        }
+        let parts = &mut self.parts;
+        let all = !parts.iter().any(|part| part.unflushed);
+        if all && !certain {
+            return false;
+        }
+        self.losses += 1;
+        for part in parts.iter_mut().filter(|part| all || part.unflushed) {
+            part.lost = self.losses;
+            part.untold = true;
+        }
+        true
+    }
 }
 
 impl Disk {
-    pub const fn new(unit: Unit, cached: bool) -> Self {
-        Self {
-            unit,
-            cached,
-            unflushed: AtomicBool::new(false),
-            writes_out: AtomicU32::new(0),
-            lost: AtomicBool::new(false),
-            losses: AtomicU32::new(0),
-            told: AtomicU32::new(0),
+    /// None without the memory for it.
+    pub fn new(unit: Unit, cached: bool, block_bytes: usize) -> Option<Self> {
+        let writes = IrqSpinLock::new(Writes::new()?);
+        Some(Self { unit, cached, block_bytes, lost: AtomicBool::new(false), writes })
+    }
+
+    /// The losses that a new holder of `sectors` begins with. One that nobody
+    /// was told of is not among them: the writes may be of a holder that is
+    /// gone. These sectors are a part of the disk until `release`. This can
+    /// allocate, so not with the queue locked.
+    pub fn hold(&self, sectors: Range<u64>) -> u32 {
+        // Declared first, so what it holds in the end is freed without the lock.
+        let mut room: Vec<Part> = Vec::new();
+        let mut writes = self.writes.lock();
+        writes.join();
+        while writes.parts.capacity() - writes.parts.len() < 2 {
+            let parts = writes.parts.capacity() * 2;
+            drop(writes);
+            let reserved = room.try_reserve_exact(parts).is_ok();
+            writes = self.writes.lock();
+            if !reserved {
+                break;
+            }
+            // Another holder can have made more room in between.
+            if room.capacity() > writes.parts.capacity() {
+                room.append(&mut writes.parts);
+                core::mem::swap(&mut room, &mut writes.parts);
+            }
+        }
+        writes.cut(sectors.start);
+        writes.cut(sectors.end);
+        let mut known = writes.losses;
+        writes.within(&sectors, |part| {
+            if part.untold {
+                known = known.min(part.lost - 1);
+            }
+        });
+        known
+    }
+
+    /// A holder of `sectors` is gone. This frees no memory: a descriptor may
+    /// close with other locks held.
+    pub fn release(&self, sectors: Range<u64>) {
+        let mut writes = self.writes.lock();
+        for sector in [sectors.start, sectors.end] {
+            let at = writes.at(sector);
+            let part = &mut writes.parts[at];
+            if part.first == sector {
+                part.holders = part.holders.saturating_sub(1);
+            }
         }
     }
 
-    /// The losses that a new holder of the disk begins with. One that nobody was
-    /// told of is not among them: the writes may be of a holder that is gone.
-    pub fn told(&self) -> u32 {
-        self.told.load(Ordering::Acquire)
+    /// Whether completed writes to `sectors` may be gone since the losses were
+    /// `known`. With the queue locked, as the two below.
+    pub fn lost_since(&self, known: u32, sectors: Range<u64>) -> bool {
+        let mut lost = false;
+        self.writes.lock().within(&sectors, |part| {
+            if part.lost > known {
+                part.untold = false;
+                lost = true;
+            }
+        });
+        lost
     }
 
-    /// Whether completed writes may be gone since the losses were `known`.
-    pub fn lost_since(&self, known: u32) -> bool {
-        let losses = self.losses.load(Ordering::Acquire);
-        if losses != known {
-            self.told.fetch_max(losses, Ordering::AcqRel);
-        }
-        losses != known
+    #[cfg(test)]
+    #[allow(dead_code)] // The driver's own host test does not ask.
+    pub fn parts(&self) -> usize {
+        self.writes.lock().parts.len()
     }
 
     /// Whether a loss has come since the last flush.
@@ -358,43 +504,52 @@ impl Disk {
 
     /// The request for `kind` (a `request_type`) of `bytes` bytes at `sector`.
     pub fn request(&self, tag: u32, kind: u32, sector: u64, bytes: usize) -> [u8; REQUEST_BYTES] {
-        let blocks = (bytes / SECTOR_BYTES) as u32;
+        let block = sector / (self.block_bytes / SECTOR_BYTES) as u64;
+        let blocks = (bytes / self.block_bytes) as u32;
         let command = match kind {
-            request_type::IN => Command::read(sector, blocks),
-            request_type::OUT => Command::write(sector, blocks),
+            request_type::IN => Command::read(block, blocks),
+            request_type::OUT => Command::write(block, blocks),
             _ => Command::synchronize_cache(),
         };
         request(self.unit, u64::from(tag), &command)
     }
 
-    /// A command of `kind` is on its way. With the queue locked, as `settle`.
-    pub fn given(&self, kind: u32) {
+    /// A command of `kind` for `bytes` bytes at `sector` is on its way.
+    pub fn given(&self, kind: u32, sector: u64, bytes: usize) {
         if kind == request_type::OUT {
-            self.writes_out.fetch_add(1, Ordering::Relaxed);
+            let mut writes = self.writes.lock();
+            if let Some(free) = writes.out.iter_mut().find(|write| write.is_none()) {
+                *free = Some((sector, sector + (bytes / SECTOR_BYTES) as u64));
+            }
         }
     }
 
-    /// Read the answer to a command of `kind`.
-    pub fn settle(&self, kind: u32, answer: &[u8; ANSWER_BYTES]) -> Verdict {
+    /// Read the answer to the command that `given` was told of.
+    pub fn settle(&self, kind: u32, sector: u64, bytes: usize, answer: &[u8; ANSWER_BYTES]) -> Verdict {
         let Judgment { verdict, lost } = judge(answer, kind != request_type::FLUSH);
+        let written = (sector, sector + (bytes / SECTOR_BYTES) as u64);
+        let mut writes = self.writes.lock();
         if kind == request_type::OUT {
-            self.writes_out.fetch_sub(1, Ordering::Relaxed);
+            if let Some(write) = writes.out.iter_mut().find(|write| **write == Some(written)) {
+                *write = None;
+            }
         }
-        // The other writes that are out may have been completed before the
-        // reset, with their answers not read yet.
-        let at_risk = self.unflushed.load(Ordering::Relaxed) || self.writes_out.load(Ordering::Relaxed) > 0;
-        // After a flush that failed, the disk may drop what it could not write,
-        // and carry out the next one.
-        let unwritten = kind == request_type::FLUSH && matches!(verdict, Verdict::Failed(_)) && at_risk;
-        if lost == Lost::Write || lost == Lost::Cache && self.cached && at_risk || unwritten {
+        let gone = match lost {
+            Lost::Write => writes.lose(true),
+            Lost::Cache if self.cached => writes.lose(false),
+            // After a flush that failed, the disk may drop what it could not
+            // write, and carry out the next one.
+            _ if kind == request_type::FLUSH && matches!(verdict, Verdict::Failed(_)) => writes.lose(false),
+            _ => false,
+        };
+        if gone {
             self.lost.store(true, Ordering::Release);
-            self.losses.fetch_add(1, Ordering::AcqRel);
         }
         if verdict == Verdict::Good {
             if kind == request_type::OUT {
-                self.unflushed.store(true, Ordering::Relaxed);
+                writes.within(&(written.0..written.1), |part| part.unflushed = true);
             } else if kind == request_type::FLUSH {
-                self.unflushed.store(false, Ordering::Relaxed);
+                writes.within(&(0..u64::MAX), |part| part.unflushed = false);
             }
         }
         verdict

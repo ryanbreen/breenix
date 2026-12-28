@@ -147,6 +147,11 @@ pub struct Discipline {
     midnight: i64,
 }
 
+/// Whether a call asks for more than the clock's state.
+pub fn changes(tx: &[i64; 26]) -> bool {
+    !matches!(tx[0] as u32, 0 | READ)
+}
+
 /// Whether a call asks for a leap second.
 pub fn asks_leap(tx: &[i64; 26]) -> bool {
     tx[0] as u32 & STATUS != 0 && tx[5] as i32 & (STA_INS | STA_DEL) != 0
@@ -243,7 +248,7 @@ impl Discipline {
     /// clock's state. A refused call changes nothing.
     pub fn adjust(&mut self, tx: &mut [i64; 26], root: bool, now: u64) -> Result<i64, u64> {
         let mode = tx[0] as u32;
-        if mode != 0 && mode != READ {
+        if changes(tx) {
             if !root {
                 return Err(EPERM);
             }
