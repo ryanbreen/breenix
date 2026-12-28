@@ -500,7 +500,7 @@ fn stop_wakes_writers(by_interrupt: bool) {
 
 /// Commands to a SCSI disk, and what the driver makes of its answers.
 fn scsi_disk() {
-    setup_disk(Some(scsi_command::Disk::new(scsi_command::Unit { target: 3, lun: 2 }, true, 512)), 512);
+    setup_disk(Some(scsi_command::Disk::new(scsi_command::Unit { target: 3, lun: 2 }, true, 512).unwrap()), 512);
     let device = dev();
     let flush = |known| device.flush(known, 0..4096);
     let losses = || device.losses(0..4096);
@@ -610,7 +610,7 @@ fn scsi_disk() {
 /// place that its sector names, and a part of a block is refused.
 fn blocks_of_4096() {
     let unit = scsi_command::Unit { target: 3, lun: 2 };
-    for (disk, first) in [(None, 40), (Some(scsi_command::Disk::new(unit, true, 4096)), 5)] {
+    for (disk, first) in [(None, 40), (Some(scsi_command::Disk::new(unit, true, 4096).unwrap()), 5)] {
         let (read, write) = if disk.is_some() { (0x28, 0x2a) } else { (request_type::IN, request_type::OUT) };
         setup_disk(disk, 4096);
         let device = dev();

@@ -43,6 +43,25 @@ pub fn transfer_end(sector: u64, len: usize, block_bytes: usize, capacity: u64) 
         .ok_or("Sector out of range")
 }
 
+/// Read one sector, a part of a block on a disk with larger ones. `read` reads
+/// whole blocks from a sector on.
+#[cfg(any(target_arch = "aarch64", test))]
+pub fn read_sector<E>(
+    sector: u64,
+    block_bytes: usize,
+    buffer: &mut [u8; SECTOR_BYTES],
+    read: impl FnOnce(u64, &mut [u8]) -> Result<(), E>,
+) -> Result<(), E> {
+    if block_bytes == SECTOR_BYTES {
+        return read(sector, buffer);
+    }
+    let skip = sector % (block_bytes / SECTOR_BYTES) as u64;
+    let mut block = [0; MOST_BLOCK_BYTES];
+    read(sector - skip, &mut block[..block_bytes])?;
+    buffer.copy_from_slice(&block[skip as usize * SECTOR_BYTES..][..SECTOR_BYTES]);
+    Ok(())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BlockConfig {
     pub capacity: u64,

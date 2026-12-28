@@ -34,7 +34,7 @@ fn requests_have_the_layout_of_the_standards() {
     let bytes = request(unit, 0, &Command::write(1 << 32, 8));
     assert_eq!(bytes[19..35], [0x8a, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 8, 0, 0]);
     // Commands count in the disk's blocks, whatever their size.
-    let disk = Disk::new(unit, true, 4096);
+    let disk = Disk::new(unit, true, 4096).unwrap();
     assert_eq!(disk.request(1, request_type::OUT, 80, 8192)[19..29], [0x2a, 0, 0, 0, 0, 10, 0, 0, 2, 0]);
     let flush = disk.request(1, request_type::FLUSH, 0, 0);
     // All blocks, and no answer before they are on the medium.
@@ -91,7 +91,7 @@ struct Unlucky(Disk);
 
 impl Unlucky {
     fn new(cached: bool) -> Self {
-        Self(Disk::new(Unit { target: 0, lun: 0 }, cached, 512))
+        Self(Disk::new(Unit { target: 0, lun: 0 }, cached, 512).unwrap())
     }
     fn give(&self, kind: u32, sector: u64, answer: &[u8; ANSWER_BYTES]) -> Verdict {
         self.0.given(kind, sector, 512);
@@ -168,15 +168,25 @@ fn a_loss_is_no_news_to_a_holder_of_other_sectors() {
     assert!(disk.0.lost_since(at_root, root) && disk.0.lost_since(at_home, home));
 }
 
-/// Past the room for parts, nobody misses a loss.
+/// As many partitions as have a device number, with sectors between them, on a
+/// disk that is open as a whole. Past those, nobody misses a loss.
 #[test]
 fn many_partitions_keep_their_losses() {
     let disk = Unlucky::new(true);
-    let known: Vec<u32> = (0..100).map(|part| disk.0.told(part * 10..part * 10 + 10)).collect();
-    disk.write(995);
+    disk.0.told(0..10_000);
+    let place = |part: u64| part * 10 + 5..part * 10 + 10;
+    let mut known: Vec<u32> = (0..255).map(|part| disk.0.told(place(part))).collect();
+    let lost = |known: &[u32]| (0..).zip(known).filter(|(part, known)| disk.0.lost_since(**known, place(*part)))
+        .map(|(part, _)| part).collect::<Vec<u64>>();
+    disk.write(2547);
     disk.reset();
-    let lost = |part: u64| disk.0.lost_since(known[part as usize], part * 10..part * 10 + 10);
-    assert!(lost(99) && !lost(0) && !lost(40));
+    assert_eq!(lost(&known), [254]);
+    disk.flush();
+    known = (0..300).map(|part| disk.0.told(place(part))).collect();
+    disk.write(2997);
+    disk.reset();
+    let lost = lost(&known);
+    assert!(lost.contains(&299) && lost[0] >= 255, "{lost:?}");
 }
 
 #[test]

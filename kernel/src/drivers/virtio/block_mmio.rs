@@ -1418,13 +1418,16 @@ fn admission_stage(reason: &'static str) -> &'static str {
     }
 }
 
-/// Read a sector from the block device at given device_index.
+/// Read a sector from the block device at given device_index, whatever the
+/// size of its blocks.
 pub fn read_sector(
     device_index: usize,
     sector: u64,
     buffer: &mut [u8; SECTOR_SIZE],
 ) -> Result<(), &'static str> {
-    read_sectors(device_index, sector, buffer).map_err(|failure| failure.reason)
+    let block_bytes = block_device_state(device_index)?.block_bytes;
+    blk_config::read_sector(sector, block_bytes, buffer, |start, block| read_sectors(device_index, start, block))
+        .map_err(|failure| failure.reason)
 }
 
 /// Read consecutive sectors into `buffer`, whole blocks of the disk, in a
@@ -1451,7 +1454,8 @@ pub fn read_sectors(
         read_failure_at(device_index, Some(state), failure.slot, failure.sector, bytes, failure.reason, failure.stage))
 }
 
-/// Write a sector to the block device at given device_index.
+/// Write a sector to the block device at given device_index, whose blocks are
+/// sectors.
 pub fn write_sector(
     device_index: usize,
     sector: u64,
@@ -1901,12 +1905,12 @@ pub fn is_readonly(device_index: usize) -> Option<bool> {
     }
 }
 
-/// Test the block device by reading its first page
+/// Test the block device by reading sector 0
 pub fn test_read() -> Result<(), &'static str> {
     crate::serial_println!("[virtio-blk] Testing read of sector 0...");
 
-    let mut buffer = [0u8; DMA_DATA_SIZE];
-    read_sectors(0, 0, &mut buffer).map_err(|failure| failure.reason)?;
+    let mut buffer = [0u8; SECTOR_SIZE];
+    read_sector(0, 0, &mut buffer)?;
 
     // Print first 32 bytes
     crate::serial_print!("[virtio-blk] Sector 0 data: ");

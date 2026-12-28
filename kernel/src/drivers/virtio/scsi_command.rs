@@ -6,6 +6,7 @@
 //! Pure computation, so the host tests compile this file as is.
 
 use super::blk_queue::{request_type, MAX_CHAINS, SECTOR_BYTES};
+use alloc::vec::Vec;
 use core::ops::Range;
 use core::sync::atomic::{AtomicBool, Ordering};
 use crate::sync::IrqSpinLock;
@@ -329,52 +330,50 @@ struct Part {
     told: u32,
 }
 
-/// More than the partitions of a disk that is used. Past it, the last part
-/// stands for all that follow, and a holder there can hear of a neighbor's loss.
-const MAX_PARTS: usize = 64;
+/// The first and the last sector of 255 partitions, as many as have a device
+/// number, and of the disk. A disk whose table is changed can come past it. A
+/// part then stands for more than one holder's, which can hear of a neighbor's
+/// loss.
+const MAX_PARTS: usize = 2 * 255 + 2;
 
 /// The writes that a flush has not put on the medium, by the parts of the disk
 /// that its holders have.
 struct Writes {
-    parts: [Part; MAX_PARTS],
-    count: usize,
+    /// In order, the first one from sector 0 on. There is room for `MAX_PARTS`.
+    parts: Vec<Part>,
     /// The writes given to the disk and not returned.
     out: [Option<(u64, u64)>; MAX_CHAINS],
     /// How often completed writes were lost.
     losses: u32,
 }
 
-fn meet(one: &Range<u64>, two: &Range<u64>) -> bool {
-    one.start < two.end && two.start < one.end
-}
-
 impl Writes {
-    const fn new() -> Self {
-        let whole = Part { first: 0, unflushed: false, lost: 0, told: 0 };
-        Self { parts: [whole; MAX_PARTS], count: 1, out: [None; MAX_CHAINS], losses: 0 }
+    fn new() -> Option<Self> {
+        let mut parts = Vec::new();
+        parts.try_reserve_exact(MAX_PARTS).ok()?;
+        parts.push(Part { first: 0, unflushed: false, lost: 0, told: 0 });
+        Some(Self { parts, out: [None; MAX_CHAINS], losses: 0 })
+    }
+
+    /// The part that has `sector`.
+    fn at(&self, sector: u64) -> usize {
+        self.parts.partition_point(|part| part.first <= sector) - 1
     }
 
     /// Let a part begin at `sector`. Both halves of the one that is cut there
     /// may have what it had.
     fn cut(&mut self, sector: u64) {
-        let parts = &self.parts[..self.count];
-        let after = parts.iter().position(|part| part.first > sector).unwrap_or(self.count);
-        if self.count == MAX_PARTS || parts[after - 1].first == sector {
-            return;
+        let at = self.at(sector);
+        let part = self.parts[at];
+        if self.parts.len() < MAX_PARTS && part.first != sector {
+            self.parts.insert(at + 1, Part { first: sector, ..part });
         }
-        self.parts.copy_within(after..self.count, after + 1);
-        self.parts[after] = Part { first: sector, ..self.parts[after - 1] };
-        self.count += 1;
     }
 
     /// Run `each` for the parts that have some of `sectors`.
-    fn within(&mut self, sectors: &Range<u64>, mut each: impl FnMut(&mut Part)) {
-        for index in 0..self.count {
-            let end = if index + 1 < self.count { self.parts[index + 1].first } else { u64::MAX };
-            if meet(&(self.parts[index].first..end), sectors) {
-                each(&mut self.parts[index]);
-            }
-        }
+    fn within(&mut self, sectors: &Range<u64>, each: impl FnMut(&mut Part)) {
+        let first = self.at(sectors.start);
+        self.parts[first..].iter_mut().take_while(|part| part.first < sectors.end).for_each(each);
     }
 
     /// The writes that are not flushed are lost. The ones that are out may have
@@ -386,7 +385,7 @@ impl Writes {
         for write in out.into_iter().flatten() {
             self.within(&(write.0..write.1), |part| part.unflushed = true);
         }
-        let parts = &mut self.parts[..self.count];
+        let parts = &mut self.parts;
         let all = !parts.iter().any(|part| part.unflushed);
         if all && !certain {
             return false;
@@ -400,8 +399,10 @@ impl Writes {
 }
 
 impl Disk {
-    pub const fn new(unit: Unit, cached: bool, block_bytes: usize) -> Self {
-        Self { unit, cached, block_bytes, lost: AtomicBool::new(false), writes: IrqSpinLock::new(Writes::new()) }
+    /// None without the memory for it.
+    pub fn new(unit: Unit, cached: bool, block_bytes: usize) -> Option<Self> {
+        let writes = IrqSpinLock::new(Writes::new()?);
+        Some(Self { unit, cached, block_bytes, lost: AtomicBool::new(false), writes })
     }
 
     /// The losses that a new holder of `sectors` begins with. One that nobody

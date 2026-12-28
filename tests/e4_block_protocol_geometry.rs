@@ -104,6 +104,26 @@ fn virtio_reads_one_generation_and_serializes_wire_sectors_with_a_4k_hint() {
     assert_eq!((request.sector, request.data[0].len), (120, 4096));
 }
 
+/// The loader of the BXTEST disk asks for single sectors.
+#[test]
+fn virtio_reads_single_sectors_of_larger_blocks() {
+    let disk: Vec<u8> = (0..64 * 512).map(|at| (at / 7) as u8).collect();
+    for block in [512, 1024, 4096] {
+        let read = |sector: u64| {
+            let mut buffer = [0; 512];
+            virtio::read_sector(sector, block, &mut buffer, |start, bytes| {
+                virtio::transfer_end(start, bytes.len(), block, 64)?;
+                bytes.copy_from_slice(&disk[start as usize * 512..][..bytes.len()]);
+                Ok(())
+            }).map(|()| buffer)
+        };
+        for sector in 0..64 {
+            assert!(read(sector).unwrap() == disk[sector as usize * 512..][..512], "{block}: sector {sector}");
+        }
+        assert_eq!(read(64), Err("Sector out of range"));
+    }
+}
+
 #[test]
 fn virtio_rejects_bad_capacity_and_hints() {
     use virtio::{BLK_SIZE, TOPOLOGY};

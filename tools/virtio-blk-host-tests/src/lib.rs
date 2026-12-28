@@ -5,6 +5,7 @@
 //! completes no chain a stale used entry names; and the same-range ordering.
 //! Virtio-scsi's commands and answers are checked here too.
 #![cfg(test)]
+extern crate alloc;
 
 #[path = "../../../kernel/src/drivers/virtio/blk_queue.rs"]
 mod blk_queue;
