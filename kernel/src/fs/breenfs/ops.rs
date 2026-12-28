@@ -855,6 +855,9 @@ struct Staged {
     edits: Vec<StagedEdit>,
     counts: Vec<StagedCount>,
     follow: Vec<Follow>,
+    /// What the staged inodes add to `Files::incompat_seen`. The superblock
+    /// keeps such a bit for good, so an operation that is refused adds none.
+    incompat: u64,
 }
 /// Edits `Files::prepare` planned and reserved, for `apply_prepared`.
 pub(super) struct Prepared(Staged);
@@ -1510,6 +1513,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             for follow in staged.follow {
                 files.apply_follow(follow)?;
             }
+            files.incompat_seen |= staged.incompat;
             Ok(())
         });
         self.txn.end_planned();
@@ -1639,6 +1643,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             for follow in staged.follow {
                 files.apply_follow(follow)?;
             }
+            files.incompat_seen |= staged.incompat;
             Ok(())
         });
         self.txn.end_planned();
@@ -2440,9 +2445,11 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         #[cfg(test)]
         btree::measurement::mutation(4, 1);
         self.require_writable()?;
-        self.incompat_seen |= inode.incompat();
         inode.parent ^= self.tag(inode.parent);
-        self.insert(ino, self.inode_key(ino, format::INODE, 0), &inode.encode())
+        self.insert(ino, self.inode_key(ino, format::INODE, 0), &inode.encode())?;
+        let incompat = self.staged.as_mut().map_or(&mut self.incompat_seen, |staged| &mut staged.incompat);
+        *incompat |= inode.incompat();
+        Ok(())
     }
     fn regular(&self, ino: u64) -> Result<Inode, Error> {
         let inode = self.inode(ino)?;

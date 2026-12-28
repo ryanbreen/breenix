@@ -389,9 +389,10 @@ fn case(edit: Edit, state: State, refused: Option<(usize, usize)>, seen: &mut Ve
     let _cold = test_ram(0);
     let disk = Disk::over(base());
     let fs = mount(&disk);
+    let base_incompat = fs.inner.state.lock().durable.incompat;
     let files = Rc::new(RefCell::new(prepare(&fs, edit)));
     if state != State::Idle { defer(&fs, &mut files.borrow_mut(), b'a'); }
-    let data = files.borrow().data;
+    let (data, moved) = (files.borrow().data, files.borrow().moved.ino);
     // The changes made during a commit.
     let beside = {
         let (live, files) = (fs.clone(), files.clone());
@@ -442,6 +443,14 @@ fn case(edit: Edit, state: State, refused: Option<(usize, usize)>, seen: &mut Ve
         check(next == Ok(()), &|| format!("the next commit: {next:?}, {:?}", fs.failure()));
         let kept = view(&fs, data);
         check(kept == after, &|| format!("the commit changed {}", difference(&after, &kept)));
+        // Only a stored inode with flags or an ACL makes the volume one that older kernels refuse.
+        // An edit that did not happen must not.
+        let (incompat, needed) = {
+            let mut state = fs.inner.state.lock();
+            (state.durable.incompat, state.inode(moved).unwrap().incompat())
+        };
+        check(incompat == base_incompat | needed,
+            &|| format!("incompat went from {base_incompat:#x} to {incompat:#x}, and the inode needs {needed:#x}"));
         drop(fs);
         if wrong.borrow().is_none() && fresh(&disk, seen) {
             crate::test_image::check(&disk.image(), "full-memory");
