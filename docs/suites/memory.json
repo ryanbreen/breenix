@@ -546,7 +546,7 @@
         },
         {
           "id": "limits",
-          "title": "Locked memory stays locked and resident as it moves and grows, and growth over RLIMIT_AS fails with ENOMEM and over RLIMIT_MEMLOCK with EAGAIN"
+          "title": "Locked memory stays locked and resident as it moves and grows, and growth over RLIMIT_AS fails with ENOMEM and over RLIMIT_MEMLOCK with EAGAIN, also after mlockall(MCL_FUTURE)"
         },
         {
           "id": "refusals",

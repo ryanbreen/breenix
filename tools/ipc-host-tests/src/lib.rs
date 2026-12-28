@@ -1233,6 +1233,33 @@ fn pipe_atomic_writes_partial_reads_eof_and_broken_pipe() {
     assert_eq!(pipe.write(b"x"), Err(32));
 }
 
+/// Defect: bytes that leave the pipe before they have reached the reader, whose
+/// buffer turns out not to be writable, are lost.
+#[test]
+fn a_peeked_byte_stays_in_the_pipe_until_it_is_consumed() {
+    let mut pipe = pipe::PipeBuffer::try_new(pipe::PipeUser::KERNEL).expect("fixture pipe buffer");
+    // The bytes lie around the end of the ring.
+    assert_eq!(pipe.write(&vec![0; pipe::PIPE_BUF_SIZE - 2]), Ok(pipe::PIPE_BUF_SIZE - 2));
+    assert_eq!(pipe.read(&mut vec![0; pipe::PIPE_BUF_SIZE]), Ok(pipe::PIPE_BUF_SIZE - 2));
+    assert_eq!(pipe.write(b"abcdef"), Ok(6));
+    let mut got = [0; 8];
+    let (found, mark) = pipe.peek(&mut got).unwrap();
+    assert_eq!((found, &got[..6], pipe.available()), (6, &b"abcdef"[..], 6));
+    // Only the first three could be delivered. More data does not matter.
+    assert_eq!(pipe.write(b"gh"), Ok(2));
+    assert!(pipe.consume(mark, 3));
+    let (_, mark) = pipe.peek(&mut got).unwrap();
+    // Another reader takes what was peeked: nothing more is taken.
+    assert_eq!(pipe.read(&mut got[..2]), Ok(2));
+    assert_eq!(&got[..2], b"de");
+    assert!(!pipe.consume(mark, 5));
+    assert_eq!(pipe.read(&mut got), Ok(3));
+    assert_eq!(&got[..3], b"fgh");
+    assert_eq!(pipe.peek(&mut got), Err(11));
+    pipe.close_write().deliver();
+    assert!(matches!(pipe.peek(&mut got), Ok((0, _))));
+}
+
 /// fcntl(2) F_SETPIPE_SZ: at least the request, at least a page, the next
 /// power-of-two count of pages; pipe(7) pipe-max-size bounds an unprivileged
 /// caller. The arithmetic is checked against Linux 7.0 black-box results.

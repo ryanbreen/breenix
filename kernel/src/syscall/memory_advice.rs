@@ -172,6 +172,8 @@ enum Population {
     Retry,
     Anonymous,
     Swapped,
+    /// The page is absent, and its mapping, which ends here, allows no access.
+    Inaccessible(u64),
 }
 
 // The anonymous leaf frame is prepared outside the locks and revalidated on publication.
@@ -209,6 +211,11 @@ fn populate_page(
         return Ok(Population::Retry);
     }
     let vma = vma.ok_or(ENOMEM as u64)?;
+    // No access could make this page present, and a leaf without user access
+    // has no custody record, which a later munmap would refuse.
+    if vma.prot == crate::memory::vma::Protection::NONE {
+        return Ok(Population::Inaccessible(vma.end.as_u64()));
+    }
     if vma.backing.is_some() {
         use crate::memory::file_map::{Access, FaultOutcome};
         let access = if vma.prot.contains(crate::memory::vma::Protection::WRITE) {
@@ -254,9 +261,12 @@ fn populate_page(
     Ok(Population::Resident)
 }
 
+/// Make the pages of `[start, end)` present. ENOMEM when one cannot be, after
+/// the rest where only its mapping's protection is in the way.
 pub(crate) fn populate(start: u64, end: u64) -> Result<(), u64> {
     let mut address = start;
-    while address < end {
+    let mut populated = Ok(());
+    'pages: while address < end {
         let mut prepared = None;
         // An absent page of a file mapping fills first, with no VM lock held
         // (docs/plans/e3-page-cache.md 9.1, E3-11).
@@ -279,6 +289,11 @@ pub(crate) fn populate(start: u64, end: u64) -> Result<(), u64> {
                 Population::Swapped => {
                     crate::memory::swap::bring_back(address).map_err(|error| error.errno())?;
                 }
+                Population::Inaccessible(next) => {
+                    populated = Err(ENOMEM as u64);
+                    address = next;
+                    continue 'pages;
+                }
                 // Another thread is installing the page. Let it run here: the
                 // back-off releases the syscall's brake for its halt.
                 Population::Retry => crate::task::park::retry_pause(),
@@ -286,7 +301,7 @@ pub(crate) fn populate(start: u64, end: u64) -> Result<(), u64> {
         }
         address += PAGE_SIZE;
     }
-    Ok(())
+    populated
 }
 
 pub fn sys_mlock(addr: u64, length: u64) -> SyscallResult {

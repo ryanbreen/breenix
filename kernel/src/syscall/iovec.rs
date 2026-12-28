@@ -76,7 +76,7 @@ pub fn sys_writev(fd: u64, iov_ptr: u64, iovcnt: u64) -> SyscallResult {
                     }
                 }
             }
-            let result = super::blocking_io::write_pipe(&buffer, &gathered, nonblocking);
+            let result = super::blocking_io::write_pipe(&buffer, &gathered, gathered.len(), nonblocking);
             if matches!(result, SyscallResult::Ok(n) if n > 0) { if let Some(fifo) = fifo { super::fs::touch_fifo(&fifo, false); } }
             return result;
         }
@@ -131,8 +131,8 @@ fn scatter_at(vectors: &[IoVec], at: usize, data: &[u8]) -> usize {
     data.len()
 }
 
-/// Read the file at `position` into the buffers through a bounded kernel
-/// buffer. What the buffers took before one that cannot be written counts.
+/// Read the file at `position` into the buffers, as one read of it. What the
+/// buffers took before one that cannot be written counts.
 fn read_into_vectors(
     fs: &dyn crate::fs::vfs::FileSystem,
     node: &crate::fs::vfs::VNode,
@@ -144,25 +144,16 @@ fn read_into_vectors(
     use super::handlers::regular_read::{self, Failure};
     let size = fs.getattr(node.ino).map_err(u64::from)?.size;
     let len = (len as u64).min(size.saturating_sub(position)) as usize;
-    let mut taken = 0;
-    match regular_read::read(
+    regular_read::read_whole(
         position,
         len,
-        regular_read::CHUNK,
+        crate::memory::user_source::most_held(),
         |_, _, _| None,
-        |offset, piece| fs.read_atime(node, offset, piece, atime),
-        |at, bytes| {
-            let copied = scatter_at(vectors, at, bytes);
-            taken = at + copied;
-            if copied == bytes.len() { Ok(()) } else { Err(()) }
-        },
-    ) {
-        Ok(read) => Ok(read as u64),
-        Err(Failure::NoMemory) => Err(errno::ENOMEM as u64),
-        Err(Failure::Backend(error)) => Err(error.into()),
-        Err(Failure::Fault) if taken == 0 => Err(errno::EFAULT as u64),
-        Err(Failure::Fault) => Ok(taken as u64),
-    }
+        |offset, pieces| fs.read_pieces(node, offset, pieces, atime),
+        |at, bytes| scatter_at(vectors, at, bytes),
+    )
+    .map(|read| read as u64)
+    .map_err(Failure::errno)
 }
 
 fn write_file_vectors(
@@ -314,7 +305,7 @@ fn transfer_at(fd: i32, ptr: u64, count: i32, offset: i64, write: bool) -> Resul
             len,
             super::resource::current_fsize(),
             !cred.has(crate::process::capability::FSETID),
-            |range| user_bytes::take(&vectors, range, false),
+            |length| user_bytes::take(&node, &vectors, length, false),
         )
     } else {
         read_into_vectors(fs.as_ref(), &node, offset, &vectors, len, entry.updates_atime())

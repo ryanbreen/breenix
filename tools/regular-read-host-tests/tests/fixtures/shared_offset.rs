@@ -147,6 +147,9 @@ mod fs {
             fn read_atime(&self, node: &VNode, off: u64, buf: &mut [u8], _atime: bool) -> Result<usize, super::errno::Errno> {
                 self.read(node, off, buf)
             }
+            fn read_pieces(
+                &self, node: &VNode, off: u64, pieces: &mut [Vec<u8>], atime: bool,
+            ) -> Result<usize, super::errno::Errno>;
             fn seek_region(&self, node: &VNode, start: u64, data: bool) -> Result<u64, super::errno::Errno> {
                 dense_region(self.getattr(node.ino)?.size, start, data)
             }
@@ -402,7 +405,7 @@ mod syscall {
     }
     pub mod blocking_io {
         use super::*;
-        pub fn write_pipe(_: &(), _: &[u8], _: bool) -> SyscallResult { unreachable!() }
+        pub fn write_pipe(_: &(), _: &[u8], _: usize, _: bool) -> SyscallResult { unreachable!() }
     }
     pub mod userptr {
         use super::*;
@@ -574,6 +577,21 @@ impl fs::vfs::FileSystem for Backend {
     }
     fn read(&self, node: &Node, offset: u64, out: &mut [u8]) -> Result<usize, fs::errno::Errno> {
         self.read(node, offset, out)
+    }
+    /// All the pieces in one hold of the file, as the kernel's backends.
+    fn read_pieces(&self, _: &Node, offset: u64, pieces: &mut [Vec<u8>], _: bool) -> Result<usize, fs::errno::Errno> {
+        assert_unlocked();
+        let bytes = self.bytes.lock();
+        let rest = &bytes[(offset as usize).min(bytes.len())..];
+        let mut done = 0;
+        for piece in pieces {
+            let count = piece.len().min(rest.len() - done);
+            piece[..count].copy_from_slice(&rest[done..done + count]);
+            done += count;
+        }
+        drop(bytes);
+        self.stop_after(Pause::Read);
+        Ok(done)
     }
     /// This backend reads only through the kernel buffer.
     fn read_direct(
@@ -788,6 +806,33 @@ fn vector_large_transfers_need_no_buffer_of_their_size() {
     assert_eq!((written, WRITES.get()), (SyscallResult::Ok(LEN as u64), 1));
     assert_eq!((seek, read), (SyscallResult::Ok(5), SyscallResult::Ok(LEN as u64)));
     assert!(back == data);
+}
+
+/// Defect: an append that is more than the kernel holds at once, in several
+/// writes, between which another opener's could come. It is one write, of the
+/// bytes that the kernel does hold, and its count says how many those are.
+#[test]
+fn vector_append_past_what_the_kernel_holds_is_one_short_write() {
+    const HELD: usize = 8 << 20;
+    let fs = Arc::new(Backend {
+        bytes: Mutex::new(Vec::new()),
+        pause: Mutex::new(None),
+        entered: mpsc::sync_channel(0).0,
+        resume: Mutex::new(mpsc::sync_channel(0).1),
+    });
+    let entry = ipc::fd::open(
+        fs::vfs::file::OpenFile { fs: fs.clone(), node: Arc::new(Node { ino: 1 }) }, ipc::fd::status_flags::O_APPEND,
+    ).ok().unwrap();
+    DESCRIPTOR.with(|slot| slot.replace(Some(entry)));
+    let data: Vec<u8> = (0..HELD + 5000).map(|at| (at % 251) as u8).collect();
+    let vectors = [
+        UserVector { base: data.as_ptr() as u64, len: 100 },
+        UserVector { base: data[100..].as_ptr() as u64, len: (data.len() - 100) as u64 },
+    ];
+    WRITES.set(0);
+    let written = syscall::iovec::sys_writev(3, vectors.as_ptr() as u64, 2);
+    assert_eq!((written, WRITES.get()), (SyscallResult::Ok(HELD as u64), 1));
+    assert!(*fs.bytes.lock() == data[..HELD]);
 }
 
 #[repr(C)]

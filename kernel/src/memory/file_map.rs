@@ -2069,6 +2069,11 @@ impl Binding {
         }
     }
 
+    /// Whether this is a mapping of `file`: they share one page cache.
+    pub(crate) fn maps(&self, file: &VNode) -> bool {
+        Arc::ptr_eq(&self.handle.map.state, &file.map.state)
+    }
+
     /// The file page at `address`, or `None` when the record is gone.
     pub(crate) fn index(&self, address: u64) -> Option<u64> {
         self.handle.map.state.inner.lock().rec_mut(self.id).map(|rec| rec.index(address))
@@ -3734,7 +3739,8 @@ impl MapState {
     /// at a time: a PROCESS_MANAGER section revokes at most `REVOKE_WINDOW`
     /// pages of one binding and passes over at most `REVOKE_WINDOW` bindings
     /// that miss the range. A binding created between sections has a larger
-    /// id than the cursor, so a later section covers it. Allocates nothing.
+    /// id than the cursor, and so has one that takes another's pages over
+    /// (`rejoin`), so a later section covers it. Allocates nothing.
     fn revoke(&self, first: u64, last: u64, aliases: bool) {
         // The next section resumes at binding `id`, file page `resume`.
         let (mut id, mut resume) = (0u64, first);
@@ -5985,12 +5991,13 @@ pub(crate) fn isolate(
 }
 
 /// Join the file VMA that ends at `at` with the one that starts there, the
-/// two halves `isolate` cut at `at` earlier in the same PROCESS_MANAGER
-/// section, back into the first: a caller whose later step was refused
-/// undoes its split this way. The join needs no allocation: the first binding's
-/// parked copies keep the room the split moved the second's out of, so the
-/// VMAs and bindings are as they were before the split. Err, with the VMAs
-/// unchanged, when the two are not halves of one binding.
+/// two halves of one mapping, into the first. A caller whose later step was
+/// refused undoes its `isolate` this way, and then the join needs no
+/// allocation: the first binding's parked copies keep the room the split moved
+/// the second's out of. mremap joins the pieces that mprotect left. The joined
+/// binding gets a new id: a `revoke` that has passed the first half's id, or
+/// was about to visit the second's, still comes to the pages of both. Err, with
+/// the VMAs unchanged, when the two are not halves of one mapping.
 pub(crate) fn rejoin(vmas: &mut VmaIndex, at: u64) -> Result<(), &'static str> {
     const NOT_HALVES: &str = "Not the halves of one file VMA split";
     let left = at.checked_sub(1)
@@ -6011,7 +6018,7 @@ pub(crate) fn rejoin(vmas: &mut VmaIndex, at: u64) -> Result<(), &'static str> {
         return Err(NOT_HALVES);
     }
     let (head_id, tail_id) = (head.id, tail.id);
-    {
+    let joined = {
         let mut inner = head.handle.map.state.inner.lock();
         let first = inner.bindings.iter().position(|rec| rec.id == head_id);
         let second = inner.bindings.iter().position(|rec| rec.id == tail_id);
@@ -6035,13 +6042,20 @@ pub(crate) fn rejoin(vmas: &mut VmaIndex, at: u64) -> Result<(), &'static str> {
             .try_reserve(parked)
             .map_err(|_| "Out of memory for VMA join")?;
         let moved = core::mem::take(&mut inner.bindings[second].parked);
-        let pages = inner.bindings[second].pages;
-        let head = &mut inner.bindings[first];
+        let pages = core::mem::take(&mut inner.bindings[second].pages);
+        let mut head = inner.bindings.remove(first);
         // The second half's copies index pages past the first's, so the
         // first stays sorted.
         head.parked.extend(moved);
         head.pages += pages;
-        inner.bindings[second].pages = 0;
+        head.id = next_binding();
+        let id = head.id;
+        // Into the room that it left.
+        inner.bindings.push(head);
+        id
+    };
+    if let Some(binding) = vmas.backing_mut(left) {
+        binding.id = joined;
     }
     let end = vmas.get(right).end.as_u64();
     // Dropping the second half's binding removes its record, and the shared

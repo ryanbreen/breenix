@@ -163,7 +163,7 @@ fn send(output: &FileDescriptor, position: Option<&mut u64>, source: &Source, le
             })
         }
         (FdKind::PipeWrite(pipe) | FdKind::FifoWrite(_, pipe, _) | FdKind::FifoReadWrite(_, pipe, _), _) => {
-            pieces(source, len, |bytes, _| match super::blocking_io::write_pipe(pipe, bytes, nonblock) {
+            pieces(source, len, |bytes, _| match super::blocking_io::write_pipe(pipe, bytes, bytes.len(), nonblock) {
                 SyscallResult::Ok(sent) => Ok(sent),
                 SyscallResult::Err(error) => Err(error),
             })

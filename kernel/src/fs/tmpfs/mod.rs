@@ -559,6 +559,41 @@ impl Tmpfs {
         }
         added.map(|()| ino)
     }
+
+    /// One read of the file from `off` into `parts` in turn.
+    fn read_parts(
+        &self,
+        node: &VNode,
+        off: u64,
+        parts: &mut dyn Iterator<Item = &mut [u8]>,
+        atime: bool,
+    ) -> Result<usize, Errno> {
+        let state = self.state.read();
+        let held = state.held(node)?;
+        let Body::Regular(pages) = &held.body else {
+            return Err(Errno(if held.kind == NodeKind::Directory { EISDIR } else { EINVAL }));
+        };
+        let mut done = 0;
+        for buf in parts {
+            let at = off.saturating_add(done as u64);
+            let length = held.size().saturating_sub(at).min(buf.len() as u64) as usize;
+            pages.read(at, &mut buf[..length]);
+            if node.map.overlay(at, &mut buf[..length]).is_err() {
+                if done == 0 {
+                    return Err(Errno(EIO));
+                }
+                break;
+            }
+            done += length;
+            if length < buf.len() {
+                break;
+            }
+        }
+        if atime && done != 0 && !self.read_only.load(Ordering::Acquire) {
+            held.read_now();
+        }
+        Ok(done)
+    }
 }
 
 pub fn ram_pages() -> u64 {
@@ -901,18 +936,11 @@ impl FileSystem for Tmpfs {
     }
 
     fn read_atime(&self, node: &VNode, off: u64, buf: &mut [u8], atime: bool) -> Result<usize, Errno> {
-        let state = self.state.read();
-        let held = state.held(node)?;
-        let Body::Regular(pages) = &held.body else {
-            return Err(Errno(if held.kind == NodeKind::Directory { EISDIR } else { EINVAL }));
-        };
-        let length = held.size().saturating_sub(off).min(buf.len() as u64) as usize;
-        pages.read(off, &mut buf[..length]);
-        node.map.overlay(off, &mut buf[..length]).map_err(|_| Errno(EIO))?;
-        if atime && length != 0 && !self.read_only.load(Ordering::Acquire) {
-            held.read_now();
-        }
-        Ok(length)
+        self.read_parts(node, off, &mut core::iter::once(buf), atime)
+    }
+
+    fn read_pieces(&self, node: &VNode, off: u64, pieces: &mut [Vec<u8>], atime: bool) -> Result<usize, Errno> {
+        self.read_parts(node, off, &mut pieces.iter_mut().map(Vec::as_mut_slice), atime)
     }
 
     fn write_from(&self, node: &VNode, req: WriteReq, buf: WriteBytes<'_>) -> Result<WriteResult, WriteError> {

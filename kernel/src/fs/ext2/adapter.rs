@@ -26,6 +26,54 @@ impl Ext2Adapter {
         Self { mount }
     }
 
+    /// One read of the file from `off` into `parts` in turn, under one guard.
+    fn read_parts(
+        &self,
+        node: &VNode,
+        off: u64,
+        parts: &mut dyn Iterator<Item = &mut [u8]>,
+        atime: bool,
+    ) -> Result<usize, Errno> {
+        let guard = read_mount(self.mount).map_err(errno)?;
+        let fs = guard.as_ref().ok_or(Errno(EIO))?;
+        let handle = self.pin_node(fs, node)?;
+        let ino = handle.verify(fs).map_err(errno)?;
+        let inode = regular_inode(fs, ino)?;
+        let mut done = 0;
+        for buf in parts {
+            let bytes = match fs.read_file_range_coherent(ino, &inode, off.saturating_add(done as u64), buf.len()) {
+                Ok(bytes) => bytes,
+                Err(_) if done != 0 => break,
+                Err(error) => return Err(errno(error)),
+            };
+            buf[..bytes.len()].copy_from_slice(&bytes);
+            done += bytes.len();
+            if bytes.len() < buf.len() {
+                break;
+            }
+        }
+        refresh(node, &inode)?;
+        let update_atime = atime && done != 0 && !fs.is_read_only() && inode.needs_atime_update();
+        drop(guard);
+        if update_atime {
+            // Reload under the raw write guard:
+            // a timestamp update need not finish another inode's suffix work.
+            // A completed read keeps its result if metadata I/O fails.
+            let _ = (|| -> Result<(), Errno> {
+                #[cfg(not(test))]
+                let mut guard = ext2::fs_write_raw(ext2::slot_for(self.mount).map_err(errno)?)
+                    .map_err(errno)?;
+                #[cfg(test)]
+                let mut guard = write_mount(self.mount).map_err(errno)?;
+                let fs = guard.as_mut().ok_or(Errno(EIO))?;
+                let ino = handle.verify(fs).map_err(errno)?;
+                fs.update_atime(ino).map_err(errno)?;
+                refresh(node, &fs.read_inode(ino).map_err(errno)?)
+            })();
+        }
+        Ok(done)
+    }
+
     /// Register the selected root and its generation binds without taking a
     /// backend lock under the mount table. The mounting caller already owns fs.
     pub fn register_root<B>(
@@ -809,35 +857,10 @@ impl FileSystem for Ext2Adapter {
         self.read_atime(node, off, buf, true)
     }
     fn read_atime(&self, node: &VNode, off: u64, buf: &mut [u8], atime: bool) -> Result<usize, Errno> {
-        let guard = read_mount(self.mount).map_err(errno)?;
-        let fs = guard.as_ref().ok_or(Errno(EIO))?;
-        let handle = self.pin_node(fs, node)?;
-        let ino = handle.verify(fs).map_err(errno)?;
-        let inode = regular_inode(fs, ino)?;
-        let bytes = fs
-            .read_file_range_coherent(ino, &inode, off, buf.len())
-            .map_err(errno)?;
-        refresh(node, &inode)?;
-        let update_atime = atime && !bytes.is_empty() && !fs.is_read_only() && inode.needs_atime_update();
-        buf[..bytes.len()].copy_from_slice(&bytes);
-        drop(guard);
-        if update_atime {
-            // Reload under the raw write guard:
-            // a timestamp update need not finish another inode's suffix work.
-            // A completed read keeps its result if metadata I/O fails.
-            let _ = (|| -> Result<(), Errno> {
-                #[cfg(not(test))]
-                let mut guard = ext2::fs_write_raw(ext2::slot_for(self.mount).map_err(errno)?)
-                    .map_err(errno)?;
-                #[cfg(test)]
-                let mut guard = write_mount(self.mount).map_err(errno)?;
-                let fs = guard.as_mut().ok_or(Errno(EIO))?;
-                let ino = handle.verify(fs).map_err(errno)?;
-                fs.update_atime(ino).map_err(errno)?;
-                refresh(node, &fs.read_inode(ino).map_err(errno)?)
-            })();
-        }
-        Ok(bytes.len())
+        self.read_parts(node, off, &mut core::iter::once(buf), atime)
+    }
+    fn read_pieces(&self, node: &VNode, off: u64, pieces: &mut [Vec<u8>], atime: bool) -> Result<usize, Errno> {
+        self.read_parts(node, off, &mut pieces.iter_mut().map(Vec::as_mut_slice), atime)
     }
 
     fn advise_dontneed(&self, node: &VNode, offset: u64, len: u64) {
@@ -858,11 +881,11 @@ impl FileSystem for Ext2Adapter {
         /// holds.
         const PIECE: usize = 256 * 1024;
         let ino = ext2::ino32(node.ino)?;
-        let mut piece = Vec::new();
+        let mut copied = Vec::new();
         if buf.as_slice().is_none() {
             let room = buf.len().min(PIECE);
-            piece.try_reserve_exact(room).map_err(|_| Errno(ENOMEM))?;
-            piece.resize(room, 0);
+            copied.try_reserve_exact(room).map_err(|_| Errno(ENOMEM))?;
+            copied.resize(room, 0);
         }
         let mut guard = write_mount(self.mount)
             .map_err(errno)?
@@ -895,25 +918,36 @@ impl FileSystem for Ext2Adapter {
         {
             return Err(Errno(EFBIG).into());
         }
-        let mut store = |offset, bytes: &[u8]| fs.write_file_range_as(ino, offset, bytes, req.clear_setid);
-        let written = match buf.as_slice() {
-            Some(bytes) => store(offset, &bytes[..length]),
-            None => {
-                // One write under one guard. As write(2) reports a transfer
-                // that an error cuts short, the bytes before it count.
-                let mut done = 0;
-                loop {
-                    let part = &mut piece[..(length - done).min(PIECE)];
-                    buf.copy_to(done, part);
-                    match store(offset + done as u64, part) {
-                        Ok(bytes) => done += bytes,
-                        Err(error) if done == 0 => break Err(error),
-                        Err(_) => break Ok(done),
-                    }
-                    if done == length {
-                        break Ok(done);
-                    }
+        // One write under one guard. As write(2) reports a transfer that an
+        // error cuts short, the bytes before it count. A piece that fails may
+        // have changed some of its blocks, so it is stored again block by
+        // block, up to the one that fails: the count is of the bytes that the
+        // file has.
+        let block = fs.superblock.block_size();
+        let (mut done, mut by_block) = (0, false);
+        let written = loop {
+            let at = offset + done as u64;
+            let rest = length - done;
+            let single = (block - (at % block as u64) as usize).min(rest);
+            let count = if by_block { single } else if buf.as_slice().is_some() { rest } else { rest.min(PIECE) };
+            let bytes = match buf.as_slice() {
+                Some(bytes) => &bytes[done..done + count],
+                None => {
+                    buf.copy_to(done, &mut copied[..count]);
+                    &copied[..count]
                 }
+            };
+            match fs.write_file_range_as(ino, at, bytes, req.clear_setid) {
+                Ok(bytes) => done += bytes,
+                Err(_) if count > single => {
+                    by_block = true;
+                    continue;
+                }
+                Err(error) if done == 0 => break Err(error),
+                Err(_) => break Ok(done),
+            }
+            if done == length {
+                break Ok(done);
             }
         };
         let result = written

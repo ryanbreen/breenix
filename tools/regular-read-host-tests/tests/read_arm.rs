@@ -26,6 +26,10 @@ fn regular_file_read_uses_the_bounded_buffer() {
         read.contains("regular_read::read(") && read.contains("regular_read::CHUNK"),
         "read_file_at must copy through regular_read::read with CHUNK:\n{read}"
     );
+    assert!(
+        read.contains("regular_read::read_whole(") && read.contains("fs.read_pieces("),
+        "a positional read must be one read of the file:\n{read}"
+    );
     for arm in [regular_file_arm(), item(HANDLERS, "do_pread64")] {
         assert!(arm.contains("read_file_at("), "a read of a regular file must go through read_file_at:\n{arm}");
         assert!(

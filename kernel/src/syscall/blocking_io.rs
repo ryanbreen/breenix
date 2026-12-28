@@ -77,13 +77,15 @@ pub(crate) fn wait_prepared(queue: &WaitQueue, outcome: PrepareOutcome) -> Resul
 }
 
 /// PM-free adapter for an owned pipe/FIFO snapshot and its snapshotted mode.
-/// Small writes stay atomic; large blocking writes retain their copied offset.
+/// `data` is part or all of a request of `request` bytes. Small requests stay
+/// atomic; large blocking writes retain their copied offset.
 pub(crate) fn write_pipe(
     pipe_buffer: &Arc<Mutex<PipeBuffer>>,
     data: &[u8],
+    request: usize,
     is_nonblocking: bool,
 ) -> SyscallResult {
-    let atomic_request = data.len() <= PIPE_BUF;
+    let atomic_request = request <= PIPE_BUF;
     let mut offset = 0;
     loop {
         let (queue, outcome) = {
@@ -134,7 +136,7 @@ pub(crate) fn write_pipe_from(
 ) -> SyscallResult {
     let mut offset = 0;
     loop {
-        match write_pipe(pipe_buffer, &buffer, is_nonblocking) {
+        match write_pipe(pipe_buffer, &buffer, count, is_nonblocking) {
             SyscallResult::Ok(written) => {
                 offset += written as usize;
                 // A short count is a pipe without room or readers, or a signal.

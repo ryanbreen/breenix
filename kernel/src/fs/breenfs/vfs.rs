@@ -12735,6 +12735,32 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         }
         Ok(length)
     }
+    /// On a writable mount one read under the file's I/O lock. A read-only
+    /// mount changes no file.
+    fn read_pieces(&self, node: &VNode, off: u64, pieces: &mut [Vec<u8>], atime: bool) -> Result<usize, Errno> {
+        self.check_node(node)?;
+        let mut length = 0;
+        if self.inner.writable {
+            let mut target = Pieces(pieces);
+            length = crate::memory::file_map::read_cached_into(node, off, &mut target, |node| self.readahead_hold(node))?.bytes;
+        } else {
+            for piece in pieces {
+                let at = off + length as u64;
+                match self.passes(&mut ReadOp { ino: node.ino, off: at, buf: piece, fills: Fills::default() }) {
+                    Ok(read) => length += read,
+                    Err(_) if length != 0 => break,
+                    Err(error) => return Err(error),
+                }
+                if length % piece.len().max(1) != 0 {
+                    break;
+                }
+            }
+        }
+        if atime && length != 0 {
+            self.touch(node, true);
+        }
+        Ok(length)
+    }
     /// A writable mount's `read` straight into `target`
     /// (docs/plans/seq-read-zero-copy-20261207.md). A read-only mount reads in
     /// passes into a buffer and declines.

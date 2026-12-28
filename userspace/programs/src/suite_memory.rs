@@ -2721,7 +2721,7 @@ static SUITE: Suite = suite(
             case("fork", "Parent and child each move pages they share since a fork, and see only their own stores", suite_memory_mremap::after_fork),
             case("file", "Shared and private file mappings grow and move with their pages, their changes, and their place in the file, and a truncation finds them where they are", suite_memory_mremap::files),
             case("shared-memory", "Moved shared memory stays shared, old_size 0 makes a second mapping of it, growth past its end raises SIGBUS, and a segment detaches at its new address", suite_memory_mremap::shared_memory),
-            case("limits", "Locked memory stays locked and resident as it moves and grows, and growth over RLIMIT_AS fails with ENOMEM and over RLIMIT_MEMLOCK with EAGAIN", suite_memory_mremap::limits),
+            case("limits", "Locked memory stays locked and resident as it moves and grows, and growth over RLIMIT_AS fails with ENOMEM and over RLIMIT_MEMLOCK with EAGAIN, also after mlockall(MCL_FUTURE)", suite_memory_mremap::limits),
             case("refusals", "mremap refuses the arguments its page names (EINVAL, EFAULT) and changes neither the mapping nor the target", suite_memory_mremap::refusals),
             case("other-processors", "Once mremap has moved a page, threads on other processors fault at its old address (50 rounds)", suite_memory_mremap::other_processors),
             case("random", "After each of 3000 random maps, unmaps, stores, protection changes, forks, resizes, and moves in 64 pages, every page has its own data and nothing else is mapped", suite_memory_mremap::random),

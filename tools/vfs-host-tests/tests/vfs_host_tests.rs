@@ -1475,3 +1475,75 @@ fn ext2_preallocate_reserves_the_hole_room_before_the_size_changes() {
     assert!((0..PAGES).all(|page| map.load(page * 4096 + 3) == Ok(0)),
         "a page the fallocate made valid was absent");
 }
+
+/// Bytes that lie outside a kernel buffer, as the caller's pages do.
+struct Pages(Vec<u8>);
+impl crate::vfs::WriteSource for Pages {
+    fn copy_to(&self, at: usize, out: &mut [u8]) {
+        out.copy_from_slice(&self.0[at..at + out.len()]);
+    }
+}
+
+/// Defect: on a full filesystem a write changes blocks past the bytes that it
+/// reports, because the piece in which the room ends counts for nothing.
+#[test]
+fn an_ext2_write_that_runs_out_of_room_counts_what_the_file_has() {
+    const BLOCK: usize = 4096;
+    let disk = Fixture::new();
+    let fs = Ext2Adapter::new(disk.pin());
+    let root = fs.root().unwrap();
+    let node = fs.open(regular(&fs, root, b"holes")).unwrap();
+    let request = |at| WriteReq { at: WriteAt::Offset(at), limit: u64::MAX, clear_setid: false };
+    // 65 blocks, a hole of 9, and one block more.
+    fs.write(&node, request(0), &[b'a'; 65 * BLOCK]).unwrap();
+    fs.write(&node, request(74 * BLOCK as u64), &[b'z'; BLOCK]).unwrap();
+    let filler = fs.open(regular(&fs, root, b"filler")).unwrap();
+    let mut filled = 0;
+    let refused = loop {
+        match fs.write(&filler, request(filled), &[b'f'; 40 * BLOCK]) {
+            Ok(done) => filled += done.bytes as u64,
+            Err(error) => break error.errno(),
+        }
+    };
+    assert_eq!((refused, fs.getattr(filler.ino).unwrap().size), (Errno(ENOSPC), filled));
+
+    let expect = |bytes: u8, count: usize| {
+        let mut read = vec![0; 80 * BLOCK];
+        assert_eq!(fs.read(&node, 0, &mut read), Ok(75 * BLOCK));
+        assert!(read[..count].iter().all(|&byte| byte == bytes));
+        assert!(read[count..65 * BLOCK].iter().all(|&byte| byte == b'a'));
+        assert!(read[65 * BLOCK..74 * BLOCK].iter().all(|&byte| byte == 0));
+        assert!(read[74 * BLOCK..75 * BLOCK].iter().all(|&byte| byte == b'z'));
+    };
+    // The caller's pages go to the disk in pieces of 64 blocks: the room ends
+    // in the second.
+    let pages = Pages(vec![b'b'; 75 * BLOCK]);
+    let done = fs.write_from(&node, request(0), crate::vfs::WriteBytes::new(&pages, 75 * BLOCK)).unwrap();
+    assert_eq!((done.bytes, done.limited), (65 * BLOCK, false));
+    expect(b'b', 65 * BLOCK);
+    // A write from one kernel buffer, not from the start of a block.
+    fs.write(&node, request(0), &[b'a'; 65 * BLOCK]).unwrap();
+    let start = 63 * BLOCK + 100;
+    let done = fs.write(&node, request(start as u64), &[b'c'; 3 * BLOCK]).unwrap();
+    assert_eq!(done.bytes, 65 * BLOCK - start);
+    let mut read = vec![0; 2 * BLOCK];
+    fs.read(&node, 63 * BLOCK as u64, &mut read).unwrap();
+    assert!(read[..100].iter().all(|&byte| byte == b'a') && read[100..].iter().all(|&byte| byte == b'c'));
+    // No byte fits.
+    let refused = fs.write(&node, request(65 * BLOCK as u64), &[b'd'; 2 * BLOCK]).unwrap_err();
+    assert_eq!(refused.errno(), Errno(ENOSPC));
+}
+
+#[test]
+fn ext2_reads_into_several_buffers_as_one_read() {
+    let disk = Fixture::new();
+    let fs = Ext2Adapter::new(disk.pin());
+    let node = fs.open(regular(&fs, fs.root().unwrap(), b"pieces")).unwrap();
+    let data: Vec<u8> = (0..20_000).map(|at| (at % 251) as u8).collect();
+    let request = WriteReq { at: WriteAt::Offset(0), limit: u64::MAX, clear_setid: false };
+    fs.write(&node, request, &data).unwrap();
+    let mut pieces = vec![vec![0; 7000], vec![0; 7000], vec![0; 7000]];
+    assert_eq!(fs.read_pieces(&node, 100, &mut pieces, true), Ok(19_900));
+    assert!(pieces.concat()[..19_900] == data[100..]);
+    assert_eq!(fs.read_pieces(&node, 20_000, &mut pieces, true), Ok(0));
+}

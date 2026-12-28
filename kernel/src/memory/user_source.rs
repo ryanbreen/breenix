@@ -12,10 +12,14 @@
 //!
 //! The pages are brought in before the filesystem is entered. A copy then
 //! neither faults nor waits, and the filesystem may make it under its locks.
+//!
+//! A page of a mapping of the file that is written is copied beforehand: its
+//! frame can be the page cache's, where the write puts its first bytes before it
+//! copies its last ones.
 
 use super::address_space::AddressSpace;
 use super::process_memory::ProcessPageTable;
-use crate::fs::vfs::WriteSource;
+use crate::fs::vfs::{VNode, WriteSource};
 use crate::syscall::errno::{EFAULT, ENOMEM};
 use alloc::vec::Vec;
 #[cfg(target_arch = "aarch64")]
@@ -33,7 +37,8 @@ const BLOCK: usize = 512;
 const BATCH: u64 = 64;
 
 /// The most bytes one call holds, a quarter of memory: a buffer that is
-/// larger than memory lies in swap in part, and can only be written in turns.
+/// larger than memory lies in swap in part. A call for more transfers this
+/// many and says so.
 pub(crate) fn most_held() -> usize {
     (super::frame_allocator::memory_stats().total_bytes as usize / 4).max(1 << 20)
 }
@@ -67,8 +72,9 @@ impl HeldPages {
         self.len
     }
 
-    /// Add the caller's `len` bytes at `address`, or none of them.
-    pub(crate) fn hold(&mut self, space: &AddressSpace, address: u64, len: usize) -> Result<(), u64> {
+    /// Add the caller's `len` bytes at `address`, for a write to `file`, or none
+    /// of them.
+    pub(crate) fn hold(&mut self, space: &AddressSpace, file: &VNode, address: u64, len: usize) -> Result<(), u64> {
         if len == 0 {
             return Ok(());
         }
@@ -77,7 +83,7 @@ impl HeldPages {
         }
         self.pieces.try_reserve(1).map_err(|_| ENOMEM as u64)?;
         let first = self.frames;
-        let held = self.hold_pages(space, address & !(PAGE - 1), address + len as u64);
+        let held = self.hold_pages(space, file, address & !(PAGE - 1), address + len as u64);
         if held.is_err() {
             self.release_from(first);
             return held;
@@ -87,17 +93,28 @@ impl HeldPages {
         Ok(())
     }
 
-    fn hold_pages(&mut self, space: &AddressSpace, mut page: u64, end: u64) -> Result<(), u64> {
+    fn hold_pages(&mut self, space: &AddressSpace, file: &VNode, mut page: u64, end: u64) -> Result<(), u64> {
         let mut absent = false;
         while page < end {
             self.reserve()?;
             let before = page;
+            let mut of_file = false;
             {
-                let _mapping = space.read();
+                let mapping = space.read();
                 let tables = space.tables();
                 let table = tables.table.as_deref().ok_or(EFAULT as u64)?;
                 let most = end.min(page + BATCH * PAGE);
+                // The pages below it are of a mapping that was looked at.
+                let mut seen = page;
                 while page < most && self.room() != 0 {
+                    if page >= seen {
+                        let vma = mapping.vma_at(page);
+                        of_file = vma.and_then(|vma| vma.backing.as_ref()).is_some_and(|binding| binding.maps(file));
+                        if of_file {
+                            break;
+                        }
+                        seen = vma.map_or(page + PAGE, |vma| vma.end.as_u64());
+                    }
                     let Some(frame) = holdable(table, page) else { break };
                     if super::frame_allocator::acquire_leaf_mapping(frame).is_err() {
                         break;
@@ -113,7 +130,7 @@ impl HeldPages {
             // The user copy brings the page in, or finds that there is none. A
             // page that is there and cannot be held is a device's, and one can
             // be paged out again before it is held: such a page is copied.
-            if absent {
+            if absent || of_file {
                 self.push(copied(page)?);
                 page += PAGE;
                 absent = false;

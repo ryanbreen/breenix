@@ -349,7 +349,25 @@ fn sequential_reads_grow_their_window_and_random_reads_issue_one_request_each() 
 /// old page 0 and fill the new page 1.
 #[test]
 fn a_read_sees_all_of_a_concurrent_two_page_write_or_none() {
-    let (fs, node) = writable(0x7a, 3_407_010, 2, b'A');
+    read_beside_a_write(0x7a, 3_407_010, |fs, node| read_all(fs, node, 2 * BS));
+}
+
+/// pread(2), readv(2), and preadv(2) read into several buffers. Defect: another
+/// opener's write between two of them.
+#[test]
+fn a_read_into_pieces_sees_all_of_a_concurrent_write_or_none() {
+    read_beside_a_write(0x83, 3_407_019, |fs, node| {
+        let mut pieces = vec![vec![0xee; 3000]; 3];
+        assert_eq!(fs.read_pieces(node, 0, &mut pieces, true), Ok(2 * BS));
+        let mut bytes = pieces.concat();
+        assert!(bytes[2 * BS..].iter().all(|&byte| byte == 0xee), "bytes past the count");
+        bytes.truncate(2 * BS);
+        bytes
+    });
+}
+
+fn read_beside_a_write(uuid: u8, mount: usize, read: fn(&Fs, &VNode) -> Vec<u8>) {
+    let (fs, node) = writable(uuid, mount, 2, b'A');
     assert!(read_all(&fs, &node, 2 * BS) == vec![b'A'; 2 * BS], "the first read differs");
     advise_dontneed(&node, 1, 2);
     let report = Rc::new(core::cell::RefCell::new(None));
@@ -363,7 +381,7 @@ fn a_read_sees_all_of_a_concurrent_two_page_write_or_none() {
         }
         let (lock_parks, io_parks) = (reader_fs.inner.state.parks(), file.map.io_parks());
         let (fs, node) = (reader_fs.clone(), file.clone());
-        let reader = thread::spawn(move || read_all(&fs, &node, 2 * BS));
+        let reader = thread::spawn(move || read(&fs, &node));
         while !reader.is_finished()
             && reader_fs.inner.state.parks() == lock_parks
             && file.map.io_parks() == io_parks

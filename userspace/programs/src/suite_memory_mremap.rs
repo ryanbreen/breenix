@@ -1,6 +1,8 @@
 //! mremap(2) for the memory suite: shrink, grow, and move, and what a moved
-//! mapping takes along. The expectations are the manual page's; each was also
-//! read from a run of these cases on Linux.
+//! mapping takes along. The expectations are the manual pages'. Each was also
+//! read from a run of these cases on Linux, except what `limits` says of
+//! mlockall and of memory without access, and `refusals` of a second mapping
+//! over the first.
 use super::*;
 
 const MAYMOVE: u64 = 1;
@@ -259,6 +261,16 @@ pub(super) fn limits() -> CaseResult {
     unmap(q, 2 * len)?;
     check(locked_kb()? == locked - 32, "memory that moved is still locked after munmap")?;
 
+    // Locked memory without access grows, and is unmapped like any other.
+    let p = anon(PAGE)?;
+    fill(p, PAGE, 17);
+    zero("mlock of one page", mlock(p, PAGE))?;
+    protect(p, PAGE, PROT_NONE)?;
+    let q = remapped("growth of a locked page without access", p, PAGE, 3 * PAGE, MAYMOVE | FIXED, arena(3)?)?;
+    protect(q, PAGE, PROT_READ)?;
+    want_pattern(q, PAGE, 17, "the locked page after its growth")?;
+    unmap(q, 3 * PAGE)?;
+
     let p = anon(len)?;
     fill(p, len, 17);
     let why = [
@@ -279,7 +291,29 @@ pub(super) fn limits() -> CaseResult {
         if sc(nr::SETUID, &[USER_A as u64]) != 0 { return 1; }
         if remap(p, len, 2 * len, MAYMOVE, p) != -EAGAIN { return 4; }
         if pattern_gap(p, len, 17).is_some() { 5 } else { 0 }
-    })?.finish("the child", &why)
+    })?.finish("the child", &why)?;
+
+    // After mlockall(MCL_FUTURE) the part that an unlocked mapping gains is
+    // locked, resident, and counted. The limit has room for one growth.
+    let p = anon(len)?;
+    fill(p, len, 17);
+    Child::start(|| {
+        if mlockall(MCL_FUTURE) != 0 || set_limit(RLIMIT_MEMLOCK, len as u64, len as u64) != 0 { return 1; }
+        if sc(nr::SETUID, &[USER_A as u64]) != 0 { return 1; }
+        let q = remap(p, len, 2 * len, MAYMOVE, p);
+        if is_err(q) { return 2; }
+        let q = q as u64 as *mut u8;
+        let mut present = [0u8; 8];
+        if mincore(at(q, len), len, &mut present) != 0 || present.iter().any(|page| page & 1 == 0) { return 3; }
+        if remap(q, 2 * len, 3 * len, MAYMOVE, q) != -EAGAIN { return 4; }
+        if pattern_gap(q, len, 17).is_some() { 5 } else { 0 }
+    })?.finish("the child", &[
+        "mlockall or setrlimit failed",
+        "growth within RLIMIT_MEMLOCK after mlockall(MCL_FUTURE) was refused",
+        "a page gained after mlockall(MCL_FUTURE) is not resident",
+        "growth over RLIMIT_MEMLOCK after mlockall(MCL_FUTURE) was not EAGAIN",
+        "the mapping lost its data",
+    ])
 }
 
 pub(super) fn refusals() -> CaseResult {
@@ -309,6 +343,12 @@ pub(super) fn refusals() -> CaseResult {
     let hole = free_range(PAGE)? as *mut u8;
     want_err("an address with no mapping", remap(hole, PAGE, 2 * PAGE, MAYMOVE, p), EFAULT)?;
     want_err("the same with MREMAP_FIXED", remap(hole, len, len, MAYMOVE | FIXED, target), EFAULT)?;
+    let both = map(0, 2 * PAGE, RW, SHARED, -1)?;
+    fill(both, 2 * PAGE, 20);
+    for (what, new) in [("a second mapping over the first", PAGE), ("a longer one", 2 * PAGE)] {
+        want_err(what, remap(both, 0, new, MAYMOVE | FIXED, both), EINVAL)?;
+    }
+    want_pattern(both, 2 * PAGE, 20, "the shared mapping after the refusals")?;
     want_pattern(p, len, 18, "the mapping after the refusals")?;
     want_pattern(target, len, 19, "the target after the refusals")
 }

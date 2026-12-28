@@ -67,7 +67,10 @@ impl Request {
             // As for mmap's MAP_FIXED, a place outside the mmap region is refused.
             let end = address.checked_add(length)?;
             let inside = address >= MMAP_REGION_START && end <= MMAP_REGION_END;
-            if !is_page_aligned(address) || !inside || (address < old.end && old.start < end) {
+            // An old size of 0 still names the mapping by its first page, which
+            // clearing the target must leave in place.
+            let source = old.start..old.end.max(old.start + PAGE_SIZE);
+            if !is_page_aligned(address) || !inside || (address < source.end && source.start < end) {
                 return None;
             }
         }
@@ -137,12 +140,17 @@ fn remap(space: &mut SpaceMut<'_>, request: &Request) -> Result<Remapped, u64> {
         return Err(EINVAL as u64);
     }
 
-    // What the mapping gains is locked when the page before it is.
+    // What the mapping gains is locked when the page before it is, and by
+    // MCL_FUTURE: "all pages which will become mapped" (mlockall(2)).
     let last = old.end.max(old.start + PAGE_SIZE) - PAGE_SIZE;
-    let locked = space.tables.memory_locks.overlaps(last, last + PAGE_SIZE);
+    let locks = &space.tables.memory_locks;
+    let locked = locks.future || locks.overlaps(last, last + PAGE_SIZE);
+    // MCL_ONFAULT locks a page when it is touched.
+    let eager = !locks.onfault;
     if stays && !second && vma.end.as_u64() == old.end && free(space, old.end, old.start + length) {
         let grown = old.end..old.start + length;
-        charge(space, id, grown.end - grown.start, locked, None)?;
+        let bytes = grown.end - grown.start;
+        charge(space, id, bytes, if locked { bytes } else { 0 }, None)?;
         if locked {
             space.tables.memory_locks.reserve_split()?;
         }
@@ -157,12 +165,13 @@ fn remap(space: &mut SpaceMut<'_>, request: &Request) -> Result<Remapped, u64> {
         if locked {
             space.tables.memory_locks.insert_reserved(grown.start, grown.end)?;
         }
-        return Ok((old.start, locked.then_some(grown)));
+        return Ok((old.start, (locked && eager).then_some(grown)));
     }
     if !request.may_move {
         return Err(ENOMEM as u64);
     }
-    Move::prepare(space, request, id, locked).map(|plan| plan.commit(space))
+    let (start, gained) = Move::prepare(space, request, id, locked).map(|plan| plan.commit(space))?;
+    Ok((start, gained.filter(|_| eager)))
 }
 
 fn shared(vma: &Vma) -> bool {
@@ -227,9 +236,9 @@ fn join_alike(vmas: &mut VmaIndex, id: VmaId, end: u64) {
 }
 
 /// The limits, for a mapping that gains `bytes`: RLIMIT_AS and RLIMIT_DATA
-/// (ENOMEM), and, when it is `locked`, RLIMIT_MEMLOCK (EAGAIN). What a move
-/// replaces at `target` no longer counts.
-fn charge(space: &SpaceMut<'_>, id: VmaId, bytes: u64, locked: bool, target: Option<Range<u64>>) -> Result<(), u64> {
+/// (ENOMEM), and, where it locks `locked` bytes more, RLIMIT_MEMLOCK (EAGAIN).
+/// What a move replaces at `target` no longer counts.
+fn charge(space: &SpaceMut<'_>, id: VmaId, bytes: u64, locked: u64, target: Option<Range<u64>>) -> Result<(), u64> {
     if bytes == 0 {
         return Ok(());
     }
@@ -239,10 +248,10 @@ fn charge(space: &SpaceMut<'_>, id: VmaId, bytes: u64, locked: bool, target: Opt
     if !within_limits(space, bytes, covered, vma.prot, vma.flags) {
         return Err(ENOMEM as u64);
     }
-    if locked {
+    if locked != 0 {
         let locks = &space.tables.memory_locks;
         let freed = target.end - target.start - locks.additional(target.start, target.end);
-        super::memory_advice::check_limit(space.privileged, &space.mapping.limits, locks, bytes.saturating_sub(freed))
+        super::memory_advice::check_limit(space.privileged, &space.mapping.limits, locks, locked.saturating_sub(freed))
             .map_err(|_| EAGAIN as u64)?;
     }
     Ok(())
@@ -262,7 +271,8 @@ struct Move {
     swapped: Room,
     /// The new mapping's side of a file, where the old mapping stays.
     binding: Option<Binding>,
-    locked: bool,
+    /// The part of the new mapping to lock, beside the locks that move there.
+    lock: Range<u64>,
 }
 
 impl Move {
@@ -271,8 +281,27 @@ impl Move {
         let second = old.is_empty();
         let keep = request.keep || second;
         let target = request.fixed.map(|start| start..start + length);
-        let gained = if keep { length } else { length.saturating_sub(old.end - old.start) };
-        charge(space, id, gained, locked, target.clone())?;
+        let vma = space.mapping.vmas.get(id);
+        let copies = keep && shared(vma) && anonymous(vma);
+        let end = if second { vma.end.as_u64() } else { old.end };
+        // A second mapping of an object's pages finds them as it is touched.
+        let entries = old.start..if second && !copies { old.start } else { end.min(old.start + length) };
+        // Clearing the target would take the pages that it is to show.
+        if target.as_ref().is_some_and(|target| target.start < entries.end && entries.start < target.end) {
+            return Err(EINVAL as u64);
+        }
+        let old_length = old.end - old.start;
+        let gained = if keep { length } else { length.saturating_sub(old_length) };
+        // MREMAP_DONTUNMAP takes the old mapping's locks along; under
+        // MCL_FUTURE the rest of the new mapping is locked too.
+        let locks = &space.tables.memory_locks;
+        let whole = second || (keep && locks.future);
+        let lock = match (locked, whole) {
+            (false, _) => 0,
+            (true, true) => length - (old_length - locks.additional(old.start, old.end)),
+            (true, false) => length.saturating_sub(old_length),
+        };
+        charge(space, id, gained, lock, target.clone())?;
 
         let hint = space.mapping.mmap_hint;
         let start = match request.fixed {
@@ -280,12 +309,12 @@ impl Move {
             None => place_below_hint(space, length).ok_or(ENOMEM as u64)?,
         };
         let new = start..start + length;
-        let vma = space.mapping.vmas.get(id);
-        let copies = keep && shared(vma) && anonymous(vma);
-        let end = if second { vma.end.as_u64() } else { old.end };
-        // A second mapping of an object's pages finds them as it is touched.
-        let entries = old.start..if second && !copies { old.start } else { end.min(old.start + length) };
-        let plan = Self { old, new, keep, entries, copies, swapped: Room::default(), binding: None, locked };
+        let lock = match (locked, whole) {
+            (false, _) => new.end,
+            (true, true) => new.start,
+            (true, false) => new.start + old_length.min(length),
+        }..new.end;
+        let plan = Self { old, new, keep, entries, copies, swapped: Room::default(), binding: None, lock };
         plan.reserve(space, target.is_some()).inspect_err(|_| {
             if target.is_none() {
                 let (start, end) = (start, start + length);
@@ -351,7 +380,7 @@ impl Move {
     }
 
     fn commit(self, space: &mut SpaceMut<'_>) -> Remapped {
-        let Self { old, new, keep, entries, copies, swapped, binding, locked } = self;
+        let Self { old, new, keep, entries, copies, swapped, binding, lock } = self;
         // Another thread's placement there is lost to a fixed mapping, as to mmap's.
         release_placement(space, new.start, new.end);
         let moved = entries.end - entries.start;
@@ -413,12 +442,8 @@ impl Move {
         }
 
         let start = new.start;
-        let gained = if old.is_empty() { new.clone() } else { start + moved.max(old.end - old.start).min(new.end - start)..new.end };
         tables.memory_locks.relocate(old, new);
-        let populate = locked && !gained.is_empty();
-        if populate {
-            tables.memory_locks.insert_reserved(gained.start, gained.end).expect("room for the new part's lock");
-        }
-        (start, populate.then_some(gained))
+        tables.memory_locks.insert_reserved(lock.start, lock.end).expect("room for the new part's lock");
+        (start, (!lock.is_empty()).then_some(lock))
     }
 }

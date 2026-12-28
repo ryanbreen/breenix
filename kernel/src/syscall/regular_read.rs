@@ -3,6 +3,8 @@
 //! The file's bytes pass through one kernel buffer of at most `cap` bytes,
 //! filled from the backend and copied to the caller in a loop, so the kernel
 //! allocation a read needs is bounded by `cap` rather than by the request.
+//! pread(2), readv(2), and preadv(2) are one read of the file each
+//! (`read_whole`), whose bytes wait in several such buffers.
 //! Host checks: `tools/regular-read-host-tests`.
 
 use alloc::vec::Vec;
@@ -28,9 +30,18 @@ pub enum Failure<E> {
     NoMemory,
     /// The backend failed before any byte reached the caller.
     Backend(E),
-    /// The caller's buffer could not be written (EFAULT). The caller leaves
-    /// the file offset unchanged, as for a single failed copy.
+    /// The caller's buffer takes no byte (EFAULT).
     Fault,
+}
+
+impl<E: Into<u64>> Failure<E> {
+    pub(crate) fn errno(self) -> u64 {
+        match self {
+            Self::NoMemory => 12, // ENOMEM
+            Self::Backend(error) => error.into(),
+            Self::Fault => 14, // EFAULT
+        }
+    }
 }
 
 /// What `read`'s direct step did with the bytes it was asked for.
@@ -56,19 +67,21 @@ pub enum Direct {
 /// `fill(offset, buf)` reads file bytes at `offset` into `buf` and returns how
 /// many it read; fewer than `buf.len()` is end of file (or the backend's own
 /// short read) and ends the call. `deliver(at, bytes)` copies `bytes` to the
-/// caller's buffer `at` bytes from its start; it is not called for an empty
-/// piece. The backend is asked at least once, also for `length == 0`.
+/// caller's buffer `at` bytes from its start, and returns how many reached it;
+/// fewer than all of them is memory that cannot be written, and ends the call.
+/// It is not called for an empty piece. The backend is asked at least once, also
+/// for `length == 0`.
 ///
-/// Returns the bytes delivered. A backend error after some bytes were
-/// delivered ends the call with that count; the next read reports the error
-/// at the offset where it occurs.
+/// Returns the bytes delivered. An error or a fault after some bytes were
+/// delivered ends the call with that count; the next read reports it at the
+/// offset where it occurs.
 pub fn read<E>(
     position: u64,
     length: usize,
     cap: usize,
     mut direct: impl FnMut(u64, usize, usize) -> Option<Result<Direct, E>>,
     mut fill: impl FnMut(u64, &mut [u8]) -> Result<usize, E>,
-    mut deliver: impl FnMut(usize, &[u8]) -> Result<(), ()>,
+    mut deliver: impl FnMut(usize, &[u8]) -> usize,
 ) -> Result<usize, Failure<E>> {
     let mut done = 0usize;
     let mut through_buffer = false;
@@ -96,12 +109,64 @@ pub fn read<E>(
             Err(error) if done == 0 => return Err(Failure::Backend(error)),
             Err(_) => return Ok(done),
         };
-        if read > 0 {
-            deliver(done, &buffer[..read]).map_err(|()| Failure::Fault)?;
+        let taken = if read > 0 { deliver(done, &buffer[..read]) } else { 0 };
+        done += taken;
+        if taken < read && done == 0 {
+            return Err(Failure::Fault);
         }
-        done += read;
-        if read < want || done == length {
+        if taken < want || done == length {
             return Ok(done);
         }
     }
+}
+
+/// `read` as one read of the file: no other opener's write comes between two
+/// parts of it. A `direct` step that takes all the bytes is one. When it cannot,
+/// `fill` reads them all, in one call, into buffers of at most `CHUNK` bytes,
+/// and only then do they go to the caller. The kernel holds at most `most` bytes
+/// so, and fewer when memory is short: a longer read ends there.
+pub fn read_whole<E>(
+    position: u64,
+    length: usize,
+    most: usize,
+    mut direct: impl FnMut(u64, usize, usize) -> Option<Result<Direct, E>>,
+    fill: impl FnOnce(u64, &mut [Vec<u8>]) -> Result<usize, E>,
+    mut deliver: impl FnMut(usize, &[u8]) -> usize,
+) -> Result<usize, Failure<E>> {
+    match direct(position, 0, length) {
+        Some(Ok(Direct::Done(read))) => return Ok(read.min(length)),
+        Some(Err(error)) => return Err(Failure::Backend(error)),
+        // What reached the caller is read again with the rest.
+        Some(Ok(Direct::Blocked(_))) | None => {}
+    }
+    let most = length.min(most);
+    // One, though empty, for a read of no bytes: the file is asked all the same.
+    let count = most.div_ceil(CHUNK).max(1);
+    let mut pieces: Vec<Vec<u8>> = Vec::new();
+    pieces.try_reserve_exact(count).map_err(|_| Failure::NoMemory)?;
+    pieces.resize_with(count, Vec::new);
+    let mut held = 0;
+    for piece in &mut pieces {
+        match zeroed((most - held * CHUNK).min(CHUNK)) {
+            Ok(buffer) => *piece = buffer,
+            Err(_) if held == 0 => return Err(Failure::NoMemory),
+            Err(_) => break,
+        }
+        held += 1;
+    }
+    pieces.truncate(held);
+    let read = fill(position, &mut pieces).map_err(Failure::Backend)?;
+    let mut done = 0;
+    for piece in &pieces {
+        let bytes = &piece[..piece.len().min(read - done)];
+        if bytes.is_empty() {
+            break;
+        }
+        let taken = deliver(done, bytes);
+        done += taken;
+        if taken < bytes.len() {
+            return if done == 0 { Err(Failure::Fault) } else { Ok(done) };
+        }
+    }
+    Ok(done)
 }

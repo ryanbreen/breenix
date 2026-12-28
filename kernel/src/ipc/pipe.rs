@@ -234,11 +234,22 @@ impl PipeBuffer {
     /// - Ok(0): EOF (no writers remaining)
     /// - Err(11): EAGAIN - would block (buffer empty but writers exist)
     pub fn read(&mut self, buf: &mut [u8]) -> Result<usize, i32> {
+        let (read, _) = self.peek(buf)?;
+        self.advance(read);
+        if read > 0 {
+            self.write_waiters.notify_all();
+        }
+        Ok(read)
+    }
+
+    /// `read` that leaves the bytes in the pipe, and a mark with which
+    /// `consume` takes them out once they are where they belong.
+    pub fn peek(&self, buf: &mut [u8]) -> Result<(usize, u64), i32> {
         if self.len == 0 {
             // Buffer is empty
             if self.writers == 0 {
                 // No writers - EOF
-                return Ok(0);
+                return Ok((0, self.tx_changes));
             } else {
                 // Writers exist but no data - would block
                 return Err(11); // EAGAIN
@@ -251,14 +262,27 @@ impl PipeBuffer {
         let (front, back) = buf[..read].split_at_mut(read.min(self.buffer.len() - self.read_pos));
         front.copy_from_slice(&self.buffer[self.read_pos..][..front.len()]);
         back.copy_from_slice(&self.buffer[..back.len()]);
-        self.read_pos = (self.read_pos + read) % self.buffer.len();
+        Ok((read, self.tx_changes))
+    }
 
-        self.len -= read;
-        self.tx_changes = self.tx_changes.wrapping_add(u64::from(read > 0));
-        if read > 0 {
+    /// Take out the first `count` of the bytes that the `peek` which gave
+    /// `mark` found: false, and nothing taken, when another reader may have
+    /// had them since.
+    pub fn consume(&mut self, mark: u64, count: usize) -> bool {
+        if mark != self.tx_changes {
+            return false;
+        }
+        self.advance(count);
+        if count > 0 {
             self.write_waiters.notify_all();
         }
-        Ok(read)
+        true
+    }
+
+    fn advance(&mut self, count: usize) {
+        self.read_pos = (self.read_pos + count) % self.buffer.len();
+        self.len -= count;
+        self.tx_changes = self.tx_changes.wrapping_add(u64::from(count > 0));
     }
 
     /// Write to the pipe buffer
