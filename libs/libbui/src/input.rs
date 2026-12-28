@@ -73,6 +73,15 @@ pub enum Key {
     F(u8),
 }
 
+/// A key of the number pad, for a program that does not take it for the key elsewhere that types or
+/// does the same.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pad {
+    /// What is on it, with Num Lock: a digit, an operator, a period, a comma, or `\r` for Enter.
+    pub types: char,
+    pub num_lock: bool,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct KeyInput<'a> {
     pub key: Key,
@@ -83,6 +92,7 @@ pub struct KeyInput<'a> {
     /// Command (the logo or Super key).
     pub logo: bool,
     pub text: &'a str,
+    pub pad: Option<Pad>,
 }
 impl<'a> KeyInput<'a> {
     pub const fn new(key: Key) -> Self {
@@ -93,6 +103,7 @@ impl<'a> KeyInput<'a> {
             alt: false,
             logo: false,
             text: "",
+            pad: None,
         }
     }
     pub const fn text(text: &'a str) -> Self {
@@ -103,6 +114,7 @@ impl<'a> KeyInput<'a> {
             alt: false,
             logo: false,
             text,
+            pad: None,
         }
     }
     /// The same key with these modifiers held.

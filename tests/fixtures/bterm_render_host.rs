@@ -48,6 +48,7 @@ mod bitmap_font {
     pub struct Metrics{pub char_width:usize}
     #[derive(Clone,Copy)] pub enum RasterHeight{Size16}
     pub fn metrics_at(_:RasterHeight)->Metrics{Metrics{char_width:7}}
+    pub fn draw_char_at(f:&mut Surface,c:char,x:usize,_:usize,_:Color,_:RasterHeight){let[_,top,_,bottom]=f.clip.corners();f.bitmap.push(format!("{c} {x} {}",if bottom-top==550{0}else{bottom-top}));}
     pub fn draw_text_at(f:&mut Surface,t:&[u8],_:usize,_:usize,_:Color,_:RasterHeight){f.bitmap.push(String::from_utf8(t.to_vec()).unwrap());}
 }
 #[path = "SELECTION_PATH"] mod selection;
@@ -167,6 +168,11 @@ fn main(){
     term.feed("\u{250c}\u{2500}\u{2500}\u{2510}\r\n\u{2502}\u{25c6}\u{25c6}\u{2502}\r\n\u{256d}\u{2550}\u{256e}\u{e9}".as_bytes());
     term.render(&mut fb,AREA,GRID,7,18,14.,bitmap_font::RasterHeight::Size16,None);
     assert_eq!(fb.bitmap,["+--+","|++|","+-+\u{e9}"]);
+    // It leans italics to the right, in parts that are the whole cell together, and has some marks.
+    fb.bitmap.clear();
+    term.feed("\x1b[3J\x1b[2J\x1b[Ha\x1b[3mb\x1b[mx\u{304}".as_bytes());
+    term.render(&mut fb,AREA,GRID,7,18,14.,bitmap_font::RasterHeight::Size16,None);
+    assert_eq!(fb.bitmap,["a","x","b 13 4","b 12 5","b 11 9","\u{af} 18 0"]);
     // Exercise the remaining production selection methods without suppressions.
     assert!(term.selection.text(&term.vt).is_none());
 }

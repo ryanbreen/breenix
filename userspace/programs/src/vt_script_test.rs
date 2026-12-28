@@ -31,8 +31,8 @@ fn main() {
             }
             write!(out, "\r\n").unwrap();
             count += 1;
-            if count == 15 { write!(out, "\x1b[?1hAPPLICATION READY\r\n").unwrap(); }
-            if count == 25 { write!(out, "\x1b[?1000;1006hMOUSE READY\r\n").unwrap(); }
+            if count == 15 { write!(out, "\x1b[?1h\x1b=APPLICATION READY\r\n").unwrap(); }
+            if count == 28 { write!(out, "\x1b[?1000;1006hMOUSE READY\r\n").unwrap(); }
             out.flush().unwrap();
         }
         return;

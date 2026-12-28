@@ -749,6 +749,8 @@ pub mod event_kind {
 
 /// `WindowEvent.flags` bit 0: a repeat.
 pub const EVENT_REPEAT: u16 = 1 << 0;
+/// `WindowEvent.flags` bit 1: a key's event, while Num Lock was on.
+pub const EVENT_NUM_LOCK: u16 = 1 << 1;
 
 /// `WindowEvent.modifiers` bits.
 pub mod modifier {

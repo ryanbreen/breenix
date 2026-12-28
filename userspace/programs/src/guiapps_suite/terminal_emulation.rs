@@ -58,6 +58,15 @@ pub fn keys() -> CaseResult {
         t.key(key, &[])?;
         t.expect_text(expected)?;
     }
+    // The number pad: 8 with Num Lock, and 5 and Enter without it.
+    t.key(72, &[])?;
+    t.expect_text("38")?;
+    t.key(69, &[])?;
+    for (key, expected) in [(76, "1b4f45"), (96, "1b4f4d")] {
+        t.key(key, &[])?;
+        t.expect_text(expected)?;
+    }
+    t.key(69, &[])?;
     // Insert, F12, Control with an arrow, and Shift with Tab.
     for (key, held, expected) in [(110, None, "1b5b327e"), (88, None, "1b5b32347e"),
         (106, Some(Modifier::Ctrl), "1b5b313b3543"), (15, Some(Modifier::Shift), "1b5b5a")] {

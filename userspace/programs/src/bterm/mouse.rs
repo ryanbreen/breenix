@@ -1,7 +1,5 @@
 //! The mouse of a program that asked for it: which buttons went down for the program, and what it
 //! hears of them. This file does not call breengel or libbreenix.
-#[allow(unused_imports)]
-use super::selection::newer::Emulator as _;
 
 /// The buttons by xterm's numbers.
 pub const LEFT: u8 = 0;

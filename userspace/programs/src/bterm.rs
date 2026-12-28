@@ -71,8 +71,6 @@ use grid::TermEmu;
 use mouse::Mouse;
 use screen::{tab_name, Fit, Screen, HEIGHT, WIDTH};
 use selection::Selection;
-#[allow(unused_imports)]
-use selection::newer::Emulator as _;
 use session::{Closing, Posix};
 use shortcuts::Action;
 
@@ -678,7 +676,9 @@ impl Terminal {
             return self.tab_event(event, ui);
         }
         let tab = self.tab();
-        let bytes = keys::encode(key, tab.emu.vt.application_cursor_keys());
+        let vt = &tab.emu.vt;
+        let codes = key.pad.is_some_and(|pad| vt.keypad_codes(pad.num_lock));
+        let bytes = keys::encode(key, vt.application_cursor_keys(), codes);
         if !bytes.is_empty() {
             tab.send_input(&bytes);
         }
