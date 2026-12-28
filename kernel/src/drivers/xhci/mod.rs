@@ -672,6 +672,7 @@ fn start(device: pci::Device) -> Result<(), &'static str> {
     let erst = Dma::new(4096, address64)?;
     erst.put64(0, events.phys);
     erst.put32(8, EVENT_TRBS as u32);
+    let port_events = recovery::port_queue().map_err(|_| "xHCI port queue allocation")?;
     let mut controller = Controller {
         pci: device,
         op,
@@ -688,7 +689,7 @@ fn start(device: pci::Device) -> Result<(), &'static str> {
         erst,
         consumer: Consumer::new(),
         completions: VecDeque::new(),
-        port_events: VecDeque::new(),
+        port_events,
         protocols,
         devices: Vec::new(),
         console: crate::drivers::hid_boot::Console::new(),

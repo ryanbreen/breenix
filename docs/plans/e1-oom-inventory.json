@@ -7545,6 +7545,84 @@
    ],
    "status": "converted",
    "reason": "open reserves a registry slot before its push; tap reserves the snapshot exactly before its extend and skips the frame when refused; deliver reserves the queue slot and the copy before push_back; frame reserves the whole frame before its extends; recvmsg reserves what it copies."
+  },
+  {
+   "file": "kernel/src/block/mod.rs",
+   "owner": "E1-18",
+   "error": "BlockError::IoError from the enumeration",
+   "rollback": "before a device joins the list",
+   "functions": [
+    "enumerate"
+   ],
+   "status": "converted",
+   "reason": "try_reserve_exact secures the devices and the fixtures before the pushes."
+  },
+  {
+   "file": "kernel/src/drivers/xhci/recovery.rs",
+   "owner": "E1-19",
+   "error": "the controller does not start (\"xHCI port queue allocation\")",
+   "rollback": "before the controller runs",
+   "functions": [
+    "queue_port"
+   ],
+   "status": "converted",
+   "reason": "port_queue reserves a slot for each of the 256 port numbers when the controller is set up, and a port waits at most once."
+  },
+  {
+   "file": "kernel/src/fs/breenfs/scrub.rs",
+   "owner": "E1-15",
+   "error": "the pass ends with an allocation error",
+   "rollback": "before the range joins the pass",
+   "functions": [
+    "Scrub::record_space"
+   ],
+   "status": "converted",
+   "reason": "The push follows a try_reserve of one entry."
+  },
+  {
+   "file": "kernel/src/fs/namei.rs",
+   "owner": "E1-14",
+   "error": "ENOMEM",
+   "rollback": "before the path is returned",
+   "functions": [
+    "shown_dir"
+   ],
+   "status": "converted",
+   "reason": "try_reserve_exact secures the suffix before the append."
+  },
+  {
+   "file": "kernel/src/fs/vfs/names.rs",
+   "owner": "E1-14",
+   "error": "ENOMEM",
+   "rollback": "before the name is returned",
+   "functions": [
+    "removed_from"
+   ],
+   "status": "converted",
+   "reason": "try_reserve_exact secures the whole name before the appends."
+  },
+  {
+   "file": "kernel/src/memory/file_map.rs",
+   "owner": "E1-12",
+   "error": "None: the removed directory keeps no record of its parent",
+   "rollback": "before the record is published",
+   "functions": [
+    "RemovedFrom::new"
+   ],
+   "status": "converted",
+   "reason": "try_reserve_exact and Box::try_new precede the copy."
+  },
+  {
+   "file": "kernel/src/net/tcp/buckets.rs",
+   "owner": "E1-16",
+   "error": "ENOMEM",
+   "rollback": "before the table changes: the room is built whole first",
+   "functions": [
+    "Buckets::move_into",
+    "Room::new"
+   ],
+   "status": "converted",
+   "reason": "Room::new reserves the heads and the entries exactly before it fills them; move_into appends only into a room with a larger capacity."
   }
  ]
 }

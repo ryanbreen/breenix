@@ -68,6 +68,85 @@ fn a_forgotten_device_gives_back_what_a_failed_commit_staged() {
     cache.submit(&*device, &next).wait().unwrap();
 }
 
+/// Readers that wait for the device do not keep a failed commit's blocks, not
+/// even as many of them as a hold of the state lock looks at. They read what
+/// the device has.
+#[test]
+fn queued_readers_do_not_keep_what_a_failed_commit_staged() {
+    const LAST: u64 = 130;
+    let device = Arc::new(RecordingDevice::with_blocks(LAST + 1));
+    let cache = Arc::new(BufferCache::new(HostWait::new(device.clone())));
+    let group = WriteGroup::hold(&*device, Arc::new(|| {}));
+    for block in 2..=LAST {
+        cache.write(&*device, group.clone(), block, &[9; SIZE]).unwrap();
+    }
+    drop(group);
+    device.hold(true, false);
+    let writer = {
+        let (c, d) = (cache.clone(), device.clone());
+        spawn("writer", move || c.write(&*d, WriteGroup::WriteThrough, 1, &[1; SIZE]).unwrap())
+    };
+    device.until(|e| e.contains(&Event::Issue(Op::Write(1))));
+    // The blocks staged last are the first on the group's chain.
+    let readers: Vec<_> = (LAST - 63..=LAST).map(|block| {
+        let (c, d) = (cache.clone(), device.clone());
+        spawn("reader", move || {
+            let mut bytes = [7; SIZE];
+            c.read(&*d, block, &mut bytes).unwrap();
+            assert!(bytes == [0; SIZE], "block {block} was not written");
+        })
+    }).collect();
+    device.until(|e| e.iter().filter(|e| **e == Event::Waiting("reader".into())).count() >= 64);
+    cache.discard_abandoned(device.identity());
+    let left = (2..=LAST).filter(|block| cache.status(&*device, *block).is_some()).count();
+    device.hold(false, false);
+    writer.join().unwrap();
+    let read: Vec<_> = readers.into_iter().map(JoinHandle::join).collect();
+    assert_eq!(left, 0, "staged blocks that no one can submit");
+    assert!(read.iter().all(Result::is_ok));
+    cache.discard_clean(&*device);
+    assert_eq!(cache.resident_bytes(), 0);
+}
+
+/// No walk of the cache masks interrupts for a time that grows with it, and
+/// the parts of a walk still do the whole work (#3014).
+#[test]
+fn a_walk_of_a_large_cache_lets_interrupts_in() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    const BLOCKS: u64 = 2048;
+    let device = Arc::new(RecordingDevice::with_blocks(BLOCKS));
+    let cache = BufferCache::with_capacity(HostWait::new(device.clone()), 64 << 20);
+    let asked = Arc::new(AtomicUsize::new(0));
+    let group = || {
+        let asked = asked.clone();
+        WriteGroup::hold(&*device, Arc::new(move || { asked.fetch_add(1, Ordering::Relaxed); }))
+    };
+    let sections = |work: &dyn Fn()| {
+        let before = crate::masked_sections();
+        work();
+        crate::masked_sections() - before
+    };
+    let status = |block| cache.status(&*device, block);
+    // Every third block is clean, or of one group or of the other.
+    let (abandoned, kept) = (group(), group());
+    for block in 0..BLOCKS {
+        match block % 3 {
+            0 => cache.read(&*device, block, &mut [0; SIZE]).unwrap(),
+            1 => cache.write(&*device, abandoned.clone(), block, &[1; SIZE]).unwrap(),
+            _ => cache.write(&*device, kept.clone(), block, &[2; SIZE]).unwrap(),
+        }
+    }
+    drop(abandoned);
+    assert!(sections(&|| assert_eq!(cache.release_clean().kept as u64, BLOCKS - BLOCKS.div_ceil(3))) > 8);
+    assert_eq!(asked.load(Ordering::Relaxed), 2, "both groups are asked for a commit");
+    assert!(sections(&|| cache.discard_abandoned(device.identity())) > 16);
+    assert!((0..BLOCKS).all(|block| status(block) == (block % 3 == 2).then_some(BufferStatus::Dirty)));
+    cache.submit(&*device, &kept).wait().unwrap();
+    assert!((0..BLOCKS).all(|block| status(block) == (block % 3 == 2).then_some(BufferStatus::Clean)));
+    assert!(sections(&|| cache.discard_clean(&*device)) > 8);
+    assert_eq!(cache.resident_bytes(), 0);
+}
+
 /// The cache asks a commit's holder for room through a callback of the group.
 /// That is not a holder that can submit it.
 #[test]
