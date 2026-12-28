@@ -1241,7 +1241,7 @@ fn restore_userspace_thread_context(
             // syscall that returned to a non-canonical RIP lands
             // here when its return switched threads, instead of at
             // the IRETQ #GP.
-            let _ = crate::task::process_task::defer_fault_sigsegv_exit(thread_id);
+            crate::task::process_task::defer_fault_sigsegv_exit(thread_id);
             crate::task::scheduler::terminate_thread(thread_id);
             crate::task::scheduler::set_resched_wanted();
             setup_idle_return(interrupt_frame);

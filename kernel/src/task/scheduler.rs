@@ -1469,34 +1469,6 @@ fn set_cpu_idle(cpu_id: usize, idle: bool) {
     }
 }
 
-/// Per-thread diagnostic entry for soft lockup dump.
-pub struct ThreadDumpEntry {
-    pub id: u64,
-    pub state: u8, // 0=Ready,1=Running,2=Blocked,3=BlockedOnSignal,4=BlockedOnChildExit,5=BlockedOnTimer,6=Terminated
-    pub blocked_in_syscall: bool,
-    pub saved_by_inline_schedule: bool,
-    pub inline_schedule_caller_lr: u64,
-    pub inline_schedule_saved_sp: u64,
-    pub has_wake_time: bool,
-    pub privilege: u8, // 0=Kernel, 1=User
-    pub owner_pid: u64,
-    pub elr_el1: u64,
-    pub x30: u64,
-    pub sp: u64,
-}
-
-/// Diagnostic snapshot of scheduler state for the soft lockup detector.
-pub struct SchedulerDumpInfo {
-    pub current_thread_id: u64,
-    pub ready_queue_len: u64,
-    pub total_threads: u64,
-    pub blocked_count: u64,
-    pub per_cpu_current: [u64; 8],  // current_thread per CPU (0 = none)
-    pub per_cpu_previous: [u64; 8], // previous_thread per CPU (0 = none)
-    pub threads: alloc::vec::Vec<ThreadDumpEntry>,
-    pub ready_queue_ids: alloc::vec::Vec<u64>,
-}
-
 /// Maximum number of unreachable runnable threads retained by one strand-oracle
 /// census. The detector keeps the corresponding dwell state in a fixed-size
 /// array as well, so sampling never allocates while holding SCHEDULER.
@@ -2004,110 +1976,6 @@ pub fn with_lockup_oracle_hold<F: FnOnce()>(body: F) -> bool {
         body();
         drop(guard);
         true
-    })
-}
-
-/// Try to get a snapshot of scheduler state without blocking.
-/// Returns None if the scheduler lock is held (which is itself diagnostic).
-///
-/// DELIBERATELY UNMASKED, unlike its sibling `try_liveness_snapshot` (review
-/// round 1, m1). This is a fatal-path diagnostic dump: it allocates two `Vec`s
-/// and walks the thread table while holding the guard, so wrapping it in
-/// `arch_without_interrupts` would put an unbounded allocating walk inside a
-/// no-interrupt window -- the same trade `release_reclaimed_threads` declines on
-/// x86_64. What makes it safe instead is its caller set: the 1 caller today is
-/// exception context (`arch_impl/aarch64/exception.rs`), where the hardware has
-/// already masked on entry. The soft-lockup dump in
-/// `arch_impl/aarch64/timer_interrupt.rs` was the second caller until PR-7 of
-/// the failure-capture plan removed it; it now reaches the scheduler through
-/// `try_liveness_snapshot` instead, so no allocation happens on that IRQ path.
-/// This function itself still allocates, which is why the exception caller is
-/// disclosed rather than described as allocation-free.
-///
-/// That condition is machine-checked, not asserted: this is one of the 6 sites
-/// `tests/teardown_structure.rs::scheduler_lock_acquisitions_are_irq_safe_by_shape`
-/// admits by reverse-call-graph derivation rather than by a local mask, so
-/// adding a thread-context caller reddens that ratchet. If a thread-context
-/// caller is genuinely wanted, the answer is a masked wrapper at the call site,
-/// not a mask here.
-pub fn try_dump_state() -> Option<SchedulerDumpInfo> {
-    let guard = try_lock_scheduler()?;
-    let sched = guard.as_ref()?;
-
-    let current_thread_id = sched.cpu_state[0].current_thread.unwrap_or(0);
-    let ready_queue_len = sched.per_cpu_queues.iter().map(|q| q.len()).sum::<usize>() as u64;
-    let total_threads = sched.threads.len() as u64;
-    let blocked_count = sched
-        .threads
-        .iter()
-        .filter(|t| {
-            t.state.is_blocked() // #673 review, m4
-        })
-        .count() as u64;
-
-    let mut per_cpu_current = [0u64; 8];
-    let mut per_cpu_previous = [0u64; 8];
-    for cpu in 0..MAX_CPUS.min(8) {
-        per_cpu_current[cpu] = sched.cpu_state[cpu].current_thread.unwrap_or(0);
-        per_cpu_previous[cpu] = sched.cpu_state[cpu].previous_thread.unwrap_or(0);
-    }
-
-    // A dump that cannot allocate its lists is not taken (E1-13).
-    let threads: alloc::vec::Vec<ThreadDumpEntry> = super::fallible::try_collect(sched
-        .threads
-        .iter()
-        .map(|t| {
-            #[cfg(target_arch = "aarch64")]
-            let (elr_el1, x30, sp) = (t.context.elr_el1, t.context.x30, t.context.sp);
-
-            #[cfg(not(target_arch = "aarch64"))]
-            let (elr_el1, x30, sp) = (0, 0, t.context.rsp);
-
-            ThreadDumpEntry {
-                id: t.id(),
-                state: match t.state {
-                    ThreadState::Ready => 0,
-                    ThreadState::Running => 1,
-                    ThreadState::Blocked => 2,
-                    ThreadState::BlockedOnSignal => 3,
-                    ThreadState::BlockedOnChildExit => 4,
-                    ThreadState::BlockedOnTimer => 5,
-                    ThreadState::BlockedOnIO => 7,
-                    ThreadState::Terminated => 6,
-                },
-                blocked_in_syscall: t.blocked_in_syscall,
-                saved_by_inline_schedule: t.saved_by_inline_schedule,
-                inline_schedule_caller_lr: t.inline_schedule_caller_lr,
-                inline_schedule_saved_sp: t.inline_schedule_saved_sp,
-                has_wake_time: t.wake_time_ns.is_some(),
-                privilege: if t.privilege == super::thread::ThreadPrivilege::Kernel {
-                    0
-                } else {
-                    1
-                },
-                owner_pid: t.owner_pid.unwrap_or(0),
-                elr_el1,
-                x30,
-                sp,
-            }
-        }), sched.threads.len())
-    .ok()?;
-
-    let ready_queue_ids: alloc::vec::Vec<u64> = super::fallible::try_collect(
-        sched.per_cpu_queues.iter().flat_map(|q| q.iter().copied()),
-        ready_queue_len as usize,
-    )
-    .ok()?;
-
-    Some(SchedulerDumpInfo {
-        current_thread_id,
-        ready_queue_len,
-        total_threads,
-        blocked_count,
-        per_cpu_current,
-        per_cpu_previous,
-        threads,
-        ready_queue_ids,
     })
 }
 
@@ -3745,8 +3613,8 @@ impl Scheduler {
     }
 
     /// Grow the thread list, the MAX_CPUS per-CPU ready queues and timer
-    /// heaps to hold one more thread than are listed or reserved now
-    /// (DEV-68(2), #3369). The caller counts the room it reserved in
+    /// heaps, and the list of deferred fault exits, to hold one more thread
+    /// than are listed or reserved now (DEV-68(2), #3369). The caller counts the room it reserved in
     /// `ADMISSION_RESERVED`, or admits its thread under the same lock.
     fn reserve_admission_capacity(&mut self) -> Result<(), super::fallible::NoMemory> {
         use super::fallible::NoMemory;
@@ -3762,7 +3630,7 @@ impl Scheduler {
         for heap in self.timer_heap.heaps.iter_mut() {
             heap.reserve_total(total).map_err(|_| NoMemory)?;
         }
-        Ok(())
+        super::process_task::reserve_fault_exit_room(total)
     }
 
     #[cfg(target_arch = "aarch64")]
@@ -9269,7 +9137,7 @@ pub fn schedule() {
     #[cfg(feature = "coreproof_component_c")]
     crate::proof_point!(ScheduleEntry);
     crate::arch_impl::aarch64::context_switch::run_deferred_reclamation();
-    // Second Component C seam (rung 2 review, M4a): `run_deferred_reclamation()` is five
+    // Second Component C seam (rung 2 review, M4a): `run_deferred_reclamation()` is four
     // separate drains (`context_switch.rs`'s own doc on that function) — an unbounded amount
     // of work between `ScheduleEntry` above and the actual ~3-instruction pre-mask window at
     // `schedule_from_kernel`'s own entry. A squeeze armed here has a much shorter distance to
@@ -11009,6 +10877,13 @@ pub fn wake_thread_any_context(tid: u64) -> WakeOutcome {
 /// delivery, so the caller can remove that entry too.
 pub fn isr_unblock_for_io(tid: u64) {
     publish_irq_wake(tid, WAKE_IO);
+}
+
+/// Wake `tid` through its CPU's wake inbox, whatever locks the caller holds
+/// or has interrupted: nothing here waits for one.
+#[cfg(target_arch = "aarch64")]
+pub fn publish_thread_wake(tid: u64) {
+    publish_irq_wake(tid, WAKE_GENERIC);
 }
 
 fn publish_irq_wake(tid: u64, bits: u64) -> Option<u64> {

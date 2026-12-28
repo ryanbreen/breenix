@@ -587,12 +587,6 @@ counter!(
     FD_CLOSES_UNDER_PM,
     "File descriptors closed or extracted under process manager"
 );
-counter!(TEARDOWN_VICTIM_DIVERGENCE, "TID and CR3 victim divergence");
-counter!(TEARDOWN_CR3_MISS, "Fault-victim CR3 misses");
-counter!(
-    EXIT_ATTRIBUTION_UNCERTAIN,
-    "Neither CR3 nor dispatched TID resolved a fault victim"
-);
 counter!(
     DEFERRED_FAULT_RING_DROPPED,
     "Deferred fault exits that found their CPU's ring full"
@@ -826,7 +820,7 @@ counter!(
     "Fatal group signals dropped for init"
 );
 
-pub const COUNTER_COUNT: usize = 91;
+pub const COUNTER_COUNT: usize = 88;
 
 /// The registration and normal-context reader inventory. Keeping one inventory
 /// makes a write-only counter structurally impossible without changing the P0
@@ -843,9 +837,6 @@ pub static COUNTERS: [&TraceCounter; COUNTER_COUNT] = [
     &TEARDOWN_RECLAIM,
     &TEARDOWN_MASKED_FRAMES_WALKED,
     &FD_CLOSES_UNDER_PM,
-    &TEARDOWN_VICTIM_DIVERGENCE,
-    &TEARDOWN_CR3_MISS,
-    &EXIT_ATTRIBUTION_UNCERTAIN,
     &DEFERRED_FAULT_RING_DROPPED,
     &RECLAIM_ENQUEUE_UNDER_PM,
     &PROOF_UNDER_QUEUE_LOCK,

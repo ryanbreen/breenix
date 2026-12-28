@@ -1656,13 +1656,19 @@ and the HID Usage Tables; their comments cite the sections.
   50 ms later (the USB 2.0 9.2.6 "Standard Device Requests" bound), up to three attempts; the device clears a protocol stall on that
   SETUP. A descriptor read that comes back short does not halt EP0: once its Status stage completes
   (xHCI 4.10.1, "Short Transfers"), it is sent again on the same terms. Each resend prints `[usb] slot <n>: EP0 request <setup
-  packet> completed with code=<c> on attempt <k>; sending it again`. When the keyboard still refuses its
+  packet> completed with code=<c> on attempt <k>; sending it again`. A request that the device leaves unanswered
+  for 3 seconds is taken back with Stop Endpoint and the same Set TR Dequeue Pointer (xHCI 4.6.9, 4.6.10), so
+  the next request reaches the device; a device that ignores a request for its name is set up without the name.
+  When the keyboard still refuses its
   configuration, or a reattach's enumeration fails, the slot is disabled and returned and the device is reset
   and enumerated again (xHCI 4.10.2, "Stall Error" on control endpoints), at most twice per attach.
   The port census does the same when an enumeration fails, Address Device's USB Transaction Error (code 4)
   included (#2495): `[xhci] port <n>: resetting the device (<k> of 2)`, then a fresh slot. Those resets count
-  against the two that configuring the device may use. The controller stops only when a connected device is
-  still not enumerated after them, or when a failed enumeration's slot cannot be reclaimed.
+  against the two that configuring the device may use. A device that is still not enumerated after them, or
+  whose slot cannot be reclaimed, is left out: the driver logs `[xhci] port <n>: not served`, and the other
+  devices work. The controller stops only when it no longer completes a No Op command after such a failure.
+  The census then ends with `[xhci] port census incomplete:`, which a boot's acceptance does not take for the
+  `[xhci] port census:` line of a census that enumerated each connected device.
   An x86 testing kernel (`--features testing`, a `metal-run boot --mode tests` boot) first addresses
   the device, disables its slot, then tries Address Device on a fresh slot without resetting the USB device.
   It first initializes the fresh slot to Default with BSR=1, which sends no USB request (xHCI 4.6.5).

@@ -92,9 +92,9 @@ pub(crate) fn any_fatal_postmortem_captured() -> bool {
 ///
 /// WHY THIS TERM EXISTS. The self-test verdicts read
 /// `any_fatal_postmortem_captured()` for their `fatal=` field, and that flag is
-/// set only by `dump_fatal_postmortem_once`. A PC-alignment abort at EL1 stops
-/// at `[FATAL_REGS]` without reaching it, so a leg could — and did, in the
-/// saved-LR leg's own red run — print
+/// set only by `dump_fatal_postmortem_once`. A PC-alignment abort at EL1 used
+/// to stop at `[FATAL_REGS]` without reaching it, so a leg could — and did, in
+/// the saved-LR leg's own red run — print
 /// `[FATAL_REGS] label=PC_ALIGN ... esr=0x8a000000` and still report
 /// `fatal=0`. Every leg using that term was blind to exactly the face this
 /// family is filed at. Counting the register dump closes it for all of them.
@@ -246,26 +246,35 @@ fn current_thread_lock_free() -> Option<&'static crate::task::thread::Thread> {
     }
 }
 
-/// Raise fault signal `sig` with `info` for the thread whose EL0
-/// instruction faulted. Returns None when the process manager is busy on
-/// another CPU: the instruction is retried and faults again. Otherwise
-/// returns whether a handler will run.
-fn queue_el0_fault_signal(sig: u32, info: crate::signal::types::SigInfo) -> Option<bool> {
-    let thread_id = crate::syscall::memory_common::get_current_thread_id()?;
-    let mut guard = crate::process::try_manager()?;
-    let caught = guard
+/// Raise fault signal `sig` with `info` for the thread whose EL0 instruction
+/// faulted, and return whether a handler will run. It waits for the process
+/// manager in task context, as the continuation that writes the handler's
+/// frame does. Going back to EL0 to fault again would not do: the return
+/// refuses the PC of a jump to a null pointer (`RESUME_PC_EL0_OK`), and the
+/// program would die with its handler unrun.
+fn queue_el0_fault_signal(sig: u32, info: crate::signal::types::SigInfo) -> bool {
+    let Some(thread_id) = crate::syscall::memory_common::get_current_thread_id() else {
+        return false;
+    };
+    let level = crate::task::park::Braked::new();
+    // SAFETY: a fault from EL0 holds nothing, and this is the thread's own
+    // kernel stack (`user_work::continue_to_user_arm64`).
+    unsafe { super::cpu::enable_interrupts() };
+    let caught = crate::process::manager()
         .as_mut()
         .and_then(|manager| manager.find_process_by_thread_mut(thread_id))
         .is_some_and(|(_, process)| {
             crate::signal::delivery::raise_fault_signal(process, sig, info)
         });
-    Some(caught)
+    // SAFETY: the exception's return restores the frame's state from here.
+    unsafe { super::cpu::disable_interrupts() };
+    drop(level);
+    caught
 }
 
 /// An EL0 fault the kernel cannot resolve: raise `sig` with `info` for the
 /// faulting thread. Returns true when the exception is finished: a handler
-/// runs on this exception's return, or the busy process manager leaves the
-/// instruction to fault again. Returns false when the signal takes its
+/// runs on this exception's return. Returns false when the signal takes its
 /// default action, which the caller carries out by ending the process with
 /// status `-(sig)`.
 fn raise_el0_fault_signal(
@@ -273,18 +282,15 @@ fn raise_el0_fault_signal(
     sig: u32,
     info: crate::signal::types::SigInfo,
 ) -> bool {
-    match queue_el0_fault_signal(sig, info) {
-        None => true,
-        Some(true) => {
-            // The handler's frame is written by the return-to-user
-            // continuation, in task context (E2.9).
-            if crate::signal::user_work::continue_to_user_arm64(frame) == crate::signal::user_work::WorkEnd::Abandon {
-                abandon_el0_return(frame);
-            }
-            true
+    let caught = queue_el0_fault_signal(sig, info);
+    if caught {
+        // The handler's frame is written by the return-to-user
+        // continuation, in task context (E2.9).
+        if crate::signal::user_work::continue_to_user_arm64(frame) == crate::signal::user_work::WorkEnd::Abandon {
+            abandon_el0_return(frame);
         }
-        Some(false) => false,
     }
+    caught
 }
 
 /// The continuation found the thread must not return to EL0: it ends here,
@@ -329,37 +335,19 @@ fn el0_abort_signal(fsc: u32) -> (u32, i32) {
 }
 
 /// End the process of the EL0 thread whose fault signal takes its default
-/// action, as the data-abort path does: the rest of its thread group dies
-/// with it, its row exits and retires with `status`, and this exception
-/// returns to the idle loop instead of EL0.
+/// action, with `status`. This exception makes the thread non-runnable and
+/// returns to the idle loop instead of EL0; the exit itself runs in the
+/// fault-exit thread (`process_task::defer_fault_exit`), which can wait for a
+/// lock and does not hold interrupts off for as long as the exit takes.
 fn end_process_for_el0_fault(frame_ref: &mut Aarch64ExceptionFrame, status: i32) {
     crate::trace_count!(crate::tracing::providers::teardown::TEARDOWN_ENTRY_FAULT);
-    let ttbr0: u64;
-    unsafe {
-        core::arch::asm!("mrs {}, ttbr0_el1", out(reg) ttbr0, options(nomem, nostack));
-    }
-    let page_table_phys = ttbr0 & !0xFFFF_0000_0000_0FFF;
-    // The process exit below can retire this root. Leave it before
-    // acquiring the process manager and freeing any resources.
+    // Another CPU may run the exit, and retire this root, as soon as it is
+    // queued.
     super::quiesce_ttbr0_for_exit();
-    if let Some((pid, was_terminated)) = resolve_el0_fault_victim(page_table_phys) {
-        let _ = crate::task::scheduler::with_scheduler(|sched| {
-            sched.terminate_process_threads(pid.as_u64());
-        });
-        if !was_terminated {
-            let batch = crate::task::scheduler::GroupBatchId::for_single_victim(pid.as_u64());
-            crate::task::scheduler::Scheduler::send_exit_expedite_sgi(pid.as_u64(), batch);
-            crate::signal::delivery::terminate_thread_group_peers(pid, status);
-            crate::tracing::providers::process::trace_process_exit(
-                pid.as_u64() as u16,
-                status as i16 as u16,
-            );
-            let _ = crate::process::exit_process_and_retire(pid, status);
-        }
+    // Terminated before switch_to_idle(), so that no CPU dispatches it again.
+    if let Some(thread_id) = terminate_current_scheduler_thread() {
+        crate::task::process_task::defer_fault_exit(thread_id, status);
     }
-    // Mark the scheduler's thread Terminated before switch_to_idle(), so no
-    // CPU dispatches it again into the retired address space.
-    terminate_current_scheduler_thread();
     crate::task::scheduler::set_resched_wanted();
     // Set the frame before switch_to_idle(): a nested exception there must
     // already find a safe ELR/SPSR for the assembly ERET path.
@@ -452,7 +440,9 @@ fn dump_el1_first_fault(
     line.hex(evidence.cntvct_el0);
     line.text("\n");
 
-    let sp_at_crash = frame as *const _ as u64 + 272;
+    // A misaligned stack pointer is in FAR_EL1, and its frame is on another
+    // stack (`curr_el_spx_sync`).
+    let sp_at_crash = if ec == exception_class::SP_ALIGNMENT { far } else { frame as *const _ as u64 + 272 };
     line.text("[FATAL_REGS] cpu=");
     line.dec(cpu_id as u64);
     line.text(" spsr=");
@@ -485,6 +475,23 @@ fn dump_el1_first_fault(
     crate::arch_impl::aarch64::context_switch::dump_all_eret_frame_anomaly_snapshots();
     crate::arch_impl::aarch64::context_switch::dump_all_inline_save_skew_snapshots();
     dump_fatal_postmortem_once("UNHANDLED_EC");
+}
+
+/// The serial line of an SP or PC alignment fault that ends its process or, taken
+/// from EL1, the machine.
+#[cold]
+#[inline(never)]
+fn report_alignment_fault(label: &str, frame: &Aarch64ExceptionFrame, far: u64, from_el0: bool) {
+    let mut line = crate::serial_line::Line::new();
+    line.text("\n[");
+    line.text(label);
+    line.text("] ELR=");
+    line.hex(frame.elr);
+    line.text(" FAR=");
+    line.hex(far);
+    line.text(" from_el0=");
+    line.char(if from_el0 { b'1' } else { b'0' });
+    line.text("\n");
 }
 
 #[cold]
@@ -542,33 +549,28 @@ pub(crate) fn set_idle_stack_for_eret() {
     }
 }
 
-/// Mark the current thread as Terminated in the scheduler and remove from ready queue.
+/// Mark the current thread as Terminated in the scheduler, remove it from the
+/// ready queue, and return its id.
 ///
-/// Called from exception handlers after `pm.exit_process()` to prevent the
-/// scheduler from re-dispatching a thread whose process has been terminated
-/// (page tables freed, FDs closed, etc.). Without this, other CPUs can pick
-/// up the "still Ready" thread and ERET into a freed address space.
+/// An exception that ends a thread calls this so that no CPU dispatches it
+/// again: its process's exit frees the page tables that it would return to.
 ///
 /// Must be called BEFORE `switch_to_idle()`, because after that call
 /// `current_thread_id()` returns the idle thread ID.
-fn terminate_current_scheduler_thread() {
-    if let Some(thread_id) = crate::task::scheduler::current_thread_id() {
-        crate::task::scheduler::with_scheduler(|sched| {
-            if let Some(thread) = sched.get_thread_mut(thread_id) {
-                // It runs on this CPU: keep the time it ran up to its death.
-                thread.charge_cpu_if_running(crate::time::get_cpu_ticks());
-                thread.set_terminated();
-            }
-            sched.remove_from_ready_queue(thread_id);
-        });
-    }
+fn terminate_current_scheduler_thread() -> Option<u64> {
+    let thread_id = crate::task::scheduler::current_thread_id()?;
+    crate::task::scheduler::with_scheduler(|sched| {
+        if let Some(thread) = sched.get_thread_mut(thread_id) {
+            // It runs on this CPU: keep the time it ran up to its death.
+            thread.charge_cpu_if_running(crate::time::get_cpu_ticks());
+            thread.set_terminated();
+        }
+        sched.remove_from_ready_queue(thread_id);
+    });
+    Some(thread_id)
 }
 
-fn defer_current_user_thread_sigsegv_exit(
-    label: &str,
-    frame_addr: u64,
-    entry_already_counted: bool,
-) {
+fn defer_current_user_thread_sigsegv_exit(label: &str, frame_addr: u64) {
     // Publish the deferred exit only after this CPU has left the retiring root
     // and cleared both assembly return shadows. A peer CPU may drain the queue
     // immediately after publication.
@@ -585,74 +587,16 @@ fn defer_current_user_thread_sigsegv_exit(
 
     if let Some(tid) = victim_tid {
         let mut line = crate::serial_line::Line::new();
-        if !entry_already_counted {
-            crate::trace_count!(crate::tracing::providers::teardown::TEARDOWN_ENTRY_FAULT);
-        }
-        let queued = crate::task::process_task::defer_fault_sigsegv_exit(tid);
+        crate::trace_count!(crate::tracing::providers::teardown::TEARDOWN_ENTRY_FAULT);
+        crate::task::process_task::defer_fault_sigsegv_exit(tid);
         line.text(label);
         line.text(" deferred_tid=");
         line.dec(tid);
-        line.text(" queued=");
-        line.dec(if queued { 1 } else { 0 });
-        line.text("\n");
+        line.text(" queued=1\n");
     } else {
         let mut line = crate::serial_line::Line::new();
         line.text(label);
         line.text(" deferred_tid=none\n");
-    }
-}
-
-/// Resolve an EL0 fault victim and record whether the CR3 and dispatched-TID
-/// evidence agree. The dispatched TID is read from the existing lock-free
-/// per-CPU dispatch record so this exception path never acquires SCHEDULER.
-fn resolve_el0_fault_victim(page_table_phys: u64) -> Option<(crate::process::ProcessId, bool)> {
-    let cpu_id = crate::arch_impl::aarch64::percpu::Aarch64PerCpu::cpu_id() as usize;
-    let dispatched_tid =
-        crate::arch_impl::aarch64::context_switch::last_dispatched_tid(cpu_id);
-    let resolution = crate::process::with_process_manager(|pm| {
-        // The faulting thread's own row, when it runs on the faulting address
-        // space: a CLONE_VM thread's row does not own the table, so the table
-        // owner is another row of its group, which did not fault.
-        let tid_owner = dispatched_tid.and_then(|tid| {
-            pm.find_process_by_thread(tid).map(|(pid, process)| {
-                let runs_here = process.cr3_value() == Some(page_table_phys);
-                (pid, process.is_terminated(), runs_here)
-            })
-        });
-        // The row on the faulting address space: a CLONE_VM sibling's when
-        // the faulting thread's own row has left it.
-        let cr3_victim = pm
-            .iter_processes()
-            .find(|(_, process)| !process.is_tombstone() && process.cr3_value() == Some(page_table_phys))
-            .map(|(pid, process)| (pid, process.is_terminated()));
-        (tid_owner, cr3_victim)
-    });
-
-    let (tid_owner, cr3_victim) = resolution.unwrap_or((None, None));
-    if cr3_victim.is_none() {
-        crate::trace_count!(crate::tracing::providers::teardown::TEARDOWN_CR3_MISS);
-    }
-
-    match (tid_owner, cr3_victim) {
-        // The faulting thread's row dies: its exit kills the rest of the
-        // group, and the group's address space goes with its last row.
-        (Some((tid_pid, tid_terminated, true)), Some(_)) => Some((tid_pid, tid_terminated)),
-        (Some((tid_pid, _, false)), Some((cr3_pid, was_terminated))) => {
-            if tid_pid != cr3_pid {
-                crate::trace_count!(
-                    crate::tracing::providers::teardown::TEARDOWN_VICTIM_DIVERGENCE
-                );
-            }
-            Some((cr3_pid, was_terminated))
-        }
-        (None, Some(victim)) => Some(victim),
-        (Some(_), None) => None,
-        (None, None) => {
-            crate::trace_count!(
-                crate::tracing::providers::teardown::EXIT_ATTRIBUTION_UNCERTAIN
-            );
-            None
-        }
     }
 }
 
@@ -858,6 +802,7 @@ mod exception_class {
     pub const SYSTEM_REGISTER: u32 = 0b011000; // Trapped MSR, MRS or system instruction
     pub const INSTRUCTION_ABORT_LOWER: u32 = 0b100000;
     pub const INSTRUCTION_ABORT_SAME: u32 = 0b100001;
+    pub const PC_ALIGNMENT: u32 = 0b100010;
     pub const DATA_ABORT_LOWER: u32 = 0b100100;
     pub const DATA_ABORT_SAME: u32 = 0b100101;
     pub const SP_ALIGNMENT: u32 = 0b100110;
@@ -1218,7 +1163,6 @@ pub extern "C" fn handle_sync_exception(frame: *mut Aarch64ExceptionFrame, esr: 
             }
 
             if from_el0 {
-                crate::trace_count!(crate::tracing::providers::teardown::TEARDOWN_ENTRY_FAULT);
                 // Page table walk diagnostic: dump L0-L3 entries for the fault VA
                 // to understand why the mapping is missing or has wrong permissions.
                 {
@@ -1290,88 +1234,38 @@ pub extern "C" fn handle_sync_exception(frame: *mut Aarch64ExceptionFrame, esr: 
                     line.text("\n");
                 }
 
-                // From userspace - terminate the process with SIGSEGV
-                // Get current TTBR0 to find the process
-                let page_table_phys = ttbr0 & !0xFFFF_0000_0000_0FFF;
-
-                // The process exit below can retire this root. Leave it before
-                // acquiring the process manager and freeing any resources.
-                super::quiesce_ttbr0_for_exit();
-
-                // Resolve the victim without holding the process-manager lock
-                // across the scheduler-side non-runnable transition.
-                let mut terminated = false;
-                let mut already_terminated = false;
-                let victim = resolve_el0_fault_victim(page_table_phys);
-                if let Some((pid, was_terminated)) = victim {
-                    let _ = crate::task::scheduler::with_scheduler(|sched| {
-                        sched.terminate_process_threads(pid.as_u64());
-                    });
-                    if was_terminated {
-                        already_terminated = true;
-                    } else {
-                        let batch = crate::task::scheduler::GroupBatchId::for_single_victim(pid.as_u64());
-                        crate::task::scheduler::Scheduler::send_exit_expedite_sgi(pid.as_u64(), batch);
-                        crate::signal::delivery::terminate_thread_group_peers(pid, el0_status);
-                        crate::tracing::providers::process::trace_process_exit(
-                            pid.as_u64() as u16, el0_status as i16 as u16);
-                        let _ = crate::process::exit_process_and_retire(pid, el0_status);
-                        terminated = true;
-                    }
-                }
-
-                if terminated || already_terminated {
-                    // CRITICAL: Mark the scheduler's thread as Terminated BEFORE
-                    // switch_to_idle(). Without this, the scheduler still thinks
-                    // the thread is Ready/Running and will re-dispatch it on
-                    // another CPU, causing ERET to a freed address space.
-                    terminate_current_scheduler_thread();
-                    crate::task::scheduler::set_resched_wanted();
-
-                    // CRITICAL: Set frame values BEFORE switch_to_idle() —
-                    // if switch_to_idle hits a nested exception, the frame
-                    // must already have safe ELR/SPSR for the assembly ERET path.
-                    frame_ref.elr = crate::arch_impl::aarch64::idle_loop_arm64 as *const () as u64;
-                    frame_ref.spsr = 0x5; // EL1h, DAIF clear (interrupts enabled)
-
-                    set_idle_stack_for_eret();
-                    crate::task::scheduler::switch_to_idle();
-                    #[cfg(all(
-                        target_arch = "aarch64",
-                        any(
-                            feature = "resume_pc_el1_oracle",
-                            feature = "eret_zero_pc_oracle",
-                            all(
-                                feature = "resume_pc_el0_frame_oracle",
-                                any(
-                                    feature = "resume_pc_el0_kernel_oracle",
-                                    feature = "resume_pc_el0_tid_oracle"
-                                )
+                end_process_for_el0_fault(frame_ref, el0_status);
+                #[cfg(all(
+                    target_arch = "aarch64",
+                    any(
+                        feature = "resume_pc_el1_oracle",
+                        feature = "eret_zero_pc_oracle",
+                        all(
+                            feature = "resume_pc_el0_frame_oracle",
+                            any(
+                                feature = "resume_pc_el0_kernel_oracle",
+                                feature = "resume_pc_el0_tid_oracle"
                             )
                         )
-                    ))]
-                    crate::task::ret_zero_pc_oracle::inject_el1_frame_resume_pc_if_armed(frame_ref);
-                    return;
-                }
+                    )
+                ))]
+                crate::task::ret_zero_pc_oracle::inject_el1_frame_resume_pc_if_armed(frame_ref);
+                return;
             }
 
             dump_fatal_postmortem_once("DATA_ABORT");
             drop(fatal_uart_guard);
-            if !from_el0 {
-                route_el1_abort(esr, far, frame_ref.elr);
-            }
+            route_el1_abort(esr, far, frame_ref.elr);
 
             // Recover task faults and pre-handoff faults at a safe scheduling point.
             {
                 let mut line = crate::serial_line::Line::new();
                 line.text("[DATA_ABORT] deferring process cleanup\n");
             }
-            defer_current_user_thread_sigsegv_exit("[DATA_ABORT]", frame as u64, from_el0);
+            defer_current_user_thread_sigsegv_exit("[DATA_ABORT]", frame as u64);
             // EL1 may have faulted while holding SCHEDULER, so termination is
-            // non-blocking there. Preserve the established EL0 path exactly.
-            if from_el0 {
-                terminate_current_scheduler_thread();
-            } else if let Some(thread) = current_thread_lock_free() {
+            // non-blocking.
+            if let Some(thread) = current_thread_lock_free() {
                 crate::task::scheduler::terminate_thread_best_effort(thread.id());
             }
             crate::task::scheduler::set_resched_wanted();
@@ -1715,79 +1609,33 @@ pub extern "C" fn handle_sync_exception(frame: *mut Aarch64ExceptionFrame, esr: 
             }
             drop(fatal_uart_guard);
 
-            if !from_el0 {
-                route_el1_abort(esr, far, frame_ref.elr);
-            }
-
             if from_el0 {
-                crate::trace_count!(crate::tracing::providers::teardown::TEARDOWN_ENTRY_FAULT);
-                // From userspace - terminate the process with SIGSEGV
-                let page_table_phys = ttbr0 & !0xFFFF_0000_0000_0FFF;
-
-                // Install the kernel root before pm.exit_process can retire
-                // the faulting userspace root.
-                super::quiesce_ttbr0_for_exit();
-
-                let mut terminated = false;
-                let mut already_terminated = false;
-                let mut killed_pid: u64 = 0;
-                let victim = resolve_el0_fault_victim(page_table_phys);
-                if let Some((pid, was_terminated)) = victim {
-                    let _ = crate::task::scheduler::with_scheduler(|sched| {
-                        sched.terminate_process_threads(pid.as_u64());
-                    });
-                    if was_terminated {
-                        already_terminated = true;
-                    } else {
-                        killed_pid = pid.as_u64();
-                        let batch = crate::task::scheduler::GroupBatchId::for_single_victim(pid.as_u64());
-                        crate::task::scheduler::Scheduler::send_exit_expedite_sgi(pid.as_u64(), batch);
-                        crate::signal::delivery::terminate_thread_group_peers(pid, -11);
-                        crate::tracing::providers::process::trace_process_exit(
-                            pid.as_u64() as u16, (-11i16) as u16);
-                        let _ = crate::process::exit_process_and_retire(pid, -11);
-                        terminated = true;
-                    }
-                }
-                // Lock-free diagnostic AFTER releasing process manager lock
-                if terminated {
-                    let mut line = crate::serial_line::Line::new();
-
-                    line.text("[INSTRUCTION_ABORT] Terminating PID ");
-                    line.dec(killed_pid);
-                    line.text(" (SIGSEGV)\n");
-                }
-
-                if terminated || already_terminated {
-                    terminate_current_scheduler_thread();
-                    crate::task::scheduler::set_resched_wanted();
-                    // CRITICAL: Set frame values BEFORE switch_to_idle()
-                    frame_ref.elr = crate::arch_impl::aarch64::idle_loop_arm64 as *const () as u64;
-                    frame_ref.spsr = 0x5; // EL1h, DAIF clear (interrupts enabled)
-
-                    set_idle_stack_for_eret();
-                    crate::task::scheduler::switch_to_idle();
-                    #[cfg(all(
-                        target_arch = "aarch64",
-                        any(
-                            feature = "resume_pc_el1_oracle",
-                            feature = "eret_zero_pc_oracle",
-                            all(
-                                feature = "resume_pc_el0_frame_oracle",
-                                any(
-                                    feature = "resume_pc_el0_kernel_oracle",
-                                    feature = "resume_pc_el0_tid_oracle"
-                                )
+                end_process_for_el0_fault(
+                    frame_ref,
+                    crate::signal::delivery::fault_death_exit_code(crate::signal::constants::SIGSEGV),
+                );
+                #[cfg(all(
+                    target_arch = "aarch64",
+                    any(
+                        feature = "resume_pc_el1_oracle",
+                        feature = "eret_zero_pc_oracle",
+                        all(
+                            feature = "resume_pc_el0_frame_oracle",
+                            any(
+                                feature = "resume_pc_el0_kernel_oracle",
+                                feature = "resume_pc_el0_tid_oracle"
                             )
                         )
-                    ))]
-                    crate::task::ret_zero_pc_oracle::inject_el1_frame_resume_pc_if_armed(frame_ref);
-                    return;
-                }
+                    )
+                ))]
+                crate::task::ret_zero_pc_oracle::inject_el1_frame_resume_pc_if_armed(frame_ref);
+                return;
             }
 
-            // From kernel or couldn't terminate — defer full process cleanup to
-            // the next safe scheduling point, then redirect to idle.
+            route_el1_abort(esr, far, frame_ref.elr);
+
+            // The kernel's own fault: queue the thread's process for exit, then
+            // redirect to idle.
             // CRITICAL: Set frame values BEFORE switch_to_idle_best_effort() —
             // if switch_to_idle panics or hits a nested exception, the frame
             // must already have safe ELR/SPSR for the assembly ERET path.
@@ -1796,16 +1644,10 @@ pub extern "C" fn handle_sync_exception(frame: *mut Aarch64ExceptionFrame, esr: 
 
                 line.text("[INSTRUCTION_ABORT] deferring process cleanup\n");
             }
-            defer_current_user_thread_sigsegv_exit(
-                "[INSTRUCTION_ABORT]",
-                frame as u64,
-                from_el0,
-            );
+            defer_current_user_thread_sigsegv_exit("[INSTRUCTION_ABORT]", frame as u64);
             // EL1 may have faulted while holding SCHEDULER, so termination is
-            // non-blocking there. Preserve the established EL0 path exactly.
-            if from_el0 {
-                terminate_current_scheduler_thread();
-            } else if let Some(thread) = current_thread_lock_free() {
+            // non-blocking.
+            if let Some(thread) = current_thread_lock_free() {
                 crate::task::scheduler::terminate_thread_best_effort(thread.id());
             }
             crate::task::scheduler::set_resched_wanted();
@@ -1868,12 +1710,11 @@ pub extern "C" fn handle_sync_exception(frame: *mut Aarch64ExceptionFrame, esr: 
         }
 
         exception_class::SP_ALIGNMENT => {
-            // SP alignment fault — redirect to idle to avoid hang.
             let frame_ref = unsafe { &mut *frame };
             let from_el0 = (frame_ref.spsr & 0xF) == 0;
-            // From EL0: SIGBUS for the thread's handler, reporting the stack
-            // pointer, as Linux does; the default action ends the process.
             if from_el0 {
+                // SIGBUS for the thread's handler, reporting the stack
+                // pointer, as Linux does; the default action ends the process.
                 if raise_el0_fault_signal(
                     frame_ref,
                     crate::signal::constants::SIGBUS,
@@ -1885,73 +1726,27 @@ pub extern "C" fn handle_sync_exception(frame: *mut Aarch64ExceptionFrame, esr: 
                 ) {
                     return;
                 }
-            }
-            {
-                let mut line = crate::serial_line::Line::new();
-
-                line.text("\n[SP_ALIGN] ELR=");
-                line.hex(frame_ref.elr);
-                line.text(" FAR=");
-                line.hex(far);
-                line.text(" from_el0=");
-                line.char(if from_el0 { b'1' } else { b'0' });
-                line.text("\n");
-            }
-            if !from_el0 {
-                let cpu_id =
-                    crate::arch_impl::aarch64::percpu::Aarch64PerCpu::cpu_id() as usize;
-                dump_el1_fatal_frame_and_dispatch_trace(
-                    "SP_ALIGN",
+                report_alignment_fault("SP_ALIGN", frame_ref, far, from_el0);
+                end_process_for_el0_fault(
                     frame_ref,
-                    esr,
-                    far,
-                    cpu_id,
+                    crate::signal::delivery::fault_death_exit_code(crate::signal::constants::SIGBUS),
                 );
+            } else {
+                // The kernel's own stack pointer, which FAR_EL1 holds: the
+                // vector (`curr_el_spx_sync`) put it there, and moved SP to a
+                // stack that has room for this frame and the report.
+                report_alignment_fault("SP_ALIGN", frame_ref, far, from_el0);
+                handle_unhandled_el1_exception(frame_ref, ec, esr, far);
             }
-            if from_el0 {
-                crate::trace_count!(crate::tracing::providers::teardown::TEARDOWN_ENTRY_FAULT);
-                let ttbr0: u64;
-                unsafe {
-                    core::arch::asm!("mrs {}, ttbr0_el1", out(reg) ttbr0, options(nomem, nostack));
-                }
-                let page_table_phys = ttbr0 & !0xFFFF_0000_0000_0FFF;
-                super::quiesce_ttbr0_for_exit();
-                let victim = resolve_el0_fault_victim(page_table_phys);
-                if let Some((pid, was_terminated)) = victim {
-                    let _ = crate::task::scheduler::with_scheduler(|sched| {
-                        sched.terminate_process_threads(pid.as_u64());
-                    }); if !was_terminated { let batch = crate::task::scheduler::GroupBatchId::for_single_victim(pid.as_u64()); crate::task::scheduler::Scheduler::send_exit_expedite_sgi(pid.as_u64(), batch); }
-                    if !was_terminated {
-                        crate::signal::delivery::terminate_thread_group_peers(
-                            pid,
-                            -(crate::signal::constants::SIGBUS as i32),
-                        );
-                    }
-                    let _ = crate::process::exit_process_and_retire(
-                        pid,
-                        -(crate::signal::constants::SIGBUS as i32),
-                    );
-                }
-                terminate_current_scheduler_thread();
-            }
-            // CRITICAL: Set frame values BEFORE switch_to_idle_best_effort()
-            frame_ref.elr = crate::arch_impl::aarch64::idle_loop_arm64 as *const () as u64;
-            frame_ref.spsr = 0x5;
-
-            set_idle_stack_for_eret();
-            crate::task::scheduler::switch_to_idle_best_effort();
         }
 
-        // PC alignment fault (EC=0x22) — CPU tried to execute at a misaligned address.
-        // This happens when a thread's ELR is corrupted to a non-4-byte-aligned value
-        // (e.g., 0x3). Redirect to idle instead of hanging.
-        0x22 => {
+        exception_class::PC_ALIGNMENT => {
             let frame_ref = unsafe { &mut *frame };
             let from_el0 = (frame_ref.spsr & 0xF) == 0;
             if from_el0 {
                 EL0_INSTRUCTION_FAULTS.fetch_add(1, Ordering::Relaxed);
-                // SIGBUS for the thread's handler; the default action ends
-                // the process below.
+                // SIGBUS for the thread's handler; the default action ends the
+                // process.
                 if raise_el0_fault_signal(
                     frame_ref,
                     crate::signal::constants::SIGBUS,
@@ -1960,132 +1755,16 @@ pub extern "C" fn handle_sync_exception(frame: *mut Aarch64ExceptionFrame, esr: 
                 ) {
                     return;
                 }
+                report_alignment_fault("PC_ALIGN", frame_ref, far, from_el0);
+                end_process_for_el0_fault(
+                    frame_ref,
+                    crate::signal::delivery::fault_death_exit_code(crate::signal::constants::SIGBUS),
+                );
+            } else {
+                // The kernel branched or returned to a misaligned address.
+                report_alignment_fault("PC_ALIGN", frame_ref, far, from_el0);
+                handle_unhandled_el1_exception(frame_ref, ec, esr, far);
             }
-            let verbose = PC_ALIGN_VERBOSE_CAPTURED
-                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
-                .is_ok();
-            {
-                let mut line = crate::serial_line::Line::new();
-
-                let cpu_id = crate::arch_impl::aarch64::percpu::Aarch64PerCpu::cpu_id();
-                line.text("\n[PC_ALIGN] ELR=");
-                line.hex(frame_ref.elr);
-                line.text(" FAR=");
-                line.hex(far);
-                line.text(" from_el0=");
-                line.char(if from_el0 { b'1' } else { b'0' });
-                line.text(" cpu=");
-                line.dec(cpu_id as u64);
-                if verbose {
-                    if !from_el0 {
-                        line.text("\n");
-                        dump_el1_fatal_frame_and_dispatch_trace(
-                            "PC_ALIGN",
-                            frame_ref,
-                            esr,
-                            far,
-                            cpu_id as usize,
-                        );
-                    }
-                    let dispatch_elr =
-                        crate::arch_impl::aarch64::percpu::Aarch64PerCpu::dispatch_elr();
-                    let dispatch_spsr =
-                        crate::arch_impl::aarch64::percpu::Aarch64PerCpu::dispatch_spsr();
-                    let sp = frame_ref as *const _ as u64 + 272;
-                    line.text(" sp=");
-                    line.hex(sp);
-                    line.text("\n  x29=");
-                    line.hex(frame_ref.x29);
-                    line.text(" x30=");
-                    line.hex(frame_ref.x30);
-                    line.text(" x0=");
-                    line.hex(frame_ref.x0);
-                    line.text(" x1=");
-                    line.hex(frame_ref.x1);
-                    if from_el0 {
-                        if let Some(tid) = crate::task::scheduler::current_thread_id() {
-                            line.text("\n  current_tid=");
-                            line.dec(tid);
-                            if let Some(dump) = crate::task::scheduler::try_dump_state() {
-                                if let Some(thread) = dump.threads.iter().find(|t| t.id == tid) {
-                                    line.text(" owner_pid=");
-                                    line.dec(thread.owner_pid);
-                                    line.text(" bis=");
-                                    line.char(if thread.blocked_in_syscall {
-                                        b'1'
-                                    } else {
-                                        b'0'
-                                    });
-                                    line.text(" saved_elr=");
-                                    line.hex(thread.elr_el1);
-                                    line.text(" saved_x30=");
-                                    line.hex(thread.x30);
-                                }
-                            }
-                        }
-                    } else if let Some(thread) = current_thread_lock_free() {
-                        line.text("\n  current_tid=");
-                        line.dec(thread.id());
-                        line.text(" owner_pid=");
-                        line.dec(thread.owner_pid.unwrap_or(0));
-                        line.text(" bis=");
-                        line.char(if thread.blocked_in_syscall {
-                            b'1'
-                        } else {
-                            b'0'
-                        });
-                        line.text(" saved_elr=");
-                        line.hex(thread.context.elr_el1);
-                        line.text(" saved_x30=");
-                        line.hex(thread.context.x30);
-                    }
-                    line.text("\n  last_dispatch_elr=");
-                    line.hex(dispatch_elr);
-                    line.text(" last_dispatch_spsr=");
-                    line.hex(dispatch_spsr);
-                    line.text("\n  stack[0]=");
-                    line.hex(unsafe { core::ptr::read_volatile(sp as *const u64) });
-                    line.text(" stack[1]=");
-                    line.hex(unsafe { core::ptr::read_volatile((sp + 8) as *const u64) });
-                    line.text(" stack[2]=");
-                    line.hex(unsafe { core::ptr::read_volatile((sp + 16) as *const u64) });
-                    line.text(" stack[3]=");
-                    line.hex(unsafe { core::ptr::read_volatile((sp + 24) as *const u64) });
-                }
-                line.text("\n");
-            }
-            if from_el0 {
-                crate::trace_count!(crate::tracing::providers::teardown::TEARDOWN_ENTRY_FAULT);
-                let ttbr0: u64;
-                unsafe {
-                    core::arch::asm!("mrs {}, ttbr0_el1", out(reg) ttbr0, options(nomem, nostack));
-                }
-                let page_table_phys = ttbr0 & !0xFFFF_0000_0000_0FFF;
-                super::quiesce_ttbr0_for_exit();
-                let victim = resolve_el0_fault_victim(page_table_phys);
-                if let Some((pid, was_terminated)) = victim {
-                    let _ = crate::task::scheduler::with_scheduler(|sched| {
-                        sched.terminate_process_threads(pid.as_u64());
-                    }); if !was_terminated { let batch = crate::task::scheduler::GroupBatchId::for_single_victim(pid.as_u64()); crate::task::scheduler::Scheduler::send_exit_expedite_sgi(pid.as_u64(), batch); }
-                    if !was_terminated {
-                        crate::signal::delivery::terminate_thread_group_peers(
-                            pid,
-                            -(crate::signal::constants::SIGBUS as i32),
-                        );
-                    }
-                    let _ = crate::process::exit_process_and_retire(
-                        pid,
-                        -(crate::signal::constants::SIGBUS as i32),
-                    );
-                }
-                terminate_current_scheduler_thread();
-            }
-            // CRITICAL: Set frame values BEFORE switch_to_idle_best_effort()
-            frame_ref.elr = crate::arch_impl::aarch64::idle_loop_arm64 as *const () as u64;
-            frame_ref.spsr = 0x5;
-
-            set_idle_stack_for_eret();
-            crate::task::scheduler::switch_to_idle_best_effort();
         }
 
         // A FEAT_MOPS user copy that moved to a CPU using the other algorithm
@@ -2592,6 +2271,7 @@ fn exception_class_name(ec: u32) -> &'static str {
         exception_class::DATA_ABORT_LOWER => "Data abort (lower EL)",
         exception_class::DATA_ABORT_SAME => "Data abort (same EL)",
         exception_class::SP_ALIGNMENT => "SP alignment fault",
+        exception_class::PC_ALIGNMENT => "PC alignment fault",
         exception_class::BRK_AARCH64 => "BRK (breakpoint)",
         _ => "Other",
     }
