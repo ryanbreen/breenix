@@ -39,6 +39,7 @@ mod bu_initctl {
 }
 fn reboot(command: u64) -> i64 { event(&format!("reboot {command:x}")); -16 }
 fn remaining_processes() -> String { "disk process 7".into() }
+fn thaw_logs() { event("thaw"); }
 #[derive(Clone, Copy, PartialEq)] enum State { Running, Stopping, Stopped }
 #[derive(Clone, Copy)] enum AfterStop { Stay }
 enum Need { Service(String) }
@@ -87,7 +88,7 @@ fn run(stuck: bool) -> (Vec<String>, u64) {
 fn main() {
  let (lines, ended) = run(false);
  assert_eq!(lines, ["[shutdown] stopping disk", "kill 7 15", "[shutdown] stopping web", "kill 8 15", "kill -1 15", "kill -1 9",
-  "[shutdown] services stopped and processes reaped", "reboot 4321fedc", "[shutdown] kernel refused transition: -16", "resumed"]);
+  "thaw", "[shutdown] services stopped and processes reaped", "reboot 4321fedc", "[shutdown] kernel refused transition: -16", "resumed"]);
  assert!(ended < 3_000, "{ended}");
  let (lines, ended) = run(true);
  // The service has its 5 s before SIGKILL, and 10 s after it; the last sweep has 2 s and 10 s.
@@ -95,7 +96,7 @@ fn main() {
   "[init] disk did not stop within 5 s of SIGTERM; sending SIGKILL", "kill 7 9",
   "[shutdown] disk process 7 did not exit after SIGKILL; going on without it",
   "[shutdown] stopping web", "kill 8 15", "kill -1 15", "kill -1 9",
-  "[shutdown] did not exit after SIGKILL and left behind: disk process 7",
+  "thaw", "[shutdown] did not exit after SIGKILL and left behind: disk process 7",
   "reboot 4321fedc", "[shutdown] kernel refused transition: -16", "resumed"]);
  assert!((27_000..28_000).contains(&ended), "{ended}");
 }

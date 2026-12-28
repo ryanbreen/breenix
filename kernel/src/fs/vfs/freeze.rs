@@ -12,6 +12,11 @@
 //! or being frozen, returns EBUSY, and thawing one that is not frozen returns
 //! EINVAL (errno(3): "Device or resource busy" and "Invalid argument").
 //!
+//! init does not wait: its change fails with EAGAIN. It supervises every service
+//! and shuts the machine down, which ends each freeze, so a freeze that nobody
+//! ends must not stop it. It keeps what it has to write until the thaw
+//! (`libbreenix::service_logs`).
+//!
 //! A writer and the freezer pair their accesses like two flags: a writer adds
 //! itself to `writers` and then reads `state`; the freezer stores `state` and
 //! then reads `writers`. The four accesses are SeqCst, so either the writer sees the
@@ -31,7 +36,7 @@
 //! under way, which pair with it through `workers` as writers do through
 //! `writers`, and syncs what they wrote.
 use crate::fs::errno::Errno;
-use crate::syscall::errno::{EBUSY, EINVAL};
+use crate::syscall::errno::{EAGAIN, EBUSY, EINVAL};
 use core::sync::atomic::{AtomicU64, AtomicU8, AtomicUsize, Ordering::SeqCst};
 
 /// FIFREEZE and FITHAW: `_IOWR('X', 119, int)` and `_IOWR('X', 120, int)`,
@@ -108,7 +113,7 @@ impl FreezeGate {
     }
 
     /// Admit one change, waiting while a freeze holds. A kill ends the wait
-    /// with EINTR.
+    /// with EINTR. init gets EAGAIN and does not wait.
     pub fn enter(&self) -> Result<WriteHold<'_>, Errno> {
         loop {
             if let Some(hold) = self.try_enter() {
@@ -116,6 +121,9 @@ impl FreezeGate {
             }
             let observed = self.thawed.epoch();
             if !self.is_thawed() {
+                if caller_is_init() {
+                    return Err(Errno(EAGAIN));
+                }
                 self.thawed.wait(observed, || self.is_thawed())?;
             }
         }
@@ -257,6 +265,21 @@ impl FreezeGate {
             self.drained.wait(observed, || count.load(SeqCst) == 0)?;
         }
     }
+}
+
+#[cfg(not(test))]
+fn caller_is_init() -> bool {
+    crate::syscall::leaf::account_pid() == Some(crate::process::RESERVED_INIT_PID)
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// Host checks: whether the calling thread stands for init.
+    pub static AS_INIT: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+}
+#[cfg(test)]
+fn caller_is_init() -> bool {
+    AS_INIT.get()
 }
 
 /// An epoch and, in the kernel, the queue its waiters park on.

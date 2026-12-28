@@ -167,6 +167,7 @@ impl Notices { fn say(&mut self, _: &str) {} }
 struct Log(Vec<u8>);
 impl Log {
     fn retry(&mut self) {}
+    fn is_held(&self) -> bool { false }
     fn record(&mut self, text: &[u8]) { self.0.extend_from_slice(text); }
 }
 struct Lines(Vec<u8>);

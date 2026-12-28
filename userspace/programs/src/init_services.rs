@@ -41,12 +41,14 @@ extern "C" {
     fn getgid() -> u32;
     fn getegid() -> u32;
     fn getsockopt(fd: i32, level: i32, name: i32, value: *mut u8, length: *mut u32) -> i32;
+    fn ioctl(fd: i32, request: u64, arg: u64) -> i32;
 }
 
 const SOL_SOCKET: i32 = 1;
 const EBUSY: i64 = -16;
 const SO_PEERCRED: i32 = 17;
 const GRND_NONBLOCK: u64 = 1;
+const FITHAW: u64 = 0xc004_5878;
 /// One pass per 50 ms, the pace of the getty loop this replaces.
 const TICK_MS: u64 = 50;
 /// A control connection that sends no whole request line in this time is closed.
@@ -384,6 +386,17 @@ fn remaining_processes() -> String {
     pids.split(',').map(named).collect::<Vec<_>>().join(", ")
 }
 
+/// End a freeze (fsfreeze(8)) of the filesystems with the logs. A shutdown does this
+/// when no process is left that could begin another. One that is not frozen refuses.
+fn thaw_logs() {
+    for directory in ["/", "/var/log"] {
+        if let Ok(directory) = std::fs::File::open(directory) {
+            // SAFETY: the request takes no memory, and `directory` is open.
+            unsafe { ioctl(directory.as_raw_fd(), FITHAW, 0) };
+        }
+    }
+}
+
 fn in_scope(scope: Scope, service: &Service) -> bool {
     match scope {
         Scope::All => service.name != DESKTOP,
@@ -700,7 +713,8 @@ impl Supervisor {
     }
 
     /// Each wait here ends: a process that SIGKILL does not end is stuck in the
-    /// kernel, so it is named and left, and the filesystems still stop.
+    /// kernel, so it is named and left, and the filesystems still stop. A frozen
+    /// filesystem refuses init's writes, so its logs keep the lines until `thaw_logs`.
     fn shutdown_tick(&mut self, now: u64) {
         let (command, phase, deadline) = self.shutdown.unwrap();
         if phase == 0 {
@@ -737,6 +751,7 @@ impl Supervisor {
             let reaped = matches!(process::waitpid(-1, &mut status, process::WNOHANG),
                 Err(libbreenix::error::Error::Os(libbreenix::Errno::ECHILD)));
             if !reaped && now < deadline { return; }
+            thaw_logs();
             self.drain_logs();
             // A process that is left keeps its end of the output open.
             let undrained = self.entries.iter().any(|e| !e.outputs.is_empty());
@@ -793,6 +808,7 @@ impl Supervisor {
             let Some(log) = &mut entry.log else { continue };
             let open = !entry.outputs.is_empty();
             log.retry();
+            if log.is_held() { continue; }
             for output in &mut entry.outputs {
                 if output.ended { continue; }
                 let mut bytes = [0u8; 4096];
