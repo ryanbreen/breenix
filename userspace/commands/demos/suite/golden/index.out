@@ -8,6 +8,7 @@
   demo-compress   Race gzip, bzip2, xz, and lzop over the same file
   demo-dashboard  Watch processor, memory, disks, sockets, and processes live
   demo-disk       Find what fills a directory, by folder, file, type, and age
+  demo-jq         Ask this machine about itself in JSON, and let jq answer
   demo-logs       Triage logs by severity, source, hour, and repeated message
   demo-network    Check a site from its name to its page, then the local sockets
   demo-patch      Make a patch, rehearse it, apply it, merge an edit, and undo it
@@ -16,5 +17,5 @@
   demo-users      Audit accounts, administrators, set-ID programs, and open directories
 
 ╭────────────────────────────────────────────────────────────────────────────╮
-│ 10 demos. Each takes --check for a fixed run and --help for its options.   │
+│ 11 demos. Each takes --check for a fixed run and --help for its options.   │
 ╰────────────────────────────────────────────────────────────────────────────╯

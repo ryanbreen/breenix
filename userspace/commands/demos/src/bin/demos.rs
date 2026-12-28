@@ -14,7 +14,8 @@ fn main() {
     let dir = env::current_dir().unwrap().join("scripts");
     fs::create_dir(&dir).unwrap();
     for (name, text) in scripts!("lib.sh" "demos" "demo-backup" "demo-compress" "demo-dashboard"
-        "demo-disk" "demo-logs" "demo-network" "demo-patch" "demo-signals" "demo-text" "demo-users")
+        "demo-disk" "demo-jq" "demo-logs" "demo-network" "demo-patch" "demo-signals" "demo-text"
+        "demo-users")
     {
         fs::OpenOptions::new()
             .write(true)

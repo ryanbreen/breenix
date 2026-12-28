@@ -1,0 +1,117 @@
+╭────────────────────────────────────────────────────────────────────────────╮
+│ jq on breenix                                                              │
+│ Every answer comes from this machine, now                                  │
+╰────────────────────────────────────────────────────────────────────────────╯
+
+── JSON as a program writes it, and as jq shows it ───────────────────────────
+$ ip -j route show default
+[{"dst":"default","gateway":"192.0.2.1","dev":"eth0","protocol":"dhcp","flags":[]}]
+
+$ ip -j route show default | jq .
+[
+  {
+    "dst": "default",
+    "gateway": "192.0.2.1",
+    "dev": "eth0",
+    "protocol": "dhcp",
+    "flags": []
+  }
+]
+
+── Pick the fields you want ──────────────────────────────────────────────────
+$ ip -j addr | jq -c '.[] | {ifname, mtu, on: [.addr_info[].local]}'
+{"ifname":"lo","mtu":65536,"on":["127.0.0.1","::1"]}
+{"ifname":"eth0","mtu":1500,"on":["192.0.2.15"]}
+
+$ lscpu -J | jq '.lscpu | map({(.field | rtrimstr(":")): .data}) | add
+    | {"Model name", "CPU(s)", "Architecture"}'
+{
+  "Model name": "Lantern 2",
+  "CPU(s)": "4",
+  "Architecture": "aarch64"
+}
+
+── Select and sort: the largest programs here ────────────────────────────────
+$ tree -Js /usr/bin > programs.json
+$ jq -c '[.. | objects | select(.type == "file" and .size > 1e6)]
+    | sort_by(-.size)[:8][] | {name, size}' programs.json
+{"name":"bash","size":1812480}
+{"name":"ssh","size":1689600}
+{"name":"curl","size":1406976}
+{"name":"vi","size":1200128}
+
+── A table with bars: who interrupts the processors ──────────────────────────
+$ lsirq -J | jq -r '.interrupts | (map(.total) | max) as $top | .[:8][]
+    | [.total, .name, "█" * (30 * .total / $top | ceil)] | @tsv' |
+    column -t -s $'\t' -R 1 -N TOTAL,NAME,SHARE
+TOTAL  NAME          SHARE
+ 9000  timer         ██████████████████████████████
+ 3100  virtio-blk    ███████████
+    4  wake          █
+    0  power button  
+
+── Join two answers: the longest manual pages, and their programs ────────────
+$ tree -Js /usr/share/man/man1 > pages.json
+$ jq -r --slurpfile pages pages.json '
+    def files: [.. | objects | select(.type == "file")];
+    INDEX(files[]; .name) as $program
+    | $pages | files | map(.name |= sub("\\.1(\\.gz)?$"; ""))
+    | map(select($program[.name])) | sort_by(-.size)[:8][]
+    | [.name, .size, $program[.name].size] | @tsv' programs.json |
+    column -t -s $'\t' -R 2,3 -N COMMAND,PAGE,PROGRAM
+COMMAND   PAGE  PROGRAM
+curl     91200  1406976
+bash     46129  1812480
+ssh      20480  1689600
+ls        5120   301056
+
+── A web server's log becomes JSON ───────────────────────────────────────────
+$ jq -cR 'capture("\\[(?<day>[^:]+):(?<hour>..)[^\"]*\"(?<method>[A-Z]+) "
+    + "(?<path>/[^ ?\"]*)[^\"]*\" (?<status>[0-9]+)")' \
+    access.log > web.jsonl
+$ jq -n -c 'first(inputs), last(inputs)' web.jsonl
+{"day":"27/Dec/2026","hour":"09","method":"GET","path":"/","status":"200"}
+{"day":"28/Dec/2026","hour":"09","method":"GET","path":"/style.css","status":"304"}
+
+── What 8 requests asked for, what they got, and when (UTC) ──────────────────
+$ jq -rs 'group_by(.path) | sort_by(-length)[:8][]
+    | "\(length)\t\(.[0].path[:60])"' web.jsonl
+3	/
+2	/.env
+2	/style.css
+1	/login
+
+$ jq -cs 'group_by(.status) | map({(.[0].status): length}) | add' web.jsonl
+{"200":3,"304":2,"404":2,"405":1}
+
+$ jq -rs '[range(24) as $h | map(select((.hour | tonumber) == $h)) | length]
+    | max as $top | map("▁▂▃▄▅▆▇█"[(. * 7 / $top | ceil):][:1])
+    | "00h \(add) 23h"' web.jsonl
+00h ▁▁▁▁▁▁▁▁▁█▁▁▁▃▁▁▁▁▁▁▁▇▁▁ 23h
+
+── Speed: 2000 sales, made up here and added up while you watch ──────────────
+$ jq -nc '["Boston", "Lagos", "Oslo", "Quito", "Tokyo"] as $city | range(2000)
+    | {id: ., city: $city[. % 5], cents: (. * 7919 % 10007)}' > sales.jsonl
+
+$ tail -n 2 sales.jsonl | jq -c .
+{"id":1998,"city":"Quito","cents":1095}
+{"id":1999,"city":"Tokyo","cents":9014}
+
+$ jq -n 'reduce inputs as $sale ({}; .[$sale.city] += $sale.cents)
+    | map_values(. / 100)' sales.jsonl
+{
+  "Boston": 20221.85,
+  "Lagos": 20175.66,
+  "Oslo": 19929.33,
+  "Quito": 19883.14,
+  "Tokyo": 19937.02
+}
+
+── Live sources ──────────────────────────────────────────────────────────────
+  ✓ ip
+  ✓ lscpu
+  ✓ tree
+
+╭────────────────────────────────────────────────────────────────────────────╮
+│ 9 programs weighed, 8 requests grouped, and 2000 sales added up            │
+╰────────────────────────────────────────────────────────────────────────────╯
