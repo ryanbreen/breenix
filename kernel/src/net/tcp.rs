@@ -480,17 +480,22 @@ fn want_room() {
 
 /// Give the tables that are nearly full or nearly empty their next size. The memory
 /// comes and goes without the lock. Without memory they stay as they are, and the
-/// next connection that comes or goes asks again.
+/// next connection or listener that comes or goes asks again.
 pub(crate) fn make_room() {
     if !ROOM_WANTED.swap(false, Ordering::AcqRel) {
         return;
     }
-    let (conns, binds) = with_tcp_connections(|table| (table.established.wants_room(), table.binds.wants_room()));
+    let (conns, binds, listeners) = with_tcp(|tables| {
+        (tables.conns.established.wants_room(), tables.conns.binds.wants_room(), tables.listeners.wants_room())
+    });
     if let Some(Ok(mut room)) = conns.map(Room::new) {
         with_tcp_connections(|table| table.established.move_into(&mut room));
     }
     if let Some(Ok(mut room)) = binds.map(Room::new) {
         with_tcp_connections(|table| table.binds.move_into(&mut room));
+    }
+    if let Some(Ok(mut room)) = listeners.map(Room::new) {
+        with_tcp(|tables| tables.listeners.move_into(&mut room));
     }
 }
 
@@ -5076,6 +5081,9 @@ pub fn tcp_unlisten(id: ListenerId) {
     with_tcp(|tables| {
         if let Some(index) = tables.listener_position(id) {
             tables.listeners.remove(index);
+            if tables.listeners.wants_room().is_some() {
+                want_room();
+            }
             tables.conns.remove_binding(id.port, |owner| {
                 matches!(owner, BindOwner::Listener(listener) if listener == id)
             });

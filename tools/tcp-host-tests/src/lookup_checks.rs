@@ -447,6 +447,25 @@ fn the_tables_shrink_with_a_distance_to_growing() {
     assert!(before.iter().all(|size| *size <= 8), "{before:?}");
 }
 
+/// A program that closes hundreds of listeners leaves no memory of theirs, and
+/// those that stay are found.
+#[test]
+fn the_table_of_listeners_shrinks() {
+    let _clock = harness::lock(1000);
+    let _fixture = Fixture::new();
+    let mut ids: Vec<_> = (15_200..15_600).map(|port| lookup_probe::seed_wildcard(port, ProcessId(1))).collect();
+    assert!((400..=1024).contains(&lookup_probe::listener_table_size()));
+    while let Some(id) = ids.pop() {
+        tcp_unlisten(id);
+        run_timers();
+        make_room();
+        assert!(!lookup_probe::has_listener(id) && ids.iter().all(|id| lookup_probe::has_listener(*id)));
+        let size = lookup_probe::listener_table_size();
+        assert!(size <= 8 || ids.len() >= size / 8, "{} listeners keep room for {size}", ids.len());
+    }
+    assert!(lookup_probe::listener_table_size() <= 8 && lookup_probe::table_sizes()[1] <= 8);
+}
+
 /// A removal between two holds of a table moves another entry into the free
 /// place, and a new connection can have the addresses of one that ended. Each
 /// is still listed and counted once.

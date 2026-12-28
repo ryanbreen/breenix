@@ -81,6 +81,11 @@ pub(crate) fn table_sizes() -> [usize; 2] {
     with_tcp_connections(|conns| [conns.established.capacity(), conns.binds.capacity()])
 }
 
+/// The listeners that their table has memory for.
+pub(crate) fn listener_table_size() -> usize {
+    with_tcp(|tables| tables.listeners.capacity())
+}
+
 /// The entries a connection's send and receive buffers hold memory for.
 pub(crate) fn stream_capacity(id: &ConnectionId) -> Option<(usize, usize)> {
     with_tcp_connections(|conns| {
