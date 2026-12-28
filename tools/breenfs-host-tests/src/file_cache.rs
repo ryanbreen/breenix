@@ -304,10 +304,11 @@ fn reclaim_keeps_an_eager_mapping_before_its_first_touch() {
 
 /// A page of a running program that no entry maps goes under pressure, and
 /// the program's next fault reads the same bytes again: its exec binding
-/// alone does not keep it (docs/plans/e3-page-cache.md 12.2).
+/// alone does not keep it (docs/plans/e3-page-cache.md 12.2). A page a fault
+/// holds while it takes its other frames stays until the fault ends.
 #[test]
 fn reclaim_takes_an_unmapped_page_of_a_running_program_and_a_fault_brings_it_back() {
-    own_lru_pool();
+    let pool = own_lru_pools(1);
     let (fs, made) = files(3_406_013, &[b"program"], &[64]);
     let bytes = &made[0].1;
     let node = fs.open(made[0].0).unwrap();
@@ -317,7 +318,11 @@ fn reclaim_takes_an_unmapped_page_of_a_running_program_and_a_fault_brings_it_bac
     let program = bind(node.clone(), ProcessId::new(1), &table, &vma, 0, false, None, true).unwrap();
     drop(populate(&node, 0, 64).unwrap_or_else(|_| panic!("population")));
     assert_eq!(cached(&node), 64);
-    assert_eq!(page_daemon_pass(1000).freed, 64, "a running program's unmapped pages were kept");
+    let held = program.hold_page(40);
+    assert_eq!(page_daemon_pass(1000).freed, 63, "a running program's unmapped pages were kept");
+    assert!(node.map.cached_page(40).is_some(), "reclaim took the page a fault holds");
+    drop(held);
+    assert_eq!(walk_for_allocation(pool..pool + 1, 1).freed, 1, "the page stayed after the fault let it go");
     program.fault_at(&mut table, va, 40 * BLOCK_SIZE as u64, prot, 64).unwrap();
     assert_eq!(cached(&node), 16, "the fault read more than the pages around it");
     let page = 40 * BLOCK_SIZE;

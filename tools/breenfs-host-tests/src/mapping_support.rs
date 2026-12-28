@@ -726,7 +726,22 @@ fn publish_host(node: &VNode, io: &dyn MappingIo, length: u64, shared: bool, wri
     })?;
     Ok(id)
 }
+/// A fault's frame for the Hole at `index`, if it is one, and its nodes, as
+/// `FileFrames::take_blank` takes them. Production stores it (`fill_hole`).
+fn fill_host_hole(inner: &mut MapInner, index: u64) {
+    if !inner.holes.contains(index) {
+        return;
+    }
+    let mut blank = Blank { page: CachePage::allocate().ok(), nodes: NodeList::new() };
+    blank.nodes.fill_from(&mut CacheNodes, inner.pages.tree.nodes_needed(index)).unwrap();
+    inner.fill_hole(index, &mut blank);
+    assert!(blank.page.is_none() && inner.pages.contains(index) && !inner.holes.contains(index));
+}
 impl HostBinding {
+    /// A reference to the cache page `index`, as a fault holds the page it will map.
+    pub fn hold_page(&self, index: u64) -> impl Sized + use<> {
+        CachePage::retain(self.0.node.map.state.inner.lock().pages.get(index).unwrap().frame).unwrap()
+    }
     /// mprotect adding PROT_WRITE to this binding.
     pub fn protect_write(&self) -> Result<(), Errno> {
         let mut inner = self.0.node.map.state.inner.lock();
@@ -763,7 +778,8 @@ impl HostBinding {
         assert!(store.is_none() || inner.bindings[slot].writable);
         // The page a fault maps is production's choice (`fault_frame`, which
         // `resolve_page` calls); only the page-table install is modeled.
-        let frame = inner.fault_frame(index, &mut None).map_err(|_| HostFault::Sigbus)?;
+        fill_host_hole(&mut inner, index);
+        let frame = inner.fault_frame(index).map_err(|_| HostFault::Sigbus)?;
         let shared = inner.bindings[slot].shared;
         let cache = inner.pages.get(index).unwrap();
         if store.is_some() && shared {
@@ -827,7 +843,8 @@ impl HostBinding {
                 fill_for_fault(node, index, first, last).map_err(|_| HostFault::Sigbus)?;
                 continue;
             }
-            match inner.fault_frame(index, &mut None) {
+            fill_host_hole(&mut inner, index);
+            match inner.fault_frame(index) {
                 Ok(frame) => {
                     let flags = entry_flags(prot, shared);
                     assert!(table.map(page, frame, flags));

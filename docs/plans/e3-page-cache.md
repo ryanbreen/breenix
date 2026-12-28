@@ -3104,11 +3104,16 @@ boundary) are not recorded here: the builder stops and asks the coordinator.
   An unbind whose whole range another binding covers no longer asks. (Starts of a program of 60 MB took about
   0.7 ms longer in a run that had its whole file cached than in one that did not, which led here; no run
   isolated this change.)
-- **E3-12, a file fault's frames (9.2).** The fault takes the page's tables before the map lock, as it did a
-  private copy's frame, and drops the lock to take a Hole's frame. Reclaim only tries the lock, and since
-  E3-12 the pages it could take may all be of the program that faults, so an allocation under the lock could
-  fail and end the program with SIGBUS. When no frame is left after reclaim, the fault is out of memory, as an
-  anonymous one is.
+- **E3-12, a file fault's frames (9.2).** The fault looks at the cache under the map lock first, and drops the
+  lock to take what it lacks: the page's tables, a Hole's frame and tree nodes, and a private copy's frame
+  (`memory/fault_frames.rs`). Reclaim only tries the lock, and since E3-12 the pages it could take may all be
+  of the program that faults, so an allocation under the lock could fail and end the program with SIGBUS.
+  When no frame is left after reclaim, the fault is out of memory, as an anonymous one is. Three rules follow
+  from the dropped lock. An access past EOF, or to an absent page, ends before it takes a frame. The fault
+  holds a reference to the cache page it will map, or reclaim could take that page for the copy's frame, and
+  the fault would fill it and lose it again without end. And one fault at a time takes a frame for a Hole of a
+  file, while the others try again: a second one could find no frame because the first had the last one, for
+  the page that both want.
 
 ## 23. Rustc launch regression (DEV-99(2), November 29)
 
