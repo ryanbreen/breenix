@@ -7,6 +7,7 @@
 use super::paging::{Batch, BATCH};
 use super::{last_process, next_space, AREAS};
 use crate::memory::layout::USER_STACK_REGION_END;
+use crate::memory::oom;
 use crate::memory::zone::ZONES;
 use crate::sync::Progress;
 use crate::syscall::errno::ENOMEM;
@@ -25,7 +26,8 @@ static WAKE: WaitQueue = WaitQueue::new();
 /// Moves at the end of each pass. Set once `swapd` runs.
 static PASSES: spin::Once<Progress> = spin::Once::new();
 
-/// How long a page the device had no memory for waits before it is tried again.
+/// The longest that a page the device had no memory for waits before it is tried
+/// again. Memory that comes free ends the wait before.
 pub(super) const RETRY_NS: u64 = 200_000_000;
 
 /// The pages a pass looks at before it takes recently used ones too. Memory can
@@ -66,6 +68,7 @@ pub(crate) fn ask(frames: usize, zones: usize) -> Option<(&'static Progress, u64
 }
 
 fn swapd() {
+    let _paging = park::Paging::new();
     let mut hand = Hand { pid: 0, address: 0, last: 0, round: 1 };
     // Pages that a device had no memory for are in `late`, and in `batch` too
     // once a second device is short.
@@ -74,6 +77,8 @@ fn swapd() {
         let asked = || WANTED.load(Ordering::SeqCst) != 0;
         let retry = late.waiting().then(|| super::now() + RETRY_NS);
         let _ = park::wait(&WAKE, asked, retry, WaitMode::Uninterruptible);
+        // Read before the pass, so what comes free during it counts.
+        let memory = oom::freed();
         let want = WANTED.swap(0, Ordering::SeqCst);
         let mut freed = late.write() + batch.write();
         set_short(&mut batch, &mut late);
@@ -89,7 +94,9 @@ fn swapd() {
         if freed == 0 && late.waiting() {
             // Whoever waits for this pass gives up after a few. Each is to last
             // until the device can have found memory.
-            super::sleep_until(super::now() + RETRY_NS, WaitMode::Uninterruptible);
+            if let Some(memory) = memory {
+                oom::wait_for_freed(memory, super::now() + RETRY_NS);
+            }
         }
         if let Some(passes) = PASSES.get() {
             passes.advance();

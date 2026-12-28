@@ -96,10 +96,15 @@ impl Zone {
     }
 
     /// The free frames a request in `ctx` must leave: `min`, or half of it
-    /// for an `Atomic` request (the emergency reserve), plus the fallback
+    /// for an `Atomic` request (the emergency reserve), or none for a
+    /// `Paging` one, whose work frees memory. Plus the fallback
     /// reserve when the request falls back from `NORMAL`.
     pub fn floor(&self, ctx: Ctx, fallback: bool) -> u64 {
-        let base = if ctx.may_use_reserve() { self.marks.min / 2 } else { self.marks.min };
+        let base = match ctx {
+            Ctx::Normal | Ctx::NoReclaim => self.marks.min,
+            Ctx::Atomic => self.marks.min / 2,
+            Ctx::Paging => 0,
+        };
         base + if fallback { self.reserve } else { 0 }
     }
 

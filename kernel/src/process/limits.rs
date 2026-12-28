@@ -1,6 +1,7 @@
 //! Per-process Linux resource limits. All updates are serialized by PROCESS_MANAGER.
 use super::{Process, ProcessId, ProcessManager};
 use crate::memory::address_space::{Mapping, Tables};
+use crate::memory::address_space_core::{Lookup, NoTarget};
 use alloc::sync::Arc;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
@@ -82,7 +83,7 @@ parent.cred.uid == 0
 /// VMAs. The bottom moves with each page, so partial growth leaves it at the
 /// lowest page mapped. Stack pages are non-executable. An address at or above
 /// the bottom needs no growth; another thread may have grown the stack past
-/// it first. Returns whether `addr`'s page is mapped now.
+/// it first. `Resolved` when `addr`'s page is mapped now.
 ///
 /// The mapping lock is held (shared is enough) and the page-table lock, which
 /// covers the stack bounds and the memory-lock records. `privileged` is the
@@ -93,7 +94,7 @@ mapping: &Mapping,
 tables: &mut Tables,
 addr: u64,
 privileged: bool,
-) -> bool {
+) -> Lookup<NoTarget> {
     #[cfg(target_arch = "aarch64")]
     use crate::memory::arch_stub::{Page, PageTableFlags, Size4KiB, VirtAddr};
     use crate::memory::frame_allocator::{allocate_frame, deallocate_leaf_frame};
@@ -115,7 +116,7 @@ privileged: bool,
         || mapped_bytes(mapping, tables),
         mapping.vmas.iter().map(|v| v.start.as_u64()..v.end.as_u64()),
     ) {
-        return false;
+        return Lookup::Unhandled;
     }
     if page_aligned < stack_bottom
         && tables.memory_locks.future
@@ -128,13 +129,14 @@ privileged: bool,
         .is_err()
             || !tables.memory_locks.can_insert(page_aligned, stack_bottom))
     {
-        return false;
+        return Lookup::Unhandled;
     }
     let Some(page_table) = tables.table.as_mut() else {
-        return false;
+        return Lookup::Unhandled;
     };
     if addr >= stack_bottom {
-        return page_table.translate(VirtAddr::new(page_aligned)).is_some();
+        let mapped = page_table.translate(VirtAddr::new(page_aligned)).is_some();
+        return if mapped { Lookup::Resolved } else { Lookup::Unhandled };
     }
 
     #[cfg(target_arch = "aarch64")]
@@ -146,11 +148,11 @@ privileged: bool,
         | PageTableFlags::USER_ACCESSIBLE
         | PageTableFlags::NO_EXECUTE;
     let mut page_addr = stack_bottom;
-    let mut grown = true;
+    let mut grown = Lookup::Resolved;
     while page_addr > page_aligned {
         page_addr -= 4096;
         let Some(frame) = allocate_frame() else {
-            grown = false;
+            grown = Lookup::NoMemory;
             break;
         };
         // SAFETY: the frame was just allocated and is reached through the
@@ -164,8 +166,9 @@ privileged: bool,
         }
         let page: Page<Size4KiB> = Page::containing_address(VirtAddr::new(page_addr));
         if page_table.map_page(page, frame, flags).is_err() {
+            // The page was not mapped, so a table for it was what was missing.
             let _ = deallocate_leaf_frame(frame);
-            grown = false;
+            grown = Lookup::NoMemory;
             break;
         }
         // The page was not present, and x86 caches no translation for a

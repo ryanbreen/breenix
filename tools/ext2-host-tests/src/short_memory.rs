@@ -3,7 +3,7 @@
 //! sparse file: an I/O error closes the swap area for good (#4552).
 use crate::block::{BlockDevice, BlockError};
 use crate::ext2::{errno::errno, file, reclaim_checks::directory_fixture, Ext2BlockGroupDesc, Ext2Fs, Ext2Superblock};
-use crate::fail_alloc::fail_nth;
+use crate::fail_alloc::{bytes_asked, fail_nth};
 use crate::fs::errno::Errno;
 use crate::syscall::errno::ENOMEM;
 use std::sync::{Arc, Mutex};
@@ -151,5 +151,43 @@ fn a_file_that_grows_after_a_failed_write_has_zeros_there() {
         let inode = fs.read_inode(ino).unwrap();
         let bytes = file::read_file_range(fs.device.as_ref(), &inode, &fs.superblock, 0, 4 * 4096).unwrap();
         assert!(bytes == expected, "full {full}, {before} bytes before, truncated {grow}");
+    }
+}
+
+/// swapd reads a page back through here while memory is full: a buffer larger
+/// than the page is refused then, however near the page is.
+#[test]
+fn a_read_of_a_block_asks_for_no_more_than_the_block() {
+    // In the inode, behind one block of pointers, and behind two.
+    for logical in [0u64, 12, 12 + 1024 + 5] {
+        let (mut fs, ino, _) = mounted();
+        fs.write_file_range(ino, logical * 4096, &[7; 4096]).unwrap();
+        let inode = fs.read_inode(ino).unwrap();
+        let (bytes, asked) =
+            bytes_asked(|| file::read_file_range(fs.device.as_ref(), &inode, &fs.superblock, logical * 4096, 4096));
+        assert_eq!(bytes.unwrap(), [7; 4096]);
+        assert!(asked <= 4096, "block {logical} asked for {asked} bytes");
+    }
+}
+
+/// Runs, holes, and ends inside a block, against a plain copy of the file.
+#[test]
+fn a_read_of_any_range_is_the_file_s_bytes() {
+    let (mut fs, ino, _) = mounted();
+    let mut model = vec![0u8; 40 * 4096 + 77];
+    for (first, blocks) in [(0usize, 3), (5, 10), (17, 20), (40, 1)] {
+        let end = ((first + blocks) * 4096).min(model.len());
+        for (at, byte) in model[first * 4096..end].iter_mut().enumerate() {
+            *byte = (first + at * 7 + at / 4096) as u8 | 1;
+        }
+        fs.write_file_range(ino, first as u64 * 4096, &model[first * 4096..end]).unwrap();
+    }
+    let inode = fs.read_inode(ino).unwrap();
+    for start in [0, 1, 4095, 4096, 3 * 4096 - 1, 4 * 4096 + 9, 12 * 4096 - 1, 16 * 4096, 40 * 4096 + 5, model.len()] {
+        for length in [0, 1, 4096, 4097, 5 * 4096, 17 * 4096 + 3, 41 * 4096] {
+            let bytes =
+                file::read_file_range(fs.device.as_ref(), &inode, &fs.superblock, start as u64, length).unwrap();
+            assert!(bytes == model[start..(start + length).min(model.len())], "{length} bytes at {start}");
+        }
     }
 }

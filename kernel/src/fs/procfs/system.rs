@@ -87,6 +87,7 @@ fn vm() -> accounting::Vm {
         writing: crate::memory::file_map::writeback_pages(),
         swapped_in,
         swapped_out,
+        oom_kills: crate::memory::oom::kills(),
         shmem: 0,
         anon: 0,
         mapped: 0,

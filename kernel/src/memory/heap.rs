@@ -151,7 +151,7 @@ impl KernelHeap {
     /// from any zone, so the registry's blindness to zones is no loss to it.
     fn allocate_or_reclaim(&self, layout: Layout, ctx: kmem::Ctx) -> Result<NonNull<u8>, kmem::AllocError> {
         let pages = layout.size().div_ceil(4096);
-        super::frame_allocator::with_waiting_reclaim(pages, super::zone::Want::Any, ctx, |_| {
+        super::frame_allocator::with_waiting_reclaim(pages, super::zone::Want::Any, ctx, |_, ctx| {
             self.front().allocate(layout, ctx, &kmem::KernelCpu)
         })
     }
@@ -193,22 +193,33 @@ unsafe impl GlobalAlloc for KernelHeap {
         #[cfg(all(target_arch = "aarch64", feature = "profile"))]
         crate::profile::tally(crate::profile::TALLY_ALLOC);
         if super::checkpoint::scoped() || super::checkpoint::owns(ptr) {
-            let new_layout = unsafe { Layout::from_size_align_unchecked(new_size, layout.align()) };
-            let new = unsafe { self.alloc(new_layout) };
-            if !new.is_null() {
-                unsafe {
-                    core::ptr::copy_nonoverlapping(ptr, new, layout.size().min(new_size));
-                    self.dealloc(ptr, layout);
-                }
-            }
-            return new;
+            return unsafe { self.move_block(ptr, layout, new_size) };
         }
         // A block that keeps its place (6.6) is freed later with the new
         // layout by the layer that holds it.
         unsafe {
             self.front()
                 .reallocate(NonNull::new_unchecked(ptr), layout, new_size, &kmem::KernelCpu)
-                .map_or(core::ptr::null_mut(), NonNull::as_ptr)
+                // A new block can wait for memory as any other request does.
+                .map_or_else(|_| self.move_block(ptr, layout, new_size), NonNull::as_ptr)
+        }
+    }
+}
+
+impl KernelHeap {
+    /// `realloc` through a new block. Null leaves the old one as it is.
+    ///
+    /// # Safety
+    ///
+    /// As for `GlobalAlloc::realloc`.
+    unsafe fn move_block(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        unsafe {
+            let new = self.alloc(Layout::from_size_align_unchecked(new_size, layout.align()));
+            if !new.is_null() {
+                core::ptr::copy_nonoverlapping(ptr, new, layout.size().min(new_size));
+                self.dealloc(ptr, layout);
+            }
+            new
         }
     }
 }
@@ -275,14 +286,7 @@ fn report_oom(layout: Layout) {
             });
             writer.kv_dec("order", u64::from(order));
         }
-        writer.kv_text(
-            "ctx",
-            match ctx {
-                kmem::Ctx::Normal => "normal",
-                kmem::Ctx::NoReclaim => "noreclaim",
-                kmem::Ctx::Atomic => "atomic",
-            },
-        );
+        writer.kv_text("ctx", ctx.name());
     }
     let (frames, peak) = kmem::heap_frames();
     writer.kv_dec("heap_frames", frames as u64);

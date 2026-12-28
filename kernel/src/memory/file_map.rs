@@ -1978,7 +1978,13 @@ fn page_daemon() {
                     crate::task::park::WaitMode::Uninterruptible,
                 );
             },
-            |zones, want| page_daemon_pass_in(zones, want).freed,
+            |zones, want| {
+                let freed = page_daemon_pass_in(zones, want).freed;
+                if freed != 0 {
+                    super::oom::note_freed();
+                }
+                freed
+            },
         );
         if ran.is_some() {
             PAGE_DAEMON_PASSES.fetch_add(1, Ordering::Relaxed);
@@ -2024,12 +2030,7 @@ fn report_refusals(reported: &mut Reported) {
                 super::kmem::AllocError::NoFrames { zone, order } => (zone as i64, order as i64),
                 _ => (-1, -1),
             };
-            let ctx = match ctx {
-                super::kmem::Ctx::Normal => "normal",
-                super::kmem::Ctx::NoReclaim => "noreclaim",
-                super::kmem::Ctx::Atomic => "atomic",
-            };
-            (cause.name(), zone, order, ctx, size)
+            (cause.name(), zone, order, ctx.name(), size)
         }
         None => ("none", -1, -1, "none", 0),
     };
@@ -6228,8 +6229,8 @@ pub(crate) enum FaultOutcome {
     Resolved,
     /// The access cannot complete; a user access raises this signal.
     Signal(u32),
-    /// No frame could back the page. Until E3 chooses a victim by size, the
-    /// faulting process gets SIGKILL, as before (E1 plan, 7.4).
+    /// No frame could back the page, and no process could be ended for one
+    /// (`memory::oom`): the faulting process gets SIGKILL.
     OutOfMemory,
 }
 

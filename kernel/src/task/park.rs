@@ -49,6 +49,8 @@ pub(crate) struct ParkState {
     pub(crate) word: WaitWord,
     baseline: AtomicU32,
     baseline_irqs_masked: AtomicBool,
+    /// The [`Paging`] guards this thread holds.
+    paging: AtomicU32,
     /// The sleeping locks this thread holds, for the lock validator (E2.6a,
     /// `sync`). They move with the thread across a sleep.
     #[cfg(feature = "testing")]
@@ -61,6 +63,7 @@ impl ParkState {
             word: WaitWord::new(),
             baseline: AtomicU32::new(0),
             baseline_irqs_masked: AtomicBool::new(false),
+            paging: AtomicU32::new(0),
             #[cfg(feature = "testing")]
             lock_held: crate::sync::validator::HeldStack::new(),
         }
@@ -383,6 +386,43 @@ impl Default for Braked {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// The current thread moves pages between memory and swap until this drops.
+/// Its requests for memory may then use what is set aside for that
+/// (`Ctx::Paging`): it runs when there is no other memory, and to end the
+/// shortage. It moves with the thread across a sleep.
+pub struct Paging(Option<&'static super::thread::Thread>);
+
+impl Paging {
+    #[must_use = "the thread is paging until the guard drops"]
+    pub fn new() -> Self {
+        let thread = current_thread();
+        if let Some(thread) = thread {
+            thread.park.paging.fetch_add(1, Ordering::Relaxed);
+        }
+        Self(thread)
+    }
+}
+
+impl Default for Paging {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Drop for Paging {
+    fn drop(&mut self) {
+        if let Some(thread) = self.0 {
+            thread.park.paging.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Whether the current thread holds a [`Paging`] guard. In an interrupt
+/// handler this is the interrupted thread's.
+pub(crate) fn paging() -> bool {
+    current_thread().is_some_and(|thread| thread.park.paging.load(Ordering::Relaxed) != 0)
 }
 
 /// Run `f` with the innermost [`Braked`] level released, depth and baseline

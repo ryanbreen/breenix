@@ -337,9 +337,7 @@ fn drain_page_caches() -> usize {
 /// The context a frame allocation runs in (6.6): `Normal`, lowered to
 /// `Atomic` in an interrupt handler or inside a shrinker.
 fn frame_ctx() -> Ctx {
-    let cpu = super::kmem::KernelCpu;
-    use super::kmem_core::Cpu;
-    Ctx::Normal.lowered(cpu.in_irq_context(), super::kmem::RECLAIM.held_by(cpu.id()))
+    lowered(Ctx::Normal)
 }
 
 /// The waiting step (E1 7.2 step 4b, E3 plan 12.4) of a request for
@@ -351,15 +349,30 @@ fn frame_ctx() -> Ctx {
 /// eligible list in full without freeing a frame there, or once the passes
 /// have freed as many frames as were reclaimable at the first refusal, which
 /// bounds the work. A request that may not wait (`may_wait_for_reclaim`)
-/// makes its one attempt.
+/// makes its one attempt. `attempt` is told whether it may run the shrinkers,
+/// and its context: a thread that moves pages between memory and swap makes a
+/// last attempt with what is set aside for that (`Ctx::Paging`).
 /// claim-lint:ok: tools/kmem-host-tests/tests/buddy_zones.rs a_block_request_waits_through_passes_that_free_no_block and tools/kmem-host-tests/tests/waiting_reclaim_callers.rs.
 pub(crate) fn with_waiting_reclaim<T>(
     frames: usize,
     limit: Want,
     ctx: Ctx,
-    attempt: impl FnMut(bool) -> Result<T, AllocError>,
+    mut attempt: impl FnMut(bool, Ctx) -> Result<T, AllocError>,
 ) -> Result<T, AllocError> {
-    page_cache_cpu::wait_for_reclaim(frames, may_wait_for_reclaim(ctx), &ZoneReclaim { limit }, attempt)
+    let wait = may_wait_for_reclaim(ctx);
+    match page_cache_cpu::wait_for_reclaim(frames, wait, &ZoneReclaim { limit }, |shrink| attempt(shrink, ctx)) {
+        // Interrupts can be off here: a wait queue grows with them masked.
+        Err(_) if lowered(ctx).may_shrink() && crate::task::park::paging() => attempt(false, Ctx::Paging),
+        result => result,
+    }
+}
+
+/// `ctx` as it is on this CPU now (6.6): `Atomic` in an interrupt handler or
+/// inside a shrinker.
+fn lowered(ctx: Ctx) -> Ctx {
+    let cpu = super::kmem::KernelCpu;
+    use super::kmem_core::Cpu;
+    ctx.lowered(cpu.in_irq_context(), super::kmem::RECLAIM.held_by(cpu.id()))
 }
 
 /// The kernel's reclaim for a waiting step limited to `limit`'s zones: the
@@ -408,10 +421,7 @@ pub(crate) fn usable_by(limit: Want, pfn: u64) -> bool {
 /// spins for the lists' locks, which no holder keeps across an allocation,
 /// and takes each cache's lock with `try_lock` only.
 pub(crate) fn may_wait_for_reclaim(ctx: Ctx) -> bool {
-    let cpu = super::kmem::KernelCpu;
-    use super::kmem_core::Cpu;
-    ctx.lowered(cpu.in_irq_context(), super::kmem::RECLAIM.held_by(cpu.id())).may_shrink()
-        && crate::arch_interrupts_enabled()
+    lowered(ctx).may_shrink() && crate::arch_interrupts_enabled()
 }
 
 /// Frame and block requests refused after their slow path and waiting
@@ -686,7 +696,7 @@ fn seed_zones(ranges: &RangeSet, meta: &FrameMetaMap) {
 }
 
 /// Whether the testing build's simulated frame exhaustion is on.
-fn simulated_oom() -> bool {
+pub(super) fn simulated_oom() -> bool {
     #[cfg(feature = "testing")]
     return SIMULATE_OOM.load(Ordering::SeqCst);
     #[cfg(not(feature = "testing"))]
@@ -721,7 +731,7 @@ fn allocate_claimed(site: u16, owner: u8, class: Mobility, want: Want, ctx: Ctx,
             // may wait then takes the waiting step before it is refused (E3
             // plan 12.4, DEV-275(3)). A refusal after it is the allocator's
             // last one, as a block's or the heap's is (`kmem::last_failure`).
-            with_waiting_reclaim(1, want, ctx, |shrink| {
+            with_waiting_reclaim(1, want, ctx, |shrink, ctx| {
                 crate::arch_without_interrupts(|| {
                     let cpu = super::kmem::named_cpu();
                     page_cache_cpu::allocate_or_reclaim(meta, &KernelZones, &KernelCaches, cpu, (want, 0, class, ctx), || {
@@ -904,7 +914,7 @@ fn allocate_run(count: usize, limit: Want, site: u16, owner: u8) -> Option<u64> 
     let meta = frame_meta()?;
     let frames = count;
     let count = count as u64;
-    let (base, zone) = with_waiting_reclaim(frames, limit, Ctx::Normal, |shrink| {
+    let (base, zone) = with_waiting_reclaim(frames, limit, Ctx::Normal, |shrink, _| {
         crate::arch_without_interrupts(|| {
             let cpu = super::kmem::named_cpu();
             page_cache_cpu::alloc_run_or_reclaim(meta, &KernelZones, &KernelCaches, cpu, limit, count, || {
@@ -983,7 +993,7 @@ pub fn alloc_pages(order: u8, limit: Want, ctx: Ctx) -> Result<BlockLease, Alloc
     // The block cache's metadata buffers are these blocks: the waiting step
     // runs before one is refused, as before a single frame (DEV-275(3)).
     loop {
-        let (pfn, zone) = with_waiting_reclaim(1 << order, limit, ctx, |shrink| {
+        let (pfn, zone) = with_waiting_reclaim(1 << order, limit, ctx, |shrink, ctx| {
             crate::arch_without_interrupts(|| {
                 let cpu = super::kmem::named_cpu();
                 page_cache_cpu::allocate_or_reclaim(meta, &KernelZones, &KernelCaches, cpu, (limit, order, class, ctx), || {

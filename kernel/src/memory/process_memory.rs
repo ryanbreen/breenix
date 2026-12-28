@@ -2886,6 +2886,7 @@ impl Drop for ProcessPageTable {
     fn drop(&mut self) {
         self.assert_not_copying();
         self.swapped.clear(0, u64::MAX, super::swap::release);
+        super::oom::note_gone(self.space);
         // A retired root was unregistered before its frame went back, and the
         // address may already be a new space's root. Any other disposition
         // keeps the frame, so the address cannot be reissued and the entry

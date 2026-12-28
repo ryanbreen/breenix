@@ -1,43 +1,75 @@
-//! E3-1: OOM victim order (plan section 13) and the dirty charge (11.5).
+//! E3-1: the process that ends when memory runs out (plan section 13), and the
+//! dirty charge (11.5).
 use pagecache_host_tests::dirty_limit::{DirtyCount, MountCharge, Throttle};
-use pagecache_host_tests::oom_score::{select, Candidate, Chosen, Selection};
+use pagecache_host_tests::oom_score::{choose, points, shown, Row};
 
-fn space(pid: u32, private_frames: u64, table_frames: u64) -> Candidate {
-    Candidate {
-        pid,
-        private_frames,
-        table_frames,
-        holds_init: false,
-        kernel_thread: false,
-        chosen: Chosen::No,
+/// The pages of memory and swap of the Linux machine whose numbers these are.
+const TOTAL: u64 = (8_122_268 + 1_048_572) / 4;
+
+/// What Linux 7.0 showed for `sleep` with each adjustment, for a program with
+/// memory of its own, and for a process that has ended.
+#[test]
+fn a_score_is_the_number_that_linux_shows() {
+    let sleep = 200;
+    for (adj, score) in [
+        (0, 666), (1, 667), (100, 733), (500, 999), (999, 1332), (1000, 1332),
+        (-500, 334), (-999, 1), (-1000, 0),
+    ] {
+        assert_eq!(shown(points(sleep, adj, TOTAL), TOTAL), score, "oom_score_adj {adj}");
     }
+    for (mib, score) in [(400, 696), (800, 726)] {
+        assert_eq!(shown(points(sleep + mib * 256, 0, TOTAL), TOTAL), score, "{mib} MiB");
+    }
+    assert_eq!(shown(None, TOTAL), 0);
 }
 
+/// A row of its own process and memory.
+fn row(id: u64, pages: u64, adj: i16) -> Row<u64> {
+    Row { id, process: id, space: id, points: points(pages, adj, TOTAL) }
+}
+
+fn chosen(rows: &[Row<u64>]) -> Option<u64> {
+    choose(|from| rows.iter().find(|row| row.id >= from).cloned()).map(|row| row.id)
+}
+
+/// As seen in a container with too little memory: the largest went first,
+/// whoever asked, one with -1000 never, and one with 500 before a larger one.
 #[test]
-fn victims_are_chosen_by_size_with_exclusions_and_ties() {
-    let mut spaces = vec![
-        Candidate { holds_init: true, ..space(1, 9000, 10) },
-        space(10, 200, 0),
-        space(20, 50, 0),
-        space(30, 190, 10),
-        Candidate { kernel_thread: true, ..space(40, 0, 8000) },
-        space(50, 150, 49),
+fn victims_are_chosen_by_size_and_adjustment() {
+    let mut rows = vec![
+        Row { points: None, ..row(1, 9000, 0) },
+        row(10, 200, 0),
+        row(20, 50, 0),
+        row(30, 200, 0),
+        row(50, 199, 0),
     ];
-    // 10 and 30 tie at 200 (page tables count); the higher pid wins.
-    assert_eq!(select(&spaces), Selection::Kill { victim: 3, next: [Some(1), Some(5)] });
+    // 10 and 30 tie, and the newer goes.
+    assert_eq!(chosen(&rows), Some(30));
+    // One that was chosen before and has not ended is passed over.
+    rows[3].points = None;
+    assert_eq!(chosen(&rows), Some(10));
+    rows[2] = row(20, 50, 500);
+    assert_eq!(chosen(&rows), Some(20));
+    rows[2] = row(20, 50, -1000);
+    rows[1] = row(10, 200, -1);
+    assert_eq!(chosen(&rows), Some(50));
+    // Only the first process and exempt ones are left.
+    assert_eq!(chosen(&rows[..1]), None);
+    assert_eq!(chosen(&[]), None);
+}
 
-    // No second victim while the first is exiting.
-    spaces[3].chosen = Chosen::Exiting;
-    assert_eq!(select(&spaces), Selection::Wait { victim: 3 });
-
-    // A victim that overran its bound is passed over; selection repeats.
-    spaces[3].chosen = Chosen::Overran;
-    assert_eq!(select(&spaces), Selection::Kill { victim: 1, next: [Some(5), Some(2)] });
-
-    // PID 1's space and kernel threads are not chosen, even when largest.
-    let only_excluded = [spaces[0], spaces[4], spaces[3]];
-    assert_eq!(select(&only_excluded), Selection::None);
-    assert_eq!(select(&[]), Selection::None);
+/// Memory comes free when the last process that has it ends.
+#[test]
+fn memory_that_an_exempt_process_shares_is_left_alone() {
+    let rows = [
+        row(10, 100, 0),
+        Row { space: 30, ..row(20, 900, 0) },
+        row(30, 900, -1000),
+        Row { process: 10, space: 10, ..row(40, 100, 0) },
+    ];
+    // A thread's row stands for its process.
+    let found = choose(|from| rows.iter().find(|row| row.id >= from).cloned()).unwrap();
+    assert_eq!((found.id, found.process), (40, 10));
 }
 
 #[test]

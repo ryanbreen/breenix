@@ -436,9 +436,8 @@ pub struct Process {
     /// Nice value, -20 (most favoured) to 19. Reported and inherited; the
     /// scheduler does not yet weigh it.
     pub nice: i8,
-    /// proc_pid_oom_score_adj(5): stored and reported; Breenix has no
-    /// out-of-memory killer to weigh it. The rows of a thread group hold
-    /// one value, and fork copies it.
+    /// proc_pid_oom_score_adj(5), which `memory::oom` weighs. The rows of a
+    /// thread group hold one value, and fork copies it.
     pub oom_score_adj: crate::fs::procfs::oom_score_adj::Adj,
     /// The execution domain, personality(2) (`process::persona`). The rows of
     /// a thread group hold one value; fork, clone, and spawn copy it, and exec

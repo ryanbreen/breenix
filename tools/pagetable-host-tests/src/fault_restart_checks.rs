@@ -25,8 +25,9 @@
 use crate::address_space_checks::HostCpu;
 use crate::memory::address_space_core::{
     install_absent, AddressSpaceCore, FaultEnv, FaultMode, FaultSteps, Installed, Lookup, PageInstall, Resolution,
-    FAULT_MEMORY_WAITS,
+    FAULT_ENDS, FAULT_INSISTS, FAULT_MEMORY_WAITS,
 };
+use crate::oom_score::{self, Requests};
 use crate::sync::sleep_lock::{Progress, ProgressEnd};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -166,6 +167,16 @@ struct Script<'a> {
     reclaim: Option<Arc<Progress>>,
     /// The faulting thread's pending kill, as the case sets it.
     kill: Option<&'a Cell<bool>>,
+    /// Ends a process for its memory, if there is one to end.
+    end: Option<Box<dyn Fn(Option<u64>) + 'a>>,
+    /// The processes that were ended and have given their memory back.
+    endings: Option<&'a Cell<u64>>,
+    /// Moves when that is done.
+    turns: Progress,
+    /// The pauses that this takes. The queue for its end is full for so long.
+    full: Cell<u32>,
+    pauses: Cell<u32>,
+    vital: bool,
 }
 
 impl<'a> Script<'a> {
@@ -177,6 +188,9 @@ impl<'a> Script<'a> {
 
 impl FaultEnv for Script<'_> {
     fn park(&self, progress: &Progress, seen: u64) -> ProgressEnd {
+        if std::ptr::eq(progress, &self.turns) {
+            return if progress.seq() == seen { ProgressEnd::NoMemory } else { ProgressEnd::Advanced };
+        }
         self.parks.set(self.parks.get() + 1);
         match self.steps.borrow_mut().pop_front() {
             Some(At::Asleep(change)) => {
@@ -208,6 +222,31 @@ impl FaultEnv for Script<'_> {
 
     fn kill_pending(&self) -> bool {
         self.kill.is_some_and(Cell::get)
+    }
+
+    fn endings(&self) -> u64 {
+        self.endings.map_or(0, Cell::get)
+    }
+
+    fn end_a_process(&self, insist: Option<u64>) -> Option<(&Progress, u64)> {
+        let seen = self.turns.seq();
+        self.end.as_ref()?(insist);
+        if self.full.get() == 0 {
+            self.turns.advance();
+        }
+        Some((&self.turns, seen))
+    }
+
+    fn pause(&self) {
+        self.pauses.set(self.pauses.get() + 1);
+        self.full.set(self.full.get().checked_sub(1).expect("the fault paused after the turn"));
+        if self.full.get() == 0 {
+            self.turns.advance();
+        }
+    }
+
+    fn is_vital(&self) -> bool {
+        self.vital
     }
 }
 
@@ -438,8 +477,8 @@ fn a_wait_that_cannot_register_refaults_and_a_reclaim_wait_fails() {
     assert_eq!(lookups.get(), 1);
     assert_eq!(frames.free.lock().unwrap().len(), 1, "the fault allocated nothing");
 
-    // A wait on reclaim that cannot register: no frame and no wait, so out
-    // of memory (E1's rule).
+    // A wait on reclaim that cannot register, and no process to end: out of
+    // memory.
     let space = self::space(&[(BASE, BASE + 4 * PAGE, true, 1)]);
     let none = Frames::default();
     let lookups = Cell::new(0);
@@ -472,6 +511,274 @@ fn an_allocation_reclaim_cannot_satisfy_fails_after_bounded_waits() {
     let lookups = Cell::new(0);
     assert_eq!(resolve(&space, &env, BASE, true, &frames, &lookups), Resolution::OutOfMemory);
     assert_eq!((env.parks.get(), lookups.get()), (0, 1));
+}
+
+/// Issue #1632: the fault that finds no memory gets what the process that is
+/// ended gives up, whether swap was there to wait for or not.
+#[test]
+fn a_fault_that_reclaim_cannot_help_goes_on_with_an_ended_process_s_memory() {
+    for swap in [false, true] {
+        let space = space(&[(BASE, BASE + 4 * PAGE, true, 1)]);
+        let frames = Frames::default();
+        let (lookups, ended) = (Cell::new(0), Cell::new(0));
+        let reclaim = Arc::new(Progress::new());
+        let mut env = Script {
+            reclaim: swap.then(|| reclaim.clone()),
+            end: Some(Box::new(|insist| {
+                assert!(space.try_write().is_some(), "the fault waited with the mapping lock");
+                assert_eq!(insist, None);
+                ended.set(ended.get() + 1);
+                frames.free.lock().unwrap().push(100);
+            })),
+            ..Script::default()
+        };
+        for _ in 0..if swap { FAULT_MEMORY_WAITS } else { 0 } {
+            let reclaim = reclaim.clone();
+            env = env.then(At::Asleep(Box::new(move || reclaim.advance())));
+        }
+        assert_eq!(resolve(&space, &env, BASE, true, &frames, &lookups), Resolution::Resolved, "swap={swap}");
+        assert_eq!(ended.get(), 1, "swap={swap}");
+    }
+}
+
+/// The faulting process can be the one that is ended. A fault whose memory
+/// always goes to others insists, and does not ask for ever.
+#[test]
+fn a_fault_that_ends_processes_ends_itself_or_gives_up() {
+    let space = space(&[(BASE, BASE + 4 * PAGE, true, 1)]);
+    let frames = Frames::default();
+    let (kill, lookups) = (Cell::new(false), Cell::new(0));
+    let env = Script { kill: Some(&kill), end: Some(Box::new(|_| kill.set(true))), ..Script::default() };
+    assert_eq!(resolve(&space, &env, BASE, true, &frames, &lookups), Resolution::Killed);
+    assert_eq!(lookups.get(), 1);
+
+    let asked = RefCell::new(Vec::new());
+    let env = Script { end: Some(Box::new(|insist| asked.borrow_mut().push(insist.is_some()))), ..Script::default() };
+    assert_eq!(resolve(&space, &env, BASE, true, &frames, &lookups), Resolution::OutOfMemory);
+    let mut expected = vec![false; FAULT_ENDS as usize];
+    expected[(FAULT_ENDS - FAULT_INSISTS) as usize..].fill(true);
+    assert_eq!(*asked.borrow(), expected);
+
+    // One that may not wait asks for nothing.
+    let end = space.resolve_fault(&env, true, FaultMode::Atomic, |map| {
+        lookup(&space, map, BASE, true, &frames, &lookups)
+    });
+    assert_eq!((end, asked.borrow().len()), (Resolution::OutOfMemory, FAULT_ENDS as usize));
+}
+
+/// The system ends with its first process, so that one's fault waits for as long
+/// as it takes. A kernel copy of its gives up as others do.
+#[test]
+fn a_fault_of_the_first_process_never_gives_up() {
+    for from_user in [true, false] {
+        let space = space(&[(BASE, BASE + 4 * PAGE, true, 1)]);
+        let frames = Frames::default();
+        let (lookups, asked, insisted) = (Cell::new(0), Cell::new(0), Cell::new(0));
+        let env = Script {
+            vital: true,
+            end: Some(Box::new(|insist| {
+                asked.set(asked.get() + 1);
+                insisted.set(insisted.get() + u32::from(insist.is_some()));
+                if asked.get() == 3 * FAULT_ENDS {
+                    frames.free.lock().unwrap().push(100);
+                }
+            })),
+            ..Script::default()
+        };
+        let end = space.resolve_fault(&env, from_user, FaultMode::Sleepable, |map| {
+            lookup(&space, map, BASE, true, &frames, &lookups)
+        });
+        let expected = if from_user { (Resolution::Resolved, 3) } else { (Resolution::OutOfMemory, 1) };
+        assert_eq!((end, asked.get()), (expected.0, expected.1 * FAULT_ENDS), "from_user={from_user}");
+        // Once it insists, it goes on with that.
+        assert_eq!(insisted.get(), asked.get() - (FAULT_ENDS - FAULT_INSISTS), "from_user={from_user}");
+    }
+}
+
+/// Free frames, and the frames of each process that `oomd` can end, the largest
+/// last.
+#[derive(Default)]
+struct Shortage {
+    free: Cell<u64>,
+    others: RefCell<Vec<u64>>,
+    waits: Cell<u32>,
+    endings: Cell<u64>,
+}
+
+impl Shortage {
+    fn new(free: u64, others: &[u64]) -> Self {
+        Self { free: Cell::new(free), others: RefCell::new(others.to_vec()), ..Self::default() }
+    }
+
+    /// A fault that needs `need` frames at once. `before(n)` runs when it asks
+    /// for the `n`th time, ahead of its turn. How the fault ends, and how often
+    /// it asked.
+    fn fault(&self, vital: bool, need: u64, before: impl Fn(u32)) -> (Resolution, u32) {
+        let space = space(&[(BASE, BASE + 4 * PAGE, true, 1)]);
+        let asked = Cell::new(0);
+        let env = Script {
+            vital,
+            endings: Some(&self.endings),
+            end: Some(Box::new(|insist| {
+                asked.set(asked.get() + 1);
+                assert!(asked.get() <= 4 * FAULT_ENDS, "the fault asks forever");
+                before(asked.get());
+                oom_score::turn(&mut &*self, insist);
+            })),
+            ..Script::default()
+        };
+        let end = space.resolve_fault(&env, true, FaultMode::Sleepable, |_| -> Lookup<Arc<Progress>> {
+            let Some(left) = self.free.get().checked_sub(need) else { return Lookup::NoMemory };
+            self.free.set(left);
+            Lookup::Resolved
+        });
+        (end, asked.get())
+    }
+}
+
+impl oom_score::Turn for &Shortage {
+    fn finds_a_frame(&mut self) -> bool {
+        self.free.get() != 0
+    }
+    fn endings(&mut self) -> u64 {
+        self.endings.get()
+    }
+    fn is_coming(&mut self) -> bool {
+        false
+    }
+    fn wait(&mut self) -> bool {
+        self.waits.set(self.waits.get() + 1);
+        false
+    }
+    fn end_one(&mut self) -> bool {
+        let Some(gone) = self.others.borrow_mut().pop() else { return false };
+        self.free.set(self.free.get() + gone);
+        self.endings.set(self.endings.get() + 1);
+        true
+    }
+}
+
+/// The first time that a fault insists.
+const INSISTS: u32 = FAULT_ENDS - FAULT_INSISTS + 1;
+
+/// A fault that needs its page and a page table finds one free frame, and gives
+/// it back. One that needs several MiB for the kernel's own records does so with
+/// more. Free frames do not end their turns forever: the largest process ends.
+#[test]
+fn a_fault_that_needs_more_than_what_is_free_has_a_process_ended() {
+    for (free, need) in [(1, 2), (1000, 2000)] {
+        for vital in [true, false] {
+            let memory = Shortage::new(free, &[100, 4000]);
+            assert_eq!(memory.fault(vital, need, |_| {}), (Resolution::Resolved, INSISTS), "need={need} vital={vital}");
+            assert_eq!((memory.others.take(), memory.waits.get()), (vec![100], 0), "need={need} vital={vital}");
+        }
+    }
+}
+
+/// Two faults insist together, and one process is enough for both. The turn for
+/// the second begins when that one is gone, which its last try did not see.
+#[test]
+fn two_faults_that_insist_together_end_one_process() {
+    let memory = Shortage::new(1, &[100, 10]);
+    let first = |asked| {
+        if asked == INSISTS {
+            oom_score::turn(&mut &memory, Some(0));
+        }
+    };
+    assert_eq!(memory.fault(false, 2, first), (Resolution::Resolved, INSISTS));
+    assert_eq!((memory.others.take(), memory.endings.get()), (vec![100], 1));
+}
+
+/// One turn serves all who asked before it began, and nobody who asked later. It
+/// ends a process if one of them has tried with the memory of the last that ended.
+#[test]
+fn a_turn_serves_the_faults_that_asked_before_it() {
+    for counts in [[Some(0), Some(1), None], [Some(1), None, Some(0)]] {
+        let mut requests = Requests::new();
+        assert!(requests.take().is_none());
+        let asked = [7, 8, 9].map(|asker| requests.ask(asker, counts[asker as usize - 7]));
+        let turn = requests.take().unwrap();
+        assert_eq!((asked, turn.asker, turn.insist), ([turn.number; 3], 9, Some(1)));
+        // The turn is at work, and another fault asks.
+        assert_eq!(requests.ask(5, None), turn.number + 1);
+
+        for (endings, left) in [(1, 0), (2, 1)] {
+            let memory = Shortage { endings: Cell::new(endings), ..Shortage::new(1, &[10]) };
+            oom_score::turn(&mut &memory, turn.insist);
+            assert_eq!(memory.others.borrow().len(), left, "endings={endings}");
+        }
+        let next = requests.take().unwrap();
+        assert_eq!((next.number, next.asker, next.insist), (turn.number + 1, 5, None));
+        assert!(!requests.waiting());
+    }
+}
+
+/// With nobody left to end, each round of the first process waits.
+#[test]
+fn a_fault_of_the_first_process_waits_when_nobody_is_left() {
+    let memory = Shortage::new(1, &[]);
+    let comes_free = |asked| {
+        if asked == 2 * FAULT_ENDS {
+            memory.free.set(2);
+        }
+    };
+    assert_eq!(memory.fault(true, 2, comes_free), (Resolution::Resolved, 2 * FAULT_ENDS));
+    assert_eq!(memory.waits.get(), 2 * FAULT_ENDS - INSISTS + 1);
+}
+
+/// A kernel copy or a user access with a kill pending is over, whether or not
+/// there is swap to wait for: nobody else ends for it.
+#[test]
+fn a_killed_fault_without_memory_ends_no_other_process() {
+    for (from_user, swap) in [(false, true), (true, true), (false, false), (true, false)] {
+        let space = space(&[(BASE, BASE + 4 * PAGE, true, 1)]);
+        let (kill, lookups, asked) = (Cell::new(true), Cell::new(0), Cell::new(0));
+        let env = Script {
+            reclaim: swap.then(|| Arc::new(Progress::new())),
+            kill: Some(&kill),
+            end: Some(Box::new(|_| asked.set(asked.get() + 1))),
+            ..Script::default()
+        }
+        // The queue for reclaim has no place, so the wait does not see the kill.
+        .then(At::Ends(ProgressEnd::NoMemory, Box::new(|| {})));
+        let end = space.resolve_fault(&env, from_user, FaultMode::Sleepable, |map| {
+            lookup(&space, map, BASE, true, &Frames::default(), &lookups)
+        });
+        assert_eq!((end, asked.get(), lookups.get()), (Resolution::Killed, 0, 1), "from_user={from_user} swap={swap}");
+    }
+}
+
+/// More faults can wait for one process to end than its queue has room for,
+/// when there is no memory for more room. Each still gets its memory.
+#[test]
+fn a_fault_without_a_place_in_the_queue_waits_for_the_process_to_end() {
+    for swap in [false, true] {
+        let space = space(&[(BASE, BASE + 4 * PAGE, true, 1)]);
+        let frames = Frames::default();
+        let lookups = Cell::new(0);
+        let env = Script {
+            reclaim: swap.then(|| Arc::new(Progress::new())),
+            end: Some(Box::new(|_| frames.free.lock().unwrap().push(100))),
+            full: Cell::new(3),
+            ..Script::default()
+        }
+        // Nor has the queue for reclaim.
+        .then(At::Ends(ProgressEnd::NoMemory, Box::new(|| {})));
+        assert_eq!(resolve(&space, &env, BASE, true, &frames, &lookups), Resolution::Resolved, "swap={swap}");
+        assert_eq!((env.pauses.get(), lookups.get()), (3, 2), "swap={swap}");
+    }
+
+    // A kill ends that wait too: the process may be the one to end.
+    let space = space(&[(BASE, BASE + 4 * PAGE, true, 1)]);
+    let (kill, lookups) = (Cell::new(false), Cell::new(0));
+    let env = Script {
+        kill: Some(&kill),
+        end: Some(Box::new(|_| kill.set(true))),
+        full: Cell::new(3),
+        ..Script::default()
+    };
+    assert_eq!(resolve(&space, &env, BASE, true, &Frames::default(), &lookups), Resolution::Killed);
+    assert_eq!((env.pauses.get(), lookups.get()), (0, 1));
 }
 
 /// A file's page that is not in memory, as the kernel's fault finds it: the
@@ -620,7 +927,7 @@ fn a_kill_ends_the_wait_after_a_read_that_found_no_frame() {
 
 /// Without a pass to wait for, and where the fault may not sleep, a read that
 /// finds no frame ends the fault, as before. So does a wait without memory for
-/// its queue entry.
+/// its queue entry, when no process can be ended.
 #[test]
 fn a_read_that_finds_no_frame_ends_a_fault_that_has_nothing_to_wait_for() {
     let reclaim = Arc::new(Progress::new());
@@ -704,6 +1011,16 @@ impl FaultEnv for Parking {
     }
     fn restarted(&self, _restarts: u32) {}
     fn kill_pending(&self) -> bool {
+        false
+    }
+    fn endings(&self) -> u64 {
+        0
+    }
+    fn end_a_process(&self, _insist: Option<u64>) -> Option<(&Progress, u64)> {
+        None
+    }
+    fn pause(&self) {}
+    fn is_vital(&self) -> bool {
         false
     }
 }

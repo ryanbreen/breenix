@@ -52,6 +52,7 @@ pub mod kernel_stack;
 pub(crate) mod kstack_core;
 pub mod layout;
 pub mod lru;
+pub mod oom;
 pub mod oom_score;
 pub mod page_state;
 pub mod page_tree;

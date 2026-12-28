@@ -398,122 +398,57 @@ pub fn read_file_range<B: BlockDevice + ?Sized>(
         return Err(BlockError::IoError);
     }
 
-    let offset_in_first_block = (offset % block_size as u64) as usize;
     let end_offset = offset + actual_length as u64;
     // A damaged inode's size can lie past the last block a number names.
     let end_block =
         u32::try_from(end_offset.div_ceil(block_size as u64)).map_err(|_| BlockError::OutOfBounds)?;
     let start_block = (offset / block_size as u64) as u32;
-    let ptrs_per_block = (block_size / 4) as u32;
     let i_block = unsafe { core::ptr::read_unaligned(core::ptr::addr_of!(inode.i_block)) };
-    let single_indirect_cache = if end_block > DIRECT_BLOCKS && i_block[SINGLE_INDIRECT] != 0 {
-        Some(read_indirect_block(
-            device,
-            i_block[SINGLE_INDIRECT],
-            block_size,
-        )?)
-    } else {
-        None
+    // The first table of pointers is kept while the read has several blocks
+    // of it. One block's pointer is looked up without memory: that is how a
+    // page comes back from swap.
+    let table = start_block.max(DIRECT_BLOCKS)..end_block.min(DIRECT_BLOCKS + (block_size / 4) as u32);
+    let single_indirect = match i_block[SINGLE_INDIRECT] {
+        block if block != 0 && table.len() > 1 => Some(read_indirect_block(device, block, block_size)?),
+        _ => None,
+    };
+    let physical_for = |logical: u32| match &single_indirect {
+        Some(entries) if table.contains(&logical) => {
+            Ok(Some(entries[(logical - DIRECT_BLOCKS) as usize]).filter(|&block| block != 0))
+        }
+        _ => get_block_num(device, inode, superblock, logical),
     };
 
-    let physical_for = |logical: u32| -> Result<Option<u32>, BlockError> {
-        if logical < DIRECT_BLOCKS {
-            let block_num = i_block[logical as usize];
-            return Ok(if block_num == 0 {
-                None
-            } else {
-                Some(block_num)
-            });
-        }
-
-        let single_index = logical - DIRECT_BLOCKS;
-        if single_index < ptrs_per_block {
-            if let Some(ptrs) = single_indirect_cache.as_ref() {
-                let block_num = ptrs[single_index as usize];
-                return Ok(if block_num == 0 {
-                    None
-                } else {
-                    Some(block_num)
-                });
-            }
-            return Ok(None);
-        }
-
-        get_block_num(device, inode, superblock, logical)
-    };
-
+    // The whole blocks are read in place, and the ends that nobody asked for
+    // are cut off: a read of one block asks for that block's memory alone.
+    let blocks = (end_block - start_block) as usize;
     let mut result = Vec::new();
-    result.try_reserve_exact(actual_length).map_err(|_| BlockError::OutOfMemory)?;
-    // Use stack-based buffer to avoid heap allocation (bump allocator doesn't reclaim)
-    let mut block_buf = [0u8; 4096]; // Max block size
+    result.try_reserve_exact(blocks * block_size).map_err(|_| BlockError::OutOfMemory)?;
+    result.resize(blocks * block_size, 0);
     let max_run_blocks = core::cmp::max(1, 65536 / block_size);
-    let mut run_buf = Vec::new();
-    run_buf.try_reserve_exact(max_run_blocks * block_size).map_err(|_| BlockError::OutOfMemory)?;
-
-    let mut logical_block = start_block;
-    while logical_block < end_block {
-        // Get physical block number (or None for sparse holes)
-        let physical_block = physical_for(logical_block)?;
-
-        // Read block or fill with zeros for sparse holes
-        if let Some(block_num) = physical_block {
-            let mut run_len = 1usize;
-            while run_len < max_run_blocks && logical_block + (run_len as u32) < end_block {
-                let next_logical = logical_block + run_len as u32;
-                let next_physical = physical_for(next_logical)?;
-                if next_physical != Some(block_num + run_len as u32) {
-                    break;
-                }
-                run_len += 1;
-            }
-
-            let run_bytes = run_len * block_size;
-            run_buf.clear();
-            run_buf.resize(run_bytes, 0);
-            read_ext2_blocks(device, block_num, run_len, block_size, &mut run_buf)?;
-
-            for run_index in 0..run_len {
-                let current_logical = logical_block + run_index as u32;
-                let block_offset = current_logical as u64 * block_size as u64;
-                let start_in_block = if block_offset < offset {
-                    offset_in_first_block
-                } else {
-                    0
-                };
-                let end_in_block = if block_offset + block_size as u64 > end_offset {
-                    (end_offset - block_offset) as usize
-                } else {
-                    block_size
-                };
-                let run_start = run_index * block_size;
-                result.extend_from_slice(
-                    &run_buf[run_start + start_in_block..run_start + end_in_block],
-                );
-            }
-
-            logical_block += run_len as u32;
-        } else {
-            // Sparse hole - fill with zeros
-            block_buf[..block_size].fill(0);
-
-            // Calculate which bytes from this block to copy
-            let block_offset = logical_block as u64 * block_size as u64;
-            let start_in_block = if block_offset < offset {
-                offset_in_first_block
-            } else {
-                0
-            };
-            let end_in_block = if block_offset + block_size as u64 > end_offset {
-                (end_offset - block_offset) as usize
-            } else {
-                block_size
-            };
-
-            result.extend_from_slice(&block_buf[start_in_block..end_in_block]);
-            logical_block += 1;
+    let mut done = 0;
+    while done < blocks {
+        let logical = start_block + done as u32;
+        let Some(first) = physical_for(logical)? else {
+            // A hole: its zeros are there.
+            done += 1;
+            continue;
+        };
+        let mut run = 1;
+        while run < max_run_blocks.min(blocks - done)
+            && physical_for(logical + run as u32)? == first.checked_add(run as u32)
+        {
+            run += 1;
         }
+        read_ext2_blocks(device, first, run, block_size, &mut result[done * block_size..][..run * block_size])?;
+        done += run;
     }
-
+    let skipped = (offset % block_size as u64) as usize;
+    result.truncate(skipped + actual_length);
+    if skipped != 0 {
+        result.copy_within(skipped.., 0);
+        result.truncate(actual_length);
+    }
     Ok(result)
 }
 
