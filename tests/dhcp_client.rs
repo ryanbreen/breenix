@@ -180,6 +180,11 @@ pub mod time {
     }
 }
 pub fn net_lock_guard() {}
+/// How often a request woke the client's thread.
+static WAKES: AtomicU64 = AtomicU64::new(0);
+pub(crate) fn wake_dhcp_worker() {
+    WAKES.fetch_add(1, Ordering::Relaxed);
+}
 /// The kernel's interface table, behind the same two calls as in net/mod.rs.
 static INTERFACES: Mutex<interface::Table> = Mutex::new(interface::Table::new());
 static ETHERNET_UP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
@@ -476,6 +481,41 @@ fn release_gives_the_address_back_and_renew_takes_one_again() {
     dhcp::maintain(MAC, true);
     assert!(config().is_local(ADDRESS));
     assert_eq!((status("state"), status("last_result")), ("BOUND".into(), "acquired".into()));
+}
+
+/// The client's thread sleeps until `next_turn`, so every deadline of `maintain` is one of its answers.
+#[test]
+fn the_next_turn_is_the_next_deadline() {
+    const S: u64 = 1_000_000_000;
+    let _guard = setup();
+    let lease = dhcp::lease().unwrap();
+    assert_eq!(dhcp::next_turn(), Some(lease.renew_at));
+    let wakes = WAKES.load(Ordering::Relaxed);
+    dhcp::request(dhcp::Request::Renew);
+    assert_eq!((dhcp::next_turn(), WAKES.load(Ordering::Relaxed)), (Some(0), wakes + 1));
+    dhcp::maintain(MAC, true);
+    // From T1 on with nobody to answer, a thread that sleeps from turn to turn asks,
+    // asks again, and gives the address up when it expires.
+    PEER.lock().unwrap().silent = true;
+    let lease = dhcp::lease().unwrap();
+    let mut turns = 0;
+    while dhcp::lease().is_some() {
+        let next = dhcp::next_turn().unwrap();
+        CLOCK.fetch_max(next, Ordering::Relaxed);
+        dhcp::maintain(MAC, true);
+        turns += 1;
+        assert!(turns < 50, "no turn does anything");
+    }
+    let now = CLOCK.load(Ordering::Relaxed);
+    assert!((lease.expires_at..lease.expires_at + 30 * S).contains(&now), "{now} {}", lease.expires_at);
+    // With the cable out there is nothing to wait for, and with it in there is.
+    dhcp::maintain(MAC, false);
+    assert_eq!(dhcp::next_turn(), None);
+    dhcp::maintain(MAC, true);
+    assert!(dhcp::next_turn().is_some());
+    dhcp::request(dhcp::Request::Release);
+    dhcp::maintain(MAC, true);
+    assert_eq!(dhcp::next_turn(), None);
 }
 
 #[test]

@@ -13,7 +13,7 @@ use crate::fs::devfs::DeviceType;
 use crate::syscall::errno::{EFAULT, EINVAL, ENOTTY, ENXIO, EPERM, ESRCH};
 use crate::syscall::multiplex::Waiters;
 use crate::syscall::userptr::{copy_from_user, copy_to_user};
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 // Debian buster ioctl_list(2), ioctl_console(2) and contract 4.1.
 pub const TIOCLINUX: u64 = 0x541C;
@@ -79,6 +79,30 @@ static ROUTES: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) fn routes() -> u64 { ROUTES.load(Ordering::SeqCst) }
 
+/// The address of the open description that set the route, 0 without one: what each
+/// last close compares, with no lock.
+static ROUTE_OWNER: AtomicUsize = AtomicUsize::new(0);
+
+/// The last descriptor of `description` is closed. If it set the route, that ends, and
+/// who polls an alias for writing waits for the alias's own terminal again.
+pub(crate) fn description_closed(description: &crate::ipc::fd::OpenFileDescription) {
+    let address = core::ptr::from_ref(description).addr();
+    if ROUTE_OWNER.load(Ordering::Acquire) == address
+        && ROUTE_OWNER.compare_exchange(address, 0, Ordering::AcqRel, Ordering::Relaxed).is_ok()
+    {
+        route_changed();
+    }
+}
+
+/// Have who polls an alias for writing look again. For a caller that may hold the
+/// process manager.
+fn route_changed() {
+    ROUTES.fetch_add(1, Ordering::SeqCst);
+    for number in [1, vt::foreground()] {
+        crate::ipc::stdin::input_queue(number).notify_all_deferred();
+    }
+}
+
 pub(crate) fn redirect(fd: i32) -> Result<i32, i32> {
     use crate::ipc::fd::FdKind;
     use crate::syscall::errno::{EBADF, EIO};
@@ -100,13 +124,14 @@ pub(crate) fn redirect(fd: i32) -> Result<i32, i32> {
             Some((&owner, Target::Slave(alloc::sync::Arc::downgrade(p), entry.opened()))),
         _ => return Err(ENOTTY),
     };
-    REDIRECT.lock().set(admin, target)?;
-    ROUTES.fetch_add(1, Ordering::SeqCst);
-    // The aliases' own output may be stopped, and the target's is not: who polls one for
-    // writing looks again. The process manager is held.
-    for number in [1, vt::foreground()] {
-        crate::ipc::stdin::input_queue(number).notify_all_deferred();
+    let setter = if target.is_some() { alloc::sync::Arc::as_ptr(&owner).addr() } else { 0 };
+    {
+        let mut route = REDIRECT.lock();
+        route.set(admin, target)?;
+        ROUTE_OWNER.store(setter, Ordering::Release);
     }
+    // The aliases' own output may be stopped, and the target's is not.
+    route_changed();
     Ok(0)
 }
 

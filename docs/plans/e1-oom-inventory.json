@@ -2248,6 +2248,7 @@
    "error": "ENOMEM on a read; logging does not allocate",
    "rollback": "before the read consumes its source; a /proc/kmsg read keeps its position",
    "functions": [
+    "comm_line",
     "exe_target",
     "generate_cowinfo",
     "generate_cpuinfo",
@@ -2296,6 +2297,18 @@
     "generate_mounts"
    ],
    "reason": "The VFS mount-table owner supplies the fallible mounts_text snapshot and threads its error through the procfs caller under DEV-69."
+  },
+  {
+   "file": "kernel/src/fs/procfs/pid_stat.rs",
+   "owner": "E1-20",
+   "error": "ENOMEM on a read of /proc/PID/stat",
+   "rollback": "before the read returns bytes",
+   "functions": [
+    "Tail::write_str",
+    "write"
+   ],
+   "status": "converted",
+   "reason": "Both append to a line for which generate_pid_stat reserved MAX_LEN bytes with try_reserve_exact, the most that write produces."
   },
   {
    "file": "kernel/src/fs/procfs/sysfs_layout.rs",

@@ -1,6 +1,9 @@
 //! Allocation-free formatting of `/proc/<pid>/stat` in Linux's field layout
 //! (proc_pid_stat(5)): 52 space-separated fields on one line.
 
+use alloc::vec::Vec;
+use core::fmt::Write;
+
 /// Clock ticks per second of the time fields, Linux's USER_HZ.
 pub(super) const USER_HZ: u64 = 100;
 
@@ -8,7 +11,8 @@ pub(super) const USER_HZ: u64 = 100;
 /// written as 0, as Linux writes the fields it hides.
 pub(super) struct PidStat<'a> {
     pub pid: u64,
-    pub comm: &'a str,
+    /// The command name, which can hold any byte but NUL.
+    pub comm: &'a [u8],
     pub state: u8,
     pub ppid: u64,
     pub pgrp: u64,
@@ -82,16 +86,28 @@ fn ticks(ns: u64) -> u64 {
 /// sign, their separators, and the command name and its parentheses.
 pub(super) const MAX_LEN: usize = 52 * 22 + 2 + 64;
 
-/// Write the stat line, newline included.
-pub(super) fn write(out: &mut impl core::fmt::Write, s: &PidStat) -> core::fmt::Result {
+/// Text at the end of bytes, in the room that the caller reserved.
+struct Tail<'a>(&'a mut Vec<u8>);
+
+impl core::fmt::Write for Tail<'_> {
+    fn write_str(&mut self, part: &str) -> core::fmt::Result {
+        self.0.extend_from_slice(part.as_bytes());
+        Ok(())
+    }
+}
+
+/// Write the stat line, newline included, into the `MAX_LEN` bytes of room
+/// that `line` has.
+pub(super) fn write(line: &mut Vec<u8>, s: &PidStat) -> core::fmt::Result {
+    write!(Tail(line), "{} (", s.pid)?;
+    line.extend_from_slice(s.comm);
+    let mut out = Tail(line);
     // pid (comm) state ppid pgrp session tty_nr tpgid flags minflt cminflt
     // majflt cmajflt utime stime cutime cstime priority nice num_threads
     // itrealvalue starttime vsize rss rsslim
     write!(
         out,
-        "{} ({}) {} {} {} {} {} {} 0 {} {} {} {} {} {} {} {} {} {} {} 0 {} {} {} {}",
-        s.pid,
-        s.comm,
+        ") {} {} {} {} {} {} 0 {} {} {} {} {} {} {} {} {} {} {} 0 {} {} {} {}",
         s.state as char,
         s.ppid,
         s.pgrp,
@@ -134,7 +150,7 @@ mod tests {
     fn sample() -> PidStat<'static> {
         PidStat {
             pid: 42,
-            comm: "sh",
+            comm: b"sh",
             state: b'S',
             ppid: 7,
             pgrp: 42,
@@ -164,9 +180,9 @@ mod tests {
     }
 
     fn line(s: &PidStat) -> String {
-        let mut out = String::new();
+        let mut out = Vec::new();
         write(&mut out, s).unwrap();
-        out
+        String::from_utf8(out).unwrap()
     }
 
     #[test]
@@ -200,7 +216,7 @@ mod tests {
     #[test]
     fn largest_values_fit_max_len() {
         let mut s = sample();
-        s.comm = "a_rather_long_p";
+        s.comm = b"a_rather_long_p";
         s.pid = u64::MAX;
         (s.ppid, s.pgrp, s.session, s.tty_nr) = (u64::MAX, u64::MAX, u64::MAX, u64::MAX);
         s.tpgid = i64::MIN;
@@ -215,7 +231,7 @@ mod tests {
     #[test]
     fn comm_with_spaces_and_parentheses_stays_one_field_to_the_last_paren() {
         let mut s = sample();
-        s.comm = "a) b (c";
+        s.comm = b"a) b (c";
         let text = line(&s);
         let (head, rest) = text.rsplit_once(')').unwrap();
         assert_eq!(head, "42 (a) b (c");

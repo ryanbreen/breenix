@@ -258,6 +258,8 @@ static PRESENTATION_SUSPENDED: AtomicBool = AtomicBool::new(false);
 static PRESENTING: AtomicU32 = AtomicU32::new(0);
 /// A switch is pending: the render thread passes at its short interval.
 static SWITCHING: AtomicBool = AtomicBool::new(false);
+/// A switch's frame waits for its read-back (`Switching::check`).
+static CHECKING: AtomicBool = AtomicBool::new(false);
 /// A switch a key asked for, for the render thread to request: the terminal
 /// (1-based) in the low byte and the chord's index in `keymap::CHORDS` above
 /// it; 0 while no key has asked. A later key replaces one not yet taken.
@@ -330,7 +332,7 @@ impl Effects {
         if let Some(at) = &at { at.at(Site::VtRestore); }
         if self.restore_display { crate::gpu::vt_resumed(); }
         if self.redraw {
-            super::REDRAW.store(true, Ordering::Release);
+            super::ask_repaint();
         }
         if let Some(at) = &at { at.at(Site::VtWake); }
         if self.wake {
@@ -841,6 +843,7 @@ fn with_terminals<R>(f: impl FnOnce(&mut Terminals<'_>, &mut Effects) -> R) -> R
             let super::Console { vts, sw, .. } = console;
             let result = (f.take().expect("run once"))(&mut Terminals { vts, sw }, &mut effects);
             SWITCHING.store(sw.pending.is_some(), Ordering::Release);
+            CHECKING.store(sw.check.is_some(), Ordering::Release);
             result
         });
         if let Some(result) = result {
@@ -921,6 +924,7 @@ pub fn activate(vt: u64, source: Source) -> Result<(), i32> {
 /// line and any signal happen in thread context.
 pub(super) fn key_switch(vt: usize, chord: u8) {
     KEY_SWITCH.store(vt as u32 | (chord as u32) << 8, Ordering::Release);
+    super::nudge();
 }
 
 /// The terminal (1-based) a key asked for that the render thread has not taken yet.
@@ -1067,15 +1071,18 @@ pub fn process_exited(pid: u64) -> bool {
 
 /// Deadlines and acquisitions, from the render thread.
 pub(super) fn tick() {
+    if !switching() { return; }
     with_terminals(|terminals, effects| terminals.tick(effects));
 }
 
 /// The render thread put frame `epoch` on the display.
 pub(super) fn drawn(epoch: u64) {
+    if !switching() { return; }
     with_terminals(|terminals, effects| terminals.drawn(epoch, effects));
 }
 
 pub(super) fn readback_pending() -> Option<usize> {
+    if !CHECKING.load(Ordering::Acquire) { return None; }
     with_terminals(|terminals, _| terminals.sw.check)
 }
 
@@ -1100,6 +1107,10 @@ impl Presentation {
     /// A cursor pass shares the display owner's authority. Check and count it
     /// under the terminal lock so releasing ownership cannot race admission.
     pub fn begin_cursor() -> Option<Presentation> {
+        // Asked a thousand times a second: without an owner, take no lock.
+        if crate::syscall::display::DISPLAY_OWNER_PID.load(Ordering::Acquire) == u64::MAX {
+            return None;
+        }
         with_terminals(|terminals, _| {
             let (owner, vt) = terminals.sw.display_owner?;
             // Syscall ownership is published only after the console and boot

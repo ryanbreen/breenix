@@ -586,6 +586,9 @@ pub fn handle_interrupt() {
         return;
     };
     let causes = nic::acknowledge_interrupt(&mut window, model());
+    if causes & regs::INT_LSC != 0 {
+        crate::net::wake_dhcp_worker();
+    }
     if nic::needs_receive_work(causes) {
         crate::task::deferred_work::post_deferred(crate::task::deferred_work::DeferredKind::NetRx);
     }

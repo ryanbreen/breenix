@@ -140,6 +140,7 @@ pub fn request(request: Request) {
     let _ = CONTROL.fetch_update(Ordering::AcqRel, Ordering::Acquire, |control| {
         Some(control & HELD | request as u8)
     });
+    super::wake_dhcp_worker();
 }
 
 /// True while the client may not configure the interface.
@@ -518,6 +519,29 @@ pub fn maintain(mac: [u8; 6], carrier: bool) {
     LAST_OUTCOME.store(outcome as u8, Ordering::Release);
     // What was asked or set meanwhile stands.
     change(held | request, held);
+}
+
+/// When `maintain` next has something to do without a request or a change of
+/// the link: monotonic nanoseconds, and none when no time brings it work.
+pub fn next_turn() -> Option<u64> {
+    if CONTROL.load(Ordering::Acquire) & REQUESTED != 0 {
+        return Some(0);
+    }
+    let lease = {
+        let _guard = super::net_lock_guard();
+        let lease = *LEASE.lock();
+        lease
+    };
+    let expiry = lease.map(|lease| lease.expires_at);
+    // With no carrier, or stopped, the client sends nothing.
+    let attempt = (!held() && carrier()).then(|| {
+        let next = NEXT_ATTEMPT.load(Ordering::Acquire);
+        match lease {
+            Some(lease) if !REVALIDATE.load(Ordering::Acquire) => next.max(lease.renew_at),
+            _ => next,
+        }
+    });
+    [expiry, attempt].into_iter().flatten().min().filter(|&at| at != u64::MAX)
 }
 
 fn take_turn(mac: [u8; 6], carrier: bool, request: u8) -> Outcome {

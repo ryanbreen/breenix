@@ -355,6 +355,41 @@ pub(crate) fn validate_fd_for_degenerate_transfer(fd: i32, write: bool) -> Resul
     })
 }
 
+/// The task whose name a write to this descriptor sets: /proc/<pid>/comm, or
+/// that of one of its threads, opened for writing.
+fn comm_task(entry: &crate::ipc::fd::FileDescriptor) -> Option<(u64, Option<u64>)> {
+    use crate::fs::procfs::{Hold, ProcEntryType, TaskFile};
+    let crate::ipc::FdKind::ProcfsFile(file) = &entry.kind else {
+        return None;
+    };
+    match file.source {
+        _ if !entry.writable() => None,
+        ProcEntryType::Holds(pid, Hold::Comm) => Some((pid, None)),
+        ProcEntryType::TaskFile(pid, tid, TaskFile::Comm) => Some((pid, Some(tid))),
+        _ => None,
+    }
+}
+
+/// A write of no bytes gives the task of a `comm` file an empty name, as Linux
+/// 7.0 does. It does nothing to any other file.
+fn write_empty_comm(fd: i32, count: u64) -> Result<(), u64> {
+    if count != 0 {
+        return Ok(());
+    }
+    let Some(thread_id) = crate::task::scheduler::current_thread_id() else {
+        return Ok(());
+    };
+    let task = crate::arch_without_interrupts(|| {
+        let manager_guard = crate::process::manager();
+        let (_pid, process) = manager_guard.as_ref()?.find_process_by_thread(thread_id)?;
+        process.fd_table.get_for_write(fd).and_then(comm_task)
+    });
+    match task {
+        Some((pid, tid)) => crate::fs::procfs::write_comm(pid, tid, &[]),
+        None => Ok(()),
+    }
+}
+
 /// sys_write - Write to a file descriptor
 ///
 /// Supports stdout/stderr (serial port) and pipe write ends.
@@ -394,6 +429,9 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
         if let Err(e) = validate_fd_for_degenerate_transfer(fd as i32, true) {
             return SyscallResult::Err(e);
         }
+        if let Err(e) = write_empty_comm(fd as i32, count) {
+            return SyscallResult::Err(e);
+        }
         return SyscallResult::Ok(0);
     }
 
@@ -412,6 +450,8 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
         Sysctl(crate::fs::procfs::sysctl::Sys, alloc::sync::Arc<crate::ipc::fd::OpenFileDescription>),
         /// /proc/<pid>/oom_score_adj.
         OomScoreAdj(u64),
+        /// /proc/<pid>/comm, or a task's.
+        Comm(u64, Option<u64>),
         /// A sysfs hotplug or huge-page pool file: Breenix has neither, so
         /// the write fails with EOPNOTSUPP (K69, K70).
         Unsupported,
@@ -545,7 +585,7 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
                         }
                         ProcEntryType::PidOomScoreAdj(pid) => WriteOperation::OomScoreAdj(pid),
                         ProcEntryType::Sysfs(node) if node.writable() && fd_entry.writable() => WriteOperation::Unsupported,
-                        _ => WriteOperation::Ebadf,
+                        _ => comm_task(fd_entry).map_or(WriteOperation::Ebadf, |(pid, tid)| WriteOperation::Comm(pid, tid)),
                     }
                 }
                 FdKind::ProcfsDirectory { .. } => WriteOperation::Eisdir,
@@ -645,6 +685,10 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
     // Now perform the actual I/O operation without holding the manager lock
     let result = match write_op {
         WriteOperation::Sysctl(node, description) => match node.write(&description.stream_cursor, &buffer) {
+            Ok(()) => SyscallResult::Ok(count),
+            Err(e) => SyscallResult::Err(e),
+        },
+        WriteOperation::Comm(pid, tid) => match crate::fs::procfs::write_comm(pid, tid, &buffer) {
             Ok(()) => SyscallResult::Ok(count),
             Err(e) => SyscallResult::Err(e),
         },
@@ -3372,7 +3416,8 @@ pub fn sys_take_over_display() -> SyscallResult {
                 }
             }
         }
-
+        #[cfg(target_arch = "aarch64")]
+        crate::gpu::console::owner_took_display();
     }
     // Published: an assignment from here on takes the display back; one since
     // the admission raised the seat's generation, and the caller gives it up.
@@ -4090,4 +4135,9 @@ pub(super) fn write_positional_file(
             Err(error.errno().into())
         }
     }
+}
+
+crate::syscall::plain_data::plain_data! {
+    Flock { l_type, l_whence, l_start, l_len, l_pid }
+    crate::process::limits::Rlimit { soft, hard }
 }

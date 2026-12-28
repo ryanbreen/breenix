@@ -15,7 +15,7 @@ fn put<T: Copy>(arg: u64, value: T) -> Result<i32, i32> {
     Ok(0)
 }
 
-fn get<T: Copy>(arg: u64) -> Result<T, i32> {
+fn get<T: crate::syscall::plain_data::PlainData>(arg: u64) -> Result<T, i32> {
     copy_from_user(arg as *const T).map_err(|_| EFAULT)
 }
 

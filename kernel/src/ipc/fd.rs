@@ -319,7 +319,10 @@ impl VtOpen {
 
 impl Drop for VtOpen {
     fn drop(&mut self) {
-        OPENS[self.0 - 1].fetch_sub(1, Ordering::AcqRel);
+        // What stopped its output, a TCXONC or a ^S, goes with the last description.
+        if OPENS[self.0 - 1].fetch_sub(1, Ordering::AcqRel) == 1 {
+            if let Some(tty) = crate::tty::driver::vt(self.0) { tty.end_output(); }
+        }
     }
 }
 
@@ -382,6 +385,7 @@ impl Drop for OpenFileDescription {
         if let Some(file) = self.flock.get() {
             file.close(self as *const Self);
         }
+        crate::tty::vt_ioctl::description_closed(self);
     }
 }
 

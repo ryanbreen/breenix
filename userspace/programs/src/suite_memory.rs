@@ -715,15 +715,21 @@ const BUS_PAST_EOF: &[i32] = &[BUS_ADRERR, BUS_OBJERR];
 fn fault_is(f: Fault, sig: i32, codes: &[i32], p: *const u8) -> bool { f.sig == sig && codes.contains(&f.code) && f.addr == p as u64 }
 
 /// The access at `p` must fault with `sig`, one of `codes` and si_addr `p`.
+///
+/// It allocates only to report: the heap grows by mappings, and one could land in the
+/// range that the case has just unmapped and still has to look at.
 fn want_fault(what: &str, got: Result<u8, Fault>, sig: i32, codes: &[i32], p: *const u8) -> CaseResult {
     match got {
         Ok(v) => fail(format!("{what} succeeded (read {v:#04x}) instead of raising {}", sig_name(sig))),
-        Err(f) => {
-            check(f.sig == sig, &format!("{what} raised {}, not {}", fault_text(f), sig_name(sig)))?;
+        Err(f) if f.sig != sig => fail(format!("{what} raised {}, not {}", fault_text(f), sig_name(sig))),
+        Err(f) if !codes.contains(&f.code) => {
             let names: Vec<String> = codes.iter().map(|&c| code_name(sig, c)).collect();
-            check(codes.contains(&f.code), &format!("{what} raised {}, not {}", fault_text(f), names.join(" or ")))?;
-            check(f.addr == p as u64, &format!("{what} raised {} with si_addr {:#x}, not the address touched {:#x}", sig_name(sig), f.addr, p as u64))
+            fail(format!("{what} raised {}, not {}", fault_text(f), names.join(" or ")))
         }
+        Err(f) if f.addr != p as u64 => {
+            fail(format!("{what} raised {} with si_addr {:#x}, not the address touched {:#x}", sig_name(sig), f.addr, p as u64))
+        }
+        Err(_) => Ok(()),
     }
 }
 fn load_faults(what: &str, p: *mut u8, sig: i32, codes: &[i32]) -> CaseResult { want_fault(what, load(p), sig, codes, p) }
@@ -1365,7 +1371,9 @@ fn an_munmap_middle() -> CaseResult {
     unmap(at(p, PAGE), PAGE)?;
     want_pattern(p, PAGE, 5, "the first page after the middle one was unmapped")?;
     for off in 2 * PAGE..3 * PAGE {
-        check(peek(at(p, off)) == pat(off, 5), &format!("byte {off} of the last page changed when the middle page was unmapped"))?;
+        if peek(at(p, off)) != pat(off, 5) {
+            return fail(format!("byte {off} of the last page changed when the middle page was unmapped"));
+        }
     }
     load_faults("reading the unmapped middle page", at(p, PAGE + 9), SIGSEGV, &[SEGV_MAPERR])?;
     unmap(p, PAGE)?;
@@ -1380,7 +1388,10 @@ fn an_munmap_head_tail() -> CaseResult {
     unmap(p, PAGE)?;
     unmap(at(p, 3 * PAGE), PAGE)?;
     for off in PAGE..3 * PAGE {
-        check(peek(at(p, off)) == pat(off, 6), &format!("byte {off} changed when the first and last pages were unmapped"))?;
+        // No allocation while it holds (`want_fault`).
+        if peek(at(p, off)) != pat(off, 6) {
+            return fail(format!("byte {off} changed when the first and last pages were unmapped"));
+        }
     }
     load_faults("reading the unmapped first page", p, SIGSEGV, &[SEGV_MAPERR])?;
     load_faults("reading the unmapped last page", at(p, 3 * PAGE), SIGSEGV, &[SEGV_MAPERR])?;

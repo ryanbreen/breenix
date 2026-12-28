@@ -52,6 +52,8 @@ fn with_grid<R>(f: impl FnOnce(&mut Console) -> R) -> Option<R> {
     }
     Some(f(&mut GRID.lock().unwrap()))
 }
+/// The render thread looks again.
+fn nudge() {}
 mod task {
     pub mod scheduler {
         pub fn yield_current() {

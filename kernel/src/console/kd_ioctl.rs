@@ -30,7 +30,7 @@ fn put<T: Copy>(arg: u64, value: &T) -> Result<i32, i32> {
     copy_to_user(arg as *mut T, value).map(|()| 0).map_err(|_| EFAULT)
 }
 
-fn get<T: Copy>(arg: u64) -> Result<T, i32> {
+fn get<T: crate::syscall::plain_data::PlainData>(arg: u64) -> Result<T, i32> {
     copy_from_user(arg as *const T).map_err(|_| EFAULT)
 }
 
@@ -121,4 +121,10 @@ pub(crate) fn run(
         }
         _ => Err(crate::syscall::errno::ENOTTY),
     }
+}
+
+crate::syscall::plain_data::plain_data! {
+    KbdRepeat { delay, period }
+    VtSizes { v_rows, v_cols, v_scrollsize }
+    VtConsize { v_rows, v_cols, v_vlin, v_clin, v_vcol, v_ccol }
 }

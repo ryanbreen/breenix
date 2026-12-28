@@ -136,3 +136,7 @@ pub fn refusal(thread: &ThreadSignals, number: u64, ip: u64, args: [u64; 6]) -> 
     }
     Some(Refusal::End(code))
 }
+
+crate::syscall::plain_data::plain_data! {
+    UserProgram { len, insns }
+}

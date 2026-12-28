@@ -337,3 +337,9 @@ fn mq_getsetattr(mqd: i32, new: u64, old: u64) -> Result<u64, u64> {
     }
     Ok(0)
 }
+
+crate::syscall::plain_data::plain_data! {
+    SigEvent { value, signo, notify, pad }
+    Timespec { sec, nsec }
+    MqAttr { mq_flags, mq_maxmsg, mq_msgsize, mq_curmsgs, reserved }
+}

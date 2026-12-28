@@ -141,7 +141,6 @@ pub(crate) fn note_exit(manager: &ProcessManager, pid: ProcessId, ctty: Option<T
         Some(TtyId::Pty(n)) => acct_record::tty(136, n),
         None => 0,
     };
-    let comm = crate::fs::procfs::command_name(&leader.name);
     let record = acct_record::encode(&Exit {
         flags: acct_record::flags(leader.forked_without_exec, leader.cpu.used_privilege(), status),
         tty,
@@ -157,7 +156,7 @@ pub(crate) fn note_exit(manager: &ProcessManager, pid: ProcessId, ctty: Option<T
         mem_kb: acct_record::average_kb(leader.cpu.resident_area(), elapsed_ms, usage.maxrss),
         minflt: usage.minor,
         majflt: usage.major,
-        comm: acct_record::comm(comm.as_bytes()),
+        comm: acct_record::comm(leader.comm.as_bytes()),
     });
     let mut queue = QUEUE.lock();
     let Some(seq) = queue.admit() else {

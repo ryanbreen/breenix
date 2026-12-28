@@ -973,6 +973,7 @@ mod pagewalk_tests {
 extern crate alloc;
 include!("vt_support.rs");
 
+#[allow(dead_code)] // `len` is for the driver.
 #[path = "../../../kernel/src/tty/keyboard_input.rs"]
 mod keyboard_input;
 #[path = "../../../kernel/src/console/keymap.rs"]

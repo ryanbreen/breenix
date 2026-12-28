@@ -191,9 +191,8 @@ pub fn test_userspace_syscalls() {
     use core::mem;
 
     if elf.len() >= mem::size_of::<Elf64Header>() {
-        let mut header_bytes = [0u8; mem::size_of::<Elf64Header>()];
-        header_bytes.copy_from_slice(&elf[..mem::size_of::<Elf64Header>()]);
-        let header: &Elf64Header = unsafe { &*(header_bytes.as_ptr() as *const Elf64Header) };
+        // SAFETY: the file holds a header's bytes, of any alignment, and any bytes are one.
+        let header = unsafe { elf.as_ptr().cast::<Elf64Header>().read_unaligned() };
 
         if header.magic == ELF_MAGIC {
             log::info!("✓ ELF magic verified");
@@ -241,8 +240,9 @@ pub fn run_userspace_test() {
         log::info!("Creating userspace test process ({} bytes)", elf.len());
         log::info!("ELF entry point from header: 0x{:x}", {
             use crate::elf::Elf64Header;
-            let header: &Elf64Header = unsafe { &*(elf.as_ptr() as *const Elf64Header) };
-            header.entry
+            assert!(elf.len() >= core::mem::size_of::<Elf64Header>());
+            // SAFETY: the file holds a header's bytes, of any alignment, and any bytes are one.
+            unsafe { elf.as_ptr().cast::<Elf64Header>().read_unaligned() }.entry
         });
 
         // Create and schedule a process for the test program

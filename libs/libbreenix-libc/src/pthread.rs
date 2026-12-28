@@ -7,6 +7,7 @@ mod atfork;
 pub(crate) use affinity::processor_count;
 mod cancel;
 mod gate;
+mod name;
 mod spin;
 pub(crate) use atfork::{atfork_child, atfork_parent, atfork_prepare};
 pub(crate) use cancel::{
@@ -1352,14 +1353,6 @@ pub unsafe extern "C" fn pthread_attr_getstack(
     *addr = (*(a as *const Attr)).stack;
     *size = (*(a as *const Attr)).size;
     0
-}
-#[no_mangle]
-pub extern "C" fn pthread_setname_np(thread: usize, name: *const u8) -> i32 {
-    if thread == 0 || name.is_null() {
-        EINVAL
-    } else {
-        0
-    }
 }
 
 // Keys and values grow in stable mmap pages. No hard key limit is advertised:

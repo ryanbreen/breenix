@@ -91,7 +91,7 @@ date, the alarm's, and whether the alarm is on and has matched.
 ## The clock after the computer slept
 
 While a computer sleeps, a virtual machine's processors stand still, and so do CLOCK_MONOTONIC and CLOCK_REALTIME.
-QEMU's PL031 follows the computer's own clock (`-rtc base=utc`). init is awake every 50 ms, and once a second it
+QEMU's PL031 follows the computer's own clock (`-rtc base=utc`). On such a machine init wakes once a second and
 counts the seconds that began on `/dev/rtc0`, as above. When two or more of them are missing from CLOCK_MONOTONIC, the
 machine slept, and init moves CLOCK_REALTIME forward by as much with one `adjtimex(2)` step (`ADJ_SETOFFSET`), which
 keeps the rate that network time found. So the time is right to about a second, one second after the computer wakes.

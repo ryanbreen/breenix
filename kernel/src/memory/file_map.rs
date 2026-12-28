@@ -1876,7 +1876,7 @@ const DAEMON_ABSENT: u8 = 0;
 const DAEMON_STARTING: u8 = 1;
 const DAEMON_RUNNING: u8 = 2;
 static PAGE_DAEMON: AtomicU8 = AtomicU8::new(DAEMON_ABSENT);
-static PAGE_DAEMON_WAKE: WaitQueue = WaitQueue::new();
+static PAGE_DAEMON_NUDGE: crate::task::nudge::Nudge = crate::task::nudge::Nudge::new();
 static PAGE_DAEMON_PASSES: AtomicU64 = AtomicU64::new(0);
 
 /// The page daemon's passes (`daemon_passes` in `/proc/breenix/pagecache`).
@@ -1884,7 +1884,14 @@ pub(crate) fn page_daemon_passes() -> u64 {
     PAGE_DAEMON_PASSES.load(Ordering::Relaxed)
 }
 
-/// How often the page daemon reads the zones' pressure flags.
+/// Have the page daemon look: a zone came under pressure, or the frame allocator
+/// refused a request. Its callers hold the zone's lock (`task::nudge`).
+pub(crate) fn wake_page_daemon() {
+    PAGE_DAEMON_NUDGE.raise();
+}
+
+/// The least time between two looks of the page daemon while its passes free
+/// nothing.
 const DAEMON_PERIOD_NS: u64 = 200_000_000;
 
 /// Register the page cache's shrinker and start the page daemon, once,
@@ -1930,7 +1937,7 @@ impl PageDaemon {
         Self { stalled: false }
     }
 
-    /// One round: `wait(early)` sleeps up to one period, ending early once
+    /// One round: `wait(early)` sleeps, one period at most under pressure, ending early once
     /// `early()` holds, which it does not after a round that freed 0 pages;
     /// then each zone under pressure in `wants()` (each zone's want, 0 for
     /// a zone not under pressure) gets a pass of its own, by its own want,
@@ -1956,27 +1963,31 @@ impl PageDaemon {
     }
 }
 
-/// The page daemon (12.4): it reads the zones' pressure flags every
-/// `DAEMON_PERIOD_NS`, and while a zone is under pressure it reclaims
+/// The page daemon (12.4): it sleeps until a zone comes under pressure
+/// (`wake_page_daemon`), and while one is under pressure it reclaims
 /// clean, unmapped cache pages until the zones are back at `high` or a
 /// pass frees nothing. The allocator's slow path runs the shrinker itself
 /// for an allocation that misses, so the daemon only keeps ahead of it.
 /// claim-lint:ok: kernel/src/memory/file_map.rs page_daemon, PageDaemon::round and pressure_wants.
 fn page_daemon() {
+    use crate::task::nudge::now_ns;
+    let Some(sleeper) = PAGE_DAEMON_NUDGE.sleeper() else { return };
     let mut daemon = PageDaemon::new();
     let mut reported = Reported { seen: super::frame_allocator::refusals(), lines: 0 };
     loop {
         let ran = daemon.round(
             pressure_wants,
             |early| {
-                let (seconds, nanos) = crate::time::get_monotonic_time_ns();
-                let now = (seconds as u64).saturating_mul(1_000_000_000).saturating_add(nanos as u64);
-                let _ = crate::task::park::wait(
-                    &PAGE_DAEMON_WAKE,
-                    early,
-                    Some(now.saturating_add(DAEMON_PERIOD_NS)),
-                    crate::task::park::WaitMode::Uninterruptible,
-                );
+                sleeper.lower();
+                if early() {
+                    return;
+                }
+                // Pressure that the last pass could not relieve is the clock's, and
+                // refusals in a row are one report.
+                let due = super::frame_allocator::refusals() != reported.seen
+                    || pressure_wants().iter().any(|&want| want != 0);
+                let next = now_ns().saturating_add(DAEMON_PERIOD_NS);
+                sleeper.rest(next, due.then_some(next));
             },
             |zones, want| {
                 let freed = page_daemon_pass_in(zones, want).freed;

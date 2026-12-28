@@ -183,6 +183,7 @@ pub fn write_tty(bytes: &[u8], mut serial: impl FnMut(&[u8])) {
 pub fn console_session(held: bool) {
     SESSION.store(held, Ordering::Release);
     update_session(1, held);
+    super::nudge();
 }
 
 fn update_session(number: usize, held: bool) {

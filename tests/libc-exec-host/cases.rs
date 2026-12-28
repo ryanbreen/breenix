@@ -10,6 +10,8 @@ pub mod process {
     pub const PR_GET_PDEATHSIG: i32 = 2;
     pub const PR_GET_DUMPABLE: i32 = 3;
     pub const PR_SET_DUMPABLE: i32 = 4;
+    pub const PR_SET_NAME: i32 = 15;
+    pub const PR_GET_NAME: i32 = 16;
     pub const PR_GET_KEEPCAPS: i32 = 7;
     pub const PR_SET_KEEPCAPS: i32 = 8;
     pub const PR_CAPBSET_READ: i32 = 23;
@@ -146,6 +148,11 @@ fn subreaper_prctl_routes_only_its_typed_argument_and_translates_errno() {
     assert_eq!(PRCTL_CALL.with(Cell::get), Some((0x42520008, [&mut flag as *mut i32 as u64, 0, 0, 0])));
     unsafe { assert_eq!(prctl(process::PR_GET_PDEATHSIG, &mut flag as *mut i32), 0); }
     assert_eq!(PRCTL_CALL.with(Cell::get), Some((2, [&mut flag as *mut i32 as u64, 0, 0, 0])));
+    let mut name = *b"worker\0";
+    for request in [process::PR_SET_NAME, process::PR_GET_NAME] {
+        unsafe { assert_eq!(prctl(request, name.as_mut_ptr()), 0); }
+        assert_eq!(PRCTL_CALL.with(Cell::get), Some((request as u64, [name.as_ptr() as u64, 0, 0, 0])));
+    }
     PRCTL_RESULT.with(|result| result.set(-14));
     unsafe { assert_eq!(prctl(process::PR_GET_CHILD_SUBREAPER, core::ptr::null_mut::<i32>()), -1); }
     assert_eq!(pthread::errno(), 14);

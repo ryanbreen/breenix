@@ -15,6 +15,10 @@ pub const PR_GET_CHILD_SUBREAPER: i32 = 0x42520008;
 pub const PR_SET_PDEATHSIG: i32 = 1;
 pub const PR_GET_PDEATHSIG: i32 = 2;
 
+/// prctl(2)'s name of the calling thread, with its published numbers.
+pub const PR_SET_NAME: i32 = 15;
+pub const PR_GET_NAME: i32 = 16;
+
 /// prctl(2)'s requests about capabilities and no_new_privs
 /// (`docs/users/capabilities.md`), with their published numbers (rust-lang
 /// libc crate), also in sys/prctl.h.

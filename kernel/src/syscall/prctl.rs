@@ -1,10 +1,11 @@
 //! Shared process-control extensions in the C library's reserved BR namespace,
-//! prctl(2)'s signal for the end of a parent, its "dumpable" setting, its requests about capabilities and no_new_privs
+//! prctl(2)'s signal for the end of a parent, its "dumpable" setting, its names of threads, its requests about capabilities and no_new_privs
 //! (`syscall::capability`) and about seccomp filters (`syscall::seccomp`), and
 //! its PR_SCHED_CORE, which Breenix does not support.
 
 use super::errno::{EINVAL, ENOSYS, ESRCH};
-use super::{userptr::copy_to_user, SyscallResult};
+use super::{userptr::{copy_from_user, copy_to_user}, SyscallResult};
+use crate::process::comm::{Comm, SIZE};
 
 /// PR_SET_PDEATHSIG(2const) and PR_GET_PDEATHSIG(2const): the signal that the caller
 /// gets when its parent ends (rust-lang libc crate, 1 and 2).
@@ -16,6 +17,11 @@ const PR_GET_PDEATHSIG: u32 = 2;
 /// and 4).
 const PR_GET_DUMPABLE: u32 = 3;
 const PR_SET_DUMPABLE: u32 = 4;
+
+/// PR_SET_NAME(2const) and PR_GET_NAME(2const): the name of the calling thread
+/// (rust-lang libc crate, 15 and 16).
+const PR_SET_NAME: u32 = 15;
+const PR_GET_NAME: u32 = 16;
 
 const PR_SET_CHILD_SUBREAPER: u64 = 0x42520007;
 const PR_GET_CHILD_SUBREAPER: u64 = 0x42520008;
@@ -56,6 +62,8 @@ pub fn sys_prctl(option: u64, arg: u64, arg2: u64, arg3: u64, arg4: u64) -> Sysc
         PR_GET_PDEATHSIG => return result(death_signal(arg)),
         PR_GET_DUMPABLE => return result(dumpable()),
         PR_SET_DUMPABLE => return result(set_dumpable(arg)),
+        PR_SET_NAME => return result(set_name(arg)),
+        PR_GET_NAME => return result(name(arg)),
         _ => (),
     }
     match option {
@@ -105,6 +113,33 @@ fn set_death_signal(signal: u64) -> Result<u64, u64> {
 fn death_signal(at: u64) -> Result<u64, u64> {
     let signal = caller_state()?.death_signal();
     copy_to_user(at as *mut i32, &(signal as i32)).map(|()| 0)
+}
+
+/// The string at `at`, read to its NUL or for 15 bytes: what follows need not
+/// be readable.
+fn set_name(at: u64) -> Result<u64, u64> {
+    let mut name = [0u8; SIZE - 1];
+    for (offset, byte) in (0u64..).zip(&mut name) {
+        *byte = copy_from_user(at.wrapping_add(offset) as *const u8)?;
+        if *byte == 0 {
+            break;
+        }
+    }
+    let tid = crate::task::scheduler::current_thread_id().ok_or(ESRCH as u64)?;
+    let mut guard = crate::process::manager();
+    let (_, row) = guard.as_mut().and_then(|manager| manager.find_process_by_thread_mut(tid)).ok_or(ESRCH as u64)?;
+    row.comm = Comm::new(&name);
+    Ok(0)
+}
+
+/// All 16 bytes, the unused ones 0.
+fn name(at: u64) -> Result<u64, u64> {
+    let tid = crate::task::scheduler::current_thread_id().ok_or(ESRCH as u64)?;
+    let comm = {
+        let guard = crate::process::manager();
+        guard.as_ref().and_then(|manager| manager.find_process_by_thread(tid)).ok_or(ESRCH as u64)?.1.comm
+    };
+    copy_to_user(at as *mut [u8; SIZE], comm.padded()).map(|()| 0)
 }
 
 /// 1 while the caller may be looked into, else 0.

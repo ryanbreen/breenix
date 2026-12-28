@@ -22,9 +22,13 @@ pub fn deliver_queued_replies() {
 
 /// Called by the render thread too, for reports queued by interrupt-time echo.
 /// Replies go through the input line discipline, which may echo into the grid,
-/// so the grid lock must be released before handing a byte to the TTY.
+/// so the grid lock must be released before handing a byte to the TTY. What
+/// could not go yet is tried again in the next pass.
 pub(super) fn deliver_replies() {
-    let _ = deliver_pass();
+    if REPLY_QUEUED.load(Ordering::SeqCst) && !deliver_pass() {
+        REPLY_QUEUED.store(true, Ordering::SeqCst);
+        super::nudge();
+    }
 }
 
 fn deliver_pass() -> bool {

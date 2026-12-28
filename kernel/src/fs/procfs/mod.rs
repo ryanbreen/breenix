@@ -52,7 +52,6 @@ mod reports;
 pub mod report;
 pub mod oom_score_adj;
 mod pid_path;
-pub(crate) use pid_path::command_name;
 mod holds;
 pub(crate) use holds::{authorize, follow_dir, follow_fd, held_node, list_held, mounted_object, HeldFd};
 mod maps;
@@ -308,6 +307,11 @@ pub enum ProcEntryType {
 }
 
 impl ProcEntryType {
+    /// proc_pid_mounts(5) and proc_swaps(5), which poll for reading only.
+    pub(crate) fn is_table_of_mounts_or_swaps(&self) -> bool {
+        matches!(self, Self::Mounts | Self::Swaps | Self::Holds(_, Hold::Mounts | Hold::Mountinfo))
+    }
+
     /// Get the entry name (without path prefix)
     ///
     /// Note: For dynamic entries (PidDir, PidStatus) this returns a static
@@ -1605,7 +1609,7 @@ pub fn read_entry(entry_type: ProcEntryType) -> Result<Vec<u8>, i32> {
             }
         }
         ProcEntryType::PidDir(pid) => text(generate_pid_dir(pid)),
-        ProcEntryType::PidStatus(pid) => text(generate_pid_status(pid, None)),
+        ProcEntryType::PidStatus(pid) => generate_pid_status(pid, None),
         ProcEntryType::PidStat(pid) => generate_pid_stat(pid, None),
         ProcEntryType::PidCmdline(pid) => generate_pid_cmdline(pid),
         ProcEntryType::PidOomScoreAdj(pid) => text(generate_oom_score_adj(pid)),
@@ -1632,17 +1636,13 @@ pub fn read_entry(entry_type: ProcEntryType) -> Result<Vec<u8>, i32> {
                     return Err(-2);
                 }
                 if file == TaskFile::Comm {
-                    let name = p
-                        .main_thread
-                        .as_ref()
-                        .map_or(p.name.as_str(), |t| t.name.as_str());
-                    return text(render(format_args!("{}\n", pid_path::command_name(name))));
+                    return comm_line(&p.comm);
                 }
                 id.as_u64()
             };
             match file {
                 TaskFile::Stat => generate_pid_stat(row, Some(tid)),
-                TaskFile::Status => text(generate_pid_status(row, Some(tid))),
+                TaskFile::Status => generate_pid_status(row, Some(tid)),
                 TaskFile::Cmdline => generate_pid_cmdline(pid),
                 TaskFile::Comm => Err(-2),
             }
@@ -1667,6 +1667,16 @@ fn require(operation: Operation) -> Result<(), i32> {
 /// A text entry's content as bytes.
 fn text(content: Result<String, i32>) -> Result<Vec<u8>, i32> {
     content.map(String::into_bytes)
+}
+
+/// What a `comm` file holds: the name's bytes, whatever they are, and a newline.
+fn comm_line(comm: &crate::process::comm::Comm) -> Result<Vec<u8>, i32> {
+    let name = comm.as_bytes();
+    let mut line = Vec::new();
+    line.try_reserve_exact(name.len() + 1).map_err(oom)?;
+    line.extend_from_slice(name);
+    line.push(b'\n');
+    Ok(line)
 }
 
 fn report_errno(error: crate::fs::errno::Errno) -> i32 {
@@ -2450,7 +2460,7 @@ fn generate_pid_dir(pid: u64) -> Result<String, i32> {
 /// VmPTE:      16 kB
 /// VmSwap:     0 kB
 /// ```
-fn generate_pid_status(pid: u64, tid: Option<u64>) -> Result<String, i32> {
+fn generate_pid_status(pid: u64, tid: Option<u64>) -> Result<Vec<u8>, i32> {
     use crate::process::ProcessId;
     use crate::process::ProcessState;
 
@@ -2466,7 +2476,7 @@ fn generate_pid_status(pid: u64, tid: Option<u64>) -> Result<String, i32> {
     let manager_guard = crate::process::manager();
     let manager = match manager_guard.as_ref() {
         Some(m) => m,
-        None => return copy_text("Process manager not available\n"),
+        None => return text(copy_text("Process manager not available\n")),
     };
 
     let process = match manager.get_process(ProcessId::new(pid)) {
@@ -2524,9 +2534,6 @@ fn generate_pid_status(pid: u64, tid: Option<u64>) -> Result<String, i32> {
     let usage = crate::task::usage::thread(&signals.thread);
     let filters = signals.thread.entry.count();
     let caps = &process.cred.capabilities;
-    let name = tid
-        .and_then(|_| process.main_thread.as_ref())
-        .map_or(process.name.as_str(), |t| t.name.as_str());
     let mut allowed = Text::default();
     if mask >> 32 != 0 {
         allowed.append_fmt(format_args!("{:08x},", mask >> 32))?;
@@ -2583,8 +2590,8 @@ fn generate_pid_status(pid: u64, tid: Option<u64>) -> Result<String, i32> {
     };
     let cpu_time_us = user_ns / 1_000 + system_ns / 1_000;
 
-    render(format_args!(
-        "Name:\t{}\n\
+    let rest = render(format_args!(
+        "\n\
          Pid:\t{}\n\
          PPid:\t{}\n\
          State:\t{}\n\
@@ -2607,7 +2614,6 @@ fn generate_pid_status(pid: u64, tid: Option<u64>) -> Result<String, i32> {
          CpuCapacityTicks:\t{}\n\
          CpuOnline:\t{}\n\
          CowCopies:\t{}\n{}",
-        pid_path::command_name(name),
         tid.unwrap_or(pid),
         ppid,
         state_str,
@@ -2640,7 +2646,14 @@ fn generate_pid_status(pid: u64, tid: Option<u64>) -> Result<String, i32> {
         // Pages copy-on-write faults copied into the space since it was built.
         memory.cow_copies,
         fields.as_str(),
-    ))
+    ))?;
+    // The name can hold any byte, so the lines join as bytes.
+    let mut out = Vec::new();
+    out.try_reserve_exact("Name:\t".len() + 2 * crate::process::comm::SIZE + rest.len()).map_err(oom)?;
+    out.extend_from_slice(b"Name:\t");
+    out.extend(process.comm.escaped());
+    out.extend_from_slice(rest.as_bytes());
+    Ok(out)
 }
 
 /// Generate /proc/[pid]/stat: the process in Linux's one-line layout
@@ -2661,13 +2674,7 @@ fn generate_pid_stat(pid: u64, tid: Option<u64>) -> Result<Vec<u8>, i32> {
     let manager = manager_guard.as_ref().ok_or(ENOENT)?;
     let process = manager.get_process(ProcessId::new(pid)).ok_or(ENOENT)?;
 
-    let mut comm = [0u8; 15];
-    let name = pid_path::command_name(
-        tid.and_then(|_| process.main_thread.as_ref())
-            .map_or(process.name.as_str(), |t| t.name.as_str()),
-    );
-    comm[..name.len()].copy_from_slice(name.as_bytes());
-    let comm_len = name.len();
+    let comm = process.comm;
 
     let state = if process.is_terminated() {
         b'Z'
@@ -2724,7 +2731,7 @@ fn generate_pid_stat(pid: u64, tid: Option<u64>) -> Result<Vec<u8>, i32> {
             .usage
             .processor
             .load(core::sync::atomic::Ordering::Relaxed),
-        comm: "",
+        comm: comm.as_bytes(),
         state,
         ppid: process.parent.map_or(0, |parent| parent.as_u64()),
         pgrp: process.pgid.as_u64(),
@@ -2771,12 +2778,11 @@ fn generate_pid_stat(pid: u64, tid: Option<u64>) -> Result<Vec<u8>, i32> {
         .and_then(|tty| tty.fg_pgrp())
         .map_or(-1, |pgid| pgid.as_u64() as i64);
     drop(manager_guard);
-    stat.comm = core::str::from_utf8(&comm[..comm_len]).map_err(|_| ENOENT)?;
 
-    let mut line = String::new();
+    let mut line = Vec::new();
     line.try_reserve_exact(pid_stat::MAX_LEN).map_err(|_| ENOMEM)?;
     pid_stat::write(&mut line, &stat).map_err(|_| ENOMEM)?;
-    Ok(line.into_bytes())
+    Ok(line)
 }
 
 /// proc_pid_oom_score_adj(5): the value, as a decimal line.
@@ -2790,19 +2796,46 @@ fn generate_oom_score_adj(pid: u64) -> Result<String, i32> {
     render(format_args!("{value}\n"))
 }
 
-/// The mode and owner of `/proc/<pid>/oom_score_adj`: 0644, owned by the
-/// process's user. No attributes for another path or a process that is gone.
-pub fn oom_score_adj_attrs(path: &str) -> Option<crate::fs::attrs::InodeAttrs> {
-    let pid = match pid_path::parse(path)? {
-        (pid_path::Pid::Caller, pid_path::Entry::OomScoreAdj) => current_pid()?,
-        (pid_path::Pid::Number(pid), pid_path::Entry::OomScoreAdj) => pid,
-        _ => return None,
+/// The mode and owner of `/proc/<pid>/oom_score_adj` and of the `comm` files:
+/// 0644, owned by the process's user. No attributes for another path or a
+/// process that is gone.
+pub fn pid_setting_attrs(path: &str) -> Option<crate::fs::attrs::InodeAttrs> {
+    use pid_path::Entry::{Holds, OomScoreAdj, TaskFile as OfTask};
+    let (pid, OomScoreAdj | Holds(Hold::Comm) | OfTask(_, TaskFile::Comm)) = pid_path::parse(path)? else {
+        return None;
+    };
+    let pid = match pid {
+        pid_path::Pid::Caller => current_pid()?,
+        pid_path::Pid::Number(pid) => pid,
     };
     if !pid_exists(pid) {
         return None;
     }
     let (uid, gid) = owner(path);
     Some(crate::fs::attrs::InodeAttrs::new(0o100644, uid, gid))
+}
+
+/// write(2) to a `comm` file: the name of task `tid` of process `pid`, or of
+/// its first task. Any length is taken and the name is cut; the offset plays
+/// no part. Only a thread of the same process may set one (EINVAL).
+pub fn write_comm(pid: u64, tid: Option<u64>, bytes: &[u8]) -> Result<(), u64> {
+    use crate::syscall::errno::{EINVAL, ESRCH};
+    let caller = crate::task::scheduler::current_thread_id().ok_or(ESRCH as u64)?;
+    let mut guard = crate::process::manager();
+    let manager = guard.as_mut().ok_or(ESRCH as u64)?;
+    let group = |found: Option<(crate::process::ProcessId, &crate::process::Process)>| {
+        found.map(|(id, row)| row.thread_group_id.unwrap_or(id.as_u64()))
+    };
+    if group(manager.find_process_by_thread(caller)) != Some(pid) {
+        return Err(EINVAL as u64);
+    }
+    let row = match tid {
+        Some(tid) if group(manager.find_process_by_thread(tid)) != Some(pid) => None,
+        Some(tid) => manager.find_process_by_thread_mut(tid).map(|(_, row)| row),
+        None => manager.get_process_mut(crate::process::ProcessId::new(pid)),
+    };
+    row.ok_or(ESRCH as u64)?.comm = crate::process::comm::Comm::new(bytes);
+    Ok(())
 }
 
 /// write(2) to `/proc/<pid>/oom_score_adj`; the open checked the caller

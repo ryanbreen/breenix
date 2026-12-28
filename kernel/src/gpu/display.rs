@@ -762,6 +762,11 @@ fn publish_owner(c: &mut Core) {
         .map_or((u64::MAX, u64::MAX), |o| (o.group, o.pid));
     crate::syscall::display::DISPLAY_OWNER_GROUP.store(group, Ordering::Release);
     crate::syscall::display::DISPLAY_OWNER_PID.store(pid, Ordering::Release);
+    // The console draws, or stops, by who the owner is.
+    crate::console::nudge();
+    // The core may have failed since it admitted this owner.
+    #[cfg(target_arch = "aarch64")]
+    super::console::owner_took_display();
 }
 
 pub(super) struct Transition;

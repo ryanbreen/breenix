@@ -135,3 +135,7 @@ pub fn prctl(option: u32, args: [u64; 4]) -> Option<SyscallResult> {
         }
     })))
 }
+
+crate::syscall::plain_data::plain_data! {
+    Header { version, pid }
+}

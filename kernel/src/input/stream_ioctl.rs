@@ -207,3 +207,9 @@ impl InputFile {
         }
     }
 }
+
+crate::syscall::plain_data::plain_data! {
+    input_abi::Capabilities { device, count, entries }
+    Disposition { serial, window, disposition, reason, derived, reserved }
+    input_abi::Selection { devices, count, reserved }
+}

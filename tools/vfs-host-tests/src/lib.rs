@@ -44,8 +44,11 @@ pub mod host_userptr;
 include!(concat!(env!("OUT_DIR"), "/directory_file.rs"));
 #[path = "../../../kernel/src/syscall/open_directory.rs"]
 mod open_directory;
+#[path = "../../../kernel/src/syscall/plain_data.rs"]
+pub mod plain_data;
 pub mod syscall {
     pub use crate::host_userptr as userptr;
+    pub use crate::plain_data;
     pub use crate::syscall_errno as errno;
 }
 #[path = "../../../kernel/src/fs/ext2/adapter.rs"]

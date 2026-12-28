@@ -197,3 +197,7 @@ pub fn sys_timer_getoverrun(id: i32) -> SyscallResult {
 pub fn sys_timer_delete(id: i32) -> SyscallResult {
     result(caller().and_then(|caller| caller.timers.posix.delete(id)).map(|()| 0))
 }
+
+crate::syscall::plain_data::plain_data! {
+    SigEvent { value, signo, notify, thread, pad }
+}

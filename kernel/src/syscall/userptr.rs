@@ -18,6 +18,7 @@
 //! so the page must also be readable or writable from EL0; on x86_64 CR0.WP
 //! makes a write to a read-only page fault.
 
+use super::plain_data::PlainData;
 use super::SyscallResult;
 
 // x86_64: one routine serves both directions. `rep movsb` is restartable, so a
@@ -955,7 +956,7 @@ pub fn validate_user_ptr_write<T>(ptr: *mut T) -> Result<(), u64> {
 /// # Safety
 /// This function validates the pointer before reading, making it safe to use
 /// with untrusted userspace pointers.
-pub fn copy_from_user<T: Copy>(ptr: *const T) -> Result<T, u64> {
+pub fn copy_from_user<T: PlainData>(ptr: *const T) -> Result<T, u64> {
     // Validate the pointer first
     validate_user_ptr_read(ptr)?;
 
@@ -967,8 +968,7 @@ pub fn copy_from_user<T: Copy>(ptr: *const T) -> Result<T, u64> {
         ptr as u64,
         core::mem::size_of::<T>(),
     )?;
-    // SAFETY: every byte of `value` was just written. As before, callers only
-    // use this for plain-data types for which any byte pattern is valid.
+    // SAFETY: every byte of `value` was just written, and any bytes are a value of a `PlainData` type.
     Ok(unsafe { value.assume_init() })
 }
 

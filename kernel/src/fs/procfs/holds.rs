@@ -385,7 +385,7 @@ pub(super) fn read(pid: u64, h: Hold) -> Result<Vec<u8>, u64> {
                 let guard = crate::process::manager();
                 let p = guard.as_ref().and_then(|m| m.get_process(id)).ok_or(2u64)?;
                 if h == Hold::Comm {
-                    return rendered(format_args!("{}\n", pid_path::command_name(&p.name)));
+                    return super::comm_line(&p.comm).map_err(|_| 12);
                 }
                 p.limits.clone()
             };

@@ -79,6 +79,7 @@ mod close_range;
 pub mod priority;
 mod ioprio;
 mod xattr;
+pub(crate) mod plain_data;
 pub mod prctl;
 pub mod pty;
 pub mod random;

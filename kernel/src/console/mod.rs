@@ -88,6 +88,7 @@ use alloc::vec::Vec;
 use conquer_once::spin::OnceCell;
 use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use crate::task::nudge::{self, Nudge, Sleeper};
 use display::{Display, Source};
 use raster::Layout;
 use spin::Mutex;
@@ -115,6 +116,16 @@ macro_rules! say {
 
 static DISPLAY: OnceCell<Display> = OnceCell::uninit();
 
+/// The render thread sleeps between its passes until something it draws or
+/// carries out changes. What time alone decides, it looks at by the clock.
+static NUDGE: Nudge = Nudge::new();
+
+/// Ask the render thread for a pass, after the change it is to see. Interrupt
+/// handlers call it, and log records under whatever locks they have.
+pub(crate) fn nudge() {
+    NUDGE.raise();
+}
+
 /// The terminals, which is in the foreground, and who left tty1's last line open.
 struct Console {
     layout: Option<Layout>,
@@ -127,6 +138,8 @@ struct Console {
     palette: raster::Palette,
     /// The user-defined byte-to-font-position table (`PIO_SCRNMAP`).
     screen_map: [u8; kd_ioctl::E_TABSZ],
+    /// The render thread is reading for its pass (`look_at_grid`).
+    looking: bool,
 }
 
 static CONSOLE: Mutex<Console> = Mutex::new(Console {
@@ -137,6 +150,7 @@ static CONSOLE: Mutex<Console> = Mutex::new(Console {
     kernel_line_open: None,
     palette: raster::PALETTE,
     screen_map: kd_ioctl::IDENTITY_MAP,
+    looking: false,
 });
 
 /// tty1's screens, in static storage: x86-64 sizes its grid at `init_early`,
@@ -210,26 +224,52 @@ static PROC_BUSY: AtomicBool = AtomicBool::new(false);
 static PROC_DONE: crate::task::completion::Completion = crate::task::completion::Completion::new();
 static PROC_RESULT: Mutex<Option<Answer>> = Mutex::new(None);
 
-/// How often the render thread looks at the grid.
+/// The least time between two passes of the render thread, and between its
+/// looks at what a pass could not finish.
 const PASS_INTERVAL_MS: u64 = 20;
+/// The same while the kernel does not draw the screen.
+const AWAY_INTERVAL_MS: u64 = 200;
+/// How often the suite's panel is looked at: its serial output does not ask for
+/// a pass, and its elapsed time is the clock's.
+const PANEL_INTERVAL_MS: u64 = 250;
 
 /// Attempts at the grid's lock before a write is dropped. Holders keep it for
 /// one record with interrupts masked, a few microseconds; this is milliseconds.
 const GRID_SPINS: usize = 100_000;
 
-/// Run `f` on the console with interrupts masked; no result when its lock
-/// stayed held.
+/// Run `f` on the console with interrupts masked, then have the render thread
+/// look at what it changed; no result when its lock stayed held.
 fn with_grid<R>(f: impl FnOnce(&mut Console) -> R) -> Option<R> {
     crate::arch_without_interrupts(|| {
         for _ in 0..GRID_SPINS {
             if let Some(mut console) = CONSOLE.try_lock() {
-                return Some(f(&mut console));
+                let result = f(&mut console);
+                let looked = core::mem::take(&mut console.looking);
+                drop(console);
+                if !looked {
+                    nudge();
+                }
+                return Some(result);
             }
             core::hint::spin_loop();
         }
         DROPPED.fetch_add(1, Ordering::Relaxed);
         None
     })
+}
+
+/// `with_grid` for what a pass reads: it asks for no other pass.
+fn look_at_grid<R>(f: impl FnOnce(&mut Console) -> R) -> Option<R> {
+    with_grid(|console| {
+        console.looking = true;
+        f(console)
+    })
+}
+
+/// Have the whole screen drawn again, unchanged rows included.
+fn ask_repaint() {
+    REDRAW.store(true, Ordering::Release);
+    nudge();
 }
 
 /// Record the display and size the grid to it. Log records are kept in the
@@ -569,20 +609,21 @@ impl Drop for CanvasHold {
     fn drop(&mut self) {
         REDRAW.store(true, Ordering::Release);
         CANVAS_HOLDS.fetch_sub(1, Ordering::SeqCst);
+        nudge();
     }
 }
 
 /// Invalidate cached rows after the display storage changes, including GPU admission.
 #[cfg(target_arch = "x86_64")]
 pub(crate) fn request_repaint() {
-    REDRAW.store(true, Ordering::Release);
+    ask_repaint();
 }
 
 /// Return the display to the retained terminal, repainting even unchanged rows.
 pub fn give_back_display() {
     vt::give_back_display();
-    REDRAW.store(true, Ordering::Release);
     DISPLAY_TAKEN.store(false, Ordering::SeqCst);
+    ask_repaint();
 }
 
 /// Whether the console has the screen and no process has taken it.
@@ -924,7 +965,7 @@ impl Snapshot {
         let (generation, fg, epoch, blank) = (self.generation, self.fg, self.epoch, self.blank);
         let cells = &mut self.cells;
         let drawn_palette = &screen.palette;
-        let copied = with_grid(|console| {
+        let copied = look_at_grid(|console| {
             let frame = vt::frame(&vt::Terminals { vts: &mut console.vts, sw: &mut console.sw });
             let grid = &console.vts[frame.fg].grid;
             // A blanked terminal is drawn with the built-in face, whose space
@@ -1028,7 +1069,10 @@ fn render_thread(display: &'static Display, attached: Attached) {
 
     let mut announced = false;
     let mut last_session = false;
+    let Some(sleeper) = NUDGE.sleeper() else { return };
+    let mut passes = Passes { sleeper, began: 0 };
     while !crate::task::kthread::kthread_should_stop() {
+        passes.begin();
         let at = RENDER.enter(Site::Restore);
         // x86 has no ARM graphics render task to service owner-exit restores.
         #[cfg(target_arch = "x86_64")]
@@ -1057,12 +1101,13 @@ fn render_thread(display: &'static Display, attached: Attached) {
             splash_run.pass(display, &mut screen.shadow);
             answer_checks(Err(Absent::NotYet), false, asked);
             end_pass();
-            sleep_ms(PASS_INTERVAL_MS);
+            // Its cursor blinks and its bar grows.
+            passes.rest(PASS_INTERVAL_MS, Some(PASS_INTERVAL_MS));
             continue;
         }
         if !SCREEN.load(Ordering::Acquire) {
             answer_checks(Err(Absent::NotYet), false, asked);
-            sleep_ms(PASS_INTERVAL_MS);
+            passes.rest(PASS_INTERVAL_MS, Some(PASS_INTERVAL_MS));
             continue;
         }
         // Publish before checking ownership. A taker either observes this
@@ -1080,21 +1125,25 @@ fn render_thread(display: &'static Display, attached: Attached) {
             end_pass();
             answer_checks(Err(Absent::Taken), true, asked);
             // A switch waits on these passes: look again soon while one does.
-            sleep_ms(if vt::switching() { PASS_INTERVAL_MS } else { PASS_INTERVAL_MS * 10 });
+            if vt::switching() {
+                passes.rest(PASS_INTERVAL_MS, Some(PASS_INTERVAL_MS));
+            } else {
+                passes.rest(AWAY_INTERVAL_MS, gpu_work_ms());
+            }
             continue;
         }
         // A display owner whose terminal just left the foreground may still be
         // finishing a presentation: draw over the screen once it has.
         if vt::wait_for_presentations() {
             end_pass();
-            sleep_ms(1);
+            passes.rest(1, Some(1));
             continue;
         }
         // The writer holds the canvas across publication. No old pass can
         // still draw, and this pass has already announced PRESENTING.
-        let Some(prepared) = with_grid(|c| c.prepared.take()) else {
+        let Some(prepared) = look_at_grid(|c| c.prepared.take()) else {
             end_pass();
-            sleep_ms(PASS_INTERVAL_MS);
+            passes.rest(PASS_INTERVAL_MS, Some(PASS_INTERVAL_MS));
             continue;
         };
         if let Some(next) = prepared {
@@ -1103,7 +1152,7 @@ fn render_thread(display: &'static Display, attached: Attached) {
         let Some(changed) = snapshot.refresh(&mut screen) else {
             // Keep a requested read-back pending until a pass observes the grid.
             end_pass();
-            sleep_ms(PASS_INTERVAL_MS);
+            passes.rest(PASS_INTERVAL_MS, Some(PASS_INTERVAL_MS));
             continue;
         };
         // Marked before it is taken, so `await_repaint` sees the repaint owed throughout.
@@ -1172,8 +1221,26 @@ fn render_thread(display: &'static Display, attached: Attached) {
             answer_checks(Ok((&screen, snapshot.fg)), true, asked);
         }
         end_pass();
-        sleep_ms(PASS_INTERVAL_MS);
+        // What the screen refused is drawn again, a switch has deadlines, and
+        // the panel and the GPU core's work follow the clock. The rest nudges.
+        let next = if !screen.complete || vt::switching() {
+            Some(PASS_INTERVAL_MS)
+        } else if screen.layout.suite_panel && snapshot.fg == 0 {
+            Some(PANEL_INTERVAL_MS)
+        } else {
+            gpu_work_ms()
+        };
+        passes.rest(PASS_INTERVAL_MS, next);
     }
+}
+
+/// How soon the GPU core may need this thread again without a nudge. On ARM64
+/// the graphics render thread does that work.
+fn gpu_work_ms() -> Option<u64> {
+    #[cfg(target_arch = "x86_64")]
+    return crate::gpu::console::work_ms();
+    #[cfg(target_arch = "aarch64")]
+    None
 }
 
 /// The splash state shared in turn by the boot and render threads: its two
@@ -1352,36 +1419,27 @@ fn elapsed_us((seconds, nanos): (u64, u64)) -> u64 {
     now.saturating_sub(start) / 1000
 }
 
-/// Block the render thread on the scheduler timer for `ms`.
-fn sleep_ms(ms: u64) {
-    let _at = crate::input::host::diagnostics::RENDER.enter(
-        crate::input::host::diagnostics::Site::RenderSleep);
-    use crate::task::{scheduler, thread::ThreadState};
-    let Some(tid) = scheduler::current_thread_id() else {
-        return;
-    };
-    let (seconds, nanos) = crate::time::get_monotonic_time_ns();
-    let deadline = seconds
-        .saturating_mul(1_000_000_000)
-        .saturating_add(nanos)
-        .saturating_add(ms.saturating_mul(1_000_000));
-    scheduler::with_current(|sched| sched.block_current_for_timer(deadline));
-    #[cfg(target_arch = "x86_64")]
-    {
-        scheduler::yield_current();
-        while scheduler::thread_state(tid) == Some(ThreadState::BlockedOnTimer) {
-            crate::arch_halt_while_blocked();
-        }
+/// The render thread's passes, from its first.
+struct Passes {
+    sleeper: Sleeper,
+    began: u64,
+}
+
+impl Passes {
+    /// A pass begins: what changes from here on asks for another.
+    fn begin(&mut self) {
+        self.sleeper.lower();
+        self.began = nudge::now_ns();
     }
-    // Give up the CPU at once rather than waiting in WFI as its current thread,
-    // as the ARM64 render thread does (`graphics::render_task`, #1177).
-    #[cfg(target_arch = "aarch64")]
-    loop {
-        let _ = scheduler::take_resched_wanted();
-        scheduler::schedule();
-        if scheduler::thread_state(tid) != Some(ThreadState::BlockedOnTimer) {
-            break;
-        }
+
+    /// Sleep until a nudge, or for `at_most_ms` when the clock alone may ask
+    /// for the next pass. Passes begin at least `apart_ms` apart, so a burst of
+    /// changes is one pass.
+    fn rest(&self, apart_ms: u64, at_most_ms: Option<u64>) {
+        let _at = crate::input::host::diagnostics::RENDER.enter(
+            crate::input::host::diagnostics::Site::RenderSleep);
+        let after = |ms: u64| self.began.saturating_add(ms.saturating_mul(1_000_000));
+        self.sleeper.rest(after(apart_ms), at_most_ms.map(after));
     }
 }
 
@@ -1647,6 +1705,7 @@ impl fmt::Display for Ms {
 /// Ask the render thread to read the screen back and report it in the log.
 pub fn request_idle_check() {
     IDLE_CHECK.store(true, Ordering::Release);
+    nudge();
 }
 
 /// Have the render thread read the screen back for a root-only `/proc` file.
@@ -1669,6 +1728,7 @@ fn proc_answer() -> Result<Option<Answer>, i32> {
     PROC_DONE.reset();
     *PROC_RESULT.lock() = None;
     PROC_CHECK.store(token, Ordering::Release);
+    nudge();
     let waited = PROC_DONE.wait_timeout(token, 5_000_000_000);
     PROC_CHECK.store(0, Ordering::Release);
     let answer = PROC_RESULT.lock().take();

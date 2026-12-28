@@ -68,7 +68,13 @@ fn render_thread_main_kthread() {
             update_mouse_cursor();
             flush_framebuffer();
         }
-        wait_for_next_tick();
+        // Without an owner there is nothing to draw until a process takes the
+        // display, or the GPU core does.
+        if crate::syscall::display::DISPLAY_OWNER_PID.load(Ordering::Acquire) != u64::MAX
+            || !crate::gpu::console::wait_for_owner()
+        {
+            wait_for_next_tick();
+        }
     }
 
     RENDER_THREAD_RUNNING.store(false, Ordering::SeqCst);

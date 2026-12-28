@@ -1,6 +1,9 @@
 //! init's service supervisor (`libbreenix::services` defines the table and
 //! the restart policy).
 //!
+//! The supervisor sleeps until a child ends, a request or a service's output comes,
+//! or a time it has set is reached (`next_pass`, `init_wake`).
+//!
 //! Each pass starts the services whose needs hold, in table order, so a
 //! service that waits (sshd on the random pool) does not hold up the ones after
 //! it. It reaps init's children, restarts services by policy with backoff, reports
@@ -49,7 +52,9 @@ const EBUSY: i64 = -16;
 const SO_PEERCRED: i32 = 17;
 const GRND_NONBLOCK: u64 = 1;
 const FITHAW: u64 = 0xc004_5878;
-/// One pass per 50 ms, the pace of the getty loop this replaces.
+/// The least time between two passes, so that a service which writes line by line
+/// has its log written in batches, and how soon a pass follows one that left
+/// something no event will tell of.
 const TICK_MS: u64 = 50;
 /// A control connection that sends no whole request line in this time is closed.
 const REQUEST_MS: u64 = 2_000;
@@ -300,6 +305,10 @@ pub struct Supervisor {
     connections: Vec<Connection>,
     network_checked_ms: u64,
     changed: bool,
+    /// The last pass changed something, on which another service may wait.
+    moved: bool,
+    /// When the last pass looked at the clock.
+    looked_ms: u64,
     boot_id: String,
     shutdown_nonce_ready: bool,
     notices: Notices,
@@ -465,6 +474,8 @@ impl Supervisor {
             connections: Vec::new(),
             network_checked_ms: 0,
             changed: true,
+            moved: true,
+            looked_ms: 0,
             boot_id: String::new(),
             shutdown_nonce_ready: false,
             notices: Notices { console_owned: false, log: None },
@@ -500,11 +511,61 @@ impl Supervisor {
 
     pub fn run(mut self) -> ! {
         let mut watch = if self.publish { super::init_slept::Watch::start() } else { None };
+        let mut wake = super::init_wake::Wake::new()
+            .map_err(|e| self.notices.alert(&format!("[init] a look every {TICK_MS} ms, for want of a signal: {e}"))).ok();
         loop {
+            if let Some(wake) = &mut wake { wake.lower(); }
             self.tick();
             if let Some(watch) = &mut watch { watch.look(); }
             let _ = libbreenix::time::sleep_ms(TICK_MS);
+            let Some(wake) = &mut wake else { continue };
+            let next = self.next_pass().map(|at| at.saturating_sub(now_ms()));
+            let clock = watch.as_ref().map(|watch| watch.next_ms());
+            let at_most = [next, clock].into_iter().flatten().min();
+            if at_most == Some(0) { continue; }
+            wake.sleep(self.readable(), at_most);
         }
+    }
+
+    /// The descriptors on which a request or a service's output comes.
+    fn readable(&self) -> impl Iterator<Item = i32> + '_ {
+        let outputs = self.entries.iter().flat_map(|e| &e.outputs).map(|output| output.reader.as_raw_fd());
+        self.listener.iter().map(|listener| listener.as_raw_fd())
+            .chain(self.connections.iter().map(|connection| connection.stream.as_raw_fd()))
+            .chain(outputs)
+    }
+
+    /// When the next pass has something to do that no event tells of: 0 for a pass at
+    /// once, and none when only an event brings work.
+    fn next_pass(&self) -> Option<u64> {
+        const SOON: Option<u64> = Some(0);
+        let unready = (self.publish && !self.shutdown_nonce_ready) || self.sweep_pending || self.moved;
+        // A log that could not be written is tried again, and its service's output waits for it.
+        if unready || self.shutdown.is_some() || self.entries.iter().any(|e| e.log.as_ref().is_some_and(Log::waits)) {
+            return SOON;
+        }
+        let mut next: Option<u64> = None;
+        let mut by = |at: u64| next = Some(next.map_or(at, |next| next.min(at)));
+        for entry in &self.entries {
+            match entry.state {
+                State::Stopping if !entry.killed => by(entry.stop_deadline_ms),
+                State::Running if entry.quick_failures > 0 => by(entry.started_ms + services::STABLE_MS),
+                State::Waiting | State::Backoff | State::CrashLoop => {
+                    for need in &entry.def.needs {
+                        match need {
+                            Need::Entropy if self.facts.entropy_ms == 0 => by(0),
+                            Need::NetworkUp if self.facts.network_ms == 0 => by(self.network_checked_ms + NETWORK_POLL_MS),
+                            // Another service's start or end is a change, which has a pass of its own.
+                            _ => {}
+                        }
+                    }
+                    if entry.next_ms > self.looked_ms { by(entry.next_ms); }
+                }
+                _ => {}
+            }
+        }
+        for connection in &self.connections { by(connection.opened_ms + REQUEST_MS); }
+        next
     }
 
     /// One pass: reap, serve requests, update conditions, stop and start.
@@ -519,6 +580,7 @@ impl Supervisor {
         let status = self.reap(child);
         self.serve();
         let now = now_ms();
+        self.looked_ms = now;
         self.enforce_stops(now);
         if self.shutdown.is_some() {
             self.shutdown_tick(now);
@@ -528,6 +590,7 @@ impl Supervisor {
             self.start_due(now);
             self.mark_stable(now);
         }
+        self.moved = self.changed;
         if self.changed {
             self.changed = false;
             self.write_state();

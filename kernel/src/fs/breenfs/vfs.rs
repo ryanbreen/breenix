@@ -14706,3 +14706,9 @@ fn errno(error: ops::Error) -> Errno {
         ops::Error::ENOMEM => ENOMEM,
     })
 }
+
+crate::syscall::plain_data::plain_data! {
+    SnapshotRequest { flags, name_len, name }
+    SnapshotRename { from, to }
+    SnapshotNext { id, root }
+}

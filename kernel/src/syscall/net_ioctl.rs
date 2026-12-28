@@ -127,3 +127,7 @@ fn interface_list(arg: u64) -> Result<(), u64> {
     conf.len = (copied * netdevice::IFREQ_SIZE) as i32;
     copy_to_user(arg as *mut i32, &conf.len)
 }
+
+crate::syscall::plain_data::plain_data! {
+    IfConf { len, buffer }
+}

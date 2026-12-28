@@ -176,6 +176,7 @@ fn sack_blocks(segment: &[u8]) -> Vec<(u32, u32)> {
     Vec::new()
 }
 
+pub const FIN: u8 = 0x01;
 const SYN: u8 = 0x02;
 const ACK: u8 = 0x10;
 const PSH: u8 = 0x08;
@@ -401,6 +402,16 @@ impl Flow {
         let payload = vec![0xa5; len];
         self.send_at(self.peer_seq, &payload);
         self.peer_seq = self.peer_seq.wrapping_add(len as u32);
+    }
+
+    /// The peer's FIN at `seq`, with an acknowledgement of `ack`.
+    pub fn fin(&self, seq: u32, ack: u32) {
+        self.deliver(seq, ack, ACK | FIN, &[]);
+    }
+
+    /// The peer's `payload` at `seq`, with an acknowledgement of `ack`.
+    pub fn send_acking(&self, seq: u32, ack: u32, payload: &[u8]) {
+        self.deliver_payload(seq, ack, ACK | PSH, &[], payload, 0);
     }
 
     pub fn send_at(&self, seq: u32, payload: &[u8]) {
