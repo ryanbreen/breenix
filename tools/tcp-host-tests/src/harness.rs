@@ -144,6 +144,8 @@ pub struct Sent {
     pub window: u16,
     /// The MSS option's value.
     pub mss: Option<u16>,
+    /// The window scale option's value.
+    pub shift: Option<u8>,
     /// The SACK option's blocks (RFC 2018 §3), as (left edge, right edge).
     pub sack: Vec<(u32, u32)>,
 }
@@ -213,6 +215,7 @@ pub fn ip_output(
         len: payload.len(),
         window: header.window_size,
         mss: header.mss_option,
+        shift: header.window_shift,
         sack: sack_blocks(segment),
     });
     Ok(())
@@ -257,6 +260,33 @@ impl Flow {
 
     pub fn loopback(local_port: u16) -> Flow {
         Self::open_to(local_port, LOOPBACK_IP, tcp::LOOPBACK_MSS, false, false)
+    }
+
+    /// connect() with a socket's default receive buffer to a peer `rtt_ms`
+    /// away that scales its window too. Returns the shift this end offered.
+    pub fn connect_far(local_port: u16, rtt_ms: u64) -> (Flow, u8) {
+        let id = tcp::tcp_connect(
+            [0; 4],
+            local_port,
+            PEER_IP,
+            PEER_PORT,
+            crate::process::process::ProcessId(1),
+            64,
+            2 * tcp::DEFAULT_RCVBUF,
+        )
+        .expect("connect");
+        let syn = take_sent(local_port).remove(0);
+        let mut flow = Flow {
+            id,
+            data_start: syn.seq.wrapping_add(1),
+            peer_seq: 0x4000_0000,
+            window: PEER_WINDOW,
+        };
+        advance(rtt_ms);
+        let [hi, lo] = (SMSS as u16).to_be_bytes();
+        flow.deliver(flow.peer_seq, flow.data_start, SYN | ACK, &[2, 4, hi, lo, 3, 3, 7, 1]);
+        flow.peer_seq = flow.peer_seq.wrapping_add(1);
+        (flow, syn.shift.expect("the SYN offers window scaling"))
     }
 
     pub fn connect_prepared(local_port: u16) -> Flow {

@@ -106,6 +106,66 @@ fn a_window_the_fragment_cap_closed_reopens_by_one_slot() {
     assert_eq!(reopened, Some(SLOT));
 }
 
+/// A peer `rtt_ms` away with `total` bytes to send, which only the window
+/// holds back: each round trip it fills the window that the last ACK offered.
+/// The application reads `read` of each round's bytes. Returns how many round
+/// trips it took, and the largest window.
+fn send_from_afar(port: u16, rtt_ms: u64, total: usize, read: impl Fn(usize) -> usize) -> (u64, usize) {
+    let (mut flow, shift) = Flow::connect_far(port, rtt_ms);
+    let offer = |sent: &[harness::Sent]| {
+        sent.last().map(|ack| ack.ack.wrapping_add(u32::from(ack.window) << shift))
+    };
+    let mut right = offer(&flow.sent()).expect("the handshake's ACK");
+    let (mut left, mut rounds, mut largest) = (total, 0, 0);
+    while left > 0 {
+        let window = right.wrapping_sub(flow.peer_next()) as usize;
+        largest = largest.max(window);
+        let mut round = window.min(left);
+        if round == 0 {
+            break;
+        }
+        left -= round;
+        let mut unread = read(round);
+        while round > 0 {
+            let len = round.min(SMSS as usize);
+            flow.send(len);
+            round -= len;
+        }
+        while unread > 0 {
+            unread -= flow.read(unread);
+        }
+        harness::advance(10);
+        tcp::run_timers();
+        right = offer(&flow.sent()).unwrap_or(right);
+        harness::advance(rtt_ms.saturating_sub(10));
+        rounds += 1;
+    }
+    tcp::tcp_close_connection(&flow.id, true, false).unwrap();
+    (rounds, largest)
+}
+
+/// A window of 104 KiB carries 3.5 MB/s over a round trip of 30 ms, whatever
+/// the line takes. Where the window is all that holds a distant peer back and
+/// the reader keeps up, it grows to four times that.
+#[test]
+fn a_distant_peer_that_fills_the_window_each_round_trip_is_offered_more() {
+    let _serial = harness::lock(3_030_000);
+    let everything = |bytes| bytes;
+    let (rounds, largest) = send_from_afar(40321, 30, 20 << 20, everything);
+    assert_eq!(largest, 4 * tcp::DEFAULT_RCVBUF);
+    assert!(rounds <= 55, "20 MiB took {rounds} round trips");
+}
+
+/// The buffer grows for neither a peer close by, whose window comes back
+/// before the line has emptied, nor a reader that lets its data lie.
+#[test]
+fn the_window_stays_for_a_near_peer_and_for_a_slow_reader() {
+    let _serial = harness::lock(3_040_000);
+    let (_, near) = send_from_afar(40322, 0, 4 << 20, |bytes| bytes);
+    let (_, unread) = send_from_afar(40323, 30, 4 << 20, |bytes| bytes / 8);
+    assert_eq!((near, unread), (tcp::DEFAULT_RCVBUF, tcp::DEFAULT_RCVBUF));
+}
+
 /// Run the retransmission timer's next expiry. Returns the instant it fired.
 fn expire(flow: &Flow) -> u64 {
     let deadline = flow.info().rtx_deadline_ms;
