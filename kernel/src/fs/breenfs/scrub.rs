@@ -188,6 +188,9 @@ pub struct Scrub {
     singly: u64,
     errors: u64,
     bad: Vec<BadAddress>,
+    // The SPACE nodes among the errors, in order. Each can be met twice, on the
+    // way to the items below it and at its own REF, and counts once.
+    space: Vec<u64>,
     completion: Option<Completion>,
     nodes: VecDeque<(u64, Vec<u8>)>,
 }
@@ -207,6 +210,7 @@ impl Scrub {
             singly: 0,
             errors: 0,
             bad: Vec::new(),
+            space: Vec::new(),
             completion: None,
             nodes: VecDeque::new(),
         }
@@ -228,17 +232,21 @@ impl Scrub {
         self.completion
     }
     fn record(&mut self, address: u64, kind: Kind) {
-        let bad = BadAddress { address, kind };
-        // A corrupt SPACE node can be encountered on its search path before
-        // its own REF. Do not count that same diagnosed node twice.
-        if self.bad.contains(&bad) {
-            return;
-        }
         self.errors = self.errors.saturating_add(1);
         // The count stays exact when the heap refuses a listed address.
         if self.bad.len() < 64 && self.bad.try_reserve(1).is_ok() {
-            self.bad.push(bad);
+            self.bad.push(BadAddress { address, kind });
         }
+    }
+    /// Record a corrupt SPACE node, unless it was met before. A heap that
+    /// cannot remember it ends the pass, whose successor meets it again.
+    fn record_space(&mut self, address: u64) -> Result<(), btree::Error> {
+        if let Err(at) = self.space.binary_search(&address) {
+            self.space.try_reserve(1).map_err(|_| btree::Error::allocation(address))?;
+            self.space.insert(at, address);
+            self.record(address, Kind::Node);
+        }
+        Ok(())
     }
     fn finish(&mut self, generation: u64) {
         self.completion = Some(Completion {
@@ -332,7 +340,7 @@ impl Scrub {
                     return Ok(());
                 }
                 Next::Fault(fault) => {
-                    self.record(fault.address, Kind::Node);
+                    self.record_space(fault.address)?;
                     // No checksum can enumerate a corrupt SPACE subtree. Skip
                     // its key interval, but continue checking readable branches.
                     let Some(next) = fault.resume else {
@@ -377,6 +385,7 @@ impl Scrub {
                     if store.exhausted.get() {
                         break;
                     }
+                    let tree = reference.as_ref().map_or(1, |r| r.kind);
                     let good = bytes.is_ok_and(|bytes| {
                         let Ok(h) = NodeHeader::decode(&bytes) else {
                             return false;
@@ -389,10 +398,11 @@ impl Scrub {
                             level: h.level,
                             csum: u32::from_le_bytes(bytes[8..12].try_into().unwrap()),
                         };
-                        let tree = reference.as_ref().map_or(1, |r| r.kind);
                         verify_node(&bytes, ptr, tree, Some(reader.uuid), generation).is_ok()
                     });
-                    if !good {
+                    if !good && tree == 2 {
+                        self.record_space(address)?;
+                    } else if !good {
                         self.record(address, Kind::Node);
                     }
                     self.address = end;

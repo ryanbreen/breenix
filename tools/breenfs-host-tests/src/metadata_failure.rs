@@ -183,7 +183,8 @@ fn retire_after_latch(dirty: bool) {
     let map = node.map.clone();
     let weak = Arc::downgrade(&node);
     let writes = disk.writes.load(Ordering::Relaxed);
-    fs.inner.state.lock().observed::<()>(Err(ops::Error::EIO)).unwrap_err();
+    // The latch itself: a read's bad node writes the dirty pages out first (#3052).
+    fs.inner.state.lock().fail("observed-metadata", Errno(EIO));
     // Keep the binding live while the worker observes the failed mount.
     assert_eq!(fs.commit_due(0), Err(Errno(EIO)));
     assert!(map.nonempty());

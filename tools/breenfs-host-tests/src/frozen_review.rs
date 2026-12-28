@@ -1814,9 +1814,11 @@ fn d8_accepted_prefix_retries_while_the_normal_heap_is_refusing() {
     use super::dirty_heap_bound::{fail_allocation, refuse_heap};
 
     let (disk, fs) = mount(image(16384, 4096, &[(b"base", 1, b'a')]), true, 2_415_156_260);
-    fs.inner.state.lock().deferred = Some(Deferred::new(metadata_ram_bytes()).unwrap());
+    // The 512 MiB guest's scratch size, and room for the fixtures of tests that run beside this one.
+    let workspace = Arc::new(Workspace::new(Deferred::WORKSPACE_FLOOR, 1024 * 1024 * 1024).unwrap());
+    fs.inner.state.lock().deferred =
+        Some(Deferred { workspace: workspace.clone(), credits: None, installed_retry: false });
     fs.inner.deferred_admission.store(true, Ordering::Release);
-    let workspace = fs.inner.state.lock().deferred.as_ref().unwrap().workspace.clone();
     let node = open(&fs, b"base");
     assert_eq!(write_at(&fs, &node, 0, PREFIX), Ok(PREFIX.len()));
     let generation = fs.inner.state.lock().durable.generation + 1;

@@ -12,7 +12,7 @@
 //! or being frozen, returns EBUSY, and thawing one that is not frozen returns
 //! EINVAL (errno(3): "Device or resource busy" and "Invalid argument").
 //!
-//! init does not wait: its change fails with EAGAIN. It supervises every service
+//! init does not wait for a freeze: its change fails with EAGAIN. It supervises every service
 //! and shuts the machine down, which ends each freeze, so a freeze that nobody
 //! ends must not stop it. It keeps what it has to write until the thaw
 //! (`libbreenix::service_logs`).
@@ -35,6 +35,10 @@
 //! gone and a first sync is done it goes on to FREEZING, waits for the workers
 //! under way, which pair with it through `workers` as writers do through
 //! `writers`, and syncs what they wrote.
+//!
+//! A change that needs the filesystem still, such as a snapshot, holds the
+//! others back the same way for as long as it takes (`pause`). To programs
+//! that is a slow write and no freeze: nothing is refused.
 use crate::fs::errno::Errno;
 use crate::syscall::errno::{EAGAIN, EBUSY, EINVAL};
 use core::sync::atomic::{AtomicU64, AtomicU8, AtomicUsize, Ordering::SeqCst};
@@ -49,6 +53,9 @@ const THAWED: u8 = 0;
 const FREEZING: u8 = 1;
 const FROZEN: u8 = 2;
 const DRAINING: u8 = 3;
+/// A pause waits for the writers under way, with loop devices' workers admitted.
+const PAUSING: u8 = 4;
+const PAUSED: u8 = 5;
 
 pub struct FreezeGate {
     state: AtomicU8,
@@ -77,6 +84,16 @@ impl Drop for WriteHold<'_> {
     }
 }
 
+/// Holds every other change back until it drops (`FreezeGate::pause`).
+pub struct Pause<'a>(&'a FreezeGate);
+
+impl Drop for Pause<'_> {
+    fn drop(&mut self) {
+        self.0.state.store(THAWED, SeqCst);
+        self.0.thawed.wake();
+    }
+}
+
 impl Default for FreezeGate {
     fn default() -> Self {
         Self::new()
@@ -95,9 +112,20 @@ impl FreezeGate {
         }
     }
 
-    /// Whether the filesystem may change: no freeze holds or is starting.
+    /// Whether the filesystem may change: no freeze holds or is starting, and
+    /// no pause.
     pub fn is_thawed(&self) -> bool {
         self.state.load(SeqCst) == THAWED
+    }
+
+    /// Whether a freeze holds or is starting.
+    pub fn is_freezing(&self) -> bool {
+        matches!(self.state.load(SeqCst), DRAINING | FREEZING | FROZEN)
+    }
+
+    /// Whether a pause has only its own caller's change left under way.
+    pub fn is_paused(&self) -> bool {
+        self.state.load(SeqCst) == PAUSED
     }
 
     /// Whether a freeze holds: its writers drained and its sync done.
@@ -112,8 +140,8 @@ impl FreezeGate {
         self.thawed.waiting.load(SeqCst)
     }
 
-    /// Admit one change, waiting while a freeze holds. A kill ends the wait
-    /// with EINTR. init gets EAGAIN and does not wait.
+    /// Admit one change, waiting while a freeze or a pause holds. A kill ends the
+    /// wait with EINTR. init does not wait for a freeze and gets EAGAIN.
     pub fn enter(&self) -> Result<WriteHold<'_>, Errno> {
         loop {
             if let Some(hold) = self.try_enter() {
@@ -121,7 +149,7 @@ impl FreezeGate {
             }
             let observed = self.thawed.epoch();
             if !self.is_thawed() {
-                if caller_is_init() {
+                if self.is_freezing() && caller_is_init() {
                     return Err(Errno(EAGAIN));
                 }
                 self.thawed.wait(observed, || self.is_thawed())?;
@@ -130,15 +158,22 @@ impl FreezeGate {
     }
 
     /// Admit one change only if no freeze holds or is starting. Access-time
-    /// updates use this: fsfreeze(8) says a freeze suspends them.
+    /// updates use this: fsfreeze(8) says a freeze suspends them, and so does a
+    /// pause, whose caller they could keep from its end.
     pub fn try_enter(&self) -> Option<WriteHold<'_>> {
         self.enter_in(&self.writers, |state| state == THAWED)
+    }
+
+    /// `try_enter` for a change that a pause admits too: one that only leaves a
+    /// note for a later publication, so it costs the pause's caller nothing.
+    pub fn try_enter_paused(&self) -> Option<WriteHold<'_>> {
+        self.enter_in(&self.writers, |state| matches!(state, THAWED | PAUSING | PAUSED))
     }
 
     /// `enter` for a loop device's worker, which is admitted until the writers
     /// under way have gone.
     pub fn enter_worker(&self) -> Result<WriteHold<'_>, Errno> {
-        let admits = |state| matches!(state, THAWED | DRAINING);
+        let admits = |state| matches!(state, THAWED | DRAINING | PAUSING);
         loop {
             if let Some(hold) = self.enter_in(&self.workers, admits) {
                 return Ok(hold);
@@ -160,18 +195,64 @@ impl FreezeGate {
         None
     }
 
+    /// Admit one change unless a freeze holds or is starting, after waiting for
+    /// the end of a pause. A kill ends the wait with EINTR.
+    pub fn enter_unless_freezing(&self) -> Result<Option<WriteHold<'_>>, Errno> {
+        loop {
+            if let Some(hold) = self.try_enter() {
+                return Ok(Some(hold));
+            }
+            let observed = self.thawed.epoch();
+            let paused = || matches!(self.state.load(SeqCst), PAUSING | PAUSED);
+            if self.is_freezing() {
+                return Ok(None);
+            }
+            if paused() {
+                self.thawed.wait(observed, || !paused())?;
+            }
+        }
+    }
+
+    /// Wait while the filesystem is paused, for a change that enters no gate.
+    /// The caller is not a loop device's worker inside the gate, which the pause
+    /// waits for. A kill ends the wait with EINTR.
+    pub fn wait_for_pause(&self) -> Result<(), Errno> {
+        while self.is_paused() {
+            let observed = self.thawed.epoch();
+            if self.is_paused() {
+                self.thawed.wait(observed, || !self.is_paused())?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Hold every other change back, once those under way have finished, for the
+    /// caller, whose own change `_hold` is. `None` when a freeze is starting or
+    /// another caller pauses: that one holds the others back already, and waits
+    /// for this caller. A kill ends the wait, and the pause, with EINTR.
+    pub fn pause(&self, _hold: &WriteHold<'_>) -> Result<Option<Pause<'_>>, Errno> {
+        if self.state.compare_exchange(THAWED, PAUSING, SeqCst, SeqCst).is_err() {
+            return Ok(None);
+        }
+        let pause = Pause(self);
+        self.drain(&self.writers, 1)?;
+        self.state.store(PAUSED, SeqCst);
+        self.drain(&self.workers, 0)?;
+        Ok(Some(pause))
+    }
+
     /// Admit a write-out (sync(2)) unless a freeze holds, when the freeze's
     /// own sync has written the dirty state out and this returns no hold. A
     /// freeze still starting may yet fail before its sync, so this waits for
-    /// it to hold or fail. A kill ends the wait with EINTR. The caller holds no
-    /// `WriteHold`: the freezer would wait for it.
+    /// it to hold or fail, and for the end of a pause. A kill ends the wait
+    /// with EINTR. The caller holds no `WriteHold`: the freezer would wait for it.
     pub fn enter_unless_frozen(&self) -> Result<Option<WriteHold<'_>>, Errno> {
         loop {
             if let Some(hold) = self.try_enter() {
                 return Ok(Some(hold));
             }
             let observed = self.thawed.epoch();
-            let starting = || matches!(self.state.load(SeqCst), DRAINING | FREEZING);
+            let starting = || matches!(self.state.load(SeqCst), DRAINING | FREEZING | PAUSING | PAUSED);
             if self.is_frozen() {
                 return Ok(None);
             }
@@ -182,7 +263,8 @@ impl FreezeGate {
     }
 
     fn leave(&self, count: &AtomicUsize) {
-        if count.fetch_sub(1, SeqCst) == 1 && self.state.load(SeqCst) != THAWED {
+        // A freeze waits for the last one, and a pause for the last but its own.
+        if count.fetch_sub(1, SeqCst) <= 2 && self.state.load(SeqCst) != THAWED {
             self.drained.wake();
         }
     }
@@ -204,7 +286,8 @@ impl FreezeGate {
         }
     }
 
-    /// Freeze: refuse a second freeze with EBUSY, then let `prepare` refuse
+    /// Freeze: refuse a second freeze with EBUSY, wait out a pause, then let
+    /// `prepare` refuse
     /// (a filesystem that cannot stop some writer returns its errno), wait
     /// for the admitted changes to finish, `sync` the filesystem (twice: with
     /// loop devices' workers admitted, and then without), and take hold once the background passes under way have ended. A failure
@@ -217,10 +300,19 @@ impl FreezeGate {
         prepare: impl FnOnce() -> Result<(), Errno>,
         sync: impl Fn() -> Result<(), Errno>,
     ) -> Result<(), Errno> {
-        self.state.compare_exchange(THAWED, DRAINING, SeqCst, SeqCst).map_err(|_| Errno(EBUSY))?;
-        let drained = prepare().and_then(|()| self.drain(&self.writers)).and_then(|()| sync()).and_then(|()| {
+        while let Err(state) = self.state.compare_exchange(THAWED, DRAINING, SeqCst, SeqCst) {
+            if !matches!(state, PAUSING | PAUSED) {
+                return Err(Errno(EBUSY));
+            }
+            let observed = self.thawed.epoch();
+            let paused = || matches!(self.state.load(SeqCst), PAUSING | PAUSED);
+            if paused() {
+                self.thawed.wait(observed, || !paused())?;
+            }
+        }
+        let drained = prepare().and_then(|()| self.drain(&self.writers, 0)).and_then(|()| sync()).and_then(|()| {
             self.state.store(FREEZING, SeqCst);
-            self.drain(&self.workers)
+            self.drain(&self.workers, 0)
         });
         if let Err(error) = drained.and_then(|()| sync()) {
             self.state.store(THAWED, SeqCst);
@@ -256,13 +348,14 @@ impl FreezeGate {
         Ok(())
     }
 
-    fn drain(&self, count: &AtomicUsize) -> Result<(), Errno> {
+    /// Wait until at most `left` of the changes in `count` are under way.
+    fn drain(&self, count: &AtomicUsize, left: usize) -> Result<(), Errno> {
         loop {
             let observed = self.drained.epoch();
-            if count.load(SeqCst) == 0 {
+            if count.load(SeqCst) <= left {
                 return Ok(());
             }
-            self.drained.wait(observed, || count.load(SeqCst) == 0)?;
+            self.drained.wait(observed, || count.load(SeqCst) <= left)?;
         }
     }
 }

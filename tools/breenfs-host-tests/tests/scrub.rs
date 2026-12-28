@@ -414,6 +414,44 @@ fn each_step_bounds_and_charges_all_device_reads_including_navigation() {
     panic!("bounded scanner failed to progress");
 }
 
+/// A corrupt SPACE node is met on the way to the items below it and again at its
+/// own REF. It is one error, however many addresses the report already lists.
+#[test]
+fn a_corrupt_space_node_counts_once_past_the_listed_addresses() {
+    let dev = RecordingDevice::new(image()).unwrap();
+    let mut sb = recover::recover(&dev, false).unwrap();
+    let mut committer = Committer::new(sb.clone());
+    let mut files = Files::new(DeviceStore(&dev), &sb, 1, true).unwrap();
+    // Blocks apart from each other in the file: a REF each, for several leaves.
+    for n in 0..900 {
+        files.write(&dev, 16, (200 + 2 * n) * BLOCK_SIZE as u64, &[7; BLOCK_SIZE], Default::default()).unwrap();
+    }
+    sb = files.fsync(&dev, &mut committer).unwrap();
+    drop(files);
+    let refs = allocations(&store(&dev), &sb);
+    let leaves: Vec<_> = refs.iter().filter(|(k, r)| r.kind == 2 && k.object != sb.space_root.addr).collect();
+    assert!(leaves.len() > 2, "{} SPACE leaves", leaves.len());
+    for (leaf, _) in leaves {
+        let mut s = store(&dev);
+        s.flips.insert(leaf.object, 80);
+        let mut scrub = Scrub::new();
+        while scrub.completion().is_none() {
+            scrub.step(&s, sb.space_root, sb.generation, 16 * BLOCK_SIZE).unwrap();
+        }
+        assert_eq!(scrub.errors(), 1);
+        // The same walk with every data block it can reach bad too.
+        let reached = s.data_reads.take();
+        assert!(reached.len() > 64);
+        s.flips.extend(reached.iter().map(|&block| (block, 80)));
+        let mut scrub = Scrub::new();
+        while scrub.completion().is_none() {
+            scrub.step(&s, sb.space_root, sb.generation, 16 * BLOCK_SIZE).unwrap();
+        }
+        assert_eq!(scrub.errors(), reached.len() as u64 + 1, "leaf {}", leaf.object);
+        assert_eq!(scrub.bad().len(), 64);
+    }
+}
+
 /// The data blocks of the image's one long file.
 fn file_blocks(s: &impl NodeStore, sb: &Superblock) -> std::ops::Range<u64> {
     let (k, _) = allocations(s, sb).into_iter().find(|(k, r)| r.kind == 3 && k.offset >= 70).unwrap();
