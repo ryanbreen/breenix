@@ -240,24 +240,24 @@ pub(crate) unsafe fn write(fd: i32, buf: *const u8, count: usize) -> isize {
     write_impl(false, fd, buf, count)
 }
 
-/// A datagram socket connected to the one at `path`, or -1, and sending on it, for this library's own
-/// callers: never cancellation points. A send waits at most a second for room, and EAGAIN is that
-/// there was none, at once without `wait`.
-pub(crate) fn connect_datagram(path: &[u8]) -> i32 {
-    use libbreenix::socket::{connect_unix, socket, SockAddrUn, AF_UNIX, SOCK_CLOEXEC, SOCK_DGRAM};
+/// A datagram socket, or -1, connecting it to the one at `path`, and sending on it, for this library's
+/// own callers: never cancellation points. The descriptor is close-on-exec, and stays the caller's to
+/// close. A send waits at most a second for room, and EAGAIN is that there was none, at once without
+/// `wait`.
+pub(crate) fn datagram_socket() -> i32 {
+    use libbreenix::socket::{socket, AF_UNIX, SOCK_CLOEXEC, SOCK_DGRAM};
+    socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0).map_or(-1, |fd| fd.raw() as i32)
+}
+pub(crate) fn connect_datagram(socket: i32, path: &[u8]) -> bool {
+    use libbreenix::socket::{connect_unix, SockAddrUn};
     const SOL_SOCKET: i32 = 1;
     const SO_SNDTIMEO: i32 = 21;
-    let Ok(fd) = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0) else { return -1 };
-    let (socket, second) = (fd.raw() as i32, [1i64, 0]);
+    let second = [1i64, 0];
     // SAFETY: SO_SNDTIMEO (socket(7)) reads a struct timeval, two words, from `second`.
     let bounded = unsafe {
         setsockopt(socket, SOL_SOCKET, SO_SNDTIMEO, second.as_ptr().cast(), core::mem::size_of_val(&second) as u32)
     } == 0;
-    if !bounded || connect_unix(fd, &SockAddrUn::new(path)).is_err() {
-        close(socket);
-        return -1;
-    }
-    socket
+    bounded && connect_unix(Fd::from_raw(socket as u64), &SockAddrUn::new(path)).is_ok()
 }
 pub(crate) fn send_datagram(fd: i32, data: &[u8], wait: bool) -> Result<(), i32> {
     const MSG_DONTWAIT: u64 = 0x40;
@@ -274,6 +274,10 @@ pub(crate) fn send_datagram(fd: i32, data: &[u8], wait: bool) -> Result<(), i32>
 pub(crate) fn file_identity(fd: i32) -> Option<(u64, u64)> {
     let stat = libbreenix::fs::fstat(Fd::from_raw(fd as u64)).ok()?;
     Some((stat.st_dev, stat.st_ino))
+}
+pub(crate) fn closes_on_exec(fd: i32) -> bool {
+    use libbreenix::io::{fcntl_getfd, fd_flags::FD_CLOEXEC};
+    fcntl_getfd(Fd::from_raw(fd as u64)).is_ok_and(|flags| flags & i64::from(FD_CLOEXEC) != 0)
 }
 
 /// Read bytes from a file descriptor: C's read, a cancellation point.

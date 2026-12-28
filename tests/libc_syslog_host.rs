@@ -13,6 +13,8 @@ static SERIAL: Mutex<()> = Mutex::new(());
 #[derive(Debug, PartialEq)]
 enum Event {
     Connect(i32),
+    /// No syslogd runs.
+    Refused(i32),
     Send(i32, Vec<u8>),
     /// Without a wait for room.
     SendNow(i32, Vec<u8>),
@@ -31,17 +33,53 @@ thread_local! {
     static FULL: Cell<bool> = const { Cell::new(false) };
     /// The descriptor that is another file now.
     static REUSED: Cell<Option<i32>> = const { Cell::new(None) };
+    /// The descriptor that another thread's dup2(2) will take, and after what.
+    static DUP2: Cell<Option<(i32, Done)>> = const { Cell::new(None) };
+}
+
+/// What the library has just done with a descriptor.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Done {
+    Opened,
+    Identified,
+    Checked,
+    Used,
+}
+
+fn done(fd: i32, what: Done) {
+    if DUP2.get() == Some((fd, what)) {
+        DUP2.set(None);
+        REUSED.set(Some(fd));
+    }
 }
 
 fn file_identity(fd: i32) -> Option<(u64, u64)> {
-    (fd >= 0).then(|| (if REUSED.get() == Some(fd) { 1 } else { 5 }, fd as u64))
+    assert!(fd >= 0);
+    let file = (if REUSED.get() == Some(fd) { 1 } else { 5 }, fd as u64);
+    done(fd, Done::Identified);
+    Some(file)
 }
 
-fn connect_datagram(path: &[u8]) -> i32 {
-    assert_eq!(path, b"/dev/log");
-    let fd = SYSLOGD.get().unwrap_or(-1);
-    EVENTS.with_borrow_mut(|events| events.push(Event::Connect(fd)));
+fn closes_on_exec(fd: i32) -> bool {
+    let set = REUSED.get() != Some(fd);
+    done(fd, Done::Checked);
+    set
+}
+
+fn datagram_socket() -> i32 {
+    let fd = SYSLOGD.get().unwrap_or(20);
+    done(fd, Done::Opened);
     fd
+}
+
+fn connect_datagram(fd: i32, path: &[u8]) -> bool {
+    assert_eq!(path, b"/dev/log");
+    // ENOTSOCK of another file.
+    let connected = SYSLOGD.get() == Some(fd) && REUSED.get() != Some(fd);
+    let event = if connected { Event::Connect } else { Event::Refused };
+    EVENTS.with_borrow_mut(|events| events.push(event(fd)));
+    done(fd, Done::Used);
+    connected
 }
 
 fn send_datagram(fd: i32, data: &[u8], wait: bool) -> Result<(), i32> {
@@ -94,6 +132,7 @@ unsafe fn open(path: *const u8, flags: i32, mode: u32) -> i32 {
                 ERRNO.set(13);
                 -1
             } else {
+                done(11, Done::Opened);
                 11
             }
         }
@@ -108,6 +147,7 @@ unsafe fn open(path: *const u8, flags: i32, mode: u32) -> i32 {
 unsafe fn write(fd: i32, data: *const u8, len: usize) -> isize {
     let record = unsafe { core::slice::from_raw_parts(data, len) };
     EVENTS.with_borrow_mut(|events| events.push(Event::Write(fd, record.to_vec())));
+    done(fd, Done::Used);
     len as isize
 }
 
@@ -211,7 +251,8 @@ fn syslog_writes_a_tagged_message_and_uses_the_requested_console_fallback() {
     SYSLOGD.set(None);
     unsafe { syslog::syslog(3, c"value=%d, %m, %%m".as_ptr(), 17i32) };
     assert_eq!(events(), [
-        Event::Connect(-1),
+        Event::Refused(20),
+        Event::Close(20),
         Event::Open("/dev/kmsg"),
         Event::Write(11, b"<131>cargo[77]: value=17, missing 100%, %m\n".to_vec()),
         Event::Close(11),
@@ -223,7 +264,8 @@ fn syslog_writes_a_tagged_message_and_uses_the_requested_console_fallback() {
         syslog::syslog((16 << 3) | 4, c"fallback".as_ptr());
     }
     assert_eq!(events(), [
-        Event::Connect(-1),
+        Event::Refused(20),
+        Event::Close(20),
         Event::Open("/dev/kmsg"),
         Event::Open("/dev/console"),
         Event::Write(12, b"<132>cargo: fallback\n".to_vec()),
@@ -282,5 +324,38 @@ fn the_kernel_log_has_all_of_a_message_that_fits_its_record() {
         syslog::syslog(6, c"long".as_ptr());
     }
     let record = [&b"<14>syslog: "[..], &[b'x'; 1000], b"\n"].concat();
-    assert_eq!(events()[2], Event::Write(11, record));
+    assert_eq!(events()[3], Event::Write(11, record));
+}
+
+/// With stderr closed, its number is what the library's next descriptor gets,
+/// and another thread's dup2(2) can take it at any step. That file gets no
+/// message for syslogd, and stays open.
+#[test]
+fn a_file_that_another_thread_puts_in_place_of_a_new_descriptor_is_left_alone() {
+    let _serial = SERIAL.lock().unwrap();
+    let say = || unsafe { syslog::syslog(6, c"fallback".as_ptr()) };
+    for moment in [Done::Opened, Done::Identified, Done::Checked, Done::Used] {
+        SYSLOGD.set(Some(20));
+        DUP2.set(Some((20, moment)));
+        unsafe { syslog::openlog(c"daemon".as_ptr(), 8, 8) };
+        assert_eq!(REUSED.get(), Some(20), "{moment:?}");
+        events();
+        SYSLOGD.set(Some(21));
+        say();
+        assert_eq!(events(), [
+            Event::Connect(21),
+            Event::Send(21, b"<14>Dec  8 04:05:59 daemon: fallback".to_vec()),
+        ], "{moment:?}");
+        syslog::closelog();
+        assert_eq!(events(), [Event::Close(21)]);
+
+        // The same with the kernel log's descriptor.
+        SYSLOGD.set(None);
+        REUSED.set(None);
+        DUP2.set(Some((11, moment)));
+        say();
+        assert_eq!(REUSED.get(), Some(11), "{moment:?}");
+        assert!(!events().contains(&Event::Close(11)));
+        REUSED.set(None);
+    }
 }

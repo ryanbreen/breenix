@@ -24,6 +24,38 @@ const MAX_RECORD: usize = 1024; // The Breenix kmsg record limit.
 /// "Mmm dd hh:mm:ss ", RFC 3164 4.1.2.
 const STAMP: usize = 16;
 
+/// A descriptor that this library opened, and what fstat(2) says of its file.
+/// The number can be another file's since: a daemon closes every descriptor
+/// that it has, and a thread redirects a closed stderr with dup2(2). Such a
+/// file is not the library's to send to or to close.
+#[derive(Clone, Copy)]
+struct Own {
+    fd: c_int,
+    file: (u64, u64),
+}
+
+impl Own {
+    /// `fd` was opened a moment ago, close-on-exec. dup2(2) clears that. So
+    /// if it is still set after fstat(2), that was the file opened here.
+    fn new(fd: c_int) -> Option<Self> {
+        if fd < 0 {
+            return None;
+        }
+        let file = crate::file_identity(fd)?;
+        crate::closes_on_exec(fd).then_some(Self { fd, file })
+    }
+
+    fn is_open(self) -> bool {
+        crate::file_identity(self.fd) == Some(self.file)
+    }
+
+    fn close(self) {
+        if self.is_open() {
+            crate::close(self.fd);
+        }
+    }
+}
+
 struct State {
     ident: [u8; 128],
     ident_len: usize,
@@ -31,9 +63,8 @@ struct State {
     facility: c_int,
     /// The priorities that are logged, one bit for each (setlogmask).
     mask: c_int,
-    /// The socket connected to /dev/log, or -1, and what fstat(2) says it is.
-    fd: c_int,
-    file: Option<(u64, u64)>,
+    /// The socket connected to /dev/log.
+    socket: Option<Own>,
     /// The last message found the system log full, for all of the time that a
     /// message may wait. No other one waits until there is room again.
     full: bool,
@@ -47,47 +78,35 @@ impl State {
             options: 0,
             facility: LOG_USER,
             mask: ALL_PRIORITIES,
-            fd: -1,
-            file: None,
+            socket: None,
             full: false,
         }
     }
 
-    /// A program may close every descriptor that it has, as a daemon does, and
-    /// this one's number can be another file's since.
-    fn forget_if_closed(&mut self) {
-        if self.fd >= 0 && crate::file_identity(self.fd) != self.file {
-            self.fd = -1;
+    fn open(&mut self) -> Option<c_int> {
+        if !self.socket.is_some_and(Own::is_open) {
+            self.socket = Own::new(crate::datagram_socket());
+            if !crate::connect_datagram(self.socket?.fd, b"/dev/log") {
+                self.close();
+            }
         }
-    }
-
-    fn open(&mut self) {
-        self.forget_if_closed();
-        if self.fd < 0 {
-            self.fd = crate::connect_datagram(b"/dev/log");
-            self.file = crate::file_identity(self.fd);
-        }
+        Some(self.socket?.fd)
     }
 
     fn close(&mut self) {
-        self.forget_if_closed();
-        let fd = core::mem::replace(&mut self.fd, -1);
-        if fd >= 0 {
-            crate::close(fd);
+        if let Some(socket) = self.socket.take() {
+            socket.close();
         }
     }
 
     /// Send to the system log. A socket whose syslogd has ended since is
     /// connected again. One that syslogd does not read from holds up a single
-    /// message, and only for a second (`connect_datagram`): the callers of
+    /// message, and only for a second (`send_datagram`): the callers of
     /// every other thread wait for this one.
     fn send(&mut self, message: &[u8]) -> bool {
         for _ in 0..2 {
-            self.open();
-            if self.fd < 0 {
-                return false;
-            }
-            match crate::send_datagram(self.fd, message, !self.full) {
+            let Some(fd) = self.open() else { return false };
+            match crate::send_datagram(fd, message, !self.full) {
                 Ok(()) => {
                     self.full = false;
                     return true;
@@ -107,13 +126,12 @@ impl State {
 fn write_to(path: &CStr, record: &[u8]) -> bool {
     // SAFETY: the device pathname is NUL terminated and flags take no mode.
     // O_NOCTTY prevents acquiring the console as a controlling terminal.
-    let fd = unsafe { crate::open(path.as_ptr().cast(), OPEN_FLAGS, 0) };
-    if fd < 0 {
+    let Some(device) = Own::new(unsafe { crate::open(path.as_ptr().cast(), OPEN_FLAGS, 0) }) else {
         return false;
-    }
+    };
     // SAFETY: record is readable for its length.
-    let written = unsafe { crate::write(fd, record.as_ptr(), record.len()) };
-    crate::close(fd);
+    let written = unsafe { crate::write(device.fd, record.as_ptr(), record.len()) };
+    device.close();
     written == record.len() as isize
 }
 
@@ -152,7 +170,7 @@ pub unsafe extern "C" fn openlog(ident: *const c_char, options: c_int, facility:
         log.options = options;
         log.facility = facility & FACILITY_MASK;
         if options & LOG_NDELAY != 0 {
-            log.open();
+            let _ = log.open();
         }
     });
 }
