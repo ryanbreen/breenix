@@ -119,6 +119,11 @@ const TX_GROWS_FROM_MS: u64 = 2;
 /// frames of the send pool, so that new connections always find some.
 const TX_GROWN_MAX: usize = 512 * FRAME_SIZE;
 const TX_POOL_RETRY_MS: u64 = 1;
+/// The least time between two acknowledgements that answer a segment without
+/// data outside the window, so that two ends whose numbers disagree do not
+/// answer each other without end (RFC 5961 section 7). Linux's
+/// net.ipv4.tcp_invalid_ratelimit has the same value.
+const UNWANTED_ACK_MS: u64 = 500;
 
 pub(crate) fn provision_packet_frames() {
     if PACKET_FRAMES.get().is_some() {
@@ -1228,6 +1233,8 @@ pub struct TcpConnection {
     retries: u32,
     /// Window probes sent since the peer's window shut, for their backoff.
     probes: u32,
+    /// When a segment without data outside the window was last answered.
+    unwanted_ack_ms: Option<u64>,
     /// The sequence number after the last urgent byte sent (MSG_OOB), until the
     /// peer acknowledges it.
     snd_up: Option<u32>,
@@ -1660,6 +1667,7 @@ impl TcpConnection {
             rtx_deadline_ms: 0,
             retries: 0,
             probes: 0,
+            unwanted_ack_ms: None,
             snd_up: None,
             rcv_up: None,
             urgent: None,
@@ -1813,8 +1821,15 @@ impl TcpConnection {
         }
     }
 
+    /// The number of an acknowledgement without data. After a timeout,
+    /// `send_next` is behind what the peer has, which it would not accept. At a
+    /// shut window, `send_max` counts the byte of a probe that the peer dropped.
+    fn ack_seq(&self) -> u32 {
+        if self.send_window == 0 { self.send_next } else { self.send_max }
+    }
+
     fn try_send_ack(&mut self) -> bool {
-        let seg = self.segment(self.send_next, TcpFlags::ack());
+        let seg = self.segment(self.ack_seq(), TcpFlags::ack());
         let mut stack = [0; 36];
         // With the smallest MTUs the option would not fit beside the headers.
         let options = if self.sack_permitted && usize::from(self.mss) >= stack.len() {
@@ -1843,6 +1858,19 @@ impl TcpConnection {
         if !self.try_send_ack() {
             self.schedule_ack();
         }
+    }
+
+    /// Acknowledge a segment that is not acceptable. One without data can be
+    /// such an answer itself, so it gets one only now and then.
+    fn answer_unwanted(&mut self, has_data: bool) {
+        let now = now_ms();
+        if !has_data {
+            if self.unwanted_ack_ms.is_some_and(|last| now - last < UNWANTED_ACK_MS) {
+                return;
+            }
+            self.unwanted_ack_ms = Some(now);
+        }
+        self.send_ack();
     }
 
     /// Send the SYN+ACK again. False when IP output refused it.
@@ -1912,11 +1940,13 @@ impl TcpConnection {
 
     /// True when a segment occupying `len` sequence numbers from `seq` falls in
     /// the receive window (RFC 9293 3.10.7.4), including any earlier offer
-    /// that could still have data in flight.
+    /// that could still have data in flight. At a shut window, a segment without
+    /// data may come from behind a probe of up to one segment, whose bytes this
+    /// end dropped: its acknowledgement and its window count (RFC 9293 3.4).
     fn segment_acceptable(&self, seq: u32, len: u32) -> bool {
         let window = self.advertised_space() as u32;
         match (len, window) {
-            (0, 0) => seq == self.recv_next,
+            (0, 0) => seq.wrapping_sub(self.recv_next) <= u32::from(self.recv_mss),
             (0, _) => seq.wrapping_sub(self.recv_next) < window,
             (_, 0) => false,
             _ => {
@@ -2661,14 +2691,13 @@ impl TcpConnection {
     /// Send the oldest byte into the peer's shut window, so that its answer
     /// carries the window (RFC 9293 3.8.6.1). The interval between probes
     /// doubles, but the timeout itself stays: nothing says a segment was lost.
+    /// The peer may take the byte, but `send_next` stays before it: the peer
+    /// that dropped it expects acknowledgements with that number.
     fn probe_window(&mut self, now: u64) {
         if self.send_data(0, 1) {
-            if self.tx_sent == 0 {
-                self.tx_sent = 1;
-                self.send_next = self.send_unack.wrapping_add(1);
-                if seq_lt(self.send_max, self.send_next) {
-                    self.send_max = self.send_next;
-                }
+            let end = self.send_unack.wrapping_add(1);
+            if seq_lt(self.send_max, end) {
+                self.send_max = end;
             }
             self.last_send_ms = now;
         }
@@ -4409,7 +4438,7 @@ fn handle_tcp_for_connection<'a>(
         if header.flags.fin && conn.state == TcpState::TimeWait {
             conn.timer_since_ms = now_ms();
         }
-        conn.send_ack();
+        conn.answer_unwanted(seg_len != 0);
         return;
     }
     conn.restart_keepalive();
@@ -4450,7 +4479,7 @@ fn handle_tcp_for_connection<'a>(
             // It acknowledges something never sent, or is older than any window
             // the peer offered: answer with an ACK and drop it (RFC 9293
             // 3.10.7.4, RFC 5961 5.2).
-            conn.send_ack();
+            conn.answer_unwanted(seg_len != 0);
             return;
         }
         conn.process_ack(header, payload.len());

@@ -423,6 +423,8 @@ pub(crate) fn configure_lease(lease: Option<&dhcp::Lease>, link_returned: bool) 
 /// Bound both payload storage and metadata, including minimum-size IP packets.
 const MAX_LOOPBACK_QUEUE_BYTES: usize = 1024 * 1024;
 const MAX_DRAIN_ROUNDS: usize = 16;
+/// The drains, on any processor, that `drain_loopback_queue` waits for.
+const MAX_SYSCALL_DRAINS: u64 = 64;
 
 /// Loopback packet queue for deferred delivery
 /// Packets sent to our own IP are queued here and delivered after the sender releases locks
@@ -829,14 +831,20 @@ fn rearm_if_work_remains() -> bool {
 /// guard holder, or `drain_deferred_tx`), so on another CPU it finishes, and
 /// it is never below this call on the same CPU: the callers are thread
 /// context.
+///
+/// Others can add packets for as long as they like, so this returns after
+/// `MAX_SYSCALL_DRAINS`. Each drain leaves what it did not deliver to the
+/// softirq (`rearm_if_work_remains`).
 pub fn drain_loopback_queue() {
-    loop {
+    let start = loopback_drain_completed();
+    while loopback_drain_completed().wrapping_sub(start) < MAX_SYSCALL_DRAINS {
         let _ = drain_loopback_rounds(MAX_DRAIN_ROUNDS, LoopbackDrainSource::Syscall);
         if LOOPBACK_IN_FLIGHT.load(Ordering::Acquire) == 0 {
             return;
         }
         while LOOPBACK_DRAIN_OWNER.load(Ordering::Acquire) != 0
             && LOOPBACK_IN_FLIGHT.load(Ordering::Acquire) != 0
+            && loopback_drain_completed().wrapping_sub(start) < MAX_SYSCALL_DRAINS
         {
             core::hint::spin_loop();
         }

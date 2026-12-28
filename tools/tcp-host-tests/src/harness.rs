@@ -13,7 +13,7 @@ use std::sync::{Mutex, MutexGuard};
 pub const PEER_IP: [u8; 4] = [10, 0, 2, 2];
 /// The scripted peer over IPv6, on the same link.
 pub const PEER6: Addr = [0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2];
-const LOOPBACK_IP: [u8; 4] = [127, 0, 0, 1];
+pub const LOOPBACK_IP: [u8; 4] = [127, 0, 0, 1];
 pub const PEER_PORT: u16 = 5001;
 /// The MSS both ends offer, and so the connection's SMSS.
 pub const SMSS: u32 = 1460;
