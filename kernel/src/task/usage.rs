@@ -1,5 +1,7 @@
 //! Accounting shared by procfs, sysinfo(2), getrusage(2) and wait4(2).
-use super::accounting::{active_at, changed, decay, sample_at, samples_due, Usage, SAMPLES_KEPT};
+use super::accounting::{
+    active_at, changed, decay, sample_at, samples_due, CpuReport, CpuTicks, Usage, SAMPLES_KEPT,
+};
 use super::cpu_time::{Clock, Mode};
 use crate::tracing::counter::TraceCounter;
 use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -28,6 +30,19 @@ pub fn enter(mode: Mode) {
 
 pub fn cpu_sample(cpu: usize) -> [u64; 4] {
     CPU[cpu].sample(now_ns)
+}
+
+/// The processor's columns in /proc/stat.
+pub fn cpu_report(cpu: usize) -> CpuTicks {
+    static REPORTS: crate::sync::IrqSpinLock<[CpuReport; super::scheduler::MAX_CPUS]> =
+        crate::sync::IrqSpinLock::new([const { CpuReport::new() }; super::scheduler::MAX_CPUS]);
+    #[cfg(target_arch = "x86_64")]
+    let stolen = crate::arch_impl::x86_64::steal::stolen_ns(cpu);
+    // Hypervisor.framework tells its guest nothing of it.
+    #[cfg(target_arch = "aarch64")]
+    let stolen = 0;
+    let mut reports = REPORTS.lock();
+    reports[cpu].read(cpu_sample(cpu), stolen)
 }
 
 /// Only used at exit/reap and by readers. Live threads update their own

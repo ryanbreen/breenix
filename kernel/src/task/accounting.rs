@@ -154,19 +154,58 @@ pub fn load_line(
     }
     writeln!(out, "{running}/{total} {last}")
 }
-/// proc_stat(5), USER_HZ=100 as in times(2). The last six classes aren't accounted separately.
-pub fn cpu_line(
-    out: &mut impl Write,
-    label: impl fmt::Display,
-    ns: [u64; 3],
-    idle_ms: u64,
-) -> fmt::Result {
-    let [user, nice, system] = ns.map(|n| n / 10_000_000);
-    writeln!(
-        out,
-        "{label} {user} {nice} {system} {} 0 0 0 0 0 0",
-        idle_ms / 10
-    )
+// proc_stat(5), USER_HZ = 100 as in times(2).
+const TICK_NS: u64 = 10_000_000;
+/// The columns of a processor in /proc/stat that are measured, in ticks:
+/// user, nice, system, idle, and steal.
+pub type CpuTicks = [u64; 5];
+
+/// proc_stat(5). The other five classes aren't accounted separately.
+pub fn cpu_line(out: &mut impl Write, label: impl fmt::Display, ticks: CpuTicks) -> fmt::Result {
+    let [user, nice, system, idle, steal] = ticks;
+    writeln!(out, "{label} {user} {nice} {system} {idle} 0 0 0 {steal} 0 0")
+}
+
+/// What /proc/stat last said of a processor. Its clock (`cpu_time`) runs on
+/// while the host of a virtual machine holds the processor back, so that time
+/// is in the first four columns too. Each reading takes what was stolen since
+/// the last one out of the time that they gained since then: first from the
+/// three busy ones, in proportion, because the host counts only the time in
+/// which the processor had work. No column ever falls, and their sum stays
+/// the time that has passed.
+pub struct CpuReport {
+    seen: [u64; 4],
+    stolen: u64,
+    ticks: CpuTicks,
+}
+impl CpuReport {
+    pub const fn new() -> Self {
+        Self { seen: [0; 4], stolen: 0, ticks: [0; 5] }
+    }
+
+    /// `ns` is the processor's clock, and `stolen_ns` what the host stole, both
+    /// since the start.
+    pub fn read(&mut self, ns: [u64; 4], stolen_ns: u64) -> CpuTicks {
+        let now = ns.map(|n| n / TICK_NS);
+        let mut gained: [u64; 4] = core::array::from_fn(|i| now[i].saturating_sub(self.seen[i]));
+        self.seen = now;
+        let due = (stolen_ns / TICK_NS).saturating_sub(self.stolen);
+        let busy: u64 = gained[..3].iter().sum();
+        let from_busy = due.min(busy);
+        let share = |n: u64| (from_busy * n).checked_div(busy).unwrap_or(0);
+        let shares = [share(gained[0]), share(gained[1]), share(gained[2]), (due - from_busy).min(gained[3])];
+        // What the division left over, less than a tick for each column.
+        let mut rest = from_busy - shares[..3].iter().sum::<u64>();
+        for (i, share) in shares.into_iter().enumerate() {
+            let more = if i < 3 { rest.min(gained[i] - share) } else { 0 };
+            rest -= more;
+            gained[i] -= share + more;
+            self.stolen += share + more;
+            self.ticks[i] += gained[i];
+        }
+        self.ticks[4] = self.stolen;
+        self.ticks
+    }
 }
 /// proc_uptime(5)
 pub fn uptime(out: &mut impl Write, secs: u64, nanos: u64, idle_ms: u64) -> fmt::Result {

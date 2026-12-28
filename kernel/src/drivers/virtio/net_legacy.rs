@@ -131,7 +131,8 @@ pub fn init() -> Result<(), &'static str> {
     let mut tx_free = Vec::new();
     tx_free.try_reserve_exact(TX_BUFFERS).map_err(|_| "VirtIO net TX free list")?;
 
-    let (mut transport, features, interrupt) = Transport::open(&pci, VIRTIO_NET_F_MAC, message_interrupt)?;
+    let (mut transport, features, interrupt) =
+        Transport::open(&pci, VIRTIO_NET_F_MAC, message_interrupt, "virtio-net")?;
     if features & VIRTIO_NET_F_MAC == 0 {
         transport.reset();
         return Err("VirtIO net: device has no MAC address");

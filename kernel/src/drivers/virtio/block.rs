@@ -816,7 +816,8 @@ impl VirtioBlockDevice {
     pub fn new(pci_dev: &PciDevice) -> Result<Self, &'static str> {
         let requested = blk_config::SIZE_MAX | blk_config::SEG_MAX | blk_config::BLK_SIZE
             | blk_config::TOPOLOGY | u64::from(features::RO | features::FLUSH);
-        let (mut device, offered, interrupt) = Transport::open(pci_dev, requested, message_interrupt)?;
+        let (mut device, offered, interrupt) =
+            Transport::open(pci_dev, requested, message_interrupt, "virtio-blk")?;
         if device.config_bytes() < blk_config::required_config_bytes(offered) {
             return Err("Incomplete VirtIO block configuration");
         }
