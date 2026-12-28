@@ -594,6 +594,27 @@ fn dots_of_a_removed_directory(tree: Tree) {
     }
     assert_eq!(caller.chdir(b"..").map(drop), Err(ENOENT as u64), "getcwd(3) after a chdir(2) that did its work");
     assert_eq!((found(b"."), found(b"..")), (Ok(a), Ok(root)));
+    // rename(2) removes the empty directory that another one replaces.
+    let [p, q, r] = [&b"p"[..], b"q", b"r"].map(|name| directory(tree.fs.as_ref(), root, name));
+    let d = directory(tree.fs.as_ref(), p, b"d");
+    let replace = |from: &[u8]| {
+        let _top = caller.walk(b"/").unwrap();
+        tree.fs.rename(root, from, root, b"p", crate::vfs::RenameMode::Replace, &|_, _, _, _| Ok(())).unwrap();
+    };
+    caller.chdir(b"/p/d").unwrap();
+    rmdir(&caller, b"/p/d");
+    replace(b"q");
+    for (path, ino) in [(&b"."[..], d), (b"..", p), (b"../..", root), (b"../../p", q)] {
+        assert_eq!(found(path), Ok(ino), "{path:?}");
+    }
+    assert_eq!(found(b"../d"), Err(ENOENT as u64));
+    // tmpfs refuses it for a directory that someone holds, unlike Linux.
+    if tree.fs.kind() == Ok("breenfs") {
+        caller.chdir(b"/p").unwrap();
+        replace(b"r");
+        assert_eq!((found(b"."), found(b".."), found(b"../p")), (Ok(q), Ok(root), Ok(r)));
+        assert_eq!(tree.fs.getattr(q).unwrap().nlink, 0);
+    }
 }
 
 // mount(2): ENOENT for a target that is not there, also in /proc, and EBUSY for
