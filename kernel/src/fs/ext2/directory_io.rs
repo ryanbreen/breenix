@@ -159,14 +159,21 @@ impl Ext2Fs {
     /// this driver does not keep one, and an index that misses a name, or
     /// whose root an entry took the place of, is damage to whoever reads it.
     /// A complete change of its own, on the disk before any that needs it: the
-    /// records say everything that the index did. `inode` is the caller's copy.
+    /// records say everything that the index did. A disk with a write cache may
+    /// keep a later write and lose this one, so it is flushed. If that fails, the
+    /// flag goes back, for the next change to try again. `inode` is the caller's copy.
     pub(super) fn drop_index(&mut self, ino: u32, inode: &mut Ext2Inode) -> Result<(), &'static str> {
         if inode.i_flags & EXT2_INDEX_FL == 0 {
             return Ok(());
         }
         let mut plain = *inode;
         plain.i_flags &= !EXT2_INDEX_FL;
-        self.write_inode(ino, &plain)?;
+        if let Err(error) = self.write_inode(ino, &plain).and_then(|()| self.sync()) {
+            if self.write_inode(ino, inode).is_err() {
+                self.fail_writes();
+            }
+            return Err(error);
+        }
         *inode = plain;
         Ok(())
     }

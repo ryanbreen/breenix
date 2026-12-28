@@ -5,13 +5,16 @@ use crate::block::{BlockDevice, BlockError};
 use crate::ext2::{dir::raw_entries, Access, Ext2BlockGroupDesc, Ext2Fs, Ext2Superblock, EXT2_INDEX_FL};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Arc, Mutex};
+use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex};
 
-/// The disk's bytes, and each write that reached it.
-#[derive(Clone)]
+/// The disk's bytes, each write that reached it, and how many had when each
+/// flush did.
+#[derive(Clone, Default)]
 struct Disk {
     bytes: Arc<Mutex<Vec<u8>>>,
     writes: Arc<Mutex<Vec<(usize, Vec<u8>)>>>,
+    flushes: Arc<Mutex<Vec<usize>>>,
+    flush_fails: Arc<AtomicBool>,
 }
 
 impl BlockDevice for Disk {
@@ -28,11 +31,17 @@ impl BlockDevice for Disk {
     }
     fn block_size(&self) -> usize { 512 }
     fn num_blocks(&self) -> u64 { self.bytes.lock().unwrap().len() as u64 / 512 }
-    fn flush(&self) -> Result<(), BlockError> { Ok(()) }
+    fn flush(&self) -> Result<(), BlockError> {
+        if self.flush_fails.load(Ordering::Relaxed) {
+            return Err(BlockError::IoError);
+        }
+        self.flushes.lock().unwrap().push(self.writes.lock().unwrap().len());
+        Ok(())
+    }
 }
 
 fn mount(image: &[u8]) -> (Ext2Fs, Disk) {
-    let disk = Disk { bytes: Arc::new(Mutex::new(image.to_vec())), writes: Arc::default() };
+    let disk = Disk { bytes: Arc::new(Mutex::new(image.to_vec())), ..Disk::default() };
     let superblock = Ext2Superblock::read_from(&disk).unwrap();
     let groups = Ext2BlockGroupDesc::read_table(&disk, &superblock).unwrap();
     (Ext2Fs::host_new(Box::new(disk.clone()), superblock, groups), disk)
@@ -126,10 +135,8 @@ fn rename(fs: &mut Ext2Fs, from: &str, old: &str, to: &str, new: &str) {
     fs.rename(&from, old, &to, new, false).unwrap();
 }
 
-#[test]
-fn a_change_to_an_indexed_directory_takes_its_index_away_first() {
-    crate::time::UNIX_TIME.set(1_798_000_000);
-    let folder = folder("indexed");
+/// An image whose directories `/a`, `/b`, and `/b/below` have an index.
+fn indexed_image(folder: &Path) -> Vec<u8> {
     let (tree, image) = (folder.join("tree"), folder.join("image"));
     for dir in ["a", "b", "b/below"] {
         std::fs::create_dir_all(tree.join(dir)).unwrap();
@@ -144,7 +151,14 @@ fn a_change_to_an_indexed_directory_takes_its_index_away_first() {
     assert_eq!(status, 0, "{said}");
     // -D gives each directory of more than a few blocks an index.
     e2fsprogs("e2fsck", &["-fyD", path]);
-    let made = std::fs::read(&image).unwrap();
+    std::fs::read(&image).unwrap()
+}
+
+#[test]
+fn a_change_to_an_indexed_directory_takes_its_index_away_first() {
+    crate::time::UNIX_TIME.set(1_798_000_000);
+    let folder = folder("indexed");
+    let (made, image) = (indexed_image(&folder), folder.join("image"));
 
     for (name, change, changed, kept) in CHANGES {
         let (mut fs, disk) = mount(&made);
@@ -158,15 +172,26 @@ fn a_change_to_an_indexed_directory_takes_its_index_away_first() {
         // Cut after each write, but never inside a block, of two sectors. A
         // check may find counts too high and space that nothing uses, but no
         // directory it cannot read.
-        let writes = disk.writes.lock().unwrap();
+        let (writes, flushes) = (disk.writes.lock().unwrap(), disk.flushes.lock().unwrap());
         let mut bytes = made.clone();
+        let mut flushed = made.clone();
         for (done, (at, sector)) in writes.iter().enumerate().take(80) {
+            if flushes.contains(&done) {
+                flushed.clone_from(&bytes);
+            }
             bytes[*at..at + 512].copy_from_slice(sector);
             if at % 1024 == 0 && writes.get(done + 1).is_some_and(|(next, _)| *next == at + 512) {
                 continue;
             }
             let (_, said) = check(&image, &bytes);
             assert!(sound(&said), "{name}, cut after write {done}: {said}");
+            // A disk with a write cache may keep this block alone of all since
+            // the last flush. No index may be found that is not one.
+            let block = at / 1024 * 1024..at / 1024 * 1024 + 1024;
+            let mut alone = flushed.clone();
+            alone[block.clone()].copy_from_slice(&bytes[block]);
+            let (_, said) = check(&image, &alone);
+            assert!(!said.contains("HTREE"), "{name}, write {done} without those before it: {said}");
         }
     }
 
@@ -180,6 +205,27 @@ fn a_change_to_an_indexed_directory_takes_its_index_away_first() {
     drop(fs);
     let (fs, _) = mount(&disk.bytes.lock().unwrap());
     assert_eq!(names(&fs, "/a"), after);
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+/// The next change must not take a flag that never reached the disk for gone.
+#[test]
+fn an_index_stays_until_its_end_is_flushed() {
+    crate::time::UNIX_TIME.set(1_798_000_000);
+    let folder = folder("unflushed");
+    let (made, image) = (indexed_image(&folder), folder.join("image"));
+    let (mut fs, disk) = mount(&made);
+    let dir = fs.resolve_path("/a").unwrap();
+    disk.flush_fails.store(true, Ordering::Relaxed);
+    fs.create_node(dir, "new", 0o100644, 0, 0, 0).unwrap_err();
+    assert!(indexed(&fs, "/a") && !names(&fs, "/a").contains(&b"new".to_vec()));
+    let (status, said) = check(&image, &disk.bytes.lock().unwrap());
+    assert_eq!(status, 0, "{said}");
+    disk.flush_fails.store(false, Ordering::Relaxed);
+    fs.create_node(dir, "new", 0o100644, 0, 0, 0).unwrap();
+    assert!(!indexed(&fs, "/a") && !disk.flushes.lock().unwrap().is_empty());
+    let (status, said) = check(&image, &disk.bytes.lock().unwrap());
+    assert_eq!(status, 0, "{said}");
     std::fs::remove_dir_all(folder).unwrap();
 }
 
