@@ -43,6 +43,7 @@ pub mod key {
     pub const LEFT_ALT: u16 = 56;
     pub const F1: u16 = 59;
     pub const F10: u16 = 68;
+    pub const NUM_LOCK: u16 = 69;
     pub const F11: u16 = 87;
     pub const F12: u16 = 88;
     pub const RIGHT_CTRL: u16 = 97;

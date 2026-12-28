@@ -25,7 +25,7 @@ fn pointer_events_and_clicks_decode() {
     let mut raw = WindowEvent::new(event_kind::POINTER_ENTER);
     raw.serial = 42; raw.time_ns = 99; raw.x = -7; raw.y = 31; raw.clicks = 2; raw.modifiers = 1;
     assert_eq!(Delivered::from_raw(&raw), Delivered { serial: 42, time_ns: 99, clicks: 2,
-        modifiers: breengel::Modifiers { shift: true, ..Default::default() }, event: Event::PointerEnter { x: -7, y: 31 } });
+        modifiers: breengel::Modifiers { shift: true, ..Default::default() }, num_lock: false, event: Event::PointerEnter { x: -7, y: 31 } });
     raw.kind = event_kind::POINTER_LEAVE;
     assert_eq!(Event::from_raw(&raw), Event::PointerLeave { x: -7, y: 31 });
     raw.kind = event_kind::POINTER_CANCEL;

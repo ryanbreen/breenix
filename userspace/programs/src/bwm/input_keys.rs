@@ -2,6 +2,21 @@
 use super::session::{self, Input};
 use libbreenix::input::{self, kind, Capability, Event};
 use libbreenix::window::abi;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+
+/// Num Lock. It is on from the start: a Mac's keyboard has digits on its number pad and nothing else.
+static NUM_LOCK: AtomicBool = AtomicBool::new(true);
+
+/// Follow the Num Lock key, whoever has the keyboard.
+pub(super) fn follow_num_lock(event: &Event) {
+    if (event.kind, event.code, event.value) == (kind::KEY, input::key::NUM_LOCK, 1) { NUM_LOCK.fetch_xor(true, Relaxed); }
+}
+
+/// Whether a key of the number pad moves in place of typing. With Shift it does that under Num Lock too,
+/// as in X11, so that a selection can grow.
+fn moves(code: u16, mods: u32) -> bool {
+    matches!(code, 71..=73 | 75..=77 | 79..=83) && (!NUM_LOCK.load(Relaxed) || mods & input::modifier::SHIFT != 0)
+}
 
 /// US key text uses the physical key code; modifiers remain independent bits.
 fn key_text(code: u16, mods: u32) -> Option<u8> {
@@ -38,12 +53,22 @@ fn key_text(code: u16, mods: u32) -> Option<u8> {
         52 => Some(if shift { b'>' } else { b'.' }),
         53 => Some(if shift { b'?' } else { b'/' }),
         57 => Some(b' '),
+        // The number pad types the same with every modifier.
+        55 => Some(b'*'),
+        71..=83 => Some(b"789-456+1230."[(code - 71) as usize]),
+        96 => Some(b'\r'),
+        98 => Some(b'/'),
+        117 => Some(b'='),
+        121 => Some(b','),
         _ => None,
     }
 }
 
-pub(super) fn chord_key(code: u16) -> u8 {
+/// The key as a shortcut names it, or 0 if it has no such name. A key of the number pad that moves is
+/// an arrow or the like, and not its digit.
+pub(super) fn chord_key(code: u16, mods: u32) -> u8 {
     match code {
+        _ if moves(code, mods) => 0,
         input::key::ENTER => b'\r',
         input::key::TAB => b'\t',
         input::key::ESC => 27,
@@ -66,7 +91,7 @@ pub(super) fn events(source: Event, payload: &[u8]) -> Vec<abi::WindowEvent> {
             modifiers: source.flags,
         })),
         kind::KEY => {
-            let text = key_text(source.code, source.flags);
+            let text = key_text(source.code, source.flags).filter(|_| !moves(source.code, source.flags));
             events.push(session::event(Input::Key {
                 keycode: source.code as u32,
                 modifiers: source.flags,
@@ -109,6 +134,7 @@ pub(super) fn events(source: Event, payload: &[u8]) -> Vec<abi::WindowEvent> {
         };
         event.time_ns = source.time_ns;
         event.modifiers = source.flags;
+        if source.kind == kind::KEY && NUM_LOCK.load(Relaxed) { event.flags |= abi::EVENT_NUM_LOCK; }
     }
     events
 }

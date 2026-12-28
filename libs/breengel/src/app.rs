@@ -445,11 +445,11 @@ impl<'a, A: App> Runner<'a, A> {
             Event::Scroll { delta_x, delta_y } if (*delta_x, *delta_y) != (0, 0) => {
                 self.send(&UiEvent::Wheel { dx: *delta_x, dy: *delta_y })
             }
-            event @ Event::KeyPress { text, repeat, .. } => {
+            Event::KeyPress { text, repeat, .. } => {
                 if !repeat {
                     self.typed = source_order(serial).map(|(source, _)| (source, text.clone()));
                 }
-                event.key_input().map_or(Handled::NoChange, |key| self.key(&key))
+                delivered.key_input().map_or(Handled::NoChange, |key| self.key(&key))
             }
             // The compositor sends a key's text with the key and again on its own; text no key
             // press brought (an input method's, say) comes only on its own.

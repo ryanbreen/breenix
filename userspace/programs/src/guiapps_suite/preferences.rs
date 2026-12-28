@@ -627,7 +627,7 @@ fn restore(path: &str, data: &Option<Vec<u8>>) {
 struct NetworkBack {
     boot: Boot,
     interfaces: Option<Vec<u8>>,
-    resolv: Option<Vec<u8>>,
+    resolv: Found,
     hostname_file: Option<Vec<u8>>,
     hostname: String,
     changed: bool,
@@ -638,7 +638,7 @@ impl NetworkBack {
         Ok(NetworkBack {
             boot: Boot::read()?,
             interfaces: read_optional(INTERFACES)?,
-            resolv: read_optional(RESOLV_CONF)?,
+            resolv: Found::read(RESOLV_CONF)?,
             hostname_file: read_optional(HOSTNAME_FILE)?,
             hostname: current_hostname()?,
             changed: false,
@@ -662,7 +662,7 @@ impl Drop for NetworkBack {
             let _ = self.reconfigure();
         }
         restore(INTERFACES, &self.interfaces);
-        restore(RESOLV_CONF, &self.resolv);
+        self.resolv.put_back(RESOLV_CONF);
         restore(HOSTNAME_FILE, &self.hostname_file);
         let _ = tool("/bin/hostname", &[&self.hostname]);
     }
@@ -967,36 +967,36 @@ fn as_root(op: &str, fields: &[&[u8]]) -> Result<(), String> {
     Ok(())
 }
 
-/// /etc/localtime as a case found it.
-enum Localtime {
+/// A file that can be a symbolic link, such as /etc/localtime, as a case found it.
+enum Found {
     Absent,
     Link(std::path::PathBuf),
     File(Vec<u8>),
 }
 
-impl Localtime {
-    fn read() -> Result<Localtime, String> {
-        match std::fs::symlink_metadata(LOCALTIME) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Localtime::Absent),
-            Err(e) => Err(format!("{LOCALTIME}: {e}")),
-            Ok(m) if m.file_type().is_symlink() => std::fs::read_link(LOCALTIME).map(Localtime::Link).map_err(|e| format!("{LOCALTIME}: {e}")),
-            Ok(_) => std::fs::read(LOCALTIME).map(Localtime::File).map_err(|e| format!("{LOCALTIME}: {e}")),
+impl Found {
+    fn read(path: &str) -> Result<Found, String> {
+        match std::fs::symlink_metadata(path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Found::Absent),
+            Err(e) => Err(format!("{path}: {e}")),
+            Ok(m) if m.file_type().is_symlink() => std::fs::read_link(path).map(Found::Link).map_err(|e| format!("{path}: {e}")),
+            Ok(_) => std::fs::read(path).map(Found::File).map_err(|e| format!("{path}: {e}")),
         }
     }
-    fn same(&self, other: &Localtime) -> bool {
+    fn same(&self, other: &Found) -> bool {
         match (self, other) {
-            (Localtime::Absent, Localtime::Absent) => true,
-            (Localtime::Link(a), Localtime::Link(b)) => a == b,
-            (Localtime::File(a), Localtime::File(b)) => a == b,
+            (Found::Absent, Found::Absent) => true,
+            (Found::Link(a), Found::Link(b)) => a == b,
+            (Found::File(a), Found::File(b)) => a == b,
             _ => false,
         }
     }
-    fn put_back(&self) {
-        let _ = std::fs::remove_file(LOCALTIME);
+    fn put_back(&self, path: &str) {
+        let _ = std::fs::remove_file(path);
         let _ = match self {
-            Localtime::Absent => Ok(()),
-            Localtime::Link(target) => std::os::unix::fs::symlink(target, LOCALTIME),
-            Localtime::File(data) => std::fs::write(LOCALTIME, data),
+            Found::Absent => Ok(()),
+            Found::Link(target) => std::os::unix::fs::symlink(target, path),
+            Found::File(data) => std::fs::write(path, data),
         };
     }
 }
@@ -1006,7 +1006,7 @@ impl Localtime {
 /// from the realtime read at the start by the monotonic time since, the
 /// zone, and the fixture zone files removed.
 struct TimeBack {
-    localtime: Localtime,
+    localtime: Found,
     desktop_zone: Option<Vec<u8>>,
     desktop_settings: Option<Vec<u8>>,
     flag: Option<Vec<u8>>,
@@ -1022,7 +1022,7 @@ struct TimeBack {
 impl TimeBack {
     fn save() -> Result<TimeBack, String> {
         Ok(TimeBack {
-            localtime: Localtime::read()?,
+            localtime: Found::read(LOCALTIME)?,
             desktop_zone: read_optional(DESKTOP_ZONE)?,
             desktop_settings: read_optional(DESKTOP_SETTINGS)?,
             flag: read_optional(crate::network_time::FLAG)?,
@@ -1068,7 +1068,7 @@ impl Drop for TimeBack {
         if self.network_changed {
             let _ = self.put_network_back();
         }
-        self.localtime.put_back();
+        self.localtime.put_back(LOCALTIME);
         restore(DESKTOP_ZONE, &self.desktop_zone);
         restore(DESKTOP_SETTINGS, &self.desktop_settings);
         for path in self.zone_files.iter().rev() {
@@ -1220,7 +1220,7 @@ pub fn datetime_zone() -> CaseResult {
     std::os::unix::fs::symlink("/etc/shadow", &outside).map_err(|e| format!("{outside}: {e}"))?;
     let text = format!("{test_dir}/Text");
     std::fs::write(&text, "not a zone\n").map_err(|e| format!("{text}: {e}"))?;
-    let before = Localtime::read()?;
+    let before = Found::read(LOCALTIME)?;
     for (name, why) in [
         ("Test/Missing", "no such time zone: Test/Missing"),
         ("Test/Outside", "no such time zone: Test/Outside"),
@@ -1231,7 +1231,7 @@ pub fn datetime_zone() -> CaseResult {
             return Err(format!("zone {name} as root: exit {code}: {line}").into());
         }
     }
-    if !Localtime::read()?.same(&before) {
+    if !Found::read(LOCALTIME)?.same(&before) {
         return Err(format!("a refused zone changed {LOCALTIME}").into());
     }
     let lines = helper_lines(offset)?;
@@ -1362,7 +1362,7 @@ pub fn datetime_refused() -> CaseResult {
     t.finish()?;
     // The helper refuses on its own before it checks a password or changes
     // anything, and refuses values outside its rules before anything else.
-    let files = (Localtime::read()?, read_optional(crate::network_time::FLAG)?, read_optional(SNTP_SERVERS)?);
+    let files = (Found::read(LOCALTIME)?, read_optional(crate::network_time::FLAG)?, read_optional(SNTP_SERVERS)?);
     let service = ntp_service()?.map(|(state, pid, _)| (state, pid));
     let offset = auth_log_len();
     let refused = "bprefs-helper: only administrators can change the date and time";
@@ -1387,7 +1387,7 @@ pub fn datetime_refused() -> CaseResult {
             return Err(format!("{op} {fields:?} as root: exit {code}: {line}").into());
         }
     }
-    let after = (Localtime::read()?, read_optional(crate::network_time::FLAG)?, read_optional(SNTP_SERVERS)?);
+    let after = (Found::read(LOCALTIME)?, read_optional(crate::network_time::FLAG)?, read_optional(SNTP_SERVERS)?);
     if !after.0.same(&files.0) || after.1 != files.1 || after.2 != files.2 || ntp_service()?.map(|(state, pid, _)| (state, pid)) != service {
         return Err("a refused request changed the date and time settings".into());
     }

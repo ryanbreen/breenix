@@ -48,7 +48,7 @@ fn a_menu_that_opens_or_closes_under_a_still_pointer_changes_its_shape() {
     let mut runner = Runner::new(&mut app, (800, 600), 2, 1);
     runner.layout();
     let mut after = |event| {
-        runner.deliver(&Delivered { serial: 1, time_ns: 1_000_000, clicks: 0, modifiers: Default::default(), event });
+        runner.deliver(&Delivered { serial: 1, time_ns: 1_000_000, clicks: 0, modifiers: Default::default(), num_lock: false, event });
         runner.pointer_news()
     };
     let secondary = || Event::MouseButton { button: buttons::RIGHT, pressed: true, x: 100, y: 100 };

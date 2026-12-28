@@ -38,6 +38,7 @@ pub fn press(scene: &mut Widgets, code: u32, shift: bool, ctrl: bool, alt: bool,
         alt,
         logo: false,
         text,
+        pad: None,
     });
 }
 pub fn text(scene: &mut Widgets, text: &str) {

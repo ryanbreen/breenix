@@ -126,6 +126,8 @@ pub struct Delivered {
     pub clicks: u32,
     /// The keys held with a key, a pointer, or a scroll event.
     pub modifiers: Modifiers,
+    /// Whether Num Lock was on at a key's event.
+    pub num_lock: bool,
     pub event: Event,
 }
 
@@ -187,6 +189,7 @@ impl Event {
     pub fn key_input(&self) -> Option<libbui::KeyInput<'_>> {
         use libbui::Key;
         let Event::KeyPress { keycode, modifiers, text, .. } = self else { return None };
+        let pad = pad_types(*keycode).map(|types| libbui::Pad { types, num_lock: !text.is_empty() });
         let key = match *keycode {
             keys::ESC => Key::Escape,
             keys::BACKSPACE => Key::Backspace,
@@ -205,6 +208,20 @@ impl Event {
             keys::DELETE => Key::Delete,
             code @ 59..=68 => Key::F((code - 58) as u8),
             code @ 87..=88 => Key::F((code - 76) as u8),
+            // The number pad, where the compositor gave its key no text: the arrows, and what is with them.
+            code @ (71..=83) if text.is_empty() => match code {
+                71 => Key::Home,
+                72 => Key::Up,
+                73 => Key::PageUp,
+                75 => Key::Left,
+                77 => Key::Right,
+                79 => Key::End,
+                80 => Key::Down,
+                81 => Key::PageDown,
+                82 => Key::Insert,
+                83 => Key::Delete,
+                _ => Key::Char,
+            },
             // Shift, Control, Option and Command themselves.
             29 | 42 | 54 | 56 | 97 | 100 | 125 | 126 => return None,
             _ => Key::Char,
@@ -213,7 +230,7 @@ impl Event {
             Key::Char | Key::Space => text.as_str(),
             _ => "",
         };
-        Some(libbui::KeyInput { key, text, ..libbui::KeyInput::new(key) }.with_modifiers(
+        Some(libbui::KeyInput { key, text, pad, ..libbui::KeyInput::new(key) }.with_modifiers(
             modifiers.shift,
             modifiers.ctrl,
             modifiers.alt,
@@ -236,9 +253,30 @@ impl Event {
     }
 }
 
+/// What a key of the number pad has on it, `\r` for Enter.
+fn pad_types(keycode: u32) -> Option<char> {
+    Some(match keycode {
+        55 => '*',
+        71..=83 => char::from(b"789-456+1230."[keycode as usize - 71]),
+        96 => '\r',
+        98 => '/',
+        117 => '=',
+        121 => ',',
+        _ => return None,
+    })
+}
+
 impl Delivered {
+    /// `Event::key_input`, and whether Num Lock was on for a key of the number pad.
+    pub fn key_input(&self) -> Option<libbui::KeyInput<'_>> {
+        let mut input = self.event.key_input()?;
+        if let Some(pad) = &mut input.pad { pad.num_lock = self.num_lock; }
+        Some(input)
+    }
+
     pub fn from_raw(raw: &WindowEvent) -> Self {
         Delivered { serial: raw.serial, time_ns: raw.time_ns, clicks: raw.clicks,
-            modifiers: Modifiers::from_bits(raw.modifiers), event: Event::from_raw(raw) }
+            modifiers: Modifiers::from_bits(raw.modifiers),
+            num_lock: raw.flags & abi::EVENT_NUM_LOCK != 0, event: Event::from_raw(raw) }
     }
 }

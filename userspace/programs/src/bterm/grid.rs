@@ -8,8 +8,6 @@ use libgfx::{bitmap_font, shapes};
 
 use super::paint::{Look, Paint};
 use super::selection::Selection;
-#[allow(unused_imports)]
-use super::selection::newer::{Cell as _, Emulator as _};
 
 pub struct TermEmu {
     pub vt: libvt::TermEmu,
@@ -126,6 +124,7 @@ impl TermEmu {
             fb.pop_clip();
         } else {
             let (blocks, glyphs): (Vec<_>, Vec<_>) = glyphs.partition(|&at| matches!(cell(at).ch, '\u{2580}'..='\u{259f}'));
+            let (slanted, glyphs): (Vec<_>, Vec<_>) = glyphs.into_iter().partition(|&at| cell(at).italic());
             fb.batch(|fb| {
                 for &(col, row) in &blocks {
                     let ((x, y), (fg, bg)) = (corner(col, row), colors(col, row));
@@ -153,6 +152,24 @@ impl TermEmu {
                 }
                 bitmap_font::draw_text_at(fb, text.as_bytes(), x_off + col * cell_w, y_off + row * cell_h, color(fg), bitmap_height);
                 i = j;
+            }
+            // This font has no italics, so the upper part of a letter moves to the right.
+            for at in slanted {
+                let ((x, y), fg) = (corner(at.0, at.1), color(colors(at.0, at.1).0));
+                let mut top = 0;
+                for lean in (0..=(cell_h / 5).saturating_sub(1)).rev() {
+                    let bottom = if lean == 0 { cell_h } else { cell_h - 5 * (lean + 1) + 1 };
+                    fb.push_clip(libgfx::surface::Rect::new(x, y + top as i32, cell_w as i32, (bottom - top) as i32));
+                    bitmap_font::draw_char_at(fb, shown(at), x as usize + lean, y as usize, fg, bitmap_height);
+                    fb.pop_clip();
+                    top = bottom;
+                }
+            }
+            for &(col, row) in &drawn {
+                let ((x, y), (fg, _)) = (corner(col, row), colors(col, row));
+                for mark in self.vt.marks(cell((col, row))).iter().filter_map(|&mark| spacing(mark)) {
+                    bitmap_font::draw_char_at(fb, mark, x as usize, y as usize, color(fg), bitmap_height);
+                }
             }
         }
         fb.batch(|fb| {
@@ -208,6 +225,24 @@ fn block(ch: char, w: i32, h: i32) -> (Vec<(i32, i32, i32, i32)>, u32) {
         _ => (0..4).filter(|i| QUADRANTS[n as usize - 22] >> i & 1 != 0).map(|i| quadrants[i]).collect(),
     };
     (parts, 4)
+}
+
+/// The character of its own that looks like a mark, for the bitmap font, which has no marks.
+fn spacing(mark: char) -> Option<char> {
+    Some(match mark {
+        '\u{300}' => '`',
+        '\u{301}' => '\u{b4}',
+        '\u{302}' => '^',
+        '\u{304}' | '\u{305}' => '\u{af}',
+        '\u{308}' => '\u{a8}',
+        '\u{30a}' => '\u{b0}',
+        '\u{327}' => '\u{b8}',
+        '\u{331}' | '\u{332}' => '_',
+        '\u{334}' => '~',
+        '\u{335}' | '\u{336}' => '-',
+        '\u{337}' | '\u{338}' => '/',
+        _ => return None,
+    })
 }
 
 /// What the bitmap font draws for a character. It has no lines or symbols, so these get

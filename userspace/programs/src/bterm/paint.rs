@@ -1,7 +1,5 @@
 //! Visual cell history for the window's retained terminal pixels, and the colours cells take.
 use super::selection::Selection;
-#[allow(unused_imports)]
-use super::selection::newer::{Cell as _, Emulator as _};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Visual {
