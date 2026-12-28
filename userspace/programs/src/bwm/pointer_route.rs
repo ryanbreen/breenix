@@ -30,7 +30,7 @@ impl Content {
 pub(super) enum NoticeKind {
     Move,
     Button { code: u16, pressed: bool },
-    Wheel(i32),
+    Wheel { dx: i32, dy: i32 },
     Enter,
     Leave,
     Cancel,
@@ -47,7 +47,7 @@ pub(super) enum Action {
     Move,
     Stationary,
     Button { code: u16, value: i32 },
-    Wheel(i32),
+    Wheel { dx: i32, dy: i32 },
     Cancel,
 }
 /// The topmost window whose content is at `point`.
@@ -191,10 +191,10 @@ impl Router {
                     out.notices.push(target.notice(NoticeKind::Move, point));
                 }
             }
-            Action::Wheel(delta) => {
+            Action::Wheel { dx, dy } => {
                 if let Some(target) = hit {
                     out.notices
-                        .push(target.notice(NoticeKind::Wheel(delta), point));
+                        .push(target.notice(NoticeKind::Wheel { dx, dy }, point));
                 }
             }
             Action::Button { code, value } if (0x110..=0x112).contains(&code) => {

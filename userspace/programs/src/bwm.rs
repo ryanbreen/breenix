@@ -131,6 +131,8 @@ mod close;
 mod closer;
 #[path = "bwm/question.rs"]
 mod question;
+#[path = "bwm/panel.rs"]
+mod panel;
 #[path = "bwm/wake.rs"]
 mod wake;
 #[path = "bwm/shutdown.rs"]
@@ -170,7 +172,10 @@ fn main() {
     let greeter = greeter_mode();
     let session_ready = session_ready_fd();
     let paths = settings::Paths::environment();
-    let loaded = settings::Settings::load(&paths.bwm).unwrap_or_else(|e| { eprintln!("[bwm] config: {e}"); process::exit(1); });
+    let loaded = settings::Settings::load(&paths.bwm);
+    report_settings(&paths.bwm, &loaded);
+    // A suite writes its session's file itself, so a bad line there is the suite's fault.
+    if std::env::var_os("BREENIX_CONFIG_ROOT").is_some() && !loaded.warnings.is_empty() { process::exit(1); }
     if greeter {
         look::select(&look::Look::LOGIN);
     } else if let Some(name) = &loaded.look {
@@ -537,7 +542,7 @@ fn main() {
                 closing: closer.deadline().into_iter().chain(drags.deadline()).min(),
                 clipboard: clipboard.as_ref().and_then(|c| c.deadline()).into_iter().chain(display_server.as_ref().and_then(|s| s.deadline())).min(),
                 repeat: timing.deadline(),
-                launch: children.deadline(),
+                launch: launch::error_deadline(),
                 check_after_ms: if resizing.is_none() && dragging.is_none() && !drags.active() {
                     windows.iter().filter(|w| (validation.pending(w.window_id)
                         || validation.prompt_ready(w.window_id, gpu.sampled_commit(w.window_id)))
@@ -623,7 +628,6 @@ fn main() {
         }
         clock.begin_epoch();
         launch::reap(&mut children);
-        launch::poll_errors(&mut children);
         let input_ready = poll_fds[0].revents & io::poll_events::POLLIN as i16 != 0;
         let scene_changed = poll_fds[1].revents & io::poll_events::POLLIN as i16 != 0;
         if scene_changed {
@@ -631,30 +635,29 @@ fn main() {
         }
 
         if RELOAD_DISPLAY.swap(false, std::sync::atomic::Ordering::Relaxed) {
-            match settings::Settings::load(&paths.bwm) {
-                Ok(settings) => if let Some(index) = configured_display(&settings) {
-                    match switch_display(index, &mut gpu, &mut windows,
-                        &stack, &clock_text, &mut ui_font) {
-                        Ok(()) => {
-                            screen_w = ui().mode.width;
-                            screen_h = ui().mode.height;
-                            mouse_x = mouse_x.clamp(0, screen_w.saturating_sub(1) as i32);
-                            mouse_y = mouse_y.clamp(0, screen_h.saturating_sub(1) as i32);
-                            dragging = None;
-                            resizing = None;
-                            pressing = None;
-                            chrome_device = None;
-                            active_cursor_shape = cursor_shape::ARROW;
-                            validation.invalidate_scene();
-                            pacing = pace::Pacer::default();
-                        }
-                        Err(error) => eprintln!("[bwm] display: {error}"),
+            let settings = settings::Settings::load(&paths.bwm);
+            report_settings(&paths.bwm, &settings);
+            if let Some(index) = configured_display(&settings) {
+                match switch_display(index, &mut gpu, &mut windows,
+                    &stack, &clock_text, &mut ui_font) {
+                    Ok(()) => {
+                        screen_w = ui().mode.width;
+                        screen_h = ui().mode.height;
+                        mouse_x = mouse_x.clamp(0, screen_w.saturating_sub(1) as i32);
+                        mouse_y = mouse_y.clamp(0, screen_h.saturating_sub(1) as i32);
+                        dragging = None;
+                        resizing = None;
+                        pressing = None;
+                        chrome_device = None;
+                        active_cursor_shape = cursor_shape::ARROW;
+                        validation.invalidate_scene();
+                        pacing = pace::Pacer::default();
                     }
-                    // Refusal also re-presents the retained targets and layout.
-                    gpu.repaint_all();
-                    full_redraw = true;
-                },
-                Err(error) => eprintln!("[bwm] display: {error}"),
+                    Err(error) => eprintln!("[bwm] display: {error}"),
+                }
+                // Refusal also re-presents the retained targets and layout.
+                gpu.repaint_all();
+                full_redraw = true;
             }
         }
 
@@ -665,7 +668,7 @@ fn main() {
             let first_new_order = next_creation_order;
             let changed = discover_windows(&mut windows, screen_w, screen_h, &mut next_creation_order, &mut win_defaults);
             if changed {
-                if let Some(id) = closer.place(&mut windows) {
+                for id in [closer.place(&mut windows), launch::place_error(&mut windows)].into_iter().flatten() {
                     let transition = stack.add(id, true);
                     publish_transition(&windows, &stack, transition);
                 }
@@ -787,7 +790,8 @@ fn main() {
                 use libbreenix::input::{axis, syn};
                 let action = match (event.kind, event.code) {
                     (kind::KEY, _) => Action::Button { code: event.code, value: event.value },
-                    (kind::REL, axis::WHEEL) => Action::Wheel(event.value),
+                    (kind::REL, axis::WHEEL) => Action::Wheel { dx: 0, dy: event.value },
+                    (kind::REL, axis::HWHEEL) => Action::Wheel { dx: event.value, dy: 0 },
                     (kind::SYN, syn::DROPPED) => Action::Cancel,
                     _ => pointer_route::motion_action((mouse_x, mouse_y), (new_mx, new_my)),
                 };
@@ -982,6 +986,7 @@ fn main() {
         }
 
         closer.service(&windows);
+        launch::service_error();
 
         // The windows under a still pointer can change, and a drag may have just begun.
         drags.aim(&windows, &stack, (mouse_x, mouse_y), stream.modifiers.into(), screen_h);
@@ -1121,7 +1126,7 @@ fn main() {
                             print!("[bwm] display back: composing again\n");
                         }
                         drawn_pointer = cursor_pointer(pointer);
-                        launch::acknowledge(&mut children, gpu.last_serial);
+                        launch::acknowledge(&mut children, &windows, gpu.last_serial);
                         clock.presented(gpu.last_serial);
                         working_scene = validation.presented(working_scene);
                     }
@@ -1192,9 +1197,13 @@ fn main() {
 }
 
 
+/// Name the settings that were passed over in the log.
+fn report_settings(path: &std::path::Path, settings: &settings::Settings) {
+    for warning in &settings.warnings { eprintln!("[bwm] {}: {warning}", path.display()); }
+}
+
 /// Without a selection, keep the monitor-derived kernel default.
 fn configured_display(settings: &settings::Settings) -> Option<u32> {
-    for warning in &settings.warnings { eprintln!("[bwm] display: {warning}"); }
     if settings.display_mode.is_none() && settings.display_scale.is_none() { return None; }
     let (result, modes) = libbreenix::gpu::modes();
     if result != 0 {
@@ -1407,7 +1416,7 @@ fn send_pointer_notices(notices: Vec<pointer_route::Notice>) {
         let input = match notice.kind {
             NoticeKind::Move => Input::Move { x, y },
             NoticeKind::Button { code, pressed } => Input::Button { button: (code - 0x110 + 1) as u32, pressed, x, y, clicks: 1 },
-            NoticeKind::Wheel(delta_y) => Input::Scroll { x, y, delta_y },
+            NoticeKind::Wheel { dx, dy } => Input::Scroll { x, y, delta_x: dx, delta_y: dy },
             NoticeKind::Enter => Input::Enter { x, y },
             NoticeKind::Leave => Input::Leave { x, y },
             NoticeKind::Cancel => Input::Cancel { x, y },

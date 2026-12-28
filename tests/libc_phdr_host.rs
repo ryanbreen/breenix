@@ -26,6 +26,29 @@ mod pthread {
 
     thread_local! {
         pub(super) static TLS: Cell<*mut c_void> = const { Cell::new(null_mut()) };
+        static VALUE: Cell<*mut u8> = const { Cell::new(null_mut()) };
+    }
+
+    // One key, 3, whose value is a thread's own.
+    pub(crate) unsafe fn pthread_key_create(key: *mut u32, _: Option<unsafe extern "C" fn(*mut u8)>) -> i32 {
+        // SAFETY: the caller gives a place for the key.
+        unsafe { key.write(3) };
+        0
+    }
+
+    pub(crate) unsafe fn pthread_key_delete(_: u32) -> i32 {
+        0
+    }
+
+    pub(crate) unsafe fn pthread_setspecific(key: u32, value: *mut u8) -> i32 {
+        assert_eq!(key, 3);
+        VALUE.set(value);
+        0
+    }
+
+    pub(crate) unsafe fn pthread_getspecific(key: u32) -> *mut u8 {
+        assert_eq!(key, 3);
+        VALUE.get()
     }
 
     pub(crate) fn static_tls_data() -> *mut c_void {
@@ -34,7 +57,7 @@ mod pthread {
 }
 
 mod libc_host {
-    use super::link::{dl_iterate_phdr, DlPhdrInfo};
+    use super::link::{dl_iterate_phdr, dlclose, dlerror, dlopen, dlsym, DlPhdrInfo};
     use std::ffi::{c_void, CStr};
     use std::ptr;
 
@@ -115,5 +138,26 @@ mod libc_host {
         assert_eq!(no_tls.dlpi_tls_modid, 0);
         assert!(no_tls.dlpi_tls_data.is_null());
         assert_eq!(run(&[], ptr::null_mut(), 7).count, 0);
+    }
+
+    /// A static program can open nothing. Each call says so once through
+    /// dlerror, which then answers a null pointer (POSIX.1-2024 dlerror()).
+    #[test]
+    fn a_static_program_opens_no_object_and_says_why() {
+        let message = || {
+            let text = dlerror();
+            // SAFETY: dlerror returns null or a static C string.
+            (!text.is_null()).then(|| unsafe { CStr::from_ptr(text) }.to_str().unwrap().to_owned())
+        };
+        assert_eq!(message(), None);
+        assert!(dlopen(ptr::null(), 2).is_null());
+        assert!(message().is_some_and(|text| text.contains("statically linked")));
+        assert_eq!(message(), None);
+        assert!(dlsym(ptr::null_mut(), c"main".as_ptr()).is_null());
+        assert!(message().is_some());
+        assert_ne!(dlclose(ptr::null_mut()), 0);
+        // A failure is its own thread's to report.
+        std::thread::spawn(|| assert!(dlerror().is_null())).join().unwrap();
+        assert!(message().is_some());
     }
 }

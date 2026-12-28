@@ -92,7 +92,6 @@ pub struct Look {
     pub button_minimized: Pill,
 
     pub wallpaper: Wallpaper,
-    pub error: ErrorPanel,
     /// The pointer's fill and its outline. Every look keeps them white on black, legible on
     /// any wallpaper and window.
     pub pointer: [Rgb; 2],
@@ -137,17 +136,6 @@ pub struct Wallpaper {
     /// The grid's step, and what its lines add.
     pub grid: usize,
     pub line: Rgb,
-}
-
-/// The window that reports a program bwm could not start.
-pub struct ErrorPanel {
-    /// Its content's size, the space left of and above its text, and the path's row, in pixels.
-    pub size: [u32; 2],
-    pub inset: i32,
-    pub path_top: i32,
-    pub back: Rgb,
-    pub reason: Rgb,
-    pub path: Rgb,
 }
 
 impl Look {
@@ -210,7 +198,6 @@ impl Look {
         button_minimized: Pill { fill: None, text: [118, 123, 138], underline: false },
         wallpaper: Wallpaper { top: [12, 16, 38], ramp: [12, 20, 6], grid: 64, line: [6, 8, 12] },
         pointer: [[255, 255, 255], [0, 0, 0]],
-        error: ErrorPanel { size: [640, 140], inset: 16, path_top: 64, back: [45, 24, 30], reason: [255, 225, 225], path: [255, 255, 255] },
     };
 
     /// Saturated and deliberately unlike the product: what tests of drawing primitives render,
@@ -273,7 +260,6 @@ impl Look {
         button_minimized: Pill { fill: None, text: [64, 224, 255], underline: false },
         wallpaper: Wallpaper { top: [64, 0, 0], ramp: [9, 2, 4], grid: 48, line: [0, 16, 48] },
         pointer: [[255, 255, 255], [0, 0, 0]],
-        error: ErrorPanel { size: [600, 120], inset: 12, path_top: 56, back: [96, 0, 96], reason: [255, 255, 64], path: [64, 255, 255] },
     };
 
     /// A light look with other colours and sizes than the product's. The two share which states of
@@ -337,7 +323,6 @@ impl Look {
         button_minimized: Pill { fill: None, text: [136, 128, 112], underline: false },
         wallpaper: Wallpaper { top: [120, 150, 130], ramp: [7, 11, 9], grid: 80, line: [14, 12, 10] },
         pointer: [[255, 255, 255], [0, 0, 0]],
-        error: ErrorPanel { size: [680, 160], inset: 24, path_top: 80, back: [250, 224, 220], reason: [120, 16, 16], path: [20, 10, 10] },
     };
 
     /// What `bwm --greeter` runs with, whatever look is set: no bars, and the splash's field

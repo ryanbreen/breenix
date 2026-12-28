@@ -1,4 +1,4 @@
-/* libc suite, string-stdlib category: <string.h>, <strings.h> and <stdlib.h>. */
+/* libc suite, string-stdlib category: <string.h>, <strings.h>, <stdlib.h>, and <search.h>. */
 #define _POSIX_C_SOURCE 202405L
 #include "case.h"
 
@@ -6,6 +6,7 @@
 #include <fenv.h>
 #include <limits.h>
 #include <math.h>
+#include <search.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -479,6 +480,73 @@ static const char *rand_repeats(void) {
     return PASS;
 }
 
+static int compare_ints(const void *a, const void *b) {
+    return (*(const int *)a > *(const int *)b) - (*(const int *)a < *(const int *)b);
+}
+
+static int walk_last, walk_count, walk_deepest, walk_disorder;
+
+static void walk_node(const posix_tnode *node, VISIT visit, int level) {
+    if (visit != postorder && visit != leaf)
+        return;
+    int key = **(int *const *)node;
+    walk_disorder += key <= walk_last;
+    walk_last = key;
+    walk_count++;
+    if (level > walk_deepest)
+        walk_deepest = level;
+}
+
+/* Keys that come in order are the worst case of a tree that nothing balances. */
+static const char *tsearch_ordered_keys(void) {
+    enum { COUNT = 4096 };
+    static int keys[COUNT];
+    void *root = NULL;
+    for (int i = 0; i < COUNT; i++) {
+        keys[i] = i;
+        posix_tnode *node = tsearch(&keys[i], &root, compare_ints);
+        CHECK(node != NULL && *(int **)node == &keys[i], "tsearch did not return the new key's node");
+    }
+    int twin = 100;
+    EXPECT_PTR("key that tsearch keeps for an equal one", *(int **)tsearch(&twin, &root, compare_ints), &keys[100]);
+    for (int i = 0; i < COUNT; i += 2)
+        CHECK(tdelete(&keys[i], &root, compare_ints) != NULL, "tdelete did not find a key");
+    for (int i = 0; i < COUNT; i++)
+        CHECK((tfind(&keys[i], &root, compare_ints) != NULL) == (i % 2 == 1), "tfind found a deleted key, or lost one");
+    CHECK(tdelete(&keys[0], &root, compare_ints) == NULL, "tdelete found a deleted key");
+    walk_last = -1;
+    twalk(root, walk_node);
+    EXPECT_INT("nodes that twalk visits", walk_count, COUNT / 2);
+    EXPECT_INT("keys out of order in twalk", walk_disorder, 0);
+    CHECK(walk_deepest < 24, "the tree of 2048 keys has 24 levels or more");
+    for (int i = 1; i < COUNT; i += 2)
+        tdelete(&keys[i], &root, compare_ints);
+    EXPECT_PTR("root of the emptied tree", root, NULL);
+    return PASS;
+}
+
+static const char *hsearch_entries(void) {
+    static char names[500][8];
+    CHECK(hcreate(500) != 0, "hcreate failed");
+    for (long i = 0; i < 500; i++) {
+        for (long digits = i, at = 6; at >= 0; at--, digits /= 10)
+            names[i][at] = (char)('0' + digits % 10);
+        ENTRY *entry = hsearch((ENTRY){ names[i], (void *)i }, ENTER);
+        CHECK(entry != NULL && entry->data == (void *)i, "hsearch ENTER did not return the new entry");
+    }
+    ENTRY *kept = hsearch((ENTRY){ "0000007", (void *)99 }, ENTER);
+    CHECK(kept != NULL && kept->data == (void *)7, "hsearch ENTER replaced an entry that was there");
+    for (long i = 0; i < 500; i++) {
+        ENTRY *entry = hsearch((ENTRY){ names[i], NULL }, FIND);
+        CHECK(entry != NULL && entry->data == (void *)i, "hsearch FIND did not find an entry");
+    }
+    CHECK(hsearch((ENTRY){ "absent", NULL }, FIND) == NULL, "hsearch FIND found a key that is not there");
+    hdestroy();
+    CHECK(hcreate(1) != 0, "hcreate after hdestroy failed");
+    hdestroy();
+    return PASS;
+}
+
 const struct libc_case libc_cases[] = {
     { "memcpy-memmove", memcpy_memmove },
     { "memset-memchr", memset_memchr },
@@ -513,5 +581,7 @@ const struct libc_case libc_cases[] = {
     { "setenv-rules", setenv_rules },
     { "div-abs", div_abs },
     { "rand-repeats", rand_repeats },
+    { "tsearch-ordered-keys", tsearch_ordered_keys },
+    { "hsearch-entries", hsearch_entries },
     { 0, 0 },
 };

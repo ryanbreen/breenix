@@ -20,6 +20,7 @@ const ENOTDIR: i32 = 20;
 const ENOSYS: i32 = 38;
 
 const AT_FDCWD: i32 = -100;
+const O_CLOEXEC: i32 = 0o2000000;
 const AT_SYMLINK_NOFOLLOW: i32 = 0x100;
 const CLOCK_REALTIME: i32 = 0;
 const S_IFMT: u32 = 0o170000;
@@ -236,6 +237,26 @@ pub unsafe extern "C" fn execlp(file: *const u8, arg0: *const u8, mut args: ...)
     with_arg_list(arg0, args.as_va_list(), false, &|argv, envp| exec_search(file, argv, envp))
 }
 
+/// fexecve: execve of the file open on `fd`, by its name in proc(5).
+#[no_mangle]
+pub unsafe extern "C" fn fexecve(fd: i32, argv: *const *const u8, envp: *const *const u8) -> i32 {
+    const F_GETFD: i32 = 1;
+    if fd < 0 || argv.is_null() || envp.is_null() {
+        set_errno(EINVAL);
+        return -1;
+    }
+    if crate::fcntl(fd, F_GETFD, 0) < 0 {
+        return -1;
+    }
+    let mut digits = [0; 12];
+    let number = decimal(fd, &mut digits);
+    let mut path = [0; 32];
+    let directory = b"/proc/self/fd/";
+    path[..directory.len()].copy_from_slice(directory);
+    path[directory.len()..directory.len() + number.len()].copy_from_slice(number);
+    crate::execve(path.as_ptr(), argv, envp)
+}
+
 // ---------------------------------------------------------------------------------
 // Waiting
 // ---------------------------------------------------------------------------------
@@ -292,6 +313,26 @@ pub extern "C" fn setgid(gid: u32) -> i32 {
     crate::syscall_result_to_c_int(r as i64)
 }
 
+/// seteuid: setresuid with the real and the saved ID as they are. No ID is -1,
+/// which there means the effective ID as it is.
+#[no_mangle]
+pub unsafe extern "C" fn seteuid(uid: u32) -> i32 {
+    if uid == u32::MAX {
+        set_errno(EINVAL);
+        return -1;
+    }
+    crate::setresuid(u32::MAX, uid, u32::MAX)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn setegid(gid: u32) -> i32 {
+    if gid == u32::MAX {
+        set_errno(EINVAL);
+        return -1;
+    }
+    crate::setresgid(u32::MAX, gid, u32::MAX)
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn chroot(path: *const u8) -> i32 {
     let r = libbreenix::raw::syscall1(nr::CHROOT, path as u64);
@@ -339,6 +380,42 @@ pub unsafe extern "C" fn gettimeofday(tv: *mut u8, tz: *mut u8) -> i32 {
     0
 }
 
+/// ualarm: setitimer(ITIMER_REAL) in microseconds, both below one second.
+#[no_mangle]
+pub unsafe extern "C" fn ualarm(first: u32, interval: u32) -> u32 {
+    if first >= 1_000_000 || interval >= 1_000_000 {
+        set_errno(EINVAL);
+        return u32::MAX;
+    }
+    let time = |usec: u32| crate::CTimeval { tv_sec: 0, tv_usec: i64::from(usec) };
+    let new = crate::CItimerval { it_interval: time(interval), it_value: time(first) };
+    let mut old = crate::CItimerval { it_interval: time(0), it_value: time(0) };
+    if crate::setitimer(0, &new, &mut old) != 0 {
+        return u32::MAX;
+    }
+    (old.it_value.tv_sec * 1_000_000 + old.it_value.tv_usec) as u32
+}
+
+/// settimeofday: the time, where one is given. There is no kernel timezone, so
+/// a call that gives one fails.
+#[no_mangle]
+pub unsafe extern "C" fn settimeofday(tv: *const u8, tz: *const u8) -> i32 {
+    if !tz.is_null() {
+        set_errno(if tv.is_null() { ENOSYS } else { EINVAL });
+        return -1;
+    }
+    if tv.is_null() {
+        return 0;
+    }
+    let tv = *tv.cast::<Timeval>();
+    if !(0..1_000_000).contains(&tv.tv_usec) {
+        set_errno(EINVAL);
+        return -1;
+    }
+    let time = Timespec { tv_sec: tv.tv_sec, tv_nsec: tv.tv_usec * 1000 };
+    crate::locale::clocks::clock_settime(CLOCK_REALTIME, (&time as *const Timespec).cast())
+}
+
 // ---------------------------------------------------------------------------------
 // Names
 // ---------------------------------------------------------------------------------
@@ -360,6 +437,45 @@ pub unsafe extern "C" fn gethostname(name: *mut u8, len: usize) -> i32 {
     core::ptr::copy_nonoverlapping(node.as_ptr(), name, n);
     *name.add(n) = 0;
     0
+}
+
+/// gethostid: the four bytes of /etc/hostid, or else the node's IPv4 address with
+/// its halves exchanged. 0 when there is neither.
+#[no_mangle]
+pub unsafe extern "C" fn gethostid() -> i64 {
+    let mut id = [0; 4];
+    let fd = crate::open(c"/etc/hostid".as_ptr().cast(), O_CLOEXEC, 0);
+    if fd >= 0 {
+        let n = crate::read(fd, id.as_mut_ptr(), id.len());
+        crate::close(fd);
+        if n == id.len() as isize {
+            return i64::from(i32::from_ne_bytes(id));
+        }
+    }
+    let mut node = [0; 256];
+    if gethostname(node.as_mut_ptr(), node.len()) != 0 {
+        return 0;
+    }
+    let address = crate::netdb::ipv4(&node[..c_len(node.as_ptr())]);
+    address.map_or(0, |address| i64::from(i32::from_ne_bytes(address).rotate_left(16)))
+}
+
+/// get_current_dir_name: getcwd into memory for the caller to free, or $PWD where
+/// that names the same directory.
+#[no_mangle]
+pub unsafe extern "C" fn get_current_dir_name() -> *mut u8 {
+    let pwd = getenv(c"PWD".as_ptr().cast());
+    if !pwd.is_null() && *pwd == b'/' {
+        let (mut named, mut current) = ([0u64; 18], [0u64; 18]);
+        // st_dev and st_ino are the first two members of struct stat.
+        if crate::stat(pwd, named.as_mut_ptr().cast()) == 0
+            && crate::stat(c".".as_ptr().cast(), current.as_mut_ptr().cast()) == 0
+            && named[..2] == current[..2]
+        {
+            return crate::string::strdup(pwd);
+        }
+    }
+    crate::getcwd(null_mut(), 0)
 }
 
 #[no_mangle]
@@ -640,22 +756,25 @@ unsafe fn write_stderr(parts: &[&[u8]]) {
     }
 }
 
-/// The failure path of assert (include/assert.h).
-#[no_mangle]
-pub unsafe extern "C" fn __breenix_assert_fail(expr: *const u8, file: *const u8, line: i32, func: *const u8) -> ! {
-    let text = |p: *const u8| if p.is_null() { &b"?"[..] } else { core::slice::from_raw_parts(p, c_len(p)) };
-    let mut digits = [0u8; 12];
+/// The digits of `n`, without a sign.
+fn decimal(n: i32, digits: &mut [u8; 12]) -> &[u8] {
+    let mut n = n.unsigned_abs();
     let mut i = digits.len();
-    let mut n = line.unsigned_abs();
     loop {
         i -= 1;
         digits[i] = b'0' + (n % 10) as u8;
         n /= 10;
         if n == 0 {
-            break;
+            return &digits[i..];
         }
     }
-    write_stderr(&[text(file), b":", &digits[i..], b": ", text(func), b": assertion failed: ", text(expr), b"\n"]);
+}
+
+/// The failure path of assert (include/assert.h).
+#[no_mangle]
+pub unsafe extern "C" fn __breenix_assert_fail(expr: *const u8, file: *const u8, line: i32, func: *const u8) -> ! {
+    let text = |p: *const u8| if p.is_null() { &b"?"[..] } else { core::slice::from_raw_parts(p, c_len(p)) };
+    write_stderr(&[text(file), b":", decimal(line, &mut [0; 12]), b": ", text(func), b": assertion failed: ", text(expr), b"\n"]);
     abort()
 }
 
@@ -700,6 +819,71 @@ pub unsafe extern "C" fn setrlimit(resource: i32, rlim: *const [u64; 2]) -> i32 
     prlimit(0, resource, rlim, null_mut())
 }
 
+
+// ---------------------------------------------------------------------------------
+// Files
+// ---------------------------------------------------------------------------------
+
+/// creat: open for writing only, made or emptied. A cancellation point.
+#[no_mangle]
+pub unsafe extern "C" fn creat(path: *const u8, mode: u32) -> i32 {
+    const O_WRONLY: i32 = 1;
+    const O_TRUNC: i32 = 0o1000;
+    crate::open_point(path, O_WRONLY | O_CREAT | O_TRUNC, mode)
+}
+
+/// struct flock of <fcntl.h>.
+#[repr(C)]
+struct Flock {
+    kind: i16,
+    whence: i16,
+    start: i64,
+    len: i64,
+    pid: i32,
+}
+
+/// lockf: a write lock of fcntl on the bytes from the file's offset on. F_LOCK is a
+/// cancellation point.
+#[no_mangle]
+pub unsafe extern "C" fn lockf(fd: i32, function: i32, size: i64) -> i32 {
+    // F_ULOCK, F_LOCK, F_TLOCK, and F_TEST of <unistd.h>.
+    const FUNCTIONS: [(i32, i16); 4] = [(F_SETLK, F_UNLCK), (F_SETLKW, F_WRLCK), (F_SETLK, F_WRLCK), (F_GETLK, F_WRLCK)];
+    const F_GETLK: i32 = 5;
+    const F_SETLK: i32 = 6;
+    const F_SETLKW: i32 = 7;
+    const F_WRLCK: i16 = 1;
+    const F_UNLCK: i16 = 2;
+    const SEEK_CUR: i16 = 1;
+    let Some(&(command, kind)) = usize::try_from(function).ok().and_then(|at| FUNCTIONS.get(at)) else {
+        set_errno(EINVAL);
+        return -1;
+    };
+    let mut lock = Flock { kind, whence: SEEK_CUR, start: 0, len: size, pid: 0 };
+    if crate::fcntl(fd, command, &mut lock as *mut Flock as u64) < 0 {
+        return -1;
+    }
+    // F_GETLK changes the type unless another process holds none of the bytes.
+    if command == F_GETLK && lock.kind != F_UNLCK {
+        set_errno(EACCES);
+        return -1;
+    }
+    0
+}
+
+/// syncfs(2).
+#[no_mangle]
+pub unsafe extern "C" fn syncfs(fd: i32) -> i32 {
+    crate::syscall_result_to_c_int(libbreenix::raw::syscall1(libbreenix::syscall::nr::SYNCFS, fd as u64) as i64)
+}
+
+/// swab: exchange the bytes of each pair. The last byte of an odd count stays out.
+#[no_mangle]
+pub unsafe extern "C" fn swab(from: *const u8, to: *mut u8, count: isize) {
+    for at in (0..count & !1).step_by(2) {
+        let pair = from.offset(at).cast::<[u8; 2]>().read();
+        to.offset(at).cast::<[u8; 2]>().write([pair[1], pair[0]]);
+    }
+}
 
 // ---------------------------------------------------------------------------------
 // Unique temporary files and directories

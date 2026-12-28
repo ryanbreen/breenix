@@ -1,30 +1,18 @@
-//! Closing a window, whichever control asks (ruling DEV-658 (4)), and the window that asks about
-//! a stuck app. `close` holds the rule and `question` the dialog.
+//! Closing a window, whichever control asks (ruling DEV-658 (4)), and the dialog that asks about
+//! a stuck app. `close` holds the rule, `question` the dialog, and `panel` its window.
 use super::*;
-use breengel::{buttons, Event, Handled};
-use libbui::Theme;
-use question::{Answer, Question};
+use panel::Panel;
+use question::{Question, FORCE_QUIT};
 
-/// How soon to draw the question again when its window had no free buffer.
-const REDRAW_NS: u64 = 16_000_000;
-
-/// The question's window.
-struct Panel {
-    window: breengel::Window,
-    question: Question,
-    /// The app's name in it.
+/// The question's window, and the app's name in it.
+struct Asked {
+    panel: Panel,
     name: String,
-    /// The UI scale it was opened at.
-    scale: i32,
-    /// Whether it has its place over the window it is about.
-    placed: bool,
-    /// When to draw it, if it changed.
-    draw: Option<u64>,
 }
 
 pub(super) struct Closer {
     close: close::Close,
-    panel: Option<Panel>,
+    asked: Option<Asked>,
 }
 
 /// What the windows of `owner` show it has done, read from the kernel now: a window it has just
@@ -51,7 +39,7 @@ fn name(window: &Window) -> String {
 impl Closer {
     pub(super) fn new() -> Self {
         let own = libbreenix::process::getpid().map_or(0, |pid| pid.raw() as u32);
-        Self { close: close::Close::for_process(own), panel: None }
+        Self { close: close::Close::for_process(own), asked: None }
     }
 
     /// Close `windows[index]`, for the close button and the close hotkey, and for a control added
@@ -65,14 +53,14 @@ impl Closer {
         send_to(windows, index, Input::Close);
         if stuck {
             // A new window opens in front, with the focus.
-            self.panel = None;
+            self.asked = None;
             self.ask(name(window), now);
         }
     }
 
     fn ask(&mut self, name: String, now: u64) {
-        match Panel::open(name, now) {
-            Ok(panel) => self.panel = Some(panel),
+        match Panel::open(b"Not Responding", |theme| Question::stuck(&name, theme), now) {
+            Ok(panel) => self.asked = Some(Asked { panel, name }),
             Err(error) => {
                 eprintln!("[bwm] cannot ask about a stuck app: {error}");
                 self.close.wait();
@@ -80,21 +68,13 @@ impl Closer {
         }
     }
 
-    /// Put a question just opened over the window it is about, inside the work area. The caller
-    /// stacks the window returned in front of the others, a stuck chromeless one included.
+    /// Put a question just opened over the window it is about, and return its window, which goes
+    /// in front of a stuck chromeless one too.
     pub(super) fn place(&mut self, windows: &mut [Window]) -> Option<u64> {
-        let panel = self.panel.as_mut().filter(|p| !p.placed)?;
+        let asked = self.asked.as_mut()?;
         let (about, _) = self.close.asking()?;
-        let [x0, y0, x1, y1] = windows.iter().find(|w| w.window_id == about)?.frame();
-        let own = windows.iter_mut().find(|w| w.window_id == panel.window.id())?;
-        let work = ui().layout.work;
-        let place = |from: i32, to: i32, size: usize, start: i32, room: usize| {
-            ((from + to - size as i32) / 2).min(start + room as i32 - size as i32).max(start)
-        };
-        own.x = place(x0, x1, own.width, work.x, work.width);
-        own.y = place(y0, y1, own.height, work.y, work.height);
-        panel.placed = true;
-        Some(own.window_id)
+        let over = windows.iter().find(|w| w.window_id == about)?.frame();
+        asked.panel.place(windows, over)
     }
 
     /// Withdraw the question if its app has answered or gone, and act on its answer.
@@ -107,21 +87,17 @@ impl Closer {
             }
         }
         let Some((about, owner)) = self.close.asking() else {
-            self.panel = None;
+            self.asked = None;
             return;
         };
         // The display changed scale: ask again at the new one.
-        if let Some(panel) = self.panel.take_if(|p| p.scale != ui().scale as i32) {
-            self.ask(panel.name, now);
+        if let Some(asked) = self.asked.take_if(|a| a.panel.outgrown()) {
+            self.ask(asked.name, now);
         }
-        let Some(panel) = &mut self.panel else { return };
-        match panel.answer(now) {
-            None => panel.draw(now),
-            Some(Answer::Wait) => {
-                self.close.wait();
-                self.panel = None;
-            }
-            Some(Answer::ForceQuit) => {
+        let Some(asked) = &mut self.asked else { return };
+        match asked.panel.service(now) {
+            None => (),
+            Some(FORCE_QUIT) => {
                 // The window must still be this process's, so that its pid is still the app's.
                 let mut listed = Vec::new();
                 let owns = session::list_windows(&mut listed).is_ok()
@@ -129,67 +105,16 @@ impl Closer {
                 if let Some(pid) = self.close.force_quit(&shown(owner), now).filter(|_| owns) {
                     let _ = signal::kill(pid as i32, signal::SIGKILL);
                 }
-                self.panel = None;
+                self.asked = None;
+            }
+            Some(_) => {
+                self.close.wait();
+                self.asked = None;
             }
         }
     }
 
     pub(super) fn deadline(&self) -> Option<u64> {
-        self.close.deadline().into_iter().chain(self.panel.as_ref().and_then(|p| p.draw)).min()
-    }
-}
-
-impl Panel {
-    fn open(name: String, now: u64) -> Result<Self, libbreenix::error::Error> {
-        // The window takes the session's look, and the question is measured in it.
-        breengel::look::apply();
-        let question = Question::new(&name, Theme::active());
-        let (w, h) = question.size();
-        let scale = ui().scale as u32;
-        let window = breengel::Window::new_without_fonts(b"Not Responding", w * scale, h * scale)?;
-        let mut panel = Self { window, question, name, scale: scale as i32, placed: false, draw: Some(now) };
-        panel.draw(now);
-        Ok(panel)
-    }
-
-    /// Handle the window's events: the answer, if one gives it. Its close button waits.
-    fn answer(&mut self, now: u64) -> Option<Answer> {
-        let scale = self.scale;
-        let (question, mut answer, mut changed) = (&mut self.question, None, false);
-        let count = self.window.dispatch(|delivered| {
-            if answer.is_some() { return Handled::NoChange; }
-            let at = |v: i32| v.div_euclid(scale);
-            answer = match &delivered.event {
-                Event::CloseRequested => Some(Answer::Wait),
-                Event::MouseButton { button: buttons::LEFT, pressed, x, y } => question.pointer(at(*x), at(*y), *pressed, !*pressed),
-                Event::MouseMove { x, y } | Event::PointerLeave { x, y } => question.pointer(at(*x), at(*y), false, false),
-                Event::PointerCancel => { question.cancel(); None }
-                event => match event.key_input() {
-                    Some(key) => question.key(&key),
-                    None => return Handled::NoChange,
-                },
-            };
-            if !question.dialog().last_update_redraw() { return Handled::NoChange; }
-            changed = true;
-            Handled::Redraw
-        });
-        if changed {
-            self.draw = Some(now);
-        } else if self.draw.is_none() && count.is_ok_and(|n| n != 0) {
-            let _ = self.window.commit_no_change();
-        }
-        answer
-    }
-
-    /// Draw the question if it changed and a buffer is free. bwm releases the buffers itself, by
-    /// composing, so waiting for one here would not end.
-    fn draw(&mut self, now: u64) {
-        if self.draw.is_none() { return; }
-        let window = &mut self.window;
-        let drawn = window.acquire(0).and_then(|_| {
-            self.question.dialog().draw(window.surface()?, Theme::active());
-            window.present()
-        });
-        self.draw = drawn.is_err().then(|| now.saturating_add(REDRAW_NS));
+        self.close.deadline().into_iter().chain(self.asked.as_ref().and_then(|a| a.panel.deadline())).min()
     }
 }
