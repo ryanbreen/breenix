@@ -30,6 +30,7 @@ pub fn set_ctrl_alt_del_restarts(restart: bool) {
 /// no allocation. The render thread acts on it (`take_ctrl_alt_del`).
 pub fn ctrl_alt_del_pressed() {
     CTRL_ALT_DEL_PENDING.store(true, Ordering::Release);
+    crate::console::nudge();
 }
 
 /// Act on a Ctrl-Alt-Del keystroke, from the console's render thread.

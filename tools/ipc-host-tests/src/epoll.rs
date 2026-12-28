@@ -390,8 +390,8 @@ fn a_sleeping_wait_keeps_no_closed_instance_in_its_chain() {
     });
 }
 
-/// A procfs file inside a nested instance counts like any other: it is
-/// readable until its open file description has read it all.
+/// A procfs file inside a nested instance counts like any other: it is always
+/// readable, as Linux has it, also when its open file description has read it all.
 #[test]
 fn a_nested_instance_reports_a_procfs_file() {
     in_process(|| {
@@ -403,8 +403,8 @@ fn a_nested_instance_reports_a_procfs_file() {
         assert_eq!(wait(inner, 8, 0), [fd as u64]);
         assert_eq!(wait(outer, 8, 0), [inner as u64]);
         file.position.store(file.content.len(), Ordering::Relaxed);
-        assert_eq!(wait(inner, 8, 0), []);
-        assert_eq!(wait(outer, 8, 0), []);
+        assert_eq!(wait(inner, 8, 0), [fd as u64]);
+        assert_eq!(wait(outer, 8, 0), [inner as u64]);
     });
 }
 

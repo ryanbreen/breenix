@@ -63,6 +63,7 @@ pub use loopback_pump::{
 };
 pub use nd_timer::init as init_neighbor_discovery;
 pub use rx_poll::init_rx_poll;
+pub(crate) use rx_poll::wake_dhcp_worker;
 
 use alloc::vec::Vec;
 use core::marker::PhantomData;

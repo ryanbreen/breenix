@@ -307,6 +307,11 @@ pub enum ProcEntryType {
 }
 
 impl ProcEntryType {
+    /// proc_pid_mounts(5) and proc_swaps(5), which poll for reading only.
+    pub(crate) fn is_table_of_mounts_or_swaps(&self) -> bool {
+        matches!(self, Self::Mounts | Self::Swaps | Self::Holds(_, Hold::Mounts | Hold::Mountinfo))
+    }
+
     /// Get the entry name (without path prefix)
     ///
     /// Note: For dynamic entries (PidDir, PidStatus) this returns a static

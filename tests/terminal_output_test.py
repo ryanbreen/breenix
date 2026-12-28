@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 DRIVER = [
     "fn input_flow(", "pub(super) fn transmission_stopped(", "pub fn set_output_stopped(", "fn publish_serial_flow(",
-    "fn wake_writers(", "pub(super) fn end_output(", "fn echo_char(", "fn to_echo_sinks(", "fn drain_echo(",
+    "fn wake_writers(", "pub(crate) fn end_output(", "fn echo_char(", "fn to_echo_sinks(", "fn drain_echo(",
     "pub(crate) fn wait_for_output(", "pub(crate) fn write_opened(", "pub(super) fn write_redirected(",
     "fn write_bytes(",
 ]
@@ -28,7 +28,8 @@ def build():
         "lines": item(driver, "fn expand_line(") + item(driver, "fn for_each_line_segment("),
         "route": route,
         "target": item(ioctl, "enum Target {").replace("enum", "#[derive(Clone)]\nenum", 1) + item(ioctl, "impl Target {"),
-        "redirect": item(ioctl, "pub(crate) fn redirect(") + item(ioctl, "pub(crate) fn redirected_write("),
+        "redirect": "static ROUTE_OWNER: AtomicUsize = AtomicUsize::new(0);\n" + item(ioctl, "pub(crate) fn description_closed(")
+        + item(ioctl, "fn route_changed(") + item(ioctl, "pub(crate) fn redirect(") + item(ioctl, "pub(crate) fn redirected_write("),
         "write": "\n".join(item(ioctl, signature) for signature in [
             "pub(crate) fn write(", "fn route_of(", "pub(crate) fn output_ready(", "pub(crate) fn redirected_writers(",
         ]),

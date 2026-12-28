@@ -14,7 +14,7 @@ fn contended_console_lookup_returns_for_retry() {
     // Parse Rust syntax rather than counting braces inside comments or literals.
     let parsed = syn::parse_file(&source).unwrap();
     let mut functions = String::new();
-    for name in ["console", "vt", "push_reply"] {
+    for name in ["console", "vt", "push_reply", "admit_keys"] {
         let function = parsed
             .items
             .iter()

@@ -32,8 +32,10 @@ impl Log {
             held: Vec::new(), lost: 0, initialized: false }
     }
     pub fn retry(&mut self) {
-        if !self.initialized || self.lost > 0 || self.is_held() { let _ = self.append(b""); }
+        if self.waits() { let _ = self.append(b""); }
     }
+    /// Whether `retry` has something to write.
+    pub fn waits(&self) -> bool { !self.initialized || self.lost > 0 || self.is_held() }
     /// Whether lines wait for a thaw. A reader that leaves the rest in its pipe loses none.
     pub fn is_held(&self) -> bool { !self.held.is_empty() }
     fn append(&mut self, data: &[u8]) -> io::Result<()> {

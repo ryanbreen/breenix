@@ -112,6 +112,8 @@ pub fn with_grid<R>(f: impl FnOnce(&mut Console) -> R) -> Option<R> {
     Some(f(&mut CONSOLE.lock().unwrap()))
 }
 pub fn wait_until_not_presenting() {}
+pub fn ask_repaint() { REDRAW.store(true, std::sync::atomic::Ordering::Release); }
+pub fn nudge() {}
 
 #[test]
 fn own_vt_font_changes_must_preserve_the_shared_layout() {

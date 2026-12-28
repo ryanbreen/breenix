@@ -3409,7 +3409,8 @@ pub fn sys_take_over_display() -> SyscallResult {
                 }
             }
         }
-
+        #[cfg(target_arch = "aarch64")]
+        crate::gpu::console::owner_took_display();
     }
     // Published: an assignment from here on takes the display back; one since
     // the admission raised the seat's generation, and the caller gives it up.

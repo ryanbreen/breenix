@@ -60,7 +60,6 @@ pub fn active() -> bool {
 pub(super) fn request_restore(seq: u64) {
     RESTORE_SEQ.store(seq, Ordering::Release);
     RESTORE.store(true, Ordering::Release);
-    #[cfg(target_arch = "aarch64")]
     wake_render_thread();
 }
 /// Whether a restore is pending for owner sequence `seq`. A request made for an earlier
@@ -139,7 +138,6 @@ pub(super) fn handed_off() {
         HASH.store(firmware_hash(), Ordering::Release);
         arch::firmware_handoff();
         HANDOFF.store(true, Ordering::Release);
-        #[cfg(target_arch = "aarch64")]
         wake_render_thread();
     }
 }
@@ -150,6 +148,38 @@ pub(super) fn handed_off() {
 #[cfg(target_arch = "aarch64")]
 fn wake_render_thread() {
     WORK.notify_all_deferred();
+}
+
+/// The screen console's thread calls `pump` here.
+#[cfg(target_arch = "x86_64")]
+fn wake_render_thread() {
+    crate::console::nudge();
+}
+
+/// How soon `pump` may have work without a wake: the core's panic screen and a
+/// failed restore are tried again by the clock.
+#[cfg(target_arch = "x86_64")]
+pub fn work_ms() -> Option<u64> {
+    (cfg!(feature = "capture_panic_oracle") || display::active()).then_some(DRAW_INTERVAL_NS / 1_000_000)
+}
+
+/// A process took a display that the GPU core does not drive: the render thread
+/// draws its framebuffer and cursor from here on.
+#[cfg(target_arch = "aarch64")]
+pub(crate) fn owner_took_display() {
+    wake_render_thread();
+}
+
+/// Block the render thread while no process owns the display and the GPU core
+/// has not taken the screen. Returns whether it could block.
+#[cfg(target_arch = "aarch64")]
+pub fn wait_for_owner() -> bool {
+    use crate::task::park::{self, WaitMode};
+    let due = || {
+        HANDOFF.load(Ordering::Acquire)
+            || crate::syscall::display::DISPLAY_OWNER_PID.load(Ordering::Acquire) != u64::MAX
+    };
+    park::wait(&WORK, due, None, WaitMode::Uninterruptible).is_ok()
 }
 
 /// Block the render thread until `pump` has something to do: a restore asked for, the first

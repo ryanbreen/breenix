@@ -43,6 +43,7 @@ mod console {
     static PRESENTING:AtomicBool=AtomicBool::new(true);
     static REDRAW:AtomicBool=AtomicBool::new(false);
     pub struct CanvasHold;
+    fn nudge() {}
     // The production wait blocks until the presenting pass has ended.
     fn wait_until_not_presenting() {
         assert!(PRESENTING.load(Ordering::SeqCst));

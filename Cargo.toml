@@ -377,6 +377,9 @@ name = "determinism"
 name = "devfs_disks"
 
 [[test]]
+name = "nudge"
+
+[[test]]
 name = "dhcp_client"
 
 [[test]]

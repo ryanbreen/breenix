@@ -58,7 +58,7 @@ fn main() {
     let ipc = item_range(&poll, "        FdKind::Ipc(object)", "        FdKind::StdIo(n)");
     let pipes = item_range(&poll, "        FdKind::PipeRead(buffer)", "        FdKind::Socket(socket)");
     let sockets = item_range(&poll, "        FdKind::Socket(socket)", "        FdKind::RegularFile(");
-    let procfs = item_range(&poll, "        FdKind::ProcfsFile(file)", "        FdKind::ProcfsDirectory");
+    let procfs = item_range(&poll, "        FdKind::ProcfsFile(file)", "        FdKind::Device(");
     let epoll = item_range(&poll, "        FdKind::Epoll(instance)", "    }\n\n    revents\n}");
     std::fs::write(output.join("poll_files.rs"), format!(
         "{events}fn look(fd_entry: &FileDescriptor, events: i16) -> i16 {{\n    let mut revents: i16 = 0;\n    \

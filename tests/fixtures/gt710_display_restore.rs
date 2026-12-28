@@ -44,6 +44,7 @@ fn caller()->Result<u64,i64>{Ok(99)}
 mod fs {pub mod devfs {pub mod seat {pub fn admit_current()->Option<()>{Some(())}}}}
 mod syscall {pub mod display {pub static DISPLAY_OWNER_GROUP:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(u64::MAX);pub static DISPLAY_OWNER_PID:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(u64::MAX);}}
 mod console {
+    pub fn nudge() {}
  pub fn give_back_display(){crate::event("redraw",0);}
  pub fn retire_firmware(){}
  // No case here sets the mode of the text console, which has no owner.

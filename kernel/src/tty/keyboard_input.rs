@@ -28,7 +28,6 @@ impl PendingInput {
     }
 
     /// Bytes queued and not yet admitted.
-    #[cfg(feature = "boot_tests")]
     pub(super) fn len(&self) -> usize {
         self.len
     }
