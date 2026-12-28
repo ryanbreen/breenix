@@ -9329,6 +9329,9 @@ impl<W: Wait + 'static> BreenFs<W> {
     fn commit_generation_up_to(&self, now_ns: u64, last: u64, force: bool) -> Result<bool, Errno> {
         #[cfg(all(target_arch = "aarch64", feature = "profile"))]
         let _stage = crate::profile::Stage::enter(crate::profile::TAG_CHECKPOINT);
+        // Swap can wait for this: the area may be a file here, behind a loop
+        // device whose worker syncs it (docs/devices/swap.md).
+        let _paging = crate::task::park::Paging::new();
         if !self.inner.deferred_admission.load(Ordering::Acquire) {
             return self.commit_generation_attempt(now_ns, last, force, false, None);
         }

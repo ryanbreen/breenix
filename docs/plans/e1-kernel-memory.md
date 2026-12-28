@@ -694,8 +694,8 @@ source (`main_aarch64.rs:878-899`), and into `/proc/breenix/kmem` once it exists
 - An ordinary allocation that would take the zone below `min` enters the slow path (section 7.2).
 - Allocations from interrupt context, and from inside reclaim, may use half of `min` (the emergency
   reserve) before failing.
-- A thread that moves pages between memory and swap may use all of `min`, once, after its ordinary attempt was
-  refused (`Ctx::Paging`, docs/devices/swap.md).
+- A thread that moves pages between memory and swap, or commits a BreenFS mount, may use all of `min`, once,
+  after its ordinary attempt was refused (`Ctx::Paging`, docs/devices/swap.md).
 - Crossing `low` sets the zone's pressure flag, which E3's page daemon will wait on. In E1 the slow path
   reads it.
 

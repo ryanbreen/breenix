@@ -388,7 +388,9 @@ impl Default for Braked {
     }
 }
 
-/// The current thread moves pages between memory and swap until this drops.
+/// The current thread moves pages between memory and swap, or does work that
+/// swap can wait for (a commit of the filesystem that holds a swap file),
+/// until this drops.
 /// Its requests for memory may then use what is set aside for that
 /// (`Ctx::Paging`): it runs when there is no other memory, and to end the
 /// shortage. It moves with the thread across a sleep.

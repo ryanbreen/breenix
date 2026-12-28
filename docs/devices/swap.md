@@ -52,10 +52,11 @@ A kernel copy that may not sleep gets EFAULT, as it does for an absent page of a
 **Memory for the way.** A page often goes and comes when there is no memory, and
 the way can need some: a loop device's worker looks up blocks of its file. `swapd`,
 a read from swap, and the loop worker while it serves swap run under
-`task::park::Paging`. A request of theirs that is refused is made once more with the
-frames below the zones' `min` mark, which no other request takes, and the heap's
-emergency reserve (`Ctx::Paging`). A read of an ext2 file goes straight into the
-caller's buffer.
+`task::park::Paging`. So does a commit of BreenFS: after each 8 MiB the loop worker
+syncs its file, and with a swap file on BreenFS that sync waits for the commit. A
+request of theirs that is refused is made once more with the frames below the zones'
+`min` mark, which no other request takes, and the heap's emergency reserve
+(`Ctx::Paging`). A read of an ext2 file goes straight into the caller's buffer.
 
 **When.** The `swapd` kernel thread starts at the first `swapon`. The page daemon
 asks it for frames of the zones that are short when clean file pages were not

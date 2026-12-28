@@ -361,6 +361,26 @@ fn a_failed_worker_restart_leaves_admission_closed() {
     assert_eq!(read_at(&fs, &node, 0, 5), b"after");
 }
 
+/// A swap area can be a file here, through a loop device. Its worker syncs the
+/// file now and then, and `swapd` waits for that, and with it each fault that
+/// needs a page. A commit that waited for ordinary memory then would wait for
+/// good, and so would they.
+#[test]
+fn a_commit_goes_on_with_the_memory_set_aside_for_swap() {
+    let (disk, fs) = formatted(0x99, 3_409_022, 16_384);
+    let node = create(&fs, b"area");
+    write_at(&fs, &node, 0, &[0x5a; 4 * BS]);
+    let generation = durable(&fs) + 1;
+    let committed = super::dirty_heap_bound::with_the_reserve_only(|| {
+        measurement::as_worker(&fs, || fs.commit_generation_up_to(0, generation, true))
+    });
+    assert_eq!((committed, durable(&fs)), (Ok(true), generation));
+    drop((node, fs));
+    let fs = BreenFs::mount_writable(disk, Arc::new(BufferCache::new(YieldWait)), 3_409_023, 1).unwrap();
+    let node = fs.open(fs.lookup(ROOT_DIR, b"area").unwrap()).unwrap();
+    assert_eq!(read_at(&fs, &node, 0, 4 * BS), [0x5a; 4 * BS]);
+}
+
 /// #3384 review (Major): a throttled writer asks each mount holding dirty
 /// pages to freeze (`DirtyPool::ask_all`). A mount below its share of
 /// `background` freezes only for that ask, so a pass the heap refuses before
