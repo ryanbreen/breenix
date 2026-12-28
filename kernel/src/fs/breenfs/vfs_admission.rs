@@ -52,7 +52,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         let mut parked = false;
         loop {
             let mut state = self.mutation_admission_lock(cost)?;
-            state.writable()?;
+            state.admits(cost)?;
             let dirty = state.dirty_charge.clone();
             let pool = dirty.pool();
             // Before the charge: a release after it wakes this caller's wait.

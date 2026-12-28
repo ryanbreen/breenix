@@ -64,14 +64,15 @@ pub mod context {
     // Taking the callback out prevents observer reads from recursively observing.
     // Touch: touch() has read the open generation and not yet recorded its
     // stamp (x11c M4). FrontDeclined: a create's front step handed the
-    // operation to the tree path.
+    // operation to the tree path. Peek: peek() has read the frozen sample and
+    // not yet the slots.
     #[derive(Clone, Copy)]
     pub enum Event {
         Acquire(usize), Release(usize), Access(usize), Point, Yield, Touch, MappingsStaged,
         CommitWait { signal: usize, epoch: u64 },
         Phase { op: &'static str, phase: &'static str, begin: bool },
         MountAttempt(usize), GenerationPin, DeferredSealed, BeforeOpenPin, ReadDirectoryCookie,
-        CheckpointDataCopy(usize), FrontDeclined,
+        CheckpointDataCopy(usize), FrontDeclined, Peek,
     }
     type Observer = Box<dyn FnMut(Event)>;
     std::thread_local! {
