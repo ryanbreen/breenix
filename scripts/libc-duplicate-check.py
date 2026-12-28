@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fail when a global symbol has two strong definitions among the std link's inputs.
 
-  libc-duplicate-check.py --archive libc.a --tool-dir DIR [--link-input ARCHIVE ...]
+  libc-duplicate-check.py --archive libc.a --tool-dir DIR [--link-inputs DEPS]
 
 The std programs link with --allow-multiple-definition, so a second definition of a
 symbol never fails the link: the first one in link order wins, and a leftover stub can
@@ -10,7 +10,7 @@ silently stand in for the function that replaced it. This check finds them first
   - a global symbol defined strongly by two members of libc.a (two crates of the
     staticlib, which rustc never sees together), and
   - a C symbol (not a Rust-mangled one) defined strongly both by libc.a and by another
-    input of the std link (--link-input: the rlibs of the std build), which would take
+    input of the std link (--link-inputs: the folder of the std build's rlibs), which would take
     the place of libc.a's.
 
 Weak definitions (compiler_builtins' mem* and str*) are the linker's to override and
@@ -22,6 +22,7 @@ import re
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 
 STRONG = set('TDBRC')
 LINE = re.compile(r'^(?P<archive>.*?)\[(?P<member>[^\]]*)\]: (?P<name>\S+) (?P<type>\S)')
@@ -31,8 +32,12 @@ def strong_definitions(nm, *archives):
     """{(archive, symbol): {member, ...}} for every strong global definition in `archives`."""
     if not archives:
         return {}
-    output = subprocess.run([str(nm), '-A', '--format=posix', '--defined-only', *map(str, archives)],
-                            capture_output=True, text=True, check=True).stdout
+    # The paths go by a file: a folder that has seen many builds holds more than a command line does.
+    with tempfile.NamedTemporaryFile('w', suffix='.rsp') as paths:
+        paths.writelines(f'"{archive}"\n' for archive in archives)
+        paths.flush()
+        output = subprocess.run([str(nm), '-A', '--format=posix', '--defined-only', f'@{paths.name}'],
+                                capture_output=True, text=True, check=True).stdout
     found = {}
     for line in output.splitlines():
         match = LINE.match(line)
@@ -62,9 +67,10 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--archive', type=Path, required=True)
     parser.add_argument('--tool-dir', type=Path, required=True)
-    parser.add_argument('--link-input', type=Path, action='append', default=[])
+    parser.add_argument('--link-inputs', type=Path)
     args = parser.parse_args()
-    found = duplicates(args.tool_dir / 'llvm-nm', args.archive, args.link_input)
+    link_inputs = sorted(args.link_inputs.glob('*.rlib')) if args.link_inputs else []
+    found = duplicates(args.tool_dir / 'llvm-nm', args.archive, link_inputs)
     for name, places in found:
         print(f'  ERROR: {name} is defined more than once: {", ".join(places)}', file=sys.stderr)
     if found:
@@ -72,7 +78,7 @@ def main():
               '--allow-multiple-definition would keep whichever links first', file=sys.stderr)
         return 1
     print(f'  libc duplicate check: no symbol defined twice ({args.archive.name}, '
-          f'{len(args.link_input)} other link input(s))')
+          f'{len(link_inputs)} other link input(s))')
     return 0
 
 
