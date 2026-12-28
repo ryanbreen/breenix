@@ -12,6 +12,10 @@ mod blk_queue;
 #[path = "../../../kernel/src/drivers/virtio/scsi_command.rs"]
 mod scsi_command;
 
+mod sync {
+    pub use spin::Mutex as IrqSpinLock;
+}
+
 mod device;
 mod queue_checks;
 mod scsi_checks;

@@ -8,7 +8,7 @@
 use super::blk_queue::{request_type, MAX_CHAINS, SECTOR_BYTES};
 use core::ops::Range;
 use core::sync::atomic::{AtomicBool, Ordering};
-use spin::Mutex;
+use crate::sync::IrqSpinLock;
 
 /// A request as the device reads it: 19 bytes, and the command block.
 pub const REQUEST_BYTES: usize = 19 + COMMAND_BYTES;
@@ -314,7 +314,7 @@ pub struct Disk {
     lost: AtomicBool,
     /// Taken with the queue locked, so nothing waits for it and no interrupt
     /// comes between.
-    writes: Mutex<Writes>,
+    writes: IrqSpinLock<Writes>,
 }
 
 /// A part of a disk, up to the first sector of the next.
@@ -401,7 +401,7 @@ impl Writes {
 
 impl Disk {
     pub const fn new(unit: Unit, cached: bool, block_bytes: usize) -> Self {
-        Self { unit, cached, block_bytes, lost: AtomicBool::new(false), writes: Mutex::new(Writes::new()) }
+        Self { unit, cached, block_bytes, lost: AtomicBool::new(false), writes: IrqSpinLock::new(Writes::new()) }
     }
 
     /// The losses that a new holder of `sectors` begins with. One that nobody

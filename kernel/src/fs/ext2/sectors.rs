@@ -111,7 +111,7 @@ mod tests {
     use super::*;
     use alloc::sync::Arc;
     use alloc::vec;
-    use spin::Mutex;
+    use crate::sync::SleepLock as Mutex;
 
     /// A disk that refuses a buffer that is not whole blocks.
     struct Disk(Arc<Mutex<Vec<u8>>>, usize);
