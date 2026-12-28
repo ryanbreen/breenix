@@ -9133,6 +9133,17 @@ mod idle_release_probe {
     }
 }
 
+/// Free the seccomp filters of threads that have gone. A pidfd or a timer can
+/// keep a thread's signal state for as long as it likes, and with them it would
+/// keep up to 512 KiB for each (#4515).
+fn release_entry_hooks(reclaimed_threads: &[Box<Thread>]) {
+    for thread in reclaimed_threads {
+        // SAFETY: a reclaimed thread is terminated, off its CPU, and past
+        // dispatch for good, and only the thread itself reads its filters.
+        unsafe { thread.signals.entry.release() };
+    }
+}
+
 /// Free reclaimed control blocks with interrupts MASKED.
 ///
 /// Dropping a `Box<Thread>` reaches `KernelStack::drop`, which takes the
@@ -9151,6 +9162,7 @@ mod idle_release_probe {
 /// back to the page caches) plus a lock-free tracing recorder: bounded work.
 #[cfg(target_arch = "aarch64")]
 fn release_reclaimed_threads(reclaimed_threads: alloc::vec::Vec<Box<Thread>>) {
+    release_entry_hooks(&reclaimed_threads);
     #[cfg(feature = "coreproof")]
     if !reclaimed_threads.is_empty() {
         crate::proof_cover!(MaskedLock);
@@ -9212,6 +9224,7 @@ fn release_reclaimed_threads(reclaimed_threads: alloc::vec::Vec<Box<Thread>>) {
 /// requires and no more.
 #[cfg(not(target_arch = "aarch64"))]
 fn release_reclaimed_threads(mut reclaimed_threads: alloc::vec::Vec<Box<Thread>>) {
+    release_entry_hooks(&reclaimed_threads);
     // They are past dispatch for good: their TLS entries go now (#3703).
     crate::tls::forget_thread_tls(reclaimed_threads.iter().map(|thread| thread.id));
     // Their kernel stacks go together, so the window flushes them as one
