@@ -105,14 +105,15 @@ privileged: bool,
         VirtAddr,
     };
 
+    let limits = mapping.caller_limits();
     let stack_top = tables.stack_top;
     let stack_bottom = tables.stack_bottom;
     let page_aligned = addr & !0xFFF;
     if !permits_stack_growth(
         stack_bottom..stack_top,
         page_aligned,
-        mapping.limits.get(STACK).soft,
-        mapping.limits.get(AS).soft,
+        limits.get(STACK).soft,
+        limits.get(AS).soft,
         || mapped_bytes(mapping, tables),
         mapping.vmas.iter().map(|v| v.start.as_u64()..v.end.as_u64()),
     ) {
@@ -122,7 +123,7 @@ privileged: bool,
         && tables.memory_locks.future
         && (crate::syscall::memory_advice::check_limit(
             privileged,
-            &mapping.limits,
+            limits,
             &tables.memory_locks,
             tables.memory_locks.additional(page_aligned, stack_bottom),
         )
@@ -209,7 +210,7 @@ pub fn mapped_bytes(mapping: &Mapping, tables: &Tables) -> u64 {
 /// Reserve GPU backing against RLIMIT_AS under the mapping lock that mmap,
 /// brk and stack growth also hold.
 pub fn reserve_gpu_bytes(mapping: &Mapping, tables: &Tables, bytes: u64) -> bool {
-    if mapped_bytes(mapping, tables).saturating_add(bytes) > mapping.limits.get(AS).soft {
+    if mapped_bytes(mapping, tables).saturating_add(bytes) > mapping.caller_limits().get(AS).soft {
         return false;
     }
     mapping.limits.gpu_bytes.fetch_add(bytes, Ordering::AcqRel);

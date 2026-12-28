@@ -240,7 +240,7 @@ pub extern "C" fn rust_syscall_handler(frame: &mut SyscallFrame) {
             let length = args.1;
             let prot = args.2 as u32;
             let flags = args.3 as u32;
-            let fd = args.4 as i64;
+            let fd = args.4 as i32;
             let offset = args.5;
             super::mmap::sys_mmap(addr, length, prot, flags, fd, offset)
         }
@@ -278,7 +278,7 @@ pub extern "C" fn rust_syscall_handler(frame: &mut SyscallFrame) {
             super::time::sys_clock_settime(clock_id, user_timespec_ptr)
         }
         Some(SyscallNumber::Brk) => super::memory::sys_brk(args.0),
-        Some(SyscallNumber::Kill) => super::signal::sys_kill(args.0 as i64, args.1 as i32),
+        Some(SyscallNumber::Kill) => super::signal::sys_kill(args.0 as i32 as i64, args.1 as i32),
         Some(SyscallNumber::Sigaction) => {
             super::signal::sys_sigaction(args.0 as i32, args.1, args.2, args.3)
         }
@@ -455,11 +455,14 @@ pub extern "C" fn rust_syscall_handler(frame: &mut SyscallFrame) {
         Some(SyscallNumber::GetRandom) => {
             super::random::sys_getrandom(args.0, args.1, args.2 as u32)
         }
-        Some(SyscallNumber::Clone) if super::clone::is_fork_style(args.0, args.1) => {
+        None if syscall_num == super::VFORK_SYSCALL_NUMBER => {
+            super::handlers::sys_clone_fork_with_frame(frame, super::clone::VFORK, 0, 0, 0, 0)
+        }
+        Some(SyscallNumber::Clone) if super::clone::is_fork_style(args.0) => {
             super::handlers::sys_clone_fork_with_frame(frame, args.0, args.1, args.2, args.3, args.4)
         }
         Some(SyscallNumber::Clone) => {
-            super::clone::sys_clone_thread(args.0, args.1, args.2, args.3, args.4, args.5)
+            super::clone::sys_clone_thread(args.0, args.1, args.2, args.3, args.4, args.5, None)
         }
         Some(SyscallNumber::Futex) => super::futex::sys_futex(
             args.0,
@@ -480,9 +483,9 @@ pub extern "C" fn rust_syscall_handler(frame: &mut SyscallFrame) {
         Some(SyscallNumber::SetRobustList) => SyscallResult::Ok(0),
         // arch_prctl - x86_64 TLS setup
         Some(SyscallNumber::ArchPrctl) => {
-            const ARCH_SET_FS: u64 = 0x1002;
-            const ARCH_GET_FS: u64 = 0x1003;
-            match args.0 {
+            const ARCH_SET_FS: u32 = 0x1002;
+            const ARCH_GET_FS: u32 = 0x1003;
+            match args.0 as u32 {
                 ARCH_SET_FS => crate::tls::set_user_fs_base(args.1),
                 ARCH_GET_FS => {
                     let fs_base = x86_64::registers::model_specific::FsBase::read().as_u64();

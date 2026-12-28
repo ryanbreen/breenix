@@ -242,10 +242,10 @@ fn production_constructors_exec_and_ancestor_selection() {
     let with_fd_table = item(process_impl, "fn try_with_fd_table(");
     let allocation = item(with_fd_table, "Process {");
     let fields = allocation.lines().filter(|line| {
-        ["reaper:", "forked_without_exec:", "has_exec:", "limits:", "ioprio:", "persona:", "login_tag:"].iter()
+        ["reaper:", "forked_without_exec:", "vfork:", "has_exec:", "limits:", "ioprio:", "persona:", "login_tag:"].iter()
             .any(|field| line.trim_start().starts_with(field))
     }).collect::<Vec<_>>().join("\n").replace("super::limits::", "limits::").replace("super::persona::", "persona::");
-    assert_eq!(fields.lines().count(), 7);
+    assert_eq!(fields.lines().count(), 8);
     // Project only unrelated row fields out of the literal. Keep the production
     // reaper and image-lifetime initializers, fork constructor and exec method.
     let with_fd_table = with_fd_table.replace(allocation, &format!("Process {{\n{fields}\n}}"))
@@ -276,7 +276,11 @@ mod limits {{
 {pieces}
 // The execution domain's default (process::persona).
 mod persona {{ pub const PER_LINUX: u32 = 0; }}
+// What a vfork's parent waits for (process::vfork).
+struct Hold(std::sync::Arc<std::sync::atomic::AtomicBool>);
+impl Drop for Hold {{ fn drop(&mut self) {{ self.0.store(true, std::sync::atomic::Ordering::Release); }} }}
 struct Process {{
+    vfork: Option<Hold>,
     reaper: ReaperState, forked_without_exec: bool, has_exec: bool, limits: std::sync::Arc<limits::Limits>,
     ioprio: u16, persona: u32, login_tag: u64,
 }}
@@ -299,7 +303,11 @@ fn lifecycle() {{
     assert!(!std::sync::Arc::ptr_eq(&child.limits, &parent.limits));
     assert!(!child.reaper.is_subreaper());
     assert!(parent.reaper.is_subreaper());
+    assert!(child.vfork.is_none());
+    let went_on = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    parent.vfork = Some(Hold(went_on.clone()));
     parent.note_exec();
+    assert!(went_on.load(std::sync::atomic::Ordering::Acquire) && parent.vfork.is_none());
     assert!(parent.has_exec);
     assert!(!parent.forked_without_exec);
     assert!(parent.reaper.is_subreaper());

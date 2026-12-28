@@ -1566,7 +1566,11 @@ pub fn sys_clone_fork_with_frame(
         Ok(clone) => clone,
         Err(errno) => return SyscallResult::Err(errno),
     };
-    let mut parent_context = crate::task::thread::CpuContext::from_syscall_frame(frame);
+    let registers = || crate::task::thread::CpuContext::from_syscall_frame(frame);
+    if let Some(result) = super::clone::sys_vfork(flags, &clone, registers) {
+        return result;
+    }
+    let mut parent_context = registers();
     clone.apply_to_context(&mut parent_context);
     crate::memory::swap::forking(clone.child_set_tid, SyscallResult::Err, || {
         sys_fork_with_parent_context(parent_context.clone(), clone.clone())
@@ -3534,6 +3538,9 @@ pub fn sys_setrlimit(resource: u64, rlim_ptr: u64) -> SyscallResult {
 pub fn sys_prlimit64(pid: u64, resource: u64, new_ptr: u64, old_ptr: u64) -> SyscallResult {
     use super::errno::{EFAULT, EINVAL, EPERM, ESRCH};
     use crate::process::limits::{Rlimit, COUNT, NOFILE};
+    // A pid_t and an int.
+    let pid = u64::from(pid as u32);
+    let resource = u64::from(resource as u32);
     if resource >= COUNT as u64 {
         return SyscallResult::Err(EINVAL as u64);
     }

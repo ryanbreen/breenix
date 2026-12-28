@@ -691,14 +691,11 @@ fn take_row_table(
     if let Some(thread) = process.main_thread.as_mut() {
         thread.address_space = None;
     }
+    process.cpu.leave_space(&space);
     if !space.leave_row() {
         return None;
     }
-    let table = space.retire_tables();
-    if let Some(t) = &table {
-        process.cpu.retire_resident(&t.resident);
-    }
-    table
+    space.retire_tables()
 }
 
 /// The roots an exec superseded, for the reclaim pipeline. The row keeps

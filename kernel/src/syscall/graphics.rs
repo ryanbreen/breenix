@@ -276,7 +276,7 @@ fn fbmmap(width_out: u64) -> SyscallResult {
         }
 
         if process.mapped_bytes().saturating_add(mapping_size)
-            > process.mapping.limits.get(crate::process::limits::AS).soft
+            > process.mapping.caller_limits().get(crate::process::limits::AS).soft
         {
             return SyscallResult::Err(super::ErrorCode::OutOfMemory as u64);
         }

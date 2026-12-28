@@ -40,7 +40,8 @@ pub(crate) fn wake_readers() {
 }
 
 pub fn sys_syslog(action: u64, buf: u64, len: u64) -> SyscallResult {
-    match records::syslog(action, buf, len) {
+    // The action and the length are ints.
+    match records::syslog(u64::from(action as u32), buf, u64::from(len as u32)) {
         Ok(n) => SyscallResult::Ok(n),
         Err(e) => SyscallResult::Err(e),
     }

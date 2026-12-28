@@ -7930,6 +7930,15 @@ impl Scheduler {
         self.cpu_state.iter().any(|cpu| cpu.current_thread == Some(id))
     }
 
+    /// Whether a CPU still runs a thread whose row has ended on `space`. One
+    /// killed from another CPU may be in user mode until its CPU switches away.
+    pub fn ended_thread_runs_on(&self, space: &crate::memory::address_space::AddressSpace) -> bool {
+        self.cpu_state.iter().filter_map(|cpu| self.get_thread(cpu.current_thread?)).any(|thread| {
+            thread.address_space.as_deref().is_some_and(|own| core::ptr::eq(own, space))
+                && thread.signals.row_ended.load(Ordering::Acquire)
+        })
+    }
+
     /// Get a thread by ID (public for timer.rs)
     pub fn get_thread(&self, id: u64) -> Option<&Thread> {
         self.threads

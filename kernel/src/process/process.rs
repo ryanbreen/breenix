@@ -592,6 +592,10 @@ pub struct Process {
     /// Address to write 0 to and futex-wake when this thread exits (CLONE_CHILD_CLEARTID).
     pub clear_child_tid: Option<u64>,
 
+    /// This row is a thread of a vfork child still on its parent's memory: the
+    /// parent waits until each such row's exec or end lets go of this.
+    pub vfork: Option<super::vfork::Hold>,
+
     /// Set by exit, under PROCESS_MANAGER, before the thread's
     /// clear_child_tid word is cleared: the row is leaving, so its children
     /// go to another thread of its process (`reparent_children_to_init`).
@@ -748,6 +752,7 @@ impl Process {
             exec_id: 0,
             lock_owner: crate::fs::locks::LockOwner::try_new(id.as_u64())?,
             clear_child_tid: None,
+            vfork: None,
             exit_started: false,
             killed_by_exec: false,
             exit_reclaim_room: None,
@@ -799,6 +804,7 @@ impl Process {
     pub fn note_exec(&mut self) {
         self.forked_without_exec = false;
         self.has_exec = true;
+        self.vfork = None;
     }
 
     /// Set the main thread for this process
@@ -943,6 +949,8 @@ impl Process {
         self.cpu.finished.add(crate::task::usage::thread(&self.signals.thread));
         self.state = ProcessState::Terminated(exit_code);
         self.signals.thread.row_ended.store(true, core::sync::atomic::Ordering::Release);
+        // After `row_ended`, which the parent looks for on each CPU.
+        self.vfork = None;
         self.exit_code = Some(exit_code);
         // An exited row's queued realtime signals are never delivered.
         self.signals.release_queued();
@@ -985,6 +993,8 @@ impl Process {
         self.cpu.finished.add(crate::task::usage::thread(&self.signals.thread));
         self.state = ProcessState::Terminated(exit_code);
         self.signals.thread.row_ended.store(true, core::sync::atomic::Ordering::Release);
+        // After `row_ended`, which the parent looks for on each CPU.
+        self.vfork = None;
         self.exit_code = Some(exit_code);
         // An exited row's queued realtime signals are never delivered.
         self.signals.release_queued();

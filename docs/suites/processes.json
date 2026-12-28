@@ -68,7 +68,7 @@
         },
         {
           "id": "vfork-clone",
-          "title": "clone with CLONE_VM, CLONE_VFORK and no child stack starts a child the parent waits for"
+          "title": "clone with CLONE_VM, CLONE_VFORK and no child stack starts a child on the parent's memory, and the parent goes on once it has ended"
         },
         {
           "id": "clone-flags",

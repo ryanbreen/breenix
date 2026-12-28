@@ -46,6 +46,10 @@ const EIO: u64 = super::errno::EIO as u64;
 /// - TIOCSPTLCK (0x40045431): Lock/unlock PTY slave
 /// - TIOCGPTLCK (0x80045439): Get PTY lock status
 pub fn sys_ioctl(fd: u64, request: u64, arg: u64) -> SyscallResult {
+    // Ints, whose upper halves the caller leaves undefined: a C library may
+    // pass 0x80045430 sign-extended.
+    let fd = u64::from(fd as u32);
+    let request = u64::from(request as u32);
     log::debug!(
         "sys_ioctl: fd={}, request={:#x}, arg={:#x}",
         fd,

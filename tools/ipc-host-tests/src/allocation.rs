@@ -405,6 +405,27 @@ fn pipe_creation_reserves_both_ends_before_returning_them() {
     assert!(std::sync::Arc::ptr_eq(&read, &write));
 }
 
+/// A vfork child, or a fork child made with CLONE_FILES, has limits of its own
+/// and its creator's table: each is held to its own RLIMIT_NOFILE.
+#[test]
+fn a_shared_table_holds_each_process_to_its_own_limit() {
+    use crate::fd::{FdKind, FdTable};
+    let mut parent = FdTable::new();
+    parent.set_limit(64);
+    let mut child = parent.share();
+    child.set_limit(3);
+    assert_eq!(child.alloc(FdKind::StdIo(0)).err(), Some(24));
+    assert_eq!(parent.alloc(FdKind::StdIo(0)), Ok(3));
+    assert_eq!(child.alloc(FdKind::StdIo(0)).err(), Some(24));
+    assert_eq!(child.dup2(0, 5, 0).err(), Some(9));
+    assert!(parent.dup2(0, 5, 0).is_ok());
+    // Its own table, at its exec, keeps its limit.
+    child.unshare().unwrap();
+    assert_eq!(child.alloc(FdKind::StdIo(0)).err(), Some(24));
+    drop(child);
+    assert_eq!(parent.alloc(FdKind::StdIo(0)), Ok(4));
+}
+
 /// An exit cannot be refused, so a thread lets go of its descriptors with no
 /// memory: a table of its own gives up its entries, and one shared with
 /// CLONE_FILES is changed for the closed table.

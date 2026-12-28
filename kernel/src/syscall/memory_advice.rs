@@ -99,7 +99,7 @@ pub(crate) fn prepare_future(
     bytes: u64,
 ) -> Result<(), u64> {
     if tables.memory_locks.future {
-        check_limit(privileged, &mapping.limits, &tables.memory_locks, bytes)?;
+        check_limit(privileged, mapping.caller_limits(), &tables.memory_locks, bytes)?;
         tables.memory_locks.reserve_split()?;
     }
     Ok(())
@@ -115,7 +115,7 @@ pub(crate) fn prepare_future_mapping(
     bytes: u64,
 ) -> Result<(), u64> {
     if tables.memory_locks.future {
-        check_limit(privileged, &mapping.limits, &tables.memory_locks, bytes).map_err(|_| EAGAIN as u64)?;
+        check_limit(privileged, mapping.caller_limits(), &tables.memory_locks, bytes).map_err(|_| EAGAIN as u64)?;
         tables.memory_locks.reserve_split()?;
     }
     Ok(())
@@ -310,7 +310,7 @@ pub fn sys_mlock(addr: u64, length: u64) -> SyscallResult {
         {
             let space = current_space()?;
             let p = &mut space.change_current();
-            check_limit(p.privileged, &p.mapping.limits, &p.tables.memory_locks, p.tables.memory_locks.additional(start, end))?;
+            check_limit(p.privileged, p.mapping.caller_limits(), &p.tables.memory_locks, p.tables.memory_locks.additional(start, end))?;
             if !covered(p, start, end) {
                 return Err(ENOMEM as u64);
             }
@@ -340,6 +340,7 @@ pub fn sys_mlockall(flags: u64) -> SyscallResult {
     const CURRENT: u64 = 1;
     const FUTURE: u64 = 2;
     const ONFAULT: u64 = 4;
+    let flags = u64::from(flags as u32);
     if flags & !(CURRENT | FUTURE | ONFAULT) != 0 || flags & (CURRENT | FUTURE) == 0 {
         return SyscallResult::Err(EINVAL as u64);
     }
@@ -370,9 +371,9 @@ pub fn sys_mlockall(flags: u64) -> SyscallResult {
                 if let Some(errno) = failure {
                     return Err(errno);
                 }
-                check_limit(p.privileged, &p.mapping.limits, &p.tables.memory_locks, locks.bytes().saturating_sub(p.tables.memory_locks.bytes()))?;
+                check_limit(p.privileged, p.mapping.caller_limits(), &p.tables.memory_locks, locks.bytes().saturating_sub(p.tables.memory_locks.bytes()))?;
             } else {
-                check_limit(p.privileged, &p.mapping.limits, &p.tables.memory_locks, 0)?;
+                check_limit(p.privileged, p.mapping.caller_limits(), &p.tables.memory_locks, 0)?;
                 for &(start, end, on_fault) in &p.tables.memory_locks.ranges {
                     locks.insert_as(start, end, on_fault)?;
                 }
@@ -537,6 +538,7 @@ fn write_back_files(start: u64, end: u64) -> Result<(), u64> {
 }
 
 pub fn sys_madvise(addr: u64, length: u64, advice: u64) -> SyscallResult {
+    let advice = u64::from(advice as u32);
     if !matches!(advice, 0..=4 | 8..=11 | MADV_PAGEOUT) {
         return SyscallResult::Err(EINVAL as u64);
     }

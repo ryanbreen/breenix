@@ -39,7 +39,7 @@ policy = item(thread, "pub struct SchedPolicy") + "\n" + item(thread, "impl Sche
 limits = (ROOT / "kernel/src/process/limits.rs").read_text()
 limits = "\n".join(line for line in limits.splitlines() if line.startswith(("pub const NICE:", "pub const RTPRIO:")))
 permission = "static POLICY_CHANGE: crate::sync::SpinLock<()> = crate::sync::SpinLock::new(());\n" + "\n".join(
-    item(sched, signature) for signature in ("fn target(", "fn apply("))
+    item(sched, signature) for signature in ("fn target(", "fn thread_arg(", "fn apply("))
 threadless = signals.index("static THREADLESS_ASKS")
 survivors += "\n" + signals[threadless:signals.index("\n\n", threadless)]
 harness = r'''

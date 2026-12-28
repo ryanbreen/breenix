@@ -28,6 +28,11 @@ impl Resident {
     pub fn area_at(&self, now: u64) -> u64 {
         self.area.saturating_add(self.pages.saturating_mul(now.saturating_sub(self.since)))
     }
+    /// `area_at`, which then counts from 0 again: each page-millisecond is charged once.
+    pub fn take_area(&mut self, now: u64) -> u64 {
+        self.settle(now);
+        core::mem::take(&mut self.area)
+    }
     fn settle(&mut self, now: u64) {
         self.area = self.area_at(now);
         self.since = self.since.max(now);

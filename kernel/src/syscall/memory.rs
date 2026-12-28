@@ -84,9 +84,9 @@ pub fn sys_brk(addr: u64) -> SyscallResult {
             || addr - heap_start > MAX_HEAP_SIZE
             || (addr > current_break
                 && (space.data_bytes().saturating_add(addr - current_break)
-                    > space.mapping.limits.get(crate::process::limits::DATA).soft
+                    > space.mapping.caller_limits().get(crate::process::limits::DATA).soft
                     || space.mapped_bytes().saturating_add(addr - current_break)
-                        > space.mapping.limits.get(crate::process::limits::AS).soft));
+                        > space.mapping.caller_limits().get(crate::process::limits::AS).soft));
         // The pages behind the break end at its page-rounded value, which must
         // not reach the stack or other regions.
         let Some(new_top) = addr

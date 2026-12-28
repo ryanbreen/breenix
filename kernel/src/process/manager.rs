@@ -3430,6 +3430,7 @@ impl ProcessManager {
             return false;
         }
         let space = row.address_space.take().expect("checked above");
+        row.cpu.leave_space(&space);
         let last = space.leave_row();
         debug_assert!(!last, "a shared address space kept its other rows");
         row.address_space_release_deferred = false;
@@ -4971,13 +4972,14 @@ impl ProcessManager {
         // last row to leave it retires its table, with the old VMAs and their
         // file bindings moved into it (`AddressSpace::retire_tables`).
         let new_space = space.finish_into(space_slot);
+        if let Some(old) = process.address_space.as_deref() {
+            process.cpu.leave_space(old);
+        }
+        process.cpu.enter_new_space(&new_space);
         let old_page_table = process
             .address_space
             .replace(new_space.clone())
             .and_then(|old| if old.leave_row() { old.retire_tables() } else { None });
-        if let Some(table) = &old_page_table {
-            process.cpu.retire_resident(&table.resident);
-        }
         if let Some(thread) = process.main_thread.as_mut() {
             thread.address_space = Some(new_space.clone());
         }
@@ -5469,13 +5471,14 @@ impl ProcessManager {
         // last row to leave it retires its table, with the old VMAs and their
         // file bindings moved into it (`AddressSpace::retire_tables`).
         let new_space = space.finish_into(space_slot);
+        if let Some(old) = process.address_space.as_deref() {
+            process.cpu.leave_space(old);
+        }
+        process.cpu.enter_new_space(&new_space);
         let old_page_table = process
             .address_space
             .replace(new_space.clone())
             .and_then(|old| if old.leave_row() { old.retire_tables() } else { None });
-        if let Some(table) = &old_page_table {
-            process.cpu.retire_resident(&table.resident);
-        }
         if let Some(thread) = process.main_thread.as_mut() {
             thread.address_space = Some(new_space.clone());
         }
@@ -5923,13 +5926,14 @@ impl ProcessManager {
         // last row to leave it retires its table, with the old VMAs and their
         // file bindings moved into it (`AddressSpace::retire_tables`).
         let new_space = space.finish_into(space_slot);
+        if let Some(old) = process.address_space.as_deref() {
+            process.cpu.leave_space(old);
+        }
+        process.cpu.enter_new_space(&new_space);
         let old_page_table = process
             .address_space
             .replace(new_space.clone())
             .and_then(|old| if old.leave_row() { old.retire_tables() } else { None });
-        if let Some(table) = &old_page_table {
-            process.cpu.retire_resident(&table.resident);
-        }
         if let Some(thread) = process.main_thread.as_mut() {
             thread.address_space = Some(new_space.clone());
         }
@@ -6289,13 +6293,14 @@ impl ProcessManager {
         // last row to leave it retires its table, with the old VMAs and their
         // file bindings moved into it (`AddressSpace::retire_tables`).
         let new_space = space.finish_into(space_slot);
+        if let Some(old) = process.address_space.as_deref() {
+            process.cpu.leave_space(old);
+        }
+        process.cpu.enter_new_space(&new_space);
         let old_page_table = process
             .address_space
             .replace(new_space.clone())
             .and_then(|old| if old.leave_row() { old.retire_tables() } else { None });
-        if let Some(table) = &old_page_table {
-            process.cpu.retire_resident(&table.resident);
-        }
         if let Some(thread) = process.main_thread.as_mut() {
             thread.address_space = Some(new_space.clone());
         }

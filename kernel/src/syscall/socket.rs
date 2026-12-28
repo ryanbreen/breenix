@@ -512,6 +512,7 @@ pub fn sys_connect(fd: u64, addr_ptr: u64, addrlen: u64) -> SyscallResult {
 
 /// shutdown(fd, how)
 pub fn sys_shutdown(fd: u64, how: u64) -> SyscallResult {
+    let how = int_arg(how) as u32;
     to_result((|| {
         let (sk, _) = socket_from_fd(fd as i32)?;
         if how > 2 {
