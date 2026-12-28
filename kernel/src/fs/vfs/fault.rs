@@ -277,6 +277,9 @@ impl FaultFs<dyn FileSystem> {
     }
 }
 impl<F: FileSystem + ?Sized> FileSystem for FaultFs<F> {
+    fn disk(&self) -> Option<usize> {
+        self.inner.disk()
+    }
     fn kind(&self) -> Result<&'static str, Errno> {
         self.inner.kind()
     }

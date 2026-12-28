@@ -618,7 +618,8 @@ impl<L: Large, R: Pool, S: Small> Front<'_, L, R, S> {
     /// A request the slab layer serves. The first attempt takes each lock
     /// with `try_lock`; it is the per-CPU pop unless a magazine is empty.
     /// After a miss, in the context the request is lowered to (7.2):
-    /// - `Normal` and `NoReclaim` wait for a busy lock and try again;
+    /// - `Normal` and `NoReclaim` wait for a busy lock and try again, and
+    ///   `Paging` tries again even so, for a page of those set aside for it;
     /// - `Atomic` drains this CPU's magazines with `try_lock` only, then
     ///   tries the emergency reserve, as `Paging` does;
     /// - with no page to be had, `Normal` and `NoReclaim` drain this CPU's
@@ -638,7 +639,7 @@ impl<L: Large, R: Pool, S: Small> Front<'_, L, R, S> {
         let ctx = requested.lowered(cpu.in_irq_context(), self.reclaim.held_by(cpu.id()));
         add(&self.stats.slow[ctx.index()], 1);
         let miss = match miss {
-            Miss::Busy if ctx.may_wait() => match self.small.take(layout, true) {
+            miss if ctx == Ctx::Paging || (miss == Miss::Busy && ctx.may_wait()) => match self.small.take(layout, true) {
                 Ok(ptr) => return Ok(ptr),
                 Err(miss) => miss,
             },

@@ -51,6 +51,8 @@ pub(crate) struct ParkState {
     baseline_irqs_masked: AtomicBool,
     /// The [`Paging`] guards this thread holds.
     paging: AtomicU32,
+    /// Whether it is in `from_the_set_aside`.
+    set_aside: AtomicBool,
     /// The sleeping locks this thread holds, for the lock validator (E2.6a,
     /// `sync`). They move with the thread across a sleep.
     #[cfg(feature = "testing")]
@@ -64,6 +66,7 @@ impl ParkState {
             baseline: AtomicU32::new(0),
             baseline_irqs_masked: AtomicBool::new(false),
             paging: AtomicU32::new(0),
+            set_aside: AtomicBool::new(false),
             #[cfg(feature = "testing")]
             lock_held: crate::sync::validator::HeldStack::new(),
         }
@@ -425,6 +428,21 @@ impl Drop for Paging {
 /// handler this is the interrupted thread's.
 pub(crate) fn paging() -> bool {
     current_thread().is_some_and(|thread| thread.park.paging.load(Ordering::Relaxed) != 0)
+}
+
+/// Run `attempt`, a [`Paging`] thread's for memory that is set aside for it. A
+/// page for small requests then comes from there too, and serves no others.
+pub(crate) fn from_the_set_aside<R>(attempt: impl FnOnce() -> R) -> R {
+    let Some(thread) = current_thread() else { return attempt() };
+    let outer = thread.park.set_aside.swap(true, Ordering::Relaxed);
+    let result = attempt();
+    thread.park.set_aside.store(outer, Ordering::Relaxed);
+    result
+}
+
+/// Whether the current thread is in [`from_the_set_aside`].
+pub(crate) fn takes_the_set_aside() -> bool {
+    current_thread().is_some_and(|thread| thread.park.set_aside.load(Ordering::Relaxed))
 }
 
 /// Run `f` with the innermost [`Braked`] level released, depth and baseline

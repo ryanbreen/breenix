@@ -212,6 +212,7 @@ struct ZoneMirror {
     free: AtomicU64,
     min: AtomicU64,
     low: AtomicU64,
+    aside: AtomicU64,
     reserve: AtomicU64,
     pressure: AtomicBool,
 }
@@ -223,6 +224,7 @@ impl ZoneMirror {
             free: AtomicU64::new(0),
             min: AtomicU64::new(0),
             low: AtomicU64::new(0),
+            aside: AtomicU64::new(0),
             reserve: AtomicU64::new(0),
             pressure: AtomicBool::new(false),
         }
@@ -233,6 +235,7 @@ impl ZoneMirror {
         self.free.store(zone.free_frames(), Ordering::Relaxed);
         self.min.store(zone.marks().min, Ordering::Relaxed);
         self.low.store(zone.marks().low, Ordering::Relaxed);
+        self.aside.store(zone.aside(), Ordering::Relaxed);
         self.reserve.store(zone.reserve_frames(), Ordering::Relaxed);
         if self.pressure.load(Ordering::Relaxed) != zone.pressure() {
             self.pressure.store(zone.pressure(), Ordering::Relaxed);
@@ -356,7 +359,9 @@ fn frame_ctx() -> Ctx {
 /// bounds the work. A request that may not wait (`may_wait_for_reclaim`)
 /// makes its one attempt. `attempt` is told whether it may run the shrinkers,
 /// and its context: a thread that moves pages between memory and swap makes a
-/// last attempt with what is set aside for that (`Ctx::Paging`).
+/// last attempt with what is set aside for that (`Ctx::Paging`), and a first
+/// one when nothing else is left. A pass would look at every page for each of
+/// its requests then, and find none until these have been served.
 /// claim-lint:ok: tools/kmem-host-tests/tests/buddy_zones.rs a_block_request_waits_through_passes_that_free_no_block and tools/kmem-host-tests/tests/waiting_reclaim_callers.rs.
 pub(crate) fn with_waiting_reclaim<T>(
     frames: usize,
@@ -364,12 +369,32 @@ pub(crate) fn with_waiting_reclaim<T>(
     ctx: Ctx,
     mut attempt: impl FnMut(bool, Ctx) -> Result<T, AllocError>,
 ) -> Result<T, AllocError> {
+    use crate::task::park;
+    // Interrupts can be off here: a wait queue grows with them masked.
+    let paging = park::paging() && lowered(ctx).may_shrink();
+    if paging && only_aside_is_left(limit, frames as u64) {
+        if let Ok(found) = park::from_the_set_aside(|| attempt(false, Ctx::Paging)) {
+            return Ok(found);
+        }
+    }
     let wait = may_wait_for_reclaim(ctx);
     match page_cache_cpu::wait_for_reclaim(frames, wait, &ZoneReclaim { limit }, |shrink| attempt(shrink, ctx)) {
-        // Interrupts can be off here: a wait queue grows with them masked.
-        Err(_) if lowered(ctx).may_shrink() && crate::task::park::paging() => attempt(false, Ctx::Paging),
+        Err(_) if paging => park::from_the_set_aside(|| attempt(false, Ctx::Paging)),
         result => result,
     }
+}
+
+/// `zone::only_aside_is_left` for `limit`, with each zone as its last lock hold
+/// left it.
+fn only_aside_is_left(limit: Want, frames: u64) -> bool {
+    let levels = ZONE_MIRROR.each_ref().map(|zone| zone::Level {
+        free: zone.free.load(Ordering::Relaxed),
+        min: zone.min.load(Ordering::Relaxed),
+        // Read without the lock: never more than `min`.
+        aside: zone.aside.load(Ordering::Relaxed).min(zone.min.load(Ordering::Relaxed)),
+        reserve: zone.reserve.load(Ordering::Relaxed),
+    });
+    zone::only_aside_is_left(&levels, limit, frames)
 }
 
 /// `ctx` as it is on this CPU now (6.6): `Atomic` in an interrupt handler or
@@ -701,6 +726,12 @@ fn seed_zones(ranges: &RangeSet, meta: &FrameMetaMap) {
     KernelZones.with(NORMAL, true, |z| z.seal(0));
 }
 
+/// Set `frames` frames aside for the threads that move pages between memory and
+/// swap (`Ctx::Paging`), in place of what was before.
+pub(crate) fn set_aside_for_paging(frames: u64) {
+    zone::set_aside(&KernelZones, frames);
+}
+
 /// Whether the testing build's simulated frame exhaustion is on.
 pub(super) fn simulated_oom() -> bool {
     #[cfg(feature = "testing")]
@@ -849,9 +880,18 @@ fn try_allocate_for_site(site: u16, owner: u8, class: Mobility) -> Result<FrameL
 ///
 /// Heap memory is not DMA memory (E1-9), so slab pages come from `NORMAL`
 /// first, as any kernel frame does, and leave `DMA32` for devices.
+///
+/// A thread that moves pages between memory and swap takes its page from what is
+/// set aside for that in an attempt that may (`Ctx::Paging`): most of a commit's
+/// requests are for a page or less. No other request gets any of that page
+/// (`slab_cache::Backing::set_aside`).
 #[track_caller]
 pub(crate) fn allocate_slab_frame(wait: bool) -> Result<PhysFrame, SlabFrameMiss> {
-    let ctx = if wait { Ctx::NoReclaim } else { Ctx::Atomic };
+    let ctx = match wait {
+        true if crate::task::park::takes_the_set_aside() => Ctx::Paging,
+        true => Ctx::NoReclaim,
+        false => Ctx::Atomic,
+    };
     allocate_claimed(frame_site(Location::caller()), 0, Mobility::Unmovable, Want::Any, ctx, false)
         .map(FrameLease::frame)
         .map_err(|error| if error == AllocError::Refused { SlabFrameMiss::Busy } else { SlabFrameMiss::Exhausted })
@@ -1123,6 +1163,19 @@ pub(crate) fn frame_entry(frame: PhysFrame) -> Option<&'static FrameMeta> {
 /// slab layer returns pages with its cache lock held and interrupts masked.
 pub(crate) fn deallocate_slab_frame(frame: PhysFrame) -> ReturnOutcome {
     return_lease(current_lease_for_frame(frame))
+}
+
+/// `deallocate_slab_frame` for a page that was set aside: on to its zone, with
+/// what else this CPU's page cache has. From there any request on this CPU would
+/// take it, however few frames the zone has.
+pub(crate) fn deallocate_set_aside_frame(frame: PhysFrame) -> ReturnOutcome {
+    crate::arch_without_interrupts(|| {
+        let outcome = deallocate_slab_frame(frame);
+        if let (Some(meta), Some(cpu)) = (frame_meta(), super::kmem::named_cpu()) {
+            KernelCaches.with(cpu, true, |cache| page_cache_cpu::drain(cache, meta, &KernelZones, true));
+        }
+        outcome
+    })
 }
 
 /// Return a leaf whose mapping refcount reached zero without adding logging,
