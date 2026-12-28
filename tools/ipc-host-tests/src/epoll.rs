@@ -341,6 +341,55 @@ fn readiness_that_comes_before_the_sleep_is_not_missed() {
     });
 }
 
+/// A wait on an instance that watches another sleeps on what that one watches,
+/// with no timer, and an interest that another thread adds there ends it: while
+/// it sleeps, and between its last look and its sleep.
+#[test]
+fn a_wait_on_a_nested_instance_sleeps_until_its_files_change() {
+    use crate::time::MONO;
+    let hooks = [(0, &multiplex::ASLEEP), (1, &multiplex::ASLEEP), (1, &multiplex::BEFORE_SLEEP)];
+    for (adds, hook) in hooks {
+        in_process(|| {
+            let (outer, inner, (reader, writer)) = (epoll(), epoll(), pipe());
+            add(outer, inner, EPOLLIN);
+            let change = move || {
+                writer.lock().write(b"x").unwrap();
+            };
+            let start = MONO.get();
+            if adds == 1 {
+                change();
+                hook.set(Some(Box::new(move || add(inner, reader, EPOLLIN))));
+            } else {
+                add(inner, reader, EPOLLIN);
+                hook.set(Some(Box::new(change)));
+            }
+            assert_eq!(wait(outer, 8, -1), [inner as u64]);
+            assert_eq!(MONO.get(), start, "it looked again on a timer");
+        });
+    }
+}
+
+/// An instance that is closed leaves its chain at once, also while a wait on one
+/// that watches it sleeps.
+#[test]
+fn a_sleeping_wait_keeps_no_closed_instance_in_its_chain() {
+    in_process(|| {
+        let [outer, a, b, c, d, e, f] = [(); 7].map(|()| epoll());
+        for (watcher, inner) in [(outer, a), (a, b), (c, d), (d, e), (e, f)] {
+            add(watcher, inner, EPOLLIN);
+        }
+        assert_eq!(ctl(b, ADD, c, EPOLLIN), SyscallResult::Err(ELOOP));
+        let joined = Arc::new(std::sync::Mutex::new(None));
+        let result = joined.clone();
+        multiplex::ASLEEP.set(Some(Box::new(move || {
+            close(a);
+            *result.lock().unwrap() = Some(ctl(b, ADD, c, EPOLLIN));
+        })));
+        assert_eq!(wait(outer, 8, 5), []);
+        assert_eq!(joined.lock().unwrap().take(), Some(SyscallResult::Ok(0)));
+    });
+}
+
 /// A procfs file inside a nested instance counts like any other: it is
 /// readable until its open file description has read it all.
 #[test]

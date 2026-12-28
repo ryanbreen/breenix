@@ -16,6 +16,7 @@ use crate::process::namespaces::Namespaces;
 use crate::process::{ProcessId, ProcessManager};
 use crate::signal::ThreadSignals;
 use crate::task::thread::CpuAccount;
+use crate::task::waitqueue::WaitQueue;
 use alloc::sync::Arc;
 use core::sync::atomic::Ordering;
 
@@ -29,6 +30,21 @@ pub struct PidFd {
     /// PROCESS_MANAGER is busy.
     row: Arc<ThreadSignals>,
     group: Arc<CpuAccount>,
+    /// `WAITS`' queue.
+    waits: Arc<WaitQueue>,
+}
+
+/// Who polls a pidfd, whatever it names: each exit (`publish_exit`) and each
+/// reaping (`ProcessManager::reap_row`) wakes them to look. Made for the first
+/// pidfd.
+static WAITS: spin::Once<Arc<WaitQueue>> = spin::Once::new();
+
+/// A row has ended, has been reaped, or has gone to an exec's leader, and has
+/// published it. The caller may hold PROCESS_MANAGER.
+pub(crate) fn ended_or_reaped() {
+    if let Some(waits) = WAITS.get() {
+        waits.notify_all_deferred();
+    }
 }
 
 impl core::fmt::Debug for PidFd {
@@ -104,6 +120,10 @@ impl IpcFile for PidFd {
         readiness(exact, self.published())
     }
 
+    fn poll_queue(&self) -> Option<Arc<WaitQueue>> {
+        Some(self.waits.clone())
+    }
+
     /// Exit and the reaping after it each add an event, and none goes away.
     fn changes(&self) -> Option<(u64, u64)> {
         Some((self.poll_events() as u64, 0))
@@ -119,6 +139,7 @@ pub(crate) fn publish_exit(manager: &ProcessManager, pid: ProcessId) {
             row.cpu.mark_exited();
         }
     }
+    ended_or_reaped();
 }
 
 /// pidfd_open(pid, flags): a close-on-exec descriptor for process `pid`, or
@@ -137,6 +158,7 @@ fn pidfd_open(pid: i32, flags: u32) -> Result<i32, i32> {
     let tid = crate::task::scheduler::current_thread_id().ok_or(ESRCH)?;
     let open_flags = O_RDWR | O_CLOEXEC | (flags & PIDFD_NONBLOCK);
     let named = ProcessId::new(pid as u64);
+    let waits = WAITS.try_call_once(|| Arc::try_new(WaitQueue::new())).map_err(|_| ENOMEM)?.clone();
     let file = crate::process::with_process_manager(|manager| {
         // A thread is named by its thread ID, or a leader by its PID.
         let by_thread = thread
@@ -148,7 +170,7 @@ fn pidfd_open(pid: i32, flags: u32) -> Result<i32, i32> {
         };
         let group = row.thread_group_id.unwrap_or(row_pid.as_u64());
         open_target(row_pid.as_u64(), Row::Present { group }, thread)?;
-        Ok(PidFd { pid: row_pid, thread, row: row.signals.thread.clone(), group: row.cpu.clone() })
+        Ok(PidFd { pid: row_pid, thread, row: row.signals.thread.clone(), group: row.cpu.clone(), waits })
     })
     .ok_or(ESRCH)??;
     let file = Arc::try_new(file).map_err(|_| ENOMEM)?;

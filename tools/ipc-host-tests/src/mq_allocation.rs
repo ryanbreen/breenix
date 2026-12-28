@@ -150,7 +150,7 @@ mod admission {
 
     fn queue(maxmsg: usize) -> Arc<MessageQueue> {
         MQ_USAGE.lock().charge(42, 0, u64::MAX, true).unwrap();
-        Arc::new(MessageQueue::new(maxmsg, 64, 0o600, 0, 0, (42, 0)))
+        Arc::new(MessageQueue::new(maxmsg, 64, 0o600, 0, 0, (42, 0), Arc::default()))
     }
 
     const SENDER: (u64, u32) = (1, 0);
@@ -381,11 +381,11 @@ mod admission {
         let cookie = [7; COOKIE_LEN];
         for msgsize in [1, COOKIE_LEN - 1] {
             MQ_USAGE.lock().charge(42, 0, u64::MAX, true).unwrap();
-            let short = Arc::new(MessageQueue::new(1, msgsize, 0o600, 0, 0, (42, 0)));
+            let short = Arc::new(MessageQueue::new(1, msgsize, 0o600, 0, 0, (42, 0), Arc::default()));
             assert_eq!(Delivery::new(short, &cookie).err(), Some(EINVAL as u64));
         }
         MQ_USAGE.lock().charge(42, 0, u64::MAX, true).unwrap();
-        let queue = Arc::new(MessageQueue::new(1, COOKIE_LEN, 0o600, 0, 0, (42, 0)));
+        let queue = Arc::new(MessageQueue::new(1, COOKIE_LEN, 0o600, 0, 0, (42, 0), Arc::default()));
         Delivery::new(queue.clone(), &cookie).unwrap().send(NOTIFIED, false);
         let (message, _) = queue.receive(true, &AT_ONCE).unwrap();
         assert_eq!(message, [&cookie[..COOKIE_LEN - 1], &[NOTIFIED]].concat());

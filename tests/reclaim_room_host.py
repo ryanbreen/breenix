@@ -158,6 +158,7 @@ pub mod task {
         }
 
         fn settle_abandoned_retirement(_pid: u64) {}
+        fn wake_idle_reclaim_daemon() {}
 
         pub(crate) fn held_rooms() -> usize {
             reclaim_queue::RECLAIM_ROOM_RESERVED.load(Ordering::Acquire)

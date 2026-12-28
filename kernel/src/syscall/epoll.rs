@@ -53,7 +53,7 @@ const NEVER_SEEN: u64 = u64::MAX;
 
 /// The longest chain of epoll instances that watch one another: epoll_ctl(2)
 /// gives ELOOP past a nesting depth of 5.
-const MAX_NESTING: usize = 5;
+pub(super) const MAX_NESTING: usize = 5;
 
 // =============================================================================
 // Data structures
@@ -149,7 +149,7 @@ fn change_counts(file: &FileDescriptor, walk: Walk) -> Option<(u64, u64)> {
         | FdKind::FifoRead(_, pipe, _)
         | FdKind::FifoWrite(_, pipe, _)
         | FdKind::FifoReadWrite(_, pipe, _) => Some(pipe.lock().edges()),
-        FdKind::Socket(socket) => Some(socket.common.edges()),
+        FdKind::Socket(socket) => Some(socket.edges()),
         FdKind::Ipc(object) => object.changes(),
         FdKind::ProcfsFile(_) => Some((0, 0)),
         FdKind::Epoll(inner) => inner.changes_during(walk.below()?).map(|changes| (changes, 0)),
@@ -502,6 +502,29 @@ impl EpollInstance {
         if let (true, Some(gen)) = (more, last) {
             interests.reported = gen;
         }
+    }
+
+    /// The queue that EPOLL_CTL_ADD and MOD wake.
+    pub(super) fn waiters(&self) -> Arc<WaitQueue> {
+        self.waiters.clone()
+    }
+
+    /// A number that EPOLL_CTL_ADD and MOD change.
+    pub(super) fn generation(&self) -> u64 {
+        self.interests.lock().next_gen
+    }
+
+    /// Have `waits`, of a wait on this instance's descriptor, sleep on the files
+    /// watched here.
+    pub(super) fn watch_files(&self, waits: &mut WaitSet) -> Result<(), u64> {
+        let mut result = Ok(());
+        self.any_interest(|interest| {
+            if let Some(file) = interest.file.view().filter(|_| !interest.disabled) {
+                result = waits.watch(&file, interest.wanted(), None);
+            }
+            result.is_err()
+        });
+        result
     }
 
     /// Whether the interest of generation `gen` is still here.

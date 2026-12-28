@@ -339,6 +339,8 @@ impl Effects {
         // The xHCI boot keyboard driver, on both architectures, sends the
         // new LED state from its own thread.
         if self.leds {
+            // /dev/tty0 is another terminal now: whoever polls it looks again.
+            (1..=VT_COUNT).for_each(|number| crate::ipc::stdin::input_queue(number).notify_all());
             crate::drivers::xhci::lock_state_changed();
         }
         if let Some(at) = &at { at.at(Site::VtSignal); }

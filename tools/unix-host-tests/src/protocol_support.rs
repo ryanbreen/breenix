@@ -86,15 +86,37 @@ pub mod object {
             }
         }
     }
+    std::thread_local! {
+        /// Where a socket's last reference leaves its release for later, as the
+        /// kernel's does under the process manager; None releases at once.
+        pub static LATER: std::cell::RefCell<Option<Vec<Socket>>> = const { std::cell::RefCell::new(None) };
+    }
     impl Drop for Socket {
         fn drop(&mut self) {
-            self.ops().release(self)
+            let later = LATER.with_borrow_mut(|later| match later {
+                Some(later) => {
+                    later.push(Socket {
+                        family: self.family,
+                        kind: self.kind,
+                        protocol: self.protocol,
+                        common: std::mem::replace(&mut self.common, SocketCommon::new()),
+                        proto: self.proto.detach(),
+                    });
+                    true
+                }
+                None => false,
+            });
+            if !later {
+                self.ops().release(self)
+            }
         }
     }
     pub struct SocketCommon {
         shut: AtomicU8,
         pub seq: AtomicU64,
         pub waiting: AtomicBool,
+        /// How many exclusive waits sleep: `notify` wakes one of them.
+        pub exclusive: AtomicUsize,
         pub sndbuf: AtomicUsize,
         pub gate: Mutex<()>,
         pub changed: Condvar,
@@ -105,6 +127,7 @@ pub mod object {
                 shut: AtomicU8::new(0),
                 seq: AtomicU64::new(0),
                 waiting: AtomicBool::new(false),
+                exclusive: AtomicUsize::new(0),
                 sndbuf: AtomicUsize::new(65536),
                 gate: Mutex::new(()),
                 changed: Condvar::new(),
@@ -134,7 +157,16 @@ pub mod object {
         pub fn notify(&self) {
             let _guard = self.gate.lock().unwrap();
             self.seq.fetch_add(1, Ordering::Release);
+            let _ = self.exclusive.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1));
             self.changed.notify_all();
+        }
+        pub fn notify_every_wait(&self) {
+            self.notify();
+            self.exclusive.store(0, Ordering::Release);
+        }
+        pub fn edges(&self) -> (u64, u64) {
+            let seq = self.seq.load(Ordering::Acquire);
+            (seq, seq)
         }
         pub fn snd_deadline(&self) -> Option<u64> {
             None
@@ -192,8 +224,14 @@ pub mod object {
         fn try_local_name(&self, sk: &Socket) -> Result<SockAddr, i32>;
         fn peer_name(&self, sk: &Socket) -> Result<SockAddr, i32>;
         fn poll(&self, sk: &Socket) -> u16;
+        fn edges(&self, sk: &Socket) -> (u64, u64) {
+            sk.common.edges()
+        }
         fn notifies(&self) -> bool {
             false
+        }
+        fn expect_changes(&self, _sk: &Arc<Socket>) -> Result<(), i32> {
+            Ok(())
         }
         fn is_listening(&self, sk: &Socket) -> bool;
         fn at_mark(&self, sk: &Socket) -> Result<bool, i32>;

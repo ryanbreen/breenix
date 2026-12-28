@@ -169,6 +169,18 @@ impl Socket {
         self.ops().notifies()
     }
 
+    /// Called by a poll-style wait once its thread is on `common`'s waiters and
+    /// before it looks. An error says that a change may come without a wake, so
+    /// that the wait has to look again.
+    pub(crate) fn expect_changes(self: &Arc<Self>) -> Result<(), i32> {
+        self.ops().expect_changes(self)
+    }
+
+    /// The change counts that edge-triggered epoll compares.
+    pub(crate) fn edges(&self) -> (u64, u64) {
+        self.ops().edges(self)
+    }
+
     /// The protocol's readiness, with POLLIN while a receive left stream
     /// bytes in the stash, and POLLERR while an error is pending.
     pub fn poll(&self) -> u16 {
@@ -266,6 +278,7 @@ impl Drop for Socket {
             LIVE_SOCKETS.fetch_sub(1, Ordering::Relaxed);
             queue.push(carcass);
         });
+        crate::task::process_task::release_deferred();
     }
 }
 
@@ -282,6 +295,9 @@ pub(crate) fn drain_release_queue() {
         };
         carcass.finish();
         carcass.common.released.store(true, Ordering::Relaxed);
+    }
+    if with_release_queue(|queue| !queue.is_empty()) {
+        crate::task::process_task::release_deferred();
     }
 }
 
@@ -379,6 +395,12 @@ pub trait ProtoOps: Send + Sync {
     fn peer_name(&self, sk: &Socket) -> Result<SockAddr, i32>;
     /// POLLIN, POLLOUT, POLLERR, POLLHUP and POLLRDHUP bits.
     fn poll(&self, sk: &Socket) -> u16;
+    /// Change counts that differ from earlier ones once `poll` can say something
+    /// new (`SocketCommon::edges`). A protocol overrides this for a change that no
+    /// `notify` comes with.
+    fn edges(&self, sk: &Socket) -> (u64, u64) {
+        sk.common.edges()
+    }
     fn is_listening(&self, _sk: &Socket) -> bool {
         false
     }
@@ -388,6 +410,11 @@ pub trait ProtoOps: Send + Sync {
     /// leaves this false and is rescanned every millisecond.
     fn notifies(&self) -> bool {
         false
+    }
+    /// A wait on `sk` begins (`Socket::expect_changes`). A protocol asks here for
+    /// the changes that another socket makes and tells only those who asked of.
+    fn expect_changes(&self, _sk: &Arc<Socket>) -> Result<(), i32> {
+        Ok(())
     }
     fn getsockopt(
         &self,
@@ -741,6 +768,15 @@ impl SocketCommon {
             for &side in sides {
                 self.exclusive[side as usize].notify_one();
             }
+        }
+    }
+
+    /// `notify`, and each exclusive wait wakes, not one: for a change of the peer of
+    /// a Unix datagram socket, which each wait asks to hear of once.
+    pub(crate) fn notify_every_wait(&self) {
+        self.notify();
+        if self.has_exclusive.load(Ordering::Acquire) {
+            self.exclusive.iter().for_each(WaitQueue::notify_all);
         }
     }
 

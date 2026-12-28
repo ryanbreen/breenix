@@ -66,7 +66,7 @@ mod multiplex{
  const ENOMEM: i32 = 12;
  fn now()->u64{crate::NOW.with(|n|n.get())}
  pub struct WaitSet{pub notified:bool,pub woken:bool}
- impl WaitSet{fn register(&self)->bool{true}fn still_registered(&self)->bool{!self.woken}fn unregister(&self){} PARK }
+ impl WaitSet{fn register(&self)->bool{true}fn still_registered(&self)->bool{!self.woken}fn outdated(&self)->bool{false}fn unregister(&self){} PARK }
 }
 #[test]fn exact_wake_precedes_the_tick(){
  let deadline=1_002_199_999;

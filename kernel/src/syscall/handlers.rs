@@ -440,6 +440,7 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
             device_type: crate::fs::devfs::DeviceType,
             description: alloc::sync::Arc<crate::ipc::fd::OpenFileDescription>,
             is_nonblocking: bool,
+            opened: u64,
         },
         PtyMaster {
             hold: crate::tty::pty::PtyHold,
@@ -513,6 +514,7 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
                     device_type: device_type.clone(),
                     description: fd_entry.open_description(),
                     is_nonblocking: fd_entry.status_flags() & crate::ipc::fd::status_flags::O_NONBLOCK != 0,
+                    opened: fd_entry.opened(),
                 },
                 FdKind::DevfsDirectory { .. } => WriteOperation::Eisdir,
                 FdKind::DevptsDirectory { .. } => WriteOperation::Eisdir,
@@ -681,36 +683,13 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
             socket,
             is_nonblocking,
         } => super::socket::socket_write(&socket, &buffer, is_nonblocking),
-        WriteOperation::Device { device_type, description: _description, is_nonblocking } => {
+        WriteOperation::Device { device_type, description: _description, is_nonblocking, opened } => {
             use crate::fs::devfs::DeviceType;
-            if let Some(tty) = device_type.terminal().and_then(crate::tty::driver::vt) {
-                use crate::tty::{ctty::TtyRef, jobctl::{check, JobOp}};
-                if let Err(e) = check(&TtyRef::Vt(tty), JobOp::Write) {
-                    return SyscallResult::Err(e as u64);
-                }
-            }
-            if matches!(device_type, DeviceType::Console | DeviceType::Tty0) {
-                if let Some(result) = crate::tty::vt_ioctl::redirected_write(&buffer, is_nonblocking) {
-                    return result;
-                }
-            }
             match device_type {
-                DeviceType::Console | DeviceType::Tty => {
-                    // Write to console/tty
-                    write_to_stdio(fd, &buffer)
+                DeviceType::Console | DeviceType::Tty0 | DeviceType::Vt(_) => {
+                    crate::tty::vt_ioctl::write(device_type, &buffer, is_nonblocking, opened)
                 }
-                // A virtual terminal: tty1 has serial and the screen, the
-                // others the screen. /dev/tty0 is the foreground one now.
-                DeviceType::Tty0 | DeviceType::Vt(_) => {
-                    match device_type.terminal().and_then(crate::tty::driver::vt) {
-                        Some(tty) => {
-                            tty.write_bytes(&buffer);
-                            crate::tty::times::vt_was_written(tty.vt(), buffer.len());
-                            SyscallResult::Ok(buffer.len() as u64)
-                        }
-                        None => SyscallResult::Err(6), // ENXIO
-                    }
-                }
+                DeviceType::Tty => write_to_stdio(fd, &buffer),
                 device => super::iovec::transfer_result(super::device_io::write(device, &buffer)),
             }
         }

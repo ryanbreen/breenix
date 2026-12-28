@@ -896,3 +896,178 @@ fn e1_16_name_queries_report_enobufs_when_the_copy_is_refused() {
     assert_eq!(s.ops().try_local_name(&s), Ok(name.clone()));
     assert_eq!(c.ops().peer_name(&c), Ok(name));
 }
+
+/// connect(2) of a datagram socket is one-way: a wait on it learns of the room its
+/// peer makes, of the peer's shutdown, and of its end, though the peer is not
+/// connected back.
+#[test]
+fn a_wait_on_a_datagram_socket_learns_of_its_one_way_peer() {
+    use std::sync::atomic::Ordering;
+    let told = |sk: &std::sync::Arc<Socket>, change: &mut dyn FnMut()| {
+        assert_eq!(sk.ops().expect_changes(sk), Ok(()));
+        let before = sk.common.seq.load(Ordering::Acquire);
+        change();
+        sk.common.seq.load(Ordering::Acquire) != before
+    };
+    let name = SockAddr::Unix(UnixName::Abstract(b"one-way".to_vec()));
+    let elsewhere = SockAddr::Unix(UnixName::Abstract(b"one-way-elsewhere".to_vec()));
+    let (a, b, c) = (sk(2), sk(2), sk(2));
+    b.ops().bind(&b, &name).unwrap();
+    a.ops().connect(&a, &name, true).unwrap();
+    c.ops().bind(&c, &elsewhere).unwrap();
+    while send(&a, &[7; 1024]).is_ok() {}
+    assert_eq!(a.ops().poll(&a) & 4, 0);
+    assert!(told(&a, &mut || drop(receive(&b, 1024, 0).unwrap())), "the room");
+    assert_eq!(a.ops().poll(&a) & 4, 4);
+    // Only a connected socket can be shut down.
+    b.ops().connect(&b, &elsewhere, true).unwrap();
+    assert!(told(&a, &mut || b.ops().shutdown(&b, 0).unwrap()), "the shutdown");
+    let mut b = Some(b);
+    assert!(told(&a, &mut || drop(b.take())), "the end");
+    assert_ne!(a.ops().poll(&a) & 8, 0);
+    // With no peer there is nothing to be told of.
+    assert!(!told(&a, &mut || ()));
+}
+
+/// A datagram socket with an abstract name.
+fn named(name: &[u8]) -> (std::sync::Arc<Socket>, SockAddr) {
+    let (socket, name) = (sk(2), SockAddr::Unix(UnixName::Abstract(name.to_vec())));
+    socket.ops().bind(&socket, &name).unwrap();
+    (socket, name)
+}
+
+/// How a datagram socket's peer can change, for a socket connected to it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Change {
+    /// It takes a datagram.
+    Room,
+    /// It shuts its receive side down.
+    Shutdown,
+    /// Its last reference goes, and its release runs then or later.
+    End,
+    /// The socket connects to another peer.
+    Elsewhere,
+    /// To another, and to the first again.
+    ElsewhereAndBack,
+    /// To none.
+    Nowhere,
+}
+
+/// What epoll_wait does with one EPOLLET interest for output, step by step, so that a
+/// change can come between any two.
+const STEPS: usize = 7;
+
+/// A change of a peer that is not connected back is never both unseen and counted as
+/// seen, wherever it falls: before a look, between its counts and its answer, before
+/// the wait is registered or before it asks, and in its sleep. What the socket can do
+/// after it is reported by a look, or the wait is woken, each of several exclusive ones.
+#[test]
+fn a_change_of_a_one_way_peer_is_news_wherever_it_falls() {
+    use Change::*;
+    let mut cases = Vec::new();
+    for at in 0..STEPS {
+        for change in [Room, Shutdown, Elsewhere, ElsewhereAndBack, Nowhere] {
+            cases.push((change, at, at));
+        }
+        // The release that tells of an end can come after the end shows.
+        cases.extend((at..STEPS).map(|told| (End, at, told)));
+    }
+    for (change, at, told) in cases {
+        // 208 datagrams of 1,024 bytes fill the queue to the last byte.
+        for full in [true, false] {
+            news(change, at, told, full);
+        }
+    }
+}
+
+fn news(change: Change, at: usize, told: usize, full: bool) {
+    use crate::object::LATER;
+    use Change::*;
+    use std::sync::atomic::Ordering;
+    const OUT_OR_ERR: u16 = 4 | 8;
+    let case = format!("{change:?} at {at}, told at {told}, {}", if full { "full" } else { "not full" });
+    let ((b, name), (_c, elsewhere)) = (named(b"news"), named(b"news-elsewhere"));
+    let a = sk(2);
+    a.common.sndbuf.store(208 * 1024, Ordering::Release);
+    a.ops().connect(&a, &name, true).unwrap();
+    // The interest is reported with room.
+    let seen = std::cell::Cell::new(a.ops().edges(&a));
+    let before = seen.get();
+    assert_eq!(a.ops().poll(&a) & OUT_OR_ERR, 4);
+    for sent in 0..if full { 208 } else { 1 } {
+        assert_eq!(send(&a, &[7; 1024]), Ok(1024), "{sent}");
+    }
+    assert_eq!(a.ops().poll(&a) & 4 == 0, full);
+
+    let mut b = Some(b);
+    let mut step = |now: usize| {
+        if now == at {
+            match change {
+                Room => drop(receive(b.as_ref().unwrap(), 1024, 0).unwrap()),
+                Shutdown => {
+                    // Only a connected socket can be shut down.
+                    let b = b.as_ref().unwrap();
+                    b.ops().connect(b, &elsewhere, true).unwrap();
+                    b.ops().shutdown(b, 0).unwrap();
+                }
+                End => {
+                    LATER.set(Some(Vec::new()));
+                    drop(b.take());
+                }
+                Elsewhere => a.ops().connect(&a, &elsewhere, true).unwrap(),
+                ElsewhereAndBack => {
+                    a.ops().connect(&a, &elsewhere, true).unwrap();
+                    a.ops().connect(&a, &name, true).unwrap();
+                }
+                Nowhere => a.ops().connect(&a, &SockAddr::Unspec, true).unwrap(),
+            }
+        }
+        if now == told && change == End {
+            drop(LATER.take());
+        }
+    };
+    // `Interest::look`: the counts, and then the answer.
+    let look = |between: &mut dyn FnMut()| {
+        let counts = a.ops().edges(&a);
+        between();
+        let news = a.ops().poll(&a) & OUT_OR_ERR != 0 && counts != seen.get();
+        if news {
+            seen.set(counts);
+        }
+        news
+    };
+    let asleep = &a.common.exclusive;
+
+    step(0);
+    let mut reported = look(&mut || step(1));
+    step(2);
+    // `WaitSet::park`: on the waiters, asking, a look, and the sleep.
+    asleep.store(3, Ordering::Release);
+    step(3);
+    assert_eq!(a.ops().expect_changes(&a), Ok(()), "{case}");
+    step(4);
+    reported |= look(&mut || step(5));
+    step(6);
+    let ready = a.ops().poll(&a) & OUT_OR_ERR != 0;
+    let woken = asleep.load(Ordering::Acquire) == 0;
+    assert!(!ready || reported || woken, "a wait sleeps on: {case}");
+    assert!(told < 4 || woken, "a wait that asked was not woken: {case}");
+    // A wait of time 0 is one look.
+    reported |= look(&mut || ());
+    assert_eq!(reported, ready, "a look says nothing of it: {case}");
+    let after = a.ops().edges(&a);
+    assert!(after.0 > before.0 && after.1 > before.1, "{case}");
+    assert_eq!(a.ops().edges(&a), after);
+}
+
+/// Either end of a socketpair is a one-way peer once the other connects elsewhere.
+#[test]
+fn an_end_of_a_pair_that_connects_elsewhere_still_tells_the_other() {
+    let ((a, b), (_c, elsewhere)) = (pair(2), named(b"pair-elsewhere"));
+    b.ops().connect(&b, &elsewhere, true).unwrap();
+    let before = a.ops().edges(&a);
+    drop(b);
+    assert_ne!(a.ops().poll(&a) & 8, 0);
+    let after = a.ops().edges(&a);
+    assert!(after.0 > before.0 && after.1 > before.1);
+}

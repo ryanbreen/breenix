@@ -2115,6 +2115,7 @@ pub fn notify_parent_of_termination_deferred(notification: &ParentNotification) 
         // manager_guard is dropped here
     };
     drop(auto_reaped);
+    crate::syscall::pidfd::ended_or_reaped();
     if let Some(tid) = signal_wake {
         crate::task::scheduler::wake_for_signal(tid, true);
     }

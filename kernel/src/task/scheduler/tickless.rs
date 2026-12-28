@@ -84,9 +84,9 @@ pub(crate) fn stop(cpu: usize) -> bool {
     let Some(ns) = wait_ns(work, now, deadline, SHORTEST_WAIT_NS) else {
         return false;
     };
+    let due = timer_interrupt::arm_idle_wait(from, ns, |wait, tick| TICKS.arm(cpu, wait, tick));
     #[cfg(feature = "boot_tests")]
     wait_record::began(cpu);
-    let due = timer_interrupt::arm_idle_wait(from, ns, |wait, tick| TICKS.arm(cpu, wait, tick));
     let a_tick = timer_interrupt::TICKS_PER_INTERRUPT.load(Ordering::Relaxed);
     TICKS.stop(cpu, if due == u64::MAX { due } else { tick + due / a_tick + 1 });
     true

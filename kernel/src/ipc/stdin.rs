@@ -107,6 +107,7 @@ impl StdinBufferLock {
                 (self.rx.acknowledge_drained)();
                 drop(buffer);
                 if received {
+                    crate::tty::driver::wake_terminal_worker();
                     wake_blocked_readers_try();
                 }
                 return;
@@ -122,6 +123,7 @@ impl StdinBufferLock {
         buffer.rearm_rx = false;
         drop(buffer);
         if received {
+            crate::tty::driver::wake_terminal_worker();
             wake_blocked_readers_try();
         }
     }
@@ -193,6 +195,15 @@ pub(crate) fn drain_serial_input() {
         });
         if !admitted { break; }
     }
+}
+
+/// Whether a drain left UART bytes: a pass takes 256 at most, and none while
+/// another holds the ring or the line discipline.
+#[cfg(target_arch = "aarch64")]
+pub(crate) fn serial_input_waiting() -> bool {
+    crate::arch_without_interrupts(|| {
+        SERIAL_BUFFER.try_lock().is_none_or(|ring| ring.front_byte().is_some())
+    })
 }
 
 #[cfg(all(target_arch = "aarch64", feature = "boot_tests"))]
@@ -666,6 +677,11 @@ static VT_INPUTS: [VtInput; crate::console::vt::VT_COUNT - 1] = [
     VtInput::new(2), VtInput::new(3), VtInput::new(4), VtInput::new(5),
     VtInput::new(6), VtInput::new(7), VtInput::new(8),
 ];
+
+/// The queue that input for virtual terminal `number` (1-based) wakes.
+pub(crate) fn input_queue(number: usize) -> &'static WaitQueue {
+    vt_input(number.saturating_sub(1)).map_or(&INPUT_READERS, |input| &input.readers)
+}
 
 pub(crate) fn vt_input(num: usize) -> Option<&'static VtInput> {
     num.checked_sub(1).and_then(|index| VT_INPUTS.get(index))
