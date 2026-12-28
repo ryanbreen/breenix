@@ -7,9 +7,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use bobj::ar::{self, IndexEntry};
 use bobj::elf::{
-    write_rel, Elf, RelSection, RelSymbol, Rela, EM_X86_64, ET_REL, PT_LOAD, SHF_ALLOC,
-    SHF_EXECINSTR, SHF_GROUP, SHF_WRITE, SHT_GROUP, SHT_PROGBITS, SHT_RELA, STB_GLOBAL, STB_LOCAL,
-    STT_NOTYPE, STT_SECTION,
+    aarch64::EM_AARCH64, write_rel, Elf, RelSection, RelSymbol, Rela, EM_X86_64, ET_REL, PT_LOAD,
+    SHF_ALLOC, SHF_EXECINSTR, SHF_GROUP, SHF_WRITE, SHT_GROUP, SHT_PROGBITS, SHT_RELA, SHT_SYMTAB,
+    STB_GLOBAL, STB_LOCAL, STT_NOTYPE, STT_SECTION,
 };
 
 struct Scratch(PathBuf);
@@ -376,5 +376,102 @@ fn r_malformed_input_is_error_not_panic() {
         assert!(stderr.starts_with(location), "{stderr}");
         assert!(!stderr.contains("panicked"), "{stderr}");
         assert!(!root.0.join("partial.o").exists());
+    }
+}
+
+#[test]
+fn strip_all_drops_the_symbols_and_nothing_else() {
+    // exit(42) for Linux, which runs the result where this test runs there.
+    let arm64: Vec<u8> = [0xd280_0540u32, 0xd280_0ba8, 0xd400_0001]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect();
+    let x86_64 = [0xb8, 60, 0, 0, 0, 0xbf, 42, 0, 0, 0, 0x0f, 0x05];
+    for (machine, checked, native, code) in [
+        (
+            EM_AARCH64,
+            elfcheck::Machine::Aarch64,
+            cfg!(target_arch = "aarch64"),
+            &arm64[..],
+        ),
+        (
+            EM_X86_64,
+            elfcheck::Machine::X86_64,
+            cfg!(target_arch = "x86_64"),
+            &x86_64[..],
+        ),
+    ] {
+        let root = Scratch::new();
+        let object = write_rel(
+            machine,
+            &[
+                section(b".text", 4, code, &[]),
+                section(b".data", 8, &[7; 8], &[]),
+            ],
+            &[symbol(b"_start", 1, 0, STB_GLOBAL)],
+        )
+        .unwrap();
+        fs::write(root.0.join("exit.o"), object).unwrap();
+        let link = |options: &[&str]| {
+            // rustc names the flavor and then what to strip.
+            let args = [&["-flavor", "gnu"], options, &["-o", "exit", "exit.o"]].concat();
+            root.linked(&args, "exit")
+        };
+        let has = |elf: &Elf<'_>, wanted: &[u8]| {
+            (1..elf.section_count()).any(|index| elf.section_name(index).unwrap() == wanted)
+        };
+
+        let full = link(&[]);
+        for keep in ["-S", "--strip-debug"] {
+            assert!(link(&[keep]) == full, "{keep} changed the symbols");
+        }
+        let named = Elf::parse(&full).unwrap();
+        assert!(has(&named, b".symtab") && has(&named, b".strtab"));
+
+        for options in [
+            &["--strip-all"][..],
+            &["-s"],
+            &["-s", "-S"],
+            &["--strip-debug", "-s"],
+        ] {
+            let bytes = link(options);
+            let elf = Elf::parse(&bytes).unwrap();
+            assert!(
+                (1..elf.section_count())
+                    .all(|index| elf.section(index).unwrap().kind != SHT_SYMTAB),
+                "{options:?} left a symbol table"
+            );
+            assert!(!has(&elf, b".strtab"), "{options:?} left a string table");
+            assert!(!bytes.windows(6).any(|name| name == b"_start"));
+            assert_eq!(elf.header().entry, named.header().entry);
+            // The first load has the ELF header, which places and counts the section headers.
+            let loaded = |bytes: &[u8]| {
+                let mut bytes = bytes.to_vec();
+                bytes[0x28..0x30].fill(0);
+                bytes[0x3c..0x40].fill(0);
+                loads(&bytes)
+                    .into_iter()
+                    .map(|(address, size, file)| (address, size, file.to_vec()))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(loaded(&bytes), loaded(&full));
+            let verdict = elfcheck::check_machine(&bytes, elfcheck::Kind::Executable, checked);
+            assert!(
+                verdict.error.is_none() && verdict.findings.is_empty(),
+                "{verdict:?}"
+            );
+            if cfg!(target_os = "linux") && native {
+                let status = Command::new(root.0.join("exit")).status().unwrap();
+                assert_eq!(
+                    status.code(),
+                    Some(42),
+                    "{options:?}: the program did not run"
+                );
+            }
+        }
+
+        // The relocations of an object name its symbols.
+        let output = root.link(&["-r", "--strip-all", "-o", "exit.r", "exit.o"]);
+        assert!(!output.status.success() && !root.0.join("exit.r").exists());
     }
 }

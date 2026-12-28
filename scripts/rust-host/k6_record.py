@@ -261,6 +261,8 @@ def rustflags(root, target):
         f"--sysroot={root / 'sysroot'}", f"-Clinker={root / 'bin/k6-linker'}",
         f"-Clink-arg=-T{lib / SCRIPT[target]}", f"-Lnative={lib}",
         "-Clink-arg=--allow-multiple-definition", "-Cdefault-linker-libraries=no",
+        # The replay (toolchain/bld/tests/rustc_link.rs) compares the names in the links.
+        "-Cstrip=debuginfo",
         f"--remap-path-prefix={root / 'src'}=/breenix-src",
     ]
 
