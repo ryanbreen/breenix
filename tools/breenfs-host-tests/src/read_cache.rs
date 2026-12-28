@@ -490,6 +490,18 @@ fn a_reader_that_waited_on_a_failed_window_returns_its_errno() {
     let Some(Tried::Done(read, _)) = reports.get(1) else { panic!("the reader did not finish once") };
     assert_eq!(*read, Err(Errno(EIO)), "the read that waited on the failed window");
     assert!(read_all(&fs, &node, bytes.len()) == bytes, "the next read, after the device recovered");
+
+    // A window that found no memory is only canceled (8.2): the reader that
+    // waited on it reads its pages itself.
+    let (disk, fs, node, bytes, blocks) = mounted(0x7f, 3_407_015, &[(0, 16)]);
+    advise_willneed(&node, 0, 16);
+    disk.fail_at(Some((*blocks.first().unwrap(), BlockError::OutOfMemory)));
+    let device = disk.clone();
+    let reports = read_during_the_workers_merge(&fs, &node, bytes.len(), move || device.fail_at(None));
+    assert!(matches!(reports.first(), Some(Tried::Parked)), "the reader did not wait on the worker's window");
+    let Some(Tried::Done(read, buf)) = reports.get(1) else { panic!("the reader did not finish once") };
+    assert_eq!(*read, Ok(bytes.len()), "the read that waited on a window without memory");
+    assert!(*buf == bytes, "the reader copied other bytes");
 }
 
 /// The worker fills page 0 of a two-page file whose pages are two extents

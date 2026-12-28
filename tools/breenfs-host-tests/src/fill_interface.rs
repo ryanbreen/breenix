@@ -824,3 +824,53 @@ fn a_fault_fills_its_page_when_a_later_neighbour_cannot_be_read() {
     assert_eq!(binding.fault(&mut table, 20 * BLOCK_SIZE as u64, read_only, 32), Err(HostFault::Sigbus));
     disk.fail_at(None);
 }
+
+/// A fault's fill for which the filesystem finds no memory ends out of memory,
+/// so the fault waits for `swapd` (`AddressSpaceCore::resolve_fault_then`),
+/// and not SIGBUS (the review of #4674). First, another fill has the mount's
+/// bounce buffer: it stops before its first copy into a frame, and the fault
+/// finds no memory for a buffer of its own. Then the device has none for the
+/// read, neither of the cluster nor of the page alone. With memory, the same
+/// faults map the file's bytes. Red when a fill's ENOMEM is an I/O error.
+#[test]
+fn a_fill_the_filesystem_has_no_memory_for_ends_the_fault_out_of_memory() {
+    use super::dirty_heap_bound::refuse_allocation;
+    use crate::memory::file_map::{populate_for_mmap, HostBinding, HostFault, HostTable, Protection, FAULT_VA};
+    let disk = Arc::new(Disk::new());
+    // Page 32 is a cluster of its own, so its fault asks for one buffer.
+    let (ino, extents, bytes) = layout(&disk, 0x42, &[(0, 33)]);
+    let fs = observer(&disk, 3_406_002);
+    let node = fs.open(ino).unwrap();
+    let Ok(population) = populate_for_mmap(&node, 0, 33, None, false) else { panic!("population failed") };
+    let binding = bind_populated(node.clone(), &*population, bytes.len() as u64);
+    drop(population);
+    let fault = |binding: &HostBinding, page: usize| {
+        let mut table = HostTable::default();
+        binding.fault(&mut table, (page * BLOCK_SIZE) as u64, Protection::from_bits_truncate(1), 33)?;
+        let (frame, _) = table.entries[&(FAULT_VA + (page * BLOCK_SIZE) as u64)];
+        // SAFETY: a host frame of the cache, which the binding keeps.
+        Ok::<_, HostFault>(unsafe { core::slice::from_raw_parts(frame.0 as *const u8, BLOCK_SIZE) }.to_vec())
+    };
+
+    let beside: Rc<RefCell<Option<(Result<Vec<u8>, HostFault>, bool)>>> = Rc::default();
+    let (seen, other) = (beside.clone(), binding.clone());
+    fill_window::on_copy(Some(Box::new(move |_| {
+        if seen.borrow().is_none() {
+            assert_eq!(super::super::mount_lock::held_by_current_thread(), 0, "the fault would wait for the fill's lock");
+            *seen.borrow_mut() = Some(refuse_allocation(crate::block::cache::RUN_BYTES, 1, || fault(&other, 32)));
+        }
+    })));
+    let first = fault(&binding, 0);
+    fill_window::on_copy(None);
+    assert!(first.unwrap() == bytes[..BLOCK_SIZE], "the fill that had the buffer read other bytes");
+    let (end, refused) = beside.borrow_mut().take().expect("the first fill made no copy into a frame");
+    assert!(refused, "the fault asked for no buffer of its own");
+    assert_eq!(end, Err(HostFault::OutOfMemory), "no memory for the buffer");
+    assert!(fault(&binding, 32).unwrap() == bytes[32 * BLOCK_SIZE..], "page 32 once there is memory");
+
+    let block = extents[0].1.phys_start + u64::from(extents[0].1.extent_offset) + 20;
+    disk.fail_at(Some((block, BlockError::OutOfMemory)));
+    assert_eq!(fault(&binding, 20), Err(HostFault::OutOfMemory), "no memory in the device");
+    disk.fail_at(None);
+    assert!(fault(&binding, 20).unwrap() == bytes[20 * BLOCK_SIZE..21 * BLOCK_SIZE], "page 20 once there is memory");
+}

@@ -3812,8 +3812,18 @@ fn revoke_entry(
 pub(crate) enum MapError {
     NoMemory,
     /// The backend refused the transfer or a read, with its errno; a read
-    /// shorter than the size it was sampled against is EIO.
+    /// shorter than the size it was sampled against is EIO. A backend that
+    /// found no memory is `NoMemory` (`From<Errno>`).
     Io(Errno),
+}
+
+/// A backend's refusal. Its ENOMEM is `NoMemory`, as is one of the cache's own:
+/// it says nothing of the file's bytes, so a fault waits for memory and looks
+/// again instead of SIGBUS, and a readahead window counts as canceled.
+impl From<Errno> for MapError {
+    fn from(errno: Errno) -> Self {
+        if errno == Errno(crate::syscall::errno::ENOMEM) { MapError::NoMemory } else { MapError::Io(errno) }
+    }
 }
 
 impl MapError {
@@ -4060,6 +4070,7 @@ pub mod fill_window {
         static COPY: RefCell<Hook> = const { RefCell::new(None) };
         static FILLED: RefCell<Hook> = const { RefCell::new(None) };
         static COMMIT: RefCell<Hook> = const { RefCell::new(None) };
+        static UNCLAIMED: RefCell<Hook> = const { RefCell::new(None) };
         static DISCARDED: Cell<u64> = const { Cell::new(0) };
         static DATA: Cell<u64> = const { Cell::new(0) };
         static BATCH: Cell<u64> = const { Cell::new(0) };
@@ -4122,6 +4133,11 @@ pub mod fill_window {
     pub fn on_commit(hook: Hook) {
         COMMIT.with(|slot| *slot.borrow_mut() = hook);
     }
+    /// Run `hook(page)` when this thread's fault on file page `page` has
+    /// ended its fill's claim, before it looks whether the page is there.
+    pub fn on_unclaimed(hook: Hook) {
+        UNCLAIMED.with(|slot| *slot.borrow_mut() = hook);
+    }
     pub fn discarded() -> u64 {
         DISCARDED.with(Cell::get)
     }
@@ -4149,6 +4165,9 @@ pub mod fill_window {
     }
     pub(super) fn filled(first: u64) {
         run(&FILLED, first);
+    }
+    pub(super) fn unclaimed(page: u64) {
+        run(&UNCLAIMED, page);
     }
     pub(super) fn committing(first: u64) {
         run(&COMMIT, first);
@@ -4223,7 +4242,7 @@ pub(crate) fn populate(
     first: u64,
     count: u64,
 ) -> Result<Population, MapError> {
-    let file = handle.filesystem.mapping_io(handle).map_err(MapError::Io)?;
+    let file = handle.filesystem.mapping_io(handle).map_err(MapError::from)?;
     let claim = populate_through(handle, &*file, first, count)?;
     Ok(Population { file, _claim: Some(claim) })
 }
@@ -4286,7 +4305,7 @@ pub(crate) fn populate_for_mmap(
     if !eager {
         // Publication still needs a transfer lease. Before the first fault
         // there are no cache pages for this mapping to keep against eviction.
-        let file = handle.filesystem.mapping_io(handle).map_err(MapError::Io)?;
+        let file = handle.filesystem.mapping_io(handle).map_err(MapError::from)?;
         return Ok(Population { file, _claim: None });
     }
     match stream {
@@ -4313,11 +4332,13 @@ pub(crate) fn fault_cluster(index: u64, low: u64, high: u64, valid: u64) -> (u64
 /// claim-lint:ok: normative E3-11 behaviour (docs/plans/e3-page-cache.md 9.1-9.4), checked by tools/vfs-host-tests/tests/mapped_coherence.rs.
 ///
 /// Ok when the page is cached now, a Hole, or past EOF (the next fault maps
-/// it, or raises SIGBUS). Otherwise the fill's error, which is SIGBUS for the
-/// access (POSIX `mmap`: a reference to a page that cannot be read). A page
-/// of the cluster that cannot be read does not fail the fault on another:
-/// a device request that covers it fails whole, so when the cluster leaves
-/// `index` unfilled, `index` is filled again on its own.
+/// it, or raises SIGBUS). Ok too when reclaim took the page again since its
+/// claim ended, as it may a running image's (12.2): the next fault fills it.
+/// Otherwise the fill's error: `NoMemory`, for which the fault waits, or one
+/// that is SIGBUS for the access (POSIX `mmap`: a reference to a page that
+/// cannot be read). A page of the cluster that cannot be read does not fail
+/// the fault on another: a device request that covers it fails whole, so when
+/// the cluster leaves `index` unfilled, `index` is filled again on its own.
 pub(crate) fn fill_for_fault(handle: &VNode, index: u64, first: u64, last: u64) -> Result<(), MapError> {
     let map = &handle.map;
     let settled = || {
@@ -4332,13 +4353,12 @@ pub(crate) fn fill_for_fault(handle: &VNode, index: u64, first: u64, last: u64) 
         fill_claimed(handle, &mut transfer, claim.id, first, last, Others::Wait, true)
     };
     let mut filled = fill(first, last);
+    #[cfg(test)]
+    fill_window::unclaimed(index);
     if filled.is_err() && (first, last) != (index, index + 1) && !settled() {
         filled = fill(index, index + 1);
     }
-    if settled() {
-        return Ok(());
-    }
-    Err(filled.err().unwrap_or(MapError::Io(Errno(crate::syscall::errno::EIO))))
+    if settled() { Ok(()) } else { filled }
 }
 
 /// The readahead a stream's demand ending at `end` asks for (`populate_stream`).
@@ -4584,7 +4604,7 @@ impl Transfer<'_> {
             Transfer::Held(file) => Ok(*file),
             Transfer::Lazy(slot) => {
                 if slot.is_none() {
-                    *slot = Some(handle.filesystem.mapping_io(handle).map_err(MapError::Io)?);
+                    *slot = Some(handle.filesystem.mapping_io(handle).map_err(MapError::from)?);
                 }
                 slot.as_deref().ok_or(MapError::NoMemory)
             }
@@ -4722,10 +4742,10 @@ fn fill_claimed(
                 FillBatch::new(low, size, (high - low) as usize).map_err(|_| MapError::NoMemory)?;
             #[cfg(test)]
             fill_window::batch(high - low);
-            match file.get(handle).and_then(|io| handle.filesystem.fill(handle, io, &mut batch).map_err(MapError::Io)) {
+            match file.get(handle).and_then(|io| handle.filesystem.fill(handle, io, &mut batch).map_err(MapError::from)) {
                 Ok(()) => {}
-                Err(MapError::Io(errno)) if keep_prefix => {
-                    fail(&mut failure, low, errno);
+                Err(error) if keep_prefix => {
+                    fail(&mut failure, low, Errno(error.errno()));
                     break;
                 }
                 Err(error) => {
@@ -4788,7 +4808,7 @@ fn fill_claimed(
         // too; this round's last look takes that mark.
         join(&mut stale, merge_batch(map, id, Vec::new(), Vec::new(), &[], None)?);
         range = match (stale, deferred) {
-            (None, None) => return failure.map_or(Ok(()), |(_, errno)| Err(MapError::Io(errno))),
+            (None, None) => return failure.map_or(Ok(()), |(_, errno)| Err(errno.into())),
             (Some(marked), None) => marked,
             (None, Some(span)) => span,
             (Some((a, b)), Some((c, d))) => (a.min(c), b.max(d)),
@@ -4812,7 +4832,7 @@ fn fill_claimed(
                     others = Others::Fill;
                     waited.clear();
                 }
-                Err(errno) => return Err(MapError::Io(errno)),
+                Err(errno) => return Err(errno.into()),
             }
         }
     }
@@ -4848,7 +4868,7 @@ fn merge_batch(
     // range, so it covers a run exactly when it covers both its ends.
     if let Some(&(low, _, errno)) = failed.iter().find(|(low, high, _)| !(marked(*low) && marked(*high - 1))) {
         let Some(prefix) = prefix else {
-            return Err(MapError::Io(errno));
+            return Err(errno.into());
         };
         read.retain(|(index, _)| *index < low);
         holes.retain(|(index, _)| *index < low);
@@ -5199,7 +5219,7 @@ pub(crate) fn readahead_pass() -> bool {
     let filled = node
         .filesystem
         .mapping_io(&node)
-        .map_err(MapError::Io)
+        .map_err(MapError::from)
         .and_then(|file| {
             fill_claimed(&node, &mut Transfer::Held(&*file), job.claim.id, job.first, job.last, Others::Skip, false)
         });

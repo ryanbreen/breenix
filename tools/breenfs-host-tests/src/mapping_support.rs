@@ -528,7 +528,8 @@ pub type MapWeak = HostWeakMap;
 pub struct HostBinding(Arc<HostBindingOwner>);
 struct HostBindingOwner { node: Arc<VNode>, id: u64 }
 #[derive(Debug, PartialEq, Eq)]
-pub enum HostFault { Sigbus }
+pub enum HostFault { Sigbus, OutOfMemory }
+const SIGBUS: u32 = 7;
 pub fn bind_host(node: Arc<VNode>, length: u64, shared: bool, writable: bool, populate: bool) -> HostBinding {
     try_bind_host(node, length, shared, writable, populate).unwrap()
 }
@@ -810,7 +811,7 @@ impl HostBinding {
     /// with a fill slot, then `memory::fault::mapping_fault`), on a VMA that
     /// maps the binding's pages from `FAULT_VA` with `prot` and is `vma_pages`
     /// long. Production chooses the frame (`absent`, `fault_frame`), the fill and its
-    /// cluster (`fault_cluster`, `fill_for_fault`), the entry flags
+    /// cluster (`fault_cluster`, `FaultFill::run`), the entry flags
     /// (`entry_flags`) and fault-around (`neighbor_window`, `map_around`);
     /// `table` stands for the process's page table. Returns the entries
     /// fault-around added.
@@ -824,8 +825,9 @@ impl HostBinding {
         let node = &self.0.node;
         let address = va + offset;
         let page = address - address % PAGE_SIZE;
-        // A fill runs, then the access runs again and faults once more.
-        for _ in 0..2 {
+        // A fill runs, then the access runs again and faults once more. Reclaim
+        // can take the page in between, and then the page is filled again.
+        for _ in 0..3 {
             let mut inner = node.map.state.inner.lock();
             let rec = inner.bindings.iter().find(|r| r.id == self.0.id).unwrap();
             let (shared, pgoff, bound) = (rec.shared, rec.pgoff, rec.pages);
@@ -840,8 +842,12 @@ impl HostBinding {
             if inner.absent(index) {
                 let (first, last) = fault_cluster(index, pgoff, pgoff + bound, valid);
                 drop(inner);
-                fill_for_fault(node, index, first, last).map_err(|_| HostFault::Sigbus)?;
-                continue;
+                match (FaultFill { handle: node.clone(), index, cluster: (first, last) }).run() {
+                    FaultOutcome::Resolved => continue,
+                    FaultOutcome::OutOfMemory => return Err(HostFault::OutOfMemory),
+                    FaultOutcome::Signal(SIGBUS) => return Err(HostFault::Sigbus),
+                    other => panic!("a fill ended {other:?}"),
+                }
             }
             fill_host_hole(&mut inner, index);
             match inner.fault_frame(index) {

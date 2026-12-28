@@ -328,6 +328,22 @@ fn reclaim_takes_an_unmapped_page_of_a_running_program_and_a_fault_brings_it_bac
     let page = 40 * BLOCK_SIZE;
     assert!(node.map.cached_page(40).unwrap() == bytes[page..page + BLOCK_SIZE], "the page came back with other bytes");
     assert!(node.map.open_writer().is_err(), "the program no longer runs");
+
+    // Reclaim takes the page as soon as the fault's fill lets it go, before the
+    // access runs again. The access faults once more, and is not SIGBUS.
+    page_daemon_pass(1000);
+    assert_eq!(cached(&node), 0);
+    let mut once = true;
+    fill_window::on_unclaimed(Some(Box::new(move |_| {
+        if core::mem::take(&mut once) {
+            assert_eq!(page_daemon_pass(1000).freed, 16, "reclaim left the pages of the fill");
+        }
+    })));
+    let mut table = ProcessPageTable::default();
+    let end = program.fault_at(&mut table, va, page as u64, prot, 64);
+    fill_window::on_unclaimed(None);
+    assert_eq!(end, Ok(15), "a fault whose page was reclaimed before the access ran again");
+    assert!(node.map.cached_page(40).unwrap() == bytes[page..page + BLOCK_SIZE]);
 }
 
 /// A cache that loses its last owner while a reclaim scan holds its pages

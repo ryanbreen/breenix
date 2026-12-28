@@ -3122,6 +3122,14 @@ boundary) are not recorded here: the builder stops and asks the coordinator.
   pages to swap out. It now waits as the lookup does, within the one bound of `FAULT_MEMORY_WAITS` for both,
   and starts again (`AddressSpaceCore::resolve_fault_then`). Without swap nothing is freed on demand after
   reclaim, and the fault is out of memory at once.
+- **E3-12, a fill whose filesystem finds no memory (8.2, 9.2).** BreenFS needs a buffer of its own for a fill
+  while another has the mount's (6.4), and a filesystem or a device can need memory in other places. Its
+  ENOMEM was an I/O error to the cache, so it was SIGBUS for the fault. It is now the same want of memory as the
+  cache's own (`From<Errno> for MapError`), for which a fault waits. A readahead window that ends this way is
+  canceled, so who waited on it reads the pages itself. Other errors are SIGBUS, as before.
+- **E3-12, a page reclaimed right after its fill (9.2, 12.2).** An image's page has no claim between the end of
+  its fill and the next run of the access, and reclaim can take it there. The access faults again; it was
+  SIGBUS.
 
 ## 23. Rustc launch regression (DEV-99(2), November 29)
 
