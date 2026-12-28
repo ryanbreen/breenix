@@ -1595,7 +1595,7 @@ impl Isolated {
         let claimed = inner.populating.iter().any(|claim| claim.first <= index && index < claim.last);
         // The cache's reference and this scan's.
         let unreferenced = frame_refs(frame) == 2;
-        if page.dirty() || claimed || inner.bound(index) || !unreferenced {
+        if page.dirty() || claimed || inner.kept(index) || !unreferenced {
             return Verdict::Needed;
         }
         drop(inner.pages.take(index, false));
@@ -2097,9 +2097,18 @@ impl Drop for Binding {
                 inner.drop_stale_view();
                 map.refresh(&inner);
             }
+            // Another binding of all its range leaves nothing to retire: the
+            // pass would look at every cached page, at each end of one of
+            // several processes that run a program.
+            let covered = removed.as_ref().is_some_and(|gone| {
+                inner.bindings.iter().any(|rec| {
+                    rec.pgoff <= gone.pgoff && gone.pgoff + gone.pages <= rec.pgoff + rec.pages
+                })
+            });
             (
                 removed,
-                !inner.pages.is_empty() || !inner.holes.is_empty() || !inner.poisoned.is_empty(),
+                !covered
+                    && (!inner.pages.is_empty() || !inner.holes.is_empty() || !inner.poisoned.is_empty()),
                 inner.bindings.is_empty(),
             )
         };
@@ -2118,8 +2127,8 @@ impl Drop for Binding {
         // Pages this binding covered may now be unbound: ask the filesystem service
         // to retire them. Parked copies release their frames here, outside
         // the map lock.
+        map.request_writeback();
         if cached {
-            map.request_writeback();
             map.state.eviction_pending.store(true, Ordering::Release);
             self.handle.filesystem.request_eviction();
         }
@@ -2146,6 +2155,13 @@ fn sync_executable(_: PhysFrame) {}
 impl MapInner {
     fn bound(&self, index: u64) -> bool {
         self.bindings.iter().any(|rec| rec.covers(index))
+    }
+
+    /// Whether a binding keeps page `index` cached although no entry maps it.
+    /// A running image's does not (12.2): the file cannot change while it
+    /// runs, so the next fault reads the same bytes again.
+    fn kept(&self, index: u64) -> bool {
+        self.bindings.iter().any(|rec| !rec.exec && rec.covers(index))
     }
 
     /// Exec bindings and exec loads not yet bound. While this is nonzero the
@@ -5436,22 +5452,24 @@ impl<'a> ExecImage<'a> {
             .map_err(|_| MapError::Io(Errno(crate::syscall::errno::EINTR)))
     }
 
-    /// The cache frame exec maps for file page `index`, made coherent for
-    /// instruction fetch first when it is `executable` (10.4). The page is
-    /// resident from `populate` until the binding covers it.
-    pub(crate) fn frame(&self, index: u64, executable: bool) -> Result<PhysFrame, &'static str> {
+    /// The cache frames exec maps for the file pages from `index` on, at most
+    /// `frames` of them, made coherent for instruction fetch first when they
+    /// are `executable` (10.4). `populate` holds the pages until the load ends.
+    fn frames(&self, index: u64, executable: bool, frames: &mut [Option<PhysFrame>]) -> Result<(), &'static str> {
         let mut inner = self.node.map.state.inner.lock();
-        // A Hole a fill reported gets a cleared frame of its own here, as a
-        // fault gives one.
-        let frame = match inner.pages.get(index) {
-            Some(page) => page.frame,
-            None if inner.holes.contains(index) => inner.fault_frame(index)?,
-            None => return Err("Absent exec image page"),
-        };
-        if executable {
-            inner.make_executable(index);
+        for (index, slot) in (index..).zip(frames) {
+            // A Hole a fill reported gets a cleared frame of its own here, as a
+            // fault gives one.
+            *slot = Some(match inner.pages.get(index) {
+                Some(page) => page.frame,
+                None if inner.holes.contains(index) => inner.fault_frame(index)?,
+                None => return Err("Absent exec image page"),
+            });
+            if executable {
+                inner.make_executable(index);
+            }
         }
-        Ok(frame)
+        Ok(())
     }
 
     /// Copy the first `len` bytes of cached file page `index` to `dst`: the
@@ -5476,7 +5494,8 @@ impl<'a> ExecImage<'a> {
 impl ExecImage<'_> {
     /// Map `[start, end)` of the unpublished table `pt` from file page
     /// `pgoff` on, with `prot`: an exec binding of a private VMA, and an entry
-    /// for each page, installed now as exec's copies were. A writable VMA's
+    /// for each page of `now`, which `populate` holds. The other pages fault
+    /// in as those of any lazy mapping do (10.2). A writable VMA's
     /// entries are copy-on-write (`entry_flags`), so a store copies the page.
     /// The binding's process is set when the table is published
     /// (`Binding::adopt_pid`).
@@ -5487,13 +5506,21 @@ impl ExecImage<'_> {
         end: u64,
         pgoff: u64,
         prot: Protection,
+        now: core::ops::Range<u64>,
     ) -> Result<Vma, &'static str> {
         let mut vma = Vma::new(VirtAddr::new(start), RangeEnd::new(end), prot, MmapFlags::PRIVATE);
         vma.backing = Some(bind(self.node.clone(), ProcessId::new(0), pt, &vma, pgoff, false, None, true)?);
         let flags = entry_flags(prot, false);
-        for (slot, address) in (start..end).step_by(PAGE_SIZE as usize).enumerate() {
-            let frame = self.frame(pgoff + slot as u64, prot.contains(Protection::EXEC))?;
-            pt.map_page(Page::containing_address(VirtAddr::new(address)), frame, flags)?;
+        let mut at = now.start;
+        while at < now.end {
+            let mut frames = [None; AROUND_PAGES as usize];
+            let count = ((now.end - at) / PAGE_SIZE).min(AROUND_PAGES) as usize;
+            let index = pgoff + (at - start) / PAGE_SIZE;
+            self.frames(index, prot.contains(Protection::EXEC), &mut frames[..count])?;
+            for frame in frames.into_iter().flatten() {
+                pt.map_page(Page::containing_address(VirtAddr::new(at)), frame, flags)?;
+                at += PAGE_SIZE;
+            }
         }
         Ok(vma)
     }
@@ -6255,6 +6282,7 @@ fn map_around<T: AroundTable>(
     let Some(slot) = inner.bindings.iter().position(|rec| rec.id == id) else {
         return 0;
     };
+    let image = inner.bindings[slot].exec;
     let mut mapped = 0;
     let mut at = window.0;
     while at < window.1 {
@@ -6271,6 +6299,11 @@ fn map_around<T: AroundTable>(
             }
             if !table.map(at, frame, flags) {
                 break;
+            }
+            if image {
+                // The program's next start wants them too (12.1): nothing
+                // records a use of a page that already has its entry.
+                mark_referenced(frame);
             }
             mapped += 1;
         }
@@ -6452,7 +6485,7 @@ fn resolve_file_page(
         drop(parked);
         return FaultOutcome::Resolved;
     }
-    let (va, pgoff, bound) = (rec.va, rec.pgoff, rec.pages);
+    let (va, pgoff, bound, image) = (rec.va, rec.pgoff, rec.pages, rec.exec);
     if let Some(fill) = fill.filter(|_| inner.absent(index)) {
         let cluster = fault_cluster(index, pgoff, pgoff + bound, pages(mapped_size));
         *fill = Some(FaultFill { handle: object.clone(), index, cluster });
@@ -6462,6 +6495,9 @@ fn resolve_file_page(
         return FaultOutcome::Signal(SIGBUS);
     };
     object.map.state.resident.store(true, Ordering::Release);
+    if image {
+        mark_referenced(frame);
+    }
     if shared && prot.contains(Protection::WRITE) {
         let cached = inner.pages.get(index).expect("resident file page");
         // A new version: a writeback receipt for the old one no longer holds.

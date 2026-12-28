@@ -829,8 +829,11 @@ unchanged.
 - **E3-3 (before E2.9):** an exec binding is populated eagerly through the cache, as mmap is. The image's
   pages are still read once, but into shared cache frames, and a second process running the same image
   reads nothing while the first runs. After E3-6, it reads nothing at all while the pages are retained. <!-- claim-lint:ok: normative requirement of docs/plans/e3-page-cache.md under ruling DEV-41(2), not a measured result. -->
-- **E3-12 (after E2.9 and E3-11):** exec stops populating. Text and data fault in through 9.2, with
-  fault-around, and the read-around window serves the first faults.
+- **E3-12 (after E2.9 and E3-11, done December 27):** exec of an image of more than 256 whole file pages
+  populates only the aligned block of 16 pages around the entry point, each writable load of at most 16
+  pages, and the tail page. The rest of its text and data fault in through 9.2, with fault-around, and the
+  read-around window serves the first faults. A smaller image is still mapped whole before it starts
+  (`WHOLE_PAGES` and `START_PAGES`, `exec_elf.rs`; section 22 says why).
 
 ### 10.3 Running images do not change: ETXTBSY
 
@@ -1101,7 +1104,8 @@ frames' own `use` words (4.4), so moving a page allocates nothing, and the zone'
   #3208 shape again. So until E3-11 reclaim keeps today's rule, that a page any binding or population
   claim covers is not evicted (`file_map.rs:1138-1183`). It is checked under `tree_lock` through the
   binding interval tree (4.1) and the claims. From E3-11 a fault can fill, so only PTEs and locks keep a
-  page.
+  page. Since E3-12 the code does this for the pages of a running image, whose file cannot change (10.3);
+  a page that an mmap binding covers is still kept (`MapInner::kept`).
 - **Locked bindings.** A binding records whether its VMA is locked (`mlock`, `mlockall`, `MAP_LOCKED`;
   `syscall/memory_advice.rs:255-353`). POSIX `mlock` requires the pages to stay resident, so reclaim's
   recheck skips a page a locked binding covers, and the scan moves it to `active` so it is not met again
@@ -1783,9 +1787,10 @@ waits for E3-6 (it needs pages retained by the cache to be worth anything), so t
   real sleep and restart. The instruction-cache maintenance for lazily filled executable library pages is a
   hardware effect. <!-- claim-lint:ok: normative requirement of docs/plans/e3-page-cache.md under ruling DEV-41(2), not a measured result. -->
 
-### E3-12: lazy exec (needs E2.9)
+### E3-12: lazy exec (needs E2.9; done December 27)
 
-- **Change.** Exec bindings stop populating (10.2). The tail page and BSS stay as E3-3 built them.
+- **Change.** Exec bindings of a large image stop populating (10.2, and section 22 for what a start still
+  maps). The tail page and BSS stay as E3-3 built them.
 - **Tests (host), check first.**
   - Exec of an image whose text is 10 MiB makes device reads only for the pages its start touches, plus
     their read-around windows. The old code (E3-3) populates every page, which is red. <!-- claim-lint:ok: normative requirement of docs/plans/e3-page-cache.md under ruling DEV-41(2), not a measured result. -->
@@ -2421,7 +2426,7 @@ boundary) are not recorded here: the builder stops and asks the coordinator.
 - **E3-3, entries installed at exec.** Exec installs an entry for each cached page into the
   unpublished table (`ExecImage::map`), as its copies were installed, instead of leaving the first
   accesses to fault, because 10.2 populates eagerly before E2.9 and a fault on text would only add
-  cost; E3-12 makes exec lazy.
+  cost; E3-12 makes the exec of a large image lazy.
 - **E3-3, a segment's last partial page.** When `p_memsz` equals `p_filesz`, the page holding the
   segment's last bytes is mapped whole from the cache, so its bytes past `p_filesz` are the file's
   (or 00 past EOF), because the gABI leaves memory past `p_memsz` unspecified and only a segment with
@@ -3082,6 +3087,23 @@ boundary) are not recorded here: the builder stops and asks the coordinator.
 - **DEV-275(3), `/proc/meminfo` (16).** `Cached` is the resident page-cache pages, `Buffers` the block
   cache's resident bytes and `MemAvailable` MemFree plus the page cache less its charged dirty frames,
   because the fields read 0 and MemFree while the page cache held hundreds of megabytes.
+- **E3-12, a small image is still mapped whole (10.2).** An image of at most 256 whole file pages keeps
+  E3-3's path, because an entry made at exec costs a small part of a fault and a small program touches much
+  of itself. On ARM64 a start of a `cat` of 0.4 MB took the same time either way (0.51 ms and 0.52 ms, medians
+  of 24 batches of 40 starts). Seven programs of 0.8 to 3.8 MB, on both sides of the limit, started no slower
+  than before (medians of 0.81 to 0.93 of the old time). The limit was not measured on x86-64.
+- **E3-12, what the start of a large image maps.** The block of 16 pages around the entry point, and each
+  writable load of at most 16 pages, whose pages programs store to first. A start block of 64 pages, and
+  fault-around windows of 32 and 64 pages, changed no program's start by more than the measurement's own
+  spread, so both stay at `AROUND_PAGES`.
+- **E3-12, uses of an image's pages (12.1).** A fault on an exec binding marks the page it maps, and the
+  neighbors it maps with it, as used. Exec no longer populates them at each start, and that was the use
+  which kept a program's pages from being taken before pages read once.
+- **E3-12, an unmap that leaves nothing to retire (6.5).** On a `MappedOnly` filesystem each unbind asked
+  the service to look at every cached page of the file, at each end of one of several processes of a program.
+  An unbind whose whole range another binding covers no longer asks. (Starts of a program of 60 MB took about
+  0.7 ms longer in a run that had its whole file cached than in one that did not, which led here; no run
+  isolated this change.)
 
 ## 23. Rustc launch regression (DEV-99(2), November 29)
 

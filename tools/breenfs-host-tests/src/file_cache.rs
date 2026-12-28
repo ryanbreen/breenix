@@ -7,9 +7,10 @@ use super::*;
 use super::fill_interface::{data_blocks, layout, map_bytes, observer, superblock, Disk, YieldWait};
 use super::super::commit::DeviceStore;
 use crate::memory::file_map::{
-    activate_inactive, advise_dontneed, bind_host, bind_populated, fill_window, hold_lru_lock, lru_waits, own_lru_pool, own_lru_pools,
+    activate_inactive, advise_dontneed, bind, bind_host, bind_populated, fill_window, hold_lru_lock, lru_waits, own_lru_pool, own_lru_pools,
     page_daemon_pass, populate, set_lru_pool, walk_for_allocation,
-    quarantine_frames, reclaim, PageDaemon, EVICT_BUDGET, FREED_BYTE, PAGES_PER_HOLD,
+    quarantine_frames, reclaim, MmapFlags, PageDaemon, ProcessId, ProcessPageTable, Protection, RangeEnd, VirtAddr, Vma,
+    EVICT_BUDGET, FREED_BYTE, PAGES_PER_HOLD,
 };
 
 /// A 16 MiB file, the stand-in for the rustc driver (4,096 pages, 16 MiB).
@@ -299,6 +300,29 @@ fn reclaim_keeps_an_eager_mapping_before_its_first_touch() {
     hold_lru_lock(false);
     assert!(report.busy && report.freed == 0 && report.scanned == 0, "direct reclaim under a held lock: {report:?}");
     assert_eq!(lru_waits(), waits, "direct reclaim waited for the lists' lock");
+}
+
+/// A page of a running program that no entry maps goes under pressure, and
+/// the program's next fault reads the same bytes again: its exec binding
+/// alone does not keep it (docs/plans/e3-page-cache.md 12.2).
+#[test]
+fn reclaim_takes_an_unmapped_page_of_a_running_program_and_a_fault_brings_it_back() {
+    own_lru_pool();
+    let (fs, made) = files(3_406_013, &[b"program"], &[64]);
+    let bytes = &made[0].1;
+    let node = fs.open(made[0].0).unwrap();
+    let (va, prot) = (0x40_0000, Protection::from_bits_truncate(5));
+    let mut table = ProcessPageTable::default();
+    let vma = Vma::new(VirtAddr::new(va), RangeEnd::new(va + bytes.len() as u64), prot, MmapFlags::PRIVATE);
+    let program = bind(node.clone(), ProcessId::new(1), &table, &vma, 0, false, None, true).unwrap();
+    drop(populate(&node, 0, 64).unwrap_or_else(|_| panic!("population")));
+    assert_eq!(cached(&node), 64);
+    assert_eq!(page_daemon_pass(1000).freed, 64, "a running program's unmapped pages were kept");
+    program.fault_at(&mut table, va, 40 * BLOCK_SIZE as u64, prot, 64).unwrap();
+    assert_eq!(cached(&node), 16, "the fault read more than the pages around it");
+    let page = 40 * BLOCK_SIZE;
+    assert!(node.map.cached_page(40).unwrap() == bytes[page..page + BLOCK_SIZE], "the page came back with other bytes");
+    assert!(node.map.open_writer().is_err(), "the program no longer runs");
 }
 
 /// A cache that loses its last owner while a reclaim scan holds its pages

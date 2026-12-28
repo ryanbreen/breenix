@@ -682,6 +682,12 @@ impl ProcessPageTable {
         }
     }
 }
+impl AroundTable for ProcessPageTable {
+    fn mapped(&self, address: u64) -> bool { self.entries.contains_key(&address) }
+    fn map(&mut self, address: u64, frame: PhysFrame, flags: PageTableFlags) -> bool {
+        self.map_page(Page(address), frame, flags).is_ok()
+    }
+}
 /// The kernel `bind`'s binding record for `vma`, after the production
 /// running-image refusal (`MapInner::refuse_text_busy`). Shared write claims
 /// (DEV-44) are not modeled, because `ExecImage::map` makes private bindings.
@@ -793,19 +799,25 @@ impl HostBinding {
     /// `table` stands for the process's page table. Returns the entries
     /// fault-around added.
     pub fn fault(&self, table: &mut HostTable, offset: u64, prot: Protection, vma_pages: u64) -> Result<u64, HostFault> {
+        self.fault_at(table, FAULT_VA, offset, prot, vma_pages)
+    }
+    /// `fault` in a VMA that maps the binding's pages from `va`.
+    pub fn fault_at<T: AroundTable>(&self, table: &mut T, va: u64, offset: u64, prot: Protection, vma_pages: u64)
+        -> Result<u64, HostFault>
+    {
         let node = &self.0.node;
-        let address = FAULT_VA + offset;
+        let address = va + offset;
         let page = address - address % PAGE_SIZE;
         // A fill runs, then the access runs again and faults once more.
         for _ in 0..2 {
             let mut inner = node.map.state.inner.lock();
-            let index = offset / PAGE_SIZE;
+            let rec = inner.bindings.iter().find(|r| r.id == self.0.id).unwrap();
+            let (shared, pgoff, bound) = (rec.shared, rec.pgoff, rec.pages);
+            let index = pgoff + offset / PAGE_SIZE;
             let valid = pages(inner.mapped_size);
             if index >= valid {
                 return Err(HostFault::Sigbus);
             }
-            let rec = inner.bindings.iter().find(|r| r.id == self.0.id).unwrap();
-            let (shared, pgoff, bound) = (rec.shared, rec.pgoff, rec.pages);
             if table.mapped(page) {
                 return Ok(0);
             }
@@ -822,9 +834,9 @@ impl HostBinding {
                     if shared && prot.contains(Protection::WRITE) {
                         return Ok(0);
                     }
-                    let window = neighbor_window(address, (FAULT_VA, FAULT_VA + vma_pages * PAGE_SIZE), (FAULT_VA, pgoff), valid);
+                    let window = neighbor_window(address, (va, va + vma_pages * PAGE_SIZE), (va, pgoff), valid);
                     let exec = prot.contains(Protection::EXEC);
-                    return Ok(map_around(&mut inner, table, self.0.id, address, window, (FAULT_VA, pgoff), flags, exec));
+                    return Ok(map_around(&mut inner, table, self.0.id, address, window, (va, pgoff), flags, exec));
                 }
                 Err(_) => return Err(HostFault::Sigbus),
             }
