@@ -36,6 +36,8 @@ pub const PR_GET_LOGIN_TAG: u64 = 0x4252_000c;
 pub const PR_KILL_LOGIN_TAG: u64 = 0x4252_000d;
 
 pub fn sys_prctl(option: u64, arg: u64, arg2: u64, arg3: u64, arg4: u64) -> SyscallResult {
+    // prctl(2) passes the option as an int: only its low 32 bits.
+    let option = u64::from(option as u32);
     #[cfg(target_arch = "x86_64")]
     if option == crate::task::cpu_progress::PR_CPU_PROGRESS {
         return crate::task::cpu_progress::sys_cpu_progress(arg);
@@ -43,7 +45,6 @@ pub fn sys_prctl(option: u64, arg: u64, arg2: u64, arg3: u64, arg4: u64) -> Sysc
     if option == crate::memory::heap::PR_HEAP_CASE {
         return crate::memory::heap::sys_heap_case(arg);
     }
-    // prctl(2) passes the option as an int: only its low 32 bits.
     if let Some(answer) = super::capability::prctl(option as u32, [arg, arg2, arg3, arg4]) {
         return answer;
     }
@@ -58,7 +59,7 @@ pub fn sys_prctl(option: u64, arg: u64, arg2: u64, arg3: u64, arg4: u64) -> Sysc
         _ => (),
     }
     match option {
-        o if o as u32 as u64 == PR_SCHED_CORE => return SyscallResult::Err(EINVAL as u64),
+        PR_SCHED_CORE => return SyscallResult::Err(EINVAL as u64),
         PR_SET_LOGIN_TAG => return result(crate::process::login_tag::set(arg)),
         PR_GET_LOGIN_TAG => return result(crate::process::login_tag::get(arg)),
         PR_KILL_LOGIN_TAG => return crate::process::login_tag::kill(arg, arg2),

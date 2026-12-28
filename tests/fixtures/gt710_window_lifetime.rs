@@ -142,6 +142,12 @@ mod memory {
             pub group: u64,
             pub limits: Arc<Limits>,
         }
+        impl Mapping {
+            /// Every caller here is of the process that the space was made for.
+            pub fn caller_limits(&self) -> &Limits {
+                &self.limits
+            }
+        }
         #[derive(Default)]
         pub struct Tables {
             pub stack_top: u64,

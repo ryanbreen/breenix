@@ -1857,6 +1857,7 @@ fn sigsuspend(mask_ptr: u64, sigsetsize: u64) -> SyscallResult {
 /// - SIGALRM's default action is to terminate the process
 /// - The alarm is delivered asynchronously via the signal delivery mechanism
 pub fn sys_alarm(seconds: u64) -> SyscallResult {
+    let seconds = u64::from(seconds as u32);
     let Some((timers, cpu)) = caller_timers() else {
         return SyscallResult::Err(3);
     };

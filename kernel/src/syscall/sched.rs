@@ -50,9 +50,7 @@ fn valid_policy(policy: u64) -> Option<u8> {
 /// (None for a privileged caller).
 fn target(pid: u64) -> Result<(u64, bool, Option<u64>), u64> {
     let me = crate::task::scheduler::current_thread_id().ok_or(ESRCH as u64)?;
-    if (pid as i64) < 0 {
-        return Err(EINVAL as u64);
-    }
+    let pid = thread_arg(pid)?;
     let tid = if pid == 0 { me } else { pid };
     let guard = crate::process::manager();
     let manager = guard.as_ref().ok_or(ESRCH as u64)?;
@@ -289,9 +287,8 @@ fn refuse_size(attr: u64) -> Result<u64, u64> {
     Err(E2BIG as u64)
 }
 
-/// The thread argument of sched_setattr(2) and sched_getattr(2), a pid_t:
-/// its low 32 bits as a signed int (the libc crate's `pid_t` is `i32`).
-/// A negative ID is EINVAL.
+/// The thread argument of the sched_ calls, a pid_t: its low 32 bits as a
+/// signed int (the libc crate's `pid_t` is `i32`). A negative ID is EINVAL.
 fn thread_arg(pid: u64) -> Result<u64, u64> {
     let pid = pid as u32 as i32;
     if pid < 0 {

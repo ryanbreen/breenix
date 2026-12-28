@@ -1685,20 +1685,35 @@ fn fork_kill_heap() -> CaseResult {
 }
 
 /// clone(CLONE_VM | CLONE_VFORK | SIGCHLD) with no child stack, the form vfork takes as a
-/// system call: it returns 0 in a child, whose only act is to _exit, and the child's PID in
-/// the parent, which then waits for it.
+/// system call: it returns 0 in a child on the parent's memory, and the child's PID in the
+/// parent, which goes on only once the child has ended. The child sleeps before it writes, so
+/// a parent that did not wait would read the old value.
 fn fork_vfork_clone() -> CaseResult {
     const CLONE_VM: u64 = 0x100;
     const CLONE_VFORK: u64 = 0x4000;
     const SIGCHLD: u64 = 17;
-    let ret = sc(libbreenix::syscall::nr::CLONE, &[CLONE_VM | CLONE_VFORK | SIGCHLD, 0, 0, 0, 0, 0]);
-    if ret == 0 {
-        sc(libbreenix::syscall::nr::EXIT, &[7]);
-        loop {}
-    }
+    static SEEN: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+    SEEN.store(0, core::sync::atomic::Ordering::SeqCst);
+    static NAP: [u64; 2] = [0, 50_000_000];
+    // The child runs on this very frame, so it calls nothing: these are inlined, where a call
+    // would write over the return address that the parent's own call left there.
+    // SAFETY: NAP outlives the calls, and the child writes only SEEN and then ends.
+    let ret = unsafe {
+        let ret = raw::syscall6(libbreenix::syscall::nr::CLONE, CLONE_VM | CLONE_VFORK | SIGCHLD, 0, 0, 0, 0, 0) as i64;
+        if ret == 0 {
+            raw::syscall2(libbreenix::syscall::nr::NANOSLEEP, NAP.as_ptr() as u64, 0);
+            SEEN.store(7, core::sync::atomic::Ordering::SeqCst);
+            loop {
+                raw::syscall1(libbreenix::syscall::nr::EXIT, 7);
+            }
+        }
+        ret
+    };
+    let seen = SEEN.load(core::sync::atomic::Ordering::SeqCst);
     check(ret > 0, &format!("clone returned {}", errname(-ret)))?;
     let mut child = Child { pid: ret as i32, live: true };
-    child.expect_exit(7, "the vfork child")
+    child.expect_exit(7, "the vfork child")?;
+    check(seen == 7, "the parent went on before its vfork child ended, or did not share memory with it")
 }
 
 /// A fork-style clone (no CLONE_VM) honours its flags: CLONE_FILES shares the descriptor
@@ -3736,7 +3751,7 @@ static SUITE: Suite = suite(
             case("cwd-umask", "The working directory and umask are inherited", fork_cwd_umask),
             case("times-reset", "The child's times() counts start at zero", fork_times_reset),
             case("nproc-eagain", "fork fails with EAGAIN when the user is at RLIMIT_NPROC", fork_nproc),
-            case("vfork-clone", "clone with CLONE_VM, CLONE_VFORK and no child stack starts a child the parent waits for", fork_vfork_clone),
+            case("vfork-clone", "clone with CLONE_VM, CLONE_VFORK and no child stack starts a child on the parent's memory, and the parent goes on once it has ended", fork_vfork_clone),
             case("clone-flags", "A clone without CLONE_VM shares the descriptor table under CLONE_FILES, stores the thread ID for CLONE_PARENT_SETTID and CLONE_CHILD_SETTID, and refuses CLONE_SIGHAND", fork_clone_flags),
             case("many-children", "32 children are alive at once, and each exits with its own status", fork_many),
             case("kill-heap", "Children killed inside a read or an exec leave the kernel heap as it was", fork_kill_heap),

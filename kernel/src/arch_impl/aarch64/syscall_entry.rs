@@ -232,17 +232,20 @@ pub(crate) fn handle_el0_syscall(frame: &mut Aarch64ExceptionFrame) {
         }
         Some(SyscallNumber::Clone) => {
             // ARM64 has no fork syscall; libbreenix emulates fork via clone(SIGCHLD, 0, 0, 0, 0).
-            // Route a fork-style clone (no CLONE_VM, or vfork's CLONE_VFORK with no
-            // stack) to sys_fork_aarch64, which needs the exception frame to
+            // Route a fork-style clone (no CLONE_VM, or vfork's CLONE_VFORK) to
+            // sys_vfork or sys_fork_aarch64, which need the exception frame to
             // snapshot parent registers.
-            if crate::syscall::clone::is_fork_style(arg1, arg2) {
+            if crate::syscall::clone::is_fork_style(arg1) {
                 match crate::syscall::clone::ForkClone::from_args(arg1, arg2, arg3, arg4, arg5) {
-                    Ok(clone) => fork_again_after_swap(frame, clone),
+                    Ok(clone) => match crate::syscall::clone::sys_vfork(arg1, &clone, || fork_context(frame)) {
+                        Some(result) => result_to_u64(result),
+                        None => fork_again_after_swap(frame, clone),
+                    },
                     Err(errno) => (-(errno as i64)) as u64,
                 }
             } else {
                 result_to_u64(crate::syscall::clone::sys_clone_thread(
-                    arg1, arg2, arg3, arg4, arg5, arg6,
+                    arg1, arg2, arg3, arg4, arg5, arg6, None,
                 ))
             }
         }
@@ -824,7 +827,7 @@ fn dispatch_syscall_enum(
             arg2,
             arg3 as u32,
             arg4 as u32,
-            arg5 as i64,
+            arg5 as i32,
             arg6,
         )),
         SyscallNumber::Munmap => result_to_u64(crate::syscall::mmap::sys_munmap(arg1, arg2)),
@@ -834,7 +837,7 @@ fn dispatch_syscall_enum(
 
         // Signal syscalls
         SyscallNumber::Kill => {
-            result_to_u64(crate::syscall::signal::sys_kill(arg1 as i64, arg2 as i32))
+            result_to_u64(crate::syscall::signal::sys_kill(arg1 as i32 as i64, arg2 as i32))
         }
         SyscallNumber::Sigaction => result_to_u64(crate::syscall::signal::sys_sigaction(
             arg1 as i32,
@@ -903,7 +906,7 @@ fn dispatch_syscall_enum(
         )),
         SyscallNumber::Nanosleep => result_to_u64(crate::syscall::time::sys_nanosleep(arg1, arg2)),
         SyscallNumber::Clone => result_to_u64(crate::syscall::clone::sys_clone_thread(
-            arg1, arg2, arg3, arg4, arg5, arg6,
+            arg1, arg2, arg3, arg4, arg5, arg6, None,
         )),
         SyscallNumber::Futex => {
             #[cfg(feature = "profile")]
@@ -1312,15 +1315,9 @@ fn sys_fork_aarch64(frame: &Aarch64ExceptionFrame, clone: crate::syscall::clone:
     use crate::process::stage;
     let mut lap = stage::Lap::start();
 
-    // Read SP_EL0 (user stack pointer) which isn't in the exception frame
-    let user_sp: u64;
-    unsafe {
-        core::arch::asm!("mrs {}, sp_el0", out(reg) user_sp, options(nomem, nostack));
-    }
-
     // Create a CpuContext from the exception frame
     // A fork-style clone's child starts with its requested stack and TLS.
-    let mut parent_context = crate::task::thread::CpuContext::from_aarch64_frame(frame, user_sp);
+    let mut parent_context = fork_context(frame);
     clone.apply_to_context(&mut parent_context);
 
     // NOTE: No without_interrupts wrapper! The PM lock handles its own interrupt
@@ -1470,6 +1467,17 @@ fn sys_fork_aarch64(frame: &Aarch64ExceptionFrame, clone: crate::syscall::clone:
             (-12_i64) as u64 // -ENOMEM
         }
     }
+}
+
+/// The caller's registers at its system call, from which its child goes on.
+fn fork_context(frame: &Aarch64ExceptionFrame) -> crate::task::thread::CpuContext {
+    // Read SP_EL0 (user stack pointer) which isn't in the exception frame
+    let user_sp: u64;
+    // SAFETY: reading the calling thread's own SP_EL0.
+    unsafe {
+        core::arch::asm!("mrs {}, sp_el0", out(reg) user_sp, options(nomem, nostack));
+    }
+    crate::task::thread::CpuContext::from_aarch64_frame(frame, user_sp)
 }
 
 /// Fork, and again once a page in swap that the fork needs is back.

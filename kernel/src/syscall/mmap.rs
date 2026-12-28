@@ -69,7 +69,7 @@ pub fn sys_mmap(
     length: u64,
     prot: u32,
     flags: u32,
-    fd: i64,
+    fd: i32,
     offset: u64,
 ) -> SyscallResult {
     let prot = Protection::from_bits_truncate(prot);
@@ -106,7 +106,7 @@ pub fn sys_mmap(
         }
         None
     } else {
-        match mapping_source(fd as i32, length, prot, flags, offset) {
+        match mapping_source(fd, length, prot, flags, offset) {
             Ok(_) if huge => return refuse_huge(),
             Ok(MappingSource::Regular(file)) => Some(file),
             Ok(MappingSource::Shm(file)) => {
@@ -423,14 +423,14 @@ pub(super) fn within_limits(
         .mapped_bytes()
         .saturating_sub(covered.0)
         .saturating_add(length)
-        <= space.mapping.limits.get(crate::process::limits::AS).soft
+        <= space.mapping.caller_limits().get(crate::process::limits::AS).soft
         && !(flags.contains(MmapFlags::PRIVATE)
             && prot.contains(Protection::WRITE)
             && space
                 .data_bytes()
                 .saturating_sub(covered.1)
                 .saturating_add(length)
-                > space.mapping.limits.get(crate::process::limits::DATA).soft)
+                > space.mapping.caller_limits().get(crate::process::limits::DATA).soft)
 }
 
 /// The hint `addr`, rounded down to a page as Linux rounds it, if `length`
@@ -883,7 +883,7 @@ fn mprotect_check(
     }
     if added_data != 0
         && space.data_bytes().saturating_add(added_data)
-            > space.mapping.limits.get(crate::process::limits::DATA).soft
+            > space.mapping.caller_limits().get(crate::process::limits::DATA).soft
     {
         return Err(super::errno::ENOMEM as u64);
     }

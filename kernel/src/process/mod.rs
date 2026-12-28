@@ -27,6 +27,7 @@ pub mod seccomp;
 #[cfg(target_arch = "aarch64")]
 pub(crate) mod stage;
 pub(crate) mod unpublished;
+pub mod vfork;
 mod wait_epoch;
 
 pub use manager::ProcessManager;

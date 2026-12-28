@@ -249,7 +249,7 @@ fn charge(space: &SpaceMut<'_>, id: VmaId, bytes: u64, locked: u64, target: Opti
     if locked != 0 {
         let locks = &space.tables.memory_locks;
         let freed = target.end - target.start - locks.additional(target.start, target.end);
-        super::memory_advice::check_limit(space.privileged, &space.mapping.limits, locks, locked.saturating_sub(freed))
+        super::memory_advice::check_limit(space.privileged, space.mapping.caller_limits(), locks, locked.saturating_sub(freed))
             .map_err(|_| EAGAIN as u64)?;
     }
     Ok(())

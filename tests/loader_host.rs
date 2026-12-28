@@ -383,6 +383,36 @@ fn pie_handoff_supplies_bias_without_pt_phdr() {
     assert_eq!(plan.auxv_size(), auxv.len() * 16);
 }
 
+/// A static PIE (ET_DYN without PT_INTERP, `gcc -static-pie`) is placed in the
+/// region given for programs, and starts there with no interpreter's base.
+#[test]
+fn a_static_pie_starts_where_it_is_placed() {
+    let region = PROGRAM_BASE..PROGRAM_BASE + 0x10000;
+    for (bytes, machine) in [
+        (elf(3, INTERP_BASE, INTERP_ENTRY, None), 62),
+        (arm_elf(3, INTERP_BASE, INTERP_ENTRY, None), EM_AARCH64),
+    ] {
+        let headers = read(&bytes, machine).unwrap().position_program(region.clone()).unwrap();
+        let plan = headers.exec_plan(None).unwrap();
+        let bias = PROGRAM_BASE - INTERP_BASE;
+        assert_eq!(plan.initial_pc(), bias + INTERP_ENTRY);
+        let auxv: std::collections::BTreeMap<_, _> = plan.auxv(RANDOM, EXECFN, IDS).collect();
+        assert_eq!((auxv[&3], auxv[&9]), (bias + INTERP_BASE + 64, bias + INTERP_ENTRY));
+        assert_eq!(auxv.get(&7).copied().unwrap_or(0), 0, "AT_BASE names an interpreter");
+    }
+    // Headers that no PT_LOAD holds are nowhere: AT_PHDR is 0, not the bias.
+    let mut bare = elf(3, INTERP_BASE, INTERP_ENTRY, None);
+    move_load(&mut bare, 0, 0x300, INTERP_BASE + 0x300, PAGE - 0x300);
+    let headers = read(&bare, 62).unwrap().position_program(region.clone()).unwrap();
+    let auxv: std::collections::BTreeMap<_, _> =
+        headers.exec_plan(None).unwrap().auxv(RANDOM, EXECFN, IDS).collect();
+    assert_eq!((auxv[&3], auxv[&9]), (0, PROGRAM_BASE - INTERP_BASE + INTERP_ENTRY));
+    // A program linked at an address stays there.
+    let headers = read(&elf(2, PROGRAM_BASE, PROGRAM_ENTRY, None), 62).unwrap()
+        .position_program(PROGRAM_BASE + 0x8000..PROGRAM_BASE + 0x10000).unwrap();
+    assert_eq!(headers.exec_plan(None).unwrap().initial_pc(), PROGRAM_ENTRY);
+}
+
 /// `program` with a PT_PHDR first that names the header table at `address`
 /// (gABI ch. 5: it precedes each PT_LOAD).
 fn with_pt_phdr(mut program: Vec<u8>, address: u64) -> Vec<u8> {
