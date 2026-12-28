@@ -219,6 +219,10 @@ changed: the first change copies it and its ancestors to new addresses. Copying 
 1 releases the old copy, and copying a shared node decrements it and increments each child (for a leaf, each data
 extent its EXTENT items name). <!-- claim-lint:ok: Normative breenfs design requirement from docs/fs/breenfs-design.md section 2.5, not a measured result. -->
 
+**At rest.** The 5 s alone commit nothing on a volume without a change: no dirty data, no time of access to store, and
+no work that a publication does. Two empty generations follow the last change, because the blocks that it released are
+free from the second one on. A read that relatime does not store is no change.
+
 **Dirty admission.** A mount's dirty pages plus the private data of the generation being published stay within 8 MiB,
 one eighth of the smallest kernel heap. When the open transaction passes half of that, a write asks for a commit
 (memory pressure); when the total would pass the full budget, the writer waits for a generation to complete. A write larger
