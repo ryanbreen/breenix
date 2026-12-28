@@ -16,7 +16,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / 'kernel/src/fs/breenfs/vfs.rs'
-WRITER_PATH = ('write', 'write_part', 'write_parts', 'admit_data', 'admit', 'await_publication')
+WRITER_PATH = ('write_from', 'write_part', 'write_parts', 'admit_data', 'admit', 'await_publication')
 COMMITS = re.compile(r'\b(commit_generation(_up_to)?|commit_due)\s*\(')
 
 

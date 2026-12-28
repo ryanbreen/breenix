@@ -730,7 +730,7 @@ fn prepare_trial(
                 // with, under their bits.
                 incompat: 0,
             },
-            &mut |_, _| false,
+            &OrderedMap::new(),
         )
         .map_err(Error::Commit)?;
     let next = prepared.superblock();

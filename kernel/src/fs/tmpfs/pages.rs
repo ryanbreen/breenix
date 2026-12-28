@@ -1,7 +1,7 @@
 //! A regular file's bytes: page frames by file page, in runs of `RUN` pages
 //! sorted by position. A page without a frame is a hole. The bytes of a frame
 //! past the end of the file are kept clear.
-use crate::fs::errno::Errno;
+use crate::fs::{errno::Errno, vfs::WriteBytes};
 use crate::memory::file_map::GenFrame;
 use crate::syscall::errno::ENOMEM;
 use alloc::vec::Vec;
@@ -97,11 +97,10 @@ impl Pages {
     }
 
     /// Copy `bytes` to `offset`, after `allocate` for the pages there.
-    pub fn write(&mut self, offset: u64, bytes: &[u8]) {
+    pub fn write(&mut self, offset: u64, bytes: WriteBytes<'_>) {
         for (page, within, part) in parts(offset, bytes.len()) {
-            let source = &bytes[part];
             if let Some(frame) = self.get_mut(page) {
-                frame.bytes_mut()[within..within + source.len()].copy_from_slice(source);
+                bytes.copy_to(part.start, &mut frame.bytes_mut()[within..within + part.len()]);
             }
         }
     }

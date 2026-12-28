@@ -567,3 +567,36 @@ fn a_requeued_wait_with_no_arrival_publishes_again_and_sleeps() {
     assert_eq!(model.sleeps(), 2, "one switch returned at once, the second slept until the wake");
     assert_eq!(model.becomes_runnable.get(), 1, "only the wake made the republished waiter runnable");
 }
+
+/// A wake that comes as a wait publishes itself again finds the thread
+/// running, so nothing makes it runnable afterward. An interrupt exit next must
+/// not switch it out as blocked: it would never run again.
+#[test]
+fn a_wake_as_a_wait_publishes_again_is_not_lost_at_an_interrupt_exit() {
+    let model = model_for(Setup::KernelThread, 1);
+    model.at(At::Asleep(1), Action::StaleInbox);
+    model.at(At::Republishing, Action::Wake(0));
+    model.at(At::Point(Point::Republished), Action::InterruptExit);
+    assert_eq!(run_wait(&model, WaitMode::Uninterruptible, || false), Ok(WaitEnd::Woken));
+    assert_eq!(model.sleeps(), 1, "only the late wake's switch");
+    assert_switched_out_never(&model);
+}
+
+/// The same for the one publication of a wait on several queues, which are
+/// linked before it.
+#[test]
+fn a_wake_as_wait_any_publishes_is_not_lost_at_an_interrupt_exit() {
+    let model = model_for(Setup::KernelThread, 2);
+    model.at(At::Republishing, Action::Wake(1));
+    model.at(At::Point(Point::Published), Action::InterruptExit);
+    let queues: Vec<&EventQueue> = model.queues.iter().collect();
+    let end = wait_any(&model, SITE, &queues, || false, None, WaitMode::Uninterruptible);
+    assert_eq!(end, Ok(WaitEnd::Woken));
+    assert_eq!(model.sleeps(), 0);
+    assert_switched_out_never(&model);
+}
+
+fn assert_switched_out_never(model: &Model) {
+    let events = model.events();
+    assert!(!events.iter().any(|event| matches!(event, Event::SwitchedOut(_))), "switched out for good: {events:?}");
+}

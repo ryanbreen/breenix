@@ -5916,17 +5916,18 @@ impl<W: Wait + 'static> FrozenGeneration<W> {
     }
     // Readers keep the frozen pages until install (597): drain them in place
     // into the preparation's private extents.
-    // Each run's device write starts as soon as the run is placed
-    // (DEV-312(3)); `stream` keeps it in flight through preparation.
+    // Each run is written, and its copy freed, soon after it is placed
+    // (DEV-312(3)); `stream` keeps the write in flight through preparation.
     fn drain_dirty(
         &self,
         files: &mut FilesView<W>,
         device: &dyn BlockDevice,
         stream: &mut super::commit::WriteStream<'_, W>,
+        joined: &mut Vec<u8>,
     ) -> Result<(), Errno> {
         #[cfg(test)] let _phase = publication_phases::Phase::new("drain_dirty");
         files.record_placed(true);
-        let drained = self.drain_each(files, device, stream);
+        let drained = self.drain_each(files, device, stream, joined);
         files.record_placed(false);
         drained
     }
@@ -5935,6 +5936,7 @@ impl<W: Wait + 'static> FrozenGeneration<W> {
         files: &mut FilesView<W>,
         device: &dyn BlockDevice,
         stream: &mut super::commit::WriteStream<'_, W>,
+        joined: &mut Vec<u8>,
     ) -> Result<(), Errno> {
         for &ino in &self.dirty_nodes {
             preemption_point();
@@ -5955,8 +5957,7 @@ impl<W: Wait + 'static> FrozenGeneration<W> {
                 files.drain_filled(device, ino, offset, length, &|out| {
                     out.put_fill(visible, fill);
                 }, self.credits.is_some()).map_err(errno)?;
-                files.take_placed(|addr, bytes| stream.start_run(addr, bytes));
-                Ok(())
+                stream.write_placed(files, joined).map_err(errno)
             })?;
         }
         Ok(())
@@ -8519,7 +8520,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         state: MountGuard<'_, MountState<W>>,
         node: &VNode,
         req: WriteReq,
-        bytes: &[u8],
+        bytes: WriteBytes<'_>,
         keep_size: bool,
     ) -> Result<WriteResult, WriteError> {
         let split = if state.nodes.get(&node.ino).is_some_and(|n| n.splitting) {
@@ -8721,8 +8722,10 @@ impl<W: Wait + 'static> BreenFs<W> {
         node.map.transition(inode.size);
         let written = write.publish(&node.map, open_generation, |index, page| {
             let (start, stop) = ((index * block).max(offset), ((index + 1) * block).min(end));
-            page[(start - index * block) as usize..(stop - index * block) as usize]
-                .copy_from_slice(&bytes[(start - offset) as usize..(stop - offset) as usize]);
+            bytes.copy_to(
+                (start - offset) as usize,
+                &mut page[(start - index * block) as usize..(stop - index * block) as usize],
+            );
         });
         #[cfg(test)]
         measurement::part_copied();
@@ -8785,7 +8788,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         first: MountGuard<'_, MountState<W>>,
         node: &VNode,
         req: WriteReq,
-        bytes: &[u8],
+        bytes: WriteBytes<'_>,
         part_bytes: usize,
     ) -> Result<WriteResult, WriteError> {
         let mut state = Some(first);
@@ -8800,7 +8803,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                     .admit_data(node.ino, touched_bytes(end - done), Split::Held, CostOp::Write)
                     .map_err(WriteError::from),
             }
-            .and_then(|guard| self.write_part(CostOp::Write, guard, node, part, &bytes[done..end], false));
+            .and_then(|guard| self.write_part(CostOp::Write, guard, node, part, bytes.slice(done..end), false));
             let written = match (written, start) {
                 (Ok(written), _) => written,
                 (Err(error), None) => return Err(error),
@@ -9339,6 +9342,9 @@ impl<W: Wait + 'static> BreenFs<W> {
     fn commit_generation_up_to(&self, now_ns: u64, last: u64, force: bool) -> Result<bool, Errno> {
         #[cfg(all(target_arch = "aarch64", feature = "profile"))]
         let _stage = crate::profile::Stage::enter(crate::profile::TAG_CHECKPOINT);
+        // Swap can wait for this: the area may be a file here, behind a loop
+        // device whose worker syncs it (docs/devices/swap.md).
+        let _paging = crate::task::park::Paging::new();
         if !self.inner.deferred_admission.load(Ordering::Acquire) {
             return self.commit_generation_attempt(now_ns, last, force, false, None);
         }
@@ -9650,7 +9656,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         // PREPARE frozen N without mount exclusion; its steps may yield (488).
         // Foreground callers keep running on N+1 and read frozen N's pages.
         preemption_point();
-        // The drain starts N's data writes as it stages each run; they stay
+        // The drain writes N's data as it stages each run; the writes stay
         // in flight through preparation (DEV-312(3)). A refused preparation
         // waits for each chain it started before it parks or abandons N.
         let mut stream = super::commit::WriteStream::new(self.inner.cache.buffers(), self.inner.device.as_ref());
@@ -10340,7 +10346,13 @@ impl<W: Wait + 'static> BreenFs<W> {
             let _drain = self.inner.costs.span(CostOp::Commit, CostPhase::DrainDirty);
             #[cfg(all(target_arch = "aarch64", feature = "profile"))]
             let _stage = crate::profile::Step::tagged(crate::profile::TAG_DRAIN, crate::profile::CK_DRAIN);
-            frozen.drain_dirty(files, self.inner.data.as_ref(), stream).map_err(|error| ("drain-dirty", error))?;
+            // A funded checkpoint keeps the mount's buffer out of its workspace.
+            let mut own = Vec::new();
+            let mut joined = core::mem::take(&mut frozen.write_join);
+            let buffer = if frozen.credits.is_some() { &mut own } else { &mut joined };
+            let drained = frozen.drain_dirty(files, self.inner.data.as_ref(), stream, buffer);
+            frozen.write_join = joined;
+            drained.map_err(|error| ("drain-dirty", error))?;
         }
         // ROOT removal is its own durable operation. The next policy-due
         // generation starts reaping, with at most REAP_PER_COMMIT nodes.
@@ -10431,8 +10443,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 let _prepare = self.inner.costs.span(CostOp::Commit, CostPhase::PrepareFiles);
                 #[cfg(all(target_arch = "aarch64", feature = "profile"))]
                 let _stage = crate::profile::Step::tagged(crate::profile::TAG_PREPARE_FILES, crate::profile::CK_FILES);
-                frozen.commit.prepare_settled_files(self.inner.device.as_ref(), files,
-                    &mut |addr, bytes| stream.was_started(addr, bytes))
+                frozen.commit.prepare_settled_files(self.inner.device.as_ref(), files)
             };
             let prepared = match prepared {
                 Ok(prepared) => {
@@ -12745,6 +12756,32 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         }
         Ok(length)
     }
+    /// On a writable mount one read under the file's I/O lock. A read-only
+    /// mount changes no file.
+    fn read_pieces(&self, node: &VNode, off: u64, pieces: &mut [Vec<u8>], atime: bool) -> Result<usize, Errno> {
+        self.check_node(node)?;
+        let mut length = 0;
+        if self.inner.writable {
+            let mut target = Pieces(pieces);
+            length = crate::memory::file_map::read_cached_into(node, off, &mut target, |node| self.readahead_hold(node))?.bytes;
+        } else {
+            for piece in pieces {
+                let at = off + length as u64;
+                match self.passes(&mut ReadOp { ino: node.ino, off: at, buf: piece, fills: Fills::default() }) {
+                    Ok(read) => length += read,
+                    Err(_) if length != 0 => break,
+                    Err(error) => return Err(error),
+                }
+                if length % piece.len().max(1) != 0 {
+                    break;
+                }
+            }
+        }
+        if atime && length != 0 {
+            self.touch(node, true);
+        }
+        Ok(length)
+    }
     /// A writable mount's `read` straight into `target`
     /// (docs/plans/seq-read-zero-copy-20261207.md). A read-only mount reads in
     /// passes into a buffer and declines.
@@ -13313,7 +13350,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         drop(pin);
         Ok(())
     }
-    fn write(&self, node: &VNode, req: WriteReq, bytes: &[u8]) -> Result<WriteResult, WriteError> {
+    fn write_from(&self, node: &VNode, req: WriteReq, bytes: WriteBytes<'_>) -> Result<WriteResult, WriteError> {
         let _frozen = self.enter_file_change()?;
         // The work runs in a closure so an ENOMEM it returns is reported (`report_nomem`).
         let result = (|| -> Result<WriteResult, WriteError> {
@@ -13322,8 +13359,10 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             #[cfg(any(test, feature = "profile"))]
             let entry = self.inner.costs.span(CostOp::Write, CostPhase::WriteEntry);
             self.check_node(node)?;
-            if let Some(written) = self.write_deferred_birth(node, req, bytes)? {
-                return Ok(written);
+            if let Some(bytes) = bytes.as_slice() {
+                if let Some(written) = self.write_deferred_birth(node, req, bytes)? {
+                    return Ok(written);
+                }
             }
             let _exact = self.begin_exact_file_edit(node.ino, CostOp::Write)?;
             // From the first part to the last, before the mount lock (E3 plan
@@ -13986,7 +14025,7 @@ impl<W: Wait + 'static> FileSystem for GenerationView<W> {
     fn rename(&self, _: u64, _: &[u8], _: u64, _: &[u8], _: RenameMode, _: &RenameCheck<'_>) -> Result<(), Errno> {
         Err(Errno(EROFS))
     }
-    fn write(&self, _: &VNode, _: WriteReq, _: &[u8]) -> Result<WriteResult, WriteError> {
+    fn write_from(&self, _: &VNode, _: WriteReq, _: WriteBytes<'_>) -> Result<WriteResult, WriteError> {
         Err(Errno(EROFS).into())
     }
     fn resize(&self, _: &VNode, _: u64, _: bool, _: &dyn Fn(NodeAttrs) -> Result<(), Errno>) -> Result<(), Errno> {

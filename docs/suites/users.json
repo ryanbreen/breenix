@@ -541,6 +541,10 @@
           "title": "After a fork with pages in swap, parent and child each see the data from before it and their own changes, through more trips to swap"
         },
         {
+          "id": "swap-mremap",
+          "title": "Pages in swap move with mremap: they stay in swap, come back with their data at the new address, and a smaller size gives slots back"
+        },
+        {
           "id": "swap-off",
           "title": "swapoff while two processes read and write swapped pages brings each page back unchanged and ends the area"
         },

@@ -424,3 +424,15 @@ fn a_punch_under_a_mapping_shows_zeros_and_keeps_later_stores() {
     while fs.service().unwrap() {}
     assert_eq!(read(&fs, &node, 0, 5), b"\0new\0");
 }
+
+#[test]
+fn a_read_into_several_buffers_is_one_read() {
+    let fs = mounted(16, 8);
+    let node = file(&fs, b"pieces");
+    let data: Vec<u8> = (0..3 * PAGE + 50).map(|at| (at % 251) as u8).collect();
+    write(&fs, &node, 0, &data).unwrap();
+    let mut pieces = vec![vec![0; 5000], vec![0; 5000], vec![0; 5000]];
+    assert_eq!(fs.read_pieces(&node, 40, &mut pieces, true), Ok(data.len() - 40));
+    assert!(pieces.concat()[..data.len() - 40] == data[40..]);
+    assert_eq!(fs.read_pieces(&node, data.len() as u64, &mut pieces, true), Ok(0));
+}

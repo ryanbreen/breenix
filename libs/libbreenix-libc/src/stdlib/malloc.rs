@@ -137,6 +137,23 @@ pub unsafe extern "C" fn realloc(ptr: *mut u8, size: usize) -> *mut u8 {
     {
         return ptr;
     }
+    // A block with a mapping of its own keeps it: the kernel moves its pages.
+    if tag == 0 && alloc_cache::class(size.max(1)).is_none() {
+        const MREMAP_MAYMOVE: u64 = 1;
+        let moved = raw::syscall4(
+            nr::MREMAP,
+            h as u64,
+            (old.max(1) + HEADER) as u64,
+            (size + HEADER) as u64,
+            MREMAP_MAYMOVE,
+        );
+        // A refusal has changed nothing, and leaves it to a new block.
+        if (moved as i64) > 0 {
+            let h = moved as *mut usize;
+            *h = size;
+            return (h as *mut u8).add(HEADER);
+        }
+    }
     let new = malloc(size);
     if !new.is_null() {
         crate::string::memcpy(new, ptr, old.min(size));

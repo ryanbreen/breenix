@@ -619,10 +619,22 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
         }
     }
 
+    // A large write to a file takes its bytes from the caller's pages (#3044).
+    if count as usize > super::user_bytes::COPIED {
+        if let WriteOperation::RegularFile { file, description, unprivileged, size_limit } = &write_op {
+            let vector = [super::iovec_range::IoVec { iov_base: buf_ptr, iov_len: count }];
+            return super::iovec::transfer_result(write_user_file(
+                file, description, *unprivileged, *size_limit, &vector, count as usize, signal_limit,
+            ));
+        }
+    }
+
     // Only byte-stream descriptors opt into a bounded snapshot. In particular,
     // do not split a pipe's atomic write, a socket message or a device record.
+    let bounded = matches!(write_op, WriteOperation::Pipe { .. } | WriteOperation::Fifo { .. });
     let copy_length = match &write_op {
         WriteOperation::Ipc { file, .. } => file.write_buffer_size(count as usize),
+        _ if bounded => (count as usize).min(regular_read::CHUNK),
         _ => count as usize,
     };
     let buffer = match copy_from_user(buf_ptr, copy_length) {
@@ -671,7 +683,7 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
         | WriteOperation::Fifo {
             pipe_buffer,
             is_nonblocking,
-        } => super::blocking_io::write_pipe(&pipe_buffer, &buffer, is_nonblocking),
+        } => super::blocking_io::write_pipe_from(&pipe_buffer, buffer, buf_ptr, count as usize, is_nonblocking),
         WriteOperation::Socket {
             socket,
             is_nonblocking,
@@ -696,7 +708,7 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
             &description,
             unprivileged,
             size_limit,
-            &buffer,
+            buffer.as_slice().into(),
             signal_limit,
         ) {
             Ok(bytes) => SyscallResult::Ok(bytes),
@@ -711,17 +723,32 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
     result
 }
 
+/// Write a file from the caller's buffers at the description's cursor.
+pub(super) fn write_user_file(
+    file: &crate::ipc::fd::RegularFile,
+    description: &crate::ipc::fd::OpenFileDescription,
+    unprivileged: bool,
+    size_limit: u64,
+    vectors: &[super::iovec_range::IoVec],
+    length: usize,
+    signal_limit: bool,
+) -> Result<u64, u64> {
+    // The bytes are taken before the cursor's gate is entered.
+    let taken = super::user_bytes::take(&file.open.node, vectors, length, true)?;
+    write_regular_file(file, description, unprivileged, size_limit, taken.bytes(), signal_limit)
+}
+
 /// Write to one open description, including EOF selection for an append.
 pub(crate) fn write_regular_file(
     file: &crate::ipc::fd::RegularFile,
     description: &crate::ipc::fd::OpenFileDescription,
     unprivileged: bool,
     size_limit: u64,
-    buffer: &[u8],
+    bytes: crate::fs::vfs::WriteBytes<'_>,
     signal_limit: bool,
 ) -> Result<u64, u64> {
     let mut position = file.position.enter()?;
-    write_entered_file(file, description, &mut position, unprivileged, size_limit, buffer, signal_limit)
+    write_entered_file(file, description, &mut position, unprivileged, size_limit, bytes, signal_limit)
 }
 
 /// `write_regular_file` for a caller that has entered the file's `position`.
@@ -731,7 +758,7 @@ pub(crate) fn write_entered_file(
     position: &mut u64,
     unprivileged: bool,
     size_limit: u64,
-    buffer: &[u8],
+    bytes: crate::fs::vfs::WriteBytes<'_>,
     signal_limit: bool,
 ) -> Result<u64, u64> {
     use crate::fs::vfs::{WriteAt, WriteReq};
@@ -749,7 +776,7 @@ pub(crate) fn write_entered_file(
     };
     // The backend chooses append EOF under inode write exclusion, including
     // when another open description writes to the same inode.
-    match file.open.fs.write(&file.open.node, req, buffer) {
+    match file.open.fs.write_from(&file.open.node, req, bytes) {
         Ok(written) => {
             *position = written.offset + written.bytes as u64;
             Ok(written.bytes as u64)
@@ -849,24 +876,16 @@ fn read_pipe(
     buf_ptr: u64,
     count: u64,
 ) -> SyscallResult {
-    let Ok(mut user_buf) = regular_read::zeroed(count as usize) else {
+    // The bytes go through a bounded buffer: what the pipe holds, not what
+    // the caller asks for, says how much there is to read (#2400).
+    let Ok(mut user_buf) = regular_read::zeroed((count as usize).min(regular_read::CHUNK)) else {
         return SyscallResult::Err(super::errno::ENOMEM as u64);
     };
 
     // Try to read - if empty and blocking, we'll enter blocking path
     loop {
-        let read_result = {
-            let mut pipe = pipe_buffer_clone.lock();
-            pipe.read(&mut user_buf)
-        };
-
-        match read_result {
+        match crate::ipc::pipe::read_to_user(&pipe_buffer_clone, &mut user_buf, buf_ptr, count as usize) {
             Ok(n) => {
-                if n > 0 {
-                    if copy_to_user(buf_ptr, user_buf.as_ptr() as u64, n).is_err() {
-                        return SyscallResult::Err(14); // EFAULT
-                    }
-                }
                 log::debug!("sys_read: Read {} bytes from pipe", n);
                 return SyscallResult::Ok(n as u64);
             }
@@ -1118,7 +1137,7 @@ pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
             let is_nonblocking =
                 fd_entry.status_flags() & crate::ipc::fd::status_flags::O_NONBLOCK != 0;
             drop(manager_guard);
-            let Ok(mut user_buf) = regular_read::zeroed(count as usize) else {
+            let Ok(mut user_buf) = regular_read::zeroed((count as usize).min(regular_read::CHUNK)) else {
                 return SyscallResult::Err(super::errno::ENOMEM as u64);
             };
             // Inherited stdin needs the same guarded check-and-park as an
@@ -1176,18 +1195,8 @@ pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
 
             // Try to read - if empty and blocking, we'll enter blocking path
             loop {
-                let read_result = {
-                    let mut pipe = pipe_buffer_clone.lock();
-                    pipe.read(&mut user_buf)
-                };
-
-                match read_result {
+                match crate::ipc::pipe::read_to_user(&pipe_buffer_clone, &mut user_buf, buf_ptr, read_count) {
                     Ok(n) => {
-                        if n > 0 {
-                            if copy_to_user(buf_ptr, user_buf.as_ptr() as u64, n).is_err() {
-                                return SyscallResult::Err(14); // EFAULT
-                            }
-                        }
                         log::debug!("sys_read: Read {} bytes from FIFO", n);
                         if n > 0 {
                             super::fs::touch_fifo(&entry, true);
@@ -1334,51 +1343,13 @@ pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
                 Ok(position) => position,
                 Err(error) => return SyscallResult::Err(error),
             };
-            let fs = &file.open.fs;
-            let node = &file.open.node;
-            let attrs = match fs.getattr(node.ino) {
-                Ok(attrs) => attrs,
-                Err(error) => return SyscallResult::Err(error.into()),
-            };
-            let to_read = count.min(attrs.size.saturating_sub(*position)) as usize;
-            let space = crate::memory::address_space::current();
-            // Straight into the caller's pages where the filesystem and the
-            // pages allow it (docs/plans/seq-read-zero-copy-20261207.md);
-            // otherwise a bounded buffer in a loop, not one sized to the
-            // request (#3040).
-            let bytes_read = match regular_read::read(
-                *position,
-                to_read,
-                regular_read::CHUNK,
-                |offset, at, len| {
-                    if !atime { return None; }
-                    let user = buf_ptr.checked_add(at as u64)?;
-                    if len == 0 || !crate::memory::layout::is_valid_user_range(user, len) {
-                        return None;
-                    }
-                    let mut target = crate::memory::user_target::UserPages::new(space.as_deref()?, user, len);
-                    Some(fs.read_direct(node, offset, &mut target)?.map(|read| match read.blocked {
-                        true => regular_read::Direct::Blocked(read.bytes),
-                        false => regular_read::Direct::Done(read.bytes),
-                    }))
-                },
-                |offset, piece| fs.read_atime(node, offset, piece, atime),
-                |at, bytes| {
-                    let user = buf_ptr.checked_add(at as u64).ok_or(())?;
-                    copy_to_user(user, bytes.as_ptr() as u64, bytes.len()).map_err(|_| ())
-                },
-            ) {
+            let (fs, node) = (file.open.fs.as_ref(), &file.open.node);
+            let bytes_read = match read_file_at(fs, node, *position, buf_ptr, count, atime, false) {
                 Ok(bytes) => bytes,
-                Err(regular_read::Failure::NoMemory) => {
-                    return SyscallResult::Err(super::errno::ENOMEM as u64)
-                }
-                Err(regular_read::Failure::Backend(error)) => {
-                    return SyscallResult::Err(error.into())
-                }
-                Err(regular_read::Failure::Fault) => return SyscallResult::Err(14), // EFAULT
+                Err(error) => return SyscallResult::Err(error),
             };
 
-            *position += bytes_read as u64;
+            *position += bytes_read;
             drop(position);
 
             log::debug!(
@@ -1386,7 +1357,7 @@ pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
                 bytes_read,
                 node.ino
             );
-            SyscallResult::Ok(bytes_read as u64)
+            SyscallResult::Ok(bytes_read)
         }
         FdKind::Directory(_) => {
             // Cannot read from directory with read() - must use getdents
@@ -1412,7 +1383,7 @@ pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
             if !live() {
                 return SyscallResult::Ok(0);
             }
-            let Ok(mut user_buf) = regular_read::zeroed(count as usize) else {
+            let Ok(mut user_buf) = regular_read::zeroed((count as usize).min(regular_read::CHUNK)) else {
                 return SyscallResult::Err(super::errno::ENOMEM as u64);
             };
             let result = match device_type {
@@ -3932,33 +3903,63 @@ fn do_pread64(fd: i32, buf_ptr: u64, count: u64, offset: i64) -> SyscallResult {
     };
 
     // The process lock and IRQ mask are released before backend I/O.
-    let data = match read_positional_file(fs.as_ref(), &node, offset as u64, count as usize, atime) {
-        Ok(data) => data,
-        Err(error) => return SyscallResult::Err(error),
-    };
-    if !data.is_empty() && copy_to_user(buf_ptr, data.as_ptr() as u64, data.len()).is_err() {
-        return SyscallResult::Err(super::errno::EFAULT as u64);
-    }
-    SyscallResult::Ok(data.len() as u64)
+    super::iovec::transfer_result(read_file_at(fs.as_ref(), &node, offset as u64, buf_ptr, count, atime, true))
 }
 
-/// Read from the inode without accessing the open description's cursor.
-pub(super) fn read_positional_file(
+/// Read up to `count` bytes of a file at `position` into the caller's buffer:
+/// straight into the caller's pages where the filesystem and the pages allow it
+/// (docs/plans/seq-read-zero-copy-20261207.md), and otherwise through a bounded
+/// buffer in a loop, not one of the request's size (#3040, #3044). A `whole`
+/// read is one read of the file, in which another opener's write shows whole or
+/// not at all; read(2) takes a longer one in pieces.
+fn read_file_at(
     fs: &dyn crate::fs::vfs::FileSystem,
     node: &crate::fs::vfs::VNode,
-    offset: u64,
-    count: usize,
+    position: u64,
+    buf_ptr: u64,
+    count: u64,
     atime: bool,
-) -> Result<Vec<u8>, u64> {
-    let attrs = fs.getattr(node.ino).map_err(u64::from)?;
-    let length = (count as u64).min(attrs.size.saturating_sub(offset)) as usize;
-    let mut data = regular_read::zeroed(length).map_err(|_| super::errno::ENOMEM as u64)?;
-    let bytes = fs.read_atime(node, offset, &mut data, atime).map_err(u64::from)?;
-    if bytes > data.len() {
-        return Err(super::errno::EIO as u64);
-    }
-    data.truncate(bytes);
-    Ok(data)
+    whole: bool,
+) -> Result<u64, u64> {
+    let size = fs.getattr(node.ino).map_err(u64::from)?.size;
+    let to_read = count.min(size.saturating_sub(position)) as usize;
+    let space = crate::memory::address_space::current();
+    let direct = |offset, at: usize, len| {
+        if !atime { return None; }
+        let user = buf_ptr.checked_add(at as u64)?;
+        if len == 0 || !crate::memory::layout::is_valid_user_range(user, len) {
+            return None;
+        }
+        let mut target = crate::memory::user_target::UserPages::new(space.as_deref()?, user, len);
+        Some(fs.read_direct(node, offset, &mut target)?.map(|read| match read.blocked {
+            true => regular_read::Direct::Blocked(read.bytes),
+            false => regular_read::Direct::Done(read.bytes),
+        }))
+    };
+    let deliver = |at: usize, bytes: &[u8]| match buf_ptr.checked_add(at as u64) {
+        Some(user) => super::userptr::write_user_prefix(user, bytes.as_ptr(), bytes.len()),
+        None => 0,
+    };
+    let read = if whole {
+        regular_read::read_whole(
+            position,
+            to_read,
+            crate::memory::user_source::most_held(),
+            direct,
+            |offset, pieces| fs.read_pieces(node, offset, pieces, atime),
+            deliver,
+        )
+    } else {
+        regular_read::read(
+            position,
+            to_read,
+            regular_read::CHUNK,
+            direct,
+            |offset, piece| fs.read_atime(node, offset, piece, atime),
+            deliver,
+        )
+    };
+    read.map(|bytes| bytes as u64).map_err(regular_read::Failure::errno)
 }
 
 /// pwrite64 - Write to file at given offset without changing file position
@@ -4020,7 +4021,14 @@ fn do_pwrite64(fd: i32, buf_ptr: u64, count: u64, offset: i64) -> SyscallResult 
     match write_positional_file(
         file.open.fs.as_ref(), &file.open.node, offset as u64, count as usize,
         super::resource::current_fsize(), unprivileged,
-        |length| copy_from_user(buf_ptr, length),
+        |length| {
+            // One buffer needs no zeroed memory to gather into.
+            if length <= super::user_bytes::COPIED {
+                return copy_from_user(buf_ptr, length).map(super::user_bytes::UserBytes::Copied);
+            }
+            let vector = [super::iovec_range::IoVec { iov_base: buf_ptr, iov_len: count }];
+            super::user_bytes::take(&file.open.node, &vector, length, false)
+        },
     ) {
         Ok(bytes) => SyscallResult::Ok(bytes),
         Err(errno) => SyscallResult::Err(errno),
@@ -4050,7 +4058,7 @@ pub(super) fn write_positional_file(
     count: usize,
     size_limit: u64,
     unprivileged: bool,
-    gather: impl FnOnce(usize) -> Result<Vec<u8>, u64>,
+    take: impl FnOnce(usize) -> Result<super::user_bytes::UserBytes, u64>,
 ) -> Result<u64, u64> {
     may_write_contents(fs, node.ino, false)?;
     let length = match super::resource::write_length(offset, count, size_limit) {
@@ -4060,13 +4068,13 @@ pub(super) fn write_positional_file(
             return Err(error);
         }
     };
-    let data = gather(length)?;
+    let taken = take(length)?;
     let req = crate::fs::vfs::WriteReq {
         at: crate::fs::vfs::WriteAt::Offset(offset),
         limit: size_limit,
         clear_setid: unprivileged,
     };
-    match fs.write(node, req, &data) {
+    match fs.write_from(node, req, taken.bytes()) {
         Ok(written) => Ok(written.bytes as u64),
         Err(error) => {
             if matches!(error, crate::fs::vfs::WriteError::FileSizeLimit) {

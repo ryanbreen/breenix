@@ -2,8 +2,9 @@
 
 use super::errno;
 use super::handlers;
-use super::iovec_range::{positioned_offset, snapshot_vectors, vector_prefix, IoVec, UIO_MAXIOV};
-use super::userptr::{copy_from_user, read_user_bytes, write_user_prefix};
+use super::iovec_range::{positioned_offset, snapshot_vectors, vector_range, IoVec, UIO_MAXIOV};
+use super::user_bytes::{self, gather};
+use super::userptr::{copy_from_user, write_user_prefix};
 use super::SyscallResult;
 use alloc::vec::Vec;
 use crate::fs::devfs::{disk_file::DiskFile, DeviceType};
@@ -75,7 +76,7 @@ pub fn sys_writev(fd: u64, iov_ptr: u64, iovcnt: u64) -> SyscallResult {
                     }
                 }
             }
-            let result = super::blocking_io::write_pipe(&buffer, &gathered, nonblocking);
+            let result = super::blocking_io::write_pipe(&buffer, &gathered, gathered.len(), nonblocking);
             if matches!(result, SyscallResult::Ok(n) if n > 0) { if let Some(fifo) = fifo { super::fs::touch_fifo(&fifo, false); } }
             return result;
         }
@@ -111,37 +112,48 @@ fn user_vectors(ptr: u64, count: u64) -> Result<(Vec<IoVec>, usize), u64> {
     snapshot_vectors(ptr, count, |addr| copy_from_user(addr as *const IoVec))
 }
 
-fn gather(vectors: &[IoVec], len: usize, allow_prefix: bool) -> Result<Vec<u8>, u64> {
-    let mut data = Vec::new();
-    if !allow_prefix {
-        data.try_reserve_exact(len).map_err(|_| errno::ENOMEM as u64)?;
+pub(super) fn scatter(vectors: &[IoVec], data: &[u8]) -> Result<u64, u64> {
+    match scatter_at(vectors, 0, data) {
+        0 if !data.is_empty() => Err(errno::EFAULT as u64),
+        copied => Ok(copied as u64),
     }
-    for (addr, span) in vector_prefix(vectors, len) {
-        data.try_reserve(span.len()).map_err(|_| errno::ENOMEM as u64)?;
-        super::staging::zero_extend(&mut data, span.len());
-        let start = span.start;
-        let output = &mut data[span];
-        if let Err(error) = read_user_bytes(output.as_mut_ptr(), addr, output.len()) {
-            if allow_prefix && start != 0 {
-                data.truncate(start);
-                break;
-            }
-            return Err(error);
-        }
-    }
-    Ok(data)
 }
 
-pub(super) fn scatter(vectors: &[IoVec], data: &[u8]) -> Result<u64, u64> {
-    for (addr, span) in vector_prefix(vectors, data.len()) {
+/// Copy `data` to the place `at` of the buffers: how much of it they took.
+fn scatter_at(vectors: &[IoVec], at: usize, data: &[u8]) -> usize {
+    for (addr, span) in vector_range(vectors, at..at + data.len()) {
         let bytes = &data[span.clone()];
         let copied = write_user_prefix(addr, bytes.as_ptr(), bytes.len());
         if copied < bytes.len() {
-            let total = span.start + copied;
-            return if total == 0 { Err(errno::EFAULT as u64) } else { Ok(total as u64) };
+            return span.start + copied;
         }
     }
-    Ok(data.len() as u64)
+    data.len()
+}
+
+/// Read the file at `position` into the buffers, as one read of it. What the
+/// buffers took before one that cannot be written counts.
+fn read_into_vectors(
+    fs: &dyn crate::fs::vfs::FileSystem,
+    node: &crate::fs::vfs::VNode,
+    position: u64,
+    vectors: &[IoVec],
+    len: usize,
+    atime: bool,
+) -> Result<u64, u64> {
+    use super::handlers::regular_read::{self, Failure};
+    let size = fs.getattr(node.ino).map_err(u64::from)?.size;
+    let len = (len as u64).min(size.saturating_sub(position)) as usize;
+    regular_read::read_whole(
+        position,
+        len,
+        crate::memory::user_source::most_held(),
+        |_, _, _| None,
+        |offset, pieces| fs.read_pieces(node, offset, pieces, atime),
+        |at, bytes| scatter_at(vectors, at, bytes),
+    )
+    .map(|read| read as u64)
+    .map_err(Failure::errno)
 }
 
 fn write_file_vectors(
@@ -155,15 +167,14 @@ fn write_file_vectors(
     }
     let cred = crate::fs::permissions::Credentials::current(false)?;
     let limit = super::resource::current_fsize();
-    // Copy before entering the cursor gate, retaining the complete-vector
-    // prefix if a later user buffer faults.
-    let data = gather(vectors, len, true)?;
-    handlers::write_regular_file(
+    // The complete-vector prefix is written if a later user buffer faults.
+    handlers::write_user_file(
         file,
         &entry.open_description(),
         !cred.has(crate::process::capability::FSETID),
         limit,
-        &data,
+        vectors,
+        len,
         true,
     )
 }
@@ -185,9 +196,7 @@ fn read_file_vectors(
     // delivered to this request.
     let mut position = file.position.enter()?;
     let atime = entry.updates_atime();
-    let data =
-        handlers::read_positional_file(file.open.fs.as_ref(), &file.open.node, *position, len, atime)?;
-    let copied = scatter(&vectors, &data)?;
+    let copied = read_into_vectors(file.open.fs.as_ref(), &file.open.node, *position, &vectors, len, atime)?;
     *position += copied;
     Ok(copied)
 }
@@ -203,7 +212,7 @@ fn write_disk_vectors(entry: &FileDescriptor, disk: &DiskFile, vectors: &[IoVec]
     if !entry.writable() {
         return Err(errno::EBADF as u64);
     }
-    disk.write(&gather(vectors, disk.write_buffer_size(len), false)?, entry.status_flags() & O_APPEND != 0)
+    disk.write(&gather(vectors, 0..disk.write_buffer_size(len), false)?, entry.status_flags() & O_APPEND != 0)
 }
 
 fn read_disk_vectors(entry: &FileDescriptor, disk: &DiskFile, ptr: u64, count: u64) -> Result<u64, u64> {
@@ -251,7 +260,7 @@ fn transfer_at(fd: i32, ptr: u64, count: i32, offset: i64, write: bool) -> Resul
         return if len == 0 {
             Ok(0)
         } else if write {
-            device.write(offset, len, |allowed| gather(&vectors, allowed, false))
+            device.write(offset, len, |allowed| gather(&vectors, 0..allowed, false))
         } else {
             device.read(&entry, offset, &vectors, len)
         };
@@ -279,7 +288,7 @@ fn transfer_at(fd: i32, ptr: u64, count: i32, offset: i64, write: bool) -> Resul
     }
     if let Some(file) = userspace {
         return if write {
-            file.pwritev_once(offset, len, |allowed| gather(&vectors, allowed, false))
+            file.pwritev_once(offset, len, |allowed| gather(&vectors, 0..allowed, false))
         } else {
             scatter(&vectors, &file.preadv_once(offset, len)?)
         };
@@ -296,11 +305,10 @@ fn transfer_at(fd: i32, ptr: u64, count: i32, offset: i64, write: bool) -> Resul
             len,
             super::resource::current_fsize(),
             !cred.has(crate::process::capability::FSETID),
-            |allowed| gather(&vectors, allowed, false),
+            |length| user_bytes::take(&node, &vectors, length, false),
         )
     } else {
-        let atime = entry.updates_atime();
-        scatter(&vectors, &handlers::read_positional_file(fs.as_ref(), &node, offset, len, atime)?)
+        read_into_vectors(fs.as_ref(), &node, offset, &vectors, len, entry.updates_atime())
     }
 }
 

@@ -35,7 +35,7 @@ impl<'a> ImageRuns<'a> {
         // A single input chunk may have been split across physical extents.
         // Keep the allocation and its CRCs in the transaction, but release
         // each buffer as soon as its synchronous write succeeds.
-        let (_, staged) = files.commit_buffers();
+        let (_, staged, _) = files.commit_buffers();
         while let Some((start, run)) = staged.pop_first() {
             commit::write(self.device, start, &run)?;
             self.lengths.insert(start, run.len());

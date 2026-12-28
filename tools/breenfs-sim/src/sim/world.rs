@@ -620,7 +620,7 @@ impl World {
                 |at, bytes| {
                     engine::untimed(|| out.borrow_mut()[at..at + bytes.len()].copy_from_slice(bytes));
                     staged += bytes.len();
-                    Ok(())
+                    bytes.len()
                 },
             )
             .map_err(|failure| match failure {

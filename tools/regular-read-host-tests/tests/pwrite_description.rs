@@ -16,6 +16,17 @@ fn a_close_during_pwrite_keeps_write_access_until_the_write_returns() {
     let fixture = include_str!("fixtures/pwrite_description.rs")
         .replace("// PWRITE64", &arm)
         .replace("ATTRS_PATH", &format!("{attrs:?}"));
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let fixture = [
+        ("HELD_PAGES_PATH", "tests/fixtures/held_pages.rs"),
+        ("WRITE_BYTES_PATH", "../../kernel/src/fs/vfs/write_bytes.rs"),
+        ("USER_BYTES_PATH", "../../kernel/src/syscall/user_bytes.rs"),
+        ("IOVEC_RANGE_PATH", "../../kernel/src/syscall/iovec_range.rs"),
+        ("STAGING_PATH", "../../kernel/src/syscall/staging.rs"),
+        ("REGULAR_READ_PATH", "../../kernel/src/syscall/regular_read.rs"),
+    ]
+    .into_iter()
+    .fold(fixture, |text, (name, path)| text.replace(name, &format!("{:?}", root.join(path))));
     let temporary = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join(format!("target/breenix-pwrite-description-{}", std::process::id()));
     fs::create_dir_all(&temporary).unwrap();

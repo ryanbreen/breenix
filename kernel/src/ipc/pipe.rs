@@ -5,7 +5,9 @@
 //! read and write ends of a pipe.
 
 use super::user_ledger::{Refused, UserCharge, UserLedger};
-use crate::syscall::errno::{EAGAIN, EBUSY, ENFILE, ENOMEM, EPERM, EPIPE};
+use crate::ipc::sleep_mutex::SleepMutex;
+use crate::syscall::errno::{EAGAIN, EBUSY, EFAULT, ENFILE, ENOMEM, EPERM, EPIPE};
+use crate::syscall::userptr::write_user_prefix;
 use crate::task::waitqueue::WaitQueue;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -166,6 +168,9 @@ pub struct PipeBuffer {
     read_waiters: Vec<u64>,
     /// Data writers, distinct from FIFO open waiters and legacy pipe readers.
     pub write_waiters: Arc<WaitQueue>,
+    /// Held by the one reader that copies bytes out, from its `peek` to its
+    /// `consume`. The copy can wait for a page, so this is not the buffer's lock.
+    pub(crate) reading: Arc<SleepMutex<()>>,
     /// Changes on the read side (data written, a writer gone) and on the
     /// write side (data read, a reader gone), for edge-triggered epoll.
     rx_changes: u64,
@@ -222,6 +227,7 @@ impl PipeBuffer {
             hangup: false,
             read_waiters: Vec::new(),
             write_waiters: Arc::try_new(WaitQueue::new()).map_err(|_| 12)?,
+            reading: Arc::try_new(SleepMutex::new(())).map_err(|_| 12)?,
             rx_changes: 0,
             tx_changes: 0,
         })
@@ -234,6 +240,15 @@ impl PipeBuffer {
     /// - Ok(0): EOF (no writers remaining)
     /// - Err(11): EAGAIN - would block (buffer empty but writers exist)
     pub fn read(&mut self, buf: &mut [u8]) -> Result<usize, i32> {
+        let read = self.peek(buf)?;
+        self.consume(read);
+        Ok(read)
+    }
+
+    /// `read` that leaves the bytes in the pipe. `consume` takes them out once
+    /// they are where they belong. A caller that lets go of the buffer's lock
+    /// between the two holds `reading`.
+    pub fn peek(&self, buf: &mut [u8]) -> Result<usize, i32> {
         if self.len == 0 {
             // Buffer is empty
             if self.writers == 0 {
@@ -246,21 +261,22 @@ impl PipeBuffer {
         }
 
         // Read up to buf.len() bytes
-        let to_read = buf.len().min(self.len);
-        let mut read = 0;
+        let read = buf.len().min(self.len);
+        // The bytes up to the end of the storage, and then those at its start.
+        let (front, back) = buf[..read].split_at_mut(read.min(self.buffer.len() - self.read_pos));
+        front.copy_from_slice(&self.buffer[self.read_pos..][..front.len()]);
+        back.copy_from_slice(&self.buffer[..back.len()]);
+        Ok(read)
+    }
 
-        while read < to_read {
-            buf[read] = self.buffer[self.read_pos];
-            self.read_pos = (self.read_pos + 1) % self.buffer.len();
-            read += 1;
-        }
-
-        self.len -= read;
-        self.tx_changes = self.tx_changes.wrapping_add(u64::from(read > 0));
-        if read > 0 {
+    /// Take out the first `count` of the bytes that `peek` found.
+    pub fn consume(&mut self, count: usize) {
+        self.read_pos = (self.read_pos + count) % self.buffer.len();
+        self.len -= count;
+        self.tx_changes = self.tx_changes.wrapping_add(u64::from(count > 0));
+        if count > 0 {
             self.write_waiters.notify_all();
         }
-        Ok(read)
     }
 
     /// Write to the pipe buffer
@@ -294,14 +310,11 @@ impl PipeBuffer {
         let available = self.buffer.len() - self.len;
 
         // Write up to available space
-        let to_write = buf.len().min(available);
-        let mut written = 0;
-
-        while written < to_write {
-            self.buffer[self.write_pos] = buf[written];
-            self.write_pos = (self.write_pos + 1) % self.buffer.len();
-            written += 1;
-        }
+        let written = buf.len().min(available);
+        let (front, back) = buf[..written].split_at(written.min(self.buffer.len() - self.write_pos));
+        self.buffer[self.write_pos..][..front.len()].copy_from_slice(front);
+        self.buffer[..back.len()].copy_from_slice(back);
+        self.write_pos = (self.write_pos + written) % self.buffer.len();
 
         self.len += written;
 
@@ -537,6 +550,45 @@ pub(crate) fn observe_pipe_writer(buffer: &ObservedPipe, tid: u64) -> PipeWriteO
         queued: buffer.write_waiters.contains_waiter(tid),
         occupancy: buffer.available(),
         capacity: buffer.capacity(),
+    }
+}
+
+/// What a pipe holds, up to `count` bytes, into the caller's memory at
+/// `address`, through `piece`. It waits for no data: EAGAIN when the pipe is
+/// empty, and 0 at the end of file. Bytes leave the pipe only once they have
+/// reached the caller, so a read that meets memory it cannot write reports what
+/// came before, or EFAULT, and loses nothing. Until then they are this reader's
+/// alone: another one waits, as its memory is to get only bytes that its count
+/// reports.
+pub(crate) fn read_to_user(
+    pipe: &spin::Mutex<PipeBuffer>,
+    piece: &mut [u8],
+    address: u64,
+    count: usize,
+) -> Result<usize, i32> {
+    let reading = pipe.lock().reading.clone();
+    let _reading = reading.enter().map_err(|error| error as i32)?;
+    let mut read = 0;
+    loop {
+        let want = (count - read).min(piece.len());
+        let peeked = pipe.lock().peek(&mut piece[..want]);
+        let found = match peeked {
+            Ok(found) => found,
+            Err(_) if read > 0 => return Ok(read),
+            Err(error) => return Err(error),
+        };
+        if found == 0 {
+            return Ok(read);
+        }
+        let copied = write_user_prefix(address + read as u64, piece.as_ptr(), found);
+        if copied == 0 {
+            return if read > 0 { Ok(read) } else { Err(EFAULT) };
+        }
+        pipe.lock().consume(copied);
+        read += copied;
+        if copied < found || found < piece.len() || read == count {
+            return Ok(read);
+        }
     }
 }
 

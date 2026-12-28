@@ -77,6 +77,7 @@ pub mod tlb_request;
 pub mod tlbi;
 pub(crate) mod user_frames;
 pub(crate) mod user_target;
+pub(crate) mod user_source;
 pub mod vma;
 pub mod vma_index;
 pub mod vmap;

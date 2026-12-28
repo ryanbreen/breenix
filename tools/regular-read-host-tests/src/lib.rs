@@ -51,7 +51,7 @@ fn a_window_stops_at_the_first_page_without_a_frame() {
     assert_eq!(bounding_pages(0x2000, 1), (0x2000, 0x2000));
 }
 
-use regular_read::{read, Direct, Failure, CHUNK};
+use regular_read::{read, read_whole, Direct, Failure, CHUNK};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
@@ -152,16 +152,16 @@ impl Caller {
     }
 
     /// `deliver` through the fault-handling user copy.
-    fn deliver(&mut self, at: usize, bytes: &[u8]) -> Result<(), ()> {
+    fn deliver(&mut self, at: usize, bytes: &[u8]) -> usize {
         for (i, byte) in bytes.iter().enumerate() {
             let page = (at + i) / 4096;
             if self.unmapped[page] {
-                return Err(());
+                return i;
             }
             self.resident[page] = true;
             self.bytes[at + i] = *byte;
         }
-        Ok(())
+        bytes.len()
     }
 }
 
@@ -193,8 +193,8 @@ fn a_page_the_direct_copy_cannot_write_goes_through_the_buffer_once() {
     assert_eq!(caller.directs, [(0, LEN), (3 * 4096, LEN - 3 * 4096), (4 * 4096, LEN - 4 * 4096)]);
     assert_eq!(caller.fills, [(position + 2 * 4096, 4096), (position + 3 * 4096, 4096)]);
 
-    // An unmapped page in the middle is EFAULT, with the bytes before it
-    // already delivered; the bytes past it keep their old value.
+    // An unmapped page in the middle ends the read with the bytes before it,
+    // which the count reports; the bytes past it keep their old value.
     let caller = RefCell::new(Caller::new(LEN, &[], &[5]));
     let result = read(
         position,
@@ -204,7 +204,7 @@ fn a_page_the_direct_copy_cannot_write_goes_through_the_buffer_once() {
         file(position + LEN as u64),
         |at, bytes| caller.borrow_mut().deliver(at, bytes),
     );
-    assert_eq!(result, Err(Failure::Fault));
+    assert_eq!(result, Ok(5 * 4096));
     let caller = caller.into_inner();
     assert!(caller.bytes[..5 * 4096].iter().enumerate().all(|(i, byte)| *byte == byte_at(position + i as u64)));
     assert!(caller.bytes[5 * 4096..].iter().all(|byte| *byte == 0xee));
@@ -225,7 +225,7 @@ fn large_read_needs_no_allocation_the_size_of_the_request() {
                 .enumerate()
                 .all(|(i, byte)| *byte == byte_at(position + (at + i) as u64)));
             delivered += bytes.len();
-            Ok(())
+            bytes.len()
         })
     });
     assert_eq!(result, Ok(SIZE));
@@ -245,7 +245,7 @@ fn short_read_eof_and_offsets() {
         backend(offset, buf)
     }, |at, bytes| {
         deliveries.push((at, bytes.len()));
-        Ok(())
+        bytes.len()
     });
     assert_eq!(result, Ok(9000));
     assert_eq!(fills, [(1000, 4096), (5096, 4096), (9192, 4096)]);
@@ -257,7 +257,7 @@ fn short_read_eof_and_offsets() {
     assert_eq!(read(0, 8192, 4096, staged(), |offset, buf: &mut [u8]| {
         calls += 1;
         backend(offset, buf)
-    }, |_, _| Ok(())), Ok(8192));
+    }, |_, bytes| bytes.len()), Ok(8192));
     assert_eq!(calls, 2);
 
     // At end of file the backend is still asked once and the copy is skipped,
@@ -266,23 +266,25 @@ fn short_read_eof_and_offsets() {
     assert_eq!(read(77, 0, 4096, staged(), |offset, buf: &mut [u8]| {
         asked.push((offset, buf.len()));
         Ok::<usize, i32>(0)
-    }, |_, _| Err(())), Ok(0));
+    }, |_, _| 0), Ok(0));
     assert_eq!(asked, [(77, 0)]);
 }
 
 #[test]
 fn faults_and_backend_errors() {
     let size = 1u64 << 20;
-    // An unwritable user buffer is EFAULT wherever it fails; the caller then
-    // leaves the file offset unchanged, as it did for a single copy.
-    for failing in [0usize, 4096] {
-        let result = read(0, 3 * 4096, 4096, staged(), file(size), |at, _| {
-            if at == failing { Err(()) } else { Ok(()) }
-        });
-        assert_eq!(result, Err(Failure::Fault));
+    // A user buffer that takes nothing is EFAULT. One that takes some bytes
+    // gets their count, also where the copy stops inside a piece: the file
+    // offset then follows what the caller has.
+    for (writable, expected) in [(0, Err(Failure::Fault)), (100, Ok(100)), (4096, Ok(4096)), (5000, Ok(5000))] {
+        let result = read(0, 3 * 4096, 4096, staged(), file(size), |at, bytes| bytes.len().min(writable - at));
+        assert_eq!(result, expected);
     }
     // A backend error before any byte moves is the call's error.
-    assert_eq!(read(0, 3 * 4096, 4096, staged(), |_, _| Err(5), |_, _| Ok(())), Err(Failure::Backend(5)));
+    assert_eq!(
+        read(0, 3 * 4096, 4096, staged(), |_, _| Err(5), |_, bytes| bytes.len()),
+        Err(Failure::Backend(5)),
+    );
     // After progress the bytes already delivered are the result; the error
     // is reported by the next read, at the offset where it occurs.
     let mut backend = file(size);
@@ -290,7 +292,7 @@ fn faults_and_backend_errors() {
     let result = read(0, 3 * 4096, 4096, staged(), |offset, buf: &mut [u8]| {
         calls += 1;
         if offset == 4096 { Err(5) } else { backend(offset, buf) }
-    }, |_, _| Ok(()));
+    }, |_, bytes| bytes.len());
     assert_eq!(result, Ok(4096));
     assert_eq!(calls, 2);
 }
@@ -302,8 +304,94 @@ fn no_buffer_is_enomem() {
         read(0, 1 << 20, 4096, staged(), |_, _| {
             called = true;
             Ok::<usize, i32>(0)
-        }, |_, _| Ok(()))
+        }, |_, bytes| bytes.len())
     });
     assert_eq!(result, Err(Failure::NoMemory));
     assert!(!called);
+    assert_eq!([Failure::NoMemory, Failure::Backend(5u64), Failure::Fault].map(Failure::errno), [12, 5, 14]);
+}
+
+/// Defect: a pread(2), readv(2), or preadv(2) that asks the file twice, between
+/// which another opener can replace all of it, or that asks for a kernel buffer
+/// of its size (#3044).
+#[test]
+fn a_whole_read_asks_the_file_once() {
+    use std::cell::RefCell;
+    const LEN: usize = 3 * CHUNK + 777;
+    let position = 333u64;
+    let run = |caller: &RefCell<Caller>, blocks: bool, most: usize, size: u64| {
+        let mut asked = 0;
+        let (result, largest) = with_heap_limit(CHUNK, || {
+            read_whole(
+                position,
+                LEN,
+                most,
+                |offset, at, len| blocks.then(|| Ok(caller.borrow_mut().direct(offset, at, len))),
+                |offset, pieces: &mut [Vec<u8>]| {
+                    asked += 1;
+                    let mut backend = file(size);
+                    let mut done = 0;
+                    for piece in pieces {
+                        done += backend(offset + done as u64, piece)?;
+                    }
+                    Ok::<usize, i32>(done)
+                },
+                |at, bytes| caller.borrow_mut().deliver(at, bytes),
+            )
+        });
+        assert!(largest <= CHUNK);
+        (result, asked)
+    };
+    let right = |bytes: &[u8]| bytes.iter().enumerate().all(|(i, byte)| *byte == byte_at(position + i as u64));
+    let end = position + LEN as u64;
+
+    // All of it straight into the caller's pages: one read, without `fill`.
+    let caller = RefCell::new(Caller::new(LEN, &[], &[]));
+    assert_eq!(run(&caller, true, usize::MAX, end), (Ok(LEN), 0));
+    assert!(right(&caller.borrow().bytes));
+    // A page is absent: the bytes before it are read again with the rest.
+    let caller = RefCell::new(Caller::new(LEN, &[20], &[]));
+    assert_eq!(run(&caller, true, usize::MAX, end), (Ok(LEN), 1));
+    assert_eq!(caller.borrow().directs.len(), 1);
+    assert!(right(&caller.borrow().bytes));
+    // Defect: the file has fewer bytes, cannot be read, or finds no memory by
+    // then, and the call reports less than what had reached the caller.
+    let direct = 20 * 4096;
+    for (heap, size) in [(CHUNK, Ok(position)), (CHUNK, Ok(position + direct as u64 - 1)), (CHUNK, Err(5)), (100, Ok(end)), (64, Ok(end))] {
+        let caller = RefCell::new(Caller::new(LEN, &[20], &[]));
+        let (result, _) = with_heap_limit(heap, || {
+            read_whole(
+                position,
+                LEN,
+                usize::MAX,
+                |offset, at, len| Some(Ok(caller.borrow_mut().direct(offset, at, len))),
+                |offset, pieces: &mut [Vec<u8>]| {
+                    let mut backend = file(size?);
+                    let mut done = 0;
+                    for piece in pieces {
+                        piece.fill(0xdd);
+                        done += backend(offset + done as u64, piece)?;
+                    }
+                    Ok::<usize, i32>(done)
+                },
+                |at, bytes| caller.borrow_mut().deliver(at, bytes),
+            )
+        });
+        let caller = caller.borrow();
+        assert_eq!(result, Ok(direct), "{heap} {size:?}");
+        assert!(right(&caller.bytes[..direct]));
+        assert!(caller.bytes[direct..].iter().all(|byte| *byte == 0xee));
+    }
+    // The file ends sooner, or the kernel holds no more.
+    for (most, size, expected) in [(usize::MAX, position + 70_000, 70_000), (CHUNK + 5, end, CHUNK + 5)] {
+        let caller = RefCell::new(Caller::new(LEN, &[], &[]));
+        assert_eq!(run(&caller, false, most, size), (Ok(expected), 1));
+        assert!(right(&caller.borrow().bytes[..expected]));
+        assert!(caller.borrow().bytes[expected..].iter().all(|byte| *byte == 0xee));
+    }
+    // Memory that cannot be written ends it, inside a piece also.
+    for (page, expected) in [(0, Err(Failure::Fault)), (17, Ok(17 * 4096))] {
+        let caller = RefCell::new(Caller::new(LEN, &[], &[page]));
+        assert_eq!(run(&caller, false, usize::MAX, end), (expected, 1));
+    }
 }

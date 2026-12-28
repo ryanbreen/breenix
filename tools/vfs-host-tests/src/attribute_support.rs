@@ -35,6 +35,7 @@ pub mod process {
     }
 }
 pub mod task {
+    pub mod park { include!("../../loop-host-tests/src/park.rs"); }
     pub mod thread {
         pub fn current_kill_pending() -> bool { false }
         include!("../../ext2-host-tests/src/kill_custody.rs");

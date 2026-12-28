@@ -398,10 +398,10 @@ fn pipe_creation_reserves_both_ends_before_returning_them() {
     let create = || crate::pipe::create_pipe(crate::pipe::PipeUser::KERNEL);
     // A user's first pipe also makes the row that their pipes are counted in.
     let _first = create().unwrap();
-    for budget in 0..3 {
+    for budget in 0..4 {
         assert!(matches!(with_budget(budget, create), Err(12)));
     }
-    let (read, write) = with_budget(3, create).unwrap();
+    let (read, write) = with_budget(4, create).unwrap();
     assert!(std::sync::Arc::ptr_eq(&read, &write));
 }
 
