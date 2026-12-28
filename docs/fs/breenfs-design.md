@@ -329,6 +329,11 @@ reaching zero becomes DEAD. The reaper takes one DEAD node per step, decrements 
 reaching zero become DEAD, extents PENDING), then makes it PENDING. Each commit is consistent mid-deletion, so
 deletion is O(1) to request and resumes after a crash. <!-- claim-lint:ok: Normative breenfs design requirement from docs/fs/breenfs-design.md section 2.6, not a measured result. -->
 
+A create, and the delete of the last snapshot, need a moment at which the volume is as it was last written out. When
+other programs have changed it again after each of three tries, the request holds their changes back until it is done,
+so it ends however busy they are. To them that is a slow write: no call is refused, only reads made meanwhile leave no
+access time. <!-- claim-lint:ok: tools/breenfs-host-tests/src/busy_snapshot.rs a_snapshot_request_ends_while_others_write. -->
+
 The snapshot wire interface uses `SNAPSHOT_CREATE`, `SNAPSHOT_DELETE` and `SNAPSHOT_STATUS` ioctls on a file in the target mount. Create requests name a root and set `READ_ONLY` for a snapshot or clear it for a writable clone; delete names the root to remove. Status reports the mounted root ID and flags, root count and remaining DEAD nodes. Mount data `root=NAME` selects a named root; absent mount data selects the default root. The `breenfs snapshot` command exposes create, clone, delete, status and wait; wait polls until no DEAD nodes remain.
 
 A running writer can serve one writable clone beside its booted root and the default tree, for a paired deploy (docs/metal/paired-generations.md 3). `mount("root-volume", dir, "breenfs", 0, "root=NAME")` by root attaches the named root as the writer's staging tree, whose in-memory inode numbers carry the tag `1 << 62`, and binds it over `dir`; unmount commits it and detaches it, and an attached root cannot be renamed or deleted. The attachment has no on-disk record. `ROOT_EPOCH` reads a count of the changes the booted tree admitted since the mount; `ROOT_FREEZE` makes each later booted-tree change return `EROFS` and returns that count; `ROOT_THAW` clears the freeze. `ROOT_FREEZE` returns `EBUSY` while a booted-tree file has a writable shared mapping or unwritten mapped stores, and while it holds, a writable shared mapping of a booted-tree file, or `mprotect` adding write to one, returns `EBUSY` (ruling DEV-44). The epoch and the freeze are in memory only.
@@ -342,8 +347,10 @@ wakes. Once anyone else has used the disk since the last batch, a batch reads at
 starts 4 ms later, until a batch and its pause go by without them. A run that the device cannot read is read again block
 by block, to name the bad ones. The next commit records
 `last_scrub_generation` and `last_scrub_errors`; `breenfs-extract owners <block>` names affected files. Reads verify
-too: bad data returns EIO, and a bad node returns EIO and turns the mount read-only. v1 keeps one copy, so it detects
-without repairing; incompat bit `META_DUP` is reserved for duplicated metadata.
+too: bad data returns EIO, and a bad node returns EIO and turns the mount read-only. What other files have pending by
+then, stores through mappings included, is written out first, in one last checkpoint that leaves out optional cleanup;
+new changes get EROFS from the start. If that checkpoint needs the bad node itself, the pending changes are lost, as
+after any failed commit. v1 keeps one copy, so it detects without repairing; incompat bit `META_DUP` is reserved for duplicated metadata.
 
 ### 2.8 ENOSPC reservation
 
