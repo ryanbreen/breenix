@@ -2,7 +2,6 @@
 from pathlib import Path
 import os
 import subprocess
-import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -34,9 +33,8 @@ pub mod graphics {{
 '''
     fixture = (ROOT / 'tests/boot_ribbon_capture_test.rs').read_text()
     (path / 'src/lib.rs').write_text(modules + fixture)
-    priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
     subprocess.run(
-        priority + ['cargo', 'test', '--manifest-path', str(path / 'Cargo.toml'),
+        ['cargo', 'test', '--manifest-path', str(path / 'Cargo.toml'),
                     '--lib', '--', '--test-threads=1'],
         check=True,
         env=dict(os.environ, CARGO_BUILD_JOBS='4', RUSTFLAGS='-Dwarnings', OUT_DIR=tmp),

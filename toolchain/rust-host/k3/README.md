@@ -56,8 +56,8 @@ The build uses the pinned Rust toolchain's `ld.lld` and freshly selects the
 C-ABI libc build's `compiler_builtins` artifact from Cargo's output.
 
 ```sh
-taskpolicy -b userspace/programs/build.sh --arch x86_64 --cxx-runtime
-taskpolicy -b userspace/programs/build.sh --arch aarch64 --cxx-runtime
+nice -n 15 userspace/programs/build.sh --arch x86_64 --cxx-runtime
+nice -n 15 userspace/programs/build.sh --arch aarch64 --cxx-runtime
 python3 tests/cxx_runtime_probe_test.py
 ```
 

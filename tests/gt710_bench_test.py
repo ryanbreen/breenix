@@ -1,7 +1,6 @@
 """Compile the userspace baseline against the real ABI and a recording device."""
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -14,7 +13,7 @@ class Baseline(unittest.TestCase):
     def test_production_streams_and_completion_boundary(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp)
-            rustc = (['taskpolicy', '-b'] if sys.platform == 'darwin' else []) + ['rustc', '--edition=2021', '-Dwarnings']
+            rustc = ['rustc', '--edition=2021', '-Dwarnings']
             subprocess.run(rustc + ['--crate-name', 'gpu_abi', '--crate-type', 'rlib', '--cfg', 'feature="alloc"',
                                    str(ROOT / 'libs/gpu-abi/src/lib.rs'), '-o', str(out / 'libgpu_abi.rlib')], check=True)
             subprocess.run(rustc + ['--test', str(ROOT / 'tests/gt710_bench_test.rs'),

@@ -1,7 +1,6 @@
 """Native readback diagnostics retain split costs and the targeted case's rows."""
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -39,11 +38,10 @@ fn main() {
  assert!(r.drain(2).is_none());
 }
 '''.replace('TIMING', str(ROOT / 'kernel/src/gpu/gk208/timing.rs'))
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory(prefix='gt710-readback-wait-') as tmp:
             p = Path(tmp)
             (p / 'check.rs').write_text(source)
-            subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings', str(p / 'check.rs'), '-o', str(p / 'check')], check=True)
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings', str(p / 'check.rs'), '-o', str(p / 'check')], check=True)
             subprocess.run([str(p / 'check')], check=True)
 
 

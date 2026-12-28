@@ -1,7 +1,6 @@
 """W16 production epoch/receipt cost model with host clock and I/O boundaries."""
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -149,8 +148,6 @@ fn run(mode: u32) -> Result<u64, String> {
             (path / 'check.rs').write_text(fixture)
             command = ['rustc', '--edition=2021', '--test', '-Dwarnings',
                        str(path / 'check.rs'), '-o', str(path / 'check')]
-            if sys.platform == 'darwin':
-                command = ['taskpolicy', '-b', *command]
             subprocess.run(command, check=True)
             subprocess.run([str(path / 'check'), '--test-threads=1', '--nocapture'], check=True)
 

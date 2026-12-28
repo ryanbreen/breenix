@@ -1,7 +1,6 @@
 """Run the kernel's tree-only capture body against counting host stubs."""
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -51,8 +50,7 @@ fn pixels_out(){PIXELS.fetch_add(1,Ordering::SeqCst);}
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
             (path / 'test.rs').write_text(harness)
-            subprocess.run((['taskpolicy', '-b'] if sys.platform == 'darwin' else []) +
-                           ['rustc', '--edition=2021', '--test', str(path / 'test.rs'), '-o', str(path / 'test')], check=True)
+            subprocess.run(['rustc', '--edition=2021', '--test', str(path / 'test.rs'), '-o', str(path / 'test')], check=True)
             subprocess.run([str(path / 'test')], check=True)
 
 if __name__ == '__main__':

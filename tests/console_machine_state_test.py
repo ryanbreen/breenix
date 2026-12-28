@@ -57,7 +57,7 @@ fn main() {
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
             (path / 'check.rs').write_text(harness + function + main)
-            subprocess.run(['taskpolicy', '-b', 'rustc', '--edition=2021', '-Dwarnings',
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings',
                             str(path / 'check.rs'), '-o', str(path / 'check')], check=True)
             subprocess.run([str(path / 'check')], check=True)
 

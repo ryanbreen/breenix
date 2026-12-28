@@ -1,7 +1,6 @@
 """Run the CRC endpoint and proc access boundaries with modeled GPU readback."""
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 from screen_evidence_test import function
@@ -110,8 +109,7 @@ pub fn set_summary(){*DISPLAY_CRC_SUMMARY.lock()=Some("last checkpoint\n".into()
         with tempfile.TemporaryDirectory(prefix='crc-endpoint-') as directory:
             path = Path(directory)
             (path / 'test.rs').write_text(code)
-            priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
-            subprocess.run(priority + ['rustc', '--edition=2021', '--test', '-Dwarnings',
+            subprocess.run(['rustc', '--edition=2021', '--test', '-Dwarnings',
                                       str(path / 'test.rs'), '-o', str(path / 'test')], check=True)
             subprocess.run([str(path / 'test')], check=True)
 

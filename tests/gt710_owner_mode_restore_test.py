@@ -1,7 +1,6 @@
 """Restore a parent's selected mode independently of its retained frame extent."""
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 from gt710_display_restore_test import ROOT, fixture_source
@@ -33,14 +32,13 @@ class OwnerModeRestore(unittest.TestCase):
  assert!(events().contains(&("flip",11)));
 }
 '''
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory() as directory:
             p = Path(directory)
             (p / 'restore.rs').write_text(fixture)
-            subprocess.run(priority + ['rustc', '--edition=2021', '--crate-name', 'gpu_abi',
+            subprocess.run(['rustc', '--edition=2021', '--crate-name', 'gpu_abi',
                 '--crate-type', 'rlib', '-Dwarnings', str(ROOT / 'libs/gpu-abi/src/lib.rs'),
                 '-o', str(p / 'libgpu_abi.rlib')], check=True)
-            subprocess.run(priority + ['rustc', '--edition=2021', '--test', '-Dwarnings',
+            subprocess.run(['rustc', '--edition=2021', '--test', '-Dwarnings',
                 '--extern', f'gpu_abi={p / "libgpu_abi.rlib"}', str(p / 'restore.rs'),
                 '-o', str(p / 'restore')], check=True)
             subprocess.run([str(p / 'restore'), '--exact', 'parent_mode_and_saved_frame_are_independent',

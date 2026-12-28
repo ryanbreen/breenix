@@ -44,7 +44,7 @@ class PanelLayout(unittest.TestCase):
         code+='}'
         with tempfile.TemporaryDirectory() as tmp:
             src=Path(tmp)/'check.rs';exe=Path(tmp)/'check';src.write_text(code)
-            subprocess.run(['taskpolicy','-b','rustc','--edition=2021','-Dwarnings',str(src),'-o',str(exe)],check=True,capture_output=True,text=True)
+            subprocess.run(['rustc','--edition=2021','-Dwarnings',str(src),'-o',str(exe)],check=True,capture_output=True,text=True)
             lines=iter(subprocess.check_output([str(exe)],text=True).splitlines())
         def contains(outer,inner):
             x,y,w,h=outer;a,b,c,d=inner

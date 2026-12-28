@@ -2,7 +2,6 @@
 from pathlib import Path
 import os
 import subprocess
-import sys
 import tempfile
 import unittest
 from gt710_gr_live_unwind_test import item
@@ -14,7 +13,7 @@ def execute(source):
     with tempfile.TemporaryDirectory(prefix='delivery-diagnostic-') as directory:
         path = Path(directory)
         (path / 'check.rs').write_text(source)
-        command = (['taskpolicy', '-b'] if sys.platform == 'darwin' else []) + ['rustc', '--edition=2021', '-Dwarnings']
+        command = ['rustc', '--edition=2021', '-Dwarnings']
         subprocess.run(command + ['--crate-name', 'input_abi', '--crate-type', 'rlib', str(ROOT / 'libs/input-abi/src/lib.rs'), '--out-dir', str(path)], check=True)
         built = subprocess.run(command + ['--extern', f'input_abi={path / "libinput_abi.rlib"}', str(path / 'check.rs'), '-o', str(path / 'check')], capture_output=True, text=True,
                                env=dict(os.environ, CARGO_BUILD_JOBS='4'))

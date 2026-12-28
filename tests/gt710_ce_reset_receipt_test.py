@@ -36,8 +36,7 @@ METHOD
         with tempfile.TemporaryDirectory() as directory:
             out = Path(directory)
             (out / 'reset.rs').write_text(harness)
-            priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
-            subprocess.run(priority + ['rustc', '--edition=2021', '--test', '-Dwarnings', str(out / 'reset.rs'), '-o', str(out / 'reset')], check=True)
+            subprocess.run(['rustc', '--edition=2021', '--test', '-Dwarnings', str(out / 'reset.rs'), '-o', str(out / 'reset')], check=True)
             subprocess.run([str(out / 'reset')], check=True)
 
 if __name__ == '__main__':

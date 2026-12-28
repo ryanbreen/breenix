@@ -104,8 +104,7 @@ fn main() {for enabled in [false,true] {for fault in [0,1,2,4] {run(enabled,faul
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
             (path / 'start.rs').write_text(harness)
-            priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
-            subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings', str(path / 'start.rs'),
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings', str(path / 'start.rs'),
                             '-o', str(path / 'start')], check=True, cwd=ROOT)
             subprocess.run([str(path / 'start')], check=True)
 

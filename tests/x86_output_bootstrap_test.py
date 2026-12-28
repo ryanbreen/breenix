@@ -48,11 +48,10 @@ fn main() {
     assert_eq!(KERNEL_OUTPUT_UNATTRIBUTED.current.load(Ordering::Relaxed), 7);
 }
 '''.replace('// COUNT', count)
-        prefix = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
             (path / 'bootstrap.rs').write_text(harness)
-            subprocess.run(prefix + ['rustc', '--edition=2021', '-Dwarnings',
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings',
                            str(path / 'bootstrap.rs'), '-o', str(path / 'bootstrap')], check=True)
             subprocess.run([str(path / 'bootstrap')], check=True)
 

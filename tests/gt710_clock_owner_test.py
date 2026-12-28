@@ -1,7 +1,6 @@
 """Clock ownership survives errors without holding the session spin lock."""
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 from gt710_gr_live_unwind_test import item
@@ -42,11 +41,10 @@ mod gk208 {
 fn main(){gk208::ce::exercise();}
 '''.replace('// METHOD', method.replace('SESSION.lock()', 'Owner.lock()'))
         harness = harness.replace('pub struct ConsoleSurface;', '#[derive(Clone,Copy)] pub struct ConsoleSurface;')
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp)
             (p/'owner.rs').write_text(harness)
-            subprocess.run(priority+['rustc','--edition=2021','-Dwarnings',str(p/'owner.rs'),'-o',str(p/'owner')],check=True)
+            subprocess.run(['rustc','--edition=2021','-Dwarnings',str(p/'owner.rs'),'-o',str(p/'owner')],check=True)
             subprocess.run([str(p/'owner')],check=True)
 
 if __name__ == '__main__':

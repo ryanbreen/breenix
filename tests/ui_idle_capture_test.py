@@ -22,7 +22,7 @@ def run_rust(source):
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         (root / 'check.rs').write_text(source)
-        build = subprocess.run(['taskpolicy', '-b', 'rustc', '--edition=2021', '-Dwarnings',
+        build = subprocess.run(['rustc', '--edition=2021', '-Dwarnings',
                                 str(root / 'check.rs'), '-o', str(root / 'check')],
                                capture_output=True, text=True)
         if build.returncode:

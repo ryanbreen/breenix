@@ -195,8 +195,6 @@ fn generator_formats_replay_measurements() {
             (path / 'check.rs').write_text(harness)
             command = ['rustc', '--edition=2021', '--test', '--target', target,
                        '-Dwarnings', str(path / 'check.rs'), '-o', str(path / 'check')]
-            if platform.system() == 'Darwin':
-                command = ['taskpolicy', '-b', *command]
             subprocess.run(command, check=True)
             subprocess.run([str(path / 'check'), '--test-threads=1'], check=True)
 

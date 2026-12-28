@@ -36,7 +36,7 @@ class Thermal(unittest.TestCase):
     def test_sensor_setup_restores_only_fuse_access_and_reads_degrees(self):
         with tempfile.TemporaryDirectory() as directory:
             out = Path(directory)
-            rustc = (['taskpolicy', '-b'] if sys.platform == 'darwin' else []) + ['rustc', '--edition=2021', '-Dwarnings']
+            rustc = ['rustc', '--edition=2021', '-Dwarnings']
             subprocess.run(rustc + ['--test', str(ROOT / 'tests/gt710_c3a_test.rs'), '-o', str(out / 'thermal')], check=True)
             subprocess.run([str(out / 'thermal')], check=True)
 

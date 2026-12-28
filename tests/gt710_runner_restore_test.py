@@ -2,7 +2,6 @@
 from pathlib import Path
 import os
 import subprocess
-import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -83,11 +82,10 @@ fn snapshot_preflight()->Result<(),String>{ SNAPSHOT Ok(()) }
  }
 }
 '''
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory() as directory:
             p=Path(directory);(p/'runner.rs').write_text(fixture)
-            subprocess.run(priority+['rustc','--edition=2021','--crate-name','gpu_abi','--crate-type','rlib','-Dwarnings',str(ROOT/'libs/gpu-abi/src/lib.rs'),'-o',str(p/'libgpu_abi.rlib')],check=True)
-            subprocess.run(priority+['rustc','--edition=2021','--test','-Dwarnings','--extern',f'gpu_abi={p/"libgpu_abi.rlib"}',str(p/'runner.rs'),'-o',str(p/'runner')],check=True)
+            subprocess.run(['rustc','--edition=2021','--crate-name','gpu_abi','--crate-type','rlib','-Dwarnings',str(ROOT/'libs/gpu-abi/src/lib.rs'),'-o',str(p/'libgpu_abi.rlib')],check=True)
+            subprocess.run(['rustc','--edition=2021','--test','-Dwarnings','--extern',f'gpu_abi={p/"libgpu_abi.rlib"}',str(p/'runner.rs'),'-o',str(p/'runner')],check=True)
             subprocess.run([str(p/'runner'),'--exact','runner_can_observe_restoration_before_the_next_case','--nocapture','--test-threads=1'],check=True)
 
 

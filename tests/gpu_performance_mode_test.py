@@ -58,14 +58,13 @@ fn main() {
  assert_eq!(*gpu::SELECTED.lock().unwrap(), None);
 }
 '''.replace('// CONSTANTS', constants).replace('// SETUP', setup)
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory() as d:
             p = Path(d)
             (p / 'check.rs').write_text(code)
             lib = p / 'libgpu_abi.rlib'
-            subprocess.run(priority + ['rustc', '--edition=2021', '--crate-name', 'gpu_abi', '--crate-type', 'rlib',
+            subprocess.run(['rustc', '--edition=2021', '--crate-name', 'gpu_abi', '--crate-type', 'rlib',
                             str(ROOT / 'libs/gpu-abi/src/lib.rs'), '-o', str(lib)], check=True)
-            subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings', str(p / 'check.rs'),
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings', str(p / 'check.rs'),
                             '--extern', f'gpu_abi={lib}', '-o', str(p / 'check')], check=True)
             subprocess.run([str(p / 'check')], check=True)
 

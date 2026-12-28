@@ -135,11 +135,11 @@ absolute path and select `BREENIX_ARCH=aarch64` or `x86_64`:
 
 ```sh
 export CARGO_BUILD_JOBS=4
-taskpolicy -b "$BREENIX_CHECKOUT/userspace/programs/build.sh" --arch "$BREENIX_ARCH"
-taskpolicy -b "$BREENIX_CHECKOUT/scripts/create_ext2_disk.sh" --arch "$BREENIX_ARCH"
+nice -n 15 "$BREENIX_CHECKOUT/userspace/programs/build.sh" --arch "$BREENIX_ARCH"
+nice -n 15 "$BREENIX_CHECKOUT/scripts/create_ext2_disk.sh" --arch "$BREENIX_ARCH"
 ```
 
-On Linux omit `taskpolicy -b`. Copy `target/ext2-aarch64.img` (ARM64) or
+Copy `target/ext2-aarch64.img` (ARM64) or
 `target/ext2.img` (x86-64) from that checkout to a writable image of your own
 and set `BREENIX_IMAGE` to its absolute path. The image contains the base
 userspace and shell configuration; the launcher builds the matching kernel.

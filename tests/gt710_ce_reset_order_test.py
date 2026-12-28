@@ -30,7 +30,6 @@ fifo/gk104.c:gk104_chan_stop at Linux v6.8 e8f897f4afef0031fe618a8e94127a0934896
 """
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -100,8 +99,7 @@ fn main() {
 '''.replace('BLOCK', block).replace('WAIT', wait)
         with tempfile.TemporaryDirectory() as directory:
             path=Path(directory);(path/'reset.rs').write_text(harness)
-            priority=['taskpolicy','-b'] if sys.platform=='darwin' else []
-            subprocess.run(priority+['rustc','--edition=2021','-Dwarnings',str(path/'reset.rs'),'-o',str(path/'reset')],check=True,cwd=ROOT)
+            subprocess.run(['rustc','--edition=2021','-Dwarnings',str(path/'reset.rs'),'-o',str(path/'reset')],check=True,cwd=ROOT)
             subprocess.run([str(path/'reset')],check=True)
 
 if __name__=='__main__':unittest.main()

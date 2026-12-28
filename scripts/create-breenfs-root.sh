@@ -36,9 +36,7 @@ fi
 python3 "$ROOT/scripts/ext2-owners.py" --list "$IMAGE" > "$WORK/owners"
 python3 "$ROOT/scripts/ext2-owners.py" --restore-links "$IMAGE" "$WORK/tree"
 export CARGO_BUILD_JOBS=4
-BUILD=()
-if [ "$(uname -s)" = Darwin ]; then BUILD=(taskpolicy -b); fi
-"${BUILD[@]}" cargo build --manifest-path "$ROOT/tools/breenfs/Cargo.toml" --bin breenfs-mkfs --bin breenfs-check
+"$ROOT/scripts/build-background.sh" cargo build --manifest-path "$ROOT/tools/breenfs/Cargo.toml" --bin breenfs-mkfs --bin breenfs-check
 TARGET="${CARGO_TARGET_DIR:-$ROOT/tools/breenfs/target}"
 "$TARGET/debug/breenfs-mkfs" --size "$(wc -c < "$IMAGE" | tr -d ' ')" --populate "$WORK/tree" --owners "$WORK/owners" ${UUID:+--uuid "$UUID"} "$OUT"
 "$TARGET/debug/breenfs-check" "$OUT"

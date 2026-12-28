@@ -1,7 +1,6 @@
 """Run syscall 416's real dispatch arm, provider and first-enable seam on a host clock."""
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -103,11 +102,10 @@ fn maximum()->u64 {
         # Execute the x86 production selection on either host architecture.
         fixture = fixture.replace('target_arch = "x86_64"', 'all()')
         fixture = fixture.replace('target_arch = "aarch64"', 'any()')
-        prefix = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
             (path / 'span.rs').write_text(fixture)
-            subprocess.run(prefix + ['rustc', '--edition=2021', '--test', '-Dwarnings',
+            subprocess.run(['rustc', '--edition=2021', '--test', '-Dwarnings',
                            str(path / 'span.rs'), '-o', str(path / 'span')], check=True)
             subprocess.run([str(path / 'span')], check=True)
 

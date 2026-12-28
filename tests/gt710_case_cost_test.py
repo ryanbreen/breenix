@@ -31,11 +31,10 @@ let line=cost_report("text/cache-bound",&before,&after,Duration::from_secs(2)).u
 assert!(line.split_whitespace().any(|s|s=="submit_ns=reset"));
 assert!(!line.split_whitespace().any(|s|s=="submit_ns=0"));}
 '''.replace('ROOT', str(ROOT)).replace('REPORT', report)
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory(prefix='gt710-case-cost-') as tmp:
             p = Path(tmp)
             (p / 'cost.rs').write_text(code)
-            subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings', str(p / 'cost.rs'), '-o', str(p / 'cost')], check=True)
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings', str(p / 'cost.rs'), '-o', str(p / 'cost')], check=True)
             subprocess.run([str(p / 'cost')], check=True)
 
 

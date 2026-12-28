@@ -105,9 +105,8 @@ fn main(){
 }
 }
 '''.replace('// RESET',reset)
-        priority=['taskpolicy','-b'] if sys.platform=='darwin' else []
         with tempfile.TemporaryDirectory() as tmp:
             p=Path(tmp);(p/'reset.rs').write_text(source)
-            subprocess.run(priority+['rustc','--edition=2021','-Dwarnings',str(p/'reset.rs'),'-o',str(p/'reset')],check=True)
+            subprocess.run(['rustc','--edition=2021','-Dwarnings',str(p/'reset.rs'),'-o',str(p/'reset')],check=True)
             subprocess.run([str(p/'reset')],check=True)
 if __name__=='__main__':unittest.main()

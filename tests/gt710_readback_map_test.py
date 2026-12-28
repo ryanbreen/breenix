@@ -1,14 +1,12 @@
 """Exercise transfer mapping with the real resource owner, allocator and VM."""
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 
 from gt710_gr_live_unwind_test import item
 
 ROOT = Path(__file__).resolve().parents[1]
-PRIORITY = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
 
 
 class ReadbackMap(unittest.TestCase):
@@ -143,7 +141,7 @@ fn address(plan:gk208::copy::Plan)->u64 {
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
             (path / 'test.rs').write_text(source)
-            subprocess.run(PRIORITY + ['rustc', '--edition=2021', '--test', '-Dwarnings',
+            subprocess.run(['rustc', '--edition=2021', '--test', '-Dwarnings',
                 str(path / 'test.rs'), '-o', str(path / 'test')], check=True)
             return subprocess.run([str(path / 'test'), '--nocapture'], text=True, capture_output=True)
 

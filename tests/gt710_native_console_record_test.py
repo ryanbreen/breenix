@@ -61,10 +61,9 @@ fn main(){
  assert_eq!(a.binding_known,0);
 }
 '''.replace("// DESCRIBE",function)
-        priority=["taskpolicy","-b"] if sys.platform=="darwin" else []
         with tempfile.TemporaryDirectory() as tmp:
             p=Path(tmp);(p/"console.rs").write_text(fixture)
-            subprocess.run(priority+["rustc","--edition=2021","--crate-name","gpu_abi","--crate-type","rlib",str(ROOT/"libs/gpu-abi/src/lib.rs"),"-o",str(p/"libgpu_abi.rlib")],check=True)
-            subprocess.run(priority+["rustc","--edition=2021","-Dwarnings","--extern",f"gpu_abi={p / 'libgpu_abi.rlib'}",str(p/"console.rs"),"-o",str(p/"console")],check=True)
+            subprocess.run(["rustc","--edition=2021","--crate-name","gpu_abi","--crate-type","rlib",str(ROOT/"libs/gpu-abi/src/lib.rs"),"-o",str(p/"libgpu_abi.rlib")],check=True)
+            subprocess.run(["rustc","--edition=2021","-Dwarnings","--extern",f"gpu_abi={p / 'libgpu_abi.rlib'}",str(p/"console.rs"),"-o",str(p/"console")],check=True)
             subprocess.run([str(p/"console")],check=True)
 if __name__=="__main__":unittest.main()

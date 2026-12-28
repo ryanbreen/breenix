@@ -430,8 +430,8 @@ case "$MODE" in
     suite) echo "==> Mode: suite $SUITE" ;;
     *) echo "==> Mode: $MODE" ;;
 esac
-# Background only build subprocesses. A lane may itself be backgrounded; the
-# QEMU launcher restores boot policy independently, immediately before exec.
+# Only build subprocesses run at nice 15. The QEMU launcher sets the boot's
+# priority itself, immediately before exec.
 run_build() {
     if [ "$(uname)" = Darwin ]; then
         "$ROOT/scripts/build-background.sh" "$@"

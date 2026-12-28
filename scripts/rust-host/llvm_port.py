@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from cxx_runtime import (ARCHES, BACKGROUND, CLANGXX, LLVM_BIN, POSIX_FLAG,
+from cxx_runtime import (ARCHES, CLANGXX, LLVM_BIN, NICE, POSIX_FLAG,
                          default_llvm, digest, output, run_stage, verify_llvm)
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -98,7 +98,7 @@ def compile_llvm(arch, run, llvm, pin, targets):
     archives, objects = compile_targets(directory)
     expected = json.loads((RECORDS / f'{arch}.json').read_text())
     allowlist = expected.get('build', {}).get('allowlist', {})
-    command = (*BACKGROUND, 'cmake', '--build', str(directory), '--parallel', '4',
+    command = (*NICE, 'cmake', '--build', str(directory), '--parallel', '4',
                '--target', *archives, *objects)
     record['pinned_llvm_status'] = {'before': pinned_status(llvm)}
     try:
@@ -205,7 +205,7 @@ def main():
               '-DLLVM_ENABLE_ZLIB=OFF', '-DLLVM_ENABLE_ZSTD=OFF',
               '-DLLVM_ENABLE_LIBXML2=OFF', '-DLLVM_ENABLE_TERMINFO=OFF',
               f'-DLLVM_TARGETS_TO_BUILD={targets}')
-    configure_host = (*BACKGROUND, 'cmake', '-G', 'Ninja', '-S', str(llvm / 'llvm'),
+    configure_host = (*NICE, 'cmake', '-G', 'Ninja', '-S', str(llvm / 'llvm'),
                       '-B', str(native), '-DCMAKE_BUILD_TYPE=Release', *common)
     record = {'arch': args.arch, 'llvm_project': pin, 'targets': targets,
               'clang++': {'path': CLANGXX, 'version': output(CLANGXX, '--version').splitlines()[0]},
@@ -239,7 +239,7 @@ def main():
         native = prior / 'native'
     else:
         stage('host_configure', configure_host, allowlist=flat)
-        stage('host_build', (*BACKGROUND, 'cmake', '--build', str(native), '--parallel', '4',
+        stage('host_build', (*NICE, 'cmake', '--build', str(native), '--parallel', '4',
                              '--target', 'llvm-tblgen', 'llvm-config'), timeout=1800, allowlist=allowed['host-toolchain archive'])
     runtime = Path(os.environ.get('BREENIX_CXX_RUNTIME_BUILDS', ROOT / 'build/cxx-runtime'))
     headers = (runtime / args.arch / 'build/include/c++/v1').resolve()
@@ -255,7 +255,7 @@ def main():
     record['support_patch'] = {'sha256': digest(SUPPORT_PATCH), 'text': SUPPORT_PATCH.read_text(),
                                'target_macro': PLATFORM_MACRO, 'locality_limitation': LOCALITY_LIMITATION}
     build_dir = run / 'build'
-    command = (*BACKGROUND, 'cmake', '-G', 'Ninja', '-S', str(source / 'llvm'), '-B', str(build_dir),
+    command = (*NICE, 'cmake', '-G', 'Ninja', '-S', str(source / 'llvm'), '-B', str(build_dir),
                '-DCMAKE_SYSTEM_NAME=Breenix', f'-DCMAKE_MODULE_PATH={ROOT / "toolchain/cmake"}',
                f'-DCMAKE_SYSTEM_PROCESSOR={args.arch}', '-DCMAKE_BUILD_TYPE=Release',
                '-DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY', '-DCMAKE_C_COMPILER=/usr/bin/clang',

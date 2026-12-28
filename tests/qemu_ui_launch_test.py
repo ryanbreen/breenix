@@ -146,7 +146,7 @@ class LauncherTest(unittest.TestCase):
         cls.probe = Path(cls.tmp.name) / "qemu-system-probe"
         source = Path(cls.tmp.name) / "probe.c"
         source.write_text(PROBE)
-        subprocess.run(["taskpolicy", "-b", "cc", "-Wall", "-Werror", "-o", str(cls.probe), str(source)], check=True)
+        subprocess.run(["cc", "-Wall", "-Werror", "-o", str(cls.probe), str(source)], check=True)
         cls.launcher = helper()
 
     @classmethod
@@ -197,7 +197,7 @@ int main(void) {
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
             (path / "clock.c").write_text(source.replace("CLOCK_SOURCE", str(ROOT / "scripts/qemu-ui-threads.c")))
-            subprocess.run(["taskpolicy", "-b", "cc", "-Wall", "-Werror", str(path / "clock.c"),
+            subprocess.run(["cc", "-Wall", "-Werror", str(path / "clock.c"),
                             "-o", str(path / "clock")], check=True)
             for enabled, expected in (("1", "0 20 200"), ("0", "180 20 200")):
                 result = subprocess.run([str(path / "clock")], check=True, capture_output=True, text=True,

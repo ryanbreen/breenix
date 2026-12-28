@@ -21,7 +21,6 @@ import fcntl
 import json
 import os
 import re
-import shutil
 import signal
 import subprocess
 import sys
@@ -78,11 +77,8 @@ def write_json_atomic(path: Path, value: object) -> None:
 
 
 def command_prefix() -> list[str]:
-    """Every command runs at low priority: nice 15 and, on macOS, background QoS."""
-    prefix = ["nice", "-n", "15"]
-    if shutil.which("taskpolicy"):
-        prefix += ["taskpolicy", "-b"]
-    return prefix
+    """Every command runs at nice 15."""
+    return ["nice", "-n", "15"]
 
 
 def command_env() -> dict[str, str]:

@@ -440,7 +440,7 @@ mke2fs -q -t ext2 -b 4096 -F -d disk-root target/ext2-aarch64.img 16M
         self.assertEqual(sha256(compiler), k5["mac_rustc_sha256"])
         corpus = records / "corpus"
         require_paths(self, ARM_E6_CAPTURE / "sysroot/lib/rustlib/aarch64-breenix/lib")
-        timed = ["/usr/sbin/taskpolicy", "-b", "/usr/bin/time", "-l", compiler]
+        timed = ["/usr/bin/time", "-l", compiler]
         compile_args = [
             "--edition=2021",
             "--sysroot", ARM_E6_CAPTURE / "sysroot", "-Dwarnings", "--emit=obj",

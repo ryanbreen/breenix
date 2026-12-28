@@ -6,7 +6,6 @@ The raster and monotonic clock are deterministic; no GPU or boot is involved.
 import os
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -60,8 +59,6 @@ class ReceiptTiming(unittest.TestCase):
             (path / 'check.rs').write_text(fixture)
             command = ['rustc', '--edition=2021', '--test', '-Dwarnings',
                        str(path / 'check.rs'), '-o', str(path / 'check')]
-            if sys.platform == 'darwin':
-                command = ['taskpolicy', '-b', *command]
             build = subprocess.run(command, capture_output=True, text=True)
             self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
             run = subprocess.run([str(path / 'check')], capture_output=True, text=True, timeout=30)

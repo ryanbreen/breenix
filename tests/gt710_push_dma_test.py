@@ -1,7 +1,6 @@
 """Execute the native publisher with fragmented coherent command pages."""
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 from gt710_gr_live_unwind_test import item
@@ -65,11 +64,10 @@ fn main(){
  assert_eq!(UC.with(Cell::get),2,"terminal transport stays in VRAM");assert_eq!(FLUSH.with(Cell::get),1);
 }
 '''.replace('// PUBLISH', publisher).replace('// WRITE', write)
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory() as d:
             p = Path(d)
             (p / 'check.rs').write_text(source)
-            subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings', str(p / 'check.rs'), '-o', str(p / 'check')], check=True)
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings', str(p / 'check.rs'), '-o', str(p / 'check')], check=True)
             subprocess.run([str(p / 'check')], check=True)
         constructor = item(channel, '        fn new_channel(')
         self.assertIn('COMMAND_PAGES', constructor)

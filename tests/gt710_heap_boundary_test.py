@@ -1,6 +1,6 @@
 """Heap evidence covers each actual GPU case boundary in the final G12 upload."""
 from pathlib import Path
-import subprocess,sys,tempfile,unittest
+import subprocess,tempfile,unittest
 from gt710_gr_live_unwind_test import item
 ROOT=Path(__file__).resolve().parents[1]
 class Boundaries(unittest.TestCase):
@@ -86,10 +86,9 @@ mod heap{SOURCE
 }
 }
 '''.replace('SOURCE',source)
-        priority=['taskpolicy','-b'] if sys.platform=='darwin' else []
         with tempfile.TemporaryDirectory() as tmp:
             p=Path(tmp);(p/'heap.rs').write_text(code)
-            subprocess.run(priority+['rustc','--edition=2021','--crate-name','gpu_abi','--cfg','feature="alloc"','--crate-type','rlib',str(ROOT/'libs/gpu-abi/src/lib.rs'),'-o',str(p/'libgpu_abi.rlib')],check=True)
-            subprocess.run(priority+['rustc','--edition=2021','--test','-Dwarnings','--extern',f'gpu_abi={p/"libgpu_abi.rlib"}',str(p/'heap.rs'),'-o',str(p/'heap')],check=True)
+            subprocess.run(['rustc','--edition=2021','--crate-name','gpu_abi','--cfg','feature="alloc"','--crate-type','rlib',str(ROOT/'libs/gpu-abi/src/lib.rs'),'-o',str(p/'libgpu_abi.rlib')],check=True)
+            subprocess.run(['rustc','--edition=2021','--test','-Dwarnings','--extern',f'gpu_abi={p/"libgpu_abi.rlib"}',str(p/'heap.rs'),'-o',str(p/'heap')],check=True)
             subprocess.run([str(p/'heap'),'--nocapture'],check=True)
 if __name__=='__main__':unittest.main()

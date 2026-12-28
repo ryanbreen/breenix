@@ -1,7 +1,6 @@
 """Run orphan cache retirement before deferred disk reclamation, with bounded work."""
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -13,8 +12,6 @@ def run(source):
         path = Path(directory)
         (path / 'check.rs').write_text(source.replace('@ROOT@', str(ROOT)))
         command = ['rustc', '--edition=2021', '-Dwarnings', str(path / 'check.rs'), '-o', str(path / 'check')]
-        if sys.platform == 'darwin':
-            command = ['taskpolicy', '-b', *command]
         build = subprocess.run(command, capture_output=True, text=True)
         if build.returncode:
             raise AssertionError(build.stderr)

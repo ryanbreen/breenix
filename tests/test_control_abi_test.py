@@ -2,7 +2,6 @@
 from pathlib import Path
 import re
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -45,8 +44,7 @@ fn main() {{
             rust = path / "probes.rs"
             rust.write_text(fixture)
             binary = path / "probes"
-            prefix = ["taskpolicy", "-b"] if sys.platform == "darwin" else []
-            subprocess.run([*prefix, "rustc", "--edition=2021", "-Dwarnings", str(rust),
+            subprocess.run(["rustc", "--edition=2021", "-Dwarnings", str(rust),
                             "-o", str(binary)], check=True)
             result = subprocess.run([str(binary)], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)

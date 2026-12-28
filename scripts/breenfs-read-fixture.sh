@@ -12,9 +12,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 # release build here per code state cost the host test minutes.
 if [ -z "${BREENFS_MKFS:-}" ] || [ -z "${BREENFS_EXTRACT:-}" ]; then
     export CARGO_BUILD_JOBS=4
-    BUILD=()
-    if [ "$(uname -s)" = Darwin ]; then BUILD=(taskpolicy -b); fi
-    "${BUILD[@]}" cargo build --release --manifest-path "$ROOT/tools/breenfs/Cargo.toml" \
+    "$ROOT/scripts/build-background.sh" cargo build --release --manifest-path "$ROOT/tools/breenfs/Cargo.toml" \
         --bin breenfs-mkfs --bin breenfs-extract
     TARGET="${CARGO_TARGET_DIR:-$ROOT/tools/breenfs/target}"
     BREENFS_MKFS="$TARGET/release/breenfs-mkfs"

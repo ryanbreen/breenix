@@ -1,7 +1,6 @@
 """Check that bwm validation measurements survive redirected stdout."""
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -22,7 +21,7 @@ class CheckEvidence(unittest.TestCase):
             measure = measure.replace('"/dev/screen-evidence"', f'"{evidence}"')
             program = 'mod chrome { ' + measure + ' }\nfn main() { assert_eq!(chrome::measure_check(|| 42), 42); }'
             (temp / 'check.rs').write_text(program)
-            compiler = (['taskpolicy', '-b'] if sys.platform == 'darwin' else []) + ['rustc', '--edition=2021']
+            compiler = ['rustc', '--edition=2021']
             subprocess.run(compiler + [str(temp / 'check.rs'), '-o', str(temp / 'check')], check=True)
             with (temp / 'stdout').open('w') as output:
                 subprocess.run([str(temp / 'check')], stdout=output, check=True)
@@ -40,7 +39,7 @@ class CheckEvidence(unittest.TestCase):
             record = record.replace('"/dev/screen-evidence"', f'"{evidence}"')
             fixture = 'struct Children; impl Children { fn acknowledge(&mut self, _: &(), _: &()) -> Vec<u32> { vec![42] } } let mut children = Children; let listed = (); let frame = ();'
             (temp / 'check.rs').write_text('mod launch { ' + record + ' pub(super) fn check() { ' + fixture + acknowledgment + ' } }\nfn main() { launch::check(); }')
-            compiler = (['taskpolicy', '-b'] if sys.platform == 'darwin' else []) + ['rustc', '--edition=2021', '-Dwarnings']
+            compiler = ['rustc', '--edition=2021', '-Dwarnings']
             subprocess.run(compiler + [str(temp / 'check.rs'), '-o', str(temp / 'check')], check=True)
             with (temp / 'stdout').open('w') as output:
                 subprocess.run([str(temp / 'check')], stdout=output, check=True)

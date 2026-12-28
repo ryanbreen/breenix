@@ -41,7 +41,7 @@ fn flushed_a_then_b_is_one_host_line() {
             path = Path(directory)
             (path / 'check.rs').write_text(harness)
             subprocess.run([
-                'taskpolicy', '-b', os.environ.get('RUSTC', 'rustc'),
+                os.environ.get('RUSTC', 'rustc'),
                 '--edition=2021', '--test', '-Dwarnings', str(path / 'check.rs'),
                 '-o', str(path / 'check'),
             ], check=True)

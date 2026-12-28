@@ -2,7 +2,7 @@
 """Boot ARM64 shell mode and check serial chvt switching with screen read-back.
 
 Build first, then run this script with --no-build. Without that option the
-launcher builds with background priority and four Cargo jobs. The launcher owns
+launcher builds at nice 15 with four Cargo jobs. The launcher owns
 its mac-boot lease, window, disposable disk, Vigil registration and VM cleanup.
 """
 import argparse

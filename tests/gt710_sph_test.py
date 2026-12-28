@@ -9,7 +9,6 @@ import json
 from pathlib import Path
 import re
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -181,8 +180,7 @@ fn main() {{
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
             (path / 'gradient.rs').write_text(harness)
-            priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
-            subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings',
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings',
                            str(path / 'gradient.rs'), '-o', str(path / 'gradient')], check=True)
             subprocess.run([str(path / 'gradient')], check=True)
 

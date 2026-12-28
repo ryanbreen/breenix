@@ -163,11 +163,10 @@ STARTUP
         fixture = fixture.replace('fn notify()', '#[allow(dead_code)] fn notify()')
         fixture = fixture.replace('fn wait_for<T>', '#[allow(dead_code)] fn wait_for<T>')
         fixture = fixture.replace('ENABLED', enabled).replace('STARTUP', startup).replace('// INSERT_CAPS', caps)
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
             (path / 'startup.rs').write_text(fixture)
-            subprocess.run(priority + ['rustc', '--edition=2021', '--test', '-Dwarnings',
+            subprocess.run(['rustc', '--edition=2021', '--test', '-Dwarnings',
                 str(path / 'startup.rs'), '-o', str(path / 'startup')], check=True)
             subprocess.run([str(path / 'startup'), '--test-threads=1'], check=True, timeout=15)
 

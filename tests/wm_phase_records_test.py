@@ -88,7 +88,7 @@ fn main() {
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
             (path / 'check.rs').write_text(source)
-            build = subprocess.run(['taskpolicy', '-b', 'rustc', '--edition=2021', '-Dwarnings',
+            build = subprocess.run(['rustc', '--edition=2021', '-Dwarnings',
                                     str(path / 'check.rs'), '-o', str(path / 'check')],
                                    capture_output=True, text=True)
             self.assertEqual(build.returncode, 0, build.stderr)

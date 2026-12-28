@@ -1,7 +1,6 @@
 """Reject a truncated or padded MODES count in BreenGL's geometry case."""
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 from gt710_gr_live_unwind_test import item
@@ -43,14 +42,13 @@ fn main(){
  assert!(!complete_catalogue(&m,false),"panel accepted a third mode");
 }
 '''.replace('CHECK', check.replace('libbreenix::gpu::abi::Modes', 'Modes'))
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
             (path / 'check.rs').write_text(code)
             lib = path / 'libgpu_abi.rlib'
-            subprocess.run(priority + ['rustc', '--edition=2021', '--crate-name', 'gpu_abi',
+            subprocess.run(['rustc', '--edition=2021', '--crate-name', 'gpu_abi',
                 '--crate-type', 'rlib', str(ROOT / 'libs/gpu-abi/src/lib.rs'), '-o', str(lib)], check=True)
-            subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings', str(path / 'check.rs'),
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings', str(path / 'check.rs'),
                 '--extern', f'gpu_abi={lib}', '-o', str(path / 'check')], check=True)
             subprocess.run([str(path / 'check')], check=True)
 

@@ -1,7 +1,6 @@
 """Exercise G33's composite clock publication and procfs pair parsing."""
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -17,8 +16,6 @@ class CompositeClock(unittest.TestCase):
             path.write_text(source)
             binary = Path(tmp) / 'check'
             command = ['rustc', '--edition=2021', '-Dwarnings', str(path), '-o', str(binary)]
-            if sys.platform == 'darwin':
-                command = ['taskpolicy', '-b', *command]
             build = subprocess.run(command, capture_output=True, text=True)
             self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
             run = subprocess.run([str(binary)], capture_output=True, text=True, timeout=30)

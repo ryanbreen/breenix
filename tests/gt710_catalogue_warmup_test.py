@@ -55,17 +55,16 @@ fn main() {
 '''.replace('// MASK', item(source, 'fn catalogue_mask(')).replace(
             '// RETURNED', item(source, '    fn warm_returned(').replace(
                 '#[cfg(target_arch = "x86_64")]', ''))
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory() as directory:
             directory = Path(directory)
             abi = directory / 'libgpu_abi.rlib'
-            subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings',
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings',
                 '--crate-type=lib', '--crate-name=gpu_abi', '--cfg', 'feature="alloc"',
                 str(ROOT / 'libs/gpu-abi/src/lib.rs'), '-o', str(abi)], check=True)
             path = directory / 'warm.rs'
             path.write_text(fixture)
             binary = directory / 'warm'
-            subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings',
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings',
                 '--extern', f'gpu_abi={abi}', str(path), '-o', str(binary)], check=True)
             subprocess.run([str(binary)], check=True)
 
@@ -93,12 +92,11 @@ fn main() {
 '''.replace('// WARMED', item(source, '    fn warmed(').replace(
             '#[cfg(target_arch = "x86_64")]', ''))
         # Exercise the native branch even when the test host is an ARM Mac.
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'probe.rs'
             path.write_text(fixture)
             binary = Path(directory) / 'probe'
-            subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings',
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings',
                 str(path), '-o', str(binary)], check=True)
             subprocess.run([str(binary)], check=True)
 

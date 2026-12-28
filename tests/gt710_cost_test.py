@@ -1,6 +1,6 @@
 """Native cost observations are opt-in, fixed-size cumulative call/ns pairs."""
 from pathlib import Path
-import subprocess,sys,tempfile,unittest
+import subprocess,tempfile,unittest
 ROOT=Path(__file__).resolve().parents[1]
 class Cost(unittest.TestCase):
  def test_disabled_default_and_exact_cumulative_phase_costs(self):
@@ -24,10 +24,9 @@ fn main(){{
  }}
 }}
 '''
-  priority=['taskpolicy','-b'] if sys.platform=='darwin' else []
   with tempfile.TemporaryDirectory() as tmp:
    p=Path(tmp);(p/'cost.rs').write_text(source)
-   subprocess.run(priority+['rustc','--edition=2021','--crate-name','gpu_abi','--cfg','feature="alloc"','--crate-type','rlib',str(ROOT/'libs/gpu-abi/src/lib.rs'),'-o',str(p/'libgpu_abi.rlib')],check=True)
-   subprocess.run(priority+['rustc','--edition=2021','-Dwarnings','--extern',f'gpu_abi={p/"libgpu_abi.rlib"}',str(p/'cost.rs'),'-o',str(p/'cost')],check=True)
+   subprocess.run(['rustc','--edition=2021','--crate-name','gpu_abi','--cfg','feature="alloc"','--crate-type','rlib',str(ROOT/'libs/gpu-abi/src/lib.rs'),'-o',str(p/'libgpu_abi.rlib')],check=True)
+   subprocess.run(['rustc','--edition=2021','-Dwarnings','--extern',f'gpu_abi={p/"libgpu_abi.rlib"}',str(p/'cost.rs'),'-o',str(p/'cost')],check=True)
    subprocess.run([str(p/'cost')],check=True)
 if __name__=='__main__':unittest.main()

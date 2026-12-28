@@ -1155,8 +1155,8 @@ def main():
     args = parser.parse_args()
     require_legacy(args.image)
     # The builds share the Mac with its user: run this script's whole process tree at
-    # background priority. The boot that follows it is a separate process and keeps its own.
-    if sys.platform == 'darwin' and os.environ.get('BREENIX_SDK_SUITE_BACKGROUND') != '1' and shutil.which('taskpolicy'):
+    # nice 15. The boot that follows it is a separate process and keeps its own.
+    if sys.platform == 'darwin' and os.environ.get('BREENIX_SDK_SUITE_BACKGROUND') != '1':
         os.environ['BREENIX_SDK_SUITE_BACKGROUND'] = '1'
         launcher = Path(__file__).with_name('build-background.sh')
         os.execv(str(launcher), [str(launcher), sys.executable, *sys.argv])

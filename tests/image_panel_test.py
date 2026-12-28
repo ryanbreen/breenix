@@ -3,7 +3,6 @@ from pathlib import Path
 import json
 import os
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -24,8 +23,7 @@ class ImagePanel(unittest.TestCase):
             env = dict(os.environ, CARGO_BUILD_JOBS='4', RUSTFLAGS='-Dwarnings',
                        BREENIX_PANEL_ROOT=str(ROOT),
                        CARGO_TARGET_DIR=str(ROOT / 'target/image-panel-host'))
-            priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
-            subprocess.run(priority + ['cargo', 'test', '--manifest-path', str(root / 'Cargo.toml'), '--lib'],
+            subprocess.run(['cargo', 'test', '--manifest-path', str(root / 'Cargo.toml'), '--lib'],
                            env=env, check=True)
 
 

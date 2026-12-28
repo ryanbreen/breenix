@@ -21,12 +21,11 @@ class CandidateTest(unittest.TestCase):
             (root / 'scripts/metal').mkdir(parents=True)
             (root / 'userspace/programs').mkdir(parents=True)
             (root / 'bin').mkdir()
-            for name in ('vm-persistent.sh', 'vm-artifacts.py', 'vm_slots.py', 'vm_site.py'):
+            for name in ('vm-persistent.sh', 'build-background.sh', 'vm-artifacts.py', 'vm_slots.py', 'vm_site.py'):
                 shutil.copy(ROOT / 'scripts' / name, root / 'scripts' / name)
             for name in ('metal_root.py', 'metal_probe.py', 'transfer_fixture.py'):
                 shutil.copy(ROOT / 'scripts/metal' / name, root / 'scripts/metal' / name)
             for name, body in {
-                'bin/taskpolicy': '#!/bin/sh\nshift\nexec "$@"\n',
                 'bin/cargo': '#!/bin/sh\nmkdir -p target/aarch64-breenix-kernel/release\nprintf %s "$BUILD_ID" > target/aarch64-breenix-kernel/release/kernel-aarch64\n',
                 'userspace/programs/build.sh': '#!/bin/sh\nexit 0\n',
                 'scripts/create_ext2_disk.sh': '#!/bin/sh\nmkdir -p target\ncp fixture.img target/ext2-aarch64.img\n',

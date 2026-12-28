@@ -134,7 +134,7 @@ fn main() {{
         with tempfile.TemporaryDirectory() as tmp:
             source, binary = Path(tmp) / 'probe.rs', Path(tmp) / 'probe'
             source.write_text(program)
-            subprocess.run(['taskpolicy', '-b', 'rustc', '--edition=2021', '-Dwarnings',
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings',
                             str(source), '-o', str(binary)], check=True, timeout=45)
             subprocess.run([str(binary)], check=True, timeout=5)
 

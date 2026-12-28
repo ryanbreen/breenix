@@ -1,7 +1,6 @@
 """Execute the production reserved-channel snapshot and VM alias preparation."""
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 from gt710_gr_live_unwind_test import item
@@ -83,11 +82,10 @@ fn session(id:u32)->Session {
  assert!(r.bind_terminal(&mut io,0x2000).is_err());
 }
 '''.replace('// ALIAS', bind).replace('// SNAPSHOT', snapshot)
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
             (path / 'channel.rs').write_text(source)
-            subprocess.run(priority + ['rustc', '--edition=2021', '--test', '-Dwarnings', str(path / 'channel.rs'), '-o', str(path / 'channel')], check=True)
+            subprocess.run(['rustc', '--edition=2021', '--test', '-Dwarnings', str(path / 'channel.rs'), '-o', str(path / 'channel')], check=True)
             subprocess.run([str(path / 'channel')], check=True)
 
 if __name__ == '__main__':

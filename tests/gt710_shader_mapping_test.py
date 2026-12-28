@@ -6,7 +6,6 @@ The test deliberately varies the program VA and backing order.
 """
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -65,8 +64,7 @@ MAPPING
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
             (path / 'mapping.rs').write_text(harness)
-            priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
-            subprocess.run(priority + ['rustc', '--edition=2021', '--test', '-Dwarnings',
+            subprocess.run(['rustc', '--edition=2021', '--test', '-Dwarnings',
                            str(path / 'mapping.rs'), '-o', str(path / 'mapping')], check=True)
             subprocess.run([str(path / 'mapping'), '--nocapture'], check=True)
 

@@ -4,9 +4,7 @@ set -euo pipefail
 [ "$#" -eq 3 ] || { echo "usage: $0 DATA_IMG NODE_IMG MANIFEST" >&2; exit 2; }
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 export CARGO_BUILD_JOBS=4
-BUILD=()
-if [ "$(uname -s)" = Darwin ]; then BUILD=(taskpolicy -b); fi
-"${BUILD[@]}" cargo build --release --manifest-path "$ROOT/tools/breenfs/Cargo.toml" \
+"$ROOT/scripts/build-background.sh" cargo build --release --manifest-path "$ROOT/tools/breenfs/Cargo.toml" \
     --bin breenfs-mkfs --bin breenfs-extract --bin breenfs-check
 TARGET="${CARGO_TARGET_DIR:-$ROOT/tools/breenfs/target}"
 WORK=$(mktemp -d)

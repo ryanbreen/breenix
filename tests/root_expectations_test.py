@@ -160,7 +160,7 @@ fn main() {{
 }}
 ''')
             binary = Path(tmp) / 'expectations'
-            subprocess.run(['taskpolicy', '-b', 'rustc', '--edition=2021', '-Dwarnings',
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings',
                             str(source), '-o', str(binary)], check=True)
             subprocess.run([str(binary), str(Path(tmp) / 'dir-blocks-count')], check=True)
 

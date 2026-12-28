@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from collections import Counter
 from pathlib import Path
 
-from x0_runtime import BACKGROUND, FIRST_ERROR, build, digest, output
+from x0_runtime import FIRST_ERROR, NICE, build, digest, output
 
 ROOT = Path(__file__).resolve().parents[2]
 ARCHES = ('x86_64', 'aarch64')
@@ -60,7 +60,7 @@ def configure_command(root, llvm, directory, arch, *, pic=False):
     flags = shlex.join(flags)
     triple = f'{arch}-unknown-none'
     relocation = ('-DCMAKE_POSITION_INDEPENDENT_CODE=ON',) if pic else ()
-    return (*BACKGROUND, 'cmake', '-G', 'Ninja', '-S', str(llvm / 'runtimes'), '-B', str(directory),
+    return (*NICE, 'cmake', '-G', 'Ninja', '-S', str(llvm / 'runtimes'), '-B', str(directory),
             '-DCMAKE_SYSTEM_NAME=Breenix', f'-DCMAKE_MODULE_PATH={root / "toolchain/cmake"}',
             f'-DCMAKE_SYSTEM_PROCESSOR={arch}',
             '-DCMAKE_BUILD_TYPE=Release', '-DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY',
@@ -125,7 +125,7 @@ def use_explicit_link_inputs(archive):
     if set(names) - {'pthread', 'rt'}:
         raise ValueError(f'{archive.name}: unexpected implicit link inputs: {names}')
     if names:
-        subprocess.run([*BACKGROUND, LLVM_BIN / 'llvm-objcopy', '--remove-section=.deplibs',
+        subprocess.run([*NICE, LLVM_BIN / 'llvm-objcopy', '--remove-section=.deplibs',
                         archive], check=True)
     return names
 
@@ -195,7 +195,7 @@ def main():
         header = directory / 'include/c++/v1' / LOCALE_HEADER
         header.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source / 'libcxx/include' / LOCALE_HEADER, header)
-        built = run_stage('build', (*BACKGROUND, 'cmake', '--build', str(directory), '--parallel', '4',
+        built = run_stage('build', (*NICE, 'cmake', '--build', str(directory), '--parallel', '4',
                                     '--target', 'cxx_static', 'cxxabi_static'), scratch, llvm,
                           timeout=1800, allowlist=expected['build']['warnings'])
         if built['exit_status'] == 0:

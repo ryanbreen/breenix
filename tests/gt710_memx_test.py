@@ -99,10 +99,9 @@ class Memx(unittest.TestCase):
         source=(ROOT/'tests/fixtures/gt710_ddr3_oracle.c').read_text()
         decl=source.split('struct nvbios_ramcfg {',1)[1].split('};',1)[0]
         names=re.findall(r'u32 (\w+);',decl)
-        priority=['taskpolicy','-b'] if sys.platform=='darwin' else []
         with tempfile.TemporaryDirectory() as tmp:
             exe=str(Path(tmp)/'oracle')
-            subprocess.run(priority+['cc','-std=c11','-Wall','-Werror',
+            subprocess.run(['cc','-std=c11','-Wall','-Werror',
                            str(ROOT/'tests/fixtures/gt710_ddr3_oracle.c'),'-o',exe],check=True)
             for dll_off in (False,True):
                 f=copy.deepcopy(CARD)

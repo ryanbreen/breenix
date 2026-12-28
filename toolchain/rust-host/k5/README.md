@@ -27,7 +27,7 @@ process with the K5 budget. Here `cache` is the run directory under
 ```sh
 export CARGO_BUILD_JOBS=4 CARGO_NET_OFFLINE=true
 git status --porcelain --ignore-submodules=none -- compiler src/llvm-project > "$cache/o5-before"
-taskpolicy -b nice -n 15 python3 x.py build --stage 1 compiler/rustc library/std \
+nice -n 15 python3 x.py build --stage 1 compiler/rustc library/std \
     --config "$cache/bootstrap.toml" --verbose
 ```
 

@@ -32,7 +32,7 @@ class SequenceTeardown(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
             (path / 'teardown.rs').write_text(harness)
-            subprocess.run(['taskpolicy', '-b', 'rustc', '--edition=2021', '-Dwarnings',
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings',
                             '--test', str(path / 'teardown.rs'), '-o', str(path / 'teardown')], check=True)
             subprocess.run([str(path / 'teardown'), '--test-threads=1'], check=True)
 

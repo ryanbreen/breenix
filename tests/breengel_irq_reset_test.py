@@ -81,8 +81,6 @@ fn reset_then_fresh_interval_and_failed_reset_control() {
             target = 'x86_64-apple-darwin' if sys.platform == 'darwin' else 'x86_64-unknown-linux-gnu'
             args = ['rustc', '--edition=2021', '--target', target, '--test', '-Dwarnings',
                     str(source), '-o', str(binary)]
-            if sys.platform == 'darwin':
-                args = ['taskpolicy', '-b', *args]
             build = subprocess.run(args, capture_output=True, text=True)
             self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
             run = subprocess.run([str(binary), '--nocapture'], capture_output=True, text=True)

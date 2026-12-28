@@ -5,7 +5,6 @@ wait and hardware recovery are barriers, so no scheduling luck is needed.
 """
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -128,11 +127,10 @@ fn main(){
 }
 '''.replace('WORKER', worker).replace('RECEIPT', receipt)
         harness = harness.replace('// HOLD', hold).replace('// RELEASE', release)
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
             (path / 'recovery.rs').write_text(harness)
-            subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings',
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings',
                            str(path / 'recovery.rs'), '-o', str(path / 'recovery')], check=True)
             for result in ['pass', 'fail']:
                 subprocess.run([str(path / 'recovery'), result], check=True, timeout=10)

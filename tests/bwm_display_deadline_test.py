@@ -39,7 +39,7 @@ SOURCE
 '''.replace('PROTOCOL',str(ROOT/'userspace/programs/src/bwm/display_protocol.rs')).replace('SOURCE',(ROOT/'userspace/programs/src/bwm/display_socket.rs').read_text().replace('//!','//'))
         with tempfile.TemporaryDirectory() as directory:
             p=Path(directory);(p/'test.rs').write_text(harness)
-            for cmd in [['taskpolicy','-b','rustc','--edition=2021','--test',str(p/'test.rs'),'-o',str(p/'test')],[str(p/'test')]]:
+            for cmd in [['rustc','--edition=2021','--test',str(p/'test.rs'),'-o',str(p/'test')],[str(p/'test')]]:
                 r=subprocess.run(cmd,capture_output=True,text=True)
                 self.assertEqual(r.returncode,0,r.stdout+r.stderr)
 if __name__=='__main__': unittest.main()

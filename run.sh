@@ -318,7 +318,7 @@ PYDISK
     fi
 fi
 
-# Opt in for constrained build hosts; VM execution retains normal priority.
+# Opt in to builds at nice 15; VM execution retains normal priority.
 run_build() {
     if [ "${BREENIX_BUILD_BACKGROUND:-0}" = 1 ] && [ "$(uname)" = Darwin ]; then
         "$BREENIX_ROOT/scripts/build-background.sh" "$@"

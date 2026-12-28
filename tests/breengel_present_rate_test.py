@@ -52,8 +52,6 @@ fn main() {
             source.write_text(fixture)
             binary = Path(tmp) / 'check'
             args = ['rustc', '--edition=2021', '-Dwarnings', str(source), '-o', str(binary)]
-            if sys.platform == 'darwin':
-                args = ['taskpolicy', '-b', *args]
             build = subprocess.run(args, capture_output=True, text=True)
             self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
             run = subprocess.run([str(binary)], capture_output=True, text=True)
@@ -244,8 +242,6 @@ fn whole_periods_classify_every_phase() {
             target = 'x86_64-apple-darwin' if sys.platform == 'darwin' else 'x86_64-unknown-linux-gnu'
             args = ['rustc', '--edition=2021', '--target', target, '--test', '-Dwarnings',
                     str(source), '-o', str(binary)]
-            if sys.platform == 'darwin':
-                args = ['taskpolicy', '-b', *args]
             build = subprocess.run(args, capture_output=True, text=True)
             self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
             run = subprocess.run([str(binary), '--nocapture', '--test-threads=1'],

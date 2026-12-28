@@ -2,12 +2,10 @@
 from pathlib import Path
 import re
 import subprocess
-import sys
 import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-PRIORITY = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
 
 
 class CoverageCost(unittest.TestCase):
@@ -17,10 +15,10 @@ class CoverageCost(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp)
             (p / 'check.rs').write_text(source)
-            subprocess.run(PRIORITY + ['rustc', '--edition=2021', '-Dwarnings', '--cfg', 'feature="alloc"',
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings', '--cfg', 'feature="alloc"',
                 '--crate-name', 'gpu_abi', '--crate-type', 'rlib', str(ROOT / 'libs/gpu-abi/src/lib.rs'),
                 '-o', str(p / 'libgpu_abi.rlib')], check=True)
-            subprocess.run(PRIORITY + ['rustc', '--edition=2021', '-Dwarnings', '--test',
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings', '--test',
                 '--extern', f'gpu_abi={p / "libgpu_abi.rlib"}', str(p / 'check.rs'), '-o', str(p / 'check')], check=True)
             subprocess.run([str(p / 'check'), '--test-threads=1', '--nocapture'], check=True)
 
@@ -28,9 +26,9 @@ class CoverageCost(unittest.TestCase):
         source = ROOT / 'tools/gpu-host-tests/fixtures/gk208_execution_cost.rs'
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp)
-            subprocess.run(PRIORITY + ['rustc', '--edition=2021', '-Dwarnings', '--crate-name', 'gpu_abi',
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings', '--crate-name', 'gpu_abi',
                 '--crate-type', 'rlib', str(ROOT / 'libs/gpu-abi/src/lib.rs'), '-o', str(p / 'libgpu_abi.rlib')], check=True)
-            subprocess.run(PRIORITY + ['rustc', '--edition=2021', '-Dwarnings',
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings',
                 '-Aexplicit_builtin_cfgs_in_flags', '--cfg', 'target_os="none"',
                 '--extern', f'gpu_abi={p / "libgpu_abi.rlib"}', str(source), '-o', str(p / 'runtime')], check=True)
             subprocess.run([str(p / 'runtime')], check=True)
@@ -42,10 +40,10 @@ class CoverageCost(unittest.TestCase):
         harness = ROOT / 'tools/gpu-host-tests/fixtures/gk208_heap_capture.rs'
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp)
-            subprocess.run(PRIORITY + ['rustc', '--edition=2021', '-Dwarnings', '--crate-name', 'gpu_abi',
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings', '--crate-name', 'gpu_abi',
                 '--cfg', 'feature="alloc"', '--crate-type', 'rlib', str(ROOT / 'libs/gpu-abi/src/lib.rs'),
                 '-o', str(p / 'libgpu_abi.rlib')], check=True)
-            subprocess.run(PRIORITY + ['rustc', '--edition=2021', '-Dwarnings', '--extern',
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings', '--extern',
                 f'gpu_abi={p / "libgpu_abi.rlib"}', str(harness), '-o', str(p / 'producer')], check=True)
             body = subprocess.check_output([str(p / 'producer')])
             api = runpy.run_path(str(ROOT / 'scripts/metal/gt710-suite'))

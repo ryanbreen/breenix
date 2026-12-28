@@ -29,11 +29,10 @@ fn main() {{
     assert!(diagnostic::compare(&[], &[], &[]).is_err());
 }}
 '''
-        prefix = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory() as directory:
             p = Path(directory)
             (p / 'check.rs').write_text(source)
-            subprocess.run(prefix + ['rustc', '--edition=2021', '-Dwarnings',
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings',
                            str(p / 'check.rs'), '-o', str(p / 'check')], check=True)
             subprocess.run([str(p / 'check')], check=True)
 

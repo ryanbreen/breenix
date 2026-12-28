@@ -19,7 +19,9 @@ class SuppliedDiskTests(unittest.TestCase):
         for directory in ('scripts', 'docker/qemu/lib', 'target/aarch64-breenix-kernel/release',
                           'target/release/build/breenix-test/out', 'target/ovmf/x64', 'bin'):
             (self.root / directory).mkdir(parents=True)
-        shutil.copy2(ROOT / 'scripts/build-background.sh', self.root / 'scripts/build-background.sh')
+        launcher = self.root / 'scripts/build-background.sh'
+        launcher.write_text('#!/bin/sh\necho yes > priority-called\nexec "$@"\n')
+        launcher.chmod(0o755)
         shutil.copyfile(ROOT / 'scripts/ext2-machine.py', self.root / 'scripts/ext2-machine.py')
         shutil.copyfile(ROOT / 'scripts/x86-qemu-policy.sh', self.root / 'scripts/x86-qemu-policy.sh')
         (self.root / 'scripts/host-slots.sh').write_text('''
@@ -57,15 +59,6 @@ print(tempfile.mkdtemp(dir=Path.cwd()))
 from pathlib import Path
 assert os.environ['CARGO_BUILD_JOBS'] == '3'
 Path('build-called').write_text('yes')
-''')
-        self.write_tool('taskpolicy', '''import os, sys
-assert sys.argv[1] == '-b'
-from pathlib import Path
-Path('priority-called').write_text('yes')
-args = sys.argv[2:]
-if args[:2] == ['-g', 'utility']:
-    args = args[2:]
-os.execvp(args[0], args)
 ''')
         for qemu in ('qemu-system-aarch64', 'qemu-system-x86_64'):
             self.write_tool(qemu, '''from pathlib import Path

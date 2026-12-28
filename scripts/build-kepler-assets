@@ -17,8 +17,7 @@ SPEC.loader.exec_module(ASSETS)
 
 
 def run(command, log):
-    if sys.platform == "darwin":
-        command = ["taskpolicy", "-b"] + command
+    command = [ROOT / "scripts/build-background.sh", *command]
     with log.open("wb") as stream:
         result = subprocess.run([str(x) for x in command], cwd=ROOT, stdout=stream, stderr=subprocess.STDOUT,
                                 env=dict(os.environ, CARGO_BUILD_JOBS="4"))

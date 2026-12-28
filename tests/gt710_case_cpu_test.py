@@ -24,9 +24,8 @@ fn main(){
  assert!(report("",[0;4],[1;4],Duration::from_secs(2)).is_none());
 }
 '''
-  priority=['taskpolicy','-b'] if sys.platform=='darwin' else []
   with tempfile.TemporaryDirectory() as tmp:
    p=Path(tmp);(p/'cpu.rs').write_text(code)
-   subprocess.run(priority+['rustc','--edition=2021','-Dwarnings',str(p/'cpu.rs'),'-o',str(p/'cpu')],check=True)
+   subprocess.run(['rustc','--edition=2021','-Dwarnings',str(p/'cpu.rs'),'-o',str(p/'cpu')],check=True)
    subprocess.run([str(p/'cpu')],check=True)
 if __name__=='__main__':unittest.main()

@@ -2,7 +2,6 @@
 import os
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 from gt710_gr_live_unwind_test import item
@@ -75,13 +74,12 @@ impl gk208::gr::channel::NativeChannel{pub fn record_refusal(&self)->Result<(),&
  fn reprobe(&mut self)->Result<(),&'static str>{assert_eq!(self.outstanding(),0);Ok(())}
 }
 '''
-        priority=['taskpolicy','-b'] if sys.platform=='darwin' else []
         with tempfile.TemporaryDirectory() as directory:
             p=Path(directory);(p/'adapter.rs').write_text(adapter)
             fixture=fixture.replace('#[path = "adapter.rs"] pub mod adapter;',f'#[allow(dead_code)] // Only fault recovery APIs are exercised here.\n#[path = "{p/"adapter.rs"}"] pub mod adapter;')
             (p/'check.rs').write_text(fixture)
-            subprocess.run(priority+['rustc','--edition=2021','--crate-name','gpu_abi','--crate-type','rlib','-Dwarnings',str(ROOT/'libs/gpu-abi/src/lib.rs'),'-o',str(p/'libgpu_abi.rlib')],check=True)
-            subprocess.run(priority+['rustc','--edition=2021','--test','-Dwarnings','--extern',f'gpu_abi={p/"libgpu_abi.rlib"}',str(p/'check.rs'),'-o',str(p/'check')],check=True)
+            subprocess.run(['rustc','--edition=2021','--crate-name','gpu_abi','--crate-type','rlib','-Dwarnings',str(ROOT/'libs/gpu-abi/src/lib.rs'),'-o',str(p/'libgpu_abi.rlib')],check=True)
+            subprocess.run(['rustc','--edition=2021','--test','-Dwarnings','--extern',f'gpu_abi={p/"libgpu_abi.rlib"}',str(p/'check.rs'),'-o',str(p/'check')],check=True)
             subprocess.run([str(p/'check'),'--nocapture'],check=True)
 
 

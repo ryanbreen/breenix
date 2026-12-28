@@ -1,7 +1,6 @@
 """Execute the LAPIC wake driver against a controlled local register bank."""
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -63,7 +62,7 @@ fn main(){
         with tempfile.TemporaryDirectory(prefix='lapic-fine-') as directory:
             p = Path(directory)
             (p / 'check.rs').write_text(fixture)
-            compiler = (['taskpolicy', '-b'] if sys.platform == 'darwin' else []) + ['rustc', '--edition=2021', '-Dwarnings']
+            compiler = ['rustc', '--edition=2021', '-Dwarnings']
             subprocess.run(compiler + [str(p / 'check.rs'), '-o', str(p / 'check')], check=True)
             subprocess.run([str(p / 'check')], check=True)
 

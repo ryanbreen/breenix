@@ -37,9 +37,8 @@ fn main(){
  assert_eq!(CALLS.with(Cell::get),2);
 }
 '''.replace('// HELPER',helper)
-        priority=['taskpolicy','-b'] if sys.platform=='darwin' else []
         with tempfile.TemporaryDirectory() as tmp:
             p=Path(tmp);(p/'wait.rs').write_text(source)
-            subprocess.run(priority+['rustc','--edition=2021','-Dwarnings',str(p/'wait.rs'),'-o',str(p/'wait')],check=True)
+            subprocess.run(['rustc','--edition=2021','-Dwarnings',str(p/'wait.rs'),'-o',str(p/'wait')],check=True)
             subprocess.run([str(p/'wait')],check=True)
 if __name__=='__main__':unittest.main()

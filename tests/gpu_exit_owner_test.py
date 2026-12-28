@@ -1,7 +1,6 @@
 """Run the production owner handoff at both exit sites as an x86 exit."""
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -60,14 +59,13 @@ fn main(){
  exit(u64::MAX);assert_eq!(RELEASED.load(Ordering::SeqCst),261);
 }
 '''
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         for name in ['kernel/src/process/mod.rs', 'kernel/src/task/process_task.rs']:
             with self.subTest(site=name), tempfile.TemporaryDirectory() as tmp:
                 declaration, assignment, redemption = handoff((ROOT / name).read_text())
                 fixture = harness.replace('// DECL', declaration).replace('// ASSIGN', assignment).replace('// REDEEM', redemption)
                 path = Path(tmp)
                 (path / 'exit.rs').write_text(fixture)
-                subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings', str(path / 'exit.rs'), '-o', str(path / 'exit')], check=True)
+                subprocess.run(['rustc', '--edition=2021', '-Dwarnings', str(path / 'exit.rs'), '-o', str(path / 'exit')], check=True)
                 subprocess.run([str(path / 'exit')], check=True)
 
 

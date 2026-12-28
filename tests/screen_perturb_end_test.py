@@ -1,7 +1,6 @@
 """A phase's end reference must not consume the ordinary end checkpoint."""
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 from screen_evidence_test import function
@@ -42,8 +41,7 @@ fn main(){
 '''.replace('APPEND', append)
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp); source = path / 'test.rs'; source.write_text(fixture)
-            priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
-            subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings', str(source), '-o', str(path/'test')], check=True)
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings', str(source), '-o', str(path/'test')], check=True)
             subprocess.run([str(path/'test')], check=True)
 
 
