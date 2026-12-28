@@ -5,7 +5,6 @@ call-count check, not a claim about GPU pixels or elapsed hardware time.
 """
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -166,12 +165,11 @@ fn main(){
 }
 '''.replace('// WAIT', wait).replace('// NATIVE_PAUSE',item((ROOT/'kernel/src/gpu/arch.rs').read_text(),'pub(super) fn poll_pause(')).replace('// ADMISSION', admission).replace('// CALLER', caller).replace('// RESERVE_FENCE', reserve_fence).replace(
             'ROWS', str(ROOT/'kernel/src/gpu/rows.rs'))
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory(prefix='gt710-icons-admission-') as directory:
             folder = Path(directory)
             source, binary = folder / 'replay.rs', folder / 'replay'
             source.write_text(fixture)
-            subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings', str(source), '-o', str(binary)], check=True)
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings', str(source), '-o', str(binary)], check=True)
             subprocess.run([str(binary)], check=True)
 
 

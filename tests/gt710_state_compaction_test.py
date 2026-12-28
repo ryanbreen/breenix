@@ -1,7 +1,6 @@
 """Preserve draw-time state and action order while omitting unchanged bindings."""
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -47,7 +46,6 @@ pub fn check() {
  assert!(compact_state(&mut vec![0x20090000,1]).is_err());
 }
 '''
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory(prefix='gt710-state-') as directory:
             p = Path(directory)
             (p / 'encode.rs').write_text(encoder + fixture)
@@ -60,8 +58,8 @@ pub fn check() {
 mod encode;
 fn main(){encode::check();}
 '''.replace('SHADERS',str(ROOT/'kernel/src/gpu/gk208/gr/shaders.rs')).replace('CAPS',str(ROOT/'kernel/src/gpu/gk208/caps.rs')))
-            subprocess.run(priority+['rustc','--edition=2021','--crate-name','gpu_abi','--crate-type','rlib','--cfg','feature="alloc"','-Dwarnings',str(ROOT/'libs/gpu-abi/src/lib.rs'),'-o',str(p/'libgpu_abi.rlib')],check=True)
-            subprocess.run(priority+['rustc','--edition=2021','-Dwarnings','--extern',f'gpu_abi={p/"libgpu_abi.rlib"}',str(p/'check.rs'),'-o',str(p/'check')],check=True)
+            subprocess.run(['rustc','--edition=2021','--crate-name','gpu_abi','--crate-type','rlib','--cfg','feature="alloc"','-Dwarnings',str(ROOT/'libs/gpu-abi/src/lib.rs'),'-o',str(p/'libgpu_abi.rlib')],check=True)
+            subprocess.run(['rustc','--edition=2021','-Dwarnings','--extern',f'gpu_abi={p/"libgpu_abi.rlib"}',str(p/'check.rs'),'-o',str(p/'check')],check=True)
             subprocess.run([str(p/'check')],check=True)
 
 

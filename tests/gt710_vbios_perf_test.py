@@ -33,7 +33,6 @@ import io
 import json
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 from gt710_clock_report_test import API, record, row
@@ -68,11 +67,10 @@ def performance():
 
 
 def compile_run(source, test=False):
-    priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
     with tempfile.TemporaryDirectory() as tmp:
         p = Path(tmp)
         (p/'test.rs').write_text(source)
-        subprocess.run(priority + ['rustc','--edition=2021','-Dwarnings'] + (['--test'] if test else [])
+        subprocess.run(['rustc','--edition=2021','-Dwarnings'] + (['--test'] if test else [])
                        + [str(p/'test.rs'),'-o',str(p/'test')],check=True)
         return subprocess.check_output([str(p/'test')],text=True)
 

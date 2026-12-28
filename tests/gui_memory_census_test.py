@@ -168,7 +168,7 @@ fn main() {
             source = path / "census.rs"
             source.write_text(fixture)
             binary = path / "census"
-            subprocess.run(["taskpolicy", "-b", "rustc", "--edition=2021", "-Dwarnings",
+            subprocess.run(["rustc", "--edition=2021", "-Dwarnings",
                             str(source), "-o", str(binary)], check=True)
             subprocess.run([str(binary)], check=True)
 

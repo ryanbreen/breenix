@@ -1,7 +1,6 @@
 """W15: run the production receipt parser with a substituted procfs input."""
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -109,8 +108,6 @@ fn keeps_five_fields_nonzero_identity_and_numeric_parse_errors() {
             (path / 'check.rs').write_text(fixture)
             command = ['rustc', '--edition=2021', '--test', '-Dwarnings',
                        str(path / 'check.rs'), '-o', str(path / 'check')]
-            if sys.platform == 'darwin':
-                command = ['taskpolicy', '-b', *command]
             subprocess.run(command, check=True)
             subprocess.run([str(path / 'check'), '--test-threads=1'], check=True)
 

@@ -8,7 +8,6 @@ import tempfile
 import tomllib
 from pathlib import Path
 
-BACKGROUND = ('taskpolicy', '-b')
 FLOAT_SOURCE = '''#![no_std]
 
 #[no_mangle]
@@ -65,7 +64,7 @@ def measure_float(root):
         (scratch / 'float.rs').write_text(FLOAT_SOURCE)
         env = dict(os.environ, CARGO_BUILD_JOBS='4', CARGO_ENCODED_RUSTFLAGS='',
                    __CARGO_TESTS_ONLY_SRC_ROOT=str(library), CARGO_TERM_COLOR='never')
-        command = (*BACKGROUND, 'rustup', 'run', toolchain(root), 'cargo', 'rustc',
+        command = ('rustup', 'run', toolchain(root), 'cargo', 'rustc',
                    '--offline', '--release', '--lib', '-Z', 'build-std=core',
                    '--target', str(target), '--target-dir', 'target', '--', '--emit=obj')
         log = scratch / 'build.log'
@@ -136,7 +135,7 @@ def measure_runtime(root, llvm, llvm_pin, scratch, libc, builtins):
     flags = f'-nostdlibinc -isystem {root / "toolchain/include"}'
     triple = 'x86_64-unknown-none'
     configure = (
-        *BACKGROUND, 'cmake', '-G', 'Ninja', '-S', str(llvm / 'runtimes'), '-B', str(build_dir),
+        'cmake', '-G', 'Ninja', '-S', str(llvm / 'runtimes'), '-B', str(build_dir),
         '-DCMAKE_SYSTEM_NAME=Generic', '-DCMAKE_SYSTEM_PROCESSOR=x86_64',
         '-DCMAKE_BUILD_TYPE=Release', '-DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY',
         '-DCMAKE_C_COMPILER=/usr/bin/clang', '-DCMAKE_CXX_COMPILER=/usr/bin/clang++',
@@ -192,7 +191,7 @@ def measure_runtime(root, llvm, llvm_pin, scratch, libc, builtins):
             if line.startswith(('LIBCXXABI_HAS_PTHREAD_API:', 'LIBCXX_HAS_PTHREAD_API:',
                                 'LIBUNWIND_ENABLE_THREADS:'))
         ]
-        built = stage('build', (*BACKGROUND, 'cmake', '--build', str(build_dir),
+        built = stage('build', ('cmake', '--build', str(build_dir),
                                 '--parallel', '4', '--target', 'cxx', 'cxxabi', 'unwind'))
         if built['exit_status'] == 0:
             if libc is None or builtins is None:

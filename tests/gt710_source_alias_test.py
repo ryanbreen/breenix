@@ -63,11 +63,10 @@ class SourceAliases(unittest.TestCase):
             fixture = fixture.replace('#[cfg(target_arch = "x86_64")]', '')
             fixture = fixture.replace('NATIVE', str(p / 'encode.rs')).replace('ROOT', str(ROOT))
             (p / 'alias.rs').write_text(fixture)
-            priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
-            subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings', '--crate-name', 'gpu_abi',
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings', '--crate-name', 'gpu_abi',
                 '--crate-type', 'rlib', '--cfg', 'feature="alloc"', str(ROOT / 'libs/gpu-abi/src/lib.rs'),
                 '-o', str(p / 'libgpu_abi.rlib')], check=True)
-            subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings', '--test',
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings', '--test',
                 '--extern', f'gpu_abi={p / "libgpu_abi.rlib"}', str(p / 'alias.rs'), '-o', str(p / 'alias')], check=True)
             subprocess.run([str(p / 'alias'), '--test-threads=1'], check=True)
 

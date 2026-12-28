@@ -31,12 +31,11 @@ fn main() {
  }
 }
 '''.replace('// METHOD', method)
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory() as tmp:
             path=Path(tmp);(path/'refusal.rs').write_text(harness)
-            subprocess.run(priority+['rustc','--edition=2021','--crate-name','gpu_abi','--crate-type','rlib',
+            subprocess.run(['rustc','--edition=2021','--crate-name','gpu_abi','--crate-type','rlib',
                 str(ROOT/'libs/gpu-abi/src/lib.rs'),'-o',str(path/'libgpu_abi.rlib')],check=True)
-            subprocess.run(priority+['rustc','--edition=2021','-Dwarnings','--extern',f'gpu_abi={path/"libgpu_abi.rlib"}',
+            subprocess.run(['rustc','--edition=2021','-Dwarnings','--extern',f'gpu_abi={path/"libgpu_abi.rlib"}',
                 str(path/'refusal.rs'),'-o',str(path/'refusal')],check=True)
             subprocess.run([str(path/'refusal')],check=True)
 if __name__=='__main__': unittest.main()

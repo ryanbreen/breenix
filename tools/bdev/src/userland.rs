@@ -1403,11 +1403,11 @@ pub(super) fn layout_tree(root: &Path, owners: &[u8]) -> Result<Tree> {
     Ok(tree)
 }
 
-/// Run one step of a build at nice 15, in `source` and without the network.
+/// Run one step of a build, in `source` and without the network.
 fn step(source: &Path, path: &OsString, owners: Option<&str>, words: &[&str]) -> Result<()> {
     eprintln!("bdev: {}", words.join(" "));
-    let status = Command::new("/usr/bin/nice")
-        .args(["-n", "15", "/bin/sh", "-c", "umask 022; exec \"$@\"", "sh"])
+    let status = Command::new("/bin/sh")
+        .args(["-c", "umask 022; exec \"$@\"", "sh"])
         .arg(source.join(words[0]))
         .args(&words[1..])
         .current_dir(source)

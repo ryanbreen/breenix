@@ -212,13 +212,7 @@ fn panic(_: &core::panic::PanicInfo<'_>) -> ! { loop {} }
         }
 
         fn cargo(&self, selection: Option<&str>) -> Command {
-            let mut cargo = if cfg!(target_os = "macos") {
-                let mut command = Command::new("taskpolicy");
-                command.args(["-b", "cargo"]);
-                command
-            } else {
-                Command::new("cargo")
-            };
+            let mut cargo = Command::new("cargo");
             cargo
                 .current_dir(&self.repo)
                 .env_remove(SELECTION)

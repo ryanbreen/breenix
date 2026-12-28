@@ -28,11 +28,10 @@ class RetainedAcceptance(unittest.TestCase):
                    .replace('// PRESENTATION_ATTEMPTS', attempts).replace('// WAIT_PRESENT', drain)
                    .replace('// PATIENCE', patience).replace('// PHASES', phases)
                    .replace('// VIEWPORT', viewport))
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp)
             (p / 'retained.rs').write_text(fixture)
-            subprocess.run(priority + ['rustc', '--edition=2021', '--test', '-Dwarnings', str(p / 'retained.rs'), '-o', str(p / 'retained')], check=True)
+            subprocess.run(['rustc', '--edition=2021', '--test', '-Dwarnings', str(p / 'retained.rs'), '-o', str(p / 'retained')], check=True)
             subprocess.run([str(p / 'retained'), '--nocapture'], check=True)
 
 

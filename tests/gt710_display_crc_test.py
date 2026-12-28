@@ -1,7 +1,6 @@
 """Model the production CRC collector and core methods without a GPU boot."""
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -19,8 +18,7 @@ class DisplayCrc(unittest.TestCase):
             source = Path(directory) / 'check.rs'
             binary = Path(directory) / 'check'
             source.write_text(fixture)
-            priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
-            subprocess.run(priority + ['rustc', '--edition=2021', '--test',
+            subprocess.run(['rustc', '--edition=2021', '--test',
                                       '-Dwarnings', str(source), '-o', str(binary)],
                            cwd=ROOT, check=True)
             subprocess.run([str(binary), '--nocapture'], check=True, timeout=30)

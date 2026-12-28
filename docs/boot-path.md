@@ -59,9 +59,8 @@ Apple's Hypervisor framework is available only to native macOS processes.
 The shared accelerator wrapper runs `scripts/qemu-ui-launch.sh`'s launcher
 immediately before QEMU. It clears inherited Darwin background mode, nice
 priority and latency/throughput tiers before requesting the existing
-user-interactive QoS class (thread priority 46). A lane's `taskpolicy -b`
-therefore applies to its builds, not its boot. The canonical gate also runs
-its Mac build subprocesses under `taskpolicy -b` by default.
+user-interactive QoS class (thread priority 46). Builds run at the
+normal priority.
 
 A spawn QoS clamp survives fork and exec. When the launcher cannot attain
 the boot priority, `qemu-unclamp.py` uses a temporary Interactive launchd job
@@ -76,7 +75,7 @@ Launcher build or priority-restoration failures stop the boot.
 not change the accelerator. The Mac boot slot serializes supervised boots;
 the SIGKILL cleanup delay above can outlive the supervisor's slot lease.
 Boots start without waiting for host load to fall. Keep the VM window open on a Mac
-(`--display`); apply background policy to builds rather than an entire landing-gate command.
+(`--display`).
 
 On QEMU-HVF the VirtIO devices and the emulated GICv3 are QEMU's. QEMU 11.0.3 supports that GIC with
 HVF. Its MMIO emulator requires ESR.ISV=1. ARM64 VirtIO device registers,

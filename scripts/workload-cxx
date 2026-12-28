@@ -7,7 +7,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts/rust-host'))
-from cxx_runtime import ARCHES, BACKGROUND, CLANGXX, POSIX_FLAG
+from cxx_runtime import ARCHES, CLANGXX, POSIX_FLAG
 
 
 def main():
@@ -24,7 +24,7 @@ def main():
     env = dict(os.environ)
     for name in ('CPATH', 'CPLUS_INCLUDE_PATH'):
         env.pop(name, None)
-    command = (*BACKGROUND, CLANGXX, '--no-default-config',
+    command = (CLANGXX, '--no-default-config',
                f'--target={args.arch}-unknown-none', '-nostdlibinc', '-nostdinc++',
                '-isystem', str(headers), '-isystem', str(ROOT / 'libs/libbreenix-libc/include'),
                POSIX_FLAG, '-D__breenix__=1', '-fno-exceptions', '-c', *args.flags[1:])

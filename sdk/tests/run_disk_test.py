@@ -19,7 +19,6 @@ class SuppliedDiskTests(unittest.TestCase):
         for directory in ('scripts', 'docker/qemu/lib', 'target/aarch64-breenix-kernel/release',
                           'target/release/build/breenix-test/out', 'target/ovmf/x64', 'bin'):
             (self.root / directory).mkdir(parents=True)
-        shutil.copy2(ROOT / 'scripts/build-background.sh', self.root / 'scripts/build-background.sh')
         shutil.copyfile(ROOT / 'scripts/ext2-machine.py', self.root / 'scripts/ext2-machine.py')
         shutil.copyfile(ROOT / 'scripts/x86-qemu-policy.sh', self.root / 'scripts/x86-qemu-policy.sh')
         (self.root / 'scripts/host-slots.sh').write_text('''
@@ -58,15 +57,6 @@ from pathlib import Path
 assert os.environ['CARGO_BUILD_JOBS'] == '3'
 Path('build-called').write_text('yes')
 ''')
-        self.write_tool('taskpolicy', '''import os, sys
-assert sys.argv[1] == '-b'
-from pathlib import Path
-Path('priority-called').write_text('yes')
-args = sys.argv[2:]
-if args[:2] == ['-g', 'utility']:
-    args = args[2:]
-os.execvp(args[0], args)
-''')
         for qemu in ('qemu-system-aarch64', 'qemu-system-x86_64'):
             self.write_tool(qemu, '''from pathlib import Path
 import sys
@@ -103,19 +93,8 @@ sys.stdout.buffer.write(b'\\x7fELF\\x02\\x01\\x01' + bytes(11) + struct.pack('<H
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertTrue((self.root / 'build-called').is_file())
                 self.assertTrue((self.root / 'vm-called').is_file())
-                self.assertFalse((self.root / 'priority-called').exists())
                 self.assertEqual(hashlib.sha256(self.source.read_bytes()).digest(), self.original)
                 self.assertIn('Creating fresh session disk', result.stdout)
-
-    def test_background_builds_are_opt_in_and_keep_caller_jobs(self):
-        self.env['BREENIX_BUILD_BACKGROUND'] = '1'
-        result = self.run_runner('--headless', '--no-audio', '--disk', str(self.source))
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertTrue((self.root / 'build-called').is_file())
-        self.assertTrue((self.root / 'vm-called').is_file())
-
-        if os.uname().sysname == 'Darwin':
-            self.assertTrue((self.root / 'priority-called').is_file())
 
     def test_logical_checkout_keeps_existing_session_writes(self):
         alias = self.root / 'checkout-alias'

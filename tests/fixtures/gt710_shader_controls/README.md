@@ -17,12 +17,12 @@ python3 tools/kepler/assets.py --verify-sources
 tools=target/kepler/assets/..
 controls=tests/fixtures/gt710_shader_controls
 for name in constant-colour-fragment drop-colour-vertex; do
-    taskpolicy -b "$tools/kepler-compile" "$controls/$name.tgsi" "$controls/$name"
-    taskpolicy -b "$tools/envydis" -m gk110 -i -n "$controls/$name.bin" > "$controls/$name.asm"
+    "$tools/kepler-compile" "$controls/$name.tgsi" "$controls/$name"
+    "$tools/envydis" -m gk110 -i -n "$controls/$name.bin" > "$controls/$name.asm"
 done
 ```
 
-`taskpolicy -b` applies on macOS; omit that prefix on Linux. Compilation uses
+Compilation uses
 the existing 7.1 compiler and decoder; it does not rebuild kernel assets.
 Host executable hashes identify this generation run and can vary on another
 host. Source pins and output bytes identify the controls.

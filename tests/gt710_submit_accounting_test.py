@@ -2,7 +2,6 @@
 from pathlib import Path
 import runpy
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -51,11 +50,10 @@ fn main() {{
  assert!(totals.drain().is_empty());
 }}
 '''
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory() as d:
             p = Path(d)
             (p / 'check.rs').write_text(source)
-            subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings', str(p / 'check.rs'), '-o', str(p / 'check')], check=True)
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings', str(p / 'check.rs'), '-o', str(p / 'check')], check=True)
             subprocess.run([str(p / 'check')], check=True)
 
     def test_scorer_refuses_missing_or_double_counted_phases(self):

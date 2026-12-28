@@ -183,9 +183,15 @@ undefined reference at that position. `--no-as-needed` restores the default.
 `-z noexecstack` uses bld's non-executable stack header (LSB Core 5.0 Table 11-1).
 `-O1` applies to GNU ld's shared output. The captured `-flavor gnu` pair
 selects bld's GNU interface for direct compiler invocations. This interface
-and `--strip-debug` emit defined global and weak symbols in the executable
+and `--strip-debug` (`-S`) emit defined global and weak symbols in the executable
 symbol table, using ELF gABI §§3 and 5. Hidden and internal symbols are
 omitted as §5.4 permits. The tables are outside the load segments.
+
+`--strip-all` (`-s`) omits the symbol table and its string table, also beside
+`--strip-debug`. rustc passes it for `strip = "symbols"`. The load segments
+stay as they are but for the ELF header's place and count of the section headers. bld
+links no shared libraries, so there are no dynamic symbols to keep. It refuses
+`-r` with `--strip-all`, because relocations name symbols.
 
 The K6 Mac twin receipt records `lib.rmeta` as compiler metadata. bld skips
 that exact archive member name and diagnoses any other non-ELF member with

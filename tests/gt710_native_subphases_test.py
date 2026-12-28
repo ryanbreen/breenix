@@ -3,7 +3,6 @@ from pathlib import Path
 import json
 import runpy
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -26,11 +25,10 @@ fn main(){
  let mut r=timing::Recorder::new();r.submit(3,total,&phases);println!("{}",r.drain(1).unwrap());
 }
 '''.replace('TIMING', str(ROOT / 'kernel/src/gpu/gk208/timing.rs'))
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory(prefix='gt710-native-subphases-') as directory:
             p = Path(directory)
             (p / 'check.rs').write_text(source)
-            subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings', str(p / 'check.rs'), '-o', str(p / 'check')], check=True)
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings', str(p / 'check.rs'), '-o', str(p / 'check')], check=True)
             result = subprocess.check_output([str(p / 'check')], text=True)
         data = json.loads(result.split(' ', 1)[1])
         self.assertEqual(data['submit_phases'][-4:], ['native_bind', 'native_payload', 'native_build', 'native_cache'])

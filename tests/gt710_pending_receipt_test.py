@@ -1,7 +1,6 @@
 """Pending coherent receipts avoid redundant PCIe scans without accepting work."""
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 from gt710_gr_live_unwind_test import item
@@ -50,11 +49,10 @@ fn main(){
  assert_eq!(c.scans,2,"ordinary pending polls retain their amortized scan");
 }
 '''.replace('// METHODS', helper + item(channel, '        pub(crate) fn sample_wait(') + sample)
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory(prefix='gt710-control-resample-') as directory:
             p = Path(directory)
             (p/'check.rs').write_text(source)
-            subprocess.run(priority+['rustc','--edition=2021','-Dwarnings',str(p/'check.rs'),'-o',str(p/'check')],check=True)
+            subprocess.run(['rustc','--edition=2021','-Dwarnings',str(p/'check.rs'),'-o',str(p/'check')],check=True)
             subprocess.run([str(p/'check')],check=True)
 
     def test_pending_poll_keeps_health_deadline_and_completion_checks(self):
@@ -90,11 +88,10 @@ fn main(){
  assert_eq!(c.pending_receipt(1).unwrap().consumed,0,"stale epochs stay pending");
 }
 '''.replace('// HELPER', helper)
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory(prefix='gt710-pending-receipt-') as directory:
             p = Path(directory)
             (p/'check.rs').write_text(source)
-            subprocess.run(priority+['rustc','--edition=2021','-Dwarnings',str(p/'check.rs'),'-o',str(p/'check')],check=True)
+            subprocess.run(['rustc','--edition=2021','-Dwarnings',str(p/'check.rs'),'-o',str(p/'check')],check=True)
             subprocess.run([str(p/'check')],check=True)
         sample = item(channel, '        fn sample_with(')
         self.assertLess(sample.index('self.pending_receipt(sequence)'),sample.index('Registers(self.registers)'))

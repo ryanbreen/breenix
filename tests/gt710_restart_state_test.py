@@ -39,11 +39,10 @@ class RestartState(unittest.TestCase):
                            ('RESTART', restart), ('HEALTH', health), ('MONITOR', monitor),
                            ('CHECK_HEALTH', check_health), ('CHECK_TRAPS', check_traps)]:
             harness = harness.replace('// ' + key, value)
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
             (path / 'restart.rs').write_text(harness)
-            subprocess.run(priority + ['rustc', '--edition=2021', '--test', '-Dwarnings',
+            subprocess.run(['rustc', '--edition=2021', '--test', '-Dwarnings',
                            str(path / 'restart.rs'), '-o', str(path / 'restart')], check=True)
             subprocess.run([str(path / 'restart')], check=True)
 

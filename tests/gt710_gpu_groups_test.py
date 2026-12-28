@@ -2,7 +2,6 @@
 from pathlib import Path
 import json
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -17,10 +16,9 @@ extern crate alloc;
 #[path="TIMING"]mod timing;
 fn main(){let mut r=timing::Recorder::new();r.gpu_group([1;32]);println!("{}",r.drain(1).unwrap());assert!(r.drain(2).is_none());}
 '''.replace('TIMING',str(ROOT/'kernel/src/gpu/gk208/timing.rs'))
-        priority=['taskpolicy','-b']if sys.platform=='darwin'else[]
         with tempfile.TemporaryDirectory(prefix='gt710-groups-export-')as directory:
             p=Path(directory);(p/'check.rs').write_text(source)
-            subprocess.run(priority+['rustc','--edition=2021','-Dwarnings',str(p/'check.rs'),'-o',str(p/'check')],check=True)
+            subprocess.run(['rustc','--edition=2021','-Dwarnings',str(p/'check.rs'),'-o',str(p/'check')],check=True)
             text=subprocess.check_output([str(p/'check')],text=True).split(' ',1)[1]
             data=json.loads(text)
             self.assertEqual(len(data['gpu_draw_group_fields']),32)
@@ -64,10 +62,9 @@ fn main(){
  assert!(groups::instrument(vec![0x20090000,1],256).is_err());
 }
 '''.replace('CLOCK',str(ROOT/'kernel/src/gpu/gk208/gpu_time.rs')).replace('GROUPS',str(ROOT/'kernel/src/gpu/gk208/gpu_groups.rs'))
-        priority=['taskpolicy','-b']if sys.platform=='darwin'else[]
         with tempfile.TemporaryDirectory(prefix='gt710-gpu-groups-')as directory:
             p=Path(directory);(p/'check.rs').write_text(source)
-            subprocess.run(priority+['rustc','--edition=2021','-Dwarnings',str(p/'check.rs'),'-o',str(p/'check')],check=True)
+            subprocess.run(['rustc','--edition=2021','-Dwarnings',str(p/'check.rs'),'-o',str(p/'check')],check=True)
             subprocess.run([str(p/'check')],check=True)
 
 

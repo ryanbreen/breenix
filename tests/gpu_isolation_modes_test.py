@@ -2,7 +2,6 @@
 from pathlib import Path
 import re
 import subprocess
-import sys
 import tempfile
 import unittest
 from gt710_gr_live_unwind_test import item
@@ -80,12 +79,11 @@ fn main(){
 }
 '''.replace('// HELPERS', helper + '\npub mod performance { use super::*; const W:u32=2560; const H:u32=1600; ' + item(performance, 'fn take_display_2560(').replace('fn take_display_2560(', 'pub fn take_display_2560(') + ' }')
         code = code.replace('// SETUPS', '\n'.join(setups)).replace('// IRQ', setup.replace('super::performance::', 'performance::')).replace('CHILD', child)
-        priority = ['taskpolicy','-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory(prefix='isolation-modes-') as directory:
             p = Path(directory)
             (p/'check.rs').write_text(code)
-            subprocess.run(priority+['rustc','--edition=2021','-Dwarnings','--crate-name','gpu_abi','--crate-type','rlib',str(ROOT/'libs/gpu-abi/src/lib.rs'),'-o',str(p/'libgpu_abi.rlib')],check=True)
-            subprocess.run(priority+['rustc','--edition=2021','-Dwarnings',str(p/'check.rs'),'--extern',f'gpu_abi={p}/libgpu_abi.rlib','-o',str(p/'check')],check=True)
+            subprocess.run(['rustc','--edition=2021','-Dwarnings','--crate-name','gpu_abi','--crate-type','rlib',str(ROOT/'libs/gpu-abi/src/lib.rs'),'-o',str(p/'libgpu_abi.rlib')],check=True)
+            subprocess.run(['rustc','--edition=2021','-Dwarnings',str(p/'check.rs'),'--extern',f'gpu_abi={p}/libgpu_abi.rlib','-o',str(p/'check')],check=True)
             for case in ['context', 'addresses', 'client', 'irq']:
                 with self.subTest(case=case):
                     subprocess.run([str(p/'check'), case],check=True)

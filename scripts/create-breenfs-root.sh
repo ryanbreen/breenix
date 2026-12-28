@@ -22,7 +22,7 @@ if [ "$(uname -s)" = Darwin ]; then
         -v "$build_volume:/build" \
         -v "$ROOT:/src:ro" -v "$(dirname "$IMAGE"):/input:ro" \
         -v "$(dirname "$OUT"):/output" \
-        -w /src "$container_image" nice -n 15 \
+        -w /src "$container_image" \
         bash /src/scripts/create-breenfs-root.sh "/input/$(basename "$IMAGE")" "/output/$(basename "$OUT")" ${UUID:+"$UUID"}
 fi
 WORK=$(mktemp -d)
@@ -36,9 +36,7 @@ fi
 python3 "$ROOT/scripts/ext2-owners.py" --list "$IMAGE" > "$WORK/owners"
 python3 "$ROOT/scripts/ext2-owners.py" --restore-links "$IMAGE" "$WORK/tree"
 export CARGO_BUILD_JOBS=4
-BUILD=()
-if [ "$(uname -s)" = Darwin ]; then BUILD=(taskpolicy -b); fi
-"${BUILD[@]}" cargo build --manifest-path "$ROOT/tools/breenfs/Cargo.toml" --bin breenfs-mkfs --bin breenfs-check
+cargo build --manifest-path "$ROOT/tools/breenfs/Cargo.toml" --bin breenfs-mkfs --bin breenfs-check
 TARGET="${CARGO_TARGET_DIR:-$ROOT/tools/breenfs/target}"
 "$TARGET/debug/breenfs-mkfs" --size "$(wc -c < "$IMAGE" | tr -d ' ')" --populate "$WORK/tree" --owners "$WORK/owners" ${UUID:+--uuid "$UUID"} "$OUT"
 "$TARGET/debug/breenfs-check" "$OUT"

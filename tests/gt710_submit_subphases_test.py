@@ -2,7 +2,6 @@
 from pathlib import Path
 import json
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -66,11 +65,10 @@ fn main() {
  println!("{}",r.drain(1).unwrap());assert!(r.drain(2).is_none());
 }
 '''.replace('MODULE', str(ROOT / 'kernel/src/gpu/gk208/timing.rs'))
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory() as d:
             p = Path(d)
             (p / 'check.rs').write_text(source)
-            subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings', str(p / 'check.rs'), '-o', str(p / 'check')], check=True)
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings', str(p / 'check.rs'), '-o', str(p / 'check')], check=True)
             result = subprocess.run([str(p / 'check')], check=True, capture_output=True, text=True)
             row = json.loads(result.stdout.removeprefix('GT710_TIMING_V1 '))
             self.assertEqual(row['dropped'], 0)

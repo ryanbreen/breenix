@@ -13,7 +13,7 @@ class DisplayRefusal(unittest.TestCase):
         cases = (ROOT / 'userspace/programs/src/wm_suite/cases.rs').read_text()
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
-            commands = [['taskpolicy', '-b', 'rustc', '--edition=2021', '--crate-name', 'gpu_abi',
+            commands = [['rustc', '--edition=2021', '--crate-name', 'gpu_abi',
                          '--crate-type=rlib', '-Dwarnings', str(ROOT / 'libs/gpu-abi/src/lib.rs'),
                          '-o', str(path / 'libgpu_abi.rlib')]]
             for command in commands:
@@ -42,7 +42,7 @@ use gpu_abi::{ModeReport, Plain, mode_phase};
 }
 '''
             (path / 'contract.rs').write_text(contract)
-            result = subprocess.run(['taskpolicy', '-b', 'rustc', '--edition=2021', '--test', '-Dwarnings',
+            result = subprocess.run(['rustc', '--edition=2021', '--test', '-Dwarnings',
                 str(path / 'contract.rs'), '--extern', f'gpu_abi={path / "libgpu_abi.rlib"}',
                 '-o', str(path / 'contract')], cwd=ROOT, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -77,7 +77,7 @@ CASE
 }
 '''.replace('FORMATTER', source).replace('CASE', case)
             (path / 'caller.rs').write_text(harness)
-            result = subprocess.run(['taskpolicy', '-b', 'rustc', '--edition=2021', '--test', '-Dwarnings',
+            result = subprocess.run(['rustc', '--edition=2021', '--test', '-Dwarnings',
                 str(path / 'caller.rs'), '--extern', f'gpu_abi={path / "libgpu_abi.rlib"}',
                 '-o', str(path / 'caller')], cwd=ROOT, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

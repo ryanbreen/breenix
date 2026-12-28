@@ -1,7 +1,6 @@
 """Exercise the production reply reader with deterministic poll and case clocks."""
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -62,8 +61,6 @@ READER
             (path / 'test.rs').write_text(fixture)
             command = ['rustc', '--edition=2021', '--test', '-Dwarnings',
                        str(path / 'test.rs'), '-o', str(path / 'test')]
-            if sys.platform == 'darwin':
-                command = ['taskpolicy', '-b', *command]
             subprocess.run(command, check=True)
             subprocess.run([str(path / 'test')], check=True)
 
@@ -119,8 +116,6 @@ mod measure {
             (path / 'test.rs').write_text(fixture)
             command = ['rustc', '--edition=2021', '--test', '-Dwarnings',
                        str(path / 'test.rs'), '-o', str(path / 'test')]
-            if sys.platform == 'darwin':
-                command = ['taskpolicy', '-b', *command]
             subprocess.run(command, check=True)
             subprocess.run([str(path / 'test')], check=True)
 

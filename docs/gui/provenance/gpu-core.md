@@ -1311,7 +1311,7 @@ To reproduce on a windowed ARM64 Linux guest with Parallels VirGL enabled:
 
    ```sh
    export CARGO_BUILD_JOBS=4
-   scripts/build-background.sh cargo run --release \
+   cargo run --release \
      --manifest-path tools/gpu-host-tests/Cargo.toml --bin vertex-reuse -- \
      "$OUT" fonts/DejaVuSans.ttf 0
    ```

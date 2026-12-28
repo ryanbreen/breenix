@@ -139,7 +139,7 @@ fn main() {
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
             (path / 'clock.rs').write_text(harness)
-            subprocess.run(['taskpolicy', '-b', 'rustc', '--edition=2021', '-Dwarnings',
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings',
                             str(path / 'clock.rs'), '-o', str(path / 'clock')], check=True)
             result = subprocess.run([str(path / 'clock')], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

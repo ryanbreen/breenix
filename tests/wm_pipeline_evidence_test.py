@@ -1,7 +1,6 @@
 """Failure pipeline evidence must survive the suite child's discarded stdout."""
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 from gt710_gr_live_unwind_test import item
@@ -20,7 +19,7 @@ class PipelineEvidence(unittest.TestCase):
             body += '\n' + item((ROOT/'userspace/programs/src/wm_suite/desktop.rs').read_text(), 'pub fn failure_diagnostic(')
             body=body.replace('"/proc/breenix/window-pipeline"',f'"{trace}"').replace('"/dev/screen-evidence"',f'"{evidence}"')
             (p/'check.rs').write_text(body+'\nfn main(){failure_pipeline();}')
-            compiler=(['taskpolicy','-b'] if sys.platform=='darwin' else [])+['rustc','--edition=2021','-Dwarnings']
+            compiler=['rustc','--edition=2021','-Dwarnings']
             subprocess.run(compiler+[str(p/'check.rs'),'-o',str(p/'check')],check=True)
             with open('/dev/null','w') as sink:subprocess.run([str(p/'check')],stdout=sink,stderr=sink,check=True)
             self.assertEqual(evidence.read_text(),'VALUE wm-pipeline 1 2 3 4 5\n')

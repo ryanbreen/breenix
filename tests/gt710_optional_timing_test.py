@@ -42,10 +42,9 @@ fn main(){let route=board::Route{sor:0,conf:16};
  assert!(runtime_rasters(&[],&[timing(27000),timing(65000)],&route,0).is_err());
 }
 '''.replace('ROOT',str(ROOT)).replace('RECIPE',recipe)
-        priority=['taskpolicy','-b'] if sys.platform=='darwin' else []
         with tempfile.TemporaryDirectory() as tmp:
             p=Path(tmp);(p/'check.rs').write_text(code)
-            subprocess.run(priority+['rustc','--edition=2021','-Dwarnings',str(p/'check.rs'),'-o',str(p/'check')],check=True)
+            subprocess.run(['rustc','--edition=2021','-Dwarnings',str(p/'check.rs'),'-o',str(p/'check')],check=True)
             subprocess.run([str(p/'check')],check=True)
 
 if __name__=='__main__':unittest.main()

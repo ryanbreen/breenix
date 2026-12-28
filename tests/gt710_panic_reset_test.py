@@ -1,7 +1,6 @@
 """Native panic output must preserve production reset and testing exit."""
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 ROOT=Path(__file__).resolve().parents[1]
@@ -40,11 +39,10 @@ fn main(){for active in [true,false] {
  assert_eq!(*EVENTS.lock().unwrap(),expected);
 }}
 '''.replace('BODY',body)
-        priority=['taskpolicy','-b'] if sys.platform=='darwin' else []
         with tempfile.TemporaryDirectory() as tmp:
             p=Path(tmp);(p/'panic.rs').write_text(fixture)
             for features in [[],['capture_panic_oracle'],['testing']]:
                 cfg=[x for f in features for x in ['--cfg',f'feature="{f}"']]
-                subprocess.run(priority+['rustc','--edition=2021','-Dwarnings',*cfg,str(p/'panic.rs'),'-o',str(p/'panic')],check=True)
+                subprocess.run(['rustc','--edition=2021','-Dwarnings',*cfg,str(p/'panic.rs'),'-o',str(p/'panic')],check=True)
                 subprocess.run([str(p/'panic')],check=True,capture_output=True)
 if __name__=='__main__':unittest.main()

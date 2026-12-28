@@ -2,7 +2,7 @@
 """Boot ARM64 shell mode and check serial chvt switching with screen read-back.
 
 Build first, then run this script with --no-build. Without that option the
-launcher builds with background priority and four Cargo jobs. The launcher owns
+launcher builds with four Cargo jobs. The launcher owns
 its mac-boot lease, window, disposable disk, Vigil registration and VM cleanup.
 """
 import argparse
@@ -43,7 +43,7 @@ def check(args):
                "--serial-log", str(serial), "--idle-exit", "90"]
     if args.no_build:
         command.append("--no-build")
-    environment = dict(os.environ, CARGO_BUILD_JOBS="4", BREENIX_BUILD_BACKGROUND="1")
+    environment = dict(os.environ, CARGO_BUILD_JOBS="4")
     with (directory / "launcher.txt").open("wb") as output:
         process = subprocess.Popen(command, cwd=ROOT, env=environment, stdin=subprocess.PIPE,
                                    stdout=output, stderr=subprocess.STDOUT, start_new_session=True)

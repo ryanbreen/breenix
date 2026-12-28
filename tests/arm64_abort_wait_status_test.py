@@ -2,7 +2,6 @@
 from pathlib import Path
 import re
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -59,8 +58,7 @@ fn main() {{
             source = path / 'abort_wait.rs'
             binary = path / 'abort_wait'
             source.write_text(harness)
-            policy = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
-            subprocess.run(policy + ['rustc', '--edition=2021', '-Dwarnings',
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings',
                                      str(source), '-o', str(binary)], check=True)
             result = subprocess.run([str(binary)], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

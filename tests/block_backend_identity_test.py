@@ -3,7 +3,6 @@
 from pathlib import Path
 import os
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -41,8 +40,7 @@ fn main() {{
         with tempfile.TemporaryDirectory(prefix='block-identity-') as tmp:
             src, exe = Path(tmp) / 'identity.rs', Path(tmp) / 'identity'
             src.write_text(harness)
-            priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
-            subprocess.run(priority + [os.environ.get('RUSTC', 'rustc'), '--edition=2021',
+            subprocess.run([os.environ.get('RUSTC', 'rustc'), '--edition=2021',
                            '-Dwarnings', str(src), '-o', str(exe)], check=True)
             subprocess.run([str(exe)], check=True)
 

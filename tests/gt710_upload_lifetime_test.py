@@ -117,7 +117,6 @@ impl Suite {
 }
 // ENTRY POINT
 '''
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         runner = (ROOT / 'libs/libbreenix/src/suite.rs').read_text()
         methods = '\n'.join(item(runner, marker) for marker in ('pub fn setup(', 'pub fn run(&self) -> !'))
         harness = harness.replace('// SUITE METHODS', methods)
@@ -134,7 +133,7 @@ impl Suite {
                 cfg = ['--cfg', 'console_fixture'] if name == 'console' else []
                 path = Path(tmp)
                 (path / 'entry.rs').write_text(fixture)
-                subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings', *cfg, str(path / 'entry.rs'),
+                subprocess.run(['rustc', '--edition=2021', '-Dwarnings', *cfg, str(path / 'entry.rs'),
                                            '-o', str(path / 'entry')], check=True)
                 subprocess.run([str(path / 'entry')], check=True)
 

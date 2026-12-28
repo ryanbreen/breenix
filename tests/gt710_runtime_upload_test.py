@@ -97,11 +97,10 @@ fn main() { producer_main(); }
         fixture = fixture.replace('BUILDER', item(runner, 'pub const fn with_finalizer('))
         fixture = fixture.replace('SETUP', item(runner, 'pub fn setup('))
         fixture = fixture.replace('RUN', item(runner, 'pub fn run(&self)'))
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
             (path / 'entry.rs').write_text(fixture)
-            subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings', str(path / 'entry.rs'), '-o', str(path / 'entry')], check=True)
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings', str(path / 'entry.rs'), '-o', str(path / 'entry')], check=True)
             subprocess.run([str(path / 'entry')], check=True)
 
 

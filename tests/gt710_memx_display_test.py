@@ -1,7 +1,6 @@
 """Exercise the K6 post-EXEC display decision against sticky W1C hardware."""
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -99,8 +98,7 @@ impl modeset::Io for Card {
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
             (path / 'display.rs').write_text(fixture)
-            priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
-            subprocess.run(priority + ['rustc', '--edition=2021', '--test', '-Dwarnings',
+            subprocess.run(['rustc', '--edition=2021', '--test', '-Dwarnings',
                            str(path / 'display.rs'), '-o', str(path / 'display')], check=True)
             subprocess.run([str(path / 'display')], check=True)
 

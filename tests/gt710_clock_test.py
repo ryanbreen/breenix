@@ -29,7 +29,6 @@
 """Fixed words exercise the production read-only GK104 clock/thermal decoder."""
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -42,7 +41,6 @@ class ClockDecoder(unittest.TestCase):
         from gt710_clock_report_test import API, anchor
         from gt710_vbios_perf_test import synthetic_rom
 
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
             rom = path / 'synthetic.rom'
@@ -51,7 +49,7 @@ class ClockDecoder(unittest.TestCase):
             # Enable only the production module's bare-metal cfg in this
             # fixture. The host executable supplies an aligned, ordinary RAM
             # buffer for its read-only BAR accesses and uses the host stdlib.
-            subprocess.run(priority + [
+            subprocess.run([
                 'rustc', '--edition=2021', '-Dwarnings',
                 '-Aexplicit_builtin_cfgs_in_flags', '--cfg', 'target_os="none"',
                 str(ROOT / 'tools/gpu-host-tests/fixtures/gk208_clock.rs'),

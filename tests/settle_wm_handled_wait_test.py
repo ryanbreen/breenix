@@ -68,7 +68,7 @@ fn main() {
         with tempfile.TemporaryDirectory(prefix='wm-handled-wait-') as tmp:
             path = Path(tmp)
             (path / 'case.rs').write_text(harness)
-            build = subprocess.run(['taskpolicy', '-b', 'rustc', '--edition=2021', '-Dwarnings',
+            build = subprocess.run(['rustc', '--edition=2021', '-Dwarnings',
                                     str(path / 'case.rs'), '-o', str(path / 'case')],
                                    env=dict(os.environ, CARGO_BUILD_JOBS='4'), capture_output=True, text=True)
             self.assertEqual(build.returncode, 0, build.stdout + build.stderr)

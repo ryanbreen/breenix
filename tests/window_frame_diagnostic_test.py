@@ -1,7 +1,6 @@
 """Execute the frame diagnostic collector and check bterm's measured boundaries."""
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 from gt710_gr_live_unwind_test import item
@@ -54,8 +53,7 @@ fn main(){
 '''.replace('COLLECTOR', collector)
         with tempfile.TemporaryDirectory(prefix='window-frame-') as directory:
             path = Path(directory)
-            priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
-            rustc = priority + ['rustc', '--edition=2021', '-Dwarnings']
+            rustc = ['rustc', '--edition=2021', '-Dwarnings']
             subprocess.run(rustc + ['--crate-name', 'breengel_abi', '--crate-type', 'rlib',
                 str(ROOT / 'libs/breengel-abi/src/lib.rs'), '--out-dir', str(path)], check=True)
             (path / 'check.rs').write_text(harness)

@@ -37,14 +37,13 @@ fn healthy_receipt_does_not_precede_its_sampler_with_another_trap_scan() {
     }
 }
 '''
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory(prefix='gt710-reap-cost-') as directory:
             p = Path(directory)
             (p / 'adapter.rs').write_text(source)
-            subprocess.run(priority + ['rustc', '--edition=2021', '--crate-name', 'gpu_abi',
+            subprocess.run(['rustc', '--edition=2021', '--crate-name', 'gpu_abi',
                            '--crate-type', 'rlib', str(ROOT / 'libs/gpu-abi/src/lib.rs'),
                            '-o', str(p / 'libgpu_abi.rlib')], check=True)
-            subprocess.run(priority + ['rustc', '--edition=2021', '--test', '-Dwarnings',
+            subprocess.run(['rustc', '--edition=2021', '--test', '-Dwarnings',
                            '--extern', f'gpu_abi={p / "libgpu_abi.rlib"}',
                            str(p / 'adapter.rs'), '-o', str(p / 'adapter')], check=True)
             arguments = [] if '--all-adapter-cases' in sys.argv else ['healthy_receipt_does_not_precede']

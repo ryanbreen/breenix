@@ -76,11 +76,10 @@ fn live_draw_delta_includes_its_native_latch_and_read_failure_is_not_a_count(){
  assert_eq!(WAITS.with(Cell::get),waits);
 }
 '''.replace('HELPER', helper).replace('PRODUCER', producer)
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory(prefix='gt710-stage-counts-') as directory:
             path = Path(directory)
             (path / 'counts.rs').write_text(fixture)
-            subprocess.run(priority + ['rustc', '--edition=2021', '--test', '-Dwarnings',
+            subprocess.run(['rustc', '--edition=2021', '--test', '-Dwarnings',
                            str(path / 'counts.rs'), '-o', str(path / 'counts')], check=True)
             subprocess.run([str(path / 'counts'), '--nocapture'], check=True)
 

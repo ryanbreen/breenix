@@ -68,7 +68,7 @@ fn main() {
         with tempfile.TemporaryDirectory(prefix='bterm-hup-') as tmp:
             path = Path(tmp)
             (path / 'hup.rs').write_text(harness)
-            subprocess.run(['taskpolicy', '-b', 'rustc', '--edition=2021', '-Dwarnings',
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings',
                             str(path / 'hup.rs'), '-o', str(path / 'hup')], check=True)
             result = subprocess.run([str(path / 'hup')], capture_output=True, text=True)
             self.assertEqual(result.returncode, -1,

@@ -6,10 +6,10 @@ Linux uses the immutable bcapture image in the xz suite's ORACLE. Set
 `BCAPTURE_LINUX_IMAGE` to the full image ID for another build of that oracle.
 
 ```sh
-nice -n 15 python3 tools/speedbench/bench.py corpus
+python3 tools/speedbench/bench.py corpus
 python3 tools/speedbench/bench.py list
-~/.claude/tools/deploy-lock.sh run breenix-speedbench-mac -- nice -n 15 python3 tools/speedbench/bench.py run --host linux --smoke --out target/smoke
-~/.claude/tools/deploy-lock.sh run breenix-speedbench-mac -- nice -n 15 python3 tools/speedbench/bench.py run --host linux --rows sort-words sort-words.single --out target/selected
+~/.claude/tools/deploy-lock.sh run breenix-speedbench-mac -- python3 tools/speedbench/bench.py run --host linux --smoke --out target/smoke
+~/.claude/tools/deploy-lock.sh run breenix-speedbench-mac -- python3 tools/speedbench/bench.py run --host linux --rows sort-words sort-words.single --out target/selected
 ```
 
 Use a fresh output directory. Omit `--rows` to run the catalog. Smoke checks
@@ -132,6 +132,6 @@ from a local tag of the same oracle and record its immutable ID. The
 diagnostic label prevents selection for scored runs.
 
 ```sh
-nice -n 15 docker build --pull=false -f tools/speedbench/diagnostic.Dockerfile -t breenix-speedbench-diagnostic:h0 --iidfile target/diagnostic.id tools/speedbench
-nice -n 15 python3 -m unittest discover -s tools/speedbench
+docker build --pull=false -f tools/speedbench/diagnostic.Dockerfile -t breenix-speedbench-diagnostic:h0 --iidfile target/diagnostic.id tools/speedbench
+python3 -m unittest discover -s tools/speedbench
 ```
