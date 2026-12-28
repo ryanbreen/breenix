@@ -4134,7 +4134,7 @@ pub mod fill_window {
         COMMIT.with(|slot| *slot.borrow_mut() = hook);
     }
     /// Run `hook(page)` when this thread's fault on file page `page` has
-    /// ended its fill's claim, before it looks whether the page is there.
+    /// ended its fill's claim, before each look whether the page is there.
     pub fn on_unclaimed(hook: Hook) {
         UNCLAIMED.with(|slot| *slot.borrow_mut() = hook);
     }
@@ -4342,6 +4342,8 @@ pub(crate) fn fault_cluster(index: u64, low: u64, high: u64, valid: u64) -> (u64
 pub(crate) fn fill_for_fault(handle: &VNode, index: u64, first: u64, last: u64) -> Result<(), MapError> {
     let map = &handle.map;
     let settled = || {
+        #[cfg(test)]
+        fill_window::unclaimed(index);
         let inner = map.state.inner.lock();
         inner.pages.contains(index) || inner.holes.contains(index) || index >= pages(inner.mapped_size)
     };
@@ -4353,12 +4355,17 @@ pub(crate) fn fill_for_fault(handle: &VNode, index: u64, first: u64, last: u64) 
         fill_claimed(handle, &mut transfer, claim.id, first, last, Others::Wait, true)
     };
     let mut filled = fill(first, last);
-    #[cfg(test)]
-    fill_window::unclaimed(index);
-    if filled.is_err() && (first, last) != (index, index + 1) && !settled() {
-        filled = fill(index, index + 1);
+    // One look that finds the page is enough: reclaim can take it before another.
+    if settled() {
+        return Ok(());
     }
-    if settled() { Ok(()) } else { filled }
+    if filled.is_err() && (first, last) != (index, index + 1) {
+        filled = fill(index, index + 1);
+        if settled() {
+            return Ok(());
+        }
+    }
+    filled
 }
 
 /// The readahead a stream's demand ending at `end` asks for (`populate_stream`).

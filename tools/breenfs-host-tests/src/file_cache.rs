@@ -344,6 +344,35 @@ fn reclaim_takes_an_unmapped_page_of_a_running_program_and_a_fault_brings_it_bac
     fill_window::on_unclaimed(None);
     assert_eq!(end, Ok(15), "a fault whose page was reclaimed before the access ran again");
     assert!(node.map.cached_page(40).unwrap() == bytes[page..page + BLOCK_SIZE]);
+
+    // Page 44 is cached, so the cluster of page 40 is read in two batches. The
+    // first brings page 40, and the disk has no memory for the second. Once a
+    // look has found page 40, the fault is not out of memory, even if reclaim
+    // takes the page before another look.
+    let disk = Arc::new(Disk::new());
+    let (ino, extents, bytes) = layout(&disk, 0x64, &[(0, 64)]);
+    let fs = observer(&disk, 3_406_014);
+    let node = fs.open(ino).unwrap();
+    let program = bind(node.clone(), ProcessId::new(1), &table, &vma, 0, false, None, true).unwrap();
+    drop(populate(&node, 44, 1).unwrap_or_else(|_| panic!("population")));
+    let block = extents[0].1.phys_start + u64::from(extents[0].1.extent_offset) + 46;
+    disk.fail_at(Some((block, BlockError::OutOfMemory)));
+    let (mut looks, cache) = (0, node.clone());
+    fill_window::on_unclaimed(Some(Box::new(move |_| {
+        looks += 1;
+        match looks {
+            1 => assert!(cache.map.cached_page(40).is_some() && cache.map.cached_page(45).is_none(), "the batches"),
+            _ => {
+                page_daemon_pass(1000);
+                assert_eq!(cached(&cache), 0, "reclaim left the pages of the fill");
+            }
+        }
+    })));
+    let end = program.fault_at(&mut ProcessPageTable::default(), va, page as u64, prot, 64);
+    fill_window::on_unclaimed(None);
+    disk.fail_at(None);
+    assert!(end.is_ok(), "a neighbor's error ended a fault whose page was read: {end:?}");
+    assert!(node.map.cached_page(40).unwrap() == bytes[page..page + BLOCK_SIZE]);
 }
 
 /// A cache that loses its last owner while a reclaim scan holds its pages
