@@ -194,6 +194,19 @@ fn a_clock_that_was_a_tick_ahead_is_not_counted_twice() {
     assert_eq!([read(4), read(3), read(5)], [4, 4, 5]);
 }
 
+/// A reading gave user time the tick that the processor then gave system time.
+#[test]
+fn a_tick_that_went_to_another_column_is_not_counted_twice() {
+    let mut report = CpuReport::new();
+    let mut read = |ticks: [u64; 4]| report.read(ticks.map(|n| n * 10_000_000), 0);
+    assert_eq!(read([1, 0, 0, 0]), [1, 0, 0, 0, 0]);
+    assert_eq!(read([0, 0, 1, 0]), [1, 0, 0, 0, 0]);
+    assert_eq!(read([0, 0, 1, 1]), [1, 0, 0, 1, 0]);
+    // The columns are right again once the clock gives user time a tick.
+    assert_eq!(read([1, 0, 1, 1]), [1, 0, 1, 1, 0]);
+    assert_eq!(read([1, 0, 3, 1]), [1, 0, 3, 1, 0]);
+}
+
 #[test]
 fn live_interval_and_switch_agree_across_tick_boundaries() {
     use cpu_time::{Clock, Mode::*};

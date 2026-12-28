@@ -189,8 +189,16 @@ impl CpuReport {
         let now = ns.map(|n| n / TICK_NS);
         let mut gained: [u64; 4] = core::array::from_fn(|i| now[i].saturating_sub(self.seen[i]));
         // A processor changes its mode without a full barrier, so a reading that
-        // crosses the change can be ahead of the next one by a tick.
-        self.seen = core::array::from_fn(|i| now[i].max(self.seen[i]));
+        // crosses the change can give a column ticks that go to another one. They
+        // are in `seen`, and come out of what the others gain, until the clock
+        // gives the column as many: the sum is always the time that has passed.
+        let mut ahead: u64 = (0..4).map(|i| self.seen[i].saturating_sub(now[i])).sum();
+        for (gained, seen) in gained.iter_mut().zip(&mut self.seen) {
+            let less = ahead.min(*gained);
+            ahead -= less;
+            *gained -= less;
+            *seen += *gained;
+        }
         let due = (stolen_ns / TICK_NS).saturating_sub(self.stolen);
         let busy: u64 = gained[..3].iter().sum();
         let from_busy = due.min(busy);
