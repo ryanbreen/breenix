@@ -412,6 +412,7 @@ mod web_checks;
 mod window_checks;
 
 mod lookup_checks;
+mod line_checks;
 mod mss_checks;
 mod nagle_checks;
 mod option_checks;

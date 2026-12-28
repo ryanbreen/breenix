@@ -3,16 +3,18 @@
 //! Implements TCP packet parsing, construction, and connection state machine (RFC 793).
 //!
 //! Each connection keeps the bytes it has not seen acknowledged in a bounded send
-//! buffer and transmits new data only within both the peer's advertised window and
-//! its congestion window, which Limited Transmit (RFC 3042) exceeds by one segment
-//! on each of the first two duplicate ACKs. Its congestion policy (`tcp/congestion.rs`, NewReno) sets
-//! that window; loss recovery (`tcp/recovery.rs`) fast retransmits on the third
-//! duplicate ACK and repairs each further hole a partial ACK reveals (RFC 5681,
-//! RFC 6582). A retransmission timeout resends only the oldest segment and slow
-//! start resumes. Bytes IP output could not take stay queued and go out again from
-//! `drain_deferred_tx`, or from the retransmission timer when no other path runs the
-//! connection's output. Received bytes go into a bounded receive buffer whose free
-//! space is the advertised window.
+//! buffer, which grows with what a distant line carries, and transmits new data only
+//! within both the peer's advertised window and its congestion window, which Limited
+//! Transmit (RFC 3042) exceeds by one segment on each of the first two duplicate
+//! ACKs. Its congestion policy (`tcp/congestion.rs`, CUBIC) sets that window. Loss
+//! recovery (`tcp/recovery.rs`) begins with the third duplicate ACK, or when SACK
+//! blocks show a segment lost. It repairs what those show lost (`tcp/sack.rs`, RFC
+//! 6675) or, without them, each further hole a partial ACK reveals (RFC 6582). A
+//! probe finds the loss of a flight's last segments (RFC 8985). A retransmission
+//! timeout resends only the oldest segment and slow start resumes. Bytes IP output
+//! could not take stay queued and go out again from `drain_deferred_tx`, or from the
+//! retransmission timer when no other path runs the connection's output. Received
+//! bytes go into a bounded receive buffer whose free space is the advertised window.
 //!
 //! A SYN to a listener makes a child connection in SYN_RECEIVED, which retransmits
 //! its SYN+ACK on its own timer and is dropped by a reset or when its retries run
@@ -33,7 +35,7 @@
 
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use spin::Mutex;
 
 #[cfg(any(target_arch = "aarch64", not(target_os = "none")))]
@@ -50,6 +52,8 @@ pub(crate) mod lookup_probe;
 mod receive;
 #[path = "tcp/recovery.rs"]
 mod recovery;
+#[path = "tcp/sack.rs"]
+mod sack;
 #[path = "tcp/stream.rs"]
 mod stream;
 #[path = "tcp/wire.rs"]
@@ -101,6 +105,19 @@ const RX_DOUBLINGS: u8 = 2;
 /// size already carries 50 MB/s.
 const RX_GROWS_FROM_MS: u64 = 2;
 const TX_FRAGMENTS_PER_CONNECTION: usize = 64;
+/// The shortest smoothed round trip whose last segments a probe follows, and
+/// how much longer it waits for the acknowledgement of a lone segment, which a
+/// peer may delay (RFC 8985 section 7.2).
+const PROBE_FROM_MS: u64 = 2;
+const PROBE_LONE_MS: u64 = 200;
+/// How often a connection's send buffer may double (`grow_tx`), and the
+/// fragment budget with it.
+const TX_DOUBLINGS: u8 = 3;
+/// The shortest smoothed round trip over which it does.
+const TX_GROWS_FROM_MS: u64 = 2;
+/// What all connections together may hold beyond their first buffers: half the
+/// frames of the send pool, so that new connections always find some.
+const TX_GROWN_MAX: usize = 512 * FRAME_SIZE;
 const TX_POOL_RETRY_MS: u64 = 1;
 
 pub(crate) fn provision_packet_frames() {
@@ -148,6 +165,10 @@ static TX_RETRANSMITTED_SEGMENTS: AtomicU64 = AtomicU64::new(0);
 static TX_FAST_RETRANSMITS: AtomicU64 = AtomicU64::new(0);
 /// Of those: repairs a partial ACK in fast recovery asks for (RFC 6582).
 static TX_PARTIAL_ACK_RETRANSMITS: AtomicU64 = AtomicU64::new(0);
+/// Of those: holes the peer's SACK blocks show lost (RFC 6675).
+static TX_SACK_RETRANSMITS: AtomicU64 = AtomicU64::new(0);
+/// Of those: tail loss probes that sent the last segment again (RFC 8985).
+static TX_TAIL_PROBES: AtomicU64 = AtomicU64::new(0);
 /// Of those: resends after a retransmission timeout, the oldest segment and
 /// what slow start sends again behind it.
 static TX_TIMEOUT_RETRANSMITS: AtomicU64 = AtomicU64::new(0);
@@ -174,6 +195,9 @@ enum Repair {
     Fast,
     /// A partial ACK in fast recovery found the next hole.
     PartialAck,
+    /// SACK blocks name data sent after the segment was sent again, so it was
+    /// lost again.
+    Again,
 }
 
 fn count_resend(cause: Option<Resend>) {
@@ -252,8 +276,9 @@ pub const LOOPBACK_MSS: u16 = 16384;
 
 /// Fallback receive budget for callers without a socket.
 pub const DEFAULT_RCVBUF: usize = 106_496;
-/// Send buffer of a connection: unacknowledged and unsent bytes together.
-pub const DEFAULT_SNDBUF: usize = 65536;
+/// Send buffer of a connection: unacknowledged and unsent bytes together. It is
+/// what a socket that never set SO_SNDBUF asks for, and only that one grows.
+pub const DEFAULT_SNDBUF: usize = 106_496;
 
 /// The 2 MSL of RFC 9293 3.6.1, for segments that live 30 seconds at most.
 pub const TIME_WAIT_MS: u64 = 60_000;
@@ -378,6 +403,12 @@ pub(crate) fn run_timers() -> Option<u64> {
                 let conn = connections.established.get_mut(at);
                 if conn.rtx_deadline_ms != 0 && now >= conn.rtx_deadline_ms {
                     conn.retransmit_timeout(now);
+                }
+                if conn.late_deadline_ms.is_some_and(|deadline| now >= deadline) {
+                    conn.count_late_as_lost();
+                }
+                if conn.probe_deadline_ms.is_some_and(|deadline| now >= deadline) {
+                    conn.send_probe();
                 }
                 if conn.ack_deadline_ms.is_some_and(|deadline| now >= deadline) {
                     conn.ack_deadline_ms = None;
@@ -652,6 +683,8 @@ pub struct TcpHeader {
     /// The window scale option's value.
     pub window_shift: Option<u8>,
     sack_permitted: bool,
+    /// What a segment other than a SYN says of data beyond `ack_num`.
+    sack: sack::Blocks,
     /// Bytes of data after the header.
     pub payload_len: usize,
 }
@@ -680,10 +713,11 @@ impl TcpHeader {
         let window_size = u16::from_be_bytes([data[14], data[15]]);
         let checksum = u16::from_be_bytes([data[16], data[17]]);
         let urgent_ptr = u16::from_be_bytes([data[18], data[19]]);
-        let options = if flags.syn {
-            SynOptions::parse(&data[TCP_HEADER_MIN_SIZE..header_len])
+        let options = &data[TCP_HEADER_MIN_SIZE..header_len];
+        let (options, sack) = if flags.syn {
+            (SynOptions::parse(options), sack::Blocks::default())
         } else {
-            SynOptions::default()
+            (SynOptions::default(), sack::Blocks::parse(options))
         };
 
         let payload = &data[header_len..];
@@ -702,6 +736,7 @@ impl TcpHeader {
                 mss_option: options.mss,
                 window_shift: options.window_shift,
                 sack_permitted: options.sack_permitted,
+                sack,
                 payload_len: payload.len(),
             },
             payload,
@@ -1119,8 +1154,9 @@ pub struct TcpConnection {
     rx_mark: (u32, u64),
     /// The handshake's round trip, 0 if its SYN was sent again.
     handshake_ms: u64,
-    /// Bytes the send buffer holds at most.
+    /// Bytes the send buffer holds at most, before `tx_growth`.
     snd_cap: usize,
+    tx_growth: TxGrowth,
     claim: Claim,
     /// The owner's IP_TTL: the time to live of every segment it sends.
     /// What its packets' headers carry of the socket's options.
@@ -1160,10 +1196,17 @@ pub struct TcpConnection {
     /// IP output refused a segment of queued output: the retransmission timer
     /// tries it again if nothing else does.
     tx_blocked: bool,
-    /// The congestion policy, NewReno (`tcp/congestion.rs`).
+    /// The congestion policy (`tcp/congestion.rs`).
     cc: congestion::Controller,
     /// Duplicate-ACK counting and the fast recovery episode (`tcp/recovery.rs`).
     recovery: recovery::Recovery,
+    /// What the peer holds beyond `send_unack` (`tcp/sack.rs`).
+    sacked: sack::Scoreboard,
+    /// When a tail loss probe goes, and whether the last one sent data again.
+    probe_deadline_ms: Option<u64>,
+    probe_resent: bool,
+    /// When the oldest hole is lost, however little was held behind it.
+    late_deadline_ms: Option<u64>,
     /// A repair of the first unacknowledged segment not yet sent: output
     /// sends it before new data, and keeps it owed if IP output refuses it.
     repair: Option<Repair>,
@@ -1206,6 +1249,37 @@ pub struct TcpConnection {
     /// Monotonic ms at which the connection entered TIME_WAIT, or at which an
     /// orphan began waiting in FIN_WAIT_2.
     timer_since_ms: u64,
+}
+
+/// The bytes by which `TxGrowth`s have grown send buffers.
+static TX_GROWN: AtomicUsize = AtomicUsize::new(0);
+
+/// How far a connection's send buffer has grown, and its part of `TX_GROWN`.
+#[derive(Default)]
+struct TxGrowth {
+    doublings: u8,
+    bytes: usize,
+}
+
+impl TxGrowth {
+    /// Double a buffer that was `cap` bytes at first, if `TX_GROWN_MAX` allows.
+    fn double(&mut self, cap: usize) {
+        let more = cap << self.doublings;
+        if TX_GROWN.fetch_add(more, Ordering::Relaxed) + more > TX_GROWN_MAX {
+            TX_GROWN.fetch_sub(more, Ordering::Relaxed);
+        } else {
+            self.doublings += 1;
+            self.bytes += more;
+        }
+    }
+}
+
+impl Drop for TxGrowth {
+    fn drop(&mut self) {
+        if self.bytes != 0 {
+            TX_GROWN.fetch_sub(self.bytes, Ordering::Relaxed);
+        }
+    }
 }
 
 /// An urgent byte in the receive stream, which `take_payload` appends alone.
@@ -1400,15 +1474,33 @@ impl TcpConnection {
 
     /// Bytes the send buffer can take now.
     pub fn tx_space(&self) -> usize {
-        self.snd_cap
+        (self.snd_cap << self.tx_growth.doublings)
             .saturating_sub(self.tx_buffer.len())
             .min(self.tx_fragment_space() * FRAME_SIZE)
     }
 
     fn tx_fragment_space(&self) -> usize {
-        TX_FRAGMENTS_PER_CONNECTION
+        (TX_FRAGMENTS_PER_CONNECTION << self.tx_growth.doublings)
             .min(send_frames().capacity() / 2)
             .saturating_sub(self.tx_buffer.fragment_count())
+    }
+
+    /// Double the send buffer where it is what holds the sender back: it is
+    /// full, all but a short tail is on its way, and both windows would take
+    /// more. One buffer goes per round trip, so over a long one a small buffer
+    /// sets the rate, whatever the line takes. A connection keeps what it gained
+    /// until the peer has acknowledged everything (`process_ack`).
+    fn grow_tx(&mut self) {
+        let windows = self.send_window.min(self.cc.cwnd()) as usize;
+        if self.tx_growth.doublings < TX_DOUBLINGS
+            && self.snd_cap == DEFAULT_SNDBUF
+            && self.srtt_ms >= TX_GROWS_FROM_MS
+            && self.tx_space() < usize::from(self.mss)
+            && self.tx_buffer.len() - self.tx_sent < usize::from(self.mss)
+            && self.tx_sent < windows
+        {
+            self.tx_growth.double(self.snd_cap);
+        }
     }
 
     fn has_tx_backing(&self, shared_free: bool) -> bool {
@@ -1463,7 +1555,11 @@ impl TcpConnection {
             self.rcv_cap = rcv_cap;
             self.rx_doublings = 0;
         }
-        self.snd_cap = sndbuf.max(1);
+        let snd_cap = sndbuf.max(1);
+        if snd_cap != self.snd_cap {
+            self.snd_cap = snd_cap;
+            self.tx_growth = TxGrowth::default();
+        }
     }
 
     /// Take what the socket's options say of the packets of this connection,
@@ -1529,6 +1625,7 @@ impl TcpConnection {
             rx_mark: (0, 0),
             handshake_ms: 0,
             snd_cap: DEFAULT_SNDBUF,
+            tx_growth: TxGrowth::default(),
             claim: Claim::default(),
             marks: super::ipv4::DEFAULT_TTL.into(),
             v6_socket: false,
@@ -1547,8 +1644,12 @@ impl TcpConnection {
             send_max: initial_seq.wrapping_add(1),
             max_send_window: 0,
             tx_blocked: false,
-            cc: congestion::Controller::new_reno(),
+            cc: congestion::Controller::new(),
             recovery: recovery::Recovery::new(),
+            sacked: sack::Scoreboard::new(),
+            probe_deadline_ms: None,
+            probe_resent: false,
+            late_deadline_ms: None,
             repair: None,
             resend: None,
             last_send_ms: now_ms(),
@@ -1980,6 +2081,7 @@ impl TcpConnection {
             if self.rtt_probe.is_none() && self.retries == 0 {
                 self.rtt_probe = Some((self.send_next, now_ms()));
             }
+            self.arm_probe();
         }
         self.arm_retransmit();
     }
@@ -2012,6 +2114,9 @@ impl TcpConnection {
         }
         let smss = u32::from(self.mss);
         let mss = usize::from(self.mss);
+        if self.recovery.by_sack() && !self.send_lost() {
+            return false;
+        }
         if self.tx_sent < self.tx_buffer.len()
             && self.send_unack == self.send_max
             && now_ms().saturating_sub(self.last_send_ms) > self.rto_ms
@@ -2055,10 +2160,12 @@ impl TcpConnection {
                 return true;
             }
             // `tx_sent` is what has left from `send_unack` to `send_next`: the
-            // flight the congestion window admits against. A segment goes only
-            // whole; one may whenever the flight is empty, so a window below
-            // the SMSS cannot stall the connection.
-            let allowance = (self.cc.cwnd() as usize).saturating_sub(self.tx_sent);
+            // flight the congestion window admits against, but where the peer
+            // says what arrived. A segment goes only whole; one may whenever
+            // the flight is empty, so a window below the SMSS cannot stall the
+            // connection.
+            let flight = if self.recovery.by_sack() { self.in_flight() } else { self.tx_sent };
+            let allowance = (self.cc.cwnd() as usize).saturating_sub(flight);
             let limited = allowance < want && self.tx_sent != 0;
             if limited && (!new_data || !self.recovery.limited_transmit_allows(want as u32, smss)) {
                 // The congestion window is full, and Limited Transmit does not
@@ -2098,6 +2205,7 @@ impl TcpConnection {
             if limited {
                 self.recovery.limited_transmit_sent(len as u32);
             }
+            self.recovery.sent(len as u32);
             if !new_data {
                 count_resend(self.resend);
             }
@@ -2121,6 +2229,132 @@ impl TcpConnection {
         true
     }
 
+    /// Something beyond `send_unack` arrived: three times is a loss, or once
+    /// where SACK blocks show one.
+    fn note_duplicate(&mut self) {
+        let (ack, smss) = (self.send_unack, u32::from(self.mss));
+        let flight = self.data_in_flight() as u32;
+        let highest_sent = self.send_max.wrapping_sub(1);
+        let lost = self.sacked.oldest_lost(ack, smss);
+        if self.recovery.duplicate(&mut self.cc, ack, highest_sent, flight, smss, lost) {
+            self.sacked.restart();
+            TX_FAST_RECOVERIES.fetch_add(1, Ordering::Relaxed);
+            self.repair = Some(Repair::Fast);
+        }
+    }
+
+    /// Where the peer holds something sent after the oldest hole, or after that
+    /// was sent again, but too little to call it lost, only time tells it from
+    /// late: a quarter of a round trip (RFC 8985 section 6.2, step 4).
+    fn arm_late(&mut self) {
+        let wanted = if self.recovery.active() {
+            self.recovery.by_sack() && self.repair.is_none() && self.sacked.passed_again(self.send_unack)
+        } else {
+            !self.sacked.is_empty()
+        };
+        if !wanted {
+            self.late_deadline_ms = None;
+        } else if self.late_deadline_ms.is_none() {
+            let deadline = now_ms() + (self.srtt_ms / 4).max(1);
+            self.late_deadline_ms = Some(deadline);
+            note_timer_deadline(deadline);
+        }
+    }
+
+    /// That time is over.
+    fn count_late_as_lost(&mut self) {
+        self.late_deadline_ms = None;
+        if self.recovery.by_sack() {
+            self.repair = Some(Repair::Again);
+        } else {
+            self.sacked.all_lost();
+            self.note_duplicate();
+        }
+        self.push_output();
+    }
+
+    /// Ask for a tail loss probe in two round trips (RFC 8985 section 7.2). When
+    /// the last segments of a flight are lost, nothing arrives behind them to
+    /// say so, and without it they wait for the retransmission timer, at least
+    /// a second.
+    fn arm_probe(&mut self) {
+        let wanted = self.sack_permitted
+            && self.srtt_ms >= PROBE_FROM_MS
+            && self.send_unack != self.send_max
+            && self.send_window != 0
+            && self.sacked.is_empty()
+            && !self.sacked.probing()
+            && !self.recovery.active()
+            && self.retries == 0;
+        self.probe_deadline_ms = wanted.then(|| {
+            let lone = self.data_in_flight() <= usize::from(self.mss);
+            now_ms() + 2 * self.srtt_ms + if lone { PROBE_LONE_MS } else { 0 }
+        });
+        if let Some(deadline) = self.probe_deadline_ms {
+            note_timer_deadline(deadline);
+        }
+    }
+
+    /// Send a new segment, or without one the last again (RFC 8985 section
+    /// 7.3), so that the peer's answer says what is missing before it. Data
+    /// that Nagle's rule holds stays held.
+    fn send_probe(&mut self) {
+        self.probe_deadline_ms = None;
+        let mss = usize::from(self.mss);
+        let fresh = self.tx_buffer.len() - self.tx_sent >= mss
+            && self.send_window as usize >= self.tx_sent + mss
+            && self.send_next == self.send_max;
+        let flight = self.data_in_flight();
+        let len = flight.min(mss);
+        let offset = if fresh { self.tx_sent } else { flight - len };
+        let len = if fresh { mss } else { len };
+        if len == 0 || !self.send_data(offset, len) {
+            return;
+        }
+        if fresh {
+            self.tx_sent += len;
+            self.send_next = self.send_next.wrapping_add(len as u32);
+            self.send_max = self.send_next;
+        } else {
+            self.rtt_probe = None;
+            TX_RETRANSMITTED_SEGMENTS.fetch_add(1, Ordering::Relaxed);
+            TX_TAIL_PROBES.fetch_add(1, Ordering::Relaxed);
+        }
+        self.probe_resent = !fresh;
+        self.last_send_ms = now_ms();
+        self.sacked.probe(self.send_unack.wrapping_add((offset + len) as u32));
+        self.restart_retransmit();
+    }
+
+    /// Bytes in the network, as far as the peer's SACK blocks say.
+    fn in_flight(&self) -> usize {
+        self.sacked.in_flight(self.send_unack, self.send_max, u32::from(self.mss)) as usize
+    }
+
+    /// Send again what the peer's SACK blocks show lost, as far as the
+    /// congestion window allows (RFC 6675 section 5, step C). False when IP
+    /// output refused a segment.
+    fn send_lost(&mut self) -> bool {
+        let smss = u32::from(self.mss);
+        while let Some((seq, len)) = self.sacked.next_lost(self.send_unack, smss) {
+            let offset = seq.wrapping_sub(self.send_unack) as usize;
+            let len = (len as usize).min(self.tx_buffer.len().saturating_sub(offset));
+            if len == 0 || self.in_flight() + usize::from(self.mss) > self.cc.cwnd() as usize {
+                break;
+            }
+            if !self.send_data(offset, len) {
+                return false;
+            }
+            self.sacked.resent(seq.wrapping_add(len as u32), self.send_max, offset == 0);
+            self.recovery.sent(len as u32);
+            self.rtt_probe = None;
+            self.last_send_ms = now_ms();
+            TX_RETRANSMITTED_SEGMENTS.fetch_add(1, Ordering::Relaxed);
+            TX_SACK_RETRANSMITS.fetch_add(1, Ordering::Relaxed);
+        }
+        true
+    }
+
     /// Retransmit the first unacknowledged segment, leaving `send_next` and
     /// the flight as they are (RFC 5681 3.2 step 2, RFC 6582 3.2 step 3). A FIN
     /// alone outstanding is sent again. False when IP output refused it: the
@@ -2131,6 +2365,8 @@ impl TcpConnection {
             if !self.send_data(0, len) {
                 return false;
             }
+            self.sacked.resent(self.send_unack.wrapping_add(len as u32), self.send_max, true);
+            self.recovery.sent(len as u32);
         } else if let Some(fin) = self.fin_seq.filter(|_| !self.fin_acked) {
             let seg = self.segment(fin, TcpFlags::fin_ack());
             if !transmit(&seg, &[], [&[], &[]]) {
@@ -2147,6 +2383,7 @@ impl TcpConnection {
         let counter = match repair {
             Repair::Fast => &TX_FAST_RETRANSMITS,
             Repair::PartialAck => &TX_PARTIAL_ACK_RETRANSMITS,
+            Repair::Again => &TX_SACK_RETRANSMITS,
         };
         counter.fetch_add(1, Ordering::Relaxed);
         true
@@ -2239,6 +2476,7 @@ impl TcpConnection {
     /// restarts from the oldest byte when the receive path drains.
     fn resegment(&mut self, mss: u16) {
         self.mss = mss;
+        self.sacked.clear();
         self.send_next = self.send_unack;
         self.tx_sent = 0;
         self.resend = Some(Resend::Other);
@@ -2375,6 +2613,8 @@ impl TcpConnection {
     /// timer runs for and set its next deadline.
     fn retransmit_timeout(&mut self, now: u64) {
         self.rtx_deadline_ms = 0;
+        self.probe_deadline_ms = None;
+        self.late_deadline_ms = None;
         if !self.needs_retransmit_timer() {
             return;
         }
@@ -2445,6 +2685,7 @@ impl TcpConnection {
         let flight = self.data_in_flight() as u32;
         let first = self.retries == 0;
         self.recovery.timeout(&mut self.cc, highest_sent, flight, u32::from(self.mss), first);
+        self.sacked.clear();
         self.repair = None;
         self.resend = Some(Resend::Timeout);
         self.send_next = self.send_unack;
@@ -2490,6 +2731,8 @@ impl TcpConnection {
             self.retries = 0;
         }
         let acked = ack.wrapping_sub(self.send_unack) as usize;
+        let held_was = self.sacked.held();
+        let flight_was = self.data_in_flight() as u32;
         let smss = u32::from(self.mss);
         let mut freed = false;
         // A duplicate ACK in RFC 5681 section 2's sense: data is outstanding,
@@ -2497,30 +2740,41 @@ impl TcpConnection {
         // cumulative ACK nor changes the window. A window update is not one,
         // and neither is the answer to a zero-window probe: persist is
         // separate from loss recovery.
+        // With SACK blocks it is one that names bytes not known before, and
+        // whatever else it carries (RFC 6675 section 2).
         let duplicate = acked == 0
             && self.data_in_flight() != 0
-            && payload_len == 0
-            && !header.flags.syn
-            && !header.flags.fin
-            && self.send_window == window_was
-            && self.send_window != 0;
+            && if header.sack.is_empty() {
+                payload_len == 0
+                    && !header.flags.syn
+                    && !header.flags.fin
+                    && self.send_window == window_was
+                    && self.send_window != 0
+            } else {
+                self.sacked.take(&header.sack, ack, self.send_max)
+            };
         if duplicate {
-            let flight = self.data_in_flight() as u32;
-            let highest_sent = self.send_max.wrapping_sub(1);
-            if self.recovery.duplicate(&mut self.cc, ack, highest_sent, flight, smss) {
-                TX_FAST_RECOVERIES.fetch_add(1, Ordering::Relaxed);
-                self.repair = Some(Repair::Fast);
-            }
+            self.note_duplicate();
         } else if acked > 0 {
             let data = acked.min(self.tx_buffer.len());
             self.tx_buffer.consume(data);
             self.send_unack = ack;
+            let probed = self.sacked.advance(ack, self.send_max);
+            if probed && self.probe_resent && !header.sack.repeats(ack) {
+                // The probe filled a hole that nothing else showed: the line
+                // lost a segment, and the window answers (RFC 8985 7.4).
+                self.cc.on_enter_recovery(flight_was, smss, false);
+            }
+            self.sacked.take(&header.sack, ack, self.send_max);
             if seq_lt(self.send_next, ack) {
                 self.send_next = ack;
             }
             self.tx_sent = (self.send_next.wrapping_sub(self.send_unack) as usize)
                 .min(self.tx_buffer.len());
             freed = data > 0;
+            if self.tx_buffer.is_empty() {
+                self.tx_growth = TxGrowth::default();
+            }
             if self.fin_seq.is_some_and(|fin| seq_lt(fin, ack)) {
                 self.fin_acked = true;
             }
@@ -2535,7 +2789,8 @@ impl TcpConnection {
             }
             self.retries = 0;
             let flight = self.data_in_flight() as u32;
-            let response = self.recovery.advance(&mut self.cc, ack, data as u32, flight, smss);
+            let clock = (now_ms(), self.srtt_ms);
+            let response = self.recovery.advance(&mut self.cc, ack, data as u32, flight, smss, clock);
             if response.repair {
                 self.repair = Some(Repair::PartialAck);
             }
@@ -2544,14 +2799,27 @@ impl TcpConnection {
             } else {
                 self.arm_retransmit();
             }
+            self.arm_probe();
         } else if self.send_window != window_was {
             self.arm_retransmit();
         }
+        if self.recovery.by_sack() {
+            let delivered = (acked as u32).wrapping_add(self.sacked.held()).wrapping_sub(held_was);
+            let pipe = self.in_flight() as u32;
+            let safe = acked > 0 && self.sacked.next_lost(self.send_unack, smss).is_none();
+            let window = self.recovery.window(delivered, pipe, self.cc.ssthresh(), smss, safe);
+            self.cc.set_recovery_window(window);
+            if self.repair.is_none() && self.sacked.oldest_lost_again(self.send_unack, smss) {
+                self.repair = Some(Repair::Again);
+            }
+        }
+        self.arm_late();
         if self.send_window > 0 {
             self.probes = 0;
             if window_was == 0 && self.send_unack != self.send_max {
                 // The shut window dropped whatever was sent past it: send it
                 // again from the oldest unacknowledged byte now that it opened.
+                self.sacked.clear();
                 self.send_next = self.send_unack;
                 self.tx_sent = 0;
                 self.resend = Some(Resend::Other);
@@ -2863,6 +3131,8 @@ impl TcpConnection {
         other
             .into_iter()
             .chain(self.ack_deadline_ms)
+            .chain(self.probe_deadline_ms)
+            .chain(self.late_deadline_ms)
             .chain(self.tx_pool_retry_ms)
             .chain(self.cork_deadline_ms)
             .chain(self.defer_until_ms)
@@ -3293,7 +3563,8 @@ fn each_connection(mut f: impl FnMut(&mut TcpConnection)) {
 /// `/proc/net/tcp_stats`: transmit-side counters since boot, one `name: value` line each.
 /// `retransmit_timeouts` counts timer expiries; `retransmitted_segments` counts the
 /// segments actually sent again, with the share of fast retransmits, partial-ACK
-/// repairs and resends after a timeout; `fast_recoveries` counts recoveries begun.
+/// repairs, holes SACK blocks show, tail probes, and resends after a timeout;
+/// `fast_recoveries` counts recoveries begun.
 /// The receive-path lines count data segments off the wire, the receive units
 /// TCP processed, readable notices to sockets, reads that took data, and pure ACKs.
 pub fn proc_net_tcp_stats() -> Result<alloc::string::String, i32> {
@@ -3303,6 +3574,8 @@ pub fn proc_net_tcp_stats() -> Result<alloc::string::String, i32> {
         ("retransmitted_segments", &TX_RETRANSMITTED_SEGMENTS),
         ("fast_retransmits", &TX_FAST_RETRANSMITS),
         ("partial_ack_retransmits", &TX_PARTIAL_ACK_RETRANSMITS),
+        ("sack_retransmits", &TX_SACK_RETRANSMITS),
+        ("tail_probes", &TX_TAIL_PROBES),
         ("timeout_retransmits", &TX_TIMEOUT_RETRANSMITS),
         ("fast_recoveries", &TX_FAST_RECOVERIES),
         ("offload_batches", &TX_OFFLOAD_BATCHES),
@@ -4859,6 +5132,7 @@ pub(crate) fn tcp_send_user_frames(
             conn.snd_up = Some(conn.send_unack.wrapping_add(conn.tx_buffer.len() as u32));
         }
         conn.push_output();
+        conn.grow_tx();
         Ok(queued)
     })
     .unwrap_or(Err(EPIPE))
