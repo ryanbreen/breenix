@@ -14,6 +14,8 @@ static SERIAL: Mutex<()> = Mutex::new(());
 enum Event {
     Connect(i32),
     Send(i32, Vec<u8>),
+    /// Without a wait for room.
+    SendNow(i32, Vec<u8>),
     Open(&'static str),
     Write(i32, Vec<u8>),
     Close(i32),
@@ -25,6 +27,14 @@ thread_local! {
     static REJECT_LOG: Cell<bool> = const { Cell::new(false) };
     /// The system log's socket, a new one each time that syslogd starts, or none.
     static SYSLOGD: Cell<Option<i32>> = const { Cell::new(Some(20)) };
+    /// syslogd does not read.
+    static FULL: Cell<bool> = const { Cell::new(false) };
+    /// The descriptor that is another file now.
+    static REUSED: Cell<Option<i32>> = const { Cell::new(None) };
+}
+
+fn file_identity(fd: i32) -> Option<(u64, u64)> {
+    (fd >= 0).then(|| (if REUSED.get() == Some(fd) { 1 } else { 5 }, fd as u64))
 }
 
 fn connect_datagram(path: &[u8]) -> i32 {
@@ -34,10 +44,14 @@ fn connect_datagram(path: &[u8]) -> i32 {
     fd
 }
 
-fn send_datagram(fd: i32, data: &[u8]) -> bool {
-    EVENTS.with_borrow_mut(|events| events.push(Event::Send(fd, data.to_vec())));
-    ERRNO.set(111);
-    SYSLOGD.get() == Some(fd)
+fn send_datagram(fd: i32, data: &[u8], wait: bool) -> Result<(), i32> {
+    assert_ne!(REUSED.get(), Some(fd), "a message went into another file");
+    let event = if wait { Event::Send } else { Event::SendNow };
+    EVENTS.with_borrow_mut(|events| events.push(event(fd, data.to_vec())));
+    match SYSLOGD.get() {
+        Some(own) if own == fd => if FULL.get() { Err(11) } else { Ok(()) },
+        _ => Err(111),
+    }
 }
 
 mod locale {
@@ -98,6 +112,7 @@ unsafe fn write(fd: i32, data: *const u8, len: usize) -> isize {
 }
 
 fn close(fd: i32) -> i32 {
+    assert_ne!(REUSED.get(), Some(fd), "another file was closed");
     EVENTS.with_borrow_mut(|events| events.push(Event::Close(fd)));
     0
 }
@@ -140,6 +155,7 @@ mod stdio {
                     b"value=17, missing 100%, %m"
                 }
                 b"fallback" => b"fallback",
+                b"long" => &[b'x'; 1000],
                 _ => panic!("unexpected expanded log format {format:?}"),
             };
             assert!(room > body.len());
@@ -215,4 +231,56 @@ fn syslog_writes_a_tagged_message_and_uses_the_requested_console_fallback() {
     ]);
     assert_eq!(ERRNO.get(), 2);
     syslog::closelog();
+}
+
+#[test]
+fn a_syslogd_that_does_not_read_holds_up_one_message() {
+    let _serial = SERIAL.lock().unwrap();
+    unsafe { syslog::openlog(c"stuck".as_ptr(), 0, 8) };
+    let say = || unsafe { syslog::syslog(6, c"fallback".as_ptr()) };
+    let sent = || b"<14>Dec  8 04:05:59 stuck: fallback".to_vec();
+    let kernel = || [
+        Event::Open("/dev/kmsg"),
+        Event::Write(11, b"<14>stuck: fallback\n".to_vec()),
+        Event::Close(11),
+    ];
+    FULL.set(true);
+    say();
+    assert_eq!(events()[..2], [Event::Connect(20), Event::Send(20, sent())]);
+    say();
+    let mut expected = vec![Event::SendNow(20, sent())];
+    expected.extend(kernel());
+    assert_eq!(events(), expected);
+    // It reads again.
+    FULL.set(false);
+    say();
+    say();
+    assert_eq!(events(), [Event::SendNow(20, sent()), Event::Send(20, sent())]);
+    syslog::closelog();
+}
+
+#[test]
+fn a_descriptor_that_the_program_closed_and_used_again_is_left_alone() {
+    let _serial = SERIAL.lock().unwrap();
+    unsafe { syslog::openlog(c"daemon".as_ptr(), 8, 8) };
+    assert_eq!(events(), [Event::Connect(20)]);
+    REUSED.set(Some(20));
+    SYSLOGD.set(Some(21));
+    unsafe { syslog::syslog(6, c"fallback".as_ptr()) };
+    assert_eq!(events(), [Event::Connect(21), Event::Send(21, b"<14>Dec  8 04:05:59 daemon: fallback".to_vec())]);
+    REUSED.set(Some(21));
+    syslog::closelog();
+    assert!(events().is_empty());
+}
+
+#[test]
+fn the_kernel_log_has_all_of_a_message_that_fits_its_record() {
+    let _serial = SERIAL.lock().unwrap();
+    SYSLOGD.set(None);
+    unsafe {
+        syslog::openlog(c"syslog".as_ptr(), 0, 8);
+        syslog::syslog(6, c"long".as_ptr());
+    }
+    let record = [&b"<14>syslog: "[..], &[b'x'; 1000], b"\n"].concat();
+    assert_eq!(events()[2], Event::Write(11, record));
 }

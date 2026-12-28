@@ -1,8 +1,8 @@
 //! System logging, from POSIX.1-2024 XSH closelog(), XBD <syslog.h>, and syslog(3).
 //!
 //! A message goes to the system log at /dev/log, with the time in the form of
-//! RFC 3164. While nothing listens there, as before syslogd starts, it goes to
-//! the kernel log, whose privilege and single-record restrictions then apply.
+//! RFC 3164. While nothing listens there, as before syslogd starts, or syslogd
+//! does not read, it goes to the kernel log, whose privilege and single-record restrictions then apply.
 
 use core::cell::UnsafeCell;
 use core::ffi::{c_char, c_int, CStr, VaList};
@@ -19,6 +19,7 @@ const FACILITY_MASK: c_int = 0xf8;
 const PRIORITY_MASK: c_int = 7;
 const ALL_PRIORITIES: c_int = 0xff;
 const OPEN_FLAGS: c_int = 0o2004401; // O_CLOEXEC | O_NONBLOCK | O_NOCTTY | O_WRONLY
+const EAGAIN: c_int = 11;
 const MAX_RECORD: usize = 1024; // The Breenix kmsg record limit.
 /// "Mmm dd hh:mm:ss ", RFC 3164 4.1.2.
 const STAMP: usize = 16;
@@ -30,8 +31,12 @@ struct State {
     facility: c_int,
     /// The priorities that are logged, one bit for each (setlogmask).
     mask: c_int,
-    /// The socket connected to /dev/log, or -1.
+    /// The socket connected to /dev/log, or -1, and what fstat(2) says it is.
     fd: c_int,
+    file: Option<(u64, u64)>,
+    /// The last message found the system log full, for all of the time that a
+    /// message may wait. No other one waits until there is room again.
+    full: bool,
 }
 
 impl State {
@@ -43,16 +48,29 @@ impl State {
             facility: LOG_USER,
             mask: ALL_PRIORITIES,
             fd: -1,
+            file: None,
+            full: false,
+        }
+    }
+
+    /// A program may close every descriptor that it has, as a daemon does, and
+    /// this one's number can be another file's since.
+    fn forget_if_closed(&mut self) {
+        if self.fd >= 0 && crate::file_identity(self.fd) != self.file {
+            self.fd = -1;
         }
     }
 
     fn open(&mut self) {
+        self.forget_if_closed();
         if self.fd < 0 {
             self.fd = crate::connect_datagram(b"/dev/log");
+            self.file = crate::file_identity(self.fd);
         }
     }
 
     fn close(&mut self) {
+        self.forget_if_closed();
         let fd = core::mem::replace(&mut self.fd, -1);
         if fd >= 0 {
             crate::close(fd);
@@ -60,17 +78,26 @@ impl State {
     }
 
     /// Send to the system log. A socket whose syslogd has ended since is
-    /// connected again.
+    /// connected again. One that syslogd does not read from holds up a single
+    /// message, and only for a second (`connect_datagram`): the callers of
+    /// every other thread wait for this one.
     fn send(&mut self, message: &[u8]) -> bool {
         for _ in 0..2 {
             self.open();
             if self.fd < 0 {
                 return false;
             }
-            if crate::send_datagram(self.fd, message) {
-                return true;
+            match crate::send_datagram(self.fd, message, !self.full) {
+                Ok(()) => {
+                    self.full = false;
+                    return true;
+                }
+                Err(EAGAIN) => {
+                    self.full = true;
+                    return false;
+                }
+                Err(_) => self.close(),
             }
-            self.close();
         }
         false
     }
@@ -148,14 +175,15 @@ pub extern "C" fn setlogmask(mask: c_int) -> c_int {
     old
 }
 
+/// A message with the time, which the kernel log's record does not have.
 struct Record {
-    bytes: [u8; MAX_RECORD],
+    bytes: [u8; MAX_RECORD + STAMP],
     len: usize,
 }
 
 impl Record {
     fn append(&mut self, bytes: &[u8]) {
-        let count = bytes.len().min(MAX_RECORD - 1 - self.len);
+        let count = bytes.len().min(self.bytes.len() - 1 - self.len);
         self.bytes[self.len..self.len + count].copy_from_slice(&bytes[..count]);
         self.len += count;
     }
@@ -285,7 +313,7 @@ pub unsafe extern "C" fn syslog(priority: c_int, format: *const c_char, mut args
             } else {
                 priority & FACILITY_MASK
             };
-        let mut record = Record { bytes: [0; MAX_RECORD], len: 0 };
+        let mut record = Record { bytes: [0; MAX_RECORD + STAMP], len: 0 };
         let _ = write!(record, "<{priority}>");
         let stamp = record.len;
         record.stamp();
