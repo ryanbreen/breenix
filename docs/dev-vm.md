@@ -131,6 +131,7 @@ The new run links the existing home image and keeps its mount UUID. It
 installs a fresh host key and pin with the new system. The operator account
 keeps its whole `/etc/shadow` line, so its password is the one that it had
 before, and a new hash in the site file changes nothing: use `passwd` in the VM.
+If the old system never started, the line that waits for its first start is kept.
 Every other account and setting of the old system disk goes. If the old disk
 cannot be read, the upgrade stops before it builds. The VM stays stopped
 until you start it. If publication is interrupted by host failure, check
