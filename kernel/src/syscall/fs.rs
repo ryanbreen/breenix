@@ -813,21 +813,6 @@ struct PathFile {
     name: Option<alloc::sync::Arc<HeldName>>,
 }
 
-/// The inode and the name of the regular file `fd` is open on, with O_PATH
-/// (<fcntl.h>'s O_EXEC) too. Its link in /proc/<pid>/fd leads to them.
-pub(crate) fn regular_file(
-    fd: &crate::ipc::fd::FileDescriptor,
-) -> Option<(&alloc::sync::Arc<crate::fs::vfs::VNode>, Option<&alloc::sync::Arc<HeldName>>)> {
-    match &fd.kind {
-        FdKind::RegularFile(file) => Some((&file.open.node, file.name.as_ref())),
-        FdKind::Ipc(object) => {
-            let name = object.as_any().downcast_ref::<PathFile>()?.name.as_ref()?;
-            Some((fd.namespace_node.as_ref()?, Some(name)))
-        }
-        _ => None,
-    }
-}
-
 impl PathFile {
     fn lookup(path: String) -> Result<Self, u64> {
         let (stat, node) = virtual_node::lookup(&path)?;
@@ -851,6 +836,21 @@ impl crate::ipc::object::IpcFile for PathFile {
     fn fill_stat(&self, stat: &mut Stat) { stat.st_mode = self.kind; }
     fn virtual_directory(&self) -> Option<&str> {
         (self.kind == S_IFDIR).then_some(self.path.as_str())
+    }
+}
+
+/// The inode and the name of the regular file `fd` is open on, with O_PATH
+/// (<fcntl.h>'s O_EXEC) too. Its link in /proc/<pid>/fd leads to them.
+pub(crate) fn regular_file(
+    fd: &crate::ipc::fd::FileDescriptor,
+) -> Option<(&alloc::sync::Arc<crate::fs::vfs::VNode>, Option<&alloc::sync::Arc<HeldName>>)> {
+    match &fd.kind {
+        FdKind::RegularFile(file) => Some((&file.open.node, file.name.as_ref())),
+        FdKind::Ipc(object) => {
+            let name = object.as_any().downcast_ref::<PathFile>()?.name.as_ref()?;
+            Some((fd.namespace_node.as_ref()?, Some(name)))
+        }
+        _ => None,
     }
 }
 
