@@ -442,7 +442,7 @@ impl Port {
         for _ in 0..SEND_RING_ENTRIES {
             tx_buffers.push(DmaPage::allocate()?);
         }
-        let vector = crate::arch_impl::x86_64::msi::enable(&f.device, HANDLERS[slot])?;
+        let vector = crate::arch_impl::x86_64::msi::enable(&f.device, HANDLERS[slot], "bcm5720")?;
         let mut port = Self {
             f,
             slot,

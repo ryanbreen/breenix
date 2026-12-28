@@ -41,6 +41,15 @@ syscall and startup code through the interpreter feature.
   indexes the calling thread's DTV, allocating aligned storage, copying
   tdata, and zeroing tbss on first use. Thread exit releases the blocks
   after TLS destructors finish.
+- AArch64 `R_AARCH64_TLSDESC` fills a descriptor of two words: a resolver, and its
+  argument. For the objects that the program starts with, every thread has the
+  data at a fixed distance from `TPIDR_EL0` (variant I), and the argument is that
+  distance. For an object that `dlopen` adds, the resolver is libc's
+  `__breenix_libc_tlsdesc`, and the argument has the module ID and the offset. It
+  finds the thread's block in its DTV, and makes it on first use as above, so
+  threads that ran before the `dlopen` have one too. A descriptor can name
+  another object's data, so each object of a load gets its module ID before the
+  first relocation. A resolver changes no register but `x0`.
 - Once relocations are complete, `Scope::initializers` gives the main
   executable's `PREINIT_ARRAY`, then `INIT_ARRAY` ranges in dependency-first
   order, ending with the executable. Walk each range in ascending address
@@ -54,9 +63,6 @@ RPATH without RUNPATH are outside this unit. Shared loads occupy distinct
 virtual pages and GNU_RELRO ends on a page boundary. Secure exec needs a
 trusted library search policy. The u4 X2 inventory has only local-dynamic
 TLS, in the driver.
-ARM64 builds the shared Rust code. Its kernel interpreter handoff, X2
-inventory, dynamic relocation and TLS backend, and KD acceptance remain
-pending.
 
 ELF gABI §7 describes program loading, and §§8.4–8.6 cover dependency
 search, SysV hash layout, and constructor ordering. AMD64 psABI §4.4.1

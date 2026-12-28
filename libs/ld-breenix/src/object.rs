@@ -9,6 +9,8 @@ use core::ops::Range;
 
 use crate::elf::{Bytes, Image, Machine, PF_R, PF_W, PF_X, PT_DYNAMIC, PT_GNU_RELRO, PT_TLS};
 use crate::symbol_hash::{scan_name, SymbolHash, SymbolName};
+#[cfg(feature = "interpreter")]
+use crate::tls_module::LATE_MODULE_SHIFT;
 use crate::tls_module::TlsModule;
 use crate::tls_variant_i::StaticTls;
 use crate::work::count;
@@ -92,6 +94,34 @@ unsafe extern "C" fn tlsdesc_resolver(_descriptor: *const u64) -> u64 {
 unsafe extern "C" fn tlsdesc_resolver(descriptor: *const u64) -> u64 {
     // SAFETY: the caller supplies the two live descriptor words.
     unsafe { descriptor.add(1).read() }
+}
+
+/// What an AArch64 TLS descriptor holds for offset 0 of an object's thread-local
+/// data: the resolver, and the word to which a variable's offset is added.
+pub(crate) type TlsBase = [u64; 2];
+
+/// The base of the object in slot `index`, an object of the initial load set.
+/// `objects` begins with that set, in load order.
+pub(crate) fn static_tls<'a>(
+    objects: impl Iterator<Item = Object<'a>>,
+    index: usize,
+) -> Option<TlsBase> {
+    let mut layout = StaticTls::new();
+    let mut base = None;
+    for object in objects.take(index + 1) {
+        base = match object.tls {
+            Some(template) => Some(layout.push(template)?),
+            None => None,
+        };
+    }
+    Some([tlsdesc_resolver as *const () as u64, base? as u64])
+}
+
+/// The base of module `module`, which dlopen added. `resolver` is libc's
+/// `__breenix_libc_tlsdesc`.
+#[cfg(feature = "interpreter")]
+pub(crate) fn late_tls(resolver: u64, module: usize) -> TlsBase {
+    [resolver, (module as u64 - 1) << LATE_MODULE_SHIFT]
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -822,17 +852,21 @@ impl<'a> Object<'a> {
         })
     }
 
-    fn tlsdesc_offset(
+    /// The two words of a TLS descriptor. `base` answers for an object of
+    /// `resolver`, by index.
+    fn tls_descriptor(
         &self,
         resolver: &mut Resolver<'_, 'a>,
+        base: &dyn Fn(usize) -> Option<TlsBase>,
         index: u64,
         addend: i64,
         entry: Bytes<'a>,
-    ) -> Result<u64, Error<'a>> {
+    ) -> Result<TlsBase, Error<'a>> {
         let invalid = || entry.error(ErrorKind::InvalidRelocation);
         // A null symbol describes a local offset in the requesting template.
         let mut owner = self;
         let mut value = 0;
+        let mut owner_slot = None;
         if index != 0 {
             if index >= self.symbol_count {
                 return Err(invalid());
@@ -844,6 +878,8 @@ impl<'a> Object<'a> {
                     ..entry.error(ErrorKind::UndefinedSymbol)
                 })?;
                 owner = &resolver.objects[slot];
+                owner_slot = Some(slot);
+                resolver.bound |= 1u128.checked_shl(slot as u32).unwrap_or(0);
                 symbol = definition;
             }
             if symbol.kind != STT_TLS
@@ -855,19 +891,21 @@ impl<'a> Object<'a> {
             value = symbol.value;
         }
 
-        let mut layout = StaticTls::new();
-        for object in resolver.objects {
-            if let Some(template) = object.tls {
-                let base = layout.push(template).ok_or_else(invalid)? as u64;
-                if object.name() == owner.name() && object.bias() == owner.bias() {
-                    return value.checked_add_signed(addend)
-                        .filter(|&offset| offset < template.mem_size as u64)
-                        .and_then(|offset| base.checked_add(offset))
-                        .ok_or_else(invalid);
-                }
-            }
-        }
-        Err(invalid())
+        let slot = owner_slot.or_else(|| {
+            resolver
+                .objects
+                .iter()
+                .position(|object| object.name() == self.name() && object.bias() == self.bias())
+        });
+        let offset = value
+            .checked_add_signed(addend)
+            .zip(owner.tls)
+            .filter(|&(offset, template)| offset < template.mem_size as u64)
+            .map(|(offset, _)| offset);
+        slot.and_then(base)
+            .zip(offset)
+            .and_then(|([function, word], offset)| Some([function, word.checked_add(offset)?]))
+            .ok_or_else(invalid)
     }
 
     /// Calculate stores from immutable file bytes for eager relocation.
@@ -888,20 +926,24 @@ impl<'a> Object<'a> {
             .filter(|object| object.tls.is_some())
             .position(|object| object.name() == self.name() && object.bias() == self.bias())
             .map_or(0, |slot| slot + 1);
-        self.relocate_impl(resolver, &mut Bindings::new(), module, true, write)
+        let objects = resolver.objects;
+        let base = |slot| static_tls(objects.iter().copied(), slot);
+        self.relocate_impl(resolver, &mut Bindings::new(), module, &base, write)
     }
 
     /// `bindings` is storage only: relocation clears it first, so dlopen
     /// can reuse one table, kept outside its stack frame, for each object.
+    /// `tls_base` is that of `tls_descriptor`.
     #[cfg(feature = "interpreter")]
     pub(crate) fn relocate_with_module(
         &self,
         resolver: &mut Resolver<'_, 'a>,
         bindings: &mut Bindings,
         module: usize,
+        tls_base: &dyn Fn(usize) -> Option<TlsBase>,
         write: impl FnMut(Patch),
     ) -> Result<(), Error<'a>> {
-        self.relocate_impl(resolver, bindings, module, false, write)
+        self.relocate_impl(resolver, bindings, module, tls_base, write)
     }
 
     fn relocate_impl(
@@ -909,7 +951,7 @@ impl<'a> Object<'a> {
         resolver: &mut Resolver<'_, 'a>,
         bindings: &mut Bindings,
         module: usize,
-        static_tls: bool,
+        tls_base: &dyn Fn(usize) -> Option<TlsBase>,
         mut write: impl FnMut(Patch),
     ) -> Result<(), Error<'a>> {
         let mut target = Target::EMPTY;
@@ -935,10 +977,11 @@ impl<'a> Object<'a> {
                 }
                 let index = info >> 32;
                 let addend = entry.u64(16)? as i64;
-                if tlsdesc && static_tls {
-                    let offset = self.tlsdesc_offset(resolver, index, addend, entry)?;
-                    write(Patch { address, value: tlsdesc_resolver as *const () as u64 });
-                    write(Patch { address: address + 8, value: offset });
+                if tlsdesc {
+                    let [function, word] =
+                        self.tls_descriptor(resolver, tls_base, index, addend, entry)?;
+                    write(Patch { address, value: function });
+                    write(Patch { address: address + 8, value: word });
                     continue;
                 }
                 let value = match (machine, kind) {

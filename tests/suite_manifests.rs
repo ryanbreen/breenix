@@ -2525,7 +2525,7 @@ fn aarch64_dynamic_manifest_matches_guest_table() {
     assert_eq!(
         cases.iter().map(|case| case.id.as_str()).collect::<Vec<_>>(),
         ["interp-runs-program", "missing-interp-fails", "dso-relocs-and-tls", "panic-across-dso",
-         "destructors-at-exit", "lookup-in-constructor"],
+         "destructors-at-exit", "lookup-in-constructor", "tls-of-opened-library"],
     );
     assert!(cases.iter().all(|case| {
         case.targets.is_empty() || case.targets.iter().any(|target| target == "aarch64")

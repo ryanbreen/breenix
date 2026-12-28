@@ -256,24 +256,30 @@ pub fn calibrate() {
     log::info!("HAL_TIMER_CALIBRATED: TSC calibration via HAL complete");
 }
 
-/// The TSC frequency, in Hz, that KVM's paravirtual clock reports when this
-/// kernel runs as a KVM guest offering one: the rate the host calibrated and
-/// converts this vCPU's TSC with, which Linux also takes for a KVM guest's
-/// TSC rate. None elsewhere, or when the host never fills the structure.
-fn kvmclock_tsc_hz() -> Option<u64> {
+/// The features that KVM offers this machine (CPUID leaf 0x40000001, EAX), 0
+/// where it is no KVM guest.
+pub(super) fn kvm_features() -> u32 {
     use core::arch::x86_64::__cpuid;
-    use x86_64::registers::model_specific::Msr;
-
     // CPUID 0x40000000 names the hypervisor: "KVMKVMKVM\0\0\0".
     // SAFETY: CPUID is available on every x86_64 processor.
     let signature = unsafe { __cpuid(0x4000_0000) };
     if [signature.ebx, signature.ecx, signature.edx] != [0x4b4d_564b, 0x564b_4d56, 0x0000_004d]
         || signature.eax < 0x4000_0001
     {
-        return None;
+        return 0;
     }
     // SAFETY: as above; the leaf exists, since the maximum leaf covers it.
-    let features = unsafe { __cpuid(0x4000_0001) }.eax;
+    unsafe { __cpuid(0x4000_0001) }.eax
+}
+
+/// The TSC frequency, in Hz, that KVM's paravirtual clock reports when this
+/// kernel runs as a KVM guest offering one: the rate the host calibrated and
+/// converts this vCPU's TSC with, which Linux also takes for a KVM guest's
+/// TSC rate. None elsewhere, or when the host never fills the structure.
+fn kvmclock_tsc_hz() -> Option<u64> {
+    use x86_64::registers::model_specific::Msr;
+
+    let features = kvm_features();
     let msr = if features & (1 << 3) != 0 {
         0x4b56_4d01 // MSR_KVM_SYSTEM_TIME_NEW (KVM_FEATURE_CLOCKSOURCE2)
     } else if features & 1 != 0 {

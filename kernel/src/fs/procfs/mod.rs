@@ -140,8 +140,9 @@ pub enum ProcEntryType {
     LoadAvg,
     VmStat,
     /// /proc/interrupts - interrupts per CPU per source, in proc(5)'s layout
-    #[cfg(target_arch = "aarch64")]
     Interrupts,
+    /// /proc/softirqs - deferred work per CPU per kind, in proc(5)'s layout
+    SoftIrqs,
     /// /proc/cowinfo - copy-on-write statistics
     CowInfo,
     /// /proc/mounts - mounted filesystems
@@ -338,8 +339,8 @@ impl ProcEntryType {
             ProcEntryType::BreenixStat => "stat",
             ProcEntryType::LoadAvg => "loadavg",
             ProcEntryType::VmStat => "vmstat",
-            #[cfg(target_arch = "aarch64")]
             ProcEntryType::Interrupts => "interrupts",
+            ProcEntryType::SoftIrqs => "softirqs",
             ProcEntryType::CowInfo => "cowinfo",
             ProcEntryType::Mounts => "mounts",
             ProcEntryType::BreenixDir => "breenix",
@@ -474,8 +475,8 @@ impl ProcEntryType {
             ProcEntryType::BreenixStat => "/proc/breenix/stat",
             ProcEntryType::LoadAvg => "/proc/loadavg",
             ProcEntryType::VmStat => "/proc/vmstat",
-            #[cfg(target_arch = "aarch64")]
             ProcEntryType::Interrupts => "/proc/interrupts",
+            ProcEntryType::SoftIrqs => "/proc/softirqs",
             ProcEntryType::CowInfo => "/proc/cowinfo",
             ProcEntryType::Mounts => "/proc/mounts",
             ProcEntryType::BreenixDir => "/proc/breenix",
@@ -613,8 +614,8 @@ impl ProcEntryType {
             ProcEntryType::BreenixStat => 260,
             ProcEntryType::LoadAvg => 13,
             ProcEntryType::VmStat => 14,
-            #[cfg(target_arch = "aarch64")]
             ProcEntryType::Interrupts => 12,
+            ProcEntryType::SoftIrqs => 19,
             ProcEntryType::CowInfo => 7,
             ProcEntryType::Mounts => 8,
             ProcEntryType::BreenixDir => 200,
@@ -832,8 +833,8 @@ pub fn init() {
         BreenixStat,
         LoadAvg,
         VmStat,
-        #[cfg(target_arch = "aarch64")]
         Interrupts,
+        SoftIrqs,
         CowInfo,
         Mounts,
 
@@ -1436,8 +1437,8 @@ pub fn read_entry(entry_type: ProcEntryType) -> Result<Vec<u8>, i32> {
         ProcEntryType::BreenixStat => text(generate_stat()),
         ProcEntryType::LoadAvg => text(system::loadavg()),
         ProcEntryType::VmStat => text(system::vmstat()),
-        #[cfg(target_arch = "aarch64")]
         ProcEntryType::Interrupts => text(generate_interrupts()),
+        ProcEntryType::SoftIrqs => text(system::softirqs()),
         ProcEntryType::CowInfo => text(generate_cowinfo()),
         ProcEntryType::Pids => text(generate_pids()),
         ProcEntryType::KmsgSequence => {
@@ -2216,11 +2217,13 @@ fn generate_stat() -> Result<String, i32> {
     Ok(out.finish())
 }
 
-/// Generate /proc/interrupts: a column per online CPU and a row per GIC INTID
+/// Generate /proc/interrupts: a column per online CPU and a row per interrupt
 /// taken, with its controller and device.
-#[cfg(target_arch = "aarch64")]
 fn generate_interrupts() -> Result<String, i32> {
     let mut out = Text::default();
+    #[cfg(target_arch = "x86_64")]
+    crate::arch_impl::x86_64::irq::write_interrupts(&mut out, procfs_online_cpus()).map_err(oom)?;
+    #[cfg(target_arch = "aarch64")]
     crate::arch_impl::aarch64::exception::IRQ_SOURCES.write_table(
         &mut out,
         procfs_online_cpus(),

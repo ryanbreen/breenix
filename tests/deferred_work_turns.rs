@@ -104,6 +104,10 @@ mod arch_impl {
     }
 }
 
+#[allow(dead_code)]
+#[path = "../kernel/src/irq_count.rs"]
+mod irq_count;
+
 #[path = "."]
 mod task {
     pub mod scheduler {

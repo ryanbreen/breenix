@@ -689,7 +689,7 @@ fn receive_path_uses_scaled_peer_window_only_after_active_handshake() {
     assert_eq!(syn.window_size, u16::MAX);
     assert_eq!(
         &packets[0][20..],
-        &[2, 4, 64, 0, 3, 3, 1, 4, 2, 0, 0, 0]
+        &[2, 4, 64, 0, 3, 3, 3, 4, 2, 0, 0, 0]
     );
 
     CLOCK.set(2000);
@@ -703,7 +703,7 @@ fn receive_path_uses_scaled_peer_window_only_after_active_handshake() {
     receive(id, start - 1, ack, TcpFlags::syn_ack(), &options, &[]);
     let handshake_ack = take_output();
     let (_, window, options) = ack_fields(&handshake_ack[0]);
-    assert_eq!(usize::from(window) << 1, 106_496);
+    assert_eq!(usize::from(window) << 3, 106_496);
     assert!(options.is_empty());
 
     tcp::tcp_set_options(&id, || tcp::ConnOptions {

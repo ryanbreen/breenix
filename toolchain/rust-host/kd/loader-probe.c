@@ -1,4 +1,5 @@
-/* Destructors at exit, and the loader while a constructor runs. This program and
+/* Destructors at exit, the loader while a constructor runs, and thread-local
+ * data of an object that a program with threads opens. This program and
  * loader-dso.c pass unchanged with Debian 13's C library, whose dladdr waits for
  * the constructor too. */
 
@@ -14,6 +15,7 @@
 #include <unistd.h>
 
 #define OPENED "/usr/libexec/breenix/dynamic/libkd-opened.so"
+#define WITH_TLS "/usr/libexec/breenix/dynamic/libkd-probe.so"
 
 /* LSB Core 5.0, Generic Part. The callback does not read the record. */
 struct dl_phdr_info;
@@ -238,6 +240,93 @@ static int check_lock(void) {
     return atomic_load(&timed_out) ? 37 : 0;
 }
 
+/* The six zeroed words of dynamic-dso.c, and the descriptor of its accesses. */
+static unsigned long *(*tls_address)(void);
+static const unsigned long *(*tls_descriptor)(void);
+static atomic_int opened;
+static pthread_barrier_t written;
+
+struct tls_user {
+    unsigned long value, *words;
+    int status;
+};
+
+#if defined(__aarch64__)
+#define EACH_X "1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17"
+#define EACH_V "0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31"
+/* AAELF64 5.7.11: a resolver changes no register but x0, the first time too. */
+static int resolver_keeps_registers(void) {
+    register const unsigned long *x0 __asm__("x0") = tls_descriptor();
+    register unsigned long changed __asm__("x30");
+    __asm__ volatile(
+        ".irp n," EACH_V "\n mov x1, #(\\n + 100)\n dup v\\n\\().2d, x1\n .endr\n"
+        ".irp n," EACH_X "\n mov x\\n, #\\n\n .endr\n"
+        "cmp x1, #1\n"
+        "ldr x30, [x0]\n"
+        "blr x30\n"
+        "cset x30, ne\n"
+        ".irp n," EACH_X "\n sub x\\n, x\\n, #\\n\n orr x30, x30, x\\n\n .endr\n"
+        ".irp n," EACH_V "\n umov x1, v\\n\\().d[0]\n umov x2, v\\n\\().d[1]\n"
+        " sub x1, x1, #(\\n + 100)\n sub x2, x2, #(\\n + 100)\n"
+        " orr x30, x30, x1\n orr x30, x30, x2\n .endr\n"
+        : "=r"(changed), "+r"(x0)
+        :
+        : "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14",
+          "x15", "x16", "x17", "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7", "v8", "v9", "v10",
+          "v11", "v12", "v13", "v14", "v15", "v16", "v17", "v18", "v19", "v20", "v21", "v22", "v23",
+          "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31", "cc", "memory");
+    return changed == 0;
+}
+#else
+static int resolver_keeps_registers(void) { return 1; }
+#endif
+
+static void *use_tls(void *argument) {
+    struct tls_user *user = argument;
+    while (!atomic_load(&opened))
+        wait_a_millisecond();
+    /* The first use, and one after it. */
+    if (!resolver_keeps_registers() || !resolver_keeps_registers())
+        user->status = 50;
+    user->words = tls_address();
+    for (int at = 0; at < 6; ++at) {
+        if (user->words[at] != 0)
+            user->status = 51;
+        user->words[at] = user->value + (unsigned long)at;
+    }
+    pthread_barrier_wait(&written);
+    for (int at = 0; at < 6; ++at)
+        if (tls_address()[at] != user->value + (unsigned long)at)
+            user->status = 52;
+    return NULL;
+}
+
+/* A thread that runs already, the one that opens the object, and a later one. */
+static int check_tls(void) {
+    struct tls_user users[3] = {{.value = 100}, {.value = 200}, {.value = 300}};
+    pthread_t before, after;
+    if (pthread_barrier_init(&written, NULL, 3) != 0 ||
+        pthread_create(&before, NULL, use_tls, &users[0]) != 0)
+        return 60;
+    void *object = dlopen(WITH_TLS, RTLD_NOW);
+    if (object == NULL)
+        return 61;
+    tls_address = (unsigned long *(*)(void))dlsym(object, "kd_tls_address");
+    tls_descriptor = (const unsigned long *(*)(void))dlsym(object, "kd_tls_descriptor");
+    if (tls_address == NULL || tls_descriptor == NULL)
+        return 62;
+    atomic_store(&opened, 1);
+    if (pthread_create(&after, NULL, use_tls, &users[2]) != 0)
+        return 63;
+    use_tls(&users[1]);
+    if (pthread_join(before, NULL) != 0 || pthread_join(after, NULL) != 0)
+        return 64;
+    for (int at = 0; at < 3; ++at)
+        if (users[at].status != 0)
+            return users[at].status;
+    return 0;
+}
+
 int main(int argc, char **argv) {
     if (argc != 2)
         return 2;
@@ -249,6 +338,8 @@ int main(int argc, char **argv) {
         return run_join();
     if (strcmp(argv[1], "lock") == 0)
         return check_lock();
+    if (strcmp(argv[1], "tls") == 0)
+        return check_tls();
     if (strcmp(argv[1], "exit") != 0)
         return 3;
     static const char *const cases[][2] = {

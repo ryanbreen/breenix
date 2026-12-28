@@ -31,6 +31,8 @@ static HANDLERS: [AtomicUsize; VECTORS] = [const { AtomicUsize::new(0) }; VECTOR
 /// The function programmed with each vector: `bus << 16 | device << 11 |
 /// function << 8 | capability offset`, or `NO_DEVICE`.
 static DEVICES: [AtomicU32; VECTORS] = [const { AtomicU32::new(NO_DEVICE) }; VECTORS];
+/// What /proc/interrupts says of each vector: what raises it, and for whom.
+static LABELS: [spin::Once<(&'static str, &'static str)>; VECTORS] = [const { spin::Once::new() }; VECTORS];
 const NO_DEVICE: u32 = u32::MAX;
 /// The kernel address of the MSI-X table entry that raises each vector; 0 for
 /// a vector raised by MSI, or by no function.
@@ -67,11 +69,16 @@ pub fn available() -> bool {
     super::apic::active() && super::platform::msi_allowed()
 }
 
+pub(super) fn label(index: usize) -> (&'static str, &'static str) {
+    LABELS[index].get().copied().unwrap_or(("PCI-MSI", ""))
+}
+
 /// Reserve a local-APIC interrupt gate without programming a PCI function.
-pub(super) fn reserve(handler: fn()) -> Result<u8, &'static str> {
+pub(super) fn reserve(handler: fn(), name: &'static str) -> Result<u8, &'static str> {
     let index = (0..VECTORS).find(|&index| HANDLERS[index]
         .compare_exchange(0, handler as usize, Ordering::AcqRel, Ordering::Relaxed).is_ok())
         .ok_or("no free local interrupt vector")?;
+    LABELS[index].call_once(|| ("LAPIC", name));
     Ok(FIRST_VECTOR + index as u8)
 }
 
@@ -130,7 +137,8 @@ fn write_entry(entry: usize, field: usize, value: u32) {
 /// Program the first entry of `device`'s MSI-X table to raise one vector whose
 /// gate runs `handler`, keep the others masked, and turn INTx off. Returns the
 /// vector. The driver tells the device which of its events use entry 0.
-pub fn enable_msix(device: &Device, handler: fn()) -> Result<u8, &'static str> {
+/// `name` is what /proc/interrupts calls it.
+pub fn enable_msix(device: &Device, handler: fn(), name: &'static str) -> Result<u8, &'static str> {
     if !available() {
         return Err("MSI-X unavailable: no local APIC, or the FADT forbids it");
     }
@@ -138,6 +146,7 @@ pub fn enable_msix(device: &Device, handler: fn()) -> Result<u8, &'static str> {
     device.enable_memory_space();
     let (table, entries) = map_msix_table(device, capability)?;
     let (index, address, data) = take_vector(handler)?;
+    LABELS[index].call_once(|| ("PCI-MSI-X", name));
     let (bus, slot, function) = (device.bus, device.device, device.function);
     // The function is masked as a whole while its table is written.
     let control = pci_read_config_word(bus, slot, function, capability + CONTROL);
@@ -156,13 +165,15 @@ pub fn enable_msix(device: &Device, handler: fn()) -> Result<u8, &'static str> {
 }
 
 /// Program `device`'s MSI capability to raise one vector whose gate runs
-/// `handler`, and turn its INTx off. Returns the vector.
-pub fn enable(device: &Device, handler: fn()) -> Result<u8, &'static str> {
+/// `handler`, and turn its INTx off. Returns the vector. `name` is what
+/// /proc/interrupts calls it.
+pub fn enable(device: &Device, handler: fn(), name: &'static str) -> Result<u8, &'static str> {
     if !available() {
         return Err("MSI unavailable: no local APIC, or the FADT forbids it");
     }
     let capability = device.find_msi_capability().ok_or("no MSI capability")?;
     let (index, address, data) = take_vector(handler)?;
+    LABELS[index].call_once(|| ("PCI-MSI", name));
     let (bus, slot, function) = (device.bus, device.device, device.function);
     let control = pci_read_config_word(bus, slot, function, capability + CONTROL);
     let wide = control & CONTROL_64BIT != 0;
@@ -217,6 +228,7 @@ pub fn set_destination(destination: u32) -> Result<(), &'static str> {
 fn dispatch(index: usize, frame: &InterruptStackFrame) {
     let _trap_time = crate::task::thread::TrapTime::enter(frame.code_segment.0 & 3 == 3);
     crate::per_cpu::device_irq_begin();
+    super::irq::note_message(index);
     let handler = HANDLERS[index].load(Ordering::Acquire);
     if handler != 0 {
         // SAFETY: a nonzero entry was stored from a `fn()` by `enable`.

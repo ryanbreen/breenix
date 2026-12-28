@@ -165,10 +165,27 @@ impl Round {
                 WORKER_PROBE_DISPATCHES.increment();
             }
             if let Some(handler) = handler(kind) {
+                RUNS.note(current_cpu(), kind as usize);
                 handler(kind);
             }
         }
     }
+}
+
+/// How often each CPU ran each kind.
+static RUNS: crate::irq_count::IrqCounts<MAX_CPUS, { DeferredKind::ALL.len() }> =
+    crate::irq_count::IrqCounts::new();
+
+/// How often `cpu` ran the soft interrupt that proc_softirqs(5) calls `name`.
+/// USB waiters are what a tasklet does there. Breenix defers no other work.
+pub fn softirqs(cpu: usize, name: &str) -> u64 {
+    let kind = match name {
+        "TIMER" => DeferredKind::Timer,
+        "NET_RX" => DeferredKind::NetRx,
+        "TASKLET" => DeferredKind::UsbWake,
+        _ => return 0,
+    };
+    RUNS.get(cpu, kind as usize)
 }
 
 /// Run a round, with interrupts as the caller has them. False when no kind ran.
