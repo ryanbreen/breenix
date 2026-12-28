@@ -523,6 +523,111 @@ fn a_send_that_waits_closes_no_circle() {
     }
 }
 
+/// A send that waits for room keeps its own socket too, whatever it sends. If that
+/// one's queue holds the receiver, nobody could make room after the last descriptor
+/// closes: whichever comes second is refused. Once the send is through, or if it
+/// only waits for one that waits for it, nothing is.
+#[test]
+fn a_send_that_waits_keeps_its_own_socket() {
+    use crate::ipc::fd::FdKind;
+    use std::sync::Arc;
+    let file = Arc::new(());
+    for kind in [1, 2, 5] {
+        let (a, b) = pair(kind);
+        fill(&a);
+        assert_eq!(send_rights(&b, vec![FdKind::Socket(b.clone())]), Ok(1));
+        assert_eq!(send_with(&a, b"x", vec![FdKind::Socket(sk(kind))], false), Err(109), "b is in a's queue");
+        assert_eq!(send_with(&a, b"x", vec![FdKind::File(file.clone())], false), Err(109), "b is in a's queue");
+        drop(receive(&a, 64, 0).unwrap());
+
+        std::thread::scope(|scope| {
+            let waits = scope.spawn(|| send_with(&a, b"x", vec![FdKind::Socket(sk(kind))], false));
+            until_it_waits(&a);
+            assert_eq!(send_rights(&b, vec![FdKind::Socket(b.clone())]), Err(109), "a waits for b's queue");
+            while !waits.is_finished() {
+                let _ = receive(&b, 4096, 0);
+            }
+            assert_eq!(waits.join().unwrap(), Ok(1));
+        });
+        assert_eq!(send_rights(&b, vec![FdKind::Socket(b.clone())]), Ok(1), "a waits no longer");
+        let first = [&a, &b].map(Arc::downgrade);
+        drop((a, b));
+        assert!(first.iter().all(|end| end.upgrade().is_none()));
+
+        let (a, b) = pair(kind);
+        fill(&a);
+        fill(&b);
+        std::thread::scope(|scope| {
+            let sends = [&a, &b].map(|from| {
+                let right = FdKind::File(file.clone());
+                let waits = scope.spawn(move || send_with(from, b"x", vec![right], false));
+                until_it_waits(from);
+                waits
+            });
+            while !sends.iter().all(|waits| waits.is_finished()) {
+                let _ = receive(&a, 4096, 0);
+                let _ = receive(&b, 4096, 0);
+            }
+            assert!(sends.into_iter().all(|waits| waits.join().unwrap() == Ok(1)));
+        });
+        let ends = [&a, &b].map(Arc::downgrade);
+        drop((a, b));
+        assert!(ends.iter().all(|end| end.upgrade().is_none()));
+    }
+    assert_eq!(Arc::strong_count(&file), 1);
+}
+
+/// No reader can make room for rights that take more than the whole send buffer, so
+/// a stream does not wait for it. A byte with them is enough.
+#[test]
+fn rights_that_no_send_buffer_has_room_for_are_refused() {
+    use crate::ipc::fd::{FdKind, FileDescriptor};
+    let file = std::sync::Arc::new(());
+    let rights = || (0..253).map(|_| FdKind::File(file.clone())).collect::<Vec<_>>();
+    let size = 253 * core::mem::size_of::<FileDescriptor>();
+    for kind in [1, 2, 5] {
+        let (a, b) = pair(kind);
+        a.common.sndbuf.store(size, std::sync::atomic::Ordering::Release);
+        for nonblock in [false, true] {
+            assert_eq!(send_with(&a, b"x", rights(), nonblock), Err(90));
+        }
+        a.common.sndbuf.store(size + 1, std::sync::atomic::Ordering::Release);
+        assert_eq!(send_with(&a, b"x", rights(), false), Ok(1));
+        assert_eq!(receive(&b, 1, 0).unwrap().rights.len(), 253);
+    }
+    assert_eq!(std::sync::Arc::strong_count(&file), 1);
+}
+
+/// The limit is the one that the process has when the queue has room, not when the
+/// send began to wait: another thread may have changed it.
+#[test]
+fn a_send_that_waited_goes_by_the_limit_of_now() {
+    use crate::ipc::fd::FdKind;
+    use crate::object::{join_rights_process, rights_process, set_rights_sender};
+    let file = std::sync::Arc::new(());
+    let some = |count: usize| (0..count).map(|_| FdKind::File(file.clone())).collect::<Vec<_>>();
+    for (kind, limit, result) in [(1, 64, Ok(1)), (2, 64, Ok(1)), (5, 64, Ok(1)), (2, 16, Err(109))] {
+        let (a, b) = pair(kind);
+        let (c, _d) = pair(kind);
+        fill(&a);
+        set_rights_sender(93, Some(80 - limit));
+        let process = rights_process();
+        std::thread::scope(|scope| {
+            let waits = scope.spawn(|| {
+                join_rights_process(process);
+                send_with(&a, b"x", some(1), false)
+            });
+            until_it_waits(&a);
+            set_rights_sender(93, Some(limit));
+            assert_eq!(send_rights(&c, some(17)), Ok(1));
+            while !waits.is_finished() {
+                let _ = receive(&b, 4096, 0);
+            }
+            assert_eq!(waits.join().unwrap(), result);
+        });
+    }
+}
+
 /// A send that waits for room has nothing in flight, so it takes nothing from the
 /// user's other sends, as on Linux 7.0 in black-box runs. What it holds has a
 /// limit of its own.

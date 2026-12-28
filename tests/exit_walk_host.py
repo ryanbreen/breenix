@@ -64,6 +64,7 @@ for name in ["thread_group_peers", "groups_orphaned_by_exit", "settle_exit_child
              "thread_group_of", "mark_group_peers_for_exit", "next_group_peer_to_end",
              "hand_on_orphan_hangup", "set_process_group", "has_job_parent", "exit_cut_job_parent",
              "mark_orphan_hangup", "mark_parent_ended", "mark_adopted", "declines_zombies", "parent_of_process",
+             "surviving_thread",
              "leader_waits_for_group", "group_has_other_live_rows"]:
     if "fn " + name + "(" in manager:
         MANAGER_FNS.append(name)

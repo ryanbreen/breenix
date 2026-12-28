@@ -825,10 +825,7 @@ impl ProcessManager {
         }
 
         // A thread's children stay in its process while any sibling survives.
-        let survivor = self.thread_group_peer_ids(exiting).find(|peer| {
-            self.processes.live_row(peer).is_some_and(|row| !row.exit_started)
-        });
-        if let Some(survivor) = survivor {
+        if let Some(survivor) = self.surviving_thread(exiting) {
             for child in children.iter() {
                 if *child == survivor { continue; }
                 if let Some(row) = self.processes.live_row_mut(child) {
@@ -844,7 +841,9 @@ impl ProcessManager {
             self.processes.len(),
             |pid| {
                 let (parent, live, subreaper) = self.processes.reaper_ancestor(&pid)?;
-                Some((self.parent_of_process(pid).or(parent), live, subreaper))
+                // A thread may be on its way out while its process, the subreaper, runs on.
+                let survivor = if subreaper && !live { self.surviving_thread(pid) } else { None };
+                Some((survivor.or_else(|| self.parent_of_process(pid)).or(parent), live, subreaper))
             },
         );
         let Some(reaper) = reaper else {
@@ -859,6 +858,12 @@ impl ProcessManager {
         }
         crate::tracing::providers::teardown::record_init_reparent(children.len(), true);
         Some(reaper)
+    }
+
+    /// Another thread of `pid`'s process, one that has not begun to exit.
+    fn surviving_thread(&self, pid: ProcessId) -> Option<ProcessId> {
+        self.thread_group_peer_ids(pid)
+            .find(|peer| self.processes.live_row(peer).is_some_and(|row| !row.exit_started))
     }
 
     /// The parent of the process that `pid` is a thread of: its first thread's.

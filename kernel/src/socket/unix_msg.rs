@@ -188,15 +188,17 @@ impl Graph {
     }
 }
 
-/// A queued accept owns its server endpoint too. Include that zero-cost edge
-/// so rights sent to an unaccepted endpoint cannot hide a longer release chain.
+/// A socket keeps another one that is no right in its queue: a listener the server
+/// endpoint of a queued accept, and a receiver the sender that waits for its room.
+/// That edge costs nothing, so it makes no chain longer, but rights that lead back
+/// over it close a circle.
 pub struct PendingLink(usize);
 impl PendingLink {
-    pub fn new(listener: usize, server: usize) -> Result<Self, i32> {
+    pub fn new(keeper: usize, kept: usize) -> Result<Self, i32> {
         let id = NEXT_MESSAGE.fetch_add(1, Ordering::Relaxed);
         let mut graph = RIGHTS_GRAPH.lock();
         graph.try_reserve(1)?;
-        graph.add(id, listener, server, 0);
+        graph.add(id, keeper, kept, 0);
         graph.check(id)?;
         Ok(Self(id))
     }
@@ -216,6 +218,8 @@ pub struct UnixMsg {
     flight_charge: usize,
     user_charge: Option<UserCharge>,
     graph_id: usize,
+    /// While the send waits: the receiver keeps the sending socket.
+    waits: Option<PendingLink>,
 }
 
 impl UnixMsg {
@@ -234,6 +238,7 @@ impl UnixMsg {
             flight_charge: 0,
             user_charge: None,
             graph_id: 0,
+            waits: None,
         };
         if msg.rights.len() > MAX_RIGHTS || data.len() > MAX_DATA {
             return Err(EMSGSIZE);
@@ -258,16 +263,22 @@ impl UnixMsg {
     /// before this message, and a send that waits has none in flight.
     pub fn enter_flight(&mut self, sender: RightsSender, receiver: usize) -> Result<(), i32> {
         self.charge_sender(&USER_RIGHTS, sender.uid, sender.limit)?;
+        self.waits = None;
         self.register_rights(receiver)
     }
 
-    /// The send waits for room in `receiver`'s queue, and holds the rights
-    /// meanwhile. So they count in the graph as if they were in that queue: if one
-    /// of them is what keeps the receiver, and so nobody else may ever read from
-    /// it, the send is refused, and so is a later one that would bring that about.
-    pub fn wait_for_room(&mut self, sender: RightsSender, receiver: usize) -> Result<(), i32> {
+    /// The send over `sending` waits for room in `receiver`'s queue, and holds the
+    /// rights and `sending` itself meanwhile. So they count in the graph as if they
+    /// were in that queue: if one of them is what keeps the receiver, and so nobody
+    /// else may ever read from it, the send is refused, and so is a later one that
+    /// would bring that about. Two sends may wait for each other's socket, though,
+    /// as two that carry data alone may: other threads can read from both.
+    pub fn wait_for_room(&mut self, sender: RightsSender, sending: usize, receiver: usize) -> Result<(), i32> {
         if self.user_charge.is_none() {
             self.charge_sender(&USER_WAITING, sender.uid, sender.limit.map(|_| MAX_WAITING))?;
+        }
+        if self.waits.is_none() {
+            self.waits = Some(PendingLink::new(receiver, sending)?);
         }
         self.register_rights(receiver)
     }
@@ -304,6 +315,7 @@ impl UnixMsg {
         Ok(())
     }
     fn leave_flight(&mut self) {
+        self.waits = None;
         if self.graph_id != 0 {
             RIGHTS_GRAPH.lock().remove(self.graph_id);
             self.graph_id = 0;

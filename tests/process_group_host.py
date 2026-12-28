@@ -23,6 +23,7 @@ methods = "\n".join(item(manager, "fn " + name + "(") for name in (
     "credentials_after_exec", "exec_credentials_hold",
     "thread_group_of", "leader_waits_for_group", "group_has_other_live_rows",
     "mark_adopted", "take_adopted", "report_exit", "reap_if_unwaited", "declines_zombies", "parent_of_process",
+    "surviving_thread",
 )).replace("super::credentials::", "credentials::")
 row_map = "\n".join(item(manager, signature) for signature in (
     "trait ProcessRowMap", "impl ProcessRowMap for", "pub(crate) struct GroupExited", "pub(crate) enum ReapOutcome",
@@ -769,6 +770,36 @@ fn the_last_threads_orphans_find_the_subreaper_above_the_process() {
     m.processes.live_row(&ProcessId(30)).unwrap().reaper.set_subreaper(true);
     m.settle_exit_children(ProcessId(11), true);
     assert_eq!(m.processes.live_row(&ProcessId(21)).unwrap().parent, Some(ProcessId(30)));
+}
+/// A thread of the subreaper is on its way out and still has its children when one of
+/// them ends. The orphans go to a thread that stays, not past the process. Rows 10 and
+/// 11 are the subreaper, below another one, 30.
+#[test]
+fn a_subreaper_adopts_while_the_thread_that_forked_ends() {
+    for (forked, stays) in [(11, Some(10)), (10, Some(11)), (11, None)] {
+        for ended in [false, true] {
+            let mut m = manager();
+            m.processes.live_row_mut(&ProcessId(10)).unwrap().parent = Some(ProcessId(30));
+            m.processes.live_row_mut(&ProcessId(11)).unwrap().parent = Some(ProcessId(10));
+            let share = m.processes.live_row(&ProcessId(10)).unwrap().reaper.share_thread();
+            m.processes.live_row_mut(&ProcessId(11)).unwrap().reaper = share;
+            for subreaper in [10, 30] {
+                m.processes.live_row(&ProcessId(subreaper)).unwrap().reaper.set_subreaper(true);
+            }
+            for thread in [10, 11] {
+                let row = m.processes.live_row_mut(&ProcessId(thread)).unwrap();
+                row.exit_started = Some(thread) != stays;
+                row.terminated = ended && thread == forked;
+            }
+            m.processes.insert(ProcessId(40), row(40, &[41]));
+            m.processes.live_row_mut(&ProcessId(40)).unwrap().parent = Some(ProcessId(forked));
+            m.processes.insert(ProcessId(41), row(41, &[]));
+            m.settle_exit_children(ProcessId(40), true);
+            let adopter = ProcessId(stays.unwrap_or(30));
+            assert_eq!(m.processes.live_row(&ProcessId(41)).unwrap().parent, Some(adopter));
+            assert!(m.processes.live_row(&adopter).unwrap().children.contains(&ProcessId(41)));
+        }
+    }
 }
 '''
 for key, text in {
