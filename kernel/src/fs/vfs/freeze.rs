@@ -230,8 +230,8 @@ impl FreezeGate {
     /// Admit a write-out (sync(2)) unless a freeze holds, when the freeze's
     /// own sync has written the dirty state out and this returns no hold. A
     /// freeze still starting may yet fail before its sync, so this waits for
-    /// it to hold or fail, and for the end of a pause. A kill ends the wait with EINTR. The caller holds no
-    /// `WriteHold`: the freezer would wait for it.
+    /// it to hold or fail, and for the end of a pause. A kill ends the wait
+    /// with EINTR. The caller holds no `WriteHold`: the freezer would wait for it.
     pub fn enter_unless_frozen(&self) -> Result<Option<WriteHold<'_>>, Errno> {
         loop {
             if let Some(hold) = self.try_enter() {
@@ -272,7 +272,8 @@ impl FreezeGate {
         }
     }
 
-    /// Freeze: refuse a second freeze with EBUSY, wait out a pause, then let `prepare` refuse
+    /// Freeze: refuse a second freeze with EBUSY, wait out a pause, then let
+    /// `prepare` refuse
     /// (a filesystem that cannot stop some writer returns its errno), wait
     /// for the admitted changes to finish, `sync` the filesystem (twice: with
     /// loop devices' workers admitted, and then without), and take hold once the background passes under way have ended. A failure
