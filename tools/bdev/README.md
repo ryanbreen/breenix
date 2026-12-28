@@ -273,4 +273,4 @@ They cross-build ARM64 commands in this checkout and in a second tree,
 `target/bdev-cat-images`, and compare what each lays out without connecting to a box. Both keep
 what they compiled, so the tests take seconds after the first run. After
 `scripts/rust-fork.sh sync`, run them from the repository root with
-`nice -n 15 python3 scripts/host_safety.py test --offline --manifest-path tools/bdev/Cargo.toml -j 8 --bin bdev -- same_commit_ --test-threads 8`.
+`python3 scripts/host_safety.py test --offline --manifest-path tools/bdev/Cargo.toml -j 8 --bin bdev -- same_commit_ --test-threads 8`.

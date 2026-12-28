@@ -1,6 +1,5 @@
 """A desktop with no clients must publish its first composed scene before waiting."""
 from pathlib import Path
-import os
 import re
 import subprocess
 import tempfile
@@ -31,7 +30,6 @@ class InitialScene(unittest.TestCase):
             out = Path(tmp) / 'scene'
             src.write_text(source)
             command = ['rustc', '--edition=2021', '-Dwarnings', '--test', str(src), '-o', str(out)]
-            if os.uname().sysname == 'Darwin': command = ['taskpolicy', '-b'] + command
             subprocess.run(command, check=True)
             subprocess.run([str(out)], check=True)
 

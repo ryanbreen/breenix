@@ -1,7 +1,6 @@
 """Exercise the production GR refusal branches and failure snapshot on host IO."""
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -87,8 +86,7 @@ fn refusal_records_all_fields_once_and_success_is_silent() {
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
             (path / 'fixture.rs').write_text(fixture)
-            subprocess.run((['taskpolicy', '-b'] if sys.platform == 'darwin' else []) +
-                           ['rustc', '--edition=2021', '--test', '-Dwarnings', str(path / 'fixture.rs'), '-o', str(path / 'fixture')], check=True)
+            subprocess.run(['rustc', '--edition=2021', '--test', '-Dwarnings', str(path / 'fixture.rs'), '-o', str(path / 'fixture')], check=True)
             subprocess.run([str(path / 'fixture')], check=True)
 
 if __name__ == '__main__':

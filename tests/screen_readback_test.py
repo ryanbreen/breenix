@@ -1,7 +1,6 @@
 """Exercise checkpoint readback policy using the production GPU observer and ABI."""
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 from screen_evidence_test import function
@@ -70,7 +69,6 @@ POLICY
         fixture=fixture.replace('use std::convert::TryInto;','').replace('ABI',abi.read_text()).replace('POLICY',policy)
         with tempfile.TemporaryDirectory() as d:
             p=Path(d);(p/'test.rs').write_text(fixture)
-            prefix=['taskpolicy','-b'] if sys.platform=='darwin' else []
-            subprocess.run(prefix+['rustc','--edition=2021','--test','-Dwarnings',str(p/'test.rs'),'-o',str(p/'test')],check=True)
+            subprocess.run(['rustc','--edition=2021','--test','-Dwarnings',str(p/'test.rs'),'-o',str(p/'test')],check=True)
             subprocess.run([str(p/'test')],check=True)
 if __name__=='__main__': unittest.main()

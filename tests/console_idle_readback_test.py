@@ -1,7 +1,6 @@
 """An owner may delay the boot readback, but must not consume its request."""
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -72,12 +71,11 @@ ANSWER
 }
 '''.replace('HEX', "struct Hex<'a>(&'a [u8]);\n" + item(source, "impl fmt::Display for Hex<'_>"))
         harness = harness.replace('ANSWER', item(source, 'fn answer_checks('))
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp)
             path = directory / 'idle.rs'
             path.write_text(harness)
-            subprocess.run(priority + ['rustc', '--edition=2021', '--test', '-Dwarnings',
+            subprocess.run(['rustc', '--edition=2021', '--test', '-Dwarnings',
                            str(path), '-o', str(directory / 'idle')], check=True)
             subprocess.run([str(directory / 'idle'), '--nocapture'], check=True)
 

@@ -1,7 +1,6 @@
 """Exercise production byte staging growth with its CpuBox allocation contract."""
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -43,11 +42,10 @@ fn main(){
  assert!(b.resize(usize::MAX).is_err());assert_eq!(b.len(),16384);
 }
 '''.replace('BYTES', str(ROOT / 'kernel/src/gpu/byte_buffer.rs'))
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory(prefix='gt710-byte-growth-') as directory:
             p = Path(directory)
             (p / 'check.rs').write_text(source)
-            subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings', str(p / 'check.rs'), '-o', str(p / 'check')], check=True)
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings', str(p / 'check.rs'), '-o', str(p / 'check')], check=True)
             subprocess.run([str(p / 'check')], check=True)
 
 

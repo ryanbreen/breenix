@@ -114,10 +114,9 @@ class WindowLifetimes(unittest.TestCase):
             fixture = fixture.replace('// RESOURCE_MODULE', f'#[allow(dead_code)] // Full native storage module; hardware entry points are modeled.\n#[path="{p / "resource.rs"}"] pub mod resource;')
             fixture = x86(fixture.replace('ROOT', str(ROOT)).replace('pub(super)', 'pub(crate)'))
             (p / 'lifetime.rs').write_text(fixture)
-            priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
-            subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings', '--crate-name', 'breengel_abi',
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings', '--crate-name', 'breengel_abi',
                 '--crate-type', 'rlib', str(ROOT / 'libs/breengel-abi/src/lib.rs'), '-o', str(p / 'libbreengel_abi.rlib')], check=True)
-            subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings', '--test', '--extern',
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings', '--test', '--extern',
                 f'breengel_abi={p / "libbreengel_abi.rlib"}', str(p / 'lifetime.rs'), '-o', str(p / 'lifetime')], check=True)
             subprocess.run([str(p / 'lifetime'), '--test-threads=1'], check=True)
 

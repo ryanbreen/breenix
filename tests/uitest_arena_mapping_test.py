@@ -2,7 +2,6 @@
 from pathlib import Path
 import os
 import subprocess
-import sys
 import tempfile
 import unittest
 ROOT = Path(__file__).resolve().parents[1]
@@ -39,7 +38,6 @@ unsafe fn mmap(addr:*mut u8,len:usize,prot:i32,flags:i32,fd:i32,offset:i64)->*mu
         with tempfile.TemporaryDirectory() as directory:
             path=Path(directory)
             def run(args):
-                if sys.platform=='darwin': args=['taskpolicy','-b',*args]
                 r=subprocess.run(args,cwd=ROOT,capture_output=True,text=True)
                 self.assertEqual(r.returncode,0,r.stdout+r.stderr)
             run(['rustc','--edition=2021','--crate-name','libpixcheck','--crate-type=rlib','-Dwarnings','libs/libpixcheck/src/lib.rs','-o',str(path/'liblibpixcheck.rlib')])

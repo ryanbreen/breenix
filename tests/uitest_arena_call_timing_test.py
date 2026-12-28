@@ -2,7 +2,6 @@
 from pathlib import Path
 import os
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -29,8 +28,6 @@ class ArenaCallTiming(unittest.TestCase):
             (path / 'arena.rs').write_text(source)
             (path / 'check.rs').write_text(fixture)
             def run(args):
-                if sys.platform == 'darwin':
-                    args = ['taskpolicy', '-b', *args]
                 result = subprocess.run(args, cwd=ROOT, capture_output=True, text=True,
                                         env={**os.environ, 'CARGO_BUILD_JOBS': '4'})
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

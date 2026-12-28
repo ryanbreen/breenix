@@ -234,7 +234,7 @@ for i in $(seq 1 "$ITERATIONS"); do
     SERIAL="$OUTPUT_DIR/serial.txt"
     : > "$SERIAL"
     cp "$EXT2_DISK" "$OUTPUT_DIR/ext2-writable.img"
-    "$BREENIX_ROOT/scripts/build-background.sh" bash "$BREENIX_ROOT/scripts/create-readonly-ext2-fixture.sh" \
+    bash "$BREENIX_ROOT/scripts/create-readonly-ext2-fixture.sh" \
         "$EXT2_DISK" "$OUTPUT_DIR/ext2-readonly.img"
 
     qemu_host_lock_acquire

@@ -250,6 +250,16 @@ class ReportTest(unittest.TestCase):
         self.assertIn("| cow.copy | 4 | 1.000 | 250 |", text)
         self.assertIn("| cow.from-file-cache | 3 | 0.000 | - |", text)
 
+    def test_a_program_without_names_says_how_to_build_it_with_them(self):
+        def text():
+            return bprof_report.render("case", bprof_report.analyse(
+                bprof_report.parse_dump(self.dump_bytes), kernel=self.kernel, names=self.names,
+                elves=bprof_report.index_elves([self.dir]), symbolizer=bprof_report.Symbolizer(tool=None)))
+        self.assertNotIn("no function names", text())
+        make_elf(self.dir / "tool", 0x400000, 0x1000, [])
+        self.assertIn("These ELFs have no function names: tool. Build them again with "
+                      "`BREENIX_USERSPACE_RUSTFLAGS=-Cstrip=none ", text())
+
     def test_truncated_dump_refused(self):
         with self.assertRaises(bprof_report.DumpError):
             bprof_report.parse_dump(self.dump_bytes[:-5])

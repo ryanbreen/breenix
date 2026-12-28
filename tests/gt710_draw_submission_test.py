@@ -116,8 +116,7 @@ fn session(seq:u32,accept:bool)->Session {
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
             (path / 'submission.rs').write_text(harness)
-            priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
-            subprocess.run(priority + ['rustc', '--edition=2021', '--test', '-Dwarnings',
+            subprocess.run(['rustc', '--edition=2021', '--test', '-Dwarnings',
                            str(path / 'submission.rs'), '-o', str(path / 'submission')], check=True)
             subprocess.run([str(path / 'submission'), '--nocapture'], check=True)
 

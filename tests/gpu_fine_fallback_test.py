@@ -1,6 +1,6 @@
 """A refused fine arm preserves the production wait and its coarse timeout."""
 from pathlib import Path
-import os, subprocess, tempfile, sys
+import os, subprocess, tempfile
 root=Path(__file__).resolve().parents[1]; rev=os.getenv('BREENIX_FINE_REV')
 src=subprocess.check_output(['git','show',rev+':kernel/src/gpu/mod.rs'],text=True) if rev else (root/'kernel/src/gpu/mod.rs').read_text()
 a=src.index('fn wait_event_prepared('); b=src.index('\n/// Send synchronous',a)
@@ -28,6 +28,5 @@ fn main(){assert_eq!(wait_event_prepared(0,Some(250_000),true),Ok(()));}
 with tempfile.TemporaryDirectory() as tmp:
  p=Path(tmp)/'check.rs';p.write_text(fixture)
  command=['rustc','--edition=2021','-Dwarnings',str(p),'-o',str(p.with_suffix(''))]
- if sys.platform == 'darwin': command=['taskpolicy','-b']+command
  subprocess.run(command,check=True)
  subprocess.run([str(p.with_suffix(''))],check=True)

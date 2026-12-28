@@ -1,7 +1,6 @@
 """Run the kernel's BreenFS waits with forced refusal and PM owner migration."""
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -22,13 +21,12 @@ class WaitRetry(unittest.TestCase):
         }.items():
             fixture = fixture.replace(marker, str(ROOT / path))
 
-        priority = ["taskpolicy", "-b"] if sys.platform == "darwin" else []
         tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(tmp.cleanup)
         source = Path(tmp.name, "check.rs")
         cls.binary = Path(tmp.name, "check")
         source.write_text(fixture)
-        subprocess.run(priority + ["rustc", "--edition=2021", "-Dwarnings",
+        subprocess.run(["rustc", "--edition=2021", "-Dwarnings",
                        str(source), "-o", str(cls.binary)], check=True, timeout=45)
 
     def run_scenario(self, scenario):

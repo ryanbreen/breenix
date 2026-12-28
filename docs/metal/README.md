@@ -1815,7 +1815,7 @@ scripts/lanes.py run --task 'R240 console' --commit origin/main -- \
 The command builds the checkout that it runs in, which must be clean, beside that
 checkout's last outputs. In a [build lane](../lanes.md) it compiles only what changed, with
 the lane's number of jobs, and other lanes can build at the same time. It takes recipes
-and EFI sources from `--tools-commit` (default `HEAD`) and runs at nice 15.
+and EFI sources from `--tools-commit` (default `HEAD`).
 The Mac's `gate-artifacts.py --metal` path builds userspace in that checkout;
 it uses no Linux mount namespace or shared target pool. Native `mke2fs -d`
 assembles the base ext2 image without root and verifies test-account ownership.

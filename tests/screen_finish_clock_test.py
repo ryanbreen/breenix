@@ -1,7 +1,6 @@
 """Exercise finish when the shared checkpoint clock cannot be allocated."""
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 from screen_evidence_test import function
@@ -41,8 +40,7 @@ fn main(){super_stub::RECORD_NAMES.set(("SUITE gpu ".into(),String::new())).unwr
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
             (path / 'test.rs').write_text(fixture)
-            priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
-            subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings', str(path / 'test.rs'), '-o', str(path / 'test')], check=True)
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings', str(path / 'test.rs'), '-o', str(path / 'test')], check=True)
             import os
             subprocess.run([str(path / 'test')], env={**os.environ, 'TEST_PATH': str(path / 'handoff')}, check=True)
 

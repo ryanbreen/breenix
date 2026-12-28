@@ -73,14 +73,13 @@ FUNCTIONS
  }
 }
 '''.replace('FUNCTIONS', functions)
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
-            subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings',
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings',
                 '--crate-name', 'gpu_abi', '--crate-type', 'rlib',
                 str(ROOT / 'libs/gpu-abi/src/lib.rs'), '-o', str(path / 'libgpu_abi.rlib')], check=True)
             (path / 'profile.rs').write_text(fixture)
-            subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings', '--test',
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings', '--test',
                 '--extern', f'gpu_abi={path / "libgpu_abi.rlib"}', str(path / 'profile.rs'),
                 '-o', str(path / 'profile')], check=True)
             subprocess.run([str(path / 'profile')], check=True)

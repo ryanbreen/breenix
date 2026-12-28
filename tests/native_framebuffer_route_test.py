@@ -80,10 +80,9 @@ fn main(){
         # The production function is a child of syscall, whose parent exports these types.
         function = item(source,'pub fn sys_fbdraw(').replace('super::ErrorCode','ErrorCode')
         fixture=fixture.replace('// SYSCALL',function).replace('CAPABILITY',str(ROOT/'kernel/src/process/capability.rs'))
-        prefix=['taskpolicy','-b'] if sys.platform=='darwin' else []
         with tempfile.TemporaryDirectory() as tmp:
             p=Path(tmp);(p/'route.rs').write_text(fixture)
-            subprocess.run(prefix+['rustc','--edition=2021','-Dwarnings',str(p/'route.rs'),'-o',str(p/'route')],check=True)
+            subprocess.run(['rustc','--edition=2021','-Dwarnings',str(p/'route.rs'),'-o',str(p/'route')],check=True)
             subprocess.run([str(p/'route')],check=True)
 
     def test_pitched_rows_keep_other_pixels_and_copy_faults_fail(self):
@@ -115,10 +114,9 @@ fn main(){
 }
 '''
         fixture=fixture.replace('// COPY',item(source,'fn copy_rows('))
-        prefix=['taskpolicy','-b'] if sys.platform=='darwin' else []
         with tempfile.TemporaryDirectory() as tmp:
             p=Path(tmp);(p/'rows.rs').write_text(fixture)
-            subprocess.run(prefix+['rustc','--edition=2021','-Dwarnings',str(p/'rows.rs'),'-o',str(p/'rows')],check=True)
+            subprocess.run(['rustc','--edition=2021','-Dwarnings',str(p/'rows.rs'),'-o',str(p/'rows')],check=True)
             subprocess.run([str(p/'rows')],check=True)
 
 if __name__=='__main__':unittest.main()

@@ -2,7 +2,6 @@
 from pathlib import Path
 import importlib.util
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -41,10 +40,9 @@ int main(){Ops ops;uint64_t rng=0x1c05eed;
  }
 }
 '''.replace('HEADER',str(ROOT/'tools/kepler/line_division.h'))
-        priority=['taskpolicy','-b'] if sys.platform=='darwin' else []
         with tempfile.TemporaryDirectory(prefix='gt710-line-division-') as directory:
             p=Path(directory);(p/'check.cpp').write_text(source)
-            subprocess.run(priority+['c++','-std=c++17','-Wall','-Wextra','-Werror','-O2',str(p/'check.cpp'),'-o',str(p/'check')],check=True)
+            subprocess.run(['c++','-std=c++17','-Wall','-Wextra','-Werror','-O2',str(p/'check.cpp'),'-o',str(p/'check')],check=True)
             subprocess.run([str(p/'check')],check=True)
 
     def test_optimization_is_pinned_to_the_shared_line_input(self):

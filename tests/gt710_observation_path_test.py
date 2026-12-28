@@ -51,7 +51,6 @@ class ObservationPath(unittest.TestCase):
         fixture = fixture.replace('@WRITER_CONTEXT@', '0x321' if native_identities else '0x123')
         fixture = fixture.replace('@NATIVE_FALLBACK_RESOURCE@', '0x654' if native_identities else '0x456')
         fixture = fixture.replace('// RECORD', row).replace('@ROOT@', str(ROOT))
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory(prefix='gt710-observation-') as directory:
             out = Path(directory)
             (out / 'observation.rs').write_text(source('kernel/src/gpu/observation.rs'))
@@ -60,10 +59,10 @@ class ObservationPath(unittest.TestCase):
                                ('completion', 'kernel/src/gpu/completion.rs')]:
                 (out / f'{name}.rs').write_text(source(path))
             (out / 'fixture.rs').write_text(fixture)
-            subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings',
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings',
                 '--crate-name', 'gpu_abi', '--crate-type', 'rlib',
                 str(ROOT / 'libs/gpu-abi/src/lib.rs'), '-o', str(out / 'libgpu_abi.rlib')], check=True)
-            subprocess.run(priority + ['rustc', '--edition=2021', '--test', '-Dwarnings',
+            subprocess.run(['rustc', '--edition=2021', '--test', '-Dwarnings',
                 '--extern', f'gpu_abi={out / "libgpu_abi.rlib"}',
                 str(out / 'fixture.rs'), '-o', str(out / 'fixture')], check=True)
             subprocess.run([str(out / 'fixture'), '--test-threads=1'], check=True)

@@ -81,7 +81,7 @@ fn main() { assert!(suite_requested(), "explicit core default boot must run the 
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
             (path / 'probe.rs').write_text(function + harness)
-            subprocess.run(['taskpolicy', '-b', 'rustc', '--edition=2021', '-Dwarnings',
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings',
                             '--cfg', 'feature="gt710_core_probe"', str(path / 'probe.rs'),
                             '-o', str(path / 'probe')], check=True)
             subprocess.run([str(path / 'probe')], check=True)

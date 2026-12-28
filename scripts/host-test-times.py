@@ -20,7 +20,7 @@ import time
 
 
 def cargo(crate, extra):
-    return ["nice", "-n", "15", "cargo", "test", "-j", "8", "--no-fail-fast",
+    return ["cargo", "test", "-j", "8", "--no-fail-fast",
             "--manifest-path", f"{crate}/Cargo.toml"] + extra
 
 

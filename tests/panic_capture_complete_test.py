@@ -2,7 +2,6 @@
 from pathlib import Path
 import platform
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -15,11 +14,10 @@ class PanicCaptureComplete(unittest.TestCase):
         fixture = fixture.replace('ORACLE_PATH', str(ROOT / 'kernel/src/capture_oracle.rs'))
         fixture = fixture.replace('CAPTURE_PATH', str(ROOT / 'kernel/src/capture/mod.rs'))
         fixture = fixture.replace('LOCKUP_PATH', str(ROOT / 'kernel/src/task/lockup.rs'))
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
             (path / 'check.rs').write_text(fixture)
-            subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings',
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings',
                 '--cfg', 'feature="capture_panic_oracle"', str(path / 'check.rs'),
                 '-o', str(path / 'check')], check=True)
             failures = []

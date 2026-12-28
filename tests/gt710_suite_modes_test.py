@@ -40,10 +40,9 @@ fn main(){
  assert!(!valid_catalogue(false,&[(1280,800,2),(2560,1600,1)]));
 }
 '''.replace('ROOT',str(ROOT)).replace('HELPER',helper)
-        priority=['taskpolicy','-b'] if sys.platform=='darwin' else []
         with tempfile.TemporaryDirectory() as tmp:
             p=Path(tmp);(p/'check.rs').write_text(code)
-            subprocess.run(priority+['rustc','--edition=2021','-Dwarnings',str(p/'check.rs'),'-o',str(p/'check')],check=True)
+            subprocess.run(['rustc','--edition=2021','-Dwarnings',str(p/'check.rs'),'-o',str(p/'check')],check=True)
             subprocess.run([str(p/'check')],check=True)
     def test_scale_case_refuses_a_catalogue_that_agrees_with_itself(self):
         source=Path(os.environ.get('GT710_PRESENT_SOURCE',ROOT/'userspace/programs/src/suite_gpu/present.rs')).read_text()
@@ -71,9 +70,8 @@ fn main(){assert!(scale_reported().is_err(),"scale-reported compared the publish
 '''.replace('HELPERS',helpers).replace('BODY',body)
         if not helpers:
             code='\n'.join(line for line in code.splitlines() if not line.startswith(('mod abi ', 'struct Caps', 'fn caps()', 'fn fail_msg(')))
-        priority=['taskpolicy','-b'] if sys.platform=='darwin' else []
         with tempfile.TemporaryDirectory() as tmp:
             p=Path(tmp);(p/'check.rs').write_text(code)
-            subprocess.run(priority+['rustc','--edition=2021','-Dwarnings',str(p/'check.rs'),'-o',str(p/'check')],check=True)
+            subprocess.run(['rustc','--edition=2021','-Dwarnings',str(p/'check.rs'),'-o',str(p/'check')],check=True)
             subprocess.run([str(p/'check')],check=True)
 if __name__=='__main__':unittest.main()

@@ -26,26 +26,32 @@ panic = "abort"
 overflow-checks = true
 incremental = false
 
+# The programs have no names of symbols, as in userspace/programs/Cargo.toml, which says how to keep them.
 [profile.release]
 panic = "abort"
 opt-level = "z"
 lto = "thin"
 overflow-checks = true
 incremental = false
+strip = "symbols"
 
 [profile.release.package.bu-crc]
 opt-level = 3
+strip = "symbols"
 
 [profile.release.package.bu-flate]
 opt-level = 3
+strip = "symbols"
 
 [profile.release.package.bu-hash]
 opt-level = 3
+strip = "symbols"
 
 # The crypto and SSH transport live in libbreenix. Their per-byte loops
 # (ciphers, MACs, hashes, packet framing) are built for speed, not size.
 [profile.release.package.libbreenix]
 opt-level = 3
+strip = "symbols"
 
 # bbench's build recipe. The Linux guest builds bbench in this workspace; Breenix
 # builds it in userspace/programs, whose bbench profiles are these same tables, so

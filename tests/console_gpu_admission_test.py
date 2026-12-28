@@ -6,10 +6,9 @@ sys.path.insert(0,str(ROOT/'tests'))
 from gt710_gr_live_unwind_test import item
 
 def run(source):
-    prefix=['taskpolicy','-b'] if sys.platform=='darwin' else []
     with tempfile.TemporaryDirectory() as tmp:
         p=Path(tmp);(p/'check.rs').write_text(source)
-        subprocess.run(prefix+['rustc','--edition=2021','--test','-Dwarnings',str(p/'check.rs'),'-o',str(p/'check')],check=True)
+        subprocess.run(['rustc','--edition=2021','--test','-Dwarnings',str(p/'check.rs'),'-o',str(p/'check')],check=True)
         subprocess.run([str(p/'check'),'--nocapture','--test-threads=1'],check=True)
 
 def x86(source):

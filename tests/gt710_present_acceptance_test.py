@@ -38,11 +38,10 @@ class PresentAcceptance(unittest.TestCase):
         fixture = (fixture.replace('// WATCHDOG', hung).replace('// WAIT_POLICY', policy)
                    .replace('"../../kernel/', f'"{ROOT}/kernel/'))
         fixture = fixture.replace('// METHODS', methods).replace('// PRESENT_ANSWER', answer).replace('// WAIT_POLL', poll)
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp)
             (p / 'accept.rs').write_text(fixture)
-            subprocess.run(priority + ['rustc', '--edition=2021', '--test', '-Dwarnings', str(p / 'accept.rs'), '-o', str(p / 'accept')], check=True)
+            subprocess.run(['rustc', '--edition=2021', '--test', '-Dwarnings', str(p / 'accept.rs'), '-o', str(p / 'accept')], check=True)
             subprocess.run([str(p / 'accept'), '--nocapture'], check=True)
 
 

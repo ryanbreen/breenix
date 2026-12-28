@@ -84,9 +84,8 @@ CODE
  state(|s|s.fail_map=None);let b=CpuBox::try_new(PAGE*4).expect("failed map leaked a slot");drop(b);
 }
 '''.replace('CODE',code).replace('CACHE_RESET', 'drop(CPU_BUFFER_CACHE.lock().take());' if 'static CPU_BUFFER_CACHE:' in code else '')
-        priority=['taskpolicy','-b'] if sys.platform=='darwin' else []
         with tempfile.TemporaryDirectory() as tmp:
             p=Path(tmp);(p/'reuse.rs').write_text(fixture)
-            subprocess.run(priority+['rustc','--edition=2021','--test','-Dwarnings',str(p/'reuse.rs'),'-o',str(p/'reuse')],check=True)
+            subprocess.run(['rustc','--edition=2021','--test','-Dwarnings',str(p/'reuse.rs'),'-o',str(p/'reuse')],check=True)
             subprocess.run([str(p/'reuse'),'--nocapture','--test-threads=1'],check=True)
 if __name__=='__main__':unittest.main()

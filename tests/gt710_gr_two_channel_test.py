@@ -36,8 +36,7 @@ class TwoChannels(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
             (path / 'pair.rs').write_text(fixture)
-            priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
-            subprocess.run(priority + ['rustc', '--edition=2021', '--test', '-Dwarnings',
+            subprocess.run(['rustc', '--edition=2021', '--test', '-Dwarnings',
                                       str(path / 'pair.rs'), '-o', str(path / 'pair')], check=True, cwd=ROOT)
             subprocess.run([str(path / 'pair'), '--nocapture'], check=True)
 

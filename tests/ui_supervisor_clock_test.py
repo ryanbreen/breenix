@@ -29,7 +29,7 @@ class SupervisorClock(unittest.TestCase):
                        'assert_eq!(ui_clock::now_ns(), 600_000_000);\n'
                        'assert_eq!(ui_clock::real_clock_reads(), 0);\n}\n')
             (path / 'clock.rs').write_text(harness)
-            built = subprocess.run(['taskpolicy', '-b', 'rustc', '--edition=2021', '-Adead_code', str(path / 'clock.rs'), '-o', str(path / 'clock')], capture_output=True, text=True)
+            built = subprocess.run(['rustc', '--edition=2021', '-Adead_code', str(path / 'clock.rs'), '-o', str(path / 'clock')], capture_output=True, text=True)
             self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
             env = {key: value for key, value in os.environ.items() if key != 'BREENIX_UI_CLOCK'}
             result = subprocess.run([str(path / 'clock'), str(path)], env=env, capture_output=True, text=True)

@@ -366,8 +366,6 @@ def main():
     cache = opts.cache.resolve()
     if cache.is_relative_to(ROOT):
         parser.error("choose a cache outside the checkout")
-    if os.nice(0) < 15:
-        os.nice(15 - os.nice(0))
     os.environ["RAYON_NUM_THREADS"] = "8"
     if getattr(opts, "kernel", None):
         opts.kernel = opts.kernel.resolve()

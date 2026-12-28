@@ -2,7 +2,6 @@
 import os
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -160,7 +159,6 @@ fn picture(pixels: Vec<u8>, width: u32, height: u32) -> Observation {
             check = path / 'check.rs'
             check.write_text(source)
             command = ['rustc', '--edition=2021', '--test', '-Dwarnings', str(check), '-o', str(path / 'check')]
-            if sys.platform == 'darwin': command = ['taskpolicy', '-b', *command]
             result = subprocess.run(command, capture_output=True, text=True,
                                     env=dict(os.environ, CARGO_BUILD_JOBS='4'))
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

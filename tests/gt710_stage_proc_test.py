@@ -30,7 +30,6 @@ class StageProc(unittest.TestCase):
         expected = [markers[s] if isinstance(s, str) else s['marker']
                     for m in path['milestones'] for s in m.get('stages', {}).get('x86_64', [])
                     if isinstance(s, str) or 'marker' in s]
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory(prefix='gt710-stage-proc-') as tmp:
             p = Path(tmp)
             generator = '''extern crate alloc;
@@ -40,7 +39,7 @@ for m in &markers {println!("{m}");}
 std::fs::write("OUT/boot_ribbon.rs",format!("&{markers:?}")).unwrap();}
 '''.replace('ROOT', str(ROOT)).replace('OUT', str(p))
             (p / 'catalog.rs').write_text(generator)
-            subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings', str(p / 'catalog.rs'), '-o', str(p / 'catalog')], check=True)
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings', str(p / 'catalog.rs'), '-o', str(p / 'catalog')], check=True)
             self.assertEqual(subprocess.check_output([str(p / 'catalog')], text=True).splitlines(), expected)
             producer = '''extern crate alloc;
 extern crate self as spin;
@@ -80,7 +79,7 @@ assert!(boot_ribbon::records().unwrap().contains("1|[xhci] running: "));
 }
 '''.replace('ROOT', str(ROOT))
             (p / 'producer.rs').write_text(producer)
-            subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings', str(p / 'producer.rs'), '-o', str(p / 'producer')], check=True, env=dict(os.environ, OUT_DIR=str(p)))
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings', str(p / 'producer.rs'), '-o', str(p / 'producer')], check=True, env=dict(os.environ, OUT_DIR=str(p)))
             subprocess.run([str(p / 'producer')], check=True)
 
 

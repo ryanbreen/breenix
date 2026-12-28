@@ -1,7 +1,6 @@
 """Run production LCD batching against a recording GPU and scalar draw oracle."""
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 from gt710_gr_live_unwind_test import item
@@ -61,8 +60,7 @@ fn main(){
 '''.replace('CODE',code)
         with tempfile.TemporaryDirectory() as tmp:
             p=Path(tmp);(p/'check.rs').write_text(fixture)
-            priority=['taskpolicy','-b'] if sys.platform=='darwin' else []
-            subprocess.run(priority+['rustc','--edition=2021','-Dwarnings',str(p/'check.rs'),'-o',str(p/'check')],check=True)
+            subprocess.run(['rustc','--edition=2021','-Dwarnings',str(p/'check.rs'),'-o',str(p/'check')],check=True)
             subprocess.run([str(p/'check')],check=True)
 
 if __name__=='__main__':unittest.main()

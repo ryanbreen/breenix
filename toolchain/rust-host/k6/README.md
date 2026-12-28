@@ -18,7 +18,7 @@ described in [the K5 README](../k5/README.md).
 
 ```sh
 export CARGO_BUILD_JOBS=4
-taskpolicy -b python3 scripts/rust-host/k6_record.py \
+python3 scripts/rust-host/k6_record.py \
     --tools-libc "$tools_libc" --hosted-libc "$hosted_libc" --bunwind "$bunwind"
 ```
 
@@ -94,7 +94,7 @@ the K5 ARM Mac twin and its staged sysroot to the recorder:
 
 ```sh
 export CARGO_BUILD_JOBS=4
-taskpolicy -b python3 scripts/rust-host/k6_record.py --arch aarch64 \
+python3 scripts/rust-host/k6_record.py --arch aarch64 \
     --rustc "$arm_twin_rustc" --sysroot "$arm_twin_sysroot" \
     --tools-libc "$arm_libc" --hosted-libc "$arm_libc" --bunwind "$arm_bunwind"
 ```

@@ -46,7 +46,7 @@ fn replace_ui(ui:Ui) {UI.with(|u| *u.borrow_mut()=Some(ui));}
 '''.replace('PLACEMENT',str(ROOT/'userspace/programs/src/bwm/placement.rs')).replace('SWITCH',str(ROOT/'userspace/programs/src/bwm/switch_plan.rs')).replace('METHODS',methods.replace('pub(super) ','')).replace('CHOICE',choice)
         with tempfile.TemporaryDirectory() as directory:
             path=Path(directory); (path/'test.rs').write_text(harness)
-            for cmd in [['taskpolicy','-b','rustc','--edition=2021','--test',str(path/'test.rs'),'-o',str(path/'test')],[str(path/'test')]]:
+            for cmd in [['rustc','--edition=2021','--test',str(path/'test.rs'),'-o',str(path/'test')],[str(path/'test')]]:
                 r=subprocess.run(cmd,capture_output=True,text=True,cwd=ROOT)
                 self.assertEqual(r.returncode,0,r.stdout+r.stderr)
 if __name__=='__main__': unittest.main()

@@ -5,7 +5,6 @@ from pathlib import Path
 import re
 import runpy
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -96,10 +95,9 @@ fn main(){census::capacity_probe();census::prepare().unwrap();
  assert!(census::encode().is_err(),"the snapshot freezes live ownership once");
 }
 '''.replace('SOURCE',path.read_text())
-        priority=['taskpolicy','-b'] if sys.platform=='darwin' else []
         with tempfile.TemporaryDirectory(prefix='gt710-reason-') as tmp:
             p=Path(tmp);(p/'reason.rs').write_text(code)
-            subprocess.run(priority+['rustc','--edition=2021','-Dwarnings',str(p/'reason.rs'),'-o',str(p/'reason')],check=True)
+            subprocess.run(['rustc','--edition=2021','-Dwarnings',str(p/'reason.rs'),'-o',str(p/'reason')],check=True)
             result=subprocess.check_output([str(p/'reason')],text=True)
         row=json.loads(result.removeprefix('GT710_BREENGL_ALLOCATIONS '))
         self.assertEqual((row['phase'],row['dropped'],row['count']),(401,0,1))

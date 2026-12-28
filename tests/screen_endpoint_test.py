@@ -1,7 +1,6 @@
 """Exercise the production screen endpoint's error publication without a GPU."""
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 from screen_evidence_test import function
@@ -57,8 +56,7 @@ ENDPOINT
         with tempfile.TemporaryDirectory() as directory:
             p = Path(directory)
             (p / 'test.rs').write_text(fixture)
-            priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
-            subprocess.run(priority + ['rustc', '--edition=2021', '--test', '-Dwarnings', str(p / 'test.rs'), '-o', str(p / 'test')], check=True)
+            subprocess.run(['rustc', '--edition=2021', '--test', '-Dwarnings', str(p / 'test.rs'), '-o', str(p / 'test')], check=True)
             subprocess.run([str(p / 'test')], check=True)
 
 if __name__ == '__main__': unittest.main()

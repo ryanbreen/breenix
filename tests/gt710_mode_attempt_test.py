@@ -11,7 +11,7 @@ class ModeAttempt(unittest.TestCase):
     def test_success_retains_each_phase_entry_and_duration(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
-            subprocess.run(['taskpolicy', '-b', 'rustc', '--edition=2021', '-Dwarnings',
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings',
                 '--crate-name', 'gpu_abi', '--crate-type=rlib',
                 str(ROOT / 'libs/gpu-abi/src/lib.rs'), '-o', str(path / 'libgpu_abi.rlib')], check=True)
             source = r'''
@@ -40,7 +40,7 @@ fn main() {
 }
 '''.replace('SOURCE', str(ROOT / 'kernel/src/gpu/gk208/mode_attempt.rs'))
             (path / 'check.rs').write_text(source)
-            subprocess.run(['taskpolicy', '-b', 'rustc', '--edition=2021', '-Dwarnings',
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings',
                 str(path / 'check.rs'), '--extern', f'gpu_abi={path / "libgpu_abi.rlib"}',
                 '-o', str(path / 'check')], check=True)
             subprocess.run([str(path / 'check')], check=True)

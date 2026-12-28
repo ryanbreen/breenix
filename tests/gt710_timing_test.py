@@ -36,10 +36,9 @@ fn main() {{
  let row=r.drain(4).unwrap();assert!(row.contains("\\\"dropped\\\":7232"));
 }}
 '''
-        priority=['taskpolicy','-b'] if sys.platform=='darwin' else []
         with tempfile.TemporaryDirectory() as d:
             p=Path(d);(p/'timing.rs').write_text(source)
-            subprocess.run(priority+['rustc','--edition=2021','-Dwarnings',str(p/'timing.rs'),'-o',str(p/'timing')],check=True)
+            subprocess.run(['rustc','--edition=2021','-Dwarnings',str(p/'timing.rs'),'-o',str(p/'timing')],check=True)
             subprocess.run([str(p/'timing')],check=True)
 
     def test_large_timing_export_refuses_allocation_failure_and_retains_rows(self):

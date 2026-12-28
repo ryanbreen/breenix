@@ -54,10 +54,9 @@ fn main() {
  assert_eq!(*bank.lock().unwrap(),0,"restore the pre-transaction bank");
 }
 '''.replace('"MEMORY"','"'+str(ROOT/'kernel/src/gpu/gk208/memory.rs')+'"').replace('// LOCKING',locking)
-        priority=['taskpolicy','-b'] if sys.platform=='darwin' else []
         with tempfile.TemporaryDirectory() as tmp:
             path=Path(tmp);(path/'pramin.rs').write_text(harness)
-            subprocess.run(priority+['rustc','--edition=2021','-Adead_code',str(path/'pramin.rs'),'-o',str(path/'pramin')],check=True)
+            subprocess.run(['rustc','--edition=2021','-Adead_code',str(path/'pramin.rs'),'-o',str(path/'pramin')],check=True)
             subprocess.run([str(path/'pramin')],check=True)
 
 if __name__=='__main__': unittest.main()

@@ -3,7 +3,6 @@ from pathlib import Path
 import os
 import re
 import subprocess
-import sys
 import tempfile
 import unittest
 from gt710_gr_live_unwind_test import item
@@ -171,7 +170,7 @@ fn publication(latch:u64)->u64{
         with tempfile.TemporaryDirectory(prefix='worker-fence-') as directory:
             p = Path(directory)
             (p / 'check.rs').write_text(fixture)
-            command = (['taskpolicy', '-b'] if sys.platform == 'darwin' else []) + ['rustc', '--edition=2021', '--test', '-Dwarnings']
+            command = ['rustc', '--edition=2021', '--test', '-Dwarnings']
             subprocess.run(command + [str(p / 'check.rs'), '-o', str(p / 'check')], check=True)
             subprocess.run([str(p / 'check'), '--test-threads=1', '--nocapture'], check=True)
 

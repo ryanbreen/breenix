@@ -1,7 +1,6 @@
 """Synthetic runtime performance/voltage and RAM-type checks; no board ROM."""
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 from gt710_c1_test import image
@@ -36,7 +35,6 @@ fn main() {
  r.truncate(0x901);assert!(production_rom::target(&r,4).is_err());
 }
 ''' % tuple(str(ROOT/'kernel/src/gpu/gk208'/n) for n in ['edid.rs','modeset.rs','perf.rs','production_rom.rs']))
-   priority=['taskpolicy','-b'] if sys.platform=='darwin' else []
-   subprocess.run(priority+['rustc','--edition=2021','-Dwarnings',str(p/'check.rs'),'-o',str(p/'check')],check=True)
+   subprocess.run(['rustc','--edition=2021','-Dwarnings',str(p/'check.rs'),'-o',str(p/'check')],check=True)
    subprocess.run([str(p/'check')],check=True)
 if __name__=='__main__':unittest.main()

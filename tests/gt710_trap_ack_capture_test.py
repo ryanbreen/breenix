@@ -46,8 +46,7 @@ class TrapAckCapture(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
             (path / 'trap.rs').write_text(harness)
-            priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
-            subprocess.run(priority + ['rustc', '--edition=2021', '--test', '-Dwarnings',
+            subprocess.run(['rustc', '--edition=2021', '--test', '-Dwarnings',
                            str(path / 'trap.rs'), '-o', str(path / 'trap')], check=True)
             result = run_with_evidence(path / 'trap', '--test-threads=1')
             print(result.stdout)
@@ -99,8 +98,7 @@ fn main(){
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
             (path / 'restore.rs').write_text(harness)
-            priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
-            subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings', str(path / 'restore.rs'), '-o', str(path / 'restore')], check=True)
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings', str(path / 'restore.rs'), '-o', str(path / 'restore')], check=True)
             subprocess.run([str(path / 'restore')], check=True)
 
 

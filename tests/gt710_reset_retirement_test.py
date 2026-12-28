@@ -69,11 +69,10 @@ fn main(){
  }
 }
 '''.replace('// RETIRE', retire)
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp)
             (p / 'retire.rs').write_text(harness)
-            subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings', str(p / 'retire.rs'), '-o', str(p / 'retire')], check=True)
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings', str(p / 'retire.rs'), '-o', str(p / 'retire')], check=True)
             subprocess.run([str(p / 'retire')], check=True)
 
 
@@ -116,10 +115,9 @@ fn main(){
  }
 }
 '''.replace('SETTLE',settle)
-        priority=['taskpolicy','-b'] if sys.platform=='darwin' else []
         with tempfile.TemporaryDirectory() as tmp:
             p=Path(tmp);(p/'context.rs').write_text(harness)
-            subprocess.run(priority+['rustc','--edition=2021','-Dwarnings',str(p/'context.rs'),'-o',str(p/'context')],check=True)
+            subprocess.run(['rustc','--edition=2021','-Dwarnings',str(p/'context.rs'),'-o',str(p/'context')],check=True)
             subprocess.run([str(p/'context')],check=True)
 
 if __name__ == '__main__':

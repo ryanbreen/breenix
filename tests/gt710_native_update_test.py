@@ -65,9 +65,8 @@ fn run(same:bool,viewport:bool,restoring:bool)->Vec<(u32,u32)>{
  assert_eq!(run(true,true,true),with_view);
 }
 '''.replace('CODE',code).replace('PHASES',phases)
-        priority=['taskpolicy','-b'] if sys.platform=='darwin' else []
         with tempfile.TemporaryDirectory() as tmp:
             p=Path(tmp);(p/'update.rs').write_text(fixture)
-            subprocess.run(priority+['rustc','--edition=2021','--test','-Dwarnings',str(p/'update.rs'),'-o',str(p/'update')],check=True)
+            subprocess.run(['rustc','--edition=2021','--test','-Dwarnings',str(p/'update.rs'),'-o',str(p/'update')],check=True)
             subprocess.run([str(p/'update'),'--nocapture'],check=True)
 if __name__=='__main__':unittest.main()

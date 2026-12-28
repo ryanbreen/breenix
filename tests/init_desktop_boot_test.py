@@ -55,7 +55,7 @@ fn desktop_boot_order() {
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
             (path / 'boot.rs').write_text(harness)
-            subprocess.run(['taskpolicy', '-b', 'rustc', '--edition=2021', '-Dwarnings',
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings',
                             '--test', str(path / 'boot.rs'), '-o', str(path / 'boot')], check=True)
             subprocess.run([str(path / 'boot')], check=True)
 

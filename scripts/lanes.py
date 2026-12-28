@@ -191,7 +191,6 @@ def run(task, branch, commit, names, command):
             git(ROOT, 'worktree', 'add', '--quiet', '--lock', '--detach', folder, held=held)
         # git switch leaves alone each file that does not differ, so Cargo finds it unchanged.
         git(folder, 'switch', '--quiet', *where, held=held)
-        os.setpriority(os.PRIO_PROCESS, 0, max(15, os.getpriority(os.PRIO_PROCESS, 0)))
         # git does not hold the pinned Rust library. An unchanged pin leaves its files alone.
         subprocess.run([folder / 'scripts/rust-fork.sh', 'sync'], check=True, stdout=sys.stderr, pass_fds=held)
         for repository, name in names.items():

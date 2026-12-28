@@ -55,8 +55,7 @@ protocol_test();
 ''' % (ROOT/'kernel/src/gpu/gk208/edid.rs',ROOT/'kernel/src/gpu/gk208/modeset.rs',ROOT/'kernel/src/gpu/gk208/memx.rs','\n'.join(checks))
             source += (ROOT/'tests/fixtures/gt710_memx_transport.rs').read_text()
             (tmp/'check.rs').write_text(source)
-            priority = ['taskpolicy','-b'] if sys.platform=='darwin' else []
-            subprocess.run(priority+['rustc','--edition=2021','--cfg','memx_host_check','-Dwarnings',str(tmp/'check.rs'),'-o',str(tmp/'check')],check=True)
+            subprocess.run(['rustc','--edition=2021','--cfg','memx_host_check','-Dwarnings',str(tmp/'check.rs'),'-o',str(tmp/'check')],check=True)
             subprocess.run([str(tmp/'check')],check=True)
 
 if __name__ == '__main__': unittest.main()

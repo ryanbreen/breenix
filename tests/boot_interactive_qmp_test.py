@@ -295,7 +295,6 @@ if [[ " $* " == *" --bin breenfs-mkfs "* ]]; then
 fi
 """)
         self.executable(scripts / "check-kernel-no-neon.sh", "#!/bin/sh\nexit 0\n")
-        self.executable(scripts / "build-background.sh", '#!/bin/sh\nexec "$@"\n')
         libc = self.root / "libc.so"
         libc.touch()
         path = os.pathsep.join((str(scripts), "/opt/homebrew/opt/e2fsprogs/sbin", os.environ["PATH"]))
@@ -363,8 +362,7 @@ fi
     def test_arm_rustc_dynamic_stages_recorded_files(self):
         require_env(self, "BREENIX_ARM_K5_TWIN")
         scripts = self.copy_hosted_stage_scripts()
-        for name, script in (("cargo", "exit 0"), ("check-kernel-no-neon.sh", "exit 0"),
-                             ("build-background.sh", 'exec "$@"')):
+        for name, script in (("cargo", "exit 0"), ("check-kernel-no-neon.sh", "exit 0")):
             self.executable(scripts / name, f"#!/bin/sh\n{script}\n")
         self.executable(scripts / "create_ext2_disk.sh", '''#!/bin/sh
 set -eu
@@ -440,7 +438,7 @@ mke2fs -q -t ext2 -b 4096 -F -d disk-root target/ext2-aarch64.img 16M
         self.assertEqual(sha256(compiler), k5["mac_rustc_sha256"])
         corpus = records / "corpus"
         require_paths(self, ARM_E6_CAPTURE / "sysroot/lib/rustlib/aarch64-breenix/lib")
-        timed = ["/usr/sbin/taskpolicy", "-b", "/usr/bin/time", "-l", compiler]
+        timed = ["/usr/bin/time", "-l", compiler]
         compile_args = [
             "--edition=2021",
             "--sysroot", ARM_E6_CAPTURE / "sysroot", "-Dwarnings", "--emit=obj",
@@ -535,8 +533,7 @@ mkdir -p disk-root/etc disk-root/sbin
 cp userspace/programs/aarch64/suite-smoke.elf disk-root/sbin/suite-smoke
 mke2fs -q -t ext2 -F -d disk-root target/ext2-aarch64.img 8M
 ''')
-        for name, script in (("cargo", "exit 0"), ("check-kernel-no-neon.sh", "exit 0"),
-                             ("build-background.sh", 'exec "$@"')):
+        for name, script in (("cargo", "exit 0"), ("check-kernel-no-neon.sh", "exit 0")):
             self.executable(scripts / name, f"#!/bin/sh\n{script}\n")
         path = os.pathsep.join((str(scripts), "/opt/homebrew/opt/e2fsprogs/sbin", os.environ["PATH"]))
         with patch.dict(os.environ, PATH=path):
@@ -593,8 +590,7 @@ mkdir -p disk-root/etc disk-root/sbin
 for name in ipc rust-std; do cp "userspace/programs/aarch64/suite-$name.elf" "disk-root/sbin/suite-$name"; done
 mke2fs -q -t ext2 -F -d disk-root target/ext2-aarch64.img 8M
 ''')
-        for name, script in (("cargo", "exit 0"), ("check-kernel-no-neon.sh", "exit 0"),
-                             ("build-background.sh", 'exec "$@"')):
+        for name, script in (("cargo", "exit 0"), ("check-kernel-no-neon.sh", "exit 0")):
             self.executable(scripts / name, f"#!/bin/sh\n{script}\n")
         path = os.pathsep.join((str(scripts), "/opt/homebrew/opt/e2fsprogs/sbin", os.environ["PATH"]))
         with patch.dict(os.environ, PATH=path):

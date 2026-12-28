@@ -6,7 +6,6 @@ and publication are modeled; this checks ownership ordering, not GPU execution.
 from pathlib import Path
 import re
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -56,8 +55,7 @@ fn main() { run().expect("replacement preparation touched a live channel identit
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
             (path / 'prepare.rs').write_text(harness)
-            priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
-            subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings', str(path / 'prepare.rs'),
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings', str(path / 'prepare.rs'),
                                       '-o', str(path / 'prepare')], check=True, cwd=ROOT)
             subprocess.run([str(path / 'prepare')], check=True)
 

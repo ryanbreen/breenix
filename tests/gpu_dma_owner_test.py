@@ -1,7 +1,6 @@
 """Exercise live DMA ownership through moves, retention and final release."""
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -76,11 +75,10 @@ fn main() {
  assert!(owner::census().contains("pages=0 allocations=0"));
 }
 '''.replace('@ROOT@', str(ROOT))
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp)
             (p / 'owner.rs').write_text(harness)
-            subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings', str(p / 'owner.rs'), '-o', str(p / 'owner')], check=True)
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings', str(p / 'owner.rs'), '-o', str(p / 'owner')], check=True)
             subprocess.run([str(p / 'owner')], check=True)
 
 

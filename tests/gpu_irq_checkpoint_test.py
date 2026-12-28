@@ -1,7 +1,6 @@
 """The IRQ workload keeps exact scanout checks and its end-only checkpoint (#2970)."""
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 from gt710_gr_live_unwind_test import item
@@ -23,13 +22,12 @@ class IrqCheckpoint(unittest.TestCase):
         code = (ROOT / 'tests/fixtures/gpu_irq_checkpoint.rs').read_text()
         code = code.replace('// INTENT', intent).replace('// ALIAS', alias).replace('// IRQ', presentation)
         code = code.replace('// VIEW', common[common.index('pub fn present_view('):common.index('/// A frame for target')])
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp)
             (p / 'check.rs').write_text(code)
-            subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings', '--crate-name', 'gpu_abi', '--crate-type', 'rlib',
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings', '--crate-name', 'gpu_abi', '--crate-type', 'rlib',
                                       str(ROOT / 'libs/gpu-abi/src/lib.rs'), '-o', str(p / 'libgpu_abi.rlib')], check=True)
-            subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings', str(p / 'check.rs'),
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings', str(p / 'check.rs'),
                                       '--extern', f'gpu_abi={p}/libgpu_abi.rlib', '-o', str(p / 'check')], check=True)
             subprocess.run([str(p / 'check')], check=True)
 

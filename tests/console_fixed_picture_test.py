@@ -37,7 +37,7 @@ console-font={path="@ROOT@/libs/console-font"}
     (path / 'src/lib.rs').write_text(modules + cursor + '\n' + pattern + '\n' + live_check +
         (root / 'tests/console_fixed_picture_test.rs').read_text() + '\n' +
         (root / 'tests/atomic_fixed_picture_test.rs').read_text())
-    subprocess.run(['taskpolicy', '-b', 'cargo', 'test', '--manifest-path', str(path / 'Cargo.toml'), '--lib'],
+    subprocess.run(['cargo', 'test', '--manifest-path', str(path / 'Cargo.toml'), '--lib'],
                    check=True, env=dict(os.environ, CARGO_BUILD_JOBS='4', RUSTFLAGS='-Dwarnings'))
 
 panel_case = (root / 'userspace/programs/src/suite_breengel/window_cases/panel.rs').read_text()
