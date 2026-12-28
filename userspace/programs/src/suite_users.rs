@@ -141,7 +141,7 @@ static SUITE: Suite = suite(
             case("pipe-size", "F_SETPIPE_SZ sets a power-of-two number of pages that binds writes, refuses a shrink below the queued bytes (EBUSY), and keeps a user within pipe-max-size and, over all their pipes, pipe-user-pages-soft (EPERM) and pipe-user-pages-hard (ENFILE)", suite_proc_needs::pipe_size),
             case("rights-in-flight", "A user has as many descriptors in flight over Unix sockets as RLIMIT_NOFILE and one message past it (ETOOMANYREFS), until they are received or closed", suite_proc_needs::rights_in_flight),
             case("fork-protected", "fork gives the child the bytes of pages that mprotect allows no access to, and each side its own copy", suite_proc_needs::fork_protected),
-            case("adopted-ended", "A subreaper that already waits is told of a child that had ended before it was adopted", suite_proc_needs::adopted_ended),
+            case("adopted-ended", "A subreaper that already waits is told of a child that had ended before it was adopted, and so is a thread in a wait with __WNOTHREAD", suite_proc_needs::adopted_ended),
             case("flock-restart", "A wait for a file lock goes on after a handler set with SA_RESTART and ends with EINTR after another", suite_proc_needs::flock_restart),
             case("pidfd", "pidfd_open (also of one thread), pidfd_send_signal with its scope flags, poll, and waitid P_PIDFD follow a child from running to reaped", suite_proc_needs::pidfd),
             case("acct", "acct writes one version 3 record for each process that ends while it is on, naming a session leader's terminal, and only root may turn it on or off", suite_proc_needs::acct_records),

@@ -386,7 +386,7 @@
         },
         {
           "id": "adopted-ended",
-          "title": "A subreaper that already waits is told of a child that had ended before it was adopted"
+          "title": "A subreaper that already waits is told of a child that had ended before it was adopted, and so is a thread in a wait with __WNOTHREAD"
         },
         {
           "id": "flock-restart",

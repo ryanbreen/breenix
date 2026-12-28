@@ -53,6 +53,7 @@ const SIGALRM: i32 = 14;
 const PR_SET_CHILD_SUBREAPER: u64 = 0x4252_0007;
 const P_PID: u64 = 1;
 const WNOWAIT: u64 = 0x0100_0000;
+const WNOTHREAD: u64 = 0x2000_0000;
 const RLIMIT_NOFILE: u64 = 7;
 /// The pseudo-terminal master and the requests that unlock it, number its
 /// slave, and make it the caller's controlling terminal (ioctl_tty(2)).
@@ -284,7 +285,8 @@ pub(super) fn fork_protected() -> CaseResult {
 }
 
 /// PR_SET_CHILD_SUBREAPER(2const): a subreaper that already waits is told of a
-/// child that had ended before it was adopted.
+/// child that had ended before it was adopted. So is a thread that waits for its
+/// own children only (wait(2), __WNOTHREAD), when another thread leaves it one.
 pub(super) fn adopted_ended() -> CaseResult {
     as_account(None, || {
         let fork = || process::fork().map_err(|e| format!("fork: {e:?}"));
@@ -311,6 +313,19 @@ pub(super) fn adopted_ended() -> CaseResult {
         let who = ok("wait4", sc(nr::WAIT4, &[-1i64 as u64, &mut status as *mut i32 as u64, 0, 0]))?;
         signal::alarm(0);
         want(who != first.raw() as i64 && status == 7 << 8, format!("the wait ended with {who}, status {status:#x}"))?;
+        // `first` is a child of this thread. The other thread's child ends, and
+        // then the thread does.
+        let other = std::thread::spawn(|| {
+            let Ok(ForkResult::Parent(ended)) = process::fork() else { process::exit(8) };
+            let mut info = [0i32; 32];
+            sc(nr::WAITID, &[P_PID, ended.raw() as u64, info.as_mut_ptr() as u64, WEXITED | WNOWAIT, 0]);
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        });
+        signal::alarm(10);
+        let who = ok("wait4", sc(nr::WAIT4, &[-1i64 as u64, &mut status as *mut i32 as u64, WNOTHREAD, 0]))?;
+        signal::alarm(0);
+        want(other.join().is_ok(), "the other thread ended")?;
+        want(who != first.raw() as i64 && status == 8 << 8, format!("the wait ended with {who}, status {status:#x}"))?;
         drop(w);
         wait(first.raw() as i32).map(drop)
     })
@@ -339,28 +354,38 @@ pub(super) fn flock_restart() -> CaseResult {
     match process::fork().map_err(|e| format!("fork: {e:?}"))? {
         ForkResult::Child => {
             ALARMS.store(w.0, Ordering::Relaxed);
+            // An alarm may come before the wait for the lock has begun. So they go
+            // on, and one of the next finds it waiting.
+            let alarms = |tv_usec: i64| {
+                let every = || Timeval { tv_sec: 0, tv_usec };
+                signal::setitimer(ITIMER_REAL, &Itimerval { it_interval: every(), it_value: every() }, None).is_ok()
+            };
             let wait_for_lock = |flags: u64| {
                 let theirs = open_lock().unwrap_or(Owned(-1));
                 let mut action = Sigaction::new(on_alarm);
                 action.flags |= flags;
-                let soon = Itimerval {
-                    it_interval: Timeval { tv_sec: 0, tv_usec: 0 },
-                    it_value: Timeval { tv_sec: 0, tv_usec: 50_000 },
-                };
-                let set = signal::sigaction(SIGALRM, Some(&action), None).is_ok()
-                    && signal::setitimer(ITIMER_REAL, &soon, None).is_ok();
-                if set { flock(&theirs, LOCK_EX) } else { -1 }
+                let set = signal::sigaction(SIGALRM, Some(&action), None).is_ok() && alarms(50_000);
+                let result = if set { flock(&theirs, LOCK_EX) } else { -1 };
+                alarms(0);
+                result
             };
-            let results = [wait_for_lock(0), wait_for_lock(SA_RESTART)];
-            process::exit(i32::from(results[0] != -EINTR) | i32::from(results[1] != 0) << 1)
+            let first = wait_for_lock(0);
+            write_fd(w.0, b"b");
+            let second = wait_for_lock(SA_RESTART);
+            process::exit(i32::from(first != -EINTR) | i32::from(second != 0) << 1)
         }
         ForkResult::Parent(child) => {
             drop(w);
-            // Two handlers have run; the second wait goes on for the lock.
-            for _ in 0..2 {
-                read_fd(r.0, &mut [0]);
+            let next = || {
+                let mut byte = [0];
+                (read_fd(r.0, &mut byte) == 1).then_some(byte[0])
+            };
+            // The first wait ends at an alarm, or here after 5 seconds of them. The
+            // second has gone on after an alarm by the third that follows.
+            let _ = (0..100).find(|_| next() != Some(b'a'));
+            for _ in 0..3 {
+                next();
             }
-            std::thread::sleep(std::time::Duration::from_millis(100));
             ok("flock", flock(&ours, LOCK_UN))?;
             let status = wait(child.raw() as i32)?;
             want(status == 0, format!("status {status:#x}: 1 is no EINTR, 2 is no restart"))?;
