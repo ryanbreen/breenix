@@ -45,7 +45,7 @@ impl Ext2Fs {
     ) -> Result<(), &'static str> {
         let filename = filename.as_ref();
         self.ensure_writable()?;
-        let parent_inode = self.read_inode(parent_inode_num)?;
+        let mut parent_inode = self.read_inode(parent_inode_num)?;
 
         if !parent_inode.is_dir() {
             return Err("Parent is not a directory");
@@ -67,6 +67,7 @@ impl Ext2Fs {
         // keeps its allocation and incarnation until its last observer leaves.
         let handle = self.pin_loaded_inode(target_inode_num, target_inode.size())?;
 
+        self.drop_index(parent_inode_num, &mut parent_inode)?;
         // The parent's records with the name removed, and its mtime and ctime.
         let mut image = directory_io::copy(&dir_data)?;
         remove_entry(&mut image, filename, self.superblock.block_size())?;
@@ -205,7 +206,7 @@ impl Ext2Fs {
     ) -> Result<(), &'static str> {
         let dir_name = dir_name.as_ref();
         self.ensure_writable()?;
-        let parent_inode = self.read_inode(parent_inode_num)?;
+        let mut parent_inode = self.read_inode(parent_inode_num)?;
         if !parent_inode.is_dir() {
             return Err("Parent is not a directory");
         }
@@ -238,6 +239,7 @@ impl Ext2Fs {
         parent_image.extend_from_slice(&parent_dir_data);
         remove_entry(&mut parent_image, dir_name, self.superblock.block_size())?;
 
+        self.drop_index(parent_inode_num, &mut parent_inode)?;
         // The parent loses the link the directory's ".." gave it, and its
         // mtime and ctime change.
         let mut parent_after = parent_inode;

@@ -82,6 +82,11 @@ impl Closing {
         Self { group, child, deadline: ops.now() + GRACE, forced: false, begun }
     }
 
+    /// The child it waits for.
+    pub fn child(&self) -> Option<i32> {
+        self.child
+    }
+
     /// Collect the child if it has ended, and force it if it had its time. `None` while there is
     /// something to wait for.
     ///

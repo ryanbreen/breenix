@@ -216,13 +216,16 @@ fn an_idle_record_device_asks_for_a_snapshot_once_a_minute() {
     let device = std::env::temp_dir().join(format!("blogd-arrivals-{}", std::process::id()));
     let mut arrivals = KmsgArrivals::new(&device);
     // No such device: every poll takes a snapshot, as it did without records.
-    assert!((0..5).all(|_| arrivals.poll()));
+    assert!((0..5).all(|_| arrivals.poll(1)));
     fs::write(&device, b"6,1,1,-;boot\n").unwrap();
-    // The records there are, the poll after them, and then one poll in 240.
-    let mut due = |polls| (0..polls).filter(|_| arrivals.poll()).collect::<Vec<usize>>();
+    // The records there are, the poll after them, and then one beat in 240.
+    let mut due = |polls| (0..polls).filter(|_| arrivals.poll(1)).collect::<Vec<usize>>();
     assert_eq!(due(500), [0, 1, 241, 481]);
     fs::OpenOptions::new().append(true).open(&device).unwrap().write_all(b"6,2,2,-;more\n").unwrap();
     assert_eq!(due(200), [0, 1]);
+    // One long wait is as good as the beats in it.
+    assert!(!arrivals.poll(41));
+    assert!(arrivals.poll(1));
     fs::remove_file(&device).unwrap();
 }
 

@@ -192,6 +192,13 @@ impl Ext2Fs {
             return Err(RenameError::TooManyLinks);
         }
 
+        self.drop_index(old_dir, &mut old_dir_inode).map_err(io)?;
+        if same_dir {
+            new_dir_inode = old_dir_inode;
+        } else {
+            self.drop_index(new_dir, &mut new_dir_inode).map_err(io)?;
+        }
+
         // A new name in a directory with no room for it: that directory gets
         // another block first (a complete change of its own; see
         // make_directory_room). In one directory the old name's record is

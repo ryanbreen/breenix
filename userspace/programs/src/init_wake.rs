@@ -39,12 +39,13 @@ impl Wake {
     }
 
     /// Sleep until a child ends, one of `readable` has something to read, or `at_most_ms` are over.
-    pub fn sleep(&mut self, readable: impl Iterator<Item = i32>, at_most_ms: Option<u64>) {
+    /// Whether it ended before that.
+    pub fn sleep(&mut self, readable: impl Iterator<Item = i32>, at_most_ms: Option<u64>) -> bool {
         self.fds.clear();
         self.fds.push(PollFd::new(self.children.fd(), POLLIN));
         self.fds.extend(readable.map(|fd| PollFd { fd, events: POLLIN, revents: 0 }));
         let timeout = at_most_ms.map_or(-1, |ms| ms.min(i32::MAX as u64) as i32);
         // A signal ends it early, and what it found is found again by the pass.
-        let _ = io::poll(&mut self.fds, timeout);
+        !matches!(io::poll(&mut self.fds, timeout), Ok(0))
     }
 }

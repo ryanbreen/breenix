@@ -574,6 +574,21 @@ pub fn settled() -> Result<Sample, String> {
     }
 }
 
+/// The reading after a suite whose first was `before`. When it is short of more
+/// than the allowance, `more_to_come` may wait for memory that is on its way back
+/// and says whether there was any: then the memory is read again. A reading that
+/// could not be taken is the suite's failure, and no second one replaces it.
+pub fn settled_after(before: Option<&Sample>, more_to_come: impl FnOnce() -> bool) -> Result<Sample, String> {
+    let reading = settled()?;
+    let short = before.is_some_and(|before| reading_problem(before, &reading).is_none()
+        && counted_shortfall(before, &reading) > MEMORY_RECLAIM_ALLOWANCE_PAGES as i64);
+    if short && more_to_come() {
+        drop(reading);
+        return settled();
+    }
+    Ok(reading)
+}
+
 impl Sample {
     /// `SUITE <id> MEMORY <when> ...`.
     pub fn record(&self, id: &str, when: &str) -> String {

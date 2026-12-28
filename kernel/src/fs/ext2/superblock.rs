@@ -20,6 +20,24 @@ pub const EXT2_ERROR_FS: u16 = 2;
 /// leaves it room.
 pub const MAX_LINKS: u16 = 32_000;
 
+/// `s_feature_incompat` bit: a directory record has the file's type in the
+/// high byte of the name's length.
+const FEATURE_FILETYPE: u32 = 2;
+
+/// The `s_feature_ro_compat` bits of what this driver keeps when it writes:
+/// copies of the superblock in some groups only (1), and files of 2 GiB and
+/// more (2).
+const WRITABLE_FEATURES: u32 = 1 | 2;
+
+/// What this driver may do with a filesystem.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Access {
+    Write,
+    Read,
+    /// Not even read it: something in it means other than what it says here.
+    None,
+}
+
 /// The superblock as it lies on the disk, 1024 bytes, little-endian (Dave
 /// Poirier, The Second Extended File System, "Superblock Structure").
 ///
@@ -66,9 +84,17 @@ pub struct Ext2Superblock {
     pub s_first_ino: u32,
     /// Bytes from one inode to the next in the tables.
     pub s_inode_size: u16,
-    /// Bytes 90 to 1023: which group this copy is in, the feature bits, the
-    /// identifier and the label, and what later features put here.
-    pub other_features: [u8; 934],
+    /// Bytes 90 to 95: which group this copy is in, and the features that a
+    /// driver which does not know them may ignore. An index in a directory is
+    /// one (`drop_index`).
+    pub ignorable: [u8; 6],
+    /// Features without which the filesystem cannot be read.
+    pub s_feature_incompat: u32,
+    /// Features without which it can be read, but not written.
+    pub s_feature_ro_compat: u32,
+    /// Bytes 104 to 1023: the identifier and the label, and what later
+    /// features put here.
+    pub identity: [u8; 920],
 }
 
 const _: () = assert!(mem::size_of::<Ext2Superblock>() == 1024);
@@ -135,6 +161,27 @@ impl Ext2Superblock {
                 && bitmap.contains(&{ self.s_inodes_per_group })
                 && (128..=self.block_size()).contains(&self.inode_size())
                 && self.inode_size().is_power_of_two()
+        }
+    }
+
+    /// What the features of the filesystem let this driver do. ext4 marks
+    /// with them everything that ext2 does not have. Checksums of the metadata
+    /// and directories with more links than their count can say are only for
+    /// reading, and extents, encrypted or case-folded directories, directories
+    /// of 2 GiB and more, and a journal to replay are not for us at all.
+    pub fn access(&self) -> Access {
+        // The first format has no feature bits, and no file types.
+        let (needed, written) = match self.s_rev_level {
+            0 => (0, 0),
+            _ => (self.s_feature_incompat, self.s_feature_ro_compat),
+        };
+        if needed & !FEATURE_FILETYPE != 0 {
+            Access::None
+        } else if needed & FEATURE_FILETYPE == 0 || written & !WRITABLE_FEATURES != 0 {
+            // Every record this driver writes has a file type.
+            Access::Read
+        } else {
+            Access::Write
         }
     }
 

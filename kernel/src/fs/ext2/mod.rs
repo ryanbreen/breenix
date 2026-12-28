@@ -211,6 +211,14 @@ impl Ext2Fs {
         if !superblock.is_valid() {
             return Err("Invalid ext2 magic number");
         }
+        let access = superblock.access();
+        if access != Access::Write {
+            log::warn!("ext2: features {:#x} and {:#x}: {}", { superblock.s_feature_incompat }, { superblock.s_feature_ro_compat },
+                if access == Access::Read { "mounted read-only" } else { "not mounted" });
+        }
+        if access == Access::None {
+            return Err("ext2 features that this driver does not have");
+        }
 
         // Read block group descriptors
         let block_groups = Ext2BlockGroupDesc::read_table(device.as_ref(), &superblock)
@@ -220,6 +228,9 @@ impl Ext2Fs {
             .map_err(|_| "No memory for ext2 mount")?;
         let device = alloc::sync::Arc::try_new(mount_device::MountDevice::new(device, claim, failed.clone(), cached))
             .map_err(|_| "No memory for ext2 mount")?;
+        if access == Access::Read {
+            device.remount_read_only();
+        }
         Ok(Self {
             namespace: generation::Namespace::RAW,
             superblock,
@@ -2248,7 +2259,7 @@ fn mount_home_device(device: alloc::boxed::Box<dyn BlockDevice>) -> Result<alloc
     let backend = alloc::sync::Arc::try_new(adapter::Ext2Adapter::new(fs.mount_pin))
         .map_err(|_| "No memory for ext2 mount")?;
     let path = adapter::owned(b"/home").map_err(|_| "No memory for ext2 mount")?;
-    let flags = crate::fs::vfs::mount::HOME_FLAGS;
+    let flags = adapter::Ext2Adapter::mount_flags(&fs, crate::fs::vfs::mount::HOME_FLAGS);
     let root = u64::from(fs.namespace.root);
     let root_id = crate::fs::vfs::mount::find_mount("/").ok_or("Missing root mount")?;
     let root_fs = crate::fs::vfs::mount::filesystem(root_id).map_err(|_| "Missing root filesystem")?;
@@ -2295,7 +2306,7 @@ fn mount_explicit_device(
     let root = fs.namespace.root.into();
     let mut installed = fs_write_raw(slot).map_err(errno::errno)?;
     mount::register(mount::MountPoint::new(
-        point.id, path, "ext2", point.flags,
+        point.id, path, "ext2", adapter::Ext2Adapter::mount_flags(&fs, point.flags),
         mount::Backend::Fs(backend.clone()), root, point.cover, point.parent,
     ))?;
     // Registration, which can be refused, precedes activation's s_state

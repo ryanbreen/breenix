@@ -41,8 +41,9 @@ when it did not, so an idle app does not draw. The events are:
 - `Key`: a key and the text it types. Typed text arrives here once;
 - `Focus`: Tab or a press moved the keyboard to another stop of `ui.focus`;
 - `Timer`, `Frame`, and `Poll`: what you asked for with `ui.timer`, `ui.set_animating`, and
-  `ui.poll_every`. Animate only while something moves, and poll only what cannot send an
-  event, such as a file or a child process. `Frame` stops while the window is minimized
+  `ui.poll_every`. Animate only while something moves. `ui.poll_on` sends `Poll` as soon as a
+  descriptor is ready: a socket, a terminal, or a child process by its `pidfd_open`. Poll at an
+  interval only what has none of these, such as a file that another program changes. `Frame` stops while the window is minimized
   or nothing of it shows on the screen, and goes on when it shows again. An app that paces
   frames of its own asks `Window::hidden`.
 

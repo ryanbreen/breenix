@@ -22,6 +22,9 @@ static PANIC_EPOCH: AtomicU64 = AtomicU64::new(u64::MAX);
 static PANIC_ATTEMPT_EPOCH: AtomicU64 = AtomicU64::new(u64::MAX);
 static PANIC_ATTEMPTS: AtomicU64 = AtomicU64::new(0);
 const PANIC_MAX_ATTEMPTS: u64 = 3;
+/// `pump` has to look whether the panic screen needs preparing: at first, after `core_changed`,
+/// and until the preparation is settled. An idle machine is not woken for it after that.
+static PREPARE: AtomicBool = AtomicBool::new(true);
 static NEXT_DRAW: AtomicU64 = AtomicU64::new(0);
 /// When a failed restore is tried again.
 static NEXT_RESTORE: AtomicU64 = AtomicU64::new(0);
@@ -32,11 +35,18 @@ static WORK: WaitQueue = WaitQueue::new();
 
 /// Initial console preparation owns persistent DMA buffers even on a device without
 /// a panic queue. It is over once preparation succeeds or its bounded attempts end.
-#[cfg(target_arch = "aarch64")]
 pub(super) fn preparation_settled(epoch: u64) -> bool {
     PANIC_EPOCH.load(Ordering::Acquire) == epoch
         || (PANIC_ATTEMPT_EPOCH.load(Ordering::Acquire) == epoch
             && PANIC_ATTEMPTS.load(Ordering::Acquire) >= PANIC_MAX_ATTEMPTS)
+}
+
+/// The core gave up what the panic screen was prepared with, or failed: `pump` looks again.
+/// Callers may hold the core's lock.
+pub(super) fn core_changed() {
+    NEXT_DRAW.store(0, Ordering::Release);
+    PREPARE.store(true, Ordering::Release);
+    wake_render_thread();
 }
 
 pub(super) struct Console {
@@ -59,6 +69,7 @@ pub fn active() -> bool {
 /// `seq`.
 pub(super) fn request_restore(seq: u64) {
     RESTORE_SEQ.store(seq, Ordering::Release);
+    NEXT_RESTORE.store(0, Ordering::Release);
     RESTORE.store(true, Ordering::Release);
     wake_render_thread();
 }
@@ -156,11 +167,12 @@ fn wake_render_thread() {
     crate::console::nudge();
 }
 
-/// How soon `pump` may have work without a wake: the core's panic screen and a
-/// failed restore are tried again by the clock.
+/// How soon `pump` may have work without a wake: the core's panic screen, until it is prepared,
+/// and a failed restore are tried again by the clock.
 #[cfg(target_arch = "x86_64")]
 pub fn work_ms() -> Option<u64> {
-    (cfg!(feature = "capture_panic_oracle") || display::active()).then_some(DRAW_INTERVAL_NS / 1_000_000)
+    let due = PREPARE.load(Ordering::Acquire) || RESTORE.load(Ordering::Acquire);
+    (cfg!(feature = "capture_panic_oracle") || (due && display::active())).then_some(DRAW_INTERVAL_NS / 1_000_000)
 }
 
 /// A process took the display. The render thread draws its framebuffer and
@@ -190,30 +202,23 @@ pub fn wait_for_owner() -> bool {
     park::wait(&WORK, due, None, WaitMode::Uninterruptible).is_ok()
 }
 
-/// Block the render thread until `pump` has something to do: a restore asked for, the first
-/// frame of the kernel's screen, or the next look at whether the panic screen needs preparing.
-/// Returns whether it could block.
+/// Block the render thread until `pump` has something to do: a restore asked for, or a panic
+/// screen to prepare, after the first frame of the kernel's screen and after `core_changed`.
+/// Only a preparation or a restore that failed is tried again by the clock. Returns whether it
+/// could block.
 #[cfg(target_arch = "aarch64")]
 pub fn wait_for_work() -> bool {
     use crate::task::park::{self, WaitMode};
-    let prepare = if HANDOFF.load(Ordering::Acquire) {
-        NEXT_DRAW.load(Ordering::Acquire)
-    } else {
-        u64::MAX
+    // When `pump` has something to do, if it has.
+    let next = || {
+        let prepare = HANDOFF.load(Ordering::Acquire) && PREPARE.load(Ordering::Acquire);
+        let restore = RESTORE.load(Ordering::Acquire);
+        let times = [(prepare, &NEXT_DRAW), (restore, &NEXT_RESTORE)];
+        times.into_iter().filter(|(due, _)| *due).map(|(_, at)| at.load(Ordering::Acquire)).min()
     };
-    let look = prepare.min(now_ns().saturating_add(DRAW_INTERVAL_NS));
-    let deadline = if RESTORE.load(Ordering::Acquire) {
-        look.min(NEXT_RESTORE.load(Ordering::Acquire))
-    } else {
-        look
-    };
-    let due = || {
-        let now = now_ns();
-        now >= deadline
-            || (prepare == u64::MAX && HANDOFF.load(Ordering::Acquire))
-            || (RESTORE.load(Ordering::Acquire) && now >= NEXT_RESTORE.load(Ordering::Acquire))
-    };
-    park::wait(&WORK, due, Some(deadline), WaitMode::Uninterruptible).is_ok()
+    // Whatever comes during the wait is due at once. A failure's next try is known before it.
+    let due = || next().is_some_and(|at| now_ns() >= at);
+    park::wait(&WORK, due, next(), WaitMode::Uninterruptible).is_ok()
 }
 
 pub(super) fn pitch_of(kind_: u32, fmt: u32, w: u32) -> u32 {
@@ -589,6 +594,7 @@ pub(super) fn native_panic_reset() {
     PANIC_EPOCH.store(u64::MAX, Ordering::Release);
     PANIC_ATTEMPT_EPOCH.store(u64::MAX, Ordering::Release);
     PANIC_ATTEMPTS.store(0, Ordering::Release);
+    core_changed();
     #[cfg(any(feature = "capture_panic_oracle", feature = "gpu_fault_acceptance"))]
     super::panic::preparation_finished_reset();
 }
@@ -611,11 +617,14 @@ pub fn pump() {
     // Preparation is attempted at most once per interval, construction failures included.
     // The private target is drawn offscreen during preparation. Prepare outside
     // display transitions, including while a process owns the display after reset.
-    if now >= NEXT_DRAW.load(Ordering::Acquire) && HANDOFF.load(Ordering::Acquire) {
+    if now >= NEXT_DRAW.load(Ordering::Acquire) && HANDOFF.load(Ordering::Acquire)
+        && PREPARE.swap(false, Ordering::AcqRel)
+    {
         NEXT_DRAW.store(now.saturating_add(DRAW_INTERVAL_NS), Ordering::Release);
-        if let Some(epoch) = with_core(|c| {
+        let epoch = with_core(|c| {
             (!c.stalled && !c.resetting && !c.reset_wanted).then_some(c.epoch)
-        }).flatten() {
+        }).flatten();
+        if let Some(epoch) = epoch {
             if PANIC_ATTEMPT_EPOCH.swap(epoch, Ordering::AcqRel) != epoch {
                 PANIC_ATTEMPTS.store(0, Ordering::Release);
             }
@@ -630,6 +639,9 @@ pub fn pump() {
                 #[cfg(any(feature = "capture_panic_oracle", feature = "gpu_fault_acceptance"))]
                 super::panic::preparation_finished();
             }
+        }
+        if !epoch.is_some_and(preparation_settled) {
+            PREPARE.store(true, Ordering::Release);
         }
     }
     // A pending restore is made on the next pass, not after the preparation interval: the

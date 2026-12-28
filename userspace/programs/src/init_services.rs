@@ -516,14 +516,16 @@ impl Supervisor {
         loop {
             if let Some(wake) = &mut wake { wake.lower(); }
             self.tick();
-            if let Some(watch) = &mut watch { watch.look(); }
             let _ = libbreenix::time::sleep_ms(TICK_MS);
-            let Some(wake) = &mut wake else { continue };
-            let next = self.next_pass().map(|at| at.saturating_sub(now_ms()));
-            let clock = watch.as_ref().map(|watch| watch.next_ms());
-            let at_most = [next, clock].into_iter().flatten().min();
-            if at_most == Some(0) { continue; }
-            wake.sleep(self.readable(), at_most);
+            // A look at the clock alone takes no pass.
+            loop {
+                if let Some(watch) = &mut watch { watch.look(); }
+                let Some(wake) = &mut wake else { break };
+                let next = self.next_pass().map(|at| at.saturating_sub(now_ms()));
+                if next == Some(0) { break; }
+                let clock = watch.as_ref().map(|watch| watch.next_ms());
+                if wake.sleep(self.readable(), [next, clock].into_iter().flatten().min()) { break; }
+            }
         }
     }
 

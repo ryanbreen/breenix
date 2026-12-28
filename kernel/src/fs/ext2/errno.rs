@@ -32,7 +32,8 @@ pub(crate) fn classified(error: &str) -> Option<Errno> {
         | "Not a symbolic link"
         | "Path must be absolute"
         | "Paths must be absolute"
-        | "Symlink target cannot be empty" => EINVAL,
+        | "Symlink target cannot be empty"
+        | "ext2 features that this driver does not have" => EINVAL,
         "Block number out of range"
         | "Clean state did not reach disk"
         | "Corrupt directory entry"

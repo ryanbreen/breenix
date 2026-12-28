@@ -115,7 +115,15 @@ fn main() {
 # The production log on real files. fchown stands in for a file system that refuses init's changes.
 DRAIN = r'''
 #![allow(dead_code)]
-use std::{cell::Cell, io::{self, Cursor, ErrorKind, Read}, path::Path};
+use std::{cell::Cell, path::Path};
+use io::{Cursor, ErrorKind, Read};
+/// What libbreenix has beside the standard library's: a wait that this program has no use for.
+mod io {
+ pub use std::io::*;
+ pub mod poll_events { pub const POLLIN: i16 = 1; }
+ pub struct PollFd { pub fd: i32, pub events: i16, pub revents: i16 }
+ pub fn poll_ns(_: &mut [PollFd], _: Option<u64>) -> Result<usize> { unreachable!() }
+}
 mod fs { pub const O_NONBLOCK: u32 = 4; }
 #[path = "LOGS"] mod service_logs;
 use service_logs::{Lines, Log};

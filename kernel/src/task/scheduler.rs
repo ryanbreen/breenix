@@ -3829,6 +3829,9 @@ impl Scheduler {
         self.retirement_grace.list(&mut terminated_ids, retirement_grace_target());
 
         let idle_ids: [u64; MAX_CPUS] = core::array::from_fn(|cpu| self.cpu_state[cpu].idle_thread);
+        #[cfg(target_arch = "aarch64")]
+        let leaving: [Option<u64>; MAX_CPUS] =
+            core::array::from_fn(|cpu| self.cpu_state[cpu].previous_thread);
         let graces = &self.retirement_grace;
         let mut taken = 0usize;
         let released = self.threads.extract_if(.., |thread| {
@@ -3853,6 +3856,16 @@ impl Scheduler {
                 .kernel_stack_top
                 .map(|top| crate::memory::kernel_stack::is_kernel_stack_slot_live(top.as_u64()))
                 .unwrap_or(false)
+            {
+                return false;
+            }
+            // A thread that another CPU ended while it ran can have its grace behind it when
+            // its own CPU switches away: the interrupts of its last stretch counted. From that
+            // commit until its return path moves SP, the CPU names another stack as its own
+            // and is still on this one.
+            #[cfg(target_arch = "aarch64")]
+            if crate::arch_impl::aarch64::switch_save::is_saving(thread.id())
+                || leaving.contains(&Some(thread.id()))
             {
                 return false;
             }

@@ -4,6 +4,9 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use crate::io::{poll_events::POLLIN, PollFd};
 
 pub const LIMIT: u64 = 262_144;
 pub const ARCHIVES: usize = 4;
@@ -233,13 +236,15 @@ impl KmsgSnapshot {
 pub struct KmsgArrivals {
     device: PathBuf,
     file: Option<fs::File>,
-    /// Polls until the next one that says yes on its own.
+    /// Beats until a poll says yes on its own.
     quiet: u32,
 }
 
-/// Polls after which a snapshot is due without a record: a minute of blogd's polls.
-/// Not every captured byte belongs to a record.
-const QUIET_POLLS: u32 = 240;
+/// How long news gathers before the next snapshot.
+pub const BEAT: Duration = Duration::from_millis(250);
+/// Beats after which a snapshot is due without a record: a minute. Not every captured byte
+/// belongs to a record.
+const QUIET_BEATS: u32 = 240;
 /// Records read in one poll. A writer faster than this gets a snapshot meanwhile.
 const DRAIN_LIMIT: usize = 4096;
 
@@ -248,18 +253,32 @@ impl KmsgArrivals {
         Self { device: device.to_owned(), file: None, quiet: 0 }
     }
 
-    /// Whether a snapshot is due. The poll after one that found records is due too:
-    /// a record can be published before its bytes are in the snapshot.
-    pub fn poll(&mut self) -> bool {
+    /// Wait until a poll may say yes: for a record, up to `most`, or for a beat after a poll that
+    /// said yes. `stop` ends it too, once it can be read. Returns the beats that passed, for `poll`.
+    pub fn wait(&self, most: Duration, stop: i32) -> u32 {
+        let began = Instant::now();
+        let soon = self.quiet <= 1 || self.file.is_none();
+        let record = self.file.as_ref().filter(|_| !soon).map_or(-1, |file| file.as_raw_fd());
+        let mut fds = [stop, record].map(|fd| PollFd { fd, events: POLLIN, revents: 0 });
+        let wait = if soon { BEAT } else { most.min(BEAT * self.quiet) };
+        if crate::io::poll_ns(&mut fds, Some(wait.as_nanos() as u64)).is_err() {
+            std::thread::sleep(BEAT);
+        }
+        (began.elapsed().as_millis() / BEAT.as_millis()) as u32
+    }
+
+    /// Whether a snapshot is due, `beats` after the last poll. The one after a poll that found
+    /// records is due too: a record can be published before its bytes are in the snapshot.
+    pub fn poll(&mut self, beats: u32) -> bool {
         if self.drain() {
             self.quiet = 1;
             return true;
         }
-        if self.quiet <= 1 {
-            self.quiet = QUIET_POLLS;
+        self.quiet = self.quiet.saturating_sub(beats);
+        if self.quiet == 0 {
+            self.quiet = QUIET_BEATS;
             return true;
         }
-        self.quiet -= 1;
         false
     }
 

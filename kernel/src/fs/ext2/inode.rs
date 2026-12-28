@@ -37,6 +37,13 @@ pub const EXT2_S_IXOTH: u16 = 0x0001; // Other execute
 /// Permission mask
 const EXT2_S_PERM_MASK: u16 = 0x0FFF;
 
+/// `i_flags` bit: the directory has a hash index of its names, which this driver
+/// neither reads nor keeps. The root of the index lies behind `..` in the first
+/// block, and its other blocks look like one empty record each, so a reader of
+/// the records sees a directory like any other (Linux kernel documentation,
+/// ext4, "Hash Tree Directories").
+pub const EXT2_INDEX_FL: u32 = 0x1000;
+
 /// The first 128 bytes of an inode as they lie on the disk, little-endian
 /// (Dave Poirier, The Second Extended File System, "Inode Table"). A larger
 /// inode has more behind them (`read_with_time_extra`).

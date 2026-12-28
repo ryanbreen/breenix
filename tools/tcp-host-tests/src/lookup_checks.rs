@@ -412,6 +412,60 @@ fn a_pass_over_many_connections_masks_interrupts_a_few_at_a_time() {
     assert!(masked < std::time::Duration::from_micros(200), "masked for {masked:?}");
 }
 
+/// 400 connections leave their memory once they are gone, and a server whose
+/// connections come and go around one number keeps its tables as they are.
+#[test]
+fn the_tables_shrink_with_a_distance_to_growing() {
+    let _clock = harness::lock(1000);
+    let _fixture = Fixture::new();
+    // What ktcptimerd does in its turn.
+    let turn = || { run_timers(); make_room(); };
+    let mut ids: Vec<_> = (1..=400).map(|remote| active(15100, remote).unwrap()).collect();
+    turn();
+    let full = lookup_probe::table_sizes();
+    assert!(full.iter().all(|size| (400..=1024).contains(size)), "{full:?}");
+    // Down to 100 nothing changes, and again up.
+    for id in ids.drain(100..) { lookup_probe::remove(&id); turn(); }
+    assert_eq!(lookup_probe::table_sizes(), full);
+    // At each size where it changes, half as many go or half as many come without another change.
+    let mut before = full;
+    while !ids.is_empty() {
+        lookup_probe::remove(&ids.pop().unwrap());
+        turn();
+        let now = lookup_probe::table_sizes();
+        assert!(ids.iter().all(|id| tcp_get_state(id).is_some()));
+        if now != before && ids.len() >= 8 {
+            let more: Vec<_> = (0..ids.len() / 2).map(|n| active(15101, 1 + n as u16).unwrap()).collect();
+            turn();
+            assert_eq!(lookup_probe::table_sizes(), now, "grew again with {} connections", ids.len());
+            more.iter().for_each(lookup_probe::remove);
+            turn();
+            assert_eq!(lookup_probe::table_sizes(), now, "shrank twice at {}", ids.len());
+        }
+        before = now;
+    }
+    assert!(before.iter().all(|size| *size <= 8), "{before:?}");
+}
+
+/// A program that closes hundreds of listeners leaves no memory of theirs, and
+/// those that stay are found.
+#[test]
+fn the_table_of_listeners_shrinks() {
+    let _clock = harness::lock(1000);
+    let _fixture = Fixture::new();
+    let mut ids: Vec<_> = (15_200..15_600).map(|port| lookup_probe::seed_wildcard(port, ProcessId(1))).collect();
+    assert!((400..=1024).contains(&lookup_probe::listener_table_size()));
+    while let Some(id) = ids.pop() {
+        tcp_unlisten(id);
+        run_timers();
+        make_room();
+        assert!(!lookup_probe::has_listener(id) && ids.iter().all(|id| lookup_probe::has_listener(*id)));
+        let size = lookup_probe::listener_table_size();
+        assert!(size <= 8 || ids.len() >= size / 8, "{} listeners keep room for {size}", ids.len());
+    }
+    assert!(lookup_probe::listener_table_size() <= 8 && lookup_probe::table_sizes()[1] <= 8);
+}
+
 /// A removal between two holds of a table moves another entry into the free
 /// place, and a new connection can have the addresses of one that ended. Each
 /// is still listed and counted once.

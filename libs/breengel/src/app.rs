@@ -36,6 +36,7 @@
 use core::fmt;
 use std::time::{Duration, Instant};
 
+use libbreenix::io::{poll_events::POLLIN, PollFd};
 use libbreenix::{errno::Errno, error::Error, input::abi::{derived_source, source_order}};
 use libbui::focus::FocusChain;
 use libbui::input::PointerCapture;
@@ -76,7 +77,7 @@ pub enum UiEvent<'a> {
     Timer { id: u64, missed: u64 },
     /// Time for the animation `Ui::set_animating` started, once per frame.
     Frame { elapsed_ms: u64 },
-    /// `Ui::poll_every`'s interval passed.
+    /// `Ui::poll_every`'s interval passed, or a descriptor of `Ui::poll_on` is ready.
     Poll,
 }
 
@@ -121,6 +122,7 @@ pub struct Ui {
     animating: Option<bool>,
     title: Option<String>,
     poll: Option<Duration>,
+    poll_on: Vec<PollFd>,
     mono: Mono,
     /// The user's display font, which libbui draws text in: its file, and its configured size.
     display: (String, f32),
@@ -152,6 +154,7 @@ impl Ui {
             animating: None,
             title: None,
             poll: None,
+            poll_on: Vec::new(),
             mono: Mono::default(),
             display: (String::new(), 0.0),
         };
@@ -211,6 +214,12 @@ impl Ui {
     /// event of its own (a file, a child process). An empty interval stops it.
     pub fn poll_every(&mut self, interval: Option<Duration>) {
         self.poll = interval;
+    }
+    /// Send `UiEvent::Poll` also as soon as one of `fds` is ready, from now until another list
+    /// takes this one's place. Its interval then begins anew. A descriptor that stays ready goes
+    /// on sending it: read it, or leave it out.
+    pub fn poll_on(&mut self, fds: Vec<PollFd>) {
+        self.poll_on = fds;
     }
     /// Take the user's fixed-width font to draw with. On each `UiEvent::Layout`, put the old
     /// one back and take it again: it may have changed.
@@ -475,7 +484,7 @@ impl<'a, A: App> Runner<'a, A> {
         }
     }
 
-    /// The interval `Ui::poll_every` set has passed.
+    /// The interval `Ui::poll_every` set has passed, or a descriptor of `Ui::poll_on` is ready.
     pub fn poll(&mut self) {
         self.send(&UiEvent::Poll);
         self.follow(false);
@@ -612,6 +621,7 @@ pub fn run<A: App>(title: &str, size: (i32, i32), app: &mut A) -> Result<(), App
     runner.load_fonts(&mut win);
     runner.layout();
     let mut polled = Instant::now();
+    let mut events = None;
     loop {
         runner.settle(&mut win);
         if runner.quit() {
@@ -628,14 +638,28 @@ pub fn run<A: App>(title: &str, size: (i32, i32), app: &mut A) -> Result<(), App
         }
         let poll = runner.ui.poll;
         let wait = poll.map_or(IDLE, |every| every.saturating_sub(polled.elapsed()).min(IDLE));
+        let wait_ns = wait.as_nanos() as u64;
+        let mut fds = runner.ui.poll_on.clone();
         let mut deliver = |delivered: &Delivered| runner.deliver(delivered);
-        match win.wait_dispatch(wait.as_nanos() as u64, &mut deliver) {
-            // No event came. The font is looked at only on a dispatch that ends well.
-            Err(Error::Os(Errno::ETIMEDOUT)) => win.dispatch(&mut deliver),
-            result => result,
+        if fds.is_empty() {
+            match win.wait_dispatch(wait_ns, &mut deliver) {
+                // No event came. The font is looked at only on a dispatch that ends well.
+                Err(Error::Os(Errno::ETIMEDOUT)) => win.dispatch(&mut deliver),
+                result => result,
+            }
+        } else {
+            let events = match &events {
+                Some(fd) => fd,
+                None => events.insert(win.event_fd().map_err(|e| AppError::Window("events", e))?),
+            };
+            fds.push(PollFd::new(events.fd(), POLLIN));
+            let result = win.wait_dispatch_or(wait_ns, &mut fds, &mut deliver);
+            fds.pop();
+            result
         }
         .map_err(|e| AppError::Window("events", e))?;
-        if poll.is_some_and(|every| polled.elapsed() >= every) {
+        let ready = fds.iter().any(|fd| fd.revents != 0);
+        if ready || poll.is_some_and(|every| polled.elapsed() >= every) {
             polled = Instant::now();
             runner.poll();
         }

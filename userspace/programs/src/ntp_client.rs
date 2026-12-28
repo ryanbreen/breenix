@@ -559,7 +559,7 @@ fn run() -> Result<(), String> {
     };
     loop {
         while mono() < due {
-            sleep(1000.min(due.saturating_sub(mono()) / 1_000_000 + 1));
+            sleep(due.saturating_sub(mono()).div_ceil(1_000_000));
         }
         let (names, source) = match &server {
             Some(name) => (vec![name.clone()], "manual"),

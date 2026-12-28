@@ -11199,6 +11199,8 @@ fn phase_one_retirement_fence_and_lock_domains_are_structural() {
         stack_reclaim.find("retirement_grace_elapsed").unwrap()
             < stack_reclaim.find("is_kernel_stack_slot_live").unwrap()
     );
+    // Once a switch has committed, only its mark says that its CPU still stands on the stack.
+    assert!(stack_reclaim.contains("switch_save::is_saving(thread.id())"));
 
     record(
         &mut failures,
