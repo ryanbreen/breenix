@@ -1,4 +1,4 @@
-//! Hosted system logging, from POSIX.1-2024 XSH syslog and XBD <syslog.h>.
+//! System logging, from POSIX.1-2024 XSH closelog() and XBD <syslog.h>.
 //!
 //! Breenix's local facility is the timestamped kernel log via /dev/kmsg.
 //! Its existing privilege and single-record restrictions apply to callers.
@@ -15,6 +15,7 @@ const LOG_NDELAY: c_int = 0x08;
 const LOG_USER: c_int = 1 << 3;
 const FACILITY_MASK: c_int = 0xf8;
 const PRIORITY_MASK: c_int = 7;
+const ALL_PRIORITIES: c_int = 0xff;
 const OPEN_FLAGS: c_int = 0o2004401; // O_CLOEXEC | O_NONBLOCK | O_NOCTTY | O_WRONLY
 const MAX_RECORD: usize = 1024; // The Breenix kmsg record limit.
 
@@ -23,6 +24,8 @@ struct State {
     ident_len: usize,
     options: c_int,
     facility: c_int,
+    /// The priorities that are logged, one bit for each (setlogmask).
+    mask: c_int,
     fd: c_int,
 }
 
@@ -33,6 +36,7 @@ impl State {
             ident_len: 0,
             options: 0,
             facility: LOG_USER,
+            mask: ALL_PRIORITIES,
             fd: -1,
         }
     }
@@ -93,6 +97,19 @@ pub extern "C" fn closelog() {
             crate::close(fd);
         }
     });
+}
+
+/// Zero asks for the mask, and changes nothing.
+#[cfg_attr(not(test), no_mangle)]
+pub extern "C" fn setlogmask(mask: c_int) -> c_int {
+    let mut old = 0;
+    with_log(|log| {
+        old = log.mask;
+        if mask != 0 {
+            log.mask = mask;
+        }
+    });
+    old
 }
 
 struct Record {
@@ -209,6 +226,9 @@ unsafe fn format_body(
 pub unsafe extern "C" fn syslog(priority: c_int, format: *const c_char, mut args: ...) {
     let saved_errno = errno();
     with_log(|log| {
+        if log.mask & (1 << (priority & PRIORITY_MASK)) == 0 {
+            return;
+        }
         let priority = (priority & PRIORITY_MASK)
             | if priority & FACILITY_MASK == 0 {
                 log.facility

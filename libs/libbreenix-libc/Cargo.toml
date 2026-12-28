@@ -16,7 +16,6 @@ name = "c"  # Produces libc.a
 [features]
 # E6 is the release ABI (docs/plans/e6-userspace-abi.md).
 default = ["e6"]
-hosted-llvm = []
 e6 = []
 
 [dependencies]

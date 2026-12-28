@@ -1,4 +1,4 @@
-/* POSIX.1-2024 <syslog.h>. These functions use the hosted system log. */
+/* POSIX.1-2024 <syslog.h>. The messages go to the kernel log. */
 #ifndef __BREENIX_SYSLOG_H
 #define __BREENIX_SYSLOG_H
 #include <__breenix/features.h>
@@ -42,6 +42,7 @@ __BREENIX_BEGIN_DECLS
 void openlog(const char *, int, int);
 void syslog(int, const char *, ...);
 void closelog(void);
+int setlogmask(int);
 __BREENIX_END_DECLS
 #endif /* __BREENIX_POSIX */
 #endif

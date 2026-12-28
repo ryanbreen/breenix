@@ -9,7 +9,7 @@ mod cancel;
 mod gate;
 mod spin;
 pub(crate) use atfork::{atfork_child, atfork_parent, atfork_prepare};
-pub(crate) use cancel::{cancel_syscall, reserved_block};
+pub(crate) use cancel::{cancel_syscall, pthread_setcancelstate, pthread_testcancel, reserved_block};
 use gate::Gate;
 
 use crate::lifecycle::{run_handlers, run_thread_exit, Handler, HandlerList};

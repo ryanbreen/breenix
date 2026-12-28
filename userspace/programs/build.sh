@@ -516,19 +516,12 @@ if [[ "$CXX_RUNTIME" == 1 || "$LLVM" == 1 ]]; then
         libc_target="$PROJECT_ROOT/x86_64-breenix-c.json"
     fi
     libc="$HOSTED_LIBC_RELEASE_DIR/libc.a"
-    libc_options=()
-    if [[ "$LLVM" == 1 ]]; then
-        # Keep the feature-enabled archive separate from ordinary libc builds.
-        libc_dir="$out_dir/.libc"
-        libc_options=(--target-dir "$libc_dir" --features hosted-llvm)
-        libc="$libc_dir/$(basename "$libc_target" .json)/release/libc.a"
-    fi
 
     echo "Building C-ABI libc and compiler_builtins for $mode ($ARCH)"
     (
         cd "$PROJECT_ROOT/libs/libbreenix-libc"
         unset CARGO_ENCODED_RUSTFLAGS __CARGO_TESTS_ONLY_SRC_ROOT
-        RUSTFLAGS="$REMAP_FLAGS -D warnings" cargo build --release --target "$libc_target" "${libc_options[@]}" \
+        RUSTFLAGS="$REMAP_FLAGS -D warnings" cargo build --release --target "$libc_target" \
             --message-format=json-render-diagnostics > "$scratch/cargo.jsonl"
     )
     # Use the artifact Cargo selected for this build, even with older rlibs in deps/.

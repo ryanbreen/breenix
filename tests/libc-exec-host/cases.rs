@@ -8,6 +8,8 @@ pub mod process {
     pub const PR_GET_CHILD_SUBREAPER: i32 = 0x42520008;
     pub const PR_SET_PDEATHSIG: i32 = 1;
     pub const PR_GET_PDEATHSIG: i32 = 2;
+    pub const PR_GET_DUMPABLE: i32 = 3;
+    pub const PR_SET_DUMPABLE: i32 = 4;
     pub const PR_GET_KEEPCAPS: i32 = 7;
     pub const PR_SET_KEEPCAPS: i32 = 8;
     pub const PR_CAPBSET_READ: i32 = 23;
@@ -59,6 +61,13 @@ unsafe fn execve(path: *const u8, _: *const *const u8, _: *const *const u8) -> i
     pthread::set_errno(RESULTS.with(|r| r.borrow_mut().remove(0)));
     -1
 }
+/// Descriptor 7 is open, and no other.
+unsafe fn fcntl(fd: i32, command: i32, _: u64) -> i32 {
+    assert_eq!(command, 1);
+    if fd == 7 { return 0; }
+    pthread::set_errno(9);
+    -1
+}
 unsafe fn malloc(n: usize) -> *mut u8 {
     let layout = std::alloc::Layout::from_size_align(n + 16, 16).unwrap();
     let p = std::alloc::alloc(layout);
@@ -103,9 +112,24 @@ fn executable_format_error_runs_shell_and_preserves_shell_error() {
     assert_eq!(CALLS.with(|c| c.borrow().clone()), [b"/one/tool".to_vec(), b"/bin/sh".to_vec()]);
 }
 #[test]
+fn fexecve_runs_the_open_file_and_refuses_what_is_not_open() {
+    RESULTS.with(|r| *r.borrow_mut() = vec![8]);
+    CALLS.with(|c| c.borrow_mut().clear());
+    let argv = [c"tool".as_ptr() as *const u8, core::ptr::null()];
+    let run = |fd| unsafe {
+        assert_eq!(fexecve(fd, argv.as_ptr(), argv[1..].as_ptr()), -1);
+        pthread::errno()
+    };
+    assert_eq!((run(-1), run(6)), (22, 9));
+    assert!(CALLS.with(|c| c.borrow().is_empty()));
+    // No shell runs a file that is no program.
+    assert_eq!(run(7), 8);
+    assert_eq!(CALLS.with(|c| c.borrow().clone()), [b"/proc/self/fd/7".to_vec()]);
+}
+#[test]
 fn unsupported_prctl_reads_no_optional_arguments() {
     PRCTL_CALL.with(|call| call.set(None));
-    unsafe { assert_eq!(prctl(3), -1); }
+    unsafe { assert_eq!(prctl(5), -1); }
     assert_eq!(pthread::errno(), 38);
     assert_eq!(PRCTL_CALL.with(Cell::get), None);
     // Also type-check every exported exec wrapper without executing it.
@@ -136,6 +160,8 @@ fn privilege_prctls_pass_the_arguments_their_pages_give() {
         (process::PR_GET_NO_NEW_PRIVS, [0, 0, 0, 5], 4),
         (process::PR_CAP_AMBIENT, [1, 40, 0, 6], 4),
         (process::PR_SET_PDEATHSIG, [15, 7, 8, 9], 1),
+        (process::PR_SET_DUMPABLE, [0, 7, 8, 9], 1),
+        (process::PR_GET_DUMPABLE, [6, 7, 8, 9], 0),
         (process::PR_SET_KEEPCAPS, [1, 7, 8, 9], 1),
         (process::PR_GET_KEEPCAPS, [6, 7, 8, 9], 0),
         (process::PR_CAPBSET_READ, [40, 7, 8, 9], 1),

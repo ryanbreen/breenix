@@ -11,10 +11,12 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <libgen.h>
+#include <poll.h>
 #include <regex.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/select.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -551,6 +553,105 @@ static const char *gmtime_strftime(void) {
     return PASS;
 }
 
+static const char *system_status(void) {
+    struct sigaction ignored = { .sa_handler = SIG_IGN }, now;
+    CHECK(system(NULL) != 0, "system(NULL) says that there is no command interpreter");
+    int status = system("exit 3");
+    CHECK(status != -1 && WIFEXITED(status), "system(\"exit 3\") did not report a normal exit");
+    EXPECT_INT("exit status of system(\"exit 3\")", WEXITSTATUS(status), 3);
+    status = system("kill -KILL $$");
+    CHECK(status != -1 && WIFSIGNALED(status), "system of a shell that kills itself did not report a signal");
+    EXPECT_INT("signal of system(\"kill -KILL $$\")", WTERMSIG(status), SIGKILL);
+    /* The caller ignores SIGINT while it waits, and the command does not. */
+    EXPECT_INT("system of a shell that interrupts its parent and itself",
+               WTERMSIG(system("kill -INT $PPID; kill -INT $$")), SIGINT);
+    CHECK(sigaction(SIGINT, NULL, &now) == 0 && now.sa_handler == SIG_DFL, "system left another action for SIGINT");
+    CHECK(sigaction(SIGINT, &ignored, NULL) == 0, "sigaction failed");
+    EXPECT_INT("system with SIGINT ignored by the caller", system("kill -INT $$; exit 4"), 4 << 8);
+    return PASS;
+}
+
+static const char *fexecve_descriptor(void) {
+    char *argv[] = { "sh", "-c", "exit $N", NULL }, *envp[] = { "N=7", NULL };
+    int status, fd = open("/bin/sh", O_RDONLY | O_CLOEXEC);
+    CHECK(fd >= 0, "could not open /bin/sh");
+    pid_t pid = fork();
+    CHECK(pid >= 0, "fork failed");
+    if (pid == 0) {
+        fexecve(fd, argv, envp);
+        _exit(100 + errno % 100);
+    }
+    EXPECT_INT("waitpid", waitpid(pid, &status, 0), pid);
+    CHECK(WIFEXITED(status), "the program run by fexecve did not exit normally");
+    EXPECT_INT("exit status of the program run by fexecve (100 or more: it failed with that errno)",
+               WEXITSTATUS(status), 7);
+    close(fd);
+    errno = 0;
+    EXPECT_RET_ERRNO("fexecve of a closed descriptor", fexecve(fd, argv, envp), -1, EBADF);
+    return PASS;
+}
+
+static volatile sig_atomic_t usr1_count;
+
+static void count_usr1(int sig) {
+    (void)sig;
+    usr1_count++;
+}
+
+/* A blocked, pending signal ends the wait whose mask lets it through, and only that one. */
+static const char *pselect_ppoll_mask(void) {
+    struct sigaction action = { .sa_handler = count_usr1 };
+    struct timespec none = { 0, 0 }, second = { 1, 0 };
+    sigset_t usr1, open_mask;
+    int p[2];
+    CHECK(pipe(p) == 0 && write(p[1], "x", 1) == 1, "could not fill a pipe");
+    CHECK(sigaction(SIGUSR1, &action, NULL) == 0, "sigaction failed");
+    sigemptyset(&usr1);
+    sigaddset(&usr1, SIGUSR1);
+    CHECK(sigprocmask(SIG_BLOCK, &usr1, &open_mask) == 0, "sigprocmask failed");
+    fd_set set;
+    for (int i = 0; i < 2; i++) {
+        struct pollfd item = { .fd = p[0], .events = POLLIN };
+        FD_ZERO(&set);
+        FD_SET(p[0], &set);
+        kill(getpid(), SIGUSR1);
+        EXPECT_INT("ready descriptors with no mask", i ? ppoll(&item, 1, &none, NULL)
+                   : pselect(p[0] + 1, &set, NULL, NULL, &none, NULL), 1);
+        EXPECT_INT("signals handled with SIGUSR1 blocked", usr1_count, i);
+        errno = 0;
+        EXPECT_RET_ERRNO("wait whose mask lets SIGUSR1 through", i ? ppoll(NULL, 0, &second, &open_mask)
+                         : pselect(0, NULL, NULL, NULL, &second, &open_mask), -1, EINTR);
+        EXPECT_INT("signals handled after the wait", usr1_count, i + 1);
+    }
+    EXPECT_INT("tv_sec that the calls left", second.tv_sec, 1);
+    return PASS;
+}
+
+static const char *lockf_processes(void) {
+    int status, fd = open("locked", O_RDWR | O_CREAT, 0600);
+    CHECK(fd >= 0 && write(fd, "0123456789", 10) == 10, "could not write the file");
+    CHECK(lseek(fd, 4, SEEK_SET) == 4, "lseek failed");
+    EXPECT_INT("lockf F_TLOCK of 2 bytes from offset 4", lockf(fd, F_TLOCK, 2), 0);
+    EXPECT_INT("lockf F_TEST of one's own lock", lockf(fd, F_TEST, 2), 0);
+    for (int unlocked = 0; unlocked < 2; unlocked++) {
+        pid_t pid = fork();
+        CHECK(pid >= 0, "fork failed");
+        if (pid == 0) {
+            int test = lockf(fd, F_TEST, 1) == -1 && (errno == EACCES || errno == EAGAIN);
+            int lock = lockf(fd, F_TLOCK, 1) == -1 && (errno == EACCES || errno == EAGAIN);
+            int before = lockf(fd, F_TEST, -4) == 0;
+            _exit(test | lock << 1 | before << 2);
+        }
+        EXPECT_INT("waitpid", waitpid(pid, &status, 0), pid);
+        EXPECT_INT("what another process saw (1: F_TEST refused, 2: F_TLOCK refused, 4: the bytes before are free)",
+                   WEXITSTATUS(status), unlocked ? 4 : 7);
+        EXPECT_INT("lockf F_ULOCK", lockf(fd, F_ULOCK, 2), 0);
+    }
+    errno = 0;
+    EXPECT_RET_ERRNO("lockf with an unknown function", lockf(fd, 9, 0), -1, EINVAL);
+    return PASS;
+}
+
 const struct libc_case libc_cases[] = {
     { "pipe-fork-exec", pipe_fork_exec },
     { "wait-status", wait_status },
@@ -570,5 +671,9 @@ const struct libc_case libc_cases[] = {
     { "ctype-c-locale", ctype_c_locale },
     { "libgen-paths", libgen_paths },
     { "gmtime-strftime", gmtime_strftime },
+    { "system-status", system_status },
+    { "fexecve-descriptor", fexecve_descriptor },
+    { "pselect-ppoll-mask", pselect_ppoll_mask },
+    { "lockf-processes", lockf_processes },
     { 0, 0 },
 };

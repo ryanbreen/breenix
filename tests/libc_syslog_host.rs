@@ -1,8 +1,8 @@
 //! Drive the hosted libc's logging calls at the file and formatting boundaries.
 #![feature(c_variadic)]
 
-#[path = "../libs/libbreenix-libc/src/hosted_syslog.rs"]
-mod hosted_syslog;
+#[path = "../libs/libbreenix-libc/src/syslog.rs"]
+mod syslog;
 
 use core::ffi::{CStr, VaList};
 use std::cell::{Cell, RefCell};
@@ -117,21 +117,21 @@ mod stdio {
 #[test]
 fn openlog_opens_immediately_only_for_ndelay() {
     let _serial = SERIAL.lock().unwrap();
-    hosted_syslog::closelog();
-    unsafe { hosted_syslog::openlog(c"deferred".as_ptr(), 4, 8) };
+    syslog::closelog();
+    unsafe { syslog::openlog(c"deferred".as_ptr(), 4, 8) };
     assert!(events().is_empty());
-    unsafe { hosted_syslog::openlog(c"immediate".as_ptr(), 8, 8) };
+    unsafe { syslog::openlog(c"immediate".as_ptr(), 8, 8) };
     assert_eq!(events(), [Event::Open("/dev/kmsg")]);
-    hosted_syslog::closelog();
+    syslog::closelog();
 }
 
 #[test]
 fn closelog_releases_the_logging_descriptor_once() {
     let _serial = SERIAL.lock().unwrap();
-    unsafe { hosted_syslog::openlog(c"test".as_ptr(), 8, 8) };
+    unsafe { syslog::openlog(c"test".as_ptr(), 8, 8) };
     assert_eq!(events(), [Event::Open("/dev/kmsg")]);
-    hosted_syslog::closelog();
-    hosted_syslog::closelog();
+    syslog::closelog();
+    syslog::closelog();
     assert_eq!(events(), [Event::Close(11)]);
 }
 
@@ -140,20 +140,20 @@ fn syslog_writes_a_tagged_message_and_uses_the_requested_console_fallback() {
     let _serial = SERIAL.lock().unwrap();
     ERRNO.set(2);
     unsafe {
-        hosted_syslog::openlog(c"cargo".as_ptr(), 1 | 2, 16 << 3);
-        hosted_syslog::syslog(3, c"value=%d, %m, %%m".as_ptr(), 17i32);
+        syslog::openlog(c"cargo".as_ptr(), 1 | 2, 16 << 3);
+        syslog::syslog(3, c"value=%d, %m, %%m".as_ptr(), 17i32);
     }
     assert_eq!(events(), [
         Event::Open("/dev/kmsg"),
         Event::Write(11, b"<131>cargo[77]: value=17, missing 100%, %m\n".to_vec()),
     ]);
-    hosted_syslog::closelog();
+    syslog::closelog();
     assert_eq!(events(), [Event::Close(11)]);
 
     REJECT_LOG.set(true);
     unsafe {
-        hosted_syslog::openlog(c"cargo".as_ptr(), 2, 8);
-        hosted_syslog::syslog((16 << 3) | 4, c"fallback".as_ptr());
+        syslog::openlog(c"cargo".as_ptr(), 2, 8);
+        syslog::syslog((16 << 3) | 4, c"fallback".as_ptr());
     }
     assert_eq!(events(), [
         Event::Open("/dev/kmsg"),
@@ -162,5 +162,5 @@ fn syslog_writes_a_tagged_message_and_uses_the_requested_console_fallback() {
         Event::Close(12),
     ]);
     assert_eq!(ERRNO.get(), 2);
-    hosted_syslog::closelog();
+    syslog::closelog();
 }

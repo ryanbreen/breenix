@@ -29,7 +29,7 @@ with tempfile.TemporaryDirectory(prefix='breenix-locale-io-') as directory:
                 text = text.split('#[cfg(test)]\nmod tests')[0]
             if module == 'locale':
                 # The stream, format and scan parts are what these cases test.
-                text = text.replace('#[cfg(not(test))]\nmod clocks;', '')
+                text = text.replace('#[cfg(not(test))]\npub(crate) mod clocks;', '')
                 text = text.replace('#[cfg(not(test))]', '')
                 text = text.split('#[cfg(test)]\nmod tests')[0]
                 if source.name == 'mod.rs':

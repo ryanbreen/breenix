@@ -19,6 +19,11 @@ pub extern "C" fn getpgid(pid: i32) -> i32 {
 pub extern "C" fn getpgrp() -> i32 {
     getpgid(0)
 }
+/// setpgrp: setpgid(0, 0), with its result as setpgrp(2) has it.
+#[no_mangle]
+pub extern "C" fn setpgrp() -> i32 {
+    crate::setpgid(0, 0)
+}
 #[no_mangle]
 pub extern "C" fn setsid() -> i32 {
     crate::syscall_result_to_c_int(unsafe { raw::syscall0(nr::SETSID) } as i64)
@@ -75,8 +80,6 @@ pub extern "C" fn nice(increment: i32) -> i32 {
     new
 }
 #[no_mangle]
-pub unsafe extern "C" fn sethostname(_name: *const u8, _len: usize) -> i32 {
-    // No Breenix syscall implements this operation. Avoid unknown-syscall diagnostics.
-    set_errno(38);
-    -1
+pub unsafe extern "C" fn sethostname(name: *const u8, len: usize) -> i32 {
+    crate::syscall_result_to_c_int(raw::syscall2(nr::SETHOSTNAME, name as u64, len as u64) as i64)
 }

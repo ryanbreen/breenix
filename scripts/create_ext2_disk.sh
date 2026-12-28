@@ -356,6 +356,7 @@ if [[ "$(uname)" == "Darwin" && "${BREENIX_REPRODUCIBLE_EXT2:-0}" != 1 ]]; then
             # The name servers and search domains of DHCP and of IPv6 routers.
             ln -s /proc/net/pnp /mnt/ext2/etc/resolv.conf
             printf "http 80/tcp www\nhttps 443/tcp\ndomain 53/tcp\ndomain 53/udp\nssh 22/tcp\n" > /mnt/ext2/etc/services
+            printf "ip 0 IP\nicmp 1 ICMP\ntcp 6 TCP\nudp 17 UDP\nipv6 41 IPv6\nipv6-icmp 58 IPv6-ICMP\n" > /mnt/ext2/etc/protocols
             cat > /mnt/ext2/etc/passwd << PASSWD
 root:x:0:0:root:/root:/bin/bsh
 www-data:x:33:33:www-data:/var/www:/usr/sbin/nologin
@@ -696,6 +697,7 @@ else
     # The name servers and search domains of DHCP and of IPv6 routers.
     ln -s /proc/net/pnp "$MOUNT_DIR/etc/resolv.conf"
     printf 'http 80/tcp www\nhttps 443/tcp\ndomain 53/tcp\ndomain 53/udp\nssh 22/tcp\n' > "$MOUNT_DIR/etc/services"
+    printf 'ip 0 IP\nicmp 1 ICMP\ntcp 6 TCP\nudp 17 UDP\nipv6 41 IPv6\nipv6-icmp 58 IPv6-ICMP\n' > "$MOUNT_DIR/etc/protocols"
     cat > "$MOUNT_DIR/etc/passwd" << PASSWD
 root:x:0:0:root:/root:/bin/bsh
 www-data:x:33:33:www-data:/var/www:/usr/sbin/nologin
