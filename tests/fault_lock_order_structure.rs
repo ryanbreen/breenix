@@ -318,7 +318,15 @@ fn each_architecture_takes_the_mapping_lock_through_resolve_fault() {
     assert_eq!(resolve.len(), 1, "one memory::fault::resolve");
     assert!(resolve[0].contains(".resolve_fault("), "memory::fault::resolve goes through resolve_fault");
     let mapping = fn_bodies(&binding, "mapping_fault");
-    assert!(mapping.iter().all(|body| body.contains("resolve(")), "mapping_fault goes through resolve");
+    assert_eq!(mapping.len(), 1, "one memory::fault::mapping_fault");
+    // It also reads pages, and that read's wait for memory is in the core.
+    assert!(mapping[0].contains(".resolve_fault_then("), "mapping_fault goes through resolve_fault_then");
+    let core = code_only(&repo_text("kernel/src/memory/address_space_core.rs"));
+    for entry in ["resolve_fault", "resolve_fault_then"] {
+        let bodies = fn_bodies(&core, entry);
+        assert_eq!(bodies.len(), 1, "one {entry}");
+        assert!(bodies[0].contains("self.resolve_within("), "{entry} goes through resolve_within");
+    }
 }
 
 #[test]

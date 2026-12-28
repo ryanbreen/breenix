@@ -11,6 +11,7 @@ mod daemon;
 pub(crate) mod header;
 mod paging;
 pub(crate) mod report;
+mod retry;
 pub(crate) mod shadow;
 pub(crate) mod slots;
 
@@ -129,6 +130,15 @@ pub(crate) fn share(entry: Entry) -> Result<(), shadow::NoMemory> {
         return Err(shadow::NoMemory);
     }
     areas.hold(entry).then_some(()).ok_or(shadow::NoMemory)
+}
+
+/// Make a system call's request with `attempt`, and again while it is `refused`
+/// for want of memory, after a wait for `swapd` as a fault without a frame makes
+/// it, and as often. The caller holds no lock and may sleep, and a refused
+/// `attempt` has changed nothing.
+pub(crate) fn again<T>(refused: impl Fn(&T) -> bool, attempt: impl FnMut() -> T) -> T {
+    let mut waits = 0;
+    retry::again(refused, || paging::wait_for_memory(&mut waits).is_ok(), attempt)
 }
 
 /// The forks that failed for a page in swap that the parent is to have back
@@ -303,7 +313,7 @@ fn bring_all_back(space: &AddressSpace, index: usize, stop: impl Fn() -> bool) -
             return Err(EINTR as u64);
         }
         let Some(page) = SwapIn::next_of(space, &mut from, index)? else { return Ok(()) };
-        page.run(space).map_err(Failed::errno)?;
+        page.run(space, &mut 0).map_err(Failed::errno)?;
     }
 }
 

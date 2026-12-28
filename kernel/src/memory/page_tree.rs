@@ -168,6 +168,14 @@ impl<S: NodeSource> NodeList<S> {
         Ok(())
     }
 
+    /// Move `count` nodes of `other` to this list, or all it has if fewer.
+    pub fn take_from(&mut self, other: &mut NodeList<S>, count: usize) {
+        for _ in 0..count {
+            let Some(node) = other.get() else { return };
+            self.put(node);
+        }
+    }
+
     /// Return the list's nodes to `source`.
     pub fn release(&mut self, source: &mut S) {
         while let Some(node) = self.get() {

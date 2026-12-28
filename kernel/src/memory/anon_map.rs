@@ -405,7 +405,7 @@ pub(crate) enum PrepareWriteError {
 
 /// No frame for the page: counted in `/proc/breenix/kmem`, and SIGKILL for
 /// the faulting process until E3 (E1 plan, 7.4).
-fn out_of_memory() -> FaultOutcome {
+pub(super) fn out_of_memory() -> FaultOutcome {
     super::kmem::note_fault_out_of_memory();
     FaultOutcome::OutOfMemory
 }
