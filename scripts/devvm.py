@@ -63,6 +63,8 @@ TOOLCHAINS = '/opt/breenix/rust'
 HOST_KEYS = '/.breenix-shared/etc/ssh'
 # A line here replaces the account's line in /etc/shadow at the next boot, once (ssh/machine_state.rs).
 STAGED_SHADOW = '/.breenix-shared/etc/shadow'
+# The lines that an image has in /etc/shadow when it is built, for its system accounts and test fixtures.
+FACTORY_SHADOW = '/usr/share/factory/etc/shadow'
 # Gus Kit's collaboration port in the guest (docs/guskit-sharing.md in its repository).
 COLLAB_PORT = 7890
 # Where send puts things on the other Mac, relative to its home: the VM in aarch64/ (this
@@ -213,6 +215,7 @@ def password_entry(image, user, environment):
     It is the line that the machine has, or else the one that waits for its first boot. None if there is
     neither. The account comes with the first boot, so a machine that has its line has booted, and the
     waiting line is then the site's: until f991c2ebb903, init left it there after it had used it.
+    A line that the image was built with, for a test account of the same name, is not the machine's.
     The line is a secret: no message, file, or report here shows it."""
     crate = ROOT / 'tools/breenfs'
     subprocess.run(['cargo', 'build', '--quiet', '--release', '--locked', '--manifest-path', crate / 'Cargo.toml',
@@ -225,17 +228,22 @@ def password_entry(image, user, environment):
                              f'{result.stderr.decode(errors="replace").strip()}')
         return result.stdout.decode()
 
-    for path in ('/etc/shadow', STAGED_SHADOW):
+    def exists(path):
         # Each line of ls is a kind and the path in hexadecimal.
-        listed = [line.split('\t')[1] for line in extract('ls', str(Path(path).parent)).splitlines()]
-        if path.encode().hex() not in listed:
-            continue
-        lines = [line for line in extract('cat', path).splitlines() if line.split(':')[0] == user]
-        if lines:
-            if len(lines) != 1 or lines[0].count(':') != 8:
-                raise ValueError(f'{path} in {image} has no valid line for {user}')
-            return lines[0]
-    return None
+        parent = str(Path(path).parent)
+        return path == '/' or exists(parent) and path.encode().hex() in [
+            line.split('\t')[1] for line in extract('ls', parent).splitlines()]
+
+    def entry(path):
+        lines = [line for line in extract('cat', path).splitlines() if line.split(':')[0] == user] if exists(path) else []
+        if lines and (len(lines) != 1 or lines[0].count(':') != 8):
+            raise ValueError(f'{path} in {image} has no valid line for {user}')
+        return lines[0] if lines else None
+
+    live = entry('/etc/shadow')
+    if live is None or live == entry(FACTORY_SHADOW):
+        return entry(STAGED_SHADOW) or live
+    return live
 
 
 def stage_password(image, line):
