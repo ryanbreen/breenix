@@ -22,13 +22,13 @@ const SIG_BLOCK: u64 = 0;
 const SIG_UNBLOCK: u64 = 1;
 
 #[repr(C)]
-pub(super) struct Cleanup {
+pub(crate) struct Cleanup {
     previous: *mut Cleanup,
     routine: Option<unsafe extern "C" fn(*mut u8)>,
     arg: *mut u8,
 }
 impl Cleanup {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self { previous: null_mut(), routine: None, arg: null_mut() }
     }
 }

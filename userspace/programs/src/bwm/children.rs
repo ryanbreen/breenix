@@ -15,7 +15,9 @@ pub enum LaunchError {
     Ended(i32),
 }
 
-pub struct Listed { pub id: u64, pub owner: u32, pub commit: u64 }
+/// A window that a frame was composed from.
+pub struct Shown { pub id: u64, pub owner: u32 }
+/// What the frame's record says of a window.
 pub struct Composed { pub id: u64, pub commit: u64, pub pixels: u64 }
 /// A child that ended, with its wait status.
 pub enum Wait { Exited(u32, i32), Interrupted, Empty }
@@ -68,10 +70,10 @@ impl Children {
             }
         }
     }
-    pub fn acknowledge(&mut self, windows: &[Listed], frame: &[Composed]) -> Vec<u32> {
+    pub fn acknowledge(&mut self, windows: &[Shown], frame: &[Composed]) -> Vec<u32> {
         let mut acknowledged = Vec::new();
         self.pending.retain(|(pid, _)| {
-            let found = windows.iter().any(|w| w.owner == *pid && w.commit != 0 &&
+            let found = windows.iter().any(|w| w.owner == *pid &&
                 frame.iter().any(|e| e.id == w.id && e.commit != 0 && e.pixels != 0));
             if found { acknowledged.push(*pid); }
             !found

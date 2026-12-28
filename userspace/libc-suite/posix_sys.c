@@ -5,6 +5,7 @@
  * works in the scratch directory the suite runs it in.
  */
 #define _POSIX_C_SOURCE 202405L
+#define _DEFAULT_SOURCE
 #include "case.h"
 
 #include <ctype.h>
@@ -12,6 +13,7 @@
 #include <fcntl.h>
 #include <libgen.h>
 #include <poll.h>
+#include <pthread.h>
 #include <regex.h>
 #include <signal.h>
 #include <stdio.h>
@@ -336,6 +338,27 @@ static const char *unlink_rmdir(void) {
     return PASS;
 }
 
+/* The calls beside stat and sync that take a flag, a descriptor, or an ID refuse a bad one. */
+static const char *refusals(void) {
+    struct stat st;
+    int p[2], fd = open("f", O_RDWR | O_CREAT, 0600);
+    CHECK(fd >= 0 && pipe(p) == 0, "could not open a file and a pipe");
+    EXPECT_INT("fstatat with AT_EMPTY_PATH", fstatat(fd, "", &st, AT_EMPTY_PATH), 0);
+    errno = 0;
+    EXPECT_RET_ERRNO("fstatat with an unknown flag", fstatat(AT_FDCWD, "f", &st, 0x40000000), -1, EINVAL);
+    EXPECT_INT("syncfs of a file", syncfs(fd), 0);
+    EXPECT_INT("syncfs of a pipe", syncfs(p[0]), 0);
+    close(fd);
+    errno = 0;
+    EXPECT_RET_ERRNO("syncfs of a closed descriptor", syncfs(fd), -1, EBADF);
+    errno = 0;
+    EXPECT_RET_ERRNO("seteuid of -1", seteuid((uid_t)-1), -1, EINVAL);
+    errno = 0;
+    EXPECT_RET_ERRNO("setegid of -1", setegid((gid_t)-1), -1, EINVAL);
+    EXPECT_INT("seteuid of the effective user", seteuid(geteuid()), 0);
+    return PASS;
+}
+
 static const char *mkdir_errors(void) {
     struct stat st;
     EXPECT_INT("mkdir x", mkdir("x", 0755), 0);
@@ -553,6 +576,35 @@ static const char *gmtime_strftime(void) {
     return PASS;
 }
 
+static void *run_forever(void *unused) {
+    (void)unused;
+    system("echo $$ > pid; while :; do sleep 1; done");
+    return NULL;
+}
+
+/* A thread that waits in system can be canceled: its shell ends, and the signals are back. */
+static const char *system_canceled(void) {
+    char text[16];
+    pthread_t thread;
+    void *result;
+    struct sigaction now;
+    struct timespec pause = { 0, 10000000 };
+    pid_t shell = 0;
+    CHECK(pthread_create(&thread, NULL, run_forever, NULL) == 0, "pthread_create failed");
+    for (int i = 0; i < 500 && shell == 0; i++) {
+        nanosleep(&pause, NULL);
+        if (h_read_file("pid", text, sizeof text) > 1)
+            shell = atoi(text);
+    }
+    CHECK(shell > 0, "the command of the thread did not start");
+    CHECK(pthread_cancel(thread) == 0 && pthread_join(thread, &result) == 0, "could not cancel and join the thread");
+    CHECK(result == PTHREAD_CANCELED, "the thread in system was not canceled");
+    errno = 0;
+    EXPECT_RET_ERRNO("kill of the canceled command's shell", kill(shell, 0), -1, ESRCH);
+    CHECK(sigaction(SIGINT, NULL, &now) == 0 && now.sa_handler == SIG_DFL, "a canceled system left SIGINT ignored");
+    return PASS;
+}
+
 static const char *system_status(void) {
     struct sigaction ignored = { .sa_handler = SIG_IGN }, now;
     CHECK(system(NULL) != 0, "system(NULL) says that there is no command interpreter");
@@ -568,24 +620,34 @@ static const char *system_status(void) {
     CHECK(sigaction(SIGINT, NULL, &now) == 0 && now.sa_handler == SIG_DFL, "system left another action for SIGINT");
     CHECK(sigaction(SIGINT, &ignored, NULL) == 0, "sigaction failed");
     EXPECT_INT("system with SIGINT ignored by the caller", system("kill -INT $$; exit 4"), 4 << 8);
-    return PASS;
+    CHECK(signal(SIGINT, SIG_DFL) == SIG_IGN, "system left another action for the ignored SIGINT");
+    return system_canceled();
 }
 
 static const char *fexecve_descriptor(void) {
     char *argv[] = { "sh", "-c", "exit $N", NULL }, *envp[] = { "N=7", NULL };
-    int status, fd = open("/bin/sh", O_RDONLY | O_CLOEXEC);
-    CHECK(fd >= 0, "could not open /bin/sh");
-    pid_t pid = fork();
-    CHECK(pid >= 0, "fork failed");
-    if (pid == 0) {
-        fexecve(fd, argv, envp);
-        _exit(100 + errno % 100);
+    /* The interpreter of a script opens it again by the descriptor's name, so that one stays open. */
+    static const struct { const char *what, *path; int flags; } files[] = {
+        { "O_RDONLY", "/bin/sh", O_RDONLY | O_CLOEXEC }, { "O_EXEC", "/bin/sh", O_EXEC | O_CLOEXEC },
+        { "O_EXEC, a script", "script", O_EXEC },
+    };
+    int status, fd = -1;
+    CHECK(h_put_file("script", "#!/bin/sh\nexit $N\n") == 0 && chmod("script", 0755) == 0, "could not write the script");
+    for (int i = 0; i < 3; i++) {
+        fd = open(files[i].path, files[i].flags);
+        CHECK(fd >= 0, "could not open the program");
+        pid_t pid = fork();
+        CHECK(pid >= 0, "fork failed");
+        if (pid == 0) {
+            fexecve(fd, argv, envp);
+            _exit(100 + errno % 100);
+        }
+        EXPECT_INT("waitpid", waitpid(pid, &status, 0), pid);
+        CHECK(WIFEXITED(status), "the program run by fexecve did not exit normally");
+        /* 100 or more: fexecve failed with that errno. */
+        EXPECT_INT(files[i].what, WEXITSTATUS(status), 7);
+        close(fd);
     }
-    EXPECT_INT("waitpid", waitpid(pid, &status, 0), pid);
-    CHECK(WIFEXITED(status), "the program run by fexecve did not exit normally");
-    EXPECT_INT("exit status of the program run by fexecve (100 or more: it failed with that errno)",
-               WEXITSTATUS(status), 7);
-    close(fd);
     errno = 0;
     EXPECT_RET_ERRNO("fexecve of a closed descriptor", fexecve(fd, argv, envp), -1, EBADF);
     return PASS;
@@ -675,5 +737,6 @@ const struct libc_case libc_cases[] = {
     { "fexecve-descriptor", fexecve_descriptor },
     { "pselect-ppoll-mask", pselect_ppoll_mask },
     { "lockf-processes", lockf_processes },
+    { "refusals", refusals },
     { 0, 0 },
 };

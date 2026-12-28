@@ -1,7 +1,7 @@
 #[path = "../userspace/programs/src/bwm/children.rs"]
 mod children;
 
-use children::{Children, Composed, LaunchError, Listed, Wait};
+use children::{Children, Composed, LaunchError, Shown, Wait};
 
 #[test]
 fn reaps_all_exits_and_reports_the_launches_that_failed() {
@@ -19,14 +19,15 @@ fn reaps_all_exits_and_reports_the_launches_that_failed() {
 }
 
 #[test]
-fn acknowledges_composed_first_commit_for_listed_owner() {
+fn acknowledges_composed_first_commit_for_its_owner() {
     let mut children = Children::default();
     children.track(42, b"/bin/slow");
     assert!(children.awaits([7, 42].into_iter()) && !children.awaits([7].into_iter()));
     let frame = [Composed { id: 7, commit: 1, pixels: 1 }];
-    assert!(children.acknowledge(&[Listed { id: 7, owner: 99, commit: 2 }], &frame).is_empty());
-    assert_eq!(children.acknowledge(&[Listed { id: 7, owner: 42, commit: 2 }], &frame), vec![42]);
-    assert!(children.acknowledge(&[Listed { id: 7, owner: 42, commit: 2 }], &frame).is_empty());
+    assert!(children.acknowledge(&[Shown { id: 7, owner: 99 }], &frame).is_empty());
+    assert!(children.acknowledge(&[Shown { id: 7, owner: 42 }], &[Composed { id: 7, commit: 0, pixels: 0 }]).is_empty());
+    assert_eq!(children.acknowledge(&[Shown { id: 7, owner: 42 }], &frame), vec![42]);
+    assert!(children.acknowledge(&[Shown { id: 7, owner: 42 }], &frame).is_empty());
     assert!(children.is_empty());
     // What it does after its window is its own affair.
     let mut ended = Some(Wait::Exited(42, 11));

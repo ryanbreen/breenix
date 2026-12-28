@@ -694,8 +694,12 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
         let is_reg = attrs.kind == NodeKind::Regular;
         if flags & O_PATH != 0 && !is_dir {
             if flags & O_DIRECTORY != 0 { return SyscallResult::Err(ENOTDIR as u64); }
+            let name = match is_reg.then(|| open_name(&resolved, node.ino)).transpose() {
+                Ok(name) => name.flatten(),
+                Err(error) => return SyscallResult::Err(error.into()),
+            };
             // Keep the VNode for live fstat without opening a FIFO or device.
-            let file = PathFile { kind: 0, path: String::new(), node: virtual_node::SyntheticNode::Named };
+            let file = PathFile { kind: 0, path: String::new(), node: virtual_node::SyntheticNode::Named, name };
             return install_path(file, flags, hold.map(|held| (node, held)), None);
         }
         if let Err(errno) = open_directory::check_kind(attrs.kind, flags) { return SyscallResult::Err(errno); }
@@ -805,12 +809,29 @@ struct PathFile {
     kind: u32,
     node: virtual_node::SyntheticNode,
     path: String,
+    /// What a regular file on a disk was opened by.
+    name: Option<alloc::sync::Arc<HeldName>>,
+}
+
+/// The inode and the name of the regular file `fd` is open on, with O_PATH
+/// (<fcntl.h>'s O_EXEC) too. Its link in /proc/<pid>/fd leads to them.
+pub(crate) fn regular_file(
+    fd: &crate::ipc::fd::FileDescriptor,
+) -> Option<(&alloc::sync::Arc<crate::fs::vfs::VNode>, Option<&alloc::sync::Arc<HeldName>>)> {
+    match &fd.kind {
+        FdKind::RegularFile(file) => Some((&file.open.node, file.name.as_ref())),
+        FdKind::Ipc(object) => {
+            let name = object.as_any().downcast_ref::<PathFile>()?.name.as_ref()?;
+            Some((fd.namespace_node.as_ref()?, Some(name)))
+        }
+        _ => None,
+    }
 }
 
 impl PathFile {
     fn lookup(path: String) -> Result<Self, u64> {
         let (stat, node) = virtual_node::lookup(&path)?;
-        Ok(Self { kind: stat.st_mode & S_IFMT, node, path })
+        Ok(Self { kind: stat.st_mode & S_IFMT, node, path, name: None })
     }
 
     fn current_stat(&self) -> Result<Stat, u64> {
@@ -878,29 +899,29 @@ fn reopen_held(
     if let Some(held) = PathOnly::held(&fd.kind) {
         return reopen_held(held.try_snapshot().map_err(|e| e as u64)?, flags, cred);
     }
-    match &fd.kind {
-        FdKind::RegularFile(file) => {
-            let fs = &file.open.fs;
-            let attrs = fs.getattr(file.inode_num)?;
-            check_node_open_access(&**fs, file.inode_num, attrs.attrs, flags, cred)?;
-            crate::fs::attrs::inode_flags::may_open(attrs.flags, flags).map_err(|error| error as u64)?;
-            let writes = flags & 3 != O_RDONLY || flags & O_TRUNC != 0;
-            let hold = fd.mount().map(|held| crate::fs::vfs::mount::hold_again(held, writes));
-            if writes && (hold.as_ref().is_some_and(|held| !held.writes()) || fs.read_only()?) {
-                return Err(30);
-            }
-            let entry = prepare_open_descriptor(
-                OpenFile::new(fs.clone(), file.open.node.clone()),
-                file.name.clone(),
-                None,
-                flags,
-                hold,
-            )?;
-            if flags & O_TRUNC != 0 {
-                FileSystem::resize(fs.as_ref(), &file.open.node, 0, !cred.has(crate::process::capability::FSETID), &|_| Ok(()))?;
-            }
-            Ok(entry)
+    if let Some((node, name)) = regular_file(&fd) {
+        let fs = &node.filesystem;
+        let attrs = fs.getattr(node.ino)?;
+        check_node_open_access(&**fs, node.ino, attrs.attrs, flags, cred)?;
+        crate::fs::attrs::inode_flags::may_open(attrs.flags, flags).map_err(|error| error as u64)?;
+        let writes = flags & 3 != O_RDONLY || flags & O_TRUNC != 0;
+        let hold = fd.mount().map(|held| crate::fs::vfs::mount::hold_again(held, writes));
+        if writes && (hold.as_ref().is_some_and(|held| !held.writes()) || fs.read_only()?) {
+            return Err(30);
         }
+        let entry = prepare_open_descriptor(
+            OpenFile::new(fs.clone(), node.clone()),
+            name.cloned(),
+            None,
+            flags,
+            hold,
+        )?;
+        if flags & O_TRUNC != 0 {
+            FileSystem::resize(fs.as_ref(), node, 0, !cred.has(crate::process::capability::FSETID), &|_| Ok(()))?;
+        }
+        return Ok(entry);
+    }
+    match &fd.kind {
         FdKind::Directory(d) => {
             let (node, mount) = {
                 let dir = d.lock();
@@ -4385,7 +4406,7 @@ impl StatOutput {
 
 pub fn sys_statx(dirfd: i32, path: u64, flags: u32, mask: u32, buf: u64) -> SyscallResult {
     const SYNC_TYPE: u32 = 0x6000;
-    if flags & !(AT_SYMLINK_NOFOLLOW | 0x800 | AT_EMPTY_PATH | SYNC_TYPE) != 0
+    if flags & !(AT_SYMLINK_NOFOLLOW | AT_NO_AUTOMOUNT | AT_EMPTY_PATH | SYNC_TYPE) != 0
         || flags & SYNC_TYPE == SYNC_TYPE || mask & 0x8000_0000 != 0
     {
         return SyscallResult::Err(super::errno::EINVAL as u64);
@@ -4394,12 +4415,18 @@ pub fn sys_statx(dirfd: i32, path: u64, flags: u32, mask: u32, buf: u64) -> Sysc
 }
 
 const AT_EMPTY_PATH: u32 = 0x1000;
+/// Nothing is mounted on demand here, so this flag changes nothing.
+const AT_NO_AUTOMOUNT: u32 = 0x800;
 
 /// newfstatat(dirfd, pathname, statbuf, flags) - Get file status by path
 ///
 /// Linux syscall 262. Supports AT_FDCWD (-100) as dirfd to stat relative
-/// to the current working directory. Required by musl libc.
+/// to the current working directory. Required by musl libc. Another flag than
+/// fstatat(2) lists is EINVAL.
 pub fn sys_newfstatat(dirfd: i32, pathname: u64, statbuf: u64, flags: u32) -> SyscallResult {
+    if flags & !(AT_SYMLINK_NOFOLLOW | AT_NO_AUTOMOUNT | AT_EMPTY_PATH) != 0 {
+        return SyscallResult::Err(super::errno::EINVAL as u64);
+    }
     stat_at(dirfd, pathname, flags, StatOutput::Native(statbuf))
 }
 
@@ -5068,6 +5095,31 @@ pub fn sys_sync() -> SyscallResult {
         }
     }
     SyscallResult::Ok(0)
+}
+
+/// syncfs(2): what sync does for the filesystem that holds the open file, and
+/// the caller gets its error. A filesystem served by a process has a request
+/// for one file only, so there it is that file's fsync. A pipe, a socket, and
+/// a file of a virtual filesystem have nothing to write.
+pub fn sys_syncfs(fd: i32) -> SyscallResult {
+    let entry = match super::metadata::io_entry(fd) {
+        Ok(entry) => entry,
+        Err(errno) => return SyscallResult::Err(errno),
+    };
+    let fs = match &entry.kind {
+        FdKind::RegularFile(file) => Some(file.open.fs.clone()),
+        FdKind::Directory(dir) => Some(dir.lock().open.fs.clone()),
+        FdKind::Ipc(object) if object.as_any().is::<crate::fs::ufs::file::UfsFile>() => return sys_fsync(fd),
+        FdKind::FifoRead(_, _, fifo) | FdKind::FifoWrite(_, _, fifo) | FdKind::FifoReadWrite(_, _, fifo) => {
+            crate::arch_without_interrupts(|| fifo.lock().handle.clone()).map(|node| node.filesystem.clone())
+        }
+        // A device by its name on a disk.
+        _ => entry.namespace_node.as_ref().map(|node| node.filesystem.clone()),
+    };
+    match fs.map_or(Ok(()), |fs| fs.sync()) {
+        Ok(()) => SyscallResult::Ok(0),
+        Err(error) => SyscallResult::Err(error.into()),
+    }
 }
 
 fn is_pipe(kind: &FdKind) -> bool {

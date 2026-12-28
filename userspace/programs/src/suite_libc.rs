@@ -196,7 +196,7 @@ static SUITE: Suite = suite("libc", "C library", &[
         case("fnmatch-escape", "A backslash in fnmatch quotes the next character, unless FNM_NOESCAPE", c_case),
         case("fnmatch-brackets", "fnmatch bracket expressions: ranges, negation, ] and - as members, and character classes", c_case),
         case("fnmatch-casefold", "FNM_CASEFOLD matches without regard to case", c_case),
-        case("nftw-tree", "nftw reports each object once with its type, base, and level, for FTW_PHYS, FTW_DEPTH, and FTW_CHDIR, and follows links without them", c_case),
+        case("nftw-tree", "nftw reports each object once with its type, base, and level, for FTW_PHYS, FTW_DEPTH, and FTW_CHDIR, follows links without them, and walks a deep tree on a small stack and with one descriptor", c_case),
     ]),
     category("getopt-env", "getopt & environment", &[
         case("getopt-initial", "optind starts at 1 and opterr at 1", c_case),
@@ -298,10 +298,11 @@ static SUITE: Suite = suite("libc", "C library", &[
         case("ctype-c-locale", "Every <ctype.h> class and toupper and tolower match the POSIX locale's definitions for all 256 byte values and EOF", c_case),
         case("libgen-paths", "basename and dirname follow POSIX for ordinary, trailing-slash, root, empty, dot-dot, and null paths", c_case),
         case("gmtime-strftime", "gmtime_r and gmtime break times before, at, and after the epoch and in a leap year into fields that strftime formats, and strftime returns 0 when the buffer is too small", c_case),
-        case("system-status", "system returns the exit status or the signal of its command, and SIGINT and SIGQUIT are ignored only while it waits", c_case),
-        case("fexecve-descriptor", "fexecve runs the program open on a descriptor with the arguments and environment given, and fails with EBADF for a closed one", c_case),
+        case("system-status", "system returns the exit status or the signal of its command, SIGINT and SIGQUIT are ignored only while it waits, and a thread that waits in it can be canceled", c_case),
+        case("fexecve-descriptor", "fexecve runs the program or script open on a descriptor, with O_EXEC too, with the arguments and environment given, and fails with EBADF for a closed one", c_case),
         case("pselect-ppoll-mask", "pselect and ppoll wait with the signal mask given, and return EINTR for a pending signal that it lets through", c_case),
         case("lockf-processes", "lockf locks bytes from the file offset against other processes, and F_TEST and F_TLOCK report them", c_case),
+        case("refusals", "fstatat refuses an unknown flag, seteuid and setegid refuse -1, and syncfs refuses a closed descriptor and takes a file or a pipe", c_case),
     ]),
 ]);
 

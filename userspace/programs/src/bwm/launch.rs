@@ -97,7 +97,8 @@ pub(super) fn reap(children: &mut children::Children) {
     for (path, error) in failed { show_error(&path, error); }
 }
 
-/// Match the completed frame to the current LIST, independent of newer commits.
+/// Match the completed frame to the `windows` it was composed from. A program can have closed its
+/// window, and ended, by now, and the kernel's list no longer says whose it was.
 pub(super) fn acknowledge(children: &mut children::Children, windows: &[Window], serial: u64) {
     if serial == 0 || !children.awaits(windows.iter().map(|w| w.owner_pid)) { return; }
     #[repr(C)]
@@ -108,16 +109,10 @@ pub(super) fn acknowledge(children: &mut children::Children, windows: &[Window],
     query.ptr = (&mut record as *mut Record) as u64;
     query.len = core::mem::size_of::<Record>() as u32;
     if window::call(abi::op::COMPOSITE_RECORD, &mut query).is_err() || record.header.flags != 0 { return; }
-    let mut infos = vec![abi::WinInfo::ZERO; 32];
-    loop {
-        let Ok(count) = window::list(&mut infos) else { return; };
-        if count <= infos.len() { infos.truncate(count); break; }
-        infos.resize(count + 8, abi::WinInfo::ZERO);
-    }
-    let listed: Vec<_> = infos.iter().map(|w| children::Listed { id: w.id, owner: w.owner, commit: w.commit_id }).collect();
+    let shown: Vec<_> = windows.iter().map(|w| children::Shown { id: w.window_id, owner: w.owner_pid }).collect();
     let frame: Vec<_> = record.entries[..(record.header.count as usize).min(record.entries.len())].iter()
         .map(|e| children::Composed { id: e.id, commit: e.commit_id, pixels: e.pixel_gen }).collect();
-    for pid in children.acknowledge(&listed, &frame) { record_ack(pid); }
+    for pid in children.acknowledge(&shown, &frame) { record_ack(pid); }
 }
 
 /// Retain launch receipts when the suite redirects the readiness pipe.

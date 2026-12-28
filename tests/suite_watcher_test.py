@@ -114,8 +114,8 @@ class SuiteWatcherTest(unittest.TestCase):
         sequence_deadlines = runpy.run_path(str(helper_path))["suite_deadlines"]
         deadlines = sequence_deadlines(suites, "aarch64")
         for arch, by_suite, expected in (
-            ("aarch64", deadlines, [1569, 3188, 2425]),
-            ("x86_64", sequence_deadlines(suites, "x86_64"), [1569, 3188, 2425]),
+            ("aarch64", deadlines, [1569, 3200, 2425]),
+            ("x86_64", sequence_deadlines(suites, "x86_64"), [1569, 3200, 2425]),
         ):
             with self.subTest(arch=arch):
                 for suite in suites:
@@ -135,7 +135,7 @@ class SuiteWatcherTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             serial = Path(tmp) / "serial"
             serial.write_text("SUITE toolchain START cases=70\n")
-            ticks = iter((0, 0, 2000, 4001, 5188))
+            ticks = iter((0, 0, 2000, 4001, 5200))
             fake_time = Mock(monotonic=lambda: next(ticks))
             def advance(_):
                 if serial.read_text().count(" START ") == 1:

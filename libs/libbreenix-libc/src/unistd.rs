@@ -313,14 +313,23 @@ pub extern "C" fn setgid(gid: u32) -> i32 {
     crate::syscall_result_to_c_int(r as i64)
 }
 
-/// seteuid: setresuid with the real and the saved ID as they are.
+/// seteuid: setresuid with the real and the saved ID as they are. No ID is -1,
+/// which there means the effective ID as it is.
 #[no_mangle]
 pub unsafe extern "C" fn seteuid(uid: u32) -> i32 {
+    if uid == u32::MAX {
+        set_errno(EINVAL);
+        return -1;
+    }
     crate::setresuid(u32::MAX, uid, u32::MAX)
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn setegid(gid: u32) -> i32 {
+    if gid == u32::MAX {
+        set_errno(EINVAL);
+        return -1;
+    }
     crate::setresgid(u32::MAX, gid, u32::MAX)
 }
 
@@ -861,16 +870,10 @@ pub unsafe extern "C" fn lockf(fd: i32, function: i32, size: i64) -> i32 {
     0
 }
 
-/// syncfs(2). The kernel writes the filesystems all together, so this is sync, for
-/// a descriptor that is open.
+/// syncfs(2).
 #[no_mangle]
 pub unsafe extern "C" fn syncfs(fd: i32) -> i32 {
-    const F_GETFD: i32 = 1;
-    if crate::fcntl(fd, F_GETFD, 0) < 0 {
-        return -1;
-    }
-    crate::files::sync();
-    0
+    crate::syscall_result_to_c_int(libbreenix::raw::syscall1(libbreenix::syscall::nr::SYNCFS, fd as u64) as i64)
 }
 
 /// swab: exchange the bytes of each pair. The last byte of an odd count stays out.

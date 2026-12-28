@@ -1,8 +1,10 @@
 //! ftw and nftw (POSIX.1-2024 XSH ftw(), nftw(); ftw(3)).
 //!
 //! The names of a directory are read before the walk enters any of them, so at
-//! most one directory is open at a time, whatever the depth, and each limit that
-//! the caller gives is kept.
+//! most one directory is open at a time, whatever the depth. With FTW_CHDIR another
+//! descriptor holds the directory where the walk began, unless the caller's limit is
+//! one: then the walk goes by absolute paths. What a walk keeps for each directory
+//! that it is in is allocated, so its depth takes no stack.
 
 use core::ffi::{c_void, CStr};
 use core::ptr::null_mut;
@@ -128,11 +130,30 @@ struct Holder {
     path: usize,
 }
 
+/// A directory that the walk is in.
+struct Level {
+    /// The one that holds it.
+    above: *mut Level,
+    stat: Stat,
+    holder: Holder,
+    level: i32,
+    number: u64,
+    /// The length of its path.
+    path: usize,
+    /// The names in it, and where the next of them begins.
+    names: Buffer,
+    next: usize,
+}
+
 struct Walk {
     report: Report,
     flags: i32,
     /// The directory where the walk began, open when it changes directories.
     start: i32,
+    /// The bytes of the path before the caller's: that directory's, where the walk
+    /// changes directories without a descriptor for it.
+    prefix: usize,
+    levels: *mut Level,
     /// The number of the current directory, and of the last one that was read.
     current: u64,
     directories: u64,
@@ -163,7 +184,7 @@ impl Walk {
         if !self.has(FTW_CHDIR) || self.current == holder.number {
             return Ok(());
         }
-        let mut done = crate::fchdir(self.start) == 0;
+        let mut done = self.start < 0 || crate::fchdir(self.start) == 0;
         if done && holder.path > 0 {
             let after = self.path.data.add(holder.path);
             let kept = after.replace(0);
@@ -176,10 +197,11 @@ impl Walk {
 
     unsafe fn tell(&mut self, stat: &Stat, kind: i32, holder: Holder, level: i32) -> Result<(), Stop> {
         self.change_to(holder)?;
+        let (path, base) = (self.path.data.add(self.prefix), (holder.path - self.prefix) as i32);
         let stat = (stat as *const Stat).cast();
         let status = match self.report {
-            Report::Ftw(visit) => visit(self.path.data, stat, if kind == FTW_SLN { FTW_NS } else { kind }),
-            Report::Nftw(visit) => visit(self.path.data, stat, kind, &mut Ftw { base: holder.path as i32, level }),
+            Report::Ftw(visit) => visit(path, stat, if kind == FTW_SLN { FTW_NS } else { kind }),
+            Report::Nftw(visit) => visit(path, stat, kind, &mut Ftw { base, level }),
         };
         if status == 0 { Ok(()) } else { Err(Stop(status)) }
     }
@@ -203,6 +225,41 @@ impl Walk {
     }
 
     /// Report the object at the path, and what is below it.
+    unsafe fn run(&mut self, holder: Holder) -> Result<(), Stop> {
+        self.visit(holder, 0)?;
+        while !self.levels.is_null() {
+            let top = self.levels;
+            self.path.truncate((*top).path);
+            if (*top).next == (*top).names.len {
+                if self.has(FTW_DEPTH) {
+                    self.tell(&(*top).stat, FTW_DP, (*top).holder, (*top).level)?;
+                }
+                self.leave();
+                continue;
+            }
+            let name = CStr::from_ptr((*top).names.data.add((*top).next).cast()).to_bytes();
+            (*top).next += name.len() + 1;
+            // The root's own name ends with the slash.
+            if !self.path.bytes().ends_with(b"/") {
+                self.path.add(b"/")?;
+            }
+            let inside = Holder { number: (*top).number, path: self.path.len };
+            self.path.add(name)?;
+            self.visit(inside, (*top).level + 1)?;
+        }
+        Ok(())
+    }
+
+    /// Drop the last of the levels.
+    unsafe fn leave(&mut self) {
+        let top = self.levels;
+        self.levels = (*top).above;
+        core::ptr::drop_in_place(top);
+        crate::free(top.cast());
+    }
+
+    /// Report the object at the path, unless it comes after what is below it, and
+    /// add a level for a directory.
     unsafe fn visit(&mut self, holder: Holder, level: i32) -> Result<(), Stop> {
         let mut stat = Stat([0; 18]);
         let physical = if self.has(FTW_PHYS) { AT_SYMLINK_NOFOLLOW } else { 0 };
@@ -252,19 +309,18 @@ impl Walk {
         set_errno(error);
         read?;
 
-        let length = self.path.len;
-        self.directories += 1;
-        let number = self.directories;
-        // The root's own name ends with the slash.
-        let slash: &[u8] = if self.path.bytes().ends_with(b"/") { b"" } else { b"/" };
-        let inside = Holder { number, path: length + slash.len() };
-        for name in names.bytes().split(|&b| b == 0).filter(|name| !name.is_empty()) {
-            self.path.add(slash)?;
-            self.path.add(name)?;
-            self.visit(inside, level + 1)?;
-            self.path.truncate(length);
+        let next = crate::malloc(size_of::<Level>()).cast::<Level>();
+        if next.is_null() {
+            set_errno(ENOMEM);
+            return Err(Stop(-1));
         }
-        if self.has(FTW_DEPTH) { self.tell(stat, FTW_DP, holder, level) } else { Ok(()) }
+        self.directories += 1;
+        next.write(Level {
+            above: self.levels, stat: Stat(stat.0), holder, level, number: self.directories, path: self.path.len,
+            names, next: 0,
+        });
+        self.levels = next;
+        Ok(())
     }
 }
 
@@ -290,7 +346,7 @@ unsafe fn read_names(fd: i32, names: &mut Buffer) -> Result<(), Stop> {
     }
 }
 
-unsafe fn walk(path: *const u8, report: Report, flags: i32) -> i32 {
+unsafe fn walk(path: *const u8, report: Report, limit: i32, flags: i32) -> i32 {
     let mut path = CStr::from_ptr(path.cast()).to_bytes();
     while path.len() > 1 && path.ends_with(b"/") {
         path = &path[..path.len() - 1];
@@ -301,28 +357,50 @@ unsafe fn walk(path: *const u8, report: Report, flags: i32) -> i32 {
     }
     let base = path.iter().rposition(|&b| b == b'/').map_or(0, |slash| slash + 1);
     let saved = errno();
-    let start = if flags & FTW_CHDIR == 0 {
-        AT_FDCWD
-    } else {
-        match crate::open(c".".as_ptr().cast(), O_DIRECTORY | O_CLOEXEC, 0) {
-            fd if fd < 0 => return -1,
-            fd => fd,
+    // The directory where the walk begins: its descriptor, or its path.
+    let (mut start, mut home) = (AT_FDCWD, null_mut());
+    if flags & FTW_CHDIR != 0 && limit > 1 {
+        start = crate::open(c".".as_ptr().cast(), O_DIRECTORY | O_CLOEXEC, 0);
+        if start < 0 {
+            return -1;
         }
-    };
+    } else if flags & FTW_CHDIR != 0 {
+        home = crate::getcwd(null_mut(), 0);
+        if home.is_null() {
+            return -1;
+        }
+    }
     // Number 0 is the directory where the walk began, and 1 the one that holds
     // its first object.
     let mut walk = Walk {
-        report, flags, start, current: 0, directories: 1, path: Buffer::new(), device: 0, seen: null_mut(),
+        report, flags, start, prefix: 0, levels: null_mut(), current: 0, directories: 1, path: Buffer::new(),
+        device: 0, seen: null_mut(),
     };
-    let holder = Holder { number: u64::from(base > 0), path: base };
-    let mut result = walk.path.add(path).and_then(|()| walk.visit(holder, 0));
+    let mut result = Ok(());
+    if !home.is_null() && !path.starts_with(b"/") {
+        let home = CStr::from_ptr(home.cast()).to_bytes();
+        result = walk.path.add(home);
+        if result.is_ok() && !home.ends_with(b"/") {
+            result = walk.path.add(b"/");
+        }
+        walk.prefix = walk.path.len;
+    }
+    let holder = Holder { number: u64::from(base > 0), path: walk.prefix + base };
+    result = result.and_then(|()| walk.path.add(path)).and_then(|()| walk.run(holder));
     let mut error = if matches!(result, Err(Stop(-1))) { errno() } else { saved };
-    if start >= 0 {
-        if walk.current != 0 && crate::fchdir(start) != 0 && result.is_ok() {
+    if walk.current != 0 {
+        let back = if start >= 0 { crate::fchdir(start) } else { crate::chdir(home) };
+        if back != 0 && result.is_ok() {
             error = errno();
             result = Err(Stop(-1));
         }
+    }
+    if start >= 0 {
         crate::close(start);
+    }
+    crate::free(home);
+    while !walk.levels.is_null() {
+        walk.leave();
     }
     while !walk.seen.is_null() {
         let file = *walk.seen.cast::<*mut u8>();
@@ -335,15 +413,15 @@ unsafe fn walk(path: *const u8, report: Report, flags: i32) -> i32 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn ftw(path: *const u8, visit: Visit, _limit: i32) -> i32 {
-    walk(path, Report::Ftw(visit), 0)
+pub unsafe extern "C" fn ftw(path: *const u8, visit: Visit, limit: i32) -> i32 {
+    walk(path, Report::Ftw(visit), limit, 0)
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn nftw(path: *const u8, visit: VisitNew, _limit: i32, flags: i32) -> i32 {
+pub unsafe extern "C" fn nftw(path: *const u8, visit: VisitNew, limit: i32, flags: i32) -> i32 {
     if flags & !(FTW_PHYS | FTW_MOUNT | FTW_DEPTH | FTW_CHDIR) != 0 {
         set_errno(EINVAL);
         return -1;
     }
-    walk(path, Report::Nftw(visit), flags)
+    walk(path, Report::Nftw(visit), limit, flags)
 }
