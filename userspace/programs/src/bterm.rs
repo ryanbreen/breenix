@@ -156,7 +156,7 @@ impl Tab {
     fn feed(&mut self, bytes: &[u8]) {
         self.rang |= self.bell.hear(bytes);
         self.emu.feed(bytes);
-        self.pending_input.append(&mut self.emu.vt.replies);
+        input::answer(&mut self.pending_input, &mut self.emu.vt.replies);
         self.flush_input();
     }
 

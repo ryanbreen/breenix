@@ -108,7 +108,7 @@ pub(super) fn rgb(c: look::Rgb) -> Color {
 fn ink(text: &[u8], size: f32, ttf: &mut Option<CachedFont>) -> (i32, i32) {
     match ttf.as_mut() {
         Some(font) => ttf_font::ink_bytes(font, text, size),
-        None => (0, (text.len() * ui().cell_w) as i32),
+        None => (0, (bitmap_font::chars(text).count() * ui().cell_w) as i32),
     }
 }
 
