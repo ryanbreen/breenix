@@ -111,6 +111,14 @@ impl Virtqueue {
         unsafe { core::ptr::write_volatile(&raw mut (*self.avail).flags, 1) }
     }
 
+    /// Ask the device to interrupt again. A buffer that it returned before it saw
+    /// this raises none, so the caller looks for one afterwards (2.4.7.1).
+    pub fn allow_interrupts(&mut self) {
+        // SAFETY: only the driver writes the available ring.
+        unsafe { core::ptr::write_volatile(&raw mut (*self.avail).flags, 0) }
+        fence(Ordering::SeqCst);
+    }
+
     /// Whether the device wants to be told of the buffers just offered (2.4.9).
     /// The index they were offered with is visible to it before this looks.
     pub fn wants_notification(&self) -> bool {

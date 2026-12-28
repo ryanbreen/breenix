@@ -24,7 +24,6 @@ unsafe impl Sync for Backing {}
 
 struct Slot {
     virt: Backing,
-    #[cfg(any(target_arch = "aarch64", not(target_os = "none")))]
     bus: u64,
     refs: AtomicUsize,
 }
@@ -45,7 +44,6 @@ static BYTE_VALUES: [u8; FRAME_SIZE] = {
 /// received bytes, which no device reads.
 static BYTE_SLOT: Slot = Slot {
     virt: Backing((&raw const BYTE_VALUES).cast::<u8>().cast_mut()),
-    #[cfg(any(target_arch = "aarch64", not(target_os = "none")))]
     bus: 0,
     refs: AtomicUsize::new(1),
 };
@@ -83,7 +81,6 @@ impl<const N: usize> FramePoolBuilder<N> {
                 let offset = i * FRAME_SIZE;
                 self.slots.push(Slot {
                     virt: Backing(backing.0.wrapping_add(offset)),
-                    #[cfg(any(target_arch = "aarch64", not(target_os = "none")))]
                     bus: backing.1 + offset as u64,
                     refs: AtomicUsize::new(0),
                 });
@@ -208,7 +205,6 @@ impl<const PROGRESS: usize> FramePool<PROGRESS> {
 pub struct Frame(&'static Slot);
 
 impl Frame {
-    #[cfg(any(target_arch = "aarch64", not(target_os = "none")))]
     pub fn bus(&self) -> u64 {
         self.0.bus
     }
@@ -286,7 +282,6 @@ impl Fragment {
         &self.frame.bytes()[start..start + self.len()]
     }
 
-    #[cfg(any(target_arch = "aarch64", not(target_os = "none")))]
     pub fn bus(&self) -> u64 {
         self.frame.bus() + u64::from(self.offset)
     }

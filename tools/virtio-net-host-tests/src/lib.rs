@@ -1,4 +1,5 @@
-//! Host checks of the ARM64 virtio-net MMIO driver. `drivers::virtio` mounts the
+//! Host checks of the virtio-net drivers: MMIO for ARM64, and PCI for x86-64,
+//! whose device is `drivers::virtio::pci_x86`. `drivers::virtio` mounts the
 //! kernel's own driver files unchanged; the modules beside it stand in for the
 //! kernel services those files call. Register accesses reach `device`, a fake
 //! virtio-mmio network device that keeps its registers and reads and writes
@@ -9,6 +10,9 @@
 //! its device in statics and is initialised once.
 
 extern crate alloc;
+// The names by which the x86-64 driver knows two crates.
+extern crate self as log;
+extern crate self as x86_64;
 
 pub mod device;
 pub mod net;
@@ -20,6 +24,22 @@ macro_rules! serial_println {
     ($($arg:tt)*) => {{
         let _ = format_args!($($arg)*);
     }};
+}
+
+/// `log::info!`, discarded.
+#[macro_export]
+macro_rules! info {
+    ($($arg:tt)*) => {{
+        let _ = format_args!($($arg)*);
+    }};
+}
+
+pub mod instructions {
+    pub mod interrupts {
+        pub fn without_interrupts<R>(f: impl FnOnce() -> R) -> R {
+            f()
+        }
+    }
 }
 
 pub mod drivers;
