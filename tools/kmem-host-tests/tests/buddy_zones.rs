@@ -585,6 +585,14 @@ fn a_commit_finds_what_is_set_aside_for_swap_however_small_the_machine_is() {
         assert_eq!(world.zones.zone(DMA32).marks().min, min + ASIDE);
         while take(1, Ctx::Normal).is_ok() {}
         assert_eq!(free(), min + ASIDE);
+        // A thread that frees memory takes these at once, while they last.
+        let only_aside = |free, count| {
+            let marks = world.zones.zone(DMA32).marks();
+            let level = zone::Level { free, min: marks.min, aside: world.zones.zone(DMA32).aside() };
+            zone::only_aside_is_left(&[level, zone::Level { free: 0, min: 0, aside: 0 }], count)
+        };
+        assert!(only_aside(free(), 1) && only_aside(free(), ASIDE) && only_aside(min + 1, 1));
+        assert!(!only_aside(free() + 1, 1) && !only_aside(min, 1) && !only_aside(free(), ASIDE + 1));
         while take(1, Ctx::Atomic).is_ok() {}
         // An interrupt handler has its half of `min`, and no more.
         assert_eq!(free(), min / 2 + ASIDE);

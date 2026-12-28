@@ -75,7 +75,9 @@ takes more than an interrupt handler's half, and the heap's emergency reserve
 
 `min` is a 1024th of memory and at least 0.5 MiB. On a machine with 1 GB or less
 that is no more than one piece of a commit's data. While an area is on a loop
-device, 4 MiB more are set aside, whatever the size of the machine:
+device, 4 MiB more are set aside, whatever the size of the machine. These go to a
+request at once when no other frames are left, as looking for pages to evict first
+would find none for each of them:
 
 | Memory | Set aside with no swap file | With one |
 |---|---|---|

@@ -99,6 +99,11 @@ impl Zone {
         self.marks
     }
 
+    /// The part of `min` that only `Paging` requests may take.
+    pub fn aside(&self) -> u64 {
+        self.aside
+    }
+
     pub fn reserve_frames(&self) -> u64 {
         self.reserve
     }
@@ -196,6 +201,21 @@ pub fn order(zones: &impl ZoneLocks, want: Want) -> ([(usize, bool); 2], usize) 
 pub fn set_aside(zones: &impl ZoneLocks, frames: u64) {
     let normal = zones.with(NORMAL, true, |z| z.set_aside(frames)).unwrap_or(0);
     zones.with(DMA32, true, |z| z.set_aside(frames - normal));
+}
+
+/// A zone's free frames, its `min`, and the part of that which is set aside.
+#[derive(Clone, Copy, Debug)]
+pub struct Level {
+    pub free: u64,
+    pub min: u64,
+    pub aside: u64,
+}
+
+/// Whether `frames` frames are free for `Paging` requests alone: no zone has them
+/// for others, and one has them without what is not set aside.
+pub fn only_aside_is_left(zones: &[Level], frames: u64) -> bool {
+    zones.iter().all(|zone| zone.free < zone.min + frames)
+        && zones.iter().any(|zone| zone.free >= zone.min - zone.aside + frames)
 }
 
 /// The error for a request of `order` that found no frame, naming the last
