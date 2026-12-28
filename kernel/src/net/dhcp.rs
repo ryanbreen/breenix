@@ -70,8 +70,6 @@ const DHCPRELEASE: u8 = 7;
 /// earlier copy after that copy's wait still counts.
 const ATTEMPT_TIMEOUTS_MS: [u64; 3] = [4_000, 4_000, 2_000];
 
-/// DHCP policy remains in force before acquisition and after lease expiry.
-static REQUIRED: AtomicBool = AtomicBool::new(false);
 /// The reply the running exchange waits for; zero while none runs, so the
 /// receive hook costs one atomic load on every other boot.
 static AWAITED: AtomicU8 = AtomicU8::new(0);
@@ -298,19 +296,15 @@ struct Reply {
     rebinding: Option<u32>,
 }
 
-/// Mark an interface as DHCP-managed before carrier and discovery finish.
-pub fn require_configuration() {
-    REQUIRED.store(true, Ordering::Release);
-}
-
+/// Whether the interface's address is to come from DHCP: also before carrier and
+/// the first exchange, and after a lease expires.
 pub fn configuration_required() -> bool {
-    REQUIRED.load(Ordering::Acquire) && CONTROL.load(Ordering::Acquire) & HELD != HELD_STATIC
+    super::uses_dhcp() && CONTROL.load(Ordering::Acquire) & HELD != HELD_STATIC
 }
 
 /// Obtain a lease for the interface whose hardware address is `mac`.
 /// Returns `None` when no server completed the exchange.
 pub fn acquire(mac: [u8; 6]) -> Option<Lease> {
-    require_configuration();
     CLIENT_MAC.store(mac_to_u64(mac), Ordering::Relaxed);
     let seed = crate::time::tsc::nanoseconds_since_base().unwrap_or(0) as u32;
     XID.store(
@@ -758,7 +752,8 @@ fn release_message(mac: [u8; 6], lease: &Lease) -> [u8; MIN_MESSAGE_LEN] {
 /// /proc/breenix/dhcp: whether `eth0` has a client for IPv4, its state (RFC 2131
 /// figure 5, or why it does not run), its lease, and the last release or renew
 /// request. An interface given a fixed address at boot has no client. One whose
-/// address was set later is `static` too, and has a client that a renewal starts.
+/// address was set later is `static` too, and has a client that a renewal starts,
+/// also when that client has never asked for a lease because the cable was out.
 pub fn proc_dhcp() -> Result<alloc::string::String, i32> {
     use core::fmt::Write;
     let mut text = alloc::string::String::new();
@@ -766,9 +761,9 @@ pub fn proc_dhcp() -> Result<alloc::string::String, i32> {
     text.try_reserve_exact(512).map_err(|_| 12)?;
     let lease = lease();
     let control = CONTROL.load(Ordering::Acquire);
-    let required = REQUIRED.load(Ordering::Acquire);
+    let uses_dhcp = super::uses_dhcp();
     let state = match (control & HELD, &lease) {
-        _ if !required => "static",
+        _ if !uses_dhcp => "static",
         (HELD_STATIC, _) => "static",
         (HELD_RELEASED, _) => "released",
         (_, Some(_)) => match MAINTENANCE_STATE.load(Ordering::Acquire) {
@@ -783,7 +778,7 @@ pub fn proc_dhcp() -> Result<alloc::string::String, i32> {
             _ => "INIT",
         },
     };
-    let client = if required { "yes" } else { "no" };
+    let client = if uses_dhcp { "yes" } else { "no" };
     let _ = writeln!(text, "interface: eth0\nclient: {client}\nstate: {state}");
     if let Some(lease) = lease {
         for (name, [a, b, c, d]) in [

@@ -9,7 +9,7 @@ macro_rules! info { ($($arg:tt)*) => { let _ = format_args!($($arg)*); }; }
 macro_rules! warn { ($($arg:tt)*) => { let _ = format_args!($($arg)*); }; }
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 #[path = "../kernel/src/net/dhcp.rs"]
 pub mod dhcp;
 #[path = "../kernel/src/syscall/errno.rs"]
@@ -194,6 +194,11 @@ pub fn configure_lease(lease: Option<&dhcp::Lease>, link_returned: bool) -> bool
         None => table.clear_lease(),
     }
     true
+}
+/// Whether the boot left the interface to DHCP.
+static USES_DHCP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+pub fn uses_dhcp() -> bool {
+    USES_DHCP.load(Ordering::Relaxed)
 }
 pub fn ethernet_up() -> bool {
     ETHERNET_UP.load(Ordering::Relaxed)
@@ -402,11 +407,22 @@ pub fn process_rx_budgeted(_: usize) {
     }
 }
 pub fn between_rx_polls() {}
+/// `client` and `state` after a boot with the cable out, an address set by hand,
+/// and the cable back in: taken before any test's first exchange.
+static NEVER_ASKED: OnceLock<(String, String)> = OnceLock::new();
 fn setup() -> MutexGuard<'static, ()> {
     static SERIAL: Mutex<()> = Mutex::new(());
     let guard = SERIAL.lock().unwrap();
     *PEER.lock().unwrap() = Peer::default();
     ETHERNET_UP.store(true, Ordering::Relaxed);
+    USES_DHCP.store(true, Ordering::Relaxed);
+    NEVER_ASKED.get_or_init(|| {
+        dhcp::maintain(MAC, false);
+        set_by_hand(BY_HAND);
+        dhcp::maintain(MAC, true);
+        assert!(PEER.lock().unwrap().sent.is_empty());
+        (status("client"), status("state"))
+    });
     CLOCK.store(u64::MAX, Ordering::Relaxed);
     dhcp::maintain(MAC, false);
     CLOCK.store(1_000_000_000, Ordering::Relaxed);
@@ -581,6 +597,18 @@ fn an_address_set_by_hand_stops_the_client_and_is_not_overwritten() {
     dhcp::maintain(MAC, true);
     assert_eq!(config().ip_addr, ADDRESS);
     assert!(!config().is_local(by_hand));
+}
+
+/// What the boot chose says whether there is a client, not whether one ever asked for a lease.
+#[test]
+fn an_interface_left_to_dhcp_has_a_client_before_its_first_exchange() {
+    let _guard = setup();
+    assert_eq!(NEVER_ASKED.get(), Some(&("yes".into(), "static".into())));
+    dhcp::request(dhcp::Request::Release);
+    dhcp::maintain(MAC, true);
+    USES_DHCP.store(false, Ordering::Relaxed);
+    assert_eq!((status("client"), status("state")), ("no".into(), "static".into()));
+    assert_eq!(proc_net::generate_pnp().unwrap(), "#MANUAL\n");
 }
 
 #[test]
@@ -1028,7 +1056,6 @@ fn lost_first_discover_retransmits_after_four_seconds_and_acquires_lease() {
 #[test]
 fn procfs_marks_dhcp_policy_while_no_lease_is_usable() {
     let _guard = setup();
-    dhcp::require_configuration();
     CLOCK.store(u64::MAX, Ordering::Relaxed);
     dhcp::maintain(MAC, false);
     assert_eq!(proc_net::generate_pnp().unwrap(), "#PROTO: DHCP\n");
