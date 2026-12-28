@@ -1214,7 +1214,11 @@ reports that reclaim cannot make progress. Then:
 - **The OOM record** (E1's `report_oom`) gains the victim, its score, the next two candidates and the
   zones' state.
 
-There is no per-process bias knob in E3 (section 21 Q2).
+**As built (#1632, `memory/oom.rs` and `docs/devices/swap.md`).** The score is the one that Linux shows in
+`/proc/PID/oom_score`, so it counts all resident pages and pages in swap, and `oom_score_adj` moves it. Only
+a page fault ends a process. A request of a system call fails with `ENOMEM` without that. The victim gets no
+part of the emergency reserve, since an exit asks for no user frame. A fault that no process could be ended
+for ends the faulting process, as before.
 
 ## 14. The block cache keeps metadata only
 
@@ -2288,8 +2292,7 @@ PR, but it reopens the attribution, as E1 and E2 also rule (E1 section 13, E2 se
      on the box replace outputs rather than rewriting them in place. That last point is inferred, not
      measured; E3-3's boot and the program's final run would show a refusal.
    - The alternative keeps exec copying (no shared text, R6's exec half not closed).
-2. **Q2: an OOM bias.** E3 has no per-process adjustment, so `bsshd` can be chosen if it is largest. It is
-   rarely largest. Recommendation: no knob until a measured case needs one.
+2. **Q2: an OOM bias.** Settled by #1632: `oom_score_adj`, by proc_pid_oom_score_adj(5).
 3. **Q3: ext2 stays MappedOnly (6.5).** ext2 reads and writes keep going through its own path and the
    block cache. Nothing on the rig's root uses ext2 since #3250. Recommendation: keep it so, and do not
    spend E3 work on ext2. <!-- claim-lint:ok: normative requirement of docs/plans/e3-page-cache.md under ruling DEV-41(2), not a measured result. -->
@@ -2360,6 +2363,7 @@ boundary) are not recorded here: the builder stops and asks the coordinator.
   groups it with `write()`. Generation 0 is refused as an open, frozen or adopted generation.
 - **E3-1, the OOM tie-break (13).** A candidate's pid is the highest pid among the address space's
   processes, because a candidate is an address space and "the higher pid" needs one number per candidate.
+  Since #1632 the rows of the process table are compared one by one, with the same result.
 - **E3-1, an added check.** The dirty charge has one host check (charge first, the one part allowed past
   `limit` for a mount that holds no charge), because its compare-and-add is the part of 11.5 that could
   plausibly break; section 18 lists no dirty-limit check for E3-1.

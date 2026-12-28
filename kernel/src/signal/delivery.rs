@@ -9,6 +9,7 @@
 
 use super::constants::*;
 use super::types::*;
+use crate::memory::address_space_core::Lookup;
 use crate::memory::anon_map::PrepareWriteError;
 use crate::process::process::{JobReport, Process};
 use crate::process::{ProcessId, ProcessManager};
@@ -602,8 +603,10 @@ fn write_frame_bytes(addr: u64, bytes: &[u8]) -> Result<(), PrepareWriteError> {
                 // it may have been unmapped and is not brought back.
                 None if crate::memory::layout::is_user_stack_address(at) => {
                     let mut tables = space.tables();
-                    if !crate::process::limits::grow_user_stack(&mapping, &mut tables, at, false) {
-                        return Err(PrepareWriteError::Fault);
+                    match crate::process::limits::grow_user_stack(&mapping, &mut tables, at, false) {
+                        Lookup::Resolved => {}
+                        Lookup::NoMemory => return Err(PrepareWriteError::Retry),
+                        _ => return Err(PrepareWriteError::Fault),
                     }
                 }
                 None => return Err(PrepareWriteError::Fault),

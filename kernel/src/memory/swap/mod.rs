@@ -78,6 +78,7 @@ fn blocks(device: &dyn BlockDevice, page: u64) -> (u64, usize) {
 }
 
 pub(crate) fn read_page(device: &dyn BlockDevice, page: u64, bytes: &mut [u8; header::PAGE]) -> Result<(), BlockError> {
+    let _paging = park::Paging::new();
     let (first, count) = blocks(device, page);
     device.read_blocks(first, count, bytes)
 }
@@ -320,20 +321,6 @@ fn bring_all_back(space: &AddressSpace, index: usize, stop: impl Fn() -> bool) -
 fn now() -> u64 {
     let (seconds, nanos) = crate::time::get_monotonic_time_ns();
     (seconds as u64).saturating_mul(1_000_000_000).saturating_add(nanos as u64)
-}
-
-/// Sleep until `end`. False when a signal that `mode` admits ended it.
-fn sleep_until(end: u64, mode: WaitMode) -> bool {
-    static PAUSE: WaitQueue = WaitQueue::new();
-    while now() < end {
-        match park::wait(&PAUSE, || false, Some(end), mode) {
-            Ok(WaitEnd::Interrupted(_) | WaitEnd::Killed) => return false,
-            Ok(WaitEnd::Condition | WaitEnd::Woken | WaitEnd::Timeout) => {}
-            // There was no memory to wait with. Others get the CPU even so.
-            Ok(WaitEnd::NoMemory) | Err(_) => park::retry_pause(),
-        }
-    }
-    true
 }
 
 /// The highest process ID there is.

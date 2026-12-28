@@ -124,11 +124,13 @@ pub struct Tables {
     /// The last of `swapd`'s rounds that came by. The rows of one process's
     /// threads share the space.
     pub swap_round: u64,
+    /// The process is being ended for its memory (`memory::oom`).
+    pub oom_chosen: bool,
 }
 
 impl Tables {
     pub fn new(table: Option<Box<ProcessPageTable>>) -> Self {
-        Self { table, stack_bottom: 0, stack_top: 0, memory_locks: Default::default(), swap_round: 0 }
+        Self { table, stack_bottom: 0, stack_top: 0, memory_locks: Default::default(), swap_round: 0, oom_chosen: false }
     }
 }
 
@@ -355,8 +357,7 @@ impl MemorySnapshot {
 /// The kernel's side of `resolve_fault` (E2.9, docs/plans/e2-sleepable-contexts.md
 /// §5.2): a fault parks through `task::park` on the progress sequence it
 /// read. A fault that finds no frame waits for a pass of `swapd` when there is
-/// room in swap. Otherwise it fails as out of memory, E1's rule, since memory is
-/// not freed on demand.
+/// room in swap, and otherwise for `memory::oom` to end a process.
 pub struct KernelFaultEnv;
 
 static FAULT_RESTARTS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
@@ -370,6 +371,14 @@ impl FaultEnv for KernelFaultEnv {
 
     fn reclaim(&self) -> Option<(&crate::sync::Progress, u64)> {
         super::swap::ask(1, super::swap::ANY_ZONE)
+    }
+
+    fn end_a_process(&self, insist: bool) -> crate::sync::ProgressEnd {
+        // No process has what the testing build only pretends is short.
+        if super::frame_allocator::simulated_oom() {
+            return crate::sync::ProgressEnd::NoMemory;
+        }
+        super::oom::end_a_process(insist)
     }
 
     fn restarted(&self, restarts: u32) {

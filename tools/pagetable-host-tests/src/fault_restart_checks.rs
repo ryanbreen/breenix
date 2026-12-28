@@ -25,7 +25,7 @@
 use crate::address_space_checks::HostCpu;
 use crate::memory::address_space_core::{
     install_absent, AddressSpaceCore, FaultEnv, FaultMode, FaultSteps, Installed, Lookup, PageInstall, Resolution,
-    FAULT_MEMORY_WAITS,
+    FAULT_ENDS, FAULT_MEMORY_WAITS,
 };
 use crate::sync::sleep_lock::{Progress, ProgressEnd};
 use std::cell::{Cell, RefCell};
@@ -166,6 +166,8 @@ struct Script<'a> {
     reclaim: Option<Arc<Progress>>,
     /// The faulting thread's pending kill, as the case sets it.
     kill: Option<&'a Cell<bool>>,
+    /// Ends a process for its memory, if there is one to end.
+    end: Option<Box<dyn Fn(bool) + 'a>>,
 }
 
 impl<'a> Script<'a> {
@@ -208,6 +210,13 @@ impl FaultEnv for Script<'_> {
 
     fn kill_pending(&self) -> bool {
         self.kill.is_some_and(Cell::get)
+    }
+
+    fn end_a_process(&self, insist: bool) -> ProgressEnd {
+        self.end.as_ref().map_or(ProgressEnd::NoMemory, |end| {
+            end(insist);
+            ProgressEnd::Woken
+        })
     }
 }
 
@@ -474,6 +483,59 @@ fn an_allocation_reclaim_cannot_satisfy_fails_after_bounded_waits() {
     assert_eq!((env.parks.get(), lookups.get()), (0, 1));
 }
 
+/// Issue #1632: the fault that finds no memory gets what the process that is
+/// ended gives up, whether swap was there to wait for or not.
+#[test]
+fn a_fault_that_reclaim_cannot_help_goes_on_with_an_ended_process_s_memory() {
+    for swap in [false, true] {
+        let space = space(&[(BASE, BASE + 4 * PAGE, true, 1)]);
+        let frames = Frames::default();
+        let (lookups, ended) = (Cell::new(0), Cell::new(0));
+        let reclaim = Arc::new(Progress::new());
+        let mut env = Script {
+            reclaim: swap.then(|| reclaim.clone()),
+            end: Some(Box::new(|insist| {
+                assert!(space.try_write().is_some(), "the fault waited with the mapping lock");
+                assert!(!insist);
+                ended.set(ended.get() + 1);
+                frames.free.lock().unwrap().push(100);
+            })),
+            ..Script::default()
+        };
+        for _ in 0..if swap { FAULT_MEMORY_WAITS } else { 0 } {
+            let reclaim = reclaim.clone();
+            env = env.then(At::Asleep(Box::new(move || reclaim.advance())));
+        }
+        assert_eq!(resolve(&space, &env, BASE, true, &frames, &lookups), Resolution::Resolved, "swap={swap}");
+        assert_eq!(ended.get(), 1, "swap={swap}");
+    }
+}
+
+/// The faulting process can be the one that is ended. A fault whose memory
+/// always goes to others insists, and does not ask for ever.
+#[test]
+fn a_fault_that_ends_processes_ends_itself_or_gives_up() {
+    let space = space(&[(BASE, BASE + 4 * PAGE, true, 1)]);
+    let frames = Frames::default();
+    let (kill, lookups) = (Cell::new(false), Cell::new(0));
+    let env = Script { kill: Some(&kill), end: Some(Box::new(|_| kill.set(true))), ..Script::default() };
+    assert_eq!(resolve(&space, &env, BASE, true, &frames, &lookups), Resolution::Killed);
+    assert_eq!(lookups.get(), 1);
+
+    let asked = RefCell::new(Vec::new());
+    let env = Script { end: Some(Box::new(|insist| asked.borrow_mut().push(insist))), ..Script::default() };
+    assert_eq!(resolve(&space, &env, BASE, true, &frames, &lookups), Resolution::OutOfMemory);
+    let mut expected = vec![false; FAULT_ENDS as usize];
+    expected[FAULT_ENDS as usize - 1] = true;
+    assert_eq!(*asked.borrow(), expected);
+
+    // One that may not wait asks for nothing.
+    let end = space.resolve_fault(&env, true, FaultMode::Atomic, |map| {
+        lookup(&space, map, BASE, true, &frames, &lookups)
+    });
+    assert_eq!((end, asked.borrow().len()), (Resolution::OutOfMemory, FAULT_ENDS as usize));
+}
+
 /// A file's page that is not in memory, as the kernel's fault finds it: the
 /// lookup takes the page table's frame and leaves the read, and the read takes
 /// a frame of its own once no lock is held.
@@ -705,6 +767,9 @@ impl FaultEnv for Parking {
     fn restarted(&self, _restarts: u32) {}
     fn kill_pending(&self) -> bool {
         false
+    }
+    fn end_a_process(&self, _insist: bool) -> ProgressEnd {
+        ProgressEnd::NoMemory
     }
 }
 

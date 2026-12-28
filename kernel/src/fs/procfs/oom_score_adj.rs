@@ -1,8 +1,7 @@
 //! /proc/PID/oom_score_adj (proc_pid_oom_score_adj(5)): a value from -1000
-//! to 1000 that the out-of-memory killer adds to a process's badness.
-//! Breenix has no out-of-memory killer, so the value is stored and
-//! reported. These are its parsing and permission rules, apart from kernel
-//! state so host tests can check them.
+//! to 1000 that is added to a process's points when memory runs out
+//! (`memory::oom_score`). These are its parsing and permission rules, apart
+//! from kernel state so host tests can check them.
 //!
 //! As observed on Linux: a privileged write sets the value and also the
 //! lowest value an unprivileged write may set afterwards, and fork(2)

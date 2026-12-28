@@ -1,9 +1,10 @@
-//! Swap cases for the users suite (kernel wave 2, K41; docs/devices/swap.md).
+//! Swap and out-of-memory cases for the users suite (kernel wave 2, K41;
+//! docs/devices/swap.md).
 //!
 //! Sources: swapon(2), madvise(2), mlock(2), mprotect(2), proc_swaps(5), proc_meminfo(5),
-//! proc_vmstat(5), and sysinfo(2). The `SWAP_FLAG_*` values are interface facts
-//! from the published ABI header sys/swap.h; the call numbers are the rust-lang
-//! libc crate's.
+//! proc_vmstat(5), proc_pid_oom_score(5), syslog(2), and sysinfo(2). The
+//! `SWAP_FLAG_*` values are interface facts from the published ABI header
+//! sys/swap.h; the call numbers are the rust-lang libc crate's.
 //!
 //! Each area is a loop device on a file the case made, so no disk of the
 //! machine is touched. An area is turned off when its case ends, passing or
@@ -20,7 +21,7 @@ use super::{
 use breenix_suite::suite::{case_ms_left, CaseResult};
 use libbreenix::io;
 use libbreenix::process::{self, ForkResult};
-use libbreenix::syscall::nr::{MADVISE, MMAP, MUNMAP, SWAPOFF, SWAPON};
+use libbreenix::syscall::nr::{MADVISE, MMAP, MUNMAP, SWAPOFF, SWAPON, SYSLOG};
 use std::cell::Cell;
 use std::fs::{File, OpenOptions};
 use std::io::Read;
@@ -718,5 +719,108 @@ pub(super) fn under_pressure() -> CaseResult {
     pages.page_out()?;
     area.turn_off()?;
     pages.check(0..PAGES, 3, "after swapoff")?;
+    Ok(())
+}
+
+/// Fill memory with locked pages, down to the last few. Large steps first.
+fn lock_what_there_is() {
+    for bytes in [64 << 20, 4 << 20, 64 << 10] {
+        while map(bytes, MAP_PRIVATE).is_ok_and(|at| sc(MLOCK, &[at, bytes as u64]) == 0) {}
+    }
+}
+
+/// Write to one page after another, without end.
+fn take_pages() -> ! {
+    loop {
+        if let Ok(at) = map(64 << 20, MAP_PRIVATE) {
+            touch(at, 64 << 20);
+        }
+    }
+}
+
+fn touch(at: u64, bytes: usize) {
+    for page in (0..bytes).step_by(PAGE) {
+        // SAFETY: the pages are the caller's own mapping.
+        unsafe { ((at + page as u64) as *mut u64).write_volatile(1) };
+    }
+}
+
+/// Grow the stack by `left` times about a page.
+#[inline(never)]
+fn deepen(left: usize) -> u8 {
+    let frame = std::hint::black_box([left as u8; PAGE]);
+    if left == 0 { frame[0] } else { deepen(left - 1) ^ frame[left % PAGE] }
+}
+
+pub(super) fn out_of_memory() -> CaseResult {
+    const COPIED: usize = 16 << 20;
+    const STOP: usize = 0;
+    const COUNT: usize = 1;
+    const READ_ALL: u64 = 3;
+    let score = || -> Result<u64, String> {
+        let line = text("oom_score", std::fs::read_to_string("/proc/self/oom_score"))?;
+        line.trim_end_matches('\n').parse().map_err(|_| format!("oom_score reads {line:?}"))
+    };
+    let counter = Shared::new()?;
+    let parent = std::process::id();
+    let bystander = match process::fork()? {
+        ForkResult::Child => {
+            while std::os::unix::process::parent_id() == parent && counter.word(STOP).load(Ordering::Acquire) == 0 {
+                counter.word(COUNT).fetch_add(1, Ordering::AcqRel);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            process::exit(7)
+        }
+        ForkResult::Parent(id) => id.raw() as i32,
+    };
+    // Pages that a child gets a copy of when it writes to them.
+    let copied = map(COPIED, MAP_PRIVATE)?;
+    touch(copied, COPIED);
+    let before = figure("/proc/vmstat", "oom_kill")?;
+    // What each child does once memory is full.
+    let last: [(&str, &dyn Fn()); 3] = [
+        ("writes to new pages", &|| ()),
+        ("writes to pages it shares", &|| touch(copied, COPIED)),
+        ("grows its stack", &|| {
+            std::hint::black_box(deepen(1500));
+        }),
+    ];
+    for (what, act) in last {
+        let child = match process::fork()? {
+            ForkResult::Child => {
+                // The number by proc_pid_oom_score(5): 666 for a process of no
+                // size, and 2/3 of each thousandth that is added.
+                let steps = [("0", 666..=1000), ("300", 866..=1200), ("-1000", 0..=0), ("0", 666..=1000)];
+                let right = steps.into_iter().all(|(adj, range)| {
+                    std::fs::write("/proc/self/oom_score_adj", adj).is_ok() && score().is_ok_and(|score| range.contains(&score))
+                });
+                if !right {
+                    process::exit(3)
+                }
+                lock_what_there_is();
+                act();
+                take_pages()
+            }
+            ForkResult::Parent(id) => id.raw() as i32,
+        };
+        let status = wait(child)?;
+        want(status & 0x7f == SIGKILL as i32, format!("a child that {what}: {}", status_text(status)))?;
+        let mut log = vec![0; 1 << 20];
+        let length = sc(SYSLOG, &[READ_ALL, log.as_mut_ptr() as u64, log.len() as u64]);
+        ok("syslog", length)?;
+        let log = String::from_utf8_lossy(&log[..length as usize]);
+        want(log.contains(&format!("Out of memory: Killed process {child} (")), format!("the kernel log does not name the child that {what}"))?;
+        let count = counter.word(COUNT).load(Ordering::Acquire);
+        while counter.word(COUNT).load(Ordering::Acquire) == count {
+            want(case_ms_left() > 1000, "another process does not go on")?;
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    sc(MUNMAP, &[copied, COPIED as u64]);
+    counter.word(STOP).store(1, Ordering::Release);
+    let status = wait(bystander)?;
+    want(status == 7 << 8, format!("another process: {}", status_text(status)))?;
+    let after = figure("/proc/vmstat", "oom_kill")?;
+    want(after - before == 3, format!("oom_kill went from {before} to {after}"))?;
     Ok(())
 }

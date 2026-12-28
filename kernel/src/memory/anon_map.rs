@@ -403,8 +403,8 @@ pub(crate) enum PrepareWriteError {
     Retry,
 }
 
-/// No frame for the page: counted in `/proc/breenix/kmem`, and SIGKILL for
-/// the faulting process until E3 (E1 plan, 7.4).
+/// No frame for the page: counted in `/proc/breenix/kmem`. The fault waits for
+/// memory (`FaultWaits::for_memory`).
 pub(super) fn out_of_memory() -> FaultOutcome {
     super::kmem::note_fault_out_of_memory();
     FaultOutcome::OutOfMemory

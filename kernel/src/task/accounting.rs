@@ -188,6 +188,7 @@ pub struct Vm {
     pub writing: u64,
     pub swapped_in: u64,
     pub swapped_out: u64,
+    pub oom_kills: u64,
     pub shmem: u64,
     pub anon: u64,
     pub mapped: u64,
@@ -211,8 +212,8 @@ impl Vm {
         )?;
         writeln!(
             out,
-            "nr_free_pages {}\nnr_dirty {}\nnr_writeback {}",
-            self.free, self.dirty, self.writing
+            "nr_free_pages {}\nnr_dirty {}\nnr_writeback {}\noom_kill {}",
+            self.free, self.dirty, self.writing, self.oom_kills
         )
     }
     /// proc_meminfo(5). No slab shrinker. Breenix pages are 4 KiB.

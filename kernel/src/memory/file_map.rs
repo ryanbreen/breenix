@@ -1978,7 +1978,13 @@ fn page_daemon() {
                     crate::task::park::WaitMode::Uninterruptible,
                 );
             },
-            |zones, want| page_daemon_pass_in(zones, want).freed,
+            |zones, want| {
+                let freed = page_daemon_pass_in(zones, want).freed;
+                if freed != 0 {
+                    super::oom::note_freed();
+                }
+                freed
+            },
         );
         if ran.is_some() {
             PAGE_DAEMON_PASSES.fetch_add(1, Ordering::Relaxed);
@@ -6223,8 +6229,8 @@ pub(crate) enum FaultOutcome {
     Resolved,
     /// The access cannot complete; a user access raises this signal.
     Signal(u32),
-    /// No frame could back the page. Until E3 chooses a victim by size, the
-    /// faulting process gets SIGKILL, as before (E1 plan, 7.4).
+    /// No frame could back the page, and no process could be ended for one
+    /// (`memory::oom`): the faulting process gets SIGKILL.
     OutOfMemory,
 }
 

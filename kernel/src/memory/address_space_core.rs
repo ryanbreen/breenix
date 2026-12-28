@@ -366,7 +366,8 @@ pub enum Resolution {
     Resolved,
     /// A permanent failure with this signal.
     Signal(u32),
-    /// No frame, and reclaim cannot make progress for it (E1's rule applies).
+    /// No frame, no reclaim that makes progress for it, and no process that
+    /// could be ended for one.
     OutOfMemory,
     /// The fault would have had to wait and may not, or could not reserve
     /// the queue entry for a wait on the space or a target: a user access
@@ -392,10 +393,18 @@ pub trait FaultEnv {
     /// checks it: read after a wait that ended by a wake or an advance, which
     /// can win the park word ahead of the kill.
     fn kill_pending(&self) -> bool;
+    /// Reclaim has not helped: have a process ended for its memory, and wait
+    /// until it has given that up, or until memory came free without that. The
+    /// process can be the faulting one, which then has a kill pending. `insist`
+    /// is for a fault that has asked so often that memory which comes free
+    /// goes to others. `NoMemory` when no process could be ended.
+    fn end_a_process(&self, insist: bool) -> ProgressEnd;
 }
 
-/// How many times a fault waits for reclaim before it fails as out of memory.
+/// How many times a fault waits for reclaim before it has a process ended.
 pub const FAULT_MEMORY_WAITS: u32 = 4;
+/// How often it does that before it fails as out of memory.
+pub const FAULT_ENDS: u32 = 16;
 
 /// The waits of one resolution. Its lookups, and the work they leave
 /// (`resolve_fault_then`), share them, so `FAULT_MEMORY_WAITS` bounds the whole.
@@ -403,20 +412,31 @@ pub const FAULT_MEMORY_WAITS: u32 = 4;
 struct FaultWaits {
     restarts: u32,
     memory: u32,
+    ends: u32,
 }
 
 impl FaultWaits {
-    /// Wait for reclaim after no memory was found, with no lock held. None
-    /// when the fault is to look again, and otherwise its end.
+    /// Wait for memory after none was found, with no lock held: for reclaim,
+    /// and when that does not help, for a process to end. None when the fault
+    /// is to look again, and otherwise its end.
     fn for_memory<E: FaultEnv>(&mut self, env: &E, mode: FaultMode) -> Option<Resolution> {
-        if mode == FaultMode::Atomic || self.memory == FAULT_MEMORY_WAITS {
+        if mode == FaultMode::Atomic {
             return Some(Resolution::OutOfMemory);
         }
-        let Some((reclaim, seen)) = env.reclaim() else {
-            return Some(Resolution::OutOfMemory);
+        let reclaim = if self.memory < FAULT_MEMORY_WAITS { env.reclaim() } else { None };
+        let end = match reclaim {
+            Some((reclaim, seen)) => {
+                self.memory += 1;
+                env.park(reclaim, seen)
+            }
+            None if self.ends == FAULT_ENDS => return Some(Resolution::OutOfMemory),
+            None => {
+                self.ends += 1;
+                self.memory = 0;
+                env.end_a_process(self.ends == FAULT_ENDS)
+            }
         };
-        self.memory += 1;
-        match env.park(reclaim, seen) {
+        match end {
             ProgressEnd::NoMemory => Some(Resolution::OutOfMemory),
             end => self.ended(env, end),
         }
@@ -523,8 +543,9 @@ impl<M, T, C: LockCpu> AddressSpaceCore<M, T, C> {
     ///   space or a target, which make progress without a frame; on reclaim
     ///   it fails as out of memory. A refused park is `Busy`. A lookup that
     ///   finds no memory waits on reclaim's progress at most
-    ///   `FAULT_MEMORY_WAITS` times, and returns at once when reclaim reports
-    ///   it cannot make progress.
+    ///   `FAULT_MEMORY_WAITS` times, and not at all when reclaim reports it
+    ///   cannot make progress. Then it has a process ended for its memory
+    ///   (`FaultEnv::end_a_process`) and starts again.
     pub fn resolve_fault<E: FaultEnv, W: AsRef<Progress>>(
         &self,
         env: &E,
