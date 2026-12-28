@@ -603,6 +603,18 @@ pub mod syscall {
             socket.common.notify_writable();
             assert_eq!(asleep(&waits), [false; 4]);
         }
+        /// A change after which the rest would hear of nothing more wakes each.
+        #[test]
+        fn a_change_for_every_wait_leaves_no_exclusive_one_asleep() {
+            use events::{POLLIN, POLLOUT};
+            let (socket, waits) = exclusive_waits([POLLOUT, POLLOUT, POLLOUT, POLLIN, POLLIN]);
+            socket.common.notify();
+            assert_eq!(asleep(&waits), [false, true, true, false, true]);
+            assert!(socket.common.has_exclusive_waits());
+            socket.common.notify_every_wait();
+            assert_eq!(asleep(&waits), [false; 5]);
+            assert!(!socket.common.has_exclusive_waits());
+        }
     }
     pub fn check_signals_for_wait() -> Option<i32> {
         None
@@ -963,6 +975,9 @@ pub mod task {
             }
             pub fn contains_waiter(&self, tid: u64) -> bool {
                 self.waiters.lock().contains(&tid)
+            }
+            pub fn has_waiters(&self) -> bool {
+                !self.waiters.lock().is_empty()
             }
             pub fn begin_wait_if(
                 &self,
@@ -1632,6 +1647,9 @@ pub mod socket {
             }
             pub fn expect_changes(self: &alloc::sync::Arc<Self>) -> Result<(), i32> {
                 Ok(())
+            }
+            pub fn edges(&self) -> (u64, u64) {
+                self.common.edges()
             }
         }
         use crate::task::waitqueue::WaitQueue;

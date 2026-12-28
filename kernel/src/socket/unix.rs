@@ -181,11 +181,24 @@ impl UnixSock {
         state.writers.push(Arc::downgrade(sk));
         Ok(())
     }
+    /// Tell the sockets that asked (`register_writer`) of a change, once.
+    ///
+    /// A datagram socket asks for all the waits on it, and its exclusive waits but
+    /// one sleep on. For them it goes on asking, and before the wake, so that a
+    /// change after this one finds it here or comes before the wake.
     fn notify_writers(&self) {
         let writers = core::mem::take(&mut self.inner.lock().writers);
         for weak in writers {
             if let Some(writer) = weak.upgrade() {
-                writer.common.notify();
+                let asks_on = self.kind == DGRAM
+                    && writer.common.has_exclusive_waits()
+                    && Self::of(&writer).peer().is_some_and(|peer| core::ptr::eq(Self::of(&peer), self));
+                if asks_on && Self::register_writer(&mut self.inner.lock(), &writer).is_err() {
+                    // Each asks again, or looks again without a wake.
+                    writer.common.notify_every_wait();
+                } else {
+                    writer.common.notify();
+                }
             }
         }
     }
@@ -512,7 +525,8 @@ impl ProtoOps for UnixSock {
             s.peer_write_closed = false;
             drop(s);
             drop(_connections);
-            sk.common.notify();
+            // The waits asked the former peer. Each has to ask the new one.
+            sk.common.notify_every_wait();
             return Ok(());
         }
         let server = Socket::new(1, self.kind, 0, SocketProto::Unix(Self::new(self.kind)))?;
@@ -906,6 +920,18 @@ impl ProtoOps for UnixSock {
         }
         events
     }
+    /// A datagram socket's peer that is not connected back tells of its end only
+    /// those who asked, and a socket that no wait slept on has not. The top bit of
+    /// the counts is that end: they differ before it and after it, told or not.
+    fn edges(&self, sk: &Socket) -> (u64, u64) {
+        let ended = self.kind == DGRAM && {
+            let s = self.inner.lock();
+            s.connected && s.peer.as_ref().is_none_or(|peer| peer.strong_count() == 0)
+        };
+        let (rx, tx) = sk.common.edges();
+        let end = u64::from(ended) << 63;
+        (rx | end, tx | end)
+    }
     fn notifies(&self) -> bool {
         true
     }
@@ -979,7 +1005,7 @@ impl ProtoOps for UnixSock {
         }
         for weak in &old.writers {
             if let Some(writer) = weak.upgrade() {
-                writer.common.notify();
+                writer.common.notify_every_wait();
             }
         }
         drop(old);

@@ -194,6 +194,9 @@ pub mod task {
             }
             pub fn notify_all(&self) {}
             pub fn notify_one(&self) {}
+            pub fn has_waiters(&self) -> bool {
+                false
+            }
         }
     }
 

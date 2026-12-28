@@ -928,3 +928,87 @@ fn a_wait_on_a_datagram_socket_learns_of_its_one_way_peer() {
     // With no peer there is nothing to be told of.
     assert!(!told(&a, &mut || ()));
 }
+
+/// A datagram socket with an abstract name.
+fn named(name: &[u8]) -> (std::sync::Arc<Socket>, SockAddr) {
+    let (socket, name) = (sk(2), SockAddr::Unix(UnixName::Abstract(name.to_vec())));
+    socket.ops().bind(&socket, &name).unwrap();
+    (socket, name)
+}
+
+/// The end of a one-way peer that no wait asked is news to edge-triggered epoll,
+/// which compares counts: also after a connection to another, whose end is news too.
+#[test]
+fn the_untold_end_of_a_one_way_peer_changes_the_edges() {
+    let a = sk(2);
+    let mut seen = Vec::new();
+    for name in [&b"edge-first"[..], b"edge-second"] {
+        let (b, name) = named(name);
+        a.ops().connect(&a, &name, true).unwrap();
+        assert_eq!(a.ops().poll(&a) & 12, 4);
+        let connected = a.ops().edges(&a);
+        assert_eq!(a.ops().edges(&a), connected);
+        drop(b);
+        assert_eq!(a.ops().poll(&a) & 12, 12);
+        let ended = a.ops().edges(&a);
+        assert_eq!(a.ops().edges(&a), ended);
+        seen.extend([connected, ended]);
+    }
+    for (i, one) in seen.iter().enumerate() {
+        assert!(seen[..i].iter().all(|other| other.0 != one.0 && other.1 != one.1), "{seen:?}");
+    }
+}
+
+/// A one-way peer's change wakes one exclusive wait. The socket stays registered for
+/// those that sleep on, and what ends the registration wakes them all: the peer's
+/// end, a connection to another peer, and no memory to stay registered.
+#[test]
+fn exclusive_waits_left_asleep_hear_of_the_next_change() {
+    use std::sync::atomic::Ordering;
+    let asleep = |sk: &std::sync::Arc<Socket>| sk.common.exclusive.load(Ordering::Acquire);
+    let (c, elsewhere) = named(b"exclusive-elsewhere");
+    for ends in 0..3 {
+        let (b, name) = named(b"exclusive-one-way");
+        let a = sk(2);
+        a.ops().connect(&a, &name, true).unwrap();
+        while send(&a, &[7; 1024]).is_ok() {}
+        a.common.exclusive.store(5, Ordering::Release);
+        assert_eq!(a.ops().expect_changes(&a), Ok(()));
+        receive(&b, 1024, 0).unwrap();
+        assert_eq!(asleep(&a), 4);
+        receive(&b, 1024, 0).unwrap();
+        assert_eq!(asleep(&a), 3);
+        match ends {
+            0 => drop(b),
+            1 => a.ops().connect(&a, &elsewhere, true).unwrap(),
+            _ => {
+                // Only a connected socket can be shut down.
+                b.ops().connect(&b, &elsewhere, true).unwrap();
+                let (result, failed) = crate::fail_alloc::fail_nth(0, || b.ops().shutdown(&b, 0));
+                assert_eq!((result, failed), (Ok(()), true));
+            }
+        }
+        assert_eq!(asleep(&a), 0, "{ends}");
+    }
+    drop(c);
+}
+
+/// Once no exclusive wait sleeps, the registration ends with the next change.
+#[test]
+fn a_one_way_peer_forgets_a_socket_that_nothing_waits_on() {
+    use std::sync::atomic::Ordering;
+    let (b, name) = named(b"exclusive-none-left");
+    let a = sk(2);
+    a.ops().connect(&a, &name, true).unwrap();
+    (0..4).for_each(|_| assert_eq!(send(&a, b"x"), Ok(1)));
+    a.common.exclusive.store(1, Ordering::Release);
+    assert_eq!(a.ops().expect_changes(&a), Ok(()));
+    let told: Vec<bool> = (0..4)
+        .map(|_| {
+            let before = a.common.seq.load(Ordering::Acquire);
+            receive(&b, 1, 0).unwrap();
+            a.common.seq.load(Ordering::Acquire) != before
+        })
+        .collect();
+    assert_eq!(told, [true, true, false, false]);
+}

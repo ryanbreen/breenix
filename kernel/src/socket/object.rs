@@ -176,6 +176,11 @@ impl Socket {
         self.ops().expect_changes(self)
     }
 
+    /// The change counts that edge-triggered epoll compares.
+    pub(crate) fn edges(&self) -> (u64, u64) {
+        self.ops().edges(self)
+    }
+
     /// The protocol's readiness, with POLLIN while a receive left stream
     /// bytes in the stash, and POLLERR while an error is pending.
     pub fn poll(&self) -> u16 {
@@ -390,6 +395,12 @@ pub trait ProtoOps: Send + Sync {
     fn peer_name(&self, sk: &Socket) -> Result<SockAddr, i32>;
     /// POLLIN, POLLOUT, POLLERR, POLLHUP and POLLRDHUP bits.
     fn poll(&self, sk: &Socket) -> u16;
+    /// Change counts that differ from earlier ones once `poll` can say something
+    /// new (`SocketCommon::edges`). A protocol overrides this for a change that no
+    /// `notify` comes with.
+    fn edges(&self, sk: &Socket) -> (u64, u64) {
+        sk.common.edges()
+    }
     fn is_listening(&self, _sk: &Socket) -> bool {
         false
     }
@@ -757,6 +768,20 @@ impl SocketCommon {
             for &side in sides {
                 self.exclusive[side as usize].notify_one();
             }
+        }
+    }
+
+    /// Whether a wait that a change wakes one of sleeps here.
+    pub(crate) fn has_exclusive_waits(&self) -> bool {
+        self.has_exclusive.load(Ordering::Acquire) && self.exclusive.iter().any(WaitQueue::has_waiters)
+    }
+
+    /// `notify`, and each exclusive wait wakes, not one: for a change after which
+    /// the ones left asleep would hear of nothing more.
+    pub(crate) fn notify_every_wait(&self) {
+        self.notify();
+        if self.has_exclusive.load(Ordering::Acquire) {
+            self.exclusive.iter().for_each(WaitQueue::notify_all);
         }
     }
 

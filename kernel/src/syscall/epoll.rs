@@ -149,7 +149,7 @@ fn change_counts(file: &FileDescriptor, walk: Walk) -> Option<(u64, u64)> {
         | FdKind::FifoRead(_, pipe, _)
         | FdKind::FifoWrite(_, pipe, _)
         | FdKind::FifoReadWrite(_, pipe, _) => Some(pipe.lock().edges()),
-        FdKind::Socket(socket) => Some(socket.common.edges()),
+        FdKind::Socket(socket) => Some(socket.edges()),
         FdKind::Ipc(object) => object.changes(),
         FdKind::ProcfsFile(_) => Some((0, 0)),
         FdKind::Epoll(inner) => inner.changes_during(walk.below()?).map(|changes| (changes, 0)),

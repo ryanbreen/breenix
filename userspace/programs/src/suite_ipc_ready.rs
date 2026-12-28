@@ -39,6 +39,7 @@ const OUT: i16 = 4;
 const RDHUP: i16 = 0x2000;
 const EXCLUSIVE: u32 = 1 << 28;
 const ONESHOT: u32 = 1 << 30;
+const EDGE: u32 = 1 << 31;
 
 const RDONLY: i32 = 0;
 const WRONLY: i32 = 1;
@@ -306,7 +307,7 @@ impl Style {
     fn exclusive(self) -> bool { matches!(self, Style::Epoll(events) if events & EXCLUSIVE != 0) }
     fn text(self) -> String {
         let events = |events: u32| {
-            let names = [(E_IN, "IN"), (E_OUT, "OUT"), (PRI as u32, "PRI"), (RDHUP as u32, "RDHUP"), (EXCLUSIVE, "EXCLUSIVE")];
+            let names = [(E_IN, "IN"), (E_OUT, "OUT"), (PRI as u32, "PRI"), (RDHUP as u32, "RDHUP"), (EXCLUSIVE, "EXCLUSIVE"), (EDGE, "ET")];
             let names: Vec<&str> = names.iter().filter(|(bit, _)| events & bit != 0).map(|&(_, name)| name).collect();
             if names.is_empty() { "0".to_string() } else { names.join("|") }
         };
@@ -1421,8 +1422,9 @@ impl Drop for Console {
     }
 }
 
-/// /dev/tty0, which is the terminal in front, or the free terminal by its own name.
-struct Screen<'a> { console: &'a Console, fd: End, terminal: Fd }
+/// /dev/tty0, which is the terminal in front, or the free terminal by its own name, and
+/// the modes that one had.
+struct Screen<'a> { console: &'a Console, fd: End, terminal: Fd, modes: [u8; 64] }
 
 impl<'a> Screen<'a> {
     fn new(console: &'a Console, r: &mut Rng) -> Result<Box<dyn Files + 'a>, CaseError> {
@@ -1430,8 +1432,39 @@ impl<'a> Screen<'a> {
         let terminal = Fd::new("open of a free terminal", open(&path, RDWR | NOCTTY | NONBLOCK))?;
         let fd = open(if r.one_in(3) { &path } else { "/dev/tty0" }, RDWR | NOCTTY | NONBLOCK);
         let fd = Fd::new("open of the terminal", fd)?;
+        let mut modes = [0u8; 64];
+        zero("TCGETS", ioctl(terminal.0, TCGETS, modes.as_mut_ptr() as u64))?;
         ioctl(terminal.0, TCFLSH, 0);
-        Ok(Box::new(Screen { console, fd: End { watched: true, ..End::new(fd) }, terminal }))
+        Ok(Box::new(Screen { console, fd: End { watched: true, ..End::new(fd) }, terminal, modes }))
+    }
+
+    /// A round that ends with the output stopped leaves the terminal as it was: a write to
+    /// it by the next process, a login among them, would wait until someone resumes it.
+    fn gives_back(console: &'a Console, r: &mut Rng) -> CaseResult {
+        let terminal = Fd::new("open of a free terminal", open(&format!("/dev/tty{}", console.free), RDWR | NOCTTY))?;
+        let round = Screen::new(console, r)?;
+        let stopped = ioctl(terminal.0, TCXONC, 0);
+        drop(round);
+        zero("TCXONC 0", stopped)?;
+        let fd = terminal.0 as u64;
+        let (writer, _) = helper(&[terminal.0], |_| { sc(sys::WRITE, &[fd, b"\r".as_ptr() as u64, 1]); })?;
+        let end = mono() + RETURN_MS * MS;
+        loop {
+            const WNOHANG: u64 = 1;
+            if sc(sys::WAIT4, &[writer as u64, 0, WNOHANG, 0]) == i64::from(writer) { return Ok(()); }
+            if mono() > end { break; }
+            pause_us(200);
+        }
+        ioctl(terminal.0, TCXONC, 1);
+        reap(writer);
+        err("a write to a terminal that a round had stopped did not return")
+    }
+}
+
+impl Drop for Screen<'_> {
+    fn drop(&mut self) {
+        ioctl(self.terminal.0, TCXONC, 1);
+        ioctl(self.terminal.0, TCSETSF, self.modes.as_ptr() as u64);
     }
 }
 
@@ -1613,6 +1646,45 @@ impl Found {
     }
 }
 
+/// Two ends of a peer that is not connected back, which tells only those who asked it.
+fn one_way_ends(sleepers: &Sleepers) -> CaseResult {
+    let connected = || -> Result<(Fd, Fd), CaseError> {
+        let (from, to, name) = (socket(AF_UNIX, SOCK_DGRAM, 0)?, socket(AF_UNIX, SOCK_DGRAM, 0)?, unix_name());
+        zero("bind", bind(to.0, &name))?;
+        zero("connect", connect(from.0, &name))?;
+        Ok((from, to))
+    };
+    let watch = |i: usize, fd: i32, how: u32| {
+        Watch::new(sleepers.0[i].clone(), Style::Epoll(E_OUT | how), fd)?.ok_or_else(|| CaseError::Fail("epoll_ctl refused a socket".into()))
+    };
+    let sleep = |watch: &mut Watch| {
+        watch.sleeper.give(watch.wait);
+        watch.asleep = true;
+    };
+    let returns = |watch: &mut Watch, what: &str| {
+        if !watch.sleeper.comes_back(RETURN_MS) { return err(format!("{} sleeps on after {what}", watch.wait.style.text())); }
+        watch.asleep = false;
+        Ok(())
+    };
+    // It ends before any wait has slept, so it knows of none.
+    let (from, to) = connected()?;
+    let mut edge = watch(0, from.0, EDGE)?;
+    if (edge.wait.call(false), edge.wait.call(false)) != (1, 0) { return err("EPOLLET did not report a socket with room once"); }
+    drop(to);
+    sleep(&mut edge);
+    returns(&mut edge, "the end of a one-way peer")?;
+    // The room that it makes wakes one of two, and its end the other.
+    let (from, to) = connected()?;
+    all(|| send(from.0, 1000, 0, None));
+    let mut two = [watch(1, from.0, EXCLUSIVE)?, watch(2, from.0, EXCLUSIVE)?];
+    two.iter_mut().for_each(sleep);
+    pause_us(5000);
+    receive(to.0, 65536, 0);
+    pause_us(5000);
+    drop(to);
+    two.iter_mut().try_for_each(|watch| returns(watch, "room at a one-way peer, and its end"))
+}
+
 /// The last steps in words.
 fn told(steps: &VecDeque<String>) -> String { steps.iter().map(String::as_str).collect::<Vec<_>>().join("; ") }
 
@@ -1629,6 +1701,8 @@ pub fn ready_means_woken() -> CaseResult {
     if let Err(why) = &console { case_diagnostic(&format!("console terminals left alone: {why}")); }
     let mut found = Found::default();
     let mut r = Rng(seed.max(1));
+    one_way_ends(&sleepers)?;
+    if let Ok(console) = &console { Screen::gives_back(console, &mut r)?; }
     let mut sums = std::collections::BTreeMap::new();
     let from = clock_ns(CLOCK_MONOTONIC);
     let only = std::env::var("IPC_KIND").ok();
