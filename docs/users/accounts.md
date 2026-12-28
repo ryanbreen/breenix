@@ -87,8 +87,7 @@ cost. Verification uses the rounds recorded in each hash, so existing
 passwords keep working. The set-ID commands determine authority from the real UID.
 They check the database again under the lock after interactive input.
 The standalone programs carry the modes in [the design](design.md).
-The multi-call binary has no privilege. The ordinary sg executable passes
-its command to the installed newgrp, which checks membership or a group
+The sg executable passes its command to the installed newgrp, which checks membership or a group
 password and verifies the real, effective, and saved IDs before exec.
 
 The profile, password, group, editor, and adduser commands take the shared

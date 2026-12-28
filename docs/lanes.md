@@ -11,10 +11,9 @@ scripts/lanes.py status
 ```
 
 `run` locks the first free lane, moves it with `git switch`, syncs the pinned Rust library, and
-runs the command there with `CARGO_BUILD_JOBS` set to the core count divided by the
-number of busy lanes, itself included, but at least 4 and at most 12. When the six are taken, it tries
-again five seconds later. The lock ends when the command does, even if `run` itself was killed.
-If it was killed while it prepared the lane, the lock ends when that step does.
+runs the command there. When the six are taken, it tries again five seconds later. The lock ends
+when the command does, even if `run` itself was killed. If it was killed while it prepared the
+lane, the lock ends when that step does.
 
 A VM upgrade or an R240 flash is one lane command that compiles and then builds the image, because a
 second command can get another lane that has to compile everything again.

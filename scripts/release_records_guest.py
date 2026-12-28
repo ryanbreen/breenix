@@ -44,20 +44,20 @@ def guest(summary):
     if (summary["kind"] != "summary" or summary["unknown"] or tree["dirty"] is not False
             or not re.fullmatch(COMMIT, tree["commit"]) or "error" in summary or "reportError" in summary):
         raise ValueError("expected a clean btest summary with known packages")
-    links = bool(summary.get("links"))
-    binaries = set()
+    installed = bool(summary.get("installed"))
+    binaries = {}
     suites = {}
     for suite in summary["suites"]:
         command = suite["pkg"]
         if (not re.fullmatch(r"[a-z0-9]+(?:[-_][a-z0-9]+)*", command) or command in suites
                 or "status" in suite or "error" in suite or "recordError" in suite
-                or ("binary" in suite) != links or ("build" in suite) == links
-                or not links and suite["build"]["status"] != "ok" or not suite["cases"]):
+                or ("binary" in suite) != installed or ("build" in suite) == installed
+                or not installed and suite["build"]["status"] != "ok" or not suite["cases"]):
             raise ValueError("expected one fresh build, or installed binary, and case record per command")
-        if links:
+        if installed:
             if not re.fullmatch(r"[0-9a-f]{64}", suite["binary"]["sha256"]):
                 raise ValueError("invalid binary digest")
-            binaries.add(suite["binary"]["sha256"])
+            binaries[command] = suite["binary"]["sha256"]
         cases = {}
         for row in suite["cases"]:
             case = row["id"]
@@ -71,33 +71,31 @@ def guest(summary):
         suites[command] = cases
     if not suites or sorted(suites) != sorted(summary["selection"]):
         raise ValueError("guest suites disagree with selection")
-    binary = None
-    if links:
-        binary, = binaries
-    return tree["commit"], suites, binary
+    return tree["commit"], suites, binaries
 
 
-def check_binary(binary, arch, checkout):
-    """The stamp names the synced sources, not the installed file that a links run measured.
+def check_binaries(binaries, arch, checkout):
+    """The stamp names the synced sources, not the installed files that a run with --installed measured.
     checkout is the Breenix checkout that built the guest's programs."""
     subprocess.run([sys.executable, checkout / "scripts/userspace-manifest.py", "check", "--arch", arch],
                    check=True, cwd=checkout, stdout=sys.stderr)
     built = checkout / "userspace/programs" / ("aarch64" if arch == "aarch64" else "") / ".userspace-manifest.json"
-    if json.loads(built.read_text())["elfs"]["bu.elf"] != binary:
-        raise ValueError("the binary this run measured is not the bu built from its commit")
+    elfs = json.loads(built.read_text())["elfs"]
+    if other := sorted(name for name, digest in binaries.items() if elfs[f"{name}.elf"] != digest):
+        raise ValueError(f"this run measured other files than those built from its commit: {', '.join(other)}")
 
 
-def save_guest(commit, suites, arch, binary, checkout):
+def save_guest(commit, suites, arch, binaries, checkout):
     """Cache a guest run's option records. checkout is the Breenix checkout that built the
     guest, at the run's commit; the suite declarations come from it, and the option map
     from this checkout's breplay."""
-    # A links run is checked against the whole guest build, so no source may differ.
-    inputs = [] if binary else ["--", "userspace/commands"]
+    # A run of the installed files is checked against the whole guest build, so no source may differ.
+    inputs = [] if binaries else ["--", "userspace/commands"]
     if (subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=checkout, text=True).strip() != commit
             or subprocess.check_output(["git", "status", "--porcelain", *inputs], cwd=checkout)):
         raise ValueError("guest commit differs from checkout")
-    if binary:
-        check_binary(binary, arch, checkout)
+    if binaries:
+        check_binaries(binaries, arch, checkout)
     suites = {command: cases for command, cases in suites.items() if command in release_records.OPTIONS}
     if not suites:
         return
@@ -106,7 +104,6 @@ def save_guest(commit, suites, arch, binary, checkout):
                                cwd=release_records.ROOT):
         raise ValueError("breplay differs from its commit here, so its option map would too")
     runner = release_records.build_matcher()
-    form = {"form": "bu", "binary": binary} if binary else {"form": "individual"}
     for command, cases in suites.items():
         # breplay's own inventory lacks Breenix's commands; it reads the overlay's rows first.
         suite, = (path for root in ("userland", "userspace/commands")
@@ -116,7 +113,7 @@ def save_guest(commit, suites, arch, binary, checkout):
         options = coverage(command, cases, json.loads(output))
         rows = [dict(id=case, status=status, detail=None) for case, (status, _) in cases.items()]
         passed = sum(row["status"] == "pass" for row in rows)
-        save(dict(host="breenix", arch=arch, **form, program=command, cases=rows, options=options,
+        save(dict(host="breenix", arch=arch, form="individual", program=command, cases=rows, options=options,
                   passed=passed, failed=len(rows) - passed, unsupported=0), commit)
 
 
@@ -126,21 +123,18 @@ def main():
                         help="convert a saved guest summary to a case table on stdout")
     parser.add_argument("--commit", help="full Breenix commit of the guest")
     parser.add_argument("--arch", choices=("aarch64", "x86_64"), help="also cache guest option records")
-    parser.add_argument("--form", choices=("bu", "individual"), default="individual")
     parser.add_argument("--breenix", type=Path, metavar="DIR",
                         help="with --arch, the Breenix checkout at the guest's commit, which built it")
     args = parser.parse_args()
-    commit, suites, binary = guest(json.loads(args.btest.read_text()))
+    commit, suites, binaries = guest(json.loads(args.btest.read_text()))
     if args.commit and args.commit != commit:
         parser.error("guest commit mismatch")
-    if args.arch and (args.form == "bu") != bool(binary):
-        parser.error("a run through links has the bu form, and a built suite the individual form")
-    if binary and not args.arch:
-        parser.error("a run through links needs --arch, to check its binary against that build")
+    if binaries and not args.arch:
+        parser.error("a run of the installed programs needs --arch, to check them against that build")
     if args.arch and not args.breenix:
         parser.error("--arch needs --breenix DIR, the Breenix checkout at the guest's commit")
     if args.arch:
-        save_guest(commit, suites, args.arch, binary, args.breenix.resolve())
+        save_guest(commit, suites, args.arch, binaries, args.breenix.resolve())
     print(*CASE_FIELDS, sep="\t")
     for command, cases in suites.items():
         for case, (status, _) in cases.items():

@@ -10,7 +10,6 @@ dir usr/lib/sysctl.d 0755 0 0
 dir usr/include 0755 0 0
 dir usr/libexec 0755 0 0
 dir usr/libexec/breenix 0755 0 0
-dir usr/libexec/breenix/bu 0755 0 0
 dir usr/libexec/breenix/test 0755 0 0
 dir usr/libexec/breenix/deep 0755 0 0
 dir usr/share 0755 0 0
@@ -169,7 +168,6 @@ bin true bin 0755 0
 bin false bin 0755 0
 bin basename bin 0755 0
 bin bracket usr/libexec/breenix 0755 0
-bin bu usr/libexec/breenix/bu 0755 0
 bin dirname bin 0755 0
 bin dmesg bin 0755 0
 bin echo bin 0755 0

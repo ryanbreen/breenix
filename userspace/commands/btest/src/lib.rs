@@ -5,10 +5,10 @@ mod console;
 mod display;
 mod fixture;
 mod install;
+mod installed;
 mod ipc;
 mod keyboard;
 mod kmsg;
-mod links;
 mod selection;
 mod vt;
 
@@ -89,8 +89,8 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
             let json = args.last().is_some_and(|arg| arg == "--json");
             let args = &args[..args.len() - usize::from(json)];
             match args {
-                [flag, dir, args @ ..] if flag == "--links" => report(args, Some(dir), json),
-                _ => report(args, None, json),
+                [flag, args @ ..] if flag == "--installed" => report(args, true, json),
+                _ => report(args, false, json),
             }
         }
         [action, stage, id, options @ ..]
@@ -128,7 +128,7 @@ fn run_lock() -> Result<File, String> {
     Ok(file)
 }
 
-fn report(packages: &[String], links: Option<&String>, json: bool) -> ExitCode {
+fn report(packages: &[String], installed: bool, json: bool) -> ExitCode {
     let started = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("clock before epoch");
@@ -145,14 +145,14 @@ fn report(packages: &[String], links: Option<&String>, json: bool) -> ExitCode {
         ("startedAtUnixMs".into(), Json::number(started.as_millis())),
         ("path".into(), path.to_string_lossy().into_owned().into()),
     ]);
-    if let Some(dir) = links {
-        fields.insert("links".into(), dir.clone().into());
+    if installed {
+        fields.insert("installed".into(), Json::Bool(true));
     }
     let lock = run_lock();
     let mut code = match lock
         .as_ref()
         .map_err(Clone::clone)
-        .and_then(|_| run(packages, links, &id, json))
+        .and_then(|_| run(packages, installed, &id, json))
     {
         Ok(run) => {
             fields.insert(
@@ -347,9 +347,9 @@ fn select(packages: &[String], snapshot: Option<&String>) -> Result<Selection, S
     })
 }
 
-fn run(packages: &[String], links: Option<&String>, id: &str, json: bool) -> Result<Run, String> {
-    if links.is_some() && packages.iter().any(|name| !package_name(name)) {
-        return Err("--links takes package names".into());
+fn run(packages: &[String], installed: bool, id: &str, json: bool) -> Result<Run, String> {
+    if installed && packages.iter().any(|name| !package_name(name)) {
+        return Err("--installed takes package names".into());
     }
     let selected = select(packages, None)?;
     eprintln!("{}", selected.event());
@@ -373,8 +373,8 @@ fn run(packages: &[String], links: Option<&String>, id: &str, json: bool) -> Res
     if toolchain.is_empty() {
         return Err("empty toolchain id".into());
     }
-    if let Some(dir) = links {
-        let (suites, failed) = links::run(Path::new(dir), &names, &graph, id, json)?;
+    if installed {
+        let (suites, failed) = installed::run(&names, &graph, id, json)?;
         return Ok(Run {
             selection: names,
             unknown,
@@ -584,11 +584,6 @@ fn run_suite(
         Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
         text => text.map_err(|e| format!("{}/hosts.tsv: {e}", dir.display()))?,
     };
-    // `{version:NAME}` names a package beside the suite's own. bu's suite names userland's.
-    let package = match suite.program.as_str() {
-        "bu" => dir.join("../../../../userland/crates/bu"),
-        _ => dir.into(),
-    };
     // Several cases can share a fixture. Its first staged copy is read-only.
     let mut staged_fixtures = BTreeSet::new();
     let mut staged_inputs = BTreeSet::new();
@@ -602,7 +597,7 @@ fn run_suite(
             let source = golden(&hosts, env::consts::ARCH, &case.id, ext).unwrap_or(path);
             copy(&dir.join(source), &dest, 0o644)?;
             if matches!(ext, "out" | "err") {
-                stage_versions(&package, &dest)?;
+                stage_versions(dir, &dest)?;
             }
             fs::set_permissions(&dest, Permissions::from_mode(0o444))
                 .map_err(|e| format!("stage {}: {e}", dest.display()))?;
@@ -623,7 +618,6 @@ fn run_suite(
     copy(&current, &supervisor, 0o555)?;
     let staged = staged_bin.join(&suite.binary);
     if installed {
-        // Follow the installed link itself. The btest account needs access to it.
         std::os::unix::fs::symlink(binary, staged)
             .map_err(|e| format!("stage {}: {e}", binary.display()))?;
     } else {
