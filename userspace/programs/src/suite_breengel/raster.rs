@@ -2101,7 +2101,7 @@ fn scratch_after_device_reset() -> CaseResult {
         && gpu::tc_fired(ga::test_point::WITHHOLD_FENCE) == Ok(fired_before + 1),
         "8.4", "the device-reset control did not reset the context exactly once")?;
     ensure(gpu::tc_disarm_all() == 0, "8.4", "could not disarm reset control")?;
-    ensure(matches!(font.rasterize_glyph(glyph, 18.0), Err(libfont::FontError::Device(e)) if e == -ga::errno::EIO),
+    ensure(matches!(font.rasterize_glyph(glyph, 18.0), Err(libfont::FontError::Device(e)) if e == -ga::errno::ESTALE),
         "8.4", "the old glyph scratch target did not report its lost context")?;
     let recovered = font.rasterize_glyph(glyph, 18.0).map_err(|e| format!("grayscale scratch after reset: {e}"))?;
     ensure((recovered.width, recovered.height, recovered.x_offset, recovered.y_offset, recovered.coverage)

@@ -350,7 +350,7 @@ and 415 (`652a4494`) was reverted (`0f53872e`) and is not reapplied.
   pipeline or clamped by a validated parameter, so the estimate bounds the device work.
 - **The watchdog.** A submission whose fence has not completed 2 s after it was sent is treated as hung: its
   context is quarantined (its pending fences complete with EIO `device-hung`, its targets become invalid,
-  further submissions to it are refused) and the kernel destroys the device context. If the device's queue
+  further submissions to it are refused with ESTALE) and the kernel destroys the device context. If the device's queue
   makes no progress for another 2 s after that quarantine, the kernel resets the device (virtio-gpu reset and
   reinitialization; SVGA3's restart in the VMware backend), every context gets EIO `device-reset`, and the
   display owner and compositor recreate their resources; the console is redrawn. virtio-gpu defines no

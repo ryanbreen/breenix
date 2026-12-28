@@ -194,7 +194,7 @@ fn main() {
     println!("[bgreet] login screen shown");
     loop {
         if redraw {
-            match win.surface() {
+            let drawn = match win.surface() {
                 Ok(fb) => {
                     // The display's scale can change with its mode, which resizes the window.
                     if fb.ui_scale() != scale {
@@ -206,15 +206,20 @@ fn main() {
                             libgfx::blit::blit(fb, badge, x * scale as i32, y * scale as i32);
                         }
                     });
+                    Ok(())
                 }
-                Err(e) => {
+                Err(e) => Err(e),
+            };
+            // The window asks for a lost frame again, with a resize.
+            if let Err(e) = drawn {
+                if !win.pausing() {
                     model.wipe();
                     fail(&format!("surface: {e}"));
                 }
             }
             tree::publish(&mut win, &model, &hits, scale);
             if let Err(e) = win.present() {
-                eprintln!("[bgreet] present: {e}");
+                if !win.pausing() { eprintln!("[bgreet] present: {e}"); }
             }
             redraw = false;
         }

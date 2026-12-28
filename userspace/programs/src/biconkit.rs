@@ -55,12 +55,14 @@ fn main() {
         let px=|n| layout.text.px(n);
         let scale=layout.text.scale as usize;
         let colors=&libbui::Theme::active().icons;
+        // The window asks for a lost frame again, with a resize.
+        if win.surface().is_err() && win.pausing() { continue; }
         let fb=win.surface().expect("surface"); fb.clear(colors.back);
         font::draw_text(fb,b"ICON LIBRARY",px(20) as usize,px(15) as usize,colors.text,2*scale);
         for (i,icon) in grid.iter().enumerate() { let (x,y)=layout.grid_center(i); if i==input.selected { shapes::draw_rect(fb,x-px(25),y-px(25),px(50),px(50),colors.selected); } icon.draw(fb,x,y,px(40)); font::draw_text(fb,NAMES[i].as_bytes(),(x-NAMES[i].len() as i32*layout.text.cell_w/2).max(0) as usize,(y+px(20)+layout.text.line_h) as usize,colors.text,scale); }
         font::draw_text(fb,b"INTERACTIVE PREVIEW",px(20) as usize,px(235) as usize,colors.text,2*scale); preview[input.selected].draw(fb,preview_x,preview_y,px(80));
         font::draw_text(fb,state(preview[input.selected].state()).as_bytes(),(preview_x-font::text_width(state(preview[input.selected].state()).as_bytes(),scale) as i32/2).max(0) as usize,(preview_y+px(50)) as usize,colors.text,scale);
         font::draw_text(fb,b", Prev    . Next    Q Quit",px(20) as usize,(layout.height-px(30)).max(0) as usize,colors.text,scale);
-        if let Err(error) = win.present() { eprintln!("[biconkit] present failed: {error}"); std::process::exit(1); }
+        if let Err(error) = win.present() { if !win.pausing() { eprintln!("[biconkit] present failed: {error}"); std::process::exit(1); } }
     }
 }

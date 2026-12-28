@@ -2,7 +2,8 @@
 
 A requested finite idle timeout is returned without a failure diagnostic;
 other errors retain the full diagnostic and their original return value.
-An animating window waits for what is left of its frame after drawing.
+An animating window waits for what is left of its frame after drawing. A window that lost a
+frame waits out the pause, and then asks for the frame once.
 """
 from pathlib import Path
 import subprocess
@@ -18,18 +19,20 @@ ROOT = Path(__file__).resolve().parents[1]
 class DispatchDiagnostic(unittest.TestCase):
     def test_idle_timeout_and_other_errors(self):
         source = (ROOT / 'libs/breengel/src/window.rs').read_text()
-        read = item(source, '    fn read(') + item(source, '    fn next_frame_ns(')
+        read = ''.join(item(source, f'    fn {name}(') for name in ['read', 'next_frame_ns', 'again_ns', 'events'])
         diagnostic = item(source, '    fn read_error(') if '    fn read_error(' in source else ''
         fixture = r'''
-#[derive(Debug)] enum Errno { ETIMEDOUT, EIO }
+#[path = "PACE"] mod pace;
+#[derive(Debug)] enum Errno { ETIMEDOUT, EIO, EINTR }
 #[derive(Debug)] enum Error { Os(Errno) }
 impl std::fmt::Display for Error {
  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "{self:?}") }
 }
 mod abi {
  pub trait Plain { const ZERO: Self; }
- #[derive(Clone)] pub struct WindowEvent;
- impl Plain for WindowEvent { const ZERO: Self = Self; }
+ #[derive(Clone)] pub struct WindowEvent { pub kind: u32, pub width: u32, pub height: u32 }
+ impl Plain for WindowEvent { const ZERO: Self = Self { kind: 0, width: 0, height: 0 }; }
+ pub mod event_kind { pub const RESIZE_REQUESTED: u32 = 7; }
 }
 mod window {
  use super::*;
@@ -37,10 +40,19 @@ mod window {
   let expected = match std::env::args().nth(1).as_deref() {
    Some("drew") => 9_000_000, // 7 ms of the frame's 16 went to drawing.
    Some("drew-long") => 0,
+   Some("lost") if timeout != u64::MAX => {
+    assert!(timeout <= 16_000_000);
+    std::thread::sleep(std::time::Duration::from_nanos(timeout));
+    timeout
+   }
+   Some("signal-drawing") => 16_000_000,
+   Some("lost" | "signal") => u64::MAX,
    _ => 100_000_000,
   };
   assert_eq!((id, block, timeout), (42, true, expected));
-  Err(Error::Os(if std::env::args().nth(1).as_deref() == Some("eio") { Errno::EIO } else { Errno::ETIMEDOUT }))
+  Err(Error::Os(match std::env::args().nth(1).as_deref() {
+   Some("eio") => Errno::EIO, Some("signal" | "lost") if timeout == u64::MAX => Errno::EINTR,
+   Some("signal-drawing") => Errno::EINTR, _ => Errno::ETIMEDOUT }))
  }
 }
 mod clock {
@@ -64,7 +76,7 @@ impl Participant { fn page(&self) -> Self { Self }
  fn wait(&self, _: u32, _: u64) {}
 }
 const HIDDEN_LOOK_NS: u64 = 100_000_000;
-struct Window { id: u64, hidden: bool, looked_ns: u64, clock_participant: Option<Participant>, timers: Timers,
+struct Window { id: u64, width: u32, height: u32, broken: bool, asked: bool, pace: pace::Pace, hidden: bool, looked_ns: u64, clock_participant: Option<Participant>, timers: Timers,
  animating: bool, clock_redraw: bool, ui_stamp: clock::Stamp }
 impl Window {
  fn finish_pending(&mut self) -> Result<(), Error> { Ok(()) }
@@ -72,9 +84,23 @@ impl Window {
  // DIAGNOSTIC
 }
 fn main() {
- let mut win = Window { id: 42, hidden: false, looked_ns: 0, clock_participant: None, timers: Timers,
+ let mut win = Window { id: 42, width: 320, height: 200, broken: false, asked: false, pace: Default::default(), hidden: false, looked_ns: 0, clock_participant: None, timers: Timers,
   animating: false, clock_redraw: false, ui_stamp: clock::stamp() };
  match std::env::args().nth(1).as_deref() {
+  Some("lost") => {
+   win.broken = true;
+   while win.pace.left().is_zero() { win.pace.refused(); }
+   let asked = win.events(true, u64::MAX).unwrap();
+   assert!(matches!(asked[..], [abi::WindowEvent { kind: 7, width: 320, height: 200 }]) && win.pace.left().is_zero());
+   assert!(win.events(true, u64::MAX).unwrap().is_empty(), "asked again");
+   win.pace.worked();
+   win.pace.wait();
+  }
+  Some("signal") => assert!(win.events(true, u64::MAX).unwrap().is_empty()),
+  Some("signal-drawing") => {
+   win.animating = true;
+   assert!(win.events(true, u64::MAX).unwrap().is_empty());
+  }
   Some("eio") => assert!(matches!(win.read(true, 100_000_000), Err(Error::Os(Errno::EIO)))),
   Some("drew" | "drew-long") => {
    (win.animating, win.ui_stamp.now_ns) = (true, 100_000_000);
@@ -88,7 +114,7 @@ fn main() {
   _ => assert!(matches!(win.read(true, 100_000_000), Err(Error::Os(Errno::ETIMEDOUT)))),
  }
 }
-'''.replace('// READ', read).replace('// DIAGNOSTIC', diagnostic)
+'''.replace('// READ', read).replace('// DIAGNOSTIC', diagnostic).replace('PACE', str(ROOT / 'libs/breengel/src/pace.rs'))
         with tempfile.TemporaryDirectory(prefix='window-dispatch-diagnostic-') as directory:
             path = Path(directory)
             (path / 'check.rs').write_text(fixture)
@@ -103,7 +129,7 @@ fn main() {
             subprocess.run(compiler + ['-Dwarnings', str(path / 'check.rs'), '-o', str(path / 'check')], check=True)
             timeout = subprocess.run([str(path / 'check')], capture_output=True, text=True, check=True)
             self.assertNotIn('WINDOW_READ_ERROR', timeout.stderr)
-            for mode in ['drew', 'drew-long', 'hidden']:
+            for mode in ['drew', 'drew-long', 'hidden', 'lost', 'signal', 'signal-drawing']:
                 with self.subTest(mode=mode):
                     subprocess.run([str(path / 'check'), mode], check=True)
             for mode, errno, timeout_ns in [('eio', 'EIO', '100000000'),

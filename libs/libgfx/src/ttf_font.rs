@@ -141,7 +141,7 @@ pub fn crossing_table(segments: &[LineSegment], first_row: usize, rows: usize) -
 
 /// A scratch target's side when no glyph needs more.
 const SCRATCH_SIDE: usize = 256;
-// Context handles change when device::with replaces a reset context after EIO.
+// Context handles change when device::with replaces a lost context.
 struct Scratch { target: Arc<Surface>, context: u64, next_x: usize, next_y: usize, shelf_height: usize }
 
 /// A glyph-sized rectangle of a target, at (x, y).
@@ -452,13 +452,13 @@ struct Batch { run: Run, draws: Vec<(Arc<AtlasGlyph>, i64)>, slots: Vec<(u64, us
 /// `bytes` is the sum of the atlas pages' charges, unused slots included (B15, B23).
 pub struct CachedFont {
     font: Font, entries: Vec<Entry>, pages: Vec<Page>, next_page: u64, capacity: usize, max_bytes: usize, clock: u64,
-    stats: CacheStats, readback: Option<GlyphBitmap>, owner: u64,
+    stats: CacheStats, readback: Option<GlyphBitmap>, owner: u64, losses: u64,
     phase_observer: Option<fn(&'static str)>,
 }
 impl CachedFont {
     pub fn new(font: Font, capacity: usize) -> Self {
         Self { font, entries: Vec::new(), pages: Vec::new(), next_page: 0, capacity: capacity.max(1), max_bytes: usize::MAX,
-            clock: 0, stats: CacheStats::default(), readback: None, owner: device::pid(), phase_observer: None }
+            clock: 0, stats: CacheStats::default(), readback: None, owner: device::pid(), losses: device::losses(), phase_observer: None }
     }
     /// Observe CPU planning, submission and wait boundaries without a renderer dependency
     /// on the consumer's trace storage.
@@ -512,7 +512,10 @@ impl CachedFont {
     // Keep three-channel LCD coverage separate from grayscale entries.
     fn run_mode(&mut self, placed: &[(u16, i64)], size26: i32, lcd: bool, mut out: impl FnMut(Result<(Arc<AtlasGlyph>, i64), Error>)) {
         self.phase("font-plan-begin");
-        if self.owner != device::pid() { self.clear(); self.owner = device::pid(); }
+        // The atlas goes with a lost context: a page that its last draws were for holds nothing
+        // that can be sampled, and a device reset takes them all.
+        let losses = device::losses();
+        if self.owner != device::pid() || self.losses != losses { self.clear(); (self.owner, self.losses) = (device::pid(), losses); }
         let mut batch = Batch { first: self.clock + 1, ..Batch::default() };
         for &(glyph, dx) in placed {
             match self.lookup_or_rasterize(glyph, size26, lcd,
@@ -615,7 +618,7 @@ impl CachedFont {
         let submitted = run.send();
         self.phase("font-submit-return");
         let sent = submitted.and_then(|f| {
-            let result = f.map_or(Ok(()), |f| f.wait(u64::MAX).map_err(Error::Device));
+            let result = f.map_or(Ok(()), |f| device::wait(f).map_err(Error::Device));
             self.phase("font-wait-return");
             result
         });

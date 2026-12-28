@@ -31,8 +31,11 @@ class WindowFenceWait(unittest.TestCase):
     def test_composite_latch_wait_sleeps_on_a_fine_wake(self):
         code = item(source('kernel/src/gpu/display.rs'), 'pub(super) fn composite_present_time(')
         binding = code.index('let id = wait_for_completion(None, true, CompletionWait::Worker,')
-        latch = code.index('return wait_for_completion(None, true, CompletionWait::Presentation,')
-        self.assertLess(binding, latch)
+        bound = code.index('let bound = now_ns().saturating_add(limits::WATCHDOG_NS);')
+        latch = code.index('return wait_for_completion(Some(bound), true, CompletionWait::Presentation,')
+        self.assertTrue(binding < bound < latch)
+        # A stopped head counter ends the wait with EIO, a signal with EINTR (#2761).
+        self.assertIn('Stop::Timeout => EIO, Stop::Interrupted => EINTR', code[latch:])
         # The production loop's CPU/deadline/signal/ready checks, for both
         # modes, run in gt710_worker_fence_wait_test.py.
 

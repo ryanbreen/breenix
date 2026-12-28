@@ -16,17 +16,24 @@ use std::sync::Mutex;
 static SENT: Mutex<Vec<(u64, Vec<u32>)>> = Mutex::new(Vec::new());
 static MADE: Mutex<u64> = Mutex::new(0);
 static REFUSE: Mutex<Option<i64>> = Mutex::new(None);
+/// The context of any fence, and what a wait for it answers.
+static FENCES: Mutex<(u64, Result<(), i64>)> = Mutex::new((0, Ok(())));
 mod libbreenix {
     pub mod process { pub fn yield_now() -> Result<(), ()> { std::thread::yield_now(); Ok(()) } }
     pub mod gpu {
-        pub mod abi { pub mod errno { pub const EIO: i64 = 5; pub const EINVAL: i64 = 22; } }
+        pub mod abi { pub mod errno { pub const EIO: i64 = 5; pub const EINVAL: i64 = 22; pub const ESTALE: i64 = 116; } }
         pub fn resource_destroy(_: u64) -> i64 { 0 }
     }
 }
 mod bgl {
     #[derive(Clone, Copy, Debug, PartialEq)] pub struct Fence(pub usize);
+    impl Fence {
+        pub fn context(self) -> u64 { super::FENCES.lock().unwrap().0 }
+        pub fn wait(self, _: u64) -> Result<(), i64> { super::FENCES.lock().unwrap().1 }
+    }
     pub struct Context { pub id: u64, target: u64, words: Vec<u32> }
     impl Context {
+        pub fn handle(&self) -> u64 { self.id }
         pub fn for_pipelines(_: u32) -> Result<Self, i64> {
             let mut made = super::MADE.lock().unwrap();
             *made += 1;
@@ -87,6 +94,15 @@ fn batch_order() {
     *REFUSE.lock().unwrap() = Some(-5);
     assert_eq!(with(|d| Ok(d.context.id)), Ok(2));
     assert_eq!(finish(1), (None, Some(-5)));
+    // So does the work after a wait that found it. A fence of the context before it is stale,
+    // and takes nothing from the new one.
+    assert_eq!(losses(), 1);
+    *FENCES.lock().unwrap() = (2, Err(-116));
+    assert_eq!(wait(bgl::Fence(0)), Err(-116));
+    assert_eq!((with(|d| Ok(d.context.id)), losses()), (Ok(3), 2));
+    *FENCES.lock().unwrap() = (2, Err(-22));
+    assert_eq!(wait(bgl::Fence(0)), Err(-116));
+    assert_eq!((with(|d| Ok(d.context.id)), losses()), (Ok(3), 2));
     // A long batch is sent in parts, in order.
     for word in 1..=KEPT_DRAWS as u32 + 1 { shape(1, word); }
     assert_eq!(finish(1).1, None);

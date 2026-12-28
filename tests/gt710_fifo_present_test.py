@@ -23,7 +23,7 @@ class FifoPresent(unittest.TestCase):
         code = source[source.index('        if !owner(tgid)', source.index('let sent =')):source.index('        // Count admitted display work')]
         harness = r'''
 use std::collections::BTreeMap;
-const EPERM:i64=1;const EINVAL:i64=22;const EIO:i64=5;
+const EPERM:i64=1;const EINVAL:i64=22;const EIO:i64=5;const ESTALE:i64=116;
 mod abi{pub mod backend{pub const GK208:u32=6;}}
 mod dev{pub fn backend()->u32{6}}
 mod kind{pub const TARGET:u32=1;}mod limits{pub const IN_FLIGHT:usize=4;}

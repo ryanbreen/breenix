@@ -434,7 +434,7 @@ pub fn device_error_eio() -> CaseResult {
     }
     ensure(fired(test_point::DEVICE_ERROR) == before + 2, || "point 27 did not fire twice".to_string())?;
     let (r, _) = gpu::submit(ctx, &scene(t, BLUE, &[]));
-    ensure(r == -EIO, || format!("SUBMIT on the quarantined context returned {}", errno(r)))?;
+    ensure(r == -ESTALE, || format!("SUBMIT on the quarantined context returned {}", errno(r)))?;
     for f in fences {
         let (r, w) = gpu::wait(ctx, f, 0);
         ensure(r == -EIO && w.status == fence_status::DEVICE_ERROR, || "a device error's recorded answer changed".to_string())?;
@@ -561,7 +561,7 @@ pub fn watchdog_quarantine() -> CaseResult {
     })?;
     ensure(counters(hung)?.state == context_state::QUARANTINED, || "the hung context is not quarantined".to_string())?;
     let (r, _) = gpu::submit(hung, &scene(t, GREEN, &[]));
-    ensure(r == -EIO, || format!("a submission to the quarantined context returned {}", errno(r)))?;
+    ensure(r == -ESTALE, || format!("a submission to the quarantined context returned {}", errno(r)))?;
     frame(other, &scene(u, BLUE, &[]))?;
     expect(u, &scene_canvas(8, 8, BLUE, &[]), "the other context's frame")?;
     pass()
@@ -596,7 +596,7 @@ pub fn device_reset_recovers() -> CaseResult {
         let k = counters(ctx)?;
         ensure(k.state == context_state::RESET, || format!("context {name}'s state after the reset is {}", k.state))?;
         let (r, _) = gpu::submit(ctx, &scene(ta, GREEN, &[]));
-        ensure(r == -EIO, || format!("a submission to context {name} after the reset returned {}", errno(r)))?;
+        ensure(r == -ESTALE, || format!("a submission to context {name} after the reset returned {}", errno(r)))?;
     }
     // A context made after the reset draws while its catalogue warms (state 3).
     let d = gpu::context_create().map_err(|e| fail_msg(format!("CONTEXT_CREATE after the reset returned {}", errno(e))))?;

@@ -5,7 +5,7 @@
 use libbreenix::gpu::{self, abi, abi::Plain};
 use breenix_suite::suite::{CaseError, CaseResult};
 
-pub use abi::errno::{EAGAIN, EDQUOT, EFAULT, EINTR, EINVAL, EIO, ENODEV, ENOSYS, ETIMEDOUT};
+pub use abi::errno::{EAGAIN, EDQUOT, EFAULT, EINTR, EINVAL, EIO, ENODEV, ENOSYS, ESTALE, ETIMEDOUT};
 pub use abi::stream::encode;
 pub use abi::{capability, context_state, fence_status, format, limits, pipeline, record, stream, test_point};
 
@@ -23,6 +23,7 @@ pub fn errno(ret: i64) -> String {
         ENOSYS => "ENOSYS",
         ETIMEDOUT => "ETIMEDOUT",
         EDQUOT => "EDQUOT",
+        ESTALE => "ESTALE",
         _ => return format!("errno {}", -ret),
     };
     name.to_string()

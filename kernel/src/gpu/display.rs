@@ -312,7 +312,7 @@ pub(super) fn present_as(tgid: u64, context: u64, target: u64, on_sent: &dyn Fn(
             return Some(Err(EINVAL));
         };
         if ctx.state != CtxState::Live || !ctx.device_alive || ctx.dropped {
-            return Some(Err(EIO));
+            return Some(Err(ESTALE));
         }
         if writers > 0 {
             return None;
@@ -557,13 +557,16 @@ pub(super) fn composite_present_time(fence: u64, content_ready_ns: u64) -> Resul
                 .map(|b| b.id).ok_or(EIO))
         }).map_err(|_| EINTR)??;
         let resource = dev::resource_id(id).ok_or(EIO)?;
-        return wait_for_completion(None, true, CompletionWait::Presentation, |_| {
+        // A head whose counter stopped gives no presentation time: the composite fails at the
+        // watchdog's bound, without a time made up for it.
+        let bound = now_ns().saturating_add(limits::WATCHDOG_NS);
+        return wait_for_completion(Some(bound), true, CompletionWait::Presentation, |_| {
             match crate::gk208::completed_present_time(resource, content_ready_ns) {
                 Ok(Some(at)) => Some(Ok(at)),
                 Ok(None) => None,
                 Err(_) => Some(Err(EIO)),
             }
-        }).map_err(|_| EINTR)?;
+        }).map_err(|stop| match stop { Stop::Timeout => EIO, Stop::Interrupted => EINTR })?;
     }
     // Virtual backends have no physical vblank: their completed flush is the
     // presentation event. Capture it here, before scene bookkeeping/copy-out.
@@ -898,11 +901,21 @@ pub(super) fn give(giver: u64, pid: u32) -> Result<(), i64> {
         c.display.stack.push(Owner { group: target, pid: pid as u64, mode, last: None });
         publish_owner(c);
     });
-    crate::process::with_process_manager(|m| {
-        if let Some(p) = m.get_process_mut(crate::process::ProcessId::new(pid as u64)) {
-            p.has_display_ownership = true;
+    // An exit since the target was looked up found no owner to take off the stack; one from
+    // here on finds this one.
+    let live = crate::process::with_process_manager(|m| {
+        let live = group_live(m, target, None);
+        if live {
+            if let Some(p) = m.get_process_mut(crate::process::ProcessId::new(pid as u64)) {
+                p.has_display_ownership = true;
+            }
         }
-    });
+        live
+    }).unwrap_or(false);
+    if !live {
+        crate::fs::devfs::seat::revoke_display_of(target);
+        return Err(ESRCH);
+    }
     Ok(())
 }
 
