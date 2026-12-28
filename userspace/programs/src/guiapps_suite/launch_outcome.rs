@@ -30,7 +30,8 @@ pub(super) fn finish(t: &mut impl Connection, name: &str, outcome: &str, operati
         "exit" => t.expect_text("[exited 0]")?,
         "shell" => t.expect_text("bsh />")?,
         "curl" => {
-            t.expect_text("Usage: curl [OPTIONS] URL ...")?;
+            // The help is longer than the window, which shows its end.
+            t.expect_text("options of one, and \"--help all\" to list all options.")?;
             t.expect_text("[exited 0]")?;
         }
         "cat" => {

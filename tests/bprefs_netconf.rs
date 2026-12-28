@@ -34,6 +34,26 @@ fn interface_names_are_device_names_other_than_loopback() {
     assert_eq!(netchange::interface_name(b"a23456789012345"), Ok("a23456789012345"), "15 characters fit");
 }
 
+/// An address that was set later is `static` as well, and a renewal goes back to DHCP from it.
+#[test]
+fn only_an_interface_without_a_client_is_refused_dhcp() {
+    assert!(netchange::lacks_dhcp_client(b"interface: eth0\nclient: no\nstate: static\npending_request: none\n"));
+    assert!(!netchange::lacks_dhcp_client(b"interface: eth0\nclient: yes\nstate: static\npending_request: none\n"));
+    assert!(!netchange::lacks_dhcp_client(b"interface: eth0\nstate: static\n"), "an older kernel");
+    assert!(!netchange::lacks_dhcp_client(b""));
+}
+
+/// ifup must not run when nobody knows whether it would do anything.
+#[test]
+fn a_failed_question_is_not_an_interface_that_is_down() {
+    assert_eq!(netchange::on_record(Some(0), b""), Some(true));
+    assert_eq!(netchange::on_record(Some(1), b""), Some(false));
+    let unread = b"ifquery: failed to open statefile /run/network/ifstate.eth0: Input/output error\n";
+    assert_eq!(netchange::on_record(Some(1), unread), None);
+    assert_eq!(netchange::on_record(Some(101), b""), None);
+    assert_eq!(netchange::on_record(None, b""), None, "ended by a signal");
+}
+
 #[test]
 fn a_netmask_is_a_prefix_length_or_a_contiguous_dotted_mask() {
     assert_eq!(netconf::netmask(b"24"), Ok(24));

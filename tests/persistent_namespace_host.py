@@ -20,8 +20,8 @@ class PersistentNamespace(unittest.TestCase):
             )
             result = subprocess.run([str(probe)], capture_output=True, text=True, timeout=10)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            # Four here, and the eight of the attrs module it includes.
-            self.assertIn(" 12 passed", result.stdout)
+            # Five here, and the eight of the attrs module it includes.
+            self.assertIn(" 13 passed", result.stdout)
 
     def test_ext2_registers_generation_and_binds(self):
         case = "mount_table_tests::generation_root_hides_record_and_registers_shared_binds"

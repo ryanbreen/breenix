@@ -20,12 +20,6 @@ export CARGO_HOME="${CARGO_HOME:-$default_cargo_home}"
 echo "${HOME}"
 pwd
 
-# Avoid "no space left on device" failure if running in CI
-if [ "${CI:-0}" != "0" ] && [ "$target" = "aarch64-linux-android" ]; then
-    docker system prune -af
-    docker system df
-fi
-
 run() {
     run_target="$1"
     echo "Building docker container for target $run_target"
