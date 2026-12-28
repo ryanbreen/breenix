@@ -1,5 +1,6 @@
 """What the render thread waits for ends its wait at once: a restore request, a display owner, and
-the first frame of the GPU core. A core that failed after that frame leaves the thread asleep."""
+the first frame of the GPU core. A core that failed after that frame leaves the thread asleep, and
+so does one that has all it needs."""
 from pathlib import Path
 import re
 import unittest
@@ -19,8 +20,8 @@ class RestoreWake(unittest.TestCase):
         console = (ROOT / 'kernel/src/gpu/console.rs').read_text()
         task = ROOT / 'kernel/src/task'
         functions = '\n'.join(function(console, name)
-                              for name in ('request_restore', 'wake_render_thread', 'wait_for_work',
-                                           'owner_took_display', 'wait_for_owner'))
+                              for name in ('request_restore', 'core_changed', 'wake_render_thread',
+                                           'wait_for_work', 'owner_took_display', 'wait_for_owner'))
         run_rust(self, (r'''
 #![allow(dead_code)] // The production files hold more than this wait uses.
 extern crate alloc;
@@ -78,6 +79,7 @@ impl ParkHooks for One {
         if SLEEPS.fetch_add(1, Ordering::SeqCst) == 0 {
             match EVENT.load(Ordering::SeqCst) {
                 RESTORED => request_restore(3),
+                CHANGED => core_changed(),
                 OWNED => {
                     syscall::display::DISPLAY_OWNER_PID.store(12, Ordering::SeqCst);
                     owner_took_display();
@@ -114,6 +116,7 @@ static EVENT: AtomicU32 = AtomicU32::new(RESTORED);
 const RESTORED: u32 = 0;
 const OWNED: u32 = 1;
 const FIRST_FRAME: u32 = 2;
+const CHANGED: u32 = 3;
 mod display {
     /// Whether the GPU core drives the display.
     pub static ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -128,8 +131,10 @@ static WORK: WaitQueue = WaitQueue(event_queue::EventQueue::new());
 static RESTORE: AtomicBool = AtomicBool::new(false);
 static RESTORE_SEQ: AtomicU64 = AtomicU64::new(0);
 static HANDOFF: AtomicBool = AtomicBool::new(true);
+static PREPARE: AtomicBool = AtomicBool::new(false);
+// Both have just been tried.
 static NEXT_DRAW: AtomicU64 = AtomicU64::new(DRAW_INTERVAL_NS);
-static NEXT_RESTORE: AtomicU64 = AtomicU64::new(0);
+static NEXT_RESTORE: AtomicU64 = AtomicU64::new(DRAW_INTERVAL_NS);
 const DRAW_INTERVAL_NS: u64 = 250_000_000;
 fn now_ns() -> u64 { NOW.load(Ordering::SeqCst) }
 @FUNCTIONS@
@@ -148,7 +153,15 @@ fn sleeps_for_owner(taken: bool, active: bool, event: u32) -> u32 {
 fn each_event_ends_the_wait_for_it() {
     assert!(wait_for_work());
     assert_eq!(SLEEPS.load(Ordering::SeqCst), 1, "the render thread slept again with a restore pending");
-    assert_eq!(now_ns(), 1);
+    RESTORE.store(false, Ordering::SeqCst);
+    EVENT.store(CHANGED, Ordering::SeqCst);
+    SLEEPS.store(0, Ordering::SeqCst);
+    assert!(wait_for_work());
+    assert_eq!((SLEEPS.load(Ordering::SeqCst), now_ns()), (1, 1), "a new core's panic screen has to be prepared");
+    // A preparation that failed is tried again by the clock.
+    NEXT_DRAW.store(DRAW_INTERVAL_NS, Ordering::SeqCst);
+    assert!(wait_for_work());
+    assert_eq!((SLEEPS.load(Ordering::SeqCst), now_ns()), (2, 1 + DRAW_INTERVAL_NS));
     assert_eq!(sleeps_for_owner(false, false, OWNED), 1, "without a core, an owner ends the wait");
     assert_eq!(sleeps_for_owner(false, true, FIRST_FRAME), 1, "the core's first frame ends the wait");
     assert_eq!(sleeps_for_owner(true, true, OWNED), 0, "a core that drives the display has work for the thread");

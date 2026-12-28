@@ -2060,6 +2060,7 @@ impl Core {
         self.resetting = true;
         panic::invalidate();
         self.epoch += 1;
+        console::core_changed();
         if dev::is_svga() {
             svga::reset_decided();
         }
@@ -2149,6 +2150,7 @@ impl Core {
         self.resetting = false;
         self.status = abi::status::DEVICE_FAILED;
         self.reason = "GPU device reset did not complete".into();
+        console::core_changed();
         for s in self.syncs.values_mut() {
             if !s.failed {
                 s.failed = true;
