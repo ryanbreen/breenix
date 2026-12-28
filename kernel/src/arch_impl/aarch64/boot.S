@@ -280,7 +280,7 @@ curr_el_sp0_serror:
 curr_el_spx_sync:
     // The handler builds its frame through SP. With SCTLR_EL1.SA set, an SP
     // that is not 16-byte aligned makes that store fault again, here, for ever,
-    // so a misaligned SP is aligned first. The test touches no memory and keeps
+    // so a misaligned SP is replaced first. The test touches no memory and keeps
     // x0: SP and x0 trade values through their sum. PSTATE.NZCV is free, as
     // SPSR_EL1 holds the interrupted flags.
     add sp, sp, x0           // SP = sp + x0
@@ -296,8 +296,19 @@ curr_el_spx_sync:
     msr far_el1, x0
     sub x0, sp, x0
     msr tpidr_el0, x0
+    // A wrong SP says nothing of the room below it, where a guard page may be.
+    // The report runs on this CPU's idle stack, half of its 1 MiB down, below
+    // what an interrupted idle loop has there.
+    mrs x0, tpidr_el1
+    cbz x0, 2f
+    ldr x0, [x0, #PERCPU_IDLE_STACK_TOP]
+    cbz x0, 2f
+    sub x0, x0, #0x80, lsl #12
+    b 3f
+2:  // Early in boot, the boot stack is the only one.
     mrs x0, far_el1
-    and sp, x0, #~0xf
+    and x0, x0, #~0xf
+3:  mov sp, x0
     mrs x0, tpidr_el0
     b sync_exception_handler
 .balign 0x80

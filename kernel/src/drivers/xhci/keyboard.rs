@@ -200,10 +200,13 @@ impl Controller {
         )))
     }
 
+    /// One port's change and the waiting input. `next_deadline` brings the
+    /// worker back at once for the ports that still wait.
     pub(super) fn dispatch(&mut self) {
-        while let Some(port) = self.port_events.pop_front() {
-            self.port_changed(port);
-        }
+        recovery::dispatch(self);
+    }
+
+    fn deliver_input(&mut self) {
         let ready = self.completions.len();
         for _ in 0..ready {
             let Some(event) = self.completions.pop_front() else { break };
@@ -839,6 +842,18 @@ impl Controller {
                 self.attach(port);
             }
         }
+    }
+}
+
+impl recovery::Events for Controller {
+    fn next_port(&mut self) -> Option<u8> {
+        self.port_events.pop_front()
+    }
+    fn port_changed(&mut self, port: u8) {
+        Controller::port_changed(self, port);
+    }
+    fn deliver_input(&mut self) {
+        Controller::deliver_input(self);
     }
 }
 

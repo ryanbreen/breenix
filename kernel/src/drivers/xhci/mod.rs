@@ -958,7 +958,7 @@ impl Controller {
             match event.kind() {
                 32 | 33 => self.completions.push_back(event),
                 // PORTSC changes stay latched until `port_changed` acknowledges them.
-                34 => self.port_events.push_back((event.parameter >> 24) as u8),
+                34 => recovery::queue_port(&mut self.port_events, (event.parameter >> 24) as u8),
                 37 => {
                     log::error!("[xhci] host controller event code={}", event.code());
                     failed = true;

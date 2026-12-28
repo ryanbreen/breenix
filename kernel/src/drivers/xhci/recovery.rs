@@ -2,7 +2,7 @@
 //! 4.10.2.1; USB 2.0 9.2.6. The hardware adapters and host tests execute
 //! these same sequences.
 use super::spec::{self, Trb};
-use alloc::vec::Vec;
+use alloc::{collections::VecDeque, vec::Vec};
 
 /// Device resets one attach may use when configuration is still refused
 /// after EP0 recovery (4.10.2.1.2).
@@ -127,6 +127,33 @@ pub(super) fn census(ports: &mut impl Ports, count: u8) -> Result<u32, &'static 
         }
     }
     Ok(connected)
+}
+
+/// The worker's waiting events, for `dispatch`.
+pub(super) trait Events {
+    fn next_port(&mut self) -> Option<u8>;
+    /// Act on a change of `port`. An attach waits for the controller, so more
+    /// events arrive meanwhile, of input and of ports.
+    fn port_changed(&mut self, port: u8);
+    fn deliver_input(&mut self);
+}
+
+/// Act on one port's change, then deliver the input that is waiting. A device
+/// that connects again and again during its own attach has the next change
+/// waiting each time, so the devices that work get their turn between two.
+pub(super) fn dispatch(events: &mut impl Events) {
+    if let Some(port) = events.next_port() {
+        events.port_changed(port);
+    }
+    events.deliver_input();
+}
+
+/// Queue a change of `port`. What changed stays latched in its PORTSC, so a port
+/// waits once however often it changes.
+pub(super) fn queue_port(waiting: &mut VecDeque<u8>, port: u8) {
+    if !waiting.contains(&port) {
+        waiting.push_back(port);
+    }
 }
 
 pub(super) trait Port {

@@ -172,6 +172,38 @@ fn an_unusable_device_costs_only_its_own_port() {
     assert_eq!(recovery::census(&mut ports, 6), Err("MSI completion timed out"));
 }
 
+/// A worker with a device on port 1 that connects again during each of its
+/// attaches, and a keyboard that sends a report in the meantime.
+#[derive(Default)]
+struct Worker {
+    ports: VecDeque<u8>,
+    attached: Vec<u8>,
+    waiting: usize,
+    delivered: usize,
+}
+impl recovery::Events for Worker {
+    fn next_port(&mut self) -> Option<u8> { self.ports.pop_front() }
+    fn port_changed(&mut self, port: u8) {
+        self.attached.push(port);
+        assert!(self.attached.len() <= 10, "port changes hold off input for ever");
+        if port == 1 {
+            for _ in 0..4 { recovery::queue_port(&mut self.ports, 1); }
+        }
+        self.waiting += 1;
+    }
+    fn deliver_input(&mut self) { self.delivered += std::mem::take(&mut self.waiting); }
+}
+#[test]
+fn a_port_that_keeps_changing_leaves_input_and_other_ports_their_turn() {
+    let mut worker = Worker { ports: [1, 2].into(), ..Default::default() };
+    for turn in 1..=10 {
+        recovery::dispatch(&mut worker);
+        assert_eq!((worker.attached.len(), worker.delivered), (turn, turn));
+    }
+    assert_eq!(worker.attached[..3], [1, 2, 1]);
+    assert_eq!(worker.ports, [1]);
+}
+
 /// A root port whose attaches end as `outcomes` says, then `Refused`.
 struct Port {
     connected: bool,

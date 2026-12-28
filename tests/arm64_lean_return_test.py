@@ -22,7 +22,7 @@ Cases:
 - a deferred requeue posts its bit after it is stored, and the next return on
   that CPU takes the bit and reads the slot;
 - no exception's return runs the exit of a process that a fault or a fatal
-  signal ended: the fault-exit thread does, which each producer wakes, without
+  signal ended: the fault-exit thread does, which the producer wakes, without
   waiting for a lock, after publishing the exit (#820);
 - the transition writes only the thread's own words (no read-modify-write, no
   clock conversion, no shared counter), and the charge splits user and system
@@ -488,14 +488,12 @@ class Arm64LeanReturn(unittest.TestCase):
                 self.assertFalse(exit_work in text, f'{name} runs {exit_work}')
         process_task = code_only(read(PROCESS_TASK))
         self.assertIn('drain_deferred_fault_sigsegv_exits();', item(process_task, 'fn fault_exit_daemon() {') or '')
-        # Each producer wakes the thread after publishing its exit.
+        # The producer wakes the thread after publishing its exit.
         defer = item(process_task, 'pub fn defer_fault_exit(') or ''
-        unqueued = item(process_task, 'pub fn note_unqueued_fatal_exit(') or ''
-        for name, body, publish in (('defer_fault_exit', defer, '.push(thread_id)'),
-                                    ('note_unqueued_fatal_exit', unqueued, 'UNQUEUED_FATAL_EXITS.store(true')):
-            self.assertIn(publish, body, name)
-            self.assertGreater(body.find('wake_fault_exit_daemon()'), body.index(publish),
-                               f'{name} wakes the thread after publishing')
+        for publish in ('.push(thread_id)', 'spill_fault_exit(thread_id)'):
+            self.assertIn(publish, defer)
+            self.assertGreater(defer.find('wake_fault_exit_daemon()'), defer.index(publish),
+                               f'the thread is woken after {publish}')
         # A producer can hold a run queue's lock, or have interrupted its
         # holder, so its wake waits for none.
         self.assertIn('kthread_unpark_lock_free(daemon)', item(process_task, 'fn wake_fault_exit_daemon() {') or '')

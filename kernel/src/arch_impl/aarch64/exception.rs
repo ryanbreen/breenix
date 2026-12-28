@@ -340,16 +340,7 @@ fn end_process_for_el0_fault(frame_ref: &mut Aarch64ExceptionFrame, status: i32)
     super::quiesce_ttbr0_for_exit();
     // Terminated before switch_to_idle(), so that no CPU dispatches it again.
     if let Some(thread_id) = terminate_current_scheduler_thread() {
-        if !crate::task::process_task::defer_fault_exit(thread_id, status) {
-            // No memory to queue it: it waits on its row, as a fatal signal's
-            // does.
-            crate::process::with_process_manager(|manager| {
-                if let Some((_, process)) = manager.find_process_by_thread_mut(thread_id) {
-                    process.unqueued_fatal_exit = Some(status);
-                }
-            });
-            crate::task::process_task::note_unqueued_fatal_exit();
-        }
+        crate::task::process_task::defer_fault_exit(thread_id, status);
     }
     crate::task::scheduler::set_resched_wanted();
     // Set the frame before switch_to_idle(): a nested exception there must
@@ -443,7 +434,9 @@ fn dump_el1_first_fault(
     line.hex(evidence.cntvct_el0);
     line.text("\n");
 
-    let sp_at_crash = frame as *const _ as u64 + 272;
+    // A misaligned stack pointer is in FAR_EL1, and its frame is on another
+    // stack (`curr_el_spx_sync`).
+    let sp_at_crash = if ec == exception_class::SP_ALIGNMENT { far } else { frame as *const _ as u64 + 272 };
     line.text("[FATAL_REGS] cpu=");
     line.dec(cpu_id as u64);
     line.text(" spsr=");
@@ -589,13 +582,11 @@ fn defer_current_user_thread_sigsegv_exit(label: &str, frame_addr: u64) {
     if let Some(tid) = victim_tid {
         let mut line = crate::serial_line::Line::new();
         crate::trace_count!(crate::tracing::providers::teardown::TEARDOWN_ENTRY_FAULT);
-        let queued = crate::task::process_task::defer_fault_sigsegv_exit(tid);
+        crate::task::process_task::defer_fault_sigsegv_exit(tid);
         line.text(label);
         line.text(" deferred_tid=");
         line.dec(tid);
-        line.text(" queued=");
-        line.dec(if queued { 1 } else { 0 });
-        line.text("\n");
+        line.text(" queued=1\n");
     } else {
         let mut line = crate::serial_line::Line::new();
         line.text(label);
@@ -1736,8 +1727,8 @@ pub extern "C" fn handle_sync_exception(frame: *mut Aarch64ExceptionFrame, esr: 
                 );
             } else {
                 // The kernel's own stack pointer, which FAR_EL1 holds: the
-                // vector (`curr_el_spx_sync`) put it there, and aligned SP for
-                // this frame.
+                // vector (`curr_el_spx_sync`) put it there, and moved SP to a
+                // stack that has room for this frame and the report.
                 report_alignment_fault("SP_ALIGN", frame_ref, far, from_el0);
                 handle_unhandled_el1_exception(frame_ref, ec, esr, far);
             }

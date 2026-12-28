@@ -867,7 +867,7 @@ pub extern "C" fn aarch64_resume_pc_refused_el0() -> ! {
     let cpu_id = Aarch64PerCpu::cpu_id() as usize;
     let victim = last_dispatched_tid(cpu_id).unwrap_or(0);
     if victim != 0 {
-        let _ = crate::task::process_task::defer_fault_sigsegv_exit(victim);
+        crate::task::process_task::defer_fault_sigsegv_exit(victim);
         crate::task::scheduler::with_scheduler(|sched| {
             if let Some(thread) = sched.get_thread_mut(victim) {
                 thread.set_terminated();
@@ -5073,7 +5073,7 @@ fn dispatch_thread_locked(
         };
 
         if !restore_ok {
-            let _ = crate::task::process_task::defer_fault_sigsegv_exit(thread_id);
+            crate::task::process_task::defer_fault_sigsegv_exit(thread_id);
             if let Some(thread) = sched.get_thread_mut(thread_id) {
                 thread.set_terminated();
             }

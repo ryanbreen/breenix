@@ -67,37 +67,38 @@ static DEFERRED_FAULT_EXIT_BUFFERS: [DeferredFaultExitBuffer; scheduler::MAX_CPU
 /// Deferred fault exits that found their CPU's ring full. Locked only with
 /// interrupts masked, and the heap masks interrupts while it is held, so a
 /// fault handler can push here whatever it interrupted.
-static DEFERRED_FAULT_EXIT_OVERFLOW: spin::Mutex<alloc::vec::Vec<u64>> =
-    spin::Mutex::new(alloc::vec::Vec::new());
+///
+/// It has room for each listed thread from before the thread runs
+/// (`reserve_fault_exit_room`), so an exit is never refused for want of memory:
+/// a thread has one entry at most, and an entry that is run gives its room back
+/// to the list, which does not shrink.
+static DEFERRED_FAULT_EXIT_OVERFLOW: spin::Mutex<alloc::collections::VecDeque<u64>> =
+    spin::Mutex::new(alloc::collections::VecDeque::new());
 
-fn spill_fault_exit(thread_id: u64) -> bool {
+/// Room for the exits of `threads` threads beside those queued now. A thread is
+/// marked Terminated just before its exit is queued and can leave the thread
+/// list between the two, once on each CPU, so there is room for that too.
+pub(crate) fn reserve_fault_exit_room(threads: usize) -> Result<(), crate::task::fallible::NoMemory> {
+    crate::arch_without_interrupts(|| {
+        DEFERRED_FAULT_EXIT_OVERFLOW
+            .lock()
+            .try_reserve(threads + scheduler::MAX_CPUS)
+            .map_err(|_| crate::task::fallible::NoMemory)
+    })
+}
+
+fn spill_fault_exit(entry: u64) {
     crate::arch_without_interrupts(|| {
         let mut overflow = DEFERRED_FAULT_EXIT_OVERFLOW.lock();
-        if overflow.try_reserve(1).is_err() {
-            return false;
+        if !overflow.iter().any(|&queued| fault_exit_tid(queued) == fault_exit_tid(entry)) {
+            overflow.push_back(entry);
         }
-        overflow.push(thread_id);
-        true
     })
 }
 
 fn fault_exits_pending() -> bool {
     !DEFERRED_FAULT_EXIT_BUFFERS.iter().all(|buf| buf.is_empty())
         || crate::arch_without_interrupts(|| !DEFERRED_FAULT_EXIT_OVERFLOW.lock().is_empty())
-        || UNQUEUED_FATAL_EXITS.load(Ordering::Acquire)
-}
-
-/// Some row carries a fatal exit its signal delivery could not queue
-/// (`Process::unqueued_fatal_exit`).
-static UNQUEUED_FATAL_EXITS: core::sync::atomic::AtomicBool =
-    core::sync::atomic::AtomicBool::new(false);
-
-/// A fatal signal's deferred exit could not be queued and was left on its
-/// row (`Process::unqueued_fatal_exit`): have the deferred-exit drain look
-/// for it. Takes no lock and allocates nothing.
-pub fn note_unqueued_fatal_exit() {
-    UNQUEUED_FATAL_EXITS.store(true, Ordering::Release);
-    wake_fault_exit_daemon();
 }
 
 /// Wake the fault-exit thread, after the exit it is to run is published. One
@@ -1830,11 +1831,8 @@ fn next_reclaim_pass_id(mut pass: u32) -> u32 {
 }
 
 /// Defer a SIGSEGV-style process exit for a user thread that faulted in kernel mode.
-///
-/// Returns false only when this CPU's ring is full and the heap could not
-/// grow the overflow list; the exit is then lost and the caller says so.
-pub fn defer_fault_sigsegv_exit(thread_id: u64) -> bool {
-    defer_fault_exit(thread_id, -(crate::signal::constants::SIGSEGV as i32))
+pub fn defer_fault_sigsegv_exit(thread_id: u64) {
+    defer_fault_exit(thread_id, -(crate::signal::constants::SIGSEGV as i32));
 }
 
 /// A queued fault exit: the thread id, with the exit status's magnitude in the
@@ -1843,11 +1841,17 @@ pub fn defer_fault_sigsegv_exit(thread_id: u64) -> bool {
 const FAULT_EXIT_STATUS_SHIFT: u32 = 56;
 const FAULT_EXIT_NEGATIVE: u64 = 1 << 55;
 
+/// The thread a queued fault exit is for.
+fn fault_exit_tid(entry: u64) -> u64 {
+    entry & (FAULT_EXIT_NEGATIVE - 1)
+}
+
 /// Defer the exit of the process of user thread `thread_id`, ended by a
 /// signal's default action with `exit_code` (-1 to -127: the signal; or the
-/// status of the group exit that sent the SIGKILL). The rest of its thread group dies with it. Returns false as
-/// `defer_fault_sigsegv_exit`.
-pub fn defer_fault_exit(thread_id: u64, exit_code: i32) -> bool {
+/// status of the group exit that sent the SIGKILL). The rest of its thread group dies with it.
+/// It cannot be refused: the caller ends the thread, and nothing else would
+/// ever tell the process's parent.
+pub fn defer_fault_exit(thread_id: u64, exit_code: i32) {
     let sign = if exit_code < 0 { FAULT_EXIT_NEGATIVE } else { 0 };
     let thread_id =
         thread_id | sign | (exit_code.unsigned_abs() as u8 as u64) << FAULT_EXIT_STATUS_SHIFT;
@@ -1860,22 +1864,28 @@ pub fn defer_fault_exit(thread_id: u64, exit_code: i32) -> bool {
     };
 
     let idx = cpu.min(DEFERRED_FAULT_EXIT_BUFFERS.len().saturating_sub(1));
-    let queued = DEFERRED_FAULT_EXIT_BUFFERS[idx].push(thread_id) || spill_fault_exit(thread_id);
-    if queued {
-        wake_fault_exit_daemon();
-        // Publishing a fatal signal's status cannot wait a busy CPU's quantum.
-        #[cfg(target_arch = "x86_64")]
-        if let Some(daemon) = FAULT_EXIT_DAEMON.get() {
-            scheduler::expedite_thread(daemon.tid());
-        }
+    if !DEFERRED_FAULT_EXIT_BUFFERS[idx].push(thread_id) {
+        spill_fault_exit(thread_id);
     }
-    queued
+    wake_fault_exit_daemon();
+    // Publishing a fatal signal's status cannot wait a busy CPU's quantum.
+    #[cfg(target_arch = "x86_64")]
+    if let Some(daemon) = FAULT_EXIT_DAEMON.get() {
+        scheduler::expedite_thread(daemon.tid());
+    }
 }
 
 /// End the process of `tid`, which a fault or a fatal signal left to the
 /// fault-exit thread. Such an end is the whole process's, not one thread's
 /// (POSIX).
+///
+/// It keeps its CPU except while it sleeps, as an exit's system call does. The
+/// locks of pipes, terminals, and other descriptors do not hold preemption off
+/// themselves, and a system call takes them with interrupts masked under the
+/// process manager's lock (dup, fork): it would wait for ever, on this CPU, for
+/// a holder that had been switched away.
 fn run_fault_exit(tid: u64, exit_code: i32) {
+    let _braked = crate::task::park::Braked::new();
     let pid = crate::process::with_process_manager(|manager| {
         manager.find_process_by_thread(tid).map(|(pid, _)| pid)
     })
@@ -1889,10 +1899,10 @@ fn run_fault_exit(tid: u64, exit_code: i32) {
 
 /// Run the queued fault exits, in the fault-exit thread.
 fn drain_deferred_fault_sigsegv_exits() {
-    // The rings are drained, and the overflow list taken whole, before any
-    // exit is handled, as when they were collected, and without allocating:
-    // a fault exit cannot be refused (E1-13). The overflow's next spill
-    // reserves its room again (`spill_fault_exit`).
+    // The rings are drained before any exit is handled, and without
+    // allocating: a fault exit cannot be refused (E1-13). The overflow list
+    // keeps its room, so its exits are taken one at a time, and those queued
+    // meanwhile wait for the next pass, which looks at the rings first.
     let mut ring_exits = [[0u64; DEFERRED_FAULT_EXIT_SLOTS]; scheduler::MAX_CPUS];
     let mut ring_counts = [0usize; scheduler::MAX_CPUS];
     for (cpu, buf) in DEFERRED_FAULT_EXIT_BUFFERS.iter().enumerate() {
@@ -1901,27 +1911,17 @@ fn drain_deferred_fault_sigsegv_exits() {
             ring_counts[cpu] += 1;
         });
     }
-    let overflow = crate::arch_without_interrupts(|| core::mem::take(&mut *DEFERRED_FAULT_EXIT_OVERFLOW.lock()));
+    let spilled = crate::arch_without_interrupts(|| DEFERRED_FAULT_EXIT_OVERFLOW.lock().len());
+    let overflow = (0..spilled)
+        .map_while(|_| crate::arch_without_interrupts(|| DEFERRED_FAULT_EXIT_OVERFLOW.lock().pop_front()));
     let rings = ring_exits
         .iter()
         .zip(ring_counts.iter())
         .flat_map(|(exits, &count)| exits[..count].iter().copied());
     for entry in rings.chain(overflow) {
-        let tid = entry & (FAULT_EXIT_NEGATIVE - 1);
         let magnitude = (entry >> FAULT_EXIT_STATUS_SHIFT) as i32;
         let exit_code = if entry & FAULT_EXIT_NEGATIVE != 0 { -magnitude } else { magnitude };
-        run_fault_exit(tid, exit_code);
-    }
-    // Exits that could not be queued were left on their rows; one row is
-    // taken at a time, so finding them allocates nothing.
-    if UNQUEUED_FATAL_EXITS.swap(false, Ordering::AcqRel) {
-        while let Some((tid, exit_code)) = crate::process::with_process_manager(|manager| {
-            manager.take_unqueued_fatal_exit()
-        })
-        .flatten()
-        {
-            run_fault_exit(tid, exit_code);
-        }
+        run_fault_exit(fault_exit_tid(entry), exit_code);
     }
 }
 

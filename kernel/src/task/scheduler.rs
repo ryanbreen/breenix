@@ -3613,8 +3613,8 @@ impl Scheduler {
     }
 
     /// Grow the thread list, the MAX_CPUS per-CPU ready queues and timer
-    /// heaps to hold one more thread than are listed or reserved now
-    /// (DEV-68(2), #3369). The caller counts the room it reserved in
+    /// heaps, and the list of deferred fault exits, to hold one more thread
+    /// than are listed or reserved now (DEV-68(2), #3369). The caller counts the room it reserved in
     /// `ADMISSION_RESERVED`, or admits its thread under the same lock.
     fn reserve_admission_capacity(&mut self) -> Result<(), super::fallible::NoMemory> {
         use super::fallible::NoMemory;
@@ -3630,7 +3630,7 @@ impl Scheduler {
         for heap in self.timer_heap.heaps.iter_mut() {
             heap.reserve_total(total).map_err(|_| NoMemory)?;
         }
-        Ok(())
+        super::process_task::reserve_fault_exit_room(total)
     }
 
     #[cfg(target_arch = "aarch64")]
