@@ -4060,6 +4060,10 @@ fn do_pwrite64(fd: i32, buf_ptr: u64, count: u64, offset: i64) -> SyscallResult 
         file.open.fs.as_ref(), &file.open.node, offset as u64, count as usize,
         super::resource::current_fsize(), unprivileged,
         |length| {
+            // One buffer needs no zeroed memory to gather into.
+            if length <= super::user_bytes::COPIED {
+                return copy_from_user(buf_ptr, length).map(super::user_bytes::UserBytes::Copied);
+            }
             let vector = [super::iovec_range::IoVec { iov_base: buf_ptr, iov_len: count }];
             super::user_bytes::take(&file.open.node, &vector, length, false)
         },
