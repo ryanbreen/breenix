@@ -268,7 +268,9 @@ def heaviest_path(graph, root, stages, *, below=False, recursion=RECURSION):
     function's sum depends on which functions of its own strongly connected
     component are already on the path, and that set is part of the cache
     key (#3634 review: a cache by function alone reused a sum cut short by
-    another path's ancestors). Returns (total, [(frame, function), ...]),
+    another path's ancestors). Those that every way down from the function
+    meets only past one that may not be called again are left out, because
+    no walk from here gets to them. Returns (total, [(frame, function), ...]),
     or None when no path passes every stage.
     """
     prologues, calls = graph
@@ -319,10 +321,25 @@ def heaviest_path(graph, root, stages, *, below=False, recursion=RECURSION):
 
     sys.setrecursionlimit(max(sys.getrecursionlimit(), 20000))
     best, live = {}, {root: 1}
+    # A cycle never leaves its component.
+    inside = {function: [callee for callee in callees if component[callee] == component[function]]
+              for function, callees in edges.items()}
+
+    def met(function):
+        """The functions on the path that a walk below `function` can meet, with their counts."""
+        found, seen, todo = set(), {function}, [function]
+        while todo:
+            for callee in inside[todo.pop()]:
+                count = live.get(callee, 0)
+                if count:
+                    found.add((callee, count))
+                if callee not in seen and count < limits.get(callee, 1):
+                    seen.add(callee)
+                    todo.append(callee)
+        return frozenset(found)
 
     def walk(function, stage):
-        key = (function, stage, frozenset(
-            (other, count) for other, count in live.items() if count and component[other] == component[function]))
+        key = (function, stage, met(function))
         if key in best:
             return best[key]
         if len(best) > 2_000_000:

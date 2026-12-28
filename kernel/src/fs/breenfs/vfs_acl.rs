@@ -96,12 +96,15 @@ impl<W: Wait + 'static> BreenFs<W> {
                         plan.acl |= ACCESS;
                     }
                 }
-                // Removing the access ACL leaves the base entries: the group
-                // bits become ACL_GROUP_OBJ's (setfacl(1) -b keeps them).
+                // Removing the access ACL leaves the base entries. The group
+                // keeps what it had, ACL_GROUP_OBJ within the mask (now the
+                // group bits), as after Linux's setfacl(1) -b. A user or group
+                // that a named entry refused more falls to the base entries,
+                // as there: the owner removed that entry.
                 (None, false) => {
                     let result = state.files.files.xattr_value::<ops::Error>(ino, posix_acl::ACCESS_NAME);
                     let stored = decode(state.observed(result)?)?.ok_or(Errno(EIO))?;
-                    plan.mode = (inode.mode & !0o070) | stored.group_obj() << 3;
+                    plan.mode = inode.mode & (!0o070 | stored.group_obj() << 3);
                     plan.access = Stored::Delete;
                     plan.acl &= !ACCESS;
                 }

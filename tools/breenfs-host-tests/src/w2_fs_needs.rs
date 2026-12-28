@@ -141,6 +141,23 @@ fn an_access_acl_follows_the_mode_and_survives_a_remount() {
     assert_eq!(get(&fs, ino, posix_acl::ACCESS_NAME), Err(Errno(ENODATA)));
 }
 
+/// Removing an access ACL gives the owning group what `setfacl -b` leaves it
+/// on Linux: its own entry within the mask, never more than it had (#4421).
+#[test]
+fn removing_an_access_acl_never_widens_the_group() {
+    let disk = formatted(0x7a);
+    let fs = mount(&disk, 3_640_020);
+    let owner = user(10, 20);
+    for (name, group, mask, left) in [(b"narrow", 7, 4, 0o640), (b"wider.", 4, 7, 0o640), (b"across", 6, 5, 0o640)] {
+        let ino = fs.create(ROOT_DIR, name, NewNode::Regular { attrs: InodeAttrs::new(0o600, 10, 20) }).unwrap();
+        let acl = value(&[(USER_OBJ, 6, UNDEFINED), (USER, 7, 30), (GROUP_OBJ, group, UNDEFINED), (MASK, mask, UNDEFINED), (OTHER, 0, UNDEFINED)]);
+        set(&fs, ino, posix_acl::ACCESS_NAME, &acl, &owner).unwrap();
+        fs.xattr_as(ino, Xattr::Remove { name: posix_acl::ACCESS_NAME }, Some(&owner)).unwrap();
+        assert_eq!(mode(&fs, ino), left, "group entry {group}, mask {mask}");
+        assert_eq!(get(&fs, ino, posix_acl::ACCESS_NAME), Err(Errno(ENODATA)));
+    }
+}
+
 /// acl(5) "OBJECT CREATION AND DEFAULT ACLs": a new file takes the default
 /// ACL, limited by the requested mode; a new directory takes it as its
 /// default ACL too. A default ACL needs a directory; a symlink refuses an ACL.
