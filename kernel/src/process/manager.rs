@@ -100,8 +100,8 @@ impl ProcessRowMap for Rows<ProcessId, Process> {
     }
 }
 
-/// What telling a process's parent that its last thread has ended leaves to do
-/// once PROCESS_MANAGER is released (`ProcessManager::group_exited`): wake
+/// What telling a process's parent that it has ended leaves to do once
+/// PROCESS_MANAGER is released (`ProcessManager::report_exit`): wake
 /// these threads, and drop a leader row the parent reaped (condition C8).
 /// Done by `process_task::wake_group_parent`.
 pub(crate) struct GroupExited {
@@ -838,7 +838,14 @@ impl ProcessManager {
             return Some(survivor);
         }
 
-        let parent = self.processes.live_row(&exiting).and_then(|row| row.parent);
+        // The process's parent is its first thread's. The row of another
+        // thread names the thread that made it, which may be reaped by now.
+        let leader = self.thread_group_of(exiting).map_or(exiting, ProcessId::new);
+        let parent = self
+            .processes
+            .live_row(&leader)
+            .or_else(|| self.processes.live_row(&exiting))
+            .and_then(|row| row.parent);
         let reaper = select_child_reaper(
             parent,
             self.designated_init.filter(|init| *init != exiting),
@@ -866,9 +873,10 @@ impl ProcessManager {
     /// (`mark_groups_orphaned_by_exit`), and the adopter's list takes the
     /// children's nodes as they are (`ChildList::append`). Children no row
     /// adopts stay on `exiting`'s list. Children that asked for a signal at the
-    /// end of their parent are marked too (`mark_parent_ended`). Returns whether a
-    /// group or a child was marked: the caller then sends them their signals
-    /// outside PROCESS_MANAGER (`syscall::signal::signal_survivors`).
+    /// end of their parent are marked too (`mark_parent_ended`), and so are those
+    /// that had ended before another process adopted them (`mark_adopted_ended`).
+    /// Returns whether a group or a child was marked: the caller then sends the
+    /// signals outside PROCESS_MANAGER (`syscall::signal::signal_survivors`).
     pub fn settle_exit_children(&mut self, exiting: ProcessId, reparent: bool) -> bool {
         let mut children = self
             .processes
@@ -878,7 +886,9 @@ impl ProcessManager {
         let bereaved = reparent && self.mark_parent_ended(exiting, &children);
         let adopter = if reparent { self.reparent_children_to_init(exiting, &children) } else { None };
         let orphaned = self.mark_groups_orphaned_by_exit(exiting, &children);
+        let mut adopted = false;
         if let Some(adopter) = adopter {
+            adopted = self.mark_adopted_ended(exiting, adopter, &children);
             children.retain(|child| *child != adopter);
             if let Some(row) = self.processes.live_row_mut(&adopter) {
                 row.children.append(&mut children);
@@ -887,7 +897,7 @@ impl ProcessManager {
         if let Some(row) = self.processes.live_row_mut(&exiting) {
             row.children.append(&mut children);
         }
-        orphaned || bereaved
+        orphaned || bereaved || adopted
     }
 
     /// Mark each of `children`, the children of `exiting`, that asked for a signal at
@@ -911,6 +921,45 @@ impl ProcessManager {
             }
         }
         marked
+    }
+
+    /// Mark each of `children` that ended before `adopter` took it over from
+    /// `exiting`, and return whether one did. The parent that is gone was told of
+    /// that end, and the new one was not: it may be asleep in a wait, or ignore
+    /// SIGCHLD, so that no wait will reap the child. Another thread of the same
+    /// process learns nothing new: any thread may wait for the child.
+    fn mark_adopted_ended(&mut self, exiting: ProcessId, adopter: ProcessId, children: &ChildList) -> bool {
+        if self.thread_group_of(adopter) == self.thread_group_of(exiting) {
+            return false;
+        }
+        let mut marked = false;
+        for child in children.iter() {
+            if let Some(row) = self.processes.live_row_mut(child) {
+                if row.is_terminated() && !row.is_non_leader_thread() {
+                    row.adopted_ended = true;
+                    marked = true;
+                }
+            }
+        }
+        marked
+    }
+
+    /// Tell the new parent of the next child that `mark_adopted_ended` marked, as
+    /// if the child had ended now, and return the child and what is left to do
+    /// without PROCESS_MANAGER (`process_task::wake_group_parent`). A child that is
+    /// reaped by now needs no word, and one with threads that still run is reported
+    /// when the last of them ends (`group_exited`). Each step clears a mark and makes
+    /// no allocation (E1-13b).
+    pub(crate) fn take_adopted_exit(&mut self) -> Option<(ProcessId, GroupExited)> {
+        loop {
+            let child = self
+                .processes
+                .iter_mut()
+                .find_map(|(&pid, row)| core::mem::take(&mut row.adopted_ended).then_some(pid))?;
+            if self.processes.live_row(&child).is_some() && !self.leader_waits_for_group(child) {
+                return Some((child, self.report_exit(child)));
+            }
+        }
     }
 
     /// The next signal owed by `mark_parent_ended`, once: the process, the signal, and
@@ -3299,7 +3348,10 @@ impl ProcessManager {
     pub(crate) fn group_exited(&mut self, leader: ProcessId) -> GroupExited {
         // Two rows ending together can each find itself the last one.
         match self.processes.live_row_mut(&leader) {
-            Some(row) if !row.group_exit_reported => row.group_exit_reported = true,
+            Some(row) if !row.group_exit_reported => {
+                row.group_exit_reported = true;
+                row.adopted_ended = false;
+            }
             _ => {
                 return GroupExited {
                     signal_wake: None,
@@ -3308,10 +3360,16 @@ impl ProcessManager {
                 }
             }
         }
-        let parent = self.processes.live_row(&leader).and_then(|row| row.parent);
+        self.report_exit(leader)
+    }
+
+    /// Tell the parent of `child`, a process that has ended: SIGCHLD, a wake for
+    /// each of its threads that waits, and the reap when it declines zombies.
+    fn report_exit(&mut self, child: ProcessId) -> GroupExited {
+        let parent = self.processes.live_row(&child).and_then(|row| row.parent);
         let info = self
             .processes
-            .live_row(&leader)
+            .live_row(&child)
             .map(crate::signal::delivery::child_exit_info);
         let signal_wake = match (parent, info) {
             (Some(parent), Some(info)) => {
@@ -3320,7 +3378,7 @@ impl ProcessManager {
             _ => None,
         };
         let waiters = parent.and_then(|parent| self.child_waiters(parent));
-        let reaped = self.reap_if_unwaited(leader);
+        let reaped = self.reap_if_unwaited(child);
         GroupExited {
             signal_wake,
             waiters,

@@ -127,7 +127,9 @@ pub fn sys_pidfd_send_signal(pidfd: i32, sig: i32, info_ptr: u64, flags: u32) ->
     let send = |sender: Sender, info: SigInfo| match scope {
         super::pidfd_rules::Scope::Thread => send_signal(pid, sig, sender, info, Recipient::Thread),
         super::pidfd_rules::Scope::Process => send_signal_to_process(pid, sig, sender, info),
-        super::pidfd_rules::Scope::ProcessGroup => send_signal_to_process_group(group_led_by(pid), sig, sender, info),
+        // The group whose ID is the target's own: a thread that leads no
+        // thread group leads no process group either, so ESRCH, as on Linux.
+        super::pidfd_rules::Scope::ProcessGroup => send_signal_to_process_group(pid, sig, sender, info),
     };
     if info_ptr == 0 {
         let info = sender.info(SI_USER);
@@ -152,13 +154,6 @@ pub fn sys_pidfd_send_signal(pidfd: i32, sig: i32, info_ptr: u64, flags: u32) ->
 /// The thread group of row `pid`, while it has a row.
 fn thread_group_of(pid: ProcessId) -> Option<u64> {
     manager().as_ref().and_then(|m| m.thread_group_of(pid))
-}
-
-/// The process group a pidfd's target leads, as kill(-pgid) names it: the
-/// one whose ID is the target's thread group ID. kill finds no group (ESRCH)
-/// when the target is not a process-group leader.
-fn group_led_by(pid: ProcessId) -> ProcessId {
-    ProcessId::new(thread_group_of(pid).unwrap_or(pid.as_u64()))
 }
 
 /// tgkill(tgid, tid, sig) - pthread_kill: send `sig` to thread `tid` of
@@ -370,6 +365,12 @@ fn send_while_asked(asks: &core::sync::atomic::AtomicU32) {
 fn send_to_survivors() {
     loop {
         signal_orphaned_groups();
+        // Children that had ended before they got a new parent.
+        while let Some((child, exited)) =
+            crate::process::with_process_manager(|manager| manager.take_adopted_exit()).flatten()
+        {
+            crate::task::process_task::wake_group_parent(exited, child);
+        }
         // PR_SET_PDEATHSIG(2const): si_pid is the parent that ended.
         let Some((pid, sig, parent, uid)) =
             crate::process::with_process_manager(|manager| manager.take_parent_death()).flatten()

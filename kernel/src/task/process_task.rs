@@ -1802,10 +1802,10 @@ pub(crate) fn wake_child_waiters(waiters: Option<crate::process::manager::ChildW
     }
 }
 
-/// A thread group's last row, `last`, has ended (`ProcessManager::group_exited`):
-/// wake its leader's parent, and drop a leader row that parent reaped.
+/// A process has ended with its row `last`, and its parent was told
+/// (`ProcessManager::report_exit`): wake the parent, and drop a row it reaped.
 /// Called with PROCESS_MANAGER released (condition C8).
-fn wake_group_parent(exited: crate::process::manager::GroupExited, last: ProcessId) {
+pub(crate) fn wake_group_parent(exited: crate::process::manager::GroupExited, last: ProcessId) {
     drop(exited.reaped);
     if let Some(tid) = exited.signal_wake {
         scheduler::wake_for_signal(tid, true);

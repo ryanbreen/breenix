@@ -613,6 +613,10 @@ pub struct Process {
     /// This row leads a thread group whose last row has ended, and its parent
     /// has been told (`ProcessManager::group_exited`): it is told once.
     pub group_exit_reported: bool,
+
+    /// Another process adopted this row after it had ended, and has not been
+    /// told (`ProcessManager::take_adopted_exit`).
+    pub adopted_ended: bool,
 }
 
 /// Memory usage tracking
@@ -744,6 +748,7 @@ impl Process {
             address_space_release_deferred: false,
             unqueued_fatal_exit: None,
             group_exit_reported: false,
+            adopted_ended: false,
         })
     }
 
