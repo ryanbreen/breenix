@@ -64,6 +64,7 @@ pub enum Key {
     Tab,
     Space,
     Backspace,
+    Insert,
     Delete,
     Char,
     PageUp,

@@ -17,13 +17,13 @@ class TerminalRender(unittest.TestCase):
         font_items = ['pub struct TextRun', 'pub fn draw_runs(', 'fn rasterize_text_runs(', 'fn draw_runs_mode(']
         # The terminal calls its production API. Include a new bulk API when present;
         # old source still executes the original production draw_runs path.
-        for marker in ['pub struct CellGlyph', 'pub fn draw_cells(']:
+        for marker in ['pub struct CellGlyph', 'pub fn draw_cells(', 'pub fn draw_cells_slanted(']:
             if marker in font:
                 font_items.append(marker)
         code = '\n'.join(item(font, marker) for marker in font_items)
         model = terminal[terminal.index('pub struct TermEmu {'):]
         paint = (ROOT / 'userspace/programs/src/bterm/paint.rs').read_text()
-        model = 'use paint::Paint;\nuse selection::Selection;\nmod paint {\n' + paint + '\n}\n' + model
+        model = 'use paint::{Look, Paint};\nuse selection::Selection;\n#[allow(unused_imports)]\nuse selection::newer::{Cell as _, Emulator as _};\nmod paint {\n' + paint + '\n}\n' + model
         fixture = fixture.replace('SELECTION_PATH', str(ROOT / 'userspace/programs/src/bterm/selection.rs'))
         fixture = fixture.replace('RECT_PATH', str(ROOT / 'libs/libbui/src/rect.rs'))
         fixture = fixture.replace('// FONT_CODE', code).replace('// TERMINAL_CODE', model)

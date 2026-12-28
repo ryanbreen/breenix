@@ -6,18 +6,22 @@ use libgfx::surface::Surface;
 use libgfx::ttf_font::{self, CachedFont};
 use libgfx::{bitmap_font, shapes};
 
-use super::paint::Paint;
+use super::paint::{Look, Paint};
 use super::selection::Selection;
+#[allow(unused_imports)]
+use super::selection::newer::{Cell as _, Emulator as _};
 
 pub struct TermEmu {
     pub vt: libvt::TermEmu,
     pub selection: Selection,
     pub dirty: bool,
     paint: Paint,
+    /// What blinks is not shown now.
+    gone: bool,
 }
 impl TermEmu {
     pub fn new(cols: usize, rows: usize) -> Self {
-        Self { vt: libvt::TermEmu::new_wide(cols, rows), selection: Selection::default(), dirty: true, paint: Paint::default() }
+        Self { vt: libvt::TermEmu::new_wide(cols, rows), selection: Selection::default(), dirty: true, paint: Paint::default(), gone: false }
     }
     /// Paint the whole grid the next time.
     pub fn invalidate(&mut self) {
@@ -47,8 +51,8 @@ impl TermEmu {
         self.dirty = true;
     }
     /// Paint changed cells: backgrounds as runs of one colour, then the characters
-    /// at their cells' origins in as few draws as their colours allow, then the cursor's
-    /// underline. A cell is drawn only when it lies inside the clip area, edge to edge.
+    /// at their cells' origins in as few draws as their colours allow, then lines through and
+    /// under them, and the cursor. A cell is drawn only when it lies inside the clip area, edge to edge.
     /// The rest of `area` around `grid` takes the terminal's background.
     pub fn render(&mut self, fb: &mut Surface, area: Rect, grid: Rect, cell_w: usize, cell_h: usize,
                   font_size: f32, bitmap_height: bitmap_font::RasterHeight, ttf: Option<&mut CachedFont>) {
@@ -60,100 +64,153 @@ impl TermEmu {
         let rows = self.vt.size().1.min(max_y.saturating_sub(y_off) / cell_h.max(1));
         let cols = self.vt.size().0.min(max_x.saturating_sub(x_off) / cell_w.max(1));
         let geometry = (x_off, y_off, cols, rows, cell_w, cell_h, font_size.to_bits());
-        if self.paint.repaints(geometry) {
+        let look = self.look();
+        let color = |c: libvt::Color| Color::rgb(c.r, c.g, c.b);
+        if self.paint.repaints(geometry, look) {
             let (right, bottom) = (grid.x + (cols * cell_w) as i32, grid.y + (rows * cell_h) as i32);
             let (edge, end) = (area.x + area.w, area.y + area.h);
-            let bg = libvt::BG_COLOR;
             for (x, y, x1, y1) in [(area.x, area.y, edge, grid.y), (area.x, grid.y, grid.x, bottom),
                 (right, grid.y, edge, bottom), (area.x, bottom, edge, end)] {
-                shapes::fill_rect(fb, x, y, x1 - x, y1 - y, Color::rgb(bg.r, bg.g, bg.b));
+                shapes::fill_rect(fb, x, y, x1 - x, y1 - y, color(self.background()));
             }
         }
-        let changed = self.paint.changes(&self.vt, &self.selection, geometry);
+        let changed = self.paint.changes(&self.vt, &self.selection, look, geometry);
         if !changed.iter().any(|&cell| cell) { return; }
-        let fg_of = |cell: &libvt::Cell, selected: bool| {
-            let (c, _) = Paint::colors(cell, selected);
-            Color::rgb(c.r, c.g, c.b)
+        let cursor = look.cursor(&self.vt).filter(|cursor| cursor.at.0 < cols && cursor.at.1 < rows);
+        // A cell under a cursor that is a block has its colour behind it, and hidden text stays hidden.
+        let colors = |col: usize, row: usize| {
+            let (fg, bg) = Paint::colors(self.vt.view_cell(col, row), self.selection.contains(col, row), look);
+            match cursor {
+                Some(cursor) if cursor.shape == 1 && cursor.at == (col, row) => (if fg == bg { cursor.color } else { bg }, cursor.color),
+                _ => (fg, bg),
+            }
         };
-        let bg_of = |cell: &libvt::Cell, selected: bool| Paint::colors(cell, selected).1;
+        let corner = |col: usize, row: usize| ((x_off + col * cell_w) as i32, (y_off + row * cell_h) as i32);
         fb.batch(|fb| {
             for row in 0..rows {
-                let py = y_off + row * cell_h;
                 let mut col = 0;
                 while col < cols {
                     if !changed[row * cols + col] { col += 1; continue; }
-                    let bg = bg_of(self.vt.view_cell(col, row), self.selection.contains(col, row));
-                    let start = col;
-                    while col < cols && changed[row * cols + col] && bg_of(self.vt.view_cell(col, row), self.selection.contains(col, row)) == bg {
-                        col += 1;
-                    }
-                    shapes::fill_rect(fb, (x_off + start * cell_w) as i32, py as i32,
-                        ((col - start) * cell_w) as i32, cell_h as i32, Color::rgb(bg.r, bg.g, bg.b));
+                    let (start, bg) = (col, colors(col, row).1);
+                    while col < cols && changed[row * cols + col] && colors(col, row).1 == bg { col += 1; }
+                    let (x, y) = corner(start, row);
+                    shapes::fill_rect(fb, x, y, ((col - start) * cell_w) as i32, cell_h as i32, color(bg));
                 }
             }
         });
-        let glyphs: Vec<(usize, usize, Color)> = (0..rows)
-            .flat_map(|row| (0..cols).map(move |col| (col, row)))
-            .filter(|&(col, row)| changed[row * cols + col] && self.vt.view_cell(col, row).display_char() != ' ')
-            .map(|(col, row)| (col, row, fg_of(self.vt.view_cell(col, row), self.selection.contains(col, row))))
-            .collect();
+        // What blinks is not there for half a second at a time.
+        let drawn: Vec<(usize, usize)> = (0..rows).flat_map(|row| (0..cols).map(move |col| (col, row)))
+            .filter(|&(col, row)| changed[row * cols + col] && !(look.gone && self.vt.view_cell(col, row).blinks())).collect();
+        let cell = |(col, row): (usize, usize)| self.vt.view_cell(col, row);
+        let glyphs = drawn.iter().copied().filter(|&at| cell(at).display_char() != ' ');
         if let Some(font) = ttf {
-            let cells: Vec<_> = glyphs.iter().map(|&(col, row, fg)| ttf_font::CellGlyph {
-                ch: self.vt.view_cell(col, row).display_char(),
-                x: (x_off + col * cell_w) as i32,
-                y: (y_off + row * cell_h) as i32,
-                fg,
-            }).collect();
+            let glyph = |ch, (col, row)| {
+                let (x, y) = corner(col, row);
+                ttf_font::CellGlyph { ch, x, y, fg: color(colors(col, row).0) }
+            };
+            let (slanted, upright): (Vec<_>, Vec<_>) = glyphs.partition(|&at| cell(at).italic());
+            let own = |places: Vec<(usize, usize)>| places.into_iter().map(|at| glyph(cell(at).display_char(), at)).collect::<Vec<_>>();
             fb.push_clip(libgfx::surface::Rect::new(x_off as i32, y_off as i32,
                 (max_x - x_off) as i32, (max_y - y_off) as i32));
-            ttf_font::draw_cells(fb, font, &cells, font_size, cell_w, cell_h);
+            ttf_font::draw_cells(fb, font, &own(upright), font_size, cell_w, cell_h);
+            ttf_font::draw_cells_slanted(fb, font, &own(slanted), font_size, cell_w, cell_h);
+            for &(col, row) in &drawn {
+                let ((x, y), (fg, _)) = (corner(col, row), colors(col, row));
+                for &mark in self.vt.marks(cell((col, row))) {
+                    let Some(pen) = font.font().centered(mark, font_size, cell_w) else { continue };
+                    fb.push_clip(libgfx::surface::Rect::new(x, y, cell_w as i32, cell_h as i32));
+                    ttf_font::draw_char(fb, font, mark, x + pen, y, font_size, color(fg));
+                    fb.pop_clip();
+                }
+            }
             fb.pop_clip();
         } else {
+            let (blocks, glyphs): (Vec<_>, Vec<_>) = glyphs.partition(|&at| matches!(cell(at).ch, '\u{2580}'..='\u{259f}'));
+            fb.batch(|fb| {
+                for &(col, row) in &blocks {
+                    let ((x, y), (fg, bg)) = (corner(col, row), colors(col, row));
+                    let (parts, quarters) = block(cell((col, row)).ch, cell_w as i32, cell_h as i32);
+                    let mix = |fg: u8, bg: u8| ((u32::from(fg) * quarters + u32::from(bg) * (4 - quarters)) / 4) as u8;
+                    let fg = Color::rgb(mix(fg.r, bg.r), mix(fg.g, bg.g), mix(fg.b, bg.b));
+                    for (left, top, right, bottom) in parts {
+                        shapes::fill_rect(fb, x + left, y + top, right - left, bottom - top, fg);
+                    }
+                }
+            });
             // The bitmap font's advance is the cell width: a row's characters of one colour
             // in a run are one draw.
-            let shown = |col, row| stand_in(self.vt.view_cell(col, row).display_char());
+            let shown = |at| stand_in(cell(at).display_char());
             let mut i = 0;
             while i < glyphs.len() {
-                let (col, row, fg) = glyphs[i];
-                let mut text = String::from(shown(col, row));
+                let (col, row) = glyphs[i];
+                let fg = colors(col, row).0;
+                let mut text = String::from(shown(glyphs[i]));
                 let mut j = i + 1;
-                while j < glyphs.len() && glyphs[j].1 == row && glyphs[j].2 == fg
-                    && glyphs[j].0 == col + (j - i) && cell_w == bitmap_font::metrics_at(bitmap_height).char_width {
-                    text.push(shown(glyphs[j].0, row));
+                while j < glyphs.len() && glyphs[j] == (col + (j - i), row) && colors(glyphs[j].0, row).0 == fg
+                    && cell_w == bitmap_font::metrics_at(bitmap_height).char_width {
+                    text.push(shown(glyphs[j]));
                     j += 1;
                 }
-                bitmap_font::draw_text_at(fb, text.as_bytes(), x_off + col * cell_w, y_off + row * cell_h, fg, bitmap_height);
+                bitmap_font::draw_text_at(fb, text.as_bytes(), x_off + col * cell_w, y_off + row * cell_h, color(fg), bitmap_height);
                 i = j;
             }
         }
         fb.batch(|fb| {
-            for row in 0..rows {
-                for col in 0..cols {
-                    let cell = self.vt.view_cell(col, row);
-                    if changed[row * cols + col] && cell.underline {
-                        shapes::fill_rect(fb, (x_off + col * cell_w) as i32,
-                            (y_off + (row + 1) * cell_h - 1) as i32,
-                            cell_w as i32, 1, fg_of(cell, self.selection.contains(col, row)));
-                    }
+            for &(col, row) in &drawn {
+                let (x, y) = corner(col, row);
+                for (line, height) in [(cell((col, row)).underline, cell_h - 1), (cell((col, row)).struck(), cell_h * 11 / 20)] {
+                    if line { shapes::fill_rect(fb, x, y + height as i32, cell_w as i32, 1, color(colors(col, row).0)); }
                 }
             }
         });
-        // Cursor underline
-        let (cursor_x, cursor_y) = self.vt.cursor();
-        if self.vt.view_offset() == 0 && self.vt.cursor_visible() && cursor_y < rows && cursor_x < cols
-            && changed[cursor_y * cols + cursor_x] {
-            let cx = x_off + cursor_x * cell_w;
-            let cy = y_off + cursor_y * cell_h + cell_h - 2;
-            let w = cell_w.min(max_x.saturating_sub(cx));
-            let h = 2usize.min(max_y.saturating_sub(cy));
-            if w > 0 && h > 0 {
-                shapes::fill_rect(fb, cx as i32, cy as i32, w as i32, h as i32, Color::WHITE);
-            }
+        // The cursor: a line below its character, or before it. A block is there already.
+        if let Some(cursor) = cursor.filter(|cursor| cursor.shape != 1 && changed[cursor.at.1 * cols + cursor.at.0]) {
+            let (x, y) = corner(cursor.at.0, cursor.at.1);
+            let (cell_w, cell_h) = (cell_w as i32, cell_h as i32);
+            let (y, w, h) = if cursor.shape == 3 { (y, 2.min(cell_w), cell_h) } else { (y + (cell_h - 2).max(0), cell_w, 2.min(cell_h)) };
+            shapes::fill_rect(fb, x, y, w, h, color(cursor.color));
+        }
+    }
+
+    fn look(&self) -> Look { Look { reversed: self.vt.reversed(), gone: self.gone } }
+
+    /// What is behind text without a colour of its own, and around the grid.
+    pub fn background(&self) -> libvt::Color { self.look().shown(libvt::BG_COLOR) }
+
+    /// Half a second is over: what blinks goes, or comes back. When nothing on the screen blinks,
+    /// nothing is drawn.
+    pub fn blink(&mut self) {
+        let blinks = self.paint.blinks();
+        if blinks || self.gone {
+            self.gone = blinks && !self.gone;
+            self.dirty = true;
         }
     }
 }
 
-/// What the bitmap font draws for a character. It has no lines, blocks, or symbols, so these get
+/// The parts of a cell that a block element fills, each with its left, top, right, and bottom, and
+/// how many quarters of the text's colour are in them (The Unicode Standard, "Block Elements").
+fn block(ch: char, w: i32, h: i32) -> (Vec<(i32, i32, i32, i32)>, u32) {
+    let n = ch as i32 - 0x2580;
+    let part = |whole: i32, eighths: i32| (whole * eighths + 4) / 8;
+    let (middle, half) = (part(w, 4), part(h, 4));
+    let quadrants = [(0, 0, middle, half), (middle, 0, w, half), (0, half, middle, h), (middle, half, w, h)];
+    // The upper left, upper right, lower left, and lower right quadrants of 2596 to 259F.
+    const QUADRANTS: [u8; 10] = [0b0100, 0b1000, 0b0001, 0b1101, 0b1001, 0b0111, 0b1011, 0b0010, 0b0110, 0b1110];
+    let parts = match n {
+        0 => vec![(0, 0, w, half)],
+        1..=8 => vec![(0, h - part(h, n).max(1), w, h)],
+        9..=15 => vec![(0, 0, part(w, 16 - n).max(1), h)],
+        16 => vec![(middle, 0, w, h)],
+        17..=19 => return (vec![(0, 0, w, h)], n as u32 - 16),
+        20 => vec![(0, 0, w, part(h, 1).max(1))],
+        21 => vec![(w - part(w, 1).max(1), 0, w, h)],
+        _ => (0..4).filter(|i| QUADRANTS[n as usize - 22] >> i & 1 != 0).map(|i| quadrants[i]).collect(),
+    };
+    (parts, 4)
+}
+
+/// What the bitmap font draws for a character. It has no lines or symbols, so these get
 /// the ASCII that curses uses on a terminal without them (curs_addch(3), "Line Graphics").
 fn stand_in(ch: char) -> char {
     match ch {
@@ -161,8 +218,7 @@ fn stand_in(ch: char) -> char {
         '\u{2502}' | '\u{2503}' | '\u{2551}' | '\u{2575}' | '\u{2577}' => '|',
         '\u{23bd}' => '_',
         '\u{2500}'..='\u{257f}' | '\u{25c6}' => '+',
-        '\u{2591}'..='\u{2593}' => ':',
-        '\u{2588}' | '\u{2409}'..='\u{240d}' | '\u{2424}' => '#',
+        '\u{2409}'..='\u{240d}' | '\u{2424}' => '#',
         '\u{2264}' => '<',
         '\u{2265}' => '>',
         '\u{2260}' => '!',
