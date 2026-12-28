@@ -374,7 +374,23 @@
         },
         {
           "id": "pipe-size",
-          "title": "F_SETPIPE_SZ sets a power-of-two number of pages that binds writes, refuses a shrink below the queued bytes (EBUSY), and keeps a user within pipe-max-size (EPERM)"
+          "title": "F_SETPIPE_SZ sets a power-of-two number of pages that binds writes, refuses a shrink below the queued bytes (EBUSY), and keeps a user within pipe-max-size and, over all their pipes, pipe-user-pages-soft (EPERM) and pipe-user-pages-hard (ENFILE)"
+        },
+        {
+          "id": "rights-in-flight",
+          "title": "A user has as many descriptors in flight over Unix sockets as RLIMIT_NOFILE and one message past it (ETOOMANYREFS), until they are received or closed"
+        },
+        {
+          "id": "fork-protected",
+          "title": "fork gives the child the bytes of pages that mprotect allows no access to, and each side its own copy"
+        },
+        {
+          "id": "adopted-ended",
+          "title": "A subreaper that already waits is told of a child that had ended before it was adopted"
+        },
+        {
+          "id": "flock-restart",
+          "title": "A wait for a file lock goes on after a handler set with SA_RESTART and ends with EINTR after another"
         },
         {
           "id": "pidfd",
