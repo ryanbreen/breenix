@@ -49,7 +49,7 @@ impl event_queue::Hooks for One {
     fn mask_irqs(&self) {}
     fn restore_irqs(&self, _: ()) {}
     fn current_tid(&self) -> Option<u64> { Some(7) }
-    fn publish_blocked(&self, tid: u64, deadline: Option<u64>, _: usize) -> bool { self.republish(tid, deadline) }
+    fn publish_blocked(&self, tid: u64, deadline: Option<u64>, _: usize) -> bool { self.republish(tid, deadline, || false) }
     fn end_wait(&self, _: u64) { BLOCKED.store(false, Ordering::SeqCst); }
     fn wake_task(&self, _: u64) { panic!("a restore request may hold the core's lock"); }
     fn wake_from_interrupt(&self, _: u64) { WORD.arrive_current(Arrival::Woken); INBOX.store(true, Ordering::SeqCst); }
@@ -67,7 +67,11 @@ impl ParkHooks for One {
     fn set_irqs(&self, _: bool) {}
     fn now_ns(&self) -> u64 { now_ns() }
     fn pending_signal(&self, _: WaitMode) -> Option<SignalEnd> { None }
-    fn republish(&self, _: u64, _: Option<u64>) -> bool { BLOCKED.store(true, Ordering::SeqCst); true }
+    fn republish(&self, _: u64, _: Option<u64>, ended: impl Fn() -> bool) -> bool {
+        let blocked = !ended();
+        BLOCKED.store(blocked, Ordering::SeqCst);
+        blocked
+    }
     fn sleep(&self) {
         if SLEEPS.fetch_add(1, Ordering::SeqCst) == 0 {
             request_restore(3);
