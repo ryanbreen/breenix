@@ -252,7 +252,7 @@ pub(crate) fn connect_datagram(path: &[u8]) -> i32 {
     fd.raw() as i32
 }
 pub(crate) fn send_datagram(fd: i32, data: &[u8]) -> bool {
-    libbreenix::socket::send_quietly(Fd::from_raw(fd as u64), data) == Ok(data.len())
+    libbreenix::socket::send_quietly(Fd::from_raw(fd as u64), data).is_ok_and(|sent| sent == data.len())
 }
 
 /// Read bytes from a file descriptor: C's read, a cancellation point.
