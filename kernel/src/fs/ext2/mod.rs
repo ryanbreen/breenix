@@ -2259,7 +2259,7 @@ fn mount_home_device(device: alloc::boxed::Box<dyn BlockDevice>) -> Result<alloc
     let backend = alloc::sync::Arc::try_new(adapter::Ext2Adapter::new(fs.mount_pin))
         .map_err(|_| "No memory for ext2 mount")?;
     let path = adapter::owned(b"/home").map_err(|_| "No memory for ext2 mount")?;
-    let flags = crate::fs::vfs::mount::HOME_FLAGS;
+    let flags = adapter::Ext2Adapter::mount_flags(&fs, crate::fs::vfs::mount::HOME_FLAGS);
     let root = u64::from(fs.namespace.root);
     let root_id = crate::fs::vfs::mount::find_mount("/").ok_or("Missing root mount")?;
     let root_fs = crate::fs::vfs::mount::filesystem(root_id).map_err(|_| "Missing root filesystem")?;
@@ -2306,7 +2306,7 @@ fn mount_explicit_device(
     let root = fs.namespace.root.into();
     let mut installed = fs_write_raw(slot).map_err(errno::errno)?;
     mount::register(mount::MountPoint::new(
-        point.id, path, "ext2", point.flags,
+        point.id, path, "ext2", adapter::Ext2Adapter::mount_flags(&fs, point.flags),
         mount::Backend::Fs(backend.clone()), root, point.cover, point.parent,
     ))?;
     // Registration, which can be refused, precedes activation's s_state

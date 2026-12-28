@@ -242,6 +242,23 @@ fn device_id_comes_from_the_entry() {
     assert_eq!(table.device_id(id + 1), None);
 }
 
+/// Its features or its device can keep a filesystem from writing. Its mount says so.
+#[test]
+fn a_filesystem_that_cannot_write_is_mounted_read_only() {
+    use crate::host_mounts::read_mount;
+    let disk = Fixture::new();
+    let home = MountFlags { nosuid: true, nodev: true, ..MountFlags::default() };
+    for (read_only, shown) in [(false, "rw,nosuid,nodev"), (true, "ro,nosuid,nodev")] {
+        if read_only {
+            disk.remount_read_only();
+        }
+        let guard = read_mount(disk.pin()).unwrap();
+        let mut table = MountTable::new();
+        Ext2Adapter::new(disk.pin()).register_root(guard.as_ref().unwrap(), home, &mut table, || ()).unwrap();
+        assert_eq!(table.get(disk.pin().mount_id).unwrap().flags().options(), shown);
+    }
+}
+
 // E1-15 review M2: a root registration that fails at a later bind leaves no
 // part of itself in the table, so the mounting caller can report the error
 // without having exposed a root whose filesystem it did not install.

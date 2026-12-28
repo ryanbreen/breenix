@@ -110,6 +110,11 @@ impl Ext2Adapter {
             let _ = table.remove(native, true);
         }
     }
+    /// The flags of a mount of `fs` that is asked for with `flags`: a filesystem
+    /// that its device or its features keep from writing is read-only.
+    pub fn mount_flags(fs: &Ext2Fs, flags: MountFlags) -> MountFlags {
+        MountFlags { read_only: flags.read_only || fs.is_read_only(), ..flags }
+    }
     fn insert_root<B>(
         fs: &Ext2Fs,
         native: usize,
@@ -119,6 +124,7 @@ impl Ext2Adapter {
     ) -> Result<(), Errno> {
         use crate::fs::vfs::mount_table::Entry;
         let ns = fs.namespace();
+        let flags = Self::mount_flags(fs, flags);
         table.insert(Entry::new(
             native,
             owned(b"/")?,
