@@ -27,6 +27,7 @@ const CHPASSWD: &str = "/usr/sbin/chpasswd";
 const GPASSWD: &str = "/usr/bin/gpasswd";
 const IFUP: &str = "/usr/sbin/ifup";
 const IFDOWN: &str = "/usr/sbin/ifdown";
+const IFQUERY: &str = "/usr/sbin/ifquery";
 const HOSTNAME: &str = "/bin/hostname";
 const DATE: &str = "/bin/date";
 const SVC: &str = "/usr/bin/svc";
@@ -146,6 +147,21 @@ fn publish(path: &str, bytes: &[u8]) -> Result<(), String> {
     std::fs::File::open(dir).and_then(|d| d.sync_all()).map_err(|e| format!("{}: {e}", dir.display()))
 }
 
+/// Run ifup on `iface` without ifdown before it, and answer whether its
+/// commands worked. When ifup has the interface on record as configured, it
+/// does nothing without --force, and with it the status is 0 also when a
+/// command failed (ifup(8)). So ifup then gets an empty record of its own. The
+/// one that it keeps still has the interface as configured.
+fn ifup_as_it_is(iface: &str) -> Result<(), String> {
+    if run(IFQUERY, &[b"--state", iface.as_bytes()]).is_err() {
+        return run(IFUP, &[iface.as_bytes()]);
+    }
+    let record = format!("/run/bprefs-helper.{}", std::process::id());
+    let up = run(IFUP, &[format!("--state-dir={record}").as_bytes(), iface.as_bytes()]);
+    let _ = std::fs::remove_dir_all(&record);
+    up
+}
+
 /// Configure `iface` by `method`: its stanza, then ifup. ifup's answer is
 /// the operation's; when it fails, the file gets back what it held, so the
 /// boot step does not apply a stanza that did not apply now.
@@ -153,11 +169,11 @@ fn publish(path: &str, bytes: &[u8]) -> Result<(), String> {
 /// For a static address, ifdown runs first, forced because the kernel, not
 /// ifup, configured the interface at boot; it deconfigures with the new
 /// stanza, and reports a step it cannot undo and goes on. For DHCP, ifup runs
-/// alone: it asks the kernel's client to renew, and a lease replaces the
-/// interface's address and routes when it comes. Where the kernel runs a
-/// client only for other drivers (an address fixed at boot, as on ARM64 QEMU),
-/// it refuses that request before changing the interface, so the interface
-/// keeps its address (kernel/src/net/control.rs, dhcp_request).
+/// alone (`ifup_as_it_is`): it asks the kernel's client to renew, and a lease
+/// replaces the interface's address and routes when it comes. Where the kernel
+/// runs a client only for other drivers (an address fixed at boot, as on ARM64
+/// QEMU), it refuses that request before changing the interface, so the
+/// interface keeps its address (kernel/src/net/control.rs, dhcp_request).
 fn interface(iface: &str, method: &Method) -> Result<(), String> {
     let devices = read_config(PROC_NET_DEV)?;
     if !netchange::devices(&devices).contains(&iface.as_bytes()) {
@@ -167,7 +183,7 @@ fn interface(iface: &str, method: &Method) -> Result<(), String> {
     let old = read_config(netconf::INTERFACES)?;
     publish(netconf::INTERFACES, &netchange::set_interface(&old, iface, method))?;
     let up = match method {
-        Method::Dhcp => run(IFUP, &[b"--force", iface.as_bytes()]),
+        Method::Dhcp => ifup_as_it_is(iface),
         Method::Static { .. } => {
             let _ = run(IFDOWN, &[b"--force", iface.as_bytes()]);
             run(IFUP, &[iface.as_bytes()])
