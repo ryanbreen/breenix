@@ -68,8 +68,15 @@ impl Script {
         }
         if self.0.iter().any(|s| !self.1.contains_key(s.owner)) { return Err("unwitnessed script owner".into()); }
         let mut live = Vec::<&Submitted>::new();
-        for (index, (&global, &script)) in ordered.iter().enumerate() {
-            if global != index as u64 + 1 { return Err(format!("global sequence gap at {global}")); }
+        // Before the first thing that somebody draws, the host says in the log who that is and
+        // when. That has a number of its own and answers nothing that was submitted. It says so
+        // again only a minute later, and it says nothing before an Undo.
+        let mut signed = std::collections::BTreeSet::new();
+        let mut last = 0;
+        for (&global, &script) in &ordered {
+            if !matches!(script.op, Op::Undo) && signed.insert(script.owner) { last += 1; }
+            last += 1;
+            if global != last { return Err(format!("global sequence gap at {global}, expected {last}")); }
             match script.op {
                 Op::Undo => {
                     let index = live.iter().rposition(|s| s.owner == script.owner).ok_or("accepted undo without owned stroke")?;
@@ -82,7 +89,7 @@ impl Script {
         for script in live {
             if let Op::Stroke { y, color } = script.op { expected.colored_horizontal(10, 40, y, color); }
         }
-        let globals = libjson::json!((1..=ordered.len() as u64).collect::<Vec<_>>());
+        let globals = libjson::json!((1..=last).collect::<Vec<u64>>());
         Ok((expected, globals))
     }
     fn converge(&mut self, t: &mut App, owners: &[&str]) -> Result<(), String> {

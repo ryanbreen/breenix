@@ -82,7 +82,18 @@ pub(super) fn canvas_drag(t: &mut App, from: (i32,i32), steps: &[(i32,i32)]) -> 
     let scale = scale as i32;
     t.drag("canvas", (from.0*scale,from.1*scale), &steps.iter().map(|&(x,y)| (x*scale,y*scale)).collect::<Vec<_>>())
 }
-fn capture(t: &mut App, expected: &Expected) -> Result<(), String> {
+/// The window shows exactly this drawing. The tool in the hand is drawn over it at the pointer, so
+/// the pointer first leaves it, and the frame without the tool comes a little after that.
+pub(super) fn capture(t: &mut App, expected: &Expected) -> Result<(), String> {
+    t.hover("status", (4, 4))?;
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        let shown = compare(t, expected);
+        if shown.is_ok() || std::time::Instant::now() >= until { return shown; }
+        libbreenix::time::sleep_ms(10).map_err(|e| e.to_string())?;
+    }
+}
+fn compare(t: &mut App, expected: &Expected) -> Result<(), String> {
     let tree = t.tree()?;
     let bounds = tree.children.iter().find(|n| n.key == "canvas").ok_or("missing canvas")?.bounds;
     let scale = bounds[2] / 200;
