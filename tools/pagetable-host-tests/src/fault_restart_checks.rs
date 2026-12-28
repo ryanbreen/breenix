@@ -474,6 +474,170 @@ fn an_allocation_reclaim_cannot_satisfy_fails_after_bounded_waits() {
     assert_eq!((env.parks.get(), lookups.get()), (0, 1));
 }
 
+/// A file's page that is not in memory, as the kernel's fault finds it: the
+/// lookup takes the page table's frame and leaves the read, and the read takes
+/// a frame of its own once no lock is held.
+struct AbsentPage<'a> {
+    space: &'a Space,
+    frames: &'a Frames,
+    table: Cell<bool>,
+    lookups: Cell<u32>,
+    reads: Cell<u32>,
+    in_memory: Cell<bool>,
+}
+
+impl<'a> AbsentPage<'a> {
+    fn new(space: &'a Space, frames: &'a Frames) -> Self {
+        let (zero, no) = (Cell::new(0), Cell::new(false));
+        Self { space, frames, table: no.clone(), lookups: zero.clone(), reads: zero, in_memory: no }
+    }
+
+    fn look(&self, map: &Map, left: &mut Option<u64>) -> Lookup<Arc<Progress>> {
+        self.lookups.set(self.lookups.get() + 1);
+        if map.covering(BASE).is_none() {
+            return Lookup::Signal(SIGSEGV);
+        }
+        if !self.table.get() {
+            if self.frames.take().is_none() {
+                return Lookup::NoMemory;
+            }
+            self.table.set(true);
+        }
+        if !self.in_memory.get() {
+            *left = Some(BASE);
+        }
+        Lookup::Resolved
+    }
+
+    fn read(&self) -> Resolution {
+        assert!(self.space.try_write().is_some(), "the read ran under the mapping lock");
+        self.reads.set(self.reads.get() + 1);
+        if self.frames.take().is_none() {
+            return Resolution::OutOfMemory;
+        }
+        self.in_memory.set(true);
+        Resolution::Resolved
+    }
+
+    fn fault(&self, env: &Script<'_>, steps: &FaultSteps, mode: FaultMode) -> Resolution {
+        self.space.resolve_fault_then(env, steps, true, mode, |map, left| self.look(map, left), |page, _| {
+            assert_eq!(page, BASE);
+            steps.held_step(|| Some(()), || env.kill_pending(), || self.read())
+        })
+    }
+}
+
+/// The page table took the last frame, and swap can free another (the review of
+/// #4674). These four fail when `resolve_fault_then` returns the end of `then`.
+#[test]
+fn a_read_that_finds_no_frame_waits_for_reclaim_and_the_fault_looks_again() {
+    let space = space(&[(BASE, BASE + 4 * PAGE, false, 1)]);
+    let frames = Frames::with(&[100]);
+    let page = AbsentPage::new(&space, &frames);
+    let reclaim = Arc::new(Progress::new());
+    let env = Script { reclaim: Some(reclaim.clone()), ..Script::default() }.then(At::Asleep(Box::new(|| {
+        assert!(space.try_write().is_some(), "the fault waited with the mapping lock");
+        frames.free.lock().unwrap().push(101);
+        reclaim.advance();
+    })));
+    let steps = FaultSteps::new();
+    assert_eq!(page.fault(&env, &steps, FaultMode::Sleepable), Resolution::Resolved);
+    assert_eq!((page.lookups.get(), page.reads.get()), (2, 2), "the fault started again");
+    assert_eq!((env.slept.get(), env.restarts.get()), (1, 1));
+
+    // The mapping went while the fault waited: nothing is read for it.
+    let space = self::space(&[(BASE, BASE + 4 * PAGE, false, 1)]);
+    let frames = Frames::with(&[100]);
+    let page = AbsentPage::new(&space, &frames);
+    let env = Script { reclaim: Some(reclaim.clone()), ..Script::default() }.then(At::Asleep(Box::new(|| {
+        space.write().vmas.clear();
+        frames.free.lock().unwrap().push(101);
+        reclaim.advance();
+    })));
+    assert_eq!(page.fault(&env, &FaultSteps::new(), FaultMode::Sleepable), Resolution::Signal(SIGSEGV));
+    assert_eq!((page.lookups.get(), page.reads.get()), (2, 1));
+}
+
+#[test]
+fn the_lookups_and_the_reads_of_one_fault_share_the_bound_on_its_waits() {
+    // The lookup waits `first` times for its table, and then each read fails.
+    // `own` more waits are a swapped page's, which waits for its frame itself.
+    for (first, own) in [(0, 0), (1, 0), (FAULT_MEMORY_WAITS, 0), (1, 2), (0, FAULT_MEMORY_WAITS)] {
+        let space = space(&[(BASE, BASE + 4 * PAGE, false, 1)]);
+        let frames = Frames::default();
+        let page = AbsentPage::new(&space, &frames);
+        let reclaim = Arc::new(Progress::new());
+        let mut env = Script { reclaim: Some(reclaim.clone()), ..Script::default() };
+        for wait in 1..=FAULT_MEMORY_WAITS - own {
+            let (reclaim, frames) = (reclaim.clone(), &frames);
+            env = env.then(At::Asleep(Box::new(move || {
+                if wait == first {
+                    frames.free.lock().unwrap().push(100);
+                }
+                reclaim.advance();
+            })));
+        }
+        if first == 0 {
+            page.table.set(true);
+        }
+        let steps = FaultSteps::new();
+        let mut waited = false;
+        let end = space.resolve_fault_then(&env, &steps, true, FaultMode::Sleepable, |map, left| page.look(map, left), |_, waits| {
+            if !std::mem::replace(&mut waited, true) {
+                *waits += own;
+            }
+            page.read()
+        });
+        assert_eq!(end, Resolution::OutOfMemory, "first={first} own={own}");
+        assert_eq!(env.slept.get() + own, FAULT_MEMORY_WAITS, "first={first} own={own}: one bound for the fault");
+        assert_eq!(env.restarts.get(), env.slept.get(), "first={first} own={own}: the restarts are one count");
+        assert!(!steps.killed());
+    }
+}
+
+#[test]
+fn a_kill_ends_the_wait_after_a_read_that_found_no_frame() {
+    // The kill ends the wait, or comes with the wake that wins it.
+    for woken in [false, true] {
+        let space = space(&[(BASE, BASE + 4 * PAGE, false, 1)]);
+        let frames = Frames::with(&[100]);
+        let page = AbsentPage::new(&space, &frames);
+        let reclaim = Arc::new(Progress::new());
+        let kill = Cell::new(false);
+        let change: Box<dyn FnOnce() + '_> = Box::new(|| {
+            frames.free.lock().unwrap().push(101);
+            kill.set(true);
+            reclaim.advance();
+        });
+        let step = if woken { At::Asleep(change) } else { At::Ends(ProgressEnd::Killed, change) };
+        let env = Script { reclaim: Some(reclaim.clone()), kill: Some(&kill), ..Script::default() }.then(step);
+        let steps = FaultSteps::new();
+        assert_eq!(page.fault(&env, &steps, FaultMode::Sleepable), Resolution::Killed, "woken={woken}");
+        assert!(steps.killed(), "woken={woken}: the handler carries the kill out");
+        assert_eq!((page.lookups.get(), page.reads.get()), (1, 1), "woken={woken}: the fault does not go on");
+    }
+}
+
+/// Without a pass to wait for, and where the fault may not sleep, a read that
+/// finds no frame ends the fault, as before. So does a wait without memory for
+/// its queue entry.
+#[test]
+fn a_read_that_finds_no_frame_ends_a_fault_that_has_nothing_to_wait_for() {
+    let reclaim = Arc::new(Progress::new());
+    for (target, mode, parks) in [
+        (None, FaultMode::Sleepable, 0),
+        (Some(reclaim.clone()), FaultMode::Atomic, 0),
+        (Some(reclaim), FaultMode::Sleepable, 1),
+    ] {
+        let space = space(&[(BASE, BASE + 4 * PAGE, false, 1)]);
+        let frames = Frames::with(&[100]);
+        let page = AbsentPage::new(&space, &frames);
+        let env = Script { reclaim: target, ..Script::default() }.then(At::Ends(ProgressEnd::NoMemory, Box::new(|| {})));
+        assert_eq!(page.fault(&env, &FaultSteps::new(), mode), Resolution::OutOfMemory, "{mode:?} {parks}");
+        assert_eq!((env.parks.get(), page.lookups.get(), page.reads.get()), (parks, 1, 1), "{mode:?} {parks}");
+    }
+}
+
 #[test]
 fn a_vma_replaced_while_the_fault_sleeps_installs_the_new_mappings_page() {
     let space = space(&[(BASE, BASE + 4 * PAGE, true, 1)]);

@@ -2,15 +2,19 @@
 //! F_SETPIPE_SZ, pipe(7)), pidfds (pidfd_open(2), pidfd_send_signal(2),
 //! waitid(2) P_PIDFD), process accounting (acct(2), acct(5)), the
 //! Ctrl-Alt-Del switch (reboot(2), proc_sys_kernel(5)), and
-//! /proc/<pid>/oom_score_adj (proc_pid_oom_score_adj(5)). Constants are the
-//! rust-lang libc crate's.
+//! /proc/<pid>/oom_score_adj (proc_pid_oom_score_adj(5)); and what one user may
+//! have in flight (unix(7)), what fork copies, who is told of an adopted child
+//! (PR_SET_CHILD_SUBREAPER(2const)), and a file lock that a signal interrupts
+//! (signal(7)). Constants are the rust-lang libc crate's.
 use super::{
     as_account, as_user, become_account, close, ok, open, pid, refused, sc, wait, want, write_fd, Checked, Dir, A,
     EACCES, EPERM, ESRCH, O_CLOEXEC, O_RDONLY, O_RDWR, O_WRONLY, SIGTERM,
 };
 use breenix_suite::suite::CaseResult;
 use libbreenix::process::{self, ForkResult};
+use libbreenix::signal::{self, Itimerval, Sigaction, Timeval, ITIMER_REAL, SA_RESTART};
 use libbreenix::syscall::nr;
+use std::sync::atomic::{AtomicI64, Ordering};
 
 const ENOENT: i64 = 2;
 const EBADF: i64 = 9;
@@ -40,6 +44,17 @@ const SIGUSR1: i32 = 10;
 const PIDFD_THREAD: u64 = 0o200;
 const PIDFD_SIGNAL_THREAD: u64 = 1;
 const PIDFD_SIGNAL_THREAD_GROUP: u64 = 2;
+const PIDFD_SIGNAL_PROCESS_GROUP: u64 = 4;
+const EINTR: i64 = 4;
+const ENFILE: i64 = 23;
+const ETOOMANYREFS: i64 = 109;
+const SIGALRM: i32 = 14;
+/// Breenix's own number: 36 is ENOSYS here.
+const PR_SET_CHILD_SUBREAPER: u64 = 0x4252_0007;
+const P_PID: u64 = 1;
+const WNOWAIT: u64 = 0x0100_0000;
+const WNOTHREAD: u64 = 0x2000_0000;
+const RLIMIT_NOFILE: u64 = 7;
 /// The pseudo-terminal master and the requests that unlock it, number its
 /// slave, and make it the caller's controlling terminal (ioctl_tty(2)).
 const O_NOCTTY: u64 = 0o400;
@@ -159,7 +174,8 @@ fn waitid(fd: i64, options: u64) -> (i64, [i32; 3]) {
 
 /// pipe(7) and fcntl(2): a pipe holds 65536 bytes until F_SETPIPE_SZ sets a
 /// power-of-two number of pages; the capacity binds writes, a shrink below
-/// the queued bytes is EBUSY, and a user stays within pipe-max-size.
+/// the queued bytes is EBUSY, and a user stays within pipe-max-size, and with
+/// all their pipes within pipe-user-pages-soft and pipe-user-pages-hard.
 pub(super) fn pipe_size() -> CaseResult {
     let [r, w] = pipe(O_NONBLOCK)?;
     let (r, w) = (Owned(r), Owned(w));
@@ -186,7 +202,196 @@ pub(super) fn pipe_size() -> CaseResult {
         let (_r, w) = (Owned(r), Owned(w));
         refused("a user past pipe-max-size", fcntl(w.0, F_SETPIPE_SZ, 1_048_577), EPERM)?;
         want(fcntl(w.0, F_SETPIPE_SZ, 1_048_576) == 1_048_576, "a user may reach pipe-max-size")
+    })?;
+    let (soft, hard) = ("/proc/sys/fs/pipe-user-pages-soft", "/proc/sys/fs/pipe-user-pages-hard");
+    want(read_adj(soft)? == "16384\n" && read_adj(hard)? == "0\n", "the limits' defaults")?;
+    ok("root sets the soft limit", write_text(soft, "20"))?;
+    ok("root sets the hard limit", write_text(hard, "24"))?;
+    let result = as_user(A, || {
+        let pipes = [pipe(0)?, pipe(0)?, pipe(0)?, pipe(0)?, pipe(0)?].map(|ends| ends.map(Owned));
+        let sizes = pipes.each_ref().map(|[r, _]| fcntl(r.0, F_GETPIPE_SZ, 0));
+        want(sizes == [65536, 8192, 8192, 8192, 8192], format!("pipes past the soft limit hold {sizes:?}"))?;
+        refused("a user growing a pipe past the limit", fcntl(pipes[1][0].0, F_SETPIPE_SZ, 16384), EPERM)?;
+        let mut fds = [0i32; 2];
+        refused("a pipe past the hard limit", sc(nr::PIPE2, &[fds.as_mut_ptr() as u64, 0]), ENFILE)?;
+        drop(pipes);
+        let [r, _w] = pipe(0)?.map(Owned);
+        want(fcntl(r.0, F_GETPIPE_SZ, 0) == 65536, "closed pipes no longer count")
+    });
+    let root = pipe(0).map(|ends| ends.map(Owned)).and_then(|[r, _w]| {
+        want(fcntl(r.0, F_SETPIPE_SZ, 1_048_576) == 1_048_576, "the limits do not hold for root")
+    });
+    ok("restoring the soft limit", write_text(soft, "16384"))?;
+    ok("restoring the hard limit", write_text(hard, "0"))?;
+    root?;
+    result
+}
+
+/// unix(7) ETOOMANYREFS: a user has as many descriptors in flight as
+/// RLIMIT_NOFILE, and one message past it.
+pub(super) fn rights_in_flight() -> CaseResult {
+    as_user(A, || {
+        let limit = [16u64, 16];
+        ok("prlimit", sc(nr::PRLIMIT64, &[0, RLIMIT_NOFILE, limit.as_ptr() as u64, 0]))?;
+        let mut ends = [0i32; 2];
+        // AF_UNIX, SOCK_DGRAM.
+        ok("socketpair", sc(nr::SOCKETPAIR, &[1, 2 | O_NONBLOCK, 0, ends.as_mut_ptr() as u64]))?;
+        let [a, b] = ends.map(|fd| Owned(i64::from(fd)));
+        let byte = [b'x'];
+        let iov = [byte.as_ptr() as u64, 1];
+        // struct cmsghdr for SOL_SOCKET SCM_RIGHTS and one descriptor, standard input.
+        let control = [20u64, 1 | 1 << 32, 0];
+        let msg = [0, 0, iov.as_ptr() as u64, 1, control.as_ptr() as u64, 24, 0];
+        let send = || sc(nr::SENDMSG, &[a.0 as u64, msg.as_ptr() as u64, 0]);
+        for n in 1..=17 {
+            want(send() == 1, format!("descriptor {n} in flight"))?;
+        }
+        refused("an 18th descriptor in flight", send(), ETOOMANYREFS)?;
+        want(write_fd(a.0, b"x") == 1, "a message without one still goes")?;
+        drop(b);
+        drop(a);
+        ok("socketpair", sc(nr::SOCKETPAIR, &[1, 2 | O_NONBLOCK, 0, ends.as_mut_ptr() as u64]))?;
+        let [a, _b] = ends.map(|fd| Owned(i64::from(fd)));
+        want(sc(nr::SENDMSG, &[a.0 as u64, msg.as_ptr() as u64, 0]) == 1, "closed with their socket, they are not in flight")
     })
+}
+
+/// fork(2): the child has the parent's memory, also where mprotect(2) allows no
+/// access until later.
+pub(super) fn fork_protected() -> CaseResult {
+    const LEN: u64 = 3 * 4096;
+    let protect = |at: u64, prot: u64| ok("mprotect", sc(nr::MPROTECT, &[at, LEN, prot])).map(drop);
+    as_account(None, || {
+        // PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS.
+        let at = ok("mmap", sc(nr::MMAP, &[0, LEN, 3, 0x22, -1i64 as u64, 0]))? as u64;
+        let bytes = at as *mut u8;
+        // The mapping is LEN bytes, of which these are the first and the last page.
+        let set = |a: u8, b: u8| unsafe { bytes.write_volatile(a); bytes.add(8192).write_volatile(b) };
+        let get = || unsafe { [bytes.read_volatile(), bytes.add(4096).read_volatile(), bytes.add(8192).read_volatile()] };
+        set(7, 9);
+        protect(at, 0)?;
+        let status = match process::fork().map_err(|e| format!("fork: {e:?}"))? {
+            ForkResult::Child => {
+                let fine = protect(at, 3).is_ok() && get() == [7, 0, 9];
+                set(1, 2);
+                process::exit(i32::from(!(fine && get() == [1, 0, 2])))
+            }
+            ForkResult::Parent(child) => wait(child.raw() as i32)?,
+        };
+        want(status == 0, format!("the child found other bytes: status {status:#x}"))?;
+        protect(at, 3)?;
+        want(get() == [7, 0, 9], "the parent's bytes are as they were")
+    })
+}
+
+/// PR_SET_CHILD_SUBREAPER(2const): a subreaper that already waits is told of a
+/// child that had ended before it was adopted. So is a thread that waits for its
+/// own children only (wait(2), __WNOTHREAD), when another thread leaves it one.
+pub(super) fn adopted_ended() -> CaseResult {
+    as_account(None, || {
+        let fork = || process::fork().map_err(|e| format!("fork: {e:?}"));
+        ok("prctl", sc(nr::PRCTL, &[PR_SET_CHILD_SUBREAPER, 1]))?;
+        let [r, w] = pipe(0)?.map(Owned);
+        let ForkResult::Parent(first) = fork()? else {
+            // It stays, so that only the adoption can wake the subreaper.
+            drop(w);
+            if let Ok(ForkResult::Child) = fork() {
+                let Ok(ForkResult::Parent(ended)) = fork() else { process::exit(7) };
+                let mut info = [0i32; 32];
+                let info = info.as_mut_ptr() as u64;
+                sc(nr::WAITID, &[P_PID, ended.raw() as u64, info, WEXITED | WNOWAIT, 0]);
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                process::exit(0);
+            }
+            read_fd(r.0, &mut [0]);
+            process::exit(0)
+        };
+        drop(r);
+        // SIGALRM ends a wait that nothing wakes.
+        signal::alarm(10);
+        let mut status = 0;
+        let who = ok("wait4", sc(nr::WAIT4, &[-1i64 as u64, &mut status as *mut i32 as u64, 0, 0]))?;
+        signal::alarm(0);
+        want(who != first.raw() as i64 && status == 7 << 8, format!("the wait ended with {who}, status {status:#x}"))?;
+        // `first` is a child of this thread. The other thread's child ends, and
+        // then the thread does.
+        let other = std::thread::spawn(|| {
+            let Ok(ForkResult::Parent(ended)) = process::fork() else { process::exit(8) };
+            let mut info = [0i32; 32];
+            sc(nr::WAITID, &[P_PID, ended.raw() as u64, info.as_mut_ptr() as u64, WEXITED | WNOWAIT, 0]);
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        });
+        signal::alarm(10);
+        let who = ok("wait4", sc(nr::WAIT4, &[-1i64 as u64, &mut status as *mut i32 as u64, WNOTHREAD, 0]))?;
+        signal::alarm(0);
+        want(other.join().is_ok(), "the other thread ended")?;
+        want(who != first.raw() as i64 && status == 8 << 8, format!("the wait ended with {who}, status {status:#x}"))?;
+        drop(w);
+        wait(first.raw() as i32).map(drop)
+    })
+}
+
+/// Where `on_alarm` reports.
+static ALARMS: AtomicI64 = AtomicI64::new(-1);
+
+extern "C" fn on_alarm(_: i32) {
+    write_fd(ALARMS.load(Ordering::Relaxed), b"a");
+}
+
+/// signal(7): flock(2) goes on after a handler set with SA_RESTART, and ends
+/// with EINTR after another.
+pub(super) fn flock_restart() -> CaseResult {
+    const LOCK_EX: u64 = 2;
+    const LOCK_UN: u64 = 8;
+    let dir = Dir::new("flock", 0o755, 0, 0)?;
+    let path = dir.path("lock");
+    // O_CREAT.
+    let open_lock = || ok("open", open(&path, O_RDWR | O_CLOEXEC | 0o100, 0o644)).map(Owned);
+    let flock = |fd: &Owned, operation: u64| sc(nr::FLOCK, &[fd.0 as u64, operation]);
+    let ours = open_lock()?;
+    ok("flock", flock(&ours, LOCK_EX))?;
+    let [r, w] = pipe(0)?.map(Owned);
+    match process::fork().map_err(|e| format!("fork: {e:?}"))? {
+        ForkResult::Child => {
+            ALARMS.store(w.0, Ordering::Relaxed);
+            // An alarm may come before the wait for the lock has begun. So they go
+            // on, and one of the next finds it waiting.
+            let alarms = |tv_usec: i64| {
+                let every = || Timeval { tv_sec: 0, tv_usec };
+                signal::setitimer(ITIMER_REAL, &Itimerval { it_interval: every(), it_value: every() }, None).is_ok()
+            };
+            let wait_for_lock = |flags: u64| {
+                let theirs = open_lock().unwrap_or(Owned(-1));
+                let mut action = Sigaction::new(on_alarm);
+                action.flags |= flags;
+                let set = signal::sigaction(SIGALRM, Some(&action), None).is_ok() && alarms(50_000);
+                let result = if set { flock(&theirs, LOCK_EX) } else { -1 };
+                alarms(0);
+                result
+            };
+            let first = wait_for_lock(0);
+            write_fd(w.0, b"b");
+            let second = wait_for_lock(SA_RESTART);
+            process::exit(i32::from(first != -EINTR) | i32::from(second != 0) << 1)
+        }
+        ForkResult::Parent(child) => {
+            drop(w);
+            let next = || {
+                let mut byte = [0];
+                (read_fd(r.0, &mut byte) == 1).then_some(byte[0])
+            };
+            // The first wait ends at an alarm, or here after 5 seconds of them. The
+            // second has gone on after an alarm by the third that follows.
+            let _ = (0..100).find(|_| next() != Some(b'a'));
+            for _ in 0..3 {
+                next();
+            }
+            ok("flock", flock(&ours, LOCK_UN))?;
+            let status = wait(child.raw() as i32)?;
+            want(status == 0, format!("status {status:#x}: 1 is no EINTR, 2 is no restart"))?;
+            Ok(())
+        }
+    }
 }
 
 /// pidfd_open(2), pidfd_send_signal(2), and waitid(2) P_PIDFD on a child.
@@ -199,6 +404,12 @@ pub(super) fn pidfd() -> CaseResult {
     let thread = Owned(ok("pidfd_open PIDFD_THREAD of its own thread", pidfd_open(tid, PIDFD_THREAD))?);
     want(poll_in(thread.0, 0)? == 0, "a running thread's pidfd is not readable")?;
     ok("signal 0 to its own thread", send(thread.0, 0, None, 0))?;
+    let led = std::thread::spawn(|| {
+        let tid = sc(nr::GETTID, &[]) as i32;
+        let thread = Owned(pidfd_open(tid, PIDFD_THREAD));
+        send(thread.0, 0, None, PIDFD_SIGNAL_PROCESS_GROUP)
+    });
+    refused("the process group of a thread that leads none", led.join().unwrap_or(0), ESRCH)?;
     let mut child = Child::start()?;
     let fd = Owned(ok("pidfd_open", pidfd_open(child.pid, 0))?);
     want(fcntl(fd.0, F_GETFD, 0) == FD_CLOEXEC, "a pidfd is close-on-exec")?;

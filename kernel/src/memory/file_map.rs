@@ -346,6 +346,8 @@ struct MapShared {
     disk_epoch: AtomicU64,
     disk_write_seq: AtomicU64,
     syncers: AtomicUsize,
+    /// A fault is taking a frame for a Hole (`FileFrames::claim_hole`).
+    hole_claimed: AtomicBool,
     /// The filesystem generation that last changed a page or the inode
     /// (docs/plans/e3-page-cache.md 11.6, `last_dirty_gen`): an fsync of a
     /// file whose last change is durable joins no generation.
@@ -1412,6 +1414,11 @@ impl PageMap {
         Ok(())
     }
 
+    /// The nodes that storing a page at `index` takes and the spare list lacks.
+    fn nodes_short(&self, index: u64) -> usize {
+        self.tree.nodes_needed(index).saturating_sub(self.spare.len())
+    }
+
     /// Store `page` at `index` with reserved nodes, onto its zone's
     /// inactive list (12.1). An index already present keeps its page, and
     /// `page` is dropped. A short reservation gives `page` back.
@@ -1595,7 +1602,7 @@ impl Isolated {
         let claimed = inner.populating.iter().any(|claim| claim.first <= index && index < claim.last);
         // The cache's reference and this scan's.
         let unreferenced = frame_refs(frame) == 2;
-        if page.dirty() || claimed || inner.bound(index) || !unreferenced {
+        if page.dirty() || claimed || inner.kept(index) || !unreferenced {
             return Verdict::Needed;
         }
         drop(inner.pages.take(index, false));
@@ -2097,9 +2104,18 @@ impl Drop for Binding {
                 inner.drop_stale_view();
                 map.refresh(&inner);
             }
+            // Another binding of all its range leaves nothing to retire: the
+            // pass would look at every cached page, at each end of one of
+            // several processes that run a program.
+            let covered = removed.as_ref().is_some_and(|gone| {
+                inner.bindings.iter().any(|rec| {
+                    rec.pgoff <= gone.pgoff && gone.pgoff + gone.pages <= rec.pgoff + rec.pages
+                })
+            });
             (
                 removed,
-                !inner.pages.is_empty() || !inner.holes.is_empty() || !inner.poisoned.is_empty(),
+                !covered
+                    && (!inner.pages.is_empty() || !inner.holes.is_empty() || !inner.poisoned.is_empty()),
                 inner.bindings.is_empty(),
             )
         };
@@ -2118,8 +2134,8 @@ impl Drop for Binding {
         // Pages this binding covered may now be unbound: ask the filesystem service
         // to retire them. Parked copies release their frames here, outside
         // the map lock.
+        map.request_writeback();
         if cached {
-            map.request_writeback();
             map.state.eviction_pending.store(true, Ordering::Release);
             self.handle.filesystem.request_eviction();
         }
@@ -2146,6 +2162,13 @@ fn sync_executable(_: PhysFrame) {}
 impl MapInner {
     fn bound(&self, index: u64) -> bool {
         self.bindings.iter().any(|rec| rec.covers(index))
+    }
+
+    /// Whether a binding keeps page `index` cached although no entry maps it.
+    /// A running image's does not (12.2): the file cannot change while it
+    /// runs, so the next fault reads the same bytes again.
+    fn kept(&self, index: u64) -> bool {
+        self.bindings.iter().any(|rec| !rec.exec && rec.covers(index))
     }
 
     /// Exec bindings and exec loads not yet bound. While this is nonzero the
@@ -2421,6 +2444,21 @@ impl MapInner {
         Ok(frame)
     }
 
+    /// Give the Hole at `index` the frame that a fault took for it, so that
+    /// `fault_frame` finds it resident and allocates nothing.
+    fn fill_hole(&mut self, index: u64, blank: &mut Blank) {
+        if !self.holes.contains(index) {
+            return;
+        }
+        let Some(page) = blank.page.take() else { return };
+        let short = self.pages.nodes_short(index);
+        self.pages.spare.take_from(&mut blank.nodes, short);
+        match self.pages.insert_reserved(index, page) {
+            Ok(()) => drop(self.holes.remove(index)),
+            Err(page) => blank.page = Some(page),
+        }
+    }
+
     fn rec_mut(&mut self, id: u64) -> Option<&mut BindingRec> {
         self.bindings.iter_mut().find(|rec| rec.id == id)
     }
@@ -2483,6 +2521,7 @@ impl MapState {
                 disk_epoch: AtomicU64::new(durable_epoch),
                 disk_write_seq: AtomicU64::new(0),
                 syncers: AtomicUsize::new(0),
+                hole_claimed: AtomicBool::new(false),
                 last_change: AtomicU64::new(0),
                 removed: spin::Once::new(),
                 wb_err: AtomicU64::new(0),
@@ -3773,8 +3812,18 @@ fn revoke_entry(
 pub(crate) enum MapError {
     NoMemory,
     /// The backend refused the transfer or a read, with its errno; a read
-    /// shorter than the size it was sampled against is EIO.
+    /// shorter than the size it was sampled against is EIO. A backend that
+    /// found no memory is `NoMemory` (`From<Errno>`).
     Io(Errno),
+}
+
+/// A backend's refusal. Its ENOMEM is `NoMemory`, as is one of the cache's own:
+/// it says nothing of the file's bytes, so a fault waits for memory and looks
+/// again instead of SIGBUS, and a readahead window counts as canceled.
+impl From<Errno> for MapError {
+    fn from(errno: Errno) -> Self {
+        if errno == Errno(crate::syscall::errno::ENOMEM) { MapError::NoMemory } else { MapError::Io(errno) }
+    }
 }
 
 impl MapError {
@@ -4021,6 +4070,7 @@ pub mod fill_window {
         static COPY: RefCell<Hook> = const { RefCell::new(None) };
         static FILLED: RefCell<Hook> = const { RefCell::new(None) };
         static COMMIT: RefCell<Hook> = const { RefCell::new(None) };
+        static UNCLAIMED: RefCell<Hook> = const { RefCell::new(None) };
         static DISCARDED: Cell<u64> = const { Cell::new(0) };
         static DATA: Cell<u64> = const { Cell::new(0) };
         static BATCH: Cell<u64> = const { Cell::new(0) };
@@ -4083,6 +4133,11 @@ pub mod fill_window {
     pub fn on_commit(hook: Hook) {
         COMMIT.with(|slot| *slot.borrow_mut() = hook);
     }
+    /// Run `hook(page)` when this thread's fault on file page `page` has
+    /// ended its fill's claim, before each look whether the page is there.
+    pub fn on_unclaimed(hook: Hook) {
+        UNCLAIMED.with(|slot| *slot.borrow_mut() = hook);
+    }
     pub fn discarded() -> u64 {
         DISCARDED.with(Cell::get)
     }
@@ -4110,6 +4165,9 @@ pub mod fill_window {
     }
     pub(super) fn filled(first: u64) {
         run(&FILLED, first);
+    }
+    pub(super) fn unclaimed(page: u64) {
+        run(&UNCLAIMED, page);
     }
     pub(super) fn committing(first: u64) {
         run(&COMMIT, first);
@@ -4184,7 +4242,7 @@ pub(crate) fn populate(
     first: u64,
     count: u64,
 ) -> Result<Population, MapError> {
-    let file = handle.filesystem.mapping_io(handle).map_err(MapError::Io)?;
+    let file = handle.filesystem.mapping_io(handle).map_err(MapError::from)?;
     let claim = populate_through(handle, &*file, first, count)?;
     Ok(Population { file, _claim: Some(claim) })
 }
@@ -4247,7 +4305,7 @@ pub(crate) fn populate_for_mmap(
     if !eager {
         // Publication still needs a transfer lease. Before the first fault
         // there are no cache pages for this mapping to keep against eviction.
-        let file = handle.filesystem.mapping_io(handle).map_err(MapError::Io)?;
+        let file = handle.filesystem.mapping_io(handle).map_err(MapError::from)?;
         return Ok(Population { file, _claim: None });
     }
     match stream {
@@ -4274,14 +4332,18 @@ pub(crate) fn fault_cluster(index: u64, low: u64, high: u64, valid: u64) -> (u64
 /// claim-lint:ok: normative E3-11 behaviour (docs/plans/e3-page-cache.md 9.1-9.4), checked by tools/vfs-host-tests/tests/mapped_coherence.rs.
 ///
 /// Ok when the page is cached now, a Hole, or past EOF (the next fault maps
-/// it, or raises SIGBUS). Otherwise the fill's error, which is SIGBUS for the
-/// access (POSIX `mmap`: a reference to a page that cannot be read). A page
-/// of the cluster that cannot be read does not fail the fault on another:
-/// a device request that covers it fails whole, so when the cluster leaves
-/// `index` unfilled, `index` is filled again on its own.
+/// it, or raises SIGBUS). Ok too when reclaim took the page again since its
+/// claim ended, as it may a running image's (12.2): the next fault fills it.
+/// Otherwise the fill's error: `NoMemory`, for which the fault waits, or one
+/// that is SIGBUS for the access (POSIX `mmap`: a reference to a page that
+/// cannot be read). A page of the cluster that cannot be read does not fail
+/// the fault on another: a device request that covers it fails whole, so when
+/// the cluster leaves `index` unfilled, `index` is filled again on its own.
 pub(crate) fn fill_for_fault(handle: &VNode, index: u64, first: u64, last: u64) -> Result<(), MapError> {
     let map = &handle.map;
     let settled = || {
+        #[cfg(test)]
+        fill_window::unclaimed(index);
         let inner = map.state.inner.lock();
         inner.pages.contains(index) || inner.holes.contains(index) || index >= pages(inner.mapped_size)
     };
@@ -4293,13 +4355,17 @@ pub(crate) fn fill_for_fault(handle: &VNode, index: u64, first: u64, last: u64) 
         fill_claimed(handle, &mut transfer, claim.id, first, last, Others::Wait, true)
     };
     let mut filled = fill(first, last);
-    if filled.is_err() && (first, last) != (index, index + 1) && !settled() {
-        filled = fill(index, index + 1);
-    }
+    // One look that finds the page is enough: reclaim can take it before another.
     if settled() {
         return Ok(());
     }
-    Err(filled.err().unwrap_or(MapError::Io(Errno(crate::syscall::errno::EIO))))
+    if filled.is_err() && (first, last) != (index, index + 1) {
+        filled = fill(index, index + 1);
+        if settled() {
+            return Ok(());
+        }
+    }
+    filled
 }
 
 /// The readahead a stream's demand ending at `end` asks for (`populate_stream`).
@@ -4545,7 +4611,7 @@ impl Transfer<'_> {
             Transfer::Held(file) => Ok(*file),
             Transfer::Lazy(slot) => {
                 if slot.is_none() {
-                    *slot = Some(handle.filesystem.mapping_io(handle).map_err(MapError::Io)?);
+                    *slot = Some(handle.filesystem.mapping_io(handle).map_err(MapError::from)?);
                 }
                 slot.as_deref().ok_or(MapError::NoMemory)
             }
@@ -4683,10 +4749,10 @@ fn fill_claimed(
                 FillBatch::new(low, size, (high - low) as usize).map_err(|_| MapError::NoMemory)?;
             #[cfg(test)]
             fill_window::batch(high - low);
-            match file.get(handle).and_then(|io| handle.filesystem.fill(handle, io, &mut batch).map_err(MapError::Io)) {
+            match file.get(handle).and_then(|io| handle.filesystem.fill(handle, io, &mut batch).map_err(MapError::from)) {
                 Ok(()) => {}
-                Err(MapError::Io(errno)) if keep_prefix => {
-                    fail(&mut failure, low, errno);
+                Err(error) if keep_prefix => {
+                    fail(&mut failure, low, Errno(error.errno()));
                     break;
                 }
                 Err(error) => {
@@ -4749,7 +4815,7 @@ fn fill_claimed(
         // too; this round's last look takes that mark.
         join(&mut stale, merge_batch(map, id, Vec::new(), Vec::new(), &[], None)?);
         range = match (stale, deferred) {
-            (None, None) => return failure.map_or(Ok(()), |(_, errno)| Err(MapError::Io(errno))),
+            (None, None) => return failure.map_or(Ok(()), |(_, errno)| Err(errno.into())),
             (Some(marked), None) => marked,
             (None, Some(span)) => span,
             (Some((a, b)), Some((c, d))) => (a.min(c), b.max(d)),
@@ -4773,7 +4839,7 @@ fn fill_claimed(
                     others = Others::Fill;
                     waited.clear();
                 }
-                Err(errno) => return Err(MapError::Io(errno)),
+                Err(errno) => return Err(errno.into()),
             }
         }
     }
@@ -4809,7 +4875,7 @@ fn merge_batch(
     // range, so it covers a run exactly when it covers both its ends.
     if let Some(&(low, _, errno)) = failed.iter().find(|(low, high, _)| !(marked(*low) && marked(*high - 1))) {
         let Some(prefix) = prefix else {
-            return Err(MapError::Io(errno));
+            return Err(errno.into());
         };
         read.retain(|(index, _)| *index < low);
         holes.retain(|(index, _)| *index < low);
@@ -5160,7 +5226,7 @@ pub(crate) fn readahead_pass() -> bool {
     let filled = node
         .filesystem
         .mapping_io(&node)
-        .map_err(MapError::Io)
+        .map_err(MapError::from)
         .and_then(|file| {
             fill_claimed(&node, &mut Transfer::Held(&*file), job.claim.id, job.first, job.last, Others::Skip, false)
         });
@@ -5436,22 +5502,24 @@ impl<'a> ExecImage<'a> {
             .map_err(|_| MapError::Io(Errno(crate::syscall::errno::EINTR)))
     }
 
-    /// The cache frame exec maps for file page `index`, made coherent for
-    /// instruction fetch first when it is `executable` (10.4). The page is
-    /// resident from `populate` until the binding covers it.
-    pub(crate) fn frame(&self, index: u64, executable: bool) -> Result<PhysFrame, &'static str> {
+    /// The cache frames exec maps for the file pages from `index` on, at most
+    /// `frames` of them, made coherent for instruction fetch first when they
+    /// are `executable` (10.4). `populate` holds the pages until the load ends.
+    fn frames(&self, index: u64, executable: bool, frames: &mut [Option<PhysFrame>]) -> Result<(), &'static str> {
         let mut inner = self.node.map.state.inner.lock();
-        // A Hole a fill reported gets a cleared frame of its own here, as a
-        // fault gives one.
-        let frame = match inner.pages.get(index) {
-            Some(page) => page.frame,
-            None if inner.holes.contains(index) => inner.fault_frame(index)?,
-            None => return Err("Absent exec image page"),
-        };
-        if executable {
-            inner.make_executable(index);
+        for (index, slot) in (index..).zip(frames) {
+            // A Hole a fill reported gets a cleared frame of its own here, as a
+            // fault gives one.
+            *slot = Some(match inner.pages.get(index) {
+                Some(page) => page.frame,
+                None if inner.holes.contains(index) => inner.fault_frame(index)?,
+                None => return Err("Absent exec image page"),
+            });
+            if executable {
+                inner.make_executable(index);
+            }
         }
-        Ok(frame)
+        Ok(())
     }
 
     /// Copy the first `len` bytes of cached file page `index` to `dst`: the
@@ -5476,7 +5544,8 @@ impl<'a> ExecImage<'a> {
 impl ExecImage<'_> {
     /// Map `[start, end)` of the unpublished table `pt` from file page
     /// `pgoff` on, with `prot`: an exec binding of a private VMA, and an entry
-    /// for each page, installed now as exec's copies were. A writable VMA's
+    /// for each page of `now`, which `populate` holds. The other pages fault
+    /// in as those of any lazy mapping do (10.2). A writable VMA's
     /// entries are copy-on-write (`entry_flags`), so a store copies the page.
     /// The binding's process is set when the table is published
     /// (`Binding::adopt_pid`).
@@ -5487,13 +5556,21 @@ impl ExecImage<'_> {
         end: u64,
         pgoff: u64,
         prot: Protection,
+        now: core::ops::Range<u64>,
     ) -> Result<Vma, &'static str> {
         let mut vma = Vma::new(VirtAddr::new(start), RangeEnd::new(end), prot, MmapFlags::PRIVATE);
         vma.backing = Some(bind(self.node.clone(), ProcessId::new(0), pt, &vma, pgoff, false, None, true)?);
         let flags = entry_flags(prot, false);
-        for (slot, address) in (start..end).step_by(PAGE_SIZE as usize).enumerate() {
-            let frame = self.frame(pgoff + slot as u64, prot.contains(Protection::EXEC))?;
-            pt.map_page(Page::containing_address(VirtAddr::new(address)), frame, flags)?;
+        let mut at = now.start;
+        while at < now.end {
+            let mut frames = [None; AROUND_PAGES as usize];
+            let count = ((now.end - at) / PAGE_SIZE).min(AROUND_PAGES) as usize;
+            let index = pgoff + (at - start) / PAGE_SIZE;
+            self.frames(index, prot.contains(Protection::EXEC), &mut frames[..count])?;
+            for frame in frames.into_iter().flatten() {
+                pt.map_page(Page::containing_address(VirtAddr::new(at)), frame, flags)?;
+                at += PAGE_SIZE;
+            }
         }
         Ok(vma)
     }
@@ -6255,6 +6332,7 @@ fn map_around<T: AroundTable>(
     let Some(slot) = inner.bindings.iter().position(|rec| rec.id == id) else {
         return 0;
     };
+    let image = inner.bindings[slot].exec;
     let mut mapped = 0;
     let mut at = window.0;
     while at < window.1 {
@@ -6271,6 +6349,11 @@ fn map_around<T: AroundTable>(
             }
             if !table.map(at, frame, flags) {
                 break;
+            }
+            if image {
+                // The program's next start wants them too (12.1): nothing
+                // records a use of a page that already has its entry.
+                mark_referenced(frame);
             }
             mapped += 1;
         }
@@ -6389,49 +6472,40 @@ fn resolve_file_page(
         }
         return FaultOutcome::NotFile;
     }
-    // A store to a private writable mapping maps a copy of the page at once
-    // (`private_store`): its frame is taken before the map lock, so the
-    // allocator does not run under it. Unused, it goes back on return. The
-    // map lock's record decides again below, through the same function
-    // (tests/private_file_store.rs reads both calls).
-    let spare = SpareFrame(
-        super::private_store::copies_at_once(
-            vma.flags.contains(MmapFlags::SHARED),
-            vma.prot.contains(Protection::WRITE),
-            access == Access::Write,
-        )
-        .then(super::anon_map::user_frame)
-        .flatten(),
-    );
     let object = &binding.handle;
-    let Some(mut inner) = object.map.state.inner.try_lock() else {
-        // Delivery runs with interrupts masked. A contended cache requests a
-        // retry, just like the in-progress size transition below.
-        return FaultOutcome::Resolved;
+    let mut frames = FileFrames {
+        pt,
+        object,
+        id: binding.id,
+        at: page.start_address().as_u64(),
+        access,
+        fill,
+        slot: 0,
+        index: 0,
+        resident: None,
+        held: None,
+        blank: Blank { page: None, nodes: NodeList::new() },
+        nodes_wanted: 0,
+        spare: SpareFrame(None),
+        hole: None,
     };
+    // A store to a private writable mapping maps a copy of the page at once
+    // (`private_store`), in a frame that is taken with the others. The map
+    // lock's record decides again below, through the same function
+    // (tests/private_file_store.rs reads both calls).
+    let copy = super::private_store::copies_at_once(
+        vma.flags.contains(MmapFlags::SHARED),
+        vma.prot.contains(Protection::WRITE),
+        access == Access::Write,
+    );
+    let mut inner = match super::fault_frames::gather(&mut frames, copy) {
+        Ok(inner) => inner,
+        Err(outcome) => return outcome,
+    };
+    // `_held` and `_hole` end with the fault, after the page is mapped.
+    let FileFrames { hole: _hole, held: _held, pt, slot, index, mut blank, spare, .. } = frames;
     let mapped_size = inner.mapped_size;
-    let Some(rec) = inner.rec_mut(binding.id) else {
-        return FaultOutcome::NotFile;
-    };
-    // The live VMA and binding must belong to this table, including when
-    // delivery reached it through a CLONE_VM sibling. Never publish a leaf
-    // from a retired or differently protected binding.
-    if rec.space != pt.address_space()
-        || address < rec.va
-        || (address - rec.va) / PAGE_SIZE >= rec.pages
-        || !permits(rec.prot, access)
-    {
-        return FaultOutcome::Signal(SIGSEGV);
-    }
-    let index = rec.index(address);
-    if index >= pages(mapped_size) {
-        // The filesystem has published a larger size that the transition has not yet
-        // applied: retry until it has.
-        if index < pages(object.size.load(Ordering::Acquire)) {
-            return FaultOutcome::Resolved;
-        }
-        return FaultOutcome::Signal(SIGBUS);
-    }
+    let rec = &mut inner.bindings[slot];
     let prot = rec.prot;
     let shared = rec.shared;
     if let Ok(slot) = rec.parked.binary_search_by_key(&index, |(index, _)| *index) {
@@ -6452,16 +6526,15 @@ fn resolve_file_page(
         drop(parked);
         return FaultOutcome::Resolved;
     }
-    let (va, pgoff, bound) = (rec.va, rec.pgoff, rec.pages);
-    if let Some(fill) = fill.filter(|_| inner.absent(index)) {
-        let cluster = fault_cluster(index, pgoff, pgoff + bound, pages(mapped_size));
-        *fill = Some(FaultFill { handle: object.clone(), index, cluster });
-        return FaultOutcome::Resolved;
-    }
+    let (va, pgoff, bound, image) = (rec.va, rec.pgoff, rec.pages, rec.exec);
+    inner.fill_hole(index, &mut blank);
     let Ok(frame) = inner.fault_frame(index) else {
         return FaultOutcome::Signal(SIGBUS);
     };
     object.map.state.resident.store(true, Ordering::Release);
+    if image {
+        mark_referenced(frame);
+    }
     if shared && prot.contains(Protection::WRITE) {
         let cached = inner.pages.get(index).expect("resident file page");
         // A new version: a writeback receipt for the old one no longer holds.
@@ -6498,8 +6571,173 @@ fn resolve_file_page(
     }
 }
 
-/// A frame taken for a private copy before the map lock
-/// (`resolve_file_page`), returned on drop unless a copy took it.
+/// A Hole's cleared cache frame, and the tree nodes that storing it takes
+/// beyond those the cache has spare (`PageMap::nodes_short`).
+struct Blank {
+    page: Option<CachePage>,
+    nodes: NodeList<CacheNodes>,
+}
+
+impl Drop for Blank {
+    fn drop(&mut self) {
+        self.nodes.release(&mut CacheNodes);
+    }
+}
+
+/// The one fault that takes a frame for a Hole of a file (`claim_hole`).
+struct HoleClaim<'a>(&'a AtomicBool);
+
+impl Drop for HoleClaim<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+/// `resolve_file_page`'s fault at page `at` of the binding `id` of `object`,
+/// under the page-table lock, for `fault_frames::gather`.
+struct FileFrames<'a> {
+    pt: &'a mut ProcessPageTable,
+    object: &'a Arc<VNode>,
+    id: u64,
+    at: u64,
+    access: Access,
+    fill: Option<&'a mut Option<FaultFill>>,
+    /// The binding's record and the file page, as `look` found them.
+    slot: usize,
+    index: u64,
+    /// The cache's frame, when `look` found one.
+    resident: Option<PhysFrame>,
+    /// A reference to that frame, with which reclaim leaves the page alone
+    /// (`Isolated::free`).
+    held: Option<CachePage>,
+    blank: Blank,
+    nodes_wanted: usize,
+    spare: SpareFrame,
+    /// Dropped after the frames, so the next fault to claim the Hole finds
+    /// free what this one did not use.
+    hole: Option<HoleClaim<'a>>,
+}
+
+impl<'a> super::fault_frames::FaultFrames for FileFrames<'a> {
+    type Cache = spin::MutexGuard<'a, MapInner>;
+    type End = FaultOutcome;
+
+    /// Delivery runs with interrupts masked, so a contended cache requests a
+    /// retry, just like the size transition in `look`.
+    fn lock_cache(&mut self) -> Option<Self::Cache> {
+        self.object.map.state.inner.try_lock()
+    }
+
+    fn look(&mut self, inner: &mut Self::Cache) -> super::fault_frames::CachePageState<FaultOutcome> {
+        use super::fault_frames::CachePageState::{Absent, End, Hole, Resident};
+        let Some(slot) = inner.bindings.iter().position(|rec| rec.id == self.id) else {
+            return End(FaultOutcome::NotFile);
+        };
+        let rec = &inner.bindings[slot];
+        // The live VMA and binding must belong to this table, including when
+        // delivery reached it through a CLONE_VM sibling. Never publish a leaf
+        // from a retired or differently protected binding.
+        if rec.space != self.pt.address_space()
+            || self.at < rec.va
+            || (self.at - rec.va) / PAGE_SIZE >= rec.pages
+            || !permits(rec.prot, self.access)
+        {
+            return End(FaultOutcome::Signal(SIGSEGV));
+        }
+        let index = rec.index(self.at);
+        let valid = pages(inner.mapped_size);
+        if index >= valid {
+            // The filesystem has published a larger size that the transition has not yet
+            // applied: retry until it has.
+            if index < pages(self.object.size.load(Ordering::Acquire)) {
+                return End(FaultOutcome::Resolved);
+            }
+            return End(FaultOutcome::Signal(SIGBUS));
+        }
+        (self.slot, self.index, self.resident) = (slot, index, None);
+        if rec.parked.binary_search_by_key(&index, |(index, _)| *index).is_ok() {
+            // The binding has its own copy, which reclaim does not take.
+            return Resident;
+        }
+        if self.fill.is_some() && inner.absent(index) {
+            return Absent;
+        }
+        if !inner.poisoned.contains(index) {
+            if let Some(page) = inner.pages.get(index) {
+                self.resident = Some(page.frame);
+                return Resident;
+            }
+            if inner.holes.contains(index) {
+                self.nodes_wanted = inner.pages.nodes_short(index);
+                return Hole;
+            }
+        }
+        // Unknown bytes, which this fault may not read: refused, and counted
+        // when the page is absent.
+        let _ = inner.fault_frame(index);
+        End(FaultOutcome::Signal(SIGBUS))
+    }
+
+    /// Fault-around's window lies under the same last table.
+    fn has_tables(&mut self) -> bool {
+        self.pt.page_prepared(self.at)
+    }
+
+    fn has_blank(&self) -> bool {
+        self.blank.page.is_some() && self.blank.nodes.len() >= self.nodes_wanted
+    }
+
+    fn leave_fill(&mut self, inner: &Self::Cache) -> FaultOutcome {
+        let rec = &inner.bindings[self.slot];
+        let cluster = fault_cluster(self.index, rec.pgoff, rec.pgoff + rec.pages, pages(inner.mapped_size));
+        if let Some(fill) = self.fill.as_deref_mut() {
+            *fill = Some(FaultFill { handle: self.object.clone(), index: self.index, cluster });
+        }
+        FaultOutcome::Resolved
+    }
+
+    fn hold(&mut self, _: &Self::Cache) {
+        self.held = self.resident.and_then(|frame| CachePage::retain(frame).ok());
+    }
+
+    fn claim_hole(&mut self, _: &Self::Cache) -> bool {
+        if self.hole.is_none() {
+            let claimed = &self.object.map.state.hole_claimed;
+            if claimed.swap(true, Ordering::Acquire) {
+                return false;
+            }
+            self.hole = Some(HoleClaim(claimed));
+        }
+        true
+    }
+
+    fn take_tables(&mut self) -> bool {
+        self.pt.prepare_user_range(self.at, self.at + PAGE_SIZE).is_ok()
+    }
+
+    fn take_blank(&mut self) -> bool {
+        if self.blank.page.is_none() {
+            self.blank.page = CachePage::allocate().ok();
+        }
+        let nodes = self.nodes_wanted.saturating_sub(self.blank.nodes.len());
+        self.blank.page.is_some() && self.blank.nodes.fill_from(&mut CacheNodes, nodes).is_ok()
+    }
+
+    fn take_copy(&mut self) {
+        self.spare = SpareFrame(super::anon_map::user_frame());
+    }
+
+    fn again(&self) -> FaultOutcome {
+        FaultOutcome::Resolved
+    }
+
+    fn out_of_memory(&self) -> FaultOutcome {
+        super::anon_map::out_of_memory()
+    }
+}
+
+/// A frame taken for a private copy without the map lock
+/// (`FileFrames::take_copy`), returned on drop unless a copy took it.
 struct SpareFrame(Option<PhysFrame>);
 
 impl Drop for SpareFrame {

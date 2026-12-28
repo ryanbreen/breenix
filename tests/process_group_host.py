@@ -21,9 +21,12 @@ methods = "\n".join(item(manager, "fn " + name + "(") for name in (
     "wait_children", "thread_group_peer_ids", "reparent_children_to_init",
     "settle_exit_children", "mark_parent_ended", "take_parent_death", "iter_processes_mut", "iter_processes",
     "credentials_after_exec", "exec_credentials_hold",
+    "thread_group_of", "leader_waits_for_group", "group_has_other_live_rows",
+    "mark_adopted", "take_adopted", "report_exit", "reap_if_unwaited", "declines_zombies", "parent_of_process",
+    "surviving_thread",
 )).replace("super::credentials::", "credentials::")
 row_map = "\n".join(item(manager, signature) for signature in (
-    "trait ProcessRowMap", "impl ProcessRowMap for",
+    "trait ProcessRowMap", "impl ProcessRowMap for", "pub(crate) struct GroupExited", "pub(crate) enum ReapOutcome",
 )).replace("Rows<", "BTreeMap<")
 change = item(handlers, "fn change_credentials(")
 signals = (ROOT / "kernel/src/syscall/signal.rs").read_text()
@@ -78,6 +81,9 @@ pub struct Process {
     pub group_end_status: Option<i32>,
     pub tombstone: bool,
     pub terminated: bool,
+    pub adopted: Adopted,
+    pub job: Job,
+    pub exit_code: Option<i32>,
     pub cred: credentials::ProcessCredentials,
     pub cwd: SharedDirs,
     pub published_identity: std::cell::Cell<(u32, u32, u32)>,
@@ -90,12 +96,28 @@ pub struct Process {
 impl Process {
     fn is_terminated(&self) -> bool { self.terminated || self.tombstone }
     fn is_tombstone(&self) -> bool { self.tombstone }
+    fn is_non_leader_thread(&self) -> bool { self.pgid.0 >= THREADS }
     // This harness has no signal mirror; retain the published credential identity.
     fn publish_identity(&self) {
         self.published_identity.set((self.cred.uid, self.cred.euid, self.cred.suid));
     }
 }
 ROW_MAP
+/// Whether there is a stop or a continue to report.
+#[derive(Default)]
+pub struct Job { report: Option<()> }
+/// A row that is no process's first thread has its own number, plus this, as its group.
+const THREADS: u64 = 1000;
+/// The threads to wake, here the process that they belong to.
+#[derive(Debug, PartialEq)]
+pub struct ChildWaiters(u64);
+thread_local! {
+    /// The processes sent SIGCHLD, each with the child, and those whose waits were woken.
+    static TOLD: std::cell::RefCell<Vec<(u64, u64)>> = const { std::cell::RefCell::new(Vec::new()) };
+    static WOKEN: std::cell::RefCell<Vec<(u64, u64)>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The children that were reaped as their parent was told of them.
+    static REAPED: std::cell::RefCell<Vec<u64>> = const { std::cell::RefCell::new(Vec::new()) };
+}
 /// The file-system context of a row, released when it ends (`SharedWorkingDir`).
 pub struct SharedDirs(Option<std::sync::Arc<()>>);
 impl SharedDirs {
@@ -117,6 +139,16 @@ impl Manager {
         let row = ProcessId(if tid == 7 { 10 } else { tid });
         self.processes.live_row_mut(&row).map(|r| (row, r))
     }
+    fn queue_process_signal(&mut self, to: ProcessId, sig: u32, child: u64) -> Option<u64> {
+        assert_eq!(sig, signal::constants::SIGCHLD);
+        TOLD.with_borrow_mut(|told| told.push((to.0, child)));
+        Some(to.0)
+    }
+    fn child_waiters(&self, parent: ProcessId) -> Option<ChildWaiters> { Some(ChildWaiters(parent.0)) }
+    fn reap_row(&mut self, child: ProcessId, _: ProcessId, _: i32) -> ReapOutcome {
+        if !self.processes.live_row(&child).is_some_and(Process::is_terminated) { return ReapOutcome::Refused; }
+        ReapOutcome::Claimed(self.processes.remove(&child))
+    }
     fn get_process(&self, pid: ProcessId) -> Option<&Process> { self.processes.live_row(&pid) }
     // Job-control signaling is outside this fixture's child-list and identity cases.
     fn mark_groups_orphaned_by_exit(&mut self, _: ProcessId, _: &ChildList) -> bool { false }
@@ -137,6 +169,9 @@ fn row(group: u64, child_ids: &[u64]) -> Process {
         group_end_status: None,
         tombstone: false,
         terminated: false,
+        adopted: Adopted::Settled,
+        job: Job::default(),
+        exit_code: None,
         cred: credentials::ProcessCredentials::root(),
         cwd: SharedDirs::new(),
         published_identity: std::cell::Cell::new((0, 0, 0)),
@@ -167,6 +202,15 @@ pub mod per_cpu {
     pub fn preemption_release() { HOLDS.set(HOLDS.get() - 1); }
 }
 pub mod task {
+    pub mod process_task {
+        pub(crate) fn wake_group_parent(exited: crate::GroupExited, child: crate::ProcessId) {
+            assert!(crate::process::manager().is_some(), "PROCESS_MANAGER is free");
+            let parent = exited.waiters.unwrap().0;
+            assert!(exited.signal_wake.is_none_or(|told| told == parent));
+            if exited.reaped.is_some() { crate::REAPED.with_borrow_mut(|reaped| reaped.push(child.0)); }
+            crate::WOKEN.with_borrow_mut(|woken| woken.push((parent, child.0)));
+        }
+    }
     pub mod scheduler {
         pub const MAX_CPUS: usize = 8;
         pub fn current_thread_id() -> Option<u64> { Some(7) }
@@ -186,7 +230,12 @@ pub mod task {
 POLICY
         pub struct Thread { pub id: u64, pub sched: SchedPolicy }
         #[derive(Default)]
-        pub struct Signals { pub thread: Own }
+        pub struct Signals { pub thread: Own, pub sigchld: Action }
+        impl Signals { pub fn get_handler(&self, _: u32) -> &Action { &self.sigchld } }
+        /// What SIGCHLD does.
+        #[derive(Default)]
+        pub struct Action { pub ignore: bool, pub flags: u64 }
+        impl Action { pub fn is_ignore(&self) -> bool { self.ignore } }
         #[derive(Default)]
         pub struct Own { pub usage: Usage }
         #[derive(Default)]
@@ -213,7 +262,10 @@ unsafe impl std::alloc::GlobalAlloc for Memory {
 }
 #[global_allocator]
 static MEMORY: Memory = Memory;
-pub mod signal { pub mod constants { pub const SI_USER: i32 = 0; } }
+pub mod signal {
+    pub mod constants { pub const SI_USER: i32 = 0; pub const SIGCHLD: u32 = 17; pub const SA_NOCLDWAIT: u64 = 2; }
+    pub mod delivery { pub fn child_exit_info(row: &crate::Process) -> u64 { row.pgid.0 } }
+}
 /// The senders of what an exit owes, with a SIGKILL that ends its process at once, on
 /// the stack of the sender, as `kill_process_now` does.
 mod survivors {
@@ -232,12 +284,68 @@ mod survivors {
         exit(pid);
         DEPTH.set(DEPTH.get() - 1);
     }
-    fn exit(pid: ProcessId) {
+    /// A process that adopts a child which has ended is told as its parent was: a wait
+    /// it is asleep in ends, it gets SIGCHLD, and a parent that declines zombies reaps.
+    /// Another thread of the same process can be asleep in a wait for its own children,
+    /// so it is woken and no more, as is whoever adopts a stopped child. A child that
+    /// still runs is nothing to tell.
+    #[test]
+    fn who_adopts_a_child_with_something_to_report_is_told() {
+        let told = || (crate::TOLD.take(), crate::WOKEN.take(), crate::REAPED.take());
+        for (subreaper, ignore, flags) in [(30, false, 0), (30, true, 0), (30, false, 2), (1, true, 0), (1, false, 0)] {
+            let declines = ignore || flags != 0;
+            let mut manager = crate::manager();
+            for thread in [10, 11] {
+                manager.processes.live_row_mut(&ProcessId(thread)).unwrap().parent = Some(ProcessId(30));
+            }
+            manager.processes.live_row(&ProcessId(30)).unwrap().reaper.set_subreaper(subreaper == 30);
+            let action = &mut manager.processes.live_row_mut(&ProcessId(subreaper)).unwrap().signals.sigchld;
+            (action.ignore, action.flags) = (ignore, flags);
+            manager.processes.live_row_mut(&ProcessId(20)).unwrap().terminated = true;
+            // 11 is a thread of process 10 and the parent of 21, which has a thread, 22,
+            // that runs on, and of 23, which has stopped.
+            manager.processes.live_row_mut(&ProcessId(11)).unwrap().pgid = ProcessId(crate::THREADS + 11);
+            manager.processes.live_row_mut(&ProcessId(21)).unwrap().terminated = true;
+            manager.processes.insert(ProcessId(22), crate::row(21, &[]));
+            let mut stopped = crate::row(23, &[]);
+            stopped.job.report = Some(());
+            manager.processes.insert(ProcessId(23), stopped);
+            let children = &mut manager.processes.live_row_mut(&ProcessId(11)).unwrap().children;
+            children.try_reserve_one().unwrap();
+            children.push_reserved(ProcessId(23));
+            *crate::process::manager() = Some(manager);
+            exit(ProcessId(10));
+            assert_eq!(told(), (vec![], vec![(11, 20)], vec![]), "another thread of the parent has it now");
+
+            let owed = end(ProcessId(11));
+            assert_eq!(owed, Some(true));
+            {
+                // From the first moment, a wait passes over what the parent declined.
+                let mut state = crate::process::manager();
+                let rows = &mut state.as_mut().unwrap().processes;
+                let adopted = rows.live_row(&ProcessId(20)).unwrap().adopted;
+                assert_eq!(adopted == crate::Adopted::Declined, declines);
+                // It stays declined when SIGCHLD gets another action meanwhile.
+                rows.live_row_mut(&ProcessId(subreaper)).unwrap().signals.sigchld = Default::default();
+            }
+            signal_survivors();
+            let reaped = if declines { vec![20] } else { vec![] };
+            assert_eq!(told(), (vec![(subreaper, 20)], vec![(subreaper, 20), (subreaper, 23)], reaped));
+            let state = crate::process::manager();
+            let rows = &state.as_ref().unwrap().processes;
+            assert_eq!(rows.live_row(&ProcessId(20)).is_some(), !declines);
+            assert_eq!(rows.live_row(&ProcessId(subreaper)).unwrap().children.iter().any(|&id| id.0 == 20), !declines);
+            assert!(rows.values().all(|row| row.adopted == crate::Adopted::Settled));
+        }
+    }
+    fn end(pid: ProcessId) -> Option<bool> {
         with_process_manager(|manager| {
             manager.processes.live_row_mut(&pid).unwrap().terminated = true;
             manager.settle_exit_children(pid, true)
-        });
-        signal_survivors();
+        })
+    }
+    fn exit(pid: ProcessId) {
+        if end(pid) == Some(true) { signal_survivors(); }
     }
 SURVIVORS
     /// A thread has an interrupt whose return ends another CPU's process, 500, just after
@@ -458,6 +566,29 @@ fn waits_include_sibling_children_and_respect_wnothread() {
     assert_eq!(m.wait_children(ProcessId(11), false).unwrap(), [ProcessId(11), ProcessId(20), ProcessId(21)]);
     assert_eq!(m.wait_children(ProcessId(11), true).unwrap(), [ProcessId(21)]);
 }
+/// A subreaper is found above a process that a second thread made, although the
+/// thread that made that one has been reaped: 40 is the child of thread 11 of
+/// process 10, whose own parent is 30.
+#[test]
+fn a_subreaper_is_found_past_a_thread_whose_maker_is_gone() {
+    let mut m = manager();
+    m.processes.live_row_mut(&ProcessId(10)).unwrap().parent = Some(ProcessId(30));
+    m.processes.live_row_mut(&ProcessId(11)).unwrap().parent = Some(ProcessId(12));
+    m.processes.live_row(&ProcessId(30)).unwrap().reaper.set_subreaper(true);
+    let mut made = row(40, &[41]);
+    made.parent = Some(ProcessId(11));
+    m.processes.insert(ProcessId(40), made);
+    m.processes.insert(ProcessId(41), row(41, &[]));
+    // Its first thread may have ended too.
+    for ended in [false, true] {
+        m.processes.live_row_mut(&ProcessId(10)).unwrap().terminated = ended;
+        let mut children = ChildList::new();
+        children.try_reserve_one().unwrap();
+        children.push_reserved(ProcessId(41));
+        assert_eq!(m.reparent_children_to_init(ProcessId(40), &children), Some(ProcessId(30)));
+        assert_eq!(m.processes.live_row(&ProcessId(41)).unwrap().parent, Some(ProcessId(30)));
+    }
+}
 #[test]
 fn children_remain_in_group_when_spawning_thread_exits() {
     let mut m = manager();
@@ -556,7 +687,8 @@ fn a_child_is_signalled_at_the_end_of_each_parent_it_has() {
     let mut m = manager();
     want(&m, 20, 15);
     m.processes.live_row_mut(&ProcessId(20)).unwrap().terminated = true;
-    assert!(!m.settle_exit_children(ProcessId(10), true));
+    m.settle_exit_children(ProcessId(10), true);
+    assert_eq!(m.take_parent_death(), None);
     // A process whose first thread has ended runs on in another one, and the signal
     // names the process.
     let mut m = manager();
@@ -625,6 +757,48 @@ fn orphans_go_to_nearest_live_subreaper_and_then_init() {
         assert_eq!(m.processes.live_row(&ProcessId(31)).unwrap().parent, Some(target));
         assert!(m.processes.live_row(&target).unwrap().children.contains(&ProcessId(31)));
         assert!(!m.processes.live_row(&ProcessId(1)).unwrap().children.contains(&ProcessId(31)));
+    }
+}
+/// The parent of a process is that of its first thread. The last thread to end was made
+/// by one whose row is gone.
+#[test]
+fn the_last_threads_orphans_find_the_subreaper_above_the_process() {
+    let mut m = manager();
+    m.processes.live_row_mut(&ProcessId(10)).unwrap().parent = Some(ProcessId(30));
+    m.processes.live_row_mut(&ProcessId(10)).unwrap().terminated = true;
+    m.processes.live_row_mut(&ProcessId(11)).unwrap().parent = Some(ProcessId(12));
+    m.processes.live_row(&ProcessId(30)).unwrap().reaper.set_subreaper(true);
+    m.settle_exit_children(ProcessId(11), true);
+    assert_eq!(m.processes.live_row(&ProcessId(21)).unwrap().parent, Some(ProcessId(30)));
+}
+/// A thread of the subreaper is on its way out and still has its children when one of
+/// them ends. The orphans go to a thread that stays, not past the process. Rows 10 and
+/// 11 are the subreaper, below another one, 30.
+#[test]
+fn a_subreaper_adopts_while_the_thread_that_forked_ends() {
+    for (forked, stays) in [(11, Some(10)), (10, Some(11)), (11, None)] {
+        for ended in [false, true] {
+            let mut m = manager();
+            m.processes.live_row_mut(&ProcessId(10)).unwrap().parent = Some(ProcessId(30));
+            m.processes.live_row_mut(&ProcessId(11)).unwrap().parent = Some(ProcessId(10));
+            let share = m.processes.live_row(&ProcessId(10)).unwrap().reaper.share_thread();
+            m.processes.live_row_mut(&ProcessId(11)).unwrap().reaper = share;
+            for subreaper in [10, 30] {
+                m.processes.live_row(&ProcessId(subreaper)).unwrap().reaper.set_subreaper(true);
+            }
+            for thread in [10, 11] {
+                let row = m.processes.live_row_mut(&ProcessId(thread)).unwrap();
+                row.exit_started = Some(thread) != stays;
+                row.terminated = ended && thread == forked;
+            }
+            m.processes.insert(ProcessId(40), row(40, &[41]));
+            m.processes.live_row_mut(&ProcessId(40)).unwrap().parent = Some(ProcessId(forked));
+            m.processes.insert(ProcessId(41), row(41, &[]));
+            m.settle_exit_children(ProcessId(40), true);
+            let adopter = ProcessId(stays.unwrap_or(30));
+            assert_eq!(m.processes.live_row(&ProcessId(41)).unwrap().parent, Some(adopter));
+            assert!(m.processes.live_row(&adopter).unwrap().children.contains(&ProcessId(41)));
+        }
     }
 }
 '''

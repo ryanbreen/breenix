@@ -119,6 +119,12 @@ impl ProcessCredentials {
         self.capabilities.has(capability)
     }
 
+    /// Whether the limits on what one user may hold of what all share do not
+    /// hold for it (pipe(7), unix(7)).
+    pub fn past_user_limits(&self) -> bool {
+        self.has(super::capability::SYS_RESOURCE) || self.has(super::capability::SYS_ADMIN)
+    }
+
     /// The real, effective, and saved user IDs.
     fn user_ids(&self) -> [u32; 3] {
         [self.uid, self.euid, self.suid]

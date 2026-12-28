@@ -2560,7 +2560,18 @@ fn access_resolved(
 ///
 /// For directories (/proc, /proc/trace, /proc/[pid]), returns a ProcfsDirectory fd.
 /// For files, generates the content at open time and stores it in a ProcfsFile fd.
+///
+/// That takes memory, which the kernel does not write pages out for by itself.
+/// An open that finds none waits for `swapd` with nothing held, so that a
+/// program can read `/proc/meminfo` while memory is full. The tests' control file
+/// is not opened again: an open of it uses up the points it reports.
 fn handle_procfs_open(path: &str, flags: u32, through: Option<&MountHold>) -> SyscallResult {
+    let refused = |result: &SyscallResult| path.trim_end_matches('/') != "/proc/breenix/stage-control"
+        && matches!(result, SyscallResult::Err(errno) if *errno == super::errno::ENOMEM as u64);
+    crate::memory::swap::again(refused, || open_procfs(path, flags, through))
+}
+
+fn open_procfs(path: &str, flags: u32, through: Option<&MountHold>) -> SyscallResult {
     use crate::ipc::fd::{FdKind, FileDescriptor};
 
     let normalized = path.trim_end_matches('/');
@@ -3953,6 +3964,11 @@ fn handle_fifo_open(
         None => return SyscallResult::Err(3), // ESRCH
     };
 
+    let user = match super::pipe::current_pipe_user() {
+        Ok(user) => user,
+        Err(errno) => return SyscallResult::Err(errno),
+    };
+
     // From the moment the open takes its reader or writer reference until a
     // descriptor owns it or the row records it (`PendingFifoOpen`), a SIGKILL
     // that terminated this thread would leave the reference counted for
@@ -3984,11 +4000,11 @@ fn handle_fifo_open(
 
     // Attempt to open the FIFO
     let result = if access_mode == O_RDWR {
-        open_fifo_readwrite(&entry)
+        open_fifo_readwrite(&entry, user)
     } else if for_write {
-        open_fifo_write(&entry, nonblock)
+        open_fifo_write(&entry, user, nonblock)
     } else {
-        open_fifo_read(&entry, nonblock)
+        open_fifo_read(&entry, user, nonblock)
     };
 
     match result {

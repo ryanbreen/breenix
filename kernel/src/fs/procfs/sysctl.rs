@@ -1,6 +1,7 @@
 //! /proc/sys catalog and mutable values. Paths and units follow
 //! proc_sys_kernel(5), proc_sys_fs(5), and the documented interfaces in
 //! admin-guide/sysctl/{kernel,net,vm} and networking/ip-sysctl.
+use crate::ipc::pipe::{USER_PAGES_HARD, USER_PAGES_SOFT};
 use crate::irq_safe_mutex::IrqSafeMutex;
 use crate::process::namespaces::with_names;
 use crate::process::privilege::{require, Operation};
@@ -47,6 +48,8 @@ catalog! {
     Fs => "/fs",
     NrOpen => "/fs/nr_open",
     PipeMaxSize => "/fs/pipe-max-size",
+    PipeUserPagesSoft => "/fs/pipe-user-pages-soft",
+    PipeUserPagesHard => "/fs/pipe-user-pages-hard",
     Net => "/net",
     Core => "/net/core",
     Somaxconn => "/net/core/somaxconn",
@@ -190,6 +193,8 @@ impl Sys {
                 | Self::AutoconfAll
                 | Self::AutoconfEthernet
                 | Self::CtrlAltDel
+                | Self::PipeUserPagesSoft
+                | Self::PipeUserPagesHard
         )
     }
 
@@ -324,6 +329,21 @@ impl Sys {
                     .and_then(|text| text.trim_ascii().parse().ok())
                     .ok_or(EINVAL as u64)?;
                 crate::syscall::reboot::set_ctrl_alt_del_restarts(value > 0);
+                cursor.fetch_add(bytes.len() as u64, Ordering::Release);
+                Ok(())
+            }
+            Self::PipeUserPagesSoft | Self::PipeUserPagesHard => {
+                // pipe(7): a number of pages, and 0 for no limit.
+                require(Operation::PipeSize)?;
+                if bytes == b"\n" && cursor.load(Ordering::Acquire) != 0 {
+                    return Ok(());
+                }
+                let pages = core::str::from_utf8(bytes)
+                    .ok()
+                    .and_then(|text| text.trim_ascii().parse().ok())
+                    .ok_or(EINVAL as u64)?;
+                let limit = if self == Self::PipeUserPagesSoft { &USER_PAGES_SOFT } else { &USER_PAGES_HARD };
+                limit.store(pages, Ordering::Relaxed);
                 cursor.fetch_add(bytes.len() as u64, Ordering::Release);
                 Ok(())
             }

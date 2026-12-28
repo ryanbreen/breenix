@@ -1,8 +1,8 @@
 //! Scheduler and shared-object boundaries for the production Unix protocol.
 pub mod object {
-    use crate::{addr::SockAddr, ipc::fd::FileDescriptor, proto::UnixSock};
+    use crate::{addr::SockAddr, ipc::fd::FileDescriptor, proto::UnixSock, unix_msg::RightsSender};
     use std::sync::{
-        atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering},
         Arc, Condvar, Mutex,
     };
     pub struct UCred {
@@ -18,6 +18,32 @@ pub mod object {
             uid: EFFECTIVE_UID.with(|current|current.get()),
             gid: 3,
         }
+    }
+    /// What the threads of a process share: the real user that they send rights as,
+    /// and their RLIMIT_NOFILE.
+    pub type RightsProcess = Arc<Mutex<RightsSender>>;
+    const ORDINARY: RightsSender = RightsSender { uid: 2, limit: Some(1024) };
+    std::thread_local! {
+        /// A thread that has set nothing and joined nothing is an ordinary sender, for
+        /// which nothing is allocated.
+        static RIGHTS_PROCESS: std::cell::RefCell<Option<RightsProcess>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    pub fn rights_process() -> RightsProcess {
+        RIGHTS_PROCESS.with_borrow_mut(|process| {
+            process.get_or_insert_with(|| Arc::new(Mutex::new(ORDINARY))).clone()
+        })
+    }
+    pub fn join_rights_process(process: RightsProcess) {
+        RIGHTS_PROCESS.set(Some(process));
+    }
+    pub fn set_rights_sender(uid: u32, limit: Option<u64>) {
+        *rights_process().lock().unwrap() = RightsSender { uid, limit };
+    }
+    pub fn rights_sender() -> Result<RightsSender, i32> {
+        Ok(RIGHTS_PROCESS.with_borrow(|process| {
+            process.as_ref().map_or(ORDINARY, |process| *process.lock().unwrap())
+        }))
     }
     pub struct Socket {
         pub family: u16,
@@ -69,6 +95,7 @@ pub mod object {
         shut: AtomicU8,
         pub seq: AtomicU64,
         pub waiting: AtomicBool,
+        pub sndbuf: AtomicUsize,
         pub gate: Mutex<()>,
         pub changed: Condvar,
     }
@@ -78,6 +105,7 @@ pub mod object {
                 shut: AtomicU8::new(0),
                 seq: AtomicU64::new(0),
                 waiting: AtomicBool::new(false),
+                sndbuf: AtomicUsize::new(65536),
                 gate: Mutex::new(()),
                 changed: Condvar::new(),
             }
@@ -115,7 +143,7 @@ pub mod object {
             None
         }
         pub fn sndbuf(&self) -> usize {
-            65536
+            self.sndbuf.load(Ordering::Acquire)
         }
     }
     pub struct SendMsg<'a> {

@@ -7,9 +7,10 @@ use super::*;
 use super::fill_interface::{data_blocks, layout, map_bytes, observer, superblock, Disk, YieldWait};
 use super::super::commit::DeviceStore;
 use crate::memory::file_map::{
-    activate_inactive, advise_dontneed, bind_host, bind_populated, fill_window, hold_lru_lock, lru_waits, own_lru_pool, own_lru_pools,
+    activate_inactive, advise_dontneed, bind, bind_host, bind_populated, fill_window, hold_lru_lock, lru_waits, own_lru_pool, own_lru_pools,
     page_daemon_pass, populate, set_lru_pool, walk_for_allocation,
-    quarantine_frames, reclaim, PageDaemon, EVICT_BUDGET, FREED_BYTE, PAGES_PER_HOLD,
+    quarantine_frames, reclaim, MmapFlags, PageDaemon, ProcessId, ProcessPageTable, Protection, RangeEnd, VirtAddr, Vma,
+    EVICT_BUDGET, FREED_BYTE, PAGES_PER_HOLD,
 };
 
 /// A 16 MiB file, the stand-in for the rustc driver (4,096 pages, 16 MiB).
@@ -301,6 +302,79 @@ fn reclaim_keeps_an_eager_mapping_before_its_first_touch() {
     assert_eq!(lru_waits(), waits, "direct reclaim waited for the lists' lock");
 }
 
+/// A page of a running program that no entry maps goes under pressure, and
+/// the program's next fault reads the same bytes again: its exec binding
+/// alone does not keep it (docs/plans/e3-page-cache.md 12.2). A page a fault
+/// holds while it takes its other frames stays until the fault ends.
+#[test]
+fn reclaim_takes_an_unmapped_page_of_a_running_program_and_a_fault_brings_it_back() {
+    let pool = own_lru_pools(1);
+    let (fs, made) = files(3_406_013, &[b"program"], &[64]);
+    let bytes = &made[0].1;
+    let node = fs.open(made[0].0).unwrap();
+    let (va, prot) = (0x40_0000, Protection::from_bits_truncate(5));
+    let mut table = ProcessPageTable::default();
+    let vma = Vma::new(VirtAddr::new(va), RangeEnd::new(va + bytes.len() as u64), prot, MmapFlags::PRIVATE);
+    let program = bind(node.clone(), ProcessId::new(1), &table, &vma, 0, false, None, true).unwrap();
+    drop(populate(&node, 0, 64).unwrap_or_else(|_| panic!("population")));
+    assert_eq!(cached(&node), 64);
+    let held = program.hold_page(40);
+    assert_eq!(page_daemon_pass(1000).freed, 63, "a running program's unmapped pages were kept");
+    assert!(node.map.cached_page(40).is_some(), "reclaim took the page a fault holds");
+    drop(held);
+    assert_eq!(walk_for_allocation(pool..pool + 1, 1).freed, 1, "the page stayed after the fault let it go");
+    program.fault_at(&mut table, va, 40 * BLOCK_SIZE as u64, prot, 64).unwrap();
+    assert_eq!(cached(&node), 16, "the fault read more than the pages around it");
+    let page = 40 * BLOCK_SIZE;
+    assert!(node.map.cached_page(40).unwrap() == bytes[page..page + BLOCK_SIZE], "the page came back with other bytes");
+    assert!(node.map.open_writer().is_err(), "the program no longer runs");
+
+    // Reclaim takes the page as soon as the fault's fill lets it go, before the
+    // access runs again. The access faults once more, and is not SIGBUS.
+    page_daemon_pass(1000);
+    assert_eq!(cached(&node), 0);
+    let mut once = true;
+    fill_window::on_unclaimed(Some(Box::new(move |_| {
+        if core::mem::take(&mut once) {
+            assert_eq!(page_daemon_pass(1000).freed, 16, "reclaim left the pages of the fill");
+        }
+    })));
+    let mut table = ProcessPageTable::default();
+    let end = program.fault_at(&mut table, va, page as u64, prot, 64);
+    fill_window::on_unclaimed(None);
+    assert_eq!(end, Ok(15), "a fault whose page was reclaimed before the access ran again");
+    assert!(node.map.cached_page(40).unwrap() == bytes[page..page + BLOCK_SIZE]);
+
+    // Page 44 is cached, so the cluster of page 40 is read in two batches. The
+    // first brings page 40, and the disk has no memory for the second. Once a
+    // look has found page 40, the fault is not out of memory, even if reclaim
+    // takes the page before another look.
+    let disk = Arc::new(Disk::new());
+    let (ino, extents, bytes) = layout(&disk, 0x64, &[(0, 64)]);
+    let fs = observer(&disk, 3_406_014);
+    let node = fs.open(ino).unwrap();
+    let program = bind(node.clone(), ProcessId::new(1), &table, &vma, 0, false, None, true).unwrap();
+    drop(populate(&node, 44, 1).unwrap_or_else(|_| panic!("population")));
+    let block = extents[0].1.phys_start + u64::from(extents[0].1.extent_offset) + 46;
+    disk.fail_at(Some((block, BlockError::OutOfMemory)));
+    let (mut looks, cache) = (0, node.clone());
+    fill_window::on_unclaimed(Some(Box::new(move |_| {
+        looks += 1;
+        match looks {
+            1 => assert!(cache.map.cached_page(40).is_some() && cache.map.cached_page(45).is_none(), "the batches"),
+            _ => {
+                page_daemon_pass(1000);
+                assert_eq!(cached(&cache), 0, "reclaim left the pages of the fill");
+            }
+        }
+    })));
+    let end = program.fault_at(&mut ProcessPageTable::default(), va, page as u64, prot, 64);
+    fill_window::on_unclaimed(None);
+    disk.fail_at(None);
+    assert!(end.is_ok(), "a neighbor's error ended a fault whose page was read: {end:?}");
+    assert!(node.map.cached_page(40).unwrap() == bytes[page..page + BLOCK_SIZE]);
+}
+
 /// A cache that loses its last owner while a reclaim scan holds its pages
 /// isolated is freed only once the scan lets them go. The isolation is new
 /// in this PR, so this guards it and is not red on the old tree.
@@ -377,6 +451,25 @@ fn a_page_truncated_while_isolated_is_freed_off_the_lists() {
     assert_eq!((report.isolated, report.freed), (4, 0), "the dirty pages' scan: {report:?}");
     assert_eq!(cached(&node), 0, "pages left after the truncation");
     assert_eq!(page_daemon_pass(64).isolated, 0, "the lists still hold the truncated pages");
+}
+
+/// A mapped file of two pages is cut to one and extended again. Its second
+/// page is then a Hole, and the tree node that held both pages is spare. A
+/// fault on the Hole stores its frame with that node, so it needs no other.
+#[test]
+fn a_fault_on_a_hole_uses_the_node_a_truncation_left() {
+    use super::dirty_heap_bound::refuse_allocation;
+    let (fs, made) = files(3_406_023, &[b"again"], &[2]);
+    let node = fs.open(made[0].0).unwrap();
+    let page = BLOCK_SIZE as u64;
+    let map = bind_host(node.clone(), 2 * page, true, false, true);
+    fs.resize(&node, page, false, &|_| Ok(())).unwrap();
+    fs.resize(&node, 2 * page, false, &|_| Ok(())).unwrap();
+    assert_eq!(cached(&node), 1, "the second page is not a Hole");
+    let size = size_of::<crate::memory::page_tree::Node>();
+    let (byte, refused) = refuse_allocation(size, 1, || map.load(page));
+    assert_eq!((byte, refused), (Ok(0), false), "the fault asked for a node");
+    assert_eq!(cached(&node), 2);
 }
 
 /// A writeback snapshot names its pages' frames, then copies them after a

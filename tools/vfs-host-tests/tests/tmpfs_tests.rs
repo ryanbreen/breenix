@@ -369,6 +369,25 @@ fn a_store_through_a_mapping_and_a_write_see_each_other() {
     assert_eq!(read(&fs, &node, 10, 5), b"write");
 }
 
+/// Each end of one of several processes that run a program would otherwise
+/// have the service look at every page of it.
+#[test]
+fn an_unmap_asks_for_a_retirement_only_of_pages_no_other_mapping_covers() {
+    let fs = mounted(16, 8);
+    let node = file(&fs, b"f");
+    write(&fs, &node, 0, &[1; 3 * PAGE]).unwrap();
+    let kept = bind_host(node.clone(), 2 * PAGE as u64, true, false, true);
+    drop(bind_host(node.clone(), 2 * PAGE as u64, true, false, true));
+    assert!(!node.map.eviction_pending());
+    drop(bind_host(node.clone(), 3 * PAGE as u64, true, false, true));
+    assert!(node.map.eviction_pending());
+    while fs.service().unwrap() {}
+    assert_eq!(node.map.resident_indices(), [0, 1]);
+    drop(kept);
+    while fs.service().unwrap() {}
+    assert_eq!(node.map.resident_indices(), []);
+}
+
 #[test]
 fn a_store_outlives_its_mapping_and_its_file_handle() {
     let fs = mounted(16, 8);

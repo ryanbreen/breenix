@@ -58,9 +58,9 @@ impl ImageTarget for Target<'_> {
         }
         result
     }
-    fn map_file(&mut self, start: u64, end: u64, pgoff: u64, flags: u32) -> Result<(), Errno> {
+    fn map_file(&mut self, start: u64, end: u64, pgoff: u64, flags: u32, now: std::ops::Range<u64>) -> Result<(), Errno> {
         let prot = Protection::from_bits_truncate(crate::exec_elf::prot_bits(flags));
-        let vma = self.exec.as_ref().unwrap().map(&mut self.table, start, end, pgoff, prot).unwrap();
+        let vma = self.exec.as_ref().unwrap().map(&mut self.table, start, end, pgoff, prot, now).unwrap();
         self.vmas.push(vma);
         Ok(())
     }

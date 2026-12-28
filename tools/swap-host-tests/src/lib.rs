@@ -11,6 +11,8 @@ mod areas;
 mod header;
 #[path = "../../../kernel/src/memory/swap/report.rs"]
 mod report;
+#[path = "../../../kernel/src/memory/swap/retry.rs"]
+mod retry;
 #[path = "../../../kernel/src/memory/swap/shadow.rs"]
 mod shadow;
 #[path = "../../../kernel/src/memory/swap/slots.rs"]
@@ -533,4 +535,41 @@ fn proc_swaps_has_the_reference_columns() {
          /dev/disk1p2                            partition\t1048572\t\t12\t\t-1\n\
          /dev/loop0                              partition\t100000000\t10000000\t5\n"
     );
+}
+
+/// With memory full and pages that could go to swap, an open of
+/// /proc/self/status got ENOMEM, as only a fault waited for `swapd`.
+#[test]
+fn an_open_of_a_proc_file_that_finds_no_memory_is_made_again() {
+    const MOST: u32 = 4;
+    // The pass after which there is memory, and what the open then gives.
+    for (enough_after, opened) in [(0, true), (1, true), (MOST, true), (MOST + 1, false)] {
+        let (mut waits, mut opens) = (0, 0);
+        let free = std::cell::Cell::new(enough_after == 0);
+        let result = retry::again(
+            |result: &Result<u32, i32>| *result == Err(12),
+            || {
+                if waits == MOST {
+                    return false;
+                }
+                waits += 1;
+                free.set(waits == enough_after);
+                true
+            },
+            || {
+                opens += 1;
+                if free.get() { Ok(3) } else { Err(12) }
+            },
+        );
+        assert_eq!(result, if opened { Ok(3) } else { Err(12) }, "memory after {enough_after} passes");
+        assert_eq!((waits, opens), (enough_after.min(MOST), enough_after.min(MOST) + 1));
+    }
+    // Another error is not made again.
+    let result = retry::again(|result| *result == Err(12), || panic!("waited"), || Err::<u32, _>(2));
+    assert_eq!(result, Err(2));
+
+    // The kernel's open goes that way.
+    let source = include_str!("../../../kernel/src/syscall/fs.rs");
+    assert!(source.contains("crate::memory::swap::again(refused, || open_procfs(path, flags, through))"));
+    assert_eq!(source.matches("open_procfs(").count(), 2, "an open of a proc file goes round the wait");
 }

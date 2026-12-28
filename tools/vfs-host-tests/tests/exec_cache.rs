@@ -156,17 +156,13 @@ impl ImageTarget for Image<'_> {
     fn populate(&mut self, first: u64, count: u64) -> Result<(), Errno> {
         self.exec.as_mut().unwrap().populate(first, count).map_err(|error| Errno(error.errno()))
     }
-    fn map_file(&mut self, start: u64, end: u64, pgoff: u64, flags: u32) -> Result<(), Errno> {
+    fn map_file(&mut self, start: u64, end: u64, pgoff: u64, flags: u32, now: std::ops::Range<u64>) -> Result<(), Errno> {
         // The kernel target's map_file (`KernelImage`): production ExecImage::map.
         let prot = Protection::from_bits_truncate(prot_bits(flags));
-        let vma = self.exec.as_ref().unwrap().map(&mut self.table, start, end, pgoff, prot).unwrap();
-        for address in (start..end).step_by(PAGE as usize) {
-            let (PhysFrame(frame), pte) = self.table.entries[&address];
-            let entry = Entry { frame, flags, cached: true, pte: Some(pte) };
-            assert!(self.entries.insert(address, entry).is_none());
-        }
+        let vma = self.exec.as_ref().unwrap().map(&mut self.table, start, end, pgoff, prot, now).unwrap();
         self.file_vmas.push(vma);
         self.vmas.push((start, end, flags, true));
+        self.take_entries();
         Ok(())
     }
     fn copy_file(&mut self, index: u64, dst: *mut u8, len: usize) -> Result<(), Errno> {
@@ -184,6 +180,29 @@ impl ImageTarget for Image<'_> {
 }
 
 impl Image<'_> {
+    /// Take over the entries production has installed since the last call.
+    fn take_entries(&mut self) {
+        for (&address, &(PhysFrame(frame), pte)) in &self.table.entries {
+            let Some(&(.., flags, _)) = self.vmas.iter().find(|v| v.3 && v.0 <= address && address < v.1) else {
+                panic!("an entry at {address:#x} outside the image's file mappings");
+            };
+            self.entries.entry(address).or_insert(Entry { frame, flags, cached: true, pte: Some(pte) });
+        }
+    }
+
+    /// The program's access to an address of its image that has no entry: the
+    /// production fault (`HostBinding::fault_at`).
+    fn fault(&mut self, address: u64) {
+        let page = address & !(PAGE - 1);
+        assert!(!self.entries.contains_key(&page), "{address:#x} has an entry");
+        let vma = self.file_vmas.iter().find(|v| (v.start.as_u64()..v.start.as_u64() + v.size()).contains(&page))
+            .expect("a file mapping of the image");
+        let start = vma.start.as_u64();
+        vma.backing.as_ref().unwrap()
+            .fault_at(&mut self.table, start, page - start, vma.prot, vma.size() / PAGE).unwrap();
+        self.take_entries();
+    }
+
     fn bytes(&self, address: u64) -> &[u8] {
         let entry = self.entries[&address];
         // SAFETY: a cache frame stays resident while the exec binding covers
@@ -379,6 +398,55 @@ fn a_segment_that_breaks_congruence_is_copied() {
     assert!(image.fell_back, "a non-congruent segment did not take the counted fallback");
     assert!(!image.entries[&TEXT].cached);
     assert_eq!(&image.bytes(TEXT)[..0x800], &bytes[(PAGE + 0x100) as usize..(PAGE + 0x900) as usize]);
+}
+
+/// Text of 10 MiB, and data of 2 MiB and a half page: more than an exec
+/// maps before the program runs.
+fn large_program() -> Vec<u8> {
+    let text = 2560 * PAGE;
+    image(&[
+        (0, TEXT, text, text, PF_R | PF_X),
+        (text, TEXT + text, 512 * PAGE + 0x800, 512 * PAGE + 0x800 + BSS, PF_R | PF_W),
+    ], (text + 512 * PAGE + 0x800) as usize)
+}
+
+#[test]
+fn a_large_image_reads_what_its_start_and_its_faults_touch() {
+    let bytes = large_program();
+    let (fs, node) = fixture(&bytes);
+    let io = transfer(&node);
+    let reads = Cell::new(0);
+    let mut image = exec(fs.as_ref(), &node, &*io, &reads);
+    // The block of the entry point, the tail page, and the header read.
+    assert!(reads.get() <= 32 * PAGE as usize, "the exec read {} pages", reads.get() / PAGE as usize);
+    assert!(image.entries.len() <= 32, "the exec installed {} entries", image.entries.len());
+    assert!(image.entries[&TEXT].cached, "the entry point's page has no entry");
+    // Text far from the start, by a fault that reads only the pages around it.
+    let (before, far) = (fill_window::data_pages(), TEXT + 1000 * PAGE);
+    image.fault(far);
+    assert_eq!(image.bytes(far), &bytes[1000 * PAGE as usize..1001 * PAGE as usize]);
+    let pte = image.entries[&far].pte.unwrap();
+    assert!(!pte.contains(PageTableFlags::NO_EXECUTE) && !pte.contains(PageTableFlags::WRITABLE));
+    assert!(filled_bytes(before) <= 16 * PAGE as usize, "the fault read {} bytes", filled_bytes(before));
+    // The image still runs: its bindings refuse a writer without one entry more.
+    assert!(matches!(node.map.open_writer(), Err(Errno(ETXTBSY))));
+}
+
+#[test]
+fn a_store_to_an_unread_data_page_keeps_the_files_other_bytes() {
+    let bytes = large_program();
+    let (fs, node) = fixture(&bytes);
+    let io = transfer(&node);
+    let mut first = exec(fs.as_ref(), &node, &*io, &Cell::new(0));
+    let (at, file) = (TEXT + (2560 + 300) * PAGE, ((2560 + 300) * PAGE) as usize);
+    first.fault(at + 9);
+    assert_eq!(first.store(at + 9, 0xee), Store::Copied);
+    let mut expected = bytes[file..file + PAGE as usize].to_vec();
+    expected[9] = 0xee;
+    assert!(first.bytes(at) == expected, "the copy is not the file's page with the stored byte");
+    let mut second = exec(fs.as_ref(), &node, &*io, &Cell::new(0));
+    second.fault(at);
+    assert_eq!(second.bytes(at), &bytes[file..file + PAGE as usize], "another process saw the store");
 }
 
 #[test]

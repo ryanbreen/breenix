@@ -1661,6 +1661,16 @@ impl ProcessPageTable {
         Ok(())
     }
 
+    /// Whether the user page at `page` has all that `prepare_user_range` makes
+    /// for it, so that `map_page` allocates nothing.
+    pub(crate) fn page_prepared(&mut self, page: u64) -> bool {
+        use crate::memory::table_prepare;
+        let root = self.level_4_frame.start_address();
+        self.leaves.chunk(page).is_some()
+            && table_prepare::missing(&PrepareTables { table: self, frames: Vec::new() }, root, page..page + 4096)
+                .is_ok_and(|needed| needed == 0)
+    }
+
     /// Map a page in this process's address space
     pub fn map_page(
         &mut self,
@@ -2537,6 +2547,12 @@ impl ProcessPageTable {
     /// Only image-owned leaves are writable through the unpublished ELF loader.
     pub(crate) fn owns_image_page(&self, address: u64) -> bool {
         self.leaves.search(address).is_some_and(|leaf| matches!(leaf.mapping, LeafMapping::Owned))
+    }
+
+    /// Whether this table keeps a custody record for the page: it is the
+    /// process's, even when its protection gives the process no access.
+    pub(crate) fn has_leaf_record(&self, address: u64) -> bool {
+        self.leaves.search(address).is_some()
     }
 
     /// Get frame and flags for a mapped page

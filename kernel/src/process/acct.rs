@@ -137,8 +137,6 @@ pub(crate) fn note_exit(manager: &ProcessManager, pid: ProcessId, ctty: Option<T
         .parent
         .map_or(0, |parent| manager.thread_group_of(parent).unwrap_or(parent.as_u64()));
     let tty = match ctty {
-        // tty1 is the console, which processes reach as /dev/console.
-        Some(TtyId::Vt(1)) => acct_record::tty(5, 1),
         Some(TtyId::Vt(n)) => acct_record::tty(4, u32::from(n)),
         Some(TtyId::Pty(n)) => acct_record::tty(136, n),
         None => 0,

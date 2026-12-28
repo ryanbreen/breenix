@@ -1032,6 +1032,9 @@ fn interrupted_wait_preserves_the_original_restart_or_exit_errno() {
 pub mod fifo;
 #[path = "../../../kernel/src/ipc/pipe.rs"]
 pub mod pipe;
+#[path = "../../../kernel/src/ipc/user_ledger.rs"]
+pub mod user_ledger;
+mod pipe_limits;
 pub mod arch_impl {
     pub mod traits {
         pub trait CpuOps {
@@ -1056,11 +1059,11 @@ impl arch_impl::traits::CpuOps for HostCpu {
 fn fifo_reopen_discards_data_after_either_close_order() {
     for writer_first in [false, true] {
         let entry = alloc::sync::Arc::new(spin::Mutex::new(fifo::FifoEntry::new()));
-        let fifo::FifoOpenResult::Ready(buffer) = fifo::open_fifo_read(&entry, true) else {
+        let fifo::FifoOpenResult::Ready(buffer) = fifo::open_fifo_read(&entry, pipe::PipeUser::KERNEL, true) else {
             panic!("read open");
         };
         assert!(matches!(
-            fifo::open_fifo_write(&entry, true),
+            fifo::open_fifo_write(&entry, pipe::PipeUser::KERNEL, true),
             fifo::FifoOpenResult::Ready(_)
         ));
         assert_eq!(buffer.lock().write(b"old"), Ok(3));
@@ -1078,13 +1081,13 @@ fn fifo_reopen_discards_data_after_either_close_order() {
             fifo::close_fifo_write(&entry);
         }
         assert!(entry.lock().buffer.is_none());
-        let fifo::FifoOpenResult::Ready(reopened) = fifo::open_fifo_read(&entry, true) else {
+        let fifo::FifoOpenResult::Ready(reopened) = fifo::open_fifo_read(&entry, pipe::PipeUser::KERNEL, true) else {
             panic!("reopen");
         };
         assert!(!alloc::sync::Arc::ptr_eq(&buffer, &reopened));
         assert_eq!(reopened.lock().read(&mut [0; 3]), Ok(0));
         assert!(matches!(
-            fifo::open_fifo_write(&entry, true),
+            fifo::open_fifo_write(&entry, pipe::PipeUser::KERNEL, true),
             fifo::FifoOpenResult::Ready(_)
         ));
         assert_eq!(reopened.lock().read(&mut [0; 3]), Err(11));
@@ -1096,9 +1099,9 @@ fn fifo_abandoned_pending_open_resets_only_the_last_endpoint() {
     for for_write in [false, true] {
         let entry = alloc::sync::Arc::new(spin::Mutex::new(fifo::FifoEntry::new()));
         let result = if for_write {
-            fifo::open_fifo_write(&entry, false)
+            fifo::open_fifo_write(&entry, pipe::PipeUser::KERNEL, false)
         } else {
-            fifo::open_fifo_read(&entry, false)
+            fifo::open_fifo_read(&entry, pipe::PipeUser::KERNEL, false)
         };
         assert!(matches!(result, fifo::FifoOpenResult::Block));
         let old = entry.lock().buffer.clone().unwrap();
@@ -1118,10 +1121,10 @@ fn fifo_abandoned_pending_open_resets_only_the_last_endpoint() {
 #[test]
 fn fifo_open_partner_history_survives_a_short_lived_peer() {
     let entry = alloc::sync::Arc::new(spin::Mutex::new(fifo::FifoEntry::new()));
-    let fifo::FifoOpenResult::Block = fifo::open_fifo_read(&entry, false) else {
+    let fifo::FifoOpenResult::Block = fifo::open_fifo_read(&entry, pipe::PipeUser::KERNEL, false) else {
         panic!("blocking reader");
     };
-    let fifo::FifoOpenResult::Ready(buffer) = fifo::open_fifo_write(&entry, true) else {
+    let fifo::FifoOpenResult::Ready(buffer) = fifo::open_fifo_write(&entry, pipe::PipeUser::KERNEL, true) else {
         panic!("partner");
     };
     buffer.lock().close_write().deliver();
@@ -1144,7 +1147,7 @@ fn fifo_open_partner_history_survives_a_short_lived_peer() {
 fn fifo_nonblocking_writer_enxio_takes_no_reference() {
     let entry = alloc::sync::Arc::new(spin::Mutex::new(fifo::FifoEntry::new()));
     assert!(matches!(
-        fifo::open_fifo_write(&entry, true),
+        fifo::open_fifo_write(&entry, pipe::PipeUser::KERNEL, true),
         fifo::FifoOpenResult::Error(6)
     ));
     {
@@ -1153,7 +1156,7 @@ fn fifo_nonblocking_writer_enxio_takes_no_reference() {
         assert!(entry.buffer.is_none());
     }
     // The refused open is no partner for a reader that opens later.
-    let fifo::FifoOpenResult::Block = fifo::open_fifo_read(&entry, false) else {
+    let fifo::FifoOpenResult::Block = fifo::open_fifo_read(&entry, pipe::PipeUser::KERNEL, false) else {
         panic!("blocking reader");
     };
     assert!(matches!(
@@ -1175,13 +1178,13 @@ fn inode_aliases_share_runtime_and_recreated_names_do_not() {
     let original = registry.get_or_create(handle(11, 1)).unwrap();
     let alias = registry.get_or_create(handle(11, 1)).unwrap();
     assert!(alloc::sync::Arc::ptr_eq(&original, &alias));
-    let fifo::FifoOpenResult::Ready(buffer) = fifo::open_fifo_readwrite(&original) else {
+    let fifo::FifoOpenResult::Ready(buffer) = fifo::open_fifo_readwrite(&original, pipe::PipeUser::KERNEL) else {
         panic!("duplex");
     };
     assert_eq!(buffer.lock().write(b"old"), Ok(3));
     let replacement = registry.get_or_create(handle(11, 2)).unwrap();
     assert!(!alloc::sync::Arc::ptr_eq(&original, &replacement));
-    let fifo::FifoOpenResult::Ready(new_buffer) = fifo::open_fifo_readwrite(&replacement) else {
+    let fifo::FifoOpenResult::Ready(new_buffer) = fifo::open_fifo_readwrite(&replacement, pipe::PipeUser::KERNEL) else {
         panic!("new duplex");
     };
     assert_eq!(new_buffer.lock().read(&mut [0; 3]), Err(11));
@@ -1205,7 +1208,7 @@ fn many_open_fifos_mask_no_interrupts() {
 
 #[test]
 fn pipe_atomic_writes_partial_reads_eof_and_broken_pipe() {
-    let mut pipe = pipe::PipeBuffer::try_new().expect("fixture pipe buffer");
+    let mut pipe = pipe::PipeBuffer::try_new(pipe::PipeUser::KERNEL).expect("fixture pipe buffer");
     assert_eq!(
         pipe.write(&vec![7; pipe::PIPE_BUF_SIZE - 1]),
         Ok(pipe::PIPE_BUF_SIZE - 1)
@@ -1254,7 +1257,7 @@ fn k45_pipe_capacity_rounds_to_power_of_two_pages_within_the_limit() {
 /// (EBUSY), and the new capacity bounds writes.
 #[test]
 fn k45_pipe_resize_keeps_data_and_refuses_shrinking_below_it() {
-    let mut pipe = pipe::PipeBuffer::try_new().expect("fixture pipe buffer");
+    let mut pipe = pipe::PipeBuffer::try_new(pipe::PipeUser::KERNEL).expect("fixture pipe buffer");
     assert_eq!(pipe.capacity(), 65536);
     // Wrap the ring so the queued bytes straddle its end.
     assert_eq!(pipe.write(&vec![1; 65000]), Ok(65000));
@@ -1279,11 +1282,11 @@ fn k45_pipe_resize_keeps_data_and_refuses_shrinking_below_it() {
 #[test]
 fn closing_a_duplicated_end_preserves_the_surviving_descriptors_data() {
     let entry = alloc::sync::Arc::new(spin::Mutex::new(fifo::FifoEntry::new()));
-    let fifo::FifoOpenResult::Ready(buffer) = fifo::open_fifo_read(&entry, true) else {
+    let fifo::FifoOpenResult::Ready(buffer) = fifo::open_fifo_read(&entry, pipe::PipeUser::KERNEL, true) else {
         panic!("reader");
     };
     assert!(matches!(
-        fifo::open_fifo_write(&entry, true),
+        fifo::open_fifo_write(&entry, pipe::PipeUser::KERNEL, true),
         fifo::FifoOpenResult::Ready(_)
     ));
     // This is the endpoint reference increment used by fd-table dup/fork.
@@ -1306,10 +1309,10 @@ fn closing_a_duplicated_end_preserves_the_surviving_descriptors_data() {
 #[test]
 fn abandoned_writer_leaves_buffered_data_then_eof_for_the_reader() {
     let entry = alloc::sync::Arc::new(spin::Mutex::new(fifo::FifoEntry::new()));
-    let fifo::FifoOpenResult::Block = fifo::open_fifo_write(&entry, false) else {
+    let fifo::FifoOpenResult::Block = fifo::open_fifo_write(&entry, pipe::PipeUser::KERNEL, false) else {
         panic!("writer");
     };
-    let fifo::FifoOpenResult::Ready(buffer) = fifo::open_fifo_read(&entry, true) else {
+    let fifo::FifoOpenResult::Ready(buffer) = fifo::open_fifo_read(&entry, pipe::PipeUser::KERNEL, true) else {
         panic!("reader");
     };
     assert!(matches!(
@@ -1346,12 +1349,12 @@ fn runtime_table_drops_the_last_inode_observer() {
 #[test]
 fn duplex_close_preserves_other_endpoints_and_reopen_discards_bytes() {
     let entry = alloc::sync::Arc::new(spin::Mutex::new(fifo::FifoEntry::new()));
-    let fifo::FifoOpenResult::Ready(buffer) = fifo::open_fifo_readwrite(&entry) else {
+    let fifo::FifoOpenResult::Ready(buffer) = fifo::open_fifo_readwrite(&entry, pipe::PipeUser::KERNEL) else {
         panic!("open");
     };
     assert_eq!(buffer.lock().write(b"abc"), Ok(3));
     assert!(matches!(
-        fifo::open_fifo_read(&entry, true),
+        fifo::open_fifo_read(&entry, pipe::PipeUser::KERNEL, true),
         fifo::FifoOpenResult::Ready(_)
     ));
     let read = buffer.lock().close_read();
@@ -1368,7 +1371,7 @@ fn duplex_close_preserves_other_endpoints_and_reopen_discards_bytes() {
     read.deliver();
     fifo::close_fifo_read(&entry);
     assert!(entry.lock().buffer.is_none());
-    let fifo::FifoOpenResult::Ready(reopened) = fifo::open_fifo_readwrite(&entry) else {
+    let fifo::FifoOpenResult::Ready(reopened) = fifo::open_fifo_readwrite(&entry, pipe::PipeUser::KERNEL) else {
         panic!("reopen");
     };
     assert!(!alloc::sync::Arc::ptr_eq(&buffer, &reopened));
@@ -1393,17 +1396,17 @@ mod fifo_times;
 
 #[test]
 fn anonymous_pipe_inode_is_stable_for_all_references_and_distinct_per_pipe() {
-    let pipe = std::sync::Arc::new(spin::Mutex::new(pipe::PipeBuffer::try_new().expect("fixture pipe buffer")));
+    let pipe = std::sync::Arc::new(spin::Mutex::new(pipe::PipeBuffer::try_new(pipe::PipeUser::KERNEL).expect("fixture pipe buffer")));
     let sent = pipe.clone();
     let received = sent.clone();
-    let (reader, writer) = pipe::create_pipe().unwrap();
+    let (reader, writer) = pipe::create_pipe(pipe::PipeUser::KERNEL).unwrap();
     reader.lock().owner = (42, 7);
     assert_eq!(writer.lock().owner, (42, 7));
     let inode = pipe.lock().inode();
     assert_ne!(inode, 0);
     assert_eq!(pipe.lock().inode(), inode);
     assert_eq!(received.lock().inode(), inode);
-    assert_ne!(pipe::PipeBuffer::try_new().expect("fixture pipe buffer").inode(), inode);
+    assert_ne!(pipe::PipeBuffer::try_new(pipe::PipeUser::KERNEL).expect("fixture pipe buffer").inode(), inode);
 }
 
 // Use production descriptor and slab code. The host has no named kernel

@@ -444,6 +444,319 @@ fn rights_graph_rejects_depth_growth_from_either_end() {
         .unwrap();
 }
 
+/// Send `rights` with `data` over `from`.
+fn send_with(
+    from: &std::sync::Arc<Socket>,
+    data: &[u8],
+    rights: Vec<crate::ipc::fd::FdKind>,
+    nonblock: bool,
+) -> Result<usize, i32> {
+    let rights = rights.into_iter().map(|kind| crate::ipc::fd::FileDescriptor { kind }).collect();
+    from.ops().sendmsg(from, &mut SendMsg { data, dest: None, flags: 0, nonblock, rights, cred: caller_ucred() })
+}
+fn send_rights(from: &std::sync::Arc<Socket>, rights: Vec<crate::ipc::fd::FdKind>) -> Result<usize, i32> {
+    send_with(from, b"x", rights, true)
+}
+/// Send over `from` until the other end's queue is full.
+fn fill(from: &std::sync::Arc<Socket>) {
+    while send(from, &[0; 4096]).is_ok() {}
+}
+/// Wait until a send over `from` waits for room.
+fn until_it_waits(from: &std::sync::Arc<Socket>) {
+    while !from.common.waiting.load(std::sync::atomic::Ordering::Acquire) {
+        std::thread::yield_now();
+    }
+}
+
+/// A socket sent over itself, or two sent over each other, would keep each
+/// other after the last descriptor for them closes. Both sends are refused, so
+/// nothing has to be collected later. A socket in flight that can still be
+/// received stays.
+#[test]
+fn sockets_never_hold_each_other_in_a_circle() {
+    use crate::ipc::fd::FdKind;
+    use std::sync::Arc;
+    for kind in [1, 2, 5] {
+        let (a, b) = pair(kind);
+        assert_eq!(send_rights(&a, vec![FdKind::Socket(b.clone())]), Err(109), "over itself");
+
+        let (c, d) = pair(kind);
+        assert_eq!(send_rights(&a, vec![FdKind::Socket(d.clone())]), Ok(1));
+        assert_eq!(send_rights(&c, vec![FdKind::Socket(b.clone())]), Err(109), "over each other");
+        let ends = [&a, &b, &c, &d].map(Arc::downgrade);
+        drop((a, c, d));
+        assert!(ends[3].upgrade().is_some(), "b can still receive it");
+        let received = receive(&b, 64, 0).unwrap();
+        assert_eq!(received.rights.len(), 1);
+        drop((received, b));
+        assert!(ends.iter().all(|end| end.upgrade().is_none()));
+    }
+}
+
+/// A send that waits for room keeps the socket that it sends. If that one holds
+/// the receiver, nobody could make room after the last descriptor closes, and the
+/// send would wait for good: it is refused, whichever of the two comes first.
+#[test]
+fn a_send_that_waits_closes_no_circle() {
+    use crate::ipc::fd::FdKind;
+    use std::sync::Arc;
+    for kind in [1, 2, 5] {
+        let (a, b) = pair(kind);
+        let (c, d) = pair(kind);
+        fill(&c);
+        assert_eq!(send_rights(&a, vec![FdKind::Socket(d.clone())]), Ok(1));
+        assert_eq!(send_with(&c, b"x", vec![FdKind::Socket(b.clone())], false), Err(109), "d is in b's queue");
+        drop(receive(&b, 64, 0).unwrap());
+
+        std::thread::scope(|scope| {
+            let waits = scope.spawn(|| send_with(&c, b"x", vec![FdKind::Socket(b.clone())], false));
+            until_it_waits(&c);
+            assert_eq!(send_rights(&a, vec![FdKind::Socket(d.clone())]), Err(109), "b waits for d's queue");
+            while !waits.is_finished() {
+                let _ = receive(&d, 4096, 0);
+            }
+            assert_eq!(waits.join().unwrap(), Ok(1));
+        });
+        let ends = [&a, &b, &c, &d].map(Arc::downgrade);
+        drop((a, b, c, d));
+        assert!(ends.iter().all(|end| end.upgrade().is_none()));
+    }
+}
+
+/// A send that waits for room keeps its own socket too, whatever it sends. If that
+/// one's queue holds the receiver, nobody could make room after the last descriptor
+/// closes: whichever comes second is refused. Once the send is through, or if it
+/// only waits for one that waits for it, nothing is.
+#[test]
+fn a_send_that_waits_keeps_its_own_socket() {
+    use crate::ipc::fd::FdKind;
+    use std::sync::Arc;
+    let file = Arc::new(());
+    for kind in [1, 2, 5] {
+        let (a, b) = pair(kind);
+        fill(&a);
+        assert_eq!(send_rights(&b, vec![FdKind::Socket(b.clone())]), Ok(1));
+        assert_eq!(send_with(&a, b"x", vec![FdKind::Socket(sk(kind))], false), Err(109), "b is in a's queue");
+        assert_eq!(send_with(&a, b"x", vec![FdKind::File(file.clone())], false), Err(109), "b is in a's queue");
+        drop(receive(&a, 64, 0).unwrap());
+
+        std::thread::scope(|scope| {
+            let waits = scope.spawn(|| send_with(&a, b"x", vec![FdKind::Socket(sk(kind))], false));
+            until_it_waits(&a);
+            assert_eq!(send_rights(&b, vec![FdKind::Socket(b.clone())]), Err(109), "a waits for b's queue");
+            while !waits.is_finished() {
+                let _ = receive(&b, 4096, 0);
+            }
+            assert_eq!(waits.join().unwrap(), Ok(1));
+        });
+        assert_eq!(send_rights(&b, vec![FdKind::Socket(b.clone())]), Ok(1), "a waits no longer");
+        let first = [&a, &b].map(Arc::downgrade);
+        drop((a, b));
+        assert!(first.iter().all(|end| end.upgrade().is_none()));
+
+        let (a, b) = pair(kind);
+        fill(&a);
+        fill(&b);
+        std::thread::scope(|scope| {
+            let sends = [&a, &b].map(|from| {
+                let right = FdKind::File(file.clone());
+                let waits = scope.spawn(move || send_with(from, b"x", vec![right], false));
+                until_it_waits(from);
+                waits
+            });
+            while !sends.iter().all(|waits| waits.is_finished()) {
+                let _ = receive(&a, 4096, 0);
+                let _ = receive(&b, 4096, 0);
+            }
+            assert!(sends.into_iter().all(|waits| waits.join().unwrap() == Ok(1)));
+        });
+        let ends = [&a, &b].map(Arc::downgrade);
+        drop((a, b));
+        assert!(ends.iter().all(|end| end.upgrade().is_none()));
+    }
+    assert_eq!(Arc::strong_count(&file), 1);
+}
+
+/// Sends that wait for each other's sockets make a chain that may be as long as it
+/// likes, for its edges cost nothing: a right that goes in at its free end is a chain
+/// of one, whatever the order in which the sends began. A right that closes the chain
+/// to a circle is refused, and one more send that waits is not.
+#[test]
+fn a_long_chain_of_sends_that_wait_refuses_only_a_circle_of_rights() {
+    use crate::ipc::fd::{FdKind, FileDescriptor};
+    use std::sync::Arc;
+    const SENDS: usize = 20;
+    let file = Arc::new(());
+    let name = |at: usize| Some(SockAddr::Unix(UnixName::Abstract(format!("chain-{at}").into_bytes())));
+    let send_to = |from: &Arc<Socket>, to: usize, right: Option<FdKind>, data: &[u8], nonblock: bool| {
+        let rights = right.into_iter().map(|kind| FileDescriptor { kind }).collect();
+        from.ops().sendmsg(from, &mut SendMsg { data, dest: name(to), flags: 0, nonblock, rights, cred: caller_ucred() })
+    };
+    let chain: Vec<_> = (0..=SENDS).map(|_| sk(2)).collect();
+    for (at, socket) in chain.iter().enumerate() {
+        socket.ops().bind(socket, &name(at).unwrap()).unwrap();
+    }
+    let other = sk(2);
+    let fill = |to: usize| while send_to(&other, to, None, &[0; 4096], true).is_ok() {};
+    std::thread::scope(|scope| {
+        let mut sends = Vec::new();
+        let mut wait = |from: usize, to: usize| {
+            fill(to);
+            let (socket, right) = (&chain[from], FdKind::File(file.clone()));
+            sends.push(scope.spawn(move || send_to(socket, to, Some(right), b"x", false)));
+            until_it_waits(socket);
+        };
+        // The last link first, so that a pass over the edges in their order brings what
+        // the free end holds one socket further.
+        (0..SENDS).rev().for_each(|at| wait(at, at + 1));
+        assert_eq!(send_to(&other, 0, Some(FdKind::Socket(sk(2))), b"x", true), Ok(1), "a chain of one");
+        assert_eq!(send_to(&other, 0, Some(FdKind::Socket(chain[SENDS].clone())), b"x", true), Err(109), "a circle");
+        drop(receive(&chain[0], 64, 0).unwrap());
+        wait(SENDS, 0);
+        while !sends.iter().all(|send| send.is_finished()) {
+            chain.iter().for_each(|socket| drop(receive(socket, 4096, 0)));
+        }
+        assert!(sends.into_iter().all(|send| send.join().unwrap() == Ok(1)));
+    });
+    drop(chain);
+    assert_eq!(Arc::strong_count(&file), 1);
+}
+
+/// No reader can make room for rights that take more than the whole send buffer, so
+/// a stream does not wait for it. A byte with them is enough.
+#[test]
+fn rights_that_no_send_buffer_has_room_for_are_refused() {
+    use crate::ipc::fd::{FdKind, FileDescriptor};
+    let file = std::sync::Arc::new(());
+    let rights = || (0..253).map(|_| FdKind::File(file.clone())).collect::<Vec<_>>();
+    let size = 253 * core::mem::size_of::<FileDescriptor>();
+    for kind in [1, 2, 5] {
+        let (a, b) = pair(kind);
+        a.common.sndbuf.store(size, std::sync::atomic::Ordering::Release);
+        for nonblock in [false, true] {
+            assert_eq!(send_with(&a, b"x", rights(), nonblock), Err(90));
+        }
+        a.common.sndbuf.store(size + 1, std::sync::atomic::Ordering::Release);
+        assert_eq!(send_with(&a, b"x", rights(), false), Ok(1));
+        assert_eq!(receive(&b, 1, 0).unwrap().rights.len(), 253);
+    }
+    assert_eq!(std::sync::Arc::strong_count(&file), 1);
+}
+
+/// The limit is the one that the process has when the queue has room, not when the
+/// send began to wait: another thread may have changed it.
+#[test]
+fn a_send_that_waited_goes_by_the_limit_of_now() {
+    use crate::ipc::fd::FdKind;
+    use crate::object::{join_rights_process, rights_process, set_rights_sender};
+    let file = std::sync::Arc::new(());
+    let some = |count: usize| (0..count).map(|_| FdKind::File(file.clone())).collect::<Vec<_>>();
+    for (kind, limit, result) in [(1, 64, Ok(1)), (2, 64, Ok(1)), (5, 64, Ok(1)), (2, 16, Err(109))] {
+        let (a, b) = pair(kind);
+        let (c, _d) = pair(kind);
+        fill(&a);
+        set_rights_sender(93, Some(80 - limit));
+        let process = rights_process();
+        std::thread::scope(|scope| {
+            let waits = scope.spawn(|| {
+                join_rights_process(process);
+                send_with(&a, b"x", some(1), false)
+            });
+            until_it_waits(&a);
+            set_rights_sender(93, Some(limit));
+            assert_eq!(send_rights(&c, some(17)), Ok(1));
+            while !waits.is_finished() {
+                let _ = receive(&b, 4096, 0);
+            }
+            assert_eq!(waits.join().unwrap(), result);
+        });
+    }
+}
+
+/// A send that waits for room has nothing in flight, so it takes nothing from the
+/// user's other sends, as on Linux 7.0 in black-box runs. What it holds has a
+/// limit of its own.
+#[test]
+fn a_send_that_waits_has_no_rights_in_flight() {
+    use crate::ipc::fd::FdKind;
+    use crate::object::set_rights_sender;
+    let file = std::sync::Arc::new(());
+    let some = |count: usize| (0..count).map(|_| FdKind::File(file.clone())).collect::<Vec<_>>();
+    let (a, b) = pair(2);
+    let (c, _d) = pair(2);
+    fill(&a);
+    set_rights_sender(91, Some(16));
+    std::thread::scope(|scope| {
+        let waits = scope.spawn(|| {
+            set_rights_sender(91, Some(16));
+            send_with(&a, b"x", some(17), false)
+        });
+        until_it_waits(&a);
+        assert_eq!(send_rights(&c, some(1)), Ok(1));
+        receive(&b, 4096, 0).unwrap();
+        assert_eq!(waits.join().unwrap(), Ok(1));
+    });
+    assert_eq!(send_rights(&c, some(1)), Err(109), "18 are in flight now");
+
+    let pairs: Vec<_> = (0..6).map(|_| pair(2)).collect();
+    pairs.iter().for_each(|(from, _)| fill(from));
+    std::thread::scope(|scope| {
+        for (from, _) in &pairs[..5] {
+            scope.spawn(|| {
+                set_rights_sender(92, Some(16));
+                send_with(from, b"x", some(253), false)
+            });
+            until_it_waits(from);
+        }
+        set_rights_sender(92, Some(16));
+        assert_eq!(send_with(&pairs[5].0, b"x", some(1), false), Err(109), "5 * 253 wait");
+        pairs.iter().for_each(|(_, to)| drop(receive(to, 4096, 0).unwrap()));
+    });
+    set_rights_sender(2, Some(1024));
+    let (a, _b) = pair(2);
+    assert_eq!(send_with(&a, &[0; 65500], some(253), false), Err(90), "no queue has room for it");
+}
+
+/// unix(7) ETOOMANYREFS: a user has as many descriptors in flight as the
+/// RLIMIT_NOFILE of the process that sends more, and one message past it. The
+/// numbers are those of Linux 7.0 in black-box runs.
+#[test]
+fn rights_in_flight_are_limited_for_each_user() {
+    use crate::ipc::fd::FdKind;
+    use crate::object::set_rights_sender;
+    let file = std::sync::Arc::new(());
+    let some = |count: usize| (0..count).map(|_| FdKind::File(file.clone())).collect::<Vec<_>>();
+    let (a, b) = pair(2);
+    let (c, d) = pair(2);
+    set_rights_sender(81, Some(64));
+    let sent = (0..100).take_while(|_| send_rights(&a, some(10)).is_ok()).count();
+    assert_eq!(sent, 7);
+    assert_eq!(send_rights(&a, some(1)), Err(109));
+    assert_eq!(send(&a, b"plain"), Ok(5));
+    assert_eq!(std::sync::Arc::strong_count(&file), 71, "a refused send keeps nothing");
+    // Another process of the user has its own limit for the same number.
+    set_rights_sender(81, Some(32));
+    assert_eq!(send_rights(&c, some(1)), Err(109));
+    set_rights_sender(81, Some(200));
+    assert_eq!(send_rights(&c, some(1)), Ok(1));
+    // A privileged sender and another user go on.
+    set_rights_sender(81, None);
+    assert_eq!(send_rights(&c, some(1)), Ok(1));
+    set_rights_sender(82, Some(64));
+    assert_eq!(send_rights(&c, some(1)), Ok(1));
+    // Received, or closed with its socket, a descriptor is no longer in flight.
+    set_rights_sender(81, Some(64));
+    drop(receive(&b, 64, 0).unwrap());
+    assert_eq!(send_rights(&c, some(1)), Ok(1));
+    drop((a, b, c, d));
+    set_rights_sender(81, Some(0));
+    let (a, b) = pair(2);
+    assert_eq!(send_rights(&a, some(10)), Ok(1));
+    assert_eq!(send_rights(&a, some(1)), Err(109));
+    drop((a, b));
+    assert_eq!(std::sync::Arc::strong_count(&file), 1);
+}
+
 /// With thousands of sockets in flight, a send of one more neither sorts nor
 /// searches for all of them while interrupts are masked. Its chain is still
 /// found, also through sockets whose places others had before.

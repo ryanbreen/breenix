@@ -415,7 +415,9 @@ const FILTERED: u32 = 1;
 
 /// A thread's entry hook: the word system call entry tests, and the thread's
 /// filters. No call removes one: exec keeps the hook, and a new thread
-/// or process starts with its creator's filters (`for_child`).
+/// or process starts with its creator's filters (`for_child`). They go once the
+/// thread has (`release`), not with the hook, which a pidfd or a CPU-time timer
+/// of another process can keep.
 #[derive(Default)]
 pub struct EntryHook {
     /// Nonzero when system call entry has work for this thread. System call
@@ -423,8 +425,11 @@ pub struct EntryHook {
     work: AtomicU32,
     /// The newest filter, one strong reference to it, or null. It is replaced
     /// only by a filter whose chain holds it (`add`), so what it has pointed
-    /// to stays allocated while this hook does.
+    /// to stays allocated until the hook goes or the thread has (`release`).
+    /// Only the thread itself reads through it.
     newest: AtomicPtr<Filter>,
+    /// How many filters there are, for any reader. It outlasts them.
+    count: AtomicU32,
 }
 
 impl EntryHook {
@@ -436,7 +441,8 @@ impl EntryHook {
 
     fn newest(&self) -> Option<&Filter> {
         // SAFETY: null, or a filter this hook keeps allocated (`newest`'s
-        // comment). It is not changed once published.
+        // comment) until the thread, the only caller, has run for the last
+        // time. It is not changed once published.
         unsafe { self.newest.load(Ordering::Acquire).as_ref() }
     }
 
@@ -454,7 +460,7 @@ impl EntryHook {
 
     /// How many filters the thread has.
     pub fn count(&self) -> u32 {
-        self.newest().map_or(0, |filter| filter.count)
+        self.count.load(Ordering::Relaxed)
     }
 
     /// The verdict of the thread's filters; Allow without one.
@@ -480,6 +486,7 @@ impl EntryHook {
         match self.newest.compare_exchange(before, filter, Ordering::AcqRel, Ordering::Acquire) {
             Ok(before) => {
                 self.work.fetch_or(FILTERED, Ordering::Relaxed);
+                self.count.store(count, Ordering::Relaxed);
                 if !before.is_null() {
                     // SAFETY: the hook's own reference to the filter it held.
                     // The new filter holds another, so the older one stays.
@@ -500,7 +507,11 @@ impl EntryHook {
         let Some(filter) = self.shared() else {
             return Self::default();
         };
-        Self { work: AtomicU32::new(FILTERED), newest: AtomicPtr::new(Arc::into_raw(filter).cast_mut()) }
+        Self {
+            work: AtomicU32::new(FILTERED),
+            count: AtomicU32::new(filter.count),
+            newest: AtomicPtr::new(Arc::into_raw(filter).cast_mut()),
+        }
     }
 
     /// Give a new process's thread, which has not run and has no filter, the
@@ -511,17 +522,31 @@ impl EntryHook {
             // What this replaces is null. A filter there would stay allocated.
             self.newest.store(newest, Ordering::Release);
             self.work.fetch_or(FILTERED, Ordering::Relaxed);
+            self.count.store(*inherited.count.get_mut(), Ordering::Relaxed);
+        }
+    }
+
+    /// Free the filters of a thread that has gone. `count` still tells how many
+    /// it had.
+    ///
+    /// # Safety
+    ///
+    /// The thread has run for the last time: no call that reads the filters
+    /// (`verdict`, `add`, `for_child`) is under way or follows.
+    pub unsafe fn release(&self) {
+        let newest = self.newest.swap(core::ptr::null_mut(), Ordering::AcqRel);
+        if !newest.is_null() {
+            // SAFETY: the hook's own reference, given up here, once: the swap
+            // took it out. By the contract nobody reads the filter any more.
+            drop(unsafe { Arc::from_raw(newest) });
         }
     }
 }
 
 impl Drop for EntryHook {
     fn drop(&mut self) {
-        let newest = *self.newest.get_mut();
-        if !newest.is_null() {
-            // SAFETY: the hook's own reference, given up here.
-            drop(unsafe { Arc::from_raw(newest) });
-        }
+        // SAFETY: nobody else has the hook.
+        unsafe { self.release() }
     }
 }
 
@@ -773,6 +798,24 @@ mod tests {
         assert_eq!((Arc::strong_count(&newest), Arc::strong_count(&first)), (1, 2));
         drop(newest);
         assert_eq!(Arc::strong_count(&first), 1);
+    }
+
+    /// A pidfd keeps the hook of a thread that has gone, and not its filters (#4515).
+    #[test]
+    fn the_filters_go_with_the_thread_and_their_number_stays() {
+        let thread = Arc::new(hook(&[RET_ALLOW, RET_ERRNO | 5]));
+        let (pidfd, child) = (thread.clone(), thread.for_child());
+        let newest = thread.shared().unwrap();
+        // SAFETY: this test makes no later call for the thread's filters.
+        unsafe { thread.release() };
+        assert_eq!(Arc::strong_count(&newest), 2, "the child's and this test's");
+        drop(thread);
+        assert_eq!((pidfd.count(), child.count()), (2, 2));
+        assert_eq!(answer(&child), Verdict::Errno(5));
+        drop(child);
+        assert_eq!(Arc::strong_count(&newest), 1);
+        drop(pidfd);
+        assert_eq!(Arc::strong_count(&newest), 1);
     }
 
     /// seccomp(2)'s limit, by the page's count: 32768 instructions, with 4

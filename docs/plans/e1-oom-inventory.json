@@ -4284,6 +4284,17 @@
    "reason": "DEV-618 K45: try_reserve_exact secures the whole ring before resize zero-fills it."
   },
   {
+   "file": "kernel/src/ipc/user_ledger.rs",
+   "owner": "E1-17",
+   "error": "ENOMEM",
+   "rollback": "before anything is charged: the pipe or the message is not made",
+   "status": "converted",
+   "functions": [
+    "UserLedger::charge"
+   ],
+   "reason": "try_reserve makes room for the user's row before the push. A charge that changes or ends allocates nothing."
+  },
+  {
    "file": "kernel/src/ipc/shmem/namespace.rs",
    "owner": "E1-17",
    "error": "no allocation: DirentBatch::push appends to a stack batch (`ipc/object.rs`)",
