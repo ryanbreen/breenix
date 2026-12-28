@@ -253,8 +253,10 @@ fn a_second_loss_after_all_was_sent_goes_again_at_once() {
 }
 
 /// Write segments of the lengths `lens` at once over 30 ms, and lose those that
-/// `lost` names, once each. Returns how long the peer waits for all of it.
-fn deliver_without(port: u16, lens: &[usize], lost: &[usize]) -> u64 {
+/// `lost` names, once each. With `refuse`, IP output then takes segments in one
+/// millisecond of ten only. Returns how long the peer waits for all of it, or
+/// more than 500 ms where it would wait longer.
+fn deliver_without(port: u16, lens: &[usize], lost: &[usize], refuse: bool) -> u64 {
     let (flow, _) = Flow::connect_over(port, 30, true);
     flow.sent();
     set_options(&flow, tcp::DEFAULT_SNDBUF, true);
@@ -269,9 +271,10 @@ fn deliver_without(port: u16, lens: &[usize], lost: &[usize]) -> u64 {
     let start = harness::now_ms();
     let mut flying: VecDeque<_> = left.into_iter().map(|sent| (start + 15, sent)).collect();
     let mut acks = VecDeque::new();
-    while peer.next != end {
+    while peer.next != end && harness::now_ms() - start <= 500 {
         harness::advance(1);
         let now = harness::now_ms();
+        harness::refuse_output(refuse && now % 10 != 0);
         while flying.front().is_some_and(|&(at, _)| at <= now) {
             let (_, sent) = flying.pop_front().unwrap();
             if sent.len != 0 {
@@ -287,6 +290,7 @@ fn deliver_without(port: u16, lens: &[usize], lost: &[usize]) -> u64 {
         tcp::run_timers();
         flying.extend(flow.sent().into_iter().map(|sent| (now + 15, sent)));
     }
+    harness::refuse_output(false);
     tcp::tcp_close_connection(&flow.id, true, false).unwrap();
     flow.sent();
     harness::now_ms() - start
@@ -294,7 +298,7 @@ fn deliver_without(port: u16, lens: &[usize], lost: &[usize]) -> u64 {
 
 /// Whichever segments of a flight are lost, and however short some are, their
 /// repairs do not wait for the retransmission timer, a second or more, as long
-/// as one of them arrived.
+/// as one of them arrived. Nor do they when IP output refuses them at first.
 #[test]
 fn no_losses_of_a_flight_wait_for_the_retransmission_timer() {
     let _serial = harness::lock(14_000_000);
@@ -308,9 +312,11 @@ fn no_losses_of_a_flight_wait_for_the_retransmission_timer() {
     ] {
         for set in 1u32..(1 << lens.len()) - 1 {
             let lost: Vec<usize> = (0..lens.len()).filter(|at| set >> at & 1 != 0).collect();
-            let ms = deliver_without(42_403, lens, &lost);
-            if ms > 500 {
-                slow.push((lens, lost, ms));
+            for refuse in [false, true] {
+                let ms = deliver_without(42_403, lens, &lost, refuse);
+                if ms > 500 {
+                    slow.push((lens, lost.clone(), refuse, ms));
+                }
             }
         }
     }

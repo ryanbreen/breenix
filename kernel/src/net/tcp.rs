@@ -413,7 +413,9 @@ pub(crate) fn run_timers() -> Option<u64> {
                     conn.count_late_as_lost();
                 }
                 if conn.probe_deadline_ms.is_some_and(|deadline| now >= deadline) {
-                    conn.send_probe();
+                    if !conn.send_probe() {
+                        conn.probe_deadline_ms = Some(conn.quarter_round_trip());
+                    }
                 }
                 if conn.ack_deadline_ms.is_some_and(|deadline| now >= deadline) {
                     conn.ack_deadline_ms = None;
@@ -1976,9 +1978,14 @@ impl TcpConnection {
         sending
             && (self.tx_buffer.len() > self.tx_sent
                 || (self.fin_queued && !self.fin_in_flight() && !self.fin_acked)
-                || self.repair.is_some()
-                || self.recovery.by_sack()
-                    && self.sacked.next_lost(self.send_unack, u32::from(self.mss)).is_some())
+                || self.owes_repair())
+    }
+
+    /// Something lost has not gone again.
+    fn owes_repair(&self) -> bool {
+        self.repair.is_some()
+            || self.recovery.by_sack()
+                && self.sacked.next_lost(self.send_unack, u32::from(self.mss)).is_some()
     }
 
     /// Data bytes sent and not yet acknowledged: FlightSize (RFC 5681 2),
@@ -2121,12 +2128,16 @@ impl TcpConnection {
     /// Send what the peer's window allows of the unsent data, then the FIN once
     /// every byte before it is out. False when IP output refused a segment: the
     /// bytes stay queued, and `drain_deferred_tx` or, failing that, the
-    /// retransmission timer sends them later.
+    /// retransmission timer sends them later. For a repair that is the timer for
+    /// late segments, since no acknowledgement may be left to come.
     fn output(&mut self) -> bool {
         let sent = self.output_now();
         self.tx_blocked = !sent;
         if !sent {
             self.arm_retransmit();
+            if self.owes_repair() && self.late_deadline_ms.is_none() {
+                self.late_deadline_ms = Some(self.quarter_round_trip());
+            }
         }
         sent
     }
@@ -2291,21 +2302,36 @@ impl TcpConnection {
         if !wanted {
             self.late_deadline_ms = None;
         } else if self.late_deadline_ms.is_none() {
-            let deadline = now_ms() + (self.srtt_ms / 4).max(1);
-            self.late_deadline_ms = Some(deadline);
-            note_timer_deadline(deadline);
+            self.late_deadline_ms = Some(self.quarter_round_trip());
         }
+    }
+
+    /// A deadline for a timer that starts now.
+    fn quarter_round_trip(&self) -> u64 {
+        let deadline = now_ms() + (self.srtt_ms / 4).max(1);
+        note_timer_deadline(deadline);
+        deadline
     }
 
     /// That time is over.
     fn count_late_as_lost(&mut self) {
         self.late_deadline_ms = None;
+        if self.tx_blocked && self.owes_repair() {
+            // It ran for a repair that IP output refused.
+            self.push_output();
+            if !self.tx_blocked {
+                self.arm_late();
+            }
+            return;
+        }
         if self.recovery.by_sack() && self.sacked.oldest_resent(self.send_unack) {
             self.repair = Some(Repair::Again);
         } else if self.sacked.is_empty() {
             // The end of the flight is missing, however much that is. What the
             // peer says of its last segment tells (RFC 6675's rescue).
-            self.send_probe();
+            if !self.send_probe() {
+                self.late_deadline_ms = Some(self.quarter_round_trip());
+            }
         } else {
             self.sacked.all_lost();
             self.note_duplicate();
@@ -2337,8 +2363,8 @@ impl TcpConnection {
 
     /// Send a new segment, or without one the last again (RFC 8985 section
     /// 7.3), so that the peer's answer says what is missing before it. Data
-    /// that Nagle's rule holds stays held.
-    fn send_probe(&mut self) {
+    /// that Nagle's rule holds stays held. False when IP output refused it.
+    fn send_probe(&mut self) -> bool {
         self.probe_deadline_ms = None;
         let mss = usize::from(self.mss);
         let fresh = self.tx_buffer.len() - self.tx_sent >= mss
@@ -2348,8 +2374,11 @@ impl TcpConnection {
         let len = flight.min(mss);
         let offset = if fresh { self.tx_sent } else { flight - len };
         let len = if fresh { mss } else { len };
-        if len == 0 || !self.send_data(offset, len) {
-            return;
+        if len == 0 {
+            return true;
+        }
+        if !self.send_data(offset, len) {
+            return false;
         }
         if fresh {
             self.tx_sent += len;
@@ -2365,6 +2394,7 @@ impl TcpConnection {
         self.last_send_ms = now_ms();
         self.sacked.probe(self.send_unack.wrapping_add((offset + len) as u32));
         self.restart_retransmit();
+        true
     }
 
     /// Bytes in the network, as far as the peer's SACK blocks say.
