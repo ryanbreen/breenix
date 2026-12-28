@@ -474,7 +474,7 @@ impl TtyDevice {
     fn input_flow(&self, stopped: bool) {
         let was_stopped = self.input_flow_stopped.swap(stopped, Ordering::AcqRel);
         if was_stopped && !stopped {
-            self.screen_writers.notify_all_deferred();
+            self.wake_writers();
             // The echo held back meanwhile.
             if self.is_console() { wake_terminal_worker(); }
         }
@@ -859,7 +859,7 @@ impl TtyDevice {
         Ok(0)
     }
 
-    fn transmission_stopped(&self) -> bool {
+    pub(super) fn transmission_stopped(&self) -> bool {
         self.output_stopped.load(Ordering::Acquire)
             || self.input_flow_stopped.load(Ordering::Acquire)
     }
@@ -868,9 +868,26 @@ impl TtyDevice {
         self.output_stopped.store(stopped, Ordering::Release);
         self.publish_serial_flow();
         if !stopped {
-            self.screen_writers.notify_all();
+            self.wake_writers();
             self.drain_echo();
         }
+    }
+
+    /// Wake the writes that wait for the output, and who polls for it: a wait for writing
+    /// is on the queue of the terminal's input too (`ipc::poll::device_wakes`).
+    fn wake_writers(&self) {
+        self.screen_writers.notify_all_deferred();
+        crate::ipc::stdin::input_queue(self.vt()).notify_all_deferred();
+    }
+
+    /// The session on this terminal has ended. The next one's output is not stopped, and
+    /// it does not get to see the echo that the stop held back. Wakes the writers. For a
+    /// caller that may hold the process manager.
+    pub(super) fn end_output(&self) {
+        if self.transmission_stopped() { self.pending_echo.discard(); }
+        self.output_stopped.store(false, Ordering::Release);
+        self.publish_serial_flow();
+        self.wake_writers();
     }
 
     /// TCXONC's STOP and START characters go to the far end of the line:
@@ -984,6 +1001,15 @@ impl TtyDevice {
         if revoked() { Err(EIO) } else { Ok(()) }
     }
 
+    /// write(2) on a description `opened` then: all of `bytes`, or an error. EIO once the
+    /// terminal is revoked, also for a write that a stop had caught in the middle: what is
+    /// left of it is not for the next session.
+    pub(super) fn write_opened(&self, bytes: &[u8], nonblocking: bool, opened: u64) -> Result<(), i32> {
+        self.wait_for_output(nonblocking, opened)?;
+        let live = || !super::revoke::vt_revoked_since(self.vt(), opened);
+        if self.write_bytes(bytes, live) { Ok(()) } else { Err(crate::syscall::errno::EIO) }
+    }
+
     /// D5 sends serial first. Only the screen waits for TCXONC/IXON.
     pub(super) fn write_redirected(&self, bytes: &[u8], nonblocking: bool, opened: u64) -> Result<(), i32> {
         self.wait_for_output(nonblocking, opened)?;
@@ -1015,8 +1041,17 @@ impl TtyDevice {
     ///
     /// # Arguments
     /// * `buf` - Buffer of bytes to write
-    pub fn write_bytes(&self, buf: &[u8]) {
-        while self.transmission_stopped() { crate::arch_halt(); }
+    /// * `live` - What has to hold for the write to go on
+    ///
+    /// Returns whether `live` held to the end.
+    pub fn write_bytes(&self, buf: &[u8], live: impl Fn() -> bool) -> bool {
+        // The output is not stopped, or it is nobody's any more.
+        let goes_on = || {
+            while self.transmission_stopped() && live() { crate::arch_halt(); }
+            live()
+        };
+        if !goes_on() { return false; }
+        let mut whole = true;
         // Thread-side output orders suite records after older log evidence.
         // IRQ echo uses to_echo_sinks directly and does not wait on the log ring.
         #[cfg(target_arch = "x86_64")]
@@ -1032,14 +1067,15 @@ impl TtyDevice {
         crate::serial_writer::exclusive(|| {
             for_each_line_segment(buf, |line| {
                 expand_line(line, do_onlcr, |unit| {
-                    while self.transmission_stopped() { crate::arch_halt(); }
-                    self.to_sinks(unit);
+                    whole = whole && goes_on();
+                    if whole { self.to_sinks(unit); }
                 });
             });
         });
         // A report the output asked for is input now, behind the keys
         // already typed, not at the render thread's next pass.
         crate::console::deliver_queued_replies();
+        whole
     }
 
     /// Write a character to the terminal output (non-blocking)
@@ -1341,7 +1377,7 @@ pub fn push_char_from(c: u8, source: super::InputSource) {
 pub fn write_output(buf: &[u8]) -> usize {
     if let Some(tty) = console() {
         // Use the optimized batched write that locks termios once
-        tty.write_bytes(buf);
+        tty.write_bytes(buf, || true);
         buf.len()
     } else {
         // Fallback: write directly to serial if TTY not initialized

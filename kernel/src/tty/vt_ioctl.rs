@@ -9,7 +9,8 @@ use crate::console::vt::{self, Source};
 use crate::console::kbd::ioctl as keyboard;
 use crate::console::kd_ioctl as kd;
 use crate::console::font;
-use crate::syscall::errno::{EFAULT, EINVAL, ENOTTY, EPERM, ESRCH};
+use crate::fs::devfs::DeviceType;
+use crate::syscall::errno::{EFAULT, EINVAL, ENOTTY, ENXIO, EPERM, ESRCH};
 use crate::syscall::userptr::{copy_from_user, copy_to_user};
 
 // Debian buster ioctl_list(2), ioctl_console(2) and contract 4.1.
@@ -42,11 +43,24 @@ enum Target {
     Slave(alloc::sync::Weak<super::pty::PtyPair>, u64),
 }
 
+impl Target {
+    /// Whether output still goes here: not to a revoked terminal, or one that has hung up.
+    fn takes_output(&self) -> bool {
+        match self {
+            Target::Screen(tty, opened) => {
+                tty.upgrade().is_some_and(|tty| !super::revoke::vt_revoked_since(tty.vt(), *opened))
+            }
+            Target::Slave(pair, opened) => {
+                pair.upgrade().is_some_and(|pair| !pair.master_closed() && !pair.revoked_since(*opened))
+            }
+        }
+    }
+}
+
 static REDIRECT: crate::sync::SpinLock<vt::Redirect<crate::ipc::fd::OpenFileDescription, Target>> =
     crate::sync::SpinLock::new(vt::Redirect::new());
 
 pub(crate) fn redirect(fd: i32) -> Result<i32, i32> {
-    use crate::fs::devfs::DeviceType;
     use crate::ipc::fd::FdKind;
     use crate::syscall::errno::{EBADF, EIO};
     let tid = crate::task::scheduler::current_thread_id().ok_or(ESRCH)?;
@@ -68,7 +82,46 @@ pub(crate) fn redirect(fd: i32) -> Result<i32, i32> {
         _ => return Err(ENOTTY),
     };
     REDIRECT.lock().set(admin, target)?;
+    // The aliases' own output may be stopped, and the target's is not: who polls one for
+    // writing looks again. The process manager is held.
+    for number in [1, vt::foreground()] {
+        crate::ipc::stdin::input_queue(number).notify_all_deferred();
+    }
     Ok(0)
+}
+
+/// write(2) to a virtual terminal, or to /dev/console, on a description `opened` then.
+/// /dev/tty0 is the terminal in the foreground now, and stays that one for the whole
+/// write, as a read of it does (contract 4.1): job control, the wait for stopped output,
+/// the revocation, and the bytes are all that terminal's.
+pub(crate) fn write(device: DeviceType, bytes: &[u8], nonblocking: bool, opened: u64) -> crate::syscall::SyscallResult {
+    use crate::syscall::SyscallResult;
+    use super::{ctty::TtyRef, jobctl::{check, JobOp}};
+    let Some(tty) = device.terminal().and_then(super::driver::vt) else {
+        return SyscallResult::Err(ENXIO as u64);
+    };
+    if let Err(e) = check(&TtyRef::Vt(tty.clone()), JobOp::Write) {
+        return SyscallResult::Err(e as u64);
+    }
+    if matches!(device, DeviceType::Console | DeviceType::Tty0) {
+        if let Some(result) = redirected_write(bytes, nonblocking) {
+            return result;
+        }
+    }
+    match tty.write_opened(bytes, nonblocking, opened) {
+        Ok(()) => {
+            super::times::vt_was_written(tty.vt(), bytes.len());
+            SyscallResult::Ok(bytes.len() as u64)
+        }
+        Err(e) => SyscallResult::Err(e as u64),
+    }
+}
+
+/// Whether `write` to `device` would go on without waiting: poll(2)'s POLLOUT. A console
+/// alias that TIOCCONS redirects does not wait for its own terminal.
+pub(crate) fn output_ready(device: DeviceType) -> bool {
+    matches!(device, DeviceType::Console | DeviceType::Tty0) && REDIRECT.lock().target().is_some_and(|to| to.takes_output())
+        || device.terminal().and_then(super::driver::vt).is_none_or(|tty| !tty.transmission_stopped())
 }
 
 pub(crate) fn redirected_write(bytes: &[u8], nonblocking: bool) -> Option<crate::syscall::SyscallResult> {
@@ -209,9 +262,8 @@ pub fn ioctl(vt: usize, request: u64, arg: u64) -> Result<i32, i32> {
         VT_DISALLOCATE => {
             permit(&caller()?, vt, false)?;
             if arg > vt::VT_COUNT as u64 { return Err(crate::syscall::errno::ENXIO); }
-            let guard = crate::process::manager();
+            let _guard = crate::process::manager();
             let open = crate::ipc::fd::vt_open_mask();
-            let mut released = 0;
             for n in 1..=vt::VT_COUNT {
                 if arg != 0 && arg != n as u64 { continue; }
                 let busy = open & (1 << n) != 0 || crate::console::log_console() == n
@@ -226,13 +278,12 @@ pub fn ioctl(vt: usize, request: u64, arg: u64) -> Result<i32, i32> {
                         }
                         super::driver::remove_spare(n);
                     }
-                    Ok(()) => released |= 1 << n,
+                    // A login terminal's device stays, for the next session.
+                    Ok(()) => {
+                        if let Some(tty) = super::driver::vt(n) { tty.end_output(); }
+                    }
                 }
             }
-            drop(guard);
-            // A login terminal's device stays: who opens it next can write.
-            let terminals = (1..=vt::LOGIN_COUNT).filter(|n| released & (1 << n) != 0);
-            terminals.filter_map(super::driver::vt).for_each(|tty| tty.set_output_stopped(false));
             Ok(0)
         }
         VT_OPENQRY => {

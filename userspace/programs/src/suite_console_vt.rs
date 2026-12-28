@@ -638,6 +638,20 @@ pub fn vt_devices_stopped_output() -> CaseResult {
         });
         interrupted.map_err(|e| format!("a signal: {e}"))?;
 
+        // A poll for writing sleeps while the output is stopped, and returns once it goes on.
+        let writable = |ms: i32| -> Verdict<bool> {
+            let mut fds = [io::PollFd::new(terminal.fd, io::poll_events::POLLOUT)];
+            io::poll(&mut fds, ms).map(|n| n != 0).map_err(|e| format!("poll: {e}"))
+        };
+        require(writable(0)?, "poll: a terminal whose output runs is not writable")?;
+        stop(&terminal)?;
+        let mut poller = Child::spawn(|| writable(-1).map(drop))?;
+        sleep(200);
+        let slept = poller.running();
+        terminal.ok("TCXONC 1", TCXONC, 1)?;
+        require(slept, "poll: a terminal whose output is stopped is writable")?;
+        poller.finish(1000).map_err(|e| format!("a poll as the output goes on: {e}"))?;
+
         stop(&terminal)?;
         drop(terminal);
         tty0()?.ok("VT_DISALLOCATE", text::VT_DISALLOCATE, VT as u64)?;
