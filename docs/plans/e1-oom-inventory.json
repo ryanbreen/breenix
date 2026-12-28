@@ -4851,11 +4851,11 @@
    "error": "ENOMEM",
    "rollback": "before the VMA or page-table change is published",
    "functions": [
-    "MemoryLocks::insert_reserved",
+    "MemoryLocks::insert_reserved_as",
     "MemoryLocks::remove"
    ],
    "status": "converted",
-   "reason": "insert_reserved checks can_insert first, and every remove caller runs reserve_split before it."
+   "reason": "insert_reserved_as checks has_room first, and every remove caller runs reserve_split before it."
   },
   {
    "file": "kernel/src/memory/mod.rs",

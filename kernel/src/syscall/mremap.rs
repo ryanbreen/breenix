@@ -140,13 +140,11 @@ fn remap(space: &mut SpaceMut<'_>, request: &Request) -> Result<Remapped, u64> {
         return Err(EINVAL as u64);
     }
 
-    // What the mapping gains is locked when the page before it is, and by
+    // What the mapping gains is locked as the page before it is, and else by
     // MCL_FUTURE: "all pages which will become mapped" (mlockall(2)).
     let last = old.end.max(old.start + PAGE_SIZE) - PAGE_SIZE;
-    let locks = &space.tables.memory_locks;
-    let locked = locks.future || locks.overlaps(last, last + PAGE_SIZE);
-    // MCL_ONFAULT locks a page when it is touched.
-    let eager = !locks.onfault;
+    let growth = space.tables.memory_locks.growth(last);
+    let locked = growth.is_some();
     if stays && !second && vma.end.as_u64() == old.end && free(space, old.end, old.start + length) {
         let grown = old.end..old.start + length;
         let bytes = grown.end - grown.start;
@@ -162,16 +160,16 @@ fn remap(space: &mut SpaceMut<'_>, request: &Request) -> Result<Remapped, u64> {
             binding.cover(vma);
         }
         mapping.note_size();
-        if locked {
-            space.tables.memory_locks.insert_reserved(grown.start, grown.end)?;
+        if let Some(on_fault) = growth {
+            space.tables.memory_locks.insert_reserved_as(grown.start, grown.end, on_fault)?;
         }
-        return Ok((old.start, (locked && eager).then_some(grown)));
+        // A page that is locked on fault is not to be present before.
+        return Ok((old.start, (growth == Some(false)).then_some(grown)));
     }
     if !request.may_move {
         return Err(ENOMEM as u64);
     }
-    let (start, gained) = Move::prepare(space, request, id, locked).map(|plan| plan.commit(space))?;
-    Ok((start, gained.filter(|_| eager)))
+    Move::prepare(space, request, id, growth).map(|plan| plan.commit(space))
 }
 
 fn shared(vma: &Vma) -> bool {
@@ -271,12 +269,14 @@ struct Move {
     swapped: Room,
     /// The new mapping's side of a file, where the old mapping stays.
     binding: Option<Binding>,
-    /// The part of the new mapping to lock, beside the locks that move there.
+    /// The part of the new mapping to lock, beside the locks that move there,
+    /// and whether on fault.
     lock: Range<u64>,
+    on_fault: bool,
 }
 
 impl Move {
-    fn prepare(space: &mut SpaceMut<'_>, request: &Request, id: VmaId, locked: bool) -> Result<Self, u64> {
+    fn prepare(space: &mut SpaceMut<'_>, request: &Request, id: VmaId, growth: Option<bool>) -> Result<Self, u64> {
         let (old, length) = (request.old.clone(), request.length);
         let second = old.is_empty();
         let keep = request.keep || second;
@@ -295,7 +295,10 @@ impl Move {
         // MREMAP_DONTUNMAP takes the old mapping's locks along; under
         // MCL_FUTURE the rest of the new mapping is locked too.
         let locks = &space.tables.memory_locks;
+        let locked = growth.is_some();
         let whole = second || (keep && locks.future);
+        // A mapping that keeps its size gains nothing: that rest is new.
+        let on_fault = if keep && !second { locks.onfault } else { growth == Some(true) };
         let lock = match (locked, whole) {
             (false, _) => 0,
             (true, true) => length - (old_length - locks.additional(old.start, old.end)),
@@ -314,7 +317,7 @@ impl Move {
             (true, true) => new.start,
             (true, false) => new.start + old_length.min(length),
         }..new.end;
-        let plan = Self { old, new, keep, entries, copies, swapped: Room::default(), binding: None, lock };
+        let plan = Self { old, new, keep, entries, copies, swapped: Room::default(), binding: None, lock, on_fault };
         plan.reserve(space, target.is_some()).inspect_err(|_| {
             if target.is_none() {
                 let (start, end) = (start, start + length);
@@ -380,7 +383,7 @@ impl Move {
     }
 
     fn commit(self, space: &mut SpaceMut<'_>) -> Remapped {
-        let Self { old, new, keep, entries, copies, swapped, binding, lock } = self;
+        let Self { old, new, keep, entries, copies, swapped, binding, lock, on_fault } = self;
         // Another thread's placement there is lost to a fixed mapping, as to mmap's.
         release_placement(space, new.start, new.end);
         let moved = entries.end - entries.start;
@@ -442,8 +445,8 @@ impl Move {
         }
 
         let start = new.start;
+        tables.memory_locks.insert_reserved_as(lock.start, lock.end, on_fault).expect("room for the new part's lock");
         tables.memory_locks.relocate(old, new);
-        tables.memory_locks.insert_reserved(lock.start, lock.end).expect("room for the new part's lock");
-        (start, (!lock.is_empty()).then_some(lock))
+        (start, (!lock.is_empty() && !on_fault).then_some(lock))
     }
 }

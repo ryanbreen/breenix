@@ -126,7 +126,7 @@ pub(crate) fn record_future(tables: &mut crate::memory::address_space::Tables, s
         // prepare_future reserved the single insertion, under the same lock.
         tables
             .memory_locks
-            .insert_reserved(start, end)
+            .insert_future(start, end)
             .expect("reserved memory lock interval");
     }
 }
@@ -343,17 +343,18 @@ pub fn sys_mlockall(flags: u64) -> SyscallResult {
     if flags & !(CURRENT | FUTURE | ONFAULT) != 0 || flags & (CURRENT | FUTURE) == 0 {
         return SyscallResult::Err(EINVAL as u64);
     }
+    let on_fault = flags & ONFAULT != 0;
     result((|| {
         let ranges = {
             let space = current_space()?;
             let p = &mut space.change_current();
             let mut locks = MemoryLocks::default();
             if flags & CURRENT != 0 {
-                for &(start, end) in &p.tables.memory_locks.ranges {
-                    locks.insert(start, end)?;
+                for &(start, end, _) in &p.tables.memory_locks.ranges {
+                    locks.insert_as(start, end, on_fault)?;
                 }
                 for vma in p.mapping.vmas.iter() {
-                    locks.insert(vma.start.as_u64(), vma.end.as_u64())?;
+                    locks.insert_as(vma.start.as_u64(), vma.end.as_u64(), on_fault)?;
                 }
                 let mut failure = None;
                 p.tables.table
@@ -362,7 +363,7 @@ pub fn sys_mlockall(flags: u64) -> SyscallResult {
                     .walk_mapped_pages(|address, _, f| {
                         if failure.is_none() && f.contains(PageTableFlags::USER_ACCESSIBLE) {
                             let start = address.as_u64();
-                            failure = locks.insert(start, start + PAGE_SIZE).err();
+                            failure = locks.insert_as(start, start + PAGE_SIZE, on_fault).err();
                         }
                     })
                     .map_err(|_| ENOMEM as u64)?;
@@ -372,12 +373,12 @@ pub fn sys_mlockall(flags: u64) -> SyscallResult {
                 check_limit(p.privileged, &p.mapping.limits, &p.tables.memory_locks, locks.bytes().saturating_sub(p.tables.memory_locks.bytes()))?;
             } else {
                 check_limit(p.privileged, &p.mapping.limits, &p.tables.memory_locks, 0)?;
-                for &(start, end) in &p.tables.memory_locks.ranges {
-                    locks.insert(start, end)?;
+                for &(start, end, on_fault) in &p.tables.memory_locks.ranges {
+                    locks.insert_as(start, end, on_fault)?;
                 }
             }
             let mut ranges = alloc::vec::Vec::new();
-            if flags & CURRENT != 0 && flags & ONFAULT == 0 {
+            if flags & CURRENT != 0 && !on_fault {
                 ranges
                     .try_reserve_exact(locks.ranges.len())
                     .map_err(|_| ENOMEM as u64)?;
@@ -385,11 +386,11 @@ pub fn sys_mlockall(flags: u64) -> SyscallResult {
             }
             locks.reserve_split()?;
             locks.future = flags & FUTURE != 0;
-            locks.onfault = flags & ONFAULT != 0;
+            locks.onfault = on_fault;
             p.tables.memory_locks = locks;
             ranges
         };
-        for (start, end) in ranges {
+        for (start, end, _) in ranges {
             // mlockall installs policy even when a mapping cannot be populated.
             let _ = populate(start, end);
         }
