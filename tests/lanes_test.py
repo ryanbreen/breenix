@@ -170,6 +170,33 @@ class LanesTest(unittest.TestCase):
         asked.communicate(timeout=60)
         self.assertNotEqual(asked.returncode, 0)
 
+    def test_a_pinned_program_with_local_changes_is_refused(self):
+        shared, at = self.repo.parent / 'yescrypt-hash', self.repo / 'build/yescrypt-hash'
+        def commit(**files):
+            shared.mkdir(exist_ok=True)
+            for name, text in files.items():
+                (shared / name).write_text(text)
+            for words in (['init', '--quiet', '-b', 'main'], ['add', '.'],
+                          ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '--quiet', '-m', 'x']):
+                subprocess.run(['git', '-C', shared, *words], check=True)
+            return subprocess.check_output(['git', '-C', shared, 'rev-parse', 'HEAD'], text=True).strip()
+        def put(pin):
+            (self.repo / 'yescrypt-hash.toml').write_text(f'repo = "{shared}"\ncommit = "{pin}"\n')
+            done = subprocess.run([self.repo / 'scripts/lanes.py', 'yescrypt-hash'], text=True, capture_output=True)
+            return done.returncode, done.stdout.strip(), str(at) in done.stderr
+        old, new = commit(main='one', other='one'), commit(other='two')
+        self.assertEqual((put(old), put(old)), ((0, old, False),) * 2)
+        (at / 'main').write_text('edited')
+        self.assertEqual(put(old), (1, '', True))
+        # The next commit has the same main, so git moves the folder and keeps the edit.
+        self.assertEqual(put(new), (1, '', True))
+        self.assertEqual(((at / 'main').read_text(), (at / 'other').read_text()), ('edited', 'two'))
+        (at / 'main').write_text('one')
+        self.assertEqual(put(new), (0, new, False))
+        # Cargo runs a build.rs that no commit has.
+        (at / 'build.rs').write_text('new')
+        self.assertEqual(put(new), (1, '', True))
+
 
 if __name__ == '__main__':
     unittest.main()

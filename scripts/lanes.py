@@ -107,16 +107,20 @@ def pinned(root, name, held=()):
     # Not tomllib: the SDK's build comes here too, and its Python can be 3.9.
     pin = dict(re.findall(r'^(\w+) = "(.*)"$', Path(root, f'{name}.toml').read_text(), re.MULTILINE))
     commit, folder, clone = pin['commit'], Path(root, 'build', name), beside(root, name)
-    if not (folder / '.git').exists():
+    new = not (folder / '.git').exists()
+    if new:
         folder.parent.mkdir(exist_ok=True)
         source = clone if clone.exists() else pin['repo']
         subprocess.run(['git', 'clone', '--quiet', '--no-checkout', source, folder], check=True, pass_fds=held)
-    elif git(folder, 'rev-parse', 'HEAD') == commit:
-        return commit
-    if subprocess.run(['git', '-C', folder, 'cat-file', '-e', f'{commit}^{{commit}}'],
-                      stderr=subprocess.DEVNULL).returncode:
-        git(folder, 'fetch', '--quiet', pin['repo'], commit, held=held)
-    git(folder, 'switch', '--quiet', '--detach', commit, held=held)
+    if new or git(folder, 'rev-parse', 'HEAD') != commit:
+        if subprocess.run(['git', '-C', folder, 'cat-file', '-e', f'{commit}^{{commit}}'],
+                          stderr=subprocess.DEVNULL).returncode:
+            git(folder, 'fetch', '--quiet', pin['repo'], commit, held=held)
+        git(folder, 'switch', '--quiet', '--detach', commit, held=held)
+    # git switch takes local changes along, so only now is it known what the folder holds.
+    if git(folder, 'status', '--porcelain', '--untracked-files=normal', held=held):
+        sys.exit(f'lanes: {folder} has changes that are not in the commit that {name}.toml names. '
+                 'Commit them to its repository and name that commit, or remove them')
     return commit
 
 

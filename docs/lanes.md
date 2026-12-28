@@ -36,6 +36,7 @@ The programs bcrypt-pbkdf and yescrypt-hash have repositories of their own. `bcr
 commit to build, and a build of all programs, or of that one, puts it in `build/bcrypt-pbkdf`
 (`scripts/lanes.py bcrypt-pbkdf`), from a clone beside the main checkout if there is one. `yescrypt-hash.toml`,
 `build/yescrypt-hash`, and `scripts/lanes.py yescrypt-hash` are the same for the other.
+The build stops if that folder has changes that are not in the commit.
 
 A new kernel needs no programs: `scripts/devvm.sh kernel` builds the dev VM's
 ([dev-vm.md](dev-vm.md#change-the-kernel)), and `scripts/metal/metal-build-local --kernel-only`
