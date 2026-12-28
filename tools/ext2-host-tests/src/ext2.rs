@@ -44,6 +44,8 @@ pub mod reclaim;
 pub mod superblock;
 #[path = "../../../kernel/src/fs/ext2/mount_device.rs"]
 mod mount_device;
+#[path = "../../../kernel/src/fs/ext2/sectors.rs"]
+mod sectors;
 #[path = "../../../kernel/src/block/cache.rs"]
 pub mod cache;
 #[path = "../../../kernel/src/fs/ext2/namespace_ops.rs"]

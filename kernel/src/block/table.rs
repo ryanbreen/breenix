@@ -478,7 +478,7 @@ mod tests {
     fn a_claim_is_of_the_sectors_the_table_gives_once_it_is_made() {
         struct Part(u64);
         impl BlockDevice for Part {
-            fn extent(&self) -> Extent { Extent { disk: 0xc1a1_0005, first: self.0, sectors: 50 } }
+            fn extent(&self) -> Extent { Extent { disk: 0xc1a1_0006, first: self.0, sectors: 50 } }
             fn read_block(&self, _: u64, _: &mut [u8]) -> Result<(), BlockError> { Err(BlockError::IoError) }
             fn write_block(&self, _: u64, _: &[u8]) -> Result<(), BlockError> { Err(BlockError::IoError) }
             fn block_size(&self) -> usize { 512 }

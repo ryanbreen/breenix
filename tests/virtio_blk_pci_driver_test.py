@@ -50,6 +50,9 @@ class VirtioBlkPciDriver(unittest.TestCase):
     def test_a_scsi_disk_loses_nothing_silently(self):
         self.run_case("scsi_disk")
 
+    def test_disks_with_blocks_of_4096_bytes(self):
+        self.run_case("blocks_of_4096")
+
 
 if __name__ == "__main__":
     unittest.main()

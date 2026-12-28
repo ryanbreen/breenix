@@ -50,6 +50,9 @@ const MAX_SIZE: u64 = i64::MAX as u64;
 /// What an inode's open handles share with it, reachable without the lock.
 struct Live {
     opens: AtomicUsize,
+    /// Those of `opens` that are removed directories, which keep the one that
+    /// they were in.
+    below: AtomicUsize,
     unlinked: AtomicBool,
     /// The last read, and the last write through a FIFO or socket, in
     /// nanoseconds since the epoch; 0 when the inode's own times are newer.
@@ -72,6 +75,8 @@ struct Handle {
     work: Arc<Work>,
     /// False for the service thread's own handles, which keep no inode.
     counts: bool,
+    /// It is a removed directory's, one of `Live::below`.
+    below: bool,
 }
 
 impl Drop for Handle {
@@ -82,6 +87,9 @@ impl Drop for Handle {
         {
             self.work.orphans.store(true, Ordering::Release);
             service::request();
+        }
+        if self.below {
+            self.live.below.fetch_sub(1, Ordering::SeqCst);
         }
     }
 }
@@ -317,6 +325,7 @@ impl State {
             size: Arc::try_new(AtomicU64::new(size)).map_err(no_memory)?,
             live: Arc::try_new(Live {
                 opens: AtomicUsize::new(0),
+                below: AtomicUsize::new(0),
                 unlinked: AtomicBool::new(false),
                 read_at: AtomicU64::new(0),
                 write_at: AtomicU64::new(0),
@@ -497,7 +506,7 @@ impl Tmpfs {
         if counts {
             node.live.opens.fetch_add(1, Ordering::SeqCst);
         }
-        let handle = Handle { live: node.live.clone(), work: self.work.clone(), counts };
+        let handle = Handle { live: node.live.clone(), work: self.work.clone(), counts, below: false };
         let pin = Arc::try_new(handle).map_err(no_memory)?;
         let vnode = VNode::shared(self.id, ino, node.incarnation, node.size.clone(), node.times(), me, map, pin);
         Arc::try_new(vnode).map_err(no_memory)
@@ -799,7 +808,7 @@ impl FileSystem for Tmpfs {
         if which.directory {
             empty(&state, ino)?;
         }
-        unlink(&mut state, dir, name, ino)
+        unlink(&mut state, &self.work, dir, name, ino)
     }
 
     fn rename(
@@ -855,7 +864,7 @@ impl FileSystem for Tmpfs {
             let name = owned(to)?;
             state.dir_mut(to_dir)?.reserve()?;
             if let Some(victim) = victim {
-                unlink(&mut state, to_dir, to, victim)?;
+                unlink(&mut state, &self.work, to_dir, to, victim)?;
             }
             state.dir_mut(from_dir)?.remove(from);
             state.dir_mut(to_dir)?.insert(name, source, source_attrs.kind);
@@ -1121,10 +1130,12 @@ impl FileSystem for Tmpfs {
 
 /// Whether a rename can replace directory `ino`: empty (ENOTEMPTY), and not
 /// "in use by the system" (POSIX rename, EBUSY), which a handle on it means
-/// here, as on this kernel's other filesystems.
+/// here. A directory removed from it is no such handle.
 fn replaceable(state: &State, ino: u64) -> Result<(), Errno> {
     empty(state, ino)?;
-    if state.node(ino)?.live.opens.load(Ordering::SeqCst) != 0 {
+    let live = &state.node(ino)?.live;
+    let below = live.below.load(Ordering::SeqCst);
+    if live.opens.load(Ordering::SeqCst) > below {
         return Err(Errno(EBUSY));
     }
     Ok(())
@@ -1135,16 +1146,22 @@ fn empty(state: &State, ino: u64) -> Result<(), Errno> {
 }
 
 /// Take `name` in `dir`, which names `ino`, away.
-fn unlink(state: &mut State, dir: u64, name: &[u8], ino: u64) -> Result<(), Errno> {
+fn unlink(state: &mut State, work: &Arc<Work>, dir: u64, name: &[u8], ino: u64) -> Result<(), Errno> {
     state.dir_mut(dir)?.remove(name);
-    let place = state.node(dir)?.incarnation;
+    let parent = state.node(dir)?;
+    let (place, parent) = (parent.incarnation, parent.live.clone());
     let node = state.node_mut(ino)?;
     node.changed(false);
     if node.kind == NodeKind::Directory {
         node.nlink = 0;
-        // For whoever holds it: `..` still leads to `dir`.
+        // For whoever holds it: `..` still leads to `dir`, which is kept for
+        // that. A node would keep the filesystem too, which has this one.
         if let Some(map) = node.map.as_ref().filter(|_| node.live.opens.load(Ordering::SeqCst) != 0) {
-            if let Some(from) = RemovedFrom::new(dir, place, name, None) {
+            parent.opens.fetch_add(1, Ordering::SeqCst);
+            parent.below.fetch_add(1, Ordering::SeqCst);
+            let hold = Arc::try_new(Handle { live: parent, work: work.clone(), counts: true, below: true }).ok();
+            let from = hold.and_then(|hold| RemovedFrom::new(dir, place, name, Some(hold)));
+            if let Some(from) = from {
                 map.set_removed(from);
             }
         }

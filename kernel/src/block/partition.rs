@@ -4,6 +4,7 @@
 
 use alloc::boxed::Box;
 use alloc::sync::Arc;
+use core::ops::Range;
 
 use super::claims::Extent;
 use super::stats::{self, Kind, Request, Stats};
@@ -15,8 +16,29 @@ pub struct Partition {
     first: u64,
     sectors: u64,
     stats: Option<&'static Stats>,
-    /// The disk's losses when this was opened (`BlockDevice::flush_since`).
+    /// One for all clones of this.
+    hold: Arc<Hold>,
+}
+
+/// Blocks of a disk that are held, until this is dropped.
+struct Hold {
+    disk: Arc<dyn BlockDevice>,
+    blocks: Range<u64>,
+    /// What `BlockDevice::hold` gave.
     known_losses: u32,
+}
+
+impl Hold {
+    fn new(disk: &Arc<dyn BlockDevice>, blocks: Range<u64>) -> Result<Arc<Self>, &'static str> {
+        let known_losses = disk.hold(blocks.clone());
+        Ok(Arc::try_new(Self { disk: disk.clone(), blocks, known_losses }).map_err(|_| "no memory for a partition")?)
+    }
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        self.disk.release(self.blocks.clone());
+    }
 }
 
 impl Partition {
@@ -31,8 +53,8 @@ impl Partition {
         }
         let disk: Arc<dyn BlockDevice> = Arc::from(disk);
         let stats = stats::of(disk.extent().disk, first);
-        let known_losses = disk.losses();
-        Ok(Self { disk, first, sectors, stats, known_losses })
+        let hold = Hold::new(&disk, first..first + sectors)?;
+        Ok(Self { disk, first, sectors, stats, hold })
     }
 
     /// A partition-relative view sharing the same fenced backend.
@@ -43,7 +65,8 @@ impl Partition {
         }
         let first = self.first + first;
         let stats = stats::of(self.disk.extent().disk, first);
-        Ok(Self { disk: self.disk.clone(), first, sectors, stats, known_losses: self.known_losses })
+        let hold = Hold::new(&self.disk, first..first + sectors)?;
+        Ok(Self { disk: self.disk.clone(), first, sectors, stats, hold })
     }
 
     #[cfg(any(target_arch = "x86_64", test))]
@@ -170,15 +193,19 @@ impl BlockDevice for Partition {
     }
 
     fn flush(&self) -> Result<(), BlockError> {
-        self.flush_since(self.known_losses)
+        self.disk.flush_since(self.hold.known_losses, self.first..self.first + self.sectors)
     }
 
-    fn flush_since(&self, known: u32) -> Result<(), BlockError> {
-        self.disk.flush_since(known)
+    fn flush_since(&self, known: u32, blocks: Range<u64>) -> Result<(), BlockError> {
+        self.disk.flush_since(known, self.first + blocks.start..self.first + blocks.end)
     }
 
-    fn losses(&self) -> u32 {
-        self.disk.losses()
+    fn hold(&self, blocks: Range<u64>) -> u32 {
+        self.disk.hold(self.first + blocks.start..self.first + blocks.end)
+    }
+
+    fn release(&self, blocks: Range<u64>) {
+        self.disk.release(self.first + blocks.start..self.first + blocks.end);
     }
 }
 
@@ -238,8 +265,10 @@ mod tests {
         }
     }
 
-    /// A disk with this many losses, all of them told to some holder.
-    struct Forgetful(Arc<core::sync::atomic::AtomicU32>);
+    /// A disk with this many losses, all of them of block 60, and told to some
+    /// holder. It has the blocks that are held.
+    #[derive(Clone, Default)]
+    struct Forgetful(Arc<core::sync::atomic::AtomicU32>, Arc<Mutex<Vec<Range<u64>>>>);
 
     impl BlockDevice for Forgetful {
         fn read_block(&self, _: u64, _: &mut [u8]) -> Result<(), BlockError> { Ok(()) }
@@ -247,24 +276,49 @@ mod tests {
         fn block_size(&self) -> usize { 512 }
         fn num_blocks(&self) -> u64 { 100 }
         fn flush(&self) -> Result<(), BlockError> { Ok(()) }
-        fn flush_since(&self, known: u32) -> Result<(), BlockError> {
-            if self.losses() == known { Ok(()) } else { Err(BlockError::IoError) }
+        fn flush_since(&self, known: u32, blocks: Range<u64>) -> Result<(), BlockError> {
+            let losses = self.0.load(core::sync::atomic::Ordering::Relaxed);
+            if !blocks.contains(&60) || losses == known { Ok(()) } else { Err(BlockError::IoError) }
         }
-        fn losses(&self) -> u32 { self.0.load(core::sync::atomic::Ordering::Relaxed) }
+        fn hold(&self, blocks: Range<u64>) -> u32 {
+            self.1.lock().push(blocks);
+            self.0.load(core::sync::atomic::Ordering::Relaxed)
+        }
+        fn release(&self, blocks: Range<u64>) {
+            let mut held = self.1.lock();
+            let at = held.iter().position(|held| *held == blocks).expect("these blocks are held");
+            held.remove(at);
+        }
     }
 
     #[test]
-    fn each_partition_is_told_of_a_loss_of_the_disk_they_share() {
-        let losses = Arc::new(core::sync::atomic::AtomicU32::new(3));
-        let whole = Partition::new(Box::new(Forgetful(losses.clone())), 0, 100).unwrap();
+    fn a_partition_is_told_of_the_losses_in_its_own_blocks() {
+        let disk = Forgetful::default();
+        disk.0.store(3, core::sync::atomic::Ordering::Relaxed);
+        let whole = Partition::new(Box::new(disk.clone()), 0, 100).unwrap();
         let (one, two) = (whole.slice(0, 50).unwrap(), whole.slice(50, 50).unwrap());
         assert_eq!((one.flush(), two.flush()), (Ok(()), Ok(())), "a loss from before they were opened");
-        losses.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        disk.0.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
         for _ in 0..2 {
-            assert_eq!((one.flush(), two.flush()), (Err(BlockError::IoError), Err(BlockError::IoError)));
+            assert_eq!((one.flush(), two.flush()), (Ok(()), Err(BlockError::IoError)));
         }
-        let again = Partition::new(Box::new(Forgetful(losses)), 0, 50).unwrap();
+        let again = Partition::new(Box::new(disk), 50, 50).unwrap();
         assert_eq!(again.flush(), Ok(()));
+    }
+
+    #[test]
+    fn a_partition_holds_its_blocks_until_the_last_clone_of_it_is_gone() {
+        let disk = Forgetful::default();
+        let held = || disk.1.lock().clone();
+        let mut one = Partition::new(Box::new(disk.clone()), 10, 50).unwrap();
+        // A partition of a partition, as a mounted image's is.
+        let inner = Partition::new(Box::new(one.clone()), 5, 10).unwrap();
+        one.limit_to(20).unwrap();
+        assert_eq!(held(), [10..60, 15..25]);
+        drop(one);
+        assert_eq!(held(), [10..60, 15..25]);
+        drop(inner);
+        assert_eq!(held(), []);
     }
 
     #[test]

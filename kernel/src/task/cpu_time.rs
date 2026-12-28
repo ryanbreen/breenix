@@ -68,7 +68,11 @@ impl Clock {
     }
 
     /// Only the local CPU writes, with interrupts masked. No atomic
-    /// read-modify-write or reader lock on a mode change.
+    /// read-modify-write or reader lock on a mode change. The time is read once
+    /// the sequence is odd, so a reader that saw a later one looks again, and
+    /// does not give the old mode time that the new one gets. Only a full
+    /// barrier would make that certain, which is too dear here: `CpuReport`
+    /// makes up for a reader that did not see the odd sequence yet.
     #[inline]
     pub fn enter(&self, next: Mode, time: impl FnOnce() -> u64) {
         let mode = self.mode.load(Relaxed);
@@ -76,10 +80,10 @@ impl Clock {
             return;
         }
         let since = self.since.load(Relaxed);
-        let now = time().max(since);
         let seq = self.sequence.load(Relaxed);
         self.sequence.store(seq.wrapping_add(1), Relaxed);
         fence(Release);
+        let now = time().max(since);
         let mut elapsed = now - since;
         if now / TICK != since / TICK {
             let (winner, full) = self.award(mode, since, now);

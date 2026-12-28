@@ -41,7 +41,9 @@ fn image(device: &Arc<Disk>) -> Arc<Disk> {
     Arc::new(Disk { bytes: Mutex::new(device.bytes.lock().unwrap().clone()), writable: true })
 }
 
+/// The directory `dir` is held for the call, as it is by rmdir(2)'s path walk.
 fn rmdir(fs: &dyn FileSystem, dir: u64, name: &[u8]) -> Result<(), Errno> {
+    let _parent = fs.open(dir)?;
     let expected = fs.lookup(dir, name)?;
     let owner = fs.getattr(expected)?.attrs.uid;
     fs.remove(dir, name, Remove { directory: true, expected, owner, parent: fs.getattr(dir)?.attrs })
@@ -100,9 +102,12 @@ fn the_place_is_that_of_the_removal(fs: Arc<dyn FileSystem>, reused: bool) {
     let (parent, name) = names::removed_from(&held).unwrap().unwrap();
     assert_eq!((parent.ino, name.as_slice()), (two, &b"second"[..]));
     drop(parent);
-    // A parent that nobody holds is gone with its own removal.
+    // It keeps the parent, whose own removal does not end the way up.
     rmdir(fs.as_ref(), root, b"two").unwrap();
-    assert_eq!(names::removed_from(&held).err(), Some(Errno(ENOENT)));
+    let (parent, _) = names::removed_from(&held).unwrap().unwrap();
+    assert_eq!((parent.ino, fs.getattr(two).unwrap().nlink), (two, 0));
+    let (above, name) = names::removed_from(&parent).unwrap().unwrap();
+    assert_eq!((above.ino, name.as_slice()), (root, &b"two"[..]));
 }
 
 #[test]
