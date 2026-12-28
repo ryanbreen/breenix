@@ -11,6 +11,7 @@ pub mod acct_queue;
 pub mod acct_record;
 pub mod capability;
 pub mod child_list;
+pub mod comm;
 pub mod creation;
 pub mod credentials;
 pub mod fork;

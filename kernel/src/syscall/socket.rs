@@ -1335,3 +1335,8 @@ pub fn sys_recvmsg(fd: u64, msg_ptr: u64, msg_flags: u64) -> SyscallResult {
         Ok(received as u64)
     })())
 }
+
+crate::syscall::plain_data::plain_data! {
+    IoVec { base, len }
+    MsgHdr { name, namelen, _pad, iov, iovlen, control, controllen, flags, _pad2 }
+}

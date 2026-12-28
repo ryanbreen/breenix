@@ -18,7 +18,11 @@ there too.
 `/usr/share/doc` holds the license texts, which `scripts/licenses.py` takes from the
 repositories: `breenix` has the license, its exceptions, and `THIRD_PARTY_NOTICES`
 with each text that it links to, those of the fonts among them; `wonderland` has
-those of the commands, `guskit` those of Gus Kit, and `bcrypt-pbkdf` the one of that program.
+those of the commands, `guskit` those of Gus Kit, and `bcrypt-pbkdf` and `yescrypt-hash` the one of
+each of those programs.
+
+`/usr/libexec/yescrypt-hash` computes the yescrypt hashes (`$y$`) of passwords for the commands that
+check them. They run it only by that path, and only while nobody but root can change it or a directory above it.
 
 `BREENIX-USERLAND 2` completion records contain the generation ID and the line
 `shared etc var opt srv tmp run`. The kernel binds those directories from

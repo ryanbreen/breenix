@@ -32,8 +32,15 @@ pub fn sys_window(op: u64, arg: u64, len: u64) -> SyscallResult {
     }
 }
 
+/// A structure of the window interface, whose own trait says that any bytes are one.
+#[repr(transparent)]
+#[derive(Clone, Copy)]
+struct Argument<T>(T);
+// SAFETY: `breengel_abi::Plain` promises it of `T`, which `Argument` is laid out as.
+unsafe impl<T: Plain> super::plain_data::PlainData for Argument<T> {}
+
 fn input<T: Plain>(arg: u64) -> Result<T, i32> {
-    crate::syscall::userptr::copy_from_user(arg as *const T).map_err(|_| EFAULT)
+    crate::syscall::userptr::copy_from_user(arg as *const Argument<T>).map(|given| given.0).map_err(|_| EFAULT)
 }
 
 fn output<T: Plain>(arg: u64, value: &T) -> Result<(), i32> {

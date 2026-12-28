@@ -244,7 +244,7 @@ pub(crate) fn score(pid: u64) -> Option<u64> {
 
 /// A process's command name, user, and adjustment, for the log.
 struct Named {
-    name: [u8; 15],
+    name: crate::process::comm::Comm,
     uid: u32,
     adj: i16,
 }
@@ -252,16 +252,12 @@ struct Named {
 impl Named {
     fn of(pid: ProcessId) -> Option<Self> {
         with_row(pid, |row| {
-            let mut name = [0; 15];
-            let from = crate::fs::procfs::command_name(&row.name).as_bytes();
-            name[..from.len()].copy_from_slice(from);
-            Self { name, uid: row.cred.uid, adj: row.oom_score_adj.value }
+            Self { name: row.comm, uid: row.cred.uid, adj: row.oom_score_adj.value }
         })
     }
 
     fn name(&self) -> &str {
-        let end = self.name.iter().position(|&byte| byte == 0).unwrap_or(self.name.len());
-        core::str::from_utf8(&self.name[..end]).unwrap_or("?")
+        core::str::from_utf8(self.name.as_bytes()).unwrap_or("?")
     }
 }
 

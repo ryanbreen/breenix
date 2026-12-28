@@ -30,6 +30,7 @@ pub mod fallible;
 #[cfg(target_arch = "aarch64")]
 pub(crate) mod idle_tick;
 pub mod nice_quantum;
+pub mod nudge;
 pub mod park;
 pub mod park_core;
 pub(crate) mod preempt_fault;

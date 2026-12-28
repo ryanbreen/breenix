@@ -357,6 +357,8 @@ mod syscall {
     #[allow(dead_code)] // This fixture uses only vector I/O staging.
     #[path = STAGING_PATH]
     mod staging;
+    #[path = PLAIN_DATA_PATH]
+    pub mod plain_data;
     #[path = IOVEC_RANGE_PATH]
     mod iovec_range;
     #[path = USER_BYTES_PATH]

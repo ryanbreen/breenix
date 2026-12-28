@@ -707,3 +707,8 @@ pub(super) fn pselect6(
         })
     })())
 }
+
+crate::syscall::plain_data::plain_data! {
+    PselectMask { ptr, size }
+    TimePair { sec, fraction }
+}

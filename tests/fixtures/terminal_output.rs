@@ -165,6 +165,9 @@ mod ipc {
     pub mod fd {
         use std::{cell::{Cell, RefCell}, sync::Arc};
         pub struct OpenFileDescription;
+        impl Drop for OpenFileDescription {
+            fn drop(&mut self) { crate::vt_ioctl::description_closed(self); }
+        }
         pub enum FdKind {
             Device(crate::fs::devfs::DeviceType),
             PtyMaster(Arc<crate::tty::pty::PtyPair>),
@@ -334,7 +337,7 @@ mod tty {
     }
     pub mod vt_ioctl {
         use crate::{console::vt, fs::devfs::DeviceType, syscall::{errno::*, multiplex::Waiters}};
-        use std::sync::atomic::{AtomicU64, Ordering};
+        use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
         pub static ROUTES: AtomicU64 = AtomicU64::new(0);
         @target
         thread_local! {
@@ -466,10 +469,12 @@ mod output {
         assert!(vt_ioctl::output_ready(Tty0) && !vt_ioctl::output_ready(Vt(3)));
         assert_eq!(write(Tty0, "elsewhere"), SyscallResult::Ok(9));
         assert_eq!((screen(3).as_str(), screen(4).as_str()), ("", "elsewhere"));
-        // Its last close ends the route, and so does the end of the target.
+        // Its last close ends the route, and so does the end of the target. Who polls an alias hears.
         hang_up(4);
         assert!(!vt_ioctl::output_ready(Tty0));
+        let wakes = input_queue(3).wakes();
         ipc::fd::OPEN.set(None);
+        assert!(input_queue(3).wakes() > wakes);
         assert!(!vt_ioctl::output_ready(Tty0));
     }
 

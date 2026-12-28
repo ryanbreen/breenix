@@ -222,17 +222,6 @@ pub(super) fn parse_relative(relative: &str) -> Option<(Pid, Entry)> {
     Some((pid, entry))
 }
 
-/// The name /proc/<pid>/status reports: the program's final pathname
-/// component, cut to Linux's 15-byte command name on a character boundary.
-pub(crate) fn command_name(name: &str) -> &str {
-    let base = name.rsplit('/').next().unwrap_or(name);
-    let mut end = base.len().min(15);
-    while !base.is_char_boundary(end) {
-        end -= 1;
-    }
-    &base[..end]
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -290,19 +279,5 @@ mod tests {
         ] {
             assert_eq!(parse(path), None, "{path}");
         }
-    }
-
-    #[test]
-    fn command_name_is_a_short_basename() {
-        assert_eq!(command_name("/bin/true"), "true");
-        assert_eq!(command_name("bsh"), "bsh");
-        assert_eq!(
-            command_name("/usr/local/cbin/a_rather_long_program"),
-            "a_rather_long_p"
-        );
-        assert_eq!(
-            command_name("/bin/\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}"),
-            "\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}"
-        );
     }
 }

@@ -14,9 +14,9 @@
 //! x86-64: both cards interrupt, by message or INTx, so their frames need no poller.
 //! Unless a launcher of Breenix's started it, the stack takes its address from DHCP (`net::uses_dhcp`),
 //! whose client runs from a thread: the BCM5720 runs it on its own worker,
-//! and for the others knetdhcp calls `dhcp::maintain`, then sleeps
-//! `DHCP_INTERVAL_MS`; the lease state machine keeps its own retry, renew and
-//! rebind deadlines.
+//! and for the others knetdhcp calls `dhcp::maintain`, then sleeps until the
+//! lease state machine's next deadline (`dhcp::next_turn`), or until a request, a
+//! change of the interface, or a change of the link wakes it.
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
@@ -29,9 +29,19 @@ use crate::task::deferred_work::{post_deferred, DeferredKind};
 
 static RX_POLL_TID: AtomicU64 = AtomicU64::new(0);
 
-/// How often the x86 worker gives the DHCP client a turn.
+/// The least time between two turns of the DHCP client.
 #[cfg(target_arch = "x86_64")]
-const DHCP_INTERVAL_MS: u64 = 100;
+const DHCP_INTERVAL_NS: u64 = 100_000_000;
+
+#[cfg(target_arch = "x86_64")]
+static DHCP_WORKER: crate::task::nudge::Nudge = crate::task::nudge::Nudge::new();
+
+/// Give the DHCP client a turn: it has a request, or its link changed. The
+/// workers that poll their card (ARM64's e1000, the BCM5720) see it by themselves.
+pub(crate) fn wake_dhcp_worker() {
+    #[cfg(target_arch = "x86_64")]
+    DHCP_WORKER.raise();
+}
 
 /// Start the thread when its card is the interface. ARM64 needs it for
 /// receive, since the e1000 there takes no interrupt; x86-64 needs it only
@@ -61,8 +71,12 @@ pub fn init_rx_poll() {
 
 #[cfg(target_arch = "x86_64")]
 fn dhcp_worker_fn() {
+    let Some(sleeper) = DHCP_WORKER.sleeper() else { return };
     loop {
-        if let Some(mac) = super::get_mac_address() {
+        sleeper.lower();
+        let soonest = crate::task::nudge::now_ns().saturating_add(DHCP_INTERVAL_NS);
+        let mac = super::get_mac_address();
+        if let Some(mac) = mac {
             if super::active_tx_driver_is_e1000() {
                 super::dhcp::maintain(mac, e1000::link_up());
             } else {
@@ -70,7 +84,7 @@ fn dhcp_worker_fn() {
                 super::dhcp::maintain(mac, true);
             }
         }
-        crate::drivers::bcm5720::sleep_ms(DHCP_INTERVAL_MS);
+        sleeper.rest(soonest, if mac.is_some() { super::dhcp::next_turn() } else { Some(soonest) });
     }
 }
 

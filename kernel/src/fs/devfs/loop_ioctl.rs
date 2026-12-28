@@ -81,3 +81,8 @@ fn attach(number: u8, fd: i32, settings: impl FnOnce(bool) -> Result<Settings, i
     });
     attached.map_err(|errno| errno as u64)
 }
+
+crate::syscall::plain_data::plain_data! {
+    Config { fd, block_size, info, reserved }
+    Info64 { device, inode, rdevice, offset, size_limit, number, encrypt_type, encrypt_key_size, flags, file_name, crypt_name, encrypt_key, init }
+}

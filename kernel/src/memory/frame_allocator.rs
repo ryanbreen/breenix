@@ -237,7 +237,12 @@ impl ZoneMirror {
         self.low.store(zone.marks().low, Ordering::Relaxed);
         self.aside.store(zone.aside(), Ordering::Relaxed);
         self.reserve.store(zone.reserve_frames(), Ordering::Relaxed);
-        self.pressure.store(zone.pressure(), Ordering::Relaxed);
+        if self.pressure.load(Ordering::Relaxed) != zone.pressure() {
+            self.pressure.store(zone.pressure(), Ordering::Relaxed);
+            if zone.pressure() {
+                super::file_map::wake_page_daemon();
+            }
+        }
     }
 }
 
@@ -456,6 +461,7 @@ static FRAME_REFUSALS: AtomicU64 = AtomicU64::new(0);
 /// allocator's last refusal (`kmem::last_failure`), counted for `refusals`.
 fn note_refusal(layout: core::alloc::Layout, ctx: Ctx, error: AllocError) -> AllocError {
     FRAME_REFUSALS.fetch_add(1, Ordering::Relaxed);
+    super::file_map::wake_page_daemon();
     super::kmem::STATS.note_last(layout, ctx, error)
 }
 

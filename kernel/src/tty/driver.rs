@@ -439,16 +439,23 @@ impl TtyDevice {
     /// Move what the line discipline released to this terminal's readers (no echo: the
     /// discipline already echoed it). What their queue cannot take now, while its lock is
     /// busy or it is full, stays in the discipline; `drain_keyboard_input` retries it.
-    /// Returns whether anything moved.
+    /// The console's drawing thread, which calls that, is asked to. Returns whether anything moved.
     fn transfer_input(&self, ldisc: &mut super::line_discipline::LineDiscipline) -> bool {
-        ldisc.has_data()
-            && crate::ipc::stdin::admit(self.num as usize, ldisc) == Some(true)
+        if !ldisc.has_data() {
+            return false;
+        }
+        let moved = crate::ipc::stdin::admit(self.num as usize, ldisc) == Some(true);
+        // The other terminals' readers take their input from the discipline itself.
+        if self.is_console() && ldisc.has_data() {
+            crate::console::nudge();
+        }
+        moved
     }
 
     /// Retry `transfer_input` for input a busy or full queue left in the discipline.
     fn retry_input_transfer(&self) {
         if !self.is_console() { return; }
-        let Some(mut ldisc) = self.ldisc.try_lock() else { return };
+        let Some(mut ldisc) = self.ldisc.try_lock() else { return crate::console::nudge() };
         if self.transfer_input(&mut ldisc) {
             drop(ldisc);
             Self::wake_blocked_readers_nonblock();
@@ -883,7 +890,7 @@ impl TtyDevice {
     /// The session on this terminal has ended. The next one's output is not stopped, and
     /// it does not get to see the echo that the stop held back. Wakes the writers. For a
     /// caller that may hold the process manager.
-    pub(super) fn end_output(&self) {
+    pub(crate) fn end_output(&self) {
         if self.transmission_stopped() { self.pending_echo.discard(); }
         self.output_stopped.store(false, Ordering::Release);
         self.publish_serial_flow();
@@ -1334,7 +1341,7 @@ pub fn push_reply(number: usize, byte: u8) -> bool {
         for _ in 0..KEY_QUEUE_SPINS {
             if let Some(mut keys) = PENDING_KEYS[number - 1].try_lock() {
                 let accepted = keys.push(byte, super::InputSource::Other);
-                keys.drain(|byte, source| tty.admit_key(byte, source));
+                admit_keys(&mut keys, &tty);
                 return accepted;
             }
             core::hint::spin_loop();
@@ -1422,7 +1429,9 @@ pub fn push_char_nonblock_from(c: u8, source: super::InputSource) -> bool {
                     vt(foreground)
                 };
                 if let Some(tty) = tty {
-                    keys.drain(|byte, source| tty.admit_key(byte, source));
+                    admit_keys(&mut keys, &tty);
+                } else {
+                    crate::console::nudge();
                 }
                 return accepted;
             }
@@ -1430,6 +1439,15 @@ pub fn push_char_nonblock_from(c: u8, source: super::InputSource) -> bool {
         }
         false
     })
+}
+
+/// Give `tty` the keys queued for it. The console's drawing thread tries again
+/// with what a busy line discipline did not take (`drain_keyboard_input`).
+fn admit_keys(keys: &mut super::keyboard_input::PendingInput, tty: &TtyDevice) {
+    keys.drain(|byte, source| tty.admit_key(byte, source));
+    if keys.len() != 0 {
+        crate::console::nudge();
+    }
 }
 
 /// Attempts at a terminal's keyboard queue before a key byte is dropped. Its
@@ -1456,8 +1474,9 @@ pub fn drain_keyboard_input() {
     for number in 1..=crate::console::vt::VT_COUNT {
         if let Some(tty) = vt(number) {
             crate::arch_without_interrupts(|| {
-                if let Some(mut keys) = PENDING_KEYS[number - 1].try_lock() {
-                    keys.drain(|byte, source| tty.admit_key(byte, source));
+                match PENDING_KEYS[number - 1].try_lock() {
+                    Some(mut keys) => admit_keys(&mut keys, &tty),
+                    None => crate::console::nudge(),
                 }
                 tty.retry_input_transfer();
             });

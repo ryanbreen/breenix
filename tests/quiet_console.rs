@@ -186,6 +186,7 @@ static GRID: std::sync::Mutex<Console> = std::sync::Mutex::new(Console {
 fn with_grid<R>(f: impl FnOnce(&mut Console) -> R) -> Option<R> {
     Some(f(&mut GRID.lock().unwrap()))
 }
+fn nudge() {}
 #[allow(dead_code)]
 #[path = "../kernel/src/console/records.rs"]
 mod records;

@@ -4914,7 +4914,7 @@ impl ProcessManager {
         process.note_exec();
         if let Some(name) = new_name {
             log::debug!("exec_process: Updated process name to '{}'", name);
-            process.name = name;
+            process.set_program_name(name);
         }
         process.entry_point = loaded_elf.entry_point;
 
@@ -5403,7 +5403,7 @@ impl ProcessManager {
         // Update the process with new program data
         if let Some(name) = program_name {
             log::debug!("exec_process_with_argv: Updated process name to '{}'", name);
-            process.name = name;
+            process.set_program_name(name);
         }
         room.retired_exe = core::mem::replace(&mut process.exe, exe);
         process.note_exec();
@@ -5863,7 +5863,7 @@ impl ProcessManager {
                 "exec_process_with_argv [ARM64]: Updated process name to '{}'",
                 name
             );
-            process.name = name;
+            process.set_program_name(name);
         }
         room.retired_exe = core::mem::replace(&mut process.exe, exe);
         process.note_exec();
@@ -6231,7 +6231,7 @@ impl ProcessManager {
         process.note_exec();
         if let Some(name) = new_name {
             log::debug!("exec_process [ARM64]: Updated process name to '{}'", name);
-            process.name = name;
+            process.set_program_name(name);
         }
         process.entry_point = VirtAddr::new(new_entry_point);
 

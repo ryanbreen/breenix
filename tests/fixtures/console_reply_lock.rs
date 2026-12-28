@@ -27,7 +27,13 @@ fn arch_without_interrupts<R>(f: impl FnOnce() -> R) -> R {
         result
     })
 }
+mod console {
+    pub fn nudge() {}
+}
 mod tty {
+    pub mod keyboard_input {
+        pub use super::driver::Keys as PendingInput;
+    }
     pub enum InputSource {
         Other,
     }
@@ -46,11 +52,14 @@ mod tty {
                 true
             }
         }
-        struct Keys(Vec<u8>);
+        pub struct Keys(Vec<u8>);
         impl Keys {
             fn push(&mut self, byte: u8, _: super::InputSource) -> bool {
                 self.0.push(byte);
                 true
+            }
+            fn len(&self) -> usize {
+                self.0.len()
             }
             fn drain(&mut self, mut admit: impl FnMut(u8, super::InputSource) -> bool) {
                 for byte in self.0.drain(..) {

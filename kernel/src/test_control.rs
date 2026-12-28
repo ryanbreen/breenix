@@ -162,7 +162,7 @@ fn read_arg<T: Plain>(arg: u64, len: u64) -> Result<T, i32> {
     if len != core::mem::size_of::<T>() as u64 {
         return Err(EINVAL);
     }
-    crate::syscall::userptr::copy_from_user(arg as *const T).map_err(|_| EFAULT)
+    crate::syscall::userptr::copy_from_user(arg as *const crate::gpu::Argument<T>).map(|given| given.0).map_err(|_| EFAULT)
 }
 
 /// `test_control(op, arg, len)`.

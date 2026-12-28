@@ -113,6 +113,10 @@
         {
           "id": "shared-fds",
           "title": "A descriptor one thread opens is usable in another"
+        },
+        {
+          "id": "names",
+          "title": "Linux ABI: each thread has a name of up to 15 bytes, inherited, set, and shown by prctl, pthread_setname_np, and /proc"
         }
       ]
     },

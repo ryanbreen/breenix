@@ -40,8 +40,8 @@ const IMAGE_RECORDS: &str = "/usr/lib/breenix";
 const GENERATION: &str = "/usr/lib/breenix/userspace-generation.json";
 /// The one that names the Breenix commit of a paired image's programs.
 const INVENTORY: &str = "/usr/lib/breenix/userland.json";
-/// Where the programs that are not on PATH are.
-const PRIVATE: &str = "/usr/libexec/breenix";
+/// Where the programs that are not on PATH are: here, and Breenix's own in breenix below it.
+const PRIVATE: &str = "/usr/libexec";
 /// A command belongs in one of these. PATH lists several, so a moved command's old copy goes.
 const COMMANDS: [&str; 4] = ["/bin", "/sbin", "/usr/bin", "/usr/sbin"];
 /// Images from before DEV-559 hold BusyBox: its name on PATH, and the libc suite's corpus

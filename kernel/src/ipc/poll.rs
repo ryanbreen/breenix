@@ -136,20 +136,16 @@ pub fn poll_fd(fd_entry: &FileDescriptor, events: i16) -> i16 {
             let bits = socket.poll() as i16;
             revents = bits & (events | events::POLLERR | events::POLLHUP);
         }
-        FdKind::RegularFile(_file) => {
-            // Regular files are always readable/writable (for now)
-            if (events & events::POLLIN) != 0 {
-                revents |= events::POLLIN;
-            }
-            if (events & events::POLLOUT) != 0 {
-                revents |= events::POLLOUT;
-            }
+        // poll(2): a file and a directory are always ready, for both, whatever they were
+        // opened for and wherever a read has got to.
+        FdKind::RegularFile(_) | FdKind::Directory(_) | FdKind::DevfsDirectory { .. }
+        | FdKind::DevptsDirectory { .. } | FdKind::ProcfsDirectory { .. } => {
+            revents |= events & (events::POLLIN | events::POLLOUT);
         }
-        FdKind::Directory(_dir) => {
-            // Directories are always "readable" for getdents purposes
-            if (events & events::POLLIN) != 0 {
-                revents |= events::POLLIN;
-            }
+        FdKind::ProcfsFile(file) => {
+            // The tables of mounts and of swap areas have readiness of their own, for reading only.
+            let both = if file.source.is_table_of_mounts_or_swaps() { events::POLLIN } else { events::POLLIN | events::POLLOUT };
+            revents |= events & both;
         }
         FdKind::Device(device_type) => {
             // Device files have different poll behavior based on type
@@ -225,18 +221,6 @@ pub fn poll_fd(fd_entry: &FileDescriptor, events: i16) -> i16 {
                 DeviceType::Vcs(_) | DeviceType::Vcsa(_) => {}
             }
         }
-        FdKind::DevfsDirectory { .. } => {
-            // Devfs directory is always "readable" for getdents purposes
-            if (events & events::POLLIN) != 0 {
-                revents |= events::POLLIN;
-            }
-        }
-        FdKind::DevptsDirectory { .. } => {
-            // Devpts directory is always "readable" for getdents purposes
-            if (events & events::POLLIN) != 0 {
-                revents |= events::POLLIN;
-            }
-        }
         FdKind::PtyMaster(pair) => {
             // PTY master - check slave_to_master buffer for readable data
             if (events & events::POLLIN) != 0 {
@@ -275,19 +259,6 @@ pub fn poll_fd(fd_entry: &FileDescriptor, events: i16) -> i16 {
                 if (events & events::POLLOUT) != 0 && pair.output_ready() {
                     revents |= events::POLLOUT;
                 }
-            }
-        }
-        FdKind::ProcfsFile(file) => {
-            // Procfs file is readable if there's remaining content
-            let position = file.position.load(core::sync::atomic::Ordering::Acquire);
-            if (events & events::POLLIN) != 0 && position < file.content.len() {
-                revents |= events::POLLIN;
-            }
-        }
-        FdKind::ProcfsDirectory { .. } => {
-            // Procfs directory is always "readable" for getdents purposes
-            if (events & events::POLLIN) != 0 {
-                revents |= events::POLLIN;
             }
         }
         FdKind::Epoll(instance) => {

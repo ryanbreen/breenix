@@ -1,6 +1,6 @@
 //! The wall clock after the computer slept. A virtual machine's processors stand still while its computer
-//! sleeps, and so do both of Breenix's clocks, but QEMU's PL031 follows the computer's clock. PID 1 is
-//! awake every 50 ms anyway, so once a second it counts the seconds that began on the PL031
+//! sleeps, and so do both of Breenix's clocks, but QEMU's PL031 follows the computer's clock. PID 1
+//! wakes once a second on such a machine, for nothing else would tell it, and counts the seconds that began on the PL031
 //! (`RTC_UIE_ON`) and sets the wall clock forward by those that the monotonic clock missed. The
 //! monotonic clock stays as it is. A program that sets either clock makes no such seconds.
 
@@ -29,6 +29,11 @@ impl Watch {
         let clock = std::fs::OpenOptions::new().read(true).custom_flags(O_NONBLOCK).open("/dev/rtc0").ok()?;
         // SAFETY: the request takes no memory, and `clock` is open.
         (unsafe { ioctl(clock.as_raw_fd(), RTC_UIE_ON, 0) } == 0).then(|| Self { clock, looked: now() })
+    }
+
+    /// How long until the next look is due.
+    pub fn next_ms(&self) -> u64 {
+        (self.looked + SECOND).saturating_sub(now()).div_ceil(1_000_000)
     }
 
     /// Set the wall clock right if the machine slept since the last look.

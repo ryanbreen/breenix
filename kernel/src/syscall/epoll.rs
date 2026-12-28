@@ -747,3 +747,7 @@ fn wait_on(
         waits.park(deadline, ready).map_err(|e| e as i32)?;
     }
 }
+
+crate::syscall::plain_data::plain_data! {
+    EpollEvent { events, data }
+}

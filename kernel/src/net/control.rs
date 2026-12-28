@@ -42,6 +42,7 @@ pub fn interface(request: u64, ifreq: &mut [u8; netdevice::IFREQ_SIZE]) -> Resul
     };
     match change {
         Change::Down => {
+            super::wake_dhcp_worker();
             arp::flush();
             inet6::forget_set();
             inet6::refresh();
@@ -52,7 +53,10 @@ pub fn interface(request: u64, ifreq: &mut [u8; netdevice::IFREQ_SIZE]) -> Resul
             inet6::refresh();
         }
         Change::Multicast(_) => super::apply_multicast_filter(),
-        Change::Up => inet6::refresh(),
+        Change::Up => {
+            super::wake_dhcp_worker();
+            inet6::refresh();
+        }
         Change::None => {}
     }
     notices::changed();

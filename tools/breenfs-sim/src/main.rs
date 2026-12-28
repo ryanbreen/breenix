@@ -50,8 +50,11 @@ pub mod syscall_errno;
 #[allow(dead_code, unused_imports)]
 #[path = "../../vfs-host-tests/src/userptr.rs"]
 pub mod host_userptr;
+#[path = "../../../kernel/src/syscall/plain_data.rs"]
+pub mod plain_data;
 pub mod syscall {
     pub use crate::host_userptr as userptr;
+    pub use crate::plain_data;
     pub use crate::syscall_errno as errno;
     // The kernel's pathname copy-in, which the simulator's syscalls run.
     pub use crate::user_path_impl as user_path;

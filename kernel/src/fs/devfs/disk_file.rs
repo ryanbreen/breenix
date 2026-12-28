@@ -422,3 +422,8 @@ impl IpcFile for DiskFile {
         self.device.flush().map_err(|_| EIO as u64)
     }
 }
+
+crate::syscall::plain_data::plain_data! {
+    BlkpgArg { op, _flags, datalen, data }
+    BlkpgPartition { start, length, pno, _devname, _volname }
+}

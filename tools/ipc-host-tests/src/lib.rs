@@ -155,6 +155,9 @@ pub mod fs {
         pub enum ProcEntryType {
             Text,
         }
+        impl ProcEntryType {
+            pub fn is_table_of_mounts_or_swaps(&self) -> bool { false }
+        }
         pub fn open_entry(entry: ProcEntryType, read: bool) -> Result<Content, i32> {
             match entry {
                 ProcEntryType::Text => Content::bytes(if read { b"text".to_vec() } else { Vec::new() }),
@@ -430,6 +433,8 @@ pub mod ipc {
 pub mod syscall {
     #[path = "../../../kernel/src/syscall/epoll.rs"]
     pub mod epoll;
+    #[path = "../../../kernel/src/syscall/plain_data.rs"]
+    pub mod plain_data;
     #[allow(dead_code)]
     #[path = "../../../kernel/src/syscall/staging.rs"]
     pub mod staging;
@@ -1737,6 +1742,16 @@ pub mod socket {
     }
 }
 pub mod tty {
+    /// No terminal here has output of its own to resume when it is closed.
+    pub mod driver {
+        pub struct TtyDevice;
+        impl TtyDevice {
+            pub fn end_output(&self) {}
+        }
+        pub fn vt(_: usize) -> Option<TtyDevice> {
+            None
+        }
+    }
     /// Where TIOCCONS sends the output of /dev/tty0.
     pub mod vt_ioctl {
         use super::pty::PtyPair;
@@ -1754,6 +1769,8 @@ pub mod tty {
         pub fn routes() -> u64 {
             ROUTES.get()
         }
+        /// `redirect` stands for a setter that stays open.
+        pub fn description_closed(_: &crate::fd::OpenFileDescription) {}
         pub fn redirected_writers(_: DeviceType) -> Option<Waiters> {
             TARGET.with_borrow(Clone::clone).map(|pair| Waiters::Terminal(pair, |pair| &pair.slave_writers))
         }

@@ -10,7 +10,7 @@ pub(crate) fn handles(request: u64) -> bool {
     (KDGKBMODE..=KDSETKEYCODE).contains(&request)
 }
 
-fn get<T: Copy>(arg: u64) -> Result<T, i32> {
+fn get<T: crate::syscall::plain_data::PlainData>(arg: u64) -> Result<T, i32> {
     copy_from_user(arg as *const T).map_err(|_| EFAULT)
 }
 
@@ -127,4 +127,11 @@ pub(crate) fn run(
         _ => return Err(EINVAL),
     }
     Ok(0)
+}
+
+crate::syscall::plain_data::plain_data! {
+    KbEntry { table, index, value }
+    KbString { function, string }
+    Accents { count, triples }
+    Keycode { scancode, keycode }
 }

@@ -217,6 +217,8 @@ libc! {
     "pthread_join" fn pthread_join(t: usize, value: *mut *mut u8) -> i32;
     "pthread_detach" fn pthread_detach(t: usize) -> i32;
     "pthread_self" fn pthread_self() -> usize;
+    "pthread_setname_np" fn pthread_setname_np(t: usize, name: *const u8) -> i32;
+    "pthread_getname_np" fn pthread_getname_np(t: usize, name: *mut u8, size: usize) -> i32;
     "pthread_equal" fn pthread_equal(a: usize, b: usize) -> i32;
     "pthread_attr_init" fn pthread_attr_init(attr: *mut u8) -> i32;
     "pthread_attr_setdetachstate" fn pthread_attr_setdetachstate(attr: *mut u8, state: i32) -> i32;
@@ -4162,6 +4164,74 @@ fn sc_set_policy(policy: i32) -> CaseResult {
 fn sc_setschedparam_fifo() -> CaseResult { sc_set_policy(SCHED_FIFO) }
 fn sc_setschedparam_rr() -> CaseResult { sc_set_policy(SCHED_RR) }
 
+/// The name that a task's comm file shows, without its newline.
+fn comm(of: &str) -> Result<Vec<u8>, CaseError> {
+    let path = format!("/proc/{of}/comm");
+    let mut name = std::fs::read(&path).map_err(|e| CaseError::Fail(format!("{path}: {e}")))?;
+    check(name.pop() == Some(b'\n'), &format!("{path} does not end with a newline"))?;
+    Ok(name)
+}
+
+fn named(what: &str, seen: &[u8], expected: &[u8]) -> CaseResult {
+    check(seen == expected, &format!("{what} is {:?}, expected {:?}", seen.escape_ascii().to_string(), expected.escape_ascii().to_string()))
+}
+
+extern "C" {
+    fn prctl(request: i32, ...) -> i32;
+}
+
+/// What Linux 7.0 answered to the same calls.
+fn lc_names() -> CaseResult {
+    const ERANGE: i32 = 34;
+    const PR_SET_NAME: i32 = 15;
+    const PR_GET_NAME: i32 = 16;
+    trial(|| {
+        named("the name after exec and fork", &comm("self")?, b"suite-threads")?;
+        rc("pthread_setname_np(self)", pthread_setname_np(me()?, c"the first".as_ptr().cast())?)?;
+        let word = Arc::new(AtomicU64::new(0));
+        let seen = word.clone();
+        let th = spawn("the thread", move || {
+            let inherited = comm(&format!("self/task/{}", gettid()));
+            seen.store(gettid() as u64, SeqCst);
+            let _ = until(2000, || seen.load(SeqCst) == 0);
+            inherited
+        })?;
+        check(until(2000, || word.load(SeqCst) != 0), "the thread did not start")?;
+        let task = format!("self/task/{}", word.load(SeqCst));
+        // The whole buffer is written, and what follows the string is not read.
+        let mut buffer = *b"abcdefghijklmnopqrst\0";
+        // SAFETY: the buffer holds a string, and has the 16 bytes that PR_GET_NAME writes.
+        rc("PR_SET_NAME", unsafe { prctl(PR_SET_NAME, buffer.as_mut_ptr()) })?;
+        // SAFETY: as above.
+        rc("PR_GET_NAME", unsafe { prctl(PR_GET_NAME, buffer.as_mut_ptr()) })?;
+        named("the buffer of PR_GET_NAME", &buffer, b"abcdefghijklmno\0qrst\0")?;
+        named("the other thread's name", &comm(&task)?, b"the first")?;
+        want("a name of 16 bytes", pthread_setname_np(th.handle, c"0123456789abcdef".as_ptr().cast())?, ERANGE)?;
+        want("a null name", pthread_setname_np(th.handle, null())?, EINVAL)?;
+        rc("pthread_setname_np(thread, \"\")", pthread_setname_np(th.handle, c"".as_ptr().cast())?)?;
+        named("the other thread's empty name", &comm(&task)?, b"")?;
+        want("a buffer of 15 bytes", pthread_getname_np(th.handle, buffer.as_mut_ptr(), 15)?, ERANGE)?;
+        rc("pthread_setname_np(thread)", pthread_setname_np(th.handle, c"a) b\\\nc".as_ptr().cast())?)?;
+        rc("pthread_getname_np(thread)", pthread_getname_np(th.handle, buffer.as_mut_ptr(), 16)?)?;
+        named("what pthread_getname_np gives", &buffer[..8], b"a) b\\\nc\0")?;
+        let file = |name: &str| std::fs::read(format!("/proc/{task}/{name}")).map_err(|e| CaseError::Fail(e.to_string()));
+        check(file("status")?.starts_with(b"Name:\ta) b\\\\\\nc\n"), "status does not escape the name")?;
+        check(file("stat")?.windows(10).any(|part| part == b"(a) b\\\nc) "), "stat does not show the name as it is")?;
+        let raw = b"\xe9\xffbcdefghijklmnopq";
+        std::fs::write(format!("/proc/{task}/comm"), raw).map_err(|e| CaseError::Fail(format!("write: {e}")))?;
+        named("a written name", &comm(&task)?, &raw[..15])?;
+        named("the process's name", &comm("self")?, b"abcdefghijklmno")?;
+        let target = format!("/proc/{}/{}", c_getpid()?, &task[5..]);
+        spawn_proc(|| {
+            named("the name after fork", &comm("self")?, b"abcdefghijklmno")?;
+            let refused = std::fs::write(format!("{target}/comm"), b"foreign").err().and_then(|e| e.raw_os_error());
+            check(refused == Some(EINVAL), &format!("another process's write ended with {refused:?}, not EINVAL"))
+        })?.result(2000)?;
+        word.store(0, SeqCst);
+        named("the name that a new thread has", &th.wait(3000)??, b"the first")
+    })
+}
+
 fn sc_setschedparam_thread() -> CaseResult {
     trial(|| {
         let prio = fifo_min()? + 2;
@@ -4429,6 +4499,7 @@ static SUITE: Suite = suite("threads", "Threads", &[
         case("exit-tid-word", "Linux ABI: the threads of a process killed and reaped write nothing into pages its parent maps afterwards", lc_exit_tid_word),
         case("getpid-shared", "Every thread sees the process's getpid, and gettid gives each its own thread ID", lc_getpid_shared),
         case("shared-fds", "A descriptor one thread opens is usable in another", lc_shared_fds),
+        case("names", "Linux ABI: each thread has a name of up to 15 bytes, inherited, set, and shown by prctl, pthread_setname_np, and /proc", lc_names),
     ]),
     category("mutex", "mutexes", &[
         case("lock-unlock", "A default mutex locks, unlocks, trylocks and is destroyed", mx_lock_unlock),

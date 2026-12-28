@@ -208,3 +208,7 @@ fn console(fd: u64, request: u64, arg: u64) -> Result<(), u64> {
     witness.atomic_limit = 0;
     userptr::copy_to_user(arg as *mut Witness, &witness)
 }
+
+crate::syscall::plain_data::plain_data! {
+    Witness { tid, target_fd, kind, identity, queued, blocked, blocked_in_syscall, occupancy, capacity, atomic_limit }
+}

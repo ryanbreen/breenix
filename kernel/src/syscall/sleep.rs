@@ -154,3 +154,7 @@ pub fn clock_nanosleep(clock: u32, flags: u64, req_ptr: u64, rem_ptr: u64) -> Sy
         SyscallResult::Ok(0)
     }
 }
+
+crate::syscall::plain_data::plain_data! {
+    Timespec { tv_sec, tv_nsec }
+}
