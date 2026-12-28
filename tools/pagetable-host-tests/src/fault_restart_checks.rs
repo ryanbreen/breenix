@@ -27,6 +27,7 @@ use crate::memory::address_space_core::{
     install_absent, AddressSpaceCore, FaultEnv, FaultMode, FaultSteps, Installed, Lookup, PageInstall, Resolution,
     FAULT_ENDS, FAULT_MEMORY_WAITS,
 };
+use crate::oom_score::{self, ENOUGH_FRAMES};
 use crate::sync::sleep_lock::{Progress, ProgressEnd};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -584,6 +585,90 @@ fn a_fault_of_the_first_process_never_gives_up() {
         let expected = if from_user { (Resolution::Resolved, 3) } else { (Resolution::OutOfMemory, 1) };
         assert_eq!((end, insisted.get()), expected, "from_user={from_user}");
         assert_eq!(asked.get(), expected.1 * FAULT_ENDS, "from_user={from_user}");
+    }
+}
+
+/// Free frames, and the frames of each process that `oomd` can end.
+struct Shortage {
+    free: Cell<u64>,
+    others: RefCell<Vec<u64>>,
+    waits: Cell<u32>,
+}
+
+impl oom_score::Turn for &Shortage {
+    fn finds_a_frame(&mut self) -> bool {
+        self.free.get() != 0
+    }
+    fn headroom(&mut self) -> u64 {
+        self.free.get()
+    }
+    fn is_coming(&mut self) -> bool {
+        false
+    }
+    fn wait(&mut self) -> bool {
+        self.waits.set(self.waits.get() + 1);
+        false
+    }
+    fn end_one(&mut self) -> bool {
+        let gone = self.others.borrow_mut().pop();
+        self.free.set(self.free.get() + gone.unwrap_or(0));
+        gone.is_some()
+    }
+}
+
+/// A fault that needs its page and a page table finds one free frame, and gives
+/// it back. The frame that `oomd` finds then does not end its turns forever.
+#[test]
+fn a_fault_that_needs_more_than_the_free_frame_has_a_process_ended() {
+    for vital in [true, false] {
+        let space = space(&[(BASE, BASE + 4 * PAGE, true, 1)]);
+        let others = RefCell::new(vec![ENOUGH_FRAMES; 2]);
+        let memory = Shortage { free: Cell::new(1), others, waits: Cell::new(0) };
+        let asked = Cell::new(0);
+        let env = Script {
+            vital,
+            end: Some(Box::new(|insist| {
+                asked.set(asked.get() + 1);
+                assert!(asked.get() <= 2 * FAULT_ENDS, "the fault asks forever");
+                oom_score::turn(&mut &memory, insist);
+            })),
+            ..Script::default()
+        };
+        let end = space.resolve_fault(&env, true, FaultMode::Sleepable, |_| -> Lookup<Arc<Progress>> {
+            if memory.free.get() < 2 { Lookup::NoMemory } else { Lookup::Resolved }
+        });
+        assert_eq!((end, asked.get()), (Resolution::Resolved, FAULT_ENDS), "vital={vital}");
+        assert_eq!((memory.others.borrow().len(), memory.waits.get()), (1, 0), "one process was enough");
+        // Another fault that insisted meanwhile ends no second one.
+        oom_score::turn(&mut &memory, true);
+        assert_eq!(memory.others.borrow().len(), 1);
+    }
+
+    // With nobody left to end, each turn that a fault insists on waits.
+    let memory = Shortage { free: Cell::new(1), others: RefCell::default(), waits: Cell::new(0) };
+    oom_score::turn(&mut &memory, true);
+    assert_eq!(memory.waits.get(), 1);
+}
+
+/// A kernel copy or a user access with a kill pending is over, whether or not
+/// there is swap to wait for: nobody else ends for it.
+#[test]
+fn a_killed_fault_without_memory_ends_no_other_process() {
+    for (from_user, swap) in [(false, true), (true, true), (false, false), (true, false)] {
+        let space = space(&[(BASE, BASE + 4 * PAGE, true, 1)]);
+        let (kill, lookups, asked) = (Cell::new(true), Cell::new(0), Cell::new(0));
+        let env = Script {
+            reclaim: swap.then(|| Arc::new(Progress::new())),
+            kill: Some(&kill),
+            end: Some(Box::new(|_| asked.set(asked.get() + 1))),
+            ..Script::default()
+        }
+        // The queue for reclaim has no place, so the wait does not see the kill.
+        .then(At::Ends(ProgressEnd::NoMemory, Box::new(|| {})));
+        let end = space.resolve_fault(&env, from_user, FaultMode::Sleepable, |map| {
+            lookup(&space, map, BASE, true, &Frames::default(), &lookups)
+        });
+        assert_eq!((end, asked.get(), lookups.get()), (Resolution::Killed, 0, 1), "from_user={from_user} swap={swap}");
     }
 }
 

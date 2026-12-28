@@ -89,6 +89,10 @@ in `/proc/vmstat` counts them. The next process is chosen when the first has giv
 its memory back, or after five seconds. A system call that finds no memory fails
 with ENOMEM and ends no process.
 
+A turn of `oomd` ends no process while a frame is free. A fault can need more than
+one, for a page table, for example, and then asks again. For its sixteenth turn, 1 MiB
+has to be free above the zones' low watermarks, or a process is ended.
+
 A fault that got no memory after 16 turns of `oomd` ends its own program with
 SIGKILL, for example when every process is exempt. The first process waits on
 instead, since the system ends with it. A login shell has no exemption, as on Linux:

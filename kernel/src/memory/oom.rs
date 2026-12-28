@@ -123,7 +123,10 @@ fn oomd() {
         if asker == 0 {
             continue;
         }
-        turn(ProcessId::new(asker), INSIST.swap(false, Ordering::SeqCst));
+        let insist = INSIST.swap(false, Ordering::SeqCst);
+        if let Some(freed) = freed() {
+            oom_score::turn(&mut Turn { asker: ProcessId::new(asker), freed }, insist);
+        }
         if let Some(turns) = TURNS.get() {
             turns.advance();
         }
@@ -134,27 +137,41 @@ fn now() -> u64 {
     crate::signal::monotonic_nanos()
 }
 
-/// Find out whether memory came free, and otherwise end a process.
-fn turn(asker: ProcessId, insist: bool) {
-    let Some(freed) = freed() else { return };
-    if let Some(frame) = anon_map::user_frame() {
+/// A turn for a fault of `asker`. `freed` is from its start.
+struct Turn {
+    asker: ProcessId,
+    freed: (&'static Progress, u64),
+}
+
+impl oom_score::Turn for Turn {
+    fn finds_a_frame(&mut self) -> bool {
+        let Some(frame) = anon_map::user_frame() else { return false };
         let _ = super::frame_allocator::deallocate_leaf_frame(frame);
-        return;
+        true
     }
-    // A process that is gone can still have its frames, and `swapd` can be at
-    // work.
-    let (queued, parked) = crate::task::process_task::reclaim_queue_lengths();
-    let coming = queued + parked != 0 || super::swap::ask(1, super::swap::ANY_ZONE).is_some();
-    if coming && !insist && wait_for_freed(freed, now() + SOON_NS) {
-        return;
+
+    fn headroom(&mut self) -> u64 {
+        super::frame_allocator::fault_ahead_headroom()
     }
-    let total = total_pages();
-    if let Some(victim) = oom_score::choose(|from| next_row(from, total)) {
-        end(&victim, asker);
-    } else {
-        // Nobody is left to end. A process that is on its way out, or one that
-        // gives memory back by itself, can still help.
-        wait_for_freed(freed, now() + SOON_NS);
+
+    fn is_coming(&mut self) -> bool {
+        // A process that is gone can still have its frames, and `swapd` can be
+        // at work.
+        let (queued, parked) = crate::task::process_task::reclaim_queue_lengths();
+        queued + parked != 0 || super::swap::ask(1, super::swap::ANY_ZONE).is_some()
+    }
+
+    fn wait(&mut self) -> bool {
+        wait_for_freed(self.freed, now() + SOON_NS)
+    }
+
+    fn end_one(&mut self) -> bool {
+        let total = total_pages();
+        let victim = oom_score::choose(|from| next_row(from, total));
+        if let Some(victim) = &victim {
+            end(victim, self.asker);
+        }
+        victim.is_some()
     }
 }
 

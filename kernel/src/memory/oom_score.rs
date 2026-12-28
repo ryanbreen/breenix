@@ -1,5 +1,5 @@
-//! Which process the kernel ends when memory runs out, and the number that
-//! /proc/PID/oom_score shows for it (proc_pid_oom_score(5)).
+//! Whether the kernel ends a process when memory runs out, which one, and the
+//! number that /proc/PID/oom_score shows for it (proc_pid_oom_score(5)).
 //!
 //! A process's points are the pages it has: in memory, in swap, and as page
 //! tables. Its oom_score_adj (proc_pid_oom_score_adj(5)) adds or takes away
@@ -8,6 +8,45 @@
 //! that a Linux 7.0 kernel showed for processes of known sizes.
 //!
 //! The module has no kernel dependency.
+
+/// More frames than one fault takes at once: its page, the page tables above
+/// it, and what the heap needs to record them.
+pub const ENOUGH_FRAMES: u64 = 256;
+
+/// What a turn of `oomd` needs from the kernel.
+pub trait Turn {
+    /// Whether a request for one frame finds one.
+    fn finds_a_frame(&mut self) -> bool;
+    /// The free frames above the zones' low watermarks.
+    fn headroom(&mut self) -> u64;
+    /// Whether memory is on its way, from a process that is gone or from `swapd`.
+    fn is_coming(&mut self) -> bool;
+    /// Wait a short time for memory to come free. Whether it did.
+    fn wait(&mut self) -> bool;
+    /// End the process with the most points. False when nobody is left to end.
+    fn end_one(&mut self) -> bool;
+}
+
+/// Find out whether memory came free, and otherwise end a process.
+///
+/// One free frame ends the turn of a fault that has just begun to ask. It can
+/// need more than one, and then gives back what it got and asks again. So for a
+/// fault that `insist`s, only `ENOUGH_FRAMES` end the turn.
+pub fn turn(kernel: &mut impl Turn, insist: bool) {
+    let free = if insist { kernel.headroom() >= ENOUGH_FRAMES } else { kernel.finds_a_frame() };
+    if free {
+        return;
+    }
+    let coming = kernel.is_coming();
+    if coming && !insist && kernel.wait() {
+        return;
+    }
+    if !kernel.end_one() {
+        // A process that is on its way out, or one that gives memory back by
+        // itself, can still help.
+        kernel.wait();
+    }
+}
 
 /// The points of a process of `pages` pages, where memory and swap have `total`
 /// pages. None for a process that `adj` exempts.

@@ -397,7 +397,8 @@ pub trait FaultEnv {
     /// The progress moves once it has given that up, or when memory came free
     /// without that. The process can be the faulting one, which then has a kill
     /// pending. `insist` is for a fault that has asked so often that memory which
-    /// comes free goes to others. None when nobody can end one.
+    /// comes free goes to others, or is less than it needs. None when nobody can
+    /// end one.
     fn end_a_process(&self, insist: bool) -> Option<(&Progress, u64)>;
     /// Give others the CPU for a moment, without memory for a wait.
     fn pause(&self);
@@ -438,6 +439,11 @@ impl FaultWaits {
                     end => return self.ended(env, end),
                 }
             }
+        }
+        // A wait that found no place in the queue did not look for a kill. No
+        // other process ends for a fault that is over.
+        if env.kill_pending() {
+            return Some(Resolution::Killed);
         }
         if self.ends == FAULT_ENDS {
             // A kernel copy fails without ending its process, and its system
@@ -566,9 +572,10 @@ impl<M, T, C: LockCpu> AddressSpaceCore<M, T, C> {
     ///   park is `Busy`. A lookup that finds no memory waits on reclaim's
     ///   progress at most `FAULT_MEMORY_WAITS` times, and not at all when
     ///   reclaim reports it cannot make progress, or when there is no memory
-    ///   for the queue entry. Then it has a process ended for its memory
-    ///   (`FaultEnv::end_a_process`) and starts again, at most `FAULT_ENDS`
-    ///   times, or without an end for a user access of a vital process.
+    ///   for the queue entry. Then, unless a kill is pending, it has a process
+    ///   ended for its memory (`FaultEnv::end_a_process`) and starts again, at
+    ///   most `FAULT_ENDS` times, or without an end for a user access of a vital
+    ///   process.
     pub fn resolve_fault<E: FaultEnv, W: AsRef<Progress>>(
         &self,
         env: &E,
