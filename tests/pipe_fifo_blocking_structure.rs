@@ -118,16 +118,16 @@ fn new_writer_close_notifications_are_owned_and_deferred() {
     }
     assert!(contains(
         &function(&fifo, "get_or_create_buffer"),
-        "PipeBuffer::try_new_zero_refs()?"
+        "PipeBuffer::try_new_zero_refs(user)"
     ));
     let zero = compact(&function(&pipe, "try_new_zero_refs"));
     assert!(zero.contains("readers:0") && zero.contains("writers:0"));
     // The anonymous constructor is fallible (`try_new`) and is what pipe()
     // creates its buffer through.
     let anonymous = compact(&function(&pipe, "try_new"));
-    assert!(anonymous.contains("Self::try_new_zero_refs()?"));
+    assert!(anonymous.contains("Self::try_new_zero_refs(user)?"));
     assert!(anonymous.contains("pipe.readers=1") && anonymous.contains("pipe.writers=1"));
-    assert!(contains(&function(&pipe, "create_pipe"), "PipeBuffer::try_new()?"));
+    assert!(contains(&function(&pipe, "create_pipe"), "PipeBuffer::try_new(user)?"));
 }
 
 fn writer_edges(pipe: &str, helper: &str) -> Result<(), &'static str> {

@@ -4,11 +4,12 @@
 //! This module implements the kernel-side pipe buffer that connects the
 //! read and write ends of a pipe.
 
-use crate::syscall::errno::{EAGAIN, EPIPE};
+use super::user_ledger::{Refused, UserCharge, UserLedger};
+use crate::syscall::errno::{EAGAIN, EBUSY, ENFILE, ENOMEM, EPERM, EPIPE};
 use crate::task::waitqueue::WaitQueue;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 static NEXT_PIPE_INODE: AtomicU64 = AtomicU64::new(1000);
 
@@ -63,6 +64,54 @@ pub const PIPE_MAX_SIZE: usize = 1 << 20;
 /// fcntl(2) F_SETPIPE_SZ rounds a request below "the system page size" up to it.
 const PAGE_SIZE: u64 = 4096;
 
+/// pipe(7) /proc/sys/fs/pipe-user-pages-soft and -hard: how many pages the
+/// pipes of an unprivileged user may have in all. Past the soft limit, a new
+/// pipe is small and no pipe grows; past the hard limit there is no new pipe
+/// either. 0 is no limit. The soft limit holds 1024 pipes of the default size.
+pub static USER_PAGES_SOFT: AtomicUsize = AtomicUsize::new(16384);
+pub static USER_PAGES_HARD: AtomicUsize = AtomicUsize::new(0);
+
+/// The capacity of a new pipe past the soft limit: two pages, as on Linux.
+/// (pipe(7) says one, which Linux before 5.14 gave.)
+pub const SMALL_PIPE_SIZE: usize = 8192;
+
+static USER_PAGES: UserLedger = UserLedger::new();
+
+fn within(limit: &AtomicUsize, pages: usize) -> bool {
+    let limit = limit.load(Ordering::Relaxed);
+    limit == 0 || pages <= limit
+}
+
+/// Who makes or resizes a pipe.
+#[derive(Clone, Copy)]
+pub struct PipeUser {
+    /// The real user, whom a pipe's pages are charged to for as long as it is.
+    pub uid: u32,
+    /// Whether the limits of pipe(7) do not hold for it: "privileged:
+    /// CAP_SYS_RESOURCE or CAP_SYS_ADMIN" there.
+    pub exempt: bool,
+}
+
+impl PipeUser {
+    /// The kernel's own pipes, which no limit holds for.
+    pub const KERNEL: Self = Self { uid: 0, exempt: true };
+
+    /// The capacity of a new pipe, and its charge.
+    fn admit_pipe(self) -> Result<(usize, UserCharge), i32> {
+        for (bytes, limit) in [(PIPE_BUF_SIZE, &USER_PAGES_SOFT), (SMALL_PIPE_SIZE, &USER_PAGES_HARD)] {
+            let admit = |pages| self.exempt || within(limit, pages) && within(&USER_PAGES_HARD, pages);
+            match USER_PAGES.charge(self.uid, bytes / PAGE_SIZE as usize, admit) {
+                Ok(charge) => return Ok((bytes, charge)),
+                Err(Refused::Limit) => {}
+                Err(Refused::Memory) => return Err(ENOMEM),
+            }
+        }
+        // pipe(2): "The user hard limit on memory that can be allocated for
+        // pipes has been reached and the caller is not privileged".
+        Err(ENFILE)
+    }
+}
+
 /// Why `capacity_for` refuses a request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CapacityRefused {
@@ -98,6 +147,8 @@ pub struct PipeBuffer {
     pub(crate) mode: u32,
     /// The buffer storage
     buffer: Vec<u8>,
+    /// Its pages, charged to the user who made the pipe.
+    charge: UserCharge,
     /// Read position in the circular buffer
     read_pos: usize,
     /// Write position in the circular buffer
@@ -141,20 +192,24 @@ impl PipeBuffer {
         Ok(())
     }
 
-    /// Allocate an anonymous pipe with both endpoints.
-    pub fn try_new() -> Result<Self, i32> {
-        let mut pipe = Self::try_new_zero_refs()?;
+    /// Allocate an anonymous pipe with both endpoints for `user`, or fail as
+    /// `try_new_zero_refs` does.
+    pub fn try_new(user: PipeUser) -> Result<Self, i32> {
+        let mut pipe = Self::try_new_zero_refs(user)?;
         pipe.readers = 1;
         pipe.writers = 1;
         Ok(pipe)
     }
 
-    /// Allocate a FIFO buffer and its writer queue with ENOMEM on exhaustion.
-    pub fn try_new_zero_refs() -> Result<Self, i32> {
+    /// Allocate a FIFO buffer and its writer queue for `user`: ENOMEM on
+    /// exhaustion, and ENFILE past the user's hard limit.
+    pub fn try_new_zero_refs(user: PipeUser) -> Result<Self, i32> {
+        let (capacity, charge) = user.admit_pipe()?;
         let mut buffer = Vec::new();
-        buffer.try_reserve_exact(PIPE_BUF_SIZE).map_err(|_| 12)?;
-        buffer.resize(PIPE_BUF_SIZE, 0);
+        buffer.try_reserve_exact(capacity).map_err(|_| 12)?;
+        buffer.resize(capacity, 0);
         Ok(PipeBuffer {
+            charge,
             owner: (0, 0),
             mode: 0o600,
             inode: NEXT_PIPE_INODE.fetch_add(1, Ordering::Relaxed),
@@ -404,6 +459,27 @@ impl PipeBuffer {
         Ok(old)
     }
 
+    /// F_SETPIPE_SZ by `user`: `replace_storage`, and the pages charged with it.
+    /// A pipe grows only within the limits of pipe(7) (EPERM); it may always
+    /// shrink. The ring that is not in use after is returned for the caller to
+    /// free once it has released this pipe's lock.
+    pub fn set_capacity(&mut self, storage: Vec<u8>, user: PipeUser) -> (Result<(), i32>, Vec<u8>) {
+        let (was, will) = (self.buffer.len(), storage.len());
+        if will < self.len {
+            return (Err(EBUSY), storage);
+        }
+        let admit = |pages| {
+            user.exempt || will <= was || within(&USER_PAGES_SOFT, pages) && within(&USER_PAGES_HARD, pages)
+        };
+        if !self.charge.change(will / PAGE_SIZE as usize, admit) {
+            return (Err(EPERM), storage);
+        }
+        match self.replace_storage(storage) {
+            Ok(old) => (Ok(()), old),
+            Err(unused) => (Err(EBUSY), unused),
+        }
+    }
+
     /// Check if pipe has active readers (used by write to detect broken pipe)
     #[allow(dead_code)]
     pub fn has_readers(&self) -> bool {
@@ -468,11 +544,11 @@ pub(crate) fn observe_pipe_writer(buffer: &ObservedPipe, tid: u64) -> PipeWriteO
 ///
 /// Returns (read_buffer, write_buffer) where both point to the same underlying buffer
 /// wrapped in Arc<Mutex> for shared access.
-pub fn create_pipe() -> Result<(
+pub fn create_pipe(user: PipeUser) -> Result<(
     alloc::sync::Arc<spin::Mutex<PipeBuffer>>,
     alloc::sync::Arc<spin::Mutex<PipeBuffer>>,
 ), i32> {
-    let pipe = PipeBuffer::try_new()?;
+    let pipe = PipeBuffer::try_new(user)?;
     let buffer = alloc::sync::Arc::try_new(spin::Mutex::new(pipe)).map_err(|_| 12)?;
     Ok((buffer.clone(), buffer))
 }

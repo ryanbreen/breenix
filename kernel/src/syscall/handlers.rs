@@ -2723,14 +2723,15 @@ pub fn sys_dup(old_fd: u64) -> SyscallResult {
 
 /// fcntl(2) F_GETPIPE_SZ, and F_SETPIPE_SZ with the call's unsigned int
 /// `requested`: the capacity is the result. A capacity above pipe-max-size
-/// needs privilege (EPERM), one that cannot be described is EINVAL, one that
-/// cannot be allocated ENOMEM, and one below the queued bytes EBUSY.
+/// needs privilege (EPERM), as growth past the user's limits does (pipe(7)); one
+/// that cannot be described is EINVAL, one that cannot be allocated ENOMEM, and
+/// one below the queued bytes EBUSY.
 fn fcntl_pipe_size(
     pipe: &alloc::sync::Arc<spin::Mutex<crate::ipc::pipe::PipeBuffer>>,
     set: bool,
     requested: u32,
 ) -> SyscallResult {
-    use super::errno::{EBUSY, EINVAL, ENOMEM};
+    use super::errno::{EINVAL, ENOMEM};
     use crate::ipc::pipe::{capacity_for, CapacityRefused};
     if !set {
         return SyscallResult::Ok(pipe.lock().capacity() as u64);
@@ -2748,21 +2749,20 @@ fn fcntl_pipe_size(
             }
         }
     };
+    let user = match super::pipe::current_pipe_user() {
+        Ok(user) => user,
+        Err(errno) => return SyscallResult::Err(errno),
+    };
     // The new ring is allocated and zeroed before the pipe's lock is taken,
     // and the ring it replaces is freed after the lock is released.
     let Some(storage) = crate::ipc::pipe::PipeBuffer::try_zeroed_ring(capacity) else {
         return SyscallResult::Err(ENOMEM as u64);
     };
-    let replaced = pipe.lock().replace_storage(storage);
-    match replaced {
-        Ok(old) => {
-            drop(old);
-            SyscallResult::Ok(capacity as u64)
-        }
-        Err(unused) => {
-            drop(unused);
-            SyscallResult::Err(EBUSY as u64)
-        }
+    let (set, unused) = pipe.lock().set_capacity(storage, user);
+    drop(unused);
+    match set {
+        Ok(()) => SyscallResult::Ok(capacity as u64),
+        Err(errno) => SyscallResult::Err(errno as u64),
     }
 }
 

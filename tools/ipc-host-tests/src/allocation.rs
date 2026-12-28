@@ -128,7 +128,7 @@ mod flock_registry {
 fn fifo_open_oom_returns_enomem_without_endpoint_or_buffer_leaks() {
     for budget in 0..3 {
         let entry = alloc::sync::Arc::new(spin::Mutex::new(crate::fifo::FifoEntry::new()));
-        let result = with_budget(budget, || crate::fifo::open_fifo_readwrite(&entry));
+        let result = with_budget(budget, || crate::fifo::open_fifo_readwrite(&entry, crate::pipe::PipeUser::KERNEL));
         assert!(matches!(result, crate::fifo::FifoOpenResult::Error(12)));
         let entry = entry.lock();
         assert_eq!((entry.readers, entry.writers), (0, 0));
@@ -148,7 +148,7 @@ fn fifo_runtime_table_oom_returns_enomem_and_releases_inode_pin() {
 }
 #[test]
 fn read_waiter_oom_returns_enomem_without_publishing_a_waiter() {
-    let mut pipe = crate::pipe::PipeBuffer::try_new_zero_refs().unwrap();
+    let mut pipe = crate::pipe::PipeBuffer::try_new_zero_refs(crate::pipe::PipeUser::KERNEL).unwrap();
     assert_eq!(with_budget(0, || pipe.try_add_read_waiter(20)), Err(12));
     assert_eq!(pipe.try_add_read_waiter(20), Ok(()));
 }
@@ -304,7 +304,7 @@ fn fd_snapshot_allocation_sweep() {
     // Exercise both initial slots and a table that grew to a higher fd.
     for high_fd in [false, true] {
         let fifo = Arc::new(spin::Mutex::new(FifoEntry::new()));
-        let FifoOpenResult::Ready(pipe) = open_fifo_readwrite(&fifo) else {
+        let FifoOpenResult::Ready(pipe) = open_fifo_readwrite(&fifo, crate::pipe::PipeUser::KERNEL) else {
             panic!("could not open FIFO");
         };
         let mut original = FdTable::empty();
@@ -392,13 +392,13 @@ fn fd_snapshot_allocation_sweep() {
 
 #[test]
 fn pipe_creation_reserves_both_ends_before_returning_them() {
+    let create = || crate::pipe::create_pipe(crate::pipe::PipeUser::KERNEL);
+    // A user's first pipe also makes the row that their pipes are counted in.
+    let _first = create().unwrap();
     for budget in 0..3 {
-        assert!(matches!(
-            with_budget(budget, crate::pipe::create_pipe),
-            Err(12)
-        ));
+        assert!(matches!(with_budget(budget, create), Err(12)));
     }
-    let (read, write) = with_budget(3, crate::pipe::create_pipe).unwrap();
+    let (read, write) = with_budget(3, create).unwrap();
     assert!(std::sync::Arc::ptr_eq(&read, &write));
 }
 
@@ -546,7 +546,7 @@ fn a_spawned_table_holds_only_the_parents_kept_stdio() {
     use std::sync::Arc;
 
     let fifo = Arc::new(spin::Mutex::new(FifoEntry::new()));
-    let FifoOpenResult::Ready(pipe) = open_fifo_readwrite(&fifo) else {
+    let FifoOpenResult::Ready(pipe) = open_fifo_readwrite(&fifo, crate::pipe::PipeUser::KERNEL) else {
         panic!("could not open FIFO");
     };
     let mut parent = FdTable::empty();

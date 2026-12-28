@@ -10,6 +10,13 @@ pub mod sysctl;
 mod irq_safe_mutex {
     pub type IrqSafeMutex<T> = spin::Mutex<T>;
 }
+mod ipc {
+    pub mod pipe {
+        use std::sync::atomic::AtomicUsize;
+        pub static USER_PAGES_SOFT: AtomicUsize = AtomicUsize::new(16384);
+        pub static USER_PAGES_HARD: AtomicUsize = AtomicUsize::new(0);
+    }
+}
 mod net {
     pub mod inet6 {
         pub static KEY: std::sync::Mutex<Option<[u8; 16]>> = std::sync::Mutex::new(None);
@@ -82,13 +89,14 @@ mod process {
             NetAdmin,
             KernelLog,
             Reboot,
+            PipeSize,
         }
         pub fn require(op: Operation) -> Result<(), u64> {
             if ROOT.get() {
                 Ok(())
             } else {
                 Err(match op {
-                    Operation::SetHostName | Operation::NetAdmin | Operation::Reboot => {
+                    Operation::SetHostName | Operation::NetAdmin | Operation::Reboot | Operation::PipeSize => {
                         crate::errno::EPERM
                     }
                     Operation::KernelLog => crate::errno::EACCES,
@@ -220,7 +228,8 @@ fn only_the_listed_leaves_are_writable_and_no_flat_aliases() {
         writable,
         [
             "accept_ra", "accept_ra", "accept_ra", "autoconf", "autoconf", "autoconf", "ctrl-alt-del", "domainname",
-            "hostname", "ping_group_range", "printk", "stable_secret", "use_tempaddr", "use_tempaddr", "use_tempaddr"
+            "hostname", "ping_group_range", "pipe-user-pages-hard", "pipe-user-pages-soft", "printk",
+            "stable_secret", "use_tempaddr", "use_tempaddr", "use_tempaddr"
         ]
     );
     assert_eq!(Sys::children("/proc/sys/kernel/random").count(), 2);
@@ -329,6 +338,29 @@ fn k61_ctrl_alt_del_sysctl_is_the_reboot_switch_and_root_only() {
     let max = *Sys::ALL.iter().find(|n| n.name() == "pipe-max-size").unwrap();
     assert_eq!(max.path(), "/proc/sys/fs/pipe-max-size");
     assert!(!max.writable());
+}
+
+/// pipe(7): the limits on the pages of a user's pipes, which a privileged
+/// process changes.
+#[test]
+fn pipe_user_pages_are_set_with_privilege() {
+    use std::sync::atomic::Ordering::Relaxed;
+    for (name, limit) in [
+        ("pipe-user-pages-soft", &ipc::pipe::USER_PAGES_SOFT),
+        ("pipe-user-pages-hard", &ipc::pipe::USER_PAGES_HARD),
+    ] {
+        let node = *Sys::ALL.iter().find(|n| n.name() == name).unwrap();
+        assert_eq!(node.path(), format!("/proc/sys/fs/{name}"));
+        let write = |text: &[u8]| node.write(&AtomicU64::new(0), text);
+        ROOT.set(false);
+        assert_eq!(write(b"7\n"), Err(errno::EPERM as u64));
+        ROOT.set(true);
+        assert_eq!(write(b"7\n"), Ok(()));
+        for bad in [&b""[..], b"x", b"-1", b"1 2"] {
+            assert_eq!(write(bad), Err(errno::EINVAL as u64));
+        }
+        assert_eq!(limit.load(Relaxed), 7);
+    }
 }
 
 #[test]
