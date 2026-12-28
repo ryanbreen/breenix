@@ -412,6 +412,8 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
         Sysctl(crate::fs::procfs::sysctl::Sys, alloc::sync::Arc<crate::ipc::fd::OpenFileDescription>),
         /// /proc/<pid>/oom_score_adj.
         OomScoreAdj(u64),
+        /// /proc/<pid>/comm, or a task's.
+        Comm(u64, Option<u64>),
         /// A sysfs hotplug or huge-page pool file: Breenix has neither, so
         /// the write fails with EOPNOTSUPP (K69, K70).
         Unsupported,
@@ -544,6 +546,12 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
                             WriteOperation::Sysctl(node, fd_entry.open_description())
                         }
                         ProcEntryType::PidOomScoreAdj(pid) => WriteOperation::OomScoreAdj(pid),
+                        ProcEntryType::Holds(pid, crate::fs::procfs::Hold::Comm) if fd_entry.writable() => {
+                            WriteOperation::Comm(pid, None)
+                        }
+                        ProcEntryType::TaskFile(pid, tid, crate::fs::procfs::TaskFile::Comm) if fd_entry.writable() => {
+                            WriteOperation::Comm(pid, Some(tid))
+                        }
                         ProcEntryType::Sysfs(node) if node.writable() && fd_entry.writable() => WriteOperation::Unsupported,
                         _ => WriteOperation::Ebadf,
                     }
@@ -633,6 +641,10 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
     // Now perform the actual I/O operation without holding the manager lock
     let result = match write_op {
         WriteOperation::Sysctl(node, description) => match node.write(&description.stream_cursor, &buffer) {
+            Ok(()) => SyscallResult::Ok(count),
+            Err(e) => SyscallResult::Err(e),
+        },
+        WriteOperation::Comm(pid, tid) => match crate::fs::procfs::write_comm(pid, tid, &buffer) {
             Ok(()) => SyscallResult::Ok(count),
             Err(e) => SyscallResult::Err(e),
         },

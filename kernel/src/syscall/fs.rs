@@ -2534,7 +2534,7 @@ fn access_resolved(
             let path = resolved.virtual_path().unwrap_or("");
             if let Some(attrs) = crate::fs::procfs::receive_counters_attrs(path)
                 .or_else(|| crate::fs::procfs::sysctl_attrs(path))
-                .or_else(|| crate::fs::procfs::oom_score_adj_attrs(path))
+                .or_else(|| crate::fs::procfs::pid_setting_attrs(path))
                 .or_else(|| crate::fs::procfs::sysfs::attrs(path))
             {
                 // Root may override DAC but cannot make a constant tunable.
@@ -2689,7 +2689,7 @@ fn open_procfs(path: &str, flags: u32, through: Option<&MountHold>) -> SyscallRe
 
     let attrs = crate::fs::procfs::receive_counters_attrs(normalized)
         .or_else(|| crate::fs::procfs::sysctl_attrs(normalized))
-        .or_else(|| crate::fs::procfs::oom_score_adj_attrs(normalized))
+        .or_else(|| crate::fs::procfs::pid_setting_attrs(normalized))
         .or_else(|| crate::fs::procfs::sysfs::attrs(normalized));
     if let Some(attrs) = attrs {
         let cred = match current_file_credentials() {

@@ -169,6 +169,7 @@ void __breenix_cleanup_pop(struct __breenix_cleanup *, int);
 #if __BREENIX_EXT
 int pthread_getattr_np(pthread_t, pthread_attr_t *);
 int pthread_setname_np(pthread_t, const char *);
+int pthread_getname_np(pthread_t, char *, size_t);
 #endif
 #ifdef __cplusplus
 }

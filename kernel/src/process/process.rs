@@ -464,6 +464,9 @@ pub struct Process {
     /// Process name (for debugging)
     pub name: String,
 
+    /// The name of the row's task, as /proc and prctl(2) show it.
+    pub comm: super::comm::Comm,
+
     /// The file the process runs, shared across fork, replaced only on exec
     /// commit, and released at the exit. None for an image that is in no file.
     pub exe: Option<alloc::sync::Arc<crate::fs::vfs::exec::Executable>>,
@@ -717,6 +720,7 @@ impl Process {
             // Default working directory is root
             cwd: crate::fs::namei::SharedWorkingDir::try_new()?,
             namespaces: super::namespaces::Namespaces::default(),
+            comm: super::comm::Comm::of_program(name.as_bytes()),
             name,
             forked_without_exec: false,
             exe: None,
@@ -777,11 +781,18 @@ impl Process {
         // login-session tag: a session's processes cannot leave the tag by
         // forking.
         child.persona = parent.persona;
+        child.comm = parent.comm;
         child.login_tag = parent.login_tag;
         child.namespaces = parent.namespaces.clone();
         child.reaper = parent.reaper.try_fork_child()?;
         child.forked_without_exec = true;
         Ok(child)
+    }
+
+    /// Name the row after the program it now runs.
+    pub fn set_program_name(&mut self, name: String) {
+        self.comm = super::comm::Comm::of_program(name.as_bytes());
+        self.name = name;
     }
 
     /// Commit the image-lifetime flags. Process reaper state survives exec.

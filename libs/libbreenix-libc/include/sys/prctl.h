@@ -6,7 +6,8 @@
  * implementation's execution character set), followed by an ordinal.
  * PR_SET_DUMPABLE takes a long of 0 or 1, and PR_GET_DUMPABLE returns it.
  * PR_SET_PDEATHSIG takes a signal as a long, and PR_GET_PDEATHSIG an int *; these
- * have the numbers prctl(2) publishes.
+ * have the numbers prctl(2) publishes. So do PR_SET_NAME, which takes a const char *,
+ * and PR_GET_NAME, whose char * receives 16 bytes: the calling thread's name.
  * The requests about capabilities, no_new_privs, and seccomp keep the numbers
  * and the long arguments prctl(2) publishes; PR_SET_SECCOMP's second one is
  * a struct sock_fprog *. Other requests return ENOSYS. */
@@ -15,8 +16,6 @@
 
 #include <__breenix/features.h>
 
-#define PR_SET_NAME 0x42520005
-#define PR_GET_NAME 0x42520006
 #define PR_SET_CHILD_SUBREAPER 0x42520007
 #define PR_GET_CHILD_SUBREAPER 0x42520008
 
@@ -26,6 +25,8 @@
 #define PR_SET_DUMPABLE 4
 #define PR_GET_KEEPCAPS 7
 #define PR_SET_KEEPCAPS 8
+#define PR_SET_NAME 15
+#define PR_GET_NAME 16
 #define PR_GET_SECCOMP 21
 #define PR_SET_SECCOMP 22
 #define PR_CAPBSET_READ 23

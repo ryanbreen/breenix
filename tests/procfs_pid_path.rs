@@ -6,3 +6,5 @@ mod process {
 }
 #[path = "../kernel/src/fs/procfs/pid_path.rs"]
 mod pid_path;
+#[path = "../kernel/src/process/comm.rs"]
+mod comm;

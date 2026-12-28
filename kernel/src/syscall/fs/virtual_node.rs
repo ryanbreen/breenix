@@ -114,7 +114,7 @@ fn fill_proc(st: &mut Stat, path: &str) -> Result<(), u64> {
         st.st_nlink = 2;
     } else if let Some(attrs) = procfs::receive_counters_attrs(path)
         .or_else(|| procfs::sysctl_attrs(path))
-        .or_else(|| procfs::oom_score_adj_attrs(path))
+        .or_else(|| procfs::pid_setting_attrs(path))
     {
         st.st_mode = attrs.mode;
         st.st_uid = attrs.uid;
