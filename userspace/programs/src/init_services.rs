@@ -753,9 +753,11 @@ impl Supervisor {
             if !reaped && now < deadline { return; }
             thaw_logs();
             self.drain_logs();
+            // The freeze refused the record of a logout too.
+            if self.sweep_pending { self.sweep_pending = crate::sweep_logins(); }
             // A process that is left keeps its end of the output open.
             let undrained = self.entries.iter().any(|e| !e.outputs.is_empty());
-            if undrained && now < deadline { return; }
+            if (undrained || self.sweep_pending) && now < deadline { return; }
             self.write_state();
             self.notices.alert(&if !reaped {
                 format!("[shutdown] did not exit after SIGKILL and left behind: {}", remaining_processes())
@@ -808,11 +810,13 @@ impl Supervisor {
             let Some(log) = &mut entry.log else { continue };
             let open = !entry.outputs.is_empty();
             log.retry();
-            if log.is_held() { continue; }
             for output in &mut entry.outputs {
                 if output.ended { continue; }
                 let mut bytes = [0u8; 4096];
                 for _ in 0..16 {
+                    // One batch fits in what a frozen filesystem lets a log keep.
+                    // The rest waits in the pipe.
+                    if log.is_held() { break; }
                     match output.reader.read(&mut bytes) {
                         Ok(0) => { output.lines.finish(output.stream, log); output.ended = true; break; },
                         Ok(n) => {
