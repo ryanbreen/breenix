@@ -222,9 +222,8 @@ pub fn ring(writer: &mut Writer, cpu_id: usize) -> bool {
 /// `try_liveness_snapshot` masks local interrupts for its guard's whole
 /// window and acquires the scheduler lock with `try_lock`, so it returns
 /// `None` rather than blocking when the lock is busy. It fills fixed-size
-/// arrays and performs no allocation, which is why the capture calls it and
-/// not `try_dump_state` -- that one builds two `alloc` vectors while holding
-/// the guard, which is the shape a capture path must not reach.
+/// arrays and performs no allocation: building an `alloc` vector while holding
+/// the guard is the shape a capture path must not reach.
 /// claim-lint:ok: the flagged word is Rust's `Option::None`, not a claim;
 /// the allocation-free property is pinned by
 /// tests/capture_path_lock_free_structure.rs and by the `try_dump_state`

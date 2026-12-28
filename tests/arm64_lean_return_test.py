@@ -4,26 +4,26 @@ per-thread CPU-time transitions.
 The production code these drive, compiled on the host from the tree:
 - `kernel/src/arch_impl/aarch64/return_work.rs`, whole, with its atomic type
   swapped for one that counts its loads and read-modify-writes;
-- the pending-work test at the top of `check_need_resched_and_switch_arm64`
-  (kernel/src/arch_impl/aarch64/context_switch.rs), from the word's load to
-  the deferred-requeue read;
+- the pending-work test of `check_need_resched_and_switch_arm64`
+  (kernel/src/arch_impl/aarch64/context_switch.rs), the word's load and the
+  deferred-requeue read;
 - the user/kernel transition and the charge (`Thread::switch_timer_mode`,
   `Thread::update_timer_cpu` in kernel/src/task/thread.rs, and the
   kernel-stretch methods of `ThreadSignals` in kernel/src/signal/types.rs),
   against a fake counter that runs at 1 GHz.
 
 Cases:
-- nothing pending: the return reads the word once, writes nothing, drains
-  nothing and does not read the requeue slot;
+- nothing pending: the return reads the word once, writes nothing, and does
+  not read the requeue slot;
 - from its entry to the fast path's return, with the gated branches cut out,
   the return takes no lock and does no atomic read-modify-write, and the
   scheduling epoch it bumps is a store to a cache line of its own (T3's ring
   swaps, requeue swap and epoch fetch_add);
-- each producer (a fault exit, an unqueued fatal exit, a deferred requeue)
-  posts its bit after publishing its work, and the next return takes the bit
-  and does the work; a fault exit is posted to every CPU, so any CPU's next
-  return drains it, as before the word; work posted during a drain is found
-  by the next return;
+- a deferred requeue posts its bit after it is stored, and the next return on
+  that CPU takes the bit and reads the slot;
+- no exception's return runs the exit of a process that a fault or a fatal
+  signal ended: the fault-exit thread does, which the producer wakes, without
+  waiting for a lock, after publishing the exit (#820);
 - the transition writes only the thread's own words (no read-modify-write, no
   clock conversion, no shared counter), and the charge splits user and system
   time from them: a charge on another CPU in the middle of a syscall and time
@@ -47,6 +47,8 @@ PROCESS_TASK = 'kernel/src/task/process_task.rs'
 THREAD = 'kernel/src/task/thread.rs'
 TYPES = 'kernel/src/signal/types.rs'
 SCHEDULER = 'kernel/src/task/scheduler.rs'
+KTHREAD = 'kernel/src/task/kthread.rs'
+EXCEPTION = 'kernel/src/arch_impl/aarch64/exception.rs'
 
 
 def read(rel):
@@ -91,23 +93,19 @@ def cut_statement(text, start):
     raise AssertionError(f'unterminated statement at {start!r}')
 
 
-GATE_START = 'let return_work = super::return_work::pending(cpu_id_early);'
-# The fault-exit drain's gate ends where the lock-free pre-checks begin; the
-# deferred requeue's read follows the return-window test, which leaves the
+# The deferred requeue's read follows the return-window test, which leaves the
 # slot for a later exception.
-GATE_PRECHECKS = '// ── Lock-free pre-checks'
-REQUEUE_START = 'let cpu_id = cpu_id_early;'
+GATE_START = 'let cpu_id = cpu_id_early;'
 GATE_END = '// Process deferred requeue BEFORE checking context_count.'
 
 
 def return_gate(context_switch):
-    """The return path's two pending-work statements: the fault-exit drain's
-    gate and the deferred requeue's read."""
+    """The return path's pending-work statements: the word's test and the
+    deferred requeue's read."""
     body = item(context_switch, 'pub extern "C" fn check_need_resched_and_switch_arm64(') or ''
-    if any(marker not in body for marker in (GATE_START, GATE_PRECHECKS, REQUEUE_START, GATE_END)):
+    if any(marker not in body for marker in (GATE_START, GATE_END)):
         return None
-    return (body[body.index(GATE_START):body.index(GATE_PRECHECKS)]
-            + body[body.index(REQUEUE_START):body.index(GATE_END)])
+    return body[body.index(GATE_START):body.index(GATE_END)]
 
 
 GATE_MODEL = r'''
@@ -118,9 +116,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 thread_local! {
     static LOADS: Cell<u32> = Cell::new(0);
     static RMWS: Cell<u32> = Cell::new(0);
-    static DRAINS: Cell<u32> = Cell::new(0);
     static SLOT_READS: Cell<u32> = Cell::new(0);
-    static POST_DURING_DRAIN: Cell<bool> = Cell::new(false);
 }
 
 fn bump(counter: &'static std::thread::LocalKey<Cell<u32>>) {
@@ -142,16 +138,6 @@ mod return_work {
 @RETURN_WORK@
 }
 
-mod process_task {
-    pub fn drain_deferred_fault_sigsegv_exits() {
-        crate::bump(&crate::DRAINS);
-        // A fault exit queued on this CPU while the drain runs.
-        if crate::POST_DURING_DRAIN.with(|post| post.replace(false)) {
-            crate::return_work::post(0, crate::return_work::FAULT_EXITS);
-        }
-    }
-}
-
 /// The requeue slot, counting its reads.
 struct Slot(AtomicU64);
 impl Slot {
@@ -166,9 +152,9 @@ fn gate(cpu_id_early: usize) -> u64 {
     deferred_tid
 }
 
-fn counts() -> (u32, u32, u32, u32) {
+fn counts() -> (u32, u32, u32) {
     let take = |counter: &'static std::thread::LocalKey<Cell<u32>>| counter.with(|count| count.replace(0));
-    (take(&LOADS), take(&RMWS), take(&DRAINS), take(&SLOT_READS))
+    (take(&LOADS), take(&RMWS), take(&SLOT_READS))
 }
 
 /// The words are shared by the test threads: each case runs alone, from
@@ -189,33 +175,7 @@ fn a_return_with_nothing_pending_reads_one_word() {
     let _serial = begin();
     counts();
     assert_eq!(gate(5), 0);
-    assert_eq!(counts(), (1, 0, 0, 0), "(word loads, word RMWs, drains, requeue-slot reads)");
-}
-
-#[test]
-fn a_fault_exit_is_drained_by_the_next_return() {
-    let _serial = begin();
-    return_work::post(1, return_work::FAULT_EXITS);
-    counts();
-    assert_eq!(gate(1), 0);
-    assert_eq!(counts().2, 1, "one drain");
-    assert_eq!(return_work::pending(1), 0, "the bit was taken");
-    counts();
-    assert_eq!(gate(1), 0);
-    assert_eq!(counts(), (1, 0, 0, 0), "the following return owes nothing");
-}
-
-#[test]
-fn a_fault_exit_queued_during_a_drain_is_drained_by_the_return_after() {
-    let _serial = begin();
-    return_work::post(0, return_work::FAULT_EXITS);
-    POST_DURING_DRAIN.with(|post| post.set(true));
-    gate(0);
-    assert_eq!(counts().2, 1);
-    gate(0);
-    assert_eq!(counts().2, 1, "the second return drains the exit posted during the first drain");
-    gate(0);
-    assert_eq!(counts().2, 0);
+    assert_eq!(counts(), (1, 0, 0), "(word loads, word RMWs, requeue-slot reads)");
 }
 
 #[test]
@@ -225,10 +185,9 @@ fn a_deferred_requeue_is_read_by_the_next_return() {
     return_work::post(2, return_work::REQUEUE);
     counts();
     assert_eq!(gate(2), 77);
-    let (_, _, drains, reads) = counts();
-    assert_eq!((drains, reads), (0, 1));
+    assert_eq!(counts(), (1, 1, 1));
     assert_eq!(gate(2), 0);
-    assert_eq!(counts(), (1, 0, 0, 0));
+    assert_eq!(counts(), (1, 0, 0));
 }
 
 #[test]
@@ -237,22 +196,8 @@ fn another_cpus_requeue_is_not_this_returns() {
     return_work::post(3, return_work::REQUEUE);
     counts();
     assert_eq!(gate(4), 0);
-    assert_eq!(counts(), (1, 0, 0, 0));
+    assert_eq!(counts(), (1, 0, 0));
     assert_eq!(return_work::take(3, return_work::REQUEUE), return_work::REQUEUE);
-}
-
-#[test]
-fn a_fault_exit_is_drained_by_any_cpus_next_return() {
-    let _serial = begin();
-    // As before the word: any CPU's return drains every ring.
-    return_work::post_all(return_work::FAULT_EXITS);
-    for cpu in [6, 7] {
-        counts();
-        assert_eq!(gate(cpu), 0);
-        let (loads, _, drains, reads) = counts();
-        assert_eq!((loads, drains, reads), (1, 1, 0), "CPU {cpu}'s return drains");
-        assert_eq!(return_work::pending(cpu), 0);
-    }
 }
 '''
 
@@ -489,14 +434,11 @@ class Arm64LeanReturn(unittest.TestCase):
         context_switch = read(CONTEXT_SWITCH)
         gate = return_gate(context_switch)
         if gate is None:
-            body = item(context_switch, 'pub extern "C" fn check_need_resched_and_switch_arm64(') or ''
-            self.fail('the return path has no pending-work word: it drains the fault-exit rings '
-                      f'unconditionally: {"drain_deferred_fault_sigsegv_exits" in body}')
+            self.fail('the return path has no pending-work word')
         return_work = read(RETURN_WORK).replace(
             'use core::sync::atomic::{AtomicU32, Ordering};', 'use std::sync::atomic::Ordering;\n'
             'use super::CountingU32 as AtomicU32;')
-        gate_code = gate.replace('super::return_work', 'return_work').replace(
-            'crate::task::process_task::', 'process_task::')
+        gate_code = gate.replace('super::return_work', 'return_work')
         run_rust(self, GATE_MODEL.replace('@RETURN_WORK@', return_work).replace('@GATE@', gate_code))
 
     def test_common_return_takes_no_lock_before_its_decision(self):
@@ -506,12 +448,9 @@ class Arm64LeanReturn(unittest.TestCase):
         # The code before the word's test, and the deferred requeue it gates,
         # runs on each return: no lock and no read-modify-write.
         prefix = code_only(body[:body.index(GATE_START)])
-        for forbidden in ('drain_deferred_fault_sigsegv_exits', '.lock(', 'try_local', '.swap(', 'fetch_',
-                          'compare_exchange'):
+        for forbidden in ('.lock(', 'try_local', '.swap(', 'fetch_', 'compare_exchange'):
             self.assertNotIn(forbidden, prefix, f'{forbidden} before the pending-work test')
-        lean = code_only(gate)
-        self.assertEqual(lean.count('pending('), 1)
-        self.assertEqual(lean.count('drain_deferred_fault_sigsegv_exits'), 1)
+        self.assertEqual(code_only(gate).count('pending('), 1)
 
     def test_common_return_writes_no_shared_word(self):
         """From the entry to the fast path's return, with the branches the
@@ -522,8 +461,7 @@ class Arm64LeanReturn(unittest.TestCase):
         fast_end = body.find('if !current_blocked {')
         self.assertGreater(fast_end, 0, 'the fast path')
         common = body[:fast_end]
-        for gated in ('if return_work & super::return_work::FAULT_EXITS != 0',
-                      'let deferred_tid = if return_work & super::return_work::REQUEUE != 0',
+        for gated in ('let deferred_tid = if super::return_work::pending(cpu_id) & super::return_work::REQUEUE != 0',
                       'let deferred_already_processed = if deferred_tid != 0'):
             self.assertTrue(gated in common, f'the return path does not gate on the word: {gated}')
             common = cut_statement(common, gated)
@@ -537,17 +475,34 @@ class Arm64LeanReturn(unittest.TestCase):
         self.assertIsNotNone(slot, 'each CPU epoch on a cache line of its own')
         self.assertIn('static SCHEDULING_EPOCHS: [EpochSlot; MAX_CPUS]', scheduler)
 
-    def test_each_producer_posts_after_publishing(self):
+    def test_a_fault_exit_runs_in_its_own_thread(self):
+        """An exit takes locks that syscalls hold with interrupts on, and as
+        long as the process was large. On an exception's return, with
+        interrupts masked, it froze its CPU when the interrupted code held one
+        of those locks (#820)."""
+        context_switch = code_only(read(CONTEXT_SWITCH))
+        exception = code_only(read(EXCEPTION))
+        for name, text in (('context_switch.rs', context_switch), ('exception.rs', exception)):
+            for exit_work in ('drain_deferred_fault_sigsegv_exits', 'handle_thread_exit', 'exit_process_and_retire',
+                              'terminate_thread_group_peers'):
+                self.assertFalse(exit_work in text, f'{name} runs {exit_work}')
         process_task = code_only(read(PROCESS_TASK))
+        self.assertIn('drain_deferred_fault_sigsegv_exits();', item(process_task, 'fn fault_exit_daemon() {') or '')
+        # The producer wakes the thread after publishing its exit.
         defer = item(process_task, 'pub fn defer_fault_exit(') or ''
-        unqueued = item(process_task, 'pub fn note_unqueued_fatal_exit(') or ''
-        for name, body, publish in (('defer_fault_exit', defer, '.push(thread_id)'),
-                                    ('note_unqueued_fatal_exit', unqueued, 'UNQUEUED_FATAL_EXITS.store(true')):
-            self.assertIn(publish, body, name)
-            # Each CPU's word: any CPU's next return drains the rings, as
-            # before the word.
-            post = body.find('return_work::post_all(crate::arch_impl::aarch64::return_work::FAULT_EXITS)')
-            self.assertGreater(post, body.index(publish), f'{name} posts FAULT_EXITS to each CPU after publishing')
+        for publish in ('.push(thread_id)', 'spill_fault_exit(thread_id)'):
+            self.assertIn(publish, defer)
+            self.assertGreater(defer.find('wake_fault_exit_daemon()'), defer.index(publish),
+                               f'the thread is woken after {publish}')
+        # A producer can hold a run queue's lock, or have interrupted its
+        # holder, so its wake waits for none.
+        self.assertIn('kthread_unpark_lock_free(daemon)', item(process_task, 'fn wake_fault_exit_daemon() {') or '')
+        unpark = item(code_only(read(KTHREAD)), 'pub fn kthread_unpark_lock_free(') or ''
+        self.assertIn('publish_thread_wake(', unpark)
+        for blocking in ('with_scheduler', '.lock('):
+            self.assertNotIn(blocking, unpark)
+
+    def test_a_deferred_requeue_posts_after_its_store(self):
         # Each of the two stores of a deferred requeue posts REQUEUE on the
         # next statement.
         context_switch = code_only(read(CONTEXT_SWITCH))

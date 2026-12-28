@@ -593,9 +593,7 @@ fn end_faulting_user_thread(
     site: crate::tracing::providers::sched::DispatchAbandonSite,
 ) {
     if let Some(thread_id) = thread_id {
-        if !crate::task::process_task::defer_fault_exit(thread_id, exit_code) {
-            panic!("No memory to queue fault exit");
-        }
+        crate::task::process_task::defer_fault_exit(thread_id, exit_code);
         crate::task::scheduler::terminate_thread(thread_id);
     }
 
@@ -1682,9 +1680,7 @@ extern "x86-interrupt" fn general_protection_fault_handler(
         // Deferred to the fault-exit kernel thread, as in the page-fault
         // vector (#511).
         if let Some(thread_id) = faulting_thread_id {
-            if !crate::task::process_task::defer_fault_sigsegv_exit(thread_id) {
-                log::error!("Fault exit of thread {} lost: no memory to queue it", thread_id);
-            }
+            crate::task::process_task::defer_fault_sigsegv_exit(thread_id);
             crate::task::scheduler::terminate_thread(thread_id);
         }
 
