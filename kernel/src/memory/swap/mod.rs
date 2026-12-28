@@ -303,7 +303,7 @@ fn bring_all_back(space: &AddressSpace, index: usize, stop: impl Fn() -> bool) -
             return Err(EINTR as u64);
         }
         let Some(page) = SwapIn::next_of(space, &mut from, index)? else { return Ok(()) };
-        page.run(space).map_err(Failed::errno)?;
+        page.run(space, &mut 0).map_err(Failed::errno)?;
     }
 }
 

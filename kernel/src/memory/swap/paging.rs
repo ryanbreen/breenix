@@ -437,9 +437,10 @@ impl SwapIn {
     }
 
     /// Bring the page back into `space`, unless it has changed there meanwhile.
-    /// The caller holds no VM lock and may sleep.
-    pub fn run(&self, space: &AddressSpace) -> Result<(), Failed> {
-        match self.fetch() {
+    /// The caller holds no VM lock and may sleep. `waits` counts the caller's
+    /// waits for memory, and this adds its own (`FAULT_MEMORY_WAITS`).
+    pub fn run(&self, space: &AddressSpace, waits: &mut u32) -> Result<(), Failed> {
+        match self.fetch(waits) {
             Ok(page) => self.map(space, page),
             // The failure is this call's alone if the page is back.
             Err(Failed::NoMemory | Failed::Io) if !self.still_out(space) => Ok(()),
@@ -459,21 +460,22 @@ impl SwapIn {
     /// memory. While swapoff(2) empties the area, the first process to have a
     /// page back leaves it in the slot for the others. Each with a copy of its
     /// own could need many times the memory that the area has.
-    fn fetch(&self) -> Result<Page4K, Failed> {
+    fn fetch(&self, waits: &mut u32) -> Result<Page4K, Failed> {
         if let Some(lent) = self.lent() {
             return Ok(Page4K::Lent(lent));
         }
-        let mut waits = 0;
         let frame = loop {
             match anon_map::user_frame() {
                 Some(frame) => break NewFrame(frame),
-                None => wait_for_memory(&mut waits)?,
+                None => wait_for_memory(waits)?,
             }
         };
         let mut until = None;
         while let Err(error) = self.read(&frame) {
             let now = super::now();
             if error != Failed::NoMemory || now >= *until.get_or_insert(now + READ_PATIENCE_NS) {
+                // This patience was the fault's last.
+                *waits = FAULT_MEMORY_WAITS;
                 return Err(error);
             }
             // `swapd` may help, but the device's own writes can be what it waits
@@ -594,7 +596,7 @@ pub(crate) fn bring_back(address: u64) -> Result<bool, Failed> {
         )
     };
     match found {
-        Some(page) => page?.run(&space).map(|()| true),
+        Some(page) => page?.run(&space, &mut 0).map(|()| true),
         None => Ok(false),
     }
 }

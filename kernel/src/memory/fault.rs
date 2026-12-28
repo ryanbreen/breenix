@@ -129,6 +129,9 @@ pub(crate) fn cow_unresolved(table: &super::process_memory::ProcessPageTable, ad
 /// A page in swap is brought back the same way (`swap::SwapIn`). With no swap
 /// on, that costs the fault one test.
 ///
+/// Either can find no memory, and then waits for reclaim as a lookup does,
+/// and the fault looks again (`AddressSpaceCore::resolve_fault_then`).
+///
 /// `absent` says the fault was taken on an absent entry (x86's P bit clear,
 /// an ARM64 translation fault), so a page another fault has mapped since is
 /// the access's to run again (`anon_map::handle_fault`).
@@ -143,29 +146,30 @@ pub(crate) fn mapping_fault(
     super::anon_map::stage::mark(super::anon_map::stage::ENTRY);
     crate::tracing::providers::counters::MAPPING_FAULT_TOTAL.increment();
     let may_fill = regime.mode == FaultMode::Sleepable;
-    let mut fill = None;
-    let mut swapped = None;
-    let resolution = resolve(regime, space, from_user, |mapping| {
+    let lookup = |mapping: &super::address_space::Mapping, left: &mut Option<Left>| -> Lookup<NoTarget> {
         super::anon_map::stage::mark(super::anon_map::stage::LOCK);
-        // A restarted lookup decides afresh.
-        fill = None;
-        swapped = None;
         if super::anon_map::reserved_page_absent(space, mapping.vmas.find(address), address) {
             return Lookup::WaitMapping;
         }
         super::anon_map::stage::mark(super::anon_map::stage::LOOKUP);
         let mut limit = u64::MAX;
         if super::swap::on() {
+            let mut swapped = None;
             let slot = if may_fill { Some(&mut swapped) } else { None };
             match super::swap::look(space, mapping, address, access, slot) {
                 super::swap::Found::NotSwapped(next) => limit = next,
-                super::swap::Found::Fault(outcome) => return lookup_of(outcome),
+                super::swap::Found::Fault(outcome) => {
+                    *left = swapped.map(Left::Swapped);
+                    return lookup_of(outcome);
+                }
             }
         }
         lookup_of(match super::anon_map::handle_fault(space, mapping, address, access, absent, limit) {
             FaultOutcome::NotFile => {
+                let mut fill = None;
                 let slot = if may_fill { Some(&mut fill) } else { None };
                 let outcome = super::file_map::handle_fault(space, mapping, address, access, slot);
+                *left = fill.map(Left::Fill);
                 #[cfg(all(target_arch = "aarch64", feature = "profile"))]
                 if outcome == FaultOutcome::Resolved {
                     crate::profile::fault_kind(crate::profile::FAULT_FILE_CACHE);
@@ -180,39 +184,42 @@ pub(crate) fn mapping_fault(
                 outcome
             }
         })
-    });
+    };
     // A kernel copy's syscall has a section, and sees the kill at its end.
     let killed = || from_user && crate::task::park::kill_pending();
-    if let Some(page) = swapped.filter(|_| resolution == Resolution::Resolved) {
-        // No VM lock is held here either.
-        let result = regime.steps.held_step(KillCustody::ensure, killed, || match page.run(space) {
-            Ok(()) => Resolution::Resolved,
-            Err(super::swap::Failed::Killed) => Resolution::Killed,
-            Err(super::swap::Failed::NoMemory) => Resolution::OutOfMemory,
-            Err(super::swap::Failed::Io) => Resolution::Signal(crate::signal::constants::SIGBUS),
-        });
-        if result == Resolution::Resolved {
-            crate::task::usage::fault(true);
-        }
-        return result;
-    }
-    let filled = fill.is_some();
-    let result = match fill {
-        // No VM lock is held here (section 15 of the design).
-        Some(fill) if resolution == Resolution::Resolved => {
-            regime.steps.held_step(KillCustody::ensure, killed, || match fill.run() {
+    let mut brought = false;
+    // No VM lock is held here (section 15 of the design).
+    let bring = |left: Left, waits: &mut u32| {
+        let end = regime.steps.held_step(KillCustody::ensure, killed, || match left {
+            Left::Swapped(page) => match page.run(space, waits) {
+                Ok(()) => Resolution::Resolved,
+                Err(super::swap::Failed::Killed) => Resolution::Killed,
+                Err(super::swap::Failed::NoMemory) => Resolution::OutOfMemory,
+                Err(super::swap::Failed::Io) => Resolution::Signal(crate::signal::constants::SIGBUS),
+            },
+            Left::Fill(fill) => match fill.run() {
                 FaultOutcome::Resolved => Resolution::Resolved,
                 FaultOutcome::Signal(signal) => Resolution::Signal(signal),
                 FaultOutcome::OutOfMemory => Resolution::OutOfMemory,
                 FaultOutcome::NotFile => Resolution::Unhandled,
-            })
-        }
-        _ => resolution,
+            },
+        });
+        brought = end == Resolution::Resolved;
+        end
     };
+    let result = space.resolve_fault_then(&KernelFaultEnv, &regime.steps, from_user, regime.mode, lookup, bring);
     if result == Resolution::Resolved {
-        crate::task::usage::fault(filled);
+        crate::task::usage::fault(brought);
     }
     result
+}
+
+/// What a lookup leaves for the time after the mapping lock.
+enum Left {
+    /// The page is in swap.
+    Swapped(super::swap::SwapIn),
+    /// The file's page is not in memory.
+    Fill(super::file_map::FaultFill),
 }
 
 /// What a fault that would have had to wait and may not does: a user access

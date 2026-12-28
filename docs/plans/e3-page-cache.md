@@ -3116,6 +3116,12 @@ boundary) are not recorded here: the builder stops and asks the coordinator.
   the fault would fill it and lose it again without end. And one fault at a time takes a frame for a Hole of a
   file, while the others try again: a second one could find no frame because the first had the last one, for
   the page that both want.
+- **E3-12, a read that finds no frame (9.2).** The read of an absent page, and of a page in swap, runs after the
+  lookup, and its lack of a frame ended the fault, though a lookup without one waits for a pass of `swapd`. The
+  tables now come first and can take the last frame, so with swap on such a fault could end a program that had
+  pages to swap out. It now waits as the lookup does, within the one bound of `FAULT_MEMORY_WAITS` for both,
+  and starts again (`AddressSpaceCore::resolve_fault_then`). Without swap nothing is freed on demand after
+  reclaim, and the fault is out of memory at once.
 
 ## 23. Rustc launch regression (DEV-99(2), November 29)
 
