@@ -2,7 +2,6 @@
 from pathlib import Path
 import os
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -14,8 +13,6 @@ def run_rust(test, code):
         path = Path(directory)
         (path / 'check.rs').write_text(code)
         command = ['rustc', '--edition=2021', '--test', '-Dwarnings', str(path / 'check.rs'), '-o', str(path / 'check')]
-        if sys.platform == 'darwin':
-            command = ['taskpolicy', '-b', *command]
         result = subprocess.run(command, capture_output=True, text=True)
         test.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         result = subprocess.run([str(path / 'check')], capture_output=True, text=True)

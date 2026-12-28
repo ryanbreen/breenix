@@ -72,7 +72,7 @@ fn main() {
 }
 ''')
             binary = work / 'marker'
-            subprocess.run(['taskpolicy', '-b', 'rustc', '--edition=2021', '-Dwarnings', str(source),
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings', str(source),
                             '-o', str(binary)], check=True)
             subprocess.run([str(binary), str(work)], check=True)
 

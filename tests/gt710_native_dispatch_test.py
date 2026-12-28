@@ -58,11 +58,10 @@ fn main(){
  assert_eq!(context_id(7),Some(1007));assert_eq!(resource_id(19),Some(2019));
 }
 '''.replace("// FUNCTIONS", functions)
-        priority = ["taskpolicy", "-b"] if sys.platform == "darwin" else []
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
             (path / "dispatch.rs").write_text(fixture)
-            subprocess.run(priority + ["rustc", "--edition=2021", "-Dwarnings", str(path / "dispatch.rs"), "-o", str(path / "dispatch")], check=True)
+            subprocess.run(["rustc", "--edition=2021", "-Dwarnings", str(path / "dispatch.rs"), "-o", str(path / "dispatch")], check=True)
             subprocess.run([str(path / "dispatch")], check=True)
 
 if __name__ == "__main__": unittest.main()

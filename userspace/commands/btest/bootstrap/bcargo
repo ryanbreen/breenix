@@ -24,7 +24,7 @@ if [ "$1" = --verify ]; then
     [ "$#" -le 2 ] || fail 'usage: bcargo --verify [id]'
     # Pin the canonical, sorted stage output before using its file names.
     # The object pin is hello_o_sha256 in rust-host/e6/x86_64.json.
-    manifest_sha=7839ed74c415f564e8c1028594e59610d0917f2215acc62e57e49bda76f7ddee
+    manifest_sha=63e17cf7dae5cb92e37b13e927b60406ecd95f6794b7ef08a2938db8b8e94ad7
     hello_sha=c290d1b91d93324f2fb0528fd512c07ae06420ddc8a20c6005d1680221e8c3f9
     check() {
         actual=$(/bin/sha256sum "$1") || fail "cannot hash $1"

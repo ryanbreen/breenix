@@ -50,6 +50,5 @@ with tempfile.TemporaryDirectory(prefix="ui-tree-page-") as directory:
     path.write_text(harness)
     binary = Path(directory) / "check"
     command = ["rustc", "--edition=2021", "--test", "-Dwarnings", str(path), "-o", str(binary)]
-    if sys.platform == "darwin": command = ["taskpolicy", "-b", *command]
     subprocess.run(command, check=True, env=__import__('os').environ.copy())
     subprocess.run([str(binary)], check=True)

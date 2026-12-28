@@ -1,7 +1,6 @@
 """Exercise the production C3 readback closure after the lock-test window."""
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -31,10 +30,9 @@ fn main() {
     assert!(request(b"c3-low 540000 extra").is_err());
 }
 """.replace('PARSER',parser)
-        priority = ['taskpolicy','-b'] if sys.platform=='darwin' else []
         with tempfile.TemporaryDirectory() as directory:
             p=Path(directory);(p/'route.rs').write_text(source)
-            subprocess.run(priority+['rustc','--edition=2021','-Dwarnings',str(p/'route.rs'),'-o',str(p/'route')],check=True)
+            subprocess.run(['rustc','--edition=2021','-Dwarnings',str(p/'route.rs'),'-o',str(p/'route')],check=True)
             subprocess.run([str(p/'route')],check=True)
 
     def test_post_sync_status_and_frequency_guards(self):
@@ -65,11 +63,10 @@ fn main() {
     assert_eq!(validate(818100,810000,1,0x10015),Ok(()));
 }
 '''.replace('VALIDATION', validation)
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
             (path / 'check.rs').write_text(source)
-            subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings', str(path / 'check.rs'), '-o', str(path / 'check')], check=True)
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings', str(path / 'check.rs'), '-o', str(path / 'check')], check=True)
             subprocess.run([str(path / 'check')], check=True)
 
 

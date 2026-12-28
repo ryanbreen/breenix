@@ -57,8 +57,6 @@ PORT = 2222
 MEMORY_MIB = 4096
 SYSTEM_BYTES = 16 << 30
 HOME_BYTES = 64 << 30
-# For compiles alone: somebody works in the VM's window, so QEMU stays at the nice 0 that its launcher gives it.
-NICE = 15
 READY_SECONDS = 300
 TOOLCHAINS = '/opt/breenix/rust'
 # init copies the machine's own host key from here into /etc/ssh (ssh/machine_state.rs).
@@ -349,7 +347,6 @@ def kernel(vm):
     kernel.previous keeps the last kernel that start reached over SSH. A swap after one that did not
     boot leaves it alone. The first swap of a VM with no such record keeps the kernel it replaces."""
     vm.require_built()
-    os.setpriority(os.PRIO_PROCESS, 0, NICE)
     subprocess.run(['cargo', 'build', '--release', '--target', 'aarch64-breenix-kernel.json',
                     '-Z', 'build-std=core,alloc', '-Z', 'build-std-features=compiler-builtins-mem',
                     '-p', 'kernel', '--bin', 'kernel-aarch64'], check=True, cwd=ROOT, env=build_environment())
@@ -369,7 +366,6 @@ def assemble(vm, version, commit=None, path=None, wonderland=None, guskit=None):
     site = vm_site.load_site(path)
     # Read before the long build, so a bad share file fails at once.
     share = devvm_share.load(site)
-    os.setpriority(os.PRIO_PROCESS, 0, NICE)
     environment = build_environment()
     # Homebrew keeps e2fsprogs off PATH, and the image builders look it up there.
     e2fsprogs, = toolchain.require_e2fsprogs('debugfs')

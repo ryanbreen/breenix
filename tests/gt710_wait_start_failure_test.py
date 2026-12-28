@@ -1,7 +1,6 @@
 """A failed CE child must be reaped and reported while the console continues."""
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -56,8 +55,7 @@ fn main(){
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
             (path / 'probe.rs').write_text(harness)
-            priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
-            subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings', str(path / 'probe.rs'),
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings', str(path / 'probe.rs'),
                                       '-o', str(path / 'probe')], check=True, cwd=ROOT)
             result = subprocess.run([str(path / 'probe')], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)

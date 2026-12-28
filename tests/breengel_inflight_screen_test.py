@@ -77,7 +77,7 @@ class InflightScreen(unittest.TestCase):
                 f'gpu-abi = {{path="{ROOT / "libs/gpu-abi"}", features=["alloc"]}}\n'
                 f'breengel-abi = {{path="{ROOT / "libs/breengel-abi"}"}}\n'
                 '[[bin]]\nname="check"\npath="main.rs"\n')
-            command = (['taskpolicy', '-b'] if sys.platform == 'darwin' else []) + [
+            command = [
                 'cargo', '-Z', 'bindeps', 'run', '--release', '--manifest-path', str(path / 'Cargo.toml'), '--', str(path)]
             env = dict(os.environ, CARGO_BUILD_JOBS='4', RUSTFLAGS='-Dwarnings')
             run = subprocess.run(command, cwd=path, env=env, capture_output=True, text=True, timeout=120)

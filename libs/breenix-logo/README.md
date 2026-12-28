@@ -35,7 +35,7 @@ lit when booting ends. The drawing crate owns neither a clock nor a render threa
 Host tests are isolated from the kernel workspace:
 
 ```sh
-CARGO_BUILD_JOBS=4 taskpolicy -b cargo test --release --manifest-path libs/breenix-logo/Cargo.toml
+CARGO_BUILD_JOBS=4 cargo test --release --manifest-path libs/breenix-logo/Cargo.toml
 ```
 
 Generate the review images with `tools/logo-render` as described in its README.

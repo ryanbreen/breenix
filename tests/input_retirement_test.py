@@ -2,7 +2,6 @@
 import os
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -101,7 +100,6 @@ fn main() {
             path.write_text(program)
             binary = Path(temp) / 'check'
             compile_result = subprocess.run(
-                (['taskpolicy', '-b'] if sys.platform == 'darwin' else []) +
                 ['rustc', '--edition=2021', '-Dwarnings',
                  str(path), '-o', str(binary)], cwd=ROOT,
                 text=True, capture_output=True, timeout=60,

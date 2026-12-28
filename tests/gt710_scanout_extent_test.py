@@ -39,9 +39,8 @@ mod ce{pub mod readback{CODE}}
  assert_eq!(ce::readback::scanout(3,2560,800,false),None,"unsupported viewport reached the adapter");
 }
 '''.replace('@ROOT@',str(ROOT)).replace('VALIDATE',validate).replace('CODE',code.replace('fn scanout(', 'pub(crate) fn scanout(').replace('super::super::present','crate::present').replace('super::process','crate::process').replace('super::with_resources','crate::with_resources'))
-        priority=['taskpolicy','-b'] if sys.platform=='darwin' else []
         with tempfile.TemporaryDirectory() as tmp:
             p=Path(tmp);(p/'extent.rs').write_text(fixture)
-            subprocess.run(priority+['rustc','--edition=2021','--test','-Dwarnings',str(p/'extent.rs'),'-o',str(p/'extent')],check=True)
+            subprocess.run(['rustc','--edition=2021','--test','-Dwarnings',str(p/'extent.rs'),'-o',str(p/'extent')],check=True)
             subprocess.run([str(p/'extent'),'--nocapture'],check=True)
 if __name__=='__main__':unittest.main()

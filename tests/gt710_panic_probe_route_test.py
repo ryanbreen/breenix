@@ -44,13 +44,12 @@ fn main() {
     assert_eq!(measuring(), cfg!(feature="testing"));
 }
 '''.replace('CODE', functions)
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory() as directory:
             p = Path(directory)
             (p / 'route.rs').write_text(fixture)
             for features in [[], ['capture_panic_oracle'], ['testing']]:
                 cfg = [argument for f in features for argument in ['--cfg', f'feature="{f}"']]
-                subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings', *cfg,
+                subprocess.run(['rustc', '--edition=2021', '-Dwarnings', *cfg,
                     str(p / 'route.rs'), '-o', str(p / 'route')], check=True)
                 subprocess.run([str(p / 'route')], check=True)
 

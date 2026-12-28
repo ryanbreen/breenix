@@ -2,7 +2,6 @@
 from pathlib import Path
 import os
 import subprocess
-import sys
 import tempfile
 
 root = Path(__file__).resolve().parents[1]
@@ -49,6 +48,5 @@ pub mod graphics {{
 #[path="{root}/kernel/src/graphics/boot_ribbon.rs"] pub mod boot_ribbon;
 }}
 ''' + probe)
-    subprocess.run((['taskpolicy', '-b'] if sys.platform == 'darwin' else []) +
-                   ['cargo', 'test', '--manifest-path', str(path / 'Cargo.toml'), '--lib'],
+    subprocess.run(['cargo', 'test', '--manifest-path', str(path / 'Cargo.toml'), '--lib'],
                    check=True, env=dict(os.environ, CARGO_BUILD_JOBS='4', RUSTFLAGS='-Dwarnings', OUT_DIR=tmp))

@@ -29,8 +29,8 @@
 # Run it with ANGLE_DEFAULT_PLATFORM=metal (UTM's default backend); without it ANGLE picks
 # its OpenGL backend. Downloads are cached beside the bundle; the build tree is
 # /tmp/breenix-qemu-gl-build, emptied at the start of each build, and a lock on
-# /tmp/breenix-qemu-gl-build.lock makes a second build wait for the first. Builds run at
-# background priority with at most BREENIX_QEMU_GL_JOBS (default 4) jobs.
+# /tmp/breenix-qemu-gl-build.lock makes a second build wait for the first. Builds run
+# with at most BREENIX_QEMU_GL_JOBS (default 4) jobs.
 #
 # Host prerequisites: Xcode (with the macOS SDK), git, curl, meson, ninja, pkg-config and
 # Homebrew's glib, pixman, libslirp, openssl@3, jpeg-turbo, opus and libpng.
@@ -86,12 +86,11 @@ if [ "$REBUILD" -eq 0 ] && [ -x "$BIN" ] && codesign --verify --strict "$DEST" 2
     echo "build-qemu-gl: $PIN is installed: $BIN"
     exit 0
 fi
-# Builds never compete with boots or the operator: rerun at background priority, holding
-# the build lock, since every build empties the same build tree. A build that waited reruns
+# Rerun holding the build lock, since every build empties the same build tree. A build that waited reruns
 # the check above and stops if the other build installed this pin.
 if [ -z "${BREENIX_QEMU_GL_LOCKED:-}" ]; then
     export BREENIX_QEMU_GL_LOCKED=1
-    exec "$(dirname "$0")/build-background.sh" lockf -k /tmp/breenix-qemu-gl-build.lock "$0" "$@"
+    exec lockf -k /tmp/breenix-qemu-gl-build.lock "$0" "$@"
 fi
 
 JOBS="${BREENIX_QEMU_GL_JOBS:-4}"

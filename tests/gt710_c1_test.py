@@ -167,7 +167,7 @@ use std::collections::BTreeMap;
 '''.replace('CLOCK',str(ROOT/'kernel/src/gpu/gk208/clock.rs')).replace('SENSOR',str(ROOT/'kernel/src/gpu/gk208/sensor.rs'))
         with tempfile.TemporaryDirectory() as t:
             p=Path(t); (p/'c.rs').write_text(source)
-            subprocess.run((['taskpolicy','-b'] if sys.platform=='darwin' else [])+['rustc','--edition=2021','--test','-Dwarnings',str(p/'c.rs'),'-o',str(p/'c')],check=True)
+            subprocess.run(['rustc','--edition=2021','--test','-Dwarnings',str(p/'c.rs'),'-o',str(p/'c')],check=True)
             subprocess.run([str(p/'c')],check=True)
 
     def test_benchmark_work_and_completeness(self):
@@ -296,7 +296,7 @@ fn main() {BLOCK}
 '''.replace('BLOCK',block)
         with tempfile.TemporaryDirectory() as t:
             p=Path(t);(p/'order.rs').write_text(harness)
-            subprocess.run((['taskpolicy','-b'] if sys.platform=='darwin' else [])+['rustc','--edition=2021','-Dwarnings',str(p/'order.rs'),'-o',str(p/'order')],check=True)
+            subprocess.run(['rustc','--edition=2021','-Dwarnings',str(p/'order.rs'),'-o',str(p/'order')],check=True)
             subprocess.run([str(p/'order')],check=True)
 
     def test_boot_route_has_no_suite(self):

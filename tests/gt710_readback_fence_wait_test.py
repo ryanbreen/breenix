@@ -7,7 +7,6 @@ receipt clock. Sleeping dispatches kgpu only on the next delivered tick.
 from pathlib import Path
 import re
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -207,12 +206,11 @@ fn main(){
             fixture = fixture.replace('static SLEEPS:Cell<u32>', 'static SLEPT:Cell<u64>=const{Cell::new(0)};\n static SLEEPS:Cell<u32>')
             fixture = fixture.replace('CLOCK.with(|c|c.set((c.get()/5_000_000+1)*5_000_000));Ok(())',
                 'CLOCK.with(|c|{let next=(c.get()/5_000_000+1)*5_000_000; SLEPT.with(|s|s.set(s.get()+next-c.get()));c.set(next)});Ok(())')
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory(prefix='gt710-receipt-wait-') as directory:
             folder = Path(directory)
             source, binary = folder / 'wait.rs', folder / 'wait'
             source.write_text(fixture)
-            subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings', str(source), '-o', str(binary)], check=True)
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings', str(source), '-o', str(binary)], check=True)
             subprocess.run([str(binary)], check=True)
 
 

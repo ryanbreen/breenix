@@ -169,12 +169,11 @@ impl Transition{ACQUIRE MUTATION}
             self.assertIn('Transition::acquire(None)?', item(source, marker))
 
     def run_rust(self, harness):
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         # Extracted pre-G26 paths deliberately do not use the pending/backend fields.
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp)
             (p / 'fifo.rs').write_text(harness)
-            subprocess.run(priority + ['rustc', '--edition=2021', '--test', '-Adead_code', '-Dwarnings', str(p / 'fifo.rs'), '-o', str(p / 'fifo')], check=True)
+            subprocess.run(['rustc', '--edition=2021', '--test', '-Adead_code', '-Dwarnings', str(p / 'fifo.rs'), '-o', str(p / 'fifo')], check=True)
             subprocess.run([str(p / 'fifo'), '--nocapture'], check=True)
 
 if __name__ == '__main__':

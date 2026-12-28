@@ -63,11 +63,10 @@ fn setup(put:u32,write_done:bool)->(Evo,Registers){
     assert!(r.writes.contains(&(0x2000+2032,vec![0x20000000])));assert_eq!(e.put,24);
 }
 '''.replace('CODE', code)
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory() as directory:
             p = Path(directory)
             (p / 'notifier.rs').write_text(fixture)
-            subprocess.run(priority + ['rustc', '--edition=2021', '--test', '-Dwarnings', str(p / 'notifier.rs'), '-o', str(p / 'notifier')], check=True)
+            subprocess.run(['rustc', '--edition=2021', '--test', '-Dwarnings', str(p / 'notifier.rs'), '-o', str(p / 'notifier')], check=True)
             subprocess.run([str(p / 'notifier'), '--nocapture'], check=True)
 
 

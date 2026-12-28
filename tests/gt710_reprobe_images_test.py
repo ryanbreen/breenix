@@ -1,7 +1,6 @@
 """Retain reprobe failure bytes rather than referring to different startup bytes."""
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 import hashlib
@@ -39,11 +38,10 @@ IMAGES
     Ok(())
 }
 '''.replace('@ROOT@', str(ROOT)).replace('IMAGES', images)
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp)
             (p / 'images.rs').write_text(fixture)
-            subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings', str(p / 'images.rs'),
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings', str(p / 'images.rs'),
                                       '-o', str(p / 'images')], check=True)
             output = subprocess.check_output([str(p / 'images')], text=True)
         rows = [json.loads(line) for line in output.splitlines()]

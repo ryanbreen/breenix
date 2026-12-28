@@ -12,11 +12,10 @@ from gt710_gr_live_unwind_test import item
 
 class LatchedObservation(unittest.TestCase):
     def run_rust(self, source):
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory(prefix='gt710-latched-observation-') as directory:
             p = Path(directory)
             (p / 'check.rs').write_text(source)
-            subprocess.run(priority + ['rustc', '--edition=2021', '--test', '-Dwarnings',
+            subprocess.run(['rustc', '--edition=2021', '--test', '-Dwarnings',
                            str(p / 'check.rs'), '-o', str(p / 'check')], check=True)
             subprocess.run([str(p / 'check'), '--nocapture'], check=True)
 

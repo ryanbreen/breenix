@@ -58,6 +58,7 @@ impl Machine {
 }
 
 const USAGE: &str = "usage: bld -o OUTPUT [-nostdlib] [-r | [-T SCRIPT] [--gc-sections] [--eh-frame-hdr]] [-Map FILE]\n\
+       \x20      [-s | --strip-all | -S | --strip-debug]\n\
        \x20      [-L DIRECTORY] [-Bstatic | -Bdynamic] [-l NAME | -l:FILE]\n\
        \x20      [--whole-archive | --no-whole-archive | --start-group |\n\
        \x20       --end-group | OBJECT | ARCHIVE] ...";
@@ -86,6 +87,7 @@ struct Options {
     relocatable: bool,
     allow_multiple_definition: bool,
     executable_symbols: bool,
+    strip_all: bool,
 }
 
 impl Options {
@@ -157,8 +159,12 @@ impl Options {
                 b"-z" if operand()? == "noexecstack" => continue,
                 // GNU ld §2.1 applies this optimization to shared output.
                 b"-O1" => continue,
-                b"--strip-debug" => {
+                b"-S" | b"--strip-debug" => {
                     options.executable_symbols = true;
+                    continue;
+                }
+                b"-s" | b"--strip-all" => {
+                    options.strip_all = true;
                     continue;
                 }
                 b"--eh-frame-hdr" => {
@@ -227,6 +233,9 @@ impl Options {
         }
         if options.relocatable && (options.script.is_some() || options.gc) {
             return Err("bld: -r cannot be combined with -T or --gc-sections".into());
+        }
+        if options.relocatable && options.strip_all {
+            return Err("bld: -r cannot be combined with --strip-all: relocations name symbols".into());
         }
         if options.relocatable && options.eh_frame_hdr {
             return Err("bld: -r cannot be combined with --eh-frame-hdr".into());
@@ -314,7 +323,7 @@ fn link(options: Options, source: &mut dyn ReadSource) -> Result<()> {
             index.write(&link, &mut image)?;
         }
         image.write_headers(&link, entry);
-        if options.executable_symbols {
+        if options.executable_symbols && !options.strip_all {
             link.write_executable_symbols(&mut image.bytes)?;
         }
         (image.bytes, 0o777, "executable")

@@ -88,12 +88,11 @@ class FlipEndModeTest(unittest.TestCase):
         code=(HARNESS.replace('BODY',body)
             .replace('SRC_W',src[1]).replace('SRC_H',src[2])
             .replace('END_W',end[1]).replace('END_H',end[2]))
-        priority=['taskpolicy','-b'] if sys.platform=='darwin' else []
         with tempfile.TemporaryDirectory() as tmp:
             p=Path(tmp);(p/'check.rs').write_text(code)
-            subprocess.run(priority+['rustc','--edition=2021','--crate-type=rlib','--crate-name=gpu_abi',
+            subprocess.run(['rustc','--edition=2021','--crate-type=rlib','--crate-name=gpu_abi',
                 '-Awarnings',str(ROOT/'libs/gpu-abi/src/lib.rs'),'--out-dir',str(p)],check=True)
-            subprocess.run(priority+['rustc','--edition=2021','-Dwarnings','-L',str(p),
+            subprocess.run(['rustc','--edition=2021','-Dwarnings','-L',str(p),
                 '--extern',f'gpu_abi={p/"libgpu_abi.rlib"}',str(p/'check.rs'),'-o',str(p/'check')],check=True)
             subprocess.run([str(p/'check')],check=True)
 

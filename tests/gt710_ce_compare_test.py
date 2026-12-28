@@ -1,7 +1,6 @@
 """Compare completed DMA pages directly, including awkward page boundaries."""
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 from gt710_gr_live_unwind_test import item
@@ -47,14 +46,13 @@ IMPLEMENTATION
     assert_eq!(observation::compare(&memory,0,&memory.data[..n]),0);
 }
 '''.replace('ROOT', str(ROOT)).replace('IMPLEMENTATION', implementation)
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp)
             (p / 'test.rs').write_text(source)
-            subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings',
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings',
                 '--crate-name', 'gpu_abi', '--crate-type', 'rlib', str(ROOT / 'libs/gpu-abi/src/lib.rs'),
                 '-o', str(p / 'libgpu_abi.rlib')], check=True)
-            subprocess.run(priority + ['rustc', '--edition=2021', '--test', '-Dwarnings',
+            subprocess.run(['rustc', '--edition=2021', '--test', '-Dwarnings',
                 '--extern', f'gpu_abi={p / "libgpu_abi.rlib"}', str(p / 'test.rs'),
                 '-o', str(p / 'test')], check=True)
             subprocess.run([str(p / 'test')], check=True)
@@ -82,11 +80,10 @@ IMPLEMENTATION
     }
 }
 '''
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp)
             (p / 'test.rs').write_text(source)
-            subprocess.run(priority + ['rustc', '--edition=2021', '--test', '-Dwarnings',
+            subprocess.run(['rustc', '--edition=2021', '--test', '-Dwarnings',
                 str(p / 'test.rs'), '-o', str(p / 'test')], check=True)
             subprocess.run([str(p / 'test'), '--exact',
                 'cached_transfer_mapping_identity_and_publication'], check=True)

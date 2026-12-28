@@ -21,5 +21,5 @@ console-font={path="@ROOT@/libs/console-font"}
     for name in ['boxdraw', 'grid', 'status', 'raster', 'ribbon', 'panel']:
         modules += f'#[path="{root}/kernel/src/console/{name}.rs"] pub mod {name};\n'
     (path / 'src/lib.rs').write_text(modules + (root / 'tests/console_restore_test.rs').read_text())
-    subprocess.run(['taskpolicy', '-b', 'cargo', 'test', '--manifest-path', str(path / 'Cargo.toml'), '--lib'],
+    subprocess.run(['cargo', 'test', '--manifest-path', str(path / 'Cargo.toml'), '--lib'],
                    check=True, env=dict(os.environ, CARGO_BUILD_JOBS='4', RUSTFLAGS='-Dwarnings'))

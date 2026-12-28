@@ -150,7 +150,6 @@ fn maximum()->u64{GPU_IRQ_MASKED_MAX_US.per_cpu[0].value.load(Ordering::Relaxed)
 }
 '''
         fixture = fixture.replace('{MUTEX}', '{\n' + '\n'.join(line for line in mutex.splitlines() if not line.startswith('//!')) + '\n}').replace(' CPU}', '\n' + cpu + '\n}')
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
             for arch in ['x86_64', 'aarch64']:
@@ -163,7 +162,7 @@ fn maximum()->u64{GPU_IRQ_MASKED_MAX_US.per_cpu[0].value.load(Ordering::Relaxed)
                     source = fixture.replace('PROVIDER', '\n'.join(line for line in selected.splitlines() if not line.startswith('//!')))
                     source = source.replace('EXPECTED_HOLD', '2_000' if arch == 'x86_64' else '0').replace('EXPECTED_MUTEX', '3_000' if arch == 'x86_64' else '0')
                     (path / 'provider.rs').write_text(source)
-                    subprocess.run(priority + ['rustc', '--edition=2021', '--test', '-Dwarnings',
+                    subprocess.run(['rustc', '--edition=2021', '--test', '-Dwarnings',
                         str(path / 'provider.rs'), '-o', str(path / 'provider')], check=True)
                     subprocess.run([str(path / 'provider')], check=True)
 
@@ -206,11 +205,10 @@ impl Cpu {fn interrupts_enabled()->bool{arch_interrupts_enabled()} CPU}
  assert!(!arch_interrupts_enabled());assert_eq!(MAX.with(Cell::get),502,"nested masks must not invent new intervals");
 }
 '''.replace('MUTEX', '\n'.join(line for line in mutex.splitlines() if not line.startswith('//!'))).replace('CPU', cpu)
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
             (path / 'gauge.rs').write_text(fixture)
-            subprocess.run(priority + ['rustc', '--edition=2021', '--test', '-Dwarnings',
+            subprocess.run(['rustc', '--edition=2021', '--test', '-Dwarnings',
                 str(path / 'gauge.rs'), '-o', str(path / 'gauge')], check=True)
             subprocess.run([str(path / 'gauge')], check=True)
 

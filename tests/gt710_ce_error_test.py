@@ -1,7 +1,6 @@
 """Execute the production completion-error diagnostic with distinct register words."""
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -48,8 +47,7 @@ fn main(){
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
             (path / 'error.rs').write_text(harness)
-            priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
-            subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings', str(path / 'error.rs'),
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings', str(path / 'error.rs'),
                             '-o', str(path / 'error')], check=True, cwd=ROOT)
             subprocess.run([str(path / 'error')], check=True)
 

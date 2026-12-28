@@ -53,11 +53,10 @@ assert_eq!(initialize_native_image(42,backing.clone(),3,4,64),Ok(()));
 VRAM.with(|v|for row in v.borrow().chunks_exact(16){assert_eq!(&row[..12],&[0;12]);assert_eq!(&row[12..],&[0x55;4]);});
 for response in [(0x60000000,106),(0x60010000,107)]{RESPONSE.with(|r|r.set(response));assert_eq!(initialize_native_image(42,backing.clone(),3,4,64),Err(EIO));}}
 '''.replace('HELPER', helper)
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory(prefix='gt710-image-init-') as tmp:
             p = Path(tmp)
             (p / 'init.rs').write_text(code)
-            subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings', str(p / 'init.rs'), '-o', str(p / 'init')], check=True)
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings', str(p / 'init.rs'), '-o', str(p / 'init')], check=True)
             subprocess.run([str(p / 'init')], check=True)
 
 

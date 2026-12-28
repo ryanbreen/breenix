@@ -17,8 +17,7 @@ def compile_run(source, arch='x86_64', success=True):
     with tempfile.TemporaryDirectory(prefix='output-perturb-') as directory:
         path = Path(directory)
         (path / 'check.rs').write_text(source)
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
-        subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings',
+        subprocess.run(['rustc', '--edition=2021', '-Dwarnings',
                                   str(path / 'check.rs'), '-o', str(path / 'check')], check=True)
         result = subprocess.run([str(path / 'check')], capture_output=True, text=True)
         if (result.returncode == 0) != success:

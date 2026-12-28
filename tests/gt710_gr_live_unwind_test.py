@@ -6,7 +6,6 @@ against registers with nonzero saved values; no GPU execution is claimed.
 """
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -115,8 +114,7 @@ class LiveUnwind(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
             (path / 'live.rs').write_text(harness)
-            priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
-            subprocess.run(priority + ['rustc', '--edition=2021', '--test', '-Dwarnings',
+            subprocess.run(['rustc', '--edition=2021', '--test', '-Dwarnings',
                             str(path / 'live.rs'), '-o', str(path / 'live')], check=True, cwd=ROOT)
             subprocess.run([str(path / 'live'), '--nocapture'], check=True)
 

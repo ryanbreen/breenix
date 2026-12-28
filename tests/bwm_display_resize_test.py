@@ -47,7 +47,7 @@ SOURCE
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
             (path / 'test.rs').write_text(harness)
-            for cmd in [['taskpolicy','-b','rustc','--edition=2021','--test',str(path/'test.rs'),'-o',str(path/'test')],[str(path/'test')]]:
+            for cmd in [['rustc','--edition=2021','--test',str(path/'test.rs'),'-o',str(path/'test')],[str(path/'test')]]:
                 result=subprocess.run(cmd,capture_output=True,text=True,cwd=ROOT)
                 self.assertEqual(result.returncode,0,result.stdout+result.stderr)
 

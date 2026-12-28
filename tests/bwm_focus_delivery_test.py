@@ -62,7 +62,7 @@ pub mod breenix_suite {pub mod suite {
             path = Path(directory)
             (path / 'test.rs').write_text(harness)
             for command in [
-                ['taskpolicy', '-b', 'rustc', '--edition=2021', '--test', '-Dwarnings', str(path / 'test.rs'), '-o', str(path / 'test')],
+                ['rustc', '--edition=2021', '--test', '-Dwarnings', str(path / 'test.rs'), '-o', str(path / 'test')],
                 [str(path / 'test')],
             ]:
                 result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True)

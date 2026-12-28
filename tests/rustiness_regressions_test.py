@@ -25,13 +25,11 @@ from pathlib import Path
 import os
 import platform
 import subprocess
-import sys
 import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / "target/rustiness-host"
-TASKPOLICY = ["taskpolicy", "-b"] if sys.platform == "darwin" else []
 
 
 def run_test(fixture, name=None, *, expected=1, miri=False, miriflags="-Zmiri-symbolic-alignment-check"):
@@ -52,12 +50,12 @@ def run_test(fixture, name=None, *, expected=1, miri=False, miriflags="-Zmiri-sy
                 'edition = "2021"\n[lib]\npath = "regression.rs"\n[workspace]\n'
             )
             env = dict(os.environ, MIRIFLAGS=miriflags, RUSTFLAGS="-Dwarnings")
-            run = subprocess.run(TASKPOLICY + ["cargo", "miri", "test", "--lib", *([name] if name else []),
+            run = subprocess.run(["cargo", "miri", "test", "--lib", *([name] if name else []),
                                                "--", *(["--exact"] if name else [])],
                                  cwd=path, env=env, check=True, timeout=55, capture_output=True, text=True)
         else:
             subprocess.run(
-                TASKPOLICY + ["rustc", "--edition=2021", "--test", "-Dwarnings",
+                ["rustc", "--edition=2021", "--test", "-Dwarnings",
                               "regression.rs", "-o", "regression"],
                 cwd=path, check=True, timeout=25,
             )

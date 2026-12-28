@@ -2,7 +2,6 @@
 from pathlib import Path
 import os
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -54,10 +53,9 @@ fn normal_and_suppressed_keyboard_and_pointer_receipts() {
         with tempfile.TemporaryDirectory(prefix="input-replay-receipt-") as temp:
             path, binary = Path(temp) / "check.rs", Path(temp) / "check"
             path.write_text(program)
-            prefix = ["taskpolicy", "-b"] if sys.platform == "darwin" else []
             env = dict(os.environ, CARGO_BUILD_JOBS="4")
             result = subprocess.run(
-                prefix + ["rustc", "--edition=2021", "--test", "-O", "-Dwarnings",
+                ["rustc", "--edition=2021", "--test", "-O", "-Dwarnings",
                           str(path), "-o", str(binary)],
                 env=env, text=True, capture_output=True, timeout=60,
             )

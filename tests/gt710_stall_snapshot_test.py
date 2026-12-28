@@ -37,11 +37,10 @@ fn main(){
  assert_eq!(take_refusal(),Some(([5,6,7,8],[20;7],[40,41,42,43])));
 }
 '''.replace('// CAPTURE', capture)
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
             (path / 'capture.rs').write_text(harness)
-            subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings', str(path / 'capture.rs'), '-o', str(path / 'capture')], check=True)
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings', str(path / 'capture.rs'), '-o', str(path / 'capture')], check=True)
             subprocess.run([str(path / 'capture')], check=True)
 
     def test_two_engine_faults_and_forced_reset_capture_once_outside_core(self):
@@ -132,11 +131,10 @@ fn main() {
     assert_eq!(s.resets,3);
 }
 '''.replace('// METHODS', methods).replace('// SUCCESS', success)
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
             (path / 'faults.rs').write_text(harness)
-            subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings',
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings',
                            str(path / 'faults.rs'), '-o', str(path / 'faults')], check=True)
             subprocess.run([str(path / 'faults')], check=True)
 
@@ -196,11 +194,10 @@ fn main() {{
     assert!(stall::capture(&raw,32,|_| panic!("invalid PBDMA must refuse before MMIO")).is_err());
 }}
 '''
-        prefix = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
             (path / 'snapshot.rs').write_text(source)
-            subprocess.run(prefix + ['rustc', '--edition=2021', '-Dwarnings',
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings',
                            str(path / 'snapshot.rs'), '-o', str(path / 'snapshot')], check=True)
             subprocess.run([str(path / 'snapshot')], check=True)
 

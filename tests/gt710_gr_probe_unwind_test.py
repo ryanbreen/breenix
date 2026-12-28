@@ -5,7 +5,6 @@ The context-generation tail is replaced by an error after successful startup.
 """
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -39,8 +38,7 @@ class ProbeUnwind(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
             (path / 'probe.rs').write_text(harness)
-            priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
-            subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings', '--test',
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings', '--test',
                             str(path / 'probe.rs'), '-o', str(path / 'probe')], check=True, cwd=ROOT)
             subprocess.run([str(path / 'probe'), 'unwind', '--nocapture'], check=True)
 

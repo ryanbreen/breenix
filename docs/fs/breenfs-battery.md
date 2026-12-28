@@ -55,7 +55,7 @@ python3 scripts/breenfs-battery.py --profile quick|full [--torture-seeds N] [--s
 - `--out DIR` is the batteries root, by default
   `~/Library/Application Support/Vigil/breenix/batteries/`.
 
-The runner starts its commands under `nice -n 15` and `taskpolicy -b` with
+The runner starts its commands with
 `CARGO_BUILD_JOBS=4`; cargo targets stay in each crate's own target directory. One
 battery runs at a time: the runner holds `<root>/.lock` and exits 75 when another run
 holds it. SIGTERM (or Ctrl-C) stops it: each stage's process group gets SIGTERM, then

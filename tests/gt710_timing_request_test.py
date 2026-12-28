@@ -36,12 +36,11 @@ fn main(){
  let costs=cost::Recorder::new();costs.snapshot();costs.record(cost::Slot::Submit,10,17);let snapshot=costs.snapshot();assert_eq!(&snapshot[..2],&[1,7]);
 }
 '''.replace('ENABLE', enable).replace('COST', str(ROOT / 'kernel/src/gpu/gk208/cost.rs'))
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory(prefix='gt710-timing-request-') as directory:
             p = Path(directory)
             (p / 'check.rs').write_text(source)
-            subprocess.run(priority + ['rustc', '--edition=2021', '--crate-name', 'gpu_abi', '--crate-type', 'rlib', '--cfg', 'feature="alloc"', '-Dwarnings', str(ROOT / 'libs/gpu-abi/src/lib.rs'), '-o', str(p / 'libgpu_abi.rlib')], check=True)
-            subprocess.run(priority + ['rustc', '--edition=2021', '--extern', f'gpu_abi={p / "libgpu_abi.rlib"}', '-Dwarnings', str(p / 'check.rs'), '-o', str(p / 'check')], check=True)
+            subprocess.run(['rustc', '--edition=2021', '--crate-name', 'gpu_abi', '--crate-type', 'rlib', '--cfg', 'feature="alloc"', '-Dwarnings', str(ROOT / 'libs/gpu-abi/src/lib.rs'), '-o', str(p / 'libgpu_abi.rlib')], check=True)
+            subprocess.run(['rustc', '--edition=2021', '--extern', f'gpu_abi={p / "libgpu_abi.rlib"}', '-Dwarnings', str(p / 'check.rs'), '-o', str(p / 'check')], check=True)
             subprocess.run([str(p / 'check')], check=True)
 
 

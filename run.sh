@@ -318,15 +318,6 @@ PYDISK
     fi
 fi
 
-# Opt in for constrained build hosts; VM execution retains normal priority.
-run_build() {
-    if [ "${BREENIX_BUILD_BACKGROUND:-0}" = 1 ] && [ "$(uname)" = Darwin ]; then
-        "$BREENIX_ROOT/scripts/build-background.sh" "$@"
-    else
-        "$@"
-    fi
-}
-
 [[ "$GATE_TIMEOUT" =~ ^[1-9][0-9]*$ ]] || { echo "--gate-timeout needs positive seconds"; exit 2; }
 if [ "$VMWARE" = true ] && [ "$PARALLELS_TEST" = true ]; then
     echo "--test screenshots are supported only on Parallels"
@@ -523,7 +514,7 @@ stage_boot_ext2_disk() {
         [[ "$SUITE" != *,* ]] || sequence=$SUITE
         if [[ ",$SUITE," == *,rust-host,* ]]; then
             if [ "$NO_BUILD" = false ]; then
-                run_build "$BREENIX_ROOT/userspace/programs/build.sh" --arch aarch64 --rust-host || exit 1
+                "$BREENIX_ROOT/userspace/programs/build.sh" --arch aarch64 --rust-host || exit 1
             fi
             python3 "$BREENIX_ROOT/scripts/rust_host_stage.py" --arch aarch64 --image "$BOOT_EXT2_DISK" \
                 --suite "$SUITE" || exit 1
@@ -909,12 +900,12 @@ if [ "$PARALLELS" = true ]; then
 
         # Build the UEFI loader
         echo "[1/4] Building UEFI loader..."
-        run_build cargo build --release --target aarch64-unknown-uefi -p parallels-loader
+        cargo build --release --target aarch64-unknown-uefi -p parallels-loader
 
         # Build the kernel
         echo ""
         echo "[2/4] Building kernel..."
-        run_build cargo build --release --target aarch64-breenix-kernel.json \
+        cargo build --release --target aarch64-breenix-kernel.json \
             -Z build-std=core,alloc \
             -Z build-std-features=compiler-builtins-mem \
             -p kernel --bin kernel-aarch64 ${KERNEL_FEATURE_ARGS[@]+"${KERNEL_FEATURE_ARGS[@]}"}
@@ -933,14 +924,14 @@ if [ "$PARALLELS" = true ]; then
             echo ""
             echo "[3/4] Building userspace binaries (aarch64)..."
             # A failure here is fatal: packing older ELFs under a new kernel is never a boot of this tree.
-            if ! run_build "$BREENIX_ROOT/userspace/programs/build.sh" --arch aarch64; then
+            if ! "$BREENIX_ROOT/userspace/programs/build.sh" --arch aarch64; then
                 echo "ERROR: Userspace build failed"
                 exit 1
             fi
 
             echo ""
             echo "[4/4] Creating ext2 data disk image..."
-            if ! run_build "$BREENIX_ROOT/scripts/create_ext2_disk.sh" --arch aarch64; then
+            if ! "$BREENIX_ROOT/scripts/create_ext2_disk.sh" --arch aarch64; then
                 echo "ERROR: ext2 disk creation failed"
                 exit 1
             fi
@@ -1346,12 +1337,12 @@ if [ "$VMWARE" = true ]; then
 
         # Build UEFI loader
         echo "[1/6] Building UEFI loader..."
-        run_build cargo build --release --target aarch64-unknown-uefi -p parallels-loader
+        cargo build --release --target aarch64-unknown-uefi -p parallels-loader
 
         # Build kernel
         echo ""
         echo "[2/6] Building kernel..."
-        run_build cargo build --release --target aarch64-breenix-kernel.json \
+        cargo build --release --target aarch64-breenix-kernel.json \
             -Z build-std=core,alloc \
             -Z build-std-features=compiler-builtins-mem \
             -p kernel --bin kernel-aarch64 ${KERNEL_FEATURE_ARGS[@]+"${KERNEL_FEATURE_ARGS[@]}"}
@@ -1370,7 +1361,7 @@ if [ "$VMWARE" = true ]; then
             echo ""
             echo "[3/6] Building userspace binaries (aarch64)..."
             # A failure here is fatal: packing older ELFs under a new kernel is never a boot of this tree.
-            if ! run_build "$BREENIX_ROOT/userspace/programs/build.sh" --arch aarch64; then
+            if ! "$BREENIX_ROOT/userspace/programs/build.sh" --arch aarch64; then
                 echo "ERROR: Userspace build failed"
                 exit 1
             fi
@@ -1378,7 +1369,7 @@ if [ "$VMWARE" = true ]; then
             # Create ext2 data disk
             echo ""
             echo "[4/6] Creating ext2 data disk image..."
-            if ! run_build "$BREENIX_ROOT/scripts/create_ext2_disk.sh" --arch aarch64; then
+            if ! "$BREENIX_ROOT/scripts/create_ext2_disk.sh" --arch aarch64; then
                 echo "ERROR: ext2 disk creation failed"
                 exit 1
             fi
@@ -1724,7 +1715,7 @@ if [ "$NO_BUILD" = true ]; then
 elif [ -n "$DISK_OVERRIDE" ]; then
     echo "Using supplied disk: $EXT2_DISK"
     echo "Building kernel..."
-    run_build /bin/bash -c "$BUILD_CMD"
+    /bin/bash -c "$BUILD_CMD"
 elif [ "$CLEAN" = true ]; then
     # --clean: full rebuild of userspace, system ext2 disk, and kernel
     echo ""
@@ -1733,39 +1724,39 @@ elif [ "$CLEAN" = true ]; then
 
     if [ "$ARCH" = "arm64" ]; then
         echo "[1/3] Building userspace binaries (aarch64)..."
-        run_build "$BREENIX_ROOT/userspace/programs/build.sh" --arch aarch64
+        "$BREENIX_ROOT/userspace/programs/build.sh" --arch aarch64
 
         echo ""
         echo "[2/3] Creating system ext2 disk image..."
-        run_build "$BREENIX_ROOT/scripts/create_ext2_disk.sh" --arch aarch64
+        "$BREENIX_ROOT/scripts/create_ext2_disk.sh" --arch aarch64
 
         echo ""
         echo "[3/3] Building kernel..."
     else
         # create-test-disk builds userspace, then packs target/test_binaries.img.
         echo "[1/3] Building userspace binaries and test disk (x86_64)..."
-        (cd "$BREENIX_ROOT" && run_build cargo run -p xtask -- create-test-disk)
+        (cd "$BREENIX_ROOT" && cargo run -p xtask -- create-test-disk)
 
         echo ""
         echo "[2/3] Creating system ext2 disk image..."
-        run_build "$BREENIX_ROOT/scripts/create_ext2_disk.sh"
+        "$BREENIX_ROOT/scripts/create_ext2_disk.sh"
 
         echo ""
         echo "[3/3] Building kernel..."
     fi
-    run_build /bin/bash -c "$BUILD_CMD"
+    /bin/bash -c "$BUILD_CMD"
     echo ""
 else
     # Userspace preparation belongs to the launcher, never kernel/build.rs.
     if [ "$ARCH" = "arm64" ]; then
         echo "Building userspace binaries (aarch64)..."
-        run_build "$BREENIX_ROOT/userspace/programs/build.sh" --arch aarch64
+        "$BREENIX_ROOT/userspace/programs/build.sh" --arch aarch64
         USERSPACE_MANIFEST="$BREENIX_ROOT/userspace/programs/aarch64/.userspace-manifest.json"
         EXT2_ARGS=(--arch aarch64)
     else
         # create-test-disk builds userspace, then packs target/test_binaries.img.
         echo "Building userspace binaries and test disk (x86_64)..."
-        (cd "$BREENIX_ROOT" && run_build cargo run -p xtask -- create-test-disk)
+        (cd "$BREENIX_ROOT" && cargo run -p xtask -- create-test-disk)
         USERSPACE_MANIFEST="$BREENIX_ROOT/userspace/programs/.userspace-manifest.json"
         EXT2_ARGS=()
     fi
@@ -1776,14 +1767,14 @@ else
             "$BREENIX_ROOT/scripts/create_ext2_disk.sh" \
             "$BREENIX_ROOT/fonts" -newer "$EXT2_DISK" -print -quit)" ]; then
         echo "Creating system ext2 disk image..."
-        run_build "$BREENIX_ROOT/scripts/create_ext2_disk.sh" ${EXT2_ARGS[@]+"${EXT2_ARGS[@]}"}
+        "$BREENIX_ROOT/scripts/create_ext2_disk.sh" ${EXT2_ARGS[@]+"${EXT2_ARGS[@]}"}
     else
         echo "System ext2 disk image is current"
     fi
     # Always rebuild to ensure correct features (boot_tests, etc.)
     # Cargo is incremental — this is fast if nothing changed
     echo "Building kernel..."
-    run_build /bin/bash -c "$BUILD_CMD"
+    /bin/bash -c "$BUILD_CMD"
 fi
 
 # Create home disk if it doesn't exist (never recreated unless --rebuild-home)

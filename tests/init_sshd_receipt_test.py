@@ -3,7 +3,6 @@ import json
 from pathlib import Path
 import runpy
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -47,8 +46,7 @@ fn main() {{
             run = Path(name)
             source, binary = run / 'forward.rs', run / 'forward'
             source.write_text(harness)
-            background = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
-            subprocess.run([*background, 'rustc', '--edition=2021', '-Dwarnings',
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings',
                             source, '-o', binary], check=True)
             serial = subprocess.check_output([binary])
             boot_id = '20261121T000000Z-qemu'

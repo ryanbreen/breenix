@@ -1,7 +1,6 @@
 """Run the real unprocessed TTY producer against an interleaved serial sink."""
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -264,8 +263,7 @@ fn main() {
         with tempfile.TemporaryDirectory(prefix='serial-records-') as temporary:
             path = Path(temporary)
             (path / 'check.rs').write_text(harness)
-            prefix = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
-            subprocess.run(prefix + ['rustc', '--edition=2021', '-Dwarnings',
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings',
                             str(path / 'check.rs'), '-o', str(path / 'check')], check=True)
             subprocess.run([str(path / 'check')], check=True)
 

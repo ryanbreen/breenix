@@ -1,7 +1,6 @@
 """Exercise the production USB replay transaction with a deferred endpoint restart."""
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -71,8 +70,7 @@ fn main() {
         with tempfile.TemporaryDirectory(prefix='input-replay-transaction-') as temp:
             path, binary = Path(temp) / 'check.rs', Path(temp) / 'check'
             path.write_text(program)
-            prefix = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
-            result = subprocess.run(prefix + ['rustc', '--edition=2021', '-Dwarnings',
+            result = subprocess.run(['rustc', '--edition=2021', '-Dwarnings',
                 str(path), '-o', str(binary)], text=True, capture_output=True, timeout=60)
             self.assertEqual(result.returncode, 0, result.stderr)
             result = subprocess.run([str(binary)], text=True, capture_output=True, timeout=10)

@@ -7,12 +7,10 @@ from pathlib import Path
 import re
 import runpy
 import subprocess
-import sys
 import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-PRIORITY = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
 
 
 class Transfers(unittest.TestCase):
@@ -20,10 +18,10 @@ class Transfers(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
             (path / 'test.rs').write_text(source.replace('ROOT', str(ROOT)))
-            subprocess.run(PRIORITY + ['rustc', '--edition=2021', '-Dwarnings',
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings',
                 '--crate-name', 'gpu_abi', '--crate-type', 'rlib',
                 str(ROOT / 'libs/gpu-abi/src/lib.rs'), '-o', str(path / 'libgpu_abi.rlib')], check=True)
-            subprocess.run(PRIORITY + ['rustc', '--edition=2021', '--test', '-Dwarnings',
+            subprocess.run(['rustc', '--edition=2021', '--test', '-Dwarnings',
                 '--extern', f'gpu_abi={path / "libgpu_abi.rlib"}', str(path / 'test.rs'),
                 '-o', str(path / 'test')], check=True)
             subprocess.run([str(path / 'test')], check=True)

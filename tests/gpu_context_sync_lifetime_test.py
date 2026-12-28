@@ -1,7 +1,6 @@
 """Keep a dropped context alive through its final synchronous GPU request."""
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -11,11 +10,10 @@ ROOT = Path(__file__).resolve().parents[1]
 def run_retire_fixture(test, *names):
     """Build tests/fixtures/gpu_retire.rs over kernel/src/gpu/retire.rs and run `names`."""
     source = (ROOT / 'tests/fixtures/gpu_retire.rs').read_text().replace('@ROOT@', str(ROOT))
-    priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory)
         (path / 'retire.rs').write_text(source)
-        build = subprocess.run(priority + ['rustc', '--edition=2021', '--test', '-Dwarnings',
+        build = subprocess.run(['rustc', '--edition=2021', '--test', '-Dwarnings',
                                            str(path / 'retire.rs'), '-o', str(path / 'retire')],
                                capture_output=True, text=True)
         test.assertEqual(build.returncode, 0, build.stdout + build.stderr)

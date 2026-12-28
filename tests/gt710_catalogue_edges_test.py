@@ -1,7 +1,6 @@
 """Catalogue boundaries that must not disable a working native console."""
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -37,10 +36,9 @@ fn main() {
  assert_eq!(many.iter().filter(|m|m.2==2).count(),1);
 }
 '''.replace('ROOT', str(ROOT))
-        priority=['taskpolicy','-b'] if sys.platform=='darwin' else []
         with tempfile.TemporaryDirectory() as tmp:
             p=Path(tmp);(p/'check.rs').write_text(code)
-            subprocess.run(priority+['rustc','--edition=2021','-Dwarnings',str(p/'check.rs'),'-o',str(p/'check')],check=True)
+            subprocess.run(['rustc','--edition=2021','-Dwarnings',str(p/'check.rs'),'-o',str(p/'check')],check=True)
             subprocess.run([str(p/'check')],check=True)
 
 if __name__=='__main__': unittest.main()

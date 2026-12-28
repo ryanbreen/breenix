@@ -7,7 +7,6 @@ import os
 from pathlib import Path
 import re
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -146,8 +145,7 @@ fn main() {{
     }}
 }}
 ''')
-            priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
-            subprocess.run(priority + ['cargo', 'run', '--offline', '--quiet', '--manifest-path',
+            subprocess.run(['cargo', 'run', '--offline', '--quiet', '--manifest-path',
                            str(path / 'app/Cargo.toml'), '--bin', 'check'], check=True,
                            # This build's own target directory rather than an inherited shared one, and no
                            # incremental session directory: the build is thrown away with the scratch tree.

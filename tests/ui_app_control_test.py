@@ -2,7 +2,6 @@
 from pathlib import Path
 import os
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -29,8 +28,7 @@ class Controls(unittest.TestCase):
         with tempfile.TemporaryDirectory() as scratch:
             path = Path(scratch)
             (path / 'test.rs').write_text(source)
-            result = subprocess.run((['taskpolicy', '-b'] if sys.platform == 'darwin' else []) +
-                                    ['rustc', '--edition=2021', '-Dwarnings', '--test', str(path / 'test.rs'),
+            result = subprocess.run(['rustc', '--edition=2021', '-Dwarnings', '--test', str(path / 'test.rs'),
                                      *args, '-o', str(path / 'test')],
                                     capture_output=True, text=True, env=dict(os.environ, CARGO_BUILD_JOBS='4'))
             self.assertEqual(result.returncode, 0, result.stderr)

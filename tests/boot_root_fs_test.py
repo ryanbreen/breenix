@@ -72,7 +72,7 @@ fn main() {{
 }}
 ''')
             binary = Path(tmp) / 'declaration'
-            subprocess.run(['taskpolicy', '-b', 'rustc', '--edition=2021', '-Dwarnings',
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings',
                             str(source), '-o', str(binary)], check=True)
             subprocess.run([str(binary)], check=True)
 
