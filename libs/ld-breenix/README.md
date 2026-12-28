@@ -113,22 +113,29 @@ One lock, which its owner can take again, is held for the whole of `dlopen`,
 constructors included, and of `dlclose` and `dlsym`. So `dlopen` returns an object
 only when its constructors have returned, and no other thread finds one before that.
 The exceptions are a constructor that opens its own object, and constructors whose
-opens lead back to one of them. Exit takes the lock before the first destructor and
-keeps it, so it waits for a `dlopen` in another thread, and none runs beside it.
+opens lead back to one of them. Exit takes the lock to wait for a `dlopen` in another
+thread, settles which objects end, and lets go before the first destructor. So a
+destructor can wait for a thread that calls the loader. What starts from then on
+does not end. When a library that has ended is opened again, its constructors run
+again. Both are as in Debian.
+
 The program and the libraries that it is linked with start without the lock. Another
-thread can open one of these before it is ready, and an exit before the program's own
-constructors ends no object, both as in Debian. A second lock guards the list of
-objects. No code of an object runs while it is held, and it is all that unwinding,
-`dl_iterate_phdr`, and `dladdr` take, so a constructor can wait for a thread that
-does these. In a child of `fork`, the locks of the other threads are free. An object
-that one of them was starting stays as it was, and `dlopen` returns it, as in Debian.
+thread can open one of these before it is ready. It can also be the one that starts it,
+and then neither the other constructors nor `main` wait for that. An exit before the
+program's own constructors ends no object. All three are as in Debian.
+
+A second lock guards the list of objects. No code of an object runs while it is held,
+and it is all that unwinding, `dl_iterate_phdr`, and `dladdr` take, so a constructor
+can wait for a thread that does these. In a child of `fork`, the locks of the other
+threads are free. An object that one of them was starting stays as it was, and `dlopen`
+returns it, as in Debian.
 
 A constructor of an object that `dlopen` loads waits for ever when it waits for a
 thread that calls `dlopen`, `dlclose`, `dlsym`, or `exit`. When a thread ends inside
 such a constructor, by `pthread_exit` or because it was canceled, each later call of
-these in another thread waits for ever. Debian 13's C library does the same in both
-cases. A destructor here must not wait for a thread that calls one of them either.
-There it can wait for all but `exit`.
+these in another thread waits for ever. When such a constructor calls `exit`, the lock
+stays with it, so a destructor waits for ever for a thread that calls one of these.
+Debian 13's C library does the same in all three cases.
 
 `dl_iterate_phdr` reports the executable, interpreter, and dependency and
 `dlopen` groups. Its `dlpi_addr` is the object's load bias. The optional

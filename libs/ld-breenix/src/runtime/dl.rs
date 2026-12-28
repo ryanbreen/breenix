@@ -60,7 +60,7 @@ impl Registry {
     }
 
     /// The constructors to run next for the objects of `group`.
-    fn start(&mut self, group: Set) -> Option<Range<u64>> {
+    fn start(&mut self, group: &mut Set) -> Option<Range<u64>> {
         let slot = self.order.start(group)?;
         Some(self.entries[slot].object.init.map_or(0..0, |init| init.range()))
     }
@@ -401,8 +401,9 @@ impl Drop for Guard {
 }
 
 struct State {
-    /// Held for the whole of dlopen, dlclose, and dlsym, constructors included,
-    /// and by exit from the first destructor on. The program starts without it.
+    /// Held for the whole of dlopen, dlclose, and dlsym, constructors included.
+    /// The program starts without it. Exit takes it to wait for a dlopen in
+    /// another thread, and lets go before the first destructor.
     load: Lock,
     /// Held for each use of the registry, and never while a constructor or a
     /// destructor runs: one can wait for a thread that unwinds. A thread that
@@ -461,20 +462,22 @@ impl Load {
 /// Run the constructors of the object in slot `root`, and of all that it needs,
 /// but for those that have begun.
 pub(super) fn start(root: usize) {
-    let group = with_registry(|registry| registry.group(root).fold(0, |set, slot| set | 1 << slot));
-    while let Some(array) = with_registry(|registry| registry.start(group)) {
+    let mut group = with_registry(|registry| registry.group(root).fold(0, |set, slot| set | 1 << slot));
+    while let Some(array) = with_registry(|registry| registry.start(&mut group)) {
         run_initializers(array);
     }
 }
 
-/// exit(3): end the objects that have started. No other thread is in dlopen
-/// meanwhile, and none gets there any more. As in Debian 13's C library, no
-/// object ends when the linked libraries are still starting.
+/// exit(3): end the objects that have started, once no other thread is in
+/// dlopen. The destructors run without the lock, because one can wait for a
+/// thread that opens or looks up. What starts meanwhile does not end. As in
+/// Debian 13's C library, no object ends when the linked libraries are still
+/// starting.
 extern "C" fn finish() {
     if !with_registry(|registry| registry.order.has_started(0)) {
         return;
     }
-    core::mem::forget(STATE.load.acquire());
+    while_none_loads(|registry| registry.order.finish());
     while let Some((array, function)) = with_registry(Registry::end) {
         let array = array.unwrap_or_default();
         for slot in (array.start as usize..array.end as usize).step_by(8).rev() {

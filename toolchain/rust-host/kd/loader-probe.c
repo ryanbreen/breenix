@@ -23,7 +23,7 @@ extern int dl_iterate_phdr(int (*callback)(struct dl_phdr_info *, size_t, void *
 extern int dladdr(const void *address, Dl_info_t *info);
 #endif
 
-static atomic_int inside, returned, found, release, timed_out, leave, late;
+static atomic_int inside, returned, found, release, timed_out, leave, late, join;
 static void *program;
 
 static void wait_a_millisecond(void) {
@@ -62,10 +62,29 @@ void kd_started(char name) {
 }
 
 __attribute__((constructor)) static void program_started(void) { kd_note("p"); }
-__attribute__((destructor)) static void program_ended(void) { kd_note("P"); }
 static void at_exit(void) {
     kd_note("a");
     atomic_store(&release, 1);
+}
+
+/* A plug-in's worker, which uses the loader before it ends. It keeps the object
+ * open, because dlclose would end that at once on Debian. */
+static void *use_loader(void *unused) {
+    void *opened = dlopen(OPENED, RTLD_NOW), *linked = dlopen("libkd-linked.so", RTLD_NOW);
+    if (opened == NULL || dlsym(opened, "kd_opened_ready") == NULL || linked == NULL || dlclose(linked) != 0)
+        _exit(88);
+    return unused;
+}
+
+__attribute__((destructor)) static void program_ended(void) {
+    kd_note("P");
+    if (!atomic_load(&join))
+        return;
+    pthread_t thread;
+    alarm(4);
+    if (pthread_create(&thread, NULL, use_loader, NULL) != 0 || pthread_join(thread, NULL) != 0)
+        _exit(89);
+    kd_note("j");
 }
 
 /* The child's side: load the object, and end through exit. */
@@ -85,7 +104,14 @@ static void *open_object(void *result) {
     return NULL;
 }
 
-/* The same, where another thread is in the constructor when this one exits. */
+/* A destructor joins a thread that opens the object, which does not end then. */
+static int run_join(void) {
+    kd_note("m");
+    atomic_store(&join, 1);
+    return atexit(at_exit) != 0 ? 80 : 0;
+}
+
+/* As run_order, where another thread is in the constructor when this one exits. */
 static int run_late(void) {
     static void *handle;
     pthread_t thread;
@@ -219,6 +245,8 @@ int main(int argc, char **argv) {
         return run_order(argv[1][0] == 'l');
     if (strcmp(argv[1], "late") == 0)
         return run_late();
+    if (strcmp(argv[1], "join") == 0)
+        return run_join();
     if (strcmp(argv[1], "lock") == 0)
         return check_lock();
     if (strcmp(argv[1], "exit") != 0)
@@ -227,6 +255,7 @@ int main(int argc, char **argv) {
         {"run", "dpmoaPd2d1o2o1"},
         {"leave", "dpmoaPd2d1o2o1"},
         {"late", "dpmoa+Pd2d1o2o1"},
+        {"join", "dpmaPojd2d1"},
         /* Nothing ends when a linked object exits before the program has started. */
         {"early", "d"},
     };

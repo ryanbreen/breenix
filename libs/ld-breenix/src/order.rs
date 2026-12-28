@@ -24,15 +24,17 @@ pub struct Order<const N: usize> {
     count: usize,
     /// How many came with the program. They have the first slots.
     initial: usize,
+    /// Those whose constructors have begun, and whose destructors have not.
     started: Set,
-    ended: Set,
+    /// Those that `finish` found started and `end` has not given yet.
+    due: Set,
     /// For each object, itself and all that it uses, directly or not.
     uses: [Set; N],
 }
 
 impl<const N: usize> Order<N> {
     pub const fn new() -> Self {
-        Self { starts: [0; N], ends: [0; N], count: 0, initial: 0, started: 0, ended: 0, uses: [0; N] }
+        Self { starts: [0; N], ends: [0; N], count: 0, initial: 0, started: 0, due: 0, uses: [0; N] }
     }
 
     /// Note the objects that the symbols of `object` are bound to, before `add`.
@@ -68,27 +70,37 @@ impl<const N: usize> Order<N> {
         }
     }
 
-    /// Take the next object of `group` whose constructors have not begun.
-    pub fn start(&mut self, group: Set) -> Option<usize> {
-        let waits = group & !self.started;
-        let next = self.starts[..self.count].iter().find(|&&object| waits >> object & 1 != 0)?;
+    /// Take the next object of `group` whose constructors have not begun. An open
+    /// calls this until nothing is left, and `group` loses what needs no more
+    /// from it: an object that ends meanwhile does not start again.
+    pub fn start(&mut self, group: &mut Set) -> Option<usize> {
+        *group &= !self.started;
+        let next = *self.starts[..self.count].iter().find(|&&object| *group >> object & 1 != 0)?;
+        *group &= !(1 << next);
         self.started |= 1 << next;
-        Some(usize::from(*next))
+        Some(usize::from(next))
     }
 
     pub fn has_started(&self, object: usize) -> bool {
         self.started >> object & 1 != 0
     }
 
-    /// Take the next object whose destructors are due: its constructors have begun.
+    /// The program ends. The destructors of each object whose constructors have
+    /// begun are due now, and those of one that starts later never are.
+    pub fn finish(&mut self) {
+        self.due = self.started;
+    }
+
+    /// Take the next object whose destructors are due. A later open starts it
+    /// again, and it does not end again, as in Debian 13's C library.
     pub fn end(&mut self) -> Option<usize> {
-        let due = self.started & !self.ended;
-        let is_due = |object: usize| due >> object & 1 != 0;
+        let is_due = |object: usize| self.due >> object & 1 != 0;
         let uses = |object: usize, other: usize| self.uses[object] >> other & 1 != 0;
         let next = self.ends[..self.count].iter().map(|&object| usize::from(object)).find(|&object| {
             is_due(object) && !(0..N).any(|other| is_due(other) && uses(other, object) && !uses(object, other))
         })?;
-        self.ended |= 1 << next;
+        self.due &= !(1 << next);
+        self.started &= !(1 << next);
         Some(next)
     }
 }
@@ -114,13 +126,18 @@ mod tests {
         core::iter::from_fn(next).map(|object| char::from(object as u8)).collect()
     }
 
+    fn starts(order: &mut Order<128>, mut group: Set) -> impl FnMut() -> Option<usize> + '_ {
+        move || order.start(&mut group)
+    }
+
     /// Start each load, and end them all.
     fn ends_bound(loads: &[&str], needs: &[&str], bound: &[&str]) -> String {
         let mut order = Order::new();
         for load in loads {
             add(&mut order, load, needs, bound);
-            assert_eq!(letters(|| order.start(Set::MAX)), *load);
+            assert_eq!(letters(starts(&mut order, Set::MAX)), *load);
         }
+        order.finish();
         letters(|| order.end())
     }
 
@@ -156,7 +173,9 @@ mod tests {
             order.bind(object, 1 << 1);
             order.add(&[object as u8], |_| needs);
         }
-        while order.start(Set::MAX).is_some() {}
+        let mut all = Set::MAX;
+        while order.start(&mut all).is_some() {}
+        order.finish();
         assert_eq!([order.end(), order.end(), order.end(), order.end()], [Some(0), Some(2), Some(3), Some(1)]);
     }
 
@@ -178,15 +197,56 @@ mod tests {
         let group = |letters: &str| letters.bytes().fold(0, |set, object| set | 1 << object);
         let mut order = Order::new();
         add(&mut order, "p", &[], &[]);
-        assert_eq!(letters(|| order.start(group("p"))), "p");
+        assert_eq!(letters(starts(&mut order, group("p"))), "p");
         add(&mut order, "ayr", &["ra", "ry"], &[]);
-        assert_eq!(order.start(group("ayr")), Some(b'a'.into()));
+        assert_eq!(order.start(&mut group("ayr")), Some(b'a'.into()));
         assert!(order.has_started(b'a'.into()) && !order.has_started(b'y'.into()));
         add(&mut order, "b", &["by"], &[]);
-        assert_eq!(letters(|| order.start(group("by"))), "yb");
+        assert_eq!(letters(starts(&mut order, group("by"))), "yb");
         add(&mut order, "c", &["ca"], &[]);
-        assert_eq!(letters(|| order.start(group("ca"))), "c");
+        assert_eq!(letters(starts(&mut order, group("ca"))), "c");
         // The constructor of c called exit, so r never started and does not end.
+        order.finish();
         assert_eq!(letters(|| order.end()), "pbyca");
+    }
+
+    /// Another thread, or a destructor, opens b while the objects end. b uses x,
+    /// and neither keeps x from its end nor ends itself. Debian does the same.
+    #[test]
+    fn an_object_that_starts_after_the_exit_does_not_end() {
+        let mut order = Order::new();
+        add(&mut order, "xp", &["px"], &[]);
+        assert_eq!(letters(starts(&mut order, Set::MAX)), "xp");
+        order.finish();
+        assert_eq!(order.end(), Some(b'p'.into()));
+        add(&mut order, "b", &["bx"], &[]);
+        assert_eq!(letters(starts(&mut order, 1 << b'b' | 1 << b'x')), "b");
+        assert_eq!(letters(|| order.end()), "x");
+    }
+
+    /// q needs e, which needs d. While d ends, after e, its destructor opens q.
+    /// Debian starts d and e again, and ends none of the three.
+    #[test]
+    fn an_open_starts_what_has_ended_again() {
+        let mut order = Order::new();
+        add(&mut order, "dep", &["pe", "ed"], &[]);
+        assert_eq!(letters(starts(&mut order, Set::MAX)), "dep");
+        order.finish();
+        assert_eq!(letters(|| order.end()), "ped");
+        add(&mut order, "q", &["qe"], &[]);
+        assert_eq!(letters(starts(&mut order, 1 << b'd' | 1 << b'e' | 1 << b'q')), "deq");
+        assert_eq!(order.end(), None);
+    }
+
+    /// Another thread exits while the constructors of p, the program, run.
+    #[test]
+    fn an_exit_beside_the_startup_starts_nothing_again() {
+        let mut order = Order::new();
+        add(&mut order, "xp", &["px"], &[]);
+        let mut group = Set::MAX;
+        assert_eq!([order.start(&mut group), order.start(&mut group)], [Some(b'x'.into()), Some(b'p'.into())]);
+        order.finish();
+        assert_eq!(letters(|| order.end()), "px");
+        assert_eq!(order.start(&mut group), None);
     }
 }
