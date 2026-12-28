@@ -70,6 +70,11 @@ use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use spin::Mutex;
 
 use counters::Mib;
+#[cfg(target_arch = "x86_64")]
+use crate::drivers::virtio::net_legacy as gather_driver;
+#[cfg(target_arch = "aarch64")]
+use crate::drivers::virtio::net_mmio as gather_driver;
+use crate::drivers::virtio::net_offload::{OffloadError, TxOffload};
 pub use interface::NetConfig;
 
 // Use E1000 on x86_64, VirtIO net on ARM64 (MMIO for QEMU, PCI for Parallels)
@@ -1587,9 +1592,9 @@ pub enum BatchError {
 }
 
 /// The largest TCP payload one segmentation-offload batch to `dst` carries,
-/// when the route to it leaves through a device that segments TCPv4: the
-/// virtio-net MMIO device with HOST_TSO4. Loopback and broadcast
-/// destinations and the other devices get no batch.
+/// when the route to it leaves through a device that segments TCPv4: a
+/// virtio-net device with HOST_TSO4. Loopback and broadcast destinations and
+/// the other devices get no batch.
 pub fn tcp_batch_limit(dst: [u8; 4]) -> Option<usize> {
     // The device first: TCP asks once per full segment, and without the
     // offload this answers without taking the configuration lock.
@@ -1602,22 +1607,11 @@ pub fn tcp_batch_limit(dst: [u8; 4]) -> Option<usize> {
 }
 
 /// The largest frame the transmitting device segments in one request.
-#[cfg(target_arch = "aarch64")]
 fn device_tso_max_frame() -> Option<usize> {
-    if net_pci::is_initialized() || e1000::is_initialized() {
-        return None;
-    }
-    net_mmio::tso_max_frame()
-}
-
-/// No x86-64 driver here segments TCP.
-#[cfg(target_arch = "x86_64")]
-fn device_tso_max_frame() -> Option<usize> {
-    None
+    gathers().then(gather_driver::tso_max_frame)?
 }
 
 /// Route a TCP head and fragments when the outgoing device can gather them.
-#[cfg(target_arch = "aarch64")]
 pub(super) fn send_tcp_fragments(
     src: [u8; 4],
     dst: [u8; 4],
@@ -1660,20 +1654,17 @@ pub(super) fn send_tcp_fragments(
 }
 
 /// Whether the transmitting device gathers a frame from a head and fragments.
-#[cfg(target_arch = "aarch64")]
+/// None does while a packet socket is open, which takes sent frames whole.
 fn gathers() -> bool {
-    !net_pci::is_initialized() && !e1000::is_initialized()
-}
-
-/// No x86-64 driver here gathers.
-#[cfg(target_arch = "x86_64")]
-fn gathers() -> bool {
-    false
+    #[cfg(target_arch = "aarch64")]
+    let gathers = !net_pci::is_initialized() && !e1000::is_initialized();
+    #[cfg(target_arch = "x86_64")]
+    let gathers = !crate::drivers::bcm5720::is_initialized() && gather_driver::gathers();
+    gathers && !crate::socket::packet::any_open()
 }
 
 /// Send a packet in parts to `mac`, with `tso_mss` as one TCPv4 segmentation
 /// request.
-#[cfg(target_arch = "aarch64")]
 fn send_gathered(
     mac: &[u8; 6],
     ethertype: u16,
@@ -1681,45 +1672,22 @@ fn send_gathered(
     fragments: &packet::Fragments,
     tso_mss: Option<u16>,
 ) -> Result<(), BatchError> {
-    let src_mac = net_mmio::mac_address().ok_or(BatchError::Unavailable)?;
+    let src_mac = gather_driver::mac_address().ok_or(BatchError::Unavailable)?;
     ethernet::EthernetFrame::write_header(
         head.prepend(ethernet::ETHERNET_HEADER_SIZE),
         &src_mac,
         mac,
         ethertype,
     );
-    let offload = tso_mss.map(|mss| net_mmio::TxOffload::Tcp4 { mss });
-    let sent = net_mmio::transmit_fragments(head.bytes(), fragments, offload);
-    if !matches!(sent, Err(net_mmio::OffloadError::Unsupported(_))) {
+    let offload = tso_mss.map(|mss| TxOffload::Tcp4 { mss });
+    let sent = gather_driver::transmit_fragments(head.bytes(), fragments, offload);
+    if !matches!(sent, Err(OffloadError::Unsupported(_))) {
         counters::ETHERNET.sent(head.bytes().len() + fragments.len(), sent.is_ok());
     }
     sent.map_err(|e| match e {
-        net_mmio::OffloadError::Unsupported(_) => BatchError::Unavailable,
-        net_mmio::OffloadError::Device(_) => BatchError::Refused,
+        OffloadError::Unsupported(_) => BatchError::Unavailable,
+        OffloadError::Device(_) => BatchError::Refused,
     })
-}
-
-#[cfg(target_arch = "x86_64")]
-fn send_gathered(
-    _: &[u8; 6],
-    _: u16,
-    _: packet::Head,
-    _: &packet::Fragments,
-    _: Option<u16>,
-) -> Result<(), BatchError> {
-    Err(BatchError::Unavailable)
-}
-
-#[cfg(target_arch = "x86_64")]
-pub(super) fn send_tcp_fragments(
-    _src: [u8; 4],
-    _dst: [u8; 4],
-    _ttl: u8,
-    _head: packet::Head,
-    _fragments: &packet::Fragments,
-    _mss: Option<u16>,
-) -> Result<(), BatchError> {
-    Err(BatchError::Unavailable)
 }
 
 /// Send an Ethernet frame
@@ -1800,7 +1768,6 @@ fn prepare_ethernet_frame(
 /// Give `frame`, an IPv4 TCP batch, to the device that segments it.
 #[cfg(target_arch = "aarch64")]
 fn driver_transmit_tcp4_batch(frame: &[u8], mss: u16) -> Result<(), SendError> {
-    use net_mmio::{OffloadError, TxOffload};
     if !ethernet_up() {
         return Err(SendError::Device("interface down"));
     }

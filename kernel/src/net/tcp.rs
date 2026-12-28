@@ -2188,6 +2188,7 @@ impl TcpConnection {
                             Some(true) => {
                                 TX_OFFLOAD_BATCHES.fetch_add(1, Ordering::Relaxed);
                                 TX_OFFLOAD_SEGMENTS.fetch_add(segments as u64, Ordering::Relaxed);
+                                self.recovery.sent(batch as u32);
                                 self.tx_sent += batch;
                                 self.send_next = self.send_next.wrapping_add(batch as u32);
                                 self.sent_through_next();

@@ -33,7 +33,7 @@ unless another page is named:
 |---|---|---|
 | Buses | Conventional PCI: an Intel 82371AB/EB/MB PIIX4 ACPI bridge and a PIIX4 ISA bridge. There is no word of PCI Express. | Configuration space by I/O ports; no need for an MCFG table |
 | Disk | Virtio-SCSI, PCI ID `1af4:1004`, subsystem ID 8. SPC-4 and SBC-3 commands, one request queue, sectors of 512 bytes on 4 KiB blocks, disks only | `drivers/virtio/scsi.rs`, on the same engine as virtio-blk |
-| Network card | Virtio-net, PCI ID `1af4:1000`, subsystem ID 1. Checksum offload and segmentation offload can be used | `drivers/virtio/net_legacy.rs`, without offloads |
+| Network card | Virtio-net, PCI ID `1af4:1000`, subsystem ID 1. Checksum offload and segmentation offload can be used | `drivers/virtio/net_legacy.rs`, with both for what it sends, where the device offers them (the boot log names the features in use) |
 | Interrupts | "PCI_MSI" is on the list for high-performance interrupts; which pin a card uses is in ACPI only | MSI-X |
 | Clock | KVM's paravirtual clock is on the list. A move to another host can make the clock [jump by up to 5 seconds](https://docs.cloud.google.com/compute/docs/instances/live-migration-process) | The TSC, measured against the ACPI timer, and SNTP |
 | Serial ports | Four 16550A. [Port 1](https://docs.cloud.google.com/compute/docs/troubleshooting/troubleshooting-using-serial-console) at I/O address 0x3f8, IRQ 4, is the console; any speed works | The kernel log and the login |

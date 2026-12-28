@@ -50,6 +50,7 @@ pub mod mmio;
 pub mod net_mmio;
 #[cfg(target_arch = "aarch64")]
 pub mod net_pci;
+pub mod net_offload;
 #[cfg(target_arch = "aarch64")]
 pub mod net_tx_queue;
 pub mod pci_transport;
