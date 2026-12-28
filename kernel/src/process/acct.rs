@@ -223,7 +223,7 @@ fn append(file: Option<&FileDescriptor>, bytes: &[u8]) {
         if let FdKind::RegularFile(regular) = &entry.kind {
             // A failed write loses these records (see the module comment).
             let description = entry.open_description();
-            let _ = crate::syscall::handlers::write_regular_file(regular, &description, false, u64::MAX, bytes, false);
+            let _ = crate::syscall::handlers::write_regular_file(regular, &description, false, u64::MAX, bytes.into(), false);
         }
     }
 }

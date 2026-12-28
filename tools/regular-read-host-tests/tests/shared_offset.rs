@@ -105,13 +105,20 @@ fn run_fixture(kind: &str, filter: Option<&str>) {
             &[
                 "write_regular_file",
                 "write_entered_file",
-                "read_positional_file",
+                "write_user_file",
                 "may_write_contents",
                 "write_positional_file",
             ]
             .map(|name| item(HANDLERS, name))
             .join("\n"),
         )
+        .replace("// READ_FILE_AT", item(HANDLERS, "read_file_at"))
+        .replace(
+            "HELD_PAGES_PATH",
+            &format!("{:?}", PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/held_pages.rs")),
+        )
+        .replace("WRITE_BYTES_PATH", &format!("{:?}", kernel.join("fs/vfs/write_bytes.rs")))
+        .replace("USER_BYTES_PATH", &format!("{:?}", kernel.join("syscall/user_bytes.rs")))
         .replace("// LSEEK", item(FS, "sys_lseek"));
     let source = temporary.join("fixture.rs");
     let binary = temporary.join("fixture");

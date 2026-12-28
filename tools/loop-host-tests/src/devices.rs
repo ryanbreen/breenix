@@ -407,6 +407,35 @@ fn k40_the_worker_bounds_unsynced_writes_and_keeps_an_error_for_the_flush() {
     loops::detach(23).unwrap();
 }
 
+/// The sync of swap's writes can have little memory, so there are more of them.
+#[test]
+fn k41_the_worker_syncs_swaps_writes_more_often() {
+    let (_node, shared) = (opened(29), image(0));
+    shared.bytes.lock().unwrap().resize(4 << 20, 0);
+    attach(29, &shared, Settings::NEW).unwrap();
+    let swap = Claim::swap(loops::extent(29)).unwrap();
+    let device = loops::attached(29).unwrap();
+    for at in 0..1024 {
+        device.write_blocks(at * 8, 8, &[1; 4096]).unwrap();
+    }
+    assert_eq!(shared.syncs.load(Ordering::SeqCst), 3, "4 MiB at one sync after each 1 MiB but the last");
+
+    // The write before it is done when a sync finds no memory, and the next is
+    // not made, as the pages written wait for that sync.
+    shared.no_memory.store(2, Ordering::SeqCst);
+    let calls = shared.callers.lock().unwrap().len();
+    for _ in 0..2 {
+        assert_eq!(device.write_blocks(0, 8, &[2; 4096]), Err(BlockError::OutOfMemory));
+    }
+    assert_eq!(shared.callers.lock().unwrap().len(), calls + 2, "a write reached the file");
+    assert_eq!(shared.bytes.lock().unwrap()[0], 1);
+    assert_eq!(device.write_blocks(0, 8, &[2; 4096]), Ok(()));
+    assert_eq!(shared.syncs.load(Ordering::SeqCst), 6, "the two that found no memory, and one more");
+    assert_eq!(device.flush(), Ok(()), "a write made again is not a lost one");
+    drop((device, swap));
+    loops::detach(29).unwrap();
+}
+
 #[test]
 fn k40_a_block_size_change_starts_a_new_cache_identity() {
     let (node, shared) = (opened(24), image(16 * 512));

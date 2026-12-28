@@ -98,6 +98,18 @@ pub(crate) fn handle_fault(
         return resolve_shm_page(table, one, address, access);
     }
     let Some(prot) = anonymous_protection(vma) else {
+        // mremap grew a shared mapping past the pages it was made with, which
+        // is SIGBUS, as past the end of a file.
+        if absent
+            && vma.backing.is_none()
+            && vma.flags.contains(MmapFlags::SHARED)
+            && permitted(vma.prot, access)
+            && space.tables().table.as_deref().is_some_and(|table| {
+                table.leaf_under_mapping_lock(Page::containing_address(VirtAddr::new(address))).is_none()
+            })
+        {
+            return FaultOutcome::Signal(crate::signal::constants::SIGBUS);
+        }
         return FaultOutcome::NotFile;
     };
     stage::mark(stage::LOOKUP);

@@ -174,12 +174,11 @@ pub(crate) fn handle_el0_syscall(frame: &mut Aarch64ExceptionFrame) {
     if matches!(resolved_num, Some(SyscallNumber::Exit | SyscallNumber::ExitGroup)) {
         crate::profile::snapshot_current_images();
     }
-    // And the executable mappings a munmap, mprotect, fixed mmap or execve can
-    // remove, from the read before it to the read after it (mremap is left
-    // out: it fails with ENOMEM).
+    // And the executable mappings a munmap, mprotect, mremap, fixed mmap or
+    // execve can remove, from the read before it to the read after it.
     #[cfg(feature = "profile")]
     let profile_mapping_change = match resolved_num {
-        Some(SyscallNumber::Munmap | SyscallNumber::Mprotect) => {
+        Some(SyscallNumber::Munmap | SyscallNumber::Mprotect | SyscallNumber::Mremap) => {
             crate::profile::MappingChange::enter(arg1, arg2)
         }
         Some(SyscallNumber::Mmap)
@@ -1097,8 +1096,7 @@ fn dispatch_syscall_enum(
         // Vectored I/O
         SyscallNumber::Readv => result_to_u64(crate::syscall::iovec::sys_readv(arg1, arg2, arg3)),
         SyscallNumber::Writev => result_to_u64(crate::syscall::iovec::sys_writev(arg1, arg2, arg3)),
-        // Stubs for musl libc compatibility
-        SyscallNumber::Mremap => (-(crate::syscall::errno::ENOMEM as i64)) as u64,
+        SyscallNumber::Mremap => result_to_u64(crate::syscall::mremap::sys_mremap(arg1, arg2, arg3, arg4, arg5)),
         SyscallNumber::Madvise => result_to_u64(crate::syscall::memory_advice::sys_madvise(arg1, arg2, arg3)),
         SyscallNumber::Ppoll => result_to_u64(crate::syscall::handlers::sys_ppoll(
             arg1, arg2, arg3, arg4, arg5,

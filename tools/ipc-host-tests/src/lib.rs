@@ -312,12 +312,18 @@ pub mod ipc {
         pub static INPUT_READERS: std::sync::LazyLock<WaitQueue> = std::sync::LazyLock::new(WaitQueue::new);
     }
     pub mod sleep_mutex {
+        /// How many have found one of these entered, and waited.
+        pub static WAITED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         pub struct SleepMutex<T>(std::sync::Mutex<T>);
         impl<T> SleepMutex<T> {
             pub const fn new(value: T) -> Self {
                 Self(std::sync::Mutex::new(value))
             }
             pub fn enter(&self) -> Result<std::sync::MutexGuard<'_, T>, u64> {
+                if let Ok(entered) = self.0.try_lock() {
+                    return Ok(entered);
+                }
+                WAITED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 Ok(self.0.lock().unwrap())
             }
         }
@@ -679,6 +685,17 @@ pub mod syscall {
             }
             unsafe { core::ptr::copy_nonoverlapping(src, dst as *mut u8, len) };
             Ok(())
+        }
+        std::thread_local! {
+            /// What other threads do during this one's next copy, before it.
+            pub static DURING_COPY: core::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+                const { core::cell::RefCell::new(None) };
+        }
+        pub fn write_user_prefix(dst: u64, src: *const u8, len: usize) -> usize {
+            if let Some(others) = DURING_COPY.take() {
+                others();
+            }
+            write_user_bytes(dst, src, len).map_or(0, |()| len)
         }
     }
     pub mod sleep {
@@ -1202,6 +1219,7 @@ pub mod pipe;
 #[path = "../../../kernel/src/ipc/user_ledger.rs"]
 pub mod user_ledger;
 mod pipe_limits;
+mod pipe_readers;
 pub mod arch_impl {
     pub mod traits {
         pub trait CpuOps {
@@ -1398,6 +1416,28 @@ fn pipe_atomic_writes_partial_reads_eof_and_broken_pipe() {
     assert_eq!(pipe.read(&mut got), Ok(0));
     pipe.close_read().deliver();
     assert_eq!(pipe.write(b"x"), Err(32));
+}
+
+/// Defect: bytes that leave the pipe before they have reached the reader, whose
+/// buffer turns out not to be writable, are lost.
+#[test]
+fn a_peeked_byte_stays_in_the_pipe_until_it_is_consumed() {
+    let mut pipe = pipe::PipeBuffer::try_new(pipe::PipeUser::KERNEL).expect("fixture pipe buffer");
+    // The bytes lie around the end of the ring.
+    assert_eq!(pipe.write(&vec![0; pipe::PIPE_BUF_SIZE - 2]), Ok(pipe::PIPE_BUF_SIZE - 2));
+    assert_eq!(pipe.read(&mut vec![0; pipe::PIPE_BUF_SIZE]), Ok(pipe::PIPE_BUF_SIZE - 2));
+    assert_eq!(pipe.write(b"abcdef"), Ok(6));
+    let mut got = [0; 8];
+    let found = pipe.peek(&mut got).unwrap();
+    assert_eq!((found, &got[..6], pipe.available()), (6, &b"abcdef"[..], 6));
+    // Only the first three could be delivered. More data does not matter.
+    assert_eq!(pipe.write(b"gh"), Ok(2));
+    pipe.consume(3);
+    assert_eq!(pipe.read(&mut got), Ok(5));
+    assert_eq!(&got[..5], b"defgh");
+    assert_eq!(pipe.peek(&mut got), Err(11));
+    pipe.close_write().deliver();
+    assert!(matches!(pipe.peek(&mut got), Ok(0)));
 }
 
 /// fcntl(2) F_SETPIPE_SZ: at least the request, at least a page, the next

@@ -38,6 +38,8 @@ std::thread_local! {
     static CAP: Cell<Option<isize>> = const { Cell::new(None) };
     // Refuse all normal heap requests, including after a deallocation lowers LIVE.
     static REFUSE: Cell<bool> = const { Cell::new(false) };
+    // Refuse them, but not to a thread that holds the kernel's `Paging` guard.
+    static RESERVE_ONLY: Cell<bool> = const { Cell::new(false) };
 }
 fn over_cap(growth: usize) -> bool {
     CAP.try_with(|cap| cap.get().is_some_and(|cap| live() + growth as isize > cap)).unwrap_or(false)
@@ -59,6 +61,15 @@ pub(super) fn refuse_heap<T>(run: impl FnOnce() -> T) -> T {
     let _reset = Reset;
     run()
 }
+/// Run `run` with no memory left but what is set aside for swap
+/// (`task::park::Paging`).
+pub(super) fn with_the_reserve_only<T>(run: impl FnOnce() -> T) -> T {
+    struct Reset;
+    impl Drop for Reset { fn drop(&mut self) { RESERVE_ONLY.with(|only| only.set(false)); } }
+    RESERVE_ONLY.with(|only| assert!(!only.replace(true)));
+    let _reset = Reset;
+    run()
+}
 /// The test's own measurement bookkeeping (btree::measurement): left out of
 /// the refusal decisions for the code under test, and still charged.
 fn harness() -> bool {
@@ -66,6 +77,7 @@ fn harness() -> bool {
 }
 fn heap_refusing() -> bool {
     REFUSE.try_with(Cell::get).unwrap_or(false)
+        || RESERVE_ONLY.try_with(Cell::get).unwrap_or(false) && !crate::task::park::paging()
 }
 fn note_size(size: usize) {
     let _ = LARGEST.try_with(|largest| largest.set(largest.get().max(size)));

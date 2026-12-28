@@ -17,11 +17,13 @@ pub mod memory;
 pub mod memory_advice;
 pub mod memory_common;
 pub mod mmap;
+pub mod mremap;
 pub mod time;
 pub mod clocks;
 pub mod class;
 pub mod leaf;
 pub mod sleep;
+mod user_bytes;
 pub mod user_path;
 pub mod userptr;
 // Syscall handler - the main dispatcher
@@ -122,7 +124,7 @@ pub enum SyscallNumber {
     Writev, // Vectored write (musl stdio)
     Pipe,
     Select,
-    Mremap,  // Stub: returns -ENOMEM
+    Mremap,
     Madvise, // Stub: returns 0 (advisory)
     Dup,
     Dup2,
@@ -308,7 +310,7 @@ impl SyscallNumber {
             22 => Some(Self::Pipe),
             23 => Some(Self::Select),
             24 => Some(Self::Yield),   // was Breenix 3
-            25 => Some(Self::Mremap),  // NEW stub
+            25 => Some(Self::Mremap),
             28 => Some(Self::Madvise), // NEW stub
             32 => Some(Self::Dup),
             33 => Some(Self::Dup2),

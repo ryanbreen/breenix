@@ -750,7 +750,7 @@ impl Ext2Fs {
         if let Some(object) = mapped {
             object.map.transition(object.size.load(Ordering::Acquire));
             match result {
-                Ok(written) => object.map.commit_write(offset, &data[..written]),
+                Ok(written) => object.map.commit_write(offset, data[..written].into()),
                 Err(_) => object.map.invalidate(offset, data.len() as u64),
             }
             object.map.repair(self, inode_num.into());

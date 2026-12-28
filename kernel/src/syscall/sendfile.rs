@@ -159,11 +159,11 @@ fn send(output: &FileDescriptor, position: Option<&mut u64>, source: &Source, le
             let description = output.open_description();
             let (unprivileged, limit) = write_rules()?;
             pieces(source, len, |bytes, first| {
-                super::handlers::write_entered_file(file, &description, position, unprivileged, limit, bytes, first)
+                super::handlers::write_entered_file(file, &description, position, unprivileged, limit, bytes.into(), first)
             })
         }
         (FdKind::PipeWrite(pipe) | FdKind::FifoWrite(_, pipe, _) | FdKind::FifoReadWrite(_, pipe, _), _) => {
-            pieces(source, len, |bytes, _| match super::blocking_io::write_pipe(pipe, bytes, nonblock) {
+            pieces(source, len, |bytes, _| match super::blocking_io::write_pipe(pipe, bytes, bytes.len(), nonblock) {
                 SyscallResult::Ok(sent) => Ok(sent),
                 SyscallResult::Err(error) => Err(error),
             })

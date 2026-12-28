@@ -317,6 +317,11 @@ impl VmaIndex {
         self.edit(id, |vma| vma.end = RangeEnd::new(end));
     }
 
+    /// The file side of a VMA, which no figure kept here depends on.
+    pub(crate) fn backing_mut(&mut self, id: VmaId) -> Option<&mut super::file_map::Binding> {
+        self.node_mut(id).vma.as_mut().and_then(|vma| vma.backing.as_mut())
+    }
+
     pub(crate) fn set_prot(&mut self, id: VmaId, prot: Protection) {
         self.edit(id, |vma| vma.prot = prot);
     }
