@@ -20,6 +20,9 @@ SECTIONS {
         *(.text .text.*)
     } :text
 
+    /* Each load starts on a page of its own, also when its first section is
+     * empty: a linker drops that section, and its alignment with it. */
+    . = ALIGN(4K);
     .rodata : ALIGN(4K) {
         *(.rodata .rodata.*)
     } :rodata
@@ -32,6 +35,7 @@ SECTIONS {
         *(.data.rel.ro .data.rel.ro.*)
     } :rodata
 
+    . = ALIGN(4K);
     .data : ALIGN(4K) {
         *(.data .data.*)
     } :data

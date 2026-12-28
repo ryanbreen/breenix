@@ -215,6 +215,11 @@ impl<P: AsRef<[u8]>> Resolved<P> {
         Some(flags)
     }
 
+    /// Whether the last component names nothing, in whichever filesystem.
+    pub fn is_absent(&self) -> bool {
+        self.virtual_absent || matches!(self.target, Target::Absent { .. } | Target::User { node: 0, .. })
+    }
+
     /// Whether the target is the root of a filesystem: `/`, `/home`, `/dev`
     /// or `/proc`.
     pub fn is_mount_point(&self) -> bool {

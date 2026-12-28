@@ -232,8 +232,32 @@ mod process {
         manager().as_mut().map(f)
     }
 
-    pub fn manager() -> MutexGuard<'static, Option<ProcessManager>> {
-        MANAGER.try_lock().expect("the process table is taken twice")
+    /// What another CPU does each time the process table is let go.
+    pub static ON_RELEASE: Mutex<Option<Box<dyn FnMut() + Send>>> = Mutex::new(None);
+
+    pub struct Table(Option<MutexGuard<'static, Option<ProcessManager>>>);
+    impl std::ops::Deref for Table {
+        type Target = Option<ProcessManager>;
+        fn deref(&self) -> &Self::Target {
+            self.0.as_ref().unwrap()
+        }
+    }
+    impl std::ops::DerefMut for Table {
+        fn deref_mut(&mut self) -> &mut Self::Target {
+            self.0.as_mut().unwrap()
+        }
+    }
+    impl Drop for Table {
+        fn drop(&mut self) {
+            self.0 = None;
+            if let Some(action) = ON_RELEASE.lock().unwrap().as_mut() {
+                action();
+            }
+        }
+    }
+
+    pub fn manager() -> Table {
+        Table(Some(MANAGER.try_lock().expect("the process table is taken twice")))
     }
 
     pub mod privilege {
@@ -684,7 +708,7 @@ fn tiocnotty_and_tiocgsid() {
 fn background_access() {
     use JobOp::{Change, Read, Write};
     let (pair, terminal) = start_session();
-    let check = |op| jobctl::check(&terminal, op);
+    let check = |op| jobctl::check(&terminal, op).map(|_| ());
     let ops = [Read, Write, Change];
     assert_eq!(ops.map(check), [Ok(()); 3]);
     run_as(OTHER);
@@ -703,6 +727,29 @@ fn background_access() {
     process::manager().as_mut().unwrap().orphaned = true;
     assert_eq!(ops.map(check), [Err(EIO); 3]);
     assert_eq!(signals(), []);
+}
+
+/// A shell comes to the front, and its input arrives, between a reader's leave
+/// to read and its look at the input: the input stays the shell's.
+fn a_reader_that_left_the_front_takes_nothing() {
+    let (pair, _) = start_session();
+    pair.ctl.lock().set_fg(ProcessId::new(JOB));
+    run_as(JOB);
+    // `read` asks once at its start and once before the look.
+    let (shell, mut releases) = (pair.clone(), 0);
+    *process::ON_RELEASE.lock().unwrap() = Some(Box::new(move || {
+        releases += 1;
+        if releases == 2 {
+            shell.ctl.lock().set_fg(ProcessId::new(LEADER));
+            shell.master_write(b"typed\n");
+        }
+    }));
+    let mut buffer = [0u8; 16];
+    let got = tty::slave_read::read(&pair, buffer.as_mut_ptr() as u64, 16, false, 1);
+    *process::ON_RELEASE.lock().unwrap() = None;
+    assert_eq!(got, SyscallResult::Err(RESTART_CALL as u64));
+    assert_eq!(signals(), [(Group(JOB), SIGTTIN)]);
+    assert_eq!(input(&pair), b"typed\n");
 }
 
 fn foreground_group_requests() {
@@ -956,6 +1003,7 @@ fn main() {
     exit_and_hangup_tell_each_process_once();
     tiocnotty_and_tiocgsid();
     background_access();
+    a_reader_that_left_the_front_takes_nothing();
     foreground_group_requests();
     virtual_terminal_foreground_group();
     reads_copy_without_a_lock();
@@ -964,5 +1012,5 @@ fn main() {
     flow_characters_suspend_output();
     slave_writes_wait_for_room();
     attribute_and_flush_requests();
-    println!("14 terminal checks passed");
+    println!("15 terminal checks passed");
 }

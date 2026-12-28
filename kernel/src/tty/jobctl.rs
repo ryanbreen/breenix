@@ -29,23 +29,29 @@ pub enum JobOp {
 /// wait returns, so the call runs again once the group is continued. A process
 /// that blocks or ignores the signal reads EIO and may do the rest. An orphaned
 /// group, which nothing would continue, gets EIO. Called with no locks held.
-pub fn check(t: &TtyRef, op: JobOp) -> Result<(), i32> {
+///
+/// The answer is the foreground group that it was given for. A reader takes
+/// input under the lock of the input, and only while `t.fg_pgrp()` is that group
+/// still: another CPU can put a shell in front, and its input in the queue, right
+/// after the answer. If it is not, the reader asks again.
+pub fn check(t: &TtyRef, op: JobOp) -> Result<Option<ProcessId>, i32> {
     // Output needs no permission without TOSTOP, and then no process lookup.
     if op == JobOp::Write && t.termios().c_lflag & TOSTOP == 0 {
-        return Ok(());
+        return Ok(None);
     }
     let sig = if op == JobOp::Read { SIGTTIN } else { SIGTTOU };
     let pgid = {
         let guard = crate::process::manager();
         let tid = crate::task::scheduler::current_thread_id();
+        let front = t.fg_pgrp();
         let Some((pm, (_, row))) = guard.as_ref().and_then(|pm| Some((pm, pm.find_process_by_thread(tid?)?))) else {
-            return Ok(());
+            return Ok(front);
         };
-        if row.ctty != Some(t.id()) || t.fg_pgrp().is_none_or(|foreground| foreground == row.pgid) {
-            return Ok(());
+        if row.ctty != Some(t.id()) || front.is_none_or(|front| front == row.pgid) {
+            return Ok(front);
         }
         if row.signals.is_blocked(sig) || row.signals.get_handler(sig).is_ignore() {
-            return if op == JobOp::Read { Err(EIO) } else { Ok(()) };
+            return if op == JobOp::Read { Err(EIO) } else { Ok(front) };
         }
         if pm.process_group_is_orphaned(row.pgid) {
             return Err(EIO);

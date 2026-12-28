@@ -135,6 +135,32 @@ class toolchain_sysroot_test(unittest.TestCase):
                 self.assertEqual(len(data), 1)
                 self.assertGreater(data[0][6], data[0][5])
 
+    def test_loads_share_no_page_when_their_first_section_is_empty(self):
+        # Neither .rodata nor .data, but a descriptor in .data.rel.ro and a slot
+        # in the global offset table. A page of code that another load maps
+        # too cannot be run on x86-64.
+        self.source.write_text(
+            "extern int absent(void) __attribute__((weak));\n"
+            "static int target;\n"
+            "__attribute__((section(\".data.rel.ro\"))) int *volatile descriptor = &target;\n"
+            "int (*volatile address)(void);\n"
+            "void _start(void) { address = absent; *descriptor = 1; }\n"
+        )
+        for arch in TARGETS:
+            with self.subTest(arch=arch):
+                result = self.build(arch)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                elf = self.output.read_bytes()
+                offset, = struct.unpack_from("<Q", elf, 32)
+                count, = struct.unpack_from("<H", elf, 56)
+                headers = [struct.unpack_from("<IIQQQQQQ", elf, offset + 56 * index)
+                           for index in range(count)]
+                loads = [(header[1], header[3] // 4096, (header[3] + header[6] - 1) // 4096)
+                         for header in headers if header[0] == 1]
+                self.assertEqual([flags for flags, _, _ in loads], [5, 4, 6])
+                for (_, _, last), (_, first, _) in zip(loads, loads[1:]):
+                    self.assertGreater(first, last, loads)
+
     def test_external_archive_is_refused(self):
         self.source.write_text("void _start(void) {}\n")
         outside = self.root / "external.a"

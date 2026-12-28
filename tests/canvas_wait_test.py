@@ -111,10 +111,10 @@ mod ipc {
         pub static INPUT_READERS: WaitQueue = WaitQueue;
         pub struct VtInput { pub readers: WaitQueue }
         pub fn vt_input(_: usize) -> Option<VtInput> { unreachable!() }
-        pub fn read_or_prepare(_: &mut [u8], _: bool, _: &dyn Fn() -> bool, _: &mut Option<()>)
+        pub fn read_or_prepare(_: &mut [u8], _: bool, _: &dyn Fn() -> bool, _: &dyn Fn() -> bool, _: &mut Option<()>)
             -> Result<usize, PrepareOutcome> { unreachable!() }
         impl VtInput {
-            pub fn read_or_prepare(&self, _: &mut [u8], _: bool, _: &dyn Fn() -> bool, _: &mut Option<()>)
+            pub fn read_or_prepare(&self, _: &mut [u8], _: bool, _: &dyn Fn() -> bool, _: &dyn Fn() -> bool, _: &mut Option<()>)
                 -> Result<usize, PrepareOutcome> { unreachable!() }
         }
     }
@@ -127,14 +127,23 @@ mod fs {
         }
     }
 }
+mod process {
+    #[derive(Clone, Copy, PartialEq)]
+    pub struct ProcessId;
+}
 mod tty {
     pub struct Vt;
     pub fn console() -> Option<Vt> { unreachable!() }
     pub mod driver { pub fn vt(_: usize) -> Option<super::Vt> { unreachable!() } }
-    pub mod ctty { pub enum TtyRef { Vt(super::Vt) } }
+    pub mod ctty {
+        pub enum TtyRef { Vt(super::Vt) }
+        impl TtyRef {
+            pub fn fg_pgrp(&self) -> Option<crate::process::ProcessId> { unreachable!() }
+        }
+    }
     pub mod jobctl {
         pub enum JobOp { Read }
-        pub fn check(_: &super::ctty::TtyRef, _: JobOp) -> Result<(), i32> { unreachable!() }
+        pub fn check(_: &super::ctty::TtyRef, _: JobOp) -> Result<Option<crate::process::ProcessId>, i32> { unreachable!() }
     }
 }
 mod display {

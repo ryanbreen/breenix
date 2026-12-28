@@ -457,16 +457,16 @@ pub fn virtual_entry(path: &str) -> Option<Option<bool>> {
         Err(_) => None,
     })
 }
-pub fn stat_path(path: &str) -> Option<Result<(Stat, Option<ShmFile>), u64>> {
+/// Fill `st` for the directory, or for an object, which is returned.
+pub fn stat_path(path: &str, st: &mut Stat) -> Option<Result<Option<ShmFile>, u64>> {
     let name = match component(path)? {
         Ok(name) => name,
         Err(e) => return Some(Err(e)),
     };
     Some((|| {
-        let mut st = Stat::zeroed();
         if name.is_empty() {
-            fill_directory(&mut st);
-            Ok((st, None))
+            fill_directory(st);
+            Ok(None)
         } else {
             let object = shm_names()
                 .iter()
@@ -479,8 +479,8 @@ pub fn stat_path(path: &str) -> Option<Result<(Stat, Option<ShmFile>), u64>> {
                 linkable: false,
                 position: IrqSafeMutex::new(0),
             };
-            file.fill_stat(&mut st);
-            Ok((st, Some(file)))
+            file.fill_stat(st);
+            Ok(Some(file))
         }
     })())
 }

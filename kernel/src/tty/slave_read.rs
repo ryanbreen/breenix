@@ -29,11 +29,13 @@ pub fn read(pair: &Arc<PtyPair>, buf_ptr: u64, count: u64, nonblocking: bool, op
     let mut read = super::line_discipline::ReadState::default();
     let mut line = [0; MAX_CANON];
     loop {
-        if let Err(e) = jobctl::check(&terminal, JobOp::Read) {
-            return SyscallResult::Err(e as u64);
-        }
+        let front = match jobctl::check(&terminal, JobOp::Read) {
+            Ok(front) => front,
+            Err(e) => return SyscallResult::Err(e as u64),
+        };
         let mut ldisc = pair.ldisc.lock();
         if pair.master_closed() || pair.revoked_since(opened) { return SyscallResult::Ok(0); }
+        if terminal.fg_pgrp() != front { continue; }
         let available = ldisc.bytes_available();
         if read.ready(ldisc.termios(), count, available, ldisc.has_data(), now_ns())
             || (nonblocking && available > 0)

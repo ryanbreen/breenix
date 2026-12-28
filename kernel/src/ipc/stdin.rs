@@ -565,10 +565,14 @@ fn now_ns() -> u64 {
 
 /// Check/copy and publish under one ring guard with local IRQs masked.
 /// The guard is dropped here before the scheduler wait lifecycle.
+/// `Mismatch`, with nothing taken, once `front` says that the caller's leave to
+/// read is out of date (`jobctl::check`): input comes in under the discipline's
+/// lock, so none that came after another group's turn began is taken.
 pub(crate) fn read_or_prepare(
     buf: &mut [u8],
     is_nonblocking: bool,
     live: &dyn Fn() -> bool,
+    front: &dyn Fn() -> bool,
     state: &mut Option<ReadState>,
 ) -> Result<usize, PrepareOutcome> {
     // A process reading the console ends the boot splash.
@@ -580,6 +584,7 @@ pub(crate) fn read_or_prepare(
         if d.has_data() { crate::arch_without_interrupts(|| admit(0, &mut d)); }
         d
     });
+    if !front() { return Err(PrepareOutcome::Mismatch); }
     let read = state.get_or_insert_with(ReadState::default);
     crate::arch_without_interrupts(|| {
         let mut buffer = STDIN_BUFFER.lock();
@@ -634,10 +639,11 @@ impl VtInput {
     }
 
     pub(crate) fn read_or_prepare(&self, buf: &mut [u8], is_nonblocking: bool, live: &dyn Fn() -> bool,
-        state: &mut Option<ReadState>) -> Result<usize, PrepareOutcome> {
+        front: &dyn Fn() -> bool, state: &mut Option<ReadState>) -> Result<usize, PrepareOutcome> {
         let Some(tty) = crate::tty::driver::vt(self.number) else { return Ok(0) };
         let mut d = tty.ldisc.lock();
         if !live() { return Ok(0); }
+        if !front() { return Err(PrepareOutcome::Mismatch); }
         let read = state.get_or_insert_with(ReadState::default);
         if read.ready(d.termios(), buf.len(), d.bytes_available(), d.has_data(), now_ns())
             || (is_nonblocking && d.has_data())

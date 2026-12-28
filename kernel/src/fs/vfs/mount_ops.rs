@@ -31,8 +31,7 @@ use alloc::{sync::Arc, vec::Vec};
 /// since the walk.
 pub fn claim_cover<P: AsRef<[u8]>>(point: &namei::Resolved<P>) -> Result<(InodeKey, registry::Claim), u64> {
     let namei::Target::Inode { mount, ino, .. } = point.target else {
-        let absent = matches!(point.target, namei::Target::Absent { .. } | namei::Target::User { node: 0, .. });
-        return Err(if absent || point.virtual_absent { ENOENT } else { EBUSY } as u64);
+        return Err(if point.is_absent() { ENOENT } else { EBUSY } as u64);
     };
     if point.is_mount_point() {
         return Err(EBUSY as u64);
@@ -349,8 +348,7 @@ mod entry {
         let (mount, ino) = match point.target {
             Target::Inode { file_type: NodeKind::Directory, .. } => return Err(ENOTDIR as u64),
             Target::Inode { mount, ino, .. } => (mount.0, ino),
-            Target::Absent { .. } => return Err(ENOENT as u64),
-            _ if point.virtual_absent => return Err(ENOENT as u64),
+            _ if point.is_absent() => return Err(ENOENT as u64),
             _ if point.entered.is_some() => return Err(EBUSY as u64),
             _ => return Err(EINVAL as u64),
         };
@@ -370,15 +368,16 @@ mod entry {
         placed(point, (mount, ino), parent, Some(claim))
     }
 
-    /// The mount whose root `point` is, of the caller's namespace: EINVAL
-    /// otherwise, as mount(2) says of a remount and of a move. The boot's
-    /// virtual filesystems stay where, and as, the boot put them.
+    /// The mount whose root `point` is, of the caller's namespace: ENOENT if
+    /// nothing is there, and EINVAL otherwise, as mount(2) says of a remount and
+    /// of a move. The boot's virtual filesystems stay where, and as, the boot
+    /// put them.
     fn mounted_at(point: &namei::Resolved<Vec<u8>>, cred: &Credentials) -> Result<usize, u64> {
         let id = match (point.target, point.entered) {
             (Target::Inode { mount, ino, .. }, _) if registry::root_inode(mount.0) == Some(ino) => mount.0,
             (Target::User { mount, node: ufs_abi::payload::ROOT, .. }, _) => mount as usize,
             (_, Some(id)) => id,
-            _ => return Err(EINVAL as u64),
+            _ => return Err(if point.is_absent() { ENOENT } else { EINVAL } as u64),
         };
         own(id, cred)?;
         Ok(id)
@@ -440,10 +439,7 @@ mod entry {
                     return Ok(new_virtual(place(target, cred)?, kind, MountFlags::default(), Vec::new())?);
                 }
                 let Target::Inode { mount, .. } = from.target else {
-                    return Err(match from.target {
-                        Target::Absent { .. } => ENOENT,
-                        _ => EINVAL,
-                    } as u64);
+                    return Err(if from.is_absent() { ENOENT } else { EINVAL } as u64);
                 };
                 own(mount.0, cred)?;
                 let (_, node) = names::target(&from)?;
@@ -467,7 +463,7 @@ mod entry {
             let point = resolve_at(AT_FDCWD, &userptr::copy_path_bytes_from_user(at)?, true, cred)?;
             match point.target {
                 Target::Inode { file_type: NodeKind::Directory, mount, .. } => own(mount.0, cred).map(|()| point),
-                Target::Absent { .. } => Err(ENOENT as u64),
+                _ if point.is_absent() => Err(ENOENT as u64),
                 Target::Inode { .. } => Err(ENOTDIR as u64),
                 _ => Err(EINVAL as u64),
             }

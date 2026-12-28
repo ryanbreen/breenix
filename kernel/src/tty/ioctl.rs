@@ -287,7 +287,7 @@ pub enum Side {
 /// the descriptor's access mode, goes to `ctty::take` instead. Called with no
 /// locks held.
 pub fn dispatch(t: &TtyRef, side: Side, request: u64, arg: u64) -> Result<i32, i32> {
-    let foreground = || jobctl::check(t, JobOp::Change);
+    let foreground = || jobctl::check(t, JobOp::Change).map(|_| ());
     let device = || match t {
         TtyRef::Pty(pair) => pty_ioctl(pair, side, request, arg),
         TtyRef::Vt(tty) if vt_ioctl::handles(request) => vt_ioctl::ioctl(tty.vt(), request, arg),

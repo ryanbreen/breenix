@@ -5,6 +5,7 @@
 
 use super::{errno, SyscallResult};
 use crate::ipc::pipe::{PipeBuffer, WriteAttempt, PIPE_BUF};
+use crate::process::ProcessId;
 use crate::task::thread::ThreadState;
 use crate::task::waitqueue::{PrepareOutcome, WaitQueue};
 use crate::tty::ctty::TtyRef;
@@ -135,12 +136,13 @@ pub(crate) fn read_console(buf: &mut [u8], is_nonblocking: bool, live: &dyn Fn()
     let terminal = crate::tty::console().map(TtyRef::Vt);
     let mut state = None;
     loop {
-        check_reader(terminal.as_ref(), buf, live)?;
-        let outcome = match crate::ipc::stdin::read_or_prepare(buf, is_nonblocking, live, &mut state) {
+        let asked = check_reader(terminal.as_ref(), buf, live)?;
+        let front = || asked.is_none_or(|(terminal, group)| terminal.fg_pgrp() == group);
+        let outcome = match crate::ipc::stdin::read_or_prepare(buf, is_nonblocking, live, &front, &mut state) {
             Ok(n) => return Ok(n),
             Err(outcome) => outcome,
         };
-        if is_nonblocking {
+        if is_nonblocking && front() {
             return Err(errno::EAGAIN);
         }
         wait_prepared(&crate::ipc::stdin::INPUT_READERS, outcome)?;
@@ -148,12 +150,19 @@ pub(crate) fn read_console(buf: &mut [u8], is_nonblocking: bool, live: &dyn Fn()
 }
 
 /// POSIX.1-2024 11.1.4, before each look at a terminal's input: a background
-/// reader takes none of it (`jobctl::check`). An empty read and one of a
-/// revoked terminal ask for nothing.
-fn check_reader(terminal: Option<&TtyRef>, buf: &[u8], live: &dyn Fn() -> bool) -> Result<(), i32> {
+/// reader takes none of it (`jobctl::check`). The answer is for the group that
+/// comes with it, which the look asks about again under the input's lock. An
+/// empty read and one of a revoked terminal ask for nothing.
+fn check_reader<'a>(
+    terminal: Option<&'a TtyRef>,
+    buf: &[u8],
+    live: &dyn Fn() -> bool,
+) -> Result<Option<(&'a TtyRef, Option<ProcessId>)>, i32> {
     match terminal {
-        Some(terminal) if !buf.is_empty() && live() => jobctl::check(terminal, JobOp::Read),
-        _ => Ok(()),
+        Some(terminal) if !buf.is_empty() && live() => {
+            jobctl::check(terminal, JobOp::Read).map(|group| Some((terminal, group)))
+        }
+        _ => Ok(None),
     }
 }
 
@@ -175,12 +184,13 @@ pub(crate) fn read_terminal(
     };
     let mut state = None;
     loop {
-        check_reader(terminal.as_ref(), buf, live)?;
-        let outcome = match input.read_or_prepare(buf, is_nonblocking, live, &mut state) {
+        let asked = check_reader(terminal.as_ref(), buf, live)?;
+        let front = || asked.is_none_or(|(terminal, group)| terminal.fg_pgrp() == group);
+        let outcome = match input.read_or_prepare(buf, is_nonblocking, live, &front, &mut state) {
             Ok(n) => return Ok(n),
             Err(outcome) => outcome,
         };
-        if is_nonblocking {
+        if is_nonblocking && front() {
             return Err(errno::EAGAIN);
         }
         wait_prepared(&input.readers, outcome)?;
