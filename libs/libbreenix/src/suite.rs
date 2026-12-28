@@ -1423,7 +1423,7 @@ impl Suite {
         if recording { map_own_program(); }
         let mut before_census = None;
         let before = if recording && baseline_ready {
-            memory_sample(self.id, "before", &mut before_census)
+            memory_sample(self.id, "before", memory_record::settled(), &mut before_census)
         } else {
             None
         };
@@ -1542,7 +1542,19 @@ impl Suite {
             let display = retired.and_then(|()| if screen.gpu.is_some() { gpu_screen::await_console() } else { Ok(()) });
             let mut after_census = None;
             let after = match display {
-                Ok(()) => memory_sample(self.id, "after", &mut after_census),
+                Ok(()) => {
+                    let mut reading = memory_record::settled();
+                    // The suite's connections in TIME_WAIT are its memory too, for a
+                    // minute. Only a reading that would fail waits for their end.
+                    if !memory_record::verdict(self.id, before.as_ref(), reading.as_ref().ok()).1 {
+                        let (closing, waited) = sequence::await_closing_tcp();
+                        if closing != 0 {
+                            emit(&std::format!("SUITE_MEMORY_DETAIL {} after tcp closing={closing} waited_ms={waited}", self.id));
+                            reading = memory_record::settled();
+                        }
+                    }
+                    memory_sample(self.id, "after", reading, &mut after_census)
+                }
                 Err(error) => {
                     emit(&std::format!("SUITE {} ERROR memory {}", self.id, error));
                     None
@@ -1789,8 +1801,8 @@ fn map_own_program() {
 
 /// Print a settled memory sample as `SUITE <id> MEMORY <when> ...`, or an ERROR
 /// line saying why it could not be read.
-fn memory_sample(id: &str, when: &str, census_status: &mut Option<i64>) -> Option<memory_record::Sample> {
-    match memory_record::settled() {
+fn memory_sample(id: &str, when: &str, reading: Result<memory_record::Sample, String>, census_status: &mut Option<i64>) -> Option<memory_record::Sample> {
+    match reading {
         Ok(sample) => {
             if id == "gui-apps" {
                 use crate::gpu::abi::test_control::resident_census as op;

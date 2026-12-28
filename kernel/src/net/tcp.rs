@@ -468,17 +468,19 @@ pub(crate) fn run_timers() -> Option<u64> {
     next
 }
 
-/// Set when a table is nearly full, or was too full for a connection.
+/// Set when a table is nearly full or nearly empty, or was too full for a connection.
 static ROOM_WANTED: AtomicBool = AtomicBool::new(false);
 
-/// Have `ktcptimerd` grow the tables. Called with them held, from thread or softirq.
+/// Have `ktcptimerd` resize the tables. Called with them held, from thread or softirq.
 fn want_room() {
-    ROOM_WANTED.store(true, Ordering::Release);
-    note_timer_deadline(0);
+    if !ROOM_WANTED.swap(true, Ordering::AcqRel) {
+        note_timer_deadline(0);
+    }
 }
 
-/// Grow the tables that are nearly full. The memory comes and goes without the lock.
-/// Without memory they stay as they are, and the next connection asks again.
+/// Give the tables that are nearly full or nearly empty their next size. The memory
+/// comes and goes without the lock. Without memory they stay as they are, and the
+/// next connection that comes or goes asks again.
 pub(crate) fn make_room() {
     if !ROOM_WANTED.swap(false, Ordering::AcqRel) {
         return;
@@ -3405,6 +3407,14 @@ impl ConnTable {
         if let Some(index) = index {
             self.binds.remove(index);
         }
+        self.note_size();
+    }
+
+    /// Have the tables resized once one is nearly full or nearly empty.
+    fn note_size(&self) {
+        if self.established.wants_room().or(self.binds.wants_room()).is_some() {
+            want_room();
+        }
     }
 
     /// Forget a binding. Sockets that share a port may have bound it with
@@ -4817,9 +4827,7 @@ fn handle_syn_for_listener(
     // The table lock also covers output. An ACK cannot see the indexes before
     // this reserved insertion, and allocation failure leaves no child behind.
     tables.conns.insert_reserved(child);
-    if tables.conns.established.wants_room().or(tables.conns.binds.wants_room()).is_some() {
-        want_room();
-    }
+    tables.conns.note_size();
 }
 
 /// Answer a segment no connection or listener takes with a reset

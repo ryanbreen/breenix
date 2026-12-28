@@ -76,6 +76,11 @@ pub(crate) fn seed_wildcard(
     })
 }
 
+/// The connections and the bindings that the tables have memory for.
+pub(crate) fn table_sizes() -> [usize; 2] {
+    with_tcp_connections(|conns| [conns.established.capacity(), conns.binds.capacity()])
+}
+
 /// The entries a connection's send and receive buffers hold memory for.
 pub(crate) fn stream_capacity(id: &ConnectionId) -> Option<(usize, usize)> {
     with_tcp_connections(|conns| {

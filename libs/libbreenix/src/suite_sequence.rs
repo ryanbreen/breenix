@@ -283,6 +283,30 @@ fn drain_tcp() -> String {
     }
 }
 
+/// Wait until no TCP connection is on its way out, up to [`TCP_DRAIN_MS`]: TIME_WAIT
+/// keeps one, and its memory, for 60 seconds. Returns how many there were and the
+/// milliseconds it took. Listeners, connections in use, and those whose program has
+/// yet to close them stay.
+pub(super) fn await_closing_tcp() -> (usize, u64) {
+    progress();
+    let start = monotonic_ns();
+    let closing = || -> usize {
+        ["/proc/net/tcp", "/proc/net/tcp6"].iter().filter_map(|path| std::fs::read_to_string(path).ok())
+            .map(|text| text.lines().skip(1).filter_map(|line| line.split_whitespace().nth(3))
+                .filter(|state| !["01", "08", "0A"].contains(state)).count())
+            .sum()
+    };
+    let first = closing();
+    let mut left = first;
+    let waited = || (monotonic_ns() - start) / 1_000_000;
+    while left != 0 && waited() < TCP_DRAIN_MS {
+        let _ = crate::time::sleep_ms(250);
+        left = closing();
+    }
+    progress();
+    (first, waited())
+}
+
 /// ` memfree=<kB> heapfree=<kB>` from `/proc/meminfo` (MemFree, KernelHeapFree), or
 /// an empty string when it cannot be read.
 fn memory() -> String {

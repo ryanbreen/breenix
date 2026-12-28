@@ -25,7 +25,7 @@ pub(super) struct Buckets<T> {
     entries: Vec<Entry<T>>,
 }
 
-/// Memory for a larger table, taken before the lock is.
+/// Memory for a table of another size, taken before the lock is.
 pub(super) struct Room<T> {
     heads: Vec<usize>,
     entries: Vec<Entry<T>>,
@@ -118,26 +118,45 @@ impl<T> Buckets<T> {
         Ok(())
     }
 
-    /// The size to grow to, once less than a quarter of the present entries still
-    /// fits. An interrupt cannot always grow a table: a block above 512 KiB is mapped
-    /// page by page, which only a thread may do. So a thread does it, in time.
-    pub fn wants_room(&self) -> Option<usize> {
-        let size = self.entries.capacity().min(self.heads.len());
-        (size - self.len() < self.len() / 4).then(|| (size * 2).next_power_of_two())
+    /// The entries there is memory for.
+    #[cfg(test)]
+    pub fn capacity(&self) -> usize {
+        self.entries.capacity().max(self.heads.len())
     }
 
-    /// Move into `room` if it is larger. What is left in it is for the caller to
-    /// free, after the lock.
-    pub fn move_into(&mut self, room: &mut Room<T>) {
-        if room.entries.capacity() > self.entries.capacity() {
-            room.entries.append(&mut self.entries);
-            core::mem::swap(&mut room.entries, &mut self.entries);
+    fn size(&self) -> usize {
+        self.entries.capacity().min(self.heads.len())
+    }
+
+    /// The size this table should have, if not the present one. It doubles once less
+    /// than a quarter of the present entries still fits. An interrupt cannot always
+    /// grow a table: a block above 512 KiB is mapped page by page, which only a
+    /// thread may do. So a thread does it, in time. Once less than an eighth is in
+    /// use, it shrinks to between two and four times what is: half of those left
+    /// have to go before it shrinks again, and more than half as many have to come
+    /// before it grows.
+    pub fn wants_room(&self) -> Option<usize> {
+        let (size, len) = (self.size(), self.len());
+        if size - len < len / 4 {
+            return Some((size * 2).next_power_of_two());
         }
-        if room.heads.len() > self.heads.len() {
-            core::mem::swap(&mut room.heads, &mut self.heads);
-            for index in 0..self.entries.len() {
-                self.link(index);
-            }
+        let less = (len * 2).next_power_of_two().max(INITIAL_BUCKETS);
+        (len < size / 8 && less < size).then_some(less)
+    }
+
+    /// Move into `room` if this table still wants it: connections came and went since
+    /// it was measured. What is left in it is for the caller to free, after the lock.
+    pub fn move_into(&mut self, room: &mut Room<T>) {
+        let (size, len) = (room.heads.len(), self.len());
+        let wanted = self.wants_room().is_some_and(|wanted| (wanted > self.size()) == (size > self.size()));
+        if !wanted || size <= len {
+            return;
+        }
+        room.entries.append(&mut self.entries);
+        core::mem::swap(&mut room.entries, &mut self.entries);
+        core::mem::swap(&mut room.heads, &mut self.heads);
+        for index in 0..self.entries.len() {
+            self.link(index);
         }
     }
 
