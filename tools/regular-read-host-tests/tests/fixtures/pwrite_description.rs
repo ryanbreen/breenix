@@ -48,7 +48,11 @@ thread_local! {
 }
 
 mod memory {
-
+    pub mod layout {
+        pub fn is_valid_user_range(ptr: u64, len: usize) -> bool {
+            ptr != 0 && ptr.checked_add(len as u64).is_some()
+        }
+    }
     pub mod address_space {
         pub struct AddressSpace;
         pub fn current() -> Option<std::sync::Arc<AddressSpace>> { Some(std::sync::Arc::new(AddressSpace)) }

@@ -9,7 +9,7 @@ const HANDLERS: &str = include_str!("../../../kernel/src/syscall/handlers.rs");
 
 #[test]
 fn a_close_during_pwrite_keeps_write_access_until_the_write_returns() {
-    let arm = ["sys_pwrite64", "do_pwrite64", "may_write_contents", "write_positional_file"]
+    let arm = ["copy_from_user", "sys_pwrite64", "do_pwrite64", "may_write_contents", "write_positional_file"]
         .map(|name| item(HANDLERS, name))
         .join("\n");
     let attrs = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../kernel/src/fs/attrs.rs");
