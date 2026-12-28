@@ -88,24 +88,29 @@ impl Peer {
     }
 }
 
+/// Set SO_SNDBUF, as the kernel doubles it, and TCP_NODELAY.
+fn set_options(flow: &Flow, sndbuf: usize, nodelay: bool) {
+    tcp::tcp_set_options(&flow.id, || tcp::ConnOptions {
+        rcvbuf: 2 * tcp::DEFAULT_RCVBUF,
+        sndbuf,
+        keepalive: None,
+        nodelay,
+        cork: false,
+        push: false,
+        reuse: false,
+        device: None,
+        fields: 64.into(),
+        oobinline: false,
+        signals_urgent: false,
+    });
+}
+
 /// Send `total` bytes, written as fast as the send buffer takes them.
 fn send_over(port: u16, line: Line, total: usize) -> Run {
     let (flow, _) = Flow::connect_over(port, line.rtt_ms, true);
     flow.sent();
     if let Some(sndbuf) = line.sndbuf {
-        tcp::tcp_set_options(&flow.id, || tcp::ConnOptions {
-            rcvbuf: 2 * tcp::DEFAULT_RCVBUF,
-            sndbuf: 2 * sndbuf,
-            keepalive: None,
-            nodelay: false,
-            cork: false,
-            push: false,
-            reuse: false,
-            device: None,
-            fields: 64.into(),
-            oobinline: false,
-            signals_urgent: false,
-        });
+        set_options(&flow, 2 * sndbuf, false);
     }
     let start = harness::now_ms();
     let end = flow.data_start.wrapping_add(total as u32);
@@ -245,6 +250,71 @@ fn a_second_loss_after_all_was_sent_goes_again_at_once() {
     two_losses(42_401, 5);
     // Too little follows this one to call it lost, so time does.
     two_losses(42_402, 8);
+}
+
+/// Write segments of the lengths `lens` at once over 30 ms, and lose those that
+/// `lost` names, once each. Returns how long the peer waits for all of it.
+fn deliver_without(port: u16, lens: &[usize], lost: &[usize]) -> u64 {
+    let (flow, _) = Flow::connect_over(port, 30, true);
+    flow.sent();
+    set_options(&flow, tcp::DEFAULT_SNDBUF, true);
+    lens.iter().for_each(|&len| flow.write(len));
+    let mut left = flow.sent();
+    assert_eq!(left.iter().map(|sent| sent.len).collect::<Vec<_>>(), lens);
+    for &at in lost {
+        left[at].len = 0;
+    }
+    let end = flow.data_start.wrapping_add(lens.iter().sum::<usize>() as u32);
+    let mut peer = Peer { next: flow.data_start, held: Vec::new() };
+    let start = harness::now_ms();
+    let mut flying: VecDeque<_> = left.into_iter().map(|sent| (start + 15, sent)).collect();
+    let mut acks = VecDeque::new();
+    while peer.next != end {
+        harness::advance(1);
+        let now = harness::now_ms();
+        while flying.front().is_some_and(|&(at, _)| at <= now) {
+            let (_, sent) = flying.pop_front().unwrap();
+            if sent.len != 0 {
+                peer.take(sent.seq, sent.len);
+                let blocks: Vec<_> = peer.held.iter().copied().take(4).collect();
+                acks.push_back((now + 15, peer.next, blocks));
+            }
+        }
+        while acks.front().is_some_and(|ack| ack.0 <= now) {
+            let (_, ack, blocks) = acks.pop_front().unwrap();
+            flow.ack_sacked(ack, &blocks);
+        }
+        tcp::run_timers();
+        flying.extend(flow.sent().into_iter().map(|sent| (now + 15, sent)));
+    }
+    tcp::tcp_close_connection(&flow.id, true, false).unwrap();
+    flow.sent();
+    harness::now_ms() - start
+}
+
+/// Whichever segments of a flight are lost, and however short some are, their
+/// repairs do not wait for the retransmission timer, a second or more, as long
+/// as one of them arrived.
+#[test]
+fn no_losses_of_a_flight_wait_for_the_retransmission_timer() {
+    let _serial = harness::lock(14_000_000);
+    const ONE: usize = harness::SMSS as usize;
+    let mut slow = Vec::new();
+    for lens in [
+        &[100, ONE, ONE, ONE, ONE, 100][..],
+        &[ONE; 8],
+        &[ONE, 100, ONE, 100, ONE, 100, ONE, 100],
+        &[100, 100, 100, ONE, ONE, ONE, 100, 100],
+    ] {
+        for set in 1u32..(1 << lens.len()) - 1 {
+            let lost: Vec<usize> = (0..lens.len()).filter(|at| set >> at & 1 != 0).collect();
+            let ms = deliver_without(42_403, lens, &lost);
+            if ms > 500 {
+                slow.push((lens, lost, ms));
+            }
+        }
+    }
+    assert!(slow.is_empty(), "{} waited, the first {:?}", slow.len(), slow[0]);
 }
 
 /// Of a short answer, the last segments have nothing behind them that would

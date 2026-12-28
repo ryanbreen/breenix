@@ -2276,9 +2276,10 @@ impl TcpConnection {
         }
     }
 
-    /// Where the peer holds something sent after the oldest hole, or after that
+    /// Where the peer has something sent after the oldest hole, or after that
     /// was sent again, but too little to call it lost, only time tells it from
-    /// late: a quarter of a round trip (RFC 8985 section 6.2, step 4).
+    /// late: a quarter of a round trip (RFC 8985 section 6.2, step 4) without
+    /// progress.
     fn arm_late(&mut self) {
         let wanted = if self.recovery.active() {
             self.recovery.by_sack()
@@ -2299,8 +2300,12 @@ impl TcpConnection {
     /// That time is over.
     fn count_late_as_lost(&mut self) {
         self.late_deadline_ms = None;
-        if self.recovery.by_sack() {
+        if self.recovery.by_sack() && self.sacked.oldest_resent(self.send_unack) {
             self.repair = Some(Repair::Again);
+        } else if self.sacked.is_empty() {
+            // The end of the flight is missing, however much that is. What the
+            // peer says of its last segment tells (RFC 6675's rescue).
+            self.send_probe();
         } else {
             self.sacked.all_lost();
             self.note_duplicate();
@@ -2355,6 +2360,7 @@ impl TcpConnection {
             TX_RETRANSMITTED_SEGMENTS.fetch_add(1, Ordering::Relaxed);
             TX_TAIL_PROBES.fetch_add(1, Ordering::Relaxed);
         }
+        self.recovery.sent(len as u32);
         self.probe_resent = !fresh;
         self.last_send_ms = now_ms();
         self.sacked.probe(self.send_unack.wrapping_add((offset + len) as u32));
@@ -2367,14 +2373,18 @@ impl TcpConnection {
     }
 
     /// Send again what the peer's SACK blocks show lost, as far as the
-    /// congestion window allows (RFC 6675 section 5, step C). False when IP
-    /// output refused a segment.
+    /// congestion window allows (RFC 6675 section 5, step C). The oldest goes
+    /// whatever that allows, as after a partial acknowledgement (RFC 6582
+    /// section 3.2): once short segments have earned less than a whole one,
+    /// nothing else may be left to arrive. False when IP output refused a
+    /// segment.
     fn send_lost(&mut self) -> bool {
         let smss = u32::from(self.mss);
         while let Some((seq, len)) = self.sacked.next_lost(self.send_unack, smss) {
             let offset = seq.wrapping_sub(self.send_unack) as usize;
             let len = (len as usize).min(self.tx_buffer.len().saturating_sub(offset));
-            if len == 0 || self.in_flight() + usize::from(self.mss) > self.cc.cwnd() as usize {
+            let allowed = self.in_flight() + usize::from(self.mss) <= self.cc.cwnd() as usize;
+            if len == 0 || offset != 0 && !allowed {
                 break;
             }
             if !self.send_data(offset, len) {
@@ -2793,10 +2803,12 @@ impl TcpConnection {
             let data = acked.min(self.tx_buffer.len());
             self.tx_buffer.consume(data);
             self.send_unack = ack;
-            let probed = self.sacked.advance(ack, self.send_max);
+            self.late_deadline_ms = None;
+            let probed = self.sacked.advance(ack, self.send_max) && !self.recovery.active();
             if probed && self.probe_resent && !header.sack.repeats(ack) {
                 // The probe filled a hole that nothing else showed: the line
-                // lost a segment, and the window answers (RFC 8985 7.4).
+                // lost a segment, and the window answers (RFC 8985 7.4). In a
+                // recovery it has.
                 self.cc.on_enter_recovery(flight_was, smss, false);
             }
             self.sacked.take(&header.sack, ack, self.send_max);

@@ -213,17 +213,22 @@ impl Scoreboard {
         self.held_since_resent(una, (DUP_THRESHOLD as u32 - 1) * smss)
     }
 
-    /// The peer holds something that was sent after the oldest hole last went,
-    /// but too little to call that lost.
+    /// In a recovery, the peer has something that was sent after the oldest
+    /// hole last went, but too little to call that lost. Until that goes again,
+    /// the repair of the hole before it is such a thing, whatever is held; with
+    /// nothing held, one tail loss probe asks.
     pub fn oldest_late(&self, una: u32, smss: u32) -> bool {
         if self.oldest_resent(una) {
             self.held_since_resent(una, 0)
+        } else if self.is_empty() {
+            !self.probing()
         } else {
-            !self.is_empty() && !self.oldest_lost(una, smss)
+            !self.oldest_lost(una, smss)
         }
     }
 
-    fn oldest_resent(&self, una: u32) -> bool {
+    /// The oldest hole was sent again in this recovery.
+    pub fn oldest_resent(&self, una: u32) -> bool {
         self.resent_to.is_some_and(|to| seq_lt(una, to))
     }
 
