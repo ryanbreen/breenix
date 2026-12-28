@@ -428,6 +428,7 @@ mod window_checks;
 mod lookup_checks;
 mod line_checks;
 mod two_ends_checks;
+mod closing_checks;
 mod mss_checks;
 mod nagle_checks;
 mod option_checks;

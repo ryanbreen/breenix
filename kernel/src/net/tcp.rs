@@ -177,6 +177,13 @@ static TX_TAIL_PROBES: AtomicU64 = AtomicU64::new(0);
 /// Of those: resends after a retransmission timeout, the oldest segment and
 /// what slow start sends again behind it.
 static TX_TIMEOUT_RETRANSMITS: AtomicU64 = AtomicU64::new(0);
+/// Of the timeouts: those of a SYN or a SYN+ACK. A scanner that never answers
+/// ours makes six.
+static TX_SYN_RETRANSMITS: AtomicU64 = AtomicU64::new(0);
+/// Probes of a window that the peer keeps shut. These are not timeouts.
+static TX_WINDOW_PROBES: AtomicU64 = AtomicU64::new(0);
+/// Connections given up because the peer stopped answering.
+static TIMEOUT_ABORTS: AtomicU64 = AtomicU64::new(0);
 /// Fast recoveries begun.
 static TX_FAST_RECOVERIES: AtomicU64 = AtomicU64::new(0);
 /// Batches of new data the device was given to cut into segments, and the
@@ -2362,7 +2369,7 @@ impl TcpConnection {
     }
 
     /// Send a new segment, or without one the last again (RFC 8985 section
-    /// 7.3), so that the peer's answer says what is missing before it. Data
+    /// 7.3), be it a FIN alone, so that the peer's answer says what is missing before it. Data
     /// that Nagle's rule holds stays held. False when IP output refused it.
     fn send_probe(&mut self) -> bool {
         self.probe_deadline_ms = None;
@@ -2374,12 +2381,18 @@ impl TcpConnection {
         let len = flight.min(mss);
         let offset = if fresh { self.tx_sent } else { flight - len };
         let len = if fresh { mss } else { len };
-        if len == 0 {
+        let end = if len != 0 {
+            if !self.send_data(offset, len) {
+                return false;
+            }
+            self.send_unack.wrapping_add((offset + len) as u32)
+        } else if self.fin_seq.is_none() || self.fin_acked {
             return true;
-        }
-        if !self.send_data(offset, len) {
+        } else if self.send_fin_again() {
+            self.send_max
+        } else {
             return false;
-        }
+        };
         if fresh {
             self.tx_sent += len;
             self.send_next = self.send_next.wrapping_add(len as u32);
@@ -2392,9 +2405,19 @@ impl TcpConnection {
         self.recovery.sent(len as u32);
         self.probe_resent = !fresh;
         self.last_send_ms = now_ms();
-        self.sacked.probe(self.send_unack.wrapping_add((offset + len) as u32));
+        self.sacked.probe(end);
         self.restart_retransmit();
         true
+    }
+
+    /// Send the FIN that is in flight again. False when IP output refused it.
+    fn send_fin_again(&mut self) -> bool {
+        let seg = self.segment(self.fin_seq.unwrap_or(self.send_next), TcpFlags::fin_ack());
+        let sent = transmit(&seg, &[], [&[], &[]]);
+        if sent {
+            self.record_window(&seg);
+        }
+        sent
     }
 
     /// Bytes in the network, as far as the peer's SACK blocks say.
@@ -2442,14 +2465,10 @@ impl TcpConnection {
             }
             self.sacked.resent(self.send_unack.wrapping_add(len as u32), self.send_max, true);
             self.recovery.sent(len as u32);
-        } else if let Some(fin) = self.fin_seq.filter(|_| !self.fin_acked) {
-            let seg = self.segment(fin, TcpFlags::fin_ack());
-            if !transmit(&seg, &[], [&[], &[]]) {
-                return false;
-            }
-            self.record_window(&seg);
-        } else {
+        } else if self.fin_seq.is_none() || self.fin_acked {
             return true;
+        } else if !self.send_fin_again() {
+            return false;
         }
         // Karn's rule: an ACK may now answer either copy, so it is not timed.
         self.rtt_probe = None;
@@ -2695,6 +2714,7 @@ impl TcpConnection {
         }
         let handshake = matches!(self.state, TcpState::SynSent | TcpState::SynReceived);
         if self.retries >= if handshake { MAX_SYN_RETRIES } else { MAX_RETRIES } {
+            TIMEOUT_ABORTS.fetch_add(1, Ordering::Relaxed);
             self.error = Some(ETIMEDOUT);
             self.close_now();
         } else if handshake {
@@ -2724,6 +2744,7 @@ impl TcpConnection {
         };
         if sent {
             TX_RETRANSMIT_TIMEOUTS.fetch_add(1, Ordering::Relaxed);
+            TX_SYN_RETRANSMITS.fetch_add(1, Ordering::Relaxed);
             count_resend(Some(Resend::Timeout));
         }
         self.rtt_probe = None;
@@ -2744,6 +2765,7 @@ impl TcpConnection {
                 self.send_max = end;
             }
             self.last_send_ms = now;
+            TX_WINDOW_PROBES.fetch_add(1, Ordering::Relaxed);
         }
         self.rtt_probe = None;
         self.retries += 1;
@@ -3172,6 +3194,7 @@ impl TcpConnection {
             }
         }
         if give_up {
+            TIMEOUT_ABORTS.fetch_add(1, Ordering::Relaxed);
             self.error = Some(ETIMEDOUT);
             self.send_reset();
             self.close_now();
@@ -3637,7 +3660,10 @@ fn each_connection(mut f: impl FnMut(&mut TcpConnection)) {
 }
 
 /// `/proc/net/tcp_stats`: transmit-side counters since boot, one `name: value` line each.
-/// `retransmit_timeouts` counts timer expiries; `retransmitted_segments` counts the
+/// `retransmit_timeouts` counts timer expiries, those of a peer that went away
+/// included, as Linux's TCPTimeouts does. `syn_retransmits` are the ones of a
+/// handshake, and `timeout_aborts` the connections they ended (TCPSynRetrans and
+/// TCPAbortOnTimeout there). `retransmitted_segments` counts the
 /// segments actually sent again, with the share of fast retransmits, partial-ACK
 /// repairs, holes SACK blocks show, tail probes, and resends after a timeout;
 /// `fast_recoveries` counts recoveries begun.
@@ -3653,6 +3679,9 @@ pub fn proc_net_tcp_stats() -> Result<alloc::string::String, i32> {
         ("sack_retransmits", &TX_SACK_RETRANSMITS),
         ("tail_probes", &TX_TAIL_PROBES),
         ("timeout_retransmits", &TX_TIMEOUT_RETRANSMITS),
+        ("syn_retransmits", &TX_SYN_RETRANSMITS),
+        ("window_probes", &TX_WINDOW_PROBES),
+        ("timeout_aborts", &TIMEOUT_ABORTS),
         ("fast_recoveries", &TX_FAST_RECOVERIES),
         ("offload_batches", &TX_OFFLOAD_BATCHES),
         ("offload_segments", &TX_OFFLOAD_SEGMENTS),
@@ -4483,6 +4512,21 @@ fn handle_tcp_for_connection<'a>(
         }
         if header.flags.fin && conn.state == TcpState::TimeWait {
             conn.timer_since_ms = now_ms();
+        }
+        // The peer's last segment again, though, can be the only one that
+        // acknowledges what this end sent since: a FIN that crossed ours and
+        // comes again to acknowledge it. Linux takes that too.
+        if seg_len != 0
+            && header.seq_num.wrapping_add(seg_len) == conn.recv_next
+            && header.flags.ack
+            && !header.flags.syn
+            && conn.state != TcpState::SynReceived
+            && !seq_lt(conn.send_max, header.ack_num)
+        {
+            conn.process_ack(header, payload.len());
+            if conn.state == TcpState::Closed {
+                return;
+            }
         }
         conn.answer_unwanted(seg_len != 0);
         return;
