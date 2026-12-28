@@ -69,7 +69,14 @@ pub mod block {
     }
 }
 
+std::thread_local! {
+    static MASKED: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+/// The sections that this thread ran with interrupts masked, in the kernel.
+#[cfg(test)]
+fn masked_sections() -> usize { MASKED.with(core::cell::Cell::get) }
 pub fn arch_without_interrupts<R>(f: impl FnOnce() -> R) -> R {
+    MASKED.with(|masked| masked.set(masked.get() + 1));
     f()
 }
 

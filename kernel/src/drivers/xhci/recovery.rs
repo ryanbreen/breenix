@@ -161,6 +161,13 @@ pub(super) fn dispatch(events: &mut impl Events) {
     events.deliver_input();
 }
 
+/// A queue with room for each port number, so that `queue_port` needs no memory.
+pub(super) fn port_queue() -> Result<VecDeque<u8>, alloc::collections::TryReserveError> {
+    let mut waiting = VecDeque::new();
+    waiting.try_reserve_exact(1 << u8::BITS)?;
+    Ok(waiting)
+}
+
 /// Queue a change of `port`. What changed stays latched in its PORTSC, so a port
 /// waits once however often it changes.
 pub(super) fn queue_port(waiting: &mut VecDeque<u8>, port: u8) {

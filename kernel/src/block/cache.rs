@@ -550,6 +550,40 @@ impl State {
         buffer
     }
 
+    /// Whether no one but the staged blocks of `group`, and `holders` of the
+    /// caller, holds it: then no one can submit it.
+    fn stranded(group: &Arc<HoldGroup>, holders: usize) -> bool {
+        Arc::strong_count(group) == group.staged.lock().len + holders
+    }
+
+    /// Drop up to `limit` staged blocks of a group that no one can submit,
+    /// but none that a reader waits for. The caller has its own handle on
+    /// `group`, so its last one goes outside the state lock. Each block leaves
+    /// the chain with its entry, so the rest is whole at the end of a hold.
+    /// Returns whether to go on.
+    fn drop_stranded(&mut self, group: &Arc<HoldGroup>, limit: usize) -> bool {
+        if !Self::stranded(group, 1) { return false; }
+        let mut staged = group.staged.lock();
+        let (mut kept, mut next, mut dropped) = (None, staged.head, 0);
+        for _ in 0..limit {
+            let Some(block) = next else { return false };
+            let key = (group.device, block);
+            next = *self.staged_link(key);
+            if self.buffers.get(&key).is_some_and(|entry| entry.waiters != 0) {
+                kept = Some(block);
+                continue;
+            }
+            match kept {
+                Some(kept) => *self.staged_link((group.device, kept)) = next,
+                None => staged.head = next,
+            }
+            staged.len -= 1;
+            self.remove(key);
+            dropped += 1;
+        }
+        dropped != 0
+    }
+
     /// Sort a group's staged chain by block in place and return its new
     /// head: a bottom-up merge sort over the entries' own links, so it
     /// neither allocates nor recurses, and visits only the chain's entries.
@@ -753,6 +787,9 @@ pub struct Release {
 /// Entries `release_clean` drops per hold of the state lock, so a release
 /// of a full cache does not keep interrupts masked for its whole walk.
 const RELEASE_BATCH: usize = 64;
+/// Entries that a look over the cache visits per hold of the state lock, and
+/// staged blocks that a commit takes per hold (#3014).
+const SCAN_BATCH: usize = 256;
 /// The unit a shrinker counts in (E1 plan, 7.3).
 const FRAME_BYTES: usize = 4096;
 
@@ -932,21 +969,41 @@ impl<W: Wait> BufferCache<W> {
     }
 
     fn request_commits(&self) {
-        use core::ops::Bound::{Excluded, Unbounded};
-        let mut start = Unbounded;
-        while let Some((key, request_commit)) = self.with(|state| {
-            state.buffers.range(start).find_map(|&(key, ref entry)| {
-                if let BufferState::Dirty { group, .. } = &entry.status {
-                    if !group.requested.swap(true, Ordering::Relaxed) {
-                        // Not the group, whose holders can submit it (`discard`).
-                        return Some((key, group.request_commit.clone()));
-                    }
-                }
-                None
-            })
-        }) {
-            start = Excluded(key);
+        self.scan(|_, _, entry| {
+            let BufferState::Dirty { group, .. } = &entry.status else { return None };
+            // Not the group, whose holders can submit it (`discard`).
+            (!group.requested.swap(true, Ordering::Relaxed)).then(|| group.request_commit.clone())
+        }, |request_commit| {
             request_commit();
+            false
+        });
+    }
+
+    /// Look at the entries in key order, `SCAN_BATCH` per hold of the state
+    /// lock, so interrupts are not masked for longer in a larger cache. What
+    /// `find` returns goes to `found` outside the lock, which says whether to
+    /// stop there. An entry that changes between two holds is seen in one of
+    /// its states, or not at all if it is behind the scan by then.
+    fn scan<T>(
+        &self,
+        mut find: impl FnMut(&mut Index<usize, Queue>, Key, &Entry) -> Option<T>,
+        mut found: impl FnMut(T) -> bool,
+    ) {
+        let mut start = Bound::Unbounded;
+        loop {
+            let (last, one) = self.with(|state| {
+                let State { buffers, devices, .. } = state;
+                let mut last = None;
+                for &(key, ref entry) in buffers.range(start).take(SCAN_BATCH) {
+                    last = Some(key);
+                    let one = find(devices, key, entry);
+                    if one.is_some() { return (last, one); }
+                }
+                (last, None)
+            });
+            let Some(last) = last else { return };
+            start = Bound::Excluded(last);
+            if one.is_some_and(&mut found) { return; }
         }
     }
 
@@ -1450,25 +1507,24 @@ impl<W: Wait> BufferCache<W> {
     pub fn relieve_publication_pressure(&self, publisher: &dyn BlockDevice) -> PressureWait {
         let identity = publisher.identity();
         let observed = self.wait.generation();
-        let (ready, in_flight) = self.with(|state| {
-            let mut in_flight = false;
-            for &((device, _), ref entry) in state.buffers.range(Bound::Unbounded) {
-                if device == identity {
-                    continue;
-                }
-                match &entry.status {
-                    BufferState::Dirty { group, .. } if group.ready_device.is_some() => {
-                        let queue = state.devices.get_mut(&device).expect("staged cache device");
-                        if queue.next == queue.completed {
-                            queue.next = queue.next.checked_add(1).expect("block cache ticket exhausted");
-                            return (Some(group.clone()), in_flight);
-                        }
+        let (mut ready, mut in_flight) = (None, false);
+        self.scan(|devices, (device, _), entry| {
+            match &entry.status {
+                _ if device == identity => {}
+                BufferState::Dirty { group, .. } if group.ready_device.is_some() => {
+                    let queue = devices.get_mut(&device).expect("staged cache device");
+                    if queue.next == queue.completed {
+                        queue.next = queue.next.checked_add(1).expect("block cache ticket exhausted");
+                        return Some(group.clone());
                     }
-                    BufferState::InFlight => in_flight = true,
-                    _ => {}
                 }
+                BufferState::InFlight => in_flight = true,
+                _ => {}
             }
-            (None, in_flight)
+            None
+        }, |group| {
+            ready = Some(group);
+            true
         });
         if let Some(group) = ready {
             let _admission = Admission { cache: self, device: group.device };
@@ -1479,6 +1535,9 @@ impl<W: Wait> BufferCache<W> {
             PressureWait::Progress
         } else if in_flight {
             self.wait.wait_for_pressure(observed)
+        } else if self.wait.generation() != observed {
+            // An operation ended meanwhile, which the scan can have missed.
+            PressureWait::Progress
         } else {
             PressureWait::Unavailable
         }
@@ -1489,10 +1548,11 @@ impl<W: Wait> BufferCache<W> {
         let size = device.block_size();
         let limit = Self::run_limit(size);
         #[cfg(test)] measurement::commit();
-        let workspace = self.with(|state| {
+        // This admission keeps any stage for the device out, so the chain
+        // changes only here.
+        let count = self.with(|_| group.staged.lock().len);
+        let workspace = (|| {
             // The chain is left linked if the workspace is refused below.
-            let mut staged = group.staged.lock();
-            let count = staged.len;
             let mut buffers = Vec::new();
             buffers
                 .try_reserve_exact(count)
@@ -1504,12 +1564,17 @@ impl<W: Wait> BufferCache<W> {
                     .try_reserve_exact(count.min(limit) * size)
                     .map_err(|_| BlockError::OutOfMemory)?;
             }
-            while let Some(block) = staged.head {
-                let buffer = state.unstage(&mut staged, group);
-                buffers.push(((group.device, block), buffer));
-            }
+            while self.with(|state| {
+                let mut staged = group.staged.lock();
+                for _ in 0..SCAN_BATCH {
+                    let Some(block) = staged.head else { return false };
+                    let buffer = state.unstage(&mut staged, group);
+                    buffers.push(((group.device, block), buffer));
+                }
+                true
+            }) {}
             Ok::<_, BlockError>((buffers, scratch))
-        });
+        })();
         group.requested.store(false, Ordering::Relaxed);
         let Ok((mut buffers, mut scratch)) = workspace else {
             // A staged batch already owns its bytes. Drain it under the same
@@ -1750,40 +1815,39 @@ impl<W: Wait> BufferCache<W> {
         });
     }
 
+    /// The device's entries in key order, `RELEASE_BATCH` per hold of the
+    /// state lock: the device can own the whole of a large cache (#3014).
     fn discard(&self, identity: usize, failed: bool) {
-        self.with(|state| {
-            use core::ops::Bound::{Excluded, Included};
-            let mut lower = Included((identity, 0));
-            loop {
-                let Some(&(key, ref entry)) = state.buffers.range(lower).next() else { break };
-                if key.0 != identity { break; }
-                #[cfg(test)] measurement::discard_visit();
-                let unused = match entry.status {
-                    BufferState::Clean { .. } => true,
-                    BufferState::Failed => failed && entry.waiters == 0,
-                    // With no holder of the group but its own blocks, which are
-                    // on this device, no one can submit it. Each removal
-                    // lowers both counts, so the rest of the group follows.
-                    BufferState::Dirty { ref group, .. } if failed && entry.waiters == 0 => {
-                        let mut staged = group.staged.lock();
-                        let stranded = Arc::strong_count(group) == staged.len;
-                        if stranded {
-                            staged.head = None;
-                            staged.len -= 1;
-                        }
-                        stranded
-                    }
-                    _ => false,
-                };
-                lower = Excluded(key);
-                if unused {
+        let mut lower = Bound::Included((identity, 0));
+        loop {
+            let (more, abandoned) = self.with(|state| {
+                for _ in 0..RELEASE_BATCH {
+                    let Some(&(key, ref entry)) = state.buffers.range(lower).next()
+                        .filter(|(key, _)| key.0 == identity) else { return (false, None) };
                     #[cfg(test)] measurement::discard_visit();
-                    // remove also retires this entry's exact LRU key. Neither
-                    // index needs a scan over other device identities.
-                    state.remove(key);
+                    lower = Bound::Excluded(key);
+                    let unused = match entry.status {
+                        BufferState::Clean { .. } => true,
+                        BufferState::Failed => failed && entry.waiters == 0,
+                        BufferState::Dirty { ref group, .. } if failed && State::stranded(group, 0) => {
+                            return (true, Some(group.clone()));
+                        }
+                        _ => false,
+                    };
+                    if unused {
+                        #[cfg(test)] measurement::discard_visit();
+                        // remove also retires this entry's exact LRU key. Neither
+                        // index needs a scan over other device identities.
+                        state.remove(key);
+                    }
                 }
+                (true, None)
+            });
+            if let Some(group) = abandoned {
+                while self.with(|state| state.drop_stranded(&group, RELEASE_BATCH)) {}
             }
-        });
+            if !more { return; }
+        }
     }
 
     /// Invalidate a changed physical range without inspecting unrelated cache

@@ -68,6 +68,45 @@ fn a_forgotten_device_gives_back_what_a_failed_commit_staged() {
     cache.submit(&*device, &next).wait().unwrap();
 }
 
+/// No walk of the cache masks interrupts for a time that grows with it, and
+/// the parts of a walk still do the whole work (#3014).
+#[test]
+fn a_walk_of_a_large_cache_lets_interrupts_in() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    const BLOCKS: u64 = 2048;
+    let device = Arc::new(RecordingDevice::with_blocks(BLOCKS));
+    let cache = BufferCache::with_capacity(HostWait::new(device.clone()), 64 << 20);
+    let asked = Arc::new(AtomicUsize::new(0));
+    let group = || {
+        let asked = asked.clone();
+        WriteGroup::hold(&*device, Arc::new(move || { asked.fetch_add(1, Ordering::Relaxed); }))
+    };
+    let sections = |work: &dyn Fn()| {
+        let before = crate::masked_sections();
+        work();
+        crate::masked_sections() - before
+    };
+    let status = |block| cache.status(&*device, block);
+    // Every third block is clean, or of one group or of the other.
+    let (abandoned, kept) = (group(), group());
+    for block in 0..BLOCKS {
+        match block % 3 {
+            0 => cache.read(&*device, block, &mut [0; SIZE]).unwrap(),
+            1 => cache.write(&*device, abandoned.clone(), block, &[1; SIZE]).unwrap(),
+            _ => cache.write(&*device, kept.clone(), block, &[2; SIZE]).unwrap(),
+        }
+    }
+    drop(abandoned);
+    assert!(sections(&|| assert_eq!(cache.release_clean().kept as u64, BLOCKS - BLOCKS.div_ceil(3))) > 8);
+    assert_eq!(asked.load(Ordering::Relaxed), 2, "both groups are asked for a commit");
+    assert!(sections(&|| cache.discard_abandoned(device.identity())) > 16);
+    assert!((0..BLOCKS).all(|block| status(block) == (block % 3 == 2).then_some(BufferStatus::Dirty)));
+    cache.submit(&*device, &kept).wait().unwrap();
+    assert!((0..BLOCKS).all(|block| status(block) == (block % 3 == 2).then_some(BufferStatus::Clean)));
+    assert!(sections(&|| cache.discard_clean(&*device)) > 8);
+    assert_eq!(cache.resident_bytes(), 0);
+}
+
 /// The cache asks a commit's holder for room through a callback of the group.
 /// That is not a holder that can submit it.
 #[test]

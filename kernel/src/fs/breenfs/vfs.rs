@@ -886,6 +886,9 @@ mod write_space_pool;
 #[cfg(test)]
 #[path = "../../../../tools/breenfs-host-tests/src/killed_commit.rs"]
 mod killed_commit;
+#[cfg(test)]
+#[path = "../../../../tools/breenfs-host-tests/src/directory_cookies.rs"]
+mod directory_cookies;
 
 use crate::fs::{attrs::posix_acl, permissions::Credentials, vfs::xattr::ENODATA};
 
@@ -1509,6 +1512,9 @@ struct MountState<W: Wait + 'static> {
     dirty_bytes: u64,
     // True only before the open transaction's first filesystem change.
     fresh: bool,
+    // The last generation that may hold a change. Two empty ones follow it,
+    // which make the blocks that it released FREE, and then none (`rest`).
+    last_changed: u64,
     // The snapshot catalogue; a change reserves its entry first (review C6).
     roots: OrderedMap<u64, (Vec<u8>, u32)>,
     dead_remaining: u64,
@@ -1942,6 +1948,20 @@ const ORPHAN_BACKLOG: usize = 1024;
 /// for loads that do not fsync. Higher than `ORPHAN_BACKLOG`, so a burst of
 /// unlinks is not interrupted by checkpoints a following fsync can ask for.
 const ORPHAN_LIMIT: usize = 16 * 1024;
+/// What the open generation has to write when its interval ends (#4563).
+enum Rest {
+    /// Nothing, and the blocks released before are FREE: no commit.
+    Idle,
+    /// Nothing, but released blocks still wait for a generation to pass.
+    Promotes,
+    /// More node notifications than one share are left to look at.
+    More,
+    /// A change, or work that a publication does.
+    Changed,
+}
+/// The shares of node notifications that one pass looks at before it
+/// publishes without knowing whether it has to.
+const REST_SHARES: usize = 1024;
 /// Maximum detached node notifications processed per retain-open hold (E24 607).
 pub(crate) const RETAIN_OPEN_STEPS: usize = 8;
 /// The front end's bound on one generation's deferred changes (design 7,
@@ -3935,6 +3955,56 @@ impl<W: Wait> MountState<W> {
         // Caches reclaim emptied leave the index a few at a time.
         self.cache_sweep = self.sweep_caches(self.cache_sweep, CACHE_SWEEP);
         result
+    }
+    /// What a publication by the interval alone would write. A read of a
+    /// file that was read before leaves a time of access that relatime does
+    /// not store: such a stamp is dropped here, as a publication drops it.
+    fn rest(&mut self) -> Rest {
+        if self.unpublished() || self.files.front_pending() || !self.grants.is_empty() || !self.marked.is_empty()
+            || self.files.has_service_work() || self.files.reclaims_orphans() || self.files.prices_deferred_orphans()
+            || (self.dead_remaining != 0 && !self.reap_shutdown)
+            || self.journal.as_ref().is_some_and(super::journal::JournalState::holds_entries)
+            || self.committer.as_ref().is_none_or(Committer::scrub_waits)
+            || self.retain_open().is_err()
+        {
+            return Rest::Changed;
+        }
+        // One publication then stores the times of all of them.
+        if !self.retained_events.is_empty() || !self.events.is_empty() {
+            return Rest::More;
+        }
+        let generation = self.open_generation();
+        for _ in 0..RETAIN_OPEN_STEPS {
+            let Some((&ino, touched)) = self.touches.first_key_value() else { break; };
+            let touched = touched.clone();
+            let mut stamps = touched.take(generation);
+            let late = touched.take_unsampled(generation - 1);
+            stamps.access = stamps.access.max(late.access);
+            stamps.modify = stamps.modify.max(late.modify);
+            // Times that neither cache holds are a publication's to read.
+            let changes = !stamps.is_empty() && (stamps.modify != 0 || {
+                let cached = self.inodes.get(ino).and_then(|inode| attributes(ino, inode).ok()).map(|attrs| attrs.times);
+                let times = cached.or_else(|| {
+                    let node = self.nodes.get(&ino)?.vnode(self.overlay.as_deref())?;
+                    let times = *node.times.lock();
+                    Some(times)
+                });
+                times.is_none_or(|times| times.read_refreshes(stamp(stamp_time(stamps.access))))
+            });
+            if changes {
+                touched.restore(generation, stamps, generation - 1, Stamps::default());
+                return Rest::Changed;
+            }
+            self.touches.remove(&ino);
+            self.prune_node(ino);
+        }
+        if !self.touches.is_empty() {
+            return Rest::More;
+        }
+        match self.durable_pending.and_then(PendingSummary::census) {
+            Some((blocks, oldest)) if blocks == 0 || oldest > self.last_changed => Rest::Idle,
+            _ => Rest::Promotes,
+        }
     }
     fn with_caches<R>(&self, use_index: impl FnOnce(&CacheIndex) -> R) -> R {
         match &self.overlay {
@@ -6696,6 +6766,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             .map_err(|_| Errno(ENOMEM))?;
         let generation = AtomicU64::new(durable.generation + 1);
         let durable_units = files.free_capacity().1;
+        let mounted_generation = durable.generation;
         // The front end needs the journal: its changes reach the device only
         // as journal records until a checkpoint applies them (design 7).
         let front_namespace = (first_record.is_some() && deferred.is_none() && super::front::enabled())
@@ -6791,6 +6862,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 dirty_nodes: OrderedSet::new(),
                 dirty_bytes: 0,
                 fresh: true,
+                last_changed: mounted_generation,
                 roots,
                 dead_remaining,
                 skip_reap: false,
@@ -9317,6 +9389,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         // or cache traversal, no allocation of file data and no yield. Or
         // RESUME frozen N, whose preparation the heap refused (DEV-88(3)).
         let mut empty_freeze = None;
+        let mut shares = 0;
         let frozen = loop {
             let mut guard = {
                 let _wait = self.inner.costs.span(CostOp::Commit, CostPhase::Wait);
@@ -9424,6 +9497,24 @@ impl<W: Wait + 'static> BreenFs<W> {
             let orphans = state.orphans_asked;
             if !state.policy.due(now_ns, background, fsync || force || reservation_pressure, pressure, orphans) {
                 return Ok(false);
+            }
+            // Nothing but the interval asks: a volume at rest is not written
+            // (#4563), and the next interval begins here.
+            let asked_for = background || fsync || force || reservation_pressure || pressure || orphans || prefix.is_some();
+            match if asked_for { Rest::Changed } else { state.rest() } {
+                Rest::Idle => {
+                    state.policy = CommitPolicy::new(now_ns);
+                    return Ok(false);
+                }
+                Rest::More if shares < REST_SHARES => {
+                    shares += 1;
+                    drop(_excluded);
+                    drop(guard);
+                    empty_freeze = None;
+                    continue;
+                }
+                Rest::Promotes => {}
+                Rest::More | Rest::Changed => state.last_changed = state.open_generation(),
             }
             // The write group with its pressure callback, and the shared slot
             // of the prepared commit, are fixed-size allocations of this
