@@ -1,10 +1,12 @@
-use libbreenix::service_logs::{bound_system_logs, KmsgArrivals, KmsgFollower, LIMIT, SYSTEM_LOG_LIMIT};
+use libbreenix::service_logs::{bound_system_logs, KmsgArrivals, KmsgFollower, Log, LIMIT, SYSTEM_LOG_LIMIT};
 use std::{cell::Cell, fs, mem::ManuallyDrop, os::fd::FromRawFd, os::unix::fs::PermissionsExt,
     path::PathBuf, sync::atomic::{AtomicUsize, Ordering}};
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 std::thread_local! {
     static OWNERSHIP_CALLS: Cell<Option<usize>> = const { Cell::new(None) };
+    /// A frozen filesystem refuses init's changes with EAGAIN.
+    static FROZEN: Cell<bool> = const { Cell::new(false) };
 }
 
 extern "C" {
@@ -29,6 +31,7 @@ extern "C" fn fchown(fd: i32, uid: u32, gid: u32) -> i32 {
         let Some(count) = calls.get() else { return refuse(EPERM) };
         if fd < 0 { return refuse(EBADF); }
         if (uid, gid) != (0, 4) { return refuse(EPERM); }
+        if FROZEN.get() { return refuse(if cfg!(target_os = "macos") { 35 } else { 11 }); }
         // SAFETY: the log caller holds this open descriptor throughout the
         // ownership request. ManuallyDrop leaves it owned by that caller.
         let file = ManuallyDrop::new(unsafe { fs::File::from_raw_fd(fd) });
@@ -181,6 +184,32 @@ fn a_system_log_over_its_limit_moves_on_and_four_older_ones_stay() {
     }
 }
 
+#[test]
+fn a_log_keeps_its_lines_through_a_freeze() {
+    let f = Fixture::new();
+    let mut log = Log::new(&f.0, "kernel", "boot").unwrap();
+    log.record(b"before\n");
+    let before = f.content();
+    FROZEN.set(true);
+    log.record(b"one\n");
+    log.retry();
+    log.record(b"two\n");
+    assert!(log.is_held());
+    assert_eq!(f.content(), before);
+    FROZEN.set(false);
+    log.retry();
+    assert!(!log.is_held());
+    assert_eq!(f.content(), format!("{before}one\ntwo\n"));
+    // What it has no room for is counted, after the lines that it kept.
+    FROZEN.set(true);
+    let line = [b"x".repeat(999), b"\n".to_vec()].concat();
+    for _ in 0..70 { log.record(&line); }
+    FROZEN.set(false);
+    log.record(b"after\n");
+    let content = f.content();
+    assert_eq!(content.matches("x\n").count(), 65);
+    assert!(content.ends_with("x\n\n[log] lost lines=5 reason=write-error\nafter\n"), "{}", &content[content.len() - 80..]);
+}
 #[test]
 fn an_idle_record_device_asks_for_a_snapshot_once_a_minute() {
     use std::io::Write;

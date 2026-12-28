@@ -4663,33 +4663,50 @@ impl<W: Wait> MountState<W> {
     /// Settle the same edits against a private copy before changing
     /// namespace, metadata or page-cache state. The release is admitted
     /// only when the settled post-image of the open generation still covers
-    /// R at its own geometry (DEV-250(2b), DEV-241).
+    /// a floor at its own geometry (DEV-250(2b), DEV-241): R0, which a
+    /// writable mount needs, when the release frees its blocks or their
+    /// first batch, and R when all of them wait for a later step (an open
+    /// file, or the nodes of a deleted ROOT), which the rest of R funds.
+    /// A closed file whose whole deletion does not fit goes to the cleanup
+    /// service, with its first step in this post-image. So a volume between
+    /// R0 and R, where recovery can leave it, still deletes files (#3576).
     #[inline(never)]
     fn trial_release(
         &mut self,
         bound: u64,
-        edit: impl FnOnce(&mut FilesView<W>) -> Result<(), ops::Error>,
+        edit: impl Fn(&mut FilesView<W>) -> Result<(), ops::Error>,
     ) -> Result<FilesView<W>, AdmissionError> {
         if self.files.log.is_some() || self.dirty_bytes != 0 {
             return Err(AdmissionError::ReleaseViewBusy);
         }
-        let trial = self.files.admission_copy(self.files.store().sibling());
-        let mut trial = self.observed(trial)?;
-        let result = (|| {
-            edit(&mut trial)?;
-            trial.prepare_commit_trimming(bound, None)?;
-            let (blocks, units) = trial.free_capacity();
-            let floor = trial.single_root_floor().map_err(|_| ops::Error::ENOSPC)?;
-            Ok((Stock { blocks, units }).covers(floor))
-        })();
-        if !self.observed(result)? {
-            // A refusal, like main's: the pressure path waits for any
-            // publication that can promote PENDING, then revalidates
-            // (DEV-250(2d)). The trial edited a private copy, so the
-            // namespace, metadata and page cache are as they were.
-            return Err(AdmissionError::Denied(DeniedGrant { charged: self.reservations.charged(), request: 0 }));
+        for bounded in [false, true] {
+            let trial = self.files.admission_copy(self.files.store().sibling());
+            let mut trial = self.observed(trial)?;
+            let waiting = trial.waiting_releases();
+            let result = (|| {
+                edit(&mut trial)?;
+                let mut step = None;
+                if bounded && !trial.serve_closed_orphans() { return Ok(false); }
+                trial.prepare_commit_trimming(bound, bounded.then_some(&mut step))?;
+                let (blocks, units) = trial.free_capacity();
+                let floor = if trial.waiting_releases() > waiting {
+                    trial.single_root_floor()
+                } else {
+                    trial.single_root_service_floor()
+                };
+                Ok(floor.is_ok_and(|floor| Stock { blocks, units }.covers(floor)))
+            })();
+            match result {
+                Ok(true) => return Ok(trial),
+                Ok(false) | Err(ops::Error::ENOSPC) => {}
+                Err(error) => { self.observed(Err(error))?; }
+            }
         }
-        Ok(trial)
+        // A refusal, like main's: the pressure path waits for any
+        // publication that can promote PENDING, then revalidates
+        // (DEV-250(2d)). The trials edited private copies, so the
+        // namespace, metadata and page cache are as they were.
+        Err(AdmissionError::Denied(DeniedGrant { charged: self.reservations.charged(), request: 0 }))
     }
 
     /// The live transaction takes ownership of the exact metadata image.
@@ -4697,7 +4714,7 @@ impl<W: Wait> MountState<W> {
         &mut self,
         operation: Operation,
         bound: u64,
-        edit: impl FnOnce(&mut FilesView<W>) -> Result<(), ops::Error>,
+        edit: impl Fn(&mut FilesView<W>) -> Result<(), ops::Error>,
     ) -> Result<(), AdmissionError> {
         self.grants.try_reserve(1).map_err(|_| Errno(ENOMEM))?;
         let trial = self.trial_release(bound, edit)?;
@@ -6150,16 +6167,22 @@ impl<W: Wait + 'static> BreenFs<W> {
     /// Serve writable root `name` beside the booted tree, under this writer
     /// (docs/metal/paired-generations.md 3.1). Returns its root inode.
     pub fn attach_staging(&self, name: &[u8]) -> Result<u64, Errno> {
+        let hold = &self.inner.freeze.enter()?;
         let _mutation = i7::exception("mutation");
         let device = &self.inner.mounted_root.device;
+        let (mut lost, mut pause) = (0, None);
         loop {
-            // Share the committed tree, as SNAPSHOT_CREATE does.
-            self.sync()?;
+            // Share the committed tree, as SNAPSHOT_CREATE does, and end as
+            // it does while other programs change the volume.
+            if pause.is_some() { self.publish_open_generation()?; } else { self.sync_mount()?; }
+            #[cfg(test)] measurement::snapshot_synced();
             let (_exact, mut state) = self.exact_mutation_lock(CostOp::Create, || self.foreground_lock())?;
             state.writable()?;
             if !state.fresh || state.pending.is_some() || state.replaying()
                 || state.files.log.is_some()
             {
+                drop(state);
+                self.hold_writers(&mut lost, &mut pause, hold)?;
                 continue;
             }
             if state.staging.is_some() {
@@ -6464,6 +6487,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             break recovered;
         };
         let mut recovery = recovered.recovery;
+        let no_space = recovered.unwritable == Some(recover::Unwritable::Space);
         let finish = |fs: Arc<Self>, recovery: recover::Recovery| {
             let name: &dyn core::fmt::Display = match &boot_name {
                 Some(name) => name,
@@ -6474,10 +6498,14 @@ impl<W: Wait + 'static> BreenFs<W> {
             if recovery.deleted {
                 storage_record(format_args!("[breenfs] freed deleted files that were still open at the last shutdown, on {name}"));
             }
+            if no_space {
+                storage_record(format_args!("[breenfs] {name} is read-only: it has too little free space for a change \
+                    that survives a power cut. Its files can be read. Copy them to another volume, and make this one again."));
+            }
             Ok(fs)
         };
         let durable = recovered.superblock;
-        let writable = writable && !recovered.journal_rejected;
+        let writable = writable && recovered.unwritable.is_none();
         let owner = owner.filter(|_| writable);
         // Recovery can publish orphan reclamation even if root selection fails.
         *mounts.published.lock() = Some(durable.clone());
@@ -11546,9 +11574,10 @@ impl<W: Wait + 'static> BreenFs<W> {
         drop(pin);
         Ok(())
     }
-    /// A snapshot request found the volume changed again since it wrote it out,
-    /// for the `lost`th time. After a few it holds the other writers back, so
-    /// that it ends however busy they are (#3544). `hold` is its own admission.
+    /// A snapshot request or a staging attach found the volume changed again
+    /// since it wrote it out, for the `lost`th time. After a few it holds the
+    /// other writers back, so that it ends however busy they are (#3544).
+    /// `hold` is its own admission.
     fn hold_writers<'a>(
         &'a self, lost: &mut u32, pause: &mut Option<crate::fs::vfs::freeze::Pause<'a>>,
         hold: &crate::fs::vfs::freeze::WriteHold<'_>,

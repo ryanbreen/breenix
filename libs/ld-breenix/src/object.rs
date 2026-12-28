@@ -7,7 +7,7 @@ mod r1_checks;
 
 use core::ops::Range;
 
-use crate::elf::{Bytes, Image, Machine, PF_R, PF_W, PT_DYNAMIC, PT_GNU_RELRO, PT_TLS};
+use crate::elf::{Bytes, Image, Machine, PF_R, PF_W, PF_X, PT_DYNAMIC, PT_GNU_RELRO, PT_TLS};
 use crate::symbol_hash::{scan_name, SymbolHash, SymbolName};
 use crate::tls_module::TlsModule;
 use crate::tls_variant_i::StaticTls;
@@ -33,6 +33,7 @@ const DT_RELAENT: u64 = 9;
 const DT_STRSZ: u64 = 10;
 const DT_SYMENT: u64 = 11;
 const DT_INIT: u64 = 12;
+const DT_FINI: u64 = 13;
 const DT_RPATH: u64 = 15;
 const DT_SYMBOLIC: u64 = 16;
 const DT_REL: u64 = 17;
@@ -40,7 +41,9 @@ const DT_PLTREL: u64 = 20;
 const DT_TEXTREL: u64 = 22;
 const DT_JMPREL: u64 = 23;
 const DT_INIT_ARRAY: u64 = 25;
+const DT_FINI_ARRAY: u64 = 26;
 const DT_INIT_ARRAYSZ: u64 = 27;
+const DT_FINI_ARRAYSZ: u64 = 28;
 const DT_RUNPATH: u64 = 29;
 const DT_FLAGS: u64 = 30;
 const DT_PREINIT_ARRAY: u64 = 32;
@@ -208,6 +211,9 @@ impl<'a> Tags<'a> {
                     | DT_JMPREL
                     | DT_INIT_ARRAY
                     | DT_INIT_ARRAYSZ
+                    | DT_FINI
+                    | DT_FINI_ARRAY
+                    | DT_FINI_ARRAYSZ
                     | DT_RUNPATH
                     | DT_FLAGS
                     | DT_PREINIT_ARRAY
@@ -429,6 +435,11 @@ impl<'a> Object<'a> {
         } else {
             None
         };
+        // `finalizers` reads these again, so that an object stays small.
+        tags.array(image, DT_FINI_ARRAY, DT_FINI_ARRAYSZ)?;
+        if let Some(entry) = tags.get(DT_FINI) {
+            image.address(entry.value, 1, PF_X, entry.offset)?;
+        }
         Ok(Self {
             image,
             dynamic: tags.dynamic,
@@ -466,6 +477,25 @@ impl<'a> Object<'a> {
 
     pub fn relro(self) -> Option<Range<u64>> {
         self.relro.map(Span::range)
+    }
+
+    /// Runtime addresses of the FINI_ARRAY's relocated slots, which run from
+    /// the last to the first, and of the DT_FINI function, which runs next.
+    pub fn finalizers(self) -> (Option<Range<u64>>, Option<u64>) {
+        let value = |kind| {
+            (0..self.dynamic.data.len() as u64)
+                .step_by(DYN_SIZE as usize)
+                .find(|&offset| self.dynamic.u64(offset).ok() == Some(kind))
+                .and_then(|offset| self.dynamic.u64(offset + 8).ok())
+        };
+        // Parsing checked that these are in the image and do not overflow.
+        let address = |kind| value(kind).map(|address| self.bias() + address);
+        (
+            address(DT_FINI_ARRAY)
+                .zip(value(DT_FINI_ARRAYSZ))
+                .map(|(start, size)| start..start + size),
+            address(DT_FINI),
+        )
     }
 
     pub(crate) fn is_shared(self) -> bool {
@@ -780,6 +810,7 @@ impl<'a> Object<'a> {
                 return self.symbol_address(symbol);
             }
         } else if let Some((slot, definition)) = resolver.lookup_hashed(symbol.name, hash)? {
+            resolver.bound |= 1u128.checked_shl(slot as u32).unwrap_or(0);
             return resolver.objects[slot].symbol_address(definition);
         }
         if symbol.section == SHN_UNDEF && symbol.binding == STB_WEAK {
@@ -1073,6 +1104,9 @@ type Definition<'a> = (usize, Symbol<'a>);
 pub(crate) struct Resolver<'scope, 'a> {
     objects: &'scope [Object<'a>],
     cache: ResolutionCache<'a, Option<Definition<'a>>>,
+    /// The objects, by index, whose definitions relocations have taken.
+    #[cfg_attr(not(feature = "interpreter"), allow(dead_code))]
+    pub(crate) bound: u128,
 }
 
 impl<'scope, 'a> Resolver<'scope, 'a> {
@@ -1080,6 +1114,7 @@ impl<'scope, 'a> Resolver<'scope, 'a> {
         Self {
             objects,
             cache: ResolutionCache::new(),
+            bound: 0,
         }
     }
 

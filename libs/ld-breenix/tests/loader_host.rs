@@ -516,6 +516,11 @@ fn two_dso_fixture_resolves_every_value() {
             (0, InitKind::Init, at(0, "main_init")),
         ]
     );
+    assert_eq!(scope.objects()[1].finalizers(), (None, None));
+    let (array, function) = scope.objects()[2].finalizers();
+    let slots: Vec<_> = array.unwrap().step_by(8).map(|slot| relocated[2][&slot]).collect();
+    assert_eq!(slots, [at(2, "inner_ends_second"), at(2, "inner_ends_first")]);
+    assert_eq!(function, Some(at(2, "inner_fini")));
 }
 
 #[test]

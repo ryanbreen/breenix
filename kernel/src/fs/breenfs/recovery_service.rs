@@ -12,7 +12,7 @@ use super::{
     txn::{SpaceState, Transaction},
 };
 use crate::block::BlockDevice;
-use alloc::{boxed::Box, vec::Vec};
+use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use core::cell::Cell;
 
 const ROOT_OBJECT: u64 = 0xffff_ffff_ffff_ff10;
@@ -238,6 +238,20 @@ impl NodeStore for Store<'_> {
     }
 }
 
+/// How a schedule places its nodes and picks its steps. Each policy is a
+/// function of the durable cut alone, so after a power cut between two of
+/// its steps it certifies the ones that are left. BestFit is always tried
+/// first, and KeepJoins only on a cut that BestFit cannot certify (#3576).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Policy {
+    /// Design 2.5's placement, and PENDING runs in address order.
+    BestFit,
+    /// A node leaves whole the runs that a release will join, the releases
+    /// that add the most node units come first, and a cleanup step may spend
+    /// FREE that its own releases return later in the schedule.
+    KeepJoins,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Orphan {
@@ -306,12 +320,16 @@ impl<F: Fn(Geometry) -> Result<Stock, Error>> Price for F {
 
 pub struct Certificate {
     start: Superblock,
+    policy: Policy,
     receipts: Vec<Receipt>,
     handoff: Superblock,
     first_deferred_reap: Option<Receipt>,
     work: Work,
 }
 impl Certificate {
+    pub fn policy(&self) -> Policy {
+        self.policy
+    }
     pub fn receipts(&self) -> &[Receipt] {
         &self.receipts
     }
@@ -331,7 +349,9 @@ impl Certificate {
 
 struct Census {
     state: SpaceState,
-    pending: PendingIndex,
+    policy: Policy,
+    /// Shared only with the trial that is being prepared.
+    pending: Arc<PendingIndex>,
     roots: Vec<u64>,
     named_roots: usize,
     index_bytes: usize,
@@ -348,7 +368,7 @@ fn generation(sb: &Superblock) -> Result<u64, Error> {
     sb.generation.checked_add(1).ok_or(Error::Invalid)
 }
 
-fn census(store: Store<'_>, sb: &Superblock) -> Result<Census, Error> {
+fn census(store: Store<'_>, sb: &Superblock, policy: Policy) -> Result<Census, Error> {
     store.meter.bytes(&store.meter.scratch, WALK_SCRATCH)?;
     let mut txn = Transaction::new_recovery(store, sb.space_root, generation(sb)?)?;
     let mut roots = Vec::new();
@@ -394,7 +414,8 @@ fn census(store: Store<'_>, sb: &Superblock) -> Result<Census, Error> {
     }
     Ok(Census {
         state,
-        pending,
+        policy,
+        pending: Arc::try_new(pending).map_err(|_| Error::Memory)?,
         roots,
         named_roots,
         index_bytes,
@@ -615,6 +636,9 @@ fn prepare_into(
     let state = census.state.recovery_seed()?;
     let mut txn = trial_transaction(store, sb, state)?;
     txn.begin_recovery(sb.global_reserve / 4)?;
+    if census.policy == Policy::KeepJoins {
+        txn.recovery_keep_joins(census.pending.clone())?;
+    }
     txn.borrow_recovery_free(&mut census.state);
     let result = prepare_trial(store, sb, census, action, price, ledger, &mut txn, slot);
     if result.is_err() {
@@ -679,27 +703,18 @@ fn prepare_trial(
                     released_generation: 0,
                 },
             ); SLICE];
-            let cap = txn.generation().saturating_sub(2);
-            let mut selected = 0;
-            for (&start, &pending) in &census.pending {
-                store.meter.count(0, 1, 0)?;
-                if pending.released_generation > cap {
-                    continue;
-                }
-                runs[selected] = (start, pending);
-                selected += 1;
+            let runs = runs.get_mut(..count).ok_or(Error::Invalid)?;
+            let selected = select_releases(store.meter, census, txn, runs)?;
+            for (_, pending) in &runs[..selected] {
                 promotion_bound = promotion_bound.max(pending.released_generation);
-                if selected == count {
-                    break;
-                }
             }
-            if selected != count {
-                return Err(Error::Invalid);
-            }
-            txn.recovery_promote(&runs[..count], promotion_bound)?;
+            txn.recovery_promote(&runs[..selected], promotion_bound)?;
         }
         Action::Fence => {}
     }
+    // Settled here, a step that does not fit is a space refusal and the caller
+    // tries a smaller one; `prepare` would report it as an I/O error.
+    txn.settle()?;
     let mut committer = Committer::new(sb.clone());
     let frozen = committer.freeze().map_err(Error::Commit)?;
     let data = OrderedMap::<u64, Vec<u8>>::new();
@@ -747,6 +762,10 @@ fn prepare_trial(
         peak,
         kind: if before.free.covers(before.deletion_floor) {
             StepKind::Ordinary
+        } else if census.policy == Policy::KeepJoins
+            && matches!(action, Action::Orphan { .. } | Action::Trim { .. } | Action::Reap)
+        {
+            StepKind::Repaid
         } else {
             StepKind::Rebuild
         },
@@ -812,6 +831,36 @@ fn prepare_trial(
     Ok(())
 }
 
+/// The PENDING runs of one promotion, as `census.policy` picks them: exactly
+/// `runs.len()` by address, or at most that many by the units they add.
+#[inline(never)]
+fn select_releases(
+    meter: &Meter,
+    census: &Census,
+    txn: &Transaction<'_, Store<'_>>,
+    runs: &mut [(u64, Pending)],
+) -> Result<usize, Error> {
+    let bound = txn.generation().saturating_sub(2);
+    if census.policy == Policy::KeepJoins {
+        let selected = space::best_releases(txn.recovery_free(), &census.pending, bound, runs,
+            || meter.count(0, 1, 0))?;
+        return if selected == 0 { Err(Error::RecoverySpace) } else { Ok(selected) };
+    }
+    let mut selected = 0;
+    for (&start, &pending) in census.pending.iter() {
+        meter.count(0, 1, 0)?;
+        if pending.released_generation > bound {
+            continue;
+        }
+        runs[selected] = (start, pending);
+        selected += 1;
+        if selected == runs.len() {
+            return Ok(selected);
+        }
+    }
+    Err(Error::Invalid)
+}
+
 /// Install the candidate in `slot`. Out of line, like the producers below,
 /// so evaluate keeps one candidate slot in its frame.
 #[inline(never)]
@@ -839,7 +888,7 @@ fn advance_overlay(
         }
     }
     stage_index(census, &candidate, meter)?;
-    Ok(install(census, candidate, meter))
+    install(census, candidate, meter)
 }
 
 fn stage_index(census: &mut Census, candidate: &Candidate, meter: &Meter) -> Result<(), Error> {
@@ -849,8 +898,8 @@ fn stage_index(census: &mut Census, candidate: &Candidate, meter: &Meter) -> Res
         .filter(|(start, pending)| pending.is_some() && !census.pending.contains_key(start))
         .count();
     meter.bytes(&meter.retained, fresh.checked_mul(128).ok_or(Error::Limit)?)?;
-    census
-        .pending
+    Arc::get_mut(&mut census.pending)
+        .ok_or(Error::Invalid)?
         .reserve_inserts(fresh)
         .map_err(|_| Error::Memory)?;
     // FREE is already charged as retained at the old size. Reserve the
@@ -859,11 +908,13 @@ fn stage_index(census: &mut Census, candidate: &Candidate, meter: &Meter) -> Res
     Ok(())
 }
 
-fn install(census: &mut Census, candidate: Candidate, meter: &Meter) -> Superblock {
+fn install(census: &mut Census, candidate: Candidate, meter: &Meter) -> Result<Superblock, Error> {
+    // The trial that shared the index ended with its transaction.
+    let index = Arc::get_mut(&mut census.pending).ok_or(Error::Invalid)?;
     for (start, pending) in candidate.pending {
         if let Some(pending) = pending {
-            census.pending.insert_reserved(start, pending);
-        } else if census.pending.remove(&start).is_some() {
+            index.insert_reserved(start, pending);
+        } else if index.remove(&start).is_some() {
             meter.retained.set(meter.retained.get() - 128);
         }
     }
@@ -873,7 +924,7 @@ fn install(census: &mut Census, candidate: Candidate, meter: &Meter) -> Superblo
         .retained
         .set(meter.retained.get() - census.index_bytes + candidate.index_bytes);
     census.index_bytes = candidate.index_bytes;
-    candidate.prepared.superblock().clone()
+    Ok(candidate.prepared.superblock().clone())
 }
 
 #[inline(never)]
@@ -947,6 +998,37 @@ fn promotion(
     Ok(())
 }
 
+/// A fence, when a release that it makes eligible funds the promotion after it.
+#[inline(never)]
+fn matured_promotion(
+    slot: &mut Option<Candidate>,
+    store: Store<'_>,
+    sb: &Superblock,
+    census: &mut Census,
+    price: &impl Price,
+    ledger: &Ledger,
+) -> Result<(), Error> {
+    let mut matures = false;
+    for p in census.pending.values() {
+        store.meter.count(0, 1, 0)?;
+        if p.released_generation == sb.generation {
+            matures = true;
+            break;
+        }
+    }
+    if matures {
+        fence(slot, store, sb, census, price, ledger)?;
+        let checkpoint = slot.as_ref().ok_or(Error::Invalid)?.prepared.superblock().clone();
+        discard(census, slot)?;
+        promotion(slot, store, &checkpoint, census, price)?;
+        if slot.is_some() {
+            discard(census, slot)?;
+            fence(slot, store, sb, census, price, ledger)?;
+        }
+    }
+    Ok(())
+}
+
 /// Restart does one topology walk and four typed range walks. Charge each
 /// leaf item at most once, plus one action per actual PENDING item for its
 /// second scan. Account for four routing probes per node
@@ -981,8 +1063,9 @@ fn restart_fits(limits: &Limits, now: Work, total: Work, nodes: u64, pending_ite
 /// D10-1R (DEV-250(2e), DEV-259(3a)): the price of a cut with one ROOT is
 /// R0, recovery's first COW edit at the cut's tree heights, the floor the
 /// writer's cleanup service keeps. The writable mount, this evaluator's
-/// handoff and the full checker's RS1 test that one predicate. Below R0
-/// only a non-decreasing step is admitted, and the handoff needs R0.
+/// handoff, and the full checker's RS1 test that one predicate. Below R0 a
+/// step may not lower FREE, or only as `Policy::KeepJoins` allows, and the
+/// handoff needs R0.
 pub fn single_root_price(geometry: Geometry) -> Result<Stock, Error> {
     Ok(super::reserve::single_root_service_floor(
         geometry.fs_height,
@@ -1016,6 +1099,20 @@ pub fn evaluate(
     evaluate_within(device, selected, price, &|| false)
 }
 
+/// Certify `selected` with the first policy that can: `certify` with
+/// BestFit and, when no BestFit schedule restores the price, with KeepJoins.
+pub fn evaluate_within(
+    device: &dyn BlockDevice,
+    selected: &Superblock,
+    price: &impl Price,
+    expired: &dyn Fn() -> bool,
+) -> Result<Certificate, Error> {
+    match certify(device, selected, price, Policy::BestFit, expired) {
+        Err(Error::RecoverySpace) => certify(device, selected, price, Policy::KeepJoins, expired),
+        result => result,
+    }
+}
+
 /// Certify a schedule from the selected cut to the first cut holding its
 /// price, R0 for one ROOT (DEV-259(3a)), without writing even a companion
 /// slot (DEV-251(1)). A cut that already holds the price hands off with no
@@ -1025,10 +1122,12 @@ pub fn evaluate(
 /// a cap reached before the handoff is `Deadline`. The optional DEAD tail
 /// remains in the handoff census and goes through the same single-node
 /// limit when serviced.
-pub fn evaluate_within(
+#[inline(never)]
+pub fn certify(
     device: &dyn BlockDevice,
     selected: &Superblock,
     price: &impl Price,
+    policy: Policy,
     expired: &dyn Fn() -> bool,
 ) -> Result<Certificate, Error> {
     if selected.ro_compat & !format::RO_COMPAT_KNOWN != 0 {
@@ -1043,6 +1142,7 @@ pub fn evaluate_within(
             meter: &meter,
         },
         selected,
+        policy,
     )?;
     let ledger = Ledger::new(selected.global_reserve);
     let mut current = selected.clone();
@@ -1086,8 +1186,13 @@ pub fn evaluate_within(
         }
         // Keep room to convert eligible releases before approaching the last
         // allocatable run. This is a scheduling choice, not an admission floor.
-        if free.units < current.global_reserve / 8 {
+        if policy == Policy::KeepJoins || free.units < current.global_reserve / 8 {
             promotion(&mut candidate, reader, &current, &mut census, price)?;
+        }
+        // KeepJoins waits for a release that pays before it spends FREE on
+        // the next cleanup step.
+        if candidate.is_none() && policy == Policy::KeepJoins {
+            matured_promotion(&mut candidate, reader, &current, &mut census, price, &ledger)?;
         }
         if candidate.is_none() {
             if let Some(action) = must {
@@ -1119,27 +1224,10 @@ pub fn evaluate_within(
         if candidate.is_none() && census.state.recovery_dead_count() != 0 {
             retry(&mut candidate, reader, &current, &mut census, Action::Reap, price)?;
         }
-        if candidate.is_none() {
+        if candidate.is_none() && policy == Policy::BestFit {
             promotion(&mut candidate, reader, &current, &mut census, price)?;
-        }
-        if candidate.is_none() {
-            let mut matures = false;
-            for p in census.pending.values() {
-                meter.count(0, 1, 0)?;
-                if p.released_generation == current.generation {
-                    matures = true;
-                    break;
-                }
-            }
-            if matures {
-                fence(&mut candidate, reader, &current, &mut census, price, &ledger)?;
-                let checkpoint = candidate.as_ref().ok_or(Error::Invalid)?.prepared.superblock().clone();
-                discard(&mut census, &mut candidate)?;
-                promotion(&mut candidate, reader, &checkpoint, &mut census, price)?;
-                if candidate.is_some() {
-                    discard(&mut census, &mut candidate)?;
-                    fence(&mut candidate, reader, &current, &mut census, price, &ledger)?;
-                }
+            if candidate.is_none() {
+                matured_promotion(&mut candidate, reader, &current, &mut census, price, &ledger)?;
             }
         }
         // Below the price with no admissible step, no restoring schedule exists:
@@ -1168,6 +1256,7 @@ pub fn evaluate_within(
     }
     Ok(Certificate {
         start: selected.clone(),
+        policy,
         receipts,
         handoff: current,
         first_deferred_reap,
@@ -1196,7 +1285,7 @@ pub fn replay(
         overlay: &overlay,
         meter: &meter,
     };
-    let mut census = census(store, installed)?;
+    let mut census = census(store, installed, certificate.policy)?;
     let empty = OrderedMap::<u64, Vec<u8>>::new();
     let ledger = Ledger::new(installed.global_reserve);
     for receipt in &certificate.receipts {
@@ -1216,7 +1305,7 @@ pub fn replay(
             .write_direct(device, &empty)
             .map_err(Error::Commit)?;
         candidate.prepared.mark_installed();
-        *installed = install(&mut census, candidate, &meter);
+        *installed = install(&mut census, candidate, &meter)?;
         published(installed, receipt);
     }
     Ok(())

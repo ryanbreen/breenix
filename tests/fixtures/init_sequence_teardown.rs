@@ -151,7 +151,7 @@ enum AfterStop { Stay, Start, Remove }
 struct Definition { name: String, needs: Vec<Need>, stop_timeout_ms: u64, restart: () }
 struct Entry {
     def: Definition, state: State, pid: i32, after_stop: AfterStop,
-    stop_deadline_ms: u64, killed: bool, last_exit: String, started_ms: u64,
+    stop_deadline_ms: u64, killed: bool, left_behind: bool, last_exit: String, started_ms: u64,
     quick_failures: u32, crash_loop_reported: bool, failures: Failures,
     next_ms: u64, log: Option<Log>, outputs: Vec<Output>,
 }
@@ -160,12 +160,14 @@ impl Failures { fn clear(&mut self) {} }
 impl Entry {
     fn set(&mut self, state: State, _: u64) { self.state = state; }
     fn answer(&mut self, _: bool, _: &str) {}
+    // SURVIVED
 }
 struct Notices;
 impl Notices { fn say(&mut self, _: &str) {} }
 struct Log(Vec<u8>);
 impl Log {
     fn retry(&mut self) {}
+    fn is_held(&self) -> bool { false }
     fn record(&mut self, text: &[u8]) { self.0.extend_from_slice(text); }
 }
 struct Lines(Vec<u8>);
@@ -186,7 +188,8 @@ fn desktop_log_receipt(_: &[u8]) -> bool { false }
 fn to_serial(_: &str) {}
 fn login_terminal(_: &Definition) -> Option<Option<&str>> { None }
 const TICK_MS: u64 = 50;
-struct Supervisor { entries: Vec<Entry>, changed: bool, notices: Notices }
+// CONSTANT
+struct Supervisor { entries: Vec<Entry>, changed: bool, notices: Notices, publish: bool, sweep_pending: bool }
 impl Supervisor {
     fn write_state(&mut self) { event("publish".into()); }
     fn schedule(entry: &mut Entry, decision: services::AfterExit, _: u64, _: &mut Notices) {
@@ -205,12 +208,12 @@ fn supervisor() -> Supervisor {
                   ("base", 20, vec![Need::Entropy]), ("blogd", 10, vec![])].into_iter().map(|(name, pid, needs)| Entry {
             def: Definition { name: name.into(), needs, stop_timeout_ms: 150, restart: () },
             state: State::Running, pid, after_stop: AfterStop::Start, stop_deadline_ms: 0,
-            killed: false, last_exit: String::new(), started_ms: 0, quick_failures: 0,
+            killed: false, left_behind: false, last_exit: String::new(), started_ms: 0, quick_failures: 0,
             crash_loop_reported: false, failures: Failures, next_ms: 0,
             log: Some(Log(vec![])), outputs: vec![Output {
                 reader: Reader, lines: Lines(b"last partial line".to_vec()), stream: "stdout", ended: false,
             }],
-        }).collect(), changed: false, notices: Notices,
+        }).collect(), changed: false, notices: Notices, publish: false, sweep_pending: false,
     }
 }
 #[test]

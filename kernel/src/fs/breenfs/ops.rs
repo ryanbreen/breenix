@@ -4045,6 +4045,31 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         }
         Ok(owed)
     }
+    /// The releases that free nothing in the commit that records them: DEAD
+    /// nodes, and the orphans that are open or wait for a price.
+    pub fn waiting_releases(&self) -> u64 {
+        let orphans = self.orphans.values().filter(|orphan| {
+            preemption_point();
+            !orphan.work || orphan.deferred
+        });
+        self.txn.dead_count() + orphans.count() as u64
+    }
+    /// Leave the closed orphans that this generation would delete whole to
+    /// the bounded service of a volume holding one ROOT. Returns whether
+    /// there was one.
+    pub fn serve_closed_orphans(&mut self) -> bool {
+        let mut any = false;
+        if self.bounded_recovery() {
+            for orphan in self.orphans.values_mut() {
+                preemption_point();
+                if orphan.work && !orphan.service && !orphan.deferred {
+                    orphan.service = true;
+                    any = true;
+                }
+            }
+        }
+        any
+    }
     /// Whether `ino` is still one of `owed_orphans`: one map lookup.
     pub fn owes_orphan(&self, ino: u64) -> bool {
         self.bounded_recovery()

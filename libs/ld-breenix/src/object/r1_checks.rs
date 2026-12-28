@@ -57,6 +57,29 @@ fn a_symbol_another_object_defines_reads_its_name_twice() {
     }
 }
 
+/// Relocation notes each object whose definitions it took, by its place in the
+/// scope. The object ends before those at exit, whether it names them or not.
+#[test]
+fn relocation_notes_the_objects_that_symbols_are_bound_to() {
+    for arch in ["aarch64", "x86_64"] {
+        let inner = Elf::read(arch, "lib/private/libinner.so");
+        let outer = Elf::read(arch, "lib/libouter.so");
+        let inner_object = Object::parse(INNER, &inner.bytes, INNER_BIAS).unwrap();
+        let outer_object = Object::parse(OUTER, &outer.bytes, OUTER_BIAS).unwrap();
+        // The second copy of inner defines nothing first.
+        let unused = Object::parse(b"/unused.so", &inner.bytes, 2 * INNER_BIAS).unwrap();
+        for (object, scope, bound) in [
+            // inner takes choice from outer, which it does not name.
+            (inner_object, [inner_object, unused, outer_object], 0b101),
+            (outer_object, [outer_object, inner_object, unused], 0b011),
+        ] {
+            let mut resolver = Resolver::new(&scope);
+            object.relocate_initial(&mut resolver, |_| ()).unwrap();
+            assert_eq!(resolver.bound, bound, "{arch}");
+        }
+    }
+}
+
 /// dladdr's nearest-symbol search reads the reported name and no other.
 #[test]
 fn nearest_symbol_reads_only_the_name_it_reports() {

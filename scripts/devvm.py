@@ -61,6 +61,8 @@ READY_SECONDS = 300
 TOOLCHAINS = '/opt/breenix/rust'
 # init copies the machine's own host key from here into /etc/ssh (ssh/machine_state.rs).
 HOST_KEYS = '/.breenix-shared/etc/ssh'
+# A line here replaces the account's line in /etc/shadow at the next boot, once (ssh/machine_state.rs).
+STAGED_SHADOW = '/.breenix-shared/etc/shadow'
 # Gus Kit's collaboration port in the guest (docs/guskit-sharing.md in its repository).
 COLLAB_PORT = 7890
 # Where send puts things on the other Mac, relative to its home: the VM in aarch64/ (this
@@ -205,6 +207,53 @@ def stage_host_key(image):
         return key.with_suffix('.pub').read_text()
 
 
+def password_entry(image, user, environment):
+    """The account's shadow line on the system disk of a stopped VM, for its next system disk.
+
+    It is the line that waits for the first boot, where init takes it away (f991c2ebb903), or else the
+    machine's own. None if there is neither.
+    The line is a secret: no message, file, or report here shows it."""
+    crate = ROOT / 'tools/breenfs'
+    subprocess.run(['cargo', 'build', '--quiet', '--release', '--locked', '--manifest-path', crate / 'Cargo.toml',
+                    '--bin', 'breenfs-extract'], check=True, env=environment)
+
+    def extract(command, path):
+        result = subprocess.run([crate / 'target/release/breenfs-extract', image, command, path], capture_output=True)
+        if result.returncode:
+            raise ValueError(f'cannot read {path} in {image}, so the password of {user} would be lost: '
+                             f'{result.stderr.decode(errors="replace").strip()}')
+        return result.stdout.decode()
+
+    def exists(path):
+        # Each line of ls is a kind and the path in hexadecimal.
+        parent = str(Path(path).parent)
+        return path == '/' or exists(parent) and path.encode().hex() in [
+            line.split('\t')[1] for line in extract('ls', parent).splitlines()]
+
+    def entry(path):
+        lines = [line for line in extract('cat', path).splitlines() if line.split(':')[0] == user] if exists(path) else []
+        if lines and (len(lines) != 1 or lines[0].count(':') != 8):
+            raise ValueError(f'{path} in {image} has no valid line for {user}')
+        return lines[0] if lines else None
+
+    return entry(STAGED_SHADOW) or entry('/etc/shadow')
+
+
+def stage_password(image, line):
+    """Give the account of this shadow line that password at the first boot of the image."""
+    with tempfile.TemporaryDirectory(prefix='devvm-shadow-', dir=image.parent) as scratch:
+        staged = Path(scratch) / 'shadow'
+        with os.fdopen(os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'w') as output:
+            output.write(line + '\n')
+        debugfs(image, f'rm {STAGED_SHADOW}', True)
+        debugfs(image, f'write {staged} {STAGED_SHADOW}', True)
+    for field, value in (('mode', '0100600'), ('uid', 0), ('gid', 0)):
+        debugfs(image, f'set_inode_field {STAGED_SHADOW} {field} {value}', True)
+    if (debugfs(image, f'cat {STAGED_SHADOW}') != line + '\n'
+            or 'Mode:  0600' not in debugfs(image, f'stat {STAGED_SHADOW}')):
+        raise ValueError('password staging failed')
+
+
 def boot_intent(volumes):
     """Both BreenFS volumes by UUID, read-write. The kernel takes a BreenFS /home from an intent only.
 
@@ -328,6 +377,8 @@ def assemble(vm, version, commit=None, path=None, wonderland=None, guskit=None):
     for signum in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(signum, lambda number, _: sys.exit(128 + number))
     toolchain.verify_version(version)
+    # Read before the long build, so a disk that cannot be read fails at once.
+    password = password_entry(vm.run / 'system.img', site['OPERATOR_USER'], environment) if commit else None
     with tempfile.TemporaryDirectory(prefix='building-', dir=vm.base) as private:
         scratch = Path(private)
         staging = scratch / 'run'
@@ -368,7 +419,7 @@ def assemble(vm, version, commit=None, path=None, wonderland=None, guskit=None):
         account.unlink()
         if commit and json.loads((staging / 'build.json').read_text())['commit'] != commit:
             raise ValueError('source build differs from requested commit')
-        key = finish_build(staging, version, vm, environment, bool(commit), source, share)
+        key = finish_build(staging, version, vm, environment, bool(commit), source, share, password)
         (staging / 'toolchain-path').write_text(str(version) + '\n')
         vm.write_connection(site['OPERATOR_USER'], key, scratch)
         # Finish the small rename transaction before unwinding a signal.
@@ -404,13 +455,15 @@ def publish(vm, scratch, staging, upgrading):
     shutil.rmtree(previous)
 
 
-def finish_build(run, version, vm, environment, upgrading, source, share=None):
+def finish_build(run, version, vm, environment, upgrading, source, share=None, password=None):
     """Turn a sealed source build into the dev VM's own disks."""
     commit = json.loads((run / 'build.json').read_text())['commit']
     system, home = run / 'system.img', run / 'home.img'
     toolchain.release(version, system, 'aarch64')
     public_key = stage_host_key(system)
     devvm_share.stage(system, share, debugfs)
+    if password:
+        stage_password(system, password)
     # The BreenFS volume takes the length of the image it is made from.
     with system.open('r+b') as image:
         image.truncate(SYSTEM_BYTES)

@@ -7,6 +7,7 @@ use std::ptr::null;
 
 const PROBE: &CStr = c"/usr/libexec/breenix/dynamic/dynamic-probe";
 const PANIC_PROBE: &CStr = c"/usr/libexec/breenix/dynamic/dynamic-panic-probe";
+const LOADER_PROBE: &CStr = c"/usr/libexec/breenix/dynamic/dynamic-loader-probe";
 const MISSING_INTERP: &CStr = c"/usr/libexec/breenix/dynamic/missing-interp";
 
 static SUITE: Suite = suite(
@@ -35,6 +36,16 @@ static SUITE: Suite = suite(
                 "panic-across-dso",
                 "Rust panic crosses a loaded DSO and runs its cleanup",
                 panic_across_dso,
+            ),
+            case(
+                "destructors-at-exit",
+                "Exit runs the destructors of each object, in the order of Debian",
+                destructors_at_exit,
+            ),
+            case(
+                "lookup-in-constructor",
+                "While a constructor runs, a thread can unwind, a lookup waits, and a child can load",
+                lookup_in_constructor,
             ),
         ],
     )],
@@ -121,4 +132,12 @@ fn dso_relocs_and_tls() -> CaseResult {
 
 fn panic_across_dso() -> CaseResult {
     run_probe(PANIC_PROBE, None)
+}
+
+fn destructors_at_exit() -> CaseResult {
+    run_probe(LOADER_PROBE, Some(c"exit"))
+}
+
+fn lookup_in_constructor() -> CaseResult {
+    run_probe(LOADER_PROBE, Some(c"lock"))
 }

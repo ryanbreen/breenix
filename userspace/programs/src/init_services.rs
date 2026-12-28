@@ -41,16 +41,20 @@ extern "C" {
     fn getgid() -> u32;
     fn getegid() -> u32;
     fn getsockopt(fd: i32, level: i32, name: i32, value: *mut u8, length: *mut u32) -> i32;
+    fn ioctl(fd: i32, request: u64, arg: u64) -> i32;
 }
 
 const SOL_SOCKET: i32 = 1;
 const EBUSY: i64 = -16;
 const SO_PEERCRED: i32 = 17;
 const GRND_NONBLOCK: u64 = 1;
+const FITHAW: u64 = 0xc004_5878;
 /// One pass per 50 ms, the pace of the getty loop this replaces.
 const TICK_MS: u64 = 50;
 /// A control connection that sends no whole request line in this time is closed.
 const REQUEST_MS: u64 = 2_000;
+/// What SIGKILL has not ended in this time is taken to be stuck in the kernel.
+const KILL_WAIT_MS: u64 = 10_000;
 /// `/proc/net/pnp` is read at most this often while a service waits for the network.
 const NETWORK_POLL_MS: u64 = 250;
 
@@ -172,8 +176,11 @@ struct Entry {
     crash_loop_reported: bool,
     failures: services::FailureHistory,
     last_exit: String,
+    /// SIGKILL is sent at this time; after it, when a stop stops waiting.
     stop_deadline_ms: u64,
     killed: bool,
+    /// Shutdown has said that it goes on without this process.
+    left_behind: bool,
     after_stop: AfterStop,
     pending: Vec<Pending>,
     log: Option<Log>,
@@ -198,11 +205,17 @@ impl Entry {
             last_exit: String::new(),
             stop_deadline_ms: 0,
             killed: false,
+            left_behind: false,
             after_stop: AfterStop::Stay,
             pending: Vec::new(),
             log: None,
             outputs: Vec::new(),
         }
+    }
+
+    /// Still there although SIGKILL has had its time.
+    fn survived_kill(&self, now: u64) -> bool {
+        self.state == State::Stopping && self.killed && now >= self.stop_deadline_ms
     }
 
     fn set(&mut self, state: State, now: u64) {
@@ -360,6 +373,27 @@ fn sequence_processes() -> String {
     match std::fs::read_to_string("/proc/pids") {
         Ok(text) => text.split_whitespace().filter(|pid| *pid != "1").collect::<Vec<_>>().join(","),
         Err(e) => format!("inventory unavailable: {e}"),
+    }
+}
+
+/// The processes besides init, by name and number, for a line that says what a shutdown left.
+fn remaining_processes() -> String {
+    let pids = sequence_processes();
+    let named = |pid: &str| match std::fs::read_to_string(format!("/proc/{pid}/comm")) {
+        Ok(name) => format!("{} process {pid}", name.trim_end()),
+        Err(_) => format!("process {pid}"),
+    };
+    pids.split(',').map(named).collect::<Vec<_>>().join(", ")
+}
+
+/// End a freeze (fsfreeze(8)) of the filesystems with the logs. A shutdown does this
+/// when no process is left that could begin another. One that is not frozen refuses.
+fn thaw_logs() {
+    for directory in ["/", "/var/log"] {
+        if let Ok(directory) = std::fs::File::open(directory) {
+            // SAFETY: the request takes no memory, and `directory` is open.
+            unsafe { ioctl(directory.as_raw_fd(), FITHAW, 0) };
+        }
     }
 }
 
@@ -522,8 +556,7 @@ impl Supervisor {
         loop {
             let (now, _) = self.sequence_poll()?;
             if self.entries.iter().any(|e| e.state == State::Stopping) {
-                if let Some(entry) = self.entries.iter().find(|e| e.state == State::Stopping
-                    && now >= e.stop_deadline_ms.saturating_add(10_000)) {
+                if let Some(entry) = self.entries.iter().find(|e| e.survived_kill(now)) {
                     return Err(format!("service {} process {} did not exit after SIGKILL", entry.def.name, entry.pid));
                 }
             } else if let Some(index) = self.next_shutdown_service() {
@@ -597,8 +630,9 @@ impl Supervisor {
         self.shutdown_restart = self.entries.iter()
             .filter(|e| matches!(e.state, State::Running | State::Waiting | State::Backoff | State::CrashLoop))
             .map(|e| e.def.name.clone()).collect();
-        // Even a forced transition must satisfy reboot(2)'s last-process
-        // rule. Skip service stops and TERM, then use the usual KILL and reap.
+        // Even a forced transition must satisfy reboot(2)'s rule that no process
+        // is left but those SIGKILL was sent to. Skip service stops and TERM, then
+        // use the usual KILL and reap.
         self.shutdown = Some((command, u8::from(force), now_ms()));
         self.changed = true;
     }
@@ -678,10 +712,18 @@ impl Supervisor {
         }).map(|(index, _)| index)
     }
 
+    /// Each wait here ends: a process that SIGKILL does not end is stuck in the
+    /// kernel, so it is named and left, and the filesystems still stop. A frozen
+    /// filesystem refuses init's writes, so its logs keep the lines until `thaw_logs`.
     fn shutdown_tick(&mut self, now: u64) {
         let (command, phase, deadline) = self.shutdown.unwrap();
         if phase == 0 {
-            if self.entries.iter().any(|e| e.state == State::Stopping) { return; }
+            for entry in self.entries.iter_mut().filter(|e| e.survived_kill(now) && !e.left_behind) {
+                entry.left_behind = true;
+                self.notices.alert(&format!("[shutdown] {} process {} did not exit after SIGKILL; going on without it",
+                    entry.def.name, entry.pid));
+            }
+            if self.entries.iter().any(|e| e.state == State::Stopping && !e.left_behind) { return; }
             let next = self.next_shutdown_service();
             if let Some(index) = next {
                 self.notices.alert(&format!("[shutdown] stopping {}", self.entries[index].def.name));
@@ -701,29 +743,27 @@ impl Supervisor {
         }
         if phase == 1 && now >= deadline {
             let _ = signal::kill(-1, signal::SIGKILL);
-            self.shutdown = Some((command, 2, now + 10_000));
+            self.shutdown = Some((command, 2, now + KILL_WAIT_MS));
             return;
         }
         if phase == 2 {
-            let mut status = 0;
-            match process::waitpid(-1, &mut status, process::WNOHANG) {
-                Err(libbreenix::error::Error::Os(libbreenix::Errno::ECHILD)) => {}
-                _ if now < deadline => return,
-                _ => {
-                    self.notices.alert("[shutdown] processes did not exit; refusing reset");
-                    self.resume_after_refusal(now);
-                    return;
-                }
-            }
+            let reaped = matches!(self.reap_children(None).1, Ok(true));
+            if !reaped && now < deadline { return; }
+            thaw_logs();
             self.drain_logs();
-            if self.entries.iter().any(|e| !e.outputs.is_empty()) {
-                if now < deadline { return; }
-                self.notices.alert("[shutdown] service output did not drain; refusing reset");
-                self.resume_after_refusal(now);
-                return;
-            }
+            // The freeze refused the record of a logout too, and a login can have ended just now.
+            self.sweep_pending = crate::sweep_logins();
+            // A process that is left keeps its end of the output open.
+            let undrained = self.entries.iter().any(|e| !e.outputs.is_empty());
+            if (undrained || self.sweep_pending) && now < deadline { return; }
             self.write_state();
-            self.notices.alert("[shutdown] services stopped and processes reaped");
+            self.notices.alert(&if !reaped {
+                format!("[shutdown] did not exit after SIGKILL and left behind: {}", remaining_processes())
+            } else if undrained {
+                "[shutdown] processes reaped; service output did not drain".to_string()
+            } else {
+                "[shutdown] services stopped and processes reaped".to_string()
+            });
             let final_level = if command == 0x01234567 { b'6' } else { b'0' };
             if self.shutdown_record {
                 let records = bu_initctl::records();
@@ -772,6 +812,9 @@ impl Supervisor {
                 if output.ended { continue; }
                 let mut bytes = [0u8; 4096];
                 for _ in 0..16 {
+                    // One batch fits in what a frozen filesystem lets a log keep.
+                    // The rest waits in the pipe.
+                    if log.is_held() { break; }
                     match output.reader.read(&mut bytes) {
                         Ok(0) => { output.lines.finish(output.stream, log); output.ended = true; break; },
                         Ok(n) => {
@@ -1045,6 +1088,7 @@ impl Supervisor {
         for entry in &mut self.entries {
             if entry.state == State::Stopping && !entry.killed && now >= entry.stop_deadline_ms {
                 entry.killed = true;
+                entry.stop_deadline_ms = now + KILL_WAIT_MS;
                 self.notices.say(&format!(
                     "[init] {} did not stop within {} s of SIGTERM; sending SIGKILL",
                     entry.def.name,
@@ -1077,6 +1121,7 @@ impl Supervisor {
         entry.after_stop = after;
         entry.stop_deadline_ms = now + entry.def.stop_timeout_ms;
         entry.killed = false;
+        entry.left_behind = false;
         entry.set(State::Stopping, now);
         let _ = signal::kill(entry.pid, signal::SIGTERM);
     }
