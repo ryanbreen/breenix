@@ -246,26 +246,35 @@ fn current_thread_lock_free() -> Option<&'static crate::task::thread::Thread> {
     }
 }
 
-/// Raise fault signal `sig` with `info` for the thread whose EL0
-/// instruction faulted. Returns None when the process manager is busy on
-/// another CPU: the instruction is retried and faults again. Otherwise
-/// returns whether a handler will run.
-fn queue_el0_fault_signal(sig: u32, info: crate::signal::types::SigInfo) -> Option<bool> {
-    let thread_id = crate::syscall::memory_common::get_current_thread_id()?;
-    let mut guard = crate::process::try_manager()?;
-    let caught = guard
+/// Raise fault signal `sig` with `info` for the thread whose EL0 instruction
+/// faulted, and return whether a handler will run. It waits for the process
+/// manager in task context, as the continuation that writes the handler's
+/// frame does. Going back to EL0 to fault again would not do: the return
+/// refuses the PC of a jump to a null pointer (`RESUME_PC_EL0_OK`), and the
+/// program would die with its handler unrun.
+fn queue_el0_fault_signal(sig: u32, info: crate::signal::types::SigInfo) -> bool {
+    let Some(thread_id) = crate::syscall::memory_common::get_current_thread_id() else {
+        return false;
+    };
+    let level = crate::task::park::Braked::new();
+    // SAFETY: a fault from EL0 holds nothing, and this is the thread's own
+    // kernel stack (`user_work::continue_to_user_arm64`).
+    unsafe { super::cpu::enable_interrupts() };
+    let caught = crate::process::manager()
         .as_mut()
         .and_then(|manager| manager.find_process_by_thread_mut(thread_id))
         .is_some_and(|(_, process)| {
             crate::signal::delivery::raise_fault_signal(process, sig, info)
         });
-    Some(caught)
+    // SAFETY: the exception's return restores the frame's state from here.
+    unsafe { super::cpu::disable_interrupts() };
+    drop(level);
+    caught
 }
 
 /// An EL0 fault the kernel cannot resolve: raise `sig` with `info` for the
 /// faulting thread. Returns true when the exception is finished: a handler
-/// runs on this exception's return, or the busy process manager leaves the
-/// instruction to fault again. Returns false when the signal takes its
+/// runs on this exception's return. Returns false when the signal takes its
 /// default action, which the caller carries out by ending the process with
 /// status `-(sig)`.
 fn raise_el0_fault_signal(
@@ -273,18 +282,15 @@ fn raise_el0_fault_signal(
     sig: u32,
     info: crate::signal::types::SigInfo,
 ) -> bool {
-    match queue_el0_fault_signal(sig, info) {
-        None => true,
-        Some(true) => {
-            // The handler's frame is written by the return-to-user
-            // continuation, in task context (E2.9).
-            if crate::signal::user_work::continue_to_user_arm64(frame) == crate::signal::user_work::WorkEnd::Abandon {
-                abandon_el0_return(frame);
-            }
-            true
+    let caught = queue_el0_fault_signal(sig, info);
+    if caught {
+        // The handler's frame is written by the return-to-user
+        // continuation, in task context (E2.9).
+        if crate::signal::user_work::continue_to_user_arm64(frame) == crate::signal::user_work::WorkEnd::Abandon {
+            abandon_el0_return(frame);
         }
-        Some(false) => false,
     }
+    caught
 }
 
 /// The continuation found the thread must not return to EL0: it ends here,

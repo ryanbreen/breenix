@@ -197,13 +197,15 @@ fn resume_pc_is_dispatchable(addr: u64) -> bool {
             || (lower_alias >= text_start && lower_alias < text_end))
 }
 
-/// A saved userspace resume PC must be aligned, above the reserved low range,
-/// and outside the kernel's high half. It is deliberately NOT tested against
-/// the kernel-text window: on Parallels the kernel is identity-mapped into the
-/// same range user programs are linked at.
+/// A saved userspace resume PC must be above the reserved low range and outside
+/// the kernel's high half. A misaligned one is a program's own jump, which its
+/// fetch at EL0 answers with SIGBUS, whatever the address. The rule is
+/// `RESUME_PC_EL0_OK`'s. It is deliberately NOT tested against the kernel-text
+/// window: on Parallels the kernel is identity-mapped into the same range user
+/// programs are linked at.
 #[inline(always)]
 pub(crate) fn resume_pc_is_user_dispatchable(addr: u64) -> bool {
-    addr >= 0x1000 && addr & 0x3 == 0 && addr < 0xFFFF_0000_0000_0000
+    (addr >= 0x1000 && addr < 0xFFFF_0000_0000_0000) || addr & 0x3 != 0
 }
 
 fn resume_pc_source_name(id: u64) -> &'static str {
@@ -434,7 +436,7 @@ const SAVED_LR_NONE: u64 = 0;
 fn saved_lr_is_admissible(value: u64) -> bool {
     value == SAVED_LR_NONE
         || resume_pc_is_dispatchable(value)
-        || resume_pc_is_user_dispatchable(value)
+        || value & 0x3 == 0 && resume_pc_is_user_dispatchable(value)
 }
 
 /// Snapshot the saved-LR report counters:

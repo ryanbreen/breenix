@@ -292,10 +292,8 @@ curr_el_spx_sync:
     b sync_exception_handler
 1:  // The kernel ends here (handle_sync_exception, SP alignment). FAR_EL1, which
     // this exception leaves UNKNOWN (Arm ARM, FAR_EL1), carries the SP to the
-    // report, and the user's thread pointer is no longer needed.
+    // report. SP stays the sum of the two, for x0.
     msr far_el1, x0
-    sub x0, sp, x0
-    msr tpidr_el0, x0
     // A wrong SP says nothing of the room below it, where a guard page may be.
     // The report runs on this CPU's idle stack, half of its 1 MiB down, below
     // what an interrupted idle loop has there.
@@ -308,8 +306,14 @@ curr_el_spx_sync:
 2:  // Early in boot, the boot stack is the only one.
     mrs x0, far_el1
     and x0, x0, #~0xf
-3:  mov sp, x0
-    mrs x0, tpidr_el0
+3:  // SP and x0 trade values, and then x0 is the sum less the SP that was.
+    add sp, sp, x0
+    sub x0, sp, x0
+    sub sp, sp, x0
+    str x1, [sp, #-16]!
+    mrs x1, far_el1
+    sub x0, x0, x1
+    ldr x1, [sp], #16
     b sync_exception_handler
 .balign 0x80
 curr_el_spx_irq:

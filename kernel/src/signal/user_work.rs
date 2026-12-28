@@ -30,6 +30,7 @@
 /// continuation returns to Ring 3 itself, or does not return.)
 #[cfg(target_arch = "aarch64")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use = "a thread that delivery ended must not return to user mode"]
 pub(crate) enum WorkEnd {
     /// Return to user mode, with the frame as delivery left it.
     Return,
@@ -43,9 +44,9 @@ pub(crate) enum WorkEnd {
 /// The IRQ return's continuation, from `boot.S`'s `irq_handler` after
 /// `handle_irq` and before `check_need_resched_and_switch_arm64`, with
 /// interrupts masked. Returns at once for an IRQ taken at EL1 or before
-/// per-CPU data exists, or for a thread that owes no work. A thread delivery
-/// abandons is left with a reschedule pending, which the switch decision that
-/// follows carries out.
+/// per-CPU data exists, or for a thread that owes no work. Does not return for
+/// a thread delivery abandons, which waits here to be switched away: the
+/// switch decision that follows can be put off, and would let it run on.
 #[cfg(target_arch = "aarch64")]
 #[no_mangle]
 pub extern "C" fn aarch64_user_work(frame: &mut crate::arch_impl::aarch64::exception_frame::Aarch64ExceptionFrame) {
@@ -53,7 +54,9 @@ pub extern "C" fn aarch64_user_work(frame: &mut crate::arch_impl::aarch64::excep
         return;
     }
     if continue_to_user_arm64(frame) == WorkEnd::Abandon {
-        crate::task::scheduler::set_resched_wanted();
+        // The level a syscall's return holds, which the wait gives up.
+        crate::per_cpu::preemption_hold();
+        crate::signal::delivery::abandon_syscall_return();
     }
 }
 

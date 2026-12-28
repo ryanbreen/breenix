@@ -36,17 +36,21 @@
 // identity-mapped around 0x4020_0000, overlapping the 0x4000_0000 and
 // 0x4100_0000 ranges where userspace programs are linked.
 //
-// Branches to \ok when \pc is a plausible EL0 resume PC: 4-byte aligned, at
-// or above 0x1000, and not a high-half kernel VA. Falls through otherwise.
+// Branches to \ok when \pc is a plausible EL0 resume PC: at or above 0x1000,
+// and not a high-half kernel VA. A misaligned \pc is admitted too, wherever it
+// points: a program can jump to one, and the fetch at EL0 raises the PC
+// alignment fault, which comes before any translation of the address. That
+// fault gives the program its SIGBUS; a refusal here would end it by SIGSEGV.
+// Falls through otherwise.
 .macro RESUME_PC_EL0_OK pc, s0, ok
-    tst   \pc, #3
-    b.ne  8889f
     cmp   \pc, #1, lsl #12
     b.lo  8889f
     mov   \s0, #KERNEL_VIRT_BASE
     cmp   \pc, \s0
     b.lo  \ok
 8889:
+    tst   \pc, #3
+    b.ne  \ok
 .endm
 
 // \percpu already holds tpidr_el1 and is known non-zero. \src is an
