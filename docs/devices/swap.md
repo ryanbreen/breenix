@@ -53,8 +53,11 @@ A kernel copy that may not sleep gets EFAULT, as it does for an absent page of a
 asks it for frames of the zones that are short when clean file pages were not
 enough, and a fault that finds no frame, for a new page, a copy-on-write copy, or
 a page to read from a file or from swap, waits for one of its passes, at most four
-times in all. It goes round the address spaces in turn; a process made during a
-round has its turn in the next. On x86-64 a page used since the last pass gets another
+times in all. An open of a file in `/proc` that finds no memory for the text waits
+in the same way. Most other system calls that the kernel has no memory for fail
+with ENOMEM at once, although pages could go to swap. `swapd` goes round the
+address spaces in turn; a process made during a round has its turn in the next. On
+x86-64 a page used since the last pass gets another
 turn, unless the pass has already looked at 16384 pages. ARM64 entries carry no
 such record here, so there the order alone decides. A pass ends after 1048576
 pages and processes, and the next goes on from there.

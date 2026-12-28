@@ -2560,7 +2560,16 @@ fn access_resolved(
 ///
 /// For directories (/proc, /proc/trace, /proc/[pid]), returns a ProcfsDirectory fd.
 /// For files, generates the content at open time and stores it in a ProcfsFile fd.
+///
+/// That takes memory, which the kernel does not write pages out for by itself.
+/// An open that finds none waits for `swapd` with nothing held, so that a
+/// program can read `/proc/meminfo` while memory is full.
 fn handle_procfs_open(path: &str, flags: u32, through: Option<&MountHold>) -> SyscallResult {
+    let refused = |result: &SyscallResult| matches!(result, SyscallResult::Err(errno) if *errno == super::errno::ENOMEM as u64);
+    crate::memory::swap::again(refused, || open_procfs(path, flags, through))
+}
+
+fn open_procfs(path: &str, flags: u32, through: Option<&MountHold>) -> SyscallResult {
     use crate::ipc::fd::{FdKind, FileDescriptor};
 
     let normalized = path.trim_end_matches('/');

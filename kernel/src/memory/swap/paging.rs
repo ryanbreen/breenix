@@ -351,7 +351,7 @@ const READ_PATIENCE_NS: u64 = 30_000_000_000;
 
 /// Wait for `swapd` to look for memory, as a fault without a frame does, and as
 /// often.
-fn wait_for_memory(waits: &mut u32) -> Result<(), Failed> {
+pub(super) fn wait_for_memory(waits: &mut u32) -> Result<(), Failed> {
     if *waits == FAULT_MEMORY_WAITS {
         return Err(Failed::NoMemory);
     }
