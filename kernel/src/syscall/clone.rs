@@ -202,7 +202,7 @@ pub fn sys_vfork(flags: u64, clone: &ForkClone, context: impl FnOnce() -> CpuCon
     let start = Vfork { context, hold, clone };
     let created = sys_clone_thread(flags, stack, pc, 0, 0, 0, Some(start));
     match created {
-        SyscallResult::Ok(child) => wait.wait(child),
+        SyscallResult::Ok(_) => wait.wait(),
         SyscallResult::Err(errno) if errno == super::errno::EINVAL as u64 => return None,
         SyscallResult::Err(_) => {}
     }
@@ -252,7 +252,8 @@ pub fn refuses_init_group_clone(
 ///
 /// `vfork` is a new process in clone(2)'s own form instead (`sys_vfork`), whose
 /// other arguments it carries: `child_stack` and `fn_ptr` are then where the
-/// child's registers point.
+/// child's registers point. It answers with the child's PID, for wait(2), and
+/// a clone in Breenix's form with the child's thread ID.
 pub fn sys_clone_thread(
     flags: u64,
     child_stack: u64,
@@ -524,6 +525,7 @@ pub fn sys_clone_thread(
             {
                 context.sp = kernel_stack_top.as_u64();
             }
+            hold.set_thread(child_thread_id);
             (context, Some(hold), Some(clone))
         }
     };
@@ -802,9 +804,13 @@ pub fn sys_clone_thread(
 
     drop(manager_guard);
 
-    if let Some(clone) = clone_args {
-        clone.store_parent_tid(child_thread_id);
-    }
+    let answer = match clone_args {
+        Some(clone) => {
+            clone.store_parent_tid(child_thread_id);
+            child_pid.as_u64()
+        }
+        None => child_thread_id,
+    };
     if let Some((ptr, tid)) = child_tid_write {
         let _ = super::userptr::copy_to_user(ptr, &tid);
     }
@@ -846,6 +852,5 @@ pub fn sys_clone_thread(
         child_stack
     );
 
-    // Return child thread ID to parent
-    SyscallResult::Ok(child_thread_id)
+    SyscallResult::Ok(answer)
 }
