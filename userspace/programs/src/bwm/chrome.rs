@@ -83,14 +83,11 @@ pub(super) fn draw_text_at(fb: &mut Surface, text: &[u8], x: i32, y: i32, color:
     } else {
         // Only the characters whose whole cell lies across the surface's width are drawn.
         let cell_w = ui().cell_w as i32;
-        let shown = |i: usize| {
-            let cx = x + i as i32 * cell_w;
-            cx >= 0 && cx + cell_w <= fb.width() as i32
-        };
-        let Some(first) = (0..text.len()).find(|&i| shown(i)) else { return };
-        let last = (first..text.len()).take_while(|&i| shown(i)).last().unwrap_or(first);
-        let cx = x + first as i32 * cell_w;
-        bitmap_font::draw_text_at(fb, &text[first..=last], cx as usize, y as usize, color, ui().font);
+        let first = ((-x).max(0) + cell_w - 1) / cell_w;
+        let start = x + first * cell_w;
+        let last = (fb.width() as i32 - start) / cell_w;
+        let shown: String = bitmap_font::chars(text).skip(first as usize).take(last.max(0) as usize).collect();
+        bitmap_font::draw_text_at(fb, shown.as_bytes(), start as usize, y as usize, color, ui().font);
     }
 }
 
@@ -111,7 +108,7 @@ pub(super) fn rgb(c: look::Rgb) -> Color {
 fn ink(text: &[u8], size: f32, ttf: &mut Option<CachedFont>) -> (i32, i32) {
     match ttf.as_mut() {
         Some(font) => ttf_font::ink_bytes(font, text, size),
-        None => (0, (text.len() * ui().cell_w) as i32),
+        None => (0, (bitmap_font::chars(text).count() * ui().cell_w) as i32),
     }
 }
 

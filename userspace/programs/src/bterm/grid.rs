@@ -111,19 +111,18 @@ impl TermEmu {
         } else {
             // The bitmap font's advance is the cell width: a row's characters of one colour
             // in a run are one draw.
+            let shown = |col, row| stand_in(self.vt.view_cell(col, row).display_char());
             let mut i = 0;
             while i < glyphs.len() {
                 let (col, row, fg) = glyphs[i];
-                let first = self.vt.view_cell(col, row).display_char();
-                let mut text = vec![if first.is_ascii() { first as u8 } else { b'?' }];
+                let mut text = String::from(shown(col, row));
                 let mut j = i + 1;
                 while j < glyphs.len() && glyphs[j].1 == row && glyphs[j].2 == fg
-                    && glyphs[j].0 == col + text.len() && cell_w == bitmap_font::metrics_at(bitmap_height).char_width {
-                    let ch = self.vt.view_cell(glyphs[j].0, row).display_char();
-                    text.push(if ch.is_ascii() { ch as u8 } else { b'?' });
+                    && glyphs[j].0 == col + (j - i) && cell_w == bitmap_font::metrics_at(bitmap_height).char_width {
+                    text.push(shown(glyphs[j].0, row));
                     j += 1;
                 }
-                bitmap_font::draw_text_at(fb, &text, x_off + col * cell_w, y_off + row * cell_h, fg, bitmap_height);
+                bitmap_font::draw_text_at(fb, text.as_bytes(), x_off + col * cell_w, y_off + row * cell_h, fg, bitmap_height);
                 i = j;
             }
         }
@@ -151,5 +150,23 @@ impl TermEmu {
                 shapes::fill_rect(fb, cx as i32, cy as i32, w as i32, h as i32, Color::WHITE);
             }
         }
+    }
+}
+
+/// What the bitmap font draws for a character. It has no lines, blocks, or symbols, so these get
+/// the ASCII that curses uses on a terminal without them (curs_addch(3), "Line Graphics").
+fn stand_in(ch: char) -> char {
+    match ch {
+        '\u{2500}' | '\u{2501}' | '\u{2550}' | '\u{2574}' | '\u{2576}' | '\u{23ba}'..='\u{23bc}' => '-',
+        '\u{2502}' | '\u{2503}' | '\u{2551}' | '\u{2575}' | '\u{2577}' => '|',
+        '\u{23bd}' => '_',
+        '\u{2500}'..='\u{257f}' | '\u{25c6}' => '+',
+        '\u{2591}'..='\u{2593}' => ':',
+        '\u{2588}' | '\u{2409}'..='\u{240d}' | '\u{2424}' => '#',
+        '\u{2264}' => '<',
+        '\u{2265}' => '>',
+        '\u{2260}' => '!',
+        '\u{3c0}' => '*',
+        _ => ch,
     }
 }

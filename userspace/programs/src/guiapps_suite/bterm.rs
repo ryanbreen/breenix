@@ -80,11 +80,46 @@ fn has_line(v: &libjson::Value, text: &str) -> bool {
     v["lines"].as_array().is_some_and(|lines| lines.iter().any(|line| line == text))
 }
 
+/// The session that `vt-script_test` printed in the tab in front.
+fn shown_session(t: &mut App) -> Result<i32, String> {
+    let mut session = None;
+    until("session id", || {
+        let v = grid(t)?;
+        session = v["lines"].as_array().and_then(|lines| lines.iter().filter_map(|v| v.as_str())
+            .find_map(|line| line.strip_prefix("SESSION ").and_then(|pid| pid.parse::<i32>().ok())));
+        Ok(session.is_some())
+    })?;
+    let session = session.ok_or("missing session")?;
+    if session <= 1 { return Err("invalid tab session id".into()); }
+    libbreenix::signal::kill(-session, 0).map_err(|e| e.to_string())?;
+    Ok(session)
+}
+
+fn session_ends(session: i32) -> Result<(), String> {
+    until("closed tab group gone and its program reaped", || {
+        Ok(matches!(libbreenix::signal::kill(-session, 0),
+            Err(libbreenix::error::Error::Os(libbreenix::errno::Errno::ESRCH)))
+            && !std::path::Path::new(&format!("/proc/{session}/stat")).exists())
+    })
+}
+
 pub fn tabs() -> CaseResult {
     use libuitest::input::Modifier;
-    let mut t = App::launch(&[b"/usr/bin/bterm"], "Terminal")?;
+    // The window goes on while a program that ignores the hangup outlives its tab.
+    let mut t = App::launch(&[b"/usr/bin/bterm", b"-e", b"/usr/libexec/breenix/vt-script_test", b"--deaf"], "Terminal")?;
+    let deaf = shown_session(&mut t)?;
+    t.key(20, &[Modifier::Super])?;
+    expect_tab(&mut t, 1, 2)?;
+    t.expect_text("bsh />")?;
+    t.key(15, &[Modifier::Ctrl])?;
+    expect_tab(&mut t, 0, 2)?;
+    t.key(17, &[Modifier::Super])?;
+    expect_tab(&mut t, 0, 1)?;
     t.type_line("echo one")?;
     t.expect_text("one")?;
+    libbreenix::signal::kill(-deaf, libbreenix::signal::SIGKILL)
+        .map_err(|e| format!("the program did not outlive its tab: {e}"))?;
+    session_ends(deaf)?;
     t.key(20, &[Modifier::Super])?;
     expect_tab(&mut t, 1, 2)?;
     t.expect_text("bsh />")?;
@@ -92,25 +127,12 @@ pub fn tabs() -> CaseResult {
     t.expect_text("two")?;
     t.expect_node("grid", |v| !has_line(v, "one"))?;
     t.type_line("/usr/libexec/breenix/vt-script_test --session")?;
-    let mut session = None;
-    until("second shell session id", || {
-        let v = grid(&mut t)?;
-        session = v["lines"].as_array().and_then(|lines| lines.iter().filter_map(|v| v.as_str())
-            .find_map(|line| line.strip_prefix("SESSION ").and_then(|pid| pid.parse::<i32>().ok())));
-        Ok(session.is_some())
-    })?;
-    let session = session.ok_or("missing second session")?;
-    if session <= 1 { return Err("invalid tab session id".into()); }
-    libbreenix::signal::kill(-session, 0).map_err(|e| e.to_string())?;
+    let session = shown_session(&mut t)?;
     t.key(17, &[Modifier::Super])?;
     expect_tab(&mut t, 0, 1)?;
     t.expect_text("one")?;
     t.expect_node("grid", |v| !has_line(v, "two"))?;
-    until("closed tab group gone and shell reaped", || {
-        Ok(matches!(libbreenix::signal::kill(-session, 0),
-            Err(libbreenix::error::Error::Os(libbreenix::errno::Errno::ESRCH)))
-            && !std::path::Path::new(&format!("/proc/{session}/stat")).exists())
-    })?;
+    session_ends(session)?;
     // A shell that exits closes its tab the way Command W does.
     t.key(20, &[Modifier::Super])?;
     expect_tab(&mut t, 1, 2)?;

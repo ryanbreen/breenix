@@ -38,3 +38,21 @@ fn a_long_paste_to_a_slow_reader_offers_little_more_than_it_sends() {
     assert!(got == text);
     assert!(offered <= 3 * text.len(), "{offered} bytes offered");
 }
+
+#[test]
+fn answers_to_a_program_that_never_reads_stop_and_what_waits_stays() {
+    const ANSWER: &[u8] = b"\x1b[?6c";
+    let ask = |queue: &mut VecDeque<u8>| input::answer(queue, &mut VecDeque::from(ANSWER.to_vec()));
+    let mut queue = VecDeque::from(b"typed".to_vec());
+    for _ in 0..1_000_000 {
+        ask(&mut queue);
+    }
+    assert!((64 << 10..=(64 << 10) + ANSWER.len()).contains(&queue.len()), "{} bytes wait", queue.len());
+    let mut got = Vec::new();
+    input::flush(&mut queue, |piece| { got.extend_from_slice(piece); Some(piece.len()) });
+    assert!(got.starts_with(b"typed"));
+    assert!(got[5..].chunks(ANSWER.len()).all(|answer| answer == ANSWER), "an answer was cut");
+    // The program has read, and gets answers again.
+    ask(&mut queue);
+    assert_eq!(queue, ANSWER);
+}

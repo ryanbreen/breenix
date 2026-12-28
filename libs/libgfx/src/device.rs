@@ -31,7 +31,7 @@ pub(crate) struct Table {
     pub(crate) uploaded: u64,
 }
 
-pub(crate) const TABLES: usize = 4;
+pub(crate) const TABLES: usize = 6;
 
 struct Slot {
     owner: AtomicU64,

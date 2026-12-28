@@ -52,6 +52,7 @@ mod bitmap_font {
     #[derive(Clone, Copy, Debug, PartialEq)] pub enum RasterHeight { Size16, Size32 }
     pub struct Metrics { pub char_width: usize }
     pub fn metrics_at(h: RasterHeight) -> Metrics { Metrics { char_width: if h == RasterHeight::Size32 {14} else {7} } }
+    pub fn chars(text: &[u8]) -> impl Iterator<Item = char> + '_ { text.iter().map(|&b| char::from(b)) }
     pub fn draw_char_at(f: &mut Surface, _: char, _: usize, _: usize, _: Color, h: RasterHeight) { f.raster = Some(h); }
 }
 struct Fonts;
