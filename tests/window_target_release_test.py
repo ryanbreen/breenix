@@ -90,8 +90,7 @@ present_rs = (ROOT / "kernel/src/window/present.rs").read_text()
 # The window layer's ways of letting go of a buffer reference: the release path
 # when the tree has one, else a plain drop (what the old tree did).
 has_release = "pub fn release(" in targets_rs
-target_items = [block(targets_rs, "pub struct Target {"), block(targets_rs, "impl Drop for Target {"),
-                block(targets_rs, "struct Context {")]
+target_items = [block(targets_rs, "pub struct Target {"), block(targets_rs, "impl Drop for Target {")]
 if "struct Retire {" in targets_rs:
     derive = re.search(r"(#\[derive\([^)]*\)\]\s*)struct Retire \{", targets_rs)
     target_items.append((derive.group(1) if derive else "") + block(targets_rs, "struct Retire {"))
@@ -141,7 +140,7 @@ extern crate alloc;
 use alloc::sync::Arc;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 /// Frames of every live stand-in backing.
 static FRAMES: AtomicI64 = AtomicI64::new(0);
@@ -283,7 +282,6 @@ fn window() -> (i64, [Arc<Target>; 2]) {
         resources: Rows::new(), procs: Rows::new(), syncs: Rows::new(), retirement_slots: 0,
         backlog: VecDeque::new(), epoch: 1, next_serial: 100, in_flight: Vec::new(), wedged: None, slow: 0,
     });
-    let context = Arc::new(Context { owner: OWNER, handle: 1, id: 1 });
     let made = [1u32, 2].map(|id| {
         let target = with_core(|c| {
             let serial = c.next_serial + 1;
@@ -297,7 +295,7 @@ fn window() -> (i64, [Arc<Target>; 2]) {
             if c.procs.get(&OWNER).is_none() { c.procs.insert_reserved(OWNER, Proc { resources: Rows::new() }); }
             c.procs.get_mut(&OWNER).unwrap().resources.insert_reserved(id as u64 + 40, id);
         });
-        make_target(context.clone(), id, id as u64 + 40)
+        make_target(OWNER, id, id as u64 + 40)
     });
     (base, made)
 }
@@ -454,9 +452,9 @@ target_src = "\n\n".join(target_items)
 # The test makes targets without a device: the production constructor talks to it.
 fields = re.findall(r"^\s*(\w+):", block(targets_rs, "pub struct Target {"), re.M)
 init = ", ".join(
-    {"context": "context", "id": "id", "handle": "handle", "width": "width: 512", "height": "height: 512",
+    {"owner": "owner", "id": "id", "handle": "handle", "width": "width: 512", "height": "height: 512",
      "bytes": "bytes: 1 << 20"}.get(f, f + ": Default::default()") for f in fields)
-target_src += "\nfn make_target(context: Arc<Context>, id: u32, handle: u64) -> Arc<Target> {\n    Arc::new(Target { " + init + " })\n}\n"
+target_src += "\nfn make_target(owner: u64, id: u32, handle: u64) -> Arc<Target> {\n    Arc::new(Target { " + init + " })\n}\n"
 
 call = "release([target])" if has_release else "drop(target)"
 if has_release and "targets: impl IntoIterator" not in function(targets_rs, "release"):

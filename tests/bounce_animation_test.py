@@ -64,13 +64,14 @@ mod window {
 }
 #[derive(Default)]
 struct Client {
-    id: u64, animating: bool, timers: timer::Timers, clock_redraw: bool,
+    id: u64, broken: bool, animating: bool, timers: timer::Timers, clock_redraw: bool,
     clock_participant: Option<clock::Participant>, ui_stamp: clock::Stamp, clock_dispatched: clock::Stamp,
 }
 impl Client {
     fn finish_pending(&mut self) -> Result<(), Error> { Ok(()) }
     fn read_error(&self, _: &str, _: bool, _: u64, error: Error) -> Error { error }
     fn schedule_timers(&self) {}
+    fn again_ns(&self) -> u64 { u64::MAX }
     METHODS
 }
 

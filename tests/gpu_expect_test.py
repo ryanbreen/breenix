@@ -49,7 +49,7 @@ BREENGL_PICTURED = {
     "text": "bitmap-glyph bitmap-scale bitmap-unknown noto-ascii noto-coverage ttf-glyph ttf-sizes ttf-clip-left ttf-clip-top ttf-subpixel ttf-notdef utf8-text utf8-invalid compound-transform many-args-abi hidpi-sizes fontwatch-reload fontwatch-size fontwatch-missing fontwatch-malformed-config fontwatch-repeated fontwatch-independent fontwatch-idle fontwatch-file-replaced".split(),
     "text-entry": "scroll-to-cursor".split(),
     "widgets": "button-draw button-disabled checkbox-toggle label-clip tabbar-overflow scrollbar-thumb menubar-open menu-disabled focus-ring scale-2".split(),
-    "windows": "create create-zeroed multi-window destroy fork-no-mapping commit-swaps acquire-replays-damage acquire-full-copy stale-base-commit commit-immutable release-order resize capture-across-destroy remnant-on-death raw-client commit-waits-render".split(),
+    "windows": "create create-zeroed multi-window destroy fork-no-mapping commit-swaps acquire-replays-damage acquire-full-copy stale-base-commit commit-immutable release-order resize capture-across-destroy remnant-on-death raw-client lost-frame commit-waits-render".split(),
 }
 BREENGL_END_ONLY = {
     "composition/composite-record",
@@ -141,12 +141,12 @@ class GpuExpect(unittest.TestCase):
 
     def test_pictured_breengel_cases_have_visual_expectations(self):
         pictured = {f"{cat}/{case}" for cat, cases in BREENGL_PICTURED.items() for case in cases}
-        self.assertEqual(len(pictured), 162)
+        self.assertEqual(len(pictured), 163)
         wanted = pictured | BREENGL_END_ONLY
         manifest = json.loads((ROOT / "docs/suites/breengel.json").read_text())
         cases = {f"{cat['id']}/{case['id']}": case
                  for cat in manifest["categories"] for case in cat["cases"]}
-        self.assertEqual(len(cases), 401)
+        self.assertEqual(len(cases), 402)
         self.assertTrue(wanted <= cases.keys())
         for name, case in cases.items():
             with self.subTest(case=name):

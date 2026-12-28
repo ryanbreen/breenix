@@ -16,7 +16,8 @@ fn event(s:&'static str){EVENTS.lock().unwrap().push(s)}
 #[derive(Debug)]enum Error{Device(i64)}
 type AtlasGlyph=u32;
 #[derive(Default)]struct Run;
-struct Fence;impl Fence{fn wait(self,_:u64)->Result<(),i64>{event("wait");if WAIT_FAIL.load(Ordering::Relaxed){Err(-5)}else{Ok(())}}}
+struct Fence;
+mod device{use super::*;pub fn wait(_:Fence)->Result<(),i64>{event("wait");if WAIT_FAIL.load(Ordering::Relaxed){Err(-5)}else{Ok(())}}}
 impl Run{fn send(self)->Result<Option<Fence>,Error>{event("send");if SEND_FAIL.load(Ordering::Relaxed){Err(Error::Device(-5))}else{Ok(Some(Fence))}}}
 struct Entry{slot:Option<(u64,usize)>}struct Stats{entries:usize}
 struct Batch{run:Run,draws:Vec<(Arc<AtlasGlyph>,i64)>,slots:Vec<(u64,usize)>,first:u64}

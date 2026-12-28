@@ -33,7 +33,8 @@ Return `Handled::Redraw` when an event changed what the window shows, and `Handl
 when it did not, so an idle app does not draw. The events are:
 
 - `Layout`: place everything for `ui.size()`. It comes before the first frame, after a resize,
-  and after the user chose another font or size, when the widths you measured are out of date;
+  after the user chose another font or size, when the widths you measured are out of date, and
+  after a frame was lost in the graphics, so that all of the window is drawn again;
 - `Pointer`, `SecondaryPress`, and `Wheel`: the pointer, in the units you lay out in;
 - `Key`: a key and the text it types. Typed text arrives here once;
 - `Focus`: Tab or a press moved the keyboard to another stop of `ui.focus`;

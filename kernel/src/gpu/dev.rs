@@ -275,6 +275,14 @@ impl Device {
             Device::Gk208(d) => d.outstanding(),
         }
     }
+    /// Whether a flip that the head accepted has yet to latch. A virtual flush has no latch.
+    pub fn flipping(&self) -> bool {
+        match self {
+            Device::Virgl(_) | Device::Svga(_) => false,
+            #[cfg(target_arch = "x86_64")]
+            Device::Gk208(d) => d.flipping(),
+        }
+    }
     pub fn queue_size(&self) -> usize {
         match self {
             Device::Virgl(d) => d.queue_size(),

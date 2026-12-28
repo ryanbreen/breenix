@@ -15,16 +15,17 @@ API = runpy.run_path(str(ROOT / 'scripts/metal/gt710-suite'))
 MANIFEST = json.loads((ROOT / 'docs/suites/breengel.json').read_text())
 NAMES = [c['id'] + '/' + t['id'] for c in MANIFEST['categories'] for t in c['cases']]
 TOTAL = len(NAMES)
-# The seat cases joined the manifest after steps 9.1 to 9.3 were fixed; they enter at 9.4.
+# These cases joined the manifest after steps 9.1 to 9.3 were fixed; they enter at 9.4.
 SEAT = {'isolation/seat-unowned-refused', 'isolation/seat-owner-admitted',
         'isolation/seat-assign-revokes', 'isolation/seat-assign-unmaps',
         'isolation/seat-assign-root-only',
         'isolation/window-owner-uid'}
+LATER = SEAT | {'windows/lost-frame'}
 WHOLE = {'font-parser', 'inflate', 'bmp', 'png-decode', 'png-encode', 'raster',
          'text', 'widgets', 'text-entry', 'icons'}
 EXCLUDED = {'windows/every-target', 'windows/distinct-content', 'windows/commit-waits-render',
             'windows/release-order', 'isolation/compositor-authorized', 'isolation/efault-readback',
-            'isolation/efault-mouse', 'isolation/retired-ops', 'isolation/test-hooks-absent'} | SEAT
+            'isolation/efault-mouse', 'isolation/retired-ops', 'isolation/test-hooks-absent'} | LATER
 PANEL = {'stage-layout', 'tile-stamps', 'tile-thumbnail', 'spotlight-picture', 'spotlight-timing',
          'milestone-ribbon', 'finale', 'deterministic', 'stage-hidpi'}
 SELECTED = [n for n in NAMES if n.split('/')[0] in WHOLE or

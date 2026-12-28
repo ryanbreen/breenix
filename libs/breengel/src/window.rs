@@ -6,6 +6,11 @@
 //! kernel, so Breengel never copies pixels; `present` commits it. Events come through
 //! `dispatch`, which runs the app's handler on each and keeps the processed watermark of
 //! section 19.4 for the commit metadata. Dropping the window destroys it.
+//!
+//! A frame can be lost with the graphics context that drew it: the kernel gives up a context
+//! whose work the device does not finish in time. The call that finds out returns EIO or
+//! ESTALE. After a pause (`pace`) the window asks for a frame with a `ResizeRequested` of the
+//! size it has, and `apply_resize` or the next `acquire` gives it new buffers.
 
 use libbreenix::errno::Errno;
 use libbreenix::error::Error;
@@ -17,6 +22,7 @@ use libgfx::surface::{Format, Surface};
 
 use crate::event::{Delivered, Event};
 use crate::font::FontWatcher;
+use crate::pace::Pace;
 
 /// What a handler did with an event: changed something the window draws, or not.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,6 +35,21 @@ pub enum Handled {
 /// looks whether it can be seen again.
 const SHOWN_LOOK_NS: u64 = 250_000_000;
 const HIDDEN_LOOK_NS: u64 = 100_000_000;
+
+/// Whether `error` says that a frame was lost in the graphics, where another can succeed.
+fn graphics(error: &Error) -> bool {
+    matches!(error, Error::Os(Errno::EIO | Errno::ESTALE))
+}
+
+/// Make `call` until no signal ends it.
+fn uninterrupted<T>(mut call: impl FnMut() -> Result<T, Error>) -> Result<T, Error> {
+    loop {
+        match call() {
+            Err(Error::Os(Errno::EINTR)) => {}
+            result => return result,
+        }
+    }
+}
 
 /// The buffer `acquire` handed out.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -90,6 +111,11 @@ pub struct Window {
     clock_participant: Option<crate::clock::Participant>,
     last: Option<Committed>,
     pending: Option<(Committed, Option<libgfx::surface::Surface>, crate::clock::Stamp)>,
+    /// A frame was lost, and the window needs new buffers and a whole frame.
+    broken: bool,
+    /// Whether that frame has been asked for with `ResizeRequested`.
+    asked: bool,
+    pace: Pace,
 }
 
 impl Window {
@@ -155,6 +181,9 @@ impl Window {
             clock_participant,
             last: None,
             pending: None,
+            broken: false,
+            asked: false,
+            pace: Pace::default(),
         })
     }
 
@@ -164,19 +193,51 @@ impl Window {
             .map_err(|_| Error::Os(Errno::EINVAL))
     }
 
+    /// A frame, or the try to begin one, was lost to `error`: let go of the buffer, and leave
+    /// the graphics alone for a while.
+    fn lose(&mut self, error: Error) -> Error {
+        // Waiting for the frame before it lets libgfx see whether the context is gone.
+        if let Some((_, Some(surface), _)) = self.pending.take() { let _ = surface.wait(); }
+        (self.held, self.gpu) = (None, None);
+        (self.broken, self.asked) = (true, false);
+        if self.pace.refused() {
+            eprintln!("window {}: a frame was lost and is drawn again: {error}", self.id);
+        }
+        error
+    }
+
+    /// Whether a frame was lost and the pause before the next is not over.
+    pub fn pausing(&self) -> bool {
+        self.broken && !self.pace.left().is_zero()
+    }
+
+    /// How long until the window asks for the frame it lost.
+    fn again_ns(&self) -> u64 {
+        if self.broken && !self.asked { self.pace.left().as_nanos() as u64 } else { u64::MAX }
+    }
+
     /// Take a buffer to draw the next frame into, waiting up to `timeout_ns` (`u64::MAX`
     /// forever). The buffer already holds the newest committed frame. Returns the buffer
-    /// held now when one is.
+    /// held now when one is. After a lost frame it waits out the pause and makes new buffers.
     pub fn acquire(&mut self, timeout_ns: u64) -> Result<Acquired, Error> {
         if let Some(h) = &self.held {
             return Ok(h.info.clone());
         }
-        let a = match window::acquire(self.id, timeout_ns) {
-            Ok(a) => a,
-            Err(e) => {
-                if matches!(e, Error::Os(Errno::EIO)) { self.pending = None; }
-                return Err(e);
+        let began = std::time::Instant::now();
+        let left = || if timeout_ns == u64::MAX { u64::MAX }
+            else { timeout_ns.saturating_sub(began.elapsed().as_nanos() as u64) };
+        if self.broken {
+            if self.pace.left().as_nanos() > u128::from(timeout_ns) {
+                std::thread::sleep(std::time::Duration::from_nanos(timeout_ns));
+                return Err(Error::Os(Errno::ETIMEDOUT));
             }
+            self.pace.wait();
+            self.apply_resize(self.width, self.height)?;
+        }
+        let a = match uninterrupted(|| window::acquire(self.id, left())) {
+            Ok(a) => a,
+            Err(e) if graphics(&e) => return Err(self.lose(e)),
+            Err(e) => return Err(e),
         };
         if let Some((done, _, stamp)) = self.pending.take() {
             if a.base >= done.commit_id { self.published(done, stamp); }
@@ -187,7 +248,10 @@ impl Window {
             replay_full: a.replay_full != 0,
             replay: a.replay[..(a.replay_count as usize).min(16)].to_vec(),
         };
-        self.gpu = Some(self.surface_over(a.buffer)?);
+        match self.surface_over(a.buffer) {
+            Ok(surface) => self.gpu = Some(surface),
+            Err(e) => return Err(self.lose(e)),
+        }
         let mut stamp = crate::clock::stamp();
         // A caller acquiring before dispatch cannot acknowledge timer work that
         // has not run yet. A frame rendered after dispatch uses the new stamp.
@@ -207,7 +271,7 @@ impl Window {
     }
 
     /// The acquired GPU target. Errors preserve ACQUIRE's semantics; no scratch image
-    /// hides destruction, render failure or memory pressure.
+    /// hides destruction, render failure, or memory pressure.
     pub fn surface(&mut self) -> Result<&mut libgfx::surface::Surface, Error> {
         if self.held.is_none() { self.acquire(u64::MAX)?; }
         Ok(self.gpu.as_mut().expect("GPU view accompanies acquisition"))
@@ -267,10 +331,12 @@ impl Window {
 
     /// Accept the acquired frame without waiting for its rendering. Kernel publication
     /// retains the previous front until the accepted writers complete; ACQUIRE waits for
-    /// that decision and reports a late failure once as EIO.
+    /// that decision and reports a late failure once as EIO. A frame whose drawing failed is
+    /// lost with its buffer. The next dispatch or wait for events waits for the rendering
+    /// first, and asks for a lost frame again.
     pub fn commit_async(&mut self, damage: &[abi::Rect]) -> Result<Committed, Error> {
         if let Some(e)=self.gpu.as_ref().and_then(|s|s.error()) {
-            return Err(Error::Os(Errno::from_raw(-e)));
+            return Err(self.lose(Error::Os(Errno::from_raw(-e))));
         }
         if let (Some(h), Some(tree)) = (&self.held, &self.semantic_tree) {
             let readers = self.tree_reader_count();
@@ -287,8 +353,9 @@ impl Window {
         let processed = h.handled_at_acquire;
         let meta = self.meta(processed, h.stamp);
         let surface = self.gpu.take();
-        let c = match window::commit(self.id, h.info.buffer, damage, Some(&meta)) {
+        let c = match uninterrupted(|| window::commit(self.id, h.info.buffer, damage, Some(&meta))) {
             Ok(c) => c,
+            Err(e) if graphics(&e) => return Err(self.lose(e)),
             Err(e) => {
                 // ENOENT: the window is gone; EBUSY and EPERM: the buffer is not this
                 // window's acquisition any more. Anything else left it acquired.
@@ -305,6 +372,7 @@ impl Window {
     }
 
     fn published(&mut self, done: Committed, stamp: crate::clock::Stamp) {
+        self.pace.worked();
         self.published = done.processed_serial;
         self.since_pixel.retain(|&(serial, _)| libbreenix::input::abi::source_order(serial)
             > libbreenix::input::abi::source_order(done.processed_serial));
@@ -319,15 +387,15 @@ impl Window {
     /// Surface here retains fence identities, with no additional kernel buffer pin.
     fn finish_pending(&mut self) -> Result<(), Error> {
         let Some((done, surface, _)) = &self.pending else { return Ok(()); };
-        if let Some(surface) = surface {
-            surface.wait().map_err(|e| Error::Os(Errno::from_raw(-e)))?;
+        if let Some(e) = surface.as_ref().and_then(|surface| surface.wait().err()) {
+            return Err(self.lose(Error::Os(Errno::from_raw(-e))));
         }
-        let (published, _) = window::read_meta(self.id)?;
-        if published < done.commit_id { return Err(Error::Os(Errno::EIO)); }
+        let commit_id = done.commit_id;
+        let (published, meta) = uninterrupted(|| window::read_meta(self.id))?;
+        if published < commit_id { return Err(self.lose(Error::Os(Errno::EIO))); }
         let (done, _, stamp) = self.pending.take().expect("pending publication checked above");
         self.published(done, stamp);
         if let Some(participant) = &self.clock_participant {
-            let (_, meta) = window::read_meta(self.id)?;
             participant.accepted(crate::clock::Stamp { epoch: meta.epoch, now_ns: meta.ui_time_ms * 1_000_000 });
             self.clock_ack_stamp = crate::clock::Stamp { epoch: meta.epoch, now_ns: meta.ui_time_ms * 1_000_000 };
         }
@@ -450,26 +518,30 @@ impl Window {
     }
 
     fn read(&mut self, block: bool, timeout_ns: u64) -> Result<Vec<abi::WindowEvent>, Error> {
-        // Complete any prior asynchronous publication before dispatch can mark
-        // new timer work dirty.
-        if self.animating || self.timers.next_deadline() != u64::MAX || self.clock_redraw {
-            self.finish_pending().map_err(|e| self.read_error("finish-pending", block, timeout_ns, e))?;
+        // Complete any prior asynchronous publication before dispatch can mark new timer work
+        // dirty, and before a wait: no event tells that its frame was lost.
+        match self.finish_pending() {
+            Err(e) if !self.broken => return Err(self.read_error("finish-pending", block, timeout_ns, e)),
+            _ => {}
         }
         let mut raw = vec![<abi::WindowEvent as abi::Plain>::ZERO; 64];
         if self.clock_participant.is_none() {
-            if self.timers.next_deadline() == u64::MAX && !self.animating {
-                let n = window::read_events(self.id, &mut raw, block, timeout_ns)
-                    .map_err(|e| self.read_error("idle-read-events", block, timeout_ns, e))?;
+            if self.timers.next_deadline() == u64::MAX && !self.animating && self.again_ns() == u64::MAX {
+                let n = match window::read_events(self.id, &mut raw, block, timeout_ns) {
+                    Err(Error::Os(Errno::EINTR)) => 0,
+                    result => result.map_err(|e| self.read_error("idle-read-events", block, timeout_ns, e))?,
+                };
                 raw.truncate(n);
                 return Ok(raw);
             }
             let now = crate::clock::stamp();
             let until_timer = self.timers.next_deadline().saturating_mul(1_000_000).saturating_sub(now.now_ns);
             let until_frame = self.next_frame_ns().saturating_sub(now.now_ns);
-            let timeout = timeout_ns.min(until_timer).min(until_frame);
+            let timeout = timeout_ns.min(until_timer).min(until_frame).min(self.again_ns());
             let n = match window::read_events(self.id, &mut raw, block, timeout) {
                 Ok(n) => n,
-                Err(Error::Os(Errno::ETIMEDOUT)) => 0, // The timer wait expired normally.
+                // The timer wait expired normally, or a signal ended it.
+                Err(Error::Os(Errno::ETIMEDOUT | Errno::EINTR)) => 0,
                 Err(error) => return Err(self.read_error("timer-read-events", block, timeout, error)),
             };
             self.ui_stamp = crate::clock::stamp();
@@ -484,7 +556,7 @@ impl Window {
             self.ui_stamp = stamp;
             let n = window::read_events(self.id, &mut raw, false, 0)
                 .map_err(|e| self.read_error("participant-read-events", false, 0, e))?;
-            if n != 0 || changed || !block {
+            if n != 0 || changed || !block || self.again_ns() == 0 {
                 raw.truncate(n);
                 return Ok(raw);
             }
@@ -492,6 +564,18 @@ impl Window {
             if elapsed >= timeout_ns { return Ok(Vec::new()); }
             self.clock_participant.as_ref().unwrap().page().wait(generation, (timeout_ns - elapsed).min(1_000_000));
         }
+    }
+
+    /// `read`, with a request for a frame when one was lost and its pause is over.
+    fn events(&mut self, block: bool, timeout_ns: u64) -> Result<Vec<abi::WindowEvent>, Error> {
+        let mut raw = self.read(block, timeout_ns)?;
+        if self.again_ns() == 0 {
+            self.asked = true;
+            let mut again = <abi::WindowEvent as abi::Plain>::ZERO;
+            (again.kind, again.width, again.height) = (abi::event_kind::RESIZE_REQUESTED, self.width, self.height);
+            raw.push(again);
+        }
+        Ok(raw)
     }
 
     fn deliver_clock(&mut self, handler: &mut dyn FnMut(&Delivered) -> Handled) -> usize {
@@ -525,7 +609,10 @@ impl Window {
             && !self.clock_redraw && (!self.has_clock_work(self.ui_stamp) || self.clock_dispatched == self.ui_stamp)
             && self.held.is_none() && (self.last.is_some() || self.pending.is_some())
             && !self.since_pixel.iter().any(|(_, handled)| *handled == Handled::Redraw) {
-            self.no_change()?;
+            match self.no_change() {
+                Err(e) if !self.broken => return Err(e),
+                _ => {}
+            }
         }
         Ok(())
     }
@@ -551,7 +638,7 @@ impl Window {
     /// Run `handler` on every queued event, without waiting. A serial counts as handled once
     /// its handler has returned. Returns how many events were delivered.
     pub fn dispatch(&mut self, mut handler: impl FnMut(&Delivered) -> Handled) -> Result<usize, Error> {
-        let raw = self.read(false, 0)?;
+        let raw = self.events(false, 0)?;
         crate::clipboard::speak_for(self.id);
         let count = self.deliver(&raw, &mut handler);
         self.acknowledge_clock()?;
@@ -560,7 +647,7 @@ impl Window {
 
     /// Like `dispatch`, waiting up to `timeout_ns` for the first event.
     pub fn wait_dispatch(&mut self, timeout_ns: u64, mut handler: impl FnMut(&Delivered) -> Handled) -> Result<usize, Error> {
-        let raw = self.read(true, timeout_ns)?;
+        let raw = self.events(true, timeout_ns)?;
         crate::clipboard::speak_for(self.id);
         let count = self.deliver(&raw, &mut handler);
         self.acknowledge_clock()?;
@@ -576,12 +663,12 @@ impl Window {
     /// whatever else its owner waits for, as sockets. Returns 0 when it ends with no event.
     pub fn wait_dispatch_or(&mut self, timeout_ns: u64, fds: &mut [PollFd], mut handler: impl FnMut(&Delivered) -> Handled) -> Result<usize, Error> {
         let epoch = self.ui_stamp.epoch;
-        let mut raw = self.read(false, 0)?;
+        let mut raw = self.events(false, 0)?;
         // A step of a stepped clock may have timers for `deliver`.
         let stepped = self.clock_participant.is_some() && self.ui_stamp.epoch != epoch;
         if raw.is_empty() && !stepped {
             self.wait_or(timeout_ns, fds)?;
-            raw = self.read(false, 0)?;
+            raw = self.events(false, 0)?;
         }
         crate::clipboard::speak_for(self.id);
         let count = self.deliver(&raw, &mut handler);
@@ -599,13 +686,13 @@ impl Window {
             let stepped = self.clock_participant.is_some();
             let wait = if stepped {
                 if stamp.epoch != self.ui_stamp.epoch { return Ok(()); }
-                left.min(1_000_000)
+                left.min(1_000_000).min(self.again_ns())
             } else {
                 let timer = self.timers.next_deadline().saturating_mul(1_000_000);
-                left.min(timer.min(self.next_frame_ns()).saturating_sub(stamp.now_ns))
+                left.min(timer.min(self.next_frame_ns()).saturating_sub(stamp.now_ns)).min(self.again_ns())
             };
             match io::poll_ns(fds, Some(wait)) {
-                Ok(0) if stepped && left > wait => {}
+                Ok(0) if stepped && left > wait && self.again_ns() != 0 => {}
                 Ok(_) | Err(Error::Os(Errno::EINTR)) => return Ok(()),
                 Err(e) => return Err(e),
             }
@@ -615,14 +702,14 @@ impl Window {
     /// The queued events, without waiting. Polled events are not handled: they never move the
     /// processed watermark (use `dispatch` for that).
     pub fn poll_events(&mut self) -> Vec<Event> {
-        let raw = self.read(false, 0).unwrap_or_default();
+        let raw = self.events(false, 0).unwrap_or_default();
         self.decode(raw)
     }
 
     /// The queued events, waiting up to 100 ms for one. Like `poll_events`, these are not
     /// handled.
     pub fn wait_event(&mut self) -> Vec<Event> {
-        let raw = self.read(true, 100_000_000).unwrap_or_default();
+        let raw = self.events(true, 100_000_000).unwrap_or_default();
         self.decode(raw)
     }
 
@@ -709,9 +796,14 @@ impl Window {
     /// `ResizeFailed`) through the window's events.
     pub fn apply_resize(&mut self, new_width: u32, new_height: u32) -> Result<(), Error> {
         Self::validate_size(new_width, new_height)?;
-        let r = window::resize(self.id, new_width, new_height)?;
+        let r = match uninterrupted(|| window::resize(self.id, new_width, new_height)) {
+            Ok(r) => r,
+            Err(e) if graphics(&e) || (self.broken && !matches!(e, Error::Os(Errno::ENOENT))) => return Err(self.lose(e)),
+            Err(e) => return Err(e),
+        };
         self.held = None;
         self.gpu = None;
+        (self.broken, self.asked) = (false, false);
         self.buffers = r.buffer;
         self.width = new_width;
         self.height = new_height;

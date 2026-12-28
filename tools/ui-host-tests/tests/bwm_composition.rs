@@ -114,7 +114,7 @@ fn the_run_takes_the_look_its_build_was_given() {
 
 #[test]
 fn memory_bound_sampled_eight_window_frames_reuse_retained_capacity() {
-    let mut gpu = compositor::Compositor::open(800, 600, 36, 1).unwrap_or_else(|e| panic!("{e}"));
+    let mut gpu = compositor::Compositor::open_during(800, 600, 36, 1, || ()).0.unwrap_or_else(|e| panic!("{e}"));
     let layers: Vec<_> = (1..=8)
         .map(|id| compositor::Layer {
             window_id: id,
@@ -169,7 +169,7 @@ fn memory_bound_removed_pointer_devices_do_not_accumulate_click_history() {
 #[test]
 fn completed_frames_advance_when_the_timing_read_fails() {
     TIMING_UNAVAILABLE.set(true);
-    let mut gpu = compositor::Compositor::open(800, 600, 36, 1).unwrap();
+    let mut gpu = compositor::Compositor::open_during(800, 600, 36, 1, || ()).0.unwrap();
     let layers = [layer(1)];
     EPOCH.set(42);
     gpu.compose(&layers, None, &[[0, 0, 1, 1]])
@@ -210,7 +210,7 @@ fn layer(id: u64) -> compositor::Layer {
 #[test]
 fn scene_admission_reserves_mixed_capture_sizes_before_validation() {
     MIXED_SIZES.set(true);
-    let mut gpu = compositor::Compositor::open(800, 600, 36, 1).unwrap();
+    let mut gpu = compositor::Compositor::open_during(800, 600, 36, 1, || ()).0.unwrap();
     let layers: Vec<_> = (1..=8).map(layer).collect();
     assert_eq!(gpu.validation_delay_ms(), 0);
     EPOCH.set(1);

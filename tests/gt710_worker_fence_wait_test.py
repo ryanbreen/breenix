@@ -66,7 +66,7 @@ mod dev {pub fn backend()->u32{crate::abi::backend::GK208}
  pub fn presentation_probe(_:bool)->Option<u64>{crate::PRESENTATION.with(|p|p.get().map(|latch|if crate::now_ns()<latch+30_000 {latch+30_000}else{crate::now_ns()+100_000}))}}
 fn with_core<T>(f:impl FnOnce(&mut Core)->T)->Option<T>{charge(3_000);CORE.with(|c|Some(f(&mut c.borrow_mut())))}
 fn wake_reaper(){}
-mod syscall {pub fn check_signals_for_wait()->Option<()>{crate::SIGNAL.with(|s|s.get().then_some(()))}}
+mod syscall {pub mod errno {pub const RESTART_CALL:i32=i32::MAX;} pub fn check_signals_for_wait()->Option<()>{crate::SIGNAL.with(|s|s.get().then_some(()))}}
 mod per_cpu {pub fn context_count()->u32{1}pub fn preemption_hold(){}pub fn preemption_release(){}}
 mod time {pub mod wakeup {pub fn arm(at:u64)->bool{crate::ARMED.with(|c|c.set(at));true}}}
 mod task {

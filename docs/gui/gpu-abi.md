@@ -246,7 +246,7 @@ gets page-rounded vertex storage of its own, released when it retires, only when
 exceed the quota. SVGA vertex storage is per submission. A charge
 that cannot be made returns ENOMEM with error code 22 at index 0
 before anything is sent. A context that is not
-live (quarantined or reset) returns EIO. With four submissions in flight the call waits for one to
+live (quarantined or reset) returns ESTALE. With four submissions in flight the call waits for one to
 complete; a signal ends that wait with EINTR, and a kill within 250 ms. A warming context accepts
 submissions: a draw waits only for its own pipeline if that pipeline is still warming, without a
 catalogue-wide barrier or a wait for unrelated pipelines. The same watchdog and kill bounds apply to
@@ -265,13 +265,29 @@ complete only when every earlier fence of its context is.
 | 0 OK | the device completed the submission |
 | 1 DEVICE_ERROR | the device answered with an error; `answer` is its virtual response type or backend-6 tagged native fault. Two consecutive DEVICE_ERROR completions on one context quarantine that context only (`COUNTERS` state 1); the device is not reset |
 | 2 DEVICE_HUNG | the watchdog found it outstanding 2 s after it was sent and quarantined its context |
-| 3 DEVICE_RESET | the device was reset with it outstanding; resets happen only for a device fault or the watchdog's no-progress condition (`docs/gui/gpu.md` section 1.4.1) |
+| 3 DEVICE_RESET | the device was reset with it outstanding; resets happen only for a device fault or the watchdog's conditions (`docs/gui/gpu.md` section 1.4.1) |
 | 4 FENCE_MISMATCH | the device's answer carried another submission's fence |
 
 These statuses describe the caller-visible result, not permission to release DMA backing. In particular,
 DEVICE_HUNG and DEVICE_RESET do not themselves prove that device access has ended. Backing remains held
 until actual device completion or a successfully confirmed reset supplies that proof; a failed reset
 leaves it held, including after a timeout, kill or EIO return (section 1.4.1 of `docs/gui/gpu.md`).
+
+### A lost context
+
+A context that the watchdog gave up, that had two device errors in a row, or that a device reset took
+is gone for good. `SUBMIT`, `UPLOAD`, and `PRESENT` in it, and the compositor's `COMPOSITE_SNAPSHOT` and
+`COMPOSITE`, return **ESTALE** (116). `WAIT` still reports each of its fences, with EIO and a `status` of
+DEVICE_HUNG or DEVICE_RESET. The process makes a new context with `CONTEXT_CREATE`. A target or a texture
+belongs to the process, so it can be used in the new context, but what the lost work was writing has to be
+drawn or uploaded again, and after a device reset everything has. EIO is a failure of one call: the same
+call in the same context can succeed.
+
+The libraries do this for their programs. libgfx makes the next draw in a new context and rasterizes its
+glyphs again. A Breengel `Window` that lost a frame pauses, 16 ms at first and up to a second when more
+frames are lost, and then sends a `ResizeRequested` event with the size it has. The program calls
+`apply_resize` and draws all of the window, as it does for any resize. `breengel::pace::Pace` is that pause
+for a program with a loop of its own.
 
 The virtual panel retains 1280x800 scale 1 and 2560x1600 scale 2. Native
 GK208 modes come from EDID at scale 1, followed by exactly twice the preferred
@@ -849,7 +865,7 @@ The actual operation snapshots scene metadata, the exact normalized damage union
 
 For ops 19 and 29, after descriptor size/access checks, check current display ownership and compositor claim before resolving contexts, snapshots or aliases. A copied snapshot token in another process gives EPERM, including for a delegated owner without the claim.
 
-Errors: **EPERM** missing either authority; **EINVAL** layout, capacities, invalid/foreign context; **EFAULT** descriptor/arrays inaccessible; **EBUSY** reservation/composite already active; **EAGAIN** a presentation-required commit is still rendering; **ENOMEM** metadata allocation/accounting; **ENODEV** core not admitted; **EIO** failed/lost context/device. No serial, buffer or binding is published on failure.
+Errors: **EPERM** missing either authority; **EINVAL** layout, capacities, invalid/foreign context; **EFAULT** descriptor/arrays inaccessible; **EBUSY** reservation/composite already active; **EAGAIN** a presentation-required commit is still rendering; **ENOMEM** metadata allocation/accounting; **ENODEV** core not admitted; **ESTALE** lost context; **EIO** failed device. No serial, buffer or binding is published on failure.
 
 ### 414/19 COMPOSITE: `CompositeSubmit`, 112 bytes
 
@@ -888,7 +904,8 @@ Errors, exhaustively for the new path:
 | EPERM 1 | Caller lacks the claim or current display ownership, including losing either before admission. No new bind is sent after ownership loss. |
 | ENOENT 2 | Unknown/consumed snapshot, or a referenced window destroyed before admission. No work sent. |
 | EINTR 4 | Signal interrupts a slot/warm-up/render/present wait. Before send: release pins. After send: retain device holds; mark frame unsuccessful and force repair. |
-| EIO 5 | Source render failed, context quarantined/reset, target lost/invalid, attach/device/render/present failure. Fill reason, phase and genuine fence status/answer as available. Issued work retains holds. |
+| EIO 5 | Source render failed, target lost/invalid, attach/device/render/present failure, or no presentation time within the watchdog's 2 s. Fill reason, phase and genuine fence status/answer as available. Issued work retains holds. |
+| ESTALE 116 | The context was quarantined or reset before admission. No work sent. |
 | EAGAIN 11 | Source became writable/recycled, pixel/geometry/cursor/mode revision changed since snapshot, or a required render remains pending. No GPU composition or bind sent. Retry a new snapshot. |
 | ENOMEM 12 | Stream/snapshot/translation/staging allocation or quota/RLIMIT_AS charge cannot be made. Nothing is sent if encountered before send. | <!-- claim-lint:ok: Normative requirement adopted by B13 in docs/gui/breengel-gpu-rulings.md, not measured implementation acceptance. -->
 | EFAULT 14 | Inaccessible descriptor/stream/parameter ranges or output. Preflight failure sends nothing. Post-send copyout race follows the explicit GPU exception below. | <!-- claim-lint:ok: Normative requirement adopted by B13 in docs/gui/breengel-gpu-rulings.md, not measured implementation acceptance. -->

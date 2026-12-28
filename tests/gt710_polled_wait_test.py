@@ -56,7 +56,7 @@ mod abi {pub mod backend {pub const SVGA3D_DX:u32=5;pub const GK208:u32=6;}}
 mod limits {pub const WATCHDOG_NS:u64=2_000_000_000;}
 thread_local! {static BACKEND:Cell<u32>=const{Cell::new(6)};static CLOCK:Cell<u64>=const{Cell::new(0)};static SLEEPS:Cell<u32>=const{Cell::new(0)};static POLLS:Cell<u32>=const{Cell::new(0)};static CORE:RefCell<Core>=RefCell::new(core());}
 mod dev {pub fn backend()->u32{crate::BACKEND.with(std::cell::Cell::get)} pub fn is_svga()->bool{backend()==5} pub fn presentation_probe(_:bool)->Option<u64>{None}}
-mod syscall {pub fn check_signals_for_wait()->Option<()>{None}}
+mod syscall {pub mod errno {pub const RESTART_CALL:i32=i32::MAX;} pub fn check_signals_for_wait()->Option<()>{None}}
 mod time {pub fn get_ticks()->u64{crate::now_ns()/5_000_000}}
 enum SubmitPhase { AdmissionPoll, AdmissionInspect, AdmissionPause, AdmissionSleep }
 struct SubmitTrace;

@@ -411,6 +411,8 @@ impl Device {
         })
     }
     pub fn outstanding(&self) -> usize { self.pending.len() + self.retired.len() + usize::from(self.flipping.is_some()) }
+    /// Whether a flip that the head accepted has yet to latch, whoever sent it.
+    pub fn flipping(&self) -> bool { self.flipping.is_some() }
     pub fn queue_size(&self) -> usize { 4 }
     pub fn needs_reset(&self) -> bool {
         self.fault || (!self.pri_pending && self.attributed.is_none()
