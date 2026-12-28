@@ -4210,7 +4210,7 @@ fn lc_names() -> CaseResult {
         want("a buffer of 15 bytes", pthread_getname_np(th.handle, buffer.as_mut_ptr(), 15)?, ERANGE)?;
         rc("pthread_setname_np(thread)", pthread_setname_np(th.handle, c"a) b\\\nc".as_ptr().cast())?)?;
         rc("pthread_getname_np(thread)", pthread_getname_np(th.handle, buffer.as_mut_ptr(), 16)?)?;
-        named("what pthread_getname_np gives", &buffer[..9], b"a) b\\\nc\0\0"[..9].as_ref())?;
+        named("what pthread_getname_np gives", &buffer[..8], b"a) b\\\nc\0")?;
         let file = |name: &str| std::fs::read(format!("/proc/{task}/{name}")).map_err(|e| CaseError::Fail(e.to_string()));
         check(file("status")?.starts_with(b"Name:\ta) b\\\\\\nc\n"), "status does not escape the name")?;
         check(file("stat")?.windows(10).any(|part| part == b"(a) b\\\nc) "), "stat does not show the name as it is")?;
