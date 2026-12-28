@@ -755,17 +755,20 @@ fn release_message(mac: [u8; 6], lease: &Lease) -> [u8; MIN_MESSAGE_LEN] {
     message
 }
 
-/// /proc/breenix/dhcp: the client's state (RFC 2131 figure 5, or why it does
-/// not run), its lease, and the last release or renew request.
+/// /proc/breenix/dhcp: whether `eth0` has a client for IPv4, its state (RFC 2131
+/// figure 5, or why it does not run), its lease, and the last release or renew
+/// request. An interface given a fixed address at boot has no client. One whose
+/// address was set later is `static` too, and has a client that a renewal starts.
 pub fn proc_dhcp() -> Result<alloc::string::String, i32> {
     use core::fmt::Write;
     let mut text = alloc::string::String::new();
-    // Eleven short lines, the longest an address or a 20-digit time.
+    // Twelve short lines, the longest an address or a 20-digit time.
     text.try_reserve_exact(512).map_err(|_| 12)?;
     let lease = lease();
     let control = CONTROL.load(Ordering::Acquire);
+    let required = REQUIRED.load(Ordering::Acquire);
     let state = match (control & HELD, &lease) {
-        _ if !REQUIRED.load(Ordering::Acquire) => "static",
+        _ if !required => "static",
         (HELD_STATIC, _) => "static",
         (HELD_RELEASED, _) => "released",
         (_, Some(_)) => match MAINTENANCE_STATE.load(Ordering::Acquire) {
@@ -780,7 +783,8 @@ pub fn proc_dhcp() -> Result<alloc::string::String, i32> {
             _ => "INIT",
         },
     };
-    let _ = writeln!(text, "interface: eth0\nstate: {state}");
+    let client = if required { "yes" } else { "no" };
+    let _ = writeln!(text, "interface: eth0\nclient: {client}\nstate: {state}");
     if let Some(lease) = lease {
         for (name, [a, b, c, d]) in [
             ("address", lease.ip_addr),

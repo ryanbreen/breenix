@@ -570,7 +570,7 @@ fn an_address_set_by_hand_stops_the_client_and_is_not_overwritten() {
     // An exchange that was under way completes without configuring eth0.
     assert!(dhcp::acquire(MAC).is_none());
     assert_eq!(config().ip_addr, by_hand);
-    assert_eq!(status("state"), "static");
+    assert_eq!((status("client"), status("state")), ("yes".into(), "static".into()));
     assert_eq!(proc_net::generate_pnp().unwrap(), "#MANUAL\n");
     *net::STATIC_NAMESERVER.lock().unwrap() = Some([10, 0, 2, 3]);
     let named = proc_net::generate_pnp();

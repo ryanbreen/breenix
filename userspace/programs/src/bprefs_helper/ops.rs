@@ -32,6 +32,7 @@ const HOSTNAME: &str = "/bin/hostname";
 const DATE: &str = "/bin/date";
 const SVC: &str = "/usr/bin/svc";
 const PROC_NET_DEV: &str = "/proc/net/dev";
+const PROC_DHCP: &str = "/proc/breenix/dhcp";
 /// The time client's service in init's table.
 const NTP_SERVICE: &[u8] = b"ntp";
 /// The time client writes this before its first step and slews after it; a
@@ -151,10 +152,14 @@ fn publish(path: &str, bytes: &[u8]) -> Result<(), String> {
 /// commands worked. When ifup has the interface on record as configured, it
 /// does nothing without --force, and with it the status is 0 also when a
 /// command failed (ifup(8)). So ifup then gets an empty record of its own. The
-/// one that it keeps still has the interface as configured.
+/// one that it keeps still has the interface as configured. When ifquery cannot
+/// read that record, ifup does not run.
 fn ifup_as_it_is(iface: &str) -> Result<(), String> {
-    if run(IFQUERY, &[b"--state", iface.as_bytes()]).is_err() {
-        return run(IFUP, &[iface.as_bytes()]);
+    let asked = command(IFQUERY).args(["--state", iface]).output().map_err(|e| format!("{IFQUERY}: {e}"))?;
+    match netchange::on_record(asked.status.code(), &asked.stderr) {
+        Some(true) => {}
+        Some(false) => return run(IFUP, &[iface.as_bytes()]),
+        None => return Err(failure(IFQUERY, asked.status, &asked.stderr)),
     }
     let record = format!("/run/bprefs-helper.{}", std::process::id());
     let up = run(IFUP, &[format!("--state-dir={record}").as_bytes(), iface.as_bytes()]);
@@ -170,14 +175,19 @@ fn ifup_as_it_is(iface: &str) -> Result<(), String> {
 /// ifup, configured the interface at boot; it deconfigures with the new
 /// stanza, and reports a step it cannot undo and goes on. For DHCP, ifup runs
 /// alone (`ifup_as_it_is`): it asks the kernel's client to renew, and a lease
-/// replaces the interface's address and routes when it comes. Where the kernel
-/// runs a client only for other drivers (an address fixed at boot, as on ARM64
-/// QEMU), it refuses that request before changing the interface, so the
-/// interface keeps its address (kernel/src/net/control.rs, dhcp_request).
+/// replaces the interface's address and routes when it comes. Where the boot
+/// fixed the address, as on ARM64 QEMU, the kernel has no client for IPv4, and
+/// the change is refused before anything is written or asked for. ifup's answer
+/// would not do there: the client for DHCPv6 takes the same request
+/// (kernel/src/net/control.rs, dhcp_request), so it can succeed without a lease
+/// of IPv4 to come.
 fn interface(iface: &str, method: &Method) -> Result<(), String> {
     let devices = read_config(PROC_NET_DEV)?;
     if !netchange::devices(&devices).contains(&iface.as_bytes()) {
         return Err(format!("no such interface: {iface}"));
+    }
+    if *method == Method::Dhcp && netchange::lacks_dhcp_client(&read_config(PROC_DHCP)?) {
+        return Err(format!("{iface} has a fixed address from boot and no DHCP client"));
     }
     let existed = std::fs::symlink_metadata(netconf::INTERFACES).is_ok();
     let old = read_config(netconf::INTERFACES)?;
