@@ -93,6 +93,23 @@ def build_panic_probe(arch, output, work, lld, readobj, libc, library):
     return dso, probe
 
 
+def build_loader_probe(work, compile_c, common, libc, crt):
+    """The program whose objects have destructors, and whose constructor waits."""
+    libraries = []
+    for letter, name in (('d', 'libkd-linked.so'), ('o', 'libkd-opened.so')):
+        unit = compile_c('loader-dso', f"-DKD_NAME='{letter}'")
+        # The program supplies the two functions that the objects call.
+        subprocess.run([*(flag for flag in common if flag != '--no-undefined'), '-shared', '-soname', name,
+                        '-o', work / name, unit], check=True)
+        libraries.append(work / name)
+    probe = work / 'dynamic-loader-probe'
+    subprocess.run([
+        *common, '--image-base=0x40000000', '--entry=_start', '--export-dynamic', '--dynamic-linker', INTERPRETER,
+        '-rpath', '$ORIGIN', '-o', probe, crt, compile_c('loader-probe'), libraries[0], libc,
+    ], check=True)
+    return probe, *libraries
+
+
 def build(arch, output, rust_tools, cc, library):
     lld = rust_tools / 'gcc-ld/ld.lld'
     readobj = rust_tools / 'llvm-readobj'
@@ -114,9 +131,14 @@ def build(arch, output, rust_tools, cc, library):
             '-Wall', '-Wextra', '-Werror', '-fPIC', '-fplt', '-fno-builtin',
             '-fno-stack-protector', '-mno-red-zone' if x86 else '-mno-outline-atomics',
         ]
+        def compile_c(source, *flags):
+            unit = work / f'{source}.o'
+            subprocess.run([cc, *compile_flags, f'-ftls-model={tls_model}', *flags, '-c',
+                            SOURCES / f'{source}.c', '-o', unit], check=True)
+            return unit
+
         for source in ('dynamic-dso', 'dynamic-probe'):
-            subprocess.run([cc, *compile_flags, f'-ftls-model={tls_model}', '-c',
-                            SOURCES / f'{source}.c', '-o', work / f'{source}.o'], check=True)
+            compile_c(source)
         common = [lld, '--no-undefined', '--fatal-warnings', '--hash-style=sysv',
                   '-z', 'now', '-z', 'relro']
         subprocess.run([*common, '-shared', '-soname', soname, '-o', dso,
@@ -147,7 +169,8 @@ def build(arch, output, rust_tools, cc, library):
             require(observed == expected, probe, f'expected the X2 relocation kinds, saw {sorted(observed)}')
 
         panic_fixtures = build_panic_probe(arch, output, work, lld, readobj, libc, library)
-        for fixture in (dso, work / 'dynamic-probe', work / 'missing-interp', *panic_fixtures):
+        loader_fixtures = build_loader_probe(work, compile_c, common, libc, output / 'breenix-crt.o')
+        for fixture in (dso, work / 'dynamic-probe', work / 'missing-interp', *panic_fixtures, *loader_fixtures):
             fixture.replace(output / fixture.name)
 
 

@@ -198,7 +198,8 @@ def stage_dynamic(image, selection, artifacts):
     entries.extend((f'/lib/{name}', artifacts / name, '0755') for name in ('ld-breenix.so', 'libc.so'))
     entries.extend((f'{prefix}/{name}', artifacts / name, '0755')
                    for name in ('dynamic-probe', 'missing-interp', 'libkd-probe.so',
-                                'dynamic-panic-probe', 'libkd-panic.so'))
+                                'dynamic-panic-probe', 'libkd-panic.so',
+                                'dynamic-loader-probe', 'libkd-linked.so', 'libkd-opened.so'))
     return stage_files(image, ['/lib', prefix], entries)
 
 

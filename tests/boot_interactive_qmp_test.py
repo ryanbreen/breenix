@@ -421,7 +421,8 @@ mke2fs -q -t ext2 -b 4096 -F -d disk-root target/ext2-aarch64.img 16M
                 source = "expect-aarch64.json" if name == "expect.json" else name
                 entries[f"{host}/corpus/{name}"] = sha256(records / "k5/corpus" / source)
             for name in ("dynamic-probe", "missing-interp", "libkd-probe.so",
-                         "dynamic-panic-probe", "libkd-panic.so"):
+                         "dynamic-panic-probe", "libkd-panic.so",
+                         "dynamic-loader-probe", "libkd-linked.so", "libkd-opened.so"):
                 entries[f"{dynamic}/{name}"] = sha256(kd / name)
             image = self.root / "ext2-writable.img"
             for guest, digest in entries.items():
@@ -481,6 +482,10 @@ mke2fs -q -t ext2 -b 4096 -F -d disk-root target/ext2-aarch64.img 16M
             "missing-interp-fails": ([dynamic, kd / "missing-interp"], []),
             "dso-relocs-and-tls": probe,
             "panic-across-dso": ([dynamic, kd / "dynamic-panic-probe", interpreter], [kd / "libkd-panic.so", libc]),
+            "destructors-at-exit": ([dynamic, *[kd / "dynamic-loader-probe", interpreter] * 2],
+                                    [kd / "libkd-linked.so", kd / "libkd-opened.so", libc] * 2),
+            "lookup-in-constructor": ([dynamic, kd / "dynamic-loader-probe", interpreter],
+                                      [kd / "libkd-linked.so", kd / "libkd-opened.so", libc]),
         })
         totals = {}
         for case, (programs, dsos) in inputs.items():

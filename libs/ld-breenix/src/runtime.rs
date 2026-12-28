@@ -3,7 +3,7 @@
 mod dl;
 
 use crate::dl_abi::{LoadedObject, ObjectInfo};
-use crate::elf::{Bytes, Image, Segment, PF_R, PF_W, PT_DYNAMIC, PT_GNU_RELRO, PT_LOAD};
+use crate::elf::{Bytes, Image, Segment, PF_R, PF_W, PF_X, PT_DYNAMIC, PT_GNU_RELRO, PT_LOAD};
 use crate::tls_module::{TlsModule, MAX_TLS_MODULES};
 use crate::{Dependency, Error, ErrorKind, InitState, Object, Scope};
 use core::cell::OnceCell;
@@ -21,7 +21,6 @@ use libbreenix::{fs, io, process, Fd};
 const PATH_MAX: usize = 4096;
 const OBJECTS: usize = MAX_TLS_MODULES;
 const DEPENDENCIES: usize = 128;
-const PF_X: u32 = 1;
 const AT_BREENIX_LOAD_BIAS: usize = 0x6000_0000;
 
 struct Auxv {
@@ -522,10 +521,15 @@ fn relocate_and_initialize(stack: *const usize, auxv: &Auxv) {
     // The libc hook publishes auxv and the dispatch table before any
     // initializer in the load set can call libc.
     initialize_libc(stack, scope.objects(), dl);
-    let mut state = [InitState::default(); OBJECTS];
+    if let Some(preinit) = root.preinit.filter(|_| !root.is_shared()) {
+        run_initializers(preinit.range());
+    }
+    // An object's slot in the registry is its index in the scope.
+    let mut order = dl::Starts::default();
     scope
-        .initializers(&mut state, |array| run_initializers(array.range))
+        .start_order(&mut [InitState::default(); OBJECTS], |object| order.push(object))
         .unwrap_or_else(|error| fail(error));
+    order.run();
     core::mem::forget(files);
     core::mem::forget(name_map);
 }
@@ -534,11 +538,19 @@ fn run_initializers(range: core::ops::Range<u64>) {
     for slot in range.step_by(8) {
         // SAFETY: this slot lies in an INIT_ARRAY validated and relocated by the loader.
         let address = unsafe { (slot as *const usize).read_unaligned() };
-        // SAFETY: the gABI INIT_ARRAY holds function pointers in the process ABI.
-        let initialize: unsafe extern "C" fn() = unsafe { core::mem::transmute(address) };
-        // SAFETY: the object's relocations have completed before initialization.
-        unsafe { initialize() };
+        // SAFETY: the gABI INIT_ARRAY holds function pointers in the process ABI,
+        // and the object's relocations have completed before initialization.
+        unsafe { call(address) };
     }
+}
+
+/// # Safety
+/// `address` is a function without arguments in the process ABI, ready to run.
+unsafe fn call(address: usize) {
+    // SAFETY: the caller supplies such a function.
+    let function: unsafe extern "C" fn() = unsafe { core::mem::transmute(address) };
+    // SAFETY: as above.
+    unsafe { function() };
 }
 
 fn initialize_libc(
@@ -584,6 +596,7 @@ fn initialize_libc(
             unsafe { core::mem::transmute(address as usize) };
         // SAFETY: the object is relocated and stack is the kernel's initial stack.
         unsafe { initialize(stack) };
+        dl::register_with_libc(lookup);
     } else if count != 0 || (cfg!(feature = "e6") && libc.is_some()) {
         fail("no Breenix libc startup export");
     }

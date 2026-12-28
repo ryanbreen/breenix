@@ -2,7 +2,7 @@
   "id": "dynamic",
   "title": "Dynamic linking",
   "area": "Toolchain",
-  "summary": "Checks the interpreter handoff, exec rollback, relocations and per-thread TLS.",
+  "summary": "Checks the interpreter handoff, exec rollback, relocations, per-thread TLS, destructors, and the loader's locks.",
   "binary": "/sbin/suite-dynamic",
   "timingSensitive": true,
   "categories": [
@@ -13,7 +13,9 @@
         {"id": "interp-runs-program", "title": "Interpreter enters a two-DSO program with its auxv"},
         {"id": "missing-interp-fails", "title": "Missing interpreter returns ENOENT in the caller"},
         {"id": "dso-relocs-and-tls", "title": "X2 relocation values and independent zeroed TLS"},
-        {"id": "panic-across-dso", "title": "Rust panic crosses a loaded DSO and runs its cleanup"}
+        {"id": "panic-across-dso", "title": "Rust panic crosses a loaded DSO and runs its cleanup"},
+        {"id": "destructors-at-exit", "title": "Exit runs the destructors of each object, in the order of Debian"},
+        {"id": "lookup-in-constructor", "title": "Threads and children use the loader while a constructor waits"}
       ]
     }
   ]

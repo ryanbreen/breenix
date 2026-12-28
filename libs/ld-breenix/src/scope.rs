@@ -143,10 +143,6 @@ impl<'a, 's> Scope<'a, 's> {
         mut emit: impl FnMut(InitArray),
     ) -> Result<(), Error<'a>> {
         let root = self.objects[0];
-        let state = state
-            .get_mut(..self.objects.len())
-            .ok_or_else(|| root.at(0, ErrorKind::Capacity))?;
-        state.fill(InitState::default());
         if let Some(preinit) = root.preinit.filter(|_| !root.is_shared()) {
             emit(InitArray {
                 object: 0,
@@ -154,6 +150,28 @@ impl<'a, 's> Scope<'a, 's> {
                 range: preinit.range(),
             });
         }
+        self.start_order(state, |object| {
+            if let Some(init) = self.objects[object].init {
+                emit(InitArray {
+                    object,
+                    kind: InitKind::Init,
+                    range: init.range(),
+                });
+            }
+        })
+    }
+
+    /// Emit each object once, after the objects that it needs, whether or not
+    /// it has constructors.
+    pub(crate) fn start_order(
+        &self,
+        state: &mut [InitState],
+        mut emit: impl FnMut(usize),
+    ) -> Result<(), Error<'a>> {
+        let state = state
+            .get_mut(..self.objects.len())
+            .ok_or_else(|| self.objects[0].at(0, ErrorKind::Capacity))?;
+        state.fill(InitState::default());
         // Edges are grouped by source index by load(). Keep each active
         // node's cursor and parent so deep dependency chains use no stack.
         let mut object = 0;
@@ -176,13 +194,7 @@ impl<'a, 's> Scope<'a, 's> {
                     object = edge.to;
                 }
             } else {
-                if let Some(init) = self.objects[object].init {
-                    emit(InitArray {
-                        object,
-                        kind: InitKind::Init,
-                        range: init.range(),
-                    });
-                }
+                emit(object);
                 let Some(parent) = state[object].parent else {
                     return Ok(());
                 };

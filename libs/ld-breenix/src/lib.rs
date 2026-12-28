@@ -7,6 +7,8 @@
 extern crate std;
 
 mod elf;
+#[cfg(any(feature = "interpreter", test))]
+mod finish;
 mod object;
 #[cfg(feature = "interpreter")]
 pub mod runtime;

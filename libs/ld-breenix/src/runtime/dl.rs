@@ -1,17 +1,19 @@
 //! POSIX.1-2024 dynamic load scope and the resident object registry.
 
 use super::{
-    fail, process, protect_relro, run_initializers, FileSet, Object, Scope, TlsModule,
+    call, fail, process, protect_relro, run_initializers, FileSet, Object, Scope, TlsModule,
     DEPENDENCIES, OBJECTS, PATH_MAX,
 };
 use crate::dl_abi::{DlInfo, DlRuntime, ObjectInfo};
 use crate::elf::{Bytes, PT_LOAD};
+use crate::finish::Finish;
 use crate::object::{Bindings, ResolutionCache, Resolver};
 use crate::symbol_hash::SymbolName;
 use crate::InitState;
 use core::cell::{OnceCell, UnsafeCell};
 use core::ffi::{c_char, c_int, CStr};
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::ops::Range;
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use core::{ptr, slice};
 
 const GLOBAL_HANDLE: usize = OBJECTS + 1;
@@ -25,6 +27,8 @@ pub(super) struct Entry {
     dependency_count: usize,
     references: usize,
     global: bool,
+    /// The thread that runs this object's constructors now, or 0.
+    starter: u64,
 }
 
 struct Registry {
@@ -34,6 +38,7 @@ struct Registry {
     interpreter_info: ObjectInfo,
     page: u64,
     modules: usize,
+    finish: Finish<OBJECTS>,
     symbol_cache: ResolutionCache<'static, u64>,
     /// Storage for relocation's per-index binding table, kept here, not
     /// on the load frame. Each relocation clears it first.
@@ -43,6 +48,30 @@ struct Registry {
 impl Registry {
     fn entries(&self) -> &[Entry] {
         &self.entries[..self.count]
+    }
+
+    /// The constructors of `slot` begin: its INIT_ARRAY, for the caller to run.
+    fn start(&mut self, slot: usize) -> Option<Range<u64>> {
+        self.finish.start(slot);
+        let range = self.entries[slot].object.init?.range();
+        self.entries[slot].starter = thread();
+        Some(range)
+    }
+
+    /// Take the destructors of the next object to end. One whose constructors
+    /// another thread is running does not end. One whose constructors called
+    /// exit does.
+    fn finish(&mut self) -> Option<(Option<Range<u64>>, Option<u64>)> {
+        let me = thread();
+        let entries = &self.entries;
+        let slot = self.finish.next(
+            |slot| entries[slot].starter == 0 || entries[slot].starter == me,
+            |from, to| {
+                let entry = &entries[from];
+                entry.dependencies[..entry.dependency_count].contains(&(to as u8))
+            },
+        )?;
+        Some(entries[slot].object.finalizers())
     }
 
     fn position(&self, object: Object<'_>) -> Option<usize> {
@@ -190,7 +219,7 @@ impl Registry {
         &mut self,
         name: &[u8],
         global: bool,
-        initializers: &mut InitQueue,
+        starts: &mut Starts,
     ) -> Option<usize> {
         if let Some(index) = self
             .entries()
@@ -277,11 +306,10 @@ impl Registry {
             }
             pending[slot] = Some((object, info, identity, dependencies, dependency_count));
         }
-        let mut state = [InitState::default(); OBJECTS];
         scope
-            .initializers(&mut state, |array| {
-                if slots[array.object] >= self.count {
-                    initializers.push(array.range);
+            .start_order(&mut [InitState::default(); OBJECTS], |object| {
+                if slots[object] >= self.count {
+                    starts.push(slots[object]);
                 }
             })
             .ok()?;
@@ -303,6 +331,7 @@ impl Registry {
                 dependency_count,
                 global: false,
                 references: 0,
+                starter: 0,
             };
         }
         self.count = next;
@@ -337,73 +366,184 @@ fn register_tls(entries: &[Entry], modules: &[TlsModule]) -> Option<()> {
     (unsafe { register(modules.as_ptr(), modules.len()) } == 0).then_some(())
 }
 
-struct State {
-    owner: AtomicU64,
-    registry: UnsafeCell<Option<Registry>>,
+/// The calling thread's ID, which is never 0.
+fn thread() -> u64 {
+    process::gettid().unwrap_or_else(|error| fail(error)).raw()
 }
 
-// SAFETY: startup initializes the registry on the initial thread. Thereafter
-// only the thread owning the recursive loader lock accesses the cell.
-unsafe impl Sync for State {}
+/// A lock that its owner can take again. The owner is a thread ID, or 0.
+struct Lock(AtomicU64);
 
-static STATE: State = State {
-    owner: AtomicU64::new(0),
-    registry: UnsafeCell::new(None),
-};
-
-struct Guard {
-    outer: bool,
-}
-
-impl Guard {
-    fn acquire() -> Self {
-        let tid = process::gettid().unwrap_or_else(|error| fail(error)).raw();
+impl Lock {
+    fn acquire(&'static self) -> Guard {
+        let tid = thread();
         loop {
-            match STATE
-                .owner
+            match self
+                .0
                 .compare_exchange(0, tid, Ordering::Acquire, Ordering::Relaxed)
             {
-                Ok(_) => return Self { outer: true },
-                Err(owner) if tid == owner => return Self { outer: false },
+                Ok(_) => return Guard { lock: self, outer: true },
+                Err(owner) if tid == owner => return Guard { lock: self, outer: false },
                 Err(_) => {
                     let _ = process::yield_now();
                 }
             }
         }
     }
+}
 
-    fn with<R>(&self, apply: impl FnOnce(&mut Registry) -> R) -> R {
-        // SAFETY: access is serialized by the loader lock. These closures do
-        // not invoke guest constructors or reenter the registry.
-        let state = unsafe { &mut *STATE.registry.get() };
-        apply(state.as_mut().expect("loader API published after startup"))
-    }
+struct Guard {
+    lock: &'static Lock,
+    outer: bool,
 }
 
 impl Drop for Guard {
     fn drop(&mut self) {
         if self.outer {
-            STATE.owner.store(0, Ordering::Release);
+            self.lock.0.store(0, Ordering::Release);
         }
     }
 }
 
+struct State {
+    /// Held by an open until its constructors have returned, so that no
+    /// other open returns an object that is not ready. Taken before `lock`.
+    opening: Lock,
+    /// Held for each use of the registry, and never while a constructor or a
+    /// destructor runs: one can wait for a thread that looks up a symbol, or
+    /// that unwinds.
+    lock: Lock,
+    /// Whether `prepare_fork` took `lock`, for the two handlers after it.
+    forking: AtomicBool,
+    registry: UnsafeCell<Option<Registry>>,
+}
+
+// SAFETY: startup initializes the registry on the initial thread. Thereafter
+// only the thread owning `lock` accesses the cell.
+unsafe impl Sync for State {}
+
+static STATE: State = State {
+    opening: Lock(AtomicU64::new(0)),
+    lock: Lock(AtomicU64::new(0)),
+    forking: AtomicBool::new(false),
+    registry: UnsafeCell::new(None),
+};
+
+fn with_registry<R>(apply: impl FnOnce(&mut Registry) -> R) -> R {
+    let _held = STATE.lock.acquire();
+    // SAFETY: access is serialized by the lock. These closures do not invoke
+    // guest constructors or reenter the registry.
+    let state = unsafe { &mut *STATE.registry.get() };
+    apply(state.as_mut().expect("loader API published after startup"))
+}
+
+/// The registry slots of one load's objects, in the order in which they start.
 #[derive(Default)]
-struct InitQueue {
-    ranges: [Option<(u64, u64)>; OBJECTS],
+pub(super) struct Starts {
+    slots: [u8; OBJECTS],
     count: usize,
 }
 
-impl InitQueue {
-    fn push(&mut self, range: core::ops::Range<u64>) {
-        self.ranges[self.count] = Some((range.start, range.end));
+impl Starts {
+    pub(super) fn push(&mut self, slot: usize) {
+        self.slots[self.count] = slot as u8;
         self.count += 1;
+    }
+
+    /// Run the constructors.
+    pub(super) fn run(&self) {
+        let slots = &self.slots[..self.count];
+        with_registry(|registry| registry.finish.add(slots));
+        for slot in slots.iter().map(|&slot| usize::from(slot)) {
+            if let Some(range) = with_registry(|registry| registry.start(slot)) {
+                run_initializers(range);
+                with_registry(|registry| registry.entries[slot].starter = 0);
+            }
+        }
+    }
+}
+
+/// exit(3): end the objects that have started.
+extern "C" fn finish() {
+    while let Some((array, function)) = with_registry(Registry::finish) {
+        let array = array.unwrap_or_default();
+        for slot in (array.start as usize..array.end as usize).step_by(8).rev() {
+            // SAFETY: this slot lies in a FINI_ARRAY that the loader validated and relocated.
+            let address = unsafe { (slot as *const usize).read_unaligned() };
+            // SAFETY: the gABI FINI_ARRAY holds function pointers in the process ABI.
+            unsafe { call(address) };
+        }
+        if let Some(address) = function {
+            // SAFETY: DT_FINI is such a function, in an executable load.
+            unsafe { call(address as usize) };
+        }
+    }
+}
+
+extern "C" fn prepare_fork() {
+    let guard = STATE.lock.acquire();
+    STATE.forking.store(guard.outer, Ordering::Relaxed);
+    core::mem::forget(guard);
+}
+
+extern "C" fn parent_after_fork() {
+    if STATE.forking.load(Ordering::Relaxed) {
+        STATE.lock.0.store(0, Ordering::Release);
+    }
+}
+
+/// Only the thread that called fork is in the child, with another ID. What it
+/// held it holds still, and what other threads held is free. An object that
+/// another thread was starting never becomes ready.
+extern "C" fn child_after_fork() {
+    let parent = STATE.lock.0.load(Ordering::Relaxed);
+    let child = thread();
+    let held = |mine: bool| if mine { child } else { 0 };
+    STATE
+        .opening
+        .0
+        .store(held(STATE.opening.0.load(Ordering::Relaxed) == parent), Ordering::Relaxed);
+    STATE.lock.0.store(child, Ordering::Relaxed);
+    with_registry(|registry| {
+        for entry in &mut registry.entries[..registry.count] {
+            if entry.starter == parent {
+                entry.starter = child;
+            }
+        }
+    });
+    STATE
+        .lock
+        .0
+        .store(held(!STATE.forking.load(Ordering::Relaxed)), Ordering::Release);
+}
+
+/// Have exit and fork call the loader. This comes before any constructor, so
+/// what a constructor gives to atexit(3) runs before the destructors.
+pub(super) fn register_with_libc(lookup: impl Fn(&'static [u8]) -> Option<u64>) {
+    type Handler = extern "C" fn();
+    if let Some(address) = lookup(b"atexit") {
+        // SAFETY: this is the C library's atexit (ISO C17 7.22.4.2).
+        let atexit: unsafe extern "C" fn(Handler) -> c_int =
+            unsafe { core::mem::transmute(address as usize) };
+        // SAFETY: the interpreter stays mapped until the process ends.
+        if unsafe { atexit(finish) } != 0 {
+            fail("atexit refused the loader");
+        }
+    }
+    if let Some(address) = lookup(b"pthread_atfork") {
+        // SAFETY: this is the C library's pthread_atfork (POSIX.1-2024).
+        let atfork: unsafe extern "C" fn(Handler, Handler, Handler) -> c_int =
+            unsafe { core::mem::transmute(address as usize) };
+        // SAFETY: as above.
+        if unsafe { atfork(prepare_fork, parent_after_fork, child_after_fork) } != 0 {
+            fail("pthread_atfork refused the loader");
+        }
     }
 }
 
 unsafe extern "C" fn open(name: *const c_char, global: bool) -> usize {
     if name.is_null() {
-        return Guard::acquire().with(Registry::global_handle).unwrap_or(0);
+        return with_registry(Registry::global_handle).unwrap_or(0);
     }
     // SAFETY: the dlopen caller supplies a NUL-terminated filename.
     let name = unsafe { CStr::from_ptr(name) }.to_bytes();
@@ -417,27 +557,23 @@ unsafe extern "C" fn open(name: *const c_char, global: bool) -> usize {
 /// objects. Keeping it out of `open` leaves dlopen(NULL) a small frame.
 #[inline(never)]
 fn load(name: &[u8], global: bool) -> usize {
-    let mut initializers = InitQueue::default();
-    let guard = Guard::acquire();
-    let Some(handle) = guard.with(|registry| registry.open(name, global, &mut initializers)) else {
+    let mut starts = Starts::default();
+    let _opening = STATE.opening.acquire();
+    let Some(handle) = with_registry(|registry| registry.open(name, global, &mut starts)) else {
         return 0;
     };
-    // Keep competing opens serialized through constructor completion. The
-    // owning thread can reenter the loader without aliasing a registry borrow.
-    for (start, end) in initializers.ranges.into_iter().flatten() {
-        run_initializers(start..end);
-    }
+    starts.run();
     handle
 }
 
 extern "C" fn close(handle: usize) -> c_int {
-    Guard::acquire().with(|registry| registry.close(handle).map_or(-1, |()| 0))
+    with_registry(|registry| registry.close(handle).map_or(-1, |()| 0))
 }
 
 unsafe extern "C" fn symbol(handle: usize, name: *const c_char, out: *mut u64) -> c_int {
     // SAFETY: libc forwards a NUL-terminated symbol name.
     let name = unsafe { CStr::from_ptr(name) }.to_bytes();
-    let Some(address) = Guard::acquire().with(|registry| registry.symbol(handle, name)) else {
+    let Some(address) = with_registry(|registry| registry.symbol(handle, name)) else {
         return -1;
     };
     // SAFETY: libc supplies a writable output word.
@@ -446,7 +582,7 @@ unsafe extern "C" fn symbol(handle: usize, name: *const c_char, out: *mut u64) -
 }
 
 unsafe extern "C" fn address(address: u64, out: *mut DlInfo) -> c_int {
-    let Some(info) = Guard::acquire().with(|registry| registry.address(address)) else {
+    let Some(info) = with_registry(|registry| registry.address(address)) else {
         return 0;
     };
     // SAFETY: libc supplies a writable Dl_info.
@@ -455,11 +591,11 @@ unsafe extern "C" fn address(address: u64, out: *mut DlInfo) -> c_int {
 }
 
 extern "C" fn count() -> usize {
-    Guard::acquire().with(|registry| registry.count + 1)
+    with_registry(|registry| registry.count + 1)
 }
 
 unsafe extern "C" fn object(index: usize, out: *mut ObjectInfo) -> bool {
-    let Some(info) = Guard::acquire().with(|registry| registry.object(index)) else {
+    let Some(info) = with_registry(|registry| registry.object(index)) else {
         return false;
     };
     // SAFETY: libc supplies a writable ObjectInfo.
@@ -513,6 +649,7 @@ pub(super) unsafe fn publish_initial(
             dependency_count,
             references: 0,
             global: true,
+            starter: 0,
         }
     };
     let root = entry(0, scope.objects()[0]);
@@ -528,6 +665,7 @@ pub(super) unsafe fn publish_initial(
         interpreter_info,
         modules,
         page,
+        finish: Finish::new(),
         symbol_cache: ResolutionCache::new(),
         bindings: Bindings::new(),
     };

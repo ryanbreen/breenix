@@ -53,7 +53,7 @@ symbol versioning, `DT_INIT`, text relocations, symbolic lookup, and legacy
 RPATH without RUNPATH are outside this unit. Shared loads occupy distinct
 virtual pages and GNU_RELRO ends on a page boundary. Secure exec needs a
 trusted library search policy. The u4 X2 inventory has only local-dynamic
-TLS, in the driver. ELF finalizer arrays are outside this loader profile.
+TLS, in the driver.
 ARM64 builds the shared Rust code. Its kernel interpreter handoff, X2
 inventory, dynamic relocation and TLS backend, and KD acceptance remain
 pending.
@@ -95,6 +95,26 @@ invalidates cached results so lookup observes the new load order.
 after the final reference is released. The loader retains successful mappings until
 process exit, including relocated TLS templates and unwind metadata.
 `dlerror` consumes the calling thread's pending error.
+
+Destructors run at `exit`, once for each object whose constructors have begun:
+the `FINI_ARRAY` from its last slot to its first, and then `DT_FINI`. The loader
+gives its function to the shared libc's `atexit` before the first constructor
+runs, so it comes after every handler that the program registers, and before
+stdio is flushed. An object ends before the objects that it needs. Otherwise
+the order is the reverse of the constructors', and the objects that `dlopen`
+brought in come after those of startup, as in Debian 13's C library
+(`src/finish.rs`). `dlclose` runs no destructors, because the object
+stays mapped and a later `dlopen` finds it ready, which POSIX allows. A program
+without `libc.so` runs none.
+
+The loader has two locks. `dlopen` holds the first until its constructors have
+returned, so opens take turns and none returns an object that is not ready.
+The second guards the registry, and is free while constructors and destructors
+run, so other threads look up symbols and unwind meanwhile. A constructor that
+waits for a thread which itself calls `dlopen` still waits for ever, as on
+Linux. `fork` takes the second lock, so the child gets a whole registry. In the
+child both locks belong to its one thread or to nobody. An object that another
+thread was starting stays as it was then, and never ends.
 
 `dl_iterate_phdr` reports the executable, interpreter, and dependency and
 `dlopen` groups. Its `dlpi_addr` is the object's load bias. The optional
