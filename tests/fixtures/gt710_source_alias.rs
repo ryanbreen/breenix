@@ -40,6 +40,7 @@ impl Core {
 thread_local!{static CORE:RefCell<Core>=RefCell::new(Core::default());}
 fn with_core<T>(f:impl FnOnce(&mut Core)->T)->Option<T>{Some(CORE.with(|c|f(&mut c.borrow_mut())))}
 fn notify(){}
+mod console {pub fn core_changed(){}}
 // RESOLUTION
 fn setup()->(View,Vec<Alias>){
     CORE.with(|c|{let mut c=c.borrow_mut();*c=Core::default();
