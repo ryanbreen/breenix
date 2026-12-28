@@ -193,21 +193,6 @@ pub fn handle_tcsetsf(tty: &Arc<TtyDevice>, arg: u64) -> Result<(), i32> {
     Ok(())
 }
 
-/// Handle TIOCGPGRP - get foreground process group
-///
-/// Returns the foreground process group ID for the terminal.
-pub fn handle_tiocgpgrp(tty: &Arc<TtyDevice>, arg: u64) -> Result<(), i32> {
-    if arg == 0 {
-        return Err(EFAULT);
-    }
-
-    let pgrp = tty.get_foreground_pgrp().unwrap_or(0);
-
-    copy_to_user(arg as *mut i32, &(pgrp as i32)).map_err(|_| EFAULT)?;
-
-    Ok(())
-}
-
 /// Handle TIOCSPGRP - set foreground process group
 ///
 /// Sets the foreground process group ID for the terminal. POSIX tcsetpgrp:
@@ -412,10 +397,6 @@ pub fn tty_ioctl(tty: &Arc<TtyDevice>, request: u64, arg: u64) -> Result<i32, i3
             handle_tcsetsf(tty, arg)?;
             Ok(0)
         }
-        TIOCGPGRP => {
-            handle_tiocgpgrp(tty, arg)?;
-            Ok(0)
-        }
         TIOCSPGRP => {
             handle_tiocspgrp(tty, arg)?;
             Ok(0)
@@ -605,13 +586,6 @@ mod tests {
     }
 
     #[test]
-    fn test_handle_tiocgpgrp_null_pointer() {
-        let tty = create_test_tty();
-        let result = handle_tiocgpgrp(&tty, 0);
-        assert_eq!(result, Err(EFAULT));
-    }
-
-    #[test]
     fn test_handle_tiocspgrp_null_pointer() {
         let tty = create_test_tty();
         let result = handle_tiocspgrp(&tty, 0);
@@ -780,37 +754,6 @@ mod tests {
     }
 
     // =============================================================================
-    // TIOCGPGRP Tests - Get foreground process group
-    // =============================================================================
-
-    #[test]
-    fn test_handle_tiocgpgrp_no_foreground_pgrp() {
-        let tty = create_test_tty();
-
-        // New TTY has no foreground pgrp set
-        let mut pgrp: i32 = -1;
-        let result = handle_tiocgpgrp(&tty, &mut pgrp as *mut i32 as u64);
-        assert!(result.is_ok());
-
-        // Should return 0 when no pgrp is set
-        assert_eq!(pgrp, 0);
-    }
-
-    #[test]
-    fn test_handle_tiocgpgrp_with_foreground_pgrp() {
-        let tty = create_test_tty();
-
-        // Set a foreground pgrp
-        tty.set_foreground_pgrp(42);
-
-        let mut pgrp: i32 = 0;
-        let result = handle_tiocgpgrp(&tty, &mut pgrp as *mut i32 as u64);
-        assert!(result.is_ok());
-
-        assert_eq!(pgrp, 42);
-    }
-
-    // =============================================================================
     // TIOCSPGRP Tests - Set foreground process group
     // =============================================================================
 
@@ -910,15 +853,6 @@ mod tests {
     }
 
     #[test]
-    fn test_tty_ioctl_dispatch_tiocgpgrp() {
-        let tty = create_test_tty();
-        let mut pgrp: i32 = 0;
-
-        let result = tty_ioctl(&tty, TIOCGPGRP, &mut pgrp as *mut i32 as u64);
-        assert_eq!(result, Ok(0));
-    }
-
-    #[test]
     fn test_tty_ioctl_dispatch_tiocspgrp() {
         let tty = create_test_tty();
         let pgrp: i32 = 100;
@@ -952,7 +886,6 @@ mod tests {
         // All handlers should return EFAULT for null pointer
         assert_eq!(tty_ioctl(&tty, TCGETS, 0), Err(EFAULT));
         assert_eq!(tty_ioctl(&tty, TCSETS, 0), Err(EFAULT));
-        assert_eq!(tty_ioctl(&tty, TIOCGPGRP, 0), Err(EFAULT));
         assert_eq!(tty_ioctl(&tty, TIOCSPGRP, 0), Err(EFAULT));
         assert_eq!(tty_ioctl(&tty, TIOCGWINSZ, 0), Err(EFAULT));
     }

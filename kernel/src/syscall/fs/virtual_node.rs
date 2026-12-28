@@ -1,6 +1,6 @@
 //! Synthetic nodes can be inspected even when generating their contents
 //! would fail, block or consume a reserved diagnostic buffer.
-use super::{fill_device_stat, fill_pty_slave_stat, Stat, S_IFDIR, S_IFLNK, S_IFREG};
+use super::{fill_device_stat, fill_pty_slave_stat, fill_times, Stat, S_IFDIR, S_IFLNK, S_IFREG};
 use crate::fs::{devfs, devptsfs, procfs};
 use crate::syscall::errno::ENOENT;
 use crate::ipc::{mqueue, shmem, object::IpcFile};
@@ -41,6 +41,8 @@ pub(super) fn lookup(path: &str) -> Result<(Stat, SyntheticNode), u64> {
     }
     let mut st = Stat::zeroed();
     st.st_blksize = 4096;
+    // /proc, /sys, and the directories and links of /dev keep no times of their own.
+    fill_times(&mut st, crate::tty::times::since_boot());
     match path {
         "/dev" | "/dev/pts" | "/dev/input" => {
             st.st_dev = if path == "/dev/pts" { 0xffff0003 } else { 0xffff0002 };

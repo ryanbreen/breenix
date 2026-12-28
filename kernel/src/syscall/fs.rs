@@ -1249,6 +1249,8 @@ fn descriptor_stat(source: StatSource<'_>) -> Result<Stat, u64> {
     // the PM lock and restoring IRQs.
     let mut stat = Stat::zeroed();
     stat.st_blksize = 4096; // Standard block size
+    // What keeps no times shows those of the boot.
+    fill_times(&mut stat, crate::tty::times::since_boot());
 
     match kind {
         FstatKind::Ipc(object) => {

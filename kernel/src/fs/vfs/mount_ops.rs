@@ -27,10 +27,12 @@ use crate::syscall::errno::*;
 use alloc::{sync::Arc, vec::Vec};
 
 /// Claim the directory `point` resolved to, to mount on it. EBUSY if it is a
-/// mount already, and ENOENT if rmdir(2) removed it since the walk.
+/// mount already, and ENOENT if it is not there, or if rmdir(2) removed it
+/// since the walk.
 pub fn claim_cover<P: AsRef<[u8]>>(point: &namei::Resolved<P>) -> Result<(InodeKey, registry::Claim), u64> {
     let namei::Target::Inode { mount, ino, .. } = point.target else {
-        return Err(EBUSY as u64);
+        let absent = matches!(point.target, namei::Target::Absent { .. } | namei::Target::User { node: 0, .. });
+        return Err(if absent || point.virtual_absent { ENOENT } else { EBUSY } as u64);
     };
     if point.is_mount_point() {
         return Err(EBUSY as u64);
@@ -348,6 +350,7 @@ mod entry {
             Target::Inode { file_type: NodeKind::Directory, .. } => return Err(ENOTDIR as u64),
             Target::Inode { mount, ino, .. } => (mount.0, ino),
             Target::Absent { .. } => return Err(ENOENT as u64),
+            _ if point.virtual_absent => return Err(ENOENT as u64),
             _ if point.entered.is_some() => return Err(EBUSY as u64),
             _ => return Err(EINVAL as u64),
         };

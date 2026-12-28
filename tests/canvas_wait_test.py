@@ -127,6 +127,16 @@ mod fs {
         }
     }
 }
+mod tty {
+    pub struct Vt;
+    pub fn console() -> Option<Vt> { unreachable!() }
+    pub mod driver { pub fn vt(_: usize) -> Option<super::Vt> { unreachable!() } }
+    pub mod ctty { pub enum TtyRef { Vt(super::Vt) } }
+    pub mod jobctl {
+        pub enum JobOp { Read }
+        pub fn check(_: &super::ctty::TtyRef, _: JobOp) -> Result<(), i32> { unreachable!() }
+    }
+}
 mod display {
     pub fn wait_until_idle() {}
 }

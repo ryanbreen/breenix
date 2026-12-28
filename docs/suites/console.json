@@ -190,6 +190,10 @@
         {
           "id": "switch-sends-no-signal",
           "title": "A switch sends no signal and leaves each foreground process group unchanged"
+        },
+        {
+          "id": "job-control-read",
+          "title": "The foreground group alone reads a terminal: SIGTTIN stops a background reader, and EIO meets one that ignores it"
         }
       ]
     },

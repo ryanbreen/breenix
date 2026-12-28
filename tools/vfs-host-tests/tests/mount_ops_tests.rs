@@ -588,6 +588,20 @@ fn dots_of_a_removed_directory(tree: Tree) {
     assert_eq!(native_namei::shown_dir(&here()), Err(ENOENT as u64));
 }
 
+// mount(2): ENOENT for a target that is not there, also in /proc, and EBUSY for
+// one that has a filesystem mounted on it. #4516.
+#[test]
+fn a_mount_target_that_is_not_there_is_no_entry() {
+    let tree = Tree::new();
+    two_procs(&tree);
+    let caller = Caller::new();
+    let claim = |path: &[u8]| mount_ops::claim_cover(&caller.walk(path).unwrap()).map(drop);
+    for path in [&b"/nosuch"[..], b"/a/nosuch", b"/proc/nosuch", b"/a/proc/1/nosuch"] {
+        assert_eq!(claim(path), Err(ENOENT as u64), "{path:?}");
+    }
+    assert_eq!(claim(b"/a"), Err(EBUSY as u64));
+}
+
 // getcwd(3) and `..` in procfs mounted elsewhere than on /proc.
 #[test]
 fn a_directory_of_a_virtual_filesystem_is_where_it_is_mounted() {

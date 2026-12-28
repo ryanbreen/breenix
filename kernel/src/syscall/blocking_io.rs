@@ -7,6 +7,8 @@ use super::{errno, SyscallResult};
 use crate::ipc::pipe::{PipeBuffer, WriteAttempt, PIPE_BUF};
 use crate::task::thread::ThreadState;
 use crate::task::waitqueue::{PrepareOutcome, WaitQueue};
+use crate::tty::ctty::TtyRef;
+use crate::tty::jobctl::{self, JobOp};
 use alloc::sync::Arc;
 use spin::Mutex;
 
@@ -130,8 +132,10 @@ fn progress_or_error(offset: usize, error: i32) -> SyscallResult {
 /// Once `live` turns false (the terminal was revoked from the descriptor), the
 /// read takes no more input and returns end of file.
 pub(crate) fn read_console(buf: &mut [u8], is_nonblocking: bool, live: &dyn Fn() -> bool) -> Result<usize, i32> {
+    let terminal = crate::tty::console().map(TtyRef::Vt);
     let mut state = None;
     loop {
+        check_reader(terminal.as_ref(), buf, live)?;
         let outcome = match crate::ipc::stdin::read_or_prepare(buf, is_nonblocking, live, &mut state) {
             Ok(n) => return Ok(n),
             Err(outcome) => outcome,
@@ -143,6 +147,16 @@ pub(crate) fn read_console(buf: &mut [u8], is_nonblocking: bool, live: &dyn Fn()
     }
 }
 
+/// POSIX.1-2024 11.1.4, before each look at a terminal's input: a background
+/// reader takes none of it (`jobctl::check`). An empty read and one of a
+/// revoked terminal ask for nothing.
+fn check_reader(terminal: Option<&TtyRef>, buf: &[u8], live: &dyn Fn() -> bool) -> Result<(), i32> {
+    match terminal {
+        Some(terminal) if !buf.is_empty() && live() => jobctl::check(terminal, JobOp::Read),
+        _ => Ok(()),
+    }
+}
+
 /// Reads of a virtual terminal (`/dev/ttyN`, `/dev/tty0` at the time of the
 /// read): its own input queue, as `read_console`; tty1's is the console's.
 pub(crate) fn read_terminal(
@@ -151,13 +165,17 @@ pub(crate) fn read_terminal(
     is_nonblocking: bool,
     live: &dyn Fn() -> bool,
 ) -> Result<usize, i32> {
-    let input = match device.terminal() {
+    let (terminal, input) = match device.terminal() {
         Some(1) => return read_console(buf, is_nonblocking, live),
-        Some(number) => crate::ipc::stdin::vt_input(number - 1).ok_or(errno::ENXIO)?,
+        Some(number) => (
+            crate::tty::driver::vt(number).map(TtyRef::Vt),
+            crate::ipc::stdin::vt_input(number - 1).ok_or(errno::ENXIO)?,
+        ),
         None => return Err(errno::ENXIO),
     };
     let mut state = None;
     loop {
+        check_reader(terminal.as_ref(), buf, live)?;
         let outcome = match input.read_or_prepare(buf, is_nonblocking, live, &mut state) {
             Ok(n) => return Ok(n),
             Err(outcome) => outcome,

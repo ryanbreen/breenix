@@ -573,7 +573,7 @@ fn validate_snapshot_is_published_under_the_mutex(driver: &str) -> Result<(), St
 /// #822 rule 4. Each interrupt-side reader reads the snapshot.
 fn validate_irq_readers_use_the_snapshot(driver: &str) -> Result<(), String> {
     let mut failures = Vec::new();
-    for reader in ["input_char_nonblock", "send_signal_to_foreground_nonblock"] {
+    for reader in ["send_signal_to_foreground_nonblock"] {
         let body = function_body(driver, reader)
             .ok_or_else(|| format!("driver.rs declares no {reader}"))?;
         if !normalized_code(body).contains("foreground_pgrp_snapshot()") {

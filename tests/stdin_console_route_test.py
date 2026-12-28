@@ -16,7 +16,6 @@ class InheritedStdinTest(unittest.TestCase):
         self.assertNotIn('block_current_in_syscall', arm)
         self.assertIn('status_flags::O_NONBLOCK', arm)
         self.assertLess(arm.index('drop(manager_guard)'), arm.index('read_console('))
-        self.assertIn('adopt_foreground_pgrp_from_reader(reader_pid)', arm)
 
 
 if __name__ == '__main__':
