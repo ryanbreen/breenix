@@ -434,6 +434,9 @@ pub struct RecoveryWork {
     pub pending_delta: i64,
     pub pending: OrderedMap<u64, Option<format::Pending>>,
     pub released: Vec<(u64, u64)>,
+    /// The cut's PENDING runs, when nodes take a place that keeps the runs
+    /// they will join whole (`FreeIndex::choose_joining`, #3576).
+    joins: Option<Arc<OrderedMap<u64, format::Pending>>>,
 }
 
 /// Tree geometry for the caller's reservation policy.
@@ -1023,7 +1026,10 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
                 Some(node_goal) => free.choose_node(node_goal),
                 None => free.choose(length, goal, short),
             };
-            let mut choice = choose(&self.state.free, false);
+            let mut choice = match self.recovery.as_ref().and_then(|work| work.joins.as_deref()) {
+                Some(pending) if length == space::NODE_BLOCKS => self.state.free.choose_joining(pending),
+                _ => choose(&self.state.free, false),
+            };
             if choice.is_none() && self.recovery.is_none() {
                 self.promote_eligible(u64::MAX)?;
                 choice = choose(&self.state.free, short_data);
@@ -1673,6 +1679,17 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
         });
         self.begin_preparation();
         Ok(())
+    }
+
+    /// Place this trial's nodes so that the runs of `pending`, the cut's own,
+    /// still join what they adjoin.
+    pub(super) fn recovery_keep_joins(&mut self, pending: Arc<OrderedMap<u64, format::Pending>>) -> Result<(), Error> {
+        self.recovery.as_mut().ok_or(Error::Invalid)?.joins = Some(pending);
+        Ok(())
+    }
+
+    pub(super) fn recovery_free(&self) -> &space::FreeIndex {
+        &self.state.free
     }
 
     pub(super) fn borrow_recovery_free(&mut self, installed: &mut SpaceState) {

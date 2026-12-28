@@ -198,6 +198,9 @@ pub enum StepKind {
     Ordinary,
     /// The verified suffix from this step restores the floor.
     Rebuild,
+    /// Below the floor, a cleanup step that spends FREE now for releases the
+    /// certified suffix promotes (#3576).
+    Repaid,
     /// A funded prefix of the protected deletion, with a certified suffix
     /// through the productive promotion and the remaining roots' floor.
     DeletionRoute(u64),
@@ -235,6 +238,9 @@ impl SettledStep {
                     && self.after.free.covers(self.before.free)
                     && self.before.deletion_floor.covers(self.after.deletion_floor)
             }
+            // The certificate proves the repayment. What is left funds
+            // another step of this size, so the next promotion starts.
+            StepKind::Repaid => route.is_none() && self.after.free.covers(self.peak),
             StepKind::Ordinary => false,
         };
         if allowed { Ok(()) } else { Err(Error::ENOSPC) }

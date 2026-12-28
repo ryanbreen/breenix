@@ -1,5 +1,6 @@
-//! #3544: making a snapshot, and deleting the last one, ends even while another
-//! program changes the volume each time the request has written it out.
+//! #3544: making a snapshot, attaching a staging tree, and deleting the last
+//! snapshot each end even while another program changes the volume each time the
+//! request has written it out.
 use super::fill_interface::{superblock, Disk, YieldWait};
 use super::super::{abi::{SNAPSHOT_CREATE, SNAPSHOT_DELETE}, commit::DeviceStore};
 use super::*;
@@ -28,7 +29,7 @@ fn mount(id: usize) -> Arc<BreenFs<YieldWait>> {
 }
 
 #[test]
-fn a_snapshot_request_ends_while_others_write() {
+fn a_snapshot_or_attach_request_ends_while_others_write() {
     let fs = mount(354_400);
     let ino = fs.create(2, b"busy", NewNode::Regular { attrs: InodeAttrs::new(0o600, 0, 0) }).unwrap();
     let writes = Arc::new(AtomicUsize::new(0));
@@ -43,7 +44,13 @@ fn a_snapshot_request_ends_while_others_write() {
         })
     };
     let asks = Arc::new(AtomicUsize::new(0));
-    for op in [SNAPSHOT_CREATE, SNAPSHOT_DELETE] {
+    let requests: [&dyn Fn() -> Result<u64, Errno>; 3] = [
+        &|| control(&fs, SNAPSHOT_CREATE),
+        &|| fs.attach_staging(b"snap").map(|_| 0),
+        &|| control(&fs, SNAPSHOT_DELETE),
+    ];
+    for (n, request) in requests.into_iter().enumerate() {
+        if n == 2 { fs.detach_staging().unwrap(); }
         // A write that the last pause held is not one of this request's.
         while writes.load(Ordering::SeqCst) != asks.load(Ordering::SeqCst) { std::thread::yield_now(); }
         // The delete's first look finds something to write out.
@@ -62,11 +69,11 @@ fn a_snapshot_request_ends_while_others_write() {
                 std::thread::yield_now();
             }
         })));
-        let done = control(&fs, op);
+        let done = request();
         measurement::on_snapshot_synced(None);
         assert_eq!(done, Ok(0));
         let rounds = rounds.load(Ordering::SeqCst);
-        assert!((2..ENDLESS).contains(&rounds), "the request ended after {rounds} rounds");
+        assert!((2..ENDLESS).contains(&rounds), "request {n} ended after {rounds} rounds");
     }
     // Each writer that was held goes on.
     drop(go);

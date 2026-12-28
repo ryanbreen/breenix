@@ -163,27 +163,30 @@ fn recovery_space_image(kind: &str) -> Vec<u8> {
 }
 
 // DEV-250(2b), #3542 review: an overwrite rename is a release. Its block
-// check stays main's, and on one ROOT it may draw below H down to R, as an
-// unlink does. The fixture's FREE blocks lie mostly in three-block runs, so
-// main's block allowance is large while U sits between R and H = 1,024.
+// check stays main's, and on one ROOT it may draw below H, as an unlink does,
+// and down to R0 when the replaced file goes with it (#3576). The fixture's
+// FREE blocks lie mostly in three-block runs, so main's block allowance is
+// large while U sits below H = 1,024.
 #[test]
 fn single_root_overwrite_rename_draws_below_the_hold() {
     let floor = |image: &[u8]| {
         let device = Device(Arc::new(RecordingDevice::new(image.to_vec()).unwrap()));
         let sb = recover::recover(&device, false).unwrap();
         let files = Files::new(DeviceStore(&device), &sb, 1, false).unwrap();
-        (files.free_capacity().1, files.single_root_floor().unwrap().units, sb.free_blocks - sb.global_reserve)
+        (files.free_capacity().1, files.single_root_floor().unwrap().units,
+            files.single_root_service_floor().unwrap().units, sb.free_blocks - sb.global_reserve)
     };
     let funded = recovery_space_image("rename-edge-800");
-    let (units, r, main_blocks) = floor(&funded);
+    let (units, r, r0, main_blocks) = floor(&funded);
     assert!(r < units && units <= 4096 / 4 && main_blocks > 4096, "{units} units, R {r}, {main_blocks} blocks");
-    let at_floor = recovery_space_image(&format!("rename-edge-{}", r + 1));
-    assert_eq!(floor(&at_floor).1, r);
-    for (image, expected) in [(funded, Ok(())), (at_floor, Err(Errno(ENOSPC)))] {
+    let at_r = recovery_space_image(&format!("rename-edge-{}", r + 1));
+    let at_r0 = recovery_space_image(&format!("rename-edge-{}", r0 + 1));
+    assert_eq!((floor(&at_r).1, floor(&at_r0).2), (r, r0));
+    for (image, expected) in [(funded, Ok(())), (at_r, Ok(())), (at_r0, Err(Errno(ENOSPC)))] {
         let fs = mount(Arc::new(Device(Arc::new(RecordingDevice::new(image).unwrap()))));
         let (next, fill) = (fs.lookup(2, b"next").unwrap(), fs.lookup(2, b"fill").unwrap());
         let result = fs.rename(2, b"fill", 2, b"next", RenameMode::Replace, &|_, _, _, _| Ok(()));
-        assert_eq!(result, expected, "R {r}");
+        assert_eq!(result, expected, "R {r}, R0 {r0}");
         if expected.is_ok() {
             assert_eq!(fs.lookup(2, b"next").unwrap(), fill);
             assert_eq!(fs.lookup(2, b"fill").err(), Some(Errno(ENOENT)));
@@ -1052,11 +1055,12 @@ fn cleanup_service_keeps_r0_one_unit_above_it() {
 // DEV-241(3), ledger line 835: deleting the last additional ROOT is a
 // transition into the single-root contract. With four COW units, main's
 // exact delete installs (4,080 blocks, 0 units), a cut that writable
-// recovery under the contract rejects. The successor's R is 690 units
-// (FS and SPACE at level 1, DEV-251(2)): refused at 690, exact at 700.
+// recovery under the contract rejects. The successor's R0 is 100 units
+// (FS and SPACE at level 1), which a release that leaves no DEAD node keeps
+// (#3576): refused at 100, exact at 110.
 #[test]
 fn last_snapshot_delete_keeps_the_single_root_floor() {
-    for (units, expected) in [(4, Err(Errno(ENOSPC))), (690, Err(Errno(ENOSPC))), (700, Ok(0))] {
+    for (units, expected) in [(4, Err(Errno(ENOSPC))), (100, Err(Errno(ENOSPC))), (110, Ok(0))] {
         let path = std::env::temp_dir()
             .join(format!("breenfs-snapshot-ioctl-exit-{}-{units}.img", std::process::id()));
         let fixture = concat!(env!("CARGO_MANIFEST_DIR"),
