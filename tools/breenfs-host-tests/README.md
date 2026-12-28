@@ -17,7 +17,9 @@ Test tiers (ruling DEV-300(2)):
   into `cfg(premerge)`). Run it once per PR head; `scripts/host-checks.py`
   sets it. It runs the full
   allocation-point sweep (`frozen_review::e1_15b_allocation_point_sweep`), of
-  which the default run takes a sample.
+  which the default run takes a sample. `full_memory` samples more finely in
+  it. With `BREENFS_FULL_MEMORY_EACH=1`, that sweep refuses every memory
+  request of every kind of edit.
 - The ignored full-size crash corpora run in the opt-in battery
   (`scripts/breenfs-battery.py`, with `--include-ignored` and the pre-merge
   tier).

@@ -790,6 +790,10 @@ mod frozen_review;
 mod nomem_latch;
 
 #[cfg(test)]
+#[path = "../../../../tools/breenfs-host-tests/src/full_memory.rs"]
+mod full_memory;
+
+#[cfg(test)]
 #[path = "d2_edit_cost.rs"]
 mod d2_edit_cost;
 
@@ -2309,7 +2313,11 @@ enum Change {
 }
 impl Change {
     // Read in place: a refused replay starts again from the log's first
-    // record on a fresh copy of N's installed view (DEV-88(3)).
+    // record on a fresh copy of N's installed view (DEV-88(3)). Settling the
+    // front end replays onto the open view itself, which has no copy to drop,
+    // so each arm plans its edit before its first change
+    // (`Files::staged_whole`): a refusal leaves the view as it was, and the
+    // change in its list.
     fn replay<W: Wait + 'static>(&self, files: &mut FilesView<W>) -> Result<(), ops::Error> {
         #[cfg(all(target_arch = "aarch64", feature = "profile"))]
         let _stage = crate::profile::Stage::enter(self.profile_tag());
@@ -2326,7 +2334,7 @@ impl Change {
                 }
                 let mut inode = files.stored_inode(ino)?;
                 merge_inode(&mut inode, before, after);
-                files.put_inode(ino, inode)
+                store_inode(files, ino, inode)
             }
             Self::Touch { ino, older, open } => apply_inode_touches(files, ino, older, open).map(|_| ()),
             Self::Open { ino, open } => files.set_inode_open(ino, open),
@@ -2353,10 +2361,12 @@ impl Change {
                 // The published view's extents decide nblocks, including N's.
                 // N's preparation may have run batches of an earlier trim;
                 // this batch continues from what it left (DEV-97(3)).
-                let nblocks = files.trim(ino, size)?;
-                let mut inode = files.stored_inode(ino)?;
-                inode.nblocks = nblocks;
-                files.put_inode(ino, inode)
+                files.staged_whole(|files| {
+                    let nblocks = files.trim(ino, size)?;
+                    let mut inode = files.stored_inode(ino)?;
+                    inode.nblocks = nblocks;
+                    files.put_inode(ino, inode)
+                })
             }
             // N's preparation may have run batches already; this one trims what is left.
             Self::TrimStep { ino } => files.trim_step(ino).map(|_| ()),
@@ -3160,8 +3170,7 @@ impl<W: Wait + 'static> OpenFiles<W> {
     fn trim_step(&mut self, ino: u64) -> Result<bool, ops::Error> {
         self.front_guard()?;
         self.make_room(1)?;
-        let (more, prepared) = self.files.prepare(|files| files.trim_step(ino))?;
-        self.files.apply_prepared(prepared)?;
+        let more = self.files.trim_step(ino)?;
         self.record(|| Change::TrimStep { ino });
         Ok(more)
     }
@@ -3333,6 +3342,33 @@ impl<W: Wait + 'static> OpenFiles<W> {
         let value_copy = value.map(|bytes| self.copy(bytes)).transpose()?;
         self.files.apply_xattr(ino, name, value, at)?;
         self.record(|| Change::Xattr { ino, name: copy, value: value_copy, at });
+        Ok(())
+    }
+    /// Store or remove `ino`'s ACL attributes, and its inode as `apply` leaves
+    /// it, as one planned operation: a refusal changes nothing, so the mode
+    /// and the ACL never disagree.
+    fn set_acls<'e>(&mut self, ino: u64, edits: impl Iterator<Item = (Option<&'e [u8]>, &'static [u8])> + Clone,
+        apply: impl FnOnce(&mut Inode), at: Time) -> Result<(), ops::Error> {
+        self.front_guard()?;
+        self.make_room(3)?;
+        let mut changes = [None, None];
+        for (slot, (value, name)) in changes.iter_mut().zip(edits.clone()) {
+            let value = value.map(|bytes| self.copy(bytes)).transpose()?;
+            *slot = Some(Change::Xattr { ino, name: self.copy(name)?, value, at });
+        }
+        let (before, after) = self.files.staged_whole(|files| {
+            for (value, name) in edits {
+                files.apply_xattr(ino, name, value, at)?;
+            }
+            let before = files.inode(ino)?;
+            let mut after = before;
+            apply(&mut after);
+            files.put_inode(ino, after)?;
+            Ok((before, after))
+        })?;
+        self.replay_bounds = None;
+        for change in changes.into_iter().flatten() { self.record(|| change); }
+        self.record(|| Change::Inode { ino, before, after });
         Ok(())
     }
     /// Replace `ino`'s inode flags and set its ctime (ioctl_iflags(2)). The
@@ -6043,8 +6079,7 @@ fn apply_inode_touches<W: Wait + 'static>(
 /// (DEV-275(2)). `Files::put_inode` alone is the step inside a larger
 /// operation, and a refusal inside its tree edit poisons the transaction.
 fn store_inode<W: Wait + 'static>(files: &mut FilesView<W>, ino: u64, inode: Inode) -> Result<(), ops::Error> {
-    let ((), prepared) = files.prepare(|files| files.put_inode(ino, inode))?;
-    files.apply_prepared(prepared)
+    files.staged_whole(|files| files.put_inode(ino, inode))
 }
 /// The time of a touch stamp (nanoseconds since 1970, plus 1).
 fn stamp_time(stamp: u64) -> Time {

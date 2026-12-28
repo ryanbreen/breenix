@@ -51,9 +51,27 @@ pub(super) fn metadata_ram_bytes() -> usize {
     }
     #[cfg(not(any(target_os = "none", target_os = "breenix")))]
     {
+        #[cfg(test)]
+        if let Some(bytes) = TEST_RAM.with(core::cell::Cell::get) {
+            return bytes;
+        }
         // Keep host measurements independent of the runner's memory.
         512 * 1024 * 1024
     }
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static TEST_RAM: core::cell::Cell<Option<usize>> = const { core::cell::Cell::new(None) };
+}
+/// While the result lives, this thread's mounts size their node caches for
+/// `bytes` of memory; 0 keeps no decoded node.
+#[cfg(test)]
+pub(super) fn test_ram(bytes: usize) -> impl Drop {
+    struct Reset;
+    impl Drop for Reset { fn drop(&mut self) { TEST_RAM.with(|ram| ram.set(None)); } }
+    TEST_RAM.with(|ram| assert!(ram.replace(Some(bytes)).is_none()));
+    Reset
 }
 
 pub(super) struct CacheBudget {

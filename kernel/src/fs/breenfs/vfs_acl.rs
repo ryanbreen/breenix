@@ -181,10 +181,8 @@ impl<W: Wait + 'static> BreenFs<W> {
 
     /// One locked mutation of `ino`'s ACL markers, mode and ACL attributes,
     /// as `plan` decides from the inode and its attributes. The attributes
-    /// and the inode are edited in one mutation, so one generation holds both:
-    /// an edit that fails after its first change poisons the open
-    /// transaction (`ops::Files::poison_if_changed`), which fails the mount
-    /// rather than publish a mode and an ACL that disagree. An edit that only
+    /// and the inode are one planned operation (`OpenFiles::set_acls`), so one
+    /// generation holds both, and a refusal changes neither. An edit that only
     /// removes reserves as removexattr(2) does, settling on a full volume.
     fn edit_acls(
         &self,
@@ -243,18 +241,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             return Ok(());
         };
         let at = now();
-        let before = state.files.files.changes();
-        let result = (|| -> Result<(), ops::Error> {
-            for (stored, name) in decision.edits() {
-                state.files.xattr(ino, name, stored, at)?;
-            }
-            let mut inode = state.files.inode(ino)?;
-            decision.apply(&mut inode, at);
-            state.files.put_inode(ino, inode)
-        })();
-        if result.is_err() {
-            state.files.files.poison_if_changed(before);
-        }
+        let result = state.files.set_acls(ino, decision.edits(), |inode| decision.apply(inode, at), at);
         state.finish_metadata(&[ino], grant, result)
     }
 }
@@ -262,7 +249,7 @@ impl<W: Wait + 'static> BreenFs<W> {
 impl Plan {
     /// The attribute edits: each name the plan changes, with its new value,
     /// or without one to remove it.
-    fn edits(&self) -> impl Iterator<Item = (Option<&[u8]>, &'static [u8])> {
+    fn edits(&self) -> impl Iterator<Item = (Option<&[u8]>, &'static [u8])> + Clone {
         [(&self.access, posix_acl::ACCESS_NAME), (&self.default, posix_acl::DEFAULT_NAME)]
             .into_iter()
             .filter_map(|(stored, name)| match stored {
