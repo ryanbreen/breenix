@@ -2087,10 +2087,13 @@ pub fn sys_pause_with_frame_aarch64(
 /// mask, and v0-v31 with FPSR and FPCR from the frame's FP/SIMD record.
 ///
 /// # Security
-/// The restored context cannot leave EL0: PC and SP must be user addresses
-/// and PSTATE keeps only the NZCV, DIT and SSBS bits, so the return is to
-/// EL0t with interrupts unmasked. A frame that cannot be read, or whose
-/// FP/SIMD record is missing, raises SIGSEGV, as on Linux.
+/// The restored context cannot leave EL0: PSTATE keeps only the NZCV, DIT and
+/// SSBS bits, so the return is to EL0t with interrupts unmasked. PC and SP are
+/// what a jump or a move at EL0 could make them, and give the same fault there:
+/// SIGBUS for a misaligned one, in the kernel's half too. The one PC refused
+/// here, with SIGSEGV, is one that every return to EL0 refuses. A frame that
+/// cannot be read, or whose FP/SIMD record is missing, raises SIGSEGV, as on
+/// Linux.
 #[cfg(target_arch = "aarch64")]
 pub fn sys_sigreturn_with_frame_aarch64(
     frame: &mut crate::arch_impl::aarch64::exception_frame::Aarch64ExceptionFrame,
@@ -2114,7 +2117,7 @@ pub fn sys_sigreturn_with_frame_aarch64(
     let sp = crate::arch_impl::aarch64::context::read_sp_el0();
     let restored = copy_from_user(sp as *const SignalFrame).ok().and_then(|signal_frame| {
         let ctx = signal_frame.uc.uc_mcontext;
-        if ctx.pc >= USER_SPACE_END || ctx.sp >= USER_SPACE_END {
+        if !crate::arch_impl::aarch64::context_switch::resume_pc_is_user_dispatchable(ctx.pc) {
             return None;
         }
         // SAFETY: the reserved area is 16-byte aligned and holds a record

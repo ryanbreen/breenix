@@ -183,6 +183,9 @@ struct Worker {
 }
 impl recovery::Events for Worker {
     fn next_port(&mut self) -> Option<u8> { self.ports.pop_front() }
+    fn waiting(&self) -> &VecDeque<u8> { &self.ports }
+    fn departed(&self, _: u8) -> bool { false }
+    fn detach(&mut self, _: u8) { unreachable!() }
     fn port_changed(&mut self, port: u8) {
         self.attached.push(port);
         assert!(self.attached.len() <= 10, "port changes hold off input for ever");
@@ -202,6 +205,52 @@ fn a_port_that_keeps_changing_leaves_input_and_other_ports_their_turn() {
     }
     assert_eq!(worker.attached[..3], [1, 2, 1]);
     assert_eq!(worker.ports, [1]);
+}
+
+/// A worker with keyboards on ports 2, 3, and 4, each with a key held. Port 1's
+/// attach takes longer than the time to the first repeat, and the keyboard on
+/// port 2 is pulled out during it. The one on port 4, which has another change
+/// waiting, is pulled out while port 2's is torn down.
+#[derive(Default)]
+struct HeldKeys {
+    ports: VecDeque<u8>,
+    connected: Vec<u8>,
+    keyboards: Vec<u8>,
+    attached: Vec<u8>,
+}
+impl HeldKeys {
+    fn pull_out(&mut self, port: u8) {
+        self.connected.retain(|&p| p != port);
+        recovery::queue_port(&mut self.ports, port);
+    }
+}
+impl recovery::Events for HeldKeys {
+    fn next_port(&mut self) -> Option<u8> { self.ports.pop_front() }
+    fn waiting(&self) -> &VecDeque<u8> { &self.ports }
+    fn departed(&self, port: u8) -> bool { self.keyboards.contains(&port) && !self.connected.contains(&port) }
+    fn detach(&mut self, port: u8) {
+        self.keyboards.retain(|&p| p != port);
+        if port == 2 { self.pull_out(4); }
+    }
+    fn port_changed(&mut self, port: u8) {
+        if self.departed(port) { self.detach(port); }
+        if port == 1 {
+            self.attached.push(port);
+            recovery::queue_port(&mut self.ports, 4);
+            self.pull_out(2);
+            recovery::queue_port(&mut self.ports, 1);
+        }
+    }
+    fn deliver_input(&mut self) {}
+}
+#[test]
+fn a_keyboard_that_left_during_another_ports_attach_repeats_no_key() {
+    let mut worker = HeldKeys { ports: [1].into(), connected: vec![1, 2, 3, 4], keyboards: vec![2, 3, 4], ..Default::default() };
+    recovery::dispatch(&mut worker);
+    // The worker's next step repeats the held key of each keyboard it has.
+    assert_eq!(worker.keyboards, [3]);
+    // The attach that waits is still one for each turn.
+    assert_eq!((worker.attached.as_slice(), worker.ports), ([1].as_slice(), [4, 2, 1].into()));
 }
 
 /// A root port whose attaches end as `outcomes` says, then `Refused`.

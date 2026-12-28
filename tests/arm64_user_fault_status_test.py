@@ -3,6 +3,8 @@
 Compiled on the host from the tree:
 - `queue_el0_fault_signal` and `raise_el0_fault_signal` (exception.rs), which every fault from
   EL0 goes through;
+- `sys_sigreturn_with_frame_aarch64` (signal.rs), whole, which every return of a handler goes
+  through;
 - the return's check of the PC, `resume_pc_is_user_dispatchable` (context_switch.rs) and, on an
   ARM64 host, its assembly twin `RESUME_PC_EL0_OK` (resume_pc_guard.inc);
 - `deliver_on_syscall_return` (syscall_entry.rs) and `aarch64_user_work` (user_work.rs), which
@@ -14,7 +16,10 @@ Cases:
   default action back and returns. The status is Linux's in each: SIGBUS for a misaligned address
   wherever it points, SIGSEGV otherwise, and the handler's own when it exits. The fault went back
   to EL0 to happen again when the table was held, and the check on that return, like the one
-  after a handler, ended a misaligned jump by SIGSEGV and a null jump with its handler unrun;
+  after a handler, ended a misaligned jump by SIGSEGV and a null jump with its handler unrun. The
+  system call that ends a handler refused each address in the kernel's half too, by SIGSEGV;
+- a handler that returns to a stack pointer which a program can set itself, in the kernel's half: the
+  system call refused it, and the program's next use of it is what gives the signal;
 - a thread whose signal frame has no stack: neither return goes on to the switch decision, which
   another CPU's hold of the run queue can put off. The thread ran on in user mode then, and could
   exit with a status of its own.
@@ -51,14 +56,48 @@ thread_local! {
     static RAISED: Cell<bool> = const { Cell::new(false) };
     static UNMASKED: Cell<bool> = const { Cell::new(false) };
     static LEVEL: Cell<u32> = const { Cell::new(0) };
+    static SP: Cell<u64> = const { Cell::new(0) };
+    /// The PC and the stack pointer in the frame of the running handler.
+    static SAVED: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
+    static REFUSED: Cell<bool> = const { Cell::new(false) };
 }
 
-pub struct Aarch64ExceptionFrame { elr: u64 }
+#[derive(Default)]
+pub struct Aarch64ExceptionFrame { elr: u64, spsr: u64, @REGS@ }
 
+mod log {
+    macro_rules! quiet { ($($arg:tt)*) => { { let _ = format_args!($($arg)*); } } }
+    pub(crate) use {quiet as debug, quiet as error};
+}
+mod arch_impl {
+    pub mod aarch64 {
+        pub mod exception_frame { pub use crate::Aarch64ExceptionFrame; }
+        pub mod context_switch { pub fn resume_pc_is_user_dispatchable(pc: u64) -> bool { crate::resume_pc_is_user_dispatchable(pc) } }
+        pub mod context {
+            pub fn read_sp_el0() -> u64 { crate::SP.get() }
+            pub unsafe fn write_sp_el0(sp: u64) { crate::SP.set(sp) }
+        }
+        pub mod fpsimd { pub fn restore(_: &crate::signal::types::FpsimdContext) {} }
+    }
+}
 mod signal {
     #[path = "@ROOT@/kernel/src/signal/constants.rs"]
     pub mod constants;
-    pub mod types { pub struct SigInfo; }
+    pub mod types {
+        pub struct SigInfo;
+        #[derive(Clone, Copy)]
+        pub struct FpsimdContext { pub magic: u32, pub size: u32 }
+        impl FpsimdContext { pub const MAGIC: u32 = 1; pub const SIZE: u32 = 8; }
+        #[derive(Clone, Copy)]
+        #[repr(align(16))]
+        pub struct Reserved(pub [u32; 4]);
+        #[derive(Clone, Copy)]
+        pub struct Mcontext { pub regs: [u64; 31], pub sp: u64, pub pc: u64, pub pstate: u64, pub reserved: Reserved }
+        #[derive(Clone, Copy)]
+        pub struct Ucontext { pub uc_mcontext: Mcontext, pub uc_sigmask: u64, pub uc_stack: () }
+        #[derive(Clone, Copy)]
+        pub struct SignalFrame { pub uc: Ucontext }
+    }
     pub mod delivery {
         pub fn raise_fault_signal(_: &mut crate::process::Row, _: u32, _: super::types::SigInfo) -> bool {
             crate::RAISED.set(true);
@@ -76,9 +115,12 @@ mod signal {
     }
 }
 mod process {
-    pub struct Row;
+    pub struct Signals;
+    impl Signals { pub fn set_blocked(&mut self, _: u64) {} }
+    pub struct Row { pub signals: Signals }
     pub struct Manager(Row);
     impl Manager {
+        pub fn route_pending_signals_to(&mut self, _: u64) {}
         pub fn find_process_by_thread_mut(&mut self, _: u64) -> Option<(u64, &mut Row)> { Some((1, &mut self.0)) }
     }
     pub struct Guard(Option<Manager>);
@@ -87,16 +129,17 @@ mod process {
     pub fn try_manager() -> Option<Guard> {
         let held = crate::HELD.get();
         crate::HELD.set(held.saturating_sub(1));
-        (held == 0).then_some(Guard(Some(Manager(Row))))
+        (held == 0).then_some(Guard(Some(Manager(Row { signals: Signals }))))
     }
     /// Waits, which is allowed in task context alone.
     pub fn manager() -> Guard {
         assert!(crate::UNMASKED.get() && crate::LEVEL.get() == 1, "waited with interrupts masked");
         crate::HELD.set(0);
-        Guard(Some(Manager(Row)))
+        Guard(Some(Manager(Row { signals: Signals })))
     }
 }
 mod task {
+    pub mod scheduler { pub fn current_thread_id() -> Option<u64> { Some(7) } }
     pub mod park {
         pub struct Braked;
         impl Braked { pub fn new() -> Self { crate::LEVEL.set(crate::LEVEL.get() + 1); Braked } }
@@ -116,6 +159,36 @@ mod exception {
 }
 
 @PREDICATE@
+
+#[derive(Debug, PartialEq)]
+pub enum SyscallResult { Ok(u64), Err(u64) }
+fn copy_from_user(_: *const signal::types::SignalFrame) -> Result<signal::types::SignalFrame, u64> {
+    use signal::types::*;
+    let (pc, sp) = SAVED.get();
+    let reserved = Reserved([FpsimdContext::MAGIC, FpsimdContext::SIZE, 0, 0]);
+    let uc_mcontext = Mcontext { regs: [0; 31], sp, pc, pstate: 0, reserved };
+    Ok(SignalFrame { uc: Ucontext { uc_mcontext, uc_sigmask: 0, uc_stack: () } })
+}
+/// The signal it raises ends the program before user mode, whatever its handlers.
+fn force_sigreturn_segv(_: u64) { REFUSED.set(true) }
+fn note_handler_return() {}
+fn apply_frame_alt_stack(_: &mut process::Row, _: &(), _: u64) {}
+@SIGRETURN@
+
+/// The handler's return to `pc` with the stack pointer `sp`. False when it ends the program.
+fn handler_returns(frame: &mut Aarch64ExceptionFrame, pc: u64, sp: u64) -> bool {
+    SAVED.set((pc, sp));
+    // A system call's context: it may wait, and it holds its CPU.
+    UNMASKED.set(true);
+    LEVEL.set(1);
+    let result = sys_sigreturn_with_frame_aarch64(frame);
+    UNMASKED.set(false);
+    LEVEL.set(0);
+    let refused = REFUSED.take();
+    assert_eq!(result, if refused { SyscallResult::Err(14) } else { SyscallResult::Ok(0) });
+    assert!(refused || (frame.elr, SP.get()) == (pc, sp));
+    !refused
+}
 
 #[cfg(target_arch = "aarch64")]
 std::arch::global_asm!(
@@ -143,7 +216,7 @@ fn status(pc: u64, action: Action, held: u32) -> u32 {
     use signal::constants::{SIGBUS, SIGSEGV};
     ACTION.set(action);
     HELD.set(held);
-    let mut frame = Aarch64ExceptionFrame { elr: pc };
+    let mut frame = Aarch64ExceptionFrame { elr: pc, ..Default::default() };
     for _ in 0..8 {
         // The fetch at EL0: the alignment of the address is checked before its translation.
         let sig = if pc % 4 != 0 { SIGBUS } else { SIGSEGV };
@@ -155,7 +228,7 @@ fn status(pc: u64, action: Action, held: u32) -> u32 {
             assert!(admitted(HANDLER));
             if ACTION.get() == Action::Exits { return 42 << 8; }
             ACTION.set(Action::Default);
-            frame.elr = pc;
+            if !handler_returns(&mut frame, pc, 0x7000_0000_0000) { return SIGSEGV; }
         }
         // `aarch64_resume_pc_refused_el0`
         if !admitted(frame.elr) { return SIGSEGV; }
@@ -177,6 +250,14 @@ fn a_bad_jump_ends_as_on_linux() {
         }
     }
     assert!(wrong.is_empty(), "\n{wrong}");
+}
+
+#[test]
+fn a_handler_returns_to_any_stack_pointer() {
+    // The third would be SIGBUS at its first use, and the last SIGSEGV.
+    for sp in [0, 0x7000_0000_0008, KERNEL + 8, KERNEL] {
+        assert!(handler_returns(&mut Aarch64ExceptionFrame::default(), 0x40_1000, sp), "{sp:#x}");
+    }
 }
 
 #[test]
@@ -235,6 +316,8 @@ class UserFaultStatus(unittest.TestCase):
         run_rust(self, FAULTS.replace('@ROOT@', str(ROOT))
                  .replace('@QUEUE@', item(exception, 'fn queue_el0_fault_signal('))
                  .replace('@RAISE@', item(exception, 'fn raise_el0_fault_signal('))
+                 .replace('@REGS@', ', '.join(f'x{n}: u64' for n in range(31)))
+                 .replace('@SIGRETURN@', item(read('kernel/src/syscall/signal.rs'), 'pub fn sys_sigreturn_with_frame_aarch64('))
                  .replace('@PREDICATE@', predicate))
 
     def test_a_thread_that_delivery_ended_stays_in_the_kernel(self):

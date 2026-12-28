@@ -132,6 +132,13 @@ pub(super) fn census(ports: &mut impl Ports, count: u8) -> Result<u32, &'static 
 /// The worker's waiting events, for `dispatch`.
 pub(super) trait Events {
     fn next_port(&mut self) -> Option<u8>;
+    /// The ports whose change waits.
+    fn waiting(&self) -> &VecDeque<u8>;
+    /// Whether `port` still has a device that left it or was replaced there.
+    fn departed(&self, port: u8) -> bool;
+    /// Give up the device on `port`. The port's change goes on waiting, and
+    /// what connected there is attached on its turn.
+    fn detach(&mut self, port: u8);
     /// Act on a change of `port`. An attach waits for the controller, so more
     /// events arrive meanwhile, of input and of ports.
     fn port_changed(&mut self, port: u8);
@@ -141,9 +148,15 @@ pub(super) trait Events {
 /// Act on one port's change, then deliver the input that is waiting. A device
 /// that connects again and again during its own attach has the next change
 /// waiting each time, so the devices that work get their turn between two.
+/// Only an attach waits for its port's turn: a device that left goes at once,
+/// because a key it held would repeat.
 pub(super) fn dispatch(events: &mut impl Events) {
     if let Some(port) = events.next_port() {
         events.port_changed(port);
+    }
+    // Another device can leave during a detach, so look again after each one.
+    while let Some(port) = events.waiting().iter().copied().find(|&port| events.departed(port)) {
+        events.detach(port);
     }
     events.deliver_input();
 }
