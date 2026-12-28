@@ -168,6 +168,12 @@ struct Script<'a> {
     kill: Option<&'a Cell<bool>>,
     /// Ends a process for its memory, if there is one to end.
     end: Option<Box<dyn Fn(bool) + 'a>>,
+    /// Moves when that is done.
+    turns: Progress,
+    /// The pauses that this takes. The queue for its end is full for so long.
+    full: Cell<u32>,
+    pauses: Cell<u32>,
+    vital: bool,
 }
 
 impl<'a> Script<'a> {
@@ -179,6 +185,9 @@ impl<'a> Script<'a> {
 
 impl FaultEnv for Script<'_> {
     fn park(&self, progress: &Progress, seen: u64) -> ProgressEnd {
+        if std::ptr::eq(progress, &self.turns) {
+            return if progress.seq() == seen { ProgressEnd::NoMemory } else { ProgressEnd::Advanced };
+        }
         self.parks.set(self.parks.get() + 1);
         match self.steps.borrow_mut().pop_front() {
             Some(At::Asleep(change)) => {
@@ -212,11 +221,25 @@ impl FaultEnv for Script<'_> {
         self.kill.is_some_and(Cell::get)
     }
 
-    fn end_a_process(&self, insist: bool) -> ProgressEnd {
-        self.end.as_ref().map_or(ProgressEnd::NoMemory, |end| {
-            end(insist);
-            ProgressEnd::Woken
-        })
+    fn end_a_process(&self, insist: bool) -> Option<(&Progress, u64)> {
+        let seen = self.turns.seq();
+        self.end.as_ref()?(insist);
+        if self.full.get() == 0 {
+            self.turns.advance();
+        }
+        Some((&self.turns, seen))
+    }
+
+    fn pause(&self) {
+        self.pauses.set(self.pauses.get() + 1);
+        self.full.set(self.full.get().checked_sub(1).expect("the fault paused after the turn"));
+        if self.full.get() == 0 {
+            self.turns.advance();
+        }
+    }
+
+    fn is_vital(&self) -> bool {
+        self.vital
     }
 }
 
@@ -447,8 +470,8 @@ fn a_wait_that_cannot_register_refaults_and_a_reclaim_wait_fails() {
     assert_eq!(lookups.get(), 1);
     assert_eq!(frames.free.lock().unwrap().len(), 1, "the fault allocated nothing");
 
-    // A wait on reclaim that cannot register: no frame and no wait, so out
-    // of memory (E1's rule).
+    // A wait on reclaim that cannot register, and no process to end: out of
+    // memory.
     let space = self::space(&[(BASE, BASE + 4 * PAGE, true, 1)]);
     let none = Frames::default();
     let lookups = Cell::new(0);
@@ -534,6 +557,67 @@ fn a_fault_that_ends_processes_ends_itself_or_gives_up() {
         lookup(&space, map, BASE, true, &frames, &lookups)
     });
     assert_eq!((end, asked.borrow().len()), (Resolution::OutOfMemory, FAULT_ENDS as usize));
+}
+
+/// The system ends with its first process, so that one's fault waits for as long
+/// as it takes. A kernel copy of its gives up as others do.
+#[test]
+fn a_fault_of_the_first_process_never_gives_up() {
+    for from_user in [true, false] {
+        let space = space(&[(BASE, BASE + 4 * PAGE, true, 1)]);
+        let frames = Frames::default();
+        let (lookups, asked, insisted) = (Cell::new(0), Cell::new(0), Cell::new(0));
+        let env = Script {
+            vital: true,
+            end: Some(Box::new(|insist| {
+                asked.set(asked.get() + 1);
+                insisted.set(insisted.get() + u32::from(insist));
+                if asked.get() == 3 * FAULT_ENDS {
+                    frames.free.lock().unwrap().push(100);
+                }
+            })),
+            ..Script::default()
+        };
+        let end = space.resolve_fault(&env, from_user, FaultMode::Sleepable, |map| {
+            lookup(&space, map, BASE, true, &frames, &lookups)
+        });
+        let expected = if from_user { (Resolution::Resolved, 3) } else { (Resolution::OutOfMemory, 1) };
+        assert_eq!((end, insisted.get()), expected, "from_user={from_user}");
+        assert_eq!(asked.get(), expected.1 * FAULT_ENDS, "from_user={from_user}");
+    }
+}
+
+/// More faults can wait for one process to end than its queue has room for,
+/// when there is no memory for more room. Each still gets its memory.
+#[test]
+fn a_fault_without_a_place_in_the_queue_waits_for_the_process_to_end() {
+    for swap in [false, true] {
+        let space = space(&[(BASE, BASE + 4 * PAGE, true, 1)]);
+        let frames = Frames::default();
+        let lookups = Cell::new(0);
+        let env = Script {
+            reclaim: swap.then(|| Arc::new(Progress::new())),
+            end: Some(Box::new(|_| frames.free.lock().unwrap().push(100))),
+            full: Cell::new(3),
+            ..Script::default()
+        }
+        // Nor has the queue for reclaim.
+        .then(At::Ends(ProgressEnd::NoMemory, Box::new(|| {})));
+        assert_eq!(resolve(&space, &env, BASE, true, &frames, &lookups), Resolution::Resolved, "swap={swap}");
+        assert_eq!((env.pauses.get(), lookups.get()), (3, 2), "swap={swap}");
+    }
+
+    // A kill ends that wait too: the process may be the one to end.
+    let space = space(&[(BASE, BASE + 4 * PAGE, true, 1)]);
+    let (kill, lookups) = (Cell::new(false), Cell::new(0));
+    let env = Script {
+        kill: Some(&kill),
+        end: Some(Box::new(|_| kill.set(true))),
+        full: Cell::new(3),
+        ..Script::default()
+    };
+    assert_eq!(resolve(&space, &env, BASE, true, &Frames::default(), &lookups), Resolution::Killed);
+    assert_eq!((env.pauses.get(), lookups.get()), (0, 1));
 }
 
 /// A file's page that is not in memory, as the kernel's fault finds it: the
@@ -682,7 +766,7 @@ fn a_kill_ends_the_wait_after_a_read_that_found_no_frame() {
 
 /// Without a pass to wait for, and where the fault may not sleep, a read that
 /// finds no frame ends the fault, as before. So does a wait without memory for
-/// its queue entry.
+/// its queue entry, when no process can be ended.
 #[test]
 fn a_read_that_finds_no_frame_ends_a_fault_that_has_nothing_to_wait_for() {
     let reclaim = Arc::new(Progress::new());
@@ -768,8 +852,12 @@ impl FaultEnv for Parking {
     fn kill_pending(&self) -> bool {
         false
     }
-    fn end_a_process(&self, _insist: bool) -> ProgressEnd {
-        ProgressEnd::NoMemory
+    fn end_a_process(&self, _insist: bool) -> Option<(&Progress, u64)> {
+        None
+    }
+    fn pause(&self) {}
+    fn is_vital(&self) -> bool {
+        false
     }
 }
 

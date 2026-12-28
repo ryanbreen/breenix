@@ -393,17 +393,23 @@ pub trait FaultEnv {
     /// checks it: read after a wait that ended by a wake or an advance, which
     /// can win the park word ahead of the kill.
     fn kill_pending(&self) -> bool;
-    /// Reclaim has not helped: have a process ended for its memory, and wait
-    /// until it has given that up, or until memory came free without that. The
-    /// process can be the faulting one, which then has a kill pending. `insist`
-    /// is for a fault that has asked so often that memory which comes free
-    /// goes to others. `NoMemory` when no process could be ended.
-    fn end_a_process(&self, insist: bool) -> ProgressEnd;
+    /// Reclaim has not helped: ask for a process to be ended for its memory.
+    /// The progress moves once it has given that up, or when memory came free
+    /// without that. The process can be the faulting one, which then has a kill
+    /// pending. `insist` is for a fault that has asked so often that memory which
+    /// comes free goes to others. None when nobody can end one.
+    fn end_a_process(&self, insist: bool) -> Option<(&Progress, u64)>;
+    /// Give others the CPU for a moment, without memory for a wait.
+    fn pause(&self);
+    /// Whether the system ends with the faulting process, as it does with the
+    /// first one.
+    fn is_vital(&self) -> bool;
 }
 
 /// How many times a fault waits for reclaim before it has a process ended.
 pub const FAULT_MEMORY_WAITS: u32 = 4;
-/// How often it does that before it fails as out of memory.
+/// How often it does that before it fails as out of memory. A user access of a
+/// vital process (`FaultEnv::is_vital`) starts to count again then.
 pub const FAULT_ENDS: u32 = 16;
 
 /// The waits of one resolution. Its lookups, and the work they leave
@@ -419,27 +425,43 @@ impl FaultWaits {
     /// Wait for memory after none was found, with no lock held: for reclaim,
     /// and when that does not help, for a process to end. None when the fault
     /// is to look again, and otherwise its end.
-    fn for_memory<E: FaultEnv>(&mut self, env: &E, mode: FaultMode) -> Option<Resolution> {
+    fn for_memory<E: FaultEnv>(&mut self, env: &E, from_user: bool, mode: FaultMode) -> Option<Resolution> {
         if mode == FaultMode::Atomic {
             return Some(Resolution::OutOfMemory);
         }
-        let reclaim = if self.memory < FAULT_MEMORY_WAITS { env.reclaim() } else { None };
-        let end = match reclaim {
-            Some((reclaim, seen)) => {
+        if self.memory < FAULT_MEMORY_WAITS {
+            if let Some((reclaim, seen)) = env.reclaim() {
                 self.memory += 1;
-                env.park(reclaim, seen)
+                match env.park(reclaim, seen) {
+                    // There is no memory to wait with either.
+                    ProgressEnd::NoMemory => {}
+                    end => return self.ended(env, end),
+                }
             }
-            None if self.ends == FAULT_ENDS => return Some(Resolution::OutOfMemory),
-            None => {
-                self.ends += 1;
-                self.memory = 0;
-                env.end_a_process(self.ends == FAULT_ENDS)
+        }
+        if self.ends == FAULT_ENDS {
+            // A kernel copy fails without ending its process, and its system
+            // call can hold what another one needs in order to exit.
+            if !(from_user && env.is_vital()) {
+                return Some(Resolution::OutOfMemory);
+            }
+            self.ends = 0;
+        }
+        self.ends += 1;
+        self.memory = 0;
+        let Some((turn, seen)) = env.end_a_process(self.ends == FAULT_ENDS) else {
+            return Some(Resolution::OutOfMemory);
+        };
+        let end = loop {
+            match env.park(turn, seen) {
+                // The turn goes on, whether or not this fault has a place in
+                // the queue for its end.
+                ProgressEnd::NoMemory if env.kill_pending() => break ProgressEnd::Killed,
+                ProgressEnd::NoMemory => env.pause(),
+                end => break end,
             }
         };
-        match end {
-            ProgressEnd::NoMemory => Some(Resolution::OutOfMemory),
-            end => self.ended(env, end),
-        }
+        self.ended(env, end)
     }
 
     /// What a park that ended leaves to do. None when the fault is to look
@@ -540,12 +562,13 @@ impl<M, T, C: LockCpu> AddressSpaceCore<M, T, C> {
     ///   again, unless a kill is pending by then (`FaultEnv::kill_pending`).
     ///   A kill ends it before it installs an entry. A park that could not
     ///   reserve its queue entry is `Busy`, a refault, when it waited on the
-    ///   space or a target, which make progress without a frame; on reclaim
-    ///   it fails as out of memory. A refused park is `Busy`. A lookup that
-    ///   finds no memory waits on reclaim's progress at most
-    ///   `FAULT_MEMORY_WAITS` times, and not at all when reclaim reports it
-    ///   cannot make progress. Then it has a process ended for its memory
-    ///   (`FaultEnv::end_a_process`) and starts again.
+    ///   space or a target, which make progress without a frame. A refused
+    ///   park is `Busy`. A lookup that finds no memory waits on reclaim's
+    ///   progress at most `FAULT_MEMORY_WAITS` times, and not at all when
+    ///   reclaim reports it cannot make progress, or when there is no memory
+    ///   for the queue entry. Then it has a process ended for its memory
+    ///   (`FaultEnv::end_a_process`) and starts again, at most `FAULT_ENDS`
+    ///   times, or without an end for a user access of a vital process.
     pub fn resolve_fault<E: FaultEnv, W: AsRef<Progress>>(
         &self,
         env: &E,
@@ -589,7 +612,7 @@ impl<M, T, C: LockCpu> AddressSpaceCore<M, T, C> {
             if end != Resolution::OutOfMemory {
                 return end;
             }
-            let waited = steps.step(|| waits.for_memory(env, mode).unwrap_or(Resolution::Resolved));
+            let waited = steps.step(|| waits.for_memory(env, from_user, mode).unwrap_or(Resolution::Resolved));
             if waited != Resolution::Resolved {
                 return waited;
             }
@@ -621,7 +644,7 @@ impl<M, T, C: LockCpu> AddressSpaceCore<M, T, C> {
                     Lookup::Signal(signal) => return Resolution::Signal(signal),
                     Lookup::NoMemory => {
                         drop(mapping);
-                        match waits.for_memory(env, mode) {
+                        match waits.for_memory(env, from_user, mode) {
                             Some(end) => return end,
                             None => continue,
                         }

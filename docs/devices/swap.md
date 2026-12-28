@@ -89,6 +89,12 @@ in `/proc/vmstat` counts them. The next process is chosen when the first has giv
 its memory back, or after five seconds. A system call that finds no memory fails
 with ENOMEM and ends no process.
 
+A fault that got no memory after 16 turns of `oomd` ends its own program with
+SIGKILL, for example when every process is exempt. The first process waits on
+instead, since the system ends with it. A login shell has no exemption, as on Linux:
+when it has the most points, it is ended, and the programs in the foreground of its
+terminal get SIGHUP.
+
 **Off.** `swapoff` closes the area to new pages, brings each address space's
 pages back, and removes the area when no slot is in use. A page that several
 processes have is read once, into one frame that they share copy-on-write, so

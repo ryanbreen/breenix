@@ -373,12 +373,20 @@ impl FaultEnv for KernelFaultEnv {
         super::swap::ask(1, super::swap::ANY_ZONE)
     }
 
-    fn end_a_process(&self, insist: bool) -> crate::sync::ProgressEnd {
+    fn end_a_process(&self, insist: bool) -> Option<(&crate::sync::Progress, u64)> {
         // No process has what the testing build only pretends is short.
         if super::frame_allocator::simulated_oom() {
-            return crate::sync::ProgressEnd::NoMemory;
+            return None;
         }
         super::oom::end_a_process(insist)
+    }
+
+    fn pause(&self) {
+        crate::task::park::retry_pause();
+    }
+
+    fn is_vital(&self) -> bool {
+        super::oom::is_first(current_pid())
     }
 
     fn restarted(&self, restarts: u32) {

@@ -10,7 +10,7 @@
 use super::address_space::AddressSpace;
 use super::anon_map;
 use super::oom_score::{self, Row};
-use crate::process::{Process, ProcessId};
+use crate::process::{Process, ProcessId, ProcessManager};
 use crate::signal::constants::SIGKILL;
 use crate::sync::{Progress, ProgressEnd};
 use crate::task::park::{self, WaitMode};
@@ -32,7 +32,7 @@ static INSIST: AtomicBool = AtomicBool::new(false);
 static ENDING: AtomicU64 = AtomicU64::new(0);
 static KILLS: AtomicU64 = AtomicU64::new(0);
 
-/// The waiters that need no memory to wait with.
+/// The waiters that need no memory to wait with. Others look again after a pause.
 const WAITERS: usize = 64;
 /// How long memory that is on its way has to come free.
 const SOON_NS: u64 = 200_000_000;
@@ -91,15 +91,26 @@ pub(crate) fn kills() -> u64 {
 }
 
 /// `FaultEnv::end_a_process`.
-pub(super) fn end_a_process(insist: bool) -> ProgressEnd {
-    let Some(turns) = TURNS.get() else { return ProgressEnd::NoMemory };
+pub(super) fn end_a_process(insist: bool) -> Option<(&'static Progress, u64)> {
+    let turns = TURNS.get()?;
     let asker = super::address_space::current_pid();
     // Read before the request: the turn that sees the request ends later.
     let seen = turns.seq();
     INSIST.fetch_or(insist, Ordering::SeqCst);
     ASKER.store(asker.max(1), Ordering::SeqCst);
     WAKE.notify_all();
-    turns.wait_past(seen)
+    Some((turns, seen))
+}
+
+/// The process that the system does not go on without.
+fn first(manager: &ProcessManager) -> Option<u64> {
+    manager.designated_init().map(ProcessId::as_u64)
+}
+
+/// Whether `pid` is that process. It is never ended for memory, neither as the
+/// one with the most nor for a fault of its own.
+pub(super) fn is_first(pid: u64) -> bool {
+    crate::process::with_process_manager(|manager| first(manager) == Some(pid)).unwrap_or(false)
 }
 
 fn oomd() {
@@ -140,7 +151,9 @@ fn turn(asker: ProcessId, insist: bool) {
     let total = total_pages();
     if let Some(victim) = oom_score::choose(|from| next_row(from, total)) {
         end(&victim, asker);
-    } else if ENDING.load(Ordering::SeqCst) != 0 {
+    } else {
+        // Nobody is left to end. A process that is on its way out, or one that
+        // gives memory back by itself, can still help.
         wait_for_freed(freed, now() + SOON_NS);
     }
 }
@@ -176,8 +189,7 @@ fn pages(space: &AddressSpace) -> Option<u64> {
 /// The first row from `from` up that has memory, for `oom_score::choose`.
 fn next_row(from: u64, total: u64) -> Option<Row<Space>> {
     let (id, process, adj, space) = crate::process::with_process_manager(|manager| {
-        // The system does not go on without its first process.
-        let init = manager.designated_init().map(ProcessId::as_u64);
+        let init = first(manager);
         manager.processes_from(ProcessId::new(from)).find_map(|(id, row)| {
             let space = row.address_space.clone()?;
             let process = row.thread_group_id.unwrap_or(id.as_u64());

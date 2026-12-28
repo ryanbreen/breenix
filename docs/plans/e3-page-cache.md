@@ -1218,7 +1218,7 @@ reports that reclaim cannot make progress. Then:
 `/proc/PID/oom_score`, so it counts all resident pages and pages in swap, and `oom_score_adj` moves it. Only
 a page fault ends a process. A request of a system call fails with `ENOMEM` without that. The victim gets no
 part of the emergency reserve, since an exit asks for no user frame. A fault that no process could be ended
-for ends the faulting process, as before.
+for ends the faulting process, as before, unless that is the first process, which waits on.
 
 ## 14. The block cache keeps metadata only
 
