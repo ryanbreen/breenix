@@ -484,6 +484,11 @@ fn choosing_a_pane_shows_it_from_its_top_and_a_failed_one_offers_a_retry() {
         point(&mut prefs, row, false, true);
         redraw(&mut prefs);
         assert_eq!((prefs.app.pane, prefs.focused()), (pane, "panes"));
+        // Each reads the live state again (#4585), and choosing the pane shown does not.
+        assert!(std::mem::take(&mut prefs.app.reload), "{pane:?}");
+        prefs.choose_pane(pane);
+        assert!(!prefs.app.reload, "{pane:?}");
+        redraw(&mut prefs);
     }
     prefs.app.replace_network(Loaded::Failed("ip: gone".into()));
     prefs.choose_pane(Pane::Network);

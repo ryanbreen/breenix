@@ -151,11 +151,13 @@ fn additional_button_stays_on_device_grab_until_last_release() {
 fn wheel_uses_pointer_target_even_with_focus_and_grab_elsewhere() {
     let (mut s, windows, mut r) = scene();
     r.route(&mut s, &windows, 1, (20, 30), true, button(0x110, 1));
-    let out = r.route(&mut s, &windows, 1, (140, 100), true, Action::Wheel(-3));
-    assert!(has(&out.notices, 20, NoticeKind::Wheel(-3), 90, 60));
+    let out = r.route(&mut s, &windows, 1, (140, 100), true, Action::Wheel { dx: 0, dy: -3 });
+    assert!(has(&out.notices, 20, NoticeKind::Wheel { dx: 0, dy: -3 }, 90, 60));
+    let out = r.route(&mut s, &windows, 1, (140, 100), true, Action::Wheel { dx: 2, dy: 0 });
+    assert!(has(&out.notices, 20, NoticeKind::Wheel { dx: 2, dy: 0 }, 90, 60), "sideways");
     assert_eq!(s.focus(), Some(10));
-    let out = r.route(&mut s, &windows, 1, (500, 500), true, Action::Wheel(1));
-    assert!(!out.notices.iter().any(|n| matches!(n.kind, NoticeKind::Wheel(_))));
+    let out = r.route(&mut s, &windows, 1, (500, 500), true, Action::Wheel { dx: 0, dy: 1 });
+    assert!(!out.notices.iter().any(|n| matches!(n.kind, NoticeKind::Wheel { .. })));
 }
 
 #[test]

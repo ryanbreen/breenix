@@ -105,7 +105,7 @@ pub(super) fn send_id(id: u64, input: Input) {
                 matches!(source.kind, kind::ABS | kind::REL) && source.code <= axis::Y
             }
             Input::Button { .. } => source.kind == kind::KEY && source.code >= key::BUTTON_LEFT,
-            Input::Scroll { .. } => source.kind == kind::REL && source.code == axis::WHEEL,
+            Input::Scroll { .. } => source.kind == kind::REL && matches!(source.code, axis::WHEEL | axis::HWHEEL),
             _ => false,
         };
     let derived = if raw || source.serial == 0 {
@@ -314,7 +314,7 @@ impl Stream {
             (kind::ABS | kind::REL, axis::X | axis::Y) => {
                 (self.x, self.y) = position?;
             }
-            (kind::REL, axis::WHEEL)
+            (kind::REL, axis::WHEEL | axis::HWHEEL)
             | (kind::KEY, key::BUTTON_LEFT | key::BUTTON_RIGHT | key::BUTTON_MIDDLE)
             | (kind::SYN, syn::DROPPED) => {}
             _ => return None,

@@ -582,7 +582,7 @@ exactly one activation and no held state.
 | key repeat | UI clock | bwm | first repeat at press time + delay, then one per period; the boundary is inclusive (a repeat due exactly at *t* fires in the epoch reaching *t*) |
 | double-click, Super double-tap | event timestamps | bwm | the second press counts when `t2 - t1 ≤ interval` (inclusive); in sessions timestamps are UI time |
 | taskbar clock text, wall time in apps | UI clock's wall value | bwm, apps | fixed at 2026-01-01 00:00:00 UTC plus elapsed UI time |
-| WM deadlines (close escalation, launch acknowledgment) | UI clock | bwm | as for timers |
+| WM deadlines (close escalation) | UI clock | bwm | as for timers |
 
 Without a session, the UI clock is `CLOCK_MONOTONIC` and event timestamps are real. Inside a session every
 participant reads the session clock, and only session devices deliver events, so the two domains never mix.
@@ -983,9 +983,10 @@ running the real runner as a scoped fixture:
   save directory. Production leaves it unset and uses `/`.
 - bwm's `etc/bwm.conf` has optional `font.size` (finite 6–72 logical pixels, default 14)
   and `clock.visible` (`true` or `false`, default `true`). These control chrome text size
-  and taskbar clock text. `clock.24-hour` (`true` or `false`, default `false`) is for every time the desktop shows. Syntax is one `key=value` per line, a final newline, and `#`
-  comments at the start of a line. Unknown or duplicate keys and invalid font or clock values refuse
-  startup; invalid display values are reported and use the default. A missing file uses the defaults; a set config root uses its own paths without a fallback to `/`.
+  and taskbar clock text. `clock.24-hour` (`true` or `false`, default `false`) is for every time the desktop shows. Syntax is one `key=value` per line, and `#`
+  comments at the start of a line. A line with an unknown key, a key given before, or an invalid value is passed
+  over: bwm names it in its log and starts with the other lines. In a session with a config root, whose file the suite wrote, bwm
+  refuses to start instead. A missing file uses the defaults; a set config root uses its own paths without a fallback to `/`.
   Hotkeys keep their existing chord/action syntax in the rooted `etc/hotkeys.conf`.
 - `display.mode=WIDTHxHEIGHT` and `display.scale=1|2` select a monitor mode and UI scale; absent keys retain the monitor-derived defaults. Run `display` to list modes, or `display mode WIDTHxHEIGHT` / `display scale N` to apply and save a choice.
 - The session environment fixes `TZ=UTC`, `LANG=C.UTF-8`, `BREENIX_UI_CLOCK`, `BREENIX_UI_SEED` and the mode.
@@ -1293,7 +1294,7 @@ entries in `docs/gui/bwm.md`'s table, typed into the test crate by hand (section
 | key repeat | first repeat 500 ms after the press, then one every 50 ms, inclusive; a key held for 600 ms gives exactly 3 repeats | `focus/repeat-*`, `input/hold-repeat` |
 | double click and Super double tap | second press within 400 ms of the first, inclusive; a double click also needs both presses within 4 pixels of each other on each axis | `pointer/double-click-*`, `focus/super-double-tap`, `input/double-click` |
 | the font watcher | checks `fonts.conf` and every configured font file every 250 ms of its clock, comparing inode number, size and modification time, so a replacement by rename (new inode) is always seen; a change made at time *t* is in use in the window's first commit for an epoch at or after the first check after *t* | `text/fontwatch-*`, `bfontpicker/live-*` |
-| the WM's launch acknowledgment | a launched GUI program's first window within 5,000 ms of UI time; otherwise the error is shown in the first epoch at or after that | `blauncher/launch-no-window`, `lifecycle/launch-ack` |
+| the WM's launch acknowledgment | a launched GUI program's first composed frame, however long it takes; a program that ends with a failure before it gets a dialog that says so | `lifecycle/launch-ack` |
 | icon settling | *(checked: `libs/libicon/src/physics.rs:40`)* settled means offset below 0.1 and velocity below 0.1 per second; every animation in libicon's catalogue settles within 2,000 ms of UI time after its last input | `icons/settles` |
 | `sin_approx` | absolute error at most 0.0012 against sin at 4,096 evenly spaced points of [−π, π] *(checked: the current approximation's error is 0.0011)* | `icons/sin-approx` |
 | Bounce's speed | a factor from 1/4 to 4, halved or doubled by each key press or wheel step | `demos/bounce-speed-*` |
