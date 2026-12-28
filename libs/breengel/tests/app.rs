@@ -29,6 +29,8 @@ impl App for Notes {
             UiEvent::Pointer(p) if p.mouse_pressed || p.mouse_released => {
                 self.log.push(format!("{} {},{}", if p.mouse_pressed { "press" } else { "release" }, p.mouse_x, p.mouse_y));
             }
+            UiEvent::SecondaryPress { x, y } => self.log.push(format!("right press {x},{y}")),
+            UiEvent::OtherButton { button, pressed, x, y } => self.log.push(format!("{button:#x} {pressed} {x},{y}")),
             UiEvent::Focus(stop) => self.log.push(format!("focus {stop:?}")),
             UiEvent::Frame { elapsed_ms } => self.log.push(format!("frame {elapsed_ms}")),
             _ => return Handled::NoChange,
@@ -160,6 +162,22 @@ fn a_press_the_desktop_takes_ends_off_every_control() {
     // One press, one release: a second cancel does not add another.
     runner.deliver(&event(6, Event::FocusLost));
     assert_eq!(app.log[1..], ["focus Some(1)", "press 110,10", "release -1,-1", "focus Some(0)"]);
+}
+
+/// A window that was minimized while the right or the middle button was down.
+#[test]
+fn the_other_buttons_end_too_when_the_desktop_takes_them() {
+    let button = |button, pressed| event(3, Event::MouseButton { button, pressed, x: 20, y: 40 });
+    for taken in [Event::PointerCancel, Event::FocusLost] {
+        let mut app = Notes::default();
+        let mut runner = started(&mut app);
+        for e in [button(buttons::RIGHT, true), button(buttons::MIDDLE, true), button(buttons::MIDDLE, false), button(buttons::MIDDLE, true),
+            event(4, taken), event(5, Event::PointerCancel), button(buttons::RIGHT, false), button(buttons::MIDDLE, false)] {
+            runner.deliver(&e);
+        }
+        assert_eq!(app.log[1..], ["right press 10,20", "0x112 true 10,20", "0x112 false 10,20", "0x112 true 10,20",
+            "0x111 false -1,-1", "0x112 false -1,-1"]);
+    }
 }
 
 #[test]

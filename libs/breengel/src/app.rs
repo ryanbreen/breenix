@@ -62,7 +62,7 @@ pub enum UiEvent<'a> {
     /// The right button went down here.
     SecondaryPress { x: i32, y: i32 },
     /// The right button came up here, or the middle one changed, for an app that hands the whole
-    /// mouse on.
+    /// mouse on. A press the desktop took away ends at (-1, -1), as the left button's does.
     OtherButton { button: u32, pressed: bool, x: i32, y: i32 },
     /// Wheel steps at `ui.pointer()`: `dy` > 0 scrolls up, `dx` > 0 right.
     Wheel { dx: i32, dy: i32 },
@@ -273,6 +273,8 @@ pub struct Runner<'a, A: App> {
     typed: Option<(u64, String)>,
     /// The input event that gave the window the keyboard.
     focused_by: Option<u64>,
+    /// The buttons other than the left one that are down.
+    others: Vec<u32>,
     resize: Option<(u32, u32)>,
     fonts_changed: bool,
     /// Whether the tree had a reader at the last frame.
@@ -292,6 +294,7 @@ impl<'a, A: App> Runner<'a, A> {
             max_ticks: if crate::clock::configured() { u64::MAX } else { MAX_CATCH_UP_MS },
             typed: None,
             focused_by: None,
+            others: Vec::new(),
             resize: None,
             fonts_changed: false,
             read: false,
@@ -336,6 +339,24 @@ impl<'a, A: App> Runner<'a, A> {
         let pointer = self.send(&UiEvent::Pointer(input));
         self.follow(true);
         if focus == Handled::Redraw { focus } else { pointer }
+    }
+
+    /// The right or the middle button changed, at a place in device pixels.
+    fn other_button(&mut self, button: u32, pressed: bool, x: i32, y: i32) -> Handled {
+        let held = self.others.iter().position(|&other| other == button);
+        match (pressed, held) {
+            (true, None) => self.others.push(button),
+            (false, Some(at)) => drop(self.others.remove(at)),
+            // It came up for the app when the desktop took the press away.
+            (false, None) => return Handled::NoChange,
+            (true, Some(_)) => {}
+        }
+        let scale = self.ui.scale as i32;
+        let (x, y) = (x.div_euclid(scale), y.div_euclid(scale));
+        self.send(&match (button, pressed) {
+            (buttons::RIGHT, true) => UiEvent::SecondaryPress { x, y },
+            _ => UiEvent::OtherButton { button, pressed, x, y },
+        })
     }
 
     /// Settle the pointer's shape after an event.
@@ -404,14 +425,7 @@ impl<'a, A: App> Runner<'a, A> {
                 self.ui.raised = *pressed && self.focused_by.take() == Some(serial);
                 self.pointer(*x, *y, *pressed)
             }
-            Event::MouseButton { button: buttons::RIGHT, pressed: true, x, y } => {
-                let scale = self.ui.scale as i32;
-                self.send(&UiEvent::SecondaryPress { x: x.div_euclid(scale), y: y.div_euclid(scale) })
-            }
-            Event::MouseButton { button, pressed, x, y } => {
-                let scale = self.ui.scale as i32;
-                self.send(&UiEvent::OtherButton { button: *button, pressed: *pressed, x: x.div_euclid(scale), y: y.div_euclid(scale) })
-            }
+            Event::MouseButton { button, pressed, x, y } => self.other_button(*button, *pressed, *x, *y),
             Event::FocusGained => {
                 self.focused_by = derived_source(serial).map(|(source, _)| source);
                 self.send(&UiEvent::WindowFocus(true))
@@ -419,10 +433,14 @@ impl<'a, A: App> Runner<'a, A> {
             Event::PointerCancel | Event::FocusLost => {
                 self.focused_by = None;
                 self.ui.capture.cancel();
-                let ended = if self.ui.held { self.pointer(outside, outside, false) } else { Handled::NoChange };
-                if !matches!(delivered.event, Event::FocusLost) { return ended; }
-                let left = self.send(&UiEvent::WindowFocus(false));
-                if ended == Handled::Redraw { ended } else { left }
+                let mut handled = vec![if self.ui.held { self.pointer(outside, outside, false) } else { Handled::NoChange }];
+                for button in self.others.clone() {
+                    handled.push(self.other_button(button, false, outside, outside));
+                }
+                if matches!(delivered.event, Event::FocusLost) {
+                    handled.push(self.send(&UiEvent::WindowFocus(false)));
+                }
+                if handled.contains(&Handled::Redraw) { Handled::Redraw } else { Handled::NoChange }
             }
             Event::Scroll { delta_x, delta_y } if (*delta_x, *delta_y) != (0, 0) => {
                 self.send(&UiEvent::Wheel { dx: *delta_x, dy: *delta_y })

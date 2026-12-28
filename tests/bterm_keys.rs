@@ -1,6 +1,8 @@
 //! What Terminal sends a program for a key.
 #[path = "../userspace/programs/src/bterm/keys.rs"]
 mod keys;
+#[path = "../userspace/programs/src/bterm/shortcuts.rs"]
+mod shortcuts;
 
 use libbui::{Key, KeyInput};
 
@@ -56,4 +58,17 @@ fn option_and_the_editing_keys() {
     assert_eq!(with(KeyInput::new(Key::Enter), false, false, true), b"\x1b\r");
     assert_eq!(with(KeyInput::new(Key::Backspace), false, false, true), b"\x1b\x7f");
     assert_eq!(with(KeyInput::new(Key::Backspace), false, true, false), b"\x08");
+}
+
+/// Only Shift alone keeps Page Up and Page Down from the program.
+#[test]
+fn the_page_keys_that_scroll_the_history() {
+    for (key, way, number) in [(Key::PageUp, 1, 5), (Key::PageDown, -1, 6)] {
+        let with = |shift, ctrl, alt| KeyInput::new(key).with_modifiers(shift, ctrl, alt, false);
+        assert_eq!(shortcuts::pages(&with(true, false, false)), Some(way));
+        for (held, input) in [(5, with(false, true, false)), (6, with(true, true, false)), (4, with(true, false, true)), (3, with(false, false, true))] {
+            assert!(shortcuts::pages(&input).is_none() && shortcuts::route(&input).is_none(), "{input:?}");
+            assert_eq!(keys::encode(&input, false), format!("\x1b[{number};{held}~").as_bytes());
+        }
+    }
 }

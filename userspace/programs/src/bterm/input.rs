@@ -21,7 +21,8 @@ pub fn flush(queue: &mut VecDeque<u8>, mut write: impl FnMut(&[u8]) -> Option<us
 }
 
 /// Put the terminal's `answers` at the end of `queue`, or drop them all while too much waits: a
-/// program can ask without end and never read. Keys and pastes do not come this way.
+/// program can ask without end and never read. Keys, pastes, the mouse's buttons, and the focus do
+/// not come this way: the user makes them, and a program that missed one would go wrong.
 pub fn answer(queue: &mut VecDeque<u8>, answers: &mut VecDeque<u8>) {
     if queue.len() > ENOUGH {
         answers.clear();

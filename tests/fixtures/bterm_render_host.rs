@@ -155,6 +155,13 @@ fn main(){
     assert!(allocations<512,"cold terminal frame allocates per cell: {allocations}");
     assert_eq!(unchanged,(0,0),"unchanged output must not repaint the grid");
     assert!(fb.bitmap.is_empty(),"TTF fixture used bitmap");
+    // A block cursor shows the text under it in the other colour, but not text that is hidden.
+    for (look,hidden) in [("0",false),("8",true)]{
+        let mut term=TermEmu::new(123,38);let mut fb=Surface::new();
+        term.feed(format!("\x1b[2 q\x1b[{look}mz\x1b[H").as_bytes());draw(&mut term,&mut fb,&mut font);
+        let glyph=(fb.pixels[(GRID.y*750+GRID.x) as usize]>>16) as u32;
+        assert_eq!((fb.glyphs,glyph==Color::WHITE.0),(1,hidden));
+    }
     // Without a TTF font, the bitmap one draws lines with the characters that it has.
     let mut term=TermEmu::new(20,8);let mut fb=Surface::new();
     term.feed("\u{250c}\u{2500}\u{2500}\u{2510}\r\n\u{2502}\u{25c6}\u{25c6}\u{2502}\r\n\u{256d}\u{2550}\u{256e}\u{e9}".as_bytes());

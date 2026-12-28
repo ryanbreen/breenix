@@ -3,7 +3,7 @@
 //! these match under `Primary::Command`.
 
 use libbui::shortcut::{Primary, Shortcut};
-use libbui::KeyInput;
+use libbui::{Key, KeyInput};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -32,6 +32,17 @@ pub const TABLE: [(Shortcut, Action); 10] = [
     (Shortcut::cmd(b'-'), Action::ZoomOut),
     (Shortcut::cmd(b'0'), Action::ZoomReset),
 ];
+
+/// Shift with Page Up scrolls the history one page back, and with Page Down -1. With another
+/// modifier the key is the program's.
+pub fn pages(input: &KeyInput<'_>) -> Option<isize> {
+    match input.key {
+        _ if !input.shift || input.ctrl || input.alt || input.logo => None,
+        Key::PageUp => Some(1),
+        Key::PageDown => Some(-1),
+        _ => None,
+    }
+}
 
 /// What a key press is to the terminal. A Command chord gives `Some`, holding its action if it
 /// has one, and the terminal keeps it; other keys, Control chords included, give no value

@@ -33,6 +33,8 @@ mod grid;
 mod input;
 #[path = "bterm/keys.rs"]
 mod keys;
+#[path = "bterm/mouse.rs"]
+mod mouse;
 #[path = "bterm/paint.rs"]
 mod paint;
 #[path = "bterm/paste.rs"]
@@ -66,6 +68,7 @@ use libbui::widget::tab_bar::TabEvent;
 use libbui::{InputState, Key, KeyInput};
 
 use grid::TermEmu;
+use mouse::Mouse;
 use screen::{tab_name, Fit, Screen, HEIGHT, WIDTH};
 use selection::Selection;
 #[allow(unused_imports)]
@@ -99,6 +102,7 @@ struct Tab {
     /// An answer inside a paste could make the mark that ends it.
     pending_input: VecDeque<u8>,
     bell: bell::Listener,
+    mouse: Mouse,
     /// It has the keyboard, as its program knows if it asked.
     focused: bool,
     /// Its program has rung the bell since the last poll.
@@ -136,6 +140,7 @@ impl Tab {
             master_fd,
             pending_input: VecDeque::new(),
             bell: bell::Listener::default(),
+            mouse: Mouse::default(),
             focused: false,
             rang: false,
             child_pid,
@@ -171,10 +176,25 @@ impl Tab {
         self.answer();
     }
 
-    /// Send what the terminal has to say: an answer, or what the mouse did.
+    /// Send what the terminal has to say, if not too much waits: an answer, a move of the mouse, or
+    /// a turn of its wheel.
     fn answer(&mut self) {
         input::answer(&mut self.pending_input, &mut self.emu.vt.replies);
         self.flush_input();
+    }
+
+    /// Send what the program has to know however much waits: that a button of the mouse went down
+    /// or came up, or that the terminal got or lost the keyboard.
+    fn tell(&mut self) {
+        self.pending_input.append(&mut self.emu.vt.replies);
+        self.flush_input();
+    }
+
+    /// The mouse is no longer the program's: the buttons that are down for it come up.
+    fn let_go(&mut self) {
+        if self.mouse.let_go(&mut self.emu.vt) {
+            self.tell();
+        }
     }
 
     fn paste(&mut self, data: &[u8]) {
@@ -347,9 +367,6 @@ struct Terminal {
     closing: Vec<Closing>,
     /// The pointer's last place in the window: a drag that leaves it selects to there.
     pointer: (i32, i32),
-    /// The mouse button that went down for the program: 0 is the left one, 1 the middle one, and
-    /// 2 the right one. Its moves and its release are for the program too.
-    held: Option<u8>,
     /// The window has the keyboard.
     focused: bool,
     /// Polls in a row without output.
@@ -379,7 +396,6 @@ impl Terminal {
             windows: Vec::new(),
             closing: Vec::new(),
             pointer: (0, 0),
-            held: None,
             focused: false,
             quiet: 0,
             speaker: None,
@@ -518,22 +534,19 @@ impl Terminal {
             && self.tabs[self.screen.bar.selected()].emu.vt.takes_mouse()
     }
 
-    /// Tell the program of the mouse at the pointer's cell. `event` is as in `libvt::TermEmu::mouse`,
-    /// without the modifiers.
-    fn report(&mut self, event: u8, released: bool, ui: &Ui) {
-        let (scale, cells) = (ui.scale() as i32, self.screen.cells());
-        let (x, y) = (self.pointer.0 * scale, self.pointer.1 * scale);
-        let tab = self.tab();
-        let (x, y) = Selection::cell(x, y, cells, tab.emu.vt.size());
-        tab.emu.vt.mouse(event | mouse_modifiers(ui), released, x, y);
-        tab.answer();
+    /// The pointer's cell in the grid, or the nearest one.
+    fn pointer_cell(&mut self, ui: &Ui) -> (usize, usize) {
+        let scale = ui.scale() as i32;
+        Selection::cell(self.pointer.0 * scale, self.pointer.1 * scale, self.screen.cells(), self.tab().emu.vt.size())
     }
 
     /// A button went down on the program's part of the window, or came up. Whether the window changed.
     fn program_button(&mut self, button: u8, pressed: bool, ui: &Ui) -> bool {
-        self.held = pressed.then_some(button);
-        self.report(button, !pressed, ui);
-        let emu = &mut self.tab().emu;
+        let at = self.pointer_cell(ui);
+        let tab = self.tab();
+        tab.mouse.button(&mut tab.emu.vt, button, pressed, mouse_modifiers(ui), at);
+        tab.tell();
+        let emu = &mut tab.emu;
         let selected = pressed && emu.selection.bounds().is_some();
         if selected {
             emu.selection.clear();
@@ -544,18 +557,20 @@ impl Terminal {
 
     /// The pointer moved, or the left button changed, for the program. Whether the window changed.
     fn program_pointer(&mut self, input: &InputState, ui: &Ui) -> bool {
-        const MOVE: u8 = 32;
         if input.mouse_pressed && self.programs_mouse(ui) {
-            return self.program_button(0, true, ui);
+            return self.program_button(mouse::LEFT, true, ui);
         }
-        match self.held {
-            Some(0) if input.mouse_released => return self.program_button(0, false, ui),
-            Some(button) => self.report(MOVE | button, false, ui),
-            // A move without a button. While text is being selected, it is not the program's.
-            None if !input.mouse_down && !input.mouse_released && input.mouse_x >= 0 && self.programs_mouse(ui) => {
-                self.report(MOVE | 3, false, ui);
-            }
-            None => {}
+        if input.mouse_released && self.tab().mouse.holds(mouse::LEFT) {
+            return self.program_button(mouse::LEFT, false, ui);
+        }
+        // A move with a button is the program's if the button is, and one without a button if it is
+        // there. While text is being selected, it is not.
+        let without = !input.mouse_down && !input.mouse_released && input.mouse_x >= 0 && self.programs_mouse(ui);
+        if without || self.tab().mouse.holds_any() {
+            let at = self.pointer_cell(ui);
+            let tab = self.tab();
+            tab.mouse.moved(&mut tab.emu.vt, mouse_modifiers(ui), at);
+            tab.answer();
         }
         false
     }
@@ -563,10 +578,13 @@ impl Terminal {
     /// The right or the middle button changed. The right one opens the menu, unless the program
     /// has the mouse. Whether the window changed.
     fn other_button(&mut self, button: u32, pressed: bool, at: (i32, i32), ui: &Ui) -> bool {
-        let number = match button { buttons::MIDDLE => 1, buttons::RIGHT => 2, _ => return false };
-        self.pointer = at;
+        let number = match button { buttons::MIDDLE => mouse::MIDDLE, buttons::RIGHT => mouse::RIGHT, _ => return false };
+        // A press that the desktop took away ends where the pointer last was.
+        if at != (-1, -1) {
+            self.pointer = at;
+        }
         if !pressed {
-            return self.held == Some(number) && self.program_button(number, false, ui);
+            return self.tab().mouse.holds(number) && self.program_button(number, false, ui);
         }
         if self.programs_mouse(ui) {
             let closed = self.screen.close_menu();
@@ -575,6 +593,8 @@ impl Terminal {
         if button != buttons::RIGHT || at.1 < Theme::active().strip.height {
             return false;
         }
+        // The menu takes what the mouse does next.
+        self.tab().let_go();
         let selected = self.tab().emu.selection.bounds().is_some();
         self.screen.open_menu(at, selected);
         true
@@ -582,7 +602,7 @@ impl Terminal {
 
     /// Select text as the pointer drags over the grid. Whether another part is selected.
     fn select(&mut self, input: &InputState, scale: i32) -> bool {
-        if self.held.is_some() {
+        if self.tab().mouse.holds(mouse::LEFT) {
             return false;
         }
         let (x, y) = (self.pointer.0 * scale, self.pointer.1 * scale);
@@ -641,9 +661,9 @@ impl Terminal {
         if let Some(changed) = self.menu(taken, ui) {
             return changed;
         }
-        if key.shift && matches!(key.key, Key::PageUp | Key::PageDown) && !self.tab().emu.vt.alternate_screen() {
-            let page = self.tab().emu.vt.size().1 as isize;
-            return self.scroll(if key.key == Key::PageUp { page } else { -page });
+        if let Some(pages) = shortcuts::pages(key).filter(|_| !self.tab().emu.vt.alternate_screen()) {
+            let rows = self.tab().emu.vt.size().1 as isize;
+            return self.scroll(pages * rows);
         }
         // Command is the terminal's shortcut key (shortcuts::route); Control chords go to the
         // program, and Command chords stop here.
@@ -666,14 +686,18 @@ impl Terminal {
         false
     }
 
-    /// Tell the programs which of them has the keyboard, if that changed.
+    /// Tell the programs which of them has the keyboard, if that changed. The buttons that are down
+    /// for one whose tab is no longer selected come up.
     fn settle_focus(&mut self) {
         let (selected, window) = (self.screen.bar.selected(), self.focused);
         for (index, tab) in self.tabs.iter_mut().enumerate() {
             let focused = window && index == selected;
+            if index != selected {
+                tab.let_go();
+            }
             if std::mem::replace(&mut tab.focused, focused) != focused {
                 tab.emu.vt.focus(focused);
-                tab.answer();
+                tab.tell();
             }
         }
     }

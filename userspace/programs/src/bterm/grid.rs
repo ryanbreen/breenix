@@ -77,10 +77,13 @@ impl TermEmu {
         let changed = self.paint.changes(&self.vt, &self.selection, look, geometry);
         if !changed.iter().any(|&cell| cell) { return; }
         let cursor = look.cursor(&self.vt).filter(|cursor| cursor.at.0 < cols && cursor.at.1 < rows);
-        // A cell under a cursor that is a block has its colour behind it.
+        // A cell under a cursor that is a block has its colour behind it, and hidden text stays hidden.
         let colors = |col: usize, row: usize| {
             let (fg, bg) = Paint::colors(self.vt.view_cell(col, row), self.selection.contains(col, row), look);
-            match cursor { Some(cursor) if cursor.shape == 1 && cursor.at == (col, row) => (bg, cursor.color), _ => (fg, bg) }
+            match cursor {
+                Some(cursor) if cursor.shape == 1 && cursor.at == (col, row) => (if fg == bg { cursor.color } else { bg }, cursor.color),
+                _ => (fg, bg),
+            }
         };
         let corner = |col: usize, row: usize| ((x_off + col * cell_w) as i32, (y_off + row * cell_h) as i32);
         fb.batch(|fb| {
