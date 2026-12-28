@@ -503,7 +503,7 @@ fn scsi_disk() {
     setup_disk(Some(scsi_command::Disk::new(scsi_command::Unit { target: 3, lun: 2 }, true, 512).unwrap()), 512);
     let device = dev();
     let flush = |known| device.flush(known, 0..4096);
-    let losses = || device.losses(0..4096);
+    let losses = || device.hold(0..4096);
     // Troubles come back in the order they are listed here.
     let trouble = |list: &[Trouble]| *TROUBLES.lock().unwrap() = list.iter().rev().copied().collect();
     let pattern = |seed: u8, bytes: usize| (0..bytes).map(|at| seed ^ (at / 512) as u8 ^ at as u8).collect::<Vec<u8>>();
@@ -540,7 +540,7 @@ fn scsi_disk() {
     assert_eq!(flush(losses()), Ok(()));
     // A holder of other sectors lost nothing, and its flush says that.
     let (ours, theirs) = (0..1024, 1024..4096);
-    let (known, other) = (device.losses(ours.clone()), device.losses(theirs.clone()));
+    let (known, other) = (device.hold(ours.clone()), device.hold(theirs.clone()));
     assert_eq!(device.write_sectors(200, &data), Ok(()));
     trouble(&[WAS_RESET]);
     assert_eq!(device.flush(other, theirs.clone()), Ok(()));

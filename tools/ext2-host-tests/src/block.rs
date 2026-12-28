@@ -121,9 +121,12 @@ pub trait BlockDevice: Send + Sync {
         let _ = (known, blocks);
         self.flush()
     }
-    fn losses(&self, blocks: core::ops::Range<u64>) -> u32 {
+    fn hold(&self, blocks: core::ops::Range<u64>) -> u32 {
         let _ = blocks;
         0
+    }
+    fn release(&self, blocks: core::ops::Range<u64>) {
+        let _ = blocks;
     }
     /// Mirrors kernel/src/block/mod.rs: the default writes synchronously.
     fn start_write(&self, start_block: u64, buf: &[u8]) -> Result<Option<WriteTicket>, BlockError> {

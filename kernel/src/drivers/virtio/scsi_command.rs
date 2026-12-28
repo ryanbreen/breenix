@@ -313,8 +313,8 @@ pub struct Disk {
     block_bytes: usize,
     /// Completed writes may be gone since the last flush.
     lost: AtomicBool,
-    /// Taken with the queue locked, so nothing waits for it and no interrupt
-    /// comes between.
+    /// Taken with the queue locked for a command, and alone by a holder that
+    /// comes or goes. No other lock is taken under it.
     writes: IrqSpinLock<Writes>,
 }
 
@@ -324,22 +324,22 @@ struct Part {
     first: u64,
     /// A write to it was completed since the last flush.
     unflushed: bool,
-    /// The disk's losses when it last lost a write, and when a holder was last
-    /// told of that.
+    /// The disk's losses when it last lost a write, and whether no holder was
+    /// told of that yet.
     lost: u32,
-    told: u32,
+    untold: bool,
+    /// The holders whose sectors begin or end where it begins.
+    holders: u32,
 }
 
-/// The first and the last sector of 255 partitions, as many as have a device
-/// number, and of the disk. A disk whose table is changed can come past it. A
-/// part then stands for more than one holder's, which can hear of a neighbor's
-/// loss.
-const MAX_PARTS: usize = 2 * 255 + 2;
+/// The parts that a disk has room for at first: those of eight partitions.
+const FIRST_PARTS: usize = 16;
 
 /// The writes that a flush has not put on the medium, by the parts of the disk
 /// that its holders have.
 struct Writes {
-    /// In order, the first one from sector 0 on. There is room for `MAX_PARTS`.
+    /// In order, the first one from sector 0 on. They get more room in `hold`
+    /// alone, so nothing is allocated with the lock held.
     parts: Vec<Part>,
     /// The writes given to the disk and not returned.
     out: [Option<(u64, u64)>; MAX_CHAINS],
@@ -350,8 +350,8 @@ struct Writes {
 impl Writes {
     fn new() -> Option<Self> {
         let mut parts = Vec::new();
-        parts.try_reserve_exact(MAX_PARTS).ok()?;
-        parts.push(Part { first: 0, unflushed: false, lost: 0, told: 0 });
+        parts.try_reserve_exact(FIRST_PARTS).ok()?;
+        parts.push(Part { first: 0, unflushed: false, lost: 0, untold: false, holders: 0 });
         Some(Self { parts, out: [None; MAX_CHAINS], losses: 0 })
     }
 
@@ -360,14 +360,34 @@ impl Writes {
         self.parts.partition_point(|part| part.first <= sector) - 1
     }
 
-    /// Let a part begin at `sector`. Both halves of the one that is cut there
-    /// may have what it had.
+    /// Let a part begin at `sector`, for one more holder. Both halves of the one
+    /// that is cut there may have what it had. Without room, the part stays
+    /// whole, and its holders can hear of each other's losses.
     fn cut(&mut self, sector: u64) {
-        let at = self.at(sector);
+        let mut at = self.at(sector);
         let part = self.parts[at];
-        if self.parts.len() < MAX_PARTS && part.first != sector {
-            self.parts.insert(at + 1, Part { first: sector, ..part });
+        if part.first != sector {
+            if self.parts.len() == self.parts.capacity() {
+                return;
+            }
+            at += 1;
+            self.parts.insert(at, Part { first: sector, holders: 0, ..part });
         }
+        self.parts[at].holders += 1;
+    }
+
+    /// Join the parts that are apart for no holder now. Each holder has both of
+    /// two such parts or none, so the later loss stands for both. Those of which
+    /// one alone has a write to lose, or a loss to tell, stay apart until a flush
+    /// or the next holder, who may have only the other.
+    fn join(&mut self) {
+        self.parts.dedup_by(|part, before| {
+            let same = part.holders == 0 && (part.unflushed, part.untold) == (before.unflushed, before.untold);
+            if same {
+                before.lost = before.lost.max(part.lost);
+            }
+            same
+        });
     }
 
     /// Run `each` for the parts that have some of `sectors`.
@@ -393,6 +413,7 @@ impl Writes {
         self.losses += 1;
         for part in parts.iter_mut().filter(|part| all || part.unflushed) {
             part.lost = self.losses;
+            part.untold = true;
         }
         true
     }
@@ -407,32 +428,68 @@ impl Disk {
 
     /// The losses that a new holder of `sectors` begins with. One that nobody
     /// was told of is not among them: the writes may be of a holder that is
-    /// gone. These sectors are a part of the disk from now on. With the queue
-    /// locked, as the four below.
-    pub fn told(&self, sectors: Range<u64>) -> u32 {
+    /// gone. These sectors are a part of the disk until `release`. This can
+    /// allocate, so not with the queue locked.
+    pub fn hold(&self, sectors: Range<u64>) -> u32 {
+        // Declared first, so what it holds in the end is freed without the lock.
+        let mut room: Vec<Part> = Vec::new();
         let mut writes = self.writes.lock();
+        writes.join();
+        while writes.parts.capacity() - writes.parts.len() < 2 {
+            let parts = writes.parts.capacity() * 2;
+            drop(writes);
+            let reserved = room.try_reserve_exact(parts).is_ok();
+            writes = self.writes.lock();
+            if !reserved {
+                break;
+            }
+            // Another holder can have made more room in between.
+            if room.capacity() > writes.parts.capacity() {
+                room.append(&mut writes.parts);
+                core::mem::swap(&mut room, &mut writes.parts);
+            }
+        }
         writes.cut(sectors.start);
         writes.cut(sectors.end);
         let mut known = writes.losses;
         writes.within(&sectors, |part| {
-            if part.lost > part.told {
+            if part.untold {
                 known = known.min(part.lost - 1);
             }
         });
         known
     }
 
+    /// A holder of `sectors` is gone. This frees no memory: a descriptor may
+    /// close with other locks held.
+    pub fn release(&self, sectors: Range<u64>) {
+        let mut writes = self.writes.lock();
+        for sector in [sectors.start, sectors.end] {
+            let at = writes.at(sector);
+            let part = &mut writes.parts[at];
+            if part.first == sector {
+                part.holders = part.holders.saturating_sub(1);
+            }
+        }
+    }
+
     /// Whether completed writes to `sectors` may be gone since the losses were
-    /// `known`.
+    /// `known`. With the queue locked, as the two below.
     pub fn lost_since(&self, known: u32, sectors: Range<u64>) -> bool {
         let mut lost = false;
         self.writes.lock().within(&sectors, |part| {
             if part.lost > known {
-                part.told = part.lost;
+                part.untold = false;
                 lost = true;
             }
         });
         lost
+    }
+
+    #[cfg(test)]
+    #[allow(dead_code)] // The driver's own host test does not ask.
+    pub fn parts(&self) -> usize {
+        self.writes.lock().parts.len()
     }
 
     /// Whether a loss has come since the last flush.

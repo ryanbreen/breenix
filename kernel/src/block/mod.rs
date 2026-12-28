@@ -661,19 +661,25 @@ pub trait BlockDevice: Send + Sync {
 
     /// `flush` for the holder of `blocks` of a device that others share, such as
     /// one partition of a disk. It fails if completed writes to them may be gone
-    /// since `known`, which is what `losses` was when the holder opened them. So
-    /// each holder is told of its losses, whichever flushes first, until it
-    /// opens the blocks again, and of no other's.
+    /// since `known`, which is what `hold` gave the holder. So each holder is told
+    /// of its losses, whichever flushes first, until it opens the blocks again,
+    /// and of no other's.
     fn flush_since(&self, known: u32, blocks: Range<u64>) -> Result<(), BlockError> {
         let _ = (known, blocks);
         self.flush()
     }
 
-    /// The losses of completed writes that a new holder of `blocks` does not
-    /// have to be told of. A device that loses none has the default.
-    fn losses(&self, blocks: Range<u64>) -> u32 {
+    /// Begin to hold `blocks`: the losses of completed writes that the holder does
+    /// not have to be told of. A device that loses none has the default.
+    fn hold(&self, blocks: Range<u64>) -> u32 {
         let _ = blocks;
         0
+    }
+
+    /// The end of one `hold` of the same `blocks`. It frees no memory and takes
+    /// only the device's own lock, as a descriptor may close with others held.
+    fn release(&self, blocks: Range<u64>) {
+        let _ = blocks;
     }
 }
 

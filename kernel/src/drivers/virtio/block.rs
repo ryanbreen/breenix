@@ -1163,8 +1163,8 @@ impl VirtioBlockDevice {
     /// ABI. The flush holds the whole device, so it waits for the writes in
     /// flight and later requests wait for it.
     ///
-    /// It is for one holder of the disk, which opened `sectors` of it when their
-    /// `losses` were `known`, and fails if completed writes to them may be gone
+    /// It is for one holder of the disk, to which `hold` gave `known` for
+    /// `sectors` of it, and fails if completed writes to them may be gone
     /// since, whoever's flush was the first to come after that.
     pub fn flush(&self, known: u32, sectors: Range<u64>) -> Result<(), &'static str> {
         let flushed = self.flush_cache();
@@ -1175,8 +1175,15 @@ impl VirtioBlockDevice {
     }
 
     /// The losses of completed writes that a new holder of `sectors` begins with.
-    pub fn losses(&self, sectors: Range<u64>) -> u32 {
-        self.scsi.as_ref().map_or(0, |disk| self.channel.with_engine(|_| disk.told(sectors)))
+    /// It has them until `release`.
+    pub fn hold(&self, sectors: Range<u64>) -> u32 {
+        self.scsi.as_ref().map_or(0, |disk| disk.hold(sectors))
+    }
+
+    pub fn release(&self, sectors: Range<u64>) {
+        if let Some(disk) = &self.scsi {
+            disk.release(sectors);
+        }
     }
 
     fn flush_cache(&self) -> Result<(), &'static str> {

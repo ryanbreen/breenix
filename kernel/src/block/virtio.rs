@@ -61,7 +61,7 @@ impl VirtioBlockWrapper {
             stats: None,
             known_losses: 0,
         };
-        wrapper.known_losses = wrapper.losses(0..wrapper.num_blocks());
+        wrapper.known_losses = wrapper.hold(0..wrapper.num_blocks());
         wrapper.stats = stats::of(wrapper.identity(), 0);
         Some(wrapper)
     }
@@ -169,8 +169,19 @@ impl BlockDevice for VirtioBlockWrapper {
         Ok(())
     }
 
-    fn losses(&self, blocks: Range<u64>) -> u32 {
-        self.device.losses(self.sectors(blocks))
+    fn hold(&self, blocks: Range<u64>) -> u32 {
+        self.device.hold(self.sectors(blocks))
+    }
+
+    fn release(&self, blocks: Range<u64>) {
+        self.device.release(self.sectors(blocks));
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+impl Drop for VirtioBlockWrapper {
+    fn drop(&mut self) {
+        self.release(0..self.num_blocks());
     }
 }
 
