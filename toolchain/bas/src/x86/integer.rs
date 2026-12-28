@@ -208,7 +208,8 @@ impl Encoder<'_, '_, '_> {
         }
 
         let src = self.operand()?;
-        let load = src.is_memory() && !test;
+        // TEST has one form, and its operands can be written either way.
+        let load = src.is_memory() && (!test || !dest.is_memory());
         let (reg, rm) = if load {
             (dest.reg, src)
         } else {

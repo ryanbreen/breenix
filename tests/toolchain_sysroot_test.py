@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
@@ -105,6 +106,34 @@ class toolchain_sysroot_test(unittest.TestCase):
                 self.assertIn("-MD", record["flags"]["clang"][0])
                 self.assertIn("--trace", record["flags"]["lld"])
                 self.assertTrue(any(flag.startswith("-Map=") for flag in record["flags"]["lld"]))
+
+    def test_tls_segment_holds_the_template_alone(self):
+        # The weak reference needs a slot in the global offset table, and the
+        # template has an initialized and a zero-filled part.
+        self.source.write_text(
+            "extern int absent(void) __attribute__((weak));\n"
+            "_Thread_local volatile int set = 17;\n"
+            "_Alignas(64) _Thread_local volatile int zero[4];\n"
+            "int (*volatile address)(void);\n"
+            "void _start(void) { address = absent; zero[3] = set; }\n"
+        )
+        for arch in TARGETS:
+            with self.subTest(arch=arch):
+                result = self.build(arch)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                elf = self.output.read_bytes()
+                offset, = struct.unpack_from("<Q", elf, 32)
+                count, = struct.unpack_from("<H", elf, 56)
+                headers = [struct.unpack_from("<IIQQQQQQ", elf, offset + 56 * index)
+                           for index in range(count)]
+                # ELF gABI 7.5 and 7.7: 4 bytes in the file, then the
+                # 16 zero bytes at the next multiple of 64.
+                tls = [header for header in headers if header[0] == 7]
+                self.assertEqual([header[5:] for header in tls], [(4, 80, 64)])
+                # .bss, which is last, takes no room in the file.
+                data = [header for header in headers if header[:2] == (1, 6)]
+                self.assertEqual(len(data), 1)
+                self.assertGreater(data[0][6], data[0][5])
 
     def test_external_archive_is_refused(self):
         self.source.write_text("void _start(void) {}\n")

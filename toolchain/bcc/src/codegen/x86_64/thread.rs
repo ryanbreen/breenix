@@ -18,10 +18,11 @@ impl ThreadPlace {
 
     fn displacement(&self, byte: usize) -> String {
         let offset = self.offset + byte;
+        let symbol = operand_symbol(&self.symbol);
         if offset == 0 {
-            format!("{}@tpoff", self.symbol)
+            format!("{symbol}@tpoff")
         } else {
-            format!("{}@tpoff + {offset}", self.symbol)
+            format!("{symbol}@tpoff + {offset}")
         }
     }
 }

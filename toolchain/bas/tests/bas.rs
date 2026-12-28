@@ -132,3 +132,60 @@ fn standalone_hash_comment_preserves_instruction_bytes() {
         assert_eq!(commented, plain);
     }
 }
+
+/// The symbols of an ELF64 object, by name: their type and binding, and the
+/// names that its relocations use.
+fn symbols_and_relocations(object: &[u8]) -> (Vec<(String, u8)>, Vec<String>) {
+    let number = |at: usize, size: usize| {
+        object[at..at + size]
+            .iter()
+            .rev()
+            .fold(0, |value, &byte| value << 8 | usize::from(byte))
+    };
+    let sections: Vec<_> = (0..number(60, 2))
+        .map(|index| number(40, 8) + index * 64)
+        .map(|at| (number(at + 4, 4), number(at + 24, 8), number(at + 32, 8), number(at + 40, 4)))
+        .collect();
+    let &(_, start, size, strings) = sections.iter().find(|section| section.0 == 2).unwrap();
+    let strings = sections[strings].1;
+    let symbols: Vec<_> = (start..start + size)
+        .step_by(24)
+        .map(|at| {
+            let name = strings + number(at, 4);
+            let end = name + object[name..].iter().position(|&byte| byte == 0).unwrap();
+            (String::from_utf8(object[name..end].to_vec()).unwrap(), object[at + 4])
+        })
+        .collect();
+    let relocations = sections
+        .iter()
+        .filter(|section| section.0 == 4)
+        .flat_map(|section| (section.1..section.1 + section.2).step_by(24))
+        .map(|at| symbols[number(at + 12, 4)].0.clone())
+        .collect();
+    (symbols, relocations)
+}
+
+#[test]
+fn a_quoted_name_is_a_symbol_and_never_a_register() {
+    // CALL rel32 (E8) of a symbol, and CALL r/m64 (FF /2) of the register.
+    let object = bas::assemble(
+        b"extern \"rsi\"\nextern \"ch\"\nextern \"far\"\nsection .text\ncall rsi\ncall \"rsi\"\nmov eax, [rip + \"ch\"]\nlea rax, [rip + \"far\"]\n",
+    )
+    .unwrap();
+    let code = b"\xff\xd6\xe8\0\0\0\0\x8b\x05\0\0\0\0\x48\x8d\x05\0\0\0\0";
+    assert!(object.windows(code.len()).any(|bytes| bytes == code));
+    let (_, relocations) = symbols_and_relocations(&object);
+    assert_eq!(relocations, ["rsi", "ch", "far"]);
+}
+
+#[test]
+fn an_object_in_a_thread_local_section_is_a_tls_symbol() {
+    const STT_TLS: u8 = 6;
+    for source in [
+        ".section .tdata\n.type value, @object\nvalue: .long 1\n",
+        ".section .tdata\nvalue: .long 1\n.type value, @object\n",
+    ] {
+        let (symbols, _) = symbols_and_relocations(&bas::assemble(source.as_bytes()).unwrap());
+        assert!(symbols.contains(&("value".into(), STT_TLS)), "{source}");
+    }
+}

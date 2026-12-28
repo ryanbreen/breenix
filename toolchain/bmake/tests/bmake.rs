@@ -39,7 +39,7 @@ impl Project {
     }
 
     fn build(&self) -> Output {
-        self.command().arg("project.mk").output().unwrap()
+        self.command().args(["-f", "project.mk"]).output().unwrap()
     }
 
     fn command(&self) -> Command {
@@ -154,6 +154,38 @@ fn cycle_exits_2() {
     project.expect_error("project.mk:2:", "first -> second -> first");
 }
 
+// As GNU make 4.4.1 does, measured from the outside. #3120.
+#[test]
+fn goals_come_from_the_operands_and_the_first_ordinary_target() {
+    for (makefile, arguments, expected) in [
+        // A cycle, or a name that starts with a period, is not in the way of the goal.
+        (".DELETE_ON_ERROR:\n.hidden all:\n\t@echo $@\nx: y\ny: x\n", &[][..], "all\n"),
+        ("./all:\n\t@echo $@\nb:\n\t@echo b\n", &[], "./all\n"),
+        // Options can follow a goal, up to "--".
+        ("all b:\n\techo $@\n", &["all", "-s", "V=1", "-n", "b"], "echo all\necho b\n"),
+    ] {
+        let project = Project::new(makefile);
+        expect_stdout(
+            project.command().args(["-f", "project.mk"]).args(arguments).output().unwrap(),
+            expected,
+        );
+    }
+    // An operand is a goal, also where there is no makefile.
+    let project = Project::new("all:\n\t@echo parsed\n");
+    expect_stdout(project.command().arg("project.mk").output().unwrap(), "");
+    for (arguments, reason) in [
+        (&["missing"][..], "no rule to make"),
+        (&[], "no makefile found"),
+        (&["-f", "project.mk", "--", "-s"], "no rule to make"),
+        (&["-f", "/dev/null"], "no target to make"),
+    ] {
+        let output = project.command().args(arguments).output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{arguments:?}: {output:?}");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains(reason), "{arguments:?}: {stderr}");
+    }
+}
+
 fn expect_stdout(output: Output, expected: &str) {
     assert!(output.status.success(), "{output:?}");
     assert_eq!(String::from_utf8(output.stdout).unwrap(), expected);
@@ -239,7 +271,7 @@ fn assignment_operators_posix_2024() {
     expect_stdout(
         append
             .command()
-            .arg("project.mk")
+            .args(["-f", "project.mk"])
             .env_remove("BMAKE_TEST_NEW_APPEND")
             .output()
             .unwrap(),
@@ -248,7 +280,7 @@ fn assignment_operators_posix_2024() {
     expect_stdout(
         conditional
             .command()
-            .arg("project.mk")
+            .args(["-f", "project.mk"])
             .env_remove("BMAKE_TEST_NEW_CONDITIONAL")
             .output()
             .unwrap(),

@@ -114,11 +114,14 @@ fn relocation_name(kind: u32) -> &'static str {
 }
 
 fn relocation_error(object: &Object, target: &Section, rela: Rela, reason: &str) -> String {
-    let symbol = &object.symbols[rela.symbol as usize].name;
-    let name = if symbol.is_empty() {
-        "<unnamed>".into()
+    let symbol = &object.symbols[rela.symbol as usize];
+    let name = if !symbol.name.is_empty() {
+        display(&symbol.name)
+    } else if let Some(section) = object.sections.get(usize::from(symbol.section)) {
+        // A section symbol has no name of its own.
+        format!("section {}", display(&section.name)).into()
     } else {
-        display(symbol)
+        "<unnamed>".into()
     };
     let (prefix, kind) = match object.machine {
         Machine::Amd64 => ("", relocation_name(rela.kind)),

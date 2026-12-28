@@ -17,7 +17,7 @@ impl Slot {
         match self {
             Self::Frame(base) => format!("[rbp - {}]", base - offset),
             Self::Aligned(base) => format!("[r15 - {}]", base - offset),
-            Self::Static(name) => format!("[rip + {name}]"),
+            Self::Static(name) => format!("[rip + {}]", operand_symbol(name)),
             Self::Virtual(_) => unreachable!("virtual locals use scalar accesses"),
             Self::Thread(_) | Self::ThreadExtern => {
                 unreachable!("thread objects use a TP-relative slot")
@@ -439,7 +439,7 @@ impl<'src> Emitter<'_, 'src> {
         let memory = match &expr.kind {
             ExpressionKind::Identifier(name) => {
                 self.use_symbol(name, expr.position())?;
-                format!("[rip + {name}]")
+                format!("[rip + {}]", operand_symbol(name))
             }
             ExpressionKind::Local(id) => self.locals[*id].memory(0),
             ExpressionKind::CompoundLiteral { local, initializer } => {

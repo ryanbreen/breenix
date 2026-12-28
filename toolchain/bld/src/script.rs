@@ -177,6 +177,12 @@ type Parsed<T> = std::result::Result<T, ()>;
 
 const PUNCTUATION: &[u8] = b"{}():;=+";
 
+/// `ALIGN(MAX(ALIGNOF(.tdata), ALIGNOF(.tbss)))`, GNU ld §3.10.9.
+const TLS_ALIGN: [&[u8]; 15] = [
+    b"ALIGN", b"(", b"MAX", b"(", b"ALIGNOF", b"(", b".tdata", b")", b",", b"ALIGNOF", b"(",
+    b".tbss", b")", b")", b")",
+];
+
 impl<'a> Parser<'a> {
     fn advance(&mut self) -> Parsed<()> {
         loop {
@@ -386,7 +392,13 @@ impl<'a> Parser<'a> {
     fn rule(&mut self, names: [Option<&[u8]>; 6], advance: u64) -> Parsed<Rule> {
         let name = self.word()?.to_vec();
         self.take(b":")?;
-        let align = if self.token == b"ALIGN" {
+        let align = if self.token == b"ALIGN" && name == b".tdata" {
+            // Layout::place_tls gives the TLS template this alignment always.
+            for word in TLS_ALIGN {
+                self.take(word)?;
+            }
+            0
+        } else if self.token == b"ALIGN" {
             self.alignment()?
         } else {
             0
