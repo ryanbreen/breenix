@@ -10,8 +10,8 @@ ROOT = Path(__file__).resolve().parents[1]
 DRIVER = [
     "fn input_flow(", "pub(super) fn transmission_stopped(", "pub fn set_output_stopped(", "fn publish_serial_flow(",
     "fn wake_writers(", "pub(super) fn end_output(", "fn echo_char(", "fn to_echo_sinks(", "fn drain_echo(",
-    "pub(crate) fn wait_for_output(", "pub(super) fn write_opened(", "pub(super) fn write_redirected(",
-    "pub fn write_bytes(",
+    "pub(crate) fn wait_for_output(", "pub(crate) fn write_opened(", "pub(super) fn write_redirected(",
+    "fn write_bytes(",
 ]
 
 
@@ -29,7 +29,10 @@ def build():
         "route": route,
         "target": item(ioctl, "enum Target {").replace("enum", "#[derive(Clone)]\nenum", 1) + item(ioctl, "impl Target {"),
         "redirect": item(ioctl, "pub(crate) fn redirect(") + item(ioctl, "pub(crate) fn redirected_write("),
-        "write": item(ioctl, "pub(crate) fn write(") + item(ioctl, "pub(crate) fn output_ready("),
+        "write": "\n".join(item(ioctl, signature) for signature in [
+            "pub(crate) fn write(", "fn route_of(", "pub(crate) fn output_ready(", "pub(crate) fn redirected_writers(",
+        ]),
+        "pair_ready": item((kernel / "tty/pty/pair.rs").read_text(), "pub fn output_ready("),
         "disallocate": item(ioctl, "VT_DISALLOCATE => {"),
         "terminal": item((kernel / "fs/devfs/mod.rs").read_text(), "pub fn terminal(&self)"),
         "input_queue": item((kernel / "ipc/stdin.rs").read_text(), "pub(crate) fn input_queue("),
@@ -45,4 +48,5 @@ if __name__ == "__main__":
         src.write_text(build())
         exe = src.with_suffix("")
         subprocess.run(["rustc", "--edition=2021", "--test", src, "-o", exe], check=True)
-        subprocess.run([exe, "output::"], check=True)
+        # One at a time: a revocation is the whole kernel's.
+        subprocess.run([exe, "output::", "--test-threads=1"], check=True)
