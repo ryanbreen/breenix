@@ -54,7 +54,8 @@ pub(crate) unsafe extern "C" fn capture_context(_context: *mut RegisterContext) 
 }
 
 /// Install the context and transfer control without creating a return slot.
-/// R11 is volatile and holds the branch target.
+/// R10 and R11 are volatile and hold the stack pointer and the branch target.
+/// RSP moves last: the context is below it, where a signal frame can overwrite it.
 ///
 /// # Safety
 /// The saved SP and nonvolatile registers must belong to a live frame, and
@@ -70,14 +71,14 @@ pub(crate) unsafe extern "C" fn restore_context(_context: &RegisterContext) -> !
         "mov rbp, [rdi + 48]",
         "mov r8, [rdi + 64]",
         "mov r9, [rdi + 72]",
-        "mov r10, [rdi + 80]",
         "mov r12, [rdi + 96]",
         "mov r13, [rdi + 104]",
         "mov r14, [rdi + 112]",
         "mov r15, [rdi + 120]",
         "mov r11, [rdi + 128]",
-        "mov rsp, [rdi + 56]",
+        "mov r10, [rdi + 56]",
         "mov rdi, [rdi + 40]",
+        "mov rsp, r10",
         "jmp r11",
     );
 }

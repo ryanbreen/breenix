@@ -140,3 +140,27 @@ fn restore_context_resumes_at_landing_pad() {
     // C ABI's nonvolatile registers before modifying them.
     assert_eq!(unsafe { landing_pad_probe(&mut context) }, 42);
 }
+
+// A signal handler that runs between two instructions writes its frame below SP.
+// The context is below the SP that is restored, so nothing may be read from it
+// once SP has moved: the branch comes next.
+#[test]
+fn restore_context_reads_nothing_after_moving_the_stack_pointer() {
+    #[cfg(target_arch = "x86_64")]
+    {
+        // MOV RSP, R10 and JMP R11 (AMD64 Architecture Programmer's Manual, Volume 3).
+        const LAST: [u8; 6] = [0x4c, 0x89, 0xd4, 0x41, 0xff, 0xe3];
+        // SAFETY: The function is longer than the 80 bytes read, which are mapped code.
+        let code = unsafe { core::slice::from_raw_parts(restore_context as *const u8, 80) };
+        assert!(code.windows(LAST.len()).any(|bytes| bytes == LAST));
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        // MOV SP, Xn is ADD SP, Xn, #0, and BR is 1101011000011111000000nnnnn00000
+        // (Arm Architecture Reference Manual, C6.2).
+        // SAFETY: The function has 26 or more instructions, all in mapped code.
+        let code = unsafe { core::slice::from_raw_parts(restore_context as *const u32, 26) };
+        let moved = code.iter().position(|word| word & !(31 << 5) == 0x9100_001f).unwrap();
+        assert_eq!(code[moved + 1] & !(31 << 5), 0xd61f_0000);
+    }
+}

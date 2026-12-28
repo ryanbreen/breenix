@@ -8,10 +8,14 @@ use std::path::{Path, PathBuf};
 pub const LIMIT: u64 = 262_144;
 pub const ARCHIVES: usize = 4;
 pub const LINE_LIMIT: usize = 4096;
+/// The most that a log keeps for a filesystem that is frozen (fsfreeze(8)).
+const HELD_LIMIT: usize = 65_536;
 
 pub struct Log {
     path: PathBuf,
     header: Vec<u8>,
+    /// Lines that a frozen filesystem refused, for the next write.
+    held: Vec<u8>,
     lost: u64,
     initialized: bool,
 }
@@ -25,11 +29,13 @@ impl Log {
     pub fn deferred(directory: &Path, name: &str, boot: &str) -> Self {
         Self { path: directory.join(format!("{}.log", name)),
             header: format!("BREENIX-LOG 1 boot={} source={} limit={} archives={}\n", boot, name, LIMIT, ARCHIVES).into_bytes(),
-            lost: 0, initialized: false }
+            held: Vec::new(), lost: 0, initialized: false }
     }
     pub fn retry(&mut self) {
-        if !self.initialized || self.lost > 0 { let _ = self.append(b""); }
+        if !self.initialized || self.lost > 0 || self.is_held() { let _ = self.append(b""); }
     }
+    /// Whether lines wait for a thaw. A reader that leaves the rest in its pipe loses none.
+    pub fn is_held(&self) -> bool { !self.held.is_empty() }
     fn append(&mut self, data: &[u8]) -> io::Result<()> {
         if !self.initialized {
             fs::create_dir_all(self.path.parent().unwrap())?;
@@ -50,18 +56,28 @@ impl Log {
             Err(e) => return Err(e),
         };
         let gap = if self.lost > 0 { format!("\n[log] lost lines={} reason=write-error\n", self.lost) } else { String::new() };
-        if size.max(self.header.len() as u64) + data.len() as u64 + gap.len() as u64 > LIMIT { rotate(&self.path)?; }
+        let more = (self.held.len() + gap.len() + data.len()) as u64;
+        if size.max(self.header.len() as u64) + more > LIMIT { rotate(&self.path)?; }
         let mut file = OpenOptions::new().create(true).append(true).mode(0o640).open(&self.path)?;
         protect(&file)?;
         if file.metadata()?.len() == 0 { file.write_all(&self.header)?; }
-        file.write_all(gap.as_bytes())?;
-        file.write_all(data)?;
+        // One write, so that a freeze in between refuses all of it or nothing.
+        file.write_all(&[&self.held, gap.as_bytes(), data].concat())?;
+        self.held.clear();
         file.sync_all()?;
         self.lost = 0;
         Ok(())
     }
     pub fn record(&mut self, data: &[u8]) {
-        if self.append(data).is_err() { self.lost = self.lost.saturating_add(data.iter().filter(|&&b| b == b'\n').count().max(1) as u64); }
+        if let Err(error) = self.append(data) { self.refused(data, &error); }
+    }
+    /// Only init gets `WouldBlock` for a file, from a frozen filesystem (kernel/src/fs/vfs/freeze.rs).
+    fn refused(&mut self, data: &[u8], error: &io::Error) {
+        if error.kind() == io::ErrorKind::WouldBlock && self.lost == 0 && self.held.len() + data.len() <= HELD_LIMIT {
+            self.held.extend_from_slice(data);
+        } else {
+            self.lost = self.lost.saturating_add(data.iter().filter(|&&b| b == b'\n').count().max(1) as u64);
+        }
     }
 }
 

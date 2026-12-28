@@ -8,6 +8,8 @@ extern crate std;
 
 mod elf;
 mod object;
+#[cfg(any(feature = "interpreter", test))]
+mod order;
 #[cfg(feature = "interpreter")]
 pub mod runtime;
 mod scope;

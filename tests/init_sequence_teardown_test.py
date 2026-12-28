@@ -29,6 +29,9 @@ class SequenceTeardown(unittest.TestCase):
                              if line.startswith('const DESKTOP: &str = '))
         harness = (ROOT / 'tests/fixtures/init_sequence_teardown.rs').read_text()
         harness = harness.replace('// METHODS', methods).replace('// FUNCTIONS', functions)
+        harness = harness.replace('// SURVIVED', item(source, '    fn survived_kill('))
+        harness = harness.replace('// CONSTANT', next(
+            line for line in source.splitlines() if line.startswith('const KILL_WAIT_MS: ')))
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
             (path / 'teardown.rs').write_text(harness)
