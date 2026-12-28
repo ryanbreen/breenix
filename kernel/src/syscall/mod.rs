@@ -71,7 +71,7 @@ pub mod namespace_rules;
 pub(crate) mod at_path;
 pub(crate) mod held_open;
 mod open_directory;
-mod multiplex;
+pub(crate) mod multiplex;
 pub mod pidfd;
 pub mod pidfd_rules;
 pub mod pipe;

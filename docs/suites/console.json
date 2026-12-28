@@ -165,7 +165,7 @@
         },
         {
           "id": "stopped-output",
-          "title": "poll does not report stopped output as writable, a signal ends a write that it holds back, and vhangup and VT_DISALLOCATE resume it"
+          "title": "poll does not report stopped output as writable, a write that it holds back lets other terminals write and ends at a signal, and vhangup and VT_DISALLOCATE resume it"
         },
         {
           "id": "winsize-per-vt",

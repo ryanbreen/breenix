@@ -62,8 +62,10 @@ pub fn poll_fd(fd_entry: &FileDescriptor, events: i16) -> i16 {
                     }
                 }
                 1 | 2 => {
-                    // stdout/stderr - always writable
-                    if (events & events::POLLOUT) != 0 {
+                    // stdout/stderr: tty1, which TIOCCONS does not redirect here.
+                    if (events & events::POLLOUT) != 0
+                        && crate::tty::vt_ioctl::output_ready(crate::fs::devfs::DeviceType::Vt(1))
+                    {
                         revents |= events::POLLOUT;
                     }
                 }
@@ -270,12 +272,8 @@ pub fn poll_fd(fd_entry: &FileDescriptor, events: i16) -> i16 {
                         revents |= events::POLLIN;
                     }
                 }
-                // Writable while output runs and the ring has room.
-                if (events & events::POLLOUT) != 0 && !pair.output_stopped() {
-                    let buffer = pair.slave_to_master.lock();
-                    if buffer.space() > 0 {
-                        revents |= events::POLLOUT;
-                    }
+                if (events & events::POLLOUT) != 0 && pair.output_ready() {
+                    revents |= events::POLLOUT;
                 }
             }
         }

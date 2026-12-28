@@ -406,7 +406,9 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
     // before doing slow I/O operations. This prevents blocking signal delivery
     // to other processes while we're doing serial writes.
     enum WriteOperation {
-        StdIo,
+        StdIo {
+            is_nonblocking: bool,
+        },
         Sysctl(crate::fs::procfs::sysctl::Sys, alloc::sync::Arc<crate::ipc::fd::OpenFileDescription>),
         /// /proc/<pid>/oom_score_adj.
         OomScoreAdj(u64),
@@ -475,7 +477,9 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
                         is_nonblocking: fd_entry.status_flags() & crate::ipc::fd::status_flags::O_NONBLOCK != 0,
                     }
                 }
-                FdKind::StdIo(n) if *n == 1 || *n == 2 => WriteOperation::StdIo,
+                FdKind::StdIo(n) if *n == 1 || *n == 2 => WriteOperation::StdIo {
+                    is_nonblocking: fd_entry.status_flags() & crate::ipc::fd::status_flags::O_NONBLOCK != 0,
+                },
                 FdKind::StdIo(_) => WriteOperation::Ebadf, // stdin - can't write
                 FdKind::PipeWrite(pipe_buffer) => WriteOperation::Pipe {
                     pipe_buffer: pipe_buffer.clone(),
@@ -552,7 +556,7 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
     let write_op = 'classify: {
         let thread_id = match crate::task::scheduler::current_thread_id() {
             Some(id) => id,
-            None => break 'classify WriteOperation::StdIo,
+            None => break 'classify WriteOperation::StdIo { is_nonblocking: true },
         };
         // x86_64: the descriptor from the thread's own reference to its table,
         // without PROCESS_MANAGER (#1650), unless the write needs the row.
@@ -573,13 +577,13 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
                     Some(manager) => match manager.find_process_by_thread(thread_id) {
                         Some((_pid, p)) => p,
                         None => {
-                            // Fall back to stdio behavior for kernel threads
-                            break 'classify WriteOperation::StdIo;
+                            // Fall back to stdio behavior for kernel threads,
+                            // which do not wait for a stopped terminal.
+                            break 'classify WriteOperation::StdIo { is_nonblocking: true };
                         }
                     },
                     None => {
-                        // Fall back to stdio behavior for kernel threads
-                        break 'classify WriteOperation::StdIo;
+                        break 'classify WriteOperation::StdIo { is_nonblocking: true };
                     }
                 };
 
@@ -652,14 +656,15 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
             Ok(n) => SyscallResult::Ok(n),
             Err(e) => SyscallResult::Err(e),
         },
-        WriteOperation::StdIo => {
+        WriteOperation::StdIo { is_nonblocking } => {
             if let Some(tty) = crate::tty::console() {
                 use crate::tty::{ctty::TtyRef, jobctl::{check, JobOp}};
                 if let Err(e) = check(&TtyRef::Vt(tty), JobOp::Write) {
                     return SyscallResult::Err(e as u64);
                 }
             }
-            write_to_stdio(fd, &buffer)
+            // vhangup does not take tty1 from the initial streams.
+            write_to_stdio(&buffer, is_nonblocking, u64::MAX)
         }
         WriteOperation::Ebadf => SyscallResult::Err(9), // EBADF
         WriteOperation::Unsupported => SyscallResult::Err(super::errno::EOPNOTSUPP as u64),
@@ -689,7 +694,7 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
                 DeviceType::Console | DeviceType::Tty0 | DeviceType::Vt(_) => {
                     crate::tty::vt_ioctl::write(device_type, &buffer, is_nonblocking, opened)
                 }
-                DeviceType::Tty => write_to_stdio(fd, &buffer),
+                DeviceType::Tty => write_to_stdio(&buffer, is_nonblocking, opened),
                 device => super::iovec::transfer_result(super::device_io::write(device, &buffer)),
             }
         }
@@ -792,19 +797,19 @@ pub(crate) fn write_entered_file(
 /// - OPOST output processing
 /// - ONLCR (NL -> CR-NL conversion when enabled)
 /// - Carriage return handling (\r moves to start of line without newline)
-fn write_to_stdio(fd: u64, buffer: &[u8]) -> SyscallResult {
-    // Suppress the fd unused warning
-    let _ = fd;
-
+fn write_to_stdio(buffer: &[u8], nonblocking: bool, opened: u64) -> SyscallResult {
     // Route all stdout/stderr writes through the TTY layer for POSIX-compliant
     // output processing. The TTY layer handles:
     // - OPOST flag processing
     // - ONLCR (newline -> carriage return + newline conversion)
     // - Direct output of control characters like \r
-    let bytes_written = crate::tty::write_output(buffer);
-    crate::tty::times::vt_was_written(1, bytes_written);
-
-    SyscallResult::Ok(bytes_written as u64)
+    match crate::tty::write_output(buffer, nonblocking, opened) {
+        Ok(written) => {
+            crate::tty::times::vt_was_written(1, written);
+            SyscallResult::Ok(written as u64)
+        }
+        Err(e) => SyscallResult::Err(e as u64),
+    }
 }
 
 /// Testing-only pipe-wake handshake (pipe_test): 0 queries state, 1 arms

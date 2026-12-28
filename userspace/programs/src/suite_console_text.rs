@@ -5,7 +5,7 @@ use libbreenix::kd;
 use libbreenix::input::{key, kind, Batch, Capability, Injector};
 
 // Debian buster ioctl_list(2), TIOCCONS(2const), Breenix subcodes in console contract 4.1.
-const TIOCCONS: u64 = 0x541d;
+pub(super) const TIOCCONS: u64 = 0x541d;
 const TIOCLINUX: u64 = 0x541c;
 pub(super) const VT_DISALLOCATE: u64 = 0x5608;
 

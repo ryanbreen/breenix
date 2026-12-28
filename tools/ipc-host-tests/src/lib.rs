@@ -441,7 +441,7 @@ pub mod syscall {
         use crate::socket::object::{DeferRelease, Side, Socket};
         use crate::task::waitqueue::WaitQueue;
         use crate::time::MONO;
-        use crate::tty::pty::PtyPair;
+        use crate::tty::{pty::PtyPair, vt_ioctl};
         use alloc::sync::{Arc, Weak};
         use std::cell::Cell;
         type Others = Cell<Option<Box<dyn FnOnce()>>>;
@@ -568,6 +568,31 @@ pub mod syscall {
             second.notify_all();
             assert!(!wait.still_registered());
             wait.unregister();
+        }
+        /// While TIOCCONS sends the output of /dev/tty0 to a pseudo-terminal, a wait for
+        /// writing sleeps until that has room, too. A route set before the wait is on its
+        /// queues does not wake it, so the wait looks again.
+        #[test]
+        fn a_wait_on_tty0_for_writing_sleeps_on_the_target_of_its_output() {
+            poll::FOREGROUND.set(Some(Box::leak(Box::new(WaitQueue::new()))));
+            let tty0 = FileDescriptor::new(FdKind::Device(DeviceType::Tty0));
+            let pair = Arc::new(PtyPair::for_owner(0, 0o620));
+            let watch = |wanted| {
+                let mut wait = WaitSet::new(531);
+                wait.watch(&tty0, wanted, None).unwrap();
+                wait
+            };
+            let mut wait = watch(events::POLLOUT);
+            vt_ioctl::redirect(&pair);
+            assert!(wait.register() && wait.outdated());
+            wait.unregister();
+            for (wanted, sleeps) in [(events::POLLOUT, false), (events::POLLIN, true)] {
+                let mut wait = watch(wanted);
+                assert!(wait.register() && !wait.outdated());
+                pair.slave_writers.notify_all();
+                assert_eq!(wait.still_registered(), sleeps);
+                wait.unregister();
+            }
         }
         /// A change wakes one of the waits that ask for EPOLLEXCLUSIVE. When that
         /// one ends without a look at the socket, as a signal ends it, the next
@@ -1699,6 +1724,27 @@ pub mod socket {
     }
 }
 pub mod tty {
+    /// Where TIOCCONS sends the output of /dev/tty0.
+    pub mod vt_ioctl {
+        use super::pty::PtyPair;
+        use crate::{fs::devfs::DeviceType, syscall::multiplex::Waiters};
+        use alloc::sync::Arc;
+        use std::cell::{Cell, RefCell};
+        std::thread_local! {
+            static TARGET: RefCell<Option<Arc<PtyPair>>> = const { RefCell::new(None) };
+            static ROUTES: Cell<u64> = const { Cell::new(0) };
+        }
+        pub fn redirect(pair: &Arc<PtyPair>) {
+            TARGET.set(Some(pair.clone()));
+            ROUTES.set(ROUTES.get() + 1);
+        }
+        pub fn routes() -> u64 {
+            ROUTES.get()
+        }
+        pub fn redirected_writers(_: DeviceType) -> Option<Waiters> {
+            TARGET.with_borrow(Clone::clone).map(|pair| Waiters::Terminal(pair, |pair| &pair.slave_writers))
+        }
+    }
     pub mod revoke {
         pub fn now() -> u64 {
             1

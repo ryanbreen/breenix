@@ -983,9 +983,8 @@ impl TtyDevice {
         self.to_echo_sinks(unit);
     }
 
-    /// Wait while TCXONC or IXON stops the output: for a write that has written
-    /// nothing yet, on a description `opened` then. A signal ends the wait, and so does
-    /// vhangup.
+    /// Wait while TCXONC or IXON stops the output: for a write on a description `opened`
+    /// then. The caller holds no lock. A signal ends the wait, and so does vhangup.
     pub(crate) fn wait_for_output(&self, nonblocking: bool, opened: u64) -> Result<(), i32> {
         use crate::syscall::errno::{EAGAIN, EIO};
         let revoked = || super::revoke::vt_revoked_since(self.vt(), opened);
@@ -1001,81 +1000,77 @@ impl TtyDevice {
         if revoked() { Err(EIO) } else { Ok(()) }
     }
 
-    /// write(2) on a description `opened` then: all of `bytes`, or an error. EIO once the
-    /// terminal is revoked, also for a write that a stop had caught in the middle: what is
-    /// left of it is not for the next session.
-    pub(super) fn write_opened(&self, bytes: &[u8], nonblocking: bool, opened: u64) -> Result<(), i32> {
-        self.wait_for_output(nonblocking, opened)?;
-        let live = || !super::revoke::vt_revoked_since(self.vt(), opened);
-        if self.write_bytes(bytes, live) { Ok(()) } else { Err(crate::syscall::errno::EIO) }
+    /// write(2) on a description `opened` then (`write_bytes`).
+    pub(crate) fn write_opened(&self, bytes: &[u8], nonblocking: bool, opened: u64) -> Result<usize, i32> {
+        self.write_bytes(bytes, false, nonblocking, opened)
     }
 
-    /// D5 sends serial first. Only the screen waits for TCXONC/IXON.
-    pub(super) fn write_redirected(&self, bytes: &[u8], nonblocking: bool, opened: u64) -> Result<(), i32> {
-        self.wait_for_output(nonblocking, opened)?;
-        self.drain_echo();
-        let attrs = self.output_settings(bytes);
-        for_each_line_segment(bytes, |line| {
-            expand_line(line, attrs.is_opost() && attrs.is_onlcr(), |unit| {
-                crate::console::write_vt(self.vt(), unit);
-            });
-        });
-        crate::console::deliver_queued_replies();
-        Ok(())
+    /// The same for output that TIOCCONS sends here. D5 sends serial first, so this
+    /// goes to the screen alone.
+    pub(super) fn write_redirected(&self, bytes: &[u8], nonblocking: bool, opened: u64) -> Result<usize, i32> {
+        self.write_bytes(bytes, true, nonblocking, opened)
     }
 
-    /// The settings for output of `bytes`, which moves the cursor's column.
-    fn output_settings(&self, bytes: &[u8]) -> Termios {
-        let mut ldisc = self.ldisc.lock();
-        ldisc.wrote(bytes);
-        *ldisc.termios()
-    }
-
-    /// Write a buffer of bytes to the terminal output
+    /// Write a buffer of bytes to the terminal output, for write(2) on a description
+    /// `opened` then, and return how many went out. With `screen_only`, serial does not
+    /// get them.
     ///
-    /// This is the optimized path for bulk output - it acquires the termios
-    /// settings once and processes all bytes with those settings. This avoids
-    /// the lock acquire/release overhead per character that output_char() has.
+    /// While the output is stopped, the write waits (`wait_for_output`). It holds
+    /// `serial_writer::exclusive` only while it writes: other terminals, and the kernel
+    /// console, go on during the wait. A signal or `nonblocking` ends the write there,
+    /// with the count of the bytes before it, or with the error if there are none. EIO
+    /// once the terminal is revoked, also after a stop in the middle: what is left is not
+    /// for the next session.
     ///
-    /// The screen console's grid gets the same bytes; its render thread draws them.
-    ///
-    /// # Arguments
-    /// * `buf` - Buffer of bytes to write
-    /// * `live` - What has to hold for the write to go on
-    ///
-    /// Returns whether `live` held to the end.
-    pub fn write_bytes(&self, buf: &[u8], live: impl Fn() -> bool) -> bool {
-        // The output is not stopped, or it is nobody's any more.
-        let goes_on = || {
-            while self.transmission_stopped() && live() { crate::arch_halt(); }
-            live()
-        };
-        if !goes_on() { return false; }
-        let mut whole = true;
-        // Thread-side output orders suite records after older log evidence.
-        // IRQ echo uses to_echo_sinks directly and does not wait on the log ring.
-        #[cfg(target_arch = "x86_64")]
-        if self.is_console() { crate::serial::sync_log_to_console(); }
-        self.drain_echo();
-        // Get termios settings once for the entire buffer
-        let termios = self.output_settings(buf);
-        let do_onlcr = termios.is_opost() && termios.is_onlcr();
-        // Expand ONLCR in bounded stack chunks. The serial sink assembles the
-        // chunks (and later write(2)s) into a line before taking UART ownership.
-        // Screen output remains immediate. The whole write holds exclusive so
-        // the kernel console's prompt and echo stay out of its screen chunks.
-        crate::serial_writer::exclusive(|| {
-            for_each_line_segment(buf, |line| {
-                expand_line(line, do_onlcr, |unit| {
-                    whole = whole && goes_on();
-                    if whole { self.to_sinks(unit); }
+    /// This is the optimized path for bulk output: between two waits it takes the
+    /// termios settings once. The screen console's grid gets the same bytes; its render
+    /// thread draws them.
+    fn write_bytes(&self, buf: &[u8], screen_only: bool, nonblocking: bool, opened: u64) -> Result<usize, i32> {
+        let mut done = 0;
+        while done < buf.len() {
+            match self.wait_for_output(nonblocking, opened) {
+                Err(error) if done == 0 || error == crate::syscall::errno::EIO => return Err(error),
+                Err(_) => break,
+                Ok(()) => {}
+            }
+            // Thread-side output orders suite records after older log evidence.
+            // IRQ echo uses to_echo_sinks directly and does not wait on the log ring.
+            #[cfg(target_arch = "x86_64")]
+            if self.is_console() && !screen_only { crate::serial::sync_log_to_console(); }
+            self.drain_echo();
+            let termios = *self.ldisc.lock().termios();
+            let do_onlcr = termios.is_opost() && termios.is_onlcr();
+            let mut sent = 0;
+            let mut goes_on = true;
+            // Expand ONLCR in bounded stack chunks. The serial sink assembles the
+            // chunks (and later write(2)s) into a line before taking UART ownership.
+            // Screen output remains immediate. The write holds exclusive so the kernel
+            // console's prompt and echo stay out of its screen chunks, but for a stop.
+            crate::serial_writer::exclusive(|| {
+                for_each_line_segment(&buf[done..], |line| {
+                    expand_line(line, do_onlcr, |unit| {
+                        // A revocation resumes the output, so it is looked for second.
+                        goes_on = goes_on && !self.transmission_stopped()
+                            && !super::revoke::vt_revoked_since(self.vt(), opened);
+                        if !goes_on { return; }
+                        if screen_only {
+                            crate::console::write_vt(self.vt(), unit);
+                        } else {
+                            self.to_sinks(unit);
+                        }
+                        // ONLCR's CR is not one of the caller's bytes.
+                        sent += unit.len() - usize::from(do_onlcr && unit.ends_with(b"\n"));
+                    });
                 });
             });
-        });
-        // A report the output asked for is input now, behind the keys
-        // already typed, not at the render thread's next pass.
-        crate::console::deliver_queued_replies();
-        whole
+            // What went out moves the cursor's column.
+            self.ldisc.lock().wrote(&buf[done..done + sent]);
+            done += sent;
+            // A report the output asked for is input now, behind the keys
+            // already typed, not at the render thread's next pass.
+            crate::console::deliver_queued_replies();
+        }
+        Ok(done)
     }
 
     /// Write a character to the terminal output (non-blocking)
@@ -1365,24 +1360,16 @@ pub fn push_char_from(c: u8, source: super::InputSource) {
 /// This is the POSIX-correct way to write to stdout/stderr.
 /// The TTY layer handles output processing (OPOST, ONLCR, etc.).
 ///
-/// This function uses the optimized `write_bytes` path which acquires
-/// the termios settings once for the entire buffer, avoiding lock
-/// acquire/release overhead per character.
-///
-/// # Arguments
-/// * `buf` - Buffer of bytes to write
-///
-/// # Returns
-/// Number of bytes written
-pub fn write_output(buf: &[u8]) -> usize {
+/// `nonblocking` and `opened` are the description's, for a write while the
+/// output is stopped (`TtyDevice::write_bytes`). Returns the number of bytes
+/// written.
+pub fn write_output(buf: &[u8], nonblocking: bool, opened: u64) -> Result<usize, i32> {
     if let Some(tty) = console() {
-        // Use the optimized batched write that locks termios once
-        tty.write_bytes(buf, || true);
-        buf.len()
+        tty.write_opened(buf, nonblocking, opened)
     } else {
         // Fallback: write directly to serial if TTY not initialized
         write_unprocessed(buf);
-        buf.len()
+        Ok(buf.len())
     }
 }
 

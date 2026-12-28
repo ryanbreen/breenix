@@ -84,9 +84,9 @@ impl Pair {
 struct Screen;
 impl Screen {
     fn vt(&self) -> usize { 3 }
-    fn write_redirected(&self, _: &[u8], nb: bool, _: u64) -> Result<(), i32> {
+    fn write_redirected(&self, bytes: &[u8], nb: bool, _: u64) -> Result<usize, i32> {
         event(Sink::Screen);
-        if nb { Err(11) } else { Ok(()) }
+        if nb { Err(11) } else { Ok(bytes.len()) }
     }
 }
 mod pty { pub mod io {
