@@ -5,6 +5,7 @@
   lanes.py wonderland [W]
   lanes.py guskit [W]
   lanes.py bcrypt-pbkdf
+  lanes.py yescrypt-hash
   lanes.py status
 
 The commands of Breenix are Wonderland's. userland/ and libs/libvt lead to build/wonderland,
@@ -13,8 +14,9 @@ at $WONDERLAND). W is what to put there: a commit or a branch, or the path of a 
 commit it takes. It is main by default. Gus Kit is a repository of its own too: guskit leads to
 build/guskit, from the repository beside the main checkout or at $GUSKIT.
 
-The program bcrypt-pbkdf has a repository of its own too. bcrypt-pbkdf.toml names the commit that
-build/bcrypt-pbkdf holds, from a clone beside the main Breenix checkout, or else from the network.
+The programs bcrypt-pbkdf and yescrypt-hash have repositories of their own too. bcrypt-pbkdf.toml names
+the commit that build/bcrypt-pbkdf holds, from a clone beside the main Breenix checkout, or else from
+the network, and yescrypt-hash.toml that of build/yescrypt-hash.
 """
 import argparse
 import datetime
@@ -35,6 +37,8 @@ LANES = range(1, 7)
 # The repositories whose programs Breenix builds: each one's name, and the link here that leads to it.
 LINKS = {'wonderland': 'userland', 'guskit': 'guskit'}
 TITLES = {'wonderland': 'Wonderland', 'guskit': 'Gus Kit'}
+# The programs with a repository of their own, each at the commit that its .toml names.
+APART = ('bcrypt-pbkdf', 'yescrypt-hash')
 
 
 def git(directory, *args, held=()):
@@ -98,21 +102,25 @@ def place(root, repository, name='main', held=()):
     return commit
 
 
-def bcrypt_pbkdf(root, held=()):
-    """Put the pinned commit of bcrypt-pbkdf in build/bcrypt-pbkdf of the Breenix checkout `root`."""
+def pinned(root, name, held=()):
+    """Put the pinned commit of `name`, one of APART, in build/ of the Breenix checkout `root`."""
     # Not tomllib: the SDK's build comes here too, and its Python can be 3.9.
-    pin = dict(re.findall(r'^(\w+) = "(.*)"$', Path(root, 'bcrypt-pbkdf.toml').read_text(), re.MULTILINE))
-    commit, folder, clone = pin['commit'], Path(root, 'build/bcrypt-pbkdf'), beside(root, 'bcrypt-pbkdf')
-    if not (folder / '.git').exists():
+    pin = dict(re.findall(r'^(\w+) = "(.*)"$', Path(root, f'{name}.toml').read_text(), re.MULTILINE))
+    commit, folder, clone = pin['commit'], Path(root, 'build', name), beside(root, name)
+    new = not (folder / '.git').exists()
+    if new:
         folder.parent.mkdir(exist_ok=True)
         source = clone if clone.exists() else pin['repo']
         subprocess.run(['git', 'clone', '--quiet', '--no-checkout', source, folder], check=True, pass_fds=held)
-    elif git(folder, 'rev-parse', 'HEAD') == commit:
-        return commit
-    if subprocess.run(['git', '-C', folder, 'cat-file', '-e', f'{commit}^{{commit}}'],
-                      stderr=subprocess.DEVNULL).returncode:
-        git(folder, 'fetch', '--quiet', pin['repo'], commit, held=held)
-    git(folder, 'switch', '--quiet', '--detach', commit, held=held)
+    if new or git(folder, 'rev-parse', 'HEAD') != commit:
+        if subprocess.run(['git', '-C', folder, 'cat-file', '-e', f'{commit}^{{commit}}'],
+                          stderr=subprocess.DEVNULL).returncode:
+            git(folder, 'fetch', '--quiet', pin['repo'], commit, held=held)
+        git(folder, 'switch', '--quiet', '--detach', commit, held=held)
+    # git switch takes local changes along, so only now is it known what the folder holds.
+    if git(folder, 'status', '--porcelain', '--untracked-files=normal', held=held):
+        sys.exit(f'lanes: {folder} has changes that are not in the commit that {name}.toml names. '
+                 'Commit them to its repository and name that commit, or remove them')
     return commit
 
 
@@ -227,13 +235,14 @@ def main():
     for repository in LINKS:
         action = actions.add_parser(repository)
         action.add_argument('name', nargs='?', default='main', metavar='W')
-    actions.add_parser('bcrypt-pbkdf')
+    for name in APART:
+        actions.add_parser(name)
     options = parser.parse_args()
     if options.action in LINKS:
         print(place(ROOT, options.action, options.name))
         return 0
-    if options.action == 'bcrypt-pbkdf':
-        print(bcrypt_pbkdf(ROOT))
+    if options.action in APART:
+        print(pinned(ROOT, options.action))
         return 0
     DIRECTORY.mkdir(parents=True, exist_ok=True)
     if options.action == 'status':

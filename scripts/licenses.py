@@ -10,6 +10,7 @@
   wonderland/       the licenses and notices of the commands, at their paths in that repository
   guskit/           the licenses and the notice of Gus Kit
   bcrypt-pbkdf/     the license of that program
+  yescrypt-hash/    the license of that program
 
 DESTINATION is /usr/share/doc of the image. The SDK holds no command and no font, but it has the
 notices whole. Each text is a file of a repository; none is written here. A font of fonts/ without
@@ -21,7 +22,7 @@ import re
 import shutil
 import sys
 
-from lanes import bcrypt_pbkdf
+from lanes import APART, pinned
 
 ROOT = Path(__file__).resolve().parents[1]
 LICENSE = re.compile(r'(^|/)licenses/|(^|/)(LICENSE|COPYRIGHT|NOTICE)[^/]*$|\.NOTICE$')
@@ -51,10 +52,11 @@ def texts(sdk):
     names.update(link for link in re.findall(r'\]\(([^):]+)\)', notices) if LICENSE.search(link))
     found = {f'breenix/{name}': ROOT / name for name in names}
     if not sdk:
-        bcrypt_pbkdf(ROOT)
         found.update({f'wonderland/{name}': path for name, path in wonderland(ROOT / 'build/wonderland').items()})
         found.update({f'guskit/{name}': ROOT / 'build/guskit' / name for name in GUSKIT})
-        found['bcrypt-pbkdf/LICENSE'] = ROOT / 'build/bcrypt-pbkdf/LICENSE'
+        for name in APART:
+            pinned(ROOT, name)
+            found[f'{name}/LICENSE'] = ROOT / 'build' / name / 'LICENSE'
     return found
 
 
