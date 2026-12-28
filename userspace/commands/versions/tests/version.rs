@@ -1,7 +1,5 @@
 //! Each of Breenix's own programs prints `NAME (Wonderland) VERSION` as
 //! the first line of `NAME --version`, with the version from its own manifest.
-//! Wonderland's crates/bu-versions checks the Wonderland commands and leaves
-//! these out, because Wonderland's workspace does not have them (DEV-600(3)(d)).
 //! The test binary is its own multi-call program: it runs each program's entry
 //! in a child process named after the program.
 use std::ffi::OsString;

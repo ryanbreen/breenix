@@ -1456,6 +1456,8 @@ fn getty_independent_sessions() -> CaseResult {
 
 // Ruling DEV-235: a console getty holds shows the login prompt at the top of a
 // cleared screen, and that prompt alone stays there while it waits for a name.
+// agetty(8) starts a line of its own first (--nonewline leaves that out), as
+// Debian's does with and without an issue file, so the prompt is on row 2.
 fn getty_held_screen_only_prompt() -> CaseResult {
     measured(|| {
         let _init = start_gettys()?;
@@ -1465,8 +1467,9 @@ fn getty_held_screen_only_prompt() -> CaseResult {
         let text = vt_text(1)?;
         let rows: Vec<_> = text.lines().map(str::trim_end).collect();
         let shown: Vec<_> = rows.iter().filter(|row| !row.is_empty()).collect();
-        require(rows.first() == Some(&"Breenix login:") && shown.len() == 1,
-            &format!("tty1's held login screen shows {shown:?}"))?;
+        require(rows.get(1) == Some(&"Breenix login:") && shown.len() == 1,
+            &format!("tty1's held login screen shows {shown:?}, the first of them on row {:?}",
+                rows.iter().position(|row| !row.is_empty()).map(|row| row + 1)))?;
         let check = screen_check()?;
         identical(&check)?;
         let displayed: Vec<_> = check.lines().filter(|l| l.starts_with("console row: ")).collect();

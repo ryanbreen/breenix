@@ -111,26 +111,20 @@ class GuestRecordsTest(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual(result.stdout, "")
 
-    def test_links_run_is_recorded_only_as_bu(self):
+    def test_a_run_is_of_built_or_of_installed_programs(self):
         path = self.base / "guest.json"
-        suite = {"pkg": "echo", "binary": {"path": "/links/bu", "sha256": "2" * 64},
+        suite = {"pkg": "echo", "binary": {"path": "/bin/echo", "sha256": "2" * 64},
                  "passed": 1, "failed": 0, "cases": [{"id": "literal", "status": "pass"}]}
-        summary = {"kind": "summary", "links": "/links", "selection": ["echo"], "unknown": [],
+        summary = {"kind": "summary", "installed": True, "selection": ["echo"], "unknown": [],
                    "tree": {"commit": COMMIT, "dirty": False}, "suites": [suite]}
-        path.write_text(json.dumps(summary))
-        result = self.script("release_records_guest.py", "--btest", path, "--arch", "aarch64")
-        self.assertIn("a run through links has the bu form", result.stderr)
         built = {key: value for key, value in suite.items() if key != "binary"} | {"build": {"status": "ok"}}
-        # A build under "links", or an installed binary without it, is neither form.
-        for change in ({"suites": [built]}, {"links": None}):
+        # A build under "installed", or an installed binary without it, is neither.
+        for change in ({"suites": [built]}, {"installed": None}):
             path.write_text(json.dumps({**summary, **change}))
-            self.assertNotEqual(self.script("release_records_guest.py", "--btest", path).returncode, 0)
-        del summary["links"]
-        path.write_text(json.dumps({**summary, "suites": [built]}))
-        result = self.script("release_records_guest.py", "--btest", path, "--arch", "aarch64", "--form", "bu")
-        self.assertIn("a run through links has the bu form", result.stderr)
+            self.assertIn("one fresh build, or installed binary",
+                          self.script("release_records_guest.py", "--btest", path).stderr)
 
-    def test_links_run_needs_the_built_bu(self):
+    def test_a_run_of_installed_programs_needs_their_build(self):
         # The Breenix checkout that built the guest, given with --breenix (DEV-601(2)(d)):
         # a build record for one architecture, as build.sh leaves it. The converter runs
         # from this checkout and reads Breenix's files from the one it is given.
@@ -140,7 +134,7 @@ class GuestRecordsTest(unittest.TestCase):
         checker = checkout / "scripts/userspace-manifest.py"
         checker.write_text("import sys\nsys.exit(sys.argv[1:] != ['check', '--arch', 'aarch64'])\n")
         (checkout / "userspace/programs/aarch64/.userspace-manifest.json").write_text(
-            json.dumps({"elfs": {"bu.elf": "2" * 64, "head.elf": "3" * 64}}))
+            json.dumps({"elfs": {"sample.elf": "2" * 64, "head.elf": "3" * 64}}))
         git = ["git", "-C", checkout, "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
         for args in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "built"]):
             subprocess.run([*git, *args], check=True)
@@ -148,13 +142,13 @@ class GuestRecordsTest(unittest.TestCase):
         path = self.base / "guest.json"
 
         def convert(digest="2" * 64, commit=commit, arch=("--arch", "aarch64"), given=("--breenix", checkout)):
-            # The dispatcher's own suite is not a core command, so it needs no option matcher.
-            suite = {"pkg": "bu", "binary": {"path": "/links/bu", "sha256": digest},
-                     "passed": 1, "failed": 0, "cases": [{"id": "ps", "status": "pass"}]}
+            # A program without a row in the option inventory needs no option matcher.
+            suite = {"pkg": "sample", "binary": {"path": "/bin/sample", "sha256": digest},
+                     "passed": 1, "failed": 0, "cases": [{"id": "all", "status": "pass"}]}
             path.write_text(json.dumps(
-                {"kind": "summary", "links": "/links", "selection": ["bu"], "unknown": [],
+                {"kind": "summary", "installed": True, "selection": ["sample"], "unknown": [],
                  "tree": {"commit": commit, "dirty": False}, "suites": [suite]}))
-            return self.script("release_records_guest.py", "--btest", path, "--form", "bu", *arch, *given)
+            return self.script("release_records_guest.py", "--btest", path, *arch, *given)
 
         def refused(reason, **change):
             result = convert(**change)
@@ -164,11 +158,11 @@ class GuestRecordsTest(unittest.TestCase):
 
         refused("needs --arch", arch=())
         refused("needs --breenix", given=())
-        refused("is not the bu built", digest="3" * 64)
+        refused("other files than those built from its commit: sample", digest="3" * 64)
         refused("differs from checkout", commit=COMMIT)
         result = convert()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(f"bu\tps\tpass\t-\t{commit}\n", result.stdout)
+        self.assertIn(f"sample\tall\tpass\t-\t{commit}\n", result.stdout)
         # Sources edited since the commit, then a build record that no longer matches them.
         (checkout / "edited.rs").write_text("")
         refused("differs from checkout")

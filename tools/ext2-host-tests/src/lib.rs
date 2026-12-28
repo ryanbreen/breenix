@@ -24,6 +24,7 @@ pub mod fs {
 }
 pub mod sync {
     pub type SpinLock<T> = spin::Mutex<T>;
+    pub type SleepLock<T> = spin::Mutex<T>;
 }
 pub mod irq_safe_mutex {
     pub type IrqSafeMutex<T> = spin::Mutex<T>;

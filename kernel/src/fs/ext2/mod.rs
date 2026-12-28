@@ -33,6 +33,7 @@ mod namespace_ops;
 mod path;
 mod reclaim;
 mod rename;
+mod sectors;
 pub mod superblock;
 pub mod writeback;
 mod write;
@@ -197,15 +198,13 @@ impl Ext2Fs {
         mount_id: usize,
         cached: bool,
     ) -> Result<Self, &'static str> {
-        // The allocator and file mappings use 512-byte device sectors.
-        if device.block_size() != 512 {
-            return Err("ext2 requires 512-byte device sectors");
-        }
         // Before the first read, so a writer cannot change what is read here.
         let claim = Claim::mount(device.extent()).map_err(|refused| match refused {
             Refused::Busy => "The disk is open for writing",
             Refused::NoMemory => "No memory for ext2 mount",
         })?;
+        // The allocator and file mappings use 512-byte device sectors.
+        let device = sectors::of(device)?;
         let superblock = Ext2Superblock::read_from(device.as_ref())
             .map_err(block_group::device_error("Failed to read ext2 superblock"))?;
 

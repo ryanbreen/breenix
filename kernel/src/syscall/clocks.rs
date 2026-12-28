@@ -80,7 +80,7 @@ pub fn sys_adjtimex(ptr: u64) -> SyscallResult {
         Ok(tx) => tx, Err(e) => return SyscallResult::Err(e),
     };
     let root = require(Operation::Clock).is_ok();
-    let changes = !matches!(tx[0] as u32, 0 | crate::time::ADJ_READ);
+    let changes = crate::time::adjtimex_changes(&tx);
     let state = match crate::time::adjtimex(&mut tx, root) {
         Ok(state) => state,
         Err(errno) => return SyscallResult::Err(errno),

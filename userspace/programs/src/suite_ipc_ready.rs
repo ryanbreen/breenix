@@ -968,6 +968,26 @@ impl Files for Listener {
 /// A socket that the kernel answers: a route socket, an echo request, or a link's packets.
 struct Asker { fd: End, how: usize, to: Fd, port: Vec<u8> }
 
+/// icmp(7): by default no group may open a datagram ICMP socket, root's included.
+const PING_GROUPS: &str = "/proc/sys/net/ipv4/ping_group_range";
+
+/// Root's group may ping until this is dropped, when the range is put back.
+struct MayPing(String);
+
+impl MayPing {
+    fn allow() -> Result<Self, CaseError> {
+        let before = std::fs::read_to_string(PING_GROUPS).map_err(|e| format!("{PING_GROUPS}: {e}"))?;
+        std::fs::write(PING_GROUPS, "0 0").map_err(|e| format!("{PING_GROUPS}: {e}"))?;
+        Ok(Self(before))
+    }
+}
+
+impl Drop for MayPing {
+    fn drop(&mut self) {
+        if let Err(e) = std::fs::write(PING_GROUPS, &self.0) { case_diagnostic(&format!("{PING_GROUPS} was not put back: {e}")); }
+    }
+}
+
 impl Asker {
     fn new(r: &mut Rng) -> Result<Box<dyn Files>, CaseError> {
         let how = r.below(3);
@@ -1723,6 +1743,7 @@ pub fn ready_means_woken() -> CaseResult {
     let from = clock_ns(CLOCK_MONOTONIC);
     let only = std::env::var("IPC_KIND").ok();
     let root = sc(GETEUID, &[]) == 0;
+    let _may_ping = if root { Some(MayPing::allow()?) } else { None };
     match (only.as_deref(), &console) {
         (Some("a console terminal"), Err(why)) => return err(format!("IPC_KIND: no console terminal can be tested: {why}")),
         (Some("a file server's /dev/ufs"), _) if !root => return err("IPC_KIND: only root can serve files"),

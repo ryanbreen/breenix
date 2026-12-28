@@ -6,6 +6,7 @@
 //! the host's one request queue. A disk that is attached to a running machine is
 //! not noticed: the features that report one are not asked for.
 
+use super::blk_config;
 use super::block::{self, monotonic_now_ns, Channel, VirtioBlockDevice, SECTOR_SIZE};
 use super::blk_queue::{Limits, MAX_CHAINS, MAX_SEGMENTS, FRAME_BYTES};
 use super::pci_x86::{Transport, VERSION_1};
@@ -177,9 +178,8 @@ fn attach(channel: &Arc<Channel>, unit: Unit) -> Result<Option<Arc<VirtioBlockDe
         (blocks, block_bytes) = scsi_command::capacity_16(&long);
     }
     let blocks = blocks.ok_or("the disk gives no size")?;
-    if block_bytes as usize != SECTOR_SIZE {
-        return Err("only disks with blocks of 512 bytes are supported");
-    }
+    let block_bytes = blk_config::block_bytes(block_bytes)?;
+    let sectors = blocks.checked_mul((block_bytes / SECTOR_SIZE) as u64).ok_or("the disk gives an impossible size")?;
 
     let mut mode = [0; 64];
     let (protected, cache) = match ask(channel, unit, Command::mode_sense_caching(64), &mut mode)? {
@@ -195,16 +195,16 @@ fn attach(channel: &Arc<Channel>, unit: Unit) -> Result<Option<Arc<VirtioBlockDe
     }
     let names = scsi_command::names(&inquiry);
     log::info!(
-        "VirtIO SCSI: target {} unit {}: {}, {} blocks, write cache {}, {}",
+        "VirtIO SCSI: target {} unit {}: {}, {} blocks of {} bytes, write cache {}, {}",
         unit.target,
         unit.lun,
         core::str::from_utf8(&names).unwrap_or("?").trim_end(),
         blocks,
+        block_bytes,
         match cache { Some(true) => "on", Some(false) => "off", None => "unknown" },
         if read_only { "read-only" } else { "writable" }
     );
-    let disk = Disk::new(unit, cache != Some(false));
-    Arc::try_new(VirtioBlockDevice::over(channel.clone(), Some(disk), blocks, flushes, read_only))
-        .map(Some)
-        .map_err(|_| "no memory for a disk")
+    let disk = Disk::new(unit, cache != Some(false), block_bytes).ok_or("no memory for a disk")?;
+    let device = VirtioBlockDevice::over(channel.clone(), Some(disk), sectors, block_bytes, flushes, read_only)?;
+    Arc::try_new(device).map(Some).map_err(|_| "no memory for a disk")
 }
