@@ -68,6 +68,8 @@ INTEGER_ENCODINGS = (
     ("cmp r9, 128", "49 81 f9 80 00 00 00"),
     ("test r8b, r9b", "45 84 c8"),
     ("test dword [rbp+8], r9d", "44 85 4d 08"),
+    ("test r9d, dword [rbp+8]", "44 85 4d 08"),
+    ("test cl, [r12]", "41 84 0c 24"),
     ("test qword [r9], -2147483648", "49 f7 01 00 00 00 80"),
     # SETcc: 0F 90+cc /0; CMOVcc: 0F 40+cc /r; Jcc: 0F 80+cc cd.
     ("setne spl", "40 0f 95 c4"),

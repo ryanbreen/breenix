@@ -6641,9 +6641,6 @@ fn test_irq_hold_oracle() -> TestResult {
 /// global stdin ring that a userspace reader would later see.
 const TTY_IRQ_PM_BYTE_A: u8 = b'q';
 const TTY_IRQ_PM_BYTE_B: u8 = b'r';
-/// The pid the oracle hands the thread-context consumer, standing in for the
-/// reading process's own pid that `sys_read` passes in production.
-const TTY_IRQ_PM_READER_PID: u64 = 821;
 /// Microseconds the aarch64 peer keeps PROCESS_MANAGER while the injection runs.
 #[cfg(target_arch = "aarch64")]
 const TTY_IRQ_PM_HOLD_US: u64 = 20_000;
@@ -6774,10 +6771,9 @@ fn tty_irq_pm_return_console(
 
 /// Drive one byte through the input IRQ entry with preemption disabled, and
 /// report (processed, entry microseconds, blocking-PM acquisitions taken
-/// inside it, deferrals recorded by it).
-fn tty_irq_pm_inject(byte: u8) -> (u64, u64, u64, u64) {
+/// inside it).
+fn tty_irq_pm_inject(byte: u8) -> (u64, u64, u64) {
     let blocking_before = crate::process::no_blocking_pm_acquisitions();
-    let deferred_before = crate::tty::driver::tty_irq_pm_deferred_count();
 
     // Preemption off for the measured region: the scope the detector reads is
     // per CPU and is released on the slot it was taken on, so a thread that
@@ -6792,14 +6788,12 @@ fn tty_irq_pm_inject(byte: u8) -> (u64, u64, u64, u64) {
         u64::from(processed),
         entry_us,
         crate::process::no_blocking_pm_acquisitions().wrapping_sub(blocking_before),
-        crate::tty::driver::tty_irq_pm_deferred_count().wrapping_sub(deferred_before),
     )
 }
 
 /// #821: drive the TTY input IRQ entry and report how many blocking
-/// PROCESS_MANAGER acquisitions it took, whether it deferred the pid-dependent
-/// work instead, and whether a thread-context reader then took that work with
-/// a reader's pid.
+/// PROCESS_MANAGER acquisitions it took, and whether the console still has no
+/// foreground process group after it: input never chooses one.
 pub fn run_tty_irq_pm_oracle() -> bool {
     let Some(tty) = crate::tty::console() else {
         crate::serial_println!(
@@ -6815,12 +6809,11 @@ pub fn run_tty_irq_pm_oracle() -> bool {
     // Leg 1 -- the detector, with the lock free. On an unrepaired kernel this
     // is where the blocking acquisition shows up, and it shows up with no
     // holder to wedge on.
-    let (processed_a, _entry_a_us, blocking_a, deferred_a) = tty_irq_pm_inject(TTY_IRQ_PM_BYTE_A);
-    let pgrp_set_by_entry = u64::from(tty.get_foreground_pgrp().is_some());
+    let (processed_a, _entry_a_us, blocking_a) = tty_irq_pm_inject(TTY_IRQ_PM_BYTE_A);
     // Read only by the x86 arm, which refuses to drive a held-lock injection
     // through an entry that still reaches a blocking acquisition.
     #[cfg(not(target_arch = "aarch64"))]
-    let entry_is_pm_free = blocking_a == 0 && deferred_a == 1 && pgrp_set_by_entry == 0;
+    let entry_is_pm_free = blocking_a == 0 && tty.get_foreground_pgrp().is_none();
 
     // Leg 2 -- the same entry with PROCESS_MANAGER genuinely held.
     //
@@ -6833,7 +6826,6 @@ pub fn run_tty_irq_pm_oracle() -> bool {
     let mut processed_b = 0u64;
     let mut entry_us = 0u64;
     let mut blocking_b = 0u64;
-    let mut deferred_b = 0u64;
     let mut irqs_enabled_before = 0u64;
     #[cfg(not(target_arch = "aarch64"))]
     let mut pm_held_during_entry = 0u64;
@@ -6900,7 +6892,6 @@ pub fn run_tty_irq_pm_oracle() -> bool {
                     processed_b = injected.0;
                     entry_us = injected.1;
                     blocking_b = injected.2;
-                    deferred_b = injected.3;
                     peer_held_after = crate::process::try_manager().is_none()
                         && !TTY_IRQ_PM_HOLD_DONE.load(AtomicOrdering::Acquire);
                 }
@@ -6936,7 +6927,6 @@ pub fn run_tty_irq_pm_oracle() -> bool {
             processed_b = injected.0;
             entry_us = injected.1;
             blocking_b = injected.2;
-            deferred_b = injected.3;
             drop(guard);
         } else {
             // The entry still reaches a blocking PROCESS_MANAGER acquisition.
@@ -6947,32 +6937,19 @@ pub fn run_tty_irq_pm_oracle() -> bool {
         }
     }
 
-    // Leg 3 -- the thread-context consumer takes the deferred adoption, with a
-    // reader's pid, and the console ends up carrying it.
-    let adopted_before = crate::tty::driver::tty_irq_pm_adopted_count();
-    let pending_before_adopt = u64::from(tty.foreground_pgrp_adoption_pending());
-    crate::tty::driver::adopt_foreground_pgrp_from_reader(crate::process::ProcessId::new(
-        TTY_IRQ_PM_READER_PID,
-    ));
-    let adopted_delta = crate::tty::driver::tty_irq_pm_adopted_count().wrapping_sub(adopted_before);
-    let adopted_pgrp = tty.get_foreground_pgrp().unwrap_or(0);
+    let pgrp_set_by_entry = u64::from(tty.get_foreground_pgrp().is_some());
     let buffered = tty.input_line_pending() as u64;
 
     let restored = u64::from(tty_irq_pm_return_console(&tty, &save));
 
-    let deferred_delta = deferred_a.wrapping_add(deferred_b);
     let blocking_acquires = blocking_a.wrapping_add(blocking_b);
     let processed = processed_a.wrapping_add(processed_b);
 
     let common_pass = fg_unset_before == 1
         && blocking_acquires == 0
-        && deferred_a == 1
         && pgrp_set_by_entry == 0
         && processed_a == 1
         && buffered >= 1
-        && pending_before_adopt == 1
-        && adopted_delta == 1
-        && adopted_pgrp == TTY_IRQ_PM_READER_PID
         && restored == 1;
 
     #[cfg(target_arch = "aarch64")]
@@ -6998,10 +6975,9 @@ pub fn run_tty_irq_pm_oracle() -> bool {
 
     #[cfg(target_arch = "aarch64")]
     crate::serial_println!(
-        "[TTY_IRQ_PM_ORACLE:aarch64:fg_unset_before={}:pm_blocking_acquires={}:deferred={}:pgrp_set_by_entry={}:processed={}:buffered={}:irqs_enabled_before={}:holder_cpu={}:pm_busy_probe={}:hold_us={}:entry_us={}:joined={}:adopted={}:adopted_pgrp={}:restored={}:{}:{}]",
+        "[TTY_IRQ_PM_ORACLE:aarch64:fg_unset_before={}:pm_blocking_acquires={}:pgrp_set_by_entry={}:processed={}:buffered={}:irqs_enabled_before={}:holder_cpu={}:pm_busy_probe={}:hold_us={}:entry_us={}:joined={}:restored={}:{}:{}]",
         fg_unset_before,
         blocking_acquires,
-        deferred_delta,
         pgrp_set_by_entry,
         processed,
         buffered,
@@ -7011,8 +6987,6 @@ pub fn run_tty_irq_pm_oracle() -> bool {
         hold_us,
         entry_us,
         joined,
-        adopted_delta,
-        adopted_pgrp,
         restored,
         if passed { "PASS" } else { "FAIL" },
         arm,
@@ -7020,18 +6994,15 @@ pub fn run_tty_irq_pm_oracle() -> bool {
 
     #[cfg(not(target_arch = "aarch64"))]
     crate::serial_println!(
-        "[TTY_IRQ_PM_ORACLE:x86:fg_unset_before={}:pm_blocking_acquires={}:deferred={}:pgrp_set_by_entry={}:processed={}:buffered={}:irqs_enabled_before={}:pm_held_during_entry={}:entry_us={}:adopted={}:adopted_pgrp={}:restored={}:{}:{}]",
+        "[TTY_IRQ_PM_ORACLE:x86:fg_unset_before={}:pm_blocking_acquires={}:pgrp_set_by_entry={}:processed={}:buffered={}:irqs_enabled_before={}:pm_held_during_entry={}:entry_us={}:restored={}:{}:{}]",
         fg_unset_before,
         blocking_acquires,
-        deferred_delta,
         pgrp_set_by_entry,
         processed,
         buffered,
         irqs_enabled_before,
         pm_held_during_entry,
         entry_us,
-        adopted_delta,
-        adopted_pgrp,
         restored,
         if passed { "PASS" } else { "FAIL" },
         arm,
@@ -7471,7 +7442,7 @@ pub fn run_tty_irq_fg_oracle() -> bool {
         ("target_absent", target_absent == 1),
         ("fg_lock_touches", touches == 0),
         ("fg_blocking_acquires", blocking == 0),
-        ("snapshot_reads", reads >= 2),
+        ("snapshot_reads", reads >= 1),
         ("processed", processed == 2),
         ("buffered", buffered >= 1), // Pre-INTR witness, before the required flush.
         ("isig", termios.c_lflag & crate::tty::termios::ISIG != 0),

@@ -1,6 +1,6 @@
 //! Synthetic nodes can be inspected even when generating their contents
 //! would fail, block or consume a reserved diagnostic buffer.
-use super::{fill_device_stat, fill_pty_slave_stat, Stat, S_IFDIR, S_IFLNK, S_IFREG};
+use super::{fill_device_stat, fill_pty_slave_stat, stat_since_boot, Stat, S_IFDIR, S_IFLNK, S_IFREG};
 use crate::fs::{devfs, devptsfs, procfs};
 use crate::syscall::errno::ENOENT;
 use crate::ipc::{mqueue, shmem, object::IpcFile};
@@ -16,8 +16,7 @@ pub(super) enum SyntheticNode {
 
 impl SyntheticNode {
     pub(super) fn current_stat(&self, path: &str) -> Result<Stat, u64> {
-        let mut st = Stat::zeroed();
-        st.st_blksize = 4096;
+        let mut st = stat_since_boot();
         match self {
             Self::Named => return stat(path),
             Self::Shared(file) => file.fill_stat(&mut st),
@@ -33,14 +32,13 @@ pub(super) fn stat(path: &str) -> Result<Stat, u64> {
 }
 
 pub(super) fn lookup(path: &str) -> Result<(Stat, SyntheticNode), u64> {
-    if let Some(result) = crate::ipc::mqueue::dev::stat_path(path) {
-        return result.map(|(st, file)| (st, file.map_or(SyntheticNode::Named, SyntheticNode::Queue)));
+    let mut st = stat_since_boot();
+    if let Some(result) = crate::ipc::mqueue::dev::stat_path(path, &mut st) {
+        return result.map(|file| (st, file.map_or(SyntheticNode::Named, SyntheticNode::Queue)));
     }
-    if let Some(result) = crate::ipc::shmem::stat_path(path) {
-        return result.map(|(st, file)| (st, file.map_or(SyntheticNode::Named, SyntheticNode::Shared)));
+    if let Some(result) = crate::ipc::shmem::stat_path(path, &mut st) {
+        return result.map(|file| (st, file.map_or(SyntheticNode::Named, SyntheticNode::Shared)));
     }
-    let mut st = Stat::zeroed();
-    st.st_blksize = 4096;
     match path {
         "/dev" | "/dev/pts" | "/dev/input" => {
             st.st_dev = if path == "/dev/pts" { 0xffff0003 } else { 0xffff0002 };

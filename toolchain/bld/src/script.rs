@@ -177,6 +177,11 @@ type Parsed<T> = std::result::Result<T, ()>;
 
 const PUNCTUATION: &[u8] = b"{}():;=+";
 
+/// `MAX(ALIGNOF(.tdata), ALIGNOF(.tbss))`, GNU ld §3.10.9.
+const TLS_ALIGN: [&[u8]; 12] = [
+    b"MAX", b"(", b"ALIGNOF", b"(", b".tdata", b")", b",", b"ALIGNOF", b"(", b".tbss", b")", b")",
+];
+
 impl<'a> Parser<'a> {
     fn advance(&mut self) -> Parsed<()> {
         loop {
@@ -330,10 +335,19 @@ impl<'a> Parser<'a> {
         })
     }
 
-    fn alignment(&mut self) -> Parsed<u64> {
+    /// `ALIGN(...)`, for the output section `name` or for the location counter.
+    fn alignment(&mut self, name: &[u8]) -> Parsed<u64> {
         self.take(b"ALIGN")?;
         self.take(b"(")?;
-        let align = self.number()?;
+        let align = if name == b".tdata" && self.token == TLS_ALIGN[0] {
+            // Layout::place_tls gives the TLS template this alignment always.
+            for word in TLS_ALIGN {
+                self.take(word)?;
+            }
+            1
+        } else {
+            self.number()?
+        };
         self.take(b")")?;
         align.is_power_of_two().then_some(align).ok_or(())
     }
@@ -387,7 +401,7 @@ impl<'a> Parser<'a> {
         let name = self.word()?.to_vec();
         self.take(b":")?;
         let align = if self.token == b"ALIGN" {
-            self.alignment()?
+            self.alignment(&name)?
         } else {
             0
         };
@@ -456,7 +470,7 @@ impl<'a> Parser<'a> {
                 b"." => {
                     self.take(b".")?;
                     self.take(b"=")?;
-                    advance = advance.max(self.alignment()?);
+                    advance = advance.max(self.alignment(b"")?);
                     self.take(b";")?;
                 }
                 b"HIDDEN" | b"PROVIDE_HIDDEN" => {
@@ -575,6 +589,11 @@ mod tests {
                 "truncation at {end}"
             );
         }
+
+        let number = String::from_utf8_lossy(script)
+            .replace("MAX(ALIGNOF(.tdata), ALIGNOF(.tbss))", "64");
+        let rules = Script::parse(path, number.as_bytes()).ok().unwrap().rules;
+        assert_eq!(rules.iter().find(|rule| rule.name == b".tdata").unwrap().align, 64);
 
         for (from, to) in [
             ("0x40000000", "0x10000000000000000"),

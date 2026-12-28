@@ -401,7 +401,7 @@ class SuiteWatcherTest(unittest.TestCase):
         self.assertIn("no complete SUITE directories DONE", result.stdout)
 
     def test_failing_done_stops_and_fails(self):
-        data = RECORDING.replace(b"DONE passed=117 failed=0", b"DONE passed=116 failed=1")
+        data = RECORDING.replace(b"DONE passed=%d failed=0" % len(CASES), b"DONE passed=%d failed=1" % (len(CASES) - 1))
         result, elapsed = self.replay(data, idle=5)
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn("completed; stopping", result.stdout)
@@ -548,8 +548,8 @@ class SuiteWatcherTest(unittest.TestCase):
         self.assertGreaterEqual(elapsed, 1)
 
     def test_done_with_missing_cases_is_failure(self):
-        data = ("SUITE directories START cases=117\n" + MEMORY_BEFORE +
-                "SUITE directories DONE passed=117 failed=0 skipped=0 total=117\n" + MEMORY_AFTER).encode()
+        data = (f"SUITE directories START cases={len(CASES)}\n" + MEMORY_BEFORE +
+                f"SUITE directories DONE passed={len(CASES)} failed=0 skipped=0 total={len(CASES)}\n" + MEMORY_AFTER).encode()
         result, _ = self.replay(data)
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn("no CASE line", result.stdout)

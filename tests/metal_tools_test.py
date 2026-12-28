@@ -3,6 +3,7 @@
 import hashlib
 import importlib.machinery
 import importlib.util
+import itertools
 import json
 from math import ceil
 import os
@@ -1930,6 +1931,12 @@ class DriverTest(StateTest):
         source = definition / source_name
         source.write_text(source.read_text() + '\n// Retained definition fixture.\n')
         captured = (repo / 'tests/fixtures/metal-suite-verdict/serials/20261105T043719Z-metal.txt').read_text()
+        # A boot is scored by its own commit's manifest, so this one lists the cases that ran.
+        ran = [case.split('/') for case in re.findall(r'(?m)^SUITE breengel CASE (\S+) ', captured)]
+        manifest = json.loads((definition / 'docs/suites/breengel.json').read_text())
+        manifest['categories'] = [dict(id=category, title=category, cases=[dict(id=case, title=case) for _, case in cases])
+                                  for category, cases in itertools.groupby(ran, key=lambda case: case[0])]
+        (definition / 'docs/suites/breengel.json').write_text(json.dumps(manifest))
         real_run = subprocess.run
 
         def scorer(command, **options):
@@ -2750,8 +2757,7 @@ class StagingTest(unittest.TestCase):
                     'efi-stub/rust-toolchain.toml']
         tracked = subprocess.check_output(["git", "ls-files", "scripts/metal/efi-stub/src"],
                                           cwd=TOOLS.parents[1], text=True)
-        expected += sorted(path.removeprefix("scripts/metal/") for path in tracked.splitlines()
-                           if path.endswith(".rs"))
+        expected += sorted(path.removeprefix("scripts/metal/") for path in tracked.splitlines())
         self.assertEqual([target.split('-tools/', 1)[1] for _, target in pushed], expected)
         self.assertTrue(all(Path(source).is_file() for source, _ in pushed))
         calls = [call.args[1:] for call in service.call_args_list]

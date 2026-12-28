@@ -1,5 +1,6 @@
 //! SysV AMD64 assembly in bas's Intel-style syntax.
 
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write;
 
@@ -27,6 +28,20 @@ use flow::Slot;
 use regalloc::{Access, ValueId};
 use thread::ThreadPlace;
 use varargs::VariadicFrame;
+
+/// `name` as an operand. The assembler reads a bare register name, `rip`, or
+/// `far` there as its own word, and a quoted one as a symbol.
+fn operand_symbol(name: &str) -> Cow<'_, str> {
+    let legacy = |name: &str| {
+        matches!(name, "ax" | "bx" | "cx" | "dx" | "si" | "di" | "bp" | "sp" | "ip")
+    };
+    let numbered = name.strip_prefix('r').map(|rest| rest.trim_end_matches(['b', 'w', 'd']));
+    let reserved = legacy(name)
+        || name.strip_prefix(['e', 'r']).is_some_and(legacy)
+        || matches!(name, "al" | "bl" | "cl" | "dl" | "ah" | "bh" | "ch" | "dh" | "sil" | "dil" | "bpl" | "spl" | "far")
+        || numbered.is_some_and(|number| matches!(number, "8" | "9" | "10" | "11" | "12" | "13" | "14" | "15"));
+    if reserved { format!("\"{name}\"").into() } else { name.into() }
+}
 
 pub(super) fn emit(unit: &TranslationUnit<'_>, options: super::Options) -> Result<String, Diagnostic> {
     let mut functions = HashMap::new();
@@ -997,7 +1012,7 @@ impl<'unit, 'src> Emitter<'unit, 'src> {
             writeln!(self.text, "    mov eax, {}", layout.vectors).unwrap();
         }
         if let Some(name) = direct {
-            writeln!(self.text, "    call {name}@plt").unwrap();
+            writeln!(self.text, "    call {}@plt", operand_symbol(name)).unwrap();
         } else {
             writeln!(self.text, "    call qword [rsp + {callee_slot}]").unwrap();
         }

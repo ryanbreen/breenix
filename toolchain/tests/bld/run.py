@@ -365,7 +365,7 @@ def tbss_takes_no_file_bytes(clang, bld, elfcheck, root):
                     "PT_TLS must cover the initialization image and the aligned zero-fill")
             require(tbss[1] == 8 and tbss[5] == length and tbss[3] == tdata[3] + 32,
                     "the TLS zero-fill must be a separate aligned NOBITS section")
-            # userspace/programs/linker.ld:30–46 puts .tdata after .data,
+            # userspace/programs/linker.ld puts .tdata after .data,
             # then TLS-only .tbss, then .bss aligned to 4 KiB. The last
             # file-backed section in this fixture's data load is .tdata.
             file_backed_end = tdata[3] + tdata[5]
@@ -407,7 +407,7 @@ def check_tbss_without_tdata(clang, bld, elfcheck, root):
     # gABI §§7.1 and 7.7: the zero-byte initialization image is aligned too.
     require(tls[2] % 64 == 0 and tls[3] == tbss[3] and tls[5:] == (0, 13, 64),
             "a .tbss-only PT_TLS must have a congruent, empty file image")
-    # userspace/programs/linker.ld:30–46 aligns ordinary BSS after .data.
+    # userspace/programs/linker.ld aligns ordinary BSS after .data.
     require(rw[2] + rw[5] == data[4] + data[5] and bss[3] == (data[3] + data[5] + 4095) & -4096,
             ".tbss-only storage changed the data load's file bytes or ordinary BSS address")
     require(struct.unpack_from("<i", blob, sections[b".text"][4])[0] == -64,
@@ -455,7 +455,8 @@ def check_script_gc_comdat_got(clang, bld, elfcheck, root):
     exe = root / "selection"
     blob, start, segments, sections = checked_executable(
         bld, elfcheck, exe, "-T", script, "--gc-sections", entry, *choices)
-    text, rodata, data, got = (sections[name] for name in (b".text", b".rodata", b".data", b".got"))
+    text, rodata, descriptors, data, got = (
+        sections[name] for name in (b".text", b".rodata", b".data.rel.ro", b".data", b".got"))
     require(start == text[3] == 0x48002000 and segments[0][2:4] == (0, 0x48000000),
             "ENTRY, location counter, SIZEOF_HEADERS or ALIGN was not applied")
     require(text[5] == 29 and blob[text[4] + 20] == 0x37, "GC or COMDAT selected the wrong code")
@@ -465,11 +466,12 @@ def check_script_gc_comdat_got(clang, bld, elfcheck, root):
         require(text[3] + 4 * i + 4 + displacement == got[3], f"{name} missed the GOT slot")
     require(got[5] == 8 and struct.unpack_from("<Q", blob, got[4])[0] == start + 20,
             "GOT must have one real pointer to the selected COMDAT definition")
-    require(rodata[2] & 1 == 0 and any(ph[1] == 4 and ph[3] <= rodata[3] < ph[3] + ph[5]
+    require(rodata[2] & 1 == 0 and any(ph[1] == 4 and ph[3] <= descriptors[3] < ph[3] + ph[5]
                                       for ph in segments if ph[0] == 1),
-            ".data.rel.ro must follow the read-only script selector")
-    require(struct.unpack_from("<IIQ", blob, rodata[4]) == (0x11223344, 0x55667788, start + 20)
-            and struct.unpack_from("<QQ", blob, text[4] + 12) == (rodata[3] + 8,
+            ".data.rel.ro must be in the read-only load, and must not make .rodata writable")
+    require(struct.unpack_from("<II", blob, rodata[4]) == (0x11223344, 0x55667788)
+            and struct.unpack_from("<Q", blob, descriptors[4]) == (start + 20,)
+            and struct.unpack_from("<QQ", blob, text[4] + 12) == (descriptors[3],
                                                                   ((rodata[3] << 8) | 0x37)),
             "section selection, COMDAT peers or relocated descriptors are wrong")
     require(struct.unpack_from("<Q", blob, data[4])[0] == 0xfedcba9876543210,

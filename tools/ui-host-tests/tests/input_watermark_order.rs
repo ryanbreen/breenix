@@ -8,7 +8,7 @@ use std::cell::RefCell;
 
 pub use breengel::{clock, font, pace, timer, tree};
 use input::abi::derived_serial;
-pub use real_breenix::{errno, error, input, time};
+pub use real_breenix::{errno, error, input, io, time, types};
 pub use real_gfx::ttf_font;
 use window::abi::{self, Plain};
 
@@ -26,6 +26,8 @@ mod clipboard {
 }
 #[path = "../../../userspace/programs/src/wm_suite/client_input.rs"]
 mod client_input;
+#[path = "../../../libs/breengel/src/cover.rs"]
+mod cover;
 pub use event::buttons;
 #[allow(dead_code)]
 #[path = "../../../libs/breengel/src/event.rs"]
@@ -120,6 +122,14 @@ mod window {
 
     pub fn resize(_: u64, _: u32, _: u32) -> Result<abi::Resize, Error> {
         panic!("no window resize in this test");
+    }
+
+    pub fn list(_: &mut [abi::WinInfo]) -> Result<usize, Error> {
+        panic!("no animation in this test");
+    }
+
+    pub fn with_id(_: u32, _: u64) -> Result<u64, Error> {
+        panic!("no event descriptor in this test");
     }
 
     pub fn read_events(

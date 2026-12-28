@@ -39,7 +39,7 @@ impl Project {
     }
 
     fn build(&self) -> Output {
-        self.command().arg("project.mk").output().unwrap()
+        self.command().args(["-f", "project.mk"]).output().unwrap()
     }
 
     fn command(&self) -> Command {
@@ -154,6 +154,56 @@ fn cycle_exits_2() {
     project.expect_error("project.mk:2:", "first -> second -> first");
 }
 
+// As GNU make 4.4.1 does, measured from the outside. #3120.
+#[test]
+fn goals_come_from_the_operands_and_the_first_ordinary_target() {
+    for (makefile, arguments, expected) in [
+        // A cycle, or a name that starts with a period, is not in the way of the goal.
+        (".DELETE_ON_ERROR:\n.hidden all:\n\t@echo $@\nx: y\ny: x\n", &[][..], "all\n"),
+        ("./all:\n\t@echo $@\nb:\n\t@echo b\n", &[], "./all\n"),
+        // Options can follow a goal, up to "--".
+        ("all b:\n\techo $@\n", &["all", "-s", "V=1", "-n", "b"], "echo all\necho b\n"),
+    ] {
+        let project = Project::new(makefile);
+        expect_stdout(
+            project.command().args(["-f", "project.mk"]).args(arguments).output().unwrap(),
+            expected,
+        );
+    }
+    // An operand is a goal, also where there is no makefile.
+    let project = Project::new("all:\n\t@echo parsed\n");
+    expect_stdout(project.command().arg("project.mk").output().unwrap(), "");
+    for (arguments, reason) in [
+        (&["missing"][..], "no rule to make"),
+        (&[], "no makefile found"),
+        (&["-f", "project.mk", "--", "-s"], "no rule to make"),
+        (&["-f", "/dev/null"], "no target to make"),
+    ] {
+        let output = project.command().args(arguments).output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{arguments:?}: {output:?}");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains(reason), "{arguments:?}: {stderr}");
+    }
+}
+
+// A compiler that is given no output writes into the current directory.
+#[test]
+fn a_built_in_rule_puts_the_object_beside_its_source() {
+    let project = Project::new("");
+    fs::create_dir(project.0.join("sub")).unwrap();
+    project.fixture("sub/foo.c", "source", 0);
+    project.fixture("foo.o", "unrelated", 0);
+    project.fixture(
+        "cc.sh",
+        "out=foo.o\nwhile test $# -gt 1; do test \"$1\" = -o && out=$2; shift; done\ncp \"$1\" \"$out\"\n",
+        0,
+    );
+    let output = project.command().args(["CC=sh cc.sh", "sub/foo.o"]).output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let read = |name: &str| fs::read_to_string(project.0.join(name)).unwrap();
+    assert_eq!((read("sub/foo.o"), read("foo.o")), ("source".into(), "unrelated".into()));
+}
+
 fn expect_stdout(output: Output, expected: &str) {
     assert!(output.status.success(), "{output:?}");
     assert_eq!(String::from_utf8(output.stdout).unwrap(), expected);
@@ -239,7 +289,7 @@ fn assignment_operators_posix_2024() {
     expect_stdout(
         append
             .command()
-            .arg("project.mk")
+            .args(["-f", "project.mk"])
             .env_remove("BMAKE_TEST_NEW_APPEND")
             .output()
             .unwrap(),
@@ -248,7 +298,7 @@ fn assignment_operators_posix_2024() {
     expect_stdout(
         conditional
             .command()
-            .arg("project.mk")
+            .args(["-f", "project.mk"])
             .env_remove("BMAKE_TEST_NEW_CONDITIONAL")
             .output()
             .unwrap(),
@@ -389,7 +439,7 @@ fn default_c_inference_uses_bundle_compiler_options() {
     assert!(output.status.success(), "{output:?}");
     assert_eq!(
         recipes,
-        [vec!["cc", "-o", "app", "app.c"], vec!["cc", "-c", "item.c"]]
+        [vec!["cc", "-o", "app", "app.c"], vec!["cc", "-c", "-o", "item.o", "item.c"]]
     );
 }
 
@@ -734,7 +784,7 @@ fn archive_member_rebuilt_when_source_newer() {
     project.fixture("rebuilt.a", &member_archive(20), 30);
     project.fixture(
         "compile.sh",
-        "test \"$*\" = '-c -DARCHIVE member.c' && cp member.c member.o",
+        "test \"$*\" = '-c -DARCHIVE -o member.o member.c' && cp member.c member.o",
         0,
     );
     project.fixture(
@@ -745,7 +795,7 @@ fn archive_member_rebuilt_when_source_newer() {
 
     expect_stdout(
         project.build(),
-        "sh compile.sh -c -DARCHIVE member.c\nsh archive.sh -rv lib.a member.o\nrm -f member.o\n",
+        "sh compile.sh -c -DARCHIVE -o member.o member.c\nsh archive.sh -rv lib.a member.o\nrm -f member.o\n",
     );
     assert_eq!(
         fs::read_to_string(project.0.join("lib.a")).unwrap(),

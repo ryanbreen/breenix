@@ -3,6 +3,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import signal
 import socket
@@ -531,7 +532,58 @@ class DevVmTest(unittest.TestCase):
         words = ['devvm.py', 'build', '--toolchain', '/unused', '--wonderland', 'topic']
         with patch.object(devvm, 'build') as build, patch.object(devvm.sys, 'argv', words):
             devvm.main()
-        self.assertEqual(build.call_args.args[1:], (Path('/unused'), 'topic'))
+        self.assertEqual(build.call_args.args[1:], (Path('/unused'), 'topic', None))
+
+    def provisioned(self, program):
+        """Provision a stand-in for the machine whose compiler makes `program`; give what it then selects.
+
+        Its disk selects an older toolchain, and its /lib is not looked at."""
+        name = 'aarch64-11111111-22222222'
+        machine = self.vm.base / 'machine'
+        toolchains, lib = machine / 'rust', machine / 'lib'
+        lib.mkdir(parents=True)
+        selection = lib / 'rust-current'
+        selection.write_text('aarch64-00000000-00000000\n')
+        run = subprocess.run
+
+        def bsync(command, **options):
+            compiler = toolchains / name / 'bin/rustc'
+            compiler.parent.mkdir(parents=True)
+            compiler.write_text(f"#!/bin/sh\ngrep -q 'fn main' proof.rs || exit 1\n"
+                                f"echo {shlex.quote(program)} > proof\nchmod 755 proof\n")
+            compiler.chmod(0o755)
+
+        def guest(command, **options):
+            if 'rustc' not in command and 'rust-current.new' not in command:
+                return subprocess.CompletedProcess(command, 0, '', '')
+            for path, stand_in in ((devvm.TOOLCHAINS, toolchains), ('/usr/lib/breenix', lib),
+                                   ('/bin/mktemp', '/usr/bin/mktemp'), ('sudo -n ', '')):
+                command = command.replace(path, str(stand_in))
+            return run(['/bin/sh', '-c', command], env={'HOME': str(machine), 'PATH': '/usr/bin:/bin'}, **options)
+
+        site = {'OPERATOR_USER': 'fixture', 'OPERATOR_UID': '1000'}
+        try:
+            with patch.object(self.vm, 'guest', side_effect=guest), \
+                    patch.object(devvm.subprocess, 'run', side_effect=bsync), \
+                    patch.object(devvm.toolchain, 'verify_version'), \
+                    patch.object(devvm.vm_site, 'load_site', return_value=site), \
+                    patch.object(devvm.devvm_share, 'provision'), \
+                    patch.object(devvm, 'reset_operator_once'):
+                devvm.provision(self.vm, self.vm.base / name)
+        finally:
+            self.assertEqual(sorted(path.name for path in machine.iterdir()), ['lib', 'rust'])  # No proof is left.
+            self.selected = selection.read_text().strip()
+        self.assertEqual(self.selected, name)
+        self.assertEqual((self.vm.run / 'toolchain-path').read_text(), f'{self.vm.base / name}\n')
+
+    def test_provision_selects_a_toolchain_that_works_there(self):
+        self.provisioned('echo "$@"')
+
+    def test_provision_leaves_the_selection_when_the_toolchain_does_not_work(self):
+        with self.assertRaisesRegex(ValueError, 'not selected.*exit 127.*no such library'):
+            self.provisioned('echo no such library >&2; exit 127')
+        self.assertEqual(self.selected, 'aarch64-00000000-00000000')
+        self.assertFalse((self.vm.run / 'toolchain-path').exists())
 
 
 if __name__ == '__main__':

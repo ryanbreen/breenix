@@ -17,6 +17,8 @@ mod gnu;
 mod gnu_macros;
 pub(crate) use gnu_macros::assemble as assemble_aarch64;
 
+/// A word of the source. A quoted symbol name keeps its quotes here, so it
+/// equals no register, size, or directive. `Parser::symbol` drops them.
 #[derive(Clone, Copy)]
 pub(crate) struct Token<'a> {
     pub(crate) text: &'a str,
@@ -30,7 +32,7 @@ impl Token<'_> {
                 .text
                 .as_bytes()
                 .first()
-                .is_some_and(|byte| byte.is_ascii_alphabetic() || matches!(byte, b'_' | b'.'))
+                .is_some_and(|byte| byte.is_ascii_alphabetic() || matches!(byte, b'_' | b'.' | b'"'))
     }
 }
 
@@ -141,8 +143,18 @@ impl<'src, 'obj> Parser<'src, 'obj> {
     pub(crate) fn word(&mut self) -> Token<'src> {
         self.peek();
         let start = self.column;
+        let quoted = self.byte() == b'"';
+        self.column += usize::from(quoted);
         while self.byte().is_ascii_alphanumeric() || matches!(self.byte(), b'_' | b'.' | b'$') {
             self.column += 1;
+        }
+        if quoted {
+            // Anything else in quotes is a string, which is no word.
+            if self.byte() == b'"' && self.column > start + 1 {
+                self.column += 1;
+            } else {
+                self.column = start;
+            }
         }
         let text = std::str::from_utf8(&self.line[start..self.column])
             .expect("the tokenizer only accepts ASCII word bytes");
@@ -276,6 +288,9 @@ impl<'src, 'obj> Parser<'src, 'obj> {
             return Err(self.error(name.column, "expected a symbol name"));
         }
         let at = self.location(name.column);
+        if let Some(quoted) = name.text.strip_prefix('"') {
+            return Ok(self.object.symbol(quoted.trim_end_matches('"'), at));
+        }
         if let Some(syntax) = &self.nasm {
             if name.text.starts_with('.') && !name.text.starts_with("..") {
                 let scope = syntax.scope.as_deref().ok_or_else(|| {
@@ -593,13 +608,14 @@ impl<'src, 'obj> Parser<'src, 'obj> {
         self.expect(b',', "expected ',' before symbol type")?;
         self.take(b'@');
         let kind = self.word();
-        self.object.symbols[index].kind = match kind.text {
+        let kind = match kind.text {
             "function" | "func" => STT_FUNC,
             "object" => STT_OBJECT,
             "tls" => STT_TLS,
             "notype" => STT_NOTYPE,
             _ => return Err(self.error(kind.column, "unsupported symbol type")),
         };
+        self.object.set_kind(index, kind);
         Ok(())
     }
 

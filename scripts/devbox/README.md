@@ -93,8 +93,10 @@ compares this inventory with the latest entry per package in shared
 `/var/lib/btest/installed.json` before archiving local changes.
 
 The image takes `bcargo` from `userspace/commands/btest/bootstrap/bcargo`. Run
-`bcargo --verify` on the box to check the selected x86 manifest and its
-payloads (including the runtime), compiler identity and K5 hello object.
+`bcargo --verify` on the box to check the selected x86 manifest, the files of the
+toolchain, the compiler identity, and the K5 hello object, and to compile and run a
+small program. It does not compare the runtime in `/lib`, which is newer than the
+manifest's once the programs of the box were synced.
 For a new toolchain, update the canonical manifest pin and the E6 Mac
 twin object and version pins in the launcher together.
 

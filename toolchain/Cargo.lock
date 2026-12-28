@@ -72,6 +72,10 @@ name = "bu-bytes"
 version = "0.1.0"
 
 [[package]]
+name = "bu-json"
+version = "0.1.0"
+
+[[package]]
 name = "bu-locale"
 version = "0.1.0"
 
@@ -88,6 +92,7 @@ name = "bu-sys"
 version = "0.1.0"
 dependencies = [
  "bu-bytes",
+ "bu-json",
  "libbreenix",
 ]
 

@@ -89,8 +89,9 @@ SECTIONS {
     } :data
 
     /* Thread-local storage template, ahead of .bss so .bss stays out of the
-     * file. The C library reads it through PT_TLS. */
-    .tdata : {
+     * file. The C library reads it through PT_TLS, and expects it at the
+     * alignment of that segment (linker.ld). */
+    .tdata : ALIGN(MAX(ALIGNOF(.tdata), ALIGNOF(.tbss))) {
         *(.tdata .tdata.*)
     } :data :tls
 

@@ -146,6 +146,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "bu-json"
+version = "0.1.0"
+
+[[package]]
 name = "bu-locale"
 version = "0.1.0"
 
@@ -160,6 +164,7 @@ dependencies = [
  "bu-opt",
  "bu-shadow",
  "bu-sys",
+ "bu-syslog",
  "bu-utmp",
 ]
 
@@ -260,6 +265,7 @@ name = "bu-sys"
 version = "0.1.0"
 dependencies = [
  "bu-bytes",
+ "bu-json",
  "libbreenix",
 ]
 

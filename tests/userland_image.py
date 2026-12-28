@@ -16,10 +16,18 @@ from devbox.dev_base import WORKSPACES, metadata, programs
 BU = Path('usr/libexec/breenix/bu')
 
 
+def place(name):
+    # The first row whose pattern matches a program places it.
+    rules = [row.split() for row in TABLE.read_text().splitlines() if row.startswith('bin ')]
+    destination = next((row[2] for row in rules if fnmatchcase(name, row[1])), None)
+    if destination is None:
+        raise SystemExit(f'missing layout row for {name}')
+    return name, Path(destination) / name
+
+
 def expected():
     packages = [package for workspace in WORKSPACES
                 for package in metadata(f'{workspace}/Cargo.toml', '--no-deps')['packages']]
-    rules = [row.split() for row in TABLE.read_text().splitlines() if row.startswith('bin ')]
     for package in packages:
         # Binary targets in the library crates are test adapters.
         if Path(package['manifest_path']).is_relative_to(ROOT / 'userland/crates'):
@@ -31,12 +39,17 @@ def expected():
         name = package['name']
         if name == 'init':
             continue  # PID 1 holds this command's library (scripts/userland_programs.py).
-        # The first row whose pattern matches a program places it.
-        destination = next((row[2] for row in rules if fnmatchcase(name, row[1])), None)
-        if destination is None:
-            raise SystemExit(f'missing layout row for {name}')
-        yield name, Path(destination) / name
+        yield place(name)
     yield 'bu', BU / 'bu'
+
+
+def own_repositories():
+    """The programs that an image has and the development commands do not."""
+    yield place('bcrypt-pbkdf')
+    for package in metadata('guskit/app/Cargo.toml', '--no-deps')['packages']:
+        for target in package['targets']:
+            if 'bin' in target['kind']:
+                yield place(target['name'])
 
 
 def bu_names():
@@ -52,7 +65,8 @@ def recipe(work, arch):
                       'WHOLE_PLAN="$(python3 "$SCRIPT_DIR/build_plan.py")"\nBUILD_PLAN="$WHOLE_PLAN"\n' +
                       source[source.index('# Ordinary seeds'):source.index('# Step 2: Build all')] +
                       'build_programs() { :; }\n'
-                      'build_packages() { shift 2; for name; do touch "$TESTS_DIR/$name.built"; done; }\n' +
+                      'build_packages() { shift 2; for name; do touch "$TESTS_DIR/$name.built"; done; }\n'
+                      'build_guskit() { for name; do case $name in --bin) ;; *) touch "$TESTS_DIR/$name.built" ;; esac; done; }\n' +
                       source[source.index('# Make each call that'):source.index('build_rust_programs() (')] +
                       'build_plan\n' +
                       source[source.index('# Each -p build'):source.index('# Check producer names')] +
@@ -77,6 +91,7 @@ def main():
     for name in sorted(paths.keys() | dev.keys()):
         if dev.get(name) != paths.get(name):
             failures.append(f'dev-base {name}: expected {paths.get(name)}, got {dev.get(name)}')
+    paths.update(own_repositories())
     for arch in ('aarch64', 'x86_64'):
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp)

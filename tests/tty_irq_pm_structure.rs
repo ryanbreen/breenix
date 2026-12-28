@@ -1,6 +1,5 @@
 //! #821 -- the TTY input IRQ entry takes no blocking `PROCESS_MANAGER`
-//! acquisition, and the pid-dependent work it used to do there happens in
-//! thread context instead.
+//! acquisition, and never chooses a foreground process group.
 //!
 //! The defect these rules pin: `TtyDevice::input_char_nonblock`, the body both
 //! architectures' input interrupts reach, called `crate::process::current_pid()`
@@ -50,7 +49,6 @@ fn repo_text(relative: &str) -> String {
 const DRIVER: &str = "kernel/src/tty/driver.rs";
 const LDISC: &str = "kernel/src/tty/line_discipline.rs";
 const PROCESS: &str = "kernel/src/process/mod.rs";
-const HANDLERS: &str = "kernel/src/syscall/handlers.rs";
 const STRICT_GATE: &str = "docker/qemu/run-aarch64-boot-test-strict.sh";
 const PROD_GATE: &str = "docker/qemu/run-aarch64-prod-profile-boot-test.sh";
 const X86_BOOT_GATE: &str = "docker/qemu/run-x86-boot-tests.sh";
@@ -450,9 +448,8 @@ fn validate_line_discipline_is_process_free(ldisc: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// #821 rule 3. The entry records the deferral in the branch the pid lookup
-/// used to sit in, and runs inside the scope that counts a reintroduction.
-fn validate_deferred_arm(driver: &str) -> Result<(), String> {
+/// #821 rule 3. The entry runs inside the scope that counts a reintroduction.
+fn validate_scope(driver: &str) -> Result<(), String> {
     let entry = function_body(driver, "input_char_nonblock")
         .ok_or_else(|| "driver.rs declares no input_char_nonblock".to_string())?;
     let normalized = normalized_code(entry);
@@ -460,89 +457,6 @@ fn validate_deferred_arm(driver: &str) -> Result<(), String> {
         return Err(
             "input_char_nonblock does not enter a NoBlockingProcessManagerScope, so a blocking \
              PROCESS_MANAGER acquisition taken from it would be counted by nothing"
-                .to_string(),
-        );
-    }
-    let mask = code_mask(entry);
-    // #822 amended this anchor. The entry used to read the `foreground_pgrp`
-    // MUTEX here; it now reads the lock-free snapshot that round publishes,
-    // because that mutex is one a thread holds with interrupts unmasked. The
-    // branch this rule is about -- record the adoption, count the deferral --
-    // is unchanged, and so is what makes it findable: the first mention of the
-    // foreground pgrp in the entry, followed by the block that mention gates.
-    let field = identifier_offsets(entry, &mask, "foreground_pgrp_snapshot")
-        .into_iter()
-        .next()
-        .ok_or_else(|| {
-            "input_char_nonblock no longer reads the foreground-pgrp snapshot".to_string()
-        })?;
-    let branch = braced_block(entry, &mask, field)
-        .ok_or_else(|| "input_char_nonblock's foreground_pgrp test has no block".to_string())?;
-    let branch = normalized_code(branch);
-    if !branch.contains("adopt_pending") {
-        return Err(
-            "input_char_nonblock's unset-foreground-pgrp branch does not record that an adoption \
-             is owed"
-                .to_string(),
-        );
-    }
-    if !branch.contains("TTY_IRQ_PM_DEFERRED") {
-        return Err(
-            "input_char_nonblock's unset-foreground-pgrp branch does not count the deferral"
-                .to_string(),
-        );
-    }
-    let consumer = function_body(driver, "adopt_deferred_foreground_pgrp")
-        .ok_or_else(|| "driver.rs declares no adopt_deferred_foreground_pgrp".to_string())?;
-    let consumer = normalized_code(consumer);
-    if !consumer.contains("adopt_pending") || !consumer.contains("TTY_IRQ_PM_ADOPTED") {
-        return Err(
-            "adopt_deferred_foreground_pgrp does not take the recorded adoption and count it"
-                .to_string(),
-        );
-    }
-    if function_body(driver, "adopt_foreground_pgrp_from_reader").is_none() {
-        return Err(
-            "driver.rs declares no adopt_foreground_pgrp_from_reader, the entry point a reader \
-             calls"
-                .to_string(),
-        );
-    }
-    Ok(())
-}
-
-/// #821 rule 4. The reader takes the adoption, with its own pid, after it has
-/// let go of the process-manager lock.
-fn validate_reader_takes_the_adoption(handlers: &str) -> Result<(), String> {
-    let read = function_body(handlers, "sys_read")
-        .ok_or_else(|| "handlers.rs declares no sys_read".to_string())?;
-    let mask = code_mask(read);
-    let call = identifier_offsets(read, &mask, "adopt_foreground_pgrp_from_reader")
-        .into_iter()
-        .next()
-        .ok_or_else(|| {
-            "sys_read never takes a deferred foreground-pgrp adoption, so the work #821 moved out \
-             of the interrupt is done by nobody"
-                .to_string()
-        })?;
-    if !normalized_code(read).contains("adopt_foreground_pgrp_from_reader(reader_pid)") {
-        return Err(
-            "sys_read does not hand the adoption the reading process's own pid".to_string(),
-        );
-    }
-    // Other descriptor arms drop the guard too; the release that counts is the
-    // stdin arm's own, the first one after that arm opens.
-    let stdin_arm = read
-        .find("FdKind::StdIo(0)")
-        .ok_or_else(|| "sys_read has no stdin arm".to_string())?;
-    let released = identifier_offsets(read, &mask, "manager_guard")
-        .into_iter()
-        .filter(|offset| *offset > stdin_arm && read[*offset..].starts_with("manager_guard)"))
-        .next()
-        .ok_or_else(|| "sys_read no longer drops its process-manager guard".to_string())?;
-    if call < released {
-        return Err(
-            "sys_read takes the adoption while it still holds the process-manager guard"
                 .to_string(),
         );
     }
@@ -681,13 +595,8 @@ fn the_line_discipline_names_no_process_manager() {
 }
 
 #[test]
-fn the_entry_defers_the_adoption_it_used_to_resolve_in_the_interrupt() {
-    validate_deferred_arm(&repo_text(DRIVER)).expect("#821 rule 3");
-}
-
-#[test]
-fn the_stdin_reader_takes_the_deferred_adoption() {
-    validate_reader_takes_the_adoption(&repo_text(HANDLERS)).expect("#821 rule 4");
+fn the_entry_runs_inside_the_scope_that_counts() {
+    validate_scope(&repo_text(DRIVER)).expect("#821 rule 3");
 }
 
 #[test]
@@ -784,28 +693,24 @@ fn replace_once(source: &str, from: &str, to: &str) -> String {
 #[test]
 fn deliberately_broken_copies_redden_the_rules() {
     let driver = repo_text(DRIVER);
-    let handlers = repo_text(HANDLERS);
     let process = repo_text(PROCESS);
     let ldisc = repo_text(LDISC);
     let sources = kernel_sources();
 
-    // Leg A -- the green control. Without it the six failing legs below are
+    // Leg A -- the green control. Without it the failing legs below are
     // satisfied by a rule set that rejects everything.
     validate_irq_entry_takes_no_blocking_pm(&driver).expect("control: rule 1 is green");
     validate_line_discipline_is_process_free(&ldisc).expect("control: rule 2 is green");
-    validate_deferred_arm(&driver).expect("control: rule 3 is green");
-    validate_reader_takes_the_adoption(&handlers).expect("control: rule 4 is green");
+    validate_scope(&driver).expect("control: rule 3 is green");
     validate_blocking_accessors_are_counted(&process).expect("control: rule 5 is green");
     validate_tty_irq_handlers(&sources).expect("control: rule 6 is green");
 
     // Leg B -- the defect itself, put back: the blocking pid lookup returns to
     // the interrupt-context entry.
-    let restored = replace_once(
+    let restored = inject_into_function(
         &driver,
-        "            self.adopt_pending.store(true, Ordering::Release);",
-        "            if let Some(current_pid) = crate::process::current_pid() {\n                \
-         self.set_foreground_pgrp(current_pid.as_u64());\n            }\n            \
-         self.adopt_pending.store(true, Ordering::Release);",
+        "input_char_nonblock",
+        "\n        let _ = crate::process::current_pid();",
     );
     assert_ne!(restored, driver, "leg B's mutation must apply");
     let error = validate_irq_entry_takes_no_blocking_pm(&restored)
@@ -815,20 +720,6 @@ fn deliberately_broken_copies_redden_the_rules() {
         "leg B reddened rule 1 for some other reason: {error}"
     );
 
-    // Leg C -- the deferral count is deleted, so the branch records 0.
-    let silent = replace_once(
-        &driver,
-        "TTY_IRQ_PM_DEFERRED.fetch_add(1, Ordering::Relaxed);",
-        "",
-    );
-    assert_ne!(silent, driver, "leg C's mutation must apply");
-    let error =
-        validate_deferred_arm(&silent).expect_err("leg C: a deleted deferral must redden rule 3");
-    assert!(
-        error.contains("count the deferral"),
-        "leg C reddened rule 3 for some other reason: {error}"
-    );
-
     // Leg D -- the no-blocking scope is deleted from the entry.
     let unscoped = replace_once(
         &driver,
@@ -836,48 +727,11 @@ fn deliberately_broken_copies_redden_the_rules() {
         "",
     );
     assert_ne!(unscoped, driver, "leg D's mutation must apply");
-    let error = validate_deferred_arm(&unscoped)
+    let error = validate_scope(&unscoped)
         .expect_err("leg D: a deleted no-blocking scope must redden rule 3");
     assert!(
         error.contains("NoBlockingProcessManagerScope"),
         "leg D reddened rule 3 for some other reason: {error}"
-    );
-
-    // Leg E -- the reader stops taking the adoption, so the work the entry
-    // deferred is done by nobody.
-    let unread = replace_once(
-        &handlers,
-        "crate::tty::driver::adopt_foreground_pgrp_from_reader(reader_pid);",
-        "",
-    );
-    assert_ne!(unread, handlers, "leg E's mutation must apply");
-    let error = validate_reader_takes_the_adoption(&unread)
-        .expect_err("leg E: a reader that drops the adoption must redden rule 4");
-    assert!(
-        error.contains("done by nobody"),
-        "leg E reddened rule 4 for some other reason: {error}"
-    );
-
-    // Leg F -- the reader takes it while it still holds the lock, which is the
-    // ordering the repair exists to avoid.
-    // The anchor is the code itself (ruling S28): 9a44a096's guarded stdin wait removed the
-    // comments the earlier anchor quoted, but kept the drop-then-adopt ordering.
-    // #3346 (1f807cbd2) stages the read buffer between the two, so the call is
-    // moved out of its place and back in ahead of the stdin arm's own drop.
-    let adoption = "            crate::tty::driver::adopt_foreground_pgrp_from_reader(reader_pid);\n";
-    let moved = replace_once(&handlers, adoption, "");
-    let stdin_arm = moved.find("FdKind::StdIo(0) =>").expect("leg F: sys_read has a stdin arm");
-    let arm_drop = stdin_arm
-        + moved[stdin_arm..]
-            .find("            drop(manager_guard);")
-            .expect("leg F: the stdin arm drops its guard");
-    let early = format!("{}{adoption}{}", &moved[..arm_drop], &moved[arm_drop..]);
-    assert_ne!(early, handlers, "leg F's mutation must apply");
-    let error = validate_reader_takes_the_adoption(&early)
-        .expect_err("leg F: taking the adoption under the guard must redden rule 4");
-    assert!(
-        error.contains("still holds"),
-        "leg F reddened rule 4 for some other reason: {error}"
     );
 
     // Leg G -- the blocking accessor stops counting itself.
@@ -1118,9 +972,9 @@ fn the_aarch64_gates_score_the_821_oracle_rather_than_merely_naming_it() {
 
     // Leg G. The boot_tests-only oracle appeared on the shipped profile.
     let leaked = format!(
-        "{prod}[TTY_IRQ_PM_ORACLE:aarch64:fg_unset_before=1:pm_blocking_acquires=0:deferred=2:\
+        "{prod}[TTY_IRQ_PM_ORACLE:aarch64:fg_unset_before=1:pm_blocking_acquires=0:\
          pgrp_set_by_entry=0:processed=2:buffered=2:irqs_enabled_before=1:holder_cpu=1:\
-         pm_busy_probe=1:hold_us=20000:entry_us=2:joined=1:adopted=1:adopted_pgrp=821:restored=1:\
+         pm_busy_probe=1:hold_us=20000:entry_us=2:joined=1:restored=1:\
          PASS:peer_hold]\n"
     );
     let (passed, output) = score_with_gate(

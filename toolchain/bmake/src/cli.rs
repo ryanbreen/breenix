@@ -146,9 +146,6 @@ impl Options {
                 reader::check_target(text, &location).map_err(|error| error.to_string())?;
                 self.targets.push(text.to_owned());
             }
-            if source == MacroSource::CommandLine {
-                parse_options = false;
-            }
         }
         Ok(())
     }
@@ -202,12 +199,11 @@ impl Options {
                 Err(error) => return Err(format!("{path}: {error}")),
             }
         }
-        // The earlier bmake units accept a single makefile operand.
-        if self.targets.len() == 1 && Path::new(&self.targets[0]).is_file() {
-            self.makefiles.push(self.targets.remove(0).into());
-            return Ok(());
+        // The built-in rules can still make the targets that were asked for.
+        if self.targets.is_empty() || self.inventory {
+            return Err("no makefile found (tried makefile and Makefile)".into());
         }
-        Err("no makefile found (tried makefile and Makefile)".into())
+        Ok(())
     }
 }
 
@@ -382,6 +378,9 @@ pub fn execute(arguments: impl IntoIterator<Item = OsString>) -> Result<(), Stri
         }
         let graph =
             Graph::for_targets(&makefile, &options.targets).map_err(|error| error.to_string())?;
+        if graph.roots.is_empty() {
+            return Err("no target to make".into());
+        }
         return run::build(
             &graph,
             &macros,

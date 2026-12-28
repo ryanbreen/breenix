@@ -76,7 +76,9 @@ def check(bin_dir, libc, root):
         os.utime(project / name, (baseline, baseline))
     before = {name: snapshot(project, name) for name in OUTPUTS}
     newer = baseline + 86400
-    os.utime(project / "util.h", (newer, newer))
+    header = project / "util.h"
+    header.write_text(header.read_text().replace("BASE 40", "BASE 50").replace("TOTAL 42", "TOTAL 52"))
+    os.utime(header, (newer, newer))
     if (project / "util.h").stat().st_mtime_ns <= max(mtime for _, mtime in before.values()):
         raise ValueError("util.h is not newer than the build outputs")
 

@@ -328,12 +328,14 @@ fn sleep_one_second() {
 }
 
 /// `init shell`: an interactive bsh on the console, respawned whenever it exits. No
-/// services, oracles or smoke tests.
+/// services, oracles or smoke tests. The shell leads a session that the console controls,
+/// so Ctrl-C reaches what runs in the foreground.
 fn run_shell_mode() -> ! {
     print!("[init] mode shell\n");
     print!("[init] shell ready\n");
+    let argv = [c"setsid".as_ptr().cast(), c"-c".as_ptr().cast(), c"/bin/bsh".as_ptr().cast(), core::ptr::null()];
     loop {
-        match spawn(b"/bin/bsh\0") {
+        match spawnv(b"/usr/bin/setsid\0", argv.as_ptr()) {
             Ok(shell) => {
                 let shell = shell.raw() as i32;
                 while reap_one() != Some(shell) {}

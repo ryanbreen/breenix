@@ -318,17 +318,23 @@ fn a_move_leaves_the_mount_hidden_below_it() {
     assert_eq!(points()[1..], [(hidden, "/a/x".to_string()), (id, "/b".to_string())]);
 }
 
-// The daemon behind a `ufs` mount is not told the flags, so a remount that
-// promised read-only would not keep it.
-#[test]
-fn a_ufs_mount_takes_no_flags() {
-    let tree = Tree::new();
-    let Place { path, cover, parent, custody, claim: _claim } = tree.at_root(b"a");
+/// A `ufs` mount, whose files a daemon serves.
+fn daemon_mount(place: Place) -> usize {
+    let Place { path, cover, parent, custody, claim: _claim } = place;
     let id = registry::allocate_id().unwrap();
     let user = registry::Backend::User(id as u64);
     let mut entry = registry::MountPoint::new(id, path, "ufs", RW, user, 1, Some(cover), Some(parent));
     entry.custody = Some(custody);
     registry::register_user(entry).unwrap();
+    id
+}
+
+// The daemon behind a `ufs` mount is not told the flags, so a remount that
+// promised read-only would not keep it.
+#[test]
+fn a_ufs_mount_takes_no_flags() {
+    let tree = Tree::new();
+    let id = daemon_mount(tree.at_root(b"a"));
     for mount_only in [true, false] {
         assert_eq!(mount_ops::remount(id, mount_only, RO, b""), Err(Errno(EINVAL)));
     }
@@ -586,6 +592,26 @@ fn dots_of_a_removed_directory(tree: Tree) {
         assert_eq!(found(path), Err(ENOENT as u64), "{path:?}");
     }
     assert_eq!(native_namei::shown_dir(&here()), Err(ENOENT as u64));
+}
+
+// mount(2): ENOENT for a target that is not there, also in /proc, and EBUSY for
+// one that has a filesystem mounted on it. #4516.
+#[test]
+fn a_mount_target_that_is_not_there_is_no_entry() {
+    let tree = Tree::new();
+    two_procs(&tree);
+    let caller = Caller::new();
+    let claim = |path: &[u8]| mount_ops::claim_cover(&caller.walk(path).unwrap()).map(drop);
+    for path in [&b"/nosuch"[..], b"/a/nosuch", b"/proc/nosuch", b"/a/proc/1/nosuch"] {
+        assert_eq!(claim(path), Err(ENOENT as u64), "{path:?}");
+    }
+    assert_eq!(claim(b"/a"), Err(EBUSY as u64));
+    // A daemon's filesystem, whose fixture has no names.
+    daemon_mount(tree.at_root(b"b"));
+    for (path, absent) in [(&b"/b/nosuch"[..], true), (b"/proc/nosuch", true), (b"/nosuch", true), (b"/b", false), (b"/a", false)] {
+        assert_eq!(caller.walk(path).unwrap().is_absent(), absent, "{path:?}");
+    }
+    assert_eq!(claim(b"/b/nosuch"), Err(ENOENT as u64));
 }
 
 // getcwd(3) and `..` in procfs mounted elsewhere than on /proc.

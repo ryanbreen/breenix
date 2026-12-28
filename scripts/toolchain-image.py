@@ -304,14 +304,10 @@ def seal(bundle, commit, arch, tool_record, milestone=None):
     for name in ("hello.c", "hello.expect", "diagnostic.c"):
         path = Path("c-core") / name
         sources[CORPUS / path] = corpus / path
-    for name in ("failure-status.mk", "graph-order.mk", "macro-precedence.mk",
-                 "noop-when-current.mk", "sample.src", "suffix-inference.mk"):
-        path = Path("make") / name
-        sources[CORPUS / path] = corpus / path
-    for name in ("Makefile", "main.c", "util.c", "util.h", "value.s", "project.expect"):
-        path = Path("project") / name
-        sources[CORPUS / path] = (corpus / "project-aarch64/value.s"
-                                  if arch == "aarch64" and name == "value.s" else corpus / path)
+    for category in ("make", "project"):
+        for source in sorted((corpus / category).iterdir()):
+            override = corpus / f"{category}-{arch}" / source.name
+            sources[CORPUS / category / source.name] = override if override.is_file() else source
     candidates = set(names)
     if len(candidates) != 30:
         raise ValueError("unexpected C candidate corpus")

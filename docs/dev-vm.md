@@ -151,6 +151,10 @@ scripts/devvm.sh start
 scripts/devvm.sh provision --toolchain "$out/$id"
 ```
 
+`provision` compiles and runs a small program with the toolchain in the guest
+before it selects it, so the guest's `/lib` may be newer than the toolchain, and its
+system disk may select another one. If the program fails, the selection stays as it was.
+
 The first `provision` of a VM directory also resets the operator account's
 password to the install lock `!` (`passwd -d`, then `passwd -l`) and restarts bdm,
 which ends a desktop session, so the

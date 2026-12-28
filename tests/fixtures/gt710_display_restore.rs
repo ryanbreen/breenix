@@ -6,6 +6,7 @@ use gpu_abi as abi;
 use abi::{Plain,backend};
 use display::owner;
 // SCANOUT_HOLDS_IMPORT
+#[path="../../kernel/src/gpu/text_mode.rs"] mod text_mode;
 #[path="../../kernel/src/gpu/rows.rs"] mod rows;
 use rows::Rows;
 #[path="../../kernel/src/gpu/gk208/mode_attempt.rs"] mod mode_attempt;
@@ -39,10 +40,15 @@ fn event(k:&'static str,id:u32){HOST.with(|h|h.borrow_mut().events.push((k,id)))
 fn notify(){}
 fn wait_for<R>(_:Option<u64>,_:bool,mut f:impl FnMut(&mut Core)->Option<R>)->Result<R,()>{with_core(|c|f(c).expect("unexpected blocked transition")).ok_or(())}
 fn caller()->Result<u64,i64>{Ok(99)}
+// The caller has the seat, so only the display's owner refuses its mode.
+mod fs {pub mod devfs {pub mod seat {pub fn admit_current()->Option<()>{Some(())}}}}
 mod syscall {pub mod display {pub static DISPLAY_OWNER_GROUP:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(u64::MAX);pub static DISPLAY_OWNER_PID:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(u64::MAX);}}
 mod console {
  pub fn give_back_display(){crate::event("redraw",0);}
  pub fn retire_firmware(){}
+ // No case here sets the mode of the text console, which has no owner.
+ pub fn has_screen()->bool{panic!("text mode change")}
+ pub mod font {pub fn set_mode(_:usize,_:usize,_:impl FnOnce()->Result<(),i64>)->Result<(),i64>{panic!("text mode change")}}
  pub fn handed_off(){}
  pub fn request_restore(_:u64){crate::HOST.with(|h|h.borrow_mut().restores+=1);}
  pub mod vt {
@@ -51,7 +57,7 @@ mod console {
   pub fn give_back_display(){crate::event("vt-back",0);}
  }
 }
-mod arch {pub fn with_interrupts<R>(f:impl FnOnce()->R)->R{f()}}
+mod arch {pub fn set_screen(_:u32,_:u32){}pub fn with_interrupts<R>(f:impl FnOnce()->R)->R{f()}}
 mod gk208 {
  pub fn console_state()->Option<(crate::abi::Mode,u64,bool,u64)>{
   let index=crate::HOST.with(|h|h.borrow().mode as usize);
@@ -76,7 +82,7 @@ mod gpu {pub fn display_active()->bool{true}pub mod console{pub fn active()->boo
 mod raster {
  #[derive(Clone,Copy)] pub struct Font;
  impl Font {pub fn for_display(_:usize,_:usize)->Self{Self}}
- #[derive(Clone,Copy)] pub struct Layout {pub width:usize,pub height:usize,pub stride_bytes:usize,pub bytes_per_pixel:usize,pub reserved:u8,pub bgr:bool,pub font:Font}
+ #[derive(Clone,Copy)] pub struct Layout {pub width:usize,pub height:usize,pub stride_bytes:usize,pub bytes_per_pixel:usize,pub reserved:u8,pub bgr:bool,pub font:Font,pub limit:Option<usize>,pub suite_panel:bool}
  impl Layout {pub fn bytes(&self)->usize{self.stride_bytes*self.height}}
 }
 mod console_display {
@@ -84,6 +90,7 @@ mod console_display {
   pub struct GpuCore;
   impl GpuCore {
    pub fn new()->Option<Self>{Some(Self)}
+   pub fn layout(&self)->crate::raster::Layout{panic!("these cases read no layout")}
    pub fn write(&self,shadow:&[u8],lines:std::ops::Range<usize>,_:fn()->bool)->bool {
     assert_eq!(lines,0..2);assert_eq!(shadow,[0x33;32]);crate::event("backing-write",50);true
    }
@@ -137,6 +144,8 @@ mod dev {
 mod screen {
  use super::*;use display::Binding;
  static RESOURCE:AtomicU64=AtomicU64::new(50);static PRESENTS:AtomicU64=AtomicU64::new(0);
+ pub(super) fn mode_index()->u32{display::KERNEL_MODE as u32}
+ fn pitch(width:usize)->usize{width*4}
  struct Target {context:u32,id:u32,pages:Arc<Pages>,mode:abi::Mode}
  impl Target {
   // SCREEN_METHODS
@@ -147,6 +156,7 @@ mod screen {
   fn ensure(&mut self)->Result<&Target,i64>{Ok(&self.0)}
  }
  // SCREEN_FUNCTIONS
+ pub(super) fn change_mode(_:u32,_:abi::Mode)->Result<(),i64>{panic!("text mode change")}
  pub fn reset_presents(){PRESENTS.store(0,Ordering::Release);}
  pub fn repaint_rows()->Result<(),i64>{let t=Lease::take();t.0.upload(3..7)?;t.0.flush(3..7)}
 }
@@ -208,7 +218,7 @@ fn readback_denied(tgid:u64,a:&abi::Readback,observer:Observer)->Result<(),Refus
  reset();with_core(|c|{c.display.stack.clear();});
  let mut firmware=[0x5a;32];let mut native=[0xaa;32];
  let cell=std::sync::OnceLock::new();cell.set(gk208::ConsoleSurface{pointer:native.as_mut_ptr() as usize,width:4,height:2,pitch:16}).ok().unwrap();
- let linear=console_display::linear::Linear{buffer:firmware.as_mut_ptr(),layout:raster::Layout{width:4,height:2,stride_bytes:16,bytes_per_pixel:4,reserved:0,bgr:true,font:raster::Font},native:cell,disabled:std::sync::atomic::AtomicBool::new(false),gpu_active:std::sync::atomic::AtomicBool::new(false)};
+ let linear=console_display::linear::Linear{buffer:firmware.as_mut_ptr(),layout:raster::Layout{width:4,height:2,stride_bytes:16,bytes_per_pixel:4,reserved:0,bgr:true,font:raster::Font,limit:None,suite_panel:false},native:cell,disabled:std::sync::atomic::AtomicBool::new(false),gpu_active:std::sync::atomic::AtomicBool::new(false)};
  assert!(linear.begin_pass());
  for _ in 0..3 {
   assert!(linear.write(&[0x33;32],0..2,||true));

@@ -1,6 +1,7 @@
 """Drive the desktop timeout, tick delivery, the app runner, and Bounce without a GPU."""
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import unittest
@@ -22,6 +23,8 @@ use breengel::app::{Next, Runner};
 use breengel::{Delivered, Event, timer};
 use libbreenix::{errno::Errno, error::Error, window::abi};
 use std::cell::Cell;
+
+LOOKS
 
 // Simulate the clock reads and empty event queue with no pending GPU work.
 mod clock {
@@ -64,7 +67,7 @@ mod window {
 }
 #[derive(Default)]
 struct Client {
-    id: u64, broken: bool, animating: bool, timers: timer::Timers, clock_redraw: bool,
+    id: u64, broken: bool, animating: bool, hidden: bool, looked_ns: u64, timers: timer::Timers, clock_redraw: bool,
     clock_participant: Option<clock::Participant>, ui_stamp: clock::Stamp, clock_dispatched: clock::Stamp,
 }
 impl Client {
@@ -72,6 +75,7 @@ impl Client {
     fn read_error(&self, _: &str, _: bool, _: u64, error: Error) -> Error { error }
     fn schedule_timers(&self) {}
     fn again_ns(&self) -> u64 { u64::MAX }
+    fn hidden(&self) -> bool { false }
     METHODS
 }
 
@@ -164,11 +168,17 @@ fn explicit_clock_step_keeps_all_requested_frames() {
     assert_eq!(sim.epochs(), 600);
 }
 '''
-        harness = harness.replace('PROVIDER', item(provider, 'pub fn real_now_ns(') + item(provider, 'pub fn stamp()'))
-        harness = harness.replace('METHODS', item(window, 'fn read(&mut self, block:') + item(window, 'fn deliver_clock('))
-        harness = harness.replace('APP', app)
+        harness = harness.replace('PROVIDER', item(provider, 'pub fn real_now_ns(') + item(provider, 'pub fn stamp()')
+                                  + item(provider, 'pub fn now_ns()'))
+        harness = harness.replace('METHODS', ''.join(item(window, method) for method in
+            ('fn moves(', 'fn next_frame_ns(', 'fn read(&mut self, block:', 'fn deliver_clock(')))
+        harness = harness.replace('LOOKS', '\n'.join(re.findall(r'(?m)^const \w+_LOOK_NS: .*', window)))
         with tempfile.TemporaryDirectory() as scratch:
             path = Path(scratch) / 'animation'
+            # The scene's own tests draw without a GPU, which only the gallery's Surface can.
+            scene = ROOT / 'userspace/programs/src/bounce/scene.rs'
+            path.with_name('scene.rs').write_text(scene.read_text().split('#[cfg(test)]')[0])
+            harness = harness.replace('APP', app.replace(str(scene), 'scene.rs'))
             path.with_suffix('.rs').write_text(harness)
             subprocess.run(['rustc', '--edition=2021', '-Dwarnings', '-O', '--test', path.with_suffix('.rs'),
                             *rustc_dependencies('breengel', 'libbreenix', 'libbui', 'libgfx', 'libjson'), '-o', path], check=True)

@@ -105,13 +105,13 @@ fn main() {
         )
         keyboard = (ROOT / "libs/libuitest/src/input.rs").read_text()
         chord = keyboard[keyboard.index("    pub fn chord("):keyboard.index("    pub fn type_text(")]
+        modifier = keyboard[keyboard.index("#[derive(Clone, Copy, Debug, PartialEq, Eq)]\npub enum Modifier {"):
+                            keyboard.index("pub trait KeyboardBackend")]
         execute("""
 type Delivery = ();
 mod key { pub const ENTER: u16 = 28; }
-#[derive(PartialEq)]
-struct Modifier;
-impl Modifier { fn code(&self) -> u16 { 42 } }
-struct Backend { focused: u64, bytes: Vec<u8>, open_window: bool }
+{MODIFIER}
+struct Backend { focused: u64, bytes: Vec<u8>, open_window: bool, manager: Vec<bool> }
 impl Backend {
     fn text(&mut self, text: &str, window: u64) -> Result<(), String> {
         if self.focused != window { return Err("text reached another window".into()); }
@@ -129,6 +129,12 @@ impl Backend {
         }
         Ok(())
     }
+    // The window manager keeps this key, so no window has to have the focus.
+    fn wm_key(&mut self, code: u16, pressed: bool) -> Result<u64, String> {
+        assert_eq!(code, 125);
+        self.manager.push(pressed);
+        Ok(0)
+    }
 }
 struct Keyboard { backend: Backend }
 impl Keyboard {
@@ -142,17 +148,26 @@ impl App {
 fn main() {
     for open_window in [false, true] {
         let mut app = App { window: 14, keys: Keyboard {
-            backend: Backend { focused: 14, bytes: Vec::new(), open_window }
+            backend: Backend { focused: 14, bytes: Vec::new(), open_window, manager: Vec::new() }
         }};
         app.type_line("launch-helper").expect("command submission must finish across a focus change");
         assert_eq!(app.keys.backend.bytes, b"launch-helper\\n");
         assert_eq!(app.keys.backend.focused, if open_window { 15 } else { 14 });
         // Keep the physical-key API compiled and exercise its stable-focus path.
         app.keys.backend.focused = 14;
-        app.key(30, &[]).unwrap();
+        app.key(30, &[Modifier::Shift]).unwrap();
+        assert!(app.keys.backend.manager.is_empty());
+        // Super is held no longer than the key, even if the app loses the focus.
+        for focused in [14, 15] {
+            app.keys.backend.focused = focused;
+            assert_eq!(app.key(30, &[Modifier::Super]).is_ok(), focused == 14);
+            assert_eq!(std::mem::take(&mut app.keys.backend.manager), [true, false]);
+        }
+        app.keys.backend.focused = 14;
+        app.key(30, &[Modifier::Ctrl, Modifier::Alt]).unwrap();
     }
 }
-""".replace("{CHORD}", chord).replace("{METHODS}", methods))
+""".replace("{MODIFIER}", modifier).replace("{CHORD}", chord).replace("{METHODS}", methods))
 
     def test_clipboard_ready_is_after_the_owner_window_is_destroyed(self):
         fixture = ROOT / "userspace/programs/src/clip_set_test.rs"

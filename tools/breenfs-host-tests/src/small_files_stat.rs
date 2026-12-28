@@ -29,18 +29,19 @@ const METRICS: [&str; 7] = [
 // the same totals. The old decoder has no payload accumulation to instrument.
 const MAIN_TOTAL: [u64; 7] = [296, 0, 2_255, 592, 30_418, 422, 92_731];
 
-#[test]
-fn small_files_stat_work_does_not_exceed_main() {
+/// Run the body of the test `name` in a process of its own.
+///
+/// Path-cache sets, topology, and instance IDs are process-wide. Other tests'
+/// mounts and releases would change the collision pattern, drop a resident
+/// snapshot, or invalidate a walk.
+fn alone(name: &str, body: fn()) {
     const CHILD: &str = "BREENFS_SMALL_FILES_STAT_CHILD";
     if std::env::var_os(CHILD).is_some() {
-        replay();
+        body();
         return;
     }
 
-    // Path-cache sets, topology and instance IDs are process-wide. Other
-    // mounts would change the collision pattern or invalidate this walk.
-    let test = module_path!().split_once("::").unwrap().1.to_owned()
-        + "::small_files_stat_work_does_not_exceed_main";
+    let test = module_path!().split_once("::").unwrap().1.to_owned() + "::" + name;
     let output = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", &test, "--nocapture"])
         .env(CHILD, "1")
@@ -49,11 +50,16 @@ fn small_files_stat_work_does_not_exceed_main() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     print!("{stdout}");
     assert!(
-        output.status.success() && stdout.contains("small-files stat totals"),
-        "replay exited {}\n{}",
+        output.status.success() && stdout.contains("test result: ok. 1 passed"),
+        "{name} exited {}\n{}",
         output.status,
         String::from_utf8_lossy(&output.stderr),
     );
+}
+
+#[test]
+fn small_files_stat_work_does_not_exceed_main() {
+    alone("small_files_stat_work_does_not_exceed_main", replay);
 }
 
 fn replay() {
@@ -184,6 +190,10 @@ fn open_parent(fs: &BreenFs<YieldWait>, components: &[&[u8]]) -> std::sync::Arc<
 
 #[test]
 fn namespace_edits_keep_parent_attr_lookup_off_the_mount_lock() {
+    alone("namespace_edits_keep_parent_attr_lookup_off_the_mount_lock", namespace_edits);
+}
+
+fn namespace_edits() {
     let (fs, _disk) = small_files_mount(3_481_203);
     let dir = fs.create(ROOT_DIR, b"shard", NewNode::Directory {
         attrs: InodeAttrs::new(0o755, 0, 0),
