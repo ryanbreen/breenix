@@ -3,7 +3,8 @@
 A requested finite idle timeout is returned without a failure diagnostic;
 other errors retain the full diagnostic and their original return value.
 An animating window waits for what is left of its frame after drawing. A window that lost a
-frame waits out the pause, and then asks for the frame once.
+frame waits out the pause, and then asks for the frame once. An idle window learns before it
+waits for an event that a frame it committed without waiting was lost.
 """
 from pathlib import Path
 import subprocess
@@ -40,13 +41,13 @@ mod window {
   let expected = match std::env::args().nth(1).as_deref() {
    Some("drew") => 9_000_000, // 7 ms of the frame's 16 went to drawing.
    Some("drew-long") => 0,
-   Some("lost") if timeout != u64::MAX => {
+   Some("lost" | "late") if timeout != u64::MAX => {
     assert!(timeout <= 16_000_000);
     std::thread::sleep(std::time::Duration::from_nanos(timeout));
     timeout
    }
    Some("signal-drawing") => 16_000_000,
-   Some("lost" | "signal") => u64::MAX,
+   Some("lost" | "late" | "signal") => u64::MAX,
    _ => 100_000_000,
   };
   assert_eq!((id, block, timeout), (42, true, expected));
@@ -77,15 +78,20 @@ impl Participant { fn page(&self) -> Self { Self }
 }
 const HIDDEN_LOOK_NS: u64 = 100_000_000;
 struct Window { id: u64, width: u32, height: u32, broken: bool, asked: bool, pace: pace::Pace, hidden: bool, looked_ns: u64, clock_participant: Option<Participant>, timers: Timers,
- animating: bool, clock_redraw: bool, ui_stamp: clock::Stamp }
+ animating: bool, ui_stamp: clock::Stamp, pending_fails: bool }
 impl Window {
- fn finish_pending(&mut self) -> Result<(), Error> { Ok(()) }
+ fn finish_pending(&mut self) -> Result<(), Error> {
+  if !std::mem::take(&mut self.pending_fails) { return Ok(()); }
+  (self.broken, self.asked) = (true, false);
+  self.pace.refused();
+  Err(Error::Os(Errno::EIO))
+ }
  // READ
  // DIAGNOSTIC
 }
 fn main() {
  let mut win = Window { id: 42, width: 320, height: 200, broken: false, asked: false, pace: Default::default(), hidden: false, looked_ns: 0, clock_participant: None, timers: Timers,
-  animating: false, clock_redraw: false, ui_stamp: clock::stamp() };
+  animating: false, ui_stamp: clock::stamp(), pending_fails: false };
  match std::env::args().nth(1).as_deref() {
   Some("lost") => {
    win.broken = true;
@@ -95,6 +101,11 @@ fn main() {
    assert!(win.events(true, u64::MAX).unwrap().is_empty(), "asked again");
    win.pace.worked();
    win.pace.wait();
+  }
+  Some("late") => {
+   win.pending_fails = true;
+   let asked = win.events(true, u64::MAX).unwrap();
+   assert!(matches!(asked[..], [abi::WindowEvent { kind: 7, width: 320, height: 200 }]), "waits for an event with its frame lost");
   }
   Some("signal") => assert!(win.events(true, u64::MAX).unwrap().is_empty()),
   Some("signal-drawing") => {
@@ -129,7 +140,7 @@ fn main() {
             subprocess.run(compiler + ['-Dwarnings', str(path / 'check.rs'), '-o', str(path / 'check')], check=True)
             timeout = subprocess.run([str(path / 'check')], capture_output=True, text=True, check=True)
             self.assertNotIn('WINDOW_READ_ERROR', timeout.stderr)
-            for mode in ['drew', 'drew-long', 'hidden', 'lost', 'signal', 'signal-drawing']:
+            for mode in ['drew', 'drew-long', 'hidden', 'lost', 'late', 'signal', 'signal-drawing']:
                 with self.subTest(mode=mode):
                     subprocess.run([str(path / 'check'), mode], check=True)
             for mode, errno, timeout_ns in [('eio', 'EIO', '100000000'),

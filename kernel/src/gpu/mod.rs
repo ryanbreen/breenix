@@ -1889,7 +1889,9 @@ impl Core {
 
     /// The watchdog (section 1.4.1): quarantine the context of a submission or a
     /// synchronous request the device has not answered 2 s after it was sent, and have the
-    /// device reset when it then makes no progress for 2 s.
+    /// device reset when it then makes no progress for 2 s. A native flip that still has not
+    /// latched then resets it whatever else progresses: the head answers apart from the
+    /// engines that draw, and every later flip and display change waits for that latch.
     fn watchdog(&mut self, now: u64) {
         if self.dev.is_none() || self.reset_wanted {
             return;
@@ -1898,7 +1900,12 @@ impl Core {
             let busy = self.stalled || !self.backlog.is_empty() || self.dev.as_ref().is_some_and(|d| d.outstanding() > 0);
             if !busy {
                 self.quarantined_at = None;
-            } else if now.saturating_sub(at.max(self.last_progress)) >= limits::WATCHDOG_NS {
+            }
+            let unlatched = dev::backend() == abi::backend::GK208 && self.subs.values().any(|s|
+                s.published && s.present.is_some()
+                    && s.sent_ns.is_some_and(|sent| now.saturating_sub(sent) >= 2 * limits::WATCHDOG_NS));
+            let since = if unlatched { at } else { at.max(self.last_progress) };
+            if busy && now.saturating_sub(since) >= limits::WATCHDOG_NS {
                 self.reset_wanted = true;
                 notify();
                 wake_reaper();

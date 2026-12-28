@@ -332,7 +332,8 @@ impl Window {
     /// Accept the acquired frame without waiting for its rendering. Kernel publication
     /// retains the previous front until the accepted writers complete; ACQUIRE waits for
     /// that decision and reports a late failure once as EIO. A frame whose drawing failed is
-    /// lost with its buffer.
+    /// lost with its buffer. The next dispatch or wait for events waits for the rendering
+    /// first, and asks for a lost frame again.
     pub fn commit_async(&mut self, damage: &[abi::Rect]) -> Result<Committed, Error> {
         if let Some(e)=self.gpu.as_ref().and_then(|s|s.error()) {
             return Err(self.lose(Error::Os(Errno::from_raw(-e))));
@@ -517,13 +518,11 @@ impl Window {
     }
 
     fn read(&mut self, block: bool, timeout_ns: u64) -> Result<Vec<abi::WindowEvent>, Error> {
-        // Complete any prior asynchronous publication before dispatch can mark
-        // new timer work dirty.
-        if self.animating || self.timers.next_deadline() != u64::MAX || self.clock_redraw {
-            match self.finish_pending() {
-                Err(e) if !self.broken => return Err(self.read_error("finish-pending", block, timeout_ns, e)),
-                _ => {}
-            }
+        // Complete any prior asynchronous publication before dispatch can mark new timer work
+        // dirty, and before a wait: no event tells that its frame was lost.
+        match self.finish_pending() {
+            Err(e) if !self.broken => return Err(self.read_error("finish-pending", block, timeout_ns, e)),
+            _ => {}
         }
         let mut raw = vec![<abi::WindowEvent as abi::Plain>::ZERO; 64];
         if self.clock_participant.is_none() {

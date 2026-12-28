@@ -351,7 +351,8 @@ and 415 (`652a4494`) was reverted (`0f53872e`) and is not reapplied.
 - **The watchdog.** A submission whose fence has not completed 2 s after it was sent is treated as hung: its
   context is quarantined (its pending fences complete with EIO `device-hung`, its targets become invalid,
   further submissions to it are refused with ESTALE) and the kernel destroys the device context. If the device's queue
-  makes no progress for another 2 s after that quarantine, the kernel resets the device (virtio-gpu reset and
+  makes no progress for another 2 s after that quarantine, or a flip that a GK208 accepted has not latched by
+  then, whatever other work progresses, the kernel resets the device (virtio-gpu reset and
   reinitialization; SVGA3's restart in the VMware backend), every context gets EIO `device-reset`, and the
   display owner and compositor recreate their resources; the console is redrawn. virtio-gpu defines no
   per-context cancellation, so destroying a context is not assumed to stop host work. Completing a fence
@@ -363,10 +364,10 @@ and 415 (`652a4494`) was reverted (`0f53872e`) and is not reapplied.
 - **Device errors quarantine one context; resets are for the device.** A submission the device answers with
   an error completes its fence with EIO `device-error`, and its targets become invalid. Two consecutive
   submissions of one context completing with device errors (no OK completion between them, in fence order)
-  quarantine that context and no other: further submissions to it return EIO, its submissions already sent
+  quarantine that context and no other: further submissions to it return ESTALE, its submissions already sent
   complete with the device's own answers, and the kernel then destroys its device context. Other contexts,
   of the same process or another, stay live. The device is reset only for a device fault or the watchdog's
-  no-progress condition above, never because one process's submissions fail. A device fault is a failure of
+  conditions above, never because one process's submissions fail. A device fault is a failure of
   the device rather than of one context's stream: on virtio-gpu, the device setting `DEVICE_NEEDS_RESET`
   (VirtIO 1.3 section 2.1), a used-ring entry naming a descriptor the kernel did not post or a length past
   its buffer, or the failure of a command the kernel issues on its own behalf outside any process's context

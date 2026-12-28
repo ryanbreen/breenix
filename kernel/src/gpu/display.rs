@@ -551,22 +551,23 @@ pub(super) fn present_as(tgid: u64, context: u64, target: u64, on_sent: &dyn Fn(
 pub(super) fn composite_present_time(fence: u64, content_ready_ns: u64) -> Result<u64, i64> {
     #[cfg(target_arch = "x86_64")]
     if dev::backend() == abi::backend::GK208 {
-        let id = wait_for_completion(None, true, CompletionWait::Worker, |c| {
+        // A flip that never latches, or a head whose counter stopped, gives no presentation
+        // time: the composite fails at the watchdog's bound, without a time made up for it.
+        let bound = now_ns().saturating_add(limits::WATCHDOG_NS);
+        let ended = |stop| match stop { Stop::Timeout => EIO, Stop::Interrupted => EINTR };
+        let id = wait_for_completion(Some(bound), true, CompletionWait::Worker, |c| {
             if c.display.outstanding != 0 { return None; }
             Some(c.display.binding.filter(|b| b.fence == fence && c.display.known)
                 .map(|b| b.id).ok_or(EIO))
-        }).map_err(|_| EINTR)??;
+        }).map_err(ended)??;
         let resource = dev::resource_id(id).ok_or(EIO)?;
-        // A head whose counter stopped gives no presentation time: the composite fails at the
-        // watchdog's bound, without a time made up for it.
-        let bound = now_ns().saturating_add(limits::WATCHDOG_NS);
         return wait_for_completion(Some(bound), true, CompletionWait::Presentation, |_| {
             match crate::gk208::completed_present_time(resource, content_ready_ns) {
                 Ok(Some(at)) => Some(Ok(at)),
                 Ok(None) => None,
                 Err(_) => Some(Err(EIO)),
             }
-        }).map_err(|stop| match stop { Stop::Timeout => EIO, Stop::Interrupted => EINTR })?;
+        }).map_err(ended)?;
     }
     // Virtual backends have no physical vblank: their completed flush is the
     // presentation event. Capture it here, before scene bookkeeping/copy-out.

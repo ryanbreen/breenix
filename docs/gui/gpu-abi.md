@@ -265,7 +265,7 @@ complete only when every earlier fence of its context is.
 | 0 OK | the device completed the submission |
 | 1 DEVICE_ERROR | the device answered with an error; `answer` is its virtual response type or backend-6 tagged native fault. Two consecutive DEVICE_ERROR completions on one context quarantine that context only (`COUNTERS` state 1); the device is not reset |
 | 2 DEVICE_HUNG | the watchdog found it outstanding 2 s after it was sent and quarantined its context |
-| 3 DEVICE_RESET | the device was reset with it outstanding; resets happen only for a device fault or the watchdog's no-progress condition (`docs/gui/gpu.md` section 1.4.1) |
+| 3 DEVICE_RESET | the device was reset with it outstanding; resets happen only for a device fault or the watchdog's conditions (`docs/gui/gpu.md` section 1.4.1) |
 | 4 FENCE_MISMATCH | the device's answer carried another submission's fence |
 
 These statuses describe the caller-visible result, not permission to release DMA backing. In particular,
