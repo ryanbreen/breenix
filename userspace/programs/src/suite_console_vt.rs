@@ -638,19 +638,67 @@ pub fn vt_devices_stopped_output() -> CaseResult {
         });
         interrupted.map_err(|e| format!("a signal: {e}"))?;
 
+        // A stop catches a write in the middle. Another terminal is written to meanwhile, a
+        // signal ends the write with its count, and the rest goes out once the output goes on.
+        let mut caught = false;
+        for _ in 0..5 {
+            let mut writer = Child::spawn(|| {
+                handle(signal::SIGUSR1, on_interrupt)?;
+                let text = vec![b'\r'; 1 << 20];
+                let put = |from: usize| {
+                    io::write(terminal.fd, &text[from..]).map_err(|e| format!("a write that is stopped: {e:?}"))
+                };
+                let mut done = put(0)?;
+                while done == text.len() {
+                    done = put(0)?;
+                }
+                let rest = put(done)?;
+                require(done + rest == text.len(), &format!("{done} and {rest} bytes went out of {}", text.len()))
+            })?;
+            sleep(50);
+            stop(&terminal)?;
+            sleep(50);
+            let waits = writer.running();
+            let other = Child::spawn(|| Term::vt(VT - 1)?.write(b"\r")).and_then(|mut child| child.finish(1000));
+            let _ = signal::kill(writer.pid, signal::SIGUSR1);
+            sleep(50);
+            terminal.ok("TCXONC 1", TCXONC, 1)?;
+            require(waits, "a write to a stopped terminal did not wait")?;
+            other.map_err(|e| format!("a write to another terminal: {e}"))?;
+            match writer.finish(5000) {
+                // The stop came between two writes.
+                Err(e) if e.contains("EINTR") => {}
+                result => {
+                    result?;
+                    caught = true;
+                    break;
+                }
+            }
+        }
+        require(caught, "no stop caught a write in the middle")?;
+
         // A poll for writing sleeps while the output is stopped, and returns once it goes on.
-        let writable = |ms: i32| -> Verdict<bool> {
-            let mut fds = [io::PollFd::new(terminal.fd, io::poll_events::POLLOUT)];
-            io::poll(&mut fds, ms).map(|n| n != 0).map_err(|e| format!("poll: {e}"))
+        let poll_sleeps = |polled: &Term| -> Verdict {
+            let writable = |ms: i32| -> Verdict<bool> {
+                let mut fds = [io::PollFd::new(polled.fd, io::poll_events::POLLOUT)];
+                io::poll(&mut fds, ms).map(|n| n != 0).map_err(|e| format!("poll: {e}"))
+            };
+            require(writable(0)?, "poll: a terminal whose output runs is not writable")?;
+            stop(&terminal)?;
+            let mut poller = Child::spawn(|| writable(-1).map(drop))?;
+            sleep(200);
+            let slept = poller.running();
+            terminal.ok("TCXONC 1", TCXONC, 1)?;
+            require(slept, "poll: a terminal whose output is stopped is writable")?;
+            poller.finish(1000).map_err(|e| format!("a poll as the output goes on: {e}"))
         };
-        require(writable(0)?, "poll: a terminal whose output runs is not writable")?;
-        stop(&terminal)?;
-        let mut poller = Child::spawn(|| writable(-1).map(drop))?;
-        sleep(200);
-        let slept = poller.running();
-        terminal.ok("TCXONC 1", TCXONC, 1)?;
-        require(slept, "poll: a terminal whose output is stopped is writable")?;
-        poller.finish(1000).map_err(|e| format!("a poll as the output goes on: {e}"))?;
+        poll_sleeps(&terminal)?;
+        // So does one of an alias whose output TIOCCONS sends here.
+        let alias = tty0()?;
+        terminal.ok("TIOCCONS", text::TIOCCONS, 0)?;
+        let redirected = poll_sleeps(&alias);
+        alias.ok("TIOCCONS", text::TIOCCONS, 0)?;
+        redirected.map_err(|e| format!("redirected: {e}"))?;
 
         stop(&terminal)?;
         drop(terminal);

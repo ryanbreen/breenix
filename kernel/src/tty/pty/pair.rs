@@ -366,6 +366,11 @@ impl PtyPair {
             || self.input_flow_stopped.load(Ordering::SeqCst)
     }
 
+    /// poll(2)'s POLLOUT for the slave: output runs, and the ring has room.
+    pub fn output_ready(&self) -> bool {
+        !self.output_stopped() && self.slave_to_master.lock().space() > 0
+    }
+
     /// Publish an input/settings flow change under ldisc, then wake outside it.
     pub fn update_input_flow(&self) {
         let ld = self.ldisc.lock();

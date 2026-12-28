@@ -11,7 +11,9 @@ use crate::console::kd_ioctl as kd;
 use crate::console::font;
 use crate::fs::devfs::DeviceType;
 use crate::syscall::errno::{EFAULT, EINVAL, ENOTTY, ENXIO, EPERM, ESRCH};
+use crate::syscall::multiplex::Waiters;
 use crate::syscall::userptr::{copy_from_user, copy_to_user};
+use core::sync::atomic::{AtomicU64, Ordering};
 
 // Debian buster ioctl_list(2), ioctl_console(2) and contract 4.1.
 pub const TIOCLINUX: u64 = 0x541C;
@@ -44,21 +46,38 @@ enum Target {
 }
 
 impl Target {
-    /// Whether output still goes here: not to a revoked terminal, or one that has hung up.
-    fn takes_output(&self) -> bool {
+    /// Whether a write that is sent here goes on without waiting, or None once output no
+    /// longer goes here: to a revoked terminal, or one that has hung up.
+    fn output_ready(&self) -> Option<bool> {
         match self {
             Target::Screen(tty, opened) => {
-                tty.upgrade().is_some_and(|tty| !super::revoke::vt_revoked_since(tty.vt(), *opened))
+                let tty = tty.upgrade().filter(|tty| !super::revoke::vt_revoked_since(tty.vt(), *opened))?;
+                Some(!tty.transmission_stopped())
             }
             Target::Slave(pair, opened) => {
-                pair.upgrade().is_some_and(|pair| !pair.master_closed() && !pair.revoked_since(*opened))
+                let pair = pair.upgrade().filter(|pair| !pair.master_closed() && !pair.revoked_since(*opened))?;
+                Some(pair.output_ready())
             }
         }
+    }
+
+    /// The queue that such a write waits on, or that a poll for one does.
+    fn writers(self) -> Option<Waiters> {
+        Some(match self {
+            Target::Screen(tty, _) => Waiters::Static(crate::ipc::stdin::input_queue(tty.upgrade()?.vt())),
+            Target::Slave(pair, _) => Waiters::Terminal(pair.upgrade()?, |pair| &pair.slave_writers),
+        })
     }
 }
 
 static REDIRECT: crate::sync::SpinLock<vt::Redirect<crate::ipc::fd::OpenFileDescription, Target>> =
     crate::sync::SpinLock::new(vt::Redirect::new());
+
+/// How often TIOCCONS has set or reset the route: a poll that saw another number
+/// before it was on its queues looks again.
+static ROUTES: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn routes() -> u64 { ROUTES.load(Ordering::SeqCst) }
 
 pub(crate) fn redirect(fd: i32) -> Result<i32, i32> {
     use crate::ipc::fd::FdKind;
@@ -82,6 +101,7 @@ pub(crate) fn redirect(fd: i32) -> Result<i32, i32> {
         _ => return Err(ENOTTY),
     };
     REDIRECT.lock().set(admin, target)?;
+    ROUTES.fetch_add(1, Ordering::SeqCst);
     // The aliases' own output may be stopped, and the target's is not: who polls one for
     // writing looks again. The process manager is held.
     for number in [1, vt::foreground()] {
@@ -109,19 +129,31 @@ pub(crate) fn write(device: DeviceType, bytes: &[u8], nonblocking: bool, opened:
         }
     }
     match tty.write_opened(bytes, nonblocking, opened) {
-        Ok(()) => {
-            super::times::vt_was_written(tty.vt(), bytes.len());
-            SyscallResult::Ok(bytes.len() as u64)
+        Ok(written) => {
+            super::times::vt_was_written(tty.vt(), written);
+            SyscallResult::Ok(written as u64)
         }
         Err(e) => SyscallResult::Err(e as u64),
     }
 }
 
+/// Where TIOCCONS sends the output of `device`, which it does for the console aliases.
+fn route_of(device: DeviceType) -> Option<Target> {
+    if matches!(device, DeviceType::Console | DeviceType::Tty0) { REDIRECT.lock().target() } else { None }
+}
+
 /// Whether `write` to `device` would go on without waiting: poll(2)'s POLLOUT. A console
-/// alias that TIOCCONS redirects does not wait for its own terminal.
+/// alias that TIOCCONS redirects waits for the target, not for its own terminal.
 pub(crate) fn output_ready(device: DeviceType) -> bool {
-    matches!(device, DeviceType::Console | DeviceType::Tty0) && REDIRECT.lock().target().is_some_and(|to| to.takes_output())
-        || device.terminal().and_then(super::driver::vt).is_none_or(|tty| !tty.transmission_stopped())
+    route_of(device).and_then(|to| to.output_ready()).unwrap_or_else(|| {
+        device.terminal().and_then(super::driver::vt).is_none_or(|tty| !tty.transmission_stopped())
+    })
+}
+
+/// What wakes a poll of `device` for writing while TIOCCONS redirects it, besides
+/// the queue of its own terminal.
+pub(crate) fn redirected_writers(device: DeviceType) -> Option<Waiters> {
+    route_of(device)?.writers()
 }
 
 pub(crate) fn redirected_write(bytes: &[u8], nonblocking: bool) -> Option<crate::syscall::SyscallResult> {
@@ -135,9 +167,9 @@ pub(crate) fn redirected_write(bytes: &[u8], nonblocking: bool) -> Option<crate:
             if super::revoke::vt_revoked_since(tty.vt(), opened) { return None; }
             crate::fs::devfs::redirect_serial_write(bytes);
             Some(match tty.write_redirected(bytes, nonblocking, opened) {
-                Ok(()) => {
-                    super::times::vt_was_written(tty.vt(), bytes.len());
-                    SyscallResult::Ok(bytes.len() as u64)
+                Ok(written) => {
+                    super::times::vt_was_written(tty.vt(), written);
+                    SyscallResult::Ok(written as u64)
                 }
                 Err(e) => SyscallResult::Err(e as u64),
             })

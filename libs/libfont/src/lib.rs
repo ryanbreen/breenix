@@ -360,6 +360,15 @@ impl Font {
         Ok(Some(self.placement([h(2)?, h(4)?, h(6)?, h(8)?], scale)))
     }
 
+    /// The pen's place that puts `ch` in the middle of `width` pixels, or `None` when the font has
+    /// nothing to draw for it. Fonts keep combining marks at, before, or after the pen.
+    pub fn centered(&self, ch: char, pixel_size: f32, width: usize) -> Option<i32> {
+        let glyph = self.glyph_index(ch);
+        let at = self.glyph_box(glyph, Font::size26(pixel_size).ok()?).ok()??;
+        // A bitmap is two pixels wider than its glyph.
+        (glyph != 0).then(|| (width as i32 - at.width as i32 + 2) / 2 - at.x_offset)
+    }
+
     /// Geometry for GPU text: a glyph's bitmap width and height at `pixel_size` and the segments
     /// it flattens to (`layout_glyph`'s), without rasterizing them; (0, 0) and an empty list for
     /// a glyph without contours.

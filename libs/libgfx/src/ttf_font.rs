@@ -4,7 +4,7 @@
 //! glyphs is planned on the CPU and sent in as few submissions as the work budget allows
 //! (B33); the atlas waits once for a run, and a caller that reads pixels back waits only
 //! by its READBACK, which waits for the target's writes.
-use alloc::{sync::Arc, vec, vec::Vec};
+use alloc::{boxed::Box, sync::Arc, vec, vec::Vec};
 use core::cell::UnsafeCell;
 use core::ops::Deref;
 use core::sync::atomic::{AtomicU64, Ordering};
@@ -27,11 +27,18 @@ pub type Error = FontError;
 /// A parsed font whose raster entry points render GPU targets and return readback.
 /// Parsing, metrics, outline expansion and flattening remain in libfont. A clone shares the
 /// parsed file, so two glyph caches can draw one font without holding it twice.
+/// With the flag, its glyphs are slanted: italic text for a font without a face for it.
 #[derive(Clone)]
-pub struct Font(Arc<libfont::Font>);
+pub struct Font(Arc<libfont::Font>, bool);
 impl Deref for Font { type Target = libfont::Font; fn deref(&self) -> &Self::Target { &self.0 } }
 impl Font {
-    pub fn parse(bytes: &[u8]) -> Result<Self, FontError> { libfont::Font::parse(bytes).map(|f| Self(Arc::new(f))) }
+    pub fn parse(bytes: &[u8]) -> Result<Self, FontError> { libfont::Font::parse(bytes).map(|f| Self(Arc::new(f), false)) }
+    pub fn slanted(&self) -> Self { Self(self.0.clone(), true) }
+    fn glyph_outline(&self, g: u16) -> Result<libfont::outline::Outline, Error> {
+        let mut outline = self.0.glyph_outline(g)?;
+        if self.1 { outline.slant(self.0.units_per_em()); }
+        Ok(outline)
+    }
     pub fn size26(size: f32) -> Result<i32, FontError> { libfont::Font::size26(size) }
     pub fn rasterize_glyph(&self, g: u16, size: f32) -> Result<GlyphBitmap, Error> {
         self.rasterize_glyph26(g, Self::size26(size)?)
@@ -59,7 +66,7 @@ impl Font {
     /// Queue glyph `g`'s coverage on `run`, in scratch regions; its pixels are there once
     /// `run` is sent.
     fn plan(&self, g: u16, size26: i32, lcd: bool, run: &mut Run) -> Result<AtlasGlyph, Error> {
-        let outline = self.0.glyph_outline(g)?;
+        let outline = self.glyph_outline(g)?;
         match self.0.layout_glyph(&outline, g, size26)? {
             GlyphLayout::Empty { advance } => Ok(AtlasGlyph::empty(advance)),
             GlyphLayout::Outline { segments, width, height, x_offset, y_offset } => {
@@ -454,11 +461,14 @@ pub struct CachedFont {
     font: Font, entries: Vec<Entry>, pages: Vec<Page>, next_page: u64, capacity: usize, max_bytes: usize, clock: u64,
     stats: CacheStats, readback: Option<GlyphBitmap>, owner: u64, losses: u64,
     phase_observer: Option<fn(&'static str)>,
+    /// The same font slanted, once something is drawn with it.
+    slanted: Option<Box<CachedFont>>,
 }
 impl CachedFont {
     pub fn new(font: Font, capacity: usize) -> Self {
         Self { font, entries: Vec::new(), pages: Vec::new(), next_page: 0, capacity: capacity.max(1), max_bytes: usize::MAX,
-            clock: 0, stats: CacheStats::default(), readback: None, owner: device::pid(), losses: device::losses(), phase_observer: None }
+            clock: 0, stats: CacheStats::default(), readback: None, owner: device::pid(), losses: device::losses(), phase_observer: None,
+            slanted: None }
     }
     /// Observe CPU planning, submission and wait boundaries without a renderer dependency
     /// on the consumer's trace storage.
@@ -470,6 +480,9 @@ impl CachedFont {
         let mut f = Self::new(font, libfont::cache::DEFAULT_ENTRIES); f.max_bytes = libfont::cache::DEFAULT_BYTES; f
     }
     pub fn font(&self) -> &Font { &self.font }
+    fn slanted(&mut self) -> &mut CachedFont {
+        self.slanted.get_or_insert_with(|| Box::new(CachedFont::with_default_cache(self.font.slanted())))
+    }
     pub fn metrics(&self, size: f32) -> libfont::ScaledMetrics { self.font.metrics(size) }
     pub fn glyph_index(&self, ch: char) -> u16 { self.font.glyph_index(ch) }
     pub fn advance_width(&self, g: u16, size: f32) -> f32 { self.font.advance_width(g, size) }
@@ -694,6 +707,7 @@ impl CachedFont {
     }
     pub fn cache_stats(&self) -> CacheStats { self.stats }
     pub fn clear(&mut self) {
+        if let Some(slanted) = &mut self.slanted { slanted.clear(); }
         self.entries.clear(); self.pages.clear(); self.readback = None; self.stats.entries = 0; self.stats.bytes = 0;
     }
     pub fn clear_cache(&mut self) { self.clear(); }
@@ -973,6 +987,12 @@ pub fn draw_cells(fb: &mut Surface, font: &mut CachedFont, cells: &[CellGlyph],
             fb.submit(|c| c.draw(pipeline::COVERAGE, word(colour), page, 0, 0, &instances));
         }
     }
+}
+
+/// `draw_cells` in italics: the same font, slanted.
+pub fn draw_cells_slanted(fb: &mut Surface, font: &mut CachedFont, cells: &[CellGlyph],
+    size: f32, cell_w: usize, cell_h: usize) {
+    if !cells.is_empty() { draw_cells(fb, font.slanted(), cells, size, cell_w, cell_h); }
 }
 
 /// Batched LCD text, preserving `draw_text_subpixel` coverage and overlap order.

@@ -11,6 +11,10 @@
 //!   Shift+PgUp/PgDn    — scroll history by a page; the wheel scrolls three rows, and the bar
 //!                        beside the grid shows how far back the view is
 //!
+//! On the alternate screen, which has no history, Shift+PgUp and PgDn go to the program, and the
+//! wheel is arrow keys. A program that asks for the mouse gets it, and with Shift it stays ours:
+//! to select text, for the menu, and to scroll.
+//!
 //! The right button opens a menu with Copy, Paste, and the other tab commands. A shell tab also
 //! closes when its shell exits, and the last one closes the window. A `-e` tab keeps its
 //! command's exit row until it is closed.
@@ -29,6 +33,8 @@ mod grid;
 mod input;
 #[path = "bterm/keys.rs"]
 mod keys;
+#[path = "bterm/mouse.rs"]
+mod mouse;
 #[path = "bterm/paint.rs"]
 mod paint;
 #[path = "bterm/paste.rs"]
@@ -52,7 +58,7 @@ use std::time::{Duration, Instant};
 
 use breengel::app::{run, App, AppError, Ui, UiEvent};
 use breengel::tree::Tree;
-use breengel::{Handled, Surface, Theme};
+use breengel::{buttons, Handled, Surface, Theme};
 use libbreenix::audio::Output;
 use libbreenix::process::{execv, fork, setsid, ForkResult};
 use libbreenix::types::Fd;
@@ -62,7 +68,11 @@ use libbui::widget::tab_bar::TabEvent;
 use libbui::{InputState, Key, KeyInput};
 
 use grid::TermEmu;
+use mouse::Mouse;
 use screen::{tab_name, Fit, Screen, HEIGHT, WIDTH};
+use selection::Selection;
+#[allow(unused_imports)]
+use selection::newer::Emulator as _;
 use session::{Closing, Posix};
 use shortcuts::Action;
 
@@ -76,6 +86,8 @@ const LIVELY_POLLS: u32 = 20;
 const MOST: usize = 64 * 1024;
 /// How often a tab looks at which program its terminal has in front.
 const LOOK: Duration = Duration::from_millis(500);
+/// How long what blinks is there, and how long it is not.
+const BLINK: Duration = Duration::from_millis(500);
 /// The bell, in Hertz and in milliseconds, and the least time from one to the next, so that a
 /// flood of them is a few a second.
 const BELL: (u32, u16) = (660, 60);
@@ -90,6 +102,9 @@ struct Tab {
     /// An answer inside a paste could make the mark that ends it.
     pending_input: VecDeque<u8>,
     bell: bell::Listener,
+    mouse: Mouse,
+    /// It has the keyboard, as its program knows if it asked.
+    focused: bool,
     /// Its program has rung the bell since the last poll.
     rang: bool,
     child_pid: i64,
@@ -125,6 +140,8 @@ impl Tab {
             master_fd,
             pending_input: VecDeque::new(),
             bell: bell::Listener::default(),
+            mouse: Mouse::default(),
+            focused: false,
             rang: false,
             child_pid,
             session_pid: child_pid,
@@ -156,8 +173,28 @@ impl Tab {
     fn feed(&mut self, bytes: &[u8]) {
         self.rang |= self.bell.hear(bytes);
         self.emu.feed(bytes);
+        self.answer();
+    }
+
+    /// Send what the terminal has to say, if not too much waits: an answer, a move of the mouse, or
+    /// a turn of its wheel.
+    fn answer(&mut self) {
         input::answer(&mut self.pending_input, &mut self.emu.vt.replies);
         self.flush_input();
+    }
+
+    /// Send what the program has to know however much waits: that a button of the mouse went down
+    /// or came up, or that the terminal got or lost the keyboard.
+    fn tell(&mut self) {
+        self.pending_input.append(&mut self.emu.vt.replies);
+        self.flush_input();
+    }
+
+    /// The mouse is no longer the program's: the buttons that are down for it come up.
+    fn let_go(&mut self) {
+        if self.mouse.let_go(&mut self.emu.vt) {
+            self.tell();
+        }
     }
 
     fn paste(&mut self, data: &[u8]) {
@@ -330,12 +367,16 @@ struct Terminal {
     closing: Vec<Closing>,
     /// The pointer's last place in the window: a drag that leaves it selects to there.
     pointer: (i32, i32),
+    /// The window has the keyboard.
+    focused: bool,
     /// Polls in a row without output.
     quiet: u32,
     /// Where the bell sounds, once it has rung, and when it last did.
     speaker: Option<Output>,
     rang: Option<Instant>,
     looked: Instant,
+    /// When what blinks last went or came back.
+    blinked: Instant,
     read_back: bool,
     window: u64,
     frame: u64,
@@ -355,10 +396,12 @@ impl Terminal {
             windows: Vec::new(),
             closing: Vec::new(),
             pointer: (0, 0),
+            focused: false,
             quiet: 0,
             speaker: None,
             rang: None,
             looked: Instant::now(),
+            blinked: Instant::now(),
             read_back: false,
             window: 0,
             frame: 0,
@@ -479,13 +522,88 @@ impl Terminal {
         if taken {
             return scrolled || strip;
         }
-        self.select(input, ui.scale() as i32) || strip || scrolled
+        if (input.mouse_x, input.mouse_y) != (-1, -1) {
+            self.pointer = (input.mouse_x, input.mouse_y);
+        }
+        self.program_pointer(input, ui) || self.select(input, ui.scale() as i32) || strip || scrolled
+    }
+
+    /// Whether what the mouse does here is for the program.
+    fn programs_mouse(&self, ui: &Ui) -> bool {
+        self.pointer.1 >= Theme::active().strip.height && !ui.modifiers().shift
+            && self.tabs[self.screen.bar.selected()].emu.vt.takes_mouse()
+    }
+
+    /// The pointer's cell in the grid, or the nearest one.
+    fn pointer_cell(&mut self, ui: &Ui) -> (usize, usize) {
+        let scale = ui.scale() as i32;
+        Selection::cell(self.pointer.0 * scale, self.pointer.1 * scale, self.screen.cells(), self.tab().emu.vt.size())
+    }
+
+    /// A button went down on the program's part of the window, or came up. Whether the window changed.
+    fn program_button(&mut self, button: u8, pressed: bool, ui: &Ui) -> bool {
+        let at = self.pointer_cell(ui);
+        let tab = self.tab();
+        tab.mouse.button(&mut tab.emu.vt, button, pressed, mouse_modifiers(ui), at);
+        tab.tell();
+        let emu = &mut tab.emu;
+        let selected = pressed && emu.selection.bounds().is_some();
+        if selected {
+            emu.selection.clear();
+            emu.dirty = true;
+        }
+        selected
+    }
+
+    /// The pointer moved, or the left button changed, for the program. Whether the window changed.
+    fn program_pointer(&mut self, input: &InputState, ui: &Ui) -> bool {
+        if input.mouse_pressed && self.programs_mouse(ui) {
+            return self.program_button(mouse::LEFT, true, ui);
+        }
+        if input.mouse_released && self.tab().mouse.holds(mouse::LEFT) {
+            return self.program_button(mouse::LEFT, false, ui);
+        }
+        // A move with a button is the program's if the button is, and one without a button if it is
+        // there. While text is being selected, it is not.
+        let without = !input.mouse_down && !input.mouse_released && input.mouse_x >= 0 && self.programs_mouse(ui);
+        if without || self.tab().mouse.holds_any() {
+            let at = self.pointer_cell(ui);
+            let tab = self.tab();
+            tab.mouse.moved(&mut tab.emu.vt, mouse_modifiers(ui), at);
+            tab.answer();
+        }
+        false
+    }
+
+    /// The right or the middle button changed. The right one opens the menu, unless the program
+    /// has the mouse. Whether the window changed.
+    fn other_button(&mut self, button: u32, pressed: bool, at: (i32, i32), ui: &Ui) -> bool {
+        let number = match button { buttons::MIDDLE => mouse::MIDDLE, buttons::RIGHT => mouse::RIGHT, _ => return false };
+        // A press that the desktop took away ends where the pointer last was.
+        if at != (-1, -1) {
+            self.pointer = at;
+        }
+        if !pressed {
+            return self.tab().mouse.holds(number) && self.program_button(number, false, ui);
+        }
+        if self.programs_mouse(ui) {
+            let closed = self.screen.close_menu();
+            return self.program_button(number, true, ui) || closed;
+        }
+        if button != buttons::RIGHT || at.1 < Theme::active().strip.height {
+            return false;
+        }
+        // The menu takes what the mouse does next.
+        self.tab().let_go();
+        let selected = self.tab().emu.selection.bounds().is_some();
+        self.screen.open_menu(at, selected);
+        true
     }
 
     /// Select text as the pointer drags over the grid. Whether another part is selected.
     fn select(&mut self, input: &InputState, scale: i32) -> bool {
-        if (input.mouse_x, input.mouse_y) != (-1, -1) {
-            self.pointer = (input.mouse_x, input.mouse_y);
+        if self.tab().mouse.holds(mouse::LEFT) {
+            return false;
         }
         let (x, y) = (self.pointer.0 * scale, self.pointer.1 * scale);
         let cells = self.screen.cells();
@@ -499,7 +617,7 @@ impl Terminal {
         } else if input.mouse_released {
             emu.selection.release(x, y, cells, size);
         }
-        if on_grid {
+        if on_grid && (input.mouse_down || !emu.vt.takes_mouse()) {
             libbui::pointer::want(libbui::pointer::Shape::Text);
         }
         let changed = emu.selection.bounds() != before;
@@ -513,7 +631,7 @@ impl Terminal {
         true
     }
 
-    fn wheel(&mut self, steps: i32, ui: &mut Ui) -> bool {
+    fn wheel(&mut self, steps: i32, right: i32, ui: &mut Ui) -> bool {
         let taken = self.screen.menu_input(|menu| {
             menu.scroll_by(-steps);
             libbui::widget::menu_panel::MenuEvent::None
@@ -525,7 +643,17 @@ impl Terminal {
             self.screen.bar.scroll_by(-steps);
             return self.screen.bar.last_update_redraw();
         }
-        self.scroll((steps as isize).saturating_mul(3))
+        if !ui.modifiers().shift {
+            let (scale, cells) = (ui.scale() as i32, self.screen.cells());
+            let (x, y) = ui.pointer();
+            let tab = self.tab();
+            let (x, y) = Selection::cell(x * scale, y * scale, cells, tab.emu.vt.size());
+            if tab.emu.vt.wheel(steps, right, mouse_modifiers(ui), x, y) {
+                tab.answer();
+                return false;
+            }
+        }
+        steps != 0 && self.scroll((steps as isize).saturating_mul(3))
     }
 
     fn key(&mut self, key: &KeyInput<'_>, ui: &mut Ui) -> bool {
@@ -533,9 +661,9 @@ impl Terminal {
         if let Some(changed) = self.menu(taken, ui) {
             return changed;
         }
-        if key.shift && matches!(key.key, Key::PageUp | Key::PageDown) {
-            let page = self.tab().emu.vt.size().1 as isize;
-            return self.scroll(if key.key == Key::PageUp { page } else { -page });
+        if let Some(pages) = shortcuts::pages(key).filter(|_| !self.tab().emu.vt.alternate_screen()) {
+            let rows = self.tab().emu.vt.size().1 as isize;
+            return self.scroll(pages * rows);
         }
         // Command is the terminal's shortcut key (shortcuts::route); Control chords go to the
         // program, and Command chords stop here.
@@ -556,6 +684,22 @@ impl Terminal {
         }
         // The window changes when the program answers.
         false
+    }
+
+    /// Tell the programs which of them has the keyboard, if that changed. The buttons that are down
+    /// for one whose tab is no longer selected come up.
+    fn settle_focus(&mut self) {
+        let (selected, window) = (self.screen.bar.selected(), self.focused);
+        for (index, tab) in self.tabs.iter_mut().enumerate() {
+            let focused = window && index == selected;
+            if index != selected {
+                tab.let_go();
+            }
+            if std::mem::replace(&mut tab.focused, focused) != focused {
+                tab.emu.vt.focus(focused);
+                tab.tell();
+            }
+        }
     }
 
     /// Ring the bell, unless it has just rung. The device plays the tone by itself, so this does
@@ -602,6 +746,10 @@ impl Terminal {
             self.close_tab(index, ui);
         }
         self.quiet = if wrote { 0 } else { self.quiet.saturating_add(1) };
+        if self.blinked.elapsed() >= BLINK {
+            self.blinked = Instant::now();
+            self.tab().emu.blink();
+        }
         self.screen.scroll_tick(ui.now_ms(), &mut self.tabs[self.screen.bar.selected()].emu);
         self.tab().emu.dirty || renamed || !exited.is_empty()
     }
@@ -634,19 +782,20 @@ impl App for Terminal {
             }
             UiEvent::Poll => self.poll(ui),
             UiEvent::Pointer(input) => self.pointer(input, ui),
-            UiEvent::SecondaryPress { x, y } if *y >= Theme::active().strip.height => {
-                let selected = self.tab().emu.selection.bounds().is_some();
-                self.screen.open_menu((*x, *y), selected);
-                true
-            }
-            UiEvent::Wheel { dy, .. } => self.wheel(*dy, ui),
+            UiEvent::SecondaryPress { x, y } => self.other_button(buttons::RIGHT, true, (*x, *y), ui),
+            UiEvent::OtherButton { button, pressed, x, y } => self.other_button(*button, *pressed, (*x, *y), ui),
+            UiEvent::Wheel { dx, dy } => self.wheel(*dy, *dx, ui),
             UiEvent::Key(key) => {
                 self.quiet = 0;
                 self.key(key, ui)
             }
-            UiEvent::WindowFocus(false) => self.screen.close_menu(),
+            UiEvent::WindowFocus(focused) => {
+                self.focused = *focused;
+                !focused && self.screen.close_menu()
+            }
             _ => false,
         };
+        self.settle_focus();
         ui.poll_every(Some(if self.quiet < LIVELY_POLLS { LIVELY } else { QUIET }));
         if changed { Handled::Redraw } else { Handled::NoChange }
     }
@@ -673,6 +822,11 @@ impl App for Terminal {
     }
 }
 
+/// Option and Control as a report of the mouse has them. With Shift there is none.
+fn mouse_modifiers(ui: &Ui) -> u8 {
+    8 * u8::from(ui.modifiers().alt) + 16 * u8::from(ui.modifiers().ctrl)
+}
+
 /// The command `-e` names, found on PATH. A normal window starts at a shell.
 fn command() -> Option<Vec<String>> {
     let mut args = std::env::args().skip(1);
@@ -695,7 +849,8 @@ fn command() -> Option<Vec<String>> {
 
 fn main() -> Result<(), AppError> {
     println!("[bterm] starting");
-    std::env::set_var("TERM", "bterm");
+    // Every system knows this one, also at the other end of ssh, and libvt does what it says.
+    std::env::set_var("TERM", "xterm-256color");
     let mut terminal = Terminal::new(command());
     run("Terminal", (WIDTH, HEIGHT), &mut terminal)
 }

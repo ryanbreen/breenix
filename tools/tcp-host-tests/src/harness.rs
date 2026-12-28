@@ -13,7 +13,7 @@ use std::sync::{Mutex, MutexGuard};
 pub const PEER_IP: [u8; 4] = [10, 0, 2, 2];
 /// The scripted peer over IPv6, on the same link.
 pub const PEER6: Addr = [0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2];
-const LOOPBACK_IP: [u8; 4] = [127, 0, 0, 1];
+pub const LOOPBACK_IP: [u8; 4] = [127, 0, 0, 1];
 pub const PEER_PORT: u16 = 5001;
 /// The MSS both ends offer, and so the connection's SMSS.
 pub const SMSS: u32 = 1460;
@@ -265,6 +265,12 @@ impl Flow {
     /// connect() with a socket's default receive buffer to a peer `rtt_ms`
     /// away that scales its window too. Returns the shift this end offered.
     pub fn connect_far(local_port: u16, rtt_ms: u64) -> (Flow, u8) {
+        Self::connect_over(local_port, rtt_ms, false)
+    }
+
+    /// As `connect_far`, to a peer that takes 8 MB at once and, with `sack`,
+    /// says which segments arrived behind a hole (RFC 2018).
+    pub fn connect_over(local_port: u16, rtt_ms: u64, sack: bool) -> (Flow, u8) {
         let id = tcp::tcp_connect(
             [0; 4],
             local_port,
@@ -284,7 +290,9 @@ impl Flow {
         };
         advance(rtt_ms);
         let [hi, lo] = (SMSS as u16).to_be_bytes();
-        flow.deliver(flow.peer_seq, flow.data_start, SYN | ACK, &[2, 4, hi, lo, 3, 3, 7, 1]);
+        let options = [2, 4, hi, lo, 3, 3, 7, 1, 4, 2, 1, 1];
+        let options = if sack { &options[..] } else { &options[..8] };
+        flow.deliver(flow.peer_seq, flow.data_start, SYN | ACK, options);
         flow.peer_seq = flow.peer_seq.wrapping_add(1);
         (flow, syn.shift.expect("the SYN offers window scaling"))
     }
@@ -371,6 +379,20 @@ impl Flow {
     /// The peer sends a pure ACK of `ack`.
     pub fn ack(&self, ack: u32) {
         self.deliver(self.peer_seq, ack, ACK, &[]);
+    }
+
+    /// The peer sends a pure ACK of `ack` with the SACK blocks `blocks`, as
+    /// (left edge, right edge), at most four (RFC 2018 section 3).
+    pub fn ack_sacked(&self, ack: u32, blocks: &[(u32, u32)]) {
+        let mut options = Vec::new();
+        if !blocks.is_empty() {
+            options.extend([1, 1, 5, 2 + 8 * blocks.len() as u8]);
+            for (left, right) in blocks {
+                options.extend(left.to_be_bytes());
+                options.extend(right.to_be_bytes());
+            }
+        }
+        self.deliver(self.peer_seq, ack, ACK, &options);
     }
 
     /// The peer sends `len` bytes of data, in order, acknowledging our

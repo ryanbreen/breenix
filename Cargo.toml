@@ -218,6 +218,9 @@ name = "breengel_gpu_only"
 name = "bterm_exit_row"
 
 [[test]]
+name = "bterm_mouse"
+
+[[test]]
 name = "bterm_paste"
 
 [[test]]
