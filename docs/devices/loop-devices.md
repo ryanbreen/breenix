@@ -98,7 +98,8 @@ outer one. If the outer one ever waited for the inner one, both would stop, so t
    `BlockError::KillClaimed` without one. BreenFS answers that with EAGAIN, and does not fail the volume for it.
 2. **That thread's writes pass the dirty limit** (`breenfs/vfs_admission.rs`, `block/stacked.rs`). At the limit a
    writer waits in line for pages to be written out. Those pages can be the inner filesystem's, whose commit waits
-   for this thread. In exchange the thread syncs the file itself after each 8 MiB of writes.
+   for this thread. In exchange the thread syncs the file itself after each 8 MiB of writes,
+   and after each 1 MiB of swap's, whose sync must do with little memory ([swap](swap.md)).
 3. **No other mount submits a loop mount's staged blocks** (`BreenFs::write_group`). A commit that finds the block
    cache full may submit another mount's group to make room. If the outer filesystem submitted the inner one's, its
    commit would wait for a write to itself.

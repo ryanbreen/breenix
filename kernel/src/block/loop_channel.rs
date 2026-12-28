@@ -65,6 +65,11 @@ pub struct Channel {
 /// dirty limit (`stacked`), so past this it syncs the file itself.
 const MOST_UNSYNCED: u64 = 8 << 20;
 
+/// The same for swap's writes. There can be no memory for their sync but what
+/// is set aside for swap, and a filesystem's commit takes more, the more was
+/// written since the last.
+const MOST_UNSYNCED_SWAP: u64 = 1 << 20;
+
 /// How long a call to the file is made again while it finds no memory. The
 /// filesystem on the device fails for good on a write error, and a shortage
 /// passes. It is not waited for without end, as that filesystem's own dirty
@@ -247,7 +252,7 @@ impl Unsynced {
         let call = |once: &dyn Fn() -> Result<(), BlockError>| if patient { patiently(once) } else { once() };
         let mut result = call(&|| file.write(offset, data));
         self.bytes += data.len() as u64;
-        let full = result.is_ok() && self.bytes >= MOST_UNSYNCED;
+        let full = result.is_ok() && self.bytes >= if patient { MOST_UNSYNCED } else { MOST_UNSYNCED_SWAP };
         if full {
             result = call(&|| file.sync());
         }
