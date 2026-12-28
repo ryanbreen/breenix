@@ -63,7 +63,8 @@ for name in ["thread_group_peers", "groups_orphaned_by_exit", "settle_exit_child
              "mark_groups_orphaned_by_exit", "take_orphaned_group", "group_rows", "group_rows_mut",
              "thread_group_of", "mark_group_peers_for_exit", "next_group_peer_to_end",
              "hand_on_orphan_hangup", "set_process_group", "has_job_parent", "exit_cut_job_parent",
-             "mark_orphan_hangup", "mark_parent_ended", "mark_adopted_ended"]:
+             "mark_orphan_hangup", "mark_parent_ended", "mark_adopted", "declines_zombies", "parent_of_process",
+             "leader_waits_for_group", "group_has_other_live_rows"]:
     if "fn " + name + "(" in manager:
         MANAGER_FNS.append(name)
 DELIVERY_FNS = ["terminate_thread_group_peers"]
@@ -174,6 +175,13 @@ pub struct Thread { pub id: u64 }
 pub struct Signals { pub pending: u64 }
 impl Signals {
     pub fn set_pending(&mut self, sig: u32) { self.pending |= 1 << (sig - 1); }
+    pub fn get_handler(&self, _sig: u32) -> &Action { &Action { flags: 0 } }
+}
+/// What SIGCHLD does: the rows here accept zombies.
+pub struct Action { pub flags: u64 }
+impl Action { pub fn is_ignore(&self) -> bool { false } }
+pub mod signal {
+    pub mod constants { pub const SIGCHLD: u32 = 17; pub const SA_NOCLDWAIT: u64 = 2; }
 }
 
 pub struct Row {
@@ -191,7 +199,7 @@ pub struct Row {
     pub killed_by_exec: bool,
     pub group_end_status: Option<i32>,
     pub group_exit_reported: bool,
-    pub adopted_ended: bool,
+    pub adopted: Adopted,
     pub exit_code: Option<i32>,
     pub main_thread: Option<Thread>,
     pub signals: Signals,
@@ -297,7 +305,7 @@ fn row(id: u64, group: u64, parent: u64, pgid: u64, sid: u64) -> Row {
         id: ProcessId(id), parent: Some(ProcessId(parent)), children: ChildList::default(),
         thread_group_id: Some(group), pgid: ProcessId(pgid), sid: ProcessId(sid), job: JobControl::default(),
         reaper: ReaperState::try_new_process().unwrap(), exit_started: false, terminated: false, tombstone: false,
-        killed_by_exec: false, group_end_status: None, group_exit_reported: false, adopted_ended: false, exit_code: None,
+        killed_by_exec: false, group_end_status: None, group_exit_reported: false, adopted: Adopted::Settled, exit_code: None,
         main_thread: Some(Thread { id }), signals: Signals::default(), cpu: CpuAccount::default(),
         cred: Cred::default(),
     }

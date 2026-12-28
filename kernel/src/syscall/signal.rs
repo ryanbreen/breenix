@@ -365,11 +365,11 @@ fn send_while_asked(asks: &core::sync::atomic::AtomicU32) {
 fn send_to_survivors() {
     loop {
         signal_orphaned_groups();
-        // Children that had ended before they got a new parent.
-        while let Some((child, exited)) =
-            crate::process::with_process_manager(|manager| manager.take_adopted_exit()).flatten()
+        // Children with something to report when they got a new parent.
+        while let Some((child, told)) =
+            crate::process::with_process_manager(|manager| manager.take_adopted()).flatten()
         {
-            crate::task::process_task::wake_group_parent(exited, child);
+            crate::task::process_task::wake_group_parent(told, child);
         }
         // PR_SET_PDEATHSIG(2const): si_pid is the parent that ended.
         let Some((pid, sig, parent, uid)) =
