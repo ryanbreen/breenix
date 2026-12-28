@@ -240,6 +240,21 @@ pub(crate) unsafe fn write(fd: i32, buf: *const u8, count: usize) -> isize {
     write_impl(false, fd, buf, count)
 }
 
+/// A datagram socket connected to the one at `path`, or -1, and sending on it, for this library's own
+/// callers: never cancellation points.
+pub(crate) fn connect_datagram(path: &[u8]) -> i32 {
+    use libbreenix::socket::{connect_unix, socket, SockAddrUn, AF_UNIX, SOCK_CLOEXEC, SOCK_DGRAM};
+    let Ok(fd) = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0) else { return -1 };
+    if connect_unix(fd, &SockAddrUn::new(path)).is_err() {
+        close(fd.raw() as i32);
+        return -1;
+    }
+    fd.raw() as i32
+}
+pub(crate) fn send_datagram(fd: i32, data: &[u8]) -> bool {
+    libbreenix::socket::send_quietly(Fd::from_raw(fd as u64), data) == Ok(data.len())
+}
+
 /// Read bytes from a file descriptor: C's read, a cancellation point.
 #[export_name = "read"]
 pub unsafe extern "C" fn read_point(fd: i32, buf: *mut u8, count: usize) -> isize {

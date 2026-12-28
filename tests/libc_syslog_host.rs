@@ -12,6 +12,8 @@ static SERIAL: Mutex<()> = Mutex::new(());
 
 #[derive(Debug, PartialEq)]
 enum Event {
+    Connect(i32),
+    Send(i32, Vec<u8>),
     Open(&'static str),
     Write(i32, Vec<u8>),
     Close(i32),
@@ -21,6 +23,42 @@ thread_local! {
     static EVENTS: RefCell<Vec<Event>> = const { RefCell::new(Vec::new()) };
     static ERRNO: Cell<i32> = const { Cell::new(0) };
     static REJECT_LOG: Cell<bool> = const { Cell::new(false) };
+    /// The system log's socket, a new one each time that syslogd starts, or none.
+    static SYSLOGD: Cell<Option<i32>> = const { Cell::new(Some(20)) };
+}
+
+fn connect_datagram(path: &[u8]) -> i32 {
+    assert_eq!(path, b"/dev/log");
+    let fd = SYSLOGD.get().unwrap_or(-1);
+    EVENTS.with_borrow_mut(|events| events.push(Event::Connect(fd)));
+    fd
+}
+
+fn send_datagram(fd: i32, data: &[u8]) -> bool {
+    EVENTS.with_borrow_mut(|events| events.push(Event::Send(fd, data.to_vec())));
+    ERRNO.set(111);
+    SYSLOGD.get() == Some(fd)
+}
+
+mod locale {
+    pub mod calendar {
+        #[derive(Default)]
+        pub struct Tm {
+            pub mon: i32,
+            pub mday: i32,
+            pub hour: i32,
+            pub min: i32,
+            pub sec: i32,
+        }
+        pub unsafe fn time(_: *mut i64) -> i64 {
+            1_000
+        }
+        pub unsafe fn localtime_r(t: *const i64, out: *mut Tm) -> *mut Tm {
+            assert_eq!(unsafe { *t }, 1_000);
+            unsafe { out.write(Tm { mon: 11, mday: 8, hour: 4, min: 5, sec: 59 }) };
+            out
+        }
+    }
 }
 
 fn events() -> Vec<Event> {
@@ -121,7 +159,7 @@ fn openlog_opens_immediately_only_for_ndelay() {
     unsafe { syslog::openlog(c"deferred".as_ptr(), 4, 8) };
     assert!(events().is_empty());
     unsafe { syslog::openlog(c"immediate".as_ptr(), 8, 8) };
-    assert_eq!(events(), [Event::Open("/dev/kmsg")]);
+    assert_eq!(events(), [Event::Connect(20)]);
     syslog::closelog();
 }
 
@@ -129,10 +167,10 @@ fn openlog_opens_immediately_only_for_ndelay() {
 fn closelog_releases_the_logging_descriptor_once() {
     let _serial = SERIAL.lock().unwrap();
     unsafe { syslog::openlog(c"test".as_ptr(), 8, 8) };
-    assert_eq!(events(), [Event::Open("/dev/kmsg")]);
+    assert_eq!(events(), [Event::Connect(20)]);
     syslog::closelog();
     syslog::closelog();
-    assert_eq!(events(), [Event::Close(11)]);
+    assert_eq!(events(), [Event::Close(20)]);
 }
 
 #[test]
@@ -143,12 +181,25 @@ fn syslog_writes_a_tagged_message_and_uses_the_requested_console_fallback() {
         syslog::openlog(c"cargo".as_ptr(), 1 | 2, 16 << 3);
         syslog::syslog(3, c"value=%d, %m, %%m".as_ptr(), 17i32);
     }
+    let sent = |fd| Event::Send(fd, b"<131>Dec  8 04:05:59 cargo[77]: value=17, missing 100%, %m".to_vec());
+    assert_eq!(events(), [Event::Connect(20), sent(20)]);
+
+    // A new syslogd has a new socket, and the message is not lost.
+    SYSLOGD.set(Some(21));
+    unsafe { syslog::syslog(3, c"value=%d, %m, %%m".as_ptr(), 17i32) };
+    assert_eq!(events(), [sent(20), Event::Close(20), Event::Connect(21), sent(21)]);
+    syslog::closelog();
+    assert_eq!(events(), [Event::Close(21)]);
+
+    // While none runs, the kernel log has the message, with a time of its own.
+    SYSLOGD.set(None);
+    unsafe { syslog::syslog(3, c"value=%d, %m, %%m".as_ptr(), 17i32) };
     assert_eq!(events(), [
+        Event::Connect(-1),
         Event::Open("/dev/kmsg"),
         Event::Write(11, b"<131>cargo[77]: value=17, missing 100%, %m\n".to_vec()),
+        Event::Close(11),
     ]);
-    syslog::closelog();
-    assert_eq!(events(), [Event::Close(11)]);
 
     REJECT_LOG.set(true);
     unsafe {
@@ -156,6 +207,7 @@ fn syslog_writes_a_tagged_message_and_uses_the_requested_console_fallback() {
         syslog::syslog((16 << 3) | 4, c"fallback".as_ptr());
     }
     assert_eq!(events(), [
+        Event::Connect(-1),
         Event::Open("/dev/kmsg"),
         Event::Open("/dev/console"),
         Event::Write(12, b"<132>cargo: fallback\n".to_vec()),

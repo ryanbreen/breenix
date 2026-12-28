@@ -1,12 +1,14 @@
-//! System logging, from POSIX.1-2024 XSH closelog() and XBD <syslog.h>.
+//! System logging, from POSIX.1-2024 XSH closelog(), XBD <syslog.h>, and syslog(3).
 //!
-//! Breenix's local facility is the timestamped kernel log via /dev/kmsg.
-//! Its existing privilege and single-record restrictions apply to callers.
+//! A message goes to the system log at /dev/log, with the time in the form of
+//! RFC 3164. While nothing listens there, as before syslogd starts, it goes to
+//! the kernel log, whose privilege and single-record restrictions then apply.
 
 use core::cell::UnsafeCell;
 use core::ffi::{c_char, c_int, CStr, VaList};
 use core::fmt::{self, Write};
 
+use crate::locale::calendar::{localtime_r, time, Tm};
 use crate::pthread::{errno, set_errno, RecursiveLock};
 
 const LOG_PID: c_int = 0x01;
@@ -18,6 +20,8 @@ const PRIORITY_MASK: c_int = 7;
 const ALL_PRIORITIES: c_int = 0xff;
 const OPEN_FLAGS: c_int = 0o2004401; // O_CLOEXEC | O_NONBLOCK | O_NOCTTY | O_WRONLY
 const MAX_RECORD: usize = 1024; // The Breenix kmsg record limit.
+/// "Mmm dd hh:mm:ss ", RFC 3164 4.1.2.
+const STAMP: usize = 16;
 
 struct State {
     ident: [u8; 128],
@@ -26,6 +30,7 @@ struct State {
     facility: c_int,
     /// The priorities that are logged, one bit for each (setlogmask).
     mask: c_int,
+    /// The socket connected to /dev/log, or -1.
     fd: c_int,
 }
 
@@ -43,10 +48,46 @@ impl State {
 
     fn open(&mut self) {
         if self.fd < 0 {
-            // SAFETY: the device pathname is NUL terminated and flags take no mode.
-            self.fd = unsafe { crate::open(c"/dev/kmsg".as_ptr().cast(), OPEN_FLAGS, 0) };
+            self.fd = crate::connect_datagram(b"/dev/log");
         }
     }
+
+    fn close(&mut self) {
+        let fd = core::mem::replace(&mut self.fd, -1);
+        if fd >= 0 {
+            crate::close(fd);
+        }
+    }
+
+    /// Send to the system log. A socket whose syslogd has ended since is
+    /// connected again.
+    fn send(&mut self, message: &[u8]) -> bool {
+        for _ in 0..2 {
+            self.open();
+            if self.fd < 0 {
+                return false;
+            }
+            if crate::send_datagram(self.fd, message) {
+                return true;
+            }
+            self.close();
+        }
+        false
+    }
+}
+
+/// Write one record to a device.
+fn write_to(path: &CStr, record: &[u8]) -> bool {
+    // SAFETY: the device pathname is NUL terminated and flags take no mode.
+    // O_NOCTTY prevents acquiring the console as a controlling terminal.
+    let fd = unsafe { crate::open(path.as_ptr().cast(), OPEN_FLAGS, 0) };
+    if fd < 0 {
+        return false;
+    }
+    // SAFETY: record is readable for its length.
+    let written = unsafe { crate::write(fd, record.as_ptr(), record.len()) };
+    crate::close(fd);
+    written == record.len() as isize
 }
 
 struct Log {
@@ -91,12 +132,7 @@ pub unsafe extern "C" fn openlog(ident: *const c_char, options: c_int, facility:
 
 #[cfg_attr(not(test), no_mangle)]
 pub extern "C" fn closelog() {
-    with_log(|log| {
-        let fd = core::mem::replace(&mut log.fd, -1);
-        if fd >= 0 {
-            crate::close(fd);
-        }
-    });
+    with_log(State::close);
 }
 
 /// Zero asks for the mask, and changes nothing.
@@ -124,7 +160,21 @@ impl Record {
         self.len += count;
     }
 
-    fn finish(&mut self) -> &[u8] {
+    /// The local time.
+    fn stamp(&mut self) {
+        const MONTHS: [&str; 12] =
+            ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+        let mut now = Tm::default();
+        // SAFETY: time takes no result pointer, and both arguments of localtime_r are valid.
+        unsafe { localtime_r(&time(core::ptr::null_mut()), &mut now) };
+        let month = MONTHS[now.mon.rem_euclid(12) as usize];
+        let _ = write!(self, "{month} {:2} {:02}:{:02}:{:02} ", now.mday, now.hour, now.min, now.sec);
+    }
+
+    /// The record for a device, without the time at `stamp`.
+    fn finish(&mut self, stamp: usize) -> &[u8] {
+        self.bytes.copy_within(stamp + STAMP..self.len, stamp);
+        self.len -= STAMP;
         // /dev/kmsg accepts UTF-8 and one record. Escape control characters
         // and invalid bytes in place so arbitrary C strings cannot split it.
         let record = &mut self.bytes[..self.len];
@@ -237,6 +287,8 @@ pub unsafe extern "C" fn syslog(priority: c_int, format: *const c_char, mut args
             };
         let mut record = Record { bytes: [0; MAX_RECORD], len: 0 };
         let _ = write!(record, "<{priority}>");
+        let stamp = record.len;
+        record.stamp();
         if log.ident_len == 0 {
             record.append(b"syslog");
         } else {
@@ -250,23 +302,12 @@ pub unsafe extern "C" fn syslog(priority: c_int, format: *const c_char, mut args
         if !unsafe { format_body(&mut record, format, args.as_va_list(), saved_errno) } {
             return;
         }
-        let message = record.finish();
-        log.open();
-        if log.fd >= 0 {
-            // SAFETY: message is readable for its length.
-            if unsafe { crate::write(log.fd, message.as_ptr(), message.len()) } == message.len() as isize {
-                return;
-            }
+        if log.send(&record.bytes[..record.len]) {
+            return;
         }
-        if log.options & LOG_CONS != 0 {
-            // SAFETY: the device pathname is NUL terminated. O_NOCTTY
-            // prevents acquiring the console as a controlling terminal.
-            let fd = unsafe { crate::open(c"/dev/console".as_ptr().cast(), OPEN_FLAGS, 0) };
-            if fd >= 0 {
-                // SAFETY: message is readable for its length.
-                unsafe { crate::write(fd, message.as_ptr(), message.len()) };
-                crate::close(fd);
-            }
+        let message = record.finish(stamp);
+        if !write_to(c"/dev/kmsg", message) && log.options & LOG_CONS != 0 {
+            write_to(c"/dev/console", message);
         }
     });
 }
