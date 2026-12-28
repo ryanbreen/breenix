@@ -7631,7 +7631,10 @@ impl<W: Wait + 'static> BreenFs<W> {
                     let last = Inode { nlink: 0, acl: 0, ctime: now(), ..inode };
                     let last = Box::try_new(last).map_err(|_| Errno(ENOMEM))?;
                     let place = state.inode(dir)?.created_generation;
-                    let from = RemovedFrom::new(dir, place, name, None).ok_or(Errno(ENOMEM))?;
+                    // The caller found `name` through the parent's node.
+                    let parent = state.nodes.get(&dir).and_then(|entry| entry.vnode(state.overlay.as_deref()));
+                    let from = RemovedFrom::new(dir, place, name, parent.map(|parent| parent as Arc<_>))
+                        .ok_or(Errno(ENOMEM))?;
                     removed = Some((last, from));
                 }
             }

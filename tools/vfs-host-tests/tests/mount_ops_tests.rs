@@ -582,16 +582,18 @@ fn dots_of_a_removed_directory(tree: Tree) {
     let next = directory(tree.fs.as_ref(), a, b"d");
     assert_eq!((found(b"../d"), found(b".")), (Ok(next), Ok(d)));
     assert_eq!(caller.chdir(b"..").unwrap(), b"/a");
-    // One whose parent went too, held by nobody, is still a place to be in.
-    // Linux keeps the parent for it, which this kernel does not.
+    // It keeps its parent when that one goes too, held by nobody else.
     caller.chdir(b"/a/d").unwrap();
     rmdir(&caller, b"/a/d");
     rmdir(&caller, b"/a");
-    assert_eq!(found(b"."), Ok(next));
-    for path in [&b".."[..], b"../..", b"x"] {
+    for (path, ino) in [(&b"."[..], next), (b"..", a), (b"../..", root), (b"../../b", tree.fs.lookup(root, b"b").unwrap())] {
+        assert_eq!(found(path), Ok(ino), "{path:?}");
+    }
+    for path in [&b"x"[..], b"../d", b"../x"] {
         assert_eq!(found(path), Err(ENOENT as u64), "{path:?}");
     }
-    assert_eq!(native_namei::shown_dir(&here()), Err(ENOENT as u64));
+    assert_eq!(caller.chdir(b"..").map(drop), Err(ENOENT as u64), "getcwd(3) after a chdir(2) that did its work");
+    assert_eq!((found(b"."), found(b"..")), (Ok(a), Ok(root)));
 }
 
 // mount(2): ENOENT for a target that is not there, also in /proc, and EBUSY for

@@ -799,7 +799,7 @@ impl FileSystem for Tmpfs {
         if which.directory {
             empty(&state, ino)?;
         }
-        unlink(&mut state, dir, name, ino)
+        unlink(&mut state, &self.work, dir, name, ino)
     }
 
     fn rename(
@@ -855,7 +855,7 @@ impl FileSystem for Tmpfs {
             let name = owned(to)?;
             state.dir_mut(to_dir)?.reserve()?;
             if let Some(victim) = victim {
-                unlink(&mut state, to_dir, to, victim)?;
+                unlink(&mut state, &self.work, to_dir, to, victim)?;
             }
             state.dir_mut(from_dir)?.remove(from);
             state.dir_mut(to_dir)?.insert(name, source, source_attrs.kind);
@@ -1135,16 +1135,21 @@ fn empty(state: &State, ino: u64) -> Result<(), Errno> {
 }
 
 /// Take `name` in `dir`, which names `ino`, away.
-fn unlink(state: &mut State, dir: u64, name: &[u8], ino: u64) -> Result<(), Errno> {
+fn unlink(state: &mut State, work: &Arc<Work>, dir: u64, name: &[u8], ino: u64) -> Result<(), Errno> {
     state.dir_mut(dir)?.remove(name);
-    let place = state.node(dir)?.incarnation;
+    let parent = state.node(dir)?;
+    let (place, parent) = (parent.incarnation, parent.live.clone());
     let node = state.node_mut(ino)?;
     node.changed(false);
     if node.kind == NodeKind::Directory {
         node.nlink = 0;
-        // For whoever holds it: `..` still leads to `dir`.
+        // For whoever holds it: `..` still leads to `dir`, which is kept for
+        // that. A node would keep the filesystem too, which has this one.
         if let Some(map) = node.map.as_ref().filter(|_| node.live.opens.load(Ordering::SeqCst) != 0) {
-            if let Some(from) = RemovedFrom::new(dir, place, name, None) {
+            parent.opens.fetch_add(1, Ordering::SeqCst);
+            let hold = Arc::try_new(Handle { live: parent, work: work.clone(), counts: true }).ok();
+            let from = hold.and_then(|hold| RemovedFrom::new(dir, place, name, Some(hold)));
+            if let Some(from) = from {
                 map.set_removed(from);
             }
         }
