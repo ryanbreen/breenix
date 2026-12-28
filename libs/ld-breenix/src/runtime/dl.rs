@@ -8,8 +8,9 @@ use crate::dl_abi::{DlInfo, DlRuntime, ObjectInfo};
 use crate::elf::{Bytes, PT_LOAD};
 use crate::finish::Finish;
 use crate::object::{Bindings, ResolutionCache, Resolver};
+use crate::start::{Starts, Step};
 use crate::symbol_hash::SymbolName;
-use crate::InitState;
+use crate::{Error, InitState};
 use core::cell::{OnceCell, UnsafeCell};
 use core::ffi::{c_char, c_int, CStr};
 use core::ops::Range;
@@ -26,9 +27,9 @@ pub(super) struct Entry {
     dependencies: [u8; OBJECTS],
     dependency_count: usize,
     references: usize,
+    /// Opened with RTLD_GLOBAL, or part of the program. `Registry::is_global`
+    /// says from when on that counts.
     global: bool,
-    /// The thread that runs this object's constructors now, or 0.
-    starter: u64,
 }
 
 struct Registry {
@@ -38,6 +39,7 @@ struct Registry {
     interpreter_info: ObjectInfo,
     page: u64,
     modules: usize,
+    starts: Starts<OBJECTS>,
     finish: Finish<OBJECTS>,
     symbol_cache: ResolutionCache<'static, u64>,
     /// Storage for relocation's per-index binding table, kept here, not
@@ -50,28 +52,51 @@ impl Registry {
         &self.entries[..self.count]
     }
 
-    /// The constructors of `slot` begin: its INIT_ARRAY, for the caller to run.
-    fn start(&mut self, slot: usize) -> Option<Range<u64>> {
-        self.finish.start(slot);
-        let range = self.entries[slot].object.init?.range();
-        self.entries[slot].starter = thread();
-        Some(range)
+    /// Add the objects of one load, whose entries are in place.
+    fn add(&mut self, load: &Load) {
+        let load = &load.slots[..load.count];
+        let entries = &self.entries;
+        self.starts.add(load, thread(), |slot| {
+            let entry = &entries[slot];
+            entry.dependencies[..entry.dependency_count]
+                .iter()
+                .fold(0, |needs, &dep| needs | 1 << dep)
+        });
+        self.finish.add(load);
     }
 
-    /// Take the destructors of the next object to end. One whose constructors
-    /// another thread is running does not end. One whose constructors called
-    /// exit does.
+    /// What the caller does next to make `root` ready. An object without
+    /// constructors is ready at once.
+    fn step(&mut self, root: usize) -> (Step, Range<u64>) {
+        let me = thread();
+        loop {
+            let step = self.starts.step(root, me);
+            let Step::Start(slot) = step else {
+                return (step, 0..0);
+            };
+            self.finish.start(slot);
+            if let Some(init) = self.entries[slot].object.init {
+                return (step, init.range());
+            }
+            self.starts.ready(slot);
+        }
+    }
+
+    /// Take the destructors of the next object to end.
     fn finish(&mut self) -> Option<(Option<Range<u64>>, Option<u64>)> {
         let me = thread();
-        let entries = &self.entries;
+        let starts = &self.starts;
         let slot = self.finish.next(
-            |slot| entries[slot].starter == 0 || entries[slot].starter == me,
-            |from, to| {
-                let entry = &entries[from];
-                entry.dependencies[..entry.dependency_count].contains(&(to as u8))
-            },
+            |slot| starts.may_end(slot, me),
+            |from, to| starts.needs(from, to),
         )?;
-        Some(entries[slot].object.finalizers())
+        Some(self.entries[slot].object.finalizers())
+    }
+
+    /// Whether `slot` is in the global scope, as thread `me` sees it. Another
+    /// thread could call into an object whose constructors have not returned.
+    fn is_global(&self, slot: usize, me: u64) -> bool {
+        self.entries[slot].global && self.starts.is_visible(slot, me)
     }
 
     fn position(&self, object: Object<'_>) -> Option<usize> {
@@ -120,21 +145,21 @@ impl Registry {
         } else {
             self.object_handle(handle)? + 1
         };
-        let first = if global {
-            self.entries().iter().find(|entry| entry.global)?
-        } else {
-            &self.entries[scope - 1]
-        };
-        let hash = first.object.name_hash(&query);
-        if let Some(address) = self.symbol_cache.get(scope, name, hash) {
-            return Some(address);
+        // The program is slot 0, and the first of the global scope.
+        let hash = self.entries[scope.saturating_sub(1)].object.name_hash(&query);
+        // While an object starts, the global scope differs between threads.
+        let cached = !global || self.starts.all_ready();
+        if cached {
+            if let Some(address) = self.symbol_cache.get(scope, name, hash) {
+                return Some(address);
+            }
         }
+        let me = thread();
         let (canonical_name, address) = if global {
             Object::lookup_named_scope(
-                self.entries()
-                    .iter()
-                    .filter(|entry| entry.global)
-                    .map(|entry| entry.object),
+                (0..self.count)
+                    .filter(|&slot| self.is_global(slot, me))
+                    .map(|slot| self.entries[slot].object),
                 &query,
             )
         } else {
@@ -146,7 +171,9 @@ impl Registry {
         .ok()??;
         // Caller-owned dlsym strings need not outlive this call. The symbol
         // table name is resident alongside its definition.
-        self.symbol_cache.insert(scope, canonical_name, hash, address);
+        if cached {
+            self.symbol_cache.insert(scope, canonical_name, hash, address);
+        }
         Some(address)
     }
 
@@ -215,12 +242,9 @@ impl Registry {
         Some(GLOBAL_HANDLE)
     }
 
-    fn open(
-        &mut self,
-        name: &[u8],
-        global: bool,
-        starts: &mut Starts,
-    ) -> Option<usize> {
+    /// The handle of an object that is mapped and relocated, for `start` to
+    /// make ready.
+    fn open(&mut self, name: &[u8], global: bool) -> Option<usize> {
         if let Some(index) = self
             .entries()
             .iter()
@@ -258,19 +282,21 @@ impl Registry {
                 slot
             });
         }
-        if next > OBJECTS {
+        let slots = &slots[..scope.objects().len()];
+        if next > OBJECTS || slots.iter().any(|&slot| slot < self.count && self.starts.is_lost(slot)) {
             return None;
         }
 
         let mut symbols = [main; OBJECTS];
         let mut symbol_count = 0;
+        let me = thread();
         for (i, entry) in self.entries().iter().enumerate() {
-            if entry.global || slots[..scope.objects().len()].contains(&i) {
+            if self.is_global(i, me) || slots.contains(&i) {
                 symbols[symbol_count] = entry.object;
                 symbol_count += 1;
             }
         }
-        for (&object, &slot) in scope.objects().iter().zip(&slots) {
+        for (&object, &slot) in scope.objects().iter().zip(slots) {
             if slot >= self.count {
                 symbols[symbol_count] = object;
                 symbol_count += 1;
@@ -281,7 +307,7 @@ impl Registry {
         let mut pending = [None; OBJECTS];
         let mut modules = [TlsModule::default(); OBJECTS];
         let mut module_count = 0;
-        for (i, (&object, &slot)) in scope.objects().iter().zip(&slots).enumerate() {
+        for (i, (&object, &slot)) in scope.objects().iter().zip(slots).enumerate() {
             if slot < self.count {
                 continue;
             }
@@ -294,7 +320,7 @@ impl Registry {
             };
             let info = object.info(module).ok()?;
             let identity = files.identity(object)?;
-            let (dependencies, dependency_count) = dependencies(&scope, i, &slots);
+            let (dependencies, dependency_count) = dependencies(&scope, i, slots);
             object
                 .relocate_with_module(&mut resolver, &mut self.bindings, module, |patch| {
                     // SAFETY: relocation bounds this store to a writable pending load.
@@ -306,13 +332,7 @@ impl Registry {
             }
             pending[slot] = Some((object, info, identity, dependencies, dependency_count));
         }
-        scope
-            .start_order(&mut [InitState::default(); OBJECTS], |object| {
-                if slots[object] >= self.count {
-                    starts.push(slots[object]);
-                }
-            })
-            .ok()?;
+        let load = Load::new(&scope, |object| (slots[object] >= self.count).then_some(slots[object])).ok()?;
         if module_count != 0 {
             register_tls(self.entries(), &modules[..module_count])?;
         }
@@ -331,10 +351,10 @@ impl Registry {
                 dependency_count,
                 global: false,
                 references: 0,
-                starter: 0,
             };
         }
         self.count = next;
+        self.add(&load);
         self.modules += module_count;
         core::mem::forget(files);
         self.reference(root_slot, global)
@@ -406,12 +426,9 @@ impl Drop for Guard {
 }
 
 struct State {
-    /// Held by an open until its constructors have returned, so that no
-    /// other open returns an object that is not ready. Taken before `lock`.
-    opening: Lock,
     /// Held for each use of the registry, and never while a constructor or a
-    /// destructor runs: one can wait for a thread that looks up a symbol, or
-    /// that unwinds.
+    /// destructor runs: one can wait for a thread that opens an object, that
+    /// looks up a symbol, or that unwinds.
     lock: Lock,
     /// Whether `prepare_fork` took `lock`, for the two handlers after it.
     forking: AtomicBool,
@@ -423,7 +440,6 @@ struct State {
 unsafe impl Sync for State {}
 
 static STATE: State = State {
-    opening: Lock(AtomicU64::new(0)),
     lock: Lock(AtomicU64::new(0)),
     forking: AtomicBool::new(false),
     registry: UnsafeCell::new(None),
@@ -438,27 +454,38 @@ fn with_registry<R>(apply: impl FnOnce(&mut Registry) -> R) -> R {
 }
 
 /// The registry slots of one load's objects, in the order in which they start.
-#[derive(Default)]
-pub(super) struct Starts {
+struct Load {
     slots: [u8; OBJECTS],
     count: usize,
 }
 
-impl Starts {
-    pub(super) fn push(&mut self, slot: usize) {
-        self.slots[self.count] = slot as u8;
-        self.count += 1;
-    }
-
-    /// Run the constructors.
-    pub(super) fn run(&self) {
-        let slots = &self.slots[..self.count];
-        with_registry(|registry| registry.finish.add(slots));
-        for slot in slots.iter().map(|&slot| usize::from(slot)) {
-            if let Some(range) = with_registry(|registry| registry.start(slot)) {
-                run_initializers(range);
-                with_registry(|registry| registry.entries[slot].starter = 0);
+impl Load {
+    /// `slot` gives the slot of an object of the scope that this load adds.
+    fn new<'a>(scope: &Scope<'a, '_>, slot: impl Fn(usize) -> Option<usize>) -> Result<Self, Error<'a>> {
+        let mut load = Self { slots: [0; OBJECTS], count: 0 };
+        scope.start_order(&mut [InitState::default(); OBJECTS], |object| {
+            if let Some(slot) = slot(object) {
+                load.slots[load.count] = slot as u8;
+                load.count += 1;
             }
+        })?;
+        Ok(load)
+    }
+}
+
+/// Run the constructors of the object in slot `root`, and of all that it needs,
+/// but for those that have run. False if one of them never becomes ready.
+pub(super) fn start(root: usize) -> bool {
+    loop {
+        match with_registry(|registry| registry.step(root)) {
+            (Step::Start(slot), array) => {
+                run_initializers(array);
+                with_registry(|registry| registry.starts.ready(slot));
+            }
+            (Step::Wait, _) => {
+                let _ = process::yield_now();
+            }
+            (step, _) => return step == Step::Ready,
         }
     }
 }
@@ -492,29 +519,16 @@ extern "C" fn parent_after_fork() {
     }
 }
 
-/// Only the thread that called fork is in the child, with another ID. What it
-/// held it holds still, and what other threads held is free. An object that
-/// another thread was starting never becomes ready.
+/// Only the thread that called fork is in the child, with another ID. It holds
+/// the lock, and still does afterwards if it did before.
 extern "C" fn child_after_fork() {
     let parent = STATE.lock.0.load(Ordering::Relaxed);
     let child = thread();
-    let held = |mine: bool| if mine { child } else { 0 };
-    STATE
-        .opening
-        .0
-        .store(held(STATE.opening.0.load(Ordering::Relaxed) == parent), Ordering::Relaxed);
     STATE.lock.0.store(child, Ordering::Relaxed);
-    with_registry(|registry| {
-        for entry in &mut registry.entries[..registry.count] {
-            if entry.starter == parent {
-                entry.starter = child;
-            }
-        }
-    });
-    STATE
-        .lock
-        .0
-        .store(held(!STATE.forking.load(Ordering::Relaxed)), Ordering::Release);
+    with_registry(|registry| registry.starts.fork(parent, child));
+    if STATE.forking.load(Ordering::Relaxed) {
+        STATE.lock.0.store(0, Ordering::Release);
+    }
 }
 
 /// Have exit and fork call the loader. This comes before any constructor, so
@@ -557,12 +571,13 @@ unsafe extern "C" fn open(name: *const c_char, global: bool) -> usize {
 /// objects. Keeping it out of `open` leaves dlopen(NULL) a small frame.
 #[inline(never)]
 fn load(name: &[u8], global: bool) -> usize {
-    let mut starts = Starts::default();
-    let _opening = STATE.opening.acquire();
-    let Some(handle) = with_registry(|registry| registry.open(name, global, &mut starts)) else {
+    let Some(handle) = with_registry(|registry| registry.open(name, global)) else {
         return 0;
     };
-    starts.run();
+    if !start(handle - 1) {
+        close(handle);
+        return 0;
+    }
     handle
 }
 
@@ -649,7 +664,6 @@ pub(super) unsafe fn publish_initial(
             dependency_count,
             references: 0,
             global: true,
-            starter: 0,
         }
     };
     let root = entry(0, scope.objects()[0]);
@@ -658,17 +672,20 @@ pub(super) unsafe fn publish_initial(
         entries[index] = entry(index, object);
     }
 
-    let registry = Registry {
+    let mut registry = Registry {
         entries,
         count: scope.objects().len(),
         global_references: 0,
         interpreter_info,
         modules,
         page,
+        starts: Starts::new(),
         finish: Finish::new(),
         symbol_cache: ResolutionCache::new(),
         bindings: Bindings::new(),
     };
+    // An object's slot in the registry is its index in the scope.
+    registry.add(&Load::new(scope, Some).unwrap_or_else(|error| fail(error)));
     // SAFETY: this is the initial thread before the ABI table is published.
     unsafe { STATE.registry.get().write(Some(registry)) };
     &RUNTIME

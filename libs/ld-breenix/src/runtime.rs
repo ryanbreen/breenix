@@ -5,7 +5,7 @@ mod dl;
 use crate::dl_abi::{LoadedObject, ObjectInfo};
 use crate::elf::{Bytes, Image, Segment, PF_R, PF_W, PF_X, PT_DYNAMIC, PT_GNU_RELRO, PT_LOAD};
 use crate::tls_module::{TlsModule, MAX_TLS_MODULES};
-use crate::{Dependency, Error, ErrorKind, InitState, Object, Scope};
+use crate::{Dependency, Error, ErrorKind, Object, Scope};
 use core::cell::OnceCell;
 use core::fmt::{self, Write};
 use core::{ptr, slice};
@@ -524,12 +524,8 @@ fn relocate_and_initialize(stack: *const usize, auxv: &Auxv) {
     if let Some(preinit) = root.preinit.filter(|_| !root.is_shared()) {
         run_initializers(preinit.range());
     }
-    // An object's slot in the registry is its index in the scope.
-    let mut order = dl::Starts::default();
-    scope
-        .start_order(&mut [InitState::default(); OBJECTS], |object| order.push(object))
-        .unwrap_or_else(|error| fail(error));
-    order.run();
+    // The program's slot is 0, and it needs all of the others.
+    dl::start(0);
     core::mem::forget(files);
     core::mem::forget(name_map);
 }

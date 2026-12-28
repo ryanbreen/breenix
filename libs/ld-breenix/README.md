@@ -100,21 +100,30 @@ Destructors run at `exit`, once for each object whose constructors have begun:
 the `FINI_ARRAY` from its last slot to its first, and then `DT_FINI`. The loader
 gives its function to the shared libc's `atexit` before the first constructor
 runs, so it comes after every handler that the program registers, and before
-stdio is flushed. An object ends before the objects that it needs. Otherwise
+stdio is flushed. An object ends before the objects that it needs, directly or
+not. Objects that need one another all end before what they need. Otherwise
 the order is the reverse of the constructors', and the objects that `dlopen`
 brought in come after those of startup, as in Debian 13's C library
 (`src/finish.rs`). `dlclose` runs no destructors, because the object
 stays mapped and a later `dlopen` finds it ready, which POSIX allows. A program
 without `libc.so` runs none.
 
-The loader has two locks. `dlopen` holds the first until its constructors have
-returned, so opens take turns and none returns an object that is not ready.
-The second guards the registry, and is free while constructors and destructors
-run, so other threads look up symbols and unwind meanwhile. A constructor that
-waits for a thread which itself calls `dlopen` still waits for ever, as on
-Linux. `fork` takes the second lock, so the child gets a whole registry. In the
-child both locks belong to its one thread or to nobody. An object that another
-thread was starting stays as it was then, and never ends.
+The loader's one lock guards the registry, and is free while constructors and
+destructors run, so other threads open objects, look up symbols, and unwind
+meanwhile. Each object has a state instead (`src/start.rs`), and one thread runs
+its constructors. `dlopen` waits only for the objects that it needs, so it
+returns none that is not ready, with two exceptions that one thread alone can
+also bring about: a constructor that opens its own object, and constructors that
+open the objects of one another. A constructor that waits for a thread which opens the
+object being started waits for ever, because neither can go first.
+
+A global lookup finds an object that `dlopen` brought in once that object and
+all that it needs are ready. Until then only the thread that loads or starts it
+finds it there, and to others it is as if the `dlopen` had not happened yet.
+
+`fork` takes the lock, so the child gets a whole registry, and the lock is free
+in the child. An object that another thread was starting is lost there: it never
+ends, and `dlopen` refuses it and whatever needs it.
 
 `dl_iterate_phdr` reports the executable, interpreter, and dependency and
 `dlopen` groups. Its `dlpi_addr` is the object's load bias. The optional

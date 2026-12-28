@@ -1,6 +1,6 @@
 /* Destructors at exit, and the loader while a constructor runs. The expected
  * order is that of Debian 13's C library, where this program and loader-dso.c
- * were built and run unchanged. There dlsym waits for the constructor. */
+ * were built and run unchanged. There dlsym and dlopen wait for the constructor. */
 
 #include <dlfcn.h>
 #include <errno.h>
@@ -19,7 +19,7 @@
 struct dl_phdr_info;
 extern int dl_iterate_phdr(int (*callback)(struct dl_phdr_info *, size_t, void *), void *data);
 
-static atomic_int inside, release, timed_out, leave;
+static atomic_int inside, returned, release, timed_out, leave;
 
 static void wait_a_millisecond(void) {
     nanosleep(&(struct timespec){0, 1000000}, NULL);
@@ -112,26 +112,34 @@ static int count_object(struct dl_phdr_info *info, size_t size, void *count) {
 }
 
 static void *open_object(void *result) {
-    *(void **)result = dlopen(OPENED, RTLD_NOW);
+    *(void **)result = dlopen(OPENED, RTLD_NOW | RTLD_GLOBAL);
+    atomic_store(&returned, 1);
     return NULL;
 }
 
 /* A constructor that waits for another thread must not stop that thread's
- * lookups, nor may a child of fork find the loader held by a thread that it
- * does not have. */
+ * lookups and opens. Its object stays hidden until it returns. A child of fork
+ * must not find the loader held by a thread that it does not have, nor get the
+ * object that this thread was starting. */
 static int check_lock(void) {
     void *program = dlopen(NULL, RTLD_NOW);
     pthread_t thread;
     void *handle = NULL;
     if (pthread_create(&thread, NULL, open_object, &handle) != 0)
         return 30;
-    while (!atomic_load(&inside))
+    while (!atomic_load(&inside) && !atomic_load(&returned))
         wait_a_millisecond();
+    if (!atomic_load(&inside))
+        return 38;
     /* An unwind starts with this. */
     int objects = 0;
     dl_iterate_phdr(count_object, &objects);
     if (objects < 4 || program == NULL || dlsym(program, "kd_note") == NULL)
         return 31;
+    if (dlopen("libkd-linked.so", RTLD_NOW) == NULL)
+        return 39;
+    if (dlsym(program, "kd_opened_ready") != NULL)
+        return 40;
     if (atomic_load(&timed_out))
         return 32;
     pid_t child = fork();
@@ -141,6 +149,8 @@ static int check_lock(void) {
         alarm(4);
         if (dlsym(program, "kd_note") == NULL)
             _exit(84);
+        if (dlopen(OPENED, RTLD_NOW) != NULL)
+            _exit(86);
         _exit(dlopen("libkd-linked.so", RTLD_NOW) == NULL ? 85 : 0);
     }
     int status;
@@ -154,6 +164,9 @@ static int check_lock(void) {
     atomic_store(&release, 1);
     if (pthread_join(thread, NULL) != 0 || handle == NULL)
         return 36;
+    int (*ready)(void) = (int (*)(void))dlsym(program, "kd_opened_ready");
+    if (ready == NULL || !ready())
+        return 41;
     return atomic_load(&timed_out) ? 37 : 0;
 }
 

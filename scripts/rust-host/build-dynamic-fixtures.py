@@ -97,7 +97,8 @@ def build_loader_probe(work, compile_c, common, libc, crt):
     """The program whose objects have destructors, and whose constructor waits."""
     libraries = []
     for letter, name in (('d', 'libkd-linked.so'), ('o', 'libkd-opened.so')):
-        unit = compile_c('loader-dso', f"-DKD_NAME='{letter}'")
+        ready = name.removeprefix('lib').removesuffix('.so').replace('-', '_') + '_ready'
+        unit = compile_c('loader-dso', f"-DKD_NAME='{letter}'", f'-DKD_READY={ready}')
         # The program supplies the two functions that the objects call.
         subprocess.run([*(flag for flag in common if flag != '--no-undefined'), '-shared', '-soname', name,
                         '-o', work / name, unit], check=True)

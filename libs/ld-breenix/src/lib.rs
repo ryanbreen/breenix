@@ -13,6 +13,8 @@ mod object;
 #[cfg(feature = "interpreter")]
 pub mod runtime;
 mod scope;
+#[cfg(any(feature = "interpreter", test))]
+mod start;
 mod symbol_hash;
 mod work;
 #[path = "../../libbreenix-libc/src/tls_module.rs"]

@@ -4,7 +4,8 @@
 //! order in which the objects started. Objects that `dlopen` brought in come
 //! after those that the program started with, as in Debian 13's C library, so a
 //! destructor of the program can still use a plug-in. Before both rules, an
-//! object ends before the objects that it needs.
+//! object ends before the objects that it needs. Objects that need one another
+//! have no such order among themselves, but all end before what they need.
 
 pub struct Finish<const N: usize> {
     order: [u8; N],
@@ -35,23 +36,19 @@ impl<const N: usize> Finish<N> {
     }
 
     /// Take the next object that has started and is `ready`. `needs` says
-    /// whether its first object depends on its second.
+    /// whether its first object depends on its second, directly or not.
     pub fn next(
         &mut self,
         ready: impl Fn(usize) -> bool,
         needs: impl Fn(usize, usize) -> bool,
     ) -> Option<usize> {
-        let mut due = self.order[..self.count]
+        let due = self.order[..self.count]
             .iter()
             .map(|&object| usize::from(object))
             .filter(|&object| self.started[object] && ready(object));
-        // Objects that need one another have no first, so load order decides.
-        let first = due.clone().next()?;
-        let next = due
-            .find(|&object| {
-                !(0..N).any(|other| other != object && self.started[other] && needs(other, object))
-            })
-            .unwrap_or(first);
+        let next = due.clone().find(|&object| {
+            !due.clone().any(|other| needs(other, object) && !needs(object, other))
+        })?;
         self.started[next] = false;
         Some(next)
     }
@@ -60,6 +57,7 @@ impl<const N: usize> Finish<N> {
 #[cfg(test)]
 mod tests {
     use super::Finish;
+    use crate::start::Starts;
     use std::string::String;
 
     /// Start each load, whose objects are named by letters, and end them all.
@@ -70,7 +68,12 @@ mod tests {
             load.bytes().for_each(|object| finish.start(object.into()));
         }
         let edge = |a: usize, b: usize| needs.contains(&core::str::from_utf8(&[a as u8, b as u8]).unwrap());
-        core::iter::from_fn(|| finish.next(|_| true, edge))
+        // As the loader does it: the objects of a load with all that they need.
+        let mut starts = Starts::<128>::new();
+        for load in loads {
+            starts.add(load.as_bytes(), 1, |a| (0..128).filter(|&b| edge(a, b)).fold(0, |set, b| set | 1 << b));
+        }
+        core::iter::from_fn(|| finish.next(|_| true, |a, b| starts.needs(a, b)))
             .map(|object| char::from(object as u8))
             .collect()
     }
@@ -85,6 +88,16 @@ mod tests {
         assert_eq!(ends(&["yxp", "o", "q"], &["px", "py", "qx"]), "pyoqx");
         assert_eq!(ends(&["yxp", "or"], &["px", "py", "ro"]), "pxyro");
         assert_eq!(ends(&["xyzp", "o"], &["pz", "py", "zx"]), "pzyxo");
+    }
+
+    /// Debian ends x last here too. Among a and b no order is right.
+    #[test]
+    fn objects_that_need_one_another_end_before_what_they_need() {
+        let needs = ["px", "ab", "ba", "ax"];
+        assert_eq!(ends(&["xp", "ba"], &needs), "pabx");
+        assert_eq!(ends(&["xp", "ab"], &needs), "pbax");
+        // c is needed through a, which needs it only by way of x.
+        assert_eq!(ends(&["cxp", "ba"], &["px", "ab", "ba", "ax", "xc"]), "pabxc");
     }
 
     #[test]
