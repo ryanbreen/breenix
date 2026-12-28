@@ -12,8 +12,11 @@ extern crate alloc;
 
 #[path = "../../../kernel/src/syscall/errno.rs"]
 pub mod errno;
+#[path = "../../../kernel/src/syscall/plain_data.rs"]
+mod plain_data;
 mod syscall {
     pub use crate::errno;
+    pub(crate) use crate::plain_data;
 }
 #[path = "../../../kernel/src/syscall/pidfd_rules.rs"]
 mod pidfd_rules;

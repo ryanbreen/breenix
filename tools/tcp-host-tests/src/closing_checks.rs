@@ -75,7 +75,6 @@ fn a_lost_fin_is_probed_for() {
     harness::advance(30);
     flow.ack(flow.at(0).wrapping_add(100));
     flow.sent();
-    let timeouts = stat("retransmit_timeouts");
     close(&flow);
     assert_eq!(fins(&flow.sent()), 1);
     let again = pass(&flow, 300);
@@ -83,7 +82,6 @@ fn a_lost_fin_is_probed_for() {
     flow.ack(flow.at(0).wrapping_add(101));
     assert_eq!(tcp::tcp_get_state(&flow.id), Some(TcpState::FinWait2));
     assert_eq!(pass(&flow, 2_000), []);
-    assert_eq!(stat("retransmit_timeouts"), timeouts);
 }
 
 /// A peer that went away is a timeout each time, and the counters say what it

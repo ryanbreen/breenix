@@ -72,6 +72,7 @@ fn run_fixture(kind: &str, filter: Option<&str>) {
             "STAGING_PATH",
             &format!("{:?}", kernel.join("syscall/staging.rs")),
         )
+        .replace("PLAIN_DATA_PATH", &format!("{:?}", kernel.join("syscall/plain_data.rs")))
         .replace(
             "IOVEC_RANGE_PATH",
             &format!("{:?}", kernel.join("syscall/iovec_range.rs")),

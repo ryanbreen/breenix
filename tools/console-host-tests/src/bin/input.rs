@@ -29,7 +29,7 @@ fn arch_without_interrupts<R>(run: impl FnOnce() -> R) -> R { run() }
 #[path = "../../../../kernel/src/syscall/plain_data.rs"]
 mod plain_data;
 mod syscall {
-    pub use crate::plain_data;
+    pub(crate) use crate::plain_data;
     pub mod errno {
         pub const EIO: i32 = 5;
         pub const EFAULT: i32 = 14;
