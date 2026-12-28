@@ -18,6 +18,10 @@
 /* LSB Core 5.0, Generic Part. The callback does not read the record. */
 struct dl_phdr_info;
 extern int dl_iterate_phdr(int (*callback)(struct dl_phdr_info *, size_t, void *), void *data);
+#ifdef __breenix__
+/* POSIX.1-2024. The header does not declare it yet. */
+extern int dladdr(const void *address, Dl_info_t *info);
+#endif
 
 static atomic_int inside, returned, found, release, timed_out, leave, late;
 static void *program;
@@ -169,8 +173,8 @@ static int check_lock(void) {
     if (objects < 4)
         return 31;
 #ifdef __breenix__
-    Dl_info info;
-    if (dladdr((void *)&inside, &info) == 0)
+    Dl_info_t info;
+    if (dladdr((const void *)&inside, &info) == 0)
         return 32;
 #endif
     if (atomic_load(&returned))
