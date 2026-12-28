@@ -49,7 +49,7 @@ type Pipe = Arc<spin::Mutex<crate::pipe::PipeBuffer>>;
 
 /// A pipe's read end as a descriptor, and the pipe to write to.
 fn pipe() -> (i32, Pipe) {
-    let (reader, writer) = crate::pipe::create_pipe().unwrap();
+    let (reader, writer) = crate::pipe::create_pipe(crate::pipe::PipeUser::KERNEL).unwrap();
     (install(FileDescriptor::new(FdKind::PipeRead(reader))), writer)
 }
 

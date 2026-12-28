@@ -11,7 +11,7 @@ use super::errno::{ECHILD, EFAULT, EINVAL, ESRCH};
 use super::pidfd_rules;
 use super::userptr;
 use super::SyscallResult;
-use crate::process::process::{JobReport, Process};
+use crate::process::process::{Adopted, JobReport, Process};
 use crate::process::{ProcessId, ProcessManager};
 use crate::signal::constants::{CLD_CONTINUED, CLD_STOPPED};
 use core::sync::atomic::Ordering;
@@ -138,6 +138,10 @@ fn scan(
         let Some(child) = manager.get_process(pid) else {
             continue;
         };
+        // The caller's process declined this zombie as it adopted it.
+        if child.adopted == Adopted::Declined {
+            continue;
+        }
         let selected = match *selector {
             Selector::Pid(wanted) => pid == wanted,
             Selector::Group(pgid) => child.pgid == pgid,

@@ -2549,6 +2549,12 @@ impl ProcessPageTable {
         self.leaves.search(address).is_some_and(|leaf| matches!(leaf.mapping, LeafMapping::Owned))
     }
 
+    /// Whether this table keeps a custody record for the page: it is the
+    /// process's, even when its protection gives the process no access.
+    pub(crate) fn has_leaf_record(&self, address: u64) -> bool {
+        self.leaves.search(address).is_some()
+    }
+
     /// Get frame and flags for a mapped page
     ///
     /// Returns the physical frame and page table flags for a 4KB page.

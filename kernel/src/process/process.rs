@@ -172,6 +172,22 @@ pub fn select_child_reaper(
     init
 }
 
+/// What a row's new parent is still owed (`ProcessManager::mark_adopted`), the
+/// least first.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Adopted {
+    /// Nothing.
+    #[default]
+    Settled,
+    /// A wake: a thread may be asleep in a wait that finds this row only now.
+    Unseen,
+    /// The end of this process, which only the parent that is gone was told of.
+    Untold,
+    /// The same, and the parent declined zombies when it adopted this one. It is
+    /// reaped with the word of its end, and no wait finds it until then.
+    Declined,
+}
+
 /// Process state
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProcessState {
@@ -607,6 +623,9 @@ pub struct Process {
     /// This row leads a thread group whose last row has ended, and its parent
     /// has been told (`ProcessManager::group_exited`): it is told once.
     pub group_exit_reported: bool,
+
+    /// What the row's new parent is still owed (`ProcessManager::take_adopted`).
+    pub adopted: Adopted,
 }
 
 /// Memory usage tracking
@@ -737,6 +756,7 @@ impl Process {
             has_exec: false,
             address_space_release_deferred: false,
             group_exit_reported: false,
+            adopted: Adopted::Settled,
         })
     }
 

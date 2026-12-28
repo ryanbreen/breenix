@@ -14,7 +14,7 @@ use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
 use spin::Mutex;
 
-use super::pipe::PipeBuffer;
+use super::pipe::{PipeBuffer, PipeUser};
 use crate::arch_impl::traits::CpuOps;
 use crate::syscall::errno::{EINTR, ENOMEM, ENXIO, ESRCH};
 
@@ -73,16 +73,17 @@ impl FifoEntry {
         completed
     }
 
-    /// Get or create the pipe buffer
-    pub fn get_or_create_buffer(&mut self) -> Result<Arc<Mutex<PipeBuffer>>, i32> {
+    /// Get the pipe buffer, or create it for `user`: ENOMEM without memory, and
+    /// past the user's hard limit too (open(2)).
+    pub fn get_or_create_buffer(&mut self, user: PipeUser) -> Result<Arc<Mutex<PipeBuffer>>, i32> {
         if let Some(ref buffer) = self.buffer {
             Ok(buffer.clone())
         } else {
             // POSIX read(): an empty FIFO with no writer returns EOF (0),
             // including an O_NONBLOCK reader opened before the first writer.
             // Do not invent a writer reference to turn that EOF into EAGAIN.
-            let buffer =
-                Arc::try_new(Mutex::new(PipeBuffer::try_new_zero_refs()?)).map_err(|_| 12)?;
+            let pipe = PipeBuffer::try_new_zero_refs(user).map_err(|_| ENOMEM)?;
+            let buffer = Arc::try_new(Mutex::new(pipe)).map_err(|_| ENOMEM)?;
             self.buffer = Some(buffer.clone());
             Ok(buffer)
         }
@@ -168,24 +169,31 @@ pub enum FifoOpenResult {
 
 /// Open the read end (POSIX open of a FIFO): at once with O_NONBLOCK or with
 /// a writer, and otherwise `Block` until one opens.
-pub fn open_fifo_read(entry_arc: &Arc<Mutex<FifoEntry>>, nonblock: bool) -> FifoOpenResult {
-    open(entry_arc, true, false, nonblock)
+pub fn open_fifo_read(entry_arc: &Arc<Mutex<FifoEntry>>, user: PipeUser, nonblock: bool) -> FifoOpenResult {
+    open(entry_arc, user, true, false, nonblock)
 }
 
 /// Open the write end: at once with a reader, and otherwise ENXIO with
 /// O_NONBLOCK or `Block` until one opens.
-pub fn open_fifo_write(entry_arc: &Arc<Mutex<FifoEntry>>, nonblock: bool) -> FifoOpenResult {
-    open(entry_arc, false, true, nonblock)
+pub fn open_fifo_write(entry_arc: &Arc<Mutex<FifoEntry>>, user: PipeUser, nonblock: bool) -> FifoOpenResult {
+    open(entry_arc, user, false, true, nonblock)
 }
 
 /// Open both ends, which never waits (fifo(7); POSIX leaves it undefined).
-pub fn open_fifo_readwrite(entry_arc: &Arc<Mutex<FifoEntry>>) -> FifoOpenResult {
-    open(entry_arc, true, true, false)
+pub fn open_fifo_readwrite(entry_arc: &Arc<Mutex<FifoEntry>>, user: PipeUser) -> FifoOpenResult {
+    open(entry_arc, user, true, true, false)
 }
 
-/// Open a FIFO for reading, writing, or both. `Ready` and `Block` have counted
-/// the open; `Error` has changed nothing.
-fn open(entry_arc: &Arc<Mutex<FifoEntry>>, reads: bool, writes: bool, nonblock: bool) -> FifoOpenResult {
+/// Open a FIFO for reading, writing, or both; `user` pays for its pipe if none
+/// has it open. `Ready` and `Block` have counted the open; `Error` has changed
+/// nothing.
+fn open(
+    entry_arc: &Arc<Mutex<FifoEntry>>,
+    user: PipeUser,
+    reads: bool,
+    writes: bool,
+    nonblock: bool,
+) -> FifoOpenResult {
     let me = crate::task::scheduler::current_thread_id();
     let opened = Cpu::without_interrupts(|| {
         let mut entry = entry_arc.lock();
@@ -198,7 +206,7 @@ fn open(entry_arc: &Arc<Mutex<FifoEntry>>, reads: bool, writes: bool, nonblock: 
         if alone && writes && nonblock {
             return Err(ENXIO);
         }
-        let buffer = entry.get_or_create_buffer()?;
+        let buffer = entry.get_or_create_buffer(user)?;
         let waits = alone && !nonblock;
         if waits {
             let list = if writes { &mut entry.write_waiters } else { &mut entry.read_waiters };

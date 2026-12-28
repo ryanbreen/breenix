@@ -4,7 +4,7 @@
 // socket. Peer links are weak; pending accepts retain the server endpoint.
 // No wake, filesystem lookup, user copy or descriptor close runs under it.
 use super::addr::{SockAddr, UnixName};
-use super::object::{OptBuf, ProtoOps, RecvMsg, SendMsg, Socket, SocketProto, UCred};
+use super::object::{rights_sender, OptBuf, ProtoOps, RecvMsg, SendMsg, Socket, SocketProto, UCred};
 use super::unix_msg::{PendingLink, UnixMsg, UnixQueue};
 use super::unix_ns;
 use super::wait::wait_until;
@@ -681,6 +681,17 @@ impl ProtoOps for UnixSock {
                 if sk.common.shut_wr() {
                     return Some(Err(EPIPE));
                 }
+                let message = pending.as_mut().unwrap();
+                // Read at each try, because the limit may change while the send
+                // waits, and here, because what follows holds a protocol lock.
+                let sender = if message.rights.is_empty() {
+                    None
+                } else {
+                    match rights_sender() {
+                        Ok(sender) => Some(sender),
+                        Err(error) => return Some(Err(error)),
+                    }
+                };
                 let Some(peer) = peer_ref.upgrade() else {
                     return Some(Err(if self.kind == DGRAM {
                         ECONNREFUSED
@@ -709,7 +720,7 @@ impl ProtoOps for UnixSock {
                         }
                     }
                 }
-                let message = pending.as_ref().unwrap();
+                let receiver = Arc::as_ptr(&peer) as usize;
                 let room = if self.kind == STREAM && message.rights.is_empty() {
                     state.rx.stream_room(limit)
                 } else {
@@ -717,18 +728,29 @@ impl ProtoOps for UnixSock {
                 };
                 let rights_charge =
                     message.rights.len() * core::mem::size_of::<crate::ipc::fd::FileDescriptor>();
-                if room <= rights_charge {
+                // A stream takes what fits, at least a byte with all the rights, and a
+                // record goes whole. No reader makes room for more than the limit. The
+                // push below finds this room too, so rights in flight never wait again.
+                let whole = if self.kind == STREAM { 0 } else { message.charge() };
+                if limit <= rights_charge || limit < whole {
+                    return Some(Err(EMSGSIZE));
+                }
+                if room <= rights_charge || room < whole {
+                    if let Some(sender) = sender.filter(|_| !msg.nonblock) {
+                        let sending = Arc::as_ptr(sk) as usize;
+                        if let Err(e) = message.wait_for_room(sender, sending, receiver) {
+                            return Some(Err(e));
+                        }
+                    }
                     if let Err(e) = Self::register_writer(&mut state, sk) {
                         return Some(Err(e));
                     }
                     return None;
                 }
-                if let Err(e) = pending
-                    .as_mut()
-                    .unwrap()
-                    .register_rights(Arc::as_ptr(&peer) as usize)
-                {
-                    return Some(Err(e));
+                if let Some(sender) = sender {
+                    if let Err(e) = message.enter_flight(sender, receiver) {
+                        return Some(Err(e));
+                    }
                 }
                 let mut message = pending.take().unwrap();
                 let n = if self.kind == STREAM {

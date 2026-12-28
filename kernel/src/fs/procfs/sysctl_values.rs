@@ -4,6 +4,7 @@ use super::sysctl::{Sys, OSTYPE, RELEASE, VERSION};
 use super::{oom, render};
 use crate::ipc::sysv::state;
 use alloc::vec::Vec;
+use core::sync::atomic::Ordering;
 
 pub(super) fn read(node: Sys) -> Result<Vec<u8>, i32> {
     macro_rules! line {
@@ -69,6 +70,8 @@ pub(super) fn read(node: Sys) -> Result<Vec<u8>, i32> {
         Sys::NrOpen => line!(crate::ipc::fd::MAX_FDS),
         // pipe(7): the F_SETPIPE_SZ ceiling for an unprivileged caller.
         Sys::PipeMaxSize => line!(crate::ipc::pipe::PIPE_MAX_SIZE),
+        Sys::PipeUserPagesSoft => line!(crate::ipc::pipe::USER_PAGES_SOFT.load(Ordering::Relaxed)),
+        Sys::PipeUserPagesHard => line!(crate::ipc::pipe::USER_PAGES_HARD.load(Ordering::Relaxed)),
         // proc_sys_kernel(5): 0 signals init, 1 restarts at once.
         Sys::CtrlAltDel => line!(crate::syscall::reboot::ctrl_alt_del_restarts() as u8),
         Sys::Somaxconn => line!(crate::syscall::socket::SOMAXCONN),

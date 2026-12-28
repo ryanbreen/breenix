@@ -54,7 +54,7 @@ pub enum Operation {
     /// EBUSY rather than refused when the other slots are held.
     ReportSlot,
     /// Giving a pipe a capacity above pipe-max-size (fcntl(2) F_SETPIPE_SZ,
-    /// pipe(7)).
+    /// pipe(7)), and changing the limits on the pages of a user's pipes.
     PipeSize,
     /// Lowering a process's oom_score_adj below the floor the last privileged
     /// write set (proc_pid_oom_score_adj(5)). Refused with EACCES, as a

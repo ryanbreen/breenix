@@ -78,7 +78,7 @@ struct MountState<W> {
     _wait: std::marker::PhantomData<W>,
 }
 impl<W> MountState<W> {
-    fn writable(&self) -> Result<(), Errno> { Ok(()) }
+    fn admits(&self, _: CostOp) -> Result<(), Errno> { Ok(()) }
     fn settle_dirty(&mut self, _: bool) {
         self.dirty_in_flight = 0;
         self.dirty_charge.pool.count.0.set(self.dirty_bytes.div_ceil(BLOCK_SIZE as u64));
