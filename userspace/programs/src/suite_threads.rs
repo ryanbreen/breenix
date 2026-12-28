@@ -219,7 +219,6 @@ libc! {
     "pthread_self" fn pthread_self() -> usize;
     "pthread_setname_np" fn pthread_setname_np(t: usize, name: *const u8) -> i32;
     "pthread_getname_np" fn pthread_getname_np(t: usize, name: *mut u8, size: usize) -> i32;
-    "prctl" fn c_prctl(request: i32, name: *mut u8) -> i32;
     "pthread_equal" fn pthread_equal(a: usize, b: usize) -> i32;
     "pthread_attr_init" fn pthread_attr_init(attr: *mut u8) -> i32;
     "pthread_attr_setdetachstate" fn pthread_attr_setdetachstate(attr: *mut u8, state: i32) -> i32;
@@ -4177,6 +4176,10 @@ fn named(what: &str, seen: &[u8], expected: &[u8]) -> CaseResult {
     check(seen == expected, &format!("{what} is {:?}, expected {:?}", seen.escape_ascii().to_string(), expected.escape_ascii().to_string()))
 }
 
+extern "C" {
+    fn prctl(request: i32, ...) -> i32;
+}
+
 /// What Linux 7.0 answered to the same calls.
 fn lc_names() -> CaseResult {
     const ERANGE: i32 = 34;
@@ -4197,8 +4200,10 @@ fn lc_names() -> CaseResult {
         let task = format!("self/task/{}", word.load(SeqCst));
         // The whole buffer is written, and what follows the string is not read.
         let mut buffer = *b"abcdefghijklmnopqrst\0";
-        rc("PR_SET_NAME", c_prctl(PR_SET_NAME, buffer.as_mut_ptr())?)?;
-        rc("PR_GET_NAME", c_prctl(PR_GET_NAME, buffer.as_mut_ptr())?)?;
+        // SAFETY: the buffer holds a string, and has the 16 bytes that PR_GET_NAME writes.
+        rc("PR_SET_NAME", unsafe { prctl(PR_SET_NAME, buffer.as_mut_ptr()) })?;
+        // SAFETY: as above.
+        rc("PR_GET_NAME", unsafe { prctl(PR_GET_NAME, buffer.as_mut_ptr()) })?;
         named("the buffer of PR_GET_NAME", &buffer, b"abcdefghijklmno\0qrst\0")?;
         named("the other thread's name", &comm(&task)?, b"the first")?;
         want("a name of 16 bytes", pthread_setname_np(th.handle, c"0123456789abcdef".as_ptr().cast())?, ERANGE)?;
