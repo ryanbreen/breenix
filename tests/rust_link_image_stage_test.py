@@ -243,7 +243,8 @@ class RustLinkImageStageTest(unittest.TestCase):
         fixture('llvm', k4, 'probe.ll', f'{PREFIX}/llvm/corpus/probe.ll', b'probe')
         fixture('llvm', k4, 'expect.json', f'{PREFIX}/llvm/corpus/expect.json',
                 b'{"objects":[{"input":"probe.ll"}]}')
-        for name in ('dynamic-probe', 'missing-interp', 'libkd-probe.so', 'dynamic-panic-probe', 'libkd-panic.so'):
+        for name in ('dynamic-probe', 'missing-interp', 'libkd-probe.so', 'dynamic-panic-probe', 'libkd-panic.so',
+                     'dynamic-loader-probe', 'libkd-linked.so', 'libkd-opened.so'):
             fixture('dynamic', kd, name, f'{PREFIX}/dynamic/{name}', b'\x7fELF' + name.encode())
         shared = {name: fixture('dynamic', kd, name, f'/lib/{name}', b'\x7fELF' + name.encode())
                   for name in ('ld-breenix.so', 'libc.so')}

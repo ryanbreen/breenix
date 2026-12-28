@@ -128,7 +128,12 @@ scripts/devvm.sh provision --toolchain "$out/$id"
 The upgrade prints the toolchain path for the last command. For VMs built
 before the path was recorded, keep one staged ARM64 version in `toolchain/`.
 The new run links the existing home image and keeps its mount UUID. It
-installs a fresh host key and pin with the new system. The VM stays stopped
+installs a fresh host key and pin with the new system. The operator account
+keeps its whole `/etc/shadow` line, so its password is the one that it had
+before, and a new hash in the site file changes nothing: use `passwd` in the VM.
+If the old system never started, the line that waits for its first start is kept.
+Every other account and setting of the old system disk goes. If the old disk
+cannot be read, the upgrade stops before it builds. The VM stays stopped
 until you start it. If publication is interrupted by host failure, check
 `previous/` for the old run before rebuilding.
 
@@ -153,8 +158,9 @@ login screen asks for a new password at its first-boot form
 ([login.md](users/login.md), "First boot"). The file `operator-first-boot-reset`
 in the VM directory records that, so later provisions leave the password alone.
 If bdm cannot be restarted, provision says so, and the form appears after a reboot.
-`build` and `upgrade` still stage the site's password hash; an upgrade before
-the first-boot form is used puts that hash back.
+Only `build` stages the site's password hash. An `upgrade` keeps the account's
+password, or the lock when the first-boot form has not been used, and the form
+then appears after the upgrade too.
 
 `build` needs the private VM site file and Docker, which converts the ext2
 image to BreenFS. It creates the guest's host key, so the first login is
@@ -323,6 +329,7 @@ scripts/devvm.sh send --host SSH-DESTINATION
 and start it again there. `send` leaves out the home disk when that Mac
 already has one, and `receive` refuses a copy that carries a home disk or
 mounts another home volume, so the update replaces the system disk, the
-kernel, and `scripts/` and keeps `/home`. The login screen takes the site
-file's password. Accounts live on the system disk, so a password changed
-inside the VM returns to the site file's at the next update.
+kernel, and `scripts/` and keeps `/home`. The login screen takes the password
+of the copy on this Mac, which is the site file's if nobody has changed it
+here. Accounts live on the system disk, so a password changed on that Mac
+returns to this copy's at the next update.

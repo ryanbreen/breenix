@@ -17,6 +17,7 @@ pub(crate) const PT_DYNAMIC: u32 = 2;
 const PT_INTERP: u32 = 3;
 pub(crate) const PT_TLS: u32 = 7;
 pub(crate) const PT_GNU_RELRO: u32 = 0x6474_e552;
+pub(crate) const PF_X: u32 = 1;
 pub(crate) const PF_W: u32 = 2;
 pub(crate) const PF_R: u32 = 4;
 

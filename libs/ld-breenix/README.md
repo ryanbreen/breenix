@@ -53,7 +53,7 @@ symbol versioning, `DT_INIT`, text relocations, symbolic lookup, and legacy
 RPATH without RUNPATH are outside this unit. Shared loads occupy distinct
 virtual pages and GNU_RELRO ends on a page boundary. Secure exec needs a
 trusted library search policy. The u4 X2 inventory has only local-dynamic
-TLS, in the driver. ELF finalizer arrays are outside this loader profile.
+TLS, in the driver.
 ARM64 builds the shared Rust code. Its kernel interpreter handoff, X2
 inventory, dynamic relocation and TLS backend, and KD acceptance remain
 pending.
@@ -95,6 +95,52 @@ invalidates cached results so lookup observes the new load order.
 after the final reference is released. The loader retains successful mappings until
 process exit, including relocated TLS templates and unwind metadata.
 `dlerror` consumes the calling thread's pending error.
+
+Destructors run at `exit`, once for each object whose constructors have begun:
+the `FINI_ARRAY` from its last slot to its first, and then `DT_FINI`. The loader
+gives its function to the shared libc's `atexit` before the first constructor
+runs, so it comes after every handler that the program registers, and before
+stdio is flushed. An object ends before the objects that it uses, directly or
+not: those that it names as dependencies, and those of `dlopen` that its symbols
+are bound to without that. Objects that use one another all end before what they
+use. Otherwise the order is the reverse of the constructors', and the objects that
+`dlopen` brought in come after those of startup, as in Debian 13's C library
+(`src/order.rs`). `dlclose` runs no destructors, because the object
+stays mapped and a later `dlopen` finds it ready, which POSIX allows. A program
+without `libc.so` runs none.
+
+One lock, which its owner can take again, is held for the whole of `dlopen`,
+constructors included, and of `dlclose` and `dlsym`. So `dlopen` returns an object
+only when its constructors have returned, and no other thread finds one before that.
+The exceptions are a constructor that opens its own object, and constructors whose
+opens lead back to one of them. Exit takes the lock to wait for a `dlopen` in another
+thread, settles which objects end, and lets go before the first destructor. So a
+destructor can wait for a thread that calls the loader. What starts from then on
+does not end, as in Debian. When a library that has ended is opened again, or ends
+while an open that needs it runs, its constructors run again. Debian does the same, but
+returns a library that `dlopen` had opened by itself before as it is, and in the second
+case the order of the dependencies decides. A library counts as ended from its first
+destructor on, and an open does not start again an ended `RTLD_GLOBAL` library that an
+object uses without naming it, so constructors can run between two destructors of their
+library, or use a library that has ended, as in Debian.
+
+The program and the libraries that it is linked with start without the lock. Another
+thread can open one of these before it is ready. It can also be the one that starts it,
+and then neither the other constructors nor `main` wait for that. An exit before the
+program's own constructors ends no object. All three are as in Debian.
+
+A second lock guards the list of objects. No code of an object runs while it is held,
+and it is all that unwinding, `dl_iterate_phdr`, and `dladdr` take, so a constructor
+can wait for a thread that does these. In a child of `fork`, the locks of the other
+threads are free. An object that one of them was starting stays as it was, and `dlopen`
+returns it, as in Debian.
+
+A constructor of an object that `dlopen` loads waits for ever when it waits for a
+thread that calls `dlopen`, `dlclose`, `dlsym`, or `exit`. When a thread ends inside
+such a constructor, by `pthread_exit` or because it was canceled, each later call of
+these in another thread waits for ever. When such a constructor calls `exit`, the lock
+stays with it, so a destructor waits for ever for a thread that calls one of these.
+Debian 13's C library does the same in all three cases.
 
 `dl_iterate_phdr` reports the executable, interpreter, and dependency and
 `dlopen` groups. Its `dlpi_addr` is the object's load bias. The optional

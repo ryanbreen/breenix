@@ -94,6 +94,8 @@ fn manifest_matches_guest_table() {
         "missing-interp-fails",
         "dso-relocs-and-tls",
         "panic-across-dso",
+        "destructors-at-exit",
+        "lookup-in-constructor",
     ];
     let cases = category["cases"].as_array().unwrap();
     assert_eq!(
@@ -139,6 +141,9 @@ paths = {
     f'{prefix}/libkd-probe.so': 'libkd-probe.so',
     f'{prefix}/dynamic-panic-probe': 'dynamic-panic-probe',
     f'{prefix}/libkd-panic.so': 'libkd-panic.so',
+    f'{prefix}/dynamic-loader-probe': 'dynamic-loader-probe',
+    f'{prefix}/libkd-linked.so': 'libkd-linked.so',
+    f'{prefix}/libkd-opened.so': 'libkd-opened.so',
 }
 
 def digest(data):

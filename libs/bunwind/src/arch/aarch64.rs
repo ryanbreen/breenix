@@ -74,8 +74,10 @@ pub(crate) unsafe extern "C" fn capture_context(_context: *mut RegisterContext) 
     );
 }
 
-/// Install the context and branch without writing LR. X16 is volatile and
-/// holds the branch target. X18 stays untouched.
+/// Install the context and branch without writing LR. X16 and X17 are the
+/// intra-procedure-call registers (AAPCS64 §6.1.1), so a landing pad expects
+/// nothing in them; they hold the branch target and SP. X18 stays untouched.
+/// SP moves last: the context is below it, where a signal frame can overwrite it.
 ///
 /// # Safety
 /// The saved SP and nonvolatile registers must belong to a live frame, and
@@ -103,11 +105,9 @@ pub(crate) unsafe extern "C" fn restore_context(_context: &RegisterContext) -> !
         "ldp d10, d11, [x16, #16]",
         "ldp d12, d13, [x16, #32]",
         "ldp d14, d15, [x16, #48]",
-        "ldr x16, [x17, #248]",
-        "mov sp, x16",
         "ldr x30, [x17, #240]",
-        "ldr x16, [x17, #256]",
-        "ldr x17, [x17, #136]",
+        "ldp x17, x16, [x17, #248]",
+        "mov sp, x17",
         "br x16",
     );
 }
