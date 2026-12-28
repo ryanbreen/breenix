@@ -43,7 +43,6 @@ pub fn init_cpu(cpu: usize) -> Result<(), &'static str> {
         crate::interrupts::timer::reset_quantum();
         super::steal::init_local(cpu);
 
-
         let apic_id = if apic::active() {
             apic::init_local();
             let id = apic::id();
