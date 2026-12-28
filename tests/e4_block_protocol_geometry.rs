@@ -79,6 +79,14 @@ fn virtio_reads_one_generation_and_serializes_wire_sectors_with_a_4k_hint() {
         },
     ).unwrap();
     assert_eq!((config.capacity, config.block_hint), (128, 4096));
+    let block = virtio::block_bytes(config.block_hint).unwrap();
+    assert_eq!(virtio::chain_blocks(3 * 4096 + 512, block), Ok(3 * 4096));
+    assert!(virtio::chain_blocks(2048, block).is_err());
+    assert_eq!(virtio::transfer_end(120, 4096, block, 128), Ok(128));
+    for (sector, len) in [(120, 512), (121, 4096), (124, 4096), (128, 4096), (0, 0)] {
+        assert!(virtio::transfer_end(sector, len, block, 128).is_err(), "{len} bytes at {sector}");
+    }
+    assert!([0, 256, 768, 8192].iter().all(|&bytes| virtio::block_bytes(bytes).is_err()));
     assert_eq!(reads.get(), 4);
     let mem = device::shared(8);
     let mut dev = device::Device::new(&mem, config.capacity as usize);

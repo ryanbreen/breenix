@@ -1,4 +1,5 @@
-//! Virtio 1.2 sections 2.5 and 5.2.4–6. Addressing uses 512-byte sectors.
+//! Virtio 1.2 sections 2.5 and 5.2.4–6. Addressing uses 512-byte sectors,
+//! whatever the size of the disk's blocks.
 use super::blk_queue::{Limits, SECTOR_BYTES};
 
 pub const SIZE_MAX: u64 = 1 << 1;
@@ -6,6 +7,41 @@ pub const SEG_MAX: u64 = 1 << 2;
 pub const BLK_SIZE: u64 = 1 << 6;
 pub const TOPOLOGY: u64 = 1 << 10;
 pub const VERSION_1: u64 = 1 << 32;
+
+/// The largest block this kernel reads and writes: a page.
+const MOST_BLOCK_BYTES: usize = 4096;
+
+/// `block_bytes`, the size of a disk's logical blocks, if a transfer can be
+/// made of whole ones: a disk may refuse a part of a block.
+pub fn block_bytes(block_bytes: u32) -> Result<usize, &'static str> {
+    match block_bytes as usize {
+        bytes @ SECTOR_BYTES..=MOST_BLOCK_BYTES if bytes.is_power_of_two() => Ok(bytes),
+        _ => Err("only disks with blocks of 512 to 4096 bytes are supported"),
+    }
+}
+
+/// What one chain of `chain_bytes` moves in whole blocks.
+pub fn chain_blocks(chain_bytes: usize, block_bytes: usize) -> Result<usize, &'static str> {
+    match chain_bytes / block_bytes * block_bytes {
+        0 => Err("a request to the disk cannot carry a block"),
+        bytes => Ok(bytes),
+    }
+}
+
+/// The end of a transfer of `len` bytes from `sector`: whole blocks within
+/// the disk's `capacity` in sectors.
+pub fn transfer_end(sector: u64, len: usize, block_bytes: usize, capacity: u64) -> Result<u64, &'static str> {
+    if len == 0 || len % block_bytes != 0 {
+        return Err("Buffer size must be a nonzero multiple of the block size");
+    }
+    if sector % (block_bytes / SECTOR_BYTES) as u64 != 0 {
+        return Err("Transfer does not start at a block");
+    }
+    sector
+        .checked_add((len / SECTOR_BYTES) as u64)
+        .filter(|end| *end <= capacity)
+        .ok_or("Sector out of range")
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BlockConfig {

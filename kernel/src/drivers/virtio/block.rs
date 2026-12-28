@@ -39,6 +39,7 @@ use crate::sync::IrqSpinLock;
 use crate::task::completion::Completion;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
+use core::ops::Range;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use spin::Mutex;
 
@@ -801,6 +802,10 @@ pub struct VirtioBlockDevice {
     request_gate: BlockRequestGate,
     /// Disk capacity in sectors
     capacity: u64,
+    /// The bytes of a logical block, which transfers are made of, and those of
+    /// a chain in whole blocks.
+    block_bytes: usize,
+    chain_bytes: usize,
     flush_supported: bool,
     read_only: bool,
     writes_pending: AtomicBool,
@@ -829,33 +834,44 @@ impl VirtioBlockDevice {
             |offset| device.read_config_u32(offset as u16),
         )?;
         log::info!("VirtIO block configuration: {:?}", config);
+        let block_bytes = blk_config::block_bytes(config.block_hint)?;
         let queue = device.setup_queue(0, interrupt, true)?;
         let channel = Channel::new(device, interrupt, 0, queue, config.limits, MAX_CHAINS, CHAIN_FRAMES)?;
         channel.start();
         let flushes = offered & u64::from(features::FLUSH) != 0;
-        Ok(Self::over(channel, None, config.capacity, flushes, offered & u64::from(features::RO) != 0))
+        let read_only = offered & u64::from(features::RO) != 0;
+        Self::over(channel, None, config.capacity, block_bytes, flushes, read_only)
     }
 
-    /// A disk of `capacity` sectors on `channel`.
+    /// A disk of `capacity` sectors, in blocks of `block_bytes`, on `channel`.
     #[cfg(not(test))]
     pub(super) fn over(
         channel: Arc<Channel>,
         scsi: Option<scsi_command::Disk>,
         capacity: u64,
+        block_bytes: usize,
         flush_supported: bool,
         read_only: bool,
-    ) -> Self {
-        Self {
+    ) -> Result<Self, &'static str> {
+        let chain_bytes = blk_config::chain_blocks(channel.chain_bytes, block_bytes)?;
+        Ok(Self {
             channel,
             scsi,
             request_gate: BlockRequestGate::new(),
             capacity,
+            block_bytes,
+            chain_bytes,
             flush_supported,
             read_only,
             writes_pending: AtomicBool::new(true),
             ops_completed: AtomicU64::new(0),
             cache: SectorCache::new(),
-        }
+        })
+    }
+
+    /// The bytes of a logical block.
+    pub fn block_bytes(&self) -> usize {
+        self.block_bytes
     }
 
     /// Get disk capacity in sectors
@@ -889,14 +905,16 @@ impl VirtioBlockDevice {
     }
 
     pub fn max_single_write_bytes(&self) -> usize {
-        self.channel.chain_bytes
+        self.chain_bytes
     }
 
     /// Write consecutive sectors in a window of chains.
     pub fn write_sectors(&self, start_sector: u64, buffer: &[u8]) -> Result<(), &'static str> {
         let end = self.validate_transfer(start_sector, buffer.len())?;
         let disk = crate::block::HardwareDisk::Virtio(self as *const Self as usize);
-        if self.read_only || !crate::block::hardware_write_allowed(disk, start_sector, buffer.len() / SECTOR_SIZE) {
+        // The write grants count in blocks, as the partition tables do.
+        let block = start_sector / (self.block_bytes / SECTOR_SIZE) as u64;
+        if self.read_only || !crate::block::hardware_write_allowed(disk, block, buffer.len() / self.block_bytes) {
             return Err("Read-only filesystem");
         }
         let guard = self.request_gate.admit(start_sector, end, true)?;
@@ -905,24 +923,7 @@ impl VirtioBlockDevice {
     }
 
     fn validate_transfer(&self, sector: u64, len: usize) -> Result<u64, &'static str> {
-        if len == 0 || len % SECTOR_SIZE != 0 { return Err("Buffer size must be a nonzero multiple of 512"); }
-        sector
-            .checked_add((len / SECTOR_SIZE) as u64)
-            .filter(|end| *end <= self.capacity)
-            .ok_or("Sector out of range")
-    }
-
-    /// Read one sector into the start of `buffer`.
-    pub fn read_sector(&self, sector: u64, buffer: &mut [u8]) -> Result<(), &'static str> {
-        if buffer.len() < SECTOR_SIZE { return Err("Buffer too small"); }
-        self.read_sectors(sector, &mut buffer[..SECTOR_SIZE])
-    }
-
-    /// Write one sector from the start of `buffer`.
-    #[allow(dead_code)] // Part of public block device API
-    pub fn write_sector(&self, sector: u64, buffer: &[u8]) -> Result<(), &'static str> {
-        if buffer.len() < SECTOR_SIZE { return Err("Buffer too small"); }
-        self.write_sectors(sector, &buffer[..SECTOR_SIZE])
+        blk_config::transfer_end(sector, len, self.block_bytes, self.capacity)
     }
 
     /// One synchronous request of any length: whole chains, a bounded window
@@ -940,7 +941,7 @@ impl VirtioBlockDevice {
             Data::Flush => (request_type::FLUSH, 0),
         };
         let channel = &*self.channel;
-        let chunk = channel.chain_bytes;
+        let chunk = self.chain_bytes;
         // The boot thread's bounded polling keeps one request on the device.
         let window = if guard.io == IoContext::Sleepable { MAX_CHAINS } else { 1 };
         let chunks = if total == 0 { 1 } else { total.div_ceil(chunk) };
@@ -990,7 +991,7 @@ impl VirtioBlockDevice {
                     match built {
                         Ok(_) => {
                             if let Some(disk) = &self.scsi {
-                                disk.given(kind);
+                                disk.given(kind, sector, len);
                             }
                             Ok(slot)
                         }
@@ -1051,7 +1052,7 @@ impl VirtioBlockDevice {
                     Data::Read(buffer) => Some(&mut buffer[offset..offset + len]),
                     _ => None,
                 };
-                self.finish(engine, slot, kind, out)
+                self.finish(engine, slot, kind, sector, len, out)
             });
             if let Step::Done = step {
                 (again, busy_since) = (0, None);
@@ -1112,7 +1113,15 @@ impl VirtioBlockDevice {
     }
 
     /// Take a returned chain's result and free its slot.
-    fn finish(&self, engine: &mut BlkQueue<PciRing>, slot: usize, kind: u32, out: Option<&mut [u8]>) -> Step {
+    fn finish(
+        &self,
+        engine: &mut BlkQueue<PciRing>,
+        slot: usize,
+        kind: u32,
+        sector: u64,
+        len: usize,
+        out: Option<&mut [u8]>,
+    ) -> Step {
         let Some(disk) = &self.scsi else {
             return match engine.finish(&mut DirectMap, slot, out) {
                 Ok(()) => Step::Done,
@@ -1128,7 +1137,7 @@ impl VirtioBlockDevice {
             Err(RequestError::Lost) => return Step::Stopped,
             Err(_) => return Step::Failed("a SCSI command was not returned"),
         }
-        let verdict = disk.settle(kind, &answer);
+        let verdict = disk.settle(kind, sector, len, &answer);
         let out = out.filter(|_| verdict == Verdict::Good);
         if engine.finish_command(&mut DirectMap, slot, out).is_err() {
             return Step::Failed("a SCSI command was not returned");
@@ -1154,19 +1163,20 @@ impl VirtioBlockDevice {
     /// ABI. The flush holds the whole device, so it waits for the writes in
     /// flight and later requests wait for it.
     ///
-    /// It is for one holder of the disk, which opened it when `losses` was
-    /// `known`, and fails if completed writes may be gone since, whoever's flush
-    /// was the first to come after that.
-    pub fn flush(&self, known: u32) -> Result<(), &'static str> {
+    /// It is for one holder of the disk, which opened `sectors` of it when their
+    /// `losses` were `known`, and fails if completed writes to them may be gone
+    /// since, whoever's flush was the first to come after that.
+    pub fn flush(&self, known: u32, sectors: Range<u64>) -> Result<(), &'static str> {
         let flushed = self.flush_cache();
-        let lost = self.scsi.as_ref().is_some_and(|disk| disk.lost_since(known));
+        let lost = self.scsi.as_ref()
+            .is_some_and(|disk| self.channel.with_engine(|_| disk.lost_since(known, sectors)));
         flushed?;
         if lost { Err("the SCSI disk may have lost completed writes") } else { Ok(()) }
     }
 
-    /// The losses of completed writes that a new holder of the disk begins with.
-    pub fn losses(&self) -> u32 {
-        self.scsi.as_ref().map_or(0, scsi_command::Disk::told)
+    /// The losses of completed writes that a new holder of `sectors` begins with.
+    pub fn losses(&self, sectors: Range<u64>) -> u32 {
+        self.scsi.as_ref().map_or(0, |disk| self.channel.with_engine(|_| disk.told(sectors)))
     }
 
     fn flush_cache(&self) -> Result<(), &'static str> {
@@ -1337,14 +1347,14 @@ pub fn get_device_by_index(index: usize) -> Option<Arc<VirtioBlockDevice>> {
     with_block_devices(|devices| devices.get(index).cloned())
 }
 
-/// Test the block device by reading sector 0
+/// Test the block device by reading its first page
 pub fn test_read() -> Result<(), &'static str> {
     let device = get_device().ok_or("Block device not initialized")?;
 
     log::info!("VirtIO block test: Reading sector 0...");
 
-    let mut buffer = [0u8; SECTOR_SIZE];
-    device.read_sector(0, &mut buffer)?;
+    let mut buffer = [0u8; 4096];
+    device.read_sectors(0, &mut buffer)?;
 
     log::info!("VirtIO block test: Read successful!");
     log::info!("  First 16 bytes: {:02x?}", &buffer[..16]);

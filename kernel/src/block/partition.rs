@@ -4,6 +4,7 @@
 
 use alloc::boxed::Box;
 use alloc::sync::Arc;
+use core::ops::Range;
 
 use super::claims::Extent;
 use super::stats::{self, Kind, Request, Stats};
@@ -31,7 +32,7 @@ impl Partition {
         }
         let disk: Arc<dyn BlockDevice> = Arc::from(disk);
         let stats = stats::of(disk.extent().disk, first);
-        let known_losses = disk.losses();
+        let known_losses = disk.losses(first..first + sectors);
         Ok(Self { disk, first, sectors, stats, known_losses })
     }
 
@@ -43,7 +44,8 @@ impl Partition {
         }
         let first = self.first + first;
         let stats = stats::of(self.disk.extent().disk, first);
-        Ok(Self { disk: self.disk.clone(), first, sectors, stats, known_losses: self.known_losses })
+        let known_losses = self.disk.losses(first..first + sectors);
+        Ok(Self { disk: self.disk.clone(), first, sectors, stats, known_losses })
     }
 
     #[cfg(any(target_arch = "x86_64", test))]
@@ -170,15 +172,15 @@ impl BlockDevice for Partition {
     }
 
     fn flush(&self) -> Result<(), BlockError> {
-        self.flush_since(self.known_losses)
+        self.disk.flush_since(self.known_losses, self.first..self.first + self.sectors)
     }
 
-    fn flush_since(&self, known: u32) -> Result<(), BlockError> {
-        self.disk.flush_since(known)
+    fn flush_since(&self, known: u32, blocks: Range<u64>) -> Result<(), BlockError> {
+        self.disk.flush_since(known, self.first + blocks.start..self.first + blocks.end)
     }
 
-    fn losses(&self) -> u32 {
-        self.disk.losses()
+    fn losses(&self, blocks: Range<u64>) -> u32 {
+        self.disk.losses(self.first + blocks.start..self.first + blocks.end)
     }
 }
 
@@ -238,7 +240,8 @@ mod tests {
         }
     }
 
-    /// A disk with this many losses, all of them told to some holder.
+    /// A disk with this many losses, all of them of block 60, and told to some
+    /// holder.
     struct Forgetful(Arc<core::sync::atomic::AtomicU32>);
 
     impl BlockDevice for Forgetful {
@@ -247,23 +250,23 @@ mod tests {
         fn block_size(&self) -> usize { 512 }
         fn num_blocks(&self) -> u64 { 100 }
         fn flush(&self) -> Result<(), BlockError> { Ok(()) }
-        fn flush_since(&self, known: u32) -> Result<(), BlockError> {
-            if self.losses() == known { Ok(()) } else { Err(BlockError::IoError) }
+        fn flush_since(&self, known: u32, blocks: Range<u64>) -> Result<(), BlockError> {
+            if !blocks.contains(&60) || self.losses(blocks) == known { Ok(()) } else { Err(BlockError::IoError) }
         }
-        fn losses(&self) -> u32 { self.0.load(core::sync::atomic::Ordering::Relaxed) }
+        fn losses(&self, _: Range<u64>) -> u32 { self.0.load(core::sync::atomic::Ordering::Relaxed) }
     }
 
     #[test]
-    fn each_partition_is_told_of_a_loss_of_the_disk_they_share() {
+    fn a_partition_is_told_of_the_losses_in_its_own_blocks() {
         let losses = Arc::new(core::sync::atomic::AtomicU32::new(3));
         let whole = Partition::new(Box::new(Forgetful(losses.clone())), 0, 100).unwrap();
         let (one, two) = (whole.slice(0, 50).unwrap(), whole.slice(50, 50).unwrap());
         assert_eq!((one.flush(), two.flush()), (Ok(()), Ok(())), "a loss from before they were opened");
         losses.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
         for _ in 0..2 {
-            assert_eq!((one.flush(), two.flush()), (Err(BlockError::IoError), Err(BlockError::IoError)));
+            assert_eq!((one.flush(), two.flush()), (Ok(()), Err(BlockError::IoError)));
         }
-        let again = Partition::new(Box::new(Forgetful(losses)), 0, 50).unwrap();
+        let again = Partition::new(Box::new(Forgetful(losses)), 50, 50).unwrap();
         assert_eq!(again.flush(), Ok(()));
     }
 

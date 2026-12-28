@@ -611,10 +611,13 @@ static mut BLOCK_DEVICES: [Option<BlockDeviceState>; MAX_BLOCK_DEVICES] =
 
 struct BlockDeviceState {
     device: VirtioMmioDevice,
+    /// In sectors, as the device counts.
     capacity: u64,
+    /// The bytes of a logical block, which transfers are made of.
+    block_bytes: usize,
     device_features: u64,
     slot: usize,
-    /// Data bytes one chain carries, in whole sectors.
+    /// Data bytes one chain carries, in whole blocks.
     chain_bytes: usize,
     /// Bytes in the dedicated pool, 0 when using fragmented fallback storage.
     write_window_bytes: usize,
@@ -984,6 +987,7 @@ fn init_device(
         |offset| device.read_config_u32(offset),
     )?;
     let capacity = config.capacity;
+    let block_bytes = blk_config::block_bytes(config.block_hint)?;
     let limits = config.limits;
     crate::serial_println!("[virtio-blk] Device {} config: {:?}", device_index, config);
 
@@ -1057,7 +1061,7 @@ fn init_device(
     let ring = MmioRing { base: queue_mem, avail: layout.avail, used: layout.used };
     let engine = BlkQueue::new(ring, queue_size, limits, &storage[..made])
         .map_err(|_| "VirtIO block chain storage does not fit the queue")?;
-    let chain_bytes = engine.chain_bytes();
+    let chain_bytes = blk_config::chain_blocks(engine.chain_bytes(), block_bytes)?;
     crate::arch_without_interrupts(|| *QUEUES[device_index].engine.lock() = Some(engine));
 
     // Mark device as ready
@@ -1069,6 +1073,7 @@ fn init_device(
         (*ptr)[device_index] = Some(BlockDeviceState {
             device,
             capacity,
+            block_bytes,
             device_features,
             slot,
             chain_bytes,
@@ -1422,8 +1427,8 @@ pub fn read_sector(
     read_sectors(device_index, sector, buffer).map_err(|failure| failure.reason)
 }
 
-/// Read consecutive sectors into `buffer`, a nonzero multiple of the sector
-/// size, in a window of chains.
+/// Read consecutive sectors into `buffer`, whole blocks of the disk, in a
+/// window of chains.
 pub fn read_sectors(
     device_index: usize,
     start_sector: u64,
@@ -1431,15 +1436,8 @@ pub fn read_sectors(
 ) -> Result<(), VirtioReadFailure> {
     let state = block_device_state(device_index).map_err(|reason|
         read_failure(device_index, None, start_sector, buffer.len(), reason, "device-state"))?;
-    if buffer.is_empty() || buffer.len() % SECTOR_SIZE != 0 {
-        return Err(read_failure(device_index, Some(state), start_sector, buffer.len(),
-            "Buffer size must be a nonzero multiple of 512", "read-length"));
-    }
-    let end = start_sector.checked_add((buffer.len() / SECTOR_SIZE) as u64);
-    let Some(end) = end.filter(|end| *end <= state.capacity) else {
-        return Err(read_failure(device_index, Some(state), start_sector, buffer.len(),
-            "Sector out of range", "read-range"));
-    };
+    let end = blk_config::transfer_end(start_sector, buffer.len(), state.block_bytes, state.capacity)
+        .map_err(|reason| read_failure(device_index, Some(state), start_sector, buffer.len(), reason, "read-range"))?;
     let bytes = buffer.len();
     #[cfg(all(target_arch = "aarch64", feature = "profile"))]
     let _profile_io = crate::profile::BlockScope::enter(crate::profile::BLOCK_READ, bytes);
@@ -1470,8 +1468,8 @@ pub fn max_write_window_bytes(device_index: usize) -> usize {
     block_device_state(device_index).map_or(0, |state| state.write_window_bytes)
 }
 
-/// Write consecutive sectors from `buffer`, a nonzero multiple of the sector
-/// size, in a window of chains. The first failed chain fails the call once
+/// Write consecutive sectors from `buffer`, whole blocks of the disk, in a
+/// window of chains. The first failed chain fails the call once
 /// each chain issued has returned; a flush waits for them.
 pub fn write_sectors(
     device_index: usize,
@@ -1480,13 +1478,7 @@ pub fn write_sectors(
 ) -> Result<(), &'static str> {
     let state = block_device_state(device_index)?;
     if state.device_features & features::RO != 0 { return Err("Read-only filesystem"); }
-    if buffer.is_empty() || buffer.len() % SECTOR_SIZE != 0 {
-        return Err("Buffer size must be a nonzero multiple of 512");
-    }
-    let end = start_sector
-        .checked_add((buffer.len() / SECTOR_SIZE) as u64)
-        .filter(|end| *end <= state.capacity)
-        .ok_or("Sector out of range")?;
+    let end = blk_config::transfer_end(start_sector, buffer.len(), state.block_bytes, state.capacity)?;
     #[cfg(all(target_arch = "aarch64", feature = "profile"))]
     let _profile_io = crate::profile::BlockScope::enter(crate::profile::BLOCK_WRITE, buffer.len());
     let guard = REQUEST_GATES[device_index].admit(start_sector, end, true)?;
@@ -1541,7 +1533,7 @@ fn release_returned_writes(device_index: usize) {
     }
 }
 
-/// Start writing `buffer`, whole sectors of at most one chain, at
+/// Start writing `buffer`, whole blocks of at most one chain, at
 /// `start_sector`, and return once the chain is on the device (virtio 1.2
 /// 5.2.6: several requests outstanding, completed in the device's order).
 /// The bytes are copied into the chain's DMA storage before the call
@@ -1555,13 +1547,10 @@ pub fn start_write(
 ) -> Result<Option<crate::block::WriteTicket>, &'static str> {
     let state = block_device_state(device_index)?;
     if state.device_features & features::RO != 0 { return Err("Read-only filesystem"); }
-    if buffer.is_empty() || buffer.len() % SECTOR_SIZE != 0 || buffer.len() > state.chain_bytes {
-        return Err("Started write must be whole sectors of at most one chain");
+    if buffer.len() > state.chain_bytes {
+        return Err("Started write must be at most one chain");
     }
-    let end = start_sector
-        .checked_add((buffer.len() / SECTOR_SIZE) as u64)
-        .filter(|end| *end <= state.capacity)
-        .ok_or("Sector out of range")?;
+    let end = blk_config::transfer_end(start_sector, buffer.len(), state.block_bytes, state.capacity)?;
     // A record first: it bounds the chains this path holds to half of the
     // device's chains.
     let limit = with_engine(device_index, |engine| engine.chains() / 2).unwrap_or(0);
@@ -1891,6 +1880,11 @@ pub fn capacity(device_index: usize) -> Option<u64> {
     }
 }
 
+/// The bytes of a logical block of a given device.
+pub fn block_bytes(device_index: usize) -> Option<usize> {
+    block_device_state(device_index).ok().map(|state| state.block_bytes)
+}
+
 /// Check if the block device is read-only
 ///
 /// Returns true if the device has the VIRTIO_BLK_F_RO feature bit set,
@@ -1907,12 +1901,12 @@ pub fn is_readonly(device_index: usize) -> Option<bool> {
     }
 }
 
-/// Test the block device by reading sector 0
+/// Test the block device by reading its first page
 pub fn test_read() -> Result<(), &'static str> {
     crate::serial_println!("[virtio-blk] Testing read of sector 0...");
 
-    let mut buffer = [0u8; SECTOR_SIZE];
-    read_sector(0, 0, &mut buffer)?;
+    let mut buffer = [0u8; DMA_DATA_SIZE];
+    read_sectors(0, 0, &mut buffer).map_err(|failure| failure.reason)?;
 
     // Print first 32 bytes
     crate::serial_print!("[virtio-blk] Sector 0 data: ");
