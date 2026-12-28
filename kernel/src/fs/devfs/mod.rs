@@ -495,10 +495,7 @@ pub fn device_write(device_type: DeviceType, buf: &[u8]) -> Result<usize, i32> {
             Ok(buf.len())
         }
         DeviceType::Tty0 | DeviceType::Vt(_) => match device_type.terminal().and_then(crate::tty::driver::vt) {
-            Some(tty) => {
-                tty.write_bytes(buf, || true);
-                Ok(buf.len())
-            }
+            Some(tty) => tty.write_opened(buf, false, crate::tty::revoke::now()),
             None => Err(6),
         },
         DeviceType::Vcs(_) | DeviceType::Vcsa(_) => Err(22),
