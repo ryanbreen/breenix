@@ -1468,9 +1468,9 @@ struct MountState<W: Wait + 'static> {
     durable_pending: Option<PendingSummary>,
     failed: bool,
     failure: Option<(&'static str, i32)>,
-    // A metadata node could not be read, named as `failure` will name it, and
-    // changes wait: the mount admits no more of them, and the commit worker
-    // writes those out before the mount fails (`write_out`, design 2.7).
+    // A block could not be read, named as `failure` will name it, and changes
+    // wait: the mount admits no more of them, and the commit worker writes
+    // those out before the mount fails (`write_out`, design 2.7).
     damaged: Option<&'static str>,
     metadata_error: Option<super::btree::ReadFailure>,
     read_refusal_reported: bool,
@@ -1549,6 +1549,9 @@ struct MountState<W: Wait + 'static> {
     // Some while a no-wait pass runs (design 7.2): the inodes it read whose
     // touch stamps are pending, applied after the pass (ruling DEV-53(2)).
     pass_touches: Option<Vec<u64>>,
+    // The pass reads pending stamps and leaves them, as an edit would cost a
+    // paused mount's snapshot request its round (`passes`).
+    peeks_touches: bool,
     // A read-only mount's pass that could not open the newest published view
     // from memory (design 7.3a): that view's superblock. The pass's misses
     // are that view's reads, so its pin is of that generation.
@@ -3553,9 +3556,10 @@ impl<W: Wait> MountState<W> {
     fn unpublished(&self) -> bool {
         !self.fresh || self.dirty_bytes != 0 || self.pending.is_some() || self.parked.is_some() || self.replaying()
     }
-    /// A read met a metadata node that cannot be read, and has changed
-    /// nothing. Whether the mount fails only once what waits is written out:
-    /// that may be other files' data, and all of it good (#3052).
+    /// A read met a metadata node that cannot be read, or the writeback of a
+    /// mapping a block of its file, and has changed nothing. Whether the mount
+    /// fails only once what waits is written out: that may be other files' data,
+    /// and all of it good (#3052).
     fn writes_out_first(&mut self, branch: &'static str) -> bool {
         if self.damaged.is_some() && !self.failed {
             return true;
@@ -3747,13 +3751,20 @@ impl<W: Wait> MountState<W> {
         self.inode_retaining(ino, false)
     }
     fn inode_retaining(&mut self, ino: u64, retain: bool) -> Result<Inode, Errno> {
+        let mut peeked = None;
         if self.pass_touches.is_some() {
             // A no-wait pass edits no tree (ruling DEV-53(2)). Its operation
             // applies these pending stamps in a separate step after the pass.
             let generation = self.open_generation();
             let pending = self.nodes.get(&ino).and_then(|entry| entry.touched.as_ref())
                 .is_some_and(|touched| touched.pending() || touched.pending_frozen(generation - 1));
-            if let Some(touches) = self.pass_touches.as_mut().filter(|touches| pending && !touches.contains(&ino)) {
+            if pending && self.peeks_touches {
+                // As in `apply_touches`, only a view that was forked before N
+                // applied its times lacks N's.
+                let frozen = self.files.log.is_some().then(|| generation - 1);
+                peeked = self.nodes.get(&ino).and_then(|entry| entry.touched.as_ref())
+                    .map(|touched| touched.peek(frozen));
+            } else if let Some(touches) = self.pass_touches.as_mut().filter(|touches| pending && !touches.contains(&ino)) {
                 touches.try_reserve(1).map_err(|_| Errno(ENOMEM))?;
                 touches.push(ino);
             }
@@ -3770,7 +3781,7 @@ impl<W: Wait> MountState<W> {
         // After install, the bounded refresh removes those entries. A holder
         // reading ahead of its refresh share bypasses the cache for that inode.
         let refreshing = self.refresh.contains(&ino);
-        let inode = if let Some(inode) = self.inodes.get(ino).filter(|_| !refreshing) {
+        let mut inode = if let Some(inode) = self.inodes.get(ino).filter(|_| !refreshing) {
             inode
         } else {
             let result = self.files.inode(ino);
@@ -3783,6 +3794,10 @@ impl<W: Wait> MountState<W> {
         // A final-close notification may still be in a later retention share.
         if inode.nlink == 0 && self.nodes.get(&ino).is_none_or(|node| node.vnode_count(self.overlay.as_deref()) == 0) {
             return Err(Errno(ENOENT));
+        }
+        if let Some((older, open)) = peeked {
+            touched_inode(&mut inode, older);
+            touched_inode(&mut inode, open);
         }
         Ok(inode)
     }
@@ -5740,8 +5755,9 @@ struct FrozenGeneration<W: Wait + 'static> {
     // N may reap deleted snapshots: the preparation reaps if its ledger
     // grants the work.
     reap: bool,
-    // The last generation of a damaged mount. Work that can wait for the next
-    // mount could meet the bad node, which would cost this one everything.
+    // A generation of a damaged mount. Work that can wait for the next mount
+    // could meet the bad node, which would cost this one everything. Set at the
+    // freeze, or once such work has met it (`leaves_extras_out`).
     last: bool,
     single_root: bool,
     below_hold: bool,
@@ -6712,6 +6728,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 drain_growth: 0,
                 staging: None,
                 pass_touches: None,
+                peeks_touches: false,
                 observing: None,
                 metadata_edits: 0,
                 marked: Vec::new(),
@@ -6913,7 +6930,9 @@ impl<W: Wait + 'static> BreenFs<W> {
     /// pass that needed the device pins the durable generation, releases the
     /// lock, reads what it recorded and passes again from the current root;
     /// after PASS_HOLD passes it holds publication off. Pending touch stamps
-    /// are applied after a complete pass, as an edit of their own.
+    /// are applied after a complete pass, as an edit of their own. While a
+    /// snapshot request holds the writers back they stay pending, and the
+    /// pass only reads them.
     fn passes<O: PassOp<W>>(&self, op: &mut O) -> Result<O::Output, Errno> {
         let mut held = Held::default();
         let mut passes = 0;
@@ -6926,6 +6945,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 hold = Some(device.hold_publication());
             }
             state.pass_touches = Some(Vec::new());
+            state.peeks_touches = self.inner.freeze.is_paused();
             self.inner.decoded.begin_pass(core::mem::take(&mut held));
             // A read-only mount answers from the writer's newest publication,
             // the only generation its pass can pin in time (review M2).
@@ -7277,6 +7297,17 @@ impl<W: Wait + 'static> BreenFs<W> {
         } else {
             self.inner.freeze.enter()
         }
+    }
+    /// An msync enters no gate, so it waits here for the end of a pause: a
+    /// snapshot request could lose a round to each generation that it asks for,
+    /// and to the stores that it stages. The commit worker goes on, as the request
+    /// waits for its publications, and so does a loop device's worker, which is
+    /// inside the gate: the pause waits for it.
+    fn wait_out_pause(&self) -> Result<(), Errno> {
+        if self.is_worker() || crate::block::stacked::is_worker(thread_token()) {
+            return Ok(());
+        }
+        self.inner.freeze.wait_for_pause()
     }
     /// The deadline of the caller's waits while it stops this loop mount; other
     /// callers have no deadline. A wait for the dirty limit or for space can
@@ -8196,6 +8227,11 @@ impl<W: Wait + 'static> BreenFs<W> {
                 self.note_refusal(&state, cost, state.durable.generation.saturating_add(1), Some(denial));
                 let observed = self.inner.signal.epoch();
                 drop(state);
+                if self.is_worker() {
+                    // That install is this worker's own to make, in its loop.
+                    self.inner.worker_deferred.store(true, Ordering::Release);
+                    return Err(Errno(EAGAIN));
+                }
                 {
                     #[cfg(feature = "profile")]
                     let _site = mutation_cost::wait_site(cost, mutation_cost::WaitSite::Space);
@@ -8735,6 +8771,12 @@ impl<W: Wait + 'static> BreenFs<W> {
                         }
                         self.inner.signal.mappings.store(true, Ordering::Release);
                     } else if !state.closed || state.failed {
+                        // One file's stores cannot go out: the rest of its last
+                        // block is bad, say. What the other files hold can.
+                        if state.writes_out_first("service-mappings") {
+                            drop(state);
+                            return self.write_out(now_ns);
+                        }
                         state.fail("service-mappings", error);
                         return Err(error);
                     }
@@ -8749,8 +8791,17 @@ impl<W: Wait + 'static> BreenFs<W> {
     /// is short, leaves the rest to the next one.
     #[inline(never)]
     fn write_out(&self, now_ns: u64) -> Result<bool, Errno> {
-        let nodes = match self.stage_what_can_be() {
+        // A generation that waits for memory comes first. It holds space that
+        // the stores can need, and only this worker installs it.
+        if self.inner.state.lock().parked.is_some() {
+            self.commit_generation_up_to(now_ns, u64::MAX, true)?;
+        }
+        let staged = self.stage_what_can_be();
+        self.inner.worker_deferred.store(false, Ordering::Release);
+        let nodes = match staged {
             Err(Errno(ENOMEM)) => return Err(Errno(ENOMEM)),
+            // A publication, or the replay after one, is in the stores' way.
+            Err(Errno(EAGAIN)) => return self.commit_generation_up_to(now_ns, u64::MAX, true),
             Err(_) => return Ok(false),
             Ok(nodes) => nodes,
         };
@@ -8816,7 +8867,6 @@ impl<W: Wait + 'static> BreenFs<W> {
             }
         }
         drop(sync);
-        self.inner.worker_deferred.store(false, Ordering::Release);
         Ok(nodes)
     }
     /// Wait until a damaged mount has written out what waited, or `deadline`.
@@ -8845,7 +8895,15 @@ impl<W: Wait + 'static> BreenFs<W> {
         // and their cache pages alive until the publication returns.
         let handles = self.mapped_nodes(|node| Arc::downgrade(&node))?;
         let mut budget = crate::memory::file_map::EVICT_BUDGET;
-        let blocked = self.inner.state.lock().publication_blocked();
+        let (blocked, parked) = {
+            let state = self.inner.state.lock();
+            (state.publication_blocked(), state.parked.is_some())
+        };
+        if parked {
+            // A generation waits for memory, and holds space that stores can
+            // need. This pass resumes it, and the next one stages the stores.
+            self.inner.signal.mappings.store(true, Ordering::Release);
+        }
         // While a foreign publication blocks staging, a retry can spend the
         // whole pass on frozen receipts. Give ready clean pages first use of
         // the budget in that case.
@@ -8855,6 +8913,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         staged.try_reserve(handles.len().min(budget)).map_err(|_| Errno(ENOMEM))?;
         for (index, handle) in handles.iter().enumerate() {
             preemption_point();
+            if parked { break; }
             let Some(node) = handle.upgrade() else { continue };
             if !self.inner.state.lock().failed {
                 let result = node.map.service_writeback_with(&node, &mut budget, |first, last, generation| {
@@ -9465,10 +9524,22 @@ impl<W: Wait + 'static> BreenFs<W> {
         // in flight through preparation (DEV-312(3)). A refused preparation
         // waits for each chain it started before it parks or abandons N.
         let mut stream = super::commit::WriteStream::new(self.inner.cache.buffers(), self.inner.device.as_ref());
-        let prepared = self.prepare_frozen(&mut frozen, prepared_slot, &mut stream);
+        let mut prepared = self.prepare_frozen(&mut frozen, prepared_slot, &mut stream);
         if prepared.is_err() {
-            // Its result does not matter: N is parked or abandoned anyway.
+            // Its result does not matter: N is prepared again, parked, or abandoned.
             let _ = stream.finish();
+        }
+        if let Err((branch, Errno(EIO))) = prepared {
+            if self.leaves_extras_out(&mut frozen, branch) {
+                stream = super::commit::WriteStream::new(self.inner.cache.buffers(), self.inner.device.as_ref());
+                prepared = match Arc::<super::commit::PreparedCommit>::try_new_uninit() {
+                    Ok(slot) => self.prepare_frozen(&mut frozen, slot, &mut stream),
+                    Err(_) => Err((branch, Errno(ENOMEM))),
+                };
+                if prepared.is_err() {
+                    let _ = stream.finish();
+                }
+            }
         }
         let prepared = match prepared {
             Ok(prepared) => prepared,
@@ -9478,6 +9549,20 @@ impl<W: Wait + 'static> BreenFs<W> {
         };
         self.settle_prepared(&mut frozen, prepared.prepared.superblock());
         self.write_and_install(frozen, group, prepared, protected, &mut stream)
+    }
+
+    /// Frozen N's preparation could not read metadata, at a step with work that
+    /// can wait for the next mount: file times, or the cleanup. Whether to
+    /// prepare N once more without that work, so that it costs no file what N
+    /// holds (#3052). The mount then counts as damaged and fails after its last
+    /// write-out.
+    fn leaves_extras_out(&self, frozen: &mut FrozenGeneration<W>, branch: &'static str) -> bool {
+        if frozen.last || !matches!(branch, "apply-touches" | "prepare-reap") {
+            return false;
+        }
+        frozen.last = self.mutation_lock(CostOp::Commit).writes_out_first(branch);
+        frozen.reap &= !frozen.last;
+        frozen.last
     }
 
     /// BreenFS v2 (DEV-299(3b)): once N is prepared, its allocation is known.
@@ -11105,6 +11190,9 @@ impl<W: Wait + 'static> BreenFs<W> {
                 state.fail(branch, Errno(EIO));
             }
         } else {
+            if mapped == Err(Errno(EIO)) {
+                self.inner.state.lock().writes_out_first("shutdown-sync");
+            }
             self.await_write_out(deadline);
         }
         let late = stacked && mapped == Err(Errno(ETIMEDOUT));
@@ -12397,9 +12485,12 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         if !self.inner.writable || self.check_node(node).is_err() {
             return;
         }
-        // fsfreeze(8): a freeze suspends time updates. Nonblocking, as FIFO
-        // callers need; the hold ends with this record.
-        let Some(_frozen) = self.inner.freeze.try_enter() else {
+        // fsfreeze(8): a freeze suspends time updates. A pause suspends those of
+        // reads only: a FIFO write changed the file, and nobody makes its times
+        // up later. Nonblocking, as FIFO callers need; the hold ends with this
+        // record.
+        let gate = &self.inner.freeze;
+        let Some(_frozen) = (if read { gate.try_enter() } else { gate.try_enter_paused() }) else {
             return;
         };
         let Some(pin) = node.pin::<NodePin<W>>() else {
@@ -13343,10 +13434,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             return Err(Errno(EXDEV));
         }
         mapping.staged_generation.set(None);
-        // An msync or fsync of mapped stores enters no gate.
-        if !self.is_worker() {
-            self.inner.freeze.wait_for_pause()?;
-        }
+        self.wait_out_pause()?;
         let _exact = self.begin_exact_file_edit(node.ino, CostOp::Writeback)?;
         let block = BLOCK_SIZE as u64;
         let base = page.checked_mul(block).ok_or(Errno(EFBIG))?;
@@ -14093,6 +14181,8 @@ impl<W: Wait + 'static> MappingIo for Mapping<W> {
         if !self.writable {
             return Ok(());
         }
+        // A clean range asks for a generation too.
+        self.fs.wait_out_pause()?;
         // The open generation contains this range's staged writeback (or a
         // successor if it already committed). sync joins its receipt and waits
         // for the final flush, outside the mount lock.

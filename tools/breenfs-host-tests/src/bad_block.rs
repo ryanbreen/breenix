@@ -1,5 +1,5 @@
-//! #3052: a metadata node that cannot be read costs the file it is in. What
-//! other files have pending reaches the disk before the mount turns read-only.
+//! #3052: a block that cannot be read costs the file it is in. What other files
+//! have pending reaches the disk before the mount turns read-only.
 use super::fill_interface::YieldWait;
 use super::super::commit::DeviceStore;
 use super::*;
@@ -14,10 +14,13 @@ struct Disk {
     /// Writes in order; `None` is a flush.
     log: HostMutex<Vec<Option<(u64, Vec<u8>)>>>,
     last_read: AtomicU64,
+    /// A block that fails each read; block 0 stands for none.
+    unreadable: AtomicU64,
 }
 impl Disk {
     fn new(bytes: Vec<u8>) -> Arc<Self> {
-        Arc::new(Self { bytes: HostMutex::new(bytes), log: HostMutex::new(Vec::new()), last_read: AtomicU64::new(0) })
+        Arc::new(Self { bytes: HostMutex::new(bytes), log: HostMutex::new(Vec::new()), last_read: AtomicU64::new(0),
+            unreadable: AtomicU64::new(0) })
     }
 }
 impl BlockDevice for Disk {
@@ -25,6 +28,9 @@ impl BlockDevice for Disk {
     fn num_blocks(&self) -> u64 { 16384 }
     fn read_block(&self, block: u64, bytes: &mut [u8]) -> Result<(), BlockError> {
         self.last_read.store(block, Ordering::Relaxed);
+        if block != 0 && block == self.unreadable.load(Ordering::Relaxed) {
+            return Err(BlockError::IoError);
+        }
         let start = block as usize * BLOCK_SIZE;
         bytes.copy_from_slice(&self.bytes.lock().unwrap()[start..start + bytes.len()]);
         Ok(())
@@ -45,9 +51,19 @@ fn mount(disk: &Arc<Disk>) -> Arc<BreenFs<YieldWait>> {
     fs.init_service().unwrap();
     fs
 }
-/// A mounted volume, the inode of a file whose node has a bad byte, and a new
-/// file on it, durable and empty.
-fn fixture() -> (Arc<BreenFs<YieldWait>>, Arc<Disk>, u64, Arc<VNode>) {
+/// A new file `name`, open.
+fn create(fs: &BreenFs<YieldWait>, name: &[u8]) -> Arc<VNode> {
+    let ino = fs.create(2, name, NewNode::Regular { attrs: InodeAttrs::new(0o644, 0, 0) }).unwrap();
+    fs.open(ino).unwrap()
+}
+/// `run` on a thread of its own, which it must not hang.
+fn in_time<T: Send + 'static>(run: impl FnOnce() -> T + Send + 'static) -> T {
+    let (done, ended) = std::sync::mpsc::channel();
+    std::thread::spawn(move || done.send(run()));
+    ended.recv_timeout(std::time::Duration::from_secs(20)).expect("it hangs")
+}
+/// A volume with many files, one of them, and the block of its inode's node.
+fn volume() -> (Vec<u8>, u64, usize) {
     let disk = Disk::new(vec![0; 64 * 1024 * 1024]);
     let sb = Superblock { fs_uuid: [0x52; 16], generation: 1, slot: 1, total_blocks: 16384,
         global_reserve: 4096, next_root_id: 2, ..Superblock::default() };
@@ -63,13 +79,18 @@ fn fixture() -> (Arc<BreenFs<YieldWait>>, Arc<Disk>, u64, Arc<VNode>) {
     let healthy = mount(&disk);
     healthy.getattr(cold).unwrap();
     let node = disk.last_read.load(Ordering::Relaxed) as usize;
-    let mut bytes = disk.bytes.lock().unwrap().clone();
+    let bytes = disk.bytes.lock().unwrap().clone();
     drop(healthy);
+    (bytes, cold, node)
+}
+/// A mounted volume, the inode of a file whose node has a bad byte, and a new
+/// file on it, durable and empty.
+fn fixture() -> (Arc<BreenFs<YieldWait>>, Arc<Disk>, u64, Arc<VNode>) {
+    let (mut bytes, cold, node) = volume();
     bytes[node * BLOCK_SIZE + BLOCK_SIZE - 1] ^= 1;
     let disk = Disk::new(bytes);
     let fs = mount(&disk);
-    let ino = fs.create(2, b"healthy", NewNode::Regular { attrs: InodeAttrs::new(0o644, 0, 0) }).unwrap();
-    let file = fs.open(ino).unwrap();
+    let file = create(&fs, b"healthy");
     fs.sync().unwrap();
     disk.log.lock().unwrap().clear();
     (fs, disk, cold, file)
@@ -142,4 +163,92 @@ fn a_bad_node_costs_no_other_file_its_mapped_stores() {
     fs.shutdown("bad-block", u64::MAX).unwrap();
     assert_eq!(fs.failure(), Some(("observed-metadata", EIO)));
     assert_eq!(after_restart(disk.bytes.lock().unwrap().clone())[..2], *b"!.");
+}
+
+/// The last page of a mapped file is written together with the rest of its
+/// block, which is read for that. A block that no longer reads costs no other
+/// file anything, in a pass of the worker or in a shutdown.
+#[test]
+fn a_bad_data_block_costs_no_other_file_its_pending_writes() {
+    for shutdown in [false, true] {
+        let (fs, disk, _, file) = fixture();
+        let short = create(&fs, b"short");
+        write(&fs, &short, b"short").unwrap();
+        fs.sync().unwrap();
+        let block = fs.map_extents(&short, 0, 1).unwrap().1[0].physical.unwrap() / BLOCK_SIZE as u64;
+        let binding = crate::memory::file_map::bind_host(short.clone(), BLOCK_SIZE as u64, true, true, true);
+        binding.store(0, b'!').unwrap();
+        write(&fs, &file, TEXT).unwrap();
+        disk.unreadable.store(block, Ordering::Relaxed);
+        let branch = if shutdown {
+            fs.shutdown("bad-block", u64::MAX).unwrap();
+            "shutdown-sync"
+        } else {
+            short.map.request_writeback();
+            let _ = measurement::service(&fs);
+            "service-mappings"
+        };
+        assert_eq!(fs.failure(), Some((branch, EIO)));
+        assert_eq!(after_restart(disk.bytes.lock().unwrap().clone()), TEXT, "shutdown {shutdown}");
+        drop(binding);
+    }
+}
+
+/// An ordinary checkpoint is the first to meet the bad node, for a read's
+/// access time. It goes on without that time, and then the mount fails.
+#[test]
+fn a_bad_node_under_a_file_time_costs_no_pending_write() {
+    let (bytes, cold, node) = volume();
+    let disk = Disk::new(bytes);
+    let fs = mount(&disk);
+    let (file, held) = (create(&fs, b"healthy"), fs.open(cold).unwrap());
+    fs.sync().unwrap();
+    fs.release_caches().unwrap();
+    disk.last_read.store(0, Ordering::Relaxed);
+    fs.getattr(cold).unwrap();
+    assert_eq!(disk.last_read.load(Ordering::Relaxed), node as u64);
+    disk.bytes.lock().unwrap()[node * BLOCK_SIZE + BLOCK_SIZE - 1] ^= 1;
+    fs.release_caches().unwrap();
+    write(&fs, &file, TEXT).unwrap();
+    fs.touch(&held, true);
+    assert_eq!(fs.sync(), Ok(()));
+    let _ = measurement::service(&fs);
+    assert_eq!(fs.failure(), Some(("apply-touches", EIO)));
+    disk.bytes.lock().unwrap()[node * BLOCK_SIZE + BLOCK_SIZE - 1] ^= 1;
+    assert_eq!(after_restart(disk.bytes.lock().unwrap().clone()), TEXT);
+}
+
+/// A generation waits for memory, and holds what is left of a full volume, when
+/// the worker gets a mapped store to write. Only the worker can install that
+/// generation, so it does not wait for the space, on a damaged mount or not.
+#[test]
+fn the_worker_installs_a_parked_generation_before_it_needs_its_space() {
+    for damaged in [true, false] {
+        let (fs, disk, cold, file) = fixture();
+        let mapped = create(&fs, b"mapped");
+        write(&fs, &mapped, &[b'.'; BLOCK_SIZE]).unwrap();
+        fs.sync().unwrap();
+        write(&fs, &file, TEXT).unwrap();
+        super::memory::hold(true);
+        let (parked, _) = super::dirty_heap_bound::refuse_allocation(Inode::default().encode().len(), 1, || {
+            measurement::as_worker(&fs, || fs.commit_generation_up_to(0, u64::MAX, true))
+        });
+        super::memory::hold(false);
+        assert_eq!(parked, Err(Errno(ENOMEM)));
+        assert!(fs.inner.state.lock().parked.is_some());
+        let binding = crate::memory::file_map::bind_host(mapped.clone(), BLOCK_SIZE as u64, true, true, true);
+        binding.store(0, b'!').unwrap();
+        let [charged, _, free, reserve] = measurement::ledger(&fs);
+        measurement::leak_grant(&fs, free - reserve - charged);
+        mapped.map.request_writeback();
+        if damaged {
+            assert_eq!(fs.getattr(cold).map(|_| ()), Err(Errno(EIO)));
+        }
+        let worker = fs.clone();
+        in_time(move || for _ in 0..4 { let _ = measurement::service(&worker); });
+        assert!(fs.inner.state.lock().parked.is_none());
+        assert_eq!(fs.failure(), damaged.then_some(("observed-metadata", EIO)));
+        assert_eq!(after_restart(disk.bytes.lock().unwrap().clone()), TEXT, "damaged {damaged}");
+        drop(binding);
+    }
 }

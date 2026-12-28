@@ -156,6 +156,12 @@ impl FreezeGate {
         self.enter_in(&self.writers, |state| state == THAWED)
     }
 
+    /// `try_enter` for a change that a pause admits too: one that only leaves a
+    /// note for a later publication, so it costs the pause's caller nothing.
+    pub fn try_enter_paused(&self) -> Option<WriteHold<'_>> {
+        self.enter_in(&self.writers, |state| matches!(state, THAWED | PAUSING | PAUSED))
+    }
+
     /// `enter` for a loop device's worker, which is admitted until the writers
     /// under way have gone.
     pub fn enter_worker(&self) -> Result<WriteHold<'_>, Errno> {
@@ -200,8 +206,8 @@ impl FreezeGate {
     }
 
     /// Wait while the filesystem is paused, for a change that enters no gate.
-    /// Nobody inside the gate waits here: a pause lets those finish first. A
-    /// kill ends the wait with EINTR.
+    /// The caller is not a loop device's worker inside the gate, which the pause
+    /// waits for. A kill ends the wait with EINTR.
     pub fn wait_for_pause(&self) -> Result<(), Errno> {
         while self.is_paused() {
             let observed = self.thawed.epoch();

@@ -83,6 +83,18 @@ impl TouchedTimes {
             saved.stamps
         }
     }
+    /// The stamps an edit would take, left in place: those of the generation
+    /// `frozen` that no edit inherited, and the latest of the slots.
+    pub fn peek(&self, frozen: Option<u64>) -> (Stamps, Stamps) {
+        let older = {
+            let saved = self.frozen.lock();
+            if Some(saved.generation) == frozen && !saved.inherited { saved.stamps } else { Stamps::default() }
+        };
+        let latest = |slots: &[AtomicU64; 2]| {
+            slots[0].load(Ordering::SeqCst).max(slots[1].load(Ordering::SeqCst))
+        };
+        (older, Stamps { access: latest(&self.access), modify: latest(&self.modify) })
+    }
     pub fn pending_frozen(&self, generation: u64) -> bool {
         let saved = self.frozen.lock();
         saved.generation == generation && !saved.inherited && !saved.stamps.is_empty()

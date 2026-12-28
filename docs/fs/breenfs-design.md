@@ -347,10 +347,12 @@ wakes. Once anyone else has used the disk since the last batch, a batch reads at
 starts 4 ms later, until a batch and its pause go by without them. A run that the device cannot read is read again block
 by block, to name the bad ones. The next commit records
 `last_scrub_generation` and `last_scrub_errors`; `breenfs-extract owners <block>` names affected files. Reads verify
-too: bad data returns EIO, and a bad node returns EIO and turns the mount read-only. What other files have pending by
-then, stores through mappings included, is written out first, in one last checkpoint that leaves out optional cleanup;
-new changes get EROFS from the start. If that checkpoint needs the bad node itself, the pending changes are lost, as
-after any failed commit. v1 keeps one copy, so it detects without repairing; incompat bit `META_DUP` is reserved for duplicated metadata.
+too: bad data returns EIO, and a bad node returns EIO and turns the mount read-only. So does a bad data block that the
+writeback of a mapping needs, for the rest of a file's last block. What other files have pending by then, stores through
+mappings included, is written out first, in one last checkpoint that leaves out optional cleanup; new changes get EROFS
+from the start. A checkpoint under way that meets a bad node in such cleanup, or for a file time that waited, is prepared
+once more without it. If a checkpoint needs the bad node itself, the pending changes are lost, as after any failed
+commit. v1 keeps one copy, so it detects without repairing; incompat bit `META_DUP` is reserved for duplicated metadata.
 
 ### 2.8 ENOSPC reservation
 
