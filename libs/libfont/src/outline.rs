@@ -4,6 +4,7 @@
 use alloc::vec::Vec;
 
 use crate::error::FontError;
+use crate::float::{ceil, floor};
 use crate::work;
 
 /// A point of an expanded outline, in font units.
@@ -28,6 +29,18 @@ pub struct Outline {
 }
 
 impl Outline {
+    /// Lean the glyph to the right by 11 degrees, as italics are drawn from a font without a face
+    /// for them. What is a quarter of an em above the baseline stays in its place, so the glyph
+    /// leaves its advance as little as it can on both sides.
+    pub fn slant(&mut self, units_per_em: u16) {
+        let still = f32::from(units_per_em) / 4.0;
+        for point in &mut self.points { point.x += (point.y - still) * 0.2; }
+        let ends = self.points.iter().fold(None, |ends: Option<(f32, f32)>, p| {
+            Some(ends.map_or((p.x, p.x), |(low, high)| (low.min(p.x), high.max(p.x))))
+        });
+        if let Some((low, high)) = ends { (self.x_min, self.x_max) = (floor(low) as i16, ceil(high) as i16); }
+    }
+
     /// The number of points.
     pub fn point_count(&self) -> usize {
         self.points.len()

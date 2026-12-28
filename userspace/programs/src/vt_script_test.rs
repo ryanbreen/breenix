@@ -24,10 +24,15 @@ fn main() {
         loop {
             let n = std::io::stdin().read(&mut buf).unwrap();
             if n == 0 { break; }
-            for byte in &buf[..n] { write!(out, "{byte:02x}").unwrap(); }
+            for (i, byte) in buf[..n].iter().enumerate() {
+                // Two that came in one read are two lines all the same.
+                if i > 0 && *byte == 0x1b { write!(out, "\r\n").unwrap(); }
+                write!(out, "{byte:02x}").unwrap();
+            }
             write!(out, "\r\n").unwrap();
             count += 1;
             if count == 15 { write!(out, "\x1b[?1hAPPLICATION READY\r\n").unwrap(); }
+            if count == 25 { write!(out, "\x1b[?1000;1006hMOUSE READY\r\n").unwrap(); }
             out.flush().unwrap();
         }
         return;

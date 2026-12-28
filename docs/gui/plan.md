@@ -2673,15 +2673,18 @@ Probe and the suite panels are covered by `breengel/panel`.
   - `bcheck-fixture_test`: children that pass, exit 1, exit 127, die by a signal, hang, flood output, print
     forged PASS or SUITE text, or leave grandchildren;
   - `collab-peer_test`: a raw protocol peer that writes exact bytes and can stop reading.
-- **bterm.** Its contract is `docs/gui/bterm.md`. It installs a pinned terminfo entry `bterm` and sets
-  `TERM=bterm`. The advertised capabilities are exactly: `am`, `xenl`, `cols`, `lines`, `colors#256`, `bold`,
+- **bterm.** It sets `TERM=xterm-256color` and does what that entry of terminfo says, keys and mouse included,
+  which `tests/bterm_terminfo.rs` goes through capability by capability (Terminal has no printer, so `mc0`, `mc4`,
+  and `mc5` print nothing, and `smm` changes nothing: Option always puts ESC before a key).
+  Before 28 Dec 2026 it set `TERM=bterm`. That entry stays in the database for whoever sets it by hand. Its
+  capabilities are: `am`, `xenl`, `cols`, `lines`, `colors#256`, `bold`,
   `rev`, `smul`, `rmul`, `sgr0`, `sgr`, `setaf`, `setab`, `op`, `cup`, `home`, `clear`, `cuu`, `cud`,
   `cuf`, `cub`, `cuu1`, `cud1`, `cuf1`, `cub1`, `el`, `el1`, `ed`, `csr`, `ind`, `ri`, `il`, `dl`, `il1`,
   `dl1`, `ich`, `dch`, `ech`, `sc`, `rc`, `civis`, `cnorm`, `smcup`, `rmcup`, `smkx`, `rmkx`, `kcuu1`,
   `kcud1`, `kcuf1`, `kcub1`, `khome`, `kend`, `kdch1`, `kpp`, `knp`, `kbs`, `kf1` to `kf4`, `hts`, `tbc`, `ht`,
   `cr`, `nel`, `bel`. Each one is exercised through the PTY by `terminal-emulation/terminfo-caps`. Character
-  cells: each printable codepoint takes one cell; combining marks (general categories Mn and Me) are not
-  displayed; wide characters are drawn in one cell. The terminfo entry reflects these limits.
+  cells: a wide character takes two; a combining mark (general categories Mn and Me) goes into its letter, or,
+  when no character has both, is drawn over it, at most two on a letter.
   Parser bounds: at most 16 CSI parameters, each clamped to 9,999; a sequence longer than
   256 bytes or an OSC longer than 512 bytes is discarded; CAN and SUB abort a sequence; invalid UTF-8 becomes
   one U+FFFD per maximal invalid subpart. Scrollback keeps 1,000 lines. Mouse selection copies through the
@@ -2806,11 +2809,11 @@ the sequence three ways: whole, byte by byte, and in seeded random chunks.
 - `unknown-ignored` — An unknown sequence is consumed without printing.
 - `utf8-split` — A UTF-8 character split at any byte boundary prints once.
 - `utf8-invalid` — Invalid UTF-8 prints one U+FFFD per maximal invalid subpart.
-- `combining-policy` — Combining marks are not displayed, and the base character keeps its cell.
+- `combining-policy` — Combining marks are drawn over their letter, which keeps its cell.
 - `bracketed-paste` — With mode 2004 on, a paste is wrapped in the bracket sequences.
 - `cursor-keys-mode` — Arrow keys send CSI sequences in normal mode and SS3 sequences in application mode.
-- `key-encoding` — Home, End, Delete, Page Up, Page Down, F1 to F4 and Ctrl with a letter send what the terminfo entry says.
-- `terminfo-caps` — Every capability in the installed bterm entry, written through the PTY, has its documented effect.
+- `key-encoding` — Home, End, Delete, Insert, Page Up, Page Down, F1 to F12, and these with Shift, Option, and Control send what the terminfo entry says.
+- `terminfo-caps` — Every capability in the xterm-256color entry, written through the PTY, has its documented effect.
 - `attribute-pixels` — Bold, inverse, underline and coloured cells match the certified renderer's pixels.
 
 #### `bterm` — bterm runs shell sessions (37)
@@ -2846,7 +2849,7 @@ the sequence three ways: whole, byte by byte, and in seeded random chunks.
 - `throughput-time` — 1 MiB through the PTY is consumed and committed within 8 s.
 - `unfocused-cursor` — The cursor draws hollow while the window is unfocused.
 - `close-hups` — Closing the window sends SIGHUP to every tab's session.
-- `term-env` — Children see TERM=bterm, and its terminfo entry is installed.
+- `term-env` — Children see TERM=xterm-256color, and its terminfo entry is installed.
 - `top` — top in an exec tab lists the fixture helpers by name, with values within tolerance of independent samples.
 - `less-pages` — less pages through a file with Space and b.
 - `less-search` — less finds text with / and n.

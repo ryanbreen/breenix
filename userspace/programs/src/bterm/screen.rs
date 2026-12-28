@@ -237,7 +237,7 @@ impl Screen {
         let area = Rect::new(0, top, fb.width() as i32, fb.height() as i32 - top);
         emu.render(fb, area, self.grid, self.cell.0, self.cell.1, size, raster, self.mono.font.as_mut());
         self.match_scroll(emu);
-        let (r, back) = (self.scroll.rect(), libvt::BG_COLOR);
+        let (r, back) = (self.scroll.rect(), emu.background());
         drawing::fill_rect(fb, r.x, r.y, r.w, r.h, Color::rgb(back.r, back.g, back.b));
         self.scroll.draw(fb, Theme::active());
     }

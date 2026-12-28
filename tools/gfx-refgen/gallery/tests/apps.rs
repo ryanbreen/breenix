@@ -3,7 +3,7 @@
 use gallery_render::bcheck::{readback, view as check};
 use gallery_render::bfontpicker::view as fonts;
 use gallery_render::blog::screen::{self as log, Screen};
-use gallery_render::bterm::{grid::TermEmu, paint::Paint, readback as terminal_readback, screen as terminal, shortcuts::Action};
+use gallery_render::bterm::{grid::TermEmu, paint::{Look, Paint}, readback as terminal_readback, screen as terminal, shortcuts::Action};
 use gallery_render::scene::{Area, Scene};
 use gallery_render::surface::Surface;
 use gallery_render::tree::{Role, Tree};
@@ -251,10 +251,10 @@ fn coloured_and_selected_terminal_text_can_be_read() {
     let ratio = |(a, b)| { let (a, b) = (light(a), light(b)); a.max(b) / a.min(b) };
     let mut behind = Vec::new();
     for cell in (0..256 * 256).map(|i| emu.vt.cell(i % 256, i / 256)).filter(|cell| cell.fg != cell.bg) {
-        let selected = Paint::colors(cell, true);
+        let selected = Paint::colors(cell, true, Look::default());
         behind.push(selected.1);
         assert!(ratio(selected) >= 4.5, "selected {:?} on {:?}: {:.2}", cell.fg, cell.bg, ratio(selected));
-        let plain = Paint::colors(cell, false);
+        let plain = Paint::colors(cell, false, Look::default());
         assert!(plain.1 == libvt::BG_COLOR || ratio(plain) >= 4.5, "{:?} on {:?}: {:.2}", cell.fg, cell.bg, ratio(plain));
     }
     assert!(behind.len() > 60_000 && behind.iter().all(|c| *c == behind[0]));
