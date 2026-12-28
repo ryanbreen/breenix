@@ -84,6 +84,9 @@ impl Closing {
 
     /// Collect the child if it has ended, and force it if it had its time. `None` while there is
     /// something to wait for.
+    ///
+    /// The session is over with its child. A program that the child left behind, and that ignores
+    /// SIGHUP, goes on: `nohup` is for that.
     pub(crate) fn step(&mut self, ops: &mut impl SessionOps) -> Option<io::Result<()>> {
         let pid = match self.child {
             Some(pid) if pid > 1 && self.group > 1 => pid,

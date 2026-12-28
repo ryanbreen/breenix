@@ -11,6 +11,12 @@ fn main() {
         libbreenix::termios::cfmakeraw(&mut term);
         libbreenix::termios::tcsetattr(fd, libbreenix::termios::TCSANOW, &term).expect("tcsetattr");
         let mut out = std::io::stdout().lock();
+        // The terminal's answers come the way that its keys do.
+        write!(out, "\x1b[5n").unwrap();
+        out.flush().unwrap();
+        let mut answer = [0u8; 4];
+        std::io::stdin().read_exact(&mut answer).unwrap();
+        assert_eq!(&answer, b"\x1b[0n");
         write!(out, "KEYS READY\r\n").unwrap();
         out.flush().unwrap();
         let mut buf = [0u8; 64];

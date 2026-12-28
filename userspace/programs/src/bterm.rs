@@ -86,6 +86,8 @@ const BELL_REST: Duration = Duration::from_millis(250);
 struct Tab {
     emu: TermEmu,
     master_fd: Fd,
+    /// What waits to go to the program: keys, pastes, and the terminal's answers, in their order.
+    /// An answer inside a paste could make the mark that ends it.
     pending_input: VecDeque<u8>,
     bell: bell::Listener,
     /// Its program has rung the bell since the last poll.
@@ -151,14 +153,11 @@ impl Tab {
         input::flush(&mut self.pending_input, |piece| io::write(self.master_fd, piece).ok());
     }
 
-    fn flush_replies(&mut self) {
-        input::flush(&mut self.emu.vt.replies, |piece| io::write(self.master_fd, piece).ok());
-    }
-
     fn feed(&mut self, bytes: &[u8]) {
         self.rang |= self.bell.hear(bytes);
         self.emu.feed(bytes);
-        self.flush_replies();
+        self.pending_input.append(&mut self.emu.vt.replies);
+        self.flush_input();
     }
 
     fn paste(&mut self, data: &[u8]) {
@@ -585,7 +584,6 @@ impl Terminal {
         for (index, tab) in self.tabs.iter_mut().enumerate() {
             tab.flush_input();
             wrote |= tab.read(MOST);
-            tab.flush_replies();
             rang |= std::mem::take(&mut tab.rang);
             if tab.exited() {
                 exited.push(index);
