@@ -1543,16 +1543,15 @@ impl Suite {
             let mut after_census = None;
             let after = match display {
                 Ok(()) => {
-                    let mut reading = memory_record::settled();
                     // The suite's connections in TIME_WAIT are its memory too, for a
-                    // minute. Only a reading that would fail waits for their end.
-                    if !memory_record::verdict(self.id, before.as_ref(), reading.as_ref().ok()).1 {
+                    // minute. Only a reading that is too low waits for their end.
+                    let reading = memory_record::settled_after(before.as_ref(), || {
                         let (closing, waited) = sequence::await_closing_tcp();
                         if closing != 0 {
                             emit(&std::format!("SUITE_MEMORY_DETAIL {} after tcp closing={closing} waited_ms={waited}", self.id));
-                            reading = memory_record::settled();
                         }
-                    }
+                        closing != 0
+                    });
                     memory_sample(self.id, "after", reading, &mut after_census)
                 }
                 Err(error) => {

@@ -156,7 +156,8 @@ use std::sync::atomic::Ordering;
 /// The scenarios share the fixture kernel, so they run in order on one thread.
 #[test]
 fn readings() {
-    let scenarios: [(&str, fn()); 6] = [
+    let scenarios: [(&str, fn()); 7] = [
+        ("second reading", only_a_short_reading_is_taken_again),
         ("clean cache", clean_cache_is_released_and_a_leak_still_fails),
         ("incomplete baseline", an_incomplete_baseline_release_cannot_hide_a_leak),
         ("transient busy", a_reading_waits_for_a_complete_release),
@@ -169,6 +170,27 @@ fn readings() {
         fixture::reset();
         scenario();
     }
+}
+
+/// Memory that the suite's closing connections hold comes back while the runner
+/// waits. A reading that failed meanwhile stays the suite's failure.
+fn only_a_short_reading_is_taken_again() {
+    let before = memory::settled().unwrap();
+    let passes = |after: Result<memory::Sample, String>| memory::verdict("fixture", Some(&before), after.as_ref().ok()).1;
+    let closing = memory::MEMORY_RECLAIM_ALLOWANCE_PAGES + 1;
+    let come_back = || { fixture::HELD.store(0, Ordering::Relaxed); fixture::BUSY.store(0, Ordering::Relaxed); true };
+
+    fixture::HELD.store(closing, Ordering::Relaxed);
+    assert!(passes(memory::settled_after(Some(&before), come_back)));
+    assert!(passes(memory::settled_after(Some(&before), || panic!("nothing to wait for"))));
+    fixture::HELD.store(closing, Ordering::Relaxed);
+    assert!(!passes(memory::settled_after(Some(&before), || false)));
+
+    // The release does not complete until the connections are gone.
+    fixture::BUSY.store(u64::MAX, Ordering::Relaxed);
+    let after = memory::settled_after(Some(&before), come_back);
+    assert!(after.as_ref().err().is_some_and(|error| error.contains("EAGAIN")));
+    assert!(!passes(after));
 }
 
 fn cache_credit_cannot_exceed_owner_growth() {

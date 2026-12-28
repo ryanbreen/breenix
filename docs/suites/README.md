@@ -309,9 +309,11 @@ SUITE <id> MEMORY reclaimed=PASS|FAIL free_before=<pages> free_after=<pages> all
   `reclaim outstanding` reports the row-owned receipt count, including reaped tombstones, receipts awaiting
   publication and receipts temporarily removed from the queues by a drain.
 - A connection in TIME_WAIT keeps its memory for 60 seconds. When the reading after the suite
-  would fail while some are on their way out, the runner waits for their end, up to 70 seconds,
-  says so (`SUITE_MEMORY_DETAIL <id> after tcp closing=<n> waited_ms=<ms>`), and reads again.
-  The allowance stays the same, and a suite that passes at once waits for nothing.
+  is short of more than the allowance while some are on their way out, the runner waits for
+  their end, up to 70 seconds, says so
+  (`SUITE_MEMORY_DETAIL <id> after tcp closing=<n> waited_ms=<ms>`), and reads again.
+  The allowance stays the same, and a suite that passes at once waits for nothing. A reading
+  that could not be taken fails the suite, and no second one replaces it.
 - A cache's clean contents are not the suite's. Before each reading the runner releases its own
   allocation cache and asks the kernel, through test control op 6 `RELEASE_CACHES`, to drop
   the block cache's clean, unpinned entries and then give back the slab layer's cached objects
