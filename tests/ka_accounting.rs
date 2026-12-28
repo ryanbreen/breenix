@@ -39,13 +39,14 @@ fn system_reports() {
         writing: 2,
         swapped_in: 5,
         swapped_out: 6,
+        oom_kills: 1,
         shmem: 9,
         anon: 32,
         mapped: 17,
         slab: 44,
     };
     vm.vmstat(&mut s).unwrap();
-    assert_eq!(s,"pgpgin 4\npgpgout 8\npswpin 5\npswpout 6\npgfault 14\npgmajfault 3\nnr_free_pages 102\nnr_dirty 7\nnr_writeback 2\n");
+    assert_eq!(s,"pgpgin 4\npgpgout 8\npswpin 5\npswpout 6\npgfault 14\npgmajfault 3\nnr_free_pages 102\nnr_dirty 7\nnr_writeback 2\noom_kill 1\n");
     s.clear();
     vm.meminfo(&mut s).unwrap();
     assert_eq!(s,"Shmem: 36 kB\nSReclaimable: 0 kB\nSUnreclaim: 44 kB\nDirty: 28 kB\nWriteback: 8 kB\nAnonPages: 128 kB\nMapped: 68 kB\n");
@@ -166,6 +167,31 @@ fn blocked_halts_without_an_idle_dispatch_count_as_idle() {
     // The final interrupt returns directly to kernel work.
     let ns = cpu.sample(|| now.get() + 20_000_000);
     assert_eq!(ns.map(|n| n / 10_000_000), [10, 0, 4, 988]);
+}
+
+#[test]
+fn a_reading_during_a_switch_gives_the_old_mode_none_of_the_new_ones_time() {
+    use cpu_time::{Clock, Mode::*};
+    let cpu = &Clock::new();
+    cpu.enter(User, || 0);
+    let (tell, told) = std::sync::mpsc::channel();
+    let (during, after) = std::thread::scope(|scope| {
+        cpu.enter(System, || {
+            // The other processor reads the time after this one has.
+            scope.spawn(move || tell.send(cpu.sample(|| 30_100_000)).unwrap());
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            9_900_000
+        });
+        (told.recv().unwrap(), cpu.sample(|| 30_100_000))
+    });
+    assert_eq!(during, after);
+}
+
+#[test]
+fn a_clock_that_was_a_tick_ahead_is_not_counted_twice() {
+    let mut report = CpuReport::new();
+    let mut read = |user: u64| report.read([user * 10_000_000, 0, 0, 0], 0)[0];
+    assert_eq!([read(4), read(3), read(5)], [4, 4, 5]);
 }
 
 #[test]

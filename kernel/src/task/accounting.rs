@@ -188,7 +188,9 @@ impl CpuReport {
     pub fn read(&mut self, ns: [u64; 4], stolen_ns: u64) -> CpuTicks {
         let now = ns.map(|n| n / TICK_NS);
         let mut gained: [u64; 4] = core::array::from_fn(|i| now[i].saturating_sub(self.seen[i]));
-        self.seen = now;
+        // A processor changes its mode without a full barrier, so a reading that
+        // crosses the change can be ahead of the next one by a tick.
+        self.seen = core::array::from_fn(|i| now[i].max(self.seen[i]));
         let due = (stolen_ns / TICK_NS).saturating_sub(self.stolen);
         let busy: u64 = gained[..3].iter().sum();
         let from_busy = due.min(busy);
