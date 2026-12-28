@@ -1,5 +1,6 @@
 //! Interruptible sleep, separate from the precision clock syscall path.
 use super::{time::Timespec, userptr, SyscallResult};
+use core::sync::atomic::{AtomicU64, Ordering};
 
 #[cfg(target_arch = "aarch64")]
 fn ensure_current_address_space() {
@@ -20,9 +21,46 @@ fn ensure_current_address_space() {
     }
 }
 
+/// How many times the wall clock was set.
+static CLOCK_SETS: AtomicU64 = AtomicU64::new(0);
+
 // The scheduler owns both wait publication and clock-change wakeups.
 pub fn realtime_changed() {
+    CLOCK_SETS.fetch_add(1, Ordering::SeqCst);
     crate::task::scheduler::wake_realtime_sleepers();
+}
+
+/// A wait to a time of the wall clock that publishes itself blocked outside the
+/// scheduler lock. A set of the clock wakes it, as it does the sleeps below, and
+/// `moved` tells of one that came before it was blocked.
+pub(crate) struct WallClockWait(u64);
+
+impl WallClockWait {
+    /// Before the caller reads the clock.
+    pub(crate) fn begin() -> Self {
+        Self::follow(true);
+        Self(CLOCK_SETS.load(Ordering::SeqCst))
+    }
+
+    /// Asked once the thread is published blocked: a set not counted here yet
+    /// finds the thread blocked, and wakes it.
+    pub(crate) fn moved(&self) -> bool {
+        CLOCK_SETS.load(Ordering::SeqCst) != self.0
+    }
+
+    fn follow(follows: bool) {
+        crate::task::scheduler::with_current(|sched| {
+            if let Some(thread) = sched.current_thread_mut() {
+                thread.realtime_sleep = follows;
+            }
+        });
+    }
+}
+
+impl Drop for WallClockWait {
+    fn drop(&mut self) {
+        Self::follow(false);
+    }
 }
 
 pub fn nanosleep(req_ptr: u64, rem_ptr: u64) -> SyscallResult {

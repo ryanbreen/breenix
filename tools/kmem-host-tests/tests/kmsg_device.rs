@@ -21,7 +21,8 @@ fn micros() -> u64 {
 fn privileged() -> bool {
     false
 }
-fn wait_read() -> Result<(), u64> {
+fn wake_readers() {}
+fn wait_read(_: impl Fn() -> bool) -> Result<(), u64> {
     unreachable!()
 }
 fn copy_out(_: u64, _: &[u8]) -> Result<(), u64> {

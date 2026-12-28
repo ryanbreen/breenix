@@ -1709,6 +1709,7 @@ impl ProcessScheduler {
         {
             // Condition C8: a row the auto-reap removed is destroyed outside PM.
             drop(auto_reaped);
+            crate::syscall::pidfd::ended_or_reaped();
             if let Some(exited) = group_exited {
                 wake_group_parent(exited, pid);
             }
@@ -1960,15 +1961,16 @@ fn fault_exit_daemon() {
     }
 }
 
-/// The kernel thread that drains deferred reclamation on a timer (ruling S26).
+/// The kernel thread that drains deferred reclamation however busy the CPUs
+/// are (ruling S26).
 ///
 /// The other drains run when a CPU goes idle or a process is created, execs or
 /// exits. On a machine whose CPUs stayed busy without such an event, receipts
 /// stayed queued for as long as that lasted: #1923's one-vCPU SIGKILL
 /// teardown wait did not end, because the only other runnable thread was a
-/// spinning CLONE_VM sibling. The timer interrupt only wakes this thread, as it
-/// wakes any sleeper; the drain itself runs here, in thread context, where it
-/// may take its locks and free frames.
+/// spinning CLONE_VM sibling. A receipt queued while it sleeps wakes it, and
+/// the timer brings it back to one that waits; the drain itself runs here, in
+/// thread context, where it may take its locks and free frames.
 static RECLAIM_DAEMON: spin::Once<crate::task::kthread::KthreadHandle> = spin::Once::new();
 
 /// The daemon's sleep between passes while a receipt waits: a pass that finds
@@ -1977,9 +1979,19 @@ pub(crate) const RECLAIM_DAEMON_RETRY_NS: u64 = 10_000_000;
 /// Its sleep after a pass that released frames while memory is short, so that
 /// a large receipt, taken in steps, does not hold memory back.
 const RECLAIM_DAEMON_PRESSURED_NS: u64 = 1_000_000;
-/// The daemon's sleep while both queues are empty, which bounds how long a
-/// receipt queued on a busy machine waits for its first pass.
+/// How long after a receipt ended its idle sleep the daemon makes its first
+/// pass, which bounds the wait of a receipt on a busy machine. The CPUs that go
+/// idle meanwhile, and the next exit, usually retire it first.
 pub(crate) const RECLAIM_DAEMON_IDLE_NS: u64 = 100_000_000;
+
+/// Where the daemon sleeps while both queues are empty.
+static RECLAIM_IDLE: crate::task::waitqueue::WaitQueue = crate::task::waitqueue::WaitQueue::new();
+
+/// A receipt went onto one of the queues, whose lock the caller has released.
+/// It may hold others and be on an exit path, so this waits for no lock.
+fn wake_idle_reclaim_daemon() {
+    RECLAIM_IDLE.try_notify_from_irq(1);
+}
 
 /// Start the deferred-reclaim kernel thread. Called once during boot, before
 /// any user process exists.
@@ -2001,13 +2013,15 @@ fn reclaim_daemon() {
     // A kernel thread may start with interrupts masked; this one sleeps on the
     // timer and must be preemptible between passes.
     unsafe { crate::arch_enable_interrupts() };
+    // Room to register, so that no idle sleep fails for want of memory.
+    RECLAIM_IDLE.try_reserve_waiters(1);
     let mut next_load_sample = 1;
     loop {
         let sample_at = super::usage::sample(&mut next_load_sample);
         #[cfg(feature = "boot_tests")]
         BOOT_RECLAIM_DAEMON_PASSES.fetch_add(1, Ordering::Relaxed);
         let progressed = reclaim_deferred_process_resources();
-        let pass_at = crate::signal::monotonic_nanos().saturating_add(if reclaim_work_queued() {
+        let pause = if reclaim_work_queued() {
             // A receipt waits for every CPU to enter the scheduler.
             #[cfg(target_arch = "aarch64")]
             scheduler::tickless::hold();
@@ -2017,8 +2031,22 @@ fn reclaim_daemon() {
                 RECLAIM_DAEMON_RETRY_NS
             }
         } else {
+            // Until a receipt is queued or the next load sample is due. The
+            // sample does not wait for the tick, which other threads wait for.
+            let _ = crate::task::park::wait(
+                &RECLAIM_IDLE,
+                || {
+                    let queued = reclaim_work_queued();
+                    if !queued { crate::time::wakeup::arm(sample_at); }
+                    queued
+                },
+                Some(sample_at),
+                crate::task::park::WaitMode::Uninterruptible,
+            );
+            if !reclaim_work_queued() { continue; }
             RECLAIM_DAEMON_IDLE_NS
-        });
+        };
+        let pass_at = crate::signal::monotonic_nanos().saturating_add(pause);
         // The sample does not wait for the tick, which other threads wait for.
         sleep_until(pass_at.min(sample_at), sample_at < pass_at);
     }
@@ -2396,6 +2424,9 @@ fn park_reclaim(mut reclaim: PendingProcessReclaim) {
             true
         }
     });
+    if parked {
+        wake_idle_reclaim_daemon();
+    }
     if !parked {
         let mut reclaim = reclaim.take().expect("unparked reclaim retained");
         reclaim.parked = None;

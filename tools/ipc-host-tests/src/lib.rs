@@ -271,6 +271,19 @@ pub mod ipc {
     pub mod poll {
         use super::fd::{FdKind, FileDescriptor};
         include!(concat!(env!("OUT_DIR"), "/poll_files.rs"));
+        #[allow(dead_code)]
+        pub enum Wakes {
+            By(&'static crate::task::waitqueue::WaitQueue),
+            Never,
+            Unannounced,
+        }
+        pub fn device_wakes(device: crate::fs::devfs::DeviceType) -> Wakes {
+            use crate::fs::devfs::DeviceType;
+            match device {
+                DeviceType::Null => Wakes::Never,
+                _ => Wakes::By(&super::stdin::INPUT_READERS),
+            }
+        }
         std::thread_local! {
             /// What another thread does once the next look is over.
             pub static AFTER_LOOK: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
@@ -284,6 +297,10 @@ pub mod ipc {
             }
             ready
         }
+    }
+    pub mod stdin {
+        use crate::task::waitqueue::WaitQueue;
+        pub static INPUT_READERS: std::sync::LazyLock<WaitQueue> = std::sync::LazyLock::new(WaitQueue::new);
     }
     pub mod sleep_mutex {
         pub struct SleepMutex<T>(std::sync::Mutex<T>);
@@ -409,13 +426,15 @@ pub mod syscall {
     /// none woke it, moving the clock.
     #[allow(dead_code)]
     pub mod multiplex {
+        use super::epoll::{EpollInstance, MAX_NESTING};
         use super::errno::ENOMEM;
         use crate::fd::{FdKind, FileDescriptor};
-        use crate::ipc::poll::events;
+        use crate::ipc::poll::{self, events, Wakes};
         use crate::pipe::PipeBuffer;
         use crate::socket::object::{DeferRelease, Side, Socket};
         use crate::task::waitqueue::WaitQueue;
         use crate::time::MONO;
+        use crate::tty::pty::PtyPair;
         use alloc::sync::{Arc, Weak};
         use std::cell::Cell;
         type Others = Cell<Option<Box<dyn FnOnce()>>>;
@@ -436,7 +455,7 @@ pub mod syscall {
         impl WaitSet {
             pub fn park(&mut self, deadline: u64, ready: impl FnOnce() -> bool) -> Result<(), u64> {
                 assert!(self.register());
-                if !ready() {
+                if !(ready() || self.outdated()) {
                     BEFORE_SLEEP.take().into_iter().for_each(|others| others());
                     if self.still_registered() {
                         ASLEEP.take().into_iter().for_each(|others| others());
@@ -468,6 +487,34 @@ pub mod syscall {
         }
         fn asleep<const N: usize>(waits: &[WaitSet; N]) -> [bool; N] {
             waits.each_ref().map(WaitSet::still_registered)
+        }
+        /// A wait on a terminal sleeps until a wake, with no timer: for input, for
+        /// room, and with nothing asked for, for the other side's end.
+        #[test]
+        fn a_wait_on_a_terminal_sleeps_until_its_wake() {
+            use events::{POLLIN, POLLOUT};
+            let pair = Arc::new(PtyPair::for_owner(0, 0o620));
+            let master = || FdKind::PtyMaster(pair.clone());
+            let slave = || FdKind::PtySlave(pair.clone());
+            let console: &WaitQueue = &crate::ipc::stdin::INPUT_READERS;
+            let cases: [(FdKind, i16, &WaitQueue); 7] = [
+                (master(), POLLIN, &pair.master_readers),
+                (master(), POLLOUT, &pair.master_writers),
+                (master(), 0, &pair.master_readers),
+                (slave(), POLLIN, &pair.slave_readers),
+                (slave(), POLLOUT, &pair.slave_writers),
+                (slave(), 0, &pair.slave_readers),
+                (FdKind::StdIo(0), POLLIN, console),
+            ];
+            for (at, (kind, wanted, wake)) in cases.into_iter().enumerate() {
+                let mut wait = WaitSet::new(500 + at as u64);
+                wait.watch(&FileDescriptor::new(kind), wanted, None).unwrap();
+                assert!(wait.notified, "case {at} looks again on a timer");
+                assert!(wait.register() && wait.still_registered());
+                wake.notify_all();
+                assert!(!wait.still_registered(), "case {at} slept through its wake");
+                wait.unregister();
+            }
         }
         /// A change wakes one of the waits that ask for EPOLLEXCLUSIVE. When that
         /// one ends without a look at the socket, as a signal ends it, the next
@@ -541,6 +588,18 @@ pub mod syscall {
             Ok(())
         }
     }
+    pub mod sleep {
+        /// The host's one thread has no set of the clock between its look and its sleep.
+        pub struct WallClockWait;
+        impl WallClockWait {
+            pub fn begin() -> Self {
+                Self
+            }
+            pub fn moved(&self) -> bool {
+                false
+            }
+        }
+    }
     pub mod blocking_io {
         use crate::task::waitqueue::{PrepareOutcome, WaitQueue};
         pub fn wait_prepared(q: &WaitQueue, outcome: PrepareOutcome) -> Result<(), i32> {
@@ -569,6 +628,18 @@ pub mod time {
     pub fn get_real_time_ns() -> (i64, i64) {
         let (s, n) = split(REAL.get());
         (s as i64, n as i64)
+    }
+    pub struct WallSample {
+        monotonic: u64,
+        real: u64,
+    }
+    pub fn wall_sample() -> WallSample {
+        WallSample { monotonic: MONO.get(), real: REAL.get() }
+    }
+    impl WallSample {
+        pub fn wake_ns(&self, deadline: i128) -> u64 {
+            self.monotonic + (deadline - i128::from(self.real)).max(0) as u64
+        }
     }
     fn split(n: u64) -> (u64, u64) {
         (n / 1_000_000_000, n % 1_000_000_000)
@@ -1538,16 +1609,29 @@ pub mod tty {
         }
     }
     pub mod pty {
+        use crate::task::waitqueue::WaitQueue;
         use core::sync::atomic::AtomicUsize;
 
         pub struct PtyPair {
+            pub master_readers: WaitQueue,
+            pub master_writers: WaitQueue,
+            pub slave_readers: WaitQueue,
+            pub slave_writers: WaitQueue,
             pub pty_num: u32,
             pub master_refcount: AtomicUsize,
             pub slave_owner: (u32, u32, u32),
         }
         impl PtyPair {
             pub fn for_owner(uid: u32, mode: u32) -> Self {
-                Self { pty_num: 0, master_refcount: AtomicUsize::new(1), slave_owner: (uid, 0, mode) }
+                Self {
+                    master_readers: WaitQueue::new(),
+                    master_writers: WaitQueue::new(),
+                    slave_readers: WaitQueue::new(),
+                    slave_writers: WaitQueue::new(),
+                    pty_num: 0,
+                    master_refcount: AtomicUsize::new(1),
+                    slave_owner: (uid, 0, mode),
+                }
             }
             pub fn is_unlocked(&self) -> bool {
                 true

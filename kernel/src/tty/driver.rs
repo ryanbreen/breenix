@@ -24,6 +24,7 @@ use spin::Mutex;
 use super::line_discipline::LineDiscipline;
 use super::termios::Termios;
 use crate::process::ProcessId;
+use crate::task::waitqueue::{PrepareOutcome, WaitQueue};
 
 /// POSIX error codes
 /// Used by TtyDevice::read() for the line discipline read path.
@@ -139,8 +140,24 @@ static FG_SIGNAL_QUEUE: [AtomicU64; FG_SIGNAL_SLOTS] =
 /// 0 is a terminal signal that was not sent.
 static FG_SIGNAL_OVERFLOWS: AtomicU64 = AtomicU64::new(0);
 
-/// Starts the timer-driven foreground signal worker exactly once.
+/// Starts the foreground signal worker exactly once.
 static FG_SIGNAL_THREAD: spin::Once<()> = spin::Once::new();
+
+/// What interrupts leave for the terminal worker (`foreground_signal_thread`)
+/// wakes it: a signal queued for a group, console echo, and serial input.
+static TERMINAL_WORKER: WaitQueue = WaitQueue::new();
+static TERMINAL_WORK: AtomicBool = AtomicBool::new(false);
+
+/// How soon the worker looks again at input or echo that a lock held
+/// elsewhere kept from it; nothing wakes it when that lock is released.
+const TERMINAL_WORK_RETRY_NS: u64 = 10_000_000;
+
+/// Wake the terminal worker, once there is something for it to find. Takes no
+/// lock and waits for none: called from the input interrupts.
+pub(crate) fn wake_terminal_worker() {
+    TERMINAL_WORK.store(true, Ordering::SeqCst);
+    TERMINAL_WORKER.try_notify_from_irq(1);
+}
 
 /// Drain passes the foreground signal worker has begun, and its thread ID
 /// (0 until it runs), so a signal that was not sent can be placed: the worker
@@ -176,7 +193,7 @@ pub(crate) fn pending_key_count(number: usize) -> Option<usize> {
     crate::arch_without_interrupts(|| keys.try_lock().map(|keys| keys.len()))
 }
 
-/// Queue `sig` for the members of `pgrp`; the timer-driven worker drains it.
+/// Queue `sig` for the members of `pgrp` and wake the worker, which sends it.
 /// Lock-free: called from the input interrupt.
 fn queue_foreground_signal_nonblock(pgrp: u64, sig: u32) {
     let entry = (pgrp << 8) | u64::from(sig);
@@ -192,44 +209,61 @@ fn queue_foreground_signal_nonblock(pgrp: u64, sig: u32) {
         FG_SIGNAL_OVERFLOWS.fetch_add(1, Ordering::Relaxed);
         return;
     }
+    wake_terminal_worker();
 }
 
 /// Send each queued foreground-group signal, in thread context, where the
-/// process table can be waited for. Sleep on a timer between drains: the
-/// interrupt publishes into the atomic queue, and a queued signal needs no
-/// wake handshake that could race the worker going to sleep.
+/// process table can be waited for, and admit the serial input and write the
+/// console echo that interrupts left. Sleeps until woken: an interrupt leaves
+/// its work first and then raises `TERMINAL_WORK`, which this lowers before it
+/// looks and checks under the queue's lock before it sleeps.
 fn foreground_signal_thread() {
     use crate::task::{scheduler, thread::ThreadState};
 
     let tid = scheduler::current_thread_id().expect("foreground signal worker identity");
     FG_SIGNAL_TID.store(tid, Ordering::Release);
+    TERMINAL_WORKER.try_reserve_waiters(1);
     loop {
+        TERMINAL_WORK.store(false, Ordering::SeqCst);
         FG_SIGNAL_PASSES.fetch_add(1, Ordering::AcqRel);
         // UART admission must survive absent displays and blocked GPU presents.
         // This task runs independently of the renderer, including in desktop mode.
         #[cfg(target_arch = "aarch64")]
         crate::ipc::stdin::drain_serial_input();
-        if let Some(tty) = console() { tty.drain_echo(); }
+        #[cfg(target_arch = "aarch64")]
+        let mut left = crate::ipc::stdin::serial_input_waiting();
+        #[cfg(not(target_arch = "aarch64"))]
+        let mut left = false;
+        if let Some(tty) = console() { left |= !tty.drain_echo(); }
         for slot in &FG_SIGNAL_QUEUE {
             let entry = slot.swap(0, Ordering::AcqRel);
             if entry != 0 {
                 TtyDevice::send_signal_to_group(ProcessId::new(entry >> 8), (entry & 0xff) as u32);
             }
         }
-        // A byte accepted just after a drain waits at most one 10 ms sleep,
-        // plus scheduling and group-delivery time. Only this thread takes the
-        // scheduler lock; the interrupt side only publishes into the queue.
-        let (seconds, nanos) = crate::time::get_monotonic_time_ns();
-        let wake_at = seconds.saturating_mul(1_000_000_000)
-            .saturating_add(nanos).saturating_add(10_000_000);
+        let retry_at = left.then(|| {
+            let (seconds, nanos) = crate::time::get_monotonic_time_ns();
+            seconds.saturating_mul(1_000_000_000).saturating_add(nanos).saturating_add(TERMINAL_WORK_RETRY_NS)
+        });
+        // This thread's own failed look also raised the flag, and is not a
+        // reason to look again at once.
+        let outcome = TERMINAL_WORKER.begin_wait_if(ThreadState::BlockedOnIO, retry_at, || {
+            left || !TERMINAL_WORK.load(Ordering::SeqCst)
+        });
         // Halt only while still blocked, rereading the state with interrupts
         // masked: a halt begun after the wake (its IPI already taken, or this
         // thread switched out before the halt and dispatched again once woken)
         // would last until this CPU's next interrupt, and on a CPU taking no
         // timer ticks only an IPI ends it.
-        scheduler::with_current(|sched| sched.block_current_for_timer(wake_at));
-        while scheduler::thread_state(tid) == Some(ThreadState::BlockedOnTimer) {
-            crate::arch_halt_while_blocked();
+        match outcome {
+            PrepareOutcome::Queued => {
+                while scheduler::thread_state(tid) == Some(ThreadState::BlockedOnIO) {
+                    crate::arch_halt_while_blocked();
+                }
+                TERMINAL_WORKER.leave();
+            }
+            PrepareOutcome::Mismatch => {}
+            PrepareOutcome::OutOfMemory | PrepareOutcome::PublishFailed => scheduler::yield_current(),
         }
     }
 }
@@ -439,7 +473,11 @@ impl TtyDevice {
 
     fn input_flow(&self, stopped: bool) {
         let was_stopped = self.input_flow_stopped.swap(stopped, Ordering::AcqRel);
-        if was_stopped && !stopped { self.screen_writers.notify_all_deferred(); }
+        if was_stopped && !stopped {
+            self.screen_writers.notify_all_deferred();
+            // The echo held back meanwhile.
+            if self.is_console() { wake_terminal_worker(); }
+        }
         self.publish_serial_flow();
     }
 
@@ -889,18 +927,27 @@ impl TtyDevice {
         }
     }
 
-    fn drain_echo(&self) {
+    /// Write out the queued echo. False when the terminal worker, woken here,
+    /// has to: in an interrupt, or while another thread assembles a line. Echo
+    /// that stopped output holds back waits for the resume.
+    fn drain_echo(&self) -> bool {
         // IRQ input only enqueues console echo. The terminal worker handles
         // serial backpressure and older fragments from thread context.
-        if self.is_console() && crate::per_cpu::in_irq_context() { return; }
-        if self.transmission_stopped() { return; }
+        if self.is_console() && crate::per_cpu::in_irq_context() {
+            wake_terminal_worker();
+            return false;
+        }
+        if self.transmission_stopped() { return true; }
         let drain = || self.pending_echo.drain(|| !self.transmission_stopped(), |bytes| self.emit_echo_sinks(bytes));
         // Acquire assembly before consuming echo, so contention retains its
         // original FIFO position in the fixed pending ring.
         if self.is_console() {
-            crate::serial_writer::terminal_echo(drain);
+            let drained = crate::serial_writer::terminal_echo(drain);
+            if !drained { wake_terminal_worker(); }
+            drained
         } else {
             drain();
+            true
         }
     }
 

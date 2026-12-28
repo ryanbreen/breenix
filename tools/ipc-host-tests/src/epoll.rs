@@ -341,6 +341,34 @@ fn readiness_that_comes_before_the_sleep_is_not_missed() {
     });
 }
 
+/// A wait on an instance that watches another sleeps on what that one watches,
+/// with no timer, and an interest that another thread adds there ends it: while
+/// it sleeps, and between its last look and its sleep.
+#[test]
+fn a_wait_on_a_nested_instance_sleeps_until_its_files_change() {
+    use crate::time::MONO;
+    let hooks = [(0, &multiplex::ASLEEP), (1, &multiplex::ASLEEP), (1, &multiplex::BEFORE_SLEEP)];
+    for (adds, hook) in hooks {
+        in_process(|| {
+            let (outer, inner, (reader, writer)) = (epoll(), epoll(), pipe());
+            add(outer, inner, EPOLLIN);
+            let change = move || {
+                writer.lock().write(b"x").unwrap();
+            };
+            let start = MONO.get();
+            if adds == 1 {
+                change();
+                hook.set(Some(Box::new(move || add(inner, reader, EPOLLIN))));
+            } else {
+                add(inner, reader, EPOLLIN);
+                hook.set(Some(Box::new(change)));
+            }
+            assert_eq!(wait(outer, 8, -1), [inner as u64]);
+            assert_eq!(MONO.get(), start, "it looked again on a timer");
+        });
+    }
+}
+
 /// A procfs file inside a nested instance counts like any other: it is
 /// readable until its open file description has read it all.
 #[test]

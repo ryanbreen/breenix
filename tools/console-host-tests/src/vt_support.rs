@@ -51,6 +51,16 @@ pub mod task {
         }
     }
 }
+pub mod ipc {
+    pub mod stdin {
+        use crate::task::waitqueue::WaitQueue;
+
+        pub fn input_queue(_: usize) -> &'static WaitQueue {
+            static QUEUE: WaitQueue = WaitQueue::new();
+            &QUEUE
+        }
+    }
+}
 pub mod syscall {
     pub mod display {
         use std::sync::atomic::AtomicU64;

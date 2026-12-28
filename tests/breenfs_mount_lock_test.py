@@ -240,7 +240,7 @@ class MountLockMechanism(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, 'sleeping MountLock'):
             assert_sleeping_state(spin_state)
 
-    def test_kernel_park_waits_on_a_checked_bounded_queue(self):
+    def test_kernel_park_waits_on_a_checked_queue(self):
         # E2.2: the park goes through the park contract (task::park), which
         # refuses a context that may not sleep; only that refusal spins. Since
         # E2.4 the boot continuation reads no storage, so it is park::wait.
@@ -249,8 +249,11 @@ class MountLockMechanism(unittest.TestCase):
         park = kernel_arm(self.sleep, 'park')
         self.assertRegex(park, r'Err\(_\)\s*=>\s*core::hint::spin_loop\(\)',
                          'park must spin only where it cannot sleep')
-        self.assertRegex(park, r'park::wait\(\s*&self\.queue\s*,\s*free\s*,\s*Some\(',
-                         'the park is one bounded round on the queue')
+        # No deadline: each release wakes the contenders it can read
+        # (test_release_clears_the_lock_before_waking), and a lost wake is to
+        # show as a hang rather than be covered by a timer (#4530).
+        self.assertRegex(park, r'park::wait\(\s*&self\.queue\s*,\s*free\s*,\s*None\s*,',
+                         'the park ends with a release, not a timer')
         self.assertRegex(function(self.sleep, 'lock'),
                          r'self\.parker\.park\(\s*\|\|\s*!self\.held\.load\(Ordering::SeqCst\)\s*,',
                          'the enqueue must recheck the lock under the queue lock')

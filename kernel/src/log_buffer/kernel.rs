@@ -2,6 +2,7 @@
 //! snapshot tests. The host record test substitutes only these boundaries.
 use super::records;
 use crate::syscall::SyscallResult;
+use crate::task::waitqueue::WaitQueue;
 
 pub(super) fn micros() -> u64 {
     let (seconds, nanos) = crate::time::get_monotonic_time_ns();
@@ -19,17 +20,22 @@ pub(super) fn copy_out(addr: u64, bytes: &[u8]) -> Result<(), u64> {
     crate::syscall::userptr::write_user_bytes(addr, bytes.as_ptr(), bytes.len())
 }
 
-pub(super) fn wait_read() -> Result<(), u64> {
+/// Who waits for a record: syslog(2)'s READ, and reads and polls of /dev/kmsg.
+pub(crate) static READERS: WaitQueue = WaitQueue::new();
+
+/// Sleep until `ready`, a record published since the caller's look, holds.
+pub(super) fn wait_read(ready: impl Fn() -> bool) -> Result<(), u64> {
     use crate::ipc::wait::{wait_on, IpcDeadline, WaitEnd};
-    use crate::task::waitqueue::WaitQueue;
-    static WAIT: WaitQueue = WaitQueue::new();
-    // Use a 10 ms timeout so producers can publish from interrupt context
-    // without entering the scheduler to wake readers.
-    let deadline = IpcDeadline::Monotonic(micros().saturating_add(10_000).saturating_mul(1000));
-    match wait_on(&WAIT, &deadline, || true) {
+    match wait_on(&READERS, &IpcDeadline::Never, || !ready()) {
         WaitEnd::Interrupted(e) => Err(e),
         _ => Ok(()),
     }
+}
+
+/// A record is there to read. Whoever publishes one may hold any lock or be an
+/// interrupt handler, so this waits for none: it is an interrupt's wake.
+pub(super) fn wake_readers() {
+    READERS.try_notify_from_irq(u32::MAX);
 }
 
 pub fn sys_syslog(action: u64, buf: u64, len: u64) -> SyscallResult {

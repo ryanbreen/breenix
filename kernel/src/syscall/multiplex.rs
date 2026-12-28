@@ -1,13 +1,15 @@
 //! Shared poll/select waits. User buffers are copied before parking, and no
 //! process-manager guard survives a readiness check or a scheduler operation.
+use super::epoll::{EpollInstance, MAX_NESTING};
 use super::{errno::ENOMEM, userptr, SyscallResult};
 use crate::ipc::{
     fd::{FdKind, FileDescriptor, MAX_FDS},
     pipe::PipeBuffer,
-    poll::{self, events, PollFd},
+    poll::{self, events, PollFd, Wakes},
 };
 use crate::socket::object::{DeferRelease, Side, Socket};
 use crate::task::waitqueue::WaitQueue;
+use crate::tty::pty::PtyPair;
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
 
@@ -26,8 +28,8 @@ pub(super) fn now() -> u64 {
 }
 
 /// A source a poll-style wait sleeps on. None holds a file open: epoll sleeps
-/// while the files it watches are closed (epoll(7)). A pipe counts its ends
-/// apart from the references to its buffer.
+/// while the files it watches are closed (epoll(7)). A pipe and a terminal count
+/// their ends apart from the references to them.
 enum Source {
     /// A pipe or FIFO with data to read.
     PipeReader(Arc<spin::Mutex<PipeBuffer>>),
@@ -37,16 +39,43 @@ enum Source {
     /// not all; the epoll interest that asked for it; and whether the last sleep
     /// got such a wake.
     Exclusive(Weak<Socket>, Side, u64, bool),
-    /// A wait queue: a pipe's writers, an epoll instance's waiters.
-    Queue(Arc<WaitQueue>),
+    /// A wait queue.
+    Queue(Waiters),
 }
 
-/// The sources one poll, select or epoll wait sleeps on. A descriptor with
-/// no wake source makes the wait rescan every millisecond.
+/// The wait queue of a source, by what keeps it.
+enum Waiters {
+    /// A pipe's writers, an IPC object's pollers, an epoll instance's waiters.
+    Shared(Arc<WaitQueue>),
+    /// A console terminal's readers, the kernel log's.
+    Static(&'static WaitQueue),
+    /// One of a pseudo-terminal's.
+    Terminal(Arc<PtyPair>, fn(&PtyPair) -> &WaitQueue),
+    /// A watched epoll instance's, which EPOLL_CTL_ADD and MOD wake, and its
+    /// generation from before the files in it were watched.
+    Nested(Arc<EpollInstance>, u64),
+}
+
+impl Waiters {
+    fn queue(&self) -> &WaitQueue {
+        match self {
+            Waiters::Shared(queue) => queue,
+            Waiters::Static(queue) => queue,
+            Waiters::Terminal(pair, side) => side(pair),
+            Waiters::Nested(instance, _) => instance.waiters(),
+        }
+    }
+}
+
+/// The sources one poll, select or epoll wait sleeps on.
 pub(super) struct WaitSet {
     tid: u64,
     sources: Vec<Source>,
+    /// False once a file is watched that has no wake to send
+    /// (`Wakes::Unannounced`): the wait then looks again every millisecond.
     notified: bool,
+    /// How many epoll instances deep `watch` is now.
+    depth: usize,
 }
 
 impl WaitSet {
@@ -55,6 +84,7 @@ impl WaitSet {
             tid,
             sources: Vec::new(),
             notified: true,
+            depth: 0,
         }
     }
 
@@ -64,46 +94,34 @@ impl WaitSet {
         Ok(())
     }
 
+    fn add_queue(&mut self, waiters: Waiters) -> Result<(), u64> {
+        self.add(Source::Queue(waiters))
+    }
+
     /// Sleep on what wakes `entry` for `wanted` (poll events). `exclusive`, the
     /// epoll interest that asks for it, counts for a socket: a change of another
     /// file wakes every wait.
+    ///
+    /// An error or a hangup is reported whatever is asked for, so a file that can
+    /// have one is watched for it with nothing wanted too. The match names each
+    /// kind of file: a new one has to say what wakes its waits.
     pub(super) fn watch(&mut self, entry: &FileDescriptor, wanted: i16, exclusive: Option<u64>) -> Result<(), u64> {
-        let mut watched = false;
         let reads = wanted & (events::POLLIN | events::POLLPRI | events::POLLRDHUP) != 0;
         let writes = wanted & events::POLLOUT != 0;
-        if reads {
-            match &entry.kind {
-                FdKind::PipeRead(pipe) | FdKind::FifoRead(_, pipe, _) | FdKind::FifoReadWrite(_, pipe, _) => {
+        match &entry.kind {
+            FdKind::PipeRead(pipe) | FdKind::FifoRead(_, pipe, _) => self.add(Source::PipeReader(pipe.clone())),
+            // Its last reader's leaving (POLLERR) wakes the same queue as room does.
+            FdKind::PipeWrite(pipe) | FdKind::FifoWrite(_, pipe, _) => self.watch_room(pipe),
+            // Both ends, so neither an end nor an error comes to it.
+            FdKind::FifoReadWrite(_, pipe, _) => {
+                if reads {
                     self.add(Source::PipeReader(pipe.clone()))?;
-                    watched = true;
                 }
-                FdKind::Ipc(object) => {
-                    if let Some(queue) = object.poll_queue() {
-                        self.add(Source::Queue(queue))?;
-                        watched = true;
-                    }
+                if writes {
+                    self.watch_room(pipe)?;
                 }
-                _ => {}
+                Ok(())
             }
-        }
-        // The write end tells of its last reader's leaving (POLLERR) whatever is
-        // asked for, and that wakes the same queue as room does.
-        match &entry.kind {
-            FdKind::PipeWrite(pipe) | FdKind::FifoWrite(_, pipe, _) => {
-                let queue = pipe.lock().write_waiters.clone();
-                self.add(Source::Queue(queue))?;
-                watched = true;
-            }
-            FdKind::FifoReadWrite(_, pipe, _) if wanted & events::POLLOUT != 0 => {
-                let queue = pipe.lock().write_waiters.clone();
-                self.add(Source::Queue(queue))?;
-                watched = true;
-            }
-            _ => {}
-        }
-        match &entry.kind {
-            // A socket whose protocol publishes through notify() wakes the
-            // wait; one that still wakes by thread id keeps the rescan.
             FdKind::Socket(socket) if socket.notifies() => {
                 let weak = Arc::downgrade(socket);
                 // A wait for neither side is one for the socket's end alone.
@@ -116,16 +134,80 @@ impl WaitSet {
                 if writes {
                     self.add(Source::Exclusive(weak, Side::Send, interest, false))?;
                 }
+                Ok(())
             }
-            _ if watched => {}
-            _ => self.notified = false,
+            // A protocol that still wakes by thread ID.
+            FdKind::Socket(_) => {
+                self.notified = false;
+                Ok(())
+            }
+            FdKind::Ipc(object) => match object.poll_queue() {
+                Some(queue) => self.watch_queue(queue),
+                None => Ok(()),
+            },
+            // The end of either side's last file wakes the other side's queues.
+            FdKind::PtyMaster(pair) => {
+                if writes {
+                    self.add_queue(Waiters::Terminal(pair.clone(), |pair| &pair.master_writers))?;
+                }
+                self.add_queue(Waiters::Terminal(pair.clone(), |pair| &pair.master_readers))
+            }
+            FdKind::PtySlave(pair) => {
+                if writes {
+                    self.add_queue(Waiters::Terminal(pair.clone(), |pair| &pair.slave_writers))?;
+                }
+                self.add_queue(Waiters::Terminal(pair.clone(), |pair| &pair.slave_readers))
+            }
+            FdKind::StdIo(0) => self.add_queue(Waiters::Static(&crate::ipc::stdin::INPUT_READERS)),
+            FdKind::Device(device) => match poll::device_wakes(*device) {
+                Wakes::By(queue) => self.add_queue(Waiters::Static(queue)),
+                Wakes::Never => Ok(()),
+                Wakes::Unannounced => {
+                    self.notified = false;
+                    Ok(())
+                }
+            },
+            FdKind::Epoll(instance) => self.watch_nested(instance),
+            // The same answer at each look, but for what a read or a seek through
+            // this open file description does to a procfs file's.
+            FdKind::StdIo(_) | FdKind::RegularFile(_) | FdKind::Directory(_) | FdKind::DevfsDirectory { .. }
+            | FdKind::DevptsDirectory { .. } | FdKind::ProcfsFile(_) | FdKind::ProcfsDirectory { .. } => Ok(()),
         }
-        Ok(())
+    }
+
+    fn watch_room(&mut self, pipe: &spin::Mutex<PipeBuffer>) -> Result<(), u64> {
+        let queue = pipe.lock().write_waiters.clone();
+        self.watch_queue(queue)
+    }
+
+    /// Sleep on the files that `instance` watches, and on changes of which they
+    /// are. Once for each instance, however many ways lead to it, and no deeper
+    /// than a look goes (`epoll::Walk`).
+    fn watch_nested(&mut self, instance: &Arc<EpollInstance>) -> Result<(), u64> {
+        let watched = |source: &Source| {
+            matches!(source, Source::Queue(Waiters::Nested(known, _)) if Arc::ptr_eq(known, instance))
+        };
+        if self.depth == MAX_NESTING || self.sources.iter().any(watched) {
+            return Ok(());
+        }
+        self.add_queue(Waiters::Nested(instance.clone(), instance.generation()))?;
+        self.depth += 1;
+        let result = instance.watch_files(self);
+        self.depth -= 1;
+        result
+    }
+
+    /// Whether a watched epoll instance has got another interest since: one that
+    /// was added before this thread was on the instance's waiters.
+    fn outdated(&self) -> bool {
+        self.sources.iter().any(|source| {
+            matches!(source, Source::Queue(Waiters::Nested(instance, seen)) if instance.generation() != *seen)
+        })
     }
 
     /// Sleep on `queue` as well.
     pub(super) fn watch_queue(&mut self, queue: Arc<WaitQueue>) -> Result<(), u64> {
-        self.add(Source::Queue(queue))
+        self.add_queue(Waiters::Shared(queue))
     }
 
     /// Put this thread on every source's waiters. False when one could not
@@ -139,7 +221,7 @@ impl WaitSet {
                 Source::Exclusive(socket, side, ..) => {
                     socket.upgrade().is_none_or(|socket| socket.common.exclusive(*side).add_waiter(self.tid))
                 }
-                Source::Queue(queue) => queue.add_waiter(self.tid),
+                Source::Queue(waiters) => waiters.queue().add_waiter(self.tid),
             };
         }
         all
@@ -157,7 +239,7 @@ impl WaitSet {
             Source::Exclusive(socket, side, ..) => {
                 socket.upgrade().is_none_or(|socket| socket.common.exclusive(*side).contains_waiter(self.tid))
             }
-            Source::Queue(queue) => queue.contains_waiter(self.tid),
+            Source::Queue(waiters) => waiters.queue().contains_waiter(self.tid),
         })
     }
 
@@ -174,8 +256,8 @@ impl WaitSet {
                 Source::Exclusive(socket, side, _, woken) => {
                     *woken = socket.upgrade().is_some_and(|socket| !socket.common.exclusive(*side).take_waiter(self.tid));
                 }
-                Source::Queue(queue) => {
-                    queue.take_waiter(self.tid);
+                Source::Queue(waiters) => {
+                    waiters.queue().take_waiter(self.tid);
                 }
             }
         }
@@ -218,7 +300,7 @@ impl WaitSet {
             self.unregister();
             return Err(ENOMEM as u64);
         }
-        if ready() {
+        if ready() || self.outdated() {
             self.unregister();
             return Ok(());
         }
@@ -342,8 +424,7 @@ fn wait(fds: &mut [PollFd], timeout: Option<u64>, select: bool) -> Result<u64, u
             return Err(4);
         }
         // Sleep on every descriptor's wake source until an event or the
-        // actual deadline, rather than making an indefinite wait runnable
-        // every 1 ms; descriptors without one keep the short rescan.
+        // actual deadline; one that has no wake to send keeps a short rescan.
         let tid = crate::task::scheduler::current_thread_id().ok_or(3u64)?;
         let mut waits = WaitSet::new(tid);
         for (f, entry) in fds.iter().zip(&entries) {

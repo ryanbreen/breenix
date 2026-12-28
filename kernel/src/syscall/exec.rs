@@ -100,6 +100,7 @@ pub(crate) fn wait_for_other_threads(pid: crate::process::ProcessId) -> Result<c
             Some(None) => return Ok(pid),
             Some(Some((process, leader_row))) => {
                 drop(leader_row);
+                super::pidfd::ended_or_reaped();
                 if let Some(thread) = crate::task::scheduler::current_thread_id() {
                     crate::task::scheduler::adopt_exec_owner(thread, process.as_u64());
                 }

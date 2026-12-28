@@ -1,7 +1,7 @@
 //! Breenix K6 record storage. Public format and write prefix come from
 //! https://www.kernel.org/doc/Documentation/ABI/testing/dev-kmsg
 //! Actions, access, level fields and clear semantics follow syslog(2).
-use super::{audit, console_audit, copy_out, errno, micros, privileged, wait_read};
+use super::{audit, console_audit, copy_out, errno, micros, privileged, wait_read, wake_readers};
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
 use core::sync::atomic::{fence, AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering::*};
@@ -54,6 +54,7 @@ pub fn publish(priority: u16, bytes: &[u8]) {
     }) else {
         // Use the normal publication CAS so a racing writer cannot fill the hole.
         commit(GAP);
+        wake_readers();
         return;
     };
     let slot = &SLOTS[index];
@@ -66,6 +67,7 @@ pub fn publish(priority: u16, bytes: &[u8]) {
         dst.store(byte, Relaxed);
     }
     commit(index);
+    wake_readers();
 }
 
 /// Publish a record the kernel wrote. A debug record (`debug_record`: a Debug
@@ -324,7 +326,7 @@ fn stream(action: u64, addr: u64, len: usize) -> Result<u64, u64> {
             return Ok(count as u64);
         }
         if action == 2 && count == 0 {
-            wait_read()?;
+            wait_read(|| record_ready(end))?;
             continue;
         }
         let result = &bytes[count.saturating_sub(len)..];

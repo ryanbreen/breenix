@@ -96,6 +96,10 @@ impl Tty {
     EMIT_ECHO
     DRAIN_ECHO
 }
+/// What interrupts and contention leave in the echo ring needs the worker woken.
+static WOKEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+fn wake_terminal_worker() { WOKEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed); }
+fn woken() -> bool { WOKEN.swap(0, std::sync::atomic::Ordering::Relaxed) != 0 }
 #[path = "ECHO_RING_SOURCE"] mod echo_ring;
 static PENDING_ECHO: echo_ring::EchoRing = echo_ring::EchoRing::new();
 fn drained(ring: &echo_ring::EchoRing) -> Vec<u8> {
@@ -200,6 +204,7 @@ fn exercise(write_unprocessed: fn(&[u8])) {
         serial::write_bytes_atomic(serial::Writer::Tty, record);
         Tty.to_echo_sinks(b"old"); // Producer lock held: echo must defer.
     });
+    assert!(woken(), "deferred echo was left with nobody to write it");
     Tty.to_echo_sinks(b"new");
     Tty.drain_echo();
     assert_eq!(*WIRE.lock(), b"echo contention\noldnew", "new echo overtook deferred echo");
@@ -210,6 +215,7 @@ fn exercise(write_unprocessed: fn(&[u8])) {
     Tty.to_echo_sinks(b"a");
     Tty.to_echo_sinks(b"b");
     assert!(WIRE.lock().is_empty(), "IRQ echo drained UART output");
+    assert!(woken(), "IRQ echo was left with nobody to write it");
     IN_IRQ.store(false, std::sync::atomic::Ordering::Relaxed);
     Tty.drain_echo();
     assert_eq!(*WIRE.lock(), b"irq prompt> ab", "thread drain lost IRQ echo order");

@@ -303,6 +303,41 @@ pub fn poll_fd(fd_entry: &FileDescriptor, events: i16) -> i16 {
     revents
 }
 
+/// How a wait on a device learns that `poll_fd` has another answer for it.
+pub enum Wakes {
+    /// This queue is woken.
+    By(&'static crate::task::waitqueue::WaitQueue),
+    /// The answer never changes.
+    Never,
+    /// Nothing can tell: the wait has to look again.
+    Unannounced,
+}
+
+/// What wakes a wait on `device`. A device that opens as an object of its own has
+/// that object's queue (`IpcFile::poll_queue`).
+pub fn device_wakes(device: crate::fs::devfs::DeviceType) -> Wakes {
+    use crate::fs::devfs::DeviceType;
+    match device {
+        DeviceType::Console | DeviceType::Tty => Wakes::By(&super::stdin::INPUT_READERS),
+        // A switch of the foreground wakes the terminal it leaves (`console::vt`).
+        DeviceType::Tty0 | DeviceType::Vt(_) => match device.terminal() {
+            Some(number) => Wakes::By(super::stdin::input_queue(number)),
+            None => Wakes::Never,
+        },
+        DeviceType::Kmsg => Wakes::By(&crate::log_buffer::READERS),
+        // The clock interrupts nothing here, so only its time can be read.
+        DeviceType::Rtc => Wakes::Unannounced,
+        // Until the pool is ready, each look asks the processor for more. After
+        // that it stays ready.
+        DeviceType::Random if !crate::random::is_ready() => Wakes::Unannounced,
+        DeviceType::Random | DeviceType::Urandom | DeviceType::Null | DeviceType::Zero | DeviceType::Full
+        | DeviceType::Watchdog | DeviceType::ScreenEvidence | DeviceType::ConsoleSerial | DeviceType::InputEvents
+        | DeviceType::Uinput | DeviceType::Ufs | DeviceType::Sound | DeviceType::HostClipboard | DeviceType::Seat
+        | DeviceType::LoopControl | DeviceType::Disk(_) | DeviceType::Partition(..) | DeviceType::Loop(_)
+        | DeviceType::Ptmx | DeviceType::Vcs(_) | DeviceType::Vcsa(_) => Wakes::Never,
+    }
+}
+
 /// Check if a file descriptor is readable (POLLIN)
 /// Returns true if there is data available to read
 pub fn check_readable(fd_entry: &FileDescriptor) -> bool {
