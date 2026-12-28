@@ -5916,17 +5916,18 @@ impl<W: Wait + 'static> FrozenGeneration<W> {
     }
     // Readers keep the frozen pages until install (597): drain them in place
     // into the preparation's private extents.
-    // Each run's device write starts as soon as the run is placed
-    // (DEV-312(3)); `stream` keeps it in flight through preparation.
+    // Each run is written, and its copy freed, soon after it is placed
+    // (DEV-312(3)); `stream` keeps the write in flight through preparation.
     fn drain_dirty(
         &self,
         files: &mut FilesView<W>,
         device: &dyn BlockDevice,
         stream: &mut super::commit::WriteStream<'_, W>,
+        joined: &mut Vec<u8>,
     ) -> Result<(), Errno> {
         #[cfg(test)] let _phase = publication_phases::Phase::new("drain_dirty");
         files.record_placed(true);
-        let drained = self.drain_each(files, device, stream);
+        let drained = self.drain_each(files, device, stream, joined);
         files.record_placed(false);
         drained
     }
@@ -5935,6 +5936,7 @@ impl<W: Wait + 'static> FrozenGeneration<W> {
         files: &mut FilesView<W>,
         device: &dyn BlockDevice,
         stream: &mut super::commit::WriteStream<'_, W>,
+        joined: &mut Vec<u8>,
     ) -> Result<(), Errno> {
         for &ino in &self.dirty_nodes {
             preemption_point();
@@ -5955,8 +5957,7 @@ impl<W: Wait + 'static> FrozenGeneration<W> {
                 files.drain_filled(device, ino, offset, length, &|out| {
                     out.put_fill(visible, fill);
                 }, self.credits.is_some()).map_err(errno)?;
-                files.take_placed(|addr, bytes| stream.start_run(addr, bytes));
-                Ok(())
+                stream.write_placed(files, joined).map_err(errno)
             })?;
         }
         Ok(())
@@ -9643,7 +9644,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         // PREPARE frozen N without mount exclusion; its steps may yield (488).
         // Foreground callers keep running on N+1 and read frozen N's pages.
         preemption_point();
-        // The drain starts N's data writes as it stages each run; they stay
+        // The drain writes N's data as it stages each run; the writes stay
         // in flight through preparation (DEV-312(3)). A refused preparation
         // waits for each chain it started before it parks or abandons N.
         let mut stream = super::commit::WriteStream::new(self.inner.cache.buffers(), self.inner.device.as_ref());
@@ -10333,7 +10334,13 @@ impl<W: Wait + 'static> BreenFs<W> {
             let _drain = self.inner.costs.span(CostOp::Commit, CostPhase::DrainDirty);
             #[cfg(all(target_arch = "aarch64", feature = "profile"))]
             let _stage = crate::profile::Step::tagged(crate::profile::TAG_DRAIN, crate::profile::CK_DRAIN);
-            frozen.drain_dirty(files, self.inner.data.as_ref(), stream).map_err(|error| ("drain-dirty", error))?;
+            // A funded checkpoint keeps the mount's buffer out of its workspace.
+            let mut own = Vec::new();
+            let mut joined = core::mem::take(&mut frozen.write_join);
+            let buffer = if frozen.credits.is_some() { &mut own } else { &mut joined };
+            let drained = frozen.drain_dirty(files, self.inner.data.as_ref(), stream, buffer);
+            frozen.write_join = joined;
+            drained.map_err(|error| ("drain-dirty", error))?;
         }
         // ROOT removal is its own durable operation. The next policy-due
         // generation starts reaping, with at most REAP_PER_COMMIT nodes.
@@ -10424,8 +10431,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 let _prepare = self.inner.costs.span(CostOp::Commit, CostPhase::PrepareFiles);
                 #[cfg(all(target_arch = "aarch64", feature = "profile"))]
                 let _stage = crate::profile::Step::tagged(crate::profile::TAG_PREPARE_FILES, crate::profile::CK_FILES);
-                frozen.commit.prepare_settled_files(self.inner.device.as_ref(), files,
-                    &mut |addr, bytes| stream.was_started(addr, bytes))
+                frozen.commit.prepare_settled_files(self.inner.device.as_ref(), files)
             };
             let prepared = match prepared {
                 Ok(prepared) => {

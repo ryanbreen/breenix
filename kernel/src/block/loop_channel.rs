@@ -66,8 +66,8 @@ pub struct Channel {
 const MOST_UNSYNCED: u64 = 8 << 20;
 
 /// The same for swap's writes. There can be no memory for their sync but what
-/// is set aside for swap, and a filesystem's commit takes more, the more was
-/// written since the last.
+/// is set aside for swap, and a filesystem's commit needs some for the metadata
+/// of what was written since the last.
 const MOST_UNSYNCED_SWAP: u64 = 1 << 20;
 
 /// How long a call to the file is made again while it finds no memory. The

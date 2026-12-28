@@ -54,8 +54,14 @@ the way can need some: a loop device's worker looks up blocks of its file. `swap
 a read from swap, and the loop worker while it serves swap run under
 `task::park::Paging`. So does a commit of BreenFS: the loop worker syncs its file
 after each 1 MiB of swap's writes, and with a swap file on BreenFS that sync waits
-for the commit. A commit takes more memory, the more was written: after 8 MiB it
-needed more than is set aside with 2 GB. A request of theirs that is refused is made
+for the commit. A commit copies the data that it writes in pieces, and frees each
+once it is written, so it takes at most 2.5 MiB for data, however much any program
+wrote to that filesystem since the last commit. Its metadata stays in memory until
+it is durable, and grows with the number of separate extents and names that
+changed. On the host, 16 MiB written as separate pages of 4 KiB took 2.7 MiB in all.
+A commit whose metadata alone needs more than is set aside still waits for good.
+
+A request of any of these that is refused is made
 once more with the frames below the zones' `min` mark, which no other request takes,
 and the heap's emergency reserve (`Ctx::Paging`). A read of an ext2 file goes
 straight into the caller's buffer.

@@ -381,6 +381,64 @@ fn a_commit_goes_on_with_the_memory_set_aside_for_swap() {
     assert_eq!(read_at(&fs, &node, 0, 4 * BS), [0x5a; 4 * BS]);
 }
 
+/// A disk that starts writes, or not. The bytes are there at the call.
+struct Starting(Arc<Disk>, bool);
+impl BlockDevice for Starting {
+    fn read_block(&self, n: u64, bytes: &mut [u8]) -> Result<(), BlockError> { self.0.read_block(n, bytes) }
+    fn write_block(&self, n: u64, bytes: &[u8]) -> Result<(), BlockError> { self.0.write_block(n, bytes) }
+    fn block_size(&self) -> usize { BS }
+    fn num_blocks(&self) -> u64 { self.0.num_blocks() }
+    fn flush(&self) -> Result<(), BlockError> { self.0.flush() }
+    fn max_started_write_bytes(&self) -> usize { if self.1 { 16 * BS } else { 0 } }
+    fn start_write(&self, start: u64, bytes: &[u8]) -> Result<Option<crate::block::WriteTicket>, BlockError> {
+        for (i, block) in bytes.chunks_exact(BS).enumerate() {
+            self.0.write_block(start + i as u64, block)?;
+        }
+        Ok(Some(crate::block::WriteTicket { slot: 0, token: 0, record: 0, bytes: bytes.len() }))
+    }
+    fn finish_write(&self, _: crate::block::WriteTicket) -> Result<(), BlockError> { Ok(()) }
+}
+
+/// Defect: a commit holds a copy of all that was written until it is durable.
+/// The memory set aside for swap is about 3 MiB, and any writer may have dirtied
+/// more than that on the mount of a swap file. Its commit is then refused memory
+/// for good, and with it the loop device's sync, `swapd`, and each fault.
+#[test]
+fn a_commit_needs_no_more_memory_for_more_data() {
+    // One file in whole runs, and one in runs of a page.
+    const WHOLE: usize = 5 * MIB;
+    const PAGES: u64 = 100;
+    let whole: Vec<u8> = (0..(WHOLE / BS) as u64).flat_map(page_bytes).collect();
+    for starts in [false, true] {
+        let (disk, fs) = formatted(0x9a, 3_409_024 + 2 * usize::from(starts), 65_536);
+        drop(fs);
+        let disk = Arc::new(Starting(disk, starts));
+        let mount = |id| BreenFs::mount_writable(disk.clone(), Arc::new(BufferCache::new(YieldWait)), id, 1).unwrap();
+        let fs = mount(3_409_124 + 2 * usize::from(starts));
+        measurement::fix_dirtyable(&fs, 65_536);
+        let (first, second) = (create(&fs, b"whole"), create(&fs, b"pages"));
+        for page in 0..PAGES {
+            write_at(&fs, &second, 2 * page * BS as u64, &page_bytes(page));
+        }
+        write_at(&fs, &first, 0, &whole);
+        let dirty = fs.inner.state.lock().dirty_bytes as usize;
+        assert_eq!(dirty, WHOLE + PAGES as usize * BS, "a commit came before this one");
+        let generation = durable(&fs) + 1;
+        let committed = super::dirty_heap_bound::with_heap_cap(5 * MIB / 2, || {
+            measurement::as_worker(&fs, || fs.commit_generation_up_to(0, generation, true))
+        });
+        assert_eq!((committed, durable(&fs)), (Ok(true), generation), "starts writes: {starts}");
+        drop((first, second, fs));
+        let fs = mount(3_409_125 + 2 * usize::from(starts));
+        let open = |name| fs.open(fs.lookup(ROOT_DIR, name).unwrap()).unwrap();
+        assert!(read_at(&fs, &open(b"whole"), 0, WHOLE) == whole);
+        let second = open(b"pages");
+        for page in 0..PAGES {
+            assert!(read_at(&fs, &second, 2 * page * BS as u64, BS) == page_bytes(page), "page {page}");
+        }
+    }
+}
+
 /// #3384 review (Major): a throttled writer asks each mount holding dirty
 /// pages to freeze (`DirtyPool::ask_all`). A mount below its share of
 /// `background` freezes only for that ask, so a pass the heap refuses before

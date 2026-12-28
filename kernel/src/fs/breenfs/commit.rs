@@ -195,7 +195,7 @@ impl Committer {
     ) -> Result<Superblock, Error> {
         self.committing(|mount| {
             // A bare transaction edits no file tree: it keeps no trim.
-            let prepared = mount.prepare(device, txn, data, super::ops::TrimMark::default(), &mut |_, _| false)?;
+            let prepared = mount.prepare(device, txn, data, super::ops::TrimMark::default(), &OrderedMap::new())?;
             prepared.write_direct(device, data)?;
             Ok(prepared.sb)
         })
@@ -239,8 +239,8 @@ impl Committer {
         files: &mut super::ops::Files<'_, S>,
     ) -> Result<Superblock, Error> {
         let trims = files.trim_mark();
-        let (txn, data) = files.commit_buffers();
-        let prepared = mount.prepare(device, txn, data, trims, &mut |_, _| false)?;
+        let (txn, data, written) = files.commit_buffers();
+        let prepared = mount.prepare(device, txn, data, trims, written)?;
         prepared.write_direct(device, data)?;
         Ok(prepared.sb)
     }
@@ -363,12 +363,12 @@ impl FrozenCommit {
         &self,
         device: &dyn BlockDevice,
         files: &mut super::ops::Files<'_, S>,
-        submitted: &mut dyn FnMut(u64, &[u8]) -> bool,
     ) -> Result<PreparedCommit, Error> {
         let trims = files.trim_mark();
-        let (txn, data) = files.commit_buffers();
-        let mut prepared = self.prepare(device, txn, data, trims, submitted)?;
+        let (txn, data, written) = files.commit_buffers();
+        let mut prepared = self.prepare(device, txn, data, trims, written)?;
         prepared.data = core::mem::take(data);
+        prepared.written = core::mem::take(written);
         Ok(prepared)
     }
     /// Report N's result to the receipts registered before its freeze. The
@@ -381,17 +381,16 @@ impl FrozenCommit {
         }
     }
     /// Prepare N's nodes and superblock. A private data run must match its
-    /// REF's kind, generation and length. `submitted(start, bytes)` names the
-    /// runs a `WriteStream` already started from exactly those bytes, whose
-    /// CRCs are not computed a second time; a run it does not name is
-    /// checksummed again against the REF's CRCs.
+    /// REF's kind, generation and length, and its bytes the REF's CRCs.
+    /// `written` has the length in bytes of each run that `WriteStream` wrote
+    /// before.
     pub(super) fn prepare<S: NodeStore, D: DataRuns>(
         &self,
         device: &dyn BlockDevice,
         txn: &mut Transaction<'_, S>,
         data: &D,
         trims: super::ops::TrimMark,
-        submitted: &mut dyn FnMut(u64, &[u8]) -> bool,
+        written: &OrderedMap<u64, usize>,
     ) -> Result<PreparedCommit, Error> {
         let generation = self.generation;
         if txn.generation() != generation || self.durable.total_blocks > partition_blocks(device)? {
@@ -447,20 +446,26 @@ impl FrozenCommit {
             preemption_point();
             let r = super::space::reference(&view, space_root, start, length)
                 .map_err(space_error)?.ok_or(Error::EIO)?;
-            let run = data.run(start)?;
-            let bytes = run.as_ref();
-            if r.kind != 3 || r.alloc_generation != generation
-                || length != r.crcs.len() as u64 || bytes.len() != r.crcs.len() * BLOCK_SIZE {
+            let size = r.crcs.len() * BLOCK_SIZE;
+            if r.kind != 3 || r.alloc_generation != generation || length != r.crcs.len() as u64 {
                 return Err(Error::EIO);
             }
-            // The drain computed a started run's CRCs from these bytes, or from
+            // The drain computed a written run's CRCs from its bytes, or from
             // the run they were copied from when FREE space split it
-            // (`place_extent`), and copied them to the device in the same
-            // exclusive hold (`WriteStream::start_run`), with no code between
-            // that writes them. The device's copy is the checksummed bytes, and
-            // this buffer is not what it writes, so it is not checksummed again
-            // (DEV-329(3)).
-            if !submitted(start, bytes) {
+            // (`place_extent`), and handed them to the device in the same
+            // exclusive hold (`WriteStream::write_placed`), with no code between
+            // that writes them. The device has the checksummed bytes, and the
+            // copy is gone (DEV-329(3)).
+            if let Some(&bytes) = written.get(&start) {
+                if bytes != size {
+                    return Err(Error::EIO);
+                }
+            } else {
+                let run = data.run(start)?;
+                let bytes = run.as_ref();
+                if bytes.len() != size {
+                    return Err(Error::EIO);
+                }
                 let mut expected = r.crcs.into_iter();
                 crc32c::for_each_block(bytes.as_chunks::<BLOCK_SIZE>().0, |crc| {
                     if expected.next() == Some(crc) { Ok(()) } else { Err(Error::EIO) }
@@ -468,7 +473,7 @@ impl FrozenCommit {
             }
             expected_data += 1;
         }
-        if expected_data != data.count() {
+        if expected_data != data.count() + written.len() {
             return Err(Error::EIO);
         }
         #[cfg(all(target_arch = "aarch64", feature = "profile"))]
@@ -512,9 +517,10 @@ impl FrozenCommit {
         // extents. Allocation/reuse itself is owned by txn.rs and space.rs.
         let mut end = 20;
         let mut ranges = Vec::new();
-        ranges.try_reserve_exact(filled.len() + data.count()).map_err(|_| Error::BlockRead(BlockError::OutOfMemory))?;
+        ranges.try_reserve_exact(filled.len() + data.count() + written.len()).map_err(|_| Error::BlockRead(BlockError::OutOfMemory))?;
         ranges.extend(filled.iter().map(|(&addr, encoded)| (addr, encoded.bytes.len()))
             .chain(data.runs())
+            .chain(written.iter().map(|(&addr, &bytes)| (addr, bytes)))
             .inspect(|_| preemption_point()));
         ranges.sort_unstable_by(|a, b| { preemption_point(); a.cmp(b) });
         for (addr, len) in ranges {
@@ -533,6 +539,7 @@ impl FrozenCommit {
             sb,
             nodes: filled,
             data: OrderedMap::new(),
+            written: OrderedMap::new(),
             formatting: self.durable.generation == 0,
             installed: AtomicBool::new(false),
         })
@@ -543,6 +550,12 @@ impl FrozenCommit {
 /// virtio-blk driver's 16 chain slots, so foreground requests (a journal
 /// fsync) keep the other half.
 pub const STREAM_CHAINS: usize = 8;
+
+/// How many bytes of drained runs a publication holds back, to join short
+/// ones into one request. A commit's memory for data is this, the run that it
+/// drains, and `RUN_BYTES`, however much was written: with `swapd` waiting for
+/// it, it has the memory set aside for swap and no more.
+const MOST_HELD: usize = 4 * RUN_BYTES;
 
 /// A publication's data writes, kept in flight while the worker drains and
 /// prepares (DEV-312(3); NOTES.md, "The commit worker's pipeline"). At most
@@ -557,9 +570,9 @@ pub struct WriteStream<'a, W: Wait> {
     oldest: usize,
     outstanding: usize,
     failed: Option<BlockError>,
-    // The runs `start_run` started: address, bytes' address, length.
-    started: Vec<(u64, usize, usize)>,
-    sorted: bool,
+    // The runs that `write_placed` holds back, and their bytes.
+    held: Vec<u64>,
+    held_bytes: usize,
 }
 
 impl<'a, W: Wait> WriteStream<'a, W> {
@@ -571,42 +584,70 @@ impl<'a, W: Wait> WriteStream<'a, W> {
             oldest: 0,
             outstanding: 0,
             failed: None,
-            started: Vec::new(),
-            sorted: true,
+            held: Vec::new(),
+            held_bytes: 0,
         }
     }
 
-    /// Start a drained run's write at block `addr` and remember it, so
-    /// `write_cached` does not write the same bytes again. A run shorter than
-    /// `RUN_BYTES` is left to `write_cached`, which joins adjacent short runs
-    /// into one request; so is a run with no room to be remembered, or one
-    /// after a failure. A device that writes synchronously
-    /// (`max_started_write_bytes` 0) starts no run early: the drain would
-    /// wait for each write, and `write_cached` keeps its windowed writes.
-    pub fn start_run(&mut self, addr: u64, bytes: &[u8]) {
-        if bytes.len() < RUN_BYTES
-            || self.device.max_started_write_bytes() == 0
-            || self.failed.is_some()
-            || self.started.try_reserve(1).is_err()
-        {
-            return;
+    /// Write the runs that the drain has placed since the last call, and free
+    /// their copies. Where the device starts writes, a run of `RUN_BYTES` goes at
+    /// once. The others are held back up to `MOST_HELD` bytes and go together,
+    /// through `joined`; `write_streamed` writes what is held at the end.
+    ///
+    /// ENOMEM is for a retry of the preparation. Another failure is kept for
+    /// `finish`, as no superblock follows it.
+    pub(super) fn write_placed<S: NodeStore>(
+        &mut self,
+        files: &mut super::ops::Files<'_, S>,
+        joined: &mut Vec<u8>,
+    ) -> Result<(), super::ops::Error> {
+        while let Some(addr) = files.take_placed() {
+            // The probe picks the run to change once all are placed.
+            if cfg!(feature = "breenfs_corrupt_inject") {
+                continue;
+            }
+            files.reserve_written(1)?;
+            let Some(bytes) = files.staged_run(addr) else { continue };
+            if bytes.len() >= RUN_BYTES && self.device.max_started_write_bytes() != 0 {
+                self.write_early(addr, bytes)?;
+                files.release_run(addr);
+            } else {
+                self.held.try_reserve(1).map_err(|_| super::ops::Error::ENOMEM)?;
+                self.held.push(addr);
+                self.held_bytes += bytes.len();
+            }
         }
-        if self.write(addr, bytes).is_ok() {
-            self.started.push((addr, bytes.as_ptr() as usize, bytes.len()));
-            self.sorted = false;
+        if self.held_bytes <= MOST_HELD {
+            return Ok(());
         }
+        files.reserve_written(self.held.len())?;
+        self.held.sort_unstable();
+        let mut held = core::mem::take(&mut self.held);
+        let mut join = Join::new(joined, true);
+        for &addr in &held {
+            preemption_point();
+            if let Some(bytes) = files.staged_run(addr) {
+                join.add(addr, bytes, |addr, bytes| self.write_early(addr, bytes))?;
+            }
+        }
+        join.end(|addr, bytes| self.write_early(addr, bytes))?;
+        for addr in held.drain(..) {
+            preemption_point();
+            files.release_run(addr);
+        }
+        self.held = held;
+        self.held_bytes = 0;
+        Ok(())
     }
 
-    /// Whether `start_run` started exactly these bytes at `addr`. A
-    /// transaction hands out an address once: a block it releases is
-    /// quarantined to PENDING until G+2 (design 2.5), so `addr` names one run
-    /// and a recycled buffer address cannot alias a different run there.
-    pub(super) fn was_started(&mut self, addr: u64, bytes: &[u8]) -> bool {
-        if !self.sorted {
-            self.started.sort_unstable();
-            self.sorted = true;
+    fn write_early(&mut self, addr: u64, bytes: &[u8]) -> Result<(), super::ops::Error> {
+        if self.failed.is_none() {
+            let _ = self.write(addr, bytes);
         }
-        self.started.binary_search(&(addr, bytes.as_ptr() as usize, bytes.len())).is_ok()
+        match self.failed {
+            Some(BlockError::OutOfMemory) => Err(super::ops::Error::ENOMEM),
+            _ => Ok(()),
+        }
     }
 
     /// Start writing `bytes`, whole blocks, at block `addr`, a started chain
@@ -667,6 +708,50 @@ impl<'a, W: Wait> WriteStream<'a, W> {
     }
 }
 
+/// Joins adjacent runs that are shorter than `RUN_BYTES`, up to that size, in
+/// a buffer that is empty before and after.
+struct Join<'b> {
+    buffer: &'b mut Vec<u8>,
+    addr: u64,
+    /// Without memory for the buffer, each run is written as it is.
+    joins: bool,
+}
+
+impl<'b> Join<'b> {
+    fn new(buffer: &'b mut Vec<u8>, short: bool) -> Self {
+        buffer.clear();
+        let joins = buffer.capacity() >= RUN_BYTES || (short && buffer.try_reserve_exact(RUN_BYTES).is_ok());
+        Self { buffer, addr: 0, joins }
+    }
+
+    /// The run at `addr`, which follows the ones before it.
+    fn add<E>(&mut self, addr: u64, bytes: &[u8], mut write: impl FnMut(u64, &[u8]) -> Result<(), E>) -> Result<(), E> {
+        if !self.joins {
+            return write(addr, bytes);
+        }
+        let follows = self.addr + (self.buffer.len() / BLOCK_SIZE) as u64 == addr;
+        if !self.buffer.is_empty() && !(follows && self.buffer.len() + bytes.len() <= RUN_BYTES) {
+            self.end(&mut write)?;
+        }
+        if bytes.len() >= RUN_BYTES {
+            return write(addr, bytes);
+        }
+        if self.buffer.is_empty() {
+            self.addr = addr;
+        }
+        self.buffer.extend_from_slice(bytes);
+        Ok(())
+    }
+
+    fn end<E>(&mut self, mut write: impl FnMut(u64, &[u8]) -> Result<(), E>) -> Result<(), E> {
+        if !self.buffer.is_empty() {
+            write(self.addr, self.buffer)?;
+            self.buffer.clear();
+        }
+        Ok(())
+    }
+}
+
 impl<W: Wait> Drop for WriteStream<'_, W> {
     fn drop(&mut self) {
         while self.outstanding > 0 {
@@ -681,6 +766,8 @@ pub struct PreparedCommit {
     sb: Superblock,
     nodes: OrderedMap<u64, EncodedNode>,
     data: OrderedMap<u64, super::ops::StagedRun>,
+    // The data runs that the drain wrote, by their length in bytes.
+    written: OrderedMap<u64, usize>,
     formatting: bool,
     installed: AtomicBool,
 }
@@ -731,6 +818,7 @@ impl PreparedCommit {
             sb: Superblock { generation, ..Superblock::default() },
             nodes: map,
             data: OrderedMap::new(),
+            written: OrderedMap::new(),
             formatting: false,
             installed: AtomicBool::new(false),
         })
@@ -781,6 +869,9 @@ impl PreparedCommit {
             || self.data.range(..end).next_back().is_some_and(|(&start, bytes)| {
                 start + (bytes.len() / BLOCK_SIZE) as u64 > addr
             })
+            || self.written.range(..end).next_back().is_some_and(|(&start, &bytes)| {
+                start + (bytes / BLOCK_SIZE) as u64 > addr
+            })
     }
     pub(super) fn write_direct(
         &self,
@@ -828,9 +919,9 @@ impl PreparedCommit {
             injection,
         )
     }
-    /// `write_cached` with the data runs `stream` already started (the
-    /// drain's, DEV-312(3)) not written again; the stream's chains, and the
-    /// runs started here through it, complete before the data FLUSH.
+    /// `write_cached` with the data runs that the drain has not written through
+    /// `stream` before (DEV-312(3)); the stream's chains, and the runs started
+    /// here through it, complete before the data FLUSH.
     #[allow(clippy::too_many_arguments)]
     pub fn write_streamed<W: Wait>(
         &self,
@@ -915,7 +1006,7 @@ impl PreparedCommit {
         // below still precede the superblock writes. Join adjacent short
         // extents up to RUN_BYTES. Large extents use their prepared bytes
         // directly. Each goes through `stream`, a chain at a time with
-        // several chains in flight, unless the drain already started it.
+        // several chains in flight. The drain has written the other runs.
         #[cfg(feature = "breenfs_corrupt_inject")]
         let write_data = |start: u64, bytes: &[u8]| {
             let mut block = start;
@@ -926,11 +1017,7 @@ impl PreparedCommit {
             }
             Ok::<(), PublicationError>(())
         };
-        joined.clear();
-        let join = joined.capacity() >= RUN_BYTES
-            || (self.data.iter().any(|(_, bytes)| bytes.len() < RUN_BYTES)
-                && joined.try_reserve_exact(RUN_BYTES).is_ok());
-        let mut joined_addr = 0;
+        let mut join = Join::new(joined, self.data.iter().any(|(_, bytes)| bytes.len() < RUN_BYTES));
         for (&addr, bytes) in self.data.iter() {
             preemption_point();
             #[cfg(feature = "breenfs_corrupt_inject")]
@@ -944,33 +1031,9 @@ impl PreparedCommit {
                 })?;
                 continue;
             }
-            if stream.was_started(addr, bytes) {
-                continue;
-            }
-            if !join {
-                stream.write(addr, bytes).map_err(at(DataWrite))?;
-                continue;
-            }
-            if !joined.is_empty() {
-                let follows = joined_addr + (joined.len() / BLOCK_SIZE) as u64 == addr;
-                if follows && joined.len() + bytes.len() <= RUN_BYTES {
-                    joined.extend_from_slice(bytes);
-                    continue;
-                }
-                stream.write(joined_addr, joined).map_err(at(DataWrite))?;
-                joined.clear();
-            }
-            if bytes.len() >= RUN_BYTES {
-                stream.write(addr, bytes).map_err(at(DataWrite))?;
-            } else {
-                joined_addr = addr;
-                joined.extend_from_slice(bytes);
-            }
+            join.add(addr, bytes, |addr, bytes| stream.write(addr, bytes)).map_err(at(DataWrite))?;
         }
-        if !joined.is_empty() {
-            stream.write(joined_addr, joined).map_err(at(DataWrite))?;
-            joined.clear();
-        }
+        join.end(|addr, bytes| stream.write(addr, bytes)).map_err(at(DataWrite))?;
         #[cfg(all(target_arch = "aarch64", feature = "profile"))]
         drop(data_step);
         {

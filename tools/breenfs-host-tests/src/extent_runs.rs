@@ -558,7 +558,7 @@ fn a_staged_block_changed_after_checksumming_is_refused_before_any_write() {
     files.write(&Data(&disk), ino, 0, &vec![0x3c; 3 * BLOCK_SIZE], at(2)).unwrap();
     let before = disk.bytes.lock().unwrap().clone();
     {
-        let (_, data) = files.commit_buffers();
+        let (_, data, _) = files.commit_buffers();
         let run = data.values_mut().next().expect("the write staged a data run");
         assert_eq!(run.len(), 3 * BLOCK_SIZE, "the fixture needs one three-block run");
         run[BLOCK_SIZE + 17] ^= 0x01;
