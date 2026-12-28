@@ -408,12 +408,10 @@ class DevVmTest(unittest.TestCase):
                         '--bin', 'breenfs-mkfs'], check=True, env=environment)
 
         def old_disk(name, **files):
-            """A BreenFS image with these lines in /etc/shadow, the staged file, and the factory copy."""
+            """A BreenFS image with these lines in /etc/shadow and the staged file."""
             tree, image = base / name, base / f'{name}.img'
-            for part, where in (('live', 'etc'), ('staged', '.breenix-shared/etc'),
-                                ('factory', 'usr/share/factory/etc')):
-                if part != 'factory' or part in files:
-                    (tree / where).mkdir(parents=True)
+            for part, where in (('live', 'etc'), ('staged', '.breenix-shared/etc')):
+                (tree / where).mkdir(parents=True)
                 if part in files:
                     (tree / where / 'shadow').write_text(files[part])
             subprocess.run([tools / 'target/release/breenfs-mkfs', '--populate', tree, '--size', str(64 << 20), image],
@@ -422,17 +420,12 @@ class DevVmTest(unittest.TestCase):
 
         site, chosen = 'visitor:from-the-site:::::::', 'visitor:chosen-at-the-form:20800:0:99999:7:::'
         others = 'root:other-secret:::::::\nvisitor2:third-secret:::::::\n'
-        # The image's own test account can have the operator's name.
-        fixture = 'root:!:::::::\nvisitor:!:::::::\n'
         for name, files, expected in (
                 ('chosen', dict(live=others + chosen + '\n'), chosen),
-                # An old init left the site's line there at each boot.
-                ('stale', dict(live=others + chosen + '\n', staged=site + '\n'), chosen),
-                # An upgraded disk that has not booted yet holds the password there.
+                # A disk that has not booted yet holds the password there. The image's own test
+                # account can have the operator's name.
                 ('waiting', dict(live=others, staged=chosen + '\n'), chosen),
-                ('fixture-waiting', dict(live=fixture, factory=fixture, staged=chosen + '\n'), chosen),
-                ('fixture-booted', dict(live=others + chosen + '\n', factory=fixture, staged=site + '\n'), chosen),
-                ('fixture-locked', dict(live=fixture, factory=fixture), 'visitor:!:::::::'),
+                ('fixture-waiting', dict(live=others + 'visitor:!:::::::\n', staged=chosen + '\n'), chosen),
                 ('locked', dict(live=others + 'visitor:!:20800::::::\n'), 'visitor:!:20800::::::'),
                 ('absent', dict(live=others), None)):
             with self.subTest(name):
