@@ -7135,7 +7135,7 @@ fn saved_lr_admission_is_the_three_named_classes() {
         classes,
         [
             "resume_pc_is_dispatchable(value)",
-            "resume_pc_is_user_dispatchable(value)",
+            "value & 0x3 == 0 && resume_pc_is_user_dispatchable(value)",
             "value == SAVED_LR_NONE",
         ],
         "the EL1 saved-LR admission is no longer exactly {{kernel text, the no-return sentinel, \

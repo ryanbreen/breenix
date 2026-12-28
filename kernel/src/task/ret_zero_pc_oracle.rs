@@ -531,7 +531,8 @@ pub(crate) fn inject_el0_resume_pc_if_armed(thread: &mut Thread) -> Option<u64> 
             not(feature = "resume_pc_el0_kernel_oracle"),
             feature = "resume_pc_el0_tid_oracle"
         ))]
-        let injected = thread_id;
+        // Aligned: a misaligned PC is a program's own fault, and is admitted.
+        let injected = thread_id & !0x3;
         #[cfg(feature = "resume_pc_el0_kernel_oracle")]
         let leg = "UK";
         #[cfg(all(
@@ -625,7 +626,8 @@ fn inject_el0_frame_resume_pc_if_armed(frame: &mut Aarch64ExceptionFrame) {
             not(feature = "resume_pc_el0_kernel_oracle"),
             feature = "resume_pc_el0_tid_oracle"
         ))]
-        let injected = thread_id;
+        // Aligned: a misaligned PC is a program's own fault, and is admitted.
+        let injected = thread_id & !0x3;
         #[cfg(feature = "resume_pc_el0_kernel_oracle")]
         let leg = "FK";
         #[cfg(all(

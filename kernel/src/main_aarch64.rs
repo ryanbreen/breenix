@@ -1085,6 +1085,9 @@ pub extern "C" fn kernel_main(hw_config_ptr: u64) -> ! {
     kernel::net::tcp::init_timer_thread();
     kernel::net::init_neighbor_discovery();
     kernel::net::init_rx_poll();
+    // Processes that a fault or a fatal signal ends exit in their own kernel
+    // thread (#820).
+    kernel::task::process_task::start_fault_exit_daemon();
     // Deferred reclamation drains on a timer too, not only when a CPU idles
     // or a process starts or ends (ruling S26).
     kernel::task::process_task::start_reclaim_daemon();
