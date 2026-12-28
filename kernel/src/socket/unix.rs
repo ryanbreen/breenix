@@ -723,11 +723,11 @@ impl ProtoOps for UnixSock {
                     message.rights.len() * core::mem::size_of::<crate::ipc::fd::FileDescriptor>();
                 // A stream takes what fits, and a record goes whole. The push below
                 // finds this room too, so rights in flight never wait again.
-                let needed = if self.kind == STREAM { rights_charge + 1 } else { message.charge() };
-                if needed > limit {
+                let whole = if self.kind == STREAM { 0 } else { message.charge() };
+                if whole > limit {
                     return Some(Err(EMSGSIZE));
                 }
-                if room < needed {
+                if room <= rights_charge || room < whole {
                     if let Some(sender) = sender.filter(|_| !msg.nonblock) {
                         if let Err(e) = message.wait_for_room(sender, receiver) {
                             return Some(Err(e));
