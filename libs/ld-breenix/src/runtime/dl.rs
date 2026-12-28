@@ -6,9 +6,8 @@ use super::{
 };
 use crate::dl_abi::{DlInfo, DlRuntime, ObjectInfo};
 use crate::elf::{Bytes, PT_LOAD};
-use crate::finish::Finish;
 use crate::object::{Bindings, ResolutionCache, Resolver};
-use crate::start::{Exit, Starts, Step};
+use crate::order::{Order, Set};
 use crate::symbol_hash::SymbolName;
 use crate::{Error, InitState};
 use core::cell::{OnceCell, UnsafeCell};
@@ -27,6 +26,7 @@ pub(super) struct Entry {
     dependencies: [u8; OBJECTS],
     dependency_count: usize,
     references: usize,
+    global: bool,
 }
 
 struct Registry {
@@ -36,8 +36,7 @@ struct Registry {
     interpreter_info: ObjectInfo,
     page: u64,
     modules: usize,
-    starts: Starts<OBJECTS>,
-    finish: Finish<OBJECTS>,
+    order: Order<OBJECTS>,
     symbol_cache: ResolutionCache<'static, u64>,
     /// Storage for relocation's per-index binding table, kept here, not
     /// on the load frame. Each relocation clears it first.
@@ -51,51 +50,25 @@ impl Registry {
 
     /// Add the objects of one load, whose entries are in place.
     fn add(&mut self, load: &Load) {
-        let load = &load.slots[..load.count];
         let entries = &self.entries;
-        self.starts.add(load, thread(), |slot| {
+        self.order.add(&load.slots[..load.count], |slot| {
             let entry = &entries[slot];
             entry.dependencies[..entry.dependency_count]
                 .iter()
                 .fold(0, |needs, &dep| needs | 1 << dep)
         });
-        self.finish.add(load);
     }
 
-    /// What the caller does next to make `root` ready. An object without
-    /// constructors is ready at once.
-    fn step(&mut self, root: usize) -> (Step, Range<u64>) {
-        let me = thread();
-        loop {
-            let step = self.starts.step(root, me);
-            let Step::Start(slot) = step else {
-                return (step, 0..0);
-            };
-            self.finish.start(slot);
-            if let Some(init) = self.entries[slot].object.init {
-                return (step, init.range());
-            }
-            self.starts.ready(slot);
-        }
+    /// The constructors to run next for the objects of `group`.
+    fn start(&mut self, group: Set) -> Option<Range<u64>> {
+        let slot = self.order.start(group)?;
+        Some(self.entries[slot].object.init.map_or(0..0, |init| init.range()))
     }
 
-    /// What exit does next.
-    fn finish(&mut self) -> End {
-        let me = thread();
-        match self.starts.exit(me) {
-            Exit::End => {}
-            Exit::Wait => return End::Wait,
-            Exit::Leave => return End::Done,
-        }
-        let starts = &self.starts;
-        let next = self.finish.next(
-            |slot| starts.may_end(slot, me),
-            |from, to| starts.uses(from, to),
-        );
-        next.map_or(End::Done, |slot| {
-            let (array, function) = self.entries[slot].object.finalizers();
-            End::Run(array, function)
-        })
+    /// The destructors to run next: a FINI_ARRAY, and then a DT_FINI.
+    fn end(&mut self) -> Option<(Option<Range<u64>>, Option<u64>)> {
+        let slot = self.order.end()?;
+        Some(self.entries[slot].object.finalizers())
     }
 
     fn position(&self, object: Object<'_>) -> Option<usize> {
@@ -127,21 +100,13 @@ impl Registry {
         let entry = &mut self.entries[index];
         entry.references = entry.references.checked_add(1)?;
         if global {
-            self.starts.offer(index, thread());
+            // Promotion can insert an earlier definition in the global scope.
+            self.symbol_cache = ResolutionCache::new();
+            for slot in self.group(index) {
+                self.entries[slot].global = true;
+            }
         }
         Some(index + 1)
-    }
-
-    /// End the open that gave `handle`, whose objects are ready or never will be.
-    fn settle(&mut self, handle: usize, global: bool, succeeded: bool) {
-        if global {
-            self.starts.settle(handle - 1, thread(), succeeded);
-            // This can insert an earlier definition in the global scope.
-            self.symbol_cache = ResolutionCache::new();
-        }
-        if !succeeded {
-            self.close(handle);
-        }
     }
 
     fn symbol(&mut self, handle: usize, name: &[u8]) -> Option<u64> {
@@ -152,21 +117,21 @@ impl Registry {
         } else {
             self.object_handle(handle)? + 1
         };
-        // The program is slot 0, and the first of the global scope.
-        let hash = self.entries[scope.saturating_sub(1)].object.name_hash(&query);
-        // While an object starts, the global scope differs between threads.
-        let cached = !global || self.starts.all_ready();
-        if cached {
-            if let Some(address) = self.symbol_cache.get(scope, name, hash) {
-                return Some(address);
-            }
+        let first = if global {
+            self.entries().iter().find(|entry| entry.global)?
+        } else {
+            &self.entries[scope - 1]
+        };
+        let hash = first.object.name_hash(&query);
+        if let Some(address) = self.symbol_cache.get(scope, name, hash) {
+            return Some(address);
         }
-        let me = thread();
         let (canonical_name, address) = if global {
             Object::lookup_named_scope(
-                (0..self.count)
-                    .filter(|&slot| self.starts.is_global(slot, me))
-                    .map(|slot| self.entries[slot].object),
+                self.entries()
+                    .iter()
+                    .filter(|entry| entry.global)
+                    .map(|entry| entry.object),
                 &query,
             )
         } else {
@@ -178,9 +143,7 @@ impl Registry {
         .ok()??;
         // Caller-owned dlsym strings need not outlive this call. The symbol
         // table name is resident alongside its definition.
-        if cached {
-            self.symbol_cache.insert(scope, canonical_name, hash, address);
-        }
+        self.symbol_cache.insert(scope, canonical_name, hash, address);
         Some(address)
     }
 
@@ -250,7 +213,7 @@ impl Registry {
     }
 
     /// The handle of an object that is mapped and relocated, for `start` to
-    /// make ready.
+    /// run its constructors.
     fn open(&mut self, name: &[u8], global: bool) -> Option<usize> {
         if let Some(index) = self
             .entries()
@@ -290,16 +253,15 @@ impl Registry {
             });
         }
         let slots = &slots[..scope.objects().len()];
-        if next > OBJECTS || slots.iter().any(|&slot| slot < self.count && self.starts.is_lost(slot)) {
+        if next > OBJECTS {
             return None;
         }
 
         let mut symbols = [main; OBJECTS];
         let mut symbol_slots = [0; OBJECTS];
         let mut symbol_count = 0;
-        let me = thread();
         for (i, entry) in self.entries().iter().enumerate() {
-            if self.starts.is_global(i, me) || slots.contains(&i) {
+            if entry.global || slots.contains(&i) {
                 symbols[symbol_count] = entry.object;
                 symbol_slots[symbol_count] = i as u8;
                 symbol_count += 1;
@@ -339,7 +301,7 @@ impl Registry {
                 })
                 .ok()?;
             let bound = symbol_slots.iter().enumerate().filter(|&(at, _)| resolver.bound >> at & 1 != 0);
-            self.starts.bind(slot, bound.fold(0, |to, (_, &slot)| to | 1 << slot));
+            self.order.bind(slot, bound.fold(0, |to, (_, &slot)| to | 1 << slot));
             if let Some(range) = object.relro() {
                 protect_relro(range.start, range.end, self.page).ok()?;
             }
@@ -362,6 +324,7 @@ impl Registry {
                 info,
                 dependencies,
                 dependency_count,
+                global: false,
                 references: 0,
             };
         }
@@ -438,31 +401,41 @@ impl Drop for Guard {
 }
 
 struct State {
+    /// Held for the whole of dlopen, dlclose, and dlsym, constructors included,
+    /// and by exit from the first destructor on. The program starts without it.
+    load: Lock,
     /// Held for each use of the registry, and never while a constructor or a
-    /// destructor runs: one can wait for a thread that opens an object, that
-    /// looks up a symbol, or that unwinds.
-    lock: Lock,
-    /// Whether `prepare_fork` took `lock`, for the two handlers after it.
+    /// destructor runs: one can wait for a thread that unwinds. A thread that
+    /// needs both takes `load` first.
+    list: Lock,
+    /// Whether `prepare_fork` took `list`, for the two handlers after it.
     forking: AtomicBool,
     registry: UnsafeCell<Option<Registry>>,
 }
 
 // SAFETY: startup initializes the registry on the initial thread. Thereafter
-// only the thread owning `lock` accesses the cell.
+// only the thread owning `list` accesses the cell.
 unsafe impl Sync for State {}
 
 static STATE: State = State {
-    lock: Lock(AtomicU64::new(0)),
+    load: Lock(AtomicU64::new(0)),
+    list: Lock(AtomicU64::new(0)),
     forking: AtomicBool::new(false),
     registry: UnsafeCell::new(None),
 };
 
 fn with_registry<R>(apply: impl FnOnce(&mut Registry) -> R) -> R {
-    let _held = STATE.lock.acquire();
+    let _held = STATE.list.acquire();
     // SAFETY: access is serialized by the lock. These closures do not invoke
     // guest constructors or reenter the registry.
     let state = unsafe { &mut *STATE.registry.get() };
     apply(state.as_mut().expect("loader API published after startup"))
+}
+
+/// The same, once no other thread is in dlopen.
+fn while_none_loads<R>(apply: impl FnOnce(&mut Registry) -> R) -> R {
+    let _held = STATE.load.acquire();
+    with_registry(apply)
 }
 
 /// The registry slots of one load's objects, in the order in which they start.
@@ -486,41 +459,24 @@ impl Load {
 }
 
 /// Run the constructors of the object in slot `root`, and of all that it needs,
-/// but for those that have run. False if one of them never becomes ready.
-pub(super) fn start(root: usize) -> bool {
-    loop {
-        match with_registry(|registry| registry.step(root)) {
-            (Step::Start(slot), array) => {
-                run_initializers(array);
-                with_registry(|registry| registry.starts.ready(slot));
-            }
-            (Step::Wait, _) => {
-                let _ = process::yield_now();
-            }
-            (step, _) => return step == Step::Ready,
-        }
+/// but for those that have begun.
+pub(super) fn start(root: usize) {
+    let group = with_registry(|registry| registry.group(root).fold(0, |set, slot| set | 1 << slot));
+    while let Some(array) = with_registry(|registry| registry.start(group)) {
+        run_initializers(array);
     }
 }
 
-enum End {
-    /// Run the destructors of an object: its FINI_ARRAY, and then its DT_FINI.
-    Run(Option<Range<u64>>, Option<u64>),
-    /// Ask again.
-    Wait,
-    Done,
-}
-
-/// exit(3): end the objects that have started.
+/// exit(3): end the objects that have started. No other thread is in dlopen
+/// meanwhile, and none gets there any more. As in Debian 13's C library, no
+/// object ends when the linked libraries are still starting.
 extern "C" fn finish() {
-    loop {
-        let (array, function) = match with_registry(Registry::finish) {
-            End::Run(array, function) => (array.unwrap_or_default(), function),
-            End::Wait => {
-                let _ = process::yield_now();
-                continue;
-            }
-            End::Done => return,
-        };
+    if !with_registry(|registry| registry.order.has_started(0)) {
+        return;
+    }
+    core::mem::forget(STATE.load.acquire());
+    while let Some((array, function)) = with_registry(Registry::end) {
+        let array = array.unwrap_or_default();
         for slot in (array.start as usize..array.end as usize).step_by(8).rev() {
             // SAFETY: this slot lies in a FINI_ARRAY that the loader validated and relocated.
             let address = unsafe { (slot as *const usize).read_unaligned() };
@@ -535,27 +491,26 @@ extern "C" fn finish() {
 }
 
 extern "C" fn prepare_fork() {
-    let guard = STATE.lock.acquire();
+    let guard = STATE.list.acquire();
     STATE.forking.store(guard.outer, Ordering::Relaxed);
     core::mem::forget(guard);
 }
 
 extern "C" fn parent_after_fork() {
     if STATE.forking.load(Ordering::Relaxed) {
-        STATE.lock.0.store(0, Ordering::Release);
+        STATE.list.0.store(0, Ordering::Release);
     }
 }
 
-/// Only the thread that called fork is in the child, with another ID. It holds
-/// the lock, and still does afterwards if it did before.
+/// Only the thread that called fork is in the child, with another ID. It keeps
+/// the locks that it had before, and those of the other threads are free.
 extern "C" fn child_after_fork() {
-    let parent = STATE.lock.0.load(Ordering::Relaxed);
+    let parent = STATE.list.0.load(Ordering::Relaxed);
     let child = thread();
-    STATE.lock.0.store(child, Ordering::Relaxed);
-    with_registry(|registry| registry.starts.fork(parent, child));
-    if STATE.forking.load(Ordering::Relaxed) {
-        STATE.lock.0.store(0, Ordering::Release);
-    }
+    let loads = STATE.load.0.load(Ordering::Relaxed) == parent;
+    STATE.load.0.store(if loads { child } else { 0 }, Ordering::Relaxed);
+    let lists = !STATE.forking.load(Ordering::Relaxed);
+    STATE.list.0.store(if lists { child } else { 0 }, Ordering::Release);
 }
 
 /// Have exit and fork call the loader. This comes before any constructor, so
@@ -584,7 +539,7 @@ pub(super) fn register_with_libc(lookup: impl Fn(&'static [u8]) -> Option<u64>) 
 
 unsafe extern "C" fn open(name: *const c_char, global: bool) -> usize {
     if name.is_null() {
-        return with_registry(Registry::global_handle).unwrap_or(0);
+        return while_none_loads(Registry::global_handle).unwrap_or(0);
     }
     // SAFETY: the dlopen caller supplies a NUL-terminated filename.
     let name = unsafe { CStr::from_ptr(name) }.to_bytes();
@@ -598,24 +553,22 @@ unsafe extern "C" fn open(name: *const c_char, global: bool) -> usize {
 /// objects. Keeping it out of `open` leaves dlopen(NULL) a small frame.
 #[inline(never)]
 fn load(name: &[u8], global: bool) -> usize {
+    let _held = STATE.load.acquire();
     let Some(handle) = with_registry(|registry| registry.open(name, global)) else {
         return 0;
     };
-    let ready = start(handle - 1);
-    if global || !ready {
-        with_registry(|registry| registry.settle(handle, global, ready));
-    }
-    if ready { handle } else { 0 }
+    start(handle - 1);
+    handle
 }
 
 extern "C" fn close(handle: usize) -> c_int {
-    with_registry(|registry| registry.close(handle).map_or(-1, |()| 0))
+    while_none_loads(|registry| registry.close(handle).map_or(-1, |()| 0))
 }
 
 unsafe extern "C" fn symbol(handle: usize, name: *const c_char, out: *mut u64) -> c_int {
     // SAFETY: libc forwards a NUL-terminated symbol name.
     let name = unsafe { CStr::from_ptr(name) }.to_bytes();
-    let Some(address) = with_registry(|registry| registry.symbol(handle, name)) else {
+    let Some(address) = while_none_loads(|registry| registry.symbol(handle, name)) else {
         return -1;
     };
     // SAFETY: libc supplies a writable output word.
@@ -690,6 +643,7 @@ pub(super) unsafe fn publish_initial(
             dependencies,
             dependency_count,
             references: 0,
+            global: true,
         }
     };
     let root = entry(0, scope.objects()[0]);
@@ -705,8 +659,7 @@ pub(super) unsafe fn publish_initial(
         interpreter_info,
         modules,
         page,
-        starts: Starts::new(),
-        finish: Finish::new(),
+        order: Order::new(),
         symbol_cache: ResolutionCache::new(),
         bindings: Bindings::new(),
     };

@@ -1,7 +1,6 @@
-/* Destructors at exit, and the loader while a constructor runs. The expected
- * order is that of Debian 13's C library, where this program and loader-dso.c
- * were built and run unchanged. There dlsym and dlopen wait for the constructor.
- * Exit does so in both. */
+/* Destructors at exit, and the loader while a constructor runs. This program and
+ * loader-dso.c pass unchanged with Debian 13's C library, whose dladdr waits for
+ * the constructor too. */
 
 #include <dlfcn.h>
 #include <errno.h>
@@ -20,7 +19,8 @@
 struct dl_phdr_info;
 extern int dl_iterate_phdr(int (*callback)(struct dl_phdr_info *, size_t, void *), void *data);
 
-static atomic_int inside, returned, release, timed_out, leave, late;
+static atomic_int inside, returned, found, release, timed_out, leave, late;
+static void *program;
 
 static void wait_a_millisecond(void) {
     nanosleep(&(struct timespec){0, 1000000}, NULL);
@@ -35,6 +35,8 @@ void kd_note(const char *text) {
 void kd_started(char name) {
     const char text[] = {name, 0};
     kd_note(text);
+    if (name == 'd' && getenv("KD_EARLY") != NULL)
+        exit(0);
     if (name != 'o')
         return;
     if (atomic_load(&leave))
@@ -94,7 +96,7 @@ static int run_late(void) {
     return 0;
 }
 
-static int check_order(char *program, char *mode, const char *expected) {
+static int check_order(char *path, char *mode, const char *expected) {
     int ends[2];
     if (pipe(ends) != 0)
         return 20;
@@ -102,11 +104,11 @@ static int check_order(char *program, char *mode, const char *expected) {
     if (child < 0)
         return 21;
     if (child == 0) {
-        char *const arguments[] = {program, mode, NULL};
-        char *const environment[] = {NULL};
+        char *const arguments[] = {path, mode, NULL};
+        char *const environment[] = {strcmp(mode, "early") == 0 ? "KD_EARLY=1" : NULL, NULL};
         if (dup2(ends[1], 1) != 1 || close(ends[0]) != 0 || close(ends[1]) != 0)
             _exit(82);
-        execve(program, arguments, environment);
+        execve(path, arguments, environment);
         _exit(83);
     }
     close(ends[1]);
@@ -142,31 +144,39 @@ static int count_object(struct dl_phdr_info *info, size_t size, void *count) {
     return 0;
 }
 
-/* A constructor that waits for another thread must not stop that thread's
- * lookups and opens. Its object stays hidden until it returns. A child of fork
- * must not find the loader held by a thread that it does not have, nor get the
- * object that this thread was starting. */
+/* Whether the object is whole when another thread's lookup finds it. */
+static void *look_up(void *whole) {
+    int (*ready)(void) = (int (*)(void))dlsym(program, "kd_opened_ready");
+    *(int *)whole = ready != NULL && ready();
+    atomic_store(&found, 1);
+    return NULL;
+}
+
+/* While another thread is in a constructor, this one can unwind, and a lookup
+ * waits. A child of fork finds the loader free, and gets the object as it is. */
 static int check_lock(void) {
-    void *program = dlopen(NULL, RTLD_NOW);
-    pthread_t thread;
+    pthread_t opener, finder;
     void *handle = NULL;
-    if (pthread_create(&thread, NULL, open_object, &handle) != 0)
+    int whole = 0;
+    program = dlopen(NULL, RTLD_NOW);
+    if (program == NULL || pthread_create(&opener, NULL, open_object, &handle) != 0)
         return 30;
     while (!atomic_load(&inside) && !atomic_load(&returned))
         wait_a_millisecond();
-    if (!atomic_load(&inside))
-        return 38;
     /* An unwind starts with this. */
     int objects = 0;
     dl_iterate_phdr(count_object, &objects);
-    if (objects < 4 || program == NULL || dlsym(program, "kd_note") == NULL)
+    if (objects < 4)
         return 31;
-    if (dlopen("libkd-linked.so", RTLD_NOW) == NULL)
-        return 39;
-    if (dlsym(program, "kd_opened_ready") != NULL)
-        return 40;
-    if (atomic_load(&timed_out))
+#ifdef __breenix__
+    Dl_info info;
+    if (dladdr((void *)&inside, &info) == 0)
         return 32;
+#endif
+    if (atomic_load(&returned))
+        return 38;
+    if (pthread_create(&finder, NULL, look_up, &whole) != 0)
+        return 39;
     pid_t child = fork();
     if (child < 0)
         return 33;
@@ -174,11 +184,9 @@ static int check_lock(void) {
         alarm(4);
         if (dlsym(program, "kd_note") == NULL)
             _exit(84);
-        if (dlopen(OPENED, RTLD_NOW | RTLD_GLOBAL) != NULL)
-            _exit(86);
-        if (dlsym(program, "kd_opened_ready") != NULL)
-            _exit(88);
-        _exit(dlopen("libkd-linked.so", RTLD_NOW) == NULL ? 85 : 0);
+        if (dlopen("libkd-linked.so", RTLD_NOW) == NULL)
+            _exit(85);
+        _exit(dlopen(OPENED, RTLD_NOW) == NULL ? 86 : 0);
     }
     int status;
     while (waitpid(child, &status, 0) < 0)
@@ -188,11 +196,14 @@ static int check_lock(void) {
         return 35;
     if (WEXITSTATUS(status) != 0)
         return WEXITSTATUS(status);
+    for (int wait = 0; wait < 50; ++wait)
+        wait_a_millisecond();
+    if (atomic_load(&found))
+        return 40;
     atomic_store(&release, 1);
-    if (pthread_join(thread, NULL) != 0 || handle == NULL)
+    if (pthread_join(opener, NULL) != 0 || pthread_join(finder, NULL) != 0 || handle == NULL)
         return 36;
-    int (*ready)(void) = (int (*)(void))dlsym(program, "kd_opened_ready");
-    if (ready == NULL || !ready())
+    if (!whole)
         return 41;
     return atomic_load(&timed_out) ? 37 : 0;
 }
@@ -208,8 +219,15 @@ int main(int argc, char **argv) {
         return check_lock();
     if (strcmp(argv[1], "exit") != 0)
         return 3;
-    int result = check_order(argv[0], "run", "dpmoaPd2d1o2o1");
-    if (result == 0)
-        result = check_order(argv[0], "leave", "dpmoaPd2d1o2o1");
-    return result ? result : check_order(argv[0], "late", "dpmoa+Pd2d1o2o1");
+    static const char *const cases[][2] = {
+        {"run", "dpmoaPd2d1o2o1"},
+        {"leave", "dpmoaPd2d1o2o1"},
+        {"late", "dpmoa+Pd2d1o2o1"},
+        /* Nothing ends when a linked object exits before the program has started. */
+        {"early", "d"},
+    };
+    int result = 0;
+    for (size_t at = 0; result == 0 && at < sizeof cases / sizeof *cases; ++at)
+        result = check_order(argv[0], (char *)cases[at][0], cases[at][1]);
+    return result;
 }

@@ -44,7 +44,7 @@ static SUITE: Suite = suite(
             ),
             case(
                 "lookup-in-constructor",
-                "Threads and children use the loader while a constructor waits",
+                "While a constructor runs, a thread can unwind, a lookup waits, and a child can load",
                 lookup_in_constructor,
             ),
         ],

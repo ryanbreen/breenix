@@ -58,7 +58,7 @@ fn a_symbol_another_object_defines_reads_its_name_twice() {
 }
 
 /// Relocation notes each object whose definitions it took, by its place in the
-/// scope. dlopen makes the object wait for those, whether it names them or not.
+/// scope. The object ends before those at exit, whether it names them or not.
 #[test]
 fn relocation_notes_the_objects_that_symbols_are_bound_to() {
     for arch in ["aarch64", "x86_64"] {

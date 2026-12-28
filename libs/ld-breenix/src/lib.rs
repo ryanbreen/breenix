@@ -7,14 +7,12 @@
 extern crate std;
 
 mod elf;
-#[cfg(any(feature = "interpreter", test))]
-mod finish;
 mod object;
+#[cfg(any(feature = "interpreter", test))]
+mod order;
 #[cfg(feature = "interpreter")]
 pub mod runtime;
 mod scope;
-#[cfg(any(feature = "interpreter", test))]
-mod start;
 mod symbol_hash;
 mod work;
 #[path = "../../libbreenix-libc/src/tls_module.rs"]
