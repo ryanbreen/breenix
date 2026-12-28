@@ -10,7 +10,7 @@ use crate::ipc::{
 use crate::fs::devfs::DeviceType;
 use crate::socket::object::{DeferRelease, Side, Socket};
 use crate::task::waitqueue::WaitQueue;
-use crate::tty::pty::PtyPair;
+use crate::tty::{pty::PtyPair, vt_ioctl};
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
 
@@ -45,14 +45,15 @@ enum Source {
 }
 
 /// The wait queue of a source, by what keeps it.
-enum Waiters {
+pub(crate) enum Waiters {
     /// A pipe's writers, an IPC object's pollers, an epoll instance's waiters.
     Shared(Arc<WaitQueue>),
     /// A console terminal's readers.
     Static(&'static WaitQueue),
     /// What a device's changes woke when it was watched. /dev/tty0's is another
-    /// terminal's once the foreground has changed.
-    Device(DeviceType, &'static WaitQueue),
+    /// terminal's once the foreground has changed. With the number of TIOCCONS's
+    /// changes until then (`vt_ioctl::routes`).
+    Device(DeviceType, &'static WaitQueue, u64),
     /// One of a pseudo-terminal's.
     Terminal(Arc<PtyPair>, fn(&PtyPair) -> &WaitQueue),
     /// A watched epoll instance's, which EPOLL_CTL_ADD and MOD wake, and its
@@ -65,7 +66,7 @@ impl Waiters {
     fn queue(&self) -> &WaitQueue {
         match self {
             Waiters::Shared(queue) | Waiters::Nested(queue, ..) => queue,
-            Waiters::Static(queue) | Waiters::Device(_, queue) => queue,
+            Waiters::Static(queue) | Waiters::Device(_, queue, _) => queue,
             Waiters::Terminal(pair, side) => side(pair),
         }
     }
@@ -162,19 +163,26 @@ impl WaitSet {
                 }
                 self.add_queue(Waiters::Terminal(pair.clone(), |pair| &pair.slave_readers))
             }
-            FdKind::StdIo(0) => self.add_queue(Waiters::Static(&crate::ipc::stdin::INPUT_READERS)),
-            FdKind::Device(device) => match poll::device_wakes(*device) {
-                Wakes::By(queue) => self.add_queue(Waiters::Device(*device, queue)),
-                Wakes::Never => Ok(()),
-                Wakes::Unannounced => {
-                    self.notified = false;
-                    Ok(())
+            // Input for tty1, and its output that goes on (`TtyDevice::wake_writers`).
+            FdKind::StdIo(_) => self.add_queue(Waiters::Static(&crate::ipc::stdin::INPUT_READERS)),
+            FdKind::Device(device) => {
+                let routes = vt_ioctl::routes();
+                if let Some(target) = vt_ioctl::redirected_writers(*device).filter(|_| writes) {
+                    self.add_queue(target)?;
                 }
-            },
+                match poll::device_wakes(*device) {
+                    Wakes::By(queue) => self.add_queue(Waiters::Device(*device, queue, routes)),
+                    Wakes::Never => Ok(()),
+                    Wakes::Unannounced => {
+                        self.notified = false;
+                        Ok(())
+                    }
+                }
+            }
             FdKind::Epoll(instance) => self.watch_nested(instance),
             // The same answer at each look. Reading a procfs file only takes its
             // readiness away, and it has no seek to bring it back.
-            FdKind::StdIo(_) | FdKind::RegularFile(_) | FdKind::Directory(_) | FdKind::DevfsDirectory { .. }
+            FdKind::RegularFile(_) | FdKind::Directory(_) | FdKind::DevfsDirectory { .. }
             | FdKind::DevptsDirectory { .. } | FdKind::ProcfsFile(_) | FdKind::ProcfsDirectory { .. } => Ok(()),
         }
     }
@@ -202,15 +210,16 @@ impl WaitSet {
     }
 
     /// Whether a source changed before this thread was on its waiters, so that it
-    /// waits on too little: an epoll instance got another interest, or /dev/tty0
-    /// became another terminal.
+    /// waits on too little: an epoll instance got another interest, /dev/tty0
+    /// became another terminal, or TIOCCONS changed where output goes.
     fn outdated(&self) -> bool {
         self.sources.iter().any(|source| match source {
             Source::Queue(Waiters::Nested(_, instance, seen)) => {
                 instance.upgrade().is_some_and(|instance| instance.generation() != *seen)
             }
-            Source::Queue(Waiters::Device(device, queue)) => {
-                !matches!(poll::device_wakes(*device), Wakes::By(now) if core::ptr::eq(now, *queue))
+            Source::Queue(Waiters::Device(device, queue, routes)) => {
+                *routes != vt_ioctl::routes()
+                    || !matches!(poll::device_wakes(*device), Wakes::By(now) if core::ptr::eq(now, *queue))
             }
             _ => false,
         })

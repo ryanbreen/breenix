@@ -61,7 +61,7 @@ pub(crate) static SUITE: Suite = suite("console", "Screen console & virtual term
         case("dev-tty-enxio", "/dev/tty fails with ENXIO without a controlling terminal", vt_devices_dev_tty_enxio),
         case("termios-per-vt", "Each terminal keeps its own termios", vt_devices_termios_per_vt),
         case("ctty-per-vt", "Each terminal is the controlling terminal of its own session", vt_devices_ctty_per_vt),
-        case("stopped-output", "poll does not report stopped output as writable, a signal ends a write that it holds back, and vhangup and VT_DISALLOCATE resume it", vt_devices_stopped_output),
+        case("stopped-output", "poll does not report stopped output as writable, a write that it holds back lets other terminals write and ends at a signal, and vhangup and VT_DISALLOCATE resume it", vt_devices_stopped_output),
         case("winsize-per-vt", "TIOCGWINSZ reports the size rule's grid on each terminal", vt_devices_winsize_per_vt),
         case("vcs-text", "/dev/vcsN reads the screen text, with ? for characters past Latin-1", vt_devices_vcs_text),
         case("vcsa-attributes", "/dev/vcsaN reads the header and the displayed colour pair of each cell", vt_devices_vcsa_attributes),
