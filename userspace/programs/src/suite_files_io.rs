@@ -5179,8 +5179,11 @@ fn select_bounds() -> CaseResult {
         22,
         "select negative nfds",
     )?;
+    // A login has another limit than a program that init starts.
+    let mut limit = [0u64; 2];
+    sc(nr::PRLIMIT64, 0, 7, 0, limit.as_mut_ptr() as u64, "prlimit(RLIMIT_NOFILE)")?;
     expect_errno(
-        select_call(WaitApi::Select, 257, &mut sets, 0, None),
+        select_call(WaitApi::Select, limit[0] as i32 + 1, &mut sets, 0, None),
         22,
         "select nfds beyond descriptor limit",
     )?;
