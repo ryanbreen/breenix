@@ -12,7 +12,7 @@ use crate::socket::addr::SockAddr;
 use crate::socket::object::{OptBuf, Socket, SocketProto};
 use crate::socket::opts::{
     self, IPPROTO_TCP, SOL_SOCKET, SO_ACCEPTCONN, SO_BINDTODEVICE, SO_DOMAIN, SO_ERROR,
-    SO_KEEPALIVE, SO_PEERCRED, SO_PROTOCOL, SO_REUSEPORT, SO_SNDBUF, SO_TYPE, TCP_KEEPCNT, TCP_KEEPIDLE,
+    SO_KEEPALIVE, SO_OOBINLINE, SO_PEERCRED, SO_PROTOCOL, SO_REUSEPORT, SO_SNDBUF, SO_TYPE, TCP_KEEPCNT, TCP_KEEPIDLE,
     TCP_KEEPINTVL,
 };
 use crate::socket::tcp::TcpSock;
@@ -500,10 +500,11 @@ fn a_connect_made_again_gets_the_outcome_of_the_first() {
     }
 }
 
-/// A larger SO_SNDBUF is room for another thread that waits to send; other
-/// options, and a value that is refused, tell it nothing.
+/// A larger SO_SNDBUF is room for another thread that waits to send, and
+/// SO_OOBINLINE is an urgent byte for one that waits to read; other options, and
+/// a value that is refused, tell them nothing.
 #[test]
-fn a_new_send_buffer_size_wakes_a_wait_for_room() {
+fn an_option_that_makes_a_socket_ready_wakes_its_waits() {
     let sk = socket();
     let before = sk.common.edges();
     assert_eq!(opts::setsockopt(&sk, SOL_SOCKET, SO_SNDBUF, &[1]), Err(EINVAL));
@@ -511,6 +512,8 @@ fn a_new_send_buffer_size_wakes_a_wait_for_room() {
     assert_eq!(sk.common.edges(), before);
     assert_eq!(set(&sk, SOL_SOCKET, SO_SNDBUF, 262_144), Ok(()));
     assert_eq!(sk.common.edges(), (before.0, before.1 + 1));
+    assert_eq!(set(&sk, SOL_SOCKET, SO_OOBINLINE, 1), Ok(()));
+    assert_eq!(sk.common.edges(), (before.0 + 1, before.1 + 1));
 }
 
 /// A last reference that goes under PROCESS_MANAGER leaves the release to the
