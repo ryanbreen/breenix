@@ -18,6 +18,9 @@
 #                              (default: <repo>/build/cxx-runtime)
 #   BREENIX_LLVM_PORT_BUILDS    Parent of the per-arch K4 LLVM builds
 #                              (default: <repo>/build/llvm-port)
+#   BREENIX_USERSPACE_RUSTFLAGS  More compiler flags for the programs. The programs have no names of
+#                              symbols; -Cstrip=none keeps them, and leaves the code as it is.
+#                              The commands that BREENIX_E6_DEVBOX builds do not take it
 #   BREENIX_E6_DEVBOX          With x86_64, take the ordinary commands from this staged
 #                              development toolchain's build (scripts/devbox/README.md)
 #   BREENIX_DEV_BASE           The directory of such a build, to use instead of building them
@@ -632,8 +635,9 @@ BUNWIND_RELEASE_DIR="$SCRIPT_DIR/target/hosted/bunwind/$TARGET_DIR-hosted/releas
 # don't match reliably when --target is a relative path (the path prefix
 # prevents matching against the normalized target name).
 LINK_RUSTFLAGS="$REMAP_FLAGS -L native=$LIBC_RELEASE_DIR"
-STD_RUSTFLAGS="$LINK_RUSTFLAGS -C link-arg=-T$SCRIPT_DIR/linker.ld -C link-arg=--allow-multiple-definition -C default-linker-libraries=no"
-HOSTED_RUSTFLAGS="$REMAP_FLAGS -L native=$HOSTED_LIBC_RELEASE_DIR -L native=$BUNWIND_RELEASE_DIR -C link-arg=--allow-multiple-definition -C default-linker-libraries=no"
+STD_RUSTFLAGS="$LINK_RUSTFLAGS -C link-arg=-T$SCRIPT_DIR/linker.ld -C link-arg=--allow-multiple-definition -C default-linker-libraries=no ${BREENIX_USERSPACE_RUSTFLAGS:-}"
+# The hosted suites and probes keep their names, which their host checks read (tests/rust_host_probe_test.py).
+HOSTED_RUSTFLAGS="$REMAP_FLAGS -L native=$HOSTED_LIBC_RELEASE_DIR -L native=$BUNWIND_RELEASE_DIR -C link-arg=--allow-multiple-definition -C default-linker-libraries=no -C strip=debuginfo"
 
 echo "========================================"
 echo "  STD USERSPACE BUILD (Rust std library)"

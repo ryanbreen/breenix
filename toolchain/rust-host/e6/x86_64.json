@@ -1,6 +1,6 @@
 {
   "arch": "x86_64",
-  "bld": "d40b6100eb7441600136a4fa0dd018bef3e7c295a8bb6cc0e2b0c03e1e2b785c",
+  "bld": "ccdd0ca1024634edbc2a7f720a9ea9390b3834b6edf9d3b04461ddcd2b91fd0a",
   "compiler": {
     "sha256": "b3e90b74fd944e6812a0e4a23ad89f98cdc4887c17faf82e8f6e767300be10d6",
     "version": "rustc 1.90.0-dev (a763a7dd7 2026-11-24)\nbinary: rustc\ncommit-hash: a763a7dd70cc6bc97736aca5eabaf867b36477bf\ncommit-date: 2026-11-24\nhost: aarch64-apple-darwin\nrelease: 1.90.0-dev\nLLVM version: 20.1.7"

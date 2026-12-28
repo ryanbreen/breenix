@@ -32,7 +32,12 @@ the masked entry or exit path, and is charged to the syscall, fault or IRQ the
 thread returned from.
 
 Symbols come from llvm-symbolizer (PATH, Homebrew's llvm, or rustup's
-llvm-tools), else from each ELF's own symbol table.
+llvm-tools), else from each ELF's own symbol table. The installed programs have none.
+Build the ones to look at again with their names, at the same commits, which leaves the code
+as it is, and give the directory that the build puts them in:
+
+  BREENIX_USERSPACE_RUSTFLAGS=-Cstrip=none userspace/programs/build.sh --arch aarch64 -p NAME
+  bprof_report.py ... --elf userspace/programs/target/aarch64-breenix/release
 """
 import argparse
 from bisect import bisect_right
@@ -639,6 +644,8 @@ def analyse(dump, kernel=None, elves=None, symbolizer=None, names=None):
         "split": split,
         "partial": partial,
         "ambiguous_elves": sorted(ambiguous),
+        "nameless_elves": sorted({Path(guest).name for guest in used_elves if symbolizer
+                                  and (elf := symbolizer.elf(str(elves.find(guest)))) and not elf.symbols}),
         "kernel_functions": kernel_functions.most_common(40),
         "kernel_samples": sum(kernel_pcs.values()) + masked,
         "masked_samples": masked,
@@ -724,6 +731,11 @@ def render(name, report):
     if report.get("ambiguous_elves"):
         lines += ["", "Left unresolved because different host ELFs share the name: " +
                   ", ".join(report["ambiguous_elves"]) + "."]
+    if report.get("nameless_elves"):
+        lines += ["", "These ELFs have no function names: " + ", ".join(report["nameless_elves"]) +
+                  ". Build them again with `BREENIX_USERSPACE_RUSTFLAGS=-Cstrip=none "
+                  "userspace/programs/build.sh --arch aarch64 -p NAME`, and give "
+                  "`--elf userspace/programs/target/aarch64-breenix/release`."]
     lines += ["", "### Syscalls", "",
               "| syscall | nr | count | completed | total ms (entry to exit) | mean µs | max µs | sampled CPU ms |",
               "|---|---:|---:|---:|---:|---:|---:|---:|"]
