@@ -447,9 +447,9 @@ impl AddressFault {
         self.port = port;
         true
     }
-    /// Disarm, and report whether the census, with the port whose Address
-    /// Device failed, completed.
-    fn report(&mut self, census: Result<u32, &'static str>) {
+    /// Disarm, and report whether the census enumerated the port whose Address
+    /// Device failed, which it did when the port is among `devices`.
+    fn report(&mut self, census: Result<u32, &'static str>, devices: &[Device]) {
         self.armed = false;
         match (census, self.port, self.witnessed) {
             (Err(error), _, _) => {
@@ -460,6 +460,9 @@ impl AddressFault {
             ),
             (Ok(_), _, false) => log::error!(
                 "[TEST:xhci:census_address_recovery:FAIL:code-4 completion and Default state not witnessed]"
+            ),
+            (Ok(_), port, true) if !devices.iter().any(|d| d.port == port) => log::error!(
+                "[TEST:xhci:census_address_recovery:FAIL:port {port} not enumerated after its Address Device failed]"
             ),
             (Ok(_), port, true) => log::info!(
                 "[TEST:xhci:census_address_recovery:PASS] port {port} enumerated after its Address Device failed"
@@ -486,6 +489,37 @@ impl recovery::Port for Census<'_> {
             recovery::DEVICE_RESETS
         );
         self.controller.census_enumerate(self.port, reset)
+    }
+}
+
+impl recovery::Ports for Controller {
+    fn connected(&mut self, port: u8) -> bool {
+        let connected = self.portsc(port) & 1 != 0;
+        if !connected {
+            log::info!(
+                "[xhci] port {port}: USB {}.{:02x} empty",
+                self.protocols[port as usize].major,
+                self.protocols[port as usize].minor
+            );
+        }
+        connected
+    }
+    /// Resets a device whose enumeration failed as an attach does
+    /// (`recovery::reset_while_refused`).
+    fn attach(&mut self, port: u8) -> bool {
+        let first = self.census_enumerate(port, 0);
+        let resets = recovery::reset_while_refused(&mut Census { controller: self, port }, first, 0);
+        let enumerated = self.devices.iter().any(|d| d.port == port);
+        if !enumerated {
+            log::error!(
+                "[xhci] port {port}: not served, enumeration FAILED after {resets} device resets; PORTSC={:#x}",
+                self.portsc(port)
+            );
+        }
+        enumerated
+    }
+    fn answers(&mut self) -> Result<(), &'static str> {
+        self.command(Trb::new(23, 0, 0, 0)).map(drop)
     }
 }
 
@@ -862,47 +896,25 @@ impl Controller {
         );
         #[cfg(all(feature = "testing", target_arch = "x86_64"))]
         self.address_fault.arm();
-        let census = self.census();
+        let ports = self.ports;
+        let census = recovery::census(self, ports);
         #[cfg(all(feature = "testing", target_arch = "x86_64"))]
-        self.address_fault.report(census);
+        self.address_fault.report(census, &self.devices);
         let connected = census?;
-        log::info!("[xhci] port census: ports={} connected={connected} enumerated={}; descriptors complete", self.ports, self.devices.len());
+        // A boot's acceptance reads the first line, which stands for each
+        // connected device.
+        if connected as usize == self.devices.len() {
+            log::info!("[xhci] port census: ports={} connected={connected} enumerated={}; descriptors complete", self.ports, self.devices.len());
+        } else {
+            log::error!("[xhci] port census incomplete: ports={} connected={connected} enumerated={}", self.ports, self.devices.len());
+        }
         self.pci.claim("xhci");
         INITIALIZED.store(true, Ordering::Release);
         // Keep owning the event ring: class drivers, port changes, reclamation.
         self.serve()
     }
-    /// Enumerate the connected root ports, resetting a device whose
-    /// enumeration failed as an attach does (`recovery::reset_while_refused`).
-    /// Returns how many are connected.
-    fn census(&mut self) -> Result<u32, &'static str> {
-        let mut connected = 0;
-        for port in 1..=self.ports {
-            let status = self.portsc(port);
-            if status & 1 == 0 {
-                log::info!(
-                    "[xhci] port {port}: USB {}.{:02x} empty",
-                    self.protocols[port as usize].major,
-                    self.protocols[port as usize].minor
-                );
-                continue;
-            }
-            connected += 1;
-            let first = self.census_enumerate(port, 0);
-            let resets =
-                recovery::reset_while_refused(&mut Census { controller: self, port }, first, 0);
-            if !self.devices.iter().any(|d| d.port == port) {
-                log::error!(
-                    "[xhci] port {port}: enumeration FAILED after {resets} device resets; PORTSC={:#x}",
-                    self.portsc(port)
-                );
-                return Err("attached device enumeration incomplete");
-            }
-        }
-        Ok(connected)
-    }
     /// Retry only when enumeration has returned the failed slot. An
-    /// unreclaimed slot settles the reset loop and makes `census` fail.
+    /// unreclaimed slot settles the reset loop and leaves the port unserved.
     fn census_enumerate(&mut self, port: u8, resets: u32) -> recovery::Attach {
         match self.enumerate(port) {
             Ok(()) => {
@@ -1525,6 +1537,25 @@ impl Controller {
         self.reset_endpoint(device.slot, 1)?;
         self.set_dequeue(device.slot, 1, device.ep0.enqueue())
     }
+    /// Take back the TDs of a request that the device has not answered:
+    /// Stop Endpoint (4.6.9), then a Set TR Dequeue Pointer past them (4.6.10).
+    fn cancel_ep0(&mut self, device: &Device) -> Result<(), &'static str> {
+        let slot = device.slot;
+        match self.command_code(spec::stop_endpoint(slot, 1))? {
+            1 => {}
+            // Not running, for the request ended just now. An error halts the
+            // endpoint (Endpoint Context, EP State 2; 6.2.3).
+            19 if device.output.get32(self.contexts.output(1)) & 7 == 2 => self.reset_endpoint(slot, 1)?,
+            19 => {}
+            code => {
+                log::error!("[usb] slot {slot}: Stop Endpoint 1 code={code}");
+                return Err("Stop Endpoint refused");
+            }
+        }
+        // Its late or Stopped completion is nobody's.
+        self.completions.retain(|e| !(e.kind() == 32 && e.slot() == slot && (e.control >> 16) & 31 == 1));
+        self.set_dequeue(slot, 1, device.ep0.enqueue())
+    }
     /// Reset Endpoint with TSP 0, for a halted endpoint (4.6.8).
     fn reset_endpoint(&mut self, slot: u8, dci: u8) -> Result<(), &'static str> {
         let code = self.command_code(spec::reset_endpoint(slot, dci))?;
@@ -1581,6 +1612,10 @@ impl recovery::Control for Ep0<'_> {
     }
     fn recover(&mut self) -> Result<(), &'static str> {
         self.controller.recover_ep0(self.device)
+    }
+    fn cancel(&mut self) -> Result<(), &'static str> {
+        log::warn!("[usb] slot {}: EP0 request {:#018x} not answered; taking it back", self.device.slot, self.request);
+        self.controller.cancel_ep0(self.device)
     }
     fn retry(&mut self, event: Trb, attempt: u32, after_ns: u64) {
         self.device.ep0_retries += 1;

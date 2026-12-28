@@ -5320,17 +5320,6 @@ pub extern "C" fn check_need_resched_and_switch_arm64(
     // already counted from its entry.
     super::irq_mask_account::opened();
     let cpu_id_early = Aarch64PerCpu::cpu_id() as usize;
-    // A fault exit or a deferred requeue this return may owe is announced in
-    // this CPU's pending-work word (`return_work`), read here by one load; a
-    // clear word skips both, and the word is not written. A bit is taken
-    // before its work is looked for.
-    let return_work = super::return_work::pending(cpu_id_early);
-    if return_work & super::return_work::FAULT_EXITS != 0
-        && super::return_work::take(cpu_id_early, super::return_work::FAULT_EXITS) != 0
-    {
-        crate::task::process_task::drain_deferred_fault_sigsegv_exits();
-    }
-
     // ── Lock-free pre-checks ──────────────────────────────────────
     if !from_el0 {
         trace_kernel_resume_irq(frame);
@@ -5361,10 +5350,12 @@ pub extern "C" fn check_need_resched_and_switch_arm64(
     // bumps: this one plus a subsequent exception's scheduling entry.
     crate::task::scheduler::note_scheduling_epoch(cpu_id_early);
 
-    // Read deferred requeue atomically (lock-free).
-    // The slot is read only when its store posted `return_work::REQUEUE`.
+    // A deferred requeue this return may owe is announced in this CPU's
+    // pending-work word (`return_work`), read here by one load: a clear word
+    // skips the slot, and the word is not written. The bit is taken before the
+    // slot is read.
     let cpu_id = cpu_id_early;
-    let deferred_tid = if return_work & super::return_work::REQUEUE != 0
+    let deferred_tid = if super::return_work::pending(cpu_id) & super::return_work::REQUEUE != 0
         && super::return_work::take(cpu_id, super::return_work::REQUEUE) != 0
         && cpu_id < DEFERRED_REQUEUE.len()
     {
@@ -6806,7 +6797,6 @@ fn cpu0_breadcrumb(cpu_id: usize, id: u64) {
 pub fn run_deferred_reclamation() {
     drain_asm_resume_pc_refusals();
     emit_resume_pc_census_if_due();
-    crate::task::process_task::drain_deferred_fault_sigsegv_exits();
     crate::task::process_task::reclaim_deferred_process_resources();
     crate::task::scheduler::reclaim_terminated_threads();
 }
@@ -7403,8 +7393,8 @@ pub extern "C" fn idle_loop_arm64() -> ! {
         //
         // The hold keeps this CPU here until it is done. A switch does not save
         // this loop, and it starts at the top again, so what a drain had taken
-        // off its list and not finished would be lost with the stack: a fatal
-        // exit whose parent then waits for good. A thread that becomes ready
+        // off its list and not finished would be lost with the stack: a refused
+        // resume whose process then never ends. A thread that becomes ready
         // meanwhile runs after the look below.
         crate::per_cpu_aarch64::preemption_hold();
         run_deferred_reclamation();

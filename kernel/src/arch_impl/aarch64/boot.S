@@ -278,6 +278,27 @@ curr_el_sp0_serror:
 // Current EL with SP_ELx (kernel mode)
 .balign 0x80
 curr_el_spx_sync:
+    // The handler builds its frame through SP. With SCTLR_EL1.SA set, an SP
+    // that is not 16-byte aligned makes that store fault again, here, for ever,
+    // so a misaligned SP is aligned first. The test touches no memory and keeps
+    // x0: SP and x0 trade values through their sum. PSTATE.NZCV is free, as
+    // SPSR_EL1 holds the interrupted flags.
+    add sp, sp, x0           // SP = sp + x0
+    sub x0, sp, x0           // x0 = sp
+    tst x0, #0xf
+    b.ne 1f
+    sub x0, sp, x0           // x0 as it was
+    sub sp, sp, x0           // SP as it was
+    b sync_exception_handler
+1:  // The kernel ends here (handle_sync_exception, SP alignment). FAR_EL1, which
+    // this exception leaves UNKNOWN (Arm ARM, FAR_EL1), carries the SP to the
+    // report, and the user's thread pointer is no longer needed.
+    msr far_el1, x0
+    sub x0, sp, x0
+    msr tpidr_el0, x0
+    mrs x0, far_el1
+    and sp, x0, #~0xf
+    mrs x0, tpidr_el0
     b sync_exception_handler
 .balign 0x80
 curr_el_spx_irq:

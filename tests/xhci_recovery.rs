@@ -15,6 +15,7 @@ struct Controller {
     events: VecDeque<Trb>,
     submissions: usize,
     recovered: usize,
+    cancelled: usize,
     retries: usize,
     retried: Vec<u8>,
     waits: Vec<Vec<u64>>,
@@ -24,7 +25,7 @@ fn event(pointer: u64, code: u8) -> Trb {
 }
 impl Controller {
     fn new(events: Vec<Trb>) -> Self {
-        Self { events: events.into(), submissions: 0, recovered: 0, retries: 0, retried: vec![], waits: vec![] }
+        Self { events: events.into(), submissions: 0, recovered: 0, cancelled: 0, retries: 0, retried: vec![], waits: vec![] }
     }
 }
 impl recovery::Control for Controller {
@@ -43,6 +44,7 @@ impl recovery::Control for Controller {
         Ok(self.events.remove(i).unwrap())
     }
     fn recover(&mut self) -> Result<(), &'static str> { self.recovered += 1; Ok(()) }
+    fn cancel(&mut self) -> Result<(), &'static str> { self.cancelled += 1; Ok(()) }
     fn retry(&mut self, event: Trb, attempt: u32, after_ns: u64) {
         self.retries += 1;
         self.retried.push(event.code());
@@ -107,7 +109,67 @@ fn mismatched_status_completion_is_an_error() {
 fn missing_status_does_not_send_another_setup() {
     let mut c = Controller::new(vec![event(0x110, 13)]);
     assert_eq!(recovery::transfer(&mut c).unwrap_err(), "MSI completion timed out");
-    assert_eq!((c.submissions, c.retries), (1, 0));
+    assert_eq!((c.submissions, c.retries, c.cancelled), (1, 0, 1));
+}
+
+/// EP0 of a device that never answers some requests: the endpoint stays at the
+/// first TD it has, and the ones queued behind it wait.
+struct SilentDevice {
+    queued: VecDeque<(u64, bool)>,
+    submissions: u64,
+    ignored: Vec<u64>,
+}
+impl recovery::Control for SilentDevice {
+    fn slot(&self) -> u8 { 1 }
+    fn submit(&mut self) -> Result<Vec<u64>, &'static str> {
+        self.submissions += 1;
+        self.queued.push_back((self.submissions * 0x100, !self.ignored.contains(&self.submissions)));
+        Ok(vec![self.submissions * 0x100])
+    }
+    fn wait(&mut self, pointers: &[u64]) -> Result<Trb, &'static str> {
+        match self.queued.front() {
+            Some(&(at, true)) if pointers.contains(&at) => { self.queued.pop_front(); Ok(event(at, 1)) }
+            _ => Err("MSI completion timed out"),
+        }
+    }
+    fn recover(&mut self) -> Result<(), &'static str> { panic!("EP0 did not halt") }
+    fn cancel(&mut self) -> Result<(), &'static str> { self.queued.clear(); Ok(()) }
+    fn retry(&mut self, _: Trb, _: u32, _: u64) { panic!("nothing completed with an error") }
+}
+#[test]
+fn a_request_after_an_unanswered_one_reaches_the_device() {
+    let mut device = SilentDevice { queued: VecDeque::new(), submissions: 0, ignored: vec![2] };
+    assert_eq!(recovery::transfer(&mut device).unwrap().code(), 1);
+    assert_eq!(recovery::transfer(&mut device).unwrap_err(), "MSI completion timed out");
+    assert_eq!(recovery::transfer(&mut device).unwrap().code(), 1);
+}
+
+/// Root ports, each empty or with a device that enumerates or does not.
+struct Ports {
+    devices: Vec<Option<bool>>,
+    answers: bool,
+    enumerated: Vec<u8>,
+}
+impl recovery::Ports for Ports {
+    fn connected(&mut self, port: u8) -> bool { self.devices[port as usize - 1].is_some() }
+    fn attach(&mut self, port: u8) -> bool {
+        let usable = self.devices[port as usize - 1] == Some(true);
+        if usable { self.enumerated.push(port); }
+        usable
+    }
+    fn answers(&mut self) -> Result<(), &'static str> {
+        if self.answers { Ok(()) } else { Err("MSI completion timed out") }
+    }
+}
+#[test]
+fn an_unusable_device_costs_only_its_own_port() {
+    let devices = vec![None, Some(false), Some(true), None, Some(false), Some(true)];
+    let mut ports = Ports { devices: devices.clone(), answers: true, enumerated: vec![] };
+    assert_eq!(recovery::census(&mut ports, 6), Ok(4));
+    assert_eq!(ports.enumerated, [3, 6]);
+    // A controller that stopped answering serves nothing.
+    let mut ports = Ports { devices, answers: false, enumerated: vec![] };
+    assert_eq!(recovery::census(&mut ports, 6), Err("MSI completion timed out"));
 }
 
 /// A root port whose attaches end as `outcomes` says, then `Refused`.

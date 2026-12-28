@@ -8,16 +8,13 @@
 //! not write the word.
 //!
 //! The word is per CPU, in a cache line of its own, so a return reads a line
-//! that only producers of work for that CPU write.
-//! - A fault exit (`FAULT_EXITS`) may be drained by any CPU's return, as
-//!   before this word: its producer posts the bit to each CPU's word
-//!   (`post_all`), and the first return to take it drains the 8 rings.
-//! - A deferred requeue (`REQUEUE`) is stored and taken by the same CPU
-//!   (`post`).
+//! that only producers of work for that CPU write. It announces a deferred
+//! requeue (`REQUEUE`), which the same CPU stores and takes. What a return may
+//! have to wait for, such as the exit of a process that a fault ended, is a
+//! kernel thread's work and not the return's (`process_task`, #820).
 //!
-//! Ordering. A producer publishes its work (a ring slot's compare-exchange,
-//! the overflow list under its lock, or a Release store), then sets the bit
-//! with a Release `fetch_or`. The return path's `pending` is a Relaxed load:
+//! Ordering. A producer publishes its work with a Release store, then sets the
+//! bit with a Release `fetch_or`. The return path's `pending` is a Relaxed load:
 //! it only decides whether to call `take`. `take` is an AcqRel `fetch_and`; a
 //! read-modify-write reads the latest value of the word, so when it finds
 //! the bit it reads a value at or after the producer's Release `fetch_or` in
@@ -31,13 +28,9 @@ use core::sync::atomic::{AtomicU32, Ordering};
 
 use super::constants::MAX_CPUS;
 
-/// A fault exit (`process_task::defer_fault_exit`) or a fatal exit left on
-/// its row (`process_task::note_unqueued_fatal_exit`) is waiting for
-/// `drain_deferred_fault_sigsegv_exits`.
-pub const FAULT_EXITS: u32 = 1 << 0;
 /// A switch that could not stage its frame stored a deferred requeue for this
 /// CPU's next exception (`context_switch::DEFERRED_REQUEUE`).
-pub const REQUEUE: u32 = 1 << 1;
+pub const REQUEUE: u32 = 1 << 0;
 
 #[repr(C, align(64))]
 struct Slot(AtomicU32);
@@ -49,16 +42,6 @@ static WORK: [Slot; MAX_CPUS] = [const { Slot(AtomicU32::new(0)) }; MAX_CPUS];
 #[inline]
 pub fn post(cpu: usize, bits: u32) {
     if let Some(slot) = WORK.get(cpu) {
-        slot.0.fetch_or(bits, Ordering::Release);
-    }
-}
-
-/// Announce `bits` to each CPU's next return, after publishing the work
-/// they name: work any CPU's return may do. A CPU that is not online keeps
-/// the bit until it first returns, and then finds the work already done.
-#[inline]
-pub fn post_all(bits: u32) {
-    for slot in &WORK {
         slot.0.fetch_or(bits, Ordering::Release);
     }
 }

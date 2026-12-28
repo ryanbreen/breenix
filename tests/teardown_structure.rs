@@ -4162,8 +4162,6 @@ const ROW_STATE_MENTIONS: &[(&str, &str, usize)] = &[
 ];
 #[rustfmt::skip]
 const QUARANTINE_CALLS: &[(&str, &str, usize)] = &[
-    ("kernel/src/arch_impl/aarch64/exception.rs", "fn handle_sync_exception", 4),
-    ("kernel/src/arch_impl/aarch64/exception.rs", "fn end_process_for_el0_fault", 1),
     ("kernel/src/syscall/signal.rs", "fn kill_process_now", 1),
 ];
 #[rustfmt::skip]
@@ -4279,12 +4277,9 @@ const RECLAIM_ENQUEUE_CALLS: &[(&str, &str, usize)] = &[
 ];
 #[rustfmt::skip]
 const EXIT_PROCESS_AND_RETIRE_CALLS: &[(&str, &str, usize)] = &[
-    ("kernel/src/arch_impl/aarch64/exception.rs", "fn handle_sync_exception", 4),
-    // #511: x86's user #PF and #GP no longer exit the process in exception
-    // context; they queue the deferred SIGSEGV exit the fault-exit kernel
-    // thread runs.
+    // #511, #820: a user fault does not exit the process in exception context;
+    // it queues the exit that the fault-exit kernel thread runs.
     ("kernel/src/process/mod.rs", "fn exit_process_by_pid", 1),
-    ("kernel/src/arch_impl/aarch64/exception.rs", "fn end_process_for_el0_fault", 1),
     ("kernel/src/syscall/signal.rs", "fn kill_process_now", 1),
 ];
 #[rustfmt::skip]
@@ -7478,11 +7473,13 @@ fn validate_frame_ledger_counter_inventory(provider: &str) -> Result<(), ()> {
     // selection-cap counter, for 87. G35 adds PT_RECLAIM_NONEMPTY, for 88.
     // E1-3 removes FRAME_LOST_CONTENDED with LostContended, for 87.
     // DEV-320 adds the four EXIT_RETIRE_* counters of exit-time retirement, for 91.
+    // #820 removes TEARDOWN_VICTIM_DIVERGENCE, TEARDOWN_CR3_MISS, and
+    // EXIT_ATTRIBUTION_UNCERTAIN with the guess they counted, for 88.
     (declared == expected
         && EXPECTED
             .iter()
             .all(|counter| inventory.contains(&format!("&{counter},")))
-        && provider.contains("pub const COUNTER_COUNT: usize = 91;"))
+        && provider.contains("pub const COUNTER_COUNT: usize = 88;"))
     .then_some(())
     .ok_or(())
 }
@@ -7761,11 +7758,13 @@ fn validate_process_page_table_counter_inventory(sources: &[(String, String)]) -
     // selection-cap counter, for 87. G35 adds PT_RECLAIM_NONEMPTY, for 88.
     // E1-3 removes FRAME_LOST_CONTENDED with LostContended, for 87.
     // DEV-320 adds the four EXIT_RETIRE_* counters of exit-time retirement, for 91.
+    // #820 removes TEARDOWN_VICTIM_DIVERGENCE, TEARDOWN_CR3_MISS, and
+    // EXIT_ATTRIBUTION_UNCERTAIN with the guess they counted, for 88.
     if declared != expected
         || !EXPECTED
             .iter()
             .all(|counter| inventory.contains(&format!("&{counter},")))
-        || !provider.contains("pub const COUNTER_COUNT: usize = 91;")
+        || !provider.contains("pub const COUNTER_COUNT: usize = 88;")
     {
         return Err(());
     }
@@ -9888,10 +9887,12 @@ fn frame_ledger_return_and_initialization_ratchets_are_exact() {
     // selection-cap counter, for 87. G35 adds PT_RECLAIM_NONEMPTY, for 88.
     // E1-3 removes FRAME_LOST_CONTENDED with LostContended, for 87.
     // DEV-320 adds the four EXIT_RETIRE_* counters of exit-time retirement, for 91.
+    // #820 removes TEARDOWN_VICTIM_DIVERGENCE, TEARDOWN_CR3_MISS, and
+    // EXIT_ATTRIBUTION_UNCERTAIN with the guess they counted, for 88.
     check(
         &mut failures,
-        "COUNTER_COUNT is no longer 91",
-        provider.contains("pub const COUNTER_COUNT: usize = 91;"),
+        "COUNTER_COUNT is no longer 88",
+        provider.contains("pub const COUNTER_COUNT: usize = 88;"),
     );
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
@@ -11330,7 +11331,9 @@ fn all_phase_zero_counters_have_registered_readers_and_honest_runtime_gates() {
     // selection-cap counter, for 87. G35 adds PT_RECLAIM_NONEMPTY, for 88.
     // E1-3 removes FRAME_LOST_CONTENDED with LostContended, for 87.
     // DEV-320 adds the four EXIT_RETIRE_* counters of exit-time retirement, for 91.
-    assert_eq!(declarations.len(), 91);
+    // #820 removes TEARDOWN_VICTIM_DIVERGENCE, TEARDOWN_CR3_MISS, and
+    // EXIT_ATTRIBUTION_UNCERTAIN with the guess they counted, for 88.
+    assert_eq!(declarations.len(), 88);
     assert_eq!(
         readers, declarations,
         "every counter must have an inventory reader"
@@ -15907,21 +15910,20 @@ fn drop_body_static_locks_are_irqsafe_by_derived_census() {
     );
 }
 
-const REQUIRED_DEFERRED_RECLAMATION_CALLS: [&str; 3] = [
-    "drain_deferred_fault_sigsegv_exits",
+const REQUIRED_DEFERRED_RECLAMATION_CALLS: [&str; 2] = [
     "reclaim_deferred_process_resources",
     "reclaim_terminated_threads",
 ];
 
 /// Count anchor for the total number of operations in `run_deferred_reclamation`.
 ///
-/// The named census below proves the three teardown operations are each present
-/// exactly once; this anchor is what stops a FOURTH operation from being added
+/// The named census below proves the two teardown operations are each present
+/// exactly once; this anchor is what stops a further operation from being added
 /// to the idle-path reclamation sequence without anyone deciding to. Bumping it
 /// is the deliberate act of adding work to that sequence — review note N3, whose
 /// defect was that the round-1 rewrite of this test dropped the total bound and
 /// let two new calls in silently.
-const EXPECTED_DEFERRED_RECLAMATION_STATEMENTS: usize = 5;
+const EXPECTED_DEFERRED_RECLAMATION_STATEMENTS: usize = 4;
 
 fn validate_run_deferred_reclamation_census(context_switch: &str) -> Result<(), String> {
     let reclamation = function_body(context_switch, "run_deferred_reclamation");
@@ -15942,7 +15944,6 @@ fn validate_run_deferred_reclamation_census(context_switch: &str) -> Result<(), 
         .collect();
     let expected = concat!(
         "{drain_asm_resume_pc_refusals();emit_resume_pc_census_if_due();",
-        "crate::task::process_task::drain_deferred_fault_sigsegv_exits();",
         "crate::task::process_task::reclaim_deferred_process_resources();",
         "crate::task::scheduler::reclaim_terminated_threads();}",
     );

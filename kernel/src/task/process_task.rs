@@ -44,7 +44,6 @@ impl DeferredFaultExitBuffer {
         false
     }
 
-    #[cfg(target_arch = "x86_64")]
     fn is_empty(&self) -> bool {
         self.slots
             .iter()
@@ -82,7 +81,6 @@ fn spill_fault_exit(thread_id: u64) -> bool {
     })
 }
 
-#[cfg(target_arch = "x86_64")]
 fn fault_exits_pending() -> bool {
     !DEFERRED_FAULT_EXIT_BUFFERS.iter().all(|buf| buf.is_empty())
         || crate::arch_without_interrupts(|| !DEFERRED_FAULT_EXIT_OVERFLOW.lock().is_empty())
@@ -99,14 +97,21 @@ static UNQUEUED_FATAL_EXITS: core::sync::atomic::AtomicBool =
 /// for it. Takes no lock and allocates nothing.
 pub fn note_unqueued_fatal_exit() {
     UNQUEUED_FATAL_EXITS.store(true, Ordering::Release);
-    // Published above; any CPU's next return drains it
-    // (`return_work::FAULT_EXITS`).
-    #[cfg(target_arch = "aarch64")]
-    crate::arch_impl::aarch64::return_work::post_all(crate::arch_impl::aarch64::return_work::FAULT_EXITS);
+    wake_fault_exit_daemon();
+}
+
+/// Wake the fault-exit thread, after the exit it is to run is published. One
+/// published before the thread starts is found by its first pass.
+fn wake_fault_exit_daemon() {
+    let Some(daemon) = FAULT_EXIT_DAEMON.get() else {
+        return;
+    };
     #[cfg(target_arch = "x86_64")]
-    if let Some(daemon) = FAULT_EXIT_DAEMON.get() {
-        crate::task::kthread::kthread_unpark(daemon);
-    }
+    crate::task::kthread::kthread_unpark(daemon);
+    // A fault may have interrupted the holder of any lock, and a dispatch that
+    // refuses a thread's context queues its exit under a run queue's lock.
+    #[cfg(target_arch = "aarch64")]
+    crate::task::kthread::kthread_unpark_lock_free(daemon);
 }
 
 pub(crate) struct PendingProcessReclaim {
@@ -1856,23 +1861,34 @@ pub fn defer_fault_exit(thread_id: u64, exit_code: i32) -> bool {
 
     let idx = cpu.min(DEFERRED_FAULT_EXIT_BUFFERS.len().saturating_sub(1));
     let queued = DEFERRED_FAULT_EXIT_BUFFERS[idx].push(thread_id) || spill_fault_exit(thread_id);
-    // Published above; any CPU's next return drains it
-    // (`return_work::FAULT_EXITS`).
-    #[cfg(target_arch = "aarch64")]
     if queued {
-        crate::arch_impl::aarch64::return_work::post_all(crate::arch_impl::aarch64::return_work::FAULT_EXITS);
-    }
-    #[cfg(target_arch = "x86_64")]
-    if let Some(daemon) = FAULT_EXIT_DAEMON.get() {
-        crate::task::kthread::kthread_unpark(daemon);
+        wake_fault_exit_daemon();
         // Publishing a fatal signal's status cannot wait a busy CPU's quantum.
-        scheduler::expedite_thread(daemon.tid());
+        #[cfg(target_arch = "x86_64")]
+        if let Some(daemon) = FAULT_EXIT_DAEMON.get() {
+            scheduler::expedite_thread(daemon.tid());
+        }
     }
     queued
 }
 
-/// Drain deferred kernel-fault exits from a normal scheduling context.
-pub fn drain_deferred_fault_sigsegv_exits() {
+/// End the process of `tid`, which a fault or a fatal signal left to the
+/// fault-exit thread. Such an end is the whole process's, not one thread's
+/// (POSIX).
+fn run_fault_exit(tid: u64, exit_code: i32) {
+    let pid = crate::process::with_process_manager(|manager| {
+        manager.find_process_by_thread(tid).map(|(pid, _)| pid)
+    })
+    .flatten();
+    if let Some(pid) = pid {
+        crate::tracing::providers::process::trace_process_exit(pid.as_u64() as u16, exit_code as u16);
+        crate::signal::delivery::terminate_thread_group_peers(pid, exit_code);
+    }
+    ProcessScheduler::handle_thread_exit(tid, exit_code);
+}
+
+/// Run the queued fault exits, in the fault-exit thread.
+fn drain_deferred_fault_sigsegv_exits() {
     // The rings are drained, and the overflow list taken whole, before any
     // exit is handled, as when they were collected, and without allocating:
     // a fault exit cannot be refused (E1-13). The overflow's next spill
@@ -1894,15 +1910,7 @@ pub fn drain_deferred_fault_sigsegv_exits() {
         let tid = entry & (FAULT_EXIT_NEGATIVE - 1);
         let magnitude = (entry >> FAULT_EXIT_STATUS_SHIFT) as i32;
         let exit_code = if entry & FAULT_EXIT_NEGATIVE != 0 { -magnitude } else { magnitude };
-        // A fatal signal ends the whole process, not one thread (POSIX).
-        let pid = crate::process::with_process_manager(|manager| {
-            manager.find_process_by_thread(tid).map(|(pid, _)| pid)
-        })
-        .flatten();
-        if let Some(pid) = pid {
-            crate::signal::delivery::terminate_thread_group_peers(pid, exit_code);
-        }
-        ProcessScheduler::handle_thread_exit(tid, exit_code);
+        run_fault_exit(tid, exit_code);
     }
     // Exits that could not be queued were left on their rows; one row is
     // taken at a time, so finding them allocates nothing.
@@ -1912,31 +1920,23 @@ pub fn drain_deferred_fault_sigsegv_exits() {
         })
         .flatten()
         {
-            let pid = crate::process::with_process_manager(|manager| {
-                manager.find_process_by_thread(tid).map(|(pid, _)| pid)
-            })
-            .flatten();
-            if let Some(pid) = pid {
-                crate::signal::delivery::terminate_thread_group_peers(pid, exit_code);
-            }
-            ProcessScheduler::handle_thread_exit(tid, exit_code);
+            run_fault_exit(tid, exit_code);
         }
     }
 }
 
-/// x86_64: the kernel thread that runs deferred fault exits (#511).
+/// The kernel thread that runs deferred fault exits (#511, #820).
 ///
-/// An exit can block and takes locks other CPUs hold, so it runs in a thread
-/// of its own, which a dispatch saves and resumes. x86 restarts its idle
-/// thread at the top of `idle_loop` on every dispatch, abandoning whatever it
-/// was doing, so an exit drained from the idle loop could be cut off half
-/// done by the next tick.
-#[cfg(target_arch = "x86_64")]
+/// An exit closes descriptors and frees memory, which takes as long as the
+/// process was large, and it takes locks that any thread may hold, so it runs
+/// in a thread of its own with interrupts on, which a dispatch saves and
+/// resumes. An exception's return can wait for none of those locks: the code
+/// it interrupted may hold them. The idle thread starts at the top of its loop
+/// on every dispatch, so an exit run there could be cut off half done.
 static FAULT_EXIT_DAEMON: spin::Once<crate::task::kthread::KthreadHandle> = spin::Once::new();
 
-/// x86_64: start the fault-exit kernel thread. Called once during boot,
-/// before any user process exists.
-#[cfg(target_arch = "x86_64")]
+/// Start the fault-exit kernel thread. Called once during boot, before any
+/// user process exists.
 pub fn start_fault_exit_daemon() {
     let daemon = FAULT_EXIT_DAEMON.call_once(|| {
         crate::task::kthread::kthread_run(fault_exit_daemon, "kfaultexit")
@@ -1951,8 +1951,9 @@ pub fn start_fault_exit_daemon() {
     );
 }
 
-#[cfg(target_arch = "x86_64")]
 fn fault_exit_daemon() {
+    // A kernel thread may start with interrupts masked.
+    unsafe { crate::arch_enable_interrupts() };
     loop {
         drain_deferred_fault_sigsegv_exits();
         crate::task::kthread::kthread_park_if(|| !fault_exits_pending());

@@ -71,7 +71,9 @@ impl Controller {
             }
         }
         for index in 0..self.devices.len() {
-            self.publish_device(index)?;
+            if let Err(error) = self.publish_device(index) {
+                log::error!("[usb] port {}: {error}", self.devices[index].port);
+            }
         }
         STATE.store(STATE_READY, Ordering::Release);
         loop {
