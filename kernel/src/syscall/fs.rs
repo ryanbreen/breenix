@@ -2563,9 +2563,11 @@ fn access_resolved(
 ///
 /// That takes memory, which the kernel does not write pages out for by itself.
 /// An open that finds none waits for `swapd` with nothing held, so that a
-/// program can read `/proc/meminfo` while memory is full.
+/// program can read `/proc/meminfo` while memory is full. The tests' control file
+/// is not opened again: an open of it uses up the points it reports.
 fn handle_procfs_open(path: &str, flags: u32, through: Option<&MountHold>) -> SyscallResult {
-    let refused = |result: &SyscallResult| matches!(result, SyscallResult::Err(errno) if *errno == super::errno::ENOMEM as u64);
+    let refused = |result: &SyscallResult| path.trim_end_matches('/') != "/proc/breenix/stage-control"
+        && matches!(result, SyscallResult::Err(errno) if *errno == super::errno::ENOMEM as u64);
     crate::memory::swap::again(refused, || open_procfs(path, flags, through))
 }
 
