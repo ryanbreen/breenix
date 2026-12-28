@@ -30,6 +30,15 @@ pub fn call_with<T: Plain>(op: u32, arg: &mut T) -> i64 {
     unsafe { call(op, arg as *mut T as *mut u8, core::mem::size_of::<T>()) }
 }
 
+/// Make `call` until no signal ends it. A call that a signal ended made and sent nothing, or, as
+/// `PRESENT` and `UPLOAD`, may be made again as it is.
+pub fn uninterrupted(mut call: impl FnMut() -> i64) -> i64 {
+    loop {
+        let result = call();
+        if result != -abi::errno::EINTR { return result; }
+    }
+}
+
 /// `VERSION`.
 pub fn version() -> i64 {
     // SAFETY: VERSION takes no argument.
@@ -53,7 +62,7 @@ pub fn context_create_for(pipelines: u32) -> Result<u64, i64> {
     if pipelines & !abi::context_flags::ALL != 0 { return Err(-abi::errno::EINVAL); }
     let flags = if pipelines == 0 { 0 } else { abi::context_flags::PREPARE | pipelines };
     let mut a = abi::ContextCreate { flags, ..abi::ContextCreate::ZERO };
-    match call_with(op::CONTEXT_CREATE, &mut a) {
+    match uninterrupted(|| call_with(op::CONTEXT_CREATE, &mut a)) {
         0 => Ok(a.handle),
         e => Err(e),
     }
@@ -72,7 +81,7 @@ pub fn image_create(kind: u32, format: u32, width: u32, height: u32) -> Result<u
 
 fn image_create_flags(kind: u32, format: u32, width: u32, height: u32, flags: u32) -> Result<u64, i64> {
     let mut a = abi::ResourceCreate { kind, format, width, height, flags, ..abi::ResourceCreate::ZERO };
-    match call_with(op::RESOURCE_CREATE, &mut a) {
+    match uninterrupted(|| call_with(op::RESOURCE_CREATE, &mut a)) {
         0 => Ok(a.handle),
         e => Err(e),
     }
@@ -91,7 +100,7 @@ pub fn scanout_target_create(format: u32, width: u32, height: u32) -> Result<u64
 /// `RESOURCE_CREATE` of a buffer of `size` bytes.
 pub fn buffer_create(size: u64) -> Result<u64, i64> {
     let mut a = abi::ResourceCreate { kind: abi::kind::BUFFER, size, ..abi::ResourceCreate::ZERO };
-    match call_with(op::RESOURCE_CREATE, &mut a) {
+    match uninterrupted(|| call_with(op::RESOURCE_CREATE, &mut a)) {
         0 => Ok(a.handle),
         e => Err(e),
     }

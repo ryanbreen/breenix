@@ -6,13 +6,13 @@ use rows::Rows;
 #[macro_export] macro_rules! diag_println { ($($arg:tt)*) => { eprintln!($($arg)*); } }
 mod log { macro_rules! log_warn { ($($arg:tt)*) => { eprintln!($($arg)*) } } pub(crate) use log_warn as warn; }
 mod platform_config { pub fn is_qemu()->bool { false } }
-use std::{cell::RefCell, collections::{BTreeMap, VecDeque}, sync::{Arc, Mutex, MutexGuard, atomic::Ordering}};
+use std::{cell::RefCell, collections::{BTreeMap, VecDeque}, sync::{Arc, Mutex, MutexGuard, atomic::{AtomicU32, Ordering}}};
 use gpu_abi::{self as abi, fence_status, format, stream::{self, Resolver, TargetInfo}};
 use breengel_abi::{Plain, Rect};
 use gpu_abi::Plain as GpuPlain;
 const PAGE:usize=4096;
 const EIO:i64=5; const EINVAL:i64=22; const ENOMEM:i64=12; const ENODEV:i64=19;
-const EINTR:i64=4; const EFAULT:i64=14; const FLIP_Y:bool=false;
+const EINTR:i64=4; const ESTALE:i64=116; const EFAULT:i64=14; const FLIP_Y:bool=false;
 #[allow(dead_code)] // The native translator embeds the full catalogue.
 #[path="ROOT/kernel/src/gpu/gk208/gr/shaders.rs"] mod shaders;
 mod gk208 {
@@ -114,6 +114,7 @@ fn await_sync_traced(_: u64, _: Option<()>, fence_driven: bool) -> Result<Done, 
     assert!(fence_driven);
     ADMITTED.with(|answer| answer.take().unwrap().map_err(|e| (e, 0)))
 }
+fn await_replay(serial: u64) -> Result<Done, (i64, u32)> { await_sync_traced(serial, None, true) }
 fn replay_request(serial:u64,req:Request,ctx:u32,holds:&[u32],reading:&[u32])->Result<Done,i64>{
     match req {
         Request::Attach => exec_ok(|_|Some(Request::Attach),ctx,holds),
@@ -178,6 +179,8 @@ mod svga {pub mod encode{
     pub fn translate(_: &mut Dx,_:&[u32],_:&[u32],_:&impl crate::encode::Bindings,_:Extras,_:Option<Backing>,_:Option<u64>)->Option<(Out,())>{Some((Out{sizes:vec![],chunks:vec![]},()))}
 }}
 mod syscall {
+    pub mod errno{pub const RESTART_CALL:i32=i32::MAX;}
+    pub fn check_signals_for_wait()->Option<i32>{None}
     pub mod window{pub fn copy_out<T>(_:u64,_:&T)->Result<(),i32>{Ok(())}}
     pub mod userptr{pub fn write_user_bytes(dst:u64,src:*const u8,n:usize)->Result<(),()>{
         let bytes=unsafe{std::slice::from_raw_parts(src,n)};
@@ -192,8 +195,19 @@ mod gpu {pub mod window_targets {
     use crate::*;
     // WRITER
     pub struct Context{pub owner:u64,pub id:u32}
-    impl Context{fn get(owner:u64)->Result<Arc<Self>,i64>{Ok(Arc::new(Self{owner,id:1}))}}
-    pub struct Target{pub context:Arc<Context>,pub id:u32,pub handle:u64,pub width:u32,pub height:u32}
+    impl Context{
+        /// As production: the owner's live context, or a new one in place of one the watchdog gave up.
+        fn get(owner:u64)->Result<Arc<Self>,i64>{
+            let id=with_core(|c|{
+                if let Some((&id,_))=c.contexts.iter().find(|(_,x)|x.state==CtxState::Live){return id;}
+                let id=c.contexts.keys().next_back().unwrap()+1;
+                c.contexts.insert(id,context());
+                id
+            }).unwrap();
+            Ok(Arc::new(Self{owner,id}))
+        }
+    }
+    pub struct Target{pub owner:u64,pub attached:AtomicU32,pub id:u32,pub handle:u64,pub width:u32,pub height:u32}
     /// The fixture's targets have no device retirement to wait for: a capture's pin drops its reference.
     pub fn finish_read(target: Arc<Target>) -> Result<(), i32> { drop(target); Ok(()) }
     impl Target{
@@ -241,21 +255,25 @@ mod window {
     }
     pub mod ops {
         use super::*;
-        use breengel_abi::{Acquire,Capture,Commit,Meta,errno::{EBUSY,EFAULT,EINTR,EINVAL,ENOENT,ENOMEM,ETIMEDOUT}};
+        use breengel_abi::{event_kind,Acquire,Capture,Commit,Meta,WindowEvent,errno::{EBUSY,EFAULT,EINVAL,ENOENT,ENOMEM,ETIMEDOUT}};
         use super::present::Pin;
         use mem::Mem;
         enum IpcDeadline{Never,Monotonic(u64)}
-        enum WaitEnd{Woken,TimedOut,Interrupted(())}
+        enum WaitEnd{Woken,TimedOut,Interrupted(u64)}
         fn now_ns()->u64{0}
         fn wait_on(_: &Queue,_:&IpcDeadline,pending:impl FnOnce()->bool)->WaitEnd{
             if pending(){event("pool-wait");WaitEnd::TimedOut}else{WaitEnd::Woken}
         }
         fn stall(){let action=CAPTURE_ACTION.with(|a|a.borrow_mut().take());if let Some(action)=action{action();}}
+        fn tell(_:u64,fill:impl FnOnce(&mut WindowEvent)){
+            let mut e=WindowEvent::ZERO;fill(&mut e);
+            assert_eq!((e.kind,e.width,e.height),(event_kind::RESIZE_REQUESTED,8,8));event("frame-asked");
+        }
         // OPS
     }
     pub fn reset(){REGISTRY.lock().windows = Rows::new();}
     pub fn install(){
-        let targets:[Arc<Target>;2]=[1,2].map(|id|Arc::new(Target{context:Arc::new(gpu::window_targets::Context{owner:7,id:1}),id,handle:100+u64::from(id),width:8,height:8}));
+        let targets:[Arc<Target>;2]=[1,2].map(|id|Arc::new(Target{owner:7,attached:AtomicU32::new(1),id,handle:100+u64::from(id),width:8,height:8}));
         let buffers=targets.into_iter().enumerate().map(|(i,mem)|Buffer{uid:i as u64+10,write_incarnation:1,
             draining:false,mem,addr:101+i as u64,state:if i==0{BufState::Front}else{BufState::Free},
             acquired:false,replaying:false,committing:false,base:if i==0{1}else{0},pins:0}).collect();
@@ -264,6 +282,7 @@ mod window {
             acquire_error:false,failed_publications:0,waits:Arc::new(Waits{acquire:Queue,events:Arc::new(Queue),gate:Queue}),
             log:VecDeque::new(),log_floor:0,present:Present{pending:PRESENT_DAMAGE_EMPTY}}).unwrap();
     }
+    pub fn front_index()->Option<usize>{REGISTRY.lock().windows.get(&1).unwrap().front}
     pub fn front()->u64{REGISTRY.lock().windows.get(&1).unwrap().front_commit}
     pub fn match_candidate_base() {
         let mut registry = REGISTRY.lock();
@@ -295,11 +314,12 @@ mod window {
     pub fn tree_pins()->[u32;3]{REGISTRY.lock().windows.get(&1).unwrap().tree_pins}
     pub fn len()->usize{REGISTRY.lock().windows.get(&1).unwrap().buffers.len()}
 }
+fn context()->Ctx{Ctx{owner:7,totals:Totals::default(),errors_in_row:0,state:CtxState::Live,dropped:false,busy:false,inflight:vec![],objects:Objects,dx:Dx,vb:3,scratch:4,scratch_texture:5}}
 fn setup(){
     CHARGE_LIMIT.with(|limit|limit.set(u64::MAX));
     INTERRUPT_COPY.with(|f|*f.borrow_mut()=false);
     window::reset();USER.with(|u|u.borrow_mut().fill(0));EVENTS.with(|e|e.borrow_mut().clear());FAIL_COPY.with(|f|*f.borrow_mut()=false);
-    with_core(|c|{*c=Core::default();c.contexts.insert(1,Ctx{owner:7,totals:Totals::default(),errors_in_row:0,state:CtxState::Live,dropped:false,busy:false,inflight:vec![],objects:Objects,dx:Dx,vb:3,scratch:4,scratch_texture:5});
+    with_core(|c|{*c=Core::default();c.contexts.insert(1,context());
         for id in [1,2]{let mut image=vec![id as u8*0x11;256];for p in image.chunks_exact_mut(4){p[3]=0x13;}
             c.resources.insert(id,Resource{lost:false,invalid:false,window_sealed:id==1,reading:false,cpu_reading:false,holds:0,invalidated_by:0,writers:0,accepted:vec![],epoch:1,generation:1,last:None,
                 backing:Arc::new(Pages::new(1).unwrap()),pitch:64,image});}
@@ -393,6 +413,26 @@ fn commit_oom_returns_before_changing_the_front_or_accepting_the_candidate() {
     EVENTS.with(|e|{let e=e.borrow();assert!(e.iter().position(|x|*x=="source-fence-ended").unwrap()<e.iter().position(|x|*x=="native-submit").unwrap());});
     FAIL_COPY.with(|f|*f.borrow_mut()=true);assert_eq!(window::acquire().err(),Some(5));
     assert!(with_core(|c|c.resources[&2].window_sealed).unwrap());
+}
+/// The watchdog gave up the context that replays a window's front: one ACQUIRE fails, and
+/// the next replays in a context made in its place (#4601).
+#[test] fn an_acquire_after_a_lost_replay_context_replays_in_a_new_one(){
+    setup();FAIL_COPY.with(|f|*f.borrow_mut()=true);
+    assert_eq!(window::acquire().err(),Some(5));
+    assert!(with_core(|c|c.contexts[&1].state==CtxState::Quarantined).unwrap());
+    FAIL_COPY.with(|f|*f.borrow_mut()=false);
+    let a=window::acquire().expect("the lost context is used for good");assert_eq!((a.buffer,a.base,a.replay_full),(1,1,1));
+    with_core(|c|assert_eq!(c.resources[&2].image,c.resources[&1].image));
+}
+/// A device reset took the buffers: the window has no front, so the scene does without it, its
+/// owner is asked for a frame once, and ACQUIRE says that new buffers are needed.
+#[test] fn a_reset_takes_the_front_and_asks_for_a_frame(){
+    setup();window::ops::pools_lost();assert_eq!(window::front_index(),Some(0));
+    with_core(|c|for r in c.resources.values_mut(){r.lost=true;});
+    assert_eq!(window::acquire().err(),Some(ESTALE as i32));
+    window::ops::pools_lost();window::ops::pools_lost();
+    assert_eq!(window::front_index(),None);
+    EVENTS.with(|e|assert_eq!(e.borrow().iter().filter(|x|**x=="frame-asked").count(),1));
 }
 #[test] fn capture_keeps_whole_old_pixels_and_tree_across_resize_or_destroy(){
     for resize in [true,false]{setup();

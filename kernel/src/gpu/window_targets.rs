@@ -134,7 +134,10 @@ pub fn release_context(owner: u64) {
 
 /// A window buffer. Handles are process-local; `id` is only for the compositor's core path.
 pub struct Target {
-    context: Arc<Context>,
+    owner: u64,
+    /// The private context the buffer was last attached to for a copy or a clear. The
+    /// watchdog can give that context up, and the next replay uses the one made after it.
+    attached: AtomicU32,
     id: u32,
     handle: u64,
     width: u32,
@@ -262,7 +265,7 @@ impl Target {
         if core::mem::replace(&mut self.ended, true) {
             return None;
         }
-        let _ = destroy_resource(self.context.owner, self.handle);
+        let _ = destroy_resource(self.owner, self.handle);
         let receipt = with_core(|c| {
             let reserved = c.resources.get_mut(&self.id).and_then(|r| {
                 r.window_owner_hold = false;
@@ -310,8 +313,8 @@ impl Target {
                 return Err(error);
             }
         };
-        let target = Arc::try_new(Self { context, id, handle, width, height, bytes: bytes as u64, ended: false, retire })
-            .map_err(|_| ENOMEM)?;
+        let target = Arc::try_new(Self { owner, attached: AtomicU32::new(context.id), id, handle, width, height,
+            bytes: bytes as u64, ended: false, retire }).map_err(|_| ENOMEM)?;
         let pairs = with_core(|c| {
             let proc = c.procs.get(&owner).ok_or(EIO)?;
             let mut pairs = Vec::new();
@@ -324,7 +327,7 @@ impl Target {
         Ok(target)
     }
 
-    pub fn revoke(&self) { let _ = destroy_resource(self.context.owner,self.handle); }
+    pub fn revoke(&self) { let _ = destroy_resource(self.owner,self.handle); }
 
     pub fn handle(&self) -> u64 { self.handle }
     /// The core resource, for the composition path that samples this target (414 op 19).
@@ -358,11 +361,12 @@ impl Target {
         }).unwrap_or(Err(ENODEV)).map_err(|e| e as i32)
     }
 
-    /// Reset loses the whole pool's contents; replay cannot recover a lost front.
+    /// Reset loses the whole pool's contents; replay cannot recover a lost front. ESTALE
+    /// tells the owner to make new buffers with RESIZE.
     pub fn available(&self) -> Result<(), i32> {
         with_core(|c| match c.resources.get(&self.id) {
             Some(resource) if !resource.lost => Ok(()),
-            _ => Err(EIO),
+            _ => Err(ESTALE),
         }).unwrap_or(Err(ENODEV)).map_err(|e| e as i32)
     }
 
@@ -427,13 +431,17 @@ impl Target {
     }
 
     fn execute(&self, words: &[u32], source: Option<&Target>) -> Result<(), i64> {
-        let ctx = self.context.id;
-        // The source's own context has it attached from when it was made.
-        if let Some(src) = source.filter(|src| !Arc::ptr_eq(&src.context, &self.context)) {
+        // Held to the end: the context the owner's buffers were made in, or the one made after
+        // the watchdog gave that one up. A buffer is attached to each once.
+        let context = Context::get(self.owner)?;
+        let ctx = context.id;
+        for target in [Some(self), source].into_iter().flatten() {
+            if target.attached.load(Ordering::Acquire) == ctx { continue; }
             let serial = with_core(|c| c.serial()).ok_or(ENODEV)?;
-            let request = dev::ctx_attach(Tag::Sync(serial), ctx, src.id).ok_or(ENOMEM)?;
-            let answer = replay_request(serial, request, ctx, &[src.id], &[])?;
+            let request = dev::ctx_attach(Tag::Sync(serial), ctx, target.id).ok_or(ENOMEM)?;
+            let answer = replay_request(serial, request, ctx, &[target.id], &[])?;
             if !dev::ok(answer.answer) { return Err(EIO); }
+            target.attached.store(ctx, Ordering::Release);
         }
         wait_for(None, true, |c| {
             let context = c.contexts.get(&ctx)?;
@@ -452,7 +460,7 @@ impl Target {
             c.resources.get_mut(&self.id)?.writers += 1;
             Some(Ok(()))
         }).map_err(|_| EINTR)??;
-        let result = self.execute_taken(words, source);
+        let result = self.execute_taken(ctx, words, source);
         with_core(|c| {
             if let Some(context) = c.contexts.get_mut(&ctx) { context.busy = false; }
             if let Some(r) = c.resources.get_mut(&self.id) {
@@ -467,8 +475,7 @@ impl Target {
         result
     }
 
-    fn execute_taken(&self, words: &[u32], source: Option<&Target>) -> Result<(), i64> {
-        let ctx = self.context.id;
+    fn execute_taken(&self, ctx: u32, words: &[u32], source: Option<&Target>) -> Result<(), i64> {
         let bindings = Bindings { destination: self, source };
         let (mut objects, mut dx, vb, scratch, scratch_texture) = with_core(|c| {
             let x = c.contexts.get(&ctx).ok_or(EIO)?;
@@ -481,7 +488,7 @@ impl Target {
                 use crate::gk208::encode as native;
                 let plan = stream::validate(words, &bindings).map_err(|_| EINVAL)?;
                 let bytes = native::reservation_bytes(words, &plan, false).ok_or(ENOMEM)?;
-                let charge = Charge::new(self.context.owner, bytes, true)?;
+                let charge = Charge::new(self.owner, bytes, true)?;
                 let mut frame = native::translate_resident(words, &bindings)
                     .map_err(|e| if e == native::NO_MEMORY { ENOMEM } else { EINVAL })?;
                 frame.compact().map_err(|_| ENOMEM)?;
@@ -545,10 +552,7 @@ impl Target {
             for (request, serial, fence) in requests {
                 send_sync(serial, request, ctx, ids, readers).map_err(|(errno, _)| errno)?;
                 admitted = true;
-                let answer = await_sync_traced(serial,
-                    #[cfg(target_arch = "x86_64")] None,
-                    #[cfg(target_arch = "x86_64")] true,
-                ).map_err(|(errno, _)| errno)?;
+                let answer = await_replay(serial).map_err(|(errno, _)| errno)?;
                 if !dev::ok(answer.answer) || !answer.matches_fence(fence) { return Err(EIO); }
                 last = Some(LastWrite { ctx,device_ctx:dev::context_id(ctx),fence:answer.echoed,serial,answer:answer.answer,kind:dev::draw_kind() });
             }
@@ -704,7 +708,7 @@ pub fn scene_epoch(owner: u64, context: u64) -> Result<SceneEpoch, i32> {
         let ctx = c.contexts.get(&id).ok_or(EINVAL)?;
         if ctx.state != CtxState::Live || ctx.dropped {
             refused = Some((id, ctx.state, ctx.dropped, ctx.device_alive, ctx.errors_in_row, ctx.warm_failures));
-            return Err(EIO);
+            return Err(ESTALE);
         }
         let mode = c.display.modes[c.display.mode as usize];
         Ok(SceneEpoch { reset: c.epoch, owner_sequence: c.display.owner_sequence,

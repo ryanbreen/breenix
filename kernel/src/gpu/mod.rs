@@ -117,7 +117,7 @@ use alloc::vec::Vec;
 use core::cell::Cell;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
-use gpu_abi::errno::{EAGAIN, EDQUOT, EFAULT, EINTR, EINVAL, EIO, ENODEV, ENOMEM, ENOSYS, ETIMEDOUT};
+use gpu_abi::errno::{EAGAIN, EDQUOT, EFAULT, EINTR, EINVAL, EIO, ENODEV, ENOMEM, ENOSYS, ESTALE, ETIMEDOUT};
 use gpu_abi::stream::{self, Resolver, TargetInfo};
 use gpu_abi::{self as abi, readback_reason, capability, fence_status, format, kind, limits, record, test_point, Plain};
 
@@ -691,6 +691,8 @@ struct Core {
     stalled: bool,
     quarantined_at: Option<u64>,
     last_progress: u64,
+    /// When the native head last accepted a flip, a PRESENT's or the kernel's own.
+    flip_accepted: u64,
     reset_wanted: bool,
     resetting: bool,
     /// The one catalogue warm-up step the device has, if any.
@@ -958,6 +960,7 @@ impl Core {
             stalled: false,
             quarantined_at: None,
             last_progress: 0,
+            flip_accepted: 0,
             reset_wanted: false,
             resetting: false,
             warm_step: None,
@@ -1538,6 +1541,7 @@ impl Core {
                 Reap::Accepted(Tag::Submit { serial, .. }) => {
                     any = true;
                     self.last_progress = now_ns();
+                    self.flip_accepted = self.last_progress;
                     self.present_accepted(serial);
                 }
                 #[cfg(target_arch = "x86_64")]
@@ -1545,6 +1549,7 @@ impl Core {
                     // Kernel screen presents remain synchronous until the latch.
                     any = true;
                     self.last_progress = now_ns();
+                    self.flip_accepted = self.last_progress;
                 }
                 #[cfg(target_arch = "x86_64")]
                 Reap::Accepted(_) => { self.fault(); break; }
@@ -1889,7 +1894,10 @@ impl Core {
 
     /// The watchdog (section 1.4.1): quarantine the context of a submission or a
     /// synchronous request the device has not answered 2 s after it was sent, and have the
-    /// device reset when it then makes no progress for 2 s.
+    /// device reset when it then makes no progress for 2 s. A native flip that has not latched
+    /// 4 s after the head accepted it resets it whatever else progresses: the head answers
+    /// apart from the engines that draw, and every later flip waits for that latch. The
+    /// device says whether one is owed, a PRESENT's or the kernel's own (`Tag::Sync`).
     fn watchdog(&mut self, now: u64) {
         if self.dev.is_none() || self.reset_wanted {
             return;
@@ -1898,7 +1906,11 @@ impl Core {
             let busy = self.stalled || !self.backlog.is_empty() || self.dev.as_ref().is_some_and(|d| d.outstanding() > 0);
             if !busy {
                 self.quarantined_at = None;
-            } else if now.saturating_sub(at.max(self.last_progress)) >= limits::WATCHDOG_NS {
+            }
+            let unlatched = self.dev.as_ref().is_some_and(|d| d.flipping())
+                && now.saturating_sub(self.flip_accepted) >= 2 * limits::WATCHDOG_NS;
+            let since = if unlatched { at } else { at.max(self.last_progress) };
+            if busy && now.saturating_sub(since) >= limits::WATCHDOG_NS {
                 self.reset_wanted = true;
                 notify();
                 wake_reaper();
@@ -2332,7 +2344,8 @@ fn wait_for_completion<T>(deadline: Option<u64>, interruptible: bool, mode: Comp
         let braked = crate::task::park::braked_for_prepared_wait();
         let woke = wait_event_prepared(seen, wake, mode != CompletionWait::Worker && probe.is_some());
         drop(braked);
-        if woke.is_err() && interruptible { return Err(Stop::Interrupted); }
+        // As in `wait_for_traced`.
+        if interruptible && woke.is_err_and(|e| e != crate::syscall::errno::RESTART_CALL) { return Err(Stop::Interrupted); }
     }
 }
 
@@ -2440,7 +2453,10 @@ fn wait_for_traced<T>(deadline: Option<u64>, interruptible: bool, mut f: impl Fn
             t.blocked(stage, if polled { 1 } else { 2 }, at, tick);
         }
         drop(braked);
-        if woke.is_err() && interruptible {
+        // A signal that came after the look above answers `RESTART_CALL`, for a stop as well
+        // as for a signal with a handler: the next pass looks again, holds a stop until
+        // SIGCONT, and ends for a handler.
+        if interruptible && woke.is_err_and(|e| e != crate::syscall::errno::RESTART_CALL) {
             return Err(Stop::Interrupted);
         }
     }
@@ -2553,6 +2569,28 @@ fn await_sync_traced(serial: u64,
             })
         }
     }
+}
+
+/// As [`await_sync_traced`], for a copy or clear of a window's buffer that the device has
+/// already been given (`window_targets::Target::execute_taken`): only a kill ends it. The
+/// watchdog bounds it, and to leave it for a signal with a handler would give up the context
+/// that the owner's next replays use.
+fn await_replay(serial: u64) -> Result<Done, (i64, u32)> {
+    let outcome = wait_for_traced(None, false, |c| {
+        if let Some(d) = c.take_done(&serial) {
+            return Some(Ok(d));
+        }
+        if let Some(s) = c.syncs.get(&serial).filter(|s| s.failed) {
+            return Some(Err((EIO, s.why)));
+        }
+        crate::syscall::fatal_signal_pending().then_some(Err((EINTR, 0)))
+    }, #[cfg(target_arch = "x86_64")] None,
+        #[cfg(target_arch = "x86_64")] true, #[cfg(target_arch = "x86_64")] None)
+        .unwrap_or(Err((EINTR, 0)));
+    if outcome.is_err() {
+        with_core(|c| c.abandon(serial));
+    }
+    outcome
 }
 
 /// Build and run one synchronous command, requiring a success answer.
@@ -2893,6 +2931,7 @@ fn reaper() {
         post_hung(&hung.0, hung.1, &mut hung_losses);
         if reset {
             reset_device(tid);
+            crate::window::ops::pools_lost();
             continue;
         }
         #[cfg(target_arch = "x86_64")]
@@ -4733,7 +4772,7 @@ fn submit_stream(tgid: u64, a: &mut abi::Submit, mut extra: Option<Extra<'_>>, o
     }
     let id = with_core(|c| match c.ctx_of(tgid, a.context).and_then(|id| c.contexts.get(&id)) {
         None => Err(EINVAL),
-        Some(ctx) if ctx.state != CtxState::Live => Err(EIO),
+        Some(ctx) if ctx.state != CtxState::Live => Err(ESTALE),
         Some(ctx) => Ok(ctx.id),
     })
     .ok_or(ENODEV)??;
@@ -4817,10 +4856,10 @@ fn submit_stream(tgid: u64, a: &mut abi::Submit, mut extra: Option<Extra<'_>>, o
         // An alias's window keeps its target after the client destroyed the handle.
         if named_ids.iter().any(|rid| !c.resources.get(rid).is_some_and(|r| (!r.dropped || alias(rid)) && !r.lost)) { return Some(Err(EINVAL)); }
         let Some(ctx) = c.contexts.get_mut(&id) else {
-            return Some(Err(EIO));
+            return Some(Err(ESTALE));
         };
         if ctx.state != CtxState::Live || ctx.dropped {
-            return Some(Err(EIO));
+            return Some(Err(ESTALE));
         }
         if scanout_busy {
             #[cfg(target_arch = "x86_64")]
@@ -5376,7 +5415,7 @@ fn submit_stream(tgid: u64, a: &mut abi::Submit, mut extra: Option<Extra<'_>>, o
     let prepared = with_core(|c| -> Result<u64, i64> {
         let ctx = c.contexts.get(&id).ok_or(EINVAL)?;
         if ctx.state != CtxState::Live || !ctx.device_alive || ctx.dropped {
-            return Err(EIO);
+            return Err(ESTALE);
         }
         for rid in &named_ids {
             match c.resources.get(rid) {
@@ -5564,7 +5603,7 @@ fn vertex_buffer_for(tgid: u64, ctx: u32, serial: u64, bytes: u64) -> Result<Opt
     // Take a range of the current arena when it has room for this submission.
     let take = |c: &mut Core| -> Option<Result<(u32, u32, u32), i64>> {
         let context = c.contexts.get_mut(&ctx)?;
-        if context.state != CtxState::Live || context.dropped { return Some(Err(EIO)); }
+        if context.state != CtxState::Live || context.dropped { return Some(Err(ESTALE)); }
         let arena = context.vertex_arena.as_mut()?;
         let offset = arena.ranges.pin_range(serial, requested)?;
         let (rid, capacity) = (arena.id, if arena.ready { 0 } else { arena.ranges.capacity });
@@ -5609,8 +5648,8 @@ fn vertex_buffer_for(tgid: u64, ctx: u32, serial: u64, bytes: u64) -> Result<Opt
     }
     let reserved = wait_for(None, true, |c| {
         if let Some(range) = take(c) { return Some(range); }
-        let Some(context) = c.contexts.get(&ctx) else { return Some(Err(EIO)) };
-        if context.vertex_arena.is_none() { return Some(Err(EIO)); }
+        let Some(context) = c.contexts.get(&ctx) else { return Some(Err(ESTALE)) };
+        if context.vertex_arena.is_none() { return Some(Err(ESTALE)); }
         // Test point 31's kept answers would hold their ranges for good.
         if context.depth.is_some() { c.release_depth(ctx); }
         None
@@ -5630,7 +5669,7 @@ fn private_vertex_storage(tgid: u64, ctx: u32, capacity: u32, holds: u32, ranges
     let backing = Arc::try_new(backing).map_err(|_| ENOMEM)?;
     let unref = reserve_unref()?;
     with_core(|c| {
-        if !c.contexts.get(&ctx).is_some_and(|x| x.state == CtxState::Live && !x.dropped) { return Err(EIO); }
+        if !c.contexts.get(&ctx).is_some_and(|x| x.state == CtxState::Live && !x.dropped) { return Err(ESTALE); }
         let rid = c.next_res;
         c.next_res += 1;
         let mut r = new_res(0, kind::BUFFER, format::B8G8R8A8, 0, 0, capacity as u64, 0, backing, c.epoch);
@@ -5688,8 +5727,8 @@ fn scratch_for(tgid: u64, ctx: u32, class: u32, w: u32, h: u32) -> Result<u32, i
     let backing = Arc::try_new(backing).map_err(|_| ENOMEM)?;
     let unref = reserve_unref()?;
     with_core(|c| {
-        let context = c.contexts.get_mut(&ctx).ok_or(EIO)?;
-        if context.state != CtxState::Live || context.dropped { return Err(EIO); }
+        let context = c.contexts.get_mut(&ctx).ok_or(ESTALE)?;
+        if context.state != CtxState::Live || context.dropped { return Err(ESTALE); }
         if context.private_scratch.iter().filter(|s| s.class == class).count() >= limits::IN_FLIGHT { return Err(ENOMEM); }
         context.private_scratch.try_reserve(1).map_err(|_| ENOMEM)?;
         let rid = c.next_res; c.next_res += 1;
@@ -5758,7 +5797,7 @@ fn op_upload(arg: u64, len: u64) -> Result<u64, i64> {
         let ctx = c.ctx_of(tgid, a.context).ok_or(EINVAL)?;
         let x = c.contexts.get(&ctx).ok_or(EINVAL)?;
         if x.state != CtxState::Live || !x.device_alive || x.dropped {
-            return Err(EIO);
+            return Err(ESTALE);
         }
         let id = c.res_of(tgid, a.resource).ok_or(EINVAL)?;
         let r = c.resources.get(&id).ok_or(EINVAL)?;

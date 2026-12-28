@@ -44,6 +44,7 @@ pub mod job;
 pub mod local_time;
 pub mod font;
 pub mod look;
+pub mod pace;
 pub mod tree;
 pub mod tree_page;
 

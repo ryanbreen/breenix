@@ -3,7 +3,7 @@ import json
 import subprocess
 import sys
 import unittest
-from gt710_breengel_selection_test import API, ROOT, NAMES, SEAT, TOTAL, boot
+from gt710_breengel_selection_test import API, LATER, ROOT, NAMES, TOTAL, boot
 from gt710_breengel_evidence_test import composition_capture
 
 
@@ -23,7 +23,7 @@ class FullAcceptance(unittest.TestCase):
         prior = json.loads((ROOT / 'docs/gui/gt710-step-9-3.json').read_text())['cases']
         added = set(NAMES) - set(prior)
         self.assertEqual(added, {'composition/present-rate', 'isolation/retired-ops',
-                                'isolation/test-hooks-absent'} | SEAT)
+                                'isolation/test-hooks-absent'} | LATER)
         for name in sorted(added):
             failed = original.replace(f'CASE {name} PASS ms=1', f'CASE {name} FAIL ms=1')
             failed = failed.replace(next(line for line in failed.splitlines()
