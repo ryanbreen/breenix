@@ -66,7 +66,9 @@ enough, and a fault that finds no frame, for a new page, a copy-on-write copy, o
 a page to read from a file or from swap, waits for one of its passes, at most four
 times in all. So does a fault whose filesystem or disk has no memory for the read
 of a file's page. An open of a file in `/proc` that finds no memory for the text waits
-in the same way. Most other system calls that the kernel has no memory for fail
+in the same way, but no process is ended for it. So a wait in which memory came
+free, which others can have taken, does not count for the first 30 seconds.
+Most other system calls that the kernel has no memory for fail
 with ENOMEM at once, although pages could go to swap. `swapd` goes round the
 address spaces in turn; a process made during a round has its turn in the next. On
 x86-64 a page used since the last pass gets another
