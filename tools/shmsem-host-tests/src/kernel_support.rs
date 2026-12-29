@@ -113,6 +113,10 @@ pub mod process {
 pub mod address_space {
     use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
+    pub fn read_implies_exec() -> bool {
+        false
+    }
+
     pub struct Mapping {
         pub vmas: Vec<crate::memory::vma::Vma>,
         pub mmap_hint: u64,

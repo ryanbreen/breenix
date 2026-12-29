@@ -63,7 +63,7 @@ fn format_three(mode: &str) -> intent::Captured {
 
 #[test]
 fn read_only_root_has_writable_breenfs_tmp_and_run() {
-    let _registry = TEST_MOUNTS.lock().unwrap();
+    let _registry = TEST_MOUNTS.lock();
     let (root_id, root_fs) = root(true);
     let root_ino = root_fs.root().unwrap();
 
@@ -112,7 +112,7 @@ fn read_only_root_has_writable_breenfs_tmp_and_run() {
 
 #[test]
 fn writable_and_legacy_boots_do_not_allocate_volatile_storage() {
-    let _registry = TEST_MOUNTS.lock().unwrap();
+    let _registry = TEST_MOUNTS.lock();
     let (id, _) = root(false);
     mount_volatile_if_needed(&format_three("rw"), || {
         panic!("allocated a disk for a rw root")
@@ -208,7 +208,7 @@ fn memory_device_obeys_recording_device_publication_order() {
 
 #[test]
 fn volatile_mounts_replace_read_only_generation_binds() {
-    let _registry = TEST_MOUNTS.lock().unwrap();
+    let _registry = TEST_MOUNTS.lock();
     let (root_id, root_fs) = root(true);
     let root_ino = root_fs.root().unwrap();
     // A selected ext2 generation exposes its shared directory inodes through

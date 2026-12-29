@@ -409,8 +409,12 @@
           "title": "/proc/<pid>/oom_score_adj reads and writes -1000 to 1000, is inherited by fork, and keeps a user above the floor root set (EACCES)"
         },
         {
+          "id": "proc-figures",
+          "title": "/proc/<pid>/status shows the size of the program's text and of the stack as it grows, /proc/meminfo the page tables in use, and /proc/<pid>/syscall the call that a process waits in"
+        },
+        {
           "id": "personality",
-          "title": "personality sets PER_LINUX with the flags it honours and refuses the rest (EINVAL), and fork, exec, uname, and /proc/<pid>/personality follow it"
+          "title": "personality takes the domains and flags that Debian takes, and mmap, mprotect, fork, exec, uname, and /proc/<pid>/personality follow it"
         },
         {
           "id": "sched-attr",
@@ -705,6 +709,14 @@
         {
           "id": "ptrace-tracer-threads",
           "title": "Several threads of a tracer wait for another's child: each hears that it is let go or has ended, one gets its status, and then its parent does; and a thread is traced by the number that gettid gives"
+        },
+        {
+          "id": "ptrace-exec-takes-number",
+          "title": "A tracer that waits for a thread by its number, and did not ask for PTRACE_EVENT_EXEC, gets ECHILD when that thread executes a program and goes on under its process's number, by which the tracer still traces it"
+        },
+        {
+          "id": "ptrace-tracer-thread-ends",
+          "title": "The thread of a tracer that attached ends, alone or together with its tracee, and another thread that waits for the tracee gets its end or ECHILD"
         },
         {
           "id": "ptrace-attach-stopped",

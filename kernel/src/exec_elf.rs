@@ -1259,8 +1259,8 @@ impl<'a> ProcessImage<'a> {
         }
     }
 
-    /// A mapped image's own table (re-keyed to `pid`), loaded ELF, code size
-    /// and VMAs, whose exec bindings now belong to `pid`, or the in-memory
+    /// A mapped image's own table (re-keyed to `pid`), loaded ELF, and
+    /// VMAs, whose exec bindings now belong to `pid`, or the in-memory
     /// bytes the constructor loads into its own table.
     pub(crate) fn into_loaded(self, pid: u64) -> Loaded<'a> {
         match self {
@@ -1273,7 +1273,6 @@ impl<'a> ProcessImage<'a> {
                 Loaded::Mapped(
                     UnpublishedPageTable::from_box(image.table.publish(), pid),
                     image.elf,
-                    image.file_len as usize,
                     image.exec_vmas,
                 )
             }
@@ -1284,7 +1283,7 @@ impl<'a> ProcessImage<'a> {
 /// What a process constructor starts from: see `ProcessImage::into_loaded`.
 #[cfg(not(test))]
 pub(crate) enum Loaded<'a> {
-    Mapped(UnpublishedPageTable, arch::LoadedElf, usize, crate::memory::vma_index::VmaIndex),
+    Mapped(UnpublishedPageTable, arch::LoadedElf, crate::memory::vma_index::VmaIndex),
     Bytes(alloc::borrow::Cow<'a, [u8]>),
 }
 

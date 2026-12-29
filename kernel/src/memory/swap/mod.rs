@@ -34,7 +34,7 @@ use crate::task::waitqueue::WaitQueue;
 use alloc::boxed::Box;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 #[cfg(target_arch = "x86_64")]
 use x86_64::{structures::paging::PhysFrame, PhysAddr};
 
@@ -106,6 +106,18 @@ static PAGES_OUT: AtomicU64 = AtomicU64::new(0);
 #[inline]
 pub(crate) fn on() -> bool {
     ON.load(Ordering::Relaxed) != 0
+}
+
+/// vm.swappiness: of 200 pages that memory pressure takes, those that go to
+/// swap while clean file pages are left. With 0 there are none.
+static SWAPPINESS: AtomicU8 = AtomicU8::new(0);
+
+pub(crate) fn swappiness() -> u8 {
+    SWAPPINESS.load(Ordering::Relaxed)
+}
+
+pub(crate) fn set_swappiness(share: u8) {
+    SWAPPINESS.store(share, Ordering::Relaxed);
 }
 
 /// Whether pages go to swap through a filesystem, so that its commit must not

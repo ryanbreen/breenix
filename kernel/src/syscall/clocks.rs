@@ -22,9 +22,26 @@ pub fn cpu_time(clock: u32) -> Result<Timespec, ErrorCode> {
     })
 }
 
+/// The clocks few ask for (clock_gettime(2)): CLOCK_REALTIME_ALARM (8) and
+/// CLOCK_BOOTTIME_ALARM (9) read as the clocks they are named for, on a machine
+/// that never suspends, and CLOCK_TAI (11) is ahead of CLOCK_REALTIME by the
+/// seconds that adjtimex(2) ADJ_TAI set.
+#[cold]
+pub fn less_used(clock: u32) -> Result<Timespec, ErrorCode> {
+    match clock {
+        8 => super::time::clock_gettime(0),
+        9 => super::time::clock_gettime(1),
+        11 => {
+            let (tv_sec, tv_nsec) = crate::time::get_tai_ns();
+            Ok(Timespec { tv_sec, tv_nsec })
+        }
+        _ => Err(ErrorCode::InvalidArgument),
+    }
+}
+
 pub fn sys_clock_getres(clock: u32, ptr: u64) -> SyscallResult {
     let nanos = match clock {
-        0 | 1 | 4 | 7 => {
+        0 | 1 | 4 | 7 | 8 | 9 | 11 => {
             let hz = crate::time::tsc::frequency_hz();
             if hz == 0 {
                 crate::time::timer::MS_PER_TICK * 1_000_000

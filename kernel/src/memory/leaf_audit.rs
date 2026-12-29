@@ -108,18 +108,19 @@ impl LeafAudit {
 }
 
 /// How many descriptors at the start of `entries` are empty: on both
-/// architectures bit 0 marks a present one. Most of a dead table is empty, so
-/// it is read eight descriptors to a test.
-pub(super) fn vacant_run(entries: &[u64]) -> usize {
-    if entries.first().is_none_or(|entry| entry & 1 != 0) {
+/// architectures bit 0 marks a present one. Most of a table is empty, so it is
+/// read eight descriptors to a test. `value` reads one: a dead table's as it
+/// is, and one other CPUs may be walking (a fork's parent) as an atomic.
+pub(super) fn vacant_run<T>(entries: &[T], value: impl Fn(&T) -> u64) -> usize {
+    if entries.first().is_none_or(|entry| value(entry) & 1 != 0) {
         return 0;
     }
     let whole = entries
         .chunks_exact(8)
-        .take_while(|run| run.iter().fold(0, |any, entry| any | entry) & 1 == 0)
+        .take_while(|run| run.iter().fold(0, |any, entry| any | value(entry)) & 1 == 0)
         .count()
         * 8;
-    whole + entries[whole..].iter().take_while(|entry| *entry & 1 == 0).count()
+    whole + entries[whole..].iter().take_while(|entry| value(entry) & 1 == 0).count()
 }
 
 #[cfg(test)]
@@ -143,7 +144,7 @@ mod tests {
             if skip {
                 cursor.skip_vacant(1, &mut budget, |frame, range| {
                     let entries: Vec<u64> = range.map(|index| present(frame, index).into()).collect();
-                    vacant_run(&entries)
+                    vacant_run(&entries, |entry| *entry)
                 });
                 if budget == 0 {
                     break;
@@ -170,10 +171,10 @@ mod tests {
     fn a_run_of_vacant_entries_ends_at_the_first_present_one() {
         for length in [0, 1, 7, 8, 9, 63, 64, 512] {
             let mut entries = vec![0x7_0000_0000_0ffe_u64; length];
-            assert_eq!(vacant_run(&entries), length);
+            assert_eq!(vacant_run(&entries, |entry| *entry), length);
             for at in 0..length {
                 entries[at] |= 1;
-                assert_eq!(vacant_run(&entries), at, "of {length}");
+                assert_eq!(vacant_run(&entries, |entry| *entry), at, "of {length}");
                 entries[at] &= !1;
             }
         }

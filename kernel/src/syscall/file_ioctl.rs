@@ -5,9 +5,8 @@
 
 use super::errno::{EAGAIN, EINVAL, EOPNOTSUPP, ERANGE, EROFS, ENOTTY};
 use super::SyscallResult;
-use crate::fs::attrs::inode_flags::{self, FS_IOC32_GETFLAGS, FS_IOC32_SETFLAGS, FS_IOC_GETFLAGS, FS_IOC_SETFLAGS};
+use crate::fs::attrs::inode_flags::{self, FS_IOC32_GETFLAGS, FS_IOC32_SETFLAGS, FS_IOC_FSGETXATTR, FS_IOC_GETFLAGS, FS_IOC_SETFLAGS};
 use crate::fs::vfs::fiemap::{self, Fiemap, FiemapExtent, FstrimRange, FIBMAP, FITRIM, FIEMAP_FLAG_SYNC, FS_IOC_FIEMAP};
-use crate::fs::vfs::freeze::{FIFREEZE, FITHAW};
 use crate::fs::vfs::VNode;
 use crate::process::privilege::{require, Operation};
 
@@ -17,28 +16,40 @@ pub fn dispatch(node: &VNode, fd: i32, request: u64, arg: u64) -> Option<Syscall
     let result = match request {
         FS_IOC_GETFLAGS | FS_IOC32_GETFLAGS => get_flags(node, arg),
         FS_IOC_SETFLAGS | FS_IOC32_SETFLAGS => set_flags(node, fd, arg),
+        FS_IOC_FSGETXATTR => get_extended(node, arg),
         FS_IOC_FIEMAP => map(node, arg),
         FIBMAP => fibmap(node, arg),
         FITRIM => fitrim(arg),
-        FIFREEZE | FITHAW => freeze(node, request == FIFREEZE),
         _ => return None,
     };
-    Some(match result {
+    Some(answer(result))
+}
+
+fn answer(result: Result<u64, i32>) -> SyscallResult {
+    match result {
         Ok(value) => SyscallResult::Ok(value),
         Err(errno) => SyscallResult::Err(errno as u64),
-    })
+    }
 }
 
 fn fault(error: u64) -> i32 {
     error as i32
 }
 
-fn get_flags(node: &VNode, arg: u64) -> Result<u64, i32> {
+fn flags_of(node: &VNode) -> Result<u32, i32> {
     if node.filesystem.inode_flags() == 0 {
         return Err(ENOTTY);
     }
-    let flags = node.filesystem.getattr(node.ino).map_err(|e| e.0)?.flags;
-    super::userptr::copy_to_user(arg as *mut u32, &flags).map_err(fault)?;
+    Ok(node.filesystem.getattr(node.ino).map_err(|e| e.0)?.flags)
+}
+
+fn get_flags(node: &VNode, arg: u64) -> Result<u64, i32> {
+    super::userptr::copy_to_user(arg as *mut u32, &flags_of(node)?).map_err(fault)?;
+    Ok(0)
+}
+
+fn get_extended(node: &VNode, arg: u64) -> Result<u64, i32> {
+    super::userptr::copy_to_user(arg as *mut [u32; 7], &inode_flags::extended(flags_of(node)?)).map_err(fault)?;
     Ok(0)
 }
 
@@ -123,14 +134,24 @@ fn fitrim(arg: u64) -> Result<u64, i32> {
     Err(EOPNOTSUPP)
 }
 
-/// FIFREEZE and FITHAW (fsfreeze(8)) on the filesystem holding `node`, for
-/// CAP_SYS_ADMIN only. The argument is unused. A filesystem that cannot
-/// freeze answers EOPNOTSUPP; `fs::vfs::freeze` gives the other errors.
-fn freeze(node: &VNode, freeze: bool) -> Result<u64, i32> {
-    require(Operation::Administer).map_err(fault)?;
-    let fs = &node.filesystem;
-    let result = if freeze { fs.freeze() } else { fs.thaw() };
-    result.map(|()| 0).map_err(|error| error.0)
+/// FIFREEZE and FITHAW (fsfreeze(8)) on the filesystem that holds the open file
+/// `fd`, for CAP_SYS_ADMIN only. A filesystem that cannot freeze answers
+/// EOPNOTSUPP; `fs::vfs::freeze` gives the other errors. A socket, a pipe, /proc,
+/// and /dev cannot either, and are never frozen.
+pub fn freeze(fd: i32, freeze: bool) -> SyscallResult {
+    if let Err(errno) = require(Operation::Administer) {
+        return SyscallResult::Err(errno);
+    }
+    let fs = match super::metadata::io_entry(fd) {
+        Ok(entry) => super::fs::held_filesystem(&entry),
+        Err(errno) => return SyscallResult::Err(errno),
+    };
+    answer(match (fs, freeze) {
+        (Some(fs), true) => fs.freeze().map(|()| 0).map_err(|error| error.0),
+        (Some(fs), false) => fs.thaw().map(|()| 0).map_err(|error| error.0),
+        (None, true) => Err(EOPNOTSUPP),
+        (None, false) => Err(EINVAL),
+    })
 }
 
 crate::syscall::plain_data::plain_data! {

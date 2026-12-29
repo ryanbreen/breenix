@@ -197,7 +197,8 @@ pub fn sys_shmat(id: i32, addr: u64, flags: u32) -> SyscallResult {
         wanted |= EXECUTE;
         prot |= Protection::EXEC.bits();
     }
-    let prot = Protection::from_bits_truncate(prot);
+    // READ_IMPLIES_EXEC asks for no permission that SHM_EXEC would.
+    let prot = Protection::from_bits_truncate(prot).implied(crate::memory::address_space::read_implies_exec());
     let me = match caller() {
         Ok(me) => me,
         Err(e) => return err(e as i32),

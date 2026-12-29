@@ -297,13 +297,13 @@ pub const DEFAULT_SNDBUF: usize = 106_496;
 pub const TIME_WAIT_MS: u64 = 60_000;
 /// How long a closed socket's connection waits for a FIN the peer may never
 /// send. RFC 9293 sets no limit; without one the row would stay for good.
-const ORPHAN_FIN_WAIT2_MS: u64 = 60_000;
+pub(crate) const ORPHAN_FIN_WAIT2_MS: u64 = 60_000;
 
 /// SOMAXCONN, the most connections a listener holds for accept.
 const MAX_BACKLOG: usize = 4096;
 /// Children of one listener whose handshake has not finished, or that wait for
 /// data (TCP_DEFER_ACCEPT), which its backlog does not count (listen(2)).
-const MAX_HALF_OPEN: usize = 256;
+pub(crate) const MAX_HALF_OPEN: usize = 256;
 /// A deferred child whose time is up while accept is behind tries again after this.
 const DEFER_AGAIN_MS: u64 = 1_000;
 

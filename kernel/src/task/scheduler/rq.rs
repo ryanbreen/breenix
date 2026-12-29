@@ -2535,6 +2535,29 @@ pub(super) fn spawn(
 #[cfg(target_arch = "x86_64")]
 const RECLAIM_BATCH: usize = 16;
 
+/// Whether a CPU may still be on the kernel stack of `tid`, which has
+/// terminated and is `held`'s CPU's. That CPU ran the thread last, and what
+/// tells of its leaving changes under the lock held here: `schedule` replaces
+/// `current_thread` and stores `LEAVING_STACK` in one hold, and `switch_in`
+/// moves RSP0 in a later one. The CPU clears `LEAVING_STACK` itself, from
+/// another stack. So all of it is read here, and none of it before the lock:
+/// a CPU that switched away between an early read of `LEAVING_STACK` and the
+/// lock looked as if it had left, while it was on the stack until its `iretq`.
+/// The grace does not cover that, because the interrupts and system calls of
+/// the thread's last stretch count towards it.
+#[cfg(target_arch = "x86_64")]
+fn stack_in_use(held: &mut Held, tid: u64) -> bool {
+    let state = held.state();
+    if state.current_thread == Some(tid) || state.idle_thread == tid {
+        return true;
+    }
+    LEAVING_STACK.iter().any(|leaving| leaving.load(Ordering::Acquire) == tid)
+        || held
+            .thread(tid)
+            .and_then(|thread| thread.kernel_stack_top)
+            .is_some_and(|top| crate::memory::kernel_stack::is_kernel_stack_slot_live(top.as_u64()))
+}
+
 /// Free up to `RECLAIM_BATCH` terminated threads whose stacks a CPU can no
 /// longer be on: the scheduler-wide lock is held (`scheduler`), and only the
 /// run-queue lock of the CPU that owns each thread is taken, without waiting.
@@ -2586,8 +2609,8 @@ pub(super) fn reclaim(scheduler: &mut Scheduler) -> alloc::vec::Vec<Box<Thread>>
         if reclaimed.len() == RECLAIM_BATCH {
             break;
         }
-        let elapsed = scheduler.retirement_grace.fence(tid).is_some_and(super::retirement_grace_elapsed);
-        if !elapsed || LEAVING_STACK.iter().any(|leaving| leaving.load(Ordering::Acquire) == tid) {
+        // A fence once passed stays passed, so it needs no lock.
+        if !scheduler.retirement_grace.fence(tid).is_some_and(super::retirement_grace_elapsed) {
             continue;
         }
         let Some(owner) = owner(tid) else {
@@ -2597,21 +2620,12 @@ pub(super) fn reclaim(scheduler: &mut Scheduler) -> alloc::vec::Vec<Box<Thread>>
         let Some(mut held) = held else {
             continue;
         };
-        if self::owner(tid) != Some(owner)
-            || held.state().current_thread == Some(tid)
-            || held.state().idle_thread == tid
-        {
+        if self::owner(tid) != Some(owner) || stack_in_use(&mut held, tid) {
             continue;
         }
-        let Some(thread) = held.thread(tid) else {
+        let Some(thread) = held.thread(tid).filter(|thread| thread.state == ThreadState::Terminated) else {
             continue;
         };
-        let stack_live = thread
-            .kernel_stack_top
-            .is_some_and(|top| crate::memory::kernel_stack::is_kernel_stack_slot_live(top.as_u64()));
-        if thread.state != ThreadState::Terminated || stack_live {
-            continue;
-        }
         let address = thread as *const Thread;
         let Some(at) = scheduler.threads.iter().position(|boxed| core::ptr::eq(&**boxed, address)) else {
             continue;

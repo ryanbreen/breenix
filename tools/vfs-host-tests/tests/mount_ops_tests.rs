@@ -8,12 +8,12 @@ use crate::{
     fs::native_namei::{self, resolve_from, Mount, SharedWorkingDir, Target, WorkingDir},
     mount_ops::{self, Place},
     permissions::Credentials,
-    statfs_support::{mount as registry, TEST_MOUNTS},
+    statfs_support::{mount as registry, HeldMounts, TEST_MOUNTS},
     syscall_errno::*,
     tmpfs::Tmpfs,
     vfs::{mount_request::TmpfsOptions, FileSystem, NewNode, Remove, VNode},
 };
-use std::sync::{Arc, MutexGuard};
+use std::sync::Arc;
 
 const RW: MountFlags = MountFlags { read_only: false, nosuid: false, nodev: false, noexec: false };
 const RO: MountFlags = MountFlags { read_only: true, ..RW };
@@ -22,7 +22,8 @@ const RO: MountFlags = MountFlags { read_only: true, ..RW };
 struct Tree {
     root: usize,
     fs: Arc<dyn FileSystem>,
-    _registry: MutexGuard<'static, ()>,
+    /// Unmounts what the test leaves.
+    _registry: HeldMounts,
 }
 
 impl Tree {
@@ -32,7 +33,7 @@ impl Tree {
 
     /// The same directories on the filesystem that `mount` makes.
     fn on(kind: &'static str, mount: impl FnOnce(usize) -> Arc<dyn FileSystem>) -> Self {
-        let registry_lock = TEST_MOUNTS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let registry_lock = TEST_MOUNTS.lock();
         let root = registry::allocate_id().unwrap();
         let fs = mount(root);
         let ino = fs.root().unwrap();
@@ -66,18 +67,6 @@ impl Tree {
     fn tmpfs(&self, name: &[u8], flags: MountFlags, data: &[u8]) -> usize {
         mount_ops::new_tmpfs(self.at_root(name), b"scratch".to_vec(), flags, data).unwrap();
         at(&[b"/", name].concat())
-    }
-}
-
-impl Drop for Tree {
-    fn drop(&mut self) {
-        let mut ids: Vec<_> = registry::list_mounts().into_iter().map(|(id, ..)| id).collect();
-        // Children first; a bind's source cannot go before the bind.
-        while !ids.is_empty() {
-            let before = ids.len();
-            ids.retain(|id| registry::unmount(*id, true).is_err());
-            assert_ne!(ids.len(), before, "mounts left over");
-        }
     }
 }
 
@@ -287,7 +276,8 @@ fn mount_points_follow_a_rename_above_them() {
 }
 
 // proc_pid_mounts(5), proc_pid_mountinfo(5): any program may read them, so a
-// refused allocation is the read's ENOMEM.
+// refused allocation is the read's ENOMEM, or costs only a search that a
+// remembered name would have spared. It never leaves a mount or a name out.
 #[test]
 fn listing_the_mounts_without_memory_is_an_error() {
     let tree = Tree::new();
@@ -295,13 +285,19 @@ fn listing_the_mounts_without_memory_is_an_error() {
     let expected = b"tmpfs / tmpfs rw 0 0\nscratch /a\\040b tmpfs rw,nosuid,nodev 0 0\n";
     assert_eq!(registry::mounts_text(0, b"/"), Ok(expected.to_vec()));
     for list in [registry::mounts_text, mount_ops::info] {
+        let whole = list(0, b"/").unwrap();
+        let mut errors = 0;
         for refused in 1.. {
             let (text, made) = sweep_allocation(refused, || list(0, b"/"));
+            if text == Err(Errno(ENOMEM)) {
+                errors += 1;
+            } else {
+                assert_eq!(text.as_ref(), Ok(&whole), "allocation {refused}");
+            }
             if made < refused {
-                assert!(text.is_ok() && refused > 3);
+                assert!(text.is_ok() && errors > 3);
                 break;
             }
-            assert_eq!(text, Err(Errno(ENOMEM)), "allocation {refused}");
         }
     }
 }

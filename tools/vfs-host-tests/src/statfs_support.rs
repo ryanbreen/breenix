@@ -3,7 +3,36 @@ pub use crate::{mount_table, syscall_errno as errno, vfs::{mountinfo, FileSystem
 #[path = "../../../kernel/src/fs/vfs/mount.rs"]
 pub mod mount;
 
-pub static TEST_MOUNTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// The one mount table that the tests of this process share.
+pub static TEST_MOUNTS: TestMounts = TestMounts(std::sync::Mutex::new(()));
+
+pub struct TestMounts(std::sync::Mutex<()>);
+
+/// One test's use of the mount table. It leaves the table empty, also when the
+/// test fails, so that the tests after it start as they would alone. Taken
+/// first, it goes last, after the nodes that the test holds.
+pub struct HeldMounts(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+
+impl TestMounts {
+    pub fn lock(&'static self) -> HeldMounts {
+        HeldMounts(self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))
+    }
+}
+
+impl Drop for HeldMounts {
+    fn drop(&mut self) {
+        let mut ids: Vec<_> = mount::list_mounts().into_iter().map(|(id, ..)| id).collect();
+        // Children first; a bind's source cannot go before the bind.
+        while !ids.is_empty() {
+            let before = ids.len();
+            ids.retain(|id| mount::unmount(*id, true).is_err());
+            if ids.len() == before {
+                assert!(std::thread::panicking(), "mounts left over");
+                return;
+            }
+        }
+    }
+}
 
 pub mod namei {
     #[derive(Clone, Copy)]
@@ -48,7 +77,7 @@ mod dispatch {
 
     #[test]
     fn statfs_reports_distinct_nonzero_mount_ids() {
-        let _registry = super::TEST_MOUNTS.lock().unwrap();
+        let _registry = super::TEST_MOUNTS.lock();
         use crate::{
             adapter::Ext2Adapter, attrs::MountFlags, host_mounts::Fixture, mount_table::Entry,
         };

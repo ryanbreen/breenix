@@ -79,6 +79,9 @@ mod retired;
 mod retired_check;
 
 #[cfg(test)]
+mod reclaim_check;
+
+#[cfg(test)]
 #[allow(dead_code)] // The host fixture only drives publication and drain.
 #[path = "../../../kernel/src/task/wake_inbox.rs"]
 mod wake_inbox;

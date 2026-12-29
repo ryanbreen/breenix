@@ -35,7 +35,7 @@ fn recvmsg_distinguishes_slot_oom_from_control_truncation() {
             "// RECVMSG",
             &format!(
                 "pub fn sys_recvmsg{}",
-                section("pub fn sys_recvmsg", "\ncrate::syscall::plain_data")
+                section("pub fn sys_recvmsg", "\n/// struct mmsghdr")
             ),
         )
         .replace("super::staging::", "staging::");

@@ -43,7 +43,7 @@ fn write(fs: &Fs, node: &VNode, bytes: &[u8]) -> Result<usize, Errno> {
 /// left out of what an unmount wrote.
 #[test]
 fn a_mapping_refuses_the_unmount_and_keeps_its_last_store() {
-    let _serial = TEST_MOUNTS.lock().unwrap();
+    let _serial = TEST_MOUNTS.lock();
     let disk = crate::writable_owner::fixture();
     let fs = mounted(disk.clone(), 4_480);
     let node = create(&fs, b"mapped");
@@ -67,7 +67,7 @@ fn a_mapping_refuses_the_unmount_and_keeps_its_last_store() {
 /// its unmount writes nothing: a copy of the device is being made.
 #[test]
 fn an_unmount_leaves_a_freeze_and_the_frozen_device_alone() {
-    let _serial = TEST_MOUNTS.lock().unwrap();
+    let _serial = TEST_MOUNTS.lock();
     let disk = crate::writable_owner::fixture();
     let fs = mounted(disk.clone(), 4_482);
     let node = create(&fs, b"open");

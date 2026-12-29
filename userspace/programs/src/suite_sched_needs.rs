@@ -7,7 +7,7 @@
 use super::{as_account, become_account, close, ok, open, refused, sc, wait, want, Checked, A, EACCES, EPERM, ESRCH, SIGKILL};
 use breenix_suite::suite::CaseResult;
 use libbreenix::process::{self, ForkResult, PR_GET_LOGIN_TAG, PR_KILL_LOGIN_TAG, PR_SET_LOGIN_TAG};
-use libbreenix::syscall::nr;
+use libbreenix::syscall::{nr, raw};
 use std::ffi::CString;
 use std::time::{Duration, Instant};
 
@@ -20,20 +20,23 @@ const EOPNOTSUPP: i64 = 95;
 const SETPRIORITY: u64 = 141;
 #[cfg(target_arch = "aarch64")]
 const SETPRIORITY: u64 = 140;
+/// memfd_create(2) (libc crate; libbreenix's table lacks it).
+#[cfg(target_arch = "x86_64")]
+const MEMFD_CREATE: u64 = 319;
+#[cfg(target_arch = "aarch64")]
+const MEMFD_CREATE: u64 = 279;
 /// getrlimit(2)'s RLIMIT_NICE (libc crate).
 const RLIMIT_NICE: u64 = 13;
 const O_RDONLY: u64 = 0;
 const WNOHANG: u64 = 1;
 
-/// personality(2): the query value, the flags this kernel honours, and three
-/// it refuses (sys/personality.h in the libc crate). PER_LINUX32 is the
-/// published <linux/personality.h> value; the libc crate lacks it.
+/// personality(2): the query value and flags (sys/personality.h in the libc
+/// crate). PER_LINUX32 is the published <linux/personality.h> value; the libc crate lacks it.
 const QUERY: u64 = 0xffff_ffff;
 const UNAME26: u64 = 0x0002_0000;
 const ADDR_NO_RANDOMIZE: u64 = 0x0004_0000;
 const READ_IMPLIES_EXEC: u64 = 0x0040_0000;
-const MMAP_PAGE_ZERO: u64 = 0x0010_0000;
-const PER_BSD: u64 = 6;
+const ADDR_COMPAT_LAYOUT: u64 = 0x0020_0000;
 const PER_LINUX32: u64 = 8;
 
 /// sched(7) policies and sched_setattr(2)'s flags and sizes. VER0 is the
@@ -128,16 +131,142 @@ fn uname26(release: &str) -> Option<String> {
     Some(format!("2.6.{}{}", 40 + minor, &after[digits..]))
 }
 
-/// personality(2): the query, the flags it honours and refuses, its reach
-/// into uname(2), fork, exec and /proc/<pid>/personality, and PER_LINUX32
-/// where a 32-bit domain exists.
+/// The protections that /proc/self/maps shows of the page at `addr`.
+fn protection(addr: i64) -> Result<String, String> {
+    let maps = read_text("/proc/self/maps")?;
+    let shown = maps.lines().find_map(|line| {
+        let (range, rest) = line.split_once(' ')?;
+        let (start, end) = range.split_once('-')?;
+        let inside = i64::from_str_radix(start, 16).ok()? <= addr && addr < i64::from_str_radix(end, 16).ok()?;
+        inside.then(|| rest[..4].to_string())
+    });
+    shown.ok_or(format!("no mapping at {addr:#x}"))
+}
+
+/// Whether a child on this process's memory (CLONE_VM, CLONE_VFORK, SIGCHLD)
+/// that takes READ_IMPLIES_EXEC took it.
+fn reads_execute_in_a_vfork_child() -> Checked {
+    // The child runs on this very frame, so it calls nothing but these, which are inlined.
+    // SAFETY: the child makes two system calls and ends.
+    let child = unsafe {
+        let child = raw::syscall6(nr::CLONE, 0x100 | 0x4000 | 17, 0, 0, 0, 0, 0) as i64;
+        if child == 0 {
+            let before = raw::syscall1(nr::PERSONALITY, READ_IMPLIES_EXEC);
+            loop {
+                raw::syscall1(nr::EXIT, before);
+            }
+        }
+        child
+    };
+    let status = wait(ok("clone", child)? as i32)?;
+    want(status == 0, format!("the vfork child ended with {status:#x}"))
+}
+
+/// READ_IMPLIES_EXEC and a file on a noexec mount: neither mmap(2) nor
+/// mprotect(2) makes it executable, and to ask for PROT_EXEC is EACCES.
+fn noexec_stays() -> Checked {
+    let dir = super::Dir::new("persona", 0o755, 0, 0)?;
+    // MS_NOEXEC of mount(2).
+    let scratch = super::suite_mount::Mounted::tmpfs(dir.path.clone(), 8, "")?;
+    let file = std::fs::File::options().read(true).write(true).create(true).open(scratch.path("f"));
+    let file = file.map_err(|e| format!("a file on the mount: {e}"))?;
+    file.set_len(4096).map_err(|e| format!("its length: {e}"))?;
+    let fd = std::os::fd::AsRawFd::as_raw_fd(&file) as u64;
+    for (flags, first, second) in [(1, "r--s", "rw-s"), (2, "r--p", "rw-p")] {
+        let at = ok("mmap of the file", sc(nr::MMAP, &[0, 4096, 1, flags, fd, 0]))?;
+        let mapped = protection(at)?;
+        ok("mprotect", sc(nr::MPROTECT, &[at as u64, 4096, 3]))?;
+        let changed = protection(at)?;
+        let asked = sc(nr::MPROTECT, &[at as u64, 4096, 5]);
+        ok("munmap", sc(nr::MUNMAP, &[at as u64, 4096]))?;
+        want((&*mapped, &*changed) == (first, second), format!("on a noexec mount: {mapped}, then {changed}"))?;
+        refused("mprotect with PROT_EXEC on a noexec mount", asked, EACCES)?;
+    }
+    drop(file);
+    drop(scratch);
+    Ok(())
+}
+
+/// Show with the exit status whether the second of two mappings lies above the first.
+pub(super) fn mapping_order_program() -> ! {
+    let map = || sc(nr::MMAP, &[0, 64 << 20, 1, 0x22, u64::MAX, 0]);
+    let (first, second) = (map(), map());
+    process::exit(if first <= 0 || second <= 0 { 3 } else { i32::from(second > first) })
+}
+
+/// What `mapping_order_program` ends with when Breenix's spawn starts it.
+fn spawned_order() -> Result<i32, String> {
+    let program = std::env::current_exe().map_err(|e| format!("this program: {e}"))?;
+    let program = CString::new(program.to_string_lossy().as_bytes()).expect("no NUL");
+    let argv = [program.as_ptr().cast(), c"--mapping-order".as_ptr().cast(), core::ptr::null()];
+    let child = process::spawnv(program.as_bytes_with_nul(), argv.as_ptr()).map_err(|e| format!("spawn: {e}"))?;
+    Ok(wait(child.raw() as i32)? >> 8)
+}
+
+/// What an exec leaves of 0x0fff0000, as on Debian 13: a program that its file gives a
+/// user or group ID loses the flags that move its memory (ADDR_NO_RANDOMIZE,
+/// MMAP_PAGE_ZERO, and ADDR_COMPAT_LAYOUT) too, unless no_new_privs withholds the ID.
+fn set_id_exec_drops_flags() -> Checked {
+    const SHOWN: &str = "/proc/self/personality";
+    let dir = super::Dir::new("persona-id", 0o755, 0, 0)?;
+    let copy = |from: &str, name: &str, group: u32, mode: u32| -> Result<String, String> {
+        let path = dir.path(name);
+        std::fs::copy(from, &path).map_err(|e| format!("a copy of {from}: {e}"))?;
+        ok("chown", super::chown(&path, 0, group))?;
+        ok("chmod", super::chmod(&path, mode))?;
+        Ok(path)
+    };
+    let plain = copy("/bin/cat", "plain", 0, 0o755)?;
+    let user = copy("/bin/cat", "user", 0, 0o4755)?;
+    let group = copy("/bin/cat", "group", super::UG, 0o2755)?;
+    let order = copy("/proc/self/exe", "order", 0, 0o4755)?;
+    want(personality(0x0fff_0000) >= 0, "the flags were not taken")?;
+    let shown = [run_after_exec(&plain, SHOWN)?, run_after_exec(&user, SHOWN)?, run_after_exec(&group, SHOWN)?];
+    want(shown == ["0fbf0000\n", "0f8b0000\n", "0f8b0000\n"], format!("after a plain, a set-user-ID, and a set-group-ID exec: {shown:?}"))?;
+    // It ends with 0 when its mappings go downward.
+    run_after_exec(&order, "--mapping-order")?;
+    in_child("a set-user-ID exec under no_new_privs", || {
+        // PR_SET_NO_NEW_PRIVS (libc crate).
+        if sc(nr::PRCTL, &[38, 1, 0, 0, 0]) != 0 { return 1; }
+        if run_after_exec(&user, SHOWN).as_deref() == Ok("0fbf0000\n") { 0 } else { 2 }
+    })?;
+    want(personality(0) >= 0, "restoring PER_LINUX failed")
+}
+
+/// personality(2): the query, its reach into uname(2), mmap(2), mprotect(2),
+/// shared memory, fork, vfork, spawn, exec, and /proc/<pid>/personality, and
+/// PER_LINUX32 where a 32-bit domain exists.
 pub(super) fn personality_case() -> CaseResult {
     as_account(None, || {
         want(personality(QUERY) == 0, format!("the first query gave {:#x}, not PER_LINUX", personality(QUERY)))?;
-        refused("personality(READ_IMPLIES_EXEC)", personality(READ_IMPLIES_EXEC), EINVAL)?;
-        refused("personality(MMAP_PAGE_ZERO)", personality(MMAP_PAGE_ZERO), EINVAL)?;
-        refused("personality(PER_BSD)", personality(PER_BSD), EINVAL)?;
-        want(personality(QUERY) == 0, "a refused personality changed the domain")?;
+        // PROT_READ (1) of a private anonymous page (0x22), and of one mapped with no access.
+        let map = |prot: u64| ok("mmap", sc(nr::MMAP, &[0, 4096, prot, 0x22, u64::MAX, 0]));
+        reads_execute_in_a_vfork_child()?;
+        let plain = map(1)?;
+        want(personality(READ_IMPLIES_EXEC) == 0, "READ_IMPLIES_EXEC was not taken")?;
+        let (mapped, changed) = (map(1)?, map(0)?);
+        ok("mprotect", sc(nr::MPROTECT, &[changed as u64, 4096, 1]))?;
+        let shown = [protection(plain)?, protection(mapped)?, protection(changed)?];
+        want(shown == ["r--p", "r-xp", "r-xp"], format!("under READ_IMPLIES_EXEC the pages are {shown:?}"))?;
+        // MAP_SHARED of a memfd, and a System V segment (IPC_PRIVATE), attached and removed.
+        let memory = ok("memfd_create", sc(MEMFD_CREATE, &[c"persona".as_ptr() as u64, 0]))?;
+        ok("ftruncate", sc(nr::FTRUNCATE, &[memory as u64, 4096]))?;
+        let shared = ok("mmap", sc(nr::MMAP, &[0, 4096, 1, 1, memory as u64, 0]))?;
+        close(memory);
+        let segment = ok("shmget", sc(nr::SHMGET, &[0, 4096, 0o600]))? as u64;
+        let attached = sc(nr::SHMAT, &[segment, 0, 0]);
+        sc(nr::SHMCTL, &[segment, 0, 0]);
+        let shown = [protection(shared)?, protection(ok("shmat", attached)?)?];
+        want(shown == ["r-xs", "rwxs"], format!("under READ_IMPLIES_EXEC shared memory is {shown:?}"))?;
+        noexec_stays()?;
+        let after_exec = cat_after_exec("/proc/self/personality")?;
+        want(after_exec == "00000000\n", format!("after exec READ_IMPLIES_EXEC reads {after_exec:?}"))?;
+        want(personality(ADDR_COMPAT_LAYOUT) >= 0, "ADDR_COMPAT_LAYOUT was not taken")?;
+        want(personality(QUERY) == ADDR_COMPAT_LAYOUT as i64, "ADDR_COMPAT_LAYOUT was not kept")?;
+        let upward = spawned_order()?;
+        want(personality(0) >= 0, "restoring PER_LINUX failed")?;
+        let downward = spawned_order()?;
+        want((upward, downward) == (1, 0), format!("a spawned program's mappings: {upward} with ADDR_COMPAT_LAYOUT, {downward} without"))?;
         let (release, machine) = uname()?;
         let set = UNAME26 | ADDR_NO_RANDOMIZE;
         want(personality(set) == 0, "setting UNAME26|ADDR_NO_RANDOMIZE did not return the previous 0")?;
@@ -163,7 +292,7 @@ pub(super) fn personality_case() -> CaseResult {
         }
         want(personality(0) >= 0, "restoring PER_LINUX failed")?;
         want(personality(QUERY) == 0 && uname()? == (release.clone(), machine.clone()), "PER_LINUX did not restore uname")?;
-        Ok(())
+        set_id_exec_drops_flags()
     })?;
     as_account(Some(A), || {
         let fd = open("/proc/1/personality", O_RDONLY, 0);

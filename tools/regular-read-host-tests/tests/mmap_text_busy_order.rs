@@ -75,7 +75,7 @@ fn the_request_keeps_its_open_description_through_publication() {
     let file_mapping = compact(&file_mapping);
     assert!(file_mapping.starts_with("fnfile_mapping(descriptor:&FileDescriptor,"));
     assert!(file_mapping.ends_with(
-        "Ok(FileMapping{_description:descriptor.open_description(),file:file.clone(),may_write,})}",
+        "Ok(FileMapping{_description:descriptor.open_description(),file:file.clone(),may_write,noexec,})}",
     ), "file_mapping must return the live writer claim from its own descriptor");
 
     // The syscall hands the resolved FileMapping to map_file by shared

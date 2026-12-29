@@ -107,6 +107,13 @@ impl Table {
         })
     }
 
+    /// Forget IPv4's estimates, and keep IPv6's.
+    pub fn forget_v4(&mut self) {
+        for entry in self.entries.iter_mut().filter(|entry| entry.dst.is_v4()) {
+            entry.learned_at = 0;
+        }
+    }
+
     /// The estimate for `dst`, if a live one is known.
     pub fn get(&self, dst: Ip, now: u64) -> Option<u16> {
         self.live(dst, now).map(|at| self.entries[at].mtu)

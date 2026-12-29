@@ -5072,7 +5072,6 @@
     "ProcessPageTable::prepare_user_range",
     "ProcessPageTable::read_user_bytes",
     "UnpublishedPageTable::new",
-    "leaf_slot",
     "make_cow_flags",
     "make_private_flags"
    ],

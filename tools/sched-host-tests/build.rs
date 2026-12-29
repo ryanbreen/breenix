@@ -177,10 +177,21 @@ fn unlinked_threads(kernel: &Path, out: &Path) {
     fs::write(out.join("unlinked_threads.rs"), format!("{batch}\nimpl Scheduler {{\n{collect}\n}}\n")).unwrap();
 }
 
+/// The pass that frees ended threads on x86-64, for that architecture.
+fn reclamation(kernel: &Path, out: &Path) {
+    let rq = read(&kernel.join("task/scheduler/rq.rs"));
+    let batch = item(&rq, "const RECLAIM_BATCH:", ";");
+    let in_use = item(&rq, "fn stack_in_use(", "\n}");
+    let pass = item(&rq, "pub(super) fn reclaim(", "\n}");
+    let code = format!("{batch}\n{in_use}\n{pass}\n").replace("crate::memory::kernel_stack::", "super::");
+    fs::write(out.join("reclamation.rs"), code).unwrap();
+}
+
 fn main() {
     let kernel = PathBuf::from("../../kernel/src");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     unlinked_threads(&kernel, &out);
+    reclamation(&kernel, &out);
     let source = read(&kernel.join("arch_impl/aarch64/context_switch.rs"));
     inline_entry(&source, &out);
     queue_operations(&kernel, &out);

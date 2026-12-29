@@ -128,6 +128,10 @@ pub mod inode_flags {
     pub const FS_IOC32_GETFLAGS: u64 = 0x8004_6601;
     pub const FS_IOC32_SETFLAGS: u64 = 0x4004_6602;
 
+    /// FS_IOC_FSGETXATTR, `_IOR('X', 31, struct fsxattr)` (xfsctl(3)): the
+    /// flags in the encoding of XFS, and the project number.
+    pub const FS_IOC_FSGETXATTR: u64 = 0x801c_581f;
+
     /// FS_IMMUTABLE_FL ('i'): the file's data, attributes, and names stay as
     /// they are, for root too.
     pub const IMMUTABLE: u32 = 0x10;
@@ -139,6 +143,17 @@ pub mod inode_flags {
     pub const SUPPORTED: u32 = IMMUTABLE | APPEND | NODUMP;
     /// The flags only CAP_LINUX_IMMUTABLE sets or clears, and that keep a file's names, links and metadata.
     pub const FIXED: u32 = IMMUTABLE | APPEND;
+
+    /// The `fsxattr` of a file with `flags`: fsx_xflags, fsx_extsize,
+    /// fsx_nextents, fsx_projid, fsx_cowextsize, and padding, with
+    /// FS_XFLAG_IMMUTABLE 8, FS_XFLAG_APPEND 0x10, and FS_XFLAG_NODUMP 0x80
+    /// as Debian 13 shows them. No file here has a project number, so each is
+    /// in project 0, as on a Linux file system without project quotas.
+    pub fn extended(flags: u32) -> [u32; 7] {
+        let shown = [(IMMUTABLE, 8), (APPEND, 0x10), (NODUMP, 0x80)];
+        let xflags = shown.iter().filter(|(own, _)| flags & own != 0).map(|(_, x)| x).sum();
+        [xflags, 0, 0, 0, 0, 0, 0]
+    }
 
     const O_ACCMODE: u32 = 3;
     const O_TRUNC: u32 = 0o1000;

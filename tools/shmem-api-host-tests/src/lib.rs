@@ -1401,6 +1401,28 @@ fn a_mapping_for_the_first_2_gigabytes_never_lands_above_them() {
     assert_eq!(map(free, 0x11 | MAP_32BIT), syscall::SyscallResult::Ok(free));
 }
 
+/// personality(2): under READ_IMPLIES_EXEC a readable mapping of shared memory
+/// is executable, and one without PROT_READ is not.
+#[test]
+fn readable_shared_memory_is_executable_under_read_implies_exec() {
+    let _lock = kernel_fixture();
+    let file = ipc_file(fd_number(open_path("/dev/shm/reads-execute", 0xc2, 0o600, None)));
+    file.truncate(4096).unwrap();
+    let given = |prot| {
+        let flags = memory::vma::MmapFlags::from_bits_truncate(1);
+        let at = object::mmap_shm(file.clone(), 0, 4096, memory::vma::Protection::from_bits_truncate(prot), flags, 0);
+        let syscall::SyscallResult::Ok(at) = at else { panic!("no mapping: {at:?}") };
+        let space = memory::address_space::current().unwrap();
+        let space = space.change_current();
+        space.mapping.vma_at(at).unwrap().prot.bits()
+    };
+    assert_eq!([1, 2, 3].map(given), [1, 2, 3]);
+    memory::address_space::READS_EXECUTE.set(true);
+    let shown = [1, 2, 3].map(given);
+    memory::address_space::READS_EXECUTE.set(false);
+    assert_eq!(shown, [5, 2, 7]);
+}
+
 thread_local! {
     static FSIZE_LIMIT:std::cell::Cell<u64>=const{std::cell::Cell::new(u64::MAX)};
     static FSIZE_SIGNAL:std::cell::Cell<bool>=const{std::cell::Cell::new(false)};

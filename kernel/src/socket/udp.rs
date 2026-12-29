@@ -24,6 +24,7 @@ use crate::net::interface::{Link, NetConfig};
 use crate::net::ip::{Bound, Ip};
 use crate::net::ipv4::{is_multicast, PROTOCOL_UDP};
 use crate::net::ipv6::{self, Marks};
+use crate::net::tcp_ident::ephemeral_candidates;
 use crate::net::udp::payload_max;
 use crate::syscall::errno::{
     EACCES, EADDRINUSE, EADDRNOTAVAIL, EAFNOSUPPORT, EAGAIN, EDESTADDRREQ, EINVAL, EMSGSIZE,
@@ -202,17 +203,16 @@ impl UdpSock {
         if group.is_some() {
             flow::prepare();
         }
-        let start = crate::random::next_u64() as usize;
+        let start = crate::random::next_u64();
         let owner = Arc::downgrade(sk);
-        with_registry(|registry| {
+        let bind = |port: u16| with_registry(|registry| {
             with_locked_masked(self, |state| {
                 if let Some((_, port)) = state.local {
                     return if automatic { Ok(port) } else { Err(EINVAL) };
                 }
                 registry.ports.try_reserve(1).map_err(|_| ENOBUFS)?;
                 let port = if port == 0 {
-                    let none = if automatic { EAGAIN } else { EADDRINUSE };
-                    registry.free_port(start).ok_or(none)?
+                    registry.free_port(start).ok_or(EADDRINUSE)?
                 } else if registry.conflicts(&bound, port, reuse, group) {
                     return Err(EADDRINUSE);
                 } else {
@@ -221,7 +221,7 @@ impl UdpSock {
                 let at = registry.range(port).end;
                 registry.last += 1;
                 let number = registry.last;
-                registry.ports.insert(at, Binding { bound, port, number, reuse, group, owner });
+                registry.ports.insert(at, Binding { bound, port, number, reuse, group, owner: owner.clone() });
                 registry.used[port as usize / 64] |= 1 << (port % 64);
                 state.local = Some((bound, port));
                 state.number = number;
@@ -229,7 +229,18 @@ impl UdpSock {
                 state.autobound = automatic;
                 Ok(port)
             })
-        })
+        });
+        let mut chosen = bind(port);
+        if port == 0 && chosen == Err(EADDRINUSE) {
+            // Every number has a socket, but each may be of another address or
+            // family, or share its port. One hold for each keeps them brief.
+            let mut tried = ephemeral_candidates(start).map(bind);
+            chosen = tried.find(|bound| *bound != Err(EADDRINUSE)).unwrap_or(chosen);
+            if automatic && chosen == Err(EADDRINUSE) {
+                return Err(EAGAIN);
+            }
+        }
+        chosen
     }
     /// The path to `to` takes packets of `mtu` bytes at most. Returns whether
     /// that is for this socket, which is `sk`.
@@ -296,9 +307,6 @@ struct Binding {
     group: Option<u32>,
     owner: Weak<Socket>,
 }
-/// The dynamic ports, which no service is assigned, run from here to the last
-/// port (RFC 6335 section 6).
-const FIRST_DYNAMIC_PORT: u16 = 49152;
 /// How many bindings one hold of the registry copies: nothing caps the sockets
 /// that share a port, and interrupts are masked meanwhile.
 const COPIED_AT_ONCE: usize = 64;
@@ -327,14 +335,6 @@ impl SocketRegistry {
             }
         }
     }
-    /// Drop the bindings of sockets that are gone and have yet to be released.
-    fn prune(&mut self) {
-        self.ports.retain(|b| b.owner.strong_count() != 0);
-        self.used.fill(0);
-        for b in &self.ports {
-            self.used[b.port as usize / 64] |= 1 << (b.port % 64);
-        }
-    }
     /// Whether a binding of `port` keeps a new one at `bound` out: their
     /// addresses overlap, and neither do both have SO_REUSEADDR nor are both
     /// in one SO_REUSEPORT group (socket(7)).
@@ -344,19 +344,11 @@ impl SocketRegistry {
             b.bound.overlaps(bound) && !shared && b.owner.strong_count() != 0
         })
     }
-    /// The first dynamic port no socket has, from the one `start` picks: a
-    /// random start keeps it hard to guess (RFC 6056 section 3.3.1).
-    fn free_port(&mut self, start: usize) -> Option<u16> {
-        let count = usize::from(u16::MAX - FIRST_DYNAMIC_PORT) + 1;
-        let unused = |used: &[u64; 1024]| {
-            (0..count)
-                .map(|step| FIRST_DYNAMIC_PORT + (start.wrapping_add(step) % count) as u16)
-                .find(|port| used[*port as usize / 64] & (1 << (port % 64)) == 0)
-        };
-        unused(&self.used).or_else(|| {
-            self.prune();
-            unused(&self.used)
-        })
+    /// The first port of net.ipv4.ip_local_port_range that no socket has, from
+    /// the one `start` picks: a random start keeps it hard to guess
+    /// (RFC 6056 section 3.3.1).
+    fn free_port(&self, start: u64) -> Option<u16> {
+        ephemeral_candidates(start).find(|port| self.used[*port as usize / 64] & (1 << (port % 64)) == 0)
     }
 }
 pub static SOCKET_REGISTRY: Mutex<SocketRegistry> = Mutex::new(SocketRegistry {
