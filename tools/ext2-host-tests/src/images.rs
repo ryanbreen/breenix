@@ -188,6 +188,8 @@ pub fn use_all(fs: &mut Ext2Fs) {
             }
         }
         let _ = fs.read_symlink_bytes(ino);
+        let _ = fs.attribute(ino, b"user.long");
+        let _ = fs.attributes(ino, &|_| true);
         for offset in [0, 11_000, 300_000, inode.size().saturating_sub(10)] {
             let _ = fs.read_file_range(&inode, offset, 5000);
         }

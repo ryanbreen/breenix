@@ -38,6 +38,7 @@ mod rename;
 mod sectors;
 pub mod superblock;
 mod volume;
+mod xattr;
 pub use volume::mount_volume;
 pub mod writeback;
 mod write;
@@ -125,7 +126,7 @@ impl Drop for ShrinkTicket {
 pub(crate) const EXT2_READ_ONLY: &str = "Read-only filesystem";
 
 /// Bitmap transitions suffix/orphan reclamation performs per write-guard hold.
-const RECLAIM_BUDGET: usize = 128;
+const RECLAIM_BUDGET: usize = 1024;
 
 /// What a finalizer pass left behind.
 pub(super) enum Finalize {
@@ -2206,6 +2207,18 @@ fn fs_write(slot: &'static MountSlot) -> Result<Ext2WriteGuard, &'static str> {
 /// counterparts are read. I/O errors retain custody and reach the reader.
 fn accounting_fs_write(slot: &'static MountSlot) -> Result<Ext2WriteGuard, &'static str> {
     reclaim_fs_write(slot, false)
+}
+
+/// Give back the blocks of the files removed before now, so that statfs(2)
+/// counts them as free. Without that, after an error of the disk, it counts
+/// what there is.
+pub(super) fn settle(pin: live_inode::MountPin) {
+    let pending = read_mount(pin).is_ok_and(|guard| {
+        guard.as_ref().is_some_and(|fs| !fs.is_read_only() && fs.live_inodes.has_pending())
+    });
+    if pending {
+        let _ = slot_for(pin).and_then(accounting_fs_write);
+    }
 }
 
 /// Accounting drains the captured cohort; allocation only needs the existing

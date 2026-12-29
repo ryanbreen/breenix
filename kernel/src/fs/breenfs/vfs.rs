@@ -13840,7 +13840,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
                     let result = read_xattr(&state.files.files, ino, attrs, &op, cred);
                     state.observed(result)
                 }))?;
-                return copy_xattr(op, &bytes);
+                return xattr::copy(op, &bytes);
             }
         };
         let _frozen = self.inner.freeze.enter()?;
@@ -14162,7 +14162,7 @@ impl<W: Wait + 'static> FileSystem for GenerationView<W> {
         };
         xattr::check(&op, attrs, acl.as_ref(), cred)?;
         let bytes = self.read_files(|files| read_xattr(files, ino, attrs, &op, cred))?;
-        copy_xattr(op, &bytes)
+        xattr::copy(op, &bytes)
     }
 }
 
@@ -14195,21 +14195,7 @@ fn read_xattr<S: super::btree::NodeStore, E: From<ops::Error>>(
     }
 }
 
-fn copy_xattr(op: Xattr<'_>, bytes: &[u8]) -> Result<usize, Errno> {
-    if bytes.len() > xattr::SIZE_MAX { return Err(Errno(E2BIG)); }
-    let out = match op {
-        Xattr::Get { value, .. } => value,
-        Xattr::List { names } => names,
-        _ => return Err(Errno(EINVAL)),
-    };
-    if !out.is_empty() {
-        if out.len() < bytes.len() {
-            return Err(Errno(ERANGE));
-        }
-        out[..bytes.len()].copy_from_slice(bytes);
-    }
-    Ok(bytes.len())
-}
+
 // Match the content-change policy in fs/ext2/mod.rs::content_privilege.
 fn content_privilege(mode: u32) -> u32 {
     0o4000 | if mode & 0o0010 != 0 { 0o2000 } else { 0 }

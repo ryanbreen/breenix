@@ -2,7 +2,7 @@
 //! view used to read or edit the attribute, including after admission waits.
 use super::Xattr;
 use crate::fs::{attrs::{posix_acl, InodeAttrs}, errno::Errno, permissions::Credentials};
-use crate::syscall::errno::{E2BIG, EACCES, EINVAL, EOPNOTSUPP, EPERM};
+use crate::syscall::errno::{E2BIG, EACCES, EINVAL, EOPNOTSUPP, EPERM, ERANGE};
 
 // xattr(7) VFS limits, excluding the terminating NUL of an individual name.
 pub const NAME_MAX: usize = 255;
@@ -18,6 +18,21 @@ pub fn visible(name: &[u8], cred: Option<&Credentials>) -> bool {
         || name.starts_with(b"security.")
         || is_acl(name)
         || (name.starts_with(b"trusted.") && cred.has(crate::process::capability::SYS_ADMIN))
+}
+
+/// Give `bytes`, a value or the names, to who asked for them. An empty buffer
+/// asks how many they are.
+pub fn copy(op: Xattr<'_>, bytes: &[u8]) -> Result<usize, Errno> {
+    if bytes.len() > SIZE_MAX { return Err(Errno(E2BIG)); }
+    let out = match op {
+        Xattr::Get { value, .. } => value,
+        Xattr::List { names } => names,
+        _ => return Err(Errno(EINVAL)),
+    };
+    if !out.is_empty() {
+        out.get_mut(..bytes.len()).ok_or(Errno(ERANGE))?.copy_from_slice(bytes);
+    }
+    Ok(bytes.len())
 }
 
 /// The two `system` attributes Breenix implements: a file's POSIX ACLs

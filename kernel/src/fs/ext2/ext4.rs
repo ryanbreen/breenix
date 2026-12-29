@@ -6,7 +6,7 @@
 //! one has its own number and block, in two fields that ext4 does not use
 //! (`Ext2Inode::placed`), because its checksums and contents need them.
 
-use super::{file::read_ext2_block, Ext2Inode, Ext2Superblock};
+use super::{file::read_ext2_block, xattr, Ext2Inode, Ext2Superblock};
 use crate::block::{BlockDevice, BlockError};
 use crate::fs::breenfs::crc32c::Crc32c;
 use alloc::vec::Vec;
@@ -40,11 +40,11 @@ const WRITTEN: u32 = 32_768;
 const DEEPEST: u32 = 5;
 const ENTRY: usize = 12;
 
-fn word(bytes: &[u8], at: usize) -> u32 {
+pub(super) fn word(bytes: &[u8], at: usize) -> u32 {
     u16::from_le_bytes([bytes[at], bytes[at + 1]]).into()
 }
 
-fn long(bytes: &[u8], at: usize) -> u32 {
+pub(super) fn long(bytes: &[u8], at: usize) -> u32 {
     u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
 }
 
@@ -275,25 +275,12 @@ pub(super) fn extent<B: BlockDevice + ?Sized>(
     }
 }
 
-/// The value of an attribute that lies behind an inode of `raw` bytes.
-fn attribute<'a>(raw: &'a [u8], index: u8, name: &[u8]) -> Option<&'a [u8]> {
-    let extra = raw.get(128..)?;
-    let area = extra.get(word(extra.get(..2)?, 0) as usize..)?;
-    if area.len() < 4 || long(area, 0) != 0xea02_0000 {
-        return None;
-    }
-    let area = &area[4..];
-    let mut at = 0;
-    while let Some(entry) = area.get(at..).filter(|entry| entry.len() >= 16 && long(entry, 0) != 0) {
-        let length = entry[0] as usize;
-        if entry[1] == index && entry.get(16..16 + length) == Some(name) {
-            // A value in an inode of its own is none of these.
-            let (start, inode, size) = (word(entry, 2) as usize, long(entry, 4), long(entry, 8) as usize);
-            return if inode == 0 { area.get(start..start.checked_add(size)?) } else { None };
-        }
-        at += (16 + length).next_multiple_of(4);
-    }
-    None
+/// The contents that lie behind an inode of `raw` bytes, in the attribute
+/// `system.data`.
+fn behind(raw: &[u8]) -> Option<&[u8]> {
+    let area = xattr::behind(raw)?;
+    let entry = xattr::entries(area).find(|entry| entry.index == 7 && entry.name == b"data" && entry.inode == 0)?;
+    area.get(entry.start..entry.start.checked_add(entry.size)?)
 }
 
 /// What a file or a directory holds, if it holds it in its inode. A directory
@@ -311,7 +298,7 @@ pub(super) fn inline<B: BlockDevice + ?Sized>(
     read_ext2_block(device, inode.i_faddr, size, &mut block[..size])?;
     let index = { inode.i_osd1 }.wrapping_sub(1) % superblock.s_inodes_per_group;
     let raw = &block[index as usize * superblock.inode_size() % size..][..superblock.inode_size()];
-    let (head, rest) = (&raw[40..100], attribute(raw, 7, b"data").unwrap_or(&[]));
+    let (head, rest) = (&raw[40..100], behind(raw).unwrap_or(&[]));
     let mut text = Vec::new();
     text.try_reserve_exact(24 + head.len() + rest.len()).map_err(|_| BlockError::OutOfMemory)?;
     if inode.is_dir() {

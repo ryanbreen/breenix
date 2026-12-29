@@ -24,6 +24,8 @@ pub mod errno;
 mod ext4;
 #[path = "../../../kernel/src/fs/ext2/journal.rs"]
 pub mod journal;
+#[path = "../../../kernel/src/fs/ext2/xattr.rs"]
+mod xattr;
 #[path = "../../../kernel/src/fs/ext2/block_group.rs"]
 pub mod block_group;
 #[path = "../../../kernel/src/fs/ext2/file.rs"]

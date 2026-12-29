@@ -156,6 +156,48 @@ fn what_was_reserved_reads_as_zeros() {
     std::fs::remove_dir_all(folder).unwrap();
 }
 
+#[test]
+fn attributes_are_read_from_each_place_they_can_be_in() {
+    let folder = folder("attributes");
+    let (value, image) = (folder.join("value"), folder.join("image"));
+    let path = image.to_str().unwrap();
+    for (kind, options, largest) in [
+        ("ext2", vec!["-I", "128"], 700),
+        ("ext2", vec!["-I", "256"], 700),
+        ("ext4", vec![], 700),
+        ("ext4", vec!["-O", "inline_data"], 700),
+        ("ext4", vec!["-O", "ea_inode"], 1024),
+    ] {
+        let mut args = vec!["-q", "-F", "-t", kind, "-b", "1024"];
+        args.extend(options.iter());
+        args.extend([path, "4M"]);
+        run("mke2fs", &args);
+        std::fs::write(&value, "content").unwrap();
+        run("debugfs", &["-w", "-R", &format!("write {} file", value.display()), path]);
+        let mut random = Random::new(8);
+        let values: Vec<_> = [("user.a", 3), ("user.none", 0), ("trusted.b", 20), ("security.c", 70), ("user.large", largest)]
+            .into_iter()
+            .map(|(name, size)| (name, random.bytes(size)))
+            .collect();
+        for (name, bytes) in &values {
+            std::fs::write(&value, bytes).unwrap();
+            let (_, said) = e2fsprogs("debugfs", &["-w", "-R", &format!("ea_set -f {} /file {name}", value.display()), path]);
+            assert_eq!(said.lines().count(), 1, "{kind} {options:?} {name}: {said}");
+        }
+        let fs = open(std::fs::read(&image).unwrap(), false).unwrap();
+        let ino = fs.resolve_path("/file").unwrap();
+        for (name, bytes) in &values {
+            assert_eq!(fs.attribute(ino, name.as_bytes()).unwrap().as_ref(), Some(bytes), "{kind} {options:?} {name}");
+        }
+        assert_eq!(fs.attribute(ino, b"user.other").unwrap(), None);
+        let names = fs.attributes(ino, &|name| !name.starts_with(b"trusted.")).unwrap();
+        let mut names: Vec<_> = names.strip_suffix(b"\0").unwrap().split(|byte| *byte == 0).collect();
+        names.sort();
+        assert_eq!(names, [&b"security.c"[..], b"user.a", b"user.large", b"user.none"]);
+    }
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
 /// A disk whose last changes, a folder and files, only the journal has: the
 /// disk without them, with them, and with them in the journal.
 fn unfinished(folder: &Path, journal: &str, options: &[&str]) -> [Vec<u8>; 3] {

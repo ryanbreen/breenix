@@ -306,7 +306,9 @@ pub(super) fn first_free_bit<B: BlockDevice + ?Sized>(
     first: u32,
     lowest: u32,
 ) -> Option<u32> {
-    (0..bits)
+    // The full bytes before it say nothing, and are most of a full group.
+    let start = bitmap.iter().position(|byte| *byte != 0xff)? as u32 * 8;
+    (start..bits)
         .take_while(|bit| (*bit as usize / 8) < bitmap.len())
         .find(|&bit| {
             let number = first + bit;

@@ -189,6 +189,20 @@ impl Ext2Inode {
         Ok((block * (block_size / device_block_size) as u64, offset % block_size))
     }
 
+    /// All bytes of an inode, in `block`, which gets those around it too.
+    pub(super) fn raw<'a, B: BlockDevice + ?Sized>(
+        device: &B,
+        inode_num: u32,
+        superblock: &super::Ext2Superblock,
+        block_groups: &[super::Ext2BlockGroupDesc],
+        block: &'a mut [u8; 4096],
+    ) -> Result<&'a [u8], BlockError> {
+        let (start, offset) = Self::position(device.block_size(), inode_num, superblock, block_groups)?;
+        let block = &mut block[..superblock.block_size()];
+        device.read_blocks(start, block.len() / device.block_size(), block)?;
+        Ok(&block[offset..offset + superblock.inode_size()])
+    }
+
     fn read_prefix<B: BlockDevice + ?Sized>(
         device: &B,
         inode_num: u32,

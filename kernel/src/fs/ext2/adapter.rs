@@ -8,7 +8,9 @@ use crate::fs::{
         live_inode::{FileHandle, MountPin},
         read_mount, sync_mount_guard, write_mount, Ext2Fs, Ext2Inode, RenameError,
     },
+    permissions::Credentials,
     vfs::{
+        xattr,
         DirEnt, FileSystem, NewNode, NodeAttrs, NodeKind, NodeTimes, Remove, RenameMode, SetAttr,
         StatFs, Timestamp, VNode, MappingIo, WriteAt, WriteBytes, WriteError, WriteReq, WriteResult, Xattr,
     },
@@ -423,6 +425,8 @@ impl FileSystem for Ext2Adapter {
     }
 
     fn statfs(&self) -> Result<StatFs, Errno> {
+        #[cfg(not(test))]
+        ext2::settle(self.mount);
         let guard = read_mount(self.mount).map_err(errno)?;
         let fs = guard.as_ref().ok_or(Errno(EIO))?;
         let stats = fs.statfs();
@@ -1162,7 +1166,24 @@ impl FileSystem for Ext2Adapter {
         ext2::request_map_eviction();
     }
 
-    fn xattr(&self, _ino: u64, _op: Xattr<'_>) -> Result<usize, Errno> {
-        Err(Errno(EOPNOTSUPP))
+    /// Those that a disk came with can be read. None is written, and there are
+    /// no access control lists.
+    #[cfg(not(test))]
+    fn xattr_as(&self, ino: u64, op: Xattr<'_>, cred: Option<&Credentials>) -> Result<usize, Errno> {
+        let attrs = match op {
+            Xattr::Get { name, .. } if !xattr::is_acl(name) => self.getattr(ino)?.attrs,
+            Xattr::List { .. } => self.getattr(ino)?.attrs,
+            _ => return Err(Errno(EOPNOTSUPP)),
+        };
+        xattr::check(&op, attrs, None, cred)?;
+        let guard = read_mount(self.mount).map_err(errno)?;
+        let fs = guard.as_ref().ok_or(Errno(EIO))?;
+        let ino = ext2::ino32(ino)?;
+        let bytes = match &op {
+            Xattr::Get { name, .. } => fs.attribute(ino, name).map_err(errno)?.ok_or(Errno(xattr::ENODATA))?,
+            _ => fs.attributes(ino, &|name| xattr::visible(name, cred)).map_err(errno)?,
+        };
+        drop(guard);
+        xattr::copy(op, &bytes)
     }
 }

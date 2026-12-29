@@ -9,14 +9,22 @@ regular file, so losetup(8) can attach an image and mount(2) can mount it.
 
 | Stub | Answer |
 |------|--------|
-| `LO_FLAGS_PARTSCAN` (losetup `--partscan`) | EINVAL. There are no `/dev/loop<N>p<M>` nodes |
+
 | `LO_FLAGS_DIRECT_IO`, and `LOOP_SET_DIRECT_IO` with a value other than 0 (losetup `--direct-io=on`) | EINVAL. I/O goes through the file's page cache. Turning it off succeeds, since it is off |
 | An encryption type or key | EINVAL. losetup(8): "Cryptoloop is no longer supported" |
 | `LOOP_CHANGE_FD` | ENOTTY |
 | `LOOP_SET_STATUS` and `LOOP_GET_STATUS`, with the older `struct loop_info` | ENOTTY. Use `LOOP_SET_STATUS64` and `LOOP_GET_STATUS64` |
 
 `/sys/block/loop<N>/loop` is there while a file is attached, and each user can read it: `backing_file` (the file's
-name now, or `NAME (deleted)`), `offset`, `sizelimit`, `autoclear`, `partscan`, and `dio`. The last two are always 0.
+name now, or `NAME (deleted)`), `offset`, `sizelimit`, `autoclear`, `partscan`, and `dio`. The last is always 0.
+
+## Partitions
+
+`LO_FLAGS_PARTSCAN` (losetup `--partscan`) reads the partition table, GPT or MBR, when a file is attached or the flag is
+set, and with `BLKRRPART` after that. Each partition is a disk of its own, `/dev/loop<N>p<M>`, in `/proc/partitions` and
+`/sys/block/loop<N>` too. `BLKPG` (addpart(8), delpart(8), resizepart(8), and partx(8)) adds, removes, and resizes one
+without a look at the table. A partition that is mounted, is swap, or is open is not taken away (EBUSY), and neither is
+the file below it. The partitions go with the file.
 
 ## Sources
 
@@ -52,8 +60,9 @@ as an empty disk, and a mount of it is ENXIO.
 
 Two answers differ from losetup(8). It says that detaching a device in use, a mounted one included, succeeds and
 takes effect later; here a mounted one is EBUSY (the wave 2 plan's choice), so a script learns that the file is still
-in use. And an open of a block device for writing keeps a mount away, as for any Breenix disk, so a program that
-wants autoclear and a mount holds the loop device open for reading while it mounts.
+in use. And a program that has written to the loop device keeps a mount away until it closes it, as an open for writing
+does for any other Breenix disk. An open alone does not, because mount(8) holds the device while it mounts it; a write
+after that is EBUSY.
 
 ## One writer
 

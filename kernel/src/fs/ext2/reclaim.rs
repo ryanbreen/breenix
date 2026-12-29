@@ -10,7 +10,8 @@ use alloc::collections::BTreeSet;
 use spin::Mutex;
 
 /// Bound one tail snapshot; the caller also budgets staging across orphans.
-pub(super) const BATCH_BLOCKS: usize = 64;
+/// Each one waits for a barrier, so a big file goes in steps this long.
+pub(super) const BATCH_BLOCKS: usize = 1024;
 
 static QUARANTINE: Mutex<BTreeSet<(usize, bool, u32)>> = Mutex::new(BTreeSet::new());
 
