@@ -18,7 +18,7 @@ const WORD: usize = 8;
 /// The timer of a descriptor, which a wait can keep without the file.
 pub struct Clockwork {
     timer: IrqSafeMutex<Timer>,
-    /// Readers and polls: a new setting wakes them to look when it is due.
+    /// Readers and polls: a new setting, and a read, wake them to look when it is due.
     waits: WaitQueue,
 }
 
@@ -117,6 +117,11 @@ impl IpcFile for TimerFd {
                 let mut timer = self.0.timer.lock();
                 (timer.take(&now()), deadline(&timer))
             };
+            if !matches!(taken, Err(EAGAIN)) {
+                // An edge-triggered wait slept on past an expiration that nobody had
+                // read. The one after this read is news to it.
+                self.0.waits.notify_all();
+            }
             match taken {
                 Ok(expired) => break expired,
                 Err(EAGAIN) if !nonblocking => {}

@@ -237,7 +237,7 @@ fn pathname(fd: i32, pathname: u64, follow: bool, empty: bool, change: Change) -
 type Inode = (Arc<dyn FileSystem>, Arc<vfs::VNode>);
 
 /// The working directory, for a change of its attributes.
-fn cwd_inode(cred: &Credentials) -> Result<Inode, u64> {
+pub(crate) fn cwd_inode(cred: &Credentials) -> Result<Inode, u64> {
     let target = match namei::current_working_dir() {
         namei::WorkingDir::Root => {
             let root = namei::Mount::root(cred.space);
@@ -251,15 +251,6 @@ fn cwd_inode(cred: &Credentials) -> Result<Inode, u64> {
         namei::WorkingDir::Virtual { .. } | namei::WorkingDir::User { .. } => return Err(EOPNOTSUPP as u64),
     };
     target.map_err(Into::into)
-}
-
-/// What an empty path with AT_EMPTY_PATH stands for: the object that `fd` holds, also
-/// through O_PATH, or the working directory. The inode is for a change of its attributes.
-pub(crate) fn empty_path_inode(fd: i32, cred: &Credentials) -> Result<Inode, u64> {
-    if fd == AT_FDCWD {
-        return cwd_inode(cred);
-    }
-    entry_inode(&descriptor_entry(fd)?)
 }
 
 /// The inode of an open file, for a change of its attributes.
@@ -298,15 +289,9 @@ fn by_cwd(change: Change) -> SyscallResult {
 /// fchown(2) and fchmod(2), which an O_PATH descriptor refuses (open(2)).
 fn by_fd(fd: i32, change: Change) -> SyscallResult {
     match io_entry(fd) {
-        Ok(entry) => told(fd, by_entry(entry, change), change),
+        Ok(entry) => crate::fs::notify::after(&entry, by_entry(&entry, change), event(change)),
         Err(errno) => SyscallResult::Err(errno),
     }
-}
-
-/// Tell inotify(7)'s watches of a change made through descriptor `fd`.
-fn told(fd: i32, result: SyscallResult, change: Change) -> SyscallResult {
-    crate::fs::notify::after(fd, matches!(result, SyscallResult::Ok(_)), event(change));
-    result
 }
 
 /// fchownat(2) and fchmodat2(2) with AT_EMPTY_PATH, which take an O_PATH descriptor for
@@ -320,10 +305,10 @@ fn by_handle(fd: i32, change: Change) -> SyscallResult {
     {
         return SyscallResult::Err(EOPNOTSUPP as u64);
     }
-    told(fd, by_entry(entry, change), change)
+    crate::fs::notify::after(&entry, by_entry(&entry, change), event(change))
 }
 
-fn by_entry(entry: FileDescriptor, change: Change) -> SyscallResult {
+fn by_entry(entry: &FileDescriptor, change: Change) -> SyscallResult {
     let cred = match Credentials::current(false) {
         Ok(cred) => cred,
         Err(errno) => return SyscallResult::Err(errno),
@@ -341,8 +326,7 @@ fn by_entry(entry: FileDescriptor, change: Change) -> SyscallResult {
             Err(error) => SyscallResult::Err(error.into()),
         };
     }
-    let kind = entry.kind;
-    match kind {
+    match &entry.kind {
         FdKind::PipeRead(pipe) | FdKind::PipeWrite(pipe) => match pipe.lock().change(change, &cred) {
             Ok(()) => SyscallResult::Ok(0),
             Err(error) => SyscallResult::Err(error.into()),
@@ -356,8 +340,8 @@ fn by_entry(entry: FileDescriptor, change: Change) -> SyscallResult {
         }
         FdKind::Device(crate::fs::devfs::DeviceType::Vt(n)) => {
             let result = match change {
-                Change::Mode(mode) => crate::fs::devfs::change_vt_metadata(n, Some(mode), None, &cred),
-                Change::Owner(uid, gid) => crate::fs::devfs::change_vt_metadata(n, None, Some((uid, gid)), &cred),
+                Change::Mode(mode) => crate::fs::devfs::change_vt_metadata(*n, Some(mode), None, &cred),
+                Change::Owner(uid, gid) => crate::fs::devfs::change_vt_metadata(*n, None, Some((uid, gid)), &cred),
             };
             match result { Ok(()) => SyscallResult::Ok(0), Err(error) => SyscallResult::Err(error) }
         }
@@ -385,7 +369,7 @@ fn by_entry(entry: FileDescriptor, change: Change) -> SyscallResult {
             update(fs.as_ref(), node.ino, change, &cred)
         }
         FdKind::FifoRead(_, _, entry) | FdKind::FifoWrite(_, _, entry) | FdKind::FifoReadWrite(_, _, entry) => {
-            match fifo(&entry) {
+            match fifo(entry) {
                 Ok((fs, node)) => update(fs.as_ref(), node.ino, change, &cred),
                 Err(errno) => SyscallResult::Err(errno),
             }

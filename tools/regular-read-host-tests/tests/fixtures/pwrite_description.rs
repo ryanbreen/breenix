@@ -237,7 +237,7 @@ mod syscall {
         fn validate_fd_for_degenerate_transfer(_: i32, _: bool) -> Result<(), u64> { Ok(()) }
         // No file is watched (inotify(7)).
         const IN_MODIFY: u32 = 2;
-        fn transferred(_: i32, result: SyscallResult, _: u32) -> SyscallResult { result }
+        fn transferred(_: &crate::ipc::fd::FileDescriptor, result: SyscallResult, _: u32) -> SyscallResult { result }
         // PWRITE64
     }
 }

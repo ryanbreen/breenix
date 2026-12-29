@@ -18,6 +18,9 @@ use core::sync::atomic::{AtomicU64, Ordering};
 /// The set of a descriptor, which a wait can keep without the file.
 pub struct Listening {
     set: AtomicU64,
+    /// How often the set was made another, each of which is news to edge-triggered
+    /// epoll: a signal that the new set brings in may be older than one reported.
+    sets: AtomicU64,
     /// Those who wait for a signal of the set: another set wakes them to look.
     waits: WaitQueue,
 }
@@ -29,6 +32,13 @@ impl Listening {
 
     pub(crate) fn set(&self) -> u64 {
         self.set.load(Ordering::SeqCst)
+    }
+
+    fn change(&self, set: u64) {
+        self.set.store(set, Ordering::SeqCst);
+        // After the set, which a look that sees the count is to see too.
+        self.sets.fetch_add(1, Ordering::SeqCst);
+        self.waits.notify_all();
     }
 }
 
@@ -89,8 +99,8 @@ pub(super) fn pass_on(set: u64, before: u64) {
     }
 }
 
-/// Take the first signal of `set` that waits for the calling thread or for its
-/// process, in the order of their numbers, with its siginfo_t.
+/// Take the first signal of `set` that waits for the calling thread or else for its
+/// process, with its siginfo_t.
 fn take(set: u64) -> Result<Option<(u32, [u64; 16])>, u64> {
     let tid = crate::task::scheduler::current_thread_id().ok_or(ESRCH as u64)?;
     crate::process::with_process_manager(|manager| {
@@ -103,11 +113,7 @@ fn take(set: u64) -> Result<Option<(u32, [u64; 16])>, u64> {
         thread.wait_set.store(before, Ordering::SeqCst);
         let (_, process) = manager.find_process_by_thread_mut(tid)?;
         process.signals.collect_timer_signals(&process.itimers);
-        let found = process.signals.pending() & set;
-        Some((found != 0).then(|| {
-            let signal = found.trailing_zeros() + 1;
-            (signal, process.signals.take(signal).to_linux(signal).0)
-        }))
+        Some(process.signals.take_first(set).map(|(signal, info)| (signal, info.to_linux(signal).0)))
     })
     .flatten()
     .ok_or(ESRCH as u64)
@@ -168,8 +174,10 @@ impl IpcFile for SignalFd {
     }
 
     fn changes(&self) -> Option<(u64, u64)> {
+        // Both only grow, and so does their sum.
+        let sets = self.listening.sets.load(Ordering::SeqCst);
         let (_, newest) = waiting(self.listening.set());
-        Some((self.newest.fetch_max(newest, Ordering::Relaxed).max(newest), 0))
+        Some((self.newest.fetch_max(newest, Ordering::Relaxed).max(newest).wrapping_add(sets), 0))
     }
 
     fn has_records(&self) -> bool {
@@ -209,11 +217,10 @@ pub fn sys_signalfd4(fd: i32, set: u64, size: u64, flags: u32) -> SyscallResult 
         if fd != -1 {
             let object = super::pidfd::object(fd)?;
             let file = object.as_any().downcast_ref::<SignalFd>().ok_or(EINVAL as u64)?;
-            file.listening.set.store(set, Ordering::SeqCst);
-            file.listening.waits.notify_all();
+            file.listening.change(set);
             return Ok(fd as u64);
         }
-        let listening = Listening { set: AtomicU64::new(set), waits: WaitQueue::new() };
+        let listening = Listening { set: AtomicU64::new(set), sets: AtomicU64::new(0), waits: WaitQueue::new() };
         let listening = Arc::try_new(listening).map_err(|_| ENOMEM as u64)?;
         let file = Arc::try_new(SignalFd { listening, newest: AtomicU64::new(0) }).map_err(|_| ENOMEM as u64)?;
         super::pidfd::install(file, O_RDWR | flags & (SFD_CLOEXEC | SFD_NONBLOCK))

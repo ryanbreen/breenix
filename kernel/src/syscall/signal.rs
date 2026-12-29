@@ -605,7 +605,11 @@ fn send_signal_lockless(target: ProcessId, sig: u32, sender: &Sender, info: &Sig
         return Some(SyscallResult::Ok(0));
     }
     let word = info.fields[0];
-    let posted = signals.post_sent(sig, word as u32, (word >> 32) as u32, to == Recipient::Thread);
+    // One is pending already. The row knows whether it was sent to the same of the
+    // thread and the process, and so stands for this one.
+    if !signals.post_sent(sig, word as u32, (word >> 32) as u32, to == Recipient::Thread) {
+        return None;
+    }
     // What the choice and the discard check read may have changed before the
     // post was visible: a sibling's sigaction installed ignore, whose discard
     // missed this signal, or, when no thread accepted it, another thread
@@ -617,18 +621,17 @@ fn send_signal_lockless(target: ProcessId, sig: u32, sender: &Sender, info: &Sig
     if to == Recipient::Process && signals.exec_victim.load(Ordering::Acquire) {
         // If exec already drained our post it preserved the signal. Otherwise
         // withdraw it and let PM select the survivor, even if it blocks sig.
-        if !posted || signals.take_sent(sig).is_some() {
+        if signals.take_sent(sig).is_some() {
             return None;
         }
         return Some(SyscallResult::Ok(0));
     }
-    if posted
-        && (signals.mirror.generation() != Some(generation)
-            || (fallback
-                && crate::task::scheduler::find_group_signals(tid, |member, other| {
-                    member != recipient && accepts(other)
-                })
-                .is_some()))
+    if (signals.mirror.generation() != Some(generation)
+        || (fallback
+            && crate::task::scheduler::find_group_signals(tid, |member, other| {
+                member != recipient && accepts(other)
+            })
+            .is_some()))
         && signals.take_sent(sig).is_some()
     {
         return None;
@@ -803,6 +806,8 @@ fn send_signal(target: ProcessId, sig: u32, sender: Sender, info: SigInfo, to: R
         };
 
         if let Some(process) = manager.get_process_mut(recipient) {
+            // What was sent before this without the lock is pending before it.
+            process.signals.collect_sent_signals();
             let process_directed = to == Recipient::Process;
             if at_limit || !process.signals.try_generate(sig, info, process_directed) {
                 // sigqueue(3), rt_sigqueueinfo(2), and tgkill(2) fail with
@@ -2398,12 +2403,15 @@ fn accept_lockless(signals: &crate::signal::ThreadSignals, set: u64) -> Option<O
         return Some(Some((sig, SigInfo::kernel(), Accepted::Posix)));
     }
     // The timer's and a kill's instance of one standard signal coalesce into
-    // the first. A kill does not generate a signal a timer already has due
+    // the first, when the kill was sent to the process as the timer's was. A
+    // kill does not post a signal a timer already has due
     // (`ThreadSignals::post_sent`), so when both are here the kill's came
     // first, as `collect_timer_signals` also takes it.
     if sent & bit != 0 {
         let (info, process) = signals.take_sent(sig)?;
-        signals.timer_pending.fetch_and(!bit, Ordering::AcqRel);
+        if process {
+            signals.timer_pending.fetch_and(!bit, Ordering::AcqRel);
+        }
         return Some(Some((sig, info, Accepted::Sent(process))));
     }
     if signals.timer_pending.fetch_and(!bit, Ordering::AcqRel) & bit == 0 {

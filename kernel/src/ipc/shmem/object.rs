@@ -2,10 +2,11 @@
 use crate::irq_safe_mutex::IrqSafeMutex;
 #[cfg(target_arch = "aarch64")]
 use crate::memory::arch_stub::{PhysFrame, Size4KiB};
-use crate::syscall::errno::{EAGAIN, EBUSY, EINVAL, ENOMEM, ENOSPC, EPERM, ETXTBSY};
+use crate::syscall::errno::{EAGAIN, EBUSY, EINTR, EINVAL, ENOMEM, ENOSPC, EPERM, ETXTBSY};
+use crate::sync::{SleepGuard, SleepLock};
 use crate::syscall::memory_common::{self, PAGE_SIZE};
 use alloc::{boxed::Box, sync::Arc};
-use core::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicI32, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 #[cfg(target_arch = "x86_64")]
 use x86_64::structures::paging::{PhysFrame, Size4KiB};
 
@@ -46,6 +47,29 @@ fn find(root: &Option<Box<PageNode>>, index: u64) -> Option<PhysFrame<Size4KiB>>
         };
     }
     None
+}
+/// The lowest index from `first` on of a page that is there.
+fn next(root: &Option<Box<PageNode>>, first: u64) -> Option<u64> {
+    let mut node = root.as_deref()?;
+    // The subtree after the last turn to the left holds the indices that follow.
+    let mut after = None;
+    loop {
+        if node.index >= first {
+            return Some(node.index);
+        }
+        if node.bit == 0 {
+            return after;
+        }
+        // Lower than `first` is the subtree's lowest index, so the left half may
+        // end before `first`, and the right half begins at its own lowest index.
+        let right = node.right.as_deref()?;
+        if right.index <= first {
+            node = right;
+        } else {
+            after = Some(right.index);
+            node = node.left.as_deref()?;
+        }
+    }
 }
 fn refresh(node: &mut PageNode) {
     node.index = node.left.as_ref().map_or(node.index, |n| n.index);
@@ -202,7 +226,10 @@ impl ShmInner {
 pub struct ShmObject {
     ino: u64,
     inner: IrqSafeMutex<ShmInner>,
-    io_busy: AtomicBool,
+    /// Held for one read of the bytes, and for the whole of a call that writes
+    /// them, cuts the file, punches a hole in it, gives it its pages, or seals
+    /// it. It sleeps: a large write copies from the caller's memory meanwhile.
+    io: SleepLock<()>,
     maps: AtomicUsize,
     /// The shared mappings that may write, or may be made to (mprotect(2)).
     /// It grows from 0 under `inner` only, where no seal forbids it.
@@ -272,12 +299,12 @@ impl Drop for WritingMap<'_> {
         self.0.writing_maps.fetch_sub(1, Ordering::AcqRel);
     }
 }
-/// Serialize descriptor I/O and truncate without retaining an IRQ-masking
-/// lock across allocation, user copy or PM acquisition.
-pub(crate) struct ObjectIo<'a>(&'a ShmObject);
-impl Drop for ObjectIo<'_> {
+impl Drop for ShmObject {
     fn drop(&mut self) {
-        self.0.io_busy.store(false, Ordering::Release);
+        use crate::fs::notify;
+        if notify::wanted(notify::ANY) {
+            notify::shared_ended(self);
+        }
     }
 }
 impl core::fmt::Debug for ShmObject {
@@ -314,7 +341,7 @@ impl ShmObject {
                 seals: seal::SEAL,
                 users: 0,
             }),
-            io_busy: AtomicBool::new(false),
+            io: SleepLock::new(()),
             maps: AtomicUsize::new(0),
             writing_maps: AtomicUsize::new(0),
             attaching: AtomicUsize::new(0),
@@ -404,6 +431,9 @@ impl ShmObject {
             return Err(ENOSPC as u64);
         }
         for index in pages {
+            if crate::syscall::fatal_signal_pending() {
+                return Err(EINTR as u64);
+            }
             if find(&self.inner.lock().pages, index).is_some() {
                 continue;
             }
@@ -425,7 +455,8 @@ impl ShmObject {
         Ok(())
     }
     /// fallocate(2), FALLOC_FL_PUNCH_HOLE: the range reads as zeros. Its pages
-    /// stay with the object, for a mapping may have them.
+    /// stay with the object, for a mapping may have them. The work is by the
+    /// pages that are there, not by the length of the range.
     pub(crate) fn punch(&self, offset: u64, end: u64) -> Result<(), u64> {
         let _io = self.io_guard();
         if self.seals() & (seal::WRITE | seal::FUTURE_WRITE) != 0 {
@@ -434,9 +465,17 @@ impl ShmObject {
         let end = end.min(self.size());
         let mut at = offset;
         while at < end {
-            let next = end.min((at / PAGE_SIZE + 1) * PAGE_SIZE);
-            self.inner.lock().zero(at, next);
-            at = next;
+            if crate::syscall::fatal_signal_pending() {
+                return Err(EINTR as u64);
+            }
+            let inner = self.inner.lock();
+            let Some(index) = next(&inner.pages, at / PAGE_SIZE) else { break };
+            at = at.max(index * PAGE_SIZE);
+            let stop = end.min((index + 1) * PAGE_SIZE);
+            if at < stop {
+                inner.zero(at, stop);
+            }
+            at = stop;
         }
         Ok(())
     }
@@ -539,15 +578,8 @@ impl ShmObject {
         i.mode &= !0o6000;
         Ok(())
     }
-    pub(crate) fn io_guard(&self) -> ObjectIo<'_> {
-        while self
-            .io_busy
-            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .is_err()
-        {
-            crate::task::scheduler::yield_current();
-        }
-        ObjectIo(self)
+    pub(crate) fn io_guard(&self) -> SleepGuard<'_, ()> {
+        self.io.lock()
     }
     pub fn resize(&self, len: u64) -> Result<(), u64> {
         let _io = self.io_guard();

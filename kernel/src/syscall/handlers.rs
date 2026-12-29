@@ -3,7 +3,8 @@
 //! This module contains the actual implementation of each system call.
 
 use super::SyscallResult;
-use crate::fs::notify::{rules::{IN_ACCESS, IN_MODIFY}, transferred};
+use crate::fs::notify::{rules::{IN_ACCESS, IN_MODIFY}, transferred, Acted};
+use crate::ipc::object::WriteAt;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
 
@@ -376,7 +377,8 @@ fn write_empty_comm(fd: i32, count: u64) -> Result<(), u64> {
 ///
 /// Supports stdout/stderr (serial port) and pipe write ends.
 pub fn sys_write(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
-    let result = do_write(fd, buf_ptr, count);
+    let mut written = Acted::new(IN_MODIFY);
+    let result = write_with_limit(fd, buf_ptr, count, true, &mut written);
     if let Some(s) = crate::task::thread::current_thread_signals() {
         use core::sync::atomic::Ordering::Relaxed;
         s.usage.io[3].fetch_add(1, Relaxed);
@@ -384,20 +386,17 @@ pub fn sys_write(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
             s.usage.io[1].fetch_add(*n, Relaxed);
         }
     }
-    transferred(fd as i32, result, IN_MODIFY)
+    written.transferred(result, IN_MODIFY)
 }
 
-fn do_write(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
-    write_with_limit(fd, buf_ptr, count, true)
-}
 
 /// A vectored call that has already transferred data must not signal for its
 /// next vector merely reaching the limit; it returns the successful prefix.
 pub(super) fn write_vector(fd: u64, buf_ptr: u64, count: u64, first: bool) -> SyscallResult {
-    write_with_limit(fd, buf_ptr, count, first)
+    write_with_limit(fd, buf_ptr, count, first, &mut Acted::new(0))
 }
 
-fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> SyscallResult {
+fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool, written: &mut Acted) -> SyscallResult {
     use crate::ipc::FdKind;
 
     // Note: Logging removed from hot path to prevent stack overflow.
@@ -588,7 +587,7 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
         #[cfg(target_arch = "x86_64")]
         let quick = current_fd_table().and_then(|table| {
             table.try_read_lockless(|inner| match inner.get_for_write(fd as i32) {
-                Some(fd_entry) => classify(fd_entry, None, &mut fifo_to_touch),
+                Some(fd_entry) => classify(fd_entry, None, &mut fifo_to_touch).inspect(|_| written.on(fd_entry)),
                 None => Some(WriteOperation::Ebadf),
             })
         });
@@ -620,6 +619,7 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
                     }
                 };
 
+                written.on(fd_entry);
                 match classify(fd_entry, Some(process), &mut fifo_to_touch) {
                     Some(write_op) => write_op,
                     None => WriteOperation::Ebadf,
@@ -654,11 +654,11 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
         }
     }
 
-    if let WriteOperation::Ipc { file, append, is_nonblocking } = &write_op {
+    if let WriteOperation::Ipc { file, append, .. } = &write_op {
         if file.goes_on() {
-            return super::iovec::transfer_result(crate::ipc::shmem::whole(count as usize, |done| {
-                let bytes = copy_from_user(buf_ptr + done as u64, file.write_buffer_size(count as usize - done))?;
-                file.write_with_status(&bytes, *append, *is_nonblocking)
+            let at = if *append { WriteAt::End } else { WriteAt::Position };
+            return super::iovec::transfer_result(file.write_whole(count as usize, at, &mut |part| {
+                copy_from_user(buf_ptr + part.start as u64, part.len())
             }));
         }
     }
@@ -1073,7 +1073,8 @@ pub(super) fn current_fd_table() -> Option<crate::ipc::FdTable> {
 pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
     // Keep the blocking routes in sys_read. The closure funnels early
     // returns through the same accounting as the final descriptor match.
-    let read = || -> SyscallResult {
+    let mut found = Acted::new(IN_ACCESS);
+    let mut read = || -> SyscallResult {
     use crate::ipc::FdKind;
 
     // Validate buffer pointer and count
@@ -1085,7 +1086,7 @@ pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
         }
         // An object that gives whole records has none of no bytes (EINVAL).
         return match super::metadata::io_entry(fd as i32) {
-            Ok(crate::ipc::fd::FileDescriptor { kind: FdKind::Ipc(file), .. }) => {
+            Ok(crate::ipc::fd::FileDescriptor { kind: FdKind::Ipc(file), .. }) if file.has_records() => {
                 super::iovec::transfer_result(file.read_with_status(buf_ptr, 0, true))
             }
             _ => SyscallResult::Ok(0),
@@ -1105,7 +1106,11 @@ pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
     #[cfg(target_arch = "x86_64")]
     if let Some(found) = current_fd_table().and_then(|table| {
         table.try_read_lockless(|inner| {
-            inner.get_for_read(fd as i32).map(|fd_entry| match &fd_entry.kind {
+            inner.get_for_read(fd as i32).inspect(|fd_entry| {
+                if matches!(fd_entry.kind, FdKind::Ipc(_)) && fd_entry.readable() {
+                    found.on(fd_entry);
+                }
+            }).map(|fd_entry| match &fd_entry.kind {
                 FdKind::PipeRead(pipe_buffer) => Some(QuickRead::Pipe(
                     pipe_buffer.clone(),
                     fd_entry.status_flags() & crate::ipc::fd::status_flags::O_NONBLOCK != 0,
@@ -1152,6 +1157,7 @@ pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
             return SyscallResult::Err(9); // EBADF
         }
     };
+    found.on(fd_entry);
 
     if let FdKind::Device(device) = &fd_entry.kind {
         if !device.is_terminal() {
@@ -1520,7 +1526,7 @@ pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
             s.usage.io[0].fetch_add(*n, Relaxed);
         }
     }
-    transferred(fd as i32, result, IN_ACCESS)
+    found.transferred(result, IN_ACCESS)
 }
 
 /// sys_yield - Yield CPU to another task
@@ -3925,7 +3931,11 @@ pub fn sys_umask(mask: u32) -> SyscallResult {
 
 /// pread64 - Read from file at given offset without changing file position
 pub fn sys_pread64(fd: i32, buf_ptr: u64, count: u64, offset: i64) -> SyscallResult {
-    let result = do_pread64(fd, buf_ptr, count, offset);
+    let entry = super::metadata::io_entry(fd);
+    let result = match &entry {
+        Ok(entry) => do_pread64(entry, fd, buf_ptr, count, offset),
+        Err(error) => SyscallResult::Err(*error),
+    };
     if let Some(s) = crate::task::thread::current_thread_signals() {
         use core::sync::atomic::Ordering::Relaxed;
         s.usage.io[2].fetch_add(1, Relaxed);
@@ -3933,7 +3943,10 @@ pub fn sys_pread64(fd: i32, buf_ptr: u64, count: u64, offset: i64) -> SyscallRes
             s.usage.io[0].fetch_add(*n, Relaxed);
         }
     }
-    transferred(fd, result, IN_ACCESS)
+    match entry {
+        Ok(entry) => transferred(&entry, result, IN_ACCESS),
+        Err(_) => result,
+    }
 }
 
 /// pread(2) and preadv(2) of a file of /proc or /sys, whose bytes go to `copy`.
@@ -3945,9 +3958,9 @@ pub(super) fn pread_generated<E>(
     file.read_at(from, end, count, copy).map(|copied| copied as u64)
 }
 
-fn do_pread64(fd: i32, buf_ptr: u64, count: u64, offset: i64) -> SyscallResult {
+/// pread(2) of the open file `entry`, which `fd` names.
+fn do_pread64(entry: &crate::ipc::fd::FileDescriptor, fd: i32, buf_ptr: u64, count: u64, offset: i64) -> SyscallResult {
     use crate::ipc::FdKind;
-    let entry = match super::metadata::io_entry(fd) { Ok(entry) => entry, Err(e) => return SyscallResult::Err(e) };
     if let FdKind::Ipc(object) = &entry.kind {
         if let Some(file) = object.as_any().downcast_ref::<crate::fs::ufs::file::UfsFile>() {
             if !entry.readable() { return SyscallResult::Err(super::errno::EBADF as u64); }
@@ -3955,8 +3968,8 @@ fn do_pread64(fd: i32, buf_ptr: u64, count: u64, offset: i64) -> SyscallResult {
             return match file.pread(buf_ptr, count as usize, offset as u64) { Ok(n) => SyscallResult::Ok(n), Err(e) => SyscallResult::Err(e) };
         }
     }
-    if let Some(device) = super::device_io::Target::of(&entry) {
-        return super::iovec::transfer_result(device.pread(&entry, offset, buf_ptr, count));
+    if let Some(device) = super::device_io::Target::of(entry) {
+        return super::iovec::transfer_result(device.pread(entry, offset, buf_ptr, count));
     }
     if let FdKind::ProcfsFile(file) = &entry.kind {
         if !entry.readable() { return SyscallResult::Err(super::errno::EBADF as u64); }
@@ -3965,7 +3978,6 @@ fn do_pread64(fd: i32, buf_ptr: u64, count: u64, offset: i64) -> SyscallResult {
             copy_to_user(buf_ptr + at as u64, chunk.as_ptr() as u64, chunk.len())
         }));
     }
-    drop(entry);
 
     if buf_ptr == 0 || count == 0 {
         // Linux checks the descriptor before honouring a degenerate transfer
@@ -3979,47 +3991,13 @@ fn do_pread64(fd: i32, buf_ptr: u64, count: u64, offset: i64) -> SyscallResult {
         return SyscallResult::Err(super::errno::EINVAL as u64);
     }
 
-    let thread_id = match crate::task::scheduler::current_thread_id() {
-        Some(id) => id,
-        None => return SyscallResult::Err(super::errno::EBADF as u64),
+    let file = match &entry.kind {
+        FdKind::RegularFile(_) if !entry.readable() => return SyscallResult::Err(super::errno::EBADF as u64),
+        FdKind::RegularFile(file) => file,
+        _ => return SyscallResult::Err(super::errno::ESPIPE as u64),
     };
-
-    // Extract file info from fd table under process lock
-    let fd_result =
-        crate::arch_without_interrupts(|| {
-            let manager_guard = crate::process::manager();
-            if let Some(ref manager) = *manager_guard {
-                if let Some((_pid, process)) = manager.find_process_by_thread(thread_id) {
-                    if let Some(fd_entry) = process.fd_table.get_io(fd) {
-                        match &fd_entry.kind {
-                            FdKind::RegularFile(_) if !fd_entry.readable() => {
-                                return Err(super::errno::EBADF as u64);
-                            }
-                            FdKind::RegularFile(file) => {
-                                let atime = fd_entry.updates_atime();
-                                return Ok((file.open.fs.clone(), file.open.node.clone(), atime));
-                            }
-                            FdKind::PipeRead(_) | FdKind::PipeWrite(_) => {
-                                return Err(super::errno::ESPIPE as u64);
-                            }
-                            _ => return Err(super::errno::ESPIPE as u64),
-                        }
-                    }
-                    return Err(super::errno::EBADF as u64);
-                }
-                Err(super::errno::EBADF as u64)
-            } else {
-                Err(super::errno::EBADF as u64)
-            }
-        });
-
-    let (fs, node, atime) = match fd_result {
-        Ok(open) => open,
-        Err(e) => return SyscallResult::Err(e),
-    };
-
-    // The process lock and IRQ mask are released before backend I/O.
-    super::iovec::transfer_result(read_file_at(fs.as_ref(), &node, offset as u64, buf_ptr, count, atime, true))
+    let (fs, node, atime) = (file.open.fs.as_ref(), &file.open.node, entry.updates_atime());
+    super::iovec::transfer_result(read_file_at(fs, node, offset as u64, buf_ptr, count, atime, true))
 }
 
 /// Read up to `count` bytes of a file at `position` into the caller's buffer:
@@ -4080,7 +4058,11 @@ fn read_file_at(
 
 /// pwrite64 - Write to file at given offset without changing file position
 pub fn sys_pwrite64(fd: i32, buf_ptr: u64, count: u64, offset: i64) -> SyscallResult {
-    let result = do_pwrite64(fd, buf_ptr, count, offset);
+    let entry = super::metadata::io_entry(fd);
+    let result = match &entry {
+        Ok(entry) => do_pwrite64(entry, fd, buf_ptr, count, offset),
+        Err(error) => SyscallResult::Err(*error),
+    };
     if let Some(s) = crate::task::thread::current_thread_signals() {
         use core::sync::atomic::Ordering::Relaxed;
         s.usage.io[3].fetch_add(1, Relaxed);
@@ -4088,12 +4070,15 @@ pub fn sys_pwrite64(fd: i32, buf_ptr: u64, count: u64, offset: i64) -> SyscallRe
             s.usage.io[1].fetch_add(*n, Relaxed);
         }
     }
-    transferred(fd, result, IN_MODIFY)
+    match entry {
+        Ok(entry) => transferred(&entry, result, IN_MODIFY),
+        Err(_) => result,
+    }
 }
 
-fn do_pwrite64(fd: i32, buf_ptr: u64, count: u64, offset: i64) -> SyscallResult {
+/// pwrite(2) to the open file `entry`, which `fd` names.
+fn do_pwrite64(entry: &crate::ipc::fd::FileDescriptor, fd: i32, buf_ptr: u64, count: u64, offset: i64) -> SyscallResult {
     use crate::ipc::FdKind;
-    let entry = match super::metadata::io_entry(fd) { Ok(entry) => entry, Err(e) => return SyscallResult::Err(e) };
     if let FdKind::Ipc(object) = &entry.kind {
         if let Some(file) = object.as_any().downcast_ref::<crate::fs::ufs::file::UfsFile>() {
             if !entry.writable() { return SyscallResult::Err(super::errno::EBADF as u64); }
@@ -4102,8 +4087,8 @@ fn do_pwrite64(fd: i32, buf_ptr: u64, count: u64, offset: i64) -> SyscallResult 
         }
     }
 
-    if let Some(device) = super::device_io::Target::of(&entry) {
-        return super::iovec::transfer_result(device.pwrite(&entry, offset, buf_ptr, count));
+    if let Some(device) = super::device_io::Target::of(entry) {
+        return super::iovec::transfer_result(device.pwrite(entry, offset, buf_ptr, count));
     }
 
     if buf_ptr == 0 || count == 0 {

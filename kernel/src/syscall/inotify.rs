@@ -134,7 +134,7 @@ pub fn sys_inotify_init1(flags: u32) -> SyscallResult {
 /// (inotify_add_watch(2), EACCES).
 fn subject(resolved: &Resolved<Vec<u8>>, cred: &Credentials) -> Result<Subject, u64> {
     let place = notify::place(resolved).ok_or(ENOENT as u64)?;
-    let subject = |device, ino| Subject { key: place.key(), directory: place.is_directory(), device, ino };
+    let subject = |device, ino| Subject { place, device, ino };
     let read_only = super::open_directory::O_RDONLY;
     if let (Target::Inode { ino, .. }, Some(device)) = (resolved.target, resolved.device()) {
         let (fs, node) = crate::fs::vfs::names::target(resolved)?;
@@ -167,7 +167,7 @@ pub fn sys_inotify_add_watch(fd: i32, pathname: u64, mask: u32) -> SyscallResult
         let cred = Credentials::current(false)?;
         let resolved = metadata::resolve_at(super::at_path::AT_FDCWD, &path, mask & IN_DONT_FOLLOW == 0, &cred)?;
         let subject = subject(&resolved, &cred)?;
-        if mask & IN_ONLYDIR != 0 && !subject.directory {
+        if mask & IN_ONLYDIR != 0 && !subject.place.is_directory() {
             return Err(ENOTDIR as u64);
         }
         file.0.add(&subject, mask).map_err(|errno| errno as u64)

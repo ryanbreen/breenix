@@ -399,7 +399,7 @@ impl WaitSet {
             // As for `signal::sys_sigtimedwait` against a lock-free kill.
             core::sync::atomic::fence(Ordering::SeqCst);
         }
-        let result = self.park_registered(deadline, &asked, ready);
+        let result = self.park_registered(deadline, &asked, before, ready);
         if let Some(thread) = waits_for {
             thread.wait_set.store(0, Ordering::Release);
             super::signalfd::pass_on(asked.signals, before);
@@ -407,8 +407,11 @@ impl WaitSet {
         result
     }
 
-    /// `park`, for a thread that is on every source's waiters.
-    fn park_registered(&mut self, deadline: u64, asked: &Asked, ready: impl FnOnce() -> bool) -> Result<(), u64> {
+    /// `park`, for a thread that is on every source's waiters. `before` is the place
+    /// of the latest of the asked signals from before `ready` looks.
+    fn park_registered(
+        &mut self, deadline: u64, asked: &Asked, before: u64, ready: impl FnOnce() -> bool,
+    ) -> Result<(), u64> {
         if ready() || self.outdated() {
             self.unregister();
             return Ok(());
@@ -422,7 +425,13 @@ impl WaitSet {
         crate::task::scheduler::with_current(|s| {
             s.block_current_for_io_with_timeout((wake != u64::MAX).then_some(wake));
         });
-        let already_ready = !self.still_registered() || asked.wall_clock.as_ref().is_some_and(WallClockWait::moved);
+        // A signal takes the thread off no source, and the check below passes over one
+        // that the thread blocks. One sent since `ready` looked may have woken the
+        // thread while it still ran.
+        let signaled = || asked.signals != 0 && super::signalfd::waiting(asked.signals).1 > before;
+        let already_ready = !self.still_registered()
+            || asked.wall_clock.as_ref().is_some_and(WallClockWait::moved)
+            || signaled();
         // A descriptor deadline must not wait for the regular scheduler tick.
         // Preemption is disabled until the blocked state and one-shot are armed.
         if !already_ready && wake != u64::MAX {

@@ -16,7 +16,7 @@ pub use namespace::{
     access_path, is_shm_path, link_fd, link_path, open_path, rename_path, stat_path, unlink_path,
     virtual_entry,
 };
-pub(crate) use namespace::{mmap_source, mmap_shm, whole, RunningMemfd, ShmFile};
+pub(crate) use namespace::{mmap_source, mmap_shm, name_of, named, whole, RunningMemfd, ShmFile};
 pub(crate) use object::{release_frame, seal, Running};
 pub(crate) use object::Frame;
 pub use object::{page_count, Attachment, MappingOrigin, ShmMapping, ShmObject};

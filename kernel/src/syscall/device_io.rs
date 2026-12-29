@@ -8,7 +8,7 @@ use super::iovec_range::{vector_prefix, IoVec};
 use super::{errno, SyscallResult};
 use crate::fs::devfs::{self, DeviceType};
 use crate::ipc::fd::{status_flags::O_NONBLOCK, FileDescriptor};
-use crate::ipc::{object::IpcFile, shmem::whole};
+use crate::ipc::{object::{IpcFile, WriteAt}, shmem::whole};
 use crate::ipc::FdKind;
 
 /// The device behind a descriptor that pread(2) or pwrite(2) names. Some devices
@@ -66,11 +66,10 @@ impl<'a> Target<'a> {
         match self {
             Self::Device(device) => write(*device, &gather(0..count)?),
             Self::Object(object) => {
-                let piece = |done: usize| {
-                    let bytes = gather(done..done + object.write_buffer_size(count - done))?;
-                    object.write_at(offset + done as u64, &bytes)
-                };
-                if object.goes_on() { whole(count, piece) } else { piece(0) }
+                if object.goes_on() {
+                    return object.write_whole(count, WriteAt::Offset(offset), &mut |part| gather(part));
+                }
+                object.write_at(offset, &gather(0..object.write_buffer_size(count))?)
             }
         }
     }

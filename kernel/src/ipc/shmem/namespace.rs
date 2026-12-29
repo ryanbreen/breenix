@@ -1,8 +1,10 @@
 //! /dev/shm hooks and descriptor methods shared by both syscall dispatchers.
 use super::ShmObject;
+use crate::fs::notify::{self, Acted};
 use crate::fs::vfs::mount_table::MountHold;
 use crate::ipc::fd::{FdKind, FileDescriptor};
-use crate::ipc::object::{Deliver, DirentBatch, IpcFile};
+use crate::ipc::object::{Deliver, DirentBatch, Gather, IpcFile, Scatter, WriteAt};
+use crate::ipc::sleep_mutex::SleepMutex;
 use crate::irq_safe_mutex::IrqSafeMutex;
 use crate::sync::{SleepGuard, SleepLock};
 use crate::memory::vma::{MmapFlags, Protection};
@@ -120,7 +122,8 @@ pub struct ShmFile {
     object: Arc<ShmObject>,
     writable: bool,
     linkable: bool,
-    position: IrqSafeMutex<u64>,
+    /// Entered for the whole of a call that reads or writes there, or moves it.
+    position: SleepMutex<u64>,
     /// memfd_create(2)'s name for it, which only /proc shows.
     memfd: Option<Arc<Vec<u8>>>,
     /// Held by an open that writes a memfd, except by the one that made it:
@@ -156,7 +159,7 @@ impl core::fmt::Debug for ShmFile {
 }
 impl ShmFile {
     fn on(object: Arc<ShmObject>, writable: bool) -> Self {
-        Self { object, writable, linkable: false, position: IrqSafeMutex::new(0), memfd: None, _writer: None }
+        Self { object, writable, linkable: false, position: SleepMutex::new(0), memfd: None, _writer: None }
     }
     /// A memory object of the caller's under no name in /dev/shm, open for
     /// reading and writing, with the mode and the seals it begins with.
@@ -170,6 +173,40 @@ impl ShmFile {
     }
     pub(crate) fn object(&self) -> &Arc<ShmObject> {
         &self.object
+    }
+    pub(crate) fn position(&self) -> &SleepMutex<u64> {
+        &self.position
+    }
+    /// Write `bytes` at the entered position, which moves.
+    pub(crate) fn write_entered(&self, position: &mut u64, bytes: &[u8]) -> Result<u64, u64> {
+        let _io = self.object.io_guard();
+        let written = self.put_locked(*position, bytes)?;
+        *position += written;
+        Ok(written)
+    }
+    /// One write of `count` bytes by `piece`, which gets how many are done and
+    /// where the next one goes, and says how many it wrote there.
+    fn write_by(
+        &self, count: usize, at: WriteAt, mut piece: impl FnMut(usize, u64) -> Result<u64, u64>,
+    ) -> Result<u64, u64> {
+        if count == 0 {
+            return Ok(0);
+        }
+        let mut position = match at {
+            WriteAt::Position | WriteAt::End => Some(self.position.enter()?),
+            WriteAt::Offset(_) => None,
+        };
+        let _io = self.object.io_guard();
+        let start = match (at, &position) {
+            (WriteAt::Offset(offset), _) => offset,
+            (WriteAt::Position, Some(position)) => **position,
+            _ => self.object.size(),
+        };
+        let written = whole(count, |done| piece(done, start + done as u64))?;
+        if let Some(position) = &mut position {
+            **position = start + written;
+        }
+        Ok(written)
     }
     /// The memfd as a program to run, until the result is dropped; None for a
     /// file of /dev/shm.
@@ -205,6 +242,11 @@ impl ShmFile {
             file.cut(0)?;
         }
         Ok(descriptor)
+    }
+    /// The file for an O_PATH descriptor, which reads and writes nothing.
+    pub(crate) fn handle(&self) -> Result<Arc<dyn IpcFile>, u64> {
+        let file = Self { linkable: self.linkable, memfd: self.memfd.clone(), ..Self::on(self.object.clone(), false) };
+        Ok(Arc::try_new(file).map_err(|_| errno::ENOMEM as u64)?)
     }
     /// truncate(2) by the file's link in /proc/PID/fd.
     pub(crate) fn truncate_by_name(&self, len: u64, cred: &crate::fs::permissions::Credentials) -> Result<(), u64> {
@@ -247,12 +289,10 @@ impl ShmFile {
         self.object.read_locked(at, &mut bytes);
         Ok(bytes)
     }
-    /// Write `bytes` at `at`, or after the last byte: how many, and from where.
-    fn put(&self, at: Option<u64>, bytes: &[u8]) -> Result<(u64, u64), u64> {
-        let _io = self.object.io_guard();
-        let start = at.unwrap_or_else(|| self.object.size());
+    /// Write `bytes` at `start` with the I/O guard held: how many went.
+    fn put_locked(&self, start: u64, bytes: &[u8]) -> Result<u64, u64> {
         if bytes.is_empty() {
-            return Ok((0, start));
+            return Ok(0);
         }
         let end = start
             .checked_add(bytes.len() as u64)
@@ -286,11 +326,11 @@ impl ShmFile {
             // write(2) gives ENOSPC there and lists no ENOMEM.
             if let Err(e) = self.object.write_page_locked(offset, &bytes[done..done + part]) {
                 let e = if e == errno::ENOMEM as u64 { errno::ENOSPC as u64 } else { e };
-                return if done == 0 { Err(e) } else { Ok((done as u64, start)) };
+                return if done == 0 { Err(e) } else { Ok(done as u64) };
             }
             done += part;
         }
-        Ok((done as u64, start))
+        Ok(done as u64)
     }
     pub(crate) fn memfd_name(&self) -> Option<&[u8]> {
         self.memfd.as_ref().map(|name| name.as_slice())
@@ -324,21 +364,33 @@ impl IpcFile for ShmFile {
         self.object.chown(uid, gid, cred)
     }
     fn seek(&self, offset: i64, whence: i32) -> Result<u64, u64> {
-        let old = reserve_position(&self.position);
-        let result = seek_position(old, self.object.size(), offset, whence, false);
-        *self.position.lock() = result.as_ref().copied().unwrap_or(old);
-        result
+        let mut position = self.position.enter()?;
+        *position = seek_position(*position, self.object.size(), offset, whence, false)?;
+        Ok(*position)
     }
     fn read(&self, buf: u64, count: usize) -> Result<u64, u64> {
-        let old = reserve_position(&self.position);
-        let result = whole(count, |done| {
-            let bytes = self.copied(old + done as u64, count - done)?;
-            crate::syscall::userptr::write_user_bytes(buf + done as u64, bytes.as_ptr(), bytes.len())
-                .map_err(|_| errno::EFAULT as u64)?;
-            Ok(bytes.len() as u64)
-        });
-        *self.position.lock() = old + result.as_ref().copied().unwrap_or(0);
-        result
+        self.read_whole(count, &mut |done, bytes| {
+            let written = crate::syscall::userptr::write_user_bytes(buf + done as u64, bytes.as_ptr(), bytes.len());
+            if written.is_ok() { bytes.len() } else { 0 }
+        })
+    }
+    fn read_whole(&self, count: usize, scatter: &mut Scatter) -> Result<u64, u64> {
+        let mut position = self.position.enter()?;
+        let read = whole(count, |done| {
+            let bytes = self.copied(*position + done as u64, count - done)?;
+            match scatter(done, &bytes) {
+                0 if !bytes.is_empty() => Err(errno::EFAULT as u64),
+                taken => Ok(taken as u64),
+            }
+        })?;
+        *position += read;
+        Ok(read)
+    }
+    fn write_whole(&self, count: usize, at: WriteAt, gather: &mut Gather) -> Result<u64, u64> {
+        self.write_by(count, at, |done, start| {
+            let bytes = gather(done..done + self.write_buffer_size(count - done))?;
+            self.put_locked(start, &bytes)
+        })
     }
     fn takes_offset(&self) -> bool {
         true
@@ -349,7 +401,8 @@ impl IpcFile for ShmFile {
         Ok(bytes.len() as u64)
     }
     fn write_at(&self, offset: u64, bytes: &[u8]) -> Result<u64, u64> {
-        self.put(Some(offset), bytes).map(|(written, _)| written)
+        let _io = self.object.io_guard();
+        self.put_locked(offset, bytes)
     }
     fn write_buffer_size(&self, requested: usize) -> usize {
         // No request-sized kernel copy: the call goes on with the next piece.
@@ -359,10 +412,8 @@ impl IpcFile for ShmFile {
         true
     }
     fn write(&self, bytes: &[u8], append: bool) -> Result<u64, u64> {
-        let old = reserve_position(&self.position);
-        let result = self.put((!append).then_some(old), bytes);
-        *self.position.lock() = result.as_ref().map_or(old, |(written, start)| start + written);
-        result.map(|(written, _)| written)
+        let at = if append { WriteAt::End } else { WriteAt::Position };
+        self.write_by(bytes.len(), at, |done, start| self.put_locked(start, &bytes[done..]))
     }
     fn truncate(&self, len: u64) -> Result<(), u64> {
         if !self.writable {
@@ -420,7 +471,8 @@ impl Slot {
             installed: false,
         })
     }
-    fn install(mut self, descriptor: FileDescriptor) -> Result<u64, u64> {
+    fn install(mut self, descriptor: FileDescriptor, opened: &mut Acted) -> Result<u64, u64> {
+        opened.on(&descriptor);
         let mut guard = crate::process::manager();
         let (_, process) = guard
             .as_mut()
@@ -460,7 +512,9 @@ fn result(r: Result<u64, u64>) -> SyscallResult {
 
 /// open(2) of the directory, entered through the mount `through`, or of an
 /// object's name.
-pub fn open_path(path: &str, flags: u32, mode: u32, through: Option<&MountHold>) -> Option<SyscallResult> {
+pub fn open_path(
+    path: &str, flags: u32, mode: u32, through: Option<&MountHold>, opened: &mut Acted,
+) -> Option<SyscallResult> {
     let name = match component(path)? {
         Ok(name) => name,
         Err(e) => return Some(SyscallResult::Err(e)),
@@ -480,7 +534,7 @@ pub fn open_path(path: &str, flags: u32, mode: u32, through: Option<&MountHold>)
                 object.unlink();
                 let file = Arc::try_new(ShmFile { linkable: flags & O_EXCL == 0, ..ShmFile::on(object, true) })
                 .map_err(|_| errno::ENOMEM as u64)?;
-                return slot.install(FileDescriptor::try_opened(FdKind::Ipc(file), flags)?);
+                return slot.install(FileDescriptor::try_opened(FdKind::Ipc(file), flags)?, opened);
             }
             if flags & 3 != 0 || flags & (O_CREAT | O_TRUNC) != 0 {
                 return Err(errno::EISDIR as u64);
@@ -490,7 +544,7 @@ pub fn open_path(path: &str, flags: u32, mode: u32, through: Option<&MountHold>)
             })
             .map_err(|_| errno::ENOMEM as u64)?;
             let entry = FileDescriptor::try_opened(FdKind::Ipc(file), flags)?;
-            return slot.install(entry.on_mount(through.map(MountHold::again)));
+            return slot.install(entry.on_mount(through.map(MountHold::again)), opened);
         }
         if flags & crate::syscall::fs::O_DIRECTORY != 0 {
             return Err(errno::ENOTDIR as u64);
@@ -546,7 +600,7 @@ pub fn open_path(path: &str, flags: u32, mode: u32, through: Option<&MountHold>)
         if let Some(object) = truncate {
             object.resize(0)?;
         }
-        slot.install(descriptor)
+        slot.install(descriptor, opened)
     })()))
 }
 pub fn unlink_path(path: &str) -> Option<SyscallResult> {
@@ -571,11 +625,27 @@ pub fn unlink_path(path: &str) -> Option<SyscallResult> {
                 return Err(errno::EPERM as u64);
             }
             object.unlink();
-            names.remove(index)
+            names.remove(index).object
         };
-        drop(removed);
+        if notify::wanted(notify::ANY) {
+            notify::shared_unlinked(removed, name);
+        }
         Ok(0)
     })()))
+}
+/// The file that `path` names in /dev/shm.
+pub(crate) fn named(path: &str) -> Option<Arc<ShmObject>> {
+    let name = component(path)?.ok()?;
+    shm_names().iter().find(|entry| entry.name == name).map(|entry| entry.object.clone())
+}
+/// A name that the object has in /dev/shm.
+pub(crate) fn name_of(object: &Arc<ShmObject>) -> Option<String> {
+    let names = shm_names();
+    let name = &names.iter().find(|entry| Arc::ptr_eq(&entry.object, object))?.name;
+    let mut copy = String::new();
+    copy.try_reserve_exact(name.len()).ok()?;
+    copy.push_str(name);
+    Some(copy)
 }
 pub fn virtual_entry(path: &str) -> Option<Option<bool>> {
     Some(match component(path)? {
@@ -800,9 +870,13 @@ pub fn link_path(old: &str, new: &str) -> Option<SyscallResult> {
         object.link()?;
         names.push(NameEntry {
             name: key,
-            object,
+            object: object.clone(),
             cookie: NEXT_COOKIE.fetch_add(1, core::sync::atomic::Ordering::Relaxed),
         });
+        drop(names);
+        if notify::wanted(notify::ANY) {
+            notify::shared_linked(&object, new);
+        }
         Ok(0)
     })()))
 }
@@ -828,7 +902,7 @@ pub fn rename_path(old: &str, new: &str, no_replace: bool) -> Option<SyscallResu
             .map_err(|_| errno::ENOMEM as u64)?;
         key.push_str(new);
         let cred = crate::fs::permissions::Credentials::current(false)?;
-        let removed = {
+        let (object, over) = {
             let mut names = shm_names();
             let from = names
                 .iter()
@@ -850,12 +924,16 @@ pub fn rename_path(old: &str, new: &str, no_replace: bool) -> Option<SyscallResu
                 }
             }
             names[from].name = key;
-            target.map(|to| {
+            let object = names[from].object.clone();
+            let over = target.map(|to| {
                 names[to].object.unlink();
-                names.remove(to)
-            })
+                names.remove(to).object
+            });
+            (object, over)
         };
-        drop(removed);
+        if notify::wanted(notify::ANY) {
+            notify::shared_renamed(&object, old, new, over);
+        }
         Ok(0)
     })()))
 }
@@ -911,6 +989,10 @@ pub fn link_fd(fd: i32, path: &str) -> Option<SyscallResult> {
             object: object.clone(),
             cookie: NEXT_COOKIE.fetch_add(1, core::sync::atomic::Ordering::Relaxed),
         });
+        drop(names);
+        if notify::wanted(notify::ANY) {
+            notify::shared_linked(object, new);
+        }
         Ok(0)
     })()))
 }

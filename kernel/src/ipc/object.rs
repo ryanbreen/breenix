@@ -1,8 +1,23 @@
 //! Shared descriptor operations for IPC objects.
 use crate::syscall::errno::EINVAL;
+use alloc::vec::Vec;
+use core::ops::Range;
 
 /// Puts the bytes of one read in the caller's buffers. A short copy is an error.
 pub type Deliver<'a> = dyn FnMut(&[u8]) -> Result<(), u64> + 'a;
+/// Puts bytes at a place of the caller's buffers, and says how many they took.
+pub type Scatter<'a> = dyn FnMut(usize, &[u8]) -> usize + 'a;
+/// Gives a range of the bytes that one call writes, from the caller's buffers.
+pub type Gather<'a> = dyn FnMut(Range<usize>) -> Result<Vec<u8>, u64> + 'a;
+
+/// Where one write begins: at the description's position, at the end of the file
+/// (O_APPEND), or at the offset that pwrite(2) names.
+#[derive(Clone, Copy, Debug)]
+pub enum WriteAt {
+    Position,
+    End,
+    Offset(u64),
+}
 
 /// Close hooks may run under PROCESS_MANAGER: object locks only, no wake or signal.
 pub trait IpcFile: Send + Sync + core::fmt::Debug {
@@ -80,9 +95,20 @@ pub trait IpcFile: Send + Sync + core::fmt::Debug {
         Err(EINVAL as u64)
     }
     /// Whether a longer read or write goes on where one of the most bytes that the
-    /// object takes at once ended, as a file's does.
+    /// object takes at once ended, as a file's does. A whole call is then one
+    /// `read_whole` or `write_whole`.
     fn goes_on(&self) -> bool {
         false
+    }
+    /// One read at the position, for an object that `goes_on`: up to `count`
+    /// bytes, which no other read of the description gets as well.
+    fn read_whole(&self, _count: usize, _scatter: &mut Scatter) -> Result<u64, u64> {
+        Err(EINVAL as u64)
+    }
+    /// One write of `count` bytes, for an object that `goes_on`: no other write,
+    /// of any description, comes between its bytes.
+    fn write_whole(&self, _count: usize, _at: WriteAt, _gather: &mut Gather) -> Result<u64, u64> {
+        Err(EINVAL as u64)
     }
     /// Bytes to snapshot for one write. Stream-like objects may accept a prefix;
     /// record-oriented objects retain the complete request by default.

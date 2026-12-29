@@ -789,10 +789,10 @@ impl SignalMirror {
 impl ThreadSignals {
     /// Generate standard signal `sig`, from the process `pid` of real user
     /// `uid`, for this thread without PROCESS_MANAGER (`sent`): sent to the
-    /// process, or with `to_thread` to this thread (tkill, tgkill). A signal
-    /// already pending here, on the row, in `sent` or from an interval timer
-    /// (`timer_pending`), is not generated again and keeps its first
-    /// instance, as a standard signal does. Returns whether it generated it.
+    /// process, or with `to_thread` to this thread (tkill, tgkill). False, with
+    /// nothing generated, when the signal is already pending here, on the row,
+    /// in `sent` or from an interval timer (`timer_pending`): only the row knows
+    /// whether that one stands for this one too, being sent to the same of the two.
     pub fn post_sent(&self, sig: u32, pid: u32, uid: u32, to_thread: bool) -> bool {
         let bit = sig_mask(sig);
         if is_realtime(sig) || !is_valid_signal(sig) || sig > 32 {
@@ -1158,7 +1158,8 @@ pub struct SignalState {
     /// Pending instances of realtime signals, in the order of their `seq`,
     /// oldest first (`enqueue`). A realtime signal's `pending` bit is set
     /// while it has one here, and its `process_pending` bit while one of them
-    /// is process-directed.
+    /// is process-directed. A standard signal that is pending both for the
+    /// thread and for the process has one here for each.
     queued: Vec<Instance>,
     /// The thread is traced (`process::ptrace`): every signal but SIGKILL is
     /// shown to the tracer before it is acted on, one that is ignored too.
@@ -1170,8 +1171,8 @@ pub struct SignalState {
     passed: Option<u32>,
 }
 
-/// One pending instance of a realtime signal, or of any signal a POSIX timer
-/// sent.
+/// One pending instance of a realtime signal, of any signal a POSIX timer
+/// sent, or of a standard signal pending for the thread and for the process.
 #[derive(Clone)]
 struct Instance {
     sig: u32,
@@ -1370,6 +1371,44 @@ impl SignalState {
             self.thread.mirror.set_action(sig, &self.handlers.actions[(sig - 1) as usize]);
         }
         self.thread.mirror.set_alt_stack(&self.alt_stack);
+    }
+
+    /// The pending signals that were sent to this row's thread; those of
+    /// `process_pending` were sent to its process. A signal can be both.
+    pub fn thread_pending(&self) -> u64 {
+        let queued = self.queued.iter().filter(|i| !i.process).fold(0, |mask, i| mask | sig_mask(i.sig));
+        self.pending & !self.process_pending | queued
+    }
+
+    /// Whether pending signal `sig` is pending for the process, or without
+    /// `process` for the thread.
+    fn pending_for(&self, sig: u32, process: bool) -> bool {
+        let mine = if process { self.process_pending } else { self.thread_pending() };
+        mine & sig_mask(sig) != 0
+    }
+
+    /// Make standard signal `sig`, which `discards` does not discard, pending
+    /// for the thread or for the process, each of which has it at most once: one
+    /// that it has already stands for this one too, and keeps its information.
+    fn pend_standard(&mut self, sig: u32, info: SigInfo, seq: u64, process: bool) {
+        let bit = sig_mask(sig);
+        if self.pending & bit == 0 {
+            self.fill_slot(sig, info, seq);
+        } else if self.pending_for(sig, process) {
+            return;
+        } else if self.reserve_instance() {
+            self.queue_ordinary_pending(sig);
+            self.enqueue(Instance { sig, info, seq, process, timer: None });
+        } else if process {
+            // Without memory one stands for both, and any thread may take it.
+            if let Some(instance) = self.queued.iter_mut().find(|i| i.sig == sig) {
+                instance.process = true;
+            }
+        }
+        self.pending |= bit;
+        if process {
+            self.process_pending |= bit;
+        }
     }
 
     pub fn pending_set(&self) -> u64 {
@@ -1653,7 +1692,7 @@ impl SignalState {
     }
 
     /// Generate `sig` with `info` for this row's thread or, when `process`,
-    /// for its process. A standard signal already pending is not queued
+    /// for its process. A standard signal already pending there is not queued
     /// again and keeps its first information; each instance of a realtime
     /// signal is queued after those already pending. Returns false,
     /// generating nothing, when there is no memory for a realtime instance.
@@ -1669,14 +1708,14 @@ impl SignalState {
             }
             self.queue_ordinary_pending(sig);
             self.enqueue(Instance { sig, info, seq: next_seq(), process, timer: None });
-        } else if self.pending & bit == 0 {
-            self.fill_slot(sig, info, next_seq());
+            self.pending |= bit;
+            if process {
+                self.process_pending |= bit;
+            }
+        } else {
+            self.pend_standard(sig, info, next_seq(), process);
         }
-        self.pending |= bit;
         self.thread.return_work.store(true, Ordering::Release);
-        if process {
-            self.process_pending |= bit;
-        }
         self.sync_mirror();
         true
     }
@@ -1754,17 +1793,43 @@ impl SignalState {
             self.generate(sig, info, process);
         }
         if let Some(at) = self.queued.iter().position(|i| i.sig == sig) {
-            let instance = self.queued.remove(at);
-            let info = match instance.timer {
-                Some(timer) => instance.info.with_overrun(timer.deliver()),
-                None => instance.info,
-            };
-            self.handlers.info[(sig - 1) as usize] = info;
-            self.settle(sig);
-            return info;
+            return self.take_instance(at);
         }
         self.clear_pending(sig);
         self.pending_info(sig)
+    }
+
+    fn take_instance(&mut self, at: usize) -> SigInfo {
+        let instance = self.queued.remove(at);
+        let info = match instance.timer {
+            Some(timer) => instance.info.with_overrun(timer.deliver()),
+            None => instance.info,
+        };
+        self.handlers.info[(instance.sig - 1) as usize] = info;
+        self.settle(instance.sig);
+        info
+    }
+
+    /// Take a signal of `set` as signalfd(2) gives them: one sent to the thread
+    /// before one sent to the process, of these the lowest number, and of that
+    /// the oldest.
+    pub fn take_first(&mut self, set: u64) -> Option<(u32, SigInfo)> {
+        let own = self.thread_pending() & set;
+        let process = own == 0;
+        let found = if process { self.process_pending & set } else { own };
+        if found == 0 {
+            return None;
+        }
+        let sig = found.trailing_zeros() + 1;
+        let info = match self.queued.iter().position(|i| i.sig == sig && i.process == process) {
+            Some(at) => {
+                self.passed = self.passed.filter(|&passed| passed != sig);
+                self.take_instance(at)
+            }
+            // It is in its slot.
+            None => self.take(sig),
+        };
+        Some((sig, info))
     }
 
     /// Take the oldest process-directed instance of pending signal `sig`, for
@@ -1821,13 +1886,12 @@ impl SignalState {
         if is_realtime(sig) || timer.is_some() {
             self.queue_ordinary_pending(sig);
             self.enqueue(Instance { sig, info, seq, process: true, timer });
-        } else if self.pending & sig_mask(sig) == 0 {
-            // A standard signal already pending here stands for this one.
-            self.fill_slot(sig, info, seq);
+            self.pending |= sig_mask(sig);
+            self.process_pending |= sig_mask(sig);
+        } else {
+            self.pend_standard(sig, info, seq, true);
         }
-        self.pending |= sig_mask(sig);
         self.thread.return_work.store(true, Ordering::Release);
-        self.process_pending |= sig_mask(sig);
         self.sync_mirror();
     }
 

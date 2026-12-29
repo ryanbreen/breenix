@@ -3,17 +3,20 @@
 //!
 //! What a call on a file costs while nobody watches for its event is one test of a
 //! flag (`wanted`); all else here is cold. A watch goes by the inode's filesystem
-//! and number, or by the pathname for what a virtual filesystem generates, and
-//! keeps neither the file nor its mount: the last unlink and the last unmount end it.
+//! and number, by the number alone for a file of shared memory, or by the pathname
+//! for what a virtual filesystem generates, and keeps neither the file nor its
+//! mount: the file's end and the last unmount end it.
 pub mod rules;
 
 use crate::fs::namei::{FinalPart, Resolved, Target};
 use crate::fs::vfs::{gone, held_names::HeldName, names, NodeKind, VNode};
 use crate::ipc::fd::{FdKind, FileDescriptor};
+use crate::ipc::shmem::{self, ShmFile, ShmObject};
 use crate::sync::SpinLock;
-use crate::syscall::errno::{EEXIST, EINVAL, EMFILE, ENOMEM, ENOSPC};
+use crate::syscall::{errno::{EEXIST, EINVAL, EMFILE, ENOMEM, ENOSPC}, SyscallResult};
 use crate::task::waitqueue::WaitQueue;
 use alloc::{sync::Arc, vec::Vec};
+use core::any::Any;
 use core::sync::atomic::{AtomicU32, Ordering};
 use rules::*;
 
@@ -51,6 +54,7 @@ pub struct Key {
     ino: u64,
 }
 
+const SHARED: u64 = 1 << 61;
 const USER: u64 = 1 << 62;
 const VIRTUAL: u64 = 1 << 63;
 
@@ -67,6 +71,16 @@ impl Key {
     /// A file of a filesystem that a program serves.
     pub fn user(mount: u64, node: u64) -> Self {
         Self { space: USER | mount, ino: node }
+    }
+
+    /// A file of shared memory, whatever name of /dev/shm it has, if it has one.
+    fn shared(object: &ShmObject) -> Self {
+        Self { space: SHARED, ino: object.ino() }
+    }
+
+    /// The folder of the files of shared memory that have a name.
+    fn shared_folder() -> Self {
+        Self::path(b"/dev/shm")
     }
 
     /// A generated file, by its pathname (FNV-1a).
@@ -211,7 +225,7 @@ impl Instance {
 
     /// inotify_add_watch(2): the watch on `subject` there is, with `mask`, or a new one.
     pub fn add(self: &Arc<Self>, subject: &Subject, mask: u32) -> Result<i32, i32> {
-        let key = subject.key;
+        let key = subject.place.own;
         let mut inside = self.inside.lock();
         if let Some(watch) = inside.watches.iter().find(|watch| watch.key == key) {
             if mask & IN_MASK_CREATE != 0 {
@@ -223,9 +237,9 @@ impl Instance {
             return Ok(watch.wd);
         }
         inside.watches.try_reserve(1).map_err(|_| ENOMEM)?;
-        let Subject { directory, device, ino, .. } = *subject;
+        let Subject { ref place, device, ino } = *subject;
         let wd = inside.last + 1;
-        let watch = Watch { wd, key, mask: AtomicU32::new(mask & KEPT), directory, device, ino };
+        let watch = Watch { wd, key, mask: AtomicU32::new(mask & KEPT), directory: place.directory, device, ino };
         let watch = Arc::try_new(watch).map_err(|_| ENOMEM)?;
         {
             let mut entries = key.bucket().lock();
@@ -291,8 +305,7 @@ fn forget(owner: &Instance, watch: &Arc<Watch>) {
 
 /// What a watch is put on.
 pub struct Subject {
-    pub key: Key,
-    pub directory: bool,
+    pub place: Place,
     pub device: u64,
     pub ino: u64,
 }
@@ -348,8 +361,9 @@ pub struct Place {
     own: Key,
     above: Option<(Key, Vec<u8>)>,
     directory: bool,
-    /// An open directory's: it ends (`vfs::gone`) after its close was told.
-    kept: Option<Arc<VNode>>,
+    /// An open directory's, or a file of shared memory: it ends after its close was
+    /// told, and after a watch was put on it, which its end then ends.
+    kept: Option<Arc<dyn Any + Send + Sync>>,
 }
 
 impl Place {
@@ -374,8 +388,11 @@ impl Place {
         Self::own(Key::path(path), directory).below(above, path.get(cut + 1..).unwrap_or(&[]))
     }
 
-    pub fn key(&self) -> Key {
-        self.own
+    /// A file of shared memory's, which has `name` in /dev/shm unless that is empty.
+    fn shared(object: &Arc<ShmObject>, name: &[u8]) -> Self {
+        let mut place = Self::own(Key::shared(object), false).below(Some(Key::shared_folder()), name);
+        place.kept = Some(object.clone());
+        place
     }
 
     pub fn is_directory(&self) -> bool {
@@ -427,6 +444,9 @@ pub fn place(resolved: &Resolved<Vec<u8>>) -> Option<Place> {
         }
         Target::Virtual => {
             let path = resolved.virtual_path()?;
+            if let Some(object) = shmem::named(path) {
+                return Some(Place::shared(&object, name));
+            }
             let (_, _, kind) = crate::syscall::fs::generated_identity(path)?;
             Some(Place::generated(path.as_bytes(), kind))
         }
@@ -531,13 +551,35 @@ pub fn generated_gone(path: &str) {
     place.tell_name(IN_DELETE);
 }
 
-/// rename(2) of a file of /dev/shm. A watch on it goes by its name, so it stays there.
+/// The file of shared memory has gone, with its last name, descriptor, and mapping.
 #[cold]
-pub fn generated_renamed(from: &str, to: &str) {
-    let [from, to] = [from, to].map(|path| Place::generated(path.as_bytes(), false));
-    if let (Some((above, old)), Some((_, new))) = (&from.above, &to.above) {
-        renamed(&Side(*above, old), &Side(*above, new), from.own, false, || end_all(to.own));
-    }
+pub fn shared_ended(object: &ShmObject) {
+    end_all(Key::shared(object));
+}
+
+/// link(2): the file of shared memory got `name` in /dev/shm.
+#[cold]
+pub fn shared_linked(object: &ShmObject, name: &str) {
+    deliver(Key::shared(object), IN_ATTRIB, 0, &[], false);
+    deliver(Key::shared_folder(), IN_CREATE, 0, name.as_bytes(), false);
+}
+
+/// unlink(2): the file lost `name`, which held it. It may end here.
+#[cold]
+pub fn shared_unlinked(object: Arc<ShmObject>, name: &str) {
+    shared_lost_name(object);
+    deliver(Key::shared_folder(), IN_DELETE, 0, name.as_bytes(), false);
+}
+
+fn shared_lost_name(object: Arc<ShmObject>) {
+    deliver(Key::shared(&object), IN_ATTRIB, 0, &[], false);
+}
+
+/// rename(2) in /dev/shm, where the name `to` held `over` before.
+#[cold]
+pub fn shared_renamed(object: &ShmObject, from: &str, to: &str, over: Option<Arc<ShmObject>>) {
+    let side = |name: &'_ str| Side(Key::shared_folder(), name.as_bytes());
+    renamed(&side(from), &side(to), Key::shared(object), false, || over.into_iter().for_each(shared_lost_name));
 }
 
 /// The filesystem whose VNodes have this `mount`, or the one that a program serves,
@@ -570,36 +612,88 @@ pub fn named(mount: usize, ino: u64, name: Option<&HeldName>, event: u32) {
     deliver(Key::inode(mount, ino), event, 0, &[], false);
 }
 
-/// A call on descriptor `fd` that succeeded, when it did something, was `event`.
+/// A call on the open file `entry` was `event`, when it succeeded.
 #[inline(always)]
-pub fn after(fd: i32, done: bool, event: u32) {
-    if wanted(event) && done {
-        with_descriptor(fd, |entry| descriptor(entry, event));
+pub fn after(entry: &FileDescriptor, result: SyscallResult, event: u32) -> SyscallResult {
+    if wanted(event) && matches!(result, SyscallResult::Ok(_)) {
+        descriptor(entry, event);
     }
-}
-
-/// `after`, for the calls whose result is a count of bytes.
-#[inline(always)]
-pub fn transferred(fd: i32, result: crate::syscall::SyscallResult, event: u32) -> crate::syscall::SyscallResult {
-    after(fd, matches!(result, crate::syscall::SyscallResult::Ok(1..)), event);
     result
 }
 
-#[cold]
-fn with_descriptor(fd: i32, tell: impl FnOnce(&FileDescriptor)) {
-    let Some(tid) = crate::task::scheduler::current_thread_id() else { return };
-    let entry = {
-        let guard = crate::process::manager();
-        guard.as_ref()
-            .and_then(|manager| manager.find_process_by_thread(tid))
-            .and_then(|(_, process)| process.fd_table.get(fd))
-            .filter(|entry| !matches!(entry.kind,
-                FdKind::PipeRead(_) | FdKind::PipeWrite(_) | FdKind::Socket(_) | FdKind::Epoll(_)))
-            .and_then(|entry| entry.try_snapshot().ok())
-    };
-    if let Some(entry) = entry {
-        tell(&entry);
+/// `after`, when some bytes went.
+#[inline(always)]
+pub fn transferred(entry: &FileDescriptor, result: SyscallResult, event: u32) -> SyscallResult {
+    if wanted(event) && matches!(result, SyscallResult::Ok(1..)) {
+        descriptor(entry, event);
     }
+    result
+}
+
+/// The open file that a call works on, from the call's own look at the descriptor or
+/// from its open. By the time that the call is told, another thread can have closed the
+/// descriptor or put another file there, so it is not looked up again. It is kept only
+/// while a watch asks for one of `events`.
+pub struct Acted {
+    events: u32,
+    file: Option<FileDescriptor>,
+}
+
+impl Acted {
+    #[inline(always)]
+    pub fn new(events: u32) -> Self {
+        Self { events, file: None }
+    }
+
+    /// The call works on `entry`. This may run under PROCESS_MANAGER, so a call that
+    /// looks twice says so once.
+    #[inline(always)]
+    pub fn on(&mut self, entry: &FileDescriptor) {
+        // A read of a terminal can last until long after a watch is made.
+        let waits = |entry: &FileDescriptor| matches!(entry.kind, FdKind::Device(device) if device.is_terminal());
+        if wanted(self.events) || self.events != 0 && waits(entry) {
+            self.keep(entry);
+        }
+    }
+
+    #[cold]
+    fn keep(&mut self, entry: &FileDescriptor) {
+        let untold = match entry.kind {
+            FdKind::PipeRead(_) | FdKind::PipeWrite(_) | FdKind::Socket(_) | FdKind::Epoll(_) => true,
+            // `piped` tells of what goes through it.
+            FdKind::FifoRead(..) | FdKind::FifoWrite(..) | FdKind::FifoReadWrite(..) => {
+                self.events & !(IN_ACCESS | IN_MODIFY) == 0
+            }
+            _ => false,
+        };
+        if !untold && self.file.is_none() {
+            self.file = entry.try_snapshot().ok();
+        }
+    }
+
+    /// The call has ended with `result`, and was `event` when some bytes went.
+    #[inline(always)]
+    pub fn transferred(&self, result: SyscallResult, event: u32) -> SyscallResult {
+        match &self.file {
+            Some(entry) => transferred(entry, result, event),
+            None => result,
+        }
+    }
+
+    /// `transferred`, for a call that is told also when no byte went.
+    #[inline(always)]
+    pub fn after(&self, result: SyscallResult, event: u32) -> SyscallResult {
+        match &self.file {
+            Some(entry) => after(entry, result, event),
+            None => result,
+        }
+    }
+}
+
+/// Bytes went through the FIFO that `node` is: it alone hears of them.
+#[cold]
+pub fn piped(node: &VNode, event: u32) {
+    deliver(Key::node(node), event, 0, &[], false);
 }
 
 /// Tell of `event` on an open file.
@@ -612,7 +706,6 @@ pub fn descriptor(entry: &FileDescriptor, event: u32) {
     }
     let description = entry.open_description();
     let Some(place) = description.place(|| held(entry)) else { return };
-    // What goes through a FIFO is told to it alone.
     let piped = matches!(entry.kind, FdKind::FifoRead(..) | FdKind::FifoWrite(..) | FdKind::FifoReadWrite(..));
     if (piped || matches!(entry.kind, FdKind::Device(_))) && event & (IN_ACCESS | IN_MODIFY) != 0 {
         place.tell_own(event);
@@ -621,29 +714,38 @@ pub fn descriptor(entry: &FileDescriptor, event: u32) {
     }
 }
 
-/// open(2) gave `fd`, for a file that the walk found at `place`; `cut` when
+/// open(2) gave the file `opened`, which the walk found at `place`; `cut` when
 /// O_TRUNC emptied it.
 #[cold]
-pub fn opened(fd: i32, place: Option<Place>, cut: bool) {
-    with_descriptor(fd, |entry| {
-        if let (Some(mut place), false) = (place, matches!(entry.kind, FdKind::RegularFile(_))) {
-            if let FdKind::Directory(directory) = &entry.kind {
-                place.kept = Some(directory.lock().open.node.clone());
-            }
-            entry.open_description().place(|| Some(place));
+pub fn opened(opened: &Acted, place: Option<Place>, cut: bool) {
+    let Some(entry) = &opened.file else { return };
+    let shared = shared_file(&entry.kind);
+    if let (Some(mut place), false) = (place, matches!(entry.kind, FdKind::RegularFile(_))) {
+        if let FdKind::Directory(directory) = &entry.kind {
+            let node = directory.lock().open.node.clone();
+            place.kept = Some(node);
         }
-        descriptor(entry, IN_OPEN);
-        let cuts = match &entry.kind {
-            FdKind::RegularFile(_) => true,
-            FdKind::Ipc(object) => {
-                object.as_any().is::<crate::ipc::shmem::ShmFile>() || object.as_any().is::<crate::fs::ufs::file::UfsFile>()
-            }
-            _ => false,
-        };
-        if cut && cuts {
-            descriptor(entry, IN_MODIFY);
+        if let Some(file) = shared {
+            // The walk found no file yet, or, for O_TMPFILE, the folder.
+            let above = place.above.take().filter(|_| !place.directory);
+            place = Place { above, ..Place::shared(file.object(), &[]) };
         }
-    });
+        entry.open_description().place(|| Some(place));
+    }
+    descriptor(entry, IN_OPEN);
+    let cuts = match &entry.kind {
+        FdKind::RegularFile(_) => true,
+        FdKind::Ipc(object) => shared.is_some() || object.as_any().is::<crate::fs::ufs::file::UfsFile>(),
+        _ => false,
+    };
+    if cut && cuts {
+        descriptor(entry, IN_MODIFY);
+    }
+}
+
+fn shared_file(kind: &FdKind) -> Option<&ShmFile> {
+    let FdKind::Ipc(object) = kind else { return None };
+    object.as_any().downcast_ref()
 }
 
 /// The last close of a description that is no regular file's. Its place is known when
@@ -679,6 +781,10 @@ fn held(entry: &FileDescriptor) -> Option<Place> {
         kind => {
             if let Some((node, name)) = crate::syscall::fs::regular_file(entry) {
                 return Some(open_file(node, name.map(|name| &**name)));
+            }
+            if let Some(file) = shared_file(kind) {
+                let name = shmem::name_of(file.object());
+                return Some(Place::shared(file.object(), name.as_deref().unwrap_or("").as_bytes()));
             }
             let FdKind::Ipc(object) = kind else { return None };
             let file = object.as_any().downcast_ref::<crate::fs::ufs::file::UfsFile>()?;

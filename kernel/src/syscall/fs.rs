@@ -12,7 +12,7 @@ use super::open_directory::{self, check_node_open_access, check_open_access, che
 use crate::ipc::fd_flags::{O_CLOEXEC, O_PATH};
 use crate::fs::vfs::{held_names::{self, HeldName}, mount_table::MountHold};
 use super::SyscallResult;
-use crate::fs::notify::{self, rules::{IN_ACCESS, IN_ATTRIB, IN_CREATE, IN_DELETE, IN_MODIFY}};
+use crate::fs::notify::{self, rules::{IN_ACCESS, IN_ATTRIB, IN_CREATE, IN_DELETE, IN_MODIFY}, Acted};
 use crate::fs::vfs::RenameMode;
 use crate::ipc::fd::FdKind;
 use core::sync::atomic::{AtomicU64, Ordering};
@@ -469,7 +469,9 @@ fn install_descriptor(
     table: &mut crate::ipc::fd::FdTable,
     reserved: Option<ReservedSlot>,
     entry: crate::ipc::fd::FileDescriptor,
+    opened: &mut Acted,
 ) -> Result<i32, i32> {
+    opened.on(&entry);
     // Both devfs opens and permission-checked /proc/pid/fd reopens install
     // fresh descriptions here. Descriptor copies share the cursor.
     if matches!(entry.kind, FdKind::Device(crate::fs::devfs::DeviceType::Kmsg)) {
@@ -496,10 +498,10 @@ pub fn sys_open(pathname: u64, flags: u32, mode: u32) -> SyscallResult {
 }
 /// open(2), which tells inotify(7)'s watches of the open when there are any.
 fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallResult {
-    let mut place = None;
-    let result = open_from(dirfd, pathname, flags, mode, &mut place);
+    let (mut place, mut opened) = (None, Acted::new(notify::ANY));
+    let result = open_from(dirfd, pathname, flags, mode, &mut place, &mut opened);
     if notify::wanted(notify::ANY) && flags & O_PATH == 0 {
-        if let SyscallResult::Ok(fd) = result {
+        if let SyscallResult::Ok(_) = result {
             let (place, made) = match place {
                 Some((place, made)) => (Some(place), made),
                 None => (None, true),
@@ -507,7 +509,7 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
             if let (Some(place), true) = (&place, made) {
                 place.tell_name(IN_CREATE);
             }
-            notify::opened(fd as i32, place, flags & O_TRUNC != 0 && !made);
+            notify::opened(&opened, place, flags & O_TRUNC != 0 && !made);
         }
     }
     result
@@ -515,9 +517,9 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
 
 /// open(2). While anything is watched, `place` becomes where the file is and whether
 /// this call makes it. A file made on a disk or by a program is not in it: its
-/// directory hears of it here.
+/// directory hears of it here. `opened` keeps the open file.
 fn open_from(
-    dirfd: i32, pathname: u64, flags: u32, mode: u32, place: &mut Option<(notify::Place, bool)>,
+    dirfd: i32, pathname: u64, flags: u32, mode: u32, place: &mut Option<(notify::Place, bool)>, opened: &mut Acted,
 ) -> SyscallResult {
     use super::errno::{EACCES, EEXIST, EISDIR, ELOOP, ENOENT, ENOTDIR};
     use crate::fs::namei::Target;
@@ -574,7 +576,7 @@ fn open_from(
                 Ok(DirectoryOpen::FromDescriptor { node, mount }) => {
                     let open = OpenFile::new(node.filesystem.clone(), node);
                     return match prepare_open_descriptor(open, None, Some(mount.0), flags, None) {
-                        Ok(entry) => sys_open_install(None, entry),
+                        Ok(entry) => sys_open_install(None, entry, opened),
                         Err(error) => SyscallResult::Err(error.into()),
                     };
                 }
@@ -610,18 +612,18 @@ fn open_from(
                 }
                 if flags & O_PATH != 0 {
                     return match held_open::path_only(fd, flags) {
-                        Ok(entry) => sys_open_install(None, entry),
+                        Ok(entry) => sys_open_install(None, entry, opened),
                         Err(errno) => SyscallResult::Err(errno),
                     };
                 }
-                return handle_devfs_open(device, flags, None, None);
+                return handle_devfs_open(device, flags, None, None, opened);
             }
             let slot = match ReservedSlot::take() {
                 Ok(slot) => slot,
                 Err(errno) => return SyscallResult::Err(errno),
             };
             return match reopen_held(fd, flags, &cred) {
-                Ok(entry) => sys_open_install(Some(slot), entry),
+                Ok(entry) => sys_open_install(Some(slot), entry, opened),
                 Err(errno) => SyscallResult::Err(errno),
             };
         }
@@ -675,7 +677,7 @@ fn open_from(
                     Ok(file) if flags & O_DIRECTORY != 0 && file.kind != S_IFDIR => {
                         SyscallResult::Err(ENOTDIR as u64)
                     }
-                    Ok(file) => install_path(file, flags, None, through.as_ref()),
+                    Ok(file) => install_path(file, flags, None, through.as_ref(), opened),
                     Err(e) => SyscallResult::Err(e),
                 };
             }
@@ -697,7 +699,7 @@ fn open_from(
             if notify::wanted(notify::ANY) && place.is_none() {
                 *place = Some((notify::Place::generated(path.as_bytes(), false), true));
             }
-            return open_virtual(path, flags, mode, through.as_ref());
+            return open_virtual(path, flags, mode, through.as_ref(), opened);
         }
 
         if let Target::User { mount, node, parent } = resolved.target {
@@ -722,7 +724,7 @@ fn open_from(
                 *place = Some((notify::Place::made(own, parent.map(|parent| notify::Key::user(mount, parent)), name), false));
             }
             let entry = prepared.finish(FdKind::Ipc(file));
-            return sys_open_install(Some(reserved), entry);
+            return sys_open_install(Some(reserved), entry, opened);
         }
 
         if want_creat && want_excl && matches!(resolved.target, Target::Inode { .. }) {
@@ -756,7 +758,7 @@ fn open_from(
                 }
                 Err(error) => return SyscallResult::Err(error.into()),
             };
-            return sys_open_install(reserved, entry);
+            return sys_open_install(reserved, entry, opened);
         }
 
         let (fs, node) = match names::target(&resolved) {
@@ -778,7 +780,7 @@ fn open_from(
             };
             // Keep the VNode for live fstat without opening a FIFO or device.
             let file = PathFile { kind: 0, path: String::new(), node: virtual_node::SyntheticNode::Named, name };
-            return install_path(file, flags, hold.map(|held| (node, held)), None);
+            return install_path(file, flags, hold.map(|held| (node, held)), None, opened);
         }
         if let Err(errno) = open_directory::check_kind(attrs.kind, flags) { return SyscallResult::Err(errno); }
         if is_reg && (flags & 3 != O_RDONLY || flags & O_TRUNC != 0) {
@@ -797,7 +799,7 @@ fn open_from(
                 Ok(entry) => entry,
                 Err(error) => return SyscallResult::Err(error as u64),
             };
-            return handle_fifo_open(path, flags, entry, hold, reserved);
+            return handle_fifo_open(path, flags, entry, hold, reserved, opened);
         }
         if matches!(attrs.kind, NodeKind::CharDevice | NodeKind::BlockDevice | NodeKind::Socket) {
             // mount(2), MS_NODEV; open(2), EACCES.
@@ -807,7 +809,7 @@ fn open_from(
             if attrs.kind != NodeKind::CharDevice { return SyscallResult::Err(6); }
             return match crate::fs::devfs::lookup_by_rdev(attrs.rdev) {
                 Some(device) => handle_devfs_open(&device.device_type.name(), flags,
-                    resolved.handle().cloned().zip(hold), reserved),
+                    resolved.handle().cloned().zip(hold), reserved, opened),
                 None => SyscallResult::Err(6),
             };
         }
@@ -843,7 +845,7 @@ fn open_from(
                 return SyscallResult::Err(error.into());
             }
         }
-        let installed = sys_open_install(reserved, entry);
+        let installed = sys_open_install(reserved, entry, opened);
         #[cfg(all(target_arch = "aarch64", feature = "profile"))]
         if profiled {
             piece(crate::profile::WORK_OD_INSTALL);
@@ -857,28 +859,30 @@ fn open_from(
 /// description has the mount `through` it was entered by before a descriptor
 /// shows it: that places it for fchdir and openat, and without it there is no
 /// `..`.
-fn open_virtual(path: &str, flags: u32, mode: u32, through: Option<&MountHold>) -> SyscallResult {
-    if let Some(result) = crate::ipc::mqueue::dev::open_path(path, flags, mode, through) {
+fn open_virtual(
+    path: &str, flags: u32, mode: u32, through: Option<&MountHold>, opened: &mut Acted,
+) -> SyscallResult {
+    if let Some(result) = crate::ipc::mqueue::dev::open_path(path, flags, mode, through, opened) {
         return result;
     }
-    if let Some(result) = crate::ipc::shmem::open_path(path, flags, mode, through) {
+    if let Some(result) = crate::ipc::shmem::open_path(path, flags, mode, through, opened) {
         return result;
     }
     // The descriptor nodes use the same read-only, per-open snapshot
     // and directory machinery as procfs, also under /dev/bus.
     if crate::fs::procfs::bus::lookup(path).is_some() {
-        return handle_procfs_open(path, flags, through);
+        return handle_procfs_open(path, flags, through, opened);
     }
     match path {
-        "/dev" => return handle_devfs_directory_open(flags, through),
-        "/dev/pts" => return handle_devpts_directory_open(flags, through),
-        "/dev/input" => return open_input(None, None, flags, None, None, through),
+        "/dev" => return handle_devfs_directory_open(flags, through, opened),
+        "/dev/pts" => return handle_devpts_directory_open(flags, through, opened),
+        "/dev/input" => return open_input(None, None, flags, None, None, through, opened),
         _ => {}
     }
     if let Some(device_name) = path.strip_prefix("/dev/") {
-        return handle_devfs_open(device_name, flags, None, None);
+        return handle_devfs_open(device_name, flags, None, None, opened);
     }
-    handle_procfs_open(path, flags, through)
+    handle_procfs_open(path, flags, through, opened)
 }
 
 // A metadata-only description. Native files use the descriptor's namespace
@@ -934,6 +938,7 @@ pub(crate) fn regular_file(
 
 fn install_path(
     file: PathFile, flags: u32, node: Option<crate::ipc::fd::MountedNode>, through: Option<&MountHold>,
+    opened: &mut Acted,
 ) -> SyscallResult {
     // Only a directory keeps the mount it was entered through.
     let through = through.filter(|_| file.kind == S_IFDIR);
@@ -941,7 +946,7 @@ fn install_path(
         return SyscallResult::Err(super::errno::ENOMEM as u64);
     };
     match crate::ipc::fd::FileDescriptor::try_opened(FdKind::Ipc(file), flags) {
-        Ok(entry) => sys_open_install(None, entry.with_inode(node).on_mount(through.map(MountHold::again))),
+        Ok(entry) => sys_open_install(None, entry.with_inode(node).on_mount(through.map(MountHold::again)), opened),
         Err(e) => SyscallResult::Err(e),
     }
 }
@@ -1036,11 +1041,13 @@ fn reopen_held(
         }
         // A memory file is opened again, with a position of its own.
         FdKind::Ipc(object) if object.as_any().is::<crate::ipc::shmem::ShmFile>() => {
+            let file = object.as_any().downcast_ref::<crate::ipc::shmem::ShmFile>().ok_or(ENXIO as u64)?;
             if flags & O_PATH != 0 {
+                // A handle on the writer itself would keep its claim once it closes.
+                fd.kind = FdKind::Ipc(file.handle()?);
                 return held_open::path_only(fd, flags);
             }
             let mount = fd.mount().map(|held| held.again());
-            let file = object.as_any().downcast_ref::<crate::ipc::shmem::ShmFile>().ok_or(ENXIO as u64)?;
             Ok(file.reopened(flags, cred)?.on_mount(mount))
         }
         // A namespace file is open to any reader and to no writer, root
@@ -1064,7 +1071,9 @@ fn reopen_held(
     }
 }
 
-fn sys_open_install(reserved: Option<ReservedSlot>, entry: crate::ipc::fd::FileDescriptor) -> SyscallResult {
+fn sys_open_install(
+    reserved: Option<ReservedSlot>, entry: crate::ipc::fd::FileDescriptor, opened: &mut Acted,
+) -> SyscallResult {
     let tid = match &reserved {
         Some(slot) => Some(slot.thread_id),
         None => crate::task::scheduler::current_thread_id(),
@@ -1075,7 +1084,7 @@ fn sys_open_install(reserved: Option<ReservedSlot>, entry: crate::ipc::fd::FileD
     let mut reserved = reserved;
     let result = crate::process::with_process_manager(|manager| {
         manager.find_process_by_thread_mut(tid).map(|(_, process)| {
-            install_descriptor(&mut process.fd_table, reserved.take(), entry)
+            install_descriptor(&mut process.fd_table, reserved.take(), entry, opened)
         })
     }).flatten();
     match result {
@@ -1525,11 +1534,16 @@ pub(crate) fn touch_fifo(
     entry: &alloc::sync::Arc<spin::Mutex<crate::ipc::fifo::FifoEntry>>,
     read: bool,
 ) {
-    crate::arch_without_interrupts(|| {
-        if let Some(handle) = &entry.lock().handle {
-            handle.filesystem.touch(handle, read);
-        }
+    let event = if read { IN_ACCESS } else { IN_MODIFY };
+    let watched = crate::arch_without_interrupts(|| {
+        let entry = entry.lock();
+        let handle = entry.handle.as_ref()?;
+        handle.filesystem.touch(handle, read);
+        notify::wanted(event).then(|| handle.clone())
     });
+    if let Some(node) = watched {
+        notify::piped(&node, event);
+    }
 }
 
 /// Helper to create device ID from major/minor numbers
@@ -1575,13 +1589,13 @@ fn copy_dirents_to_user(dirp: u64, records: &[u8]) -> Result<(), u64> {
 /// * On success with no more entries: 0
 /// * On error: Negative errno
 pub fn sys_getdents64(fd: i32, dirp: u64, count: u64) -> SyscallResult {
-    let result = list_directory(fd, dirp, count);
+    let mut listed = Acted::new(IN_ACCESS);
+    let result = list_directory(fd, dirp, count, &mut listed);
     // Also at the end of the directory, as on Linux.
-    notify::after(fd, matches!(result, SyscallResult::Ok(_)), IN_ACCESS);
-    result
+    listed.after(result, IN_ACCESS)
 }
 
-fn list_directory(fd: i32, dirp: u64, count: u64) -> SyscallResult {
+fn list_directory(fd: i32, dirp: u64, count: u64, listed: &mut Acted) -> SyscallResult {
     use super::errno::{EBADF, EFAULT, EINVAL, ENOTDIR};
 
     log::debug!(
@@ -1636,6 +1650,7 @@ fn list_directory(fd: i32, dirp: u64, count: u64) -> SyscallResult {
     if fd_entry.status_flags() & O_PATH != 0 {
         return SyscallResult::Err(EBADF as u64);
     }
+    listed.on(fd_entry);
     if let FdKind::Ipc(object) = &fd_entry.kind {
         let object = object.clone();
         drop(manager_guard);
@@ -1829,7 +1844,10 @@ fn sys_unlink_from(dirfd: i32, pathname: u64) -> SyscallResult {
 
     log::debug!("sys_unlink: path={}", path);
 
-    if let Some(result) = crate::ipc::mqueue::dev::unlink_path(path).or_else(|| crate::ipc::shmem::unlink_path(path)) {
+    if let Some(result) = crate::ipc::shmem::unlink_path(path) {
+        return result;
+    }
+    if let Some(result) = crate::ipc::mqueue::dev::unlink_path(path) {
         if notify::wanted(notify::ANY) && matches!(result, SyscallResult::Ok(_)) {
             notify::generated_gone(path);
         }
@@ -1993,11 +2011,6 @@ fn sys_rename_from(olddirfd: i32, oldpath: u64, newdirfd: i32, newpath: u64, mod
         new.virtual_path().unwrap_or(""),
         mode == RenameMode::NoReplace,
     ) {
-        if let (true, SyscallResult::Ok(_), Some(from), Some(to)) =
-            (notify::wanted(notify::ANY), &result, old.virtual_path(), new.virtual_path())
-        {
-            notify::generated_renamed(from, to);
-        }
         return result;
     }
     log::debug!("sys_rename: old={}, new={}", String::from_utf8_lossy(&old.path), String::from_utf8_lossy(&new.path));
@@ -2270,9 +2283,6 @@ fn sys_link_from(olddirfd: i32, oldpath: u64, newdirfd: i32, newpath: u64) -> Sy
     };
 
     if let Some(result) = crate::ipc::shmem::link_path(old.virtual_path().unwrap_or(""), new.virtual_path().unwrap_or("")) {
-        if let (true, SyscallResult::Ok(_), Some(path)) = (notify::wanted(IN_CREATE), &result, new.virtual_path()) {
-            notify::Place::generated(path.as_bytes(), false).tell_name(IN_CREATE);
-        }
         return result;
     }
     log::debug!("sys_link: oldpath={}, newpath={}", String::from_utf8_lossy(&old.path), String::from_utf8_lossy(&new.path));
@@ -2803,13 +2813,13 @@ fn access_resolved(
 /// An open that finds none waits for `swapd` with nothing held, so that a
 /// program can read `/proc/meminfo` while memory is full. The tests' control file
 /// is not opened again: an open of it uses up the points it reports.
-fn handle_procfs_open(path: &str, flags: u32, through: Option<&MountHold>) -> SyscallResult {
+fn handle_procfs_open(path: &str, flags: u32, through: Option<&MountHold>, opened: &mut Acted) -> SyscallResult {
     let refused = |result: &SyscallResult| path.trim_end_matches('/') != "/proc/breenix/stage-control"
         && matches!(result, SyscallResult::Err(errno) if *errno == super::errno::ENOMEM as u64);
-    crate::memory::swap::again(refused, || open_procfs(path, flags, through))
+    crate::memory::swap::again(refused, || open_procfs(path, flags, through, opened))
 }
 
-fn open_procfs(path: &str, flags: u32, through: Option<&MountHold>) -> SyscallResult {
+fn open_procfs(path: &str, flags: u32, through: Option<&MountHold>, opened: &mut Acted) -> SyscallResult {
     use crate::ipc::fd::{FdKind, FileDescriptor};
 
     let normalized = path.trim_end_matches('/');
@@ -2824,6 +2834,7 @@ fn open_procfs(path: &str, flags: u32, through: Option<&MountHold>) -> SyscallRe
             let entry = match FileDescriptor::try_opened(FdKind::Ipc(file), flags) {
                 Ok(entry) => entry, Err(e) => return SyscallResult::Err(e),
             };
+            opened.on(&entry);
             let Some(tid) = crate::task::scheduler::current_thread_id() else {
                 return SyscallResult::Err(3);
             };
@@ -2868,6 +2879,7 @@ fn open_procfs(path: &str, flags: u32, through: Option<&MountHold>) -> SyscallRe
             Ok(entry) => entry.on_mount(through.map(MountHold::again)),
             Err(e) => return SyscallResult::Err(e),
         };
+        opened.on(&fd_entry);
 
         let thread_id = match crate::task::scheduler::current_thread_id() {
             Some(id) => id,
@@ -2950,6 +2962,7 @@ fn open_procfs(path: &str, flags: u32, through: Option<&MountHold>) -> SyscallRe
         Ok(entry) => entry,
         Err(e) => return SyscallResult::Err(e),
     };
+    opened.on(&fd_entry);
 
     // Get current process
     let thread_id = match crate::task::scheduler::current_thread_id() {
@@ -2998,6 +3011,7 @@ fn handle_devfs_open(
     flags: u32,
     namespace_node: Option<crate::ipc::fd::MountedNode>,
     reserved: Option<ReservedSlot>,
+    opened: &mut Acted,
 ) -> SyscallResult {
     use super::errno::ENOENT;
     use crate::fs::devfs;
@@ -3008,7 +3022,7 @@ fn handle_devfs_open(
     // Check for /dev/pts/* paths - route to devptsfs
     if device_name.starts_with("pts/") {
         let pty_name = &device_name[4..]; // Remove "pts/" prefix
-        return handle_devpts_open(pty_name, flags, reserved);
+        return handle_devpts_open(pty_name, flags, reserved, opened);
     }
 
     // Look up the device in static devfs
@@ -3037,7 +3051,7 @@ fn handle_devfs_open(
     // seat's owner (`devfs::seat`); /dev/uinput stays root's, so only root injects.
     if device.device_type == devfs::DeviceType::InputEvents {
         let Some(admission) = devfs::seat::admit(&cred) else { return SyscallResult::Err(13) }; // EACCES
-        return open_input(Some(false), Some(admission), flags, namespace_node, reserved, None);
+        return open_input(Some(false), Some(admission), flags, namespace_node, reserved, None, opened);
     }
     // Sound and the host's clipboard are the seat's too. An assignment since the
     // admission ends their use as one after the open does.
@@ -3045,13 +3059,13 @@ fn handle_devfs_open(
     if matches!(device.device_type, devfs::DeviceType::Sound | devfs::DeviceType::HostClipboard) {
         let Some(admission) = devfs::seat::admit(&cred) else { return SyscallResult::Err(13) }; // EACCES
         if flags & O_DIRECTORY != 0 { return SyscallResult::Err(super::errno::ENOTDIR as u64); }
-        let opened = if device.device_type == devfs::DeviceType::Sound {
+        let made = if device.device_type == devfs::DeviceType::Sound {
             crate::sound::File::open(admission)
         } else {
             devfs::host_clipboard::File::open(admission)
         };
-        return match opened {
-            Ok(object) => install_object(object, flags, namespace_node, reserved),
+        return match made {
+            Ok(object) => install_object(object, flags, namespace_node, reserved, opened),
             Err(e) => SyscallResult::Err(e),
         };
     }
@@ -3059,13 +3073,13 @@ fn handle_devfs_open(
         return SyscallResult::Err(13); // EACCES
     }
     if device.device_type == devfs::DeviceType::Uinput {
-        return open_input(Some(true), None, flags, namespace_node, reserved, None);
+        return open_input(Some(true), None, flags, namespace_node, reserved, None, opened);
     }
     if devfs::disks::Node::of(device.device_type).is_some() {
-        return open_disk(device.device_type, flags, namespace_node, reserved);
+        return open_disk(device.device_type, flags, namespace_node, reserved, opened);
     }
     if device.device_type == devfs::DeviceType::Ptmx {
-        return open_ptmx(flags, namespace_node, reserved);
+        return open_ptmx(flags, namespace_node, reserved, opened);
     }
     if matches!(device.device_type, devfs::DeviceType::Watchdog | devfs::DeviceType::Ufs) {
         if flags & O_DIRECTORY != 0 { return SyscallResult::Err(super::errno::ENOTDIR as u64); }
@@ -3092,7 +3106,7 @@ fn handle_devfs_open(
         let mut guard = crate::process::manager();
         return match guard.as_mut().and_then(|pm| pm.find_process_by_thread_mut(tid)) {
             Some((_, process)) => {
-                let install = || install_descriptor(&mut process.fd_table, reserved, entry);
+                let install = || install_descriptor(&mut process.fd_table, reserved, entry, opened);
                 let result = match watchdog.as_ref() {
                     Some(file) => file.install(install),
                     None => install(),
@@ -3107,7 +3121,7 @@ fn handle_devfs_open(
     }
     if let devfs::DeviceType::Vcs(n) | devfs::DeviceType::Vcsa(n) = device.device_type {
         let attributes = matches!(device.device_type, devfs::DeviceType::Vcsa(_));
-        return open_vcs(usize::from(n), attributes, flags, namespace_node, reserved);
+        return open_vcs(usize::from(n), attributes, flags, namespace_node, reserved, opened);
     }
 
     // Get current process and allocate fd
@@ -3149,7 +3163,7 @@ fn handle_devfs_open(
         };
         return match (id, tty) {
             (TtyId::Pty(_), TtyRef::Pty(pair)) => {
-                return open_tty_slave(process, &pair, flags, namespace_node, reserved);
+                return open_tty_slave(process, &pair, flags, namespace_node, reserved, opened);
             }
             // A virtual terminal: its own device, so reads, writes and the
             // open count are that terminal's (`docs/console/contract.md` 1.1).
@@ -3159,7 +3173,7 @@ fn handle_devfs_open(
                     Ok(entry) => entry.with_inode(namespace_node),
                     Err(e) => return SyscallResult::Err(e),
                 };
-                match install_descriptor(&mut process.fd_table, reserved, fd_kind) {
+                match install_descriptor(&mut process.fd_table, reserved, fd_kind, opened) {
                     Ok(fd) => SyscallResult::Ok(fd as u64),
                     Err(errno) => SyscallResult::Err(errno as u64),
                 }
@@ -3186,7 +3200,7 @@ fn handle_devfs_open(
         Ok(entry) => entry.with_inode(namespace_node),
         Err(e) => return SyscallResult::Err(e),
     };
-    match install_descriptor(&mut process.fd_table, reserved, fd_kind) {
+    match install_descriptor(&mut process.fd_table, reserved, fd_kind, opened) {
         Ok(fd) => {
             // Debug level: written under the process manager (see sys_open).
             log::debug!(
@@ -3226,7 +3240,9 @@ fn fill_pty_slave_stat(stat: &mut Stat, pair: &crate::tty::pty::PtyPair) {
 ///
 /// # Returns
 /// File descriptor on success, negative errno on failure
-fn handle_devpts_open(pty_name: &str, flags: u32, reserved: Option<ReservedSlot>) -> SyscallResult {
+fn handle_devpts_open(
+    pty_name: &str, flags: u32, reserved: Option<ReservedSlot>, opened: &mut Acted,
+) -> SyscallResult {
     use super::errno::ENOENT;
     use crate::fs::devptsfs;
     use crate::ipc::fd::FileDescriptor;
@@ -3287,6 +3303,7 @@ fn handle_devpts_open(pty_name: &str, flags: u32, reserved: Option<ReservedSlot>
         }
     };
     let entry = prepared.finish(FdKind::PtySlave(pair.clone()));
+    opened.on(&entry);
     let fd = slot.install(&mut process.fd_table, entry);
     pair.mark_slave_opened();
     drop(manager_guard);
@@ -3341,6 +3358,7 @@ fn open_ptmx(
     flags: u32,
     namespace_node: Option<crate::ipc::fd::MountedNode>,
     reserved: Option<ReservedSlot>,
+    opened: &mut Acted,
 ) -> SyscallResult {
     let (pair, entry) = match crate::tty::pty::new_master(flags) {
         Ok(made) => made,
@@ -3354,7 +3372,7 @@ fn open_ptmx(
                 .as_mut()
                 .and_then(|manager| manager.find_process_by_thread_mut(thread_id))
             {
-                Some((_, process)) => install_descriptor(&mut process.fd_table, reserved, entry),
+                Some((_, process)) => install_descriptor(&mut process.fd_table, reserved, entry, opened),
                 None => Err(3), // ESRCH
             }
         }
@@ -3376,7 +3394,7 @@ fn open_ptmx(
 fn open_input(
     injector: Option<bool>, seat: Option<crate::fs::devfs::seat::Admission>, flags: u32,
     namespace_node: Option<crate::ipc::fd::MountedNode>, reserved: Option<ReservedSlot>,
-    through: Option<&MountHold>,
+    through: Option<&MountHold>, opened: &mut Acted,
 ) -> SyscallResult {
     use crate::ipc::fd::FileDescriptor;
     if injector.is_none() && flags & (3 | O_CREAT | O_TRUNC) != 0 {
@@ -3410,7 +3428,7 @@ fn open_input(
     let Some(tid) = crate::task::scheduler::current_thread_id() else { return SyscallResult::Err(3); };
     let mut guard = crate::process::manager();
     match guard.as_mut().and_then(|pm| pm.find_process_by_thread_mut(tid)) {
-        Some((_, process)) => match install_descriptor(&mut process.fd_table, reserved, entry) {
+        Some((_, process)) => match install_descriptor(&mut process.fd_table, reserved, entry, opened) {
             Ok(fd) => SyscallResult::Ok(fd as u64), Err(e) => SyscallResult::Err(e as u64),
         },
         None => SyscallResult::Err(3),
@@ -3421,7 +3439,7 @@ fn open_input(
 #[cfg(target_arch = "aarch64")]
 fn install_object(
     object: alloc::sync::Arc<dyn crate::ipc::object::IpcFile>, flags: u32,
-    namespace_node: Option<crate::ipc::fd::MountedNode>, reserved: Option<ReservedSlot>,
+    namespace_node: Option<crate::ipc::fd::MountedNode>, reserved: Option<ReservedSlot>, opened: &mut Acted,
 ) -> SyscallResult {
     let entry = match crate::ipc::fd::FileDescriptor::try_opened(FdKind::Ipc(object), flags) {
         Ok(entry) => entry.with_inode(namespace_node),
@@ -3430,7 +3448,7 @@ fn install_object(
     let Some(tid) = crate::task::scheduler::current_thread_id() else { return SyscallResult::Err(3); };
     let mut guard = crate::process::manager();
     match guard.as_mut().and_then(|pm| pm.find_process_by_thread_mut(tid)) {
-        Some((_, process)) => match install_descriptor(&mut process.fd_table, reserved, entry) {
+        Some((_, process)) => match install_descriptor(&mut process.fd_table, reserved, entry, opened) {
             Ok(fd) => SyscallResult::Ok(fd as u64),
             Err(e) => SyscallResult::Err(e as u64),
         },
@@ -3450,6 +3468,7 @@ fn open_disk(
     flags: u32,
     namespace_node: Option<crate::ipc::fd::MountedNode>,
     reserved: Option<ReservedSlot>,
+    opened: &mut Acted,
 ) -> SyscallResult {
     if flags & O_DIRECTORY != 0 {
         return SyscallResult::Err(super::errno::ENOTDIR as u64);
@@ -3465,7 +3484,7 @@ fn open_disk(
     let Some(tid) = crate::task::scheduler::current_thread_id() else { return SyscallResult::Err(3); };
     let mut guard = crate::process::manager();
     match guard.as_mut().and_then(|pm| pm.find_process_by_thread_mut(tid)) {
-        Some((_, process)) => match install_descriptor(&mut process.fd_table, reserved, entry) {
+        Some((_, process)) => match install_descriptor(&mut process.fd_table, reserved, entry, opened) {
             Ok(fd) => SyscallResult::Ok(fd as u64),
             Err(e) => SyscallResult::Err(e as u64),
         },
@@ -3482,6 +3501,7 @@ fn open_vcs(
     flags: u32,
     namespace_node: Option<crate::ipc::fd::MountedNode>,
     reserved: Option<ReservedSlot>,
+    opened: &mut Acted,
 ) -> SyscallResult {
     use super::errno::EACCES;
     use crate::ipc::fd::FileDescriptor;
@@ -3503,7 +3523,7 @@ fn open_vcs(
     };
     let mut manager_guard = crate::process::manager();
     match manager_guard.as_mut().and_then(|manager| manager.find_process_by_thread_mut(thread_id)) {
-        Some((_, process)) => match install_descriptor(&mut process.fd_table, reserved, entry) {
+        Some((_, process)) => match install_descriptor(&mut process.fd_table, reserved, entry, opened) {
             Ok(fd) => SyscallResult::Ok(fd as u64),
             Err(e) => SyscallResult::Err(e as u64),
         },
@@ -3522,6 +3542,7 @@ fn open_tty_slave(
     flags: u32,
     namespace_node: Option<crate::ipc::fd::MountedNode>,
     reserved: Option<ReservedSlot>,
+    opened: &mut Acted,
 ) -> SyscallResult {
     use crate::ipc::fd::FileDescriptor;
 
@@ -3545,6 +3566,7 @@ fn open_tty_slave(
         slot.give_back(&mut process.fd_table);
         return SyscallResult::Err(e as u64);
     }
+    opened.on(&entry);
     let fd = slot.install(&mut process.fd_table, entry);
     pair.mark_slave_opened();
     SyscallResult::Ok(fd as u64)
@@ -3553,7 +3575,7 @@ fn open_tty_slave(
 /// Handle opening the /dev/pts directory itself
 ///
 /// Returns a directory fd that can be used with getdents64 to list PTY slaves.
-fn handle_devpts_directory_open(flags: u32, through: Option<&MountHold>) -> SyscallResult {
+fn handle_devpts_directory_open(flags: u32, through: Option<&MountHold>, opened: &mut Acted) -> SyscallResult {
     use crate::ipc::fd::FileDescriptor;
 
     log::debug!("handle_devpts_directory_open: opening /dev/pts directory");
@@ -3590,6 +3612,7 @@ fn handle_devpts_directory_open(flags: u32, through: Option<&MountHold>) -> Sysc
         Ok(entry) => entry.on_mount(through.map(MountHold::again)),
         Err(e) => return SyscallResult::Err(e),
     };
+    opened.on(&fd_entry);
     match process.fd_table.alloc_with_entry(fd_entry) {
         Ok(fd) => {
             log::debug!("handle_devpts_directory_open: opened /dev/pts as fd {}", fd);
@@ -3605,7 +3628,7 @@ fn handle_devpts_directory_open(flags: u32, through: Option<&MountHold>) -> Sysc
 ///
 /// # Arguments
 /// * `_flags` - Open flags (O_DIRECTORY expected)
-fn handle_devfs_directory_open(flags: u32, through: Option<&MountHold>) -> SyscallResult {
+fn handle_devfs_directory_open(flags: u32, through: Option<&MountHold>, opened: &mut Acted) -> SyscallResult {
     use crate::ipc::fd::FileDescriptor;
 
     log::debug!("handle_devfs_directory_open: opening /dev directory");
@@ -3642,6 +3665,7 @@ fn handle_devfs_directory_open(flags: u32, through: Option<&MountHold>) -> Sysca
         Ok(entry) => entry.on_mount(through.map(MountHold::again)),
         Err(e) => return SyscallResult::Err(e),
     };
+    opened.on(&fd_entry);
     match process.fd_table.alloc_with_entry(fd_entry) {
         Ok(fd) => {
             log::debug!("handle_devfs_directory_open: opened /dev as fd {}", fd);
@@ -4137,6 +4161,7 @@ fn handle_fifo_open(
     entry: alloc::sync::Arc<spin::Mutex<crate::ipc::fifo::FifoEntry>>,
     hold: Option<MountHold>,
     reserved: Option<ReservedSlot>,
+    opened: &mut Acted,
 ) -> SyscallResult {
     use super::errno::EINTR;
     use crate::ipc::fd::status_flags;
@@ -4215,7 +4240,7 @@ fn handle_fifo_open(
                 entry,
                 for_write,
             };
-            let result = install_fifo_descriptor(path, flags, open, buffer, false, hold, slot, prepared);
+            let result = install_fifo_descriptor(path, flags, open, buffer, false, hold, slot, prepared, opened);
             drop(custody);
             result
         }
@@ -4383,7 +4408,7 @@ fn handle_fifo_open(
                 entry,
                 for_write,
             };
-            install_fifo_descriptor(path, flags, open, buffer, true, hold, slot, prepared)
+            install_fifo_descriptor(path, flags, open, buffer, true, hold, slot, prepared, opened)
         }
         FifoOpenResult::Error(errno) => {
             // Refused before taking a reference.
@@ -4448,6 +4473,7 @@ fn install_fifo_descriptor(
     hold: Option<MountHold>,
     slot: ReservedSlot,
     prepared: crate::ipc::fd::PreparedOpen,
+    opened: &mut Acted,
 ) -> SyscallResult {
     use super::errno::EINTR;
     use crate::ipc::fd::FdKind;
@@ -4481,6 +4507,7 @@ fn install_fifo_descriptor(
         FdKind::FifoRead(String::new(), buffer, open.entry.clone())
     };
     let fd_entry = prepared.finish(kind).on_mount(hold);
+    opened.on(&fd_entry);
     let mut slot = Some(slot);
 
     let outcome = crate::process::with_process_manager(|manager| {
@@ -4946,9 +4973,15 @@ pub fn sys_utimensat(dirfd: i32, path_ptr: u64, times_ptr: u64, flags: u32) -> S
         (None, Some(_)) => IN_MODIFY,
         (Some(_), Some(_)) => IN_ATTRIB,
     };
-    let open = |result: SyscallResult| {
-        notify::after(dirfd, matches!(result, SyscallResult::Ok(_)), event);
-        result
+    let by_descriptor = |entry: Result<crate::ipc::fd::FileDescriptor, u64>| {
+        let inode = entry.and_then(|entry| super::metadata::entry_inode(&entry).map(|inode| (entry, inode)));
+        match inode {
+            Ok((entry, (fs, node))) => {
+                let result = update_inode_timestamps(fs.as_ref(), node.ino, set_atime, set_mtime, &cred, access);
+                notify::after(&entry, result, event)
+            }
+            Err(errno) => SyscallResult::Err(errno),
+        }
     };
     let cred = match current_file_credentials() {
         Ok(cred) => cred,
@@ -4958,10 +4991,7 @@ pub fn sys_utimensat(dirfd: i32, path_ptr: u64, times_ptr: u64, flags: u32) -> S
     // Determine the target inode
     if path_ptr == 0 {
         // futimens behavior: operate on dirfd
-        return match super::metadata::io_entry(dirfd).and_then(|entry| super::metadata::entry_inode(&entry)) {
-            Ok((fs, node)) => open(update_inode_timestamps(fs.as_ref(), node.ino, set_atime, set_mtime, &cred, access)),
-            Err(errno) => SyscallResult::Err(errno),
-        };
+        return by_descriptor(super::metadata::io_entry(dirfd));
     }
 
     // Path-based: resolve path
@@ -4974,8 +5004,11 @@ pub fn sys_utimensat(dirfd: i32, path_ptr: u64, times_ptr: u64, flags: u32) -> S
         if !empty {
             return SyscallResult::Err(super::errno::ENOENT as u64);
         }
-        return match super::metadata::empty_path_inode(dirfd, &cred) {
-            Ok((fs, node)) => open(update_inode_timestamps(fs.as_ref(), node.ino, set_atime, set_mtime, &cred, access)),
+        if dirfd != AT_FDCWD {
+            return by_descriptor(super::metadata::descriptor_entry(dirfd));
+        }
+        return match super::metadata::cwd_inode(&cred) {
+            Ok((fs, node)) => update_inode_timestamps(fs.as_ref(), node.ino, set_atime, set_mtime, &cred, access),
             Err(errno) => SyscallResult::Err(errno),
         };
     }
@@ -5387,25 +5420,22 @@ pub fn sys_fadvise(fd: i32, offset: i64, len: i64, advice: i32) -> SyscallResult
 
 /// Reserve storage before reporting success, preserving the open description's offset.
 pub fn sys_fallocate(fd: i32, mode: u32, offset: i64, len: i64) -> SyscallResult {
-    let result = allocate(fd, mode, offset, len);
-    notify::after(fd, matches!(result, SyscallResult::Ok(_)), IN_MODIFY);
-    result
-}
-
-fn allocate(fd: i32, mode: u32, offset: i64, len: i64) -> SyscallResult {
-    use super::errno::{EBADF, EFBIG, EINVAL, ENODEV, ESPIPE};
-    use crate::fs::vfs::falloc;
-
     if offset < 0 || len <= 0 {
-        return SyscallResult::Err(EINVAL as u64);
+        return SyscallResult::Err(super::errno::EINVAL as u64);
     }
-    if let Err(errno) = falloc::validate(mode) {
+    if let Err(errno) = crate::fs::vfs::falloc::validate(mode) {
         return SyscallResult::Err(errno.into());
     }
-    let entry = match super::metadata::io_entry(fd) {
-        Ok(entry) => entry,
-        Err(errno) => return SyscallResult::Err(errno),
-    };
+    match super::metadata::io_entry(fd) {
+        Ok(entry) => notify::after(&entry, allocate(&entry, mode, offset, len), IN_MODIFY),
+        Err(errno) => SyscallResult::Err(errno),
+    }
+}
+
+fn allocate(entry: &crate::ipc::fd::FileDescriptor, mode: u32, offset: i64, len: i64) -> SyscallResult {
+    use super::errno::{EBADF, EFBIG, ENODEV, ESPIPE};
+    use crate::fs::vfs::falloc;
+
     if is_pipe(&entry.kind) {
         return SyscallResult::Err(ESPIPE as u64);
     }
@@ -5454,19 +5484,16 @@ fn allocate(fd: i32, mode: u32, offset: i64, len: i64) -> SyscallResult {
 
 /// ftruncate changes the inode, leaving every open file description's offset alone.
 pub fn sys_ftruncate(fd: i32, length: i64) -> SyscallResult {
-    let result = resize(fd, length);
-    notify::after(fd, matches!(result, SyscallResult::Ok(_)), IN_MODIFY);
-    result
-}
-
-fn resize(fd: i32, length: i64) -> SyscallResult {
     if length < 0 {
         return SyscallResult::Err(super::errno::EINVAL as u64);
     }
-    let entry = match super::metadata::io_entry(fd) {
-        Ok(entry) => entry,
-        Err(errno) => return SyscallResult::Err(errno),
-    };
+    match super::metadata::io_entry(fd) {
+        Ok(entry) => notify::after(&entry, resize(&entry, length), IN_MODIFY),
+        Err(errno) => SyscallResult::Err(errno),
+    }
+}
+
+fn resize(entry: &crate::ipc::fd::FileDescriptor, length: i64) -> SyscallResult {
     if let FdKind::Ipc(object) = &entry.kind {
         if !entry.writable() {
             return SyscallResult::Err(super::errno::EINVAL as u64);

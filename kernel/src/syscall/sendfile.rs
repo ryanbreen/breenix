@@ -4,7 +4,6 @@
 //! straight into the frames it sends.
 
 use super::errno::{EBADF, EINVAL, EIO, ENOMEM, ESPIPE};
-use super::fs::{SEEK_CUR, SEEK_SET};
 use super::handlers::regular_read::{zeroed, CHUNK};
 use super::userptr::{copy_from_user, copy_to_user};
 use super::SyscallResult;
@@ -20,7 +19,12 @@ use crate::ipc::FdKind;
 const MOST: u64 = 0x7fff_f000;
 
 pub fn sys_sendfile(out_fd: i32, in_fd: i32, offset: u64, count: u64) -> SyscallResult {
-    let result = transfer(out_fd, in_fd, offset as *mut i64, count);
+    let result = open_files(out_fd, in_fd).and_then(|(input, output)| {
+        let sent = transfer(&output, &input, offset as *mut i64, count);
+        transferred(&input, super::iovec::transfer_result(sent), IN_ACCESS);
+        transferred(&output, super::iovec::transfer_result(sent), IN_MODIFY);
+        sent
+    });
     if let Some(signals) = crate::task::thread::current_thread_signals() {
         use core::sync::atomic::Ordering::Relaxed;
         // proc_pid_io(5): the call reads and writes.
@@ -31,8 +35,11 @@ pub fn sys_sendfile(out_fd: i32, in_fd: i32, offset: u64, count: u64) -> Syscall
             bytes.fetch_add(*result.as_ref().unwrap_or(&0), Relaxed);
         }
     }
-    crate::fs::notify::after(in_fd, matches!(result, Ok(1..)), IN_ACCESS);
-    transferred(out_fd, super::iovec::transfer_result(result), IN_MODIFY)
+    super::iovec::transfer_result(result)
+}
+
+fn open_files(out_fd: i32, in_fd: i32) -> Result<(FileDescriptor, FileDescriptor), u64> {
+    Ok((super::metadata::io_entry(in_fd)?, super::metadata::io_entry(out_fd)?))
 }
 
 /// What the bytes are read from: the file, where they start, and whether the
@@ -94,10 +101,8 @@ impl Source<'_> {
     }
 }
 
-fn transfer(out_fd: i32, in_fd: i32, offset: *mut i64, count: u64) -> Result<u64, u64> {
+fn transfer(output: &FileDescriptor, input: &FileDescriptor, offset: *mut i64, count: u64) -> Result<u64, u64> {
     let given = if offset.is_null() { None } else { Some(copy_from_user(offset)?) };
-    let input = super::metadata::io_entry(in_fd)?;
-    let output = super::metadata::io_entry(out_fd)?;
     let file = match &input.kind {
         _ if !input.readable() => return Err(EBADF as u64),
         FdKind::RegularFile(file) => Input::Disk(file),
@@ -118,28 +123,21 @@ fn transfer(out_fd: i32, in_fd: i32, offset: *mut i64, count: u64) -> Result<u64
     }
     let target = match &output.kind {
         FdKind::RegularFile(target) => Some(&target.position),
-        _ => None,
+        kind => in_memory(kind).map(ShmFile::position),
     };
     let own = match file {
-        Input::Disk(file) => given.is_none().then_some(&file.position),
-        Input::Memory(_) => None,
+        Input::Disk(file) => &file.position,
+        Input::Memory(file) => file.position(),
     };
-    let (mut from, mut into) = enter_both(own, target)?;
+    let (mut from, mut into) = enter_both(given.is_none().then_some(own), target)?;
     // One description for both files has one position, which is in `into`.
-    let position = match file {
-        Input::Disk(_) => from.as_deref().or(into.as_deref()).copied(),
-        Input::Memory(file) if given.is_none() => Some(file.seek(0, SEEK_CUR)?),
-        Input::Memory(_) => None,
-    };
+    let position = from.as_deref().or(into.as_deref()).copied();
     let start = given.map(|at| at as u64).or(position).unwrap_or(0);
     let len = count.min(MOST).min(file.size()?.saturating_sub(start));
     let source = Source { file, start, atime: input.updates_atime() };
-    let sent = send(&output, into.as_deref_mut(), &source, len)?;
+    let sent = send(output, into.as_deref_mut(), &source, len)?;
     if let Some(from) = &mut from {
         **from = start + sent;
-    }
-    if let (Input::Memory(file), None) = (file, given) {
-        file.seek((start + sent) as i64, SEEK_SET)?;
     }
     drop((from, into));
     if given.is_some() {
@@ -176,8 +174,8 @@ fn is_directory(kind: &FdKind) -> bool {
     )
 }
 
-/// Send `len` bytes of `source`, and return how many went. `position` is a
-/// regular output's.
+/// Send `len` bytes of `source`, and return how many went. `position` is that
+/// of an output that is a file.
 fn send(output: &FileDescriptor, position: Option<&mut u64>, source: &Source, len: u64) -> Result<u64, u64> {
     let nonblock = output.status_flags() & status_flags::O_NONBLOCK != 0;
     match (&output.kind, position) {
@@ -212,16 +210,22 @@ fn send(output: &FileDescriptor, position: Option<&mut u64>, source: &Source, le
             })
         }
         (FdKind::PipeWrite(pipe) | FdKind::FifoWrite(_, pipe, _) | FdKind::FifoReadWrite(_, pipe, _), _) => {
-            pieces(source, len, |bytes, _| match super::blocking_io::write_pipe(pipe, bytes, bytes.len(), nonblock) {
-                SyscallResult::Ok(sent) => Ok(sent),
-                SyscallResult::Err(error) => Err(error),
-            })
+            let sent = pieces(source, len, |bytes, _| {
+                match super::blocking_io::write_pipe(pipe, bytes, bytes.len(), nonblock) {
+                    SyscallResult::Ok(sent) => Ok(sent),
+                    SyscallResult::Err(error) => Err(error),
+                }
+            })?;
+            if let (1.., FdKind::FifoWrite(_, _, fifo) | FdKind::FifoReadWrite(_, _, fifo)) = (sent, &output.kind) {
+                super::fs::touch_fifo(fifo, false);
+            }
+            Ok(sent)
         }
         (FdKind::Device(device), _) if device.terminal().is_none() => {
             pieces(source, len, |bytes, _| super::device_io::write(*device, bytes))
         }
-        (kind, _) => match in_memory(kind) {
-            Some(file) => pieces(source, len, |bytes, _| file.write(bytes, false)),
+        (kind, position) => match in_memory(kind).zip(position) {
+            Some((file, position)) => pieces(source, len, |bytes, _| file.write_entered(position, bytes)),
             None => Err(EINVAL as u64),
         },
     }

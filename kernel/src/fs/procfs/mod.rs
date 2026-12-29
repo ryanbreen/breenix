@@ -2592,7 +2592,7 @@ fn generate_pid_status(pid: u64, tid: Option<u64>) -> Result<Vec<u8>, i32> {
          Cpus_allowed:\t{}\nCpus_allowed_list:\t{}\nvoluntary_ctxt_switches:\t{}\nnonvoluntary_ctxt_switches:\t{}\n\
          LoginTag:\t{}\n",
         groups.as_str(), memory.peak_bytes.max(memory.mapped) / 1024, memory.peak_pages * 4,
-        signals.pending_set() & !signals.process_pending, signals.process_pending, signals.blocked(),
+        signals.pending_set() & !signals.process_pending | signals.thread_pending(), signals.process_pending, signals.blocked(),
         caps.sets().inheritable, caps.permitted(), caps.effective(), caps.bounding(), caps.ambient(),
         u8::from(process.cred.no_new_privs),
         // 2 is SECCOMP_MODE_FILTER.
