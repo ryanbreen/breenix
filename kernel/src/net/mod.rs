@@ -474,8 +474,8 @@ impl Drop for LoopbackPacket {
 }
 
 static LOOPBACK_QUEUE: Mutex<Vec<LoopbackPacket>> = Mutex::new(Vec::new());
-/// IPv4 packets waiting for ARP resolution, managed by `arp_pending`.
-static ARP_PENDING_QUEUE: Mutex<Vec<arp_pending::PendingArpPacket>> = Mutex::new(Vec::new());
+/// IPv4 datagrams waiting for ARP resolution, managed by `arp_pending`.
+static ARP_PENDING_QUEUE: Mutex<Vec<arp_pending::PendingArpDatagram>> = Mutex::new(Vec::new());
 /// Taken loopback packets whose delivery has to be offered again, oldest first.
 ///
 /// A packet comes back here when a receive structure it needs was held on
@@ -2235,13 +2235,12 @@ fn send_out(
         if get_mac_address().is_none() {
             return Err(TxError::NoRoute);
         }
-        for packet in packets {
-            arp_pending::enqueue_arp_pending_packet(next_hop, packet)?;
-        }
+        let queued = arp_pending::enqueue_arp_pending(next_hop, packets);
         // The queued packets are accepted even if this initial request
-        // encounters device backpressure. A later ARP response flushes them.
+        // encounters device backpressure. A later ARP response flushes them. It is
+        // asked for without room for these too, and what comes after them goes out.
         let _ = arp::request(&next_hop);
-        return Ok(());
+        return queued;
     };
     for packet in &packets {
         send_ethernet(&mac, ethernet::ETHERTYPE_IPV4, packet).map_err(|_| TxError::NoBufs)?;

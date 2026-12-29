@@ -101,7 +101,7 @@ pub fn net_lock_guard() {}
 #[path = "../../../kernel/src/net/arp_pending.rs"]
 mod arp_pending;
 pub(crate) use arp_pending::flush_arp_pending_packets;
-static ARP_PENDING_QUEUE: spin::Mutex<Vec<arp_pending::PendingArpPacket>> =
+static ARP_PENDING_QUEUE: spin::Mutex<Vec<arp_pending::PendingArpDatagram>> =
     spin::Mutex::new(Vec::new());
 
 #[path = "arp_pending_checks.rs"]

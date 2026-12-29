@@ -3,7 +3,7 @@
 //! arrives, expires, or is dropped and counted; and replaying the queue
 //! leaves the loopback queue's byte charge alone.
 use super::arp_checks::serial;
-use super::arp_pending::{counted_drops, enqueue_arp_pending_packet, flush_arp_pending_packets};
+use super::arp_pending::{counted_drops, enqueue_arp_pending, flush_arp_pending_packets};
 use super::{DURING_SEND, LOOPBACK_QUEUE_BYTES, MTU, TRANSMITTED};
 use core::sync::atomic::Ordering;
 
@@ -19,7 +19,7 @@ fn sent() -> usize {
 }
 
 fn queue(hop: [u8; 4]) {
-    enqueue_arp_pending_packet(hop, vec![0x45; 20]).unwrap();
+    enqueue_arp_pending(hop, vec![vec![0x45; 20]]).unwrap();
 }
 
 /// Start each check at its own time with an empty queue, and leave it empty:
@@ -82,13 +82,33 @@ fn a_replay_keeps_to_an_mtu_lowered_meanwhile() {
     let _serial = serial();
     let _fresh = Fresh::start();
     for len in [1028, 576] {
-        enqueue_arp_pending_packet(HOP, vec![0x45; len]).unwrap();
+        enqueue_arp_pending(HOP, vec![vec![0x45; len]]).unwrap();
     }
     let (before, drops) = (sent(), counted_drops());
     MTU.store(576, Ordering::Relaxed);
     flush_arp_pending_packets(&HOP, &HOP_MAC);
     MTU.store(1500, Ordering::Relaxed);
     assert_eq!((sent(), counted_drops()), (before + 1, drops + 1));
+}
+
+/// The fragments of a datagram wait together, more of them than the queue has
+/// places, or none does.
+#[test]
+fn a_datagram_waits_whole_or_not_at_all() {
+    let _serial = serial();
+    let _fresh = Fresh::start();
+    let fragments = |count: usize| vec![vec![0x45; 1500]; count];
+    let before = sent();
+    enqueue_arp_pending(HOP, fragments(23)).unwrap();
+    flush_arp_pending_packets(&HOP, &HOP_MAC);
+    assert_eq!(sent(), before + 23);
+    // Three of the longest datagrams have room. Nothing of a fourth is kept.
+    for _ in 0..3 {
+        enqueue_arp_pending(HOP, fragments(45)).unwrap();
+    }
+    assert!(enqueue_arp_pending(HOP, fragments(45)).is_err());
+    flush_arp_pending_packets(&HOP, &HOP_MAC);
+    assert_eq!(sent(), before + 23 + 3 * 45);
 }
 
 /// Another context fills the queue while a reply replays it; what cannot go
