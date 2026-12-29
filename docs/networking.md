@@ -67,6 +67,18 @@ not fit the path, whichever program sent it. Each notice comes behind the
 datagrams that were there before it, and a connected socket hears of its peer's
 path alone. `IPV6_PATHMTU` reads what fits.
 
+## Fragments
+
+The kernel puts the fragments of a packet together for 30 seconds over IPv4 and 60
+over IPv6. It holds at most 128 packets and 4 MiB of them, and 32 packets and 1 MiB
+from one sender. A new packet always gets in: over a limit the oldest one goes, of
+the same sender if that one is over its share. A packet whose fragments overlap is
+refused, and the note of that, which drops what still comes with its number (RFC
+5722), is one of the 128. So under a flood of fragments the note can go early, and a
+late fragment of the refused packet can meet a new one with the same number. That is
+a limit of IPv4 itself (RFC 4963). The checksums of UDP and TCP almost always find
+such a mixture, and a UDP datagram that was sent without one has no such protection.
+
 ## IPv4 options
 
 `IP_OPTIONS` puts options into the packets of a UDP or raw socket: the record of

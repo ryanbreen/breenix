@@ -5041,6 +5041,21 @@
    "reason": "try_reserve_exact secures the header and payload before the pushes and extends fill it. A refused echo reply is counted in RX_REPLY_DROPS before anything reaches IP."
   },
   {
+   "file": "kernel/src/net/igmp.rs",
+   "owner": "E1-16",
+   "error": "ENOBUFS to join a group, ENOMEM for the reads, and a report lost, as on a wire",
+   "rollback": "Reserve the entry before the group is joined, and each list or message before it is filled",
+   "functions": [
+    "Host::report_one",
+    "Host::report_v3",
+    "groups",
+    "join",
+    "proc_net_igmp"
+   ],
+   "status": "converted",
+   "reason": "join reserves one entry before its push. groups reserves the most groups that there can be, before the lock. The reports reserve their whole length: report_v3 writes nothing without it, report_one ends, and the next report of the group makes up for the lost one. proc_net_igmp reserves the heading before push_str, and room for all lines of a link before it writes them."
+  },
+  {
    "file": "kernel/src/net/icmpv6.rs",
    "owner": "E1-16",
    "error": "a refusal its caller leaves as a lost error message",
@@ -5081,10 +5096,11 @@
    "rollback": "Reserve the complete packet before passing it to any queue",
    "functions": [
     "Ipv4Packet::try_build",
-    "Ipv4Packet::try_build_as"
+    "Ipv4Packet::try_build_as",
+    "deliver"
    ],
    "status": "converted",
-   "reason": "try_reserve_exact secures the whole packet before the header resize and payload extend fill it."
+   "reason": "try_reserve_exact secures the whole packet before the header resize and payload extend fill it. deliver reserves the copy of a received packet with options exactly, and counts one without memory for it in IpInDiscards."
   },
   {
    "file": "kernel/src/net/control.rs",
@@ -5092,10 +5108,11 @@
    "error": "ENOMEM",
    "rollback": "The read fails before any of the file reaches the reader",
    "functions": [
+    "proc_net_dev_mcast",
     "text"
    ],
    "status": "converted",
-   "reason": "try_reserve secures the whole header before push_str copies it."
+   "reason": "try_reserve secures the whole header before push_str copies it. proc_net_dev_mcast reserves the most groups that IPv6 has and the number of IPv4's before it pushes any."
   },
   {
    "file": "kernel/src/net/counters.rs",
@@ -5125,11 +5142,12 @@
    "error": "ENOBUFS on send and counted packet linearization drops",
    "rollback": "Reserve the queue slot or stage the complete frame before publishing or dispatching the packet",
    "functions": [
-    "enqueue_local_packet",
+    "enqueue_looped",
+    "loop_frame",
     "process_packet_frames"
    ],
    "status": "converted",
-   "reason": "The loopback queue reserves one slot before each push and returns ENOBUFS without queueing. process_packet_frames has no site of its own: it stages through packet::try_packet_buffer and counts a refusal before dispatch."
+   "reason": "The loopback queue reserves one slot before each push and returns ENOBUFS without queueing. process_packet_frames has no site of its own: it stages through packet::try_packet_buffer and counts a refusal before dispatch. enqueue_looped has the queue's push. loop_frame reserves its copy of the packet exactly before the extend."
   },
   {
    "file": "kernel/src/net/arp_pending.rs",
@@ -5137,11 +5155,10 @@
    "error": "ENOBUFS on send and counted receive requeue drops",
    "rollback": "Reserve the queue slot before publishing the packet",
    "functions": [
-    "enqueue_arp_pending_packet",
-    "flush_arp_pending_packets"
+    "push"
    ],
    "status": "converted",
-   "reason": "The ARP pending queue reserves one slot before each push and returns ENOBUFS without queueing. A replay send_ethernet refuses, and a requeue with no free or reservable slot, count each packet dropped in ARP_PENDING_DROPS."
+   "reason": "The ARP pending queue reserves one slot before each push and returns ENOBUFS without queueing. A replay send_ethernet refuses, and a requeue with no free or reservable slot, count each packet dropped in ARP_PENDING_DROPS. Both go through push, which has the only site."
   },
   {
    "file": "kernel/src/net/packet.rs",
@@ -5154,6 +5171,19 @@
    ],
    "status": "converted",
    "reason": "Fragment views use a fixed array. The zero-fill of a contiguous fallback uses the full capacity secured by try_reserve_exact."
+  },
+  {
+   "file": "kernel/src/net/reassembly.rs",
+   "owner": "E1-16",
+   "error": "a fragment or a packet lost, as on a wire",
+   "rollback": "Reserve the fragment's copy before the lock, and its places before the packet takes it",
+   "functions": [
+    "Partial::join",
+    "Piece::of",
+    "Reassembly::take"
+   ],
+   "status": "converted",
+   "reason": "Piece::of reserves the copy exactly. Reassembly::take reserves one packet before its push, and one piece before its insert; without that the packet is given up. Partial::join reserves the whole packet before its extends."
   },
   {
    "file": "kernel/src/net/packet.rs",
@@ -5204,6 +5234,7 @@
     "copy_rx_fragments",
     "handle_syn_for_listener",
     "proc_net_tcp",
+    "rows",
     "snmp_counters",
     "tcp_bind_port",
     "tcp_connect",
@@ -5213,7 +5244,7 @@
     "try_build_segment"
    ],
    "status": "converted",
-   "reason": "Socket connect prepares its unpublished connection and socket accept prepares the still-queued child because stream reservation refusal must leave the binding or accept queue intact. TX fallback refusal leaves already accepted bytes queued for wire retry."
+   "reason": "Socket connect prepares its unpublished connection and socket accept prepares the still-queued child because stream reservation refusal must leave the binding or accept queue intact. TX fallback refusal leaves already accepted bytes queued for wire retry. snapshot reserves SWEPT_AT_ONCE entries before each hold of the tables, and rows pushes at most that many in one."
   },
   {
    "file": "kernel/src/net/tcp/buckets.rs",
@@ -5584,6 +5615,7 @@
     "PacketQueue::push_path",
     "PacketQueue::take",
     "Report::tell",
+    "Stamp::tell",
     "Wants::tell",
     "_::tell_pktinfo",
     "_::tell_ttl",
@@ -5591,7 +5623,18 @@
     "give"
    ],
    "status": "converted",
-   "reason": "copy and give reserve exactly what they extend by, and both queues reserve a slot before push_back. ErrorQueue::take, Wants::tell, tell_pktinfo, and tell_ttl push to ControlList, a fixed array, and Report::tell calls ErrorQueue::push. push_path reserves one entry before the push. take pushes into the message's fixed control list."
+   "reason": "copy and give reserve exactly what they extend by, and both queues reserve a slot before push_back. ErrorQueue::take, Wants::tell, tell_pktinfo, and tell_ttl push to ControlList, a fixed array, and Report::tell calls ErrorQueue::push. push_path reserves one entry before the push. take pushes into the message's fixed control list. Stamp::tell pushes to the fixed ControlList too."
+  },
+  {
+   "file": "kernel/src/socket/filter.rs",
+   "owner": "E1-16",
+   "error": "ENOMEM",
+   "rollback": "before the socket has the program",
+   "functions": [
+    "Filter::check"
+   ],
+   "status": "converted",
+   "reason": "The program and the table of written words are each reserved exactly before the extend and the resize."
   },
   {
    "file": "kernel/src/socket/groups6.rs",
@@ -5605,19 +5648,33 @@
    "reason": "One entry is reserved before the group is joined and pushed."
   },
   {
+   "file": "kernel/src/socket/groups4.rs",
+   "owner": "E1-16",
+   "error": "ENOBUFS",
+   "rollback": "before the host joins the group",
+   "functions": [
+    "Groups4::join"
+   ],
+   "status": "converted",
+   "reason": "One entry is reserved before the group is joined and pushed."
+  },
+  {
    "file": "kernel/src/socket/icmp.rs",
    "owner": "E1-16",
    "error": "ENOBUFS on open, bind, connect, and send; a message the sockets miss on receive",
    "rollback": "Reserve the registry slot before the identifier is taken, and the request before IP output",
    "functions": [
     "IcmpSock::echo_request",
+    "IcmpSock::take",
     "Watchers::deliver",
+    "Watchers::entered_as",
     "Watchers::in_registry",
     "Watchers::of",
+    "completed",
     "enter"
    ],
    "status": "converted",
-   "reason": "enter reserves its slot before the push, echo_request its exact length before the extend, and Watchers::of room for each socket before it clones the weak references. Watchers::deliver calls PacketQueue::push_back, which reserves. The list is reserved exactly before the extend; without memory the sockets miss the message."
+   "reason": "enter reserves its slot before the push, echo_request its exact length before the extend, and Watchers::of room for each socket before it clones the weak references. Watchers::deliver calls PacketQueue::push_back, which reserves. The list is reserved exactly before the extend; without memory the sockets miss the message. Watchers::entered_as reserves its list exactly before the extend, and IcmpSock::take calls PacketQueue::push_back. completed reserves the packet exactly before it copies it, and fails with ENOBUFS."
   },
   {
    "file": "kernel/src/socket/icmp6.rs",
@@ -7545,10 +7602,12 @@
    "rollback": "Build every packet and frame of a datagram before any reaches a queue or the device",
    "functions": [
     "datagram_packets",
-    "route_output"
+    "route_output",
+    "send_out",
+    "send_packet"
    ],
    "status": "converted",
-   "reason": "datagram_packets reserves each packet slot before its push and try_build_as reserves the packet; route_output reserves the broadcast frame list exactly before its pushes."
+   "reason": "datagram_packets reserves each packet slot before its push and try_build_as reserves the packet; route_output reserves the broadcast frame list exactly before its pushes. send_out reserves the frame list exactly, and builds all frames before the first is queued or sent. send_packet reserves the list of one packet, and the copy for this host, before it fills them."
   },
   {
    "file": "kernel/src/net/netlink.rs",
@@ -7584,14 +7643,17 @@
    "error": "ENOBUFS on open and send, ENOMEM on receive; a frame the sockets miss on tap",
    "rollback": "Reserve the registry slot before the socket is published, and each copy before it is queued",
    "functions": [
+    "Looped::tap",
     "PacketSock::deliver",
     "PacketSock::frame",
+    "PacketSock::join",
     "PacketSock::recvmsg",
-    "open",
-    "tap"
+    "ask",
+    "offer",
+    "open"
    ],
    "status": "converted",
-   "reason": "open reserves a registry slot before its push; tap reserves the snapshot exactly before its extend and skips the frame when refused; deliver reserves the queue slot and the copy before push_back; frame reserves the whole frame before its extends; recvmsg reserves what it copies."
+   "reason": "open reserves a registry slot before its push; tap reserves the snapshot exactly before its extend and skips the frame when refused; deliver reserves the queue slot and the copy before push_back; frame reserves the whole frame before its extends; recvmsg reserves what it copies. Looped::tap reserves the frame exactly, and offer the snapshot of the sockets; both skip the frame when refused. PacketSock::join and ask reserve one entry each before either list changes, and fail with ENOBUFS."
   },
   {
    "file": "kernel/src/block/mod.rs",

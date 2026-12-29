@@ -123,7 +123,9 @@ fn deliver(peer_port: u16, port: u16, seq: u32, ack: u32, flags: TcpFlags, paylo
 /// A SYN, and what acknowledges its answer.
 fn knock(peer_port: u16, port: u16) -> u32 {
     deliver(peer_port, port, 100, 0, TcpFlags::syn(), &[]);
-    harness::take_sent(port).pop().expect("a SYN+ACK").seq.wrapping_add(1)
+    // An ACK of an earlier connection may come behind it.
+    let mut sent = harness::take_sent(port).into_iter();
+    sent.rfind(|sent| sent.flags & 2 != 0).expect("a SYN+ACK").seq.wrapping_add(1)
 }
 
 /// The three-way handshake, and the acknowledgment the client sends with data.
@@ -246,11 +248,12 @@ fn the_end_of_a_deferral_does_not_look_at_the_other_connections() {
     assert_eq!(waiting(port), 21, "one more than the backlog");
     assert_eq!(bindings, 0);
     assert!(connections <= 2 * 360, "{connections} looked at");
-    // So does a handshake that ends, and a SYN.
+    // Nor do a SYN and the end of a handshake, once there is room for them.
+    let taken = [(); 2].map(|()| accepted(&sk).unwrap());
     VISITS.set([0; 3]);
-    let ack = knock(4_000, port);
-    assert!(VISITS.get()[Index::Bind as usize] == 0 && ack != 0);
-    drop(busy);
+    arrive(4_000, port);
+    assert_eq!(VISITS.get()[Index::Bind as usize], 0);
+    drop((busy, taken));
 }
 
 /// Each way in which a connection leaves what waits for accept makes room.

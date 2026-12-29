@@ -6,10 +6,13 @@
 //! holds it behind a lock.
 //!
 //! Whoever can send a packet can send fragments, so all of them together, and
-//! those of one address, get a fixed number of packets and bytes. What is over
-//! takes the place of the oldest, of the same address first: one that sends
-//! more than its share loses its own. Only one that was given up keeps its place
-//! until its time is over, and those have a number of their own.
+//! those of one address, get a fixed number of packets and bytes. A new packet
+//! always gets in. What is over takes the place of the oldest, of the same
+//! address first: one that sends more than its share loses its own. One that was
+//! given up is an entry like the others, so under a flood it can be forgotten
+//! before its time, and a late fragment of it meet a new packet with its number.
+//! IPv4 has that limit itself (RFC 4963), and the checksums of UDP and TCP are
+//! there for it.
 
 use alloc::vec::Vec;
 
@@ -21,11 +24,6 @@ const MEMORY: usize = 4 * 1024 * 1024;
 /// The share of each address that sends them.
 const PACKETS_EACH: usize = 32;
 const MEMORY_EACH: usize = 1024 * 1024;
-/// Packets given up, which hold no fragments, and the share of each address. None
-/// makes way for another: its late fragments would be taken for a new packet's.
-/// While there are this many, no packet begins.
-const GIVEN_UP: usize = 1024;
-const GIVEN_UP_EACH: usize = 128;
 
 /// What tells one packet's fragments from another's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,9 +87,9 @@ pub struct Partial {
     /// The length of the whole, once the last fragment came.
     end: Option<usize>,
     memory: usize,
-    /// It cannot be put together. It stays without its pieces until its time is
-    /// over, so that those still to come go too (RFC 5722 section 4) and none is
-    /// left for another packet with its number.
+    /// It cannot be put together. It stays without its pieces, so that those still
+    /// to come go too (RFC 5722 section 4) and none is left for another packet
+    /// with its number.
     given_up: bool,
 }
 
@@ -140,24 +138,16 @@ impl Reassembly {
         partial
     }
 
-    /// Whether so many packets are given up, of `src` or in all, that no other of
-    /// `src` may begin.
-    fn closed_to(&self, src: Ip) -> bool {
-        let given_up = || self.partial.iter().filter(|partial| partial.given_up);
-        given_up().count() >= GIVEN_UP || given_up().filter(|partial| partial.key.src == src).count() >= GIVEN_UP_EACH
-    }
-
-    /// Drop the oldest packets that are not given up until `src` is within its
-    /// share, and all of them within theirs, with room for `more` packets.
+    /// Drop the oldest packets until `src` is within its share, and all of them
+    /// within theirs, with room for `more` packets.
     fn make_room(&mut self, src: Ip, more: usize) {
         loop {
-            let live = || self.partial.iter().filter(|partial| !partial.given_up);
-            let own = live().filter(|partial| partial.key.src == src);
+            let own = self.partial.iter().filter(|partial| partial.key.src == src);
             let (count, memory) = own.fold((more, 0), |(n, sum), one| (n + 1, sum + one.memory));
             let at = if count > PACKETS_EACH || memory > MEMORY_EACH {
-                self.partial.iter().position(|partial| !partial.given_up && partial.key.src == src)
-            } else if live().count() + more > PACKETS || self.memory > MEMORY {
-                self.partial.iter().position(|partial| !partial.given_up)
+                self.partial.iter().position(|partial| partial.key.src == src)
+            } else if self.partial.len() + more > PACKETS || self.memory > MEMORY {
+                Some(0)
             } else {
                 None
             };
@@ -175,10 +165,6 @@ impl Reassembly {
         let at = match known {
             Some(at) => at,
             None => {
-                self.forget_given_up(now);
-                if self.closed_to(key.src) {
-                    return None;
-                }
                 self.make_room(key.src, 1);
                 self.partial.try_reserve(1).ok()?;
                 let until = now + rules.timeout_ms;
@@ -224,16 +210,11 @@ impl Reassembly {
         None
     }
 
-    /// Those given up go without a word when their time is over. `next_due` has
-    /// nobody wake for them.
-    fn forget_given_up(&mut self, now: u64) {
-        self.partial.retain(|partial| !partial.given_up || now < partial.until);
-    }
-
     /// A packet whose time is over at `now`, if there is one: the packet of its
-    /// first fragment, whose sender is to be told, if that came.
+    /// first fragment, whose sender is to be told, if that came. Those given up go
+    /// without a word, and `next_due` has nobody wake for them.
     pub fn expire(&mut self, now: u64) -> Option<(Key, Option<Vec<u8>>)> {
-        self.forget_given_up(now);
+        self.partial.retain(|partial| !partial.given_up || now < partial.until);
         let at = self.partial.iter().position(|partial| now >= partial.until)?;
         let Partial { key, pieces, .. } = self.remove(at);
         let first = pieces.into_iter().next().filter(|piece| piece.start == 0);
