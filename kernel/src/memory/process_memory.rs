@@ -1403,6 +1403,14 @@ impl ProcessPageTable {
         // reads each descriptor whole.
         let l4 = unsafe { descriptors(self.level_4_frame.start_address()) };
         'walk: for l4_idx in present_entries(l4, l4_range) {
+            // A root slot this table did not allocate is the kernel's, in every
+            // address space. `map_page` puts no page of a process there, so a
+            // fork has nothing to share in it. The kernel's image lies in such
+            // a slot below the user half's end, in thousands of small pages.
+            #[cfg(target_arch = "x86_64")]
+            if !self.owned_root_slots.contains(l4_idx) {
+                continue;
+            }
             let l4_entry = descriptor_entry(l4[l4_idx].load(Ordering::Relaxed));
             let l4_base = (l4_idx as u64) << 39;
             let l3 = unsafe { descriptors(l4_entry.addr()) };
