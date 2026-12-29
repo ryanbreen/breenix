@@ -447,14 +447,20 @@ impl FaultEnv for KernelFaultEnv {
         super::oom::endings()
     }
 
-    fn end_a_process(&self, insist: Option<u64>) -> Option<(&crate::sync::Progress, u64)> {
+    fn nobody_left(&self) -> u64 {
+        super::oom::nobody_left()
+    }
+
+    fn end_a_process(&self, insist: Option<(u64, u32)>) -> Option<(&crate::sync::Progress, u64)> {
         // No process has what the testing build only pretends is short.
         if super::frame_allocator::simulated_oom() {
             return None;
         }
         // The fault has given back what it got. What comes free from here on is news.
         let free = super::frame_allocator::free_frames();
-        super::oom::end_a_process(insist.map(|endings| super::oom_score::Tried::after(None, endings, free)))
+        super::oom::end_a_process(
+            insist.map(|(endings, insisted)| super::oom_score::Tried { endings, free, most: free, insisted }),
+        )
     }
 
     fn pause(&self) {

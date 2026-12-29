@@ -21,7 +21,7 @@ use super::{
 use breenix_suite::suite::{case_ms_left, CaseResult};
 use libbreenix::io;
 use libbreenix::process::{self, ForkResult};
-use libbreenix::syscall::nr::{MADVISE, MMAP, MREMAP, MUNMAP, SWAPOFF, SWAPON, SYSLOG};
+use libbreenix::syscall::nr::{MADVISE, MMAP, MREMAP, MUNMAP, PRLIMIT64, SWAPOFF, SWAPON, SYSLOG};
 use std::cell::Cell;
 use std::fs::{File, OpenOptions};
 use std::io::{self as std_io, Read, Write};
@@ -786,6 +786,10 @@ pub(super) fn out_of_memory() -> CaseResult {
     const STOP: usize = 0;
     const COUNT: usize = 1;
     const READ_ALL: u64 = 3;
+    // getrlimit(2). With swap there can be memory for all the frames of `deepen`,
+    // which are more than the 2 MiB that a shell starts its programs with.
+    const RLIMIT_STACK: u64 = 3;
+    const STACK: [u64; 2] = [32 << 20; 2];
     let score = || -> Result<u64, String> {
         let line = text("oom_score", std::fs::read_to_string("/proc/self/oom_score"))?;
         line.trim_end_matches('\n').parse().map_err(|_| format!("oom_score reads {line:?}"))
@@ -823,7 +827,7 @@ pub(super) fn out_of_memory() -> CaseResult {
                 let right = steps.into_iter().all(|(adj, range)| {
                     std::fs::write("/proc/self/oom_score_adj", adj).is_ok() && score().is_ok_and(|score| range.contains(&score))
                 });
-                if !right {
+                if !right || sc(PRLIMIT64, &[0, RLIMIT_STACK, STACK.as_ptr() as u64, 0]) != 0 {
                     process::exit(3)
                 }
                 lock_what_there_is();

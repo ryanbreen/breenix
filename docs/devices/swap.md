@@ -149,9 +149,11 @@ The allocator only notes in the thread that it refused a request, since it canno
 know what its caller holds. One function waits, where the thread holds nothing: for
 the page daemon and one pass of `swapd`, at most a second, and for memory that comes
 free, as from a process that has just ended, at most 200 ms. It does so four times at
-most. A wait in which memory came free, which others can have taken, does not count
-for the first 30 seconds. After that the call gives ENOMEM. When no memory is on its
-way, with nothing to reclaim or to swap and no process that ends, it looks once more
+most. A wait in which
+memory came free, which others can have taken, does not count for the first 30
+seconds. After that the call gives ENOMEM. When no memory is on its
+way, with nothing to reclaim or to swap, no process that ends, and no fault that has
+just asked for one to be ended, it looks once more
 after 10 ms and gives ENOMEM then. It is an ordinary interruptible wait: a signal
 with a handler ends it, and the call restarts or gives EINTR as signal(7) says for
 that call, and a stop and a tracer work as in any other wait. So an interrupt
@@ -183,10 +185,11 @@ turns it insists, and says with how many free frames it tried. A process is ende
 then only when a try has failed for which as many frames were free as are now. When
 more are free, or a process that was ended has given its memory back, the fault tries
 again first. Frames that come and go, but are never more than before, can put this
-off 16 times.
+off 16 times. The fault does not give up meanwhile.
 
-A fault that got no memory after these turns ends its own program with
-SIGKILL, for example when every process is exempt. The first process goes on to
+A fault that got no memory after these turns, with nobody left to end, ends its own
+program with SIGKILL, for example when every process is exempt. That holds for a page
+of the stack and for a copy of a shared page too. The first process goes on to
 insist instead, since the system ends with it. When nobody is left to end, each turn
 waits up to 200 ms for memory. A login shell has no exemption, as on Linux:
 when it has the most points, it is ended, and the programs in the foreground of its

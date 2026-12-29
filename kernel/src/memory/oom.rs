@@ -36,6 +36,14 @@ static TURN: AtomicBool = AtomicBool::new(false);
 static KILLS: AtomicU64 = AtomicU64::new(0);
 /// Those of them that have given their memory back.
 static ENDINGS: AtomicU64 = AtomicU64::new(0);
+/// The turns that had to end a process and found none.
+static NOBODY_LEFT: AtomicU64 = AtomicU64::new(0);
+/// When a process was last asked for.
+static ASKED: AtomicU64 = AtomicU64::new(0);
+/// How long after that memory counts as on its way. A turn can let the one that
+/// asked try once more, and no turn runs until it asks again. That ends with memory
+/// for it or with a process that is ended.
+const ASKED_LATELY_NS: u64 = 50_000_000;
 
 /// The waiters that need no memory to wait with. Others look again after a pause.
 const WAITERS: usize = 64;
@@ -271,6 +279,7 @@ impl Memory for ForCall {
             || super::swap::ask(1, super::swap::ANY_ZONE).is_some()
             || TURN.load(Ordering::SeqCst)
             || REQUESTS.lock().waiting()
+            || now().saturating_sub(ASKED.load(Ordering::SeqCst)) < ASKED_LATELY_NS
             || memory_leaves()
     }
 
@@ -323,11 +332,17 @@ pub(crate) fn endings() -> u64 {
     ENDINGS.load(Ordering::SeqCst)
 }
 
+/// `FaultEnv::nobody_left`.
+pub(crate) fn nobody_left() -> u64 {
+    NOBODY_LEFT.load(Ordering::SeqCst)
+}
+
 /// `FaultEnv::end_a_process`. Also for a commit that swap waits for and that found
 /// no memory twice: it does not wait here, and tries again when memory came free.
 pub(crate) fn end_a_process(insist: Option<Tried>) -> Option<(&'static Progress, u64)> {
     let turns = TURNS.get()?;
     let asker = super::address_space::current_pid();
+    ASKED.store(now(), Ordering::SeqCst);
     let end = {
         let mut requests = REQUESTS.lock();
         let turn = &turns[requests.ask(asker, insist) as usize % 2];
@@ -414,8 +429,11 @@ impl oom_score::Turn for Turn {
     fn end_one(&mut self) -> bool {
         let total = total_pages();
         let victim = oom_score::choose(|from| next_row(from, total));
-        if let Some(victim) = &victim {
-            end(victim, self.asker);
+        match &victim {
+            Some(victim) => end(victim, self.asker),
+            None => {
+                NOBODY_LEFT.fetch_add(1, Ordering::SeqCst);
+            }
         }
         victim.is_some()
     }

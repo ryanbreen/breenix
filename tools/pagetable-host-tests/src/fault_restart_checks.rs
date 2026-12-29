@@ -168,9 +168,11 @@ struct Script<'a> {
     /// The faulting thread's pending kill, as the case sets it.
     kill: Option<&'a Cell<bool>>,
     /// Ends a process for its memory, if there is one to end.
-    end: Option<Box<dyn Fn(Option<u64>) + 'a>>,
+    end: Option<Box<dyn Fn(Option<(u64, u32)>) + 'a>>,
     /// The processes that were ended and have given their memory back.
     endings: Option<&'a Cell<u64>>,
+    /// The turns that found nobody to end. Without this, all of them.
+    nobody_left: Option<&'a Cell<u64>>,
     /// Moves when that is done.
     turns: Progress,
     /// The pauses that this takes. The queue for its end is full for so long.
@@ -228,7 +230,11 @@ impl FaultEnv for Script<'_> {
         self.endings.map_or(0, Cell::get)
     }
 
-    fn end_a_process(&self, insist: Option<u64>) -> Option<(&Progress, u64)> {
+    fn nobody_left(&self) -> u64 {
+        self.nobody_left.map_or_else(|| self.turns.seq(), Cell::get)
+    }
+
+    fn end_a_process(&self, insist: Option<(u64, u32)>) -> Option<(&Progress, u64)> {
         let seen = self.turns.seq();
         self.end.as_ref()?(insist);
         if self.full.get() == 0 {
@@ -603,6 +609,9 @@ struct Shortage {
     others: RefCell<Vec<u64>>,
     waits: Cell<u32>,
     endings: Cell<u64>,
+    nobody_left: Cell<u64>,
+    /// What is free when the fault finds that it is not enough goes to others.
+    taken: bool,
 }
 
 impl Shortage {
@@ -615,20 +624,28 @@ impl Shortage {
     /// it asked.
     fn fault(&self, vital: bool, need: u64, before: impl Fn(u32)) -> (Resolution, u32) {
         let space = space(&[(BASE, BASE + 4 * PAGE, true, 1)]);
-        let asked = Cell::new(0);
+        let (asked, requests) = (Cell::new(0), RefCell::new(Requests::new()));
         let env = Script {
             vital,
             endings: Some(&self.endings),
+            nobody_left: Some(&self.nobody_left),
             end: Some(Box::new(|insist| {
                 asked.set(asked.get() + 1);
                 assert!(asked.get() <= 4 * FAULT_ENDS, "the fault asks forever");
+                let free = self.free.get();
+                let mut requests = requests.borrow_mut();
+                requests.ask(1, insist.map(|(endings, insisted)| Tried { endings, free, most: free, insisted }));
                 before(asked.get());
-                oom_score::turn(&mut &*self, insist.map(tried));
+                let request = requests.take().unwrap();
+                requests.let_try(oom_score::turn(&mut &*self, request.insist));
             })),
             ..Script::default()
         };
         let end = space.resolve_fault(&env, true, FaultMode::Sleepable, |_| -> Lookup<Arc<Progress>> {
-            let Some(left) = self.free.get().checked_sub(need) else { return Lookup::NoMemory };
+            let Some(left) = self.free.get().checked_sub(need) else {
+                self.free.set(if self.taken { 0 } else { self.free.get() });
+                return Lookup::NoMemory;
+            };
             self.free.set(left);
             Lookup::Resolved
         });
@@ -659,7 +676,10 @@ impl oom_score::Turn for &Shortage {
         false
     }
     fn end_one(&mut self) -> bool {
-        let Some(gone) = self.others.borrow_mut().pop() else { return false };
+        let Some(gone) = self.others.borrow_mut().pop() else {
+            self.nobody_left.set(self.nobody_left.get() + 1);
+            return false;
+        };
         self.free.set(self.free.get() + gone);
         self.endings.set(self.endings.get() + 1);
         true
@@ -681,6 +701,26 @@ fn a_fault_that_needs_more_than_what_is_free_has_a_process_ended() {
             assert_eq!((memory.others.take(), memory.waits.get()), (vec![100], 0), "need={need} vital={vital}");
         }
     }
+}
+
+/// Defect: with frames that came free each time, and were too few, a fault gave up
+/// after `FAULT_ENDS` turns. That ended its process, although no turn had chosen
+/// one. It goes on until one is ended, or enough is free, and gives up only when
+/// nobody is left.
+#[test]
+fn a_fault_does_not_give_up_while_a_turn_lets_it_try() {
+    for others in [&[4000][..], &[]] {
+        let memory = Shortage { taken: true, ..Shortage::new(0, others) };
+        let (end, asked) = memory.fault(false, 1000, |_| memory.free.set(50));
+        let expected = if others.is_empty() { Resolution::OutOfMemory } else { Resolution::Resolved };
+        assert_eq!((end, memory.others.take().len()), (expected, 0));
+        assert!((INSISTS + TRIES..=INSISTS + TRIES + 1).contains(&asked), "asked {asked} times");
+    }
+    // Each time there is more, and in the end enough.
+    let memory = Shortage::new(0, &[4000]);
+    let more = |_| memory.free.set(memory.free.get() + 40);
+    assert_eq!(memory.fault(false, 1000, more), (Resolution::Resolved, 25));
+    assert_eq!(memory.others.take(), [4000]);
 }
 
 /// Two faults insist together, and one process is enough for both. The turn for
@@ -768,7 +808,8 @@ fn a_fault_of_the_first_process_waits_when_nobody_is_left() {
         }
     };
     assert_eq!(memory.fault(true, 2, comes_free), (Resolution::Resolved, 2 * FAULT_ENDS));
-    assert_eq!(memory.waits.get(), 2 * FAULT_ENDS - INSISTS + 1);
+    // The last turn finds the frame that came free, and lets the fault try.
+    assert_eq!(memory.waits.get(), 2 * FAULT_ENDS - INSISTS);
 }
 
 /// A kernel copy or a user access with a kill pending is over, whether or not
@@ -1061,7 +1102,10 @@ impl FaultEnv for Parking {
     fn endings(&self) -> u64 {
         0
     }
-    fn end_a_process(&self, _insist: Option<u64>) -> Option<(&Progress, u64)> {
+    fn nobody_left(&self) -> u64 {
+        0
+    }
+    fn end_a_process(&self, _insist: Option<(u64, u32)>) -> Option<(&Progress, u64)> {
         None
     }
     fn pause(&self) {}
