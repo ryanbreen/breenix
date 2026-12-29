@@ -419,8 +419,51 @@ enum Pass {
     Discard,
 }
 
-/// One pass of MADV_DONTNEED over `[start, end)`, holding the mapping lock for a batch of
-/// 64 pages at a time. The check pass changes no contents, so a refusal there
+/// Pages `discard_anonymous` gives back, and page-table entries it reads, in
+/// one hold of the mapping lock.
+const DISCARD_PAGES: usize = 64;
+const DISCARD_STEPS: usize = 1024;
+
+/// Give back the pages of `[from, end)`, a part of a private anonymous
+/// mapping, that are in memory or in swap. It passes over the others by the
+/// page tables they do not have, so a large mapping of which little was ever
+/// touched, as a thread's stack, costs what was touched. Returns where to go on.
+fn discard_anonymous(
+    table: &mut crate::memory::process_memory::ProcessPageTable,
+    from: u64,
+    end: u64,
+    leaves: &mut crate::memory::process_memory::LeafBatch,
+) -> Result<u64, u64> {
+    let mut steps = DISCARD_STEPS;
+    let mut cursor = from;
+    for _ in 0..DISCARD_PAGES {
+        match table.next_mapped_page_in_steps(cursor, end, &mut steps) {
+            Ok(page) => {
+                leaves.push(table.unmap_page_deferred(page).map_err(|_| ENOMEM as u64)?);
+                cursor = page.start_address().as_u64() + PAGE_SIZE;
+            }
+            Err(next) => {
+                cursor = next.min(end);
+                break;
+            }
+        }
+    }
+    let mut swapped = from;
+    for _ in 0..DISCARD_PAGES {
+        let Some((page_start, _)) = table.swapped.next(swapped, cursor) else {
+            return Ok(cursor);
+        };
+        if let Some(entry) = table.swapped.remove(page_start) {
+            crate::memory::swap::release(entry);
+        }
+        swapped = page_start + PAGE_SIZE;
+    }
+    Ok(swapped)
+}
+
+/// One pass of MADV_DONTNEED over `[start, end)`. A mapping is checked as a
+/// whole, and pages are given back in several holds of the mapping lock
+/// (`discard_anonymous`). The check pass changes no contents, so a refusal there
 /// leaves the range as it was. Between the passes another thread may change
 /// the range; the discard pass then treats a page no longer mapped as unmapped
 /// after this call, and discards a page locked since, as if the lock came
@@ -432,47 +475,44 @@ fn dontneed_pass(start: u64, end: u64, pass: Pass) -> Result<(), u64> {
     while cursor < end {
         let space = current_space()?;
         let p = &mut space.change_current();
-        let stop = end.min(cursor.saturating_add(64 * PAGE_SIZE));
+        let stop = end.min(cursor.saturating_add(DISCARD_PAGES as u64 * PAGE_SIZE));
         let mut leaves = crate::memory::process_memory::LeafBatch::new();
         while cursor < stop {
+            if let Some(vma) = p.mapping.vma_at(cursor) {
+                let part_end = end.min(vma.end.as_u64());
+                let anonymous =
+                    vma.flags.contains(MmapFlags::ANONYMOUS) && vma.flags.contains(MmapFlags::PRIVATE);
+                if pass == Pass::Check && p.tables.memory_locks.overlaps(cursor, part_end) {
+                    return Err(EINVAL as u64);
+                }
+                if pass == Pass::Check || !anonymous {
+                    cursor = part_end;
+                    continue;
+                }
+                let table = p.tables.table.as_deref_mut().ok_or(ENOMEM as u64)?;
+                cursor = discard_anonymous(table, cursor, part_end, &mut leaves)?;
+                break;
+            }
+            // Heap, stack and writable ELF leaves lack faultable VMAs. Keep
+            // their mapping and clear their bytes in private custody. A page
+            // that is not there, or that no user may reach, is a hole.
+            // Mapping lock exclusive, so no fork copies the table: the lookups
+            // below skip the copy wait (`leaf_under_mapping_lock`).
             let page_start = cursor;
             cursor += PAGE_SIZE;
-            if !covered(p, page_start, page_start + PAGE_SIZE) {
+            let page = Page::<Size4KiB>::containing_address(VirtAddr::new(page_start));
+            let locked = p.tables.memory_locks.overlaps(page_start, page_start + PAGE_SIZE);
+            let table = p.tables.table.as_deref_mut().ok_or(ENOMEM as u64)?;
+            let leaf = table.leaf_under_mapping_lock(page);
+            let Some((_, flags)) = leaf.filter(|(_, flags)| flags.contains(PageTableFlags::USER_ACCESSIBLE)) else {
                 if pass == Pass::Check {
                     return Err(ENOMEM as u64);
                 }
                 continue;
-            }
-            if pass == Pass::Check && p.tables.memory_locks.overlaps(page_start, page_start + PAGE_SIZE) {
+            };
+            if pass == Pass::Check && locked {
                 return Err(EINVAL as u64);
             }
-            let page = Page::<Size4KiB>::containing_address(VirtAddr::new(page_start));
-            let vma = p.mapping.vmas.iter().find(|v| v.contains(page.start_address()));
-            let anonymous = vma.is_some_and(|v| {
-                v.flags.contains(MmapFlags::ANONYMOUS) && v.flags.contains(MmapFlags::PRIVATE)
-            });
-            let non_vma = vma.is_none();
-            // Mapping lock exclusive, so no fork copies the table: the lookups
-            // below skip the copy wait (`leaf_under_mapping_lock`).
-            let table = p.tables.table.as_deref_mut().ok_or(ENOMEM as u64)?;
-            if anonymous {
-                if pass == Pass::Discard {
-                    if table.leaf_under_mapping_lock(page).is_some() {
-                        leaves.push(table.unmap_page_deferred(page).map_err(|_| ENOMEM as u64)?);
-                    } else if let Some(entry) = table.swapped.remove(page_start) {
-                        crate::memory::swap::release(entry);
-                    }
-                }
-                continue;
-            }
-            if !non_vma {
-                continue;
-            }
-            // Heap, stack and writable ELF leaves lack faultable VMAs. Keep
-            // their mapping and clear their bytes in private custody.
-            let Some((_, flags)) = table.leaf_under_mapping_lock(page) else {
-                continue;
-            };
             let cow = crate::memory::process_memory::is_cow_page(flags);
             if !flags.contains(PageTableFlags::WRITABLE) && !cow {
                 continue;
