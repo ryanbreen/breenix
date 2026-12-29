@@ -57,9 +57,8 @@ impl InitPublication {
 ///
 /// They are methods on the map rather than on `ProcessManager` on purpose: a
 /// `&mut self` accessor would borrow the whole manager and force every call site
-/// that also touches `ready_queue` or `current_pid` to be restructured, which is
-/// exactly the kind of collateral a "no behaviour change" migration must not
-/// carry. Borrowing stays field-scoped, so the migration is a spelling change.
+/// that also touches `current_pid` to be restructured, which is exactly the
+/// kind of collateral a "no behaviour change" migration must not carry. Borrowing stays field-scoped, so the migration is a spelling change.
 ///
 /// `live_row`/`live_row_mut` are the migration target for every keyed lookup:
 /// **tombstone-blind, zombie-VISIBLE**. Keying on `is_tombstone()` rather than on
@@ -245,9 +244,6 @@ pub struct ProcessManager {
     /// Next available PID
     next_pid: AtomicU64,
 
-    /// Queue of ready processes
-    ready_queue: Vec<ProcessId>,
-
     /// The process row currently designated as init.
     designated_init: Option<ProcessId>,
 
@@ -398,36 +394,6 @@ pub(crate) const EXEC_GROUP_RUNNING: &str = "exec waits for the other threads of
 /// ended by then, so exec ends the process (`syscall::exec_point`).
 pub(crate) const EXEC_PAST_POINT_OF_NO_RETURN: &str = "exec room refused past its point of no return";
 
-/// Entries of the ready queue held for exec commits in progress
-/// (`ReadyRoom`). Each runtime reservation of the queue keeps this many entries of
-/// spare capacity beyond its own (`try_reserve_ready`), so a commit pushes
-/// into its held entry without allocating (E1-13, DEV-98(2)). Raised only
-/// under PROCESS_MANAGER.
-static READY_ROOM_HELD: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
-
-/// One entry of ready-queue room, counted in `READY_ROOM_HELD` and given
-/// back when dropped unspent.
-pub(crate) struct ReadyRoom {
-    held: bool,
-}
-
-impl ReadyRoom {
-    /// Give the entry to the push that follows, under PROCESS_MANAGER.
-    fn spend(mut self) {
-        if core::mem::replace(&mut self.held, false) {
-            READY_ROOM_HELD.fetch_sub(1, Ordering::AcqRel);
-        }
-    }
-}
-
-impl Drop for ReadyRoom {
-    fn drop(&mut self) {
-        if self.held {
-            READY_ROOM_HELD.fetch_sub(1, Ordering::AcqRel);
-        }
-    }
-}
-
 /// What an exec commit takes that can be refused, made before the other
 /// threads of the process are ended (`ProcessManager::prepare_exec_room`,
 /// DEV-98(2)). The commit takes its parts; the room itself is dropped after
@@ -469,7 +435,6 @@ struct HeldExecRoom {
     null_stdio: crate::ipc::fd::NullStdio,
     /// The new address space's allocation (`memory::address_space::reserve`).
     space: crate::memory::address_space::SpaceSlot,
-    ready: ReadyRoom,
     descriptors: crate::ipc::fd::ExecFdRoom,
     /// The entry the wait for the ended threads registers in.
     waiter: crate::syscall::exec::OtherThreadsWaitRoom,
@@ -502,11 +467,10 @@ impl ProcessManager {
     }
 
     /// The room an exec commit takes that can be refused (E1-13, #3371 review
-    /// Major 8, DEV-98(2)): the image's `NullStdio`, the old root's entry, a
-    /// ready-queue entry, the descriptor-table unshare and the deferred-close
-    /// room (in `closes`) sized from the table now, and the new address
-    /// space's allocation (E2.8). The old root's entry stays with the row, which
-    /// only exec's commit pushes to and which keeps its capacity when
+    /// Major 8, DEV-98(2)): the image's `NullStdio`, the old root's entry, the
+    /// descriptor-table unshare and the deferred-close room (in `closes`) sized
+    /// from the table now, and the new address space's allocation (E2.8). The
+    /// old root's entry stays with the row, which only exec's commit pushes to and which keeps its capacity when
     /// `exec_take_over_group` rekeys it.
     fn hold_exec_room(
         &mut self,
@@ -530,9 +494,8 @@ impl ProcessManager {
         let descriptors = crate::ipc::fd::ExecFdRoom::try_prepare(&row.fd_table).map_err(|_| NO_MEMORY)?;
         closes.try_reserve(row.fd_table.cloexec_fd_count())?;
         let space = crate::memory::address_space::reserve().map_err(|_| NO_MEMORY)?;
-        let ready = self.reserve_ready_room()?;
         let waiter = crate::syscall::exec::reserve_other_threads_wait().map_err(|_| NO_MEMORY)?;
-        Ok(HeldExecRoom { null_stdio, space, ready, descriptors, waiter })
+        Ok(HeldExecRoom { null_stdio, space, descriptors, waiter })
     }
 
     /// Check `pid`'s exec room again at its point of no return, under the
@@ -574,20 +537,6 @@ impl ProcessManager {
             return Some(true);
         }
         Some(past_kill && self.processes.live_row(&pid)?.cred.after_exec(prepared.image, true) == prepared.cred)
-    }
-
-    /// Room in the ready queue for one push, beyond the entries exec
-    /// commits hold (`READY_ROOM_HELD`).
-    fn try_reserve_ready(&mut self) -> Result<(), alloc::collections::TryReserveError> {
-        self.ready_queue
-            .try_reserve(READY_ROOM_HELD.load(Ordering::Acquire).saturating_add(1))
-    }
-
-    /// Hold one entry of ready-queue room for an exec commit.
-    fn reserve_ready_room(&mut self) -> Result<ReadyRoom, &'static str> {
-        self.try_reserve_ready().map_err(|_| "exec allocation failed")?;
-        READY_ROOM_HELD.fetch_add(1, Ordering::AcqRel);
-        Ok(ReadyRoom { held: true })
     }
 
     /// Whether an exec by `pid` must wait before it can run its new image as
@@ -699,9 +648,6 @@ impl ProcessManager {
         crate::ipc::sysv::rename_undo(&row.namespaces.ipc(), pid, leader);
         row.publish_identity();
         self.processes.put(leader, row);
-        for queued in self.ready_queue.iter_mut().filter(|queued| **queued == pid) {
-            *queued = leader;
-        }
         if self.current_pid == Some(pid) {
             self.current_pid = Some(leader);
         }
@@ -749,7 +695,6 @@ impl ProcessManager {
             current_pid: None,
             // PID 0 is the kernel and PID 1 is reserved for init.
             next_pid: AtomicU64::new(FIRST_ORDINARY_PID),
-            ready_queue: Vec::new(),
             designated_init: None,
             // Start process virtual addresses at USERSPACE_BASE, with 16MB spacing
             next_process_base: VirtAddr::new(crate::memory::layout::USERSPACE_BASE),
@@ -768,8 +713,8 @@ impl ProcessManager {
     }
 
     /// Take the just-built row at `provisional_pid` off the publication path and return the
-    /// ticket that must be redeemed before it can run. The row must exist and must not be on
-    /// the ready queue. The ticket returned here is validated at designation, not here.
+    /// ticket that must be redeemed before it can run. The row must exist. The ticket returned
+    /// here is validated at designation, not here.
     pub fn hold_init_publication(
         &mut self,
         provisional_pid: ProcessId,
@@ -790,9 +735,6 @@ impl ProcessManager {
             drop(self.remove_process(provisional_pid));
             return Err("init row has no main thread");
         };
-
-        debug_assert!(!self.ready_queue.contains(&provisional_pid));
-        self.ready_queue.retain(|pid| *pid != provisional_pid);
 
         Ok(InitDesignationTicket {
             provisional_pid,
@@ -841,11 +783,8 @@ impl ProcessManager {
     }
 
     /// Publish the designated init row. Returns its main thread for the arch's terminal step
-    /// (aarch64 hands it to `scheduler::spawn_as_current`; x86 rows run off the ready queue).
+    /// (aarch64 hands it to `scheduler::spawn_as_current`).
     pub fn publish_init(&mut self, publication: InitPublication) -> Box<Thread> {
-        if !self.ready_queue.contains(&publication.pid) {
-            self.ready_queue.push(publication.pid);
-        }
         crate::tracing::providers::teardown::record_init_publication();
         publication.main_thread
     }
@@ -1223,11 +1162,6 @@ impl ProcessManager {
     ) -> Result<ProcessId, &'static str> {
         let pid = self.allocate_ordinary_pid();
         self.build_process_at(pid, name, elf_data, room)?;
-        crate::serial_println!(
-            "manager.create_process: Adding PID {} to ready queue",
-            pid.as_u64()
-        );
-        self.ready_queue.push(pid);
         Ok(pid)
     }
 
@@ -1497,10 +1431,8 @@ impl ProcessManager {
         parent_pid: Option<ProcessId>,
         room: crate::task::process_task::ReclaimRoom,
     ) -> Result<ProcessId, &'static str> {
-        self.try_reserve_ready().map_err(|_| "process allocation failed")?;
         let pid = self.allocate_ordinary_pid();
         self.build_process_with_argv_at(pid, name, image.into(), first_argument(argv), argv, &FIRST_ENVIRONMENT, cred, parent_pid, None, room)?;
-        crate::task::fallible::push_reserved(&mut self.ready_queue, pid);
         Ok(pid)
     }
 
@@ -1788,13 +1720,12 @@ impl ProcessManager {
             };
             (inherit, parent.cred.clone())
         };
-        // Room in the parent's children and on the ready queue, so that the
-        // steps after the row insert do not allocate (E1-13).
+        // Room in the parent's children, so that the steps after the row insert
+        // do not allocate (E1-13).
         self.processes
             .live_row_mut(&parent_pid)
             .ok_or("Parent process not found")?
             .reserve_child()?;
-        self.try_reserve_ready().map_err(|_| "spawn allocation failed")?;
         // Its parent's tracer sees it start as the child of a fork.
         let trace = self
             .processes
@@ -1809,7 +1740,6 @@ impl ProcessManager {
         if let Some((child, trace)) = self.processes.live_row_mut(&child_pid).zip(trace) {
             Self::start_traced(child, trace);
         }
-        crate::task::fallible::push_reserved(&mut self.ready_queue, child_pid);
         if let Some(parent) = self.processes.live_row_mut(&parent_pid) {
             parent.add_child(child_pid);
             parent.note_event(super::ptrace::event::FORK, child_pid.as_u64());
@@ -1997,13 +1927,6 @@ impl ProcessManager {
 
         let row = self.reserve_row()?;
 
-        // Add to ready queue
-        crate::serial_println!(
-            "manager.create_process [ARM64]: Adding PID {} to ready queue",
-            pid.as_u64()
-        );
-        self.ready_queue.push(pid);
-
         // Insert into process table
         crate::serial_println!(
             "manager.create_process [ARM64]: Inserting process into process table"
@@ -2049,10 +1972,8 @@ impl ProcessManager {
         parent_pid: Option<ProcessId>,
         room: crate::task::process_task::ReclaimRoom,
     ) -> Result<ProcessId, &'static str> {
-        self.try_reserve_ready().map_err(|_| "process allocation failed")?;
         let pid = self.allocate_ordinary_pid();
         self.build_process_with_argv_at(pid, name, image.into(), first_argument(argv), argv, &FIRST_ENVIRONMENT, cred, parent_pid, None, room)?;
-        crate::task::fallible::push_reserved(&mut self.ready_queue, pid);
         Ok(pid)
     }
 
@@ -2364,13 +2285,12 @@ impl ProcessManager {
             };
             (inherit, parent.cred.clone())
         };
-        // Room in the parent's children and on the ready queue, so that the
-        // steps after the row insert do not allocate (E1-13).
+        // Room in the parent's children, so that the steps after the row insert
+        // do not allocate (E1-13).
         self.processes
             .live_row_mut(&parent_pid)
             .ok_or("Parent process not found")?
             .reserve_child()?;
-        self.try_reserve_ready().map_err(|_| "spawn allocation failed")?;
         // Its parent's tracer sees it start as the child of a fork.
         let trace = self
             .processes
@@ -2385,7 +2305,6 @@ impl ProcessManager {
         if let Some((child, trace)) = self.processes.live_row_mut(&child_pid).zip(trace) {
             Self::start_traced(child, trace);
         }
-        crate::task::fallible::push_reserved(&mut self.ready_queue, child_pid);
         if let Some(parent) = self.processes.live_row_mut(&parent_pid) {
             parent.add_child(child_pid);
             parent.note_event(super::ptrace::event::FORK, child_pid.as_u64());
@@ -2955,9 +2874,6 @@ impl ProcessManager {
                 process.terminate(exit_code);
             }
 
-            // Remove from ready queue
-            self.ready_queue.retain(|&p| p != pid);
-
             // If this was the current process, clear it
             if self.current_pid == Some(pid) {
                 self.current_pid = None;
@@ -2997,35 +2913,6 @@ impl ProcessManager {
         }
 
         (receipt, signal_wake, orphaned)
-    }
-
-    /// Get the next ready process to run
-    #[allow(dead_code)]
-    pub fn schedule_next(&mut self) -> Option<ProcessId> {
-        // Simple round-robin for now
-        if let Some(pid) = self.ready_queue.first().cloned() {
-            // Move to back of queue
-            self.ready_queue.remove(0);
-            self.ready_queue.push(pid);
-
-            // Update states
-            if let Some(old_pid) = self.current_pid {
-                if let Some(old_process) = self.processes.live_row_mut(&old_pid) {
-                    if !old_process.is_terminated() {
-                        old_process.set_ready();
-                    }
-                }
-            }
-
-            if let Some(new_process) = self.processes.live_row_mut(&pid) {
-                new_process.set_running();
-            }
-
-            self.current_pid = Some(pid);
-            Some(pid)
-        } else {
-            None
-        }
     }
 
     /// NOFILE is shared by CLONE_VM siblings even when their FD tables differ.
@@ -3692,26 +3579,6 @@ impl ProcessManager {
     }
 
 
-    /// Remove a process from the ready queue
-    pub fn remove_from_ready_queue(&mut self, pid: ProcessId) -> bool {
-        if let Some(index) = self.ready_queue.iter().position(|&p| p == pid) {
-            self.ready_queue.remove(index);
-            true
-        } else {
-            false
-        }
-    }
-
-    /// Add a process to the ready queue
-    /// The test programs' form: their callers have no error return, so a
-    /// refusal stops the kernel, as before E1-13.
-    pub fn add_to_ready_queue(&mut self, pid: ProcessId) {
-        if !self.ready_queue.contains(&pid) {
-            self.try_reserve_ready().expect("test: ready queue room");
-            crate::task::fallible::push_reserved(&mut self.ready_queue, pid);
-        }
-    }
-
     /// Find a process by its main thread ID.
     ///
     /// Tombstone-blind like every other live-process query: a reaped row is a
@@ -3793,7 +3660,6 @@ impl ProcessManager {
             );
         }
         log::info!("Current PID: {:?}", self.current_pid);
-        log::info!("Ready queue: {:?}", self.ready_queue);
     }
 
     /// Get all processes (for contract testing). Tombstone-blind: signal
@@ -4941,10 +4807,9 @@ impl ProcessManager {
             // Set the child thread as the main thread of the child process
             child_process.set_main_thread(child_thread);
 
-            // Room for the row, in the parent's children, and on the ready
-            // queue first, so the steps after this do not allocate (E1-13).
+            // Room for the row and in the parent's children first, so the steps
+            // after this do not allocate (E1-13).
             let row = self.reserve_row()?;
-            self.try_reserve_ready().map_err(|_| "fork allocation failed")?;
             self.processes
                 .live_row_mut(&parent_pid)
                 .ok_or("Parent process not found")?
@@ -4961,9 +4826,6 @@ impl ProcessManager {
             child_process.publish_fd_table();
             crate::task::exit_tally::record_start();
             self.processes.insert(row, child_pid, child_process);
-
-            // Add the child to the ready queue so it can be scheduled
-            crate::task::fallible::push_reserved(&mut self.ready_queue, child_pid);
 
             log::info!(
                 "Fork complete: parent {} -> child {}",
@@ -5004,7 +4866,6 @@ impl ProcessManager {
             .pending_old_page_tables
             .try_reserve(1)
             .map_err(|_| "exec allocation failed")?;
-        self.try_reserve_ready().map_err(|_| "exec allocation failed")?;
         // The new name is copied before anything changes (E1-13).
         let new_name = match program_name {
             Some(name) => Some(crate::task::fallible::try_string(name).map_err(|_| "exec allocation failed")?),
@@ -5369,15 +5230,6 @@ impl ProcessManager {
             }
         }
 
-        // Add the process back to the ready queue if it's not already there
-        if !self.ready_queue.contains(&pid) {
-            crate::task::fallible::push_reserved(&mut self.ready_queue, pid);
-            log::info!(
-                "exec_process: Added process {} back to ready queue",
-                pid.as_u64()
-            );
-        }
-
         // CRITICAL OS-STANDARD: exec() should NEVER return to the calling process
         // The process has been completely replaced. In a real implementation:
         // - If exec() succeeds, it never returns (jumps to new program)
@@ -5629,7 +5481,6 @@ impl ProcessManager {
             // with descriptors 0 to 2 open (`NullStdio`).
             null_stdio,
             space: space_slot,
-            ready,
             descriptors,
             waiter,
         } = room.held.take().expect("exec room held until its commit");
@@ -5840,13 +5691,6 @@ impl ProcessManager {
             );
         }
         // (Old page table already deferred into pending_old_page_tables above, #721 M4.)
-
-        // Add the process back to the ready queue if it's not already there
-        // Into the entry the exec room holds.
-        if !self.ready_queue.contains(&pid) {
-            ready.spend();
-            crate::task::fallible::push_reserved(&mut self.ready_queue, pid);
-        }
 
         // The roots this exec superseded retire through a receipt the caller
         // queues once PM is released, as an exit's do.
@@ -6091,7 +5935,6 @@ impl ProcessManager {
             // with descriptors 0 to 2 open (`NullStdio`).
             null_stdio,
             space: space_slot,
-            ready,
             descriptors,
             waiter,
         } = room.held.take().expect("exec room held until its commit");
@@ -6297,12 +6140,6 @@ impl ProcessManager {
             }
         }
 
-        // Into the entry the exec room holds.
-        if !self.ready_queue.contains(&pid) {
-            ready.spend();
-            crate::task::fallible::push_reserved(&mut self.ready_queue, pid);
-        }
-
         // The roots this exec superseded retire through a receipt the caller
         // queues once PM is released, as an exit's do.
         let superseded = self.processes.live_row_mut(&pid).and_then(|process| {
@@ -6354,7 +6191,6 @@ impl ProcessManager {
             .pending_old_page_tables
             .try_reserve(1)
             .map_err(|_| "exec allocation failed")?;
-        self.try_reserve_ready().map_err(|_| "exec allocation failed")?;
         // The new name is copied before anything changes (E1-13).
         let new_name = match program_name {
             Some(name) => Some(crate::task::fallible::try_string(name).map_err(|_| "exec allocation failed")?),
@@ -6681,15 +6517,6 @@ impl ProcessManager {
             if let Some(process) = self.processes.live_row_mut(&pid) {
                 crate::task::fallible::push_reserved(&mut process.pending_old_page_tables, old_pt);
             }
-        }
-
-        // Add the process back to the ready queue if it's not already there
-        if !self.ready_queue.contains(&pid) {
-            crate::task::fallible::push_reserved(&mut self.ready_queue, pid);
-            log::info!(
-                "exec_process [ARM64]: Added process {} back to ready queue",
-                pid.as_u64()
-            );
         }
 
         // Lock-free trace: exec exit

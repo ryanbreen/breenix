@@ -173,15 +173,11 @@ mod exec_elf {
 #[macro_export] macro_rules! diag_println { ($($arg:tt)*) => { { let _ = format_args!($($arg)*); } }; }
 struct Manager {
     processes: Rows,
-    ready_queue: Vec<ProcessId>,
     arm: bool,
     events: Vec<&'static str>,
 }
 impl Manager {
     fn allocate_ordinary_pid(&mut self) -> ProcessId { ProcessId(2) }
-    fn try_reserve_ready(&mut self) -> Result<(), std::collections::TryReserveError> {
-        self.ready_queue.try_reserve(1)
-    }
     fn start_traced(_: &mut Process, _: Box<process::ptrace::Trace<ProcessId>>) { unreachable!("nobody traces the parent") }
     // Substitute ELF loading and page-table setup. The child signal state
     // uses the production Process initializer and SignalState implementation.
@@ -294,7 +290,7 @@ fn child_term_is_deliverable_and_default_while_parent_remains_blocked() {
         parent.signals.set_pending(SIGTERM);
         assert_eq!(parent.signals.next_deliverable_signal(), None);
         let rows = BTreeMap::from([(ProcessId(1), parent)]);
-        KERNEL.with(|k| *k.borrow_mut() = Some(Manager { processes: Rows(rows), ready_queue: Vec::new(), arm, events: Vec::new() }));
+        KERNEL.with(|k| *k.borrow_mut() = Some(Manager { processes: Rows(rows), arm, events: Vec::new() }));
         let mut children = children::Children::default();
         assert_eq!(execute_hotkey_action(&HotkeyAction::Exec(b"/usr/bin/bterm".to_vec()), &[], &mut children), None);
         assert!(!children.is_empty());
@@ -302,7 +298,6 @@ fn child_term_is_deliverable_and_default_while_parent_remains_blocked() {
             let mut k = k.borrow_mut();
             let m = k.as_mut().unwrap();
             assert_eq!(m.events, ["spawn-syscall", "load-child"]);
-            assert!(m.ready_queue == [ProcessId(2)]);
             let child = m.processes.live_row_mut(&ProcessId(2)).unwrap();
             assert_eq!(child.signals.blocked(), 0);
             assert_eq!(child.signals.thread.entry.count(), 1, "a spawned child escapes its creator's seccomp filter");
@@ -334,7 +329,7 @@ fn an_app_starts_with_the_sessions_environment_in_the_users_home() {
             parent.signals.block_signals(sig_mask(SIGTERM));
             parent.signals.set_handler(SIGTERM, SignalAction { handler: 0x1000, ..SignalAction::default() });
             let rows = BTreeMap::from([(ProcessId(1), parent)]);
-            KERNEL.with(|k| *k.borrow_mut() = Some(Manager { processes: Rows(rows), ready_queue: Vec::new(), arm, events: Vec::new() }));
+            KERNEL.with(|k| *k.borrow_mut() = Some(Manager { processes: Rows(rows), arm, events: Vec::new() }));
             if with_arguments {
                 let argv = [c"bterm".as_ptr().cast(), std::ptr::null()];
                 libbreenix::process::spawnv(b"/usr/bin/bterm\0", argv.as_ptr()).unwrap();

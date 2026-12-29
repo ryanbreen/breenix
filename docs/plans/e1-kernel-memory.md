@@ -3434,11 +3434,8 @@ The review found refusals that came after a change was published. Each now comes
     after it.
   - (Superseded by the second review answer below: the wait's entry is held, the kill runs once,
     and the commit's top-up is the unshare room's alone.)
-  - The ready-queue room is a counted entry (`READY_ROOM_HELD`, `ReadyRoom`), and each runtime
-    reservation of the queue keeps that many entries spare (`try_reserve_ready`), because the queue
-    is shared and other pushes between the preparation and the commit would spend plain spare
-    capacity. The infallible pushes in `publish_init` and `create_process` (boot and boot-test
-    fixtures, not the exec system calls) do not keep the held entries spare.
+  - (The room for the process manager's own ready queue went with that queue: only the scheduler's
+    queues ever chose what runs.)
   - The old-root room stays reserved on the row (`pending_old_page_tables`), because only exec's
     commit pushes to it, and `exec_take_over_group` moves the row with its capacity. (The second
     review answer below sizes it for the roots the address-space handoff brings.)

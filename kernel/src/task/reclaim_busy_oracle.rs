@@ -162,7 +162,6 @@ pub(crate) fn retire_through_exit_path(pid: crate::process::ProcessId) -> Result
         let process = manager.get_process_mut(pid).ok_or("row missing")?;
         let reclaim = process_task::defer_process_resources(process);
         process_task::release_process_resources(process);
-        manager.remove_from_ready_queue(pid);
         removed.push(manager.remove_process(pid));
         reclaim
     };

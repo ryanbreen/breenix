@@ -4701,8 +4701,6 @@ const BLOCKING_NAME_PREFIXES: &[&str] = &["block_current", "block_ready", "begin
 /// someone must look at it.
 #[rustfmt::skip]
 const REMOVE_FROM_READY_QUEUE_CALL_SITES: &[(&str, &str, usize)] = &[
-    // #1958 / S24: remove only the unscheduled PTY fixture creation returned.
-    ("kernel/src/test_framework/registry.rs", "fn test_arm64_pty_ioctl_path", 1),
     ("kernel/src/arch_impl/aarch64/context_switch.rs", "fn drain_asm_resume_pc_refusals", 2),
     ("kernel/src/arch_impl/aarch64/context_switch.rs", "fn exit_schedule_trampoline", 1),
     ("kernel/src/arch_impl/aarch64/exception.rs", "fn terminate_current_scheduler_thread", 1),
@@ -4729,18 +4727,6 @@ const REMOVE_FROM_READY_QUEUE_CALL_SITES: &[(&str, &str, usize)] = &[
     ("kernel/src/task/scheduler/rq.rs", "#[cfg(target_arch=x86_64)] fn repin", 1),
     ("kernel/src/task/scheduler/rq/arm64.rs", "impl Dispatch::fn fix_stale_idle_cpu_state", 1),
     ("kernel/src/task/scheduler/rq/arm64.rs", "impl Dispatch::fn remove_from_ready_queue", 1),
-    // Ruling S26: the busy-CPU reclaim oracle (boot_tests; module gated in
-    // kernel/src/task/mod.rs).
-    ("kernel/src/task/reclaim_busy_oracle.rs", "fn retire_through_exit_path", 1),
-    ("kernel/src/test_exec.rs", "fn test_exec_real_userspace", 1),
-    ("kernel/src/test_exec.rs", "fn test_exec_without_scheduling", 1),
-    ("kernel/src/test_exec.rs", "fn test_shell_fork_exec", 1),
-    ("kernel/src/tracing/providers/teardown.rs", "#[cfg(all(feature=boot_tests,target_arch=aarch64))] fn creating_dispatch_refusal_test::fn retire_and_remove_owned_row", 1),
-    ("kernel/src/tracing/providers/teardown.rs", "#[cfg(feature=boot_tests)] fn clone_admission_oracle_test::fn exit_and_remove_row", 1),
-    ("kernel/src/tracing/providers/teardown.rs", "#[cfg(feature=boot_tests)] fn exec_detach_oracle_test::fn retire_and_remove_owned_row", 1),
-    ("kernel/src/tracing/providers/teardown.rs", "#[cfg(feature=boot_tests)] fn init_designation_oracle_test", 4),
-    ("kernel/src/tracing/providers/teardown.rs", "#[cfg(feature=boot_tests)] fn init_group_refusal_oracle_test", 3),
-    ("kernel/src/tracing/providers/teardown.rs", "#[cfg(feature=boot_tests)] fn kernel_stack_ownership_oracle_test::fn retire_and_remove_owned_row", 1),
 ];
 
 fn validate_remove_from_ready_queue_call_sites(

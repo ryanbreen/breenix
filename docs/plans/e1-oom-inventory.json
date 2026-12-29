@@ -5354,12 +5354,11 @@
     "ProcessManager::insert_process",
     "ProcessManager::publish_fork_child",
     "ProcessManager::publish_init",
-    "ProcessManager::schedule_next",
     "ProcessManager::setup_argv_on_stack",
     "ProcessManager::wait_children"
    ],
    "status": "converted",
-   "reason": "Rows, threads, names, limits, signal state, working directories and the scheduler copy are made fallibly before the row is inserted; parent children, the ready queue and the exec page-table list reserve before their pushes (push_reserved). The row's own room is reserved before the row is published (process::rows::Rows)."
+   "reason": "Rows, threads, names, limits, signal state, working directories and the scheduler copy are made fallibly before the row is inserted; parent children and the exec page-table list reserve before their pushes (push_reserved). The row's own room is reserved before the row is published (process::rows::Rows)."
   },
   {
    "file": "kernel/src/process/manager.rs",
