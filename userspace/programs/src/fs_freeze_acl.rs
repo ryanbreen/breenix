@@ -3,7 +3,8 @@
 //! `_IOWR('X', 120, int)` from the published header) on the BreenFS scratch
 //! volume, and not on /, and POSIX ACLs (acl(5)) in system.posix_acl_access
 //! and system.posix_acl_default on that volume, in the layout the published
-//! header gives. tmpfs and ext2 keep neither: EOPNOTSUPP. The ACL cases use
+//! header gives. tmpfs and ext2 do not freeze, and tmpfs keeps no ACL:
+//! EOPNOTSUPP. The ACL cases use
 //! the scratch volume so the test root carries no ACL. Errno numbers
 //! are the rust-lang libc crate's Linux values.
 use super::archive_metadata::USER;
@@ -214,8 +215,10 @@ impl Drop for Tmpfs {
     }
 }
 
-/// tmpfs and ext2 neither freeze nor keep POSIX ACLs: EOPNOTSUPP (the
-/// documented stubs). The ext2 mount is the one a BreenFS-root boot carries.
+/// tmpfs and ext2 do not freeze, and tmpfs keeps no POSIX ACLs: EOPNOTSUPP (the
+/// documented stubs). ext2 shows the ACLs of its disk, and says ENODATA of a
+/// file without one, as Linux does. The ext2 mount is the one a BreenFS-root
+/// boot carries.
 pub(super) fn unsupported() -> CaseResult {
     let at = format!("/tmp/fsfreeze-tmpfs-{}", std::process::id());
     io(fs::create_dir(&at))?;
@@ -228,11 +231,11 @@ pub(super) fn unsupported() -> CaseResult {
         .find(|row| row.len() == 6 && row[2] == "ext2").map(|row| row[1].to_string())
         .ok_or("no ext2 mount in this boot")?;
     let minimal = acl(&[(USER_OBJ, 6, UNDEFINED), (GROUP_OBJ, 4, UNDEFINED), (OTHER, 4, UNDEFINED)]);
-    for (name, path) in [("tmpfs", at.as_str()), ("ext2", ext2.as_str())] {
+    for (name, path, none) in [("tmpfs", at.as_str(), EOPNOTSUPP), ("ext2", ext2.as_str(), ENODATA)] {
         let dir = io(File::open(path))?;
         refused(&format!("FIFREEZE on {name}"), ioctl(dir.as_raw_fd(), FIFREEZE), EOPNOTSUPP)?;
         refused(&format!("FITHAW on {name}"), ioctl(dir.as_raw_fd(), FITHAW), EOPNOTSUPP)?;
-        refused(&format!("getxattr {ACCESS} on {name}"), getxattr(path, ACCESS)?.err().map_or(0, |e| -e), EOPNOTSUPP)?;
+        refused(&format!("getxattr {ACCESS} on {name}"), getxattr(path, ACCESS)?.err().map_or(0, |e| -e), none)?;
     }
     refused("setxattr of an access ACL on tmpfs", setxattr(&file, ACCESS, &minimal, true)?, EOPNOTSUPP)?;
     refused("setxattr of a default ACL on tmpfs", setxattr(&at, DEFAULT, &minimal, true)?, EOPNOTSUPP)?;

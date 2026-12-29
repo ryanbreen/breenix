@@ -11,9 +11,9 @@ mounted at once, beside BreenFS, and each is unmounted clean.
 | `vfat`: FAT12, FAT16, and FAT32, with long names | Yes | Yes | `kernel/src/fs/fat` |
 
 `/proc/filesystems` has them, so mount(8) without `-t` finds the type itself. A second mount of a disk shows the first
-one's filesystem, also when both are asked for at the same time. EBUSY says that it is mounted in the other mode, that a
-program has the disk open for writing, or that another filesystem or a swap area has some of the same sectors, as a
-partition and its whole disk do.
+one's filesystem, also when both are asked for at the same time. EBUSY says that it is mounted in the other mode (`ro` or
+`rw`, in either order, as on Linux), that a program has the disk open for writing, or that another filesystem or a swap
+area has some of the same sectors, as a partition and its whole disk do.
 umount(2) writes everything and answers EBUSY while a file is open or a program works in the tree.
 
 ## What a disk may say
@@ -36,9 +36,11 @@ filesystem is gone, the disk is not marked as clean, and a check of it is due.
 ## ext2, ext3, and ext4
 
 - Written: what e2fsprogs makes as ext2 or ext3, with `sparse_super`, `large_file`, and `filetype`. A folder that is
-  changed loses its hashed index, which `e2fsck -D` makes again. A new file has no attributes. A change that fails, for
-  example because the disk is full, is taken back whole: the link count, the times with their fractions, and the blocks
-  are what they were. write(2) returns the number of bytes that are in the file.
+  changed loses its hashed index, which `e2fsck -D` makes again. A new file has no attributes but its access control
+  lists. A change that fails, for example because the disk is full, is taken back whole: the link count, the times with
+  their fractions, and the blocks are what they were. write(2) returns the number of bytes that are in the file.
+- A write that is refused memory gives ENOMEM. Blocks that are still to be given back then, behind the end of a file,
+  are remembered, and the kernel gives them back later. Until then only writes to that file fail, with ENOMEM.
 - Read: extents, `64bit` with fewer than 2^32 blocks, `flex_bg`, `meta_bg`, `inline_data`, `large_dir`, `ea_inode`,
   `metadata_csum`, `metadata_csum_seed`, `mmp`, `sparse_super2`, and what other features leave readable. The checksums of
   the superblock, the groups, the inodes, the extents, the folders, and the attributes are compared, and one that differs
@@ -51,9 +53,10 @@ filesystem is gone, the disk is not marked as clean, and a check of it is due.
   4096 bytes, and 2^32 blocks or more.
 - getfattr(1) shows the attributes of `user`, `trusted`, and `security`. None can be set (EOPNOTSUPP).
 - Access control lists that a disk came with are applied and shown (acl(5), getfacl(1)). One that is damaged, or that
-  does not go with the mode, gives nobody but root a right. None can be written, so chmod(1) of the permission bits of a
-  file with a list is EOPNOTSUPP. A new file below a folder with a default list gets no list. Its permission bits are cut
-  to those that the list would give to everybody in question, so nobody gets more than the list says.
+  does not go with the mode, gives nobody but root and the owner a right. What is made in a folder with a default list
+  gets its access list from it, and a folder the default list too, in a block of its own (ENOSPC on a full disk). chmod(1)
+  changes the owner's entry, the mask, and the entry for others, and leaves the named entries as they are. A block that
+  several files share is copied first. No list is set or removed otherwise: setfacl(1) gives EOPNOTSUPP.
 - Options: those of ext4(5) that say how it is here (`errors=remount-ro`, `acl`, `data=`, `barrier`, `commit=`, and more),
   `noload`, and those of every filesystem. Others are EINVAL.
 
@@ -71,7 +74,13 @@ filesystem is gone, the disk is not marked as clean, and a check of it is due.
   order, with a flush of the disk between the steps: new data and new chains, new and changed entries, removed entries,
   and freed chains. A cluster that was freed is given out again after that. So what a power cut can leave is clusters that
   no file has, or both names of a file that was being renamed, which fsck.fat(8) repairs. No name leads to clusters that
-  are free or another file's, and no file is without a name.
+  are free or another file's, and no file is without a name. Of a folder that moves to another folder the new name comes
+  first, then its entry `..`, and then the old name goes, each with a flush.
+- An entry of a FAT12 table can lie in two sectors, and a power cut can leave one of them. No chain that a name leads to
+  ends or goes on in such a way that the half would lead astray: a chain goes on there only from an end whose first half
+  the new value has too, and it is cut at an entry that lies in one sector. On a full disk one or two clusters can stay
+  behind the end of a file until it changes again, and a folder that another system ended at such an entry cannot grow
+  (ENOSPC) until some cluster is free.
 - The mark of a disk that was unmounted is taken away before the first change and set again by umount(2).
 - A chain of clusters that comes back to itself, leaves the disk, or is shorter than the file is EIO. A cluster that two
   files have is not found: the format does not say whose it is, and a look at every chain at mount(2) would take as long as

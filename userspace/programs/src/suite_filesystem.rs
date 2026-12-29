@@ -89,7 +89,7 @@ static SUITE: Suite = suite("filesystem", "Copy-on-write filesystem", &[
         case("blkpg", "BLKPG adds, resizes, and deletes a partition in the kernel's copy of a GPT table", storage_needs::blkpg_partition),
         case("rename-exchange", "RENAME_EXCHANGE swaps two names in one step, across directories and kinds", storage_needs::rename_exchange),
         case("fsfreeze", "FIFREEZE holds the scratch volume's writers until FITHAW, for root only", fs_freeze_acl::fsfreeze),
-        case("freeze-acl-unsupported", "tmpfs and ext2 answer FIFREEZE and POSIX ACLs with EOPNOTSUPP", fs_freeze_acl::unsupported),
+        case("freeze-acl-unsupported", "tmpfs and ext2 refuse FIFREEZE with EOPNOTSUPP, tmpfs refuses POSIX ACLs, and ext2 has none on a plain folder", fs_freeze_acl::unsupported),
         case("acl-access", "An access ACL grants named users what the mask allows, and only the owner sets it", fs_freeze_acl::acl_access),
         case("acl-default", "New files and directories inherit a default ACL instead of the umask", fs_freeze_acl::acl_default),
     ]),
