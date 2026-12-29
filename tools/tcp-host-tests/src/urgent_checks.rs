@@ -579,8 +579,9 @@ fn an_urgent_byte_nobody_reads_stops_nothing() {
     flow.set_window(65535);
 }
 
+use crate::process::{pid_ns::PidNs, ProcessId};
 fn owner_of(value: i32) -> Option<Target> {
-    Target::from_int(value).unwrap()
+    Target::from_int(value, &PidNs::FIRST).unwrap()
 }
 
 /// SIGURG goes to the socket's owner, once for each urgent byte the peer names.
@@ -603,9 +604,9 @@ fn sigurg_goes_to_the_owner_once_for_each_urgent_byte() {
     assert_eq!(send(b"X", true), []);
     owner::set(&sk, owner_of(7)).unwrap();
     assert_eq!(send(b"plain", false), []);
-    assert_eq!(send(b"X", true), [(Target::Process(7), 23)]);
+    assert_eq!(send(b"X", true), [(Target::Process(ProcessId(7)), 23)]);
     owner::set(&sk, owner_of(-9)).unwrap();
-    assert_eq!(send(b"abcY", true), [(Target::Group(9), 23)]);
+    assert_eq!(send(b"abcY", true), [(Target::Group(ProcessId(9)), 23)]);
     // The same byte again, as when an ACK was lost.
     flow.send_urgent_at(flow.peer_next(), b"X", 1);
     tcp::send_owed_signals();
@@ -613,7 +614,7 @@ fn sigurg_goes_to_the_owner_once_for_each_urgent_byte() {
     // Announced first, and then sent: one byte, one signal.
     flow.send_urgent_at(flow.peer_next() + 11, b"", 2);
     tcp::send_owed_signals();
-    assert_eq!(signal::SENT.take(), [(Target::Group(9), 23)]);
+    assert_eq!(signal::SENT.take(), [(Target::Group(ProcessId(9)), 23)]);
     flow.send_urgent_at(flow.peer_next() + 11, b"zZ", 2);
     tcp::send_owed_signals();
     assert_eq!(signal::SENT.take(), []);
@@ -621,7 +622,7 @@ fn sigurg_goes_to_the_owner_once_for_each_urgent_byte() {
     signal::EXISTS.set(false);
     assert_eq!(owner::set(&sk, owner_of(8)), Err(ESRCH));
     signal::EXISTS.set(true);
-    assert_eq!(sk.common.owner(), Some(Target::Group(9)));
+    assert_eq!(sk.common.owner(), Some(Target::Group(ProcessId(9))));
     owner::set(&sk, None).unwrap();
     flow.send_urgent_at(flow.peer_next() + 13, b"W", 1);
     tcp::send_owed_signals();
@@ -635,13 +636,13 @@ fn sigurg_goes_to_the_owner_once_for_each_urgent_byte() {
 #[test]
 fn an_owner_is_the_same_in_each_form() {
     for (value, ex) in [(0, [1, 0]), (5, [1, 5]), (-5, [2, 5]), (i32::MAX, [1, i32::MAX])] {
-        let target = Target::from_int(value).unwrap();
-        assert_eq!((Target::to_int(target), Target::to_ex(target)), (value, ex));
-        assert_eq!(Target::from_ex(ex), Ok(target));
+        let target = Target::from_int(value, &PidNs::FIRST).unwrap();
+        assert_eq!((Target::to_int(target, &PidNs::FIRST), Target::to_ex(target, &PidNs::FIRST)), (value, ex));
+        assert_eq!(Target::from_ex(ex, &PidNs::FIRST), Ok(target));
     }
-    assert_eq!(Target::from_int(i32::MIN), Err(EINVAL));
-    assert_eq!(Target::from_ex([2, 0]), Ok(None));
+    assert_eq!(Target::from_int(i32::MIN, &PidNs::FIRST), Err(EINVAL));
+    assert_eq!(Target::from_ex([2, 0], &PidNs::FIRST), Ok(None));
     for bad in [[0, 5], [3, 5], [1, -5], [2, i32::MIN]] {
-        assert_eq!(Target::from_ex(bad), Err(EINVAL), "{bad:?}");
+        assert_eq!(Target::from_ex(bad, &PidNs::FIRST), Err(EINVAL), "{bad:?}");
     }
 }

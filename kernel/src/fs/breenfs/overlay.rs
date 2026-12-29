@@ -616,8 +616,8 @@ impl Draft {
 pub(super) enum Edit<'a> {
     Create(Inode, bool),
     CreateOpen(NodeKind, &'a dyn Fn(NodeAttrs) -> Result<InodeAttrs, Errno>),
-    Unlink(&'a dyn Fn(NodeAttrs, u64, u32) -> Result<(), Errno>),
-    Rmdir(&'a dyn Fn(NodeAttrs, u64, u32) -> Result<(), Errno>),
+    Unlink(&'a dyn Fn(NodeAttrs, u64, InodeAttrs) -> Result<(), Errno>),
+    Rmdir(&'a dyn Fn(NodeAttrs, u64, InodeAttrs) -> Result<(), Errno>),
     Link(u64, &'a LinkCheck<'a>),
     Rename(u64, &'a [u8], RenameMode, &'a RenameCheck<'a>),
     Setattr(SetAttr),
@@ -662,7 +662,7 @@ impl Edit<'_> {
                     return Err(Errno(EISDIR));
                 }
                 let mut parent = view.directory(store, dir)?;
-                check(attributes(dir, parent)?, ino, child.uid)?;
+                check(attributes(dir, parent)?, ino, attributes(ino, child)?.attrs)?;
                 crate::fs::attrs::inode_flags::may_change(child.flags).map_err(Errno)?;
                 child.nlink = child.nlink.checked_sub(1).ok_or(Errno(EIO))?;
                 child.ctime = at;
@@ -681,7 +681,7 @@ impl Edit<'_> {
                 let ino = lookup?;
                 let mut parent = view.directory(store, dir)?;
                 let child = view.directory(store, ino)?;
-                check(attributes(dir, parent)?, ino, child.uid)?;
+                check(attributes(dir, parent)?, ino, attributes(ino, child)?.attrs)?;
                 crate::fs::attrs::inode_flags::may_change(child.flags).map_err(Errno)?;
                 if child.size != 0 {
                     return Err(Errno(ENOTEMPTY));
@@ -768,8 +768,8 @@ impl Edit<'_> {
                         };
                         Inode {
                             mode: bits | (attrs.mode & 0o7777),
-                            uid: attrs.uid,
-                            gid: attrs.gid,
+                            uid: attrs.uid.number(),
+                            gid: attrs.gid.number(),
                             ..Inode::default()
                         }
                     }

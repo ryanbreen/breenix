@@ -13,7 +13,7 @@
 //! entries only when those match the attributes it decides on; otherwise it
 //! has no ACL and refuses (or, under `with_acls`, reads again).
 use super::{FileSystem, NodeAttrs, Remove};
-use crate::fs::attrs::{posix_acl::Acl, InodeAttrs};
+use crate::fs::attrs::{posix_acl::Acl, InodeAttrs, Kuid};
 use crate::fs::errno::Errno;
 use crate::fs::permissions::Credentials;
 use crate::syscall::errno::EACCES;
@@ -21,7 +21,7 @@ use core::cell::Cell;
 
 /// Whether a check by `cred` of a file with `attrs` needs its access ACL.
 pub fn needed(attrs: InodeAttrs, cred: &Credentials) -> bool {
-    attrs.has_access_acl() && !cred.has(crate::process::capability::DAC_OVERRIDE) && cred.euid != attrs.uid
+    attrs.has_access_acl() && cred.needs_acl(attrs)
 }
 
 /// The access ACL of `ino` read under exactly `attrs`, if any.
@@ -143,7 +143,7 @@ pub fn inherit(
     dir: u64,
     name: &[u8],
     ino: u64,
-    owner: u32,
+    owner: Kuid,
     created: Created,
     bits: u32,
 ) -> Result<(), Errno> {

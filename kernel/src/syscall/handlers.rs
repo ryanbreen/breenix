@@ -4,7 +4,9 @@
 
 use super::SyscallResult;
 use crate::fs::notify::{rules::{IN_ACCESS, IN_MODIFY}, transferred, Acted};
+use crate::fs::attrs::{Kgid, Kuid};
 use crate::ipc::object::WriteAt;
+use crate::process::{credentials::ProcessCredentials, user_ns::{Over, UserNs}};
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
 
@@ -356,11 +358,17 @@ fn comm_task(entry: &crate::ipc::fd::FileDescriptor) -> Option<(u64, Option<u64>
     }
 }
 
-/// A write of no bytes gives the task of a `comm` file an empty name, as Linux
-/// 7.0 does. It does nothing to any other file.
-fn write_empty_comm(entry: Option<&crate::ipc::fd::FileDescriptor>, count: u64) -> Result<(), u64> {
+/// A write of no bytes gives the task of a `comm` file an empty name, and is EINVAL to a
+/// file of a user namespace, as Linux 7.0 has it. It does nothing to any other file.
+fn write_empty_text(entry: Option<&crate::ipc::fd::FileDescriptor>, count: u64) -> Result<(), u64> {
     if count != 0 {
         return Ok(());
+    }
+    use crate::fs::procfs::ProcEntryType;
+    if let Some(crate::ipc::FdKind::ProcfsFile(file)) = entry.map(|entry| &entry.kind) {
+        if matches!(file.source, ProcEntryType::Holds(_, held) if held.of_user_ns()) {
+            return Err(super::errno::EINVAL as u64);
+        }
     }
     match entry.and_then(comm_task) {
         Some((pid, tid)) => crate::fs::procfs::write_comm(pid, tid, &[]),
@@ -429,7 +437,7 @@ fn write_with_limit(target: Target<'_>, buf_ptr: u64, count: u64, signal_limit: 
             // The vectored call looked at it.
             Target::Vector { .. } => Ok(None),
         };
-        if let Err(e) = entry.and_then(|entry| write_empty_comm(entry.as_ref(), count)) {
+        if let Err(e) = entry.and_then(|entry| write_empty_text(entry.as_ref(), count)) {
             return SyscallResult::Err(e);
         }
         return SyscallResult::Ok(0);
@@ -450,6 +458,8 @@ fn write_with_limit(target: Target<'_>, buf_ptr: u64, count: u64, signal_limit: 
         Sysctl(crate::fs::procfs::sysctl::Sys, alloc::sync::Arc<crate::ipc::fd::ProcfsFile>),
         /// /proc/<pid>/oom_score_adj.
         OomScoreAdj(u64),
+        /// /proc/<pid>/uid_map and its companions.
+        UserNamespace(u64, crate::fs::procfs::Hold, alloc::sync::Arc<crate::ipc::fd::ProcfsFile>),
         /// /proc/<pid>/comm, or a task's.
         Comm(u64, Option<u64>),
         /// A sysfs hotplug or huge-page pool file: Breenix has neither, so
@@ -552,7 +562,7 @@ fn write_with_limit(target: Target<'_>, buf_ptr: u64, count: u64, signal_limit: 
                 FdKind::RegularFile(file) => WriteOperation::RegularFile {
                     file: file.clone(),
                     description: fd_entry.open_description(),
-                    unprivileged: !process?.cred.has(crate::process::capability::FSETID),
+                    unprivileged: !process?.cred.has(crate::process::capability::FSETID, Over::First),
                     size_limit: process?.limits.get(crate::process::limits::FSIZE).soft,
                 },
                 FdKind::Directory(_) => WriteOperation::Eisdir,
@@ -586,6 +596,9 @@ fn write_with_limit(target: Target<'_>, buf_ptr: u64, count: u64, signal_limit: 
                             WriteOperation::Sysctl(node, file.clone())
                         }
                         ProcEntryType::PidOomScoreAdj(pid) => WriteOperation::OomScoreAdj(pid),
+                        ProcEntryType::Holds(pid, held) if held.of_user_ns() && fd_entry.writable() => {
+                            WriteOperation::UserNamespace(pid, held, file.clone())
+                        }
                         ProcEntryType::Sysfs(node) if node.writable() && fd_entry.writable() => WriteOperation::Unsupported,
                         _ if !fd_entry.writable() => WriteOperation::Ebadf,
                         _ => comm_task(fd_entry).map_or(WriteOperation::Eio, |(pid, tid)| WriteOperation::Comm(pid, tid)),
@@ -724,6 +737,13 @@ fn write_with_limit(target: Target<'_>, buf_ptr: u64, count: u64, signal_limit: 
             Ok(()) => SyscallResult::Ok(count),
             Err(e) => SyscallResult::Err(e),
         },
+        WriteOperation::UserNamespace(pid, held, file) => {
+            let store = |position| crate::fs::procfs::write_user_ns(pid, held, position, &buffer, &file.opener);
+            match file.write(buffer.len(), store) {
+                Ok(()) => SyscallResult::Ok(count),
+                Err(e) => SyscallResult::Err(e),
+            }
+        }
         WriteOperation::Comm(pid, tid) => match crate::fs::procfs::write_comm(pid, tid, &buffer) {
             Ok(()) => SyscallResult::Ok(count),
             Err(e) => SyscallResult::Err(e),
@@ -1577,7 +1597,7 @@ fn read_target(target: Target<'_>, buf_ptr: u64, count: u64) -> SyscallResult {
                 Ok(cred) => cred,
                 Err(errno) => return SyscallResult::Err(errno),
             };
-            let end = file.source.readable_end(cred.has(crate::process::capability::SYS_ADMIN));
+            let end = file.source.readable_end(cred.has(crate::process::capability::SYS_ADMIN, Over::First));
             match file.read(end, count as usize, |offset, chunk| {
                 copy_to_user(buf_ptr + offset as u64, chunk.as_ptr() as u64, chunk.len())
             }) {
@@ -1658,9 +1678,9 @@ pub fn sys_fork_with_frame(frame: &super::handler::SyscallFrame) -> SyscallResul
     let parent_context = crate::task::thread::CpuContext::from_syscall_frame(frame);
 
     // Call fork with the complete parent context
-    crate::memory::swap::forking(None, SyscallResult::Err, || {
+    super::clone::numbered(crate::memory::swap::forking(None, SyscallResult::Err, || {
         sys_fork_with_parent_context(parent_context.clone(), super::clone::ForkClone::FORK)
-    })
+    }))
 }
 
 /// clone(2), clone3(2), and vfork(2): the child goes on from the caller's
@@ -1853,7 +1873,7 @@ fn sys_fork_with_parent_context(
             // (mirrors aarch64 fork's own ordering, and is required by the
             // creation-publication lock-order census, #745 precheck C5).
             drop(manager_guard);
-            clone.store_results(child_thread_id, child_thread.address_space.as_deref());
+            clone.store_results(child_pid, child_thread.own_number(), child_thread.address_space.as_deref());
 
             // TLS registration for the child, hoisted OUT of `complete_fork`
             // (#745 precheck C9/C10, review round 2 B2). `register_thread_tls`
@@ -2596,7 +2616,7 @@ pub fn sys_spawn(path_ptr: u64, argv_ptr: u64, envp_ptr: u64) -> SyscallResult {
     // internally uses without_interrupts" note.
     crate::task::scheduler::spawn_admitted(scheduler_thread, admission);
 
-    SyscallResult::Ok(child_pid.as_u64())
+    super::clone::numbered(SyscallResult::Ok(child_pid.as_u64()))
 }
 
 /// sys_exit_group - end every thread of the calling process with `exit_code`
@@ -2843,16 +2863,17 @@ fn fcntl_owner(fd: i32, cmd: i32, arg: u64) -> Result<u64, u64> {
 
     let errno = |errno: i32| if errno == ENOTSOCK { EINVAL as u64 } else { errno as u64 };
     let (socket, _) = crate::socket::object::socket_from_fd(fd).map_err(errno)?;
+    let own = crate::task::thread::current_pid_ns();
     match cmd {
-        F_GETOWN => return Ok(i64::from(Target::to_int(socket.common.owner())) as u64),
+        F_GETOWN => return Ok(i64::from(Target::to_int(socket.common.owner(), &own)) as u64),
         F_GETOWN_EX => {
-            let owner = Target::to_ex(socket.common.owner());
+            let owner = Target::to_ex(socket.common.owner(), &own);
             super::userptr::copy_to_user(arg as *mut [i32; 2], &owner)?;
         }
-        F_SETOWN => owner::set(&socket, Target::from_int(arg as i32).map_err(errno)?).map_err(errno)?,
+        F_SETOWN => owner::set(&socket, Target::from_int(arg as i32, &own).map_err(errno)?).map_err(errno)?,
         _ => {
             let owner = super::userptr::copy_from_user(arg as *const [i32; 2])?;
-            owner::set(&socket, Target::from_ex(owner).map_err(errno)?).map_err(errno)?;
+            owner::set(&socket, Target::from_ex(owner, &own).map_err(errno)?).map_err(errno)?;
         }
     }
     Ok(0)
@@ -3220,7 +3241,7 @@ fn fcntl_record_lock(thread_id: u64, fd: i32, cmd: i32, flock_ptr: u64) -> Sysca
                 } else {
                     conflict.range.end - conflict.range.start + 1
                 };
-                flock.l_pid = conflict.owner as i32;
+                flock.l_pid = crate::task::thread::current_pid_ns().number(crate::process::ProcessId::new(conflict.owner)) as i32;
             }
             None => flock.l_type = F_UNLCK,
         }
@@ -3566,7 +3587,7 @@ pub fn sys_give_back_display() -> SyscallResult {
             return SyscallResult::Err(3);
         };
         let owner = &crate::syscall::display::DISPLAY_OWNER_PID;
-        if owner.load(core::sync::atomic::Ordering::Acquire) != pid.as_u64() && !process.cred.has(crate::process::capability::SYS_ADMIN) {
+        if owner.load(core::sync::atomic::Ordering::Acquire) != pid.as_u64() && !process.cred.has(crate::process::capability::SYS_ADMIN, Over::First) {
             return SyscallResult::Err(1);
         }
         process.has_display_ownership = false;
@@ -3726,17 +3747,16 @@ pub fn sys_prlimit64(pid: u64, resource: u64, new_ptr: u64, old_ptr: u64) -> Sys
         };
         let (uid, gid) = (caller.cred.uid, caller.cred.gid);
         let raise = crate::process::privilege::Operation::RaiseHardLimit;
-        let privileged = caller.cred.has(raise.capability());
-        let target = if pid == 0 {
-            caller_pid
-        } else {
-            crate::process::ProcessId::new(pid)
-        };
+        let cred = caller.cred.clone();
+        let privileged = cred.has(raise.capability(), Over::First);
+        let target = if pid == 0 { caller_pid } else { caller.pid_ns.process(pid) };
         let Some(process) = manager.get_process_mut(target) else {
             return SyscallResult::Err(ESRCH as u64);
         };
+        // prlimit(2): the capability counts over the namespace of the process whose limits
+        // change, and a limit above the hard one is the first namespace's to give.
         if target != caller_pid
-            && !privileged
+            && !cred.has(raise.capability(), Over::Owner(&process.cred.user_ns))
             && (uid != process.cred.uid
                 || uid != process.cred.euid
                 || uid != process.cred.suid
@@ -3772,31 +3792,31 @@ pub fn sys_prlimit64(pid: u64, resource: u64, new_ptr: u64, old_ptr: u64) -> Sys
 /// One of the caller's IDs: kernel credentials (0) for a kernel thread, and
 /// ESRCH for a user thread without a process, which has no identity to
 /// report and must not read as root to a check built on these calls.
-fn current_id(pick: impl FnOnce(&crate::process::credentials::ProcessCredentials) -> u32) -> SyscallResult {
+fn current_id(pick: impl FnOnce(&UserNs, &ProcessCredentials) -> u32) -> SyscallResult {
     match crate::process::privilege::current_identity() {
-        Ok(cred) => SyscallResult::Ok(pick(&cred) as u64),
+        Ok(cred) => SyscallResult::Ok(pick(&cred.user_ns, &cred).into()),
         Err(errno) => SyscallResult::Err(errno),
     }
 }
 
 /// getuid - Get real user ID
 pub fn sys_getuid() -> SyscallResult {
-    current_id(|cred| cred.uid)
+    current_id(|own, cred| own.uid(cred.uid))
 }
 
 /// geteuid - Get effective user ID
 pub fn sys_geteuid() -> SyscallResult {
-    current_id(|cred| cred.euid)
+    current_id(|own, cred| own.uid(cred.euid))
 }
 
 /// getgid - Get real group ID
 pub fn sys_getgid() -> SyscallResult {
-    current_id(|cred| cred.gid)
+    current_id(|own, cred| own.gid(cred.gid))
 }
 
 /// getegid - Get effective group ID
 pub fn sys_getegid() -> SyscallResult {
-    current_id(|cred| cred.egid)
+    current_id(|own, cred| own.gid(cred.egid))
 }
 
 /// Apply `change` to the calling process's credentials under the process
@@ -3861,7 +3881,12 @@ pub fn sys_setfsid(id: u32, group: bool) -> SyscallResult {
             return SyscallResult::Err(super::errno::ESRCH as u64);
         };
         let before = row.cred.capabilities.effective();
-        let old = if group { row.cred.setfsgid(id) } else { row.cred.setfsuid(id) };
+        let own = row.cred.user_ns.clone();
+        let old = if group {
+            own.gid(row.cred.setfsgid(own.group(id)))
+        } else {
+            own.uid(row.cred.setfsuid(own.user(id)))
+        };
         if row.cred.capabilities.effective() != before {
             row.publish_identity();
         }
@@ -3869,50 +3894,75 @@ pub fn sys_setfsid(id: u32, group: bool) -> SyscallResult {
     })
 }
 
+/// The users that the caller means by `ids`, none being -1; EINVAL for an ID that its
+/// user namespace has no user for.
+fn users<const N: usize>(cred: &ProcessCredentials, ids: [u32; N]) -> Result<[Option<Kuid>; N], u64> {
+    let mut users = [None; N];
+    for (user, id) in users.iter_mut().zip(ids) {
+        *user = cred.user_ns.change_user(id).map_err(|errno| errno as u64)?;
+    }
+    Ok(users)
+}
+
+/// The groups, by the same rule.
+fn groups<const N: usize>(cred: &ProcessCredentials, ids: [u32; N]) -> Result<[Option<Kgid>; N], u64> {
+    let mut groups = [None; N];
+    for (group, id) in groups.iter_mut().zip(ids) {
+        *group = cred.user_ns.change_group(id).map_err(|errno| errno as u64)?;
+    }
+    Ok(groups)
+}
+
 /// setuid - set the user IDs (`ProcessCredentials::setuid`)
 pub fn sys_setuid(uid: u32) -> SyscallResult {
-    change_credentials(|cred| cred.setuid(uid))
+    change_credentials(|cred| cred.setuid(cred.user_ns.user(uid).ok_or(super::errno::EINVAL as u64)?))
 }
 
 /// setgid - set the group IDs (`ProcessCredentials::setgid`)
 pub fn sys_setgid(gid: u32) -> SyscallResult {
-    change_credentials(|cred| cred.setgid(gid))
+    change_credentials(|cred| cred.setgid(cred.user_ns.group(gid).ok_or(super::errno::EINVAL as u64)?))
 }
 
 /// setreuid - set the real and effective user IDs; -1 keeps one
 pub fn sys_setreuid(real: u32, effective: u32) -> SyscallResult {
-    change_credentials(|cred| cred.setreuid(real, effective))
+    change_credentials(|cred| {
+        let [real, effective] = users(cred, [real, effective])?;
+        cred.setreuid(real, effective)
+    })
 }
 
 /// setregid - set the real and effective group IDs; -1 keeps one
 pub fn sys_setregid(real: u32, effective: u32) -> SyscallResult {
-    change_credentials(|cred| cred.setregid(real, effective))
+    change_credentials(|cred| {
+        let [real, effective] = groups(cred, [real, effective])?;
+        cred.setregid(real, effective)
+    })
 }
 
 /// setresuid - set the real, effective and saved user IDs; -1 keeps one
 pub fn sys_setresuid(real: u32, effective: u32, saved: u32) -> SyscallResult {
-    change_credentials(|cred| cred.setresuid(real, effective, saved))
+    change_credentials(|cred| cred.setresuid(users(cred, [real, effective, saved])?))
 }
 
 /// setresgid - set the real, effective and saved group IDs; -1 keeps one
 pub fn sys_setresgid(real: u32, effective: u32, saved: u32) -> SyscallResult {
-    change_credentials(|cred| cred.setresgid(real, effective, saved))
+    change_credentials(|cred| cred.setresgid(groups(cred, [real, effective, saved])?))
 }
 
 /// getresuid - report the real, effective and saved user IDs
 pub fn sys_getresuid(real: u64, effective: u64, saved: u64) -> SyscallResult {
-    report_ids(|cred| [cred.uid, cred.euid, cred.suid], [real, effective, saved])
+    report_ids(|own, cred| [cred.uid, cred.euid, cred.suid].map(|id| own.uid(id)), [real, effective, saved])
 }
 
 /// getresgid - report the real, effective and saved group IDs
 pub fn sys_getresgid(real: u64, effective: u64, saved: u64) -> SyscallResult {
-    report_ids(|cred| [cred.gid, cred.egid, cred.sgid], [real, effective, saved])
+    report_ids(|own, cred| [cred.gid, cred.egid, cred.sgid].map(|id| own.gid(id)), [real, effective, saved])
 }
 
 /// Read three IDs under the process manager, then copy each to its user
 /// pointer once the manager is released.
 fn report_ids(
-    pick: impl FnOnce(&crate::process::credentials::ProcessCredentials) -> [u32; 3],
+    pick: impl FnOnce(&UserNs, &ProcessCredentials) -> [u32; 3],
     pointers: [u64; 3],
 ) -> SyscallResult {
     let Some(tid) = crate::task::scheduler::current_thread_id() else {
@@ -3921,7 +3971,7 @@ fn report_ids(
     let ids = {
         let guard = crate::process::manager();
         match guard.as_ref().and_then(|m| m.find_process_by_thread(tid)) {
-            Some((_, process)) => pick(&process.cred),
+            Some((_, process)) => pick(&process.cred.user_ns, &process.cred),
             None => return SyscallResult::Err(super::errno::ESRCH as u64),
         }
     };
@@ -3942,10 +3992,10 @@ pub fn sys_getgroups(size: i32, list: u64) -> SyscallResult {
     let Some(tid) = crate::task::scheduler::current_thread_id() else {
         return SyscallResult::Err(ESRCH as u64);
     };
-    let groups = {
+    let (own, groups) = {
         let guard = crate::process::manager();
         match guard.as_ref().and_then(|m| m.find_process_by_thread(tid)) {
-            Some((_, process)) => process.cred.groups.clone(),
+            Some((_, process)) => (process.cred.user_ns.clone(), process.cred.groups.clone()),
             None => return SyscallResult::Err(ESRCH as u64),
         }
     };
@@ -3955,9 +4005,16 @@ pub fn sys_getgroups(size: i32, list: u64) -> SyscallResult {
     if (size as usize) < groups.len() {
         return SyscallResult::Err(EINVAL as u64);
     }
+    let mut shown = Vec::<u32>::new();
+    if shown.try_reserve_exact(groups.len()).is_err() {
+        return SyscallResult::Err(super::errno::ENOMEM as u64);
+    }
+    for &group in groups.iter() {
+        crate::task::fallible::push_reserved(&mut shown, own.gid(group));
+    }
     match super::userptr::write_user_bytes(
         list,
-        groups.as_ptr() as *const u8,
+        shown.as_ptr() as *const u8,
         groups.len() * core::mem::size_of::<u32>(),
     ) {
         Ok(()) => SyscallResult::Ok(groups.len() as u64),
@@ -3988,10 +4045,28 @@ pub fn sys_setgroups(count: u64, list: u64) -> SyscallResult {
     }
     // SAFETY: the successful copy initialized every group ID.
     unsafe { groups.set_len(count) };
-    let Ok(groups) = alloc::sync::Arc::try_new(groups) else {
+    let own = crate::process::namespaces::user_ns();
+    let mut kernel = Vec::<Kgid>::new();
+    if kernel.try_reserve_exact(count).is_err() {
+        return SyscallResult::Err(ENOMEM as u64);
+    }
+    for group in groups.iter().map_while(|&group| own.group(group)) {
+        crate::task::fallible::push_reserved(&mut kernel, group);
+    }
+    let mapped = kernel.len() == count;
+    let Ok(kernel) = alloc::sync::Arc::try_new(kernel) else {
         return SyscallResult::Err(ENOMEM as u64);
     };
-    change_credentials(|cred| cred.setgroups(groups))
+    change_credentials(|cred| {
+        let mut changed = cred.clone();
+        changed.setgroups(kernel)?;
+        // "One of the groups has no mapping": after the privilege.
+        if !mapped {
+            return Err(EINVAL as u64);
+        }
+        *cred = changed;
+        Ok(())
+    })
 }
 
 // =============================================================================
@@ -4046,7 +4121,7 @@ pub(super) fn pread_generated<E>(
     file: &crate::ipc::fd::ProcfsFile, from: usize, count: usize, copy: impl FnMut(usize, &[u8]) -> Result<(), E>,
 ) -> Result<u64, u64> {
     let cred = crate::fs::permissions::Credentials::current(false)?;
-    let end = file.source.readable_end(cred.has(crate::process::capability::SYS_ADMIN));
+    let end = file.source.readable_end(cred.has(crate::process::capability::SYS_ADMIN, Over::First));
     file.read_at(from, end, count, copy).map(|copied| copied as u64)
 }
 
@@ -4260,7 +4335,7 @@ fn do_pwrite64(entry: &crate::ipc::fd::FileDescriptor, buf_ptr: u64, count: u64,
         _ => return SyscallResult::Err(super::errno::ESPIPE as u64),
     };
     let unprivileged = match crate::fs::permissions::Credentials::current(false) {
-        Ok(cred) => !cred.has(crate::process::capability::FSETID),
+        Ok(cred) => cred.clears_set_id(),
         Err(errno) => return SyscallResult::Err(errno),
     };
 

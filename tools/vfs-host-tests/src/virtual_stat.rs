@@ -1,4 +1,5 @@
 //! Production procfs metadata with only names, identities and owners supplied.
+use crate::fs::attrs::{Kgid, Kuid};
 use crate::syscall_errno::ENOENT;
 const S_IFDIR: u32 = 0o040000;
 const S_IFREG: u32 = 0o100000;
@@ -73,10 +74,10 @@ fn diagnostics_need_no_content() {
     ] {
         let mut st = Stat::zeroed();
         fill_proc(&mut st, path).unwrap();
-        assert_eq!((st.st_ino, st.st_mode, st.st_uid, st.st_gid), (ino, mode, 42, 7));
+        assert_eq!((st.st_ino, st.st_mode, st.st_uid, st.st_gid), (ino, mode, Kuid::stored(42), Kgid::stored(7)));
         // SAFETY: Statx uses explicit spare fields in place of padding.
         // The conversion initializes those fields through Default.
-        let bytes = unsafe { core::mem::transmute::<statx::Statx, [u8; 256]>(statx::Statx::from(&st)) };
+        let bytes = unsafe { core::mem::transmute::<statx::Statx, [u8; 256]>(statx::Statx::to(&st, &crate::process::user_ns::UserNs::FIRST)) };
         assert_eq!(bytes[28..30], (mode as u16).to_ne_bytes());
         assert_eq!(bytes[32..40], ino.to_ne_bytes());
     }

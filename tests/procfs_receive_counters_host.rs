@@ -54,8 +54,8 @@ pub mod receive_counters;
 
 #[test]
 fn receive_counters_are_read_only_for_root_and_wheel() {
-    let attrs = receive_counters::receive_counters_attrs("/proc/trace/rx_counters").unwrap();
-    assert_eq!((attrs.mode, attrs.uid, attrs.gid), (0o100440, 0, 10));
+    let node = receive_counters::receive_counters_attrs("/proc/trace/rx_counters").unwrap();
+    assert_eq!((node.mode, node.uid, node.gid), (0o100440, attrs::Kuid::ROOT, attrs::Kgid::stored(10)));
     assert!(receive_counters::generate_receive_counters()
         .unwrap()
         .contains("tcp_rx_gap_segments: 42\n"));

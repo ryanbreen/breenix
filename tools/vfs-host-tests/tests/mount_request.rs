@@ -6,6 +6,7 @@ use crate::{
     syscall_errno::EINVAL,
     vfs::{
         mount_request::{parse, tmpfs_options, Operation, TmpfsOptions},
+        mount_table::Propagation,
         mountinfo::{device_numbers, push_line, Line},
     },
 };
@@ -22,14 +23,15 @@ fn flags_select_one_operation_in_the_order_mount_2_gives() {
         (32 | 1, Operation::Remount { mount_only: false }, MountFlags { read_only: true, ..NONE }),
         (32 | 4096 | 2, Operation::Remount { mount_only: true }, MountFlags { nosuid: true, ..NONE }),
         // A bind and a move ignore the other bits.
-        (4096 | 1, Operation::Bind, MountFlags { read_only: true, ..NONE }),
-        (4096 | 8192 | 1024, Operation::Bind, NONE),
+        (4096 | 1, Operation::Bind { below: false }, MountFlags { read_only: true, ..NONE }),
+        (4096 | 8192 | 1024, Operation::Bind { below: false }, NONE),
+        (4096 | 16384, Operation::Bind { below: true }, NONE),
         (8192 | 1024 | 16384, Operation::Move, NONE),
-        // A mount here is private already, so MS_PRIVATE and MS_SLAVE, with
-        // and without MS_REC, have nothing to change.
-        (1 << 18, Operation::Private, NONE),
-        (1 << 18 | 16384, Operation::Private, NONE),
-        (1 << 19 | 16384, Operation::Private, NONE),
+        // MS_UNBINDABLE, MS_PRIVATE, MS_SLAVE, and MS_SHARED, with and without MS_REC.
+        (1 << 17, Operation::Propagation { to: Some(Propagation::Unbindable), below: false }, NONE),
+        (1 << 18 | 16384, Operation::Propagation { to: Some(Propagation::Private), below: true }, NONE),
+        (1 << 19 | 16384, Operation::Propagation { to: None, below: true }, NONE),
+        (1 << 20 | 0x8000, Operation::Propagation { to: Some(Propagation::Shared(0)), below: false }, NONE),
         // MS_MGC_VAL in the top 16 bits is ignored; so is MS_SILENT.
         (0xc0ed_0000 | 4, Operation::New, MountFlags { nodev: true, ..NONE }),
         (0x8000 | (1 << 21), Operation::New, NONE),
@@ -41,10 +43,9 @@ fn flags_select_one_operation_in_the_order_mount_2_gives() {
 
 #[test]
 fn a_flag_this_kernel_does_not_enforce_is_refused() {
-    // MS_SYNCHRONOUS, MS_NOATIME, MS_REC alone and on a bind, MS_UNBINDABLE,
-    // MS_SHARED, two propagation types at once, and a bit mount(2) does not
-    // name.
-    for word in [16, 1024, 16384, 4096 | 16384, 1 << 17, 1 << 20, 3 << 18, 32 | 1024, 1 << 40] {
+    // MS_SYNCHRONOUS, MS_NOATIME, MS_REC alone, two propagation types at once, one with
+    // MS_RDONLY, and a bit mount(2) does not name.
+    for word in [16, 1024, 16384, 3 << 18, 1 << 20 | 1, 32 | 1024, 1 << 40] {
         assert_eq!(parse(word).err(), Some(Errno(EINVAL)), "{word:#x}");
     }
 }
@@ -88,6 +89,7 @@ fn a_mountinfo_line_has_the_documented_fields_and_escapes() {
         root: b"/mnt1",
         point: b"/a b\\c\td\ne",
         options: "rw,nosuid",
+        propagation: Propagation::Unbindable,
         kind: "tmpfs",
         source: b"",
         super_options: "rw,size=64k",
@@ -100,6 +102,7 @@ fn a_mountinfo_line_has_the_documented_fields_and_escapes() {
         root: b"/",
         point: b"/",
         options: "ro",
+        propagation: Propagation::Shared(3),
         kind: "breenfs",
         source: b"my disk",
         super_options: "ro",
@@ -107,8 +110,8 @@ fn a_mountinfo_line_has_the_documented_fields_and_escapes() {
     .unwrap();
     assert_eq!(
         String::from_utf8(out).unwrap(),
-        "36 35 98:0 /mnt1 /a\\040b\\134c\\011d\\012e rw,nosuid - tmpfs tmpfs rw,size=64k\n\
-         1 1 0:5 / / ro - breenfs my\\040disk ro\n"
+        "36 35 98:0 /mnt1 /a\\040b\\134c\\011d\\012e rw,nosuid unbindable - tmpfs tmpfs rw,size=64k\n\
+         1 1 0:5 / / ro shared:3 - breenfs my\\040disk ro\n"
     );
 }
 

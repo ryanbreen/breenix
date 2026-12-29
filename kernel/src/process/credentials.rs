@@ -9,15 +9,17 @@
 //! not a user ID. The file-system IDs are what file permission checks go by. They
 //! follow the effective IDs, and only `setfsuid` and `setfsgid` set them apart, in
 //! the calling thread alone (setfsuid(2), setfsgid(2)).
+//!
+//! The IDs are the kernel's (`fs::ids`), and `user_ns` is the user namespace that
+//! the process is in: a system call's own numbers become these, or are refused, before
+//! they get here (`process::user_ns`).
 
+use crate::fs::attrs::{Kgid, Kuid};
 use crate::process::capability::{self as cap, Capabilities, Exec};
+use crate::process::user_ns::{holds_over, Holder, Over, UserNs};
 use crate::syscall::errno::{EINVAL, EPERM};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-
-/// The ID argument that leaves an ID unchanged in setreuid, setregid,
-/// setresuid and setresgid.
-pub const KEEP_ID: u32 = u32::MAX;
 
 /// The most supplementary groups a process may hold.
 pub const NGROUPS_MAX: usize = 65536;
@@ -25,23 +27,30 @@ pub const NGROUPS_MAX: usize = 65536;
 #[derive(Clone, PartialEq, Eq)]
 pub struct ProcessCredentials {
     /// Real user ID.
-    pub uid: u32,
+    pub uid: Kuid,
     /// Effective user ID.
-    pub euid: u32,
+    pub euid: Kuid,
     /// Saved set-user-ID.
-    pub suid: u32,
+    pub suid: Kuid,
     /// Real group ID.
-    pub gid: u32,
+    pub gid: Kgid,
     /// Effective group ID.
-    pub egid: u32,
+    pub egid: Kgid,
     /// Saved set-group-ID.
-    pub sgid: u32,
+    pub sgid: Kgid,
     /// File-system user ID, the thread's own.
-    pub fsuid: u32,
+    pub fsuid: Kuid,
     /// File-system group ID, the thread's own.
-    pub fsgid: u32,
+    pub fsgid: Kgid,
     /// Supplementary group membership, shared until setgroups replaces it.
-    pub groups: Arc<Vec<u32>>,
+    pub groups: Arc<Vec<Kgid>>,
+    /// The user namespace the IDs and the capabilities belong to.
+    pub user_ns: UserNs,
+    /// The user namespace whose CAP_SYS_PTRACE the process's memory asks for
+    /// while inspection is blocked: the one it was in when its program began, or,
+    /// for a program that its caller may not read, one above where that caller
+    /// has nothing of its own (`after_exec`).
+    pub image_ns: UserNs,
     /// Effective IDs changed at or since exec. Only a plain exec resets
     /// this protection (PR_SET_DUMPABLE(2const), ptrace(2)).
     pub inspection_blocked: bool,
@@ -63,25 +72,27 @@ pub struct ProcessCredentials {
 /// a program no group member may execute has no group identity to run with.
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub struct ExecIdentity {
-    pub uid: Option<u32>,
-    pub gid: Option<u32>,
+    pub uid: Option<Kuid>,
+    pub gid: Option<Kgid>,
     /// Who executes it may not read it, so its process is not dumpable: its
-    /// memory would show the file.
-    pub unreadable: bool,
+    /// memory would show the file. The file's owner says whose secret that is.
+    pub unreadable: Option<(Kuid, Kgid)>,
 }
 
 impl ExecIdentity {
-    /// The identity a file with these attributes confers; an empty one when
-    /// it is on a filesystem mounted `nosuid`.
-    pub fn of(attrs: crate::fs::attrs::InodeAttrs, nosuid: bool) -> Self {
-        if nosuid {
+    /// The identity a file with these attributes confers in the user namespace
+    /// `ns`; an empty one when it is on a filesystem mounted `nosuid`, or when its
+    /// user or its group has no ID there (user_namespaces(7), "Set-user-ID and
+    /// set-group-ID programs").
+    pub fn of(attrs: crate::fs::attrs::InodeAttrs, nosuid: bool, ns: &UserNs) -> Self {
+        if nosuid || !ns.has_user(attrs.uid) || !ns.has_group(attrs.gid) {
             return Self::default();
         }
         let mode = attrs.mode;
         Self {
             uid: (mode & 0o4000 != 0).then_some(attrs.uid),
             gid: (mode & 0o2010 == 0o2010).then_some(attrs.gid),
-            unreadable: false,
+            unreadable: None,
         }
     }
 
@@ -102,15 +113,17 @@ impl ProcessCredentials {
     /// group list cannot be allocated (E1-13).
     pub fn try_root() -> Result<Self, alloc::alloc::AllocError> {
         Ok(Self {
-            uid: 0,
-            euid: 0,
-            suid: 0,
-            gid: 0,
-            egid: 0,
-            sgid: 0,
-            fsuid: 0,
-            fsgid: 0,
+            uid: Kuid::ROOT,
+            euid: Kuid::ROOT,
+            suid: Kuid::ROOT,
+            gid: Kgid::ROOT,
+            egid: Kgid::ROOT,
+            sgid: Kgid::ROOT,
+            fsuid: Kuid::ROOT,
+            fsgid: Kgid::ROOT,
             groups: Arc::try_new(Vec::new())?,
+            user_ns: UserNs::FIRST,
+            image_ns: UserNs::FIRST,
             inspection_blocked: false,
             no_new_privs: false,
             capabilities: Capabilities::ROOT,
@@ -122,7 +135,7 @@ impl ProcessCredentials {
     /// thread's, and the change of user IDs acts on them as on the caller's. The
     /// file-system IDs follow only the IDs that changed.
     pub fn adopt(&mut self, changed: &Self) {
-        let capabilities = self.capabilities.after_ids(self.user_ids(), changed.user_ids());
+        let capabilities = self.capabilities.after_ids(self.roots(self.user_ids()), self.roots(changed.user_ids()));
         let same_user = self.user_ids() == changed.user_ids();
         let same_group = [self.gid, self.egid, self.sgid] == [changed.gid, changed.egid, changed.sgid];
         *self = Self {
@@ -134,45 +147,64 @@ impl ProcessCredentials {
         };
     }
 
-    /// Whether the effective set holds `capability` (`process::capability`).
-    pub fn has(&self, capability: u32) -> bool {
-        self.capabilities.has(capability)
+    /// Whether these credentials hold `capability` over `object`: the rule of
+    /// `process::user_ns`.
+    pub fn has(&self, capability: u32, object: Over<'_>) -> bool {
+        holds_over(self.holder(), capability, object)
+    }
+
+    fn holder(&self) -> Holder<'_> {
+        Holder { ns: &self.user_ns, euid: self.euid, effective: self.capabilities.effective() }
     }
 
     /// Whether the limits on what one user may hold of what all share do not
     /// hold for it (pipe(7), unix(7)).
     pub fn past_user_limits(&self) -> bool {
-        self.has(super::capability::SYS_RESOURCE) || self.has(super::capability::SYS_ADMIN)
+        self.has(cap::SYS_RESOURCE, Over::First) || self.has(cap::SYS_ADMIN, Over::First)
     }
 
     /// The real, effective, and saved user IDs.
-    fn user_ids(&self) -> [u32; 3] {
+    fn user_ids(&self) -> [Kuid; 3] {
         [self.uid, self.euid, self.suid]
+    }
+
+    /// Which of `ids` are user 0 in this user namespace.
+    fn roots(&self, ids: [Kuid; 3]) -> [bool; 3] {
+        ids.map(|id| self.user_ns.is_root(id))
+    }
+
+    /// Move to the user namespace `ns`, with every capability in it and none in
+    /// another (user_namespaces(7), "Capabilities"). The IDs stay the kernel's.
+    pub fn enter(&mut self, ns: UserNs) {
+        self.user_ns = ns;
+        self.capabilities = Capabilities::ROOT;
     }
 
     /// Set the three user IDs, with what that does to inspection and to the
     /// capabilities.
-    fn set_user_ids(&mut self, ids: [u32; 3]) {
+    fn set_user_ids(&mut self, ids: [Kuid; 3]) {
         self.inspection_blocked |= self.euid != ids[1];
-        self.capabilities = self.capabilities.after_ids(self.user_ids(), ids);
+        self.capabilities = self.capabilities.after_ids(self.roots(self.user_ids()), self.roots(ids));
         [self.uid, self.euid, self.suid] = ids;
         self.fsuid = self.euid;
     }
 
     /// Set the three group IDs.
-    fn set_group_ids(&mut self, ids: [u32; 3]) {
+    fn set_group_ids(&mut self, ids: [Kgid; 3]) {
         self.inspection_blocked |= self.egid != ids[1];
         [self.gid, self.egid, self.sgid] = ids;
         self.fsgid = self.egid;
     }
 
-    /// setfsuid: the file-system user ID becomes `id` when that is the real,
-    /// effective, saved, or file-system user ID, or with CAP_SETUID. The answer
-    /// is the ID it had, whether it changed or not.
-    pub fn setfsuid(&mut self, id: u32) -> u32 {
+    /// setfsuid: the file-system user ID becomes `id`, if that is a user, when it
+    /// is the real, effective, saved, or file-system user ID, or with CAP_SETUID.
+    /// The answer is the ID it had, whether it changed or not.
+    pub fn setfsuid(&mut self, id: Option<Kuid>) -> Kuid {
         let old = self.fsuid;
-        if id != KEEP_ID && (self.has(cap::SETUID) || id == old || self.user_ids().contains(&id)) {
-            self.capabilities = self.capabilities.after_file_id(old, id);
+        let may = |id: &Kuid| self.has(cap::SETUID, Over::Own) || *id == old || self.user_ids().contains(id);
+        if let Some(id) = id.filter(may) {
+            let root = |id| self.user_ns.is_root(id);
+            self.capabilities = self.capabilities.after_file_id(root(old), root(id));
             self.inspection_blocked |= old != id;
             self.fsuid = id;
         }
@@ -180,9 +212,10 @@ impl ProcessCredentials {
     }
 
     /// setfsgid: the same rule for the group ID, with CAP_SETGID.
-    pub fn setfsgid(&mut self, id: u32) -> u32 {
+    pub fn setfsgid(&mut self, id: Option<Kgid>) -> Kgid {
         let old = self.fsgid;
-        if id != KEEP_ID && (self.has(cap::SETGID) || id == old || [self.gid, self.egid, self.sgid].contains(&id)) {
+        let may = |id: &Kgid| self.has(cap::SETGID, Over::Own) || *id == old || [self.gid, self.egid, self.sgid].contains(id);
+        if let Some(id) = id.filter(may) {
             self.inspection_blocked |= old != id;
             self.fsgid = id;
         }
@@ -191,11 +224,8 @@ impl ProcessCredentials {
 
     /// setuid: with CAP_SETUID, set all three user IDs; otherwise only the
     /// effective one, and only to the real or saved user ID.
-    pub fn setuid(&mut self, uid: u32) -> Result<(), u64> {
-        if uid == KEEP_ID {
-            return Err(EINVAL as u64);
-        }
-        if self.has(cap::SETUID) {
+    pub fn setuid(&mut self, uid: Kuid) -> Result<(), u64> {
+        if self.has(cap::SETUID, Over::Own) {
             self.set_user_ids([uid; 3]);
         } else if uid == self.uid || uid == self.suid {
             self.set_user_ids([self.uid, uid, self.suid]);
@@ -206,11 +236,8 @@ impl ProcessCredentials {
     }
 
     /// setgid: the same rule for the group IDs, with CAP_SETGID.
-    pub fn setgid(&mut self, gid: u32) -> Result<(), u64> {
-        if gid == KEEP_ID {
-            return Err(EINVAL as u64);
-        }
-        if self.has(cap::SETGID) {
+    pub fn setgid(&mut self, gid: Kgid) -> Result<(), u64> {
+        if self.has(cap::SETGID, Over::Own) {
             self.set_group_ids([gid; 3]);
         } else if gid == self.gid || gid == self.sgid {
             self.set_group_ids([self.gid, gid, self.sgid]);
@@ -222,30 +249,31 @@ impl ProcessCredentials {
 
     /// setresuid: see `set_real_effective_saved`.
     /// A call that leaves all three leaves the file-system ID too.
-    pub fn setresuid(&mut self, real: u32, effective: u32, saved: u32) -> Result<(), u64> {
-        if [real, effective, saved] == [KEEP_ID; 3] {
+    pub fn setresuid(&mut self, new: [Option<Kuid>; 3]) -> Result<(), u64> {
+        if new == [None; 3] {
             return Ok(());
         }
         let old = [self.uid, self.euid, self.suid];
-        let ids = set_real_effective_saved(old, [real, effective, saved], self.has(cap::SETUID))?;
+        let ids = set_real_effective_saved(old, new, self.has(cap::SETUID, Over::Own))?;
         self.set_user_ids(ids);
         Ok(())
     }
 
     /// setresgid: see `set_real_effective_saved`.
-    pub fn setresgid(&mut self, real: u32, effective: u32, saved: u32) -> Result<(), u64> {
-        if [real, effective, saved] == [KEEP_ID; 3] {
+    pub fn setresgid(&mut self, new: [Option<Kgid>; 3]) -> Result<(), u64> {
+        if new == [None; 3] {
             return Ok(());
         }
         let old = [self.gid, self.egid, self.sgid];
-        let ids = set_real_effective_saved(old, [real, effective, saved], self.has(cap::SETGID))?;
+        let ids = set_real_effective_saved(old, new, self.has(cap::SETGID, Over::Own))?;
         self.set_group_ids(ids);
         Ok(())
     }
 
-    /// setgroups: only a process with CAP_SETGID may replace its supplementary groups.
-    pub fn setgroups(&mut self, groups: Arc<Vec<u32>>) -> Result<(), u64> {
-        if !self.has(cap::SETGID) {
+    /// setgroups: only a process with CAP_SETGID may replace its supplementary groups,
+    /// and only where its user namespace has not given that up.
+    pub fn setgroups(&mut self, groups: Arc<Vec<Kgid>>) -> Result<(), u64> {
+        if !self.has(cap::SETGID, Over::Own) || !self.user_ns.may_setgroups() {
             return Err(EPERM as u64);
         }
         if groups.len() > NGROUPS_MAX {
@@ -256,15 +284,15 @@ impl ProcessCredentials {
     }
 
     /// setreuid: see `set_real_effective`.
-    pub fn setreuid(&mut self, real: u32, effective: u32) -> Result<(), u64> {
-        let ids = set_real_effective([self.uid, self.euid, self.suid], real, effective, self.has(cap::SETUID))?;
+    pub fn setreuid(&mut self, real: Option<Kuid>, effective: Option<Kuid>) -> Result<(), u64> {
+        let ids = set_real_effective([self.uid, self.euid, self.suid], real, effective, self.has(cap::SETUID, Over::Own))?;
         self.set_user_ids(ids);
         Ok(())
     }
 
     /// setregid: see `set_real_effective`.
-    pub fn setregid(&mut self, real: u32, effective: u32) -> Result<(), u64> {
-        let ids = set_real_effective([self.gid, self.egid, self.sgid], real, effective, self.has(cap::SETGID))?;
+    pub fn setregid(&mut self, real: Option<Kgid>, effective: Option<Kgid>) -> Result<(), u64> {
+        let ids = set_real_effective([self.gid, self.egid, self.sgid], real, effective, self.has(cap::SETGID, Over::Own))?;
         self.set_group_ids(ids);
         Ok(())
     }
@@ -283,6 +311,9 @@ impl ProcessCredentials {
     /// - Inspection is blocked when an effective ID changed, or when the caller
     ///   may not read the file, and open again after any other exec
     ///   (PR_SET_DUMPABLE(2const)).
+    /// - The user namespace stays. A program that the caller may not read is the
+    ///   secret of the nearest one above that has its file's owner, whose
+    ///   CAP_SYS_PTRACE then opens it.
     /// - The capabilities follow the IDs that the program starts with
     ///   (`Capabilities::after_exec`). What withholds an identity also keeps the
     ///   exec from adding a capability.
@@ -290,6 +321,12 @@ impl ProcessCredentials {
         let confined = self.no_new_privs || shared_fs;
         let unreadable = image.unreadable;
         let image = if confined { ExecIdentity::default() } else { image };
+        let mut image_ns = &self.user_ns;
+        if let Some((user, group)) = unreadable {
+            while !image_ns.has_user(user) || !image_ns.has_group(group) {
+                image_ns = image_ns.parent().unwrap_or(&UserNs::FIRST);
+            }
+        }
         let euid = image.uid.unwrap_or(self.euid);
         let egid = image.gid.unwrap_or(self.egid);
         Self {
@@ -299,13 +336,14 @@ impl ProcessCredentials {
             sgid: egid,
             fsuid: euid,
             fsgid: egid,
-            inspection_blocked: unreadable || (euid, egid) != (self.euid, self.egid),
+            inspection_blocked: unreadable.is_some() || (euid, egid) != (self.euid, self.egid),
             capabilities: self.capabilities.after_exec(Exec {
-                real: self.uid,
-                effective: euid,
+                real_root: self.user_ns.is_root(self.uid),
+                effective_root: self.user_ns.is_root(euid),
                 set_id: image.any(),
                 confined,
             }),
+            image_ns: image_ns.clone(),
             ..self.clone()
         }
     }
@@ -327,38 +365,45 @@ impl ProcessCredentials {
     }
 
     /// Whether this process may read `target`'s private state
-    /// (`ProcessManager::may_access`): with CAP_SYS_PTRACE it may; otherwise this
-    /// process's real user and group must equal each of the target's three, the target
-    /// must have kept its effective IDs at and since exec, and must hold no
-    /// capability that this process lacks (ptrace(2), "Ptrace access mode checking").
+    /// (`ProcessManager::may_access`): with CAP_SYS_PTRACE over the target's user
+    /// namespace it may, though the one that its program began in decides while it is not
+    /// dumpable; otherwise this process's real user and group must equal each of the
+    /// target's three, the target must have kept its effective IDs at and since exec, be
+    /// in the same user namespace, and hold no capability that this process lacks
+    /// (ptrace(2), "Ptrace access mode checking").
     pub fn may_inspect(&self, target: &ProcessCredentials) -> bool {
-        if self.has(cap::SYS_PTRACE) {
+        if self.may_trace(target) {
             return true;
         }
         !target.inspection_blocked
+            && target.user_ns == self.user_ns
             && target.capabilities.permitted() & !self.capabilities.permitted() == 0
             && [target.uid, target.euid, target.suid].iter().all(|&id| id == self.uid)
             && [target.gid, target.egid, target.sgid].iter().all(|&id| id == self.gid)
     }
 
+    /// Whether CAP_SYS_PTRACE opens `target` to this process.
+    pub fn may_trace(&self, target: &ProcessCredentials) -> bool {
+        self.has(cap::SYS_PTRACE, Over::Owner(&target.user_ns))
+            && (!target.inspection_blocked || self.has(cap::SYS_PTRACE, Over::Owner(&target.image_ns)))
+    }
+
     /// Whether this process may change `target`'s scheduling priority:
-    /// with CAP_SYS_NICE, or its effective user ID is the target's real or effective one.
+    /// with CAP_SYS_NICE over the target's user namespace, or its effective user ID is the target's real or effective one.
     pub fn may_renice(&self, target: &ProcessCredentials) -> bool {
-        self.has(cap::SYS_NICE) || self.euid == target.uid || self.euid == target.euid
+        self.has(cap::SYS_NICE, Over::Owner(&target.user_ns)) || self.euid == target.uid || self.euid == target.euid
     }
 }
 
 /// The setresuid/setresgid rule on `[real, effective, saved]`. A privileged
 /// caller may set each to any value. Unprivileged, each new ID must be one of
 /// the three current ones, so a program can drop or swap its identities in one
-/// call and cannot gain one it does not hold. `KEEP_ID` leaves an ID unchanged.
+/// call and cannot gain one it does not hold. None leaves an ID unchanged.
 /// When one ID is refused, the call changes no ID.
-fn set_real_effective_saved(old: [u32; 3], new: [u32; 3], privileged: bool) -> Result<[u32; 3], u64> {
+fn set_real_effective_saved<Id: Copy + PartialEq>(old: [Id; 3], new: [Option<Id>; 3], privileged: bool) -> Result<[Id; 3], u64> {
     let mut ids = old;
     for (slot, id) in ids.iter_mut().zip(new) {
-        if id == KEEP_ID {
-            continue;
-        }
+        let Some(id) = id else { continue };
         if !privileged && !old.contains(&id) {
             return Err(EPERM as u64);
         }
@@ -374,22 +419,24 @@ fn set_real_effective_saved(old: [u32; 3], new: [u32; 3], privileged: bool) -> R
 /// ID is set to something other than the old real ID, so a program that
 /// swaps its real and effective IDs cannot later regain the old effective one
 /// through the saved ID unless it kept it deliberately.
-fn set_real_effective(old: [u32; 3], real: u32, effective: u32, privileged: bool) -> Result<[u32; 3], u64> {
+fn set_real_effective<Id: Copy + PartialEq>(
+    old: [Id; 3], real: Option<Id>, effective: Option<Id>, privileged: bool,
+) -> Result<[Id; 3], u64> {
     let [old_real, old_effective, old_saved] = old;
     let mut new = old;
-    if real != KEEP_ID {
+    if let Some(real) = real {
         if !privileged && real != old_real && real != old_effective {
             return Err(EPERM as u64);
         }
         new[0] = real;
     }
-    if effective != KEEP_ID {
+    if let Some(effective) = effective {
         if !privileged && effective != old_real && effective != old_effective && effective != old_saved {
             return Err(EPERM as u64);
         }
         new[1] = effective;
     }
-    if real != KEEP_ID || (effective != KEEP_ID && effective != old_real) {
+    if real.is_some() || effective.is_some_and(|effective| effective != old_real) {
         new[2] = new[1];
     }
     Ok(new)
@@ -399,10 +446,18 @@ fn set_real_effective(old: [u32; 3], real: u32, effective: u32, privileged: bool
 mod tests {
     use super::*;
 
+    fn u(id: u32) -> Kuid {
+        Kuid::stored(id)
+    }
+
+    fn g(id: u32) -> Kgid {
+        Kgid::stored(id)
+    }
+
     fn user(uid: u32, gid: u32) -> ProcessCredentials {
         let mut cred = ProcessCredentials::root();
-        cred.setresgid(gid, gid, gid).unwrap();
-        cred.setresuid(uid, uid, uid).unwrap();
+        cred.setresgid([Some(g(gid)); 3]).unwrap();
+        cred.setresuid([Some(u(uid)); 3]).unwrap();
         cred.inspection_blocked = false;
         cred
     }
@@ -410,98 +465,98 @@ mod tests {
     #[test]
     fn a_file_system_id_stands_apart_until_an_id_changes() {
         let mut root = ProcessCredentials::root();
-        assert_eq!(root.setfsuid(1000), 0);
-        assert_eq!((root.fsuid, root.euid), (1000, 0));
-        assert!(!root.has(cap::DAC_OVERRIDE) && !root.has(cap::CHOWN) && root.has(cap::SETUID));
-        assert_eq!(root.setfsuid(KEEP_ID), 1000);
-        assert_eq!(root.setfsuid(0), 1000);
-        assert!(root.has(cap::DAC_OVERRIDE) && root.has(cap::CHOWN));
-        assert_eq!(root.setfsgid(5), 0);
+        assert_eq!(root.setfsuid(Some(u(1000))), 0);
+        assert_eq!([root.fsuid.number(), root.euid.number()], [1000, 0]);
+        assert!(!root.has(cap::DAC_OVERRIDE, Over::First) && !root.has(cap::CHOWN, Over::First) && root.has(cap::SETUID, Over::First));
+        assert_eq!(root.setfsuid(None), 1000);
+        assert_eq!(root.setfsuid(Some(u(0))), 1000);
+        assert!(root.has(cap::DAC_OVERRIDE, Over::First) && root.has(cap::CHOWN, Over::First));
+        assert_eq!(root.setfsgid(Some(g(5))), 0);
         let mut sibling = ProcessCredentials::root();
         sibling.adopt(&root);
         assert_eq!(sibling.fsgid, 0);
 
         let mut user = user(10, 20);
-        user.suid = 12;
-        assert_eq!(user.setfsuid(11), 10);
-        assert_eq!(user.setfsuid(12), 10);
-        assert_eq!(user.setfsgid(21), 20);
-        assert_eq!((user.fsuid, user.fsgid), (12, 20));
-        user.setresuid(KEEP_ID, KEEP_ID, KEEP_ID).unwrap();
+        user.suid = u(12);
+        assert_eq!(user.setfsuid(Some(u(11))), 10);
+        assert_eq!(user.setfsuid(Some(u(12))), 10);
+        assert_eq!(user.setfsgid(Some(g(21))), 20);
+        assert_eq!([user.fsuid.number(), user.fsgid.number()], [12, 20]);
+        user.setresuid([None, None, None]).unwrap();
         assert_eq!(user.fsuid, 12);
-        user.setresuid(KEEP_ID, 10, KEEP_ID).unwrap();
+        user.setresuid([None, Some(u(10)), None]).unwrap();
         assert_eq!(user.fsuid, 10);
-        assert_eq!(user.after_exec(ExecIdentity { uid: Some(3), ..Default::default() }, false).fsuid, 3);
+        assert_eq!(user.after_exec(ExecIdentity { uid: Some(u(3)), ..Default::default() }, false).fsuid, 3);
     }
 
     #[test]
     fn setres_takes_only_current_ids_unprivileged() {
         let mut cred = user(10, 20);
-        cred.euid = 11;
-        cred.suid = 12;
-        assert_eq!(cred.setresuid(12, 10, 11), Ok(()));
-        assert_eq!((cred.uid, cred.euid, cred.suid), (12, 10, 11));
-        assert_eq!(cred.setresuid(13, KEEP_ID, KEEP_ID), Err(EPERM as u64));
-        assert_eq!(cred.setresuid(KEEP_ID, 0, KEEP_ID), Err(EPERM as u64));
-        assert_eq!((cred.uid, cred.euid, cred.suid), (12, 10, 11));
-        assert_eq!(cred.setresgid(20, 20, 21), Err(EPERM as u64));
+        cred.euid = u(11);
+        cred.suid = u(12);
+        assert_eq!(cred.setresuid([Some(u(12)), Some(u(10)), Some(u(11))]), Ok(()));
+        assert_eq!([cred.uid.number(), cred.euid.number(), cred.suid.number()], [12, 10, 11]);
+        assert_eq!(cred.setresuid([Some(u(13)), None, None]), Err(EPERM as u64));
+        assert_eq!(cred.setresuid([None, Some(u(0)), None]), Err(EPERM as u64));
+        assert_eq!([cred.uid.number(), cred.euid.number(), cred.suid.number()], [12, 10, 11]);
+        assert_eq!(cred.setresgid([Some(g(20)), Some(g(20)), Some(g(21))]), Err(EPERM as u64));
         let mut root = ProcessCredentials::root();
-        assert_eq!(root.setresgid(30, 31, 32), Ok(()));
-        assert_eq!(root.setresuid(40, 41, 42), Ok(()));
-        assert_eq!((root.uid, root.euid, root.suid, root.gid, root.egid, root.sgid), (40, 41, 42, 30, 31, 32));
+        assert_eq!(root.setresgid([Some(g(30)), Some(g(31)), Some(g(32))]), Ok(()));
+        assert_eq!(root.setresuid([Some(u(40)), Some(u(41)), Some(u(42))]), Ok(()));
+        assert_eq!([root.uid.number(), root.euid.number(), root.suid.number(), root.gid.number(), root.egid.number(), root.sgid.number()], [40, 41, 42, 30, 31, 32]);
     }
 
     #[test]
     fn setgroups_needs_privilege() {
         let mut cred = user(10, 20);
-        assert_eq!(cred.setgroups(Arc::new(alloc::vec![1])), Err(EPERM as u64));
+        assert_eq!(cred.setgroups(Arc::new(alloc::vec![g(1)])), Err(EPERM as u64));
         let mut root = ProcessCredentials::root();
-        assert_eq!(root.setgroups(Arc::new(alloc::vec![1, 2])), Ok(()));
+        assert_eq!(root.setgroups(Arc::new(alloc::vec![g(1), g(2)])), Ok(()));
         assert_eq!(*root.groups, [1, 2]);
     }
 
     #[test]
     fn inspection_after_drop_requires_plain_exec() {
         let mut daemon = ProcessCredentials::root();
-        daemon.setresgid(6, 6, 6).unwrap();
-        daemon.setresuid(5, 5, 5).unwrap();
+        daemon.setresgid([Some(g(6)), Some(g(6)), Some(g(6))]).unwrap();
+        daemon.setresuid([Some(u(5)), Some(u(5)), Some(u(5))]).unwrap();
         let peer = user(5, 6);
         assert!(!peer.may_inspect(&daemon));
         let mut clean = daemon.after_exec(ExecIdentity::default(), false);
-        clean.setuid(5).unwrap();
+        clean.setuid(u(5)).unwrap();
         assert!(peer.may_inspect(&clean));
         // Nor may anyone look into a program that its caller could not read.
         for confined in [false, true] {
-            let closed = clean.after_exec(ExecIdentity { unreadable: true, ..Default::default() }, confined);
+            let closed = clean.after_exec(ExecIdentity { unreadable: Some((u(5), g(6))), ..Default::default() }, confined);
             assert!(!closed.dumpable() && !peer.may_inspect(&closed));
         }
         let mut group = ProcessCredentials::root();
-        group.setuid(5).unwrap();
+        group.setuid(u(5)).unwrap();
         group = group.after_exec(ExecIdentity::default(), false);
-        group.gid = 6;
-        group.setregid(6, 6).unwrap();
+        group.gid = g(6);
+        group.setregid(Some(g(6)), Some(g(6))).unwrap();
         assert!(!peer.may_inspect(&group));
     }
 
     #[test]
     fn exec_under_no_new_privs_gains_nothing() {
-        let set_id = ExecIdentity { uid: Some(0), gid: Some(0), ..Default::default() };
+        let set_id = ExecIdentity { uid: Some(u(0)), gid: Some(g(0)), ..Default::default() };
         let mut me = user(5, 6);
-        assert_eq!((me.after_exec(set_id, false).euid, me.no_new_privs), (0, false));
+        assert_eq!((me.after_exec(set_id, false).euid, me.no_new_privs), (u(0), false));
         me.no_new_privs = true;
         let ran = me.after_exec(set_id, false);
-        assert_eq!([ran.uid, ran.euid, ran.suid, ran.gid, ran.egid, ran.sgid], [5, 5, 5, 6, 6, 6]);
+        assert_eq!([ran.uid.number(), ran.euid.number(), ran.suid.number(), ran.gid.number(), ran.egid.number(), ran.sgid.number()], [5, 5, 5, 6, 6, 6]);
         assert!(ran.no_new_privs && !ran.secure() && !ran.inspection_blocked);
         // The same exec from root keeps what root already holds.
         let mut root = ProcessCredentials::root();
         root.no_new_privs = true;
-        let ran = root.after_exec(ExecIdentity { uid: Some(5), gid: Some(6), ..Default::default() }, false);
-        assert_eq!((ran.euid, ran.egid, ran.no_new_privs), (0, 0, true));
+        let ran = root.after_exec(ExecIdentity { uid: Some(u(5)), gid: Some(g(6)), ..Default::default() }, false);
+        assert_eq!((ran.euid, ran.egid, ran.no_new_privs), (u(0), g(0), true));
         // An effective ID the caller already had stays, and becomes the saved one.
         let mut toggled = user(5, 6);
-        (toggled.euid, toggled.no_new_privs) = (7, true);
+        (toggled.euid, toggled.no_new_privs) = (u(7), true);
         let ran = toggled.after_exec(set_id, false);
-        assert_eq!((ran.uid, ran.euid, ran.suid), (5, 7, 7));
+        assert_eq!([ran.uid.number(), ran.euid.number(), ran.suid.number()], [5, 7, 7]);
     }
 
     /// POSIX.1-2024 exec, "set-user-ID", for each caller (its three user and
@@ -526,17 +581,17 @@ mod tests {
                     for flags in 0..8 {
                         let [no_new_privs, shared_fs, blocked] = [1, 2, 4].map(|bit| flags & bit != 0);
                         let mut old = ProcessCredentials::root();
-                        [old.uid, old.euid, old.suid] = users;
-                        [old.gid, old.egid, old.sgid] = groups;
-                        old.groups = Arc::new(alloc::vec![8, 9]);
+                        [old.uid, old.euid, old.suid] = users.map(u);
+                        [old.gid, old.egid, old.sgid] = groups.map(g);
+                        old.groups = Arc::new(alloc::vec![g(8), g(9)]);
                         (old.no_new_privs, old.inspection_blocked) = (no_new_privs, blocked);
-                        let new = old.after_exec(ExecIdentity { uid, gid, ..Default::default() }, shared_fs);
+                        let new = old.after_exec(ExecIdentity { uid: uid.map(u), gid: gid.map(g), unreadable: None }, shared_fs);
 
                         let withheld = no_new_privs || shared_fs;
                         let [new_users, new_groups] =
                             [one_kind(users, uid, withheld), one_kind(groups, gid, withheld)];
-                        assert_eq!([new.uid, new.euid, new.suid], new_users, "{users:?} {uid:?} {flags}");
-                        assert_eq!([new.gid, new.egid, new.sgid], new_groups, "{groups:?} {gid:?} {flags}");
+                        assert_eq!([new.uid.number(), new.euid.number(), new.suid.number()], new_users, "{users:?} {uid:?} {flags}");
+                        assert_eq!([new.gid.number(), new.egid.number(), new.sgid.number()], new_groups, "{groups:?} {gid:?} {flags}");
                         assert!(Arc::ptr_eq(&new.groups, &old.groups));
                         assert_eq!(new.no_new_privs, no_new_privs);
                         assert_eq!(new.inspection_blocked, new_users[1] != users[1] || new_groups[1] != groups[1]);
@@ -544,8 +599,8 @@ mod tests {
                         assert_eq!(new.secure(), new_users[1] != users[0] || new_groups[1] != groups[0]);
                         // Privilege comes from the file or the old effective ID, never from the real or saved one.
                         let root_file = uid == Some(0) && !withheld;
-                        assert_eq!(new.has(cap::SYS_ADMIN), root_file || new_users[1] == 0, "{users:?} {uid:?} {flags}");
-                        assert!(!new.has(cap::SYS_ADMIN) || root_file || old.euid == 0);
+                        assert_eq!(new.has(cap::SYS_ADMIN, Over::First), root_file || new_users[1] == 0, "{users:?} {uid:?} {flags}");
+                        assert!(!new.has(cap::SYS_ADMIN, Over::First) || root_file || old.euid == 0);
                         checked += 1;
                     }
                 }
@@ -560,10 +615,10 @@ mod tests {
             let [set_uid, set_gid, group_execute] = [1, 2, 4].map(|bit| bits & bit != 0);
             let mode = 0o705 | u32::from(set_uid) << 11 | u32::from(set_gid) << 10 | u32::from(group_execute) << 3;
             let attrs = crate::fs::attrs::InodeAttrs::new(mode, 7, 8);
-            let identity = ExecIdentity::of(attrs, false);
-            assert_eq!(identity.uid, set_uid.then_some(7), "{mode:o}");
-            assert_eq!(identity.gid, (set_gid && group_execute).then_some(8), "{mode:o}");
-            assert!(!ExecIdentity::of(attrs, true).any(), "{mode:o} on a nosuid mount");
+            let identity = ExecIdentity::of(attrs, false, &UserNs::FIRST);
+            assert_eq!(identity.uid, set_uid.then_some(u(7)), "{mode:o}");
+            assert_eq!(identity.gid, (set_gid && group_execute).then_some(g(8)), "{mode:o}");
+            assert!(!ExecIdentity::of(attrs, true, &UserNs::FIRST).any(), "{mode:o} on a nosuid mount");
         }
     }
 
@@ -572,11 +627,11 @@ mod tests {
         for (caller, sibling) in [(true, false), (false, true), (true, true)] {
             let mut changed = ProcessCredentials::root();
             changed.no_new_privs = caller;
-            changed.setuid(5).unwrap();
+            changed.setuid(u(5)).unwrap();
             let mut row = ProcessCredentials::root();
             row.no_new_privs = sibling;
             row.adopt(&changed);
-            assert_eq!((row.uid, row.euid, row.suid, row.no_new_privs), (5, 5, 5, sibling));
+            assert_eq!((row.uid, row.euid, row.suid, row.no_new_privs), (u(5), u(5), u(5), sibling));
             assert!(row.inspection_blocked);
         }
     }
@@ -596,8 +651,8 @@ mod tests {
         root.capabilities = none.capabilities;
         for (who, users, groups) in [(&none, false, false), (&root, false, false), (&setuid, true, false), (&setgid, false, true)] {
             let can = |change: fn(&mut ProcessCredentials) -> Result<(), u64>| change(&mut who.clone()).is_ok();
-            assert_eq!([can(|c| c.setuid(9)), can(|c| c.setreuid(9, 9)), can(|c| c.setresuid(9, 9, 9))], [users; 3]);
-            assert_eq!([can(|c| c.setgid(9)), can(|c| c.setregid(9, 9)), can(|c| c.setresgid(9, 9, 9))], [groups; 3]);
+            assert_eq!([can(|c| c.setuid(u(9))), can(|c| c.setreuid(Some(u(9)), Some(u(9)))), can(|c| c.setresuid([Some(u(9)), Some(u(9)), Some(u(9))]))], [users; 3]);
+            assert_eq!([can(|c| c.setgid(g(9))), can(|c| c.setregid(Some(g(9)), Some(g(9)))), can(|c| c.setresgid([Some(g(9)), Some(g(9)), Some(g(9))]))], [groups; 3]);
             assert_eq!(can(|c| c.setgroups(Arc::new(Vec::new()))), groups);
             assert!(!who.may_inspect(&user(7, 8)) && !who.may_renice(&user(7, 8)));
         }
@@ -612,15 +667,15 @@ mod tests {
         assert!(me.may_inspect(&user(5, 6)));
         assert!(ProcessCredentials::root().may_inspect(&user(7, 8)));
         let mut other = user(5, 6);
-        other.suid = 0;
+        other.suid = u(0);
         assert!(!me.may_inspect(&other));
         let mut group = user(5, 6);
-        group.egid = 9;
+        group.egid = g(9);
         assert!(!me.may_inspect(&group));
-        let setuid = me.after_exec(ExecIdentity { uid: Some(7), gid: None, ..Default::default() }, false);
+        let setuid = me.after_exec(ExecIdentity { uid: Some(u(7)), gid: None, ..Default::default() }, false);
         assert!(setuid.inspection_blocked);
         let mut dropped = setuid.clone();
-        dropped.setuid(5).unwrap();
+        dropped.setuid(u(5)).unwrap();
         assert!(!me.may_inspect(&dropped));
         assert!(!me.after_exec(ExecIdentity::default(), false).inspection_blocked);
     }

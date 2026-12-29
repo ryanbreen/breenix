@@ -19,7 +19,7 @@
 //! struct timeval whose microseconds must be below a million (EDOM), an int
 //! option shorter than 4 bytes is EINVAL, and an option no layer knows is
 //! ENOPROTOOPT. An option this module does not know at SOL_SOCKET, and any
-//! other level, goes to the protocol (SO_PEERCRED is AF_UNIX's). AF_UNIX has
+//! other level, goes to the protocol (SO_PEERCRED and SO_PASSCRED are AF_UNIX's). AF_UNIX has
 //! no protocol options, so any level but SOL_SOCKET is EOPNOTSUPP there.
 //!
 //! Changing SO_BINDTODEVICE takes privilege (socket(7)), clearing it included:
@@ -60,6 +60,8 @@ pub const SO_OOBINLINE: i32 = 10;
 pub const SO_PRIORITY: i32 = 12;
 pub const SO_LINGER: i32 = 13;
 pub const SO_REUSEPORT: i32 = 15;
+/// Any family but AF_UNIX's is EOPNOTSUPP.
+pub const SO_PASSCRED: i32 = 16;
 pub const SO_PEERCRED: i32 = 17;
 pub const SO_RCVTIMEO: i32 = 20;
 pub const SO_SNDTIMEO: i32 = 21;
@@ -635,6 +637,7 @@ fn store(sk: &Arc<Socket>, level: i32, name: i32, val: &[u8]) -> Result<bool, i3
             common.with_opts(|o| o.device = device);
             Ok(true)
         }
+        SO_PASSCRED if sk.family != AF_UNIX => Err(EOPNOTSUPP),
         SO_RCVBUF => {
             let size = doubled(int_value(val)?, RCVBUF_MIN);
             common.with_opts(|o| o.rcvbuf = size);
@@ -1096,6 +1099,7 @@ pub fn getsockopt(sk: &Socket, level: i32, name: i32, out: &mut OptBuf) -> Resul
                 out.put(&name[..interface::text(name).len() + 1]);
             }
         }
+        SO_PASSCRED if sk.family != AF_UNIX => return Err(EOPNOTSUPP),
         SO_RCVBUF => out.put_int(common.rcvbuf() as i32),
         SO_SNDBUF => out.put_int(common.sndbuf() as i32),
         SO_RCVTIMEO => put_timeout(out, common.with_opts(|o| o.rcvtimeo_ns)),

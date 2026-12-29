@@ -26,6 +26,7 @@ use super::packet::PacketSock;
 use super::paths6;
 use super::opts::SockOpts;
 use super::owner::{Owner, Target};
+use crate::fs::attrs::{Kgid, Kuid};
 use super::tcp::TcpSock;
 use super::udp::UdpSock;
 use super::unix::UnixSock;
@@ -345,18 +346,40 @@ pub(crate) fn drain_release_queue() {
 /// Takes PROCESS_MANAGER briefly: call it before any protocol lock.
 pub fn caller_ucred() -> UCred {
     let Some(tid) = crate::task::scheduler::current_thread_id() else {
-        return UCred::default();
+        return UCred::KERNEL;
     };
     let guard = crate::process::manager();
     guard
         .as_ref()
         .and_then(|manager| manager.find_process_by_thread(tid))
-        .map(|(pid, process)| UCred {
-            pid: process.thread_group_id.unwrap_or(pid.as_u64()) as u32,
-            uid: process.cred.euid,
-            gid: process.cred.egid,
-        })
-        .unwrap_or_default()
+        .map(|(_, process)| UCred { pid: process.thread_group(), user: Some((process.cred.euid, process.cred.egid)) })
+        .unwrap_or(UCred::KERNEL)
+}
+
+/// The identity that the caller names in SCM_CREDENTIALS, by the numbers of its own
+/// namespaces. unix(7): without a privilege it names its own process, and a real,
+/// effective, or saved user and group of its own.
+/// Takes PROCESS_MANAGER briefly: call it before any protocol lock.
+pub fn named_ucred([pid, uid, gid]: [u32; 3]) -> Result<UCred, i32> {
+    use crate::process::{capability::{SETGID, SETUID, SYS_ADMIN}, user_ns::Over};
+    use crate::syscall::errno::{EINVAL, EPERM, ESRCH};
+    let tid = crate::task::scheduler::current_thread_id().ok_or(ESRCH)?;
+    let guard = crate::process::manager();
+    let manager = guard.as_ref().ok_or(ESRCH)?;
+    let (_, caller) = manager.find_process_by_thread(tid).ok_or(ESRCH)?;
+    let cred = &caller.cred;
+    let user = cred.user_ns.user(uid).ok_or(EINVAL)?;
+    let group = cred.user_ns.group(gid).ok_or(EINVAL)?;
+    let space = crate::task::thread::current_pid_ns();
+    let named = space.process(u64::from(pid));
+    let may = (named == caller.thread_group() || cred.has(SYS_ADMIN, Over::Owner(&space.owner())))
+        && ([cred.uid, cred.euid, cred.suid].contains(&user) || cred.has(SETUID, Over::Own))
+        && ([cred.gid, cred.egid, cred.sgid].contains(&group) || cred.has(SETGID, Over::Own));
+    if !may {
+        return Err(EPERM);
+    }
+    manager.get_process(named).ok_or(ESRCH)?;
+    Ok(UCred { pid: named, user: Some((user, group)) })
 }
 
 /// Whom the rights that the calling process sends are charged to, or ESRCH.
@@ -375,7 +398,7 @@ pub(super) fn rights_sender() -> Result<super::unix_msg::RightsSender, i32> {
 
 /// The calling process's id, for the protocol tables that record an owner.
 pub(crate) fn caller_pid() -> crate::process::ProcessId {
-    crate::process::ProcessId::new(u64::from(caller_ucred().pid))
+    caller_ucred().pid
 }
 
 /// Resolve `fd` to its socket under PROCESS_MANAGER and return with PM
@@ -527,6 +550,8 @@ pub struct RecvMsg {
     pub out_flags: u32,
     pub from: Option<SockAddr>,
     pub rights: Vec<FileDescriptor>,
+    /// Who sent it, over AF_UNIX.
+    pub cred: Option<UCred>,
     /// What the socket's options ask to be told of a datagram.
     pub control: ControlList,
 }
@@ -566,12 +591,27 @@ impl Default for OptBuf {
     }
 }
 
-/// struct ucred: a process id and its effective user and group ids.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// The process that a message or a connection comes from, and its effective user and
+/// group, as the kernel knows them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UCred {
-    pub pid: u32,
-    pub uid: u32,
-    pub gid: u32,
+    /// 0 for none.
+    pub pid: crate::process::ProcessId,
+    /// None for a socket without a peer.
+    pub user: Option<(Kuid, Kgid)>,
+}
+
+impl UCred {
+    pub const NONE: Self = Self { pid: crate::process::ProcessId::new(0), user: None };
+    pub const KERNEL: Self = Self { user: Some((Kuid::ROOT, Kgid::ROOT)), ..Self::NONE };
+
+    /// `struct ucred` as the caller reads it: the process, the user, and the group, by
+    /// the numbers of its namespaces, and -1 for no user.
+    pub fn shown(&self) -> [u32; 3] {
+        let pid = crate::task::thread::current_pid_ns().number(self.pid) as u32;
+        let own = crate::process::namespaces::user_ns();
+        self.user.map_or([pid, u32::MAX, u32::MAX], |(user, group)| [pid, own.uid(user), own.gid(group)])
+    }
 }
 
 const SHUT_RD_BIT: u8 = 1;
@@ -579,6 +619,8 @@ const SHUT_WR_BIT: u8 = 2;
 const ROOT_ONLY_BIT: u8 = 4;
 /// O_ASYNC: each `notify` sends the owner SIGIO.
 const ASYNC_BIT: u8 = 8;
+/// SO_PASSCRED: a receive tells who sent.
+const PASS_CRED_BIT: u8 = 16;
 
 /// Stream bytes a receive took from the protocol but could not copy to the
 /// caller, and the descriptors that rode with them. The next receive takes
@@ -610,7 +652,8 @@ pub struct SocketCommon {
     rx_seq: AtomicU64,
     tx_seq: AtomicU64,
     ino: u64,
-    pub(crate) uid: u32,
+    /// The effective user that made it.
+    pub(crate) uid: Kuid,
     released: AtomicBool,
     stash: spin::Mutex<Stash>,
     /// The IPv4 and the IPv6 groups it is in.
@@ -627,7 +670,7 @@ impl SocketCommon {
     fn new() -> Self {
         SocketCommon {
             ino: NEXT_SOCKET_INO.fetch_add(1, Ordering::Relaxed),
-            uid: caller_ucred().uid,
+            uid: caller_ucred().user.map_or(Kuid::ROOT, |(user, _)| user),
             ..SocketCommon::inert()
         }
     }
@@ -643,7 +686,7 @@ impl SocketCommon {
             rx_seq: AtomicU64::new(0),
             tx_seq: AtomicU64::new(0),
             ino: 0,
-            uid: 0,
+            uid: Kuid::ROOT,
             released: AtomicBool::new(false),
             stash: spin::Mutex::new(Stash {
                 data: Vec::new(),
@@ -739,11 +782,12 @@ impl SocketCommon {
     }
 
     pub(super) fn set_owner(&self, owner: Option<Owner>) {
-        crate::arch_without_interrupts(|| *self.owner.lock() = owner);
+        let former = crate::arch_without_interrupts(|| core::mem::replace(&mut *self.owner.lock(), owner));
+        drop(former);
     }
 
     fn current_owner(&self) -> Option<Owner> {
-        crate::arch_without_interrupts(|| *self.owner.lock())
+        crate::arch_without_interrupts(|| self.owner.lock().clone())
     }
 
     /// F_GETOWN: what the socket's SIGURG and SIGIO go to.
@@ -803,6 +847,14 @@ impl SocketCommon {
     pub fn set_root_only(&self, on: bool) {
         if on { self.state_flags.fetch_or(ROOT_ONLY_BIT, Ordering::AcqRel); }
         else { self.state_flags.fetch_and(!ROOT_ONLY_BIT, Ordering::AcqRel); }
+    }
+
+    pub fn passes_cred(&self) -> bool {
+        self.state_flags.load(Ordering::Acquire) & PASS_CRED_BIT != 0
+    }
+    pub fn set_passes_cred(&self, on: bool) {
+        if on { self.state_flags.fetch_or(PASS_CRED_BIT, Ordering::AcqRel); }
+        else { self.state_flags.fetch_and(!PASS_CRED_BIT, Ordering::AcqRel); }
     }
 
     /// The queue whose waiters a change on `side` wakes one at a time.
@@ -901,7 +953,7 @@ impl SocketCommon {
     /// The SO_REUSEPORT group the socket binds in, if it set the option: its
     /// creator's effective user ID, since only one user's sockets may share a
     /// port this way (socket(7)).
-    pub fn port_group(&self) -> Option<u32> {
+    pub fn port_group(&self) -> Option<Kuid> {
         self.with_opts(|o| o.reuseport).then_some(self.uid)
     }
 

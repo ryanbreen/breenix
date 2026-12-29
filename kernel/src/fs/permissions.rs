@@ -5,8 +5,9 @@
 //! whatever filesystem or virtual node they come from, or through `may_acl`
 //! with the file's access ACL (acl(5)) when it has one.
 
-pub use super::attrs::{InodeAttrs, MountFlags};
+pub use super::attrs::{InodeAttrs, Kgid, Kuid, MountFlags};
 use crate::process::capability as cap;
+use crate::process::user_ns::{holds_over, Holder, Over, UserNs, Writer};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
@@ -16,13 +17,24 @@ pub const NO_PROCESS: u64 = 3; // ESRCH
 
 #[derive(Clone)]
 pub struct Credentials {
-    pub euid: u32,
-    pub egid: u32,
+    /// The user and the group that files go by.
+    pub euid: Kuid,
+    pub egid: Kgid,
     pub umask: u32,
     /// The mount namespace a pathname is looked up in (`fs::vfs::mount`),
     /// read with the identity, once for a whole walk.
     pub space: usize,
-    groups: Arc<Vec<u32>>,
+    /// The user namespace that owns it, over which mount(2) and its relatives ask for
+    /// CAP_SYS_ADMIN.
+    pub space_owner: UserNs,
+    /// The user namespace the caller is in, by which its numbers are read.
+    pub user_ns: UserNs,
+    groups: Arc<Vec<Kgid>>,
+    /// The effective user, which the file-system one can stand apart from. It
+    /// is whose namespaces the caller owns.
+    user: Kuid,
+    /// The effective group, by the same difference.
+    group: Kgid,
     /// The capabilities the checks go by.
     capabilities: u64,
 }
@@ -31,13 +43,25 @@ impl Credentials {
     /// The identity kernel threads act with: user and group 0, each
     /// capability, and no mask.
     pub fn kernel() -> Self {
-        Self { euid: 0, egid: 0, umask: 0, space: 0, groups: Arc::new(Vec::new()), capabilities: cap::ALL }
+        Self {
+            euid: Kuid::ROOT,
+            egid: Kgid::ROOT,
+            umask: 0,
+            space: 0,
+            space_owner: UserNs::FIRST,
+            user_ns: UserNs::FIRST,
+            groups: Arc::new(Vec::new()),
+            user: Kuid::ROOT,
+            group: Kgid::ROOT,
+            capabilities: cap::ALL,
+        }
     }
 
     /// A user's, without a capability or a supplementary group.
     #[cfg(test)]
     pub fn user(euid: u32, egid: u32) -> Self {
-        Self { euid, egid, capabilities: 0, ..Self::kernel() }
+        let (euid, egid) = (Kuid::stored(euid), Kgid::stored(egid));
+        Self { euid, egid, user: euid, group: egid, capabilities: 0, ..Self::kernel() }
     }
 
     /// The calling thread's file-system (or, with `real`, real) user and group,
@@ -72,57 +96,91 @@ impl Credentials {
             egid: if real { ids.gid } else { ids.fsgid },
             umask: process.cwd.umask(),
             space: process.namespaces.space(),
+            space_owner: process.namespaces.space_owner(),
+            user_ns: ids.user_ns.clone(),
             groups: ids.groups.clone(),
+            user: if real { ids.uid } else { ids.euid },
+            group: if real { ids.gid } else { ids.egid },
             capabilities: match real {
                 false => ids.capabilities.effective(),
-                true if ids.uid == 0 => ids.capabilities.permitted(),
+                true if ids.user_ns.is_root(ids.uid) => ids.capabilities.permitted(),
                 true => 0,
             },
         }
     }
 
-    /// Whether these credentials hold `capability` (`process::capability`).
-    pub fn has(&self, capability: u32) -> bool {
-        cap::holds(self.capabilities, capability)
+    /// These as those of a process that writes a map (`UserNs::write_map`).
+    pub fn writer(&self) -> Writer<'_> {
+        Writer { who: Holder { ns: &self.user_ns, euid: self.user, effective: self.capabilities }, egid: self.group }
     }
 
-    /// Whether they may act as the owner of a file or object of user `uid`: its
+    /// Whether these credentials hold `capability` over `object`: the rule of
+    /// `process::user_ns`.
+    pub fn has(&self, capability: u32, object: Over<'_>) -> bool {
+        holds_over(Holder { ns: &self.user_ns, euid: self.user, effective: self.capabilities }, capability, object)
+    }
+
+    /// `has`, over a file or an object of `attrs`' user and group.
+    pub fn has_over(&self, capability: u32, attrs: InodeAttrs) -> bool {
+        self.has(capability, Over::File(attrs.uid, attrs.gid))
+    }
+
+    /// Whether they may act as the owner of a file or an object with `attrs`: its
     /// owner, or CAP_FOWNER.
-    pub fn owns(&self, uid: u32) -> bool {
-        self.euid == uid || self.has(cap::FOWNER)
+    pub fn owns(&self, attrs: InodeAttrs) -> bool {
+        self.euid == attrs.uid || self.has(cap::FOWNER, Over::FileOwner(attrs.uid))
     }
 
-    /// Whether they may search each directory.
+    /// Whether a file with `attrs` stays set-group-ID when they change its mode: a
+    /// member of its group, or CAP_FSETID (chmod(2)).
+    pub fn keeps_set_group(&self, attrs: InodeAttrs) -> bool {
+        self.in_group(attrs.gid) || self.has_over(cap::FSETID, attrs)
+    }
+
+    /// Whether what they write to loses its set-ID bits, for want of CAP_FSETID.
+    pub fn clears_set_id(&self) -> bool {
+        !self.has(cap::FSETID, Over::First)
+    }
+
+    /// Whether a check of a file with `attrs` needs its access ACL, when it has one:
+    /// for neither its owner nor a holder of CAP_DAC_OVERRIDE.
+    pub fn needs_acl(&self, attrs: InodeAttrs) -> bool {
+        self.euid != attrs.uid && !self.has_over(cap::DAC_OVERRIDE, attrs)
+    }
+
+    /// Whether they may search each directory, whoever owns it.
     pub fn searches_all(&self) -> bool {
-        self.has(cap::DAC_OVERRIDE) || self.has(cap::DAC_READ_SEARCH)
+        self.has(cap::DAC_OVERRIDE, Over::First) || self.has(cap::DAC_READ_SEARCH, Over::First)
     }
 
     /// Whether capabilities alone grant `wanted` on a file with `attrs`
     /// (capabilities(7)): CAP_DAC_OVERRIDE gives read and write, and execute when the
     /// file is a directory or has an execute bit in one of the three classes.
     /// CAP_DAC_READ_SEARCH gives the read of a file, and the read and search of a
-    /// directory.
+    /// directory. Neither counts over a file whose user or group the caller's user
+    /// namespace has no ID for.
     fn overrides(&self, attrs: InodeAttrs, wanted: u32) -> bool {
-        if self.has(cap::DAC_OVERRIDE) && (wanted & 1 == 0 || attrs.is_dir() || attrs.mode & 0o111 != 0) {
+        if self.has_over(cap::DAC_OVERRIDE, attrs) && (wanted & 1 == 0 || attrs.is_dir() || attrs.mode & 0o111 != 0) {
             return true;
         }
-        self.has(cap::DAC_READ_SEARCH) && wanted & !(if attrs.is_dir() { 5 } else { 4 }) == 0
+        self.has_over(cap::DAC_READ_SEARCH, attrs) && wanted & !(if attrs.is_dir() { 5 } else { 4 }) == 0
     }
 
     /// Whether both see the same in a file that is generated for its reader.
     pub fn same_view(&self, other: &Self) -> bool {
         (self.euid, self.egid, self.space, self.capabilities) == (other.euid, other.egid, other.space, other.capabilities)
+            && self.user_ns == other.user_ns
             && self.groups == other.groups
     }
 
-    pub fn in_group(&self, gid: u32) -> bool {
+    pub fn in_group(&self, gid: Kgid) -> bool {
         self.egid == gid || self.groups.contains(&gid)
     }
 
     /// Whether the effective or a supplementary group is in `low..=high`.
     pub fn in_group_between(&self, low: u32, high: u32) -> bool {
         let mut own = core::iter::once(&self.egid).chain(self.groups.iter());
-        own.any(|gid| (low..=high).contains(gid))
+        own.any(|gid| self.user_ns.has_group(*gid) && (low..=high).contains(&self.user_ns.gid(*gid)))
     }
 
     /// Whether these credentials grant `wanted` (read 4, write 2, execute or
@@ -187,8 +245,8 @@ impl Credentials {
             return Err(EACCES);
         }
         Ok(crate::process::credentials::ExecIdentity {
-            unreadable: !self.may_acl(attrs, acl, 4),
-            ..crate::process::credentials::ExecIdentity::of(attrs, flags.nosuid)
+            unreadable: (!self.may_acl(attrs, acl, 4)).then_some((attrs.uid, attrs.gid)),
+            ..crate::process::credentials::ExecIdentity::of(attrs, flags.nosuid, &self.user_ns)
         })
     }
 }
@@ -198,7 +256,7 @@ mod tests {
     use super::*;
 
     fn credentials(uid: u32, gid: u32, groups: &[u32]) -> Credentials {
-        Credentials { groups: Arc::new(groups.to_vec()), ..Credentials::user(uid, gid) }
+        Credentials { groups: Arc::new(groups.iter().map(|&id| Kgid::stored(id)).collect()), ..Credentials::user(uid, gid) }
     }
 
     fn attrs(uid: u32, gid: u32, mode: u32) -> InodeAttrs {
@@ -245,7 +303,7 @@ mod tests {
         assert_eq!(granted(&with(5, &[cap::DAC_READ_SEARCH])), [1 << 4, 1 << 4 | 1 << 1, 1 << 1 | 1 << 4 | 1 << 5]);
         assert_eq!(granted(&with(0, &[])), [0, 1 << 1, 0]);
         assert!(with(0, &[]).may(attrs(0, 0, 0o100600), 6) && !with(0, &[]).may(attrs(0, 0, 0o100400), 2));
-        assert!(with(5, &[cap::FOWNER]).owns(10) && with(10, &[]).owns(10) && !with(0, &[]).owns(10));
+        assert!(with(5, &[cap::FOWNER]).owns(file) && with(10, &[]).owns(file) && !with(0, &[]).owns(file));
     }
 
     #[test]
@@ -279,10 +337,10 @@ mod tests {
         let user = credentials(10, 20, &[]);
         let program = attrs(30, 40, 0o106755);
         let found = user.may_exec(program, MountFlags::default()).unwrap();
-        assert_eq!((found.uid, found.gid), (Some(30), Some(40)));
+        assert_eq!((found.uid, found.gid), (Some(Kuid::stored(30)), Some(Kgid::stored(40))));
         let nosuid = MountFlags { nosuid: true, ..MountFlags::default() };
         assert!(!user.may_exec(program, nosuid).unwrap().any());
-        for (mode, unreadable) in [(0o100755, false), (0o100711, true)] {
+        for (mode, unreadable) in [(0o100755, None), (0o100711, Some((Kuid::stored(30), Kgid::stored(40))))] {
             assert_eq!(user.may_exec(attrs(30, 40, mode), nosuid).unwrap().unreadable, unreadable);
         }
         let noexec = MountFlags { noexec: true, ..MountFlags::default() };

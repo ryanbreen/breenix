@@ -1,4 +1,6 @@
 //! Sparse shared storage. Allocations and page zeroing run outside object/PM locks.
+use crate::fs::attrs::{Kgid, Kuid};
+use crate::fs::vfs::attributes::{change_metadata, AttributeChange};
 use crate::irq_safe_mutex::IrqSafeMutex;
 #[cfg(target_arch = "aarch64")]
 use crate::memory::arch_stub::{PhysFrame, Size4KiB};
@@ -173,8 +175,8 @@ struct ShmInner {
     size: u64,
     pages: Option<Box<PageNode>>,
     mode: u32,
-    uid: u32,
-    gid: u32,
+    uid: Kuid,
+    gid: Kgid,
     links: u32,
     resizing: bool,
     generation: u64,
@@ -325,7 +327,7 @@ pub(crate) fn release_frame(frame: PhysFrame<Size4KiB>) {
     }
 }
 impl ShmObject {
-    pub fn new(size: u64, mode: u32, uid: u32, gid: u32) -> Result<Arc<ShmObject>, u64> {
+    pub fn new(size: u64, mode: u32, uid: Kuid, gid: Kgid) -> Result<Arc<ShmObject>, u64> {
         page_count(size)?;
         Arc::try_new(Self {
             ino: NEXT_INO.fetch_add(1, Ordering::Relaxed),
@@ -522,7 +524,7 @@ impl ShmObject {
     pub fn allocated_pages(&self) -> u64 {
         self.inner.lock().pages.as_ref().map_or(0, |n| n.count)
     }
-    pub fn metadata(&self) -> (u32, u32, u32, bool) {
+    pub fn metadata(&self) -> (u32, Kuid, Kgid, bool) {
         let i = self.inner.lock();
         (i.mode, i.uid, i.gid, i.links != 0)
     }
@@ -541,41 +543,19 @@ impl ShmObject {
             .ok_or(crate::syscall::errno::EMLINK as u64)?;
         Ok(())
     }
-    pub fn chmod(&self, mode: u32, cred: &crate::fs::permissions::Credentials) -> Result<(), u64> {
-        let mut i = self.inner.lock();
-        if !cred.owns(i.uid) {
-            return Err(EPERM as u64);
-        }
-        if i.seals & seal::EXEC != 0 && (i.mode ^ mode) & 0o111 != 0 {
-            return Err(EPERM as u64);
-        }
-        i.mode = mode & 0o7777;
-        if !cred.has(crate::process::capability::FSETID) && !cred.in_group(i.gid) {
-            i.mode &= !0o2000;
-        }
-        Ok(())
+    pub fn attrs(&self) -> crate::fs::attrs::InodeAttrs {
+        let (mode, uid, gid, _) = self.metadata();
+        crate::fs::attrs::InodeAttrs::of(0o100000 | mode, uid, gid)
     }
-    pub fn chown(
-        &self,
-        uid: u32,
-        gid: u32,
-        cred: &crate::fs::permissions::Credentials,
-    ) -> Result<(), u64> {
+    /// fchmod(2) or fchown(2).
+    pub fn change(&self, change: AttributeChange, cred: &crate::fs::permissions::Credentials) -> Result<(), u64> {
         let mut i = self.inner.lock();
-        if !cred.has(crate::process::capability::CHOWN)
-            && (cred.euid != i.uid
-                || (uid != u32::MAX && uid != i.uid)
-                || (gid != u32::MAX && gid != i.gid && !cred.in_group(gid)))
-        {
+        let mut metadata = (i.uid, i.gid, i.mode);
+        change_metadata(&mut metadata, 0o100000, change, cred)?;
+        if matches!(change, AttributeChange::Mode(mode) if i.seals & seal::EXEC != 0 && (i.mode ^ mode) & 0o111 != 0) {
             return Err(EPERM as u64);
         }
-        if uid != u32::MAX {
-            i.uid = uid;
-        }
-        if gid != u32::MAX {
-            i.gid = gid;
-        }
-        i.mode &= !0o6000;
+        (i.uid, i.gid, i.mode) = metadata;
         Ok(())
     }
     pub(crate) fn io_guard(&self) -> SleepGuard<'_, ()> {

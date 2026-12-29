@@ -1,3 +1,4 @@
+use crate::fs::attrs::Kuid;
 use crate::{errno::Errno, syscall_errno::*};
 
 /// The flags of the mount that holds `path`.
@@ -465,7 +466,7 @@ fn root_volume_unmount_releases_staging_custody() {
 
     assert!(held.upgrade().is_none(), "the covered directory's custody pin is released");
     let parent = run.getattr(paired).unwrap().attrs;
-    run.remove(paired, b"stage", Remove { directory: true, expected: stage, owner: 0, parent }).unwrap();
+    run.remove(paired, b"stage", Remove { directory: true, expected: stage, owner: Kuid::ROOT, parent }).unwrap();
     assert_eq!(root.getattr(staged_root).map(|attrs| attrs.ino), Err(Errno(ENOENT)));
     ioctl(SNAPSHOT_DELETE, &request(b"draft.new")).unwrap();
     let writer: Arc<dyn std::any::Any + Send + Sync> = root.clone();

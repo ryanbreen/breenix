@@ -4,6 +4,7 @@
 //! after the last checkpoint, then a crash), so a reader of the checkpoint
 //! alone misses them. The stub must read what the kernel's read-only mount
 //! reads after its journal replay, and refuse a journal it cannot replay.
+use crate::fs::attrs::Kuid;
 use crate::{
     attrs::InodeAttrs,
     block::cache::BufferCache,
@@ -78,7 +79,7 @@ fn journalled() -> Vec<u8> {
     write(file(b"kernel.tmp"), &kernel_image());
     fs.rename(staged, b"kernel.tmp", staged, FILES[2], RenameMode::Replace, RENAME).unwrap();
     let stale = fs.lookup(staged, FILES[3]).unwrap();
-    fs.remove(staged, FILES[3], Remove { directory: false, expected: stale, owner: 0,
+    fs.remove(staged, FILES[3], Remove { directory: false, expected: stale, owner: Kuid::ROOT,
         parent: fs.getattr(staged).unwrap().attrs }).unwrap();
     fs.fsync(&receipt, false).unwrap();
     // The crash: the device as the fsyncs left it.

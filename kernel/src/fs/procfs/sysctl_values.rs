@@ -43,6 +43,15 @@ pub(super) fn read(node: Sys) -> Result<Vec<u8>, i32> {
         Sys::Shmmni => line!(state::SHMMNI),
         Sys::Ngroups => line!(crate::process::credentials::NGROUPS_MAX),
         Sys::CapLastCap => line!(crate::process::capability::LAST_CAP),
+        // pid_namespaces(7): of the reader's own PID namespace.
+        Sys::NsLastPid => {
+            let own = crate::task::thread::current_pid_ns();
+            line!(own.last().map_or_else(|| crate::task::usage::LAST.load(Ordering::Relaxed), u64::from))
+        }
+        Sys::MaxIpc | Sys::MaxMnt | Sys::MaxPid | Sys::MaxUser | Sys::MaxUts => {
+            let kind = node.limits().ok_or(crate::syscall::errno::EINVAL)?;
+            line!(crate::process::namespaces::user_ns().limit(kind.slot()).load(Ordering::Relaxed))
+        }
         // sched_rr_get_interval(2), nanoseconds to milliseconds.
         Sys::Timeslice => line!(crate::syscall::sched::RR_INTERVAL_NS / 1_000_000),
         Sys::Printk => {
@@ -161,6 +170,7 @@ pub(super) fn read(node: Sys) -> Result<Vec<u8>, i32> {
         | Sys::Ipv6Default
         | Sys::Ipv6All
         | Sys::Ipv6Ethernet
+        | Sys::User
         | Sys::Vm => return super::listing(Sys::children(node.path()).map(Sys::name)),
     }?;
     Ok(value.into_bytes())

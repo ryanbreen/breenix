@@ -64,7 +64,7 @@ const ARGS_SIZE_VER0: u64 = 64;
 const ARGS_SIZE_MAX: u64 = 4096;
 /// The most numbers that set_tid can hold, one for each PID namespace a
 /// process can be in.
-const MAX_PID_NS_LEVEL: u64 = 32;
+pub const MAX_PID_NS_LEVEL: u64 = 32;
 
 /// The size that clone3 was given: how much of the struct to read, and how many
 /// bytes past it have to be 0.
@@ -212,13 +212,15 @@ fn together(request: &Request) -> Result<(), i32> {
     Ok(())
 }
 
-/// The number that `set_tid` asks for, of the ones it names: one for each PID
-/// namespace that the child is in, and Breenix has one.
-pub fn chosen_number(first: i32, count: u64, limit: u64) -> Result<u64, i32> {
-    if count != 1 || first < 1 || first as u64 >= limit {
-        return Err(EINVAL);
-    }
-    Ok(first as u64)
+/// How many numbers `set_tid` can name for a child in a PID namespace `level` deep: one
+/// for each that it is in, of which the first is level 0.
+pub fn levels(count: usize, level: u32) -> Result<(), i32> {
+    if count > level as usize + 1 { Err(EINVAL) } else { Ok(()) }
+}
+
+/// A number that `set_tid` asks for, which is below `limit`.
+pub fn chosen_number(asked: i32, limit: u32) -> Result<u32, i32> {
+    u32::try_from(asked).ok().filter(|&number| (1..limit).contains(&number)).ok_or(EINVAL)
 }
 
 /// Whether wait(2) with `options` asks about a child with `exit_signal`:

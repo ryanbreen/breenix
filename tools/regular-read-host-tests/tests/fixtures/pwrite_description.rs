@@ -72,10 +72,6 @@ mod task {
     }
 }
 
-mod process {
-    pub mod capability { pub const FSETID: u32 = 4; }
-}
-
 mod fs {
     pub mod errno {
         pub struct Errno(pub i32);
@@ -87,7 +83,7 @@ mod fs {
         pub struct Credentials;
         impl Credentials {
             pub fn current(_: bool) -> Result<Self, u64> { Ok(Self) }
-            pub fn has(&self, _capability: u32) -> bool { false }
+            pub fn clears_set_id(&self) -> bool { true }
         }
     }
     pub mod ufs {

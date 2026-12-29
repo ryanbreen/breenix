@@ -60,6 +60,7 @@ impl Process {
     fn try_fork_child(_: ProcessId, name: String, entry_point: u64, _: &Self, fd_table: Fds, cwd: Cwd, signals: Signals) -> Result<Self, std::alloc::AllocError> {
         Ok(Self { name, entry_point, fd_table, cwd, signals, ..Self::default() })
     }
+    fn enter(&mut self, fresh: &u64) { self.namespaces.0 = *fresh; }
 }
 /// The signal dispositions, as a number.
 #[derive(Default)]
@@ -72,7 +73,6 @@ impl Signals {
 struct Namespaces(u64);
 impl Namespaces {
     fn ipc(&self) {}
-    fn enter(&mut self, fresh: &u64, _: &Cwd) { self.0 = *fresh; }
 }
 #[derive(Default)]
 struct Cwd(u64);
@@ -115,7 +115,7 @@ struct ForkCopy {
     asked: Asked,
 }
 #[allow(dead_code)]
-struct Asked { child_set_tid: Option<u64>, clear_handlers: bool, beside: bool, event: Option<u32>, pidfd: Option<u64> }
+struct Asked { child_set_tid: Option<u64>, clear_handlers: bool, beside: bool, entered: bool, event: Option<u32>, pidfd: Option<u64> }
 mod memory {
     pub mod process_memory { pub type UnpublishedPageTable = Box<crate::ProcessPageTable>; }
     pub mod address_space {
@@ -147,7 +147,7 @@ mod syscall {
             pub namespaces: Option<u64>,
             pub number: Option<crate::ProcessId>,
             pub exit_signal: u8, pub vfork: Option<u64>,
-            pub clear_handlers: bool, pub beside: bool, pub event: Option<u32>, pub pidfd: Option<u64>,
+            pub clear_handlers: bool, pub beside: bool, pub entered: bool, pub event: Option<u32>, pub pidfd: Option<u64>,
         }
     }
     pub mod exec {

@@ -6,6 +6,7 @@
 
 use crate::memory::slab::{SlabBox, FD_TABLE_SLAB};
 use crate::syscall::errno::{EINTR, ENOMEM};
+use crate::process::pid_ns::PidNs;
 use alloc::string::String;
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
@@ -146,13 +147,15 @@ pub struct ProcfsFile {
     pub inode: u64,
     pub mode: u32,
     /// The entry's user and group (`procfs::owner`).
-    pub owner: (u32, u32),
+    pub owner: (crate::fs::attrs::Kuid, crate::fs::attrs::Kgid),
     /// Where the next read starts. Only the holder of `text` moves it.
     position: AtomicUsize,
     text: crate::ipc::sleep_mutex::SleepMutex<ProcfsText>,
     /// Who opened it and in which namespaces, as its text can depend on both.
-    opener: crate::fs::permissions::Credentials,
+    pub(crate) opener: crate::fs::permissions::Credentials,
     namespaces: [u64; 2],
+    /// The PID namespace of the `/proc` it was opened in.
+    pub(crate) pids: PidNs,
 }
 
 /// What an open procfs file holds.
@@ -167,21 +170,22 @@ struct ProcfsText {
 }
 
 /// The text of `source` now. Generators answer with an errno of either sign.
-fn text_of(source: crate::fs::procfs::ProcEntryType, read: bool) -> Result<crate::fs::procfs::Content, i32> {
-    crate::fs::procfs::open_entry(source, read).map_err(|error| error.unsigned_abs() as i32)
+fn text_of(source: crate::fs::procfs::ProcEntryType, read: bool, pids: &PidNs) -> Result<crate::fs::procfs::Content, i32> {
+    crate::fs::procfs::open_entry(source, read, pids).map_err(|error| error.unsigned_abs() as i32)
 }
 
 impl ProcfsFile {
     /// The open entry `source`. Its text is generated here, so an entry that
     /// cannot be read fails the open; one opened `read` false may have none yet.
     pub(crate) fn open(
-        source: crate::fs::procfs::ProcEntryType, inode: u64, mode: u32, owner: (u32, u32), read: bool,
+        source: crate::fs::procfs::ProcEntryType, inode: u64, mode: u32, owner: (crate::fs::attrs::Kuid, crate::fs::attrs::Kgid), read: bool,
+        pids: PidNs,
     ) -> Result<Self, u64> {
         let opener = crate::fs::permissions::Credentials::current(false)?;
         let namespaces = crate::process::namespaces::view()?;
-        let content = text_of(source, read).map_err(|error| error as u64)?;
+        let content = text_of(source, read, &pids).map_err(|error| error as u64)?;
         let text = crate::ipc::sleep_mutex::SleepMutex::new(ProcfsText { content, begun: false, written: false });
-        Ok(Self { source, inode, mode, owner, position: AtomicUsize::new(0), text, opener, namespaces })
+        Ok(Self { source, inode, mode, owner, position: AtomicUsize::new(0), text, opener, namespaces, pids })
     }
 
     pub fn position(&self) -> usize {
@@ -241,7 +245,7 @@ impl ProcfsFile {
         if (start && text.begun || text.written) && self.same_view()? {
             // The old text goes first, as a report has few slots for them.
             text.content = crate::fs::procfs::Content::bytes(Vec::new()).map_err(|_| ENOMEM as u64)?;
-            text.content = text_of(self.source, true).map_err(|error| match error {
+            text.content = text_of(self.source, true, &self.pids).map_err(|error| match error {
                 // What it told of is gone. No read of an open file says ENOENT.
                 crate::syscall::errno::ENOENT => crate::syscall::errno::ESRCH as u64,
                 error => error as u64,
@@ -334,7 +338,7 @@ pub enum FdKind {
         /// Resolved at open so fstat retains the identity after process exit.
         inode: u64,
         /// The directory's user and group (`procfs::owner`).
-        owner: (u32, u32),
+        owner: (crate::fs::attrs::Kuid, crate::fs::attrs::Kgid),
     },
     /// An epoll instance. dup and fork clone the Arc; the instance goes when
     /// the last descriptor for it closes.

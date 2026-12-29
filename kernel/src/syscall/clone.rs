@@ -9,10 +9,11 @@ use super::clone_rules::{self as rules, *};
 use super::pidfd::Placed;
 use super::SyscallResult;
 use crate::process::namespaces::Fresh;
+use crate::process::pid_ns::PidNs;
 use crate::process::process::Process;
 use crate::process::vfork::Hold;
 use crate::process::{ptrace, ProcessId};
-use crate::task::thread::{CpuContext, Thread, ThreadPrivilege};
+use crate::task::thread::{current_pid_ns, CpuContext, Thread, ThreadPrivilege};
 use alloc::sync::Arc;
 
 /// The flags that vfork(2) is.
@@ -21,9 +22,6 @@ pub const VFORK: u64 = CLONE_VM | CLONE_VFORK | SIGCHLD;
 
 /// clone3's number, on both processors.
 pub const CLONE3: u64 = 435;
-
-/// proc_sys_kernel(5) pid_max of a 64-bit Linux, which no number reaches.
-const PID_MAX: u64 = 4_194_304;
 
 /// What a clone asks of its child beyond a plain fork's copy.
 #[derive(Clone)]
@@ -44,13 +42,16 @@ pub struct ForkClone {
     pub exit_signal: u8,
     /// The event by which a tracer of the parent hears of the child.
     pub event: Option<u32>,
-    /// set_tid: the number chosen for the child (`ProcessManager::choose_pid`).
+    /// set_tid: the child, whose numbers are chosen
+    /// (`ProcessManager::choose_numbers`).
     pub number: Option<ProcessId>,
+    /// Its numbers in PID namespaces are given.
+    pub entered: bool,
     /// CLONE_PIDFD: the descriptor that is to name the child.
     pub(crate) pidfd: Option<Placed>,
     /// CLONE_VFORK on a copy of the memory: what the parent waits for.
     pub vfork: Option<Hold>,
-    /// CLONE_NEWNS, CLONE_NEWUTS, CLONE_NEWIPC: the namespaces made for the
+    /// CLONE_NEWNS, CLONE_NEWUSER, and the like: the namespaces made for the
     /// child, which it enters instead of the parent's.
     pub namespaces: Option<Arc<Fresh>>,
     /// The child's user stack pointer; the parent's when absent.
@@ -76,6 +77,7 @@ impl ForkClone {
         exit_signal: SIGCHLD as u8,
         event: Some(ptrace::event::FORK),
         number: None,
+        entered: false,
         pidfd: None,
         vfork: None,
         namespaces: None,
@@ -122,6 +124,7 @@ impl ForkClone {
             exit_signal,
             event: (!has(CLONE_UNTRACED)).then_some(event),
             number: None,
+            entered: false,
             pidfd: None,
             vfork: None,
             namespaces: Fresh::for_clone(flags)?,
@@ -163,13 +166,15 @@ impl ForkClone {
     /// the child's memory: `copy`, or the parent's if there is none. The page
     /// there may be absent, or still to be copied. An address that cannot be
     /// written is passed over.
-    pub fn store_results(&self, tid: u64, copy: Option<&crate::memory::address_space::AddressSpace>) {
-        let tid = tid as u32;
+    pub fn store_results(&self, child: ProcessId, own_number: u64, copy: Option<&crate::memory::address_space::AddressSpace>) {
+        // Each reads the number of its own PID namespace.
+        let tid = own_number as u32;
         if let Some(pidfd) = &self.pidfd {
             pidfd.give();
         }
         if let Some(addr) = self.parent_tid {
-            let _ = super::userptr::copy_to_user(addr as *mut u32, &tid);
+            let seen = current_pid_ns().number(child) as u32;
+            let _ = super::userptr::copy_to_user(addr as *mut u32, &seen);
         }
         match (self.child_set_tid, copy) {
             (None, _) => {}
@@ -221,10 +226,20 @@ pub fn create(
         Ok(clone) => clone,
         Err(errno) => return SyscallResult::Err(errno),
     };
-    if request.flags & RARE != 0 || request.set_tid.1 != 0 {
-        return with_extras(&request, clone, context, fork);
+    numbered(if request.flags & RARE != 0 || request.set_tid.1 != 0 {
+        with_extras(&request, clone, context, fork)
+    } else {
+        make(request.flags, &mut clone, context, fork)
+    })
+}
+
+/// The result of a call that made a child, whose number its creator reads in its
+/// own PID namespace.
+pub fn numbered(made: SyscallResult) -> SyscallResult {
+    match made {
+        SyscallResult::Ok(child) => SyscallResult::Ok(current_pid_ns().number(ProcessId::new(child))),
+        refused => refused,
     }
-    make(request.flags, &mut clone, context, fork)
 }
 
 /// The flags for which something is made, or looked up, before the child is.
@@ -246,22 +261,28 @@ fn with_extras(
     if clone.beside && with_caller(|manager, caller| manager.child_parent(caller, true).is_none()) {
         return SyscallResult::Err(super::errno::EINVAL as u64);
     }
-    clone.number = match chosen_number(request) {
-        Ok(number) => number,
+    let chosen = match Chosen::take(request, &clone) {
+        Ok(chosen) => chosen,
         Err(errno) => return SyscallResult::Err(errno),
     };
+    clone.number = chosen.as_ref().map(|chosen| chosen.child);
+    clone.entered = chosen.is_some();
     if request.flags & CLONE_PIDFD != 0 {
         clone.pidfd = match Placed::new(request.pidfd, request.flags & CLONE_THREAD != 0) {
             Ok(placed) => Some(placed),
             Err(errno) => {
-                release_number(clone.number);
+                if let Some(chosen) = chosen {
+                    chosen.settle(false);
+                }
                 return SyscallResult::Err(errno);
             }
         };
     }
     let made = make(request.flags, &mut clone, context, fork);
+    if let Some(chosen) = chosen {
+        chosen.settle(matches!(made, SyscallResult::Ok(_)));
+    }
     if let SyscallResult::Err(_) = made {
-        release_number(clone.number);
         if let Some(placed) = &clone.pidfd {
             placed.undo();
         }
@@ -278,26 +299,49 @@ fn with_caller(ask: impl FnOnce(&crate::process::ProcessManager, ProcessId) -> b
         .is_some_and(|(manager, caller)| ask(manager, caller))
 }
 
-/// set_tid: the number it asks for, taken for the child. It is one that no
-/// process of this boot has had, because a pidfd holds a number (`pidfd`):
-/// EEXIST for the others, whether or not they are still in use.
-fn chosen_number(request: &Request) -> Result<Option<ProcessId>, u64> {
-    let (at, count) = request.set_tid;
-    if count == 0 {
-        return Ok(None);
-    }
-    let first = super::userptr::copy_from_user(at as *const i32)?;
-    let number = rules::chosen_number(first, count, PID_MAX).map_err(|errno| errno as u64)?;
-    crate::process::privilege::require(crate::process::privilege::Operation::ChooseNumber)?;
-    crate::process::with_process_manager(|manager| manager.choose_pid(number))
-        .unwrap_or(Err(super::errno::ESRCH as u64))
-        .map(Some)
+/// The child that set_tid is asked for, with its numbers taken.
+struct Chosen {
+    child: ProcessId,
+    pids: PidNs,
 }
 
-/// No child was made with `number`.
-fn release_number(number: Option<ProcessId>) {
-    if let Some(number) = number {
-        crate::process::with_process_manager(|manager| manager.release_pid(number));
+impl Chosen {
+    /// set_tid: the numbers it asks for, from the innermost PID namespace of the child
+    /// outward. In the first one it is a number that no process of this boot has had,
+    /// because a pidfd holds a number (`pidfd`): EEXIST for the others, whether or
+    /// not they are still in use. Each namespace asks its owner's CAP_SYS_ADMIN or
+    /// CAP_CHECKPOINT_RESTORE.
+    fn take(request: &Request, clone: &ForkClone) -> Result<Option<Self>, u64> {
+        use crate::process::privilege::{require_over, Operation};
+        let (at, count) = request.set_tid;
+        if count == 0 {
+            return Ok(None);
+        }
+        let fresh = clone.namespaces.as_ref().and_then(|fresh| fresh.pids());
+        let pids = match fresh {
+            Some(pids) => pids.clone(),
+            None => crate::process::namespaces::children()?,
+        };
+        let mut numbers = [0u32; rules::MAX_PID_NS_LEVEL as usize + 1];
+        let count = count as usize;
+        rules::levels(count, pids.level()).map_err(|errno| errno as u64)?;
+        for (index, number) in numbers[..count].iter_mut().enumerate() {
+            let asked = super::userptr::copy_from_user(at.wrapping_add(4 * index as u64) as *const i32)?;
+            *number = rules::chosen_number(asked, crate::process::pid_ns::PID_MAX).map_err(|errno| errno as u64)?;
+        }
+        let mut level = Some(&pids);
+        for _ in 0..count {
+            let Some(pids) = level else { break };
+            require_over(Operation::ChooseNumber, &pids.owner())?;
+            level = pids.parent();
+        }
+        let child = crate::process::with_process_manager(|manager| manager.choose_numbers(&pids, &numbers[..count]))
+            .unwrap_or(Err(super::errno::ESRCH as u64))?;
+        Ok(Some(Self { child, pids }))
+    }
+
+    fn settle(self, made: bool) {
+        crate::process::with_process_manager(|manager| manager.settle_numbers(&self.pids, self.child, made));
     }
 }
 
@@ -467,6 +511,11 @@ fn sys_clone_thread(
                 Err(_) => return SyscallResult::Err(super::errno::ENOMEM as u64),
             }
         };
+        // pid_namespaces(7): a process's threads are in one PID namespace, and this one
+        // has made another for its children.
+        if is_thread && process.namespaces.children != process.pid_ns {
+            return SyscallResult::Err(super::errno::EINVAL as u64);
+        }
         // sigaltstack(2): a child on its creator's memory has no alternate
         // stack, but for a vfork's.
         let signals = if flags & CLONE_VFORK == 0 {
@@ -687,6 +736,7 @@ fn sys_clone_thread(
         signal_timers: None,
         address_space: None,
         owner_pid: Some(child_pid.as_u64()),
+        ns_number: 0,
         cached_ttbr0: 0,
         wait_loop_iters: core::sync::atomic::AtomicU64::new(0),
         kill_custody: core::sync::atomic::AtomicU64::new(0),
@@ -763,6 +813,20 @@ fn sys_clone_thread(
     crate::tty::ctty::inherit(&mut child_process, parent);
     child_process.parent = Some(child_parent.0);
     child_process.exit_signal = child_parent.1.unwrap_or(clone.exit_signal);
+    if let Some(fresh) = &clone.namespaces {
+        child_process.enter(fresh);
+    }
+    let numbered = if is_thread {
+        manager.number_thread(&mut child_process, parent, clone.entered)
+    } else {
+        manager.start_in_namespaces(&mut child_process, clone.entered)
+    };
+    let Ok(numbered) = numbered else {
+        if shares_undo {
+            crate::ipc::sysv::unshare_undo(&parent_ipc, child_pid);
+        }
+        return enomem();
+    };
     // The child runs on the parent's address space (CLONE_VM, E2.8). It joins
     // the space's rows below, once no refusal follows: a refused clone drops
     // this row without leaving the space.
@@ -777,9 +841,6 @@ fn sys_clone_thread(
     // A thread shares its process's record locks (POSIX fcntl).
     if is_thread {
         child_process.lock_owner = parent_lock_owner;
-    }
-    if let Some(fresh) = &clone.namespaces {
-        child_process.namespaces.enter(fresh, &child_process.cwd);
     }
     if clone.clear_handlers {
         child_process.signals.reset_caught();
@@ -861,20 +922,19 @@ fn sys_clone_thread(
         pidfd.file.name(&child_process);
     }
     manager.insert_process(row, child_pid, child_process);
+    numbered.keep();
 
     // Publication is complete only after the row exists. Make both the row and
     // its main thread runnable while the same process-manager guard is held.
-    {
+    let own_number = {
         let child = manager
             .get_process_mut(child_pid)
             .expect("clone child remains present immediately after insertion");
         child.set_ready();
-        child
-            .main_thread
-            .as_mut()
-            .expect("clone child retains its attached main thread")
-            .state = crate::task::thread::ThreadState::Ready;
-    }
+        let thread = child.main_thread.as_mut().expect("clone child retains its attached main thread");
+        thread.state = crate::task::thread::ThreadState::Ready;
+        thread.own_number()
+    };
 
     // A new process is its creator's child. A thread is not, so wait does not
     // select it; its exit hook reaps its row (`reap_if_unwaited`, #1712).
@@ -895,7 +955,7 @@ fn sys_clone_thread(
 
     drop(manager_guard);
 
-    clone.store_results(child_thread_id, None);
+    clone.store_results(child_pid, own_number, None);
 
     // Add thread to scheduler, into the room `admission` reserved.
     crate::task::scheduler::spawn_admitted(scheduler_thread, admission);

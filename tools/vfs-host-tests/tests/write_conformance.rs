@@ -1,4 +1,5 @@
 //! Writable namespace checks through the production FileSystem boundary.
+use crate::fs::attrs::{Kgid, Kuid};
 use crate::{
     attrs::InodeAttrs,
     block::cache::BufferCache,
@@ -175,7 +176,7 @@ fn breenfs_namespace_round_trips_a_remount() {
         expected.push((name, ino, kind, rdev));
         assert_eq!(
             fs.getattr(ino).unwrap().attrs,
-            InodeAttrs::new(ATTRS.mode | mode(kind), ATTRS.uid, ATTRS.gid)
+            InodeAttrs { mode: ATTRS.mode | mode(kind), ..ATTRS }
         );
     }
     assert_eq!(fs.readlink(expected[1].1).unwrap(), b"../seed");
@@ -227,7 +228,7 @@ fn breenfs_namespace_round_trips_a_remount() {
     let stale = Remove {
         directory: false,
         expected: seed,
-        owner: 1,
+        owner: Kuid::stored(1),
         parent: fs.getattr(dir).unwrap().attrs,
     };
     assert_eq!(fs.remove(dir, b"alias", stale), Err(Errno(EAGAIN)));
@@ -262,8 +263,8 @@ fn breenfs_namespace_round_trips_a_remount() {
     let changed = SetAttr {
         expected: Some(fs.getattr(seed).unwrap().attrs),
         mode: Some(0o600),
-        uid: Some(90000),
-        gid: Some(91000),
+        uid: Some(Kuid::stored(90000)),
+        gid: Some(Kgid::stored(91000)),
         atime: Some(Timestamp { sec: -5, nsec: 123 }),
         mtime: Some(Timestamp {
             sec: 42,
@@ -618,7 +619,7 @@ fn kf_xattr_namespaces_and_permissions() {
     names.sort();
     assert_eq!(names, [b"security.s\0".as_slice(), b"user.\xff\0"]);
     let dir = fs.create(2, b"sticky", NewNode::Directory {
-        attrs: InodeAttrs::new(0o1777, owner.euid, 0),
+        attrs: InodeAttrs::new(0o1777, owner.euid.number(), 0),
     }).unwrap();
     assert_eq!(fs.xattr_as(dir, Xattr::Set {
         name: b"user.x", value: &[], mode: XattrSet::Upsert,

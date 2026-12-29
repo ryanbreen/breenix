@@ -4,6 +4,7 @@
 //! proc_pid_fd(5) gives the expected result of the pipe case: in
 //! `echo test | sudo -u nobody cat /proc/self/fd/0` the open fails with
 //! "Permission denied". open(2) gives the O_PATH rules.
+use crate::fs::attrs::{Kgid, Kuid};
 use crate::fd::{FdKind, FdTable, FileDescriptor};
 use crate::fd_flags::O_PATH;
 use crate::fs::attrs::InodeAttrs;
@@ -35,7 +36,7 @@ fn open_as(fd: &FileDescriptor, flags: u32, id: u32) -> Result<FileDescriptor, u
 
 fn pipe_end(uid: u32, write: bool) -> FileDescriptor {
     let (reader, writer) = pipe::create_pipe(pipe::PipeUser::KERNEL).unwrap();
-    reader.lock().owner = (uid, uid);
+    reader.lock().owner = (Kuid::stored(uid), Kgid::stored(uid));
     let (kind, flags) = if write { (FdKind::PipeWrite(writer), O_WRONLY) } else { (FdKind::PipeRead(reader), O_RDONLY) };
     FileDescriptor::try_opened(kind, flags).unwrap()
 }
@@ -138,21 +139,20 @@ fn the_opened_end_is_the_one_checked() {
 #[test]
 fn a_pipe_has_an_owner_and_a_mode_that_its_ends_share() {
     use crate::attributes::AttributeChange::{Mode, Owner};
-    const KEEP: u32 = u32::MAX;
     let writer = pipe_end(OWNER, true);
     let FdKind::PipeWrite(pipe) = &writer.kind else { unreachable!() };
     let change = |change, id| pipe.lock().change(change, &user(id)).map_err(|errno| errno.0);
-    for refused in [Mode(0o666), Owner(SECOND, KEEP)] {
+    for refused in [Mode(0o666), Owner(Some(Kuid::stored(SECOND)), None)] {
         assert_eq!(change(refused, SECOND), Err(1));
     }
-    assert_eq!(change(Owner(SECOND, KEEP), OWNER), Err(1), "an owner gives nothing away");
-    assert_eq!(change(Owner(OWNER, OWNER), OWNER), Ok(()));
+    assert_eq!(change(Owner(Some(Kuid::stored(SECOND)), None), OWNER), Err(1), "an owner gives nothing away");
+    assert_eq!(change(Owner(Some(Kuid::stored(OWNER)), Some(Kgid::stored(OWNER))), OWNER), Ok(()));
     assert_eq!(change(Mode(0o604), OWNER), Ok(()));
     assert!(open_as(&writer, O_RDONLY, SECOND).is_ok());
     assert_eq!(open_as(&writer, O_WRONLY, SECOND).err(), Some(EACCES));
     assert_eq!(change(Mode(0o600), OWNER), Ok(()));
-    assert!(pipe.lock().change(Owner(SECOND, KEEP), &Credentials::kernel()).is_ok());
-    assert_eq!(pipe.lock().owner, (SECOND, OWNER));
+    assert!(pipe.lock().change(Owner(Some(Kuid::stored(SECOND)), None), &Credentials::kernel()).is_ok());
+    assert_eq!(pipe.lock().owner, (Kuid::stored(SECOND), Kgid::stored(OWNER)));
     assert!(open_as(&writer, O_WRONLY, SECOND).is_ok());
     assert_eq!(open_as(&writer, O_WRONLY, OWNER).err(), Some(EACCES));
 }

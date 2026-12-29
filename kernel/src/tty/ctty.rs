@@ -284,7 +284,7 @@ pub fn ioctl(t: &TtyRef, side: Side, request: u64, arg: u64) -> Result<i32, i32>
         TIOCNOTTY => give_up(t, side),
         TIOCGSID => {
             let sid = session_of(t, side)?;
-            copy_to_user(arg as *mut i32, &(sid.as_u64() as i32)).map_err(|_| EFAULT)?;
+            copy_to_user(arg as *mut i32, &(crate::task::thread::current_pid_ns().number(sid) as i32)).map_err(|_| EFAULT)?;
             Ok(0)
         }
         _ => Err(ENOTTY),

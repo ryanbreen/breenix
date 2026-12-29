@@ -1,4 +1,5 @@
 //! Exercise the kernel's UTS and sysctl code with host credentials and usercopy.
+#![feature(allocator_api)]
 extern crate alloc;
 #[path = "../../../kernel/src/syscall/errno.rs"]
 pub mod errno;
@@ -52,7 +53,41 @@ mod net {
         }
     }
 }
+#[path = "../../../kernel/src/fs/attrs.rs"]
+pub mod attrs;
+#[allow(dead_code)]
+#[path = "../../../kernel/src/process/capability.rs"]
+pub mod capability;
+#[path = "../../test-support/namespaces.rs"]
+mod namespaces;
+mod task {
+    pub mod thread {
+        use crate::process::pid_ns::PidNs;
+        thread_local! { pub static PIDS: std::cell::RefCell<PidNs> = const { std::cell::RefCell::new(PidNs::FIRST) }; }
+        pub fn current_pid_ns() -> PidNs {
+            PIDS.with_borrow(PidNs::clone)
+        }
+    }
+}
 mod fs {
+    pub use crate::attrs;
+    pub mod permissions {
+        pub use crate::attrs::{InodeAttrs, Kgid, Kuid};
+        use crate::process::{privilege::ROOT, user_ns::Over};
+        /// The caller, which has each capability or none (`ROOT`).
+        pub struct Credentials;
+        impl Credentials {
+            pub fn current(_real: bool) -> Result<Self, u64> {
+                Ok(Self)
+            }
+            pub fn may(&self, _: InodeAttrs, _: u32) -> bool {
+                ROOT.get()
+            }
+            pub fn has(&self, _: u32, _: Over<'_>) -> bool {
+                ROOT.get()
+            }
+        }
+    }
     pub mod notify {
         use std::sync::atomic::AtomicU32;
         pub struct Limits {
@@ -108,8 +143,29 @@ mod syscall {
     }
 }
 mod process {
+    pub use crate::capability;
+    pub use crate::namespaces::{namespace, pid_ns, user_ns};
+    pub const RESERVED_INIT_PID: u64 = 1;
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+    pub struct ProcessId(u64);
+    impl ProcessId {
+        pub const fn new(id: u64) -> Self {
+            Self(id)
+        }
+        pub const fn as_u64(self) -> u64 {
+            self.0
+        }
+    }
     pub mod namespaces {
+        use super::{privilege, user_ns::UserNs};
         use crate::sysctl::{Names, INITIAL_NAMES};
+        thread_local! { pub static USER: std::cell::RefCell<UserNs> = const { std::cell::RefCell::new(UserNs::FIRST) }; }
+        pub fn user_ns() -> UserNs {
+            USER.with_borrow(UserNs::clone)
+        }
+        pub fn require_names(op: privilege::Operation) -> Result<(), u64> {
+            privilege::require(op)
+        }
         thread_local! { pub static OWN: std::cell::RefCell<Option<Names>> = const { std::cell::RefCell::new(None) }; }
         /// The calling thread's names, once it has its own.
         pub fn with_names<R>(f: impl FnOnce(&Names) -> R) -> R {
@@ -127,6 +183,10 @@ mod process {
             PipeSize,
             Swap,
             Administer,
+            ChooseNumber,
+        }
+        pub fn require_over(op: Operation, _: &super::user_ns::UserNs) -> Result<(), u64> {
+            require(op)
         }
         pub fn require(op: Operation) -> Result<(), u64> {
             if ROOT.get() {
@@ -138,7 +198,8 @@ mod process {
                     | Operation::Reboot
                     | Operation::PipeSize
                     | Operation::Swap
-                    | Operation::Administer => crate::errno::EPERM,
+                    | Operation::Administer
+                    | Operation::ChooseNumber => crate::errno::EPERM,
                     Operation::KernelLog => crate::errno::EACCES,
                 } as u64)
             }
@@ -264,13 +325,14 @@ fn only_the_listed_leaves_are_writable_and_no_flat_aliases() {
         writable,
         [
             "accept_ra", "accept_ra", "accept_ra", "autoconf", "autoconf", "autoconf", "ctrl-alt-del", "domainname",
-            "drop_caches", "flush", "hostname", "max_queued_events", "max_user_instances", "max_user_watches",
-            "ping_group_range", "pipe-user-pages-hard", "pipe-user-pages-soft", "printk", "stable_secret",
+            "drop_caches", "flush", "hostname", "max_ipc_namespaces", "max_mnt_namespaces", "max_pid_namespaces",
+            "max_queued_events", "max_user_instances", "max_user_namespaces", "max_user_watches", "max_uts_namespaces",
+            "ns_last_pid", "ping_group_range", "pipe-user-pages-hard", "pipe-user-pages-soft", "printk", "stable_secret",
             "swappiness", "use_tempaddr", "use_tempaddr", "use_tempaddr"
         ]
     );
     assert_eq!(Sys::children("/proc/sys/kernel/random").count(), 2);
-    assert_eq!(Sys::children("/proc/sys").count(), 4);
+    assert_eq!(Sys::children("/proc/sys").count(), 5);
     assert_eq!(Sys::children("/proc").count(), 0);
     assert_eq!(
         Sys::children("/proc/sys")
@@ -418,6 +480,36 @@ fn pipe_user_pages_are_set_with_privilege() {
         }
         assert_eq!(limit.load(Relaxed), 7);
     }
+}
+
+/// namespaces(7), "The /proc/sys/user directory", and proc_sys_kernel(5), ns_last_pid: each is
+/// the setting of the caller's own namespace.
+#[test]
+fn a_namespace_has_limits_and_a_last_number_of_its_own() {
+    use process::{namespace::Kind, namespaces::USER, pid_ns::PidNs, user_ns::UserNs, ProcessId};
+    use attrs::{Kgid, Kuid};
+    let bad = Err(errno::EINVAL as u64);
+    let refused = Err(errno::EPERM as u64);
+    let own = UserNs::new(&UserNs::FIRST, (Kuid::stored(5), Kgid::stored(6)), false, 9, None).unwrap();
+    USER.set(own.clone());
+    ROOT.set(false);
+    assert_eq!(Sys::MaxUser.write(0, b"3"), refused);
+    ROOT.set(true);
+    assert_eq!(Sys::MaxUser.write(0, b"3\n"), Ok(()));
+    assert_eq!((Sys::MaxUser.write(0, b"-1"), Sys::MaxUser.write(0, b"x")), (bad, bad));
+    let limit = |ns: &UserNs, kind: Kind| ns.limit(kind.slot()).load(std::sync::atomic::Ordering::Relaxed);
+    assert_eq!((limit(&own, Kind::User), limit(&own, Kind::Pid)), (3, i32::MAX as u32));
+    assert_ne!(limit(&UserNs::FIRST, Kind::User), 3);
+    // The first namespace never gives a number twice, so nothing sets its last one.
+    assert_eq!(Sys::NsLastPid.write(0, b"70"), refused);
+    let pids = PidNs::new(&PidNs::FIRST, own, 10, None).unwrap();
+    pids.enter(ProcessId::new(500), &[], &|_| true).unwrap();
+    task::thread::PIDS.set(pids.clone());
+    assert_eq!((Sys::NsLastPid.write(0, b"4194304"), Sys::NsLastPid.write(0, b"70")), (bad, Ok(())));
+    pids.enter(ProcessId::new(501), &[], &|_| true).unwrap();
+    assert_eq!(pids.number(ProcessId::new(501)), 71);
+    ROOT.set(false);
+    assert_eq!(Sys::NsLastPid.write(0, b"70"), refused);
 }
 
 #[test]

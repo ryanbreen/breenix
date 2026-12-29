@@ -38,8 +38,9 @@ pub(super) struct Statx {
 
 const _: () = assert!(core::mem::size_of::<Statx>() == 256);
 
-impl From<&Stat> for Statx {
-    fn from(st: &Stat) -> Self {
+impl Statx {
+    /// What a process in user namespace `own` reads.
+    pub(super) fn to(st: &Stat, own: &crate::process::user_ns::UserNs) -> Self {
         let major = |dev: u64| ((dev >> 8) & 0xfff | (dev >> 32) & 0xfffff000) as u32;
         let minor = |dev: u64| (dev & 0xff | (dev >> 12) & 0xffffff00) as u32;
         let time = |seconds, ns: i64| Timestamp { seconds, nanos: ns as u32, reserved: 0 };
@@ -47,8 +48,8 @@ impl From<&Stat> for Statx {
             mask: 0x7ff, // STATX_BASIC_STATS
             blksize: st.st_blksize as u32,
             nlink: st.st_nlink as u32,
-            uid: st.st_uid,
-            gid: st.st_gid,
+            uid: own.uid(st.st_uid),
+            gid: own.gid(st.st_gid),
             mode: st.st_mode as u16,
             ino: st.st_ino,
             size: st.st_size as u64,

@@ -220,14 +220,14 @@ pub fn handle_tiocspgrp(tty: &Arc<TtyDevice>, arg: u64) -> Result<(), i32> {
     if me.ctty != Some(TtyId::Vt(tty.vt() as u8)) || tty.get_session() != Some(me.sid) {
         return Err(ENOTTY);
     }
-    let member_in_session = pm.iter_processes().any(|(_, p)| {
-        !p.is_tombstone() && p.pgid.as_u64() == pgrp as u64 && p.sid == me.sid
-    });
+    let group = me.pid_ns.process(pgrp as u64);
+    let member_in_session =
+        pm.iter_processes().any(|(_, p)| !p.is_tombstone() && p.pgid == group && p.sid == me.sid);
     if !member_in_session {
         return Err(EPERM);
     }
 
-    tty.set_foreground_pgrp(pgrp as u64);
+    tty.set_foreground_pgrp(group.as_u64());
     drop(manager);
 
     log::debug!("TTY{}: Set foreground pgrp to {}", tty.num, pgrp);

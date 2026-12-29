@@ -41,8 +41,8 @@ use crate::gpu::window_targets::Target;
 pub struct Caller {
     pub tid: u64,
     pub tgid: u64,
-    pub euid: u32,
-    /// CAP_SYS_ADMIN.
+    pub euid: crate::fs::attrs::Kuid,
+    /// CAP_SYS_ADMIN over the first user namespace, whose the screen is.
     pub admin: bool,
 }
 
@@ -54,7 +54,7 @@ impl Caller {
                 tid,
                 tgid: process.thread_group_id.unwrap_or(pid.as_u64()),
                 euid: process.cred.euid,
-                admin: process.cred.has(crate::process::capability::SYS_ADMIN),
+                admin: process.cred.has(crate::process::capability::SYS_ADMIN, crate::process::user_ns::Over::First),
             })
         })
         .flatten()

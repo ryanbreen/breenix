@@ -13,7 +13,7 @@ kernel source:
   delivery or a signal return returns to the same thread and changes
   neither register;
 - each place that puts a thread on a CPU passes that thread's ID with its
-  thread pointer: the thread's own `number()`, which gettid returns, where
+  thread pointer: the thread's `own_number()`, which gettid returns, where
   the dispatch holds the thread, and the `thread_number` of the thread's
   ret-dispatch record where it holds that. These are a context switch's two
   restores, a first entry to user mode (a new thread from clone or fork, or a
@@ -31,7 +31,7 @@ KERNEL = ROOT / 'kernel/src'
 CONTEXT_SWITCH = 'kernel/src/arch_impl/aarch64/context_switch.rs'
 HELPER = 'fn install_thread_registers('
 # Functions that put a thread on a CPU, and the arguments each must pass.
-FROM_THREAD = ('thread.context.tpidr_el0', 'thread.number()')
+FROM_THREAD = ('thread.context.tpidr_el0', 'thread.own_number()')
 FROM_DISPATCH_RECORD = ('tpidr_el0', 'thread_number')
 INSTALLERS = {
     'fn restore_kernel_context_inline(': FROM_THREAD,
@@ -110,7 +110,7 @@ class ThreadIdRegister(unittest.TestCase):
                     self.assertRegex(body, r'RetDispatchInfo\s*\{[^}]*\btpidr_el0,\s*thread_number,[^}]*\}\)'
                                            r'\s*=\s*ret_dispatch_info')
         record = item(self.context_switch, 'fn take_inline_ret_dispatch_info(')
-        self.assertRegex(record, r'\bthread_number:\s*thread\.number\(\),')
+        self.assertRegex(record, r'\bthread_number:\s*thread\.own_number\(\),')
 
     def test_an_exec_that_renumbers_its_thread_writes_the_new_id(self):
         renumber = item(self.context_switch, RENUMBER)
@@ -118,7 +118,7 @@ class ThreadIdRegister(unittest.TestCase):
         scheduler = code_only((KERNEL / 'task/scheduler.rs').read_text())
         adopt = item(scheduler, 'pub fn adopt_exec_owner(')
         # A dispatch in between installs the row's number, so that comes first.
-        self.assertLess(adopt.index('thread.owner_pid = Some(pid)'), adopt.index('renumber_current_thread(pid)'))
+        self.assertLess(adopt.index('thread.owner_pid = Some(pid)'), adopt.index('renumber_current_thread(super::thread::current_number().unwrap_or(pid))'))
 
     def test_every_call_names_one_thread(self):
         """A call outside the listed dispatch functions must also pass a
@@ -141,7 +141,7 @@ class ThreadIdRegister(unittest.TestCase):
             parts = tuple(part.strip() for part in call.split(','))
             self.assertRegex(parts[0], r'^(\w+)\.context\.tpidr_el0$', call)
             owner = parts[0].split('.', 1)[0]
-            self.assertEqual(parts[1], f'{owner}.number()', call)
+            self.assertEqual(parts[1], f'{owner}.own_number()', call)
 
 
 if __name__ == '__main__':

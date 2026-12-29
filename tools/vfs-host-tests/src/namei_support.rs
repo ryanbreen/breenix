@@ -35,6 +35,7 @@ pub mod devptsfs {
 }
 
 pub mod procfs {
+    use crate::fs::attrs::{Kgid, Kuid};
     // This fixture registers no bus nodes or tunable sysctls.
     pub mod bus {
         pub struct Node;
@@ -102,14 +103,20 @@ pub mod procfs {
     pub fn mounted_object(object: &dyn crate::statfs_support::mount::Pinned) -> Result<HeldFd, u64> {
         Ok(HeldFd(*object.as_any().downcast_ref::<u64>().unwrap()))
     }
-    pub fn link_target(_: &str) -> Option<Result<Vec<u8>, u64>> { None }
+    pub fn link_target(_: &str, _: Option<usize>) -> Option<Result<Vec<u8>, u64>> { None }
+    /// Each `/proc` here is the first PID namespace's.
+    pub fn pids_of(_: Option<usize>) -> Result<crate::process::pid_ns::PidNs, u64> { Ok(crate::process::pid_ns::PidNs::FIRST) }
+    pub fn number(name: &str) -> Option<u64> { name.parse().ok() }
+    pub fn digits(process: crate::process::ProcessId) -> Result<Vec<u8>, u64> {
+        Ok(process.as_u64().to_string().into_bytes())
+    }
     fn lookup(name: &str) -> Option<ProcEntry> {
         if name == "teardown" { return lookup_by_path("/proc/trace/teardown"); }
         lookup_by_path(&format!("/proc/breenix/{name}"))
     }
-    pub fn owner(_: &str) -> (u32, u32) { (42, 7) }
-    pub fn link_owner(path: &str) -> Option<(u64, u32, u32, Option<(bool, bool)>)> {
-        Some((8, 42, 7, Some(fd_access(path)?)))
+    pub fn owner(_: &str) -> (Kuid, Kgid) { (Kuid::stored(42), Kgid::stored(7)) }
+    pub fn link_owner(path: &str) -> Option<(u64, Kuid, Kgid, Option<(bool, bool)>)> {
+        Some((8, Kuid::stored(42), Kgid::stored(7), Some(fd_access(path)?)))
     }
     pub fn fd_access(path: &str) -> Option<(bool, bool)> {
         match path {

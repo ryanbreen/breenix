@@ -1257,28 +1257,7 @@ fn sys_getpid() -> u64 {
 
 /// sys_getppid - Get the parent process ID (ARM64)
 fn sys_getppid() -> u64 {
-    let thread_id = crate::task::scheduler::current_thread_id().unwrap_or(0);
-    if thread_id == 0 {
-        return 0;
-    }
-
-    if let Some(ref manager) = *crate::process::manager() {
-        if let Some((pid, process)) = manager.find_process_by_thread(thread_id) {
-            // A thread's row records the thread that created it as its
-            // parent; the process's parent is its leader's, and that parent
-            // is the process the forking thread belongs to.
-            let leader = process
-                .thread_group_id
-                .and_then(|tgid| manager.get_process(crate::process::ProcessId::new(tgid)))
-                .filter(|leader| leader.id != pid)
-                .unwrap_or(process);
-            if let Some(parent_pid) = leader.parent {
-                return manager.thread_group_of(parent_pid).unwrap_or(parent_pid.as_u64());
-            }
-        }
-    }
-
-    0
+    result_to_u64(crate::syscall::leaf::sys_getppid())
 }
 
 /// sys_gettid - Get the current thread ID (ARM64)
@@ -1452,7 +1431,7 @@ fn sys_fork_aarch64(frame: &Aarch64ExceptionFrame, clone: crate::syscall::clone:
             crate::serial_line::breadcrumb(b'9'); // Fork: PM lock dropped
 
             if let Some((child_thread_id, child_thread)) = child_info {
-                clone.store_results(child_thread_id, child_thread.address_space.as_deref());
+                clone.store_results(child_pid, child_thread.own_number(), child_thread.address_space.as_deref());
                 crate::serial_line::breadcrumb(b'S'); // Fork: calling spawn_front
                 crate::task::scheduler::spawn_front_admitted(child_thread, admission);
                 crate::tracing::providers::process::trace_spawn_front(
@@ -2073,7 +2052,7 @@ fn sys_spawn_aarch64(path_ptr: u64, argv_ptr: u64, envp_ptr: u64) -> u64 {
             // Add the child's main thread to the scheduler so it actually runs.
             crate::task::scheduler::spawn_admitted(thread, admission);
             crate::diag_println!("[spawn] Success: child PID {} scheduled", pid.as_u64());
-            pid.as_u64()
+            crate::task::thread::current_pid_ns().number(pid)
         }
         Err("Process limit exceeded") => (-11_i64) as u64, // -EAGAIN
         Err(e) => {

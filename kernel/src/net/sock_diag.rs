@@ -42,8 +42,9 @@ fn list(request: &Request, answer: &mut Answer) -> Result<(), Refusal> {
         return Err(ENOENT.into());
     }
     let rows = tcp::rows(v6)?.filter(|(row, _): &(Inet, _)| wanted.states & 1 << row.state != 0);
+    let reader = crate::process::namespaces::user_ns();
     for (row, owner) in rows {
-        let (uid, ino) = tcp::owned_by(owner);
+        let (uid, ino) = tcp::owned_by(owner, &reader);
         answer.socket(request, wanted.family, &row, uid, ino);
         if answer.failed() {
             break;

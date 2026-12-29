@@ -56,7 +56,7 @@ pub fn sys_semget(key: i32, nsems: i32, flags: u32) -> SyscallResult {
         Err(e) => err(e),
         Ok(Some(id)) => match table.ids.get(id) {
             Some(entry) if nsems as usize > entry.obj.set.nsems() => err(EINVAL),
-            Some(entry) if !get_granted(&entry.perm, &me.cred, flags) => err(EACCES),
+            Some(entry) if !get_granted(&entry.perm, &me, flags) => err(EACCES),
             _ => SyscallResult::Ok(id as u64),
         },
         Ok(None) if nsems == 0 => err(EINVAL),
@@ -168,7 +168,7 @@ fn semop_as(me: &Caller, id: i32, ops: &[SemOp], undoes: bool, wanted: u32, dead
         if max >= nsems {
             return err(EFBIG);
         }
-        if !access_granted(&entry.perm, &me.cred, wanted) {
+        if !access_granted(&entry.perm, &me, wanted) {
             return err(EACCES);
         }
         let attempt = if undoes {
@@ -274,14 +274,14 @@ pub fn sys_semctl(id: i32, num: i32, cmd: u32, arg: u64) -> SyscallResult {
             if read_user_bytes(ds.as_mut_ptr(), arg, ds.len()).is_err() {
                 return err(EFAULT);
             }
-            let (uid, gid, mode) = state::perm_set_fields(ds);
+            let fields = state::perm_set_fields(ds);
             let t = now();
             let mut table = me.sem().lock();
             let Some(entry) = table.ids.get_mut(id) else { return err(EINVAL) };
-            if !super::control_granted(&entry.perm, &me.cred) {
+            if !super::control_granted(&entry.perm, &me) {
                 return err(EPERM);
             }
-            if let Err(e) = entry.perm.set(uid, gid, mode) {
+            if let Err(e) = entry.perm.set(fields, &me.cred.user_ns) {
                 return err(e);
             }
             entry.obj.set.ctime = t;
@@ -290,7 +290,7 @@ pub fn sys_semctl(id: i32, num: i32, cmd: u32, arg: u64) -> SyscallResult {
         IPC_RMID => {
             let mut table = me.sem().lock();
             let Some(entry) = table.ids.get(id) else { return err(EINVAL) };
-            if !super::control_granted(&entry.perm, &me.cred) {
+            if !super::control_granted(&entry.perm, &me) {
                 return err(EPERM);
             }
             let removed = table.ids.remove(id).map(|entry| entry.obj.waiters);
@@ -318,7 +318,7 @@ pub fn sys_semctl(id: i32, num: i32, cmd: u32, arg: u64) -> SyscallResult {
             if !in_set(&entry.obj.set) {
                 return err(EINVAL);
             }
-            if !access_granted(&entry.perm, &me.cred, WRITE) {
+            if !access_granted(&entry.perm, &me, WRITE) {
                 return err(EACCES);
             }
             entry.obj.set.set_val(num as usize, val, me.pid, t);
@@ -333,7 +333,7 @@ pub fn sys_semctl(id: i32, num: i32, cmd: u32, arg: u64) -> SyscallResult {
             let (nsems, w) = {
                 let table = me.sem().lock();
                 let Some(entry) = table.ids.get(id) else { return err(EINVAL) };
-                if !access_granted(&entry.perm, &me.cred, WRITE) {
+                if !access_granted(&entry.perm, &me, WRITE) {
                     return err(EACCES);
                 }
                 (entry.obj.set.nsems(), entry.obj.waiters.clone())
@@ -386,7 +386,7 @@ pub fn sys_semctl(id: i32, num: i32, cmd: u32, arg: u64) -> SyscallResult {
                     _ => table.ids.get(id).map(|entry| (id, entry)),
                 };
                 let Some((sid, entry)) = found else { return err(EINVAL) };
-                if cmd != SEM_STAT_ANY && !access_granted(&entry.perm, &me.cred, READ) {
+                if cmd != SEM_STAT_ANY && !access_granted(&entry.perm, &me, READ) {
                     return err(EACCES);
                 }
                 let set = &entry.obj.set;
@@ -395,9 +395,9 @@ pub fn sys_semctl(id: i32, num: i32, cmd: u32, arg: u64) -> SyscallResult {
                 }
                 let n = num as usize;
                 match cmd {
-                    IPC_STAT => Reply::Stat(state::semid_ds(&entry.perm, set, layout), layout.size(), 0),
+                    IPC_STAT => Reply::Stat(me.reading(|to| state::semid_ds(&entry.perm, set, layout, to)), layout.size(), 0),
                     SEM_STAT | SEM_STAT_ANY => {
-                        Reply::Stat(state::semid_ds(&entry.perm, set, layout), layout.size(), sid as u64)
+                        Reply::Stat(me.reading(|to| state::semid_ds(&entry.perm, set, layout, to)), layout.size(), sid as u64)
                     }
                     GETALL => {
                         let mut bytes = match try_vec(set.nsems() * 2, 0u8) {
@@ -410,7 +410,7 @@ pub fn sys_semctl(id: i32, num: i32, cmd: u32, arg: u64) -> SyscallResult {
                         Reply::Bytes(bytes)
                     }
                     GETVAL => Reply::Value(u64::from(set.vals[n])),
-                    GETPID => Reply::Value(set.pids[n] as u64),
+                    GETPID => Reply::Value(super::shown_pid(set.pids[n]) as u64),
                     GETNCNT => Reply::Value(set.counts(n).0 as u64),
                     _ => Reply::Value(set.counts(n).1 as u64),
                 }

@@ -607,7 +607,11 @@ fn validate_the_sentinel_stays_unreachable(ioctl: &str) -> Result<(), String> {
                 .to_string(),
         );
     }
-    if !normalized.contains("set_foreground_pgrp(pgrp as u64)") {
+    // The number becomes the kernel's own in the caller's PID namespace, which answers
+    // `ProcessId` 0 for a number that names no process.
+    if !normalized.contains("let group = me.pid_ns.process(pgrp as u64);")
+        || !normalized.contains("set_foreground_pgrp(group.as_u64())")
+    {
         return Err(
             "handle_tiocspgrp no longer sets the foreground pgrp through the checked path this \
              rule reads"

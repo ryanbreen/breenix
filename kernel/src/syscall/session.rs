@@ -101,7 +101,7 @@ pub fn sys_setsid() -> SyscallResult {
     manager.set_process_group(group, new_sid, Some(new_sid));
 
     // Return the new session ID
-    SyscallResult::Ok(new_sid.as_u64())
+    SyscallResult::Ok(crate::task::thread::current_pid_ns().number(new_sid))
 }
 
 /// getsid(pid) - Get the session ID of a process
@@ -135,6 +135,8 @@ pub fn sys_getsid(pid: i32) -> SyscallResult {
         }
     };
 
+    // 0 for a session of a PID namespace above.
+    let own = crate::task::thread::current_pid_ns();
     if pid == 0 {
         // Get session ID of the calling process
         let (_, process) = match manager.find_process_by_thread(thread_id) {
@@ -149,10 +151,10 @@ pub fn sys_getsid(pid: i32) -> SyscallResult {
             "sys_getsid(0): returning sid={} for calling process",
             process.sid.as_u64()
         );
-        SyscallResult::Ok(process.sid.as_u64())
+        SyscallResult::Ok(own.number(process.sid))
     } else {
         // Get session ID of the specified process
-        let target_pid = ProcessId::new(pid as u64);
+        let target_pid = own.process(pid as u64);
         let process = match manager.get_process(target_pid) {
             Some(p) => p,
             None => {
@@ -167,7 +169,7 @@ pub fn sys_getsid(pid: i32) -> SyscallResult {
             pid,
             process.sid.as_u64()
         );
-        SyscallResult::Ok(process.sid.as_u64())
+        SyscallResult::Ok(own.number(process.sid))
     }
 }
 
@@ -198,6 +200,7 @@ pub fn sys_getpgid(pid: i32) -> SyscallResult {
         }
     };
 
+    let own = crate::task::thread::current_pid_ns();
     if pid == 0 {
         let (_, process) = match manager.find_process_by_thread(thread_id) {
             Some(p) => p,
@@ -205,16 +208,16 @@ pub fn sys_getpgid(pid: i32) -> SyscallResult {
                 return SyscallResult::Err(ESRCH);
             }
         };
-        SyscallResult::Ok(process.pgid.as_u64())
+        SyscallResult::Ok(own.number(process.pgid))
     } else {
-        let target_pid = ProcessId::new(pid as u64);
+        let target_pid = own.process(pid as u64);
         let process = match manager.get_process(target_pid) {
             Some(p) => p,
             None => {
                 return SyscallResult::Err(ESRCH);
             }
         };
-        SyscallResult::Ok(process.pgid.as_u64())
+        SyscallResult::Ok(own.number(process.pgid))
     }
 }
 
@@ -263,10 +266,11 @@ pub fn sys_setpgid(pid: i32, pgid: i32) -> SyscallResult {
     };
 
     // Determine target process
+    let own = crate::task::thread::current_pid_ns();
     let target_pid = match pid {
         0 => caller_pid,
         p if p < 0 => return SyscallResult::Err(ESRCH),
-        p => ProcessId::new(p as u64),
+        p => own.process(p as u64),
     };
     // A PID naming a thread that does not lead its group is not a process
     // (Linux: EINVAL).
@@ -279,7 +283,7 @@ pub fn sys_setpgid(pid: i32, pgid: i32) -> SyscallResult {
     let new_pgid = if pgid == 0 {
         target_pid
     } else {
-        ProcessId::new(pgid as u64)
+        own.process(pgid as u64)
     };
 
     let (target_sid, target_parent, target_exec) = match manager.get_process(target_pid) {

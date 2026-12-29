@@ -11,6 +11,7 @@ use crate::net::{control, netdevice};
 use crate::process::privilege::{allowed, require, Operation};
 use crate::socket::object::{Socket, SocketProto};
 use crate::socket::owner::{self, Target};
+use crate::task::thread::current_pid_ns;
 use alloc::sync::Arc;
 
 const FIOSETOWN: u64 = 0x8901;
@@ -51,11 +52,11 @@ fn handle(socket: &Arc<Socket>, request: u64, arg: u64) -> Result<(), u64> {
             copy_to_user(arg as *mut i32, &i32::from(at_mark))
         }
         FIOSETOWN | SIOCSPGRP => {
-            let target = Target::from_int(copy_from_user(arg as *const i32)?).map_err(errno)?;
+            let target = Target::from_int(copy_from_user(arg as *const i32)?, &current_pid_ns()).map_err(errno)?;
             owner::set(socket, target).map_err(errno)
         }
         FIOGETOWN | SIOCGPGRP => {
-            copy_to_user(arg as *mut i32, &Target::to_int(socket.common.owner()))
+            copy_to_user(arg as *mut i32, &Target::to_int(socket.common.owner(), &current_pid_ns()))
         }
         netdevice::SIOCGIFCONF => interface_list(arg),
         netdevice::SIOCADDRT | netdevice::SIOCDELRT => {

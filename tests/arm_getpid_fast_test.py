@@ -12,17 +12,18 @@ class ArmGetpid(unittest.TestCase):
         # point, then the lookup it calls.
         leaf=(ROOT/'kernel/src/syscall/leaf.rs').read_text()
         lookup=item(leaf,'fn current_pid(')
-        shared=item(leaf,'pub fn sys_getpid(')+'\n'+lookup[:lookup.index('    // Disable interrupts when accessing process manager')]+'''    panic!("caller has no immutable group");
+        account='\n'.join(item(leaf,name) for name in ('pub(crate) fn account_pid(','fn of_account(')).replace('pub(crate)', 'pub')
+        shared=account+item(leaf,'pub fn sys_getpid(')+'\n'+lookup[:lookup.index('    // Disable interrupts when accessing process manager')]+'''    panic!("caller has no immutable group");
 }'''
         run_rust(self,r'''
 use std::sync::atomic::{AtomicU64,Ordering};
 static TID:AtomicU64=AtomicU64::new(7);
 pub fn arch_without_interrupts<T>(f:impl FnOnce()->T)->T{f()}
 pub mod task {
- pub mod thread{pub struct Account{pub process_id:u64}pub struct Thread{pub cpu_account:Option<Account>}}
+ pub mod thread{pub struct CpuAccount{pub process_id:u64,pub shown_id:u64}pub struct Thread{pub cpu_account:Option<CpuAccount>}}
  pub mod scheduler{pub fn current_thread_id()->Option<u64>{Some(crate::TID.load(crate::Ordering::Relaxed))}}
 }
-static THREAD:task::thread::Thread=task::thread::Thread{cpu_account:Some(task::thread::Account{process_id:42})};
+static THREAD:task::thread::Thread=task::thread::Thread{cpu_account:Some(task::thread::CpuAccount{process_id:42,shown_id:2})};
 pub mod per_cpu_aarch64{pub fn current_thread_ptr()->*const u8{(&crate::THREAD as *const crate::task::thread::Thread).cast()}}
 pub mod arch_impl {
  pub trait PerCpuOps{fn current_thread_ptr()->*const u8;}
@@ -49,7 +50,7 @@ fn result_to_u64(result:syscall::SyscallResult)->u64{match result{syscall::Sysca
 @ARM@
 #[test]fn same_process_from_each_thread_without_manager(){
  let _=result_to_u64;
- for tid in [7,8]{TID.store(tid,Ordering::Relaxed);assert_eq!(sys_getpid(),42);assert_eq!(gpu::caller(),Ok(42));}
+ for tid in [7,8]{TID.store(tid,Ordering::Relaxed);assert_eq!(sys_getpid(),2);assert_eq!(gpu::caller(),Ok(42));}
 }
 '''.replace('@SHARED@',shared).replace('@ARM@',arm).replace('@GPU@',gpu))
 if __name__=='__main__':unittest.main()

@@ -52,6 +52,12 @@ mod process {
     }
     pub fn with_process_manager<T>(f: impl FnOnce(&mut ProcessManager) -> T) -> Option<T> { Some(crate::TABLE.with(|t| f(&mut t.borrow_mut()))) }
 }
+mod task { pub mod thread {
+    pub fn current_pid_ns() -> First { First }
+    /// The giver is in the first PID namespace, whose numbers are the kernel's.
+    pub struct First;
+    impl First { pub fn process(&self, number: u64) -> crate::process::ProcessId { crate::process::ProcessId::new(number) } }
+} }
 mod console { pub mod vt {
     pub fn display_owner() -> Option<(u64, u32)> { Some((1, 1)) }
     pub fn take_display_nested(target: u64, _: u32) -> Result<(), i32> {

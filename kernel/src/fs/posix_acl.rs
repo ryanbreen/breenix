@@ -22,6 +22,7 @@
 //! mode when the ACL is read or checked. A chmod therefore edits no
 //! attribute, and a crash cannot leave the mode and those entries
 //! disagreeing, since the entries live in the mode.
+use super::{Kgid, Kuid};
 use alloc::vec::Vec;
 
 /// The attribute names (acl(5), xattr(7)).
@@ -115,6 +116,22 @@ impl Acl {
         &self.entries
     }
 
+    /// With each named user's and group's ID as `user` and `group` give it; the
+    /// error of the first that has none (`syscall::xattr`).
+    pub fn with_ids(
+        mut self, user: impl Fn(u32) -> Result<u32, i32>, group: impl Fn(u32) -> Result<u32, i32>,
+    ) -> Result<Self, i32> {
+        for entry in &mut self.entries {
+            entry.id = match entry.tag {
+                USER => user(entry.id)?,
+                GROUP => group(entry.id)?,
+                _ => entry.id,
+            };
+        }
+        self.entries.sort_unstable_by_key(|entry| (entry.tag, entry.id));
+        Ok(self)
+    }
+
     /// The value as stored and returned by getxattr(2).
     pub fn encode(&self) -> Result<Vec<u8>, i32> {
         let mut out = Vec::new();
@@ -198,7 +215,7 @@ impl Acl {
     /// with `mode`, owner `uid` and group `gid`. The owner, mask (or owning
     /// group, without a mask) and other permissions come from `mode`. Root's
     /// override is the caller's (`Credentials::may_acl`).
-    pub fn grants(&self, mode: u32, uid: u32, gid: u32, euid: u32, in_group: impl Fn(u32) -> bool, wanted: u32) -> bool {
+    pub fn grants(&self, mode: u32, uid: Kuid, gid: Kgid, euid: Kuid, in_group: impl Fn(Kgid) -> bool, wanted: u32) -> bool {
         let wanted = wanted & 7;
         let has = |perm: u32| perm & wanted == wanted;
         // 1. The owner: ACL_USER_OBJ.
@@ -208,7 +225,7 @@ impl Acl {
         let masked = self.has_mask();
         let mask = if masked { (mode >> 3) & 7 } else { 7 };
         // 2. A named user: that entry and the mask.
-        if let Some(entry) = self.entries.iter().find(|entry| entry.tag == USER && entry.id == euid) {
+        if let Some(entry) = self.entries.iter().find(|entry| entry.tag == USER && Kuid::stored(entry.id) == euid) {
             return has(u32::from(entry.perm) & mask);
         }
         // 3. The owning group or a named group: a matching entry whose
@@ -217,7 +234,7 @@ impl Acl {
         for entry in &self.entries {
             let perm = match entry.tag {
                 GROUP_OBJ if in_group(gid) => if masked { u32::from(entry.perm) } else { (mode >> 3) & 7 },
-                GROUP if in_group(entry.id) => u32::from(entry.perm),
+                GROUP if in_group(Kgid::stored(entry.id)) => u32::from(entry.perm),
                 _ => continue,
             };
             matched = true;
@@ -252,6 +269,8 @@ mod tests {
     }
 
     const U: u32 = UNDEFINED_ID;
+    const OWNER: Kuid = Kuid::stored(10);
+    const GROUP_30: Kgid = Kgid::stored(30);
 
     #[test]
     fn validity_follows_acl5() {
@@ -284,8 +303,10 @@ mod tests {
         let list = acl(&[(USER_OBJ, 6, U), (USER, 7, 20), (USER, 0, 21), (GROUP_OBJ, 4, U),
             (GROUP, 2, 40), (MASK, 6, U), (OTHER, 4, U)]);
         let mode = 0o100664;
-        let none = |_: u32| false;
-        let check = |euid: u32, groups: &[u32], wanted: u32| list.grants(mode, 10, 30, euid, |g| groups.contains(&g), wanted);
+        let none = |_: Kgid| false;
+        let check = |euid: u32, groups: &[u32], wanted: u32| {
+            list.grants(mode, OWNER, GROUP_30, Kuid::stored(euid), |g| groups.contains(&g.number()), wanted)
+        };
         assert!(check(10, &[], 6) && !check(10, &[], 1));
         // A named user's entry is limited by the mask, and decides alone.
         assert!(check(20, &[], 6) && !check(20, &[], 1));
@@ -297,7 +318,8 @@ mod tests {
         assert!(!check(50, &[40], 4), "a matched group does not fall through to other");
         assert!(check(50, &[], 4) && !check(50, &[], 2));
         // The mode owns the mask: chmod g-w takes write from the named and group entries.
-        assert!(!list.grants(0o100644, 10, 30, 20, none, 2) && list.grants(0o100644, 10, 30, 20, none, 4));
+        let alice = |wanted| list.grants(0o100644, OWNER, GROUP_30, Kuid::stored(20), none, wanted);
+        assert!(!alice(2) && alice(4));
     }
 
     #[test]

@@ -12,7 +12,12 @@ use super::userptr::{copy_from_user, copy_to_user};
 use super::SyscallResult;
 use crate::process::{manager, ProcessId};
 use crate::signal::constants::*;
+use crate::process::credentials::ProcessCredentials;
+use crate::process::user_ns::{holds_over, Holder, Over, UserNs};
+use crate::fs::attrs::Kuid;
+use crate::signal::origin::Origin;
 use crate::signal::types::{Again, SigInfo, SignalAction, StackT};
+use crate::task::thread::current_pid_ns;
 use crate::socket::owner::Target;
 
 /// Userspace address limit - addresses must be below this to be valid userspace (x86_64)
@@ -42,15 +47,15 @@ pub fn sys_kill(pid: i64, sig: i32) -> SyscallResult {
     let sender = current_sender();
     let info = sender.info(SI_USER);
     if pid > 0 {
-        send_signal_to_process(ProcessId::new(pid as u64), sig, sender, info)
+        send_signal_to_process(current_pid_ns().process(pid as u64), sig, &sender, info)
     } else if pid == 0 {
-        send_signal_to_caller_process_group(sig, sender, info)
+        send_signal_to_caller_process_group(sig, &sender, info)
     } else if pid == -1 {
         // The designated init is excluded when one exists; with no designated
         // init, no process is excluded by identity.
-        send_signal_to_all_processes(sig, sender, info)
+        send_signal_to_all_processes(sig, &sender, info)
     } else {
-        send_signal_to_process_group(ProcessId::new(pid.unsigned_abs()), sig, sender, info)
+        send_signal_to_process_group(current_pid_ns().process(pid.unsigned_abs()), sig, &sender, info)
     }
 }
 
@@ -69,7 +74,7 @@ pub fn sys_kill(pid: i64, sig: i32) -> SyscallResult {
 pub(crate) fn send_signal_to_login_tag(tag: u64, sig: u32) -> SyscallResult {
     let sender = current_sender();
     let info = sender.info(SI_USER);
-    send_signal_to_each(|p| p.login_tag == tag, sig, sender, info)
+    send_signal_to_each(|p| p.login_tag == tag, sig, &sender, info)
 }
 
 /// rt_sigqueueinfo(pid, sig, info) - sigqueue: send `sig` to process `pid`
@@ -94,12 +99,13 @@ pub fn sys_rt_sigqueueinfo(pid: i64, sig: i32, info_ptr: u64) -> SyscallResult {
     }
     let code = given.0[1] as u32 as i32;
     let sender = current_sender();
-    if (code >= 0 || code == SI_TKILL) && sender.row() != Some(pid as u64) {
+    let target = current_pid_ns().process(pid as u64);
+    if (code >= 0 || code == SI_TKILL) && sender.row() != Some(target.as_u64()) {
         return SyscallResult::Err(EPERM as u64);
     }
     let errno = (given.0[0] >> 32) as u32 as i32;
     let info = SigInfo { code, errno, fields: [given.0[2], given.0[3]], ..SigInfo::kernel() };
-    send_signal_to_process(ProcessId::new(pid as u64), sig, sender, info)
+    send_signal_to_process(target, sig, &sender, info.into())
 }
 
 /// pidfd_send_signal(pidfd, sig, info, flags): send `sig` to what pidfd
@@ -123,8 +129,13 @@ pub fn sys_pidfd_send_signal(pidfd: i32, sig: i32, info_ptr: u64, flags: u32) ->
         Err(errno) => return SyscallResult::Err(errno as u64),
     };
     let pid = target.pid;
+    // "The PID namespace of the target process is not the same as, or a descendant of,"
+    // the caller's.
+    if current_pid_ns().shows(pid).is_none() {
+        return SyscallResult::Err(EINVAL as u64);
+    }
     let sender = current_sender();
-    let send = |sender: Sender, info: SigInfo| match scope {
+    let send = |sender: &Sender, info: Origin| match scope {
         super::pidfd_rules::Scope::Thread => send_signal(pid, sig, sender, info, Recipient::Thread),
         super::pidfd_rules::Scope::Process => send_signal_to_process(pid, sig, sender, info),
         // The group whose ID is the target's own: a thread that leads no
@@ -133,7 +144,7 @@ pub fn sys_pidfd_send_signal(pidfd: i32, sig: i32, info_ptr: u64, flags: u32) ->
     };
     if info_ptr == 0 {
         let info = sender.info(SI_USER);
-        return send(sender, info);
+        return send(&sender, info);
     }
     let given: crate::signal::LinuxSigInfo =
         match copy_from_user(info_ptr as *const crate::signal::LinuxSigInfo) {
@@ -148,7 +159,7 @@ pub fn sys_pidfd_send_signal(pidfd: i32, sig: i32, info_ptr: u64, flags: u32) ->
     }
     let errno = (given.0[0] >> 32) as u32 as i32;
     let info = SigInfo { code, errno, fields: [given.0[2], given.0[3]], ..SigInfo::kernel() };
-    send(sender, info)
+    send(&sender, info.into())
 }
 
 /// The thread group of row `pid`, while it has a row.
@@ -162,7 +173,7 @@ pub fn sys_tgkill(tgid: i64, tid: i64, sig: i32) -> SyscallResult {
     if tgid <= 0 {
         return SyscallResult::Err(EINVAL as u64);
     }
-    send_signal_to_thread(Some(tgid as u64), tid, sig)
+    send_signal_to_thread(Some(current_pid_ns().process(tgid as u64).as_u64()), tid, sig)
 }
 
 /// tkill(tid, sig) - send `sig` to thread `tid`, of whichever process.
@@ -179,7 +190,7 @@ fn send_signal_to_thread(tgid: Option<u64>, tid: i64, sig: i32) -> SyscallResult
     // PROCESS_MANAGER (#1650), when its identity names the thread group and
     // its number is still its ID (`Thread::number`).
     #[cfg(target_arch = "x86_64")]
-    if sig != 0 {
+    if sig != 0 && current_pid_ns().is_first() {
         if let Some((row, signals)) = crate::task::scheduler::thread_signals(tid as u64) {
             let group = signals.mirror.identity().map(|identity| identity.tgid as u64);
             if group.is_some() && row == tid as u64 && tgid.map_or(true, |tgid| Some(tgid) == group) {
@@ -197,10 +208,8 @@ fn send_signal_to_thread(tgid: Option<u64>, tid: i64, sig: i32) -> SyscallResult
         let Some(ref manager) = *manager_guard else {
             return SyscallResult::Err(ESRCH as u64);
         };
-        match manager.find_thread_numbered(tid as u64) {
-            Some((_, p))
-                if !p.is_terminated()
-                    && tgid.map_or(true, |tgid| tgid == p.thread_group_id.unwrap_or(tid as u64)) =>
+        match manager.find_thread_numbered(current_pid_ns().process(tid as u64)) {
+            Some((_, p)) if !p.is_terminated() && tgid.map_or(true, |tgid| tgid == p.thread_group().as_u64()) =>
             {
                 p.id
             }
@@ -208,7 +217,7 @@ fn send_signal_to_thread(tgid: Option<u64>, tid: i64, sig: i32) -> SyscallResult
         }
     };
     let sender = current_sender();
-    send_signal(row, sig, sender, sender.info(SI_TKILL), Recipient::Thread)
+    send_signal(row, sig, &sender, sender.info(SI_TKILL), Recipient::Thread)
 }
 
 /// Generate SIGPIPE for the calling thread's own process after a write to a
@@ -225,6 +234,7 @@ pub(crate) fn raise_sigpipe() {
     let mut manager_guard = manager();
     if let Some(ref mut manager) = *manager_guard {
         if let Some((_, process)) = manager.find_process_by_thread_mut(thread_id) {
+            let info = info.read_by(process);
             process.signals.set_pending_info(SIGPIPE, info);
         }
     }
@@ -318,8 +328,8 @@ pub(crate) fn claim_kill_locked(
 /// exit has just orphaned while one of its members is stopped (POSIX _exit).
 /// Must be called with no process-manager lock held.
 pub(crate) fn signal_orphaned_group(pgid: ProcessId) {
-    let _ = send_signal_to_process_group(pgid, SIGHUP, Sender::Kernel, SigInfo::kernel());
-    let _ = send_signal_to_process_group(pgid, SIGCONT, Sender::Kernel, SigInfo::kernel());
+    let _ = send_signal_to_process_group(pgid, SIGHUP, &Sender::Kernel, SigInfo::kernel().into());
+    let _ = send_signal_to_process_group(pgid, SIGCONT, &Sender::Kernel, SigInfo::kernel().into());
 }
 
 /// Send the signals an exit owes those it left behind
@@ -375,15 +385,25 @@ fn send_to_survivors() {
         {
             crate::task::process_task::wake_group_parent(told, child);
         }
+        // The end of a PID namespace's first process ends the others, and it is waited for
+        // once they have ended.
+        while let Some(pids) = crate::process::with_process_manager(|manager| manager.take_namespace_end()).flatten() {
+            let member = |p: &crate::process::Process| !p.is_terminated() && p.pid_ns.is_within(&pids);
+            let _ = send_signal_to_each(member, SIGKILL, &Sender::Kernel, SigInfo::kernel().into());
+        }
+        while let Some((first, told)) =
+            crate::process::with_process_manager(|manager| manager.take_namespace_ended()).flatten()
+        {
+            crate::task::process_task::wake_group_parent(told, first);
+        }
         while super::ptrace::release_one() {}
         // PR_SET_PDEATHSIG(2const): si_pid is the parent that ended.
-        let Some((pid, sig, parent, uid)) =
+        let Some((pid, (sig, process, user))) =
             crate::process::with_process_manager(|manager| manager.take_parent_death()).flatten()
         else {
             break;
         };
-        let info = SigInfo::sender(crate::signal::constants::SI_USER, parent, uid);
-        let _ = send_signal_to_process(pid, sig, Sender::Kernel, info);
+        let _ = send_signal_to_process(pid, sig, &Sender::Kernel, Origin::From { code: SI_USER, process, user, word: 0 });
     }
 }
 
@@ -404,52 +424,66 @@ fn signal_orphaned_groups() {
 /// and SI_KERNEL in the siginfo. A stop signal is discarded for an orphaned
 /// group, as kill() takes it. Must be called with no process-manager lock held.
 pub(crate) fn signal_pgrp_from_kernel(pgid: ProcessId, sig: u32) {
-    let _ = send_signal_to_process_group(pgid, sig, Sender::Kernel, SigInfo::kernel());
+    let _ = send_signal_to_process_group(pgid, sig, &Sender::Kernel, SigInfo::kernel().into());
 }
 
 /// Send `sig` from the kernel to process `pid`, with no permission check and
 /// SI_KERNEL in the siginfo. Must be called with no process-manager lock held.
 pub(crate) fn signal_process_from_kernel(pid: ProcessId, sig: u32) {
-    let _ = send_signal_to_process(pid, sig, Sender::Kernel, SigInfo::kernel());
+    let _ = send_signal_to_process(pid, sig, &Sender::Kernel, SigInfo::kernel().into());
 }
 
 /// The user whose permission a signal needs: a sender's, or, for each signal to a socket's
 /// owner, that of whoever set the owner, as it was then (POSIX fcntl).
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct Setter {
-    uid: u32,
-    euid: u32,
-    /// CAP_KILL.
-    any: bool,
+    uid: Kuid,
+    euid: Kuid,
+    /// Its capabilities, and the user namespace that they count in.
+    effective: u64,
+    user_ns: UserNs,
 }
 
 impl Setter {
+    fn of(cred: &ProcessCredentials) -> Self {
+        let effective = cred.capabilities.effective();
+        Self { uid: cred.uid, euid: cred.euid, effective, user_ns: cred.user_ns.clone() }
+    }
+
+    /// The kernel's own user, for a thread without a process.
+    fn root() -> Self {
+        let effective = crate::process::capability::Capabilities::ROOT.effective();
+        Self { uid: Kuid::ROOT, euid: Kuid::ROOT, effective, user_ns: UserNs::FIRST }
+    }
+
     /// POSIX kill's rule about a target with real user ID `uid` and saved
-    /// set-user-ID `suid`.
-    fn may_signal(self, uid: u32, suid: u32) -> bool {
-        self.any || [self.uid, self.euid].iter().any(|&id| id == uid || id == suid)
+    /// set-user-ID `suid`, in the user namespace `user_ns`.
+    fn may_signal(&self, uid: Kuid, suid: Kuid, user_ns: &UserNs) -> bool {
+        let holder = Holder { ns: &self.user_ns, euid: self.euid, effective: self.effective };
+        holds_over(holder, crate::process::capability::KILL, Over::Owner(user_ns))
+            || [self.uid, self.euid].iter().any(|&id| id == uid || id == suid)
     }
 
     /// The calling thread's process. PROCESS_MANAGER is not held.
     pub(crate) fn current() -> Setter {
         match current_sender() {
             Sender::Process { user, .. } => user,
-            _ => Setter { uid: 0, euid: 0, any: true },
+            _ => Setter::root(),
         }
     }
 }
 
-fn send_signal_to_owner(target: Target, sig: u32, sender: Sender) -> SyscallResult {
+fn send_signal_to_owner(target: Target, sig: u32, sender: &Sender) -> SyscallResult {
     match target {
-        Target::Process(id) => send_signal_to_process(ProcessId::new(id.into()), sig, sender, SigInfo::kernel()),
-        Target::Group(id) => send_signal_to_process_group(ProcessId::new(id.into()), sig, sender, SigInfo::kernel()),
+        Target::Process(id) => send_signal_to_process(id, sig, sender, SigInfo::kernel().into()),
+        Target::Group(id) => send_signal_to_process_group(id, sig, sender, SigInfo::kernel().into()),
     }
 }
 
 /// ESRCH when no process or process group has the ID in `target`. Must be
 /// called with no process-manager lock held.
 pub(crate) fn owner_exists(target: Target) -> Result<(), i32> {
-    match send_signal_to_owner(target, 0, Sender::Kernel) {
+    match send_signal_to_owner(target, 0, &Sender::Kernel) {
         SyscallResult::Ok(_) => Ok(()),
         SyscallResult::Err(_) => Err(ESRCH),
     }
@@ -458,12 +492,11 @@ pub(crate) fn owner_exists(target: Target) -> Result<(), i32> {
 /// Send `sig` to a socket's owner, as far as `setter` may signal it. Must be
 /// called with no process-manager lock held.
 pub(crate) fn signal_owner(target: Target, setter: Setter, sig: u32) {
-    let _ = send_signal_to_owner(target, sig, Sender::OwnerSetter(setter));
+    let _ = send_signal_to_owner(target, sig, &Sender::OwnerSetter(setter));
 }
 
 /// Who sends a signal: a process, whose permission to signal each target is
 /// checked and whose identity the siginfo reports, or the kernel.
-#[derive(Clone, Copy)]
 enum Sender {
     /// `row` is the calling thread's own row, `tgid` its process.
     Process { row: u64, tgid: u64, user: Setter, sid: ProcessId },
@@ -490,22 +523,23 @@ impl Sender {
     /// except that SIGCONT may go to any process in its session. Signal 0
     /// checks the same permission.
     fn may_signal(&self, target: &crate::process::Process, sig: u32) -> bool {
-        match *self {
+        let may = |user: &Setter| user.may_signal(target.cred.uid, target.cred.suid, &target.cred.user_ns);
+        match self {
             Sender::Kernel => true,
-            Sender::KernelToImage(exec_id) => target.exec_id == exec_id,
-            Sender::Process { user, sid, .. } => {
-                user.may_signal(target.cred.uid, target.cred.suid) || (sig == SIGCONT && sid == target.sid)
-            }
-            Sender::OwnerSetter(user) => user.may_signal(target.cred.uid, target.cred.suid),
+            Sender::KernelToImage(exec_id) => target.exec_id == *exec_id,
+            Sender::Process { user, sid, .. } => may(user) || (sig == SIGCONT && *sid == target.sid),
+            Sender::OwnerSetter(user) => may(user),
         }
     }
 
     /// The siginfo of a signal this sender sends with `code`: its PID and
     /// real user ID, or SI_KERNEL from the kernel.
-    fn info(&self, code: i32) -> SigInfo {
-        match *self {
-            Sender::Process { tgid, user, .. } => SigInfo::sender(code, tgid as u32, user.uid),
-            Sender::Kernel | Sender::KernelToImage(_) | Sender::OwnerSetter(_) => SigInfo::kernel(),
+    fn info(&self, code: i32) -> Origin {
+        match self {
+            Sender::Process { tgid, user, .. } => {
+                Origin::From { code, process: ProcessId::new(*tgid), user: user.uid, word: 0 }
+            }
+            Sender::Kernel | Sender::KernelToImage(_) | Sender::OwnerSetter(_) => SigInfo::kernel().into(),
         }
     }
 }
@@ -526,11 +560,7 @@ fn current_sender() -> Sender {
         .map(|(pid, process)| Sender::Process {
             row: pid.as_u64(),
             tgid: process.thread_group_id.unwrap_or(pid.as_u64()),
-            user: Setter {
-                uid: process.cred.uid,
-                euid: process.cred.euid,
-                any: process.cred.has(crate::process::capability::KILL),
-            },
+            user: Setter::of(&process.cred),
             sid: process.sid,
         })
         .unwrap_or(Sender::Kernel)
@@ -547,7 +577,12 @@ fn current_sender_lockless() -> Option<Sender> {
     Some(Sender::Process {
         row,
         tgid: identity.tgid as u64,
-        user: Setter { uid: identity.uid, euid: identity.euid, any: identity.has(crate::process::capability::KILL) },
+        user: Setter {
+            uid: Kuid::stored(identity.uid),
+            euid: Kuid::stored(identity.euid),
+            effective: identity.capabilities,
+            user_ns: UserNs::FIRST,
+        },
         sid: ProcessId::new(identity.sid as u64),
     })
 }
@@ -562,9 +597,14 @@ fn current_sender_lockless() -> Option<Sender> {
 /// needed: another kind of signal or sender, a target the thread index does
 /// not hold live, an identity or a disposition not readable without the lock.
 #[cfg(target_arch = "x86_64")]
-fn send_signal_lockless(target: ProcessId, sig: u32, sender: &Sender, info: &SigInfo, to: Recipient) -> Option<SyscallResult> {
+fn send_signal_lockless(target: ProcessId, sig: u32, sender: &Sender, info: &Origin, to: Recipient) -> Option<SyscallResult> {
     use core::sync::atomic::Ordering;
-    let Sender::Process { user, .. } = *sender else {
+    let Sender::Process { user, .. } = sender else {
+        return None;
+    };
+    // From one process of the first namespaces to another, whose numbers are the
+    // kernel's: another's row publishes no identity.
+    let Origin::From { code, process, user: from, word: 0 } = *info else {
         return None;
     };
     let bit = sig_mask(sig);
@@ -574,7 +614,9 @@ fn send_signal_lockless(target: ProcessId, sig: u32, sender: &Sender, info: &Sig
         || sig == SIGKILL
         || sig == SIGCONT
         || bit & STOP_SIGNALS != 0
-        || (info.code != SI_USER && info.code != SI_TKILL)
+        || (code != SI_USER && code != SI_TKILL)
+        || !user.user_ns.is_first()
+        || !current_pid_ns().is_first()
     {
         return None;
     }
@@ -582,7 +624,7 @@ fn send_signal_lockless(target: ProcessId, sig: u32, sender: &Sender, info: &Sig
     let (_, signals) = crate::task::scheduler::thread_signals(tid)?;
     let identity = signals.mirror.identity()?;
     // `Sender::may_signal`; SIGCONT, the session exception, takes the other path.
-    if !user.may_signal(identity.uid, identity.suid) {
+    if !user.may_signal(Kuid::stored(identity.uid), Kuid::stored(identity.suid), &UserNs::FIRST) {
         return Some(SyscallResult::Err(EPERM as u64));
     }
     let accepts = |signals: &crate::signal::ThreadSignals| signals.accepts() & bit != 0;
@@ -613,10 +655,9 @@ fn send_signal_lockless(target: ProcessId, sig: u32, sender: &Sender, info: &Sig
     if signals.mirror.ignored() & bit != 0 && signals.blocked.load(Ordering::Relaxed) & bit == 0 {
         return Some(SyscallResult::Ok(0));
     }
-    let word = info.fields[0];
     // One is pending already. The row knows whether it was sent to the same of the
     // thread and the process, and so stands for this one.
-    if !signals.post_sent(sig, word as u32, (word >> 32) as u32, to == Recipient::Thread) {
+    if !signals.post_sent(sig, process.as_u64() as u32, from.number(), to == Recipient::Thread) {
         return None;
     }
     // What the choice and the discard check read may have changed before the
@@ -672,7 +713,7 @@ enum Recipient {
 /// of which stands for the one signal it may have pending, as Linux charges a
 /// timer's preallocated signal to its creator. Every row is counted, exited
 /// ones included, and a thread group's timers once, at its leader.
-pub(crate) fn sigpending_charged(manager: &crate::process::ProcessManager, uid: u32) -> u64 {
+pub(crate) fn sigpending_charged(manager: &crate::process::ProcessManager, uid: Kuid) -> u64 {
     manager
         .iter_processes()
         .filter(|(_, p)| p.cred.uid == uid)
@@ -684,7 +725,7 @@ pub(crate) fn sigpending_charged(manager: &crate::process::ProcessManager, uid: 
         .sum()
 }
 
-fn send_signal_to_process(target_pid: ProcessId, sig: u32, sender: Sender, info: SigInfo) -> SyscallResult {
+fn send_signal_to_process(target_pid: ProcessId, sig: u32, sender: &Sender, info: Origin) -> SyscallResult {
     send_signal(target_pid, sig, sender, info, Recipient::Process)
 }
 
@@ -693,8 +734,8 @@ fn send_signal_to_process(target_pid: ProcessId, sig: u32, sender: Sender, info:
 /// check, as for any signal the kernel raises, and EPERM for a process that
 /// has exec'd since. Takes PROCESS_MANAGER and the scheduler, so the caller
 /// holds neither and no IPC lock.
-pub(crate) fn send_kernel_signal(pid: ProcessId, sig: u32, info: SigInfo, exec_id: u64) -> Result<(), u64> {
-    match send_signal(pid, sig, Sender::KernelToImage(exec_id), info, Recipient::Process) {
+pub(crate) fn send_kernel_signal(pid: ProcessId, sig: u32, info: Origin, exec_id: u64) -> Result<(), u64> {
+    match send_signal(pid, sig, &Sender::KernelToImage(exec_id), info, Recipient::Process) {
         SyscallResult::Ok(_) => Ok(()),
         SyscallResult::Err(e) => Err(e),
     }
@@ -703,9 +744,9 @@ pub(crate) fn send_kernel_signal(pid: ProcessId, sig: u32, info: SigInfo, exec_i
 /// Send `sig` with `info` to the process `target` is a row of, or to that
 /// row's thread. Signal 0 only checks that the target exists and that the
 /// sender may signal it.
-fn send_signal(target: ProcessId, sig: u32, sender: Sender, info: SigInfo, to: Recipient) -> SyscallResult {
+fn send_signal(target: ProcessId, sig: u32, sender: &Sender, info: Origin, to: Recipient) -> SyscallResult {
     #[cfg(target_arch = "x86_64")]
-    if let Some(result) = send_signal_lockless(target, sig, &sender, &info, to) {
+    if let Some(result) = send_signal_lockless(target, sig, sender, &info, to) {
         return result;
     }
     let caller_tid = crate::task::scheduler::current_thread_id();
@@ -737,6 +778,19 @@ fn send_signal(target: ProcessId, sig: u32, sender: Sender, info: SigInfo, to: R
                 }
             }
         };
+
+        // pid_namespaces(7): the first process of a namespace has no handler for these two,
+        // so they have an effect on it only from a namespace above.
+        if matches!(sig, SIGKILL | SIGSTOP) && matches!(sender, Sender::Process { .. }) {
+            let guarded = manager.get_process(target).is_some_and(|row| {
+                !row.pid_ns.is_first()
+                    && row.pid_ns.init() == Some(ProcessId::new(group))
+                    && current_pid_ns().is_within(&row.pid_ns)
+            });
+            if guarded {
+                return SyscallResult::Ok(0);
+            }
+        }
 
         // Process signals belong to the surviving row once exec has marked
         // its peers, even while the old leader remains inside a syscall.
@@ -810,6 +864,7 @@ fn send_signal(target: ProcessId, sig: u32, sender: Sender, info: SigInfo, to: R
         if let Some(process) = manager.get_process_mut(recipient) {
             // What was sent before this without the lock is pending before it.
             process.signals.collect_sent_signals();
+            let info = info.read_by(process);
             let process_directed = to == Recipient::Process;
             if at_limit || !process.signals.try_generate(sig, info, process_directed) {
                 // sigqueue(3), rt_sigqueueinfo(2), and tgkill(2) fail with
@@ -866,11 +921,28 @@ fn send_signal(target: ProcessId, sig: u32, sender: Sender, info: SigInfo, to: R
     }
 }
 
+/// reboot(2) in a created PID namespace: its first process ends as if `sig` had killed it.
+pub(crate) fn end_namespace(pids: &crate::process::pid_ns::PidNs, sig: u32) {
+    let status = -(sig as i32);
+    let claimed = {
+        let mut guard = manager();
+        guard.as_mut().and_then(|manager| {
+            let first = pids.init()?;
+            let live = manager.group_rows(first.as_u64()).next()?.id;
+            Some((live, claim_kill_locked(manager, live, status)))
+        })
+    };
+    if let Some((first, claimed)) = claimed {
+        crate::signal::delivery::terminate_thread_group_peers(first, status);
+        kill_process_now(first, status, Some(claimed));
+    }
+}
+
 /// Send a signal to all processes in the caller's process group
 ///
 /// This implements kill(0, sig) - sends the signal to all processes
 /// that belong to the same process group as the calling process.
-fn send_signal_to_caller_process_group(sig: u32, sender: Sender, info: SigInfo) -> SyscallResult {
+fn send_signal_to_caller_process_group(sig: u32, sender: &Sender, info: Origin) -> SyscallResult {
     // x86_64: the caller's process group from the identity its row publishes,
     // without PROCESS_MANAGER (#1650).
     #[cfg(target_arch = "x86_64")]
@@ -901,7 +973,7 @@ fn send_signal_to_caller_process_group(sig: u32, sender: Sender, info: SigInfo) 
 /// * 0 if the signal was sent to at least one process
 /// * -EPERM (1) if the sender may signal no member
 /// * -ESRCH (3) if no process is in the group
-fn send_signal_to_process_group(pgid: ProcessId, sig: u32, sender: Sender, info: SigInfo) -> SyscallResult {
+fn send_signal_to_process_group(pgid: ProcessId, sig: u32, sender: &Sender, info: Origin) -> SyscallResult {
     #[cfg(target_arch = "x86_64")]
     if let Some(result) = send_signal_to_group_lockless(pgid, sig, sender, info) {
         return result;
@@ -917,7 +989,7 @@ fn send_signal_to_process_group(pgid: ProcessId, sig: u32, sender: Sender, info:
 /// process-manager path, or no live process is in the group: zombies are
 /// members too, and only the process table knows them.
 #[cfg(target_arch = "x86_64")]
-fn send_signal_to_group_lockless(pgid: ProcessId, sig: u32, sender: Sender, info: SigInfo) -> Option<SyscallResult> {
+fn send_signal_to_group_lockless(pgid: ProcessId, sig: u32, sender: &Sender, info: Origin) -> Option<SyscallResult> {
     let bit = sig_mask(sig);
     if sig == 0
         || !is_valid_signal(sig)
@@ -963,7 +1035,7 @@ fn send_signal_to_group_lockless(pgid: ProcessId, sig: u32, sender: Sender, info
     let (mut sent, mut refused) = (false, false);
     for (_, row) in targets {
         let pid = ProcessId::new(row);
-        let result = send_signal_lockless(pid, sig, &sender, &info, Recipient::Process)
+        let result = send_signal_lockless(pid, sig, sender, &info, Recipient::Process)
             .unwrap_or_else(|| send_signal_to_process(pid, sig, sender, info));
         match result {
             SyscallResult::Ok(_) => sent = true,
@@ -984,17 +1056,16 @@ fn send_signal_to_group_lockless(pgid: ProcessId, sig: u32, sender: Sender, info
 /// This implements kill(-1, sig): every live process the sender may signal,
 /// except the designated init process. If no init is designated, no process
 /// is excluded by identity.
-fn send_signal_to_all_processes(sig: u32, sender: Sender, info: SigInfo) -> SyscallResult {
+fn send_signal_to_all_processes(sig: u32, sender: &Sender, info: Origin) -> SyscallResult {
     let designated_init = match manager().as_ref() {
         Some(manager) => manager.designated_init(),
         None => return SyscallResult::Err(ESRCH as u64),
     };
+    // In a PID namespace of its own, those that it shows, but for its first.
+    let pids = current_pid_ns();
+    let init = if pids.is_first() { designated_init } else { pids.init() };
     send_signal_to_each(
-        |p| {
-            Some(p.id) != designated_init
-                && p.thread_group_id.map_or(true, |group| Some(ProcessId::new(group)) != designated_init)
-                && !p.is_terminated()
-        },
+        |p| Some(p.thread_group()) != init && !p.is_terminated() && p.pid_ns.is_within(&pids),
         sig,
         sender,
         info,
@@ -1040,8 +1111,8 @@ fn next_process_after(
 fn send_signal_to_each(
     member: impl Fn(&crate::process::Process) -> bool,
     sig: u32,
-    sender: Sender,
-    info: SigInfo,
+    sender: &Sender,
+    info: Origin,
 ) -> SyscallResult {
     let mut sent = false;
     let mut refused = false;

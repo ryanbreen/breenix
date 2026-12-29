@@ -8,6 +8,7 @@
 //! - AArch64: Uses Aarch64ExceptionFrame and SavedRegisters (X0-X30, SP, ELR, SPSR)
 
 use super::constants::*;
+use super::origin::Origin;
 use super::types::*;
 use crate::memory::address_space_core::Lookup;
 use crate::memory::anon_map::PrepareWriteError;
@@ -350,6 +351,7 @@ fn sigkill_pending(process: &Process) -> bool {
 fn is_default_stop(process: &Process, sig: u32) -> bool {
     matches!(default_action(sig), SignalDefaultAction::Stop)
         && process.signals.get_handler(sig).is_default()
+        && !process.signals.ignores(sig)
 }
 
 /// Whether a thread of `process` has a stop to act on before it returns to
@@ -1316,12 +1318,12 @@ pub fn notify_parent_of_job_change_locked(
             JobReport::Stopped(sig) => (CLD_STOPPED, sig as i32),
             JobReport::Continued => (CLD_CONTINUED, SIGCONT as i32),
         };
-        Some(SigInfo::child(code, child.id.as_u64() as u32, child.cred.uid, status))
+        Some(Origin::child(code, child, status))
     });
     let notify = manager.get_process(notification.parent_pid)
         .is_some_and(|p| p.signals.get_handler(SIGCHLD).flags & SA_NOCLDSTOP == 0);
     let signal_wake = if notify {
-        manager.queue_process_signal(notification.parent_pid, SIGCHLD, info.unwrap_or_else(SigInfo::kernel))
+        manager.queue_process_signal(notification.parent_pid, SIGCHLD, info.unwrap_or(SigInfo::kernel().into()))
     } else { None };
     let Some(parent) = manager.get_process_mut(notification.parent_pid) else { return; };
     let signal_eligible = parent.signals.has_deliverable_signals();
@@ -2147,7 +2149,7 @@ pub fn notify_parent_of_termination_deferred(notification: &ParentNotification) 
         // dropped once the guard is released (condition C8).
         let auto_reaped = manager.reap_if_unwaited(child_pid);
 
-        let signal_wake = manager.queue_end_signal(parent_pid, child_pid, child_info.unwrap_or_else(SigInfo::kernel));
+        let signal_wake = manager.queue_end_signal(parent_pid, child_pid, child_info.unwrap_or(SigInfo::kernel().into()));
         // Find parent process and wake its child-status wait
         let parent_thread_id = if let Some(parent_process) = manager.get_process_mut(parent_pid) {
             // Send SIGCHLD to parent
@@ -2199,9 +2201,9 @@ pub fn notify_parent_of_termination_deferred(notification: &ParentNotification) 
 
 /// The siginfo of the SIGCHLD `child`'s exit raises: how it ended, its PID
 /// and real user ID, and its exit status or the signal that ended it.
-pub fn child_exit_info(child: &Process) -> SigInfo {
+pub fn child_exit_info(child: &Process) -> Origin {
     let (code, status) = child_exit_code_status(child.exit_code.unwrap_or(0));
-    SigInfo::child(code, child.id.as_u64() as u32, child.cred.uid, status)
+    Origin::child(code, child, status)
 }
 
 /// Internal function called from deliver_default_action

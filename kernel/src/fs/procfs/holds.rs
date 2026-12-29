@@ -4,6 +4,8 @@ use super::{pid_path, text::Text, Hold};
 use crate::fs::namei::{self, Mount, WorkingDir};
 use crate::ipc::fd::{FdKind, FileDescriptor};
 use crate::fs::vfs::{exec::Executable, mount, mount_ops};
+use crate::process::pid_ns::PidNs;
+use crate::process::user_ns::{MapOf, Over, UserNs};
 use crate::process::{namespace, namespaces, privilege, process::Process, ProcessId};
 use crate::syscall::{fs::regular_file, held_open::PathOnly, namespace::NamespaceFile};
 use alloc::{string::String, vec::Vec};
@@ -29,6 +31,54 @@ fn with_manager<T>(
         return Err(13);
     }
     f(manager, p)
+}
+
+/// Which map `h` is.
+fn map_of(h: Hold) -> Option<MapOf> {
+    match h {
+        Hold::UidMap => Some(MapOf::Users),
+        Hold::GidMap => Some(MapOf::Groups),
+        Hold::ProjidMap => Some(MapOf::Projects),
+        _ => None,
+    }
+}
+
+fn user_ns_of(pid: u64) -> Result<UserNs, u64> {
+    let guard = crate::process::manager();
+    let process = guard.as_ref().and_then(|manager| manager.get_process(ProcessId::new(pid)));
+    Ok(process.filter(|process| !process.is_terminated()).ok_or(2u64)?.cred.user_ns.clone())
+}
+
+/// Whether `cred` may open `entry` for writing: `setgroups` takes CAP_SYS_ADMIN over the
+/// namespace then too, as on Linux.
+pub(crate) fn may_open_to_write(entry: super::ProcEntryType, cred: &crate::fs::permissions::Credentials) -> Result<(), u64> {
+    let super::ProcEntryType::Holds(pid, Hold::Setgroups) = entry else { return Ok(()) };
+    let of = user_ns_of(pid)?;
+    if cred.has(crate::process::capability::SYS_ADMIN, Over::Owner(&of)) { Ok(()) } else { Err(13) }
+}
+
+/// write(2) of `text` at `position` to a file that `Hold::of_user_ns`, which `opener`
+/// opened. A map is written whole and once, by `UserNs::write_map`'s rules.
+pub(crate) fn write_user_ns(
+    pid: u64, h: Hold, position: usize, text: &[u8], opener: &crate::fs::permissions::Credentials,
+) -> Result<(), u64> {
+    use crate::syscall::errno::{EINVAL, EPERM};
+    // One write at a time.
+    static WRITING: crate::irq_safe_mutex::IrqSafeMutex<()> = crate::irq_safe_mutex::IrqSafeMutex::new(());
+    let writer = crate::fs::permissions::Credentials::current(false)?;
+    let of = user_ns_of(pid)?;
+    if position != 0 {
+        return Err(EINVAL as u64);
+    }
+    let _one = WRITING.lock();
+    let written = match map_of(h) {
+        Some(which) => of.write_map(which, text, &writer.writer(), &opener.writer()),
+        None => {
+            let admin = |who: &crate::fs::permissions::Credentials| who.has(crate::process::capability::SYS_ADMIN, Over::Owner(&of));
+            if admin(&writer) && admin(opener) { of.write_setgroups(text) } else { Err(EPERM) }
+        }
+    };
+    written.map_err(|errno| errno as u64)
 }
 
 fn parse(path: &str) -> Option<(u64, Hold)> {
@@ -116,7 +166,7 @@ pub(crate) fn follow_fd(path: &str) -> Option<Result<HeldFd, u64>> {
 }
 
 fn namespace_of(pid: u64, link: namespace::Link) -> Result<namespaces::Namespace, u64> {
-    inspect(pid, |p| p.namespaces.get(link.kind()))
+    inspect(pid, |p| p.namespace(link))
 }
 
 /// namespaces(7): the type and inode number a namespace link shows.
@@ -280,7 +330,7 @@ fn joined(parts: &[&[u8]]) -> Result<Vec<u8>, u64> {
 }
 
 // proc_pid_fdinfo(5). O_CLOEXEC is a descriptor bit, not a status flag.
-fn info(fd: HeldFd) -> Result<Vec<u8>, u64> {
+fn info(fd: HeldFd, pids: &PidNs) -> Result<Vec<u8>, u64> {
     use crate::ipc::fd::{flags::FD_CLOEXEC, status_flags::O_CLOEXEC};
     use FdKind::*;
     let flags = fd.status_flags()
@@ -314,30 +364,43 @@ fn info(fd: HeldFd) -> Result<Vec<u8>, u64> {
             None => fd.namespace_node.map_or((0, 0, 0), |n| (0, n.mount, n.ino)),
         },
     };
-    rendered(format_args!("pos:\t{pos}\nflags:\t0{flags:o}\nmnt_id:\t{mount}\nino:\t{ino}\n{}", OwnLines(own)))
+    rendered(format_args!("pos:\t{pos}\nflags:\t0{flags:o}\nmnt_id:\t{mount}\nino:\t{ino}\n{}", OwnLines(own, pids)))
 }
 
 /// The lines of fdinfo that only this kind of object has.
-struct OwnLines(Option<alloc::sync::Arc<dyn crate::ipc::object::IpcFile>>);
+struct OwnLines<'a>(Option<alloc::sync::Arc<dyn crate::ipc::object::IpcFile>>, &'a PidNs);
 
-impl core::fmt::Display for OwnLines {
+impl core::fmt::Display for OwnLines<'_> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        self.0.as_ref().map_or(Ok(()), |object| object.describe(f))
+        let Some(object) = &self.0 else { return Ok(()) };
+        match object.as_any().downcast_ref::<crate::syscall::pidfd::PidFd>() {
+            Some(pidfd) => pidfd.describe(self.1, f),
+            None => object.describe(f),
+        }
     }
 }
 
 /// `/proc/mounts`: the caller's (proc_pid_mounts(5)).
 pub(super) fn own_mounts() -> Result<Vec<u8>, u64> {
     match super::current_pid() {
-        Some(pid) => read(pid, Hold::Mounts),
+        Some(pid) => read(pid, Hold::Mounts, &PidNs::FIRST),
         None => mount::mounts_text(mount::INITIAL, b"/").map_err(|e| e.0 as u64),
     }
 }
 
-pub(super) fn read(pid: u64, h: Hold) -> Result<Vec<u8>, u64> {
+pub(super) fn read(pid: u64, h: Hold, pids: &PidNs) -> Result<Vec<u8>, u64> {
     let id = ProcessId::new(pid);
     match h {
-        Hold::Info(n) => info(descriptor(pid, n)?),
+        Hold::Info(n) => info(descriptor(pid, n)?, pids),
+        // By the reader's own user namespace (user_namespaces(7)).
+        Hold::UidMap | Hold::GidMap | Hold::ProjidMap | Hold::Setgroups => {
+            let reader = namespaces::user_ns();
+            let of = user_ns_of(pid)?;
+            let Some(which) = map_of(h) else { return rendered(format_args!("{}", of.setgroups_text())) };
+            let mut out = Text::default();
+            of.map_text(which, &reader, &mut out).map_err(|_| 12u64)?;
+            Ok(out.finish().into_bytes())
+        }
         // proc_pid_environ(5). Read the initial string interval after argv.
         Hold::Environ => inspect(pid, |p| {
             let mut data = Vec::new();

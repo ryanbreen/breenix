@@ -35,7 +35,7 @@ impl Left {
             return None;
         }
         let others = row.address_space.as_ref().is_some_and(|space| space.rows() > 1);
-        let tid = row.id.as_u64() as u32;
+        let tid = row.pid_ns.number(row.id) as u32;
         Some(Self { tid, robust_list, tid_word: tid_word.filter(|_| others) })
     }
 
@@ -166,7 +166,7 @@ pub fn sys_get_robust_list(pid: i32, head_ptr: u64, size_ptr: u64) -> SyscallRes
         let named = if pid == 0 {
             manager.find_process_by_thread(tid).map(|(own, _)| own)
         } else {
-            u64::try_from(pid).ok().map(ProcessId::new)
+            u64::try_from(pid).ok().map(|pid| crate::task::thread::current_pid_ns().process(pid))
         };
         let named = named.filter(|&named| manager.get_process(named).is_some_and(|row| !row.is_terminated()));
         let named = named.ok_or(ESRCH)?;

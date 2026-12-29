@@ -16,6 +16,7 @@ use super::errno::{E2BIG, EFAULT, EINVAL, EPERM, ESRCH};
 use super::sched_attr;
 use super::userptr::{copy_from_user, copy_to_user, read_user_bytes, write_user_bytes};
 use super::SyscallResult;
+use crate::process::user_ns::Over;
 use crate::task::thread::SchedPolicy;
 
 /// SCHED_RESET_ON_FORK, which sched_setscheduler accepts ORed into a policy.
@@ -54,14 +55,15 @@ fn target(pid: u64) -> Result<(u64, bool, Option<u64>), u64> {
     let guard = crate::process::manager();
     let manager = guard.as_ref().ok_or(ESRCH as u64)?;
     let (row, caller) = manager.find_process_by_thread(me).ok_or(ESRCH as u64)?;
-    let number = if pid == 0 { row.as_u64() } else { pid };
-    let (tid, target) = manager.find_thread_numbered(number).ok_or(ESRCH as u64)?;
+    let named = if pid == 0 { row } else { caller.pid_ns.process(pid) };
+    let (tid, target) = manager.find_thread_numbered(named).ok_or(ESRCH as u64)?;
     if target.is_terminated() {
         return Err(ESRCH as u64);
     }
-    let euid = caller.cred.euid;
-    let privileged = caller.cred.has(crate::process::capability::SYS_NICE);
-    let may = privileged || euid == target.cred.uid || euid == target.cred.euid;
+    // Real-time scheduling is taken from the whole machine, a thread's policy from its own
+    // user namespace.
+    let privileged = caller.cred.has(crate::process::capability::SYS_NICE, Over::First);
+    let may = caller.cred.may_renice(&target.cred);
     let rtprio = (!privileged).then(|| target.limits.get(crate::process::limits::RTPRIO).soft);
     Ok((tid, may, rtprio))
 }

@@ -72,14 +72,23 @@ impl<T> Mutex<T> {
     fn lock(&self) -> std::sync::MutexGuard<'_, T> { self.0.lock().unwrap() }
 }
 
+/// No file here is opened through a mount.
+pub struct MountHold;
+impl MountHold {
+    pub fn id(&self) -> usize { 0 }
+}
+
 mod fs {
+    pub mod procfs {
+        pub fn pids_of(_: Option<usize>) -> Result<(), u64> { Ok(()) }
+    }
     #[path = NOTIFY_PATH]
     pub mod notify;
     pub mod permissions {
         pub struct Credentials;
         impl Credentials {
             pub fn current(_: bool) -> Result<Self, u64> { Ok(Self) }
-            pub fn has(&self, _capability: u32) -> bool { false }
+            pub fn clears_set_id(&self) -> bool { true }
         }
     }
     pub mod ufs {
@@ -314,6 +323,7 @@ mod ipc {
             pub fn open_description(&self) -> Arc<OpenFileDescription> { self.description.clone() }
             /// No O_NOATIME and no read-only mount here.
             pub fn updates_atime(&self) -> bool { true }
+            pub fn mount(&self) -> Option<&crate::MountHold> { None }
         }
 
         pub fn open(open: OpenFile, flags: u32) -> Result<FileDescriptor, crate::fs::errno::Errno> {
@@ -395,7 +405,6 @@ fn assert_unlocked() { PM_LOCKED.with(|locked| assert!(!locked.get())); }
 
 mod process {
     use super::*;
-    pub mod capability { pub const FSETID: u32 = 4; }
     pub struct ManagerGuard(Option<Process>);
     pub struct Process { pub fd_table: FdTable }
     pub struct FdTable(FileDescriptor);
@@ -578,7 +587,7 @@ mod syscall {
         fn handle_devpts_getdents64(cookie: &AtomicU64, dirp: u64, len: usize) -> SyscallResult {
             handle_devfs_getdents64(cookie, dirp, len)
         }
-        fn handle_procfs_getdents64(cookie: &AtomicU64, dirp: u64, len: usize, _: &str) -> SyscallResult {
+        fn handle_procfs_getdents64(cookie: &AtomicU64, dirp: u64, len: usize, _: &str, _: &()) -> SyscallResult {
             handle_devfs_getdents64(cookie, dirp, len)
         }
     }

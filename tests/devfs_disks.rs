@@ -84,8 +84,8 @@ fn disks_and_partitions_have_distinct_names_inodes_and_numbers() {
     }
     // Disk numbers stay as they were: major 8 and the disk as the minor.
     assert_eq!(disks::rdev(8, 3), 0x803);
-    let attrs = disks::attrs();
-    assert_eq!((attrs.mode, attrs.uid, attrs.gid), (0o060600, 0, 0));
+    let node = disks::attrs();
+    assert_eq!((node.mode, node.uid, node.gid), (0o060600, attrs::Kuid::ROOT, attrs::Kgid::ROOT));
 }
 
 /// The persistent install's root image is shorter than its partition.

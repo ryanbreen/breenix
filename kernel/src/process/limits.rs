@@ -68,9 +68,8 @@ if crate::test_control::take(breengel_abi::tc_point::LAUNCH_FORK_FAIL, pid.as_u6
 let Some(parent) = manager.get_process(pid) else {
     return false;
 };
-parent.cred.uid == 0
-    || parent.cred.has(crate::process::capability::SYS_ADMIN)
-    || parent.cred.has(crate::process::capability::SYS_RESOURCE)
+parent.cred.uid == crate::fs::attrs::Kuid::ROOT
+    || parent.cred.past_user_limits()
     || (manager
         .iter_processes()
         .filter(|(_, p)| p.cred.uid == parent.cred.uid)

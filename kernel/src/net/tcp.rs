@@ -3311,7 +3311,7 @@ pub struct Claim {
     pub reuse: bool,
     /// The SO_REUSEPORT group it bound in (`SocketCommon::port_group`). Only
     /// that group's sockets may join it, listening or not.
-    pub group: Option<u32>,
+    pub group: Option<crate::fs::attrs::Kuid>,
     /// SO_BINDTODEVICE: segments from another interface are not for it.
     pub device: Option<Link>,
 }
@@ -3937,10 +3937,10 @@ pub fn rows(v6: bool) -> Result<impl Iterator<Item = (Inet, Option<Weak<Socket>>
     Ok(listeners.chain(connections.into_iter().map(|(_, (row, owner, _))| (row, owner))))
 }
 
-/// The user and the inode of a row's socket. Half-open children and orphaned
-/// TIME_WAIT records have none.
-pub fn owned_by(owner: Option<Weak<Socket>>) -> (u32, u64) {
-    owner.and_then(|w| w.upgrade()).map_or((0, 0), |s| (s.common.uid, s.common.ino()))
+/// The user, as a reader in `reader` reads it, and the inode of a row's socket.
+/// Half-open children and orphaned TIME_WAIT records have none.
+pub fn owned_by(owner: Option<Weak<Socket>>, reader: &crate::process::user_ns::UserNs) -> (u32, u64) {
+    owner.and_then(|w| w.upgrade()).map_or((0, 0), |s| (reader.uid(s.common.uid), s.common.ino()))
 }
 
 /// proc_pid_net(5). A listener's backlog is not there, as on Linux.
@@ -3949,9 +3949,10 @@ pub fn proc_net_tcp(v6: bool) -> Result<alloc::string::String, i32> {
     let mut text = alloc::string::String::new();
     text.try_reserve(heading(v6).len()).map_err(|_| ENOMEM)?;
     text.push_str(heading(v6));
+    let reader = crate::process::namespaces::user_ns();
     for (slot, (row, owner)) in rows(v6)?.enumerate() {
         let row = if row.state == LISTEN { Inet { tx: 0, ..row } } else { row };
-        let (uid, ino) = owned_by(owner);
+        let (uid, ino) = owned_by(owner, &reader);
         row.append(&mut text, slot, uid, ino, v6)?;
     }
     Ok(text)

@@ -526,6 +526,13 @@ pub struct CpuAccount {
     pub waited: super::usage::Totals,
     /// Immutable thread-group identity, shared by every CLONE_THREAD member.
     pub process_id: u64,
+    /// The process's PID namespace, for good, and its number there, which getpid(2)
+    /// returns.
+    pub pid_ns: crate::process::pid_ns::PidNs,
+    pub shown_id: u64,
+    /// Set for good once the process is in a user namespace other than the first, which
+    /// no process comes back to.
+    in_user_ns: core::sync::atomic::AtomicBool,
     own: AtomicU64,
     children: AtomicU64,
     pub user_ns: AtomicU64,
@@ -557,7 +564,22 @@ const BORROWED_SPACE: u64 = u64::MAX;
 
 impl CpuAccount {
     pub fn new(process_id: u64) -> Self {
-        Self { process_id, ..Self::default() }
+        Self { process_id, shown_id: process_id, ..Self::default() }
+    }
+
+    /// `new`, for a process of `pid_ns`, which has given it its number.
+    pub fn new_in(process_id: u64, pid_ns: crate::process::pid_ns::PidNs) -> Self {
+        let shown_id = pid_ns.number(crate::process::ProcessId::new(process_id));
+        Self { process_id, shown_id, pid_ns, ..Self::default() }
+    }
+
+    /// The process is in a user namespace of its own from now on.
+    pub fn enter_user_ns(&self) {
+        self.in_user_ns.store(true, Ordering::Release);
+    }
+
+    pub fn in_user_ns(&self) -> bool {
+        self.in_user_ns.load(Ordering::Acquire)
     }
 
     /// The process performed a privileged operation (`privilege::require`).
@@ -994,6 +1016,9 @@ pub struct Thread {
     /// Owner PID for per-process CPU accounting in top. Idle threads and
     /// kernel threads without a process leave this unset.
     pub owner_pid: Option<u64>,
+    /// Its number in a PID namespace of its own (`process::pid_ns`), and 0 in the
+    /// first one, where `number` is it.
+    pub ns_number: u64,
 
     /// Last known good TTBR0/CR3 value for this thread's userspace address space.
     /// On ARM64 this lets the scheduler resume blocked-in-syscall threads without
@@ -1837,6 +1862,7 @@ impl Thread {
             signal_timers: self.signal_timers.clone(),
             address_space: self.address_space.clone(),
             owner_pid: self.owner_pid,
+            ns_number: self.ns_number,
             cached_ttbr0: self.cached_ttbr0,
             // Carried, not reset: `publish_to_scheduler` clones a process-table
             // row into the scheduler for the SAME thread, and the dispatch mark
@@ -1994,6 +2020,7 @@ impl Thread {
             signal_timers: None,
             address_space: None,
             owner_pid: None,
+            ns_number: 0,
             cached_ttbr0: 0,
             wait_loop_iters: core::sync::atomic::AtomicU64::new(0),
             kill_custody: core::sync::atomic::AtomicU64::new(0),
@@ -2075,6 +2102,7 @@ impl Thread {
             signal_timers: None,
             address_space: None,
             owner_pid: None,
+            ns_number: 0,
             cached_ttbr0: 0,
             wait_loop_iters: core::sync::atomic::AtomicU64::new(0),
             kill_custody: core::sync::atomic::AtomicU64::new(0),
@@ -2160,6 +2188,7 @@ impl Thread {
             signal_timers: None,
             address_space: None,
             owner_pid: None,
+            ns_number: 0,
             cached_ttbr0: 0,
             wait_loop_iters: core::sync::atomic::AtomicU64::new(0),
             kill_custody: core::sync::atomic::AtomicU64::new(0),
@@ -2228,6 +2257,7 @@ impl Thread {
             signal_timers: None,
             address_space: None,
             owner_pid: None,
+            ns_number: 0,
             cached_ttbr0: 0,
             wait_loop_iters: core::sync::atomic::AtomicU64::new(0),
             kill_custody: core::sync::atomic::AtomicU64::new(0),
@@ -2308,6 +2338,7 @@ impl Thread {
             signal_timers: None,
             address_space: None,
             owner_pid: None,
+            ns_number: 0,
             cached_ttbr0: 0,
             wait_loop_iters: core::sync::atomic::AtomicU64::new(0),
             kill_custody: core::sync::atomic::AtomicU64::new(0),
@@ -2384,6 +2415,7 @@ impl Thread {
             signal_timers: None,
             address_space: None,
             owner_pid: None,
+            ns_number: 0,
             cached_ttbr0: 0,
             wait_loop_iters: core::sync::atomic::AtomicU64::new(0),
             kill_custody: core::sync::atomic::AtomicU64::new(0),
@@ -2397,12 +2429,18 @@ impl Thread {
         self.id
     }
 
-    /// The number by which programs know the thread, which gettid(2) returns:
-    /// its row's. It is the scheduler's ID too, until the thread executes
+    /// The number by which the kernel, and programs of the first PID namespace, know the
+    /// thread: its row's. It is the scheduler's ID too, until the thread executes
     /// another program for a process that another thread began: it then has
     /// the process's number (`ProcessManager::exec_take_over_group`).
     pub fn number(&self) -> u64 {
         self.owner_pid.unwrap_or(self.id)
+    }
+
+    /// `number` as the thread itself reads it, in its own PID namespace.
+    #[inline(always)]
+    pub fn own_number(&self) -> u64 {
+        if self.ns_number == 0 { self.number() } else { self.ns_number }
     }
 
     /// Check if thread can be scheduled
@@ -2536,6 +2574,7 @@ impl Thread {
             signal_timers: None,
             address_space: None,
             owner_pid: None,
+            ns_number: 0,
             cached_ttbr0: 0,
             wait_loop_iters: core::sync::atomic::AtomicU64::new(0),
             kill_custody: core::sync::atomic::AtomicU64::new(0),
@@ -2600,6 +2639,7 @@ impl Thread {
             signal_timers: None,
             address_space: None,
             owner_pid: None,
+            ns_number: 0,
             cached_ttbr0: 0,
             wait_loop_iters: core::sync::atomic::AtomicU64::new(0),
             kill_custody: core::sync::atomic::AtomicU64::new(0),
@@ -2657,9 +2697,18 @@ pub(crate) fn current_owner_pid() -> Option<u64> {
     crate::arch_without_interrupts(|| current_cpu_thread().and_then(|thread| thread.owner_pid))
 }
 
-/// The running thread's `Thread::number`, without a lock.
+/// The running thread's `Thread::own_number`, without a lock.
 pub(crate) fn current_number() -> Option<u64> {
-    crate::arch_without_interrupts(|| current_cpu_thread().map(Thread::number))
+    crate::arch_without_interrupts(|| current_cpu_thread().map(Thread::own_number))
+}
+
+/// The running process's PID namespace, without a lock.
+pub(crate) fn current_pid_ns() -> crate::process::pid_ns::PidNs {
+    crate::arch_without_interrupts(|| {
+        let account = current_cpu_thread().and_then(|thread| thread.cpu_account.as_ref());
+        account.map(|account| account.pid_ns.clone())
+    })
+    .unwrap_or_default()
 }
 
 /// Honor pending kill at waits that can unwind. Nested custody can finish.

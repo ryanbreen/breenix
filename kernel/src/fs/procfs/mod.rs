@@ -53,7 +53,10 @@ pub mod report;
 pub mod oom_score_adj;
 mod pid_path;
 mod holds;
-pub(crate) use holds::{authorize, fd_target, follow_dir, follow_fd, held_node, list_held, memfd_link, mounted_object, rendered, HeldFd};
+pub(crate) use holds::{
+    authorize, fd_target, follow_dir, follow_fd, held_node, list_held, may_open_to_write, memfd_link, mounted_object, rendered, write_user_ns, HeldFd,
+};
+pub(crate) use pid_path::number;
 mod maps;
 pub use pid_path::Hold;
 mod system;
@@ -65,6 +68,9 @@ mod receive_counters;
 pub(crate) mod status_memory;
 mod text;
 
+use crate::fs::attrs::{Kgid, Kuid};
+use crate::process::pid_ns::PidNs;
+use crate::process::ProcessId;
 use alloc::string::String;
 use alloc::vec::Vec;
 use spin::Mutex;
@@ -82,18 +88,7 @@ pub fn sysctl_attrs(path: &str) -> Option<crate::fs::attrs::InodeAttrs> {
         return None;
     }
     let node = Sys::ALL.iter().find(|node| node.path() == path)?;
-    let mode = if node.directory() {
-        0o040555
-    } else if node.secret() {
-        0o100600
-    } else if node.write_only() {
-        0o100200
-    } else if node.writable() {
-        0o100644
-    } else {
-        0o100444
-    };
-    Some(crate::fs::attrs::InodeAttrs::new(mode, 0, 0))
+    Some(node.attrs())
 }
 
 /// Procfs entry types
@@ -301,6 +296,8 @@ pub enum ProcEntryType {
     PidOomScore(u64),
     /// /proc/self - symlink to the caller's process directory
     SelfLink,
+    /// /proc/thread-self - symlink to the calling thread's directory
+    ThreadSelfLink,
     /// /proc/[pid]/task - a directory per thread of the process
     PidTasks(u64),
     /// /proc/[pid]/task/[tid] - one thread's directory
@@ -463,6 +460,7 @@ impl ProcEntryType {
             ProcEntryType::PidOomScoreAdj(_) => "oom_score_adj",
             ProcEntryType::PidOomScore(_) => "oom_score",
             ProcEntryType::SelfLink => "self",
+            ProcEntryType::ThreadSelfLink => "thread-self",
             ProcEntryType::PidTasks(_) => "task",
             ProcEntryType::PidTask(_, _) => "tid",
             ProcEntryType::PidTaskKernelOutput(_, _) => "kernel_output",
@@ -471,6 +469,7 @@ impl ProcEntryType {
                 TaskFile::Status => "status",
                 TaskFile::Comm => "comm",
                 TaskFile::Cmdline => "cmdline",
+                TaskFile::Children => "children",
             },
         }
     }
@@ -602,6 +601,7 @@ impl ProcEntryType {
             ProcEntryType::PidOomScoreAdj(_) => "/proc/<pid>/oom_score_adj",
             ProcEntryType::PidOomScore(_) => "/proc/<pid>/oom_score",
             ProcEntryType::SelfLink => "/proc/self",
+            ProcEntryType::ThreadSelfLink => "/proc/thread-self",
             ProcEntryType::PidTasks(_) => "/proc/<pid>/task",
             ProcEntryType::PidTask(_, _) => "/proc/<pid>/task/<tid>",
             ProcEntryType::PidTaskKernelOutput(_, _) => "/proc/<pid>/task/<tid>/kernel_output",
@@ -610,6 +610,7 @@ impl ProcEntryType {
                 TaskFile::Status => "/proc/<pid>/task/<tid>/status",
                 TaskFile::Comm => "/proc/<pid>/task/<tid>/comm",
                 TaskFile::Cmdline => "/proc/<pid>/task/<tid>/cmdline",
+                TaskFile::Children => "/proc/<pid>/task/<tid>/children",
             },
         }
     }
@@ -743,6 +744,7 @@ impl ProcEntryType {
             // `pid_inode` has no slot left, so it has one among the holds'.
             ProcEntryType::PidOomScore(pid) => (1 << 63) | (*pid << 32) | Hold::OOM_SCORE as u64,
             ProcEntryType::SelfLink => 11,
+            ProcEntryType::ThreadSelfLink => 21,
             ProcEntryType::PidTasks(pid) => pid_inode(*pid, 6),
             ProcEntryType::PidTask(_, tid) => task_inode(*tid, 0),
             ProcEntryType::PidTaskKernelOutput(_, tid) => task_inode(*tid, 1),
@@ -753,7 +755,7 @@ impl ProcEntryType {
     /// Check if this is a symbolic link
     pub fn is_link(&self) -> bool {
         matches!(self, ProcEntryType::Holds(_, h) if h.link())
-            || matches!(self, ProcEntryType::SelfLink | ProcEntryType::PidExe(_))
+            || matches!(self, ProcEntryType::SelfLink | ProcEntryType::ThreadSelfLink | ProcEntryType::PidExe(_))
             || matches!(self, ProcEntryType::Sysfs(node) if node.link())
     }
 
@@ -803,7 +805,7 @@ pub fn task_inode(tid: u64, slot: u64) -> u64 {
 pub const PID_DIR_ENTRIES: &[&str] = &[
     "status", "stat", "cmdline", "exe", "task", "fd", "fdinfo", "cwd", "root", "environ", "comm", "limits",
     "statm", "io", "maps", "smaps", "mountinfo", "oom_score", "oom_score_adj", "personality", "ns",
-    "mounts",
+    "mounts", "uid_map", "gid_map", "projid_map", "setgroups",
     #[cfg(target_arch = "aarch64")]
     "syscall",
 ];
@@ -910,6 +912,7 @@ pub fn init() {
         Kmsg,
         KmsgSequence,
         SelfLink,
+        ThreadSelfLink,
 
         // Register /proc/xhci directory and entries
         XhciDir,
@@ -1072,7 +1075,7 @@ pub fn lookup_by_inode(inode: u64) -> Option<ProcEntry> {
 /// Returns static entries plus a directory per process: one per thread
 /// group, named by the PID getpid reports, as Linux lists /proc. ENOMEM when
 /// the listing cannot be allocated.
-pub fn list_entries() -> Result<Vec<String>, i32> {
+pub fn list_entries(pids: &PidNs) -> Result<Vec<String>, i32> {
     use core::fmt::Write;
     const ENOMEM: i32 = 12;
 
@@ -1144,29 +1147,35 @@ pub fn list_entries() -> Result<Vec<String>, i32> {
 
     entries.try_reserve(1).map_err(oom)?;
     entries.push(copy_text("bus")?);
-    // Add a directory per thread group from the process manager. The
-    // manager's map is ordered by PID, so the listing is too.
+    // A directory per thread group that `pids` shows, by its number there.
+    let mut numbers = Vec::new();
     let manager_guard = crate::process::manager();
     if let Some(ref manager) = *manager_guard {
         for (pid, process) in manager.iter_processes() {
             if process.thread_group_id.is_some_and(|tgid| tgid != pid.as_u64()) {
                 continue;
             }
-            let mut text = String::new();
-            text.try_reserve_exact(20).map_err(|_| ENOMEM)?;
-            write!(text, "{}", pid.as_u64()).map_err(|_| ENOMEM)?;
-            entries.try_reserve(1).map_err(|_| ENOMEM)?;
-            entries.push(text);
+            numbers.try_reserve(1).map_err(|_| ENOMEM)?;
+            numbers.extend(pids.shows(pid));
         }
     }
-
+    drop(manager_guard);
+    numbers.sort_unstable();
+    entries.try_reserve(numbers.len()).map_err(|_| ENOMEM)?;
+    for number in numbers {
+        let mut text = String::new();
+        text.try_reserve_exact(20).map_err(|_| ENOMEM)?;
+        write!(text, "{number}").map_err(|_| ENOMEM)?;
+        entries.push(text);
+    }
     Ok(entries)
 }
 
 /// The entry `name` in the procfs directory `dir`, found without allocating.
 /// Per-process entries are not checked against the process table: a listing
-/// names only what it found there.
-pub fn directory_child(dir: &str, name: &str) -> Option<ProcEntryType> {
+/// names only what it found there. `name` is as `pids` numbers processes, and `dir` as
+/// the kernel does.
+pub fn directory_child(dir: &str, name: &str, pids: &PidNs) -> Option<ProcEntryType> {
     if let Some(node) = bus::child(dir, name) { return Some(ProcEntryType::Bus(node)); }
     if let Some(node) = sysfs::child(dir, name) { return Some(ProcEntryType::Sysfs(node)); }
     if let Some((pid_path::Pid::Number(pid), pid_path::Entry::Holds(h))) = pid_path::parse(dir) {
@@ -1181,7 +1190,7 @@ pub fn directory_child(dir: &str, name: &str) -> Option<ProcEntryType> {
         ));
     }
     if dir == "/proc" && !name.is_empty() && name.bytes().all(|b| b.is_ascii_digit()) {
-        return name.parse().ok().map(ProcEntryType::PidDir);
+        return name.parse().ok().map(|number| ProcEntryType::PidDir(pids.process(number).as_u64()));
     }
     if let Some(pid) = dir.strip_prefix("/proc/").and_then(|tail| tail.parse::<u64>().ok()) {
         return match name {
@@ -1201,7 +1210,7 @@ pub fn directory_child(dir: &str, name: &str) -> Option<ProcEntryType> {
         .and_then(|(pid, rest)| Some((pid.parse::<u64>().ok()?, rest)))
     {
         return match rest {
-            "" => name.parse().ok().map(|tid| ProcEntryType::PidTask(pid, tid)),
+            "" => name.parse().ok().map(|number| ProcEntryType::PidTask(pid, pids.process(number).as_u64())),
             _ => {
                 let tid = rest.strip_prefix('/')?.parse().ok()?;
                 (name == "kernel_output")
@@ -1226,15 +1235,15 @@ pub fn directory_child(dir: &str, name: &str) -> Option<ProcEntryType> {
 
 /// The listing of `/proc/<pid>/task` (its threads) or `/proc/<pid>/task/<tid>`; other
 /// directories are not listed here.
-pub fn list_task_entries(dir: &str) -> Option<Result<Vec<String>, i32>> {
+pub fn list_task_entries(dir: &str, pids: &PidNs) -> Option<Result<Vec<String>, i32>> {
     let (pid, rest) = dir.strip_prefix("/proc/")?.split_once("/task")?;
     let pid: u64 = pid.parse().ok()?;
     if rest.is_empty() {
-        return Some(thread_ids(pid).and_then(|ids| list_names(ids, |tid| render(format_args!("{tid}")))));
+        return Some(thread_ids(pid, pids).and_then(|ids| list_names(ids, |tid| render(format_args!("{tid}")))));
     }
     rest.strip_prefix('/')?.parse::<u64>().ok()?;
     Some(list_names(
-        ["kernel_output", "stat", "status", "comm", "cmdline"],
+        ["kernel_output", "stat", "status", "comm", "cmdline", "children"],
         copy_text,
     ))
 }
@@ -1362,10 +1371,11 @@ pub fn is_initialized() -> bool {
 ///
 /// # Arguments
 /// * `entry_type` - The type of entry to read
+/// * `pids` - Whose processes the `/proc` it is read in shows
 ///
 /// # Returns
 /// The content as a String, or an error code
-pub fn read_entry(entry_type: ProcEntryType) -> Result<Vec<u8>, i32> {
+pub fn read_entry(entry_type: ProcEntryType, pids: &PidNs) -> Result<Vec<u8>, i32> {
     match entry_type {
         ProcEntryType::Bus(node) => {
             let root = matches!(node, bus::Node::Config(..))
@@ -1477,18 +1487,18 @@ pub fn read_entry(entry_type: ProcEntryType) -> Result<Vec<u8>, i32> {
             require(Operation::Trace).and_then(|()| text(trace::generate_teardown_pid(pid)))
         }
         ProcEntryType::SlabInfo => text(generate_slabinfo()),
-        ProcEntryType::Locks => text(generate_locks()),
+        ProcEntryType::Locks => text(generate_locks(pids)),
         ProcEntryType::Partitions => text(generate_partitions()),
         ProcEntryType::Swaps => text(generate_swaps()),
         ProcEntryType::DiskStats => text(generate_diskstats()),
         ProcEntryType::Stat => text(system::stat()),
         ProcEntryType::BreenixStat => text(generate_stat()),
-        ProcEntryType::LoadAvg => text(system::loadavg()),
+        ProcEntryType::LoadAvg => text(system::loadavg(pids)),
         ProcEntryType::VmStat => text(system::vmstat()),
         ProcEntryType::Interrupts => text(generate_interrupts()),
         ProcEntryType::SoftIrqs => text(system::softirqs()),
         ProcEntryType::CowInfo => text(generate_cowinfo()),
-        ProcEntryType::Pids => text(generate_pids()),
+        ProcEntryType::Pids => text(generate_pids(pids)),
         ProcEntryType::KmsgSequence => {
             require(Operation::KernelLog)?;
             #[cfg(target_arch = "aarch64")]
@@ -1655,8 +1665,8 @@ pub fn read_entry(entry_type: ProcEntryType) -> Result<Vec<u8>, i32> {
             }
         }
         ProcEntryType::PidDir(pid) => text(generate_pid_dir(pid)),
-        ProcEntryType::PidStatus(pid) => generate_pid_status(pid, None),
-        ProcEntryType::PidStat(pid) => generate_pid_stat(pid, None),
+        ProcEntryType::PidStatus(pid) => generate_pid_status(pid, None, pids),
+        ProcEntryType::PidStat(pid) => generate_pid_stat(pid, None, pids),
         ProcEntryType::PidCmdline(pid) => generate_pid_cmdline(pid),
         ProcEntryType::PidOomScoreAdj(pid) => text(generate_oom_score_adj(pid)),
         ProcEntryType::PidOomScore(pid) => {
@@ -1665,18 +1675,18 @@ pub fn read_entry(entry_type: ProcEntryType) -> Result<Vec<u8>, i32> {
         }
         ProcEntryType::PidTasks(pid) => {
             let mut listing = Text::default();
-            for tid in thread_ids(pid)? {
+            for tid in thread_ids(pid, pids)? {
                 listing.append_fmt(format_args!("{tid}\n"))?;
             }
             Ok(listing.finish().into_bytes())
         }
-        ProcEntryType::PidTask(_, _) => text(copy_text("kernel_output\nstat\nstatus\ncomm\ncmdline\n")),
+        ProcEntryType::PidTask(_, _) => text(copy_text("kernel_output\nstat\nstatus\ncomm\ncmdline\nchildren\n")),
         ProcEntryType::TaskFile(pid, tid, file) => {
             let row = {
                 let guard = crate::process::manager();
                 let (_, p) = guard
                     .as_ref()
-                    .and_then(|m| m.find_thread_numbered(tid))
+                    .and_then(|m| m.find_thread_numbered(ProcessId::new(tid)))
                     .ok_or(-2)?;
                 if p.is_terminated() || p.thread_group_id.unwrap_or(tid) != pid {
                     return Err(-2);
@@ -1684,13 +1694,20 @@ pub fn read_entry(entry_type: ProcEntryType) -> Result<Vec<u8>, i32> {
                 if file == TaskFile::Comm {
                     return comm_line(&p.comm);
                 }
+                if file == TaskFile::Children {
+                    let mut line = Text::default();
+                    for child in p.children.iter().filter_map(|child| pids.shows(*child)) {
+                        line.append_fmt(format_args!("{child} "))?;
+                    }
+                    return Ok(line.finish().into_bytes());
+                }
                 tid
             };
             match file {
-                TaskFile::Stat => generate_pid_stat(row, Some(tid)),
-                TaskFile::Status => generate_pid_status(row, Some(tid)),
+                TaskFile::Stat => generate_pid_stat(row, Some(tid), pids),
+                TaskFile::Status => generate_pid_status(row, Some(tid), pids),
                 TaskFile::Cmdline => generate_pid_cmdline(pid),
-                TaskFile::Comm => Err(-2),
+                TaskFile::Comm | TaskFile::Children => Err(-2),
             }
         }
         ProcEntryType::PidTaskKernelOutput(pid, tid) => {
@@ -1698,8 +1715,8 @@ pub fn read_entry(entry_type: ProcEntryType) -> Result<Vec<u8>, i32> {
             text(render(format_args!("{}\n", thread_kernel_output(pid, tid).ok_or(-2)?)))
         }
         // Opening a link without following it (O_NOFOLLOW), as on Linux.
-        ProcEntryType::Holds(pid, h) => holds::read(pid, h).map_err(|e| -(e as i32)),
-        ProcEntryType::PidExe(_) | ProcEntryType::SelfLink => Err(-40),
+        ProcEntryType::Holds(pid, h) => holds::read(pid, h, pids).map_err(|e| -(e as i32)),
+        ProcEntryType::PidExe(_) | ProcEntryType::SelfLink | ProcEntryType::ThreadSelfLink => Err(-40),
     }
 }
 
@@ -1741,14 +1758,14 @@ pub fn file_entry(path: &str) -> Option<ProcEntry> {
 
 /// An entry's content as an open descriptor reads it. The frames and kmem
 /// reports render into the reports' room (`report.rs`); the others are their
-/// bytes.
-pub fn open_entry(entry_type: ProcEntryType, read: bool) -> Result<Content, i32> {
+/// bytes. `pids` is the PID namespace of the `/proc` it is opened in.
+pub fn open_entry(entry_type: ProcEntryType, read: bool, pids: &PidNs) -> Result<Content, i32> {
     match entry_type {
         // A setting with no value yet cannot be read, and must open for its first.
         ProcEntryType::Sysctl(_) if !read => Content::bytes(Vec::new()),
         ProcEntryType::Frames => REPORTS.open(report::Report::Frames, require(Operation::ReportSlot).is_ok(), generate_frames),
         ProcEntryType::Kmem => REPORTS.open(report::Report::Kmem, require(Operation::ReportSlot).is_ok(), generate_kmem),
-        other => Content::bytes(read_entry(other)?),
+        other => Content::bytes(read_entry(other, pids)?),
     }
 }
 
@@ -2084,16 +2101,19 @@ fn generate_cpuinfo() -> Result<String, i32> {
     }
 }
 
-fn generate_locks() -> Result<String, i32> {
+/// proc_locks(5), without those of processes that `pids` does not show.
+fn generate_locks(pids: &PidNs) -> Result<String, i32> {
     use crate::fs::{flock, locks};
     let mut out = Text::default();
     let mut id = 0;
     for (key, row) in locks::snapshot().map_err(oom)? {
+        let Some(owner) = pids.shows(ProcessId::new(row.owner)) else { continue };
         id += 1;
         reports::lock(&mut out, id, "POSIX", row.kind == locks::LockKind::Write,
-            row.owner, crate::fs::vfs::device_number(key.mount_id, key.inode), key.inode, row.range.start, row.range.end).map_err(oom)?;
+            owner, crate::fs::vfs::device_number(key.mount_id, key.inode), key.inode, row.range.start, row.range.end).map_err(oom)?;
     }
     for (dev, ino, write, pid) in flock::snapshot().map_err(oom)? {
+        let Some(pid) = pids.shows(ProcessId::new(pid)) else { continue };
         id += 1;
         reports::lock(&mut out, id, "FLOCK", write, pid, dev, ino, 0, locks::OFFSET_MAX).map_err(oom)?;
     }
@@ -2356,12 +2376,12 @@ fn generate_cowinfo() -> Result<String, i32> {
 
 
 /// Generate /proc/pids content (newline-separated PID list)
-fn generate_pids() -> Result<String, i32> {
+fn generate_pids(pids: &PidNs) -> Result<String, i32> {
     let manager_guard = crate::process::manager();
     let mut out = Text::default();
     if let Some(ref manager) = *manager_guard {
-        for (pid, _) in manager.iter_processes() {
-            out.append_fmt(format_args!("{}\n", pid.as_u64()))?;
+        for number in manager.iter_processes().filter_map(|(pid, _)| pids.shows(pid)) {
+            out.append_fmt(format_args!("{number}\n"))?;
         }
     }
     Ok(out.finish())
@@ -2437,8 +2457,8 @@ fn resolve_pid_entry((pid, entry): (pid_path::Pid, pid_path::Entry)) -> Option<P
     }))
 }
 
-/// The thread ids of thread group `pid`, in increasing order.
-pub fn thread_ids(pid: u64) -> Result<Vec<u64>, i32> {
+/// The thread ids of thread group `pid` as `pids` shows them, in increasing order.
+pub fn thread_ids(pid: u64, pids: &PidNs) -> Result<Vec<u64>, i32> {
     let mut ids = Vec::new();
     let manager_guard = crate::process::manager();
     if let Some(ref manager) = *manager_guard {
@@ -2448,7 +2468,7 @@ pub fn thread_ids(pid: u64) -> Result<Vec<u64>, i32> {
             }
             if process.main_thread.is_some() {
                 ids.try_reserve(1).map_err(|_| -12)?;
-                ids.push(row.as_u64());
+                ids.extend(pids.shows(row));
             }
         }
     }
@@ -2461,7 +2481,7 @@ pub fn thread_ids(pid: u64) -> Result<Vec<u64>, i32> {
 pub fn thread_kernel_output(pid: u64, tid: u64) -> Option<u64> {
     let manager_guard = crate::process::manager();
     let manager = manager_guard.as_ref()?;
-    let (_, process) = manager.find_thread_numbered(tid)?;
+    let (_, process) = manager.find_thread_numbered(ProcessId::new(tid))?;
     if process.thread_group_id.unwrap_or(tid) != pid || process.is_terminated() {
         return None;
     }
@@ -2517,8 +2537,7 @@ fn generate_pid_dir(pid: u64) -> Result<String, i32> {
 /// VmPTE:      16 kB
 /// VmSwap:     0 kB
 /// ```
-fn generate_pid_status(pid: u64, tid: Option<u64>) -> Result<Vec<u8>, i32> {
-    use crate::process::ProcessId;
+fn generate_pid_status(pid: u64, tid: Option<u64>, pids: &PidNs) -> Result<Vec<u8>, i32> {
     use crate::process::ProcessState;
 
     // Charge in-flight time before acquiring PROCESS_MANAGER: scheduler is
@@ -2530,6 +2549,7 @@ fn generate_pid_status(pid: u64, tid: Option<u64>) -> Result<Vec<u8>, i32> {
     // The memory lines come from the address space, read under its own
     // locks before PROCESS_MANAGER is taken (E2.8).
     let memory = crate::memory::address_space::MemorySnapshot::of_process(pid);
+    let reader = crate::process::namespaces::user_ns();
     let manager_guard = crate::process::manager();
     let manager = match manager_guard.as_ref() {
         Some(m) => m,
@@ -2568,7 +2588,7 @@ fn generate_pid_status(pid: u64, tid: Option<u64>) -> Result<Vec<u8>, i32> {
         if i != 0 {
             groups.append(" ")?;
         }
-        groups.append_fmt(format_args!("{g}"))?;
+        groups.append_fmt(format_args!("{}", reader.gid(*g)))?;
     }
     let signals = &process.signals;
     let (mut ignored, mut caught) = (0u64, 0u64);
@@ -2598,15 +2618,25 @@ fn generate_pid_status(pid: u64, tid: Option<u64>) -> Result<Vec<u8>, i32> {
         allowed.append_fmt(format_args!("{:08x},", mask >> 32))?;
     }
     allowed.append_fmt(format_args!("{:08x}", mask as u32))?;
+    // NStgid, NSpid, NSpgid, and NSsid, the last two of which only the leader has a
+    // number for where it is.
+    let mut levels = Text::default();
+    let own = ProcessId::new(tid.unwrap_or(pid));
+    for (name, of) in [("NStgid", ProcessId::new(group)), ("NSpid", own), ("NSpgid", process.pgid), ("NSsid", process.sid)] {
+        levels.append(name)?;
+        levels.append(":")?;
+        process.pid_ns.write_numbers(of, pids, &mut levels).map_err(oom)?;
+        levels.append("\n")?;
+    }
     let mut fields = Text::default();
     // proc_pid_status(5): context switches here are the selected thread's.
     fields.append_fmt(format_args!(
-        "Tgid:\t{group}\nThreads:\t{threads}\nGroups:\t{}\nVmPeak:\t{} kB\nVmHWM:\t{} kB\n\
+        "Tgid:\t{}\nThreads:\t{threads}\nGroups:\t{}\n{}VmPeak:\t{} kB\nVmHWM:\t{} kB\n\
          SigPnd:\t{:016x}\nShdPnd:\t{:016x}\nSigBlk:\t{:016x}\nSigIgn:\t{ignored:016x}\nSigCgt:\t{caught:016x}\n\
          CapInh:\t{:016x}\nCapPrm:\t{:016x}\nCapEff:\t{:016x}\nCapBnd:\t{:016x}\nCapAmb:\t{:016x}\nNoNewPrivs:\t{}\nSeccomp:\t{}\nSeccomp_filters:\t{filters}\n\
          Cpus_allowed:\t{}\nCpus_allowed_list:\t{}\nvoluntary_ctxt_switches:\t{}\nnonvoluntary_ctxt_switches:\t{}\n\
          LoginTag:\t{}\n",
-        groups.as_str(), memory.peak_bytes.max(memory.mapped) / 1024, memory.peak_pages * 4,
+        pids.number(ProcessId::new(group)), groups.as_str(), levels.as_str(), memory.peak_bytes.max(memory.mapped) / 1024, memory.peak_pages * 4,
         signals.pending_set() & !signals.process_pending | signals.thread_pending(), signals.process_pending, signals.blocked(),
         caps.sets().inheritable, caps.permitted(), caps.effective(), caps.bounding(), caps.ambient(),
         u8::from(process.cred.no_new_privs),
@@ -2618,7 +2648,7 @@ fn generate_pid_status(pid: u64, tid: Option<u64>) -> Result<Vec<u8>, i32> {
     ))?;
 
     let ppid = match process.parent {
-        Some(parent) => parent.as_u64(),
+        Some(parent) => pids.number(parent),
         None => 0,
     };
 
@@ -2628,7 +2658,7 @@ fn generate_pid_status(pid: u64, tid: Option<u64>) -> Result<Vec<u8>, i32> {
         if i != 0 {
             children.append(" ")?;
         }
-        children.append_fmt(format_args!("{}", child.as_u64()))?;
+        children.append_fmt(format_args!("{}", pids.number(*child)))?;
     }
 
     // Count open file descriptors
@@ -2674,19 +2704,19 @@ fn generate_pid_status(pid: u64, tid: Option<u64>) -> Result<Vec<u8>, i32> {
          CpuCapacityTicks:\t{}\n\
          CpuOnline:\t{}\n\
          CowCopies:\t{}\n{}",
-        tid.unwrap_or(pid),
+        pids.number(own),
         ppid,
-        process.trace.as_ref().filter(|trace| !trace.gone).map_or(0, |trace| trace.tracer.thread.as_u64()),
+        process.trace.as_ref().filter(|trace| !trace.gone).map_or(0, |trace| pids.number(trace.tracer.thread)),
         state_str,
         // Real, effective, saved, and file-system IDs.
-        process.cred.uid,
-        process.cred.euid,
-        process.cred.suid,
-        process.cred.fsuid,
-        process.cred.gid,
-        process.cred.egid,
-        process.cred.sgid,
-        process.cred.fsgid,
+        reader.uid(process.cred.uid),
+        reader.uid(process.cred.euid),
+        reader.uid(process.cred.suid),
+        reader.uid(process.cred.fsuid),
+        reader.gid(process.cred.gid),
+        reader.gid(process.cred.egid),
+        reader.gid(process.cred.sgid),
+        reader.gid(process.cred.fsgid),
         children.as_str(),
         fd_count,
         // The bytes mapped as RLIMIT_AS counts them, of the shared address space.
@@ -2718,8 +2748,8 @@ fn generate_pid_status(pid: u64, tid: Option<u64>) -> Result<Vec<u8>, i32> {
 
 /// Generate /proc/[pid]/stat: the process in Linux's one-line layout
 /// (proc_pid_stat(5)), which `ps` reads. ENOENT once the process is gone.
-fn generate_pid_stat(pid: u64, tid: Option<u64>) -> Result<Vec<u8>, i32> {
-    use crate::process::{ProcessId, ProcessState};
+fn generate_pid_stat(pid: u64, tid: Option<u64>, pids: &PidNs) -> Result<Vec<u8>, i32> {
+    use crate::process::ProcessState;
     const ENOENT: i32 = 2;
     const ENOMEM: i32 = 12;
 
@@ -2786,7 +2816,7 @@ fn generate_pid_stat(pid: u64, tid: Option<u64>) -> Result<Vec<u8>, i32> {
     let ctty = process.ctty;
     let sid = process.sid;
     let mut stat = pid_stat::PidStat {
-        pid: tid.unwrap_or(pid),
+        pid: pids.number(ProcessId::new(tid.unwrap_or(pid))),
         faults: [own.minor, children.minor, own.major, children.major],
         processor: signals
             .thread
@@ -2795,9 +2825,9 @@ fn generate_pid_stat(pid: u64, tid: Option<u64>) -> Result<Vec<u8>, i32> {
             .load(core::sync::atomic::Ordering::Relaxed),
         comm: comm.as_bytes(),
         state,
-        ppid: process.parent.map_or(0, |parent| parent.as_u64()),
-        pgrp: process.pgid.as_u64(),
-        session: sid.as_u64(),
+        ppid: process.parent.map_or(0, |parent| pids.number(parent)),
+        pgrp: pids.number(process.pgid),
+        session: pids.number(sid),
         tty_nr: match ctty {
             // tty1 is the console, which processes reach as /dev/console.
             Some(crate::tty::ctty::TtyId::Vt(1)) => pid_stat::tty_nr(5, 1),
@@ -2839,7 +2869,7 @@ fn generate_pid_stat(pid: u64, tid: Option<u64>) -> Result<Vec<u8>, i32> {
         .and_then(crate::tty::ctty::TtyRef::resolve)
         .filter(|tty| tty.session() == Some(sid))
         .and_then(|tty| tty.fg_pgrp())
-        .map_or(-1, |pgid| pgid.as_u64() as i64);
+        .map_or(-1, |pgid| pids.number(pgid) as i64);
     drop(manager_guard);
 
     let mut line = Vec::new();
@@ -2859,14 +2889,18 @@ fn generate_oom_score_adj(pid: u64) -> Result<String, i32> {
     render(format_args!("{value}\n"))
 }
 
-/// The mode and owner of `/proc/<pid>/oom_score_adj` and of the `comm` files:
+/// The mode and owner of `/proc/<pid>/oom_score_adj`, of the `comm` files, and of the
+/// files of the process's user namespace:
 /// 0644, owned by the process's user. No attributes for another path or a
 /// process that is gone.
 pub fn pid_setting_attrs(path: &str) -> Option<crate::fs::attrs::InodeAttrs> {
     use pid_path::Entry::{Holds, OomScoreAdj, TaskFile as OfTask};
-    let (pid, OomScoreAdj | Holds(Hold::Comm) | OfTask(_, TaskFile::Comm)) = pid_path::parse(path)? else {
-        return None;
-    };
+    let (pid, entry) = pid_path::parse(path)?;
+    match entry {
+        OomScoreAdj | Holds(Hold::Comm) | OfTask(_, TaskFile::Comm) => {}
+        Holds(held) if held.of_user_ns() => {}
+        _ => return None,
+    }
     let pid = match pid {
         pid_path::Pid::Caller => current_pid()?,
         pid_path::Pid::Number(pid) => pid,
@@ -2875,7 +2909,7 @@ pub fn pid_setting_attrs(path: &str) -> Option<crate::fs::attrs::InodeAttrs> {
         return None;
     }
     let (uid, gid) = owner(path);
-    Some(crate::fs::attrs::InodeAttrs::new(0o100644, uid, gid))
+    Some(crate::fs::attrs::InodeAttrs::of(0o100644, uid, gid))
 }
 
 /// write(2) to a `comm` file: the name of task `tid` of process `pid`, or of
@@ -3004,24 +3038,33 @@ fn read_strings(id: crate::process::ProcessId, area: Option<(u64, u64, u64)>, le
 /// The owner of a procfs entry: a process's directory and the files in it
 /// belong to the process's effective user and group, as on Linux, and every
 /// other entry to root. While the process is not dumpable, only the
-/// directories that anyone may list stay its own (proc_pid(5)).
-pub fn owner(path: &str) -> (u32, u32) {
+/// directories that anyone may list stay its own, and the rest are its user
+/// namespace's root's (proc_pid(5)).
+pub fn owner(path: &str) -> (Kuid, Kgid) {
     use pid_path::Entry;
     let (pid, entry) = match pid_path::parse(path) {
         Some((pid_path::Pid::Caller, entry)) => (current_pid(), entry),
         Some((pid_path::Pid::Number(pid), entry)) => (Some(pid), entry),
-        None => return (0, 0),
+        None => return ROOT,
     };
     let Some(pid) = pid else {
-        return (0, 0);
+        return ROOT;
     };
     let open = matches!(entry, Entry::Directory | Entry::Tasks | Entry::Task(_) | Entry::Holds(Hold::FdInfo));
     let guard = crate::process::manager();
     guard
         .as_ref()
         .and_then(|manager| manager.get_process(crate::process::ProcessId::new(pid)))
-        .filter(|process| open || process.cred.dumpable())
-        .map_or((0, 0), |process| (process.cred.euid, process.cred.egid))
+        .map_or(ROOT, |process| owned_by(process, open))
+}
+
+const ROOT: (Kuid, Kgid) = (Kuid::ROOT, Kgid::ROOT);
+
+/// Whose the entries of `process` are: its effective user's and group's, or, unless
+/// it is dumpable or the entry is `open` to all, those of its user namespace's root.
+fn owned_by(process: &crate::process::Process, open: bool) -> (Kuid, Kgid) {
+    let cred = &process.cred;
+    if open || cred.dumpable() { (cred.euid, cred.egid) } else { cred.image_ns.root() }
 }
 
 /// The caller's PID, as getpid reports it: its thread group's. Resolved before
@@ -3035,22 +3078,49 @@ pub(crate) fn current_pid() -> Option<u64> {
         .map(|(pid, process)| process.thread_group_id.unwrap_or(pid.as_u64()))
 }
 
-/// The caller's process directory, relative to /proc, as `/proc/self` names it.
-fn self_target() -> Result<Vec<u8>, u64> {
+/// Whose processes a `/proc` shows: those of the PID namespace that `mount` is of, or of
+/// the caller's own where the mount is not known. One that is mounted nowhere any more can have
+/// been another namespace's, whose processes the caller may not see by their numbers: ENOENT.
+pub(crate) fn pids_of(mount: Option<usize>) -> Result<PidNs, u64> {
+    match mount.map(crate::fs::vfs::mount::pids_of) {
+        Some(Some(pids)) => Ok(pids),
+        Some(None) if crate::process::namespaces::any_created() => Err(crate::syscall::errno::ENOENT as u64),
+        _ => Ok(crate::task::thread::current_pid_ns()),
+    }
+}
+
+/// The name of a process's directory.
+pub(crate) fn digits(process: ProcessId) -> Result<Vec<u8>, u64> {
+    render(format_args!("{}", process.as_u64())).map(String::into_bytes).map_err(|_| crate::syscall::errno::ENOMEM as u64)
+}
+
+/// The caller's process directory, relative to /proc, as `/proc/self` names it: ENOENT in
+/// a `/proc` that does not show the caller.
+fn self_target(pids: &PidNs) -> Result<Vec<u8>, u64> {
+    let own = current_pid().and_then(|pid| pids.shows(ProcessId::new(pid)));
+    digits(ProcessId::new(own.ok_or(crate::syscall::errno::ENOENT as u64)?))
+}
+
+/// The calling thread's directory, as `/proc/thread-self` names it.
+fn thread_self_target(pids: &PidNs) -> Result<Vec<u8>, u64> {
     use crate::syscall::errno::{ENOENT, ENOMEM};
-    use core::fmt::Write;
-    let pid = current_pid().ok_or(ENOENT as u64)?;
-    let mut target = String::new();
-    target.try_reserve_exact(20).map_err(|_| ENOMEM as u64)?;
-    write!(target, "{}", pid).map_err(|_| ENOMEM as u64)?;
-    Ok(target.into_bytes())
+    let row = crate::task::scheduler::current_thread_id().and_then(|tid| {
+        let guard = crate::process::manager();
+        guard.as_ref()?.find_process_by_thread(tid).map(|(row, process)| (process.thread_group(), row))
+    });
+    let shown = row.and_then(|(group, row)| Some((pids.shows(group)?, pids.shows(row)?)));
+    let (group, own) = shown.ok_or(ENOENT as u64)?;
+    render(format_args!("{group}/task/{own}")).map(String::into_bytes).map_err(|_| ENOMEM as u64)
 }
 
 /// The target of the procfs link at `path` for the calling process, or no
 /// target when `path` is not a link. Pathname resolution follows these as symlinks.
-pub fn link_target(path: &str) -> Option<Result<Vec<u8>, u64>> {
-    if path == "/proc/self" {
-        return Some(self_target());
+/// `mount` is the `/proc` it is in.
+pub fn link_target(path: &str, mount: Option<usize>) -> Option<Result<Vec<u8>, u64>> {
+    match path {
+        "/proc/self" => return Some(pids_of(mount).and_then(|pids| self_target(&pids))),
+        "/proc/thread-self" => return Some(pids_of(mount).and_then(|pids| thread_self_target(&pids))),
+        _ => {}
     }
     if sysfs::contains(path) {
         return sysfs::link_target(path);
@@ -3076,9 +3146,9 @@ pub fn link_target(path: &str) -> Option<Result<Vec<u8>, u64>> {
 }
 
 /// readlink of a procfs pathname: EINVAL unless it names a link.
-pub fn readlink(path: &str) -> Result<Vec<u8>, u64> {
+pub fn readlink(path: &str, mount: Option<usize>) -> Result<Vec<u8>, u64> {
     use crate::syscall::errno::{EINVAL, ENOENT};
-    match link_target(path) {
+    match link_target(path, mount) {
         Some(target) => target,
         None if lookup_by_path(path).is_some() => Err(EINVAL as u64),
         None => Err(ENOENT as u64),
@@ -3087,10 +3157,10 @@ pub fn readlink(path: &str) -> Result<Vec<u8>, u64> {
 
 /// Ownership of a procfs link for lstat: the process's effective IDs, or root
 /// while it is not dumpable (`owner`).
-pub fn link_owner(path: &str) -> Option<(u64, u32, u32, Option<(bool, bool)>)> {
+pub fn link_owner(path: &str) -> Option<(u64, Kuid, Kgid, Option<(bool, bool)>)> {
     let entry = lookup_by_path(path)?;
     let pid = match entry.entry_type {
-        ProcEntryType::SelfLink => current_pid()?,
+        ProcEntryType::SelfLink | ProcEntryType::ThreadSelfLink => current_pid()?,
         ProcEntryType::Holds(pid, h) if h.link() => pid,
         ProcEntryType::PidExe(pid) => pid,
         _ => return None,
@@ -3105,7 +3175,6 @@ pub fn link_owner(path: &str) -> Option<(u64, u32, u32, Option<(bool, bool)>)> {
     } else {
         None
     };
-    let open = process.cred.dumpable() || matches!(entry.entry_type, ProcEntryType::SelfLink);
-    let (user, group) = if open { (process.cred.euid, process.cred.egid) } else { (0, 0) };
+    let (user, group) = owned_by(process, matches!(entry.entry_type, ProcEntryType::SelfLink | ProcEntryType::ThreadSelfLink));
     Some((entry.entry_type.inode(), user, group, access))
 }

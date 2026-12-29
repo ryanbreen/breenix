@@ -26,39 +26,40 @@ use crate::fs::permissions::Credentials;
 use crate::ipc::namespace::Ipc;
 use crate::ipc::wait::{IpcDeadline, WaitEnd};
 use crate::irq_safe_mutex::IrqSafeMutex;
+use crate::process::capability as cap;
 use crate::process::process::Process;
+use crate::process::user_ns::{Over, UserNs};
 use crate::process::ProcessId;
 use crate::signal::constants::{NSIG, SIG_DFL};
 use crate::syscall::errno::{EINTR, ENOMEM, ESRCH, RESTART_CALL};
-use crate::syscall::SyscallResult;
 use crate::task::waitqueue::WaitQueue;
 use alloc::sync::Arc;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 pub use state::IpcPerm;
 
-/// Whether `cred` has the `wanted` access (mode bits) to an object. Takes no
+/// Whether `me` has the `wanted` access (mode bits) to an object. Takes no
 /// lock, so a caller may hold a table.
-pub(crate) fn access_granted(perm: &IpcPerm, cred: &Credentials, wanted: u32) -> bool {
-    perm.permits(cred.euid, cred.has(crate::process::capability::IPC_OWNER), |gid| cred.in_group(gid), wanted)
+pub(crate) fn access_granted(perm: &IpcPerm, me: &Caller, wanted: u32) -> bool {
+    perm.permits(me.cred.euid, me.has(cap::IPC_OWNER), |gid| me.cred.in_group(gid), wanted)
 }
 
-/// Whether `cred` gets the existing object of `perm` from an xxxget with
+/// Whether `me` gets the existing object of `perm` from an xxxget with
 /// `flags`. Takes no lock.
-pub(crate) fn get_granted(perm: &IpcPerm, cred: &Credentials, flags: u32) -> bool {
-    perm.permits_get(cred.euid, cred.has(crate::process::capability::IPC_OWNER), |gid| cred.in_group(gid), flags)
+pub(crate) fn get_granted(perm: &IpcPerm, me: &Caller, flags: u32) -> bool {
+    perm.permits_get(me.cred.euid, me.has(cap::IPC_OWNER), |gid| me.cred.in_group(gid), flags)
 }
 
-/// Whether `cred` may change or remove an object (IPC_SET and IPC_RMID): its owner
+/// Whether `me` may change or remove an object (IPC_SET and IPC_RMID): its owner
 /// or creator, or CAP_SYS_ADMIN. Takes no lock.
-pub(crate) fn control_granted(perm: &IpcPerm, cred: &Credentials) -> bool {
-    perm.owned_by(cred.euid) || cred.has(crate::process::capability::SYS_ADMIN)
+pub(crate) fn control_granted(perm: &IpcPerm, me: &Caller) -> bool {
+    perm.owned_by(me.cred.euid) || me.has(cap::SYS_ADMIN)
 }
 
 /// The calling process's real user ID, which SHM_LOCK charges, and its
 /// RLIMIT_MEMLOCK. Takes PROCESS_MANAGER, so it is called with no table
 /// locked.
-pub(crate) fn lock_allowance() -> Result<(u32, u64), u64> {
+pub(crate) fn lock_allowance() -> Result<(crate::fs::attrs::Kuid, u64), u64> {
     let tid = crate::task::scheduler::current_thread_id().ok_or(ESRCH as u64)?;
     crate::process::with_process_manager(|manager| {
         let (_, process) = manager.find_process_by_thread(tid)?;
@@ -72,15 +73,27 @@ pub(crate) fn lock_allowance() -> Result<(u32, u64), u64> {
 /// the row come from PROCESS_MANAGER.
 pub(crate) struct Caller {
     pub cred: Credentials,
-    /// The process ID (thread group ID) that getpid returns.
+    /// The process ID (thread group ID) of the first PID namespace.
     pub pid: i32,
     /// The calling task's row, which SEM_UNDO lists are kept by.
     pub row: u64,
     /// The IPC namespace its calls name objects in.
     ipc: Ipc,
+    /// The user namespace that owns it.
+    ipc_owner: UserNs,
 }
 
 impl Caller {
+    /// Whether it holds `capability` over the IPC namespace.
+    fn has(&self, capability: u32) -> bool {
+        self.cred.has(capability, Over::Owner(&self.ipc_owner))
+    }
+
+    /// `read` with who the structures of a xxxctl are for.
+    fn reading<T>(&self, read: impl FnOnce(&state::Reader<'_>) -> T) -> T {
+        read(&state::Reader { own: &self.cred.user_ns, pid: &shown_pid })
+    }
+
     pub fn msg(&self) -> &IrqSafeMutex<msg::Queues> {
         self.ipc.msg()
     }
@@ -96,19 +109,21 @@ impl Caller {
 
 pub(crate) fn caller() -> Result<Caller, u64> {
     let cred = Credentials::current(false)?;
-    let pid = match crate::syscall::leaf::sys_getpid() {
-        SyscallResult::Ok(pid) => pid as i32,
-        SyscallResult::Err(_) => 0,
-    };
-    let (row, ipc) = crate::task::scheduler::current_thread_id()
+    let pid = crate::syscall::leaf::account_pid().unwrap_or(0) as i32;
+    let (row, ipc, ipc_owner) = crate::task::scheduler::current_thread_id()
         .and_then(|tid| {
             crate::process::with_process_manager(|manager| {
-                manager.find_process_by_thread(tid).map(|(row, p)| (row.as_u64(), p.namespaces.ipc()))
+                manager.find_process_by_thread(tid).map(|(row, p)| (row.as_u64(), p.namespaces.ipc(), p.namespaces.ipc_owner()))
             })
             .flatten()
         })
-        .unwrap_or((0, Ipc::INITIAL));
-    Ok(Caller { cred, pid, row, ipc })
+        .unwrap_or((0, Ipc::INITIAL, UserNs::FIRST));
+    Ok(Caller { cred, pid, row, ipc, ipc_owner })
+}
+
+/// Process `pid` as the caller's PID namespace numbers it, 0 being none.
+pub(crate) fn shown_pid(pid: i32) -> i32 {
+    crate::task::thread::current_pid_ns().number(ProcessId::new(pid as u64)) as i32
 }
 
 /// The time the structures report, in seconds since the epoch.

@@ -190,7 +190,7 @@ fn fifo(entry: &Arc<spin::Mutex<crate::ipc::fifo::FifoEntry>>) -> Result<Inode, 
 
 /// What inotify(7) calls the change. chown(2) of neither ID is none.
 fn event(change: Change) -> u32 {
-    if matches!(change, Change::Owner(u32::MAX, u32::MAX)) { 0 } else { IN_ATTRIB }
+    if matches!(change, Change::Owner(None, None)) { 0 } else { IN_ATTRIB }
 }
 
 fn pathname(fd: i32, pathname: u64, follow: bool, empty: bool, change: Change) -> SyscallResult {
@@ -332,32 +332,16 @@ fn by_entry(entry: &FileDescriptor, change: Change) -> SyscallResult {
             Err(error) => SyscallResult::Err(error.into()),
         },
         FdKind::PtySlave(pair) => {
-            let result = match change {
-                Change::Mode(mode) => pair.change_slave_metadata(Some(mode), None, &cred),
-                Change::Owner(uid, gid) => pair.change_slave_metadata(None, Some((uid, gid)), &cred),
-            };
-            match result { Ok(()) => SyscallResult::Ok(0), Err(error) => SyscallResult::Err(error) }
+            match pair.change_slave_metadata(change, &cred) { Ok(()) => SyscallResult::Ok(0), Err(error) => SyscallResult::Err(error) }
         }
         FdKind::Device(crate::fs::devfs::DeviceType::Vt(n)) => {
-            let result = match change {
-                Change::Mode(mode) => crate::fs::devfs::change_vt_metadata(*n, Some(mode), None, &cred),
-                Change::Owner(uid, gid) => crate::fs::devfs::change_vt_metadata(*n, None, Some((uid, gid)), &cred),
-            };
-            match result { Ok(()) => SyscallResult::Ok(0), Err(error) => SyscallResult::Err(error) }
+            match crate::fs::devfs::change_vt_metadata(*n, change, &cred) { Ok(()) => SyscallResult::Ok(0), Err(error) => SyscallResult::Err(error) }
         }
         FdKind::Device(crate::fs::devfs::DeviceType::Seat) => {
-            let result = match change {
-                Change::Mode(mode) => crate::fs::devfs::seat::change_metadata(Some(mode), None, &cred),
-                Change::Owner(uid, gid) => crate::fs::devfs::seat::change_metadata(None, Some((uid, gid)), &cred),
-            };
-            match result { Ok(()) => SyscallResult::Ok(0), Err(error) => SyscallResult::Err(error) }
+            match crate::fs::devfs::seat::change_metadata(change, &cred) { Ok(()) => SyscallResult::Ok(0), Err(error) => SyscallResult::Err(error) }
         }
         FdKind::Ipc(object) => {
-            let result = match change {
-                Change::Mode(mode) => object.chmod(mode, &cred),
-                Change::Owner(uid, gid) => object.chown(uid, gid, &cred),
-            };
-            match result { Ok(()) => SyscallResult::Ok(0), Err(e) => SyscallResult::Err(e) }
+            match object.change(change, &cred) { Ok(()) => SyscallResult::Ok(0), Err(e) => SyscallResult::Err(e) }
         }
         FdKind::RegularFile(file) => {
             update(file.open.fs.as_ref(), file.open.node.ino, change, &cred)
@@ -390,17 +374,27 @@ pub fn sys_fchmodat(fd: i32, path: u64, mode: u32) -> SyscallResult {
 pub fn sys_fchmodat2(fd: i32, path: u64, mode: u32, flags: u32) -> SyscallResult {
     pathname_at(fd, path, flags, Change::Mode(mode))
 }
+/// `call` with the change that a caller asks for by the IDs of its user namespace, -1
+/// being none: EINVAL for one that has no user or group there.
+fn owned_by(uid: u32, gid: u32, call: impl FnOnce(Change) -> SyscallResult) -> SyscallResult {
+    let own = crate::process::namespaces::user_ns();
+    match own.change_user(uid).and_then(|uid| Ok(Change::Owner(uid, own.change_group(gid)?))) {
+        Ok(change) => call(change),
+        Err(errno) => SyscallResult::Err(errno as u64),
+    }
+}
+
 pub fn sys_chown(path: u64, uid: u32, gid: u32) -> SyscallResult {
-    pathname(AT_FDCWD, path, true, false, Change::Owner(uid, gid))
+    owned_by(uid, gid, |change| pathname(AT_FDCWD, path, true, false, change))
 }
 pub fn sys_lchown(path: u64, uid: u32, gid: u32) -> SyscallResult {
-    pathname(AT_FDCWD, path, false, false, Change::Owner(uid, gid))
+    owned_by(uid, gid, |change| pathname(AT_FDCWD, path, false, false, change))
 }
 pub fn sys_fchown(fd: i32, uid: u32, gid: u32) -> SyscallResult {
-    by_fd(fd, Change::Owner(uid, gid))
+    owned_by(uid, gid, |change| by_fd(fd, change))
 }
 pub fn sys_fchownat(fd: i32, path: u64, uid: u32, gid: u32, flags: u32) -> SyscallResult {
-    pathname_at(fd, path, flags, Change::Owner(uid, gid))
+    owned_by(uid, gid, |change| pathname_at(fd, path, flags, change))
 }
 
 fn pathname_at(fd: i32, path: u64, flags: u32, change: Change) -> SyscallResult {

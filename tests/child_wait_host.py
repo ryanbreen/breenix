@@ -19,6 +19,8 @@ import subprocess
 import sys
 import tempfile
 
+import host_namespaces
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -78,7 +80,8 @@ MANAGER = ["get_process", "get_process_mut", "thread_group_of", "group_rows", "g
            "leader_waits_for_group", "group_has_other_live_rows", "child_waiters", "child_waiters_beside",
            "more_child_waiters", "child_waiters_after", "traces", "has_tracer", "held_for_tracer", "is_child_of", "tracees", "end_told_late", "take_traced_end",
            "end_trace", "abandoned_tracee", "parent_of_process",
-           "report_exit", "reap_if_unwaited", "declines_zombies", "queue_end_signal"]
+           "report_exit", "reap_if_unwaited", "declines_zombies", "queue_end_signal",
+           "first_of", "first_has_members", "is_ended_first", "surviving_thread", "thread_group_peer_ids"]
 DELIVERY = ["wake_traced", "child_exit_info", "notify_parent_of_job_change_locked", "mark_stopped", "inherit_stop", "stop_thread_group", "group_stop", "complete_stop_report"]
 job_start = process.index("/// A stop or continue a parent has not yet collected")
 
@@ -100,6 +103,7 @@ impl ProcessId {
     pub const fn as_u64(self) -> u64 { self.0 }
 }
 
+@@NAMESPACES@@
 pub mod log {
     macro_rules! quiet { ($($t:tt)*) => {}; }
     pub(crate) use quiet as debug;
@@ -143,8 +147,8 @@ impl Cpu {
     pub fn children_split_ns(&self) -> (u64, u64) { (0, 0) }
 }
 pub struct Thread { pub id: u64 }
-#[derive(Default)]
-pub struct Cred { pub uid: u32 }
+pub struct Cred { pub uid: Kuid, pub user_ns: UserNs }
+impl Default for Cred { fn default() -> Self { Self { uid: Kuid::ROOT, user_ns: UserNs::FIRST } } }
 
 @@JOB@@
 @@ADOPTED@@
@@ -165,12 +169,15 @@ pub struct Row {
     pub signals: Signals,
     pub cpu: Cpu,
     pub trace: Option<Box<process::ptrace::Trace<ProcessId>>>,
+    pub pid_ns: PidNs,
+    pub exit_started: bool,
 }
 impl Row {
     @@ROW@@
     pub fn is_non_leader_thread(&self) -> bool { self.thread_group_id.is_some_and(|group| group != self.id.0) }
     pub fn is_terminated(&self) -> bool { self.exit_code.is_some() }
     pub fn is_tombstone(&self) -> bool { self.reaped }
+    fn thread_group(&self) -> ProcessId { self.thread_group_id.map_or(self.id, ProcessId) }
     pub fn sends_sigchld(&self) -> bool { self.exit_signal == 17 }
     pub fn cr3_value(&self) -> Option<u64> { None }
 }
@@ -185,7 +192,7 @@ impl Rows for BTreeMap<ProcessId, Row> {
     fn live_row_mut(&mut self, pid: &ProcessId) -> Option<&mut Row> { self.get_mut(pid).filter(|row| !row.reaped) }
 }
 
-pub struct Manager { processes: BTreeMap<ProcessId, Row> }
+pub struct Manager { processes: BTreeMap<ProcessId, Row>, designated_init: Option<ProcessId> }
 use process::manager::{ChildWaiters, GroupExited, ReapOutcome, TraceEnd, TraceEnded};
 use process::ptrace;
 impl Manager {
@@ -201,7 +208,7 @@ impl Manager {
         }
         process::manager::ReapOutcome::Claimed(None)
     }
-    pub fn queue_process_signal(&mut self, _pid: ProcessId, _sig: u32, _info: signal::SigInfo) -> Option<u64> { None }
+    pub fn queue_process_signal(&mut self, _pid: ProcessId, _sig: u32, _info: signal::origin::Origin) -> Option<u64> { None }
 }
 
 static MANAGER: Mutex<Option<Manager>> = Mutex::new(None);
@@ -215,7 +222,7 @@ static RIVAL: Mutex<Option<(usize, u64)>> = Mutex::new(None);
 
 pub mod process {
     pub use crate::{Manager as ProcessManager, ProcessId};
-    pub mod process { pub use crate::{Adopted, JobReport, Row as Process}; }
+@@PROCESS@@    pub mod process { pub use crate::{Adopted, JobReport, Row as Process}; }
     pub mod ptrace {
 @@PTRACE@@
     }
@@ -273,6 +280,7 @@ pub mod task {
         pub fn wake_for_signal(_tid: u64, _child_exit: bool) {}
     }
     pub mod thread {
+        pub fn current_pid_ns() -> crate::PidNs { crate::PidNs::FIRST }
         pub fn current_thread_signals() -> Option<&'static crate::ThreadSignals> { None }
     }
     pub mod usage {
@@ -313,12 +321,16 @@ pub mod signal {
         pub @@CHILD_STATUS@@
     }
     pub struct SigInfo;
-    impl SigInfo {
-        pub fn kernel() -> Self { SigInfo }
-        pub fn child(_code: i32, _pid: u32, _uid: u32, _status: i32) -> Self { SigInfo }
+    impl SigInfo { pub fn kernel() -> Self { SigInfo } }
+    pub mod origin {
+        pub struct Origin;
+        impl From<super::SigInfo> for Origin { fn from(_: super::SigInfo) -> Self { Origin } }
+        impl Origin {
+            pub fn child(_code: i32, _child: &crate::Row, _status: i32) -> Self { Origin }
+        }
     }
     pub mod delivery {
-        use super::{constants::*, types::child_exit_code_status, SigInfo};
+        use super::{constants::*, types::child_exit_code_status, origin::Origin, SigInfo};
         use crate::process::{process::{JobReport, Process}, ProcessId, ProcessManager};
         #[derive(Clone, Copy)]
         pub @@NOTIFICATION@@
@@ -367,7 +379,7 @@ fn row(id: u64, group: u64, parent: u64) -> Row {
     Row {
         id: ProcessId(id), parent: Some(ProcessId(parent)), children: Vec::new(), thread_group_id: Some(group), exit_signal: 17,
         pgid: ProcessId(group), cred: Cred::default(), job: JobControl::default(), exit_code: None, reaped: false, adopted: Adopted::Settled,
-        main_thread: Some(Thread { id: id + 1000 }), signals: Signals::default(), cpu: Cpu::default(), trace: None,
+        main_thread: Some(Thread { id: id + 1000 }), signals: Signals::default(), cpu: Cpu::default(), trace: None, pid_ns: PidNs::FIRST, exit_started: false,
     }
 }
 
@@ -378,7 +390,7 @@ fn install(rows: Vec<Row>, caller: u64) {
     for (child, parent) in children {
         if let Some(parent) = parent.and_then(|parent| processes.get_mut(&parent)) { parent.children.push(child); }
     }
-    *MANAGER.lock().unwrap() = Some(Manager { processes });
+    *MANAGER.lock().unwrap() = Some(Manager { processes, designated_init: None });
     CURRENT.store(caller + 1000, Ordering::Relaxed);
     WOKEN.lock().unwrap().clear();
     *RIVAL.lock().unwrap() = None;
@@ -723,6 +735,8 @@ for name, text in {
     "DELIVERY": "\n".join(block(delivery, "fn " + name + "(") for name in DELIVERY)
                          .replace("fn child_exit_info", "pub fn child_exit_info"),
     "WAIT": wait.replace("log::", "crate::log::"),
+    "NAMESPACES": host_namespaces.MODULES + host_namespaces.FS_MODULE,
+    "PROCESS": host_namespaces.PROCESS,
     "ROOT": str(ROOT),
 }.items():
     harness = harness.replace("@@" + name + "@@", text)

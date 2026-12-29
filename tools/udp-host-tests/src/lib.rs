@@ -41,7 +41,10 @@ pub mod process {
         }
     }
 }
+#[path = "../../../kernel/src/fs/attrs.rs"]
+pub mod attrs;
 pub mod fs {
+    pub use crate::attrs;
     pub mod permissions {
         use core::cell::{Cell, RefCell};
         std::thread_local! {

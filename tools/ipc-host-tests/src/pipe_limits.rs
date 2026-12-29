@@ -1,6 +1,7 @@
 //! pipe(7) "/proc files": what the pipes of one user may hold in all. The
 //! expected values are those of Linux 7.0 in black-box runs.
 
+use crate::fs::attrs::Kuid;
 use crate::fifo::{open_fifo_read, open_fifo_readwrite, FifoEntry, FifoOpenResult};
 use crate::pipe::{PipeBuffer, PipeUser, USER_PAGES_HARD, USER_PAGES_SOFT};
 use std::sync::atomic::Ordering::Relaxed;
@@ -23,7 +24,7 @@ fn with_limits(soft: usize, hard: usize, body: impl FnOnce()) {
 }
 
 fn user(uid: u32) -> PipeUser {
-    PipeUser { uid, exempt: false }
+    PipeUser { uid: Kuid::stored(uid), exempt: false }
 }
 
 fn resize(pipe: &mut PipeBuffer, bytes: usize, by: PipeUser) -> Result<(), i32> {
@@ -43,8 +44,8 @@ fn past_the_soft_limit_a_users_pipes_are_small_and_do_not_grow() {
         assert_eq!(resize(&mut small, 8192, user(71)), Err(EPERM));
         // Another user has their own total, and a privileged caller has no limit.
         assert_eq!(PipeBuffer::try_new(user(72)).unwrap().capacity(), 65536);
-        assert_eq!(PipeBuffer::try_new(PipeUser { uid: 71, exempt: true }).unwrap().capacity(), 65536);
-        assert_eq!(resize(&mut small, 1 << 20, PipeUser { uid: 0, exempt: true }), Ok(()));
+        assert_eq!(PipeBuffer::try_new(PipeUser { uid: Kuid::stored(71), exempt: true }).unwrap().capacity(), 65536);
+        assert_eq!(resize(&mut small, 1 << 20, PipeUser { uid: Kuid::stored(0), exempt: true }), Ok(()));
         drop(small);
         // What is closed or given back can be taken again.
         pipes.truncate(1023);
@@ -74,7 +75,7 @@ fn past_the_hard_limit_a_user_gets_no_pipe() {
         pipes.extend((0..4).map(|_| PipeBuffer::try_new(user(74)).unwrap()));
         assert_eq!(pipes[2].capacity(), 8192);
         assert_eq!(PipeBuffer::try_new(user(74)).err(), Some(ENFILE));
-        assert!(PipeBuffer::try_new(PipeUser { uid: 74, exempt: true }).is_ok());
+        assert!(PipeBuffer::try_new(PipeUser { uid: Kuid::stored(74), exempt: true }).is_ok());
         assert!(PipeBuffer::try_new(user(75)).is_ok());
 
         // A FIFO that nobody has open needs a pipe too: open(2) says ENOMEM.

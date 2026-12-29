@@ -3735,7 +3735,7 @@ fn take_inline_ret_dispatch_info(
         kernel_stack_top: kst,
         sp_el0,
         tpidr_el0,
-        thread_number: thread.number(),
+        thread_number: thread.own_number(),
         resume_sp,
         resume_lr_slot,
         live_ctx_elr,
@@ -4391,7 +4391,7 @@ fn restore_kernel_context_inline(
 
     // Restore TPIDR_EL0 (user TLS pointer) - critical for libc TLS
     // correctness - and the thread's ID in TPIDRRO_EL0.
-    install_thread_registers(thread.context.tpidr_el0, thread.number());
+    install_thread_registers(thread.context.tpidr_el0, thread.own_number());
 
     // Memory barrier to ensure all writes are visible
     core::sync::atomic::fence(Ordering::SeqCst);
@@ -4482,7 +4482,7 @@ fn restore_userspace_context_inline(
 
     // Restore TPIDR_EL0 (user TLS pointer) - critical for libc TLS
     // correctness - and the thread's ID in TPIDRRO_EL0.
-    install_thread_registers(thread.context.tpidr_el0, thread.number());
+    install_thread_registers(thread.context.tpidr_el0, thread.own_number());
 
     #[cfg(all(
         target_arch = "aarch64",
@@ -4576,7 +4576,7 @@ fn setup_first_entry_inline(thread: &mut Thread, frame: &mut Aarch64ExceptionFra
     // fork children are created started and get theirs from the
     // context-switch restore (restore_userspace_context_inline).
     // claim-lint:ok: tests/arm64_thread_id_register_test.py
-    install_thread_registers(thread.context.tpidr_el0, thread.number());
+    install_thread_registers(thread.context.tpidr_el0, thread.own_number());
 
     #[cfg(all(
         target_arch = "aarch64",

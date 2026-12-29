@@ -72,7 +72,7 @@ mod path_bytes;
 mod namespace_walk;
 #[path = "path_prefix.rs"]
 mod path_prefix;
-use namespace_walk::{ancestry, GONE, namespace_root, top, virtual_mount, virtual_text};
+use namespace_walk::{ancestry, GONE, namespace_root, own_name, show_names, top, virtual_mount, virtual_text};
 use path_bytes::{copy_bytes, is_root, join, push_components, push_link_components, relative_path, text_path};
 pub use path_bytes::{NAME_MAX, PATH_MAX};
 
@@ -1058,6 +1058,7 @@ fn walk_in(
             Node::Virtual(_) => {
                 // devfs and procfs take locks no filesystem guard is held
                 // across.
+                let name = own_name(&stack, name)?;
                 stack.try_reserve(1).map_err(|_| 12u64)?;
                 stack.push(Frame {
                     name,
@@ -1132,7 +1133,7 @@ fn walk_in(
                             }));
                         }
                         crate::fs::devfs::links::target(path)
-                            .or_else(|| crate::fs::procfs::link_target(path))
+                            .or_else(|| crate::fs::procfs::link_target(path, virtual_mount(&stack)))
                     }
                     _ => None,
                 };
@@ -1880,7 +1881,8 @@ pub(crate) fn working_dir_path_bytes(dir: &WorkingDir) -> Result<Vec<u8>, u64> {
     };
     let own = super::permissions::Credentials::current(false)?.space;
     let (root, root_space) = frames(&root, own)?;
-    let (stack, space) = frames(dir, own)?;
+    let (mut stack, space) = frames(dir, own)?;
+    show_names(&mut stack)?;
     if space != root_space {
         return Err(ENOENT as u64);
     }
@@ -1905,7 +1907,9 @@ pub(crate) fn shown_dir(dir: &WorkingDir) -> Result<Vec<u8>, u64> {
 
 /// The physical pathname, from the root of the mount tree.
 pub(crate) fn physical_path(dir: &WorkingDir) -> Result<Vec<u8>, u64> {
-    join(&frames(dir, mounts::INITIAL)?.0)
+    let mut stack = frames(dir, mounts::INITIAL)?.0;
+    show_names(&mut stack)?;
+    join(&stack)
 }
 
 /// Where `dir`, the root directory of a process in mount namespace `space`,
@@ -1974,7 +1978,15 @@ fn virtual_frames<'a>(mount: Option<usize>, path: &str) -> Result<(Vec<Frame<'a>
         .filter(|(_, below)| below.is_empty() || below.starts_with('/'))
         .ok_or(ENOENT as u64)?;
     let shows = |id: &usize| mounts::virtual_kind(*id).is_some_and(|kind| mounts::virtual_name(kind) == own);
-    let attached = mount.filter(shows).and_then(|id| Some((id, mounts::attachment(id)?)));
+    let attached = mount.filter(shows).and_then(|id| {
+        let mut on = mounts::attachment(id)?;
+        // One that is stacked on another is where that one is.
+        while let mounts::Attachment::On((below, _), _) = &on {
+            if mounts::virtual_kind(*below).is_none() { break }
+            on = mounts::attachment(*below)?;
+        }
+        Some((id, on))
+    });
     let (mut frames, space, id, name) = match attached {
         Some((id, mounts::Attachment::On((on, ino), name))) => {
             let space = mounts::space_of(on).ok_or(ENOENT as u64)?;

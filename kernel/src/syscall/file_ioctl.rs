@@ -72,7 +72,7 @@ fn set_flags(node: &VNode, fd: i32, arg: u64) -> Result<u64, i32> {
     // Bound contention so the call returns to signal delivery, as chmod does.
     for _ in 0..16 {
         let attrs = fs.getattr(node.ino).map_err(|e| e.0)?;
-        inode_flags::may_set(attrs.flags, new, cred.owns(attrs.attrs.uid), cred.has(crate::process::capability::LINUX_IMMUTABLE))?;
+        inode_flags::may_set(attrs.flags, new, cred.owns(attrs.attrs), cred.has(crate::process::capability::LINUX_IMMUTABLE, crate::process::user_ns::Over::First))?;
         match fs.set_inode_flags(node.ino, attrs.flags, new) {
             Err(error) if error.0 == EAGAIN => continue,
             result => return result.map(|()| 0).map_err(|e| e.0),

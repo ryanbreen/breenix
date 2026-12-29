@@ -3,6 +3,9 @@
 from pathlib import Path
 import subprocess
 import tempfile
+
+import host_namespaces
+
 ROOT = Path(__file__).resolve().parents[1]
 def item(source, signature):
     start = source.index(signature)
@@ -15,7 +18,7 @@ def item(source, signature):
     return source[start:pos]
 manager = (ROOT / "kernel/src/process/manager.rs").read_text()
 process = (ROOT / "kernel/src/process/process.rs").read_text()
-reaper = process[process.index("pub struct ReaperState"):process.index("/// Process state")]
+reaper = process[process.index("pub struct ReaperState"):process.index("/// Process state")]  # and `Members`
 handlers = (ROOT / "kernel/src/syscall/handlers.rs").read_text()
 methods = "\n".join(item(manager, "fn " + name + "(") for name in (
     "wait_children", "thread_group_peer_ids", "reparent_children_to_init",
@@ -24,7 +27,9 @@ methods = "\n".join(item(manager, "fn " + name + "(") for name in (
     "thread_group_of", "leader_waits_for_group", "group_has_other_live_rows",
     "mark_adopted", "take_adopted", "report_exit", "reap_if_unwaited", "declines_zombies", "queue_end_signal", "parent_of_process",
     "surviving_thread", "traces", "has_tracer", "held_for_tracer",
-)).replace("super::credentials::", "credentials::").replace("super::ptrace::", "ptrace::")
+    "first_of", "first_has_members", "is_ended_first", "end_namespace", "take_namespace_end", "take_namespace_ended",
+    "group_exited",
+)).replace("super::credentials::", "credentials::").replace("super::ptrace::", "ptrace::").replace("super::process::", "")
 # ptrace(2)'s states, without their own tests, which tools/process-needs-host-tests runs.
 ptrace = (ROOT / "kernel/src/process/ptrace.rs").read_text().split("#[cfg(test)]")[0]
 row_map = "\n".join(item(manager, signature) for signature in (
@@ -52,7 +57,7 @@ use std::collections::BTreeMap;
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub struct ProcessId(u64);
 impl ProcessId {
-    pub fn new(id: u64) -> Self { Self(id) }
+    pub const fn new(id: u64) -> Self { Self(id) }
     pub fn as_u64(self) -> u64 { self.0 }
 }
 #[path = "CHILD_LIST_PATH"]
@@ -66,19 +71,16 @@ pub mod sync {
         pub fn lock(&self) -> std::sync::MutexGuard<'_, T> { self.0.lock().unwrap() }
     }
 }
-pub mod fs {
-    #[path = "ATTRS_PATH"]
-    pub mod attrs;
-}
-#[path = "CAPABILITY_PATH"]
-pub mod capability;
-#[path = "CREDENTIALS_PATH"]
+NAMESPACES#[path = "CREDENTIALS_PATH"]
 pub mod credentials;
 #[allow(dead_code)]
 pub mod ptrace {
 PTRACE_STATES
 }
 pub struct Process {
+    /// The process's number, whichever of its threads the row is.
+    pub id: ProcessId,
+    pub group_exit_reported: bool,
     pub trace: Option<Box<ptrace::Trace<ProcessId>>>,
     pub reaper: ReaperState,
     pub thread_group_id: Option<u64>,
@@ -100,15 +102,19 @@ pub struct Process {
     pub limits: process::limits::Limits,
     pub main_thread: Option<task::thread::Thread>,
     pub signals: task::thread::Signals,
+    pub pid_ns: PidNs,
+    pub members: Members,
 }
 impl Process {
     fn is_terminated(&self) -> bool { self.terminated || self.tombstone }
     fn is_tombstone(&self) -> bool { self.tombstone }
+    fn thread_group(&self) -> ProcessId { ProcessId(self.thread_group_id.unwrap()) }
     fn sends_sigchld(&self) -> bool { u32::from(self.exit_signal) == signal::constants::SIGCHLD }
     fn is_non_leader_thread(&self) -> bool { self.pgid.0 >= THREADS }
     // This harness has no signal mirror; retain the published credential identity.
     fn publish_identity(&self) {
-        self.published_identity.set((self.cred.uid, self.cred.euid, self.cred.suid));
+        let shown = |id: Kuid| UserNs::FIRST.uid(id);
+        self.published_identity.set((shown(self.cred.uid), shown(self.cred.euid), shown(self.cred.suid)));
     }
 }
 ROW_MAP
@@ -144,7 +150,7 @@ impl Manager {
         let row = ProcessId(if tid == 7 { 10 } else { tid });
         self.processes.live_row(&row).map(|r| (row, r))
     }
-    fn find_thread_numbered(&self, number: u64) -> Option<(u64, &Process)> {
+    fn find_thread_numbered(&self, ProcessId(number): ProcessId) -> Option<(u64, &Process)> {
         self.find_process_by_thread(number).map(|(_, row)| (number, row))
     }
     fn find_process_by_thread_mut(&mut self, tid: u64) -> Option<(ProcessId, &mut Process)> {
@@ -173,6 +179,8 @@ fn row(group: u64, child_ids: &[u64]) -> Process {
         children.push_reserved(ProcessId(pid));
     }
     Process {
+        id: ProcessId(group),
+        group_exit_reported: false,
         trace: None,
         reaper: ReaperState::try_new_process().unwrap(),
         thread_group_id: Some(group),
@@ -194,6 +202,8 @@ fn row(group: u64, child_ids: &[u64]) -> Process {
         limits: Default::default(),
         main_thread: None,
         signals: Default::default(),
+        pid_ns: PidNs::FIRST,
+        members: Members::Free,
     }
 }
 fn manager() -> Manager {
@@ -277,28 +287,39 @@ unsafe impl std::alloc::GlobalAlloc for Memory {
 #[global_allocator]
 static MEMORY: Memory = Memory;
 pub mod signal {
-    pub mod constants { pub const SI_USER: i32 = 0; pub const SIGTRAP: u32 = 5; pub const SIGCHLD: u32 = 17; pub const SA_NOCLDWAIT: u64 = 2; pub const NSIG: u32 = 64; }
+    pub mod constants { pub const SI_USER: i32 = 0; pub const SIGKILL: u32 = 9; pub const SIGTRAP: u32 = 5; pub const SIGCHLD: u32 = 17; pub const SA_NOCLDWAIT: u64 = 2; pub const NSIG: u32 = 64; }
     /// Here the child's number.
     pub type SigInfo = u64;
+    pub mod origin { pub type Origin = super::SigInfo; }
     pub mod delivery { pub fn child_exit_info(row: &crate::Process) -> u64 { row.pgid.0 } }
 }
 /// The senders of what an exit owes, with a SIGKILL that ends its process at once, on
 /// the stack of the sender, as `kill_process_now` does.
 mod survivors {
     use crate::{process::with_process_manager, ProcessId, ProcessRowMap};
+    use crate::signal::constants::{SIGKILL, SI_USER};
     use std::cell::Cell;
     thread_local!(static DEPTH: Cell<u32> = const { Cell::new(0) });
     thread_local!(static DEEPEST: Cell<u32> = const { Cell::new(0) });
     struct SigInfo;
-    impl SigInfo { fn sender(_: i32, _: u32, _: u32) -> Self { Self } }
+    impl SigInfo { fn kernel() -> Self { Self } }
+    #[allow(dead_code)]
+    enum Origin { From { code: i32, process: ProcessId, user: crate::Kuid, word: u64 }, Kernel }
+    impl From<SigInfo> for Origin { fn from(_: SigInfo) -> Self { Self::Kernel } }
     enum Sender { Kernel }
     fn signal_orphaned_groups() {}
-    fn send_signal_to_process(pid: ProcessId, sig: u32, Sender::Kernel: Sender, _: SigInfo) {
+    fn send_signal_to_process(pid: ProcessId, sig: u32, Sender::Kernel: &Sender, _: Origin) {
         assert_eq!(sig, 9);
         DEPTH.set(DEPTH.get() + 1);
         DEEPEST.set(DEEPEST.get().max(DEPTH.get()));
         exit(pid);
         DEPTH.set(DEPTH.get() - 1);
+    }
+    fn send_signal_to_each(member: impl Fn(&crate::Process) -> bool, sig: u32, sender: &Sender, _: Origin) {
+        let all = |m: &mut crate::Manager| m.processes.iter().filter(|(_, row)| member(row)).map(|(&pid, _)| pid).collect::<Vec<_>>();
+        for pid in with_process_manager(all).unwrap() {
+            send_signal_to_process(pid, sig, sender, SigInfo::kernel().into());
+        }
     }
     /// A process that adopts a child which has ended is told as its parent was: a wait
     /// it is asleep in ends, it gets SIGCHLD, and a parent that declines zombies reaps.
@@ -436,7 +457,7 @@ SURVIVORS
     }
 }
 pub mod process {
-    pub use crate::{capability, credentials, Manager as ProcessManager, Process, ProcessId};
+PROCESS_MODULES    pub use crate::{credentials, Manager as ProcessManager, Process, ProcessId};
     pub mod limits {
 LIMITS
         pub struct Rlimit { pub soft: u64 }
@@ -461,7 +482,9 @@ LIMITS
     }
 }
 pub mod syscall {
-    pub mod errno { pub const EACCES: i32 = 13; pub const EINTR: i32 = 4; pub const EINVAL: i32 = 22; pub const EPERM: i32 = 1; pub const ESRCH: i32 = 3; pub const ECHILD: i32 = 10; pub const ENOMEM: i32 = 12; }
+    #[allow(dead_code)]
+    #[path = "ERRNO_PATH"]
+    pub mod errno;
     #[path = "PRIORITY_PATH"]
     pub mod priority;
     #[allow(dead_code)]
@@ -472,7 +495,8 @@ pub mod syscall {
         use super::errno::{EINVAL, EPERM, ESRCH};
         use super::{sched_attr, SyscallResult};
         use crate::task::thread::SchedPolicy;
-        use crate::{ProcessId, ProcessRowMap};
+        use crate::process::user_ns::Over;
+        use crate::{Kuid, ProcessId, ProcessRowMap};
         const RT_PRIORITY_MIN: i32 = 1;
         const RT_PRIORITY_MAX: i32 = 99;
 PERMISSION
@@ -481,7 +505,7 @@ PERMISSION
             let mut manager = crate::manager();
             for (pid, limit) in [(10, caller), (20, target)] {
                 let row = manager.processes.live_row_mut(&ProcessId(pid)).unwrap();
-                row.cred.setuid(1000).unwrap();
+                row.cred.setuid(Kuid::stored(1000)).unwrap();
                 row.limits.0[which] = limit;
                 row.nice = 10;
             }
@@ -521,7 +545,7 @@ PERMISSION
                 let mut state = crate::process::manager();
                 for (pid, (real, effective)) in [(10, caller), (20, target)] {
                     let cred = &mut state.as_mut().unwrap().processes.live_row_mut(&ProcessId(pid)).unwrap().cred;
-                    (cred.uid, cred.euid) = (real, effective);
+                    (cred.uid, cred.euid) = (Kuid::stored(real), Kuid::stored(effective));
                 }
                 drop(state);
                 let (done, result) = if may { (SyscallResult::Ok(0), 5) } else { (SyscallResult::Err(1), 10) };
@@ -545,7 +569,7 @@ PERMISSION
     pub enum SyscallResult { Ok(u64), Err(u64) }
     pub mod handlers {
         use super::SyscallResult;
-        use crate::ProcessRowMap;
+        use crate::{Kgid, Kuid, ProcessRowMap};
 CHANGE
         #[test]
         fn credentials_commit_to_siblings_and_refusal_preserves_identity() {
@@ -556,19 +580,20 @@ CHANGE
             let wish = crate::process::manager().as_ref().unwrap().processes.live_row(&crate::ProcessId(10)).unwrap()
                 .reaper.share_thread();
             wish.set_death_signal(15);
-            assert_eq!(change_credentials(|c| c.setresgid(8, u32::MAX, u32::MAX)), SyscallResult::Ok(0));
+            assert_eq!(change_credentials(|c| c.setresgid([Some(Kgid::stored(8)), None, None])), SyscallResult::Ok(0));
             assert_eq!(wish.death_signal(), 15, "the effective IDs are the same");
-            assert_eq!(change_credentials(|c| c.setgid(1000)), SyscallResult::Ok(0));
+            assert_eq!(change_credentials(|c| c.setgid(Kgid::stored(1000))), SyscallResult::Ok(0));
             assert_eq!(wish.death_signal(), 0);
-            assert_eq!(change_credentials(|c| c.setuid(1000)), SyscallResult::Ok(0));
+            assert_eq!(change_credentials(|c| c.setuid(Kuid::stored(1000))), SyscallResult::Ok(0));
             for pid in [10, 11] {
                 let state = crate::process::manager();
                 let c = &state.as_ref().unwrap().processes.live_row(&crate::ProcessId(pid)).unwrap().cred;
-                assert_eq!((c.uid, c.euid, c.gid, c.egid), (1000, 1000, 1000, 1000));
+                assert_eq!([c.uid, c.euid], [Kuid::stored(1000); 2]);
+                assert_eq!([c.gid, c.egid], [Kgid::stored(1000); 2]);
                 assert_eq!(c.no_new_privs, pid == 11);
                 assert_eq!(state.as_ref().unwrap().processes.live_row(&crate::ProcessId(pid)).unwrap().published_identity.get(), (1000, 1000, 1000));
             }
-            assert_eq!(change_credentials(|c| c.setuid(0)), SyscallResult::Err(1));
+            assert_eq!(change_credentials(|c| c.setuid(Kuid::ROOT)), SyscallResult::Err(1));
             let state = crate::process::manager();
             assert_eq!(state.as_ref().unwrap().processes.live_row(&crate::ProcessId(11)).unwrap().cred.euid, 1000);
             assert_eq!(state.as_ref().unwrap().processes.live_row(&crate::ProcessId(30)).unwrap().cred.euid, 0);
@@ -622,16 +647,16 @@ fn children_remain_in_group_when_spawning_thread_exits() {
 /// (ptrace(2), "Tracing"; execve(2)).
 #[test]
 fn a_traced_program_gains_no_rights_that_its_tracer_may_not_have() {
-    let set_id = credentials::ExecIdentity { uid: Some(0), gid: Some(0), ..Default::default() };
+    let set_id = credentials::ExecIdentity { uid: Some(Kuid::ROOT), gid: Some(Kgid::ROOT), ..Default::default() };
     let mut m = manager();
-    m.processes.live_row_mut(&ProcessId(20)).unwrap().cred.setuid(5).unwrap();
+    m.processes.live_row_mut(&ProcessId(20)).unwrap().cred.setuid(Kuid::stored(5)).unwrap();
     for (capable, gone, euid) in [(false, false, 5), (true, false, 0), (false, true, 0)] {
         let tracer = ptrace::Tracer { process: ProcessId(30), thread: ProcessId(30), capable };
         let mut trace = ptrace::Trace::try_new(tracer, true, 0).unwrap();
         trace.gone = gone;
         m.processes.live_row_mut(&ProcessId(20)).unwrap().trace = Some(trace);
         let cred = m.credentials_after_exec(ProcessId(20), set_id).unwrap();
-        assert_eq!((cred.uid, cred.euid), (5, euid), "capable {capable}, let go {gone}");
+        assert_eq!((cred.uid, cred.euid), (Kuid::stored(5), Kuid::stored(euid)), "capable {capable}, let go {gone}");
     }
 }
 /// Rows 10 and 11 are one process's threads and share their context, as CLONE_FS
@@ -639,14 +664,14 @@ fn a_traced_program_gains_no_rights_that_its_tracer_may_not_have() {
 /// the identity, whichever thread asks.
 #[test]
 fn only_an_outside_sharer_withholds_a_set_id_identity() {
-    let set_id = credentials::ExecIdentity { uid: Some(7), gid: Some(8), ..Default::default() };
+    let set_id = credentials::ExecIdentity { uid: Some(Kuid::stored(7)), gid: Some(Kgid::stored(8)), ..Default::default() };
     let ids = |m: &Manager, pid: u64, image| m.credentials_after_exec(ProcessId(pid), image)
-        .map(|c| [c.uid, c.euid, c.suid, c.gid, c.egid, c.sgid]);
+        .map(|c| [c.uid.number(), c.euid.number(), c.suid.number(), c.gid.number(), c.egid.number(), c.sgid.number()]);
     let mut m = manager();
     let shared = m.processes.live_row(&ProcessId(10)).unwrap().cwd.share();
     m.processes.live_row_mut(&ProcessId(11)).unwrap().cwd = shared;
     for pid in [10, 11] {
-        m.processes.live_row_mut(&ProcessId(pid)).unwrap().cred.setuid(5).unwrap();
+        m.processes.live_row_mut(&ProcessId(pid)).unwrap().cred.setuid(Kuid::stored(5)).unwrap();
     }
     let gained = Some([5, 7, 7, 0, 8, 8]);
     let kept = Some([5, 5, 5, 0, 0, 0]);
@@ -702,19 +727,19 @@ fn a_child_is_signalled_at_the_end_of_each_parent_it_has() {
     let share = m.processes.live_row(&ProcessId(10)).unwrap().reaper.share_thread();
     m.processes.live_row_mut(&ProcessId(11)).unwrap().reaper = share;
     want(&m, 10, 3);
-    m.processes.live_row_mut(&ProcessId(10)).unwrap().cred.uid = 5;
-    m.processes.live_row_mut(&ProcessId(11)).unwrap().cred.uid = 5;
+    m.processes.live_row_mut(&ProcessId(10)).unwrap().cred.uid = Kuid::stored(5);
+    m.processes.live_row_mut(&ProcessId(11)).unwrap().cred.uid = Kuid::stored(5);
     m.processes.live_row_mut(&ProcessId(10)).unwrap().terminated = true;
     assert!(m.settle_exit_children(ProcessId(10), true));
-    assert_eq!(m.take_parent_death(), Some((ProcessId(20), 15, 10, 5)));
+    assert_eq!(m.take_parent_death(), Some((ProcessId(20), (15, ProcessId(10), Kuid::stored(5)))));
     assert_eq!(m.take_parent_death(), None, "no thread of the parent, and no child of another thread");
     // A second pass over the same exit owes nothing more.
     assert!(!m.settle_exit_children(ProcessId(10), true));
     // The setting stays, and the thread that adopted 20 ends with its own child.
     m.processes.live_row_mut(&ProcessId(11)).unwrap().terminated = true;
     assert!(m.settle_exit_children(ProcessId(11), true));
-    assert_eq!(m.take_parent_death(), Some((ProcessId(20), 15, 10, 5)));
-    assert_eq!(m.take_parent_death(), Some((ProcessId(21), 9, 10, 5)));
+    assert_eq!(m.take_parent_death(), Some((ProcessId(20), (15, ProcessId(10), Kuid::stored(5)))));
+    assert_eq!(m.take_parent_death(), Some((ProcessId(21), (9, ProcessId(10), Kuid::stored(5)))));
     assert_eq!(m.take_parent_death(), None);
     // A child that ended first, or that asks for nothing, gets nothing.
     let mut m = manager();
@@ -732,7 +757,7 @@ fn a_child_is_signalled_at_the_end_of_each_parent_it_has() {
     want(&m, 20, 15);
     m.processes.live_row_mut(&ProcessId(20)).unwrap().terminated = true;
     assert!(m.settle_exit_children(ProcessId(10), true));
-    assert_eq!(m.take_parent_death(), Some((ProcessId(20), 15, 10, 0)));
+    assert_eq!(m.take_parent_death(), Some((ProcessId(20), (15, ProcessId(10), Kuid::stored(0)))));
     assert_eq!(m.take_parent_death(), None);
     // Two parents end before anybody sends. Each owes the signal that was asked for
     // at its end, whatever the child asks for afterwards.
@@ -747,8 +772,8 @@ fn a_child_is_signalled_at_the_end_of_each_parent_it_has() {
         assert!(m.settle_exit_children(ProcessId(parent), true));
         want(&m, 20, next);
     }
-    assert_eq!(m.take_parent_death(), Some((ProcessId(20), 40, 10, 0)));
-    assert_eq!(m.take_parent_death(), Some((ProcessId(20), 41, 30, 0)));
+    assert_eq!(m.take_parent_death(), Some((ProcessId(20), (40, ProcessId(10), Kuid::stored(0)))));
+    assert_eq!(m.take_parent_death(), Some((ProcessId(20), (41, ProcessId(30), Kuid::stored(0)))));
     assert_eq!(m.take_parent_death(), None);
 }
 /// Without memory a signal for a parent's end is owed all the same, and names no parent.
@@ -757,7 +782,7 @@ fn no_signal_for_a_parents_end_is_lost_without_memory() {
     let child = ReaperState::try_new_process().unwrap();
     let ends = |parent, signal| {
         child.set_death_signal(signal);
-        child.parent_ended(parent, 5);
+        child.parent_ended(ProcessId(parent), Kuid::stored(5));
     };
     assert_eq!(child.take_parent_death(), None); // The lock of the shim takes memory once.
     REFUSED.set(true);
@@ -767,11 +792,12 @@ fn no_signal_for_a_parents_end_is_lost_without_memory() {
     }
     let owed: [_; 7] = std::array::from_fn(|_| child.take_parent_death());
     REFUSED.set(false);
-    assert_eq!(owed, [Some((15, 10, 5)), Some((1, 0, 0)), Some((9, 0, 0)), Some((64, 0, 0)), Some((64, 0, 0)), Some((64, 0, 0)), None]);
+    let owed_by = |signal, parent, user| Some((signal, ProcessId(parent), Kuid::stored(user)));
+    assert_eq!(owed, [owed_by(15, 10, 5), owed_by(1, 0, 0), owed_by(9, 0, 0), owed_by(64, 0, 0), owed_by(64, 0, 0), owed_by(64, 0, 0), None]);
     // With memory each has its parent again.
     ends(20, 9);
     ends(21, 9);
-    assert_eq!([(); 3].map(|()| child.take_parent_death()), [Some((9, 20, 5)), Some((9, 21, 5)), None]);
+    assert_eq!([(); 3].map(|()| child.take_parent_death()), [owed_by(9, 20, 5), owed_by(9, 21, 5), None]);
 }
 #[test]
 fn orphans_go_to_nearest_live_subreaper_and_then_init() {
@@ -837,9 +863,10 @@ fn a_subreaper_adopts_while_the_thread_that_forked_ends() {
 '''
 for key, text in {
     "CHILD_LIST_PATH": str(ROOT / "kernel/src/process/child_list.rs"),
-    "CAPABILITY_PATH": str(ROOT / "kernel/src/process/capability.rs"),
+    "NAMESPACES": host_namespaces.MODULES + host_namespaces.FS_MODULE,
+    "PROCESS_MODULES": host_namespaces.PROCESS,
     "CREDENTIALS_PATH": str(ROOT / "kernel/src/process/credentials.rs"),
-    "ATTRS_PATH": str(ROOT / "kernel/src/fs/attrs.rs"),
+    "ERRNO_PATH": str(ROOT / "kernel/src/syscall/errno.rs"),
     "PRIORITY_PATH": str(ROOT / "kernel/src/syscall/priority.rs"),
     "SCHED_ATTR_PATH": str(ROOT / "kernel/src/syscall/sched_attr.rs"),
     "LIMITS": limits,

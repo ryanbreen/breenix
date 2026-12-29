@@ -1,28 +1,38 @@
 //! Scheduler and shared-object boundaries for the production Unix protocol.
 pub mod object {
+    use crate::fs::attrs::{Kgid, Kuid};
     use crate::{addr::SockAddr, ipc::fd::FileDescriptor, proto::UnixSock, unix_msg::RightsSender};
     use std::sync::{
         atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering},
         Arc, Condvar, Mutex,
     };
+    /// Who sends, by the kernel's IDs. The namespaces of the caller are the first ones.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub struct UCred {
-        pub pid: u32,
-        pub uid: u32,
-        pub gid: u32,
+        pub pid: ProcessId,
+        pub user: Option<(Kuid, Kgid)>,
     }
+    impl UCred {
+        pub const NONE: Self = Self { pid: ProcessId(0), user: None };
+        pub fn shown(&self) -> [u32; 3] {
+            let (uid, gid) = self.user.map_or((u32::MAX, u32::MAX), |(uid, gid)| (uid.number(), gid.number()));
+            [self.pid.0, uid, gid]
+        }
+    }
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct ProcessId(pub u32);
     std::thread_local! { static EFFECTIVE_UID: std::cell::Cell<u32> = const { std::cell::Cell::new(2) }; }
     pub fn set_effective_uid(uid: u32) { EFFECTIVE_UID.with(|current|current.set(uid)); }
     pub fn caller_ucred() -> UCred {
         UCred {
-            pid: 1,
-            uid: EFFECTIVE_UID.with(|current|current.get()),
-            gid: 3,
+            pid: ProcessId(1),
+            user: Some((Kuid::stored(EFFECTIVE_UID.with(|current|current.get())), Kgid::stored(3))),
         }
     }
     /// What the threads of a process share: the real user that they send rights as,
     /// and their RLIMIT_NOFILE.
     pub type RightsProcess = Arc<Mutex<RightsSender>>;
-    const ORDINARY: RightsSender = RightsSender { uid: 2, limit: Some(1024) };
+    const ORDINARY: RightsSender = RightsSender { uid: Kuid::stored(2), limit: Some(1024) };
     std::thread_local! {
         /// A thread that has set nothing and joined nothing is an ordinary sender, for
         /// which nothing is allocated.
@@ -38,7 +48,7 @@ pub mod object {
         RIGHTS_PROCESS.set(Some(process));
     }
     pub fn set_rights_sender(uid: u32, limit: Option<u64>) {
-        *rights_process().lock().unwrap() = RightsSender { uid, limit };
+        *rights_process().lock().unwrap() = RightsSender { uid: Kuid::stored(uid), limit };
     }
     pub fn rights_sender() -> Result<RightsSender, i32> {
         Ok(RIGHTS_PROCESS.with_borrow(|process| {
@@ -144,6 +154,11 @@ pub mod object {
             if on { self.shut.fetch_or(4, Ordering::AcqRel); }
             else { self.shut.fetch_and(!4, Ordering::AcqRel); }
         }
+        pub fn passes_cred(&self) -> bool { self.shut.load(Ordering::Acquire) & 16 != 0 }
+        pub fn set_passes_cred(&self, on: bool) {
+            if on { self.shut.fetch_or(16, Ordering::AcqRel); }
+            else { self.shut.fetch_and(!16, Ordering::AcqRel); }
+        }
         pub fn set_shut(&self, how: u8) {
             self.shut.fetch_or(
                 match how {
@@ -194,6 +209,7 @@ pub mod object {
         pub out_flags: u32,
         pub from: Option<SockAddr>,
         pub rights: Vec<FileDescriptor>,
+        pub cred: Option<UCred>,
     }
     pub struct OptBuf {
         pub bytes: [u8; 16],

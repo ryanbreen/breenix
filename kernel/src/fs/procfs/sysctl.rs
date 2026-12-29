@@ -3,10 +3,16 @@
 //! admin-guide/sysctl/{kernel,net,vm} and networking/ip-sysctl.
 use crate::ipc::pipe::{USER_PAGES_HARD, USER_PAGES_SOFT};
 use crate::irq_safe_mutex::IrqSafeMutex;
-use crate::process::namespaces::with_names;
-use crate::process::privilege::{require, Operation};
+use crate::fs::permissions::{Credentials, InodeAttrs, Kgid, Kuid};
+use crate::process::capability::SYS_RESOURCE;
+use crate::process::namespace::Kind;
+use crate::process::namespaces::{require_names, user_ns, with_names};
+use crate::process::pid_ns::PID_MAX;
+use crate::process::privilege::{require, require_over, Operation};
+use crate::process::user_ns::Over;
 use crate::socket::icmp::{ping_groups, set_ping_groups};
-use crate::syscall::errno::{EINVAL, EROFS};
+use crate::syscall::errno::{EINVAL, EPERM, EROFS};
+use crate::task::thread::current_pid_ns;
 use core::sync::atomic::Ordering;
 
 macro_rules! catalog {
@@ -39,6 +45,7 @@ catalog! {
     Shmmni => "/kernel/shmmni",
     Ngroups => "/kernel/ngroups_max",
     CapLastCap => "/kernel/cap_last_cap",
+    NsLastPid => "/kernel/ns_last_pid",
     Timeslice => "/kernel/sched_rr_timeslice_ms",
     Random => "/kernel/random",
     Uuid => "/kernel/random/uuid",
@@ -112,6 +119,13 @@ catalog! {
     TemporaryEthernet => "/net/ipv6/conf/eth0/use_tempaddr",
     AcceptRaEthernet => "/net/ipv6/conf/eth0/accept_ra",
     AutoconfEthernet => "/net/ipv6/conf/eth0/autoconf",
+    // namespaces(7).
+    User => "/user",
+    MaxIpc => "/user/max_ipc_namespaces",
+    MaxMnt => "/user/max_mnt_namespaces",
+    MaxPid => "/user/max_pid_namespaces",
+    MaxUser => "/user/max_user_namespaces",
+    MaxUts => "/user/max_uts_namespaces",
     Vm => "/vm",
     DirtyRatio => "/vm/dirty_ratio",
     DirtyBackgroundRatio => "/vm/dirty_background_ratio",
@@ -173,6 +187,16 @@ fn interface_setting(bytes: &[u8]) -> Result<i32, u64> {
     text.and_then(|text| text.trim_ascii().parse().ok()).ok_or(EINVAL as u64)
 }
 
+/// The one number of a write, from 0 to `i32::MAX`; none for the end of a line that a
+/// formatter sends by itself.
+fn whole(position: usize, bytes: &[u8]) -> Result<Option<u32>, u64> {
+    if bytes == b"\n" && position != 0 {
+        return Ok(None);
+    }
+    let value: Option<i32> = core::str::from_utf8(bytes).ok().and_then(|text| text.trim_ascii().parse().ok());
+    value.and_then(|value| u32::try_from(value).ok()).map(Some).ok_or(EINVAL as u64)
+}
+
 /// The number written to a setting of memory, by who may turn swap on.
 fn memory_setting(bytes: &[u8]) -> Result<i32, u64> {
     require(Operation::Swap)?;
@@ -217,6 +241,7 @@ impl Sys {
                 | Self::Ipv6Default
                 | Self::Ipv6All
                 | Self::Ipv6Ethernet
+                | Self::User
                 | Self::Vm
         )
     }
@@ -232,9 +257,10 @@ impl Sys {
     }
 
     pub fn writable(self) -> bool {
-        matches!(
+        self.limits().is_some() || matches!(
             self,
             Self::Hostname
+                | Self::NsLastPid
                 | Self::Domainname
                 | Self::Printk
                 | Self::PingGroupRange
@@ -258,6 +284,42 @@ impl Sys {
                 | Self::InotifyInstances
                 | Self::InotifyWatches
         )
+    }
+
+    /// The kind of namespace whose number a file of `/proc/sys/user` limits.
+    pub fn limits(self) -> Option<Kind> {
+        Some(match self {
+            Self::MaxIpc => Kind::Ipc,
+            Self::MaxMnt => Kind::Mnt,
+            Self::MaxPid => Kind::Pid,
+            Self::MaxUser => Kind::User,
+            Self::MaxUts => Kind::Uts,
+            _ => return None,
+        })
+    }
+
+    /// Its mode, and the user and the group it is of. The limits of a user namespace are
+    /// its own user 0's to set (namespaces(7)), and whoever may set `ns_last_pid` need not
+    /// be user 0 anywhere (`write`).
+    pub fn attrs(self) -> InodeAttrs {
+        let mode = if self.directory() {
+            0o040555
+        } else if self.secret() {
+            0o100600
+        } else if self.write_only() {
+            0o100200
+        } else if self == Self::NsLastPid {
+            0o100666
+        } else if self.writable() {
+            0o100644
+        } else {
+            0o100444
+        };
+        let (user, group) = match self.limits() {
+            Some(_) => user_ns().root(),
+            None => (Kuid::ROOT, Kgid::ROOT),
+        };
+        InodeAttrs::of(mode, user, group)
     }
 
     fn storage(self, names: &Names) -> &IrqSafeMutex<Field> {
@@ -287,7 +349,11 @@ impl Sys {
     pub fn write(self, position: usize, bytes: &[u8]) -> Result<(), u64> {
         match self {
             Self::Hostname | Self::Domainname => {
-                require(Operation::SetHostName)?;
+                // Linux asks for no more than the file's own permission, which is asked
+                // for again here.
+                if !Credentials::current(false)?.may(self.attrs(), 2) {
+                    require_names(Operation::SetHostName)?;
+                }
                 // sysctl_writes_strict: the bytes go where the position is.
                 // The whole write is taken even when the field is full.
                 with_names(|names| {
@@ -302,6 +368,30 @@ impl Sys {
                         value[position + end..].fill(0);
                     }
                 });
+                Ok(())
+            }
+            // Of the caller's own user namespace.
+            Self::MaxIpc | Self::MaxMnt | Self::MaxPid | Self::MaxUser | Self::MaxUts => {
+                if !Credentials::current(false)?.has(SYS_RESOURCE, Over::Own) {
+                    return Err(EPERM as u64);
+                }
+                let limit = whole(position, bytes)?;
+                if let (Some(kind), Some(limit)) = (self.limits(), limit) {
+                    user_ns().limit(kind.slot()).store(limit, Ordering::Relaxed);
+                }
+                Ok(())
+            }
+            // Of the caller's own PID namespace. The first one's numbers are given once in a
+            // boot, so nothing turns them back.
+            Self::NsLastPid => {
+                let pids = current_pid_ns();
+                require_over(Operation::ChooseNumber, &pids.owner())?;
+                match whole(position, bytes)? {
+                    None => {}
+                    Some(_) if pids.is_first() => return Err(EPERM as u64),
+                    Some(last) if last >= PID_MAX => return Err(EINVAL as u64),
+                    Some(last) => pids.set_last(last),
+                }
                 Ok(())
             }
             Self::Printk => {

@@ -6,22 +6,32 @@
 //! A file with a POSIX ACL (`posix_acl`, acl(5)) says so in `acl`; its check
 //! also needs the ACL's entries (`Credentials::may_acl`).
 
+#[path = "ids.rs"]
+mod ids;
 #[path = "posix_acl.rs"]
 pub mod posix_acl;
+
+pub use ids::{Kgid, Kuid};
 
 /// A file's type and permission bits, owner and group.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InodeAttrs {
     /// `st_mode`: the file type in bits 12 to 15 and the permission bits below.
     pub mode: u32,
-    pub uid: u32,
-    pub gid: u32,
+    pub uid: Kuid,
+    pub gid: Kgid,
     /// `posix_acl::ACCESS` and `posix_acl::DEFAULT`: the ACLs the file has.
     pub acl: u8,
 }
 
 impl InodeAttrs {
+    /// The attributes that a filesystem's record holds, its IDs being the first
+    /// user namespace's (`Kuid::stored`).
     pub const fn new(mode: u32, uid: u32, gid: u32) -> Self {
+        Self::of(mode, Kuid::stored(uid), Kgid::stored(gid))
+    }
+
+    pub const fn of(mode: u32, uid: Kuid, gid: Kgid) -> Self {
         Self { mode, uid, gid, acl: 0 }
     }
 

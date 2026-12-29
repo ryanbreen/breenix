@@ -97,7 +97,7 @@ fn write(sk: &Arc<Socket>, data: &[u8]) -> Result<usize, i32> {
         flags: 0,
         nonblock: true,
         rights: Vec::new(),
-        cred: crate::socket::object::UCred { pid: 1, uid: 0, gid: 0 },
+        cred: crate::socket::object::UCred::KERNEL,
         info: None,
         control6: Default::default(),
     })

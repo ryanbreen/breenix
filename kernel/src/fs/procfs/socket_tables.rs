@@ -11,6 +11,7 @@ pub(super) fn udp(v6: bool) -> Result<Vec<u8>, i32> {
         socket,
     };
     const AF_INET6: u16 = 10;
+    let reader = crate::process::namespaces::user_ns();
     let mut out = copy_header(heading(v6))?;
     for (slot, socket) in socket::udp::bound_sockets()?
         .iter()
@@ -21,7 +22,7 @@ pub(super) fn udp(v6: bool) -> Result<Vec<u8>, i32> {
             continue;
         };
         if let Some((local, peer, tx, rx)) = udp.endpoints().filter(|_| (socket.family == AF_INET6) == v6) {
-            let (uid, ino) = (socket.common.uid, socket.common.ino());
+            let (uid, ino) = (reader.uid(socket.common.uid), socket.common.ino());
             Inet::udp(local, peer, tx, rx).append(&mut out, slot, uid, ino, v6)?;
         }
     }

@@ -7,6 +7,7 @@ mod fifo_times;
 mod inode_index;
 #[path = "../../../kernel/src/fs/ext2/live_inode.rs"]
 mod live_inode;
+use crate::fs::attrs::Kuid;
 use crate::{
     attrs::InodeAttrs, host_mounts::Fixture, memory::file_map::RemovedFrom, storage::Ext2Inode,
     vfs::{FileSystem, NewNode, Remove},
@@ -65,7 +66,7 @@ fn pages_do_not_keep_a_filesystem_that_is_gone() {
     use crate::memory::file_map::bind_host;
     let mount = MountPin { mount_id: 1, instance: 1 };
     // The host's ext2 maps nothing, so the bytes come from another filesystem.
-    let fs = crate::tmpfs::Tmpfs::new(4_714_001, crate::vfs::mount_request::TmpfsOptions::default(), false).unwrap();
+    let fs = crate::tmpfs::Tmpfs::new(4_714_001, crate::vfs::mount_request::TmpfsOptions::default(), crate::statfs_support::BY_ROOT, false).unwrap();
     let ino = fs.create(fs.root().unwrap(), b"f", NewNode::Regular { attrs: InodeAttrs::new(0o600, 0, 0) }).unwrap();
     let node = fs.open(ino).unwrap();
     let request = crate::vfs::WriteReq { at: crate::vfs::WriteAt::Offset(0), limit: u64::MAX, clear_setid: false };
@@ -107,7 +108,7 @@ fn an_rmdir_records_the_place_of_a_held_directory() {
         let child = dir(parent, b"child");
         recorded::hold(held.then_some(child));
         let attrs = fs.getattr(parent).unwrap().attrs;
-        fs.remove(parent, b"child", Remove { directory: true, expected: child, owner: 0, parent: attrs }).unwrap();
+        fs.remove(parent, b"child", Remove { directory: true, expected: child, owner: Kuid::ROOT, parent: attrs }).unwrap();
         let from = recorded::take().map(|from| from.downcast::<Box<RemovedFrom>>().unwrap());
         assert_eq!(from.is_some(), held);
         if let Some(from) = from {

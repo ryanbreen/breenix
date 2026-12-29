@@ -19,7 +19,7 @@ use crate::ipc::fd::{flags, status_flags, FdKind, FdTableInner, FileDescriptor};
 use crate::task::process_task::close_extracted_fd;
 use crate::socket::addr::{read_sockaddr, write_sockaddr, SockAddr};
 use crate::socket::object::{
-    caller_ucred, socket_from_fd, OptBuf, RecvMsg, SendMsg, Socket, SocketProto, UCred,
+    caller_ucred, named_ucred, socket_from_fd, OptBuf, RecvMsg, SendMsg, Socket, SocketProto, UCred,
 };
 use crate::socket::{control::{Control6, ControlList, PktInfo, PktInfo6}, datagram::MSG_ERRQUEUE};
 use crate::socket::netlink::{self, AF_NETLINK};
@@ -63,6 +63,9 @@ const MSG_CMSG_CLOEXEC: u32 = 0x4000_0000;
 
 const SOL_SOCKET: i32 = 1;
 const SCM_RIGHTS: i32 = 1;
+const SCM_CREDENTIALS: i32 = 2;
+/// `struct ucred`: a process, a user, and a group (unix(7)).
+const UCRED_SIZE: usize = 12;
 /// Linux's SCM_MAX_FD: descriptors one SCM_RIGHTS message may carry.
 const SCM_MAX_FD: usize = 253;
 /// Linux's net.core.optmem_max: the largest control buffer sendmsg reads.
@@ -690,7 +693,7 @@ fn send_all(
                 flags,
                 nonblock,
                 rights: control.rights,
-                cred,
+                cred: control.cred.unwrap_or(cred),
                 info: control.info,
                 control6: control.control6,
             };
@@ -776,7 +779,7 @@ fn send_cred(sk: &Socket) -> UCred {
     if sk.family == AF_UNIX {
         caller_ucred()
     } else {
-        UCred::default()
+        UCred::NONE
     }
 }
 
@@ -793,6 +796,7 @@ fn new_recv(cap: usize, flags: u32, nonblock: bool) -> RecvMsg {
         out_flags: 0,
         from: None,
         rights: Vec::new(),
+        cred: None,
         control: ControlList::new(),
     }
 }
@@ -1056,11 +1060,13 @@ struct SendControl {
     /// SCM_RIGHTS's descriptors, each a counted reference taken from the
     /// caller's table.
     rights: Vec<FileDescriptor>,
+    /// SCM_CREDENTIALS's, in place of the caller's own.
+    cred: Option<UCred>,
     info: Option<PktInfo>,
     control6: Control6,
 }
 
-/// Read a sendmsg control buffer: SCM_RIGHTS on an AF_UNIX socket, IP_PKTINFO,
+/// Read a sendmsg control buffer: SCM_RIGHTS and SCM_CREDENTIALS on an AF_UNIX socket, IP_PKTINFO,
 /// IP_TTL, and IP_TOS on an IP datagram one, and IPV6_PKTINFO, IPV6_HOPLIMIT, and IPV6_TCLASS on
 /// an IPv6 one. A malformed header, or another type at the level of any of
 /// them, is EINVAL; messages at other levels are ignored.
@@ -1074,7 +1080,7 @@ fn read_control(sk: &Socket, control: u64, controllen: u64) -> Result<SendContro
     let buffer = copy_in(control, controllen as usize)?;
     let mut fds = [0; SCM_MAX_FD];
     let mut fd_count = 0;
-    let (mut info, mut control6) = (None, Control6::default());
+    let (mut cred, mut info, mut control6) = (None, None, Control6::default());
     let datagram = match sk.family {
         AF_INET => sk.kind != SOCK_STREAM,
         family => family == AF_INET6 && matches!(sk.proto, SocketProto::Udp(_)),
@@ -1088,7 +1094,19 @@ fn read_control(sk: &Socket, control: u64, controllen: u64) -> Result<SendContro
             return Err(EINVAL);
         }
         if level == SOL_SOCKET {
-            if kind != SCM_RIGHTS || sk.family != AF_UNIX {
+            if sk.family != AF_UNIX {
+                return Err(EINVAL);
+            }
+            if kind == SCM_CREDENTIALS && len == CMSG_HDR + UCRED_SIZE {
+                let word = |index: usize| {
+                    let at = at + CMSG_HDR + index * 4;
+                    buffer[at..at + 4].try_into().map(u32::from_ne_bytes).map_err(|_| EINVAL)
+                };
+                cred = Some(named_ucred([word(0)?, word(1)?, word(2)?])?);
+                at += cmsg_align(len);
+                continue;
+            }
+            if kind != SCM_RIGHTS {
                 return Err(EINVAL);
             }
             let count = (len - CMSG_HDR) / 4;
@@ -1119,7 +1137,7 @@ fn read_control(sk: &Socket, control: u64, controllen: u64) -> Result<SendContro
         }
         at += cmsg_align(len);
     }
-    Ok(SendControl { rights: clone_send_rights(&fds[..fd_count])?, info, control6 })
+    Ok(SendControl { rights: clone_send_rights(&fds[..fd_count])?, cred, info, control6 })
 }
 
 fn clone_send_rights(fds: &[i32]) -> Result<Vec<FileDescriptor>, i32> {
@@ -1278,10 +1296,13 @@ fn receive_message((sk, status): &Open, msg_ptr: u64, msg_flags: u64) -> Result<
         }
     }
     let mut msg = new_recv(total, flags, is_nonblocking(status, flags));
+    let passes_cred = sk.family == AF_UNIX && sk.common.passes_cred();
+    // SCM_CREDENTIALS goes before SCM_RIGHTS.
+    let before = if passes_cred { cmsg_align(CMSG_HDR + UCRED_SIZE) } else { 0 };
     let room = if hdr.control == 0 {
         0
     } else {
-        (hdr.controllen as usize).saturating_sub(CMSG_HDR) / core::mem::size_of::<i32>()
+        (hdr.controllen as usize).saturating_sub(before + CMSG_HDR) / core::mem::size_of::<i32>()
     };
     let unix_waitall = sk.family == AF_UNIX
         && sk.kind == SOCK_STREAM
@@ -1334,14 +1355,20 @@ fn receive_message((sk, status): &Open, msg_ptr: u64, msg_flags: u64) -> Result<
     let used_slots = slots.len().min(rights.len());
     unhold(&slots[used_slots..]);
     slots.truncate(used_slots);
-    // AF_UNIX sockets give rights, and IPv4 ones `msg.control`.
+    if let Some(cred) = msg.cred.filter(|_| passes_cred) {
+        let mut data = [0u8; UCRED_SIZE];
+        for (bytes, word) in data.chunks_exact_mut(4).zip(cred.shown()) {
+            bytes.copy_from_slice(&word.to_ne_bytes());
+        }
+        msg.control.push(SOL_SOCKET, SCM_CREDENTIALS, &data);
+    }
     let control_room = if hdr.control == 0 { 0 } else { hdr.controllen as usize };
     let (told, cut) = write_control(&msg.control, hdr.control, control_room)?;
     let (used, truncated, installed) = deliver_rights(
         rights,
         slots,
-        hdr.control,
-        hdr.controllen,
+        hdr.control + told as u64,
+        (control_room - told) as u64,
         flags & MSG_CMSG_CLOEXEC != 0,
     );
     let mut out_flags = msg.out_flags | (flags & MSG_CMSG_CLOEXEC);

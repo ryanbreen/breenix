@@ -252,7 +252,7 @@ struct Named {
 impl Named {
     fn of(pid: ProcessId) -> Option<Self> {
         with_row(pid, |row| {
-            Self { name: row.comm, uid: row.cred.uid, adj: row.oom_score_adj.value }
+            Self { name: row.comm, uid: row.cred.uid.number(), adj: row.oom_score_adj.value }
         })
     }
 

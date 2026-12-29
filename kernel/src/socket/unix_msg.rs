@@ -3,6 +3,7 @@
 
 use super::addr::UnixName;
 use super::object::UCred;
+use crate::fs::attrs::Kuid;
 use crate::ipc::fd::{FdKind, FileDescriptor};
 use crate::ipc::user_ledger::{Refused, UserCharge, UserLedger};
 use crate::irq_safe_mutex::IrqSafeMutex;
@@ -34,7 +35,7 @@ const MAX_WAITING: u64 = 1024;
 #[derive(Clone, Copy)]
 pub struct RightsSender {
     /// The real user, whom they are charged to while they are in flight.
-    pub uid: u32,
+    pub uid: Kuid,
     /// The sending process's RLIMIT_NOFILE; None for a privileged one.
     pub limit: Option<u64>,
 }
@@ -345,7 +346,7 @@ impl UnixMsg {
     }
 
     /// Charge the rights to `uid` in `ledger`, in place of what they were charged to.
-    fn charge_sender(&mut self, ledger: &'static UserLedger, uid: u32, limit: Option<u64>) -> Result<(), i32> {
+    fn charge_sender(&mut self, ledger: &'static UserLedger, uid: Kuid, limit: Option<u64>) -> Result<(), i32> {
         let count = self.rights.len();
         let admit = |total: usize| limit.is_none_or(|limit| (total - count) as u64 <= limit);
         self.user_charge = Some(ledger.charge(uid, count, admit).map_err(|refused| match refused {
@@ -445,9 +446,7 @@ impl UnixQueue {
             if let Some(last) = self.messages.back_mut() {
                 if last.rights.is_empty()
                     && last.from == msg.from
-                    && last.cred.pid == msg.cred.pid
-                    && last.cred.uid == msg.cred.uid
-                    && last.cred.gid == msg.cred.gid
+                    && last.cred == msg.cred
                 {
                     let before = last.charge();
                     let additional = msg.bytes().len();

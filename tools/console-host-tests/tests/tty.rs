@@ -39,6 +39,7 @@ mod tty {
         pub mod ioctl;
         pub mod pair;
         pub use pair::PtyPair;
+        use crate::attrs::{Kgid, Kuid};
         use std::sync::{Arc, Mutex};
 
         static PAIR: Mutex<Option<Arc<PtyPair>>> = Mutex::new(None);
@@ -48,7 +49,7 @@ mod tty {
         }
 
         pub fn open() -> Arc<PtyPair> {
-            let pair = Arc::new(PtyPair::try_new(3, 0, 0).unwrap());
+            let pair = Arc::new(PtyPair::try_new(3, Kuid::ROOT, Kgid::ROOT).unwrap());
             pair.slave_open();
             *PAIR.lock().unwrap() = Some(pair.clone());
             pair
@@ -147,15 +148,27 @@ mod tty {
 
 #[path = "../../../kernel/src/process/capability.rs"]
 mod capability;
+#[path = "../../test-support/namespaces.rs"]
+mod namespaces;
+#[path = "../../../kernel/src/fs/attrs.rs"]
+mod attrs;
+#[path = "../../test-support/masked.rs"]
+mod masked;
+mod irq_safe_mutex {
+    pub use crate::masked::IrqSpinLock as IrqSafeMutex;
+}
 
 mod process {
     use crate::tty::ctty::TtyId;
     use std::sync::{Mutex, MutexGuard};
 
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub use crate::namespaces::{namespace, pid_ns, user_ns};
+    pub const RESERVED_INIT_PID: u64 = 1;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
     pub struct ProcessId(u64);
     impl ProcessId {
-        pub fn new(id: u64) -> Self {
+        pub const fn new(id: u64) -> Self {
             Self(id)
         }
         pub fn as_u64(self) -> u64 {
@@ -184,6 +197,7 @@ mod process {
         pub id: ProcessId,
         pub sid: ProcessId,
         pub pgid: ProcessId,
+        pub pid_ns: pid_ns::PidNs,
         pub ctty: Option<TtyId>,
         pub thread_group_id: Option<u64>,
         pub signals: Signals,
@@ -377,6 +391,9 @@ mod task {
         pub enum ThreadState {
             BlockedOnIO,
         }
+        pub fn current_pid_ns() -> crate::process::pid_ns::PidNs {
+            crate::process::pid_ns::PidNs::FIRST
+        }
     }
 
     pub mod waitqueue {
@@ -434,22 +451,50 @@ mod console {
     }
 }
 
+#[path = "../../../kernel/src/fs/errno.rs"]
+mod fs_errno;
+#[path = "../../../kernel/src/fs/vfs/attributes.rs"]
+mod attributes;
+#[derive(Default)]
+struct SetAttr {
+    expected: Option<attrs::InodeAttrs>,
+    mode: Option<u16>,
+    uid: Option<attrs::Kuid>,
+    gid: Option<attrs::Kgid>,
+    atime: Option<Timestamp>,
+    mtime: Option<Timestamp>,
+}
+struct Timestamp;
 mod fs {
+    pub(crate) use crate::{attrs, fs_errno as errno};
+    pub mod vfs {
+        pub(crate) use crate::attributes;
+    }
     pub mod permissions {
+        use crate::attrs::{InodeAttrs, Kgid, Kuid};
         pub struct Credentials {
-            pub euid: u32,
+            pub euid: Kuid,
         }
         impl Credentials {
             pub fn current(_: bool) -> Result<Self, u64> {
-                Ok(Self { euid: 0 })
+                Ok(Self { euid: Kuid::ROOT })
             }
-            pub fn has(&self, _: u32) -> bool {
-                self.euid == 0
+            pub fn has(&self, _: u32, _: crate::process::user_ns::Over<'_>) -> bool {
+                self.euid == Kuid::ROOT
             }
-            pub fn owns(&self, uid: u32) -> bool {
-                self.euid == uid || self.has(crate::process::capability::FOWNER)
+            pub fn owns(&self, attrs: InodeAttrs) -> bool {
+                self.euid == attrs.uid || self.has_over(crate::process::capability::FOWNER, attrs)
             }
-            pub fn in_group(&self, _: u32) -> bool {
+            pub fn has_over(&self, _: u32, _: InodeAttrs) -> bool {
+                self.euid == Kuid::ROOT
+            }
+            pub fn keeps_set_group(&self, _: InodeAttrs) -> bool {
+                self.euid == Kuid::ROOT
+            }
+            pub fn may_acl(&self, _: InodeAttrs, _: Option<&crate::attrs::posix_acl::Acl>, _: u32) -> bool {
+                unreachable!("no terminal has a list or is given times here")
+            }
+            pub fn in_group(&self, _: Kgid) -> bool {
                 false
             }
         }
@@ -525,6 +570,7 @@ fn while_asleep(action: impl FnMut() + Send + 'static) {
 /// A new pair and process table: no process has a controlling terminal.
 fn start() -> (Arc<PtyPair>, TtyRef) {
     let row = |id: u64, sid: u64, pgid: u64| Process {
+        pid_ns: process::pid_ns::PidNs::FIRST,
         id: ProcessId::new(id),
         sid: ProcessId::new(sid),
         pgid: ProcessId::new(pgid),

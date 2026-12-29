@@ -7,11 +7,13 @@ use std::{
 
 pub mod process {
     pub use crate::capability;
+    pub use crate::namespaces::{namespace, pid_ns, user_ns};
+    pub const RESERVED_INIT_PID: u64 = 1;
     use super::*;
-    #[derive(Clone, Copy, PartialEq, Eq)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
     pub struct ProcessId(u64);
     impl ProcessId {
-        pub fn new(v: u64) -> Self {
+        pub const fn new(v: u64) -> Self {
             Self(v)
         }
         pub fn as_u64(self) -> u64 {

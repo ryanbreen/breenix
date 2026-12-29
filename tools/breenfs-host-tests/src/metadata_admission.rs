@@ -121,7 +121,7 @@ fn namespace_churn_before_periodic_commit_must_not_refuse_admission() {
             Remove {
                 directory: true,
                 expected: ino,
-                owner: 0,
+                owner: Kuid::ROOT,
                 parent: fs.getattr(tmp).unwrap().attrs,
             },
         )

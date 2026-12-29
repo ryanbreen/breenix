@@ -3,6 +3,10 @@ pub use crate::{mount_table, syscall_errno as errno, vfs::{mountinfo, FileSystem
 #[path = "../../../kernel/src/fs/vfs/mount.rs"]
 pub mod mount;
 
+/// The maker of a filesystem that a test makes.
+pub const BY_ROOT: (crate::fs::attrs::Kuid, crate::fs::attrs::Kgid) =
+    (crate::fs::attrs::Kuid::ROOT, crate::fs::attrs::Kgid::ROOT);
+
 /// The one mount table that the tests of this process share.
 pub static TEST_MOUNTS: TestMounts = TestMounts(std::sync::Mutex::new(()));
 

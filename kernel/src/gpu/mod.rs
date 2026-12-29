@@ -3261,12 +3261,10 @@ pub fn owner_ended(tgid: u64) {
 // The system call.
 
 pub(crate) fn caller() -> Result<u64, i64> {
-    // The immutable thread account already names the owning group. GPU caller
-    // identity must not wait for unrelated exec/startup on PROCESS_MANAGER.
-    match crate::syscall::leaf::sys_getpid() {
-        crate::syscall::SyscallResult::Ok(group) if group != 0 => Ok(group),
-        _ => Err(EINVAL),
-    }
+    // The immutable thread account already names the owning group, by the kernel's own
+    // number, whatever its PID namespace. GPU caller identity must not wait for
+    // unrelated exec/startup on PROCESS_MANAGER.
+    crate::syscall::leaf::account_pid().ok_or(EINVAL)
 }
 
 /// A structure of the GPU interface, whose own trait says that any bytes are one.

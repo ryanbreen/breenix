@@ -52,7 +52,7 @@ fn unlink_orphans(fs: &Fs) {
     for i in 0..ORPHANS {
         let name = alloc::format!("o-{i:04}");
         let expected = fs.lookup(ROOT_DIR, name.as_bytes()).unwrap();
-        fs.remove(ROOT_DIR, name.as_bytes(), Remove { directory: false, expected, owner: 0,
+        fs.remove(ROOT_DIR, name.as_bytes(), Remove { directory: false, expected, owner: Kuid::ROOT,
             parent: fs.getattr(ROOT_DIR).unwrap().attrs }).unwrap();
     }
 }

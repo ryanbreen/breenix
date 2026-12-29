@@ -1,6 +1,7 @@
 //! Mount crossings and directory ancestry for pathname resolution.
 use super::*;
 use crate::fs::errno::Errno;
+use crate::process::ProcessId;
 
 /// The inode number of a directory that is no more. No filesystem has it.
 pub(super) const GONE: u64 = u64::MAX;
@@ -27,6 +28,50 @@ fn entry(stack: &[Frame<'_>]) -> Option<(usize, usize, &'static str)> {
 /// The mount through which `stack` is in a virtual filesystem.
 pub(super) fn virtual_mount(stack: &[Frame<'_>]) -> Option<usize> {
     entry(stack).map(|(_, mount, _)| mount)
+}
+
+/// The name that `stack`'s directory has `name` by. Below a `/proc` that shows a created PID
+/// namespace, a process and a thread are named by their numbers there, and procfs
+/// itself knows them by the kernel's: this is where one becomes the other.
+pub(super) fn own_name<'a>(stack: &[Frame<'_>], name: Cow<'a, [u8]>) -> Result<Cow<'a, [u8]>, u64> {
+    let Some((_, mount, _)) = entry(stack).filter(|_| numbered(stack, &name)) else { return Ok(name) };
+    let pids = crate::fs::procfs::pids_of(Some(mount))?;
+    let number = core::str::from_utf8(&name).ok().and_then(crate::fs::procfs::number);
+    match number {
+        Some(number) if !pids.is_first() => Ok(Cow::Owned(crate::fs::procfs::digits(pids.process(number))?)),
+        _ => Ok(name),
+    }
+}
+
+/// Whether `name` in `stack`'s directory can be a process's or a thread's.
+fn numbered(stack: &[Frame<'_>], name: &[u8]) -> bool {
+    let digits = |name: &[u8]| !name.is_empty() && name.iter().all(u8::is_ascii_digit);
+    digits(name) && entry(stack).is_some_and(|(at, _, own)| {
+        own == "/proc" && match &stack[at + 1..] {
+            [] => true,
+            [process, task] => digits(&process.name) && *task.name == *b"task",
+            _ => false,
+        }
+    })
+}
+
+/// The other way, for a pathname that a program reads: `stack`'s processes and threads by
+/// the numbers that the `/proc` they are in shows.
+pub(super) fn show_names(stack: &mut [Frame<'_>]) -> Result<(), u64> {
+    let Some((at, mount, _)) = entry(stack) else { return Ok(()) };
+    let pids = crate::fs::procfs::pids_of(Some(mount))?;
+    if pids.is_first() {
+        return Ok(());
+    }
+    for below in at + 1..stack.len() {
+        let (above, own) = stack.split_at_mut(below);
+        if numbered(above, &own[0].name) {
+            let process = core::str::from_utf8(&own[0].name).ok().and_then(crate::fs::procfs::number);
+            let shown = process.map_or(0, |process| pids.number(ProcessId::new(process)));
+            own[0].name = Cow::Owned(crate::fs::procfs::digits(ProcessId::new(shown))?);
+        }
+    }
+    Ok(())
 }
 
 /// The pathname of `stack`: below a virtual filesystem's mount, the one its

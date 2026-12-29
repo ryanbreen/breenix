@@ -146,6 +146,8 @@ pub mod permissions;
 pub mod capability;
 #[path = "../../../kernel/src/process/credentials.rs"]
 pub mod credentials;
+#[path = "../../test-support/namespaces.rs"]
+pub mod namespaces;
 mod attribute_support;
 pub use fs::native_namei::SharedWorkingDir as HostCwd;
 pub use attribute_support::{process, task, test_control};

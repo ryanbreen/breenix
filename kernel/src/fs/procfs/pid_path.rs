@@ -55,14 +55,20 @@ pub enum Hold {
     Mounts,
     /// proc_pid_syscall(5): private, as the page's ptrace access check makes it.
     Syscall,
+    /// proc_pid_uid_map(5) and its companions, proc_pid_projid_map(5) and
+    /// proc_pid_setgroups(5): anyone may read them.
+    UidMap,
+    GidMap,
+    ProjidMap,
+    Setgroups,
     NsLink(NsLink),
 }
 impl Hold {
     /// The inode slot of `oom_score`, after the last `NsLink`'s.
-    pub const OOM_SCORE: usize = 26;
-    pub const NAMES: [&'static str; 16] = [
+    pub const OOM_SCORE: usize = 30;
+    pub const NAMES: [&'static str; 20] = [
         "fd", "fdinfo", "cwd", "root", "environ", "comm", "limits", "statm", "io", "maps", "smaps", "mountinfo",
-        "personality", "ns", "mounts", "syscall",
+        "personality", "ns", "mounts", "syscall", "uid_map", "gid_map", "projid_map", "setgroups",
     ];
     pub fn parse(name: &str) -> Option<Self> {
         use Hold::*;
@@ -82,6 +88,10 @@ impl Hold {
             "personality" => Personality,
             "ns" => Ns,
             "mounts" => Mounts,
+            "uid_map" => UidMap,
+            "gid_map" => GidMap,
+            "projid_map" => ProjidMap,
+            "setgroups" => Setgroups,
             // An x86-64 frame does not say whether a call or a fault made it.
             "syscall" if cfg!(any(test, target_arch = "aarch64")) => Syscall,
             _ => {
@@ -99,7 +109,11 @@ impl Hold {
         })
     }
     pub fn private(self) -> bool {
-        !matches!(self, Self::Comm | Self::Limits | Self::Statm | Self::Mountinfo | Self::Mounts)
+        !matches!(self, Self::Comm | Self::Limits | Self::Statm | Self::Mountinfo | Self::Mounts) && !self.of_user_ns()
+    }
+    /// Whether it is of the process's user namespace, and can be written.
+    pub fn of_user_ns(self) -> bool {
+        matches!(self, Self::UidMap | Self::GidMap | Self::ProjidMap | Self::Setgroups)
     }
     pub fn link(self) -> bool {
         matches!(self, Self::Cwd | Self::Root | Self::Link(_) | Self::NsLink(_))
@@ -123,7 +137,11 @@ impl Hold {
             Ns => 13,
             Mounts => 14,
             Syscall => 15,
-            NsLink(link) => 16 + link.slot(),
+            UidMap => 16,
+            GidMap => 17,
+            ProjidMap => 18,
+            Setgroups => 19,
+            NsLink(link) => 20 + link.slot(),
             Link(n) => Self::OOM_SCORE + 1 + 2 * n as usize,
             Info(n) => Self::OOM_SCORE + 2 + 2 * n as usize,
         }
@@ -137,7 +155,8 @@ fn descriptor_and_process_visibility() {
     for (i, name) in Hold::NAMES.into_iter().enumerate() {
         let h = Hold::parse(name).unwrap();
         assert_eq!(h.slot(), i);
-        assert_eq!(h.private(), !matches!(name, "comm" | "limits" | "statm" | "mountinfo" | "mounts"));
+        assert_eq!(h.private(), !matches!(name, "comm" | "limits" | "statm" | "mountinfo" | "mounts"
+            | "uid_map" | "gid_map" | "projid_map" | "setgroups"));
         assert_eq!(h.link(), matches!(name, "cwd" | "root"));
     }
     assert_eq!(Hold::parse("fd/0"), Some(Hold::Link(0)));
@@ -164,6 +183,8 @@ pub enum TaskFile {
     Status,
     Comm,
     Cmdline,
+    /// proc_pid_task_children: the children, by their numbers.
+    Children,
 }
 impl TaskFile {
     pub fn parse(name: &str) -> Option<Self> {
@@ -172,13 +193,14 @@ impl TaskFile {
             "status" => Some(Self::Status),
             "comm" => Some(Self::Comm),
             "cmdline" => Some(Self::Cmdline),
+            "children" => Some(Self::Children),
             _ => None,
         }
     }
 }
 
 /// A decimal id: unsigned, without a leading 0, and within u64.
-fn number(text: &str) -> Option<u64> {
+pub(crate) fn number(text: &str) -> Option<u64> {
     if text.is_empty()
         || !text.bytes().all(|b| b.is_ascii_digit())
         || (text.len() > 1 && text.starts_with('0'))

@@ -498,7 +498,7 @@
         },
         {
           "id": "ns-unshare",
-          "title": "unshare and clone give a process mount, UTS, and IPC namespaces with inode numbers of their own, which fork keeps; the other five kinds and the pairs clone rules out fail (EINVAL), and a user is refused (EPERM)"
+          "title": "unshare and clone give a process mount, UTS, and IPC namespaces with inode numbers of their own, which fork keeps; the cgroup, network, and time kinds and the pairs clone rules out fail (EINVAL), and a user is refused (EPERM)"
         },
         {
           "id": "ns-uts",
@@ -519,6 +519,14 @@
         {
           "id": "ns-lifetime",
           "title": "An open namespace file or a bind mount of one keeps a namespace after its processes; its mounts go with the last holder, and killing processes that are making namespaces leaves none behind"
+        },
+        {
+          "id": "ns-users",
+          "title": "A user namespace answers as Linux does, as root and as a user: its maps and who may write them, the IDs that files, sockets, signals, and programs show, what its capabilities count over, its mounts, its depth and limit, setns, and ioctl_ns"
+        },
+        {
+          "id": "ns-processes",
+          "title": "A PID namespace answers as Linux does, as root and as a user: the numbers at each level in every call that has one, the first process with its signals, its orphans, and its end, /proc inside, set_tid, ns_last_pid, setns, and reboot"
         },
         {
           "id": "loop-control",

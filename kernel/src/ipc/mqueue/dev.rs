@@ -144,7 +144,7 @@ pub fn stat_path(path: &str, st: &mut Stat) -> Option<Result<Option<MqFile>, u64
 /// access(2): the directory's mode, or the queue's owner and mode.
 pub fn access_path(path: &str, mode: u32, cred: &Credentials) -> Option<SyscallResult> {
     let (uid, gid, bits) = match entry(path)? {
-        Entry::Directory => (0, 0, DIRECTORY_MODE),
+        Entry::Directory => (crate::fs::attrs::Kuid::ROOT, crate::fs::attrs::Kgid::ROOT, DIRECTORY_MODE),
         Entry::Name(name) => match lookup(name) {
             Some(queue) => {
                 let inner = queue.inner.lock();
@@ -154,7 +154,7 @@ pub fn access_path(path: &str, mode: u32, cred: &Credentials) -> Option<SyscallR
         },
         Entry::Nothing => return Some(SyscallResult::Err(ENOENT as u64)),
     };
-    Some(if cred.may(crate::fs::attrs::InodeAttrs::new(bits, uid, gid), mode) { SyscallResult::Ok(0) } else { SyscallResult::Err(EACCES as u64) })
+    Some(if cred.may(crate::fs::attrs::InodeAttrs::of(bits, uid, gid), mode) { SyscallResult::Ok(0) } else { SyscallResult::Err(EACCES as u64) })
 }
 
 /// An open /dev/mqueue directory and its position. Entry positions are

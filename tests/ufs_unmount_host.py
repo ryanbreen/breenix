@@ -120,7 +120,7 @@ fn a_copy_in_another_namespace_leaves_the_daemon_running() {
             attrs::MountFlags::default(), (), root, cover, cover);
         table.insert(entry(29, b"/", 2, None)).unwrap();
         table.insert(entry(30, b"/u", 1, Some((29, 42)))).unwrap();
-        let (_, copies) = table.copy_space(mount_table::INITIAL, |_| Some(())).unwrap();
+        let (_, copies) = table.copy_space(mount_table::INITIAL, false, |_| Some(())).unwrap();
         copies.into_iter().find(|(from, _)| *from == 30).unwrap().1
     };
     let point = |id| fs::namei::Target::User { mount: id, node: 1 };

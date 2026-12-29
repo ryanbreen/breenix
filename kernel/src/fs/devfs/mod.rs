@@ -57,6 +57,8 @@ pub use entries::{SHM_DIRECTORY_INO, SHM_DIRECTORY_MODE};
 
 use alloc::string::String;
 use alloc::vec::Vec;
+use super::attrs::{Kgid, Kuid};
+use super::vfs::attributes::{change_metadata, AttributeChange, Metadata};
 use spin::Mutex;
 
 /// The tty group, which owns the virtual terminals.
@@ -65,45 +67,15 @@ pub const TTY_GID: u32 = 5;
 /// Each virtual terminal's owner, group and permission bits. A terminal is
 /// root's and the tty group's at 0620 until login gives it to an account; getty
 /// returns it when it next serves the terminal (`docs/users/design.md`, section 2).
-static VT_METADATA: Mutex<[(u32, u32, u32); crate::console::vt::VT_COUNT]> = Mutex::new([(0, TTY_GID, 0o620); crate::console::vt::VT_COUNT]);
+static VT_METADATA: Mutex<[Metadata; crate::console::vt::VT_COUNT]> = Mutex::new([VT_ROOTS; crate::console::vt::VT_COUNT]);
+const VT_ROOTS: Metadata = (Kuid::ROOT, Kgid::stored(TTY_GID), 0o620);
 
 /// Change virtual terminal `n`'s (1-based) permission bits or owner by the
-/// rules for any file: its owner or root may change the mode, only root may
-/// give it away, and its owner may give it a group they belong to.
-pub fn change_vt_metadata(
-    n: u8,
-    mode: Option<u32>,
-    owner: Option<(u32, u32)>,
-    cred: &crate::fs::permissions::Credentials,
-) -> Result<(), u64> {
-    use crate::syscall::errno::{EINVAL, EPERM};
+/// rules for any file.
+pub fn change_vt_metadata(n: u8, change: AttributeChange, cred: &crate::fs::permissions::Credentials) -> Result<(), u64> {
     let mut table = VT_METADATA.lock();
-    let entry = table.get_mut(usize::from(n).wrapping_sub(1)).ok_or(EINVAL as u64)?;
-    let (uid, gid, old_mode) = *entry;
-    use crate::process::capability as cap;
-    if !(if owner.is_some() { cred.euid == uid || cred.has(cap::CHOWN) } else { cred.owns(uid) }) {
-        return Err(EPERM as u64);
-    }
-    if let Some(mode) = mode {
-        let mut bits = mode & 0o7777;
-        if !cred.has(cap::FSETID) && !cred.in_group(gid) {
-            bits &= !0o2000;
-        }
-        entry.2 = bits;
-    }
-    if let Some((new_uid, new_gid)) = owner {
-        if !cred.has(cap::CHOWN)
-            && ((new_uid != u32::MAX && new_uid != uid)
-                || (new_gid != u32::MAX && new_gid != gid && !cred.in_group(new_gid)))
-        {
-            return Err(EPERM as u64);
-        }
-        *entry = (
-            if new_uid == u32::MAX { uid } else { new_uid },
-            if new_gid == u32::MAX { gid } else { new_gid },
-            old_mode & !0o6000,
-        );
-    }
+    let entry = table.get_mut(usize::from(n).wrapping_sub(1)).ok_or(crate::syscall::errno::EINVAL as u64)?;
+    change_metadata(entry, 0o020000, change, cred)?;
     if let Some(times) = crate::tty::times::vt(usize::from(n)) {
         times.was_changed();
     }
@@ -111,8 +83,8 @@ pub fn change_vt_metadata(
 }
 
 fn vt_attrs(n: usize) -> crate::fs::attrs::InodeAttrs {
-    let (uid, gid, mode) = VT_METADATA.lock().get(n.wrapping_sub(1)).copied().unwrap_or((0, TTY_GID, 0o620));
-    crate::fs::attrs::InodeAttrs::new(0o020000 | mode, uid, gid)
+    let (uid, gid, mode) = VT_METADATA.lock().get(n.wrapping_sub(1)).copied().unwrap_or(VT_ROOTS);
+    crate::fs::attrs::InodeAttrs::of(0o020000 | mode, uid, gid)
 }
 
 const VT_NAMES: [&str; 9] = ["tty0", "tty1", "tty2", "tty3", "tty4", "tty5", "tty6", "tty7", "tty8"];

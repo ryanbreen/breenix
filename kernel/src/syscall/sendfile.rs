@@ -237,7 +237,7 @@ fn write_rules() -> Result<(bool, u64), u64> {
     let guard = crate::process::manager();
     let (_, process) = guard.as_ref().and_then(|manager| manager.find_process_by_thread(tid)).ok_or(EBADF as u64)?;
     Ok((
-        !process.cred.has(crate::process::capability::FSETID),
+        !process.cred.has(crate::process::capability::FSETID, crate::process::user_ns::Over::First),
         process.limits.get(crate::process::limits::FSIZE).soft,
     ))
 }

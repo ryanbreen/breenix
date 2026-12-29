@@ -388,9 +388,9 @@ fn soon(what: &str, mut done: impl FnMut() -> bool) -> Checked {
 }
 
 /// unshare(2) and clone(2)'s flags: a new namespace has a number of its own,
-/// is inherited, and is described as the initial ones are. The other five
-/// kinds, a flag that is none, and the pairs clone(2) rules out are EINVAL, and
-/// a user gets EPERM.
+/// is inherited, and is described as the initial ones are. The kinds that Breenix
+/// does not have, a flag that is none, and the pairs clone(2) rules out are EINVAL,
+/// and a user gets EPERM. `suite_own_namespaces` has the user and the PID kind.
 pub(super) fn own_namespaces() -> CaseResult {
     let mut before = Vec::new();
     for (name, _) in OWN {
@@ -399,7 +399,7 @@ pub(super) fn own_namespaces() -> CaseResult {
     as_account(None, || {
         ok("unshare(0)", unshare(0))?;
         ok("unshare(CLONE_FS)", unshare(CLONE_FS))?;
-        for (name, _, flag) in LINKS.iter().filter(|link| OWN.iter().all(|own| own.1 != link.2)) {
+        for (name, _, flag) in LINKS.iter().filter(|link| matches!(link.1, "cgroup" | "net" | "time")) {
             refused(&format!("unshare: {name}"), unshare(*flag), EINVAL)?;
             refused(&format!("unshare: {name} with uts"), unshare(*flag | NEWUTS), EINVAL)?;
             if *flag != NEWTIME {

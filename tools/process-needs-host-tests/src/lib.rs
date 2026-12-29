@@ -90,6 +90,9 @@ mod task {
     pub mod scheduler {
         pub use crate::capability_rows::current_thread_id;
     }
+    pub mod thread {
+        pub use crate::capability_rows::current_pid_ns;
+    }
 }
 pub enum SyscallResult {
     Ok(u64),
@@ -695,22 +698,24 @@ fn k48_namespace_links_name_the_initial_namespaces() {
     assert!(inodes.windows(2).all(|pair| pair[0] < pair[1]));
 }
 
-/// ioctl_ns(2), and the answers Linux gave for its initial namespaces.
+/// ioctl_ns(2).
 #[test]
 fn k48_namespace_ioctls() {
     use namespace::Kind;
     use namespace_rules::{ioctl, Answer};
-    use syscall::errno::{EINVAL, ENOTTY, EPERM};
+    use syscall::errno::{EINVAL, ENOTTY};
     for kind in Kind::ALL {
         assert_eq!(ioctl(kind, 0xb703), Ok(Answer::Type(kind.flag())));
         let hierarchical = matches!(kind, Kind::Pid | Kind::User);
-        assert_eq!(ioctl(kind, 0xb702), Err(if hierarchical { EPERM } else { EINVAL }), "{kind:?}");
-        if kind == Kind::User {
-            assert_eq!(ioctl(kind, 0xb701), Err(EPERM));
-            assert_eq!(ioctl(kind, 0xb704), Ok(Answer::OwnerUid));
-        } else {
-            assert_eq!(ioctl(kind, 0xb701), Ok(Answer::Open(Kind::User)));
-            assert_eq!(ioctl(kind, 0xb704), Err(EINVAL));
+        assert_eq!(ioctl(kind, 0xb702), if hierarchical { Ok(Answer::Parent) } else { Err(EINVAL) }, "{kind:?}");
+        assert_eq!(ioctl(kind, 0xb701), Ok(Answer::Owner));
+        assert_eq!(ioctl(kind, 0xb704), if kind == Kind::User { Ok(Answer::OwnerUid) } else { Err(EINVAL) });
+        // NS_GET_PID_FROM_PIDNS and its three companions.
+        for (request, there, group) in
+            [(0x8004_b706, false, false), (0x8004_b707, false, true), (0x8004_b708, true, false), (0x8004_b709, true, true)]
+        {
+            let answer = if kind == Kind::Pid { Ok(Answer::Number { there, group }) } else { Err(ENOTTY) };
+            assert_eq!(ioctl(kind, request), answer);
         }
         for unknown in [0u32, 0xb700, 0xb705, 0x8008_b705, 0x5401] {
             assert_eq!(ioctl(kind, unknown), Err(ENOTTY), "{unknown:#x}");
@@ -764,8 +769,14 @@ fn k48_unshare_reads_its_flags() {
     assert_eq!(unshare(mnt.into(), false), Ok(Unshared { fs: true, kinds: mnt, ..none }));
     assert_eq!(unshare(uts.into(), true), Ok(Unshared { kinds: uts, ..none }));
     assert_eq!(unshare(ipc.into(), false), Ok(Unshared { undo: true, kinds: ipc, ..none }));
-    assert_eq!(KINDS, mnt | uts | ipc);
-    for kind in [Kind::Cgroup, Kind::Net, Kind::Pid, Kind::Time, Kind::User] {
+    // "unshare(CLONE_NEWUSER) ... automatically implies CLONE_FS", and both of these take
+    // a process with one thread.
+    let (user, pid) = (Kind::User.flag(), Kind::Pid.flag());
+    assert_eq!(unshare(user.into(), false), Ok(Unshared { fs: true, kinds: user, ..none }));
+    assert_eq!(unshare(pid.into(), false), Ok(Unshared { kinds: pid, ..none }));
+    assert_eq!([user, pid].map(|kind| unshare(kind.into(), true)), [Err(EINVAL); 2]);
+    assert_eq!(KINDS, user | pid | mnt | uts | ipc);
+    for kind in [Kind::Cgroup, Kind::Net, Kind::Time] {
         assert_eq!(unshare(kind.flag().into(), false), Err(EINVAL), "{kind:?}");
         assert_eq!(unshare((kind.flag() | uts).into(), false), Err(EINVAL), "{kind:?}");
     }
@@ -791,48 +802,16 @@ fn k48_clone_reads_its_namespace_flags() {
     assert_eq!(clone(mnt | FS | 17), Err(EINVAL));
     assert_eq!(clone(ipc | SYSVSEM | 17), Err(EINVAL));
     assert_eq!(clone(uts | FS | SYSVSEM | 17), Ok(uts as u32));
-    for kind in [Kind::Cgroup, Kind::Net, Kind::Pid, Kind::User] {
+    // CLONE_FS with a user namespace, and CLONE_THREAD with a user or a PID namespace.
+    let [user, pid] = [Kind::User, Kind::Pid].map(|kind| u64::from(kind.flag()));
+    assert_eq!(clone(user | pid | 17), Ok((user | pid) as u32));
+    assert_eq!((clone(user | FS | 17), clone(pid | FS | 17)), (Err(EINVAL), Ok(pid as u32)));
+    assert_eq!([user, pid].map(|kind| clone(kind | 0x1_0000)), [Err(EINVAL); 2]);
+    for kind in [Kind::Cgroup, Kind::Net] {
         assert_eq!(clone(u64::from(kind.flag()) | uts | 17), Err(EINVAL), "{kind:?}");
     }
     // CLONE_NEWTIME's bit is part of the exit signal here.
     assert_eq!(clone(Kind::Time.flag().into()), Ok(0));
-}
-
-/// setns(2)'s refusals, in the order Linux gave them: the caller's own user
-/// namespace before privilege, a threaded time join before it too, and a
-/// shared root and working directory after it.
-#[test]
-fn k48_setns_refusals_and_their_order() {
-    use namespace::Kind;
-    use namespace_rules::{join, Caller};
-    use syscall::errno::{EINVAL, EPERM, EUSERS};
-    let root = Caller { privileged: true, threaded: false, shares_fs: false };
-    let user = Caller { privileged: false, ..root };
-    let crowded = |caller: Caller| Caller { threaded: true, shares_fs: true, ..caller };
-    for kind in Kind::ALL {
-        let mask = kind.flag();
-        let own_user = kind == Kind::User;
-        assert_eq!(join(mask, root), if own_user { Err(EINVAL) } else { Ok(()) }, "{kind:?}");
-        assert_eq!(join(mask, user), Err(if own_user { EINVAL } else { EPERM }), "{kind:?}");
-        let threaded_root = match kind {
-            Kind::User | Kind::Mnt => Err(EINVAL),
-            Kind::Time => Err(EUSERS),
-            _ => Ok(()),
-        };
-        assert_eq!(join(mask, crowded(root)), threaded_root, "{kind:?}");
-        let threaded_user = match kind {
-            Kind::User => EINVAL,
-            Kind::Time => EUSERS,
-            _ => EPERM,
-        };
-        assert_eq!(join(mask, crowded(user)), Err(threaded_user), "{kind:?}");
-    }
-    let (mnt, time, uts) = (Kind::Mnt.flag(), Kind::Time.flag(), Kind::Uts.flag());
-    assert_eq!(join(mnt | time | uts, root), Ok(()));
-    assert_eq!(join(mnt | uts, Caller { shares_fs: true, ..root }), Err(EINVAL));
-    assert_eq!(join(time | uts, Caller { threaded: true, ..root }), Err(EUSERS));
-    assert_eq!(join(time | uts, Caller { threaded: true, ..user }), Err(EPERM));
-    assert_eq!(join(Kind::User.flag() | uts, user), Err(EINVAL));
 }
 
 /// K50: capget(2)'s three versions and their data elements.

@@ -6,7 +6,9 @@
 
 use super::errno::{EACCES, EINVAL, EPERM, ESRCH};
 use super::SyscallResult;
+use crate::fs::attrs::Kuid;
 use crate::process::credentials::ProcessCredentials;
+use crate::process::user_ns::Over;
 use crate::process::{Process, ProcessId};
 
 const PRIO_PROCESS: u32 = 0;
@@ -21,7 +23,8 @@ const NICE_MAX: i32 = 19;
 enum Selector {
     Process(ProcessId),
     Group(ProcessId),
-    User(u32),
+    /// None for a number that is no user in the caller's namespace.
+    User(Option<Kuid>),
     Nothing,
 }
 
@@ -32,7 +35,7 @@ impl Selector {
         let pid = |own: ProcessId| match id as i32 {
             0 => Selector::Process(own),
             n if n < 0 => Selector::Nothing,
-            n => Selector::Process(ProcessId::new(n as u64)),
+            n => Selector::Process(caller.pid_ns.process(n as u64)),
         };
         match which as u32 {
             PRIO_PROCESS => Ok(pid(caller_pid)),
@@ -40,7 +43,7 @@ impl Selector {
                 Selector::Process(group) => Selector::Group(group),
                 other => other,
             }),
-            PRIO_USER => Ok(Selector::User(if id == 0 { caller.cred.uid } else { id })),
+            PRIO_USER => Ok(Selector::User(if id == 0 { Some(caller.cred.uid) } else { caller.cred.user_ns.user(id) })),
             _ => Err(EINVAL as u64),
         }
     }
@@ -49,7 +52,7 @@ impl Selector {
         match *self {
             Selector::Process(target) => pid == target,
             Selector::Group(group) => process.pgid == group,
-            Selector::User(uid) => process.cred.uid == uid,
+            Selector::User(uid) => Some(process.cred.uid) == uid,
             Selector::Nothing => false,
         }
     }
@@ -110,7 +113,7 @@ pub fn sys_setpriority(which: u64, who: u64, nice: u64) -> SyscallResult {
             }
             if !cred.may_renice(&process.cred) {
                 outcome = Err(EPERM as u64);
-            } else if !cred.has(crate::process::capability::SYS_NICE)
+            } else if !cred.has(crate::process::capability::SYS_NICE, Over::First)
                 && !super::sched_attr::may_nice(process.nice, nice, process.limits.get(crate::process::limits::NICE).soft)
             {
                 outcome = Err(EACCES as u64);

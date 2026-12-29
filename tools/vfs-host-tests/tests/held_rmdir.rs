@@ -106,7 +106,7 @@ fn listing_a_directory_follows_relatime() {
     let fs = mount(&journalled(), 4_184_040);
     a_listing_is_a_read(fs.clone());
     fs.sync().unwrap();
-    a_listing_is_a_read(Tmpfs::new(4_184_041, TmpfsOptions::default(), false).unwrap());
+    a_listing_is_a_read(Tmpfs::new(4_184_041, TmpfsOptions::default(), crate::statfs_support::BY_ROOT, false).unwrap());
 }
 
 /// The place that a removed directory keeps for its holder comes from its own
@@ -136,7 +136,7 @@ fn the_place_is_that_of_the_removal(fs: Arc<dyn FileSystem>, reused: bool) {
 #[test]
 fn a_removed_directory_keeps_the_place_of_its_own_removal() {
     the_place_is_that_of_the_removal(mount(&journalled(), 4_184_050), false);
-    the_place_is_that_of_the_removal(Tmpfs::new(4_184_051, TmpfsOptions::default(), false).unwrap(), true);
+    the_place_is_that_of_the_removal(Tmpfs::new(4_184_051, TmpfsOptions::default(), crate::statfs_support::BY_ROOT, false).unwrap(), true);
 }
 
 /// The contract BreenFS, tmpfs, and ext2 share, on an empty root.
@@ -195,7 +195,7 @@ fn breenfs_removes_a_held_directory() {
 
 #[test]
 fn tmpfs_removes_a_held_directory_and_frees_it_at_the_last_close() {
-    let fs: Arc<dyn FileSystem> = Tmpfs::new(4_184_002, TmpfsOptions::default(), false).unwrap();
+    let fs: Arc<dyn FileSystem> = Tmpfs::new(4_184_002, TmpfsOptions::default(), crate::statfs_support::BY_ROOT, false).unwrap();
     let free = fs.statfs().unwrap().free_inodes;
     removes_a_held_directory(fs.clone());
     // "file" and the second "held" are left.

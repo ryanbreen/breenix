@@ -6,6 +6,8 @@
 //! does so fallibly and reports ENOMEM, since a user's calls drive it. The
 //! host tests in tests/sysv_ipc_state.rs build this file on its own.
 
+use crate::fs::attrs::{Kgid, Kuid};
+use crate::process::user_ns::UserNs;
 use crate::syscall::errno::{E2BIG, EEXIST, EINVAL, ENOENT, ENOMEM, ENOSPC, ERANGE};
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
@@ -182,10 +184,10 @@ impl<K: Ord + Copy, V> Default for VecMap<K, V> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct IpcPerm {
     pub key: i32,
-    pub uid: u32,
-    pub gid: u32,
-    pub cuid: u32,
-    pub cgid: u32,
+    pub uid: Kuid,
+    pub gid: Kgid,
+    pub cuid: Kuid,
+    pub cgid: Kgid,
     pub mode: u32,
     pub seq: u16,
 }
@@ -193,7 +195,7 @@ pub struct IpcPerm {
 impl IpcPerm {
     /// The permission record of an object a process with effective ids
     /// `euid` and `egid` creates with the low nine bits of `flags`.
-    pub fn new(key: i32, euid: u32, egid: u32, flags: u32) -> Self {
+    pub fn new(key: i32, euid: Kuid, egid: Kgid, flags: u32) -> Self {
         IpcPerm { key, uid: euid, gid: egid, cuid: euid, cgid: egid, mode: flags & 0o777, seq: 0 }
     }
 
@@ -202,7 +204,7 @@ impl IpcPerm {
     /// owner's for the owner or the creator, else the group's for a member of
     /// either's group, else the others'. `bypass` (CAP_IPC_OWNER) has every
     /// access.
-    pub fn permits(&self, euid: u32, bypass: bool, in_group: impl Fn(u32) -> bool, wanted: u32) -> bool {
+    pub fn permits(&self, euid: Kuid, bypass: bool, in_group: impl Fn(Kgid) -> bool, wanted: u32) -> bool {
         if bypass {
             return true;
         }
@@ -219,7 +221,7 @@ impl IpcPerm {
     /// granted. sysvipc(7) gives those bits' meanings, a read and a write bit
     /// for each class. A bit of any class asks for its access, and the
     /// caller's own class answers.
-    pub fn permits_get(&self, euid: u32, bypass: bool, in_group: impl Fn(u32) -> bool, flags: u32) -> bool {
+    pub fn permits_get(&self, euid: Kuid, bypass: bool, in_group: impl Fn(Kgid) -> bool, flags: u32) -> bool {
         const READ_BITS: u32 = 0o400 | 0o040 | 0o004;
         const WRITE_BITS: u32 = 0o200 | 0o020 | 0o002;
         [(READ_BITS, READ), (WRITE_BITS, WRITE)]
@@ -228,17 +230,15 @@ impl IpcPerm {
     }
 
     /// Whether `euid` is the object's owner or creator.
-    pub fn owned_by(&self, euid: u32) -> bool {
+    pub fn owned_by(&self, euid: Kuid) -> bool {
         euid == self.uid || euid == self.cuid
     }
 
     /// IPC_SET: the new owner, group and the low nine mode bits. EINVAL,
-    /// changing nothing, for a uid or gid of -1, which names no one, as on
-    /// Linux.
-    pub fn set(&mut self, uid: u32, gid: u32, mode: u32) -> Result<(), i32> {
-        if uid == u32::MAX || gid == u32::MAX {
-            return Err(EINVAL);
-        }
+    /// changing nothing, for a uid or gid that names no one in the caller's
+    /// user namespace `own`, as -1 never does.
+    pub fn set(&mut self, (uid, gid, mode): (u32, u32, u32), own: &UserNs) -> Result<(), i32> {
+        let (uid, gid) = own.user(uid).zip(own.group(gid)).ok_or(EINVAL)?;
         self.uid = uid;
         self.gid = gid;
         self.mode = (self.mode & !0o777) | (mode & 0o777);
@@ -876,12 +876,19 @@ fn get_u32(buf: &[u8], at: usize) -> u32 {
     u32::from_ne_bytes([buf[at], buf[at + 1], buf[at + 2], buf[at + 3]])
 }
 
-fn put_perm(buf: &mut [u8], perm: &IpcPerm) {
+/// Whose structures these are: IDs are its user namespace's, and process IDs its PID
+/// namespace's.
+pub struct Reader<'a> {
+    pub own: &'a UserNs,
+    pub pid: &'a dyn Fn(i32) -> i32,
+}
+
+fn put_perm(buf: &mut [u8], perm: &IpcPerm, own: &UserNs) {
     put(buf, 0, &perm.key.to_ne_bytes());
-    put(buf, 4, &perm.uid.to_ne_bytes());
-    put(buf, 8, &perm.gid.to_ne_bytes());
-    put(buf, 12, &perm.cuid.to_ne_bytes());
-    put(buf, 16, &perm.cgid.to_ne_bytes());
+    put(buf, 4, &own.uid(perm.uid).to_ne_bytes());
+    put(buf, 8, &own.gid(perm.gid).to_ne_bytes());
+    put(buf, 12, &own.uid(perm.cuid).to_ne_bytes());
+    put(buf, 16, &own.gid(perm.cgid).to_ne_bytes());
     put(buf, 20, &perm.mode.to_ne_bytes());
     put(buf, 24, &perm.seq.to_ne_bytes());
 }
@@ -898,24 +905,24 @@ pub fn msqid_qbytes(buf: &[u8; MSQID_DS_SIZE]) -> u64 {
     u64::from_ne_bytes(b)
 }
 
-pub fn msqid_ds(perm: &IpcPerm, q: &MsgQueue) -> [u8; MSQID_DS_SIZE] {
+pub fn msqid_ds(perm: &IpcPerm, q: &MsgQueue, to: &Reader<'_>) -> [u8; MSQID_DS_SIZE] {
     let mut buf = [0u8; MSQID_DS_SIZE];
-    put_perm(&mut buf, perm);
+    put_perm(&mut buf, perm, to.own);
     put(&mut buf, 48, &q.stime.to_ne_bytes());
     put(&mut buf, 56, &q.rtime.to_ne_bytes());
     put(&mut buf, 64, &q.ctime.to_ne_bytes());
     put(&mut buf, 72, &(q.cbytes as u64).to_ne_bytes());
     put(&mut buf, 80, &(q.qnum() as u64).to_ne_bytes());
     put(&mut buf, 88, &(q.qbytes as u64).to_ne_bytes());
-    put(&mut buf, 96, &q.lspid.to_ne_bytes());
-    put(&mut buf, 100, &q.lrpid.to_ne_bytes());
+    put(&mut buf, 96, &(to.pid)(q.lspid).to_ne_bytes());
+    put(&mut buf, 100, &(to.pid)(q.lrpid).to_ne_bytes());
     buf
 }
 
 /// struct semid64_ds in `layout`, in the first `layout.size()` bytes.
-pub fn semid_ds(perm: &IpcPerm, set: &SemSet, layout: SemLayout) -> [u8; 104] {
+pub fn semid_ds(perm: &IpcPerm, set: &SemSet, layout: SemLayout, to: &Reader<'_>) -> [u8; 104] {
     let mut buf = [0u8; 104];
-    put_perm(&mut buf, perm);
+    put_perm(&mut buf, perm, to.own);
     let (ctime_at, nsems_at) = match layout {
         SemLayout::X86_64 => (64, 80),
         SemLayout::Aarch64 => (56, 64),
@@ -957,15 +964,15 @@ pub fn shm_info(used_ids: usize, pages: u64) -> [u8; SHM_INFO_SIZE] {
     buf
 }
 
-pub fn shmid_ds(perm: &IpcPerm, s: &ShmStat) -> [u8; SHMID_DS_SIZE] {
+pub fn shmid_ds(perm: &IpcPerm, s: &ShmStat, to: &Reader<'_>) -> [u8; SHMID_DS_SIZE] {
     let mut buf = [0u8; SHMID_DS_SIZE];
-    put_perm(&mut buf, perm);
+    put_perm(&mut buf, perm, to.own);
     put(&mut buf, 48, &s.segsz.to_ne_bytes());
     put(&mut buf, 56, &s.atime.to_ne_bytes());
     put(&mut buf, 64, &s.dtime.to_ne_bytes());
     put(&mut buf, 72, &s.ctime.to_ne_bytes());
-    put(&mut buf, 80, &s.cpid.to_ne_bytes());
-    put(&mut buf, 84, &s.lpid.to_ne_bytes());
+    put(&mut buf, 80, &(to.pid)(s.cpid).to_ne_bytes());
+    put(&mut buf, 84, &(to.pid)(s.lpid).to_ne_bytes());
     put(&mut buf, 88, &s.nattch.to_ne_bytes());
     buf
 }

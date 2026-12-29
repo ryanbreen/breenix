@@ -1,0 +1,315 @@
+== pid-new
+-- root
+pid 1, tid 1, ppid 0
+pgid 0, sid 0
+a child: pid 2, ppid 1
+fork 2 true, exited 0
+a child: pid 3, ppid 1
+fork 3 true, exited 0
+the outer one ESRCH
+outside it is another number true
+exited 0
+-- user
+pid 1, tid 1, ppid 0
+pgid 0, sid 0
+a child: pid 2, ppid 1
+fork 2 true, exited 0
+a child: pid 3, ppid 1
+fork 3 true, exited 0
+the outer one ESRCH
+outside it is another number true
+exited 0
+== pid-unshare
+-- root
+true
+unshare 0
+its own number stays true, and its namespace true
+for children "ENOENT"
+a thread EINVAL
+a second time EINVAL
+the first child: pid 1, ppid 0
+for children another true, the child's true
+a second time EINVAL
+the second: pid 2, ppid 0
+exited 0
+exited 0
+after the first's end ENOMEM
+-- user
+true
+unshare 0
+its own number stays true, and its namespace true
+for children "ENOENT"
+a thread EINVAL
+a second time EINVAL
+the first child: pid 1, ppid 0
+for children another true, the child's true
+a second time EINVAL
+the second: pid 2, ppid 0
+exited 0
+exited 0
+after the first's end ENOMEM
+== pid-refusals
+-- root
+unshare EPERM, clone EPERM
+without a privilege exited 0
+CLONE_THREAD EINVAL
+CLONE_PARENT ok
+CLONE_PARENT of the first process EINVAL
+-- user
+unshare EPERM, clone EPERM
+without a privilege exited 0
+CLONE_THREAD EINVAL
+CLONE_PARENT ok
+CLONE_PARENT of the first process EINVAL
+== pid-ids
+in the innermost [3, 3], the one between 5
+NSpid of it: 2 more than here, [7, 3]
+the first of them is its number here true
+["1", "0", "0"]
+["5 1", "0 0", "0 0"]
+["7 3", "0 0", "0 0"]
+exited 0
+== pid-groups
+at first: pgid 0, sid 0
+a child's 0 0
+setpgid of it 0, 2
+setpgid to 50 EPERM
+setsid 1, 1 1
+the group 0, killed by 15
+a child of it: pgid 1, sid 1
+true
+no such group ESRCH
+== pid-first-signals
+SIGTERM to itself 0
+SIGKILL to itself 0
+SIGSTOP to itself 0
+SIGSEGV to itself 0
+from a child 0 0 0
+one it handles 0, 1 times
+SIGTERM from outside 0
+after SIGTERM from outside
+SIGUSR1 from outside 0
+handled 2 times
+SIGSTOP from outside 0
+stopped by 19
+SIGKILL from outside 0, killed by 9
+a fault: killed by 11
+one that it blocks can be waited for 15
+== pid-everyone
+kill(-1) 0
+2 killed by 15
+3 killed by 15
+4 killed by 15
+kill(-1) alone ESRCH
+kill(0) 0
+kill(77) ESRCH, tkill(77) ESRCH, tgkill ESRCH
+tkill(1) 0, tgkill(1, 1) 0
+one outside lives 0
+== pid-orphans
+its parent exited 0
+an orphan's parent is 1
+the first reaps 3: exited 5
+a subreaper's 4
+reaped 6
+4 exited 0
+setns 0
+one that came in: pid 2, ppid 0
+exited 0
+the first waits ECHILD
+== pid-end
+exited 7
+everyone has ended true
+setns to it 0, fork ENOMEM
+== pid-end-by-exec
+exited 8
+a program: pid 1, tid 1, ppid 0
+exited 0
+== pid-wait
+waitid(P_PID) 0: si_pid 0
+wait4(1) ECHILD, wait4(40) ECHILD
+waitid(P_PGID) 0: si_pid 0
+wait4(0) 2
+wait4(-1) ECHILD
+outside 0: the number is the one that clone gave false
+== pid-signal-ids
+from outside (0, 0)
+from a child (0, 2), its end (1, 2) exited 0
+from itself (0, 1)
+queued 0, (-1, 1)
+its parent's end (0, 3)
+outside, the first's end: 1 true
+== pid-sockets
+inside: the peer 0
+inside: from outside 0
+as itself 1
+as 40 ESRCH
+its own pair 1
+outside: the peer true
+from the first true
+from the first true
+from its child true
+== pid-locks
+lock 0
+inside: held by 0
+inside: its parent's by 1
+F_SETOWN to 1 0, F_GETOWN 1
+F_SETOWN to 40 ESRCH
+outside: held by the first true
+== pid-pidfd
+pidfd_open of 1 ok, of 40 ESRCH
+signal outside by a pidfd EINVAL
+a child's by its pidfd 0
+2 killed by 9
+inside: ["Pid: 1", "NSpid: 1"], outside: ["Pid: 0", "NSpid: 0"]
+outside: true true
+signal by a pidfd 0
+== pid-trace
+a tracee 2 stopped by 19
+TracerPid TracerPid 1
+event 2 105, message 0 3
+PTRACE_SEIZE of 40 ESRCH
+the new one 3 stopped by 19
+exited 0
+== pid-proc
+-- root
+the outer /proc has more than its own true, and its number there true
+mount 0
+[1], self 1, thread-self 1/task/1
+[1, 2], task of 2 1
+Tgid 1, Pid 1, PPid 0, NStgid 1, NSpid 1, NSpgid 0, NSsid 0
+Tgid 2, Pid 2, PPid 1, NStgid 2, NSpid 2, NSpgid 0, NSsid 0
+the outer one's ENOENT
+stat 2 ["1", "0", "0", "0", "-1"]
+children "2 "
+loadavg ends in 2
+the ns links true true
+one below: [1, 2, 3] self 3, mount 0
+[1] PPid 0, NSpid 1
+kill 0, killed by 9
+[1]
+-- user
+the outer /proc has more than its own true, and its number there true
+mount 0
+[1], self 1, thread-self 1/task/1
+[1, 2], task of 2 1
+Tgid 1, Pid 1, PPid 0, NStgid 1, NSpid 1, NSpgid 0, NSsid 0
+Tgid 2, Pid 2, PPid 1, NStgid 2, NSpid 2, NSpgid 0, NSsid 0
+the outer one's ENOENT
+stat 2 ["1", "0", "0", "0", "-1"]
+children "2 "
+loadavg ends in 2
+the ns links true true
+one below: [1, 2, 3] self 3, mount 0
+[1] PPid 0, NSpid 1
+kill 0, killed by 9
+[1]
+== pid-proc-outside
+NSpid 1, NStgid 1, PPid is this one true
+its proc from here: self ENOENT, 1 ok
+after its end ENOENT
+1 ENOENT
+== pid-calls
+prlimit 0, of the outer ESRCH
+getpriority 20, setpriority 0, then 17
+sched_getscheduler 0, of 40 ESRCH
+sched_getaffinity ok
+capget 0, of 40 ESRCH
+the group's priority ok
+killed by 9
+== pid-ipc
+inside 0 0 0 0
+send 0
+attach ok
+set 0
+inside 1 0 1 1
+exited 0
+outside ["the first", "this one", "the first", "the first"]
+== pid-set-tid
+-- root
+it is 1
+a first process of 1: exited 0
+a first process of 2: EINVAL
+it is 50
+50: 50 exited 0
+it is 50
+50 again: 50 exited 0
+the next: 2 exited 0
+it is 30
+30: 30 exited 0
+the next: 3 exited 0
+1: EEXIST 
+0: EINVAL 
+-1: EINVAL 
+it is 1
+a new one below: 60 exited 0
+it is 1
+a new one below, one number: 4 exited 0
+more than there are: EINVAL 
+-- user
+it is 1
+a first process of 1: exited 0
+a first process of 2: EINVAL
+it is 50
+50: 50 exited 0
+it is 50
+50 again: 50 exited 0
+the next: 2 exited 0
+it is 30
+30: 30 exited 0
+the next: 3 exited 0
+1: EEXIST 
+0: EINVAL 
+-1: EINVAL 
+it is 1
+a new one below: 60 exited 0
+it is 1
+a new one below, one number: 4 exited 0
+more than there are: EINVAL 
+== pid-last
+"1\n"
+"2\n"
+set ok, "99\n"
+then 100 exited 0
+to 5 ok
+then 6 exited 0
+to -1 EINVAL, to a word EINVAL
+== pid-join
+its own 0
+theirs 0, its number stays true
+ns/pid stays true, for children theirs true
+a child: pid 2, ppid 0
+back out EINVAL
+exited 0
+back 0
+exited 0
+exited 0
+by a pidfd, with a second thread 0
+pid 3
+a user EPERM
+== pid-ioctls
+inside: the parent EPERM, the owner ok
+the parent true
+the owner true
+the type 20000000
+1 there is here true true
+it is there 1 1
+this one is there ESRCH, 40 is here ESRCH
+== pid-threads
+a thread (2, 1, 0)
+a child after it 3 exited 0
+a program: pid 4, tid 4, ppid 1
+4 exited 0
+the child's word is its number true
+the parent's true
+== pid-reboot
+killed by 1
+killed by 2
+killed by 2
+another EINVAL
+exited 0
+== pid-limit
+a file true
+set to 1 ok
+the first ok, the second ENOSPC
+exited 0
+after its end exited 0

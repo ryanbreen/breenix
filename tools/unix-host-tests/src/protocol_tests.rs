@@ -25,7 +25,7 @@ fn receive(sk: &std::sync::Arc<Socket>, cap: usize, flags: u32) -> Result<RecvMs
         nonblock: true,
         out_flags: 0,
         from: None,
-        rights: Vec::new(),
+        rights: Vec::new(), cred: None,
     };
     sk.ops().recvmsg(sk, &mut msg)?;
     Ok(msg)
@@ -62,6 +62,26 @@ fn root_only_endpoint_checks_each_send_after_uid_drop() {
         assert_eq!(receive(&b,64,0).unwrap().data,b"recovery");
         set_effective_uid(2);
     }
+}
+/// What Linux gives: a stream's read that tells who sent ends where the sender changes.
+#[test]
+fn a_read_that_tells_who_sent_ends_where_the_sender_changes() {
+    let (a, b) = pair(1);
+    let option = |on: i32| b.ops().setsockopt(&b, 1, 16, &on.to_ne_bytes());
+    for (passes, reads) in [(1, &[1, 2, 1][..]), (0, &[4])] {
+        option(passes).unwrap();
+        for user in [2, 5, 5, 2] {
+            set_effective_uid(user);
+            send(&a, b"x").unwrap();
+        }
+        for &length in reads {
+            // MSG_WAITALL does not read on either.
+            let got = receive(&b, 4, if passes == 1 { 0x100 } else { 0 }).unwrap();
+            assert_eq!(got.data.len(), length);
+        }
+        assert!(matches!(receive(&b, 4, 0), Err(11)));
+    }
+    set_effective_uid(2);
 }
 #[test]
 fn bidirectional_stream_and_record_socketpairs() {
@@ -252,7 +272,7 @@ fn waitall_collects_a_split_stream() {
         nonblock: false,
         out_flags: 0,
         from: None,
-        rights: Vec::new(),
+        rights: Vec::new(), cred: None,
     };
     assert_eq!(b.ops().recvmsg(&b, &mut msg), Ok(8));
     assert_eq!(msg.data, b"abcdefgh");
@@ -353,7 +373,7 @@ fn blocking_stream_send_finishes_after_reader_frees_space() {
             nonblock: false,
             out_flags: 0,
             from: None,
-            rights: Vec::new(),
+            rights: Vec::new(), cred: None,
         };
         b.ops().recvmsg(&b, &mut msg).unwrap();
         assert!(msg.data.iter().all(|b| *b == 42));
@@ -812,7 +832,7 @@ fn failed_receive_delivery_keeps_bytes_and_rights_queued() {
             nonblock: true,
             out_flags: 0,
             from: None,
-            rights: Vec::new(),
+            rights: Vec::new(), cred: None,
         };
         assert_eq!(
             b.ops().recvmsg_with(&b, &mut msg, &mut |snapshot| {
