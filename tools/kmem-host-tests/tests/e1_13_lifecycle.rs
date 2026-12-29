@@ -202,8 +202,8 @@ fn lifecycle_paths_allocate_only_before_publication() {
             .collect()
     };
     for (name, publication, refusal_after) in [
-        ("complete_fork", "self.processes.insert(", false),
-        ("complete_fork_aarch64", "self.processes.insert(", false),
+        ("complete_fork", "self.processes.put(", false),
+        ("complete_fork_aarch64", "self.processes.put(", false),
         ("build_process_with_argv_at", "self.processes.insert(", false),
         // E2.8: the commit builds the new space into its slot where E1-13's
         // transferred the old one.
@@ -446,7 +446,7 @@ fn clone_stores_the_child_tid_before_publication() {
     let mut failures = Vec::new();
     for name in ["complete_fork", "complete_fork_aarch64"] {
         let body = function(&manager, name);
-        match (body.find("store_child_set_tid("), body.find("self.processes.insert(")) {
+        match (body.find("store_child_set_tid("), body.find("self.processes.put(")) {
             (Some(store), Some(insert)) if store < insert => {
                 if !body[store..insert].contains("store_child_set_tid(memory, child_thread_id, child_pid)?") {
                     failures.push(format!("{name}: the store's refusal does not fail the fork"));
@@ -966,7 +966,7 @@ fn a_childs_address_space_enforces_the_limits_its_row_reports() {
         .into_iter()
         .find(|body| body.contains("parent: &Self"))
         .expect("Process::try_fork_child");
-    if !flat(&row).contains("child.limits=parent.limits.try_inherit()?;") {
+    if !flat(&row).contains("limits:parent.limits.try_inherit()?,") {
         failures.push("Process::try_fork_child does not give the row its inherited limits".to_string());
     }
     for (name, body) in [

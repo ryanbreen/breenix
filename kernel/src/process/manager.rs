@@ -262,8 +262,8 @@ pub struct ProcessManager {
 pub(crate) struct ForkCopy {
     parent_pid: ProcessId,
     child_pid: ProcessId,
-    parent_thread: Thread,
-    child_process: Process,
+    /// In the box it keeps as a row.
+    child_process: Box<Process>,
     /// The child's mapping metadata, which `copy` fills from the parent's.
     child_mapping: Option<crate::memory::address_space::Mapping>,
     /// The child's user stack bounds, the parent's at the copy.
@@ -325,7 +325,7 @@ pub(crate) struct ForkChildMemory {
 /// walks the whole table.
 pub(crate) struct AbandonedFork {
     _memory: ForkChildMemory,
-    _child_process: Option<Process>,
+    _child_process: Option<Box<Process>>,
 }
 
 impl ForkCopy {
@@ -3859,7 +3859,6 @@ impl ProcessManager {
             parent_entry_point,
             parent_pgid,
             parent_cwd,
-            parent_thread_info,
             parent_fpu,
         ) = {
             let parent = self
@@ -3878,7 +3877,6 @@ impl ProcessManager {
                 parent.entry_point,
                 parent.pgid,
                 parent.cwd.try_copy().map_err(|_| "fork allocation failed")?,
-                _parent_thread.try_clone().map_err(|_| "fork allocation failed")?,
                 if _parent_thread.privilege == crate::task::thread::ThreadPrivilege::User {
                     Some(crate::arch_impl::x86_64::fpu::FpuState::inherit(_parent_thread.id, _parent_thread.fpu.as_ref())?)
                 } else {
@@ -3903,9 +3901,10 @@ impl ProcessManager {
 
         // Create the child process with the same entry point
         let parent_row = self.processes.live_row(&parent_pid).ok_or("Parent process not found")?;
-        let child_fds = crate::ipc::fd::FdTable::try_empty().map_err(|_| "fork allocation failed")?;
+        let child_signals = parent_row.signals.try_fork().map_err(|_| "fork allocation failed")?;
         let mut child_process = Process::try_fork_child(
-            child_pid, crate::task::fallible::try_string(&child_name).map_err(|_| "fork allocation failed")?, parent_entry_point, parent_row, child_fds,
+            child_pid, crate::task::fallible::try_string(&child_name).map_err(|_| "fork allocation failed")?, parent_entry_point, parent_row,
+            crate::ipc::fd::FdTable::closed(), parent_cwd, child_signals,
         ).map_err(|_| "fork allocation failed")?;
         child_process.exe = parent_row.exe.clone();
         child_process.cmdline = parent_row.cmdline.clone();
@@ -3917,7 +3916,6 @@ impl ProcessManager {
             &mut child_process,
             self.processes.live_row(&parent_pid).ok_or("Parent process not found")?,
         );
-        child_process.cwd = parent_cwd;
 
         // COPY-ON-WRITE FORK: Share pages between parent and child
         // This is independent of the loader profile. The boot_tests-only
@@ -3927,10 +3925,10 @@ impl ProcessManager {
             let mut memory = Some(self.fixture_fork_memory(parent_pid, child_pid, child_page_table)?);
 
             // Continue with the rest of the fork logic...
+            let child_process = Box::try_new(child_process).map_err(|_| "fork allocation failed")?;
             self.complete_fork(
                 parent_pid,
                 child_pid,
-                &parent_thread_info,
                 parent_fpu,
                 userspace_rsp,
                 return_rip,
@@ -3961,21 +3959,17 @@ impl ProcessManager {
     ) -> Result<ForkCopy, &'static str> {
         crate::tracing::providers::process::trace_fork_entry(parent_pid.as_u64() as u32);
 
-        let (parent_thread, parent_space) = {
+        let parent_space = {
             let parent = self
                 .processes
                 .live_row(&parent_pid)
                 .ok_or("Parent process not found")?;
-            let thread = parent
-                .main_thread
-                .as_ref()
-                .ok_or("Parent process has no main thread")?
-                .try_clone()
-                .map_err(|_| "fork allocation failed")?;
+            if parent.main_thread.is_none() {
+                return Err("Parent process has no main thread");
+            }
             // A CLONE_VM caller shares its address space with other rows;
             // the copy reaches it through the caller's own reference.
-            let space = parent.address_space.clone().ok_or("Parent process has no page table")?;
-            (thread, space)
+            parent.address_space.clone().ok_or("Parent process has no page table")?
         };
 
         // Allocate a new PID for the child
@@ -3989,10 +3983,20 @@ impl ProcessManager {
         // process group, session and working directory (POSIX), with the
         // parent's heap, mmap state, memory usage and stack bounds: its table
         // shares the parent's pages, grown stack pages included.
+        //
+        // A fork-style clone can share the working directories (CLONE_FS)
+        // and the descriptor table (CLONE_FILES) instead of copying them.
+        // Without CLONE_FILES the row gets its own table as the fork ends
+        // (`prepare_fork_fds`), and has no descriptors until then.
         let child_fds = if clone.share_files {
             parent.fd_table.share()
         } else {
-            crate::ipc::fd::FdTable::try_empty().map_err(|_| "fork allocation failed")?
+            crate::ipc::fd::FdTable::closed()
+        };
+        let child_cwd = if clone.share_fs {
+            parent.cwd.share()
+        } else {
+            parent.cwd.try_copy().map_err(|_| "fork allocation failed")?
         };
         let mut child_process = Process::try_fork_child(
             child_pid,
@@ -4000,7 +4004,9 @@ impl ProcessManager {
             parent.entry_point,
             parent,
             child_fds,
-        ).map_err(|_| "fork allocation failed")?;
+            child_cwd,
+            parent.signals.try_fork().map_err(|_| "fork allocation failed")?,
+        ).and_then(Box::try_new).map_err(|_| "fork allocation failed")?;
         // The exit's room on the reclaim queue, held from before publication
         // (E1-13c). The boot fixtures that fork under PROCESS_MANAGER give it no
         // room, because the queue's lock is not taken under that hold.
@@ -4011,13 +4017,6 @@ impl ProcessManager {
         child_process.parent = Some(parent_pid);
         child_process.pgid = parent.pgid;
         crate::tty::ctty::inherit(&mut child_process, parent);
-        // A fork-style clone can share the working directories (CLONE_FS)
-        // and the descriptor table (CLONE_FILES) instead of copying them.
-        child_process.cwd = if clone.share_fs {
-            parent.cwd.share()
-        } else {
-            parent.cwd.try_copy().map_err(|_| "fork allocation failed")?
-        };
         if let Some(fresh) = &clone.namespaces {
             child_process.namespaces.enter(fresh, &child_process.cwd);
         }
@@ -4037,7 +4036,6 @@ impl ProcessManager {
         Ok(ForkCopy {
             parent_pid,
             child_pid,
-            parent_thread,
             child_process,
             child_mapping: None,
             child_stack: (0, 0),
@@ -4068,12 +4066,11 @@ impl ProcessManager {
         abandoned: &mut Option<AbandonedFork>,
     ) -> (
         crate::memory::fork_copy::CopyClaim,
-        Result<(ProcessId, ProcessId, Thread, Process, ForkChildMemory), &'static str>,
+        Result<(ProcessId, ProcessId, Box<Process>, ForkChildMemory), &'static str>,
     ) {
         let ForkCopy {
             parent_pid,
             child_pid,
-            parent_thread,
             child_process,
             child_mapping,
             child_stack,
@@ -4105,7 +4102,7 @@ impl ProcessManager {
         }
         (
             claim,
-            Ok((parent_pid, child_pid, parent_thread, child_process, memory)),
+            Ok((parent_pid, child_pid, child_process, memory)),
         )
     }
 
@@ -4221,17 +4218,18 @@ impl ProcessManager {
     ) -> Result<(ProcessId, Option<Thread>), &'static str> {
         let undo = core::mem::replace(&mut fork.undo, SharedUndo(None));
         let (_claim, ended) = self.end_fork_copy(fork, copied, abandoned);
-        let (parent_pid, child_pid, parent_thread, child_process, memory) = ended?;
+        let (parent_pid, child_pid, child_process, memory) = ended?;
         let mut memory = Some(memory);
-        let parent_fpu = if parent_thread.privilege == crate::task::thread::ThreadPrivilege::User {
-            crate::arch_impl::x86_64::fpu::FpuState::inherit(parent_thread.id, None).map(Some)
-        } else {
-            Ok(None)
+        let parent_thread = self.processes.live_row(&parent_pid).and_then(|parent| parent.main_thread.as_ref());
+        let parent_fpu = match parent_thread {
+            Some(thread) if thread.privilege == crate::task::thread::ThreadPrivilege::User => {
+                crate::arch_impl::x86_64::fpu::FpuState::inherit(thread.id, None).map(Some)
+            }
+            _ => Ok(None),
         };
         let completed = parent_fpu.and_then(|child_fpu| self.complete_fork(
             parent_pid,
             child_pid,
-            &parent_thread,
             child_fpu,
             Some(parent_context.rsp),
             Some(parent_context.rip),
@@ -4279,12 +4277,11 @@ impl ProcessManager {
         // write it. Use tracing events instead.
         let undo = core::mem::replace(&mut fork.undo, SharedUndo(None));
         let (_claim, ended) = self.end_fork_copy(fork, copied, abandoned);
-        let (parent_pid, child_pid, parent_thread, child_process, memory) = ended?;
+        let (parent_pid, child_pid, child_process, memory) = ended?;
         let mut memory = Some(memory);
         let completed = self.complete_fork_aarch64(
             parent_pid,
             child_pid,
-            &parent_thread,
             parent_context,
             child_process,
             &mut memory,
@@ -4309,9 +4306,8 @@ impl ProcessManager {
         &mut self,
         parent_pid: ProcessId,
         child_pid: ProcessId,
-        parent_thread: &Thread,
         parent_context: crate::task::thread::CpuContext,
-        mut child_process: Process,
+        mut child_process: Box<Process>,
         memory: &mut Option<ForkChildMemory>,
         scheduler_copy: bool,
     ) -> Result<(ProcessId, Option<Thread>), &'static str> {
@@ -4325,7 +4321,7 @@ impl ProcessManager {
 
         // Room for the child's row and in the parent's children, before the
         // parent's table is borrowed for the copy below (E1-13).
-        let row = self.reserve_row()?;
+        self.processes.reserve_place().map_err(|_| "process allocation failed")?;
         let beside = memory.as_ref().is_some_and(|memory| memory.asked.beside);
         let (child_parent, end_signal) = self.child_parent(parent_pid, beside)
             .ok_or("Parent process not found during state copy")?;
@@ -4337,6 +4333,7 @@ impl ProcessManager {
         child_process.exit_signal = end_signal.unwrap_or(child_process.exit_signal);
         let parent = self.processes.live_row(&parent_pid)
             .ok_or("Parent process not found during state copy")?;
+        let parent_thread = parent.main_thread.as_ref().ok_or("Parent process has no main thread")?;
         let private_fds = Self::prepare_fork_fds(parent, &child_process)?;
         lap.lap(super::stage::FIN_FDS);
 
@@ -4452,7 +4449,7 @@ impl ProcessManager {
             child_process.fd_table = table.publish();
         }
         self.publish_fork_child(parent_pid, child_pid, &mut child_process, memory, space_slot, copy.as_mut());
-        self.processes.insert(row, child_pid, child_process);
+        self.processes.put(child_pid, child_process);
 
         // Lock-free trace: fork exit with child PID
         crate::tracing::providers::process::trace_fork_exit(child_pid.as_u64() as u32);
@@ -4490,12 +4487,11 @@ impl ProcessManager {
         &mut self,
         parent_pid: ProcessId,
         child_pid: ProcessId,
-        parent_thread: &Thread,
         child_fpu: Option<crate::arch_impl::x86_64::fpu::FpuState>,
         userspace_rsp: Option<u64>,
         return_rip: Option<u64>,
         parent_context_override: Option<crate::task::thread::CpuContext>,
-        mut child_process: Process,
+        mut child_process: Box<Process>,
         memory: &mut Option<ForkChildMemory>,
         scheduler_copy: bool,
     ) -> Result<(ProcessId, Option<Thread>), &'static str> {
@@ -4503,7 +4499,7 @@ impl ProcessManager {
         let space_slot = crate::memory::address_space::reserve()?;
         // Room for the child's row and in the parent's children, before the
         // parent's table is borrowed for the copy below (E1-13).
-        let row = self.reserve_row()?;
+        self.processes.reserve_place().map_err(|_| "process allocation failed")?;
         let beside = memory.as_ref().is_some_and(|memory| memory.asked.beside);
         let (child_parent, end_signal) = self.child_parent(parent_pid, beside)
             .ok_or("Parent process not found during state copy")?;
@@ -4515,6 +4511,7 @@ impl ProcessManager {
         child_process.exit_signal = end_signal.unwrap_or(child_process.exit_signal);
         let parent = self.processes.live_row(&parent_pid)
             .ok_or("Parent process not found during state copy")?;
+        let parent_thread = parent.main_thread.as_ref().ok_or("Parent process has no main thread")?;
         let private_fds = Self::prepare_fork_fds(parent, &child_process)?;
 
         // CoW fork: The child's stack pages are already shared via setup_cow_pages().
@@ -4639,7 +4636,7 @@ impl ProcessManager {
             child_process.fd_table = table.publish();
         }
         self.publish_fork_child(parent_pid, child_pid, &mut child_process, memory, space_slot, copy.as_mut());
-        self.processes.insert(row, child_pid, child_process);
+        self.processes.put(child_pid, child_process);
         tls_reservation.publish();
 
         // Lock-free trace: fork exit with child PID
@@ -4805,8 +4802,10 @@ impl ProcessManager {
         // Create the child process with the same entry point
         let child_fds = parent.fd_table.prepare_copy(true)
             .map_err(|_| "fork allocation failed")?.publish();
+        let child_signals = parent.signals.try_fork().map_err(|_| "fork allocation failed")?;
         let mut child_process = Process::try_fork_child(
-            child_pid, crate::task::fallible::try_string(&child_name).map_err(|_| "fork allocation failed")?, parent.entry_point, parent, child_fds,
+            child_pid, crate::task::fallible::try_string(&child_name).map_err(|_| "fork allocation failed")?, parent.entry_point, parent,
+            child_fds, parent_cwd, child_signals,
         ).map_err(|_| "fork allocation failed")?;
         child_process.exe = parent.exe.clone();
         child_process.cmdline = parent.cmdline.clone();
@@ -4815,7 +4814,6 @@ impl ProcessManager {
         // POSIX: Child inherits parent's process group, session, and working directory
         child_process.pgid = parent_pgid;
         crate::tty::ctty::inherit(&mut child_process, parent);
-        child_process.cwd = parent_cwd;
 
         // Extract parent heap/mmap bounds and memory usage before we drop the parent borrow
 

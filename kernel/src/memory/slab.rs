@@ -8,7 +8,7 @@
 //! per process, at fork and exec.
 //!
 //! Two caches are provided:
-//! - `FD_TABLE_SLAB`: for `[Option<FileDescriptor>; 256]`
+//! - `FD_TABLE_SLAB`: for `[Option<FileDescriptor>; INITIAL_FDS]`
 //! - `SIGNAL_HANDLERS_SLAB`: for `SignalTable`
 //!
 //! `SlabBox` returns an object to the cache it came from, or to the global
@@ -191,7 +191,7 @@ impl<T: ?Sized> SlabBox<T> {
 impl<T, const N: usize> SlabBox<[T; N]> {
     /// An array on the global heap whose slot `i` holds `init(i)`, written in
     /// place. `Box::new` of an array value builds the whole array in the
-    /// caller's frame first, and a 256-descriptor table copied there overflows
+    /// caller's frame first, and a descriptor table copied there overflows
     /// a kernel stack.
     pub fn try_heap_from_fn(mut init: impl FnMut(usize) -> T) -> Result<Self, alloc::alloc::AllocError> {
         let mut boxed = Box::<[T; N]>::try_new_uninit()?;
@@ -271,7 +271,7 @@ use core::mem::{align_of, size_of};
 
 type FdArray = [Option<FileDescriptor>; INITIAL_FDS];
 
-/// Cache for `[Option<FileDescriptor>; 256]`.
+/// Cache for `[Option<FileDescriptor>; INITIAL_FDS]`.
 /// Used by `FdTable::new()` and `FdTable::clone()` (fork).
 pub static FD_TABLE_SLAB: SlabCache =
     SlabCache::new("fd_table", size_of::<FdArray>(), align_of::<FdArray>());

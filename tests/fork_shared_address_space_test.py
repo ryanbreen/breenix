@@ -4,8 +4,8 @@ E2.8 moved the address space into a shared `AddressSpace` that each CLONE_VM
 row holds; its row count, not an owner-row hand-off, keeps the space alive
 (`tools/pagetable-host-tests`). This fixture keeps driving `begin_fork`
 itself: a worker forks through its own reference to the shared space, with
-its own thread and process state, and E1-13's fallible copies refuse the fork
-before anything is claimed.
+its own process state, and a row that cannot fork is refused before anything is
+claimed.
 """
 import json
 from pathlib import Path
@@ -24,6 +24,7 @@ def method(source, first, following):
 
 
 HARNESS = r'''
+#![feature(allocator_api)]
 extern crate alloc;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -46,6 +47,7 @@ struct Process {
     parent: Option<ProcessId>,
     pgid: u64,
     cwd: Cwd,
+    signals: Signals,
     namespaces: Namespaces,
     fd_table: Fds,
     clear_child_tid: Option<u64>,
@@ -55,9 +57,15 @@ struct Process {
 }
 impl Process {
     // The production constructor is fallible (E1-13); the stand-in is not.
-    fn try_fork_child(_: ProcessId, name: String, entry_point: u64, _: &Self, fd_table: Fds) -> Result<Self, ()> {
-        Ok(Self { name, entry_point, fd_table, ..Self::default() })
+    fn try_fork_child(_: ProcessId, name: String, entry_point: u64, _: &Self, fd_table: Fds, cwd: Cwd, signals: Signals) -> Result<Self, std::alloc::AllocError> {
+        Ok(Self { name, entry_point, fd_table, cwd, signals, ..Self::default() })
     }
+}
+/// The signal dispositions, as a number.
+#[derive(Default)]
+struct Signals(u64);
+impl Signals {
+    fn try_fork(&self) -> Result<Self, ()> { Ok(Self(self.0)) }
 }
 /// The number of the process's mount namespace.
 #[derive(Default)]
@@ -76,18 +84,10 @@ impl Cwd {
 struct Fds(u64);
 impl Fds {
     fn share(&self) -> Self { Self(self.0) }
-    fn try_empty() -> Result<Self, i32> { Ok(Self::default()) }
+    fn closed() -> Self { Self::default() }
 }
 
-// The stand-in thread is its name. Production copies it fallibly (E1-13);
-// a thread named "refused" models a refused copy.
-#[derive(Debug, PartialEq)]
-struct Thread(String);
-impl Thread {
-    fn try_clone(&self) -> Result<Self, ()> {
-        if self.0 == "refused" { Err(()) } else { Ok(Thread(self.0.clone())) }
-    }
-}
+struct Thread;
 
 struct ProcessPageTable(u64);
 impl ProcessPageTable {
@@ -106,8 +106,8 @@ struct SharedUndo(Option<((), ProcessId)>);
 // compile, are checked through the value begin_fork returns.
 #[allow(dead_code)]
 struct ForkCopy {
-    parent_pid: ProcessId, child_pid: ProcessId, parent_thread: Thread,
-    child_process: Process,
+    parent_pid: ProcessId, child_pid: ProcessId,
+    child_process: Box<Process>,
     child_mapping: Option<memory::address_space::Mapping>, child_stack: (u64, u64),
     child_page_table: Box<ProcessPageTable>,
     parent_space: Arc<memory::address_space::AddressSpace>,
@@ -179,14 +179,15 @@ fn worker_forks_through_its_shared_address_space_with_its_own_context() {
     let space = shared(root);
     let mut manager = ProcessManager { allocated: 0, processes: BTreeMap::from([
         (owner, Process {
-            main_thread: Some(Thread("owner context".to_owned())),
+            main_thread: Some(Thread),
             address_space: Some(space.clone()),
             ..Process::default()
         }),
         (worker, Process {
-            main_thread: Some(Thread("worker context".to_owned())),
+            main_thread: Some(Thread),
             address_space: Some(space.clone()),
             cwd: Cwd(6),
+            signals: Signals(8),
             fd_table: Fds(7),
             name: "worker".to_owned(),
             ..Process::default()
@@ -200,10 +201,9 @@ fn worker_forks_through_its_shared_address_space_with_its_own_context() {
         .expect("fork must reach the worker's shared address space");
     assert!(fork.child_process.exit_reclaim_room.is_some(), "the child row lost its reclaim room");
     assert_eq!(fork.parent_pid, worker);
-    assert_eq!(fork.parent_thread, Thread("worker context".to_owned()));
     assert_eq!(fork.child_process.parent, Some(worker));
     assert_eq!(fork.child_process.name, "worker");
-    assert_eq!(fork.child_process.cwd.0, 6);
+    assert_eq!((fork.child_process.cwd.0, fork.child_process.signals.0), (6, 8));
     assert_eq!(fork.child_process.namespaces.0, 3);
     assert_eq!(fork.child_process.fd_table.0, 7);
     assert!(Arc::ptr_eq(&fork.parent_space, &space));
@@ -225,7 +225,7 @@ fn single_owner_forks_its_own_address_space() {
     let space = shared(root);
     let mut manager = ProcessManager { allocated: 0, processes: BTreeMap::from([
         (owner, Process {
-            main_thread: Some(Thread("owner context".to_owned())),
+            main_thread: Some(Thread),
             address_space: Some(space.clone()),
             cwd: Cwd(3),
             fd_table: Fds(4),
@@ -238,10 +238,9 @@ fn single_owner_forks_its_own_address_space() {
         .expect("a single owner can fork");
     assert_eq!((fork.child_pid, manager.allocated), (ProcessId(77), 0));
     assert_eq!(fork.parent_pid, owner);
-    assert_eq!(fork.parent_thread, Thread("owner context".to_owned()));
     assert_eq!(fork.child_process.parent, Some(owner));
     assert_eq!(fork.child_process.cwd.0, 3);
-    // Without CLONE_FILES the child starts with its own empty table.
+    // Without CLONE_FILES the child has no descriptors until the fork ends.
     assert_eq!(fork.child_process.fd_table.0, 0);
     assert!(Arc::ptr_eq(&fork.parent_space, &space));
     assert_eq!(fork.asked.child_set_tid, None);
@@ -254,7 +253,7 @@ fn a_row_without_an_address_space_is_refused_before_a_claim() {
     let worker = ProcessId(12);
     let mut manager = ProcessManager { allocated: 0, processes: BTreeMap::from([
         (worker, Process {
-            main_thread: Some(Thread("worker context".to_owned())),
+            main_thread: Some(Thread),
             ..Process::default()
         }),
     ]) };
@@ -267,13 +266,12 @@ fn a_row_without_an_address_space_is_refused_before_a_claim() {
 }
 
 #[test]
-fn a_refused_thread_copy_fails_the_fork_before_a_pid_or_claim() {
+fn a_row_without_a_thread_is_refused_before_a_pid_or_claim() {
     let root = 0x1000;
     let child_root = 0x2000;
     let worker = ProcessId(12);
     let mut manager = ProcessManager { allocated: 0, processes: BTreeMap::from([
         (worker, Process {
-            main_thread: Some(Thread("refused".to_owned())),
             address_space: Some(shared(root)),
             ..Process::default()
         }),
@@ -281,7 +279,7 @@ fn a_refused_thread_copy_fails_the_fork_before_a_pid_or_claim() {
     let result = manager.begin_fork(
         worker, Box::new(ProcessPageTable(child_root)), &Default::default(), None,
     );
-    assert_eq!(result.err(), Some("fork allocation failed"));
+    assert_eq!(result.err(), Some("Parent process has no main thread"));
     assert_eq!(manager.allocated, 0);
     assert!(!memory::fork_copy::claimed(root));
     assert!(!memory::fork_copy::forming(child_root));

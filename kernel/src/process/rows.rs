@@ -22,8 +22,13 @@ impl<K: Copy + Ord, V> Rows<K, V> {
         Self { rows: Vec::new() }
     }
 
+    /// `reserve` for a row that is in its box already, which `put` inserts.
+    pub fn reserve_place(&mut self) -> Result<(), NoMemory> {
+        self.rows.try_reserve(1).map_err(|_| NoMemory)
+    }
+
     pub fn reserve(&mut self) -> Result<RowRoom<V>, NoMemory> {
-        self.rows.try_reserve(1).map_err(|_| NoMemory)?;
+        self.reserve_place()?;
         Box::try_new_uninit().map(RowRoom).map_err(|_| NoMemory)
     }
 
@@ -31,7 +36,8 @@ impl<K: Copy + Ord, V> Rows<K, V> {
         self.put(key, Box::write(room.0, row));
     }
 
-    /// Put a row `take` gave back in the room it left, under `key`.
+    /// Put a row in the place reserved for it, or one that `take` gave back in
+    /// the room it left, under `key`.
     pub fn put(&mut self, key: K, row: Box<V>) {
         match self.find(&key) {
             Ok(at) => self.rows[at].1 = row,
