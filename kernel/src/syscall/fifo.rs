@@ -103,7 +103,10 @@ pub(crate) fn mknodat_path(dirfd: i32, raw: impl AsRef<[u8]>, mode: u32, dev: u6
         None => Ok(()),
     });
     match created {
-        Ok(()) => SyscallResult::Ok(0),
+        Ok(()) => {
+            super::fs::tell_created(&resolved, false);
+            SyscallResult::Ok(0)
+        }
         Err(error) => SyscallResult::Err(error.into()),
     }
 }

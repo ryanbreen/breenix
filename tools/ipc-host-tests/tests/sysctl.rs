@@ -38,6 +38,19 @@ mod net {
     }
 }
 mod fs {
+    pub mod notify {
+        use std::sync::atomic::AtomicU32;
+        pub struct Limits {
+            pub queued_events: AtomicU32,
+            pub user_instances: AtomicU32,
+            pub user_watches: AtomicU32,
+        }
+        pub static LIMITS: Limits = Limits {
+            queued_events: AtomicU32::new(16384),
+            user_instances: AtomicU32::new(128),
+            user_watches: AtomicU32::new(65536),
+        };
+    }
     pub mod procfs {
         pub use crate::sysctl;
     }
@@ -90,15 +103,18 @@ mod process {
             KernelLog,
             Reboot,
             PipeSize,
+            Administer,
         }
         pub fn require(op: Operation) -> Result<(), u64> {
             if ROOT.get() {
                 Ok(())
             } else {
                 Err(match op {
-                    Operation::SetHostName | Operation::NetAdmin | Operation::Reboot | Operation::PipeSize => {
-                        crate::errno::EPERM
-                    }
+                    Operation::SetHostName
+                    | Operation::NetAdmin
+                    | Operation::Reboot
+                    | Operation::PipeSize
+                    | Operation::Administer => crate::errno::EPERM,
                     Operation::KernelLog => crate::errno::EACCES,
                 } as u64)
             }
@@ -224,7 +240,7 @@ fn only_the_listed_leaves_are_writable_and_no_flat_aliases() {
         writable,
         [
             "accept_ra", "accept_ra", "accept_ra", "autoconf", "autoconf", "autoconf", "ctrl-alt-del", "domainname",
-            "hostname", "ping_group_range", "pipe-user-pages-hard", "pipe-user-pages-soft", "printk",
+            "hostname", "max_queued_events", "max_user_instances", "max_user_watches", "ping_group_range", "pipe-user-pages-hard", "pipe-user-pages-soft", "printk",
             "stable_secret", "use_tempaddr", "use_tempaddr", "use_tempaddr"
         ]
     );

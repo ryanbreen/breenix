@@ -267,6 +267,20 @@ impl Drop for DeferRelease {
 }
 
 impl Socket {
+    /// O_ASYNC on or off; false for a socket that does not have it. A Unix-domain
+    /// one alone does: a softirq, which may not signal, tells of the others.
+    pub(crate) fn set_async(&self, on: bool) -> bool {
+        const AF_UNIX: u16 = 1;
+        if self.family == AF_UNIX {
+            if on {
+                self.common.state_flags.fetch_or(ASYNC_BIT, Ordering::AcqRel);
+            } else {
+                self.common.state_flags.fetch_and(!ASYNC_BIT, Ordering::AcqRel);
+            }
+        }
+        self.family == AF_UNIX
+    }
+
     /// The protocol's release, then its groups and the descriptors a failed
     /// receive left in the stash. Thread context, PROCESS_MANAGER not held.
     fn finish(&self) {
@@ -563,6 +577,8 @@ pub struct UCred {
 const SHUT_RD_BIT: u8 = 1;
 const SHUT_WR_BIT: u8 = 2;
 const ROOT_ONLY_BIT: u8 = 4;
+/// O_ASYNC: each `notify` sends the owner SIGIO.
+const ASYNC_BIT: u8 = 8;
 
 /// Stream bytes a receive took from the protocol but could not copy to the
 /// caller, and the descriptors that rode with them. The next receive takes
@@ -586,7 +602,7 @@ pub(crate) enum Side {
 /// `notify` wakes.
 pub struct SocketCommon {
     opts: spin::Mutex<SockOpts>,
-    /// Who SIGURG goes to. A leaf lock, like `opts`.
+    /// Who SIGURG and SIGIO go to. A leaf lock, like `opts`.
     owner: spin::Mutex<Option<Owner>>,
     so_error: AtomicI32,
     state_flags: AtomicU8,
@@ -730,7 +746,7 @@ impl SocketCommon {
         crate::arch_without_interrupts(|| *self.owner.lock())
     }
 
-    /// F_GETOWN: what the socket's SIGURG goes to.
+    /// F_GETOWN: what the socket's SIGURG and SIGIO go to.
     pub fn owner(&self) -> Option<Target> {
         self.current_owner().map(|owner| owner.target)
     }
@@ -740,6 +756,13 @@ impl SocketCommon {
     pub(crate) fn signal_owner(&self, sig: u32) {
         if let Some(Owner { target, setter }) = self.current_owner() {
             crate::syscall::signal::signal_owner(target, setter, sig);
+        }
+    }
+
+    /// SIGIO to the owner of a socket with O_ASYNC, for a change of its state.
+    fn signal_change(&self) {
+        if self.state_flags.load(Ordering::Relaxed) & ASYNC_BIT != 0 {
+            self.signal_owner(crate::signal::constants::SIGIO);
         }
     }
 
@@ -791,6 +814,7 @@ impl SocketCommon {
     }
 
     fn wake(&self, sides: &[Side]) {
+        self.signal_change();
         self.wq.notify_all();
         if self.has_exclusive.load(Ordering::Acquire) {
             for &side in sides {

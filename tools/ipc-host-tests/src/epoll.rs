@@ -21,7 +21,7 @@ const ELOOP: u64 = 40;
 
 /// Run `test` as a process with no descriptors.
 fn in_process(test: impl FnOnce()) {
-    let cred = Ids { uid: 0, gid: 0, euid: 0, egid: 0, groups: Arc::new(Vec::new()), capabilities: crate::capability::Capabilities::ROOT };
+    let cred = Ids { uid: 0, gid: 0, euid: 0, egid: 0, fsuid: 0, fsgid: 0, groups: Arc::new(Vec::new()), capabilities: crate::capability::Capabilities::ROOT };
     MANAGER.set(Some(Manager(Process {
         cred,
         cwd: Dirs { umask: 0 },
@@ -492,7 +492,7 @@ fn a_procfs_file_is_sought_and_its_start_tells_of_now() {
         let view = crate::process::namespaces::VIEW.replace([9, 2]);
         assert_eq!((at(0, 9), TEXTS.get()), ("text 3".into(), 3));
         crate::process::namespaces::VIEW.set(view);
-        with_process_manager(|manager| manager.0.cred.euid = 7).unwrap();
+        with_process_manager(|manager| manager.0.cred.fsuid = 7).unwrap();
         assert_eq!((at(0, 9), TEXTS.get()), ("text 3".into(), 3));
     });
 }

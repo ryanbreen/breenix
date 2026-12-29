@@ -206,7 +206,7 @@ pub(crate) fn handle_el0_syscall(frame: &mut Aarch64ExceptionFrame) {
             }
             Some(SyscallNumber::Fork) => fork_again_after_swap(frame, crate::syscall::clone::ForkClone::FORK),
             Some(SyscallNumber::Exec) => {
-                let exec_result = sys_exec_aarch64(frame, arg1, arg2, arg3);
+                let exec_result = sys_exec_aarch64(frame, crate::syscall::exec::Request::named(arg1), arg2, arg3);
                 super::trace::trace_exec(b'H');
                 exec_result
             }
@@ -259,6 +259,10 @@ pub(crate) fn handle_el0_syscall(frame: &mut Aarch64ExceptionFrame) {
             None if syscall_num == crate::syscall::TGKILL_SYSCALL_NUMBER => result_to_u64(
                 crate::syscall::signal::sys_tgkill(arg1 as i32 as i64, arg2 as i32 as i64, arg3 as i32),
             ),
+            None if syscall_num == crate::syscall::EXECVEAT_SYSCALL_NUMBER => {
+                let request = crate::syscall::exec::Request::at(arg1 as i32, arg2, arg5 as u32);
+                sys_exec_aarch64(frame, request, arg3, arg4)
+            }
             None if syscall_num == crate::syscall::clone::CLONE3 => {
                 clone_from(frame, crate::syscall::clone::clone3(arg1, arg2))
             }
@@ -1558,7 +1562,7 @@ fn restore_ttbr0_after_failed_exec(ttbr0: u64) {
 ///
 /// Arguments:
 /// - frame: Mutable reference to the exception frame (to update ELR_EL1/SP_EL0)
-/// - program_name_ptr: Pointer to null-terminated program name string
+/// - request: The program, as execve(2) or execveat(2) names it
 /// - argv_ptr: Pointer to the NUL-terminated argument vector
 /// - envp_ptr: Pointer to the NUL-terminated environment vector
 ///
@@ -1567,7 +1571,7 @@ fn restore_ttbr0_after_failed_exec(ttbr0: u64) {
 /// - Negative errno on error
 fn sys_exec_aarch64(
     frame: &mut Aarch64ExceptionFrame,
-    program_name_ptr: u64,
+    request: Result<crate::syscall::exec::Request, u64>,
     argv_ptr: u64,
     envp_ptr: u64,
 ) -> u64 {
@@ -1580,8 +1584,7 @@ fn sys_exec_aarch64(
     super::trace::trace_exec(b'E');
 
     log::debug!(
-        "sys_exec_aarch64: program_name_ptr={:#x}, argv_ptr={:#x}",
-        program_name_ptr,
+        "sys_exec_aarch64: argv_ptr={:#x}",
         argv_ptr
     );
 
@@ -1599,21 +1602,14 @@ fn sys_exec_aarch64(
         return (-22_i64) as u64; // -EINVAL
     }
 
-    use crate::syscall::userptr::copy_path_bytes_from_user;
-
-    if program_name_ptr == 0 {
-        log::error!("sys_exec_aarch64: NULL program name");
-        return (-14_i64) as u64; // -EFAULT
-    }
-
-    let program_name = match copy_path_bytes_from_user(program_name_ptr) {
-        Ok(name) => name,
+    let mut request = match request {
+        Ok(request) => request,
         Err(errno) => {
             super::trace::trace_exec(b'X'); // Error path
-            log::error!("sys_exec_aarch64: Failed to read program name: {}", errno);
             return (-(errno as i64)) as u64;
         }
     };
+    let program_name = request.take_path();
 
     // Trace: program name parsed successfully
     super::trace::trace_exec(b'N');
@@ -1626,7 +1622,8 @@ fn sys_exec_aarch64(
     lap.lap(stage::EXEC_ARGS);
 
     let (process_image, (image_identity, exe)) = match crate::syscall::exec::read_image(&program_name, &mut arguments, |path| {
-        load_elf_from_ext2(path, crate::exec_elf::Purpose::Exec).map(|(data, identity, exe)| (data, (identity, exe)))
+        request.load(path, |path| load_elf_from_ext2(path, crate::exec_elf::Purpose::Exec))
+            .map(|(data, identity, exe)| (data, (identity, exe)))
     }) {
         Ok(data) => data,
         Err(errno) => return (-(errno as i64)) as u64,
@@ -1670,7 +1667,7 @@ fn sys_exec_aarch64(
         Ok(slices) => slices,
         Err(errno) => return (-(errno as i64)) as u64,
     };
-    let process_name = match crate::syscall::exec::display_path(&program_name) {
+    let process_name = match request.process_name(&program_name, Some(&exe)) {
         Ok(name) => name,
         Err(errno) => return (-(errno as i64)) as u64,
     };

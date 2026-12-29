@@ -16,7 +16,7 @@ pub mod irq_safe_mutex {
     pub use crate::masked::IrqSpinLock as IrqSafeMutex;
 }
 pub mod sync {
-    pub use crate::masked::{SleepGuard, SleepLock};
+    pub use crate::masked::{IrqSpinLock as SpinLock, SleepGuard, SleepLock};
 }
 pub mod window {
     pub mod readers {
@@ -33,9 +33,23 @@ pub mod window {
 }
 #[path = "../../../kernel/src/fs/attrs.rs"]
 pub mod attrs;
+#[path = "../../test-support/notify.rs"]
+pub mod notify;
+#[path = "../../../kernel/src/fs/errno.rs"]
+pub mod fs_errno;
+#[path = "../../../kernel/src/fs/vfs/held_names.rs"]
+#[allow(dead_code)]
+pub mod held_names;
+#[path = "../../test-support/sleep_mutex.rs"]
+pub mod sleep_mutex;
 pub mod fs {
-    pub use crate::attrs;
+    pub use crate::{attrs, fs_errno as errno, notify};
     pub mod vfs {
+        /// fallocate(2)'s modes.
+        pub mod falloc {
+            pub const KEEP_SIZE: u32 = 1;
+            pub const ZERO_RANGE: u32 = 0x10;
+        }
         pub mod mount_table {
             /// These cases enter no directory through a mount.
             pub enum MountHold {}
@@ -45,11 +59,7 @@ pub mod fs {
                 }
             }
         }
-        pub mod held_names {
-            /// These cases map no file.
-            #[derive(Debug)]
-            pub struct HeldName;
-        }
+        pub use crate::held_names;
         /// The production `vfs::dense_region`: a file with no holes is data up
         /// to its size (lseek(2) SEEK_DATA and SEEK_HOLE).
         pub fn dense_region(size: u64, start: u64, data: bool) -> Result<u64, u64> {
@@ -169,6 +179,10 @@ pub mod task {
     }
 }
 pub mod syscall {
+    /// Nothing kills the caller here.
+    pub fn fatal_signal_pending() -> bool {
+        false
+    }
     pub mod nr {
         pub const FUTEX: u64 = 98;
         pub const GETPID: u64 = 172;
@@ -184,6 +198,7 @@ pub mod syscall {
         pub const EBADF: i32 = 9;
         pub const EPERM: i32 = 1;
         pub const EINVAL: i32 = 22;
+        pub const ETXTBSY: i32 = 26;
         pub const ENOMEM: i32 = 12;
         pub const EFBIG: i32 = 27;
         pub const ENOSPC: i32 = 28;
@@ -199,6 +214,7 @@ pub mod syscall {
         pub const EOPNOTSUPP: i32 = 95;
         pub const ENODEV: i32 = 19;
         pub const ENXIO: i32 = 6;
+        pub const EINTR: i32 = 4;
     }
     #[derive(Debug, PartialEq, Eq)]
     pub enum SyscallResult {
@@ -206,6 +222,12 @@ pub mod syscall {
         Err(u64),
     }
     pub mod resource {
+        pub fn write_length(offset: u64, length: usize, limit: u64) -> Result<usize, u64> {
+            if length != 0 && offset >= limit {
+                return Err(super::errno::EFBIG as u64);
+            }
+            Ok((length as u64).min(limit.saturating_sub(offset)) as usize)
+        }
         pub fn current_fsize() -> u64 {
             crate::FSIZE_LIMIT.with(|f| f.get())
         }
@@ -577,6 +599,12 @@ pub mod memory {
             static ACCOUNTS: std::cell::RefCell<BTreeMap<u64, Arc<AtomicU32>>> =
                 const { std::cell::RefCell::new(BTreeMap::new()) };
         }
+        pub struct Stats {
+            pub free_frames: usize,
+        }
+        pub fn memory_stats() -> Stats {
+            Stats { free_frames: 1 << 20 }
+        }
         pub fn allocate_frame() -> Frame {
             allocate_bytes(Box::new(FrameBytes([0; 4096])))
         }
@@ -694,14 +722,15 @@ mod kernel_support;
 pub use kernel_support::process;
 #[path = "../../../kernel/src/ipc/object.rs"]
 pub mod ipc_object;
-// shmat and IPC_RMID, which announce and look for an attachment, are not here.
-#[allow(dead_code)]
+// shmat and IPC_RMID, which announce and look for an attachment, are not here,
+// nor are procfs, exec, and inotify.
+#[allow(dead_code, unused_imports)]
 #[path = "../../../kernel/src/ipc/shmem.rs"]
 pub mod shm_kernel;
 pub mod ipc {
     pub use crate::ipc_object as object;
     pub use crate::kernel_support::fd;
-    pub use crate::shm_kernel as shmem;
+    pub use crate::{shm_kernel as shmem, sleep_mutex};
 }
 pub use ipc::shmem as object;
 
@@ -1345,16 +1374,16 @@ fn attached(addr: u64) -> Option<std::sync::Arc<object::ShmObject>> {
 fn mapping_origin_offset_and_maximum_permission_survive_splits() {
     use object::{MappingOrigin, ShmMapping};
     let obj = object::ShmObject::new(8192, 0o644, 7, 8).unwrap();
-    let ro = ShmMapping::with_origin(&obj, MappingOrigin::Mmap, false);
+    let ro = ShmMapping::with_origin(&obj, MappingOrigin::Mmap, false, true);
     assert!(!ro.may_write());
     assert!(!ro.clone().may_write());
     assert_eq!(ro.attachment(), None);
-    let sysv = ShmMapping::with_origin(&obj, MappingOrigin::attached(0x10000), false);
+    let sysv = ShmMapping::with_origin(&obj, MappingOrigin::attached(0x10000), false, true);
     let attachment = sysv.attachment().unwrap();
     assert_eq!(attachment.address, 0x10000);
     assert_eq!(sysv.clone().attachment(), Some(attachment));
     assert_eq!(sysv.fork(78).attachment(), Some(attachment));
-    let later = ShmMapping::with_origin(&obj, MappingOrigin::attached(0x10000), false);
+    let later = ShmMapping::with_origin(&obj, MappingOrigin::attached(0x10000), false, true);
     assert!(later.attachment().unwrap().number > attachment.number);
     assert!(!sysv.clone().may_write());
 }
@@ -1457,6 +1486,10 @@ fn populate_as(tid: u64, address: u64) -> Option<Result<bool, u64>> {
     let populated = object::populate_page(&mut space.change_current(), address);
     populated
 }
+/// `object::open_path` by a caller that tells no watch of it.
+fn open_path(path: &str, flags: u32, mode: u32, through: Option<&fs::vfs::mount_table::MountHold>) -> Option<syscall::SyscallResult> {
+    object::open_path(path, flags, mode, through, &mut notify::Acted::new(0))
+}
 fn fd_number(r: Option<syscall::SyscallResult>) -> i32 {
     match r.unwrap() {
         syscall::SyscallResult::Ok(fd) => fd as i32,
@@ -1527,14 +1560,14 @@ fn production_private_mapping_copies_and_preserves_the_canonical_page() {
         Addr,
     };
     let _lock = kernel_fixture();
-    let fd = fd_number(object::open_path(
+    let fd = fd_number(open_path(
         "/dev/shm/private-regression",
         0xc2,
         0o644,
         None,
     ));
     ipc_file(fd).truncate(8192).unwrap();
-    let readonly = fd_number(object::open_path("/dev/shm/private-regression", 0, 0, None));
+    let readonly = fd_number(open_path("/dev/shm/private-regression", 0, 0, None));
     let private = match mmap_fd(
         readonly,
         0,
@@ -1593,16 +1626,16 @@ fn production_namespace_reports_permissions_modes_links_and_directory_cookies() 
     use syscall::SyscallResult::{Err as Failure, Ok as Success};
     let _lock = kernel_fixture();
     let path = "/dev/shm/namespace-regression";
-    let fd = fd_number(object::open_path(path, 0xc2, 0o7644, None));
+    let fd = fd_number(open_path(path, 0xc2, 0o7644, None));
     let file = ipc_file(fd);
     let mut st = syscall::fs::Stat::zeroed();
     file.fill_stat(&mut st);
     assert_eq!(st.st_mode, 0o107644);
     assert_eq!(
-        object::open_path(path, syscall::fs::O_DIRECTORY, 0, None),
+        open_path(path, syscall::fs::O_DIRECTORY, 0, None),
         Some(Failure(20))
     );
-    let ro = fd_number(object::open_path(path, 0, 0, None));
+    let ro = fd_number(open_path(path, 0, 0, None));
     let addr = match mmap_fd(
         ro,
         0,
@@ -1629,7 +1662,7 @@ fn production_namespace_reports_permissions_modes_links_and_directory_cookies() 
     fs::permissions::CRED.with(|c| c.borrow_mut().euid = 100);
     assert_eq!(object::unlink_path(path), Some(Failure(1)));
     fs::permissions::CRED.with(|c| c.borrow_mut().euid = 0);
-    let directory = fd_number(object::open_path("/dev/shm", syscall::fs::O_DIRECTORY, 0, None));
+    let directory = fd_number(open_path("/dev/shm", syscall::fs::O_DIRECTORY, 0, None));
     let dir = ipc_file(directory);
     let mut small = [0u8; 24];
     assert_eq!(dir.getdents(0, small.len()), Err(14)); // copy failure retains cookie
@@ -1784,7 +1817,7 @@ thread_local! {
 #[test]
 fn shm_ftruncate_obeys_file_size_limit_without_changing_the_object() {
     let _lock = kernel_fixture();
-    let fd = fd_number(object::open_path("/dev/shm/fsize-regression", 0xc2, 0o600, None));
+    let fd = fd_number(open_path("/dev/shm/fsize-regression", 0xc2, 0o600, None));
     let file = ipc_file(fd);
     file.truncate(8).unwrap();
     FSIZE_LIMIT.with(|f| f.set(16));
@@ -1850,14 +1883,14 @@ fn private_readonly_pages_require_an_upgrade_before_lazy_cow() {
         Addr, HostPage,
     };
     let _lock = kernel_fixture();
-    let fd = fd_number(object::open_path(
+    let fd = fd_number(open_path(
         "/dev/shm/private-ro-upgrade",
         0xc2,
         0o644,
         None,
     ));
     ipc_file(fd).truncate(4096).unwrap();
-    let ro = fd_number(object::open_path("/dev/shm/private-ro-upgrade", 0, 0, None));
+    let ro = fd_number(open_path("/dev/shm/private-ro-upgrade", 0, 0, None));
     let base = match mmap_fd(ro, 0, 4096, Protection::READ, MmapFlags::PRIVATE, 0).unwrap()
     {
         syscall::SyscallResult::Ok(a) => a,
@@ -1977,7 +2010,7 @@ fn adversarial_sparse_indices_cannot_exhaust_tree_depth() {
 fn tmpfile_publication_links_seek_and_io_use_the_same_object() {
     use syscall::SyscallResult::{Err as Failure, Ok as Success};
     let _lock = kernel_fixture();
-    let tmp = fd_number(object::open_path(
+    let tmp = fd_number(open_path(
         "/dev/shm",
         2 | 0x400000 | syscall::fs::O_DIRECTORY,
         0o600,
@@ -1989,7 +2022,7 @@ fn tmpfile_publication_links_seek_and_io_use_the_same_object() {
     assert_eq!(stat.st_nlink, 0);
     assert_eq!(file.write(b"initialized", false), Ok(11));
     assert_eq!(
-        object::open_path("/dev/shm/published", 2, 0, None),
+        open_path("/dev/shm/published", 2, 0, None),
         Some(Failure(2))
     );
     assert_eq!(object::link_fd(tmp, "/dev/shm/published"), Some(Success(0)));
@@ -2019,7 +2052,7 @@ fn tmpfile_publication_links_seek_and_io_use_the_same_object() {
     let mut hole = [1u8; 16];
     file.read(hole.as_mut_ptr() as u64, 16).unwrap();
     assert_eq!(hole, [0; 16]);
-    let dir = ipc_file(fd_number(object::open_path(
+    let dir = ipc_file(fd_number(open_path(
         "/dev/shm",
         syscall::fs::O_DIRECTORY,
         0,
@@ -2037,7 +2070,7 @@ fn tmpfile_publication_links_seek_and_io_use_the_same_object() {
 fn shrinking_above_lowered_fsize_limit_and_offset_overflow() {
     use memory::vma::{MmapFlags, Protection};
     let _lock = kernel_fixture();
-    let fd = fd_number(object::open_path("/dev/shm/limit-shrink", 0xc2, 0o600, None));
+    let fd = fd_number(open_path("/dev/shm/limit-shrink", 0xc2, 0o600, None));
     let file = ipc_file(fd);
     file.truncate(8192).unwrap();
     FSIZE_LIMIT.with(|f| f.set(1));
@@ -2256,13 +2289,13 @@ fn shared_memory_creation_sweep_leaves_no_name_or_descriptor_on_enomem() {
     let mut failures = 0;
     for n in 0..12 {
         let _fixture = kernel_fixture();
-        let (opened, injected) = fail_alloc::fail_nth(n, || object::open_path(path, 0o302, 0o600, None));
+        let (opened, injected) = fail_alloc::fail_nth(n, || open_path(path, 0o302, 0o600, None));
         if !injected {
             assert!(matches!(opened, Some(Ok(1))));
             assert_eq!(object::unlink_path(path), Some(Ok(0)));
             break;
         }
-        assert_eq!(object::open_path(path, 2, 0, None), Some(Err(2)));
+        assert_eq!(open_path(path, 2, 0, None), Some(Err(2)));
         {
             let m = process::manager();
             let process = m.as_ref().unwrap().rows.get(&1).unwrap();
@@ -2270,7 +2303,7 @@ fn shared_memory_creation_sweep_leaves_no_name_or_descriptor_on_enomem() {
         }
         // A slot held and not installed also leaves fd 1 empty; the next
         // open taking fd 1 shows the failed open released its reservation.
-        assert!(matches!(object::open_path(path, 0o302, 0o600, None), Some(Ok(1))), "n={n}");
+        assert!(matches!(open_path(path, 0o302, 0o600, None), Some(Ok(1))), "n={n}");
         assert_eq!(object::unlink_path(path), Some(Ok(0)));
         if opened != Some(Err(12)) {
             errors.push((n, opened));

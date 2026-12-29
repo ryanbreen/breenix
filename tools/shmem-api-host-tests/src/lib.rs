@@ -18,7 +18,7 @@ pub mod irq_safe_mutex {
     pub use crate::masked::IrqSpinLock as IrqSafeMutex;
 }
 pub mod sync {
-    pub use crate::masked::{SleepGuard, SleepLock};
+    pub use crate::masked::{IrqSpinLock as SpinLock, SleepGuard, SleepLock};
 }
 pub mod window {
     pub mod readers {
@@ -33,9 +33,23 @@ pub mod window {
         }
     }
 }
+#[path = "../../test-support/notify.rs"]
+pub mod notify;
+#[path = "../../../kernel/src/fs/errno.rs"]
+pub mod fs_errno;
+#[path = "../../../kernel/src/fs/vfs/held_names.rs"]
+#[allow(dead_code)]
+pub mod held_names;
+#[path = "../../test-support/sleep_mutex.rs"]
+pub mod sleep_mutex;
 pub mod fs {
-    pub use crate::attrs;
+    pub use crate::{attrs, fs_errno as errno, notify};
     pub mod vfs {
+        /// fallocate(2)'s modes.
+        pub mod falloc {
+            pub const KEEP_SIZE: u32 = 1;
+            pub const ZERO_RANGE: u32 = 0x10;
+        }
         pub mod mount_table {
             /// A hold on a mount, by its number.
             #[derive(Debug, PartialEq)]
@@ -46,11 +60,7 @@ pub mod fs {
                 }
             }
         }
-        pub mod held_names {
-            /// These cases map no file.
-            #[derive(Debug)]
-            pub struct HeldName;
-        }
+        pub use crate::held_names;
         /// The production `vfs::dense_region`: a file with no holes is data up
         /// to its size (lseek(2) SEEK_DATA and SEEK_HOLE).
         pub fn dense_region(size: u64, start: u64, data: bool) -> Result<u64, u64> {
@@ -196,6 +206,10 @@ pub mod syscall {
         now
     }
     pub mod nr {}
+    /// Nothing kills the caller here.
+    pub fn fatal_signal_pending() -> bool {
+        false
+    }
     pub mod errno {
         pub const EAGAIN: i32 = 11;
         pub const EIO: i32 = 5;
@@ -221,6 +235,7 @@ pub mod syscall {
         pub const EOPNOTSUPP: i32 = 95;
         pub const ENODEV: i32 = 19;
         pub const ENXIO: i32 = 6;
+        pub const ETXTBSY: i32 = 26;
         pub const EINTR: i32 = 4;
         pub const E2BIG: i32 = 7;
         pub const ERANGE: i32 = 34;
@@ -232,6 +247,12 @@ pub mod syscall {
         Err(u64),
     }
     pub mod resource {
+        pub fn write_length(offset: u64, length: usize, limit: u64) -> Result<usize, u64> {
+            if length != 0 && offset >= limit {
+                return Err(super::errno::EFBIG as u64);
+            }
+            Ok((length as u64).min(limit.saturating_sub(offset)) as usize)
+        }
         pub fn current_fsize() -> u64 {
             crate::FSIZE_LIMIT.with(|f| f.get())
         }
@@ -645,6 +666,12 @@ pub mod memory {
                 Frame::containing_address(x86_64::PhysAddr::new(key))
             }
         }
+        pub struct Stats {
+            pub free_frames: usize,
+        }
+        pub fn memory_stats() -> Stats {
+            Stats { free_frames: 1 << 20 }
+        }
         pub fn register(frame: Frame) {
             FRAMES
                 .lock()
@@ -699,12 +726,14 @@ mod kernel_support;
 pub use kernel_support::process;
 #[path = "../../../kernel/src/ipc/object.rs"]
 pub mod ipc_object;
+// procfs, exec, and inotify, which use the rest, are not here.
+#[allow(unused_imports)]
 #[path = "../../../kernel/src/ipc/shmem.rs"]
 pub mod shm_kernel;
 pub mod ipc {
     pub use crate::ipc_object as object;
     pub use crate::kernel_support::fd;
-    pub use crate::shm_kernel as shmem;
+    pub use crate::{shm_kernel as shmem, sleep_mutex};
     pub mod wait {
         pub enum IpcDeadline {
             Never,
@@ -860,16 +889,16 @@ fn attached(addr: u64) -> Option<std::sync::Arc<object::ShmObject>> {
 fn mapping_origin_offset_and_maximum_permission_survive_splits() {
     use object::{MappingOrigin, ShmMapping};
     let obj = object::ShmObject::new(8192, 0o644, 7, 8).unwrap();
-    let ro = ShmMapping::with_origin(&obj, MappingOrigin::Mmap, false);
+    let ro = ShmMapping::with_origin(&obj, MappingOrigin::Mmap, false, true);
     assert!(!ro.may_write());
     assert!(!ro.clone().may_write());
     assert_eq!(ro.attachment(), None);
-    let sysv = ShmMapping::with_origin(&obj, MappingOrigin::attached(0x10000), false);
+    let sysv = ShmMapping::with_origin(&obj, MappingOrigin::attached(0x10000), false, true);
     let attachment = sysv.attachment().unwrap();
     assert_eq!(attachment.address, 0x10000);
     assert_eq!(sysv.clone().attachment(), Some(attachment));
     assert_eq!(sysv.fork(78).attachment(), Some(attachment));
-    let later = ShmMapping::with_origin(&obj, MappingOrigin::attached(0x10000), false);
+    let later = ShmMapping::with_origin(&obj, MappingOrigin::attached(0x10000), false, true);
     assert!(later.attachment().unwrap().number > attachment.number);
     assert!(!sysv.clone().may_write());
 }
@@ -945,6 +974,10 @@ fn populate_as(tid: u64, address: u64) -> Option<Result<bool, u64>> {
     let populated = object::populate_page(&mut space.change_current(), address);
     populated
 }
+/// `object::open_path` by a caller that tells no watch of it.
+fn open_path(path: &str, flags: u32, mode: u32, through: Option<&fs::vfs::mount_table::MountHold>) -> Option<syscall::SyscallResult> {
+    object::open_path(path, flags, mode, through, &mut notify::Acted::new(0))
+}
 fn fd_number(r: Option<syscall::SyscallResult>) -> i32 {
     match r.unwrap() {
         syscall::SyscallResult::Ok(fd) => fd as i32,
@@ -1015,14 +1048,14 @@ fn production_private_mapping_copies_and_preserves_the_canonical_page() {
         Addr,
     };
     let _lock = kernel_fixture();
-    let fd = fd_number(object::open_path(
+    let fd = fd_number(open_path(
         "/dev/shm/private-regression",
         0xc2,
         0o644,
         None,
     ));
     ipc_file(fd).truncate(8192).unwrap();
-    let readonly = fd_number(object::open_path("/dev/shm/private-regression", 0, 0, None));
+    let readonly = fd_number(open_path("/dev/shm/private-regression", 0, 0, None));
     let private = match mmap_fd(
         readonly,
         0,
@@ -1084,7 +1117,7 @@ fn a_refused_install_leaves_a_sharers_reservation_of_its_slot() {
     let _lock = kernel_fixture();
     let path = "/dev/shm/refused-install-regression";
     process::manager().as_mut().unwrap().rows.get_mut(&1).unwrap().fd_table.refuse_marked = true;
-    assert!(matches!(object::open_path(path, 0xc2, 0o600, None), Some(syscall::SyscallResult::Err(_))));
+    assert!(matches!(open_path(path, 0xc2, 0o600, None), Some(syscall::SyscallResult::Err(_))));
     {
         let g = process::manager();
         let table = &g.as_ref().unwrap().rows[&1].fd_table;
@@ -1098,16 +1131,16 @@ fn production_namespace_reports_permissions_modes_links_and_directory_cookies() 
     use syscall::SyscallResult::{Err as Failure, Ok as Success};
     let _lock = kernel_fixture();
     let path = "/dev/shm/namespace-regression";
-    let fd = fd_number(object::open_path(path, 0xc2, 0o7644, None));
+    let fd = fd_number(open_path(path, 0xc2, 0o7644, None));
     let file = ipc_file(fd);
     let mut st = syscall::fs::Stat::zeroed();
     file.fill_stat(&mut st);
     assert_eq!(st.st_mode, 0o107644);
     assert_eq!(
-        object::open_path(path, syscall::fs::O_DIRECTORY, 0, None),
+        open_path(path, syscall::fs::O_DIRECTORY, 0, None),
         Some(Failure(20))
     );
-    let ro = fd_number(object::open_path(path, 0, 0, None));
+    let ro = fd_number(open_path(path, 0, 0, None));
     let addr = match mmap_fd(
         ro,
         0,
@@ -1135,7 +1168,7 @@ fn production_namespace_reports_permissions_modes_links_and_directory_cookies() 
     assert_eq!(object::unlink_path(path), Some(Failure(1)));
     fs::permissions::CRED.with(|c| c.borrow_mut().euid = 0);
     let through = fs::vfs::mount_table::MountHold(7);
-    let directory = fd_number(object::open_path("/dev/shm", syscall::fs::O_DIRECTORY, 0, Some(&through)));
+    let directory = fd_number(open_path("/dev/shm", syscall::fs::O_DIRECTORY, 0, Some(&through)));
     // The descriptor has the mount as soon as it is installed.
     assert_eq!(process::manager().as_ref().unwrap().rows[&1].fd_table.get(directory).unwrap().mount, Some(through));
     let dir = ipc_file(directory);
@@ -1252,7 +1285,7 @@ fn a_refused_shrink_discards_no_private_copy() {
     let path = "/dev/shm/refused-shrink";
     for n in 0.. {
         let _lock = kernel_fixture();
-        let fd = fd_number(object::open_path(path, 0xc2, 0o644, None));
+        let fd = fd_number(open_path(path, 0xc2, 0o644, None));
         let file = ipc_file(fd);
         file.truncate(PAGES * 4096).unwrap();
         let prot = Protection::from_bits(3).unwrap();
@@ -1352,7 +1385,7 @@ fn shared_api_records_attach_detach_and_fixed_noreplace_preserves_existing_mappi
 fn a_mapping_for_the_first_2_gigabytes_never_lands_above_them() {
     const MAP_32BIT: u32 = 0x40;
     let _lock = kernel_fixture();
-    let file = ipc_file(fd_number(object::open_path("/dev/shm/first-2-gb", 0xc2, 0o600, None)));
+    let file = ipc_file(fd_number(open_path("/dev/shm/first-2-gb", 0xc2, 0o600, None)));
     file.truncate(8192).unwrap();
     let map = |addr, flags| {
         let flags = memory::vma::MmapFlags::from_bits_truncate(flags);
@@ -1375,7 +1408,7 @@ thread_local! {
 #[test]
 fn shm_ftruncate_obeys_file_size_limit_without_changing_the_object() {
     let _lock = kernel_fixture();
-    let fd = fd_number(object::open_path("/dev/shm/fsize-regression", 0xc2, 0o600, None));
+    let fd = fd_number(open_path("/dev/shm/fsize-regression", 0xc2, 0o600, None));
     let file = ipc_file(fd);
     file.truncate(8).unwrap();
     FSIZE_LIMIT.with(|f| f.set(16));
@@ -1441,14 +1474,14 @@ fn private_readonly_pages_require_an_upgrade_before_lazy_cow() {
         Addr, HostPage,
     };
     let _lock = kernel_fixture();
-    let fd = fd_number(object::open_path(
+    let fd = fd_number(open_path(
         "/dev/shm/private-ro-upgrade",
         0xc2,
         0o644,
         None,
     ));
     ipc_file(fd).truncate(4096).unwrap();
-    let ro = fd_number(object::open_path("/dev/shm/private-ro-upgrade", 0, 0, None));
+    let ro = fd_number(open_path("/dev/shm/private-ro-upgrade", 0, 0, None));
     let base = match mmap_fd(ro, 0, 4096, Protection::READ, MmapFlags::PRIVATE, 0).unwrap()
     {
         syscall::SyscallResult::Ok(a) => a,
@@ -1568,7 +1601,7 @@ fn adversarial_sparse_indices_cannot_exhaust_tree_depth() {
 fn tmpfile_publication_links_seek_and_io_use_the_same_object() {
     use syscall::SyscallResult::{Err as Failure, Ok as Success};
     let _lock = kernel_fixture();
-    let tmp = fd_number(object::open_path(
+    let tmp = fd_number(open_path(
         "/dev/shm",
         2 | 0x400000 | syscall::fs::O_DIRECTORY,
         0o600,
@@ -1580,7 +1613,7 @@ fn tmpfile_publication_links_seek_and_io_use_the_same_object() {
     assert_eq!(stat.st_nlink, 0);
     assert_eq!(file.write(b"initialized", false), Ok(11));
     assert_eq!(
-        object::open_path("/dev/shm/published", 2, 0, None),
+        open_path("/dev/shm/published", 2, 0, None),
         Some(Failure(2))
     );
     assert_eq!(object::link_fd(tmp, "/dev/shm/published"), Some(Success(0)));
@@ -1610,7 +1643,7 @@ fn tmpfile_publication_links_seek_and_io_use_the_same_object() {
     let mut hole = [1u8; 16];
     file.read(hole.as_mut_ptr() as u64, 16).unwrap();
     assert_eq!(hole, [0; 16]);
-    let dir = ipc_file(fd_number(object::open_path(
+    let dir = ipc_file(fd_number(open_path(
         "/dev/shm",
         syscall::fs::O_DIRECTORY,
         0,
@@ -1628,7 +1661,7 @@ fn tmpfile_publication_links_seek_and_io_use_the_same_object() {
 fn shrinking_above_lowered_fsize_limit_and_offset_overflow() {
     use memory::vma::{MmapFlags, Protection};
     let _lock = kernel_fixture();
-    let fd = fd_number(object::open_path("/dev/shm/limit-shrink", 0xc2, 0o600, None));
+    let fd = fd_number(open_path("/dev/shm/limit-shrink", 0xc2, 0o600, None));
     let file = ipc_file(fd);
     file.truncate(8192).unwrap();
     FSIZE_LIMIT.with(|f| f.set(1));
@@ -1654,12 +1687,12 @@ fn shrinking_above_lowered_fsize_limit_and_offset_overflow() {
 fn bounded_write_snapshots_roundtrip_and_append_at_the_shared_end() {
     let _lock = kernel_fixture();
     let path = "/dev/shm/bounded-write";
-    let file = ipc_file(fd_number(object::open_path(path, 0xc2, 0o600, None)));
-    let other = ipc_file(fd_number(object::open_path(path, 2, 0, None)));
+    let file = ipc_file(fd_number(open_path(path, 0xc2, 0o600, None)));
+    let other = ipc_file(fd_number(open_path(path, 2, 0, None)));
     let request = 50_401_280;
     assert_eq!(file.write_buffer_size(request), 64 * 1024);
     assert_eq!(file.write_buffer_size(37), 37);
-    let directory = ipc_file(fd_number(object::open_path(
+    let directory = ipc_file(fd_number(open_path(
         "/dev/shm", syscall::fs::O_DIRECTORY, 0, None,
     )));
     assert_eq!(directory.write_buffer_size(request), request);
@@ -1692,8 +1725,8 @@ fn bounded_write_snapshots_roundtrip_and_append_at_the_shared_end() {
 fn appends_from_distinct_descriptions_are_serialized() {
     let _lock = kernel_fixture();
     let path = "/dev/shm/append-serialization";
-    let a = ipc_file(fd_number(object::open_path(path, 0xc2, 0o600, None)));
-    let b = ipc_file(fd_number(object::open_path(path, 2, 0, None)));
+    let a = ipc_file(fd_number(open_path(path, 0xc2, 0o600, None)));
+    let b = ipc_file(fd_number(open_path(path, 2, 0, None)));
     std::thread::scope(|scope| {
         for (file, byte) in [(a.clone(), b'a'), (b, b'b')] {
             scope.spawn(move || {
@@ -1718,7 +1751,7 @@ fn appends_from_distinct_descriptions_are_serialized() {
 fn validated_shared_mappings_recognize_legacy_hints_and_refuse_file_growth() {
     use memory::vma::{MmapFlags, Protection};
     let _lock = kernel_fixture();
-    let fd = fd_number(object::open_path("/dev/shm/map-flags", 0xc2, 0o600, None));
+    let fd = fd_number(open_path("/dev/shm/map-flags", 0xc2, 0o600, None));
     ipc_file(fd).truncate(4096).unwrap();
     for hint in [0x800, 0x1000, 0x10000, 0x20000] {
         assert!(matches!(
@@ -1821,7 +1854,7 @@ fn shared_memory_write_oom_preserves_eof_and_reports_only_committed_bytes() {
     use syscall::SyscallResult::Ok as Success;
     let _fixture = kernel_fixture();
     let path = "/dev/shm/oom-write";
-    let fd = fd_number(object::open_path(path, 0o302, 0o600, None));
+    let fd = fd_number(open_path(path, 0o302, 0o600, None));
     let file = ipc_file(fd);
     assert_eq!(object::unlink_path(path), Some(Success(0)));
     let mut stat = syscall::fs::Stat::default();
@@ -1866,8 +1899,8 @@ fn shared_memory_directory_listing_allocates_nothing() {
     use syscall::SyscallResult::Ok as Success;
     let _fixture = kernel_fixture();
     let path = "/dev/shm/listed-without-memory";
-    fd_number(object::open_path(path, 0o302, 0o600, None));
-    let directory = fd_number(object::open_path("/dev/shm", syscall::fs::O_DIRECTORY, 0, None));
+    fd_number(open_path(path, 0o302, 0o600, None));
+    let directory = fd_number(open_path("/dev/shm", syscall::fs::O_DIRECTORY, 0, None));
     let dir = ipc_file(directory);
     // The host's stand-in for IrqSafeMutex allocates on its first lock; the
     // kernel's does not. Take the description's cookie lock once first.
@@ -2090,9 +2123,9 @@ fn many_shared_memory_names_mask_no_interrupts() {
     let _fixture = kernel_fixture();
     let paths: Vec<String> = (0..10_000).map(|n| format!("/dev/shm/many-{n}")).collect();
     for path in &paths {
-        fd_number(object::open_path(path, 0xc2, 0o600, None));
+        fd_number(open_path(path, 0xc2, 0o600, None));
     }
-    let directory = fd_number(object::open_path("/dev/shm", syscall::fs::O_DIRECTORY, 0, None));
+    let directory = fd_number(open_path("/dev/shm", syscall::fs::O_DIRECTORY, 0, None));
     let dir = ipc_file(directory);
     dir.seek(i64::MAX, 0).unwrap();
     let mut bytes = [0u8; 512];
@@ -2175,4 +2208,140 @@ fn a_semop_refused_its_place_on_the_queue_is_never_counted() {
     assert_eq!(sysv::SEEN_NCNT.take().last(), Some(&1));
     assert_eq!(sysv::sem::SYSV_SEM.lock().ids.get(id).unwrap().obj.set.counts(0), (0, 0));
     assert_eq!(sysv::sem::sys_semctl(id, 0, 0, 0), Success(0));
+}
+
+/// The bytes of `file` from `at` on.
+fn bytes_at(file: &dyn ipc::object::IpcFile, at: u64, count: usize) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    while bytes.len() < count {
+        let before = bytes.len();
+        file.read_at(count - before, at + before as u64, false, &mut |piece| {
+            bytes.extend_from_slice(piece);
+            Ok(())
+        })
+        .unwrap();
+        if bytes.len() == before { break; }
+    }
+    bytes
+}
+
+/// write(2): what one call appends is not mixed with another's, also when it is
+/// longer than the pieces that the kernel copies it in.
+#[test]
+fn large_appends_of_two_threads_stay_whole() {
+    use ipc::object::WriteAt;
+    const RECORD: usize = 300_000;
+    let _lock = kernel_fixture();
+    let path = "/dev/shm/appends-stay-whole";
+    let first = ipc_file(fd_number(open_path(path, 0xc2, 0o600, None)));
+    let second = ipc_file(fd_number(open_path(path, 2, 0, None)));
+    let begin = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        for (byte, file) in [(b'a', &first), (b'b', &second)] {
+            let begin = &begin;
+            scope.spawn(move || {
+                for _ in 0..8 {
+                    begin.wait();
+                    let written = file.write_whole(RECORD, WriteAt::End, &mut |range| {
+                        std::thread::yield_now();
+                        Ok(vec![byte; range.len()])
+                    });
+                    assert_eq!(written, Ok(RECORD as u64));
+                }
+            });
+        }
+    });
+    let bytes = bytes_at(&*first, 0, 17 * RECORD);
+    assert_eq!(bytes.len(), 16 * RECORD);
+    assert!(bytes.chunks(RECORD).all(|record| record.iter().all(|&byte| byte == record[0])));
+    object::unlink_path(path);
+}
+
+/// One open description has one position: two threads that read it, or that write
+/// at it, never get the same bytes, however long their calls are.
+#[test]
+fn two_threads_at_one_position_never_meet() {
+    use ipc::object::WriteAt;
+    const PART: usize = 200_000;
+    let _lock = kernel_fixture();
+    let path = "/dev/shm/one-position";
+    let file = ipc_file(fd_number(open_path(path, 0xc2, 0o600, None)));
+    let begin = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        for byte in [b'a', b'b'] {
+            let (begin, file) = (&begin, &file);
+            scope.spawn(move || {
+                for _ in 0..8 {
+                    begin.wait();
+                    let mut gather = |range: std::ops::Range<usize>| {
+                        std::thread::yield_now();
+                        Ok(vec![byte; range.len()])
+                    };
+                    assert_eq!(file.write_whole(PART, WriteAt::Position, &mut gather), Ok(PART as u64));
+                }
+            });
+        }
+    });
+    let bytes = bytes_at(&*file, 0, 17 * PART);
+    assert_eq!(bytes.len(), 16 * PART);
+    assert_eq!(bytes.iter().filter(|&&byte| byte == b'a').count(), 8 * PART);
+    // Each four bytes hold their own offset, so that a piece says where it was.
+    let offsets: Vec<u8> = (0..4 * PART as u32).flat_map(|at| (at * 4).to_le_bytes()).collect();
+    assert_eq!(file.write_whole(offsets.len(), WriteAt::Offset(0), &mut |range| Ok(offsets[range].to_vec())), Ok(offsets.len() as u64));
+    file.seek(0, 0).unwrap();
+    let read = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for _ in 0..2 {
+            scope.spawn(|| loop {
+                let mut mine = vec![0; PART];
+                let count = file.read_whole(PART, &mut |done, piece| {
+                    std::thread::yield_now();
+                    mine[done..done + piece.len()].copy_from_slice(piece);
+                    piece.len()
+                }).unwrap() as usize;
+                if count == 0 { break; }
+                mine.truncate(count);
+                read.lock().unwrap().push(mine);
+            });
+        }
+    });
+    let mut read = read.into_inner().unwrap();
+    read.retain(|part| part.len() == PART);
+    read.sort_by_key(|part| u32::from_le_bytes(part[..4].try_into().unwrap()));
+    let head = 16 * PART;
+    assert!(read.concat()[..head] == offsets[..head]);
+    object::unlink_path(path);
+}
+
+/// fallocate(2), FALLOC_FL_PUNCH_HOLE over nearly all of a file of 2^62 bytes takes
+/// a step for each page that is there, and clears just the range.
+#[test]
+fn a_hole_costs_by_the_pages_and_not_by_the_length() {
+    const PUNCH: u32 = 3;
+    const PAGE: u64 = 4096;
+    let _lock = kernel_fixture();
+    let path = "/dev/shm/a-large-hole";
+    let file = ipc_file(fd_number(open_path(path, 0xc2, 0o600, None)));
+    file.truncate(1 << 62).unwrap();
+    // Page indices on both sides of many branches of the tree.
+    let mut pages: Vec<u64> = (0..50).flat_map(|bit| [(1u64 << bit) - 1, 1 << bit, (1 << bit) + 5]).collect();
+    pages.sort_unstable();
+    pages.dedup();
+    let edges = [1, 6, 8, 100, (1 << 20) - 1, 1 << 20, (1 << 33) + 5, (1 << 40) + 6, (1 << 50) - 1];
+    for &from in &edges {
+        for &to in edges.iter().filter(|&&to| to >= from) {
+            for &page in &pages {
+                assert_eq!(file.write_at(page * PAGE, &[7; PAGE as usize]), Ok(PAGE));
+            }
+            // From the middle of one page to the middle of another.
+            let (offset, end) = (from * PAGE + 100, to * PAGE + 200);
+            file.allocate(PUNCH, offset, end).unwrap();
+            for &page in &pages {
+                let bytes = bytes_at(&*file, page * PAGE, PAGE as usize);
+                let there = |at: u64| if (offset..end).contains(&(page * PAGE + at)) { 0 } else { 7 };
+                assert!(bytes.iter().zip(0..).all(|(&byte, at)| byte == there(at)), "{from} {to} {page}");
+            }
+        }
+    }
+    object::unlink_path(path);
 }

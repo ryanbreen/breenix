@@ -7,6 +7,7 @@
 
 use super::store::{self, MqAttr, MQ_PRIO_MAX, NAME_MAX, PATH_MAX};
 use super::{Creator, Delivery, MessageQueue, MqFile, Method, Registration, COOKIE_LEN};
+use crate::fs::notify::Acted;
 use crate::fs::permissions::Credentials;
 use crate::ipc::fd::{status_flags, FdKind, FileDescriptor};
 use crate::ipc::object::close_owner;
@@ -105,18 +106,20 @@ fn mq_open(name: u64, oflag: u32, mode: u32, attr: u64) -> Result<u64, u64> {
     };
     let attr = attr.filter(|_| oflag & O_CREAT != 0);
     let name = read_name(name)?;
-    open_descriptor(name.as_bytes(), oflag, mode, attr, oflag | status_flags::O_CLOEXEC)
+    open_descriptor(name.as_bytes(), oflag, mode, attr, oflag | status_flags::O_CLOEXEC, &mut Acted::new(0))
 }
 
 /// Open the queue `name` (checked) as mq_open does with `oflag`, `mode` and
 /// `attr`, and install a descriptor for it in the calling process, opened
-/// with `fd_oflag` (its access mode, status flags and O_CLOEXEC).
+/// with `fd_oflag` (its access mode, status flags and O_CLOEXEC). open(2) tells
+/// inotify(7)'s watches of what it `opened`.
 pub(super) fn open_descriptor(
     name: &[u8],
     oflag: u32,
     mode: u32,
     attr: Option<MqAttr>,
     fd_oflag: u32,
+    opened: &mut Acted,
 ) -> Result<u64, u64> {
     let cred = Credentials::current(false)?;
     let tid = crate::task::scheduler::current_thread_id().ok_or(ESRCH as u64)?;
@@ -148,6 +151,7 @@ pub(super) fn open_descriptor(
             return Err(e);
         }
     };
+    opened.on(&entry);
     crate::process::with_process_manager(|manager| {
         let (_, process) = manager.find_process_by_thread_mut(tid).ok_or(ESRCH as u64)?;
         process.fd_table.install_held(slot, entry).map_err(|_| ESRCH as u64)

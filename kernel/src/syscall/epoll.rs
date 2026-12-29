@@ -67,6 +67,7 @@ pub struct EpollEvent {
     pub events: u32,
     pub data: u64,
 }
+const _: () = assert!(size_of::<EpollEvent>() == if cfg!(target_arch = "x86_64") { 12 } else { 16 });
 
 /// One watched file.
 #[derive(Clone)]
@@ -83,6 +84,9 @@ struct Interest {
     disabled: bool,
     /// Changed by EPOLL_CTL_MOD.
     gen: u64,
+    /// For a signalfd, the process that added it: "epoll_wait(2) returns events
+    /// only for signals sent to that process" (signalfd(2)).
+    reader: Option<u64>,
 }
 
 impl Interest {
@@ -100,6 +104,9 @@ impl Interest {
             return None;
         }
         let file = self.file.view()?;
+        if self.reader.is_some() && self.reader != super::signalfd::reader() {
+            return None;
+        }
         // Read before the readiness, so that a change between the two is
         // still news to the next look.
         let changes = if self.events & EPOLLET != 0 { change_counts(&file, walk) } else { None };
@@ -307,6 +314,10 @@ impl EpollInstance {
     }
 
     fn ctl(&self, op: i32, fd: i32, file: &FileDescriptor, events: u32, data: u64) -> Result<(), i32> {
+        let reader = match &file.kind {
+            FdKind::Ipc(object) if object.as_any().is::<super::signalfd::SignalFd>() => super::signalfd::reader(),
+            _ => None,
+        };
         let mut interests = self.interests.lock();
         match op {
             EPOLL_CTL_ADD => {
@@ -321,6 +332,7 @@ impl EpollInstance {
                 interests.prune();
                 let gen = interests.next_gen();
                 super::staging::push_reserved(&mut interests.entries, Interest {
+                    reader,
                     fd,
                     file: file.watched(),
                     events,

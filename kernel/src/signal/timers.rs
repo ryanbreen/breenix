@@ -619,6 +619,7 @@ fn generate_job_control(_: crate::task::deferred_work::DeferredKind) {
             Some(tid) => manager.find_process_by_thread(tid).map(|(row, _)| row),
             None => Some(manager.signal_recipient(pid, sig)),
         };
+        let told = thread.is_none().then(|| manager.signal_told(pid, sig)).flatten();
         let Some(row) = recipient.and_then(|row| manager.get_process_mut(row)) else {
             timer.discard();
             continue;
@@ -629,7 +630,7 @@ fn generate_job_control(_: crate::task::deferred_work::DeferredKind) {
         }
         row.signals.queue_timer_signal(sig, info, thread.is_none(), timer);
         let wake = row.main_thread.as_ref().filter(|_| row.job.stopped.is_none()).map(|t| t.id);
-        if let Some(tid) = wake {
+        for tid in wake.into_iter().chain(told) {
             crate::task::scheduler::wake_for_signal(tid, true);
         }
     }

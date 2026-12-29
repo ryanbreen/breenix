@@ -178,6 +178,7 @@ fn create_path(bytes: &[u8]) -> Result<Key, i32> {
         inherit(&*fs, parent.ino, resolved.final_name(), node.ino, cred.euid, Created::Node, bits)
             .map_err(|error| error.0)?;
     }
+    crate::syscall::fs::tell_created(&resolved, false);
     Ok(Key::Path(node))
 }
 pub fn bind_name(name: &UnixName, socket: Weak<Socket>) -> Result<(), i32> {

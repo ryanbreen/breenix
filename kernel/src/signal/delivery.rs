@@ -69,6 +69,8 @@ pub struct FramePlan {
     sig: u32,
     action: SignalAction,
     info: SigInfo,
+    /// Which signal of this number it is (`SignalState::next_info`).
+    seq: u64,
     alt: AltStack,
     frame_mask: u64,
     thread_id: u64,
@@ -86,10 +88,12 @@ impl FramePlan {
 /// The plan for delivering caught `sig` with `action`, read from the row.
 /// PROCESS_MANAGER held. No plan for a row with no thread.
 fn plan_frame(process: &Process, sig: u32, action: &SignalAction) -> Option<FramePlan> {
+    let (info, seq) = process.signals.next_info(sig);
     Some(FramePlan {
         sig,
         action: *action,
-        info: process.signals.next_info(sig),
+        info,
+        seq,
         alt: *process.signals.alt_stack(),
         frame_mask: process
             .signals
@@ -105,12 +109,14 @@ fn plan_frame(process: &Process, sig: u32, action: &SignalAction) -> Option<Fram
 /// signal with the same action, take it and enter its handler
 /// (`enter_handler`), and return true; the caller then points the return
 /// context at the handler. Otherwise the row changed while the frame was
-/// written (a signal arrived first, or the action changed): the frame, below
+/// written (a signal arrived first, another thread took this one with
+/// sigtimedwait or signalfd, or the action changed): the frame, below
 /// the interrupted stack pointer, is left unused, and the signal stays
 /// pending for the next return to user mode. PROCESS_MANAGER held.
 pub fn commit_planned_frame(process: &mut Process, plan: &FramePlan) -> bool {
     let action = *process.signals.get_handler(plan.sig);
     let same = process.signals.next_deliverable_signal() == Some(plan.sig)
+        && process.signals.next_info(plan.sig).1 == plan.seq
         && action.handler == plan.action.handler
         && action.flags == plan.action.flags
         && action.mask == plan.action.mask

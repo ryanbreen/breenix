@@ -1,7 +1,7 @@
 //! Mode and ownership updates through the filesystem interface.
 
 use super::{errno::*, SyscallResult};
-use crate::fs::{namei, permissions::Credentials};
+use crate::fs::{namei, notify::rules::IN_ATTRIB, permissions::Credentials};
 use crate::fs::vfs::{self, FileSystem, attributes::{attribute_change, AttributeChange as Change}};
 use crate::ipc::{fd::{FdTableInner, FileDescriptor}, FdKind};
 
@@ -188,6 +188,11 @@ fn fifo(entry: &Arc<spin::Mutex<crate::ipc::fifo::FifoEntry>>) -> Result<Inode, 
     vfs::names::held(&handle).map_err(Into::into)
 }
 
+/// What inotify(7) calls the change. chown(2) of neither ID is none.
+fn event(change: Change) -> u32 {
+    if matches!(change, Change::Owner(u32::MAX, u32::MAX)) { 0 } else { IN_ATTRIB }
+}
+
 fn pathname(fd: i32, pathname: u64, follow: bool, empty: bool, change: Change) -> SyscallResult {
     let path = match super::userptr::copy_path_bytes_from_user(pathname) {
         Ok(path) => path,
@@ -212,7 +217,7 @@ fn pathname(fd: i32, pathname: u64, follow: bool, empty: bool, change: Change) -
     // proc_pid_fd(5): the link leads to the open object itself.
     if let (namei::Target::Virtual, Some(held)) = (resolved.target, resolved.held.as_ref()) {
         return match held.try_snapshot() {
-            Ok(entry) => by_entry(entry, change),
+            Ok(entry) => super::fs::tell_at(by_entry(&entry, change), &resolved, event(change)),
             Err(errno) => SyscallResult::Err(errno as u64),
         };
     }
@@ -224,7 +229,7 @@ fn pathname(fd: i32, pathname: u64, follow: bool, empty: bool, change: Change) -
         }
     }
     match vfs::names::target(&resolved) {
-        Ok((fs, node)) => update(fs.as_ref(), node.ino, change, &cred),
+        Ok((fs, node)) => super::fs::tell_at(update(fs.as_ref(), node.ino, change, &cred), &resolved, event(change)),
         Err(error) => SyscallResult::Err(error.into()),
     }
 }
@@ -232,7 +237,7 @@ fn pathname(fd: i32, pathname: u64, follow: bool, empty: bool, change: Change) -
 type Inode = (Arc<dyn FileSystem>, Arc<vfs::VNode>);
 
 /// The working directory, for a change of its attributes.
-fn cwd_inode(cred: &Credentials) -> Result<Inode, u64> {
+pub(crate) fn cwd_inode(cred: &Credentials) -> Result<Inode, u64> {
     let target = match namei::current_working_dir() {
         namei::WorkingDir::Root => {
             let root = namei::Mount::root(cred.space);
@@ -246,15 +251,6 @@ fn cwd_inode(cred: &Credentials) -> Result<Inode, u64> {
         namei::WorkingDir::Virtual { .. } | namei::WorkingDir::User { .. } => return Err(EOPNOTSUPP as u64),
     };
     target.map_err(Into::into)
-}
-
-/// What an empty path with AT_EMPTY_PATH stands for: the object that `fd` holds, also
-/// through O_PATH, or the working directory. The inode is for a change of its attributes.
-pub(crate) fn empty_path_inode(fd: i32, cred: &Credentials) -> Result<Inode, u64> {
-    if fd == AT_FDCWD {
-        return cwd_inode(cred);
-    }
-    entry_inode(&descriptor_entry(fd)?)
 }
 
 /// The inode of an open file, for a change of its attributes.
@@ -293,7 +289,7 @@ fn by_cwd(change: Change) -> SyscallResult {
 /// fchown(2) and fchmod(2), which an O_PATH descriptor refuses (open(2)).
 fn by_fd(fd: i32, change: Change) -> SyscallResult {
     match io_entry(fd) {
-        Ok(entry) => by_entry(entry, change),
+        Ok(entry) => crate::fs::notify::after(&entry, by_entry(&entry, change), event(change)),
         Err(errno) => SyscallResult::Err(errno),
     }
 }
@@ -309,10 +305,10 @@ fn by_handle(fd: i32, change: Change) -> SyscallResult {
     {
         return SyscallResult::Err(EOPNOTSUPP as u64);
     }
-    by_entry(entry, change)
+    crate::fs::notify::after(&entry, by_entry(&entry, change), event(change))
 }
 
-fn by_entry(entry: FileDescriptor, change: Change) -> SyscallResult {
+fn by_entry(entry: &FileDescriptor, change: Change) -> SyscallResult {
     let cred = match Credentials::current(false) {
         Ok(cred) => cred,
         Err(errno) => return SyscallResult::Err(errno),
@@ -330,8 +326,7 @@ fn by_entry(entry: FileDescriptor, change: Change) -> SyscallResult {
             Err(error) => SyscallResult::Err(error.into()),
         };
     }
-    let kind = entry.kind;
-    match kind {
+    match &entry.kind {
         FdKind::PipeRead(pipe) | FdKind::PipeWrite(pipe) => match pipe.lock().change(change, &cred) {
             Ok(()) => SyscallResult::Ok(0),
             Err(error) => SyscallResult::Err(error.into()),
@@ -345,8 +340,8 @@ fn by_entry(entry: FileDescriptor, change: Change) -> SyscallResult {
         }
         FdKind::Device(crate::fs::devfs::DeviceType::Vt(n)) => {
             let result = match change {
-                Change::Mode(mode) => crate::fs::devfs::change_vt_metadata(n, Some(mode), None, &cred),
-                Change::Owner(uid, gid) => crate::fs::devfs::change_vt_metadata(n, None, Some((uid, gid)), &cred),
+                Change::Mode(mode) => crate::fs::devfs::change_vt_metadata(*n, Some(mode), None, &cred),
+                Change::Owner(uid, gid) => crate::fs::devfs::change_vt_metadata(*n, None, Some((uid, gid)), &cred),
             };
             match result { Ok(()) => SyscallResult::Ok(0), Err(error) => SyscallResult::Err(error) }
         }
@@ -374,7 +369,7 @@ fn by_entry(entry: FileDescriptor, change: Change) -> SyscallResult {
             update(fs.as_ref(), node.ino, change, &cred)
         }
         FdKind::FifoRead(_, _, entry) | FdKind::FifoWrite(_, _, entry) | FdKind::FifoReadWrite(_, _, entry) => {
-            match fifo(&entry) {
+            match fifo(entry) {
                 Ok((fs, node)) => update(fs.as_ref(), node.ino, change, &cred),
                 Err(errno) => SyscallResult::Err(errno),
             }

@@ -189,7 +189,7 @@ impl PtyPair {
             pty_num,
             slave_to_master: spin::Mutex::new(PtyBuffer::new()),
             ldisc: spin::Mutex::new(LineDiscipline::try_new()?),
-            winsize: spin::Mutex::new(Winsize::default_pty()),
+            winsize: spin::Mutex::new(Winsize::unset()),
             locked: AtomicBool::new(true), // Locked until unlockpt()
             master_refcount: AtomicU32::new(1),
             slave_refcount: AtomicU32::new(0), // No slave FDs open initially
