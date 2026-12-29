@@ -37,10 +37,14 @@ fn shard(mount: usize, ino: u64) -> &'static SpinLock<Vec<Entry>> {
 impl HeldName {
     /// `path` is the physical absolute pathname the open resolved.
     pub fn new(mount: usize, ino: u64, path: &[u8]) -> Result<Arc<Self>, Errno> {
-        let refused = |_| Errno(ENOMEM);
         let mut text = Vec::new();
-        text.try_reserve_exact(path.len()).map_err(refused)?;
+        text.try_reserve_exact(path.len()).map_err(|_| Errno(ENOMEM))?;
         text.extend_from_slice(path);
+        Self::owned(mount, ino, text)
+    }
+
+    /// `new` for a caller that has no more use for the pathname.
+    pub fn owned(mount: usize, ino: u64, text: Vec<u8>) -> Result<Arc<Self>, Errno> {
         let name = Arc::try_new(Self { mount, ino }).map_err(|_| Errno(ENOMEM))?;
         let mut names = shard(mount, ino).lock();
         let room = names.try_reserve(1);
@@ -49,7 +53,7 @@ impl HeldName {
         }
         // Dropping an unlisted name takes this lock.
         drop(names);
-        room.map_err(refused)?;
+        room.map_err(|_| Errno(ENOMEM))?;
         Ok(name)
     }
 

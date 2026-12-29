@@ -95,16 +95,9 @@ pub struct RegularFile {
     pub(crate) readahead: crate::sync::SpinLock<crate::memory::readahead::Readahead>,
 }
 
-/// The last descriptor of an open closes. What a writer leaves is settled by
-/// the release of the file, so only a reader's file is held for the next open.
 impl Drop for RegularFile {
     fn drop(&mut self) {
-        use crate::fs::vfs::path_cache;
-        if self.writes {
-            path_cache::forget_closed(&self.open.node);
-        } else {
-            path_cache::keep_closed(&self.open.node);
-        }
+        self.open.closed(self.writes);
     }
 }
 

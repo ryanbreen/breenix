@@ -746,16 +746,20 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
         }
         #[cfg(all(target_arch = "aarch64", feature = "profile"))]
         piece(crate::profile::WORK_OD_CHECK);
-        let name = if is_reg {
-            match open_name(&resolved, node.ino) {
-                Ok(n) => n,
+        // The profiler names the images a dynamic loader maps from this file.
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        if is_reg {
+            crate::profile::note_name(node.mount, node.ino, &raw);
+        }
+        let name = match resolved.mount().filter(|_| is_reg) {
+            Some(mount) => match HeldName::owned(mount.0, node.ino, resolved.path) {
+                Ok(name) => Some(name),
                 Err(e) => return SyscallResult::Err(e.into()),
-            }
-        } else {
-            None
+            },
+            None => None,
         };
         let entry = match prepare_open_descriptor(
-            OpenFile::new(fs.clone(), node.clone()),
+            OpenFile::new(fs, node),
             name,
             directory_mount,
             flags,
@@ -766,13 +770,8 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
         };
         #[cfg(all(target_arch = "aarch64", feature = "profile"))]
         piece(crate::profile::WORK_OD_PREPARE);
-        // The profiler names the images a dynamic loader maps from this file.
-        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
-        if is_reg {
-            crate::profile::note_name(node.mount, node.ino, &raw);
-        }
-        if is_reg && flags & O_TRUNC != 0 {
-            if let Err(error) = FileSystem::resize(fs.as_ref(), &node, 0, !cred.has(crate::process::capability::FSETID), &|_| Ok(())) {
+        if let (FdKind::RegularFile(file), true) = (&entry.kind, flags & O_TRUNC != 0) {
+            if let Err(error) = FileSystem::resize(file.open.fs.as_ref(), &file.open.node, 0, !cred.has(crate::process::capability::FSETID), &|_| Ok(())) {
                 return SyscallResult::Err(error.into());
             }
         }
