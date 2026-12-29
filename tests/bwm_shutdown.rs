@@ -116,8 +116,9 @@ fn a_spawned_app_gets_the_session_and_default_signals_on_both_spawn_paths() {
             .collect::<Vec<_>>().join("\n"))
         .replace("@ADD_CHILD@", &item(&process, "pub fn add_child("))
         .replace("@RESERVE_CHILD@", &item(&process, "pub fn reserve_child("))
-        .replace("@SPAWN_X86@", &item(&manager[first..], spawn_method))
-        .replace("@SPAWN_ARM@", &item(&manager[second..], spawn_method).replace("fn spawn_process<", "fn spawn_arm<"))
+        .replace("@SPAWN_X86@", &item(&manager[first..], spawn_method).replace("super::ptrace::", "process::ptrace::"))
+        .replace("@SPAWN_ARM@", &item(&manager[second..], spawn_method).replace("super::ptrace::", "process::ptrace::")
+            .replace("fn spawn_process<", "fn spawn_arm<"))
         .replace("@WRAPPER@", &["fn c_path(", "pub fn spawn(path:", "pub fn spawnv(path:", "fn inherited_environment("]
             .map(|marker| item(&wrapper, marker)).join("\n"))
         .replace("@HOTKEY@", &item(&launch, "pub(super) fn execute_hotkey_action").replace("pub(super)", ""));

@@ -21,18 +21,14 @@ fn with_manager<T>(
     pid: u64,
     f: impl FnOnce(&crate::process::manager::ProcessManager, &Process) -> Result<T, u64>,
 ) -> Result<T, u64> {
-    let own = super::current_pid() == Some(pid);
-    let identity = privilege::current_identity()?;
     let guard = crate::process::manager();
-    let p = guard
-        .as_ref()
-        .and_then(|m| m.get_process(ProcessId::new(pid)))
-        .filter(|p| !p.is_terminated())
-        .ok_or(2u64)?;
-    if !own && !privilege::may_inspect(&identity, &p.cred) {
+    let manager = guard.as_ref().ok_or(2u64)?;
+    let id = ProcessId::new(pid);
+    let p = manager.get_process(id).filter(|p| !p.is_terminated()).ok_or(2u64)?;
+    if !privilege::may_look(manager, id) {
         return Err(13);
     }
-    f(guard.as_ref().ok_or(2u64)?, p)
+    f(manager, p)
 }
 
 fn parse(path: &str) -> Option<(u64, Hold)> {

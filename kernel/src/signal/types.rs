@@ -266,6 +266,11 @@ impl SigInfo {
         Self { code, ..Self::kernel() }
     }
 
+    /// What a `siginfo_t` in that layout says.
+    pub fn from_linux(words: &[u64; 16]) -> Self {
+        Self { errno: (words[0] >> 32) as i32, fields: [words[2], words[3]], ..Self::with_code(words[1] as i32) }
+    }
+
     /// The `siginfo_t` for signal `sig` in the Linux ABI's 128-byte layout.
     pub fn to_linux(&self, sig: u32) -> LinuxSigInfo {
         let mut words = [0u64; 16];
@@ -474,6 +479,14 @@ pub struct ThreadSignals {
     /// return check finds nothing to deliver, so until user mode runs. Only
     /// the thread itself uses it.
     sent_back: AtomicU64,
+    /// How the call that `sent_back` tells of is made once more (`Again`).
+    again: AtomicU32,
+    /// `again`, for the call that the wait has said is to be made once more.
+    next_again: AtomicU32,
+    /// What a traced thread's wait keeps for itself while it is made once more:
+    /// the time it ends at, or began at, and where it is made. Only the thread
+    /// itself uses it.
+    kept: Kept,
     /// How many handlers the thread is in: those entered less those it returned
     /// from with sigreturn. Only the thread itself uses this and `ended_calls`.
     handlers: AtomicU32,
@@ -481,6 +494,32 @@ pub struct ThreadSignals {
     /// number of handlers it was in, modulo the length: those that a handler
     /// made fail with EINTR, and those that called `end_call`.
     ended_calls: [AtomicU32; 4],
+}
+
+/// How a wait that a stop or a signal ended is made once more, for the wait of a
+/// traced thread: it ends before anyone knows whether a handler will run. The
+/// numbers in the comments are what its tracer sees as the call's error.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum Again {
+    /// As it is, unless a handler without SA_RESTART runs (512).
+    Restart = 0,
+    /// As it is, unless any handler runs (514).
+    NoHandler = 1,
+    /// As restart_syscall(2), which waits for the rest of the time, unless any
+    /// handler runs (516).
+    Rest = 2,
+}
+
+/// `ThreadSignals::kept`.
+#[derive(Default)]
+struct Kept {
+    valid: AtomicBool,
+    time: AtomicU64,
+    /// The address after the call's instruction, once it is known.
+    end: AtomicU64,
+    /// `ThreadSignals::place`, in one word.
+    place: AtomicU64,
 }
 
 /// The bytes of a system call instruction: SYSCALL (0F 05) and INT n (CD ib)
@@ -521,6 +560,9 @@ pub struct SignalMirror {
     pending: AtomicU64,
     ignored: AtomicU64,
     job_stopped: AtomicBool,
+    /// The thread is traced: its tracer sees each signal first, so the row
+    /// alone says what is delivered.
+    traced: AtomicBool,
     /// Odd while the dispositions or the alternate stack are being rewritten.
     seq: AtomicU64,
     /// Per signal: handler, flags, restorer, mask.
@@ -562,6 +604,7 @@ impl Default for SignalMirror {
             pending: AtomicU64::new(0),
             ignored: AtomicU64::new(0),
             job_stopped: AtomicBool::new(false),
+            traced: AtomicBool::new(false),
             seq: AtomicU64::new(0),
             actions: [const { [const { AtomicU64::new(0) }; 4] }; 64],
             alt_stack: [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(SS_DISABLE as u64)],
@@ -584,6 +627,11 @@ impl SignalMirror {
     /// Whether the process is stopped (`job.stopped`).
     pub fn job_stopped(&self) -> bool {
         self.job_stopped.load(Ordering::Acquire)
+    }
+
+    /// Whether the thread is traced (`process::ptrace`).
+    pub fn traced(&self) -> bool {
+        self.traced.load(Ordering::Acquire)
     }
 
     /// Record whether the process is stopped. PM held.
@@ -804,6 +852,8 @@ impl ThreadSignals {
     /// and settles it.
     pub fn send_back(&self, end: u64) -> u64 {
         self.sent_back.store(end, Ordering::Relaxed);
+        self.again.store(self.next_again.swap(Again::Restart as u32, Ordering::Relaxed), Ordering::Relaxed);
+        self.kept.end.store(end, Ordering::Relaxed);
         self.return_work.store(true, Ordering::Release);
         end.wrapping_sub(CALL_BYTES)
     }
@@ -812,12 +862,67 @@ impl ThreadSignals {
     /// `action` now.
     pub fn call_failed_by(&self, action: &SignalAction) -> Option<FailedCall> {
         let end = self.sent_back.load(Ordering::Relaxed);
+        if self.again.load(Ordering::Relaxed) != Again::Restart as u32 {
+            return (end != 0).then_some(FailedCall { end });
+        }
         (end != 0 && action.flags & SA_RESTART == 0).then_some(FailedCall { end })
+    }
+
+    /// How the call under way is to be made once more, said as its wait ends. A
+    /// wait that says nothing means `Again::Restart`.
+    pub fn set_again(&self, again: Again) {
+        self.next_again.store(again as u32, Ordering::Relaxed);
+    }
+
+    /// The end of the call that the thread was sent back to make once more, and
+    /// the error its tracer sees, while it is to resume there at `pc`.
+    pub fn interrupted_call(&self, pc: u64) -> Option<(u64, i32)> {
+        let end = self.sent_back.load(Ordering::Relaxed);
+        (end != 0 && pc == end.wrapping_sub(CALL_BYTES))
+            .then(|| (end, 512 + 2 * self.again.load(Ordering::Relaxed) as i32))
+    }
+
+    fn place_word(&self) -> u64 {
+        let (depth, ended) = self.place();
+        u64::from(depth) << 32 | u64::from(ended)
+    }
+
+    /// Keep `time` for the call the thread is in, to be made once more.
+    pub fn keep_time(&self, time: u64) {
+        self.kept.time.store(time, Ordering::Relaxed);
+        self.kept.place.store(self.place_word(), Ordering::Relaxed);
+        self.kept.valid.store(true, Ordering::Relaxed);
+    }
+
+    /// What `keep_time` kept, if this is that call made once more.
+    pub fn kept_time(&self) -> Option<u64> {
+        (self.kept.valid.load(Ordering::Relaxed)
+            && self.kept.valid.swap(false, Ordering::Relaxed)
+            && self.kept.place.load(Ordering::Relaxed) == self.place_word())
+        .then(|| self.kept.time.load(Ordering::Relaxed))
+    }
+
+    /// Whether the call that ends at `end` is one that is made once more as
+    /// restart_syscall. Anything else that the thread calls instead ends that.
+    pub fn made_again(&self, end: u64) -> bool {
+        let kept = self.kept.valid.load(Ordering::Relaxed)
+            && self.kept.end.load(Ordering::Relaxed) == end
+            && self.kept.place.load(Ordering::Relaxed) == self.place_word();
+        if !kept {
+            self.kept.valid.store(false, Ordering::Relaxed);
+        }
+        kept && self.again.load(Ordering::Relaxed) == Again::Rest as u32
     }
 
     /// User mode runs next, where it was.
     pub fn leave_call(&self) {
         self.sent_back.store(0, Ordering::Relaxed);
+    }
+
+    /// The call is not made once more after all: a tracer moved the thread.
+    pub fn forget_call(&self) {
+        self.leave_call();
+        self.kept.valid.store(false, Ordering::Relaxed);
     }
 
     /// User mode runs next, in a handler installed with `action`.
@@ -1055,6 +1160,14 @@ pub struct SignalState {
     /// while it has one here, and its `process_pending` bit while one of them
     /// is process-directed.
     queued: Vec<Instance>,
+    /// The thread is traced (`process::ptrace`): every signal but SIGKILL is
+    /// shown to the tracer before it is acted on, one that is ignored too.
+    traced: bool,
+    /// It has something to report to the tracer that is not a signal, so its
+    /// waits end and it looks before it returns to user mode.
+    owes: bool,
+    /// The pending signal that the tracer has let through: the next to act on.
+    passed: Option<u32>,
 }
 
 /// One pending instance of a realtime signal, or of any signal a POSIX timer
@@ -1128,6 +1241,9 @@ impl SignalState {
             alt_stack: AltStack::default(),
             group_resets: 0,
             queued: Vec::new(),
+            traced: false,
+            owes: false,
+            passed: None,
         };
         state.publish_mirror();
         Ok(state)
@@ -1158,8 +1274,93 @@ impl SignalState {
     /// Publish the pending and ignored sets to the thread's mirror, after
     /// either changed.
     fn sync_mirror(&self) {
-        self.thread.mirror.pending.store(self.pending, Ordering::Release);
-        self.thread.mirror.ignored.store(self.ignored, Ordering::Release);
+        // What a traced thread owes its tracer ends a wait as a stop signal
+        // does, and as there the row says what is to be done.
+        let owed = if self.owes { sig_mask(SIGSTOP) } else { 0 };
+        self.thread.mirror.pending.store(self.pending | owed, Ordering::Release);
+        self.thread.mirror.ignored.store(self.skipped(), Ordering::Release);
+        self.thread.mirror.traced.store(self.traced, Ordering::Release);
+    }
+
+    /// The signals that need no look: the ignored ones, unless a tracer is to
+    /// see them.
+    fn skipped(&self) -> u64 {
+        if self.traced {
+            0
+        } else {
+            self.ignored
+        }
+    }
+
+    pub fn is_traced(&self) -> bool {
+        self.traced
+    }
+
+    /// Begin or end tracing of this row's thread. At the end, a signal that is
+    /// ignored and was kept for the tracer goes.
+    pub fn set_traced(&mut self, traced: bool) {
+        self.traced = traced;
+        self.owes = false;
+        self.passed = None;
+        if !traced {
+            let mut kept = self.pending & self.ignored;
+            while kept != 0 {
+                let sig = kept.trailing_zeros() + 1;
+                kept &= !sig_mask(sig);
+                if self.discards(sig) {
+                    self.clear_pending(sig);
+                }
+            }
+        }
+        self.thread.return_work.store(true, Ordering::Release);
+        self.sync_mirror();
+    }
+
+    /// Record whether the thread owes its tracer a stop that is not a
+    /// signal's.
+    pub fn set_owes(&mut self, owes: bool) {
+        self.owes = owes;
+        if owes {
+            self.thread.return_work.store(true, Ordering::Release);
+        }
+        self.sync_mirror();
+    }
+
+    /// The next signal to show the tracer, when the one before it is settled.
+    pub fn next_traced_signal(&self) -> Option<u32> {
+        if self.pending & sig_mask(SIGKILL) != 0 || self.passed_signal().is_some() {
+            return None;
+        }
+        first_to_deliver(self.takeable(self.pending))
+    }
+
+    /// The signal the tracer let through, while it can be delivered.
+    fn passed_signal(&self) -> Option<u32> {
+        self.passed.filter(|&sig| self.pending & sig_mask(sig) & !self.blocked() != 0)
+    }
+
+    /// The tracer lets `sig` through with `info`: it is the next this thread
+    /// acts on. One that is ignored has no effect, and one that is blocked
+    /// waits as if it had been sent now.
+    pub fn pass(&mut self, sig: u32, info: SigInfo) {
+        let bit = sig_mask(sig);
+        if sig != SIGKILL && self.ignored & bit != 0 {
+            return;
+        }
+        if sig == SIGKILL || self.is_blocked(sig) {
+            self.generate(sig, info, false);
+            return;
+        }
+        if self.pending & bit == 0 {
+            self.fill_slot(sig, info, 0);
+        } else if self.reserve_instance() {
+            self.queue_ordinary_pending(sig);
+            self.enqueue(Instance { sig, info, seq: 0, process: false, timer: None });
+        }
+        self.pending |= bit;
+        self.passed = Some(sig);
+        self.thread.return_work.store(true, Ordering::Release);
+        self.sync_mirror();
     }
 
     /// Publish all of the mirrored state, for a newly made state.
@@ -1175,13 +1376,13 @@ impl SignalState {
         let expired = self.thread.timer_pending.load(Ordering::Acquire)
             | self.thread.posix_pending.load(Ordering::Acquire)
             | self.thread.sent.load(Ordering::Acquire);
-        self.pending | (expired & !self.ignored)
+        self.pending | (expired & !self.skipped())
     }
 
     /// The signals of `set` this thread can take now: neither blocked nor
     /// ignored.
     fn takeable(&self, set: u64) -> u64 {
-        set & !self.blocked() & !self.ignored
+        set & !self.blocked() & !self.skipped()
     }
 
     /// Queue the signals of the process's timers the scheduler expired with
@@ -1325,7 +1526,7 @@ impl SignalState {
     /// The cached mask makes this O(1), including on syscall/interrupt return.
     #[inline]
     pub fn has_deliverable_signals(&self) -> bool {
-        self.takeable(self.pending_set()) != 0
+        self.owes || self.takeable(self.pending_set()) != 0
     }
 
     /// The signal delivery takes next: pending on the row, neither blocked nor
@@ -1334,6 +1535,9 @@ impl SignalState {
     /// that signal has no siginfo here yet and is left for the next
     /// collection, which `needs_return_check` asks for.
     pub fn next_deliverable_signal(&self) -> Option<u32> {
+        if self.traced && self.pending & sig_mask(SIGKILL) == 0 {
+            return self.passed_signal();
+        }
         first_to_deliver(self.takeable(self.pending))
     }
 
@@ -1390,7 +1594,7 @@ impl SignalState {
     /// the hint again. Timer writers have their own atomics and never rely
     /// on this hint.
     pub fn clear_quiet_return_hint(&self) {
-        if self.pending & !self.blocked() == 0 {
+        if self.pending & !self.blocked() == 0 && !self.owes {
             self.thread.leave_call();
             self.thread.return_work.store(false, Ordering::Release);
         }
@@ -1408,7 +1612,7 @@ impl SignalState {
     /// code again (a SIGCONT `timeout` forwarded to a shell blocking it).
     fn note_unblocked_pending(&mut self) {
         let unblocked = self.pending & !self.blocked();
-        let ignored = unblocked & self.ignored;
+        let ignored = unblocked & self.skipped();
         if ignored != 0 {
             self.discard_pending(ignored);
         }
@@ -1417,12 +1621,22 @@ impl SignalState {
         }
     }
 
+    /// Put back the mask from before a wait that no handler ended
+    /// (`save_wait_mask`). Returns whether that lets a signal in.
+    pub fn restore_wait_mask(&mut self) -> bool {
+        let Some(mask) = self.thread.take_wait_mask() else {
+            return false;
+        };
+        self.set_blocked(mask);
+        self.has_deliverable_signals()
+    }
+
     /// Whether generating `sig` here discards it: it is ignored, unless it is
     /// blocked and ignoring is its default action, when it is kept for
     /// synchronous acceptance, as Linux does. Explicit SIG_IGN discards.
     pub fn discards(&self, sig: u32) -> bool {
         !is_valid_signal(sig)
-            || self.ignored & sig_mask(sig) != 0
+            || self.skipped() & sig_mask(sig) != 0
                 && !(self.is_blocked(sig) && self.get_handler(sig).is_default())
     }
 
@@ -1520,6 +1734,9 @@ impl SignalState {
     /// siginfo, which `pending_info` also reports until the next take. A
     /// realtime signal with more instances queued stays pending.
     pub fn take(&mut self, sig: u32) -> SigInfo {
+        if self.passed == Some(sig) {
+            self.passed = None;
+        }
         if let Some((info, process)) = self.thread.take_sent(sig) {
             self.generate(sig, info, process);
         }
@@ -1765,6 +1982,9 @@ impl SignalState {
             alt_stack: self.alt_stack, // Alt stack is inherited per POSIX
             group_resets: 0,
             queued: Vec::new(),
+            traced: false,
+            owes: false,
+            passed: None,
         };
         state.publish_mirror();
         Ok(state)

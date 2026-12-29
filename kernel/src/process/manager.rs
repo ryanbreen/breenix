@@ -110,6 +110,34 @@ pub(crate) struct GroupExited {
     pub(crate) reaped: Option<Process>,
 }
 
+/// Why a trace ends (`ProcessManager::end_trace`).
+pub(crate) enum TraceEnd {
+    /// The tracer detaches, takes the end of a tracee that is no child of its
+    /// own, or has ended itself. A tracee in a stop goes on with this signal,
+    /// sent by this process and user.
+    LetGo(u32, (u32, u32)),
+    /// The caller reaps the row in the same hold.
+    Reaped,
+    /// The tracee, not its process's first thread, executes a program and goes
+    /// on under the process's number: nobody can wait for its own any more. The
+    /// trace goes on with it.
+    Renumbered,
+}
+
+/// What the end of a trace leaves to do once PROCESS_MANAGER is released
+/// (`TraceEnded::settle` in `syscall::ptrace`).
+#[must_use]
+pub(crate) struct TraceEnded {
+    pub(crate) pid: ProcessId,
+    pub(crate) trace: Option<Box<super::ptrace::Trace<ProcessId>>>,
+    /// The tracee's thread, when it runs on without a tracer.
+    pub(crate) thread: Option<u64>,
+    /// The threads of the tracer's process, and of the parent's.
+    pub(crate) waiters: [Option<ChildWaiters>; 2],
+    /// The parent hears of an end that its tracer was to hear of first.
+    pub(crate) told: Option<GroupExited>,
+}
+
 /// The threads of a process to wake for a change of one of its children: its
 /// exit, stop, or continue, or that another thread has reaped it. A child
 /// belongs to the whole process (POSIX wait), so any thread may be waiting for
@@ -566,7 +594,8 @@ impl ProcessManager {
     /// the process (POSIX exec, S2): another row of its thread group has not
     /// terminated, or `pid` is a thread of another row's process and that
     /// row, the leader's, still holds resources it has not given back
-    /// (`Process::is_retired`); `exec_take_over_group` replaces the leader's
+    /// (`Process::is_retired`), or still traces (`syscall::ptrace::release_one`);
+    /// `exec_take_over_group` replaces the leader's
     /// row only once its retirement has settled. A row that shares the
     /// address space without sharing the thread group (CLONE_VM only, vfork)
     /// does not make an exec wait: the exec gives the caller a new address
@@ -582,7 +611,7 @@ impl ProcessManager {
             && row
                 .thread_group_id
                 .and_then(|group| self.processes.live_row(&ProcessId::new(group)))
-                .is_some_and(|leader| !leader.is_retired())
+                .is_some_and(|leader| !leader.is_retired() || self.tracees(leader.id, true).next().is_some())
     }
 
     /// Whether an exec by `pid` cannot commit yet: another thread of its
@@ -605,8 +634,9 @@ impl ProcessManager {
     /// knowing it by its ID, and programs know it by its row's number, which
     /// is now the process's (`Thread::number`, execve(2)).
     ///
-    /// Returns the process ID the row now has, and the leader's row for the
-    /// caller to drop once PROCESS_MANAGER is released (condition C8); the
+    /// Returns the process ID the row now has, and, for once PROCESS_MANAGER is
+    /// released, the leader's row for the caller to drop (condition C8) and the
+    /// traces that ended for the caller to settle; the
     /// caller then gives the thread's scheduler copy its new owner
     /// (`scheduler::adopt_exec_owner`). When `pid` is not a thread of another
     /// row's process, or that process still runs another thread, there is no
@@ -615,12 +645,14 @@ impl ProcessManager {
     pub(crate) fn exec_take_over_group(
         &mut self,
         pid: ProcessId,
-    ) -> Option<(ProcessId, Option<Process>)> {
+    ) -> Option<(ProcessId, Option<Process>, [Option<TraceEnded>; 2])> {
         let row = self.processes.live_row(&pid)?;
         if !row.is_non_leader_thread() || self.exec_waits_for_group(pid) {
             return None;
         }
         let leader = ProcessId::new(row.thread_group_id?);
+        // Whoever waits for either thread by its number finds neither.
+        let traces = [self.end_trace(leader, TraceEnd::Reaped), self.end_trace(pid, TraceEnd::Renumbered)];
         // The leader's row has terminated and retired, so the reap completes
         // the join and removes it. It credits no CPU time: the leader's
         // account is the process's, which the calling row goes on charging.
@@ -657,6 +689,13 @@ impl ProcessManager {
                 child_row.parent = Some(leader);
             }
         }
+        // What it traces goes on being traced by it.
+        if super::ptrace::any() {
+            let traces = self.processes.values_mut().filter_map(|other| other.trace.as_mut());
+            for trace in traces.filter(|trace| trace.tracer.thread == pid) {
+                trace.tracer.thread = leader;
+            }
+        }
         crate::ipc::sysv::rename_undo(&row.namespaces.ipc(), pid, leader);
         row.publish_identity();
         self.processes.put(leader, row);
@@ -666,7 +705,7 @@ impl ProcessManager {
         if self.current_pid == Some(pid) {
             self.current_pid = Some(leader);
         }
-        Some((leader, evicted))
+        Some((leader, evicted, traces))
     }
 
     #[cfg(target_arch = "aarch64")]
@@ -907,7 +946,185 @@ impl ProcessManager {
         if let Some(row) = self.processes.live_row_mut(&exiting) {
             row.children.append(&mut children);
         }
-        orphaned || bereaved || adopted
+        // A tracer is told of the exit, and what the exiting thread traces is
+        // let go, in the same steps (`syscall::ptrace::release_one`).
+        orphaned || bereaved || adopted || super::ptrace::any()
+    }
+
+    /// Whether `caller` may trace `target`, or look into its memory: the
+    /// access mode checks of ptrace(2). This is the one function that decides,
+    /// for ptrace, process_vm_readv, process_vm_writev, and what /proc keeps
+    /// to a process's owner. The answer holds for as long as the caller holds
+    /// PROCESS_MANAGER: credentials, tracers, and exits change only under it.
+    pub fn may_access(&self, caller: ProcessId, target: ProcessId, access: super::ptrace::Access) -> bool {
+        use super::ptrace::Access;
+        let (Some(from), Some(to)) = (self.get_process(caller), self.get_process(target)) else {
+            return false;
+        };
+        let privileged = from.cred.has(super::capability::SYS_PTRACE);
+        let open = match access {
+            // It asked for this itself: only rights that the tracer lacks
+            // stand against it.
+            Access::Accept => {
+                privileged || to.cred.capabilities.permitted() & !from.cred.capabilities.permitted() == 0
+            }
+            Access::Attach | Access::Look => from.cred.may_inspect(&to.cred),
+        };
+        super::ptrace::may(
+            access,
+            super::ptrace::Target {
+                own: self.thread_group_of(caller) == self.thread_group_of(target),
+                open,
+                ended: to.is_terminated() || to.group_end_status.is_some(),
+                traced: to.trace.as_ref().is_some_and(|trace| !trace.gone),
+            },
+        )
+    }
+
+    /// `tracer` as the tracer of `target`, if `may_access` allows it: EPERM
+    /// otherwise.
+    pub(crate) fn tracer_of(
+        &self,
+        tracer: Option<ProcessId>,
+        target: ProcessId,
+        access: super::ptrace::Access,
+    ) -> Result<super::ptrace::Tracer<ProcessId>, u64> {
+        const EPERM: u64 = crate::syscall::errno::EPERM as u64;
+        let thread = tracer.ok_or(EPERM)?;
+        let row = self.get_process(thread).filter(|row| !row.is_terminated()).ok_or(EPERM)?;
+        if !self.may_access(thread, target, access) {
+            return Err(EPERM);
+        }
+        Ok(super::ptrace::Tracer {
+            process: ProcessId::new(row.thread_group_id.unwrap_or(thread.as_u64())),
+            thread,
+            capable: row.cred.has(super::capability::SYS_PTRACE),
+        })
+    }
+
+    /// Whether the process of `tracer` traces `pid`'s thread.
+    pub fn traces(&self, tracer: ProcessId, pid: ProcessId) -> bool {
+        self.get_process(pid).and_then(|row| row.trace.as_ref()).is_some_and(|trace| {
+            !trace.gone && Some(trace.tracer.process.as_u64()) == self.thread_group_of(tracer)
+        })
+    }
+
+    /// Whether `pid`'s row is traced. It is until `end_trace` says otherwise:
+    /// after the end of the tracer's thread, whose process may still wait, until
+    /// `syscall::ptrace::release_one` has come to it.
+    fn has_tracer(&self, pid: ProcessId) -> bool {
+        self.get_process(pid).and_then(|row| row.trace.as_ref()).is_some_and(|trace| !trace.gone)
+    }
+
+    /// End the trace of `pid`'s row, if it has one. Nothing else ends a trace,
+    /// whatever the cause, and no traced row is reaped before: so whoever may
+    /// wait for the tracee, any thread of the tracer's process or of the
+    /// parent's, is woken each time, looks again, and gets a status or ECHILD. A
+    /// tracee in a stop keeps the ended trace (`Trace::gone`) until it has taken
+    /// its answer.
+    pub(crate) fn end_trace(&mut self, pid: ProcessId, end: TraceEnd) -> Option<TraceEnded> {
+        let row = self.processes.live_row_mut(&pid)?;
+        let ended = row.is_terminated();
+        let trace = row.trace.as_deref_mut().filter(|trace| !trace.gone)?;
+        let tracer = trace.tracer.process;
+        let (mut taken, mut thread, mut late) = (None, None, false);
+        match end {
+            TraceEnd::Renumbered => trace.former = Some(pid.as_u64()),
+            TraceEnd::LetGo(signal, from) if !ended => {
+                if trace.let_go(signal, from) {
+                    taken = row.trace.take();
+                }
+                row.signals.set_traced(false);
+                // Stopped with its process again, as its other threads are.
+                row.signals.thread.mirror.set_job_stopped(row.job.stopped.is_some());
+                row.note_trace();
+                thread = row.main_thread.as_ref().map(|thread| thread.id);
+            }
+            TraceEnd::LetGo(..) | TraceEnd::Reaped => {
+                taken = row.trace.take();
+                late = matches!(end, TraceEnd::LetGo(..));
+            }
+        }
+        let parent = self.parent_of_process(pid);
+        let waiters = [Some(tracer), parent].map(|of| of.and_then(|of| self.child_waiters(of)));
+        let told = if late { self.end_told_late(pid, tracer) } else { None };
+        Some(TraceEnded { pid, trace: taken, thread, waiters, told })
+    }
+
+    /// Whether the end of `pid`'s row is for its tracer to hear first: nobody
+    /// else reaps it, and its parent is told once the tracer has waited for it
+    /// (ptrace(2), "Death under ptrace"). A process that its parent traces ends
+    /// as any child does.
+    pub(crate) fn held_for_tracer(&self, pid: ProcessId) -> bool {
+        self.has_tracer(pid)
+            && self.get_process(pid).is_some_and(|row| {
+                row.is_non_leader_thread() || !row.parent.is_some_and(|parent| self.traces(parent, pid))
+            })
+    }
+
+    /// Whether `pid` is a child of `caller`'s process, of whichever of its
+    /// threads: what `wait_children` lists.
+    pub(crate) fn is_child_of(&self, pid: ProcessId, caller: ProcessId) -> bool {
+        let group = self.thread_group_of(caller);
+        let parent = self.get_process(pid).filter(|row| !row.is_non_leader_thread()).and_then(|row| row.parent);
+        group.is_some() && parent.and_then(|parent| self.thread_group_of(parent)) == group
+            || self.wait_children(caller, false).is_ok_and(|mut children| children.any(|child| child == pid))
+    }
+
+    /// The end of a traced thread that its tracer has not been told of, and what
+    /// telling leaves to do without PROCESS_MANAGER. Each is told once.
+    pub(crate) fn take_traced_end(&mut self) -> Option<(ProcessId, GroupExited)> {
+        let pid = self.processes.iter().find_map(|(&pid, row)| {
+            let untold = row.trace.as_ref().is_some_and(|trace| !trace.gone && !trace.end_told);
+            (untold && !row.is_tombstone() && row.is_terminated() && !self.leader_waits_for_group(pid)).then_some(pid)
+        })?;
+        let held = self.held_for_tracer(pid);
+        let info = self.get_process(pid).map(crate::signal::delivery::child_exit_info);
+        let trace = self.get_process_mut(pid)?.trace.as_mut()?;
+        trace.end_told = true;
+        let tracer = trace.tracer;
+        // A tracer that is the parent got its SIGCHLD as the parent.
+        let signal_wake = info
+            .filter(|_| held)
+            .and_then(|info| self.queue_process_signal(tracer.thread, crate::signal::constants::SIGCHLD, info));
+        let waiters = self.child_waiters(tracer.process);
+        Some((pid, GroupExited { signal_wake, waiters, reaped: None }))
+    }
+
+    /// `pid`'s row has ended, and its tracer, a thread of `tracer`, has waited
+    /// for it or let it go: tell the parent that was not told yet, and reap what
+    /// nobody waits for, a thread or a child that its parent declines.
+    fn end_told_late(&mut self, pid: ProcessId, tracer: ProcessId) -> Option<GroupExited> {
+        let row = self.get_process(pid)?;
+        let own_child = row.parent.and_then(|parent| self.thread_group_of(parent)) == Some(tracer.as_u64());
+        if row.is_non_leader_thread() || own_child {
+            return Some(GroupExited { signal_wake: None, waiters: None, reaped: self.reap_if_unwaited(pid) });
+        }
+        (!self.leader_waits_for_group(pid)).then(|| self.report_exit(pid))
+    }
+
+    /// A traced thread whose tracer has ended, and the options of its trace.
+    pub(crate) fn abandoned_tracee(&self) -> Option<(ProcessId, u32)> {
+        self.processes.iter().find_map(|(&pid, row)| {
+            let trace = row.trace.as_ref().filter(|trace| !trace.gone && !row.is_tombstone())?;
+            let live = self.get_process(trace.tracer.thread).is_some_and(|tracer| !tracer.is_terminated());
+            (!live).then_some((pid, trace.options))
+        })
+    }
+
+    /// The threads that `pid`'s process traces, or `pid` alone with `own_only`.
+    pub(crate) fn tracees(&self, pid: ProcessId, own_only: bool) -> impl Iterator<Item = &Process> + '_ {
+        let group = self.thread_group_of(pid);
+        // No row is looked at while nobody is traced.
+        let rows = super::ptrace::any().then(|| self.processes.values());
+        rows.into_iter().flatten().filter(move |row| {
+            !row.is_tombstone()
+                && row.trace.as_ref().is_some_and(|trace| {
+                    !trace.gone
+                        && Some(trace.tracer.process.as_u64()) == group
+                        && (!own_only || trace.tracer.thread == pid)
+                })
+        })
     }
 
     /// Mark each of `children`, the children of `exiting`, that asked for a signal at
@@ -1578,13 +1795,24 @@ impl ProcessManager {
             .ok_or("Parent process not found")?
             .reserve_child()?;
         self.try_reserve_ready().map_err(|_| "spawn allocation failed")?;
+        // Its parent's tracer sees it start as the child of a fork.
+        let trace = self
+            .processes
+            .live_row(&parent_pid)
+            .and_then(|parent| parent.trace.as_ref()?.for_child(super::ptrace::event::FORK))
+            .transpose()
+            .map_err(|_| "spawn allocation failed")?;
         let child_pid = self.allocate_ordinary_pid();
         let thread = self
             .build_process_with_argv_at(child_pid, name, image.into(), path, argv, envp, &cred, Some(parent_pid), Some(inherit), room)?
             .ok_or("spawned row has no main thread")?;
+        if let Some((child, trace)) = self.processes.live_row_mut(&child_pid).zip(trace) {
+            Self::start_traced(child, trace);
+        }
         crate::task::fallible::push_reserved(&mut self.ready_queue, child_pid);
         if let Some(parent) = self.processes.live_row_mut(&parent_pid) {
             parent.add_child(child_pid);
+            parent.note_event(super::ptrace::event::FORK, child_pid.as_u64());
         }
 
         Ok((child_pid, thread))
@@ -2143,13 +2371,24 @@ impl ProcessManager {
             .ok_or("Parent process not found")?
             .reserve_child()?;
         self.try_reserve_ready().map_err(|_| "spawn allocation failed")?;
+        // Its parent's tracer sees it start as the child of a fork.
+        let trace = self
+            .processes
+            .live_row(&parent_pid)
+            .and_then(|parent| parent.trace.as_ref()?.for_child(super::ptrace::event::FORK))
+            .transpose()
+            .map_err(|_| "spawn allocation failed")?;
         let child_pid = self.allocate_ordinary_pid();
         let thread = self
             .build_process_with_argv_at(child_pid, name, image.into(), path, argv, envp, &cred, Some(parent_pid), Some(inherit), room)?
             .ok_or("spawned row has no main thread")?;
+        if let Some((child, trace)) = self.processes.live_row_mut(&child_pid).zip(trace) {
+            Self::start_traced(child, trace);
+        }
         crate::task::fallible::push_reserved(&mut self.ready_queue, child_pid);
         if let Some(parent) = self.processes.live_row_mut(&parent_pid) {
             parent.add_child(child_pid);
+            parent.note_event(super::ptrace::event::FORK, child_pid.as_u64());
         }
 
         crate::diag_println!(
@@ -2526,7 +2765,10 @@ impl ProcessManager {
                     && row.thread_group_id.unwrap_or(other.as_u64()) != group
                     && row.cwd.same_as(&caller.cwd)
             });
-        Some(caller.cred.after_exec(image, shared_fs))
+        // Nor does it get rights that its tracer lacked when it attached: it
+        // could be made to use them (execve(2)).
+        let traced = caller.trace.as_ref().is_some_and(|trace| !trace.gone && !trace.tracer.capable);
+        Some(caller.cred.after_exec(image, shared_fs || traced))
     }
 
     /// Whether another live row, a thread or a process, shares `pid`'s root
@@ -2744,6 +2986,7 @@ impl ProcessManager {
             // process: its parent is told when the last of them ends
             // (`group_exited`). A thread's row is nobody's child.
             let withheld = self.leader_waits_for_group(pid)
+                || self.held_for_tracer(pid)
                 || self.processes.live_row(&pid).is_some_and(Process::is_non_leader_thread);
             if let (Some(parent_pid), Some(info), false) = (parent_pid, child_info, withheld) {
                 signal_wake = self.queue_process_signal(parent_pid, crate::signal::constants::SIGCHLD, info);
@@ -3011,13 +3254,14 @@ impl ProcessManager {
 
     /// Reap `child`, which has terminated, at once when no wait will: it is a
     /// thread of another row's process (`Process::is_non_leader_thread`), or
-    /// its parent declines zombies, or did when it adopted this one. Returns the
+    /// its parent declines zombies, or did when it adopted this one. One that is
+    /// traced has a tracer to wait for it, whatever that does with SIGCHLD. Returns the
     /// row when the join removed it, for the caller to drop after releasing PM
     /// (condition C8).
     #[must_use]
     pub(crate) fn reap_if_unwaited(&mut self, child: ProcessId) -> Option<Process> {
         let row = self.processes.live_row(&child)?;
-        if !row.is_terminated() || self.leader_waits_for_group(child) {
+        if !row.is_terminated() || self.leader_waits_for_group(child) || self.has_tracer(child) {
             return None;
         }
         let status = row.exit_code.unwrap_or(0);
@@ -3118,7 +3362,7 @@ impl ProcessManager {
         row.signals.generate(sig, info, true);
         let eligible = row.signals.has_deliverable_signals()
             || row.signals.pending() & row.signals.thread.wait_set.load(Ordering::Acquire) != 0;
-        if row.job.stopped.is_none() && eligible {
+        if !row.held_by_stop() && eligible {
             row.main_thread.as_ref().map(|t| t.id)
         } else {
             None
@@ -3392,6 +3636,13 @@ impl ProcessManager {
     /// Tell the parent of `child`, a process that has ended: SIGCHLD, a wake for
     /// each of its threads that waits, and the reap when it declines zombies.
     fn report_exit(&mut self, child: ProcessId) -> GroupExited {
+        if self.held_for_tracer(child) {
+            // It is told once the tracer has waited (`end_told_late`).
+            if let Some(row) = self.processes.live_row_mut(&child) {
+                row.adopted = Adopted::Settled;
+            }
+            return GroupExited { signal_wake: None, waiters: None, reaped: None };
+        }
         let parent = self.processes.live_row(&child).and_then(|row| row.parent);
         let info = self
             .processes
@@ -4197,6 +4448,7 @@ impl ProcessManager {
         lap.lap(super::stage::FIN_THREAD);
 
         super::fork::copy_process_state(parent, &mut child_process)?;
+        Self::trace_child(parent, &mut child_process, super::ptrace::event::FORK)?;
         Self::store_child_set_tid(memory, child_thread_id, child_pid)?;
         let mut copy = Self::fork_scheduler_copy(&mut child_process, scheduler_copy)?;
         // The descriptor references are taken last: the steps after this
@@ -4378,6 +4630,7 @@ impl ProcessManager {
         child_process.cmdline = parent.cmdline.clone();
         child_process.cmdline_area = parent.cmdline_area;
         super::fork::copy_process_state(parent, &mut child_process)?;
+        Self::trace_child(parent, &mut child_process, super::ptrace::event::FORK)?;
         Self::store_child_set_tid(memory, child_thread_id, child_pid)?;
         let mut copy = Self::fork_scheduler_copy(&mut child_process, scheduler_copy)?;
         // The descriptor references are taken last: the steps after this
@@ -4431,6 +4684,7 @@ impl ProcessManager {
     ) {
         if let Some(parent) = self.processes.live_row_mut(&parent_pid) {
             parent.add_child(child_pid);
+            parent.note_event(super::ptrace::event::FORK, child_pid.as_u64());
         }
         Self::publish_child_memory(child_process, memory, slot);
         if let Some(thread) = scheduler_copy {
@@ -4439,6 +4693,31 @@ impl ProcessManager {
         child_process.publish_identity();
         child_process.publish_fd_table();
         crate::task::exit_tally::record_start();
+    }
+
+    /// Trace `child`, a thread that `creator`'s makes, when the creator's
+    /// tracer asked for `event`: before its row is published, so that it stops
+    /// before it runs anything (ptrace(2), PTRACE_O_TRACEFORK).
+    pub(crate) fn trace_child(creator: &Process, child: &mut Process, event: u32) -> Result<(), &'static str> {
+        let Some(fresh) = creator.trace.as_ref().and_then(|trace| trace.for_child(event)) else {
+            return Ok(());
+        };
+        let fresh = fresh.map_err(|_| "fork allocation failed")?;
+        Self::start_traced(child, fresh);
+        Ok(())
+    }
+
+    /// `trace_child`, for a trace that is made already: a thread of a tracer
+    /// that seized its creator starts with a trap, and one of a tracer that
+    /// attached with a SIGSTOP.
+    fn start_traced(child: &mut Process, mut fresh: Box<super::ptrace::Trace<ProcessId>>) {
+        let seized = fresh.seized;
+        fresh.asked = seized;
+        let _ = child.begin_tracing(fresh);
+        if !seized {
+            let info = crate::signal::SigInfo::sender(crate::signal::constants::SI_USER, 0, 0);
+            child.signals.generate(crate::signal::constants::SIGSTOP, info, false);
+        }
     }
 
     /// Prepare a private fork table before allocating the child's thread.
@@ -5461,6 +5740,7 @@ impl ProcessManager {
             process.reaper.set_death_signal(0);
         }
         process.publish_identity();
+        process.note_traced_exec();
         let new_cr3 = space.tables.table
             .as_ref()
             .expect("exec published its prepared page table")
@@ -5916,6 +6196,7 @@ impl ProcessManager {
             process.reaper.set_death_signal(0);
         }
         process.publish_identity();
+        process.note_traced_exec();
         let new_ttbr0 = space.tables.table
             .as_ref()
             .expect("exec published its prepared page table")

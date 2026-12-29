@@ -48,7 +48,7 @@ A check reads the caller's effective set, and where a document says "root" it me
   CAP_LINUX_IMMUTABLE changes the immutable and append-only flags. access(2) asks with the permitted set of
   real user ID 0, and with none for another user.
 - **Processes**: CAP_KILL, CAP_SETUID, CAP_SETGID, CAP_SYS_NICE, and CAP_SYS_RESOURCE. To inspect another process takes the same
-  IDs and a permitted set that holds the target's, or CAP_SYS_PTRACE.
+  IDs and a permitted set that holds the target's, or CAP_SYS_PTRACE ([ptrace](ptrace.md)).
   Without CAP_SYS_NICE, RLIMIT_RTPRIO and RLIMIT_NICE of the thread that a call is about, and not the caller's,
   say how high its real-time priority and how low its nice value may go. The second is 20 less the limit, both
   limits start at 0, and sched_setattr(2) refuses more with EPERM where setpriority(2) gives EACCES.

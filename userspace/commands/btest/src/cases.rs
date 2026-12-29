@@ -320,8 +320,9 @@ fn run_case(
     )
     .map_err(|e| format!("console fixture: {e}"))?;
     let mut path = OsString::from("/usr/bin:/bin");
-    if binary.ends_with("flock") {
-        // Its cases start a second flock, which must also be the staged one.
+    if binary.ends_with("flock") || binary.ends_with("strace") {
+        // The cases of flock start a second flock, which must also be the staged one, and
+        // those of strace the program that they trace.
         let staged = binary.parent().ok_or("no staging directory")?;
         path = [staged.as_os_str(), ":".as_ref(), &path]
             .into_iter()

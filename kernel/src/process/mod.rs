@@ -23,6 +23,7 @@ pub mod namespaces;
 pub mod persona;
 pub mod privilege;
 pub mod process;
+pub mod ptrace;
 mod rows;
 pub mod seccomp;
 #[cfg(target_arch = "aarch64")]

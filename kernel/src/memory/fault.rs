@@ -53,6 +53,20 @@ impl Regime {
         }
         Self { mode, level, unmasked, atomic_level: !unmasked && atomic_level, from_user, steps: FaultSteps::new() }
     }
+
+    /// For a system call that resolves what would be a fault in another
+    /// process's memory (`memory::foreign`): no exception was taken, so there
+    /// is nothing to restore, and the caller may wait.
+    pub(crate) fn foreign() -> Self {
+        Self {
+            mode: super::address_space::fault_mode(true),
+            level: None,
+            unmasked: false,
+            atomic_level: false,
+            from_user: false,
+            steps: FaultSteps::new(),
+        }
+    }
 }
 
 impl Drop for Regime {

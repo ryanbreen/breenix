@@ -11,10 +11,10 @@ filter reads the call's number and arguments and says whether to run it. A filte
 |-----------|-------|--------------------|
 | `seccomp(2)` `SECCOMP_SET_MODE_FILTER`, `prctl(2)` `PR_SET_SECCOMP` with `SECCOMP_MODE_FILTER` | Real | The filter runs on each later call of the thread |
 | `SECCOMP_FILTER_FLAG_SPEC_ALLOW` | Accepted | The same: Breenix has no Speculative Store Bypass mitigation to leave off |
-| `SECCOMP_RET_ALLOW`, `_ERRNO`, `_KILL_THREAD`, `_KILL_PROCESS` | Real | See below |
-| `SECCOMP_GET_ACTION_AVAIL` | Real | 0 for those four actions, EOPNOTSUPP for others |
+| `SECCOMP_RET_ALLOW`, `_TRACE`, `_ERRNO`, `_KILL_THREAD`, `_KILL_PROCESS` | Real | See below |
+| `SECCOMP_GET_ACTION_AVAIL` | Real | 0 for those five actions, EOPNOTSUPP for others |
 | `PR_GET_SECCOMP`, and the `Seccomp` and `Seccomp_filters` lines of `/proc/<pid>/status` | Real | 2 with a filter and 0 without; the count of filters |
-| `SECCOMP_RET_TRAP`, `_USER_NOTIF`, `_TRACE`, `_LOG` | Stub | EOPNOTSUPP from `SECCOMP_GET_ACTION_AVAIL`. A filter that returns one ends the process, as seccomp(2) says of an action the kernel does not know |
+| `SECCOMP_RET_TRAP`, `_USER_NOTIF`, `_LOG` | Stub | EOPNOTSUPP from `SECCOMP_GET_ACTION_AVAIL`. A filter that returns one ends the process, as seccomp(2) says of an action the kernel does not know |
 | `SECCOMP_SET_MODE_STRICT`, `PR_SET_SECCOMP` with `SECCOMP_MODE_STRICT` | Stub | EINVAL |
 | `SECCOMP_GET_NOTIF_SIZES` | Stub | EINVAL |
 | Filter flags `TSYNC`, `TSYNC_ESRCH`, `LOG`, `NEW_LISTENER`, `WAIT_KILLABLE_RECV` | Stub | EINVAL |
@@ -50,6 +50,9 @@ System call entry on both architectures tests one word of the calling thread's s
 call. The word is 0 for a thread without filters, and the call goes on. A thread with filters runs each of them, the
 newest first. The strictest action wins, in seccomp(2)'s order, and of equal actions the newest filter's data counts.
 
+- **TRACE** stops the thread and tells its [tracer](ptrace.md), if that asked for the event (`PTRACE_O_TRACESECCOMP`).
+  The tracer may change the call. Then the filters look at it again, and a second TRACE lets it run. Without such a
+  tracer the call fails with ENOSYS.
 - **ERRNO** returns the errno, at most 4095, and the call does not run. 0 is a success. An errno that means something
   inside the kernel, such as 512, reaches the program as it is.
 - **KILL_THREAD** ends the calling thread. When it is the process's last one, the process ends by SIGSYS.
@@ -67,9 +70,8 @@ change with them (`TSYNC` is a stub).
 ## Differences from Linux
 
 - Scratch memory starts at 0. Linux refuses a program that may read a word it has not written.
-- `SECCOMP_RET_LOG` lets the call run on Linux; here it ends the process, like the other three missing actions.
-- `SECCOMP_RET_USER_NOTIF` without a listener and `SECCOMP_RET_TRACE` without a tracer give ENOSYS on Linux.
-  Breenix has neither listeners nor tracers, and ends the process.
+- `SECCOMP_RET_LOG` lets the call run on Linux; here it ends the process, like the other two missing actions.
+- `SECCOMP_RET_USER_NOTIF` without a listener gives ENOSYS on Linux. Breenix has no listeners, and ends the process.
 
 ## Sources
 

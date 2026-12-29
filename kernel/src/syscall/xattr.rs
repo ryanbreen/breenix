@@ -18,16 +18,35 @@ pub(super) fn dispatch(number: u64, args: [u64; 6]) -> SyscallResult {
     }
 }
 
-fn target(nr: u64, arg: u64, cred: &Credentials) -> Result<(Arc<VNode>, bool), u64> {
+/// What the attributes belong to.
+enum Object {
+    /// A file, and whether its mount is read-only.
+    File(Arc<VNode>, bool),
+    /// A socket, with the name of its protocol.
+    Socket(&'static [u8]),
+}
+
+/// The one attribute that each socket has, on Linux and here.
+const PROTOCOL: &[u8] = b"system.sockprotoname";
+
+fn socket(kind: &FdKind) -> Option<Object> {
+    let FdKind::Socket(socket) = kind else { return None };
+    Some(Object::Socket(socket.protocol_name()))
+}
+
+fn target(nr: u64, arg: u64, cred: &Credentials) -> Result<Object, u64> {
     if matches!(nr, FSETXATTR | FGETXATTR | FLISTXATTR | FREMOVEXATTR) {
         let entry = metadata::io_entry(arg as i32)?;
+        if let Some(object) = socket(&entry.kind) {
+            return Ok(object);
+        }
         let node = match (&entry.namespace_node, &entry.kind) {
             (Some(node), _) => node.clone(),
             (_, FdKind::RegularFile(file)) => file.open.node.clone(),
             (_, FdKind::Directory(dir)) => dir.lock().open.node.clone(),
             _ => return Err(EOPNOTSUPP as u64),
         };
-        return Ok((node, entry.mount_flags().read_only));
+        return Ok(Object::File(node, entry.mount_flags().read_only));
     }
     let path = userptr::copy_path_bytes_from_user(arg)?;
     if path.is_empty() {
@@ -35,21 +54,49 @@ fn target(nr: u64, arg: u64, cred: &Credentials) -> Result<(Arc<VNode>, bool), u
     }
     let follow = !matches!(nr, LSETXATTR | LGETXATTR | LLISTXATTR | LREMOVEXATTR);
     let resolved = metadata::resolve_at(AT_FDCWD, &path, follow, cred)?;
+    // proc_pid_fd(5): the link leads to the open object itself.
+    if let (Target::Virtual, Some(object)) = (resolved.target, resolved.held.as_ref().and_then(|held| socket(&held.kind))) {
+        return Ok(object);
+    }
     match resolved.target {
         Target::Absent { .. } | Target::User { node: 0, .. } => Err(ENOENT as u64),
         Target::User { .. } | Target::Virtual => Err(EOPNOTSUPP as u64),
         Target::Inode { .. } => {
             let (_, node) = vfs::names::target(&resolved)?;
             let flags = resolved.mount_flags().ok_or(ENOENT as u64)?;
-            Ok((node, flags.read_only))
+            Ok(Object::File(node, flags.read_only))
         }
     }
 }
 
+/// The value is the name with its zero, and a buffer of no bytes asks for its length.
+fn socket_attribute(protocol: &[u8], op: Xattr<'_>) -> Result<usize, u64> {
+    let (from, to) = match op {
+        Xattr::Get { name: PROTOCOL, value } => (protocol, value),
+        Xattr::List { names } => (PROTOCOL, names),
+        _ => return Err(EOPNOTSUPP as u64),
+    };
+    let length = from.len() + 1;
+    if !to.is_empty() {
+        let to = to.get_mut(..length).ok_or(ERANGE as u64)?;
+        to[..from.len()].copy_from_slice(from);
+        to[from.len()] = 0;
+    }
+    Ok(length)
+}
+
 fn perform(nr: u64, a: [u64; 6]) -> Result<usize, u64> {
     let cred = Credentials::current(false)?;
-    let (node, read_only) = target(nr, a[0], &cred)?;
+    // Before the path is looked at, as on Linux.
+    if matches!(nr, SETXATTR | LSETXATTR | FSETXATTR) && a[3] > vfs::xattr::SIZE_MAX as u64 {
+        return Err(E2BIG as u64);
+    }
+    let object = target(nr, a[0], &cred)?;
     let apply = |op: Xattr<'_>| -> Result<usize, u64> {
+        let (node, read_only) = match &object {
+            Object::File(node, read_only) => (node, *read_only),
+            Object::Socket(protocol) => return socket_attribute(protocol, op),
+        };
         if matches!(op, Xattr::Set { .. } | Xattr::Remove { .. }) {
             if read_only {
                 return Err(EROFS as u64);

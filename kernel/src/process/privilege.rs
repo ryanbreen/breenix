@@ -163,19 +163,18 @@ fn note_privilege_used() {
     }
 }
 
-/// Whether a process with credentials `inspector` may read another process's
-/// private state (`/proc/<pid>/exe`, `kernel_output`, and later `fd`,
-/// `environ`, `mem` and ptrace attach) with credentials `target`. CAP_SYS_PTRACE
-/// lets it. Otherwise the target must hold no capability that the inspector lacks, the
-/// inspector's real user and group must equal each of the
-/// target's real, effective and saved IDs, and the target must not have
-/// changed effective IDs at or since exec: a set-ID program's memory may hold what its
-/// identity let it read, which its invoker may not.
-pub fn may_inspect(
-    inspector: &super::credentials::ProcessCredentials,
-    target: &super::credentials::ProcessCredentials,
-) -> bool {
-    inspector.may_inspect(target)
+/// Whether the calling thread may look into process `pid`'s private state, such
+/// as `/proc/<pid>/exe`, `environ`, and `fd`: `ProcessManager::may_access`,
+/// whose answer holds as long as the caller holds `manager`. A kernel thread
+/// may.
+pub fn may_look(manager: &super::ProcessManager, pid: super::ProcessId) -> bool {
+    let Some(tid) = crate::task::scheduler::current_thread_id() else {
+        return true;
+    };
+    match manager.find_process_by_thread(tid) {
+        Some((caller, _)) => manager.may_access(caller, pid, super::ptrace::Access::Look),
+        None => !crate::task::scheduler::thread_is_user(tid),
+    }
 }
 
 /// The calling process's credentials: root's for a kernel thread, or for boot
@@ -198,21 +197,13 @@ pub fn current_identity() -> Result<super::credentials::ProcessCredentials, u64>
     }
 }
 
-/// Refuse unless the caller may inspect process `pid` (`may_inspect`): ENOENT
+/// Refuse unless the caller may inspect process `pid` (`may_look`): ENOENT
 /// when it does not exist or has exited, EACCES when the caller may not.
 pub fn require_inspect(pid: u64) -> Result<(), u64> {
-    use crate::syscall::errno::ENOENT;
-    let own = crate::fs::procfs::current_pid() == Some(pid);
-    let inspector = current_identity()?;
+    const ENOENT: u64 = crate::syscall::errno::ENOENT as u64;
     let guard = super::manager();
-    let target = guard
-        .as_ref()
-        .and_then(|manager| manager.get_process(super::ProcessId::new(pid)))
-        .filter(|process| !process.is_terminated())
-        .ok_or(ENOENT as u64)?;
-    if own || may_inspect(&inspector, &target.cred) {
-        Ok(())
-    } else {
-        Err(EACCES as u64)
-    }
+    let manager = guard.as_ref().ok_or(ENOENT)?;
+    let id = super::ProcessId::new(pid);
+    manager.get_process(id).filter(|process| !process.is_terminated()).ok_or(ENOENT)?;
+    if may_look(manager, id) { Ok(()) } else { Err(EACCES as u64) }
 }

@@ -201,7 +201,8 @@ pub extern "C" fn rust_syscall_handler(frame: &mut SyscallFrame) {
     }
 
     // The one test of the entry hook (`EntryHook`): clear for a thread without
-    // filters, which goes on. The frame is read after it.
+    // filters and without a tracer that watches its calls, which goes on. The
+    // frame is read after it.
     if let Some(thread) = crate::task::thread::entry_hooked() {
         if refused_at_entry(thread, frame) {
             return;
@@ -230,7 +231,10 @@ pub extern "C" fn rust_syscall_handler(frame: &mut SyscallFrame) {
     // Dispatch to the appropriate syscall handler
     // NOTE: No logging here! This is the hot path.
     let result = match number {
-        Some(SyscallNumber::Exit) => super::handlers::sys_exit(args.0 as i32),
+        Some(SyscallNumber::Exit) => {
+            super::ptrace::exiting(args.0 as i32 & 0xff, frame);
+            super::handlers::sys_exit(args.0 as i32)
+        }
         Some(SyscallNumber::Write) => super::handlers::sys_write(args.0, args.1, args.2),
         Some(SyscallNumber::Read) => super::handlers::sys_read(args.0, args.1, args.2),
         Some(SyscallNumber::Yield) => super::handlers::sys_yield(),
@@ -260,7 +264,11 @@ pub extern "C" fn rust_syscall_handler(frame: &mut SyscallFrame) {
         Some(SyscallNumber::Getppid) => super::leaf::sys_getppid(),
         Some(SyscallNumber::GetTid) => super::leaf::sys_gettid(),
         Some(SyscallNumber::SetTidAddress) => super::handlers::sys_set_tid_address(args.0),
-        Some(SyscallNumber::ExitGroup) => super::handlers::sys_exit_group(args.0 as i32),
+        Some(SyscallNumber::ExitGroup) => {
+            super::handlers::end_thread_group_peers(args.0 as i32 & 0xff);
+            super::ptrace::exiting(args.0 as i32 & 0xff, frame);
+            super::handlers::sys_exit_group(args.0 as i32)
+        }
         Some(SyscallNumber::ClockGetTime) => {
             // NOTE: No logging here! Serial I/O takes thousands of cycles
             // and would cause the sub-millisecond precision test to fail.
@@ -630,36 +638,40 @@ pub extern "C" fn rust_syscall_handler(frame: &mut SyscallFrame) {
     crate::per_cpu::preemption_release();
 }
 
-/// Ask the filters of `thread`, the calling thread, about the call in `frame`.
-/// True when they refused it: the call did not run, and its return path has.
-/// It runs braked in a kill-custody section of its own with interrupts
-/// enabled, as a system call does, because a filter may take thousands of
-/// steps and ending the thread takes locks.
+/// Show the call in `frame` to the tracer of `thread`, the calling thread, and
+/// to its filters. True when they refused it: the call did not run, and its
+/// return path has. It runs braked in a kill-custody section of its own with
+/// interrupts enabled, as a system call does, because it may wait, a filter may
+/// take thousands of steps, and ending the thread takes locks.
 #[cold]
 #[inline(never)]
 fn refused_at_entry(thread: &crate::signal::ThreadSignals, frame: &mut SyscallFrame) -> bool {
-    use super::seccomp::Refusal;
+    use super::ptrace::Entry;
     const CLASS: super::class::SyscallClass = super::class::SyscallClass::Braked;
     let custody = crate::task::thread::KillCustody::enter_syscall_as(CLASS);
     x86_64::instructions::interrupts::enable();
     let number = frame.syscall_number();
-    let refusal = super::seccomp::refusal(thread, number, frame.rip, frame.args().into());
-    if let Some(refusal) = refusal {
+    let result = match super::ptrace::before_call(thread, frame, number) {
+        Entry::Run(number) => {
+            frame.rax = number;
+            None
+        }
+        Entry::Return(value) => Some(value),
+        // As for exit: the reschedule check in entry.asm switches away.
+        Entry::End(code) => {
+            super::ptrace::exiting(code, frame);
+            super::handlers::end_thread(code);
+            Some(0)
+        }
+    };
+    if let Some(value) = result {
         trace_entry(number);
-        let value = match refusal {
-            Refusal::Return(value) => value,
-            // As for exit: the reschedule check in entry.asm switches away.
-            Refusal::End(code) => {
-                super::handlers::end_thread(code);
-                0
-            }
-        };
         trace_exit(value as i64);
         frame.set_return_value(value);
     }
     crate::task::thread::syscall_return_braked(CLASS);
     drop(custody);
-    if refusal.is_none() {
+    if result.is_none() {
         x86_64::instructions::interrupts::disable();
         return false;
     }
@@ -707,10 +719,28 @@ pub extern "C" fn trace_iretq_to_ring3(_frame_ptr: *const u64) {
 /// process manager lock is held. If the lock is unavailable, it requests the
 /// reschedule check on this return, whose signal delivery runs before Ring 3.
 fn check_and_deliver_signals_on_syscall_return(frame: &mut SyscallFrame) {
+    if crate::per_cpu::current_thread().is_some_and(|thread| !thread.needs_user_return_check()) {
+        return;
+    }
+    work_before_ring3(frame);
+}
+
+/// The rest of `check_and_deliver_signals_on_syscall_return`, for a thread that
+/// has something to do. Its registers and stack are no cost of a call that has
+/// not.
+#[cold]
+#[inline(never)]
+fn work_before_ring3(frame: &mut SyscallFrame) {
     // A stop holds the thread, outside PM, until SIGCONT; what is pending then
     // is checked again, in this loop rather than by recursion.
-    while deliver_signals_on_syscall_return(frame) {
-        crate::signal::delivery::hold_stopped_thread_on_syscall_return();
+    // A traced thread tells its tracer of each signal before it is delivered.
+    loop {
+        super::ptrace::report(frame);
+        if deliver_signals_on_syscall_return(frame) {
+            crate::signal::delivery::hold_stopped_thread_on_syscall_return();
+        } else if !super::ptrace::owes_more() {
+            break;
+        }
     }
 }
 
@@ -745,6 +775,11 @@ fn deliver_signals_on_syscall_return(frame: &mut SyscallFrame) -> bool {
             // waits out a holder on another CPU. A deferred SIGKILL cannot
             // wait for that.
             crate::signal::delivery::exit_if_killed_on_syscall_return();
+            if crate::per_cpu::current_thread().is_some_and(|thread| thread.signals.mirror.traced()) {
+                // Its tracer has let through what is delivered here: the
+                // caller waits for the lock and comes back.
+                return true;
+            }
             crate::per_cpu::set_resched_wanted(true);
             return false;
         }
@@ -759,6 +794,9 @@ fn deliver_signals_on_syscall_return(frame: &mut SyscallFrame) -> bool {
 
             // Check if there are any deliverable signals, or a stop in force
             if !crate::signal::delivery::needs_action_on_return_to_user(process) {
+                if process.signals.restore_wait_mask() {
+                    return true;
+                }
                 process.signals.clear_quiet_return_hint();
                 return false;
             }
@@ -773,7 +811,11 @@ fn deliver_signals_on_syscall_return(frame: &mut SyscallFrame) -> bool {
             // Ring 3 runs again. It is carried out without the lock held and
             // does not return.
             if let Some(sig) = crate::signal::delivery::take_fatal_default_signal(process) {
+                let code = crate::signal::delivery::signal_death_exit_code(process, sig);
                 drop(manager_guard);
+                if sig != crate::signal::constants::SIGKILL {
+                    super::ptrace::exiting(code, frame);
+                }
                 crate::signal::delivery::exit_by_signal_on_syscall_return(sig);
             }
 

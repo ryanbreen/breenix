@@ -293,6 +293,7 @@ pub fn state_text(state: u8) -> &'static str {
     match state {
         b'R' => "R (running)",
         b'T' => "T (stopped)",
+        b't' => "t (tracing stop)",
         b'Z' => "Z (zombie)",
         b'D' => "D (disk sleep)",
         _ => "S (sleeping)",

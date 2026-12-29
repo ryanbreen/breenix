@@ -251,8 +251,16 @@ fn sys_exit_aarch64(_exit_code: i32, custody: Option<task::thread::KillCustody>,
 
 @EXIT_BY_SIGNAL@
 
+pub mod syscall {
+    pub mod ptrace {
+        /// Nobody traces the thread, so no tracer hears of its exit.
+        pub fn exiting(_status: i32, _frame: &mut u64) {}
+    }
+}
+
 /// The syscall return's check, down to its fatal-signal branch.
 fn deliver_fatal_signal() {
+    let frame = &mut 0u64;
     let current_thread_id = task::scheduler::current_thread_id().expect("a current thread");
     let mut manager_guard = crate::process::manager();
     if let Some(ref mut manager) = *manager_guard {

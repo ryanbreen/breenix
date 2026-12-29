@@ -14,6 +14,7 @@ Run with the repository's toolchain (rust-toolchain.toml): rustc --test.
 """
 from pathlib import Path
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -57,13 +58,35 @@ assert steps == sorted(steps), "a new thread is published before it has its crea
 assert clone.count("inherit_stop(") == clone.count("child_process.signals = ") == 1
 assert "drop(manager_guard)" not in clone[steps[0]:steps[2]], "a stop can land between the look and the publication"
 
+# One function ends a trace, and so wakes whoever may wait for the tracee. `end_stop` drops one that has ended, once
+# the thread has taken its tracer's last answer. Each reap is made after the trace has ended.
+ENDS = re.compile(r"\btrace\s*\.take\(\)|\btrace\s*=\s*None|\btrace\.let_go\(|\btrace\.gone\s*=|\btrace\.former\s*=")
+ends = {}
+for path in sorted((ROOT / "kernel/src").rglob("*.rs")):
+    source = path.read_text(encoding="utf-8")
+    if "ptrace" in source and path != ROOT / "kernel/src/process/ptrace.rs" and ENDS.search(source):
+        ends[str(path.relative_to(ROOT / "kernel/src"))] = len(ENDS.findall(source))
+end_trace, ptrace_calls = block(manager, "fn end_trace("), read("syscall/ptrace.rs")
+assert ends == {"process/manager.rs": len(ENDS.findall(end_trace)),
+                "syscall/ptrace.rs": len(ENDS.findall(block(ptrace_calls, "fn end_stop(")))}, f"a trace ends elsewhere: {ends}"
+assert manager.count(".child_waiters(of)") == end_trace.count(".child_waiters(of)") == 1
+for reaps, count in ((block(manager, "fn exec_take_over_group("), 2), (block(wait, "fn complete_wait("), 2)):
+    assert reaps.count(".end_trace(") == count and reaps.index("TraceEnd::Reaped") < reaps.index(".reap_row(")
+assert "self.has_tracer(child)" in block(manager, "fn reap_if_unwaited(")
+
 MANAGER = ["get_process", "get_process_mut", "thread_group_of", "group_rows", "group_rows_mut", "wait_children",
            "leader_waits_for_group", "group_has_other_live_rows", "child_waiters", "child_waiters_beside",
-           "more_child_waiters", "child_waiters_after"]
-DELIVERY = ["notify_parent_of_job_change_locked", "mark_stopped", "inherit_stop", "stop_thread_group", "group_stop", "complete_stop_report"]
+           "more_child_waiters", "child_waiters_after", "traces", "has_tracer", "held_for_tracer", "is_child_of", "tracees", "end_told_late", "take_traced_end",
+           "end_trace", "abandoned_tracee", "parent_of_process",
+           "report_exit", "reap_if_unwaited", "declines_zombies"]
+DELIVERY = ["wake_traced", "child_exit_info", "notify_parent_of_job_change_locked", "mark_stopped", "inherit_stop", "stop_thread_group", "group_stop", "complete_stop_report"]
 job_start = process.index("/// A stop or continue a parent has not yet collected")
 
+# ptrace(2)'s states, without their own tests, which tools/process-needs-host-tests runs.
+ptrace = read("process/ptrace.rs").split("#[cfg(test)]")[0]
+
 harness = r'''
+#![feature(allocator_api)]
 #![allow(dead_code, unused_imports, unused_variables, unused_mut)]
 extern crate alloc;
 use std::collections::BTreeMap;
@@ -84,6 +107,9 @@ pub mod log {
 }
 
 #[derive(Default)]
+pub struct Entry;
+impl Entry { pub fn set_traced(&self, _: bool) {} }
+#[derive(Default)]
 pub struct Mirror { stopped: AtomicBool }
 impl Mirror { pub fn set_job_stopped(&self, stopped: bool) { self.stopped.store(stopped, Ordering::Relaxed); } }
 #[derive(Default)]
@@ -92,12 +118,17 @@ pub struct ThreadSignals {
     pub quiet_wait_mutations: AtomicU64,
     pub return_work: AtomicBool,
     pub mirror: Mirror,
+    pub entry: Entry,
 }
 #[derive(Default)]
 pub struct Action { pub flags: u64 }
+impl Action { pub fn is_ignore(&self) -> bool { false } }
 #[derive(Default)]
-pub struct Signals { pub thread: ThreadSignals, action: Action }
+pub struct Signals { pub thread: ThreadSignals, action: Action, traced: bool }
 impl Signals {
+    pub fn is_traced(&self) -> bool { self.traced }
+    pub fn set_traced(&mut self, traced: bool) { self.traced = traced; }
+    pub fn set_owes(&self, _: bool) {}
     pub fn get_handler(&self, _sig: u32) -> &Action { &self.action }
     pub fn has_deliverable_signals(&self) -> bool { false }
     pub fn clear_pending(&mut self, _sig: u32) {}
@@ -132,8 +163,11 @@ pub struct Row {
     pub main_thread: Option<Thread>,
     pub signals: Signals,
     pub cpu: Cpu,
+    pub trace: Option<Box<process::ptrace::Trace<ProcessId>>>,
 }
 impl Row {
+    @@ROW@@
+    pub fn is_non_leader_thread(&self) -> bool { self.thread_group_id.is_some_and(|group| group != self.id.0) }
     pub fn is_terminated(&self) -> bool { self.exit_code.is_some() }
     pub fn is_tombstone(&self) -> bool { self.reaped }
     pub fn cr3_value(&self) -> Option<u64> { None }
@@ -150,7 +184,8 @@ impl Rows for BTreeMap<ProcessId, Row> {
 }
 
 pub struct Manager { processes: BTreeMap<ProcessId, Row> }
-use process::manager::ChildWaiters;
+use process::manager::{ChildWaiters, GroupExited, ReapOutcome, TraceEnd, TraceEnded};
+use process::ptrace;
 impl Manager {
 @@MANAGER@@
     pub fn find_process_by_thread(&self, tid: u64) -> Option<(ProcessId, &Row)> {
@@ -172,15 +207,23 @@ static MANAGER: Mutex<Option<Manager>> = Mutex::new(None);
 static CURRENT: AtomicU64 = AtomicU64::new(0);
 /// The threads woken for a child's change, in order.
 static WOKEN: Mutex<Vec<u64>> = Mutex::new(Vec::new());
-/// Acquisitions of PROCESS_MANAGER left before another thread reaps this PID.
+/// Acquisitions of PROCESS_MANAGER left before another thread reaps this PID, or
+/// as its tracer, 30, takes its end.
 static RIVAL: Mutex<Option<(usize, u64)>> = Mutex::new(None);
 
 pub mod process {
     pub use crate::{Manager as ProcessManager, ProcessId};
     pub mod process { pub use crate::{Adopted, JobReport, Row as Process}; }
+    pub mod ptrace {
+@@PTRACE@@
+    }
     pub mod manager {
         use crate::{ProcessId, Row as Process};
         pub enum ReapOutcome { Claimed(Option<Process>), Refused }
+        pub @@GROUP_EXITED@@
+        pub @@TRACE_END@@
+        pub @@TRACE_ENDED@@
+        @@SETTLE@@
         @@WAITERS@@
     }
     pub fn manager() -> crate::MutexGuard<'static, Option<crate::Manager>> {
@@ -188,7 +231,12 @@ pub mod process {
         let mut rival = crate::RIVAL.lock().unwrap();
         *rival = match *rival {
             Some((0, pid)) => {
-                let _ = guard.as_mut().unwrap().reap_row(ProcessId(pid), ProcessId(0), 0);
+                let (manager, pid) = (guard.as_mut().unwrap(), ProcessId(pid));
+                if manager.held_for_tracer(pid) {
+                    let _ = manager.end_trace(pid, crate::process::manager::TraceEnd::LetGo(0, (0, 0)));
+                } else {
+                    let _ = manager.reap_row(pid, ProcessId(0), 0);
+                }
                 None
             }
             Some((left, pid)) => Some((left - 1, pid)),
@@ -241,6 +289,7 @@ pub mod task {
         use super::scheduler;
         use crate::process::ProcessId;
         pub(crate) @@WAKE@@
+        pub(crate) @@WAKE_PARENT@@
     }
 }
 pub mod tracing { pub mod providers { pub mod process {
@@ -267,7 +316,7 @@ pub mod signal {
         pub fn child(_code: i32, _pid: u32, _uid: u32, _status: i32) -> Self { SigInfo }
     }
     pub mod delivery {
-        use super::{constants::*, SigInfo};
+        use super::{constants::*, types::child_exit_code_status, SigInfo};
         use crate::process::{process::{JobReport, Process}, ProcessId, ProcessManager};
         #[derive(Clone, Copy)]
         pub @@NOTIFICATION@@
@@ -314,7 +363,7 @@ fn row(id: u64, group: u64, parent: u64) -> Row {
     Row {
         id: ProcessId(id), parent: Some(ProcessId(parent)), children: Vec::new(), thread_group_id: Some(group),
         pgid: ProcessId(group), cred: Cred::default(), job: JobControl::default(), exit_code: None, reaped: false, adopted: Adopted::Settled,
-        main_thread: Some(Thread { id: id + 1000 }), signals: Signals::default(), cpu: Cpu::default(),
+        main_thread: Some(Thread { id: id + 1000 }), signals: Signals::default(), cpu: Cpu::default(), trace: None,
     }
 }
 
@@ -459,6 +508,162 @@ fn a_new_thread_has_the_stop_of_its_process() {
     }
 }
 
+/// Process 21, traced by process 30 and a child of 10, ends: 30 hears first, and
+/// 10 finds a child that has not ended until 30 has waited for it. When 30 has let
+/// 21 go, 10 hears at once, and when 30 has ended, as soon as its traces are
+/// (ptrace(2), "Death under ptrace").
+#[test]
+fn the_end_of_a_traced_child_is_told_to_its_tracer_and_then_to_its_parent() {
+    let traced = |gone, tracer_ended| {
+        let mut child = exited(row(21, 21, 10), 3);
+        let tracer = process::ptrace::Tracer { process: ProcessId(30), thread: ProcessId(30), capable: false };
+        let mut trace = process::ptrace::Trace::try_new(tracer, true, 0).unwrap();
+        trace.gone = gone;
+        child.trace = Some(trace);
+        let tracer = if tracer_ended { exited(row(30, 30, 1), 0) } else { row(30, 30, 1) };
+        install(vec![row(10, 10, 1), tracer, child], 10);
+    };
+    let mut status = 0i32;
+    let to_status = &mut status as *mut i32 as u64;
+    traced(false, false);
+    assert_eq!(sys_waitpid(21, to_status, WNOHANG, 0), SyscallResult::Ok(0));
+    CURRENT.store(1030, Ordering::Relaxed);
+    assert_eq!(sys_waitpid(21, to_status, WNOHANG, 0), SyscallResult::Ok(21));
+    assert_eq!((status, woken()), (3 << 8, vec![1010, 1030]));
+    assert_eq!(sys_waitpid(21, to_status, WNOHANG, 0), ECHILD);
+    CURRENT.store(1010, Ordering::Relaxed);
+    assert_eq!(sys_waitpid(21, to_status, WNOHANG, 0), SyscallResult::Ok(21));
+    for (gone, tracer_ended) in [(true, false), (false, true)] {
+        traced(gone, tracer_ended);
+        assert_eq!(release(), if gone { vec![] } else { vec![1010] });
+        assert_eq!(sys_waitpid(21, to_status, WNOHANG, 0), SyscallResult::Ok(21));
+    }
+}
+
+/// `row`, traced by `thread` of `process`.
+fn traced_by(mut row: Row, process: u64, thread: u64) -> Row {
+    let tracer = process::ptrace::Tracer { process: ProcessId(process), thread: ProcessId(thread), capable: false };
+    row.trace = Some(process::ptrace::Trace::try_new(tracer, true, 0).unwrap());
+    row
+}
+/// A child of 10 that has ended, traced by the first thread of `tracer`.
+fn traced_and_ended(tracer: u64) -> Row { traced_by(exited(row(21, 21, 10), 3), tracer, tracer) }
+
+/// The threads woken since this was asked last, each once.
+fn woken() -> Vec<u64> {
+    let mut woken = std::mem::take(&mut *WOKEN.lock().unwrap());
+    woken.sort();
+    woken.dedup();
+    woken
+}
+/// What the end of a tracer's thread does in steps (`release_one`), and whom that wakes.
+fn release() -> Vec<u64> {
+    while let Some(ended) = process::with_process_manager(|m| {
+        let (pid, _) = m.abandoned_tracee()?;
+        m.end_trace(pid, TraceEnd::LetGo(0, (0, 0)))
+    })
+    .unwrap()
+    {
+        ended.settle();
+    }
+    woken()
+}
+
+/// Thread 31 of process 30 traces 22, a thread of 21's process, and 30 waits for it. 31 ends, and before its traces
+/// are let go 22 ends too: 22 stays until then, and 30 is woken and finds nothing left (ECHILD). So it is when 22
+/// runs on, or ended before its tracer.
+#[test]
+fn the_end_of_a_tracers_thread_wakes_the_others_whenever_the_tracee_ends() {
+    for (tracee_ended, first) in [(false, false), (true, false), (true, true)] {
+        let mut tracee = traced_by(row(22, 21, 21), 30, 31);
+        tracee.exit_code = first.then_some(0);
+        install(vec![row(10, 10, 1), row(21, 21, 10), tracee, row(30, 30, 1), row(31, 30, 1)], 30);
+        if !first {
+            assert_eq!(sys_waitpid(22, 0, WNOHANG, 0), SyscallResult::Ok(0));
+        }
+        process::with_process_manager(|m| {
+            m.get_process_mut(ProcessId(31)).unwrap().exit_code = Some(0);
+            if tracee_ended {
+                m.get_process_mut(ProcessId(22)).unwrap().exit_code = Some(0);
+                assert!(m.reap_if_unwaited(ProcessId(22)).is_none());
+                assert!(m.get_process(ProcessId(22)).is_some(), "reaped with its trace");
+            }
+        });
+        assert!(release().contains(&1030), "ended {tracee_ended}, first {first}");
+        assert_eq!(sys_waitpid(22, 0, 0, 0), ECHILD);
+        let left = process::with_process_manager(|m| m.get_process(ProcessId(22)).is_some()).unwrap();
+        assert_eq!(left, !tracee_ended, "a thread that has ended is nobody's to wait for");
+    }
+}
+
+/// 22, a thread of 21's process, executes a program and takes the number 21. Every thread of the process that traces
+/// 22, and that has asked for no event, is woken, and so is the parent's. The trace goes on with the number it had.
+#[test]
+fn a_number_that_an_exec_takes_away_wakes_who_waits_for_it() {
+    install(vec![row(10, 10, 1), row(21, 21, 10), traced_by(row(22, 21, 21), 30, 31), row(30, 30, 1), row(31, 30, 1)], 30);
+    let ended = process::with_process_manager(|m| m.end_trace(ProcessId(22), TraceEnd::Renumbered)).unwrap().unwrap();
+    ended.settle();
+    assert_eq!(woken(), [1010, 1030, 1031]);
+    process::with_process_manager(|m| {
+        let trace = m.get_process(ProcessId(22)).unwrap().trace.as_ref().unwrap();
+        assert_eq!((trace.gone, trace.former), (false, Some(22)));
+    });
+}
+
+/// Two threads of a tracer find the same end: one takes it, the other has
+/// nothing left to wait for, and the child stays for its parent.
+#[test]
+fn one_thread_of_a_tracer_takes_the_end_and_leaves_the_child() {
+    install(vec![row(10, 10, 1), row(30, 30, 1), row(31, 30, 1), traced_and_ended(30)], 31);
+    *RIVAL.lock().unwrap() = Some((1, 21));
+    let mut status = 77i32;
+    let to_status = &mut status as *mut i32 as u64;
+    assert_eq!((sys_waitpid(21, to_status, 0, 0), status), (ECHILD, 77));
+    CURRENT.store(1010, Ordering::Relaxed);
+    assert_eq!((sys_waitpid(21, to_status, 0, 0), status), (SyscallResult::Ok(21), 3 << 8));
+}
+
+/// A tracer that ignores SIGCHLD, or wants no zombies, waits for a tracee all
+/// the same: each of its threads is woken, one gets the end, and the parent
+/// after it. When the parent itself traces, the child goes with that wait, or
+/// at once when the tracer has gone without one.
+#[test]
+fn a_tracer_that_wants_no_zombies_hears_of_the_end() {
+    let declining = |id| {
+        let mut row = row(id, id, 1);
+        row.signals.action.flags = signal::constants::SA_NOCLDWAIT;
+        row
+    };
+    let mut status = 0i32;
+    let to_status = &mut status as *mut i32 as u64;
+    let end = || {
+        let (pid, told) = process::with_process_manager(|m| {
+            assert!(m.reap_if_unwaited(ProcessId(21)).is_none());
+            m.take_traced_end().unwrap()
+        })
+        .unwrap();
+        task::process_task::wake_child_waiters(told.waiters, pid);
+        assert!(process::with_process_manager(|m| m.take_traced_end().is_none()).unwrap(), "told twice");
+    };
+    install(vec![row(10, 10, 1), declining(30), row(31, 30, 1), traced_and_ended(30)], 30);
+    end();
+    assert_eq!(*WOKEN.lock().unwrap(), [1030, 1031]);
+    assert_eq!((sys_waitpid(21, to_status, 0, 0), status), (SyscallResult::Ok(21), 3 << 8));
+    assert_eq!(sys_waitpid(21, to_status, 0, 0), ECHILD);
+    CURRENT.store(1010, Ordering::Relaxed);
+    assert_eq!(sys_waitpid(21, to_status, 0, 0), SyscallResult::Ok(21));
+
+    install(vec![declining(10), traced_and_ended(10)], 10);
+    end();
+    assert_eq!(sys_waitpid(21, to_status, 0, 0), SyscallResult::Ok(21));
+    assert_eq!(sys_waitpid(21, to_status, 0, 0), ECHILD);
+    install(vec![declining(10), traced_and_ended(10)], 10);
+    process::with_process_manager(|m| {
+        let _ = m.end_trace(ProcessId(21), TraceEnd::LetGo(0, (0, 0)));
+    });
+    assert_eq!(sys_waitpid(21, to_status, 0, 0), ECHILD);
+}
+
 /// A process whose first thread has ended is still stopped as a whole, and its
 /// parent's wait reports the stop once, in any of the parent's threads.
 #[test]
@@ -479,7 +684,14 @@ waiters = block(manager, "pub(crate) struct ChildWaiters {") + "\n" + block(mana
 for name, text in {
     "ADOPTED": "#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]\n" + block(process, "pub enum Adopted"),
     "JOB": process[job_start:process.index("/// Where the row sits", job_start)],
-    "MANAGER": "\n".join(block(manager, "fn " + name + "(") for name in MANAGER),
+    "MANAGER": "\n".join(block(manager, "fn " + name + "(") for name in MANAGER).replace("super::ptrace::", "ptrace::"),
+    "ROW": block(process, "pub fn held_by_stop(") + block(process, "pub fn note_trace("),
+    "PTRACE": ptrace,
+    "GROUP_EXITED": block(manager, "struct GroupExited {"),
+    "TRACE_END": block(manager, "enum TraceEnd {"),
+    "TRACE_ENDED": block(manager, "struct TraceEnded {").replace("super::ptrace::", "crate::process::ptrace::"),
+    "SETTLE": block(ptrace_calls, "impl TraceEnded {"),
+    "WAKE_PARENT": block(process_task, "fn wake_group_parent("),
     # The fields are private to manager.rs, which holds the walk that fills them.
     "WAITERS": waiters.replace("    group: u64", "    pub group: u64").replace("    threads: [", "    pub threads: [")
                       .replace("    count: usize", "    pub count: usize").replace("    last: Proc", "    pub last: Proc")
@@ -487,7 +699,8 @@ for name, text in {
     "WAKE": block(process_task, "fn wake_child_waiters("),
     "CHILD_STATUS": block(read("signal/types.rs"), "fn child_exit_code_status("),
     "NOTIFICATION": block(delivery, "struct JobNotification {"),
-    "DELIVERY": "\n".join(block(delivery, "fn " + name + "(") for name in DELIVERY),
+    "DELIVERY": "\n".join(block(delivery, "fn " + name + "(") for name in DELIVERY)
+                         .replace("fn child_exit_info", "pub fn child_exit_info"),
     "WAIT": wait.replace("log::", "crate::log::"),
     "ROOT": str(ROOT),
 }.items():

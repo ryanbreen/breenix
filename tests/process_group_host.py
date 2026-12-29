@@ -23,8 +23,10 @@ methods = "\n".join(item(manager, "fn " + name + "(") for name in (
     "credentials_after_exec", "exec_credentials_hold",
     "thread_group_of", "leader_waits_for_group", "group_has_other_live_rows",
     "mark_adopted", "take_adopted", "report_exit", "reap_if_unwaited", "declines_zombies", "parent_of_process",
-    "surviving_thread",
-)).replace("super::credentials::", "credentials::")
+    "surviving_thread", "traces", "has_tracer", "held_for_tracer",
+)).replace("super::credentials::", "credentials::").replace("super::ptrace::", "ptrace::")
+# ptrace(2)'s states, without their own tests, which tools/process-needs-host-tests runs.
+ptrace = (ROOT / "kernel/src/process/ptrace.rs").read_text().split("#[cfg(test)]")[0]
 row_map = "\n".join(item(manager, signature) for signature in (
     "trait ProcessRowMap", "impl ProcessRowMap for", "pub(crate) struct GroupExited", "pub(crate) enum ReapOutcome",
 )).replace("Rows<", "BTreeMap<")
@@ -72,7 +74,12 @@ pub mod fs {
 pub mod capability;
 #[path = "CREDENTIALS_PATH"]
 pub mod credentials;
+#[allow(dead_code)]
+pub mod ptrace {
+PTRACE_STATES
+}
 pub struct Process {
+    pub trace: Option<Box<ptrace::Trace<ProcessId>>>,
     pub reaper: ReaperState,
     pub thread_group_id: Option<u64>,
     pub children: ChildList,
@@ -164,6 +171,7 @@ fn row(group: u64, child_ids: &[u64]) -> Process {
         children.push_reserved(ProcessId(pid));
     }
     Process {
+        trace: None,
         reaper: ReaperState::try_new_process().unwrap(),
         thread_group_id: Some(group),
         children,
@@ -266,7 +274,7 @@ unsafe impl std::alloc::GlobalAlloc for Memory {
 #[global_allocator]
 static MEMORY: Memory = Memory;
 pub mod signal {
-    pub mod constants { pub const SI_USER: i32 = 0; pub const SIGCHLD: u32 = 17; pub const SA_NOCLDWAIT: u64 = 2; }
+    pub mod constants { pub const SI_USER: i32 = 0; pub const SIGTRAP: u32 = 5; pub const SIGCHLD: u32 = 17; pub const SA_NOCLDWAIT: u64 = 2; }
     pub mod delivery { pub fn child_exit_info(row: &crate::Process) -> u64 { row.pgid.0 } }
 }
 /// The senders of what an exit owes, with a SIGKILL that ends its process at once, on
@@ -604,12 +612,29 @@ fn children_remain_in_group_when_spawning_thread_exits() {
     m.settle_exit_children(ProcessId(11), true);
     assert_eq!(m.processes.live_row(&ProcessId(20)).unwrap().parent, Some(ProcessId(1)));
 }
+/// A set-user-ID program that a traced process starts gains its owner only from a
+/// tracer that had CAP_SYS_PTRACE when it attached, or that has let it go
+/// (ptrace(2), "Tracing"; execve(2)).
+#[test]
+fn a_traced_program_gains_no_rights_that_its_tracer_may_not_have() {
+    let set_id = credentials::ExecIdentity { uid: Some(0), gid: Some(0), ..Default::default() };
+    let mut m = manager();
+    m.processes.live_row_mut(&ProcessId(20)).unwrap().cred.setuid(5).unwrap();
+    for (capable, gone, euid) in [(false, false, 5), (true, false, 0), (false, true, 0)] {
+        let tracer = ptrace::Tracer { process: ProcessId(30), thread: ProcessId(30), capable };
+        let mut trace = ptrace::Trace::try_new(tracer, true, 0).unwrap();
+        trace.gone = gone;
+        m.processes.live_row_mut(&ProcessId(20)).unwrap().trace = Some(trace);
+        let cred = m.credentials_after_exec(ProcessId(20), set_id).unwrap();
+        assert_eq!((cred.uid, cred.euid), (5, euid), "capable {capable}, let go {gone}");
+    }
+}
 /// Rows 10 and 11 are one process's threads and share their context, as CLONE_FS
 /// threads do. Only a live row of another process that shares it withholds
 /// the identity, whichever thread asks.
 #[test]
 fn only_an_outside_sharer_withholds_a_set_id_identity() {
-    let set_id = credentials::ExecIdentity { uid: Some(7), gid: Some(8) };
+    let set_id = credentials::ExecIdentity { uid: Some(7), gid: Some(8), ..Default::default() };
     let ids = |m: &Manager, pid: u64, image| m.credentials_after_exec(ProcessId(pid), image)
         .map(|c| [c.uid, c.euid, c.suid, c.gid, c.egid, c.sgid]);
     let mut m = manager();
@@ -818,7 +843,8 @@ for key, text in {
     "ROW_MAP": row_map,
     "CHANGE": change,
     "PERMISSION": permission,
-    "SURVIVORS": survivors,
+    "PTRACE_STATES": ptrace,
+    "SURVIVORS": survivors.replace("super::ptrace::release_one()", "false"),  # No row that ends here traces another.
     "REAPER_STATE": reaper,
 }.items():
     harness = harness.replace(key, text)

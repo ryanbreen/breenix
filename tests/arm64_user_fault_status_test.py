@@ -172,6 +172,7 @@ fn copy_from_user(_: *const signal::types::SignalFrame) -> Result<signal::types:
 /// The signal it raises ends the program before user mode, whatever its handlers.
 fn force_sigreturn_segv(_: u64) { REFUSED.set(true) }
 fn note_handler_return() {}
+@PSTATE_MASK@
 fn apply_frame_alt_stack(_: &mut process::Row, _: &(), _: u64) {}
 @SIGRETURN@
 
@@ -318,6 +319,8 @@ class UserFaultStatus(unittest.TestCase):
                  .replace('@RAISE@', item(exception, 'fn raise_el0_fault_signal('))
                  .replace('@REGS@', ', '.join(f'x{n}: u64' for n in range(31)))
                  .replace('@SIGRETURN@', item(read('kernel/src/syscall/signal.rs'), 'pub fn sys_sigreturn_with_frame_aarch64('))
+                 .replace('@PSTATE_MASK@', next(line for line in read('kernel/src/syscall/signal.rs').splitlines()
+                                                if line.startswith('pub const USER_PSTATE_MASK')))
                  .replace('@PREDICATE@', predicate))
 
     def test_a_thread_that_delivery_ended_stays_in_the_kernel(self):
