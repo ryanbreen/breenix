@@ -16,6 +16,7 @@ pub(crate) fn classified(error: &str) -> Option<Errno> {
         "Cannot remove root directory"
         | "Home ext2 mount is pinned"
         | "Root ext2 mount is pinned"
+        | "A file of the ext2 filesystem is mapped"
         | "The disk is open for writing" => EBUSY,
         "Destination already exists" | "Directory already exists" | "File already exists" => EEXIST,
         "File too large" => EFBIG,
@@ -33,10 +34,14 @@ pub(crate) fn classified(error: &str) -> Option<Errno> {
         | "Path must be absolute"
         | "Paths must be absolute"
         | "Symlink target cannot be empty"
-        | "ext2 features that this driver does not have" => EINVAL,
+        | "ext2 features that this driver does not have"
+        | "ext2 filesystem larger than its device"
+        | "ext4 journal has features that this driver does not have"
+        | "ext4 journal is on another disk" => EINVAL,
         "Block number out of range"
         | "Clean state did not reach disk"
         | "Corrupt directory entry"
+        | "Corrupt extended attributes"
         | "Corrupt directory size"
         | "Corrupt parent link count"
         | "Failed to flush filesystem"
@@ -58,6 +63,7 @@ pub(crate) fn classified(error: &str) -> Option<Errno> {
         | "Failed to read clean state"
         | "Failed to read directory addressing"
         | "Failed to read directory data"
+        | "Failed to read extended attributes"
         | "Failed to read disk state"
         | "Failed to read ext2 superblock"
         | "Failed to read file content"
@@ -69,6 +75,7 @@ pub(crate) fn classified(error: &str) -> Option<Errno> {
         | "Failed to read orphan bitmap"
         | "Failed to read superblock"
         | "Failed to read symlink data block"
+        | "Failed to read the ext4 journal"
         | "Failed to reclaim resized suffix"
         | "Failed to release mapped reservation"
         | "Failed to reserve mapped blocks"
@@ -128,6 +135,9 @@ pub(crate) fn classified(error: &str) -> Option<Errno> {
         | "ext2 mount changed during shrink wait"
         | "ext2 mount unavailable"
         | "ext2 requires disk blocks of whole 512-byte sectors"
+        | "ext4 journal is damaged"
+        | "ext4 journal is too large"
+        | "ext4 superblock is damaged"
         | "incomplete userland generation"
         | "inode is linked"
         | "invalid userland completion record"
@@ -158,6 +168,7 @@ pub(crate) fn classified(error: &str) -> Option<Errno> {
         | "No memory for directory write plan"
         | "No memory for ext2 accounting"
         | "No memory for ext2 inode index"
+        | "No memory for extended attributes"
         | "No memory for ext2 mount"
         | "No memory for ext2 report"
         | "No memory for ext2 transfer"
@@ -175,6 +186,7 @@ pub(crate) fn classified(error: &str) -> Option<Errno> {
         | "No memory for sync leases"
         | "No memory for sync sequences"
         | "No memory for writeback handles"
+        | "No memory to reclaim resized suffix"
         | "Out of memory for file mapping"
         | "Out of memory for file page"
         | "Out of memory for writeback"
@@ -185,6 +197,7 @@ pub(crate) fn classified(error: &str) -> Option<Errno> {
         | "No space for another directory block"
         | "No space for directory addressing"
         | "No space for directory data"
+        | "No space for extended attributes"
         | "No space in directory" => ENOSPC,
         "Not a directory" | "Not a directory in path" | "Parent is not a directory" => ENOTDIR,
         "Directory not empty" => ENOTEMPTY,

@@ -20,21 +20,25 @@ pub enum Source {
     Disk(u8, u8),
     /// `/dev/loop<N>`.
     Loop(u8),
+    /// `/dev/loop<N>p<M>`.
+    LoopPart(u8, u8),
 }
 
 pub fn parse(admin: bool, flags: u64, source: &[u8]) -> Result<Source, u64> {
     validate(admin, flags)?;
-    if let Some(number) = source.strip_prefix(b"/dev/loop") {
-        return decimal(number).map(Source::Loop).ok_or(EINVAL as u64);
-    }
-    let numbers = source.strip_prefix(b"/dev/disk").ok_or(EINVAL as u64)?;
+    let on_loop = source.strip_prefix(b"/dev/loop");
+    let numbers = on_loop.or_else(|| source.strip_prefix(b"/dev/disk")).ok_or(EINVAL as u64)?;
     let mut numbers = numbers.splitn(2, |&byte| byte == b'p');
-    let disk = numbers.next().and_then(decimal).ok_or(EINVAL as u64)?;
+    let device = numbers.next().and_then(decimal).ok_or(EINVAL as u64)?;
     let part = match numbers.next() {
         Some(part) => decimal(part).filter(|&part| part != 0).ok_or(EINVAL as u64)?,
         None => 0,
     };
-    Ok(Source::Disk(disk, part))
+    Ok(match (on_loop, part) {
+        (None, part) => Source::Disk(device, part),
+        (Some(_), 0) => Source::Loop(device),
+        (Some(_), part) => Source::LoopPart(device, part),
+    })
 }
 
 /// A number up to 255 without a sign or leading zeros.

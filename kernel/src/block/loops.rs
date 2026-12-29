@@ -8,7 +8,9 @@
 //! pins its attachment: while there is one, the claim it holds
 //! (`block::claims`) refuses a detach and any change that moves a block, and
 //! while one of those runs, its own claim refuses a mount. An open is of the
-//! number, so it survives a detach and sees the next attachment.
+//! number, so it survives a detach and sees the next attachment. A partition is
+//! a part of the blocks as they were when it was opened: while one is open for
+//! writing no block moves, and one open for reading ends when they do.
 //!
 //! Two devices can have one file. Each mounted filesystem believes that it is
 //! the only writer of its blocks, and a swap area is one too, so either is
@@ -140,8 +142,9 @@ pub fn number_of(disk: usize) -> Option<u8> {
 /// A user of device `number`.
 pub struct Handle {
     number: u8,
-    /// A mount's: this attachment, whatever the number has later.
-    pinned: Option<Arc<Attachment>>,
+    /// A mount's or a partition's: this attachment, whatever the number has
+    /// later, as long as its blocks have this identity.
+    pinned: Option<(Arc<Attachment>, usize)>,
 }
 
 /// An open of device `number`, if there is such a device.
@@ -160,12 +163,14 @@ pub fn exists(number: u8) -> bool {
     slot(number).lock().present
 }
 
-/// A mount's handle on the file device `number` has now.
+/// A mount's or a partition's handle on the file device `number` has now.
 pub fn attached(number: u8) -> Option<Handle> {
     let mut state = slot(number).lock();
     let pinned = state.attached.clone()?;
     state.users += 1;
-    Some(Handle { number, pinned: Some(pinned) })
+    drop(state);
+    let identity = pinned.geometry.lock().identity;
+    Some(Handle { number, pinned: Some((pinned, identity)) })
 }
 
 impl Drop for Handle {
@@ -242,7 +247,11 @@ pub fn view(number: u8) -> View {
 impl Handle {
     fn view(&self) -> View {
         match &self.pinned {
-            Some(pinned) => View::new(self.number, Some(pinned.clone())),
+            Some((pinned, identity)) => {
+                let mut view = View::new(self.number, Some(pinned.clone()));
+                view.at.take_if(|(_, geometry)| geometry.identity != *identity);
+                view
+            }
             None => view(self.number),
         }
     }
@@ -350,10 +359,14 @@ impl BlockDevice for View {
 /// Exclude a mount of device `number` until this drops. The caller's own open
 /// for writing does not stand in the way.
 fn unmounted(number: u8) -> Result<Claim, i32> {
-    Claim::writer(extent(number)).map_err(|refused| match refused {
+    Claim::writer(extent(number)).map_err(claim_errno)
+}
+
+fn claim_errno(refused: Refused) -> i32 {
+    match refused {
         Refused::Busy => EBUSY,
         Refused::NoMemory => ENOMEM,
-    })
+    }
 }
 
 fn errno(error: BlockError) -> i32 {
@@ -470,6 +483,15 @@ pub fn detach(number: u8) -> Result<(), i32> {
     synced.map_err(|_| EIO)
 }
 
+/// Wait until the file that the last close took off device `number` is closed,
+/// for a system call that gave the device up. The file's filesystem can be
+/// unmounted then. `stop` ends the wait, which a frozen filesystem can draw out.
+pub fn wait_closed(number: u8, stop: impl Fn() -> bool) {
+    while slot(number).lock().closing.is_some() && !stop() {
+        pause();
+    }
+}
+
 /// LOOP_GET_STATUS64.
 pub fn status(number: u8) -> Result<Info64, i32> {
     let _control = control().lock();
@@ -482,30 +504,31 @@ pub fn status(number: u8) -> Result<Info64, i32> {
 }
 
 /// LOOP_SET_STATUS64. A new offset or limit moves the device's blocks, which
-/// is refused with EBUSY while it is mounted.
-pub fn set_status(number: u8, info: &Info64) -> Result<(), i32> {
+/// is refused with EBUSY while it or a partition of it is mounted, swap, or
+/// open for writing in another place. `own`: the claims of the caller's open.
+pub fn set_status(number: u8, info: &Info64, own: usize) -> Result<(), i32> {
     let (attachment, size) = measured(number)?;
     let _control = control().lock();
     unchanged(number, &attachment)?;
     let settings = attachment.settings.lock().changed(info)?;
-    attachment.apply(settings, size)?;
+    attachment.apply(settings, size, own)?;
     slot(number).lock().autoclear = settings.autoclear;
     Ok(())
 }
 
 /// LOOP_SET_BLOCK_SIZE. Another size than it has moves the device's blocks.
-pub fn set_block_size(number: u8, size: u64) -> Result<(), i32> {
+pub fn set_block_size(number: u8, size: u64, own: usize) -> Result<(), i32> {
     let (attachment, file) = measured(number)?;
     let block_size = block_size(size)?;
     let _control = control().lock();
     unchanged(number, &attachment)?;
     let settings = Settings { block_size, ..*attachment.settings.lock() };
-    attachment.apply(settings, file)
+    attachment.apply(settings, file, own)
 }
 
 /// LOOP_SET_CAPACITY: read the file's length again. A mounted device can grow
 /// but not lose blocks, nor grow into another's (`sole_mount`).
-pub fn set_capacity(number: u8) -> Result<(), i32> {
+pub fn set_capacity(number: u8, own: usize) -> Result<(), i32> {
     let (attachment, size) = measured(number)?;
     let _control = control().lock();
     unchanged(number, &attachment)?;
@@ -513,7 +536,7 @@ pub fn set_capacity(number: u8) -> Result<(), i32> {
     let was = *attachment.geometry.lock();
     if sectors < was.sectors {
         let settings = *attachment.settings.lock();
-        return attachment.relocate(settings, sectors);
+        return attachment.relocate(settings, sectors, own);
     }
     let grown = Geometry { sectors, ..was };
     if swap_elsewhere(&attachment, &grown) || mounted(number) && mounted_elsewhere(&attachment, &grown) {
@@ -643,11 +666,11 @@ pub fn marked_read_only(number: u8) -> bool {
 
 impl Attachment {
     /// `size` is the file's.
-    fn apply(&self, settings: Settings, size: u64) -> Result<(), i32> {
+    fn apply(&self, settings: Settings, size: u64, own: usize) -> Result<(), i32> {
         let was = *self.settings.lock();
         let place = |settings: &Settings| (settings.offset, settings.size_limit, settings.block_size);
         if place(&settings) != place(&was) {
-            self.relocate(settings, settings.sectors(size))?;
+            self.relocate(settings, settings.sectors(size), own)?;
         }
         *self.settings.lock() = settings;
         Ok(())
@@ -655,8 +678,8 @@ impl Attachment {
 
     /// Block numbers now name other bytes, so what is cached is another
     /// device's.
-    fn relocate(&self, settings: Settings, sectors: u64) -> Result<(), i32> {
-        let _unmounted = unmounted(self.number)?;
+    fn relocate(&self, settings: Settings, sectors: u64, own: usize) -> Result<(), i32> {
+        let _moving = Claim::moving(extent(self.number), own).map_err(claim_errno)?;
         let old = *self.geometry.lock();
         let geometry = Geometry {
             identity: NEXT_IDENTITY.fetch_add(1, Ordering::Relaxed),
@@ -751,6 +774,19 @@ pub fn shown(number: u8) -> Option<(Option<Arc<HeldName>>, Settings)> {
     Some((attachment.name.clone(), settings))
 }
 
+/// The identity of the blocks of device `number`, if its partition table is to
+/// be read (LO_FLAGS_PARTSCAN).
+pub fn scanned(number: u8) -> Option<usize> {
+    let attachment = slot(number).lock().attached.clone()?;
+    let scan = attachment.settings.lock().scan;
+    let identity = attachment.geometry.lock().identity;
+    scan.then_some(identity)
+}
+
+pub fn scans(number: u8) -> bool {
+    scanned(number).is_some()
+}
+
 // -------------------------------------------------------- threads and caches
 
 /// The running thread, for `stacked`.
@@ -786,10 +822,12 @@ fn start(worker: impl FnOnce() + Send + 'static) -> Result<(), i32> {
     crate::task::kthread::kthread_run(worker, "loop").map(drop).map_err(|_| ENOMEM)
 }
 
-/// Give back what the buffer cache keeps for an identity no device has now.
+/// Give back what is kept for an identity no device has now: its blocks, and
+/// its partitions.
 #[cfg(not(test))]
 fn forget(identity: usize) {
     super::cache_kernel::system_cache().forget_device(identity);
+    super::table::forget(identity);
 }
 
 #[cfg(test)]

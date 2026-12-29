@@ -9,7 +9,7 @@ use crate::syscall::errno::ENOMEM;
 use std::sync::{Arc, Mutex};
 
 /// Refuses the next writes of one sector, for want of memory.
-type Refused = Arc<Mutex<(u64, u32)>>;
+pub type Refused = Arc<Mutex<(u64, u32)>>;
 struct Refusing(Box<dyn BlockDevice>, Refused);
 impl BlockDevice for Refusing {
     fn read_block(&self, block: u64, bytes: &mut [u8]) -> Result<(), BlockError> {
@@ -29,7 +29,7 @@ impl BlockDevice for Refusing {
 }
 
 /// A mount as the kernel makes it, and an empty file on it.
-fn mounted() -> (Ext2Fs, u32, Refused) {
+pub fn mounted() -> (Ext2Fs, u32, Refused) {
     let (fs, _, _) = directory_fixture();
     let refused = Arc::new(Mutex::new((0, 0)));
     let device = Box::new(Refusing(fs.device.into_inner(), refused.clone()));
@@ -41,7 +41,7 @@ fn mounted() -> (Ext2Fs, u32, Refused) {
 }
 
 /// No block is lost, and the disk has the counts that the mount has.
-fn check_blocks(fs: &Ext2Fs, ino: u32, free: u32) {
+pub fn check_blocks(fs: &Ext2Fs, ino: u32, free: u32) {
     let inode = fs.read_inode(ino).unwrap();
     let device = fs.device.as_ref();
     let left = u32::from(fs.block_groups[0].bg_free_blocks_count);
@@ -138,8 +138,10 @@ fn a_file_that_grows_after_a_failed_write_has_zeros_there() {
         } else {
             *refused.lock().unwrap() = (8 * 8 + 2, 1);
         }
-        fs.write_file_range(ino, before as u64, &[7; 3 * 4096]).unwrap_err();
-        assert_eq!(fs.read_inode(ino).unwrap().size(), before as u64);
+        let stored = fs.write_file_range(ino, before as u64, &[7; 3 * 4096]).unwrap_or(0);
+        // The block that was there, if one was, and the free one.
+        assert_eq!(stored, if full { if before == 0 { 4096 } else { 2 * 4096 - before } } else { 0 });
+        assert_eq!(fs.read_inode(ino).unwrap().size(), (before + stored) as u64);
         fs.block_groups[0].bg_free_blocks_count = 100;
         if grow {
             assert!(fs.begin_resize_file_as(ino, 4 * 4096, false).unwrap().is_none());
@@ -148,9 +150,61 @@ fn a_file_that_grows_after_a_failed_write_has_zeros_there() {
         }
         let mut expected = [0; 4 * 4096];
         expected[..before].fill(1);
+        expected[before..before + stored].fill(7);
         let inode = fs.read_inode(ino).unwrap();
         let bytes = file::read_file_range(fs.device.as_ref(), &inode, &fs.superblock, 0, 4 * 4096).unwrap();
         assert!(bytes == expected, "full {full}, {before} bytes before, truncated {grow}");
+    }
+}
+
+/// Whatever memory a reclaim is refused, by the heap or by the device under the
+/// bitmap, the superblock, the group table, the inode, and the block of
+/// pointers, that is no I/O error, and no more work, for which every writer
+/// would wait. The next try goes on from there.
+#[test]
+fn a_reclaim_that_is_refused_memory_says_so_at_every_step() {
+    let shrunk = || {
+        let (mut fs, ino, refused) = mounted();
+        let free = u32::from(fs.block_groups[0].bg_free_blocks_count);
+        for block in [0, 1, 12, 13, 14] {
+            fs.write_file_range(ino, block * 4096, &[7; 4096]).unwrap();
+        }
+        let pointers = fs.read_inode(ino).unwrap().i_block[12];
+        let ticket = fs.begin_resize_file_as(ino, 13 * 4096, false).unwrap().unwrap();
+        (fs, ino, refused, free, pointers, ticket)
+    };
+    for sector in [Some(24), Some(2), Some(8), Some(8 * 8 + 2), None] {
+        let (mut fs, ino, refused, free, pointers, mut ticket) = shrunk();
+        *refused.lock().unwrap() = (sector.unwrap_or(u64::from(pointers) * 8), 3);
+        for _ in 0..3 {
+            let (error, rest) = fs.advance_host_shrink(ticket).err().unwrap();
+            assert_eq!(errno(error), Errno(ENOMEM), "sector {sector:?}: {error}");
+            ticket = rest;
+        }
+        assert_eq!(refused.lock().unwrap().1, 0);
+        // Others go on meanwhile, and what they change stays.
+        let mut inode = fs.read_inode(ino).unwrap();
+        inode.i_mode ^= 0o111;
+        fs.write_inode(ino, &inode).unwrap();
+        assert!(fs.advance_host_shrink(ticket).ok().unwrap());
+        let (mode, kept) = (inode.i_mode, fs.read_inode(ino).unwrap().i_mode);
+        assert_eq!(kept, mode, "sector {sector:?}");
+        check_blocks(&fs, ino, free);
+    }
+    for nth in 0.. {
+        let (mut fs, ino, _, free, _, ticket) = shrunk();
+        let (result, refused) = fail_nth(nth, || fs.advance_host_shrink(ticket));
+        match result {
+            Ok(done) => assert!(done),
+            Err((error, rest)) => {
+                assert_eq!(errno(error), Errno(ENOMEM), "allocation {nth}: {error}");
+                assert!(fs.advance_host_shrink(rest).ok().unwrap());
+            }
+        }
+        check_blocks(&fs, ino, free);
+        if !refused {
+            break;
+        }
     }
 }
 

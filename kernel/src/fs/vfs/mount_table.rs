@@ -221,6 +221,15 @@ impl<B> MountTable<B> {
         Ok(())
     }
 
+    /// `insert` for one more mount of a filesystem that is mounted. EBUSY if its
+    /// last mount has gone since the caller found it, and it was stopped.
+    pub fn insert_beside(&mut self, entry: Entry<B>) -> Result<(), Errno> {
+        if !self.entries.iter().any(|m| m.storage() == entry.storage()) {
+            return Err(Errno(EBUSY));
+        }
+        self.insert(entry)
+    }
+
     /// Whether something is mounted there already: on the directory `cover`,
     /// or at the same name of one namespace when either mount covers no
     /// directory. Two different parents make two names of one text.

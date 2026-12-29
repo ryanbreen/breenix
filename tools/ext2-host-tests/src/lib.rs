@@ -21,7 +21,9 @@ pub mod fs {
     pub use crate::fs_errno as errno;
     pub use crate::ext2;
     pub use crate::attrs;
+    pub use crate::breenfs;
 }
+pub mod breenfs;
 pub mod sync {
     pub type SpinLock<T> = spin::Mutex<T>;
     pub type SleepLock<T> = spin::Mutex<T>;
@@ -65,6 +67,10 @@ mod errno {
 mod namespace;
 mod damaged;
 mod indexed;
+#[path = "../../test-support/damage.rs"]
+mod damage;
+mod images;
+mod ext4_images;
 
 #[cfg(test)]
 #[path = "../../../tests/fixtures/ext2_create_io.rs"]
@@ -74,4 +80,5 @@ mod mapped_transfer_tests;
 #[path = "../../test-support/fail_alloc.rs"]
 mod fail_alloc;
 mod short_memory;
+mod repairs;
 mod durability;

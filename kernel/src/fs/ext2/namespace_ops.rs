@@ -103,8 +103,7 @@ impl Ext2Fs {
         });
 
         // Commit the plan before marking the detached inode as an orphan.
-        self.commit_writes(&writes)
-            .map_err(|_| "Failed to write directory entry removal")?;
+        self.commit_writes(&writes, "Failed to write directory entry removal")?;
         if links == 0 {
             handle.object.orphan.store(true, Ordering::Release);
             // The last observer queues reclamation; writers settle pending
@@ -282,8 +281,7 @@ impl Ext2Fs {
         });
 
         // Commit the plan before handing the detached directory to the finalizer.
-        self.commit_writes(&writes)
-            .map_err(|_| "Failed to write directory removal")?;
+        self.commit_writes(&writes, "Failed to write directory removal")?;
 
         handle.object.orphan.store(true, Ordering::Release);
         match handle.release_sole() {
@@ -379,8 +377,7 @@ impl Ext2Fs {
         });
 
         // Publish the prepared directory and inode writes.
-        self.commit_writes(&writes)
-            .map_err(|_| "Failed to write new directory entry")?;
+        self.commit_writes(&writes, "Failed to write new directory entry")?;
 
         log::debug!(
             "ext2: created hard link {:?} (inode {})",

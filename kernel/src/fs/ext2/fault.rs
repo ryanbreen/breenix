@@ -155,6 +155,7 @@ impl FileSystem for Shadow {
     fn getattr(&self, ino: u64) -> Result<NodeAttrs, Errno> {
         let fs = self.fs.read();
         super::adapter::attributes(
+            &fs,
             ino,
             &fs.read_inode(super::ino32(ino)?)
                 .map_err(super::errno::errno)?,

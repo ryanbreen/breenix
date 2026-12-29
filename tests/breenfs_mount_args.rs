@@ -53,7 +53,9 @@ fn disk_mount_arguments_and_magic() {
         (0, 0, b"/dev/loop", Err(EINVAL as u64)),
         (0, 0, b"/dev/loop01", Err(EINVAL as u64)),
         (0, 0, b"/dev/loop256", Err(EINVAL as u64)),
-        (0, 0, b"/dev/loop0p1", Err(EINVAL as u64)),
+        (0, 0, b"/dev/loop0p1", Ok(Source::LoopPart(0, 1))),
+        (0, 0, b"/dev/loop0p0", Err(EINVAL as u64)),
+        (0, 0, b"/dev/loop0p01", Err(EINVAL as u64)),
         (0, 0, b"/dev/loop-control", Err(EINVAL as u64)),
     ];
     for &(euid, flags, source, expected) in cases {

@@ -1,16 +1,19 @@
 //! Ext2 operations at the filesystem boundary. Credential policy stays in VFS.
 use crate::fs::{
-    attrs::{inode_flags, MountFlags},
+    attrs::{inode_flags, posix_acl::Acl, InodeAttrs, MountFlags},
     errno::Errno,
     ext2::{
         self,
         errno::errno,
+        inode::Behind,
         live_inode::{FileHandle, MountPin},
         read_mount, sync_mount_guard, write_mount, Ext2Fs, Ext2Inode, RenameError,
     },
+    permissions::Credentials,
     vfs::{
+        swap_files, xattr,
         DirEnt, FileSystem, NewNode, NodeAttrs, NodeKind, NodeTimes, Remove, RenameMode, SetAttr,
-        StatFs, Timestamp, VNode, MappingIo, WriteAt, WriteBytes, WriteError, WriteReq, WriteResult, Xattr,
+        StatFs, Timestamp, VNode, MappingIo, WriteBytes, WriteError, WriteReq, WriteResult, Xattr,
     },
 };
 use crate::memory::file_map::RemovedFrom;
@@ -24,6 +27,29 @@ pub struct Ext2Adapter {
 impl Ext2Adapter {
     pub fn new(mount: MountPin) -> Self {
         Self { mount }
+    }
+
+    /// No system call writes one.
+    pub fn read_attribute(&self, ino: u64, op: Xattr<'_>, cred: Option<&Credentials>) -> Result<usize, Errno> {
+        if !matches!(op, Xattr::Get { .. } | Xattr::List { .. }) {
+            return Err(Errno(EOPNOTSUPP));
+        }
+        let attrs = self.getattr(ino)?.attrs;
+        let list = cred.and_then(|cred| crate::fs::vfs::acl::access(self, ino, attrs, cred));
+        xattr::check(&op, attrs, list.as_ref(), cred)?;
+        let guard = read_mount(self.mount).map_err(errno)?;
+        let fs = guard.as_ref().ok_or(Errno(EIO))?;
+        let ino = ext2::ino32(ino)?;
+        let bytes = match &op {
+            Xattr::Get { name, .. } if xattr::is_acl(name) => {
+                let default = *name == crate::fs::attrs::posix_acl::DEFAULT_NAME;
+                fs.acl(ino, default)?.ok_or(Errno(xattr::ENODATA))?.1.encode().map_err(Errno)?
+            }
+            Xattr::Get { name, .. } => fs.attribute(ino, name).map_err(errno)?.ok_or(Errno(xattr::ENODATA))?,
+            _ => fs.attributes(ino, &|name| xattr::visible(name, cred)).map_err(errno)?,
+        };
+        drop(guard);
+        xattr::copy(op, &bytes)
     }
 
     /// One read of the file from `off` into `parts` in turn, under one guard.
@@ -53,7 +79,7 @@ impl Ext2Adapter {
             }
         }
         refresh(node, &inode)?;
-        let update_atime = atime && done != 0 && !fs.is_read_only() && inode.needs_atime_update();
+        let update_atime = atime && done != 0 && !fs.is_read_only() && !fs.keeps_atime() && inode.needs_atime_update();
         drop(guard);
         if update_atime {
             // Reload under the raw write guard:
@@ -276,7 +302,13 @@ fn kind(inode: &Ext2Inode) -> Result<NodeKind, Errno> {
     })
 }
 
-pub(super) fn attributes(ino: u64, inode: &Ext2Inode) -> Result<NodeAttrs, Errno> {
+pub(super) fn attributes(fs: &Ext2Fs, ino: u64, inode: &Ext2Inode) -> Result<NodeAttrs, Errno> {
+    Ok(NodeAttrs { attrs: fs.attrs_of(ext2::ino32(ino)?, inode), ..without_lists(ino, inode)? })
+}
+
+/// The attributes of an inode that has no access control list, or for a use
+/// that does not check rights.
+fn without_lists(ino: u64, inode: &Ext2Inode) -> Result<NodeAttrs, Errno> {
     let time = |sec: u32| Timestamp {
         sec: sec.into(),
         nsec: 0,
@@ -301,30 +333,35 @@ pub(super) fn attributes(ino: u64, inode: &Ext2Inode) -> Result<NodeAttrs, Errno
 }
 
 fn read_attributes(fs: &Ext2Fs, ino: u32) -> Result<NodeAttrs, Errno> {
-    if !fs.is_read_only() {
-        return attributes(ino.into(), &fs.read_inode(ino).map_err(errno)?);
+    let writable = !fs.is_read_only();
+    let now = writable.then(|| fs.read_inode(ino)).transpose().map_err(errno)?;
+    if let Some(inode) = now.filter(|_| fs.superblock.inode_size() == 128) {
+        return attributes(fs, ino.into(), &inode);
     }
-    // Migration and rescue see the frozen source's exact timestamps. Keep
-    // the writable ext2 path's existing timestamp and deferred-touch policy.
-    let (inode, [atime, mtime, ctime]) = Ext2Inode::read_with_time_extra(
+    let (disk, [atime, mtime, ctime]) = Ext2Inode::read_with_time_extra(
         fs.device.as_ref(),
         ino,
         &fs.superblock,
         &fs.block_groups,
     )
     .map_err(|_| Errno(EIO))?;
-    let decode = |seconds: u32, extra: u32| {
+    let inode = now.unwrap_or(disk);
+    let mut attrs = attributes(fs, ino.into(), &inode)?;
+    // The disk's finer half belongs to the seconds that the disk has. A time
+    // that is still to be written has none.
+    let decode = |time: &mut Timestamp, (seconds, disk): (u32, u32), extra: u32| {
         let nsec = extra >> 2;
         if nsec >= 1_000_000_000 {
             return Err(Errno(EIO));
         }
-        let sec = i64::from(seconds as i32) + (i64::from(extra & 3) << 32);
-        Ok(Timestamp { sec, nsec })
+        if seconds == disk {
+            *time = Timestamp { sec: i64::from(seconds as i32) + (i64::from(extra & 3) << 32), nsec };
+        }
+        Ok(())
     };
-    let mut attrs = attributes(ino.into(), &inode)?;
-    attrs.times.atime = decode(inode.i_atime, atime)?;
-    attrs.times.mtime = decode(inode.i_mtime, mtime)?;
-    attrs.times.ctime = decode(inode.i_ctime, ctime)?;
+    decode(&mut attrs.times.atime, (inode.i_atime, disk.i_atime), atime)?;
+    decode(&mut attrs.times.mtime, (inode.i_mtime, disk.i_mtime), mtime)?;
+    decode(&mut attrs.times.ctime, (inode.i_ctime, disk.i_ctime), ctime)?;
     Ok(attrs)
 }
 
@@ -341,7 +378,7 @@ fn regular_inode(fs: &Ext2Fs, ino: u32) -> Result<Ext2Inode, Errno> {
 
 fn refresh(node: &VNode, inode: &Ext2Inode) -> Result<(), Errno> {
     node.size.store(inode.size(), Ordering::Release);
-    *node.times.lock() = attributes(node.ino, inode)?.times;
+    *node.times.lock() = without_lists(node.ino, inode)?.times;
     Ok(())
 }
 
@@ -373,8 +410,58 @@ impl FileSystem for Ext2Adapter {
     }
 
     fn disk(&self) -> Option<usize> {
+        self.extent().map(|extent| extent.disk)
+    }
+
+    fn extent(&self) -> Option<crate::block::claims::Extent> {
         let guard = read_mount(self.mount).ok()?;
-        guard.as_ref().map(|fs| crate::block::BlockDevice::extent(&*fs.device).disk)
+        guard.as_ref().map(|fs| crate::block::BlockDevice::extent(&*fs.device))
+    }
+
+    #[cfg(not(test))]
+    fn stacked(&self) -> bool {
+        ext2::volume::stacked(self.mount)
+    }
+
+    #[cfg(not(test))]
+    fn hold_mappings(&self, hold: bool) -> Result<(), Errno> {
+        if hold { ext2::volume::refuse_mapped(self.mount).map_err(errno) } else { Ok(()) }
+    }
+
+    #[cfg(not(test))]
+    fn unmountable(&self) -> bool {
+        ext2::volume::is_volume(self.mount)
+    }
+
+    fn is_whole(&self, node: &VNode) -> Result<bool, Errno> {
+        let guard = read_mount(self.mount).map_err(errno)?;
+        let fs = guard.as_ref().ok_or(Errno(EIO))?;
+        let inode = regular_inode(fs, self.pin_node(fs, node)?.verify(fs).map_err(errno)?)?;
+        let mut blocks = 0;
+        ext2::file::for_each_data_run(fs.device.as_ref(), &inode, &fs.superblock, 0, 0, |_, count| blocks += u64::from(count))
+            .map_err(|error| errno(ext2::block_group::device_error("Failed to read mapped block pointer")(error)))?;
+        Ok(blocks == inode.size().div_ceil(fs.superblock.block_size() as u64))
+    }
+
+    #[cfg(not(test))]
+    fn abandon(&self) -> bool {
+        ext2::volume::abandon(self.mount)
+    }
+
+    #[cfg(not(test))]
+    fn unmounted(&self) {
+        ext2::volume::retire(self.mount);
+    }
+
+    #[cfg(not(test))]
+    fn remount(&self, read_only: bool, data: &[u8]) -> Result<(), Errno> {
+        ext2::volume::remount(self.mount, read_only, data)
+    }
+
+    #[cfg(not(test))]
+    fn super_options(&self, out: &mut dyn core::fmt::Write) -> core::fmt::Result {
+        let noatime = read_mount(self.mount).is_ok_and(|guard| guard.as_ref().is_some_and(Ext2Fs::keeps_atime));
+        out.write_str(if noatime { ",noatime" } else { "" })
     }
 
     fn root(&self) -> Result<u64, Errno> {
@@ -383,6 +470,8 @@ impl FileSystem for Ext2Adapter {
     }
 
     fn statfs(&self) -> Result<StatFs, Errno> {
+        #[cfg(not(test))]
+        ext2::settle(self.mount);
         let guard = read_mount(self.mount).map_err(errno)?;
         let fs = guard.as_ref().ok_or(Errno(EIO))?;
         let stats = fs.statfs();
@@ -411,6 +500,7 @@ impl FileSystem for Ext2Adapter {
             let handles = {
                 let guard = read_mount(self.mount).map_err(errno)?;
                 let fs = guard.as_ref().ok_or(Errno(EIO))?;
+                fs.check_written().map_err(errno)?;
                 if fs.is_read_only() { return Ok(()); }
                 fs.dirty_handles().map_err(errno)
             };
@@ -434,7 +524,8 @@ impl FileSystem for Ext2Adapter {
         #[cfg(test)]
         {
             let guard = sync_mount_guard(self.mount).map_err(errno)?;
-            guard.as_ref().ok_or(Errno(EIO))?.sync().map_err(errno)
+            let fs = guard.as_ref().ok_or(Errno(EIO))?;
+            fs.check_written().and_then(|()| fs.sync()).map_err(errno)
         }
     }
 
@@ -459,7 +550,10 @@ impl FileSystem for Ext2Adapter {
 
     fn init_service(&self) -> Result<(), Errno> {
         #[cfg(not(test))]
-        ext2::writeback::init().map_err(errno)?;
+        {
+            ext2::writeback::init().map_err(errno)?;
+            ext2::volume::resume(self.mount).map_err(errno)?;
+        }
         Ok(())
     }
 
@@ -505,12 +599,23 @@ impl FileSystem for Ext2Adapter {
         let fs = guard.as_mut().ok_or(Errno(EIO))?;
         fs.ensure_writable().map_err(errno)?;
         let mut inode = fs.read_inode(ino).map_err(errno)?;
-        if attrs.expected.is_some_and(|expected| expected != inode.attrs()) {
+        let now = fs.attrs_of(ino, &inode);
+        if attrs.expected.is_some_and(|expected| expected != now) {
             return Err(Errno(EAGAIN));
         }
         fs.flush_inode_times(ino).map_err(errno)?;
         // Flushing pending times can update the inode's stored timestamps.
         inode = fs.read_inode(ino).map_err(errno)?;
+        // The permission bits are entries of the access list too, which can be
+        // in a block of its own.
+        let listed = attrs.mode.filter(|_| now.has_access_acl());
+        let mut held = Vec::new();
+        if let Some(mode) = listed {
+            held.try_reserve_exact(fs.superblock.inode_size()).map_err(|_| Errno(ENOMEM))?;
+            fs.change_access(ino, mode.into(), now.mode).map_err(errno)?;
+            inode = fs.read_inode(ino).map_err(errno)?;
+        }
+        let was = inode;
         if let Some(mode) = attrs.mode {
             inode.i_mode = (inode.i_mode & 0o170000) | (mode & 0o7777);
         }
@@ -525,7 +630,27 @@ impl FileSystem for Ext2Adapter {
             inode.i_mtime = time;
         }
         inode.update_timestamps(false, false, true);
-        fs.write_inode(ino, &inode).map_err(errno)
+        // Also a time that is set to the second that it had loses its fraction.
+        let times = Behind::Times { mtime: mtime.is_some(), atime: atime.is_some() };
+        let written = fs.write_inode_as(ino, &inode, times, listed.is_some().then_some(&mut held));
+        if written.is_err() && listed.is_some() {
+            fs.take_back_mode(ino, &was, &held);
+        }
+        written.map_err(errno)
+    }
+
+    fn posix_acl(&self, ino: u64, default: bool) -> Result<Option<(InodeAttrs, Acl)>, Errno> {
+        let guard = read_mount(self.mount).map_err(errno)?;
+        guard.as_ref().ok_or(Errno(EIO))?.acl(ext2::ino32(ino)?, default)
+    }
+
+    fn inherit_acls(&self, dir: u64, ino: u64, bits: u32) -> Result<(), Errno> {
+        let ino = ext2::ino32(ino)?;
+        let mut guard = write_mount(self.mount).map_err(errno)?.wait_for_inode(ino).map_err(errno)?;
+        let fs = guard.as_mut().ok_or(Errno(EIO))?;
+        fs.ensure_writable().map_err(errno)?;
+        let Some((_, list)) = fs.acl(ext2::ino32(dir)?, true)? else { return Ok(()) };
+        fs.inherit(ino, &list, bits)
     }
 
     fn inode_flags(&self) -> u32 {
@@ -732,7 +857,7 @@ impl FileSystem for Ext2Adapter {
         if self.lookup_in(fs, dir.into(), name)?.is_some() {
             return Err(Errno(EEXIST));
         }
-        let attrs = check(attributes(dir.into(), &parent)?)?;
+        let attrs = check(attributes(fs, dir.into(), &parent)?)?;
         let file_type = match kind {
             NodeKind::Regular => ext2::EXT2_S_IFREG,
             NodeKind::Socket => ext2::EXT2_S_IFSOCK,
@@ -742,7 +867,7 @@ impl FileSystem for Ext2Adapter {
         let inode = ext2::create_node::node_inode(mode, attrs.uid, attrs.gid, 0);
         let mut preparation_error = None;
         fs.create_node_prepared(dir, name, mode, attrs.uid, attrs.gid, 0, |fs, ino| {
-            attributes(ino.into(), &inode)
+            without_lists(ino.into(), &inode)
                 .and_then(|attrs| self.open_loaded(fs, ino, attrs))
                 .and_then(prepare)
                 .map_err(|error| {
@@ -760,7 +885,7 @@ impl FileSystem for Ext2Adapter {
         let fs = guard.as_mut().ok_or(Errno(EIO))?;
         let (dir, parent) = directory(fs, dir)?;
         let source = fs.read_inode(ext2::ino32(ino)?).map_err(errno)?;
-        check(attributes(dir.into(), &parent)?, attributes(ino, &source)?)?;
+        check(attributes(fs, dir.into(), &parent)?, attributes(fs, ino, &source)?)?;
         fs.link_in_dir(ext2::ino32(ino)?, dir, name).map_err(errno)
     }
 
@@ -784,11 +909,12 @@ impl FileSystem for Ext2Adapter {
             return Err(Errno(EISDIR));
         }
         if u64::from(victim) != which.expected
-            || parent_inode.attrs() != which.parent
+            || fs.attrs_of(dir, &parent_inode) != which.parent
             || fs.read_inode(victim).map_err(errno)?.uid() != which.owner
         {
             return Err(Errno(EAGAIN));
         }
+        swap_files::may_unlink(self.mount.mount_id, victim.into())?;
         // No guard release between the precondition and the namespace writes.
         if !which.directory {
             return fs.unlink_in_dir(dir, name).map_err(errno);
@@ -839,10 +965,10 @@ impl FileSystem for Ext2Adapter {
         let (from_dir, parent) = directory(fs, old.verify(fs).map_err(errno)?.into())?;
         let (to_dir, dest_parent) = directory(fs, new.verify(fs).map_err(errno)?.into())?;
         let source = fs.lookup_in_dir_bytes(&parent, from).map_err(errno)?.ok_or(Errno(ENOENT))?;
-        let source_attrs = attributes(source.into(), &fs.read_inode(source).map_err(errno)?)?;
+        let source_attrs = attributes(fs, source.into(), &fs.read_inode(source).map_err(errno)?)?;
         let victim = fs.lookup_in_dir_bytes(&dest_parent, to).map_err(errno)?
-            .map(|ino| attributes(ino.into(), &fs.read_inode(ino).map_err(errno)?)).transpose()?;
-        check(attributes(from_dir.into(), &parent)?, attributes(to_dir.into(), &dest_parent)?, source_attrs, victim)?;
+            .map(|ino| attributes(fs, ino.into(), &fs.read_inode(ino).map_err(errno)?)).transpose()?;
+        check(attributes(fs, from_dir.into(), &parent)?, attributes(fs, to_dir.into(), &dest_parent)?, source_attrs, victim)?;
         if mode == RenameMode::NoReplace {
             let dest = fs
                 .read_inode(new.verify(fs).map_err(errno)?)
@@ -891,6 +1017,7 @@ impl FileSystem for Ext2Adapter {
         /// What the disk write takes at a time of bytes that no kernel buffer
         /// holds.
         const PIECE: usize = 256 * 1024;
+        swap_files::may_write(self.mount.mount_id, node.ino)?;
         let ino = ext2::ino32(node.ino)?;
         let mut copied = Vec::new();
         if buf.as_slice().is_none() {
@@ -908,10 +1035,7 @@ impl FileSystem for Ext2Adapter {
         let inode = regular_inode(fs, handle.verify(fs).map_err(errno)?)?;
         // Append uses the on-disk size under the same write guard as the write,
         // including when another open VNode extended the file.
-        let offset = match req.at {
-            WriteAt::Offset(off) => off,
-            WriteAt::Append => inode.size(),
-        };
+        let offset = req.at.offset(inode.size())?;
         // Match resource::write_length, with the append EOF protected by this
         // guard too. Empty writes leave the inode's privilege bits alone.
         if !buf.is_empty() && req.limit != u64::MAX && offset >= req.limit {
@@ -977,15 +1101,16 @@ impl FileSystem for Ext2Adapter {
     fn preallocate(
         &self, node: &VNode, offset: u64, len: u64, clear_setid: bool,
     ) -> Result<(), Errno> {
+        swap_files::may_write(self.mount.mount_id, node.ino)?;
         let ino = ext2::ino32(node.ino)?;
         let acquire = || write_mount(self.mount).and_then(|guard| guard.wait_for_inode(ino)).map_err(errno);
         let mut guard = acquire()?;
-        let fs = guard.as_ref().ok_or(Errno(EIO))?;
+        let fs = guard.as_mut().ok_or(Errno(EIO))?;
         let handle = self.pin_node(fs, node)?;
-        let mut allocation = ext2::write::Preallocation::new(fs, offset, len).map_err(errno)?;
-        loop {
+        let mut allocation = ext2::write::Preallocation::new(fs, ino, offset, len).map_err(errno)?;
+        let failure = loop {
             if crate::task::thread::current_kill_pending() {
-                return Err(Errno(EINTR));
+                break Errno(EINTR);
             }
             let fs = guard.as_mut().ok_or(Errno(EIO))?;
             fs.ensure_writable().map_err(errno)?;
@@ -1000,23 +1125,37 @@ impl FileSystem for Ext2Adapter {
             if end > before {
                 node.map.prepare_resize(before, end).map_err(|_| Errno(ENOMEM))?;
             }
-            if allocation.advance(fs, ino, epoch, clear_setid).map_err(errno)? {
-                let inode = fs.read_inode(ino).map_err(errno)?;
-                node.map.transition(inode.size());
-                return refresh(node, &inode);
+            match allocation.advance(fs, ino, epoch, clear_setid) {
+                Ok(false) => {}
+                Ok(true) => {
+                    allocation.succeeded(fs);
+                    let inode = fs.read_inode(ino).map_err(errno)?;
+                    node.map.transition(inode.size());
+                    return refresh(node, &inode);
+                }
+                Err(error) => break errno(error),
             }
             drop(guard);
             // Give other mount users a turn at the same boundary at which
             // a pending kill can end this syscall.
             ext2::writeback::pause(1_000_000);
             guard = acquire()?;
+        };
+        // The blocks past the end of the file go back, by this call or, if it
+        // cannot, by the service.
+        drop(allocation);
+        if let Some(Ok(Some(ticket))) = guard.as_mut().map(|fs| fs.begin_give_back(ino)) {
+            let _ = guard.finish_shrink(ticket);
         }
+        ext2::writeback::request();
+        Err(failure)
     }
 
     fn resize(
         &self, node: &VNode, size: u64, clear_setid: bool,
         check: &dyn Fn(NodeAttrs) -> Result<(), Errno>,
     ) -> Result<(), Errno> {
+        swap_files::may_write(self.mount.mount_id, node.ino)?;
         let ino = ext2::ino32(node.ino)?;
         let mut guard = write_mount(self.mount)
             .map_err(errno)?
@@ -1026,7 +1165,7 @@ impl FileSystem for Ext2Adapter {
         let handle = self.pin_node(fs, node)?;
         fs.ensure_writable().map_err(errno)?;
         let inode = regular_inode(fs, handle.verify(fs).map_err(errno)?)?;
-        check(attributes(node.ino, &inode)?)?;
+        check(attributes(fs, node.ino, &inode)?)?;
         if size > fs.max_file_size() {
             return Err(Errno(EFBIG));
         }
@@ -1045,6 +1184,7 @@ impl FileSystem for Ext2Adapter {
     fn fsync(&self, node: &VNode, _data_only: bool) -> Result<(), Errno> {
         let guard = sync_mount_guard(self.mount).map_err(errno)?;
         let fs = guard.as_ref().ok_or(Errno(EIO))?;
+        fs.check_written().map_err(errno)?;
         let handle = self.pin_node(fs, node)?;
         if node.map.has_dirty() {
             // Keep ext2's existing fsync/fdatasync behavior: write dirty shared
@@ -1119,7 +1259,8 @@ impl FileSystem for Ext2Adapter {
         ext2::request_map_eviction();
     }
 
-    fn xattr(&self, _ino: u64, _op: Xattr<'_>) -> Result<usize, Errno> {
-        Err(Errno(EOPNOTSUPP))
+    #[cfg(not(test))]
+    fn xattr_as(&self, ino: u64, op: Xattr<'_>, cred: Option<&Credentials>) -> Result<usize, Errno> {
+        self.read_attribute(ino, op, cred)
     }
 }

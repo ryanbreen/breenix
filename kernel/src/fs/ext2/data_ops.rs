@@ -1,6 +1,34 @@
 //! Disk-level file reads, size limits and resize publication.
-use super::{content_privilege, file, reclaim, Ext2Fs, Ext2Inode};
+use super::{content_privilege, file, mount_device::MountDevice, reclaim, Ext2Fs, Ext2Inode, Ext2Superblock};
+use crate::block::{BlockDevice, BlockError};
 use alloc::vec::Vec;
+
+impl MountDevice {
+    /// `POSIX_FADV_DONTNEED` for ext2: give back the system cache's clean
+    /// copies of `inode`'s data over `[offset, offset + len)` (`len` 0: to
+    /// the end of the file), so the next read of the range reaches the
+    /// device. ext2's file data lives in the block cache, not in a page cache
+    /// the VFS drops. The pointer blocks the walk reads stay cached. Returns
+    /// the device blocks given back, 0 for an uncached mount.
+    pub(super) fn release_clean_data(
+        &self,
+        inode: &Ext2Inode,
+        superblock: &Ext2Superblock,
+        offset: u64,
+        len: u64,
+    ) -> Result<usize, BlockError> {
+        if self.release_clean(0, 0).is_none() {
+            return Ok(0);
+        }
+        let per_block = (superblock.block_size() / self.block_size()) as u64;
+        let mut released = 0;
+        file::for_each_data_run(self, inode, superblock, offset, len, |first, count| {
+            let start = u64::from(first) * per_block;
+            released += self.release_clean(start, start + u64::from(count) * per_block).unwrap_or(0);
+        })?;
+        Ok(released)
+    }
+}
 
 impl Ext2Fs {
     /// Read a range of file content from an inode

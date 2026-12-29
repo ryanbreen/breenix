@@ -11,6 +11,7 @@
 pub mod errno;
 pub(crate) mod display;
 mod device_io;
+pub(crate) mod direct_io;
 pub(crate) mod exec;
 pub(crate) mod exec_point;
 pub mod memory;

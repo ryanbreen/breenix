@@ -30,10 +30,9 @@ pub const LO_FLAGS_READ_ONLY: u32 = 1;
 pub const LO_FLAGS_AUTOCLEAR: u32 = 4;
 pub const LO_FLAGS_PARTSCAN: u32 = 8;
 pub const LO_FLAGS_DIRECT_IO: u32 = 16;
-/// The flags a device can have. The other two are stubs: Breenix scans no
-/// partition table on a loop device, and its I/O goes through the file's page
-/// cache.
-const SUPPORTED: u32 = LO_FLAGS_READ_ONLY | LO_FLAGS_AUTOCLEAR;
+/// The flags a device can have. The other one is a stub: its I/O goes through
+/// the file's page cache.
+const SUPPORTED: u32 = LO_FLAGS_READ_ONLY | LO_FLAGS_AUTOCLEAR | LO_FLAGS_PARTSCAN;
 
 const NAME: usize = 64; // LO_NAME_SIZE
 const KEY: usize = 32; // LO_KEY_SIZE
@@ -95,6 +94,8 @@ pub struct Settings {
     pub block_size: u32,
     pub read_only: bool,
     pub autoclear: bool,
+    /// The device's partition table is read (losetup(8), --partscan).
+    pub scan: bool,
     pub name: [u8; NAME],
 }
 
@@ -106,6 +107,7 @@ impl Settings {
         block_size: DEFAULT_BLOCK,
         read_only: false,
         autoclear: false,
+        scan: false,
         name: [0; NAME],
     };
 
@@ -123,12 +125,12 @@ impl Settings {
         Self { block_size: block, read_only, ..Self::NEW }.changed(&config.info)
     }
 
-    /// LOOP_SET_STATUS64's. Of the flags it changes AUTOCLEAR alone; a caller
-    /// may pass back the others GET_STATUS64 gave it. It may not ask for what
-    /// a device cannot have (`SUPPORTED`).
+    /// LOOP_SET_STATUS64's. Of the flags it changes AUTOCLEAR and PARTSCAN; a
+    /// caller may pass back the other GET_STATUS64 gave it. It may not ask for
+    /// what a device cannot have (`SUPPORTED`).
     pub fn changed(&self, info: &Info64) -> Result<Self, i32> {
         // LO_CRYPT_NONE is 0. losetup(8): "Cryptoloop is no longer supported".
-        if info.flags & (LO_FLAGS_PARTSCAN | LO_FLAGS_DIRECT_IO) != 0 || info.encrypt_type != 0 || info.encrypt_key_size != 0 {
+        if info.flags & LO_FLAGS_DIRECT_IO != 0 || info.encrypt_type != 0 || info.encrypt_key_size != 0 {
             return Err(EINVAL);
         }
         // A file has no byte past lseek(2)'s off_t.
@@ -141,6 +143,7 @@ impl Settings {
             offset: info.offset,
             size_limit: info.size_limit,
             autoclear: info.flags & LO_FLAGS_AUTOCLEAR != 0,
+            scan: info.flags & LO_FLAGS_PARTSCAN != 0,
             name,
             ..*self
         })
@@ -155,7 +158,9 @@ impl Settings {
             offset: self.offset,
             size_limit: self.size_limit,
             number: u32::from(number),
-            flags: flag(self.read_only, LO_FLAGS_READ_ONLY) | flag(self.autoclear, LO_FLAGS_AUTOCLEAR),
+            flags: flag(self.read_only, LO_FLAGS_READ_ONLY)
+                | flag(self.autoclear, LO_FLAGS_AUTOCLEAR)
+                | flag(self.scan, LO_FLAGS_PARTSCAN),
             file_name: self.name,
             ..Info64::EMPTY
         }

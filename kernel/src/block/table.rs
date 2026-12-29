@@ -151,13 +151,16 @@ type Table = Arc<Vec<Entry>>;
 static TABLES: SpinLock<Vec<(usize, Table)>> = SpinLock::new(Vec::new());
 
 /// The partitions the nodes name: the table as the disk held it when it was
-/// first looked at, or when BLKRRPART last read it again.
+/// first looked at, or when BLKRRPART last read it again. A loop device has no
+/// partitions until one of them is asked for: its table is read only for
+/// LO_FLAGS_PARTSCAN (losetup(8), --partscan).
 pub fn known(disk: &dyn BlockDevice) -> Result<Table, Error> {
     let identity = disk.identity();
     if let Some((_, table)) = TABLES.lock().iter().find(|(known, _)| *known == identity) {
         return Ok(table.clone());
     }
-    let table = Arc::try_new(read(disk)?).map_err(|_| Error::NoMemory)?;
+    let table = if disk.stacked() { Vec::new() } else { read(disk)? };
+    let table = Arc::try_new(table).map_err(|_| Error::NoMemory)?;
     let mut tables = TABLES.lock();
     // Another lookup may have finished first. Both callers get its table.
     if let Some((_, table)) = tables.iter().find(|(known, _)| *known == identity) {
@@ -166,6 +169,15 @@ pub fn known(disk: &dyn BlockDevice) -> Result<Table, Error> {
     tables.try_reserve(1).map_err(|_| Error::NoMemory)?;
     tables.push((identity, table.clone()));
     Ok(table)
+}
+
+/// Drop the partitions of a disk that is no more.
+pub fn forget(identity: usize) {
+    let mut tables = TABLES.lock();
+    let at = tables.iter().position(|(known, _)| *known == identity);
+    let gone = at.map(|at| tables.swap_remove(at));
+    drop(tables);
+    drop(gone);
 }
 
 /// BLKRRPART: read the table again. A partition may have been opened or mounted
@@ -206,7 +218,7 @@ pub fn change(disk: &dyn BlockDevice, change: Change) -> Result<(), Error> {
     };
     let at = entries.iter().position(|entry| entry.number == number);
     let in_use = |entry: &Entry| {
-        claims::in_use(claims::Extent { disk: identity, first: entry.first, sectors: entry.sectors }, whole)
+        claims::in_use(claims::Extent { disk: whole.disk, first: entry.first, sectors: entry.sectors }, whole)
     };
     match (change, at) {
         (Change::Add(entry), None) => {

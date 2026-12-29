@@ -79,10 +79,7 @@ impl Facts for Live {
         let mut disk = layout::BlockNumber { major: 0, minor: 0 };
         for listed in disks::list().map_err(|errno| -(errno as i32))? {
             let number = layout::BlockNumber { major: listed.node.major, minor: listed.node.minor };
-            let partition = match disks::Node::of(listed.node.device_type) {
-                Some(disks::Node::Disk { part, .. }) if part != 0 => Some(part),
-                _ => None,
-            };
+            let partition = disks::Node::of(listed.node.device_type).and_then(disks::Node::part);
             if partition.is_none() {
                 disk = number;
             }
@@ -110,6 +107,7 @@ impl Facts for Live {
                     offset: settings.offset,
                     size_limit: settings.size_limit,
                     autoclear: settings.autoclear,
+                    scan: settings.scan,
                 }),
             });
         }

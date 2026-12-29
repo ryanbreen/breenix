@@ -52,9 +52,10 @@ pub fn mount(source: u64, target: u64, options: MountFlags, data: u64, cred: &Cr
         let node = match mount_args::parse(cred.has(crate::process::capability::SYS_ADMIN), flags, &source)? {
             mount_args::Source::Disk(disk, part) => disks::Node::Disk { disk, part },
             mount_args::Source::Loop(number) => disks::Node::Loop(number),
+            mount_args::Source::LoopPart(number, part) => disks::Node::LoopPart { number, part },
         };
         let (device, claim) = disks::claimed(node, Claim::mount)?;
-        if let disks::Node::Loop(number) = node {
+        if let Some(number) = node.loop_device() {
             crate::block::loops::sole_mount(number).map_err(|errno| errno as u64)?;
         }
         (device, Some(claim))
@@ -162,14 +163,15 @@ impl StagingDetach {
     }
 }
 
-/// Explicitly registered native breenfs roots enter this path. Other
-/// targets fall through to the caller's existing unmount behavior. A
-/// staging mount returns its writer, for `StagingDetach::finish`.
+/// The root of a breenfs that covers a directory, or of another filesystem
+/// that mount(2) put on a disk (`FileSystem::unmountable`). Other targets fall
+/// through to the caller's existing unmount behavior. A staging mount returns
+/// its writer, for `StagingDetach::finish`.
 pub fn unmount(target: &Target, flags: u64) -> Option<Result<Option<StagingDetach>, u64>> {
     let Target::Inode { mount, ino, .. } = target else {
         return None;
     };
-    if registry::get_mount_info(mount.0)?.1 != "breenfs"
+    if registry::get_mount_info(mount.0)?.1 != "breenfs" && !registry::filesystem(mount.0).ok()?.unmountable()
         || registry::root_inode(mount.0)? != *ino
         || registry::stays(mount.0)
     {
@@ -214,10 +216,18 @@ pub fn unmount(target: &Target, flags: u64) -> Option<Result<Option<StagingDetac
             }
             stopped
         };
+        #[cfg(not(test))]
+        let device = fs.extent().and_then(|extent| crate::block::loops::number_of(extent.disk));
         // A refused unmount must not have stopped the writes of a filesystem
         // on a loop device whose file is here.
         #[cfg(not(test))]
         crate::block::loops::without_files(storage, stop).map_err(|errno| errno as u64)??;
+        // The filesystem of a loop device's file can be unmounted next.
+        #[cfg(not(test))]
+        if let Some(number) = device {
+            drop(fs);
+            crate::block::loops::wait_closed(number, crate::task::park::kill_pending);
+        }
         #[cfg(test)]
         stop()?;
         Ok(None)
@@ -234,13 +244,18 @@ fn stop_and_remove(fs: &dyn FileSystem, id: usize, force: bool) -> Result<(), u6
     if fs.stacked() && fs.sync() == Err(crate::fs::errno::Errno(EINTR)) {
         return Err(EINTR as u64);
     }
-    fs.shutdown("umount", native_deadline()).map_err(|e| e.0 as u64)?;
+    match fs.shutdown("umount", native_deadline()) {
+        // umount2(2), MNT_FORCE: "could cause data loss".
+        Err(error) if !force || error == crate::fs::errno::Errno(EINTR) || !fs.abandon() => return Err(error.0 as u64),
+        _ => {}
+    }
     if let Err(error) = registry::unmount_last(id, force) {
         // Custody, or a namespace that copied the mount since, can refuse
         // removal; keep the registered mount usable.
         fs.init_service().map_err(|e| e.0 as u64)?;
         return Err(error.0 as u64);
     }
+    fs.unmounted();
     Ok(())
 }
 

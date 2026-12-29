@@ -263,7 +263,11 @@ fn pattern(seed: u32, length: usize) -> Vec<u8> {
 /// answers.
 pub(super) fn control_requests() -> CaseResult {
     let dir = Dir::new("loop-control", 0o755, 0, 0)?;
-    let file = dir.file("f", 0, 0, 0o600, &[0; 8192])?;
+    // Sectors 4 to 11 are partition 1 of a table for BIOS.
+    let mut disk = [0; 8192];
+    disk[446..462].copy_from_slice(&[0, 0, 0, 0, 0x83, 0, 0, 0, 4, 0, 0, 0, 8, 0, 0, 0]);
+    disk[510..512].copy_from_slice(&[0x55, 0xaa]);
+    let file = dir.file("f", 0, 0, 0o600, &disk)?;
     let device = Loop::new()?;
     let number = device.number;
 
@@ -313,11 +317,15 @@ pub(super) fn control_requests() -> CaseResult {
         device.attach(&file)?;
         refused("attach a second file", device.configure(&file, true, 0, NOTHING), EBUSY)?;
 
-        // What Breenix does not have.
         let info = status(device.fd).map_err(|error| format!("the status returned {error}"))?;
         let mut flagged = Info { flags: info.flags | PARTSCAN, ..info };
         let at = |info: &mut Info| info as *mut Info as u64;
-        refused("a partition scan", request(device.fd, LOOP_SET_STATUS64, at(&mut flagged)), EINVAL)?;
+        let partition = format!("{}p1", node(number));
+        want(stat(&partition).is_err(), "a partition has a node before a scan")?;
+        ok("a partition scan", request(device.fd, LOOP_SET_STATUS64, at(&mut flagged)))?;
+        want(stat(&partition)?.st_mode & S_IFMT == S_IFBLK, "the partition is no block device")?;
+
+        // What Breenix does not have.
         flagged = Info { flags: info.flags | DIRECT_IO, ..info };
         refused("direct I/O", request(device.fd, LOOP_SET_STATUS64, at(&mut flagged)), EINVAL)?;
         flagged = Info { encrypt_type: 18, ..info };
@@ -347,11 +355,11 @@ pub(super) fn control_requests() -> CaseResult {
         user.map_err(super::suite_devtime_needs::message)?;
         want(status(device.fd).is_ok(), "a user's requests detached the file")?;
         device.detach()?;
-        for flag in [PARTSCAN, DIRECT_IO] {
-            let info = Info { flags: flag, ..NOTHING };
-            refused(&format!("configure with flag {flag}"), device.configure(&file, true, 0, info), EINVAL)?;
-        }
-        Ok(())
+        want(stat(&partition).is_err(), "a detached device still has a partition")?;
+        refused("configure with direct I/O", device.configure(&file, true, 0, Info { flags: DIRECT_IO, ..NOTHING }), EINVAL)?;
+        ok("configure with a partition scan", device.configure(&file, true, 0, Info { flags: PARTSCAN, ..NOTHING }))?;
+        stat(&partition)?;
+        device.detach()
     })();
     close(control);
     checks.map_err(Into::into)

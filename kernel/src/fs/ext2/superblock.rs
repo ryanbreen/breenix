@@ -3,6 +3,7 @@
 //! The superblock contains critical filesystem metadata and is always located
 //! at byte offset 1024 from the start of the device.
 
+use super::ext4::READABLE;
 use crate::block::{BlockDevice, BlockError};
 use core::mem;
 
@@ -153,9 +154,14 @@ impl Ext2Superblock {
     /// - blocks of 1, 2, or 4 KiB;
     /// - in a group, no more blocks and inodes than its two bitmaps, a block
     ///   each, have bits, and not none;
-    /// - inodes of at least 128 bytes that do not cross a block's end.
+    /// - inodes of at least 128 bytes that do not cross a block's end;
+    /// - the superblock in block 0, or 1 with blocks of 1 KiB, and blocks
+    ///   behind it.
     pub fn is_valid(&self) -> bool {
         self.s_magic == EXT2_SUPER_MAGIC && self.s_log_block_size <= 2 && {
+            let first = u32::from(self.s_log_block_size == 0);
+            self.s_first_data_block == first && self.s_blocks_count > first
+        } && {
             let bitmap = 1..=8 * self.block_size() as u32;
             bitmap.contains(&{ self.s_blocks_per_group })
                 && bitmap.contains(&{ self.s_inodes_per_group })
@@ -165,19 +171,18 @@ impl Ext2Superblock {
     }
 
     /// What the features of the filesystem let this driver do. ext4 marks
-    /// with them everything that ext2 does not have. Checksums of the metadata
-    /// and directories with more links than their count can say are only for
-    /// reading, and extents, encrypted or case-folded directories, directories
-    /// of 2 GiB and more, and a journal to replay are not for us at all.
+    /// with them everything that ext2 does not have. Most of it is for reading
+    /// alone (`ext4`), and compressed, encrypted, or case-folded files, and a
+    /// device that is another's journal, are not for us at all.
     pub fn access(&self) -> Access {
         // The first format has no feature bits, and no file types.
         let (needed, written) = match self.s_rev_level {
             0 => (0, 0),
             _ => (self.s_feature_incompat, self.s_feature_ro_compat),
         };
-        if needed & !FEATURE_FILETYPE != 0 {
+        if needed & !(FEATURE_FILETYPE | READABLE) != 0 || !self.is_reachable() {
             Access::None
-        } else if needed & FEATURE_FILETYPE == 0 || written & !WRITABLE_FEATURES != 0 {
+        } else if needed != FEATURE_FILETYPE || written & !WRITABLE_FEATURES != 0 {
             // Every record this driver writes has a file type.
             Access::Read
         } else {
@@ -198,13 +203,14 @@ impl Ext2Superblock {
 
     /// Calculate number of block groups
     ///
-    /// The number of block groups is determined by dividing the total number
-    /// of blocks by the blocks per group (rounding up).
+    /// The number of block groups is determined by dividing the number of
+    /// blocks from the first data block on by the blocks per group (rounding
+    /// up).
     ///
     /// # Returns
     /// Number of block groups in the filesystem
     pub fn block_group_count(&self) -> u32 {
-        { self.s_blocks_count }.div_ceil(self.s_blocks_per_group)
+        { self.s_blocks_count }.saturating_sub(self.s_first_data_block).div_ceil(self.s_blocks_per_group)
     }
 
     /// Calculate inode size (128 for rev 0, s_inode_size for rev 1+)
@@ -332,7 +338,7 @@ impl Ext2Superblock {
         unsafe {
             core::ptr::write_unaligned(
                 core::ptr::addr_of_mut!(self.s_free_inodes_count),
-                current + 1,
+                current.saturating_add(1),
             );
         }
     }
@@ -346,7 +352,7 @@ impl Ext2Superblock {
         unsafe {
             core::ptr::write_unaligned(
                 core::ptr::addr_of_mut!(self.s_free_blocks_count),
-                current + count,
+                current.saturating_add(count),
             );
         }
     }

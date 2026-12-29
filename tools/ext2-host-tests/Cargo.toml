@@ -18,4 +18,10 @@ doctest = false
 syn = { version = "2", features = ["full", "visit"] }
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("breenix"))'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("breenix"))', 'cfg(feature, values("profile"))'] }
+
+# Tens of thousands of damaged disks, with every check of a debug build.
+[profile.test]
+opt-level = 2
+debug-assertions = true
+overflow-checks = true
