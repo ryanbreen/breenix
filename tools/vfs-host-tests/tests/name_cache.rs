@@ -1594,6 +1594,79 @@ fn cached_stat_gives_up_at_each_crossing() {
     assert_eq!(cached_stat(b"/a/b/leaf", &cred), Some((root.id, expected)));
 }
 
+/// A path below one mount, such as `/home`, is answered from the cache as one
+/// in the root mount is, and each change above, at, and below the mount point
+/// is seen by the next stat, open, and unlink.
+#[test]
+fn a_warm_prefix_crosses_into_a_mount() {
+    use crate::fs::native_namei::unlink_from;
+    let (_registry, root) = fixture();
+    let above = root.dir(root.root, b"above");
+    let point = root.dir(above, b"home");
+    let hidden = root.file(point, b"leaf");
+    let home = Mount::new(b"/above/home", Some((root.id, point)), Some((root.id, above)));
+    let dir = home.dir(home.root, b"dir");
+    let leaf = home.file(dir, b"leaf");
+    let top = home.file(home.root, b"leaf");
+    let user = Credentials::user(1000, 1000);
+    let path = b"/above/home/dir/leaf";
+    let mode = |mount: &Mount, ino, mode| {
+        mount.fs.setattr(ino, SetAttr { mode: Some(mode), ..SetAttr::default() }).unwrap();
+    };
+    let warm = |path: &[u8], ino| {
+        for _ in 0..2 {
+            for (at, _) in path.iter().enumerate().skip(1).filter(|(_, byte)| **byte == b'/') {
+                caller_attrs(&path[..at], true, None, &user).unwrap();
+            }
+            assert_eq!(caller_attrs(path, true, None, &user).unwrap().ino, ino);
+        }
+        assert_eq!(cached_stat(path, &user).map(|(device, attrs)| (device, attrs.ino)), Some((home.id, ino)));
+    };
+    warm(b"/above/home/leaf", top);
+    warm(path, leaf);
+    let before = (root.passes(), home.passes());
+    let (found, acquisitions) = mount::acquisition_test::count(|| walk(path, &user).unwrap().target);
+    assert!(matches!(found, Target::Inode { mount, ino, .. } if (mount.0, ino) == (home.id, leaf)));
+    assert_eq!(acquisitions, 1, "an open below a mount asked the mount table again");
+    assert_eq!(root.passes(), before.0, "an open below a mount entered the root filesystem");
+
+    // Search permission above the mount point, at the mount's root, and below.
+    for (mount, ino) in [(&root, above), (&home, home.root), (&home, dir)] {
+        mode(mount, ino, 0o700);
+        assert!(cached_stat(path, &user).is_none());
+        assert_eq!(caller_attrs(path, true, None, &user), Err(EACCES as u64));
+        mode(mount, ino, 0o755);
+        warm(path, leaf);
+    }
+    // The directory that the mount covers is not on the way.
+    mode(&root, point, 0o700);
+    assert_eq!(caller_attrs(path, true, None, &user).unwrap().ino, leaf);
+    mode(&root, point, 0o755);
+
+    root.fs.rename(root.root, b"above", root.root, b"moved", RenameMode::NoReplace, &|_, _, _, _| Ok(())).unwrap();
+    assert!(cached_stat(path, &user).is_none());
+    assert_eq!(caller_attrs(path, true, None, &user), Err(ENOENT as u64));
+    root.fs.rename(root.root, b"moved", root.root, b"above", RenameMode::NoReplace, &|_, _, _, _| Ok(())).unwrap();
+    warm(path, leaf);
+
+    // No edit goes through a mount that is read-only now.
+    let unlink = || unlink_from(path, None, &user, &|parent, name| {
+        parent.filesystem.unlink_file(parent.ino, name, &|_, _| Ok(()))
+    });
+    mount::set_flags(home.id, MountFlags { read_only: true, ..MountFlags::default() }).unwrap();
+    warm(path, leaf);
+    assert!(matches!(unlink(), Ok(Some(_))));
+    mount::set_flags(home.id, MountFlags::default()).unwrap();
+    warm(path, leaf);
+    assert!(matches!(unlink(), Ok(None)));
+    assert_eq!(caller_attrs(path, true, None, &user), Err(ENOENT as u64));
+
+    warm(b"/above/home/leaf", top);
+    drop(home);
+    assert!(cached_stat(b"/above/home/leaf", &user).is_none());
+    assert_eq!(caller_attrs(b"/above/home/leaf", true, None, &user).unwrap().ino, hidden);
+}
+
 // A mount or unmount published while the cache-only walk is between
 // components yields no cached answer, so the caller walks the new table.
 #[test]

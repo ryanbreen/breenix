@@ -1131,7 +1131,12 @@ impl Observation {
 }
 
 pub fn node_view(node: &VNode) -> Option<View> {
-    node.filesystem.pathname_cache(node.ino)?.view()
+    filesystem_view(node.filesystem.as_ref(), node.ino)
+}
+
+/// The view of the tree that holds `ino`.
+pub fn filesystem_view(fs: &dyn FileSystem, ino: u64) -> Option<View> {
+    fs.pathname_cache(ino)?.view()
 }
 
 /// What a directory's entries were read under. Every edit of a directory
