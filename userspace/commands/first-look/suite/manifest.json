@@ -60,6 +60,30 @@
       "timeout_ms": 15000
     },
     {
+      "id": "home",
+      "argv": [
+        "home"
+      ],
+      "source": "manual",
+      "timeout_ms": 15000
+    },
+    {
+      "id": "programs",
+      "argv": [
+        "programs"
+      ],
+      "source": "manual",
+      "timeout_ms": 15000
+    },
+    {
+      "id": "logs",
+      "argv": [
+        "logs"
+      ],
+      "source": "manual",
+      "timeout_ms": 15000
+    },
+    {
       "id": "ran",
       "argv": [
         "ran"

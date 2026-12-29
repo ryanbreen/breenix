@@ -15,7 +15,7 @@ writes memory and registers, and says when a thread goes on. `strace` is built o
 | `PTRACE_PEEKDATA`, `_PEEKTEXT`, `_POKEDATA`, `_POKETEXT`, `process_vm_readv(2)`, `process_vm_writev(2)` | Real | |
 | `__WALL`, `__WCLONE`, `__WNOTHREAD` of `wait4(2)` and `waitid(2)` | Real | Stops of traced threads, beside the caller's own children |
 | `TracerPid` and the state `t` in `/proc/<pid>/status`, and `t` in `/proc/<pid>/stat` | Real | |
-| `PTRACE_SINGLESTEP`, breakpoints, other register sets, and what else only a debugger needs | Not there | EIO, and EINVAL for a register set |
+| `PTRACE_SINGLESTEP`, breakpoints, `/proc/<pid>/mem`, other register sets, and what else only a debugger needs | Not there | EIO, and EINVAL for a register set |
 | `PTRACE_O_SUSPEND_SECCOMP` | Not there | EINVAL |
 
 `kernel/src/process/ptrace.rs` holds what a traced thread's row knows and the rules of its stops, without a lock, so that
@@ -25,7 +25,7 @@ host tests can drive them. `kernel/src/syscall/ptrace.rs` has the requests and t
 ## Who may trace whom
 
 `ProcessManager::may_access` decides, and nothing else does: for attach, `PTRACE_TRACEME`, each look into the memory of a tracee,
-`process_vm_readv`, `process_vm_writev`, `pidfd_getfd`, and what `/proc` keeps to a process's owner (`maps`, `environ`, `exe`, `cwd`,
+`process_vm_readv`, `process_vm_writev`, `pidfd_getfd`, and what `/proc` keeps to a process's owner (`maps`, `environ`, `auxv`, `exe`, `cwd`,
 `fd`, and `kernel_output`). Its answer rests on credentials, tracers, and exits, which change only under the process
 manager's lock. The caller holds that lock from the question until the tracer is on the row or the memory is taken hold of.
 

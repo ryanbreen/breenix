@@ -1,0 +1,58 @@
+.TH SERVICES 5 "December 2026" "Breenix" "File formats"
+.SH NAME
+services \- the services that init runs
+.SH DESCRIPTION
+.BR init (8)
+reads /etc/breenix/services when the system starts, and after "svc reload". A service
+begins with its name in brackets, and its settings follow, one on a line. A line that
+starts with # is a comment.
+.TP
+.BI "command = " "PROGRAM ARGUMENTS"
+What to run, with the whole path of the program. Quotes keep blanks in an argument, and no
+shell is involved. The program has to stay in the foreground. This setting is the only one
+that has to be there.
+.TP
+.BI "user = " NAME
+The account to run it as (root).
+.TP
+.BI "restart = " WHEN
+What to do when it ends: always starts it again, on\-failure does so after a status other than 0
+or a signal, and never does not (always). The wait is one second, and doubles up to a minute while the
+service keeps failing in its first ten seconds.
+.TP
+.BI "needs = " "WHAT ..."
+Start once all of this holds: entropy, when the kernel has random numbers, network\-up, when
+its network is set up, or the name of another service, when that runs or is done.
+.TP
+.BI "stop\-timeout = " SECONDS
+How long to wait after SIGTERM before SIGKILL, from 1 to 300 (5).
+.TP
+.BI "give\-up = " "COUNT SECONDS"
+Stop trying after that many failures in that time. A start by hand begins anew.
+.PP
+A service with a wrong line does not run, and init says why in /var/log/init.log. The others are not
+affected. What a service prints goes to /var/log/NAME.log. blogd starts a new one at 256 KiB, and
+keeps four older ones, so no file of
+.BR logrotate (8)
+names it.
+.PP
+Files in /run/breenix/services.d add services until the next start of the system.
+.SH EXAMPLE
+Run a web server from now on. Add this to /etc/breenix/services:
+.PP
+.EX
+[web]
+command = /usr/bin/teapot \-g "daemon off;"
+needs = network\-up
+.EE
+.PP
+Then read the file again, and look:
+.PP
+.EX
+sudo svc reload
+svc status web
+.EE
+.SH SEE ALSO
+.BR breenix (7),
+.BR svc (8),
+.BR init (8)

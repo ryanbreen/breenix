@@ -1,0 +1,3 @@
+# logrotate(8) decides for each log whether it is time.
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+23 * * * * root logrotate /etc/logrotate.conf

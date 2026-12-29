@@ -12,7 +12,7 @@ user, so they are not on `PATH`.
 
 Places that a Debian user expects have their Debian names: `/etc/os-release`, `/etc/hostname`,
 `/etc/issue`, `/etc/motd`, `/etc/fstab`, `/etc/localtime`, `/etc/subuid`, `/etc/subgid`,
-`/etc/cron.d`, `/etc/network/interfaces`, `/etc/nginx/nginx.conf`, `/media`, `/mnt`, the
+`/etc/cron.d`, `/etc/profile`, `/etc/bash.bashrc`, `/etc/logrotate.conf`, `/etc/network/interfaces`, `/etc/nginx/nginx.conf`, `/media`, `/mnt`, the
 directories of `/usr/local`, `/var/log/{wtmp,btmp}`, `/var/log/account/pacct`,
 `/var/log/sysstat`, `/var/mail`, and the links `/var/run`, `/var/lock`, and `/var/spool/mail`.
 At boot init makes those that a machine from an older image lacks. It keeps `hostname`,

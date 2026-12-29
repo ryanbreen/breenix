@@ -70,7 +70,7 @@ mod text;
 
 use crate::fs::attrs::{Kgid, Kuid};
 use crate::process::pid_ns::PidNs;
-use crate::process::ProcessId;
+use crate::process::{ProcessId, StartArea};
 use alloc::string::String;
 use alloc::vec::Vec;
 use spin::Mutex;
@@ -803,8 +803,8 @@ pub fn task_inode(tid: u64, slot: u64) -> u64 {
 
 /// The names in a process directory, in listing order.
 pub const PID_DIR_ENTRIES: &[&str] = &[
-    "status", "stat", "cmdline", "exe", "task", "fd", "fdinfo", "cwd", "root", "environ", "comm", "limits",
-    "statm", "io", "maps", "smaps", "mountinfo", "oom_score", "oom_score_adj", "personality", "ns",
+    "status", "stat", "cmdline", "exe", "task", "fd", "fdinfo", "cwd", "root", "environ", "auxv", "comm",
+    "limits", "statm", "io", "maps", "smaps", "mountinfo", "oom_score", "oom_score_adj", "personality", "ns",
     "mounts", "uid_map", "gid_map", "projid_map", "setgroups",
     #[cfg(target_arch = "aarch64")]
     "syscall",
@@ -2865,8 +2865,9 @@ fn generate_pid_stat(pid: u64, tid: Option<u64>, pids: &PidNs) -> Result<Vec<u8>
             .exit_code
             .filter(|_| process.is_terminated())
             .map_or(0, pid_stat::exit_status),
-        strings: process.cmdline_area.filter(|_| private).map_or([0; 4], |(at, args, env)| {
-            [at, at + args, at + args, at + args + env]
+        strings: process.cmdline_area.filter(|_| private).map_or([0; 4], |area| {
+            let end = area.strings + area.args;
+            [area.strings, end, end, end + area.env]
         }),
     };
     // proc_pid_stat(5), field 8. PM serializes terminal reassignment.
@@ -2988,14 +2989,14 @@ fn generate_pid_cmdline(pid: u64) -> Result<Vec<u8>, i32> {
         return Ok(Vec::new());
     };
     let mut content = Vec::new();
-    let args = area.map_or(copy.len() as u64, |(_, args, _)| args);
+    let args = area.map_or(copy.len() as u64, |area| area.args);
     content.try_reserve_exact(args as usize).map_err(|_| ENOMEM)?;
     if !read_strings(id, area, args, &mut content) {
         content.clear();
         content.extend_from_slice(&copy[..copy.len().min(content.capacity())]);
     }
     if content.last().is_some_and(|&byte| byte != 0) {
-        if let (false, Some((_, _, env))) = (content.contains(&0), area) {
+        if let (false, Some(StartArea { env, .. })) = (content.contains(&0), area) {
             // The title goes on into the environment. Without that memory,
             // as the arguments were before it.
             content.try_reserve_exact(env as usize).map_err(|_| ENOMEM)?;
@@ -3015,8 +3016,8 @@ fn generate_pid_cmdline(pid: u64) -> Result<Vec<u8>, i32> {
 
 /// Append the first `len` bytes of the strings exec wrote for process `id` at
 /// `area`, read from its memory. False when the process or that memory is gone.
-fn read_strings(id: crate::process::ProcessId, area: Option<(u64, u64, u64)>, len: u64, content: &mut Vec<u8>) -> bool {
-    area.is_some_and(|(addr, args, env)| {
+fn read_strings(id: crate::process::ProcessId, area: Option<StartArea>, len: u64, content: &mut Vec<u8>) -> bool {
+    area.is_some_and(|area| {
         let guard = crate::process::manager();
         let Some(manager) = guard.as_ref() else {
             return false;
@@ -3024,7 +3025,7 @@ fn read_strings(id: crate::process::ProcessId, area: Option<(u64, u64, u64)>, le
         let Some(process) = manager.get_process(id) else {
             return false;
         };
-        if process.cmdline_area != Some((addr, args, env)) {
+        if process.cmdline_area != Some(area) {
             return false;
         }
         // The address space the row runs on, through its page-table lock,
@@ -3036,7 +3037,7 @@ fn read_strings(id: crate::process::ProcessId, area: Option<(u64, u64, u64)>, le
         let Some(table) = tables.table.as_deref() else {
             return false;
         };
-        table.read_user_bytes(addr, len, content);
+        table.read_user_bytes(area.strings, len, content);
         true
     })
 }

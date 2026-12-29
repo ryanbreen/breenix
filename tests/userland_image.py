@@ -2,6 +2,7 @@
 from fnmatch import fnmatchcase
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -9,6 +10,8 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 PROGRAMS = ROOT / 'userspace/programs'
 TABLE = ROOT / 'libs/libbreenix/src/layout.tsv'
+# The commands that start the selected Rust toolchain.
+RUST = [PROGRAMS / 'share/rust' / name for name in ('cargo', 'rustc')]
 sys.path.insert(0, str(ROOT / 'scripts'))
 from devbox.dev_base import WORKSPACES, metadata, programs
 
@@ -69,6 +72,18 @@ def recipe(work, arch):
         RELEASE_DIR=str(work / 'release')))
 
 
+def starts_tool(launcher, toolchains):
+    """Whether the launcher runs the program of its name in the toolchain that CURRENT names."""
+    tool = toolchains / 'one/bin' / launcher.name
+    tool.parent.mkdir(parents=True, exist_ok=True)
+    (toolchains / 'CURRENT').write_text('one\n')
+    tool.write_text(f'#!/bin/sh\necho {launcher.name} "$@"\n')
+    tool.chmod(0o755)
+    text = launcher.read_text().replace('/opt/breenix/rust', str(toolchains))
+    seen = subprocess.run(['sh', '-c', text, launcher.name, 'last word'], capture_output=True, text=True).stdout
+    return seen.startswith(launcher.name + ' ') and seen.endswith(' last word\n')
+
+
 def main():
     paths = dict(expected())
     print('Expected', len(paths), *sorted(paths))
@@ -87,6 +102,10 @@ def main():
             work = Path(tmp)
             root = work / 'image'
             (root / 'etc/breenix').mkdir(parents=True)
+            # Both recipes copy these scripts before the layout, and no package builds them.
+            (root / 'usr/bin').mkdir(parents=True)
+            for script in RUST:
+                shutil.copy(script, root / 'usr/bin')
             recipe(work, arch)
             subprocess.run(['sh', ROOT / 'scripts/install-layout.sh', root, work, TABLE],
                            env=dict(os.environ, BREENIX_EXT2_OWNERS=str(work / 'owners')), check=True)
@@ -99,7 +118,9 @@ def main():
                          if not p.is_symlink() and p.is_file() and p.stat().st_mode & 0o111}
             missing = [name for name, path in paths.items()
                        if path not in installed or (root / path).read_text() != name]
-            extra = installed.difference(paths.values())
+            extra = installed.difference(paths.values(), (Path('usr/bin') / script.name for script in RUST))
+            failures.extend(f'{arch} {script.name}: does not start the {script.name} of the toolchain'
+                            for script in RUST if not starts_tool(root / 'usr/bin' / script.name, work / 'rust'))
             if extra:
                 failures.append(f'{arch} unexpected: {" ".join(sorted(map(str, extra)))}')
             if missing:

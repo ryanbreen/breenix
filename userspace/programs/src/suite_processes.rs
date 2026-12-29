@@ -1868,7 +1868,16 @@ fn exec_e2big() -> CaseResult {
     let mut args = strings(&["helper", "ran"]);
     args.extend((0..count).map(|_| big.clone()));
     let errno = exec_errno(HELPER, &args, || Ok(()))?;
-    want_err(&format!("exec with {} bytes of arguments, ARG_MAX being {max}", count * 4096), -errno, E2BIG)
+    want_err(&format!("exec with {} bytes of arguments, ARG_MAX being {max}", count * 4096), -errno, E2BIG)?;
+    // execve(2): a quarter of the soft limit at the call, so of a lower one too.
+    const LOW: u64 = 1024 * 1024;
+    let mut args = strings(&["helper", "ran"]);
+    args.extend((0..LOW / 4 / 4096 + 1).map(|_| big.clone()));
+    let errno = exec_errno(HELPER, &args, || match setrlimit(RLIMIT_STACK, LOW, RLIM_INFINITY) {
+        0 => Ok(()),
+        e => Err(format!("setrlimit(RLIMIT_STACK, 1 MiB) failed with {}", errname(-e))),
+    })?;
+    want_err("exec with more than 256 KiB of arguments under a stack limit of 1 MiB", -errno, E2BIG)
 }
 
 fn exec_enoent() -> CaseResult {

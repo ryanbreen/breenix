@@ -59,12 +59,12 @@ fn defaults() -> [Rlimit; COUNT] {
 /// user may have queued, which bounds the kernel memory they hold.
 const DEFAULT_SIGPENDING: u64 = 4096;
 
-/// The calling process's own limit of processes.
-pub(super) fn callers_processes() -> u64 {
+/// The calling process's own soft limit of `which`.
+pub(crate) fn callers(which: usize) -> u64 {
     let tid = crate::task::scheduler::current_thread_id();
     let guard = super::manager();
     let row = tid.and_then(|tid| guard.as_ref()?.find_process_by_thread(tid));
-    row.map_or(INFINITY, |(_, process)| process.limits.get(NPROC).soft)
+    row.map_or(INFINITY, |(_, process)| process.limits.get(which).soft)
 }
 
 /// Count the user's unreaped tasks under the same lock that publishes a fork.

@@ -106,7 +106,8 @@ fn lines(path: &[u8], mut visit: impl FnMut(&[u8]) -> Result<(), i32>) -> Result
                 Err(EAI_SYSTEM)
             };
         }
-        let mut chunk = [0; 512];
+        // /etc/services has all that IANA lists, 220 KiB.
+        let mut chunk = [0; 4096];
         let mut line = [0; 1024];
         let mut used = 0;
         let mut oversized = false;
