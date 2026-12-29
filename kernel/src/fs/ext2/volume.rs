@@ -191,6 +191,10 @@ pub(super) fn retire(pin: MountPin) {
     let Ok(slot) = slot_for(pin) else { return };
     slot.retired.store(true, Ordering::Release);
     RETIRED.fetch_add(1, Ordering::AcqRel);
+    // The service can have the device in hand, for as long as the disk takes.
+    while read_mount(pin).is_ok_and(|guard| guard.as_ref().is_some_and(|fs| Arc::strong_count(&fs.device) != 1)) {
+        writeback::pause(PAUSE_NS);
+    }
     for _ in 0..TRIES {
         if release(slot) {
             return;
@@ -239,7 +243,9 @@ fn release(slot: &'static MountSlot) -> bool {
     slot.retired.store(false, Ordering::Release);
     RETIRED.fetch_sub(1, Ordering::AcqRel);
     slot.id.store(usize::MAX, Ordering::Release);
-    drop(guard);
+    // First the filesystem, with its claim on the disk: an unmount that waits
+    // for the guard returns then, and the next mount is not to find the claim.
     drop(fs);
+    drop(guard);
     true
 }
