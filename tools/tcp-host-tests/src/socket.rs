@@ -28,6 +28,7 @@ pub mod unix_msg {
 }
 
 pub mod addr {
+    pub const AF_INET6: u16 = 10;
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum SockAddr {
         Unspec,

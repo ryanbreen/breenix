@@ -297,6 +297,20 @@ pub mod task {
 }
 
 pub mod ipc {
+    /// The time limit of recvmmsg, which no check calls.
+    pub mod wait {
+        #[allow(dead_code)]
+        pub enum IpcDeadline {
+            Never,
+            Monotonic(u64),
+        }
+        pub fn relative(_: u64) -> Result<IpcDeadline, u64> {
+            unreachable!()
+        }
+        pub fn monotonic_ns() -> u64 {
+            unreachable!()
+        }
+    }
     pub mod fd {
         use crate::socket::object::Socket;
         use alloc::sync::Arc;
