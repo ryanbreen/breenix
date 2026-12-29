@@ -11,6 +11,9 @@ pub const CASES: &[Case] = &[
     ("memory-reopened", reopened),
     ("memory-run", run),
     ("memory-run-paths", run_paths),
+    ("memory-run-writers", run_writers),
+    ("memory-threads", threads),
+    ("memory-hole", hole),
 ];
 
 const MFD_CLOEXEC: u64 = 1;
@@ -353,6 +356,97 @@ fn run() -> String {
     })
 }
 fn kill(pid: i32) { sc(nr::KILL, &[pid as u64, SIGKILL as u64]); }
+
+/// Who has the file open to write, and who only has a name of it.
+fn run_writers() -> String {
+    const O_PATH: u64 = 0x20_0000;
+    apart(|log| {
+        let fd = holding(0, &exits());
+        let runs = |fd: i64| execveat(fd as u64, "", AT_EMPTY_PATH);
+        let again = |fd: i64, flags: u64| open(&format!("/proc/self/fd/{fd}"), flags, 0);
+        let writer = again(fd, RDWR);
+        say!(log, "opened to write: {}", runs(fd));
+        let name = again(writer, O_PATH);
+        say!(log, "and by its name alone: {}, {}", runs(fd), runs(name));
+        close(writer);
+        say!(log, "the writer closed: {}, {}", runs(fd), runs(name));
+        let writer = again(name, WRONLY);
+        say!(log, "opened to write from the name: {}, {}", mapped(writer), runs(fd));
+        close(writer);
+        say!(log, "closed: {}", runs(name));
+        close(name);
+        let copy = sc(nr::DUP, &[again(fd, RDWR) as u64]);
+        say!(log, "a copy of a writer: {}", runs(fd));
+        close(copy);
+    })
+}
+
+/// Two threads that write long records, and that read at one place. The place is that of a file opened by its name:
+/// Linux keeps no order among the calls at the place of what memfd_create(2) itself gave.
+fn threads() -> String {
+    const RECORD: usize = 300_000;
+    const EACH: usize = 6;
+    let mut log = String::new();
+    let write_all = |fds: [i64; 2]| {
+        let writers = [(b'a', fds[0]), (b'b', fds[1])].map(|(byte, fd)| {
+            std::thread::spawn(move || {
+                let record = vec![byte; RECORD];
+                (0..EACH).all(|_| write(fd, &record) == RECORD as i64)
+            })
+        });
+        writers.into_iter().all(|writer| writer.join().unwrap_or(false))
+    };
+    let whole = |fd: i64| {
+        let mut bytes = vec![0u8; 2 * EACH * RECORD + 1];
+        let got = sc(nr::PREAD64, &[fd as u64, bytes.as_mut_ptr() as u64, bytes.len() as u64, 0]);
+        let same = bytes[..2 * EACH * RECORD].chunks(RECORD).all(|record| record.iter().all(|&byte| byte == record[0] && byte != 0));
+        format!("{got} bytes, each record whole {same}")
+    };
+    let fd = memfd(0);
+    let again = |fd: i64, flags: u64| open(&format!("/proc/self/fd/{fd}"), flags, 0);
+    let ends = [(); 2].map(|()| again(fd, WRONLY | APPEND));
+    say!(log, "two that append: {}, {}", write_all(ends), whole(fd));
+    let held = memfd(0);
+    let one = again(held, RDWR);
+    say!(log, "two at one place: {}, {}", write_all([one, one]), whole(one));
+    sc(nr::LSEEK, &[one as u64, 0, 0]);
+    let readers = [(); 2].map(|()| {
+        std::thread::spawn(move || {
+            let mut room = vec![0u8; RECORD];
+            let mut taken = Vec::new();
+            while read(one, &mut room) == RECORD as i64 {
+                if room.iter().any(|&byte| byte != room[0]) { return Vec::new(); }
+                taken.push(room[0]);
+            }
+            taken
+        })
+    });
+    let mut taken = readers.map(|reader| reader.join().unwrap_or_default()).concat();
+    taken.sort_unstable();
+    say!(log, "two that read: {}", String::from_utf8_lossy(&taken));
+    for fd in [ends[0], ends[1], one, held, fd] { close(fd); }
+    log
+}
+
+/// fallocate(2), FALLOC_FL_PUNCH_HOLE over a file whose length is far more than it holds.
+fn hole() -> String {
+    apart(|log| {
+        let fd = memfd(0);
+        say!(log, "2^62 bytes: {}", errno(sc(nr::FTRUNCATE, &[fd as u64, 1 << 62])));
+        let places = [0u64, 4096, 1 << 21, (1 << 30) + 4096, 1 << 45, (1 << 61) + 8192, (1 << 62) - 4096];
+        for place in places { sc(nr::PWRITE64, &[fd as u64, [b'a'; 4096].as_ptr() as u64, 4096, place]); }
+        let start = clock(1);
+        let got = sc(nr::FALLOCATE, &[fd as u64, 3, 5000, (1 << 61) + 8192 + 100 - 5000]);
+        say!(log, "a hole of nearly all of it: {}, within two seconds {}", errno(got), clock(1) - start < 2_000_000_000);
+        let left = places.map(|place| {
+            let mut page = [0u8; 4096];
+            sc(nr::PREAD64, &[fd as u64, page.as_mut_ptr() as u64, 4096, place]);
+            page.iter().filter(|&&byte| byte == b'a').count()
+        });
+        say!(log, "what is left: {left:?}");
+        say!(log, "its length: {}", sc(nr::LSEEK, &[fd as u64, 0, 2]));
+    })
+}
 
 fn run_paths() -> String {
     apart(|log| {

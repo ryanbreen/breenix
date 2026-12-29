@@ -114,7 +114,7 @@ pub mod window {{
 }}
 pub mod mapping {{
     use std::sync::{{Arc, atomic::{{AtomicU64, AtomicUsize, Ordering}}}};
-    #[derive(Debug, Default)] pub struct ShmObject {{ pub maps: AtomicUsize }}
+    #[derive(Debug, Default)] pub struct ShmObject {{ pub maps: AtomicUsize, pub writing_maps: AtomicUsize }}
     impl ShmObject {{ pub fn record_activity(&self, _: bool, _: i32) {{}} }}
     fn current_pid() -> i32 {{ 7 }}
     {mapping}

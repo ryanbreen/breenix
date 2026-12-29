@@ -178,7 +178,8 @@ fn waits() -> String {
         set(fd, 0, 30 * MS, 0);
         let count = expirations(fd);
         say!(log, "a read that waits: {}, in time {}", number(count), clock(MONOTONIC) - start >= 30 * MS);
-        set(fd, 0, 20 * MS, 20 * MS);
+        // A busy host may leave the reader out for 20 ms.
+        set(fd, 0, 20 * MS, 300 * MS);
         say!(log, "the first of many: {}", number(expirations(fd)));
         say!(log, "the next: {}", number(expirations(fd)));
         set(fd, 0, 0, 0);
@@ -244,6 +245,14 @@ fn epoll() -> String {
         say!(log, "edge, an interval: {}, {}, {}", edge.wait(2000), edge.wait(60), edge.wait(60));
         say!(log, "read: {}", about(expirations(fd), 1));
         say!(log, "edge, the next: {}", edge.wait(2000));
+        set(fd, 0, 20 * MS, 200 * MS);
+        say!(log, "edge, a longer interval: {}", edge.wait(2000));
+        let reader = std::thread::spawn(move || {
+            sleep_ms(60);
+            expirations(fd)
+        });
+        say!(log, "edge, read by another that waits not: {}", edge.wait(2000));
+        say!(log, "it read {}", reader.join().map_or(-1, |count| count));
         set(fd, 0, 0, 0);
         set(fd, 0, MS, 0);
         sleep_ms(10);

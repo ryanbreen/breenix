@@ -8,7 +8,7 @@ use super::iovec_range::{vector_prefix, IoVec};
 use super::{errno, SyscallResult};
 use crate::fs::devfs::{self, DeviceType};
 use crate::ipc::fd::{status_flags::O_NONBLOCK, FileDescriptor};
-use crate::ipc::{object::{IpcFile, WriteAt}, shmem::whole};
+use crate::ipc::{object::{IpcFile, WriteAt}, shmem::{whole, PIECE}};
 use crate::ipc::FdKind;
 
 /// The device behind a descriptor that pread(2) or pwrite(2) names. Some devices
@@ -45,12 +45,12 @@ impl<'a> Target<'a> {
             Self::Device(device) => read_device(entry, *device, vectors, len),
             Self::Object(object) => {
                 let nonblocking = entry.status_flags() & O_NONBLOCK != 0;
-                let piece = |done: usize| {
-                    object.read_at(len - done, offset + done as u64, nonblocking, &mut |bytes| {
-                        if scatter_at(vectors, done, bytes) == bytes.len() { Ok(()) } else { Err(errno::EFAULT as u64) }
+                let piece = |part: core::ops::Range<usize>| {
+                    object.read_at(part.len(), offset + part.start as u64, nonblocking, &mut |bytes| {
+                        if scatter_at(vectors, part.start, bytes) == bytes.len() { Ok(()) } else { Err(errno::EFAULT as u64) }
                     })
                 };
-                if object.goes_on() { whole(len, piece) } else { piece(0) }
+                if object.goes_on() { whole(len, PIECE, piece) } else { piece(0..len) }
             }
         }
     }

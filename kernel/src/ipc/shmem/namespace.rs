@@ -10,6 +10,7 @@ use crate::sync::{SleepGuard, SleepLock};
 use crate::memory::vma::{MmapFlags, Protection};
 use crate::syscall::{errno, fs::Stat, SyscallResult};
 use alloc::{string::String, sync::Arc, vec::Vec};
+use core::ops::Range;
 
 struct NameEntry {
     name: String,
@@ -184,10 +185,10 @@ impl ShmFile {
         *position += written;
         Ok(written)
     }
-    /// One write of `count` bytes by `piece`, which gets how many are done and
-    /// where the next one goes, and says how many it wrote there.
+    /// One write of `count` bytes by `piece`, which gets a part of them and where
+    /// it goes, and says how many it wrote there.
     fn write_by(
-        &self, count: usize, at: WriteAt, mut piece: impl FnMut(usize, u64) -> Result<u64, u64>,
+        &self, count: usize, most: usize, at: WriteAt, mut piece: impl FnMut(Range<usize>, u64) -> Result<u64, u64>,
     ) -> Result<u64, u64> {
         if count == 0 {
             return Ok(0);
@@ -202,7 +203,7 @@ impl ShmFile {
             (WriteAt::Position, Some(position)) => **position,
             _ => self.object.size(),
         };
-        let written = whole(count, |done| piece(done, start + done as u64))?;
+        let written = whole(count, most, |part| { let to = start + part.start as u64; piece(part, to) })?;
         if let Some(position) = &mut position {
             **position = start + written;
         }
@@ -280,7 +281,7 @@ impl ShmFile {
         let _io = self.object.io_guard();
         let len = (count as u64)
             .min(self.object.size().saturating_sub(at))
-            .min(64 * 1024) as usize;
+            .min(PIECE as u64) as usize;
         let mut bytes = Vec::new();
         bytes
             .try_reserve_exact(len)
@@ -376,9 +377,9 @@ impl IpcFile for ShmFile {
     }
     fn read_whole(&self, count: usize, scatter: &mut Scatter) -> Result<u64, u64> {
         let mut position = self.position.enter()?;
-        let read = whole(count, |done| {
-            let bytes = self.copied(*position + done as u64, count - done)?;
-            match scatter(done, &bytes) {
+        let read = whole(count, PIECE, |part| {
+            let bytes = self.copied(*position + part.start as u64, part.len())?;
+            match scatter(part.start, &bytes) {
                 0 if !bytes.is_empty() => Err(errno::EFAULT as u64),
                 taken => Ok(taken as u64),
             }
@@ -387,10 +388,7 @@ impl IpcFile for ShmFile {
         Ok(read)
     }
     fn write_whole(&self, count: usize, at: WriteAt, gather: &mut Gather) -> Result<u64, u64> {
-        self.write_by(count, at, |done, start| {
-            let bytes = gather(done..done + self.write_buffer_size(count - done))?;
-            self.put_locked(start, &bytes)
-        })
+        self.write_by(count, PIECE, at, |part, start| self.put_locked(start, &gather(part)?))
     }
     fn takes_offset(&self) -> bool {
         true
@@ -405,15 +403,14 @@ impl IpcFile for ShmFile {
         self.put_locked(offset, bytes)
     }
     fn write_buffer_size(&self, requested: usize) -> usize {
-        // No request-sized kernel copy: the call goes on with the next piece.
-        requested.min(64 * 1024)
+        requested.min(PIECE)
     }
     fn goes_on(&self) -> bool {
         true
     }
     fn write(&self, bytes: &[u8], append: bool) -> Result<u64, u64> {
         let at = if append { WriteAt::End } else { WriteAt::Position };
-        self.write_by(bytes.len(), at, |done, start| self.put_locked(start, &bytes[done..]))
+        self.write_by(bytes.len(), bytes.len(), at, |part, start| self.put_locked(start, &bytes[part]))
     }
     fn truncate(&self, len: u64) -> Result<(), u64> {
         if !self.writable {
@@ -430,19 +427,26 @@ impl IpcFile for ShmFile {
         }
     }
 }
-/// `count` bytes by `piece`, which gets how many are done and says how many more it
-/// did: until all are, until it does none, or until it fails, which is the
-/// result only when nothing was done.
-pub(crate) fn whole(count: usize, mut piece: impl FnMut(usize) -> Result<u64, u64>) -> Result<u64, u64> {
-    let mut done = 0;
+/// The most that a call copies at once: no buffer of the kernel is as long as the
+/// request.
+pub(crate) const PIECE: usize = 64 * 1024;
+/// `count` bytes in parts of up to `most` by `piece`, which says how many of its
+/// part it did: until all are done, until it does fewer than it was to, or until it
+/// fails, which is the result only when nothing was done.
+pub(crate) fn whole(
+    count: usize, most: usize, mut piece: impl FnMut(Range<usize>) -> Result<u64, u64>,
+) -> Result<u64, u64> {
+    let mut done = 0usize;
     loop {
-        match piece(done) {
-            Ok(0) => break,
-            Ok(bytes) => done += bytes as usize,
+        let part = done..count.min(done.saturating_add(most));
+        let asked = part.len();
+        let got = match piece(part) {
+            Ok(bytes) => bytes as usize,
             Err(errno) if done == 0 => return Err(errno),
             Err(_) => break,
-        }
-        if done >= count || crate::syscall::fatal_signal_pending() {
+        };
+        done += got;
+        if got < asked || done >= count || crate::syscall::fatal_signal_pending() {
             break;
         }
     }

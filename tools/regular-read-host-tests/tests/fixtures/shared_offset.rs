@@ -73,6 +73,8 @@ impl<T> Mutex<T> {
 }
 
 mod fs {
+    #[path = NOTIFY_PATH]
+    pub mod notify;
     pub mod permissions {
         pub struct Credentials;
         impl Credentials {
@@ -126,10 +128,7 @@ mod fs {
                     unreachable!()
                 }
             }
-            impl crate::ipc::object::IpcFile for DiskFile {
-                fn write_buffer_size(&self, _: usize) -> usize { unreachable!() }
-                fn write(&self, _: &[u8], _: bool) -> Result<u64, u64> { unreachable!() }
-            }
+            impl crate::ipc::object::IpcFile for DiskFile {}
         }
     }
     pub mod vfs {
@@ -232,9 +231,18 @@ mod ipc {
     pub mod object {
         pub type Deliver<'a> = dyn FnMut(&[u8]) -> Result<(), u64> + 'a;
         pub trait IpcFile {
-            fn write_buffer_size(&self, requested: usize) -> usize;
-            fn write(&self, data: &[u8], append: bool) -> Result<u64, u64>;
+            fn write_buffer_size(&self, _: usize) -> usize { unreachable!() }
+            fn write(&self, _: &[u8], _: bool) -> Result<u64, u64> { unreachable!() }
+            fn has_records(&self) -> bool { false }
+            fn goes_on(&self) -> bool { false }
+            fn read_records(&self, _: usize, _: bool, _: &mut Deliver) -> Result<u64, u64> { unreachable!() }
+            fn read_whole(&self, _: usize, _: &mut Scatter) -> Result<u64, u64> { unreachable!() }
+            fn write_whole(&self, _: usize, _: WriteAt, _: &mut Gather) -> Result<u64, u64> { unreachable!() }
         }
+        pub type Scatter<'a> = dyn FnMut(usize, &[u8]) -> usize + 'a;
+        pub type Gather<'a> = dyn FnMut(std::ops::Range<usize>) -> Result<Vec<u8>, u64> + 'a;
+        #[allow(dead_code)] // The fixture has no object that takes whole writes.
+        pub enum WriteAt { Position, End, Offset(u64) }
     }
 
     // SLEEP_MUTEX
@@ -310,6 +318,8 @@ mod ipc {
 
         pub fn open(open: OpenFile, flags: u32) -> Result<FileDescriptor, crate::fs::errno::Errno> {
             use crate::fs::errno::Errno;
+            use crate::fs::notify::{self, rules::{IN_CLOSE_NOWRITE, IN_CLOSE_WRITE}};
+            const O_RDONLY: u32 = 0;
             // The fixture opens by inode, so the description holds no name.
             let name = None;
             let inode_num = open.node.ino;
@@ -456,7 +466,7 @@ mod syscall {
             pub(in crate::syscall) fn of(_: &FileDescriptor) -> Option<Self> { None }
             pub(in crate::syscall) fn access(&self, _: i64, _: bool) -> Result<(), u64> { unreachable!() }
             pub(in crate::syscall) fn write(
-                &self, _: u64, _: usize, _: impl FnOnce(usize) -> Result<Vec<u8>, u64>,
+                &self, _: u64, _: usize, _: impl Fn(std::ops::Range<usize>) -> Result<Vec<u8>, u64>,
             ) -> Result<u64, u64> { unreachable!() }
             pub(in crate::syscall) fn read(
                 &self, _: &FileDescriptor, _: u64, vectors: &[IoVec], len: usize,
@@ -534,6 +544,7 @@ mod syscall {
     }
     pub mod calls {
         use super::super::*;
+        use crate::fs::notify::{rules::IN_ACCESS, Acted};
         use crate::fs::vfs::FileSystem;
         use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -592,6 +603,7 @@ const SEEK_DATA: i32 = 3;
 const SEEK_HOLE: i32 = 4;
 const O_PATH: u32 = 0x0020_0000;
 struct StubFile;
+impl ipc::object::IpcFile for StubFile {}
 impl StubFile {
     fn seek(&self, _: i64, _: i32) -> Result<u64, u64> { unreachable!() }
     fn getdents(&self, _: u64, _: usize) -> Result<u64, u64> { unreachable!() }

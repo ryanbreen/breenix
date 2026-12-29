@@ -152,6 +152,11 @@ pub trait IpcFile: Send + Sync + core::fmt::Debug {
     fn read_records(&self, _count: usize, _nonblocking: bool, _deliver: &mut Deliver) -> Result<u64, u64> {
         Err(EINVAL as u64)
     }
+    /// Whether read(2) of no bytes gets the object's own answer, an error or a wait,
+    /// and not 0.
+    fn answers_empty_read(&self) -> bool {
+        self.has_records()
+    }
     /// Read with the shared open description's current O_NONBLOCK state.
     fn read_with_status(&self, buf: u64, count: usize, nonblocking: bool) -> Result<u64, u64> {
         if !self.has_records() {

@@ -12,6 +12,8 @@ pub const CASES: &[Case] = &[
     ("signal-threads", threads),
     ("signal-forks", forks),
     ("signal-epoll", epoll),
+    ("signal-both", both),
+    ("signal-many", many),
     ("signal-names", names),
 ];
 
@@ -344,6 +346,88 @@ fn epoll() -> String {
         let pid = child(|| { sleep_ms(30); kill(me, SIGUSR1); 0 });
         say!(log, "edge, after all were read: {}, {}", edge.wait(2000), edge.wait(0));
         wait(pid);
+        while next(fd) != "EAGAIN" {}
+        signalfd(fd, bit(SIGUSR2), 0);
+        kill(me, SIGUSR1);
+        kill(me, SIGUSR2);
+        edge.wait(0);
+        signalfd(fd, bit(SIGUSR1), 0);
+        say!(log, "edge, another set, of an older signal: {}, {}, {}", edge.wait(0), edge.wait(0), next(fd));
+        signalfd(fd, bit(SIGUSR2), 0);
+        edge.wait(0);
+        let changer = std::thread::spawn(move || {
+            sleep_ms(30);
+            signalfd(fd, USUAL, 0);
+        });
+        say!(log, "edge, another set while it waits: {}, {}", edge.wait(2000), next(fd));
+        let _ = changer.join();
+    })
+}
+
+/// A thread and its process have each their own of one number, and each just one.
+fn both() -> String {
+    apart(|log| {
+        let fd = blocked(USUAL);
+        let lines = || {
+            let text = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+            let sets: Vec<String> = text.lines().filter(|line| line.starts_with("SigPnd") || line.starts_with("ShdPnd")).map(|line| line.replace('\t', " ")).collect();
+            sets.join(", ")
+        };
+        kill(getpid(), SIGUSR1);
+        kill(getpid(), SIGUSR1);
+        say!(log, "two to the process: {}", lines());
+        tgkill(gettid(), SIGUSR1);
+        tgkill(gettid(), SIGUSR1);
+        say!(log, "and two to the thread: {}", lines());
+        let other = std::thread::spawn(move || (next(fd), next(fd))).join().unwrap_or_default();
+        say!(log, "another thread reads {other:?}, and leaves {}", lines());
+        say!(log, "the thread reads {}, {}", next(fd), next(fd));
+        tgkill(gettid(), SIGUSR1);
+        kill(getpid(), SIGUSR1);
+        tgkill(gettid(), SIGUSR1);
+        handle(SIGUSR1, 0);
+        procmask(SIG_UNBLOCK, bit(SIGUSR1));
+        say!(log, "a handler runs {} times, {}", HANDLED.load(SeqCst), lines());
+    })
+}
+
+/// A signal that comes just as its reader goes to sleep ends the sleep.
+fn many() -> String {
+    const COUNT: u64 = 4000;
+    apart(|log| {
+        for name in ["poll", "epoll", "read"] {
+            let mut ends = [0i32; 2];
+            sc(nr::PIPE2, &[ends.as_mut_ptr() as u64, 0]);
+            let [from, to] = ends.map(i64::from);
+            procmask(SIG_BLOCK, USUAL);
+            let pid = child(|| {
+                let fd = signalfd(-1, USUAL, 0);
+                let edge = Epoll::of(fd, EPOLLIN | EPOLLET);
+                write(to, b"x");
+                let mut late = 0;
+                for _ in 0..COUNT {
+                    let start = clock(1);
+                    match name {
+                        "poll" => { poll(fd, POLLIN, 3000); }
+                        "epoll" => { edge.wait(3000); }
+                        _ => {}
+                    }
+                    let got = next(fd);
+                    late += u64::from(got != "10" || clock(1) - start > 2_000_000_000);
+                    if late > 0 { break; }
+                    write(to, b"x");
+                }
+                late
+            });
+            close(to);
+            let mut sent = 0;
+            while sent < COUNT && read(from, &mut [0u8]) == 1 {
+                kill(pid, SIGUSR1);
+                sent += 1;
+            }
+            say!(log, "{name}: {sent} sent, {}", wait(pid));
+            close(from);
+        }
     })
 }
 

@@ -13,11 +13,6 @@ const EXPECTED: &str = include_str!("event_cases.txt");
 
 /// The lines where Breenix answers otherwise.
 const OURS: &[(&str, &str)] = &[
-    // A thread's standard signal and the process's own of the same number are one here.
-    (
-        "of the thread and of the process: 10:-6 12:-6 10:0 12:0 EAGAIN",
-        "of the thread and of the process: 10:0 12:-6 EAGAIN EAGAIN EAGAIN",
-    ),
     // A program on a disk that somebody writes is copied and runs (kernel/src/memory/file_map.rs).
     ("one open to write: ETXTBSY", "one open to write: exited 7"),
 ];
@@ -38,7 +33,7 @@ pub(super) fn signals() -> CaseResult { part("signal-") }
 pub(super) fn memory() -> CaseResult { part("memory-") }
 pub(super) fn small() -> CaseResult { part("small-") }
 /// In /tmp, which is on the disk.
-pub(super) fn watches() -> CaseResult { part("watch-").and_then(|()| part("extended-")) }
+pub(super) fn watches() -> CaseResult { part("watch-").and_then(|()| part("extended-")).and_then(|()| part("shared-")) }
 /// In a file system in memory.
 pub(super) fn watches_in_memory() -> CaseResult {
     use cases::{errno, nr, path, sc, watches::ROOT};

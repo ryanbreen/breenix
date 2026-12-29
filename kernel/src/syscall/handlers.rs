@@ -1107,10 +1107,16 @@ pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
         if let Err(e) = validate_fd_for_degenerate_transfer(fd as i32, false) {
             return SyscallResult::Err(e);
         }
-        // An object that gives whole records has none of no bytes (EINVAL).
-        return match super::metadata::io_entry(fd as i32) {
-            Ok(crate::ipc::fd::FileDescriptor { kind: FdKind::Ipc(file), .. }) if file.has_records() => {
-                super::iovec::transfer_result(file.read_with_status(buf_ptr, 0, true))
+        let Ok(entry) = super::metadata::io_entry(fd as i32) else { return SyscallResult::Ok(0) };
+        let nonblocking = entry.status_flags() & crate::ipc::fd::status_flags::O_NONBLOCK != 0;
+        return match &entry.kind {
+            FdKind::Ipc(file) if file.answers_empty_read() => {
+                super::iovec::transfer_result(file.read_with_status(buf_ptr, 0, nonblocking))
+            }
+            FdKind::Epoll(_) => SyscallResult::Err(super::errno::EINVAL as u64),
+            FdKind::PipeWrite(_) | FdKind::FifoWrite(..) => SyscallResult::Err(super::errno::EBADF as u64),
+            FdKind::Directory(_) | FdKind::DevfsDirectory | FdKind::DevptsDirectory | FdKind::ProcfsDirectory { .. } => {
+                SyscallResult::Err(super::errno::EISDIR as u64)
             }
             _ => SyscallResult::Ok(0),
         };

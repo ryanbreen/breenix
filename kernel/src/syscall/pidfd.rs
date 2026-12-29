@@ -140,6 +140,10 @@ impl IpcFile for PidFd {
         "anon_inode:[pidfd]"
     }
 
+    fn answers_empty_read(&self) -> bool {
+        true
+    }
+
     /// pidfd_open(2) and proc_pid_fdinfo(5): the process, or -1 once it was reaped.
     fn describe(&self, out: &mut dyn core::fmt::Write) -> core::fmt::Result {
         let pid = if self.published() == Life::Reaped { -1 } else { self.pid().as_u64() as i64 };

@@ -26,6 +26,7 @@ pub mod nr {
     pub const EPOLL_CTL: u64 = 21;
     pub const EPOLL_PWAIT: u64 = 22;
     pub const DUP: u64 = 23;
+    pub const DUP3: u64 = 24;
     pub const FCNTL: u64 = 25;
     pub const INOTIFY_INIT1: u64 = 26;
     pub const INOTIFY_ADD_WATCH: u64 = 27;
@@ -158,6 +159,7 @@ pub mod nr {
     pub const TIMERFD_GETTIME: u64 = 287;
     pub const SIGNALFD4: u64 = 289;
     pub const EPOLL_CREATE1: u64 = 291;
+    pub const DUP3: u64 = 292;
     pub const PIPE2: u64 = 293;
     pub const INOTIFY_INIT1: u64 = 294;
     pub const RENAMEAT2: u64 = 316;

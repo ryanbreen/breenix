@@ -2,7 +2,7 @@
 //! size of a new pseudo-terminal, and what a server reads below /proc/sys.
 use super::*;
 
-pub const CASES: &[Case] = &[("small-eventfd", eventfd), ("small-file-ids", file_ids), ("small-terminal", terminal), ("small-signals-of-a-socket", signals_of_a_socket), ("small-settings", settings)];
+pub const CASES: &[Case] = &[("small-eventfd", eventfd), ("small-file-ids", file_ids), ("small-terminal", terminal), ("small-signals-of-a-socket", signals_of_a_socket), ("small-settings", settings), ("small-reads-of-nothing", reads_of_nothing)];
 
 #[cfg(target_arch = "aarch64")]
 mod nr {
@@ -152,6 +152,40 @@ fn signals_of_a_socket() -> String {
         let file = open("/proc/self/exe", 0, 0);
         let on = 1i32;
         say!(log, "of a file: {}", errno(sc(super::nr::IOCTL, &[file as u64, FIOASYNC, &raw const on as u64])));
+    })
+}
+
+/// read(2) of no bytes, which some of the objects refuse and others take.
+fn reads_of_nothing() -> String {
+    apart(|log| {
+        use super::nr;
+        let mask = 1u64 << (SIGUSR1 - 1);
+        let mut ends = [0i32; 2];
+        sc(nr::PIPE2, &[ends.as_mut_ptr() as u64, NONBLOCK]);
+        let mut pair = [0i32; 2];
+        sc(self::nr::SOCKETPAIR, &[1, 1 | NONBLOCK, 0, pair.as_mut_ptr() as u64]);
+        for (name, fd) in [
+            ("a pidfd", sc(self::nr::PIDFD_OPEN, &[getpid() as u64, 0])),
+            ("an eventfd", sc(self::nr::EVENTFD2, &[0, NONBLOCK])),
+            ("a timerfd", sc(nr::TIMERFD_CREATE, &[1, NONBLOCK])),
+            ("a signalfd", sc(nr::SIGNALFD4, &[NONE, &raw const mask as u64, 8, NONBLOCK])),
+            ("inotify", sc(nr::INOTIFY_INIT1, &[NONBLOCK])),
+            ("epoll", sc(nr::EPOLL_CREATE1, &[0])),
+            ("a memory file", sc(nr::MEMFD_CREATE, &[c"case".as_ptr() as u64, 0])),
+            ("a file", open("/proc/self/exe", 0, 0)),
+            ("a folder", open("/tmp", 0, 0)),
+            ("a file by its name alone", open("/proc/self/exe", 0x20_0000, 0)),
+            ("a file open to write", open("/dev/null", WRONLY, 0)),
+            ("/dev/null", open("/dev/null", 0, 0)),
+            ("/dev/zero", open("/dev/zero", 0, 0)),
+            ("/proc/self/status", open("/proc/self/status", 0, 0)),
+            ("a pipe", i64::from(ends[0])),
+            ("the other end of a pipe", i64::from(ends[1])),
+            ("a socket", i64::from(pair[0])),
+            ("no descriptor", -1),
+        ] {
+            say!(log, "{name}: {}", errno(read(fd, &mut [0u8; 8][..0])));
+        }
     })
 }
 

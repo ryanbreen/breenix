@@ -124,6 +124,9 @@ edge, after a read: 1, 0
 edge, an interval: 1, 0, 0
 read: 1 or more true
 edge, the next: 1
+edge, a longer interval: 1
+edge, read by another that waits not: 1
+it read 1
 edge, added when it was over: 1, 0
 an epoll of an epoll: 1
 it waits: 1
@@ -237,6 +240,18 @@ edge, another: 1, 0
 edge, the same again: 0
 edge, one read of two: 0
 edge, after all were read: 1, 0
+edge, another set, of an older signal: 1, 0, 10
+edge, another set while it waits: 1, 12
+== signal-both
+two to the process: SigPnd: 0000000000000000, ShdPnd: 0000000000000200
+and two to the thread: SigPnd: 0000000000000200, ShdPnd: 0000000000000200
+another thread reads ("10", "EAGAIN"), and leaves SigPnd: 0000000000000200, ShdPnd: 0000000000000000
+the thread reads 10, EAGAIN
+a handler runs 2 times, SigPnd: 0000000000000000, ShdPnd: 0000000000000000
+== signal-many
+poll: 4000 sent, exited 0
+epoll: 4000 sent, exited 0
+read: 4000 sent, exited 0
 == signal-names
 link anon_inode:[signalfd]
 all: sigmask:	fffffffffffbfeff
@@ -355,6 +370,22 @@ an empty path: exited 7, without the flag: ENOENT, of a folder: EACCES
 below a file: ENOTDIR, O_PATH: exited 7
 one open to write: ETXTBSY
 one without a name: exited 7
+== memory-run-writers
+opened to write: ETXTBSY
+and by its name alone: ETXTBSY, ETXTBSY
+the writer closed: exited 7, exited 7
+opened to write from the name: ok, ETXTBSY
+closed: exited 7
+a copy of a writer: ETXTBSY
+== memory-threads
+two that append: true, 3600000 bytes, each record whole true
+two at one place: true, 3600000 bytes, each record whole true
+two that read: aaaaaabbbbbb
+== memory-hole
+2^62 bytes: 0
+a hole of nearly all of it: 0, within two seconds true
+what is left: [4096, 904, 0, 0, 0, 3996, 4096]
+its length: 4611686018427387904
 == watch-refusals
 flags 0x0: ok
 flags 0x80000: ok
@@ -799,6 +830,81 @@ link anon_inode:inotify, lines 0
 inotify wd 2 the inode true mask 84000fff ignored 0
 inotify wd 1 the inode true mask 2 ignored 0
 stat 384
+== watch-replaced
+fifo: dup3 ok
+read 1
+  fifo: ACCESS
+terminal: dup3 ok
+read 2
+  terminal: ACCESS
+== shared-watch
+to itself: ok
+a write after it: ok
+  shm: OPEN case-one (16)
+  file: OPEN
+  shm: MODIFY case-one (16)
+  file: MODIFY
+  shm: CLOSE_WRITE case-one (16)
+  file: CLOSE_WRITE
+renamed: ok
+  shm: MOVED_FROM case-one (16) cookie 0
+  shm: MOVED_TO case-two (16) cookie 0
+  file: MOVE_SELF
+a write by its new name: ok
+  shm: OPEN case-two (16)
+  file: OPEN
+  shm: MODIFY case-two (16)
+  file: MODIFY
+  shm: CLOSE_WRITE case-two (16)
+  file: CLOSE_WRITE
+its old name, for another: ok
+  shm: CREATE case-one (16)
+  shm: OPEN case-one (16)
+  shm: MODIFY case-one (16)
+  shm: CLOSE_WRITE case-one (16)
+a link: ok
+  file: ATTRIB
+  shm: CREATE case-three (16)
+one of its names over the other: ok
+a write by the link: ok
+  shm: OPEN case-three (16)
+  file: OPEN
+  shm: MODIFY case-three (16)
+  file: MODIFY
+  shm: CLOSE_WRITE case-three (16)
+  file: CLOSE_WRITE
+one of two names: ok
+  file: ATTRIB
+  shm: DELETE case-two (16)
+over another: ok
+  shm: MOVED_FROM case-one (16) cookie 1
+  shm: MOVED_TO case-four (16) cookie 1
+  four: ATTRIB
+  four: DELETE_SELF
+  four: IGNORED
+fchmod: ok
+  shm: ATTRIB case-three (16)
+  file: ATTRIB
+ftruncate: ok
+  shm: MODIFY case-three (16)
+  file: MODIFY
+the last name, while it is open: ok
+  file: ATTRIB
+  shm: DELETE case-three (16)
+a write without a name: ok
+  shm: MODIFY case-three (16)
+  file: MODIFY
+its close: ok
+  shm: CLOSE_WRITE case-three (16)
+  file: CLOSE_WRITE
+  file: DELETE_SELF
+  file: IGNORED
+a new file of that name: ok
+  shm: CREATE case-three (16)
+  shm: OPEN case-three (16)
+  shm: MODIFY case-three (16)
+  shm: CLOSE_WRITE case-three (16)
+a watch of a name that is not there: ENOENT
 == small-eventfd
 eventfd-count:               1f
 eventfd-id
@@ -838,3 +944,22 @@ overcommit_memory "1\n"
 max_queued_events "16384\n"
 max_user_instances 128 or more
 max_user_watches 128 or more
+== small-reads-of-nothing
+a pidfd: EINVAL
+an eventfd: EINVAL
+a timerfd: EINVAL
+a signalfd: EINVAL
+inotify: EAGAIN
+epoll: EINVAL
+a memory file: 0
+a file: 0
+a folder: EISDIR
+a file by its name alone: EBADF
+a file open to write: EBADF
+/dev/null: 0
+/dev/zero: 0
+/proc/self/status: 0
+a pipe: 0
+the other end of a pipe: EBADF
+a socket: 0
+no descriptor: EBADF

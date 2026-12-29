@@ -17,6 +17,14 @@ impl Acted {
     }
 
     pub fn on<T>(&mut self, _entry: &T) {}
+
+    pub fn after<R>(&self, result: R, _event: u32) -> R {
+        result
+    }
+}
+
+pub fn transferred<T, R>(_entry: &T, result: R, _event: u32) -> R {
+    result
 }
 
 pub fn wanted(_events: u32) -> bool {

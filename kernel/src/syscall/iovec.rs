@@ -32,25 +32,25 @@ pub fn sys_writev(fd: u64, iov_ptr: u64, iovcnt: u64) -> SyscallResult {
         return transfer_result(handlers::validate_fd_for_degenerate_transfer(fd as i32, true).map(|()| 0));
     }
     match super::metadata::io_entry(fd as i32) {
-        Ok(entry) => transferred(&entry, write_vectors(fd, Some(&entry), &vectors, length), IN_MODIFY),
+        Ok(entry) => transferred(&entry, write_vectors(fd, Some(&entry), vectors, length), IN_MODIFY),
         Err(error) if error != errno::ESRCH as u64 => SyscallResult::Err(error),
-        Err(_) => write_vectors(fd, None, &vectors, length),
+        Err(_) => write_vectors(fd, None, vectors, length),
     }
 }
 
 /// Write the `length` bytes of `vectors` to the open file `entry`, which `fd` names;
 /// without one, to the console of a thread that has no process.
-fn write_vectors(fd: u64, entry: Option<&FileDescriptor>, vectors: &[IoVec], length: u64) -> SyscallResult {
+fn write_vectors(fd: u64, entry: Option<&FileDescriptor>, vectors: Vec<IoVec>, length: u64) -> SyscallResult {
     if let Some(entry) = entry {
         if let FdKind::RegularFile(file) = &entry.kind {
-            return transfer_result(write_file_vectors(entry, file, vectors, length as usize));
+            return transfer_result(write_file_vectors(entry, file, &vectors, length as usize));
         }
         if let Some(disk) = open_disk(entry) {
-            return transfer_result(write_disk_vectors(entry, disk, vectors, length as usize));
+            return transfer_result(write_disk_vectors(entry, disk, &vectors, length as usize));
         }
         if let FdKind::Ipc(object) = &entry.kind {
             if object.goes_on() {
-                return transfer_result(write_memory_vectors(entry, object.as_ref(), vectors, length as usize));
+                return transfer_result(write_memory_vectors(entry, object.as_ref(), &vectors, length as usize));
             }
         }
     }
@@ -77,7 +77,7 @@ fn write_vectors(fd: u64, entry: Option<&FileDescriptor>, vectors: &[IoVec], len
             // the buffer lock or retaining a lock across a prepared wait.
             let mut gathered = alloc::vec::Vec::new();
             if gathered.try_reserve_exact(length as usize).is_err() { return SyscallResult::Err(errno::ENOMEM as u64); }
-            for vector in vectors {
+            for vector in &vectors {
                 for offset in 0..vector.iov_len {
                     let Some(address) = vector.iov_base.checked_add(offset) else {
                         return SyscallResult::Err(errno::EFAULT as u64);
@@ -95,7 +95,7 @@ fn write_vectors(fd: u64, entry: Option<&FileDescriptor>, vectors: &[IoVec], len
     }
 
     let mut total: u64 = 0;
-    for iov in vectors {
+    for iov in &vectors {
         if iov.iov_len == 0 {
             continue;
         }

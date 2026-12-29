@@ -79,6 +79,10 @@ impl IpcFile for Inotify {
         Some((self.0.with_queue(|queue| queue.taken()), 0))
     }
 
+    fn answers_empty_read(&self) -> bool {
+        true
+    }
+
     /// As many whole events as `count` bytes hold.
     fn read_with_status(&self, buf: u64, count: usize, nonblocking: bool) -> Result<u64, u64> {
         let mut done = 0;

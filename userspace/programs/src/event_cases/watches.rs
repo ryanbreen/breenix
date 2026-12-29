@@ -20,6 +20,8 @@ pub const CASES: &[Case] = &[
     ("watch-unmount", unmount),
     ("watch-other-files", other_files),
     ("watch-info", info),
+    ("watch-replaced", replaced),
+    ("shared-watch", shared),
 ];
 
 /// The folder that the cases make theirs in: /tmp when nothing else was set.
@@ -724,6 +726,76 @@ fn other_files() -> String {
         let program = std::fs::read_link("/proc/self/exe").unwrap();
         say!(log, "a program that runs {}", errno(watcher.add("exe", &program.display().to_string(), ALL).min(1)));
         for _ in 0..1 { watcher.during(log, "read through /proc/self/exe", || open_and_close("/proc/self/exe", 0)); }
+    })
+}
+
+/// A call tells of the file that it read, not of the one that its number stands for when it is done.
+fn replaced() -> String {
+    inside(|log, folder| {
+        let mut watcher = Watcher::new();
+        let other = folder.file("other");
+        watcher.add("other", &other, ACCESS | MODIFY);
+        let mut wait_and_replace = |name: &str, file: &str, reads: i64, feed: i64, bytes: &[u8]| {
+            watcher.add(name, file, ACCESS);
+            let reader = std::thread::spawn(move || read(reads, &mut [0u8; 8]));
+            sleep_ms(50);
+            let new = open(&other, RDWR, 0);
+            say!(log, "{name}: dup3 {}", if sc(nr::DUP3, &[new as u64, reads as u64, 0]) == reads { "ok" } else { "failed" });
+            close(new);
+            write(feed, bytes);
+            say!(log, "read {}", number(reader.join().unwrap_or(-1)));
+            for event in watcher.events() { say!(log, "  {event}"); }
+        };
+        let fifo = folder.at("fifo");
+        sc(nr::MKNODAT, &[AT_FDCWD, path(&fifo).as_ptr() as u64, 0o10644, 0]);
+        wait_and_replace("fifo", &fifo, open(&fifo, RDWR, 0), open(&fifo, RDWR, 0), b"x");
+        let master = open("/dev/ptmx", RDWR, 0);
+        let (unlocked, mut number) = (0i32, 0u32);
+        sc(nr::IOCTL, &[master as u64, 0x4004_5431, &raw const unlocked as u64]);
+        sc(nr::IOCTL, &[master as u64, 0x8004_5430, &raw mut number as u64]);
+        let terminal = format!("/dev/pts/{number}");
+        wait_and_replace("terminal", &terminal, open(&terminal, RDWR | 0x100, 0), master, b"x\n");
+    })
+}
+
+/// The files of shared memory, whose folder has no folders.
+fn shared() -> String {
+    apart(|log| {
+        let at = |name: &str| format!("/dev/shm/case-{name}");
+        let clear = || for name in ["one", "two", "three", "four"] { unlink(&at(name)); };
+        let put = |name: &str| {
+            let fd = open(&at(name), WRONLY | CREAT, 0o600);
+            write(fd, b"x");
+            close(fd)
+        };
+        clear();
+        put("one");
+        let mut watcher = Watcher::new();
+        watcher.add("shm", "/dev/shm", ALL);
+        watcher.add("file", &at("one"), ALL);
+        watcher.during(log, "to itself", || rename(&at("one"), &at("one"), 0));
+        watcher.during(log, "a write after it", || put("one"));
+        watcher.during(log, "renamed", || rename(&at("one"), &at("two"), 0));
+        watcher.during(log, "a write by its new name", || put("two"));
+        watcher.during(log, "its old name, for another", || put("one"));
+        watcher.during(log, "a link", || link(&at("two"), &at("three")));
+        watcher.during(log, "one of its names over the other", || rename(&at("two"), &at("three"), 0));
+        watcher.during(log, "a write by the link", || put("three"));
+        watcher.during(log, "one of two names", || unlink(&at("two")));
+        put("four");
+        watcher.add("four", &at("four"), ALL);
+        watcher.events();
+        watcher.during(log, "over another", || rename(&at("one"), &at("four"), 0));
+        let fd = open(&at("three"), RDWR, 0);
+        watcher.events();
+        watcher.during(log, "fchmod", || sc(nr::FCHMOD, &[fd as u64, 0o640]));
+        watcher.during(log, "ftruncate", || sc(nr::FTRUNCATE, &[fd as u64, 100]));
+        watcher.during(log, "the last name, while it is open", || unlink(&at("three")));
+        watcher.during(log, "a write without a name", || write(fd, b"x"));
+        watcher.during(log, "its close", || close(fd));
+        watcher.during(log, "a new file of that name", || put("three"));
+        say!(log, "a watch of a name that is not there: {}", errno(add(watcher.fd, &at("two"), ALL)));
+        clear();
     })
 }
 
