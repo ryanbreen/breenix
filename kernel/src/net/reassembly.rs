@@ -60,6 +60,15 @@ impl Piece {
         Some(Self { packet: copy, data_at, start, end: start + len, more })
     }
 
+    fn data(&self) -> &[u8] {
+        &self.packet[self.data_at..]
+    }
+
+    /// Whether the network repeated `other`: the same bytes in the same place.
+    fn repeats(&self, other: &Self) -> bool {
+        (self.start, self.more) == (other.start, other.more) && self.data() == other.data()
+    }
+
     fn memory(&self) -> usize {
         self.packet.len() + size_of::<Self>()
     }
@@ -74,6 +83,10 @@ pub struct Partial {
     /// The length of the whole, once the last fragment came.
     end: Option<usize>,
     memory: usize,
+    /// It cannot be put together. It stays without its pieces until its time is
+    /// over, so that those still to come go too (RFC 5722 section 4) and none is
+    /// left for another packet with its number.
+    given_up: bool,
 }
 
 impl Partial {
@@ -98,7 +111,7 @@ impl Partial {
         whole.try_reserve_exact(head + self.end?).ok()?;
         whole.extend_from_slice(first);
         for piece in &self.pieces {
-            whole.extend_from_slice(&piece.packet[piece.data_at..]);
+            whole.extend_from_slice(piece.data());
         }
         Some(whole)
     }
@@ -140,29 +153,35 @@ impl Reassembly {
     }
 
     /// Take `piece` of the packet `key` names: the packet, when it was the last
-    /// one missing.
+    /// one missing. A packet whose time is over takes no more, though `expire` has
+    /// not come to it: its sender may have given its number to another by now.
     pub fn take(&mut self, key: Key, piece: Piece, rules: &Rules, now: u64) -> Option<Partial> {
         let Piece { start, end, more, .. } = piece;
-        let known = self.partial.iter().position(|partial| partial.key == key);
+        let known = self.partial.iter().position(|partial| partial.key == key && now < partial.until);
         let at = match known {
             Some(at) => at,
             None => {
+                // `next_due` has nobody wake for one given up.
+                self.partial.retain(|partial| !partial.given_up || now < partial.until);
                 self.make_room(key.src, 1);
                 self.partial.try_reserve(1).ok()?;
                 let until = now + rules.timeout_ms;
-                self.partial.push(Partial { key, until, pieces: Vec::new(), end: None, memory: 0 });
+                self.partial.push(Partial { key, until, pieces: Vec::new(), end: None, memory: 0, given_up: false });
                 self.partial.len() - 1
             }
         };
         let partial = &mut self.partial[at];
+        if partial.given_up {
+            return None;
+        }
         let place = partial.pieces.partition_point(|piece| piece.start < start);
-        // The network may repeat a fragment.
-        if partial.pieces.get(place).is_some_and(|piece| (piece.start, piece.end) == (start, end)) {
+        if partial.pieces.get(place).is_some_and(|known| known.repeats(&piece)) {
             return None;
         }
         // Fragments that overlap are an attack on what looks at packets on the
-        // way: the packet goes, as RFC 5722 has it. So does one whose end is
-        // not where it was, or that is in too many pieces.
+        // way, or of two packets with one number: the packet goes, as RFC 5722 has
+        // it. So does one whose end is not where it was, or that is in too many
+        // pieces.
         let overlaps = place.checked_sub(1).is_some_and(|before| partial.pieces[before].end > start)
             || partial.pieces.get(place).is_some_and(|piece| piece.start < end);
         let last = partial.pieces.last().map_or(end, |piece| piece.end.max(end));
@@ -173,7 +192,9 @@ impl Reassembly {
             && partial.pieces.len() < rules.pieces
             && partial.pieces.try_reserve(1).is_ok();
         if !sound {
-            self.remove(at);
+            self.memory -= core::mem::take(&mut partial.memory);
+            partial.pieces = Vec::new();
+            partial.given_up = true;
             return None;
         }
         partial.end = ends;
@@ -188,16 +209,21 @@ impl Reassembly {
     }
 
     /// A packet whose time is over at `now`, if there is one: the packet of its
-    /// first fragment, whose sender is to be told, if that came.
+    /// first fragment, whose sender is to be told, if that came. One given up goes
+    /// without a word.
     pub fn expire(&mut self, now: u64) -> Option<(Key, Option<Vec<u8>>)> {
-        let at = self.partial.iter().position(|partial| now >= partial.until)?;
-        let Partial { key, pieces, .. } = self.remove(at);
-        let first = pieces.into_iter().next().filter(|piece| piece.start == 0);
-        Some((key, first.map(|piece| piece.packet)))
+        loop {
+            let at = self.partial.iter().position(|partial| now >= partial.until)?;
+            let Partial { key, pieces, given_up, .. } = self.remove(at);
+            if !given_up {
+                let first = pieces.into_iter().next().filter(|piece| piece.start == 0);
+                return Some((key, first.map(|piece| piece.packet)));
+            }
+        }
     }
 
     /// When `expire` next has something.
     pub fn next_due(&self) -> Option<u64> {
-        self.partial.iter().map(|partial| partial.until).min()
+        self.partial.iter().filter(|partial| !partial.given_up).map(|partial| partial.until).min()
     }
 }

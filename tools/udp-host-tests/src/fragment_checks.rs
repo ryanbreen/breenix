@@ -184,6 +184,46 @@ fn fragments_no_packet_has_are_dropped() {
     after(60_000);
 }
 
+/// The number of a packet that stayed incomplete comes again on another (RFC 791
+/// section 3.2 gives it 16 bits). A datagram without a checksum could not tell.
+#[test]
+fn a_number_used_again_does_not_mix_two_packets() {
+    let _serial = serial();
+    let (sk, port) = receiver();
+    let unsummed = |id: u16, fill: u8| {
+        let mut datagram = datagram(port, &[fill; 2000]);
+        datagram[6..8].fill(0);
+        cut(PROTOCOL_UDP, id, &datagram)
+    };
+    let all = |packets: &[Vec<u8>]| packets.iter().for_each(|packet| arrive(packet));
+    let is = |fill: u8| got(&sk) == Ok(vec![fill; 2000]);
+    // Both go, and leave nothing for a third.
+    let (old, new) = (unsummed(40, 1), unsummed(40, 2));
+    arrive(&old[0]);
+    (0..2).for_each(|_| all(&new));
+    all(&old);
+    assert!(got(&sk) == Err(EAGAIN));
+    // One that the network repeats changes nothing.
+    let repeated = unsummed(41, 1);
+    arrive(&repeated[0]);
+    all(&repeated);
+    assert!(is(1));
+    // The old one's time is over, and the timer is late.
+    let (old, late) = (unsummed(42, 1), unsummed(42, 2));
+    arrive(&old[0]);
+    NOW_MS.fetch_add(30_000, Ordering::Relaxed);
+    all(&new);
+    assert!(is(2), "a number is free again after its time");
+    arrive(&late[1]);
+    assert!(got(&sk) == Err(EAGAIN));
+    arrive(&late[0]);
+    assert!(is(2));
+    let told = sent(|| after(0));
+    assert_eq!((told.len(), told[0][20], told[0][21]), (1, 11, 1), "the old one's sender is told");
+    // The next error may go out.
+    crate::time::TICKS.fetch_add(100, Ordering::Relaxed);
+}
+
 /// One address that sends more than its share loses its own packets, and many
 /// that do lose the oldest.
 #[test]
