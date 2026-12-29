@@ -3989,9 +3989,6 @@ impl<W: Wait> MountState<W> {
         self.signal.worker.wake();
         true
     }
-    /// One bounded share of the node notifications. ENOMEM means a replay
-    /// page was refused; the untaken notifications stay queued for a later
-    /// share, which callers other than sync may leave to the next holder.
     /// Before the check whether a file that will lose a name is open: a file
     /// that is held only for its next open is closed, here and in the open set.
     fn forget_closed(&mut self, ino: u64) {
@@ -3999,6 +3996,10 @@ impl<W: Wait> MountState<W> {
             let _ = self.retain_open();
         }
     }
+
+    /// One bounded share of the node notifications. ENOMEM means a replay
+    /// page was refused; the untaken notifications stay queued for a later
+    /// share, which callers other than sync may leave to the next holder.
     fn retain_open(&mut self) -> Result<(), Errno> {
         #[cfg(test)] let _phase = publication_phases::Phase::new("retain_open");
         // Only opens, touches and final releases change this snapshot. The
@@ -6177,15 +6178,22 @@ impl<W: Wait + 'static> Clone for BreenFs<W> {
 }
 impl<W: Wait + 'static> BreenFs<W> {
     /// Record a read of `node`, unless relatime leaves its access time as it
-    /// is: a record retires the file's cached attributes, and the next read
-    /// and the next stat would enter the mount for the ones they had.
+    /// is: a record retires the file's cached attributes, and the next stat
+    /// would enter the mount for the ones they had. A read never waits for the
+    /// mount lock here, so without cached attributes it records.
     fn touch_read(&self, node: &VNode) {
         let (sec, nsec) = crate::time::get_real_time_ns();
         let now = Timestamp { sec, nsec: nsec as u32 };
-        let keeps = |cache: &PathCache| cache.read_keeps_times(node.ino, now)
-            .unwrap_or_else(|| self.getattr(node.ino).is_ok_and(|attrs| !attrs.times.read_refreshes(now)));
-        if !self.pathname_cache(node.ino).is_some_and(keeps) {
-            self.touch(node, true);
+        let keeps = self.pathname_cache(node.ino).and_then(|cache| cache.read_keeps_times(node.ino, now));
+        if keeps == Some(true) {
+            return;
+        }
+        self.touch(node, true);
+        // The attributes that the record retired come back with the new time,
+        // for the reads that follow, unless someone is in the mount or its
+        // space is so short that no access time may take of it.
+        if keeps.is_some() && self.inner.state.try_lock().is_some_and(|state| !state.below_hold()) {
+            let _ = self.getattr(node.ino);
         }
     }
 
