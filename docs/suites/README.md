@@ -325,7 +325,9 @@ SUITE <id> MEMORY reclaimed=PASS|FAIL free_before=<pages> free_after=<pages> all
   design, so a suite whose peak needed one more span on a CPU left it kept, 512 pages, with
   about 100 KiB more live (processes and gui-apps). An arena's only span goes too when it is
   empty: kept through the before reading, it is 2 MiB a leak can fill without mapping a frame
-  (the review of #3426). A span holding a live block stays. The page caches are not touched,
+  (the review of #3426). A span holding a live block stays. The kernel stacks that are kept
+  mapped for the next threads, 32 pages each and up to four for each CPU, go last: how many a
+  suite leaves depends on how many threads it ran at once. The page caches are not touched,
   so both readings hold them alike. Live kernel objects still count.
 - Span blocks count by their bytes (DEV-144(2)). A span is mapped whole, so the free count
   alone sees span blocks a span at a time: a suite whose long-lived blocks land in a span no
