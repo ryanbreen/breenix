@@ -10,6 +10,13 @@ struct World {
     workers: Vec<(i32, i32)>,
     /// When the first one is told to end, it starts the second one.
     forks: Option<(i32, i32)>,
+    /// Between the list of processes and the look at its session, the first one starts the second one and
+    /// makes a session of its own.
+    escapes: Option<(i32, i32)>,
+    /// This one makes a session of its own just before the signal.
+    leaves: i32,
+    /// Twice the number of processes of no service that end, one at each look for ended children.
+    strangers: i32,
     /// These are in the list of processes, and have ended.
     zombies: Vec<i32>,
     /// /proc cannot be read until then.
@@ -30,8 +37,12 @@ fn now_ms() -> u64 { WORLD.with(|w| w.borrow().now) }
 mod std {
     pub mod process { pub fn id() -> u32 { 1 } }
     pub mod fs {
-        /// The table of mounts has one more, whose name is not UTF-8.
+        /// The table of mounts has one more, whose name is not UTF-8, and neither are the names of processes.
         pub fn read(path: &str) -> Result<Vec<u8>, ::std::io::Error> {
+            if path.ends_with("/stat") {
+                let zombie = crate::WORLD.with(|w| w.borrow().zombies.iter().any(|z| path == format!("/proc/{z}/stat")));
+                return Ok([&b"1 (a) \xc3) "[..], if zombie { b"Z" } else { b"S" }, b" 1 1 1"].concat());
+            }
             Ok([&b"\xff /odd tmpfs rw 0 0\n"[..], read_to_string(path)?.as_bytes()].concat())
         }
         pub fn read_to_string(path: &str) -> Result<String, ::std::io::Error> {
@@ -50,10 +61,6 @@ mod std {
                     if w.now < w.unreadable_until { return Err(::std::io::Error::other("no memory")); }
                     Ok(w.children.iter().chain(&w.zombies).map(|p| format!("{p}\n")).collect())
                 }),
-                path if path.ends_with("/stat") => {
-                    let zombie = crate::WORLD.with(|w| w.borrow().zombies.iter().any(|z| path == format!("/proc/{z}/stat")));
-                    format!("1 (a) b) {} 1 1 1", if zombie { "Z" } else { "S" })
-                }
                 _ => panic!("unexpected read {path}"),
             })
         }
@@ -99,9 +106,30 @@ mod libbreenix {
 mod process {
     pub const WNOHANG: i32 = 1;
     pub struct Pid(i32);
-    impl Pid { pub fn raw(&self) -> i32 { self.0 } }
+    impl Pid {
+        pub fn raw(&self) -> i32 { self.0 }
+        pub fn from_raw(pid: u64) -> Pid { Pid(pid as i32) }
+    }
+    pub fn pidfd_open(pid: Pid) -> Result<Pid, ()> {
+        crate::WORLD.with(|w| {
+            let mut w = w.borrow_mut();
+            if w.leaves == pid.0 { w.workers.retain(|w| w.0 != pid.0); }
+        });
+        Ok(pid)
+    }
+    pub fn pidfd_send_signal(process: &Pid, signal: i32) -> Result<(), crate::libbreenix::error::Error> {
+        crate::signal::kill(process.0, signal)
+    }
     pub fn getsid(pid: i32) -> Result<Pid, ()> {
-        let session = crate::WORLD.with(|w| w.borrow().workers.iter().find(|w| w.0 == pid).map(|w| w.1));
+        let session = crate::WORLD.with(|w| {
+            let mut w = w.borrow_mut();
+            if let Some((_, child)) = w.escapes.take_if(|escapes| escapes.0 == pid) {
+                w.workers.retain(|w| w.0 != pid);
+                w.children.push(child);
+                w.workers.push((child, 30));
+            }
+            w.workers.iter().find(|w| w.0 == pid).map(|w| w.1)
+        });
         Ok(Pid(session.unwrap_or(pid)))
     }
     pub fn waitpid(pid: i32, status: &mut i32, flags: i32) -> Result<Pid, crate::libbreenix::error::Error> {
@@ -117,6 +145,9 @@ mod process {
                 w.children.retain(|p| *p != pid);
                 w.events.push(format!("reap {pid}")); *status = 0;
                 Ok(Pid(pid))
+            } else if w.strangers > 0 {
+                w.strangers -= 1;
+                Ok(Pid(if w.strangers % 2 == 1 { 500 } else { 0 }))
             } else if w.children.is_empty() {
                 w.events.push("ECHILD".into());
                 Err(crate::libbreenix::error::Error::Os(crate::libbreenix::Errno::ECHILD))
@@ -168,6 +199,7 @@ mod services {
         AfterExit { restart: true, crash_loop: false, delay_ms: 50 }
     }
 }
+use process::Pid;
 use services::Need;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum State { Waiting, Running, Stopping, Stopped, Backoff }
@@ -324,6 +356,12 @@ fn a_service_starts_only_when_its_session_is_empty() {
     // A worker that starts another one when it is told to end.
     let (events, _) = crash(|w| w.forks = Some((31, 32)));
     assert_eq!(events, ["signal 31 15 at 0", LEFT, "signal 32 15 at 0"]);
+    // One that starts another one after init has the list, and is on its own when init asks for its session.
+    let (events, _) = crash(|w| w.escapes = Some((31, 32)));
+    assert_eq!(events, ["signal 32 15 at 0", "[init] leaf left processes [32]; ending them"]);
+    // One that makes a session of its own just before the signal gets none.
+    let (events, _) = crash(|w| w.leaves = 31);
+    assert_eq!(events, [LEFT]);
     // The list of processes cannot be read: nothing starts, and the log has one line about it.
     let (events, end) = crash(|w| w.unreadable_until = 3_000);
     let why = "[init] cannot tell what leaf left: /proc/pids: no memory; trying again until none is left";
@@ -331,7 +369,8 @@ fn a_service_starts_only_when_its_session_is_empty() {
     assert_eq!(events.iter().filter(|e| e.contains("cannot tell")).count(), 1);
     assert!(events.last().unwrap().starts_with("signal 31 9 at ") && (3_000..7_000).contains(&end), "{events:?} {end}");
     // One that SIGKILL does not end holds the service up, is named once, and is looked at more and more seldom.
-    let (events, end) = crash(|w| (w.stubborn, w.immortal) = (31, true));
+    // Processes of no service that end meanwhile change nothing about that.
+    let (events, end) = crash(|w| (w.stubborn, w.immortal, w.strangers) = (31, true, 8_000));
     let why = "[init] leaf left processes [31], which did not exit after SIGKILL; trying again until none is left";
     assert_eq!(end, 200_000);
     assert_eq!(events, ["signal 31 15 at 0", LEFT, "signal 31 9 at 150", why]);

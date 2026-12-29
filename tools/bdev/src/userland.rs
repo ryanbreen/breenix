@@ -1160,7 +1160,7 @@ impl Live<'_> {
         Ok(())
     }
 
-    /// Before a box gets the root certificates, give it the name in /etc that programs know them
+    /// Give a box that has or gets the root certificates the name in /etc that programs know them
     /// by, if it has nothing there. As the settings of sshd, this is no change of the sync.
     fn certificates_link(&self) -> Result<()> {
         let path = quote(&self.at(CERTIFICATES_LINK));
@@ -2096,6 +2096,10 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
         let kernel = kernel.unwrap_or(image.commit);
         // One request asks for both, so the second costs a sync no round trip.
         let (has, current) = live.data()?;
+        // A box can have had the file before syncs made the link.
+        if has.contains_key(CERTIFICATES) {
+            live.certificates_link()?;
+        }
         let arch = match current.trim_end() {
             arch @ ("x86_64" | "aarch64") => arch.to_owned(),
             _ => toolchain_arch(toolchain_id(&current)?).to_owned(),

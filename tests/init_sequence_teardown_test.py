@@ -25,7 +25,7 @@ class SequenceTeardown(unittest.TestCase):
             '    fn enforce_stops(', '    fn stop(', '    fn drain_logs('))
         functions = '\n'.join(item(source, marker) for marker in (
             'fn unmount_sequence_shares(', 'fn sequence_processes(', 'fn exit_text(', 'fn session_processes(',
-            'struct Ended '))
+            'fn signal_in_session(', 'struct Ended '))
         # drain_logs names the desktop service through this constant, where the source has it.
         functions += ''.join('\n' + line for line in source.splitlines()
                              if line.startswith('const DESKTOP: &str = '))

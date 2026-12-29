@@ -488,7 +488,8 @@ fn add_missing(root: &Path, layout: &str) -> Result<()> {
 /// leads to the plain file in /run now, which init writes. Everything else there is somebody's, and stays.
 fn name_servers(root: &Path) -> Result<()> {
     let path = root.join("etc/resolv.conf");
-    if fs::read_link(&path).ok().as_deref() != Some(Path::new("/proc/net/pnp")) { return Ok(()); }
+    // By its text: a `Path` equals another way to write it, which is somebody's own.
+    if !fs::read_link(&path).is_ok_and(|to| to.as_os_str() == "/proc/net/pnp") { return Ok(()); }
     Writer(&mut || Ok(())).write(&path, b"/run/resolv.conf", LINK)
 }
 
@@ -813,8 +814,10 @@ mod tests {
             symlink("/proc/net/pnp", &live).unwrap();
             boots("/run/resolv.conf");
             boots("/run/resolv.conf");
-            symlink("/proc/net/pnp2", &live).unwrap();
-            boots("/proc/net/pnp2");
+            for own in ["/proc/net/pnp2", "/proc/./net/pnp"] {
+                symlink(own, &live).unwrap();
+                boots(own);
+            }
             tree.put("etc/resolv.conf", b"nameserver 10.0.0.2\n");
             assert_eq!(prepare(&tree.0).unwrap(), Report::default());
             assert_eq!(tree.read("etc/resolv.conf"), b"nameserver 10.0.0.2\n");

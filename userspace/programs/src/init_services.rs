@@ -29,7 +29,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 
 use libbreenix::process::{self, ForkResult};
-use libbreenix::types::{Fd, OwnedFd};
+use libbreenix::types::{Fd, OwnedFd, Pid};
 use libbreenix::services::{self, AfterExit, Need, Service, Status};
 use libbreenix::signal;
 
@@ -172,12 +172,16 @@ fn whole_session(service: &Service) -> bool {
 
 /// The processes of session `id`: what the main process of a service has left. A process that made a session
 /// of its own is on its own, and one that has ended and waits for its parent holds nothing.
+/// Nobody is left when two looks in a row found nobody and no change: a process can start another one after
+/// the list was made and then leave the session, and only the next list has what it started.
 fn session_processes(id: i32) -> Result<Vec<i32>, String> {
     if id == 0 { return Ok(Vec::new()); }
-    let has_ended = |pid| std::fs::read_to_string(&format!("/proc/{pid}/stat"))
-        .is_ok_and(|stat| stat.rsplit(')').next().is_some_and(|rest| rest.trim_start().starts_with('Z')));
-    let mut dead = Vec::new();
-    for _ in 0..4 {
+    // The name before the last ')' is bytes, which can end in the middle of a character.
+    let has_ended = |pid| std::fs::read(&format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+        stat.rsplit(|&byte| byte == b')').next().is_some_and(|rest| rest.trim_ascii_start().starts_with(b"Z"))
+    });
+    let (mut dead, mut empty) = (Vec::new(), 0);
+    for _ in 0..8 {
         let text = std::fs::read_to_string("/proc/pids").map_err(|e| format!("/proc/pids: {e}"))?;
         let mut left = Vec::new();
         // One that has ended since the list was made can have started another one, which the list lacks.
@@ -190,16 +194,27 @@ fn session_processes(id: i32) -> Result<Vec<i32>, String> {
                 Err(_) => again = true,
             }
         }
-        if !left.is_empty() || !again { return Ok(left); }
+        empty = if again { 0 } else { empty + 1 };
+        if !left.is_empty() || empty == 2 { return Ok(left); }
     }
     Err("processes come and go all the time".into())
+}
+
+/// Send `signal` to process `pid` if it is in session `id` still, and say whether it went out. The pidfd keeps
+/// it from another process that gets the same number. Between the last look at the session and the signal are a
+/// few instructions, in which the process can still make a session of its own: no call does both at once.
+fn signal_in_session(id: i32, pid: i32, signal: i32) -> bool {
+    let Ok(handle) = process::pidfd_open(Pid::from_raw(pid as u64)) else { return false };
+    process::getsid(pid).is_ok_and(|session| session.raw() as i32 == id)
+        && process::pidfd_send_signal(&handle, signal).is_ok()
 }
 
 /// A main process that has ended, while init ends the others of its session.
 struct Ended {
     status: i32,
     at_ms: u64,
-    /// Who has had the signal of the moment: SIGTERM, or SIGKILL after the stop timeout.
+    /// Who of those in the session at the last look has had the signal of the moment: SIGTERM, or SIGKILL
+    /// after the stop timeout.
     told: Vec<i32>,
     /// The next look at the session, and the pause before it, which grows.
     look_ms: u64,
@@ -460,8 +475,8 @@ fn sequence_processes() -> String {
 /// The processes besides init, by name and number, for a line that says what a shutdown left.
 fn remaining_processes() -> String {
     let pids = sequence_processes();
-    let named = |pid: &str| match std::fs::read_to_string(format!("/proc/{pid}/comm")) {
-        Ok(name) => format!("{} process {pid}", name.trim_end()),
+    let named = |pid: &str| match std::fs::read(format!("/proc/{pid}/comm")) {
+        Ok(name) => format!("{} process {pid}", String::from_utf8_lossy(&name).trim_end()),
         Err(_) => format!("process {pid}"),
     };
     pids.split(',').map(named).collect::<Vec<_>>().join(", ")
@@ -1182,8 +1197,10 @@ impl Supervisor {
                 } else {
                     self.notices.say(&format!("[init] Process {} exited (code {})", pid, process::wexitstatus(status)));
                 }
-                // It can have been the last of a session.
-                for ended in self.entries.iter_mut().filter_map(|e| e.ended.as_mut()) { ended.look_ms = now; }
+                // It can have been the last of a session, if it was in one at the last look.
+                for ended in self.entries.iter_mut().filter_map(|e| e.ended.as_mut()) {
+                    if ended.told.contains(&pid) { ended.look_ms = now; }
+                }
                 continue;
             };
             self.changed = true;
@@ -1226,16 +1243,16 @@ impl Supervisor {
         ended.pause_ms = (ended.pause_ms * 2).clamp(TICK_MS, SESSION_PAUSE_MS);
         ended.look_ms = now + ended.pause_ms;
         let (name, signal) = (&entry.def.name, if entry.killed { signal::SIGKILL } else { signal::SIGTERM });
-        for &pid in left.iter().flatten().filter(|pid| !ended.told.contains(pid)) {
-            let _ = signal::kill(pid, signal);
+        for &pid in left.iter().flatten() {
+            if !ended.told.contains(&pid) && signal_in_session(entry.session, pid, signal) { ended.told.push(pid); }
         }
         let trouble = match left {
             Err(why) => format!("cannot tell what {name} left: {why}"),
             Ok(left) => {
                 if first { self.notices.say(&format!("[init] {name} left processes {left:?}; ending them")); }
-                ended.told = left;
+                ended.told.retain(|pid| left.contains(pid));
                 if !survived { return; }
-                format!("{name} left processes {:?}, which did not exit after SIGKILL", ended.told)
+                format!("{name} left processes {left:?}, which did not exit after SIGKILL")
             }
         };
         if !core::mem::replace(&mut ended.said, true) {
