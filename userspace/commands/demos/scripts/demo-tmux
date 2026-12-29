@@ -436,7 +436,7 @@ state() { t show-options -gqv @state 2> /dev/null; }
 last_tick="tmux -L $server capture-pane -p -t work.1 | grep tick | tail -n 1"
 
 # The status has 4 of the rows.
-t -f "$work/conf" new-session -d -s demo -n work -x "$columns" -y $((rows - 4)) "exec env -u ENV PS1='$ ' sh" ||
+t -f "$work/conf" new-session -d -s demo -n work -x "$columns" -y $((rows - 4)) "exec env -u ENV HISTFILE='$work/history' PS1='$ ' sh" ||
     refuse "tmux does not start."
 t set-option -p -t demo:work.0 @name 'a shell'
 t run-shell -b "'$self' @play $server $once > /dev/null 2>&1"
