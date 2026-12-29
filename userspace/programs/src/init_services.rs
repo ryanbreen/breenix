@@ -10,6 +10,10 @@
 //! crash loops, stops services on request (SIGTERM, then SIGKILL after the
 //! stop timeout), and publishes the state in `/run/breenix/services`.
 //!
+//! Each service has a session of its own. When its main process ends and the service is
+//! to start again, or was stopped, init ends the processes that are left in the session
+//! first, in the same way: they can hold the port that the next one needs.
+//!
 //! `svc` asks for changes on `/run/breenix/svc.sock`, one line per
 //! connection (`start NAME`, `stop NAME`, `restart NAME`, `reload`), and gets
 //! one line back (`ok ...` or `error ...`). The caller is identified by
@@ -152,9 +156,31 @@ impl State {
     }
 }
 
+/// Services whose other processes stay when the main one ends, as Debian's units for them have it
+/// (`KillMode=process`): somebody's SSH session goes on while sshd restarts, and so does a cron job.
+const PROCESSES_STAY: [&str; 2] = ["sshd", "cron"];
+
+/// Whether init ends what is left in the service's session when its main process has ended. getty(8) has a
+/// session of its own, whose end the terminal tells of.
+fn whole_session(service: &Service) -> bool {
+    let program = service.command[0].rsplit('/').next();
+    login_terminal(service).is_none() && !program.is_some_and(|name| PROCESSES_STAY.contains(&name))
+}
+
+/// The processes of session `id`: what the main process of a service has left. A process that made a session
+/// of its own is on its own.
+fn session_processes(id: i32) -> Vec<i32> {
+    if id == 0 { return Vec::new(); }
+    let text = std::fs::read_to_string("/proc/pids").unwrap_or_default();
+    text.split_whitespace().filter_map(|pid| pid.parse().ok())
+        .filter(|&pid| process::getsid(pid).is_ok_and(|session| session.raw() as i32 == id)).collect()
+}
+
 /// What follows a requested stop.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AfterStop {
+    /// Nobody asked: the main process ended, and the service's policy decides once the others have.
+    Policy,
     Stay,
     Start,
     Remove,
@@ -172,6 +198,10 @@ struct Entry {
     replacement: Option<Service>,
     state: State,
     pid: i32,
+    /// The session whose processes end with the main one, or 0.
+    session: i32,
+    /// The main process's exit status and when it ended, while others of the session are left.
+    ended: Option<(i32, u64)>,
     started_ms: u64,
     first_start_ms: u64,
     since_ms: u64,
@@ -199,6 +229,8 @@ impl Entry {
             replacement: None,
             state: State::Waiting,
             pid: 0,
+            session: 0,
+            ended: None,
             started_ms: 0,
             first_start_ms: 0,
             since_ms: now,
@@ -221,6 +253,11 @@ impl Entry {
     /// Still there although SIGKILL has had its time.
     fn survived_kill(&self, now: u64) -> bool {
         self.state == State::Stopping && self.killed && now >= self.stop_deadline_ms
+    }
+
+    /// A process of the service: the main one, or when that has ended, one of those it left.
+    fn shown_pid(&self) -> i32 {
+        if self.pid != 0 { self.pid } else { session_processes(self.session).first().copied().unwrap_or(self.session) }
     }
 
     fn set(&mut self, state: State, now: u64) {
@@ -311,6 +348,7 @@ pub struct Supervisor {
     looked_ms: u64,
     boot_id: String,
     shutdown_nonce_ready: bool,
+    names: Option<super::init_resolv::Names>,
     notices: Notices,
     sweep_pending: bool,
     level: u8,
@@ -479,6 +517,7 @@ impl Supervisor {
             looked_ms: 0,
             boot_id: String::new(),
             shutdown_nonce_ready: false,
+            names: publish.then(super::init_resolv::Names::new),
             notices: Notices { console_owned: false, log: None },
             sweep_pending: false,
             level: if scope == Scope::Desktop { b'5' } else { b'3' },
@@ -534,6 +573,7 @@ impl Supervisor {
     fn readable(&self) -> impl Iterator<Item = i32> + '_ {
         let outputs = self.entries.iter().flat_map(|e| &e.outputs).map(|output| output.reader.as_raw_fd());
         self.listener.iter().map(|listener| listener.as_raw_fd())
+            .chain(self.names.iter().filter_map(|names| names.descriptor()))
             .chain(self.connections.iter().map(|connection| connection.stream.as_raw_fd()))
             .chain(outputs)
     }
@@ -547,6 +587,8 @@ impl Supervisor {
         if unready || self.shutdown.is_some() || self.entries.iter().any(|e| e.log.as_ref().is_some_and(Log::waits)) {
             return SOON;
         }
+        // The others of a session are no children of init's until the main process has ended.
+        if self.entries.iter().any(|e| e.ended.is_some()) { return SOON; }
         let mut next: Option<u64> = None;
         let mut by = |at: u64| next = Some(next.map_or(at, |next| next.min(at)));
         for entry in &self.entries {
@@ -568,6 +610,7 @@ impl Supervisor {
             }
         }
         for connection in &self.connections { by(connection.opened_ms + REQUEST_MS); }
+        if let Some(at) = self.names.as_ref().and_then(|names| names.next_ms()) { by(at); }
         next
     }
 
@@ -584,10 +627,12 @@ impl Supervisor {
         self.serve();
         let now = now_ms();
         self.looked_ms = now;
+        self.finish_sessions(now);
         self.enforce_stops(now);
         if self.shutdown.is_some() {
             self.shutdown_tick(now);
         } else {
+            if let Some(text) = self.names.as_mut().and_then(|names| names.look(now)) { self.notices.say(&text); }
             if self.level != b'S' { self.recover_desktop(now); }
             self.conditions(now);
             self.start_due(now);
@@ -623,7 +668,7 @@ impl Supervisor {
             let (now, _) = self.sequence_poll()?;
             if self.entries.iter().any(|e| e.state == State::Stopping) {
                 if let Some(entry) = self.entries.iter().find(|e| e.survived_kill(now)) {
-                    return Err(format!("service {} process {} did not exit after SIGKILL", entry.def.name, entry.pid));
+                    return Err(format!("service {} process {} did not exit after SIGKILL", entry.def.name, entry.shown_pid()));
                 }
             } else if let Some(index) = self.next_shutdown_service() {
                 Self::stop(&mut self.entries[index], AfterStop::Stay, now);
@@ -682,6 +727,7 @@ impl Supervisor {
         let now = now as u64;
         let (_, empty) = self.reap_children(None);
         let empty = empty.map_err(|e| format!("reap processes {}: {e}", sequence_processes()))?;
+        self.finish_sessions(now);
         self.enforce_stops(now);
         self.drain_logs();
         if self.changed {
@@ -787,7 +833,7 @@ impl Supervisor {
             for entry in self.entries.iter_mut().filter(|e| e.survived_kill(now) && !e.left_behind) {
                 entry.left_behind = true;
                 self.notices.alert(&format!("[shutdown] {} process {} did not exit after SIGKILL; going on without it",
-                    entry.def.name, entry.pid));
+                    entry.def.name, entry.shown_pid()));
             }
             if self.entries.iter().any(|e| e.state == State::Stopping && !e.left_behind) { return; }
             let next = self.next_shutdown_service();
@@ -1005,6 +1051,7 @@ impl Supervisor {
             Ok((pid, outputs)) => {
                 entry.outputs.extend(outputs);
                 entry.pid = pid;
+                entry.session = if whole_session(&entry.def) { pid } else { 0 };
                 entry.starts += 1;
                 entry.started_ms = now;
                 if entry.first_start_ms == 0 {
@@ -1109,45 +1156,81 @@ impl Supervisor {
             let entry = &mut self.entries[index];
             entry.pid = 0;
             entry.last_exit = exit_text(status);
-            let failed = entry.last_exit != "code:0";
-            let run_ms = now.saturating_sub(entry.started_ms);
-            let terminal = login_terminal(&entry.def);
-            if entry.state == State::Stopping {
-                let text = format!("ok stopped {} ({})", entry.def.name, entry.last_exit.replace(':', " "));
-                self.notices.say(&format!("[init] {} stopped ({})", entry.def.name, entry.last_exit.replace(':', " ")));
-                entry.quick_failures = 0;
-                entry.crash_loop_reported = false;
-                entry.failures.clear();
-                entry.set(State::Stopped, now);
-                entry.answer(false, &text);
-                match entry.after_stop {
-                    AfterStop::Stay => {}
-                    AfterStop::Start => {
-                        entry.next_ms = 0;
-                        entry.set(State::Waiting, now);
-                    }
-                    AfterStop::Remove => {
-                        self.entries.remove(index);
-                    }
-                }
+            entry.ended = Some((status, now));
+            // One that is done has done its work, and what it started may be that work: `mount -a` leaves servers.
+            let again = entry.state == State::Stopping
+                || services::after_exit(entry.def.restart, 0, entry.last_exit != "code:0", 0).restart;
+            let left = if again { session_processes(entry.session) } else { Vec::new() };
+            if left.is_empty() {
+                self.finish(index, now);
                 continue;
             }
-            let decision = services::after_exit(entry.def.restart, run_ms, failed, entry.quick_failures);
-            let notices = &mut self.notices;
-            match terminal {
-                Some(None) if decision.restart => print!("[init] console session ended; restarting getty\n"),
-                Some(None) => print!("[init] console session ended\n"),
-                Some(Some(tty)) => notices.say(&format!("[init] {} session ended", tty)),
-                None if process::wifsignaled(status) => {
-                    notices.say(&format!("[init] {} killed by signal {}", entry.def.name, process::wtermsig(status)))
-                }
-                None => notices.say(&format!("[init] {} exited (code {})", entry.def.name, process::wexitstatus(status))),
+            self.notices.say(&format!("[init] {} left {} processes; ending them", entry.def.name, left.len()));
+            if entry.state != State::Stopping {
+                entry.stop_deadline_ms = now + entry.def.stop_timeout_ms;
+                entry.killed = false;
+                entry.after_stop = AfterStop::Policy;
+                entry.set(State::Stopping, now);
             }
-            if terminal.is_none() && decision.restart && !decision.crash_loop {
-                notices.say(&format!("[init] {} restarts in {} ms", entry.def.name, decision.delay_ms));
+            for pid in left {
+                let _ = signal::kill(pid, if entry.killed { signal::SIGKILL } else { signal::SIGTERM });
             }
-            Self::schedule(entry, decision, now, notices);
         }
+    }
+
+    /// Go on with the services whose session has ended after the main process, or whose time is over.
+    fn finish_sessions(&mut self, now: u64) {
+        for index in (0..self.entries.len()).rev() {
+            let entry = &self.entries[index];
+            if entry.ended.is_some() && (entry.survived_kill(now) || session_processes(entry.session).is_empty()) {
+                self.changed = true;
+                self.finish(index, now);
+            }
+        }
+    }
+
+    /// No process of the service is left: do what was asked for, or what its policy says.
+    fn finish(&mut self, index: usize, now: u64) {
+        let entry = &mut self.entries[index];
+        let Some((status, ended_ms)) = entry.ended.take() else { return };
+        let failed = entry.last_exit != "code:0";
+        let run_ms = ended_ms.saturating_sub(entry.started_ms);
+        let terminal = login_terminal(&entry.def);
+        if entry.state == State::Stopping && entry.after_stop != AfterStop::Policy {
+            let text = format!("ok stopped {} ({})", entry.def.name, entry.last_exit.replace(':', " "));
+            self.notices.say(&format!("[init] {} stopped ({})", entry.def.name, entry.last_exit.replace(':', " ")));
+            entry.quick_failures = 0;
+            entry.crash_loop_reported = false;
+            entry.failures.clear();
+            entry.set(State::Stopped, now);
+            entry.answer(false, &text);
+            match entry.after_stop {
+                AfterStop::Stay | AfterStop::Policy => {}
+                AfterStop::Start => {
+                    entry.next_ms = 0;
+                    entry.set(State::Waiting, now);
+                }
+                AfterStop::Remove => {
+                    self.entries.remove(index);
+                }
+            }
+            return;
+        }
+        let decision = services::after_exit(entry.def.restart, run_ms, failed, entry.quick_failures);
+        let notices = &mut self.notices;
+        match terminal {
+            Some(None) if decision.restart => print!("[init] console session ended; restarting getty\n"),
+            Some(None) => print!("[init] console session ended\n"),
+            Some(Some(tty)) => notices.say(&format!("[init] {} session ended", tty)),
+            None if process::wifsignaled(status) => {
+                notices.say(&format!("[init] {} killed by signal {}", entry.def.name, process::wtermsig(status)))
+            }
+            None => notices.say(&format!("[init] {} exited (code {})", entry.def.name, process::wexitstatus(status))),
+        }
+        if terminal.is_none() && decision.restart && !decision.crash_loop {
+            notices.say(&format!("[init] {} restarts in {} ms", entry.def.name, decision.delay_ms));
+        }
+        Self::schedule(entry, decision, now, notices);
     }
 
     fn enforce_stops(&mut self, now: u64) {
@@ -1160,7 +1243,11 @@ impl Supervisor {
                     entry.def.name,
                     entry.def.stop_timeout_ms / 1000
                 ));
-                let _ = signal::kill(entry.pid, signal::SIGKILL);
+                let mut processes = session_processes(entry.session);
+                if entry.pid != 0 && !processes.contains(&entry.pid) { processes.push(entry.pid); }
+                for pid in processes {
+                    let _ = signal::kill(pid, signal::SIGKILL);
+                }
             }
         }
     }
@@ -1602,6 +1689,10 @@ fn launch(def: &Service, account: &Account, capture: bool) -> Result<(i32, Vec<O
                 if let Err(why) = redirect() {
                     fail(why, 126);
                 }
+            }
+            // A session of its own tells init which processes are the service's.
+            if login_terminal(def).is_none() {
+                if let Err(why) = process::setsid() { fail(format!("setsid: {}", why), 126); }
             }
             if let Err(why) = account::become_account(account, &mut System) {
                 fail(format!("cannot become {}: {}", account.name, why), 126);

@@ -86,7 +86,7 @@ fn regular(path: &Path) -> Result<Vec<u8>> {
     io(fs::read(path), path)
 }
 /// The mode that marks a default as a symbolic link, whose bytes are where it leads.
-/// The image's /etc/resolv.conf is one.
+/// The image's /etc/localtime is one.
 const LINK: u32 = 0o120000;
 /// A default or a file in /etc: its bytes and permissions, or a link's target and [`LINK`].
 /// None for any other kind, and for a file larger than any default.
@@ -121,7 +121,7 @@ fn shipped(name: &str, bytes: &[u8], hash: &str) -> bool {
 }
 fn machine_owned(name: &str) -> bool {
     matches!(name, "passwd" | "group" | "shadow" | "sudo.policy" | "sudoers" | "login.defs" | "subuid" | "subgid"
-        | "hostname" | "fstab" | "localtime" | "network/interfaces" | "nginx/nginx.conf")
+        | "hostname" | "fstab" | "localtime" | "resolv.conf" | "network/interfaces" | "nginx/nginx.conf")
         || name.starts_with("ssh/")
         || name.starts_with("sudoers.d/")
 }
@@ -784,36 +784,48 @@ mod tests {
         assert!(reconcile(&tree.0, "b", &mut || Ok(())).is_err());
     }
 
-    /// The image's /etc/resolv.conf leads into /proc.
+    /// The image's /etc/resolv.conf leads into /proc. Init, or somebody, has put a file in its place.
+    #[test]
+    fn the_name_servers_are_the_machines() {
+        let tree = Tree::new();
+        std::os::unix::fs::symlink("/proc/net/pnp", tree.0.join("usr/share/factory/etc/resolv.conf")).unwrap();
+        tree.apply("a");
+        fs::remove_file(tree.0.join("etc/resolv.conf")).unwrap();
+        tree.put("etc/resolv.conf", b"nameserver 10.0.0.2\n");
+        assert_eq!(reconcile(&tree.0, "b", &mut || Ok(())).unwrap(), Report::default());
+        assert_eq!(tree.read("etc/resolv.conf"), b"nameserver 10.0.0.2\n");
+        assert!(!exists(&tree.0.join("etc/resolv.conf.factory")).unwrap());
+    }
+
     #[test]
     fn a_default_that_is_a_link_is_installed_replaced_and_removed_as_a_link() {
         use std::os::unix::fs::symlink;
         let tree = Tree::new();
-        let (default, live) = (tree.0.join("usr/share/factory/etc/resolv.conf"), tree.0.join("etc/resolv.conf"));
+        let (default, live) = (tree.0.join("usr/share/factory/etc/mtab"), tree.0.join("etc/mtab"));
         let leads = || fs::read_link(&live).unwrap().into_os_string().into_string().unwrap();
         fs::create_dir_all(default.parent().unwrap()).unwrap();
-        symlink("/proc/net/pnp", &default).unwrap();
+        symlink("/proc/mounts", &default).unwrap();
         tree.apply("a");
-        assert_eq!(leads(), "/proc/net/pnp");
+        assert_eq!(leads(), "/proc/mounts");
         assert_eq!(reconcile(&tree.0, "b", &mut || Ok(())).unwrap(), Report::default(), "the image's own link is no edit");
         // A new default follows, for a link as for a file, and a file takes a link's place.
         fs::remove_file(&default).unwrap();
-        symlink("/run/resolv", &default).unwrap();
+        symlink("/run/mounts", &default).unwrap();
         tree.apply("c");
-        assert_eq!(leads(), "/run/resolv");
+        assert_eq!(leads(), "/run/mounts");
         fs::remove_file(&default).unwrap();
-        tree.factory("resolv.conf", b"nameserver 10.0.0.1\n");
+        tree.factory("mtab", b"nameserver 10.0.0.1\n");
         tree.apply("d");
-        assert_eq!(tree.read("etc/resolv.conf"), b"nameserver 10.0.0.1\n");
+        assert_eq!(tree.read("etc/mtab"), b"nameserver 10.0.0.1\n");
         // A file that the user wrote stays, with the link beside it.
         fs::remove_file(&default).unwrap();
-        symlink("/proc/net/pnp", &default).unwrap();
+        symlink("/proc/mounts", &default).unwrap();
         fs::write(&live, b"nameserver 10.0.0.2\n").unwrap();
-        assert_eq!(reconcile(&tree.0, "e", &mut || Ok(())).unwrap().conflicts, ["resolv.conf"]);
-        assert_eq!(tree.read("etc/resolv.conf"), b"nameserver 10.0.0.2\n");
-        assert_eq!(fs::read_link(tree.0.join("etc/resolv.conf.factory")).unwrap(), Path::new("/proc/net/pnp"));
+        assert_eq!(reconcile(&tree.0, "e", &mut || Ok(())).unwrap().conflicts, ["mtab"]);
+        assert_eq!(tree.read("etc/mtab"), b"nameserver 10.0.0.2\n");
+        assert_eq!(fs::read_link(tree.0.join("etc/mtab.factory")).unwrap(), Path::new("/proc/mounts"));
         fs::remove_file(&live).unwrap();
-        symlink("/proc/net/pnp", &live).unwrap();
+        symlink("/proc/mounts", &live).unwrap();
         fs::remove_file(&default).unwrap();
         tree.apply("f");
         assert!(!exists(&live).unwrap(), "an image without the default removes its link");

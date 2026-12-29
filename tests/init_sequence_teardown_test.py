@@ -21,15 +21,16 @@ class SequenceTeardown(unittest.TestCase):
         methods = '\n'.join(item(source, marker) for marker in (
             '    pub fn stop_for_sequence(', '    fn next_shutdown_service(',
             '    fn sequence_poll(', '    fn reap_children(',
+            '    fn finish_sessions(', '    fn finish(',
             '    fn enforce_stops(', '    fn stop(', '    fn drain_logs('))
         functions = '\n'.join(item(source, marker) for marker in (
-            'fn unmount_sequence_shares(', 'fn sequence_processes(', 'fn exit_text('))
+            'fn unmount_sequence_shares(', 'fn sequence_processes(', 'fn exit_text(', 'fn session_processes('))
         # drain_logs names the desktop service through this constant, where the source has it.
         functions += ''.join('\n' + line for line in source.splitlines()
                              if line.startswith('const DESKTOP: &str = '))
         harness = (ROOT / 'tests/fixtures/init_sequence_teardown.rs').read_text()
         harness = harness.replace('// METHODS', methods).replace('// FUNCTIONS', functions)
-        harness = harness.replace('// SURVIVED', item(source, '    fn survived_kill('))
+        harness = harness.replace('// SURVIVED', item(source, '    fn survived_kill(') + item(source, '    fn shown_pid('))
         harness = harness.replace('// CONSTANT', next(
             line for line in source.splitlines() if line.startswith('const KILL_WAIT_MS: ')))
         with tempfile.TemporaryDirectory() as tmp:

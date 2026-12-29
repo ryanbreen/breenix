@@ -6,6 +6,8 @@ struct World {
     now: u64,
     events: Vec<String>,
     children: Vec<i32>,
+    /// The process of this number is in the session of that one.
+    worker: (i32, i32),
     ready: Vec<i32>,
     stubborn: i32,
     immortal: bool,
@@ -85,6 +87,10 @@ mod process {
     pub const WNOHANG: i32 = 1;
     pub struct Pid(i32);
     impl Pid { pub fn raw(&self) -> i32 { self.0 } }
+    pub fn getsid(pid: i32) -> Result<Pid, ()> {
+        let (worker, leader) = crate::WORLD.with(|w| w.borrow().worker);
+        Ok(Pid(if pid == worker { leader } else { pid }))
+    }
     pub fn waitpid(pid: i32, status: &mut i32, flags: i32) -> Result<Pid, crate::libbreenix::error::Error> {
         assert_eq!((pid, flags), (-1, WNOHANG));
         crate::WORLD.with(|w| {
@@ -151,10 +157,11 @@ enum State { Waiting, Running, Stopping, Stopped, Backoff }
 impl State {
     fn is_live(self) -> bool { matches!(self, Self::Running | Self::Stopping) }
 }
-enum AfterStop { Stay, Start, Remove }
+#[derive(PartialEq)]
+enum AfterStop { Policy, Stay, Start, Remove }
 struct Definition { name: String, needs: Vec<Need>, stop_timeout_ms: u64, restart: () }
 struct Entry {
-    def: Definition, state: State, pid: i32, after_stop: AfterStop,
+    def: Definition, state: State, pid: i32, session: i32, ended: Option<(i32, u64)>, after_stop: AfterStop,
     stop_deadline_ms: u64, killed: bool, left_behind: bool, last_exit: String, started_ms: u64,
     quick_failures: u32, crash_loop_reported: bool, failures: Failures,
     next_ms: u64, log: Option<Log>, outputs: Vec<Output>,
@@ -211,7 +218,7 @@ fn supervisor() -> Supervisor {
         entries: [("leaf", 30, vec![Need::Service("base".into())]),
                   ("base", 20, vec![Need::Entropy]), ("blogd", 10, vec![])].into_iter().map(|(name, pid, needs)| Entry {
             def: Definition { name: name.into(), needs, stop_timeout_ms: 150, restart: () },
-            state: State::Running, pid, after_stop: AfterStop::Start, stop_deadline_ms: 0,
+            state: State::Running, pid, session: pid, ended: None, after_stop: AfterStop::Start, stop_deadline_ms: 0,
             killed: false, left_behind: false, last_exit: String::new(), started_ms: 0, quick_failures: 0,
             crash_loop_reported: false, failures: Failures, next_ms: 0,
             log: Some(Log(vec![])), outputs: vec![Output {
@@ -249,6 +256,29 @@ fn dependency_stop_mount_readback_sweep_reap_and_log_drain() {
     assert_eq!(s.stop_for_sequence(), Ok(()));
     assert_eq!(s.entries.len(), 3);
     assert!(s.entries.iter().all(|e| e.state == State::Stopped));
+}
+#[test]
+fn what_a_service_left_ends_before_its_next_run() {
+    let run = |ends: &dyn Fn(&mut Supervisor), stubborn: i32| {
+        let mut s = supervisor();
+        WORLD.with(|w| { let mut w = w.borrow_mut(); w.children.push(31); w.worker = (31, 30); w.stubborn = stubborn; });
+        ends(&mut s);
+        while s.entries[0].state != State::Stopped && s.entries[0].state != State::Backoff {
+            s.sequence_poll().unwrap();
+            WORLD.with(|w| w.borrow_mut().now += 50);
+        }
+        WORLD.with(|w| {
+            let w = w.borrow();
+            assert_eq!(w.children, [10, 20, 99], "the other services and a process on its own go on");
+            let signals = w.events.iter().filter(|e| e.starts_with("signal")).cloned().collect::<Vec<_>>();
+            (s.entries[0].state, signals)
+        })
+    };
+    let crash = |_: &mut Supervisor| WORLD.with(|w| w.borrow_mut().ready.push(30));
+    assert_eq!(run(&crash, 0), (State::Backoff, vec!["signal 31 15 at 0".into()]));
+    assert_eq!(run(&crash, 31), (State::Backoff, vec!["signal 31 15 at 0".into(), "signal 31 9 at 150".into()]));
+    let stop = |s: &mut Supervisor| Supervisor::stop(&mut s.entries[0], AfterStop::Stay, 0);
+    assert_eq!(run(&stop, 0), (State::Stopped, vec!["signal 30 15 at 0".into(), "signal 31 15 at 0".into()]));
 }
 #[test]
 fn mount_left_after_successful_umount_is_an_error_before_sweep() {
