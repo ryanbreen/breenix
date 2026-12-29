@@ -1,0 +1,22 @@
+#!/bin/sh
+# rustc of the selected toolchain, for programs of this machine: scripts/devbox/README.md.
+all=/opt/breenix/rust
+version=$(cat "$all/CURRENT" 2> /dev/null)
+top=$all/$version
+if [ -z "$version" ] || [ ! -x "$top/bin/rustc" ]; then
+    echo "rustc: there is no Rust toolchain in $all" >&2
+    exit 127
+fi
+target=$(uname -m)-breenix
+export RUST_TARGET_PATH="${RUST_TARGET_PATH-$top/targets}"
+case " $* " in
+    # Cargo names the folder of its cache by the host, and asks for no target.
+    *" -vV "* | *" --version --verbose "*)
+        "$top/bin/rustc" "$@" | sed "s/^host: .*/host: $target/"
+        exit
+        ;;
+    *" --target"*) ;;
+    *) set -- --target "$top/targets/$target.json" "$@" ;;
+esac
+exec "$top/bin/rustc" --sysroot "$top/sysroot" -Clinker="$top/bin/bld" "-Clink-arg=-T$top/lib/linker.ld" \
+    -Lnative="$top/lib" -Clink-arg=--allow-multiple-definition -Cdefault-linker-libraries=no "$@"

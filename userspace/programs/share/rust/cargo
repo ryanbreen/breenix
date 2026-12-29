@@ -1,0 +1,10 @@
+#!/bin/sh
+# cargo of the selected toolchain, with /usr/bin/rustc: scripts/devbox/README.md.
+all=/opt/breenix/rust
+version=$(cat "$all/CURRENT" 2> /dev/null)
+if [ -z "$version" ] || [ ! -x "$all/$version/bin/cargo" ]; then
+    echo "cargo: there is no Rust toolchain in $all" >&2
+    exit 127
+fi
+export RUSTC="${RUSTC-/usr/bin/rustc}"
+exec "$all/$version/bin/cargo" "$@"

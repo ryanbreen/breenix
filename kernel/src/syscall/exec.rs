@@ -322,14 +322,23 @@ type Program = alloc::sync::Arc<crate::fs::vfs::exec::Executable>;
 
 // Strings share one allocation; ranges are offsets within that owned buffer.
 pub(crate) struct Arguments {
+    /// The most that strings and pointers together may take.
+    limit: usize,
     bytes: Vec<u8>,
     argv: Vec<Range<usize>>,
     envp: Vec<Range<usize>>,
 }
 
+/// The arguments and environment that a caller with this soft limit of the stack can pass: a
+/// quarter of it, and 32 pages however low it is (execve(2)). `ARG_MAX` is this kernel's bound.
+fn arguments_limit(stack: u64) -> usize {
+    (stack / 4).clamp(32 * 4096, ARG_MAX as u64) as usize
+}
+
 impl Arguments {
-    fn empty() -> Self {
+    fn empty(limit: usize) -> Self {
         Self {
+            limit,
             bytes: Vec::new(),
             argv: Vec::new(),
             envp: Vec::new(),
@@ -337,8 +346,9 @@ impl Arguments {
     }
 
     pub fn copy_from_user(path: impl AsRef<[u8]>, argv: u64, envp: u64) -> Result<Self, u64> {
-        let mut args = Self::empty();
-        let mut budget = ARG_MAX;
+        let limit = arguments_limit(crate::process::limits::callers(crate::process::limits::STACK));
+        let mut args = Self::empty(limit);
+        let mut budget = limit;
         args.argv = copy_vector(argv, &mut budget, &mut args.bytes)?;
         args.envp = copy_vector(envp, &mut budget, &mut args.bytes)?;
         // libbreenix's no-argv convenience call uses the pathname as argv[0].
@@ -351,7 +361,7 @@ impl Arguments {
         Ok(args)
     }
 
-    /// The lists of spawn(path, argv, envp), under exec's ARG_MAX. A NULL or
+    /// The lists of spawn(path, argv, envp), under exec's limit. A NULL or
     /// empty argument list gives the child its pathname as argv[0]; a NULL
     /// environment is an empty one, as exec's is.
     pub fn for_spawn(path: impl AsRef<[u8]>, argv: u64, envp: u64) -> Result<Self, u64> {
@@ -378,7 +388,7 @@ impl Arguments {
             .checked_mul(8)
             .and_then(|n| n.checked_add(self.bytes.len()))
             .ok_or(E2BIG as u64)?;
-        if size > ARG_MAX {
+        if size > self.limit {
             Err(E2BIG as u64)
         } else {
             Ok(())
@@ -402,7 +412,7 @@ impl Arguments {
     }
 
     fn interpreter(&mut self, interpreter: &[u8], optional: &[u8], path: &[u8]) -> Result<(), u64> {
-        let mut expanded = Self::empty();
+        let mut expanded = Self::empty(self.limit);
         expanded
             .argv
             .try_reserve_exact(self.argv.len() + 3)

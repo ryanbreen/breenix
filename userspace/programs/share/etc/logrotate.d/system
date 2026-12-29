@@ -1,0 +1,6 @@
+# Who logged in, last(1), and who failed to, lastb(1).
+/var/log/wtmp /var/log/btmp {
+    monthly
+    minsize 1M
+    rotate 1
+}

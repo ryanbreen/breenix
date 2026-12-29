@@ -424,6 +424,19 @@ pub(crate) fn retirement_receipts_outstanding() -> u64 {
     RETIREMENT_RECEIPTS_OUTSTANDING.load(core::sync::atomic::Ordering::Acquire)
 }
 
+/// What exec put at the top of a new stack: the argument strings, the
+/// environment's after them, and below both the auxiliary vector.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct StartArea {
+    /// The address of the first argument.
+    pub strings: u64,
+    /// The bytes of the arguments, and of the environment, each with its NUL.
+    pub args: u64,
+    pub env: u64,
+    /// The address of the auxiliary vector, which ends with AT_NULL below `strings`.
+    pub auxv: u64,
+}
+
 /// A process represents a running program and an address-space owner.
 pub struct Process {
     pub reaper: ReaperState,
@@ -500,10 +513,10 @@ pub struct Process {
     /// exec commit; None for an image the kernel loaded without arguments.
     pub cmdline: Option<alloc::sync::Arc<alloc::vec::Vec<u8>>>,
 
-    /// Where exec wrote the argument strings in the process's memory: their
-    /// start address, argv byte length and following environment byte length. /proc/[pid]/cmdline reads them from there,
-    /// so a program that rewrites its argv shows the new bytes.
-    pub cmdline_area: Option<(u64, u64, u64)>,
+    /// Where exec wrote what the program starts with in the process's memory.
+    /// /proc/[pid]/cmdline reads the arguments from there, so a program that
+    /// rewrites its argv shows the new bytes.
+    pub cmdline_area: Option<StartArea>,
 
     /// Milliseconds after boot at which the process was created. Exec keeps it.
     pub start_ms: u64,
