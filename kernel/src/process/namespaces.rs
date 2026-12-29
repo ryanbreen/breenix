@@ -17,7 +17,8 @@
 //! The last reference can go anywhere, under PROCESS_MANAGER too, so dropping
 //! it does no more than queue the namespace's contents, in room reserved when
 //! it was made. A kernel thread, started with the first namespace, unmounts
-//! and frees them with no lock held.
+//! and frees them with no lock held. It ends the detached mounts too, once
+//! nobody uses them (`vfs::unmount`).
 
 use super::namespace::{Kind, Link};
 use super::credentials::ProcessCredentials;
@@ -27,11 +28,11 @@ use super::privilege::Operation;
 use super::process::Process;
 use super::user_ns::{self, Over, UserNs};
 use crate::fs::procfs::sysctl::{Names, INITIAL_NAMES};
-use crate::fs::vfs::{mount, mount_ops};
+use crate::fs::vfs::{mount, mount_table::MountPin, unmount};
 use crate::ipc::namespace::{Ipc, Tables};
 use crate::irq_safe_mutex::IrqSafeMutex;
 use crate::syscall::errno::{EINVAL, ENOENT, ENOMEM, ENOSPC, EPERM, ESRCH};
-use crate::task::kthread::{kthread_park_if, kthread_run, kthread_unpark, KthreadHandle};
+use crate::task::{kthread::kthread_run, park, waitqueue::WaitQueue};
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use alloc::sync::Arc;
@@ -61,10 +62,12 @@ struct Ended {
 /// A leaf lock: nothing else is taken while it is held.
 static ENDED: IrqSafeMutex<Ended> = IrqSafeMutex::new(Ended { queue: VecDeque::new(), live: 0 });
 
-/// Whether `ENDED` holds something the reaper has not been told of.
+/// Whether `ENDED` holds something, or a detached mount has lost its last user, that the
+/// reaper has not seen.
 static WAITING: AtomicBool = AtomicBool::new(false);
 
-static REAPER: IrqSafeMutex<Option<KthreadHandle>> = IrqSafeMutex::new(None);
+static REAPER: WaitQueue = WaitQueue::new();
+static REAPER_RUNS: AtomicBool = AtomicBool::new(false);
 
 /// A place in `ENDED` for one namespace.
 struct Room;
@@ -80,9 +83,14 @@ impl Room {
 
     fn fill(&self, remains: Remains) {
         crate::memory::kmem::push_back_reserved(&mut ENDED.lock().queue, remains);
-        WAITING.store(true, Ordering::Release);
-        crate::task::process_task::release_deferred();
+        mount_idle();
     }
+}
+
+/// Have the reaper look, from under any lock.
+pub fn mount_idle() {
+    WAITING.store(true, Ordering::Release);
+    crate::task::process_task::release_deferred();
 }
 
 impl Drop for Room {
@@ -96,10 +104,7 @@ impl Drop for Room {
 /// it for the rest.
 pub fn kick() {
     if WAITING.load(Ordering::Acquire) {
-        let reaper = REAPER.lock().clone();
-        if let Some(reaper) = reaper {
-            kthread_unpark(&reaper);
-        }
+        REAPER.notify_all();
     }
 }
 
@@ -107,29 +112,39 @@ fn reap() {
     // SAFETY: a kernel thread starts with interrupts masked, and holds no lock
     // here.
     unsafe { crate::arch_enable_interrupts() };
+    let mut refused = 0;
     loop {
         // Cleared first: what is queued after the last take is seen below.
         WAITING.store(false, Ordering::Release);
         loop {
             let next = ENDED.lock().queue.pop_front();
             match next {
-                Some(Remains::Mounts(space)) => mount_ops::teardown(space),
+                Some(Remains::Mounts(space)) => mount::detach_space(space),
                 Some(Remains::Ipc(tables)) => drop(tables),
                 None => break,
             }
         }
-        kthread_park_if(|| !WAITING.load(Ordering::Acquire));
+        // A filesystem whose disk takes no writes now is asked again, later each time:
+        // after a second, and after a minute in the end.
+        refused = if unmount::end_idle() { refused + 1 } else { 0 };
+        let again = (refused != 0).then(|| {
+            let (seconds, nanos) = crate::time::get_monotonic_time_ns();
+            (seconds + (1u64 << (refused - 1).min(6)).min(60)).saturating_mul(1_000_000_000).saturating_add(nanos)
+        });
+        let idle = || !WAITING.load(Ordering::Acquire);
+        if let Ok(park::WaitEnd::NoMemory) = park::wait(&REAPER, idle, again, park::WaitMode::Uninterruptible) {
+            park::retry_pause();
+        }
     }
 }
 
-fn start_reaper() -> Result<(), u64> {
-    if REAPER.lock().is_some() {
+pub fn start_reaper() -> Result<(), u64> {
+    if REAPER_RUNS.load(Ordering::Acquire) {
         return Ok(());
     }
-    // Two first callers can each start one. The second goes on as a spare,
-    // which nothing wakes.
-    let started = kthread_run(reap, "namespaces").map_err(|_| ENOMEM as u64)?;
-    REAPER.lock().get_or_insert(started);
+    // Two first callers can each start one, and then two share the work.
+    kthread_run(reap, "namespaces").map_err(|_| ENOMEM as u64)?;
+    REAPER_RUNS.store(true, Ordering::Release);
     Ok(())
 }
 
@@ -362,7 +377,7 @@ pub struct Fresh {
     pid: Option<Namespace>,
     mnt: Option<Namespace>,
     /// Each mount of the namespace that was copied, with its copy.
-    copies: Vec<(usize, usize)>,
+    copies: Vec<(usize, MountPin)>,
     uts: Option<Namespace>,
     ipc: Option<Namespace>,
 }

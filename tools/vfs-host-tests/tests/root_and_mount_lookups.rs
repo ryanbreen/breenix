@@ -304,7 +304,9 @@ fn a_chroot_in_another_namespace_has_that_ones_mounts() {
     }
     assert_eq!(cached(b"/m/leaf", &here), Some(hidden));
     // As unshare(2) and setns(2) move it.
-    crate::process::DIRS.with(|dirs| dirs.borrow().as_ref().unwrap().remap(&copy.ids));
+    let copies: Vec<_> = copy.ids.iter().map(|(from, copy)| (*from, registry::pin(*copy).unwrap())).collect();
+    crate::process::DIRS.with(|dirs| dirs.borrow().as_ref().unwrap().remap(&copies));
+    drop(copies);
     for _ in 0..3 {
         assert_eq!(stat(b"/m/leaf", &there), Err(ENOENT as u64));
         assert_eq!(stat(b"/m/other", &there), Ok(shown));
@@ -447,15 +449,15 @@ fn a_mount_on_a_mount_is_what_a_pathname_finds_until_it_goes() {
     assert_eq!((registry::virtual_kind(last.0), caller.chdir(b"/a")), (None, Ok("/a".into())));
     directory(root_of(last.0).0.as_ref(), last.1, b"in");
     assert_eq!((caller.chdir(b"in"), caller.chdir(b"../..")), (Ok("/a/in".into()), Ok("/".into())));
-    mount_ops::unmount(last.0, last.1, false).unwrap().unwrap();
+    unmount(last.0, 0).unwrap();
     registry::unmount(proc, false).unwrap();
     assert_eq!((caller.chdir(b"/a"), caller.chdir(b"..")), (Ok("/a".into()), Ok("/".into())));
 
     let seen = || [&b"/a/low"[..], b"/a/high"].map(|path| stat(path, &own()).is_ok());
     assert_eq!((opened(b"/a", &own()), seen()), (Ok(high), [false, true]));
     assert_eq!(opened(b"/a/..", &own()), Ok((tree.root, root)));
-    mount_ops::unmount(high.0, high.1, false).unwrap().unwrap();
+    unmount(high.0, 0).unwrap();
     assert_eq!((opened(b"/a", &own()), seen()), (Ok(low), [true, false]));
-    mount_ops::unmount(low.0, low.1, false).unwrap().unwrap();
+    unmount(low.0, 0).unwrap();
     assert_eq!(opened(b"/a", &own()).unwrap().0, tree.root);
 }

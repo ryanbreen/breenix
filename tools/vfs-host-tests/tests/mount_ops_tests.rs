@@ -6,13 +6,13 @@ use crate::{
     breenfs::vfs::dirty_heap_bound::sweep_allocation,
     errno::Errno,
     held_rmdir,
-    fs::native_namei::{self, resolve_from, Mount, SharedWorkingDir, Target, WorkingDir},
+    fs::native_namei::{self, resolve_from, HeldDir, Mount, SharedWorkingDir, Target, WorkingDir},
     mount_ops::{self, Place},
     permissions::Credentials,
-    statfs_support::{mount as registry, HeldMounts, TEST_MOUNTS},
+    statfs_support::{mount as registry, unmount::{self, unmount, MNT_DETACH}, HeldMounts, TEST_MOUNTS},
     syscall_errno::*,
     tmpfs::Tmpfs,
-    mount_table::Propagation,
+    mount_table::{MountPin, Propagation},
     vfs::{mount_request::TmpfsOptions, FileSystem, NewNode, Remove, VNode},
 };
 use std::sync::Arc;
@@ -149,15 +149,42 @@ fn binds_show_a_subtree_and_unmount_alone() {
     let file = fs.create(node.ino, b"file", NewNode::Regular { attrs: InodeAttrs::new(0o644, 0, 0) }).unwrap();
     let file = fs.open(file).unwrap();
     assert_eq!(mount_ops::bind(id, file, tree.at_root(b"a b"), false), Err(Errno(ENOTDIR)));
-    // The source stays while something shows it; the bind goes alone.
-    assert_eq!(mount_ops::unmount(id, node.ino, false), Some(Err(Errno(EBUSY))));
-    assert_eq!(mount_ops::unmount(bound, node.ino, false), None, "not its root");
+    // A file that is open through the bind keeps that alone, and the source goes first.
     let open = registry::hold(bound, false).unwrap();
-    assert_eq!(mount_ops::unmount(bound, sub, false), Some(Err(Errno(EBUSY))));
+    assert_eq!(unmount(bound, 0), Err(Errno(EBUSY)));
+    assert_eq!(unmount(id, 0), Ok(()));
+    assert!(Arc::ptr_eq(&registry::filesystem(bound).unwrap(), &fs));
     drop(open);
-    assert_eq!(mount_ops::unmount(bound, sub, false), Some(Ok(())));
-    assert_eq!(mount_ops::unmount(id, node.ino, false), Some(Ok(())));
-    assert_eq!(mount_ops::unmount(tree.root, tree.fs.root().unwrap(), false), None, "the root stays");
+    assert_eq!(unmount(bound, 0), Ok(()));
+}
+
+/// Defect: an unmount looked for users in the table of processes, and a chdir(2) or
+/// chroot(2) that had looked its directory up and not yet entered it was in none: the
+/// process then was on a mount that had gone. One of the two fails, whichever is first.
+#[test]
+fn a_directory_is_entered_or_its_mount_goes() {
+    let tree = Tree::new();
+    let id = tree.tmpfs(b"a", RW, b"");
+    let caller = Caller::new();
+    let looked_up = || native_namei::working_dir(&caller.walk(b"/a").unwrap()).unwrap();
+    // The unmount comes first.
+    let (cwd, root) = (looked_up(), looked_up());
+    assert_eq!(unmount(id, 0), Ok(()));
+    assert_eq!((caller.enter(cwd), native_namei::set_root(root)), (Err(ENOENT as u64), Err(ENOENT as u64)));
+    assert_eq!(caller.chdir(b"."), Ok("/".into()));
+    // The process does.
+    let id = tree.tmpfs(b"a", RW, b"");
+    assert_eq!(caller.enter(looked_up()), Ok("/a".into()));
+    assert_eq!(unmount(id, 0), Err(Errno(EBUSY)));
+    // MNT_DETACH leaves the directory to it, without a name. Its own `..` stays there.
+    let fs = Arc::downgrade(&registry::filesystem(id).unwrap());
+    assert_eq!(unmount(id, MNT_DETACH), Ok(()));
+    assert_eq!(caller.chdir(b".."), Err(ENOENT as u64));
+    assert_eq!(caller.walk(b".").unwrap().entered.is_some(), false);
+    assert!(fs.upgrade().is_some());
+    caller.chdir(b"/").unwrap();
+    assert!(!unmount::end_idle());
+    assert!(fs.upgrade().is_none());
 }
 
 /// rmdir(2) of a mount point is EBUSY by whatever name reaches it. The table
@@ -370,7 +397,7 @@ fn mountinfo_has_the_manual_pages_fields() {
 }
 
 /// A copy of the initial mount namespace, unmounted when it is dropped, as
-/// `mount_ops::teardown` does when the last holder of one goes.
+/// `process::namespaces` does when the last holder of one goes.
 struct Copy {
     space: usize,
     ids: Vec<(usize, usize)>,
@@ -378,8 +405,11 @@ struct Copy {
 
 impl Copy {
     fn new() -> Self {
-        let (space, ids) = registry::copy_space(registry::INITIAL, false).unwrap();
-        Copy { space, ids }
+        Copy::made(registry::copy_space(registry::INITIAL, false).unwrap())
+    }
+
+    fn made((space, ids): (usize, Vec<(usize, MountPin)>)) -> Self {
+        Copy { space, ids: ids.into_iter().map(|(from, copy)| (from, copy.id())).collect() }
     }
 
     fn of(&self, id: usize) -> usize {
@@ -394,9 +424,8 @@ impl Copy {
 
 impl Drop for Copy {
     fn drop(&mut self) {
-        while let Some((id, _)) = registry::leaf(self.space) {
-            registry::unmount(id, true).unwrap();
-        }
+        registry::detach_space(self.space);
+        assert!(!unmount::end_idle());
     }
 }
 
@@ -433,12 +462,11 @@ fn a_bind_takes_the_mounts_below_when_asked_and_never_uncovers_a_tied_one() {
     assert_eq!(walk(0, b"/b/deep").unwrap().0, at(b"/b"));
     mount_ops::bind(id, fs.open(sub).unwrap(), tree.at_root(b"a b"), true).unwrap();
     assert_eq!(points(0), [&all[..], &["/a\\040b", "/a\\040b/deep", "/a\\040b/deep/in"], &["/b"]].concat());
-    let copied = walk(0, b"/a b/deep/in").unwrap().0;
-    assert!(copied != at(b"/a/sub/deep/in") && registry::covered(at(b"/a b")));
+    assert_ne!(walk(0, b"/a b/deep/in").unwrap().0, at(b"/a/sub/deep/in"));
+    assert_eq!(unmount(at(b"/a b"), 0), Err(Errno(EBUSY)), "a mount is on it");
     // Each is unmounted by itself, and the first ones stay.
     for path in ["/a b/deep/in", "/a b/deep", "/a b", "/b"] {
-        let id = at(path.as_bytes());
-        assert_eq!(mount_ops::unmount(id, registry::root_inode(id).unwrap(), false), Some(Ok(())), "{path}");
+        assert_eq!(unmount(at(path.as_bytes()), 0), Ok(()), "{path}");
     }
     assert_eq!(points(0), all);
     // An unbindable mount is left out with what is on it, and is not bound itself.
@@ -446,13 +474,13 @@ fn a_bind_takes_the_mounts_below_when_asked_and_never_uncovers_a_tied_one() {
     registry::set_propagation(deep_mount, false, Some(Propagation::Unbindable)).unwrap();
     mount_ops::bind(id, fs.open(sub).unwrap(), tree.at_root(b"b"), true).unwrap();
     assert_eq!(points(0), [&all[..], &["/b"]].concat());
-    mount_ops::unmount(at(b"/b"), sub, false).unwrap().unwrap();
+    unmount(at(b"/b"), 0).unwrap();
     let (_, unbindable) = root_of(deep_mount);
     assert_eq!(mount_ops::bind(deep_mount, unbindable, tree.at_root(b"b"), true), Err(Errno(EINVAL)));
     registry::set_propagation(deep_mount, false, Some(Propagation::Private)).unwrap();
     // The copy of a less privileged namespace.
-    let (space, ids) = registry::copy_space(registry::INITIAL, true).unwrap();
-    let copy = Copy { space, ids };
+    let copy = Copy::made(registry::copy_space(registry::INITIAL, true).unwrap());
+    let space = copy.space;
     let place = |name: &[u8]| tree.place(copy.of(tree.root), root, name, &[b"/", name].concat());
     let bind = |node: u64, to: &[u8], recursive| mount_ops::bind(copy.of(id), fs.open(node).unwrap(), place(to), recursive);
     assert_eq!(bind(sub, b"b", false), Err(Errno(EINVAL)), "it would show what is under deep");
@@ -512,13 +540,19 @@ fn a_walk_sees_the_mounts_of_its_own_namespace() {
     mount_ops::remount(copy.of(id), true, RO, b"").unwrap();
     assert_eq!((registry::may_write(copy.of(id)), registry::may_write(id)), (Err(Errno(EROFS)), Ok(())));
     // The filesystem lasts while one namespace shows it.
-    assert_eq!(mount_ops::unmount(id, node.ino, false), Some(Ok(())));
+    assert_eq!(unmount(id, 0), Ok(()));
     assert_eq!(walk(0, b"/a/sub"), Err(ENOENT as u64));
     assert_eq!(copy.walk(b"/a/sub").unwrap().0, copy.of(id));
-    let shown = registry::storage_of(copy.of(id)).unwrap();
-    assert!(registry::shown(shown));
+    let of_copy = copy.of(id);
+    drop((fs, node));
+    let filesystem = Arc::downgrade(&registry::filesystem(of_copy).unwrap());
+    // A file that is still open in a namespace that has ended keeps its mount, and that the filesystem.
+    let open = registry::hold(of_copy, false).unwrap();
     drop(copy);
-    assert!(!registry::shown(shown));
+    assert!(registry::filesystem(of_copy).is_ok());
+    drop(open);
+    assert!(!unmount::end_idle());
+    assert!(registry::filesystem(of_copy).is_err() && filesystem.upgrade().is_none());
 }
 
 // pivot_root(2), and proc_pid_cwd(5): a directory of another mount namespace
@@ -576,7 +610,12 @@ impl Caller {
 
     /// chdir(2), and the pathname getcwd(2) then gives.
     fn chdir(&self, path: &[u8]) -> Result<Vec<u8>, u64> {
-        let dir = native_namei::working_dir(&self.walk(path)?)?;
+        self.enter(native_namei::working_dir(&self.walk(path)?)?)
+    }
+
+    /// chdir(2) to what it has looked up.
+    fn enter(&self, dir: WorkingDir) -> Result<Vec<u8>, u64> {
+        let dir = HeldDir::new(dir)?;
         crate::process::DIRS.with(|dirs| dirs.borrow().as_ref().unwrap().replace(dir));
         native_namei::working_dir_path_bytes(&native_namei::current_working_dir())
     }
@@ -813,12 +852,11 @@ fn a_copy_is_bound_and_described_after_the_original_goes() {
     let (fs, node) = root_of(id);
     let sub = directory(fs.as_ref(), node.ino, b"sub");
     let copy = Copy::new();
-    mount_ops::unmount(id, node.ino, false).unwrap().unwrap();
+    unmount(id, 0).unwrap();
     assert!(registry::filesystem(id).is_err());
     let place = tree.place(copy.of(tree.root), tree.fs.root().unwrap(), b"b", b"/b");
     mount_ops::bind(copy.of(id), fs.open(sub).unwrap(), place, false).unwrap();
     let bound = copy.walk(b"/b").unwrap().0;
-    assert_eq!(registry::storage_of(bound), Some(id));
     // fstatfs(2) of a file there asks for the mount its filesystem was made as,
     // and statfs(2) of its pathname for the copy or the bind.
     let made_as = registry::fsid(id);
@@ -827,6 +865,28 @@ fn a_copy_is_bound_and_described_after_the_original_goes() {
     assert_ne!(registry::fsid(copy.of(tree.root)), made_as);
     drop(copy);
     assert_eq!(registry::fsid(id), None);
+}
+
+// umount2(2), MNT_FORCE: only a daemon's filesystem ends with files open on it, at once.
+#[test]
+fn force_ends_a_daemons_filesystem_alone() {
+    let tree = Tree::new();
+    let Place { path, cover, parent, custody, claim: _claim } = tree.at_root(b"a");
+    let id = registry::allocate_id().unwrap();
+    let user = registry::Backend::User(id as u64);
+    let mut entry = registry::MountPoint::new(id, path, "ufs", RW, user, 1, Some(cover), Some(parent));
+    entry.custody = Some(custody);
+    registry::register_user(entry).unwrap();
+    let kept = tree.tmpfs(b"b", RW, b"");
+    let open = [id, kept].map(|id| registry::hold(id, false).unwrap());
+    for id in [id, kept] {
+        assert_eq!(unmount(id, 0), Err(Errno(EBUSY)));
+    }
+    assert_eq!(unmount(kept, unmount::MNT_FORCE), Err(Errno(EBUSY)));
+    assert_eq!(unmount(id, unmount::MNT_FORCE), Ok(()));
+    assert_eq!(unmount::kernel::SERVED_NO_MORE.with_borrow(|ended| ended.clone()), [id as u64]);
+    assert_eq!((registry::bridge(id as u64), walk(0, b"/a").unwrap().0), (None, tree.root));
+    drop(open);
 }
 
 // openat(2) and fchdir(2) by a descriptor of a daemon's directory that was
@@ -842,15 +902,17 @@ fn a_daemons_directory_is_reached_after_the_namespace_it_was_opened_in() {
     registry::register_user(entry).unwrap();
     let (first, second) = (Copy::new(), Copy::new());
     let opened = first.of(id);
-    assert_eq!(registry::reached(opened, id, second.space), opened);
+    let descriptor = registry::hold(opened, false).unwrap();
     drop(first);
-    assert_eq!(registry::reached(opened, id, second.space), second.of(id));
-    assert_eq!(registry::reached(opened, id, registry::INITIAL), id);
-    // One opened before unshare(2), once its own mount has gone.
-    registry::unmount(id, true).unwrap();
-    assert_eq!(registry::reached(id, id, second.space), second.of(id));
-    // A namespace without the filesystem is not led into one that has it.
-    assert_eq!(registry::reached(id, id, registry::INITIAL), id);
+    assert_eq!(registry::bridge(opened as u64), Some(id as u64));
+    // The daemon serves until the last mount of its filesystem has gone, whichever that is.
+    let served_no_more = || unmount::kernel::SERVED_NO_MORE.with_borrow(|ended| ended.clone());
+    unmount(id, 0).unwrap();
+    drop(second);
+    assert_eq!((registry::bridge(opened as u64), served_no_more()), (Some(id as u64), vec![]));
+    drop(descriptor);
+    assert!(!unmount::end_idle());
+    assert_eq!((registry::bridge(opened as u64), served_no_more()), (None, vec![id as u64]));
 }
 
 /// A namespace file, by its number.

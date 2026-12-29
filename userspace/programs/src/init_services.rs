@@ -456,10 +456,12 @@ fn unmount_sequence_shares() -> Result<(), String> {
     targets.dedup();
     let mut errors = Vec::new();
     for target in targets {
-        // A stalled runner can leave orphaned open files. Detach invalidates their
+        // A stalled runner can leave orphaned open files. MNT_FORCE invalidates their
         // handles before the global sweep, without killing the live share server.
         let detached = libbreenix::fs::umount2(&target, 0).or_else(|e| match e {
-            libbreenix::error::Error::Os(libbreenix::Errno::EBUSY) => libbreenix::fs::umount2(&target, 2),
+            libbreenix::error::Error::Os(libbreenix::Errno::EBUSY) => {
+                libbreenix::fs::umount2(&target, libbreenix::fs::MNT_FORCE)
+            }
             e => Err(e),
         });
         if let Err(e) = detached {

@@ -1973,8 +1973,6 @@ struct MountSlot {
     id: AtomicUsize,
     /// `BlockDevice::stacked` of its device, for a caller that may not wait.
     stacked: AtomicBool,
-    /// An unmount that has not ended yet stopped the writes.
-    stopped: AtomicBool,
     /// Its last mount has left the table. The filesystem goes with the last
     /// open file.
     retired: AtomicBool,
@@ -1991,7 +1989,6 @@ impl MountSlot {
             waiters: crate::task::waitqueue::WaitQueue::new(),
             id: AtomicUsize::new(usize::MAX),
             stacked: AtomicBool::new(false),
-            stopped: AtomicBool::new(false),
             retired: AtomicBool::new(false),
             next: AtomicPtr::new(core::ptr::null_mut()),
             read_name,
@@ -2522,7 +2519,6 @@ fn shutdown_mount(pin: live_inode::MountPin, name: &str, deadline: u64) -> Resul
             }
             if fs.volume.is_some() {
                 fs.leave_volume()?;
-                slot.stopped.store(true, Ordering::Release);
                 break;
             }
             if fs.failed.load(Ordering::Acquire) || fs.superblock.s_state & EXT2_ERROR_FS != 0 {

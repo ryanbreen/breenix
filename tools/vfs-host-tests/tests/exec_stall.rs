@@ -89,7 +89,7 @@ fn exec_as(pid: u64, fs: &dyn FileSystem, node: &Arc<VNode>, transfer: &dyn Mapp
         fs, node, MountFlags::default(), &Credentials::kernel(), || false, false,
         |size, read| {
             let mut target = Target {
-                exec: ExecImage::new(node, transfer),
+                exec: ExecImage::new(node, transfer, crate::exec_cache::unlisted()),
                 table: ProcessPageTable::default(),
                 vmas: Vec::new(),
                 owned: Vec::new(),

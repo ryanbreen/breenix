@@ -1,6 +1,6 @@
 //! Kernel mount registry. Backends and covers share one identity space.
 use super::{
-    mount_table::{copy_bytes, Claimed, Entry, InodeKey, MountHold, MountPin, MountTable, Propagation},
+    mount_table::{self, copy_bytes, Claimed, Entry, InodeKey, MountHold, MountPin, MountTable, Propagation},
     mountinfo::{out_of_memory, Text},
     FileSystem,
 };
@@ -34,7 +34,7 @@ pub trait Pinned: Send + Sync {
     fn as_any(&self) -> &dyn core::any::Any;
 }
 pub type MountPoint = Entry<Backend>;
-static MOUNT_TABLE: Mutex<MountTable<Backend>> = Mutex::new(MountTable::new());
+static MOUNT_TABLE: Mutex<MountTable<Backend>> = Mutex::new(MountTable::telling(super::unmount::last_user_gone));
 
 /// The mount table, locked. The profiling instrument counts each acquisition
 /// (`profile::TALLY_MOUNT_LOCK`).
@@ -277,29 +277,6 @@ pub fn topmost(id: usize, ino: u64) -> usize {
     mount_table().topmost((id, ino))
 }
 
-/// The mount whose filesystem mount `id` shows (`Entry::storage`).
-pub fn storage_of(id: usize) -> Option<usize> {
-    mount_table().get(id).map(Entry::storage)
-}
-
-/// Whether a mount shows the filesystem that was mounted as `storage`.
-pub fn shown(storage: usize) -> bool {
-    mount_table().iter().any(|entry| entry.storage() == storage)
-}
-
-/// The mount a daemon's directory held open is walked from: `entered`, which it
-/// was opened through, or once that has gone the mount of namespace `space`, the
-/// caller's, that shows the same filesystem, which was mounted as `storage`.
-pub fn reached(entered: usize, storage: usize, space: usize) -> usize {
-    let table = mount_table();
-    if table.get(entered).is_some() {
-        return entered;
-    }
-    let shows = |entry: &&MountPoint| entry.space == space && entry.storage() == storage;
-    let own = table.iter().find(shows).map(|entry| entry.id);
-    own.unwrap_or(entered)
-}
-
 /// The bridge behind a daemon's mount `id`, or behind a copy of it.
 pub fn bridge(id: u64) -> Option<u64> {
     match mount_table().get(id as usize)?.backend {
@@ -317,14 +294,18 @@ pub fn object(id: usize) -> Option<Arc<dyn Pinned>> {
 }
 
 /// Copy mount namespace `from` for a process that leaves it: the new
-/// namespace, and each mount with its copy. A bind of a mount namespace's file
-/// stays behind, so no namespace can hold itself. With `less` the copy is less
-/// privileged than `from` (`Entry::kept`).
-pub fn copy_space(from: usize, less: bool) -> Result<(usize, Vec<(usize, usize)>), Errno> {
+/// namespace, and each mount with its copy, held for the process's directories. A
+/// bind of a mount namespace's file stays behind, so no namespace can hold itself.
+/// With `less` the copy is less privileged than `from` (`Entry::kept`).
+pub fn copy_space(from: usize, less: bool) -> Result<(usize, Vec<(usize, MountPin)>), Errno> {
+    let mut held = Vec::new();
     let mut table = mount_table();
-    let copy = table.copy_space(from, less, share)?;
+    held.try_reserve_exact(table.iter().filter(|entry| entry.space == from).count()).map_err(out_of_memory)?;
+    let (space, copies) = table.copy_space(from, less, share)?;
     changed(&table);
-    Ok(copy)
+    // One on a mount that was left out has no copy.
+    held.extend(copies.into_iter().filter_map(|(id, copy)| Some((id, table.pin(copy).ok()?))));
+    Ok((space, held))
 }
 
 /// What a copy of `entry` shows. A mount namespace's file is left out, as it could hold
@@ -394,21 +375,6 @@ pub fn pivot(new: usize, old: PutOld) -> Result<(), Errno> {
 /// Give mount `id` a propagation type (`MountTable::set_propagation`).
 pub fn set_propagation(id: usize, below: bool, to: Option<Propagation>) -> Result<(), Errno> {
     mount_table().set_propagation(id, below, to)
-}
-
-/// Take mount `id` and those below it out of their namespace
-/// (`MountTable::split`).
-pub fn split(id: usize) -> Result<usize, Errno> {
-    let mut table = mount_table();
-    let space = table.split(id)?;
-    changed(&table);
-    Ok(space)
-}
-
-/// A mount of `space` that no other is on, and its root's inode.
-pub fn leaf(space: usize) -> Option<(usize, u64)> {
-    let table = mount_table();
-    table.leaf(space).and_then(|id| table.get(id)).map(|entry| (entry.id, entry.root))
 }
 
 /// Virtual filesystems retain their boot registration order and ids.
@@ -1131,6 +1097,7 @@ pub struct BindSource {
     pub propagation: Propagation,
     pub source: Vec<u8>,
     pub device_id: u64,
+    pub staged: bool,
 }
 
 pub fn bind_source(id: usize) -> Result<BindSource, Errno> {
@@ -1153,6 +1120,7 @@ pub fn bind_source(id: usize) -> Result<BindSource, Errno> {
         propagation: entry.propagation,
         source,
         device_id: entry.device_id,
+        staged: entry.staged,
     })
 }
 
@@ -1217,43 +1185,109 @@ pub fn set_source(fs: &Arc<dyn FileSystem>, source: Vec<u8>) {
     }
 }
 
-/// Whether `ino` is the root directory of mount `id`, and its unmount needs
-/// only the table's entry removed: a tmpfs, whose contents go with it, or a
-/// bind or a copy while another mount shows what it does.
-pub fn unmounts_alone(id: usize, ino: u64) -> bool {
-    alone(&mount_table(), id, ino)
+/// What is left to do for a mount that `take` took.
+pub enum Taken {
+    Nothing,
+    /// The daemon's filesystem with this number has no mount any more.
+    Served(u64),
+    /// This filesystem, or with `staged` its staged root volume, is to end
+    /// (`mount_table::Taken::Ending`).
+    Ending { fs: Arc<dyn FileSystem>, staged: bool },
 }
 
-fn alone(table: &MountTable<Backend>, id: usize, ino: u64) -> bool {
-    table.get(id).is_some_and(|entry| {
-        entry.root == ino && (entry.cover.is_some() || entry.space != INITIAL)
-            && (entry.kind == "tmpfs"
-                || entry.subtree && table.shared(id, false)
-                || entry.space != INITIAL && table.shared(id, true))
-    })
+/// Take mount `id` away unless somebody uses it (`MountTable::take`). EINVAL for a mount that
+/// the boot made and that stays.
+pub fn take(id: usize) -> Result<Taken, Errno> {
+    let mut table = mount_table();
+    leaves(&table, id)?;
+    let taken = table.take(id, |entry| match &entry.backend {
+        Backend::Fs(_) if entry.kind == "tmpfs" => Ok(false),
+        Backend::Fs(fs) if entry.kind == "breenfs" || fs.unmountable() || entry.is_detached() => Ok(true),
+        Backend::Fs(_) => Err(Errno(crate::syscall::errno::EINVAL)),
+        _ => Ok(false),
+    })?;
+    match taken {
+        mount_table::Taken::Gone(entry) => {
+            let bridge = match entry.backend {
+                Backend::User(bridge) => Some(bridge),
+                _ => None,
+            };
+            let last = removed(table, entry);
+            Ok(bridge.filter(|_| last).map_or(Taken::Nothing, Taken::Served))
+        }
+        mount_table::Taken::Ending => {
+            changed(&table);
+            match table.get(id).map(|entry| (&entry.backend, entry.staged)) {
+                Some((Backend::Fs(fs), staged)) => Ok(Taken::Ending { fs: fs.clone(), staged }),
+                _ => Ok(Taken::Nothing),
+            }
+        }
+    }
 }
 
-/// Unmount what `unmounts_alone`, asked and done as one step. None for
-/// another mount.
-pub fn unmount_alone(id: usize, ino: u64, force: bool) -> Option<Result<(), Errno>> {
-    let table = mount_table();
-    alone(&table, id, ino).then_some(())?;
-    Some(remove(table, id, force))
+fn leaves(table: &MountTable<Backend>, id: usize) -> Result<(), Errno> {
+    let stays = table.get(id).is_none_or(MountPoint::is_boots_own);
+    if stays { Err(Errno(crate::syscall::errno::EINVAL)) } else { Ok(()) }
 }
 
-/// Whether no other mount shows the filesystem of mount `id`.
-pub fn is_last(id: usize) -> bool {
-    !mount_table().shared(id, false)
+/// The filesystem that ended with mount `id` is gone (`MountTable::finish`).
+pub fn finish(id: usize) {
+    let mut table = mount_table();
+    if let Some(entry) = table.finish(id) {
+        removed(table, entry);
+    }
 }
 
-/// Whether mount `id` is the root of the initial namespace, which stays.
-pub fn stays(id: usize) -> bool {
-    mount_table().get(id).is_none_or(MountPoint::is_boots_own)
+/// `MountTable::put_back`.
+pub fn put_back(id: usize) -> bool {
+    let mut table = mount_table();
+    let first = table.put_back(id);
+    changed(&table);
+    first
 }
 
-/// Whether another mount is on mount `id`.
-pub fn covered(id: usize) -> bool {
-    mount_table().covered(id)
+/// `MountTable::is_ending`.
+pub fn is_ending(id: usize) -> bool {
+    mount_table().is_ending(id)
+}
+
+/// `MountTable::detach`.
+pub fn detach(id: usize) -> Result<(), Errno> {
+    let mut table = mount_table();
+    leaves(&table, id)?;
+    table.detach(id)?;
+    let_go(table);
+    Ok(())
+}
+
+/// `MountTable::detach_space`.
+pub fn detach_space(space: usize) {
+    let mut table = mount_table();
+    table.detach_space(space);
+    let_go(table);
+}
+
+fn let_go(table: spin::MutexGuard<'static, MountTable<Backend>>) {
+    changed(&table);
+    drop(table);
+    loop {
+        let held = mount_table().let_go();
+        if held.is_none() {
+            break;
+        }
+        // Released here, with the table unlocked.
+        drop(held);
+    }
+}
+
+/// `MountTable::idle`.
+pub fn idle(after: usize) -> Option<usize> {
+    mount_table().idle(after)
+}
+
+/// Whether another mount shows the filesystem of mount `id`.
+pub fn is_shared(id: usize) -> bool {
+    mount_table().shared(id)
 }
 
 /// What a bind of the virtual filesystem mounted as `id` copies: its kind, its flags,
@@ -1304,42 +1338,17 @@ pub fn is_user(id: usize) -> bool {
     matches!(mount_table().get(id).map(|entry| &entry.backend), Some(Backend::User(_)))
 }
 
+/// Take mount `id` out of the table, and leave what it shows as it is (`MountTable::remove`).
 pub fn unmount(id: usize, force: bool) -> Result<(), Errno> {
-    let table = mount_table();
-    remove(table, id, force)
+    let mut table = mount_table();
+    let entry = table.remove(id, force)?;
+    removed(table, entry);
+    Ok(())
 }
 
-/// `unmount` for a mount whose filesystem another one shows too, asked and
-/// done as one step. None for the only one: its filesystem is stopped first,
-/// and then `unmount_last` removes it. `tree` as in `MountTable::shared`.
-pub fn unmount_shared(id: usize, tree: bool, force: bool) -> Option<Result<(), Errno>> {
-    let table = mount_table();
-    table.shared(id, tree).then_some(())?;
-    Some(remove(table, id, force))
-}
-
-/// `unmount` for a mount whose filesystem the caller has stopped. EBUSY if a
-/// new namespace has copied the mount since: the caller starts it again.
-pub fn unmount_last(id: usize, force: bool) -> Result<(), Errno> {
-    let table = mount_table();
-    if table.shared(id, false) {
-        return Err(Errno(crate::syscall::errno::EBUSY));
-    }
-    remove(table, id, force)
-}
-
-/// The refusal that an unmount of mount `id` would end with now, for a caller
-/// that has not stopped its filesystem yet.
-pub fn removable(id: usize, force: bool) -> Result<(), Errno> {
-    mount_table().removable(id, force)
-}
-
-fn remove(
-    mut table: spin::MutexGuard<'static, MountTable<Backend>>,
-    id: usize,
-    force: bool,
-) -> Result<(), Errno> {
-    let removed = table.remove(id, force)?;
+/// Release what `removed`, which has just left the table, held. Whether it was the last
+/// mount of its filesystem.
+fn removed(table: spin::MutexGuard<'static, MountTable<Backend>>, removed: MountPoint) -> bool {
     changed(&table);
     let storage = removed.storage();
     let shown = table.iter().any(|entry| entry.storage() == storage);
@@ -1356,7 +1365,7 @@ fn remove(
     }
     // The covered directory's custody goes outside the table lock.
     drop(removed);
-    Ok(())
+    !shown
 }
 pub fn covered_directory(id: usize) -> Option<InodeKey> {
     mount_table().get(id)?.cover
@@ -1410,9 +1419,10 @@ pub fn mounts_text(space: usize, within: &[u8]) -> Result<Vec<u8>, Errno> {
     Ok(out.0)
 }
 
-pub fn remount_read_only(id: usize) -> Result<(), &'static str> {
+/// `MountTable::force_read_only`.
+pub fn remount_read_only(storage: usize) -> Result<(), &'static str> {
     let mut table = mount_table();
-    if table.force_read_only(id).ok_or("Mount disappeared")? {
+    if table.force_read_only(storage).ok_or("Mount disappeared")? {
         changed(&table);
     }
     Ok(())

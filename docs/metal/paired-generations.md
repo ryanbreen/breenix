@@ -143,14 +143,14 @@ The mount syscall (`kernel/src/fs/breenfs/mount.rs:12`) gains one source, alongs
   already uses for `/etc` and the other shared binds (vfs/boot.rs:203-230).
 - refuses flags 1 with `EINVAL`. The existing `GenerationView` already gives read-only access.
 
-Unmount (`mount.rs:90`) checks for this mount before its existing branches, in this order:
+Unmount follows the rule of every mount (`kernel/src/fs/vfs/unmount.rs`), in this order:
 1. The syscall drops its resolved walk, keeping only its target, because the walk's pin on the staging root
    would count as a use.
-2. `writer.unpublish_staging(...)` refuses with `EBUSY` while a staged node is in use (an open file, a mapping or
-   a working directory, which holds the directory's node rather than a registry pin), and under the same mount
-   exclusion `registry::unmount(id, force)` removes the entry, with `MountTable::remove`'s own busy check. A
-   busy mount is refused before any change: still registered, still attached.
-3. `writer.detach_staging()` (3.1).
+2. `MountTable::take` refuses with `EBUSY` while anybody uses the mount (an open file, a mapping, a running program,
+   or a working directory), under the table's lock. A busy mount is refused before any change: still registered,
+   still attached. A bind of the staged tree is a mount of its own, and the tree stays until the last of them goes,
+   whichever that is.
+3. The last one is hidden, and `end_staged` calls `writer.detach_staging()` (3.1). If that fails, the mount is back.
 
 It does not call `shutdown` on the shared writer. Detaching before removal would be the wrong order: a removal
 refused afterwards would leave a registered mount over a tree that is gone.
@@ -792,9 +792,8 @@ additions are the ones DEV-44 rules: the freeze refusal and the mmap and mprotec
   `breenfs-check --full`.
 
 Review of PR #3273 (the same rule):
-- **A staged node in use refuses `MNT_FORCE` too.** For other mounts the force flag invalidates held handles; a
-  staged node cannot be invalidated, and a forced removal would leave the tree attached and claimed with no mount to
-  unmount.
+- **A staged node in use refuses `MNT_FORCE` too**, as on every filesystem but a daemon's. `MNT_DETACH` takes the name
+  away, and the tree is detached when its last user goes.
 - **A frozen FIFO write keeps the FIFO's old times.** Its mtime and ctime stamp is a booted-tree change made without
   admission (`touch`), so it is counted in an atomic beside the epoch and dropped while frozen, as on a read-only
   mount, rather than failing the write.

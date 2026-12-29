@@ -1,12 +1,13 @@
-//! umount2(2) of a BreenFS mount that a mapping, an open file, or a freeze
-//! still holds, through the entry the system call uses (#4480, #4481).
+//! umount2(2) of BreenFS mounts that a mapping, an open file, or a freeze still holds,
+//! and of a disk that is mounted in two places, through the entry that the system call
+//! uses (#4480, #4481).
 use crate::{
     block::cache::BufferCache,
     breenfs::vfs::BreenFs,
     errno::Errno,
     memory::file_map::bind_host,
     read_conformance::{Disk, NoWait},
-    statfs_support::{mount as registry, namei::{Mount, Target}, TEST_MOUNTS},
+    statfs_support::{mount as registry, unmount::{self, MNT_DETACH}, TEST_MOUNTS},
     syscall_errno::{EBUSY, EINVAL},
     vfs::*,
 };
@@ -24,8 +25,7 @@ fn mounted(disk: Arc<Disk>, id: usize) -> Fs {
 }
 
 fn unmount(id: usize, flags: u64) -> Result<(), i32> {
-    let target = Target::Inode { mount: Mount(id), ino: 2 };
-    crate::breenfs::mount::unmount(&target, flags).unwrap().map(|_| ()).map_err(|error| error as i32)
+    unmount::unmount(id, flags).map_err(|Errno(error)| error)
 }
 
 fn create(fs: &Fs, name: &[u8]) -> Arc<VNode> {
@@ -48,7 +48,8 @@ fn a_mapping_refuses_the_unmount_and_keeps_its_last_store() {
     let fs = mounted(disk.clone(), 4_480);
     let node = create(&fs, b"mapped");
     write(&fs, &node, &[b'a'; 4096]).unwrap();
-    let (ino, mapping) = (node.ino, bind_host(node, 4096, true, true, true));
+    // mmap(2) gives the mapping the mount that the file was opened through.
+    let (ino, mapping) = (node.ino, bind_host(node, 4096, true, true, true).through(registry::pin(4_480).ok()));
     mapping.store(0, b'b').unwrap();
     assert_eq!(unmount(4_480, 0), Err(EBUSY));
     // The refusal ended there: another writable mapping can be made.
@@ -61,6 +62,75 @@ fn a_mapping_refuses_the_unmount_and_keeps_its_last_store() {
     let mut bytes = [0; 3];
     assert_eq!(again.read(&again.open(ino).unwrap(), 0, &mut bytes), Ok(3));
     assert_eq!(&bytes, b"bca");
+}
+
+/// The same filesystem at one more place, as a second mount(2) of its disk gives.
+fn beside(fs: &Fs, shown: usize, id: usize) {
+    let mut entry = registry::MountPoint::new(
+        id, format!("/unmount-users-{id}").into_bytes(), "breenfs", Default::default(),
+        registry::Backend::Fs(fs.clone()), 2, Some((0, id as u64)), Some((0, 2)),
+    );
+    entry.bind = Some((shown, 2));
+    registry::register(entry).unwrap();
+}
+
+fn read_back(disk: Arc<Disk>, name: &[u8], length: usize) -> Vec<u8> {
+    let fs = BreenFs::mount(disk, Arc::new(BufferCache::new(NoWait)), 4_499, 1).unwrap();
+    let mut bytes = vec![0; length];
+    let node = fs.open(fs.lookup(2, name).unwrap()).unwrap();
+    assert_eq!(fs.read(&node, 0, &mut bytes), Ok(length));
+    bytes
+}
+
+/// Defect: the first place of a disk was EBUSY while the second was there, and a mapping
+/// kept the first one busy, whichever it was made through. Each place goes by itself, in
+/// either order, kept by its own users alone, and the filesystem ends with the last.
+#[test]
+fn a_disk_in_two_places_leaves_them_in_either_order() {
+    let _serial = TEST_MOUNTS.lock();
+    for first_goes_first in [true, false] {
+        let disk = crate::writable_owner::fixture();
+        let fs = mounted(disk.clone(), 4_483);
+        beside(&fs, 4_483, 4_484);
+        let (goes, stays) = if first_goes_first { (4_483, 4_484) } else { (4_484, 4_483) };
+        let node = create(&fs, b"mapped");
+        write(&fs, &node, &[b'a'; 4096]).unwrap();
+        let mapping = bind_host(node, 4096, true, true, true).through(registry::pin(stays).ok());
+        assert_eq!(unmount(goes, 0), Ok(()));
+        assert_eq!(unmount(stays, 0), Err(EBUSY));
+        mapping.store(0, b'b').unwrap();
+        drop(mapping);
+        // What a dead disk does to the filesystem reaches the place that is left.
+        if first_goes_first {
+            registry::remount_read_only(4_483).unwrap();
+            assert!(registry::flags_on(stays).unwrap().read_only);
+        }
+        assert_eq!(unmount(stays, 0), Ok(()));
+        drop(fs);
+        assert_eq!(read_back(disk, b"mapped", 3), b"baa");
+    }
+}
+
+/// Defect: MNT_DETACH was a forced end, and what a program had written, or wrote to the
+/// files that it still had open, was gone. It takes the name away alone. The filesystem
+/// ends when the last user goes, with everything on the disk.
+#[test]
+fn a_lazy_unmount_ends_the_filesystem_with_its_last_user() {
+    let _serial = TEST_MOUNTS.lock();
+    let disk = crate::writable_owner::fixture();
+    let fs = mounted(disk.clone(), 4_485);
+    let node = create(&fs, b"open");
+    write(&fs, &node, b"before").unwrap();
+    let open = registry::hold(4_485, true).unwrap();
+    assert_eq!(unmount(4_485, MNT_DETACH), Ok(()));
+    assert_eq!(registry::enter((0, 4_485)).map(|_| ()), None);
+    assert!(!unmount::end_idle());
+    assert_eq!(write(&fs, &node, b"after!"), Ok(6));
+    drop((open, node));
+    assert!(!unmount::end_idle());
+    assert!(registry::filesystem(4_485).is_err());
+    drop(fs);
+    assert_eq!(read_back(disk, b"open", 6), b"after!");
 }
 
 /// A frozen volume (fsfreeze(8)) stays frozen when its unmount is refused, and
@@ -79,15 +149,15 @@ fn an_unmount_leaves_a_freeze_and_the_frozen_device_alone() {
     assert_eq!(fs.thaw(), Err(Errno(EINVAL)));
     fs.freeze().unwrap();
     let copy = disk.bytes.lock().unwrap().clone();
-    // A writer that the freeze holds goes on, and is refused, once a forced
-    // unmount has taken the volume away.
+    drop(open);
+    // A writer that the freeze holds goes on, and is refused, once the unmount has
+    // taken the volume away.
     let writer = std::thread::spawn({
         let (fs, node) = (fs.clone(), node.clone());
         move || write(&fs, &node, b"after the freeze")
     });
     std::thread::sleep(std::time::Duration::from_millis(50));
-    assert_eq!(unmount(4_482, 1), Ok(()));
+    assert_eq!(unmount(4_482, 0), Ok(()));
     assert!(writer.join().unwrap().is_err());
-    drop(open);
     assert!(*disk.bytes.lock().unwrap() == copy, "the unmount wrote to the frozen device");
 }

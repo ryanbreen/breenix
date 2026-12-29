@@ -106,15 +106,6 @@ impl Ext2Fs {
     }
 }
 
-/// Go on after an unmount that was refused once the writes had stopped.
-pub(super) fn resume(pin: MountPin) -> Result<(), &'static str> {
-    let Ok(slot) = slot_for(pin) else { return Ok(()) };
-    if !slot.stopped.swap(false, Ordering::AcqRel) {
-        return Ok(());
-    }
-    start(slot)
-}
-
 fn start(slot: &'static MountSlot) -> Result<(), &'static str> {
     let mut guard = fs_write_raw(slot)?;
     let fs = guard.as_mut().ok_or("ext2 mount unavailable")?;
@@ -138,8 +129,6 @@ pub(super) fn remount(pin: MountPin, read_only: bool, data: &[u8]) -> Result<(),
     let options = DiskWords::parse(data, read_only)?;
     if read_only && !was {
         shutdown_mount(pin, "remount", u64::MAX).map_err(errno)?;
-        // It is to stay so, whatever becomes of a later unmount.
-        slot.stopped.store(false, Ordering::Release);
     } else if !read_only && was {
         if !writable {
             return Err(Errno(EROFS));
@@ -157,39 +146,12 @@ pub(super) fn remount(pin: MountPin, read_only: bool, data: &[u8]) -> Result<(),
     Ok(())
 }
 
-/// umount2(2), MNT_FORCE, after `shutdown_mount` failed: what is not on the
-/// disk is given up, and nothing more is written.
-pub(super) fn abandon(pin: MountPin) -> bool {
-    let Ok(mut guard) = slot_for(pin).and_then(fs_write_raw) else { return false };
-    let Some(fs) = guard.as_mut().filter(|fs| fs.volume.is_some()) else { return false };
-    if fs.check_written().is_ok() {
-        log::warn!("ext2: unmounted by force with changes that are not on the disk; check it with e2fsck");
-        fs.fail_writes();
-    }
-    true
-}
-
 pub(super) fn is_volume(pin: MountPin) -> bool {
     read_mount(pin).is_ok_and(|guard| guard.as_ref().is_some_and(|fs| fs.volume.is_some()))
 }
 
 pub(super) fn stacked(pin: MountPin) -> bool {
     slot_for(pin).is_ok_and(|slot| slot.stacked.load(Ordering::Acquire))
-}
-
-/// EBUSY while a file here is mapped. A program that has ended gives up its
-/// mappings a little after its parent can know.
-pub(super) fn refuse_mapped(pin: MountPin) -> Result<(), &'static str> {
-    for _ in 0..TRIES {
-        let guard = read_mount(pin)?;
-        let fs = guard.as_ref().ok_or("ext2 mount unavailable")?;
-        if fs.volume.is_none() || !fs.live_inodes.is_mapped() {
-            return Ok(());
-        }
-        drop(guard);
-        writeback::pause(PAUSE_NS);
-    }
-    Err("A file of the ext2 filesystem is mapped")
 }
 
 /// No mount shows the filesystem any more: give back its device, now if no
@@ -239,7 +201,6 @@ fn release(slot: &'static MountSlot) -> bool {
         super::reclaim::forget(fs.device.as_ref());
     }
     slot.stacked.store(false, Ordering::Release);
-    slot.stopped.store(false, Ordering::Release);
     slot.retired.store(false, Ordering::Release);
     RETIRED.fetch_sub(1, Ordering::AcqRel);
     slot.id.store(usize::MAX, Ordering::Release);

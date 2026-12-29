@@ -189,9 +189,10 @@ MNT_DETACH)` takes it off.
 
 A created namespace lives while a process, an open namespace file, or a bind mount of one holds it. Dropping the last
 reference can happen anywhere, also with a kernel lock held, so it only queues what the namespace leaves. The kernel
-thread `namespaces` then unmounts its mounts, each after those on it, and frees its IPC objects. That is a moment
-after the last holder's exit or close, not a part of it. A file still open on a filesystem that stops then fails
-as after `MNT_FORCE`. A filesystem on a loop device whose own file is in use goes on running without a mount.
+thread `namespaces` then takes its mounts away as `MNT_DETACH` does and frees its IPC objects. That is a moment
+after the last holder's exit or close, not a part of it. A mount that somebody outside still uses (an open file that
+was passed on, for example) ends with that user, and a filesystem ends with its last mount in any namespace, with
+everything written first.
 
 A mount namespace's file can be bound only in an older mount namespace (EINVAL otherwise), and a copy leaves out the
 binds of mount namespaces, so none can hold itself (mount_namespaces(7)).

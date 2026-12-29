@@ -722,6 +722,10 @@ fn open_from(
                 Ok(entry) => entry,
                 Err(errno) => return SyscallResult::Err(errno),
             };
+            let hold = match crate::fs::vfs::mount::hold(mount as usize, flags & 3 != O_RDONLY) {
+                Ok(hold) => hold,
+                Err(error) => return SyscallResult::Err(error.into()),
+            };
             let file = match crate::fs::ufs::file::UfsFile::open(mount, node, parent, name, flags, mode, &cred) {
                 Ok(file) => file,
                 Err(e) => return SyscallResult::Err(e),
@@ -731,7 +735,7 @@ fn open_from(
                 let own = notify::Key::user(file.mount, file.node);
                 *place = Some((notify::Place::made(own, parent.map(|parent| notify::Key::user(mount, parent)), name), false));
             }
-            let entry = prepared.finish(FdKind::Ipc(file));
+            let entry = prepared.finish(FdKind::Ipc(file)).on_mount(Some(hold));
             return sys_open_install(Some(reserved), entry, opened);
         }
 
@@ -4047,6 +4051,10 @@ fn enter_working_dir(dir: crate::fs::namei::WorkingDir, cred: &FileCredentials) 
     if let Err(errno) = crate::fs::namei::may_search(&dir, cred) {
         return SyscallResult::Err(errno);
     }
+    let dir = match crate::fs::namei::HeldDir::new(dir) {
+        Ok(dir) => dir,
+        Err(errno) => return SyscallResult::Err(errno),
+    };
 
     let thread_id = match crate::task::scheduler::current_thread_id() {
         Some(id) => id,

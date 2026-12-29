@@ -1288,8 +1288,6 @@ struct Mount<W: Wait + 'static> {
     // stamps and queued namespace edits. Both contribute to ROOT_EPOCH.
     root_unlocked_changes: AtomicU64,
     stopping: Stopping,
-    // An unmount is under way (`hold_mappings`).
-    leaving: AtomicBool,
     signal: Arc<CommitSignal>,
     scrub_signal: Arc<CommitSignal>,
     // The open generation, read by touch() without the mount exclusion; the
@@ -6491,23 +6489,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             return Ok(ops::STAGING_TREE | 2);
         }
     }
-    /// Remove the staging tree's mount with `remove`, refused with EBUSY while
-    /// a staged node is in use (3.2). A working directory holds a node, not
-    /// a registry pin. The check and the removal share this mount exclusion,
-    /// and a staged node is opened only under it (a held node is counted), so
-    /// no new one appears between them and the detach that follows can
-    /// release the tree. The caller holds no walk into the tree.
-    pub fn unpublish_staging(&self, remove: impl FnOnce() -> Result<(), Errno>) -> Result<(), Errno> {
-        let state = self.foreground_lock()?;
-        if state.staging.is_none() {
-            return Err(Errno(EINVAL));
-        }
-        if state.staged_in_use() {
-            return Err(Errno(EBUSY));
-        }
-        remove()
-    }
-    /// Commit and release the staging tree after its mount left the registry,
+    /// Commit and release the staging tree after its last mount was taken,
     /// so no path reaches it (3.1). Refused with EBUSY, leaving the tree
     /// attached and claimed, while a staged node is still in use.
     pub fn detach_staging(&self) -> Result<(), Errno> {
@@ -6565,10 +6547,6 @@ impl<W: Wait + 'static> BreenFs<W> {
             return Ok(());
         }
         Err(Errno(EBUSY))
-    }
-    /// Whether `ino` is the root of the attached staging tree.
-    pub fn is_staging_root(&self, ino: u64) -> bool {
-        ino == ops::STAGING_TREE | 2 && self.inner.state.lock().staging.is_some()
     }
     /// The epoch with the booted tree's writable shared mappings and files
     /// with unwritten mapped stores (3.3, DEV-44).
@@ -7084,7 +7062,6 @@ impl<W: Wait + 'static> BreenFs<W> {
             sync: core::sync::atomic::AtomicU32::new(0),
             root_unlocked_changes: AtomicU64::new(0),
             stopping: Stopping::default(),
-            leaving: AtomicBool::new(false),
             writable,
             signal,
             scrub_signal,
@@ -12530,25 +12507,8 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         let _frozen = self.inner.freeze.enter()?;
         self.apply_inherited_acls(dir, ino, bits)
     }
-    fn hold_mappings(&self, hold: bool) -> Result<(), Errno> {
-        // A process that has exited gives up its mappings a little after its
-        // parent can know, so the last one has a second to go.
-        const TRIES: u32 = 100;
-        const PAUSE_NS: u64 = 10_000_000;
-        self.inner.leaving.store(hold, Ordering::SeqCst);
-        if !hold { return Ok(()); }
-        let pause = super::commit_signal::WakeSignal::new();
-        let mut mapped = Err(Errno(EBUSY));
-        for _ in 0..TRIES {
-            mapped = self.refuse_nodes(|node| !node.map.unbound());
-            if mapped != Err(Errno(EBUSY)) { break; }
-            if let Err(error) = pause.wait(pause.epoch(), Some(monotonic_ns().saturating_add(PAUSE_NS))) {
-                mapped = Err(error);
-                break;
-            }
-        }
-        if mapped.is_err() { self.inner.leaving.store(false, Ordering::SeqCst); }
-        mapped
+    fn end_staged(&self) -> Result<(), Errno> {
+        self.detach_staging()
     }
     fn shutdown(&self, name: &str, deadline: u64) -> Result<(), Errno> {
         self.stop_mount(Some(name), deadline)
@@ -13088,7 +13048,6 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
     fn refuses_shared_write(&self, node: &VNode) -> bool {
         (node.ino & ops::TREE_TAGS == 0 && self.inner.root_frozen.load(Ordering::Acquire))
             || self.inner.freeze.is_freezing()
-            || self.inner.leaving.load(Ordering::SeqCst)
     }
     fn mapping_io(&self, node: &VNode) -> Result<Box<dyn MappingIo>, Errno> {
         self.check_node(node)?;
@@ -14109,9 +14068,6 @@ impl<W: Wait + 'static> FileSystem for GenerationView<W> {
     }
     fn init_service(&self) -> Result<(), Errno> {
         self.writer.init_service()
-    }
-    fn hold_mappings(&self, hold: bool) -> Result<(), Errno> {
-        self.writer.hold_mappings(hold)
     }
     fn shutdown(&self, name: &str, deadline: u64) -> Result<(), Errno> {
         self.writer.shutdown(name, deadline)

@@ -5,7 +5,7 @@ use super::{
     mount as registry,
     mount_ops::cover,
     mount_request::{DiskWords, FatOptions},
-    FileSystem, MountFlags,
+    unmount, FileSystem, MountFlags,
 };
 use crate::block::{claims::{look_or_claim, Claim, Extent, Found}, loops, mount_device::MountDevice};
 use crate::fs::{devfs::disks, errno::Errno, fat::Fat, permissions::Credentials, FORMATS};
@@ -55,10 +55,14 @@ pub fn mount(kind: &'static str, source: u64, target: u64, flags: MountFlags, wo
     let extent = disks::device(node).ok_or(ENXIO as u64)?.extent();
     // The claim lasts until the filesystem gives its device back. The disk is
     // read with it, and with no lock held.
-    let found = look_or_claim(|| mounted(extent).map_err(u64::from), || disks::claimed(node, Claim::volume))?;
-    let (device, claim) = match found {
-        Found::Mounted(shown) => return join(kind, shown, flags, entry),
-        Found::Claimed(claimed) => claimed,
+    let (device, claim) = loop {
+        match look_or_claim(|| mounted(extent).map_err(u64::from), || disks::claimed(node, Claim::volume))? {
+            // One whose last mount has gone is not joined while it still writes: the disk
+            // is mounted again after that.
+            Found::Mounted(shown) if unmount::wait_ended(shown)? => {}
+            Found::Mounted(shown) => return join(kind, shown, flags, entry),
+            Found::Claimed(claimed) => break claimed,
+        }
     };
     if let Some(number) = node.loop_device() {
         loops::sole_mount(number).map_err(|errno| errno as u64)?;

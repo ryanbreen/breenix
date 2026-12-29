@@ -461,12 +461,6 @@ impl LiveInodes {
         }
     }
 
-    /// Whether a program has a file mapped.
-    #[cfg(not(test))]
-    pub fn is_mapped(&self) -> bool {
-        self.table.lock().objects.values().any(|object| !object.map.unbound())
-    }
-
     /// For a filesystem that no mount shows any more and that writes nothing:
     /// drop the pages, at most `budget`, of the inodes that nobody has open.
     /// They cannot be written, and nobody can read them. Whether more of them

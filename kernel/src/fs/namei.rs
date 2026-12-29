@@ -48,7 +48,7 @@
 //! links those filesystems hold, such as `/dev/fd`, start at the caller's root
 //! as any symlink's target does.
 
-use crate::fs::vfs::mount as mounts;
+use crate::fs::vfs::{mount as mounts, mount_table::MountPin};
 use crate::fs::vfs::{path_cache, FileSystem, NodeAttrs, NodeKind, VNode};
 use super::permissions::resolve;
 use crate::syscall::errno::{EIO, ELOOP, ENAMETOOLONG, ENOENT, ENOTDIR, EXDEV};
@@ -1675,6 +1675,17 @@ impl Default for WorkingDir {
 }
 
 impl WorkingDir {
+    /// The mount it is on. None for `/`, whose mount stays while the namespace has a
+    /// process, and for a virtual filesystem's that is not known.
+    fn mount(&self) -> Option<usize> {
+        match self {
+            Self::Root => None,
+            Self::Fs { mount, .. } => Some(mount.0),
+            Self::Virtual { mount, .. } => *mount,
+            Self::User { mount, .. } => Some(*mount as usize),
+        }
+    }
+
     /// `clone`, refusing instead of stopping the kernel when a virtual
     /// directory's name cannot be copied.
     fn try_clone(&self) -> Result<Self, core::alloc::AllocError> {
@@ -1692,11 +1703,30 @@ impl WorkingDir {
     }
 }
 
+/// A working or root directory, and its mount, which the process uses.
+#[derive(Clone, Debug, Default)]
+pub struct HeldDir {
+    dir: WorkingDir,
+    mount: Option<MountPin>,
+}
+
+impl HeldDir {
+    /// ENOENT if an unmount has taken the directory's mount since the walk that found it.
+    pub fn new(dir: WorkingDir) -> Result<Self, u64> {
+        let mount = dir.mount().map(mounts::pin).transpose()?;
+        Ok(Self { dir, mount })
+    }
+
+    fn try_clone(&self) -> Result<Self, core::alloc::AllocError> {
+        Ok(Self { dir: self.dir.try_clone()?, mount: self.mount.clone() })
+    }
+}
+
 /// A process's working directory and its root directory.
 #[derive(Debug)]
 struct Dirs {
-    cwd: WorkingDir,
-    root: WorkingDir,
+    cwd: HeldDir,
+    root: HeldDir,
     /// The file creation mask, which travels with the directories: `CLONE_FS`
     /// threads share it, so a umask in one applies to the others.
     umask: u32,
@@ -1707,7 +1737,7 @@ pub const DEFAULT_UMASK: u32 = 0o022;
 
 impl Default for Dirs {
     fn default() -> Self {
-        Self { cwd: WorkingDir::default(), root: WorkingDir::default(), umask: DEFAULT_UMASK }
+        Self { cwd: HeldDir::default(), root: HeldDir::default(), umask: DEFAULT_UMASK }
     }
 }
 
@@ -1776,7 +1806,7 @@ impl SharedWorkingDir {
     pub fn umask_and_chrooted(&self) -> (u32, bool) {
         self.0.as_ref().map_or((DEFAULT_UMASK, false), |dirs| {
             let dirs = dirs.lock();
-            (dirs.umask, !matches!(dirs.root, WorkingDir::Root))
+            (dirs.umask, !matches!(dirs.root.dir, WorkingDir::Root))
         })
     }
 
@@ -1791,17 +1821,17 @@ impl SharedWorkingDir {
     pub fn root_dir(&self) -> WorkingDir {
         self.0
             .as_ref()
-            .map_or(WorkingDir::Root, |dirs| dirs.lock().root.clone())
+            .map_or(WorkingDir::Root, |dirs| dirs.lock().root.dir.clone())
     }
 
     pub fn get(&self) -> WorkingDir {
-        self.0.as_ref().map_or(WorkingDir::Root, |dirs| dirs.lock().cwd.clone())
+        self.0.as_ref().map_or(WorkingDir::Root, |dirs| dirs.lock().cwd.dir.clone())
     }
 
     /// Make `dir` the working directory. The one it replaces is returned so
     /// the caller can release it after the process manager; a row that has
     /// released its working directory gets `dir` back.
-    pub fn replace(&self, dir: WorkingDir) -> WorkingDir {
+    pub fn replace(&self, dir: HeldDir) -> HeldDir {
         match &self.0 {
             Some(shared) => core::mem::replace(&mut shared.lock().cwd, dir),
             None => dir,
@@ -1810,7 +1840,7 @@ impl SharedWorkingDir {
 
     /// Make `dir` the root directory, returning the one it replaces as
     /// `replace` does.
-    pub fn replace_root(&self, dir: WorkingDir) -> WorkingDir {
+    pub fn replace_root(&self, dir: HeldDir) -> HeldDir {
         match &self.0 {
             Some(shared) => core::mem::replace(&mut shared.lock().root, dir),
             None => dir,
@@ -1819,32 +1849,22 @@ impl SharedWorkingDir {
 
     /// Move the directories to a copy of their mount namespace: `ids` pairs
     /// each mount with its copy. A directory of another namespace stays.
-    pub fn remap(&self, ids: &[(usize, usize)]) {
-        let copy = |id: usize| ids.iter().find(|(old, _)| *old == id).map_or(id, |(_, new)| *new);
+    pub fn remap(&self, ids: &[(usize, MountPin)]) {
         let Some(shared) = &self.0 else { return };
         let mut dirs = shared.lock();
         let Dirs { cwd, root, .. } = &mut *dirs;
-        for dir in [cwd, root] {
-            match dir {
-                WorkingDir::Fs { mount, .. } => mount.0 = copy(mount.0),
-                WorkingDir::User { mount, .. } => *mount = copy(*mount as usize) as u64,
-                WorkingDir::Virtual { mount, .. } => *mount = mount.map(copy),
+        for held in [cwd, root] {
+            let Some((_, copy)) = held.dir.mount().and_then(|id| ids.iter().find(|(old, _)| *old == id)) else {
+                continue;
+            };
+            match &mut held.dir {
+                WorkingDir::Fs { mount, .. } => mount.0 = copy.id(),
+                WorkingDir::User { mount, .. } => *mount = copy.id() as u64,
+                WorkingDir::Virtual { mount, .. } => *mount = Some(copy.id()),
                 WorkingDir::Root => {}
             }
+            held.mount = Some(copy.clone());
         }
-    }
-
-    /// Whether the working or the root directory is on mount `id`.
-    pub fn on_mount(&self, id: usize) -> bool {
-        let on = |dir: &WorkingDir| match dir {
-            WorkingDir::Fs { mount, .. } => mount.0 == id,
-            WorkingDir::Virtual { mount, .. } => *mount == Some(id),
-            WorkingDir::Root | WorkingDir::User { .. } => false,
-        };
-        self.0.as_ref().is_some_and(|dirs| {
-            let dirs = dirs.lock();
-            on(&dirs.cwd) || on(&dirs.root)
-        })
     }
 
     /// Give up this row's share of its working directory, for an exiting
@@ -1883,7 +1903,7 @@ fn try_current_dirs() -> Result<(WorkingDir, WorkingDir), u64> {
         return Ok((WorkingDir::Root, WorkingDir::Root));
     };
     let dirs = shared.lock();
-    Ok((copy_dir(&dirs.cwd)?, copy_dir(&dirs.root)?))
+    Ok((copy_dir(&dirs.cwd.dir)?, copy_dir(&dirs.root.dir)?))
 }
 
 /// Whether the calling process's root directory is its mount namespace's own.
@@ -1899,6 +1919,7 @@ pub(crate) fn try_current_working_dir() -> Result<WorkingDir, u64> {
 /// holds the directory and has checked the caller may enter it. The threads
 /// that share the working directory share the new root.
 pub fn set_root(dir: WorkingDir) -> Result<(), u64> {
+    let dir = HeldDir::new(dir)?;
     let tid = crate::task::scheduler::current_thread_id().ok_or(3u64)?; // ESRCH
     let previous = {
         let guard = crate::process::manager();

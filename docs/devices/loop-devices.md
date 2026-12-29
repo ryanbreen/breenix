@@ -79,9 +79,10 @@ A filesystem believes that it alone writes its blocks. Three rules keep that so 
 - **The same bytes are mounted through one device at a time.** A mount is EBUSY while another device with a common
   part of the same file is mounted, unless neither device can be written (losetup(8) warns of this under
   `--nooverlap`). Root can still open the second node and write to it, as to any disk.
-- **The file's filesystem is not unmounted.** That is EBUSY while a device has a file there, with `MNT_FORCE` and
-  `MNT_DETACH` too, and it is refused before the unmount stops any write, since the filesystem on the device does not
-  survive a failed one. The paired installer's root freeze, which makes writes fail, is EBUSY for the same reason.
+- **The file's filesystem does not end.** The device's open file is a user of its mount as any other: an unmount is
+  EBUSY, with `MNT_FORCE` too, and after `MNT_DETACH` the filesystem runs until the device closes the file. The paired
+  installer's root freeze, which makes writes fail, is EBUSY, since the filesystem on the device does not survive a
+  failed write.
 
 ## Lifetimes
 
@@ -141,8 +142,7 @@ outer one. If the outer one ever waited for the inner one, both would stop, so t
    too.
 8. **No lock of the loop devices is held while a file's filesystem is waited for** (`loops.rs`). One lock covers each
    device's changes, so a detach that waits for a frozen filesystem has let go of it. The device is closing until
-   then, and the filesystem with its file cannot be unmounted. An unmount notes its mount under the lock, so that no
-   device takes a file there meanwhile, and lets go of it. Writes to a loop node have a lock for each file too, or
+   then, and the filesystem with its file cannot be unmounted. Writes to a loop node have a lock for each file too, or
    nearly: 256 of them for the files there are.
 
 The page daemon does not write pages, so it has no part in this. A loop device on a file in a loop mount is a longer

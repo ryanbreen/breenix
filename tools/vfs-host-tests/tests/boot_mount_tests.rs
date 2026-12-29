@@ -359,16 +359,16 @@ fn persistent_root_with_rejected_journal_slot_mounts_read_only_with_data_binds()
 
 /// T-A4 (docs/metal/paired-generations.md 9): a draft mounted with the
 /// `root-volume` source on the persistent writer, then unmounted through the
-/// native entry the umount syscall calls (`breenfs::mount::unmount`). A cwd
-/// inside the mount refuses the unmount before any change. Once it succeeds,
-/// the syscall's own walk is dropped and detach releases its custodies: the
-/// draft can be deleted, another root attached, its inodes are gone and the
-/// covered directory can be removed. `/` stays writable and committing.
+/// entry the umount syscall calls (`vfs::unmount`). A user of the mount refuses
+/// the unmount before any change. With a bind of it, the first mount goes, and
+/// the staging tree stays until the bind goes too. Then its custodies are
+/// released: the draft can be deleted, another root attached, its inodes are gone
+/// and the covered directory can be removed. `/` stays writable and committing.
 #[test]
 fn root_volume_unmount_releases_staging_custody() {
     use crate::{
-        breenfs::{abi::*, mount::{mount_root_volume, unmount}, ops::STAGING_TREE},
-        fs::namei::{Mount, Target},
+        breenfs::{abi::*, mount::mount_root_volume, ops::STAGING_TREE},
+        statfs_support::unmount::unmount,
         vfs::{NodeKind, Remove, WriteAt, WriteReq},
     };
     let _registry = crate::statfs_support::TEST_MOUNTS.lock();
@@ -438,31 +438,31 @@ fn root_volume_unmount_releases_staging_custody() {
     let user = crate::permissions::Credentials::user(1000, 1000);
     assert!(!user.may(run.getattr(paired).unwrap().attrs, 1));
 
-    let target = Target::Inode { mount: Mount(id), ino: staged_root };
-    // The umount syscall drops its walk to the mount point before this entry.
     let pinned = mount::pin(id).unwrap();
-    assert!(matches!(unmount(&target, 0), Some(Err(error)) if error == EBUSY as u64));
-    assert_eq!(mount::find_mount("/run/breenix/paired/stage"), Some(id), "a busy unmount changes nothing");
-    staged_write().expect("still attached after a busy unmount");
-    drop(pinned);
-    // A real working directory holds the staged directory's VNode, not a
-    // registry pin. A forced unmount is refused for it too: detach could not
-    // release the tree, and with the mount gone no later unmount could.
-    let cwd = draft.open(staged_root).unwrap();
     for flags in [0, 1] {
-        assert!(matches!(unmount(&target, flags), Some(Err(error)) if error == EBUSY as u64),
-            "a cwd in the draft must refuse the unmount (flags {flags})");
+        assert_eq!(unmount(id, flags), Err(Errno(EBUSY)), "flags {flags}");
         assert_eq!(mount::find_mount("/run/breenix/paired/stage"), Some(id), "a busy unmount changes nothing");
     }
     staged_write().expect("still attached after a busy unmount");
-    drop(cwd);
-    let detach = match unmount(&target, 0) {
-        Some(Ok(Some(detach))) => detach,
-        _ => panic!("a staging mount unmounts through its own branch"),
+    drop(pinned);
+    // Defect: with the first mount gone the bind ended nothing, and the slot was never free.
+    let beside = dir(paired, b"beside", 0o040755);
+    let place = crate::mount_ops::Place {
+        path: b"/run/breenix/paired/beside".to_vec(), cover: (run_id, beside), parent: (run_id, paired),
+        custody: run.open(beside).unwrap(), claim: None,
     };
+    crate::mount_ops::bind(id, draft.open(staged_root).unwrap(), place, false).unwrap();
+    let bound = mount::find_mount("/run/breenix/paired/beside").unwrap();
+    assert_eq!(unmount(id, 0), Ok(()));
     assert_ne!(mount::find_mount("/run/breenix/paired/stage"), Some(id));
+    staged_write().expect("still attached for the bind");
+    // Who has a node of the tree without its mount refuses the end, and the bind is back.
+    let node = draft.open(staged_root).unwrap();
+    assert_eq!(unmount(bound, 0), Err(Errno(EBUSY)));
+    assert_eq!(mount::find_mount("/run/breenix/paired/beside"), Some(bound));
+    drop(node);
+    assert_eq!(unmount(bound, 0), Ok(()));
     drop(draft);
-    detach.finish().unwrap();
 
     assert!(held.upgrade().is_none(), "the covered directory's custody pin is released");
     let parent = run.getattr(paired).unwrap().attrs;

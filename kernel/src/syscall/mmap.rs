@@ -511,7 +511,7 @@ fn map_lazy_private(
         mark(8);
         vma.file_name=file.name.clone(); vma.file_offset=pgoff*PAGE_SIZE;
         vma.noexec = source.noexec;
-        vma.backing = Some(binding);
+        vma.backing = Some(binding.through(source._description.mount_pin()));
         space.push_vma(vma);
         placed = Some(start);
         mark(9);
@@ -798,7 +798,7 @@ fn map_file(
                 vma.file_name = source.file.name.clone();
                 vma.file_offset = pgoff * PAGE_SIZE;
                 vma.noexec = source.noexec;
-                vma.backing = Some(binding);
+                vma.backing = Some(binding.through(source._description.mount_pin()));
                 process.push_vma(vma);
                 super::memory_advice::record_future(&mut process.tables, start, end);
                 Ok((

@@ -14,7 +14,9 @@ mounted at once, beside BreenFS, and each is unmounted clean.
 one's filesystem, also when both are asked for at the same time. EBUSY says that it is mounted in the other mode (`ro` or
 `rw`, in either order, as on Linux), that a program has the disk open for writing, or that another filesystem or a swap
 area has some of the same sectors, as a partition and its whole disk do.
-umount(2) writes everything and answers EBUSY while a file is open or a program works in the tree.
+umount(2) writes everything and answers EBUSY while anything uses this mount: an open file, a mapping, a working or root
+directory, a running program, or a mount on top of it. A user of the disk's other mount does not count. `umount -l` takes
+the name away at once, and the filesystem ends as always when the last user of its last mount goes.
 
 ## What a disk may say
 
@@ -30,8 +32,9 @@ A disk that was not unmounted is mounted, and the kernel's log says to check it.
 
 After a write of a table, a folder, or an inode that failed, a filesystem takes no more changes (EROFS). What the disk
 lacks stays in memory, and syncfs(2), fsync(2), and umount(2) give EIO from then on, since not everything that was
-written is on the disk. sync(2) cannot fail, and the log has a line about it. `umount -f` gives the rest up: the
-filesystem is gone, the disk is not marked as clean, and a check of it is due.
+written is on the disk. sync(2) cannot fail, and the log has a line about it. The filesystem stays mounted, also after
+`umount -f`: only a daemon's filesystem gives data up. `umount -l` takes its name away, and the kernel goes on trying to
+end it.
 
 ## ext2, ext3, and ext4
 

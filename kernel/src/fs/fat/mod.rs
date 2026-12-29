@@ -1025,16 +1025,6 @@ fn fill(
     Ok(done)
 }
 
-/// A program that has ended gives up its mappings a little after its parent
-/// can know: a second is long for that, and a pause is a tick or so.
-const TRIES: u32 = 1000;
-#[cfg(not(test))]
-fn pause() {
-    crate::task::park::retry_pause();
-}
-#[cfg(test)]
-fn pause() {}
-
 impl FileSystem for Fat {
     fn keeps_size(&self) -> bool {
         true
@@ -1092,17 +1082,6 @@ impl FileSystem for Fat {
         self.start()
     }
 
-    fn hold_mappings(&self, hold: bool) -> Result<(), Errno> {
-        for _ in 0..if hold { TRIES } else { 0 } {
-            let mapped = self.state.read().nodes.iter().any(|node| node.map.as_ref().is_some_and(|map| !map.unbound()));
-            if !mapped {
-                return Ok(());
-            }
-            pause();
-        }
-        if hold { Err(Errno(EBUSY)) } else { Ok(()) }
-    }
-
     fn unmountable(&self) -> bool {
         true
     }
@@ -1111,13 +1090,6 @@ impl FileSystem for Fat {
     fn is_whole(&self, node: &VNode) -> Result<bool, Errno> {
         let attrs = self.getattr(node.ino)?;
         Ok(attrs.blocks.saturating_mul(512) >= attrs.size)
-    }
-
-    fn abandon(&self) -> bool {
-        let Ok(mut state) = self.enter() else { return false };
-        // As after an error, and there may be none: a full disk under a file's pages.
-        let _ = self.checked(&mut state, |_| Err::<(), _>(Errno(EIO)));
-        true
     }
 
     fn unmounted(&self) {

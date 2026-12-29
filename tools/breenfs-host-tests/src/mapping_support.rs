@@ -7,7 +7,7 @@ use crate::{
         readahead::{self, Cost, Readahead},
     },
     sync::{SleepReadGuard, SleepRwLock, SleepWriteGuard},
-    vfs::{CachePolicy, DirectRead, FileSystem, MappingIo, MappingRead, ReadTarget, VNode, WriteBytes},
+    vfs::{mount_table::MountPin, CachePolicy, DirectRead, FileSystem, MappingIo, MappingRead, ReadTarget, VNode, WriteBytes},
 };
 use alloc::{boxed::Box, collections::VecDeque, sync::{Arc, Weak}, vec::Vec};
 // The kernel's SpinLock raises the preemption depth, which the host does not model.
@@ -532,8 +532,14 @@ impl HostWeakMap {
 /// The kernel's weak cache reference is this host one.
 pub type MapWeak = HostWeakMap;
 #[derive(Clone)]
-pub struct HostBinding(Arc<HostBindingOwner>);
+pub struct HostBinding(Arc<HostBindingOwner>, #[allow(dead_code)] Option<MountPin>);
 struct HostBindingOwner { node: Arc<VNode>, id: u64 }
+impl HostBinding {
+    /// The binding, as one that uses `mount`.
+    pub fn through(self, mount: Option<MountPin>) -> Self {
+        Self(self.0, mount)
+    }
+}
 #[derive(Debug, PartialEq, Eq)]
 pub enum HostFault { Sigbus, OutOfMemory }
 const SIGBUS: u32 = 7;
@@ -570,13 +576,13 @@ pub fn try_bind_host(
     node.map.refresh(&inner);
     drop(inner);
     let id = publish_host(&node, &*io, length, shared, writable)?;
-    Ok(HostBinding(Arc::new(HostBindingOwner { node, id })))
+    Ok(HostBinding(Arc::new(HostBindingOwner { node, id }), None))
 }
 /// Publish a read-only private binding through the transfer that production
 /// `populate` returned, as mmap's `map_file` does after population.
 pub fn bind_populated(node: Arc<VNode>, io: &dyn MappingIo, length: u64) -> HostBinding {
     let id = publish_host(&node, io, length, false, false).unwrap();
-    HostBinding(Arc::new(HostBindingOwner { node, id }))
+    HostBinding(Arc::new(HostBindingOwner { node, id }), None)
 }
 /// A read-only private binding of the first `length` bytes, registered in the
 /// map directly, for a filesystem whose host build has no mapping transfer
@@ -587,7 +593,7 @@ pub fn bind_unpopulated(node: Arc<VNode>, length: u64) -> HostBinding {
     inner.bindings.push(BindingRec { id, pgoff: 0, pages: pages(length), shared: false,
         writable: false, may_write: false, exec: false, parked: Vec::new(), leaves: Vec::new() });
     drop(inner);
-    HostBinding(Arc::new(HostBindingOwner { node, id }))
+    HostBinding(Arc::new(HostBindingOwner { node, id }), None)
 }
 /// A shared read-only binding of the first `length` bytes mapped from a
 /// descriptor open for writing: it keeps write authority, so mprotect can
@@ -602,7 +608,7 @@ pub fn bind_shared_authority(node: Arc<VNode>, length: u64) -> HostBinding {
     inner.bindings.push(BindingRec { id, pgoff: 0, pages: pages(length), shared: true,
         writable: false, may_write: true, exec: false, parked: Vec::new(), leaves: Vec::new() });
     drop(inner);
-    HostBinding(Arc::new(HostBindingOwner { node, id }))
+    HostBinding(Arc::new(HostBindingOwner { node, id }), None)
 }
 // Page-table and VMA stand-ins for the production `ExecImage::map` and
 // `entry_flags`. The host table records the entries exec installs; the flag
@@ -718,7 +724,7 @@ pub fn bind(
         writable: shared && vma.prot.contains(Protection::WRITE), may_write, exec,
         parked: Vec::new(), leaves: Vec::new() });
     drop(inner);
-    Ok(HostBinding(Arc::new(HostBindingOwner { node: handle, id })))
+    Ok(HostBinding(Arc::new(HostBindingOwner { node: handle, id }), None))
 }
 fn publish_host(node: &VNode, io: &dyn MappingIo, length: u64, shared: bool, writable: bool) -> Result<u64, Errno> {
     let mut id = 0;

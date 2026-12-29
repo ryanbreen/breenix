@@ -67,6 +67,8 @@ pub mod mount;
 #[cfg(not(test))]
 pub mod mount_ops;
 #[cfg(not(test))]
+pub mod unmount;
+#[cfg(not(test))]
 pub use mount::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -684,22 +686,17 @@ pub trait FileSystem: core::any::Any + Send + Sync {
     fn freeze(&self) -> Result<(), Errno> { Err(Errno(EOPNOTSUPP)) }
     /// FITHAW: release a freeze; EINVAL when the filesystem is not frozen.
     fn thaw(&self) -> Result<(), Errno> { Err(Errno(EOPNOTSUPP)) }
-    /// For umount(2), before `shutdown`: EBUSY while a file here is mapped, as a
-    /// store after the last write-back would be lost. From then on no shared
-    /// mapping can become writable, until `hold` is false.
-    fn hold_mappings(&self, _hold: bool) -> Result<(), Errno> { Ok(()) }
     /// Write out what is dirty and stop. A frozen filesystem has nothing dirty:
     /// it stops without a write, and stays frozen.
     fn shutdown(&self, _name: &str, _deadline: u64) -> Result<(), Errno> { Err(Errno(EOPNOTSUPP)) }
     /// Whether umount2(2) can stop it, as it can a filesystem on a disk that
     /// mount(2) made.
     fn unmountable(&self) -> bool { false }
-    /// umount2(2) with MNT_FORCE, after `shutdown` gave an error: give up what
-    /// is not on the disk, and write no more. False if it cannot.
-    fn abandon(&self) -> bool { false }
-    /// After `shutdown`: no mount shows it any more. Its device goes with this,
-    /// or with the last file that is still open.
+    /// After `shutdown`: no mount shows it any more. Its device goes with this.
     fn unmounted(&self) {}
+    /// Write out and release the staged root volume it serves beside its own
+    /// (docs/metal/paired-generations.md 3.1), whose last mount has gone.
+    fn end_staged(&self) -> Result<(), Errno> { Err(Errno(EOPNOTSUPP)) }
     /// An orderly power transition must preserve every final sync error.
     fn requested_shutdown(&self, name: &str, deadline: u64) -> Result<(), Errno> {
         self.shutdown(name, deadline)

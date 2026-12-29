@@ -7,7 +7,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 source = (ROOT / "kernel/src/fs/ufs/file.rs").read_text()
-start = source.index("        let lease = super::open_file(mount)?;")
+start = source.index("        let served = super::serving(mount)?;")
 end = source.index("        let creating =", start)
 prologue = source[start:end]
 if "let mutation =" in prologue:
@@ -26,12 +26,11 @@ impl Gate {
 struct Guard;
 impl Drop for Guard { fn drop(&mut self) {} }
 struct Mount { mutations: Gate }
-struct Lease { mount: Mount }
-fn open_file(_: u64) -> Result<Lease, u64> { Ok(Lease { mount: Mount { mutations: Gate } }) }
+fn serving(_: u64) -> Result<Mount, u64> { Ok(Mount { mutations: Gate }) }
 mod production {
     pub fn begin_open(mount: u64) -> Result<(), u64> {
         PROLOGUE
-        let _ = &lease.mount.mutations;
+        let _ = &served.mutations;
         let _enter = super::Gate::enter;
         Ok(())
     }

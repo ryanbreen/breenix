@@ -1448,11 +1448,12 @@ fn a_write_that_fails_later_is_told_until_the_end() {
     }
 }
 
-/// umount2(2): a filesystem that failed stays, with EIO, until it is taken down
-/// by force, and then what it could not write is given up.
+/// umount2(2): a filesystem that failed stays, with EIO, also when force is asked for,
+/// which gives up a daemon's data alone. MNT_DETACH takes its name away, and it is kept
+/// with what it could not write.
 #[test]
-fn a_failed_filesystem_is_unmounted_by_force_alone() {
-    use crate::statfs_support::{mount as registry, namei::{Mount, Target}, TEST_MOUNTS};
+fn a_failed_filesystem_never_gives_its_data_up() {
+    use crate::statfs_support::{mount as registry, unmount, TEST_MOUNTS};
     let _serial = TEST_MOUNTS.lock();
     for failed_before in [false, true] {
         let disk = Failing(FAT16.make(), Arc::new(Mutex::new(0..0)));
@@ -1462,10 +1463,6 @@ fn a_failed_filesystem_is_unmounted_by_force_alone() {
             4_715, b"/fat-by-force".to_vec(), "vfat", Default::default(),
             registry::Backend::Fs(fs.clone()), ROOT, Some((0, 4_715)), Some((0, 2)),
         )).unwrap();
-        let unmount = |flags| {
-            let target = Target::Inode { mount: Mount(4_715), ino: ROOT };
-            crate::breenfs::mount::unmount(&target, flags).unwrap().map(drop).map_err(|error| error as i32)
-        };
         let node = file(&fs, ROOT, "f").unwrap();
         write(&fs, &node, 0, b"some bytes").unwrap();
         drop(node);
@@ -1474,17 +1471,18 @@ fn a_failed_filesystem_is_unmounted_by_force_alone() {
             assert_eq!(fs.service(), Err(Errno(EIO)));
         }
         let was = disk.0.bytes();
-        for _ in 0..2 {
-            assert_eq!(unmount(0), Err(EIO));
+        for flags in [0, 0, unmount::MNT_FORCE] {
+            assert_eq!(unmount::unmount(4_715, flags), Err(Errno(EIO)));
             assert_eq!(listed(&fs, ROOT), ["f"], "the refused unmount lost the file");
+            assert_eq!(registry::enter((0, 4_715)).map(|_| ()), Some(()), "and its place");
         }
-        assert_eq!(unmount(1), Ok(()));
-        assert_eq!(unmount_again(), None);
+        assert_eq!(unmount::unmount(4_715, unmount::MNT_DETACH), Ok(()));
+        assert!(registry::enter((0, 4_715)).is_none());
+        assert!(unmount::end_idle(), "it is asked again later");
+        assert_eq!(listed(&fs, ROOT), ["f"]);
         assert!(fs.failure().is_some());
         assert!(disk.0.bytes() == was);
-    }
-    fn unmount_again() -> Option<()> {
-        registry::get_mount_info(4_715).map(drop)
+        registry::unmount(4_715, true).unwrap();
     }
 }
 

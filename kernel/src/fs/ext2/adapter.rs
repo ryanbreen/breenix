@@ -425,11 +425,6 @@ impl FileSystem for Ext2Adapter {
     }
 
     #[cfg(not(test))]
-    fn hold_mappings(&self, hold: bool) -> Result<(), Errno> {
-        if hold { ext2::volume::refuse_mapped(self.mount).map_err(errno) } else { Ok(()) }
-    }
-
-    #[cfg(not(test))]
     fn unmountable(&self) -> bool {
         ext2::volume::is_volume(self.mount)
     }
@@ -442,11 +437,6 @@ impl FileSystem for Ext2Adapter {
         ext2::file::for_each_data_run(fs.device.as_ref(), &inode, &fs.superblock, 0, 0, |_, count| blocks += u64::from(count))
             .map_err(|error| errno(ext2::block_group::device_error("Failed to read mapped block pointer")(error)))?;
         Ok(blocks == inode.size().div_ceil(fs.superblock.block_size() as u64))
-    }
-
-    #[cfg(not(test))]
-    fn abandon(&self) -> bool {
-        ext2::volume::abandon(self.mount)
     }
 
     #[cfg(not(test))]
@@ -556,10 +546,7 @@ impl FileSystem for Ext2Adapter {
 
     fn init_service(&self) -> Result<(), Errno> {
         #[cfg(not(test))]
-        {
-            ext2::writeback::init().map_err(errno)?;
-            ext2::volume::resume(self.mount).map_err(errno)?;
-        }
+        ext2::writeback::init().map_err(errno)?;
         Ok(())
     }
 
