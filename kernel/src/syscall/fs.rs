@@ -1386,7 +1386,7 @@ fn descriptor_stat(source: StatSource<'_>) -> Result<Stat, u64> {
                     dev: if matches!(file.source, crate::fs::procfs::ProcEntryType::Sysfs(_)) {
                         crate::fs::procfs::sysfs::DEVICE
                     } else {
-                        0xffff0004
+                        crate::fs::vfs::mount::PROCFS_DEVICE
                     },
                     inode: file.inode,
                     mode: file.mode,
@@ -1399,7 +1399,7 @@ fn descriptor_stat(source: StatSource<'_>) -> Result<Stat, u64> {
                     dev: if crate::fs::procfs::sysfs::contains(path) {
                         crate::fs::procfs::sysfs::DEVICE
                     } else {
-                        0xffff0004
+                        crate::fs::vfs::mount::PROCFS_DEVICE
                     },
                     mode: if path.starts_with("/sys/") { 0o755 } else { 0o555 },
                     inode: *inode,
@@ -1487,7 +1487,7 @@ fn descriptor_stat(source: StatSource<'_>) -> Result<Stat, u64> {
             stat.st_nlink = 2;
         }
         FstatKind::DevptsDirectory => {
-            stat.st_dev = 0xffff0003;
+            stat.st_dev = crate::fs::vfs::mount::DEVPTS_DEVICE;
             stat.st_ino = 1;
             stat.st_mode = S_IFDIR | 0o755;
             stat.st_nlink = 2;
@@ -3252,7 +3252,7 @@ fn handle_devfs_open(
 fn fill_pty_slave_stat(stat: &mut Stat, pair: &crate::tty::pty::PtyPair) {
     let (uid, gid, mode) = pair.slave_owner();
     fill_times(stat, pair.times.shown());
-    stat.st_dev = 0xffff0003;
+    stat.st_dev = crate::fs::vfs::mount::DEVPTS_DEVICE;
     stat.st_ino = crate::fs::devptsfs::get_inode(pair.pty_num);
     stat.st_mode = S_IFCHR | mode;
     stat.st_uid = uid;
@@ -3721,198 +3721,89 @@ fn with_cookie(
     }
 }
 
+/// Takes the next entry of a generated directory, its name and what gives its
+/// inode and type, and says whether there is room to go on.
+type NextEntry<'a> = dyn FnMut(&[u8], &dyn Fn() -> (u64, u8)) -> Result<bool, u64> + 'a;
+
+/// One getdents64 call of a generated directory, whose `list` gives each entry
+/// in turn until there is no more room. `cookie` counts the entries before the
+/// call. A buffer without room for the next entry is EINVAL (getdents(2)): 0
+/// would say that no entry is left.
+fn list_generated(
+    cookie: &AtomicU64,
+    dirp: u64,
+    buffer_size: usize,
+    list: impl FnOnce(&mut NextEntry) -> Result<(), u64>,
+) -> SyscallResult {
+    let start_position = cookie.load(Ordering::Acquire);
+    // Stage all records before the copyout and directory position update.
+    let mut records = alloc::vec::Vec::new();
+    let mut new_position = start_position;
+    let mut entry_index = 0u64;
+    let listed = list(&mut |name, node| {
+        entry_index += 1;
+        if entry_index <= start_position {
+            return Ok(true);
+        }
+        if super::staging::dirent64_len(name.len()) > buffer_size - records.len() {
+            return if records.is_empty() { Err(super::errno::EINVAL as u64) } else { Ok(false) };
+        }
+        let (inode, dtype) = node();
+        push_dirent64(&mut records, inode, entry_index as i64, dtype, name)?;
+        new_position = entry_index;
+        Ok(true)
+    });
+    if let Err(errno) = listed.and_then(|()| copy_dirents_to_user(dirp, &records)) {
+        return SyscallResult::Err(errno);
+    }
+    cookie.store(new_position, Ordering::Release);
+    SyscallResult::Ok(records.len() as u64)
+}
+
 /// Handle getdents64 for the /dev directory
 ///
 /// Returns virtual directory entries for all registered devices.
 fn handle_devfs_getdents64(cookie: &AtomicU64, dirp: u64, buffer_size: usize) -> SyscallResult {
-    use crate::fs::devfs;
-    let start_position = cookie.load(Ordering::Acquire);
-
-    // Get the list of device names
-    let devices = match devfs::directory_entries() {
-        Ok(entries) => entries,
-        Err(e) => return SyscallResult::Err(e),
-    };
-
-    // Build entries: ".", "..", then each device
-    // We treat position as entry index (0 = ".", 1 = "..", 2+ = devices)
-    let mut records = alloc::vec::Vec::new();
-    let mut bytes_written = 0usize;
-    let mut entry_index = 0u64;
-    let mut new_position = start_position;
-
-    // Helper entries
-    let special_entries: [(&str, u64); 2] = [
-        (".", 1),  // matches the stable /dev directory inode
-        ("..", 2), // inode 2 = root directory
-    ];
-
-    // Iterate through special entries first
-    for (name, inode) in special_entries.iter() {
-        if entry_index < start_position {
-            entry_index += 1;
-            continue;
+    // The stable /dev directory inode, and the root directory's.
+    const DOTS: [(&str, u64); 2] = [(".", 1), ("..", 2)];
+    list_generated(cookie, dirp, buffer_size, |entry| {
+        let devices = crate::fs::devfs::directory_entries()?;
+        for (name, inode) in DOTS {
+            if !entry(name.as_bytes(), &|| (inode, DT_DIR))? {
+                return Ok(());
+            }
         }
-
-        let name_len = name.len();
-        let reclen = super::staging::dirent64_len(name_len);
-
-        if bytes_written + reclen > buffer_size {
-            break;
+        for device in &devices {
+            if !entry(device.name.as_bytes(), &|| (device.ino, device.kind))? {
+                break;
+            }
         }
-
-        if let Err(errno) = push_dirent64(
-            &mut records,
-            *inode,
-            (entry_index + 1) as i64,
-            DT_DIR,
-            name.as_bytes(),
-        ) {
-            return SyscallResult::Err(errno.into());
-        }
-
-        bytes_written += reclen;
-        entry_index += 1;
-        new_position = entry_index;
-    }
-
-    // Now iterate through device entries
-    for device in devices.iter() {
-        let device_name = &*device.name;
-        if entry_index < start_position {
-            entry_index += 1;
-            continue;
-        }
-
-        let name_len = device_name.len();
-        let reclen = super::staging::dirent64_len(name_len);
-
-        if bytes_written + reclen > buffer_size {
-            break;
-        }
-
-        if let Err(errno) = push_dirent64(
-            &mut records,
-            device.ino,
-            (entry_index + 1) as i64,
-            device.kind,
-            device_name.as_bytes(),
-        ) {
-            return SyscallResult::Err(errno.into());
-        }
-
-        bytes_written += reclen;
-        entry_index += 1;
-        new_position = entry_index;
-    }
-
-    if let Err(errno) = copy_dirents_to_user(dirp, &records) {
-        return SyscallResult::Err(errno);
-    }
-
-    cookie.store(new_position, Ordering::Release);
-
-    log::debug!(
-        "handle_devfs_getdents64: wrote {} bytes, new_position={}",
-        bytes_written,
-        new_position
-    );
-    SyscallResult::Ok(bytes_written as u64)
+        Ok(())
+    })
 }
 
 /// Handle getdents64 for the /dev/pts directory
 ///
 /// Returns virtual directory entries for all active and unlocked PTY slaves.
 fn handle_devpts_getdents64(cookie: &AtomicU64, dirp: u64, buffer_size: usize) -> SyscallResult {
-    let start_position = cookie.load(Ordering::Acquire);
     use crate::fs::devptsfs;
-
-    // Build entries: ".", "..", then each PTY slave
-    let mut records = alloc::vec::Vec::new();
-    let mut bytes_written = 0usize;
-    let mut entry_index = 0u64;
-    let mut new_position = start_position;
-
-    // Special entries: . and ..
-    let special_entries: [(&str, u64, u8); 2] = [
-        (".", 1, DT_DIR),  // inode 1 for /dev/pts directory itself
-        ("..", 0, DT_DIR), // inode 0 = /dev directory (parent)
-    ];
-
-    // Iterate through special entries first
-    for (name, inode, dtype) in special_entries.iter() {
-        if entry_index < start_position {
-            entry_index += 1;
-            continue;
+    // Inode 1 is /dev/pts itself, and 0 its parent /dev.
+    const DOTS: [(&str, u64); 2] = [(".", 1), ("..", 0)];
+    list_generated(cookie, dirp, buffer_size, |entry| {
+        for (name, inode) in DOTS {
+            if !entry(name.as_bytes(), &|| (inode, DT_DIR))? {
+                return Ok(());
+            }
         }
-
-        let name_len = name.len();
-        let reclen = super::staging::dirent64_len(name_len);
-
-        if bytes_written + reclen > buffer_size {
-            break;
+        let mut after = None;
+        while let Some(slave) = devptsfs::next_entry(after) {
+            after = Some(slave.pty_num);
+            if !entry(slave.name(&mut [0u8; 10]), &|| (slave.inode, DT_CHR))? {
+                break;
+            }
         }
-
-        if let Err(errno) = push_dirent64(
-            &mut records,
-            *inode,
-            (entry_index + 1) as i64,
-            *dtype,
-            name.as_bytes(),
-        ) {
-            return SyscallResult::Err(errno.into());
-        }
-
-        bytes_written += reclen;
-        entry_index += 1;
-        new_position = entry_index;
-    }
-
-    // Now iterate through PTY slave entries
-    let mut after = None;
-    while let Some(entry) = devptsfs::next_entry(after) {
-        after = Some(entry.pty_num);
-        if entry_index < start_position {
-            entry_index += 1;
-            continue;
-        }
-
-        let mut name_buf = [0u8; 10];
-        let name = entry.name(&mut name_buf);
-        let name_len = name.len();
-        let reclen = super::staging::dirent64_len(name_len);
-
-        if bytes_written + reclen > buffer_size {
-            break;
-        }
-
-        if let Err(errno) = push_dirent64(
-            &mut records,
-            entry.inode,
-            (entry_index + 1) as i64,
-            DT_CHR,
-            name,
-        ) {
-            return SyscallResult::Err(errno.into());
-        }
-
-        bytes_written += reclen;
-        entry_index += 1;
-        new_position = entry_index;
-    }
-
-    if let Err(errno) = copy_dirents_to_user(dirp, &records) {
-        return SyscallResult::Err(errno);
-    }
-
-    cookie.store(new_position, Ordering::Release);
-
-    log::debug!(
-        "handle_devpts_getdents64: wrote {} bytes, new_position={}",
-        bytes_written,
-        new_position
-    );
-    SyscallResult::Ok(bytes_written as u64)
+        Ok(())
+    })
 }
 
 /// Handle getdents64 for /proc directories
@@ -3923,7 +3814,6 @@ fn handle_devpts_getdents64(cookie: &AtomicU64, dirp: u64, buffer_size: usize) -
 /// - "/proc/net" - network subdirectory
 /// - "/proc/[pid]" - per-process directory
 fn handle_procfs_getdents64(cookie: &AtomicU64, dirp: u64, buffer_size: usize, dir_path: &str) -> SyscallResult {
-    let start_position = cookie.load(Ordering::Acquire);
     use alloc::string::String;
     use alloc::vec::Vec;
 
@@ -3991,59 +3881,24 @@ fn handle_procfs_getdents64(cookie: &AtomicU64, dirp: u64, buffer_size: usize, d
         .chain(trace)
         .chain(fixed.iter().copied());
 
-    // Stage all records before the copyout and directory position update.
-    let mut records = alloc::vec::Vec::new();
-    let mut bytes_written = 0usize;
-    let mut new_position = start_position;
-
-    for (entry_index, entry_name) in names.enumerate() {
-        let entry_index = entry_index as u64;
-        if entry_index < start_position {
-            continue;
+    list_generated(cookie, dirp, buffer_size, |entry| {
+        for name in names {
+            let node = || match name {
+                "." => (0, DT_DIR),  // inode 0 for this directory
+                ".." => (2, DT_DIR), // inode 2 = root directory
+                _ => match crate::fs::procfs::directory_child(dir_path, name) {
+                    Some(entry) if entry.is_directory() => (entry.inode(), DT_DIR),
+                    Some(entry) if entry.is_link() => (entry.inode(), DT_LNK),
+                    Some(entry) => (entry.inode(), DT_REG),
+                    None => (0, DT_REG),
+                },
+            };
+            if !entry(name.as_bytes(), &node)? {
+                break;
+            }
         }
-
-        let reclen = super::staging::dirent64_len(entry_name.len());
-        if bytes_written + reclen > buffer_size {
-            break;
-        }
-
-        let (inode, dtype) = match entry_name {
-            "." => (0, DT_DIR),  // inode 0 for this directory
-            ".." => (2, DT_DIR), // inode 2 = root directory
-            _ => match crate::fs::procfs::directory_child(dir_path, entry_name) {
-                Some(entry) if entry.is_directory() => (entry.inode(), DT_DIR),
-                Some(entry) if entry.is_link() => (entry.inode(), DT_LNK),
-                Some(entry) => (entry.inode(), DT_REG),
-                None => (0, DT_REG),
-            },
-        };
-
-        if let Err(errno) = push_dirent64(
-            &mut records,
-            inode,
-            (entry_index + 1) as i64,
-            dtype,
-            entry_name.as_bytes(),
-        ) {
-            return SyscallResult::Err(errno.into());
-        }
-
-        bytes_written += reclen;
-        new_position = entry_index + 1;
-    }
-
-    if let Err(errno) = copy_dirents_to_user(dirp, &records) {
-        return SyscallResult::Err(errno);
-    }
-
-    cookie.store(new_position, Ordering::Release);
-
-    log::debug!(
-        "handle_procfs_getdents64: wrote {} bytes, new_position={}",
-        bytes_written,
-        new_position
-    );
-    SyscallResult::Ok(bytes_written as u64)
+        Ok(())
+    })
 }
 
 /// sys_getcwd - Get current working directory
@@ -5250,6 +5105,21 @@ fn virtual_magic(path: &[u8]) -> u64 {
     }
 }
 
+/// The free blocks and inodes, as statfs(2) gives them, of the filesystem whose
+/// files have this `st_dev`, if mount namespace `space` shows it (ustat(2)).
+#[cfg(any(test, target_arch = "x86_64"))]
+pub(super) fn free_on_device(space: usize, device: u64) -> Result<(u64, u64), u64> {
+    use crate::fs::vfs::mount::{self, Entered};
+    let stat = match mount::of_device(space, device).ok_or(super::errno::EINVAL as u64)? {
+        Entered::Fs(mount, _) => {
+            filesystem_statfs(mount, mount::filesystem(mount)?.as_ref(), crate::fs::attrs::MountFlags::default())?
+        }
+        Entered::User(mount, node) => user_statfs(mount, node)?,
+        Entered::Virtual(..) | Entered::Object(_) => Statfs::default(),
+    };
+    Ok((stat.bfree, stat.ffree))
+}
+
 pub fn sys_statfs(pathname: u64, buf: u64) -> SyscallResult {
     // statvfs follows the final symlink, including cross-mount links, and
     // resolves physical .. components through the shared namei walk.
@@ -5693,7 +5563,7 @@ fn ufs_status(result: Result<(), u64>) -> SyscallResult {
 
 pub(crate) fn fill_user_stat(mount: u64, attr: ufs_abi::payload::Attr, stat: &mut Stat) -> Result<(), u64> {
     // The daemon's own number: every copy of the mount shows the same files.
-    stat.st_dev = 0x8000_0000_0000_0000 | crate::fs::ufs::get(mount)?.id;
+    stat.st_dev = crate::fs::vfs::mount::user_device(crate::fs::ufs::get(mount)?.id);
     stat.st_ino = attr.node;
     stat.st_mode = attr.mode;
     stat.st_nlink = attr.nlink as _;

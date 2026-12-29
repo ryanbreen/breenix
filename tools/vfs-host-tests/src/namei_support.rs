@@ -39,6 +39,9 @@ pub mod devptsfs {
 }
 
 pub mod procfs {
+    pub mod sysfs {
+        pub const DEVICE: u64 = 0xffff_0008;
+    }
     // This fixture registers no bus nodes or tunable sysctls.
     pub mod bus {
         pub struct Node;

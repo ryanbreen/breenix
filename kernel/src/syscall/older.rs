@@ -94,9 +94,8 @@ fn timevals(address: u64) -> Result<Times, u64> {
 /// have `st_dev` equal to `device`. EINVAL when there is none.
 fn ustat(device: u64, buffer: u64) -> Result<u64, u64> {
     let space = crate::fs::permissions::Credentials::current(false)?.space;
-    let fs = crate::fs::vfs::mount::of_device(space, device).ok_or(EINVAL as u64)?;
-    let stats = fs.statfs().map_err(u64::from)?;
-    let bytes = older_layout::ustat(stats.free_blocks, stats.free_inodes);
+    let (blocks, inodes) = fs::free_on_device(space, device)?;
+    let bytes = older_layout::ustat(blocks, inodes);
     write_user_bytes(buffer, bytes.as_ptr(), bytes.len())?;
     Ok(0)
 }

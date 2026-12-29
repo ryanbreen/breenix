@@ -95,6 +95,7 @@ mod fs {
             pub struct UfsFile;
             impl UfsFile {
                 pub fn pwrite(&self, _: u64, _: usize, _: u64, _: bool) -> Result<u64, u64> { unreachable!() }
+                pub fn sync(&self) -> Result<(), u64> { unreachable!() }
             }
         }
     }
@@ -200,7 +201,7 @@ mod syscall {
     /// No descriptor here has O_DSYNC.
     pub mod synced {
         pub fn file(_: u32, _: &dyn crate::fs::vfs::FileSystem, _: &crate::fs::vfs::VNode, bytes: u64) -> Result<u64, u64> { Ok(bytes) }
-        pub fn object<T: ?Sized>(_: u32, _: &T, bytes: u64) -> Result<u64, u64> { Ok(bytes) }
+        pub fn flushed(_: u32, bytes: u64, _: impl FnOnce(bool) -> Result<(), u64>) -> Result<u64, u64> { Ok(bytes) }
     }
     /// Nor O_DIRECT.
     pub mod direct_io {

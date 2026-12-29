@@ -1,6 +1,7 @@
 //! Synthetic nodes can be inspected even when generating their contents
 //! would fail, block or consume a reserved diagnostic buffer.
 use super::{fill_device_stat, fill_pty_slave_stat, stat_since_boot, Stat, S_IFDIR, S_IFLNK, S_IFREG};
+use crate::fs::vfs::mount::{DEVFS_DEVICE, DEVPTS_DEVICE, PROCFS_DEVICE};
 use crate::fs::{devfs, devptsfs, procfs};
 use crate::syscall::errno::ENOENT;
 use crate::ipc::{mqueue, shmem, object::IpcFile};
@@ -41,7 +42,7 @@ pub(super) fn lookup(path: &str) -> Result<(Stat, SyntheticNode), u64> {
     }
     match path {
         "/dev" | "/dev/pts" | "/dev/input" => {
-            st.st_dev = if path == "/dev/pts" { 0xffff0003 } else { 0xffff0002 };
+            st.st_dev = if path == "/dev/pts" { DEVPTS_DEVICE } else { DEVFS_DEVICE };
             st.st_ino = if path == "/dev/input" { devfs::input::INODE } else { 1 };
             st.st_mode = S_IFDIR | if path == "/dev/input" { 0o555 } else { 0o755 };
             st.st_nlink = 2;
@@ -89,7 +90,7 @@ pub(super) fn proc_mode(path: &str) -> u32 {
 }
 
 fn fill_proc(st: &mut Stat, path: &str) -> Result<(), u64> {
-    st.st_dev = 0xffff0004;
+    st.st_dev = PROCFS_DEVICE;
     st.st_nlink = 1;
     if let Some((ino, uid, gid, access)) = procfs::link_owner(path) {
         st.st_ino = ino;

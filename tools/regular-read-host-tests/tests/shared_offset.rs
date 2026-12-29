@@ -59,7 +59,7 @@ fn run_fixture(kind: &str, filter: Option<&str>) {
         .0;
     let gate = if kernel.join("ipc/sleep_mutex.rs").exists() {
         format!(
-            "#[path = {:?}] mod sleep_mutex;",
+            "#[path = {:?}] pub mod sleep_mutex;",
             kernel.join("ipc/sleep_mutex.rs")
         )
     } else {
@@ -93,7 +93,14 @@ fn run_fixture(kind: &str, filter: Option<&str>) {
             "NOTIFY_PATH",
             &format!("{:?}", kernel.join("../../tools/test-support/notify.rs")),
         )
-        .replace("ATTRS_PATH", &format!("{:?}", kernel.join("fs/attrs.rs")))
+        .replace("INODE_ATTRS_PATH", &format!("{:?}", kernel.join("fs/attrs.rs")))
+        .replace("UFS_FILE_PATH", &format!("{:?}", kernel.join("fs/ufs/file.rs")))
+        .replace("IO_SPLIT_PATH", &format!("{:?}", kernel.join("fs/ufs/io_split.rs")))
+        .replace("OBJECT_PATH", &format!("{:?}", kernel.join("ipc/object.rs")))
+        .replace("FD_FLAGS_PATH", &format!("{:?}", kernel.join("ipc/fd_flags.rs")))
+        .replace("ERRNO_PATH", &format!("{:?}", kernel.join("syscall/errno.rs")))
+        .replace("SYNCED_PATH", &format!("{:?}", kernel.join("syscall/synced.rs")))
+        .replace("SENDFILE_PATH", &format!("{:?}", kernel.join("syscall/sendfile.rs")))
         .replace(
             "// REGULAR_FILE",
             &format!(
@@ -125,16 +132,28 @@ fn run_fixture(kind: &str, filter: Option<&str>) {
         .replace("USER_BYTES_PATH", &format!("{:?}", kernel.join("syscall/user_bytes.rs")))
         .replace(
             "// GETDENTS",
-            &["with_cookie", "handle_devfs_getdents64", "push_dirent64", "copy_dirents_to_user", "list_directory", "sys_getdents64"]
+            &["with_cookie", "list_generated", "handle_devfs_getdents64", "push_dirent64", "copy_dirents_to_user", "list_directory", "sys_getdents64"]
                 .map(|name| item(FS, name))
                 .join("\n"),
         )
+        .replace("// NEXT_ENTRY", FS.lines().find(|line| line.starts_with("type NextEntry")).unwrap())
         .replace("// LSEEK", item(FS, "sys_lseek"));
     let source = temporary.join("fixture.rs");
     let binary = temporary.join("fixture");
     fs::write(&source, fixture).unwrap();
+    let abi = temporary.join("libufs_abi.rlib");
+    let built = Command::new("rustc")
+        .args(["--edition=2021", "--crate-type=rlib", "--crate-name=ufs_abi"])
+        .arg(kernel.join("../../libs/ufs-abi/src/lib.rs"))
+        .arg("-o")
+        .arg(&abi)
+        .status()
+        .unwrap();
+    assert!(built.success(), "could not compile ufs-abi");
     let compiled = Command::new("rustc")
         .args(["--edition=2021", "--test", "-Dwarnings"])
+        .arg("--extern")
+        .arg(format!("ufs_abi={}", abi.display()))
         .arg(&source)
         .arg("-o")
         .arg(&binary)

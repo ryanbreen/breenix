@@ -9,6 +9,7 @@ use super::SyscallResult;
 use crate::fs::notify::{rules::{IN_ACCESS, IN_MODIFY}, transferred};
 use alloc::vec::Vec;
 use crate::fs::devfs::{disk_file::DiskFile, DeviceType};
+use crate::fs::ufs::file::UfsFile;
 use crate::ipc::fd::{status_flags::{O_APPEND, O_NONBLOCK}, FileDescriptor, RegularFile};
 use crate::ipc::object::{IpcFile, WriteAt};
 use crate::ipc::FdKind;
@@ -49,6 +50,9 @@ fn write_vectors(fd: u64, entry: Option<&FileDescriptor>, vectors: Vec<IoVec>, l
             return transfer_result(write_disk_vectors(entry, disk, &vectors, length as usize));
         }
         if let FdKind::Ipc(object) = &entry.kind {
+            if let Some(file) = object.as_any().downcast_ref::<UfsFile>() {
+                return transfer_result(write_served_vectors(entry, file, &vectors, length as usize));
+            }
             if object.goes_on() {
                 return transfer_result(write_memory_vectors(entry, object.as_ref(), &vectors, length as usize));
             }
@@ -227,9 +231,16 @@ fn write_disk_vectors(entry: &FileDescriptor, disk: &DiskFile, vectors: &[IoVec]
     if !entry.writable() {
         return Err(errno::EBADF as u64);
     }
-    let status = entry.status_flags();
-    let written = disk.write(&gather(vectors, 0..disk.write_buffer_size(len), false)?, status & O_APPEND != 0)?;
-    super::synced::object(status, disk, written)
+    disk.write_synced(&gather(vectors, 0..disk.write_buffer_size(len), false)?, entry.status_flags())
+}
+
+/// One write of all the buffers to a file that a process serves. A buffer that
+/// cannot be read ends the bytes before it.
+fn write_served_vectors(entry: &FileDescriptor, file: &UfsFile, vectors: &[IoVec], len: usize) -> Result<u64, u64> {
+    if !entry.writable() {
+        return Err(errno::EBADF as u64);
+    }
+    file.write_call(len, entry.status_flags(), &mut |part| gather(vectors, part, true))
 }
 
 fn read_disk_vectors(entry: &FileDescriptor, disk: &DiskFile, ptr: u64, count: u64) -> Result<u64, u64> {
@@ -322,7 +333,7 @@ fn transfer_open(entry: &FileDescriptor, ptr: u64, count: i32, offset: u64, writ
         _ => None,
     };
     let userspace = match &entry.kind {
-        FdKind::Ipc(object) => object.as_any().downcast_ref::<crate::fs::ufs::file::UfsFile>(),
+        FdKind::Ipc(object) => object.as_any().downcast_ref::<UfsFile>(),
         _ => None,
     };
     if open.is_none() && userspace.is_none() {
@@ -341,7 +352,7 @@ fn transfer_open(entry: &FileDescriptor, ptr: u64, count: i32, offset: u64, writ
     if let Some(file) = userspace {
         return if write {
             file.pwritev_once(offset, len, |allowed| gather(&vectors, 0..allowed, false))
-                .and_then(|bytes| super::synced::object(entry.status_flags(), file, bytes))
+                .and_then(|bytes| super::synced::flushed(entry.status_flags(), bytes, |_| file.sync()))
         } else {
             scatter(&vectors, &file.preadv_once(offset, len)?)
         };

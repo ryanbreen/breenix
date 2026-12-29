@@ -149,6 +149,94 @@ fn directory_entries() {
     is("rmdir", call(84, [at("list\0")]), 0);
 }
 
+/// The bytes of the entries from here to the end, or an error. A listing that
+/// says 0 is asked again, since only the end says it twice.
+fn rest_of(number: u64, dir: u64) -> i64 {
+    let mut records = [0u8; 4096];
+    let mut bytes = 0;
+    loop {
+        match call(number, [dir, at_mut(&mut records), 4096]) {
+            0 => return bytes,
+            error if error < 0 => return error,
+            length => bytes += length,
+        }
+    }
+}
+
+/// getdents(2): a buffer too small for the next entry is EINVAL, and 0 is the end
+/// alone, for the old call and the newer one on every kind of folder.
+fn small_buffers() {
+    call(83, [at("few\0"), 0o755]);
+    call(3, [call(85, [at("few/a-name-that-is-longer-than-one-word\0"), 0o644]) as u64]);
+    for (number, name) in [(78, "getdents"), (217, "getdents64")] {
+        for folder in ["few\0", "/proc\0", "/proc/net\0", "/proc/self/fd\0", "/sys\0", "/dev\0", "/dev/pts\0"] {
+            say(name);
+            say(" of ");
+            say(&folder[..folder.len() - 1]);
+            say(":\n");
+            let dir = call(2, [at(folder), O_DIRECTORY, 0]);
+            if dir < 0 {
+                is("  open", dir, 0);
+                continue;
+            }
+            let dir = dir as u64;
+            let mut records = [0u8; 24];
+            is("  no room for the first entry", call(number, [dir, at_mut(&mut records), 8]), EINVAL);
+            // Room for the short names alone.
+            let mut last = 1;
+            while last > 0 {
+                last = call(number, [dir, at_mut(&mut records), 24]);
+            }
+            let rest = rest_of(number, dir);
+            is("  0 at the end, and EINVAL before it", last, if rest == 0 { 0 } else { EINVAL });
+            holds("  a larger buffer reads on", rest >= 0);
+            call(3, [dir]);
+        }
+    }
+    call(87, [at("few/a-name-that-is-longer-than-one-word\0")]);
+    call(84, [at("few\0")]);
+}
+
+/// ustat(2) of every filesystem that /proc/self/mounts names, by the st_dev that
+/// stat(2) gives, against what statfs(2) says of it.
+fn every_mount() {
+    let mut text = [0u8; 8192];
+    let fd = call(2, [at("/proc/self/mounts\0"), 0, 0]) as u64;
+    let mut length = 0;
+    while length < text.len() {
+        let count = call(0, [fd, at_mut(&mut text[length..]), (text.len() - length) as u64]);
+        if count <= 0 {
+            break;
+        }
+        length += count as usize;
+    }
+    call(3, [fd]);
+    let mut mounts = 0;
+    for line in text[..length].split(|byte| *byte == b'\n') {
+        let Some(place) = line.split(|byte| *byte == b' ').nth(1) else { continue };
+        let mut path = [0u8; 256];
+        if place.len() >= path.len() || place.contains(&b'\\') {
+            continue;
+        }
+        path[..place.len()].copy_from_slice(place);
+        let mut stat = [0u64; 18];
+        if call(4, [at(&path), at_mut(&mut stat)]) != 0 {
+            continue;
+        }
+        mounts += 1;
+        // Another program can change the figures between the two calls.
+        let mut same = false;
+        for _ in 0..8 {
+            let (mut statfs, mut ustat) = ([0u64; 15], [0u64; 4]);
+            same |= call(137, [at(&path), at_mut(&mut statfs)]) == 0 && call(136, [stat[0], at_mut(&mut ustat)]) == 0
+                && ustat[0] as u32 as u64 == statfs[3].min(i32::MAX as u64) && ustat[1] == statfs[6];
+        }
+        call(1, [1, at(&path), place.len() as u64]);
+        holds(": ustat has statfs's free blocks and inodes", same);
+    }
+    holds("mounts to ask about", mounts >= 3);
+}
+
 fn files() {
     call(95, [0o022]);
     let fd = call(85, [at("made\0"), 0o666]);
@@ -324,7 +412,9 @@ pub extern "C" fn run() -> ! {
     is("a directory to work in", call(83, [at("x86-calls.d\0"), 0o755]), 0);
     if call(80, [at("x86-calls.d\0")]) == 0 {
         directory_entries();
+        small_buffers();
         files();
+        every_mount();
         descriptors();
         promises();
         call(87, [at("made\0")]);

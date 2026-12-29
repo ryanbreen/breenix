@@ -685,7 +685,12 @@ fn write_with_limit(target: Target<'_>, buf_ptr: u64, count: u64, signal_limit: 
         }
     }
 
-    if let WriteOperation::Ipc { file, append, .. } = &write_op {
+    if let WriteOperation::Ipc { file, append, status, .. } = &write_op {
+        if let Some(served) = file.as_any().downcast_ref::<crate::fs::ufs::file::UfsFile>() {
+            return super::iovec::transfer_result(served.write_call(count as usize, *status, &mut |part| {
+                copy_from_user(buf_ptr + part.start as u64, part.len())
+            }));
+        }
         if file.goes_on() {
             let at = if *append { WriteAt::End } else { WriteAt::Position };
             return super::iovec::transfer_result(file.write_whole(count as usize, at, &mut |part| {
@@ -735,8 +740,10 @@ fn write_with_limit(target: Target<'_>, buf_ptr: u64, count: u64, signal_limit: 
             Err(e) => SyscallResult::Err(e),
         },
         WriteOperation::Ipc { file, append, is_nonblocking, status } => super::iovec::transfer_result(
-            file.write_with_status(&buffer, append, is_nonblocking)
-                .and_then(|bytes| super::synced::object(status, file.as_ref(), bytes)),
+            match file.as_any().downcast_ref::<crate::fs::devfs::disk_file::DiskFile>() {
+                Some(disk) => disk.write_synced(&buffer, status),
+                None => file.write_with_status(&buffer, append, is_nonblocking),
+            },
         ),
         WriteOperation::StdIo { is_nonblocking } => {
             if let Some(tty) = crate::tty::console() {
@@ -831,10 +838,15 @@ pub(crate) fn write_regular_file(
     signal_limit: bool,
 ) -> Result<u64, u64> {
     let mut position = file.position.enter()?;
-    write_entered_file(file, description, &mut position, unprivileged, size_limit, bytes, signal_limit)
+    super::synced::whole(
+        &mut position,
+        |position| write_entered_file(file, description, position, unprivileged, size_limit, bytes, signal_limit),
+        |bytes| super::synced::file(description.status_flags(), file.open.fs.as_ref(), &file.open.node, bytes),
+    )
 }
 
-/// `write_regular_file` for a caller that has entered the file's `position`.
+/// One piece of `write_regular_file`, for a caller that has entered the file's
+/// `position`, and that ends all its pieces as `synced` says.
 pub(crate) fn write_entered_file(
     file: &crate::ipc::fd::RegularFile,
     description: &crate::ipc::fd::OpenFileDescription,
@@ -864,11 +876,11 @@ pub(crate) fn write_entered_file(
     // when another open description writes to the same inode.
     match file.open.fs.write_from(&file.open.node, req, bytes) {
         Ok(written) => {
-            *position = written.offset + written.bytes as u64;
             if direct {
                 super::direct_io::settle(&file.open.node, written.offset, written.bytes as u64)?;
             }
-            super::synced::file(status, file.open.fs.as_ref(), &file.open.node, written.bytes as u64)
+            *position = written.offset + written.bytes as u64;
+            Ok(written.bytes as u64)
         }
         Err(error) => {
             if matches!(error, crate::fs::vfs::WriteError::FileSizeLimit) && signal_limit {
@@ -4232,7 +4244,9 @@ fn do_pwrite64(entry: &crate::ipc::fd::FileDescriptor, buf_ptr: u64, count: u64,
             if offset < 0 { return SyscallResult::Err(super::errno::EINVAL as u64); }
             let status = entry.status_flags();
             let written = file.pwrite(buf_ptr, count as usize, offset as u64, status & crate::ipc::fd::status_flags::O_APPEND != 0);
-            return super::iovec::transfer_result(written.and_then(|bytes| super::synced::object(status, file, bytes)));
+            return super::iovec::transfer_result(
+                written.and_then(|bytes| super::synced::flushed(status, bytes, |_| file.sync())),
+            );
         }
     }
 

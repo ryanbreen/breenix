@@ -25,7 +25,7 @@ use crate::ipc::object::{Deliver, IpcFile};
 use crate::ipc::sleep_mutex::SleepMutex;
 use crate::irq_safe_mutex::IrqSafeMutex;
 use crate::syscall::errno::*;
-use crate::syscall::userptr;
+use crate::syscall::{synced, userptr};
 use alloc::boxed::Box;
 use alloc::sync::Arc;
 
@@ -312,6 +312,30 @@ impl DiskFile {
         Ok(read)
     }
 
+    /// One write(2) or writev(2) by a description with the status flags `status`.
+    pub(crate) fn write_synced(&self, data: &[u8], status: u32) -> Result<u64, u64> {
+        let append = status & crate::ipc::fd::status_flags::O_APPEND != 0;
+        let mut position = self.position.enter()?;
+        synced::whole(
+            &mut position,
+            |position| self.write_entered(position, data, append),
+            |bytes| synced::flushed(status, bytes, |_| self.sync()),
+        )
+    }
+
+    /// With O_APPEND the position moves to the end first (open(2)), where a
+    /// device has no room.
+    fn write_entered(&self, position: &mut u64, data: &[u8], append: bool) -> Result<u64, u64> {
+        let written = self.write_to(data, |size| {
+            if append {
+                *position = size;
+            }
+            *position
+        })?;
+        *position += written;
+        Ok(written)
+    }
+
     /// Write where `at` says, given the device's size.
     fn write_to(&self, data: &[u8], at: impl FnOnce(u64) -> u64) -> Result<u64, u64> {
         self.claim()?;
@@ -422,18 +446,8 @@ impl IpcFile for DiskFile {
         requested.min(bytes::MOST)
     }
 
-    /// With O_APPEND the position moves to the end first (open(2)), where a
-    /// device has no room.
     fn write(&self, data: &[u8], append: bool) -> Result<u64, u64> {
-        let mut position = self.position.enter()?;
-        let written = self.write_to(data, |size| {
-            if append {
-                *position = size;
-            }
-            *position
-        })?;
-        *position += written;
-        Ok(written)
+        self.write_entered(&mut *self.position.enter()?, data, append)
     }
 
     fn write_at(&self, offset: u64, data: &[u8]) -> Result<u64, u64> {

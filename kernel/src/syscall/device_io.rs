@@ -71,7 +71,11 @@ impl<'a> Target<'a> {
                     return object.write_whole(count, WriteAt::Offset(offset), &mut |part| gather(part));
                 }
                 let written = object.write_at(offset, &gather(0..object.write_buffer_size(count))?)?;
-                super::synced::object(entry.status_flags(), *object, written)
+                // Of the objects here, only a disk has anything to flush.
+                match object.as_any().downcast_ref::<devfs::disk_file::DiskFile>() {
+                    Some(disk) => super::synced::flushed(entry.status_flags(), written, |_| disk.sync()),
+                    None => Ok(written),
+                }
             }
         }
     }
