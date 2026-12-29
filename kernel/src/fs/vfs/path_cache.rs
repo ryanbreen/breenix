@@ -9,7 +9,7 @@
 //! attributes or clone/upgrade a handle. A miss releases the slot before
 //! entering the backend, then validates its revision before publishing.
 
-use super::{FileSystem, NodeAttrs, NodeKind, VNode};
+use super::{FileSystem, NodeAttrs, NodeKind, Timestamp, VNode};
 use crate::{fs::errno::Errno, sync::{SpinLock, SpinLockGuard}, syscall::errno::ENOENT};
 use alloc::{
     sync::{Arc, Weak},
@@ -733,6 +733,16 @@ impl PathCache {
     }
 
     fn probe_attrs(&self, key: InodeKey, view: View) -> (Option<NodeAttrs>, u64) {
+        self.probe_attrs_with(key, view, |attrs| *attrs)
+    }
+
+    /// Whether relatime leaves the access time of `ino` as it is for a read
+    /// at `now`, or none without its current attributes.
+    pub(crate) fn read_keeps_times(&self, ino: u64, now: Timestamp) -> Option<bool> {
+        self.probe_attrs_with(self.key(ino), self.view()?, |attrs| !attrs.times.read_refreshes(now)).0
+    }
+
+    fn probe_attrs_with<R>(&self, key: InodeKey, view: View, read: impl FnOnce(&NodeAttrs) -> R) -> (Option<R>, u64) {
         #[cfg(all(target_arch = "aarch64", feature = "profile"))]
         crate::profile::tally(crate::profile::TALLY_ATTR_PROBE);
         #[cfg(test)]
@@ -751,7 +761,7 @@ impl PathCache {
                 entries[way].as_ref()
             })
             .filter(|attrs| attrs.key == key && attrs.view == view && attrs.current(generation))
-            .map(|attrs| attrs.value);
+            .map(|attrs| read(&attrs.value));
         (value, generation)
     }
 

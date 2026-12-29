@@ -3984,6 +3984,24 @@ fn do_pread64(fd: i32, buf_ptr: u64, count: u64, offset: i64) -> SyscallResult {
     super::iovec::transfer_result(read_file_at(fs.as_ref(), &node, offset as u64, buf_ptr, count, atime, true))
 }
 
+/// Copy up to `len` bytes of a file at `offset` straight into the caller's
+/// pages at `user`, or decline a range or a file that cannot be read that way.
+fn direct_read(
+    fs: &dyn crate::fs::vfs::FileSystem,
+    node: &crate::fs::vfs::VNode,
+    space: Option<&crate::memory::address_space::AddressSpace>,
+    offset: u64,
+    user: u64,
+    len: usize,
+    atime: bool,
+) -> Option<Result<crate::fs::vfs::DirectRead, crate::fs::errno::Errno>> {
+    if !atime || len == 0 || !crate::memory::layout::is_valid_user_range(user, len) {
+        return None;
+    }
+    let mut target = crate::memory::user_target::UserPages::new(space?, user, len);
+    fs.read_direct(node, offset, &mut target)
+}
+
 /// Read up to `count` bytes of a file at `position` into the caller's buffer:
 /// straight into the caller's pages where the filesystem and the pages allow it
 /// (docs/plans/seq-read-zero-copy-20261207.md), and otherwise through a bounded
@@ -3999,17 +4017,25 @@ fn read_file_at(
     atime: bool,
     whole: bool,
 ) -> Result<u64, u64> {
-    let size = fs.getattr(node.ino).map_err(u64::from)?.size;
-    let to_read = count.min(size.saturating_sub(position)) as usize;
     let space = crate::memory::address_space::current();
+    // A copy into the caller's pages knows the end of the file by itself, so
+    // the size is asked for only when that copy is not all of the read.
+    let mut first = crate::memory::layout::is_valid_user_range(buf_ptr, count as usize)
+        .then(|| direct_read(fs, node, space.as_deref(), position, buf_ptr, count as usize, atime));
+    let copied = match &first {
+        Some(Some(Ok(read))) if !read.blocked => return Ok(read.bytes as u64),
+        Some(Some(Ok(read))) => read.bytes,
+        _ => 0,
+    };
+    let size = fs.getattr(node.ino).map_err(u64::from)?.size;
+    let to_read = (count.min(size.saturating_sub(position)) as usize).max(copied);
     let direct = |offset, at: usize, len| {
-        if !atime { return None; }
         let user = buf_ptr.checked_add(at as u64)?;
-        if len == 0 || !crate::memory::layout::is_valid_user_range(user, len) {
-            return None;
-        }
-        let mut target = crate::memory::user_target::UserPages::new(space.as_deref()?, user, len);
-        Some(fs.read_direct(node, offset, &mut target)?.map(|read| match read.blocked {
+        let read = match first.take() {
+            Some(read) => read,
+            None => direct_read(fs, node, space.as_deref(), offset, user, len, atime),
+        };
+        Some(read?.map(|read| match read.blocked {
             true => regular_read::Direct::Blocked(read.bytes),
             false => regular_read::Direct::Done(read.bytes),
         }))

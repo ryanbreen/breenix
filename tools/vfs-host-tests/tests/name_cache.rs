@@ -773,6 +773,38 @@ fn warm_absolute_stat_uses_no_backend_passes() {
     assert_eq!(root.passes() - before, 0, "cache-only stat entered BreenFS");
 }
 
+/// A read that relatime leaves the access time alone for enters no mount for
+/// it, and the next read or stat has the attributes still. A read after a
+/// change, or a day after the last one, moves the time (mount(2), relatime).
+#[test]
+fn a_read_that_moves_no_access_time_keeps_the_cached_attributes() {
+    use crate::time::with_unix_time;
+    let (_registry, root) = fixture();
+    let ino = with_unix_time(10, || root.file(root.root, b"file"));
+    let node = root.fs.open(ino).unwrap();
+    let write = |at| with_unix_time(at, || {
+        root.fs.write(&node, WriteReq { at: WriteAt::Offset(0), limit: u64::MAX, clear_setid: false }, b"data").unwrap();
+    });
+    let read = |at| with_unix_time(at, || {
+        assert_eq!(root.fs.read(&node, 0, &mut [0; 4]), Ok(4));
+        root.fs.getattr(ino).unwrap().times.atime.sec
+    });
+    write(20);
+    // The stat after the first read records its time, and the next one's is kept.
+    assert_eq!((read(30), read(35)), (30, 30));
+    let before = root.passes();
+    for at in [40, 50, 60] {
+        assert_eq!(read(at), 30);
+    }
+    assert_eq!(root.passes(), before, "a read that moves no time entered BreenFS");
+    write(70);
+    assert_eq!(read(80), 80);
+    with_unix_time(90, || root.fs.setattr(ino, SetAttr { mode: Some(0o600), ..SetAttr::default() })).unwrap();
+    assert_eq!(read(100), 100);
+    assert_eq!(read(100 + 86_399), 100);
+    assert_eq!(read(100 + 86_400), 100 + 86_400);
+}
+
 #[test]
 fn repeated_deep_stat_uses_at_most_three_mount_passes() {
     let (_registry, root) = fixture();

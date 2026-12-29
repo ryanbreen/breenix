@@ -284,6 +284,8 @@ impl core::fmt::Debug for VNode {
 pub trait ReadTarget {
     /// The bytes wanted, from the target's byte 0.
     fn wanted(&self) -> usize;
+    /// The read is of `length` bytes, since the file ends there.
+    fn clip(&mut self, _length: usize) {}
     /// Start a run of copies.
     fn begin(&mut self) {}
     /// End the run.

@@ -6166,6 +6166,19 @@ impl<W: Wait + 'static> Clone for BreenFs<W> {
     }
 }
 impl<W: Wait + 'static> BreenFs<W> {
+    /// Record a read of `node`, unless relatime leaves its access time as it
+    /// is: a record retires the file's cached attributes, and the next read
+    /// and the next stat would enter the mount for the ones they had.
+    fn touch_read(&self, node: &VNode) {
+        let (sec, nsec) = crate::time::get_real_time_ns();
+        let now = Timestamp { sec, nsec: nsec as u32 };
+        let keeps = |cache: &PathCache| cache.read_keeps_times(node.ino, now)
+            .unwrap_or_else(|| self.getattr(node.ino).is_ok_and(|attrs| !attrs.times.read_refreshes(now)));
+        if !self.pathname_cache(node.ino).is_some_and(keeps) {
+            self.touch(node, true);
+        }
+    }
+
     /// `found` in the tree, or what `held` finds of a removed directory that
     /// someone still holds, which the tree no longer has.
     fn or_removed<T>(
@@ -12872,7 +12885,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         };
         // An empty read, or one at or past EOF, leaves atime alone.
         if atime && length != 0 {
-            self.touch(node, true);
+            self.touch_read(node);
         }
         Ok(length)
     }
@@ -12898,7 +12911,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             }
         }
         if atime && length != 0 {
-            self.touch(node, true);
+            self.touch_read(node);
         }
         Ok(length)
     }
@@ -12913,7 +12926,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             self.check_node(node)?;
             let read = crate::memory::file_map::read_cached_into(node, off, target, |node| self.readahead_hold(node))?;
             if read.bytes != 0 {
-                self.touch(node, true);
+                self.touch_read(node);
             }
             Ok(read)
         })())

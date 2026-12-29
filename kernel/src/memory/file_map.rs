@@ -4523,6 +4523,7 @@ pub(crate) fn read_cached_into<T: ReadTarget + ?Sized>(
         return Ok(DirectRead { bytes: 0, blocked: false });
     }
     let length = (size - offset).min(wanted as u64) as usize;
+    target.clip(length);
     let last = pages(offset + length as u64);
     // The bytes of the pages before `index`.
     let copied = |index: u64| (index.saturating_mul(PAGE_SIZE).saturating_sub(offset) as usize).min(length);
