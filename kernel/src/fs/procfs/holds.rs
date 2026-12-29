@@ -384,8 +384,8 @@ pub(super) fn read(pid: u64, h: Hold) -> Result<Vec<u8>, u64> {
             let m = crate::memory::address_space::MemorySnapshot::of(&space);
             let mapping = space.read();
             let data = mapping.image_data_size
-                + m.heap as u64
-                + m.stack as u64
+                + m.heap
+                + m.stack
                 + mapping
                     .vmas
                     .iter()
@@ -404,6 +404,29 @@ pub(super) fn read(pid: u64, h: Hold) -> Result<Vec<u8>, u64> {
         }
         // proc_pid_personality(5): the execution domain, in hexadecimal.
         Hold::Personality => inspect(pid, |p| rendered(format_args!("{:08x}\n", p.persona))),
+        #[cfg(target_arch = "aarch64")]
+        Hold::Syscall => {
+            // The registers are read in the hold that allowed it: a target that
+            // turns private afterward has shown what it held before. The scheduler
+            // ranks above the process manager, so its lock is only tried here.
+            let seen = loop {
+                let tried = inspect(pid, |p| {
+                    let thread = p.main_thread.as_ref().ok_or(2u64)?;
+                    Ok(crate::task::scheduler::try_blocked_at(thread.id()))
+                })?;
+                match tried {
+                    Some(seen) => break seen,
+                    None => core::hint::spin_loop(),
+                }
+            };
+            match seen {
+                None => rendered(format_args!("running\n")),
+                Some((None, sp, pc)) => rendered(format_args!("-1 {sp:#x} {pc:#x}\n")),
+                Some((Some([number, a, b, c, d, e, f]), sp, pc)) => rendered(format_args!(
+                    "{number} {a:#x} {b:#x} {c:#x} {d:#x} {e:#x} {f:#x} {sp:#x} {pc:#x}\n"
+                )),
+            }
+        }
         Hold::Comm | Hold::Limits => {
             let limits = {
                 let guard = crate::process::manager();

@@ -202,6 +202,9 @@ fn path_mtu_modes_and_estimates_follow_rfc_1191() {
     let far = Ip::from([0x20, 1, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
     assert_eq!((table.learn(far, 1500, 0, 400), table.learn(far, 1500, 1279, 400)), (None, None));
     assert_eq!((table.learn(far, 1500, 1280, 400), table.get(far, 401)), (Some(1280), Some(1280)));
+    // net.ipv4.route.flush is IPv4's alone.
+    table.forget_v4();
+    assert_eq!((table.get([192, 0, 2, 99].into(), 401), table.get(far, 401)), (None, Some(1280)));
 }
 
 #[test]

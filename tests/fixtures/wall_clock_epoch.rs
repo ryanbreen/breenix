@@ -118,6 +118,8 @@ pub mod arch_impl {
             pub fn calibrate() {
                 unreachable!("the boot clock was already calibrated")
             }
+            /// The counter's rate is right from the start.
+            pub fn correct_rate() {}
             pub fn nanoseconds_since_base() -> Option<u64> {
                 nanoseconds_at_tsc(rdtsc())
             }
@@ -325,4 +327,10 @@ fn main() {
     );
     COUNTER_READABLE.set(true);
     leap_second_without_a_thread();
+    // ADJ_TAI, whose value goes in `constant`.
+    let mut tx = [0i64; 26];
+    (tx[0], tx[6]) = (0x80, 37);
+    time::adjtimex(&mut tx, true).unwrap();
+    let (seconds, nanos) = time::get_real_time_ns();
+    assert_eq!(time::get_tai_ns(), (seconds + 37, nanos));
 }

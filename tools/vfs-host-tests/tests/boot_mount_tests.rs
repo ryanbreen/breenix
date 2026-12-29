@@ -246,7 +246,7 @@ fn stat_device(node: &crate::vfs::VNode) -> String {
 
 #[test]
 fn persistent_root_is_writable_with_existing_data_binds() {
-    let _registry = crate::statfs_support::TEST_MOUNTS.lock().unwrap();
+    let _registry = crate::statfs_support::TEST_MOUNTS.lock();
     let payload = format!("BREENIX-BOOT 3\ntarget persistent\ncmdline persistent_root=rw\nmount {NEW_SYSTEM} / rw\nuserland install-42\n");
     let intent = intent::parse(payload.as_bytes()).unwrap();
     let disk = cutover_system();
@@ -312,7 +312,7 @@ fn persistent_root_is_writable_with_existing_data_binds() {
 fn persistent_root_with_rejected_journal_slot_mounts_read_only_with_data_binds() {
     use crate::breenfs::{commit, journal_apply, recover};
 
-    let _registry = crate::statfs_support::TEST_MOUNTS.lock().unwrap();
+    let _registry = crate::statfs_support::TEST_MOUNTS.lock();
     let payload = format!("BREENIX-BOOT 3\ntarget persistent\ncmdline persistent_root=rw\nmount {NEW_SYSTEM} / rw\nuserland install-42\n");
     let intent = intent::parse(payload.as_bytes()).unwrap();
     let disk = cutover_system();
@@ -370,7 +370,7 @@ fn root_volume_unmount_releases_staging_custody() {
         fs::namei::{Mount, Target},
         vfs::{NodeKind, Remove, WriteAt, WriteReq},
     };
-    let _registry = crate::statfs_support::TEST_MOUNTS.lock().unwrap();
+    let _registry = crate::statfs_support::TEST_MOUNTS.lock();
     let payload = format!("BREENIX-BOOT 3\ntarget persistent\ncmdline persistent_root=rw\nmount {NEW_SYSTEM} / rw\nuserland install-42\n");
     let intent = intent::parse(payload.as_bytes()).unwrap();
     let disk = cutover_system();
@@ -400,7 +400,8 @@ fn root_volume_unmount_releases_staging_custody() {
     let paired = dir(breenix, b"paired", 0o040700);
     let stage = dir(paired, b"stage", 0o040755);
     let path = b"/run/breenix/paired/stage".to_vec();
-    let custody = run.open(stage).unwrap();
+    // The cache of names may keep the directory itself, so the mount gets a hold of its own.
+    let custody = Arc::new(run.open(stage).unwrap());
     let held = Arc::downgrade(&custody);
     assert_eq!(
         mount_root_volume(b"draft.new", 1, path.clone(), (run_id, stage), (run_id, paired), custody.clone()),
@@ -498,7 +499,7 @@ fn automated_test_mount_plan_refuses_persistent_partitions_before_probe() {
 fn cutover_serves_the_generation_with_writable_system_binds_and_home() {
     use crate::vfs::{NodeKind, WriteAt, WriteReq};
 
-    let _registry = crate::statfs_support::TEST_MOUNTS.lock().unwrap();
+    let _registry = crate::statfs_support::TEST_MOUNTS.lock();
     let intent = captured(CUTOVER);
     let mut plan = boot::prepare_mounts(Some(&intent), &formats(), |guid, _, _| {
         Ok(if guid == NEW_SYSTEM { cutover_system() } else { breenfs(NEW_HOME) })
@@ -649,7 +650,7 @@ fn watchdog_reads_persisted_generation_root_past_the_cache() {
 fn frozen_ext2_stat_preserves_pre_epoch_and_extended_times() {
     use crate::vfs::Timestamp;
 
-    let _registry = crate::statfs_support::TEST_MOUNTS.lock().unwrap();
+    let _registry = crate::statfs_support::TEST_MOUNTS.lock();
     for inode_size in [128usize, 256] {
         let disk = ext2(SYSTEM);
         let mut sector = [0; gpt::SECTOR];
@@ -705,7 +706,7 @@ fn arm_plan(
 
 #[test]
 fn format_three_mounts_migration_cutover_and_rescue_by_uuid() {
-    let _registry = crate::statfs_support::TEST_MOUNTS.lock().unwrap();
+    let _registry = crate::statfs_support::TEST_MOUNTS.lock();
     for (lines, expected) in [
         (
             MIGRATION,
@@ -770,7 +771,7 @@ fn format_three_mounts_migration_cutover_and_rescue_by_uuid() {
 fn a_persistent_volume_refuses_writers_after_it_is_unmounted() {
     use crate::block::claims::{Claim, Refused};
 
-    let _registry = crate::statfs_support::TEST_MOUNTS.lock().unwrap();
+    let _registry = crate::statfs_support::TEST_MOUNTS.lock();
     let intent = captured(RESCUE);
     let plan = boot::prepare_mounts(Some(&intent), &formats(), |guid, _, _| Ok(breenfs(guid))).unwrap().unwrap();
     boot::keep_from_writers(plan.iter().map(boot::MountLine::device)).unwrap();

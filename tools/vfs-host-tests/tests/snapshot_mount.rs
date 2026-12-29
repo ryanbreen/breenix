@@ -165,7 +165,7 @@ fn native_unmount_refuses_custody_and_keeps_the_mount_available() {
         mount as registry, namei::{Mount, Target}, TEST_MOUNTS,
     };
 
-    let _serial = TEST_MOUNTS.lock().unwrap();
+    let _serial = TEST_MOUNTS.lock();
     let (disk, _, _) = fixture();
     let id = 151;
     let fs = named(disk, Some(b"root=work"), true, id).unwrap();

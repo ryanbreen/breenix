@@ -382,9 +382,7 @@ impl ForkCopy {
                 mapping.signal_return = parent.mapping.signal_return;
             }
             mapping.mmap_hint = parent.mapping.mmap_hint;
-            mapping.memory_usage.code_size = parent.mapping.memory_usage.code_size;
-            mapping.memory_usage.heap_size = parent.mapping.memory_usage.heap_size;
-            mapping.memory_usage.stack_size = parent.mapping.memory_usage.stack_size;
+            mapping.bottom_up = parent.mapping.bottom_up;
             mapping.segments = parent.mapping.segments.clone();
             mapping.image_size = parent.mapping.image_size;
             mapping.image_data_size = parent.mapping.image_data_size;
@@ -1402,14 +1400,10 @@ impl ProcessManager {
             heap_base
         );
 
-        // Update memory usage
-        space.mapping.memory_usage.code_size = elf_data.len();
-
         // The user stack, where exec puts it: pages the process page table
         // owns, returned with its other leaves.
         use crate::memory::layout::{USER_STACK_REGION_START, USER_STACK_SIZE};
         let stack_top = VirtAddr::new(USER_STACK_REGION_START + USER_STACK_SIZE as u64);
-        space.mapping.memory_usage.stack_size = USER_STACK_SIZE;
         space.tables.stack_top = stack_top.as_u64();
         space.tables.stack_bottom = stack_top.as_u64() - USER_STACK_SIZE as u64;
 
@@ -1533,9 +1527,9 @@ impl ProcessManager {
     ) -> Result<Option<Thread>, &'static str> {
         // --- Page table + ELF load (build_process_at's block) ---
         // A filesystem image arrives already read into its own table.
-        let (mut page_table, loaded_elf, code_size, image_vmas) = match image.into_loaded(pid.as_u64()) {
-            crate::exec_elf::Loaded::Mapped(page_table, loaded_elf, code_size, vmas) => {
-                (page_table, loaded_elf, code_size, vmas)
+        let (mut page_table, loaded_elf, image_vmas) = match image.into_loaded(pid.as_u64()) {
+            crate::exec_elf::Loaded::Mapped(page_table, loaded_elf, vmas) => {
+                (page_table, loaded_elf, vmas)
             }
             crate::exec_elf::Loaded::Bytes(elf_data) => {
                 let mut page_table = crate::memory::process_memory::UnpublishedPageTable::new(
@@ -1550,7 +1544,7 @@ impl ProcessManager {
                     pid.as_u64(),
                 )?;
                 let loaded_elf = elf::load_elf_into_page_table(&elf_data, page_table.as_mut())?;
-                (page_table, loaded_elf, elf_data.len(), crate::memory::vma_index::VmaIndex::new())
+                (page_table, loaded_elf, crate::memory::vma_index::VmaIndex::new())
             }
         };
 
@@ -1626,7 +1620,7 @@ impl ProcessManager {
             Some(page_table.publish()),
             pid.as_u64(),
         );
-        space.mapping.vmas = image_vmas;
+        space.mapping.start_image(image_vmas, inherit.as_ref().map_or(0, |inherit| inherit.persona));
         // Unpublished-construction ownership boundary (issue 588). From here
         // until the row insert below, every error exit drops this guard, which
         // releases the address space through the same never-installed path exec
@@ -1642,7 +1636,6 @@ impl ProcessManager {
         space.mapping.image_data_size = loaded_elf.data_size;
         space.mapping.heap_start = heap_base;
         space.mapping.heap_end = heap_base;
-        space.mapping.memory_usage.code_size = code_size;
 
         // --- Stack: where exec puts it, pages the process page table owns ---
         // The stack holds the argument list and the environment, as exec's
@@ -1651,7 +1644,6 @@ impl ProcessManager {
         use crate::memory::layout::{USER_STACK_REGION_START, USER_STACK_SIZE};
         let stack_top = VirtAddr::new(USER_STACK_REGION_START + USER_STACK_SIZE as u64);
         let stack_bottom = stack_top - user_stack_size as u64;
-        space.mapping.memory_usage.stack_size = user_stack_size;
         space.tables.stack_top = stack_top.as_u64();
         space.tables.stack_bottom = stack_bottom.as_u64();
 
@@ -1731,6 +1723,7 @@ impl ProcessManager {
                 process.nice = inherit.nice;
                 process.oom_score_adj = inherit.oom_score_adj;
                 process.persona = inherit.persona;
+                process.start_persona(false);
                 process.login_tag = inherit.login_tag;
                 process.ioprio = inherit.ioprio;
                 process.signals.thread.usage.set_nice(process.nice);
@@ -1926,9 +1919,6 @@ impl ProcessManager {
             heap_base
         );
 
-        // Update memory usage
-        space.mapping.memory_usage.code_size = elf_data.len();
-
         // The user stack, below USER_STACK_REGION_START as exec puts it: pages
         // the process page table owns, returned with its other leaves.
         use crate::arch_impl::aarch64::constants::USER_STACK_REGION_START;
@@ -1943,7 +1933,6 @@ impl ProcessManager {
             user_stack_top
         );
 
-        space.mapping.memory_usage.stack_size = USER_STACK_SIZE;
         space.tables.stack_top = user_stack_top;
         space.tables.stack_bottom = user_stack_bottom;
 
@@ -2090,9 +2079,9 @@ impl ProcessManager {
         crate::diag_println!(
             "manager.create_process_with_argv [ARM64]: Creating ProcessPageTable"
         );
-        let (page_table, loaded_elf, code_size, image_vmas) = match image.into_loaded(pid.as_u64()) {
-            crate::exec_elf::Loaded::Mapped(page_table, loaded_elf, code_size, vmas) => {
-                (page_table, loaded_elf, code_size, vmas)
+        let (page_table, loaded_elf, image_vmas) = match image.into_loaded(pid.as_u64()) {
+            crate::exec_elf::Loaded::Mapped(page_table, loaded_elf, vmas) => {
+                (page_table, loaded_elf, vmas)
             }
             crate::exec_elf::Loaded::Bytes(elf_data) => {
                 let mut page_table = crate::memory::process_memory::UnpublishedPageTable::new(
@@ -2110,7 +2099,7 @@ impl ProcessManager {
                     &elf_data,
                     page_table.as_mut(),
                 )?;
-                (page_table, loaded_elf, elf_data.len(), crate::memory::vma_index::VmaIndex::new())
+                (page_table, loaded_elf, crate::memory::vma_index::VmaIndex::new())
             }
         };
         crate::diag_println!(
@@ -2152,7 +2141,7 @@ impl ProcessManager {
             Some(page_table.publish()),
             pid.as_u64(),
         );
-        space.mapping.vmas = image_vmas;
+        space.mapping.start_image(image_vmas, inherit.as_ref().map_or(0, |inherit| inherit.persona));
         // Unpublished-construction ownership boundary (issue 588). From here
         // until the row insert below, every error exit drops this guard, which
         // releases the address space through the same never-installed path exec
@@ -2169,9 +2158,6 @@ impl ProcessManager {
         space.mapping.image_data_size = loaded_elf.data_size;
         space.mapping.heap_start = heap_base;
         space.mapping.heap_end = heap_base;
-
-        // Update memory usage
-        space.mapping.memory_usage.code_size = code_size;
 
         // The user stack, below USER_STACK_REGION_START as exec puts it: pages
         // the process page table owns, returned with its other leaves.
@@ -2191,7 +2177,6 @@ impl ProcessManager {
             user_stack_top
         );
 
-        space.mapping.memory_usage.stack_size = user_stack_size;
         space.tables.stack_top = user_stack_top;
         space.tables.stack_bottom = user_stack_bottom;
 
@@ -3882,9 +3867,7 @@ impl ProcessManager {
             mapping.signal_return = parent_mapping.signal_return;
         }
         mapping.mmap_hint = parent_mapping.mmap_hint;
-        mapping.memory_usage.code_size = parent_mapping.memory_usage.code_size;
-        mapping.memory_usage.heap_size = parent_mapping.memory_usage.heap_size;
-        mapping.memory_usage.stack_size = parent_mapping.memory_usage.stack_size;
+        mapping.bottom_up = parent_mapping.bottom_up;
         mapping.segments = parent_mapping.segments.clone();
         mapping.image_size = parent_mapping.image_size;
         mapping.image_data_size = parent_mapping.image_data_size;
@@ -5296,9 +5279,8 @@ impl ProcessManager {
         process.clear_child_tid = None;
         process.signals.drop_timer_signals();
         // Reset mmap state for the new address space
-        space.mapping.mmap_hint = crate::memory::vma::MMAP_REGION_END;
-        space.mapping.vmas.clear();
-        space.mapping.mmap_gaps = None;
+        process.start_persona(false);
+        space.mapping.start_image(crate::memory::vma_index::VmaIndex::new(), process.persona);
         space.tables.memory_locks.clear();
         process.publish_fd_table();
         // Close FD_CLOEXEC file descriptors per POSIX
@@ -5536,7 +5518,7 @@ impl ProcessManager {
         // arrives already read into a table cleared by clear_exec_table.
         log::debug!("exec_process_with_argv: Loading ELF into new page table...");
         let (mut new_page_table, loaded_elf, exec_vmas) = match image_source.into_loaded(pid.as_u64()) {
-            crate::exec_elf::Loaded::Mapped(new_page_table, loaded_elf, _, vmas) => (new_page_table, loaded_elf, vmas),
+            crate::exec_elf::Loaded::Mapped(new_page_table, loaded_elf, vmas) => (new_page_table, loaded_elf, vmas),
             crate::exec_elf::Loaded::Bytes(elf_data) => {
                 // Reserve the Box before allocating a root, so ENOMEM cannot strand it.
                 let mut table_storage =
@@ -5774,14 +5756,10 @@ impl ProcessManager {
         // The thread's exit-notification word belonged to the old image.
         process.clear_child_tid = None;
         process.signals.drop_timer_signals();
-        space.mapping.mmap_hint = crate::memory::vma::MMAP_REGION_END;
-        #[cfg(target_arch = "x86_64")]
-        {
-            space.mapping.vmas = exec_vmas;
-        }
+        process.start_persona(set_id);
         #[cfg(target_arch = "aarch64")]
-        space.mapping.vmas.clear();
-        space.mapping.mmap_gaps = None;
+        let exec_vmas = crate::memory::vma_index::VmaIndex::new();
+        space.mapping.start_image(exec_vmas, process.persona);
         space.tables.memory_locks.clear();
 
         process.publish_fd_table();
@@ -5991,7 +5969,7 @@ impl ProcessManager {
         // clear_exec_table.
         log::debug!("exec_process_with_argv [ARM64]: Loading ELF into new page table...");
         let (mut new_page_table, loaded_elf, exec_vmas) = match image_source.into_loaded(pid.as_u64()) {
-            crate::exec_elf::Loaded::Mapped(new_page_table, loaded_elf, _, vmas) => (new_page_table, loaded_elf, vmas),
+            crate::exec_elf::Loaded::Mapped(new_page_table, loaded_elf, vmas) => (new_page_table, loaded_elf, vmas),
             crate::exec_elf::Loaded::Bytes(elf_data) => {
                 // Reserve the Box before allocating a root, so ENOMEM cannot strand it.
                 let mut table_storage =
@@ -6226,11 +6204,8 @@ impl ProcessManager {
         // The thread's exit-notification word belonged to the old image.
         process.clear_child_tid = None;
         process.signals.drop_timer_signals();
-        space.mapping.mmap_hint = crate::memory::vma::MMAP_REGION_END;
-        {
-            space.mapping.vmas = exec_vmas;
-        }
-        space.mapping.mmap_gaps = None;
+        process.start_persona(set_id);
+        space.mapping.start_image(exec_vmas, process.persona);
         space.tables.memory_locks.clear();
 
         process.publish_fd_table();
@@ -6588,9 +6563,8 @@ impl ProcessManager {
         // The thread's exit-notification word belonged to the old image.
         process.clear_child_tid = None;
         process.signals.drop_timer_signals();
-        space.mapping.mmap_hint = crate::memory::vma::MMAP_REGION_END;
-        space.mapping.vmas.clear();
-        space.mapping.mmap_gaps = None;
+        process.start_persona(false);
+        space.mapping.start_image(crate::memory::vma_index::VmaIndex::new(), process.persona);
         space.tables.memory_locks.clear();
         process.publish_fd_table();
         // Close FD_CLOEXEC file descriptors per POSIX

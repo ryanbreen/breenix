@@ -131,6 +131,12 @@ pub mod address_space {
     thread_local! {
         /// What another process does before the next call for this row's space.
         pub static BEFORE_CURRENT: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+        /// This row's READ_IMPLIES_EXEC.
+        pub static READS_EXECUTE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    pub fn read_implies_exec() -> bool {
+        READS_EXECUTE.get()
     }
 
     pub struct Mapping {

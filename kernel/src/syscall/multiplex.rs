@@ -767,7 +767,8 @@ pub(super) fn select(nfds: i32, read: u64, write: u64, except: u64, tv: u64) -> 
     let start = now();
     result(duration(tv, 1_000_000).and_then(|timeout| {
         let ret = select_wait(nfds, [read, write, except], timeout);
-        if let Some(n) = timeout {
+        let sticky = || super::leaf::caller_persona() & crate::process::persona::STICKY_TIMEOUTS != 0;
+        if let Some(n) = timeout.filter(|_| !sticky()) {
             let left = n.saturating_sub(now().saturating_sub(start));
             // Timeout writeback is advisory and cannot erase a completed wait.
             let _ = userptr::copy_to_user(

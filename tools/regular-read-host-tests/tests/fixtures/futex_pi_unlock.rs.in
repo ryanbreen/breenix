@@ -324,7 +324,7 @@ mod futex {
         assert_eq!((table.pi_unlock((0, 2), 2, 5), read_pi_word(2)), (Ok(true), Ok(42)));
         // Nothing has the number that the thread had before.
         set(43);
-        assert!(matches!((lock(&mut table, 7), read_pi_word(2)), (PiAttempt::Acquired, Ok(word)) if word == 7 | FUTEX_OWNER_DIED));
+        assert!(matches!((lock(&mut table, 7), read_pi_word(2)), (PiAttempt::Failed(e), Ok(43)) if e == crate::errno::ESRCH as u64));
     }
 
     /// Threads wait for thread 42 when it ends or calls exec, and for thread 43

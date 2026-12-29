@@ -476,6 +476,7 @@ pub fn copy_process_state(parent_process: &Process, child_process: &mut Process)
     // address space was built with them, and replacing them here would leave
     // it enforcing other limits than the row reports (#3375 review).
     child_process.signals.follow_dispositions(&parent_process.signals);
+    child_process.persona = parent_process.persona;
 
     // Verify/correct process group and session IDs.
     if child_process.pgid != parent_process.pgid {

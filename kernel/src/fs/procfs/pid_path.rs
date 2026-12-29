@@ -53,12 +53,16 @@ pub enum Hold {
     Ns,
     /// proc_pid_mounts(5): as public as `Mountinfo`.
     Mounts,
+    /// proc_pid_syscall(5): private, as the page's ptrace access check makes it.
+    Syscall,
     NsLink(NsLink),
 }
 impl Hold {
-    pub const NAMES: [&'static str; 15] = [
+    /// The inode slot of `oom_score`, after the last `NsLink`'s.
+    pub const OOM_SCORE: usize = 26;
+    pub const NAMES: [&'static str; 16] = [
         "fd", "fdinfo", "cwd", "root", "environ", "comm", "limits", "statm", "io", "maps", "smaps", "mountinfo",
-        "personality", "ns", "mounts",
+        "personality", "ns", "mounts", "syscall",
     ];
     pub fn parse(name: &str) -> Option<Self> {
         use Hold::*;
@@ -78,6 +82,8 @@ impl Hold {
             "personality" => Personality,
             "ns" => Ns,
             "mounts" => Mounts,
+            // An x86-64 frame does not say whether a call or a fault made it.
+            "syscall" if cfg!(any(test, target_arch = "aarch64")) => Syscall,
             _ => {
                 let (dir, n) = name.split_once('/')?;
                 if dir == "ns" {
@@ -116,9 +122,10 @@ impl Hold {
             Personality => 12,
             Ns => 13,
             Mounts => 14,
-            NsLink(link) => 15 + link.slot(),
-            Link(n) => 25 + 2 * n as usize,
-            Info(n) => 26 + 2 * n as usize,
+            Syscall => 15,
+            NsLink(link) => 16 + link.slot(),
+            Link(n) => Self::OOM_SCORE + 1 + 2 * n as usize,
+            Info(n) => Self::OOM_SCORE + 2 + 2 * n as usize,
         }
     }
 }
@@ -142,6 +149,7 @@ fn descriptor_and_process_visibility() {
         assert!(h.private() && h.link(), "{name}");
         slots.push(h.slot());
     }
+    slots.push(Hold::OOM_SCORE);
     slots.extend([Hold::Link(0), Hold::Info(0), Hold::Link(1), Hold::Info(1)].map(Hold::slot));
     assert!(slots.windows(2).all(|pair| pair[0] < pair[1]), "{slots:?}");
     for path in ["fd/-1", "fd/01", "fd/2147483648", "fdinfo/1/x", "ns/", "ns/user/x", "ns/zzz"] {

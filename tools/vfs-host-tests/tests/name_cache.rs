@@ -8,13 +8,13 @@ use crate::{
     model::image,
     permissions::Credentials,
     read_conformance::{Disk, NoWait},
-    statfs_support::{mount, TEST_MOUNTS},
+    statfs_support::{mount, HeldMounts, TEST_MOUNTS},
     syscall_errno::{EACCES, EBUSY, EEXIST, ENOENT, EROFS},
     vfs::{
         FileSystem, NewNode, NodeAttrs, Remove, RenameMode, SetAttr, Timestamp, WriteAt, WriteReq,
     },
 };
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 
 struct Mount {
     id: usize,
@@ -138,10 +138,8 @@ impl Drop for Mount {
     }
 }
 
-fn fixture() -> (MutexGuard<'static, ()>, Mount) {
-    let registry = TEST_MOUNTS
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
+fn fixture() -> (HeldMounts, Mount) {
+    let registry = TEST_MOUNTS.lock();
     let root = Mount::new(b"/", None, None);
     (registry, root)
 }

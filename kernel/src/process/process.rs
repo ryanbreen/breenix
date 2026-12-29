@@ -649,18 +649,6 @@ pub struct Process {
     pub trace: Option<Box<super::ptrace::Trace<ProcessId>>>,
 }
 
-/// Memory usage tracking
-#[derive(Debug, Default)]
-pub struct MemoryUsage {
-    /// Size of loaded program segments in bytes
-    pub code_size: usize,
-    /// Size of allocated heap in bytes
-    #[allow(dead_code)]
-    pub heap_size: usize,
-    /// Size of allocated stack in bytes
-    pub stack_size: usize,
-}
-
 /// The `exec_id` of the next program image an exec installs.
 static NEXT_EXEC_ID: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(1);
 
@@ -916,6 +904,19 @@ impl Process {
         child.namespaces = parent.namespaces.clone();
         child.forked_without_exec = true;
         Ok(child)
+    }
+
+    /// Set the execution domain, and the flag in it that new mappings read.
+    pub fn set_persona(&mut self, persona: u32) {
+        self.persona = persona;
+        let reads_execute = persona & super::persona::READ_IMPLIES_EXEC != 0;
+        self.signals.thread.read_implies_exec.store(reads_execute, core::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// The execution domain of the program that an exec or a spawn starts here.
+    /// `set_id` is whether its file has an ID to give, which no_new_privs withholds.
+    pub fn start_persona(&mut self, set_id: bool) {
+        self.set_persona(super::persona::after_exec(self.persona, set_id && !self.cred.no_new_privs));
     }
 
     /// Name the row after the program it now runs.

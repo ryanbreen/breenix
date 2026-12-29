@@ -114,6 +114,27 @@ impl TouchedTimes {
             if saved.generation == frozen { saved.inherited = false; }
         }
     }
+    /// Keep the later of `stamps` and those of `generation`.
+    pub fn record_latest(&self, generation: u64, stamps: Stamps) {
+        let slot = (generation & 1) as usize;
+        self.access[slot].fetch_max(stamps.access, Ordering::SeqCst);
+        self.modify[slot].fetch_max(stamps.modify, Ordering::SeqCst);
+    }
+    /// Take what the open `generation` has not applied: what it inherits from
+    /// the one before, and its own. `forked` says that its view was.
+    pub fn take_pending(&self, generation: u64, forked: bool) -> (Stamps, Stamps) {
+        let mut open = self.take(generation);
+        if forked {
+            // Scratch was forked before N applied its deferred times. Inherit
+            // those once, before this inode's first N+1 observation or edit.
+            // This also covers the scratch view used during bounded replay.
+            return (self.inherit_frozen(generation - 1), open);
+        }
+        let late = self.take_unsampled(generation - 1);
+        open.access = open.access.max(late.access);
+        open.modify = open.modify.max(late.modify);
+        (Stamps::default(), open)
+    }
     /// Recover a stamp whose notification missed the previous freeze. Once
     /// sampled, any subsequent producer in that slot retries in the open slot.
     pub fn take_unsampled(&self, generation: u64) -> Stamps {

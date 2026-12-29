@@ -8,7 +8,7 @@
 //! priority-inheritance futexes behind PTHREAD_PRIO_INHERIT mutexes. The word
 //! holds its owner's thread ID, with FUTEX_WAITERS set while threads are
 //! blocked on it in the kernel and FUTEX_OWNER_DIED once an owner ended
-//! holding it. While threads are blocked, the owner runs at the highest of
+//! holding it while they were. While threads are blocked, the owner runs at the highest of
 //! their ranks, and so on along a chain of owners each blocked on the next;
 //! unlocking hands the futex to the highest-ranked waiter and drops what the
 //! unlocker had inherited through it.
@@ -319,9 +319,10 @@ impl FutexTable {
     }
 
     /// One attempt by thread `me` to take the priority-inheritance futex
-    /// `key` at `uaddr`: take it if it is free or its owner is gone,
-    /// otherwise (unless `trylock`) queue on it and publish the blocked state
-    /// to wake at `deadline`.
+    /// `key` at `uaddr`: take it if it is free or its owner ended while
+    /// threads waited, otherwise (unless `trylock`) queue on it and publish
+    /// the blocked state to wake at `deadline`. ESRCH if the word names a
+    /// thread that does not exist and nobody waits (futex(2)).
     fn pi_attempt(&mut self, key: FutexKey, uaddr: u64, me: u64, trylock: bool, deadline: Deadline) -> PiAttempt {
         let word = match read_pi_word(uaddr) {
             Ok(word) => word,
@@ -344,6 +345,8 @@ impl FutexTable {
         let owner_state = if owner == 0 { OwnerState::Gone } else { owner_state(owner) };
         let died = if named == 0 {
             Some(word & FUTEX_OWNER_DIED)
+        } else if owner_state == OwnerState::Gone && state.is_none() {
+            return PiAttempt::Failed(super::errno::ESRCH as u64);
         } else if owner_state == OwnerState::Gone || given_up && owner_state == OwnerState::Live {
             Some(FUTEX_OWNER_DIED)
         } else {

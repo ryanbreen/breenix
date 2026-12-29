@@ -38,12 +38,19 @@ fn main() {
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     fs::write(out.join("path_file.rs"), &text[text.find("struct PathFile {").unwrap()
         ..text.find("impl core::fmt::Debug for PathFile").unwrap()]).unwrap();
-    // Run fsync and syncfs over descriptors that the host fixture supplies.
-    let sync = ["pub fn sys_fsync(", "pub fn sys_syncfs("].map(|marker| {
+    // Run fsync, syncfs, and the freeze over descriptors that the host fixture supplies.
+    let source = "../../kernel/src/syscall/file_ioctl.rs";
+    println!("cargo:rerun-if-changed={source}");
+    let ioctls = fs::read_to_string(source).unwrap();
+    let sync = [
+        (&text, "pub fn sys_fsync("), (&text, "pub fn sys_syncfs("), (&text, "pub(super) fn held_filesystem("),
+        (&ioctls, "pub fn freeze("), (&ioctls, "fn answer("),
+    ].map(|(text, marker)| {
         let start = text.find(marker).unwrap();
         &text[start..start + text[start..].find("\n}").unwrap() + 2]
     });
-    fs::write(out.join("syncfs.rs"), sync.join("\n").replace("crate::fs::ufs::", "super::ufs::")).unwrap();
+    fs::write(out.join("syncfs.rs"), sync.join("\n").replace("crate::fs::ufs::", "super::ufs::")
+        .replace("crate::ipc::fd::", "super::").replace("super::fs::", "").replace("crate::fs::vfs::", "crate::vfs::")).unwrap();
     let stat = &text[text.find("/// stat structure (Linux").unwrap()
         ..text.find("use crate::fs::permissions::Credentials as FileCredentials").unwrap()];
     let source = "../../kernel/src/syscall/fs/virtual_node.rs";

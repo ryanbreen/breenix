@@ -17,7 +17,22 @@ mod ipc {
         pub static USER_PAGES_HARD: AtomicUsize = AtomicUsize::new(0);
     }
 }
+mod memory {
+    pub mod swap {
+        pub static SWAPPINESS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+        pub fn set_swappiness(share: u8) {
+            SWAPPINESS.store(share, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    pub mod file_map {
+        pub static DROPS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+        pub fn drop_clean_pages() {
+            DROPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+}
 mod net {
+    pub fn forget_v4_path_mtus() {}
     pub mod inet6 {
         pub static KEY: std::sync::Mutex<Option<[u8; 16]>> = std::sync::Mutex::new(None);
         pub fn set_key(key: [u8; 16]) {
@@ -53,6 +68,13 @@ mod fs {
     }
     pub mod procfs {
         pub use crate::sysctl;
+    }
+    pub mod vfs {
+        pub mod path_cache {
+            pub fn forget() {
+                crate::memory::file_map::DROPS.fetch_add(10, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
     }
 }
 mod syscall {
@@ -103,6 +125,7 @@ mod process {
             KernelLog,
             Reboot,
             PipeSize,
+            Swap,
             Administer,
         }
         pub fn require(op: Operation) -> Result<(), u64> {
@@ -114,6 +137,7 @@ mod process {
                     | Operation::NetAdmin
                     | Operation::Reboot
                     | Operation::PipeSize
+                    | Operation::Swap
                     | Operation::Administer => crate::errno::EPERM,
                     Operation::KernelLog => crate::errno::EACCES,
                 } as u64)
@@ -240,8 +264,9 @@ fn only_the_listed_leaves_are_writable_and_no_flat_aliases() {
         writable,
         [
             "accept_ra", "accept_ra", "accept_ra", "autoconf", "autoconf", "autoconf", "ctrl-alt-del", "domainname",
-            "hostname", "max_queued_events", "max_user_instances", "max_user_watches", "ping_group_range", "pipe-user-pages-hard", "pipe-user-pages-soft", "printk",
-            "stable_secret", "use_tempaddr", "use_tempaddr", "use_tempaddr"
+            "drop_caches", "flush", "hostname", "max_queued_events", "max_user_instances", "max_user_watches",
+            "ping_group_range", "pipe-user-pages-hard", "pipe-user-pages-soft", "printk", "stable_secret",
+            "swappiness", "use_tempaddr", "use_tempaddr", "use_tempaddr"
         ]
     );
     assert_eq!(Sys::children("/proc/sys/kernel/random").count(), 2);
@@ -253,6 +278,26 @@ fn only_the_listed_leaves_are_writable_and_no_flat_aliases() {
             .count(),
         0
     );
+}
+
+/// admin-guide/sysctl/vm: the ranges that Linux takes.
+#[test]
+fn swappiness_and_drop_caches_take_what_linux_takes() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let bad = Err(errno::EINVAL as u64);
+    ROOT.set(false);
+    assert_eq!(Sys::Swappiness.write(0, b"10"), Err(errno::EPERM as u64));
+    ROOT.set(true);
+    Sys::Swappiness.write(0, b"200\n").unwrap();
+    for text in ["", "-1", "201", "456", "x"] {
+        assert_eq!(Sys::Swappiness.write(0, text.as_bytes()), bad, "{text:?}");
+    }
+    assert_eq!(memory::swap::SWAPPINESS.load(Relaxed), 200);
+    for (text, drops) in [("1", 1), ("2", 11), ("3\n", 22), ("4", 22)] {
+        Sys::DropCaches.write(0, text.as_bytes()).unwrap();
+        assert_eq!(memory::file_map::DROPS.load(Relaxed), drops, "{text:?}");
+    }
+    assert_eq!((Sys::DropCaches.write(0, b"0"), Sys::DropCaches.write(0, b"5")), (bad, bad));
 }
 
 /// networking/ip-sysctl: use_tempaddr, one setting by two names.

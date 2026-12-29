@@ -475,3 +475,42 @@ fn hostile_packets_change_nothing() {
     }
     frames();
 }
+
+/// Every number of the range has an IPv4 socket: one of the kernel's choice is still
+/// free wherever bind(2) to it would work, as on Debian 13, and nowhere else.
+#[test]
+fn a_port_of_the_kernels_choice_is_one_that_bind_would_take() {
+    use crate::net::tcp_ident::{EPHEMERAL_FIRST, EPHEMERAL_LAST};
+    let _serial = serial();
+    let with = |family: u16, options: fn(&mut SockOpts)| {
+        let sk = Socket::new(family, 2, 17, SocketProto::Udp(UdpSock::new().unwrap())).unwrap();
+        sk.common.with_opts(options);
+        sk
+    };
+    let ipv4 = |last: u8, port| SockAddr::Inet { addr: [127, 0, 0, last], port };
+    let holders: Vec<_> = (EPHEMERAL_FIRST..=EPHEMERAL_LAST).map(|port| {
+        let sk = with(2, |options| options.reuseaddr = true);
+        sk.ops().bind(&sk, &ipv4(1, port)).unwrap();
+        sk
+    }).collect();
+    let own = |sk: Arc<Socket>, to: SockAddr| {
+        sk.ops().bind(&sk, &to).map(|()| match sk.ops().local_name(&sk) {
+            SockAddr::Inet { port, .. } | SockAddr::Inet6 { port, .. } => {
+                (EPHEMERAL_FIRST..=EPHEMERAL_LAST).contains(&port)
+            }
+            _ => false,
+        })
+    };
+    let any = || at(UNSPECIFIED, 0, 0);
+    assert_eq!(own(with(10, |options| options.v6only = true), any()), Ok(true), "IPv6 alone");
+    assert_eq!(own(with(2, |_| ()), ipv4(2, 0)), Ok(true), "another address");
+    assert_eq!(own(with(2, |options| options.reuseaddr = true), ipv4(1, 0)), Ok(true), "SO_REUSEADDR of both");
+    assert_eq!(own(with(2, |_| ()), ipv4(1, 0)), Err(EADDRINUSE), "the same address");
+    assert_eq!(own(with(10, |_| ()), any()), Err(EADDRINUSE), "IPv4 too");
+    // The bind that sending makes.
+    let send = |sk: Arc<Socket>| send_with(&sk, b"x", Some(at(LOOPBACK, 9, 0)), Control6::default());
+    assert_eq!(send(with(10, |options| options.v6only = true)), Ok(1));
+    assert_eq!(send(with(10, |_| ())), Err(EAGAIN));
+    drop(holders);
+    assert_eq!(own(with(2, |_| ()), ipv4(1, 0)), Ok(true));
+}

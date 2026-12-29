@@ -187,6 +187,7 @@ privileged: bool,
     unsafe {
         core::arch::asm!("dsb ishst", "isb", options(nostack, preserves_flags));
     }
+    mapping.note_stack(tables);
     let bottom = tables.stack_bottom;
     crate::syscall::memory_advice::record_future(tables, bottom, stack_bottom);
     grown
@@ -197,8 +198,8 @@ privileged: bool,
 /// reservations. Mapping lock and page-table lock held.
 pub fn mapped_bytes(mapping: &Mapping, tables: &Tables) -> u64 {
     let bytes = mapping.image_size
-        .saturating_add(mapping.heap_end.saturating_sub(mapping.heap_start))
-        .saturating_add(tables.stack_top.saturating_sub(tables.stack_bottom))
+        .saturating_add(mapping.heap_bytes())
+        .saturating_add(tables.stack_bytes())
         .saturating_add(mapping.vmas.bytes());
     // Window remnants this process holds as an evidence holder, and window memory it
     // owns but has unmapped (docs/gui/breengel.md sections 17.2 and 17.3), count
