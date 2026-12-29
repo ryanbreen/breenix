@@ -39,8 +39,6 @@ pub fn generate_enable() -> Result<String, i32> {
 /// Lists all available trace event types with their names.
 /// Format: `event_type_hex event_name`
 pub fn generate_events() -> Result<String, i32> {
-    #[cfg(target_arch = "x86_64")]
-    crate::arch_impl::x86_64::sampler::start();
     let mut output = Text::default();
 
     // List all known event types
@@ -590,10 +588,6 @@ fn append_rx_sample(output: &mut Text, name: impl core::fmt::Display, sample: u6
 /// Lists all registered trace providers.
 /// Format: `provider_name id=0xNN enabled=0xNNNN`
 pub fn generate_providers() -> Result<String, i32> {
-    #[cfg(target_arch = "x86_64")]
-    if crate::arch_impl::x86_64::sampler::used() {
-        return crate::arch_impl::x86_64::sampler::dump().ok_or(-12);
-    }
     let mut output = Text::default();
 
     let count = TRACE_PROVIDER_COUNT.load(Ordering::Relaxed);

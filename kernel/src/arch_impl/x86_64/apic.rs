@@ -117,10 +117,6 @@ fn read(register: u32) -> u32 {
     }
 }
 
-pub fn write_performance_lvt() {
-    write(0x340, 0x400);
-}
-
 #[inline]
 fn write(register: u32, value: u32) {
     unsafe {
