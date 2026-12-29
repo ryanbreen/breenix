@@ -7,6 +7,7 @@ use crate::error::Error;
 use crate::Errno;
 use crate::syscall::{nr, raw};
 use crate::types::{Fd, OwnedFd, Pid, Tid};
+use core::sync::atomic::{AtomicU8, Ordering};
 
 /// prctl(2)'s child subreaper, with its published numbers.
 pub const PR_SET_CHILD_SUBREAPER: i32 = 36;
@@ -230,14 +231,19 @@ pub unsafe fn clone_onto(args: &CloneArgs, entry: extern "C" fn(u64) -> !, arg: 
     }
     let top = args.stack + args.stack_size;
     let flags = args.flags | args.exit_signal;
-    if takes_a_function() {
-        #[cfg(target_arch = "x86_64")]
-        let top = {
-            let top = top - 8;
-            *(top as *mut u64) = 0;
-            top
-        };
-        return raw::syscall6(nr::CLONE, flags, top, entry as *const () as u64, arg, args.child_tid, args.tls) as i64;
+    match clone_order() {
+        AS_PUBLISHED => {}
+        // This is here only until every machine of ours has a kernel with AT_BREENIX_CLONE; then `clone_order` goes too.
+        TAKES_A_FUNCTION => {
+            #[cfg(target_arch = "x86_64")]
+            let top = {
+                let top = top - 8;
+                *(top as *mut u64) = 0;
+                top
+            };
+            return raw::syscall6(nr::CLONE, flags, top, entry as *const () as u64, arg, args.child_tid, args.tls) as i64;
+        }
+        _ => return ENOSYS,
     }
     // clone(2) has 32 bits of flags, one address for the parent's number and
     // the pidfd, and no set_tid.
@@ -253,18 +259,57 @@ pub unsafe fn clone_onto(args: &CloneArgs, entry: extern "C" fn(u64) -> !, arg: 
     start(nr::CLONE, [flags, top, parent_tid, last[0], last[1]], entry, arg)
 }
 
-const CLONE_VM: u64 = 0x100;
 const CLONE_PIDFD: u64 = 0x1000;
 const CLONE_PARENT_SETTID: u64 = 0x10_0000;
 
-/// Whether clone(2) is that of a kernel from before 2026-12-29, which takes the
-/// function and the argument third and fourth, and starts the child in the
-/// function. That one refuses a stack at 0 with EINVAL. A kernel with Linux's
-/// clone(2) cannot store the pidfd at 0, and says EFAULT. Neither makes a child.
-fn takes_a_function() -> bool {
-    // SAFETY: the call makes nothing and stores nothing.
-    let refused = unsafe { raw::syscall6(nr::CLONE, CLONE_VM | CLONE_PIDFD, 0, 0, 0, 0, 0) } as i64;
-    refused == -(Errno::EINVAL as i64)
+/// How this kernel's clone(2) reads its arguments: 0 until something has read
+/// the auxiliary vector, `AS_PUBLISHED`, or `TAKES_A_FUNCTION`, which is that of
+/// a kernel from before AT_BREENIX_CLONE: the function and its argument come
+/// third and fourth, and the child starts in the function. No call can tell the
+/// two apart, because a seccomp filter or a tracer can answer any call.
+static CLONE_ORDER: AtomicU8 = AtomicU8::new(0);
+const AS_PUBLISHED: u8 = 1;
+const TAKES_A_FUNCTION: u8 = 2;
+
+/// Learn how clone(2) reads its arguments, during process startup.
+///
+/// # Safety
+/// `auxv` must point to the kernel-supplied, AT_NULL-terminated vector.
+pub unsafe fn init_clone_from_auxv(mut auxv: *const usize) {
+    let mut order = TAKES_A_FUNCTION;
+    // SAFETY: the vector is pairs up to AT_NULL.
+    unsafe {
+        while auxv.read() != 0 {
+            if auxv.read() as u64 == crate::auxv::AT_BREENIX_CLONE {
+                order = AS_PUBLISHED;
+            }
+            auxv = auxv.add(2);
+        }
+    }
+    CLONE_ORDER.store(order, Ordering::Relaxed);
+}
+
+fn clone_order() -> u8 {
+    let order = CLONE_ORDER.load(Ordering::Relaxed);
+    // A program and its C library can have a copy of this crate each, and
+    // startup tells the library's.
+    #[cfg(all(feature = "std", target_os = "breenix"))]
+    if order == 0 {
+        extern "C" {
+            fn getauxval(kind: u64) -> u64;
+        }
+        const AT_PAGESZ: u64 = 6;
+        // SAFETY: getauxval only reads the vector that the C library keeps.
+        let (order, vector) = unsafe { (getauxval(crate::auxv::AT_BREENIX_CLONE), getauxval(AT_PAGESZ)) };
+        let order = match (order, vector) {
+            (0, 0) => 0,
+            (0, _) => TAKES_A_FUNCTION,
+            _ => AS_PUBLISHED,
+        };
+        CLONE_ORDER.store(order, Ordering::Relaxed);
+        return order;
+    }
+    order
 }
 
 /// Make system call `number`, clone3 or clone, whose child runs `entry(arg)`.

@@ -53,7 +53,8 @@ pub fn run() -> CaseResult {
 }
 
 /// proc_pid_smaps(5): a page of a private file mapping that the process has only read is clean. Once written it is dirty,
-/// and stays so when the mapping is made read-only.
+/// and stays so when the mapping is made read-only. Two processes that share it after a fork have half of it each, also
+/// before one of them has touched it again.
 fn private_copy() -> CaseResult {
     use std::os::fd::AsRawFd;
     let tmp = super::Tmp::new()?;
@@ -63,31 +64,60 @@ fn private_copy() -> CaseResult {
     let mapping = memory::mmap(core::ptr::null_mut(), 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE, file.as_raw_fd(), 0)?;
     // SAFETY: the mapping just made, which can always be read.
     let read = || unsafe { mapping.cast::<u8>().read_volatile() };
+    let own = || page_of("self", mapping as usize).map(|page| page[1] + page[2]);
     read();
-    let mut dirty = vec![dirty_at(mapping as usize)?];
+    let mut dirty = vec![own()?];
     // SAFETY: as above, and it is writable still.
     unsafe { mapping.cast::<u8>().write_volatile(1) };
-    dirty.push(dirty_at(mapping as usize)?);
+    dirty.push(own()?);
+    let mut shared = vec![after_a_fork(mapping as usize, || ())?];
     memory::mprotect(mapping, 4096, PROT_READ)?;
-    dirty.push(dirty_at(mapping as usize)?);
-    read();
-    dirty.push(dirty_at(mapping as usize)?);
+    dirty.push(own()?);
+    shared.push(after_a_fork(mapping as usize, || ())?);
+    shared.push(after_a_fork(mapping as usize, || { read(); })?);
+    dirty.push(own()?);
     memory::munmap(mapping, 4096)?;
-    check(dirty == [0, 4, 4, 4], &format!("kB dirty after a read, a write, mprotect, and another read: {dirty:?}"))
+    check(dirty == [0, 4, 4, 4], &format!("kB dirty after a read, a write, mprotect, and another read: {dirty:?}"))?;
+    let half = [2, 0, 4];
+    check(shared == [[half, half, [4, 4, 0]]; 3], &format!("kB of Pss, Private_Dirty, and Shared_Dirty after a fork, for the parent, the child, and the parent alone again, when written, protected, and read: {shared:?}"))
 }
 
-/// The dirty kilobytes of the mapping at `address`, as smaps has them.
-fn dirty_at(address: usize) -> Result<u64, String> {
-    let smaps = std::fs::read_to_string("/proc/self/smaps").map_err(|e| e.to_string())?;
+/// The page at `address` in this process and in a new child, after `touch` here, and in this process when the child has
+/// ended.
+fn after_a_fork(address: usize, touch: impl Fn()) -> Result<[[u64; 3]; 3], String> {
+    use libbreenix::process::{fork, waitpid, ForkResult};
+    use libbreenix::signal;
+    let ForkResult::Parent(child) = fork().map_err(|e| e.to_string())? else {
+        loop { let _ = signal::pause(); }
+    };
+    touch();
+    let both = page_of("self", address).and_then(|here| Ok([here, page_of(&child.raw().to_string(), address)?]));
+    signal::kill(child.raw() as i32, signal::SIGKILL).map_err(|e| e.to_string())?;
+    waitpid(child.raw() as i32, core::ptr::null_mut(), 0).map_err(|e| e.to_string())?;
+    let [here, there] = both?;
+    // The memory of a process can go a little after its parent has waited for it.
+    let mut alone = page_of("self", address)?;
+    for _ in 0..500 {
+        if alone[2] == 0 { break; }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        alone = page_of("self", address)?;
+    }
+    Ok([here, there, alone])
+}
+
+/// Pss, Private_Dirty, and Shared_Dirty in kB of a process's mapping at `address`, as smaps has them.
+fn page_of(process: &str, address: usize) -> Result<[u64; 3], String> {
+    let smaps = std::fs::read_to_string(format!("/proc/{process}/smaps")).map_err(|e| e.to_string())?;
     let start = format!("{address:08x}-");
-    Ok(smaps
-        .lines()
-        .skip_while(|line| !line.starts_with(&start))
-        .skip(1)
-        .take_while(|line| !line.starts_with("VmFlags:"))
-        .filter(|line| line.starts_with("Private_Dirty:") || line.starts_with("Shared_Dirty:"))
-        .filter_map(|line| line.split_whitespace().nth(1)?.parse::<u64>().ok())
-        .sum())
+    let of = |key: &str| {
+        let row = smaps.lines().skip_while(|line| !line.starts_with(&start)).skip(1);
+        let mut row = row.take_while(|line| !line.starts_with("VmFlags:"));
+        row.find(|line| line.starts_with(key))?.split_whitespace().nth(1)?.parse().ok()
+    };
+    match ["Pss:", "Private_Dirty:", "Shared_Dirty:"].map(of) {
+        [Some(pss), Some(private), Some(shared)] => Ok([pss, private, shared]),
+        _ => Err(format!("no mapping at {address:x} in the smaps of {process}")),
+    }
 }
 
 /// proc_pid_maps(5): newline is escaped, other bytes survive unlink.

@@ -114,6 +114,7 @@ fn interp_handoff_auxv() {
             (16, 0),
             (26, 0),
             (51, 2048),
+            (0x6000_0002, 1),
             (0, 0),
         ]
     );
@@ -194,7 +195,7 @@ fn e6_initial_stack_capability_suffix() {
                 .iter()
                 .flat_map(|&(tag, value)| tag.to_le_bytes().into_iter().chain(value.to_le_bytes()))
                 .collect();
-            let suffix = [(16u64, 0u64), (26, 0), (51, minimum), (0, 0)];
+            let suffix = [(16u64, 0u64), (26, 0), (51, minimum), (0x6000_0002, 1), (0, 0)];
             let expected: Vec<_> = suffix
                 .into_iter()
                 .flat_map(|(tag, value)| tag.to_le_bytes().into_iter().chain(value.to_le_bytes()))
@@ -272,6 +273,7 @@ fn interp_handoff_auxv_aarch64() {
             (16, 0),
             (26, 0),
             (51, 5120),
+            (0x6000_0002, 1),
             (0, 0),
         ]
     );
@@ -362,6 +364,7 @@ fn static_auxv_aarch64() {
             (16, 0),
             (26, 0),
             (51, 5120),
+            (0x6000_0002, 1),
             (0, 0),
         ]
     );
@@ -529,6 +532,7 @@ fn static_auxv() {
             (16, 0),
             (26, 0),
             (51, 2048),
+            (0x6000_0002, 1),
             (0, 0),
         ]
     );

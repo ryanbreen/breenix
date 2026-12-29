@@ -43,6 +43,7 @@ extern "C" fn runtime_entry(stack_ptr: *const u64) -> ! {
             envp = envp.add(1);
         }
         crate::time::init_clock_from_auxv(envp.add(1).cast());
+        crate::process::init_clone_from_auxv(envp.add(1).cast());
     }
     let exit_code = unsafe { main(argc, argv) };
     exit(exit_code);

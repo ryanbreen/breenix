@@ -18,6 +18,22 @@ mod fs {
 mod maps {
     include!("../kernel/src/fs/procfs/maps_render.rs");
 
+    /// proc_pid_smaps(5): Pss has each page divided by the number of processes that have it.
+    #[test]
+    fn a_page_counts_in_shares() {
+        let mut row = Row { start: 0x1000, end: 0x5000, ..Row::default() };
+        for (holders, dirty) in [(1, true), (2, true), (4, true), (2, false)] {
+            row.count(holders, dirty);
+        }
+        let data = String::from_utf8(render(vec![row], true).unwrap()).unwrap();
+        let kb = |key: &str| {
+            let line = data.lines().find_map(|line| line.strip_prefix(key)?.strip_prefix(':'));
+            line.and_then(|rest| rest.trim().strip_suffix(" kB")?.parse::<u64>().ok())
+        };
+        let got = ["Rss", "Pss", "Private_Dirty", "Shared_Dirty", "Private_Clean", "Shared_Clean"].map(kb);
+        assert_eq!(got, [16, 9, 4, 8, 0, 4].map(Some));
+    }
+
     #[test]
     fn report_path_bytes() {
         for detail in [false, true] {

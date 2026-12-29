@@ -54,6 +54,16 @@ impl Row<'_> {
     fn anonymous(&self) -> bool {
         self.file.is_none() && (self.label.is_empty() || self.label.starts_with(b"["))
     }
+
+    /// Count a page that `holders` processes have, this one among them. Each
+    /// has its share of the page in Pss.
+    fn count(&mut self, holders: u32, dirty: bool) {
+        let shared = usize::from(holders > 1);
+        self.rss += 4;
+        self.pss += 4096 / u64::from(holders.max(1));
+        let kind = if dirty { &mut self.dirty } else { &mut self.clean };
+        kind[shared] += 4;
+    }
 }
 
 fn render(rows: Vec<Row<'_>>, detail: bool) -> Result<Vec<u8>, u64> {

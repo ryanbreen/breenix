@@ -1,5 +1,7 @@
 //! proc_pid_maps(5), proc_pid_smaps(5), proc_pid_statm(5).
 use crate::memory::address_space::{AddressSpace, Mapping};
+use crate::memory::frame_allocator::{in_file_cache, leaf_mapping_refcount};
+use crate::memory::process_memory::is_cow_page;
 use alloc::vec::Vec;
 
 include!("maps_render.rs");
@@ -58,10 +60,7 @@ pub(super) fn report(space: &AddressSpace, exe: &[u8], detail: bool) -> Result<V
             let image = segments
                 .iter()
                 .find(|s| s.start <= start && start < s.start + s.bytes);
-            // The process's own pages of a file, which mprotect(2) has taken out
-            // of the page table until the next access.
-            let kept = v.backing.as_ref().map_or(0, |binding| binding.kept_copies()) * 4;
-            rows.push(Row {
+            let mut row = Row {
                 start: v.start.as_u64(),
                 end: v.end.as_u64(),
                 prot: v.prot.bits(),
@@ -69,11 +68,15 @@ pub(super) fn report(space: &AddressSpace, exe: &[u8], detail: bool) -> Result<V
                 file: v.file_name.clone(),
                 offset: image.map_or(v.file_offset, |s| s.offset + start - s.start),
                 label: if image.is_some() { exe } else { b"" },
-                rss: kept,
-                pss: kept * 1024,
-                dirty: [kept, 0],
                 ..Row::default()
-            });
+            };
+            // Private copies of a file's pages, which mprotect(2) has taken out
+            // of the page table until the next access. A process that keeps one
+            // holds a reference to its frame, as one that maps it does.
+            if let Some(binding) = v.backing.as_ref() {
+                binding.kept_copies(|frame| row.count(leaf_mapping_refcount(frame), true));
+            }
+            rows.push(row);
         }
         let tables = space.tables();
         if tables.stack_top > tables.stack_bottom {
@@ -102,13 +105,7 @@ pub(super) fn report(space: &AddressSpace, exe: &[u8], detail: bool) -> Result<V
                     if addr >= r.end {
                         return;
                     }
-                    let refs = crate::memory::frame_allocator::leaf_mapping_refcount(
-                        PhysFrame::containing_address(pa),
-                    )
-                    .max(1);
-                    r.rss += 4;
-                    r.pss += 4096 / u64::from(refs);
-                    let shared = usize::from(refs > 1);
+                    let frame = PhysFrame::containing_address(pa);
                     #[cfg(target_arch = "x86_64")]
                     let (dirty, accessed) = (
                         flags.contains(PageTableFlags::DIRTY),
@@ -119,19 +116,13 @@ pub(super) fn report(space: &AddressSpace, exe: &[u8], detail: bool) -> Result<V
                     // Memory of no file has no clean copy, nor has a private
                     // page of one that is not its cache's. A program's image is
                     // read into pages of its own, and those that it may not
-                    // write are counted as the file's.
+                    // write are counted as the file's. After a fork a page that
+                    // it may write waits for the copy that a write makes.
                     let own = r.anonymous()
                         || !r.shared
-                            && if r.file.is_some() {
-                                !crate::memory::frame_allocator::in_file_cache(PhysFrame::containing_address(pa))
-                            } else {
-                                flags.contains(PageTableFlags::WRITABLE)
-                            };
-                    if dirty || own {
-                        r.dirty[shared] += 4;
-                    } else {
-                        r.clean[shared] += 4;
-                    }
+                            && !in_file_cache(frame)
+                            && (r.file.is_some() || flags.contains(PageTableFlags::WRITABLE) || is_cow_page(flags));
+                    r.count(leaf_mapping_refcount(frame), dirty || own);
                     if accessed {
                         r.referenced += 4;
                     }

@@ -565,14 +565,24 @@ fn child_word() -> String {
     })
 }
 
-/// The C library's threads, where a filter of seccomp(2) answers ENOSYS for clone3.
+/// The C library's threads, where a filter of seccomp(2) answers ENOSYS for clone3, and where one answers EINVAL for
+/// clone too.
 fn without_clone3() -> String {
+    without(false) + &without(true)
+}
+
+fn without(clone_too: bool) -> String {
     apart(|log| {
-        // Load the call's number, go on if it is clone3's, and return the errno, or let the call run.
-        let filter: [u64; 4] = [0x20, 0x15 | 1 << 24 | CLONE3 << 32, 0x06 | (0x0005_0000 | 38) << 32, 0x06 | 0x7fff_0000 << 32];
+        // Load the call's number, go to the last line if it is clone3's, to the one before if it is clone's, or let the
+        // call run. The two return an errno.
+        const RUN: u64 = 0x06 | 0x7fff_0000 << 32;
+        let refuse = |errno: u64| 0x06 | (0x0005_0000 | errno) << 32;
+        let of_clone = if clone_too { refuse(22) } else { RUN };
+        let filter: [u64; 6] = [0x20, 0x15 | 3 << 16 | CLONE3 << 32, 0x15 | 1 << 16 | nr::CLONE << 32, RUN, of_clone, refuse(38)];
         let program = [filter.len() as u64, filter.as_ptr() as u64];
         let _ = writeln!(log, "{} {}", errno(sc(nr::PRCTL, &[38, 1, 0, 0, 0])), errno(sc(nr::SECCOMP, &[1, 0, program.as_ptr() as u64])));
         let _ = writeln!(log, "clone3 {}", errno(clone3(&Args { exit_signal: SIGCHLD as u64, ..Args::default() })));
+        if clone_too { let _ = writeln!(log, "clone {}", errno(clone(SIGCHLD as u64, 0, 0, 0, 0))); }
         for word in [5, 6] {
             let made = std::thread::Builder::new().spawn(move || (word, getpid() != gettid()));
             let _ = writeln!(log, "a thread gave {:?}", made.map(|thread| thread.join().ok()).ok());

@@ -122,6 +122,11 @@ read-only: exited 0, its maker has 0
 clone3 ENOSYS
 a thread gave Some(Some((5, true)))
 a thread gave Some(Some((6, true)))
+0 0
+clone3 ENOSYS
+clone EINVAL
+a thread gave None
+a thread gave None
 == pidfd
 clone3
 made true, close-on-exec true

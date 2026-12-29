@@ -654,7 +654,7 @@
         },
         {
           "id": "clone-without-clone3",
-          "title": "A program starts threads where a seccomp filter answers that there is no clone3"
+          "title": "Where a seccomp filter answers that there is no clone3, a program starts threads by clone, and gets an error when clone is refused too"
         },
         {
           "id": "clone-pidfd",

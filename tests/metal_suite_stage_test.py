@@ -4,6 +4,7 @@ from pathlib import Path
 import runpy
 import struct
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -284,15 +285,17 @@ class MetalSuiteStageTest(unittest.TestCase):
     def test_self_host_fixture_matches_mac_git_trees_and_reserves_headroom(self):
         script = ROOT / 'scripts/rust-host/selfhost-fixture.py'
         self.assertTrue(script.is_file(), 'the self-host scratch fixture producer is missing')
-        fixture = runpy.run_path(str(script))['main']
+        with patch('sys.path', [str(script.parent), *sys.path]):
+            fixture = runpy.run_path(str(script))['main']
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             repo = root / 'repo'
-            repo.mkdir()
+            (repo / 'build').mkdir(parents=True)
+            (repo / 'build/wonderland').symlink_to(ROOT / 'build/wonderland')
             for name in ('Cargo.toml', 'Cargo.lock', 'bobj/Cargo.toml', 'bobj/src/lib.rs'):
                 path = repo / 'toolchain' / name
                 path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(name)
+                path.write_text('members = ["bobj"]\n' if name == 'Cargo.toml' else name)
 
             def git(*args):
                 return subprocess.check_output(['git', '-C', repo, *args], text=True).strip()
@@ -314,10 +317,12 @@ printf '0 1\n%s 1\n' "$((size / 4096 - 1))"
 """)
             formatter.chmod(0o755)
             disk = root / 'self-host-scratch.dat'
-            with patch.dict(fixture.__globals__, ROOT=repo, MAC_REFERENCE=receipt):
+            with patch.dict(fixture.__globals__, ROOT=repo, LIBRARIES=[], MAC_REFERENCE=receipt):
                 fixture(root / 'tree', formatter, disk)
                 record = json.loads((root / 'self-host-build.json').read_text())
                 self.assertEqual((root / 'tree/breenix-self-host').read_bytes(), b'e25-self-host\n')
+                self.assertEqual((root / 'tree/Cargo.toml').read_text(),
+                                 'exclude = ["libs", "userland"]\nmembers = ["toolchain/bobj"]\n')
                 payload = sum(path.stat().st_size for path in (root / 'tree').rglob('*') if path.is_file())
                 self.assertEqual(record['payload_bytes'], payload)
                 self.assertEqual(record['scratchBytes'], ((payload + (64 << 20) + 4095) // 4096) * 4096)
