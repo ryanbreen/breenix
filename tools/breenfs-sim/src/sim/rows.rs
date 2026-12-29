@@ -40,6 +40,8 @@ pub struct Sample {
     /// walk: bbench's teardown (remove and sync); small-files: its final sync.
     pub teardown: Timed,
     pub sync: Timed,
+    /// rewrite: each part's time.
+    pub rewrite: Vec<(&'static str, Timed)>,
     /// The counters around those phases, by phase name.
     pub phases: Vec<(String, super::counters::Snapshot, super::counters::Snapshot)>,
     /// Kernel spin-lock acquisitions in the stat loop.
@@ -355,6 +357,46 @@ pub fn sequential(world: &mut World, name: &str, mib: usize, out: &mut Sample) {
     });
     let after = super::counters::Snapshot::take(world);
     out.counters.push(("sequential".into(), before, after));
+    world.remove_all(dir.as_bytes()).expect("remove sample");
+}
+
+/// The file that `rewrite` writes.
+pub const REWRITE_MIB: usize = 200;
+
+/// rewrite: a file of `mib` MiB written in pieces of 4 KiB, then written again
+/// in place, in order, at random places, and with an fsync after every 100
+/// pieces (an eighth of the pieces). Each part ends with an fsync, and is a
+/// phase of the sample with its own time.
+pub fn rewrite(world: &mut World, name: &str, mib: usize, out: &mut Sample) {
+    let dir = sample_dir(world, name);
+    let file = format!("{dir}/again");
+    let fd = world.open(file.as_bytes(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0o666).expect("create");
+    let pieces = mib as u64 * 256;
+    let first = super::counters::Snapshot::take(world);
+    for (part, count, stride, every) in [
+        ("new", pieces, 1, u64::MAX),
+        ("order", pieces, 1, u64::MAX),
+        // No factor in common with the number of pieces: each one once.
+        ("random", pieces, 2_654_435_761, u64::MAX),
+        ("order2", pieces, 1, u64::MAX),
+        ("fsync100", pieces / 8, 2_654_435_761, 100),
+    ] {
+        let before = super::counters::Snapshot::take(world);
+        let time = timed(world, count, |world| {
+            for i in 0..count {
+                let at = i.wrapping_mul(stride) % pieces;
+                assert_eq!(world.pwrite(fd, &[i as u8; 4096], at * 4096).expect("write"), 4096);
+                if (i + 1) % every == 0 {
+                    world.fsync(fd).expect("fsync");
+                }
+            }
+            world.fsync(fd).expect("fsync");
+        });
+        out.rewrite.push((part, time));
+        out.phases.push((part.into(), before, super::counters::Snapshot::take(world)));
+    }
+    out.counters.push(("rewrite".into(), first, super::counters::Snapshot::take(world)));
+    world.close(fd).expect("close");
     world.remove_all(dir.as_bytes()).expect("remove sample");
 }
 

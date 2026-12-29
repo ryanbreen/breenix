@@ -753,6 +753,12 @@ pub trait FileSystem: core::any::Any + Send + Sync {
     fn inode_flags(&self) -> u32 {
         0
     }
+    /// Whether `write` itself refuses what a file's inode flags forbid
+    /// (`attrs::inode_flags::may_write`), so that a write need not ask for its
+    /// attributes first.
+    fn write_checks_flags(&self) -> bool {
+        false
+    }
     /// Replace `ino`'s inode flags with `flags` and set its ctime, if they
     /// are still `expected`; EAGAIN otherwise. The caller checked the change.
     fn set_inode_flags(&self, _ino: u64, _expected: u32, _flags: u32) -> Result<(), Errno> {

@@ -1804,12 +1804,25 @@ struct GenPages {
     // cleans them there once the generation is durable and adopted.
     cache: Option<MapWeak>,
     reserved_metadata: u64,
+    uncopied: Option<Uncopied>,
     // This generation truncated the file while an older generation was
     // frozen: that generation's pages from this index on are not its bytes.
     hide_frozen_from: Option<u64>,
 }
 
+/// The nodes of older generations on a file's paths, counted for a write
+/// (design 2.8). The edits of the open generation only take nodes out of that
+/// count, so it stays a bound for the file's later writes, which then do not
+/// walk the file's paths again. An install, or a scratch view's end, puts other
+/// trees under the open generation: `base` is the durable generation, and
+/// whether the view was a scratch one.
+#[derive(Clone, Copy)]
+struct Uncopied {
+    nodes: u64,
+    base: (u64, bool),
+}
 struct DataGrant {
+    uncopied: Option<Uncopied>,
     grant: Grant,
     metadata: u64,
     first_write_space: u64,
@@ -3934,13 +3947,14 @@ impl<W: Wait> MountState<W> {
         if self.page_indexes(ino).next().is_some() {
             let result = self.files.extents(ino);
             let extents = self.observed(result)?;
+            // Both are in file order.
+            let mut extents = extents.iter().map(|(k, e)|
+                (k.offset, k.offset + u64::from(e.num_blocks) * BLOCK_SIZE as u64)).peekable();
             inode.nblocks += self.page_indexes(ino)
                 .filter(|page| {
                     let offset = page * BLOCK_SIZE as u64;
-                    !extents.iter().any(|(k, e)| {
-                        k.offset <= offset
-                            && offset < k.offset + u64::from(e.num_blocks) * BLOCK_SIZE as u64
-                    })
+                    while extents.next_if(|&(_, end)| end <= offset).is_some() {}
+                    extents.peek().is_none_or(|&(start, _)| offset < start)
                 })
                 .count() as u64;
         }
@@ -4993,8 +5007,14 @@ impl<W: Wait> MountState<W> {
         // byte count, is one data block and one EXTENT: the pricing below
         // holds for it as for a single byte (DEV-285).
         let first_write = empty_file && offset == 0 && (1..=BLOCK_SIZE).contains(&length) && open.is_none();
-        let result = self.files.reservation_paths(ino);
+        let base = (self.durable.generation, self.files.log.is_some());
+        let known = open.and_then(|node| node.uncopied).filter(|known| known.base == base);
+        let result = match known {
+            Some(known) => self.files.reservation_paths_with(ino, Some(known.nodes)),
+            None => self.files.reservation_paths(ino),
+        };
         let paths = self.observed(result)?;
+        let uncopied = Some(Uncopied { nodes: paths.uncopied_fs_nodes, base });
         let replay = if first_write { self.replay_cost(&paths)? } else { None };
         let space = replay.map_or(self.replay_space, |(_, space)| space);
         let (funded_debt, unpaid) = self.unpaid_metadata(&paths, space)?;
@@ -5018,7 +5038,7 @@ impl<W: Wait> MountState<W> {
                 .checked_add(unpaid).and_then(|blocks| blocks.checked_add(extra)).ok_or(Errno(ENOSPC))?;
             self.grants.try_reserve(1).map_err(|_| Errno(ENOMEM))?;
             let grant = self.reserve_blocks(blocks, operation)?;
-            return Ok(DataGrant { grant, metadata: metadata + 4, first_write_space, funded_debt,
+            return Ok(DataGrant { uncopied, grant, metadata: metadata + 4, first_write_space, funded_debt,
                 replay_space: replay.map(|(_, space)| space), drain_growth: 1 });
         }
         // The drain edits an EXTENT item for each run of dirty pages, and the
@@ -5059,7 +5079,7 @@ impl<W: Wait> MountState<W> {
         } else {
             self.reserve_blocks(blocks, operation)
         };
-        grant.map(|grant| DataGrant { grant, metadata, first_write_space: self.first_write_space, funded_debt,
+        grant.map(|grant| DataGrant { uncopied, grant, metadata, first_write_space: self.first_write_space, funded_debt,
                 replay_space: None, drain_growth: pages.saturating_mul(511) })
     }
     /// The open generation's dirty entry for `ino` and room to record it as
@@ -5089,7 +5109,7 @@ impl<W: Wait> MountState<W> {
         self.settle_dirty(false);
     }
     fn finish_data(&mut self, ino: u64, reservation: DataGrant, result: Result<(), Errno>) -> Result<(), Errno> {
-        let DataGrant { grant, metadata, first_write_space, funded_debt, replay_space, drain_growth } = reservation;
+        let DataGrant { uncopied, grant, metadata, first_write_space, funded_debt, replay_space, drain_growth } = reservation;
         if result.is_ok() {
             self.nodes.get(&ino).ok_or(Errno(EIO))?;
             self.first_write_space = first_write_space;
@@ -5099,6 +5119,7 @@ impl<W: Wait> MountState<W> {
             // reserve_dirty made the entry and the set's room before the edit.
             let node = self.dirty.get_mut(&ino).ok_or(Errno(EIO))?;
             node.reserved_metadata = node.reserved_metadata.max(metadata);
+            node.uncopied = uncopied.or(node.uncopied);
             self.dirty_nodes.insert_reserved(ino);
             if grant.blocks() != 0 { self.grants.push(grant); }
             else { self.reservations.release(grant); }
@@ -5242,7 +5263,7 @@ impl<W: Wait> MountState<W> {
         let grant = self.reserve_blocks(blocks, operation)?;
         self.files.front_keys = after_keys;
         self.files.front_space = after_space;
-        Ok(DataGrant { grant, metadata: 0, first_write_space: self.first_write_space, funded_debt: 0,
+        Ok(DataGrant { uncopied: None, grant, metadata: 0, first_write_space: self.first_write_space, funded_debt: 0,
             replay_space: Some(self.replay_space), drain_growth: pages.saturating_mul(511) })
     }
     /// The blocks the generation's first `keys` deferred keys can need, with
@@ -8754,6 +8775,8 @@ impl<W: Wait + 'static> BreenFs<W> {
             || self.admit_data(node.ino, touched_bytes(bytes.len()), split, cost),
             |state| {
                 let mut inode = state.regular(node.ino)?;
+                crate::fs::attrs::inode_flags::may_write(inode.flags, !matches!(req.at, WriteAt::Offset(_)))
+                    .map_err(Errno)?;
                 let old_size = inode.size;
                 let offset = req.at.offset(inode.size)?;
                 if bytes.is_empty() || (req.limit != u64::MAX && offset >= req.limit) {
@@ -8842,7 +8865,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 }
                 None => read(index * block, page),
             })?;
-            open.pages.reserve_shares(write.len())?;
+            open.pages.reserve_shares(first, write.len())?;
             Ok(write)
         });
         let result = result.and_then(|mut write| {
@@ -11854,11 +11877,9 @@ impl<W: Wait + 'static> BreenFs<W> {
         let _strict = i7::strict();
         self.inner.decoded.begin_pass(core::mem::take(&mut staged.held));
         // One lookup at the tail block, not the file's extent list (review M4).
-        // The pass also reads the file's reservation paths: reservation_nodes
-        // counts each node holding the file's keys, which the shrink's
-        // reservation and trim batch read after it under the mount lock
-        // (lock_order), and the count collects no list.
-        let result = state.files.reservation_paths(ino).and_then(|_| state.files.backs(ino, floor));
+        // The pass also reads each node holding the file's keys, which the
+        // shrink's trim batch reads after it under the mount lock (lock_order).
+        let result = state.files.read_paths(ino).and_then(|_| state.files.backs(ino, floor));
         let (wanted, held) = self.inner.decoded.end_pass();
         staged.held = held;
         if !wanted.is_empty() {
@@ -13219,6 +13240,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
     fn inode_flags(&self) -> u32 {
         format::INODE_FLAGS_KNOWN
     }
+    fn write_checks_flags(&self) -> bool { true }
     fn set_inode_flags(&self, ino: u64, expected: u32, flags: u32) -> Result<(), Errno> {
         if flags & !format::INODE_FLAGS_KNOWN != 0 {
             return Err(Errno(EINVAL));
@@ -13775,7 +13797,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
                     if frozen_tail {
                         write.reserve_copy(tail)?;
                     }
-                    open.pages.reserve_shares(1)?;
+                    open.pages.reserve_shares(tail, 1)?;
                     Some(write)
                 } else {
                     None
