@@ -36,7 +36,7 @@ const _: () = assert!(mem::size_of::<Ext2BlockGroupDesc>() == 32);
 /// The mount's error for a request to its device that failed: `message`, or
 /// ENOMEM's if it found no memory. A caller can make that one again, and swap
 /// does; an I/O error ends its use of the disk.
-pub(super) fn device_error(message: &'static str) -> impl Fn(BlockError) -> &'static str {
+pub(crate) fn device_error(message: &'static str) -> impl Fn(BlockError) -> &'static str {
     move |error| if error == BlockError::OutOfMemory { "No memory for ext2 transfer" } else { message }
 }
 

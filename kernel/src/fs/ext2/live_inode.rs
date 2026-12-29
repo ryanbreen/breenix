@@ -467,6 +467,19 @@ impl LiveInodes {
         self.table.lock().objects.values().any(|object| !object.map.unbound())
     }
 
+    /// For a filesystem that no mount shows any more and that writes nothing:
+    /// drop the pages, at most `budget`, of the inodes that nobody has open.
+    /// They cannot be written, and nobody can read them. Whether more of them
+    /// remain, or an open file.
+    pub(super) fn let_go(&self, budget: &mut usize) -> bool {
+        let table = self.table.lock();
+        let mut held = false;
+        for object in table.objects.values() {
+            held |= !object.unused() || object.map.discard_unobserved(budget);
+        }
+        held
+    }
+
     /// Whether an external handle or an unreclaimed orphan still depends on
     /// this mount. Unused linked entries awaiting pruning do not count.
     pub fn is_pinned(&self) -> bool {

@@ -3,6 +3,7 @@
 //! The Second Extended Filesystem (ext2) is a classic Linux filesystem.
 //! This module provides structures and functions for parsing ext2 filesystems.
 
+mod acl;
 pub mod adapter;
 #[cfg(feature = "ext2_lock_race")]
 pub mod lock_race;
@@ -99,6 +100,8 @@ pub struct Ext2Fs {
     /// pass starts after it.
     eviction_cursor: u32,
     shrink_reclaims: alloc::collections::BTreeMap<u32, PendingShrink>,
+    /// The preallocations under way, and those that were given up.
+    reserving: Vec<write::Reserving>,
     /// Set for a mount that mount(2) made: how it is to be left.
     volume: Option<volume::Volume>,
 }
@@ -211,6 +214,16 @@ impl Ext2Fs {
             Refused::Busy => "The disk is open for writing",
             Refused::NoMemory => "No memory for ext2 mount",
         })?;
+        Self::mount_claimed(device, claim, mount_id, cached, noload)
+    }
+
+    fn mount_claimed(
+        device: alloc::boxed::Box<dyn BlockDevice>,
+        claim: Claim,
+        mount_id: usize,
+        cached: bool,
+        noload: bool,
+    ) -> Result<Self, &'static str> {
         // The allocator and file mappings use 512-byte device sectors.
         let device = sectors::of(device)?;
         let (superblock, block_groups, overlay) = journal::open(device.as_ref(), noload)?;
@@ -236,6 +249,7 @@ impl Ext2Fs {
             finalization_cursor: 0,
             eviction_cursor: 0,
             shrink_reclaims: alloc::collections::BTreeMap::new(),
+            reserving: Vec::new(),
             volume: None,
         })
     }
@@ -271,6 +285,12 @@ impl Ext2Fs {
         self.superblock.s_state |= EXT2_ERROR_FS;
         let _ = self.superblock.write_to(self.device.as_ref());
         self.failed.store(true, Ordering::Release);
+    }
+
+    /// EIO from sync(2), fsync(2), and umount(2) once a write left the tree
+    /// inconsistent: what is on the disk is not all that was written.
+    pub(crate) fn check_written(&self) -> Result<(), &'static str> {
+        if self.failed.load(Ordering::Acquire) { Err("Filesystem has errors; refusing clean shutdown") } else { Ok(()) }
     }
 
     /// The filesystem's size and what is free in it (statfs(2)). The free
@@ -327,7 +347,17 @@ impl Ext2Fs {
     fn finalize_metadata(&mut self) -> Finalize {
         if self.is_read_only() { return Finalize::Idle; }
         let mut budget = RECLAIM_BUDGET;
-        let mut outcome = self.finalize_shrinks(&mut budget);
+        // Those whose caller could not see to it, as it was killed.
+        let given_up = loop {
+            match self.given_up(None) {
+                Ok(Some((ino, progress))) => {
+                    self.shrink_reclaims.insert(ino, PendingShrink { progress, owner: alloc::sync::Weak::new(), failed: false });
+                }
+                Ok(None) => break Finalize::Idle,
+                Err(_) => break Finalize::Retry,
+            }
+        };
+        let mut outcome = self.finalize_shrinks(&mut budget).merge(given_up);
         let mut after = None;
         for _ in 0..live_inode::EVICTION_BATCH {
             let Some(object) = self.live_inodes.next_times(after) else {
@@ -711,7 +741,7 @@ impl Ext2Fs {
     /// Existing shared bindings can write or gain write protection without it;
     /// their authority, not just their dirty pages, suppresses set-ID identity.
     pub fn exec_attrs(&mut self, ino: u32, inode: &Ext2Inode) -> crate::fs::attrs::InodeAttrs {
-        let mut attrs = inode.attrs();
+        let mut attrs = self.attrs_of(ino, inode);
         if self.live_inodes.get(ino).is_some_and(|object| object.map.may_change_exec_image()) {
             attrs.mode &= !(content_privilege(inode.i_mode) as u32);
         }
@@ -772,14 +802,28 @@ impl Ext2Fs {
     /// * `inode_num` - The inode number to write
     /// * `inode` - The modified inode data
     pub fn write_inode(&mut self, inode_num: u32, inode: &Ext2Inode) -> Result<(), &'static str> {
+        self.write_inode_as(inode_num, inode, inode::Behind::Stays, None)
+    }
+
+    /// `write_inode` as `Ext2Inode::write_with`.
+    pub(crate) fn write_inode_as(
+        &mut self,
+        inode_num: u32,
+        inode: &Ext2Inode,
+        behind: inode::Behind,
+        held: Option<&mut Vec<u8>>,
+    ) -> Result<(), &'static str> {
         self.ensure_writable()?;
+        let write = || {
+            inode
+                .write_with(self.device.as_ref(), inode_num, &self.superblock, &self.block_groups, behind, held)
+                .map_err(block_group::device_error("Failed to write inode"))
+        };
         if let Some(object) = self.live_inodes.get(inode_num) {
             object.map.note_disk_write(self.durable_epoch());
-            fifo_times::write_metadata(&object.ctime_pending, || {
-                self.write_inode_disk(inode_num, inode)
-            })
+            fifo_times::write_metadata(&object.ctime_pending, write)
         } else {
-            self.write_inode_disk(inode_num, inode)
+            write()
         }
     }
 
@@ -892,15 +936,7 @@ impl Ext2Fs {
             object.map.prepare_resize(before, length)?;
         }
         let result = self.resize_file_disk(inode_num, length, unprivileged).map(|progress| {
-            progress.map(|progress| {
-                let ticket = ShrinkTicket { inode: inode_num, mount: self.mount_pin, owner, _custody: custody };
-                self.shrink_reclaims.insert(inode_num, PendingShrink {
-                    progress,
-                    owner: alloc::sync::Arc::downgrade(&ticket.owner),
-                    failed: false,
-                });
-                ticket
-            })
+            progress.map(|progress| self.queue_shrink(inode_num, progress, owner, custody))
         });
         if let (Some(object), Some(before)) = (mapped, before) {
             // A shrink publishes its EOF before it can fail, so the published
@@ -914,6 +950,32 @@ impl Ext2Fs {
             object.map.repair(self, inode_num.into());
         }
         result
+    }
+
+    fn queue_shrink(
+        &mut self,
+        inode: u32,
+        progress: reclaim::Reclaim,
+        owner: alloc::sync::Arc<()>,
+        custody: crate::task::thread::KillCustody,
+    ) -> ShrinkTicket {
+        let ticket = ShrinkTicket { inode, mount: self.mount_pin, owner, _custody: custody };
+        self.shrink_reclaims.insert(inode, PendingShrink {
+            progress,
+            owner: alloc::sync::Arc::downgrade(&ticket.owner),
+            failed: false,
+        });
+        ticket
+    }
+
+    /// After a preallocation of `inode` that failed: take back what no other
+    /// one of that file can still need. The ticket is as `begin_resize_file_as`'s.
+    pub fn begin_give_back(&mut self, inode: u32) -> Result<Option<ShrinkTicket>, &'static str> {
+        self.ensure_writable()?;
+        let custody = crate::task::thread::KillCustody::try_enter()
+            .expect("ext2 resize requires its write guard custody");
+        let owner = alloc::sync::Arc::try_new(()).map_err(|_| "No memory for resize owner")?;
+        Ok(self.given_up(Some(inode))?.map(|(ino, progress)| self.queue_shrink(ino, progress, owner, custody)))
     }
 
     /// Relatime: update after modification/change or once a day. Reload under
@@ -2428,7 +2490,11 @@ fn shutdown_mount(pin: live_inode::MountPin, name: &str, deadline: u64) -> Resul
         let handles = {
             let guard = read_slot(slot)?;
             match guard.as_ref() {
-                Some(fs) if fs.volume.is_some() && fs.failed.load(Ordering::Acquire) => return Ok(()),
+                Some(fs) if fs.volume.is_some() => {
+                    fs.check_written()?;
+                    if fs.is_read_only() { return Ok(()); }
+                    fs.dirty_handles()?
+                }
                 Some(fs) if !fs.is_read_only() => fs.dirty_handles()?,
                 _ => return Ok(()),
             }
@@ -2445,12 +2511,6 @@ fn shutdown_mount(pin: live_inode::MountPin, name: &str, deadline: u64) -> Resul
             let fs = guard.as_mut().ok_or("Filesystem disappeared during shutdown")?;
             let progress = fs.finalize_metadata().merge(fs.finalize_pending_orphans());
             match progress {
-                // What is on a damaged disk must not keep it mounted.
-                Finalize::Retry if fs.volume.is_some() => {
-                    log::warn!("ext2: {} has errors, and needs e2fsck", name);
-                    fs.fail_writes();
-                    return Ok(());
-                }
                 Finalize::Retry => return Err("Filesystem finalization failed"),
                 Finalize::More => { drop(guard); writeback::pause(1_000_000); continue; }
                 Finalize::Idle => {}

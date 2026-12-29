@@ -25,12 +25,13 @@ pub enum BootMount<'a> {
     Explicit(&'a ExplicitMount<'a>),
 }
 
-/// Mount a disk under an id by mount(2)'s options. The last argument puts the
-/// filesystem into the mount table, with its root directory and whether it
-/// takes no writes.
+/// Mount a disk, with the claim of its sectors, under an id by mount(2)'s
+/// options. The last argument puts the filesystem into the mount table, with
+/// its root directory and whether it takes no writes.
 #[cfg(not(test))]
 pub type MountDisk = fn(
     Box<dyn BlockDevice>,
+    crate::block::claims::Claim,
     usize,
     super::mount_request::DiskWords,
     &mut dyn FnMut(Arc<dyn FileSystem>, u64, bool) -> Result<(), Errno>,

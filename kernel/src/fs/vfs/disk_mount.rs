@@ -7,7 +7,7 @@ use super::{
     mount_request::{DiskWords, FatOptions},
     FileSystem, MountFlags,
 };
-use crate::block::{claims::{Claim, Extent}, loops, mount_device::MountDevice};
+use crate::block::{claims::{look_or_claim, Claim, Extent, Found}, loops, mount_device::MountDevice};
 use crate::fs::{devfs::disks, errno::Errno, fat::Fat, permissions::Credentials, FORMATS};
 use crate::syscall::{errno::*, userptr};
 use alloc::{boxed::Box, sync::Arc, vec::Vec};
@@ -53,23 +53,13 @@ pub fn mount(kind: &'static str, source: u64, target: u64, flags: MountFlags, wo
     };
 
     let extent = disks::device(node).ok_or(ENXIO as u64)?.extent();
-    if let Some(shown) = mounted(extent)? {
-        // One filesystem has one writer. A second mount shows the first's, in
-        // the state that has.
-        let from = registry::bind_source(shown)?;
-        if from.kind != kind || from.fs.read_only()? != flags.read_only {
-            return Err(EBUSY as u64);
-        }
-        let root = from.fs.root()?;
-        let mut entry = entry(from.fs, root, flags.read_only);
-        entry.device_id = from.device_id;
-        entry.bind = Some((from.storage, root));
-        entry.subtree = true;
-        return Ok(registry::register(entry)?);
-    }
-
-    // The node's claim lasts until the filesystem has its own.
-    let (device, claim) = disks::claimed(node, Claim::mount)?;
+    // The claim lasts until the filesystem gives its device back. The disk is
+    // read with it, and with no lock held.
+    let found = look_or_claim(|| mounted(extent).map_err(u64::from), || disks::claimed(node, Claim::volume))?;
+    let (device, claim) = match found {
+        Found::Mounted(shown) => return join(kind, shown, flags, entry),
+        Found::Claimed(claimed) => claimed,
+    };
     if let Some(number) = node.loop_device() {
         loops::sole_mount(number).map_err(|errno| errno as u64)?;
     }
@@ -86,7 +76,7 @@ pub fn mount(kind: &'static str, source: u64, target: u64, flags: MountFlags, wo
     match words {
         Words::Ext(words) => {
             let mount = FORMATS.iter().find_map(|format| format.mount_disk).ok_or(ENODEV as u64)?;
-            mount(device, id, words, &mut publish)?;
+            mount(device, claim, id, words, &mut publish)?;
         }
         Words::Fat(options) => {
             let device = Box::try_new(MountDevice::new(device, claim, Arc::default(), true)).map_err(|_| ENOMEM as u64)?;
@@ -99,6 +89,26 @@ pub fn mount(kind: &'static str, source: u64, target: u64, flags: MountFlags, wo
         }
     }
     Ok(())
+}
+
+/// One filesystem has one writer. A second mount shows the first's, `shown`, in
+/// the state that has.
+fn join(
+    kind: &'static str,
+    shown: usize,
+    flags: MountFlags,
+    entry: impl FnOnce(Arc<dyn FileSystem>, u64, bool) -> registry::MountPoint,
+) -> Result<(), u64> {
+    let from = registry::bind_source(shown)?;
+    if from.kind != kind || from.fs.read_only()? != flags.read_only {
+        return Err(EBUSY as u64);
+    }
+    let root = from.fs.root()?;
+    let mut entry = entry(from.fs, root, flags.read_only);
+    entry.device_id = from.device_id;
+    entry.bind = Some((from.storage, root));
+    entry.subtree = true;
+    Ok(registry::register_with(|table| table.insert_beside(entry))?)
 }
 
 /// A mount of the filesystem on these sectors.

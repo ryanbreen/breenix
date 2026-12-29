@@ -264,6 +264,12 @@ mod snapshot_mount;
 #[path = "../tests/unmount_users.rs"]
 mod unmount_users;
 
+#[path = "../tests/imported_ext2.rs"]
+mod imported_ext2;
+
+#[path = "../tests/swap_files.rs"]
+mod swap_files;
+
 #[path = "../tests/snapshot_ioctl.rs"]
 mod snapshot_ioctl;
 

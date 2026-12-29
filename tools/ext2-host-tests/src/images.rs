@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 /// A mount asks these before it reads anything else (`Ext2Fs::mount`).
-fn mount(disk: &Disk) -> Option<Ext2Fs> {
+pub fn mount(disk: &Disk) -> Option<Ext2Fs> {
     let superblock = Ext2Superblock::read_from(disk).ok()?;
     let length = disk.bytes.lock().unwrap().len() as u64;
     if superblock.access() == Access::None || u64::from(superblock.s_blocks_count) * superblock.block_size() as u64 > length {
@@ -43,11 +43,9 @@ fn unlink(fs: &mut Ext2Fs, dir: u32, name: &str) -> Result<(), &'static str> {
 
 /// The bytes that a write stores before the disk is full, as the adapter
 /// counts them: one that fails is made again block by block.
-fn write(fs: &mut Ext2Fs, ino: u32, at: usize, bytes: &[u8]) -> usize {
-    if fs.write_file_range(ino, at as u64, bytes).is_ok() {
-        return bytes.len();
-    }
-    let (block, mut done) = (fs.superblock.block_size(), 0);
+pub fn write(fs: &mut Ext2Fs, ino: u32, at: usize, bytes: &[u8]) -> usize {
+    let mut done = fs.write_file_range(ino, at as u64, bytes).unwrap_or(0);
+    let block = fs.superblock.block_size();
     while done < bytes.len() {
         let count = (block - (at + done) % block).min(bytes.len() - done);
         match fs.write_file_range(ino, (at + done) as u64, &bytes[done..done + count]) {

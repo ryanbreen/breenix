@@ -10,7 +10,7 @@ use crate::memory::file_map;
 
 /// open(2): "alignment to the logical block size of the underlying storage
 /// (typically 512 bytes) suffices". Memory needs none here.
-const UNIT: u64 = 512;
+pub(crate) const UNIT: u64 = 512;
 const PAGE: u64 = 4096;
 
 /// Whether the open description with these status flags passes the cache by.

@@ -15,6 +15,8 @@ pub struct Disk {
     writes: Arc<Mutex<Vec<(usize, Vec<u8>)>>>,
     flushes: Arc<Mutex<Vec<usize>>>,
     flush_fails: Arc<AtomicBool>,
+    /// How many writes come before the next one that lands and says it did not.
+    pub write_fails: Arc<Mutex<Option<usize>>>,
 }
 
 impl BlockDevice for Disk {
@@ -27,7 +29,17 @@ impl BlockDevice for Disk {
         let at = block as usize * 512;
         self.bytes.lock().unwrap().get_mut(at..at + 512).ok_or(BlockError::OutOfBounds)?.copy_from_slice(&buf[..512]);
         self.writes.lock().unwrap().push((at, buf[..512].to_vec()));
-        Ok(())
+        let mut fails = self.write_fails.lock().unwrap();
+        match *fails {
+            Some(0) => {
+                *fails = None;
+                Err(BlockError::IoError)
+            }
+            before => {
+                *fails = before.map(|left| left - 1);
+                Ok(())
+            }
+        }
     }
     fn block_size(&self) -> usize { 512 }
     fn num_blocks(&self) -> u64 { self.bytes.lock().unwrap().len() as u64 / 512 }

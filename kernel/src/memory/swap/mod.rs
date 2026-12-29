@@ -26,7 +26,7 @@ use super::arch_stub::{PhysAddr, PhysFrame};
 use crate::block::claims::Claim;
 use crate::block::{BlockDevice, BlockError};
 use crate::fs::devfs::entries::NodeName;
-use crate::fs::vfs::held_names::HeldName;
+use crate::fs::vfs::{held_names::HeldName, swap_files::Kept};
 use crate::irq_safe_mutex::IrqSafeMutex;
 use crate::process::ProcessId;
 use crate::syscall::errno::{EBUSY, EINTR, EINVAL, ENOMEM, EPERM};
@@ -67,6 +67,8 @@ struct Backing {
     place: Place,
     device: Arc<Box<dyn BlockDevice>>,
     _claim: Claim,
+    /// Keeps a file's names, so that swapoff(2) finds it.
+    _kept: Option<Kept>,
 }
 
 // Interrupts stay off while it is held: a page table's teardown gives entries
@@ -275,6 +277,7 @@ impl Drop for Changing {
 /// swapon(2): use `device`, whose sectors `claim` holds, through its slots.
 pub(crate) fn turn_on(
     place: Place,
+    kept: Option<Kept>,
     device: Box<dyn BlockDevice>,
     claim: Claim,
     slots: Slots,
@@ -286,6 +289,7 @@ pub(crate) fn turn_on(
         place,
         device: Arc::try_new(device).map_err(|_| ENOMEM as u64)?,
         _claim: claim,
+        _kept: kept,
     };
     ON.fetch_add(1, Ordering::Relaxed);
     let added = AREAS.lock().add(backing, slots, priority);
@@ -298,8 +302,8 @@ pub(crate) fn turn_on(
 }
 
 /// swapoff(2): bring back each page that is in `place`, and stop using it. On
-/// an error the area is on as before.
-pub(crate) fn turn_off(place: &Place) -> Result<(), u64> {
+/// an error the area is on as before. The answer is the loop device it was on.
+pub(crate) fn turn_off(place: &Place) -> Result<Option<u8>, u64> {
     let _changing = Changing::enter()?;
     let index = {
         let mut areas = AREAS.lock();
@@ -331,7 +335,7 @@ pub(crate) fn turn_off(place: &Place) -> Result<(), u64> {
 const PATIENCE_NS: u64 = 10_000_000_000;
 const PAUSE_NS: u64 = 20_000_000;
 
-fn empty(index: usize) -> Result<(), u64> {
+fn empty(index: usize) -> Result<Option<u8>, u64> {
     static PAUSE: WaitQueue = WaitQueue::new();
     let mut progress = (0, now());
     loop {
@@ -353,8 +357,9 @@ fn empty(index: usize) -> Result<(), u64> {
             ON.fetch_sub(1, Ordering::Relaxed);
             set_aside();
             // The claim, the device, and the slots go with no lock held.
+            let device = crate::block::loops::number_of(area.device.device.extent().disk);
             drop(area);
-            return Ok(());
+            return Ok(device);
         }
         if used != progress.0 {
             progress = (used, now());

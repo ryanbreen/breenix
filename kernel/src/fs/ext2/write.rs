@@ -1,7 +1,8 @@
 //! File data writes and publication of their allocation metadata.
 
-use super::{content_privilege, file, Ext2BlockGroupDesc, Ext2Fs, Ext2Inode};
+use super::{content_privilege, file, reclaim::Reclaim, Ext2BlockGroupDesc, Ext2Fs, Ext2Inode};
 use crate::block::BlockError;
+use alloc::sync::{Arc, Weak};
 
 const PREALLOCATE_BLOCKS_PER_BATCH: u64 = 16;
 
@@ -10,13 +11,32 @@ pub(super) struct Preallocation {
     end: u64,
     next: u64,
     size_epoch: Option<u64>,
+    owner: Arc<()>,
+}
+
+/// A preallocation of file `number` that has not succeeded: under way as long
+/// as its owner is there, and given up after that. Its blocks are past the end
+/// of the file until its last batch.
+pub(super) struct Reserving {
+    number: u32,
+    owner: Weak<()>,
 }
 
 impl Preallocation {
-    pub(super) fn new(fs: &Ext2Fs, offset: u64, len: u64) -> Result<Self, &'static str> {
+    pub(super) fn new(fs: &mut Ext2Fs, number: u32, offset: u64, len: u64) -> Result<Self, &'static str> {
+        const NO_MEMORY: &str = "No memory for file preallocation";
         let end = offset.checked_add(len).filter(|&end| end <= fs.max_file_size())
             .ok_or("File too large")?;
-        Ok(Self { start: offset, end, next: offset, size_epoch: None })
+        let owner = Arc::try_new(()).map_err(|_| NO_MEMORY)?;
+        fs.reserving.try_reserve(1).map_err(|_| NO_MEMORY)?;
+        fs.reserving.push(Reserving { number, owner: Arc::downgrade(&owner) });
+        Ok(Self { start: offset, end, next: offset, size_epoch: None, owner })
+    }
+
+    /// It has every block that it was to get, and the file ends behind them.
+    pub(super) fn succeeded(self, fs: &mut Ext2Fs) {
+        let owner = Arc::downgrade(&self.owner);
+        fs.reserving.retain(|other| !other.owner.ptr_eq(&owner));
     }
 
     /// Commit one block-aligned batch under the mount guard. When a resize
@@ -58,8 +78,7 @@ impl Ext2Fs {
         unprivileged: bool,
         mapped: bool,
     ) -> Result<usize, &'static str> {
-        self.update_file_range_disk(inode_num, offset, file::RangeData::Write(data), unprivileged, mapped)?;
-        Ok(data.len())
+        self.update_file_range_disk(inode_num, offset, file::RangeData::Write(data), unprivileged, mapped)
     }
 
     fn update_file_range_disk(
@@ -69,10 +88,10 @@ impl Ext2Fs {
         range: file::RangeData<'_>,
         unprivileged: bool,
         mapped: bool,
-    ) -> Result<(), &'static str> {
+    ) -> Result<usize, &'static str> {
         self.check_shrink(inode_num)?;
         if range.len() == 0 {
-            return Ok(());
+            return Ok(0);
         }
 
         let end = offset.checked_add(range.len()).ok_or("File too large")?;
@@ -113,7 +132,7 @@ impl Ext2Fs {
             file::RangeData::Write(data) if mapped => file::write_mapped_file_range(
                 self.device.as_ref(), &mut inode, &self.superblock,
                 &mut self.block_groups, offset, data,
-            ),
+            ).map(|changed| file::Stored { changed, bytes: range.len() }),
             file::RangeData::Write(data) => file::write_file_range_tracked(
                 self.device.as_ref(), &mut inode, &self.superblock,
                 &mut self.block_groups, offset, data,
@@ -171,17 +190,13 @@ impl Ext2Fs {
                 &self.block_groups,
             )
             .map_err(super::block_group::device_error("Failed to write inode"));
-        let failed = written.is_err() || persisted.is_err() || linked.is_err();
+        // Without room for a block, none got bytes that the file does not have.
+        let failed = persisted.is_err() || linked.is_err()
+            || !matches!(written, Ok(_) | Err(BlockError::NoSpace));
         if (linked.is_err() && inode.i_blocks != blocks_before) || (failed && end > size_before) {
             *self.unlinked.lock() = Some(Unfinished { number: inode_num, inode, start: offset, end });
         }
-        if written == Err(BlockError::NoSpace) && persisted.is_ok() && linked.is_ok() && end > size_before {
-            // A full disk: no block stays past the end of the file. If this
-            // fails, `link` still knows of them.
-            let _ = self.take_back_past_end(inode_num, inode);
-            return Err("No free blocks available");
-        }
-        let changed = written.map_err(|error| match error {
+        let stored = written.map_err(|error| match error {
             crate::block::BlockError::NoSpace => "No free blocks available",
             crate::block::BlockError::OutOfMemory => "No memory for file write",
             _ => "Failed to write file data",
@@ -189,7 +204,7 @@ impl Ext2Fs {
         persisted?;
         linked?;
 
-        if !changed
+        if !stored.changed
             && mode_before == inode.i_mode
             && times_before == (inode.i_mtime, inode.i_ctime)
             && !counts_changed
@@ -199,21 +214,31 @@ impl Ext2Fs {
             }
         }
         self.live_inodes.publish_size(inode_num, inode.size());
-        Ok(())
+        Ok(stored.bytes as usize)
     }
 
-    /// Take the blocks past the end of `inode` back, which a write got before
-    /// the disk was full.
-    fn take_back_past_end(&mut self, number: u32, inode: super::Ext2Inode) -> Result<(), &'static str> {
-        let size = self.superblock.block_size() as u64;
-        let blocks = inode.size().div_ceil(size);
-        if let Some(unfinished) = &mut *self.unlinked.lock() {
-            unfinished.end = unfinished.end.min(blocks * size);
-        }
+    /// The next file with preallocations that were given up and none under
+    /// way, or `number` if it is one, and the work that takes the blocks past
+    /// its end back. While another preallocation of the file is under way, what
+    /// it has reserved is there too: the last one to end leaves the work.
+    pub(super) fn given_up(&mut self, number: Option<u32>) -> Result<Option<(u32, Reclaim)>, &'static str> {
+        let under_way = |ino: u32| self.reserving.iter().any(|one| one.number == ino && one.owner.strong_count() != 0);
+        let Some(ino) = self.reserving.iter().map(|one| one.number)
+            .find(|&ino| number.is_none_or(|number| number == ino) && !under_way(ino))
+        else {
+            return Ok(None);
+        };
+        self.check_shrink(ino)?;
+        self.check_data_io(ino)?;
         self.link()?;
-        let mut work = super::reclaim::Reclaim::shrink(inode, blocks);
-        while !work.finish(self, number, &mut 1024).map_err(|_| "Failed to reclaim resized suffix")? {}
-        Ok(())
+        let inode = self.read_inode(ino)?;
+        self.reserving.retain(|one| one.number != ino);
+        // Its last name can be gone, and the file with it.
+        if !inode.is_file() || inode.i_links_count == 0 {
+            return Ok(None);
+        }
+        let keep = inode.size().div_ceil(self.superblock.block_size() as u64);
+        Ok(Some((ino, Reclaim::shrink(inode, keep))))
     }
 
     /// Finish a write that failed. Its blocks get their inode, if the device

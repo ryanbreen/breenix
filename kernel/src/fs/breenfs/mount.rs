@@ -216,10 +216,18 @@ pub fn unmount(target: &Target, flags: u64) -> Option<Result<Option<StagingDetac
             }
             stopped
         };
+        #[cfg(not(test))]
+        let device = fs.extent().and_then(|extent| crate::block::loops::number_of(extent.disk));
         // A refused unmount must not have stopped the writes of a filesystem
         // on a loop device whose file is here.
         #[cfg(not(test))]
         crate::block::loops::without_files(storage, stop).map_err(|errno| errno as u64)??;
+        // The filesystem of a loop device's file can be unmounted next.
+        #[cfg(not(test))]
+        if let Some(number) = device {
+            drop(fs);
+            crate::block::loops::wait_closed(number, crate::task::park::kill_pending);
+        }
         #[cfg(test)]
         stop()?;
         Ok(None)
@@ -236,7 +244,11 @@ fn stop_and_remove(fs: &dyn FileSystem, id: usize, force: bool) -> Result<(), u6
     if fs.stacked() && fs.sync() == Err(crate::fs::errno::Errno(EINTR)) {
         return Err(EINTR as u64);
     }
-    fs.shutdown("umount", native_deadline()).map_err(|e| e.0 as u64)?;
+    match fs.shutdown("umount", native_deadline()) {
+        // umount2(2), MNT_FORCE: "this action can cause data loss".
+        Err(error) if !force || error == crate::fs::errno::Errno(EINTR) || !fs.abandon() => return Err(error.0 as u64),
+        _ => {}
+    }
     if let Err(error) = registry::unmount_last(id, force) {
         // Custody, or a namespace that copied the mount since, can refuse
         // removal; keep the registered mount usable.

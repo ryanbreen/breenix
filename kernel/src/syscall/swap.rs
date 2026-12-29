@@ -1,11 +1,11 @@
 //! swapon(2) and swapoff(2) (docs/devices/swap.md).
 
-use super::errno::{EBUSY, EINVAL, EIO, ENOMEM, EROFS};
+use super::errno::{EBUSY, EINVAL, EIO, ENOENT, ENOMEM, EOPNOTSUPP, EROFS};
 use super::userptr::copy_path_bytes_from_user;
 use super::SyscallResult;
 use crate::block::claims::{Claim, Extent};
 use crate::block::{loop_abi::Settings, loop_file::File, loops, BlockDevice, BlockError};
-use crate::fs::devfs::disks;
+use crate::fs::{devfs::disks, errno::Errno, vfs::swap_files::{self, Kept}};
 use crate::ipc::fd::{FdKind, FileDescriptor, RegularFile};
 use crate::memory::swap::header::{self, PAGE};
 use crate::memory::swap::slots::Slots;
@@ -46,21 +46,37 @@ fn place(file: &RegularFile) -> Place {
     Place::File { mount: file.open.node.mount, inode: file.open.node.ino, name: file.name.clone() }
 }
 
+/// Waits, as it drops, until the loop device has closed the file that it had no
+/// more users for: whoever turned an area off can unmount its filesystem then.
+struct Closed(u8);
+
+impl Drop for Closed {
+    fn drop(&mut self) {
+        loops::wait_closed(self.0, crate::task::park::kill_pending);
+    }
+}
+
 /// Another program can take the device that was free.
 const TRIES: u32 = 16;
 
 /// A loop device for the swap file `entry`, which it gives back with its last
-/// user, and the area's place. EINVAL for a file with holes, as writing a page
-/// to one could find its filesystem full, and for one that is on no disk.
-fn on_a_loop(entry: FileDescriptor) -> Result<(u8, Place), u64> {
-    let place = {
-        let file = regular(&entry)?;
-        let attrs = file.open.fs.getattr(file.open.node.ino)?;
-        if attrs.blocks.saturating_mul(512) < attrs.size || file.open.fs.disk().is_none() {
-            return Err(EINVAL as u64);
-        }
-        place(file)
+/// user, the area's place, and what keeps the file's names. EINVAL for a file
+/// with holes, as writing a page to one could find its filesystem full, and for
+/// one that is on no disk.
+fn on_a_loop(entry: FileDescriptor) -> Result<(u8, Place, Kept), u64> {
+    let (fs, node) = {
+        let open = &regular(&entry)?.open;
+        (open.fs.clone(), open.node.clone())
     };
+    if fs.disk().is_none() {
+        return Err(EINVAL as u64);
+    }
+    let kept = swap_files::keep(node.mount, node.ino)?;
+    // Its last name can have gone before that.
+    if fs.getattr(node.ino)?.nlink == 0 {
+        return Err(ENOENT as u64);
+    }
+    let place = place(regular(&entry)?);
     let mut settings = Settings { autoclear: true, ..Settings::NEW };
     if let Place::File { name: Some(name), .. } = &place {
         // struct loop_info64 has the first bytes of the name, and a NUL.
@@ -75,8 +91,14 @@ fn on_a_loop(entry: FileDescriptor) -> Result<(u8, Place), u64> {
         let number = loops::get_free().map_err(errno)?;
         let (mut file, id) = File::new(entry.try_snapshot().map_err(errno)?).map_err(errno)?;
         file.exclude_writers().map_err(errno)?;
+        // From here on no other makes a hole.
+        match fs.is_whole(&node) {
+            Ok(true) => {}
+            Ok(false) | Err(Errno(EOPNOTSUPP)) => return Err(EINVAL as u64),
+            Err(error) => return Err(error.into()),
+        }
         match loops::attach(number, file, id, settings) {
-            Ok(()) => return Ok((number, place)),
+            Ok(()) => return Ok((number, place, kept)),
             Err(EBUSY) if tries < TRIES => tries += 1,
             Err(error) => return Err(errno(error)),
         }
@@ -87,15 +109,16 @@ pub fn sys_swapon(path: u64, flags: u32) -> SyscallResult {
     result((|| {
         require(Operation::Swap)?;
         let request = header::request(flags).ok_or(EINVAL as u64)?;
-        let (node, place) = match named(path)? {
-            Named::Node(node) => (node, Place::Device(node.name())),
+        let (node, place, kept) = match named(path)? {
+            Named::Node(node) => (node, Place::Device(node.name()), None),
             Named::File(entry) => {
-                let (number, place) = on_a_loop(entry)?;
-                (disks::Node::Loop(number), place)
+                let (number, place, kept) = on_a_loop(entry)?;
+                (disks::Node::Loop(number), place, Some(kept))
             }
         };
         // Until the claim has the device, this is its user, and the last one
-        // takes a swap file off it.
+        // takes a swap file off it. The file is closed when this call has failed.
+        let _closed = kept.as_ref().and(node.loop_device()).map(Closed);
         let _user = node.loop_device().and_then(loops::open);
         let (device, claim) = disks::claimed(node, Claim::swap)?;
         // An area has no place anywhere on the installed system's disk.
@@ -115,7 +138,7 @@ pub fn sys_swapon(path: u64, flags: u32) -> SyscallResult {
             let block = PAGE as u64 / device.block_size() as u64;
             let _unsupported = device.discard(block, u64::from(slots.total()) * block);
         }
-        areas::turn_on(place, device, claim, slots, request.priority)
+        areas::turn_on(place, kept, device, claim, slots, request.priority)
     })())
 }
 
@@ -147,6 +170,8 @@ pub fn sys_swapoff(path: u64) -> SyscallResult {
             Named::Node(node) => Place::Device(node.name()),
             Named::File(entry) => place(regular(&entry)?),
         };
-        areas::turn_off(&place)
+        let device = areas::turn_off(&place)?;
+        drop(device.map(Closed));
+        Ok(())
     })())
 }

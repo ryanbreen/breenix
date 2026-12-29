@@ -760,3 +760,592 @@ fn only_a_clean_disk_is_marked_clean() {
         assert_eq!(disk.bytes()[at] & 1, 1, "{format:?}");
     }
 }
+
+/// What a disk was told, in order. One request is one event: a disk writes a
+/// sector whole, but may put off what comes before the next flush.
+enum Event {
+    Write(usize, Vec<u8>),
+    Flush,
+    /// From here on these files must have a name.
+    Named(Vec<u32>),
+}
+
+#[derive(Clone)]
+struct Recorder {
+    disk: Disk,
+    events: Arc<Mutex<Vec<Event>>>,
+}
+
+impl BlockDevice for Recorder {
+    fn read_block(&self, block: u64, bytes: &mut [u8]) -> Result<(), BlockError> {
+        self.disk.read_block(block, bytes)
+    }
+    fn write_block(&self, block: u64, bytes: &[u8]) -> Result<(), BlockError> {
+        self.write_blocks(block, 1, bytes)
+    }
+    fn write_blocks(&self, block: u64, count: usize, bytes: &[u8]) -> Result<(), BlockError> {
+        let (at, bytes) = (block as usize * 512, &bytes[..count * 512]);
+        self.disk.0.lock().unwrap()[at..at + bytes.len()].copy_from_slice(bytes);
+        self.events.lock().unwrap().push(Event::Write(at, bytes.to_vec()));
+        Ok(())
+    }
+    fn block_size(&self) -> usize {
+        512
+    }
+    fn num_blocks(&self) -> u64 {
+        self.disk.num_blocks()
+    }
+    fn flush(&self) -> Result<(), BlockError> {
+        self.events.lock().unwrap().push(Event::Flush);
+        Ok(())
+    }
+}
+
+/// Byte `at` of file number `file`, which every write of these tests has.
+fn mark(file: u32, at: usize) -> u8 {
+    let word = if at % 8 < 4 { file } else { (at / 8) as u32 };
+    word.to_le_bytes()[at % 4]
+}
+
+/// Reads what a power cut left. Clusters may be without a file, and a file may
+/// have two names. No name may lead to a free cluster, to less than its file
+/// has, or to what another file wrote, and no file may be without a name.
+struct Survivor<'a> {
+    checker: Checker<'a>,
+    /// The clusters, and the first one of the chain that they are in.
+    chains: BTreeMap<usize, usize>,
+    files: std::collections::BTreeSet<u32>,
+}
+
+impl Survivor<'_> {
+    fn check(format: Format, disk: &[u8], named: &[u32]) -> Result<(), String> {
+        let checker = Checker { format, disk, owner: BTreeMap::new(), tree: Tree::new() };
+        let mut survivor = Survivor { checker, chains: BTreeMap::new(), files: Default::default() };
+        let root = match format.bits {
+            32 => survivor.read(2, "the root")?.unwrap(),
+            _ => disk[format.root()..format.data()].to_vec(),
+        };
+        survivor.directory(&root, "")?;
+        match named.iter().find(|file| !survivor.files.contains(file)) {
+            Some(file) => Err(format!("file {file} has no name")),
+            None => Ok(()),
+        }
+    }
+
+    /// None for a chain that was read under another name.
+    fn read(&mut self, first: usize, name: &str) -> Result<Option<Vec<u8>>, String> {
+        let format = self.checker.format;
+        if self.chains.get(&first) == Some(&first) {
+            return Ok(None);
+        }
+        let end = [0xff8, 0xfff8, 0x0fff_fff8][format.bits / 16];
+        let (mut bytes, mut cluster) = (Vec::new(), first);
+        while cluster < end {
+            if !(2..format.clusters + 2).contains(&cluster) || self.checker.link(cluster) == 0 {
+                return Err(format!("{name} leads to cluster {cluster}, which is free or not there"));
+            }
+            if self.chains.insert(cluster, first).is_some() {
+                return Err(format!("{name} has cluster {cluster} of another file"));
+            }
+            let at = format.data() + (cluster - 2) * format.cluster();
+            bytes.extend_from_slice(&self.checker.disk[at..at + format.cluster()]);
+            cluster = self.checker.link(cluster);
+        }
+        Ok(Some(bytes))
+    }
+
+    fn directory(&mut self, bytes: &[u8], path: &str) -> Result<(), String> {
+        for entry in bytes.chunks_exact(32).take_while(|entry| entry[0] != 0) {
+            if entry[0] == 0xe5 || entry[11] == 0x0f || entry[0] == b'.' {
+                continue;
+            }
+            let word = |at: usize| u16::from_le_bytes([entry[at], entry[at + 1]]) as usize;
+            let (first, size) = (word(26) | word(20) << 16, word(28) | word(30) << 16);
+            let path = format!("{path}/{}", String::from_utf8_lossy(&entry[..11]));
+            if entry[11] & 0x10 != 0 {
+                let Some(bytes) = self.read(first, &path)? else { continue };
+                if bytes[..11] != *b".          " || u16::from_le_bytes([bytes[26], bytes[27]]) as usize != first & 0xffff {
+                    return Err(format!("{path} is no directory"));
+                }
+                self.directory(&bytes, &path)?;
+            } else if first != 0 {
+                let Some(bytes) = self.read(first, &path)? else { continue };
+                if bytes.len() < size {
+                    return Err(format!("{path} has {} bytes of {size}", bytes.len()));
+                }
+                let Some(number) = bytes.first_chunk().filter(|_| size >= 4) else { continue };
+                let file = u32::from_le_bytes(*number);
+                if let Some(at) = (0..size).find(|at| bytes[*at] != mark(file, *at)) {
+                    return Err(format!("{path}: byte {at} of {size} is not that of file {file}"));
+                }
+                self.files.insert(file);
+            } else if size != 0 {
+                return Err(format!("{path} has no cluster and {size} bytes"));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Run `work`, which says what must have a name, and cut the power after every
+/// request that it caused, and with any of the last ones lost.
+fn cut(format: Format, before: impl FnOnce(&Fat), work: impl FnOnce(&Fat, &mut dyn FnMut(Vec<u32>))) -> usize {
+    let disk = format.make();
+    let fs = mounted(&disk, "").unwrap();
+    before(&fs);
+    // The count that FAT32 keeps is unknown on a new disk.
+    fs.statfs().unwrap();
+    finish(fs, format, &disk);
+    let mut now = disk.bytes();
+    let recorder = Recorder { disk, events: Arc::default() };
+    let options = FatOptions::parse(b"", FatOptions::of(3, 4, 0o022)).unwrap();
+    let fs = Fat::new(7, Box::new(recorder.clone()), options, false).unwrap();
+    work(&fs, &mut |files| recorder.events.lock().unwrap().push(Event::Named(files)));
+    fs.shutdown("", 0).unwrap();
+    drop(fs);
+    Checker::check(format, &recorder.disk.bytes());
+    let (mut settled, mut waiting, mut named) = (now.clone(), Vec::new(), Vec::new());
+    let mut random = Random::new(9);
+    let mut cuts = 0;
+    let put = |disk: &mut [u8], (at, bytes): &(usize, Vec<u8>)| disk[*at..*at + bytes.len()].copy_from_slice(bytes);
+    for (number, event) in std::mem::take(&mut *recorder.events.lock().unwrap()).into_iter().enumerate() {
+        match event {
+            Event::Named(files) => named = files,
+            Event::Flush => {
+                for write in waiting.drain(..) {
+                    put(&mut settled, &write);
+                }
+            }
+            Event::Write(at, bytes) => {
+                waiting.push((at, bytes));
+                put(&mut now, waiting.last().unwrap());
+                let cut = Survivor::check(format, &now, &named);
+                assert_eq!(cut, Ok(()), "{format:?}: a cut after request {number}");
+                for _ in 0..if waiting.len() > 1 { 2 } else { 0 } {
+                    let mut some = settled.clone();
+                    waiting.iter().filter(|_| random.below(2) == 0).for_each(|write| put(&mut some, write));
+                    let cut = Survivor::check(format, &some, &named);
+                    assert_eq!(cut, Ok(()), "{format:?}: a cut after request {number}, with some lost");
+                    cuts += 1;
+                }
+                cuts += 1;
+            }
+        }
+    }
+    cuts
+}
+
+fn write_marked(fs: &Fat, node: &VNode, number: u32, from: usize, to: usize) -> usize {
+    let bytes: Vec<u8> = (from..to).map(|at| mark(number, at)).collect();
+    match write(fs, node, from as u64, &bytes) {
+        Ok(written) => from + written,
+        Err(error) => {
+            assert_eq!(error, Errno(ENOSPC));
+            from
+        }
+    }
+}
+
+/// Files that grow, shrink, move, and go, with everything on the disk at times.
+fn change_and_cut(format: Format, seed: u64, steps: usize) {
+    let mut random = Random::new(seed);
+    // By path: the number and the length, or a directory.
+    let mut tree: BTreeMap<String, Option<(u32, usize)>> = BTreeMap::new();
+    let mut last = 0;
+    let cuts = cut(format, |_| (), |fs, named| {
+        // What was on the disk at once with its name, and was not removed since.
+        let mut safe: Vec<u32> = Vec::new();
+        for _ in 0..steps {
+            let folders: Vec<String> =
+                tree.iter().filter(|(_, file)| file.is_none()).map(|(path, _)| path.clone()).chain([String::new()]).collect();
+            let name = match random.below(3) {
+                0 => format!("F{}", random.below(12)),
+                1 => format!("a longer name {}", random.below(12)),
+                _ => format!("{} of {}", "long ".repeat(12), random.below(12)),
+            };
+            let new = format!("{}/{name}", folders[random.below(folders.len())]);
+            let picked = tree.keys().nth(random.below(tree.len().max(1))).cloned().unwrap_or_default();
+            let there = tree.get(&new).copied();
+            let mut lose = |file: Option<Option<(u32, usize)>>| {
+                if let Some(Some((number, _))) = file {
+                    safe.retain(|safe| *safe != number);
+                    named(safe.clone());
+                }
+            };
+            match random.below(12) {
+                0 | 1 if there.is_none() => {
+                    let (dir, name) = split(fs, &new);
+                    if random.below(3) == 0 {
+                        if folder(fs, dir, name).is_ok() {
+                            tree.insert(new, None);
+                        }
+                    } else if let Ok(node) = file(fs, dir, name) {
+                        last += 1;
+                        let length = write_marked(fs, &node, last, 0, 8 + random.below(4000));
+                        tree.insert(new, Some((last, length)));
+                    }
+                }
+                2..=4 => {
+                    let Some(Some((number, length))) = tree.get_mut(&picked) else { continue };
+                    let (dir, name) = split(fs, &picked);
+                    let node = fs.open(fs.lookup(dir, name.as_bytes()).unwrap()).unwrap();
+                    if random.below(3) != 0 {
+                        *length = write_marked(fs, &node, *number, *length, *length + 1 + random.below(5000));
+                    } else {
+                        // One that lost its number is known no more.
+                        let size = if random.below(4) == 0 { 0 } else { (*length).min(8 + random.below(*length + 1)) };
+                        if size < 8 {
+                            lose(Some(Some((*number, 0))));
+                        }
+                        resize(fs, &node, size as u64).unwrap();
+                        *length = size;
+                    }
+                }
+                5 if !picked.is_empty() => {
+                    let below = tree.keys().any(|path| path.starts_with(&format!("{picked}/")));
+                    if !below {
+                        lose(tree.remove(&picked));
+                        let (dir, name) = split(fs, &picked);
+                        remove(fs, dir, name).unwrap();
+                    }
+                }
+                6..=9 if !picked.is_empty() && picked != new && !new.starts_with(&format!("{picked}/")) => {
+                    let exchange = there.is_some() && random.below(2) == 0 && !picked.starts_with(&format!("{new}/"));
+                    let mode = if exchange { RenameMode::Exchange } else { RenameMode::Replace };
+                    let below = tree.keys().any(|path| path.starts_with(&format!("{new}/")));
+                    if !exchange && there.is_some_and(|there| there.is_none() != tree[&picked].is_none() || below) {
+                        continue;
+                    }
+                    if !exchange {
+                        lose(there);
+                    }
+                    if let Err(error) = rename(fs, split(fs, &picked), split(fs, &new), mode) {
+                        assert_eq!(error, Errno(ENOSPC));
+                        continue;
+                    }
+                    let taken = |tree: &mut BTreeMap<String, _>, from: &str| -> Vec<_> {
+                        let inside = format!("{from}/");
+                        let keys: Vec<_> = tree.keys().filter(|path| *path == from || path.starts_with(&inside)).cloned().collect();
+                        keys.into_iter().map(|path| (path[from.len()..].to_string(), tree.remove(&path).unwrap())).collect()
+                    };
+                    let (one, other) = (taken(&mut tree, &picked), taken(&mut tree, &new));
+                    tree.extend(one.into_iter().map(|(rest, file)| (new.clone() + &rest, file)));
+                    if exchange {
+                        tree.extend(other.into_iter().map(|(rest, file)| (picked.clone() + &rest, file)));
+                    }
+                }
+                10 => _ = fs.service().unwrap(),
+                11 => fs.sync().unwrap(),
+                _ => continue,
+            }
+            if random.below(8) == 0 {
+                fs.sync().unwrap();
+                safe = tree.values().flatten().filter(|(_, length)| *length >= 8).map(|(number, _)| *number).collect();
+                named(safe.clone());
+            }
+        }
+    });
+    assert!(cuts > steps, "{cuts} cuts");
+}
+
+#[test]
+fn no_power_cut_leaves_a_wrong_name_or_a_file_without_one() {
+    with_unix_time(NOW, || {
+        for seed in 1..5 {
+            change_and_cut(Format { clusters: 400, root_entries: 64, ..FAT12 }, seed, 700);
+            change_and_cut(Format { clusters: 400, ..FAT32 }, 10 + seed, 700);
+        }
+        change_and_cut(Format { clusters: 4100, per_cluster: 1, root_entries: 64, ..FAT16 }, 20, 500);
+    });
+}
+
+/// The two cases of a review: a removal, and a move to another directory, each
+/// alone.
+#[test]
+fn a_power_cut_in_a_removal_or_a_move_loses_nothing_else() {
+    let format = Format { clusters: 400, ..FAT32 };
+    let before = |fs: &Fat| {
+        for (number, name) in ["stays", "goes"].iter().enumerate() {
+            let node = file(fs, ROOT, name).unwrap();
+            write_marked(fs, &node, number as u32 + 1, 0, 3000);
+        }
+        folder(fs, ROOT, "folder").unwrap();
+    };
+    with_unix_time(NOW, || {
+        cut(format, before, |fs, named| {
+            named(vec![1]);
+            remove(fs, ROOT, "goes").unwrap();
+        });
+        cut(format, before, |fs, named| {
+            named(vec![1, 2]);
+            let folder = fs.lookup(ROOT, b"folder").unwrap();
+            // Enough others that the two names are in different sectors.
+            for number in 0..20 {
+                file(fs, folder, &format!("a longer name {number}")).unwrap();
+            }
+            fs.sync().unwrap();
+            rename(fs, (ROOT, "goes"), (folder, "moved"), RenameMode::Replace).unwrap();
+            rename(fs, (ROOT, "stays"), (folder, "moved"), RenameMode::Exchange).unwrap();
+        });
+    });
+}
+
+/// A chain that comes back to itself has no end, and is no file's.
+#[test]
+fn a_chain_that_comes_back_to_itself_is_an_error() {
+    let format = Format { clusters: 400, ..FAT32 };
+    let disk = format.make();
+    let fs = mounted(&disk, "").unwrap();
+    let node = file(&fs, ROOT, "ring").unwrap();
+    write(&fs, &node, 0, &[7; 100 * 512]).unwrap();
+    drop(node);
+    let tree = finish(fs, format, &disk);
+    assert_eq!(tree.len(), 1);
+    // The root has cluster 2, and the file 3 to 102: 5 leads back to 3.
+    let link = format.reserved() * 512 + 5 * 4;
+    for table in [link, link + format.table() * 512] {
+        disk.0.lock().unwrap()[table..table + 4].copy_from_slice(&3u32.to_le_bytes());
+    }
+    let fs = mounted(&disk, "").unwrap();
+    let node = fs.open(fs.lookup(ROOT, b"ring").unwrap()).unwrap();
+    assert_eq!(read(&fs, &node, 0, 4096), Err(Errno(EIO)));
+    assert_eq!(write(&fs, &node, 0, &[1; 10]), Err(Errno(EIO)));
+    drop(node);
+    let free = fs.statfs().unwrap().free_blocks;
+    remove(&fs, ROOT, "ring").unwrap();
+    fs.sync().unwrap();
+    assert_eq!(fs.statfs().unwrap().free_blocks, free + 3);
+}
+
+/// Two files whose clusters alternate: every cluster is a run of its own, and
+/// more of them than are kept.
+#[test]
+fn a_file_in_many_pieces_is_read_cut_and_removed_in_line_with_its_length() {
+    let format = Format { clusters: 500_000, ..FAT32 };
+    let disk = format.make();
+    let fs = mounted(&disk, "").unwrap();
+    let length = 240_000 * 512;
+    let node = file(&fs, ROOT, "ONE").unwrap();
+    write(&fs, &node, 0, &(0..2 * length).map(|at| mark(1, at / 1024 * 512 + at % 512)).collect::<Vec<_>>()).unwrap();
+    drop(node);
+    file(&fs, ROOT, "TWO").unwrap();
+    finish(fs, format, &disk);
+    {
+        // Of the clusters from 3 on, every second one goes to the other file.
+        let disk = &mut disk.0.lock().unwrap();
+        for table in [0, format.table() * 512] {
+            for cluster in 3..480_003 {
+                let next = if cluster + 2 < 480_003 { cluster as u32 + 2 } else { 0x0fff_ffff };
+                let at = 32 * 512 + table + cluster * 4;
+                disk[at..at + 4].copy_from_slice(&next.to_le_bytes());
+            }
+        }
+        for (slot, first) in [(0, 3u16), (1, 4)] {
+            let at = format.data() + slot * 32;
+            assert!(disk[at..].starts_with([b"ONE", b"TWO"][slot]));
+            disk[at + 26..at + 28].copy_from_slice(&first.to_le_bytes());
+            disk[at + 28..at + 32].copy_from_slice(&(length as u32).to_le_bytes());
+        }
+    }
+    let fs = mounted(&disk, "").unwrap();
+    let open = |name: &str| fs.open(fs.lookup(ROOT, name.as_bytes()).unwrap()).unwrap();
+    let (one, two) = (open("one"), open("two"));
+    for node in [&one, &two] {
+        for at in (0..length).step_by(1 << 20).chain([77_777, length - 5000, 5_000_001]) {
+            let bytes = read(&fs, node, at as u64, 5000).unwrap();
+            assert!(bytes.iter().enumerate().all(|(more, byte)| *byte == mark(1, at + more)), "at {at}");
+        }
+    }
+    write_marked(&fs, &one, 1, length - 100, length + 5000);
+    write_marked(&fs, &two, 1, 1_234_567, 1_300_000);
+    // A step for each cluster that goes, and not for each pair of them.
+    let start = std::time::Instant::now();
+    resize(&fs, &one, 60_000_123).unwrap();
+    assert!(start.elapsed().as_secs() < 3, "{:?}", start.elapsed());
+    resize(&fs, &two, 0).unwrap();
+    write_marked(&fs, &one, 1, 60_000_123, 60_500_000);
+    remove(&fs, ROOT, "two").unwrap();
+    drop((one, two));
+    let tree = finish(fs, format, &disk);
+    let one = tree["/ONE"].as_ref().unwrap();
+    assert!(tree.len() == 1 && one.len() == 60_500_000 && one.iter().enumerate().all(|(at, byte)| *byte == mark(1, at)));
+}
+
+/// The count that FAT32 keeps is right also when nothing was written.
+#[test]
+fn a_removal_alone_leaves_the_right_count_of_free_clusters() {
+    let format = Format { clusters: 400, ..FAT32 };
+    let disk = format.make();
+    let fs = mounted(&disk, "").unwrap();
+    write(&fs, &file(&fs, ROOT, "f").unwrap(), 0, &[1; 5000]).unwrap();
+    finish(fs, format, &disk);
+    let fs = mounted(&disk, "").unwrap();
+    remove(&fs, ROOT, "f").unwrap();
+    assert!(finish(fs, format, &disk).is_empty());
+}
+
+/// A disk on which writes to some sectors fail.
+#[derive(Clone)]
+struct Failing(Disk, Arc<Mutex<std::ops::Range<u64>>>);
+
+impl BlockDevice for Failing {
+    fn read_block(&self, block: u64, bytes: &mut [u8]) -> Result<(), BlockError> {
+        self.0.read_block(block, bytes)
+    }
+    fn write_block(&self, block: u64, bytes: &[u8]) -> Result<(), BlockError> {
+        if self.1.lock().unwrap().contains(&block) { Err(BlockError::IoError) } else { self.0.write_block(block, bytes) }
+    }
+    fn block_size(&self) -> usize {
+        512
+    }
+    fn num_blocks(&self) -> u64 {
+        self.0.num_blocks()
+    }
+    fn flush(&self) -> Result<(), BlockError> {
+        Ok(())
+    }
+}
+
+/// The table, the root, and then nothing can be written.
+#[test]
+fn a_write_that_fails_later_is_told_until_the_end() {
+    for broken in [1..2, FAT16.root() as u64 / 512..FAT16.data() as u64 / 512, 0..u64::MAX] {
+        let disk = Failing(FAT16.make(), Arc::new(Mutex::new(0..0)));
+        let options = FatOptions::parse(b"", FatOptions::of(3, 4, 0o022)).unwrap();
+        let fs = Fat::new(7, Box::new(disk.clone()), options, false).unwrap();
+        let node = file(&fs, ROOT, "f").unwrap();
+        write(&fs, &node, 0, b"some bytes").unwrap();
+        *disk.1.lock().unwrap() = broken.clone();
+        // The thread that writes a second later.
+        assert_eq!(fs.service(), Err(Errno(EIO)), "{broken:?}");
+        *disk.1.lock().unwrap() = 0..0;
+        for _ in 0..2 {
+            assert_eq!(fs.sync(), Err(Errno(EIO)));
+            assert_eq!(fs.fsync(&node, false), Err(Errno(EIO)));
+            assert_eq!(fs.shutdown("", 0), Err(Errno(EIO)));
+        }
+        assert!(fs.failure().is_some() && fs.read_only().unwrap());
+        assert_eq!(write(&fs, &node, 0, b"more"), Err(Errno(EROFS)));
+        assert_eq!(fs.service(), Ok(false));
+        // What is only in memory is there until the end.
+        assert_eq!((listed(&fs, ROOT), read(&fs, &node, 0, 20)), (vec!["f".to_string()], Ok(b"some bytes".to_vec())));
+    }
+}
+
+/// umount2(2): a filesystem that failed stays, with EIO, until it is taken down
+/// by force, and then what it could not write is given up.
+#[test]
+fn a_failed_filesystem_is_unmounted_by_force_alone() {
+    use crate::statfs_support::{mount as registry, namei::{Mount, Target}, TEST_MOUNTS};
+    let _serial = TEST_MOUNTS.lock().unwrap();
+    for failed_before in [false, true] {
+        let disk = Failing(FAT16.make(), Arc::new(Mutex::new(0..0)));
+        let options = FatOptions::parse(b"", FatOptions::of(3, 4, 0o022)).unwrap();
+        let fs = Fat::new(4_715, Box::new(disk.clone()), options, false).unwrap();
+        registry::register(registry::MountPoint::new(
+            4_715, b"/fat-by-force".to_vec(), "vfat", Default::default(),
+            registry::Backend::Fs(fs.clone()), ROOT, Some((0, 4_715)), Some((0, 2)),
+        )).unwrap();
+        let unmount = |flags| {
+            let target = Target::Inode { mount: Mount(4_715), ino: ROOT };
+            crate::breenfs::mount::unmount(&target, flags).unwrap().map(drop).map_err(|error| error as i32)
+        };
+        let node = file(&fs, ROOT, "f").unwrap();
+        write(&fs, &node, 0, b"some bytes").unwrap();
+        drop(node);
+        *disk.1.lock().unwrap() = 0..u64::MAX;
+        if failed_before {
+            assert_eq!(fs.service(), Err(Errno(EIO)));
+        }
+        let was = disk.0.bytes();
+        for _ in 0..2 {
+            assert_eq!(unmount(0), Err(EIO));
+            assert_eq!(listed(&fs, ROOT), ["f"], "the refused unmount lost the file");
+        }
+        assert_eq!(unmount(1), Ok(()));
+        assert_eq!(unmount_again(), None);
+        assert!(fs.failure().is_some());
+        assert!(disk.0.bytes() == was);
+    }
+    fn unmount_again() -> Option<()> {
+        registry::get_mount_info(4_715).map(drop)
+    }
+}
+
+#[test]
+fn an_active_swap_file_keeps_its_name() {
+    crate::swap_files::check(&*mounted(&FAT32.make(), "").unwrap(), false);
+}
+
+/// A disk that waits in a flush until it is let go.
+struct Slow(Disk, Arc<(Mutex<u32>, std::sync::Condvar)>);
+
+impl BlockDevice for Slow {
+    fn read_block(&self, block: u64, bytes: &mut [u8]) -> Result<(), BlockError> {
+        self.0.read_block(block, bytes)
+    }
+    fn write_block(&self, block: u64, bytes: &[u8]) -> Result<(), BlockError> {
+        self.0.write_block(block, bytes)
+    }
+    fn block_size(&self) -> usize {
+        512
+    }
+    fn num_blocks(&self) -> u64 {
+        self.0.num_blocks()
+    }
+    /// 1 asks for the next flush to stop, 2 says that it has, and 0 lets it go.
+    fn flush(&self) -> Result<(), BlockError> {
+        let mut state = self.1 .0.lock().unwrap();
+        if *state == 1 {
+            *state = 2;
+            self.1 .1.notify_all();
+            while *state == 2 {
+                state = self.1 .1.wait(state).unwrap();
+            }
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn a_disk_that_waits_stops_no_other_filesystem() {
+    let gate = Arc::new((Mutex::new(0), std::sync::Condvar::new()));
+    let options = FatOptions::parse(b"", FatOptions::of(3, 4, 0o022)).unwrap();
+    let slow = Fat::new(7, Box::new(Slow(FAT12.make(), gate.clone())), options, false).unwrap();
+    let other = mounted(&FAT12.make(), "").unwrap();
+    let rounds = crate::fat::Rounds::new();
+    rounds.register(&slow).unwrap();
+    rounds.register(&other).unwrap();
+    write(&slow, &file(&slow, ROOT, "f").unwrap(), 0, b"some bytes").unwrap();
+    *gate.0.lock().unwrap() = 1;
+    std::thread::scope(|scope| {
+        let pass = scope.spawn(|| rounds.pass(0));
+        let mut state = gate.0.lock().unwrap();
+        while *state != 2 {
+            state = gate.1.wait(state).unwrap();
+        }
+        drop(state);
+        // While the first waits for its disk, the second comes to an end, and
+        // a third to life.
+        let (done, answer) = std::sync::mpsc::channel();
+        let (rounds, other) = (&rounds, &other);
+        scope.spawn(move || {
+            rounds.forget(other, |busy| assert!(!busy.load(std::sync::atomic::Ordering::SeqCst)));
+            rounds.register(other).unwrap();
+            done.send(()).unwrap();
+        });
+        let answer = answer.recv_timeout(std::time::Duration::from_secs(20));
+        *gate.0.lock().unwrap() = 0;
+        gate.1.notify_all();
+        // The first one's own end waits for its pass.
+        rounds.forget(&slow, |busy| {
+            while busy.load(std::sync::atomic::Ordering::SeqCst) {
+                std::thread::yield_now();
+            }
+        });
+        assert!(answer.is_ok());
+        assert_eq!(pass.join().unwrap(), Some(false));
+    });
+    assert_eq!(rounds.pass(0), Some(false));
+    assert_eq!(rounds.pass(1), None);
+}

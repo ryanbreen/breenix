@@ -548,7 +548,8 @@ fn read_indirect_block<B: BlockDevice + ?Sized>(
 ///
 /// # Returns
 /// * `Ok(())` - Block pointer set successfully
-/// * `Err(BlockError)` - I/O error or allocation failure
+/// * `Err(BlockError)` - I/O error or allocation failure. When the disk is full,
+///   the pointer blocks that this call allocated are given back.
 pub fn set_block_num<B: BlockDevice + ?Sized>(
     device: &B,
     inode: &mut Ext2Inode,
@@ -583,10 +584,12 @@ pub fn set_block_num<B: BlockDevice + ?Sized>(
     };
 
     let mut table = inode.i_block[root];
+    let mut made = Made { parent: None, blocks: [0; 3], count: 0 };
     if table == 0 {
         table = super::block_group::allocate_block(device, superblock, block_groups).map_err(allocation_error)?;
         inode.i_blocks += (block_size / 512) as u32;
         inode.i_block[root] = table;
+        made.add(None, root as u32, table);
     }
     // How many blocks one entry of `table` leads to.
     let mut reach = ptrs_per_block.pow(levels - 1);
@@ -596,7 +599,13 @@ pub fn set_block_num<B: BlockDevice + ?Sized>(
         reach /= ptrs_per_block;
         let mut next = read_pointer(device, table, block_size, entry)?;
         if next == 0 {
-            next = super::block_group::allocate_block(device, superblock, block_groups).map_err(allocation_error)?;
+            next = match super::block_group::allocate_block(device, superblock, block_groups).map_err(allocation_error) {
+                Ok(block) => block,
+                Err(BlockError::NoSpace) => {
+                    return Err(made.take_back(device, inode, superblock, block_groups));
+                }
+                Err(error) => return Err(error),
+            };
             inode.i_blocks += (block_size / 512) as u32;
             if let Err(error) = write_pointer(device, table, block_size, entry, next) {
                 // Another failed write may have landed all the same.
@@ -606,10 +615,51 @@ pub fn set_block_num<B: BlockDevice + ?Sized>(
                 inode.i_blocks -= (block_size / 512) as u32;
                 return Err(take_back(device, next, superblock, block_groups, error));
             }
+            made.add(Some(table), entry, next);
         }
         table = next;
     }
     write_pointer(device, table, block_size, index, physical_block)
+}
+
+/// The pointer blocks that one `set_block_num` allocated, from the top down.
+struct Made {
+    /// What leads to the first: a pointer block, or None for the inode, and the
+    /// entry there.
+    parent: Option<(Option<u32>, u32)>,
+    blocks: [u32; 3],
+    count: usize,
+}
+
+impl Made {
+    fn add(&mut self, parent: Option<u32>, entry: u32, block: u32) {
+        self.parent.get_or_insert((parent, entry));
+        self.blocks[self.count] = block;
+        self.count += 1;
+    }
+
+    /// Take them back, as the disk had no room for the block below.
+    fn take_back<B: BlockDevice + ?Sized>(
+        &self,
+        device: &B,
+        inode: &mut Ext2Inode,
+        superblock: &Ext2Superblock,
+        block_groups: &mut [super::Ext2BlockGroupDesc],
+    ) -> BlockError {
+        let block_size = superblock.block_size();
+        // What leads to them goes first, so nothing names a free block.
+        match self.parent {
+            None => return BlockError::NoSpace,
+            Some((None, entry)) => inode.i_block[entry as usize] = 0,
+            Some((Some(parent), entry)) => if write_pointer(device, parent, block_size, entry, 0).is_err() {
+                return BlockError::MetadataPublishFailed;
+            },
+        }
+        self.blocks[..self.count].iter().fold(BlockError::NoSpace, |error, block| {
+            inode.i_blocks -= (block_size / 512) as u32;
+            take_back(device, *block, superblock, block_groups, error)
+        })
+    }
 }
 
 /// Entry `index` of pointer block `block`. A write asks for these when memory
@@ -874,7 +924,17 @@ pub fn write_file_range<B: BlockDevice + ?Sized>(
     offset: u64,
     data: &[u8],
 ) -> Result<(), BlockError> {
-    write_file_range_tracked(device, inode, superblock, block_groups, offset, data).map(|_| ())
+    let stored = write_file_range_tracked(device, inode, superblock, block_groups, offset, data)?;
+    if stored.bytes < data.len() as u64 { Err(BlockError::NoSpace) } else { Ok(()) }
+}
+
+/// What a write did: whether bytes or addressing changed, and how many of its
+/// bytes the file has. They are fewer than asked for when the disk is full; the
+/// size of the file then ends with them, and the write allocated nothing past it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Stored {
+    pub changed: bool,
+    pub bytes: u64,
 }
 
 /// Report whether bytes or addressing changed while still applying ordinary
@@ -886,7 +946,7 @@ pub(super) fn write_file_range_tracked<B: BlockDevice + ?Sized>(
     block_groups: &mut [super::Ext2BlockGroupDesc],
     offset: u64,
     data: &[u8],
-) -> Result<bool, BlockError> {
+) -> Result<Stored, BlockError> {
     write_file_range_batched(device, inode, superblock, block_groups, offset, RangeData::Write(data), false)
 }
 
@@ -903,6 +963,7 @@ pub fn write_mapped_file_range<B: BlockDevice + ?Sized>(
     data: &[u8],
 ) -> Result<bool, BlockError> {
     write_file_range_batched(device, inode, superblock, block_groups, offset, RangeData::Write(data), true)
+        .map(|stored| stored.changed)
 }
 
 #[derive(Clone, Copy)]
@@ -935,8 +996,8 @@ pub(super) fn write_file_range_batched<B: BlockDevice + ?Sized>(
     offset: u64,
     range: RangeData<'_>,
     mapped_writeback: bool,
-) -> Result<bool, BlockError> {
-    if range.len() == 0 { return Ok(false); }
+) -> Result<Stored, BlockError> {
+    if range.len() == 0 { return Ok(Stored { changed: false, bytes: 0 }); }
     let before = *inode;
     let metadata = MetadataBatch::new(device, superblock, block_groups);
     let result = write_file_range_impl(&metadata, device, inode, superblock, block_groups, offset, range, mapped_writeback);
@@ -990,6 +1051,10 @@ impl Run {
     }
 }
 
+/// Where a write stopped: the first block that does not have its bytes, or can
+/// have some of them, and why.
+type Stopped = (u32, BlockError);
+
 /// Write the blocks of `run`, and link them if they are new. New ones that
 /// cannot be written or linked are given back.
 fn put_run<B: BlockDevice + ?Sized, D: BlockDevice + ?Sized>(
@@ -1000,23 +1065,24 @@ fn put_run<B: BlockDevice + ?Sized, D: BlockDevice + ?Sized>(
     block_groups: &mut [super::Ext2BlockGroupDesc],
     run: Option<Run>,
     data: &[u8],
-) -> Result<(), BlockError> {
+) -> Result<(), Stopped> {
     let Some(run) = run else { return Ok(()) };
     let block_size = superblock.block_size();
     let bytes = &data[run.at..run.at + run.count as usize * block_size];
     let sectors = (block_size / data_device.block_size()) as u64;
     let written = data_device.write_blocks(u64::from(run.physical) * sectors, run.count as usize * sectors as usize, bytes);
     if !run.fresh {
-        return written;
+        return written.map_err(|error| (run.logical, error));
     }
-    let mut linked = 0;
+    // The blocks that `link_block` has seen: it gives the one that it refuses back.
+    let (mut seen, mut stopped) = (0, run.logical);
     let result = written.and_then(|()| (0..run.count).try_for_each(|index| {
-        linked = index + 1;
-        link_block(device, inode, superblock, block_groups, run.logical + index, run.physical + index)
+        (seen, stopped) = (index + 1, run.logical + index);
+        link_block(device, inode, superblock, block_groups, stopped, run.physical + index)
     }));
-    result.map_err(|error| (linked..run.count).fold(error, |error, index| {
+    result.map_err(|error| (stopped, (seen..run.count).fold(error, |error, index| {
         take_back(device, run.physical + index, superblock, block_groups, error)
-    }))
+    })))
 }
 
 /// Make `physical`, a new block that has its bytes, block `logical` of the
@@ -1051,16 +1117,25 @@ fn write_file_range_impl<B: BlockDevice + ?Sized, D: BlockDevice + ?Sized>(
     offset: u64,
     range: RangeData<'_>,
     mapped_writeback: bool,
-) -> Result<bool, BlockError> {
-    let end_offset = offset + range.len();
+) -> Result<Stored, BlockError> {
+    let mut end_offset = offset + range.len();
     let mut run = None;
     let stored = store_blocks(device, data_device, inode, superblock, block_groups, offset, range, &mut run);
     // The blocks that wait for their request come before the one that failed.
     let data = if let RangeData::Write(data) = range { data } else { &[] };
     let last = put_run(device, data_device, inode, superblock, block_groups, run, data);
     let mut changed = match (stored, last) {
-        (_, Err(BlockError::MetadataPublishFailed)) => return Err(BlockError::MetadataPublishFailed),
-        (Err(error), _) | (Ok(_), Err(error)) => return Err(error),
+        (Err((_, BlockError::MetadataPublishFailed)), _) => return Err(BlockError::MetadataPublishFailed),
+        (_, Err((at, error))) | (Err((at, error)), Ok(())) => {
+            // A full disk cuts a write short (write(2)): the blocks before the
+            // one that has no room are in the file, and no other is.
+            let room = u64::from(at) * superblock.block_size() as u64;
+            if error != BlockError::NoSpace || mapped_writeback || !matches!(range, RangeData::Write(_)) || room <= offset {
+                return Err(error);
+            }
+            end_offset = room;
+            true
+        }
         (Ok(changed), Ok(())) => changed,
     };
 
@@ -1091,11 +1166,11 @@ fn write_file_range_impl<B: BlockDevice + ?Sized, D: BlockDevice + ?Sized>(
         _ => {}
     }
 
-    Ok(changed)
+    Ok(Stored { changed, bytes: end_offset - offset })
 }
 
 /// The blocks of a write: whether one changed. The last of them may still be
-/// in `waiting`, also when this fails.
+/// in `waiting`, also when this fails: they come before the one where it stopped.
 fn store_blocks<B: BlockDevice + ?Sized, D: BlockDevice + ?Sized>(
     device: &B,
     data_device: &D,
@@ -1105,7 +1180,7 @@ fn store_blocks<B: BlockDevice + ?Sized, D: BlockDevice + ?Sized>(
     offset: u64,
     range: RangeData<'_>,
     waiting: &mut Option<Run>,
-) -> Result<bool, BlockError> {
+) -> Result<bool, Stopped> {
     let block_size = superblock.block_size();
     let start_block = (offset / block_size as u64) as u32;
     let offset_in_first_block = (offset % block_size as u64) as usize;
@@ -1125,10 +1200,11 @@ fn store_blocks<B: BlockDevice + ?Sized, D: BlockDevice + ?Sized>(
             Ok(None) => {
                 // Sparse hole or no block allocated - allocate a new block
                 allocated = true;
-                super::block_group::allocate_data_block(device, superblock, block_groups).map_err(allocation_error)?
+                super::block_group::allocate_data_block(device, superblock, block_groups)
+                    .map_err(|error| (logical_block, allocation_error(error)))?
             }
             Err(e) => {
-                return Err(e);
+                return Err((logical_block, e));
             }
         };
         if !allocated && matches!(range, RangeData::Preallocate { .. }) {
@@ -1157,7 +1233,7 @@ fn store_blocks<B: BlockDevice + ?Sized, D: BlockDevice + ?Sized>(
                 block_size,
                 &mut block_buf[..block_size],
             ) {
-                return Err(e);
+                return Err((logical_block, e));
             }
         }
 
@@ -1175,11 +1251,20 @@ fn store_blocks<B: BlockDevice + ?Sized, D: BlockDevice + ?Sized>(
                     Some(run) if run.takes(&next, block_size) => run.count += 1,
                     _ => {
                         let run = waiting.replace(next);
-                        put_run(device, data_device, inode, superblock, block_groups, run, data)?;
+                        put_run(device, data_device, inode, superblock, block_groups, run, data).map_err(|(at, error)| {
+                            // A write ends at the first block that fails, so
+                            // the one behind it is not written any more.
+                            *waiting = None;
+                            (at, if allocated { take_back(device, physical_block, superblock, block_groups, error) } else { error })
+                        })?;
                     }
                 }
                 continue;
             }
+            // For the same reason those that wait go before this one.
+            put_run(device, data_device, inode, superblock, block_groups, waiting.take(), data).map_err(|(at, error)| {
+                (at, if allocated { take_back(device, physical_block, superblock, block_groups, error) } else { error })
+            })?;
             if allocated {
                 // Every byte of a new block must be initialized before its pointer
                 // becomes visible, including bytes outside a partial write.
@@ -1195,10 +1280,11 @@ fn store_blocks<B: BlockDevice + ?Sized, D: BlockDevice + ?Sized>(
         if let Err(e) =
             write_ext2_block(data_device, physical_block, block_size, &block_buf[..block_size])
         {
-            return Err(if allocated { take_back(device, physical_block, superblock, block_groups, e) } else { e });
+            return Err((logical_block, if allocated { take_back(device, physical_block, superblock, block_groups, e) } else { e }));
         }
         if allocated {
-            link_block(device, inode, superblock, block_groups, logical_block, physical_block)?;
+            link_block(device, inode, superblock, block_groups, logical_block, physical_block)
+                .map_err(|error| (logical_block, error))?;
         }
     }
     Ok(changed)
@@ -1700,13 +1786,13 @@ mod tests {
         inode.i_blocks = 8;
         inode.i_mtime = 7;
         inode.i_ctime = 7;
-        assert!(!write_file_range_tracked(&dev, &mut inode, &sb, &mut [], 0, &[0xa5; 4096]).unwrap());
+        assert!(!write_file_range_tracked(&dev, &mut inode, &sb, &mut [], 0, &[0xa5; 4096]).unwrap().changed);
         assert_eq!(dev.io.lock().1, 0);
         let times = (inode.i_mtime, inode.i_ctime);
         assert_eq!(times, (1, 1));
         write_file_range(&dev, &mut inode, &sb, &mut [], 13, &[0xa5; 37]).unwrap();
         assert_eq!(dev.io.lock().1, 0);
-        assert!(write_file_range_tracked(&dev, &mut inode, &sb, &mut [], 13, b"changed").unwrap());
+        assert!(write_file_range_tracked(&dev, &mut inode, &sb, &mut [], 13, b"changed").unwrap().changed);
         assert_eq!(dev.io.lock().1, 1);
         let stored = dev.bytes.lock();
         assert_eq!(&stored[20 * 4096 + 13..20 * 4096 + 20], b"changed");

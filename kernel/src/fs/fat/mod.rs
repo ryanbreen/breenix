@@ -4,8 +4,13 @@
 //! One sleeping lock per filesystem covers it all. What a file holds is written
 //! when write(2) writes it; tables and directories are changed in memory
 //! (`disk`), and reach the disk with fsync(2), sync(2), and umount(2), and a
-//! second after the change otherwise. A write updates the page cache's copies,
+//! second after the change otherwise, in an order that a power cut may stop
+//! anywhere (`table::Volume::commit`). A write updates the page cache's copies,
 //! which only mappings and exec use, as in tmpfs.
+//!
+//! After a write of a table or a directory that failed, the filesystem is
+//! read-only and nothing more is written. What the disk lacks stays in memory,
+//! and sync(2), fsync(2), and umount(2) say EIO until umount(2) is forced.
 //!
 //! The format has no inode numbers. A file's is the place of its entry, and
 //! while it is open or was used a short time ago it keeps that when the entry
@@ -18,8 +23,8 @@ use crate::fs::{
     attrs::{InodeAttrs, MountFlags},
     errno::Errno,
     vfs::{
-        mount_request::FatOptions, DirEnt, DirName, FileSystem, LinkCheck, MappingIo, NewNode, NodeAttrs, NodeKind,
-        NodeTimes, Remove, RenameCheck, RenameMode, SetAttr, StatFs, Timestamp, VNode, WriteAt, WriteBytes, WriteError,
+        mount_request::FatOptions, swap_files, DirEnt, DirName, FileSystem, LinkCheck, MappingIo, NewNode, NodeAttrs, NodeKind,
+        NodeTimes, Remove, RenameCheck, RenameMode, SetAttr, StatFs, Timestamp, VNode, WriteBytes, WriteError,
         WriteReq, WriteResult,
     },
 };
@@ -41,6 +46,8 @@ mod name;
 mod service;
 mod shape;
 mod table;
+#[cfg(test)]
+pub use service::Rounds;
 
 use dir::{Dir, Place, SIZE};
 use disk::{buffer, no_memory, Disk, PIECE};
@@ -57,6 +64,8 @@ const PAGE: u64 = 4096;
 /// Files and directories that nothing holds and that are kept nevertheless,
 /// about.
 const KEEP: usize = 1024;
+/// The runs of clusters that are kept of all files together, about.
+const RUNS: usize = 1 << 17;
 /// The bits of an inode number above the place of any entry, which tell apart
 /// files that came to one place after another.
 const LATER: u64 = 1 << 44;
@@ -432,16 +441,23 @@ impl State {
     fn file(&mut self, ino: u64) -> Result<(&mut Volume, &mut Node), Errno> {
         let at = self.index(ino)?;
         self.clock += 1;
-        let node = &mut *self.nodes[at];
-        node.used = self.clock;
-        if node.is_directory() {
+        self.nodes[at].used = self.clock;
+        if self.nodes[at].is_directory() {
             return Err(Errno(EISDIR));
         }
-        if node.chain.is_none() {
-            let first = node.entry.cluster(&self.volume);
-            node.chain = Some(self.volume.chain(first, node.size.load(Ordering::Acquire))?);
+        if self.nodes[at].chain.is_none() {
+            let first = self.nodes[at].entry.cluster(&self.volume);
+            let chain = self.volume.chain(first, self.nodes[at].size())?;
+            // The table has all of them, and those of others can be read again.
+            let runs = |node: &Box<Node>| node.chain.as_ref().map_or(0, Chain::runs);
+            if chain.runs() + self.nodes.iter().map(runs).sum::<usize>() > RUNS {
+                for node in self.nodes.iter_mut().filter(|node| !node.is_directory()) {
+                    node.chain = None;
+                }
+            }
+            self.nodes[at].chain = Some(chain);
         }
-        Ok((&mut self.volume, node))
+        Ok((&mut self.volume, &mut self.nodes[at]))
     }
 
     /// Whether directory `ino` is `above` or below it.
@@ -462,30 +478,37 @@ impl State {
         (node.removed, node.at) = (true, 0);
         let parent = node.parent;
         self.node_mut(parent)?.children -= 1;
-        if !self.node(ino)?.is_held() {
-            self.free(ino)?;
-        }
-        Ok(())
+        if self.node(ino)?.is_held() { Ok(()) } else { self.free(ino) }
     }
 
     /// Give back the clusters of a removed file or directory, and forget it.
+    /// Without memory for that, `reap` does it later.
     fn free(&mut self, ino: u64) -> Result<(), Errno> {
         let at = self.index(ino)?;
-        let mut node = self.nodes.remove(at);
+        let node = &mut self.nodes[at];
         let first = node.entry.cluster(&self.volume);
-        let mut chain = match node.chain.take() {
-            Some(chain) => chain,
-            None if node.is_directory() => self.volume.directory(first)?,
-            None => self.volume.chain(first, node.size())?,
+        let known = match node.chain.take() {
+            Some(chain) => Ok(chain),
+            None if node.is_directory() => self.volume.directory(first),
+            None => self.volume.chain(first, node.size()),
         };
-        self.volume.cut(&mut chain, 0)
+        match known.and_then(|mut chain| self.volume.cut(&mut chain, 0)) {
+            Err(Errno(ENOMEM)) => Ok(()),
+            done => {
+                self.nodes.remove(at);
+                done
+            }
+        }
     }
 
     /// Free the removed files that nobody has open any more.
     fn reap(&mut self) -> Result<(), Errno> {
-        while let Some(node) = self.nodes.iter().find(|node| node.removed && !node.is_held()) {
-            let ino = node.ino;
+        let mut at = 0;
+        while let Some(at_removed) = self.nodes[at..].iter().position(|node| node.removed && !node.is_held()) {
+            at += at_removed;
+            let (ino, before) = (self.nodes[at].ino, self.nodes.len());
             self.free(ino)?;
+            at += (self.nodes.len() == before) as usize;
         }
         Ok(())
     }
@@ -529,18 +552,18 @@ impl State {
                 self.volume.set_entry(node.at, &node.entry)?;
             }
         }
-        self.volume.write_back()
+        self.volume.commit()
     }
 
     fn flush(&mut self) -> Result<(), Errno> {
         self.write_back()?;
-        self.volume.disk.flush()
+        self.volume.disk.settle()
     }
 
     /// Fill bytes `from` to `to` of a file with zeros on the disk.
-    fn zero(volume: &Volume, chain: &Chain, mut from: u64, to: u64) -> Result<(), Errno> {
+    fn zero(volume: &mut Volume, chain: &mut Chain, mut from: u64, to: u64) -> Result<(), Errno> {
         while from < to {
-            let (at, length) = chain.place(&volume.shape, from).ok_or(Errno(EIO))?;
+            let (at, length) = volume.locate(chain, from)?;
             let count = length.min(to - from);
             volume.disk.zero(at, count)?;
             from += count;
@@ -564,12 +587,14 @@ impl State {
         Ok(end.min(chain.count() as u64 * cluster))
     }
 
-    /// Give back the clusters that a file does not need.
+    /// Give back the clusters that a file does not need. Without memory for
+    /// that it keeps them until it is cut or removed.
     fn settle(&mut self, ino: u64) -> Result<(), Errno> {
-        let (volume, node) = self.file(ino)?;
-        let need = node.size().div_ceil(volume.shape.cluster as u64) as u32;
-        let chain = node.chain.as_mut().ok_or(Errno(EIO))?;
-        volume.cut(chain, need)
+        let done = self.file(ino).and_then(|(volume, node)| {
+            let need = node.size().div_ceil(volume.shape.cluster as u64) as u32;
+            volume.cut(node.chain.as_mut().ok_or(Errno(EIO))?, need)
+        });
+        if done == Err(Errno(ENOMEM)) { Ok(()) } else { done }
     }
 
     /// Make a file longer, with zeros.
@@ -582,7 +607,7 @@ impl State {
                 return Err(Errno(ENOSPC));
             }
             let (volume, node) = self.file(ino)?;
-            Self::zero(volume, node.chain.as_ref().ok_or(Errno(EIO))?, before, size)
+            Self::zero(volume, node.chain.as_mut().ok_or(Errno(EIO))?, before, size)
         });
         if made.is_err() {
             self.settle(ino)?;
@@ -661,26 +686,38 @@ impl Fat {
     fn change<R>(&self, change: impl FnOnce(&mut State) -> Result<R, Errno>) -> Result<R, Errno> {
         let mut state = self.enter()?;
         self.writable()?;
-        state.reap()?;
-        state.evict();
-        let result = change(&mut state);
-        if matches!(result, Err(Errno(EIO))) {
-            self.fail();
-        }
         service::request();
+        let ready = state.reap().and_then(|()| state.volume.ready());
+        state.evict();
+        self.checked(&mut state, |state| ready.and_then(|()| change(state)))
+    }
+
+    /// After EIO the filesystem is read-only.
+    fn checked<R>(&self, state: &mut State, change: impl FnOnce(&mut State) -> Result<R, Errno>) -> Result<R, Errno> {
+        let result = change(state);
+        if matches!(result, Err(Errno(EIO))) || state.volume.is_stopped() {
+            state.volume.stop();
+            if !self.failure.swap(true, Ordering::AcqRel) {
+                log::error!("vfat: an error in this filesystem or on its disk; it is read-only from here on");
+            }
+            self.read_only.store(true, Ordering::Release);
+        }
         result
     }
 
-    #[cfg(not(test))]
-    fn is_held(&self) -> bool {
-        self.state.read().nodes.iter().any(|node| node.is_held())
+    /// Whether the filesystem failed with changes that the disk lacks, which
+    /// nothing may call written.
+    fn lost(&self) -> Result<(), Errno> {
+        if !self.failure.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let state = self.state.read();
+        let dirty = |node: &Box<Node>| node.map.as_ref().is_some_and(MapState::has_dirty);
+        if state.volume.owes() || state.nodes.iter().any(dirty) { Err(Errno(EIO)) } else { Ok(()) }
     }
 
-    fn fail(&self) {
-        if !self.failure.swap(true, Ordering::AcqRel) {
-            log::error!("vfat: an error in this filesystem or on its disk; it is read-only from here on");
-        }
-        self.read_only.store(true, Ordering::Release);
+    fn is_held(&self) -> bool {
+        self.state.read().nodes.iter().any(|node| node.is_held())
     }
 
     fn handle(&self, state: &State, node: &Node, map: MapState, counts: bool) -> Result<Arc<VNode>, Errno> {
@@ -746,12 +783,9 @@ impl Fat {
                 if chain.count() == 0 {
                     return Err(Errno(ENOSPC));
                 }
-                let (at, length) = (volume.shape.place(chain.first()), volume.shape.cluster as u64);
                 entry.set_cluster(chain.first());
-                volume.pages.forget(at, length);
-                volume.disk.zero(at, length)?;
-                let above = if parent == ROOT { 0 } else { above };
-                Place { volume, chain: Some(&mut chain) }.begin(&entry, above)?;
+                let at = volume.shape.place(chain.first());
+                dir::begin(volume, at, &entry, if parent == ROOT { 0 } else { above })?;
             }
             let (mut place, dir) = state.directory(parent)?;
             let index = match place.add(dir, name, entry, shown) {
@@ -770,7 +804,7 @@ impl Fat {
                 Err(error) => {
                     let (mut place, dir) = state.directory(parent)?;
                     let at = place.at(dir.items.get(index).ok_or(Errno(EIO))?.slot)?;
-                    place.remove(dir, index)?;
+                    place.remove(dir, index, false)?;
                     match state.known(at) {
                         Some(ino) => state.unlinked(ino)?,
                         None => state.volume.cut(&mut chain, 0)?,
@@ -789,44 +823,39 @@ impl Fat {
         parts: &mut dyn Iterator<Item = &mut [u8]>,
         atime: bool,
     ) -> Result<usize, Errno> {
-        let mut state = self.state.read();
-        if state.held(node)?.chain.is_none() {
-            drop(state);
-            self.enter()?.file(node.ino)?;
-            state = self.state.read();
-        }
+        let state = loop {
+            let state = self.state.read();
+            match &state.held(node)?.chain {
+                Some(chain) if !chain.has_gaps() => break state,
+                known => {
+                    let gaps = known.is_some();
+                    drop(state);
+                    let mut state = self.enter()?;
+                    state.held(node)?;
+                    let (volume, held) = state.file(node.ino)?;
+                    if gaps {
+                        // What is looked up in the table is for one reader.
+                        let size = held.size();
+                        let chain = held.chain.as_mut().ok_or(Errno(EIO))?;
+                        return fill(node, size, off, parts, &mut |start, bytes| {
+                            let (at, length) = volume.locate(chain, start)?;
+                            let count = length.min(bytes.len() as u64) as usize;
+                            volume.disk.read(at, &mut bytes[..count]).map(|()| count)
+                        });
+                    }
+                }
+            }
+        };
         let held = state.held(node)?;
         if held.is_directory() {
             return Err(Errno(EISDIR));
         }
         let chain = held.chain.as_ref().ok_or(Errno(EIO))?;
-        let mut done = 0;
-        'parts: for part in parts {
-            let start = off.saturating_add(done as u64);
-            let wanted = held.size().saturating_sub(start).min(part.len() as u64) as usize;
-            let mut filled = 0;
-            while filled < wanted {
-                let read = chain.place(&state.volume.shape, start + filled as u64).ok_or(Errno(EIO)).and_then(|(at, length)| {
-                    let count = length.min((wanted - filled) as u64) as usize;
-                    state.volume.disk.read(at, &mut part[filled..filled + count]).map(|()| count)
-                });
-                match read {
-                    Ok(count) => filled += count,
-                    Err(error) if done + filled == 0 => return Err(error),
-                    Err(_) => break,
-                }
-            }
-            if node.map.overlay(start, &mut part[..filled]).is_err() {
-                if done == 0 {
-                    return Err(Errno(EIO));
-                }
-                break 'parts;
-            }
-            done += filled;
-            if filled < part.len() {
-                break;
-            }
-        }
+        let done = fill(node, held.size(), off, parts, &mut |start, bytes| {
+            let (at, length) = chain.place(&state.volume.shape, start).ok_or(Errno(EIO))?;
+            let count = length.min(bytes.len() as u64) as usize;
+            state.volume.disk.read(at, &mut bytes[..count]).map(|()| count)
+        })?;
         if atime && done != 0 && !state.options.noatime && self.writable().is_ok() {
             // The entry has the day alone.
             let (now, offset) = (now(), state.options.offset);
@@ -843,12 +872,8 @@ impl Fat {
     pub(crate) fn service(&self) -> Result<bool, Errno> {
         let mut more = self.write_mapped(false)?;
         let mut state = self.enter()?;
-        state.reap()?;
-        if !self.stopped.load(Ordering::Acquire) && !self.read_only.load(Ordering::Acquire) {
-            if let Err(error) = state.write_back() {
-                self.fail();
-                return Err(error);
-            }
+        if self.writable().is_ok() {
+            self.checked(&mut state, |state| state.reap().and_then(|()| state.write_back()))?;
         }
         more |= self.mappings.load(Ordering::Acquire);
         Ok(more)
@@ -890,18 +915,20 @@ impl Fat {
     }
 
     fn stop(&self) -> Result<(), Errno> {
-        if self.read_only.load(Ordering::Acquire) || self.stopped.load(Ordering::Acquire) {
-            return Ok(());
+        if self.writable().is_err() {
+            return self.lost();
         }
         self.write_mapped(true)?;
         let mut state = self.enter()?;
-        state.reap()?;
-        // Nobody will free the clusters of a removed file that is still open.
-        let clean = state.clean && !self.failure.load(Ordering::Acquire) && !state.nodes.iter().any(|node| node.removed);
-        // First everything else, then the word that it is.
-        state.flush()?;
-        state.volume.set_clean(clean)?;
-        state.flush()?;
+        self.checked(&mut state, |state| {
+            state.reap()?;
+            // Nobody will free the clusters of a removed file that is still open.
+            let clean = state.clean && !state.nodes.iter().any(|node| node.removed);
+            // First everything else, then the word that it is.
+            state.flush()?;
+            state.volume.set_clean(clean)?;
+            state.flush()
+        })?;
         self.stopped.store(true, Ordering::Release);
         Ok(())
     }
@@ -909,12 +936,49 @@ impl Fat {
     fn start(&self) -> Result<(), Errno> {
         if self.stopped.load(Ordering::Acquire) {
             let mut state = self.enter()?;
-            state.volume.set_clean(false)?;
-            state.flush()?;
+            self.checked(&mut state, |state| {
+                state.volume.set_clean(false)?;
+                state.flush()
+            })?;
             self.stopped.store(false, Ordering::Release);
         }
         Ok(())
     }
+}
+
+/// Read a file of `size` bytes from `off` into `parts` in turn. `read` gives
+/// bytes at a place of the file, some of those that it is asked for.
+fn fill(
+    node: &VNode,
+    size: u64,
+    off: u64,
+    parts: &mut dyn Iterator<Item = &mut [u8]>,
+    read: &mut dyn FnMut(u64, &mut [u8]) -> Result<usize, Errno>,
+) -> Result<usize, Errno> {
+    let mut done = 0;
+    for part in parts {
+        let start = off.saturating_add(done as u64);
+        let wanted = size.saturating_sub(start).min(part.len() as u64) as usize;
+        let mut filled = 0;
+        while filled < wanted {
+            match read(start + filled as u64, &mut part[filled..wanted]) {
+                Ok(count) => filled += count,
+                Err(error) if done + filled == 0 => return Err(error),
+                Err(_) => break,
+            }
+        }
+        if node.map.overlay(start, &mut part[..filled]).is_err() {
+            if done == 0 {
+                return Err(Errno(EIO));
+            }
+            break;
+        }
+        done += filled;
+        if filled < part.len() {
+            break;
+        }
+    }
+    Ok(done)
 }
 
 /// A program that has ended gives up its mappings a little after its parent
@@ -950,7 +1014,7 @@ impl FileSystem for Fat {
 
     fn statfs(&self) -> Result<StatFs, Errno> {
         let mut state = self.enter()?;
-        let free = state.volume.free()? as u64;
+        let free = state.volume.count_free()? as u64;
         Ok(StatFs {
             magic: MAGIC,
             block_size: state.volume.shape.cluster as u64,
@@ -966,12 +1030,10 @@ impl FileSystem for Fat {
 
     fn sync(&self) -> Result<(), Errno> {
         if self.writable().is_err() {
-            return Ok(());
+            return self.lost();
         }
         self.write_mapped(true)?;
-        let mut state = self.enter()?;
-        state.reap()?;
-        state.flush()
+        self.checked(&mut *self.enter()?, |state| state.reap().and_then(|()| state.flush()))
     }
 
     fn check_live(&self) -> Result<(), Errno> {
@@ -994,6 +1056,19 @@ impl FileSystem for Fat {
     }
 
     fn unmountable(&self) -> bool {
+        true
+    }
+
+    /// A file here has no holes: its size is not more than its clusters have.
+    fn is_whole(&self, node: &VNode) -> Result<bool, Errno> {
+        let attrs = self.getattr(node.ino)?;
+        Ok(attrs.blocks.saturating_mul(512) >= attrs.size)
+    }
+
+    fn abandon(&self) -> bool {
+        let Ok(mut state) = self.enter() else { return false };
+        // As after an error, and there may be none: a full disk under a file's pages.
+        let _ = self.checked(&mut state, |_| Err::<(), _>(Errno(EIO)));
         true
     }
 
@@ -1028,8 +1103,10 @@ impl FileSystem for Fat {
             if self.failure.load(Ordering::Acquire) || state.volume.disk.device().is_read_only() {
                 return Err(Errno(EROFS));
             }
-            state.volume.set_clean(false)?;
-            state.flush()?;
+            self.checked(&mut state, |state| {
+                state.volume.set_clean(false)?;
+                state.flush()
+            })?;
             self.stopped.store(false, Ordering::Release);
             self.read_only.store(false, Ordering::Release);
         }
@@ -1209,11 +1286,13 @@ impl FileSystem for Fat {
             if ino != which.expected || victim.attrs.uid != which.owner || state.attrs(dir)?.attrs != which.parent {
                 return Err(Errno(EAGAIN));
             }
+            swap_files::may_unlink(self.id, ino)?;
             if which.directory && !state.directory(ino)?.1.is_empty() {
                 return Err(Errno(ENOTEMPTY));
             }
             let (mut place, items) = state.directory(dir)?;
-            place.remove(items, index)?;
+            // What moved out of a directory has its new name first.
+            place.remove(items, index, which.directory)?;
             self.leave(state, dir, name, ino)?;
             state.changed(dir)
         })
@@ -1262,6 +1341,10 @@ impl FileSystem for Fat {
                         (false, true) => return Err(Errno(EISDIR)),
                         (true, true) if !state.directory(victim)?.1.is_empty() => return Err(Errno(ENOTEMPTY)),
                         _ => {}
+                    }
+                    if directory(attrs) && state.volume.has_going() {
+                        // What moved out of it has its new name first.
+                        state.volume.commit()?;
                     }
                     // The old entry leads to the new file, in one sector: no
                     // crash leaves neither. It keeps its name.
@@ -1315,12 +1398,9 @@ impl FileSystem for Fat {
     fn write_from(&self, node: &VNode, req: WriteReq, bytes: WriteBytes<'_>) -> Result<WriteResult, WriteError> {
         let mut state = self.enter()?;
         self.writable()?;
-        state.reap()?;
+        self.checked(&mut state, |state| state.reap().and_then(|()| state.volume.ready()))?;
         let size = state.held(node)?.size();
-        let offset = match req.at {
-            WriteAt::Offset(offset) => offset,
-            WriteAt::Append => size,
-        };
+        let offset = req.at.offset(size)?;
         if !bytes.is_empty() && req.limit != u64::MAX && offset >= req.limit {
             return Err(WriteError::FileSizeLimit);
         }
@@ -1339,7 +1419,7 @@ impl FileSystem for Fat {
             }
             node.map.prepare_write(offset, fits as usize).map_err(no_memory)?;
             let (volume, held) = state.file(node.ino)?;
-            let chain = held.chain.as_ref().ok_or(Errno(EIO))?;
+            let chain = held.chain.as_mut().ok_or(Errno(EIO))?;
             // The format has no holes.
             State::zero(volume, chain, size, offset)?;
             store(volume, chain, offset, bytes.slice(0..fits as usize))
@@ -1347,7 +1427,7 @@ impl FileSystem for Fat {
         let done = match written {
             Ok(done) => done,
             Err(error) => {
-                state.settle(node.ino).inspect_err(|_| self.fail())?;
+                self.checked(&mut state, |state| state.settle(node.ino))?;
                 return Err(error.into());
             }
         };
@@ -1357,10 +1437,12 @@ impl FileSystem for Fat {
             node.map.transition(end);
         }
         node.map.commit_write(offset, bytes.slice(0..done as usize));
-        if done < length {
-            state.settle(node.ino).inspect_err(|_| self.fail())?;
-        }
-        state.changed(node.ino).inspect_err(|_| self.fail())?;
+        self.checked(&mut state, |state| {
+            if done < length {
+                state.settle(node.ino)?;
+            }
+            state.changed(node.ino)
+        })?;
         *node.times.lock() = state.times(state.node(node.ino)?);
         Ok(WriteResult { offset, bytes: done as usize, limited: limited && done == length })
     }
@@ -1411,14 +1493,17 @@ impl FileSystem for Fat {
         if self.writable().is_err() {
             return if self.failure.load(Ordering::Acquire) { Err(Errno(EIO)) } else { Ok(()) };
         }
-        self.enter()?.flush()
+        self.checked(&mut *self.enter()?, State::flush)
     }
 
     fn writeback_pages(&self, node: &VNode, page: u64, bytes: &[u8], _io: &dyn MappingIo) -> Result<(), Errno> {
         let mut state = self.enter()?;
+        if self.failure.load(Ordering::Acquire) {
+            return Err(Errno(EIO));
+        }
         let size = state.held(node)?.size();
         let (volume, held) = state.file(node.ino)?;
-        let chain = held.chain.as_ref().ok_or(Errno(EIO))?;
+        let chain = held.chain.as_mut().ok_or(Errno(EIO))?;
         let last = page + (bytes.len() as u64).div_ceil(PAGE);
         let mut run = buffer(bytes.len())?;
         // A truncation since the snapshot leaves its pages clean.
@@ -1465,14 +1550,14 @@ impl FileSystem for Fat {
 
 /// Write bytes to a file's clusters, which are there, and return how many; an
 /// error counts only if it met the first.
-fn store(volume: &Volume, chain: &Chain, offset: u64, bytes: WriteBytes<'_>) -> Result<u64, Errno> {
+fn store(volume: &mut Volume, chain: &mut Chain, offset: u64, bytes: WriteBytes<'_>) -> Result<u64, Errno> {
     let mut copy = match bytes.as_slice() {
         Some(_) => Vec::new(),
         None => buffer(bytes.len().min(PIECE * 4))?,
     };
     let mut done = 0;
     while done < bytes.len() {
-        let written = chain.place(&volume.shape, offset + done as u64).ok_or(Errno(EIO)).and_then(|(at, length)| {
+        let written = volume.locate(chain, offset + done as u64).and_then(|(at, length)| {
             let count = length.min((bytes.len() - done) as u64) as usize;
             match bytes.as_slice() {
                 Some(bytes) => volume.disk.write(at, &bytes[done..done + count]).map(|()| count),
@@ -1512,17 +1597,21 @@ impl State {
         self.store(ino)
     }
 
-    /// Take the item with entry `slot` out of a directory.
+    /// Take the item with entry `slot` out of a directory, as the last name of a
+    /// file that has another one now.
     fn drop_item(&mut self, dir: u64, slot: u32) -> Result<(), Errno> {
         let (mut place, items) = self.directory(dir)?;
         let index = items.items.binary_search_by_key(&slot, |item| item.slot).map_err(|_| Errno(EIO))?;
-        place.remove(items, index)
+        place.remove(items, index, true)
     }
 
     /// Let two names change what they lead to.
     fn exchange(&mut self, one: u64, other: u64) -> Result<(), Errno> {
         let place = |node: &Node| (node.parent, node.slot, node.at, node.is_directory());
         let (first, second) = (place(self.node(one)?), place(self.node(other)?));
+        // The smallest thing that a disk writes at once.
+        let sector = |at: u64| at / 512;
+        let third = if sector(first.2) == sector(second.2) { None } else { Some(self.third_name(one, other)?) };
         for ((dir, slot, ..), directory) in [(first, second.3), (second, first.3)] {
             let (_, items) = self.directory(dir)?;
             let index = items.items.binary_search_by_key(&slot, |item| item.slot).map_err(|_| Errno(EIO))?;
@@ -1533,7 +1622,47 @@ impl State {
         self.relocate(one, second.0, second.1, second.2)?;
         self.relocate(other, first.0, first.1, first.2)?;
         self.rename_entry(one, second.2)?;
-        self.rename_entry(other, first.2)
+        self.rename_entry(other, first.2)?;
+        third.map_or(Ok(()), |slot| self.drop_item(second.0, slot))
+    }
+
+    /// Before two files in different sectors change places: give `one` a third
+    /// name beside `other`, and let the disk have `other` at the place of `one`,
+    /// so that no file is without a name at any time. Returns the entry of the
+    /// third name.
+    fn third_name(&mut self, one: u64, other: u64) -> Result<u32, Errno> {
+        self.volume.commit()?;
+        let shown = self.options.shown;
+        let (entry, place) = (self.node(one)?.entry, self.node(one)?.at);
+        let (mut swapped, parent) = (self.node(other)?.entry, self.node(other)?.parent);
+        let (mut beside, dir) = self.directory(parent)?;
+        let mut name = *b"EXCHANGE.000";
+        let mut number = 0;
+        while beside.find(dir, &name, shown)?.is_some() {
+            number += 1;
+            if number == 1000 {
+                return Err(Errno(EEXIST));
+            }
+            for (at, unit) in [(9, 100), (10, 10), (11, 1)] {
+                name[at] = b'0' + (number / unit % 10) as u8;
+            }
+        }
+        let index = beside.add(dir, &name, entry, shown)?;
+        let slot = dir.items[index].slot;
+        let mut both = || {
+            self.volume.commit()?;
+            let named = self.volume.entry(place)?;
+            swapped.0[..11].copy_from_slice(&named.0[..11]);
+            swapped.0[12] = named.0[12];
+            self.volume.set_entry(place, &swapped)?;
+            self.volume.commit().inspect_err(|_| _ = self.volume.set_entry(place, &named))
+        };
+        let done = both();
+        if let Err(error) = done {
+            self.drop_item(parent, slot)?;
+            return Err(error);
+        }
+        Ok(slot)
     }
 
     /// Let the `..` of a directory that moved lead to where it is.

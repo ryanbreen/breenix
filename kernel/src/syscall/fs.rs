@@ -1985,6 +1985,9 @@ fn sys_rename_from(olddirfd: i32, oldpath: u64, newdirfd: i32, newpath: u64, mod
                     return Err(Errno(super::errno::ENOTDIR));
                 }
                 let same = victim.is_some_and(|v| v.ino == source.ino);
+                if let Some(victim) = victim.filter(|_| !same && !exchange) {
+                    crate::fs::vfs::swap_files::may_unlink(old_dir.mount, victim.ino)?;
+                }
                 let other = victim.filter(|_| exchange).map(|v| (v.ino, v.kind == NodeKind::Directory));
                 moved.set((!same).then_some(((source.ino, source.kind == NodeKind::Directory), other)));
                 Ok(())

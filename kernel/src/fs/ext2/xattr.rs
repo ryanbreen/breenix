@@ -3,6 +3,7 @@
 //! behind an inode of more than 128 bytes, and in a block of their own.
 
 use super::{ext4::{long, sum, word}, file::read_ext2_block, Ext2Fs, Ext2Inode, Ext2Superblock};
+use crate::fs::attrs::posix_acl;
 use alloc::vec::Vec;
 
 const MAGIC: u32 = 0xea02_0000;
@@ -14,11 +15,13 @@ const LONGEST: usize = 64 * 1024;
 const DAMAGED: &str = "Corrupt extended attributes";
 const NO_MEMORY: &str = "No memory for extended attributes";
 
-/// What the names of an index begin with. Access control lists (2 and 3) are
-/// neither shown nor applied, as with the option noacl of ext4(5).
+/// What the names of an index begin with, which for the access control lists
+/// is all of the name.
 fn prefix(index: u8) -> Option<&'static [u8]> {
     match index {
         1 => Some(b"user."),
+        2 => Some(posix_acl::ACCESS_NAME),
+        3 => Some(posix_acl::DEFAULT_NAME),
         4 => Some(b"trusted."),
         6 => Some(b"security."),
         _ => None,
@@ -67,7 +70,7 @@ fn is_whole(superblock: &Ext2Superblock, number: u32, block: &[u8]) -> bool {
 impl Ext2Fs {
     /// `each` gets the entries of inode `ino` and the bytes that have their
     /// values, until it says false.
-    fn each_attribute(&self, ino: u32, each: &mut dyn FnMut(&Entry<'_>, &[u8]) -> Result<bool, &'static str>) -> Result<(), &'static str> {
+    pub(super) fn each_attribute(&self, ino: u32, each: &mut dyn FnMut(&Entry<'_>, &[u8]) -> Result<bool, &'static str>) -> Result<(), &'static str> {
         let error = super::block_group::device_error("Failed to read extended attributes");
         let inode = self.read_inode(ino)?;
         let mut block = [0; 4096];
@@ -96,6 +99,7 @@ impl Ext2Fs {
     }
 
     /// The value of attribute `name`, or None if inode `ino` has no such one.
+    /// That of a list is in the form of the disk (`Ext2Fs::acl`).
     pub fn attribute(&self, ino: u32, name: &[u8]) -> Result<Option<Vec<u8>>, &'static str> {
         let mut found = None;
         self.each_attribute(ino, &mut |entry, bytes| {

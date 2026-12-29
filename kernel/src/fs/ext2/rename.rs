@@ -374,10 +374,9 @@ impl Ext2Fs {
             new: new_dir_after,
         });
 
-        // The disk changes from here on; nothing below allocates. After a
-        // failed write the replaced inode is not handed to the finalizer, so
-        // nothing a name may still reach is freed.
-        self.commit_writes(&writes).map_err(io)?;
+        // After a failed write the replaced inode is not handed to the
+        // finalizer, so nothing a name may still reach is freed.
+        self.commit_writes(&writes, "Failed to write the rename").map_err(io)?;
 
         if let (Some((_, _, handle)), Some(after)) = (victim, victim_after) {
             if after.i_links_count == 0 {

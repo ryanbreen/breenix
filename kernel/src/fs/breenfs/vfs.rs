@@ -8629,7 +8629,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         if !bytes.is_empty() {
             let start = match req.at {
                 WriteAt::Offset(offset) => offset,
-                WriteAt::Append => admitted.regular(node.ino)?.size,
+                at => at.offset(admitted.regular(node.ino)?.size)?,
             };
             if req.limit == u64::MAX || start < req.limit {
                 let end = start.saturating_add(bytes.len() as u64).min(req.limit);
@@ -8642,10 +8642,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             |state| {
                 let mut inode = state.regular(node.ino)?;
                 let old_size = inode.size;
-                let offset = match req.at {
-                    WriteAt::Offset(offset) => offset,
-                    WriteAt::Append => inode.size,
-                };
+                let offset = req.at.offset(inode.size)?;
                 if bytes.is_empty() || (req.limit != u64::MAX && offset >= req.limit) {
                     return Ok(((inode, old_size), offset, 0, None, None, None));
                 }
@@ -13300,7 +13297,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             if which.expected != victim || which.owner != owner || which.parent != parent.attrs {
                 return Err(Errno(EAGAIN));
             }
-            Ok(())
+            swap_files::may_unlink(self.inner.id, victim)
         })
     }
     fn unlink_file(
@@ -13311,7 +13308,10 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             Ok(hold) => hold,
             Err(error) => return Some(Err(error)),
         };
-        match self.remove_entry(dir, name, false, |parent, _, owner| check(parent, owner)) {
+        match self.remove_entry(dir, name, false, |parent, victim, owner| {
+            check(parent, owner)?;
+            swap_files::may_unlink(self.inner.id, victim)
+        }) {
             // The ordinary walk handles directory covers and the VFS retry.
             Err(Errno(EISDIR | EAGAIN)) => None,
             result => Some(result),

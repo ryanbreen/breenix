@@ -12,7 +12,7 @@
 //!
 //! Only the directory blocks whose records change are written, so the writes
 //! of a change do not grow with the directory.
-use super::{block_group, dir, file, Ext2BlockGroupDesc, Ext2Fs, Ext2Inode, Ext2Superblock, EXT2_INDEX_FL};
+use super::{block_group, dir, file, inode::Behind, Ext2BlockGroupDesc, Ext2Fs, Ext2Inode, Ext2Superblock, EXT2_INDEX_FL};
 use crate::block::BlockError;
 use alloc::vec::Vec;
 use super::directory_extension::Extension;
@@ -31,6 +31,12 @@ pub(super) enum Write<'a> {
     Fresh { block: u32, new: &'a [u8] },
     /// An inode, and the inode it replaced.
     Inode {
+        ino: u32,
+        old: Ext2Inode,
+        new: Ext2Inode,
+    },
+    /// An inode that a new file takes, and what it held.
+    New {
         ino: u32,
         old: Ext2Inode,
         new: Ext2Inode,
@@ -56,26 +62,38 @@ pub(super) fn copy<T: Copy>(items: &[T]) -> Result<Vec<T>, &'static str> {
 impl Ext2Fs {
     /// Perform planned writes in order. When one fails, it and the writes
     /// before it are rewritten with their old bytes, last first, and the
-    /// result is an error. When one of those rewrites fails too, the tree is
+    /// result is `error`. When one of those rewrites fails too, the tree is
     /// between two states and stays so: the mount writes nothing more.
-    pub(super) fn commit_writes(&mut self, writes: &[Write]) -> Result<(), ()> {
+    ///
+    /// An inode is put back with every byte that it had, its attributes and the
+    /// fractions of its times among them, as its write found them.
+    pub(super) fn commit_writes(&mut self, writes: &[Write], error: &'static str) -> Result<(), &'static str> {
+        let size = self.superblock.inode_size();
+        let inodes = writes.iter().filter(|write| write.is_inode()).count();
+        let mut held = Vec::new();
+        held.try_reserve_exact(inodes * size).map_err(|_| "No memory for directory write plan")?;
         for (done, write) in writes.iter().enumerate() {
-            if self.apply(write, false).is_err() {
+            let before = held.len();
+            if self.apply(write, &mut held).is_err() {
                 // The failed write may have landed in part, so it is undone
                 // with the rest. Undoing stops at the first rewrite that
                 // fails, so what stays on disk is a prefix of the plan: the
                 // state a crash there leaves, with counts high, never low.
-                let restored = writes[..=done]
-                    .iter()
-                    .rev()
-                    .all(|undo| self.apply(undo, true).is_ok());
-                if !restored {
-                    self.fail_writes();
-                }
-                return Err(());
+                // An inode that could not be read was not written.
+                let landed = !write.is_inode() || held.len() != before;
+                self.take_back_writes(&writes[..done + usize::from(landed)], &held);
+                return Err(error);
             }
         }
         Ok(())
+    }
+
+    /// Undo `writes`, last first. `held` has the bytes of their inodes.
+    fn take_back_writes(&mut self, writes: &[Write], held: &[u8]) {
+        let mut held = held.rchunks_exact(self.superblock.inode_size());
+        if !writes.iter().rev().all(|write| self.undo(write, &mut held).is_ok()) {
+            self.fail_writes();
+        }
     }
 
     /// Plan the writes of the blocks of directory `dir` that differ between
@@ -122,35 +140,50 @@ impl Ext2Fs {
         Ok(())
     }
 
-    /// Perform one planned write, or with `undo` restore what it replaced.
-    fn apply(&mut self, write: &Write, undo: bool) -> Result<(), ()> {
+    /// Perform one planned write. `held` gets the bytes that an inode had.
+    fn apply(&mut self, write: &Write, held: &mut Vec<u8>) -> Result<(), ()> {
         let size = self.superblock.block_size();
         match write {
-            Write::Block { block, old, new } => {
-                file::write_ext2_block(self.device.as_ref(), *block, size, if undo { old } else { new })
-                    .map_err(|_| ())
-            }
-            Write::Fresh { .. } if undo => Ok(()),
-            Write::Fresh { block, new } => {
+            Write::Block { block, new, .. } | Write::Fresh { block, new } => {
                 file::write_ext2_block(self.device.as_ref(), *block, size, new).map_err(|_| ())
             }
-            Write::Inode { ino, old, new } => if undo {
-                self.write_inode_disk(*ino, old)
-            } else {
-                self.write_inode(*ino, new)
-            }
-            .map_err(|_| ()),
-            Write::Counts { superblock, groups } => {
-                let (superblock, groups, previous) = if undo {
-                    (&self.superblock, &self.block_groups[..], *groups)
-                } else {
-                    (*superblock, *groups, &self.block_groups[..])
-                };
-                Ext2BlockGroupDesc::write_table_changed(self.device.as_ref(), superblock, groups, previous)
-                    .map_err(|_| ())?;
-                superblock.write_to(self.device.as_ref()).map_err(|_| ())
-            }
+            Write::Inode { ino, new, .. } => self.write_inode_as(*ino, new, Behind::Stays, Some(held)).map_err(|_| ()),
+            Write::New { ino, new, .. } => self.write_inode_as(*ino, new, Behind::Goes, Some(held)).map_err(|_| ()),
+            Write::Counts { superblock, groups } => self.write_counts(superblock, groups, &self.block_groups),
         }
+    }
+
+    /// Restore what one planned write replaced. The last of `held` is the bytes
+    /// of its inode, if it is one's.
+    fn undo<'a>(&mut self, write: &Write, held: &mut impl Iterator<Item = &'a [u8]>) -> Result<(), ()> {
+        match write {
+            Write::Block { block, old, .. } => {
+                file::write_ext2_block(self.device.as_ref(), *block, self.superblock.block_size(), old).map_err(|_| ())
+            }
+            Write::Fresh { .. } => Ok(()),
+            Write::Inode { ino, old, .. } | Write::New { ino, old, .. } => {
+                let raw = held.next().ok_or(())?;
+                Ext2Inode::restore(self.device.as_ref(), *ino, &self.superblock, &self.block_groups, raw, old).map_err(|_| ())
+            }
+            Write::Counts { groups, .. } => self.write_counts(&self.superblock, &self.block_groups, groups),
+        }
+    }
+
+    /// The free counts in `superblock` and in the `groups` that differ from `previous`.
+    fn write_counts(
+        &self,
+        superblock: &Ext2Superblock,
+        groups: &[Ext2BlockGroupDesc],
+        previous: &[Ext2BlockGroupDesc],
+    ) -> Result<(), ()> {
+        Ext2BlockGroupDesc::write_table_changed(self.device.as_ref(), superblock, groups, previous).map_err(|_| ())?;
+        superblock.write_to(self.device.as_ref()).map_err(|_| ())
+    }
+}
+
+impl Write<'_> {
+    fn is_inode(&self) -> bool {
+        matches!(self, Write::Inode { .. } | Write::New { .. })
     }
 }
 

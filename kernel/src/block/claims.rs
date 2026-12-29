@@ -10,12 +10,15 @@
 //! open(2) and mount(2) both report the refusal as EBUSY. An open for reading
 //! makes no claim.
 //!
-//! Mounts do not exclude mounts (BreenFS decides which of its mounts may share
-//! a device), and writers do not exclude writers, as open(2) has no rule
-//! against two.
+//! BreenFS decides which of its mounts may share a device, so their claims do
+//! not exclude each other. A filesystem that mount(2) reads from any disk is
+//! the only one on its sectors: its claim excludes every other, from before its
+//! first read until its device is given back. Two mounts of one disk that come
+//! at once so make one filesystem, whichever of their names the sectors have.
+//! Writers do not exclude writers, as open(2) has no rule against two.
 //!
 //! A swap area claims its sectors against a mount, a writer, and another swap
-//! area.
+//! area. So does a loop device whose blocks are about to be others of its file.
 
 use crate::block::BlockDevice;
 use crate::irq_safe_mutex::IrqSafeMutex;
@@ -42,12 +45,21 @@ impl Extent {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Role {
     Mount,
+    /// The one filesystem there.
+    Volume,
     Writer,
     Swap,
+    Move,
+}
+
+impl Role {
+    fn mounted(self) -> bool {
+        matches!(self, Self::Mount | Self::Volume)
+    }
 }
 
 fn excludes((held, by): &(Extent, Role), extent: &Extent, role: Role) -> bool {
-    (*by != role || role == Role::Swap) && held.overlaps(extent)
+    (*by != role || !matches!(role, Role::Mount | Role::Writer)) && held.overlaps(extent)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,8 +85,25 @@ impl Claim {
         Self::take(extent, Role::Mount)
     }
 
+    /// The claim of the only filesystem on these sectors.
+    pub fn volume(extent: Extent) -> Result<Self, Refused> {
+        Self::take(extent, Role::Volume)
+    }
+
     pub fn writer(extent: Extent) -> Result<Self, Refused> {
         Self::take(extent, Role::Writer)
+    }
+
+    /// The claim of a device whose blocks are about to move. The caller itself
+    /// can be `own` writers of all of it.
+    pub fn moving(extent: Extent, own: usize) -> Result<Self, Refused> {
+        let mut claims = CLAIMS.lock();
+        let used = claims.iter().filter(|claim| excludes(claim, &extent, Role::Move)).count();
+        let mine = claims.iter().filter(|claim| **claim == (extent, Role::Writer)).count().min(own);
+        if used > mine {
+            return Err(Refused::Busy);
+        }
+        Self::put(&mut claims, extent, Role::Move)
     }
 
     pub fn swap(extent: Extent) -> Result<Self, Refused> {
@@ -86,6 +115,10 @@ impl Claim {
         if claims.iter().any(|claim| excludes(claim, &extent, role)) {
             return Err(Refused::Busy);
         }
+        Self::put(&mut claims, extent, role)
+    }
+
+    fn put(claims: &mut Vec<(Extent, Role)>, extent: Extent, role: Role) -> Result<Self, Refused> {
         claims.try_reserve(1).map_err(|_| Refused::NoMemory)?;
         claims.push((extent, role));
         Ok(Self { extent, role })
@@ -124,9 +157,35 @@ pub fn find_claimed(
     }
 }
 
+/// What mount(2) finds on a device: a filesystem that is mounted, or the
+/// sectors for one, claimed.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Found<M, C> {
+    Mounted(M),
+    Claimed(C),
+}
+
+/// Look for the filesystem that is mounted on a device, and claim the sectors
+/// for one if there is none. The claim excludes that of another mount(2), which
+/// has it until its filesystem is found by `look` and for as long as that is
+/// mounted. So nothing can come between the two here. If the claim is refused,
+/// another mount(2) may have ended since the look.
+pub fn look_or_claim<M, C, E>(
+    look: impl Fn() -> Result<Option<M>, E>,
+    claim: impl FnOnce() -> Result<C, E>,
+) -> Result<Found<M, C>, E> {
+    if let Some(mounted) = look()? {
+        return Ok(Found::Mounted(mounted));
+    }
+    match claim() {
+        Ok(claimed) => Ok(Found::Claimed(claimed)),
+        Err(refused) => look()?.map(Found::Mounted).ok_or(refused),
+    }
+}
+
 /// Whether a filesystem is mounted from any of these sectors.
 pub fn mounted(extent: Extent) -> bool {
-    CLAIMS.lock().iter().any(|(held, role)| *role == Role::Mount && held.overlaps(&extent))
+    CLAIMS.lock().iter().any(|(held, role)| role.mounted() && held.overlaps(&extent))
 }
 
 /// Whether any of these sectors are in a swap area.
@@ -225,6 +284,62 @@ mod tests {
         let writer = Claim::writer(whole).unwrap();
         assert_eq!(Claim::swap(one).unwrap_err(), Refused::Busy);
         drop(writer);
+    }
+
+    /// Two mount(2) calls for one disk, by the names of a partition and of the
+    /// whole disk, in each order of their steps.
+    #[test]
+    fn two_mounts_at_once_make_one_filesystem() {
+        const DISK: usize = 0xc1a1_0006;
+        let (whole, one, two) = (at(DISK, 0, 1000), at(DISK, 100, 100), at(DISK, 200, 100));
+        let nothing = || Ok::<Option<u32>, Refused>(None);
+        for (first, second) in [(one, one), (one, whole), (whole, one)] {
+            // Both have looked before either has claimed.
+            let mine = look_or_claim(nothing, || Claim::volume(first)).unwrap();
+            assert_eq!(look_or_claim(nothing, || Claim::volume(second)).unwrap_err(), Refused::Busy);
+            // The first is mounted between the look and the claim of the second.
+            let looks = core::cell::Cell::new(0);
+            let look = || {
+                looks.set(looks.get() + 1);
+                Ok((looks.get() == 2).then_some(7))
+            };
+            assert!(matches!(look_or_claim(look, || Claim::volume(second)), Ok(Found::Mounted(7))));
+            for take in [Claim::mount, Claim::writer, Claim::swap] {
+                assert_eq!(take(second).unwrap_err(), Refused::Busy);
+            }
+            assert!(mounted(second));
+            assert_eq!(Claim::volume(two).is_ok(), first == one);
+            drop(mine);
+            drop(Claim::volume(second).unwrap());
+        }
+        // Nor beside BreenFS, which shares its disk with itself alone.
+        let _mount = Claim::mount(one).unwrap();
+        assert_eq!(Claim::volume(whole).unwrap_err(), Refused::Busy);
+    }
+
+    #[test]
+    fn a_device_moves_only_when_no_other_uses_it() {
+        const DISK: usize = 0xc1a1_0007;
+        let (whole, one) = (at(DISK, 0, u64::MAX), at(DISK, 100, 100));
+        for take in [Claim::writer, Claim::mount, Claim::volume, Claim::swap] {
+            let used = take(one).unwrap();
+            for own in [0, 1] {
+                assert_eq!(Claim::moving(whole, own).unwrap_err(), Refused::Busy);
+            }
+            drop(used);
+        }
+        // The caller's own open, and another one.
+        let mine = Claim::writer(whole).unwrap();
+        assert_eq!(Claim::moving(whole, 0).unwrap_err(), Refused::Busy);
+        let other = Claim::writer(whole).unwrap();
+        assert_eq!(Claim::moving(whole, 1).unwrap_err(), Refused::Busy);
+        drop(other);
+        let moving = Claim::moving(whole, 1).unwrap();
+        for take in [Claim::writer, Claim::mount, Claim::volume, Claim::swap] {
+            assert_eq!(take(one).unwrap_err(), Refused::Busy);
+        }
+        drop((moving, mine));
+        drop(Claim::writer(one).unwrap());
     }
 
     #[test]

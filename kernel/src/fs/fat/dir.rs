@@ -173,10 +173,15 @@ impl Place<'_> {
         let (first, index) = self.room(dir, count)?;
         let slot = first + (count - 1);
         // What is behind the last entry ever stored is free only if a zero
-        // says so.
+        // says so. The zeros are on the disk before the entry is, which may
+        // end where a sector does.
         if slot >= dir.end {
-            if slot + 1 < dir.slots {
-                self.set(slot + 1, &Entry([0; 32]))?;
+            for behind in dir.end + 1..(slot + 2).min(dir.slots) {
+                if self.entry(behind)?.0[0] != 0 {
+                    let at = self.at(behind)?;
+                    self.volume.disk.write(at, &[0; 32])?;
+                    self.set(behind, &Entry([0; 32]))?;
+                }
             }
             dir.end = slot + 1;
         }
@@ -197,14 +202,39 @@ impl Place<'_> {
         Ok(index)
     }
 
+    /// The first of `count` entries from `from` on, and before `end`, that
+    /// nothing uses here and on the disk.
+    fn unused(&self, from: u32, end: u32, count: u32) -> Result<Option<u32>, Errno> {
+        let mut first = from;
+        if self.volume.has_going() && end.saturating_sub(from) >= count {
+            for slot in from..end {
+                if slot - first == count {
+                    break;
+                }
+                if self.volume.is_going(self.at(slot)?) {
+                    first = slot + 1;
+                }
+            }
+        }
+        Ok((end.saturating_sub(first) >= count).then_some(first))
+    }
+
     /// `count` entries that nothing uses, and where the item goes in the list.
     fn room(&mut self, dir: &mut Dir, count: u32) -> Result<(u32, usize), Errno> {
         let mut free = 0;
         for (index, item) in dir.items.iter().enumerate() {
-            if item.first.saturating_sub(free) >= count {
-                return Ok((free, index));
+            if let Some(first) = self.unused(free, item.first, count)? {
+                return Ok((first, index));
             }
             free = item.slot + 1;
+        }
+        if let Some(first) = self.unused(free, dir.slots, count)? {
+            return Ok((first, dir.items.len()));
+        }
+        if self.volume.has_going() {
+            // Those that go make room.
+            self.volume.commit()?;
+            return self.room(dir, count);
         }
         if free + count > dir.slots {
             let need = (free + count) as u64 * SIZE;
@@ -231,30 +261,25 @@ impl Place<'_> {
         Ok((free, dir.items.len()))
     }
 
-    /// Take an item out of the directory.
-    pub fn remove(&mut self, dir: &mut Dir, index: usize) -> Result<(), Errno> {
+    /// Take an item out of the directory. With `last`, the disk keeps it until
+    /// every other change of a directory is there: its file has another name, or
+    /// what was in it has.
+    pub fn remove(&mut self, dir: &mut Dir, index: usize, last: bool) -> Result<(), Errno> {
         let item = *dir.items.get(index).ok_or(Errno(EIO))?;
         // The short entry goes first: parts of a long name without one are
         // nothing.
         for slot in (item.first..=item.slot).rev() {
             let mut entry = self.entry(slot)?;
+            if last {
+                let at = self.at(slot)?;
+                self.volume.goes_last(at, entry.0[0])?;
+            }
             entry.0[0] = 0xe5;
             self.set(slot, &entry)?;
         }
         dir.subdirectories -= (item.directory == Some(true)) as u32;
         dir.items.remove(index);
         Ok(())
-    }
-
-    /// The `.` and `..` of a new directory (section 6.5), in its first cluster.
-    /// `parent` is 0 for the root.
-    pub fn begin(&mut self, own: &Entry, parent: u32) -> Result<(), Errno> {
-        let mut dot = *own;
-        dot.0[..12].copy_from_slice(b".          \x10");
-        self.set(0, &dot)?;
-        dot.0[1] = b'.';
-        dot.set_cluster(parent);
-        self.set(1, &dot)
     }
 
     /// Let `..` lead to another directory.
@@ -266,6 +291,26 @@ impl Place<'_> {
         }
         Ok(())
     }
+}
+
+/// Make the cluster at `at` that of a new directory, on the disk, before an
+/// entry names it: `.` and `..` (section 6.5), and zeros. `parent` is 0 for the
+/// root.
+pub fn begin(volume: &mut Volume, at: u64, own: &Entry, parent: u32) -> Result<(), Errno> {
+    let length = volume.shape.cluster as u64;
+    volume.pages.forget(at, length);
+    volume.disk.zero(at, length)?;
+    let mut dot = *own;
+    dot.0[..12].copy_from_slice(b".          \x10");
+    let mut dots = dot;
+    dots.0[1] = b'.';
+    dots.set_cluster(parent);
+    for (at, entry) in [(at, dot), (at + SIZE, dots)] {
+        volume.disk.write(at, &entry.0)?;
+        // A page that has these bytes and others has them as zeros.
+        volume.set_entry(at, &entry)?;
+    }
+    Ok(())
 }
 
 impl Dir {

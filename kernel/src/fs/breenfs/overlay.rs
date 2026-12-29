@@ -1144,10 +1144,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         &self, node: &VNode, req: WriteReq, bytes: &[u8],
     ) -> Result<Option<WriteResult>, Errno> {
         let Some(readers) = self.deferred_readers(node.ino) else { return Ok(None) };
-        let offset = match req.at {
-            WriteAt::Offset(offset) => offset,
-            WriteAt::Append => 0,
-        };
+        let offset = req.at.offset(0)?;
         let Some(end) = offset.checked_add(bytes.len() as u64)
             .filter(|end| *end <= req.limit && *end <= BLOCK_SIZE as u64)
         else { return Ok(None) };

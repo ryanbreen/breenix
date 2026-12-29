@@ -2,19 +2,21 @@
 //! directories that changes are made in.
 //!
 //! A change to a table or a directory is made in a page here, and `flush` puts
-//! the changed sectors on the disk: the tables first, so that a crash between
-//! the two leaves clusters that no file has, and not a file whose clusters are
-//! free. What a file holds is never here: it goes straight to the device.
+//! the changed sectors of one of the two on the disk, in the order that
+//! `Volume::commit` has. What a file holds is never here: it goes straight to
+//! the device.
 
 use super::shape::Shape;
 use crate::block::{BlockDevice, BlockError};
 use crate::fs::errno::Errno;
 use crate::syscall::errno::*;
 use alloc::{boxed::Box, vec::Vec};
+use core::sync::atomic::{AtomicBool, Ordering};
 
 /// The unit of the changes, and the smallest sector of the format.
 const SECTOR: usize = 512;
 const PAGE: usize = 4096;
+const SECTORS: usize = PAGE / SECTOR;
 /// Pages kept, and how many go when there are more.
 const KEEP: usize = 512;
 const SPARE: usize = 128;
@@ -46,6 +48,8 @@ pub struct Disk {
     device: Box<dyn BlockDevice>,
     block: usize,
     size: u64,
+    /// Something was written since the last flush.
+    unsettled: AtomicBool,
 }
 
 impl Disk {
@@ -55,7 +59,7 @@ impl Disk {
             return Err(Errno(EINVAL));
         }
         let size = device.num_blocks().saturating_mul(block as u64);
-        Ok(Self { device, block, size })
+        Ok(Self { device, block, size, unsettled: AtomicBool::new(false) })
     }
 
     pub fn device(&self) -> &dyn BlockDevice {
@@ -123,6 +127,7 @@ impl Disk {
 
     pub fn write(&self, at: u64, bytes: &[u8]) -> Result<(), Errno> {
         let block = self.block;
+        self.unsettled.store(true, Ordering::Release);
         self.pieces(
             at,
             bytes.len(),
@@ -150,9 +155,24 @@ impl Disk {
         Ok(())
     }
 
-    pub fn flush(&self) -> Result<(), Errno> {
-        self.device.flush().map_err(failed)
+    /// Let everything that was written reach the disk before what comes next.
+    pub fn settle(&self) -> Result<(), Errno> {
+        if self.unsettled.swap(false, Ordering::AcqRel) {
+            self.device.flush().map_err(failed).inspect_err(|_| self.unsettled.store(true, Ordering::Release))?;
+        }
+        Ok(())
     }
+
+    pub fn is_unsettled(&self) -> bool {
+        self.unsettled.load(Ordering::Acquire)
+    }
+}
+
+/// An entry that is gone here, but that the disk keeps for now.
+pub struct Gone {
+    pub at: u64,
+    /// Its first byte on the disk.
+    pub before: u8,
 }
 
 struct Page {
@@ -169,13 +189,32 @@ pub struct Pages {
     pages: Vec<Page>,
     clock: u64,
     last: usize,
+    /// Nothing more is written.
+    pub stopped: bool,
 }
 
 impl Pages {
     pub const fn new() -> Self {
-        Self { pages: Vec::new(), clock: 0, last: 0 }
+        Self { pages: Vec::new(), clock: 0, last: 0, stopped: false }
     }
 
+    pub fn is_dirty(&self) -> bool {
+        self.pages.iter().any(|page| page.dirty != 0)
+    }
+
+    /// Whether a changed sector waits that is not a table's.
+    pub fn owes_entries(&self, shape: &Shape) -> bool {
+        self.owing(shape).next().is_some()
+    }
+
+    fn owing<'a>(&'a self, shape: &'a Shape) -> impl Iterator<Item = &'a Page> {
+        self.pages.iter().filter(|page| (0..SECTORS).any(|sector| page.owes(sector, shape, false)))
+    }
+
+    /// Whether so many pages wait for a commit that it should come soon.
+    pub fn is_full(&self, shape: &Shape) -> bool {
+        self.pages.len() >= KEEP && self.owing(shape).count() > SPARE
+    }
 
     fn page(&mut self, disk: &Disk, shape: &Shape, number: u64) -> Result<&mut Page, Errno> {
         self.clock += 1;
@@ -184,7 +223,7 @@ impl Pages {
             _ => match self.pages.binary_search_by_key(&number, |page| page.number) {
                 Ok(at) => at,
                 Err(_) => {
-                    if self.pages.len() >= KEEP {
+                    if self.pages.len() >= KEEP && self.pages.len() % SPARE == 0 {
                         self.shed(disk, shape)?;
                     }
                     let start = number.checked_mul(PAGE as u64).filter(|start| *start < disk.size()).ok_or(Errno(EIO))?;
@@ -204,15 +243,18 @@ impl Pages {
         Ok(page)
     }
 
-    /// Give up the pages that were not used for the longest time.
+    /// Give up the pages that were not used for the longest time. The tables'
+    /// may be written at any time; others that were changed stay.
     fn shed(&mut self, disk: &Disk, shape: &Shape) -> Result<(), Errno> {
-        self.flush(disk, shape)?;
+        if !self.stopped {
+            self.flush(disk, shape, true, &[])?;
+        }
         let mut ages = Vec::new();
         ages.try_reserve_exact(self.pages.len()).map_err(no_memory)?;
         ages.extend(self.pages.iter().map(|page| page.used));
         ages.sort_unstable();
         let oldest = ages[SPARE.min(ages.len() - 1)];
-        self.pages.retain(|page| page.used >= oldest);
+        self.pages.retain(|page| page.used >= oldest || page.dirty != 0);
         Ok(())
     }
 
@@ -262,38 +304,63 @@ impl Pages {
         }
     }
 
-    /// Put the changes on the disk. After an error they are still here.
-    pub fn flush(&mut self, disk: &Disk, shape: &Shape) -> Result<(), Errno> {
-        for tables in [true, false] {
-            for page in self.pages.iter_mut().filter(|page| page.dirty != 0) {
-                let start = page.number * PAGE as u64;
-                let mut sector = 0;
-                while sector < PAGE / SECTOR {
-                    let first = sector;
-                    let kind = |sector: usize| {
-                        page.dirty & 1 << sector != 0 && shape.in_table(start + (sector * SECTOR) as u64) == tables
-                    };
-                    while sector < PAGE / SECTOR && kind(sector) {
-                        sector += 1;
-                    }
-                    if first == sector {
-                        sector += 1;
-                        continue;
-                    }
-                    let at = start + (first * SECTOR) as u64;
-                    let bytes = &page.bytes[first * SECTOR..sector * SECTOR];
-                    disk.write(at, bytes)?;
-                    if tables {
-                        for copy in shape.copies() {
-                            disk.write(at + copy, bytes)?;
-                        }
-                    }
-                    for done in first..sector {
-                        page.dirty &= !(1 << done);
-                    }
+    /// Put the changed sectors of the tables, or the others, on the disk. After an
+    /// error they are still here, and so are the sectors of `gone`, whose
+    /// entries stay on the disk as they were.
+    pub fn flush(&mut self, disk: &Disk, shape: &Shape, tables: bool, gone: &[Gone]) -> Result<(), Errno> {
+        let place = |pages: &[Page], at: usize| pages[at / SECTORS].number * PAGE as u64 + (at % SECTORS * SECTOR) as u64;
+        let sectors = self.pages.len() * SECTORS;
+        let mut run = Vec::new();
+        let mut at = 0;
+        while at < sectors {
+            let page = &self.pages[at / SECTORS];
+            if page.dirty == 0 {
+                at = (at / SECTORS + 1) * SECTORS;
+                continue;
+            }
+            if !page.owes(at % SECTORS, shape, tables) {
+                at += 1;
+                continue;
+            }
+            let (first, start) = (at, place(&self.pages, at));
+            run.clear();
+            while at < sectors
+                && run.len() < PIECE
+                && place(&self.pages, at) == start + run.len() as u64
+                && self.pages[at / SECTORS].owes(at % SECTORS, shape, tables)
+            {
+                let from = at % SECTORS * SECTOR;
+                run.try_reserve(SECTOR).map_err(no_memory)?;
+                run.extend_from_slice(&self.pages[at / SECTORS].bytes[from..from + SECTOR]);
+                at += 1;
+            }
+            let end = start + run.len() as u64;
+            let kept = &gone[gone.partition_point(|gone| gone.at < start)..gone.partition_point(|gone| gone.at < end)];
+            for gone in kept {
+                run[(gone.at - start) as usize] = gone.before;
+            }
+            disk.write(start, &run)?;
+            if tables {
+                for copy in shape.copies() {
+                    disk.write(start + copy, &run)?;
+                }
+            }
+            let mut kept = kept.iter().map(|gone| (gone.at - start) as usize / SECTOR).peekable();
+            for sector in first..at {
+                if kept.next_if_eq(&(sector - first)).is_some() {
+                    while kept.next_if_eq(&(sector - first)).is_some() {}
+                } else {
+                    self.pages[sector / SECTORS].dirty &= !(1 << (sector % SECTORS));
                 }
             }
         }
         Ok(())
+    }
+}
+
+impl Page {
+    /// Whether a sector was changed, and is of a table or not, as asked.
+    fn owes(&self, sector: usize, shape: &Shape, table: bool) -> bool {
+        self.dirty & 1 << sector != 0 && shape.in_table(self.number * PAGE as u64 + (sector * SECTOR) as u64) == table
     }
 }

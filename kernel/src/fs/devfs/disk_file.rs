@@ -205,7 +205,7 @@ impl DiskFile {
 
     pub fn ioctl(&self, request: u64, arg: u64) -> Result<u64, u64> {
         if let Node::Loop(number) = self.node {
-            if let Some(result) = super::loop_ioctl::device(number, request, arg) {
+            if let Some(result) = super::loop_ioctl::device(number, request, arg, self.claim.lock().is_some()) {
                 return result;
             }
         }

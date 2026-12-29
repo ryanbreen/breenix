@@ -189,7 +189,7 @@ impl Ext2Inode {
         Ok((block * (block_size / device_block_size) as u64, offset % block_size))
     }
 
-    /// All bytes of an inode, in `block`, which gets those around it too.
+    /// All bytes of an inode, in `block`, which gets those of its sectors.
     pub(super) fn raw<'a, B: BlockDevice + ?Sized>(
         device: &B,
         inode_num: u32,
@@ -197,10 +197,13 @@ impl Ext2Inode {
         block_groups: &[super::Ext2BlockGroupDesc],
         block: &'a mut [u8; 4096],
     ) -> Result<&'a [u8], BlockError> {
-        let (start, offset) = Self::position(device.block_size(), inode_num, superblock, block_groups)?;
-        let block = &mut block[..superblock.block_size()];
-        device.read_blocks(start, block.len() / device.block_size(), block)?;
-        Ok(&block[offset..offset + superblock.inode_size()])
+        let sector = device.block_size();
+        let (start, offset) = Self::position(sector, inode_num, superblock, block_groups)?;
+        let end = offset + superblock.inode_size();
+        let sectors = offset / sector..end.div_ceil(sector);
+        let bytes = block.get_mut(sectors.start * sector..sectors.end * sector).ok_or(BlockError::OutOfBounds)?;
+        device.read_blocks(start + sectors.start as u64, sectors.len(), bytes)?;
+        Ok(&block[offset..end])
     }
 
     fn read_prefix<B: BlockDevice + ?Sized>(
@@ -382,6 +385,18 @@ impl Ext2Inode {
     }
 }
 
+/// What becomes of the bytes behind an inode's first 128 when it is written.
+#[derive(Clone, Copy)]
+pub(crate) enum Behind {
+    /// They stay, but for the finer half of a time whose seconds are others.
+    Stays,
+    /// They stay, but the ctime is set, and so may the two others be, perhaps
+    /// to the seconds that they had.
+    Times { mtime: bool, atime: bool },
+    /// None stays: a new file takes the inode and inherits nothing.
+    Goes,
+}
+
 /// Root directory inode number
 pub const EXT2_ROOT_INO: u32 = 2;
 
@@ -460,6 +475,65 @@ impl Ext2Inode {
         superblock: &super::Ext2Superblock,
         block_groups: &[super::Ext2BlockGroupDesc],
     ) -> Result<(), BlockError> {
+        self.write_with(device, inode_num, superblock, block_groups, Behind::Stays, None)
+    }
+
+    /// `write_to`, for a change that says what becomes of the bytes behind.
+    /// `held` gets all bytes that the inode had, if it has room for them.
+    pub(super) fn write_with<B: BlockDevice + ?Sized>(
+        &self,
+        device: &B,
+        inode_num: u32,
+        superblock: &super::Ext2Superblock,
+        block_groups: &[super::Ext2BlockGroupDesc],
+        behind: Behind,
+        held: Option<&mut Vec<u8>>,
+    ) -> Result<(), BlockError> {
+        // Safety: We're reading the 128 bytes of the inode structure
+        let now = unsafe { core::slice::from_raw_parts(self as *const Ext2Inode as *const u8, 128) };
+        Self::change_raw(device, inode_num, superblock, block_groups, |bytes| {
+            if let Some(held) = held.filter(|held| held.capacity() - held.len() >= bytes.len()) {
+                held.extend_from_slice(bytes);
+            }
+            let (base, extra) = bytes.split_at_mut(128);
+            let changed = self.write_extra(&Self::from_bytes(base), extra, behind) || *base != *now;
+            base.copy_from_slice(now);
+            changed
+        })
+    }
+
+    /// Put back `raw`, all bytes of an inode as they were before a change that
+    /// failed, of which `was` is the inode. Its ctime can be one that waited for
+    /// its write then, and that the change took over.
+    pub(super) fn restore<B: BlockDevice + ?Sized>(
+        device: &B,
+        inode_num: u32,
+        superblock: &super::Ext2Superblock,
+        block_groups: &[super::Ext2BlockGroupDesc],
+        raw: &[u8],
+        was: &Self,
+    ) -> Result<(), BlockError> {
+        Self::change_raw(device, inode_num, superblock, block_groups, |bytes| {
+            bytes.copy_from_slice(raw);
+            true
+        })?;
+        let mut inode = Self::from_bytes(&raw[..128]);
+        if inode.i_ctime == was.i_ctime {
+            return Ok(());
+        }
+        inode.i_ctime = was.i_ctime;
+        inode.write_to(device, inode_num, superblock, block_groups)
+    }
+
+    /// Read an inode's bytes, let `change` say whether it changed them, and
+    /// write them back.
+    fn change_raw<B: BlockDevice + ?Sized>(
+        device: &B,
+        inode_num: u32,
+        superblock: &super::Ext2Superblock,
+        block_groups: &[super::Ext2BlockGroupDesc],
+        change: impl FnOnce(&mut [u8]) -> bool,
+    ) -> Result<(), BlockError> {
         let device_block_size = device.block_size();
         let (start_device_block, offset_in_ext2_block) =
             Self::position(device_block_size, inode_num, superblock, block_groups)?;
@@ -476,16 +550,9 @@ impl Ext2Inode {
             )?;
         }
 
-        // Write the inode structure into the buffer
-        // Safety: We're writing the first 128 bytes of the inode structure
-        let inode_bytes =
-            unsafe { core::slice::from_raw_parts(self as *const Ext2Inode as *const u8, 128) };
-        let (base, extra) = block_buf[offset_in_ext2_block..offset_in_ext2_block + superblock.inode_size()].split_at_mut(128);
-        if *base == *inode_bytes {
+        if !change(&mut block_buf[offset_in_ext2_block..offset_in_ext2_block + superblock.inode_size()]) {
             return Ok(());
         }
-        self.write_extra(&Self::from_bytes(base), extra);
-        base.copy_from_slice(inode_bytes);
 
         // Write back only the sectors containing this inode.
         for i in first_sector..sector_end {
@@ -500,22 +567,32 @@ impl Ext2Inode {
 
     /// `extra` is what an inode of more than 128 bytes has behind them: its
     /// length, the finer halves of the times, and extended attributes (Linux
-    /// kernel documentation, ext4, "Index Nodes"). A file that takes the inode
-    /// over inherits none of it and has none, and a time that changed has the
-    /// bits past 31 that its new seconds need, and no part of a second.
-    fn write_extra(&self, was: &Self, extra: &mut [u8]) {
-        if was.i_links_count == 0 && self.i_links_count != 0 {
-            return extra.fill(0);
-        }
-        let &mut [low, high, ..] = extra else { return };
-        let Some(fields) = extra.get_mut(..usize::from(u16::from_le_bytes([low, high]))) else { return };
-        for (at, was, now) in [
+    /// kernel documentation, ext4, "Index Nodes"). A time that changed or was
+    /// set has the bits past 31 that its seconds need, and no part of a second.
+    /// Returns whether a byte is another now.
+    fn write_extra(&self, was: &Self, extra: &mut [u8], behind: Behind) -> bool {
+        let set = match behind {
+            Behind::Goes => {
+                let changed = extra.iter().any(|byte| *byte != 0);
+                extra.fill(0);
+                return changed;
+            }
+            Behind::Stays => [false; 3],
+            Behind::Times { mtime, atime } => [true, mtime, atime],
+        };
+        let &mut [low, high, ..] = extra else { return false };
+        let Some(fields) = extra.get_mut(..usize::from(u16::from_le_bytes([low, high]))) else { return false };
+        let mut changed = false;
+        for ((at, was, now), set) in [
             (4, was.i_ctime, self.i_ctime), (8, was.i_mtime, self.i_mtime), (12, was.i_atime, self.i_atime),
-        ] {
-            if let Some(field) = fields.get_mut(at..at + 4).filter(|_| was != now) {
-                field.copy_from_slice(&(now >> 31).to_le_bytes());
+        ].into_iter().zip(set) {
+            if let Some(field) = fields.get_mut(at..at + 4).filter(|_| set || was != now) {
+                let bits = (now >> 31).to_le_bytes();
+                changed |= *field != bits;
+                field.copy_from_slice(&bits);
             }
         }
+        changed
     }
 
     /// Create a new empty regular file inode

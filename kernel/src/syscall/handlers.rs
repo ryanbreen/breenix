@@ -813,13 +813,14 @@ pub(crate) fn write_entered_file(
 
     let status = description.status_flags();
     let append = status & crate::ipc::fd::status_flags::O_APPEND != 0;
+    // Where an append begins is known only under the filesystem's lock.
     let direct = super::direct_io::asked(status, if append { 0 } else { *position }, bytes.len() as u64)?;
     may_write_contents(file.open.fs.as_ref(), file.open.node.ino, append)?;
     let req = WriteReq {
-        at: if append {
-            WriteAt::Append
-        } else {
-            WriteAt::Offset(*position)
+        at: match (append, direct) {
+            (false, _) => WriteAt::Offset(*position),
+            (true, false) => WriteAt::Append,
+            (true, true) => WriteAt::AlignedAppend(super::direct_io::UNIT as u32),
         },
         limit: size_limit,
         clear_setid: unprivileged,

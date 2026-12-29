@@ -6,8 +6,8 @@
 //! when that was taken away under open files, with the last of these.
 
 use super::{adapter::Ext2Adapter, errno::errno, fs_write_raw, live_inode::MountPin, mount_slots,
-    read_mount, read_slot, shutdown_mount, slot_for, take_slot, writeback, Access, Ext2Fs, MountSlot, EXT2_ERROR_FS};
-use crate::block::BlockDevice;
+    read_mount, shutdown_mount, slot_for, take_slot, writeback, Access, Ext2Fs, MountSlot, EXT2_ERROR_FS};
+use crate::block::{claims::Claim, BlockDevice};
 use crate::fs::{errno::Errno, vfs::{mount as registry, mount_request::DiskWords, FileSystem}};
 use crate::syscall::errno::{EINVAL, EIO, EROFS};
 use alloc::{boxed::Box, sync::Arc};
@@ -32,11 +32,12 @@ const PAUSE_NS: u64 = 10_000_000;
 /// the filesystem, its root directory, and whether it takes no writes.
 pub fn mount_volume(
     device: Box<dyn BlockDevice>,
+    claim: Claim,
     id: usize,
     options: DiskWords,
     publish: &mut dyn FnMut(Arc<dyn FileSystem>, u64, bool) -> Result<(), Errno>,
 ) -> Result<(), Errno> {
-    let mut fs = Ext2Fs::mount(device, id, true, options.noload).map_err(errno)?;
+    let mut fs = Ext2Fs::mount_claimed(device, claim, id, true, options.noload).map_err(errno)?;
     if options.read_only {
         fs.device.set_read_only(true);
     } else if fs.superblock.access() == Access::Read {
@@ -149,6 +150,18 @@ pub(super) fn remount(pin: MountPin, read_only: bool, data: &[u8]) -> Result<(),
     Ok(())
 }
 
+/// umount2(2), MNT_FORCE, after `shutdown_mount` failed: what is not on the
+/// disk is given up, and nothing more is written.
+pub(super) fn abandon(pin: MountPin) -> bool {
+    let Ok(mut guard) = slot_for(pin).and_then(fs_write_raw) else { return false };
+    let Some(fs) = guard.as_mut().filter(|fs| fs.volume.is_some()) else { return false };
+    if fs.check_written().is_ok() {
+        log::warn!("ext2: unmounted by force with changes that are not on the disk; check it with e2fsck");
+        fs.fail_writes();
+    }
+    true
+}
+
 pub(super) fn is_volume(pin: MountPin) -> bool {
     read_mount(pin).is_ok_and(|guard| guard.as_ref().is_some_and(|fs| fs.volume.is_some()))
 }
@@ -182,8 +195,6 @@ pub(super) fn retire(pin: MountPin) {
         if release(slot) {
             return;
         }
-        // Pages that nothing maps any more go with a pass of the service.
-        writeback::request();
         writeback::pause(PAUSE_NS);
     }
 }
@@ -203,18 +214,19 @@ pub(super) fn release_retired() {
 
 /// Whether a retired mount's filesystem is gone.
 fn release(slot: &'static MountSlot) -> bool {
-    match read_slot(slot) {
-        Ok(guard) if guard.as_ref().is_some_and(Ext2Fs::is_held) => return false,
-        Ok(_) => {}
-        Err(_) => return false,
-    }
-    let Ok(mut guard) = fs_write_raw(slot) else { return false };
-    if !slot.retired.load(Ordering::Acquire) {
-        return true; // Another caller did it, and the slot may be in use again.
-    }
-    if guard.as_ref().is_some_and(Ext2Fs::is_held) {
-        return false;
-    }
+    let mut guard = loop {
+        let Ok(guard) = fs_write_raw(slot) else { return false };
+        if !slot.retired.load(Ordering::Acquire) {
+            return true; // Another caller did it, and the slot may be in use again.
+        }
+        // Nothing is written any more (`shutdown_mount`, `abandon`).
+        let mut budget = crate::memory::file_map::EVICT_BUDGET;
+        match guard.as_ref().map(|fs| fs.live_inodes.let_go(&mut budget)) {
+            Some(true) if budget != 0 => return false,
+            Some(true) => {} // Others have their turn between two parts.
+            _ => break guard,
+        }
+    };
     let fs = guard.take();
     if let Some(fs) = &fs {
         super::reclaim::forget(fs.device.as_ref());
@@ -227,10 +239,4 @@ fn release(slot: &'static MountSlot) -> bool {
     drop(guard);
     drop(fs);
     true
-}
-
-impl Ext2Fs {
-    fn is_held(&self) -> bool {
-        self.live_inodes.is_pinned() || !self.shrink_reclaims.is_empty()
-    }
 }

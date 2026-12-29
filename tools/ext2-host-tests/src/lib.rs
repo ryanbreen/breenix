@@ -80,4 +80,5 @@ mod mapped_transfer_tests;
 #[path = "../../test-support/fail_alloc.rs"]
 mod fail_alloc;
 mod short_memory;
+mod repairs;
 mod durability;

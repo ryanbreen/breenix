@@ -1,6 +1,6 @@
 //! Loop devices over a backing file in memory. The registry of devices is one
 //! for the process, so each test takes numbers of its own.
-use crate::block::claims::Claim;
+use crate::block::claims::{Claim, Extent};
 use crate::block::loop_abi::*;
 use crate::block::loop_channel::Backing;
 use crate::block::loops::{self, FileId, Handle};
@@ -252,24 +252,83 @@ fn k40_a_mounted_device_keeps_its_file_and_geometry() {
     assert_eq!(loops::detach(13), Err(EBUSY));
     let status = loops::status(13).unwrap();
     assert_eq!(status.flags & LO_FLAGS_AUTOCLEAR, 0, "a refused detach left the device marked");
-    assert_eq!(loops::set_status(13, &Info64 { offset: 512, ..status }), Err(EBUSY));
-    assert_eq!(loops::set_block_size(13, 4096), Err(EBUSY));
+    assert_eq!(loops::set_status(13, &Info64 { offset: 512, ..status }, false), Err(EBUSY));
+    assert_eq!(loops::set_block_size(13, 4096, false), Err(EBUSY));
     // What does not move a block is allowed.
-    loops::set_status(13, &Info64 { file_name: [b'n'; 64], ..status }).unwrap();
+    loops::set_status(13, &Info64 { file_name: [b'n'; 64], ..status }, false).unwrap();
     let identity = mounted.identity();
     shared.bytes.lock().unwrap().resize(12 * 512, 0);
-    loops::set_capacity(13).unwrap();
+    loops::set_capacity(13, false).unwrap();
     assert_eq!((mounted.num_blocks(), mounted.identity()), (12, identity));
     shared.bytes.lock().unwrap().truncate(4 * 512);
-    assert_eq!(loops::set_capacity(13), Err(EBUSY));
+    assert_eq!(loops::set_capacity(13, false), Err(EBUSY));
     assert_eq!(mounted.num_blocks(), 12);
     assert_eq!(mounted.read_block(6, &mut [0; 512]), Err(BlockError::IoError), "a read past the file's end");
 
     drop((mount, mounted));
-    loops::set_capacity(13).unwrap();
+    loops::set_capacity(13, false).unwrap();
     assert_eq!(node.num_blocks(), 4);
     assert_ne!(node.identity(), identity);
     loops::detach(13).unwrap();
+}
+
+/// A partition of a loop device is a part of its blocks as they were when it
+/// was opened, and never of others of the file.
+#[test]
+fn a_device_in_use_does_not_move() {
+    let shared = image(64 * 512);
+    let _node = opened(63);
+    attach(63, &shared, Settings::NEW).unwrap();
+    let status = loops::status(63).unwrap();
+    // Sectors 8 to 15 as a partition that is open for writing.
+    let part = loops::attached(63).unwrap();
+    let claim = Claim::writer(Extent { first: 8, sectors: 8, ..part.extent() }).unwrap();
+    for own in [false, true] {
+        assert_eq!(loops::set_status(63, &Info64 { offset: 4096, ..status }, own), Err(EBUSY));
+        assert_eq!(loops::set_status(63, &Info64 { size_limit: 4096, ..status }, own), Err(EBUSY));
+        assert_eq!(loops::set_block_size(63, 4096, own), Err(EBUSY));
+    }
+    part.write_block(8, &[0xaa; 512]).unwrap();
+    assert_eq!(shared.bytes.lock().unwrap()[8 * 512], 0xaa);
+    // The node, open for writing by the caller, and by another.
+    drop(claim);
+    let mine = Claim::writer(part.extent()).unwrap();
+    let other = Claim::writer(part.extent()).unwrap();
+    assert_eq!(loops::set_status(63, &Info64 { offset: 4096, ..status }, true), Err(EBUSY));
+    drop(other);
+    loops::set_status(63, &Info64 { offset: 4096, ..status }, true).unwrap();
+    drop(mine);
+    // One that was open for reading has ended.
+    assert_eq!(part.read_block(8, &mut [0; 512]), Err(BlockError::OutOfBounds));
+    assert_eq!(part.num_blocks(), 0);
+    let mut bytes = [0; 512];
+    loops::attached(63).unwrap().read_block(8, &mut bytes).unwrap();
+    assert_eq!(bytes[0], 16);
+    loops::set_status(63, &status, false).unwrap();
+    drop(part);
+    loops::detach(63).unwrap();
+}
+
+/// swapoff(2) and then umount(2) of the file's filesystem.
+#[test]
+fn a_device_that_was_given_up_has_closed_its_file() {
+    let shared = image(4 * 512);
+    let node = opened(64);
+    attach(64, &shared, Settings { autoclear: true, ..Settings::NEW }).unwrap();
+    node.write_block(0, &[1; 512]).unwrap();
+    // The worker takes its time.
+    shared.frozen.store(true, Ordering::SeqCst);
+    drop(node);
+    assert_eq!(loops::without_files(FILE.mount, || ()), Err(EBUSY));
+    let asked = AtomicUsize::new(0);
+    loops::wait_closed(64, || asked.fetch_add(1, Ordering::SeqCst) == 3);
+    assert_eq!(asked.load(Ordering::SeqCst), 4, "a kill did not end the wait");
+    let thawed = shared.clone();
+    loops::wait_closed(64, move || {
+        thawed.frozen.store(false, Ordering::SeqCst);
+        false
+    });
+    assert!(shared.closed.load(Ordering::SeqCst));
 }
 
 /// losetup(8): a device in use when it is detached "is marked by autoclear
@@ -458,14 +517,14 @@ fn k41_the_worker_syncs_swaps_writes_more_often() {
 #[test]
 fn k40_a_block_size_change_starts_a_new_cache_identity() {
     let (node, shared) = (opened(24), image(16 * 512));
-    assert_eq!(loops::set_block_size(24, 512), Err(ENXIO));
-    assert_eq!(loops::set_block_size(24, 3000), Err(ENXIO));
+    assert_eq!(loops::set_block_size(24, 512, false), Err(ENXIO));
+    assert_eq!(loops::set_block_size(24, 3000, false), Err(ENXIO));
     attach(24, &shared, Settings::NEW).unwrap();
     let identity = node.identity();
-    loops::set_block_size(24, 4096).unwrap();
+    loops::set_block_size(24, 4096, false).unwrap();
     assert_eq!((node.block_size(), node.num_blocks()), (4096, 2));
     assert_ne!(node.identity(), identity);
-    assert_eq!(loops::set_block_size(24, 8192), Err(EINVAL));
+    assert_eq!(loops::set_block_size(24, 8192, false), Err(EINVAL));
     loops::detach(24).unwrap();
 }
 
@@ -477,9 +536,9 @@ fn k40_a_view_keeps_its_geometry() {
     assert_eq!((loops::view(26).num_blocks(), loops::view(26).block_size()), (0, 512));
     attach(26, &shared, Settings { block_size: 4096, ..Settings::NEW }).unwrap();
     let view = loops::view(26);
-    loops::set_block_size(26, 512).unwrap();
+    loops::set_block_size(26, 512, false).unwrap();
     let status = loops::status(26).unwrap();
-    loops::set_status(26, &Info64 { offset: 512, ..status }).unwrap();
+    loops::set_status(26, &Info64 { offset: 512, ..status }, false).unwrap();
 
     assert_eq!((view.block_size(), view.num_blocks()), (4096, 2));
     view.write_block(1, &[0xcd; 4096]).unwrap();
@@ -518,7 +577,7 @@ fn k40_a_part_of_a_file_is_mounted_through_one_device() {
     let second = Claim::mount(loops::extent(32)).unwrap();
     let status = loops::status(30).unwrap();
     drop(mounted);
-    loops::set_status(30, &Info64 { size_limit: 0, ..status }).unwrap();
+    loops::set_status(30, &Info64 { size_limit: 0, ..status }, false).unwrap();
     assert_eq!(loops::sole_mount(30), Err(EBUSY));
     drop(second);
     assert_eq!(loops::sole_mount(30), Ok(()));
@@ -558,8 +617,8 @@ fn k41_no_other_device_has_the_bytes_of_a_swap_area() {
         assert_eq!(attach(52, Settings { read_only, ..window(0, 1) }), Err(EBUSY), "read_only {read_only}");
     }
     let status = loops::status(51).unwrap();
-    assert_eq!(loops::set_status(51, &Info64 { offset: 7 * 512, ..status }), Err(EBUSY));
-    loops::set_status(51, &Info64 { offset: 9 * 512, ..status }).unwrap();
+    assert_eq!(loops::set_status(51, &Info64 { offset: 7 * 512, ..status }, false), Err(EBUSY));
+    loops::set_status(51, &Info64 { offset: 9 * 512, ..status }, false).unwrap();
     drop(swap);
     attach(52, window(0, 1)).unwrap();
     let _: [(); 3] = [50, 51, 52].map(|number| loops::detach(number).unwrap());
@@ -577,10 +636,10 @@ fn k41_a_device_does_not_grow_into_a_swap_area() {
     attach(54, Settings { offset: 4 * 512, ..Settings::NEW }).unwrap();
     let swap = Claim::swap(loops::extent(54)).unwrap();
     assert_eq!(loops::sole_swap(54), Ok(()));
-    assert_eq!(loops::set_capacity(53), Err(EBUSY));
+    assert_eq!(loops::set_capacity(53, false), Err(EBUSY));
     assert_eq!(nodes[0].num_blocks(), 4);
     drop(swap);
-    loops::set_capacity(53).unwrap();
+    loops::set_capacity(53, false).unwrap();
     assert_eq!(nodes[0].num_blocks(), 8);
     let _: [(); 2] = [53, 54].map(|number| loops::detach(number).unwrap());
 }
@@ -663,7 +722,7 @@ fn k40_a_mounted_device_does_not_grow_into_another() {
     attach(36, Settings { offset: 4 * 512, ..Settings::NEW }).unwrap();
     let _mounts = [35, 36].map(|number| Claim::mount(loops::extent(number)).unwrap());
     assert_eq!([35, 36].map(loops::sole_mount), [Ok(()); 2]);
-    assert_eq!(loops::set_capacity(35), Err(EBUSY));
+    assert_eq!(loops::set_capacity(35, false), Err(EBUSY));
     assert_eq!(nodes[0].num_blocks(), 4);
     drop(_mounts);
     let _: [(); 2] = [35, 36].map(|number| loops::detach(number).unwrap());
