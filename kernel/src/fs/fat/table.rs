@@ -576,7 +576,9 @@ impl Volume {
     }
 
     /// Make a chain `count` clusters long, or as long as the free ones allow.
-    pub fn grow(&mut self, chain: &mut Chain, count: u32) -> Result<(), Errno> {
+    /// `any` takes one whose entry lies in two sectors as the last, if there is
+    /// no other: a file can exchange it later (`replace`), and a folder cannot.
+    pub fn grow(&mut self, chain: &mut Chain, count: u32, any: bool) -> Result<(), Errno> {
         // Another system reserved these for the file.
         self.use_rest(chain, count)?;
         while chain.count < count {
@@ -590,7 +592,7 @@ impl Volume {
                 self.later.try_reserve(1).map_err(no_memory)?;
             }
             self.freed.try_reserve(1).map_err(no_memory)?;
-            let Some((first, got)) = self.take(last, count - chain.count)? else { break };
+            let Some((first, got)) = self.take(last, count - chain.count, any)? else { break };
             if let Err(error) = chain.push(first, got) {
                 self.freed.push(first);
                 self.owed += got;
@@ -648,7 +650,7 @@ impl Volume {
         self.later.try_reserve(2).map_err(no_memory)?;
         self.freed.try_reserve(1).map_err(no_memory)?;
         chain.runs.try_reserve(count.saturating_sub(index).min(8) as usize).map_err(no_memory)?;
-        let Some((copy, _)) = self.take(None, 1)? else { return Ok(false) };
+        let Some((copy, _)) = self.take(None, 1, false)? else { return Ok(false) };
         let old = self.cluster(chain, index)?;
         let place = |volume: &Self, cluster| volume.shape.place(cluster);
         let copied = self.disk.read(place(self, old), &mut bytes).and_then(|()| self.disk.write(place(self, copy), &bytes));
@@ -683,13 +685,16 @@ impl Volume {
 
     /// Take at most `want` free clusters that lie together, behind `last` if
     /// that is possible, and link them. None if none is free that can follow
-    /// `last`.
-    fn take(&mut self, last: Option<u32>, want: u32) -> Result<Option<(u32, u32)>, Errno> {
-        let mut found = self.find_free(last, want)?;
+    /// `last`. Nothing refers to them yet, so half of an end does no harm.
+    fn take(&mut self, last: Option<u32>, want: u32, any: bool) -> Result<Option<(u32, u32)>, Errno> {
+        let mut found = self.find_free(last, want, false)?;
         if found.is_none() && !self.freed.is_empty() {
             // Those that wait for their entries to go.
             self.commit()?;
-            found = self.find_free(last, want)?;
+            found = self.find_free(last, want, false)?;
+        }
+        if found.is_none() && any {
+            found = self.find_free(last, 1, true)?;
         }
         let Some((first, count)) = found else { return Ok(None) };
         for cluster in first..first + count {
@@ -702,8 +707,8 @@ impl Volume {
     }
 
     /// What `take` takes. The last cluster is none whose entry lies in two
-    /// sectors, so that what is behind it can change later.
-    fn find_free(&mut self, last: Option<u32>, want: u32) -> Result<Option<(u32, u32)>, Errno> {
+    /// sectors, unless `any` can be, so that what is behind it can change later.
+    fn find_free(&mut self, last: Option<u32>, want: u32, any: bool) -> Result<Option<(u32, u32)>, Errno> {
         if self.free()? == 0 {
             return Ok(None);
         }
@@ -721,7 +726,7 @@ impl Volume {
                     while count < want && first + count < end && self.link(first + count)? == Link::Free {
                         count += 1;
                     }
-                    count -= self.shape.spans(first + (count - 1)) as u32;
+                    count -= (!any && self.shape.spans(first + (count - 1))) as u32;
                     if count != 0 {
                         return Ok(Some((first, count)));
                     }

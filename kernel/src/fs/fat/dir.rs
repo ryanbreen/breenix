@@ -245,7 +245,7 @@ impl Place<'_> {
             let size = volume.shape.cluster as u64;
             let before = chain.count();
             let clusters = need.div_ceil(size) as u32;
-            volume.grow(chain, clusters)?;
+            volume.grow(chain, clusters, false)?;
             // A new cluster is all zeros before anyone reads it.
             let zeroed = (before..chain.count()).try_for_each(|index| {
                 let (at, _) = chain.place(&volume.shape, index as u64 * size).ok_or(Errno(EIO))?;

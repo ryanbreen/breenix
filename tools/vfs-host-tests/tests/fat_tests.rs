@@ -1202,6 +1202,39 @@ fn a_file_is_cut_at_an_entry_in_two_sectors_on_a_full_disk() {
     });
 }
 
+/// The one free cluster has such an entry: a new file gets it, or one that is
+/// there already, and both can change later.
+#[test]
+fn the_last_free_cluster_is_used_also_if_its_entry_lies_in_two_sectors() {
+    let format = Format { clusters: 700, root_entries: 64, ..FAT12 };
+    with_unix_time(NOW, || {
+        for (free, new) in [(341, true), (682, true), (341, false), (682, false)] {
+            let others: Vec<usize> = (3..702).filter(|cluster| *cluster != free).collect();
+            let disk = foreign(format, &[&[2], &others]);
+            cut_on(format, disk, |fs, named| {
+                named(vec![1, 2]);
+                let (node, number, from) = if new {
+                    (file(fs, ROOT, "new").unwrap(), 3, 0)
+                } else {
+                    (fs.open(fs.lookup(ROOT, b"F1").unwrap()).unwrap(), 1, 507)
+                };
+                assert_eq!(fs.statfs().unwrap().free_blocks, 1);
+                let end = if new { 512 } else { 1024 };
+                assert_eq!(write_marked(fs, &node, number, from, 2000), end, "cluster {free}");
+                assert_eq!(fs.statfs().unwrap().free_blocks, 0);
+                assert!(folder(fs, ROOT, "none").is_err());
+                fs.sync().unwrap();
+                named(vec![1, 2, number]);
+                resize(fs, &fs.open(fs.lookup(ROOT, b"F2").unwrap()).unwrap(), 300 * 512).unwrap();
+                fs.sync().unwrap();
+                assert_eq!(write_marked(fs, &node, number, end, 9000), 9000);
+                fs.sync().unwrap();
+                resize(fs, &node, end as u64 - 1).unwrap();
+            });
+        }
+    });
+}
+
 /// The two cases of a review: a removal, and a move to another directory, each
 /// alone.
 #[test]

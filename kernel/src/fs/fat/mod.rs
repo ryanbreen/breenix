@@ -583,12 +583,12 @@ impl State {
         let need = end.div_ceil(cluster) as u32;
         let mut count = chain.count();
         if need > count {
-            volume.grow(chain, need)?;
+            volume.grow(chain, need, true)?;
             count = chain.count();
             if need > count && count != 0 && self.mend(ino, count - 1)? {
                 let (volume, node) = self.file(ino)?;
                 let chain = node.chain.as_mut().ok_or(Errno(EIO))?;
-                volume.grow(chain, need)?;
+                volume.grow(chain, need, true)?;
                 count = chain.count();
             }
         }
@@ -823,7 +823,7 @@ impl Fat {
             if directory {
                 let above = state.node(parent)?.entry.cluster(&state.volume);
                 let volume = &mut state.volume;
-                volume.grow(&mut chain, 1)?;
+                volume.grow(&mut chain, 1, false)?;
                 if chain.count() == 0 {
                     return Err(Errno(ENOSPC));
                 }
