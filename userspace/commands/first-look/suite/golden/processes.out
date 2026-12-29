@@ -1,0 +1,6 @@
+ok a shell's one thread has its number
+ok ps -L shows it
+ok no processes without a thread of their number
+ok no threads that pstree makes of plain programs
+ok pstree shows the child
+ok ps names process 1

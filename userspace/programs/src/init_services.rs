@@ -351,8 +351,9 @@ fn unmount_sequence_shares() -> Result<(), String> {
             shares.iter().any(|s| s.directory == directory).then_some(directory)
         }).collect()
     };
-    let mounts = std::fs::read_to_string("/proc/mounts").map_err(|e| format!("read /proc/mounts: {e}"))?;
-    let mut targets = mounted(&mounts);
+    // A mount's source has any bytes that mount(2) was given.
+    let mounts = std::fs::read("/proc/mounts").map_err(|e| format!("read /proc/mounts: {e}"))?;
+    let mut targets = mounted(&String::from_utf8_lossy(&mounts));
     // Nested shares must detach before their parents.
     targets.sort_by_key(|path| core::cmp::Reverse(path.len()));
     targets.dedup();
@@ -368,8 +369,8 @@ fn unmount_sequence_shares() -> Result<(), String> {
             errors.push(format!("umount {target}: {e}"));
         }
     }
-    let mounts = std::fs::read_to_string("/proc/mounts").map_err(|e| format!("read back /proc/mounts: {e}"))?;
-    let remaining = mounted(&mounts);
+    let mounts = std::fs::read("/proc/mounts").map_err(|e| format!("read back /proc/mounts: {e}"))?;
+    let remaining = mounted(&String::from_utf8_lossy(&mounts));
     print!("[init] sequence shares readback pid={} configured={} mounted={}\n",
         std::process::id(), shares.len(), remaining.len());
     for target in remaining {

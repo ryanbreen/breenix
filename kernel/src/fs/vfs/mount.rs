@@ -423,7 +423,7 @@ fn entered(entry: &MountPoint) -> Entered {
 pub fn virtual_name(kind: &str) -> &'static str {
     match kind {
         "devfs" => "/dev",
-        "procfs" => "/proc",
+        "proc" => "/proc",
         "sysfs" => "/sys",
         _ => "",
     }
@@ -760,13 +760,13 @@ pub fn bind_home_if_unmounted() {
     }
     // Resolve and retain the root filesystem's directory before taking the
     // table lock. No backend operation is called while that lock is held.
-    let Some((native, backend)) = ({
+    let Some((native, backend, source)) = ({
         let table = mount_table();
         table
             .find_mount(b"/")
             .and_then(|id| table.get(id))
             .and_then(|m| match &m.backend {
-                Backend::Fs(fs) => Some((m.id, fs.clone())),
+                Backend::Fs(fs) => Some((m.id, fs.clone(), copy_bytes(&m.source).unwrap_or_default())),
                 _ => None,
             })
     }) else {
@@ -794,6 +794,8 @@ pub fn bind_home_if_unmounted() {
         Some((native, root)),
     );
     entry.custody = Some(pin);
+    // A bind is of the same device (`bind_source`).
+    entry.source = source;
     table.insert(entry).expect("home bind registration");
     table
         .set_bind(id, (native, home))
@@ -1043,6 +1045,7 @@ pub struct InfoRow {
     /// The mount point's name as it was given.
     pub path: Vec<u8>,
     pub source: Vec<u8>,
+    pub generation: Vec<u8>,
     pub root: u64,
     pub device_id: u64,
     pub fs: Option<Arc<dyn FileSystem>>,
@@ -1063,6 +1066,7 @@ pub fn info_rows(space: usize) -> Result<Vec<InfoRow>, Errno> {
             flags: entry.flags(),
             path: copy_bytes(&entry.path)?,
             source: copy_bytes(&entry.source)?,
+            generation: copy_bytes(&entry.generation)?,
             root: entry.root,
             device_id: entry.device_id,
             fs: match &entry.backend {
@@ -1077,6 +1081,18 @@ pub fn info_rows(space: usize) -> Result<Vec<InfoRow>, Errno> {
         });
     }
     Ok(rows)
+}
+
+/// Name the source of a mount that the boot made of `fs`.
+pub fn set_source(fs: &Arc<dyn FileSystem>, source: Vec<u8>) {
+    let mut table = mount_table();
+    let id = table.iter().find_map(|entry| match &entry.backend {
+        Backend::Fs(shown) if Arc::ptr_eq(shown, fs) => Some(entry.id),
+        _ => None,
+    });
+    if let Some(entry) = id.and_then(|id| table.get_mut(id)) {
+        entry.source = source;
+    }
 }
 
 /// Whether `ino` is the root directory of mount `id`, and its unmount needs
@@ -1191,9 +1207,10 @@ pub fn register_user(mut entry: MountPoint) -> Result<(), Errno> {
     register(entry)
 }
 
-/// Preserve the existing proc text, including byte escaping for daemon mounts.
 /// The mounts of namespace `space`, for a process whose root directory is
-/// `within` (`mount_ops::below`).
+/// `within` (`mount_ops::below`), as proc_pid_mounts(5) has them. A root volume
+/// that the boot chose stands for its disk, which mountinfo names: the installer
+/// and the upgrades read there which one runs.
 /// A program may read them when memory is short, so a refused allocation is ENOMEM.
 pub fn mounts_text(space: usize, within: &[u8]) -> Result<Vec<u8>, Errno> {
     use core::fmt::Write;
@@ -1214,26 +1231,17 @@ pub fn mounts_text(space: usize, within: &[u8]) -> Result<Vec<u8>, Errno> {
             }
             let failure = row.fs.as_ref().and_then(|fs| fs.failure());
             let flags = MountFlags { read_only: row.flags.read_only || failure.is_some(), ..row.flags };
-            let source: &[u8] = if row.path == b"/" && !row.source.is_empty() { &row.source } else { b"none" };
-            write!(out, "{} {} {} {}", Lossy(source), Lossy(path), row.kind, flags.options())
+            let source = if row.generation.is_empty() { &row.source } else { &row.generation };
+            super::mountinfo::push_source(&mut out.0, source, row.kind)?;
+            out.write_str(" ").map_err(out_of_memory)?;
+            super::mountinfo::escaped(&mut out.0, path)?;
+            write!(out, " {} {}", row.kind, flags.options())
                 .and_then(|()| super::mount_table::append_failure_options(&mut out, failure))
                 .and_then(|()| out.write_str(" 0 0\n"))
                 .map_err(out_of_memory)?;
         }
     }
     Ok(out.0)
-}
-
-/// Bytes shown as text, with U+FFFD for each part that is not UTF-8.
-struct Lossy<'a>(&'a [u8]);
-
-impl core::fmt::Display for Lossy<'_> {
-    fn fmt(&self, out: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        self.0.utf8_chunks().try_for_each(|chunk| {
-            out.write_str(chunk.valid())?;
-            out.write_str(if chunk.invalid().is_empty() { "" } else { "\u{fffd}" })
-        })
-    }
 }
 
 pub fn remount_read_only(id: usize) -> Result<(), &'static str> {

@@ -6,6 +6,7 @@
 # tests/release_records_guest_test.py checks both.
 #none	btest	no option inventory
 #none	demos	no option inventory
+#none	first-look	no option inventory
 #witness	init	@level	reload	q
 init	@level	@level
 setconsole	@device	-r,--reset @device

@@ -48,7 +48,8 @@ pub fn declared() -> Result<RootFs, String> {
         Ok(text) => parse(&text),
         // Only a suite boot writes one. An installed system runs suites too.
         Err(error) if error.kind() == std::io::ErrorKind::NotFound =>
-            mounted(&fs::read_to_string("/proc/mounts").map_err(|e| format!("/proc/mounts: {e}"))?),
+            // A mount's source has any bytes that mount(2) was given.
+            mounted(&String::from_utf8_lossy(&fs::read("/proc/mounts").map_err(|e| format!("/proc/mounts: {e}"))?)),
         Err(error) => Err(format!("read host root filesystem declaration: {error}")),
     }
 }

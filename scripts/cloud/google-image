@@ -207,11 +207,12 @@ def prepare_root(image, site, keep_tests):
     if not keep_tests:
         for path in TESTS:
             root.remove(path)
-        root.change([f'rm {folder}/{name}' for folder in ('/sbin', '/usr/bin') for name, _ in root.entries(folder)
+        root.change([f'rm {folder}/{name}' for folder in ('/sbin', '/usr/bin', '/usr/libexec/breenix')
+                     for name, _ in root.entries(folder)
                      if left_out.is_test(f'{folder}/{name}')])
     # A Mac cannot hold the one test whose name is not UTF-8.
     root.change(['rm /usr/libexec/breenix/' + name for name, _ in root.entries('/usr/libexec/breenix')
-                 if '_test' in name and not (keep_tests and name.isascii())])
+                 if not name.isascii()])
     lines = ''.join(f'nameserver {server}\n' for server in site['NAME_SERVERS'])
     write_etc(root, 'resolv.conf', lines, 0o644)
     write_etc(root, 'breenix/sntp-servers', '\n'.join(site['SNTP_SERVERS']) + '\n', 0o644)

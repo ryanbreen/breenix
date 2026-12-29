@@ -1,0 +1,12 @@
+.TH BTRACE 1 "December 2026" "Breenix" "User Commands"
+.SH NAME
+btrace \- print a summary of the kernel's trace
+.SH SYNOPSIS
+.B btrace
+.SH DESCRIPTION
+Print, once, how many system calls, interrupts, context switches, forks, and programs there have been,
+and what the kernel's trace holds that points to a fault.
+.SH FILES
+/proc/breenix/stat, /proc/trace/buffer, and /proc/xhci/trace
+.SH SEE ALSO
+.BR vmstat (8)

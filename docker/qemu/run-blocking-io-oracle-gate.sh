@@ -159,11 +159,11 @@ cp "$BIN_DIR/${PROGRAM%_oracle}_supervisor.elf" "$OUTPUT_ROOT/supervisor.elf"
 rm /sbin/init
 write supervisor.elf /sbin/init
 set_inode_field /sbin/init mode 0100755
-rm /bin/pipe_fifo_blocking_oracle
-write worker.elf /bin/pipe_fifo_blocking_oracle
-set_inode_field /bin/pipe_fifo_blocking_oracle mode 0100755
+rm /usr/libexec/breenix/pipe_fifo_blocking_oracle
+write worker.elf /usr/libexec/breenix/pipe_fifo_blocking_oracle
+set_inode_field /usr/libexec/breenix/pipe_fifo_blocking_oracle mode 0100755
 dump /sbin/init installed-supervisor.elf
-dump /bin/pipe_fifo_blocking_oracle installed-worker.elf
+dump /usr/libexec/breenix/pipe_fifo_blocking_oracle installed-worker.elf
 COMMANDS
     if [ "$PROGRAM" = unix_stream_blocking_oracle ]; then
         sed 's/pipe_fifo_blocking_oracle/unix_stream_blocking_oracle/g' install.commands >unix-install.commands

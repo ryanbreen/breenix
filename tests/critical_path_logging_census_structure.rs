@@ -662,7 +662,6 @@ const CRITICAL_PATH_LOG_ANCHORS: &[(&str, &str, usize)] = &[
     ("kernel/src/per_cpu.rs", "fn set_kernel_cr3", 2),
     ("kernel/src/per_cpu_aarch64.rs", "fn init", 5),
     ("kernel/src/per_cpu_aarch64.rs", "fn set_kernel_cr3", 1),
-    ("kernel/src/syscall/handler.rs", "fn rust_syscall_handler", 1),
     ("kernel/src/task/scheduler.rs", "#[cfg(all(target_arch=aarch64,feature=boot_tests))] fn emit_pin_guard_oracle", 3),
     ("kernel/src/task/scheduler.rs", "#[cfg(all(target_arch=x86_64,feature=boot_tests))] fn emit_pin_guard_oracle", 1),
     ("kernel/src/task/scheduler.rs", "#[cfg(all(test,target_arch=x86_64))] mod tests::fn test_schedule_does_not_duplicate_ready_queue", 2),
@@ -707,7 +706,7 @@ const CRITICAL_PATH_LOG_ANCHORS: &[(&str, &str, usize)] = &[
 // The periodic census then left serial for the kernel log ring alone, and
 // its routing total with it, which removed one more. E2.10a removed one:
 // the syscall return's TSS.RSP0 error line went with its write.
-const CRITICAL_PATH_LOG_TOTAL: usize = 86;
+const CRITICAL_PATH_LOG_TOTAL: usize = 85;
 
 fn wider_anchors() -> Vec<(&'static str, &'static str, usize)> {
     CRITICAL_PATH_LOG_ANCHORS.to_vec()
@@ -901,7 +900,7 @@ fn census_validator_rejects_a_synthetic_violation_at_a_checked_path() {
 /// table does not expect -- a `+` row naming exactly the deleted anchor.
 #[test]
 fn census_validator_rejects_a_deleted_anchor_row() {
-    let deleted_anchor = ("kernel/src/syscall/handler.rs", "fn rust_syscall_handler", 1);
+    let deleted_anchor = ("kernel/src/per_cpu_aarch64.rs", "fn set_kernel_cr3", 1);
     let shrunk: Vec<(&str, &str, usize)> = CRITICAL_PATH_LOG_ANCHORS
         .iter()
         .copied()

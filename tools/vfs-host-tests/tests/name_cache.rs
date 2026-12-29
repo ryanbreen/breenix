@@ -1386,7 +1386,7 @@ fn cached_stat_reads_the_mount_table_once() {
     let ino = root.file(dir, b"artifact-0000.o");
     let path = b"/home/bench/data/run-0/sample-0/0000/a/b/c/d/artifact-0000.o";
     let _dev = Registered(mount::mount("/dev", "devfs"));
-    let _proc = Registered(mount::mount("/proc", "procfs"));
+    let _proc = Registered(mount::mount("/proc", "proc"));
     let covered = root.dir(root.root, b"covered");
     let over = Mount::new(b"/covered", Some((root.id, covered)), Some((root.id, root.root)));
     let cred = Credentials::kernel();
@@ -1424,7 +1424,7 @@ fn cached_stat_gives_up_at_each_crossing() {
     warm();
     assert_eq!(cached_stat(b"/a/b/leaf", &cred), Some((root.id, expected)));
     {
-        let _virtual = Registered(mount::mount("/a", "procfs"));
+        let _virtual = Registered(mount::mount("/a", "proc"));
         assert_eq!(cached_stat(b"/a/b/leaf", &cred), None, "a virtual cover on the path");
     }
     warm();
@@ -1473,7 +1473,7 @@ fn cached_stat_answers_from_one_table_across_a_racing_mount() {
     assert_eq!(cached, None, "a mount over /a/b during the walk");
     assert_eq!(caller_attrs(b"/a/b/leaf", true, None, &cred), Ok(replacement));
     drop(_over);
-    let elsewhere = mount::mount("/elsewhere", "procfs");
+    let elsewhere = mount::mount("/elsewhere", "proc");
     // A table change retires the cache's view (path_cache::View); refill it.
     warm();
     assert_eq!(cached_stat(b"/a/b/leaf", &cred), Some((root.id, expected)));
@@ -1504,7 +1504,7 @@ fn open_walks_read_the_mount_table_once() {
     let existing = b"/etc/breenix/test-ssh/home/bbench/data/run-0/sample-0/0000/artifact-0000.o";
     let absent = b"/etc/breenix/test-ssh/home/bbench/data/run-0/sample-0/0000/artifact-0001.o";
     let _dev = Registered(mount::mount("/dev", "devfs"));
-    let _proc = Registered(mount::mount("/proc", "procfs"));
+    let _proc = Registered(mount::mount("/proc", "proc"));
     let covered = root.dir(root.root, b"covered");
     let over = Mount::new(b"/covered", Some((root.id, covered)), Some((root.id, root.root)));
     let cred = Credentials::kernel();
@@ -1551,7 +1551,7 @@ fn open_walks_cross_nested_mounts_as_before() {
     let in_a = a.file(a.root, b"file");
     let b = Mount::new(b"/outer/inner", Some((a.id, inner)), Some((a.id, a.root)));
     let leaf = b.file(b.root, b"leaf");
-    let _proc = Registered(mount::mount("/outer/proc", "procfs"));
+    let _proc = Registered(mount::mount("/outer/proc", "proc"));
     let cred = Credentials::kernel();
     let target = |path: &[u8]| resolve_from(path, true, None, &cred).map(|r| r.target);
     assert!(matches!(target(b"/outer/inner/leaf"), Ok(Target::Inode { mount, ino, .. })
@@ -1722,7 +1722,7 @@ fn a_walk_out_of_restarts_finishes_on_the_live_table() {
     mount::register(entry(id, fs.clone(), fs_root)).unwrap();
     let over = Registered(id);
     after_views(64, Box::new(|| {
-        let elsewhere = mount::mount("/elsewhere", "procfs");
+        let elsewhere = mount::mount("/elsewhere", "proc");
         mount::unmount(elsewhere, true).unwrap();
     }));
     let edits = Cell::new(Vec::new());
@@ -1876,7 +1876,7 @@ fn held_directory_open_skips_ancestry_and_checks_mount_covers() {
     assert_eq!(acquisitions, 1, "a held-name open named its ancestors");
 
     root.dir(root.root, b"proc");
-    let virtual_mount = mount::mount("/proc", "procfs");
+    let virtual_mount = mount::mount("/proc", "proc");
     let root_start = WorkingDir::Fs { mount: MountId(root.id), dir: root.fs.open(root.root).unwrap() };
     let before = root.passes();
     let declined = lookup_held_directory(b"proc", &root_start, &cred).is_none();
@@ -2014,8 +2014,11 @@ fn open_directory_keeps_its_bind_busy_until_last_close() {
     let (_registry, root) = fixture();
     let home = root.dir(root.root, b"home");
     let child = root.dir(home, b"user");
+    let fs: Arc<dyn crate::vfs::FileSystem> = root.fs.clone();
+    mount::set_source(&fs, b"/dev/test".to_vec());
     mount::bind_home_if_unmounted();
     let bind = mount::find_mount("/home").unwrap();
+    assert_eq!(mount::bind_source(bind).unwrap().source, b"/dev/test", "a bind is of the same disk");
     let cred = Credentials::kernel();
     let resolved = walk(b"/home", &cred).unwrap();
     let node = resolved.handle().unwrap().clone();

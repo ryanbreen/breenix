@@ -7,7 +7,7 @@ use crate::process::namespaces::with_names;
 use crate::process::privilege::{require, Operation};
 use crate::socket::icmp::{ping_groups, set_ping_groups};
 use crate::syscall::errno::{EINVAL, EROFS};
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::Ordering;
 
 macro_rules! catalog {
     ($($key:ident => $path:literal),+ $(,)?) => {
@@ -220,33 +220,32 @@ impl Sys {
         Ok(())
     }
 
+    /// write(2) of `bytes` at `position` of the file, which moves past them all.
     // Recheck the current caller even for an inherited descriptor.
-    pub fn write(self, cursor: &AtomicU64, bytes: &[u8]) -> Result<(), u64> {
+    pub fn write(self, position: usize, bytes: &[u8]) -> Result<(), u64> {
         match self {
             Self::Hostname | Self::Domainname => {
                 require(Operation::SetHostName)?;
-                // sysctl_writes_strict: serialize the offset with the value.
-                // Consume the whole write even when the field is full.
+                // sysctl_writes_strict: the bytes go where the position is.
+                // The whole write is taken even when the field is full.
                 with_names(|names| {
                     let mut value = self.storage(names).lock();
-                    let pos = cursor.load(Ordering::Relaxed) as usize;
-                    if pos < NAME_MAX && !value[..pos].contains(&0) {
+                    if position < NAME_MAX && !value[..position].contains(&0) {
                         let end = bytes
                             .iter()
-                            .take(NAME_MAX - pos)
+                            .take(NAME_MAX - position)
                             .position(|&b| b == 0 || b == b'\n')
-                            .unwrap_or(bytes.len().min(NAME_MAX - pos));
-                        value[pos..pos + end].copy_from_slice(&bytes[..end]);
-                        value[pos + end..].fill(0);
+                            .unwrap_or(bytes.len().min(NAME_MAX - position));
+                        value[position..position + end].copy_from_slice(&bytes[..end]);
+                        value[position + end..].fill(0);
                     }
-                    cursor.store(pos.saturating_add(bytes.len()) as u64, Ordering::Relaxed);
                 });
                 Ok(())
             }
             Self::Printk => {
                 require(Operation::KernelLog)?;
                 // A formatter can send the line terminator separately.
-                if bytes == b"\n" && cursor.load(Ordering::Acquire) != 0 {
+                if bytes == b"\n" && position != 0 {
                     return Ok(());
                 }
                 // syslog(2): console, default message, minimum console,
@@ -269,7 +268,6 @@ impl Sys {
                     }
                 }
                 crate::log_buffer::set_printk(levels);
-                cursor.fetch_add(bytes.len() as u64, Ordering::Release);
                 Ok(())
             }
             Self::PingGroupRange => {
@@ -320,7 +318,7 @@ impl Sys {
             Self::CtrlAltDel => {
                 // reboot(2) sets the same switch with CAD_ON and CAD_OFF.
                 require(Operation::Reboot)?;
-                if bytes == b"\n" && cursor.load(Ordering::Acquire) != 0 {
+                if bytes == b"\n" && position != 0 {
                     return Ok(());
                 }
                 // proc_sys_kernel(5): one integer; above 0 restarts at once.
@@ -329,13 +327,12 @@ impl Sys {
                     .and_then(|text| text.trim_ascii().parse().ok())
                     .ok_or(EINVAL as u64)?;
                 crate::syscall::reboot::set_ctrl_alt_del_restarts(value > 0);
-                cursor.fetch_add(bytes.len() as u64, Ordering::Release);
                 Ok(())
             }
             Self::PipeUserPagesSoft | Self::PipeUserPagesHard => {
                 // pipe(7): a number of pages, and 0 for no limit.
                 require(Operation::PipeSize)?;
-                if bytes == b"\n" && cursor.load(Ordering::Acquire) != 0 {
+                if bytes == b"\n" && position != 0 {
                     return Ok(());
                 }
                 let pages = core::str::from_utf8(bytes)
@@ -344,7 +341,6 @@ impl Sys {
                     .ok_or(EINVAL as u64)?;
                 let limit = if self == Self::PipeUserPagesSoft { &USER_PAGES_SOFT } else { &USER_PAGES_HARD };
                 limit.store(pages, Ordering::Relaxed);
-                cursor.fetch_add(bytes.len() as u64, Ordering::Release);
                 Ok(())
             }
             _ => Err(EROFS as u64),

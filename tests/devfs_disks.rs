@@ -77,6 +77,16 @@ fn disks_and_partitions_have_distinct_names_inodes_and_numbers() {
     assert_eq!((attrs.mode, attrs.uid, attrs.gid), (0o060600, 0, 0));
 }
 
+/// The persistent install's root image is shorter than its partition.
+#[test]
+fn a_mount_is_named_by_the_partition_its_sectors_are_in() {
+    let table = [(1, 2048, 1000), (2, 4096, 5000), (3, 9096, 100)];
+    let part = |first, sectors| disks::part_with((first, sectors), (0, 10_000), table.into_iter());
+    assert_eq!((part(0, 10_000), part(2048, 1000), part(4096, 1200), part(9096, 100)), (Some(0), Some(1), Some(2), Some(3)));
+    // Sectors of no partition, or of two.
+    assert_eq!((part(0, 100), part(9000, 150), part(u64::MAX, 2)), (None, None, None));
+}
+
 #[test]
 fn only_the_exact_name_finds_a_disk_node() {
     for name in ["disk", "disk01", "disk256", "disk1p", "disk1p0", "disk1p01", "disk1p256", "disk1p1p1", "diskp1", "disk+1", "disk1p+1", "1p1", "null",

@@ -29,7 +29,7 @@ extern crate alloc;
 use alloc::{boxed::Box, vec::Vec};
 use core::sync::atomic::{AtomicUsize, Ordering};
 use crate::{block::BlockDevice, fs::errno::Errno,
-    fs::vfs::{probe_mount, BootMount}, syscall::errno::*};
+    fs::vfs::BootMount, syscall::errno::*};
 
 static COUNT: AtomicUsize = AtomicUsize::new(0);
 static SELECTED: AtomicUsize = AtomicUsize::new(usize::MAX);
@@ -58,22 +58,30 @@ mod drivers {
 }
 mod syscall { pub mod errno { pub const ENODEV: i32 = 19; } }
 mod fs {
-    pub const FORMATS: &[()] = &[];
     pub mod errno { #[derive(Debug)] pub struct Errno(pub i32); }
     pub mod vfs {
         pub enum BootMount { Root, Home }
-        pub fn probe_mount(_: &[()], device: alloc::boxed::Box<dyn crate::block::BlockDevice>,
-            _: BootMount) -> Result<(), super::errno::Errno> {
-            crate::SELECTED.store(device.index(), core::sync::atomic::Ordering::Relaxed);
-            Ok(())
-        }
     }
 }
 
 mod boot {
     pub mod intent {
+        pub struct Intent;
+        impl Intent {
+            pub fn test_root_only(&self) -> bool { true }
+        }
         pub fn explicit_mounts_requested() -> bool { false }
+        pub fn captured() -> Option<Intent> { None }
     }
+}
+
+fn mount_disk(device: Box<dyn BlockDevice>, _: BootMount) -> Result<(), Errno> {
+    SELECTED.store(device.index(), Ordering::Relaxed);
+    Ok(())
+}
+
+fn keep_from_writers<const N: usize>(_: [&dyn BlockDevice; N]) -> Result<(), Errno> {
+    panic!("only an installed system keeps its disks from writers")
 }
 
 fn mount_explicit() -> Result<(), Errno> {

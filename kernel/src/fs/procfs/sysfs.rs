@@ -86,6 +86,14 @@ impl Facts for Live {
             if partition.is_none() {
                 disk = number;
             }
+            let shown = match disks::Node::of(listed.node.device_type) {
+                Some(disks::Node::Loop(number)) => crate::block::loops::shown(number),
+                _ => None,
+            };
+            let file = || {
+                let name = shown.as_ref().and_then(|(name, _)| name.as_ref()).ok_or(-crate::syscall::errno::ENOENT)?;
+                name.shown().map_err(|errno| -(errno as i32))
+            };
             each(&layout::BlockDevice {
                 name: &listed.node.device_type.name(),
                 number,
@@ -97,6 +105,12 @@ impl Facts for Live {
                 sector: listed.sector,
                 read_ahead_kb: disks::READ_AHEAD / 1024,
                 stat: listed.stats.map(|stats| stats.fields()),
+                attached: shown.as_ref().map(|(_, settings)| layout::Attached {
+                    file: &file,
+                    offset: settings.offset,
+                    size_limit: settings.size_limit,
+                    autoclear: settings.autoclear,
+                }),
             });
         }
         Ok(())

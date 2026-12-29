@@ -104,6 +104,12 @@ impl Credentials {
         self.has(cap::DAC_READ_SEARCH) && wanted & !(if attrs.is_dir() { 5 } else { 4 }) == 0
     }
 
+    /// Whether both see the same in a file that is generated for its reader.
+    pub fn same_view(&self, other: &Self) -> bool {
+        (self.euid, self.egid, self.space, self.capabilities) == (other.euid, other.egid, other.space, other.capabilities)
+            && self.groups == other.groups
+    }
+
     pub fn in_group(&self, gid: u32) -> bool {
         self.egid == gid || self.groups.contains(&gid)
     }

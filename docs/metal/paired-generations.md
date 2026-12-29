@@ -771,9 +771,8 @@ additions are the ones DEV-44 rules: the freeze refusal and the mmap and mprotec
   writer at `/` is the persistent one.
 - **Detach retries its commit at most three times** (queued closes, sync, then the checks) before `EBUSY`, so a
   staged orphan whose last close lands mid-detach is reclaimed rather than refused.
-- **`/proc/mounts` prints the staging mount's source as `none`.** The mount entry holds `<name>` as its source,
-  but `mounts_text` prints a native source only for `/`; T-A4 checks the line as printed (claim-lint:ok:
-  kernel/src/fs/vfs/mount.rs `mounts_text`).
+- **`/proc/mounts` prints the staging mount's source as `<name>`,** which the mount entry holds; T-A4 checks the
+  line as printed (claim-lint:ok: kernel/src/fs/vfs/mount.rs `mounts_text`).
 - **T-A3, T-A5 and the DEV-44 check live in `tools/breenfs-host-tests/src/staging_tree.rs`**, included by
   `vfs.rs` under `cfg(test)`, not in `tests/snapshot.rs`, because the adapter, its caches and its ioctls are
   reachable only from the crate's unit-test modules. T-A1 stays in `tests/snapshot.rs` at the Files layer.

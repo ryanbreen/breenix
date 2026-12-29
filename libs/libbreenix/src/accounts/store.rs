@@ -239,6 +239,14 @@ pub fn login_passwd(bytes: &[u8]) -> String {
     out
 }
 
+/// The account of a user ID. Only root can read the passwords, so this does without them.
+pub(super) fn account_of(root: &Path, uid: u32) -> Option<Account> {
+    let passwd = login_passwd(&read_bytes(root, "passwd", 0o644).ok()?);
+    let group = read_file(root, "group", 0o644).ok()?;
+    let row = passwd.lines().filter_map(|l| parse::Passwd::parse(l.as_bytes())).find(|p| p.uid == uid)?;
+    lookup(&passwd, &group, std::str::from_utf8(row.fields[0]).ok()?)
+}
+
 impl Database {
     pub fn read_for_login(root: &Path) -> Result<Self> {
         Ok(Self {

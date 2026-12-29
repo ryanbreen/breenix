@@ -11,7 +11,6 @@ use crate::ipc::fd::{add_reference, FdKind, FileDescriptor, ProcfsFile};
 use crate::ipc::fd_flags::O_PATH;
 use crate::syscall::errno::{EACCES, EIO, ENOMEM, ENXIO, EROFS};
 use alloc::sync::Arc;
-use core::sync::atomic::AtomicUsize;
 
 const O_RDONLY: u32 = 0;
 const O_WRONLY: u32 = 1;
@@ -189,15 +188,7 @@ pub(crate) fn open(
         // Rendered again for the opener, whose view may hold less than the
         // holder's.
         (FdKind::ProcfsFile(file), mode) => {
-            let opened = ProcfsFile {
-                source: file.source,
-                inode: file.inode,
-                mode: file.mode,
-                owner: file.owner,
-                content: crate::fs::procfs::open_entry(file.source, mode != O_WRONLY).map_err(|e| e.unsigned_abs() as u64)?,
-                position: AtomicUsize::new(0),
-                reading: crate::ipc::sleep_mutex::SleepMutex::new(()),
-            };
+            let opened = ProcfsFile::open(file.source, file.inode, file.mode, file.owner, mode != O_WRONLY)?;
             FdKind::ProcfsFile(Arc::try_new(opened).map_err(|_| ENOMEM as u64)?)
         }
         (kind, _) => kind,

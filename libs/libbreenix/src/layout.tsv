@@ -1,4 +1,4 @@
-# kind path mode uid gid (relative to the root)
+# kind path mode uid gid (relative to the root), or link path target
 dir bin 0755 0 0
 dir sbin 0755 0 0
 dir usr 0755 0 0
@@ -9,6 +9,15 @@ dir usr/lib/breenix 0755 0 0
 dir usr/lib/sysctl.d 0755 0 0
 dir usr/include 0755 0 0
 dir usr/libexec 0755 0 0
+dir usr/local 0755 0 0
+dir usr/local/bin 0755 0 0
+dir usr/local/etc 0755 0 0
+dir usr/local/include 0755 0 0
+dir usr/local/lib 0755 0 0
+dir usr/local/sbin 0755 0 0
+dir usr/local/share 0755 0 0
+dir usr/local/share/man 0755 0 0
+dir usr/local/src 0755 0 0
 dir usr/libexec/breenix 0755 0 0
 dir usr/libexec/breenix/test 0755 0 0
 dir usr/libexec/breenix/deep 0755 0 0
@@ -23,6 +32,8 @@ dir usr/share/zoneinfo 0755 0 0
 dir etc 0755 0 0
 dir etc/skel 0755 0 0
 dir etc/ssh 0755 0 0
+dir etc/cron.d 0755 0 0
+dir etc/network 0755 0 0
 dir etc/nginx 0755 0 0
 dir etc/nginx/conf.d 0755 0 0
 dir etc/nginx/modules-available 0755 0 0
@@ -33,22 +44,27 @@ dir etc/nginx/snippets 0755 0 0
 dir etc/sudoers.d 0750 0 0
 dir root 0700 0 0
 dir home 0755 0 0
+dir media 0755 0 0
+dir mnt 0755 0 0
 dir tmp 1777 0 0
 dir var 0755 0 0
 dir var/tmp 1777 0 0
 dir var/log 0755 0 0
-dir var/log/sa 0755 0 0
+dir var/log/account 0755 0 0
+dir var/log/sysstat 0755 0 0
 dir var/log/nginx 0755 0 4
 dir var/lib 0755 0 0
 dir var/lib/nginx 0755 0 0
 dir var/www 0755 0 0
 dir var/www/html 0755 0 0
+dir var/mail 1777 0 8
 dir var/spool 0755 0 0
 dir var/spool/cron 0755 0 0
 dir var/spool/cron/crontabs 0700 0 0
 dir var/cache 0755 0 0
 dir var/cache/locate 0755 0 0
 dir run 0755 0 0
+dir run/lock 1777 0 0
 dir opt 0755 0 0
 dir srv 0755 0 0
 file etc/shadow 0600 0 0
@@ -56,11 +72,30 @@ file etc/sudoers 0440 0 0
 file etc/login.defs 0644 0 0
 file etc/nsswitch.conf 0644 0 0
 file etc/shells 0644 0 0
+file etc/cron.d/sysstat 0644 0 0
+file etc/fstab 0644 0 0
+file etc/hostname 0644 0 0
+file etc/issue 0644 0 0
+file etc/motd 0644 0 0
+file etc/network/interfaces 0644 0 0
+file etc/nginx/nginx.conf 0644 0 0
+file etc/subgid 0644 0 0
+file etc/subuid 0644 0 0
 file etc/ssh/sshd_config 0644 0 0
+file usr/lib/os-release 0644 0 0
 file usr/lib/sysctl.d/50-breenix.conf 0644 0 0
+file var/log/account/pacct 0640 0 4
 file var/log/auth.log 0640 0 4
+file var/log/btmp 0600 0 0
 file var/log/kernel.log 0640 0 4
 file var/log/syslog 0640 0 4
+file var/log/wtmp 0644 0 0
+# The names that Debian has for the same places.
+link etc/localtime /usr/share/zoneinfo/America/New_York
+link etc/os-release ../usr/lib/os-release
+link var/lock /run/lock
+link var/run /run
+link var/spool/mail ../mail
 # home SOURCE DIRECTORY UID. /home is a disk of its own, so the image cannot fill it. At
 # boot, init links each executable in SOURCE into DIRECTORY in that account's home.
 home usr/share/demos bin 1000
@@ -675,4 +710,25 @@ bin bdm usr/sbin 0755 0
 bin *_test usr/libexec/breenix 0755 0
 bin test_* usr/libexec/breenix 0755 0
 bin smbfsd sbin 0755 0
+# Programs that only init, the boot checks, and the suites start.
+bin first-look usr/libexec/breenix 0755 0
+bin *_oracle usr/libexec/breenix 0755 0
+bin *_supervisor usr/libexec/breenix 0755 0
+bin *_smoke usr/libexec/breenix 0755 0
+bin *_smoke_target usr/libexec/breenix 0755 0
+bin *_stress usr/libexec/breenix 0755 0
+bin hello_* usr/libexec/breenix 0755 0
+bin simple_exit* usr/libexec/breenix 0755 0
+bin console-login-shell usr/libexec/breenix 0755 0
+bin counter usr/libexec/breenix 0755 0
+bin display usr/libexec/breenix 0755 0
+bin gpu-exec-probe usr/libexec/breenix 0755 0
+bin gpu_fault_acceptance usr/libexec/breenix 0755 0
+bin heartbeat usr/libexec/breenix 0755 0
+bin init_shell usr/libexec/breenix 0755 0
+bin signal_exec_check usr/libexec/breenix 0755 0
+bin spinner usr/libexec/breenix 0755 0
+bin syscall_enosys usr/libexec/breenix 0755 0
+bin usb_pointer_check usr/libexec/breenix 0755 0
+bin xhci_counters usr/libexec/breenix 0755 0
 bin * usr/bin 0755 0

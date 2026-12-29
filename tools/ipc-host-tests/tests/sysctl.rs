@@ -123,7 +123,6 @@ mod log_buffer {
 }
 
 use process::privilege::ROOT;
-use std::sync::atomic::AtomicU64;
 use syscall::SyscallResult as R;
 use sysctl::Sys;
 
@@ -170,19 +169,17 @@ fn names_share_uts_bytes_and_recheck_permission() {
         assert_eq!(&key.name_bytes()[..64], &bytes);
         assert_eq!(key.name_bytes()[64], 0);
         assert_eq!(key.set_name(&[1; 65]), Err(errno::EINVAL as u64));
-        let full = AtomicU64::new(0);
-        key.write(&full, &[1; 65]).unwrap();
-        key.write(&full, b"ignored").unwrap();
+        key.write(0, &[1; 65]).unwrap();
+        key.write(65, b"ignored").unwrap();
         assert_eq!(&key.name_bytes()[..64], &[1; 64]);
         assert_eq!(key.name_bytes()[64], 0);
-        let pos = AtomicU64::new(0);
-        key.write(&pos, b"first").unwrap();
-        key.write(&pos, b"-part").unwrap();
-        key.write(&pos, b"\n").unwrap();
+        key.write(0, b"first").unwrap();
+        key.write(5, b"-part").unwrap();
+        key.write(10, b"\n").unwrap();
         assert_eq!(&key.name_bytes()[..11], b"first-part\0");
-        key.write(&AtomicU64::new(0), b"new\n").unwrap();
+        key.write(0, b"new\n").unwrap();
         ROOT.set(false);
-        assert!(key.write(&pos, b"bad").is_err());
+        assert!(key.write(11, b"bad").is_err());
         assert_eq!(&key.name_bytes()[..5], b"new\0\0");
         ROOT.set(true);
         assert_eq!(call(0, 0), R::Ok(0));
@@ -192,17 +189,16 @@ fn names_share_uts_bytes_and_recheck_permission() {
 
 #[test]
 fn printk_validates_before_publication() {
-    assert!(Sys::Printk.write(&AtomicU64::new(0), b"3").is_err());
+    assert!(Sys::Printk.write(0, b"3").is_err());
     ROOT.set(true);
     Sys::Printk
-        .write(&AtomicU64::new(0), b"6\t3 1 7\n")
+        .write(0, b"6\t3 1 7\n")
         .unwrap();
-    let pos = AtomicU64::new(0);
-    Sys::Printk.write(&pos, b"4").unwrap();
-    Sys::Printk.write(&pos, b"\n").unwrap();
+    Sys::Printk.write(0, b"4").unwrap();
+    Sys::Printk.write(1, b"\n").unwrap();
     for bad in ["", "5 invalid", "5 3 1 7 0", "9", "5 8"] {
         assert!(Sys::Printk
-            .write(&AtomicU64::new(0), bad.as_bytes())
+            .write(0, bad.as_bytes())
             .is_err());
     }
     assert_eq!(log_buffer::printk(), [4, 3, 1, 7]);
@@ -220,7 +216,7 @@ fn only_the_listed_leaves_are_writable_and_no_flat_aliases() {
         if node.writable() {
             writable.push(node.name());
         } else {
-            assert!(node.write(&AtomicU64::new(0), b"0").is_err());
+            assert!(node.write(0, b"0").is_err());
         }
     }
     writable.sort();
@@ -247,7 +243,7 @@ fn only_the_listed_leaves_are_writable_and_no_flat_aliases() {
 #[test]
 fn temporary_addresses_are_a_number_only_root_sets() {
     let node = *Sys::ALL.iter().find(|n| n.path() == "/proc/sys/net/ipv6/conf/all/use_tempaddr").unwrap();
-    let write = |text: &[u8]| node.write(&AtomicU64::new(0), text);
+    let write = |text: &[u8]| node.write(0, text);
     let now = || net::inet6::TEMPORARY.load(std::sync::atomic::Ordering::Relaxed);
     ROOT.set(false);
     assert_eq!((write(b"2"), now()), (Err(errno::EPERM as u64), 0));
@@ -261,7 +257,7 @@ fn temporary_addresses_are_a_number_only_root_sets() {
 #[test]
 fn an_interface_has_a_say_on_advertisements() {
     let node = |name: &str| *Sys::ALL.iter().find(|n| n.path() == format!("/proc/sys/net/ipv6/conf/eth0/{name}")).unwrap();
-    let write = |name: &str, text: &[u8]| node(name).write(&AtomicU64::new(0), text);
+    let write = |name: &str, text: &[u8]| node(name).write(0, text);
     ROOT.set(false);
     assert_eq!(write("accept_ra", b"0"), Err(errno::EPERM as u64));
     ROOT.set(true);
@@ -278,7 +274,7 @@ fn the_key_of_ipv6_addresses_is_an_address_only_root_sees() {
     let node = *Sys::ALL.iter().find(|n| n.name() == "stable_secret").unwrap();
     assert_eq!(node.path(), "/proc/sys/net/ipv6/conf/default/stable_secret");
     assert!(node.secret() && !Sys::PingGroupRange.secret());
-    let write = |text: &[u8]| node.write(&AtomicU64::new(0), text);
+    let write = |text: &[u8]| node.write(0, text);
     process::privilege::ROOT.set(false);
     assert_eq!(write(b"2001:db8::1\n"), Err(errno::EPERM as u64));
     process::privilege::ROOT.set(true);
@@ -294,7 +290,7 @@ fn the_key_of_ipv6_addresses_is_an_address_only_root_sees() {
 fn ping_group_range_is_two_groups_only_root_sets() {
     let node = *Sys::ALL.iter().find(|n| n.name() == "ping_group_range").unwrap();
     assert_eq!(node.path(), "/proc/sys/net/ipv4/ping_group_range");
-    let write = |text: &[u8]| node.write(&AtomicU64::new(0), text);
+    let write = |text: &[u8]| node.write(0, text);
     ROOT.set(false);
     assert!(write(b"0 10").is_err());
     assert_eq!(socket::icmp::ping_groups(), (1, 0));
@@ -317,7 +313,7 @@ fn ping_group_range_is_two_groups_only_root_sets() {
 fn k61_ctrl_alt_del_sysctl_is_the_reboot_switch_and_root_only() {
     let node = *Sys::ALL.iter().find(|n| n.name() == "ctrl-alt-del").unwrap();
     assert_eq!(node.path(), "/proc/sys/kernel/ctrl-alt-del");
-    let write = |text: &[u8]| node.write(&AtomicU64::new(0), text);
+    let write = |text: &[u8]| node.write(0, text);
     ROOT.set(false);
     assert_eq!(write(b"1"), Err(errno::EPERM as u64));
     assert!(!syscall::reboot::ctrl_alt_del_restarts());
@@ -351,7 +347,7 @@ fn pipe_user_pages_are_set_with_privilege() {
     ] {
         let node = *Sys::ALL.iter().find(|n| n.name() == name).unwrap();
         assert_eq!(node.path(), format!("/proc/sys/fs/{name}"));
-        let write = |text: &[u8]| node.write(&AtomicU64::new(0), text);
+        let write = |text: &[u8]| node.write(0, text);
         ROOT.set(false);
         assert_eq!(write(b"7\n"), Err(errno::EPERM as u64));
         ROOT.set(true);

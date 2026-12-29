@@ -92,7 +92,7 @@ BREENIX_HOST_ARGS=("$@")
 #      it in a profile that had never reached Ring 3 before.
 #   4. init's own first line, followed by sshd actually starting AND
 #      reaching its listening state, PLUS a dedicated spawn-smoke child
-#      (/bin/spawn_smoke_target) observed exiting 0, reaped DIRECTLY by
+#      (/usr/libexec/breenix/spawn_smoke_target) observed exiting 0, reaped DIRECTLY by
 #      run_spawn_smoke() before start_sshd() runs -- NOT through init's
 #      ordinary end-of-main() reap loop (#713, fixed -- x86 SPAWN syscall).
 #      Before #713, SPAWN was unconditionally ENOSYS on x86, so this block
@@ -590,7 +590,7 @@ RING3_SYSCALL_LITERAL='RING3_SYSCALL: First syscall from userspace'
 # Instead, spawn()'s end-to-end path (create + exec + run + exit + reap) is
 # proven independently via a dedicated, minimal spawned child:
 # run_spawn_smoke() (userspace/programs/src/init.rs) spawns
-# /bin/spawn_smoke_target (a tiny userspace binary that just exits 0)
+# /usr/libexec/breenix/spawn_smoke_target (a tiny userspace binary that just exits 0)
 # before start_sshd(), waits on it directly, and prints:
 #   [init] spawn smoke: exited (code 0)
 # This deliberately waits on the child directly rather than leaving it for
@@ -658,7 +658,7 @@ TTY_ORACLE_FAIL_LITERAL='[TTY_ORACLE:FAIL'
 # #721, fixed: x86 exec() production wiring. exec_smoke (userspace/programs/src/init.rs's
 # run_exec_smoke(), positioned after run_tty_oracle() and before start_sshd(), matching
 # #713's own call-site convention) is the boot path's only execve caller on x86 too now --
-# it execs into /bin/exec_smoke_target, which sleeps and yields at least once before
+# it execs into /usr/libexec/breenix/exec_smoke_target, which sleeps and yields at least once before
 # printing its success marker (the exact scenario ExecSchedCommit exists to make correct:
 # the scheduler-side thread copy must be written before the first post-exec preemption, or
 # the exec'd thread resumes with stale pre-exec context on redispatch). Four positive
@@ -1091,7 +1091,7 @@ test -n "$UEFI_IMG"
 # #721 K9: create_ext2_disk.sh installs *.elf by glob with no manifest check and this script does not
 # rebuild userspace itself -- so on a stale beast checkout where
 # `userspace/programs/build.sh --arch x86_64` has not been re-run since the exec
-# smoke binaries were added, /bin/exec_smoke would simply be absent from the
+# smoke binaries were added, /usr/libexec/breenix/exec_smoke would simply be absent from the
 # image and the EXEC_SMOKE assertions below would redden as an *exec defect*
 # rather than the *missing-artifact* build error it actually is. Fail loudly and
 # distinctly here, before that ambiguity can happen.
@@ -1426,7 +1426,7 @@ test "$(marker_count "$RING3_SYSCALL_LITERAL")" -eq 1
 # #713, fixed: init survival/execution evidence. init reached its own
 # first line, sshd started AND reached listening (no longer just a
 # graceful-failure warning -- SPAWN works on x86 now), and a dedicated
-# spawn-smoke child (/bin/spawn_smoke_target) was observed exiting 0,
+# spawn-smoke child (/usr/libexec/breenix/spawn_smoke_target) was observed exiting 0,
 # reaped DIRECTLY by run_spawn_smoke() before start_sshd() runs -- not
 # through init's ordinary end-of-main() reap loop, which does not run
 # until after run_boot_script()'s much slower chain completes (#722) --

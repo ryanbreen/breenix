@@ -1,0 +1,71 @@
+{
+  "format": 1,
+  "program": "first-look",
+  "binary": "first-look",
+  "cases": [
+    {
+      "id": "job",
+      "argv": [
+        "job"
+      ],
+      "source": "manual",
+      "timeout_ms": 15000
+    },
+    {
+      "id": "generated",
+      "argv": [
+        "generated"
+      ],
+      "source": "manual",
+      "timeout_ms": 15000
+    },
+    {
+      "id": "devices",
+      "argv": [
+        "devices"
+      ],
+      "source": "manual",
+      "timeout_ms": 15000
+    },
+    {
+      "id": "disks",
+      "argv": [
+        "disks"
+      ],
+      "source": "manual",
+      "timeout_ms": 15000
+    },
+    {
+      "id": "processes",
+      "argv": [
+        "processes"
+      ],
+      "source": "manual",
+      "timeout_ms": 15000
+    },
+    {
+      "id": "names",
+      "argv": [
+        "names"
+      ],
+      "source": "manual",
+      "timeout_ms": 15000
+    },
+    {
+      "id": "places",
+      "argv": [
+        "places"
+      ],
+      "source": "manual",
+      "timeout_ms": 15000
+    },
+    {
+      "id": "ran",
+      "argv": [
+        "ran"
+      ],
+      "source": "manual",
+      "timeout_ms": 60000
+    }
+  ]
+}

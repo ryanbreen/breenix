@@ -74,7 +74,7 @@ fn main() {
             // Step 3: Exec into signal_exec_check
             println!("[CHILD] Calling exec(signal_exec_check)...");
 
-            let path = b"signal_exec_check\0";
+            let path = b"/usr/libexec/breenix/signal_exec_check\0";
             let argv: [*const u8; 1] = [std::ptr::null()];
             let exec_result = execv(path, argv.as_ptr());
 

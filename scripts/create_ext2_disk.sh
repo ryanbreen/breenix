@@ -262,7 +262,7 @@ python3 "$PROJECT_ROOT/userland/man/install.py" "$MAN_STAGE" "$PROJECT_ROOT/user
 # Pages in mdoc, from which install.py takes no summary.
 for name in bcrypt-pbkdf yescrypt-hash; do
     page="$PROJECT_ROOT/build/$name/$name.1"
-    cp "$page" "$MAN_STAGE/man1/"
+    install -m 0644 "$page" "$MAN_STAGE/man1/" # The checkout's own mode can be private.
     sed -n "s/^\.Nd /$name	1	/p" "$page" >> "$MAN_STAGE/whatis"
 done
 LC_ALL=C sort -o "$MAN_STAGE/whatis" "$MAN_STAGE/whatis"

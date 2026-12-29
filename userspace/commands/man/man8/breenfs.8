@@ -1,0 +1,43 @@
+.TH BREENFS 8 "December 2026" "Breenix" "Administration"
+.SH NAME
+breenfs \- look after a BreenFS file system
+.SH SYNOPSIS
+.B breenfs scrub start|cancel|status|wait PATH
+.br
+.B breenfs snapshot create|clone|delete NAME PATH
+.br
+.B breenfs snapshot status|wait PATH
+.SH DESCRIPTION
+PATH is any file or directory of the mounted file system.
+.PP
+A scrub reads each block that is in use and checks it, while the file system goes on
+working. A snapshot is the tree as it is now, under a name.
+.TP
+.B scrub start, scrub cancel
+Begin a scrub, or end the one that runs.
+.TP
+.B scrub status
+Show how far it is, and the bad blocks that it found.
+.TP
+.B scrub wait
+Wait for its end, and fail if it found an error.
+.TP
+.B snapshot create NAME
+Make a read\-only snapshot.
+.TP
+.B snapshot clone NAME
+Make a snapshot that can be written.
+.TP
+.B snapshot delete NAME
+Remove one. Its blocks are freed later.
+.TP
+.B snapshot status, snapshot wait
+Show how many removed trees are still to be freed, or wait until there are none.
+.SH EXAMPLE
+.EX
+sudo breenfs scrub start /
+sudo breenfs scrub wait /
+.EE
+.SH SEE ALSO
+.BR df (1),
+.BR mount (8)

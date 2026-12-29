@@ -40,7 +40,8 @@ const FUTEX_WAKE_BITSET: u32 = 10;
 const FUTEX_WAITERS: u32 = 0x8000_0000;
 /// A priority-inheritance futex word: an owner ended holding it.
 const FUTEX_OWNER_DIED: u32 = 0x4000_0000;
-/// The owner's thread ID in a priority-inheritance futex word.
+/// The owner in a priority-inheritance futex word, by the number that gettid(2)
+/// gives it (`Thread::number`). The table has the scheduler's thread IDs.
 const FUTEX_TID_MASK: u32 = 0x3fff_ffff;
 /// The most owners followed along a chain of threads, each blocked on a futex
 /// the next one owns. A FUTEX_LOCK_PI that finds a longer chain fails with
@@ -76,8 +77,8 @@ struct Waiter {
 
 /// A priority-inheritance futex that threads are blocked on.
 struct PiState {
-    /// The thread that owns it; 0 once its owner ended holding it, until a
-    /// waiter takes it.
+    /// The thread that owns it; 0 once its owner gave it up (`leave_owned`),
+    /// until a waiter takes it.
     owner: u64,
     /// The threads blocked in FUTEX_LOCK_PI on it, in arrival order.
     waiters: alloc::vec::Vec<u64>,
@@ -275,6 +276,22 @@ impl FutexTable {
         self.pi_owned.remove(&(owner, key));
     }
 
+    /// Thread `tid` ends or changes its program: it gives up each
+    /// priority-inheritance futex that it owns, and the highest-ranked waiter
+    /// tries to take it.
+    fn leave_owned(&mut self, tid: u64) {
+        let start = self.pi_owned.0.partition_point(|&((owner, _), ())| owner < tid);
+        while self.pi_owned.0.get(start).is_some_and(|&((owner, _), ())| owner == tid) {
+            let ((_, key), ()) = self.pi_owned.0.remove(start);
+            if let Some(state) = self.pi.get_mut(&key) {
+                state.owner = 0;
+                if let Some(next) = top_waiter(&state.waiters) {
+                    crate::task::scheduler::wake_waitqueue_thread(next);
+                }
+            }
+        }
+    }
+
     /// Take `tid` off the priority-inheritance futex it is blocked on, if
     /// any, and lower its owner's inherited rank to match. A futex left with
     /// no owner passes to the next waiter's attempt.
@@ -309,25 +326,30 @@ impl FutexTable {
             Ok(word) => word,
             Err(e) => return PiAttempt::Failed(e),
         };
-        let owner = u64::from(word & FUTEX_TID_MASK);
-        if owner == me {
+        let named = u64::from(word & FUTEX_TID_MASK);
+        // No thread of that number is an owner that is gone.
+        let owner = if named == 0 { 0 } else { crate::task::scheduler::thread_numbered(named).unwrap_or(0) };
+        let state = self.pi.get(&key);
+        // The word still has the number of the owner that gave it up, which
+        // names no owner now: a new program may have that number.
+        let given_up = state.is_some_and(|state| state.owner == 0);
+        if owner == me && !given_up {
             return PiAttempt::Failed(super::errno::EDEADLK as u64);
         }
-        let state = self.pi.get(&key);
         let others = state.is_some_and(|state| state.waiters.iter().any(|&tid| tid != me));
         // A killed owner is current on its CPU until the exit IPI lands;
         // it is not taken over until it has left, or it could still be
         // inside its critical section.
         let owner_state = if owner == 0 { OwnerState::Gone } else { owner_state(owner) };
-        let died = if owner == 0 {
+        let died = if named == 0 {
             Some(word & FUTEX_OWNER_DIED)
-        } else if owner_state == OwnerState::Gone {
+        } else if owner_state == OwnerState::Gone || given_up && owner_state == OwnerState::Live {
             Some(FUTEX_OWNER_DIED)
         } else {
             None
         };
         if let Some(died) = died {
-            let new = me as u32 | died | if others { FUTEX_WAITERS } else { 0 };
+            let new = crate::task::scheduler::thread_number(me) as u32 | died | if others { FUTEX_WAITERS } else { 0 };
             match exchange_word(uaddr, word, new) {
                 Ok(true) => {}
                 Ok(false) => return PiAttempt::Contended,
@@ -376,7 +398,7 @@ impl FutexTable {
                     .map_err(|_| ENOMEM as u64)?;
             }
             if let Some(state) = self.pi.get_mut(&key) {
-                if state.owner != owner {
+                if state.owner != owner && !given_up {
                     return Err(super::errno::EINVAL as u64);
                 }
                 if !state.waiters.contains(&me) {
@@ -414,7 +436,9 @@ impl FutexTable {
                 push_reserved(&mut state.waiters, me);
             }
         }
-        self.pi_owned.publish((owner, key), ());
+        if !given_up {
+            self.pi_owned.publish((owner, key), ());
+        }
         self.pi_waiting.publish(me, key);
         self.propagate(owner);
         let realtime = matches!(deadline, Deadline::Realtime(_));
@@ -446,7 +470,7 @@ impl FutexTable {
     /// another store into the word came between, with nothing changed.
     fn pi_unlock(&mut self, key: FutexKey, uaddr: u64, me: u64) -> Result<bool, u64> {
         let word = read_pi_word(uaddr)?;
-        if u64::from(word & FUTEX_TID_MASK) != me {
+        if u64::from(word & FUTEX_TID_MASK) != crate::task::scheduler::thread_number(me) {
             return Err(super::errno::EPERM as u64);
         }
         let next = if let Some(state) = self.pi.get(&key) {
@@ -468,7 +492,7 @@ impl FutexTable {
             self.propagate(me);
             return Ok(true);
         };
-        let new = next as u32 | if more { FUTEX_WAITERS } else { 0 };
+        let new = crate::task::scheduler::thread_number(next) as u32 | if more { FUTEX_WAITERS } else { 0 };
         if !exchange_word(uaddr, word, new)? {
             return Ok(false);
         }
@@ -1030,16 +1054,17 @@ pub fn pi_thread_exit(tid: u64) {
             sched.pi_exited |= own_exit;
             sched.inherited = 0;
         });
-        let start = table.pi_owned.0.partition_point(|&((owner, _), ())| owner < tid);
-        while table.pi_owned.0.get(start).is_some_and(|&((owner, _), ())| owner == tid) {
-            let ((_, key), ()) = table.pi_owned.0.remove(start);
-            if let Some(state) = table.pi.get_mut(&key) {
-                state.owner = 0;
-                if let Some(next) = top_waiter(&state.waiters) {
-                    crate::task::scheduler::wake_waitqueue_thread(next);
-                }
-            }
-        }
+        table.leave_owned(tid);
+    });
+}
+
+/// Thread `tid`, the caller, has executed another program, which owns none of
+/// the futexes that the thread owned. A futex that nobody waited for is not
+/// known here: its word names whichever thread has the number.
+pub fn pi_thread_exec(tid: u64) {
+    with_table(|table| {
+        crate::task::scheduler::update_sched_boost(tid, |sched| sched.inherited = 0);
+        table.leave_owned(tid);
     });
 }
 
