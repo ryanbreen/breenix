@@ -106,6 +106,8 @@ pub mod page_dirty_limit;
 #[allow(dead_code)]
 #[path = "../../../kernel/src/memory/oom_score.rs"]
 pub mod page_oom_score;
+#[path = "../../test-support/oom_once.rs"]
+pub mod page_oom;
 // Share the pinned-frame fixture and production mapping entry points.
 pub mod memory {
     pub fn physical_memory_offset() -> HostOffset { HostOffset }
@@ -116,6 +118,7 @@ pub mod memory {
     pub use super::cache_tree as page_tree;
     pub use super::page_dirty_limit as dirty_limit;
     pub use super::page_oom_score as oom_score;
+    pub use super::page_oom as oom;
     pub mod file_map { include!("../../breenfs-host-tests/src/mapping_support.rs"); }
 }
 
@@ -232,6 +235,8 @@ mod model;
 mod metal_flash_journal;
 #[path = "../tests/journal_space.rs"]
 mod journal_space;
+#[path = "../tests/volatile_cache.rs"]
+mod volatile_cache;
 #[path = "../tests/idle_commits.rs"]
 mod idle_commits;
 #[path = "../tests/power_cut_readback.rs"]

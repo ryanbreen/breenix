@@ -12708,8 +12708,11 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         let text = &mut format::Appender(text);
         writeln!(text, "{name} breenfs mutation_costs=1 write_bytes={}", self.inner.costs.write_bytes()).map_err(|_| Errno(ENOMEM))?;
         // Its own line: readers of the row above parse write_bytes as its last field.
-        writeln!(text, "{name} breenfs journal_flushes={}", self.inner.journal_flushes.load(Ordering::Relaxed))
-            .map_err(|_| Errno(ENOMEM))?;
+        // A mount without a journal, as that of a persistent install is, flushes at
+        // its checkpoints alone, so each of its fsyncs is in the second count only.
+        let journal = self.inner.journal_flushes.load(Ordering::Relaxed);
+        writeln!(text, "{name} breenfs journal_flushes={journal}").map_err(|_| Errno(ENOMEM))?;
+        writeln!(text, "{name} breenfs device_flushes={}", journal + self.inner.costs.flushes()).map_err(|_| Errno(ENOMEM))?;
         self.inner.costs.report(self.inner.id, self.inner.root_id, text).map_err(|_| Errno(ENOMEM))
     }
     fn failure(&self) -> Option<(&'static str, i32)> {

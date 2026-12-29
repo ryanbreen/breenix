@@ -101,6 +101,9 @@ pub const fn numbered(number: u64) -> Answer {
         CLONE3 | EXECVEAT_SYSCALL_NUMBER => Answer::AllocatesFirst,
         #[cfg(target_arch = "x86_64")]
         VFORK_SYSCALL_NUMBER => Answer::AllocatesFirst,
+        // The older creat and epoll_create, as Open and EpollCreate1.
+        #[cfg(target_arch = "x86_64")]
+        85 | 213 => Answer::AllocatesFirst,
         // Descriptors: the object is made first and installed last. The set of a
         // signalfd that is there already changes with no request after it.
         EVENTFD2_SYSCALL_NUMBER | TIMERFD_CREATE_SYSCALL_NUMBER | INOTIFY_INIT1_SYSCALL_NUMBER
@@ -126,6 +129,16 @@ pub const ONCE: &[u64] = &[
     // and 452 is fchmodat2.
     436,
     452,
+    // The older calls of x86-64 (`older`): getdents, which asks for memory after the
+    // directory's position has moved, and getpgrp, utime, ustat, sysfs, utimes, and
+    // futimesat.
+    78,
+    111,
+    132,
+    136,
+    139,
+    235,
+    261,
     RENAMEAT2_SYSCALL_NUMBER,
     FADVISE_SYSCALL_NUMBER,
     FALLOCATE_SYSCALL_NUMBER,

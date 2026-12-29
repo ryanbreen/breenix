@@ -138,7 +138,8 @@ when it is known to have changed nothing (`memory/refused_call.rs`). The table i
 - it moves data or waits, as `read`, `write`, `sendmsg`, `accept`, and `poll`: it
   waits inside, at the place of the request and before it has moved anything
   (`oom::with_memory`), and is never made anew. Once it has moved something, it
-  answers with that.
+  answers with that. A write with `O_DIRECT`, `O_SYNC`, or `O_DSYNC` promises that
+  its bytes are on the disk, so there a flush without memory is the call's error.
 - all others give ENOMEM, as `mprotect`, `rename`, `ioctl`, and the calls for System V
   IPC. A new call is one of these until somebody has looked at it.
 
@@ -149,22 +150,25 @@ The allocator only notes in the thread that it refused a request, since it canno
 know what its caller holds. One function waits, where the thread holds nothing: for
 the page daemon and one pass of `swapd`, at most a second, and for memory that comes
 free, as from a process that has just ended, at most 200 ms. It does so four times at
-most. A wait in which
-memory came free, which others can have taken, does not count for the first 30
-seconds. After that the call gives ENOMEM. When no memory is on its
+most. A wait in which memory came free, which others can have taken, does not count
+for the first 30 seconds. After that the call gives ENOMEM. When no memory is on its
 way, with nothing to reclaim or to swap, no process that ends, and no fault that has
-just asked for one to be ended, it looks once more
-after 10 ms and gives ENOMEM then. It is an ordinary interruptible wait: a signal
-with a handler ends it, and the call restarts or gives EINTR as signal(7) says for
-that call, and a stop and a tracer work as in any other wait. So an interrupt
-handler, a holder of a lock, and a thread that moves pages to swap never wait there.
-No process is ended for a system call, and none of these waits:
+just asked for one to be ended, it looks once more after 10 ms and gives ENOMEM then.
+
+It is an ordinary interruptible wait: a signal with a handler ends it, and the call
+restarts or gives EINTR as signal(7) says for that call, and a stop and a tracer work
+as in any other wait. So an interrupt handler, a holder of a lock, and a thread that
+moves pages to swap never wait there. No process is ended for a system call, and none
+of these waits:
 
 - a refusal by a limit: of a memory group, `RLIMIT_AS`, or another resource limit;
 - a request for more than an eighth of memory at once;
 - `swapoff` that finds no room for the pages of its area.
 
 A time limit of the call, as of `poll`, goes on during the wait.
+
+A call can still give ENOMEM while other processes fill all of memory and swap. With
+swap in a file, `proc-dev/calls-in-full-memory` finds this often. The cause is open.
 
 **When memory runs out.** A fault that `swapd` could not help, or that has no swap to
 wait for, asks the kernel thread `oomd` to end a process (`memory/oom.rs`). It waits

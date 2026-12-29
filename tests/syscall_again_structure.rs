@@ -85,7 +85,11 @@ fn every_call_has_an_answer() {
         let text = source(dispatcher);
         known.extend(text.lines().filter(|line| line.contains("None if syscall_num == ")).flat_map(numbers));
     }
-    assert!(known.len() > 100 && known.contains("128"), "{known:?}");
+    // The older calls of x86-64, each `const NAME: u64 = NUMBER;`.
+    let older = source("kernel/src/syscall/older.rs");
+    let older = older.lines().filter_map(|line| line.strip_prefix("const ")?.strip_suffix(';')?.split_once(": u64 = "));
+    known.extend(older.map(|(_, number)| number.to_string()));
+    assert!(known.len() > 100 && known.contains("128") && known.contains("78"), "{known:?}");
     let (repeated, once) = (numbers(block(&again, "pub const fn numbered(")), numbers(block(&again, "pub const ONCE:")));
     assert_eq!(repeated.intersection(&once).collect::<Vec<_>>(), Vec::<&String>::new(), "two answers");
     let answered: BTreeSet<_> = repeated.union(&once).cloned().collect();
@@ -105,11 +109,16 @@ fn a_write_that_is_in_the_file_answers_with_its_bytes() {
     for writer in ["fn write_entered_file(", "fn write_positional_file("] {
         let body = block(&handlers, writer);
         let written = after(body, writer, "Ok(written) =>");
-        assert!(body[written..].contains("direct_io::settle_written("), "{writer}");
-        assert!(!body[written..].contains("direct_io::settle("), "{writer} can fail for want of memory after it wrote");
+        let failed = after(body, "Ok(written) =>", "Err(error) =>");
+        assert!(!body[written..failed].contains('?'), "{writer} can fail after it wrote");
     }
-    let direct = source("kernel/src/syscall/direct_io.rs");
-    assert!(block(&direct, "fn is_no_answer(").contains("again::no_memory(error)"));
+    // The end of the whole call can fail (`synced`), and is no reason to make it again.
+    let synced = source("kernel/src/syscall/synced.rs");
+    assert!(synced.contains("direct_io::settle_written(") && !synced.contains("direct_io::settle("));
+    let again = source("kernel/src/syscall/again.rs");
+    let waits = after(&again, "fn named(", "Read | Write | Readv | Writev | Pread64 | Pwrite64 => Answer::WaitsInside");
+    let repeats = block(&again, "fn may_repeat(");
+    assert!(waits > 0 && !repeats.contains("WaitsInside"), "a call that moves data is made again");
 }
 
 #[test]

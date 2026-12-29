@@ -1,5 +1,5 @@
 //! Exercise the filesystem interface, cache and BreenFS guest volumes.
-mod breenfs_journal_flushes;
+mod breenfs_flushes;
 mod cache_reread;
 mod filesystem_read;
 mod archive_metadata;
@@ -36,6 +36,7 @@ static SUITE: Suite = suite("filesystem", "Copy-on-write filesystem", &[
         case("reread-from-cache", "A second file read issues no device reads", reread_from_cache),
         case("write-through", "Writes reach the device before returning", write_through),
         case("fsync-flush", "fsync flush follows the file's last device write", fsync_flush),
+        case("o-sync-flush", "Each write through O_SYNC or O_DSYNC flushes the disk before it returns", o_sync_flush),
     ]),
     category("read", "A host-built filesystem reads back as its manifest", &[
         case("manifest-equal", "Types, metadata, hashes and link groups equal the host manifest", filesystem_read::manifest_equal),
@@ -242,14 +243,15 @@ fn write_through() -> CaseResult {
 }
 
 /// The root file's fsync. On ext2 the flush goes through the buffer cache
-/// and follows the file's last counted write. A BreenFS v2 root writes its
-/// journal entry and flushes the device outside the buffer cache (design
-/// 3.2; journal_space::a_journalled_fsync_bypasses_the_buffer_cache_counters),
-/// so there the root's journal flush counter must advance across the fsync
-/// (DEV-363(3a)).
+/// and follows the file's last counted write. BreenFS writes a journal entry
+/// and flushes the device outside the buffer cache (design 3.2;
+/// journal_space::a_journalled_fsync_bypasses_the_buffer_cache_counters), or,
+/// on a mount without a journal, as a persistent install's root is, makes a
+/// checkpoint. So there the root's own count of device flushes, which has both,
+/// must advance across the fsync.
 fn fsync_flush() -> CaseResult {
     if filesystem_root::declared()? == filesystem_root::RootFs::Breenfs {
-        return journal_fsync_flush();
+        return breenfs_fsync_flush();
     }
     let (_path, mut file) = ext2_cache_file("fsync")?;
     io(file.write_all(&[0x37; 4096]))?;
@@ -260,20 +262,73 @@ fn fsync_flush() -> CaseResult {
         &format!("flush did not follow write: {after_write:?} -> {after_sync:?}"))
 }
 
-fn journal_fsync_flush() -> CaseResult {
-    let path = CacheFile::new("fsync");
-    let mut file = io(File::create(&path.0))?;
+fn on_breenfs(file: &File) -> CaseResult {
     check(sysfs::fstatfs(Fd::from_raw(file.as_raw_fd() as u64))?.f_type
-        == filesystem_root::RootFs::Breenfs.magic() as i64, "fsync file is not on the BreenFS root")?;
-    io(file.write_all(&[0x37; 4096]))?;
-    let before = root_journal_flushes()?;
-    io(file.sync_all())?;
-    let after = root_journal_flushes()?;
-    check(after > before, &format!("the root's fsync issued no journal device flush: journal_flushes {before} -> {after}"))
+        == filesystem_root::RootFs::Breenfs.magic() as i64, "the file is not on the BreenFS root")
 }
 
-fn root_journal_flushes() -> Result<u64, String> {
-    breenfs_journal_flushes::root_journal_flushes(&io(fs::read_to_string("/proc/breenix/fs-mutation-costs"))?)
+fn breenfs_fsync_flush() -> CaseResult {
+    let path = CacheFile::new("fsync");
+    let mut file = io(File::create(&path.0))?;
+    on_breenfs(&file)?;
+    io(file.write_all(&[0x37; 4096]))?;
+    let before = root_flushes()?;
+    io(file.sync_all())?;
+    let after = root_flushes()?;
+    check(after > before, &format!("the root's fsync issued no device flush: device_flushes {before} -> {after}"))
+}
+
+fn root_flushes() -> Result<u64, String> {
+    breenfs_flushes::root_flushes(&io(fs::read_to_string("/proc/breenix/fs-mutation-costs"))?, "device_flushes")
+}
+
+/// open(2): a write through O_SYNC returns as though an fsync(2) followed it, and
+/// one through O_DSYNC as though an fdatasync(2) did. fcntl(2): F_GETFL has the
+/// flags, and F_SETFL changes neither.
+fn o_sync_flush() -> CaseResult {
+    use std::os::unix::fs::OpenOptionsExt;
+    #[repr(C)]
+    struct IoVec(*const u8, usize);
+    extern "C" {
+        fn fcntl(fd: i32, command: i32, ...) -> i32;
+        fn writev(fd: i32, vectors: *const IoVec, count: i32) -> isize;
+        fn pwritev(fd: i32, vectors: *const IoVec, count: i32, offset: i64) -> isize;
+    }
+    const F_GETFL: i32 = 3;
+    const F_SETFL: i32 = 4;
+    const O_APPEND: i32 = 0o2000;
+    const O_DSYNC: i32 = 0o10000;
+    const O_SYNC: i32 = 0o4010000;
+    if filesystem_root::declared()? != filesystem_root::RootFs::Breenfs {
+        // ext2's writes are on the device when they return, and are not counted here.
+        return Ok(());
+    }
+    let path = CacheFile::new("o-sync");
+    for flag in [O_SYNC, O_DSYNC] {
+        let mut file = io(File::options().create(true).write(true).custom_flags(flag).open(&path.0))?;
+        on_breenfs(&file)?;
+        let fd = file.as_raw_fd();
+        let word = || unsafe { fcntl(fd, F_GETFL) };
+        check(word() & O_SYNC == flag, &format!("F_GETFL is {:#o} for {flag:#o}", word()))?;
+        check(unsafe { fcntl(fd, F_SETFL, O_APPEND) } == 0 && word() & O_SYNC == flag
+            && unsafe { fcntl(fd, F_SETFL, 0) } == 0 && word() & O_SYNC == flag,
+            &format!("F_SETFL changed {flag:#o} to {:#o}", word()))?;
+        let bytes = [0x4d; 5000];
+        let pair = [IoVec(bytes.as_ptr(), 700), IoVec(bytes.as_ptr(), 900)];
+        let mut whole = |way: &str, length: usize, write: &mut dyn FnMut(&mut File) -> std::io::Result<usize>| {
+            let before = root_flushes()?;
+            let written = io(write(&mut file))?;
+            let after = root_flushes()?;
+            check(written == length && after > before,
+                &format!("{way} with {flag:#o} wrote {written} of {length}, device_flushes {before} -> {after}"))
+        };
+        let vectored = |result: isize| if result < 0 { Err(std::io::Error::last_os_error()) } else { Ok(result as usize) };
+        whole("write", bytes.len(), &mut |file| file.write(&bytes))?;
+        whole("pwrite", bytes.len(), &mut |file| file.write_at(&bytes, 9000))?;
+        whole("writev", 1600, &mut |_| vectored(unsafe { writev(fd, pair.as_ptr(), 2) }))?;
+        whole("pwritev", 1600, &mut |_| vectored(unsafe { pwritev(fd, pair.as_ptr(), 2, 30000) }))?;
+    }
+    Ok(())
 }
 
 struct Mount { dir: PathBuf, child: Option<Child>, output: Option<ChildStdout>, mounted: bool }

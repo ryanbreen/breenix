@@ -215,8 +215,8 @@ fn released_caches_give_back_the_idle_edit_pool() {
 /// journalled fsync writes its entry and flushes the device directly
 /// (journal::write, design 3.2), so neither counter moves for it; a
 /// checkpoint writes and flushes through the cache. On a BreenFS root the
-/// case therefore reads the root's journal flush counter instead
-/// (`a_journalled_fsync_counts_its_device_flush`).
+/// case therefore reads the root's own count of device flushes instead
+/// (`volatile_cache::the_flush_count_follows_the_disk_with_and_without_a_journal`).
 #[test]
 fn a_journalled_fsync_bypasses_the_buffer_cache_counters() {
     let device = journalled();
@@ -240,8 +240,8 @@ fn a_journalled_fsync_bypasses_the_buffer_cache_counters() {
         "a checkpoint writes and then flushes through the cache");
 }
 
-#[path = "../../../userspace/programs/src/breenfs_journal_flushes.rs"]
-mod guest_flushes;
+#[path = "../../../userspace/programs/src/breenfs_flushes.rs"]
+pub(crate) mod guest_flushes;
 
 use crate::block::{BlockDevice, BlockError};
 
@@ -266,11 +266,11 @@ impl BlockDevice for CountingDisk {
     }
 }
 
-/// DEV-363(3a): buffer-cache/fsync-flush on a BreenFS root requires the
-/// root's journal_flushes (its /proc/breenix/fs-mutation-costs row) to
-/// advance across the fsync. A journalled fsync's one entry ends with one
-/// device flush, and the counter counts exactly the flushes that reached
-/// the device.
+/// The journal's count of flushes in /proc/breenix/fs-mutation-costs. A
+/// journalled fsync's one entry ends with one device flush, and the counter
+/// counts exactly the flushes that reached the device. The guest's
+/// buffer-cache/fsync-flush reads device_flushes, which has the checkpoints'
+/// flushes too (volatile_cache.rs).
 #[test]
 fn a_journalled_fsync_counts_its_device_flush() {
     use std::sync::atomic::Ordering;
@@ -285,7 +285,7 @@ fn a_journalled_fsync_counts_its_device_flush() {
     let row = |fs: &BreenFs<NoWait>| {
         let mut text = String::new();
         fs.mutation_costs("root", &mut text).unwrap();
-        guest_flushes::root_journal_flushes(&text).unwrap()
+        guest_flushes::root_flushes(&text, "journal_flushes").unwrap()
     };
     let journal = checkpoint(&device);
     let (before, device_before) = (row(&fs), counting.flushes.load(Ordering::Relaxed));

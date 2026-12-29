@@ -7974,6 +7974,7 @@
    "error": "ENOMEM",
    "rollback": "before the path is returned",
    "functions": [
+    "below",
     "shown_dir"
    ],
    "status": "converted",

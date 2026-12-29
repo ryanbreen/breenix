@@ -9,6 +9,7 @@ use super::SyscallResult;
 use crate::fs::notify::{rules::{IN_ACCESS, IN_MODIFY}, transferred};
 use alloc::vec::Vec;
 use crate::fs::devfs::{disk_file::DiskFile, DeviceType};
+use crate::fs::ufs::file::UfsFile;
 use crate::ipc::fd::{status_flags::{O_APPEND, O_NONBLOCK}, FileDescriptor, RegularFile};
 use crate::ipc::object::{IpcFile, WriteAt};
 use crate::ipc::FdKind;
@@ -50,6 +51,9 @@ fn write_vectors(fd: u64, entry: Option<&FileDescriptor>, vectors: Vec<IoVec>, l
             return transfer_result(write_disk_vectors(entry, disk, &vectors, length as usize));
         }
         if let FdKind::Ipc(object) = &entry.kind {
+            if let Some(file) = object.as_any().downcast_ref::<UfsFile>() {
+                return transfer_result(write_served_vectors(entry, file, &vectors, length as usize));
+            }
             if object.goes_on() {
                 return transfer_result(write_memory_vectors(entry, object.as_ref(), &vectors, length as usize));
             }
@@ -223,10 +227,9 @@ fn read_file_vectors(
     // delivered to this request.
     let mut position = file.position.enter()?;
     let atime = entry.updates_atime();
-    if super::direct_io::asked(entry.status_flags(), *position, len as u64)? {
-        super::direct_io::settle(&file.open.node, *position, len as u64)?;
-    }
-    let copied = read_into_vectors(file.open.fs.as_ref(), &file.open.node, *position, &vectors, len, atime)?;
+    let (fs, node) = (file.open.fs.as_ref(), &file.open.node);
+    let len = super::direct_io::begin_read(entry.status_flags(), fs, node, *position, len as u64)? as usize;
+    let copied = read_into_vectors(fs, node, *position, &vectors, len, atime)?;
     *position += copied;
     Ok(copied)
 }
@@ -242,7 +245,16 @@ fn write_disk_vectors(entry: &FileDescriptor, disk: &DiskFile, vectors: &[IoVec]
     if !entry.writable() {
         return Err(errno::EBADF as u64);
     }
-    disk.write(&gather(vectors, 0..disk.write_buffer_size(len), false)?, entry.status_flags() & O_APPEND != 0)
+    disk.write_synced(&gather(vectors, 0..disk.write_buffer_size(len), false)?, entry.status_flags())
+}
+
+/// One write of all the buffers to a file that a process serves. A buffer that
+/// cannot be read ends the bytes before it.
+fn write_served_vectors(entry: &FileDescriptor, file: &UfsFile, vectors: &[IoVec], len: usize) -> Result<u64, u64> {
+    if !entry.writable() {
+        return Err(errno::EBADF as u64);
+    }
+    file.write_call(len, entry.status_flags(), &mut |part| gather(vectors, part, true))
 }
 
 fn read_disk_vectors(entry: &FileDescriptor, disk: &DiskFile, ptr: u64, count: u64) -> Result<u64, u64> {
@@ -316,7 +328,7 @@ fn transfer_open(entry: &FileDescriptor, ptr: u64, count: i32, offset: u64, writ
         return if len == 0 {
             Ok(0)
         } else if write {
-            device.write(offset, len, |part| gather(&vectors, part, false))
+            device.write(entry, offset, len, |part| gather(&vectors, part, false))
         } else {
             device.read(entry, offset, &vectors, len)
         };
@@ -335,7 +347,7 @@ fn transfer_open(entry: &FileDescriptor, ptr: u64, count: i32, offset: u64, writ
         _ => None,
     };
     let userspace = match &entry.kind {
-        FdKind::Ipc(object) => object.as_any().downcast_ref::<crate::fs::ufs::file::UfsFile>(),
+        FdKind::Ipc(object) => object.as_any().downcast_ref::<UfsFile>(),
         _ => None,
     };
     if open.is_none() && userspace.is_none() {
@@ -354,15 +366,16 @@ fn transfer_open(entry: &FileDescriptor, ptr: u64, count: i32, offset: u64, writ
     if let Some(file) = userspace {
         return if write {
             file.pwritev_once(offset, len, |allowed| gather(&vectors, 0..allowed, false))
+                .and_then(|bytes| super::synced::flushed(entry.status_flags(), bytes, |_| file.sync_written()))
         } else {
             scatter(&vectors, &file.preadv_once(offset, len)?)
         };
     }
     let (fs, node) = open.expect("regular file selected above");
-    let direct = super::direct_io::asked(entry.status_flags(), offset, len as u64)?;
     // The backend sees one contiguous explicit-offset operation, even when
     // userspace supplied several buffers or opened the file with O_APPEND.
     if write {
+        super::direct_io::asked(entry.status_flags(), offset, len as u64)?;
         let cred = crate::fs::permissions::Credentials::current(false)?;
         handlers::write_positional_file(
             fs.as_ref(),
@@ -371,13 +384,11 @@ fn transfer_open(entry: &FileDescriptor, ptr: u64, count: i32, offset: u64, writ
             len,
             super::resource::current_fsize(),
             !cred.has(crate::process::capability::FSETID),
-            direct,
             |length| user_bytes::take(&node, &vectors, length, false),
         )
+        .and_then(|bytes| super::synced::file(entry.status_flags(), fs.as_ref(), &node, offset, bytes))
     } else {
-        if direct {
-            super::direct_io::settle(&node, offset, len as u64)?;
-        }
+        let len = super::direct_io::begin_read(entry.status_flags(), fs.as_ref(), &node, offset, len as u64)? as usize;
         read_into_vectors(fs.as_ref(), &node, offset, &vectors, len, entry.updates_atime())
     }
 }

@@ -3,8 +3,8 @@ use super::{
     io_split::{pack_dirent, Place, Transfer},
     path, FileLease, Pending, Release,
 };
-use crate::ipc::object::IpcFile;
-use crate::syscall::{errno::*, userptr};
+use crate::ipc::{fd::status_flags::O_APPEND, object::{Gather, IpcFile}};
+use crate::syscall::{errno::*, synced::{self, OnSignal}, userptr};
 use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use spin::Mutex;
 use ufs_abi::{
@@ -88,6 +88,15 @@ fn buffer(len: usize) -> Result<Vec<u8>, u64> {
     bytes.try_reserve_exact(len).map_err(|_| ENOMEM as u64)?;
     bytes.resize(len, 0);
     Ok(bytes)
+}
+
+/// Whether the daemon can have taken the bytes of a write that ended with this
+/// error: one that syncs with each write gives the same error for the write and
+/// for the sync, and one that is gone gives none. The call then fails, as after
+/// a failed flush (`synced`), also when pieces before went. Any other error
+/// says that no byte was taken, and the count is of the pieces before.
+fn may_have_taken(error: u64) -> bool {
+    error == EIO as u64 || error == ENOTCONN as u64
 }
 
 impl UfsFile {
@@ -298,49 +307,74 @@ impl UfsFile {
         };
         let bytes = gather(length)?;
         let _mutation = self.mutation.enter()?;
-        self.transfer_write(&bytes, offset)
+        self.write_piece(&bytes, offset, 0).map(|written| written as u64)
     }
 
-    fn transfer_write(&self, bytes: &[u8], offset: u64) -> Result<u64, u64> {
+    /// Write `count` bytes, which `gather` gives a range at a time, at `offset`,
+    /// in as many requests as the daemon needs. It ends at the first that does
+    /// not go whole, and returns what went before that.
+    fn write_pieces(&self, offset: u64, count: usize, gather: &mut Gather) -> Result<u64, u64> {
         if self.directory {
             return Err(EISDIR as u64);
         }
-        let count = match crate::syscall::resource::write_length(
-            offset,
-            bytes.len(),
-            crate::syscall::resource::current_fsize(),
-        ) {
-            Ok(n) => n,
-            Err(e) => {
-                crate::syscall::resource::signal_fsize();
-                return Err(e);
-            }
-        };
+        let limit = crate::syscall::resource::current_fsize();
+        let count = crate::syscall::resource::write_length(offset, count, limit)
+            .inspect_err(|_| crate::syscall::resource::signal_fsize())?;
         let mut transfer = Transfer::new(count, MAX_WRITE);
-        let mut total = 0usize;
+        let mut total = 0;
         while let Some(len) = transfer.next() {
-            let result = (|| {
-                let at = offset
-                    .checked_add(total as u64)
-                    .filter(|n| *n <= i64::MAX as u64)
-                    .ok_or(EFBIG as u64)?;
-                let mut payload = buffer(16 + len)?;
-                payload[..8].copy_from_slice(&self.handle.number.to_le_bytes());
-                payload[8..16].copy_from_slice(&at.to_le_bytes());
-                payload[16..].copy_from_slice(&bytes[total..total + len]);
-                let reply = path::request(self.mount, Op::Write, self.node, &payload)?;
-                let mut r = Reader::new(&reply);
-                let n = r.u32().map_err(|_| EIO as u64)? as usize;
-                r.finish().map_err(|_| EIO as u64)?;
-                transfer.complete(n).map_err(|_| EIO as u64)?;
-                Ok(n)
-            })();
-            match result {
-                Ok(n) => total += n,
-                Err(e) => return if total == 0 { Err(e) } else { Ok(total as u64) },
+            let bytes = match gather(total..total + len) {
+                Ok(bytes) => bytes,
+                Err(error) if total == 0 => return Err(error),
+                Err(_) => break,
+            };
+            match self.write_piece(&bytes, offset, total) {
+                Ok(n) => {
+                    transfer.complete(n).map_err(|_| EIO as u64)?;
+                    total += n;
+                }
+                Err(error) if total == 0 || may_have_taken(error) => return Err(error),
+                Err(_) => break,
             }
         }
         Ok(total as u64)
+    }
+
+    /// Ask the daemon to write `bytes`, `past` bytes after `offset`.
+    fn write_piece(&self, bytes: &[u8], offset: u64, past: usize) -> Result<usize, u64> {
+        let at = offset
+            .checked_add(past as u64)
+            .filter(|n| *n <= i64::MAX as u64)
+            .ok_or(EFBIG as u64)?;
+        let mut payload = buffer(16 + bytes.len())?;
+        payload[..8].copy_from_slice(&self.handle.number.to_le_bytes());
+        payload[8..16].copy_from_slice(&at.to_le_bytes());
+        payload[16..].copy_from_slice(bytes);
+        let reply = path::request_until(self.mount, Op::Write, self.node, &payload, OnSignal::EndsUntilTaken)?;
+        let mut r = Reader::new(&reply);
+        let n = r.u32().map_err(|_| EIO as u64)? as usize;
+        r.finish().map_err(|_| EIO as u64)?;
+        if n > bytes.len() { Err(EIO as u64) } else { Ok(n) }
+    }
+
+    /// One write(2) or writev(2) of `count` bytes by a description with the
+    /// status flags `status`. No other use of the description comes between.
+    pub(crate) fn write_call(&self, count: usize, status: u32, gather: &mut Gather) -> Result<u64, u64> {
+        let _serial = self.serial.enter()?;
+        let mut position = *self.position.lock();
+        let result = synced::whole(
+            &mut position,
+            |position| {
+                let _mutation = self.mutation.enter()?;
+                let start = if status & O_APPEND != 0 { self.attr()?.size } else { *position };
+                let written = self.write_pieces(start, count, gather)?;
+                *position = start + written;
+                Ok(written)
+            },
+            |_, bytes| synced::flushed(status, bytes, |_| self.sync_written()),
+        );
+        *self.position.lock() = position;
+        result
     }
 
     pub fn pread(&self, buf: u64, count: usize, offset: u64) -> Result<u64, u64> {
@@ -353,35 +387,29 @@ impl UfsFile {
         } else {
             offset
         };
-        // Snapshot each chunk, rather than allocating count bytes in the kernel.
-        let mut total = 0;
-        let mut transfer = Transfer::new(count, MAX_WRITE);
-        while let Some(len) = transfer.next() {
-            let result = (|| {
-                let mut bytes = buffer(len)?;
-                userptr::read_user_bytes(
-                    bytes.as_mut_ptr(),
-                    buf.checked_add(total).ok_or(EFAULT as u64)?,
-                    len,
-                )?;
-                self.transfer_write(&bytes, offset.checked_add(total).ok_or(EFBIG as u64)?)
-            })();
-            match result {
-                Ok(n) => {
-                    transfer.complete(n as usize).map_err(|_| EIO as u64)?;
-                    total += n;
-                }
-                Err(e) => return if total == 0 { Err(e) } else { Ok(total) },
-            }
-        }
-        Ok(total)
+        // Each request's bytes are copied by themselves, so that the kernel does
+        // not hold all of them.
+        self.write_pieces(offset, count, &mut |part| {
+            let mut bytes = buffer(part.len())?;
+            let from = buf.checked_add(part.start as u64).ok_or(EFAULT as u64)?;
+            userptr::read_user_bytes(bytes.as_mut_ptr(), from, part.len())?;
+            Ok(bytes)
+        })
     }
     pub fn sync(&self) -> Result<(), u64> {
-        empty(path::request(
+        self.flush(OnSignal::Ends)
+    }
+    /// The sync that ends a call which has written.
+    pub(crate) fn sync_written(&self) -> Result<(), u64> {
+        self.flush(OnSignal::Waits)
+    }
+    fn flush(&self, signal: OnSignal) -> Result<(), u64> {
+        empty(path::request_until(
             self.mount,
             Op::Fsync,
             self.node,
             &self.handle.number.to_le_bytes(),
+            signal,
         )?)
     }
 }
@@ -428,18 +456,6 @@ impl IpcFile for UfsFile {
         let _serial = self.serial.enter()?;
         let pos = *self.position.lock();
         let n = self.transfer_read(buf, count, pos)?;
-        *self.position.lock() = pos + n;
-        Ok(n)
-    }
-    fn write(&self, bytes: &[u8], append: bool) -> Result<u64, u64> {
-        let _serial = self.serial.enter()?;
-        let _mutation = self.mutation.enter()?;
-        let pos = if append {
-            self.attr()?.size
-        } else {
-            *self.position.lock()
-        };
-        let n = self.transfer_write(bytes, pos)?;
         *self.position.lock() = pos + n;
         Ok(n)
     }
