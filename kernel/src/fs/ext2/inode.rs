@@ -487,7 +487,7 @@ impl Ext2Inode {
         superblock: &super::Ext2Superblock,
         block_groups: &[super::Ext2BlockGroupDesc],
         behind: Behind,
-        held: Option<&mut Vec<u8>>,
+        held: Option<&mut alloc::vec::Vec<u8>>,
     ) -> Result<(), BlockError> {
         // Safety: We're reading the 128 bytes of the inode structure
         let now = unsafe { core::slice::from_raw_parts(self as *const Ext2Inode as *const u8, 128) };

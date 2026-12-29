@@ -1396,6 +1396,7 @@ impl FileSystem for Fat {
     }
 
     fn write_from(&self, node: &VNode, req: WriteReq, bytes: WriteBytes<'_>) -> Result<WriteResult, WriteError> {
+        swap_files::may_write(self.id, node.ino)?;
         let mut state = self.enter()?;
         self.writable()?;
         self.checked(&mut state, |state| state.reap().and_then(|()| state.volume.ready()))?;
@@ -1449,6 +1450,7 @@ impl FileSystem for Fat {
 
     /// Clusters can only be reserved by writing zeros into them.
     fn preallocate(&self, node: &VNode, offset: u64, len: u64, _clear_setid: bool) -> Result<(), Errno> {
+        swap_files::may_write(self.id, node.ino)?;
         let end = offset.checked_add(len).filter(|end| *end <= MAX_SIZE).ok_or(Errno(EFBIG))?;
         self.change(|state| {
             if end > state.held(node)?.size() {
@@ -1465,6 +1467,7 @@ impl FileSystem for Fat {
         _clear_setid: bool,
         check: &dyn Fn(NodeAttrs) -> Result<(), Errno>,
     ) -> Result<(), Errno> {
+        swap_files::may_write(self.id, node.ino)?;
         self.change(|state| {
             let before = state.held(node)?.size();
             check(state.attrs(node.ino)?)?;

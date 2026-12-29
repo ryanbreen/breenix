@@ -153,7 +153,8 @@ pages back, and removes the area when no slot is in use. A page that several
 processes have is read once, into one frame that they share copy-on-write, so
 `swapoff` needs no more frames than the area has pages. While it runs, a fork
 first brings back the caller's pages in that area, so processes that fork cannot
-keep it on. If memory runs out, a read fails, a signal arrives, or ten seconds
+keep it on. For a file it returns after the file is closed, so its filesystem can be
+unmounted next. If memory runs out, a read fails, a signal arrives, or ten seconds
 pass without progress, it fails and the area is on as before, without the frames
 it had read pages into.
 
@@ -179,8 +180,10 @@ it had read pages into.
 - No descriptor opened earlier can write to an area. `swapon` is refused while
   any but the loop device's own can write the file: one that was opened before
   the file was root's, or a copy of the one it was attached with. After that only
-  root can open the file. BreenFS refuses root's writes too while a device that
-  can be written has the file. tmpfs and ext2 do not.
+  root can open the file, and root's writes are refused too.
+- A swap file keeps its names while it is one, so `swapoff` finds it by its path:
+  unlink(2), and rename(2) of another file over it, are EPERM. It can be renamed
+  itself. It is neither written nor cut (ETXTBSY).
 
 ## Errors
 
@@ -188,7 +191,10 @@ it had read pages into.
 |---|---|
 | not root | EPERM |
 | unknown flag, no valid header, neither a block device nor a regular file | EINVAL |
-| a file with holes, or on a filesystem without a disk, as tmpfs | EINVAL |
+| a file with a hole anywhere before its end, or on a filesystem without a disk, as tmpfs | EINVAL |
+| a file that was removed before `swapon` got to it | ENOENT |
+| unlink(2) of an active swap file, or rename(2) over it | EPERM |
+| a write to an active swap file, or a change of its length | ETXTBSY |
 | a file on a read-only filesystem | EROFS |
 | a file that a program has open for writing, or that is mounted or swap through a loop device | EBUSY |
 | a running program's file | ETXTBSY |

@@ -245,7 +245,7 @@ fn stop_and_remove(fs: &dyn FileSystem, id: usize, force: bool) -> Result<(), u6
         return Err(EINTR as u64);
     }
     match fs.shutdown("umount", native_deadline()) {
-        // umount2(2), MNT_FORCE: "this action can cause data loss".
+        // umount2(2), MNT_FORCE: "could cause data loss".
         Err(error) if !force || error == crate::fs::errno::Errno(EINTR) || !fs.abandon() => return Err(error.0 as u64),
         _ => {}
     }

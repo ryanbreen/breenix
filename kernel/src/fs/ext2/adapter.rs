@@ -14,7 +14,7 @@ use crate::fs::{
     vfs::{
         swap_files, xattr,
         DirEnt, FileSystem, NewNode, NodeAttrs, NodeKind, NodeTimes, Remove, RenameMode, SetAttr,
-        StatFs, Timestamp, VNode, MappingIo, WriteAt, WriteBytes, WriteError, WriteReq, WriteResult, Xattr,
+        StatFs, Timestamp, VNode, MappingIo, WriteBytes, WriteError, WriteReq, WriteResult, Xattr,
     },
 };
 use crate::memory::file_map::RemovedFrom;
@@ -28,6 +28,29 @@ pub struct Ext2Adapter {
 impl Ext2Adapter {
     pub fn new(mount: MountPin) -> Self {
         Self { mount }
+    }
+
+    /// Those that a disk came with can be read. None is written.
+    pub fn read_attribute(&self, ino: u64, op: Xattr<'_>, cred: Option<&Credentials>) -> Result<usize, Errno> {
+        if !matches!(op, Xattr::Get { .. } | Xattr::List { .. }) {
+            return Err(Errno(EOPNOTSUPP));
+        }
+        let attrs = self.getattr(ino)?.attrs;
+        let list = cred.and_then(|cred| crate::fs::vfs::acl::access(self, ino, attrs, cred));
+        xattr::check(&op, attrs, list.as_ref(), cred)?;
+        let guard = read_mount(self.mount).map_err(errno)?;
+        let fs = guard.as_ref().ok_or(Errno(EIO))?;
+        let ino = ext2::ino32(ino)?;
+        let bytes = match &op {
+            Xattr::Get { name, .. } if xattr::is_acl(name) => {
+                let default = *name == crate::fs::attrs::posix_acl::DEFAULT_NAME;
+                fs.acl(ino, default)?.ok_or(Errno(xattr::ENODATA))?.1.encode().map_err(Errno)?
+            }
+            Xattr::Get { name, .. } => fs.attribute(ino, name).map_err(errno)?.ok_or(Errno(xattr::ENODATA))?,
+            _ => fs.attributes(ino, &|name| xattr::visible(name, cred)).map_err(errno)?,
+        };
+        drop(guard);
+        xattr::copy(op, &bytes)
     }
 
     /// One read of the file from `off` into `parts` in turn, under one guard.
@@ -994,6 +1017,7 @@ impl FileSystem for Ext2Adapter {
         /// What the disk write takes at a time of bytes that no kernel buffer
         /// holds.
         const PIECE: usize = 256 * 1024;
+        swap_files::may_write(self.mount.mount_id, node.ino)?;
         let ino = ext2::ino32(node.ino)?;
         let mut copied = Vec::new();
         if buf.as_slice().is_none() {
@@ -1077,6 +1101,7 @@ impl FileSystem for Ext2Adapter {
     fn preallocate(
         &self, node: &VNode, offset: u64, len: u64, clear_setid: bool,
     ) -> Result<(), Errno> {
+        swap_files::may_write(self.mount.mount_id, node.ino)?;
         let ino = ext2::ino32(node.ino)?;
         let acquire = || write_mount(self.mount).and_then(|guard| guard.wait_for_inode(ino)).map_err(errno);
         let mut guard = acquire()?;
@@ -1130,6 +1155,7 @@ impl FileSystem for Ext2Adapter {
         &self, node: &VNode, size: u64, clear_setid: bool,
         check: &dyn Fn(NodeAttrs) -> Result<(), Errno>,
     ) -> Result<(), Errno> {
+        swap_files::may_write(self.mount.mount_id, node.ino)?;
         let ino = ext2::ino32(node.ino)?;
         let mut guard = write_mount(self.mount)
             .map_err(errno)?
@@ -1233,26 +1259,8 @@ impl FileSystem for Ext2Adapter {
         ext2::request_map_eviction();
     }
 
-    /// Those that a disk came with can be read. None is written.
+    #[cfg(not(test))]
     fn xattr_as(&self, ino: u64, op: Xattr<'_>, cred: Option<&Credentials>) -> Result<usize, Errno> {
-        if !matches!(op, Xattr::Get { .. } | Xattr::List { .. }) {
-            return Err(Errno(EOPNOTSUPP));
-        }
-        let attrs = self.getattr(ino)?.attrs;
-        let list = cred.and_then(|cred| crate::fs::vfs::acl::access(self, ino, attrs, cred));
-        xattr::check(&op, attrs, list.as_ref(), cred)?;
-        let guard = read_mount(self.mount).map_err(errno)?;
-        let fs = guard.as_ref().ok_or(Errno(EIO))?;
-        let ino = ext2::ino32(ino)?;
-        let bytes = match &op {
-            Xattr::Get { name, .. } if xattr::is_acl(name) => {
-                let default = *name == crate::fs::attrs::posix_acl::DEFAULT_NAME;
-                fs.acl(ino, default)?.ok_or(Errno(xattr::ENODATA))?.1.encode().map_err(Errno)?
-            }
-            Xattr::Get { name, .. } => fs.attribute(ino, name).map_err(errno)?.ok_or(Errno(xattr::ENODATA))?,
-            _ => fs.attributes(ino, &|name| xattr::visible(name, cred)).map_err(errno)?,
-        };
-        drop(guard);
-        xattr::copy(op, &bytes)
+        self.read_attribute(ino, op, cred)
     }
 }

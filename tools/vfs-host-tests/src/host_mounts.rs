@@ -204,6 +204,10 @@ pub fn zeroed_device() -> Box<dyn block::BlockDevice> {
 }
 
 pub fn mount_root_device(device: Box<dyn block::BlockDevice>) -> Result<Arc<dyn crate::vfs::FileSystem>, &'static str> {
+    Ok(mount_adapter(device)?)
+}
+
+pub fn mount_adapter(device: Box<dyn block::BlockDevice>) -> Result<Arc<crate::adapter::Ext2Adapter>, &'static str> {
     let sb = Ext2Superblock::read_from(device.as_ref()).map_err(|_| "superblock")?;
     let groups = Ext2BlockGroupDesc::read_table(device.as_ref(), &sb).map_err(|_| "groups")?;
     let fs = Ext2Fs::host_new(device, sb, groups);

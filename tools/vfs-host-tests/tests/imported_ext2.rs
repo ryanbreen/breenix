@@ -1,13 +1,14 @@
 //! What another system keeps in an ext filesystem and this one goes by: access
 //! control lists, and fractions of a second. The images are e2fsprogs'.
 use crate::{
+    adapter::Ext2Adapter,
     attrs::{
         posix_acl::{self, Acl},
         InodeAttrs,
     },
     block::{BlockDevice, BlockError},
     errno::Errno,
-    host_mounts::mount_root_device,
+    host_mounts::mount_adapter,
     permissions::Credentials,
     syscall_errno::*,
     vfs::{acl::may, FileSystem, NewNode, SetAttr, Timestamp, Xattr},
@@ -43,7 +44,7 @@ impl BlockDevice for Image {
 
 /// A filesystem that mke2fs made and `commands` of debugfs(8) changed, which
 /// find `files` by their names here.
-pub fn made(name: &str, files: &[(&str, Vec<u8>)], commands: &str) -> Arc<dyn FileSystem> {
+pub fn made(name: &str, files: &[(&str, Vec<u8>)], commands: &str) -> Arc<Ext2Adapter> {
     let folder = std::env::temp_dir().join(format!("imported-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
     for (name, bytes) in files {
@@ -61,7 +62,7 @@ pub fn made(name: &str, files: &[(&str, Vec<u8>)], commands: &str) -> Arc<dyn Fi
     }
     let image = std::fs::read(folder.join("image")).unwrap();
     std::fs::remove_dir_all(&folder).unwrap();
-    mount_root_device(Box::new(Image(Mutex::new(image)))).unwrap()
+    mount_adapter(Box::new(Image(Mutex::new(image)))).unwrap()
 }
 
 /// acl(5) in the form of getxattr(2).
@@ -90,7 +91,7 @@ fn mixed(mask: u16) -> Vec<u8> {
     ])
 }
 
-fn lists(name: &str) -> Arc<dyn FileSystem> {
+fn lists(name: &str) -> Arc<Ext2Adapter> {
     let owner = |name: &str, mode: &str| {
         format!("set_inode_field {name} uid 3\nset_inode_field {name} gid 4\nset_inode_field {name} mode {mode}\n")
     };
@@ -158,9 +159,9 @@ fn a_list_is_shown_and_not_changed() {
     let (shared, folder) = (find(fs, b"shared"), find(fs, b"folder"));
     let mut bytes = [0; 256];
     for (ino, name) in [(shared, posix_acl::ACCESS_NAME), (folder, posix_acl::DEFAULT_NAME)] {
-        let read = fs.xattr_as(ino, Xattr::Get { name, value: &mut bytes }, None).unwrap();
+        let read = fs.read_attribute(ino, Xattr::Get { name, value: &mut bytes }, None).unwrap();
         assert_eq!(Acl::parse(&bytes[..read]).unwrap(), Acl::parse(&mixed(6)).unwrap());
-        let read = fs.xattr_as(ino, Xattr::List { names: &mut bytes }, None).unwrap();
+        let read = fs.read_attribute(ino, Xattr::List { names: &mut bytes }, None).unwrap();
         assert_eq!(&bytes[..read], [name, b"\0"].concat());
     }
     let mode = |ino| fs.getattr(ino).unwrap().attrs.mode & 0o7777;

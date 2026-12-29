@@ -6,13 +6,18 @@
 //! swapon(2) calls `keep` and then asks for the file's link count, which takes
 //! the same lock. So a removal either is refused or has ended by then, and its
 //! file has no name.
+//!
+//! No program writes one or changes its length: ETXTBSY, as open(2) has it for
+//! O_TRUNC. swapon(2) refuses a file that somebody has open for writing after
+//! it called `keep`, so a write is refused here or has ended by then. BreenFS
+//! refuses writes to the file of any loop device by itself.
 use crate::fs::errno::Errno;
-use crate::sync::SpinLock;
-use crate::syscall::errno::{EBUSY, ENOMEM, EPERM};
+use crate::irq_safe_mutex::IrqSafeMutex;
+use crate::syscall::errno::{EBUSY, ENOMEM, EPERM, ETXTBSY};
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
-static FILES: SpinLock<Vec<(usize, u64)>> = SpinLock::new(Vec::new());
+static FILES: IrqSafeMutex<Vec<(usize, u64)>> = IrqSafeMutex::new(Vec::new());
 /// How many there are, for every removal to see without the lock.
 static COUNT: AtomicUsize = AtomicUsize::new(0);
 
@@ -40,9 +45,18 @@ impl Drop for Kept {
     }
 }
 
+fn is_kept(mount: usize, ino: u64) -> bool {
+    COUNT.load(Ordering::Acquire) != 0 && FILES.lock().contains(&(mount, ino))
+}
+
 pub fn may_unlink(mount: usize, ino: u64) -> Result<(), Errno> {
-    if COUNT.load(Ordering::Acquire) != 0 && FILES.lock().contains(&(mount, ino)) {
-        return Err(Errno(EPERM));
+    if is_kept(mount, ino) { Err(Errno(EPERM)) } else { Ok(()) }
+}
+
+/// The thread of the loop device that the area is on writes the pages.
+pub fn may_write(mount: usize, ino: u64) -> Result<(), Errno> {
+    if is_kept(mount, ino) && !crate::block::stacked::is_worker(crate::fs::breenfs::node_cache::thread_token()) {
+        return Err(Errno(ETXTBSY));
     }
     Ok(())
 }

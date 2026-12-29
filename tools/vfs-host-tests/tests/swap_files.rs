@@ -68,10 +68,30 @@ pub fn check(fs: &dyn FileSystem, holes: bool) {
     assert_eq!(fs.getattr(area.ino).unwrap().nlink, 0);
 }
 
+/// open(2): a swap file is not cut (ETXTBSY), nor is it written, but by the
+/// thread of the loop device that has it.
+pub fn check_writes(fs: &dyn FileSystem) {
+    let ino = fs.create(fs.root().unwrap(), b"full", NewNode::Regular { attrs: InodeAttrs::new(0o600, 0, 0) }).unwrap();
+    let node = fs.open(ino).unwrap();
+    write(fs, &node, WriteAt::Offset(0), &[6; 4096]).unwrap();
+    let kept = swap_files::keep(node.mount, ino).unwrap();
+    assert_eq!(write(fs, &node, WriteAt::Offset(0), &[7]), Err(Errno(ETXTBSY)));
+    assert_eq!(write(fs, &node, WriteAt::Append, &[7]), Err(Errno(ETXTBSY)));
+    assert_eq!(fs.resize(&node, 0, false, &|_| Ok(())), Err(Errno(ETXTBSY)));
+    assert_eq!(fs.fallocate(&node, 0, 0, 8192, false), Err(Errno(ETXTBSY)));
+    let worker = crate::block::stacked::Worker::enter(crate::fs::breenfs::node_cache::thread_token()).unwrap();
+    assert_eq!(write(fs, &node, WriteAt::Offset(0), &[8; 4096]), Ok(0));
+    drop((worker, kept));
+    assert_eq!(fs.getattr(ino).unwrap().size, 4096);
+    fs.resize(&node, 0, false, &|_| Ok(())).unwrap();
+}
+
 #[test]
 fn ext2_keeps_a_swap_file() {
     let disk = Fixture::new();
-    check(&crate::adapter::Ext2Adapter::new(disk.pin()), true);
+    let fs = crate::adapter::Ext2Adapter::new(disk.pin());
+    check(&fs, true);
+    check_writes(&fs);
 }
 
 #[test]

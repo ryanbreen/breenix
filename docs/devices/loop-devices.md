@@ -46,10 +46,15 @@ the file below it. The partitions go with the file.
 | `LOOP_SET_FD` | Attach a regular file, whole, with 512-byte blocks. EBUSY if the device has a file or is still closing the last one, EBADF for a descriptor that cannot be read, EINVAL for another kind of file. A descriptor that cannot be written makes the device read-only. For a device that can be written, EBUSY if a shared mapping can store into the file or its filesystem is frozen |
 | `LOOP_CONFIGURE` | The same with the block size, offset, limit, name, `LO_FLAGS_READ_ONLY`, `LO_FLAGS_AUTOCLEAR`, and `LO_FLAGS_PARTSCAN` in one step |
 | `LOOP_CLR_FD` | Detach. EBUSY while a filesystem is mounted from the device. If the node is open elsewhere, the file is detached at the last close and the status shows `LO_FLAGS_AUTOCLEAR`; otherwise it is synced and closed when the request returns. EIO if that sync, or an earlier write that no flush reported, failed; the file is detached even so. It waits as long as that sync does, for the thaw of a frozen filesystem too, and other devices do not wait with it |
-| `LOOP_GET_STATUS64`, `LOOP_SET_STATUS64` | The offset, limit, name, and flags. Setting changes the autoclear and partition scan flags and no other. A new offset or limit is EBUSY while mounted |
-| `LOOP_SET_CAPACITY` | Read the file's length again. A mounted device can grow, unless into bytes that are mounted through another device (EBUSY), and shrinking one is EBUSY |
-| `LOOP_SET_BLOCK_SIZE` | 512, 1024, 2048, or 4096, else EINVAL. A change is EBUSY while mounted |
+| `LOOP_GET_STATUS64`, `LOOP_SET_STATUS64` | The offset, limit, name, and flags. Setting changes the autoclear and partition scan flags and no other. A new offset or limit is EBUSY while the device is in use (below) |
+| `LOOP_SET_CAPACITY` | Read the file's length again. A mounted device can grow, unless into bytes that are mounted through another device (EBUSY), and shrinking one that is in use is EBUSY |
+| `LOOP_SET_BLOCK_SIZE` | 512, 1024, 2048, or 4096, else EINVAL. A change is EBUSY while the device is in use |
 | `BLKROSET` | Later opens for writing are EROFS and later mounts find a read-only device, until it is cleared or the file is detached |
+
+A device is in use while it or one of its partitions is mounted, is swap, or is open in a program that has written to it.
+The caller's own descriptor for the whole device does not count. An open that has not written yet is not in the way: a
+partition that was open when the device's blocks moved reads as an empty disk, and never as bytes outside the range that
+it was opened with.
 
 The requests that need the file's length (`LOOP_SET_STATUS64`, `LOOP_SET_CAPACITY`, and `LOOP_SET_BLOCK_SIZE`) are
 ENXIO if the file is detached while they ask for it.
@@ -90,7 +95,8 @@ A filesystem believes that it alone writes its blocks. Three rules keep that so 
   cache, and what the cache keeps for the old one is dropped. A later file on the same number is not read through them.
 - Autoclear detaches the file when the last open or mount goes, so an open right after that finds a device without a
   file. A close can hold the process manager's lock, so it leaves the sync and the close of the file to the device's
-  thread. Until those are done, attaching another file is EBUSY.
+  thread. Until those are done, attaching another file is EBUSY. umount(2) of a filesystem on such a device, and
+  swapoff(2) of a file, return after the close, so the filesystem that has the file can be unmounted next.
 
 ## What may wait for what
 

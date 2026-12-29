@@ -196,10 +196,10 @@
   {
    "file": "kernel/src/block/claims.rs",
    "owner": "E1-18",
-   "error": "ENOMEM from mount(2) or open(2)",
-   "rollback": "before the mount or the descriptor exists",
+   "error": "ENOMEM from mount(2), open(2), swapon(2), or the loop ioctls",
+   "rollback": "before the mount, the descriptor, the swap area, or the move exists",
    "functions": [
-    "Claim::take"
+    "Claim::put"
    ],
    "status": "converted",
    "reason": "The push follows a try_reserve of one entry."
@@ -1812,6 +1812,17 @@
    "reason": "The buffer for pieces of the caller's pages is reserved first; resize fills that room."
   },
   {
+   "file": "kernel/src/fs/ext2/acl.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM from the check of a right or getxattr(2)",
+   "rollback": "nothing is changed",
+   "functions": [
+    "decode"
+   ],
+   "status": "converted",
+   "reason": "A try_reserve_exact secures the room for every entry."
+  },
+  {
    "file": "kernel/src/fs/ext2/block_group.rs",
    "owner": "E1-15",
    "error": "ENOMEM through ext2/errno.rs (\"No memory for ...\"), or BlockError::OutOfMemory",
@@ -1890,6 +1901,17 @@
     "select"
    ],
    "status": "converted"
+  },
+  {
+   "file": "kernel/src/fs/ext2/inode.rs",
+   "owner": "E1-15",
+   "error": "none: the copy is kept only where its caller made room for it",
+   "rollback": "before the inode is written",
+   "functions": [
+    "Ext2Inode::write_with"
+   ],
+   "status": "converted",
+   "reason": "The caller reserves the room for one inode before the change."
   },
   {
    "file": "kernel/src/fs/ext2/inode_index.rs",
@@ -1986,10 +2008,12 @@
    "rollback": "before the operation's first disk write (activation, bitmap, inode or directory block): plans, copies and batches are reserved first; a refused reclaim batch retries",
    "functions": [
     "Ext2Fs::begin_resize_file_as",
+    "Ext2Fs::finalize_metadata",
     "Ext2Fs::finalize_orphans",
     "Ext2Fs::finalize_shrinks",
     "Ext2Fs::mapped_writeback_handles",
     "Ext2Fs::mount",
+    "Ext2Fs::queue_shrink",
     "Ext2Fs::read_file_content_coherent_unless",
     "Ext2WriteGuard::finish_shrink",
     "mount_explicit_device",
@@ -2074,6 +2098,17 @@
    ],
    "status": "converted",
    "reason": "A try_reserve secures the room before each push, extend, or resize."
+  },
+  {
+   "file": "kernel/src/fs/ext2/write.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM from fallocate(2)",
+   "rollback": "before the first block is taken",
+   "functions": [
+    "Preallocation::new"
+   ],
+   "status": "converted",
+   "reason": "A try_reserve of one entry comes before the push."
   },
   {
    "file": "kernel/src/fs/ext2/xattr.rs",
@@ -2649,10 +2684,22 @@
     "MountTable::claim",
     "MountTable::copy_space",
     "MountTable::insert",
+    "MountTable::insert_beside",
     "MountTable::pivot",
     "MountTable::split",
     "copy_bytes"
    ]
+  },
+  {
+   "file": "kernel/src/fs/vfs/swap_files.rs",
+   "owner": "E1-14",
+   "error": "ENOMEM from swapon(2)",
+   "rollback": "before the swap area exists",
+   "functions": [
+    "keep"
+   ],
+   "status": "converted",
+   "reason": "A try_reserve of one entry comes before the push."
   },
   {
    "file": "kernel/src/fs/tmpfs/dir.rs",
@@ -7844,6 +7891,7 @@
    "error": "ENOMEM",
    "rollback": "before the dentry, fd or lock is published",
    "functions": [
+    "Pages::flush",
     "Pages::page",
     "Pages::shed",
     "buffer"
@@ -7887,6 +7935,7 @@
    "error": "ENOMEM",
    "rollback": "before the dentry, fd or lock is published",
    "functions": [
+    "Rounds::register",
     "kernel::register"
    ],
    "status": "converted",
@@ -7900,6 +7949,9 @@
    "functions": [
     "Chain::push",
     "Volume::chain",
+    "Volume::cut",
+    "Volume::defer",
+    "Volume::goes_last",
     "Volume::grow"
    ],
    "status": "converted",

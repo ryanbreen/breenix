@@ -1274,7 +1274,9 @@ fn a_failed_filesystem_is_unmounted_by_force_alone() {
 
 #[test]
 fn an_active_swap_file_keeps_its_name() {
-    crate::swap_files::check(&*mounted(&FAT32.make(), "").unwrap(), false);
+    let fs = mounted(&FAT32.make(), "").unwrap();
+    crate::swap_files::check(&*fs, false);
+    crate::swap_files::check_writes(&*fs);
 }
 
 /// A disk that waits in a flush until it is let go.
