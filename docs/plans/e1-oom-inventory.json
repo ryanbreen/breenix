@@ -2528,6 +2528,7 @@
    "rollback": "before the dentry, fd or lock is published",
    "functions": [
     "HeldName::new",
+    "HeldName::owned",
     "HeldName::text",
     "replace_prefix"
    ],
