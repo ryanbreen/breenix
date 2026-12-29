@@ -361,7 +361,9 @@ static INTERFACES: Mutex<interface::Table> = Mutex::new(interface::Table::new())
 
 /// Make `eth0`'s device receive multicast frames to any group while its
 /// multicast list (SIOCADDMULTI, netdevice(7)) has a group, a socket is in an
-/// IPv4 group there, or IPv6 is on, and to no group otherwise; `passes_multicast` then picks. The
+/// IPv4 group there, IPv6 is on, or a packet socket asks for them, and to no
+/// group otherwise; `takes_frame` then picks. It receives frames for other
+/// hosts while a packet socket asks for those (packet(7) PACKET_MR_PROMISC). The
 /// BCM5720 and e1000 filter in hardware; the virtio device filters only with
 /// VIRTIO_NET_F_CTRL_RX, which this driver does not negotiate, and then on a
 /// best-effort basis (virtio 1.2 section 5.1.6.5.1), so it and the RTL8139
@@ -371,22 +373,23 @@ pub(crate) fn apply_multicast_filter() {
     let wanted = || {
         let _guard = net_lock_guard();
         let table = INTERFACES.lock();
-        !table.multicast().is_empty() || inet6::on() || igmp::on()
+        let (groups, promiscuous) = crate::socket::packet::asks();
+        (groups || !table.multicast().is_empty() || inet6::on() || igmp::on(), promiscuous)
     };
-    let mut all = wanted();
+    let (mut all, mut promiscuous) = wanted();
     loop {
         #[cfg(target_arch = "x86_64")]
         if crate::drivers::bcm5720::is_initialized() {
-            crate::drivers::bcm5720::set_all_multicast(all);
+            crate::drivers::bcm5720::set_receive_filter(all, promiscuous);
         }
         if e1000::is_initialized() {
-            e1000::set_all_multicast(all);
+            e1000::set_receive_filter(all, promiscuous);
         }
         let now = wanted();
-        if now == all {
+        if now == (all, promiscuous) {
             return;
         }
-        all = now;
+        (all, promiscuous) = now;
     }
 }
 
@@ -399,6 +402,13 @@ pub(crate) fn passes_multicast(mac: &[u8; 6]) -> bool {
     let _guard = net_lock_guard();
     let table = INTERFACES.lock();
     link_layer::passes_multicast_list(mac, table.multicast())
+}
+
+/// Whether the stack takes a received frame to `mac`: not one for another host,
+/// which the device passes only while a packet socket has it do so.
+fn takes_frame(mac: &[u8; 6]) -> bool {
+    let other = mac[0] & 1 == 0 && crate::socket::packet::promiscuous() && own_mac() != Some(*mac);
+    !other && passes_multicast(mac)
 }
 
 fn configure_static(config: &StaticConfig) {
@@ -1495,7 +1505,7 @@ fn process_packet_frames(packet: &net_mmio::RxFrame, batch: &mut tcp::RxBatch) -
             let plain = ip.header.len() == ipv4::IPV4_HEADER_MIN_SIZE && !crate::socket::icmp::any_raw();
             if ip.protocol == ipv4::PROTOCOL_TCP && plain && !ip.is_fragment() {
                 tap_received_frames(frames);
-                if !passes_multicast(&frame.dst_mac) {
+                if !takes_frame(&frame.dst_mac) {
                     return Ok(());
                 }
                 begin_frame(&frame, frames.len());
@@ -1504,7 +1514,8 @@ fn process_packet_frames(packet: &net_mmio::RxFrame, batch: &mut tcp::RxBatch) -
             }
         }
     }
-    if frame.ethertype == ethernet::ETHERTYPE_IPV6 && passes_multicast(&frame.dst_mac) {
+    let plain6 = frame.ethertype == ethernet::ETHERTYPE_IPV6 && !crate::socket::icmp6::any_open();
+    if plain6 && takes_frame(&frame.dst_mac) {
         let available = frames.len() - ethernet::ETHERNET_HEADER_SIZE;
         let ip = ipv6::Ipv6Packet::parse_header(frame.payload, interface::Link::Ethernet);
         if let Some(ip) = ip.filter(|ip| inet6::takes_tcp(&frame.dst_mac, ip, available)) {
@@ -1562,7 +1573,7 @@ fn process_packet(data: &[u8]) {
     crate::socket::packet::tap(data, false, None);
     if let Some(frame) = ethernet::EthernetFrame::parse(data) {
         // The device does not filter by group: this does.
-        if !passes_multicast(&frame.dst_mac) {
+        if !takes_frame(&frame.dst_mac) {
             return;
         }
         begin_frame(&frame, data.len());
@@ -1896,14 +1907,45 @@ pub fn is_broadcast_addr_in(cfg: &NetConfig, addr: [u8; 4]) -> bool {
 
 /// Send a packet through `lo`, which delivers it to this host.
 fn send_loopback(ip_packet: Vec<u8>) -> Result<(), TxError> {
-    let bytes = ethernet::ETHERNET_HEADER_SIZE + ip_packet.len();
-    let queued = enqueue_local_packet(ip_packet, interface::Link::Loopback);
+    send_looped(ip_packet, interface::Link::Loopback)?;
+    counters::count(Mib::IpOutTransmits);
+    Ok(())
+}
+
+/// Send a packet through `lo`, to be received on `link`, the interface whose
+/// address it is to. Packet sockets see it before anyone can answer it.
+fn send_looped(ip_packet: Vec<u8>, link: interface::Link) -> Result<(), TxError> {
+    crate::socket::packet::tap_loopback(&ip_packet);
+    count_looped(ethernet::ETHERNET_HEADER_SIZE + ip_packet.len(), enqueue_local_packet(ip_packet, link))
+}
+
+fn count_looped(bytes: usize, queued: Result<(), TxError>) -> Result<(), TxError> {
     counters::LOOPBACK.sent(bytes, queued.is_ok());
     if queued.is_ok() {
         counters::LOOPBACK.received(bytes, &[0; 6]);
-        counters::count(Mib::IpOutTransmits);
     }
     queued
+}
+
+/// Send the frame that a packet socket built through `lo`: this host receives
+/// the packet in it when it is to one of its addresses.
+pub(crate) fn loop_frame(frame: &[u8]) -> Result<(), TxError> {
+    let Some((header, packet)) = frame.split_first_chunk::<{ ethernet::ETHERNET_HEADER_SIZE }>() else {
+        return Ok(());
+    };
+    let own = match u16::from_be_bytes([header[12], header[13]]) {
+        ethernet::ETHERTYPE_IPV4 => ipv4::Ipv4Packet::parse(packet).is_some_and(|ip| is_local_addr(ip.dst_ip)),
+        ethernet::ETHERTYPE_IPV6 => ipv6::Ipv6Packet::parse(packet, interface::Link::Loopback)
+            .is_some_and(|ip| ip.dst == ipv6::LOOPBACK || inet6::is_own(&ip.dst)),
+        _ => false,
+    };
+    if !own {
+        return count_looped(frame.len(), Ok(()));
+    }
+    let mut copy = Vec::new();
+    copy.try_reserve_exact(packet.len()).map_err(|_| TxError::NoBufs)?;
+    copy.extend_from_slice(packet);
+    count_looped(frame.len(), enqueue_local_packet(copy, interface::Link::Loopback))
 }
 
 /// Queue a packet for this host, to be received on `link`.

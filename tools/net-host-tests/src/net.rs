@@ -53,6 +53,10 @@ mod ipv6 {
 mod link_layer;
 #[path = "link_needs_checks.rs"]
 mod link_needs_checks;
+#[path = "../../../kernel/src/socket/filter.rs"]
+mod filter;
+#[path = "filter_checks.rs"]
+mod filter_checks;
 
 #[path = "arp_checks.rs"]
 mod arp_checks;

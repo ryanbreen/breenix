@@ -298,6 +298,9 @@ pub fn enqueue_local_packet(packet: Vec<u8>, link: interface::Link) -> Result<()
     assert_eq!(inet6::handle_local(&packet, link), ipv4::Handled::Done);
     Ok(())
 }
+pub fn send_looped(packet: Vec<u8>, link: interface::Link) -> Result<(), TxError> {
+    enqueue_local_packet(packet, link)
+}
 std::thread_local! {
     /// Run once inside the next output, after UDP has released its socket
     /// state, as another sender on the same socket would run meanwhile.

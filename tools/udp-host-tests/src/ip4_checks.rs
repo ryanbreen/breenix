@@ -193,7 +193,9 @@ fn a_group_is_joined_told_of_and_heard() {
         sk
     });
     // Nobody here is in it yet.
-    let first = sent(|| drop(send(&sk, b"x", Some(inet(GROUP, port)))));
+    let first = sent(|| {
+        let _ = send(&sk, b"x", Some(inet(GROUP, port)));
+    });
     assert_eq!((first.len(), first[0][8]), (1, 1), "it stays on the link");
     assert_eq!([&any, &group, &own].map(hears), [false; 3]);
     // Two reports of its coming, and two of its going.

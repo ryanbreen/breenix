@@ -472,7 +472,9 @@ impl Answer {
             m.put(&[0; 4]);
             m.put(&ino.to_ne_bytes());
             // The table's clock has 100 ticks a second.
-            for number in [row.ticks.saturating_mul(10) as u32, row.rx as u32, row.tx as u32, uid, ino as u32] {
+            // sock_diag(7) has 32 bits for the inode, and 0 is none.
+            let inode = u32::try_from(ino).unwrap_or(0);
+            for number in [row.ticks.saturating_mul(10) as u32, row.rx as u32, row.tx as u32, uid, inode] {
                 m.put(&number.to_ne_bytes());
             }
         });

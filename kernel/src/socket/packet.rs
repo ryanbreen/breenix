@@ -7,36 +7,50 @@
 //!   network order: ETH_P_ALL takes frames of any type, 0 takes no frame.
 //! - A socket receives the frames `eth0` receives, and those it sends except
 //!   the socket's own, each with a `struct sockaddr_ll` saying who sent it and
-//!   how it was addressed (PACKET_HOST, BROADCAST, MULTICAST, OUTGOING). A
-//!   frame to a multicast group passes only when the group is on `eth0`'s
-//!   list (SIOCADDMULTI) or is the broadcast address.
-//! - A send goes out of `eth0` as it is (SOCK_RAW) or behind the header built
-//!   from the destination's address and protocol (SOCK_DGRAM).
+//!   how it was addressed (PACKET_HOST, BROADCAST, MULTICAST, OTHERHOST,
+//!   OUTGOING). A frame to a multicast group passes only when the host takes
+//!   the group or a socket asks for it.
+//! - A packet that goes through `lo` is received twice, on its way out and on
+//!   its way in, behind an Ethernet header without addresses. Of what the host
+//!   sends, a socket for one ethertype sees nothing, as on Linux.
+//! - PACKET_ADD_MEMBERSHIP asks `eth0` for a group, for all groups, or for
+//!   every frame (promiscuous mode), until PACKET_DROP_MEMBERSHIP or the
+//!   socket's end. What it brings, every packet socket receives.
+//! - SO_ATTACH_FILTER's program (`filter.rs`) picks and cuts what is queued,
+//!   and SO_LOCK_FILTER keeps it.
+//! - PACKET_STATISTICS counts the packets, and among them those that found no
+//!   room, since it was last asked. SO_TIMESTAMP and SO_TIMESTAMPNS tell when a
+//!   packet came.
+//! - A send goes out of its interface as it is (SOCK_RAW) or behind the header
+//!   built from the destination's address and protocol (SOCK_DGRAM).
 //!
-//! Stubs, documented as such: `lo` keeps no Ethernet frames here, so a socket
-//! bound to it receives no frame and a send through it is EOPNOTSUPP;
-//! PACKET_ADD_MEMBERSHIP and PACKET_DROP_MEMBERSHIP are EOPNOTSUPP (use
-//! SIOCADDMULTI); frames the virtio device segments for TCP are not seen.
-//! connect, listen, accept, shutdown, and getpeername are EOPNOTSUPP, as
-//! Linux answered them.
+//! Not here: the rings of PACKET_RX_RING and PACKET_TX_RING, PACKET_AUXDATA,
+//! and PACKET_FANOUT, which are ENOPROTOOPT. connect, listen, accept, shutdown,
+//! and getpeername are EOPNOTSUPP, as Linux answered them.
 //!
-//! Lock order: the registry, then a socket's state. The receive and send
-//! paths only try the registry.
+//! Lock order: the registry, then a socket's state. What the sockets ask of the
+//! device has a lock of its own, with no other inside.
 
 use alloc::collections::VecDeque;
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use super::addr::SockAddr;
-use super::datagram::poll_bits;
-use super::object::{ProtoOps, RecvMsg, SendMsg, Socket, SocketProto};
+use super::datagram::{now, poll_bits};
+use super::filter::{self, Filter};
+use super::object::{OptBuf, ProtoOps, RecvMsg, SendMsg, Socket, SocketProto};
+use super::opts::{int_value, SOL_SOCKET, SO_DETACH_FILTER, SO_LOCK_FILTER};
 use super::wait::wait_until;
-use crate::net::link_layer::{self, Frame, LinkAddr, AF_PACKET, ARPHRD_ETHER};
+use crate::net::ethernet::{ETHERTYPE_IPV4, ETHERTYPE_IPV6};
+use crate::net::link_layer::{
+    self, Frame, LinkAddr, AF_PACKET, ARPHRD_ETHER, ARPHRD_LOOPBACK, ETHERNET_HEADER, PACKET_MULTICAST,
+    PACKET_OTHERHOST,
+};
 use crate::process::privilege::{require, Operation};
 use crate::sync::IrqSpinLock;
 use crate::syscall::errno::{
-    EAGAIN, EINVAL, EMSGSIZE, ENETDOWN, ENOBUFS, ENOMEM, ENOPROTOOPT, ENXIO, EOPNOTSUPP,
+    EAGAIN, EINVAL, EMSGSIZE, ENETDOWN, ENOBUFS, ENODEV, ENOENT, ENOMEM, ENOPROTOOPT, ENXIO, EOPNOTSUPP, EPERM,
 };
 
 const SOCK_RAW: u16 = 3;
@@ -46,20 +60,115 @@ const MSG_PEEK: u32 = 0x2;
 const MSG_TRUNC: u32 = 0x20;
 const MSG_DONTWAIT: u32 = 0x40;
 const MSG_ERRQUEUE: u32 = 0x2000;
-/// SOL_PACKET and its membership options (the libc crate's numbers).
+/// SOL_PACKET and its options (the libc crate's numbers).
 const SOL_PACKET: i32 = 263;
 const PACKET_ADD_MEMBERSHIP: i32 = 1;
 const PACKET_DROP_MEMBERSHIP: i32 = 2;
-/// The libc crate's ARPHRD_LOOPBACK, `lo`'s hardware type.
-const ARPHRD_LOOPBACK: u16 = 772;
+const PACKET_STATISTICS: i32 = 6;
+// What a membership asks for (packet(7)).
+const PACKET_MR_MULTICAST: u16 = 0;
+const PACKET_MR_PROMISC: u16 = 1;
+const PACKET_MR_ALLMULTI: u16 = 2;
+/// Another address for this host, for which `eth0` has to take every frame.
+const PACKET_MR_UNICAST: u16 = 3;
 /// The interface indexes SIOCGIFINDEX gives `lo` and `eth0`.
 const LOOPBACK_INDEX: i32 = 1;
 const ETHERNET_INDEX: i32 = 2;
-const ETHERNET_HEADER: usize = 14;
 
 struct Received {
     from: LinkAddr,
+    /// When it came: nanoseconds since the epoch.
+    time: u64,
     data: Vec<u8>,
+}
+
+/// A struct packet_mreq: what a socket asks of an interface.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Membership {
+    ifindex: i32,
+    kind: u16,
+    len: u16,
+    addr: [u8; 8],
+}
+
+impl Membership {
+    /// The most of one socket.
+    const MAX: usize = 64;
+
+    /// EINVAL for less than the structure, and for an address longer than it.
+    fn parse(value: &[u8]) -> Result<Self, i32> {
+        let value: &[u8; 16] = value.first_chunk().ok_or(EINVAL)?;
+        let [a, b, c, d, kind @ .., e, f, _, _, _, _, _, _, _, _] = *value;
+        let mut addr = [0; 8];
+        addr.copy_from_slice(&value[8..]);
+        let len = u16::from_ne_bytes([e, f]);
+        if usize::from(len) > addr.len() {
+            return Err(EINVAL);
+        }
+        Ok(Self { ifindex: i32::from_ne_bytes([a, b, c, d]), kind: u16::from_ne_bytes(kind), len, addr })
+    }
+
+    fn group(&self) -> [u8; 6] {
+        core::array::from_fn(|n| self.addr[n])
+    }
+}
+
+/// What the packet sockets ask of `eth0` together: how many ask for every
+/// frame, how many for every group, and the groups that others ask for, one as
+/// often as it is asked for.
+struct Asked {
+    promiscuous: usize,
+    all: usize,
+    groups: Vec<[u8; 6]>,
+}
+
+static ASKED: IrqSpinLock<Asked> = IrqSpinLock::new(Asked { promiscuous: 0, all: 0, groups: Vec::new() });
+/// `ASKED.promiscuous` is not 0, for the receive path to read without its lock.
+static PROMISCUOUS: AtomicBool = AtomicBool::new(false);
+
+/// Whether `eth0` receives the frames for other hosts.
+pub fn promiscuous() -> bool {
+    PROMISCUOUS.load(Ordering::Acquire)
+}
+
+/// Whether the sockets ask `eth0` for multicast groups, and for every frame.
+pub fn asks() -> (bool, bool) {
+    let asked = ASKED.lock();
+    (asked.all != 0 || !asked.groups.is_empty(), asked.promiscuous != 0)
+}
+
+/// Whether a socket asks for the group of a frame to `mac`.
+fn asks_for(mac: &[u8; 6]) -> bool {
+    let asked = ASKED.lock();
+    asked.promiscuous != 0 || asked.all != 0 || asked.groups.contains(mac)
+}
+
+/// Ask `eth0` for what `membership` says, or no longer. `lo` has it all.
+fn ask(membership: &Membership, more: bool) -> Result<(), i32> {
+    if membership.ifindex != ETHERNET_INDEX {
+        return Ok(());
+    }
+    {
+        let mut asked = ASKED.lock();
+        let count = |count: &mut usize| *count = if more { *count + 1 } else { count.saturating_sub(1) };
+        match membership.kind {
+            PACKET_MR_PROMISC | PACKET_MR_UNICAST => count(&mut asked.promiscuous),
+            PACKET_MR_ALLMULTI => count(&mut asked.all),
+            PACKET_MR_MULTICAST if more => {
+                asked.groups.try_reserve(1).map_err(|_| ENOBUFS)?;
+                asked.groups.push(membership.group());
+            }
+            PACKET_MR_MULTICAST => {
+                if let Some(at) = asked.groups.iter().position(|group| *group == membership.group()) {
+                    asked.groups.swap_remove(at);
+                }
+            }
+            _ => {}
+        }
+        PROMISCUOUS.store(asked.promiscuous != 0, Ordering::Release);
+    }
+    crate::net::apply_multicast_filter();
+    Ok(())
 }
 
 struct State {
@@ -70,13 +179,31 @@ struct State {
     rx: VecDeque<Received>,
     /// What `rx` holds, each frame's bookkeeping included.
     bytes: usize,
+    /// PACKET_STATISTICS: the frames taken, and those of them that found no
+    /// room, since it was last read.
+    packets: u32,
+    dropped: u32,
+    filter: Option<Filter>,
+    /// SO_LOCK_FILTER: the filter stays as it is.
+    locked: bool,
+    memberships: Vec<Membership>,
 }
 
 impl State {
     const OVERHEAD: usize = core::mem::size_of::<Received>();
 
     const fn new(protocol: u16) -> Self {
-        Self { protocol, ifindex: 0, rx: VecDeque::new(), bytes: 0 }
+        Self {
+            protocol,
+            ifindex: 0,
+            rx: VecDeque::new(),
+            bytes: 0,
+            packets: 0,
+            dropped: 0,
+            filter: None,
+            locked: false,
+            memberships: Vec::new(),
+        }
     }
 
     fn clear(&mut self) {
@@ -126,9 +253,7 @@ pub fn open(kind: u16, protocol: u16) -> Result<Arc<Socket>, i32> {
 }
 
 /// Give `bytes`, a frame `eth0` received (or sent, `outgoing`), to the packet
-/// sockets that take it, except `sender`. A frame that arrives while a
-/// socket is being opened or closed holds the registry elsewhere, and is not
-/// tapped.
+/// sockets that take it, except `sender`.
 pub fn tap(bytes: &[u8], outgoing: bool, sender: Option<&Socket>) {
     if !any_open() {
         return;
@@ -139,16 +264,43 @@ pub fn tap(bytes: &[u8], outgoing: bool, sender: Option<&Socket>) {
     let Some(frame) = Frame::of(bytes, own, outgoing) else {
         return;
     };
-    if frame.pkttype == link_layer::PACKET_MULTICAST
-        && !bytes.first_chunk().is_some_and(crate::net::passes_multicast)
-    {
+    let passes = |mac| crate::net::passes_multicast(mac) || asks_for(mac);
+    if frame.pkttype == PACKET_MULTICAST && !bytes.first_chunk().is_some_and(passes) {
         return;
     }
+    offer(&frame, ETHERNET_INDEX, sender);
+}
+
+/// Give `packet`, an IP packet that goes through `lo`, to the packet sockets,
+/// on its way out and on its way in.
+pub fn tap_loopback(packet: &[u8]) {
+    if !any_open() {
+        return;
+    }
+    let ethertype = if packet.first().is_some_and(|first| first >> 4 == 6) { ETHERTYPE_IPV6 } else { ETHERTYPE_IPV4 };
+    let mut bytes = Vec::new();
+    if bytes.try_reserve_exact(ETHERNET_HEADER + packet.len()).is_err() {
+        return;
+    }
+    bytes.extend_from_slice(&link_layer::header([0; 6], [0; 6], ethertype));
+    bytes.extend_from_slice(packet);
+    offer_twice(&bytes, None);
+}
+
+/// Give a frame that goes through `lo` to the packet sockets, on its way out
+/// but for `sender` and on its way in. False when it is for another host.
+fn offer_twice(bytes: &[u8], sender: Option<&Socket>) -> bool {
+    let [out, back] = [true, false].map(|outgoing| Frame::of(bytes, [0; 6], outgoing));
+    out.inspect(|frame| offer(frame, LOOPBACK_INDEX, sender));
+    back.inspect(|frame| offer(frame, LOOPBACK_INDEX, None));
+    back.is_some_and(|frame| frame.pkttype != PACKET_OTHERHOST)
+}
+
+fn offer(frame: &Frame, ifindex: i32, sender: Option<&Socket>) {
+    let time = now();
     let mut sockets = Vec::new();
     {
-        let Some(entries) = REGISTRY.try_lock() else {
-            return;
-        };
+        let entries = REGISTRY.lock();
         if sockets.try_reserve_exact(entries.len()).is_err() {
             return;
         }
@@ -163,7 +315,7 @@ pub fn tap(bytes: &[u8], outgoing: bool, sender: Option<&Socket>) {
             continue;
         }
         if let SocketProto::Packet(sock) = &sk.proto {
-            if sock.deliver(&sk, &frame) {
+            if sock.deliver(&sk, frame, ifindex, time) {
                 sk.common.notify_readable();
             }
         }
@@ -181,33 +333,100 @@ impl PacketSock {
         Self { raw: self.raw, state: IrqSpinLock::new(state) }
     }
 
-    /// Queue `frame` if this socket takes it; true when queued.
-    fn deliver(&self, sk: &Socket, frame: &Frame) -> bool {
+    /// Queue `frame`, which passed the interface `ifindex` at `time`, if this
+    /// socket takes it; true when queued.
+    fn deliver(&self, sk: &Socket, frame: &Frame, ifindex: i32, time: u64) -> bool {
         let limit = sk.common.rcvbuf();
+        let hatype = if ifindex == LOOPBACK_INDEX { ARPHRD_LOOPBACK } else { ARPHRD_ETHER };
         self.with_state(|s| {
-            if !frame.wanted_by(s.protocol) || s.ifindex != 0 && s.ifindex != ETHERNET_INDEX {
+            if !frame.wanted_by(s.protocol) || s.ifindex != 0 && s.ifindex != ifindex {
                 return false;
             }
-            let data = frame.data(self.raw);
-            if s.bytes > limit || s.rx.try_reserve(1).is_err() {
-                return false;
+            let mut data = frame.data(self.raw);
+            if let Some(filter) = &s.filter {
+                let taken = filter.run(&filter::Packet {
+                    frame: frame.bytes,
+                    start: frame.bytes.len() - data.len(),
+                    network: ETHERNET_HEADER,
+                    protocol: frame.ethertype,
+                    kind: frame.pkttype,
+                    interface: ifindex,
+                    hardware: hatype,
+                });
+                if taken == 0 {
+                    return false;
+                }
+                data = &data[..data.len().min(taken as usize)];
             }
+            s.packets = s.packets.wrapping_add(1);
             let mut copy = Vec::new();
-            if copy.try_reserve_exact(data.len()).is_err() {
+            if s.bytes > limit || s.rx.try_reserve(1).is_err() || copy.try_reserve_exact(data.len()).is_err() {
+                s.dropped = s.dropped.wrapping_add(1);
                 return false;
             }
             copy.extend_from_slice(data);
             s.bytes += copy.len() + State::OVERHEAD;
-            s.rx.push_back(Received { from: frame.source(ETHERNET_INDEX), data: copy });
+            s.rx.push_back(Received { from: frame.source(ifindex, hatype), time, data: copy });
             true
+        })
+    }
+
+    /// SO_ATTACH_FILTER: take only what `program` says, from now on. EPERM once
+    /// the filter is locked.
+    pub fn attach(&self, program: &[u8]) -> Result<(), i32> {
+        self.replace_filter(Some(Filter::check(program)?))
+    }
+
+    fn replace_filter(&self, mut filter: Option<Filter>) -> Result<(), i32> {
+        // The old one is freed after the lock.
+        self.with_state(|s| {
+            if s.locked {
+                return Err(EPERM);
+            }
+            if filter.is_none() && s.filter.is_none() {
+                return Err(ENOENT);
+            }
+            core::mem::swap(&mut s.filter, &mut filter);
+            Ok(())
+        })
+    }
+
+    /// PACKET_ADD_MEMBERSHIP. ENODEV for index 0 and one that no interface has.
+    fn join(&self, membership: Membership) -> Result<(), i32> {
+        crate::net::control::bound_link(membership.ifindex)?.ok_or(ENODEV)?;
+        self.with_state(|s| {
+            if s.memberships.len() >= Membership::MAX {
+                return Err(ENOBUFS);
+            }
+            s.memberships.try_reserve(1).map_err(|_| ENOBUFS)?;
+            s.memberships.push(membership);
+            Ok(())
+        })?;
+        ask(&membership, true).inspect_err(|_| {
+            self.forget(&membership);
+        })
+    }
+
+    /// Take `membership` off the socket's list, one of those that are alike.
+    fn forget(&self, membership: &Membership) -> bool {
+        self.with_state(|s| {
+            let at = s.memberships.iter().position(|had| had == membership);
+            at.map(|at| s.memberships.swap_remove(at)).is_some()
         })
     }
 
     /// The frame a send puts on the wire: `data` itself on SOCK_RAW, or
     /// `data` behind the header to `to`'s address with its protocol, or the
-    /// socket's, on SOCK_DGRAM.
-    fn frame(&self, data: &[u8], to: Option<&LinkAddr>, protocol: u16) -> Result<Vec<u8>, i32> {
-        let mtu = usize::from(crate::net::config().mtu);
+    /// socket's, on SOCK_DGRAM, from `src`, where a packet has at most `mtu`
+    /// bytes.
+    fn frame(
+        &self,
+        data: &[u8],
+        to: Option<&LinkAddr>,
+        protocol: u16,
+        src: Option<[u8; 6]>,
+        mtu: usize,
+    ) -> Result<Vec<u8>, i32> {
         let mut frame = Vec::new();
         if self.raw {
             if data.len() < ETHERNET_HEADER {
@@ -225,7 +444,7 @@ impl PacketSock {
             return Err(EMSGSIZE);
         }
         let ethertype = to.map(|to| to.protocol).filter(|&p| p != 0).unwrap_or(protocol);
-        let src = crate::net::own_mac().ok_or(ENXIO)?;
+        let src = src.ok_or(ENXIO)?;
         frame.try_reserve_exact(ETHERNET_HEADER + data.len()).map_err(|_| ENOBUFS)?;
         frame.extend_from_slice(&link_layer::header(dst, src, ethertype));
         frame.extend_from_slice(data);
@@ -276,16 +495,26 @@ impl ProtoOps for PacketSock {
         // observed to answer ENXIO to an omitted one, index 0, and an unknown
         // index alike.
         match ifindex {
-            0 => return Err(ENXIO),
-            LOOPBACK_INDEX => return Err(EOPNOTSUPP),
-            ETHERNET_INDEX => {}
+            LOOPBACK_INDEX => {
+                if !crate::net::config().loopback_up {
+                    return Err(ENETDOWN);
+                }
+                let mtu = crate::net::interface::LOOPBACK_MTU as usize;
+                let frame = self.frame(msg.data, to.as_ref(), protocol, Some([0; 6]), mtu)?;
+                if offer_twice(&frame, Some(sk)) {
+                    crate::net::loop_frame(&frame).map_err(|_| ENOBUFS)?;
+                }
+            }
+            ETHERNET_INDEX => {
+                if !crate::net::ethernet_up() {
+                    return Err(ENETDOWN);
+                }
+                let mtu = usize::from(crate::net::config().mtu);
+                let frame = self.frame(msg.data, to.as_ref(), protocol, crate::net::own_mac(), mtu)?;
+                crate::net::packet_transmit(&frame, sk).map_err(|_| ENOBUFS)?;
+            }
             _ => return Err(ENXIO),
         }
-        if !crate::net::ethernet_up() {
-            return Err(ENETDOWN);
-        }
-        let frame = self.frame(msg.data, to.as_ref(), protocol)?;
-        crate::net::packet_transmit(&frame, sk).map_err(|_| ENOBUFS)?;
         Ok(msg.data.len())
     }
 
@@ -297,6 +526,7 @@ impl ProtoOps for PacketSock {
             return Err(EAGAIN);
         }
         let nonblock = msg.nonblock || msg.flags & MSG_DONTWAIT != 0;
+        let stamp = sk.common.with_opts(|o| o.stamp);
         wait_until(sk, nonblock, sk.common.rcv_deadline(), || {
             let pending = sk.common.take_error();
             if pending != 0 {
@@ -314,6 +544,9 @@ impl ProtoOps for PacketSock {
                     msg.out_flags |= MSG_TRUNC;
                 }
                 msg.from = Some(SockAddr::Packet(received.from));
+                if let Some(stamp) = stamp {
+                    stamp.tell(received.time, &mut msg.control);
+                }
                 if msg.flags & MSG_PEEK == 0 {
                     s.rx.pop_front();
                     s.bytes -= len + State::OVERHEAD;
@@ -363,9 +596,47 @@ impl ProtoOps for PacketSock {
         poll_bits(sk, readable, true, false)
     }
 
-    fn setsockopt(&self, _sk: &Socket, level: i32, name: i32, _val: &[u8]) -> Result<(), i32> {
+    fn getsockopt(&self, _sk: &Socket, level: i32, name: i32, out: &mut OptBuf) -> Result<(), i32> {
         match (level, name) {
-            (SOL_PACKET, PACKET_ADD_MEMBERSHIP | PACKET_DROP_MEMBERSHIP) => Err(EOPNOTSUPP),
+            // Reading it starts the count anew (packet(7)).
+            (SOL_PACKET, PACKET_STATISTICS) => {
+                let (packets, dropped) =
+                    self.with_state(|s| (core::mem::take(&mut s.packets), core::mem::take(&mut s.dropped)));
+                out.put([packets, dropped].map(u32::to_ne_bytes).as_flattened());
+                Ok(())
+            }
+            (SOL_SOCKET, SO_LOCK_FILTER) => {
+                out.put_int(self.with_state(|s| s.locked).into());
+                Ok(())
+            }
+            _ => Err(ENOPROTOOPT),
+        }
+    }
+
+    /// SO_ATTACH_FILTER, whose program is elsewhere, is `attach`.
+    fn setsockopt(&self, _sk: &Socket, level: i32, name: i32, val: &[u8]) -> Result<(), i32> {
+        match (level, name) {
+            (SOL_PACKET, PACKET_ADD_MEMBERSHIP) => self.join(Membership::parse(val)?),
+            // Linux answered nothing else to one the socket does not have.
+            (SOL_PACKET, PACKET_DROP_MEMBERSHIP) => {
+                let membership = Membership::parse(val)?;
+                if self.forget(&membership) { ask(&membership, false) } else { Ok(()) }
+            }
+            (SOL_SOCKET, SO_DETACH_FILTER) => {
+                int_value(val)?;
+                self.replace_filter(None)
+            }
+            // A lock is for good.
+            (SOL_SOCKET, SO_LOCK_FILTER) => {
+                let lock = int_value(val)? != 0;
+                self.with_state(|s| {
+                    if s.locked && !lock {
+                        return Err(EPERM);
+                    }
+                    s.locked = lock;
+                    Ok(())
+                })
+            }
             _ => Err(ENOPROTOOPT),
         }
     }
@@ -373,6 +644,13 @@ impl ProtoOps for PacketSock {
     fn release(&self, _sk: &Socket) {
         // The socket this one's entry refers to is gone by now.
         with_registry(|entries| entries.retain(|entry| entry.strong_count() != 0));
-        self.with_state(State::clear);
+        let memberships = self.with_state(|s| {
+            s.clear();
+            core::mem::take(&mut s.memberships)
+        });
+        for membership in &memberships {
+            // Less to receive needs no memory, so it does not fail.
+            let _ = ask(membership, false);
+        }
     }
 }

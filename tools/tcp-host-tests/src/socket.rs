@@ -12,6 +12,9 @@ pub mod datagram;
 pub mod object;
 #[path = "../../../kernel/src/socket/opts.rs"]
 pub mod opts;
+#[allow(dead_code)] // Only packet sockets run filters.
+#[path = "../../../kernel/src/socket/filter.rs"]
+pub mod filter;
 #[path = "../../../kernel/src/socket/owner.rs"]
 pub mod owner;
 #[path = "../../../kernel/src/socket/tcp.rs"]
@@ -135,6 +138,9 @@ impl UnusedProtocol<true> {
 
 impl<const UNIX: bool> UnusedProtocol<UNIX> {
     pub fn detach(&mut self) -> Self {
+        match self.0 {}
+    }
+    pub fn attach(&self, _: &[u8]) -> Result<(), i32> {
         match self.0 {}
     }
 }

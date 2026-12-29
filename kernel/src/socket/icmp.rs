@@ -132,12 +132,16 @@ static RAW_SOCKETS: Registry = Registry::new();
 
 /// Whether a protocol other than ICMP may have a raw socket.
 pub fn any_raw() -> bool {
-    RAW_SOCKETS.count.load(Ordering::Acquire) != 0
+    RAW_SOCKETS.is_used()
 }
 
 impl Registry {
     pub(super) const fn new() -> Self {
         Self { entries: IrqSpinLock::new(Vec::new()), count: AtomicUsize::new(0) }
+    }
+
+    pub(super) fn is_used(&self) -> bool {
+        self.count.load(Ordering::Acquire) != 0
     }
 
     pub(super) fn with<R>(&self, f: impl FnOnce(&mut Vec<Entry>) -> R) -> R {

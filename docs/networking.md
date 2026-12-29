@@ -79,6 +79,21 @@ reply returns them. It drops a packet from the network that a source route broug
 `SO_MARK` and `SO_PRIORITY` are kept and read back, but no route or queue goes by
 them.
 
+## Packet sockets
+
+A packet socket (packet(7)), which needs CAP_NET_RAW, sees the frames of `eth0` and
+the packets that go through `lo`, those twice, on their way out and on their way in.
+`PACKET_ADD_MEMBERSHIP` asks for a multicast group, for all of them, or for every
+frame on the link, and `PACKET_STATISTICS` counts the packets and those that were
+lost for want of room. `SO_TIMESTAMP` and `SO_TIMESTAMPNS` tell when a packet came,
+to UDP, raw, and packet sockets.
+
+`SO_ATTACH_FILTER` gives a packet socket a program for the BSD Packet Filter. The
+kernel refuses one that could run past its end, go back, or read what it did not
+write, so a run ends after at most 4,096 steps. Other sockets take no program.
+There is no ring that a program shares with the kernel (`PACKET_RX_RING`): each
+packet is one call to recvmsg(2).
+
 ## Notices of changes
 
 A netlink(7) socket that joins the groups for links, addresses, routes, or

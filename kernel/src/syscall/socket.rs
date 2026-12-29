@@ -23,7 +23,7 @@ use crate::socket::object::{
 };
 use crate::socket::{control::{Control6, ControlList, PktInfo, PktInfo6}, datagram::MSG_ERRQUEUE};
 use crate::socket::netlink::{self, AF_NETLINK};
-use crate::socket::{icmp, icmp6, opts, tcp::TcpSock, udp::UdpSock, unix::UnixSock};
+use crate::socket::{filter, icmp, icmp6, opts, tcp::TcpSock, udp::UdpSock, unix::UnixSock};
 
 const AF_UNIX: u16 = 1;
 const AF_INET: u16 = 2;
@@ -552,6 +552,11 @@ pub fn sys_setsockopt(fd: u64, level: u64, name: u64, optval: u64, optlen: u64) 
         if len < 0 {
             return Err(EINVAL);
         }
+        if let (opts::SOL_SOCKET, opts::SO_ATTACH_FILTER, SocketProto::Packet(sock)) =
+            (level as i32, name as i32, &sk.proto)
+        {
+            return sock.attach(&filter_program(optval, len as usize)?).map(|()| 0);
+        }
         // Only the option's own bytes are read, so a value that ends at the
         // end of a page is never read past.
         let mut value = [0u8; OptBuf::MAX];
@@ -586,6 +591,20 @@ pub fn sys_getsockopt(fd: u64, level: u64, name: u64, optval: u64, optlen: u64) 
         user(userptr::copy_to_user(optlen as *mut u32, &told))?;
         Ok(0)
     })())
+}
+
+/// The instructions of a struct sock_fprog, a count and a pointer, at `ptr`.
+fn filter_program(ptr: u64, len: usize) -> Result<Vec<u8>, i32> {
+    if len != 16 {
+        return Err(EINVAL);
+    }
+    let [count, program]: [u64; 2] = userptr::copy_from_user(ptr as *const [u64; 2]).map_err(|e| e as i32)?;
+    // The count is the first two bytes, and what follows them is padding.
+    let count = usize::from(count as u16);
+    if count == 0 || count > filter::MAX {
+        return Err(EINVAL);
+    }
+    copy_in(program, count * filter::INSTRUCTION)
 }
 
 /// Copy `len` bytes of user memory at `ptr` into a new kernel buffer.

@@ -553,14 +553,9 @@ fn route_output(
         }
         return packets()?.into_iter().try_for_each(|packet| {
             let len = packet.len();
-            let bytes = ethernet::ETHERNET_HEADER_SIZE + len;
-            let queued = super::enqueue_local_packet(packet, link);
-            counters::LOOPBACK.sent(bytes, queued.is_ok());
-            if queued.is_ok() {
-                counters::LOOPBACK.received(bytes, &[0; 6]);
-                counters::ip6_sent(len, false);
-            }
-            queued
+            super::send_looped(packet, link)?;
+            counters::ip6_sent(len, false);
+            Ok(())
         });
     }
     if ipv6::is_multicast(dst) {
@@ -577,7 +572,10 @@ fn route_output(
         }
         if matches!(sender, Sender::Socket { loop_back: true, .. }) && member {
             let mut packets = packets.into_iter();
-            let copied = packets.try_for_each(|packet| super::enqueue_local_packet(packet, link));
+            let copied = packets.try_for_each(|packet| match link {
+                Link::Loopback => super::send_looped(packet, link),
+                Link::Ethernet => super::enqueue_local_packet(packet, link),
+            });
             if stays {
                 return copied;
             }

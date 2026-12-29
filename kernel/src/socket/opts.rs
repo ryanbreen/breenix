@@ -441,7 +441,7 @@ fn device_value(val: &[u8]) -> Result<Option<Link>, i32> {
     named.ok_or(ENODEV).map(Some)
 }
 
-fn int_value(val: &[u8]) -> Result<i32, i32> {
+pub(super) fn int_value(val: &[u8]) -> Result<i32, i32> {
     if val.len() < 4 {
         return Err(EINVAL);
     }

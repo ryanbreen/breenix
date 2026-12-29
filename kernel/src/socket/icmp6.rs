@@ -46,6 +46,12 @@ const MSG_DONTWAIT: u32 = 0x40;
 /// The open ICMPv6 and raw IPv6 sockets.
 static ICMP6_SOCKETS: Registry = Registry::new();
 
+/// Whether any is open, and so may take a packet beside its protocol.
+#[cfg(target_arch = "aarch64")]
+pub fn any_open() -> bool {
+    ICMP6_SOCKETS.is_used()
+}
+
 struct State {
     /// What bind(2) gave.
     local: Addr,
