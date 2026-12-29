@@ -259,7 +259,8 @@ A whole sync removes each file and link that an earlier whole sync put on the bo
 target commits no longer have at that path. The record decides it: what is there must still be
 the recorded file, by its device, inode, SHA-256, size, mode, and owner, or the recorded link. Everything else
 stays: a file that a person put there, even with the same bytes, one that changed since, a
-link that a person made, a program that came with the image or only with a sync of named
+link that a person made, the file that a link of the box's own leads to (`/etc/os-release`, or
+an `nginx` that is a link to `teapot`), a program that came with the image or only with a sync of named
 programs, directories, the shared library, the fonts, the license texts, the text orders, and
 the root certificates. The sync prints `KEEP` for a file that stays at a path it once filled.
 If a command moved to another of the four command directories, a sync of that command alone

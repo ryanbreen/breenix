@@ -471,11 +471,8 @@ fn retired<'r>(record: &'r Record, wanted: &Tree) -> Vec<(&'r String, &'r Entry)
         .collect()
 }
 
-/// The wanted paths that the link at `path` needs: its target and the directories above it.
-fn behind(wanted: &Tree, path: &str) -> Vec<String> {
-    let Some(Node::Link { target }) = wanted.get(path).map(|entry| &entry.node) else {
-        return Vec::new();
-    };
+/// The path that a link at `path` with this text names.
+fn leads_to(path: &str, target: &str) -> PathBuf {
     let mut full = PathBuf::from(path);
     full.pop();
     for part in Path::new(target).components() {
@@ -484,7 +481,16 @@ fn behind(wanted: &Tree, path: &str) -> Vec<String> {
             part => full.push(part),
         }
     }
-    full.ancestors()
+    full
+}
+
+/// The wanted paths that the link at `path` needs: its target and the directories above it.
+fn behind(wanted: &Tree, path: &str) -> Vec<String> {
+    let Some(Node::Link { target }) = wanted.get(path).map(|entry| &entry.node) else {
+        return Vec::new();
+    };
+    leads_to(path, target)
+        .ancestors()
         .filter_map(Path::to_str)
         .filter(|path| wanted.contains_key(*path))
         .map(str::to_owned)
@@ -968,7 +974,8 @@ impl Live<'_> {
     /// links. Only those are read, so the survey hashes no other command. A whole sync also
     /// looks at what earlier ones put where `wanted` has nothing. The second result is what
     /// it removes: the BusyBox names, and each of those paths that still has the recorded
-    /// file, by its inode, bytes, mode, and owner. Any other file there is not the sync's.
+    /// file, by its inode, bytes, mode, and owner, and that no link of the box's own needs.
+    /// Any other file there is not the sync's.
     pub fn survey(
         &self,
         wanted: &Tree,
@@ -985,7 +992,11 @@ impl Live<'_> {
         let ours = retired
             .iter()
             .filter(|(path, entry)| tree.get(*path) == Some(entry));
-        let ours: Vec<String> = ours.map(|(path, _)| (*path).clone()).collect();
+        let mut ours: BTreeSet<String> = ours.map(|(path, _)| (*path).clone()).collect();
+        for (path, link) in self.needed(wanted, &mut ours)? {
+            eprintln!("KEEP {path}, which the link {link} of the box needs");
+            tree.remove(&path);
+        }
         let busybox = quote(&self.at(OLD_BUSYBOX));
         let corpus = quote(&self.at(OLD_CORPUS));
         // The three patterns cover hidden names too. An unmatched pattern stays as it is
@@ -1020,6 +1031,49 @@ impl Live<'_> {
         tree.extend(found);
         left.extend(ours);
         Ok((tree, left))
+    }
+
+    /// Take from `ours` what a link of the box's own leads to, and say which link: /etc/os-release,
+    /// or a person's nginx, which is a link to teapot. A link that the sync removes or sets
+    /// does not count, nor does a command's own name in another command directory.
+    fn needed(&self, wanted: &Tree, ours: &mut BTreeSet<String>) -> Result<Vec<(String, String)>> {
+        let mut needed = Vec::new();
+        if ours.is_empty() {
+            return Ok(needed);
+        }
+        let places = ["/etc", "/usr/local"].into_iter().chain(COMMANDS);
+        let places: String = places
+            .map(|at| format!(" {}", quote(&self.at(at))))
+            .collect();
+        let found = self.script(&format!("find{places} -type l 2> /dev/null || :\n"))?;
+        let own = |path: &str| path.strip_prefix(self.root).map(str::to_owned);
+        let paths: Vec<_> = lines(&found).filter_map(|path| own(&path)).collect();
+        let mut links = self.inventory(&paths)?;
+        links.retain(|path, _| !wanted.contains_key(path));
+        loop {
+            let before = ours.len();
+            for (link, entry) in &links {
+                let Node::Link { target } = &entry.node else {
+                    continue;
+                };
+                let file = leads_to(link, target);
+                let command = |path: &Path| {
+                    let parent = path.parent().and_then(Path::to_str);
+                    parent.is_some_and(|parent| COMMANDS.contains(&parent))
+                };
+                let at = Path::new(link);
+                let same = command(at) && command(&file) && at.file_name() == file.file_name();
+                if same || ours.contains(link) {
+                    continue;
+                }
+                if let Some(file) = file.to_str().and_then(|file| ours.take(file)) {
+                    needed.push((file, link.clone()));
+                }
+            }
+            if ours.len() == before {
+                return Ok(needed);
+            }
+        }
     }
 
     /// The entries that `look` lines describe, and the paths that `busybox` lines name.

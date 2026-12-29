@@ -1619,7 +1619,7 @@ fn sync_some(
 #[test]
 fn a_whole_sync_takes_only_its_own_files_where_the_commit_has_nothing_now() {
     let fixture = Fixture::new();
-    for directory in ["usr/libexec/breenix", "usr/share/fonts", "lib"] {
+    for directory in ["etc", "usr/libexec/breenix", "usr/share/fonts", "lib"] {
         fs::create_dir_all(fixture.path("box").join(directory)).unwrap();
     }
     let built = |path: &str| fixture.built(path, path.rsplit('/').next().unwrap(), "755");
@@ -1634,9 +1634,11 @@ fn a_whole_sync_takes_only_its_own_files_where_the_commit_has_nothing_now() {
             built("usr/bin/gone"),
             built("usr/bin/linked"),
             built("usr/bin/moved"),
+            built("usr/bin/needed"),
             built("usr/bin/opened"),
             built("usr/bin/stays"),
             built("usr/bin/teapot"),
+            built("usr/lib/os-release"),
             built("usr/share/fonts/old.ttf"),
             ("/usr/bin/alias".into(), link("moved")),
             ("/usr/bin/turned".into(), link("moved")),
@@ -1651,11 +1653,15 @@ fn a_whole_sync_takes_only_its_own_files_where_the_commit_has_nothing_now() {
         fs::write(at("changed"), "Changed").unwrap();
         fs::set_permissions(at("opened"), fs::Permissions::from_mode(0o700)).unwrap();
         fs::remove_file(at("linked")).unwrap();
-        symlink("moved", at("linked")).unwrap();
+        symlink("stays", at("linked")).unwrap();
         fs::remove_file(at("turned")).unwrap();
         symlink("mine", at("turned")).unwrap();
         fixture.installed("usr/bin/mine", "mine");
         symlink("teapot", at("nginx")).unwrap();
+        // Links that lead to a sync's own files, and one of the image's /bin.
+        symlink("../usr/bin/needed", fixture.path("box/bin/vi")).unwrap();
+        symlink("../usr/lib/os-release", fixture.path("box/etc/os-release")).unwrap();
+        symlink("../usr/bin/gone", fixture.path("box/bin/gone")).unwrap();
         fs::hard_link(at("moved"), at("second-name")).unwrap();
 
         let second = Tree::from([built("usr/libexec/breenix/moved"), built("usr/bin/stays")]);
@@ -1665,12 +1671,14 @@ fn a_whole_sync_takes_only_its_own_files_where_the_commit_has_nothing_now() {
         let gone: Vec<_> = gone.map(|change| change.path.as_str()).collect();
         assert_eq!(gone, ["/usr/bin/alias", "/usr/bin/gone", "/usr/bin/moved"]);
         let stays = [
-            "usr/",
+            "bin/gone -> ../usr/bin/gone",
+            "bin/vi -> ../usr/bin/needed",
             "usr/bin/",
             "usr/bin/changed 755 Changed",
             "usr/bin/copied 755 copied",
-            "usr/bin/linked -> moved",
+            "usr/bin/linked -> stays",
             "usr/bin/mine 755 mine",
+            "usr/bin/needed 755 needed",
             "usr/bin/nginx -> teapot",
             "usr/bin/opened 700 opened",
             "usr/bin/second-name 755 moved",
@@ -1679,6 +1687,7 @@ fn a_whole_sync_takes_only_its_own_files_where_the_commit_has_nothing_now() {
             "usr/bin/turned -> mine",
             "usr/bin/wonder 755 wonder",
             "usr/lib/",
+            "usr/lib/os-release 755 os-release",
             "usr/libexec/",
             "usr/libexec/breenix/",
             "usr/libexec/breenix/moved 755 moved",
@@ -1687,7 +1696,7 @@ fn a_whole_sync_takes_only_its_own_files_where_the_commit_has_nothing_now() {
             "usr/share/fonts/",
             "usr/share/fonts/old.ttf 755 old.ttf",
         ];
-        assert_eq!(fixture.contents(), stays[1..]);
+        assert_eq!(fixture.contents(), stays);
         assert!(fixture.path("box/lib/libc.so").exists());
 
         // What the sync took is nobody's name now, so a person's own file there stays.
@@ -1698,8 +1707,11 @@ fn a_whole_sync_takes_only_its_own_files_where_the_commit_has_nothing_now() {
         let named = Tree::from([built("usr/bin/other")]);
         sync_some(&fixture, live, "third", 5, &named, &["other"]).unwrap();
         assert!(at("stays").exists());
-        let other = Tree::from([built("usr/bin/other")]);
-        sync_to(&fixture, live, "fourth", 6, &other).unwrap();
+        // The person's link still needs one, until it goes.
+        sync_to(&fixture, live, "fourth", 6, &named).unwrap();
+        assert!(at("stays").exists());
+        fs::remove_file(at("linked")).unwrap();
+        sync_to(&fixture, live, "fifth", 7, &named).unwrap();
         assert!(!at("stays").exists());
     });
 }
