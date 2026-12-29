@@ -24,6 +24,11 @@ pub struct Config {
     pub ip_addr: [u8; 4],
     pub gateway: [u8; 4],
 }
+impl Config {
+    pub fn is_local(&self, addr: [u8; 4]) -> bool {
+        addr[0] == 127 || addr == self.ip_addr
+    }
+}
 pub fn config() -> Config {
     Config {
         ip_addr: [10, 0, 2, 15],
@@ -31,15 +36,19 @@ pub fn config() -> Config {
     }
 }
 pub fn is_local_addr_in(config: &Config, addr: [u8; 4]) -> bool {
-    addr[0] == 127 || addr == config.ip_addr
+    config.is_local(addr)
 }
 pub fn is_broadcast_addr(addr: [u8; 4]) -> bool {
     addr == [255; 4] || addr == [10, 0, 2, 255]
 }
-pub fn ip_output(_: [u8; 4], _: [u8; 4], _: u8, _: u8, _: &[u8]) -> Result<(), TxError> {
+pub fn ip_output<'f>(
+    _: [u8; 4], _: [u8; 4], _: u8, _: impl Into<ipv4::Fields<'f>>, _: &[u8],
+) -> Result<(), TxError> {
     unreachable!("wire tests never transmit")
 }
-pub fn ip_output_as(_: [u8; 4], _: [u8; 4], _: u8, _: u8, _: &[u8], _: u8) -> Result<(), TxError> {
+pub fn ip_output_as<'f>(
+    _: [u8; 4], _: [u8; 4], _: u8, _: impl Into<ipv4::Fields<'f>>, _: &[u8], _: u8,
+) -> Result<(), TxError> {
     unreachable!("wire tests never transmit")
 }
 pub fn is_local_addr(addr: [u8; 4]) -> bool {
@@ -98,6 +107,13 @@ pub mod socket {
     pub mod icmp {
         pub struct Watchers;
         impl Watchers {
+            pub const NONE: Self = Self;
+            pub fn of_protocol(_: u8) -> Self {
+                Self
+            }
+            pub fn deliver_packet(&self, _: &crate::ipv4::Ipv4Packet) -> bool {
+                false
+            }
             pub fn of(_: Option<u16>) -> Option<Self> {
                 Some(Self)
             }
@@ -111,6 +127,33 @@ pub mod dhcp {
         unreachable!("wire tests never deliver UDP")
     }
 }
+/// No packet here is for a group, or comes in fragments.
+pub mod igmp {
+    pub const PROTOCOL_IGMP: u8 = 2;
+    pub fn joined(_: crate::interface::Link, _: [u8; 4]) -> bool {
+        false
+    }
+    pub fn received(_: &crate::ipv4::Ipv4Packet) {
+        unreachable!("no group message is sent")
+    }
+}
+pub mod parts {
+    pub fn take4(_: &crate::ipv4::Ipv4Packet) -> Option<Vec<u8>> {
+        unreachable!("no fragment is sent")
+    }
+}
+pub fn since_midnight() -> u32 {
+    0
+}
+pub fn enqueue_local_packet(_: Vec<u8>, _: interface::Link) -> Result<(), TxError> {
+    unreachable!("no local delivery is tried again")
+}
+#[path = "../kernel/src/net/ip_options.rs"]
+pub mod ip_options;
+#[path = "../kernel/src/net/reassembly.rs"]
+pub mod reassembly;
+#[path = "../kernel/src/net/pmtu.rs"]
+pub mod pmtu;
 #[path = "../kernel/src/net/counters.rs"]
 pub mod counters;
 #[path = "../kernel/src/net/ethernet.rs"]
@@ -128,6 +171,7 @@ pub mod icmpv6;
 pub mod ip;
 #[path = "../kernel/src/net/ipv6.rs"]
 pub mod ipv6;
+#[allow(dead_code)] // Only packets sent in parts have their header alone.
 #[path = "../kernel/src/net/ipv4.rs"]
 pub mod ipv4;
 
@@ -253,7 +297,7 @@ fn deliver_tcp_mtu_quote(
     error[2..4].copy_from_slice(&checksum.to_be_bytes());
     let packet = Ipv4Packet::build(cfg.gateway, cfg.ip_addr, ipv4::PROTOCOL_ICMP, &error);
     let ip = Ipv4Packet::parse(&packet).unwrap();
-    icmp::handle_icmp(&ip, &icmp::IcmpPacket::parse(ip.payload).unwrap());
+    icmp::handle_icmp(&ip, &icmp::IcmpPacket::parse(ip.payload).unwrap(), false);
     tcp::MTU_QUOTE.take()
 }
 

@@ -1,4 +1,5 @@
 //! Host wire checks for the production TCP receiver with an injected clock and NIC.
+#![feature(allocator_api)]
 extern crate alloc;
 extern crate self as log;
 extern crate self as net;
@@ -163,6 +164,9 @@ pub mod ip;
 #[path = "../kernel/src/net/ipv6.rs"]
 pub mod ipv6;
 #[allow(dead_code)] // No fragment reaches TCP.
+#[path = "../kernel/src/net/reassembly.rs"]
+pub mod reassembly;
+#[allow(dead_code)] // No fragment reaches TCP.
 #[path = "../kernel/src/net/fragment6.rs"]
 pub mod fragment6;
 pub mod icmpv6 {
@@ -228,10 +232,10 @@ pub fn try_send_syn_ack(
     src: [u8; 4],
     dst: [u8; 4],
     _: [u8; 6],
-    ttl: u8,
+    marks: ipv6::Marks,
     payload: &[u8],
 ) -> Result<(), ()> {
-    send_ipv4_from(src, dst, ipv4::PROTOCOL_TCP, ttl, payload)
+    send_ipv4_from(src, dst, ipv4::PROTOCOL_TCP, marks, payload)
 }
 
 /// Loopback flows take no segmentation-offload batch.
@@ -247,7 +251,7 @@ pub fn tcp_batch_limit(_: [u8; 4]) -> Option<usize> {
 pub fn send_tcp_fragments(
     _: [u8; 4],
     _: [u8; 4],
-    _: u8,
+    _: ipv6::Marks,
     _: packet::Head,
     _: &packet::Fragments,
     _: Option<u16>,
@@ -293,7 +297,7 @@ thread_local! {
     static REFUSE_NEXT_OUTPUT: Cell<bool> = const { Cell::new(false) };
     static OUTPUT: RefCell<Vec<Vec<u8>>> = const { RefCell::new(Vec::new()) };
 }
-pub fn send_ipv4_from(_: [u8; 4], _: [u8; 4], _: u8, _: u8, data: &[u8]) -> Result<(), ()> {
+pub fn send_ipv4_from(_: [u8; 4], _: [u8; 4], _: u8, _: ipv6::Marks, data: &[u8]) -> Result<(), ()> {
     if REFUSE_NEXT_OUTPUT.replace(false) {
         return Err(());
     }
@@ -802,9 +806,13 @@ static ALLOCATOR: InInterrupt = InInterrupt;
 #[test]
 fn a_table_grows_in_a_thread_before_an_interrupt_finds_it_full() {
     let _serial = serial();
-    tcp::tcp_listen(LOCAL, 40111, 4096, 1, false, ipv4::DEFAULT_TTL, 212_992, 0, None).unwrap();
+    // A listener has at most `MAX_HALF_OPEN` of them.
+    let port = |n: u16| 40111 + n / tcp::MAX_HALF_OPEN as u16;
+    for at in port(0)..=port(2999) {
+        tcp::tcp_listen(LOCAL, at, 4096, 1, false, ipv4::DEFAULT_TTL, 212_992, 0, None).unwrap();
+    }
     let ids: Vec<_> = (0..3000)
-        .map(|n| ConnectionId { local_ip: LOCAL.into(), local_port: 40111, remote_ip: PEER.into(), remote_port: 20000 + n })
+        .map(|n| ConnectionId { local_ip: LOCAL.into(), local_port: port(n), remote_ip: PEER.into(), remote_port: 20000 + n })
         .collect();
     for (n, &id) in ids.iter().enumerate() {
         take_output();
