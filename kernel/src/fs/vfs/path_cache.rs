@@ -635,7 +635,7 @@ impl InodeKey {
     }
 }
 
-/// A file that its last reader closed, held for the next open. Its handle goes
+/// A file that its last reader closed or its last process ran, held for the next open. Its handle goes
 /// only under the lock of its slot, by whoever takes it out. So once
 /// `PathCache::forget_closed` had that lock, the handle's count is that of the
 /// file's true users, wherever the file was. A backend asks that count, after
@@ -652,8 +652,8 @@ fn closed_slot(key: InodeKey) -> &'static SpinLock<Option<Closed>> {
     &CLOSED[(key.ino.wrapping_add(key.mount.wrapping_mul(0x9e3779b97f4a7c15)) as usize) % CLOSED_FILES]
 }
 
-/// A descriptor that could only read `node` is closing. Hold the file for the
-/// next open if nobody else does and the cache knows that a name leads to it.
+/// A descriptor that could only read `node` is closing, or its last mapping or
+/// the process that ran it lets go of it. Hold the file for the next open if nobody else does and the cache knows that a name leads to it.
 /// An edit retires the attributes and then takes the file from its slot, both
 /// after the check here or both seen by it, since the check holds the slot.
 pub(crate) fn keep_closed(node: &Arc<VNode>) {

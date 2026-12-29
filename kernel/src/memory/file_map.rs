@@ -2229,6 +2229,11 @@ impl Drop for Binding {
             if last && cached {
                 self.handle.filesystem.request_eviction();
             }
+            // A program and its libraries have no descriptor open while they
+            // run: hold the file for its next start, as a reader's close does.
+            if last && !removed.as_ref().is_some_and(BindingRec::writable_shared) {
+                crate::fs::vfs::path_cache::keep_closed(&self.handle);
+            }
             drop(removed);
             return;
         }
