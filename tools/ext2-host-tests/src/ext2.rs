@@ -48,7 +48,7 @@ mod directory_extension;
 pub mod reclaim;
 #[path = "../../../kernel/src/fs/ext2/superblock.rs"]
 pub mod superblock;
-#[path = "../../../kernel/src/fs/ext2/mount_device.rs"]
+#[path = "../../../kernel/src/block/mount_device.rs"]
 mod mount_device;
 #[path = "../../../kernel/src/fs/ext2/sectors.rs"]
 mod sectors;
@@ -312,10 +312,10 @@ impl Ext2Fs {
     }
     /// A mount as the kernel makes it, or why there is none.
     pub fn host_open(device: Box<dyn crate::block::BlockDevice>, noload: bool) -> Result<Self, &'static str> {
-        let (superblock, block_groups, replay) = journal::open(device.as_ref(), noload)?;
+        let (superblock, block_groups, overlay) = journal::open(device.as_ref(), noload)?;
         let mut fs = Self::host_new(device, superblock, block_groups);
         if let HostDevice::Mount(device) = &mut fs.device {
-            device.replay = replay;
+            device.overlay = overlay;
             if fs.superblock.access() == Access::Read {
                 device.set_read_only(true);
             }

@@ -8,9 +8,9 @@
 //! Fast commits are not read. The filesystem is then whole, and as old as the
 //! last full commit, some seconds.
 
-use super::{block_group::{device_error, table_error}, ext4::sum, file::{get_block_num, read_ext2_block}, Access, Ext2BlockGroupDesc, Ext2Inode, Ext2Superblock};
+use super::{block_group::{device_error, table_error}, ext4::sum, file::{get_block_num, read_ext2_block}, mount_device::Overlay, Access, Ext2BlockGroupDesc, Ext2Inode, Ext2Superblock};
 use crate::block::{BlockDevice, BlockError};
-use alloc::vec::Vec;
+use alloc::{boxed::Box, vec::Vec};
 
 const MAGIC: u32 = 0xc03b_3998;
 /// Features of the journal: numbers of 64 bits, checksums in two forms, and an
@@ -95,7 +95,7 @@ impl BlockDevice for Replayed<'_> {
     fn read_blocks(&self, start: u64, count: usize, buf: &mut [u8]) -> Result<(), BlockError> {
         let bytes = count * self.block_size();
         let buf = buf.get_mut(..bytes).ok_or(BlockError::OutOfBounds)?;
-        self.1.read(start, count, buf, |start, count, buf| self.0.read_blocks(start, count, buf))
+        self.1.read(start, count, buf, &mut |start, count, buf| self.0.read_blocks(start, count, buf))
     }
     fn write_block(&self, _: u64, _: &[u8]) -> Result<(), BlockError> {
         Err(BlockError::Unsupported)
@@ -117,7 +117,7 @@ impl BlockDevice for Replayed<'_> {
 pub fn open(
     device: &dyn BlockDevice,
     noload: bool,
-) -> Result<(Ext2Superblock, Vec<Ext2BlockGroupDesc>, Option<Replay>), &'static str> {
+) -> Result<(Ext2Superblock, Vec<Ext2BlockGroupDesc>, Option<Box<dyn Overlay>>), &'static str> {
     let (superblock, groups) = read(device)?;
     if !superblock.needs_replay() {
         return Ok((superblock, groups, None));
@@ -138,7 +138,8 @@ pub fn open(
     if superblock.block_size() as u64 != replay.each * device.block_size() as u64 {
         return Err(DAMAGED);
     }
-    Ok((superblock, groups, Some(replay)))
+    let overlay: Box<dyn Overlay> = Box::try_new(replay).map_err(|_| "No memory for ext2 mount")?;
+    Ok((superblock, groups, Some(overlay)))
 }
 
 fn read(device: &dyn BlockDevice) -> Result<(Ext2Superblock, Vec<Ext2BlockGroupDesc>), &'static str> {
@@ -315,15 +316,15 @@ impl Replay {
         copies.truncate(kept);
         Ok(Self { copies, each: (size / device.block_size()) as u64 })
     }
+}
 
-    /// Read `count` device blocks from `start` on by `read`, each from where its
-    /// latest copy is.
-    pub fn read(
+impl Overlay for Replay {
+    fn read(
         &self,
         start: u64,
         count: usize,
         bytes: &mut [u8],
-        mut read: impl FnMut(u64, usize, &mut [u8]) -> Result<(), BlockError>,
+        read: &mut dyn FnMut(u64, usize, &mut [u8]) -> Result<(), BlockError>,
     ) -> Result<(), BlockError> {
         let size = bytes.len().checked_div(count).unwrap_or(0);
         let mut done = 0;

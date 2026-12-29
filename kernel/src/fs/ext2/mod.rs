@@ -28,7 +28,7 @@ pub mod inode;
 mod inode_index;
 mod journal;
 pub mod live_inode;
-pub(crate) mod mount_device;
+pub(crate) use crate::block::mount_device;
 pub(crate) mod mapped_io;
 mod namespace_alloc;
 mod namespace_ops;
@@ -39,7 +39,7 @@ mod sectors;
 pub mod superblock;
 mod volume;
 mod xattr;
-pub use volume::mount_volume;
+use volume::mount_volume;
 pub mod writeback;
 mod write;
 
@@ -213,11 +213,11 @@ impl Ext2Fs {
         })?;
         // The allocator and file mappings use 512-byte device sectors.
         let device = sectors::of(device)?;
-        let (superblock, block_groups, replay) = journal::open(device.as_ref(), noload)?;
+        let (superblock, block_groups, overlay) = journal::open(device.as_ref(), noload)?;
         let failed = alloc::sync::Arc::try_new(AtomicBool::new(false))
             .map_err(|_| "No memory for ext2 mount")?;
         let mut device = mount_device::MountDevice::new(device, claim, failed.clone(), cached);
-        device.replay = replay;
+        device.overlay = overlay;
         let device = alloc::sync::Arc::try_new(device).map_err(|_| "No memory for ext2 mount")?;
         if superblock.access() == Access::Read {
             device.set_read_only(true);

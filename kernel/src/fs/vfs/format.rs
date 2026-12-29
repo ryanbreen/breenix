@@ -25,6 +25,17 @@ pub enum BootMount<'a> {
     Explicit(&'a ExplicitMount<'a>),
 }
 
+/// Mount a disk under an id by mount(2)'s options. The last argument puts the
+/// filesystem into the mount table, with its root directory and whether it
+/// takes no writes.
+#[cfg(not(test))]
+pub type MountDisk = fn(
+    Box<dyn BlockDevice>,
+    usize,
+    super::mount_request::DiskWords,
+    &mut dyn FnMut(Arc<dyn FileSystem>, u64, bool) -> Result<(), Errno>,
+) -> Result<(), Errno>;
+
 pub struct Format {
     #[cfg(feature = "fs_fault_inject")]
     pub fault_mount: fn(Box<dyn BlockDevice>) -> Result<super::fault::FaultImage, Errno>,
@@ -32,6 +43,9 @@ pub struct Format {
     pub probe: fn(&dyn BlockDevice) -> Result<bool, Errno>,
     pub uuid: fn(&dyn BlockDevice) -> Result<[u8; 16], Errno>,
     pub mount: fn(Box<dyn BlockDevice>, BootMount<'_>) -> Result<Arc<dyn FileSystem>, Errno>,
+    /// For a format that mount(2) takes from any disk (`disk_mount`).
+    #[cfg(not(test))]
+    pub mount_disk: Option<MountDisk>,
 }
 
 /// A read-only probe for explicit mount planning and UUID discovery.

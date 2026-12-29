@@ -7,8 +7,8 @@ use super::{
     mount_request::{DiskWords, FatOptions},
     FileSystem, MountFlags,
 };
-use crate::block::{claims::{Claim, Extent}, loops};
-use crate::fs::{devfs::disks, errno::Errno, ext2::{self, mount_device::MountDevice}, fat::Fat, permissions::Credentials};
+use crate::block::{claims::{Claim, Extent}, loops, mount_device::MountDevice};
+use crate::fs::{devfs::disks, errno::Errno, fat::Fat, permissions::Credentials, FORMATS};
 use crate::syscall::{errno::*, userptr};
 use alloc::{boxed::Box, sync::Arc, vec::Vec};
 
@@ -78,9 +78,16 @@ pub fn mount(kind: &'static str, source: u64, target: u64, flags: MountFlags, wo
         // opened read-only."
         return Err(EACCES as u64);
     }
-    let publish = |fs, root, read_only| registry::register(entry(fs, root, read_only));
+    let mut entry = Some(entry);
+    let mut publish = |fs, root, read_only| {
+        let entry = entry.take().ok_or(Errno(EBUSY))?;
+        registry::register(entry(fs, root, read_only))
+    };
     match words {
-        Words::Ext(words) => ext2::mount_volume(device, id, words, publish)?,
+        Words::Ext(words) => {
+            let mount = FORMATS.iter().find_map(|format| format.mount_disk).ok_or(ENODEV as u64)?;
+            mount(device, id, words, &mut publish)?;
+        }
         Words::Fat(options) => {
             let device = Box::try_new(MountDevice::new(device, claim, Arc::default(), true)).map_err(|_| ENOMEM as u64)?;
             let fs = Fat::new(id, device, options, flags.read_only)?;

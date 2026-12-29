@@ -918,11 +918,11 @@ impl Fat {
 }
 
 /// A program that has ended gives up its mappings a little after its parent
-/// can know: a second is long for that.
-const TRIES: u32 = 100;
+/// can know: a second is long for that, and a pause is a tick or so.
+const TRIES: u32 = 1000;
 #[cfg(not(test))]
 fn pause() {
-    crate::fs::ext2::writeback::pause(10_000_000);
+    crate::task::park::retry_pause();
 }
 #[cfg(test)]
 fn pause() {}

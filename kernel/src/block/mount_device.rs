@@ -1,4 +1,4 @@
-//! The block device a mounted ext2 filesystem writes through.
+//! The block device a mounted ext2 or FAT filesystem writes through.
 //!
 //! When an operation leaves the tree inconsistent and cannot undo it, the
 //! mount stops writing: every later write fails, so nothing builds on the
@@ -23,13 +23,27 @@ use alloc::boxed::Box;
 use alloc::sync::Arc;
 use core::sync::atomic::{AtomicBool, Ordering};
 
+/// Blocks that are read from elsewhere, as those that a journal has a later
+/// copy of are.
+pub(crate) trait Overlay: Send + Sync {
+    /// Read `count` device blocks from `start` on by `disk`, each from where
+    /// its latest copy is.
+    fn read(
+        &self,
+        start: u64,
+        count: usize,
+        bytes: &mut [u8],
+        disk: &mut dyn FnMut(u64, usize, &mut [u8]) -> Result<(), BlockError>,
+    ) -> Result<(), BlockError>;
+}
+
 pub struct MountDevice {
     inner: Box<dyn BlockDevice>,
     failed: Arc<AtomicBool>,
     read_only: AtomicBool,
     cache: Option<&'static SystemCache>,
-    /// Blocks to be read from the journal: only on a read-only mount.
-    pub(super) replay: Option<super::journal::Replay>,
+    /// Only on a read-only mount.
+    pub(crate) overlay: Option<Box<dyn Overlay>>,
     /// Keeps device-node writers off the disk while the mount has it.
     _claim: Claim,
 }
@@ -44,45 +58,31 @@ impl MountDevice {
             failed,
             read_only: AtomicBool::new(read_only),
             cache,
-            replay: None,
+            overlay: None,
             _claim: claim,
         }
     }
 
     /// The device itself, past the copy: for checks of what reached the disk.
-    pub(super) fn uncached(&self) -> &dyn BlockDevice {
+    pub(crate) fn uncached(&self) -> &dyn BlockDevice {
         cache_kernel::assert_io_context();
         self.inner.as_ref()
     }
 
-    /// `POSIX_FADV_DONTNEED` for ext2: give back the system cache's clean
-    /// copies of `inode`'s data over `[offset, offset + len)` (`len` 0: to
-    /// the end of the file), so the next read of the range reaches the
-    /// device. ext2's file data lives in the block cache, not in a page cache
-    /// the VFS drops. The pointer blocks the walk reads stay cached. Returns
-    /// the device blocks given back, 0 for an uncached mount.
-    pub(super) fn release_clean_data(
-        &self,
-        inode: &super::Ext2Inode,
-        superblock: &super::Ext2Superblock,
-        offset: u64,
-        len: u64,
-    ) -> Result<usize, BlockError> {
+    /// Give back the system cache's clean copies of the device blocks from
+    /// `start` to `end`, or say with None that this mount has no cache.
+    /// Returns how many it gave back.
+    pub(crate) fn release_clean(&self, mut start: u64, end: u64) -> Option<usize> {
         /// Device blocks released per hold of the cache's state lock.
         const RELEASE_RUN: u64 = 128;
-        let Some(cache) = self.cache else { return Ok(0) };
-        let per_block = (superblock.block_size() / self.inner.block_size()) as u64;
+        let cache = self.cache?;
         let mut released = 0;
-        super::file::for_each_data_run(self, inode, superblock, offset, len, |first, count| {
-            let mut start = u64::from(first) * per_block;
-            let end = (u64::from(first) + u64::from(count)) * per_block;
-            while start < end {
-                let run = RELEASE_RUN.min(end - start);
-                released += cache.release_clean_range(self.inner.as_ref(), start, run);
-                start += run;
-            }
-        })?;
-        Ok(released)
+        while start < end {
+            let run = RELEASE_RUN.min(end - start);
+            released += cache.release_clean_range(self.inner.as_ref(), start, run);
+            start += run;
+        }
+        Some(released)
     }
 
     fn read_from(&self, start: u64, count: usize, buf: &mut [u8]) -> Result<(), BlockError> {
@@ -94,7 +94,7 @@ impl MountDevice {
         }
     }
 
-    pub(super) fn set_read_only(&self, read_only: bool) {
+    pub(crate) fn set_read_only(&self, read_only: bool) {
         self.read_only.store(read_only, Ordering::Release);
     }
 
@@ -150,8 +150,8 @@ impl BlockDevice for MountDevice {
     fn read_block(&self, block: u64, buf: &mut [u8]) -> Result<(), BlockError> {
         cache_kernel::assert_io_context();
         let bytes = self.span(block, 1, buf.len())?;
-        if let Some(replay) = &self.replay {
-            return replay.read(block, 1, &mut buf[..bytes], |start, count, buf| self.read_from(start, count, buf));
+        if let Some(overlay) = &self.overlay {
+            return overlay.read(block, 1, &mut buf[..bytes], &mut |start, count, buf| self.read_from(start, count, buf));
         }
         match self.cache {
             Some(cache) => cache.read(self.inner.as_ref(), block, buf),
@@ -171,8 +171,8 @@ impl BlockDevice for MountDevice {
     fn read_blocks(&self, start: u64, count: usize, buf: &mut [u8]) -> Result<(), BlockError> {
         cache_kernel::assert_io_context();
         let bytes = self.span(start, count, buf.len())?;
-        if let Some(replay) = &self.replay {
-            return replay.read(start, count, &mut buf[..bytes], |start, count, buf| self.read_from(start, count, buf));
+        if let Some(overlay) = &self.overlay {
+            return overlay.read(start, count, &mut buf[..bytes], &mut |start, count, buf| self.read_from(start, count, buf));
         }
         match self.cache {
             Some(cache) if count != 0 => cache.read_blocks(self.inner.as_ref(), start, count, buf),

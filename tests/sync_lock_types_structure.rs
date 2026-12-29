@@ -169,6 +169,7 @@ const ALLOWLIST: &[&str] = &[
     "block/cache.rs",
     "block/install.rs",
     "block/memory_device.rs",
+    "block/mount_device.rs",
     "block/partition.rs",
     "block/ramdisk.rs",
     "block/write_policy.rs",
@@ -204,7 +205,7 @@ const ALLOWLIST: &[&str] = &[
     "fs/ext2/file.rs",
     "fs/ext2/live_inode.rs",
     "fs/ext2/mod.rs",
-    "fs/ext2/mount_device.rs",
+
     "fs/ext2/reclaim.rs",
     "fs/flock.rs",
     "fs/locks.rs",

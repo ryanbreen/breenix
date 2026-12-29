@@ -34,7 +34,7 @@ pub fn mount_volume(
     device: Box<dyn BlockDevice>,
     id: usize,
     options: DiskWords,
-    publish: impl FnOnce(Arc<dyn FileSystem>, u64, bool) -> Result<(), Errno>,
+    publish: &mut dyn FnMut(Arc<dyn FileSystem>, u64, bool) -> Result<(), Errno>,
 ) -> Result<(), Errno> {
     let mut fs = Ext2Fs::mount(device, id, true, options.noload).map_err(errno)?;
     if options.read_only {
