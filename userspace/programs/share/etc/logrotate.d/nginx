@@ -1,0 +1,10 @@
+# The logs of teapot(8), which opens new ones on SIGUSR1.
+/var/log/nginx/*.log {
+    daily
+    rotate 14
+    maxsize 100M
+    sharedscripts
+    postrotate
+        if [ -s /run/nginx.pid ]; then kill -USR1 "$(cat /run/nginx.pid)"; fi
+    endscript
+}

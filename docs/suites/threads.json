@@ -60,7 +60,7 @@
         },
         {
           "id": "attr-default",
-          "title": "A new thread attribute object is PTHREAD_CREATE_JOINABLE"
+          "title": "A new thread attribute object is PTHREAD_CREATE_JOINABLE and has the soft RLIMIT_STACK as its stack size"
         },
         {
           "id": "attr-detached",

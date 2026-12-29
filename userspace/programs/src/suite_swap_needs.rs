@@ -787,7 +787,7 @@ pub(super) fn out_of_memory() -> CaseResult {
     const COUNT: usize = 1;
     const READ_ALL: u64 = 3;
     // getrlimit(2). With swap there can be memory for all the frames of `deepen`,
-    // which are more than the 2 MiB that a shell starts its programs with.
+    // whatever limit the suite's own starter gave it.
     const RLIMIT_STACK: u64 = 3;
     const STACK: [u64; 2] = [32 << 20; 2];
     let score = || -> Result<u64, String> {

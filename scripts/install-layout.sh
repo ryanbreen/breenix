@@ -210,7 +210,8 @@ printf 'breenix\n' > "$root/etc/hostname"
 # getty shows it above the login prompt: the system, its name, and the terminal.
 printf 'Breenix \\n \\l\n\n' > "$root/etc/issue"
 cat > "$root/etc/motd" <<'MOTD'
-Welcome to Breenix. "man COMMAND" explains a command, and "apropos WORD" finds one.
+Welcome to Breenix. "man breenix" tells where things are, "man COMMAND" explains a command,
+and "apropos WORD" finds one.
 MOTD
 cat > "$root/etc/fstab" <<'FSTAB'
 # The file systems that mount(8) knows by name, fstab(5). The kernel mounts / and /home itself.

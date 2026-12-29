@@ -328,6 +328,8 @@ if [[ "$(uname)" == "Darwin" && "${BREENIX_REPRODUCIBLE_EXT2:-0}" != 1 ]]; then
         -v "$LICENSES_STAGE:/licenses:ro" \
         -v "$CERTIFICATES_STAGE:/certificates:ro" \
         -v "$PROJECT_ROOT/userspace/programs/share/syslog.conf:/syslog.conf:ro" \
+        -v "$PROJECT_ROOT/userspace/programs/share/etc:/etc-files:ro" \
+        -v "$PROJECT_ROOT/userspace/programs/share/rust:/rust-commands:ro" \
         -v "$PROJECT_ROOT/userspace/commands/demos/scripts:/demos:ro" \
         -v "$PROJECT_ROOT/libs/libbreenix/src/layout.tsv:/layout.tsv:ro" \
         -v "$PROJECT_ROOT/libs/libbreenix/src/ssh/sshd_config:/ssh/sshd_config:ro" \
@@ -364,8 +366,6 @@ if [[ "$(uname)" == "Darwin" && "${BREENIX_REPRODUCIBLE_EXT2:-0}" != 1 ]]; then
             printf "127.0.0.1 localhost\n127.0.1.1 breenix\n::1 localhost\n" > /mnt/ext2/etc/hosts
             # The name servers and search domains of DHCP and of IPv6 routers, which init writes there.
             ln -s /run/resolv.conf /mnt/ext2/etc/resolv.conf
-            printf "http 80/tcp www\nhttps 443/tcp\ndomain 53/tcp\ndomain 53/udp\nssh 22/tcp\n" > /mnt/ext2/etc/services
-            printf "ip 0 IP\nicmp 1 ICMP\ntcp 6 TCP\nudp 17 UDP\nipv6 41 IPv6\nipv6-icmp 58 IPv6-ICMP\n" > /mnt/ext2/etc/protocols
             cat > /mnt/ext2/etc/passwd << PASSWD
 root:x:0:0:root:/root:/bin/bsh
 www-data:x:33:33:www-data:/var/www:/usr/sbin/nologin
@@ -603,6 +603,12 @@ INITJS
             # What syslogd writes where, syslog.conf(5).
             install -m 0644 /syslog.conf /mnt/ext2/etc/syslog.conf
 
+            # What sh and bash read, the rotation of the logs, the names of ports and protocols, and
+            # rustc and cargo of the selected toolchain.
+            cp -R /etc-files/. /mnt/ext2/etc/
+            mkdir -p /mnt/ext2/usr/bin
+            cp /rust-commands/* /mnt/ext2/usr/bin/
+
             # The service table init supervises (libs/libbreenix/src/services.rs).
             mkdir -p /mnt/ext2/etc/breenix
             cp "/service-tables/$BREENIX_ARCH" /mnt/ext2/etc/breenix/services
@@ -707,8 +713,6 @@ else
     printf '127.0.0.1 localhost\n127.0.1.1 breenix\n::1 localhost\n' > "$MOUNT_DIR/etc/hosts"
     # The name servers and search domains of DHCP and of IPv6 routers.
     ln -s /run/resolv.conf "$MOUNT_DIR/etc/resolv.conf"
-    printf 'http 80/tcp www\nhttps 443/tcp\ndomain 53/tcp\ndomain 53/udp\nssh 22/tcp\n' > "$MOUNT_DIR/etc/services"
-    printf 'ip 0 IP\nicmp 1 ICMP\ntcp 6 TCP\nudp 17 UDP\nipv6 41 IPv6\nipv6-icmp 58 IPv6-ICMP\n' > "$MOUNT_DIR/etc/protocols"
     cat > "$MOUNT_DIR/etc/passwd" << PASSWD
 root:x:0:0:root:/root:/bin/bsh
 www-data:x:33:33:www-data:/var/www:/usr/sbin/nologin
@@ -946,6 +950,12 @@ INITJS
 
     # What syslogd writes where, syslog.conf(5).
     install -m 0644 "$PROJECT_ROOT/userspace/programs/share/syslog.conf" "$MOUNT_DIR/etc/syslog.conf"
+
+    # What sh and bash read, the rotation of the logs, the names of ports and protocols, and
+    # rustc and cargo of the selected toolchain.
+    cp -R "$PROJECT_ROOT/userspace/programs/share/etc/." "$MOUNT_DIR/etc/"
+    mkdir -p "$MOUNT_DIR/usr/bin"
+    cp "$PROJECT_ROOT"/userspace/programs/share/rust/* "$MOUNT_DIR/usr/bin/"
 
     # The service table init supervises (libs/libbreenix/src/services.rs).
     mkdir -p "$MOUNT_DIR/etc/breenix"

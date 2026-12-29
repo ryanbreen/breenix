@@ -38,6 +38,8 @@ pub enum Hold {
     Cwd,
     Root,
     Environ,
+    /// proc_pid_auxv(5): as private as `Environ`.
+    Auxv,
     Comm,
     Limits,
     Statm,
@@ -65,10 +67,11 @@ pub enum Hold {
 }
 impl Hold {
     /// The inode slot of `oom_score`, after the last `NsLink`'s.
-    pub const OOM_SCORE: usize = 30;
-    pub const NAMES: [&'static str; 20] = [
+    pub const OOM_SCORE: usize = 31;
+    pub const NAMES: [&'static str; 21] = [
         "fd", "fdinfo", "cwd", "root", "environ", "comm", "limits", "statm", "io", "maps", "smaps", "mountinfo",
         "personality", "ns", "mounts", "syscall", "uid_map", "gid_map", "projid_map", "setgroups",
+        "auxv",
     ];
     pub fn parse(name: &str) -> Option<Self> {
         use Hold::*;
@@ -78,6 +81,7 @@ impl Hold {
             "cwd" => Cwd,
             "root" => Root,
             "environ" => Environ,
+            "auxv" => Auxv,
             "comm" => Comm,
             "limits" => Limits,
             "statm" => Statm,
@@ -141,7 +145,8 @@ impl Hold {
             GidMap => 17,
             ProjidMap => 18,
             Setgroups => 19,
-            NsLink(link) => 20 + link.slot(),
+            Auxv => 20,
+            NsLink(link) => 21 + link.slot(),
             Link(n) => Self::OOM_SCORE + 1 + 2 * n as usize,
             Info(n) => Self::OOM_SCORE + 2 + 2 * n as usize,
         }
