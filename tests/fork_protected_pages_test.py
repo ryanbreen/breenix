@@ -42,7 +42,7 @@ impl PhysFrame { fn containing_address(at: u64) -> Self { Self(at) } }
 
 /// The one shared mapping, by its range.
 pub struct VmaIndex(std::ops::Range<u64>);
-fn is_in_shared_vma(at: VirtAddr, vmas: &VmaIndex) -> bool { vmas.0.contains(&at.0) }
+fn is_in_shared_vma(at: VirtAddr, vmas: &VmaIndex, _: &mut Option<()>) -> bool { vmas.0.contains(&at.0) }
 
 mod crate_memory_swap { pub fn share() {} }
 mod memory { pub mod swap { pub use crate::crate_memory_swap::share; } }
@@ -60,6 +60,8 @@ pub struct ProcessPageTable {
     records: BTreeSet<u64>,
     swapped: Swapped,
 }
+#[derive(Default)]
+struct ForkCursor(usize);
 impl ProcessPageTable {
     fn share_user_leaves(
         &self,
@@ -74,6 +76,15 @@ impl ProcessPageTable {
     fn has_leaf_record(&self, at: u64) -> bool { self.records.contains(&at) }
     fn map_page(&mut self, page: Page<Size4KiB>, frame: PhysFrame, flags: PageTableFlags) -> Result<(), ()> {
         self.map_page_as(page, frame, flags, flags.contains(PageTableFlags::USER_ACCESSIBLE))
+    }
+    fn map_forked_page(
+        &mut self, cursor: &mut ForkCursor, page: Page<Size4KiB>, frame: PhysFrame, flags: PageTableFlags,
+    ) -> Result<(), ()> {
+        cursor.0 += 1;
+        self.map_page_as(page, frame, flags, true)
+    }
+    fn finish_forked_pages(&mut self, cursor: ForkCursor) {
+        assert_eq!(cursor.0, self.records.len(), "pages the child has and never counts");
     }
     fn map_page_as(
         &mut self, page: Page<Size4KiB>, frame: PhysFrame, flags: PageTableFlags, user_mapping: bool,

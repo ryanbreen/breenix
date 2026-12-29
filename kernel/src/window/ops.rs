@@ -1675,9 +1675,14 @@ pub fn release_remnant(caller: &Caller, id: u64) -> Result<u64, i32> {
 
 /// The thread group `tgid` has exited (`at_exit`) or exec'd: its windows go, kept as remnants
 /// for their evidence holders on exit; its claim ends; on exit, the remnants it held and its
-/// evidence registrations go too.
+/// evidence registrations go too. A group with no part in the window system, as most are,
+/// leaves the scene as it was, so the compositor is not woken to look at it.
 pub fn group_gone(tgid: u64, at_exit: bool) {
     publish_ready();
+    if !REGISTRY.lock().involves(tgid) {
+        crate::gpu::window_targets::release_context(tgid);
+        return;
+    }
     super::scene::invalidate(tgid);
     let mut gone: [Option<Window>; limits::MAX_WINDOWS_PER_PROCESS] = [const { None }; limits::MAX_WINDOWS_PER_PROCESS];
     let mut freed: [Option<Remnant>; limits::MAX_REMNANTS] = [const { None }; limits::MAX_REMNANTS];

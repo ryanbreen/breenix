@@ -706,6 +706,15 @@ impl crate::memory::table_reclaim::TableOps for ReclaimTables<'_> {
     }
 }
 
+/// Where a fork last mapped a page in its child: the 2 MiB span and its
+/// last-level table, and the pages stored there and not yet counted
+/// (`ProcessPageTable::map_forked_page`).
+#[derive(Default)]
+pub(crate) struct ForkCursor {
+    table: Option<(u64, PhysAddr)>,
+    mapped: u64,
+}
+
 struct TableRecorder<'a>(&'a mut OwnedTableFrames);
 
 unsafe impl FrameAllocator<Size4KiB> for TableRecorder<'_> {
@@ -1873,6 +1882,89 @@ impl ProcessPageTable {
         }
     }
 
+    /// `map_page_as` of a user page in the table of a fork's child, which no
+    /// CPU uses yet. The first page of each 2 MiB goes through `map_page_as`,
+    /// which makes what the others need: the tables, the custody chunk, and
+    /// the claim to the root slot. They are then stored in that last table
+    /// directly. `finish_forked_pages` settles what was put off here.
+    pub(crate) fn map_forked_page(
+        &mut self,
+        cursor: &mut ForkCursor,
+        page: Page<Size4KiB>,
+        frame: PhysFrame<Size4KiB>,
+        flags: PageTableFlags,
+    ) -> Result<(), &'static str> {
+        let address = page.start_address().as_u64();
+        let index = (address >> 12) as usize % 512;
+        let table = match cursor.table {
+            Some((span, table)) if span == address >> 21 => table,
+            _ => {
+                self.map_page_as(page, frame, flags, true)?;
+                cursor.table = self.last_table(address).map(|table| (address >> 21, table));
+                return Ok(());
+            }
+        };
+        // SAFETY: `last_table` found this table in the tree of this address
+        // space, which this caller has to itself, and no table is freed while
+        // a fork fills it.
+        let descriptor = &(unsafe { descriptors(table) })[index];
+        if descriptor.load(Ordering::Relaxed) != 0 || self.leaves.search(address).is_some() {
+            // What the page has already is `map_page_as`'s to judge.
+            return self.map_page_as(page, frame, flags, true);
+        }
+        let mapping = match acquire_leaf_mapping(frame)? {
+            LeafMappingClass::Owned => LeafMapping::Owned,
+            LeafMappingClass::External => LeafMapping::External,
+        };
+        let recorded = self.leaves.insert(LeafRecord { page: address, mapping });
+        debug_assert!(recorded, "the first page of the span made its custody chunk");
+        let mut entry = PageTableEntry::new();
+        entry.set_addr(frame.start_address(), flags);
+        descriptor.store(descriptor_value(entry), Ordering::Relaxed);
+        cursor.mapped += 1;
+        Ok(())
+    }
+
+    /// Count the pages `map_forked_page` stored itself, and make them visible
+    /// to the table walkers. Also after an error, before the child is dropped.
+    pub(crate) fn finish_forked_pages(&mut self, cursor: ForkCursor) {
+        if cursor.mapped == 0 {
+            return;
+        }
+        #[cfg(target_arch = "aarch64")]
+        // SAFETY: a barrier.
+        unsafe {
+            core::arch::asm!("dsb ishst", options(nostack, preserves_flags));
+        }
+        self.resident.add_many(cursor.mapped, crate::time::get_monotonic_time());
+        self.leaves.released = false;
+        crate::trace_count_add!(
+            crate::tracing::providers::teardown::LEAF_MAPPINGS_RECORDED,
+            cursor.mapped
+        );
+    }
+
+    /// The last-level table that maps `address`, when this address space has
+    /// one of its own.
+    fn last_table(&self, address: u64) -> Option<PhysAddr> {
+        if self.root_slot_custody(address) != RootSlotCustody::Owned {
+            return None;
+        }
+        let mut table = self.level_4_frame.start_address();
+        for shift in [39, 30, 21] {
+            // SAFETY: each table is found from the root through present table
+            // descriptors.
+            let raw = (unsafe { descriptors(table) })[(address >> shift) as usize % 512].load(Ordering::Relaxed);
+            let entry = descriptor_entry(raw);
+            let flags = entry.flags();
+            if !flags.contains(PageTableFlags::PRESENT) || flags.contains(PageTableFlags::HUGE_PAGE) {
+                return None;
+            }
+            table = entry.addr();
+        }
+        Some(table)
+    }
+
     /// Unmap a page in this process's address space and release its frame at
     /// once. Only for a table no CPU can be translating through (unpublished,
     /// or being retired); a live table uses `unmap_page_deferred`.
@@ -2163,12 +2255,12 @@ impl ProcessPageTable {
             // them in one tight scan, one unit each, as the step below would
             // one entry at a time (a fork-exec child's two tables have about
             // 9,900 descriptors to its 130 leaves; DEV-315 profile).
-            self.leaves.audit.skip_vacant(root, budget, |table_phys, index| {
+            self.leaves.audit.skip_vacant(root, budget, |table_phys, range| {
                 // SAFETY: the audit's tables remain owned until it completes,
-                // as for the read below.
-                let table = unsafe { &*((offset + table_phys).as_ptr() as *const PageTable) };
-                let entry = &table[index];
-                entry.is_unused() || !entry.flags().contains(PageTableFlags::PRESENT)
+                // as for the read below, and nothing changes them. A table is
+                // 512 entries, each `repr(transparent)` over a u64.
+                let table = unsafe { &*((offset + table_phys).as_ptr() as *const [u64; 512]) };
+                leaf_audit::vacant_run(&table[range])
             });
             if *budget == 0 {
                 break;
