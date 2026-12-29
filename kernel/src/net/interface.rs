@@ -44,6 +44,8 @@ pub const RTF_REJECT: u16 = 0x0200;
 
 const ANY: [u8; 4] = [0; 4];
 const ALL_ONES: [u8; 4] = [255; 4];
+/// Every host of `lo`'s network, which is this one (RFC 1122 section 3.2.1.3).
+const LOOPBACK_BROADCAST: [u8; 4] = [127, 255, 255, 255];
 const LOCALHOST: [u8; 4] = [127, 0, 0, 1];
 
 /// A network interface.
@@ -393,6 +395,7 @@ impl NetConfig {
 
     pub fn is_broadcast(&self, addr: [u8; 4]) -> bool {
         addr == ALL_ONES
+            || addr == LOOPBACK_BROADCAST
             || addr != ANY
                 && self.locals.as_slice().iter().any(|local| local.broadcast == addr)
     }

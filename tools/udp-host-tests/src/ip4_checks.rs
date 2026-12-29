@@ -317,3 +317,28 @@ fn a_socket_may_be_kept_to_its_links() {
     EUID.set(0);
     assert_eq!(refused, [Err(EPERM), Err(EPERM), Err(EACCES), Ok(())]);
 }
+
+/// 127.255.255.255 is a broadcast address too: a socket asks for the right to send
+/// there, a socket bound to one address does not hear it, and no echo is answered.
+#[test]
+fn los_broadcast_address_is_one() {
+    let _serial = serial();
+    let all = [127, 255, 255, 255];
+    let port = 7777;
+    let sk = endpoint();
+    assert_eq!(send(&sk, b"x", Some(inet(all, port))), Err(EACCES));
+    assert_eq!(sk.ops().connect(&sk, &inet(all, port), true), Err(EACCES));
+    let [any, own] = [[0; 4], LO].map(|addr| {
+        let sk = endpoint();
+        sk.common.with_opts(|o| o.reuseaddr = true);
+        sk.ops().bind(&sk, &inet(addr, port)).unwrap();
+        sk
+    });
+    sk.common.with_opts(|o| o.broadcast = true);
+    assert_eq!(send(&sk, b"x", Some(inet(all, port))), Ok(1));
+    assert_eq!([&any, &own].map(|sk| recv(sk, 8, 0).0.is_ok()), [true, false]);
+    let before = net::ICMP_OUTPUT.load(Ordering::Relaxed);
+    let echo = net::icmp::IcmpPacket::echo_request(1, 1, b"x");
+    net::ip_output_as(LO, all, PROTOCOL_ICMP, 64, &echo, 0).unwrap();
+    assert_eq!(net::ICMP_OUTPUT.load(Ordering::Relaxed) - before, 1, "an echo to all was answered");
+}

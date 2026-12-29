@@ -2176,12 +2176,13 @@ enum Out {
 /// packet has one.
 fn way_out(cfg: &NetConfig, dst: [u8; 4], fields: &Fields) -> Result<Out, TxError> {
     let hop = cfg.route(dst);
-    if is_broadcast_addr_in(cfg, dst) && cfg.up {
+    let own = is_local_addr_in(cfg, dst);
+    if !own && is_broadcast_addr_in(cfg, dst) && cfg.up {
         return Ok(Out::Many { mac: ethernet::BROADCAST_MAC, own: true, stays: false });
     }
     let group = ipv4::is_multicast(dst);
     let link = fields.link.filter(|_| group).or(hop.and_then(|hop| hop.link));
-    if is_local_addr_in(cfg, dst) || link == Some(interface::Link::Loopback) {
+    if own || link == Some(interface::Link::Loopback) {
         return if cfg.loopback_up { Ok(Out::Loopback) } else { Err(TxError::NoRoute) };
     }
     if !cfg.up {
