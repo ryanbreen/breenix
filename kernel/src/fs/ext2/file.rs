@@ -587,7 +587,7 @@ pub fn set_block_num<B: BlockDevice + ?Sized>(
     let mut made = Made { parent: None, blocks: [0; 3], count: 0 };
     if table == 0 {
         table = super::block_group::allocate_block(device, superblock, block_groups).map_err(allocation_error)?;
-        inode.i_blocks += (block_size / 512) as u32;
+        inode.i_blocks = { inode.i_blocks }.wrapping_add((block_size / 512) as u32);
         inode.i_block[root] = table;
         made.add(None, root as u32, table);
     }
@@ -606,13 +606,13 @@ pub fn set_block_num<B: BlockDevice + ?Sized>(
                 }
                 Err(error) => return Err(error),
             };
-            inode.i_blocks += (block_size / 512) as u32;
+            inode.i_blocks = { inode.i_blocks }.wrapping_add((block_size / 512) as u32);
             if let Err(error) = write_pointer(device, table, block_size, entry, next) {
                 // Another failed write may have landed all the same.
                 if error != BlockError::OutOfMemory {
                     return Err(error);
                 }
-                inode.i_blocks -= (block_size / 512) as u32;
+                inode.i_blocks = { inode.i_blocks }.wrapping_sub((block_size / 512) as u32);
                 return Err(take_back(device, next, superblock, block_groups, error));
             }
             made.add(Some(table), entry, next);
@@ -656,7 +656,7 @@ impl Made {
             },
         }
         self.blocks[..self.count].iter().fold(BlockError::NoSpace, |error, block| {
-            inode.i_blocks -= (block_size / 512) as u32;
+            inode.i_blocks = { inode.i_blocks }.wrapping_sub((block_size / 512) as u32);
             take_back(device, *block, superblock, block_groups, error)
         })
     }
@@ -1104,7 +1104,7 @@ fn link_block<B: BlockDevice + ?Sized>(
         });
     }
     // i_blocks counts 512-byte sectors.
-    inode.i_blocks += (superblock.block_size() / 512) as u32;
+    inode.i_blocks = { inode.i_blocks }.wrapping_add((superblock.block_size() / 512) as u32);
     Ok(())
 }
 

@@ -252,7 +252,7 @@ impl Ext2Fs {
             .map_err(block_group::device_error("Failed to write directory block"))?;
         file::set_block_num(&transaction, &mut grown, &self.superblock, &mut groups, logical, block)
             .map_err(|e| if e == BlockError::NoSpace { "No space for directory addressing" } else { block_group::device_error("Failed to link directory block")(e) })?;
-        grown.i_blocks += (size / 512) as u32;
+        grown.i_blocks = { grown.i_blocks }.wrapping_add((size / 512) as u32);
         grown.i_size = new_size;
         grown.write_to(&transaction, dir_ino, &self.superblock, &groups)
             .map_err(block_group::device_error("Failed to write inode"))?;

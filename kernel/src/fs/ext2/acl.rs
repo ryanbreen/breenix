@@ -149,7 +149,7 @@ impl Ext2Fs {
         let block = &mut block[..self.superblock.block_size()];
         let lists = [(ACCESS, access.as_deref()), (DEFAULT, default.as_deref())];
         xattr::fill(block, lists.into_iter().filter_map(|(index, list)| Some((index, list?)))).map_err(errno)?;
-        new.i_blocks += (block.len() / 512) as u32;
+        new.i_blocks = { new.i_blocks }.wrapping_add((block.len() / 512) as u32);
         self.attach(ino, old, new, block, None).map_err(errno)
     }
 
