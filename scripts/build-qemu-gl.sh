@@ -4,7 +4,7 @@
 #
 #   scripts/build-qemu-gl.sh               build (if this pin is not installed) and install
 #   scripts/build-qemu-gl.sh --rebuild     build and install even if this pin is installed
-#   scripts/build-qemu-gl.sh --print-path  print the installed binary, or exit 1 if absent
+#   scripts/build-qemu-gl.sh --print-path  print the installed binary, or say what installs it and exit 1
 #
 # The host stack is UTM's matched set, pinned at UTM's dependency manifest
 # (patches/sources) at UTM_COMMIT: QEMU 10.0.12-utm with UTM's patch set, WebKit's ANGLE
@@ -26,11 +26,10 @@
 # The result is an app bundle, <cache>/qemu-gl/<PIN>/QEMU-GL.app, holding the executable,
 # its libraries and ANGLE's EGL and GLESv2 frameworks, ad-hoc signed with the hypervisor
 # entitlement, with every component's licence texts under Contents/Resources/licenses.
-# Run it with ANGLE_DEFAULT_PLATFORM=metal (UTM's default backend); without it ANGLE picks
-# its OpenGL backend. Downloads are cached beside the bundle; the build tree is
-# /tmp/breenix-qemu-gl-build, emptied at the start of each build, and a lock on
-# /tmp/breenix-qemu-gl-build.lock makes a second build wait for the first. Builds run
-# with at most BREENIX_QEMU_GL_JOBS (default 4) jobs.
+# It draws on ANGLE's Metal backend whatever ANGLE_DEFAULT_PLATFORM says. Downloads are
+# cached beside the bundle; the build tree is /tmp/breenix-qemu-gl-build, emptied at the
+# start of each build, and a lock on /tmp/breenix-qemu-gl-build.lock makes a second build
+# wait for the first. Builds run with at most BREENIX_QEMU_GL_JOBS (default 4) jobs.
 #
 # Host prerequisites: Xcode (with the macOS SDK), git, curl, meson, ninja, pkg-config and
 # Homebrew's glib, pixman, libslirp, openssl@3, jpeg-turbo, opus and libpng.
@@ -38,7 +37,7 @@ set -euo pipefail
 
 UTM_COMMIT=4d73aaf0d284f1c22e3e1c1072e729988e134268
 QEMU_REPO=https://github.com/ryanbreen/breenix-qemu.git
-QEMU_COMMIT=c98463ad4b59669a11cbeaedc8837386ebe5818b
+QEMU_COMMIT=fef9398d00ee4b6cb380c6dab26e3fece33b8306
 SPICE_PROTOCOL_URL=https://www.spice-space.org/download/releases/spice-protocol-0.14.4.tar.xz
 SPICE_PROTOCOL_SHA256=04ffba610d9fd441cfc47dfaa135d70096e60b1046d2119d8db2f8ea0d17d912
 SPICE_SERVER_URL=https://www.spice-space.org/download/releases/spice-server/spice-0.14.3.tar.bz2
@@ -61,7 +60,7 @@ PYPARSING_SHA256=2df8d5b7b2802ef88e8d016a2eb9c7aeaa923529cd251ed0fe4608275d4105b
 DTC_REPO=https://gitlab.com/qemu-project/dtc.git
 DTC_COMMIT=b6910bec11614980a21e46fbccc35934b671bd81
 # Bump the suffix whenever the recipe or pinned source changes, so a stale build is not reused.
-PIN=10.0.12-utm-4d73aaf0-b13
+PIN=10.0.12-utm-4d73aaf0-b15
 
 CACHE="${BREENIX_QEMU_GL_DIR:-$HOME/Library/Caches/breenix/qemu-gl}"
 DEST="$CACHE/$PIN/QEMU-GL.app"
@@ -73,7 +72,7 @@ die() { echo "build-qemu-gl: $*" >&2; exit 1; }
 REBUILD=0
 case "${1:-}" in
     --print-path)
-        [ -x "$BIN" ] || exit 1
+        [ -x "$BIN" ] || die "the GL QEMU $PIN is not installed: run scripts/build-qemu-gl.sh"
         echo "$BIN"
         exit 0
         ;;

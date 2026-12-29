@@ -18,15 +18,17 @@ QEMU itself comes from the private [breenix-qemu repository](https://github.com/
 at the full `QEMU_COMMIT` in the recipe. It contains the UTM release and patch set, renderer
 attestation, renderer worker, ANGLE blob cache, Command key routing, since b12 fences that
 Metal reports and submissions that share a command buffer, and since b13 the
-[shared clipboard](shared-clipboard.md) and a window that is called just what `-name` says. Authenticated GitHub git
+[shared clipboard](shared-clipboard.md) and a window that is called just what `-name` says, since b14 a
+display that is always on Metal, and since b15 a window without GL that keeps a replaced surface until macOS
+has read it. Authenticated GitHub git
 access is required to build it. QEMU's `COPYING`, `COPYING.LIB`, `LICENSE` and per-file GPL-2.0-or-later and
 LGPL-2.1-or-later notices stay in that repository; Breenix carries the fetching recipe.
 
 - **Install:** `scripts/build-qemu-gl.sh` (about 9 minutes from clean with
   4 jobs; ANGLE is about half of it). It installs `QEMU-GL.app` under
   `~/Library/Caches/breenix/qemu-gl/<pin>/`, ad-hoc signed with the hypervisor entitlement, with
-  App Nap off. `--print-path` prints the executable. Builds share one build tree under `/tmp`, so
-  a second build waits on a lock until the first finishes.
+  App Nap off. `--print-path` prints the executable, or says what installs it. Builds share one build
+  tree under `/tmp`, so a second build waits on a lock until the first finishes.
 - **Self-contained:** the bundle loads nothing from Homebrew. The Homebrew libraries the build
   links (and every Homebrew library they load) are copied in, and `PINS` records each formula's
   version, so upgrading Homebrew changes a bundle only when it is rebuilt.
@@ -38,8 +40,11 @@ LGPL-2.1-or-later notices stay in that repository; Breenix carries the fetching 
 - **Warnings:** ANGLE builds with WebKit's warnings-as-errors. Its known-warning list is
   WebKit's plus the two diagnostics this Xcode's clang adds for the pinned sources; any other
   warning fails the build.
-- **Backend:** ANGLE runs on Metal only with `ANGLE_DEFAULT_PLATFORM=metal`, as UTM sets it;
-  without it ANGLE picks its OpenGL backend. The launcher sets it unless the caller has.
+- **Backend:** since b14, QEMU asks ANGLE for Metal by name, whatever `ANGLE_DEFAULT_PLATFORM` says, and does not
+  start without it. Up to b13, ANGLE picked its OpenGL backend unless that variable said `metal`. There, EGL
+  contexts of two threads share one CGL context, which only one thread may use at a time, and QEMU has two that
+  draw: a QEMU started by hand without the variable crashed in Apple's driver, mostly in its first seconds.
+  The launchers still set the variable, for an older QEMU that `BREENIX_QEMU_GL_BINARY` names.
 - **Not built:** Venus and Neptune (Vulkan and Direct3D) in virglrenderer, which VirGL does not
   use. Libraries with no graphics code (glib, pixman, libslirp, OpenSSL, libjpeg, Opus, libpng)
   come from Homebrew.
@@ -109,9 +114,6 @@ Apple GPU through ANGLE's Metal backend, and a guest capset renderer string (pri
 `VIRGL_CAPSET_RENDERER=`) that the host's does not contain. A boot whose guest never creates a
 VirGL context has no attestation and is refused.
 
-`scripts/qemu-gl/plant-software-renderer.sh DIR` builds the negative control: a copy of the bundle
-with the same QEMU executable whose ANGLE renders on Apple's software OpenGL renderer. Boot it with
-`BREENIX_QEMU_GL_BINARY=<printed path> ANGLE_DEFAULT_PLATFORM=` (empty: ANGLE's OpenGL backend)
-and `--gpu-gl`; the check
-refuses it, naming the software renderer. (WebKit's ANGLE has no SwiftShader backend, and Mesa's
-llvmpipe cannot stand in: UTM's SPICE and Cocoa displays need ANGLE's IOSurface support.)
+Up to b13, a planted copy of the bundle, whose ANGLE rendered on Apple's software OpenGL renderer, was the
+check's negative control. It needed ANGLE's OpenGL backend, so b14 cannot run it.
+`tests/qemu_gl_test.py` gives the check records of software renderers instead.

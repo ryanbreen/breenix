@@ -84,6 +84,7 @@ class WindowLifetimes(unittest.TestCase):
             '// TARGET_DROP': item(target, 'impl Drop for Target {'),
             '// GROUP_GONE': item(ops, 'pub fn group_gone('),
             '// ROOM_OF': item(ops, 'fn room_of('),
+            '// INVOLVES': item(window, '    pub fn involves('),
             '// RELEASE_REMNANT': item(ops, 'pub fn release_remnant('),
             '// REMNANT': item(window, 'pub struct Remnant {'),
             '// EXIT_HOOKS': '\n'.join(item(window, m) for m in ('pub fn thread_exit(', 'pub fn row_exit(', 'pub fn exec_done_current(')),

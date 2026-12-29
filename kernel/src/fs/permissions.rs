@@ -54,25 +54,30 @@ impl Credentials {
         if crate::test_control::take(crate::test_control::CRED_ORPHAN, tid).is_none() {
             let guard = crate::process::manager();
             if let Some((_, process)) = guard.as_ref().and_then(|manager| manager.find_process_by_thread(tid)) {
-                let ids = &process.cred;
-                return Ok(Self {
-                    euid: if real { ids.uid } else { ids.euid },
-                    egid: if real { ids.gid } else { ids.egid },
-                    umask: process.cwd.umask(),
-                    space: process.namespaces.space(),
-                    groups: ids.groups.clone(),
-                    capabilities: match real {
-                        false => ids.capabilities.effective(),
-                        true if ids.uid == 0 => ids.capabilities.permitted(),
-                        true => 0,
-                    },
-                });
+                return Ok(Self::of(process, real));
             }
         }
         if crate::task::scheduler::thread_is_user(tid) {
             Err(NO_PROCESS)
         } else {
             Ok(Self::kernel())
+        }
+    }
+
+    /// `current`, for a caller that already holds its process.
+    pub fn of(process: &crate::process::Process, real: bool) -> Self {
+        let ids = &process.cred;
+        Self {
+            euid: if real { ids.uid } else { ids.euid },
+            egid: if real { ids.gid } else { ids.egid },
+            umask: process.cwd.umask(),
+            space: process.namespaces.space(),
+            groups: ids.groups.clone(),
+            capabilities: match real {
+                false => ids.capabilities.effective(),
+                true if ids.uid == 0 => ids.capabilities.permitted(),
+                true => 0,
+            },
         }
     }
 

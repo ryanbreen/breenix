@@ -174,22 +174,33 @@ mod fs {
                 pub node: std::sync::Arc<crate::Node>,
             }
             pub struct DirName<'a> { pub ino: u64, pub kind: u8, pub name: &'a [u8] }
+            /// The position where a listing ended.
+            #[derive(Clone, Copy, PartialEq, Eq)]
+            pub struct ListingEnd(u64);
+            pub struct Listed { pub next: u64, pub end: Option<ListingEnd> }
             #[allow(dead_code)] // Only the scalar fixture lists directories.
             impl OpenFile {
                 pub fn new(fs: std::sync::Arc<crate::Backend>, node: std::sync::Arc<crate::Node>) -> Self {
                     Self { fs, node }
                 }
-                pub fn listed(&self) {}
+                pub fn listed(&self) { crate::READS.with(|reads| reads.set(reads.get() + 1)) }
                 /// A stored directory with `crate::NAMES`.
                 pub fn dirent_names(
-                    &self, start: u64,
+                    &self, start: u64, ended: Option<ListingEnd>,
                     emit: &mut dyn FnMut(DirName<'_>, u64) -> Result<bool, crate::fs::errno::Errno>,
-                ) -> Result<u64, crate::fs::errno::Errno> {
+                ) -> Result<Listed, crate::fs::errno::Errno> {
+                    if ended == Some(ListingEnd(start)) {
+                        return Ok(Listed { next: start, end: ended });
+                    }
+                    crate::SEARCHES.with(|searches| searches.set(searches.get() + 1));
                     crate::listing_begins();
                     for (at, name) in (0..).zip(crate::NAMES).skip(start as usize) {
-                        if !emit(DirName { ino: 1, kind: 0, name: name.as_bytes() }, at + 1)? { return Ok(at) }
+                        if !emit(DirName { ino: 1, kind: 0, name: name.as_bytes() }, at + 1)? {
+                            return Ok(Listed { next: at, end: None });
+                        }
                     }
-                    Ok(crate::NAMES.len() as u64)
+                    let end = crate::NAMES.len() as u64;
+                    Ok(Listed { next: end, end: Some(ListingEnd(end)) })
                 }
             }
         }
@@ -571,13 +582,16 @@ impl StubFile {
     fn getdents(&self, _: u64, _: usize) -> Result<u64, u64> { unreachable!() }
     fn as_any(&self) -> &dyn std::any::Any { self }
 }
-struct DirectoryFile { open: fs::vfs::file::OpenFile, position: u64 }
+struct DirectoryFile { open: fs::vfs::file::OpenFile, position: u64, ended: Option<fs::vfs::file::ListingEnd> }
 const DT_DIR: u8 = 4;
 
 const NAMES: [&str; 5] = [".", "..", "a", "b", "c"];
 thread_local! {
     /// Where the thread's next listing says that it has read its position, and waits.
     static LISTING: RefCell<Option<(SyncSender<()>, Receiver<()>)>> = const { RefCell::new(None) };
+    /// The thread's listings that searched the directory, and those that counted as a read of it.
+    static SEARCHES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static READS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 fn listing_begins() {
     assert_unlocked();
@@ -824,7 +838,7 @@ fn stored_directory() -> FdKind {
         resume: Mutex::new(mpsc::sync_channel(0).1),
     });
     let open = fs::vfs::file::OpenFile { fs, node: Arc::new(Node { ino: 1 }) };
-    FdKind::Directory(Arc::new(Mutex::new(DirectoryFile { open, position: 0 })))
+    FdKind::Directory(Arc::new(Mutex::new(DirectoryFile { open, position: 0, ended: None })))
 }
 
 /// The names of one getdents64 call with room for two of `NAMES`.
@@ -837,6 +851,18 @@ fn list_two() -> Vec<String> {
         .map(|record| record[19..].split(|&byte| byte == 0).next().unwrap())
         .map(|name| String::from_utf8(name.to_vec()).unwrap())
         .collect()
+}
+
+/// Each getdents64 call is a read of a stored directory, for its access time:
+/// also one that finds nothing more, and one that need not search for that.
+#[test]
+fn each_listing_of_a_stored_directory_is_a_read() {
+    DESCRIPTOR.with(|slot| slot.replace(Some(FileDescriptor::new(stored_directory(), 0))));
+    let calls: [(&[&str], u32); 5] = [(&[".", ".."], 1), (&["a", "b"], 2), (&["c"], 3), (&[], 3), (&[], 3)];
+    for (reads, (names, searches)) in (1..).zip(calls) {
+        assert_eq!(list_two(), names);
+        assert_eq!((SEARCHES.with(|count| count.get()), READS.with(|count| count.get())), (searches, reads));
+    }
 }
 
 /// getdents64 calls and seeks through descriptors that dup made follow one

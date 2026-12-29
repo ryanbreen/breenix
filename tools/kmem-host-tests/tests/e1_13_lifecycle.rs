@@ -549,9 +549,8 @@ fn spawn_argv_copy_failures_fail_the_call() {
 /// before its kill (`kill_other_threads`) and whose refusal past the kill ends
 /// the process (`end_exec_past_point_of_no_return`). The preparation
 /// (`hold_exec_room`) makes
-/// the five steps the commit took after the kill (NullStdio, the old-root
-/// room, the ready-queue room, the descriptor-table unshare and the
-/// deferred-close room) and the new address space's lifetime record.
+/// the four steps the commit took after the kill (NullStdio, the old-root
+/// room, the descriptor-table unshare and the deferred-close room) and the new address space's lifetime record.
 #[test]
 fn exec_prepares_its_room_before_ending_other_threads() {
     let manager = code("kernel/src/process/manager.rs");
@@ -588,7 +587,6 @@ fn exec_prepares_its_room_before_ending_other_threads() {
     for step in [
         "NullStdio::try_new(",
         "pending_old_page_tables",
-        "reserve_ready_room(",
         "ExecFdRoom::try_prepare(",
         "closes.try_reserve(",
         // E2.8's new address space, where E1-13 made its lifetime record.

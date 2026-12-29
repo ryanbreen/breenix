@@ -11,26 +11,30 @@ const AT_SYMLINK_NOFOLLOW: u32 = 0x100;
 pub(crate) const AT_EMPTY_PATH: u32 = 0x1000;
 
 pub(crate) fn descriptor_entry(fd: i32) -> Result<FileDescriptor, u64> {
-    snapshot(fd, FdTableInner::get)
+    snapshot(fd, FdTableInner::get, |_| ()).map(|(entry, ())| entry)
 }
 
 pub(crate) fn io_entry(fd: i32) -> Result<FileDescriptor, u64> {
-    snapshot(fd, FdTableInner::get_io)
+    snapshot(fd, FdTableInner::get_io, |_| ()).map(|(entry, ())| entry)
 }
 
-fn snapshot(
+/// The entry, and what else the caller needs of the process under that lock.
+fn snapshot<T>(
     fd: i32,
     lookup: fn(&FdTableInner, i32) -> Option<&FileDescriptor>,
-) -> Result<FileDescriptor, u64> {
+    also: impl FnOnce(&crate::process::Process) -> T,
+) -> Result<(FileDescriptor, T), u64> {
     let tid = crate::task::scheduler::current_thread_id().ok_or(ESRCH as u64)?;
     let guard = crate::process::manager();
-    guard
-        .as_ref()
-        .and_then(|m| m.find_process_by_thread(tid))
-        .and_then(|(_, p)| lookup(&p.fd_table, fd))
-        .ok_or(EBADF as u64)?
-        .try_snapshot()
-        .map_err(|error| error as u64)
+    let (_, process) = guard.as_ref().and_then(|m| m.find_process_by_thread(tid)).ok_or(EBADF as u64)?;
+    let entry = lookup(&process.fd_table, fd).ok_or(EBADF as u64)?;
+    Ok((entry.try_snapshot().map_err(|error| error as u64)?, also(process)))
+}
+
+/// `directory` with the caller's credentials, which fchdir checks it by.
+pub(crate) fn directory_and_credentials(fd: i32) -> Result<(namei::WorkingDir, Credentials), u64> {
+    let (entry, cred) = snapshot(fd, FdTableInner::get, |process| Credentials::of(process, false))?;
+    Ok((directory_of(entry)?, cred))
 }
 
 pub(crate) fn directory(fd: i32) -> Result<namei::WorkingDir, u64> {
@@ -104,9 +108,23 @@ pub(crate) fn directory_open_start_at(
     fd: i32,
     path: &[u8],
 ) -> Result<Option<namei::WorkingDir>, u64> {
-    super::at_path::directory_start(fd, path.starts_with(b"/"), |fd| {
+    held_start(fd, path, |fd| {
         directory_with_cache(descriptor_entry(fd)?, vfs::path_cache::OpenCache::ExistingOnly)
     })
+}
+
+/// `directory_start`, with the working directory for a name relative to it: a
+/// lookup of one name can then start in the directory it holds, as it does
+/// below a descriptor, and need not name every directory above.
+fn held_start(
+    fd: i32,
+    path: &[u8],
+    lookup: impl FnOnce(i32) -> Result<namei::WorkingDir, u64>,
+) -> Result<Option<namei::WorkingDir>, u64> {
+    if fd == AT_FDCWD && !path.starts_with(b"/") {
+        return namei::try_current_working_dir().map(Some);
+    }
+    super::at_path::directory_start(fd, path.starts_with(b"/"), lookup)
 }
 
 pub(crate) enum StatTarget {
@@ -122,7 +140,7 @@ pub(crate) fn resolve_stat_at(
 ) -> Result<StatTarget, u64> {
     #[cfg(all(target_arch = "aarch64", feature = "profile"))]
     let mut lap = crate::profile::Lap::start();
-    let start = super::at_path::directory_start(fd, path.starts_with(b"/"), directory)?;
+    let start = held_start(fd, path, directory)?;
     #[cfg(all(target_arch = "aarch64", feature = "profile"))]
     lap.lap(crate::profile::WORK_STAT_R_START);
     if let Some((device, attrs)) = namei::cached_stat_from(path, follow, start.as_ref(), cred) {

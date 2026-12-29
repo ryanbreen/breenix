@@ -757,6 +757,18 @@ pub trait FileSystem: core::any::Any + Send + Sync {
             sink(DirName { ino: entry.ino, kind: entry.kind, name: &entry.name }, next)
         })
     }
+    /// `readdir_names` from a position of getdents64, whose first two are the
+    /// dots, and whether the directory has no entry at or past the position
+    /// returned. A backend that reads the parent and the entries in one step,
+    /// or knows the end when it sees it, overrides this.
+    fn list(
+        &self,
+        dir: u64,
+        pos: u64,
+        sink: &mut dyn FnMut(DirName<'_>, u64) -> Result<bool, Errno>,
+    ) -> Result<(u64, bool), Errno> {
+        file::list_dots_first(self, dir, pos, sink)
+    }
     fn create(&self, dir: u64, name: &[u8], node: NewNode<'_>) -> Result<u64, Errno>;
     /// Create a regular file or socket at an absent name. Check VFS policy on the current
     /// parent, then prepare the VNode and caller's open state before publishing

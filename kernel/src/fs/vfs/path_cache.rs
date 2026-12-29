@@ -1134,6 +1134,24 @@ pub fn node_view(node: &VNode) -> Option<View> {
     node.filesystem.pathname_cache(node.ino)?.view()
 }
 
+/// What a directory's entries were read under. Every edit of a directory
+/// retires its attributes, also one that leaves them equal, and so ends this.
+/// An edit of another inode can end it too, but a touch of its times does not.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct DirectoryVersion {
+    view: View,
+    generation: u64,
+}
+
+/// The version of `dir` now, without a lock, or none if its filesystem does
+/// not report its edits here.
+pub fn directory_version(dir: &VNode) -> Option<DirectoryVersion> {
+    let cache = dir.filesystem.pathname_cache(dir.ino)?;
+    let view = cache.view()?;
+    let (set, way) = cache.key(dir.ino).attrs();
+    Some(DirectoryVersion { view, generation: set.generations[way].load(Ordering::Acquire) })
+}
+
 /// Remember a directory's search attributes and the generation which
 /// retires them. Timestamp touches do not change its mode, owner or links.
 pub fn cached_search(node: &VNode, view: View) -> Option<(super::InodeAttrs, Observation)> {

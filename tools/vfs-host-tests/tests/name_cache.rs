@@ -254,6 +254,169 @@ fn held_directory_unlink_does_not_walk_the_ancestry() {
     assert!(matches!(unlink_held(&root, &held, b"absent", &cred), Err(e) if e == ENOENT as u64));
 }
 
+/// newfstatat(2) of one name in the working directory costs the same at any
+/// depth, and agrees with the full walk on what a mount, a link, a mode, and a
+/// removal make of the name.
+#[test]
+fn held_directory_stat_names_no_ancestor_and_answers_as_the_walk_does() {
+    use crate::fs::native_namei::{cached_stat_from, Mount as MountId};
+    let (_registry, root) = fixture();
+    let mut dir = root.root;
+    for level in 0..8 {
+        dir = root.dir(dir, format!("level-{level}").as_bytes());
+    }
+    let file = root.file(dir, b"file");
+    let child = root.dir(dir, b"child");
+    let link = root.fs.create(dir, b"link", NewNode::Symlink {
+        attrs: InodeAttrs::new(0o777, 0, 0), target: b"file",
+    }).unwrap();
+    let start = WorkingDir::Fs { mount: MountId(root.id), dir: root.fs.open(dir).unwrap() };
+    let user = Credentials::user(2000, 0);
+    let held = |name: &[u8], follow| cached_stat_from(name, follow, Some(&start), &user).map(|(device, attrs)| {
+        assert_eq!(device, root.id);
+        attrs.ino
+    });
+    let walked = |name: &[u8], follow| resolve_attrs_from(name, follow, Some(start.clone()), &user)
+        .map(|resolved| match resolved.target {
+            Target::Inode { ino, .. } => Some(ino),
+            _ => None,
+        });
+
+    assert_eq!(held(b"file", true), Some(file));
+    for (name, follow, ino) in [(&b"file"[..], true, file), (b"child", false, child), (b"link", false, link)] {
+        assert_eq!(held(name, follow), Some(ino));
+        assert_eq!(walked(name, follow), Ok(Some(ino)));
+    }
+    let before = root.passes();
+    let (_, acquisitions) = mount::acquisition_test::count(|| held(b"file", true));
+    assert_eq!(acquisitions, 1, "a held name's stat named its ancestors");
+    assert_eq!(root.passes(), before, "a warm held name's stat entered BreenFS");
+
+    // What one lookup cannot answer goes to the walk.
+    for (name, follow) in [(&b"link"[..], true), (b"absent", false), (b".", false), (b"..", false), (b"child/", false)] {
+        assert_eq!(held(name, follow), None, "{name:?}");
+    }
+    let source = root.dir(root.root, b"source");
+    {
+        let _cover = root.bind(b"/cover", source, child, dir, MountFlags::default());
+        assert_eq!(held(b"child", false), None);
+        assert_eq!(walked(b"child", false), Ok(Some(source)));
+    }
+    root.fs.setattr(dir, SetAttr { mode: Some(0o744), ..SetAttr::default() }).unwrap();
+    assert_eq!(held(b"file", true), None);
+    assert_eq!(walked(b"file", true), Err(EACCES as u64));
+    root.fs.setattr(dir, SetAttr { mode: Some(0o755), ..SetAttr::default() }).unwrap();
+    root.remove(dir, b"file", file, false);
+    assert_eq!(held(b"file", true), None);
+}
+
+/// A directory's remembered name is only a hint: a rename, another directory
+/// under the old name, and a move to another parent are each seen at once.
+/// With a hint that holds, naming it reads no directory.
+#[test]
+fn a_directory_is_named_as_it_is_now_not_as_it_was() {
+    let (_registry, root) = fixture();
+    let parent = root.dir(root.root, b"parent");
+    for sibling in 0..200 {
+        root.dir(parent, format!("sibling-{sibling}").as_bytes());
+    }
+    let dir = root.dir(parent, b"before");
+    let node = root.fs.open(dir).unwrap();
+    let name = || crate::vfs::names::parent_name(&node).map(|(parent, name)| (parent.ino, name)).unwrap();
+    let rename = |from, old: &[u8], to, new: &[u8]| {
+        root.fs.rename(from, old, to, new, RenameMode::Replace, &|_, _, _, _| Ok(())).unwrap();
+    };
+    // The first naming searches the parent, and the second looks the name up.
+    for _ in 0..2 {
+        assert_eq!(name(), (parent, b"before".to_vec()));
+    }
+    let before = root.passes();
+    assert_eq!(name(), (parent, b"before".to_vec()));
+    let passes = root.passes() - before;
+    assert!(passes <= 2, "a name that still holds took {passes} mount passes");
+
+    rename(parent, b"before", parent, b"after");
+    assert_eq!(name(), (parent, b"after".to_vec()));
+    root.dir(parent, b"before");
+    rename(parent, b"after", parent, b"again");
+    rename(parent, b"before", parent, b"after");
+    assert_eq!(name(), (parent, b"again".to_vec()));
+    rename(parent, b"again", root.root, b"again");
+    root.dir(parent, b"again");
+    assert_eq!(name(), (root.root, b"again".to_vec()));
+}
+
+/// A listing gives the dots and the entries in one pass, and remembers the end
+/// that it came to until the directory changes. A listing that its caller
+/// stopped, or that starts elsewhere, is at no end.
+#[test]
+fn a_listing_remembers_its_end_until_the_directory_changes() {
+    use crate::vfs::file::OpenFile;
+    let (_registry, root) = fixture();
+    let above = root.dir(root.root, b"above");
+    let dir = root.dir(above, b"dir");
+    let file = root.file(dir, b"first");
+    let open = OpenFile::new(root.fs.clone(), root.fs.open(dir).unwrap());
+    let list = |pos, ended, room: usize| {
+        let mut entries = Vec::new();
+        let listed = open.dirent_names(pos, ended, &mut |entry, _| {
+            let more = entries.len() < room;
+            if more { entries.push((entry.ino, entry.name.to_vec())); }
+            Ok(more)
+        }).unwrap();
+        (entries, listed)
+    };
+    let before = root.passes();
+    let (entries, listed) = list(0, None, 9);
+    assert_eq!(root.passes() - before, 1);
+    assert_eq!(entries, [(dir, b".".to_vec()), (above, b"..".to_vec()), (file, b"first".to_vec())]);
+    assert!(listed.end.is_some(), "a whole listing ends");
+    let before = root.passes();
+    let (entries, again) = list(listed.next, listed.end, 9);
+    assert_eq!(root.passes(), before, "the end was searched for again");
+    assert_eq!((entries.len(), again.next), (0, listed.next));
+    assert!(again.end == listed.end);
+    assert_eq!(list(0, listed.end, 9).0.len(), 3, "a listing from the start");
+
+    for (pos, room, next) in [(0, 0, 0), (0, 1, 1), (1, 1, 2), (0, 2, 2)] {
+        let (entries, stopped) = list(pos, None, room);
+        assert_eq!((entries.len(), stopped.next), (room, next));
+        assert!(stopped.end.is_none());
+    }
+    let second = root.file(dir, b"second");
+    let (entries, listed) = list(listed.next, listed.end, 9);
+    assert_eq!(entries, [(second, b"second".to_vec())]);
+
+    root.remove(dir, b"first", file, false);
+    root.remove(dir, b"second", second, false);
+    let parent = root.fs.getattr(above).unwrap().attrs;
+    root.fs.remove(above, b"dir", Remove { directory: true, expected: dir, owner: 0, parent }).unwrap();
+    assert_eq!(open.dirent_names(listed.next, listed.end, &mut |_, _| Ok(true)).err(), Some(Errno(ENOENT)));
+}
+
+/// A rename in the directory puts the entry past the end that a listing came
+/// to, also when it leaves the directory's size, links, and times as they were.
+#[test]
+fn a_rename_that_leaves_the_attributes_alike_ends_a_listings_end() {
+    use crate::{time::with_unix_time_ns, vfs::file::OpenFile};
+    let (_registry, root) = fixture();
+    with_unix_time_ns(100, 10, || {
+        let dir = root.dir(root.root, b"dir");
+        let file = root.file(dir, b"one");
+        let open = OpenFile::new(root.fs.clone(), root.fs.open(dir).unwrap());
+        let before = root.fs.getattr(dir).unwrap();
+        let listed = open.dirent_names(0, None, &mut |_, _| Ok(true)).unwrap();
+        root.fs.rename(dir, b"one", dir, b"two", RenameMode::Replace, &|_, _, _, _| Ok(())).unwrap();
+        assert_eq!(root.fs.getattr(dir).unwrap(), before);
+        let mut entries = Vec::new();
+        open.dirent_names(listed.next, listed.end, &mut |entry, _| {
+            entries.push((entry.ino, entry.name.to_vec()));
+            Ok(true)
+        }).unwrap();
+        assert_eq!(entries, [(file, b"two".to_vec())]);
+    });
+}
+
 /// The edit needs no physical pathname, so a held directory whose own path
 /// is longer than PATH_MAX still unlinks a name: POSIX bounds ENAMETOOLONG
 /// by the pathname given.
@@ -1889,6 +2052,115 @@ fn held_directory_open_skips_ancestry_and_checks_mount_covers() {
     assert!(lookup_held_directory(b"child", &start, &cred).is_none());
     let got = resolve_directory_open_from(b"child", true, Some(start), &cred).unwrap();
     assert_eq!(got.handle().unwrap().mount, cover.id);
+}
+
+/// An open of `..` takes the parent from the held directory itself, and leaves
+/// the top of a mount, a covered parent, a removed directory, and a directory
+/// that the caller may not search to the walk.
+#[test]
+fn held_directory_parent_is_the_one_the_walk_finds() {
+    use crate::fs::native_namei::{lookup_held_directory, resolve_directory_open_from, Mount as MountId};
+    let (_registry, root) = fixture();
+    let above = root.dir(root.root, b"above");
+    let old = root.dir(above, b"old");
+    let new = root.dir(above, b"new");
+    let dir = root.dir(old, b"dir");
+    let at = |id: usize, ino| WorkingDir::Fs { mount: MountId(id), dir: root.fs.open(ino).unwrap() };
+    let start = at(root.id, dir);
+    let user = Credentials::user(2000, 0);
+    let held = || lookup_held_directory(b"..", &start, &user).map(|(node, mount, attrs)| {
+        assert_eq!((mount.0, attrs.ino), (root.id, node.ino));
+        node.ino
+    });
+    let walked = |start: &WorkingDir| resolve_directory_open_from(b"..", true, Some(start.clone()), &user)
+        .map(|resolved| resolved.handle().unwrap().ino);
+    assert_eq!((held(), walked(&start)), (Some(old), Ok(old)));
+
+    root.fs.rename(old, b"dir", new, b"moved", RenameMode::Replace, &|_, _, _, _| Ok(())).unwrap();
+    assert_eq!((held(), walked(&start)), (Some(new), Ok(new)));
+
+    root.fs.setattr(dir, SetAttr { mode: Some(0o744), ..SetAttr::default() }).unwrap();
+    assert_eq!((held(), walked(&start)), (None, Err(EACCES as u64)));
+    root.fs.setattr(dir, SetAttr { mode: Some(0o755), ..SetAttr::default() }).unwrap();
+
+    let source = root.dir(root.root, b"source");
+    {
+        let _cover = root.bind(b"/cover", source, new, above, MountFlags::default());
+        assert_eq!(held(), None, "a covered parent");
+    }
+    {
+        // `..` at the top of a bind mount is where the mount is, not the
+        // parent that the directory has in its own filesystem.
+        let bind = root.bind(b"/bind", dir, source, root.root, MountFlags::default());
+        let top = at(bind.id, dir);
+        assert!(lookup_held_directory(b"..", &top, &user).is_none());
+        assert_eq!(walked(&top), Ok(root.root));
+    }
+    {
+        // A directory held through a bind mount and moved out of its tree by
+        // the original mount has no parent there. One moved within it has.
+        let inner = root.dir(source, b"inner");
+        let deep = root.dir(inner, b"deep");
+        let child = root.dir(deep, b"child");
+        let cover = root.dir(root.root, b"cover");
+        let bind = root.bind(b"/view", source, cover, root.root, MountFlags::default());
+        let below = at(bind.id, child);
+        let held = || lookup_held_directory(b"..", &below, &user).map(|(node, mount, _)| (mount.0, node.ino));
+        let rename = |from, old: &[u8], to, new: &[u8]| {
+            root.fs.rename(from, old, to, new, RenameMode::Replace, &|_, _, _, _| Ok(())).unwrap();
+        };
+        assert_eq!((held(), walked(&below)), (Some((bind.id, deep)), Ok(deep)));
+        rename(deep, b"child", source, b"child");
+        assert_eq!((held(), walked(&below)), (Some((bind.id, source)), Ok(source)));
+        rename(source, b"child", deep, b"child");
+        // The parent goes with its own parent, so it stays the parent.
+        rename(source, b"inner", above, b"inner");
+        assert_eq!((held(), walked(&below)), (None, Err(ENOENT as u64)));
+        rename(deep, b"child", above, b"child");
+        assert_eq!((held(), walked(&below)), (None, Err(ENOENT as u64)));
+    }
+    assert!(lookup_held_directory(b"..", &at(root.id, root.root), &user).is_none());
+
+    let parent = root.fs.getattr(new).unwrap().attrs;
+    root.fs.remove(new, b"moved", Remove { directory: true, expected: dir, owner: 0, parent }).unwrap();
+    assert_eq!(held(), None, "a removed directory");
+    assert_eq!(walked(&start), Ok(new));
+}
+
+/// Two damaged directories that name each other as parent have no top. `..`
+/// below them in a mount of a part of the filesystem ends with an error.
+#[test]
+fn held_directory_parent_ends_in_a_loop_of_parents() {
+    use crate::fs::native_namei::{lookup_held_directory, resolve_directory_open_from, Mount as MountId};
+    use crate::{syscall_errno::ENAMETOOLONG, tmpfs::Tmpfs, vfs::mount_request::TmpfsOptions};
+    let (_registry, root) = fixture();
+    let cover = root.dir(root.root, b"part");
+    let id = mount::allocate_id().unwrap();
+    let fs = Tmpfs::new(id, TmpfsOptions::default(), false).unwrap();
+    let dir = |parent, name: &[u8]| {
+        fs.create(parent, name, NewNode::Directory { attrs: InodeAttrs::new(0o755, 0, 0) }).unwrap()
+    };
+    let part = dir(fs.root().unwrap(), b"part");
+    let one = dir(part, b"one");
+    let two = dir(one, b"two");
+    let held = dir(two, b"held");
+    mount::register(mount::MountPoint::new(
+        id, b"/part".to_vec(), "tmpfs", MountFlags::default(), mount::Backend::Fs(fs.clone()),
+        part, Some((root.id, cover)), Some((root.id, root.root)),
+    )).unwrap();
+    let start = WorkingDir::Fs { mount: MountId(id), dir: fs.open(held).unwrap() };
+    let user = Credentials::user(2000, 0);
+    let answers = || (
+        lookup_held_directory(b"..", &start, &user).map(|(node, _, _)| node.ino),
+        resolve_directory_open_from(b"..", true, Some(start.clone()), &user).map(|found| found.handle().unwrap().ino),
+    );
+    let whole = answers();
+    fs.misplace(part, b"one", two);
+    let looped = answers();
+    drop(start);
+    mount::unmount(id, true).unwrap();
+    assert_eq!(whole, (Some(two), Ok(two)));
+    assert_eq!(looped, (None, Err(ENAMETOOLONG as u64)));
 }
 
 #[test]

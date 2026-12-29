@@ -48,7 +48,7 @@
 //! as any symlink's target does.
 
 use crate::fs::vfs::mount as mounts;
-use crate::fs::vfs::{path_cache, NodeAttrs, NodeKind, VNode};
+use crate::fs::vfs::{path_cache, FileSystem, NodeAttrs, NodeKind, VNode};
 use crate::syscall::errno::{EIO, ELOOP, ENAMETOOLONG, ENOENT, ENOTDIR};
 use alloc::borrow::Cow;
 use alloc::string::String;
@@ -459,6 +459,28 @@ pub(crate) fn resolve_directory_open_from(
     walk_bytes(path, Mode::OpenDirectory { follow }, start, cred)
 }
 
+/// A held directory in which one ordinary name may be looked up without the
+/// physical path that leads to it: the caller may search the directory, and no
+/// virtual filesystem is mounted at the name. The caller still asks the mount
+/// view about the inode it finds. Everything else needs the full walk.
+#[inline(always)] // Its result is large to copy, and each caller is on a short path.
+fn search_held<'a>(
+    name: &[u8],
+    start: &'a WorkingDir,
+    cred: &super::permissions::Credentials,
+    policy: path_cache::OpenCache,
+) -> Option<(Mount, &'a Arc<VNode>, mounts::HeldDirectoryMount)> {
+    let WorkingDir::Fs { mount, dir } = start else { return None };
+    if ROOT_CHANGED.load(Ordering::Acquire) || name.is_empty() || name.len() > NAME_MAX
+        || name.contains(&b'/') || matches!(name, b"." | b"..")
+    {
+        return None;
+    }
+    let mount_view = mounts::held_directory_mount((mount.0, dir.ino), name)?;
+    let parent = live_directory(policy.attrs(dir.filesystem.as_ref(), dir.ino).ok()?).ok()?;
+    cred.may(parent.attrs, 1).then_some((*mount, dir, mount_view))
+}
+
 /// Open a native directory by one ordinary name relative to a held directory.
 /// This lookup needs the parent for search permission, but no physical path.
 /// Links, mounts and names that need a full walk fall back to that walk.
@@ -467,25 +489,92 @@ pub(crate) fn lookup_held_directory(
     start: &WorkingDir,
     cred: &super::permissions::Credentials,
 ) -> Option<(Arc<VNode>, Mount, NodeAttrs)> {
-    let WorkingDir::Fs { mount, dir } = start else { return None };
-    if ROOT_CHANGED.load(Ordering::Acquire) || name.is_empty() || name.len() > NAME_MAX
-        || name.contains(&b'/') || matches!(name, b"." | b"..")
-    {
-        return None;
+    if name == b".." {
+        return held_parent(start, cred);
     }
-    let mount_view = mounts::held_directory_mount((mount.0, dir.ino), name)?;
     let policy = path_cache::OpenCache::ExistingOnly;
-    let parent = live_directory(policy.attrs(dir.filesystem.as_ref(), dir.ino).ok()?).ok()?;
-    if !cred.may(parent.attrs, 1) {
-        return None;
-    }
+    let (mount, dir, mount_view) = search_held(name, start, cred, policy)?;
     let (node, attrs) = path_cache::lookup_open_with(dir, name, policy).ok()??;
     if attrs.kind != NodeKind::Directory || mount_view.covers_child((mount.0, node.ino))
         || ROOT_CHANGED.load(Ordering::Acquire)
     {
         return None;
     }
+    Some((node, mount, attrs))
+}
+
+/// The directory that holds a held directory, which its own inode names. The
+/// top of a mount, a directory that a rename took out of a bind mount's tree,
+/// a removed one, and a parent that a mount covers are left to the full walk,
+/// which knows what lies above them.
+fn held_parent(
+    start: &WorkingDir,
+    cred: &super::permissions::Credentials,
+) -> Option<(Arc<VNode>, Mount, NodeAttrs)> {
+    let WorkingDir::Fs { mount, dir } = start else { return None };
+    let top = mounts::root_inode(mount.0)?;
+    if ROOT_CHANGED.load(Ordering::Acquire) || top == dir.ino {
+        return None;
+    }
+    let policy = path_cache::OpenCache::ExistingOnly;
+    let fs = &dir.filesystem;
+    let above = fs.parent(dir.ino).ok()?;
+    let mount_view = mounts::held_directory_mount((mount.0, above), b"")?;
+    let node = fs.open(above).ok()?;
+    let attrs = live_directory(policy.attrs(fs.as_ref(), above).ok()?).ok()?;
+    // Read after the parent is held: a directory that is still there and still
+    // in it was not moved or removed meanwhile, and its number was not reused.
+    let held = live_directory(policy.attrs(fs.as_ref(), dir.ino).ok()?).ok()?;
+    if !cred.may(held.attrs, 1) || fs.parent(dir.ino).ok()? != above
+        || !is_beneath(fs.as_ref(), top, above)?
+        || mount_view.covers_child((mount.0, above)) || ROOT_CHANGED.load(Ordering::Acquire)
+    {
+        return None;
+    }
     Some((node, *mount, attrs))
+}
+
+/// Whether directory `ino` is `top` or lies below it. Everything lies below the
+/// top of its filesystem. A bind mount can show less, and a rename through
+/// another mount can take a directory that is held through it out of its tree.
+/// Parents that form a loop, as damage can leave them, have no top. So the climb
+/// gives up after as many steps as a pathname can name, and leaves the error to
+/// the full walk, which has the same limit.
+fn is_beneath(fs: &dyn FileSystem, top: u64, mut ino: u64) -> Option<bool> {
+    if fs.root().ok()? == top {
+        return Some(true);
+    }
+    for _ in 0..PATH_MAX / 2 {
+        if ino == top {
+            return Some(true);
+        }
+        let above = fs.parent(ino).ok()?;
+        if above == ino {
+            return Some(false);
+        }
+        ino = above;
+    }
+    None
+}
+
+/// The attributes of one ordinary name in a held directory, as
+/// `lookup_held_directory` finds a directory. A symlink to follow, a name that
+/// is not there, and a mount on the name are left to the full walk.
+fn stat_held(
+    name: &[u8],
+    follow: bool,
+    start: &WorkingDir,
+    cred: &super::permissions::Credentials,
+) -> Option<(usize, NodeAttrs)> {
+    let topology = path_cache::topology();
+    let (mount, dir, mount_view) = search_held(name, start, cred, path_cache::OpenCache::Fill)?;
+    let (node, attrs) = path_cache::lookup_terminal(dir, name, follow).ok()??;
+    if (follow && attrs.kind == NodeKind::Symlink) || mount_view.covers_child((mount.0, attrs.ino))
+        || ROOT_CHANGED.load(Ordering::Acquire) || path_cache::topology() != topology
+    {
+        return None;
+    }
+    Some((node.map_or(dir.mount, |node| node.mount), attrs))
 }
 
 pub(crate) fn resolve_attrs_from(
@@ -497,8 +586,9 @@ pub(crate) fn resolve_attrs_from(
     walk_bytes(path, Mode::Attributes { follow }, start, cred)
 }
 
-/// Resolve simple paths from a cached namespace root without allocating a
-/// physical pathname. The full walk handles ancestry, links and crossings.
+/// Resolve simple paths from a cached namespace root, and one name in a held
+/// directory, without allocating a physical pathname. The full walk handles
+/// ancestry, links and crossings.
 pub(crate) fn cached_stat_from(
     path: &[u8],
     follow: bool,
@@ -518,7 +608,7 @@ pub(crate) fn cached_stat_from(
             }
         };
         if !matches!(start, WorkingDir::Root) {
-            return None;
+            return stat_held(path, follow, start, cred);
         }
     }
     #[cfg(all(target_arch = "aarch64", feature = "profile"))]
@@ -1629,7 +1719,7 @@ pub(crate) fn at_namespace_root() -> Result<bool, u64> {
     Ok(!ROOT_CHANGED.load(Ordering::Acquire) || matches!(try_current_dirs()?.1, WorkingDir::Root))
 }
 
-fn try_current_working_dir() -> Result<WorkingDir, u64> {
+pub(crate) fn try_current_working_dir() -> Result<WorkingDir, u64> {
     try_current_dirs().map(|(cwd, _)| cwd)
 }
 

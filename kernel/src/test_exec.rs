@@ -284,14 +284,6 @@ pub fn test_exec_real_userspace() {
             Some(Ok(pid)) => {
                 log::info!("Created fork_test process with PID {}", pid.as_u64());
 
-                // Remove from ready queue to prevent scheduling before exec
-                crate::process::with_process_manager(|manager| {
-                    if manager.remove_from_ready_queue(pid) {
-                        log::info!("Removed process {} from ready queue", pid.as_u64());
-                    }
-                    Some(())
-                });
-
                 // Now exec hello_time.elf into this process
                 log::info!("Executing hello_time.elf into process {}", pid.as_u64());
                 match crate::process::with_process_manager(|manager| {
@@ -300,17 +292,11 @@ pub fn test_exec_real_userspace() {
                     Some(Ok(entry_point)) => {
                         log::info!("✓ Real userspace exec succeeded! Entry: {:#x}", entry_point);
 
-                        // Add back to ready queue and schedule
+                        // Schedule it
                         x86_64::instructions::interrupts::without_interrupts(|| {
                             let scheduler_thread = {
                                 let mut manager_guard = crate::process::manager();
                                 if let Some(ref mut manager) = *manager_guard {
-                                    manager.add_to_ready_queue(pid);
-                                    log::info!(
-                                        "✓ Process {} added back to ready queue",
-                                        pid.as_u64()
-                                    );
-
                                     manager.get_process_mut(pid).and_then(|process| {
                                         process.main_thread.as_mut().map(|main_thread| {
                                             alloc::boxed::Box::new(
@@ -440,17 +426,6 @@ pub fn test_shell_fork_exec() {
                     #[cfg(not(feature = "testing"))]
                     let command_elf = &create_hello_world_elf();
 
-                    // Remove child from ready queue before exec
-                    crate::process::with_process_manager(|manager| {
-                        if manager.remove_from_ready_queue(child_pid) {
-                            log::info!(
-                                "Removed child {} from ready queue before exec",
-                                child_pid.as_u64()
-                            );
-                        }
-                        Some(())
-                    });
-
                     match crate::process::with_process_manager(|manager| {
                         exec_legacy(
                             manager,
@@ -467,18 +442,11 @@ pub fn test_shell_fork_exec() {
                                 entry_point
                             );
 
-                            // Add child back to ready queue
+                            // Schedule the child
                             x86_64::instructions::interrupts::without_interrupts(|| {
                                 let scheduler_thread = {
                                     let mut manager_guard = crate::process::manager();
                                     if let Some(ref mut manager) = *manager_guard {
-                                        manager.add_to_ready_queue(child_pid);
-                                        log::info!(
-                                            "✓ Child {} added back to ready queue",
-                                            child_pid.as_u64()
-                                        );
-
-                                        // Schedule the child
                                         manager.get_process_mut(child_pid).and_then(|process| {
                                             process.main_thread.as_mut().map(|main_thread| {
                                                 alloc::boxed::Box::new(
@@ -582,14 +550,6 @@ pub fn test_exec_without_scheduling() {
             Ok(pid) => {
                 log::info!("Created process {} without scheduling", pid.as_u64());
 
-                // CRITICAL: Remove from ready queue to prevent scheduling before exec
-                if manager.remove_from_ready_queue(pid) {
-                    log::info!(
-                        "Removed process {} from ready queue to prevent early scheduling",
-                        pid.as_u64()
-                    );
-                }
-
                 Some(pid)
             }
             Err(e) => {
@@ -617,19 +577,12 @@ pub fn test_exec_without_scheduling() {
             Some(Ok(entry_point)) => {
                 log::info!("✓ exec succeeded! New entry point: {:#x}", entry_point);
 
-                // Now add process back to ready queue after exec
+                // Schedule the process after exec
                 x86_64::instructions::interrupts::without_interrupts(|| {
                     let scheduler_thread = {
                         let mut manager_guard = crate::process::manager();
                         if let Some(ref mut manager) = *manager_guard {
-                            // Add back to ready queue
-                            manager.add_to_ready_queue(pid);
-                            log::info!(
-                                "✓ Process {} added back to ready queue after exec",
-                                pid.as_u64()
-                            );
-
-                            // Also need to spawn the thread
+                            // Spawn the thread
                             manager.get_process_mut(pid).and_then(|process| {
                                 process.main_thread.as_mut().map(|main_thread| {
                                     alloc::boxed::Box::new(main_thread.publish_to_scheduler())
