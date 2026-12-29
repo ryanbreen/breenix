@@ -544,7 +544,7 @@ fn a_freeze_ask_survives_a_refused_pass() {
         let pool = state.dirty_charge.pool();
         let share = pool.limits().mount_background(pool.writers());
         assert!(state.dirty_bytes.div_ceil(BS as u64) < share, "the mount is not below its background share");
-        pool.ask_all();
+        pool.ask_all(pool.limits().limit);
     }
     // The pass is refused before the freeze, as by a refused write group.
     super::memory::hold(true);
@@ -557,4 +557,18 @@ fn a_freeze_ask_survives_a_refused_pass() {
     assert_eq!(measurement::as_worker(&fs, || fs.commit_due(0)), Ok(true),
         "the retry did not freeze for the throttled writer's ask");
     assert_eq!(durable(&fs), generation + 1);
+}
+
+/// Writers at the limit ask while a generation is on its way to the disk. Once
+/// its release has made the room they asked for, the few pages written since
+/// are no reason for a generation of their own, with its two flushes.
+#[test]
+fn an_ask_that_fits_by_now_freezes_nothing() {
+    let (_disk, fs) = formatted(0x99, 3_409_022, 16_384);
+    let node = create(&fs, b"asked");
+    write_at(&fs, &node, 0, &[0x5a; 4 * BS]);
+    let generation = durable(&fs);
+    fs.inner.state.lock().dirty_charge.pool().ask_all(16);
+    assert_eq!(measurement::as_worker(&fs, || fs.commit_due(0)), Ok(false));
+    assert_eq!(durable(&fs), generation);
 }

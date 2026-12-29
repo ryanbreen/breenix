@@ -9732,7 +9732,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             let background = {
                 let pool = state.dirty_charge.pool();
                 let share = pool.limits().mount_background(pool.writers());
-                state.dirty_bytes != 0 && (asked || reaches_background(state.dirty_bytes, share))
+                state.dirty_bytes != 0 && (asked != 0 || reaches_background(state.dirty_bytes, share))
             };
             // An ask stays until the freeze that answers it.
             let held = state.orphan_backlog(ORPHAN_LIMIT).1;
@@ -9768,7 +9768,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 if fsync { self.inner.signal.requested.store(true, Ordering::Release); }
                 if pressure { self.inner.signal.pressure.store(true, Ordering::Release); }
                 // A throttled writer's ask, too (#3384 review).
-                if asked { state.dirty_charge.ask(); }
+                state.dirty_charge.ask(asked);
                 state.reservation_pressure |= reservation_pressure;
                 state.wait_for_memory();
                 Err(error)

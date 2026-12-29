@@ -94,8 +94,10 @@ pub fn arch_halt_with_interrupts() {
 }
 
 pub mod time {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NOW: AtomicU64 = AtomicU64::new(1);
     pub fn get_monotonic_time_ns() -> (u64, u64) {
-        (0, 1)
+        (0, NOW.fetch_add(100, Ordering::Relaxed))
     }
 }
 pub mod memory {
