@@ -754,7 +754,7 @@ mod test_auxv;
 
 impl ExecPlan {
     const PREFIX_PAIRS: usize = 5;
-    const SUFFIX_PAIRS: usize = 10;
+    const SUFFIX_PAIRS: usize = 11;
     const PAIR_SIZE: usize = size_of::<(u64, u64)>();
     const BASE_AUXV_SIZE: usize =
         (Self::PREFIX_PAIRS + Self::SUFFIX_PAIRS + 1) * Self::PAIR_SIZE; // Includes AT_NULL.
@@ -831,6 +831,7 @@ impl ExecPlan {
             (AT_HWCAP, hwcap),
             (AT_HWCAP2, hwcap2),
             (AT_MINSIGSTKSZ, minimum),
+            (AT_BREENIX_CLONE, 1),
         ];
         let program_bias = self.program_bias;
         prefix.into_iter()

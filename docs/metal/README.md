@@ -35,6 +35,11 @@ python3 ~/.local/share/breenix-metal/metal-run install-persistent --kernel-only 
 bdev --host ALIAS sync-userland
 ```
 
+A kernel whose `kernel/Cargo.toml` names a commit as `programs` needs the programs of that commit or a later one on the
+machine first. The live flash asks the machine, and stops with one line when they are older; run the `bdev` line above
+with `--commit` before it. It asks the same of the Rust toolchain that is selected there, by that toolchain's C
+library. `--recovery` cannot ask, as the installed system does not run: flash the programs with it.
+
 A suite boot with a fresh test root (`metal-run boot --suite`) is for a sweep, or for a case that could damage the
 installed disk.
 

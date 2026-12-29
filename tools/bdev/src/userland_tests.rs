@@ -376,6 +376,7 @@ impl Fixture {
                 &format!(
                     "if [ \"$1\" = {flags}T ]; then\n\
                     [ -L \"$3\" ] || [ ! -d \"$3\" ] || exit 1\n\
+                    [ {name} != mv ] || [ ! -L \"$2\" ] || [ ! \"$2\" -ef \"$3\" ] || exit 1\n\
                     shift\nset -- {flags} -h \"$@\"\nfi\nexec /bin/{name} \"$@\""
                 ),
             );
@@ -1085,6 +1086,22 @@ fn an_older_box_is_refused() {
         + "[[bin]]\nname = \"kit\"\npath = \"src/kit.rs\"\n[dependencies]\nbgl = { path = \"../../libs/bgl\" }\n";
     require(repo, "Gus Kit", &kit, &needed, &new).unwrap();
     require(repo, "Gus Kit", &kit, &old, &new).unwrap_err();
+}
+
+#[test]
+fn programs_older_than_the_kernel_can_run_are_refused() {
+    let files = tempfile::tempdir().unwrap();
+    let repo = files.path();
+    git(repo, &["init", "-q"]).unwrap();
+    let package = "[package]\nname = \"kernel\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
+    let [old, programs] = ["1", "2"]
+        .map(|text| commit(repo, &[("kernel/Cargo.toml", package), ("libs/libbreenix", text)]));
+    let manifest = format!("{package}[package.metadata]\nprograms = \"{programs}\"\n[[bin]]\nname = \"kernel\"\n");
+    let kernel = commit(repo, &[("kernel/Cargo.toml", &manifest)]);
+    require_programs(repo, &old, &old).unwrap();
+    require_programs(repo, &kernel, &programs).unwrap();
+    let error = require_programs(repo, &kernel, &old).unwrap_err().to_string();
+    assert!(error.contains(&programs) && error.contains("Sync with --commit origin/main"));
 }
 
 #[test]
@@ -2185,6 +2202,22 @@ fn a_link_to_a_directory_is_replaced_and_not_followed() {
     assert_eq!(fs::read_dir(&local).unwrap().count(), 1);
     assert_eq!(fs::read_to_string(local.join("new-0")).unwrap(), "mine");
     assert_eq!(fixture.contents()[0], "bin/cat 755 new");
+}
+
+/// From the stage in /usr/lib the link leads to the very file that it replaces,
+/// and mv(1) moves no file onto itself.
+#[test]
+fn a_link_replaces_a_file_that_it_leads_to_from_the_stage() {
+    let fixture = Fixture::new();
+    fixture.installed("usr/sbin/tool", "old");
+    let wanted = Tree::from([
+        fixture.built("sbin/tool", "new", "755"),
+        ("/usr/sbin/tool".to_owned(), link("../../sbin/tool")),
+    ]);
+    install(&fixture, &wanted).unwrap();
+    let path = fixture.path("box/usr/sbin/tool");
+    assert_eq!(fs::read_link(&path).unwrap(), Path::new("../../sbin/tool"));
+    assert_eq!(fs::read_to_string(&path).unwrap(), "new");
 }
 
 /// A fixture with another owner's file, and the command that puts it over /bin/tool.

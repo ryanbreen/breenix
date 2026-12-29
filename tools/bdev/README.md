@@ -181,6 +181,9 @@ library, and `--status` lists them under `outdated`. Restart those to use the ne
 
 Wonderland names the oldest Breenix it needs, in `libs/libbreenix/Cargo.toml`, and Gus Kit in
 `app/Cargo.toml`. The sync stops, before it builds, if the box's kernel or the libbreenix to build with is older.
+The other way around, `programs` in `kernel/Cargo.toml` names the oldest Breenix whose programs that kernel can run. The
+sync stops if its commit is older than the box's kernel needs, and what sends a kernel alone stops if the box's programs
+are.
 Serialize these runs with other users of the box, as for `sync`.
 
 1. It reads the box's record, and the commit of its kernel: `vm/source-commit` beside

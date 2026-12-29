@@ -846,6 +846,19 @@ def run_paired(runner, args):
         if staging:
             shutil.rmtree(staging, ignore_errors=True)
 
+def programs_reach(runner, env, guest, commit):
+    """Refuse a kernel that the machine's programs are too old for. The build container has the repository."""
+    # metal-deploy puts it beside this file, and the checkout has it one folder up.
+    here = Path(__file__).resolve().parent
+    sys.path.append(str(here if (here / 'programs_first.py').exists() else here.parent))
+    import programs_first
+
+    def git(*words):
+        return runner['in_build'](env, 'git', '-C', env['BUILD_REPO'], *words, capture_output=True, text=True)
+    git('fetch', '--no-tags', '--no-write-fetch-head', 'origin', 'main', commit)
+    programs_first.require(lambda command: guest(command, timeout=60).stdout, commit, git=git)
+
+
 def run(runner, args):
     if getattr(args, 'paired', False):
         return run_paired(runner, args)
@@ -883,6 +896,7 @@ def run(runner, args):
                     commit = args.sha or runner['resolve'](env, branch)
                     if args.sha:
                         runner['verify_target'](env, commit, branch)
+                programs_reach(runner, env, guest, commit)
                 token = secrets.token_hex(16)
                 inputs_id = time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()) + '-metal'
                 if prebuilt:

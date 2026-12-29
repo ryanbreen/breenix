@@ -759,6 +759,11 @@ place() {
     if [ -z "$3" ] && { [ -L "$1" ] || [ ! -d "$1" ]; }; then
         ln -PT "$1" "$2"
         rm -f "$1"
+    elif [ -L "$1" ] && [ "$1" -ef "$2" ]; then
+        # From the stage the link leads to the file it replaces: mv says that they are one.
+        mv -fT "$2" "$1-old"
+        ln -PT "$1" "$2"
+        rm -f "$1" "$1-old"
     else
         mv -fT "$1" "$2"
     fi
@@ -2092,9 +2097,9 @@ pub(super) fn changed(
     Ok(names)
 }
 
-/// The Breenix commit that a manifest, of Wonderland's placeholder for libbreenix or of Gus Kit, names in
-/// package.metadata. Cargo reads the manifest, so any TOML spelling counts.
-fn needed(repo: &Path, title: &str, text: &str) -> Result<Option<String>> {
+/// The Breenix commit that a manifest names under a key of package.metadata: `breenix` in Wonderland's placeholder
+/// for libbreenix and in Gus Kit, and `programs` in the kernel. Cargo reads the manifest, so any TOML spelling counts.
+fn needed(repo: &Path, title: &str, text: &str, key: &str) -> Result<Option<String>> {
     let package = tempfile::tempdir()?;
     let manifest = package.path().join("Cargo.toml");
     // The package alone: its dependencies and programs are not in this directory.
@@ -2113,7 +2118,7 @@ fn needed(repo: &Path, title: &str, text: &str) -> Result<Option<String>> {
     command.args(["--format-version", "1", "--offline", "--manifest-path"]);
     let output = checked(command.arg(manifest).output()?, "cargo metadata")?;
     let metadata: Value = libjson::from_slice(&output)?;
-    match &metadata["packages"][0]["metadata"]["breenix"] {
+    match &metadata["packages"][0]["metadata"][key] {
         Value::Null => Ok(None),
         Value::String(commit) => Ok(Some(commit.clone())),
         other => Err(format!("{title} needs Breenix {other}, which is not a commit").into()),
@@ -2123,7 +2128,7 @@ fn needed(repo: &Path, title: &str, text: &str) -> Result<Option<String>> {
 /// Stop if the box's kernel, or the libbreenix to build with, is older than the Breenix
 /// commit that this Wonderland or this Gus Kit needs, which its manifest `text` names.
 pub(super) fn require(repo: &Path, title: &str, text: &str, kernel: &str, commit: &str) -> Result<()> {
-    let Some(needed) = needed(repo, title, text)? else {
+    let Some(needed) = needed(repo, title, text, "breenix")? else {
         return Ok(());
     };
     let parts = [
@@ -2139,27 +2144,41 @@ pub(super) fn require(repo: &Path, title: &str, text: &str, kernel: &str, commit
         ),
     ];
     for (part, has, remedy) in parts {
-        let status = Command::new("git")
-            .current_dir(repo)
-            .args(["merge-base", "--is-ancestor", &needed, has])
-            .output()?
-            .status;
-        match status.code() {
-            Some(0) => {}
-            Some(1) => {
-                return Err(format!(
-                    "this {title} needs Breenix {needed} or later, and {part} {has}. {remedy}"
-                )
-                .into())
-            }
-            _ => {
-                return Err(
-                    format!("cannot compare Breenix {needed} with {has}; run git fetch").into(),
-                )
-            }
+        if !reaches(repo, &needed, has)? {
+            return Err(format!(
+                "this {title} needs Breenix {needed} or later, and {part} {has}. {remedy}"
+            )
+            .into());
         }
     }
     Ok(())
+}
+
+/// Whether a commit has the one that something needs.
+fn reaches(repo: &Path, needed: &str, has: &str) -> Result<bool> {
+    let status = Command::new("git")
+        .current_dir(repo)
+        .args(["merge-base", "--is-ancestor", needed, has])
+        .output()?
+        .status;
+    match status.code() {
+        Some(code @ (0 | 1)) => Ok(code == 0),
+        _ => Err(format!("cannot compare Breenix {needed} with {has}; run git fetch").into()),
+    }
+}
+
+/// Stop if the programs of a commit are older than the box's kernel can run.
+pub(super) fn require_programs(repo: &Path, kernel: &str, commit: &str) -> Result<()> {
+    let manifest = git(repo, &["show", &format!("{kernel}:kernel/Cargo.toml")])
+        .map_err(|error| format!("cannot read what the kernel of {kernel} needs: {error}"))?;
+    match needed(repo, "the kernel", &String::from_utf8(manifest)?, "programs")? {
+        Some(needed) if !reaches(repo, &needed, commit)? => Err(format!(
+            "the box runs the kernel of {kernel}, which needs the programs of Breenix {needed} or later, \
+             and this sync is of {commit}. Sync with --commit origin/main"
+        )
+        .into()),
+        _ => Ok(()),
+    }
 }
 
 /// Build the userland as the image does, without the kernel or network. With named commands,
@@ -2408,6 +2427,7 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
         "the box does not say which Breenix commit its programs are from. \
          Sync the whole userland once with --commit origin/main",
     )?;
+    require_programs(repo, &kernel, &commit)?;
     // A link's mode. Before it, Breenix had a copy of the commands there.
     if !output(repo, &["ls-tree", &commit, "--", "userland"])?.starts_with("120000") {
         return Err(format!(

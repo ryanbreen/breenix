@@ -2200,6 +2200,7 @@
    "rollback": "before the read consumes its source; a /proc/kmsg read keeps its position",
    "functions": [
     "HeldName::shown",
+    "joined",
     "list_held",
     "list_namespaces"
    ],
@@ -4349,7 +4350,7 @@
    "rollback": "before name or link publication, or before shared-memory read position advances",
    "status": "converted",
    "functions": [
-    "ShmFile::read",
+    "ShmFile::copied",
     "link_fd",
     "link_path",
     "open_path",
@@ -5348,6 +5349,7 @@
    "functions": [
     "ProcessManager::build_process_at",
     "ProcessManager::build_process_with_argv_at",
+    "ProcessManager::choose_pid",
     "ProcessManager::create_init_process_with_argv_at",
     "ProcessManager::create_process",
     "ProcessManager::finish_build",

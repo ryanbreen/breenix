@@ -486,8 +486,10 @@ class FlashPathTest(unittest.TestCase):
 
         def unexpected(*words, **options):
             self.fail('the machine waited for a build or a branch')
-        runner = dict(host_env=dict, in_metal=service, STATE='/state', TOOLS='/tools', build=unexpected,
-                      resolve=unexpected, verify_target=unexpected,
+        # The build container's git: this kernel's commit needs no programs.
+        git = lambda env, *words, **options: subprocess.CompletedProcess([], 0, '[package]\nname = "kernel"\n', '')
+        runner = dict(host_env=lambda: dict(BUILD_REPO='/repo'), in_metal=service, in_build=git, STATE='/state',
+                      TOOLS='/tools', build=unexpected, resolve=unexpected, verify_target=unexpected,
                       kernel_prebuilt=lambda name, sha: (Path('/payload') / name, 'a' * 40),
                       stage_prebuilt=lambda env, source, boot: calls.append((boot, source)))
         args = SimpleNamespace(sha=None, branch=None, inject=None, prebuilt='ID')

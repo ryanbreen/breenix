@@ -1,8 +1,9 @@
 //! Signal trampoline for returning from signal handlers
 //!
 //! The trampoline calls rt_sigreturn to restore the pre-signal context.
-//! This code is written to the user stack when delivering a signal, and
-//! the signal handler returns to it.
+//! A handler without a restorer returns to it. On x86-64 it is written to the
+//! user stack when delivering a signal. On ARM64 it is on a page of the
+//! process's own (`syscall::signal::signal_return`).
 
 // =============================================================================
 // x86_64 Signal Trampoline

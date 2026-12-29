@@ -49,6 +49,23 @@ struct Row<'a> {
     swap: u64,
 }
 
+impl Row<'_> {
+    /// Memory of no file: the program's own, the heap's, or a stack's.
+    fn anonymous(&self) -> bool {
+        self.file.is_none() && (self.label.is_empty() || self.label.starts_with(b"["))
+    }
+
+    /// Count a page that `holders` processes have, this one among them. Each
+    /// has its share of the page in Pss.
+    fn count(&mut self, holders: u32, dirty: bool) {
+        let shared = usize::from(holders > 1);
+        self.rss += 4;
+        self.pss += 4096 / u64::from(holders.max(1));
+        let kind = if dirty { &mut self.dirty } else { &mut self.clean };
+        kind[shared] += 4;
+    }
+}
+
 fn render(rows: Vec<Row<'_>>, detail: bool) -> Result<Vec<u8>, u64> {
     let mut out = Report::default();
     for r in rows {
@@ -69,11 +86,7 @@ fn render(rows: Vec<Row<'_>>, detail: bool) -> Result<Vec<u8>, u64> {
         .map_err(|_| 12u64)?;
         out.pathname(path).map_err(|_| 12u64)?;
         if detail {
-            let anon = if r.file.is_none() && (r.label.is_empty() || r.label.starts_with(b"[")) {
-                r.rss
-            } else {
-                0
-            };
+            let anon = if r.anonymous() { r.rss } else { 0 };
             for (key, n) in [
                 ("Size", (r.end - r.start) / 1024),
                 ("Rss", r.rss),

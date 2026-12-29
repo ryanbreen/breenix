@@ -46,7 +46,10 @@ pub(crate) mod blocking_io;
 pub mod blocking_io_oracle;
 pub mod chroot;
 pub mod clone;
+pub mod clone_rules;
 pub mod epoll;
+pub mod eventfd;
+pub mod eventfd_rules;
 pub mod fifo;
 pub(crate) mod fifo_policy;
 pub mod fs;
@@ -60,6 +63,8 @@ pub mod pointer;
 pub mod window;
 pub mod handlers;
 pub mod resource;
+pub mod robust;
+pub(crate) mod thread_end;
 pub mod ioctl;
 mod net_ioctl;
 mod file_ioctl;
@@ -176,7 +181,7 @@ pub enum SyscallNumber {
     Time,
     ExitGroup,
     Ppoll,         // Stub: returns -ENOSYS
-    SetRobustList, // Stub: returns 0
+    SetRobustList,
     Pipe2,
     GetRandom,
     // Filesystem syscalls
@@ -405,7 +410,7 @@ impl SyscallNumber {
             269 => Some(Self::Faccessat),
             270 => Some(Self::Pselect6),
             271 => Some(Self::Ppoll),         // NEW stub
-            273 => Some(Self::SetRobustList), // NEW stub
+            273 => Some(Self::SetRobustList),
             292 => Some(Self::Dup3),
             293 => Some(Self::Pipe2),
             232 => Some(Self::EpollWait),
@@ -1013,6 +1018,32 @@ pub const REBOOT_SYSCALL_NUMBER: u64 = 142;
 pub const PIDFD_SEND_SIGNAL_SYSCALL_NUMBER: u64 = 424;
 pub const PIDFD_OPEN_SYSCALL_NUMBER: u64 = 434;
 
+/// get_robust_list(2), membarrier(2), and rseq (rust-lang libc crate).
+#[cfg(target_arch = "x86_64")]
+pub const GET_ROBUST_LIST_SYSCALL_NUMBER: u64 = 274;
+#[cfg(target_arch = "aarch64")]
+pub const GET_ROBUST_LIST_SYSCALL_NUMBER: u64 = 100;
+#[cfg(target_arch = "x86_64")]
+pub const MEMBARRIER_SYSCALL_NUMBER: u64 = 324;
+#[cfg(target_arch = "aarch64")]
+pub const MEMBARRIER_SYSCALL_NUMBER: u64 = 283;
+#[cfg(target_arch = "x86_64")]
+pub const RSEQ_SYSCALL_NUMBER: u64 = 334;
+#[cfg(target_arch = "aarch64")]
+pub const RSEQ_SYSCALL_NUMBER: u64 = 293;
+
+/// eventfd2(2), the older eventfd(2), and memfd_create(2) (rust-lang libc crate).
+#[cfg(target_arch = "x86_64")]
+pub const EVENTFD2_SYSCALL_NUMBER: u64 = 290;
+#[cfg(target_arch = "aarch64")]
+pub const EVENTFD2_SYSCALL_NUMBER: u64 = 19;
+#[cfg(target_arch = "x86_64")]
+pub const EVENTFD_SYSCALL_NUMBER: u64 = 284;
+#[cfg(target_arch = "x86_64")]
+pub const MEMFD_CREATE_SYSCALL_NUMBER: u64 = 319;
+#[cfg(target_arch = "aarch64")]
+pub const MEMFD_CREATE_SYSCALL_NUMBER: u64 = 279;
+
 /// setns(2) (rust-lang libc crate, SYS_setns).
 #[cfg(target_arch = "x86_64")]
 pub const SETNS_SYSCALL_NUMBER: u64 = 308;
@@ -1205,6 +1236,40 @@ pub fn unknown_number(number: u64) {
     }
 }
 
+/// memfd_create(2): a memory object with no name but the one that /proc shows,
+/// at most 249 bytes long. Breenix has no huge pages and no seals, so a caller
+/// that asks for either is told so by EINVAL.
+fn memfd_create(name: u64, flags: u32) -> SyscallResult {
+    const MFD_CLOEXEC: u32 = 1;
+    const MFD_EXEC: u32 = 0x10;
+    let open = || {
+        if flags & !(MFD_CLOEXEC | MFD_EXEC) != 0 {
+            return Err(errno::EINVAL as u64);
+        }
+        let name = userptr::copy_memfd_name(name)?;
+        let file = alloc::sync::Arc::try_new(crate::ipc::shmem::ShmFile::memfd(name)?)
+            .map_err(|_| errno::ENOMEM as u64)?;
+        use crate::ipc::fd::status_flags::{O_CLOEXEC, O_RDWR};
+        pidfd::install(file, if flags & MFD_CLOEXEC != 0 { O_RDWR | O_CLOEXEC } else { O_RDWR })
+            .map_err(|errno| errno as u64)
+    };
+    match open() {
+        Ok(fd) => SyscallResult::Ok(fd as u64),
+        Err(errno) => SyscallResult::Err(errno),
+    }
+}
+
+/// membarrier(2), of which Breenix has no command: MEMBARRIER_CMD_QUERY (0)
+/// says so with an empty mask, and each other is the page's EINVAL for one that
+/// the kernel does not support.
+fn membarrier(command: i32, flags: u32) -> SyscallResult {
+    if (command, flags) == (0, 0) {
+        SyscallResult::Ok(0)
+    } else {
+        SyscallResult::Err(errno::EINVAL as u64)
+    }
+}
+
 pub fn dispatch_numbered(number: u64, a: [u64; 6]) -> Option<SyscallResult> {
     if let Some(r) = ipc::dispatch(number, a) {
         return Some(r);
@@ -1250,6 +1315,14 @@ pub fn dispatch_numbered(number: u64, a: [u64; 6]) -> Option<SyscallResult> {
             signal::sys_pidfd_send_signal(a[0] as i32, a[1] as i32, a[2], a[3] as u32)
         }
         PIDFD_OPEN_SYSCALL_NUMBER => pidfd::sys_pidfd_open(a[0], a[1]),
+        EVENTFD2_SYSCALL_NUMBER => eventfd::sys_eventfd2(a[0] as u32, a[1] as u32),
+        #[cfg(target_arch = "x86_64")]
+        EVENTFD_SYSCALL_NUMBER => eventfd::sys_eventfd2(a[0] as u32, 0),
+        MEMFD_CREATE_SYSCALL_NUMBER => memfd_create(a[0], a[1] as u32),
+        GET_ROBUST_LIST_SYSCALL_NUMBER => thread_end::sys_get_robust_list(a[0] as i32, a[1], a[2]),
+        MEMBARRIER_SYSCALL_NUMBER => membarrier(a[0] as i32, a[1] as u32),
+        // rseq(2): a C library does without it when the kernel has none.
+        RSEQ_SYSCALL_NUMBER => SyscallResult::Err(ErrorCode::NoSys as u64),
         SETNS_SYSCALL_NUMBER => namespace::sys_setns(a[0] as i32, a[1] as u32),
         UNSHARE_SYSCALL_NUMBER => namespace::sys_unshare(a[0]),
         PIVOT_ROOT_SYSCALL_NUMBER => namespace::sys_pivot_root(a[0], a[1]),

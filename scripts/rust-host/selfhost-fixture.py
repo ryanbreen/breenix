@@ -8,13 +8,18 @@ from pathlib import Path
 import struct
 import subprocess
 
+import workspace_top
+
 ROOT = Path(__file__).resolve().parents[2]
 MAC_REFERENCE = ROOT / "toolchain/rust-host/selfhost/x86_64-mac.json"
 # bar's path dependency bu-ar, its own path dependencies, and the userland
 # workspace manifest their edition and lints inherit from.
 SHARED = ["userland/Cargo.toml", *(f"userland/crates/{name}/{part}"
-          for name in ("bu-ar", "bu-bytes", "bu-locale", "bu-quote")
+          for name in ("bu-ar", "bu-bytes", "bu-json", "bu-locale", "bu-quote", "bu-sys")
           for part in ("Cargo.toml", "src"))]
+# What bu-sys links on Breenix, from this repository.
+LIBRARIES = [f"libs/{name}/{part}" for name in ("libbreenix", "breengel-abi", "gpu-abi", "input-abi")
+             for part in ("Cargo.toml", "src")]
 MIB = 1 << 20
 BLOCK = 4096
 
@@ -40,12 +45,13 @@ def main(tree, mkfs, disk, arch="x86_64"):
         workspace.append(path)
 
     tree.mkdir()
-    for repo, words in ((ROOT, [commit, *workspace]), (ROOT / "build/wonderland", ["HEAD", *SHARED])):
+    for repo, words in ((ROOT, [commit, *workspace, *LIBRARIES]), (ROOT / "build/wonderland", ["HEAD", *SHARED])):
         with subprocess.Popen(["git", "-C", repo, "archive", *words], stdout=subprocess.PIPE) as tar:
             subprocess.run(["tar", "-xf", "-", "-C", tree], stdin=tar.stdout, check=True)
             tar.stdout.close()
             if tar.wait():
                 raise ValueError("cannot archive the self-host workspace")
+    workspace_top.move(tree)
     (tree / "breenix-self-host").write_bytes(b"e25-self-host\n")
     files = {str(path.relative_to(tree)): facts(path) for path in sorted(tree.rglob("*")) if path.is_file()}
     payload = sum(item["size"] for item in files.values())

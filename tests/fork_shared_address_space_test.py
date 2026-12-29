@@ -50,6 +50,8 @@ struct Process {
     fd_table: Fds,
     clear_child_tid: Option<u64>,
     exit_reclaim_room: Option<task::process_task::ReclaimRoom>,
+    exit_signal: u8,
+    vfork: Option<u64>,
 }
 impl Process {
     // The production constructor is fallible (E1-13); the stand-in is not.
@@ -110,8 +112,10 @@ struct ForkCopy {
     child_page_table: Box<ProcessPageTable>,
     parent_space: Arc<memory::address_space::AddressSpace>,
     claim: memory::fork_copy::CopyClaim, undo: SharedUndo,
-    child_set_tid: Option<u64>,
+    asked: Asked,
 }
+#[allow(dead_code)]
+struct Asked { child_set_tid: Option<u64>, clear_handlers: bool, beside: bool, event: Option<u32>, pidfd: Option<u64> }
 mod memory {
     pub mod process_memory { pub type UnpublishedPageTable = Box<crate::ProcessPageTable>; }
     pub mod address_space {
@@ -141,6 +145,9 @@ mod syscall {
             pub share_undo: bool, pub child_clear_tid: Option<u64>,
             pub child_set_tid: Option<u64>,
             pub namespaces: Option<u64>,
+            pub number: Option<crate::ProcessId>,
+            pub exit_signal: u8, pub vfork: Option<u64>,
+            pub clear_handlers: bool, pub beside: bool, pub event: Option<u32>, pub pidfd: Option<u64>,
         }
     }
     pub mod exec {
@@ -186,7 +193,7 @@ fn worker_forks_through_its_shared_address_space_with_its_own_context() {
         }),
     ]) };
     let flags = syscall::clone::ForkClone {
-        share_files: true, child_set_tid: Some(0x7000), namespaces: Some(3), ..Default::default()
+        share_files: true, child_set_tid: Some(0x7000), namespaces: Some(3), exit_signal: 10, vfork: Some(5), ..Default::default()
     };
     let room = Some(task::process_task::ReclaimRoom);
     let fork = manager.begin_fork(worker, Box::new(ProcessPageTable(0x2000)), &flags, room)
@@ -201,7 +208,8 @@ fn worker_forks_through_its_shared_address_space_with_its_own_context() {
     assert_eq!(fork.child_process.fd_table.0, 7);
     assert!(Arc::ptr_eq(&fork.parent_space, &space));
     assert!(fork.child_mapping.is_none());
-    assert_eq!(fork.child_set_tid, Some(0x7000));
+    assert_eq!(fork.asked.child_set_tid, Some(0x7000));
+    assert_eq!((fork.child_process.exit_signal, fork.child_process.vfork), (10, Some(5)));
     assert!(memory::fork_copy::claimed(root));
     assert!(memory::fork_copy::forming(fork.child_page_table.0));
     assert_eq!(fork.child_pid, ProcessId(20));
@@ -224,9 +232,11 @@ fn single_owner_forks_its_own_address_space() {
             ..Process::default()
         }),
     ]) };
-    let fork = manager.begin_fork(
-        owner, Box::new(ProcessPageTable(0x2000)), &Default::default(), None,
-    ).expect("a single owner can fork");
+    // clone3's set_tid: the number is the caller's choice.
+    let flags = syscall::clone::ForkClone { number: Some(ProcessId(77)), ..Default::default() };
+    let fork = manager.begin_fork(owner, Box::new(ProcessPageTable(0x2000)), &flags, None)
+        .expect("a single owner can fork");
+    assert_eq!((fork.child_pid, manager.allocated), (ProcessId(77), 0));
     assert_eq!(fork.parent_pid, owner);
     assert_eq!(fork.parent_thread, Thread("owner context".to_owned()));
     assert_eq!(fork.child_process.parent, Some(owner));
@@ -234,7 +244,7 @@ fn single_owner_forks_its_own_address_space() {
     // Without CLONE_FILES the child starts with its own empty table.
     assert_eq!(fork.child_process.fd_table.0, 0);
     assert!(Arc::ptr_eq(&fork.parent_space, &space));
-    assert_eq!(fork.child_set_tid, None);
+    assert_eq!(fork.asked.child_set_tid, None);
     assert!(memory::fork_copy::claimed(root));
 }
 

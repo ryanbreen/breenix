@@ -127,10 +127,16 @@ fn child(shared: *mut u8) -> ! {
     }
     word(shared, LEADER_TID).store(sc(nr::GETTID, [0; 6]) as u64, core::sync::atomic::Ordering::SeqCst);
     let tid_word = unsafe { info.add(TID_OFFSET) } as u64;
-    let stack_top = (stack as u64 + 16 * PAGE as u64) & !0xf;
     let flags = CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD
         | CLONE_CHILD_CLEARTID | CLONE_CHILD_SETTID;
-    let r = sc(nr::CLONE, [flags, stack_top, parked as usize as u64, shared as u64, tid_word, 0]);
+    let args = libbreenix::process::CloneArgs {
+        flags,
+        child_tid: tid_word,
+        stack: stack as u64,
+        stack_size: 16 * PAGE as u64,
+        ..Default::default()
+    };
+    let r = unsafe { libbreenix::process::clone_onto(&args, parked, shared as u64) };
     if r < 0 {
         let _ = sc(nr::EXIT_GROUP, [3, 0, 0, 0, 0, 0]);
     }

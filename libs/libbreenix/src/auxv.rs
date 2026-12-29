@@ -7,6 +7,8 @@ pub const AT_HWCAP2: u64 = 26;
 pub const AT_MINSIGSTKSZ: u64 = 51;
 /// Read-only Breenix clock data page (zero when unavailable).
 pub const AT_BREENIX_CLOCK: u64 = 0x6000_0001;
+/// Present, as 1, from a kernel whose clone(2) reads its arguments in the order that clone(2) gives.
+pub const AT_BREENIX_CLONE: u64 = 0x6000_0002;
 
 /// Breenix assignments. These words have their own encoding.
 pub mod x86 {

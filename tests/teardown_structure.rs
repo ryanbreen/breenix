@@ -4658,8 +4658,13 @@ const DESIGNATED_INIT_READS: &[(&str, &str, usize)] = &[
 ];
 #[rustfmt::skip]
 const CLEAR_CHILD_TID_EXIT_SITES: &[(&str, &str, usize)] = &[
-    ("kernel/src/arch_impl/aarch64/syscall_entry.rs", "fn sys_exit_aarch64", 1),
-    ("kernel/src/syscall/handlers.rs", "fn end_thread", 1),
+    ("kernel/src/syscall/thread_end.rs", "impl Left::fn take", 1),
+];
+/// The exits of a thread that ends itself.
+const OWN_EXITS: [(&str, &str); 3] = [
+    ("kernel/src/arch_impl/aarch64/syscall_entry.rs", "sys_exit_aarch64"),
+    ("kernel/src/syscall/handlers.rs", "end_thread"),
+    ("kernel/src/signal/delivery.rs", "exit_on_syscall_return"),
 ];
 #[rustfmt::skip]
 const BTRT_PROCESS_EXIT_REPORTS: &[(&str, &str, usize)] = &[
@@ -5987,35 +5992,36 @@ fn validate_clear_child_tid_exit_paths(
         validate_census(&reads, CLEAR_CHILD_TID_EXIT_SITES),
     );
 
-    for (path, item, _) in CLEAR_CHILD_TID_EXIT_SITES {
-        let name = item.strip_prefix("fn ").expect("function census anchor");
+    // The word is cleared through the user copy, and then woken.
+    let left = source(sources, "kernel/src/syscall/thread_end.rs");
+    let settle = function_body(left, "settle");
+    let mask = code_mask(settle);
+    let copy = call_offsets(settle, &mask, "copy_to_user");
+    let wake = call_offsets(settle, &mask, "wake_in");
+    if copy.len() != 1
+        || wake.len() != 1
+        || copy[0] > wake[0]
+        || !call_offsets(left, &code_mask(left), "write_volatile").is_empty()
+        || !normalized_code(settle).contains("copy_to_user(word as *mut u32, &0u32);")
+    {
+        failures.push("Left::settle must copy_to_user and then futex-wake".to_string());
+    }
+
+    for (path, name) in OWN_EXITS {
         let body = function_body(source(sources, path), name);
         let mask = code_mask(body);
-        let read = clear_child_tid_read_offsets(body, &mask);
-        let copy = call_offsets(body, &mask, "copy_to_user");
-        let wake = call_offsets(body, &mask, "futex_wake_cleared_tid");
-        // DEV-320: the ARM64 exit system call takes the own-exit entry.
+        let take = code_offsets(body, &mask, "Left::take");
+        let settle = code_offsets(body, &mask, "left.settle()");
+        // DEV-320: the exit system calls take the own-exit entry.
         let mut teardown = call_offsets(body, &mask, "handle_thread_exit");
         teardown.extend(call_offsets(body, &mask, "handle_own_exit"));
-        let raw_write = call_offsets(body, &mask, "write_volatile");
-        let manager = call_offsets(body, &mask, "manager");
-        let snapshot_end = code_offsets(body, &mask, "};");
-        let code = normalized_code(body);
-        if read.len() != 1
-            || copy.len() != 1
-            || wake.len() != 1
-            || teardown.len() != 1
-            || !raw_write.is_empty()
-            || manager.len() != 1
-            || !snapshot_end
-                .iter()
-                .any(|end| read[0] < *end && *end < copy[0])
-            || !code.contains("copy_to_user(tid_addr as *mut u32, &zero);")
-            || !code.contains("futex_wake_cleared_tid(tg_id, tid_addr);")
-            || !(read[0] < copy[0] && copy[0] < wake[0] && wake[0] < teardown[0])
-        {
+        let released = ["};", ".flatten();"]
+            .iter()
+            .flat_map(|end| code_offsets(body, &mask, end))
+            .any(|end| take.len() == 1 && settle.len() == 1 && take[0] < end && end < settle[0]);
+        if !released || teardown.len() != 1 || settle[0] > teardown[0] {
             failures.push(format!(
-                "{path} :: {item} must snapshot clear_child_tid under PROCESS_MANAGER, then copy_to_user and futex-wake before teardown"
+                "{path} :: fn {name} must take what the thread leaves under PROCESS_MANAGER, then settle it before teardown"
             ));
         }
     }
@@ -12480,21 +12486,18 @@ fn deliberately_broken_variants_fail_the_ratchet() {
     );
     assert!(validate_exit_process_entry_points(&broken_exit).is_err());
 
-    let aarch64_exit = source(
-        &sources,
-        "kernel/src/arch_impl/aarch64/syscall_entry.rs",
-    );
-    let raw_clear = aarch64_exit.replacen(
-        "let _ = crate::syscall::userptr::copy_to_user(tid_addr as *mut u32, &zero);",
-        "unsafe { core::ptr::write_volatile(tid_addr as *mut u32, zero); }",
+    let left = "kernel/src/syscall/thread_end.rs";
+    let raw_clear = source(&sources, left).replacen(
+        "let _ = copy_to_user(word as *mut u32, &0u32);",
+        "unsafe { core::ptr::write_volatile(word as *mut u32, 0); }",
         1,
     );
-    let raw_clear = with_replaced_source(
-        &sources,
-        "kernel/src/arch_impl/aarch64/syscall_entry.rs",
-        raw_clear,
-    );
+    let raw_clear = with_replaced_source(&sources, left, raw_clear);
     assert!(validate_clear_child_tid_exit_paths(&raw_clear).is_err());
+    let entry = "kernel/src/arch_impl/aarch64/syscall_entry.rs";
+    let unsettled = source(&sources, entry).replacen("left.settle();", "drop(left);", 1);
+    let unsettled = with_replaced_source(&sources, entry, unsettled);
+    assert!(validate_clear_child_tid_exit_paths(&unsettled).is_err());
 
     let broken_by_pid = with_synthetic_source(
         &sources,

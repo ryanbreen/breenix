@@ -41,6 +41,8 @@ pub(super) struct PidStat<'a> {
     pub rt_priority: u32,
     /// Scheduling policy, as sched_setscheduler numbers it.
     pub policy: u32,
+    /// The signal that the parent gets when it ends, -1 for a thread.
+    pub exit_signal: i32,
     pub exit_code: i32,
     /// Where the arguments and the environment start and end, which a program
     /// that sets its title reads here. 0 for a reader who may not look into
@@ -131,14 +133,14 @@ pub(super) fn write(line: &mut Vec<u8>, s: &PidStat) -> core::fmt::Result {
         u64::MAX,
     )?;
     // startcode endcode startstack kstkesp kstkeip signal blocked sigignore
-    // sigcatch wchan nswap cnswap, then exit_signal (SIGCHLD), processor,
+    // sigcatch wchan nswap cnswap, then exit_signal, processor,
     // rt_priority, policy, delayacct_blkio_ticks, guest_time, cguest_time,
     // start_data end_data start_brk arg_start arg_end env_start env_end
     // exit_code
     writeln!(
         out,
-        " 0 0 0 0 0 {} {} {} {} 0 0 0 17 {} {} {} 0 0 0 0 0 0 {} {} {} {} {}",
-        s.pending, s.blocked, s.ignored, s.caught, s.processor, s.rt_priority, s.policy,
+        " 0 0 0 0 0 {} {} {} {} 0 0 0 {} {} {} {} 0 0 0 0 0 0 {} {} {} {} {}",
+        s.pending, s.blocked, s.ignored, s.caught, s.exit_signal, s.processor, s.rt_priority, s.policy,
         s.strings[0], s.strings[1], s.strings[2], s.strings[3], s.exit_code
     )
 }
@@ -174,6 +176,7 @@ mod tests {
             caught: 0,
             rt_priority: 0,
             policy: 0,
+            exit_signal: 17,
             exit_code: 0,
             strings: [0; 4],
         }

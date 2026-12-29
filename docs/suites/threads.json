@@ -2,7 +2,7 @@
   "id": "threads",
   "title": "Threads",
   "area": "Threads",
-  "summary": "Threads are created, joined and detached, and mutexes, condition variables, rwlocks, barriers, once, thread-specific data, per-thread signals and scheduling parameters behave as POSIX requires, through Breenix's own C library, on every target.",
+  "summary": "Threads are created, joined and detached, and mutexes, condition variables, rwlocks, barriers, once, thread-specific data, per-thread signals and scheduling parameters behave as POSIX requires, through Breenix's own C library, on every target. clone, clone3, and the calls around a thread answer as Linux does.",
   "binary": "/sbin/suite-threads",
   "timingSensitive": true,
   "categories": [
@@ -621,6 +621,84 @@
         {
           "id": "kernel-setscheduler",
           "title": "Linux ABI: sched_setscheduler and sched_getparam set and read a thread's SCHED_FIFO priority"
+        }
+      ]
+    },
+    {
+      "id": "clone",
+      "title": "clone(2), clone3(2) & what a C library needs around them",
+      "cases": [
+        {
+          "id": "clone-refusals",
+          "title": "clone(2) refuses the flags that do not go together, and takes those that do"
+        },
+        {
+          "id": "clone-clone3-refusals",
+          "title": "clone3(2) refuses the flags, signals, and stacks that clone(2) says, and leaves no child"
+        },
+        {
+          "id": "clone-sizes",
+          "title": "clone3 takes each size of its structure, a larger one when the rest is zero, and no other"
+        },
+        {
+          "id": "clone-threads",
+          "title": "Threads made by both calls have the thread pointer, the IDs in memory, and the wake at their end that their flags ask for"
+        },
+        {
+          "id": "clone-registers",
+          "title": "A child of either call starts with the registers of its maker, and 0 as the result"
+        },
+        {
+          "id": "clone-child-word",
+          "title": "CLONE_CHILD_SETTID puts a child's number into its own copy of the memory, on a page that nobody has touched too"
+        },
+        {
+          "id": "clone-without-clone3",
+          "title": "Where a seccomp filter answers that there is no clone3, a program starts threads by clone, and gets an error when clone is refused too"
+        },
+        {
+          "id": "clone-pidfd",
+          "title": "CLONE_PIDFD gives a descriptor of the child, or of a thread, that closes on exec and says when it has ended"
+        },
+        {
+          "id": "clone-set-tid",
+          "title": "set_tid gives a child a number that is free, and refuses one that is not"
+        },
+        {
+          "id": "clone-exit-signals",
+          "title": "A child ends with the signal that it was made with, and one without needs __WCLONE or __WALL to be waited for"
+        },
+        {
+          "id": "clone-parent",
+          "title": "CLONE_PARENT gives a child its maker's parent"
+        },
+        {
+          "id": "clone-signals",
+          "title": "CLONE_SIGHAND shares the signal actions, and a child on the same memory alone starts without an alternate stack"
+        },
+        {
+          "id": "clone-shared-memory",
+          "title": "A child on its maker's memory that is no thread is a process of its own"
+        },
+        {
+          "id": "clone-vfork-forms",
+          "title": "CLONE_VFORK holds the maker until the child has ended or executed, whatever else is shared"
+        },
+        {
+          "id": "clone-tid-address",
+          "title": "set_tid_address names the word that a thread's end clears and wakes"
+        },
+        {
+          "id": "clone-robust-list",
+          "title": "set_robust_list and get_robust_list keep each thread's list, with the errors that they document"
+        },
+        {
+          "id": "clone-robust-ends",
+          "title": "The end of a thread, an exit, a signal, and an exec free the locks on the robust list, and wake a waiter"
+        },
+        {
+          "id": "clone-library-calls",
+          "title": "membarrier, futex with private and with a bitset, madvise, and prctl answer as a C library needs"
         }
       ]
     }

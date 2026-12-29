@@ -116,6 +116,7 @@ pub mod nr {
     pub const SETSOCKOPT: u64 = 54;
     pub const GETSOCKOPT: u64 = 55;
     pub const CLONE: u64 = 56;
+    pub const CLONE3: u64 = 435;
     pub const FORK: u64 = 57;
     pub const EXEC: u64 = 59;
     pub const EXIT: u64 = 60;
@@ -439,6 +440,7 @@ pub mod nr {
     pub const MUNMAP: u64 = 215;
     pub const MREMAP: u64 = 216;
     pub const CLONE: u64 = 220;
+    pub const CLONE3: u64 = 435;
     pub const EXEC: u64 = 221;
     pub const MMAP: u64 = 222;
     pub const MPROTECT: u64 = 226;
