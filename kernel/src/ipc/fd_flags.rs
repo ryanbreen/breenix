@@ -6,6 +6,11 @@ pub const FD_CLOFORK: u32 = 2;
 pub const O_PATH: u32 = 0x0020_0000;
 pub const O_CLOEXEC: u32 = 0x0008_0000;
 pub const O_CLOFORK: u32 = 0x0200_0000;
+/// A write returns when its bytes are on the disk (`syscall::synced`). O_SYNC
+/// holds O_DSYNC's bit, and one of its own for the rest of the inode (open(2),
+/// and the libc crate's values, which both architectures share).
+pub const O_DSYNC: u32 = 0o10000;
+pub const O_SYNC: u32 = 0o4010000;
 
 pub(crate) fn from_open_flags(open: u32) -> u32 {
     let mut descriptor = 0;

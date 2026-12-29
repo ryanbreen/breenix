@@ -46,6 +46,14 @@ complete a different request. NS.1's request table bounds pending work to 64.
 A caller that finds it full waits until there is room. That wait counts toward
 the request's 5 seconds, and a signal can interrupt it.
 
+A signal with a handler ends the wait for an answer, and with SA_RESTART the call
+is made again. A call that writes never puts its bytes twice that way: once the
+daemon has read a Write request, the kernel waits for its answer, and a call that
+has written some of its bytes returns their count instead of sending the next
+Write. With O_SYNC or O_DSYNC it first waits for the answer to the Fsync that ends
+the call. SIGKILL ends these waits, and Ctrl-C does after at most the request's
+5 seconds.
+
 ## Messages and operation payloads
 
 Framing is defined in `libs/ufs-abi/src/lib.rs`: packed little-endian fields,

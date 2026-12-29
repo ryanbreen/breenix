@@ -166,7 +166,7 @@ fn replay() {
 // The cache calls made by namei for an absolute, in-mount path with only
 // searchable directories and a regular-file terminal component.
 fn cached_stat(fs: &BreenFs<YieldWait>, parents: &[&[u8]], name: &[u8]) -> Option<NodeAttrs> {
-    let mut parent = path_cache::cached_anchor(fs, MOUNT_ID, ROOT_DIR)?;
+    let mut parent = path_cache::cached_anchor(fs, ROOT_DIR)?;
     path_cache::cached_attrs(&parent)?;
     for component in parents {
         parent = path_cache::cached_step(&parent, component, false)?.0?;
@@ -176,7 +176,7 @@ fn cached_stat(fs: &BreenFs<YieldWait>, parents: &[&[u8]], name: &[u8]) -> Optio
 
 fn open_parent(fs: &BreenFs<YieldWait>, components: &[&[u8]]) -> std::sync::Arc<crate::vfs::VNode> {
     let (mut parent, attrs) =
-        path_cache::open_anchor(fs, MOUNT_ID, ROOT_DIR, OpenCache::Fill).unwrap();
+        path_cache::open_anchor(fs, ROOT_DIR, OpenCache::Fill).unwrap();
     assert_eq!(attrs.kind, NodeKind::Directory);
     for component in components {
         let (node, attrs) = path_cache::lookup_open(&parent, component)

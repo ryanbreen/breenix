@@ -298,6 +298,7 @@ pub(super) struct Costs {
     slots: [Slot; OPS.len() * PHASES.len()],
     refusals: Refusals,
     write_bytes: AtomicU64,
+    flushes: AtomicU64,
 }
 impl Costs {
     pub fn new() -> Self {
@@ -305,6 +306,7 @@ impl Costs {
             slots: [const { Slot::new() }; OPS.len() * PHASES.len()],
             refusals: Refusals::new(),
             write_bytes: AtomicU64::new(0),
+            flushes: AtomicU64::new(0),
         }
     }
     pub fn record_write(&self, bytes: usize) {
@@ -312,6 +314,10 @@ impl Costs {
     }
     pub fn write_bytes(&self) -> u64 {
         self.write_bytes.load(Ordering::Relaxed)
+    }
+    /// The device flushes that checkpoints made. The journal counts its own.
+    pub fn flushes(&self) -> u64 {
+        self.flushes.load(Ordering::Relaxed)
     }
     /// Whether a refusal under installed `generation` gets a receipt: the
     /// first REFUSALS_PER_PUBLICATION per generation. Mount lock held.
@@ -462,7 +468,9 @@ impl BlockDevice for PublicationDevice<'_> {
     fn max_started_write_bytes(&self) -> usize { self.device.max_started_write_bytes() }
     fn flush(&self) -> Result<(), BlockError> {
         let _flush = self.costs.span(Op::Commit, Phase::DeviceFlush);
-        self.device.flush()
+        self.device.flush()?;
+        self.costs.flushes.fetch_add(1, Ordering::Relaxed);
+        Ok(())
     }
 }
 pub(super) struct Span<'a> {

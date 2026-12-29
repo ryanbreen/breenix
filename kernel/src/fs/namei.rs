@@ -24,8 +24,9 @@
 //! absolute pathname, and an absolute symlink target, start from that
 //! directory, and `..` there stays there. The root is held as the working
 //! directory is, and travels with it: `CLONE_FS` threads share both, fork
-//! copies both. Until some process changes its root, every root is `/` and a
-//! walk does not look it up.
+//! copies both. The caller's credentials say whether it has a root of its own
+//! (`Credentials::chrooted`). For any other caller the root is `/`, and a walk
+//! does not look it up.
 //!
 //! The root filesystem holds `/`. The home filesystem is entered at
 //! `/home` when mounted. devfs and procfs are entered at `/dev` and `/proc`,
@@ -54,17 +55,6 @@ use alloc::borrow::Cow;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, Ordering};
-
-/// Set by the first chroot and never cleared: until then every process's
-/// root directory is `/`, and a walk does not look it up.
-static ROOT_CHANGED: AtomicBool = AtomicBool::new(false);
-
-/// Host tests share one kernel: a test that changes a root puts this back.
-#[cfg(test)]
-pub(crate) fn no_root_changed() {
-    ROOT_CHANGED.store(false, Ordering::Release);
-}
 
 #[path = "path_bytes.rs"]
 mod path_bytes;
@@ -335,7 +325,7 @@ fn walk_node(
         return Ok((node, attrs));
     }
     let fs = view.filesystem(mount.0)?;
-    Ok(path_cache::open_anchor(fs.as_ref(), mount.0, ino, cache)?)
+    Ok(path_cache::open_anchor(fs.as_ref(), ino, cache)?)
 }
 
 /// Whether a devfs or procfs pathname names a directory (`Some(true)`),
@@ -501,7 +491,8 @@ pub(crate) fn resolve_directory_open_from(
 }
 
 /// A held directory in which one ordinary name may be looked up without the
-/// physical path that leads to it: the caller may search the directory, and no
+/// physical path that leads to it, or the caller's root, which only `..` and
+/// links ask for: the caller may search the directory, and no
 /// virtual filesystem is mounted at the name. The caller still asks the mount
 /// view about the inode it finds. Everything else needs the full walk.
 #[inline(always)] // Its result is large to copy, and each caller is on a short path.
@@ -512,7 +503,7 @@ fn search_held<'a>(
     policy: path_cache::OpenCache,
 ) -> Option<(Mount, &'a Arc<VNode>, mounts::HeldDirectoryMount)> {
     let WorkingDir::Fs { mount, dir } = start else { return None };
-    if ROOT_CHANGED.load(Ordering::Acquire) || name.is_empty() || name.len() > NAME_MAX
+    if name.is_empty() || name.len() > NAME_MAX
         || name.contains(&b'/') || matches!(name, b"." | b"..")
     {
         return None;
@@ -536,9 +527,7 @@ pub(crate) fn lookup_held_directory(
     let policy = path_cache::OpenCache::ExistingOnly;
     let (mount, dir, mount_view) = search_held(name, start, cred, policy)?;
     let (node, attrs) = path_cache::lookup_open_with(dir, name, policy).ok()??;
-    if attrs.kind != NodeKind::Directory || mount_view.covers_child((mount.0, node.ino))
-        || ROOT_CHANGED.load(Ordering::Acquire)
-    {
+    if attrs.kind != NodeKind::Directory || mount_view.covers_child((mount.0, node.ino)) {
         return None;
     }
     Some((node, mount, attrs))
@@ -547,14 +536,15 @@ pub(crate) fn lookup_held_directory(
 /// The directory that holds a held directory, which its own inode names. The
 /// top of a mount, a directory that a rename took out of a bind mount's tree,
 /// a removed one, and a parent that a mount covers are left to the full walk,
-/// which knows what lies above them.
+/// which knows what lies above them, and so is every `..` of a caller with a
+/// root of its own, which may be where it ends.
 fn held_parent(
     start: &WorkingDir,
     cred: &super::permissions::Credentials,
 ) -> Option<(Arc<VNode>, Mount, NodeAttrs)> {
     let WorkingDir::Fs { mount, dir } = start else { return None };
     let top = mounts::root_inode(mount.0)?;
-    if ROOT_CHANGED.load(Ordering::Acquire) || top == dir.ino {
+    if cred.chrooted || top == dir.ino {
         return None;
     }
     let policy = path_cache::OpenCache::ExistingOnly;
@@ -568,7 +558,7 @@ fn held_parent(
     let held = live_directory(policy.attrs(fs.as_ref(), dir.ino).ok()?).ok()?;
     if !cred.may(held.attrs, 1) || fs.parent(dir.ino).ok()? != above
         || !is_beneath(fs.as_ref(), top, above)?
-        || mount_view.covers_child((mount.0, above)) || ROOT_CHANGED.load(Ordering::Acquire)
+        || mount_view.covers_child((mount.0, above))
     {
         return None;
     }
@@ -611,7 +601,7 @@ fn stat_held(
     let (mount, dir, mount_view) = search_held(name, start, cred, path_cache::OpenCache::Fill)?;
     let (node, attrs) = path_cache::lookup_terminal(dir, name, follow).ok()??;
     if (follow && attrs.kind == NodeKind::Symlink) || mount_view.covers_child((mount.0, attrs.ino))
-        || ROOT_CHANGED.load(Ordering::Acquire) || path_cache::topology() != topology
+        || path_cache::topology() != topology
     {
         return None;
     }
@@ -627,7 +617,7 @@ pub(crate) fn resolve_attrs_from(
     walk_bytes(path, Mode::Attributes { follow }, start, cred)
 }
 
-/// Resolve simple paths from a cached namespace root, and one name in a held
+/// Resolve simple paths from a cached root directory, and one name in a held
 /// directory, without allocating a physical pathname. The full walk handles
 /// ancestry, links and crossings.
 pub(crate) fn cached_stat_from(
@@ -636,7 +626,7 @@ pub(crate) fn cached_stat_from(
     start: Option<&WorkingDir>,
     cred: &super::permissions::Credentials,
 ) -> Option<(usize, NodeAttrs)> {
-    if path.len() >= PATH_MAX || ROOT_CHANGED.load(Ordering::Acquire) {
+    if path.len() >= PATH_MAX {
         return None;
     }
     if !path.starts_with(b"/") {
@@ -652,6 +642,10 @@ pub(crate) fn cached_stat_from(
             return stat_held(path, follow, start, cred);
         }
     }
+    // Neither `..` nor a link is followed below, so the root directory counts
+    // only as the place where an absolute path starts.
+    let root = if cred.chrooted && path.starts_with(b"/") { try_current_dirs().ok()?.1 } else { WorkingDir::Root };
+    let start = cached_start(&root)?;
     #[cfg(all(target_arch = "aarch64", feature = "profile"))]
     let mut lap = crate::profile::Lap::start();
     // One mount-table read: the root, its filesystem, the topology and the
@@ -661,7 +655,7 @@ pub(crate) fn cached_stat_from(
     let (root_mount, root_ino) = view.root();
     #[cfg(all(target_arch = "aarch64", feature = "profile"))]
     lap.lap(crate::profile::WORK_STAT_R_VIEW);
-    if let Some((mount, parent, name)) = path_prefix::parent(&view, path, cred) {
+    if let Some((mount, parent, name)) = path_prefix::parent(&view, start, path, cred) {
         #[cfg(all(target_arch = "aarch64", feature = "profile"))]
         lap.lap(crate::profile::WORK_STAT_R_PREFIX);
         if !search_cached_parent(&view, mount, &parent, name, cred) {
@@ -682,8 +676,11 @@ pub(crate) fn cached_stat_from(
         lap.lap(crate::profile::WORK_STAT_R_TAIL);
         return answer;
     }
+    if start.is_some() {
+        return None;
+    }
     let fs = view.filesystem(root_mount).ok()?;
-    let mut parent = path_cache::cached_anchor(fs.as_ref(), root_mount, root_ino)?;
+    let mut parent = path_cache::cached_anchor(fs.as_ref(), root_ino)?;
     let mut parent_attrs = path_cache::cached_attrs(&parent)?;
     let mut names = path.split(|&byte| byte == b'/').filter(|name| !name.is_empty()).peekable();
     let trailing_slash = path.ends_with(b"/");
@@ -712,6 +709,16 @@ pub(crate) fn cached_stat_from(
         parent_attrs = attrs;
     }
     None
+}
+
+/// Where the cached prefixes of absolute paths start for a caller whose root
+/// directory is `root`, or None when it is on a filesystem without them.
+fn cached_start(root: &WorkingDir) -> Option<path_prefix::Start<'_>> {
+    match root {
+        WorkingDir::Root => Some(None),
+        WorkingDir::Fs { mount, dir } => Some(Some((mount.0, dir))),
+        WorkingDir::Virtual { .. } | WorkingDir::User { .. } => None,
+    }
 }
 
 /// Whether something is mounted on the inode `attrs` is of. Only a namespace
@@ -888,16 +895,22 @@ fn walk_in(
     let mut entry_piece = |unlinking: usize, plain: usize| if mode == Mode::Entry {
         entry_lap.lap(if unlink.is_some() { unlinking } else { plain })
     };
-    let confined = ROOT_CHANGED.load(Ordering::Acquire);
-    if absolute && !confined && unlink.is_none()
+    // Both read once, together: what another thread that shares them does
+    // meanwhile comes after this walk.
+    let (cwd, root) = if cred.chrooted || !absolute && start.is_none() {
+        try_current_dirs()?
+    } else {
+        (WorkingDir::Root, WorkingDir::Root)
+    };
+    if absolute && unlink.is_none()
         && matches!(mode, Mode::Lookup { .. } | Mode::OpenDirectory { .. } | Mode::Attributes { .. })
     {
-        if let Some(resolved) = walk_cached_prefix(view, path, mode, cred) {
+        if let Some(resolved) = walk_cached_prefix(view, &root, path, mode, cred) {
             return resolved.map(Some);
         }
     }
-    if absolute && !confined && mode == Mode::Entry {
-        if let Some(edit) = unlink.and_then(|unlink| unlink_cached_prefix(view, path, cred, unlink)) {
+    if absolute && mode == Mode::Entry {
+        if let Some(edit) = unlink.and_then(|unlink| unlink_cached_prefix(view, &root, path, cred, unlink)) {
             *edited = true;
             return edit.map(|()| None);
         }
@@ -910,13 +923,6 @@ fn walk_in(
             }
         }
     }
-    let (cwd, root) = if confined {
-        try_current_dirs()?
-    } else if absolute || start.is_some() {
-        (WorkingDir::Root, WorkingDir::Root)
-    } else {
-        (try_current_working_dir()?, WorkingDir::Root)
-    };
     let start = start.unwrap_or(&cwd);
     // The directory `/` names, which `..` does not leave.
     let open_cache = mode.open_cache();
@@ -1400,11 +1406,12 @@ fn walk_in(
 /// hold, or an edit the backend declines, returns to the full walk.
 fn unlink_cached_prefix(
     view: &mounts::NamespaceView,
+    root: &WorkingDir,
     path: &[u8],
     cred: &super::permissions::Credentials,
     unlink: &TerminalUnlink<'_>,
 ) -> Option<Result<(), u64>> {
-    let (mount, parent, name) = path_prefix::parent(view, path, cred)?;
+    let (mount, parent, name) = path_prefix::parent(view, cached_start(root)?, path, cred)?;
     if !search_cached_parent(view, mount, &parent, name, cred) || view.covers_files() || view.stale()
         || !may_unlink(Mount(mount))
     {
@@ -1458,11 +1465,12 @@ fn unlink_held_name(
 
 fn walk_cached_prefix(
     view: &mounts::NamespaceView,
+    root: &WorkingDir,
     path: &[u8],
     mode: Mode,
     cred: &super::permissions::Credentials,
 ) -> Option<Result<Resolved<Vec<u8>>, u64>> {
-    let (mount, parent, name) = path_prefix::parent(view, path, cred)?;
+    let (mount, parent, name) = path_prefix::parent(view, cached_start(root)?, path, cred)?;
     if !search_cached_parent(view, mount, &parent, name, cred) {
         return None;
     }
@@ -1495,7 +1503,18 @@ fn walk_cached_prefix(
         Ok(None) => (Target::Absent { mount: Mount(mount), parent: parent.ino }, Some(parent), None),
         Err(error) => return Some(Err(error.into())),
     };
-    Some(copy_bytes(path).map(|path| Resolved {
+    // The pathname is the one from the root of the mount tree.
+    let physical = match root {
+        WorkingDir::Root => copy_bytes(path),
+        _ => {
+            let (frames, _) = frames_with_cache(root, mode.open_cache(), view.space()).ok()?;
+            let whole = below(join(&frames), path);
+            // The full walk knows which pathnames may be longer.
+            if whole.as_ref().is_ok_and(|whole| whole.len() >= PATH_MAX) { return None; }
+            whole
+        }
+    };
+    Some(physical.map(|path| Resolved {
         path,
         target,
         final_part: FinalPart::Name,
@@ -1510,6 +1529,17 @@ fn walk_cached_prefix(
         namespace_root: view.root(),
         parent: directory,
     }))
+}
+
+/// The absolute pathname `path` below the directory with the pathname `root`.
+fn below(root: Result<Vec<u8>, u64>, path: &[u8]) -> Result<Vec<u8>, u64> {
+    let mut whole = root?;
+    if whole == b"/" {
+        whole.clear();
+    }
+    whole.try_reserve_exact(path.len()).map_err(|_| 12u64)?;
+    whole.extend_from_slice(path);
+    Ok(whole)
 }
 
 /// Resolve `path`, following symlinks, to an existing filesystem inode, as a
@@ -1651,9 +1681,13 @@ impl SharedWorkingDir {
         Ok(Self(Some(Arc::try_new(spin::Mutex::new(Dirs::default()))?)))
     }
 
-    /// The file creation mask.
-    pub fn umask(&self) -> u32 {
-        self.0.as_ref().map_or(DEFAULT_UMASK, |dirs| dirs.lock().umask)
+    /// The file creation mask, and whether the root directory is another than
+    /// that of the mount namespace.
+    pub fn umask_and_chrooted(&self) -> (u32, bool) {
+        self.0.as_ref().map_or((DEFAULT_UMASK, false), |dirs| {
+            let dirs = dirs.lock();
+            (dirs.umask, !matches!(dirs.root, WorkingDir::Root))
+        })
     }
 
     /// Set the file creation mask the sharing threads use; the previous mask.
@@ -1764,7 +1798,7 @@ fn try_current_dirs() -> Result<(WorkingDir, WorkingDir), u64> {
 
 /// Whether the calling process's root directory is its mount namespace's own.
 pub(crate) fn at_namespace_root() -> Result<bool, u64> {
-    Ok(!ROOT_CHANGED.load(Ordering::Acquire) || matches!(try_current_dirs()?.1, WorkingDir::Root))
+    Ok(matches!(try_current_dirs()?.1, WorkingDir::Root))
 }
 
 pub(crate) fn try_current_working_dir() -> Result<WorkingDir, u64> {
@@ -1776,8 +1810,6 @@ pub(crate) fn try_current_working_dir() -> Result<WorkingDir, u64> {
 /// that share the working directory share the new root.
 pub fn set_root(dir: WorkingDir) -> Result<(), u64> {
     let tid = crate::task::scheduler::current_thread_id().ok_or(3u64)?; // ESRCH
-    // Set first, so a walk that can see the new root also looks it up.
-    ROOT_CHANGED.store(true, Ordering::Release);
     let previous = {
         let guard = crate::process::manager();
         let (_, process) = guard
@@ -1873,12 +1905,9 @@ pub fn working_dir_path(dir: &WorkingDir) -> Result<String, u64> {
 }
 
 pub(crate) fn working_dir_path_bytes(dir: &WorkingDir) -> Result<Vec<u8>, u64> {
-    let root = if ROOT_CHANGED.load(Ordering::Acquire) {
-        try_current_dirs()?.1
-    } else {
-        WorkingDir::Root
-    };
-    let own = super::permissions::Credentials::current(false)?.space;
+    let cred = super::permissions::Credentials::current(false)?;
+    let root = if cred.chrooted { try_current_dirs()?.1 } else { WorkingDir::Root };
+    let own = cred.space;
     let (root, root_space) = frames(&root, own)?;
     let (stack, space) = frames(dir, own)?;
     if space != root_space {
@@ -1919,10 +1948,11 @@ pub(crate) fn placed(dir: &WorkingDir, space: usize) -> Result<(usize, Vec<u8>),
 /// directory, and whether it is below that root. One outside is shown whole,
 /// as a black-box run on Linux after chroot(2) shows.
 pub(crate) fn shown_path(path: Vec<u8>) -> (Vec<u8>, bool) {
-    if !ROOT_CHANGED.load(Ordering::Acquire) {
-        return (path, true);
-    }
-    let root = try_current_dirs().and_then(|(_, root)| physical_path(&root));
+    let root = match try_current_dirs() {
+        Ok((_, WorkingDir::Root)) => return (path, true),
+        Ok((_, root)) => physical_path(&root),
+        Err(errno) => Err(errno),
+    };
     let Ok(root) = root else { return (path, false) };
     if root == b"/" {
         return (path, true);

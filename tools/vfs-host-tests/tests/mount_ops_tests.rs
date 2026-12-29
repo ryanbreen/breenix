@@ -15,6 +15,9 @@ use crate::{
 };
 use std::sync::Arc;
 
+#[path = "root_and_mount_lookups.rs"]
+mod root_and_mount_lookups;
+
 const RW: MountFlags = MountFlags { read_only: false, nosuid: false, nodev: false, noexec: false };
 const RO: MountFlags = MountFlags { read_only: true, ..RW };
 
@@ -490,7 +493,7 @@ impl Caller {
     }
 
     fn walk(&self, path: &[u8]) -> Result<native_namei::Resolved<Vec<u8>>, u64> {
-        resolve_from(path, true, None, &Credentials::kernel())
+        resolve_from(path, true, None, &Credentials::current(false)?)
     }
 
     fn chroot(&self, path: &[u8]) {
@@ -508,7 +511,6 @@ impl Caller {
 impl Drop for Caller {
     fn drop(&mut self) {
         crate::process::DIRS.with(|dirs| dirs.borrow_mut().take());
-        native_namei::no_root_changed();
     }
 }
 
@@ -678,7 +680,7 @@ fn a_virtual_filesystem_does_not_lead_out_of_a_chroot() {
     at_root(b"../../..");
     // As fchdir(2) and openat(2) have it, from a descriptor.
     let held = |mount| Some(WorkingDir::Virtual { mount, path: "/proc".into() });
-    let from = |mount, path: &[u8]| resolve_from(path, true, held(mount), &Credentials::kernel());
+    let from = |mount, path: &[u8]| resolve_from(path, true, held(mount), &Credentials::current(false)?);
     let above = from(Some(inner), b"../..").unwrap();
     assert!(matches!(above.target, Target::Inode { mount, .. } if mount.0 == a));
     assert!(from(None, b"../..").is_err());

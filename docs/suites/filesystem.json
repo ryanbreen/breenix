@@ -43,6 +43,10 @@
         {
           "id": "fsync-flush",
           "title": "fsync flush follows the file's last device write"
+        },
+        {
+          "id": "o-sync-flush",
+          "title": "Each write through O_SYNC or O_DSYNC flushes the disk before it returns"
         }
       ]
     },
