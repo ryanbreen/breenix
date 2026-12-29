@@ -708,6 +708,14 @@ one number true
 seize 0
 interrupt 0
 stop TRAP event-stop
+== exec-takes-number
+the thread's number: still waits
+the process: exited 0
+the process, to the tracer: true exited 0, then ECHILD
+to its parent: exited 0
+== tracer-thread-ends
+it runs on: still waits
+both end: still waits
 == attach-stopped
 stop STOP T (stopped)
 attach 0

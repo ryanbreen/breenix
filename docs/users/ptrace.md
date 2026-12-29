@@ -60,6 +60,11 @@ A traced thread that has ended is told to the tracer first, whatever the tracer 
 waits for the end all the same. One of the tracer's threads gets it. The parent hears of it once the tracer has waited or gone. When
 the tracer is the parent, one wait does both.
 
+**One function ends a trace**, `ProcessManager::end_trace`, whatever the cause: a detach, a wait that takes the end of the tracee, the
+end of the tracer's thread, or an exec, which ends the first thread of the process and takes away the number of the thread that called it. Until then
+the trace holds, and nobody reaps the tracee. The function always wakes each thread of the tracer's process and of the parent's that waits
+for a child. They look again, and get a status or ECHILD.
+
 A signal ends a wait before anyone knows whether a handler will run, because the tracer may take the signal away. The call
 then goes back to user mode with an error that only a tracer sees (512, 514, or 516, which `strace` writes as
 `ERESTARTSYS`, `ERESTARTNOHAND`, and `ERESTART_RESTARTBLOCK`). It is made once more, or fails with EINTR, when the
@@ -76,7 +81,7 @@ not measured. While no thread at all is traced, a wait and an exit look for none
 ## Differences from Linux
 
 - A thread that waits for a tracee, and for nothing else, fails with ECHILD when another thread of the tracer lets that tracee
-  go. Linux leaves it asleep.
+  go or ends, and when the tracee executes a program and loses the number that the thread waits for. Linux leaves it asleep.
 - `PTRACE_POKEDATA` and `process_vm_writev` fail with EIO and EFAULT for a page that the tracee may not write. On Linux
   `PTRACE_POKEDATA` writes there, for breakpoints.
 - An unprivileged tracer that attaches while the same user's process is in the last steps of the exec of a set-user-ID program
@@ -96,7 +101,8 @@ not measured. While no thread at all is traced, a wait and an exit look for none
 ## Tests
 
 - `tools/process-needs-host-tests` (`kernel/src/process/ptrace.rs`): who may trace whom, and the states of a stop.
-- `tests/child_wait_host.py`: the end of a traced child, for the threads of its tracer and for its parent.
+- `tests/child_wait_host.py`: the end of a trace and of a traced child, for the threads of its tracer and for its parent, and that
+  nothing but `end_trace` ends one.
 - `tests/process_group_host.py`: the exec of a set-user-ID program under a tracer, and credentials.
 - `tools/signal-host-tests`: signals that a tracer sees first, and waits that are made once more.
 - The users suite's `ptrace` cases (`--case ptrace`) print the text that the same program printed on Linux, but for the first of the

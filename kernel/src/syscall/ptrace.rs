@@ -19,6 +19,7 @@ use crate::process::process::Process;
 use crate::process::ptrace::{
     self, event, option, request, Access, Call, Kind, Refused, Registers, Trace, What, Work, WORDS,
 };
+use crate::process::manager::{TraceEnd, TraceEnded};
 use crate::process::{with_process_manager, ProcessId, ProcessManager};
 use crate::signal::constants::{sig_mask, CLD_TRAPPED, NSIG, SA_NOCLDSTOP, SIGCHLD, SIGKILL, SIGSTOP};
 use crate::signal::{SigInfo, ThreadSignals};
@@ -883,77 +884,57 @@ fn resume(pid: ProcessId, calls: bool, signal: u64) -> Result<u64, u64> {
     .map(wake)
 }
 
-/// PTRACE_DETACH. The caller's other threads may wait for the thread, and look
-/// again: it may have been the last they could wait for (ECHILD).
+impl TraceEnded {
+    pub(crate) fn settle(self) {
+        drop(self.trace);
+        if let Some(told) = self.told {
+            crate::task::process_task::wake_group_parent(told, self.pid);
+        }
+        for waiters in self.waiters {
+            crate::task::process_task::wake_child_waiters(waiters, self.pid);
+        }
+        if let Some(thread) = self.thread {
+            crate::task::scheduler::wake_for_signal(thread, true);
+        }
+    }
+}
+
+/// PTRACE_DETACH.
 fn detach(pid: ProcessId, signal: u64) -> Result<u64, u64> {
-    let (trace, tid, waiters) = locked(|manager| {
-        let caller = caller(manager)?;
-        let from = sender(manager, caller)?;
-        let row = stopped_row(manager, pid)?;
-        let signal = signal_or_none(signal)?;
-        let (trace, tid) = (let_go(row, signal, from), row.main_thread.as_ref().map(|thread| thread.id));
-        Ok((trace, tid, manager.child_waiters_beside(caller)))
+    let ended = locked(|manager| {
+        let from = sender(manager, caller(manager)?)?;
+        stopped_row(manager, pid)?;
+        manager.end_trace(pid, TraceEnd::LetGo(signal_or_none(signal)?, from)).ok_or(errno(ESRCH))
     })?;
-    drop(trace);
-    wake(tid);
-    crate::task::process_task::wake_child_waiters(waiters, pid);
+    ended.settle();
     Ok(0)
 }
 
-/// End the tracing of `row`'s thread, which goes on with `signal`, sent by
-/// `from`, if it is in a signal's stop. PROCESS_MANAGER held; once it is
-/// released the caller drops what this returns, and wakes the thread and the
-/// waits of the tracer's process.
-fn let_go(row: &mut Process, signal: u32, from: (u32, u32)) -> Option<RowTrace> {
-    let done = row.trace.as_mut().is_some_and(|trace| trace.let_go(signal, from));
-    row.signals.set_traced(false);
-    // Stopped with its process again, as its other threads are.
-    row.signals.thread.mirror.set_job_stopped(row.job.stopped.is_some());
-    let trace = if done { row.trace.take() } else { None };
-    row.note_trace();
-    trace
-}
-
-/// One step of what the end of a thread leaves to do for ptrace: tell the
-/// tracer of a thread that has ended, or let go one whose tracer has, which is
-/// killed if that was asked for (PTRACE_O_EXITKILL). False when there is
-/// neither. No lock is held.
+/// One step of what the end of a thread leaves to do for ptrace: let go a
+/// thread whose tracer has ended, which is killed if that was asked for
+/// (PTRACE_O_EXITKILL), or tell the tracer of one that has ended. False when
+/// there is neither. No lock is held.
 pub(crate) fn release_one() -> bool {
     if !ptrace::any() {
         return false;
     }
-    if let Some((pid, told)) = with_process_manager(|manager| manager.take_traced_end()).flatten() {
-        crate::task::process_task::wake_group_parent(told, pid);
-        return true;
-    }
-    let found = with_process_manager(|manager| {
-        let (pid, tracer, options) = manager.take_abandoned_tracee()?;
-        // Other threads of the tracer's process may wait for it still.
-        let waiters = manager.child_waiters(tracer.process);
-        let row = manager.get_process_mut(pid)?;
-        if row.is_terminated() {
-            let trace = row.trace.take();
-            // Its parent has not been told of an end that waited for the tracer.
-            return Some((pid, trace, None, false, manager.end_told_late(pid, tracer.process), waiters));
-        }
-        let trace = let_go(row, 0, (0, 0));
-        let tid = row.main_thread.as_ref().map(|thread| thread.id);
-        Some((pid, trace, tid, options & option::EXITKILL != 0, None, waiters))
+    let abandoned = with_process_manager(|manager| {
+        let (pid, options) = manager.abandoned_tracee()?;
+        Some((pid, options & option::EXITKILL != 0, manager.end_trace(pid, TraceEnd::LetGo(0, (0, 0)))?))
     })
     .flatten();
-    let Some((pid, trace, tid, kill, told, waiters)) = found else {
+    if let Some((pid, exit_kill, mut ended)) = abandoned {
+        let kill = exit_kill && ended.thread.take().is_some();
+        ended.settle();
+        if kill {
+            super::signal::signal_process_from_kernel(pid, SIGKILL);
+        }
+        return true;
+    }
+    let Some((pid, told)) = with_process_manager(|manager| manager.take_traced_end()).flatten() else {
         return false;
     };
-    drop(trace);
-    crate::task::process_task::wake_child_waiters(waiters, pid);
-    if let Some(told) = told {
-        crate::task::process_task::wake_group_parent(told, pid);
-    }
-    if kill {
-        super::signal::signal_process_from_kernel(pid, SIGKILL);
-    } else {
-        wake(tid);
-    }
+    crate::task::process_task::wake_group_parent(told, pid);
     true
 }
 
@@ -1012,8 +993,13 @@ fn set_registers(stop: &mut ptrace::Stop, registers: Registers) -> Result<u64, u
     stop.registers = registers;
     stop.changed = true;
     if matches!(stop.kind, Kind::Enter | Kind::Filter(_)) {
-        // They are the call that is to run.
+        // They are the call that is to run. On ARM64 x0 is the result's register
+        // too, and Linux goes on showing the first argument as the call gave it.
+        let first = stop.call.args[0];
         stop.call.args = arguments(&registers);
+        if cfg!(target_arch = "aarch64") {
+            stop.call.args[0] = first;
+        }
         #[cfg(target_arch = "x86_64")]
         {
             stop.call.number = registers[place::NUMBER];

@@ -4089,7 +4089,8 @@ pub fn exec_detach_oracle_test() -> crate::test_framework::registry::TestResult 
         })
         .flatten();
         let process_pid = match takeover {
-            Some((pid, leader_row)) => {
+            // Nobody traces the fixture's threads.
+            Some((pid, leader_row, _)) => {
                 drop(leader_row);
                 pid
             }

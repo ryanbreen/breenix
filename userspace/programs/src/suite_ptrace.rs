@@ -10,8 +10,14 @@ pub(super) use cases::set_user_id_program;
 const EXPECTED: &str = include_str!("ptrace_cases.txt");
 
 /// Where Breenix answers otherwise, as docs/users/ptrace.md says: the line of Linux, and ours. Linux leaves a
-/// thread asleep that waits for what another thread has let go, and nothing is left for it to wait for.
-const OURS: &[(&str, &str)] = &[("let go: still waits", "let go: ECHILD")];
+/// thread asleep that waits for a tracee when another thread lets that go or ends, or when an exec takes the number
+/// that it waits for, and nothing is left for it to wait for.
+const OURS: &[(&str, &str)] = &[
+    ("let go: still waits", "let go: ECHILD"),
+    ("the thread's number: still waits", "the thread's number: ECHILD"),
+    ("it runs on: still waits", "it runs on: ECHILD"),
+    ("both end: still waits", "both end: each wait ended"),
+];
 
 pub(super) fn run(name: &str) -> CaseResult {
     let Some((_, case)) = cases::CASES.iter().find(|(known, _)| *known == name) else {

@@ -9,7 +9,7 @@
 //! The requests, options, and layouts are those of ptrace(2), wait(2), process_vm_readv(2),
 //! and seccomp(2), with the numbers of the rust-lang libc crate.
 use std::fmt::Write as _;
-use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering};
 
 pub type Case = (&'static str, fn() -> String);
 
@@ -26,6 +26,8 @@ pub const CASES: &[Case] = &[
     ("requests", requests),
     ("waits", waits),
     ("tracer-threads", tracer_threads),
+    ("exec-takes-number", exec_takes_number),
+    ("tracer-thread-ends", tracer_thread_ends),
     ("attach-stopped", attach_stopped),
     ("leave", leave),
     ("tracer-ends", tracer_ends),
@@ -923,8 +925,8 @@ fn change_call() -> String {
     };
     words[FIRST] = fds;
     set_registers(t.pid, &words);
-    #[cfg(target_arch = "x86_64")] // On ARM64 Linux goes on giving the first argument as it was.
-    assert_eq!(info(t.pid).1[4], fds, "the call's first argument");
+    // On ARM64 the first argument goes on being given as it was.
+    assert_eq!(info(t.pid).1[4], if cfg!(target_arch = "x86_64") { fds } else { 999 }, "the call's first argument");
     enter(&mut t);
     t.say(info_text(t.pid));
     enter(&mut t);
@@ -1225,28 +1227,119 @@ fn seen_text(seen: i32) -> String {
 /// A thread of the program: it writes its number and then runs for as long as nobody ends its process.
 static NUMBER: AtomicU32 = AtomicU32::new(0);
 extern "C" fn worker() {
+    write_number();
+    loop { sleep_ms(1000); }
+}
+
+/// What a child, which runs `tracer`, says that it saw: it traces another child of this process.
+fn ask(tracer: &dyn Fn() -> String) -> String {
+    let (r, w) = pipe();
+    let pid = child(|| {
+        let text = tracer();
+        sc(nr::WRITE, &[w, text.as_ptr() as u64, text.len() as u64]);
+    });
+    sc(nr::CLOSE, &[w]);
+    let mut text = [0u8; 200];
+    let size = sc(nr::READ, &[r, text.as_mut_ptr() as u64, 200]).max(0) as usize;
+    sc(nr::CLOSE, &[r]);
+    wait(pid);
+    String::from_utf8_lossy(&text[..size]).into_owned()
+}
+/// A child whose second thread runs `body`, which first writes its number to `NUMBER`: the child, and that number.
+fn with_thread(body: extern "C" fn()) -> (i32, i32) {
+    let (r, w) = pipe();
+    let pid = child(|| {
+        NUMBER.store(w as u32, Ordering::Relaxed);
+        clone_with(THREAD, stack(), body);
+        loop { sleep_ms(1000); }
+    });
+    let mut number = 0i32;
+    sc(nr::READ, &[r, &raw mut number as u64, 4]);
+    sc(nr::CLOSE, &[r]);
+    sc(nr::CLOSE, &[w]);
+    (pid, number)
+}
+fn write_number() {
     let number = [sc(nr::GETTID, &[]) as i32];
     sc(nr::WRITE, &[u64::from(NUMBER.load(Ordering::Relaxed)), number.as_ptr() as u64, 4]);
-    loop { sleep_ms(1000); }
+}
+
+extern "C" fn exec_later() {
+    write_number();
+    sleep_ms(300);
+    exec_here();
+}
+/// A tracer has one thread of a program, not the first, and waits for it by its number, without PTRACE_O_TRACEEXEC.
+/// The thread executes a program and goes on under the number of its process.
+fn exec_takes_number() -> String {
+    let mut log = String::new();
+    let (pid, thread) = with_thread(exec_later);
+    let _ = writeln!(log, "the thread's number: {}", ask(&|| {
+        seize(thread, 0);
+        seen_text(beside_a_wait(thread, || ()))
+    }));
+    let _ = writeln!(log, "the process: {}", status_text(wait(pid)));
+    // The tracer goes on tracing it under its new number, and hears of its end.
+    let (pid, thread) = with_thread(exec_later);
+    let _ = writeln!(log, "the process, to the tracer: {}", ask(&|| {
+        seize(thread, 0);
+        sleep_ms(400);
+        let (got, status) = wait_as(-1, WALL);
+        format!("{} {}, then {}", got == i64::from(pid), status_text(status), errno(wait_as(-1, WALL).0))
+    }));
+    let _ = writeln!(log, "to its parent: {}", status_text(wait(pid)));
+    log
+}
+
+/// The address of three words that two processes share: 0 says that the tracer's thread has its tracee, 1 starts the
+/// end of both, and 2 is how many turns the tracee waits after that.
+static SHARED: AtomicU64 = AtomicU64::new(0);
+fn shared(word: usize) -> &'static AtomicU32 {
+    // SAFETY: a page that `tracer_thread_ends` shares with its children, and keeps.
+    unsafe { &*(SHARED.load(Ordering::Relaxed) as *const AtomicU32).add(word) }
+}
+fn spin_until_start() { while shared(1).load(Ordering::Acquire) == 0 { core::hint::spin_loop(); } }
+extern "C" fn ends_at_start() {
+    write_number();
+    spin_until_start();
+    for _ in 0..shared(2).load(Ordering::Relaxed) { core::hint::spin_loop(); }
+}
+static TRACEE: AtomicI32 = AtomicI32::new(0);
+extern "C" fn traces_until_start() {
+    seize(TRACEE.load(Ordering::Relaxed), 0);
+    shared(0).store(1, Ordering::Release);
+    spin_until_start();
+}
+/// One thread of a tracer has the tracee, a thread, and another waits for it. The first one ends, and the tracee at the
+/// same time or not at all.
+fn tracer_thread_ends() -> String {
+    let mut log = String::new();
+    let page = sc(nr::MMAP, &[0, 4096, 3, 0x21, u64::MAX, 0]);
+    assert!(page > 0, "mmap");
+    SHARED.store(page as u64, Ordering::Relaxed);
+    let round = |turns: u32| {
+        for (word, value) in [0, 0, turns].into_iter().enumerate() { shared(word).store(value, Ordering::Release); }
+        let (pid, thread) = with_thread(ends_at_start);
+        let seen = ask(&|| {
+            TRACEE.store(thread, Ordering::Relaxed);
+            clone_with(THREAD, stack(), traces_until_start);
+            while shared(0).load(Ordering::Acquire) == 0 { sleep_ms(1); }
+            seen_text(beside_a_wait(thread, || shared(1).store(1, Ordering::Release)))
+        });
+        kill(pid, SIGKILL);
+        wait(pid);
+        seen
+    };
+    let _ = writeln!(log, "it runs on: {}", round(u32::MAX));
+    let seen: Vec<_> = (0..24).map(|n| round(n * 50)).collect();
+    let known = |text: &String| matches!(text.as_str(), "exited 0" | "ECHILD");
+    let _ = writeln!(log, "both end: {}", seen.iter().find(|text| !known(text)).map_or("each wait ended", |text| text));
+    log
 }
 
 /// Several threads of a tracer, whose tracee is another's child; and a thread that is traced by its number.
 fn tracer_threads() -> String {
     let mut log = String::new();
-    // One of `pid`'s parent's children, which traces it and says what it saw.
-    let ask = |tracer: &dyn Fn() -> String| {
-        let (r, w) = pipe();
-        let pid = child(|| {
-            let text = tracer();
-            sc(nr::WRITE, &[w, text.as_ptr() as u64, text.len() as u64]);
-        });
-        sc(nr::CLOSE, &[w]);
-        let mut text = [0u8; 200];
-        let size = sc(nr::READ, &[r, text.as_mut_ptr() as u64, 200]).max(0) as usize;
-        sc(nr::CLOSE, &[r]);
-        wait(pid);
-        String::from_utf8_lossy(&text[..size]).into_owned()
-    };
     // One thread lets the tracee go while another waits for it.
     let pid = child(|| sleep_ms(5000));
     let _ = writeln!(log, "let go: {}", ask(&|| {

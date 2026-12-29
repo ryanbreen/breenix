@@ -93,19 +93,14 @@ pub(crate) fn wait_for_other_threads(pid: crate::process::ProcessId) -> Result<c
     const INTERVAL_NS: u64 = 1_000_000;
     loop {
         let ended = crate::process::with_process_manager(|manager| {
-            (!manager.exec_waits_for_group(pid)).then(|| {
-                let (process, leader_row) = manager.exec_take_over_group(pid)?;
-                // Whoever traced the first thread, which ends here, may wait for it.
-                let tracer = leader_row.as_ref().and_then(|row| Some(row.trace.as_ref()?.tracer.process));
-                Some((process, leader_row, tracer.and_then(|tracer| manager.child_waiters(tracer))))
-            })
+            (!manager.exec_waits_for_group(pid)).then(|| manager.exec_take_over_group(pid))
         })
         .ok_or(super::errno::ESRCH as u64)?;
         match ended {
             Some(None) => return Ok(pid),
-            Some(Some((process, leader_row, waiters))) => {
+            Some(Some((process, leader_row, traces))) => {
                 drop(leader_row);
-                crate::task::process_task::wake_child_waiters(waiters, process);
+                traces.into_iter().flatten().for_each(crate::process::manager::TraceEnded::settle);
                 super::pidfd::ended_or_reaped();
                 if let Some(thread) = crate::task::scheduler::current_thread_id() {
                     crate::task::scheduler::adopt_exec_owner(thread, process.as_u64());
