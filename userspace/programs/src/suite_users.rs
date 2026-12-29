@@ -313,7 +313,7 @@ static SUITE: Suite = suite(
         case("ssh-root-refused", "sshd refuses root's key, and the same key logs in as an ordinary account", ssh_root_refused),
         case("ssh-groups", "An SSH session holds the account's supplementary groups", ssh_groups),
         case("ssh-pty-owner", "An interactive SSH session's PTY belongs to the account, group tty, mode 0620", ssh_pty_owner),
-        case("ssh-bad-key-mode-refused", "A group-writable authorized_keys grants no login until its mode is 0600", ssh_bad_key_mode_refused),
+        case("ssh-bad-key-mode-refused", "An authorized_keys that others can write grants no login until only its user and that user's own group can", ssh_bad_key_mode_refused),
     ]),
     ],
 );
@@ -1667,7 +1667,7 @@ fn proc_dumpable() -> CaseResult {
     const EINVAL: i64 = 22;
     const GET: u64 = 3;
     const SET: u64 = 4;
-    const PRIVATE: [&str; 9] = ["environ", "maps", "smaps", "io", "fd", "fdinfo", "exe", "cwd", "root"];
+    const PRIVATE: [&str; 10] = ["environ", "auxv", "maps", "smaps", "io", "fd", "fdinfo", "exe", "cwd", "root"];
     as_user(B, || {
         let get = || sc(PRCTL, &[GET]);
         want(get() == 0, "a change of effective IDs leaves the process dumpable")?;

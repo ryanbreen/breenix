@@ -328,6 +328,8 @@ if [[ "$(uname)" == "Darwin" && "${BREENIX_REPRODUCIBLE_EXT2:-0}" != 1 ]]; then
         -v "$LICENSES_STAGE:/licenses:ro" \
         -v "$CERTIFICATES_STAGE:/certificates:ro" \
         -v "$PROJECT_ROOT/userspace/programs/share/syslog.conf:/syslog.conf:ro" \
+        -v "$PROJECT_ROOT/userspace/programs/share/etc:/etc-files:ro" \
+        -v "$PROJECT_ROOT/userspace/programs/share/rust:/rust-commands:ro" \
         -v "$PROJECT_ROOT/userspace/commands/demos/scripts:/demos:ro" \
         -v "$PROJECT_ROOT/libs/libbreenix/src/layout.tsv:/layout.tsv:ro" \
         -v "$PROJECT_ROOT/libs/libbreenix/src/ssh/sshd_config:/ssh/sshd_config:ro" \
@@ -602,6 +604,11 @@ INITJS
 
             # What syslogd writes where, syslog.conf(5).
             install -m 0644 /syslog.conf /mnt/ext2/etc/syslog.conf
+
+            # What sh and bash read, the rotation of the logs, and rustc and cargo of the selected toolchain.
+            cp -R /etc-files/. /mnt/ext2/etc/
+            mkdir -p /mnt/ext2/usr/bin
+            cp /rust-commands/* /mnt/ext2/usr/bin/
 
             # The service table init supervises (libs/libbreenix/src/services.rs).
             mkdir -p /mnt/ext2/etc/breenix
@@ -946,6 +953,11 @@ INITJS
 
     # What syslogd writes where, syslog.conf(5).
     install -m 0644 "$PROJECT_ROOT/userspace/programs/share/syslog.conf" "$MOUNT_DIR/etc/syslog.conf"
+
+    # What sh and bash read, the rotation of the logs, and rustc and cargo of the selected toolchain.
+    cp -R "$PROJECT_ROOT/userspace/programs/share/etc/." "$MOUNT_DIR/etc/"
+    mkdir -p "$MOUNT_DIR/usr/bin"
+    cp "$PROJECT_ROOT"/userspace/programs/share/rust/* "$MOUNT_DIR/usr/bin/"
 
     # The service table init supervises (libs/libbreenix/src/services.rs).
     mkdir -p "$MOUNT_DIR/etc/breenix"

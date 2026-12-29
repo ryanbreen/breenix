@@ -1,0 +1,3 @@
+ok arguments can have a quarter of the stack
+ok /proc/self/auxv has the user
+ok /proc/self/auxv has an end

@@ -1,0 +1,15 @@
+# What syslogd(8) writes, as /etc/syslog.conf says. sudo, su, and sshd add to auth.log too.
+/var/log/syslog /var/log/auth.log {
+    maxsize 10M
+    sharedscripts
+    postrotate
+        if [ -s /run/syslog.pid ]; then kill -HUP "$(cat /run/syslog.pid)"; fi
+    endscript
+}
+
+# Who logged in, last(1), and who failed to, lastb(1).
+/var/log/wtmp /var/log/btmp {
+    monthly
+    minsize 1M
+    rotate 1
+}

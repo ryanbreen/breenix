@@ -432,11 +432,11 @@ unsafe fn ehdr_start() -> usize {
 
 /// The initial thread's stack as the kernel lays it out: the 16 AT_RANDOM
 /// bytes end at its top (else the page holding the environment's terminator
-/// does), and it grows down to RLIMIT_STACK within the kernel's 2 MiB growth
+/// does), and it grows down to RLIMIT_STACK within the kernel's 64 MiB growth
 /// ceiling. Nothing below it is reserved as a guard.
 unsafe fn initial_stack(random: usize, env_end: usize) -> Attr {
     const RLIMIT_STACK: u64 = 3;
-    const GROWTH_CEILING: usize = 2 * 1024 * 1024;
+    const GROWTH_CEILING: usize = 64 * 1024 * 1024;
     let top = if random != 0 {
         rounded(random + 16, PAGE).unwrap()
     } else {

@@ -1,0 +1,3 @@
+# The names of all files for locate(1).
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+41 5 * * * root updatedb

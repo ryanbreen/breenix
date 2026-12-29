@@ -99,7 +99,9 @@ def main():
                          if not p.is_symlink() and p.is_file() and p.stat().st_mode & 0o111}
             missing = [name for name, path in paths.items()
                        if path not in installed or (root / path).read_text() != name]
-            extra = installed.difference(paths.values())
+            # The scripts of userspace/programs/share/rust, which no package builds.
+            scripts = {Path('usr/bin/cargo'), Path('usr/bin/rustc')}
+            extra = installed.difference(paths.values(), scripts)
             if extra:
                 failures.append(f'{arch} unexpected: {" ".join(sorted(map(str, extra)))}')
             if missing:

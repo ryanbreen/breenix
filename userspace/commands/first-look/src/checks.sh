@@ -92,6 +92,46 @@ places() {
         "No such file or directory"
 }
 
+# A new account, with the files that adduser gives it, and a umask that lets the group write.
+home() {
+    work=$(mktemp -d) && cp -R /etc/skel/. "$work" && cd "$work" || { bad=1; return; }
+    umask 002
+    echo 'set tabstop=3' > .vimrc
+    HOME=$work TERM=dumb vi -c 'redir! > seen' -c 'set tabstop?' -c 'redir END' -c q < /dev/null > /dev/null 2>&1
+    same "vi reads the .vimrc that its user made" "$(tr -d ' \n' < seen)" "tabstop=3"
+    same "bash shows who, where, and the folder" "$(HOME=$work TERM=dumb bash -lic 'echo "${PS1@P}"' 2> /dev/null)" \
+        "$(id -un)@$(uname -n):~\$ "
+    same "sh finds what the machine's owner adds" "$(HOME=$work sh -lc 'echo "$PATH"' | tr : '\n' | grep -x /usr/local/bin)" /usr/local/bin
+    mkdir bin
+    same "sh finds the user's own programs" "$(HOME=$work sh -lc 'echo "${PATH%%:*}"')" "$work/bin"
+    cd / && rm -rf "$work"
+}
+
+programs() {
+    same "arguments can have a quarter of the stack" "$(getconf ARG_MAX)" "$(($(ulimit -s) * 256))"
+    # getauxval(3) of a debugger: AT_EUID is 12, and AT_NULL is last.
+    same "/proc/self/auxv has the user" "$(od -An -v -tu8 -w16 /proc/self/auxv | awk '$1 == 12 { print $2 }')" "$(id -u)"
+    same "/proc/self/auxv has an end" "$(od -An -v -tu8 -w16 /proc/self/auxv | tail -n 1 | tr -s ' ')" " 0 0"
+}
+
+# Not a case of the suite: rustc needs more than the 64 MiB that btest gives to a case.
+rust() {
+    work=$(mktemp -d) && cd "$work" || { bad=1; return; }
+    echo 'fn main() { println!("{}", std::env::consts::ARCH); }' > arch.rs
+    seen=$(rustc arch.rs 2>&1 && ./arch)
+    want="rustc: there is no Rust toolchain in /opt/breenix/rust"
+    [ ! -e /opt/breenix/rust/CURRENT ] || want=$(uname -m)
+    same "rustc builds for this machine, or says that it cannot" "$seen" "$want"
+    cd / && rm -rf "$work"
+}
+
+logs() {
+    same "logrotate takes its settings" "$(logrotate -d -s /dev/null /etc/logrotate.conf 2>&1 | grep -c '^error')" 0
+    # blogd ends its own at a size.
+    none "no logs that only grow" "$(for log in auth.log syslog wtmp btmp; do
+        grep -rqE "/var/log/$log( |\$)" /etc/logrotate.d || echo "$log"; done)"
+}
+
 # The job of one minute. Its line and its file are known by their names, so that `ran` can be
 # another process than `job`.
 line="* * * * * id -un > /tmp/first-look.$(id -un) # first-look"
@@ -137,7 +177,7 @@ ran() {
     rm -rf "$work"
 }
 
-[ $# -gt 0 ] || set -- job generated devices disks processes names places ran
+[ $# -gt 0 ] || set -- job generated devices disks processes names places home programs rust logs ran
 for check; do
     "$check"
 done

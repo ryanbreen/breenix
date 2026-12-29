@@ -1,0 +1,83 @@
+.TH BREENIX 7 "December 2026" "Breenix" "Miscellaneous"
+.SH NAME
+breenix \- where things are, for one who knows Debian
+.SH DESCRIPTION
+Most commands and files have the names that they have in Debian, and their pages say
+where they differ. This page names what is elsewhere, and what is missing.
+.SS Shells
+A new account has
+.BR bsh (1),
+whose language is JavaScript. It runs commands as other shells do, but its loops and
+conditions are those of JavaScript. For the usual language type
+.BR bash ,
+or change the shell of the account for good:
+.PP
+.EX
+chsh \-s /bin/bash
+.EE
+.PP
+/bin/sh is
+.BR psh (1).
+bash reads /etc/profile, /etc/bash.bashrc, ~/.profile, and ~/.bashrc, and bsh reads
+/etc/bshrc and ~/.bshrc.
+.SS Services
+.BR init (8)
+runs the services that /etc/breenix/services lists,
+.BR services (5),
+and
+.BR svc (8)
+shows, starts, stops, and restarts them. There is no systemctl.
+.SS Logs
+They are files in /var/log, and there is no journal: syslog has the messages of programs,
+auth.log those about sign\-ins, kernel.log those of the kernel, and NAME.log what the
+service NAME prints. The group adm can read them.
+.BR logrotate (8)
+runs each hour, and starts new ones by /etc/logrotate.conf.
+.SS Programs
+There is no package manager. The commands come with the system, and
+.BR apropos (1)
+finds one by a word. Your own go to /usr/local/bin or ~/bin.
+.PP
+The web server is
+.BR teapot (8),
+which reads /etc/nginx/nginx.conf, and
+.BR waxseal (1)
+gets certificates for it.
+.PP
+Programs of Linux for the same processor run too. One that needs no libraries runs as it
+is. Others run below a folder that has a Linux system, with
+.BR chroot (8).
+.PP
+rustc and cargo build programs for Breenix where the Rust toolchain is installed.
+.SS Accounts
+.BR adduser (8)
+makes them. Members of the group wheel can use
+.BR sudo (8).
+.SS Network
+The kernel asks for an address by DHCP. /etc/network/interfaces can give an
+interface another one, with
+.BR ifup (8),
+and
+.BR ip (8)
+and
+.BR ss (8)
+show what there is. There is no firewall.
+.PP
+.BR sshd (8)
+takes keys and no passwords, as /etc/ssh/sshd_config says. Put a key into
+~/.ssh/authorized_keys to sign in from elsewhere.
+.SS Time
+/etc/localtime leads to the zone, a file below /usr/share/zoneinfo.
+.BR ntp_client (8)
+sets the clock from the network.
+.SS Disks
+.BR lsblk (1)
+lists them, and
+.BR mount (8)
+mounts what /etc/fstab names,
+.BR fstab (5).
+.SH SEE ALSO
+.BR man (1),
+.BR svc (8),
+.BR services (5),
+.BR fstab (5)

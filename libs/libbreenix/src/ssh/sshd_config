@@ -1,3 +1,6 @@
+# Files here come first, because the first value that a setting gets is the one that counts.
+Include /etc/ssh/sshd_config.d/*.conf
+
 # Public keys only, and never root: sshd allows passwords, and root with a key, unless this file says no.
 PasswordAuthentication no
 KbdInteractiveAuthentication no

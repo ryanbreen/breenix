@@ -60,8 +60,8 @@ pub fn system_value(name: i32) -> i64 {
     const RLIMIT_NOFILE: i32 = 7;
     const RLIMIT_SIGPENDING: i32 = 11;
     match name {
-        // The kernel reserves a quarter of its fixed 2 MiB stack cap for exec.
-        0 => 512 * 1024,                     // ARG_MAX
+        // The kernel reserves a quarter of the stack limit that a program starts with for exec.
+        0 => 2 * 1024 * 1024,                // ARG_MAX
         1 => soft_limit(RLIMIT_NPROC),        // CHILD_MAX
         2 => 100,                             // CLK_TCK: the kernel's USER_HZ
         3 => 65536,                           // NGROUPS_MAX

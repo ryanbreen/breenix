@@ -160,11 +160,14 @@ and runtime together on rollback.
 
 ## Use the selected toolchain
 
-Until the login PATH entry lands, read the version ID from
-`/opt/breenix/rust/CURRENT` and invoke the tools by their full paths, such as
-`/opt/breenix/rust/<id>/bin/rustc` and `/opt/breenix/rust/<id>/bin/cargo`.
-When needed, set `RUST_TARGET_PATH` to `/opt/breenix/rust/<id>/targets` in
-the build environment. The login PATH entry is tracked in #3204.
+`/usr/bin/rustc` and `/usr/bin/cargo` run the tools of the version that
+`/opt/breenix/rust/CURRENT` names, and say so where there is none. rustc builds for
+the machine it runs on, with the version's own library and linker, unless
+`--target` names another target. So `cargo run` works as elsewhere. The scripts are
+in [userspace/programs/share/rust](../../userspace/programs/share/rust). A build that
+wants to choose the flags itself, as `bdev build` does, invokes
+`/opt/breenix/rust/<id>/bin/rustc` and `/opt/breenix/rust/<id>/bin/cargo`, and sets
+`RUST_TARGET_PATH` to `/opt/breenix/rust/<id>/targets`.
 
 Run the Mac checks with
 `python3 -W error -m unittest tests.devbox_toolchain_test`.
