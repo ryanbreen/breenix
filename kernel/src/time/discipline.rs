@@ -136,7 +136,7 @@ pub struct Discipline {
     tick: i64,
     status: i32,
     poll: i64,
-    tai: i32,
+    pub(super) tai: i32,
     /// The maximum error when it was set, in microseconds, and the monotonic time of that.
     error: (i64, u64),
     estimated: i64,

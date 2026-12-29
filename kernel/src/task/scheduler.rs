@@ -10301,6 +10301,32 @@ pub fn thread_state(tid: u64) -> Option<ThreadState> {
     with_scheduler(|sched| sched.get_thread(tid).map(|thread| thread.state)).flatten()
 }
 
+/// Where a thread that neither runs nor waits for a CPU left user mode
+/// (proc_pid_syscall(5)): its system call's number and arguments, unless it
+/// blocked outside one, its stack pointer, and its program counter.
+#[cfg(target_arch = "aarch64")]
+pub(crate) fn blocked_at(tid: u64) -> Option<(Option<[u64; 7]>, u64, u64)> {
+    use crate::arch_impl::aarch64::exception_frame::Aarch64ExceptionFrame;
+    with_scheduler(|sched| {
+        let thread = sched.get_thread(tid)?;
+        if matches!(thread.state, ThreadState::Running | ThreadState::Ready) || sched.is_current_on_any_cpu(tid) {
+            return None;
+        }
+        let top = thread.kernel_stack_top?.as_u64();
+        // SAFETY: the entry from user mode put its frame at the top of the
+        // kernel stack, which the thread holds until it returns there, and
+        // it cannot run under this lock.
+        let frame = unsafe { &*((top - core::mem::size_of::<Aarch64ExceptionFrame>().next_multiple_of(16) as u64) as *const Aarch64ExceptionFrame) };
+        let call = thread
+            .signals
+            .in_syscall
+            .load(Ordering::Acquire)
+            .then(|| [frame.x8, frame.x0, frame.x1, frame.x2, frame.x3, frame.x4, frame.x5]);
+        Some((call, thread.context.sp_el0, frame.elr))
+    })
+    .flatten()
+}
+
 /// Thread `tid`'s state and deadline in one nonblocking lock hold. A busy
 /// owner or concurrent migration leaves the census sample unavailable.
 #[cfg(target_arch = "x86_64")]

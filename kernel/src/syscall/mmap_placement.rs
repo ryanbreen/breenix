@@ -3,7 +3,8 @@
 use super::{round_down_to_page, PAGE_SIZE};
 
 /// Choose an address for a new mapping of `length` bytes: the top of the
-/// highest gap of the mmap window that holds it. A range munmap
+/// highest gap of the mmap window that holds it, or in a program started under
+/// ADDR_COMPAT_LAYOUT (personality(2)) the bottom of the lowest. A range munmap
 /// freed is used again, so a process that maps and unmaps over and over neither
 /// runs down through its address space nor grows its page tables, which
 /// unmapping does not free. The hint records the placement. No range when no gap
@@ -20,11 +21,12 @@ use super::{round_down_to_page, PAGE_SIZE};
 /// claim-lint:ok: the placement protocol of `place_below_hint`, `clear_for_mapping` and `release_placement` in kernel/src/syscall/mmap.rs and this file, pinned by tests/mmap_floor_structure.rs.
 pub fn place_below_hint(space: &mut crate::memory::address_space::SpaceMut<'_>, length: u64) -> Option<u64> {
     use crate::memory::vma::{MMAP_REGION_END, MMAP_REGION_START};
+    let bottom_up = space.mapping.bottom_up;
     if space.mapping.mmap_pending.try_reserve(1).is_err() {
-        return place_below(space, space.mapping.mmap_hint, length);
+        return if bottom_up { None } else { place_below(space, space.mapping.mmap_hint, length) };
     }
     if let Some(gaps) = &space.mapping.mmap_gaps {
-        let candidate = gaps.highest_fit(length)?;
+        let candidate = if bottom_up { gaps.lowest_fit(length)? } else { gaps.highest_fit(length)? };
         reserve_placement(space, candidate, length);
         return Some(candidate);
     }
@@ -37,8 +39,8 @@ pub fn place_below_hint(space: &mut crate::memory::address_space::SpaceMut<'_>, 
         .is_err()
     {
         // No room to sort the VMAs: place below the lowest placement instead,
-        // which no pending placement lies under.
-        return place_below(space, space.mapping.mmap_hint, length);
+        // which no pending placement lies under. Bottom-up, there is no room.
+        return if bottom_up { None } else { place_below(space, space.mapping.mmap_hint, length) };
     }
     taken.extend(
         space.mapping.vmas
@@ -50,6 +52,11 @@ pub fn place_below_hint(space: &mut crate::memory::address_space::SpaceMut<'_>, 
     // Highest first: the gaps are [end, top) between neighbours, from the top down.
     taken.sort_unstable_by(|a, b| b.0.cmp(&a.0));
     space.mapping.mmap_gaps = MmapGaps::from_occupied(&taken);
+    if bottom_up {
+        let candidate = space.mapping.mmap_gaps.as_ref()?.lowest_fit(length)?;
+        reserve_placement(space, candidate, length);
+        return Some(candidate);
+    }
     let mut top = MMAP_REGION_END;
     for &(start, end) in taken
         .iter()
@@ -198,6 +205,22 @@ impl MmapGaps {
                     } else {
                         low
                     };
+                }
+                GapNode::Free(_) => unreachable!(),
+            }
+        }
+    }
+
+    fn lowest_fit(&self, length: u64) -> Option<u64> {
+        let mut slot = self.root?;
+        if self.largest(slot) < length {
+            return None;
+        }
+        loop {
+            match self.nodes[slot] {
+                GapNode::Leaf(gap) => return Some(round_down_to_page(gap.start + PAGE_SIZE - 1)),
+                GapNode::Branch { low, high, .. } => {
+                    slot = if self.largest(low) >= length { low } else { high };
                 }
                 GapNode::Free(_) => unreachable!(),
             }

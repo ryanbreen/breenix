@@ -25,15 +25,13 @@ const RLIMIT_NICE: u64 = 13;
 const O_RDONLY: u64 = 0;
 const WNOHANG: u64 = 1;
 
-/// personality(2): the query value, the flags this kernel honours, and three
-/// it refuses (sys/personality.h in the libc crate). PER_LINUX32 is the
-/// published <linux/personality.h> value; the libc crate lacks it.
+/// personality(2): the query value and flags (sys/personality.h in the libc
+/// crate). PER_LINUX32 is the published <linux/personality.h> value; the libc crate lacks it.
 const QUERY: u64 = 0xffff_ffff;
 const UNAME26: u64 = 0x0002_0000;
 const ADDR_NO_RANDOMIZE: u64 = 0x0004_0000;
 const READ_IMPLIES_EXEC: u64 = 0x0040_0000;
-const MMAP_PAGE_ZERO: u64 = 0x0010_0000;
-const PER_BSD: u64 = 6;
+const ADDR_COMPAT_LAYOUT: u64 = 0x0020_0000;
 const PER_LINUX32: u64 = 8;
 
 /// sched(7) policies and sched_setattr(2)'s flags and sizes. VER0 is the
@@ -128,16 +126,37 @@ fn uname26(release: &str) -> Option<String> {
     Some(format!("2.6.{}{}", 40 + minor, &after[digits..]))
 }
 
-/// personality(2): the query, the flags it honours and refuses, its reach
-/// into uname(2), fork, exec and /proc/<pid>/personality, and PER_LINUX32
-/// where a 32-bit domain exists.
+/// The protections that /proc/self/maps shows of the page at `addr`.
+fn protection(addr: i64) -> Result<String, String> {
+    let maps = read_text("/proc/self/maps")?;
+    let shown = maps.lines().find_map(|line| {
+        let (range, rest) = line.split_once(' ')?;
+        let (start, end) = range.split_once('-')?;
+        let inside = i64::from_str_radix(start, 16).ok()? <= addr && addr < i64::from_str_radix(end, 16).ok()?;
+        inside.then(|| rest[..4].to_string())
+    });
+    shown.ok_or(format!("no mapping at {addr:#x}"))
+}
+
+/// personality(2): the query, its reach into uname(2), mmap(2), mprotect(2),
+/// fork, exec, and /proc/<pid>/personality, and PER_LINUX32 where a 32-bit
+/// domain exists.
 pub(super) fn personality_case() -> CaseResult {
     as_account(None, || {
         want(personality(QUERY) == 0, format!("the first query gave {:#x}, not PER_LINUX", personality(QUERY)))?;
-        refused("personality(READ_IMPLIES_EXEC)", personality(READ_IMPLIES_EXEC), EINVAL)?;
-        refused("personality(MMAP_PAGE_ZERO)", personality(MMAP_PAGE_ZERO), EINVAL)?;
-        refused("personality(PER_BSD)", personality(PER_BSD), EINVAL)?;
-        want(personality(QUERY) == 0, "a refused personality changed the domain")?;
+        // PROT_READ (1) of a private anonymous page (0x22), and of one mapped with no access.
+        let map = |prot: u64| ok("mmap", sc(nr::MMAP, &[0, 4096, prot, 0x22, u64::MAX, 0]));
+        let plain = map(1)?;
+        want(personality(READ_IMPLIES_EXEC) == 0, "READ_IMPLIES_EXEC was not taken")?;
+        let (mapped, changed) = (map(1)?, map(0)?);
+        ok("mprotect", sc(nr::MPROTECT, &[changed as u64, 4096, 1]))?;
+        let shown = [protection(plain)?, protection(mapped)?, protection(changed)?];
+        want(shown == ["r--p", "r-xp", "r-xp"], format!("under READ_IMPLIES_EXEC the pages are {shown:?}"))?;
+        let after_exec = cat_after_exec("/proc/self/personality")?;
+        want(after_exec == "00000000\n", format!("after exec READ_IMPLIES_EXEC reads {after_exec:?}"))?;
+        want(personality(ADDR_COMPAT_LAYOUT) >= 0, "ADDR_COMPAT_LAYOUT was not taken")?;
+        want(personality(QUERY) == ADDR_COMPAT_LAYOUT as i64, "ADDR_COMPAT_LAYOUT was not kept")?;
+        want(personality(0) >= 0, "restoring PER_LINUX failed")?;
         let (release, machine) = uname()?;
         let set = UNAME26 | ADDR_NO_RANDOMIZE;
         want(personality(set) == 0, "setting UNAME26|ADDR_NO_RANDOMIZE did not return the previous 0")?;

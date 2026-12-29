@@ -53,12 +53,14 @@ pub enum Hold {
     Ns,
     /// proc_pid_mounts(5): as public as `Mountinfo`.
     Mounts,
+    /// proc_pid_syscall(5): private, as the page's ptrace access check makes it.
+    Syscall,
     NsLink(NsLink),
 }
 impl Hold {
-    pub const NAMES: [&'static str; 15] = [
+    pub const NAMES: [&'static str; 16] = [
         "fd", "fdinfo", "cwd", "root", "environ", "comm", "limits", "statm", "io", "maps", "smaps", "mountinfo",
-        "personality", "ns", "mounts",
+        "personality", "ns", "mounts", "syscall",
     ];
     pub fn parse(name: &str) -> Option<Self> {
         use Hold::*;
@@ -78,6 +80,8 @@ impl Hold {
             "personality" => Personality,
             "ns" => Ns,
             "mounts" => Mounts,
+            // An x86-64 frame does not say whether a call or a fault made it.
+            "syscall" if cfg!(any(test, target_arch = "aarch64")) => Syscall,
             _ => {
                 let (dir, n) = name.split_once('/')?;
                 if dir == "ns" {
@@ -116,9 +120,10 @@ impl Hold {
             Personality => 12,
             Ns => 13,
             Mounts => 14,
-            NsLink(link) => 15 + link.slot(),
-            Link(n) => 25 + 2 * n as usize,
-            Info(n) => 26 + 2 * n as usize,
+            Syscall => 15,
+            NsLink(link) => 16 + link.slot(),
+            Link(n) => 26 + 2 * n as usize,
+            Info(n) => 27 + 2 * n as usize,
         }
     }
 }

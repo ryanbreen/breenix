@@ -1030,6 +1030,7 @@ impl ProcessPageTable {
             OffsetPageTable::new(l0_table_ptr, phys_offset)
         };
 
+        crate::trace_count!(crate::tracing::providers::teardown::PT_ROOTS_BUILT);
         let page_table = ProcessPageTable {
             level_4_frame: l0_frame,
             mapper,
@@ -1182,6 +1183,7 @@ impl ProcessPageTable {
             OffsetPageTable::new(level_4_table_ptr, phys_offset)
         };
 
+        crate::trace_count!(crate::tracing::providers::teardown::PT_ROOTS_BUILT);
         let new_page_table = ProcessPageTable {
             level_4_frame,
             mapper,

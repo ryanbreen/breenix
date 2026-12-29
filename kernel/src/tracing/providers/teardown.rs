@@ -696,6 +696,7 @@ counter!(
     "Process leaf custody classifications refused"
 );
 counter!(PT_TABLE_FRAMES_RECORDED, "Process table frames recorded");
+counter!(PT_ROOTS_BUILT, "Process page-table roots built");
 counter!(
     PT_RECLAIM_NONEMPTY,
     "Nonempty process table reclaim windows refused"
@@ -820,7 +821,7 @@ counter!(
     "Fatal group signals dropped for init"
 );
 
-pub const COUNTER_COUNT: usize = 88;
+pub const COUNTER_COUNT: usize = 89;
 
 /// The registration and normal-context reader inventory. Keeping one inventory
 /// makes a write-only counter structurally impossible without changing the P0
@@ -870,6 +871,7 @@ pub static COUNTERS: [&TraceCounter; COUNTER_COUNT] = [
     &LEAF_DECREF_UNREGISTERED,
     &LEAF_CUSTODY_REFUSED,
     &PT_TABLE_FRAMES_RECORDED,
+    &PT_ROOTS_BUILT,
     &PT_RECLAIM_NONEMPTY,
     &PT_ROOT_ABANDONED_NO_PROOF,
     &PT_ROOT_ABANDONED_NO_ARCH,
@@ -1406,6 +1408,14 @@ pub fn record_pt_retire_started(pid: u64, table_frames: u64) {
     record_boot_test_pid_count(pid, BootTestPidCountKind::TableFramesRecorded(table_frames));
     #[cfg(not(any(feature = "boot_tests", feature = "testing")))]
     let _ = (pid, table_frames);
+}
+
+/// The page-table frames that processes hold now, with their roots, which
+/// PT_TABLE_FRAMES_RECORDED leaves out. A returned frame was counted before, so
+/// the returns are read first.
+pub fn page_table_frames() -> u64 {
+    let returned = PT_TABLE_FRAMES_RETURNED.aggregate();
+    (PT_ROOTS_BUILT.aggregate() + PT_TABLE_FRAMES_RECORDED.aggregate()).saturating_sub(returned)
 }
 
 #[inline(always)]

@@ -3757,7 +3757,7 @@ fn handle_procfs_getdents64(cookie: &AtomicU64, dirp: u64, buffer_size: usize, d
         .strip_prefix("/proc/")
         .is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()));
     let fixed: &[&str] = if pid_dir {
-        &crate::fs::procfs::PID_DIR_ENTRIES
+        crate::fs::procfs::PID_DIR_ENTRIES
     } else if dir_path == "/proc/block" {
         &["cache"]
     } else if dir_path == "/proc/xhci" {

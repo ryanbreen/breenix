@@ -1852,6 +1852,11 @@ fn walk_zone(zone: usize, want: usize) -> ReclaimReport {
     report
 }
 
+/// Free each clean page that nothing uses (/proc/sys/vm/drop_caches).
+pub(crate) fn drop_clean_pages() {
+    walk_for_allocation(lru_zones(), usize::MAX);
+}
+
 /// The last `reclaim_for_allocation` pass: its want, then the pages it
 /// looked at, freed and kept.
 static LAST_ALLOCATION_PASS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
@@ -1989,7 +1994,11 @@ fn page_daemon() {
                 let next = now_ns().saturating_add(DAEMON_PERIOD_NS);
                 sleeper.rest(next, due.then_some(next));
             },
-            |zones, want| {
+            |zones, mut want| {
+                let share = want * usize::from(super::swap::swappiness()) / 200;
+                if share != 0 && super::swap::ask(share, 1 << zones.start).is_some() {
+                    want = (want - share).max(PAGES_PER_HOLD);
+                }
                 let freed = page_daemon_pass_in(zones, want).freed;
                 if freed != 0 {
                     super::oom::note_freed();

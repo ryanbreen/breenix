@@ -58,7 +58,7 @@ pub fn clock_gettime(clock_id: u32) -> Result<Timespec, ErrorCode> {
             let ms = crate::time::get_monotonic_time();
             Ok(Timespec { tv_sec: (ms / 1000) as i64, tv_nsec: ((ms % 1000) * 1_000_000) as i64 })
         }
-        _ => Err(ErrorCode::InvalidArgument),
+        _ => super::clocks::less_used(clock_id),
     }
 }
 

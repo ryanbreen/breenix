@@ -43,6 +43,7 @@ struct FileMapping {
     _description: Arc<OpenFileDescription>,
     file: Arc<RegularFile>,
     may_write: bool,
+    noexec: bool,
 }
 
 enum MappingSource {
@@ -153,14 +154,13 @@ pub fn sys_mmap(
     if !fixed && flags.bits() & 3 == 2 && !crate::memory::file_map::mmap_populates(flags.bits(), false) {
         if let Some(source) = &file {
             match map_lazy_private(
-                &source.file,
+                source,
                 &address_space,
                 addr,
                 length,
                 prot,
                 flags,
                 offset / PAGE_SIZE,
-                source.may_write,
             ) {
                 Ok(Some(start)) => {
                     mark(20);
@@ -180,8 +180,9 @@ pub fn sys_mmap(
     // page table in each section. The hint before this call chose an address
     // below it; a mapping that then fails gives the address back.
     let mut previous_hint = None;
-    let (start_addr, end_addr, root, locks_future) = {
+    let (start_addr, end_addr, root, locks_future, prot) = {
         let space = &mut address_space.change_current();
+        let prot = space.mapping.implied(prot, file.as_ref().is_some_and(|source| source.noexec));
 
         // A fixed mapping (MAP_FIXED, or MAP_FIXED_NOREPLACE, which refuses to
         // replace anything) is placed at `addr` exactly. It bypasses the
@@ -291,7 +292,7 @@ pub fn sys_mmap(
         // Under mlockall(MCL_FUTURE) without MCL_ONFAULT the new mapping is
         // locked and populated: a file mapping populates before it publishes.
         let locks = &space.tables.memory_locks;
-        (start_addr, end_addr, root, locks.future && !locks.onfault)
+        (start_addr, end_addr, root, locks.future && !locks.onfault, prot)
     };
 
     let give_back = |errno: u64| {
@@ -454,24 +455,25 @@ pub(crate) fn free_hint(space: &crate::memory::address_space::SpaceMut<'_>, addr
 /// mapping guard, while the filesystem still excludes changes to the file.
 #[allow(clippy::too_many_arguments)]
 fn map_lazy_private(
-    file: &crate::ipc::fd::RegularFile,
+    source: &FileMapping,
     address_space: &crate::memory::address_space::AddressSpace,
     addr: u64,
     length: u64,
     prot: Protection,
     flags: MmapFlags,
     pgoff: u64,
-    may_write: bool,
 ) -> Result<Option<u64>, u64> {
     use crate::memory::file_map;
     use crate::syscall::errno::{EAGAIN, ENOMEM};
 
+    let FileMapping { file, may_write, .. } = source;
     let handle = &file.open.node;
     let mut placed = None;
     let mut has_future_locks = false;
     let result = handle.filesystem.try_publish_lazy_private(handle, &mut |append_only| {
         mark(5);
         let space = &mut address_space.change_current();
+        let prot = space.mapping.implied(prot, source.noexec);
         mark(6);
         if space.tables.memory_locks.future {
             has_future_locks = true;
@@ -496,7 +498,7 @@ fn map_lazy_private(
                 table,
                 &vma,
                 pgoff,
-                may_write && !append_only,
+                *may_write && !append_only,
                 None,
                 false,
             ).ok()
@@ -654,7 +656,8 @@ fn file_mapping(
     }
     // mmap(2), EPERM: "The prot argument asks for PROT_EXEC but the mapped
     // area belongs to a file on a filesystem that was mounted no-exec."
-    if prot.contains(Protection::EXEC) && descriptor.mount_flags().noexec {
+    let noexec = descriptor.mount_flags().noexec;
+    if prot.contains(Protection::EXEC) && noexec {
         return Err(EPERM as u64);
     }
     let may_write = descriptor.writable();
@@ -665,6 +668,7 @@ fn file_mapping(
         _description: descriptor.open_description(),
         file: file.clone(),
         may_write,
+        noexec,
     })
 }
 
@@ -944,8 +948,10 @@ pub fn sys_mprotect(addr: u64, length: u64, prot: u32) -> SyscallResult {
         return SyscallResult::Err(ErrorCode::NoSuchProcess as u64);
     };
     let mut plans = alloc::vec::Vec::new();
+    let mut new_prot = new_prot;
     let writers = {
         let process = &mut address_space.change_current();
+        new_prot = process.mapping.implied(new_prot, false);
         let file_parts = match mprotect_check(process, addr, end_addr, new_prot) {
             Ok(file_parts) => file_parts,
             Err(errno) => return SyscallResult::Err(errno),

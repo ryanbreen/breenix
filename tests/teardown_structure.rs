@@ -7470,11 +7470,12 @@ fn validate_frame_ledger_counter_inventory(provider: &str) -> Result<(), ()> {
     // DEV-320 adds the four EXIT_RETIRE_* counters of exit-time retirement, for 91.
     // #820 removes TEARDOWN_VICTIM_DIVERGENCE, TEARDOWN_CR3_MISS, and
     // EXIT_ATTRIBUTION_UNCERTAIN with the guess they counted, for 88.
+    // PT_ROOTS_BUILT, for PageTables in /proc/meminfo, makes 89.
     (declared == expected
         && EXPECTED
             .iter()
             .all(|counter| inventory.contains(&format!("&{counter},")))
-        && provider.contains("pub const COUNTER_COUNT: usize = 88;"))
+        && provider.contains("pub const COUNTER_COUNT: usize = 89;"))
     .then_some(())
     .ok_or(())
 }
@@ -7709,8 +7710,9 @@ fn validate_process_page_table_retire_site(
 }
 
 fn validate_process_page_table_counter_inventory(sources: &[(String, String)]) -> Result<(), ()> {
-    const EXPECTED: [&str; 13] = [
+    const EXPECTED: [&str; 14] = [
         "PT_TABLE_FRAMES_RECORDED",
+        "PT_ROOTS_BUILT",
         "PT_ROOT_ABANDONED_NO_PROOF",
         "PT_ROOT_ABANDONED_NO_ARCH",
         "PT_ROOT_ABANDONED_TERMINATED",
@@ -7755,11 +7757,12 @@ fn validate_process_page_table_counter_inventory(sources: &[(String, String)]) -
     // DEV-320 adds the four EXIT_RETIRE_* counters of exit-time retirement, for 91.
     // #820 removes TEARDOWN_VICTIM_DIVERGENCE, TEARDOWN_CR3_MISS, and
     // EXIT_ATTRIBUTION_UNCERTAIN with the guess they counted, for 88.
+    // PT_ROOTS_BUILT, for PageTables in /proc/meminfo, makes 89.
     if declared != expected
         || !EXPECTED
             .iter()
             .all(|counter| inventory.contains(&format!("&{counter},")))
-        || !provider.contains("pub const COUNTER_COUNT: usize = 88;")
+        || !provider.contains("pub const COUNTER_COUNT: usize = 89;")
     {
         return Err(());
     }
@@ -9884,10 +9887,11 @@ fn frame_ledger_return_and_initialization_ratchets_are_exact() {
     // DEV-320 adds the four EXIT_RETIRE_* counters of exit-time retirement, for 91.
     // #820 removes TEARDOWN_VICTIM_DIVERGENCE, TEARDOWN_CR3_MISS, and
     // EXIT_ATTRIBUTION_UNCERTAIN with the guess they counted, for 88.
+    // PT_ROOTS_BUILT, for PageTables in /proc/meminfo, makes 89.
     check(
         &mut failures,
-        "COUNTER_COUNT is no longer 88",
-        provider.contains("pub const COUNTER_COUNT: usize = 88;"),
+        "COUNTER_COUNT is no longer 89",
+        provider.contains("pub const COUNTER_COUNT: usize = 89;"),
     );
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
@@ -11330,7 +11334,8 @@ fn all_phase_zero_counters_have_registered_readers_and_honest_runtime_gates() {
     // DEV-320 adds the four EXIT_RETIRE_* counters of exit-time retirement, for 91.
     // #820 removes TEARDOWN_VICTIM_DIVERGENCE, TEARDOWN_CR3_MISS, and
     // EXIT_ATTRIBUTION_UNCERTAIN with the guess they counted, for 88.
-    assert_eq!(declarations.len(), 88);
+    // PT_ROOTS_BUILT, for PageTables in /proc/meminfo, makes 89.
+    assert_eq!(declarations.len(), 89);
     assert_eq!(
         readers, declarations,
         "every counter must have an inventory reader"

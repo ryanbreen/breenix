@@ -86,6 +86,8 @@ pub fn sysctl_attrs(path: &str) -> Option<crate::fs::attrs::InodeAttrs> {
         0o040555
     } else if node.secret() {
         0o100600
+    } else if node.write_only() {
+        0o100200
     } else if node.writable() {
         0o100644
     } else {
@@ -798,10 +800,12 @@ pub fn task_inode(tid: u64, slot: u64) -> u64 {
 }
 
 /// The names in a process directory, in listing order.
-pub const PID_DIR_ENTRIES: [&str; 22] = [
+pub const PID_DIR_ENTRIES: &[&str] = &[
     "status", "stat", "cmdline", "exe", "task", "fd", "fdinfo", "cwd", "root", "environ", "comm", "limits",
     "statm", "io", "maps", "smaps", "mountinfo", "oom_score", "oom_score_adj", "personality", "ns",
     "mounts",
+    #[cfg(target_arch = "aarch64")]
+    "syscall",
 ];
 
 /// The names in /proc/xhci.
@@ -1917,7 +1921,7 @@ fn generate_meminfo() -> Result<String, i32> {
         swap.free * 4,
         slab_kb,
         kernel_stack_kb,
-        0u64,     // Page tables not tracked yet
+        crate::tracing::providers::teardown::page_table_frames() * 4,
         total_kb, // CommitLimit = total (no overcommit)
         used_kb,  // Committed_AS = used memory
         0u64,     // No vmalloc tracking

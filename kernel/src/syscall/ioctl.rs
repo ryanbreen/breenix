@@ -189,6 +189,9 @@ pub fn sys_ioctl(fd: u64, request: u64, arg: u64) -> SyscallResult {
             Err(error) => SyscallResult::Err(error.0 as u64),
         };
     }
+    if let Some(result) = super::file_ioctl::without_node(request) {
+        return result;
+    }
     let resolved = resolve_terminal(kind);
     let (tty, side) = match resolved {
         Ok(resolved) => resolved,

@@ -649,18 +649,6 @@ pub struct Process {
     pub trace: Option<Box<super::ptrace::Trace<ProcessId>>>,
 }
 
-/// Memory usage tracking
-#[derive(Debug, Default)]
-pub struct MemoryUsage {
-    /// Size of loaded program segments in bytes
-    pub code_size: usize,
-    /// Size of allocated heap in bytes
-    #[allow(dead_code)]
-    pub heap_size: usize,
-    /// Size of allocated stack in bytes
-    pub stack_size: usize,
-}
-
 /// The `exec_id` of the next program image an exec installs.
 static NEXT_EXEC_ID: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(1);
 

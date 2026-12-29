@@ -3,22 +3,24 @@
 //! group holds the same value; fork, clone, and spawn copy it, and exec keeps
 //! it (`process::Process::persona`).
 //!
-//! Breenix takes only what it can honour, and refuses the rest with the one
-//! error personality(2) gives, EINVAL ("The kernel was unable to change the
-//! personality"):
-//! - PER_LINUX, and PER_LINUX32 on x86-64, where uname(2) then names the 32-bit
-//!   machine. personality(2) forbids PER_LINUX32 on 64-bit ARM where 32-bit
-//!   programs cannot run, and they cannot on Breenix.
-//! - UNAME26, which uname(2) follows.
-//! - ADDR_NO_RANDOMIZE: Breenix does not randomize the address space, so the
-//!   flag already holds.
-//! - SHORT_INODE and WHOLE_SECONDS, which personality(2) says have no effect.
+//! Like a 64-bit Linux, Breenix takes every domain and flag but one:
+//! PER_LINUX32 is EINVAL ("The kernel was unable to change the personality")
+//! on 64-bit ARM, where 32-bit programs cannot run. On x86-64 it makes
+//! uname(2) name the 32-bit machine. What the flags do here:
+//! - UNAME26: uname(2) follows it.
+//! - ADDR_COMPAT_LAYOUT: the next program's mappings go bottom-up
+//!   (`Mapping::start_image`).
+//! - READ_IMPLIES_EXEC: a readable mapping is executable too, unless its file
+//!   is on a noexec mount. An exec clears it.
+//! - STICKY_TIMEOUTS: select(2) leaves its timeout as it was.
+//! - ADDR_NO_RANDOMIZE holds always, since Breenix does not randomize the
+//!   address space.
+//! - ADDR_LIMIT_32BIT, ADDR_LIMIT_3GB, and FDPIC_FUNCPTRS change nothing for a
+//!   64-bit program, and SHORT_INODE and WHOLE_SECONDS nothing at all.
+//! - MMAP_PAGE_ZERO maps nothing: page 0 is below the lowest address that mmap
+//!   gives out, as it is below vm.mmap_min_addr for a user of Linux.
 //!
-//! READ_IMPLIES_EXEC is refused so that a readable mapping does not become
-//! executable (W^X stays). MMAP_PAGE_ZERO, ADDR_COMPAT_LAYOUT,
-//! ADDR_LIMIT_32BIT, ADDR_LIMIT_3GB, STICKY_TIMEOUTS, and FDPIC_FUNCPTRS would
-//! each change behaviour Breenix does not change, so each is refused rather
-//! than stored with no effect.
+//! The answers are those of Debian 13 on 64-bit ARM (Linux 7.0).
 //!
 //! Sources: the flag values are the rust-lang libc crate's (0.2.192,
 //! `linux_like/mod.rs` and `linux/gnu/mod.rs`). The crate lacks the domain
@@ -33,18 +35,16 @@ pub const PER_LINUX: u32 = 0x0000;
 pub const PER_LINUX32: u32 = 0x0008;
 /// uname(2) reports a 2.6.(40+x) release (libc crate `UNAME26`).
 pub const UNAME26: u32 = 0x002_0000;
-/// No address-space randomization (libc crate `ADDR_NO_RANDOMIZE`).
-pub const ADDR_NO_RANDOMIZE: u32 = 0x004_0000;
-/// No effect (libc crate `SHORT_INODE`; personality(2)).
-pub const SHORT_INODE: u32 = 0x100_0000;
-/// No effect (libc crate `WHOLE_SECONDS`; personality(2)).
-pub const WHOLE_SECONDS: u32 = 0x200_0000;
 /// The persona that asks for the current one without changing it
 /// (personality(2)).
 pub const QUERY: u32 = 0xffff_ffff;
 
-/// The flags Breenix takes.
-const HONOURED: u32 = UNAME26 | ADDR_NO_RANDOMIZE | SHORT_INODE | WHOLE_SECONDS;
+/// Mappings go bottom-up from the next exec on (libc crate `ADDR_COMPAT_LAYOUT`).
+pub const ADDR_COMPAT_LAYOUT: u32 = 0x020_0000;
+/// PROT_READ implies PROT_EXEC (libc crate `READ_IMPLIES_EXEC`).
+pub const READ_IMPLIES_EXEC: u32 = 0x040_0000;
+/// select(2) does not write its timeout (libc crate `STICKY_TIMEOUTS`).
+pub const STICKY_TIMEOUTS: u32 = 0x400_0000;
 
 /// The release number UNAME26 reports in front of the minor number:
 /// 2.6.(40+x) (personality(2)).
@@ -64,18 +64,13 @@ pub enum Request {
 /// The request `persona` makes. The domain is a 32-bit value
 /// (personality(2)), so only the low 32 bits are read: a C caller's
 /// sign-extended -1 is the query too. `domain32` is whether PER_LINUX32 is
-/// allowed: on x86-64, not on ARM64. Anything else is EINVAL.
+/// allowed: on x86-64, not on ARM64, where it is EINVAL.
 pub fn request(persona: u64, domain32: bool) -> Result<Request, i32> {
     let persona = persona as u32;
     if persona == QUERY {
         return Ok(Request::Query);
     }
-    let domain_ok = match persona & PER_MASK {
-        PER_LINUX => true,
-        PER_LINUX32 => domain32,
-        _ => false,
-    };
-    if !domain_ok || persona & !PER_MASK & !HONOURED != 0 {
+    if persona & PER_MASK == PER_LINUX32 && !domain32 {
         return Err(EINVAL);
     }
     Ok(Request::Set(persona))

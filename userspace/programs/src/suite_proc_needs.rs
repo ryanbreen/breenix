@@ -597,6 +597,77 @@ fn read_adj(path: &str) -> Result<String, String> {
     std::fs::read_to_string(path).map_err(|e| format!("reading {path}: {e}"))
 }
 
+/// The number after `name` in a /proc file, in kB.
+fn kilobytes(path: &str, name: &str) -> Result<u64, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+    let line = text.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix(':'));
+    line.and_then(|rest| rest.trim().strip_suffix(" kB")?.parse().ok()).ok_or_else(|| format!("{path} has no {name}"))
+}
+
+/// Use `frames` times 64 KiB more of the stack, and tell its size from there.
+#[inline(never)]
+fn deep(frames: u32) -> Result<u64, String> {
+    let room = std::hint::black_box([1u8; 65536]);
+    let size = if frames == 0 { kilobytes("/proc/self/status", "VmStack") } else { deep(frames - 1) };
+    std::hint::black_box(&room);
+    size
+}
+
+/// Show the size of the first thread's stack before and after it grows.
+pub(super) fn deep_stack_program() {
+    println!("{:?} {:?}", kilobytes("/proc/self/status", "VmStack"), deep(16));
+}
+
+/// Figures of proc_pid_status(5) and proc_meminfo(5) that follow what a process
+/// does, and proc_pid_syscall(5).
+pub(super) fn proc_figures() -> CaseResult {
+    as_account(None, || {
+        let status = "/proc/self/status";
+        let (code, size) = (kilobytes(status, "VmCode")?, kilobytes(status, "VmSize")?);
+        want(code >= 64 && code < size, format!("a text of {code} kB in a process of {size} kB"))?;
+        // A case runs on a thread's stack, which is a mapping.
+        let out = std::process::Command::new("/proc/self/exe").arg("--deep-stack").output();
+        let shown = String::from_utf8_lossy(&out.map_err(|e| format!("a copy of the suite: {e}"))?.stdout).into_owned();
+        let sizes: Vec<u64> = shown.split(|c: char| !c.is_ascii_digit()).filter_map(|size| size.parse().ok()).collect();
+        want(sizes.len() == 2 && sizes[0] > 0 && sizes[1] >= 1024, format!("a stack that grew by 1 MiB shows {shown:?}"))?;
+
+        // A byte in each 2 MiB takes a table of its own.
+        const TABLES: usize = 256;
+        const STEP: usize = 2 << 20;
+        let before = kilobytes("/proc/meminfo", "PageTables")?;
+        let at = ok("mmap", sc(nr::MMAP, &[0, (TABLES * STEP) as u64, 3, 0x22, u64::MAX, 0]))? as usize;
+        for table in 0..TABLES {
+            // SAFETY: the byte lies in the mapping just made.
+            unsafe { ((at + table * STEP) as *mut u8).write_volatile(1) };
+        }
+        let after = kilobytes("/proc/meminfo", "PageTables")?;
+        ok("munmap", sc(nr::MUNMAP, &[at as u64, (TABLES * STEP) as u64]))?;
+        // Others may end meanwhile.
+        want(after >= before + 4 * TABLES as u64 / 2, format!("{TABLES} more tables took PageTables from {before} to {after} kB"))?;
+
+        let child = Child::start()?;
+        let path = format!("/proc/{}/syscall", child.pid);
+        if !cfg!(target_arch = "aarch64") {
+            return refused("a file for this processor", open(&path, O_RDONLY, 0), ENOENT);
+        }
+        let own = std::fs::read_to_string("/proc/self/syscall").map_err(|e| format!("own syscall: {e}"))?;
+        want(own == "running\n", format!("the reader itself shows {own:?}"))?;
+        let mut line = String::new();
+        for _ in 0..200 {
+            line = std::fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"))?;
+            if line != "running\n" {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        let read = nr::READ.to_string();
+        want(fields.len() == 9 && fields[0] == read && fields[3] == "0x1", format!("a read of one byte shows {line:?}"))?;
+        become_account(A)?;
+        refused("another user's", open(&path, O_RDONLY, 0), EACCES)
+    })
+}
+
 /// proc_pid_oom_score_adj(5): read and written, inherited by fork, and a
 /// privileged write sets a floor no unprivileged one goes below.
 pub(super) fn oom_score_adj() -> CaseResult {

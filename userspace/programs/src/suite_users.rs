@@ -148,7 +148,8 @@ static SUITE: Suite = suite(
             case("acct", "acct writes one version 3 record for each process that ends while it is on, naming a session leader's terminal, and only root may turn it on or off", suite_proc_needs::acct_records),
             case("ctrl-alt-del", "reboot CAD_ON and CAD_OFF and /proc/sys/kernel/ctrl-alt-del set one switch only root may change", suite_proc_needs::ctrl_alt_del),
             case("oom-score-adj", "/proc/<pid>/oom_score_adj reads and writes -1000 to 1000, is inherited by fork, and keeps a user above the floor root set (EACCES)", suite_proc_needs::oom_score_adj),
-            case("personality", "personality sets PER_LINUX with the flags it honours and refuses the rest (EINVAL), and fork, exec, uname, and /proc/<pid>/personality follow it", suite_sched_needs::personality_case),
+            case("proc-figures", "/proc/<pid>/status shows the size of the program's text and of the stack as it grows, /proc/meminfo the page tables in use, and /proc/<pid>/syscall the call that a process waits in", suite_proc_needs::proc_figures),
+            case("personality", "personality takes the domains and flags that Debian takes, and mmap, mprotect, fork, exec, uname, and /proc/<pid>/personality follow it", suite_sched_needs::personality_case),
             case("sched-attr", "sched_setattr and sched_getattr agree on the 48- and 56-byte layouts, refuse a short or nonzero-tailed struct (EINVAL, E2BIG), and keep a user from lowering its nice value past its RLIMIT_NICE (EPERM)", suite_sched_needs::sched_attr),
             case("sched-clamp", "Utilization clamps are refused (EOPNOTSUPP) and change nothing", suite_sched_needs::sched_clamp),
             case("sched-nice", "A nice 19 process set through sched_setattr gets under a quarter of a CPU it shares with a nice 0 one", suite_sched_needs::sched_nice),
@@ -374,9 +375,11 @@ fn run_cleared() -> CaseResult {
 }
 
 fn main() {
-    // `ptrace-set-user-id` starts a copy of this program.
-    if std::env::args().nth(1).as_deref() == Some("--set-user-id") {
-        suite_ptrace::set_user_id_program();
+    // `ptrace-set-user-id` and `proc-figures` start a copy of this program.
+    match std::env::args().nth(1).as_deref() {
+        Some("--set-user-id") => suite_ptrace::set_user_id_program(),
+        Some("--deep-stack") => return suite_proc_needs::deep_stack_program(),
+        _ => {}
     }
     SUITE.run()
 }

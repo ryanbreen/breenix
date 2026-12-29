@@ -5,7 +5,7 @@
 
 use super::errno::{EAGAIN, EINVAL, EOPNOTSUPP, ERANGE, EROFS, ENOTTY};
 use super::SyscallResult;
-use crate::fs::attrs::inode_flags::{self, FS_IOC32_GETFLAGS, FS_IOC32_SETFLAGS, FS_IOC_GETFLAGS, FS_IOC_SETFLAGS};
+use crate::fs::attrs::inode_flags::{self, FS_IOC32_GETFLAGS, FS_IOC32_SETFLAGS, FS_IOC_FSGETXATTR, FS_IOC_GETFLAGS, FS_IOC_SETFLAGS};
 use crate::fs::vfs::fiemap::{self, Fiemap, FiemapExtent, FstrimRange, FIBMAP, FITRIM, FIEMAP_FLAG_SYNC, FS_IOC_FIEMAP};
 use crate::fs::vfs::freeze::{FIFREEZE, FITHAW};
 use crate::fs::vfs::VNode;
@@ -17,28 +17,53 @@ pub fn dispatch(node: &VNode, fd: i32, request: u64, arg: u64) -> Option<Syscall
     let result = match request {
         FS_IOC_GETFLAGS | FS_IOC32_GETFLAGS => get_flags(node, arg),
         FS_IOC_SETFLAGS | FS_IOC32_SETFLAGS => set_flags(node, fd, arg),
+        FS_IOC_FSGETXATTR => get_extended(node, arg),
         FS_IOC_FIEMAP => map(node, arg),
         FIBMAP => fibmap(node, arg),
         FITRIM => fitrim(arg),
         FIFREEZE | FITHAW => freeze(node, request == FIFREEZE),
         _ => return None,
     };
-    Some(match result {
+    Some(answer(result))
+}
+
+fn answer(result: Result<u64, i32>) -> SyscallResult {
+    match result {
         Ok(value) => SyscallResult::Ok(value),
         Err(errno) => SyscallResult::Err(errno as u64),
-    })
+    }
+}
+
+/// The controls of a whole filesystem on a descriptor of one that keeps no
+/// `VNode`, such as procfs, devfs, and the pipes': it cannot freeze, so it is
+/// never frozen.
+pub fn without_node(request: u64) -> Option<SyscallResult> {
+    let refused = match request {
+        FIFREEZE => EOPNOTSUPP,
+        FITHAW => EINVAL,
+        _ => return None,
+    };
+    Some(answer(require(Operation::Administer).map_err(fault).and(Err(refused))))
 }
 
 fn fault(error: u64) -> i32 {
     error as i32
 }
 
-fn get_flags(node: &VNode, arg: u64) -> Result<u64, i32> {
+fn flags_of(node: &VNode) -> Result<u32, i32> {
     if node.filesystem.inode_flags() == 0 {
         return Err(ENOTTY);
     }
-    let flags = node.filesystem.getattr(node.ino).map_err(|e| e.0)?.flags;
-    super::userptr::copy_to_user(arg as *mut u32, &flags).map_err(fault)?;
+    Ok(node.filesystem.getattr(node.ino).map_err(|e| e.0)?.flags)
+}
+
+fn get_flags(node: &VNode, arg: u64) -> Result<u64, i32> {
+    super::userptr::copy_to_user(arg as *mut u32, &flags_of(node)?).map_err(fault)?;
+    Ok(0)
+}
+
+fn get_extended(node: &VNode, arg: u64) -> Result<u64, i32> {
+    super::userptr::copy_to_user(arg as *mut [u32; 7], &inode_flags::extended(flags_of(node)?)).map_err(fault)?;
     Ok(0)
 }
 

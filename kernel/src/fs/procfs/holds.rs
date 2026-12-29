@@ -369,8 +369,8 @@ pub(super) fn read(pid: u64, h: Hold) -> Result<Vec<u8>, u64> {
             let m = crate::memory::address_space::MemorySnapshot::of(&space);
             let mapping = space.read();
             let data = mapping.image_data_size
-                + m.heap as u64
-                + m.stack as u64
+                + m.heap
+                + m.stack
                 + mapping
                     .vmas
                     .iter()
@@ -389,6 +389,17 @@ pub(super) fn read(pid: u64, h: Hold) -> Result<Vec<u8>, u64> {
         }
         // proc_pid_personality(5): the execution domain, in hexadecimal.
         Hold::Personality => inspect(pid, |p| rendered(format_args!("{:08x}\n", p.persona))),
+        #[cfg(target_arch = "aarch64")]
+        Hold::Syscall => {
+            let tid = inspect(pid, |p| p.main_thread.as_ref().map(|thread| thread.id()).ok_or(2))?;
+            match crate::task::scheduler::blocked_at(tid) {
+                None => rendered(format_args!("running\n")),
+                Some((None, sp, pc)) => rendered(format_args!("-1 {sp:#x} {pc:#x}\n")),
+                Some((Some([number, a, b, c, d, e, f]), sp, pc)) => rendered(format_args!(
+                    "{number} {a:#x} {b:#x} {c:#x} {d:#x} {e:#x} {f:#x} {sp:#x} {pc:#x}\n"
+                )),
+            }
+        }
         Hold::Comm | Hold::Limits => {
             let limits = {
                 let guard = crate::process::manager();

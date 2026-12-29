@@ -228,6 +228,11 @@ fn update_wall<T>(f: impl FnOnce(&mut Discipline, u64) -> Result<T, u64>) -> Res
     result
 }
 
+/// The seconds that CLOCK_TAI is ahead of CLOCK_REALTIME.
+pub fn tai_offset() -> i64 {
+    DISCIPLINE.lock().tai.into()
+}
+
 pub fn set_real_time_ns(secs: i64, nanos: i64) {
     let _ = update_wall(|clock, mono| {
         clock.set(i128::from(secs) * 1_000_000_000 + i128::from(nanos), mono);
