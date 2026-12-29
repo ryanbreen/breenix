@@ -22,7 +22,7 @@ methods = "\n".join(item(manager, "fn " + name + "(") for name in (
     "settle_exit_children", "mark_parent_ended", "take_parent_death", "iter_processes_mut", "iter_processes",
     "credentials_after_exec", "exec_credentials_hold",
     "thread_group_of", "leader_waits_for_group", "group_has_other_live_rows",
-    "mark_adopted", "take_adopted", "report_exit", "reap_if_unwaited", "declines_zombies", "parent_of_process",
+    "mark_adopted", "take_adopted", "report_exit", "reap_if_unwaited", "declines_zombies", "queue_end_signal", "parent_of_process",
     "surviving_thread", "traces", "has_tracer", "held_for_tracer",
 )).replace("super::credentials::", "credentials::").replace("super::ptrace::", "ptrace::")
 # ptrace(2)'s states, without their own tests, which tools/process-needs-host-tests runs.
@@ -82,6 +82,7 @@ pub struct Process {
     pub trace: Option<Box<ptrace::Trace<ProcessId>>>,
     pub reaper: ReaperState,
     pub thread_group_id: Option<u64>,
+    pub exit_signal: u8,
     pub children: ChildList,
     pub parent: Option<ProcessId>,
     pub exit_started: bool,
@@ -103,6 +104,7 @@ pub struct Process {
 impl Process {
     fn is_terminated(&self) -> bool { self.terminated || self.tombstone }
     fn is_tombstone(&self) -> bool { self.tombstone }
+    fn sends_sigchld(&self) -> bool { u32::from(self.exit_signal) == signal::constants::SIGCHLD }
     fn is_non_leader_thread(&self) -> bool { self.pgid.0 >= THREADS }
     // This harness has no signal mirror; retain the published credential identity.
     fn publish_identity(&self) {
@@ -174,6 +176,7 @@ fn row(group: u64, child_ids: &[u64]) -> Process {
         trace: None,
         reaper: ReaperState::try_new_process().unwrap(),
         thread_group_id: Some(group),
+        exit_signal: signal::constants::SIGCHLD as u8,
         children,
         parent: Some(ProcessId(1)),
         exit_started: false,
@@ -274,7 +277,9 @@ unsafe impl std::alloc::GlobalAlloc for Memory {
 #[global_allocator]
 static MEMORY: Memory = Memory;
 pub mod signal {
-    pub mod constants { pub const SI_USER: i32 = 0; pub const SIGTRAP: u32 = 5; pub const SIGCHLD: u32 = 17; pub const SA_NOCLDWAIT: u64 = 2; }
+    pub mod constants { pub const SI_USER: i32 = 0; pub const SIGTRAP: u32 = 5; pub const SIGCHLD: u32 = 17; pub const SA_NOCLDWAIT: u64 = 2; pub const NSIG: u32 = 64; }
+    /// Here the child's number.
+    pub type SigInfo = u64;
     pub mod delivery { pub fn child_exit_info(row: &crate::Process) -> u64 { row.pgid.0 } }
 }
 /// The senders of what an exit owes, with a SIGKILL that ends its process at once, on

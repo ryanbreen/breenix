@@ -245,6 +245,10 @@ pub struct ProcessManager {
     /// Next available PID
     next_pid: AtomicU64,
 
+    /// The numbers from `next_pid` on that clone3's set_tid has given
+    /// (`choose_pid`).
+    chosen_pids: Vec<u64>,
+
     /// Queue of ready processes
     ready_queue: Vec<ProcessId>,
 
@@ -276,8 +280,19 @@ pub(crate) struct ForkCopy {
     claim: crate::memory::fork_copy::CopyClaim,
     /// The child's share of the parent's SEM_UNDO adjustments (CLONE_SYSVSEM).
     undo: SharedUndo,
+    /// What the clone asks of the row that the copy is for.
+    asked: Asked,
+}
+
+/// What a fork's clone asks of the child at its publication
+/// (`syscall::clone::ForkClone`).
+struct Asked {
     /// CLONE_CHILD_SETTID: where the child's memory gets its thread ID.
     child_set_tid: Option<u64>,
+    clear_handlers: bool,
+    beside: bool,
+    event: Option<u32>,
+    pidfd: Option<alloc::sync::Arc<crate::syscall::pidfd::PidFd>>,
 }
 
 /// A fork child's share of its parent's SEM_UNDO adjustments, given back when
@@ -305,8 +320,7 @@ pub(crate) struct ForkChildMemory {
     page_table: crate::memory::process_memory::UnpublishedPageTable,
     mapping: Option<crate::memory::address_space::Mapping>,
     stack: (u64, u64),
-    /// CLONE_CHILD_SETTID: stored into `page_table` before it is published.
-    child_set_tid: Option<u64>,
+    asked: Asked,
 }
 
 /// A fork that published no child: its child table and file bindings, and its
@@ -367,6 +381,10 @@ impl ForkCopy {
             mapping.vmas = vmas;
             mapping.heap_start = parent.mapping.heap_start;
             mapping.heap_end = parent.mapping.heap_end;
+            #[cfg(target_arch = "aarch64")]
+            {
+                mapping.signal_return = parent.mapping.signal_return;
+            }
             mapping.mmap_hint = parent.mapping.mmap_hint;
             mapping.memory_usage.code_size = parent.mapping.memory_usage.code_size;
             mapping.memory_usage.heap_size = parent.mapping.memory_usage.heap_size;
@@ -749,6 +767,7 @@ impl ProcessManager {
             current_pid: None,
             // PID 0 is the kernel and PID 1 is reserved for init.
             next_pid: AtomicU64::new(FIRST_ORDINARY_PID),
+            chosen_pids: Vec::new(),
             ready_queue: Vec::new(),
             designated_init: None,
             // Start process virtual addresses at USERSPACE_BASE, with 16MB spacing
@@ -761,10 +780,65 @@ impl ProcessManager {
     /// lookup on the allocation path for the tombstone predicate to gate, and
     /// DESIGN's "PID reuse is delayed until the tombstone is removed" describes a
     /// mechanism the tree does not have. Declared, not silently skipped (C6).
+    ///
+    /// A number that clone3's set_tid chose ahead of the counter is passed over.
     fn allocate_ordinary_pid(&self) -> ProcessId {
-        let raw = self.next_pid.fetch_add(1, Ordering::SeqCst);
+        let raw = loop {
+            let raw = self.next_pid.fetch_add(1, Ordering::SeqCst);
+            if !self.chosen_pids.contains(&raw) {
+                break raw;
+            }
+        };
         crate::tracing::providers::teardown::record_ordinary_pid_allocation(raw, RESERVED_INIT_PID);
         ProcessId::new(raw)
+    }
+
+    /// Take `number` for a child that is about to be made (clone3's set_tid).
+    /// EEXIST for one that the counter has passed or that was chosen before,
+    /// though its process may be gone: a number is given once in a boot.
+    pub(crate) fn choose_pid(&mut self, number: u64) -> Result<ProcessId, u64> {
+        let next = self.next_pid.load(Ordering::SeqCst);
+        if number < next || self.chosen_pids.contains(&number) {
+            return Err(crate::syscall::errno::EEXIST as u64);
+        }
+        self.chosen_pids.retain(|&chosen| chosen >= next);
+        self.chosen_pids.try_reserve(1).map_err(|_| crate::syscall::errno::ENOMEM as u64)?;
+        self.chosen_pids.push(number);
+        Ok(ProcessId::new(number))
+    }
+
+    /// No child was made with `number`: another may choose it.
+    pub(crate) fn release_pid(&mut self, number: ProcessId) {
+        self.chosen_pids.retain(|&chosen| chosen != number.as_u64());
+    }
+
+    /// The parent of a child that `creator` makes: itself, or with CLONE_PARENT
+    /// (`beside`) the parent of its process, to which the child's end then sends
+    /// the signal that the process's own would. None for init, which has none.
+    pub(crate) fn child_parent(&self, creator: ProcessId, beside: bool) -> Option<(ProcessId, Option<u8>)> {
+        if !beside {
+            return Some((creator, None));
+        }
+        let leader = ProcessId::new(self.thread_group_of(creator)?);
+        if self.designated_init == Some(leader) {
+            return None;
+        }
+        let row = self.get_process(leader)?;
+        Some((row.parent?, Some(row.exit_signal)))
+    }
+
+    /// The signal of `child`'s end to `parent`: the one that clone(2) was given.
+    pub(crate) fn queue_end_signal(
+        &mut self,
+        parent: ProcessId,
+        child: ProcessId,
+        info: crate::signal::SigInfo,
+    ) -> Option<u64> {
+        let signal = self.get_process(child).map(|row| u32::from(row.exit_signal))?;
+        if !(1..=crate::signal::constants::NSIG).contains(&signal) {
+            return None;
+        }
+        self.queue_process_signal(parent, signal, info)
     }
 
     /// Take the just-built row at `provisional_pid` off the publication path and return the
@@ -1164,8 +1238,15 @@ impl ProcessManager {
         } else {
             Adopted::Untold
         };
+        let same_process = ended == Adopted::Unseen;
         let mut marked = false;
         for child in children.iter() {
+            let Some(row) = self.processes.live_row_mut(child) else { continue };
+            // To another process than the one it was made for its end is
+            // that of any child.
+            if !same_process && !row.is_non_leader_thread() {
+                row.exit_signal = crate::signal::constants::SIGCHLD as u8;
+            }
             let Some(row) = self.processes.live_row(child) else { continue };
             let owed = if row.is_non_leader_thread() {
                 continue;
@@ -2989,7 +3070,7 @@ impl ProcessManager {
                 || self.held_for_tracer(pid)
                 || self.processes.live_row(&pid).is_some_and(Process::is_non_leader_thread);
             if let (Some(parent_pid), Some(info), false) = (parent_pid, child_info, withheld) {
-                signal_wake = self.queue_process_signal(parent_pid, crate::signal::constants::SIGCHLD, info);
+                signal_wake = self.queue_end_signal(parent_pid, pid, info);
             }
             if let Some(process) = self.processes.live_row_mut(&pid) {
                 process.exit_notifications.complete_sigchld();
@@ -3271,7 +3352,8 @@ impl ProcessManager {
             Some(group) => ProcessId::new(group),
             None => {
                 let parent_pid = row.parent?;
-                if row.adopted != Adopted::Declined && !self.declines_zombies(parent_pid) {
+                let declined = row.sends_sigchld() && self.declines_zombies(parent_pid);
+                if row.adopted != Adopted::Declined && !declined {
                     return None;
                 }
                 self.processes.live_row_mut(&parent_pid)?.children.retain(|&id| id != child);
@@ -3412,13 +3494,12 @@ impl ProcessManager {
             }) else {
                 return;
             };
-            for row in self.group_rows_mut(group).filter(|row| row.id != pid) {
-                for bit in 0..64 {
-                    if resets & (1 << bit) != 0 {
-                        row.signals.set_handler(bit + 1, SignalAction::default());
-                    }
+            debug_assert!(self.get_process(pid).is_some_and(|row| row.thread_group_id.unwrap_or(pid.as_u64()) == group));
+            self.for_each_handler_row_mut(pid, |row| {
+                for bit in (0..64).filter(|bit| row.id != pid && resets & (1 << bit) != 0) {
+                    row.signals.set_handler(bit + 1, SignalAction::default());
                 }
-            }
+            });
         }
     }
 
@@ -3494,7 +3575,9 @@ impl ProcessManager {
     /// takes them from a counter), so a row created during the walk has a PID
     /// above the rows visited and is met; a row that has exited or been
     /// reaped by the time the walk reaches its PID is passed over; and no row
-    /// is met twice, since each step starts after the last one's PID.
+    /// is met twice, since each step starts after the last one's PID. One that
+    /// clone3 gave a number far above (`choose_pid`) can hide no later row: by
+    /// then every row of the group is marked, and a marked row makes none.
     pub fn next_group_peer_to_end(
         &mut self,
         pid: ProcessId,
@@ -3561,6 +3644,25 @@ impl ProcessManager {
             let member = row_pid == pid
                 || (!row.is_terminated() && row.thread_group_id.unwrap_or(row_pid.as_u64()) == group);
             if member && !row.is_tombstone() {
+                f(row);
+            }
+        }
+    }
+
+    /// Call `f` on each live row that has `pid`'s signal dispositions: those of
+    /// its process, and of each process that shares them by CLONE_SIGHAND.
+    pub fn for_each_handler_row_mut(&mut self, pid: ProcessId, mut f: impl FnMut(&mut Process)) {
+        self.for_each_group_row_mut(pid, &mut f);
+        let Some(row) = self.processes.live_row(&pid) else {
+            return;
+        };
+        let Some(shared) = row.shared_handlers.clone() else {
+            return;
+        };
+        let group = row.thread_group_id.unwrap_or(pid.as_u64());
+        for (&row_pid, row) in self.processes.iter_mut() {
+            let same = row.shared_handlers.as_ref().is_some_and(|own| alloc::sync::Arc::ptr_eq(own, &shared));
+            if same && !row.is_tombstone() && !row.is_terminated() && row.thread_group_id.unwrap_or(row_pid.as_u64()) != group {
                 f(row);
             }
         }
@@ -3650,7 +3752,7 @@ impl ProcessManager {
             .map(crate::signal::delivery::child_exit_info);
         let signal_wake = match (parent, info) {
             (Some(parent), Some(info)) => {
-                self.queue_process_signal(parent, crate::signal::constants::SIGCHLD, info)
+                self.queue_end_signal(parent, child, info)
             }
             _ => None,
         };
@@ -3847,6 +3949,10 @@ impl ProcessManager {
         mapping.vmas = vmas;
         mapping.heap_start = parent_mapping.heap_start;
         mapping.heap_end = parent_mapping.heap_end;
+        #[cfg(target_arch = "aarch64")]
+        {
+            mapping.signal_return = parent_mapping.signal_return;
+        }
         mapping.mmap_hint = parent_mapping.mmap_hint;
         mapping.memory_usage.code_size = parent_mapping.memory_usage.code_size;
         mapping.memory_usage.heap_size = parent_mapping.memory_usage.heap_size;
@@ -3858,7 +3964,13 @@ impl ProcessManager {
             page_table: child_page_table,
             mapping: Some(mapping),
             stack: (tables.stack_bottom, tables.stack_top),
-            child_set_tid: None,
+            asked: Asked {
+                child_set_tid: None,
+                clear_handlers: false,
+                beside: false,
+                event: Some(super::ptrace::event::FORK),
+                pidfd: None,
+            },
         })
     }
 
@@ -3999,7 +4111,7 @@ impl ProcessManager {
         };
 
         // Allocate a new PID for the child
-        let child_pid = self.allocate_ordinary_pid();
+        let child_pid = clone.number.unwrap_or_else(|| self.allocate_ordinary_pid());
         let parent = self
             .processes
             .live_row(&parent_pid)
@@ -4042,6 +4154,8 @@ impl ProcessManager {
             child_process.namespaces.enter(fresh, &child_process.cwd);
         }
         child_process.clear_child_tid = clone.child_clear_tid;
+        child_process.exit_signal = clone.exit_signal;
+        child_process.vfork = clone.vfork.clone();
 
         let root = parent_space.root();
         let child_space = child_page_table.address_space();
@@ -4063,7 +4177,13 @@ impl ProcessManager {
             parent_space,
             claim: crate::memory::fork_copy::CopyClaim::take(root, child_space),
             undo,
-            child_set_tid: clone.child_set_tid,
+            asked: Asked {
+                child_set_tid: clone.child_set_tid,
+                clear_handlers: clone.clear_handlers,
+                beside: clone.beside,
+                event: clone.event,
+                pidfd: clone.pidfd.clone(),
+            },
         })
     }
 
@@ -4091,14 +4211,14 @@ impl ProcessManager {
             child_stack,
             child_page_table,
             claim,
-            child_set_tid,
+            asked,
             ..
         } = fork;
         let memory = ForkChildMemory {
             page_table: child_page_table,
             mapping: child_mapping,
             stack: child_stack,
-            child_set_tid,
+            asked,
         };
         let refusal = match (copied, self.processes.live_row(&parent_pid)) {
             (Err(error), _) => Some(error),
@@ -4148,7 +4268,7 @@ impl ProcessManager {
         let Some(memory) = memory.as_mut() else {
             return Ok(());
         };
-        let Some(addr) = memory.child_set_tid else {
+        let Some(addr) = memory.asked.child_set_tid else {
             return Ok(());
         };
         memory
@@ -4337,10 +4457,15 @@ impl ProcessManager {
         // Room for the child's row and in the parent's children, before the
         // parent's table is borrowed for the copy below (E1-13).
         let row = self.reserve_row()?;
+        let beside = memory.as_ref().is_some_and(|memory| memory.asked.beside);
+        let (child_parent, end_signal) = self.child_parent(parent_pid, beside)
+            .ok_or("Parent process not found during state copy")?;
         self.processes
-            .live_row_mut(&parent_pid)
+            .live_row_mut(&child_parent)
             .ok_or("Parent process not found during state copy")?
             .reserve_child()?;
+        child_process.parent = Some(child_parent);
+        child_process.exit_signal = end_signal.unwrap_or(child_process.exit_signal);
         let parent = self.processes.live_row(&parent_pid)
             .ok_or("Parent process not found during state copy")?;
         let private_fds = Self::prepare_fork_fds(parent, &child_process)?;
@@ -4448,7 +4573,7 @@ impl ProcessManager {
         lap.lap(super::stage::FIN_THREAD);
 
         super::fork::copy_process_state(parent, &mut child_process)?;
-        Self::trace_child(parent, &mut child_process, super::ptrace::event::FORK)?;
+        Self::apply_asked(parent, &mut child_process, memory.as_ref())?;
         Self::store_child_set_tid(memory, child_thread_id, child_pid)?;
         let mut copy = Self::fork_scheduler_copy(&mut child_process, scheduler_copy)?;
         // The descriptor references are taken last: the steps after this
@@ -4510,10 +4635,15 @@ impl ProcessManager {
         // Room for the child's row and in the parent's children, before the
         // parent's table is borrowed for the copy below (E1-13).
         let row = self.reserve_row()?;
+        let beside = memory.as_ref().is_some_and(|memory| memory.asked.beside);
+        let (child_parent, end_signal) = self.child_parent(parent_pid, beside)
+            .ok_or("Parent process not found during state copy")?;
         self.processes
-            .live_row_mut(&parent_pid)
+            .live_row_mut(&child_parent)
             .ok_or("Parent process not found during state copy")?
             .reserve_child()?;
+        child_process.parent = Some(child_parent);
+        child_process.exit_signal = end_signal.unwrap_or(child_process.exit_signal);
         let parent = self.processes.live_row(&parent_pid)
             .ok_or("Parent process not found during state copy")?;
         let private_fds = Self::prepare_fork_fds(parent, &child_process)?;
@@ -4630,7 +4760,7 @@ impl ProcessManager {
         child_process.cmdline = parent.cmdline.clone();
         child_process.cmdline_area = parent.cmdline_area;
         super::fork::copy_process_state(parent, &mut child_process)?;
-        Self::trace_child(parent, &mut child_process, super::ptrace::event::FORK)?;
+        Self::apply_asked(parent, &mut child_process, memory.as_ref())?;
         Self::store_child_set_tid(memory, child_thread_id, child_pid)?;
         let mut copy = Self::fork_scheduler_copy(&mut child_process, scheduler_copy)?;
         // The descriptor references are taken last: the steps after this
@@ -4682,9 +4812,19 @@ impl ProcessManager {
         slot: crate::memory::address_space::SpaceSlot,
         scheduler_copy: Option<&mut Thread>,
     ) {
-        if let Some(parent) = self.processes.live_row_mut(&parent_pid) {
+        if let Some(parent) = child_process.parent.and_then(|parent| self.processes.live_row_mut(&parent)) {
             parent.add_child(child_pid);
-            parent.note_event(super::ptrace::event::FORK, child_pid.as_u64());
+        }
+        let asked = memory.as_ref().map(|memory| &memory.asked);
+        // Of a vfork its tracer hears before the wait (`syscall::clone::create`).
+        let event = asked.map_or(Some(super::ptrace::event::FORK), |asked| asked.event);
+        if let Some(event) = event.filter(|&event| event != super::ptrace::event::VFORK) {
+            if let Some(parent) = self.processes.live_row_mut(&parent_pid) {
+                parent.note_event(event, child_pid.as_u64());
+            }
+        }
+        if let Some(pidfd) = asked.and_then(|asked| asked.pidfd.as_ref()) {
+            pidfd.name(child_process);
         }
         Self::publish_child_memory(child_process, memory, slot);
         if let Some(thread) = scheduler_copy {
@@ -4693,6 +4833,19 @@ impl ProcessManager {
         child_process.publish_identity();
         child_process.publish_fd_table();
         crate::task::exit_tally::record_start();
+    }
+
+    /// Give a fork's child, whose signal state is the parent's by now, what the
+    /// clone asks of it, and its tracer.
+    fn apply_asked(parent: &Process, child: &mut Process, memory: Option<&ForkChildMemory>) -> Result<(), &'static str> {
+        let asked = memory.map(|memory| &memory.asked);
+        if asked.is_some_and(|asked| asked.clear_handlers) {
+            child.signals.reset_caught();
+        }
+        match asked.map_or(Some(super::ptrace::event::FORK), |asked| asked.event) {
+            Some(event) => Self::trace_child(parent, child, event),
+            None => Ok(()),
+        }
     }
 
     /// Trace `child`, a thread that `creator`'s makes, when the creator's

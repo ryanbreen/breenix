@@ -1098,11 +1098,10 @@ pub(crate) fn install_planned_frame(
         original_sp
     };
 
-    // Check if the handler provides a restorer function (SA_RESTORER flag).
-    // Without one the trampoline is written to the stack, which works when
-    // the stack is executable.
-    let use_restorer = (action.flags & super::constants::SA_RESTORER) != 0 && action.restorer != 0;
-    let (below, trampoline_addr) = if use_restorer {
+    // The caller's restorer (SA_RESTORER), or the page that sigaction made for
+    // a handler without one. Only if it could make none is the trampoline
+    // written to the stack, which works when the stack is executable.
+    let (below, trampoline_addr) = if action.restorer != 0 {
         (top, None)
     } else {
         let size = super::trampoline::SIGNAL_TRAMPOLINE_SIZE as u64;
@@ -2097,6 +2096,13 @@ fn exit_on_syscall_return(exit_code: i32) -> ! {
         .flatten();
         if let Some(pid) = row {
             terminate_thread_group_peers(pid, exit_code);
+            let left = crate::process::with_process_manager(|manager| {
+                manager.get_process_mut(pid).and_then(crate::syscall::thread_end::Left::take)
+            })
+            .flatten();
+            if let Some(left) = left {
+                left.settle();
+            }
         }
         crate::task::process_task::ProcessScheduler::handle_thread_exit(thread_id, exit_code);
     }
@@ -2149,7 +2155,7 @@ pub fn notify_parent_of_termination_deferred(notification: &ParentNotification) 
         // dropped once the guard is released (condition C8).
         let auto_reaped = manager.reap_if_unwaited(child_pid);
 
-        let signal_wake = manager.queue_process_signal(parent_pid, SIGCHLD, child_info.unwrap_or_else(SigInfo::kernel));
+        let signal_wake = manager.queue_end_signal(parent_pid, child_pid, child_info.unwrap_or_else(SigInfo::kernel));
         // Find parent process and wake its child-status wait
         let parent_thread_id = if let Some(parent_process) = manager.get_process_mut(parent_pid) {
             // Send SIGCHLD to parent

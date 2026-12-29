@@ -4,6 +4,10 @@ version = "0.1.0"
 edition = "2021"
 license = "GPL-2.0-only"
 
+# The oldest Breenix whose programs this kernel can run: scripts/programs_first.py. They make threads by clone3(2).
+[package.metadata]
+programs = "f623190a2bc4abe9c2b632888695f866171531fc"
+
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(target_os, values(\"breenix\"))", "cfg(never)", "cfg(kani)", "cfg(feature, values(\"ec0_fault_inject\", \"receipt_drop_test\"))"] }
 

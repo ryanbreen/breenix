@@ -84,7 +84,7 @@ pub(super) fn report(space: &AddressSpace, exe: &[u8], detail: bool) -> Result<V
             if let Some(t) = tables.table.as_ref() {
                 t.walk_owned_mapped_pages(|va, pa, flags| {
                     #[cfg(target_arch = "aarch64")]
-                    use crate::memory::arch_stub::PhysFrame;
+                    use crate::memory::arch_stub::{PageTableFlags, PhysFrame};
                     #[cfg(target_arch = "x86_64")]
                     use x86_64::structures::paging::{PageTableFlags, PhysFrame};
                     let addr = va.as_u64();
@@ -109,11 +109,11 @@ pub(super) fn report(space: &AddressSpace, exe: &[u8], detail: bool) -> Result<V
                         flags.contains(PageTableFlags::ACCESSED),
                     );
                     #[cfg(target_arch = "aarch64")]
-                    let (dirty, accessed) = {
-                        let _ = flags;
-                        (false, true)
-                    };
-                    if dirty {
+                    let (dirty, accessed) = (false, true);
+                    // Memory of no file has no clean copy, and a private page of
+                    // a file is writable once it is the process's own.
+                    let own = r.anonymous() || !r.shared && flags.contains(PageTableFlags::WRITABLE);
+                    if dirty || own {
                         r.dirty[shared] += 4;
                     } else {
                         r.clean[shared] += 4;

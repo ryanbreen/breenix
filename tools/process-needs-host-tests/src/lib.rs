@@ -20,6 +20,15 @@ mod syscall {
 }
 #[path = "../../../kernel/src/syscall/pidfd_rules.rs"]
 mod pidfd_rules;
+#[path = "../../../kernel/src/syscall/eventfd_rules.rs"]
+mod eventfd_rules;
+#[allow(dead_code)] // The kernel calls make the rest of its uses.
+#[path = "../../../kernel/src/syscall/clone_rules.rs"]
+mod clone_rules;
+#[allow(dead_code)] // HEAD_SIZE is for the system calls.
+#[path = "../../../kernel/src/syscall/robust.rs"]
+mod robust;
+mod threads;
 #[path = "../../../kernel/src/process/acct_record.rs"]
 mod acct_record;
 #[path = "../../../kernel/src/process/acct_queue.rs"]

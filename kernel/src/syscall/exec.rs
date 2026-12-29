@@ -93,9 +93,20 @@ pub(crate) fn wait_for_other_threads(pid: crate::process::ProcessId) -> Result<c
     const INTERVAL_NS: u64 = 1_000_000;
     loop {
         let ended = crate::process::with_process_manager(|manager| {
-            (!manager.exec_waits_for_group(pid)).then(|| manager.exec_take_over_group(pid))
+            (!manager.exec_waits_for_group(pid)).then(|| {
+                let taken = manager.exec_take_over_group(pid);
+                let row = taken.as_ref().map_or(pid, |(process, ..)| *process);
+                (taken, manager.get_process_mut(row).and_then(super::thread_end::Left::take))
+            })
         })
         .ok_or(super::errno::ESRCH as u64)?;
+        // Past the point of no return, the thread leaves its old memory.
+        let ended = ended.map(|(taken, left)| {
+            if let Some(left) = left {
+                left.settle();
+            }
+            taken
+        });
         match ended {
             Some(None) => return Ok(pid),
             Some(Some((process, leader_row, traces))) => {

@@ -61,6 +61,8 @@ pub struct AddressSpaceCore<M, T, C: LockCpu> {
     /// onto this space's root, so its retirement waits for the reclaim
     /// queue's epoch fence.
     shared: AtomicBool,
+    /// Set for good once another process runs on it (`lend`).
+    lent: AtomicBool,
     mapping: SleepRwLock<M>,
     /// Moves after each exclusive release of the mapping lock: what a fault
     /// that found the lock held, or a page still being installed, waits on.
@@ -158,6 +160,7 @@ impl<M, T, C: LockCpu> AddressSpaceCore<M, T, C> {
             root: AtomicU64::new(0),
             rows: AtomicUsize::new(1),
             shared: AtomicBool::new(false),
+            lent: AtomicBool::new(false),
             mapping: SleepRwLock::new(mapping),
             changes: Progress::new(),
             tables: SpinLock::new(tables),
@@ -189,6 +192,16 @@ impl<M, T, C: LockCpu> AddressSpaceCore<M, T, C> {
     pub fn add_row(&self) {
         self.shared.store(true, Ordering::Release);
         self.rows.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// The row about to join is another process's, not a thread's.
+    pub fn lend(&self) {
+        self.lent.store(true, Ordering::Release);
+    }
+
+    /// Whether another process has ever run on this space.
+    pub fn is_lent(&self) -> bool {
+        self.lent.load(Ordering::Acquire)
     }
 
     /// Whether a second row has ever run on this space, even one that has

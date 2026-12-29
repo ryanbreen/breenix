@@ -43,6 +43,24 @@ pub(crate) fn write(space: &AddressSpace, address: u64, bytes: &[u8]) -> bool {
     })
 }
 
+/// Store `new` in the aligned word at `address` if it holds `old`, in one step
+/// for every thread that can reach the word: whether it did. None when the
+/// process could not write it itself. The caller may wait.
+pub(crate) fn exchange_u32(space: &AddressSpace, address: u64, old: u32, new: u32) -> Option<bool> {
+    use core::sync::atomic::{AtomicU32, Ordering};
+    if address % 4 != 0 {
+        return None;
+    }
+    let mut stored = false;
+    let reached = access(space, address, 4, Access::Write, |word, _| {
+        // SAFETY: as in `write`, and the word is aligned. The process's threads
+        // reach it only by accesses of their own, which are atomic to this one.
+        let word = unsafe { AtomicU32::from_ptr(word.cast()) };
+        stored = word.compare_exchange(old, new, Ordering::AcqRel, Ordering::Acquire).is_ok();
+    });
+    reached.then_some(stored)
+}
+
 /// Give `copy` the direct-map address of `address`, once the page is there
 /// and permits `kind`, and the frame when code can run from it. The
 /// page-table lock is held for the copy, so the page stays as it was found.

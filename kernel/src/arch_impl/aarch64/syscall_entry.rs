@@ -235,24 +235,9 @@ pub(crate) fn handle_el0_syscall(frame: &mut Aarch64ExceptionFrame) {
                 crate::syscall::SyscallResult::Err(e) => (-(e as i64)) as u64,
             }
         }
+        // Here, because the child goes on from the registers in the frame.
         Some(SyscallNumber::Clone) => {
-            // ARM64 has no fork syscall; libbreenix emulates fork via clone(SIGCHLD, 0, 0, 0, 0).
-            // Route a fork-style clone (no CLONE_VM, or vfork's CLONE_VFORK) to
-            // sys_vfork or sys_fork_aarch64, which need the exception frame to
-            // snapshot parent registers.
-            if crate::syscall::clone::is_fork_style(arg1) {
-                match crate::syscall::clone::ForkClone::from_args(arg1, arg2, arg3, arg4, arg5) {
-                    Ok(clone) => match crate::syscall::clone::sys_vfork(arg1, &clone, || fork_context(frame)) {
-                        Some(result) => result_to_u64(result),
-                        None => fork_again_after_swap(frame, clone),
-                    },
-                    Err(errno) => (-(errno as i64)) as u64,
-                }
-            } else {
-                result_to_u64(crate::syscall::clone::sys_clone_thread(
-                    arg1, arg2, arg3, arg4, arg5, arg6, None,
-                ))
-            }
+            clone_from(frame, crate::syscall::clone::legacy([arg1, arg2, arg3, arg4, arg5]))
         }
         Some(syscall) => dispatch_syscall_enum(
             syscall, arg1, arg2, arg3, arg4, arg5, arg6,
@@ -274,6 +259,9 @@ pub(crate) fn handle_el0_syscall(frame: &mut Aarch64ExceptionFrame) {
         None if syscall_num == crate::syscall::TGKILL_SYSCALL_NUMBER => result_to_u64(
             crate::syscall::signal::sys_tgkill(arg1 as i32 as i64, arg2 as i32 as i64, arg3 as i32),
         ),
+        None if syscall_num == crate::syscall::clone::CLONE3 => {
+            clone_from(frame, crate::syscall::clone::clone3(arg1, arg2))
+        }
         None => match crate::syscall::dispatch_numbered(syscall_num, [arg1, arg2, arg3, arg4, arg5, arg6]) {
             Some(result) => result_to_u64(result),
             None => {
@@ -609,9 +597,8 @@ fn sys_exit_aarch64(
     if let Some(thread_id) = crate::task::scheduler::current_thread_id() {
         use crate::process::stage;
         let mut lap = stage::Lap::start();
-        // Handle clear_child_tid for clone threads (CLONE_CHILD_CLEARTID).
         // Extract info under PM lock, but do NOT log while holding it.
-        let (pid_for_log, name_for_log, clear_child_tid, thread_row) = {
+        let (pid_for_log, name_for_log, left, thread_row) = {
             let mut manager_guard = crate::process::manager();
             if let Some(ref mut manager) = *manager_guard {
                 if let Some((_pid, process)) = manager.find_process_by_thread_mut(thread_id) {
@@ -621,12 +608,8 @@ fn sys_exit_aarch64(
                     // A copy on the stack: a clone of the name could be
                     // refused, and an exit cannot be (E1-13b).
                     let name_val = (!thread_row).then(|| crate::process::LogName::of(&process.name));
-                    let clear_child_tid = process.clear_child_tid.map(|tid_addr| {
-                        let address_space_id = process.address_space.as_ref()
-                            .map_or(pid_val, |space| space.id());
-                        (address_space_id, tid_addr)
-                    });
-                    (Some(pid_val), name_val, clear_child_tid, thread_row)
+                    let left = crate::syscall::thread_end::Left::take(process);
+                    (Some(pid_val), name_val, left, thread_row)
                 } else {
                     (None, None, None, false)
                 }
@@ -635,10 +618,8 @@ fn sys_exit_aarch64(
             }
         }; // PM lock dropped here
 
-        if let Some((tg_id, tid_addr)) = clear_child_tid {
-            let zero = 0u32;
-            let _ = crate::syscall::userptr::copy_to_user(tid_addr as *mut u32, &zero);
-            crate::syscall::futex::futex_wake_cleared_tid(tg_id, tid_addr);
+        if let Some(left) = left {
+            left.settle();
         }
 
         // Outside the PM lock. The line goes to the kernel log, where
@@ -814,12 +795,13 @@ fn dispatch_syscall_enum(
     // Dispatch using the shared enum — adding a new SyscallNumber variant
     // without adding a match arm here will produce a compiler warning.
     match syscall {
-        // EXIT, FORK, EXEC and SIGRETURN are handled before dispatch_syscall_enum
+        // EXIT, FORK, CLONE, EXEC, and SIGRETURN are handled before dispatch_syscall_enum
         // is called (exit owns the syscall's kill custody; the others need frame
         // access). If they somehow reach here, return ENOSYS.
         SyscallNumber::Exit
         | SyscallNumber::ExitGroup
         | SyscallNumber::Fork
+        | SyscallNumber::Clone
         | SyscallNumber::Exec
         | SyscallNumber::Sigreturn => (-38_i64) as u64,
         // PAUSE and SIGSUSPEND also handled before dispatch
@@ -935,9 +917,6 @@ fn dispatch_syscall_enum(
             arg2 as *const crate::syscall::time::Timespec,
         )),
         SyscallNumber::Nanosleep => result_to_u64(crate::syscall::time::sys_nanosleep(arg1, arg2)),
-        SyscallNumber::Clone => result_to_u64(crate::syscall::clone::sys_clone_thread(
-            arg1, arg2, arg3, arg4, arg5, arg6, None,
-        )),
         SyscallNumber::Futex => {
             #[cfg(feature = "profile")]
             let attribution = crate::profile::futex::FutexCall::enter(frame, arg2 as u32);
@@ -1134,7 +1113,9 @@ fn dispatch_syscall_enum(
         SyscallNumber::Ppoll => result_to_u64(crate::syscall::handlers::sys_ppoll(
             arg1, arg2, arg3, arg4, arg5,
         )),
-        SyscallNumber::SetRobustList => 0,
+        SyscallNumber::SetRobustList => {
+            result_to_u64(crate::syscall::thread_end::sys_set_robust_list(arg1, arg2))
+        }
         // arch_prctl is x86_64 only - return ENOSYS on ARM64
         SyscallNumber::ArchPrctl => (-(crate::syscall::errno::ENOSYS as i64)) as u64,
         SyscallNumber::Sync => result_to_u64(crate::syscall::fs::sys_sync()),
@@ -1508,6 +1489,15 @@ fn fork_context(frame: &Aarch64ExceptionFrame) -> crate::task::thread::CpuContex
         core::arch::asm!("mrs {}, sp_el0", out(reg) user_sp, options(nomem, nostack));
     }
     crate::task::thread::CpuContext::from_aarch64_frame(frame, user_sp)
+}
+
+/// clone(2) and clone3(2): the child goes on from the caller's registers.
+fn clone_from(frame: &Aarch64ExceptionFrame, request: Result<crate::syscall::clone_rules::Request, u64>) -> u64 {
+    use crate::syscall::SyscallResult;
+    result_to_u64(crate::syscall::clone::create(request, || fork_context(frame), |clone| {
+        let made = fork_again_after_swap(frame, clone) as i64;
+        if made < 0 { SyscallResult::Err(made.unsigned_abs()) } else { SyscallResult::Ok(made as u64) }
+    }))
 }
 
 /// Fork, and again once a page in swap that the fork needs is back.

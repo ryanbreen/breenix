@@ -77,6 +77,7 @@ const VM: u64 = 0x100;
 struct Row { vfork: Option<vfork::Hold> }
 fn child_of(parent: &Row, flags: u64, hold: Option<vfork::Hold>) -> Row {
     let mut child_process = Row::default();
+    let is_thread = flags & CLONE_THREAD != 0;
 @HOLD@
     child_process
 }
@@ -184,20 +185,27 @@ fn main() {
     }
 }
 
-/// vfork is a fork for init alone: any other refusal is the caller's answer.
+/// CLONE_VFORK holds the parent whether the child shares the memory or has a
+/// copy of it. On the parent's own memory it is a plain fork for init alone:
+/// any other refusal is the caller's answer.
 #[test]
 fn only_init_vforks_by_fork() {
-    let vfork = between("syscall/clone.rs", "pub fn sys_vfork(", "\n}\n");
+    let make = between("syscall/clone.rs", "fn make(\n", "\n}\n");
     let program = r#"
 mod memory { pub mod address_space { pub fn current() -> Option<std::sync::Arc<()>> { None } } }
-mod process { pub mod vfork {
-    pub struct Wait;
-    impl Wait { pub fn wait(&self, _: Option<&()>) { crate::WAITS.set(crate::WAITS.get() + 1); } }
-    pub struct Hold;
-    pub fn begin() -> Result<(Wait, Hold), ()> { Ok((Wait, Hold)) }
-} }
+mod process {
+    pub mod vfork {
+        pub struct Wait;
+        impl Wait { pub fn wait(&self, _: Option<&()>) { crate::WAITS.set(crate::WAITS.get() + 1); } }
+        #[derive(Clone)]
+        pub struct Hold;
+        pub fn begin() -> Result<(Wait, Hold), ()> { Ok((Wait, Hold)) }
+    }
+    pub mod ptrace { pub mod event { pub const FORK: u32 = 1; pub const VFORK: u32 = 2; } }
+}
+use process::{ptrace, vfork::Hold};
 mod syscall {
-    pub mod errno { pub const EINVAL: i32 = 22; pub const ENOMEM: i32 = 12; }
+    pub mod errno { pub const ENOMEM: i32 = 12; }
     /// Nobody traces the caller.
     pub mod ptrace {
         pub fn traced_registers(_: &crate::CpuContext) -> Option<()> { None }
@@ -206,36 +214,41 @@ mod syscall {
     pub mod clone {
         use crate::*;
         const CLONE_VM: u64 = 0x100;
-@VFORK@
+        const CLONE_VFORK: u64 = 0x4000;
+        const CLONE_THREAD: u64 = 0x10000;
+pub @MAKE@
     }
 }
 thread_local! { static WAITS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; }
 #[derive(Debug, PartialEq)]
 pub enum SyscallResult { Ok(u64), Err(u64) }
-#[derive(Default)]
-pub struct CpuContext { rax: u64, rsp: u64, rip: u64, x0: u64, sp_el0: u64, elr_el1: u64 }
-pub struct ForkClone;
-impl ForkClone { fn apply_to_context(&self, _: &mut CpuContext) {} }
-pub struct Vfork<'a> { context: CpuContext, hold: process::vfork::Hold, clone: &'a ForkClone, refused_init: &'a mut bool }
+pub struct CpuContext(u64);
+#[derive(Clone)]
+pub struct ForkClone { event: Option<u32>, vfork: Option<Hold> }
 /// Answers as the program counter says: 1 for a bad stack, 2 for init, 3 for a child.
-pub fn sys_clone_thread(_: u64, _: u64, pc: u64, _: u64, _: u64, _: u64, vfork: Option<Vfork<'_>>) -> SyscallResult {
-    match pc {
-        1 => SyscallResult::Err(22),
-        2 => { *vfork.unwrap().refused_init = true; SyscallResult::Err(22) }
-        _ => SyscallResult::Ok(40),
-    }
+fn sys_clone_thread(_: u64, _: &ForkClone, context: CpuContext, _: Option<Hold>, refused_init: &mut bool) -> SyscallResult {
+    *refused_init = context.0 == 2;
+    if context.0 == 3 { SyscallResult::Ok(40) } else { SyscallResult::Err(22) }
 }
 fn main() {
-    let ask = |flags, pc| syscall::clone::sys_vfork(flags, &ForkClone, || CpuContext { rip: pc, elr_el1: pc, ..Default::default() });
-    assert_eq!(ask(0x4100, 1), Some(SyscallResult::Err(22)), "a child stack that is no user address");
-    assert_eq!(ask(0x4100, 2), None, "init");
-    assert_eq!(WAITS.get(), 0);
-    assert_eq!(ask(0x4100, 3), Some(SyscallResult::Ok(40)));
-    assert_eq!(WAITS.get(), 1);
-    assert_eq!(ask(0x4000, 3), None, "no CLONE_VM");
+    // The child of `fork` is 50, plus its event, plus 10 if it holds its parent.
+    let fork = |clone: ForkClone| SyscallResult::Ok(50 + u64::from(clone.event.unwrap()) + 10 * u64::from(clone.vfork.is_some()));
+    let ask = |flags, pc| {
+        WAITS.set(0);
+        let event = if flags & 0x4000 != 0 { ptrace::event::VFORK } else { ptrace::event::FORK };
+        let made = syscall::clone::make(flags, &mut ForkClone { event: Some(event), vfork: None }, || CpuContext(pc), fork);
+        (made, WAITS.get())
+    };
+    assert_eq!(ask(0x4100, 1), (SyscallResult::Err(22), 0), "a child that is refused");
+    assert_eq!(ask(0x4100, 2), (SyscallResult::Ok(51), 0), "init");
+    assert_eq!(ask(0x4100, 3), (SyscallResult::Ok(40), 1));
+    assert_eq!(ask(0x4000, 3), (SyscallResult::Ok(62), 1), "on a copy of the memory");
+    assert_eq!(ask(0, 3), (SyscallResult::Ok(51), 0));
+    assert_eq!(ask(0x100, 3), (SyscallResult::Ok(40), 0));
+    assert_eq!(ask(0x100, 2), (SyscallResult::Err(22), 0), "init makes no other child on its memory");
 }
 "#;
-    run("vfork-fallback", &program.replace("@VFORK@", &vfork));
+    run("vfork-fallback", &program.replace("@MAKE@", &make));
 }
 
 /// The peak of resident memory is the address space's, and every process and

@@ -270,6 +270,7 @@ pub(crate) fn kill_process_now(victim: ProcessId, exit_code: i32, claimed: Optio
 
     let batch = crate::task::scheduler::GroupBatchId::for_single_victim(victim.as_u64());
     crate::task::scheduler::Scheduler::send_exit_expedite_sgi(victim.as_u64(), batch);
+    super::thread_end::settle_ended(victim);
     let _ = crate::process::exit_process_and_retire(victim, exit_code);
     crate::task::scheduler::set_resched_wanted();
 }
@@ -1080,6 +1081,43 @@ fn send_signal_to_each(
     }
 }
 
+/// Where a handler without SA_RESTORER returns to: a page of the caller's with
+/// `SIGNAL_TRAMPOLINE`, made the first time that one is set, or 0 when there is no
+/// room for it. An ARM64 C library names no restorer, and its threads' stacks
+/// and its alternate stacks hold no code.
+#[cfg(target_arch = "aarch64")]
+fn signal_return() -> u64 {
+    use super::mmap::{sys_mmap, sys_mprotect, sys_munmap};
+    use crate::memory::vma::{MmapFlags, Protection};
+    use crate::signal::trampoline::{SIGNAL_TRAMPOLINE, SIGNAL_TRAMPOLINE_SIZE};
+    const PAGE: u64 = super::memory_common::PAGE_SIZE;
+    let Some(space) = crate::memory::address_space::current() else {
+        return 0;
+    };
+    let made = space.change_current().mapping.signal_return;
+    if made != 0 {
+        return made;
+    }
+    let private = MmapFlags::PRIVATE.bits() | MmapFlags::ANONYMOUS.bits();
+    let SyscallResult::Ok(page) = sys_mmap(0, PAGE, Protection::READ.bits() | Protection::WRITE.bits(), private, -1, 0) else {
+        return 0;
+    };
+    let ready = super::userptr::write_user_bytes(page, SIGNAL_TRAMPOLINE.as_ptr(), SIGNAL_TRAMPOLINE_SIZE).is_ok()
+        && matches!(sys_mprotect(page, PAGE, Protection::READ.bits() | Protection::EXEC.bits()), SyscallResult::Ok(_));
+    let first = {
+        let mut space = space.change_current();
+        if ready && space.mapping.signal_return == 0 {
+            space.mapping.signal_return = page;
+        }
+        space.mapping.signal_return
+    };
+    // Another thread's was first, or this one holds no code.
+    if first != page {
+        sys_munmap(page, PAGE);
+    }
+    first
+}
+
 /// rt_sigaction(sig, act, oldact, sigsetsize) - Set signal handler
 ///
 /// # Arguments
@@ -1129,7 +1167,11 @@ pub fn sys_sigaction(sig: i32, new_act: u64, old_act: u64, sigsetsize: u64) -> S
         Some(SignalAction {
             handler: new_action.handler,
             flags: new_action.flags,
-            restorer: new_action.restorer,
+            restorer: match new_action.handler {
+                #[cfg(target_arch = "aarch64")]
+                2.. if new_action.flags & SA_RESTORER == 0 => signal_return(),
+                _ => new_action.restorer,
+            },
             mask: new_action.mask & !UNCATCHABLE_SIGNALS,
         })
     } else {
@@ -1189,8 +1231,9 @@ pub fn sys_sigaction(sig: i32, new_act: u64, old_act: u64, sigsetsize: u64) -> S
         };
 
         // Dispositions belong to the process, so every thread of the group
-        // sees the change (each thread is its own row here).
-        manager.for_each_group_row_mut(pid, |process| {
+        // sees the change (each thread is its own row here), and so does a
+        // process that shares them.
+        manager.for_each_handler_row_mut(pid, |process| {
             process.signals.set_handler(sig, sanitized_action);
         });
         log::debug!(
