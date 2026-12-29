@@ -222,6 +222,9 @@ pub mod task {
                 Self
             }
             pub fn notify_all(&self) {}
+            pub fn notify_one(&self) -> u32 {
+                0
+            }
             pub fn notify_all_deferred(&self) {}
             #[allow(dead_code)] // No check here reserves waits.
             pub fn try_reserve_waiters(&self, _: usize) -> bool {
@@ -243,6 +246,7 @@ pub mod task {
         }
         pub enum WaitMode {
             Killable,
+            Interruptible,
             Uninterruptible,
         }
         #[allow(dead_code)] // Ends chosen by the real scheduler in other tests.

@@ -18,8 +18,9 @@
 //!   increment-then-recheck are the store-buffering shape, so both sides go
 //!   through `park::announce` and `park::should_wake`, which carry the full
 //!   barrier (§3.4);
-//! * each park is one bounded round, so a missed wake costs a retry, not a
-//!   hang;
+//! * a release of an exclusive lock wakes the contender that waits longest,
+//!   for only one can take it ([`Parker::hand_on`]); a release that may admit
+//!   several, and a progress sequence, wake each of them;
 //! * blocking entry points reject hard IRQ before trying the lock; other
 //!   contexts that `park::context` refuses keep the spin fallback.
 //!
@@ -43,6 +44,8 @@ pub struct Interrupted;
 /// queue they park on.
 struct Parker {
     waiters: AtomicU32,
+    /// A contender of an exclusive lock was woken and has not tried it yet.
+    handed: AtomicBool,
     #[cfg(not(test))]
     queue: crate::task::waitqueue::WaitQueue,
     #[cfg(test)]
@@ -53,6 +56,7 @@ impl Parker {
     fn new() -> Self {
         Self {
             waiters: AtomicU32::new(0),
+            handed: AtomicBool::new(false),
             #[cfg(not(test))]
             queue: crate::task::waitqueue::WaitQueue::new(),
             #[cfg(test)]
@@ -69,6 +73,31 @@ impl Parker {
         if announced {
             self.wake();
         }
+    }
+
+    /// After a release of an exclusive lock: wake the contender that waits
+    /// longest, unless one that was woken before is still on its way. A
+    /// contender back from its park clears `handed` and then looks at the
+    /// lock, and a release frees the lock and then looks at `handed`, so
+    /// either the contender finds the lock free or the release wakes one.
+    /// Whoever takes the lock hands it on in turn when it releases it, and one
+    /// that gives up does so at once.
+    fn hand_on(&self) {
+        #[cfg(not(test))]
+        let announced = crate::task::park::should_wake(&self.waiters);
+        #[cfg(test)]
+        let announced = self.waiters.load(Ordering::SeqCst) != 0;
+        if announced && !self.handed.swap(true, Ordering::SeqCst) && !self.wake_one() {
+            // Announced and not in the queue yet: it looks at the lock there.
+            self.handed.store(false, Ordering::SeqCst);
+        }
+    }
+
+    /// `park` for one turn at an exclusive lock (`hand_on`).
+    fn park_for_turn(&self, free: impl Fn() -> bool, interruptible: bool) -> bool {
+        let go_on = self.park(free, interruptible);
+        self.handed.store(false, Ordering::SeqCst);
+        go_on
     }
 
     /// After a release under a lock the scheduler path takes
@@ -126,22 +155,39 @@ impl Parker {
         self.queue.notify_all();
     }
 
+    /// Wake the oldest contender. False when none is in the queue.
+    #[cfg(not(test))]
+    fn wake_one(&self) -> bool {
+        self.queue.notify_one() != 0
+    }
+
+    #[cfg(test)]
+    fn wake_one(&self) -> bool {
+        self.host.direct_wakes.fetch_add(1, Ordering::SeqCst);
+        let sleep = self.host.sleep.lock().unwrap();
+        self.host.wake.notify_one();
+        *sleep != 0
+    }
+
     #[cfg(test)]
     fn park(&self, free: impl Fn() -> bool, _interruptible: bool) -> bool {
         self.waiters.fetch_add(1, Ordering::SeqCst);
         self.host.parks.fetch_add(1, Ordering::SeqCst);
         let mut sleep = self.host.sleep.lock().unwrap();
-        while !free() {
-            if host_park::installed() {
+        if host_park::installed() {
+            while !free() {
                 // The other thread's turn may release this lock and wake
                 // its contenders, which takes `sleep`.
                 drop(sleep);
                 host_park::run();
                 sleep = self.host.sleep.lock().unwrap();
-                continue;
             }
-            // No deadline, as in the kernel: a release that wakes nobody hangs the test.
+        } else if !free() {
+            // One wake ends it, as in the kernel, and there is no deadline: a
+            // release that wakes nobody hangs the test.
+            *sleep += 1;
             sleep = self.host.wake.wait(sleep).unwrap();
+            *sleep -= 1;
         }
         drop(sleep);
         self.waiters.fetch_sub(1, Ordering::SeqCst);
@@ -188,7 +234,8 @@ struct HostPark {
     direct_wakes: core::sync::atomic::AtomicU64,
     /// Wakes routed through the deferred path (`release_deferred`).
     deferred_wakes: core::sync::atomic::AtomicU64,
-    sleep: std::sync::Mutex<()>,
+    /// How many sleep.
+    sleep: std::sync::Mutex<u32>,
     wake: std::sync::Condvar,
 }
 
@@ -271,7 +318,7 @@ impl<T> SleepLock<T> {
             if let Some(guard) = self.try_lock() {
                 return guard;
             }
-            self.parker.park(|| !self.held.load(Ordering::SeqCst), false);
+            self.parker.park_for_turn(|| !self.held.load(Ordering::SeqCst), false);
         }
     }
 
@@ -283,15 +330,20 @@ impl<T> SleepLock<T> {
         require_blocking_context(&self.class);
         loop {
             if must_unwind() {
-                return Err(Interrupted);
+                break;
             }
             if let Some(guard) = self.try_lock() {
                 return Ok(guard);
             }
-            if !self.parker.park(|| !self.held.load(Ordering::SeqCst), true) {
-                return Err(Interrupted);
+            if !self.parker.park_for_turn(|| !self.held.load(Ordering::SeqCst), true) {
+                break;
             }
         }
+        // A wake may have been for this one.
+        if !self.held.load(Ordering::SeqCst) {
+            self.parker.hand_on();
+        }
+        Err(Interrupted)
     }
 
     #[track_caller]
@@ -323,7 +375,7 @@ impl<T> SleepLock<T> {
     fn release(&self) {
         note_released(&self.class);
         self.held.store(false, Ordering::SeqCst);
-        self.parker.released();
+        self.parker.hand_on();
     }
 }
 
@@ -488,7 +540,7 @@ impl Progress {
 
     #[cfg(test)]
     pub fn wait_moved(&self, seen: u64) {
-        self.wait_past(seen);
+        while self.wait_past(seen) != ProgressEnd::Advanced {}
     }
 
     /// Host builds: park on the condition variable until the sequence moves.

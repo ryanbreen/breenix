@@ -5,7 +5,7 @@
 
 use crate::lock_core::Class;
 use crate::model::{self, Cpu, Event, IrqSpinLock, SpinLock};
-use crate::sleep_lock::SleepRwLock;
+use crate::sleep_lock::{SleepLock, SleepRwLock};
 use crate::validator::{Acquisition, Kind, Violation};
 
 fn fresh() {
@@ -303,6 +303,24 @@ fn a_guard_taken_before_per_cpu_init_and_dropped_after_leaves_the_depth() {
     drop(late_guard);
     drop(early_irq);
     assert_eq!(model::with(|cpu| (cpu.depth, cpu.irqs_enabled)), (0, true));
+}
+
+// ----------------------------------------------------------------- SleepLock
+
+/// A release wakes one contender. Each of them gets its turn: one that is
+/// left asleep beside a free lock hangs this test.
+#[test]
+fn contenders_of_a_sleep_lock_hand_it_on() {
+    const THREADS: u64 = 12;
+    const TURNS: u64 = 20_000;
+    let lock = SleepLock::new(0u64);
+    std::thread::scope(|scope| {
+        for _ in 0..THREADS {
+            scope.spawn(|| (0..TURNS).for_each(|_| *lock.lock() += 1));
+        }
+    });
+    assert_eq!(*lock.lock(), THREADS * TURNS);
+    assert!(lock.parks() > 0, "nobody had to wait");
 }
 
 // --------------------------------------------------------------- SleepRwLock
