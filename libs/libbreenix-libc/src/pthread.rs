@@ -146,11 +146,27 @@ struct Attr {
 /// The bytes of a pthread_attr_t this library reads, for a copy of one
 /// kept past the caller's (`mqueue`'s SIGEV_THREAD registrations).
 pub(crate) const ATTR_SIZE: usize = core::mem::size_of::<Attr>();
+/// The stack of a thread whose creator names no size: the soft RLIMIT_STACK as the program
+/// starts, or this where that is unlimited (pthread_create(3)). `startup` sets it. A stack takes
+/// memory only for the pages that its thread has used.
+static DEFAULT_STACK: AtomicUsize = AtomicUsize::new(2 * 1024 * 1024);
+
+fn set_default_stack(soft: u64) {
+    if soft != u64::MAX {
+        let size = usize::try_from(soft).unwrap_or(usize::MAX) & !(PAGE - 1);
+        DEFAULT_STACK.store(size.max(minimum_stack_size()), Relaxed);
+    }
+}
+
 impl Attr {
+    /// What pthread_attr_init gives, and a pthread_create without attributes.
+    fn initial() -> Self {
+        Self { size: DEFAULT_STACK.load(Relaxed), ..Self::new() }
+    }
     const fn new() -> Self {
         Self {
             stack: null_mut(),
-            size: 2 * 1024 * 1024,
+            size: 0,
             guard: PAGE,
             detached: 0,
             inherit: 0,
@@ -430,24 +446,28 @@ unsafe fn ehdr_start() -> usize {
     p
 }
 
+/// The soft RLIMIT_STACK.
+fn stack_limit() -> Option<u64> {
+    const RLIMIT_STACK: u64 = 3;
+    let mut limit = [0u64; 2];
+    let r = unsafe { raw::syscall4(nr::PRLIMIT64, 0, RLIMIT_STACK, 0, limit.as_mut_ptr() as u64) } as i64;
+    (r >= 0).then_some(limit[0])
+}
+
 /// The initial thread's stack as the kernel lays it out: the 16 AT_RANDOM
 /// bytes end at its top (else the page holding the environment's terminator
-/// does), and it grows down to RLIMIT_STACK within the kernel's 2 MiB growth
+/// does), and it grows down to RLIMIT_STACK within the kernel's 64 MiB growth
 /// ceiling. Nothing below it is reserved as a guard.
-unsafe fn initial_stack(random: usize, env_end: usize) -> Attr {
-    const RLIMIT_STACK: u64 = 3;
-    const GROWTH_CEILING: usize = 2 * 1024 * 1024;
+unsafe fn initial_stack(random: usize, env_end: usize, limit: Option<u64>) -> Attr {
+    const GROWTH_CEILING: usize = 64 * 1024 * 1024;
     let top = if random != 0 {
         rounded(random + 16, PAGE).unwrap()
     } else {
         rounded(env_end + 8, PAGE).unwrap()
     };
-    let mut limit = [0u64; 2];
-    let r = raw::syscall4(nr::PRLIMIT64, 0, RLIMIT_STACK, 0, limit.as_mut_ptr() as u64) as i64;
-    let size = if r < 0 {
-        GROWTH_CEILING
-    } else {
-        (limit[0].min(GROWTH_CEILING as u64) as usize & !(PAGE - 1)).min(top)
+    let size = match limit {
+        None => GROWTH_CEILING,
+        Some(soft) => (soft.min(GROWTH_CEILING as u64) as usize & !(PAGE - 1)).min(top),
     };
     let mut a = Attr::new();
     a.stack = (top - size) as *mut u8;
@@ -524,7 +544,9 @@ pub unsafe fn startup(envp: *const *const u8) {
     if t.is_null() {
         super::exit_group(127);
     }
-    (*t).attr = initial_stack(random, e as usize);
+    let limit = stack_limit();
+    limit.into_iter().for_each(set_default_stack);
+    (*t).attr = initial_stack(random, e as usize, limit);
     (*t).malloc_cache.bind_to_caller();
     let id = tid();
     (*t).id.store(id, Relaxed);
@@ -953,7 +975,7 @@ pub unsafe extern "C" fn pthread_create(
         return EAGAIN;
     }
     let a = if attr.is_null() {
-        Attr::new()
+        Attr::initial()
     } else {
         *(attr as *const Attr)
     };
@@ -1236,7 +1258,7 @@ pub unsafe extern "C" fn pthread_attr_init(a: *mut u8) -> i32 {
     if a.is_null() {
         return EINVAL;
     }
-    *(a as *mut Attr) = Attr::new();
+    *(a as *mut Attr) = Attr::initial();
     0
 }
 #[no_mangle]

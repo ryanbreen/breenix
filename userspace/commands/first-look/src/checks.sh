@@ -74,6 +74,7 @@ names() {
     same "/etc/hostname is the host's name" "$(cat /etc/hostname)" "$(uname -n)"
     zone=$(readlink -f /etc/localtime)
     same "date is in the zone of /etc/localtime" "$(unset TZ; date +%Z)" "$(TZ=${zone#/usr/share/zoneinfo/} date +%Z)"
+    same "a service has a port, which has its name" "$(getent services "$(getent services imaps | awk '{ print $2 }')" | awk '{ print $1 }')" imaps
     none "no empty greetings" "$(find /etc/issue /etc/motd -empty 2>&1)"
 }
 
@@ -90,6 +91,50 @@ places() {
     # execve(2) takes a name without a slash from the working directory, and this one has none.
     same "a bare name is no program" "$(cd /run/lock && start-stop-daemon -S -n no-such -a sh < /dev/null 2>&1 | grep -o 'No such file or directory')" \
         "No such file or directory"
+}
+
+# A new account, with the files that adduser gives it, and a umask that lets the group write.
+home() {
+    work=$(mktemp -d) && cp -R /etc/skel/. "$work" && cd "$work" || { bad=1; return; }
+    umask 002
+    echo 'set tabstop=3' > .vimrc
+    HOME=$work TERM=dumb vi -c 'redir! > seen' -c 'set tabstop?' -c 'redir END' -c q < /dev/null > /dev/null 2>&1
+    same "vi reads the .vimrc that its user made" "$(tr -d ' \n' < seen)" "tabstop=3"
+    same "bash shows who, where, and the folder" "$(HOME=$work TERM=dumb bash -lic 'echo "${PS1@P}"' 2> /dev/null)" \
+        "$(id -un)@$(uname -n):~\$ "
+    same "sh finds what the machine's owner adds" "$(HOME=$work sh -lc 'echo "$PATH"' | tr : '\n' | grep -x /usr/local/bin)" /usr/local/bin
+    mkdir bin
+    same "sh finds the user's own programs" "$(HOME=$work sh -lc 'echo "${PATH%%:*}"')" "$work/bin"
+    cd / && rm -rf "$work"
+}
+
+programs() {
+    same "arguments can have a quarter of the stack" "$(ulimit -S -s 4096 && getconf ARG_MAX)" $((4096 * 256))
+    # They take 1.4 MB with their pointers, and a quarter of 8 MiB is 2 MiB.
+    same "a command takes the names of 100,000 files" "$(/usr/bin/printf '%s\n' $(seq 100000) | tail -n 1)" 100000
+    # getauxval(3) of a debugger: AT_EUID is 12, and AT_NULL is last.
+    same "/proc/self/auxv has the user" "$(od -An -v -tu8 -w16 /proc/self/auxv | awk '$1 == 12 { print $2 }')" "$(id -u)"
+    same "/proc/self/auxv has an end" "$(od -An -v -tu8 -w16 /proc/self/auxv | tail -n 1 | tr -s ' ')" " 0 0"
+}
+
+# Not a case of the suite: rustc needs more than the 64 MiB that btest gives to a case.
+rust() {
+    work=$(mktemp -d) && cd "$work" || { bad=1; return; }
+    echo 'fn main() { println!("{}", std::env::consts::ARCH); }' > arch.rs
+    seen=$(rustc arch.rs 2>&1 && ./arch)
+    want="rustc: there is no Rust toolchain in /opt/breenix/rust"
+    [ ! -e /opt/breenix/rust/CURRENT ] || want=$(uname -m)
+    same "rustc builds for this machine, or says that it cannot" "$seen" "$want"
+    cd / && rm -rf "$work"
+}
+
+logs() {
+    said=$(logrotate -d -s /dev/null /etc/logrotate.conf 2>&1)
+    same "logrotate takes its settings" "$? $(echo "$said" | grep '^error')" "0 "
+    # blogd ends syslog, auth.log, and kernel.log at a size, and the files of logrotate the others.
+    same "each log has one that ends it" "$(for log in auth.log btmp kernel.log syslog wtmp; do
+        grep -rqE --exclude='*.factory' "^[^#]*/var/log/$log( |\$)" /etc/logrotate.d && echo "$log"; done)" "btmp
+wtmp"
 }
 
 # The job of one minute. Its line and its file are known by their names, so that `ran` can be
@@ -137,7 +182,7 @@ ran() {
     rm -rf "$work"
 }
 
-[ $# -gt 0 ] || set -- job generated devices disks processes names places ran
+[ $# -gt 0 ] || set -- job generated devices disks processes names places home programs rust logs ran
 for check; do
     "$check"
 done

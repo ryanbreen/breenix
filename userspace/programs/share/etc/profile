@@ -1,0 +1,11 @@
+# What a login shell does first: sh and psh go on with ~/.profile, and bash with
+# ~/.bash_profile, ~/.bash_login, or ~/.profile. bsh has /etc/bshrc and ~/.bshrc.
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+if [ -n "${BASH-}" ] && [ -r /etc/bash.bashrc ]; then
+    . /etc/bash.bashrc
+fi
+for file in /etc/profile.d/*.sh; do
+    if [ -r "$file" ]; then . "$file"; fi
+done
+unset file

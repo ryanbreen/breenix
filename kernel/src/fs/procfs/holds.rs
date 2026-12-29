@@ -390,6 +390,15 @@ pub(super) fn own_mounts() -> Result<Vec<u8>, u64> {
     }
 }
 
+/// `length` bytes of the memory of `p` from `at` on, as far as they are there.
+fn own_bytes(p: &Process, at: u64, length: u64) -> Result<Vec<u8>, u64> {
+    let mut data = Vec::new();
+    data.try_reserve_exact(length as usize).map_err(|_| 12u64)?;
+    let tables = p.address_space.as_ref().ok_or(2u64)?.tables();
+    tables.table.as_ref().ok_or(2u64)?.read_user_bytes(at, length, &mut data);
+    Ok(data)
+}
+
 pub(super) fn read(pid: u64, h: Hold, pids: &PidNs) -> Result<Vec<u8>, u64> {
     let id = ProcessId::new(pid);
     match h {
@@ -405,17 +414,14 @@ pub(super) fn read(pid: u64, h: Hold, pids: &PidNs) -> Result<Vec<u8>, u64> {
         }
         // proc_pid_environ(5). Read the initial string interval after argv.
         Hold::Environ => inspect(pid, |p| {
-            let mut data = Vec::new();
-            if let Some((addr, args, len)) = p.cmdline_area {
-                data.try_reserve_exact(len as usize).map_err(|_| 12u64)?;
-                let space = p.address_space.as_ref().ok_or(2u64)?;
-                let tables = space.tables();
-                tables
-                    .table
-                    .as_ref()
-                    .ok_or(2u64)?
-                    .read_user_bytes(addr + args, len, &mut data);
-            }
+            p.cmdline_area.map_or(Ok(Vec::new()), |area| own_bytes(p, area.strings + area.args, area.env))
+        }),
+        // proc_pid_auxv(5): the vector as exec left it on the stack, with its AT_NULL.
+        Hold::Auxv => inspect(pid, |p| {
+            let Some(area) = p.cmdline_area else { return Ok(Vec::new()) };
+            let mut data = own_bytes(p, area.auxv, area.strings - area.auxv)?;
+            let pairs = data.chunks_exact(16).position(|pair| pair[..8] == [0; 8]).map_or(0, |last| last + 1);
+            data.truncate(16 * pairs);
             Ok(data)
         }),
         // proc_pid_io(5). No delayed-write cancellation accounting.

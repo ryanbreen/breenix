@@ -1288,7 +1288,13 @@ fn lc_attr_default() -> CaseResult {
         let a = new_attr()?;
         let mut state = -1;
         rc("pthread_attr_getdetachstate", pthread_attr_getdetachstate(a.p(), &mut state)?)?;
-        check(state == PTHREAD_CREATE_JOINABLE, &format!("a new attribute object's detach state is {state}, not PTHREAD_CREATE_JOINABLE"))
+        check(state == PTHREAD_CREATE_JOINABLE, &format!("a new attribute object's detach state is {state}, not PTHREAD_CREATE_JOINABLE"))?;
+        // pthread_create(3): the limit as the program started, and 2 MiB where there is none.
+        let (mut limit, mut size) = ([0u64; 2], 0usize);
+        sys0("prlimit64(RLIMIT_STACK)", sc(nr::PRLIMIT64, &[0, 3, 0, limit.as_mut_ptr() as u64]))?;
+        rc("pthread_attr_getstacksize", pthread_attr_getstacksize(a.p(), &mut size)?)?;
+        let want = if limit[0] == u64::MAX { 2 * MIB } else { limit[0] as usize & !4095 };
+        check(size == want, &format!("a new attribute object's stack is {size}, not {want}"))
     })
 }
 
@@ -4499,7 +4505,7 @@ static SUITE: Suite = suite("threads", "Threads", &[
         case("detach-ended", "pthread_detach of a thread that has ended returns 0", lc_detach_ended),
         case("detach-many", "Linux policy: 256 detached threads that ended leave the process's resident memory within 1 MiB", lc_detach_many),
         case("rows-released", "10,000 threads created and joined leave the kernel heap within 1 MiB of where it started", lc_rows_released),
-        case("attr-default", "A new thread attribute object is PTHREAD_CREATE_JOINABLE", lc_attr_default),
+        case("attr-default", "A new thread attribute object is PTHREAD_CREATE_JOINABLE and has the soft RLIMIT_STACK as its stack size", lc_attr_default),
         case("attr-detached", "PTHREAD_CREATE_DETACHED reads back and a thread created with it runs", lc_attr_detached),
         case("attr-stacksize", "An 8 MiB pthread_attr_setstacksize reads back and its thread can use 6 MiB of stack", lc_attr_stacksize),
         case("attr-stack", "A thread created with pthread_attr_setstack runs on the memory it was given", lc_attr_stack),

@@ -3606,15 +3606,15 @@ fn frame_invalid() -> CaseResult {
         let mut child = Child::start(|| {
             if destination >= 3 {
                 if catch(SIGUSR1).is_err() { return 20; }
-                let (_, hard) = match getrlimit(RLIMIT_STACK) { Ok(v) => v, Err(_) => return 21 };
+                let (soft, hard) = match getrlimit(RLIMIT_STACK) { Ok(v) => v, Err(_) => return 21 };
                 let sp = match demand_stack_sp() { Ok(v) => v, Err(_) => return 28 };
                 if destination != 5 && prlimit(RLIMIT_STACK, 65536, hard) != 0 { return 22; }
                 if destination == 3 {
                     signal_at_sp(sp);
                 } else {
                     // The sibling borrows the owner's bounds and RLIMIT_STACK.
-                    // Case 5 leaves that limit alone and exceeds the 2 MiB window.
-                    let invalid_sp = if destination == 5 { sp - (2 << 20) } else { sp };
+                    // Case 5 leaves that limit alone and is all of it lower.
+                    let invalid_sp = if destination == 5 { sp - soft as usize } else { sp };
                     let thread = std::thread::spawn(move || signal_at_sp(invalid_sp));
                     if thread.join().is_err() { return 29; }
                 }

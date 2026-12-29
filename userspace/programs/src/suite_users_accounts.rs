@@ -637,3 +637,49 @@ fn accounts_audit() -> CaseResult {
         refused("user audit injection", try_open("/dev/kmsg", O_WRONLY), 13)
     })
 }
+
+/// The line of /etc/cron.d/locate, run as cron runs it, and then locate(1) of an ordinary user.
+fn accounts_locate() -> CaseResult {
+    let f = AccountFixture::new("locate");
+    f.add(&["-m"])?;
+    let name = format!("locate-case-{}", pid());
+    let ssh = Path::new("/root/.ssh");
+    let is_new = !ssh.exists();
+    fs::create_dir_all(ssh).map_err(|e| e.to_string())?;
+    let public = format!("/usr/local/share/{name}");
+    let private = [format!("/root/.ssh/{name}"), format!("{}/{name}", f.home)];
+    let result = locate_names(&f, &name, &public, &private);
+    for path in private.iter().chain([&public]) {
+        let _ = fs::remove_file(path);
+    }
+    if is_new {
+        let _ = fs::remove_dir(ssh);
+    }
+    result
+}
+fn locate_names(f: &AccountFixture, name: &str, public: &str, private: &[String; 2]) -> CaseResult {
+    if let Some(folder) = Path::new(public).parent() {
+        fs::create_dir_all(folder).map_err(|e| e.to_string())?;
+    }
+    for path in private.iter().map(String::as_str).chain([public]) {
+        fs::write(path, "").map_err(|e| format!("{path}: {e}"))?;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o644)).map_err(|e| format!("{path}: {e}"))?;
+    }
+    fs::set_permissions("/root/.ssh", fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
+    attrs(Path::new(&f.home), 0o700, f.account()?.uid, f.account()?.gid, true)?;
+    let table = fs::read_to_string("/etc/cron.d/locate").map_err(|e| e.to_string())?;
+    // Five fields of time, the account, and the command.
+    let command = table
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .find_map(|line| line.split_once(" root "))
+        .ok_or("/etc/cron.d/locate has no line for root")?
+        .1;
+    let out = Command::new("/bin/sh").args(["-c", command]).output().map_err(|e| e.to_string())?;
+    check(out.status.success(), &format!("{command}: {} {}", out.status, String::from_utf8_lossy(&out.stderr)))?;
+    as_user(A, || {
+        let out = Command::new("/usr/bin/locate").arg(name).output().map_err(|e| e.to_string())?;
+        let seen = String::from_utf8_lossy(&out.stdout);
+        if seen.trim_end() == public { Ok(()) } else { Err(format!("locate gave {seen:?}, not {public} alone")) }
+    })
+}

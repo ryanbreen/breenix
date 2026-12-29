@@ -468,7 +468,7 @@ impl Fresh {
             return Err(EPERM as u64);
         }
         let set_file_capabilities = cred.has(super::capability::SETFCAP, Over::Own);
-        let processes = super::limits::callers_processes();
+        let processes = super::limits::callers(super::limits::NPROC);
         UserNs::new(parent, (cred.euid, cred.egid), set_file_capabilities, processes, inode, Some(charge))
             .map_err(|errno| errno as u64)
     }

@@ -11,7 +11,7 @@
 #if defined(__BREENIX_POSIX)
 
 /* Runtime-invariant and pathname limits. */
-#define ARG_MAX 524288
+/* ARG_MAX follows the limit of the stack: ask sysconf(_SC_ARG_MAX). */
 #define CHILD_MAX 1024
 #define LINK_MAX 32000 /* ext2's link limit, as pathconf reports */
 #define MAX_CANON 4096
