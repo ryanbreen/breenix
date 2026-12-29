@@ -238,6 +238,8 @@ pub mod fs {
         }
         pub mod file {
             pub struct OpenFile;
+            #[derive(Clone, Copy)]
+            pub struct ListingEnd;
         }
         #[derive(Debug)]
         pub struct VNode {

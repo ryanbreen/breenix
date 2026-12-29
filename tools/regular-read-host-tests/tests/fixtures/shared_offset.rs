@@ -174,22 +174,29 @@ mod fs {
                 pub node: std::sync::Arc<crate::Node>,
             }
             pub struct DirName<'a> { pub ino: u64, pub kind: u8, pub name: &'a [u8] }
+            /// The fixture's listing remembers no end.
+            #[derive(Clone, Copy)]
+            pub enum ListingEnd {}
+            pub struct Listed { pub next: u64, pub end: Option<ListingEnd> }
             #[allow(dead_code)] // Only the scalar fixture lists directories.
             impl OpenFile {
                 pub fn new(fs: std::sync::Arc<crate::Backend>, node: std::sync::Arc<crate::Node>) -> Self {
                     Self { fs, node }
                 }
                 pub fn listed(&self) {}
+                pub fn still_ends(&self, _: u64, end: ListingEnd) -> bool { match end {} }
                 /// A stored directory with `crate::NAMES`.
                 pub fn dirent_names(
                     &self, start: u64,
                     emit: &mut dyn FnMut(DirName<'_>, u64) -> Result<bool, crate::fs::errno::Errno>,
-                ) -> Result<u64, crate::fs::errno::Errno> {
+                ) -> Result<Listed, crate::fs::errno::Errno> {
                     crate::listing_begins();
                     for (at, name) in (0..).zip(crate::NAMES).skip(start as usize) {
-                        if !emit(DirName { ino: 1, kind: 0, name: name.as_bytes() }, at + 1)? { return Ok(at) }
+                        if !emit(DirName { ino: 1, kind: 0, name: name.as_bytes() }, at + 1)? {
+                            return Ok(Listed { next: at, end: None });
+                        }
                     }
-                    Ok(crate::NAMES.len() as u64)
+                    Ok(Listed { next: crate::NAMES.len() as u64, end: None })
                 }
             }
         }
@@ -571,7 +578,7 @@ impl StubFile {
     fn getdents(&self, _: u64, _: usize) -> Result<u64, u64> { unreachable!() }
     fn as_any(&self) -> &dyn std::any::Any { self }
 }
-struct DirectoryFile { open: fs::vfs::file::OpenFile, position: u64 }
+struct DirectoryFile { open: fs::vfs::file::OpenFile, position: u64, ended: Option<fs::vfs::file::ListingEnd> }
 const DT_DIR: u8 = 4;
 
 const NAMES: [&str; 5] = [".", "..", "a", "b", "c"];
@@ -824,7 +831,7 @@ fn stored_directory() -> FdKind {
         resume: Mutex::new(mpsc::sync_channel(0).1),
     });
     let open = fs::vfs::file::OpenFile { fs, node: Arc::new(Node { ino: 1 }) };
-    FdKind::Directory(Arc::new(Mutex::new(DirectoryFile { open, position: 0 })))
+    FdKind::Directory(Arc::new(Mutex::new(DirectoryFile { open, position: 0, ended: None })))
 }
 
 /// The names of one getdents64 call with room for two of `NAMES`.

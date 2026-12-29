@@ -100,6 +100,8 @@ pub struct DirectoryFile {
     /// The namespace mount entered by the walk. A bind shares its backing VNode.
     pub namespace_mount: usize,
     pub position: u64, // getdents64 cookie: byte offset of the next record
+    /// The end that the last getdents64 found, if it did.
+    pub ended: Option<crate::fs::vfs::file::ListingEnd>,
     /// Keep the namespace mount busy until the last reference to this description closes.
     pub(crate) mount_pin: crate::fs::vfs::mount_table::MountPin,
 }
