@@ -62,6 +62,7 @@ pub mod memory {
     pub use virtio_net_host_tests::memory::dma;
 }
 
+#[allow(dead_code)] // The states that netlink names too.
 #[path = "../../../kernel/src/net/socket_rows.rs"]
 mod socket_rows;
 use net::ip;

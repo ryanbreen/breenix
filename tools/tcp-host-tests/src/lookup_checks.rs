@@ -127,6 +127,43 @@ fn socket_accept_stream_reservation_keeps_child_queued_on_failure() {
     assert_eq!(tcp_pending_accept_depth(id), 0);
 }
 
+/// listen(2): one more than the backlog can wait, and the SYN after them is
+/// dropped, so that its sender tries again, not reset. Handshakes under way have
+/// a limit of their own. Both numbers are what a Linux container did.
+#[test]
+fn a_listener_that_is_behind_drops_a_syn_and_does_not_reset_it() {
+    let _clock = harness::lock(1000);
+    let _fixture = Fixture::new();
+    let port = 15040;
+    let id = tcp_listen(LOCAL_IP, port, 2, ProcessId(1), false, 64, DEFAULT_RCVBUF, 0, None).unwrap();
+    // The flags of the answer to a SYN, whose handshake then ends if `whole`.
+    let knock = |peer: u16, whole: bool| {
+        deliver(LOCAL_IP, port, peer, 19, 0, TcpFlags::syn());
+        let reply = harness::take_sent(port).pop()?;
+        if whole {
+            deliver(LOCAL_IP, port, peer, 20, reply.seq.wrapping_add(1), TcpFlags::ack());
+        }
+        Some((reply.flags & 2 != 0, reply.flags & 4 != 0))
+    };
+    let queue = || {
+        let row = rows(false).unwrap().next().unwrap().0;
+        assert!(proc_net_tcp(false).unwrap().contains(&format!(" 0A 00000000:{:08X} ", row.rx)));
+        (row.rx, row.tx)
+    };
+    for waiting in 0..3 {
+        assert_eq!(queue(), (waiting, 2));
+        assert_eq!(knock(1000 + waiting as u16, true), Some((true, false)));
+    }
+    assert_eq!(knock(2000, true), None);
+    assert_eq!(queue(), (3, 2));
+    tcp_accept(id).unwrap();
+    assert_eq!(knock(2000, true), Some((true, false)));
+    // None of these is waiting for accept.
+    tcp_accept(id).unwrap();
+    let begun = (3000..4000).filter(|peer| knock(*peer, false).is_some()).count();
+    assert_eq!((begun, queue()), (256, (2, 2)));
+}
+
 fn visits(index: Index, f: impl FnOnce()) -> usize {
     VISITS.set([0; 3]);
     f();

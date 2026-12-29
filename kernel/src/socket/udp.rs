@@ -11,8 +11,8 @@ use spin::Mutex;
 use super::addr::SockAddr;
 use super::addr6::{check_bind, marks, way, Asked, Name, Way};
 use super::datagram::{
-    forgets_errors, forgets_paths, named, poll_bits, takes_from, too_big, Arrival, ErrorQueue, PacketQueue,
-    Refused, Report, Wants, MSG_ERRQUEUE,
+    forgets_errors, forgets_paths, group_link, hears, named, poll_bits, takes_from, too_big, Arrival,
+    ErrorQueue, PacketQueue, Refused, Report, Sending, Wants, MSG_ERRQUEUE,
 };
 use super::object::{ProtoOps, RecvMsg, SendMsg, Socket, SocketProto};
 use super::wait::wait_until;
@@ -22,6 +22,7 @@ use crate::net::icmp::Cause;
 use crate::net::inet6::{self, Sender};
 use crate::net::interface::{Link, NetConfig};
 use crate::net::ip::{Bound, Ip};
+use crate::net::ipv4::{is_multicast, PROTOCOL_UDP};
 use crate::net::ipv6::{self, Marks};
 use crate::net::udp::payload_max;
 use crate::syscall::errno::{
@@ -50,6 +51,8 @@ struct Header {
     src_port: u16,
     dst_port: u16,
     marks: Marks,
+    /// The interface for one to an IPv4 group, if one is chosen.
+    link: Option<Link>,
 }
 struct UdpCork {
     header: Header,
@@ -507,7 +510,7 @@ pub fn deliver(
             let SocketProto::Udp(udp) = &sk.proto else {
                 continue;
             };
-            if takes_from(&sk, arrival.link) && with_locked_masked(udp, |s| score(s, *number).is_some()) {
+            if hears(&sk, arrival) && with_locked_masked(udp, |s| score(s, *number).is_some()) {
                 give(sk, *number);
             }
         }
@@ -630,11 +633,16 @@ impl ProtoOps for UdpSock {
                 Asked { flags: msg.flags, info: msg.info.as_ref(), info6: msg.control6.info.as_ref() };
             let wildcard = Ip::any(sk.family == AF_INET6);
             let way = way_from(config, sk, &to, s.local, s.source, wildcard, &asked)?;
+            let link = match (&msg.info, &msg.control6.info) {
+                (Some(info), _) => info.link,
+                (None, info) => info.and_then(|info| info.link),
+            };
             let header = Header {
                 way,
                 src_port: s.local.ok_or(EADDRNOTAVAIL)?.1,
                 dst_port: to.port,
                 marks: marks(sk, way.dst, &msg.control6),
+                link: group_link(sk, link),
             };
             let most = payload_max(way.dst);
             if s.cork.is_none() && msg.flags & MSG_MORE == 0 {
@@ -814,7 +822,8 @@ fn connect_way(config: &NetConfig, sk: &Socket, name: &Name, local: Ip) -> Resul
         if crate::net::is_broadcast_addr_in(config, v4) && !sk.common.broadcast() {
             return Err(EACCES);
         }
-        if !name.addr.is_any() && !crate::net::reaches_in(config, v4) {
+        // `way` finds one to a group its interface.
+        if !name.addr.is_any() && !is_multicast(v4) && !crate::net::reaches_in(config, v4) {
             return Err(ENETUNREACH);
         }
     }
@@ -843,12 +852,11 @@ fn way_from(
 
 /// Give a datagram to IP.
 fn transmit(sk: &Socket, header: &Header, data: &[u8]) -> Result<(), crate::net::TxError> {
-    let Header { way: Way { src, dst }, src_port, dst_port, marks } = *header;
+    let Header { way: Way { src, dst }, src_port, dst_port, marks, link } = *header;
     if let (Some(src), Some(dst)) = (src.as_v4(), dst.as_v4()) {
         let packet = crate::net::udp::try_build_udp_packet(src, dst, src_port, dst_port, data)?;
-        let mode = sk.common.with_opts(|o| o.pmtudisc);
-        let protocol = crate::net::ipv4::PROTOCOL_UDP;
-        return crate::net::ip_output_as(src, dst, protocol, marks.hop_limit, &packet, mode);
+        let sending = Sending::of(sk, marks, link);
+        return crate::net::ip_output_as(src, dst, PROTOCOL_UDP, sending.fields(), &packet, sending.mode);
     }
     let (src, dst) = (&src.as_v6(), &dst.as_v6());
     let packet = crate::net::udp::try_build_udp6_packet(src, dst, src_port, dst_port, data)?;

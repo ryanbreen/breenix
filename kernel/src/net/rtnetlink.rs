@@ -510,8 +510,8 @@ fn look_up(request: &Request, answer: &mut Answer) -> Result<(), Refusal> {
             let link = config.link_to(to).ok_or(ENETUNREACH)?;
             let hop = config.route(to).map_or(to, |hop| hop.next_hop(to));
             let kind = match link {
+                _ if config.is_broadcast(to) => RTN_BROADCAST,
                 Link::Loopback => RTN_LOCAL,
-                Link::Ethernet if config.is_broadcast(to) => RTN_BROADCAST,
                 Link::Ethernet => RTN_UNICAST,
             };
             (kind, link, Ip::from(if kind == RTN_UNICAST { hop } else { to }), Ip::from(config.source(to)))

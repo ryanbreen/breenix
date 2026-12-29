@@ -698,7 +698,7 @@ impl Port {
         // 73. Multicast filters: the hash registers set to ones while the
         //     interface's list (SIOCADDMULTI) has a group, else left at their
         //     reset zeros (p. 137).
-        write_multicast_hash(f, ALL_MULTICAST.load(Ordering::Acquire));
+        write_receive_filter(f, ALL_MULTICAST.load(Ordering::Acquire), PROMISCUOUS.load(Ordering::Acquire));
         // MSI with untagged status (the MSI Mode register's note, p. 470).
         f.set_bits(MSI_MODE, MODE_ENABLE | MSI_MODE_SINGLE_SHOT_DISABLE);
     }
@@ -1088,25 +1088,30 @@ pub fn is_initialized() -> bool {
 /// Whether the ports receive multicast frames to any group, kept for init
 /// step 73.
 static ALL_MULTICAST: AtomicBool = AtomicBool::new(false);
+/// Whether they receive the frames for other hosts, kept likewise.
+static PROMISCUOUS: AtomicBool = AtomicBool::new(false);
 
 /// Ones in the four hash registers pass any multicast group; zeros pass no
 /// group (Section 6, "Setup multicast filters", p. 137). The stack's own
 /// list then decides what it keeps, so no hash of each group is needed.
-fn write_multicast_hash(f: &Function, all: bool) {
+fn write_receive_filter(f: &Function, all: bool, promiscuous: bool) {
     let value = if all { u32::MAX } else { 0 };
     for register in 0..MAC_HASH_REGISTERS {
         f.write32(MAC_HASH_0 + 4 * register, value);
     }
+    let mode = f.read32(RX_MAC_MODE) & !RX_MAC_MODE_PROMISCUOUS;
+    f.write32(RX_MAC_MODE, if promiscuous { mode | RX_MAC_MODE_PROMISCUOUS } else { mode });
 }
 
-/// Receive multicast frames to any group, or to no group, on each attached
-/// port.
-pub fn set_all_multicast(all: bool) {
+/// Receive multicast frames to any group, or to no group, and with
+/// `promiscuous` every frame, on each attached port.
+pub fn set_receive_filter(all: bool, promiscuous: bool) {
     ALL_MULTICAST.store(all, Ordering::Release);
+    PROMISCUOUS.store(promiscuous, Ordering::Release);
     let _guard = crate::net::net_lock_guard();
     let ports = ATTACHED.lock();
     for port in ports.iter() {
-        write_multicast_hash(&port.f, all);
+        write_receive_filter(&port.f, all, promiscuous);
     }
 }
 

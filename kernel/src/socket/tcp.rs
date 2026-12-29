@@ -386,6 +386,7 @@ fn binding(sk: &Socket, addr: Ip) -> Bound {
 fn fields(sk: &Socket) -> IpFields {
     sk.common.with_opts(|o| IpFields {
         ttl: o.ttl,
+        tos: o.tos,
         hops: o.hops,
         traffic_class: o.traffic_class & !ECN,
         fit: o.fit(),
@@ -535,7 +536,7 @@ impl ProtoOps for TcpSock {
             Ok(socket) => {
                 socket.common.with_opts(|o| {
                     if conn.remote_ip.is_v4() {
-                        o.ttl = marks.hop_limit;
+                        (o.ttl, o.tos) = (marks.hop_limit, marks.traffic_class);
                     } else {
                         (o.hops, o.traffic_class) = (Some(marks.hop_limit), marks.traffic_class);
                     }
@@ -853,10 +854,14 @@ fn name(sk: &Socket, addr: Ip, port: u16) -> SockAddr {
 /// IPv4 socket at no address, net/tcp.rs chooses the one to send from.
 fn way(sk: &Socket, to: &Name, local: Ip) -> Result<Way, i32> {
     if sk.family == AF_INET6 {
-        addr6::way(&crate::net::config(), sk, to, local, &Asked::default())
-    } else {
-        Ok(Way { src: local, dst: to.addr })
+        return addr6::way(&crate::net::config(), sk, to, local, &Asked::default());
     }
+    let (config, dst) = (crate::net::config(), to.addr.v4_part());
+    let far = || !config.is_local(dst) && !crate::net::on_link_in(&config, dst);
+    if sk.common.with_opts(|o| o.dontroute) && !to.addr.is_any() && far() {
+        return Err(errno::ENETUNREACH);
+    }
+    Ok(Way { src: local, dst: to.addr })
 }
 
 /// recv(MSG_OOB): the urgent byte alone, and never a wait for it. Its room is

@@ -8,12 +8,13 @@
 
 use super::addr::SockAddr;
 use super::control::{Control6, PktInfo, PktInfo6};
-use super::datagram::{scope_of, source_for as source_for_v4};
+use super::datagram::{on_link_only, scope_of, source_for as source_for_v4};
 use super::object::Socket;
 use super::opts::MULTICAST_HOPS_DEFAULT;
 use crate::net::inet6;
 use crate::net::interface::{Link, NetConfig};
 use crate::net::ip::Ip;
+use crate::net::ipv4::is_multicast;
 use crate::net::ipv6::{self, Addr, Marks, LOOPBACK, UNSPECIFIED};
 use crate::syscall::errno::{
     EADDRNOTAVAIL, EAFNOSUPPORT, EINVAL, ENETUNREACH, ENODEV,
@@ -21,8 +22,6 @@ use crate::syscall::errno::{
 
 const AF_INET6: u16 = 10;
 const LOCALHOST_V4: [u8; 4] = [127, 0, 0, 1];
-/// send(2).
-const MSG_DONTROUTE: u32 = 0x4;
 
 /// An address given to an IP socket, as its family writes it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -191,7 +190,7 @@ pub fn source_for(
     if link != Link::Ethernet || !inet6::on() {
         return Err(ENETUNREACH);
     }
-    if !own && !group && !inet6::reaches(dst, flags & MSG_DONTROUTE != 0) {
+    if !own && !group && !inet6::reaches(dst, on_link_only(sk, flags)) {
         return Err(ENETUNREACH);
     }
     match source {
@@ -241,19 +240,23 @@ pub fn check_bind(sk: &Socket, name: &Name) -> Result<(), i32> {
     let config = crate::net::config();
     let known = name.addr.is_any()
         || crate::net::is_local_addr_in(&config, v4)
-        || sk.kind == SOCK_DGRAM && crate::net::is_broadcast_addr_in(&config, v4);
+        || sk.kind == SOCK_DGRAM && (is_multicast(v4) || crate::net::is_broadcast_addr_in(&config, v4));
     if known { Ok(()) } else { Err(EADDRNOTAVAIL) }
 }
 
 const SOCK_DGRAM: u16 = 2;
 
 /// The hop limit and the traffic class of a packet to `dst`: what the send
-/// asked for, and otherwise what the socket's options say. An IPv4 packet has
-/// IP_TTL alone.
+/// asked for, and otherwise what the socket's options say. An IPv4 packet has a
+/// time to live and a type of service in their place.
 pub fn marks(sk: &Socket, dst: Ip, control: &Control6) -> Marks {
     sk.common.with_opts(|o| {
         if dst.is_v4() {
-            return Marks::from(o.ttl);
+            let ttl = if is_multicast(dst.v4_part()) { o.multicast_ttl4 } else { o.ttl };
+            return Marks {
+                hop_limit: control.ttl.unwrap_or(ttl),
+                traffic_class: control.tos.unwrap_or(o.tos),
+            };
         }
         let group = ipv6::is_multicast(&dst.as_v6());
         let hops = if group { Some(o.multicast_hops) } else { o.hops };
