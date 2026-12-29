@@ -177,7 +177,8 @@ enum SocketProto {
     Unix,
 }
 const MSG_OOB: u32 = 1;
-fn socket_from_fd(_fd: i32) -> Result<(Socket, u32), i32> {
+type Open = (Socket, u32);
+fn socket_from_fd(_fd: i32) -> Result<Open, i32> {
     Ok((Socket { family: AF_UNIX, kind: SOCK_STREAM, proto: SocketProto::Unix }, 0))
 }
 fn receive_bytes(

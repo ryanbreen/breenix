@@ -1402,7 +1402,7 @@ fn a_mapping_for_the_first_2_gigabytes_never_lands_above_them() {
 #[test]
 fn readable_shared_memory_is_executable_under_read_implies_exec() {
     let _lock = kernel_fixture();
-    let file = ipc_file(fd_number(object::open_path("/dev/shm/reads-execute", 0xc2, 0o600, None)));
+    let file = ipc_file(fd_number(open_path("/dev/shm/reads-execute", 0xc2, 0o600, None)));
     file.truncate(4096).unwrap();
     let given = |prot| {
         let flags = memory::vma::MmapFlags::from_bits_truncate(1);
