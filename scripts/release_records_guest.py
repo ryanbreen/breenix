@@ -38,6 +38,12 @@ def with_overlay(records):
 with_overlay(release_records)
 
 
+def tally(cases):
+    """How many cases passed, failed, and are not for Breenix."""
+    statuses = [status for status, _ in cases.values()]
+    return tuple(statuses.count(status) for status in ("pass", "fail", "unsupported"))
+
+
 def guest(summary):
     """Read the final btest summary, never the stream of progress events."""
     tree = summary["tree"]
@@ -63,10 +69,12 @@ def guest(summary):
             case = row["id"]
             if case in cases or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", case):
                 raise ValueError("invalid or repeated guest case")
-            status = {"pass": "pass", "fail": "fail", "error": "fail"}[row["status"]]
-            cases[case] = (status, None)
-        passed = sum(status == "pass" for status, _ in cases.values())
-        if (suite["passed"], suite["failed"]) != (passed, len(cases) - passed):
+            status = {"pass": "pass", "fail": "fail", "error": "fail", "unsupported": "unsupported"}[row["status"]]
+            # btest gives a word for what Breenix lacks. The table has one reason for them all.
+            cases[case] = (status, "host lacks the facility" if status == "unsupported" else None)
+        counts = tally(cases)
+        # A summary from before December 29, 2026 has no count of unsupported cases.
+        if (suite["passed"], suite["failed"], suite.get("unsupported", 0)) != counts:
             raise ValueError("guest counts disagree with cases")
         suites[command] = cases
     if not suites or sorted(suites) != sorted(summary["selection"]):
@@ -111,10 +119,10 @@ def save_guest(commit, suites, arch, binaries, checkout):
         output = subprocess.check_output([runner, "--option-map", "--extra-rows", suite],
                                          input=OVERLAY.read_bytes())
         options = coverage(command, cases, json.loads(output))
-        rows = [dict(id=case, status=status, detail=None) for case, (status, _) in cases.items()]
-        passed = sum(row["status"] == "pass" for row in rows)
+        rows = [dict(id=case, status=status, detail=reason) for case, (status, reason) in cases.items()]
+        passed, failed, unsupported = tally(cases)
         save(dict(host="breenix", arch=arch, form="individual", program=command, cases=rows, options=options,
-                  passed=passed, failed=len(rows) - passed, unsupported=0), commit)
+                  passed=passed, failed=failed, unsupported=unsupported), commit)
 
 
 def main():
@@ -137,8 +145,8 @@ def main():
         save_guest(commit, suites, args.arch, binaries, args.breenix.resolve())
     print(*CASE_FIELDS, sep="\t")
     for command, cases in suites.items():
-        for case, (status, _) in cases.items():
-            print(command, case, status, "-", commit, sep="\t")
+        for case, (status, reason) in cases.items():
+            print(command, case, status, reason or "-", commit, sep="\t")
 
 
 if __name__ == "__main__":

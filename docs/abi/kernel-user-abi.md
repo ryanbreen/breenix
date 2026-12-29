@@ -57,6 +57,8 @@ Each of these answers as a Linux without that option does.
 - **The attribute A (FS_NOATIME_FL).** BreenFS stores the attributes i, a, and d, and refuses others with EOPNOTSUPP.
 - **A count of inodes on BreenFS.** statfs(2) shows 0 of 0, as for other file systems that have no limit, since
   BreenFS makes an inode whenever there is room for one.
+- **IP tunnels.** The requests of ip-tunnel(8) find no tunnel (ENODEV), and one that adds a tunnel fails with
+  EOPNOTSUPP. So there is no device such as tunl0 or gre0.
 - **MMAP_PAGE_ZERO.** personality(2) takes the flag, and page 0 stays unmapped.
 - **Clocks that wake a machine.** CLOCK_REALTIME_ALARM and CLOCK_BOOTTIME_ALARM can be read, and a machine that never
   suspends has no use for a timer on them: those fail with EINVAL, as do timers on CLOCK_TAI.

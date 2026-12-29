@@ -94,17 +94,19 @@ class GuestRecordsTest(unittest.TestCase):
 
     def test_guest_table_keeps_errors_and_rejects_cache_hits(self):
         path = self.base / "guest.json"
-        suite = {"pkg": "echo", "build": {"status": "ok"}, "passed": 1, "failed": 1,
+        suite = {"pkg": "echo", "build": {"status": "ok"}, "passed": 1, "failed": 1, "unsupported": 1,
                  "cases": [{"id": "literal", "status": "pass"},
-                           {"id": "group", "status": "error", "error": "private"}]}
+                           {"id": "group", "status": "error", "error": "private"},
+                           {"id": "tunnel", "status": "unsupported", "reason": "ip-tunnels"}]}
         summary = {"kind": "summary", "selection": ["echo"], "unknown": [],
                    "tree": {"commit": COMMIT, "dirty": False}, "suites": [suite]}
         path.write_text(json.dumps(summary))
         result = self.script("release_records_guest.py", "--btest", path)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, "command\tcase\tstatus\treason\torigin\n"
-                         f"echo\tliteral\tpass\t-\t{COMMIT}\necho\tgroup\tfail\t-\t{COMMIT}\n")
-        for change in ({"failed": 0}, {"status": "already-passed"}, {"cases": []}):
+                         f"echo\tliteral\tpass\t-\t{COMMIT}\necho\tgroup\tfail\t-\t{COMMIT}\n"
+                         f"echo\ttunnel\tunsupported\thost lacks the facility\t{COMMIT}\n")
+        for change in ({"failed": 0}, {"unsupported": 0}, {"status": "already-passed"}, {"cases": []}):
             summary["suites"] = [{**suite, **change}]
             path.write_text(json.dumps(summary))
             result = self.script("release_records_guest.py", "--btest", path)
