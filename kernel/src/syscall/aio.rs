@@ -70,20 +70,24 @@ const HAS_EVENTFD: u32 = 1;
 const MOST: u64 = 65536;
 static HELD: AtomicU64 = AtomicU64::new(0);
 
-/// A context's part of `HELD`.
-struct Share(u64);
+/// A context's part of `HELD`, 0 once it is given back.
+struct Share(AtomicU64);
 
 impl Share {
     fn take(events: u64) -> Result<Self, u64> {
         HELD.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |held| (held + events <= MOST).then_some(held + events))
-            .map(|_| Self(events))
+            .map(|_| Self(AtomicU64::new(events)))
             .map_err(|_| EAGAIN as u64)
+    }
+
+    fn give_back(&self) {
+        HELD.fetch_sub(self.0.swap(0, Ordering::Relaxed), Ordering::Relaxed);
     }
 }
 
 impl Drop for Share {
     fn drop(&mut self) {
-        HELD.fetch_sub(self.0, Ordering::Relaxed);
+        self.give_back();
     }
 }
 
@@ -102,7 +106,7 @@ pub struct Context {
     memory: Arc<Mem>,
     /// The places of the ring.
     places: u32,
-    _share: Share,
+    share: Share,
     ring: SleepLock<Ring>,
     /// Requests that are being done, each of which keeps a place. It changes with `ring`
     /// locked.
@@ -115,6 +119,14 @@ pub struct Context {
 
 struct Ring {
     tail: u32,
+}
+
+impl Context {
+    /// No thread is left in its address space, whose memory may go later than the
+    /// process is seen to end: its events are free for others now.
+    pub fn left(&self) {
+        self.share.give_back();
+    }
 }
 
 fn space() -> Result<Arc<AddressSpace>, u64> {
@@ -151,7 +163,7 @@ fn setup(most: u32, at: u64) -> Result<u64, u64> {
     let context = Context {
         memory: memory.clone(),
         places,
-        _share: share,
+        share,
         ring: SleepLock::new(Ring { tail: 0 }),
         moving: AtomicU32::new(0),
         told: AtomicU32::new(0),

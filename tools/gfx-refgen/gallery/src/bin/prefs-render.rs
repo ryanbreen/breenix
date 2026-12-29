@@ -39,7 +39,7 @@ guest:x:1002:1002::/home/guest:/bin/bsh\n";
 
 fn prefs(uid: u32, pane: Pane) -> Prefs {
     let about = about::About {
-        kernel: "Breenix version 0.1.0 (kernel) (rustc 1.94.0-nightly) #1 commit=407c1b722fadfa714".into(),
+        kernel: "Breenix version 6.12.0-breenix (kernel) (rustc 1.94.0-nightly) #1 commit=407c1b722fadfa714".into(),
         userland: Ok("breenix-userland 0.9.2".into()),
         machine: "aarch64",
         processors: Ok(4),

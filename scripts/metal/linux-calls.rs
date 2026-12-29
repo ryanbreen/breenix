@@ -55,7 +55,8 @@ numbers! {
     SETTIMEOFDAY = 170, 164; CLOCK_SETTIME = 112, 227; CLOCK_ADJTIME = 266, 305; ADJTIMEX = 171, 159;
     IO_SETUP = 0, 206; IO_DESTROY = 1, 207; IO_SUBMIT = 2, 209; IO_CANCEL = 3, 210; IO_GETEVENTS = 4, 208;
     IO_PGETEVENTS = 292, 333; EVENTFD2 = 19, 290; SENDFILE = 71, 40; CLONE = 220, 56; WAIT4 = 260, 61;
-    DUP3 = 24, 292; MUNMAP = 215, 11; CAPSET = 91, 126;
+    DUP3 = 24, 292; MUNMAP = 215, 11; CAPSET = 91, 126; MREMAP = 216, 25; RENAMEAT2 = 276, 316; PREADV = 69, 295;
+    PWRITEV = 70, 296;
 }
 
 const AT_FDCWD: u64 = -100i64 as u64;
@@ -631,6 +632,18 @@ fn full_pipes() {
     show("to a full pipe, O_NONBLOCK", call(SENDFILE, [to, a, 0, 100]));
     call(FCNTL, [to, 4, O_WRONLY]);
     show("to a full pipe, which waits", alarmed(false, 0, || call(SENDFILE, [to, a, 0, 100])));
+    // Room comes first, also for an input that has no more bytes.
+    call(LSEEK, [a, 0, 2]);
+    show("at the end of the file, which waits", alarmed(false, 0, || call(SENDFILE, [to, a, 0, 100])));
+    show("splice there, which waits", alarmed(false, 0, || splice(a, NONE, to, NONE, 100, 0)));
+    show("splice there, NONBLOCK", splice(a, NONE, to, NONE, 100, NONBLOCK));
+    let ends = pipe(0);
+    close(ends[1]);
+    show("splice of a pipe without a writer, which waits", alarmed(false, 0, || splice(ends[0], NONE, to, NONE, 100, 0)));
+    show("splice of it, NONBLOCK", splice(ends[0], NONE, to, NONE, 100, NONBLOCK));
+    show("tee of it, NONBLOCK", call(TEE, [ends[0], to, 100, NONBLOCK]));
+    close(ends[0]);
+    call(LSEEK, [a, 0, 0]);
 
     // The pipe's bytes go into the file that sendfile waits to read from, by the same open
     // file, whose position both use.
@@ -678,6 +691,13 @@ fn vectors() {
     show("at the position", call(PREADV2, [a, at(&into), 2, u64::MAX, 0, 0]));
     show("the position", position(a));
     show("at -2", call(PREADV2, [a, at(&into), 2, -2i64 as u64, 0, 0]));
+    // One register has the whole offset, and the next one, for its high half where
+    // registers have 32 bits, says nothing.
+    for (what, number) in [("preadv2 with a high half", PREADV2), ("preadv with a high half", PREADV)] {
+        out.fill(0);
+        show(what, call(number, [a, at(&into), 2, 500, 1, 0]));
+        show("the bytes at the low half", out.iter().enumerate().all(|(place, byte)| *byte == pattern(500 + place)) as i64);
+    }
     show("RWF_HIPRI", call(PREADV2, [a, at(&into), 2, 0, 0, 1]));
     // Not each filesystem of Linux knows this one.
     let quick = call(PREADV2, [a, at(&into), 2, 0, 0, 8]);
@@ -690,6 +710,9 @@ fn vectors() {
     let from = [at("0123456789"), 6, at("0123456789") + 6, 4];
     show("a write at an offset", call(PWRITEV2, [b, at(&from), 2, 100, 0, 0]));
     show("the position", position(b));
+    show("pwritev2 with a high half", call(PWRITEV2, [b, at(&from), 2, 100, 1, 0]));
+    show("pwritev with a high half", call(PWRITEV, [b, at(&from), 2, 100, 1, 0]));
+    show("the size", size(b));
     show("a write at the position", call(PWRITEV2, [b, at(&from), 2, u64::MAX, 0, 0]));
     show("the position", position(b));
     show("RWF_DSYNC", call(PWRITEV2, [b, at(&from), 2, 0, 0, 2]));
@@ -881,6 +904,8 @@ fn descriptors() {
     call(UNLINKAT, [AT_FDCWD, at("d/e\0"), 0x200]);
     call(UNLINKAT, [AT_FDCWD, at("d\0"), 0x200]);
 
+    moved_away(BENEATH, IN_ROOT);
+
     say("-- pidfd_getfd\n");
     let own = call(GETPID, []) as u64;
     let me = call(PIDFD_OPEN, [own, 0]) as u64;
@@ -916,6 +941,64 @@ fn descriptors() {
     show("MLOCK_ONFAULT", call(MLOCK2, [page, 8192, 1]));
     show("an unknown flag", call(MLOCK2, [page, 4096, 2]));
     show("no memory there", call(MLOCK2, [1 << 40, 4096, 0]));
+}
+
+/// openat2 with a path that leaves a folder by its "..", which another process moves out of
+/// the root and back meanwhile. A walk that would end outside is refused.
+fn moved_away(beneath: u64, in_root: u64) {
+    say("-- openat2 while a folder moves out of the root\n");
+    let folders = ["c\0", "c/in\0", "c/in/sub\0", "c/in/sub/deep\0", "c/out\0"];
+    for name in folders {
+        call(MKDIRAT, [AT_FDCWD, at(name), 0o755]);
+    }
+    for (name, text) in [("c/in/file\0", "in"), ("c/out/file\0", "out")] {
+        let fd = open(name, O_CREAT | O_WRONLY);
+        call(WRITE, [fd, at(text), text.len() as u64]);
+        close(fd);
+    }
+    let [from, to] = pipe(O_NONBLOCK);
+    let mover = beside(0, || {
+        close(to);
+        // Until the other end is closed.
+        while call(READ, [from, at_mut(&mut [0u8]), 1]) != 0 {
+            for [old, new] in [["c/in/sub\0", "c/out/sub\0"], ["c/out/sub\0", "c/in/sub\0"]] {
+                call(RENAMEAT2, [AT_FDCWD, at(old), AT_FDCWD, at(new), 0]);
+            }
+        }
+    });
+    let root = open("c/in\0", O_DIRECTORY);
+    for (name, resolve) in [("BENEATH", beneath), ("IN_ROOT", in_root)] {
+        for path in ["sub/../file\0", "sub/deep/../../file\0"] {
+            let (mut outside, mut other) = (0, 0);
+            for _ in 0..50_000 {
+                let fd = call(OPENAT2, [root, at(path), at(&[0, 0, resolve]), 24]);
+                let mut first = [0u8];
+                if fd >= 0 {
+                    call(READ, [fd as u64, at_mut(&mut first), 1]);
+                    close(fd as u64);
+                    outside += (first[0] != b'i') as i64;
+                } else {
+                    // ENOENT while it is away, EAGAIN, and EXDEV.
+                    other += ![-2, -11, -18].contains(&fd) as i64;
+                }
+            }
+            say(name);
+            say(" ");
+            say(&path[..path.len() - 1]);
+            show(", opened outside", outside);
+            show("  with another error", other);
+        }
+    }
+    close(to);
+    show("the other process", ended(mover));
+    close(from);
+    close(root);
+    for name in ["c/in/file\0", "c/out/file\0"] {
+        call(UNLINKAT, [AT_FDCWD, at(name), 0]);
+    }
+    for name in folders.iter().rev() {
+        call(UNLINKAT, [AT_FDCWD, at(*name), 0x200]);
+    }
 }
 
 /// Nothing here has the right to set a clock, so no clock moves.
@@ -1184,6 +1267,36 @@ fn asynchronous() {
     show("io_destroy", call(IO_DESTROY, [other]));
     show("the memory is as it was", core::hint::black_box(&*page).iter().all(|word| *word == 0x5a5a) as i64);
     call(MUNMAP, [other, 4096]);
+
+    // A context goes by its ring: without one it has no name, and it ends with the process.
+    say("-- a ring that is unmapped or moved\n");
+    let part = beside(0, || {
+        let mut other = 0u64;
+        show("half of all events", call(IO_SETUP, [40_000, at_mut(&mut other)]));
+        show("munmap", call(MUNMAP, [other, 40_000 * 32]));
+        show("io_submit", call(IO_SUBMIT, [other, 1, at(&both)]));
+        show("io_getevents", call(IO_GETEVENTS, [other, 0, 8, place, 0]));
+        show("io_destroy", call(IO_DESTROY, [other]));
+        let mut more = 0u64;
+        show("half of all events again", call(IO_SETUP, [40_000, at_mut(&mut more)]));
+    });
+    show("the process", ended(part));
+    other = 0;
+    show("half of all events after it", call(IO_SETUP, [40_000, at_mut(&mut other)]));
+    show("io_destroy", call(IO_DESTROY, [other]));
+    other = 0;
+    call(IO_SETUP, [8, at_mut(&mut other)]);
+    // SAFETY: as above.
+    let places = unsafe { ((other + 4) as *const u32).read_volatile() };
+    let length = (u64::from(places) + 1) * 32;
+    let free = call(MMAP, [0, length, 0, 0x22, u64::MAX, 0]) as u64;
+    let moved = call(MREMAP, [other, length, length, 3, free]);
+    show("mremap", moved.min(0));
+    show("io_submit by the old address", call(IO_SUBMIT, [other, 1, at(&both)]));
+    show("io_destroy by the old address", call(IO_DESTROY, [other]));
+    show("io_submit by the new one", call(IO_SUBMIT, [moved as u64, 1, at(&both)]));
+    show("io_getevents", call(IO_GETEVENTS, [moved as u64, 1, 8, place, 0]));
+    show("io_destroy", call(IO_DESTROY, [moved as u64]));
 
     say("-- io_cancel and io_destroy\n");
     show("a request that is done", call(IO_CANCEL, [context, at(&good), place]));

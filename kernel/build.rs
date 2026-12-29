@@ -378,6 +378,8 @@ fn source_commit() -> Option<(String, bool)> {
     Some((head.to_owned(), !status.is_empty()))
 }
 
+include!("src/release.rs");
+
 fn versions(source: Option<(String, bool)>, release: &str, package: &str) -> (String, String) {
     let commit = match source {
         Some((head, true)) => format!("{head}-dirty"),
@@ -385,7 +387,7 @@ fn versions(source: Option<(String, bool)>, release: &str, package: &str) -> (St
         None => "unknown".into(),
     };
     (
-        format!("Breenix 0.1 {commit}"),
+        format!("Breenix {} {commit}", release.trim_end_matches("-breenix")),
         format!("Breenix version {release} ({package}) (rustc nightly) #1 commit={commit}"),
     )
 }
@@ -399,12 +401,12 @@ fn kernel_version_fields() {
         (Some((head.to_owned(), true)), format!("{head}-dirty")),
         (None, "unknown".to_owned()),
     ] {
-        let (uname, line) = versions(source, "0.1.0", "kernel");
-        assert_eq!(uname, format!("Breenix 0.1 {expected}"));
+        let (uname, line) = versions(source, RELEASE, "kernel");
+        assert_eq!(uname, format!("Breenix 6.12.0 {expected}"));
         assert!(uname.len() <= 64);
         assert_eq!(
             line,
-            format!("Breenix version 0.1.0 (kernel) (rustc nightly) #1 commit={expected}")
+            format!("Breenix version 6.12.0-breenix (kernel) (rustc nightly) #1 commit={expected}")
         );
     }
 }
@@ -438,7 +440,7 @@ fn main() {
     println!("cargo:rustc-env=BREENIX_BUILD_ID={}", build_id);
     let (uname, line) = versions(
         source_commit(),
-        &env::var("CARGO_PKG_VERSION").unwrap(),
+        RELEASE,
         &env::var("CARGO_PKG_NAME").unwrap(),
     );
     println!("cargo:rustc-env=BREENIX_KERNEL_VERSION={uname}");

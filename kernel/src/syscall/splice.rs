@@ -220,10 +220,11 @@ fn between_pipes(from: &Pipe, to: &Pipe, count: u64, wait: bool, take: bool) -> 
     }
     let mut buffer = zeros(count.min(CHUNK as u64) as usize)?;
     loop {
+        // Room comes first, also for a pipe at its end.
+        wait_for_room(to, !wait).map_err(error)?;
         if wait_for_data(from, !wait).map_err(error)? == 0 {
             return Ok(0);
         }
-        wait_for_room(to, !wait).map_err(error)?;
         reading!(_held, from);
         let mut moved = 0;
         while moved < count && (moved == 0 || !super::fatal_signal_pending()) {

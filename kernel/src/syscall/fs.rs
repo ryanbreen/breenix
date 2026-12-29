@@ -2125,8 +2125,8 @@ fn sys_rename_from(olddirfd: i32, oldpath: u64, newdirfd: i32, newpath: u64, mod
             if exchange { return SyscallResult::Err(EINVAL as u64); }
             let (Some(parent), Some(dest_parent)) = (parent, dest_parent) else { return SyscallResult::Err(EBUSY as u64); };
             let cred = match current_file_credentials() { Ok(c) => c, Err(e) => return SyscallResult::Err(e) };
-            let result = ufs_status(crate::fs::ufs::path::rename(mount, node, parent, old.final_name(), dest_parent,
-                new.final_name(), mode == RenameMode::Replace, old.trailing_slash || new.trailing_slash, &cred));
+            let result = ufs_status(crate::fs::namei::renaming(|| crate::fs::ufs::path::rename(mount, node, parent, old.final_name(),
+                dest_parent, new.final_name(), mode == RenameMode::Replace, old.trailing_slash || new.trailing_slash, &cred), || true));
             if notify::wanted(notify::ANY) && matches!(result, SyscallResult::Ok(_)) {
                 let directory = crate::fs::ufs::path::getattr(mount, node).is_ok_and(|attr| crate::fs::ufs::path::attrs(attr).is_dir());
                 let over = match new.target {
@@ -2176,7 +2176,11 @@ fn sys_rename_from(olddirfd: i32, oldpath: u64, newdirfd: i32, newpath: u64, mod
         if let (true, Target::Inode { ino, .. }) = (notify::wanted(notify::ANY) && !exchange, new.target) {
             watched = notify::Victim::hold(&new_dir, ino);
         }
-        crate::fs::vfs::acl::with_acls(&*fs, &cred, |acls| fs.rename(old_dir.ino, old.final_name(), new_dir.ino, new.final_name(), mode,
+        let moves = || {
+            let moved: Option<((u64, bool), Option<(u64, bool)>)> = moved.get();
+            moved.is_some_and(|((_, directory), other)| directory || other.is_some_and(|(_, directory)| directory))
+        };
+        let edit = || crate::fs::vfs::acl::with_acls(&*fs, &cred, |acls| fs.rename(old_dir.ino, old.final_name(), new_dir.ino, new.final_name(), mode,
             &|parent, dest_parent, source, victim| {
                 super::fifo_policy::check_parent_edit(&parent, &cred, Some(source.attrs.uid), acls.of(&parent)?)
                     .map_err(|errno| Errno(errno as i32))?;
@@ -2214,7 +2218,8 @@ fn sys_rename_from(olddirfd: i32, oldpath: u64, newdirfd: i32, newpath: u64, mod
                 moved.set((!same).then_some(((source.ino, source.kind == NodeKind::Directory), other)));
                 taken.set(victim.filter(|_| !exchange).map(|v| (v.ino, v.kind == NodeKind::Directory)));
                 Ok(())
-            }))?;
+            }));
+        crate::fs::namei::renaming(edit, moves)?;
         settle_names(&old_dir, None)?;
         if new_dir.ino != old_dir.ino {
             settle_names(&new_dir, None)?;

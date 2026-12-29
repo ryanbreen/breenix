@@ -162,8 +162,8 @@ fn about_reads_the_memory_total_and_processors_exactly() {
     assert_eq!(about::memory_total_kb("MemFree: 1 kB\n"), None);
     assert_eq!(about::processor_count("processor\t: 0\nmodel: x\n\nprocessor\t: 1\n"), 2);
     assert_eq!(about::first_line("Breenix version 1\nmore\n"), "Breenix version 1");
-    let release = about::kernel_release("Breenix version 0.1.0 (kernel) (rustc nightly) #1 commit=407c1b722fadfa714");
-    assert_eq!(release.version.as_deref(), Some("0.1.0"));
+    let release = about::kernel_release("Breenix version 6.12.0-breenix (kernel) (rustc nightly) #1 commit=407c1b722fadfa714");
+    assert_eq!(release.version.as_deref(), Some("6.12.0"));
     assert_eq!(release.build.as_deref(), Some("407c1b722fad"));
     assert_eq!(release.toolchain.as_deref(), Some("rustc nightly"));
     assert_eq!(about::kernel_release("Linux-ish line"), about::Release::default());

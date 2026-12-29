@@ -291,6 +291,7 @@ impl AddressSpace {
         };
         let mut tables = self.tables();
         mapping.mmap_gaps = None;
+        mapping.asynchronous.iter().for_each(|context| context.left());
         tables.memory_locks.clear();
         let Some(mut table) = tables.table.take() else {
             mapping.vmas.clear();

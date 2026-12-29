@@ -63,7 +63,8 @@ mod path_bytes;
 mod namespace_walk;
 #[path = "path_prefix.rs"]
 mod path_prefix;
-use namespace_walk::{ancestry, GONE, namespace_root, top, virtual_mount, virtual_text};
+pub(crate) use namespace_walk::renaming;
+use namespace_walk::{ancestry, GONE, namespace_root, places, stay_below, top, virtual_mount, virtual_text};
 use path_bytes::{copy_bytes, is_root, join, push_components, push_link_components, relative_path, text_path};
 pub use path_bytes::{NAME_MAX, PATH_MAX};
 
@@ -980,9 +981,12 @@ fn walk_in(
     } else {
         frames_with_cache(start, open_cache, own)?
     };
-    if cred.resolve & (resolve::BENEATH | resolve::IN_ROOT) != 0 {
+    let confined = cred.resolve & (resolve::BENEATH | resolve::IN_ROOT) != 0;
+    let since = if confined { places() } else { None };
+    if confined {
         (root, root_space) = (copy_frames(&stack)?, space);
     }
+    let mut stepped_up = false;
     // With RESOLVE_NO_XDEV, the mount to stay in.
     let stays = |stack: &[Frame<'_>], space: usize| {
         (cred.resolve & resolve::NO_XDEV != 0).then(|| mount_of(stack, &mounts::Here::new(view, Some(space))))
@@ -1079,6 +1083,7 @@ fn walk_in(
             }
             b".." => {
                 final_part = FinalPart::ParentDir;
+                stepped_up = true;
                 if is_root(&stack, &root) {
                     if cred.resolve & resolve::BENEATH != 0 {
                         return Err(EXDEV as u64);
@@ -1106,6 +1111,9 @@ fn walk_in(
                         stack.push(Frame { name, node: Node::User(mount, attr.node), pin: None });
                     }
                     Err(errno) if errno == ENOENT as u64 && is_final => {
+                        if confined {
+                            stay_below(&root, &stack, stepped_up, since)?;
+                        }
                         let mut path = join(&stack)?;
                         path.try_reserve(name.len() + 1).map_err(|_| 12u64)?;
                         if !stack.is_empty() { path.push(b'/'); }
@@ -1291,6 +1299,9 @@ fn walk_in(
                     if !is_final {
                         return Err(ENOENT as u64);
                     }
+                    if confined {
+                        stay_below(&root, &stack, stepped_up, since)?;
+                    }
                     let (pin, entry_dir) = match mode {
                         Mode::Lookup { .. } | Mode::OpenDirectory { .. } | Mode::Attributes { .. } => (Some(parent_node.clone()), None),
                         Mode::Rename => (None, Some(parent_node.clone())),
@@ -1383,6 +1394,10 @@ fn walk_in(
     }
     if stays(&stack, space) != first_mount {
         return Err(EXDEV as u64);
+    }
+    if confined {
+        let directories = stack.len() - usize::from(!top_is_dir);
+        stay_below(&root, &stack[..directories], stepped_up, since)?;
     }
     let here = mounts::Here::new(view, Some(space));
     let (mut held, mut entered, mut through, mut parent) = (None, None, None, 0);

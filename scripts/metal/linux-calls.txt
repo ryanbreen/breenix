@@ -191,6 +191,12 @@ the bytes: 100
 O_NONBLOCK: 1
 to a full pipe, O_NONBLOCK: EAGAIN
 to a full pipe, which waits: EINTR
+at the end of the file, which waits: EINTR
+splice there, which waits: EINTR
+splice there, NONBLOCK: EAGAIN
+splice of a pipe without a writer, which waits: EINTR
+splice of it, NONBLOCK: EAGAIN
+tee of it, NONBLOCK: EAGAIN
 splice to the file that sendfile reads: 1
 and sendfile: 0
 which has sent: 4096
@@ -203,6 +209,10 @@ the position: 0
 at the position: 100
 the position: 100
 at -2: EINVAL
+preadv2 with a high half: 100
+the bytes at the low half: 1
+preadv with a high half: 100
+the bytes at the low half: 1
 RWF_HIPRI: 100
 RWF_NOWAIT: 1
 an unknown flag: EOPNOTSUPP
@@ -212,6 +222,9 @@ too many buffers: EINVAL
 no descriptor: EBADF
 a write at an offset: 10
 the position: 0
+pwritev2 with a high half: 10
+pwritev with a high half: 10
+the size: 110
 a write at the position: 10
 the position: 10
 RWF_DSYNC: 10
@@ -413,6 +426,16 @@ which is below: 0
 BENEATH makes no file above: EXDEV
 CACHED: 0
 CACHED with O_CREAT: EAGAIN
+-- openat2 while a folder moves out of the root
+BENEATH sub/../file, opened outside: 0
+  with another error: 0
+BENEATH sub/deep/../../file, opened outside: 0
+  with another error: 0
+IN_ROOT sub/../file, opened outside: 0
+  with another error: 0
+IN_ROOT sub/deep/../../file, opened outside: 0
+  with another error: 0
+the other process: 0
 -- pidfd_getfd
 a descriptor of its own: 0
 has the position: 123
@@ -627,6 +650,22 @@ other memory at a ring's address: 1
 io_submit: EINVAL
 io_destroy: EINVAL
 the memory is as it was: 1
+-- a ring that is unmapped or moved
+half of all events: 0
+munmap: 0
+io_submit: EINVAL
+io_getevents: EINVAL
+io_destroy: EINVAL
+half of all events again: EAGAIN
+the process: 0
+half of all events after it: 0
+io_destroy: 0
+mremap: 0
+io_submit by the old address: EINVAL
+io_destroy by the old address: EINVAL
+io_submit by the new one: 1
+io_getevents: 1
+io_destroy: 0
 -- io_cancel and io_destroy
 a request that is done: EINVAL
 a request that is none: EFAULT

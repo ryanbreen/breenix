@@ -460,8 +460,8 @@ fn k49_uname_follows_the_execution_domain() {
     assert_eq!(machine(PER_LINUX32, b"x86_64"), b"i686");
     assert_eq!(machine(PER_LINUX32 | UNAME26, b"x86_64"), b"i686");
     let mut buf = [0u8; 64];
-    assert_eq!(release(0, "0.1.0", &mut buf), b"0.1.0");
-    assert_eq!(release(UNAME26, "0.1.0", &mut buf), b"2.6.41.0");
+    assert_eq!(release(0, "6.12.0-breenix", &mut buf), b"6.12.0-breenix");
+    assert_eq!(release(UNAME26, "6.12.0-breenix", &mut buf), b"2.6.52.0-breenix");
     assert_eq!(release(UNAME26, "3.7", &mut buf), b"2.6.47");
     assert_eq!(release(UNAME26, "6.18-rc1", &mut buf), b"2.6.58-rc1");
     // A release without a minor number is reported as it is.
