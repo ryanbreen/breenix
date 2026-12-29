@@ -352,7 +352,7 @@ fn a_socket_is_told_of_the_path_mtu_it_ran_into() {
     assert_eq!(opts::getsockopt(&sk, 41, IPV6_PATHMTU, &mut out), Err(ENOTCONN));
     sk.ops().connect(&sk, &at(PEER, 700, ETH), true).unwrap();
     opts::getsockopt(&sk, 41, IPV6_PATHMTU, &mut out).unwrap();
-    assert_eq!(out.bytes, info(700, 1400)[..]);
+    assert_eq!(out.bytes[..out.len], info(700, 1400)[..]);
     forget_paths();
 }
 

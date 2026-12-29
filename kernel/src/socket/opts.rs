@@ -1,7 +1,8 @@
 //! Socket options: the SOL_SOCKET options the protocols share, tcp(7)'s
-//! TCP_NODELAY and keepalive times, and ip(7)'s IP_TTL, IP_RECVERR,
-//! IP_MTU_DISCOVER, and IP_MTU for IPv4 sockets and IP_PKTINFO and IP_RECVTTL
-//! for IPv4 datagram ones, and ipv6(7)'s hop limits, IPV6_RECVERR,
+//! TCP_NODELAY and keepalive times, and ip(7)'s IP_TTL, IP_TOS, IP_RECVERR,
+//! IP_MTU_DISCOVER, and IP_MTU for IPv4 sockets and IP_OPTIONS, IP_PKTINFO,
+//! IP_RECVTTL, IP_RECVTOS, IP_RECVOPTS, IP_RETOPTS, and the multicast ones for
+//! IPv4 datagram ones, and ipv6(7)'s hop limits, IPV6_RECVERR,
 //! IPV6_RECVPKTINFO, IPV6_RECVHOPLIMIT, IPV6_V6ONLY, IPV6_MULTICAST_IF, and
 //! IPV6_MULTICAST_LOOP, IPV6_MTU_DISCOVER, and IPV6_MTU, and RFC 3542's
 //! IPV6_PKTINFO, IPV6_TCLASS, IPV6_RECVTCLASS, IPV6_DONTFRAG, IPV6_RECVPATHMTU,
@@ -22,44 +23,59 @@
 //! no protocol options, so any level but SOL_SOCKET is EOPNOTSUPP there.
 //!
 //! Changing SO_BINDTODEVICE takes privilege (socket(7)), clearing it included:
-//! a socket its creator confined to one interface stays there.
+//! a socket its creator confined to one interface stays there. SO_MARK and a high
+//! SO_PRIORITY take it too. Nothing here goes by either yet: they read back, and
+//! a packet leaves as it would without them.
 
 use alloc::sync::Arc;
 
 use super::addr::SockAddr;
 use super::control::{Control6, PktInfo6};
 use super::datagram::mtu_info;
-use super::groups6;
+use super::{groups4, groups6};
 use super::object::{OptBuf, Socket};
 use super::paths6;
 use crate::net::interface::{self, Link, IFNAMSIZ};
 use crate::net::inet6::{self, Fit};
 use crate::net::ip::Ip;
+use crate::net::ip_options::{self, Options};
 use crate::net::ipv4::DEFAULT_TTL;
 use crate::net::ipv6::MIN_MTU;
 use crate::process::privilege::{require, Operation};
-use crate::syscall::errno::{EDOM, EINVAL, ENODEV, ENOPROTOOPT, ENOTCONN, EOPNOTSUPP};
+use crate::syscall::errno::{
+    EACCES, EDOM, EINVAL, ENODEV, ENOPROTOOPT, ENOTCONN, EOPNOTSUPP, EPERM, EPROTO,
+};
 
 pub const SOL_SOCKET: i32 = 1;
+pub const SO_DEBUG: i32 = 1;
 pub const SO_REUSEADDR: i32 = 2;
 pub const SO_TYPE: i32 = 3;
 pub const SO_ERROR: i32 = 4;
+pub const SO_DONTROUTE: i32 = 5;
 pub const SO_BROADCAST: i32 = 6;
 pub const SO_SNDBUF: i32 = 7;
 pub const SO_RCVBUF: i32 = 8;
 pub const SO_KEEPALIVE: i32 = 9;
 pub const SO_OOBINLINE: i32 = 10;
+pub const SO_PRIORITY: i32 = 12;
 pub const SO_LINGER: i32 = 13;
 pub const SO_REUSEPORT: i32 = 15;
 pub const SO_PEERCRED: i32 = 17;
 pub const SO_RCVTIMEO: i32 = 20;
 pub const SO_SNDTIMEO: i32 = 21;
 pub const SO_BINDTODEVICE: i32 = 25;
+/// Reading this number gives the filter back (SO_GET_FILTER), which is refused.
+pub const SO_ATTACH_FILTER: i32 = 26;
+pub const SO_DETACH_FILTER: i32 = 27;
 /// Also the type of its control message, SCM_TIMESTAMP.
 pub const SO_TIMESTAMP: i32 = 29;
 pub const SO_ACCEPTCONN: i32 = 30;
+/// With nanoseconds, and SCM_TIMESTAMPNS.
+pub const SO_TIMESTAMPNS: i32 = 35;
+pub const SO_MARK: i32 = 36;
 pub const SO_PROTOCOL: i32 = 38;
 pub const SO_DOMAIN: i32 = 39;
+pub const SO_LOCK_FILTER: i32 = 44;
 
 /// Netlink sockets' options, which `netlink.rs` has, and the one of them whose
 /// length says more than what was written.
@@ -67,10 +83,23 @@ pub const SOL_NETLINK: i32 = 270;
 pub const NETLINK_LIST_MEMBERSHIPS: i32 = 9;
 
 pub const IPPROTO_IP: i32 = 0;
+pub const IP_TOS: i32 = 1;
 pub const IP_TTL: i32 = 2;
+/// A raw socket's sends have their header (raw(7)); `icmp.rs` has it.
+pub const IP_HDRINCL: i32 = 3;
+pub const IP_OPTIONS: i32 = 4;
+pub const IP_RECVOPTS: i32 = 6;
+pub const IP_RETOPTS: i32 = 7;
 pub const IP_PKTINFO: i32 = 8;
 pub const IP_RECVERR: i32 = 11;
 pub const IP_RECVTTL: i32 = 12;
+pub const IP_RECVTOS: i32 = 13;
+pub const IP_MULTICAST_IF: i32 = 32;
+pub const IP_MULTICAST_TTL: i32 = 33;
+pub const IP_MULTICAST_LOOP: i32 = 34;
+pub const IP_ADD_MEMBERSHIP: i32 = 35;
+pub const IP_DROP_MEMBERSHIP: i32 = 36;
+pub const IP_MULTICAST_ALL: i32 = 49;
 /// The libc crate's IP_MTU_DISCOVER and IP_MTU, and IP_PMTUDISC_WANT, the
 /// default (IP_MTU_DISCOVER(2const)), and IP_PMTUDISC_PROBE, the largest
 /// mode this stack takes.
@@ -138,6 +167,7 @@ const FASTOPEN_MAX: i32 = 4096;
 const AF_UNIX: u16 = 1;
 const AF_INET: u16 = 2;
 const AF_INET6: u16 = 10;
+const AF_PACKET: u16 = 17;
 const SOCK_STREAM: u16 = 1;
 
 pub(crate) const BUF_MAX: usize = 212_992;
@@ -151,6 +181,14 @@ const KEEPALIVE_SECONDS_MAX: i32 = 32_767;
 const KEEPALIVE_PROBES_MAX: i32 = 127;
 
 const NS_PER_SEC: u64 = 1_000_000_000;
+
+/// How a receive tells when a packet came: SO_TIMESTAMP's struct timeval, or
+/// SO_TIMESTAMPNS's struct timespec. Setting either takes back the other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stamp {
+    Micros,
+    Nanos,
+}
 
 /// The options a socket has set.
 #[derive(Clone)]
@@ -181,7 +219,15 @@ pub struct SockOpts {
     pub reuseport: bool,
     /// SO_BINDTODEVICE: the only interface the socket uses.
     pub device: Option<Link>,
-    pub timestamp: bool,
+    pub debug: bool,
+    /// SO_DONTROUTE: the socket sends only to the hosts of its own links.
+    pub dontroute: bool,
+    pub priority: i32,
+    pub mark: u32,
+    pub stamp: Option<Stamp>,
+    /// IP_TOS and IP_OPTIONS.
+    pub tos: u8,
+    pub options: Options,
     /// IP_PKTINFO and IPV6_RECVPKTINFO.
     pub pktinfo: bool,
     pub pktinfo6: bool,
@@ -191,6 +237,9 @@ pub struct SockOpts {
     /// IP_RECVTTL and IPV6_RECVHOPLIMIT.
     pub recvttl: bool,
     pub recvhops: bool,
+    pub recvtos: bool,
+    pub recvopts: bool,
+    pub retopts: bool,
     /// IPV6_TCLASS and IPV6_RECVTCLASS.
     pub traffic_class: u8,
     pub recvtclass: bool,
@@ -201,6 +250,13 @@ pub struct SockOpts {
     pub multicast_hops: u8,
     pub multicast_if: Option<Link>,
     pub multicast_loop: bool,
+    /// IP_MULTICAST_TTL, IP_MULTICAST_IF with the address to send from, or
+    /// 0.0.0.0, IP_MULTICAST_LOOP, and IP_MULTICAST_ALL: the socket has the
+    /// datagrams of groups that others joined.
+    pub multicast_ttl4: u8,
+    pub multicast_if4: Option<(Link, [u8; 4])>,
+    pub multicast_loop4: bool,
+    pub multicast_all4: bool,
     /// IPV6_V6ONLY: the socket carries no IPv4. An ICMPv6 socket never does,
     /// whatever this says.
     pub v6only: bool,
@@ -255,19 +311,32 @@ impl SockOpts {
             hops: None,
             reuseport: false,
             device: None,
-            timestamp: false,
+            debug: false,
+            dontroute: false,
+            priority: 0,
+            mark: 0,
+            stamp: None,
+            tos: 0,
+            options: Options::NONE,
             pktinfo: false,
             pktinfo6: false,
             recverr: false,
             recverr6: false,
             recvttl: false,
             recvhops: false,
+            recvtos: false,
+            recvopts: false,
+            retopts: false,
             traffic_class: 0,
             recvtclass: false,
             sticky: None,
             multicast_hops: MULTICAST_HOPS_DEFAULT,
             multicast_if: None,
             multicast_loop: true,
+            multicast_ttl4: MULTICAST_HOPS_DEFAULT,
+            multicast_if4: None,
+            multicast_loop4: true,
+            multicast_all4: true,
             // ipv6(7): /proc/sys/net/ipv6/bindv6only is 0.
             v6only: false,
             pmtudisc: IP_PMTUDISC_WANT,
@@ -317,37 +386,47 @@ fn is_inet_datagram(sk: &Socket) -> bool {
     is_ip(sk) && sk.kind != SOCK_STREAM
 }
 
+/// The sockets whose receives can tell when a packet came.
+fn is_stamped(sk: &Socket) -> bool {
+    is_inet_datagram(sk) || sk.family == AF_PACKET
+}
+
 /// Linux's AF_UNIX sockets have no protocol options: every level but
 /// SOL_SOCKET is EOPNOTSUPP for them, to setsockopt and getsockopt alike.
 fn unix_protocol_level(sk: &Socket, level: i32) -> bool {
     sk.family == AF_UNIX && level != SOL_SOCKET
 }
 
-/// IP_TTL's value, given as an int or one byte: 1 to 255, or -1 for the
-/// default (ip(7)).
+/// A value given as an int or one byte.
+fn int_or_byte(val: &[u8]) -> Result<i32, i32> {
+    match val {
+        [byte] => Ok(i32::from(*byte)),
+        _ => int_value(val),
+    }
+}
+
+/// IP_TTL's value: 1 to 255, or -1 for the default (ip(7)).
 fn ttl_value(val: &[u8]) -> Result<u8, i32> {
-    let value = match val {
-        [byte] => i32::from(*byte),
-        _ => int_value(val)?,
-    };
-    match value {
+    match int_or_byte(val)? {
         -1 => Ok(DEFAULT_TTL),
-        1..=255 => Ok(value as u8),
+        value @ 1..=255 => Ok(value as u8),
         _ => Err(EINVAL),
     }
 }
 
-/// IP_MTU_DISCOVER's value, one of ip(7)'s modes, given as an int or one byte.
+/// The SO_PRIORITY of a type of service (tc-prio(8)): 0, bulk, interactive, or
+/// interactive bulk.
+fn priority_of(tos: u8) -> i32 {
+    [0, 2, 6, 4][usize::from(tos >> 3 & 3)]
+}
+
+/// IP_MTU_DISCOVER's value, one of ip(7)'s modes.
 fn pmtudisc_value(val: &[u8]) -> Result<u8, i32> {
-    let value = match val {
-        [byte] => i32::from(*byte),
-        _ => int_value(val)?,
-    };
-    u8::try_from(value).ok().filter(|&mode| mode <= IP_PMTUDISC_PROBE).ok_or(EINVAL)
+    u8::try_from(int_or_byte(val)?).ok().filter(|&mode| mode <= IP_PMTUDISC_PROBE).ok_or(EINVAL)
 }
 
 /// An on-off IPv4 option's value, given as an int or one byte: on unless zero.
-fn flag_value(val: &[u8]) -> bool {
+pub fn flag_value(val: &[u8]) -> bool {
     val.iter().any(|&byte| byte != 0)
 }
 
@@ -404,6 +483,16 @@ fn put_timeout(out: &mut OptBuf, timeout: Option<u64>) {
     out.put(&bytes);
 }
 
+/// Whether ip(7)'s option `name` is a number that Linux takes and gives as one
+/// byte, too.
+fn is_small(name: i32) -> bool {
+    matches!(
+        name,
+        IP_TOS | IP_TTL | IP_HDRINCL | IP_RECVOPTS | IP_RETOPTS | IP_PKTINFO | IP_MTU_DISCOVER | IP_RECVERR
+            | IP_RECVTTL | IP_RECVTOS | IP_MTU | IP_MULTICAST_TTL | IP_MULTICAST_LOOP | IP_MULTICAST_ALL
+    )
+}
+
 /// The bytes of optval setsockopt reads for `level` and `name`, given
 /// `optlen`: as on Linux, none when optlen is below an int's 4, the int alone
 /// when optlen is below the option's own size (the option then fails with
@@ -417,12 +506,15 @@ pub fn value_len(level: i32, name: i32, optlen: usize) -> usize {
         // A name and its NUL: what is longer names no interface.
         (SOL_SOCKET, SO_BINDTODEVICE) => return optlen.min(IFNAMSIZ - 1),
         // Linux takes one byte as well as an int.
-        (IPPROTO_IP, IP_TTL | IP_PKTINFO | IP_RECVERR | IP_RECVTTL | IP_MTU_DISCOVER | IP_MTU) => {
-            return if optlen < 4 { optlen.min(1) } else { 4 }
+        // One byte more than there can be, which tells that there are too many.
+        (IPPROTO_IP, IP_OPTIONS) => return optlen.min(ip_options::MAX + 1),
+        (IPPROTO_IP, IP_ADD_MEMBERSHIP | IP_DROP_MEMBERSHIP | IP_MULTICAST_IF) => {
+            return optlen.min(groups4::REQUEST)
         }
+        (IPPROTO_IP, name) if is_small(name) => return if optlen < 4 { optlen.min(1) } else { 4 },
         (IPPROTO_IPV6, IPV6_PKTINFO) => PktInfo6::SIZE,
         (IPPROTO_IPV6, IPV6_JOIN_GROUP | IPV6_LEAVE_GROUP) => groups6::REQUEST,
-        (IPPROTO_ICMPV6, ICMP6_FILTER) => OptBuf::MAX,
+        (IPPROTO_ICMPV6, ICMP6_FILTER) => 32,
         (SOL_SOCKET, _) | (IPPROTO_TCP, _) | (IPPROTO_IPV6, _) => 4,
         _ => return optlen.min(16),
     };
@@ -440,11 +532,7 @@ pub fn value_len(level: i32, name: i32, optlen: usize) -> usize {
 /// int, and EINVAL when an interface's name may not fit.
 pub fn result_len(level: i32, name: i32, room: usize, len: usize) -> Result<usize, i32> {
     match (level, name) {
-        (IPPROTO_IP, IP_TTL | IP_PKTINFO | IP_RECVERR | IP_RECVTTL | IP_MTU_DISCOVER | IP_MTU)
-            if room < 4 =>
-        {
-            Ok(room.min(1))
-        }
+        (IPPROTO_IP, name) if is_small(name) && room < 4 => Ok(room.min(1)),
         (SOL_SOCKET, SO_BINDTODEVICE) if len != 0 && room < IFNAMSIZ => Err(EINVAL),
         _ => Ok(room.min(len)),
     }
@@ -486,47 +574,42 @@ fn store(sk: &Arc<Socket>, level: i32, name: i32, val: &[u8]) -> Result<bool, i3
     if level == IPPROTO_IPV6 && sk.family == AF_INET6 {
         return set_ipv6(sk, name, val).map(|()| true);
     }
-    let ipv4 = level == IPPROTO_IP && has_ipv4_options(sk);
-    if ipv4 && name == IP_TTL {
-        let ttl = ttl_value(val)?;
-        sk.common.with_opts(|o| o.ttl = ttl);
+    if level == IPPROTO_IP && has_ipv4_options(sk) && set_ipv4(sk, name, val)? {
         return Ok(true);
-    }
-    if ipv4 && name == IP_MTU_DISCOVER {
-        let mode = pmtudisc_value(val)?;
-        sk.common.with_opts(|o| o.pmtudisc = mode);
-        return Ok(true);
-    }
-    // IP_MTU only reads (IP_MTU(2const)); Linux answered ENOPROTOOPT.
-    if ipv4 && name == IP_MTU {
-        return Err(ENOPROTOOPT);
-    }
-    if ipv4 {
-        let on = flag_value(val);
-        let datagram = is_inet_datagram(sk);
-        let known = sk.common.with_opts(|o| {
-            match name {
-                IP_RECVERR => o.recverr = on,
-                IP_PKTINFO if datagram => o.pktinfo = on,
-                IP_RECVTTL if datagram => o.recvttl = on,
-                _ => return false,
-            }
-            true
-        });
-        if known {
-            return Ok(true);
-        }
     }
     if level != SOL_SOCKET {
         return sk.ops().setsockopt(sk, level, name, val).map(|()| false);
     }
     let common = &sk.common;
     match name {
-        SO_REUSEADDR | SO_BROADCAST | SO_KEEPALIVE | SO_OOBINLINE => {
+        SO_DEBUG => {
+            let on = int_value(val)? != 0;
+            if on {
+                require(Operation::NetAdmin).map_err(|_| EACCES)?;
+            }
+            common.with_opts(|o| o.debug = on);
+            Ok(true)
+        }
+        SO_PRIORITY => {
+            let priority = int_value(val)?;
+            if !(0..=6).contains(&priority) {
+                require(Operation::NetAdmin).map_err(|_| EPERM)?;
+            }
+            common.with_opts(|o| o.priority = priority);
+            Ok(true)
+        }
+        SO_MARK => {
+            let mark = int_value(val)? as u32;
+            require(Operation::NetAdmin).map_err(|_| EPERM)?;
+            common.with_opts(|o| o.mark = mark);
+            Ok(true)
+        }
+        SO_REUSEADDR | SO_BROADCAST | SO_KEEPALIVE | SO_OOBINLINE | SO_DONTROUTE => {
             let on = int_value(val)? != 0;
             common.with_opts(|o| match name {
                 SO_REUSEADDR => o.reuseaddr = on,
                 SO_BROADCAST => o.broadcast = on,
+                SO_DONTROUTE => o.dontroute = on,
                 SO_OOBINLINE => o.oobinline = on,
                 _ => o.keepalive = on,
             });
@@ -540,9 +623,10 @@ fn store(sk: &Arc<Socket>, level: i32, name: i32, val: &[u8]) -> Result<bool, i3
             common.with_opts(|o| o.reuseport = on);
             Ok(true)
         }
-        SO_TIMESTAMP if is_inet_datagram(sk) => {
+        SO_TIMESTAMP | SO_TIMESTAMPNS if is_stamped(sk) => {
             let on = int_value(val)? != 0;
-            common.with_opts(|o| o.timestamp = on);
+            let stamp = if name == SO_TIMESTAMP { Stamp::Micros } else { Stamp::Nanos };
+            common.with_opts(|o| o.stamp = on.then_some(stamp));
             Ok(true)
         }
         SO_BINDTODEVICE if is_ip(sk) => {
@@ -592,6 +676,79 @@ fn store(sk: &Arc<Socket>, level: i32, name: i32, val: &[u8]) -> Result<bool, i3
             sk.ops().setsockopt(sk, level, name, val).map(|()| false)
         }
     }
+}
+
+/// Store one of ip(7)'s options: false for one that the protocol may have. As
+/// Linux has it, a connection has no groups to be in or to send to.
+fn set_ipv4(sk: &Arc<Socket>, name: i32, val: &[u8]) -> Result<bool, i32> {
+    let common = &sk.common;
+    let datagram = is_inet_datagram(sk);
+    match name {
+        IP_TTL => {
+            let ttl = ttl_value(val)?;
+            common.with_opts(|o| o.ttl = ttl);
+        }
+        IP_TOS => {
+            // TCP says itself what it knows of congestion (RFC 3168).
+            let tos = if val.is_empty() { 0 } else { int_or_byte(val)? as u8 };
+            let tos = if datagram { tos } else { tos & !3 };
+            common.with_opts(|o| (o.tos, o.priority) = (tos, priority_of(tos)));
+        }
+        IP_MTU_DISCOVER => {
+            let mode = pmtudisc_value(val)?;
+            common.with_opts(|o| o.pmtudisc = mode);
+        }
+        // IP_MTU only reads (IP_MTU(2const)); Linux answered ENOPROTOOPT.
+        IP_MTU => return Err(ENOPROTOOPT),
+        IP_OPTIONS if datagram => {
+            let privileged = require(Operation::RawSocket).is_ok();
+            let options = Options::parse(val, privileged)?;
+            common.with_opts(|o| o.options = options);
+        }
+        IP_MULTICAST_TTL | IP_MULTICAST_IF if !datagram => return Err(EINVAL),
+        IP_ADD_MEMBERSHIP | IP_DROP_MEMBERSHIP if !datagram => return Err(EPROTO),
+        IP_MULTICAST_TTL => {
+            let ttl = match int_or_byte(val)? {
+                -1 => MULTICAST_HOPS_DEFAULT,
+                ttl => u8::try_from(ttl).map_err(|_| EINVAL)?,
+            };
+            common.with_opts(|o| o.multicast_ttl4 = ttl);
+        }
+        IP_MULTICAST_LOOP => {
+            let on = int_or_byte(val)? != 0;
+            common.with_opts(|o| o.multicast_loop4 = on);
+        }
+        IP_MULTICAST_ALL => {
+            let on = match int_or_byte(val)? {
+                0 => false,
+                1 => true,
+                _ => return Err(EINVAL),
+            };
+            common.with_opts(|o| o.multicast_all4 = on);
+        }
+        IP_MULTICAST_IF => {
+            let named = groups4::interface(val)?;
+            common.with_opts(|o| o.multicast_if4 = named);
+        }
+        IP_ADD_MEMBERSHIP => common.groups4.join(val)?,
+        IP_DROP_MEMBERSHIP => common.groups4.leave(val)?,
+        _ => {
+            let on = flag_value(val);
+            return Ok(common.with_opts(|o| {
+                match name {
+                    IP_RECVERR => o.recverr = on,
+                    IP_PKTINFO if datagram => o.pktinfo = on,
+                    IP_RECVTTL if datagram => o.recvttl = on,
+                    IP_RECVTOS if datagram => o.recvtos = on,
+                    IP_RECVOPTS if datagram => o.recvopts = on,
+                    IP_RETOPTS if datagram => o.retopts = on,
+                    _ => return false,
+                }
+                true
+            }));
+        }
+    }
+    Ok(true)
 }
 
 /// Store one of ipv6(7)'s options. Linux took no value shorter than an int
@@ -863,8 +1020,12 @@ pub fn getsockopt(sk: &Socket, level: i32, name: i32, out: &mut OptBuf) -> Resul
         return Ok(());
     }
     let ipv4 = level == IPPROTO_IP && has_ipv4_options(sk);
-    if ipv4 && name == IP_TTL {
-        out.put_int(i32::from(sk.common.ttl()));
+    if ipv4 && name == IP_OPTIONS && is_inet_datagram(sk) {
+        out.put(sk.common.with_opts(|o| o.options).bytes());
+        return Ok(());
+    }
+    if ipv4 && name == IP_MULTICAST_IF {
+        out.put(&sk.common.with_opts(|o| o.multicast_if4).map_or([0; 4], |(_, addr)| addr));
         return Ok(());
     }
     if ipv4 && name == IP_MTU_DISCOVER {
@@ -886,14 +1047,22 @@ pub fn getsockopt(sk: &Socket, level: i32, name: i32, out: &mut OptBuf) -> Resul
     }
     if ipv4 {
         let datagram = is_inet_datagram(sk);
-        let on = sk.common.with_opts(|o| match name {
-            IP_RECVERR => Some(o.recverr),
-            IP_PKTINFO if datagram => Some(o.pktinfo),
-            IP_RECVTTL if datagram => Some(o.recvttl),
+        let value = sk.common.with_opts(|o| match name {
+            IP_TTL => Some(o.ttl.into()),
+            IP_TOS => Some(o.tos.into()),
+            IP_MULTICAST_TTL => Some(o.multicast_ttl4.into()),
+            IP_MULTICAST_LOOP => Some(o.multicast_loop4.into()),
+            IP_MULTICAST_ALL => Some(o.multicast_all4.into()),
+            IP_RECVERR => Some(o.recverr.into()),
+            IP_PKTINFO if datagram => Some(o.pktinfo.into()),
+            IP_RECVTTL if datagram => Some(o.recvttl.into()),
+            IP_RECVTOS if datagram => Some(o.recvtos.into()),
+            IP_RECVOPTS if datagram => Some(o.recvopts.into()),
+            IP_RETOPTS if datagram => Some(o.retopts.into()),
             _ => None,
         });
-        if let Some(on) = on {
-            out.put_int(i32::from(on));
+        if let Some(value) = value {
+            out.put_int(value);
             return Ok(());
         }
     }
@@ -912,8 +1081,13 @@ pub fn getsockopt(sk: &Socket, level: i32, name: i32, out: &mut OptBuf) -> Resul
         SO_OOBINLINE => out.put_int(common.with_opts(|o| o.oobinline) as i32),
         SO_REUSEPORT if !is_ip(sk) => return Err(EOPNOTSUPP),
         SO_REUSEPORT => out.put_int(common.with_opts(|o| o.reuseport) as i32),
-        SO_TIMESTAMP if is_inet_datagram(sk) => {
-            out.put_int(common.with_opts(|o| o.timestamp) as i32)
+        SO_DEBUG => out.put_int(common.with_opts(|o| o.debug) as i32),
+        SO_DONTROUTE => out.put_int(common.with_opts(|o| o.dontroute) as i32),
+        SO_PRIORITY => out.put_int(common.with_opts(|o| o.priority)),
+        SO_MARK => out.put_int(common.with_opts(|o| o.mark) as i32),
+        SO_TIMESTAMP | SO_TIMESTAMPNS if is_stamped(sk) => {
+            let stamp = if name == SO_TIMESTAMP { Stamp::Micros } else { Stamp::Nanos };
+            out.put_int(common.with_opts(|o| o.stamp == Some(stamp)) as i32)
         }
         SO_BINDTODEVICE if is_ip(sk) => {
             if let Some(link) = common.device() {
@@ -973,8 +1147,8 @@ mod tests {
         assert_eq!(value_len(SOL_SOCKET, SO_RCVTIMEO, 8), 4);
         assert_eq!(value_len(SOL_SOCKET, SO_LINGER, 8), 8);
         assert_eq!(value_len(IPPROTO_TCP, TCP_NODELAY, 64), 4);
-        assert_eq!(value_len(0, 1, 64), 16);
-        assert_eq!(value_len(0, 1, 2), 2);
+        assert_eq!(value_len(IPPROTO_IP, 60, 64), 16);
+        assert_eq!(value_len(IPPROTO_IP, 60, 2), 2);
         assert_eq!(value_len(IPPROTO_IP, IP_TTL, 64), 4);
         assert_eq!(value_len(IPPROTO_IP, IP_TTL, 1), 1);
         for room in 0..8 {

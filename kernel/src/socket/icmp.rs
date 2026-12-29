@@ -1,8 +1,12 @@
-//! ICMP sockets: raw (raw(7), SOCK_RAW) and datagram (icmp(7), SOCK_DGRAM).
+//! IPv4's raw sockets (raw(7), SOCK_RAW), and ICMP's datagram sockets (icmp(7),
+//! SOCK_DGRAM).
 //!
 //! Who may open one, and what it may then do:
-//! - A raw socket sends any ICMP message and receives the ICMP messages this
-//!   host does, so only a privileged process opens one (EPERM).
+//! - A raw socket sends anything under the protocol it was opened for, and
+//!   receives each packet of it that this host does, header and all, beside the
+//!   protocol itself: TCP answers a segment that a raw socket saw, too. So only a
+//!   privileged process opens one (EPERM). With IP_HDRINCL it writes the
+//!   packets' headers itself.
 //! - A datagram socket belongs to a process with a group in
 //!   `ping_group_range` (EACCES). It may send only echo requests (EINVAL). The
 //!   kernel chooses its identifier, which no other socket has, and it receives
@@ -11,29 +15,33 @@
 //!
 //! Both are told of the ICMP errors their own packets drew.
 //!
-//! Lock order: the registry, the socket's state, the socket's options. The
-//! receive path only tries the registry.
+//! Lock order: a registry, the socket's state, the socket's options. The
+//! receive path only tries a registry.
 
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 use super::addr::SockAddr;
+use super::addr6::marks;
 use super::control::PktInfo;
 use super::datagram::{
-    forgets_errors, poll_bits, source_for, takes_from, too_big, Arrival, ErrorQueue, PacketQueue,
-    Report, Wants, MSG_ERRQUEUE,
+    forgets_errors, group_link, hears, poll_bits, source_for, takes_from, too_big, Arrival, ErrorQueue,
+    PacketQueue, Report, Sending, Wants, MSG_ERRQUEUE,
 };
-use super::object::{ProtoOps, RecvMsg, SendMsg, Socket, SocketProto};
+use super::object::{OptBuf, ProtoOps, RecvMsg, SendMsg, Socket, SocketProto};
+use super::opts::{flag_value, IPPROTO_IP, IP_HDRINCL};
 use super::wait::wait_until;
 use crate::fs::permissions::Credentials;
 use crate::net::icmp::{IcmpPacket, Quote, ICMP_ECHO_REPLY, ICMP_ECHO_REQUEST, ICMP_HEADER_SIZE};
-use crate::net::ipv4::{internet_checksum, Ipv4Packet, IPV4_HEADER_MIN_SIZE, PROTOCOL_ICMP};
+use crate::net::ipv4::{
+    internet_checksum, is_multicast, Ipv4Packet, IPV4_HEADER_MIN_SIZE, PROTOCOL_ICMP,
+};
 use crate::process::privilege::{require, Operation};
 use crate::sync::IrqSpinLock;
 use crate::syscall::errno::{
     EACCES, EADDRNOTAVAIL, EAFNOSUPPORT, EAGAIN, EDESTADDRREQ, EINVAL, EMSGSIZE, ENETUNREACH,
-    ENOBUFS, ENOTCONN, EOPNOTSUPP, EPIPE,
+    ENOBUFS, ENOPROTOOPT, ENOTCONN, EOPNOTSUPP, EPIPE,
 };
 
 pub use super::ping_groups::{ping_groups, set_ping_groups};
@@ -63,6 +71,8 @@ struct State {
     peer: Option<([u8; 4], u16)>,
     /// A datagram socket's identifier, once it has one.
     ident: Option<u16>,
+    /// IP_HDRINCL: a raw socket's sends have their header.
+    whole: bool,
     rx: PacketQueue,
     errors: ErrorQueue,
 }
@@ -74,6 +84,7 @@ impl State {
             source: ANY,
             peer: None,
             ident: None,
+            whole: false,
             rx: PacketQueue::new(),
             errors: ErrorQueue::new(),
         }
@@ -101,7 +112,7 @@ pub struct IcmpSock {
 
 pub(super) struct Entry {
     /// A datagram socket's identifier, which no other entry has. A raw socket is
-    /// entered without one.
+    /// entered without one, or in `RAW_SOCKETS` under its protocol.
     ident: Option<u16>,
     socket: Weak<Socket>,
 }
@@ -116,6 +127,13 @@ pub(super) struct Registry {
 }
 
 static ICMP_SOCKETS: Registry = Registry::new();
+/// The raw sockets of protocols other than ICMP, in the order of these.
+static RAW_SOCKETS: Registry = Registry::new();
+
+/// Whether a protocol other than ICMP may have a raw socket.
+pub fn any_raw() -> bool {
+    RAW_SOCKETS.count.load(Ordering::Acquire) != 0
+}
 
 impl Registry {
     pub(super) const fn new() -> Self {
@@ -133,7 +151,7 @@ impl Registry {
     pub(super) fn leave(&self, ident: Option<u16>) {
         self.with(|entries| {
             if ident.is_none() {
-                entries.retain(|entry| entry.ident.is_some() || entry.socket.strong_count() != 0);
+                entries.retain(|entry| entry.socket.strong_count() != 0 || entry.ident.is_some());
             } else if let Ok(at) = entries.binary_search_by_key(&ident, |entry| entry.ident) {
                 entries.remove(at);
             }
@@ -146,8 +164,11 @@ pub(crate) fn hold_registry_for_test() -> impl Sized {
     ICMP_SOCKETS.entries.lock()
 }
 
-/// socket(AF_INET, `kind`, IPPROTO_ICMP), for a caller the rules above allow.
-pub fn open(kind: u16) -> Result<Arc<Socket>, i32> {
+/// socket(AF_INET, `kind`, `protocol`), for a caller the rules above allow. A
+/// datagram socket is ICMP's.
+pub fn open(kind: u16, protocol: u16) -> Result<Arc<Socket>, i32> {
+    /// raw(7): any protocol to send, each with its header, and none to receive.
+    const IPPROTO_RAW: u16 = 255;
     let raw = kind == SOCK_RAW;
     if raw {
         require(Operation::RawSocket).map_err(|errno| errno as i32)?;
@@ -155,12 +176,19 @@ pub fn open(kind: u16) -> Result<Arc<Socket>, i32> {
         may_ping()?;
     }
     let kind = if raw { SOCK_RAW } else { SOCK_DGRAM };
-    let sock = IcmpSock { raw, state: IrqSpinLock::new(State::new()) };
-    let sk = Socket::new(AF_INET, kind, u16::from(PROTOCOL_ICMP), SocketProto::Icmp(sock))?;
-    if raw {
+    let state = State { whole: protocol == IPPROTO_RAW, ..State::new() };
+    let sock = IcmpSock { raw, state: IrqSpinLock::new(state) };
+    let sk = Socket::new(AF_INET, kind, protocol, SocketProto::Icmp(sock))?;
+    if !is_icmp(&sk) {
+        RAW_SOCKETS.with(|entries| enter(entries, Some(protocol), &sk))?;
+    } else if raw {
         ICMP_SOCKETS.with(|entries| enter(entries, None, &sk))?;
     }
     Ok(sk)
+}
+
+fn is_icmp(sk: &Socket) -> bool {
+    sk.protocol == u16::from(PROTOCOL_ICMP)
 }
 
 /// EACCES unless the caller has a group in `ping_group_range` (icmp(7)).
@@ -190,12 +218,44 @@ pub(super) fn free_ident(entries: &[Entry]) -> Result<u16, i32> {
     free_between(start, u16::MAX).or_else(|| free_between(FIRST_IDENT, start)).ok_or(EAGAIN)
 }
 
-/// The sockets one received ICMP message may concern, taken before anything is
-/// done with the message: while the registry is held elsewhere the message has
-/// to be offered again, and must not act twice.
+/// The sockets one received packet may concern, taken before anything is done
+/// with it: while the registry is held elsewhere the packet has to be offered
+/// again, and must not act twice.
 pub struct Watchers(Vec<Weak<Socket>>);
 
 impl Watchers {
+    pub const NONE: Self = Self(Vec::new());
+
+    /// The raw sockets of `protocol`, which is not ICMP, unless the registry is
+    /// held.
+    pub fn of_protocol(protocol: u8) -> Option<Self> {
+        if !any_raw() {
+            return Some(Self::NONE);
+        }
+        let entries = RAW_SOCKETS.entries.try_lock()?;
+        let ident = Some(u16::from(protocol));
+        let own = entries.partition_point(|entry| entry.ident < ident)
+            ..entries.partition_point(|entry| entry.ident <= ident);
+        let mut found = Vec::new();
+        // Without memory for the list the sockets miss this packet.
+        if found.try_reserve_exact(own.len()).is_ok() {
+            found.extend(entries[own].iter().map(|entry| entry.socket.clone()));
+        }
+        Some(Self(found))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Give each of these raw sockets the packet.
+    pub fn deliver_packet(&self, ip: &Ipv4Packet) {
+        if !self.0.is_empty() {
+            let arrival = Arrival::of(ip);
+            self.each(|sk, sock| sock.take(sk, ip, &arrival, &[ip.bytes], |_| true));
+        }
+    }
+
     /// The raw sockets and the datagram socket with `ident`, unless the
     /// registry is held.
     pub fn of(ident: Option<u16>) -> Option<Self> {
@@ -245,25 +305,16 @@ impl Watchers {
         let arrival = Arrival::of(ip);
         self.each(|sk, sock| {
             let header = if sock.raw { ip.header } else { &[] };
-            let queued = sock.with_state(|s| {
-                let wanted = sock.raw
+            sock.take(sk, ip, &arrival, &[header, ip.payload], |s| {
+                sock.raw
                     || intact
                         && icmp.icmp_type == ICMP_ECHO_REPLY
-                        && s.ident == Some(icmp.identifier);
-                wanted
-                    && takes_from(sk, ip.link)
-                    && s.matches(ip.dst_ip, ip.src_ip)
-                    && s.rx
-                        .push_back(sk.common.rcvbuf(), &arrival, (ip.src_ip.into(), 0), &[header, ip.payload])
-                        .is_ok()
+                        && s.ident == Some(icmp.identifier)
             });
-            if queued {
-                sk.common.notify_readable();
-            }
         });
     }
 
-    /// Tell the sockets about an error that quotes an ICMP message of theirs.
+    /// Tell the sockets about an error that quotes a message of theirs.
     pub fn report(&self, ip: &Ipv4Packet, quote: &Quote) {
         if self.0.is_empty() {
             return;
@@ -291,6 +342,27 @@ impl Watchers {
 }
 
 impl IcmpSock {
+    /// Queue `parts` of a packet for `sk`, whose this is, if it is `wanted`.
+    fn take(
+        &self,
+        sk: &Socket,
+        ip: &Ipv4Packet,
+        arrival: &Arrival,
+        parts: &[&[u8]],
+        wanted: impl FnOnce(&State) -> bool,
+    ) {
+        let heard = hears(sk, arrival);
+        let queued = self.with_state(|s| {
+            heard
+                && wanted(s)
+                && s.matches(ip.dst_ip, ip.src_ip)
+                && s.rx.push_back(sk.common.rcvbuf(), arrival, (ip.src_ip.into(), 0), parts).is_ok()
+        });
+        if queued {
+            sk.common.notify_readable();
+        }
+    }
+
     fn with_state<R>(&self, f: impl FnOnce(&mut State) -> R) -> R {
         f(&mut self.state.lock())
     }
@@ -333,6 +405,32 @@ impl IcmpSock {
     }
 }
 
+/// The packet that a raw socket with IP_HDRINCL sends for `data`. raw(7): the
+/// kernel fills in the length and the checksum, and an identification and a
+/// source that are 0. EINVAL for one without a header.
+fn completed(data: &[u8], src: [u8; 4]) -> Result<Vec<u8>, i32> {
+    let len = data.first().map_or(0, |first| usize::from(first & 15) * 4);
+    if len < IPV4_HEADER_MIN_SIZE || len > data.len() {
+        return Err(EINVAL);
+    }
+    let total = u16::try_from(data.len()).map_err(|_| EMSGSIZE)?;
+    let mut packet = Vec::new();
+    packet.try_reserve_exact(data.len()).map_err(|_| ENOBUFS)?;
+    packet.extend_from_slice(data);
+    let header = &mut packet[..len];
+    header[2..4].copy_from_slice(&total.to_be_bytes());
+    if header[4..6] == [0; 2] {
+        header[4..6].copy_from_slice(&Ipv4Packet::next_id().to_be_bytes());
+    }
+    if header[12..16] == ANY {
+        header[12..16].copy_from_slice(&src);
+    }
+    header[10..12].fill(0);
+    let checksum = internet_checksum(header);
+    header[10..12].copy_from_slice(&checksum.to_be_bytes());
+    Ok(packet)
+}
+
 /// The address of `addr`, whose port ICMP does not use.
 fn host(addr: &SockAddr) -> Result<[u8; 4], i32> {
     match addr {
@@ -362,7 +460,9 @@ impl ProtoOps for IcmpSock {
         if matches!(addr, SockAddr::UnspecInet { .. }) && addr_ip != ANY {
             return Err(EAFNOSUPPORT);
         }
-        if addr_ip != ANY && !crate::net::is_local_addr(addr_ip) {
+        let config = crate::net::config();
+        let many = self.raw && (is_multicast(addr_ip) || config.is_broadcast(addr_ip));
+        if addr_ip != ANY && !many && !config.is_local(addr_ip) {
             return Err(EADDRNOTAVAIL);
         }
         if !self.raw {
@@ -388,7 +488,8 @@ impl ProtoOps for IcmpSock {
             SockAddr::Inet { addr, port } => {
                 let dst = destination(*addr);
                 let config = crate::net::config();
-                if !crate::net::reaches_in(&config, dst) {
+                // `source_for` finds one to a group its interface.
+                if !is_multicast(dst) && !crate::net::reaches_in(&config, dst) {
                     return Err(ENETUNREACH);
                 }
                 let local = self.with_state(|s| s.local);
@@ -409,7 +510,8 @@ impl ProtoOps for IcmpSock {
         if msg.flags & (MSG_OOB | MSG_MORE) != 0 {
             return Err(EOPNOTSUPP);
         }
-        if msg.data.len() > MESSAGE_MAX {
+        let whole = self.with_state(|s| s.whole);
+        if msg.data.len() > MESSAGE_MAX && !whole {
             return Err(EMSGSIZE);
         }
         if sk.common.shut_wr() {
@@ -420,7 +522,7 @@ impl ProtoOps for IcmpSock {
             [ICMP_ECHO_REQUEST, 0, ..] => msg.data.len() >= ICMP_HEADER_SIZE || self.raw,
             _ => self.raw,
         };
-        if !allowed {
+        if !allowed && !whole && is_icmp(sk) {
             return Err(EINVAL);
         }
         let (local, peer) = self.with_state(|s| (s.local_ip(), s.peer));
@@ -439,9 +541,16 @@ impl ProtoOps for IcmpSock {
             request = self.echo_request(msg.data)?;
             &request
         };
-        let mode = sk.common.with_opts(|o| o.pmtudisc);
-        let sent = crate::net::icmp::send_as(src, dst, sk.common.ttl(), message, mode)
-            .map_err(crate::net::TxError::errno);
+        let marks = marks(sk, dst.into(), &msg.control6);
+        let sending = Sending::of(sk, marks, group_link(sk, info.and_then(|info| info.link)));
+        let sent = if whole {
+            crate::net::send_packet(dst, completed(message, src)?, &sending.fields())
+        } else if is_icmp(sk) {
+            crate::net::icmp::send_as(src, dst, sending.fields(), message, sending.mode)
+        } else {
+            crate::net::ip_output_as(src, dst, sk.protocol as u8, sending.fields(), message, sending.mode)
+        };
+        let sent = sent.map_err(crate::net::TxError::errno);
         if sent == Err(EMSGSIZE) {
             too_big(sk, (dst.into(), 0), |report| {
                 self.with_state(|s| report.tell(sk, &mut s.errors, &mut s.rx, s.peer.is_some()))
@@ -484,10 +593,10 @@ impl ProtoOps for IcmpSock {
     }
 
     /// The port is a raw socket's protocol, and a datagram socket's identifier.
-    fn try_local_name(&self, _sk: &Socket) -> Result<SockAddr, i32> {
+    fn try_local_name(&self, sk: &Socket) -> Result<SockAddr, i32> {
         Ok(self.with_state(|s| SockAddr::Inet {
             addr: s.local_ip(),
-            port: if self.raw { u16::from(PROTOCOL_ICMP) } else { s.ident.unwrap_or(0) },
+            port: if self.raw { sk.protocol } else { s.ident.unwrap_or(0) },
         }))
     }
 
@@ -502,19 +611,39 @@ impl ProtoOps for IcmpSock {
         poll_bits(sk, readable, true, errors)
     }
 
+    fn setsockopt(&self, _sk: &Socket, level: i32, name: i32, val: &[u8]) -> Result<(), i32> {
+        if (level, name) != (IPPROTO_IP, IP_HDRINCL) || !self.raw {
+            return Err(ENOPROTOOPT);
+        }
+        self.with_state(|s| s.whole = flag_value(val));
+        Ok(())
+    }
+
+    fn getsockopt(&self, _sk: &Socket, level: i32, name: i32, out: &mut OptBuf) -> Result<(), i32> {
+        if (level, name) != (IPPROTO_IP, IP_HDRINCL) || !self.raw {
+            return Err(ENOPROTOOPT);
+        }
+        out.put_int(self.with_state(|s| s.whole).into());
+        Ok(())
+    }
+
     fn option_set(&self, sk: &Socket, level: i32, name: i32) {
         if forgets_errors(sk, level, name) {
             self.with_state(|s| s.errors.clear());
         }
     }
 
-    fn release(&self, _sk: &Socket) {
+    fn release(&self, sk: &Socket) {
         // The socket this one's entry refers to is gone by now.
         let ident = self.with_state(|s| {
             s.rx.clear();
             s.errors.clear();
             s.ident.take()
         });
-        ICMP_SOCKETS.leave(ident);
+        if is_icmp(sk) {
+            ICMP_SOCKETS.leave(ident);
+        } else {
+            RAW_SOCKETS.with(|entries| entries.retain(|entry| entry.socket.strong_count() != 0));
+        }
     }
 }

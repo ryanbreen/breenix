@@ -261,7 +261,7 @@ fn a_raw_socket_filters_and_has_its_checksums_made() {
     assert_eq!(icmp6::open_raw(58).err(), Some(EPERM), "raw(7): as IPv4's");
     EUID.set(0);
     let allowed: Vec<i32> = [-1, 0, 6, 17, 43, 44, 58, 59, 60, 253, 255, 256].into_iter().filter(|&n| icmp6::raw_protocol(n)).collect();
-    assert_eq!(allowed, [58, 253]);
+    assert_eq!(allowed, [6, 17, 58, 253]);
     // ICMP6_FILTER, whose set bits are the types that do not pass.
     let (all, some) = (raw(58), raw(58));
     let mut filter = [0xff; 32];
@@ -270,7 +270,7 @@ fn a_raw_socket_filters_and_has_its_checksums_made() {
     assert_eq!(opts::setsockopt(&some, IPPROTO_ICMPV6, ICMP6_FILTER, &filter[..31]), Err(EINVAL));
     let mut out = OptBuf::new();
     opts::getsockopt(&some, IPPROTO_ICMPV6, ICMP6_FILTER, &mut out).unwrap();
-    assert_eq!(out.bytes, filter);
+    assert_eq!(out.bytes[..out.len], filter);
     frames();
     arrive_icmp(PEER, OWN, 64, vec![128, 0, 0, 0, 0, 5, 0, 1]);
     assert_eq!(frames().len(), 1, "the kernel answers all the same");

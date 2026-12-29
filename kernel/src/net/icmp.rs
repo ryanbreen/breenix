@@ -7,7 +7,8 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use super::counters::{self, Mib};
 use super::ip::Ip;
-use super::ipv4::{self, Handled, Ipv4Packet, PROTOCOL_ICMP};
+use super::ip_options::Options;
+use super::ipv4::{self, Fields, Handled, Ipv4Packet, PROTOCOL_ICMP};
 use super::{ipv6, pmtu, TxError};
 use crate::socket::icmp::Watchers;
 
@@ -36,6 +37,9 @@ pub const ICMP_ECHO_REQUEST: u8 = 8;
 
 /// ICMP type: Time Exceeded. Code 0 is a TTL that ran out in transit.
 pub const ICMP_TIME_EXCEEDED: u8 = 11;
+
+/// The code of Destination Unreachable for a protocol that nothing here takes.
+pub const PROTOCOL_UNREACHABLE: u8 = 2;
 
 /// Its code for fragments of which some did not come in time.
 pub const REASSEMBLY_TIME: u8 = 1;
@@ -356,17 +360,20 @@ pub fn send(src: [u8; 4], dst: [u8; 4], ttl: u8, message: &[u8]) -> Result<(), T
     super::ip_output(src, dst, PROTOCOL_ICMP, ttl, message)
 }
 
-/// `send` for a socket whose IP_MTU_DISCOVER is `mode`.
-pub fn send_as(src: [u8; 4], dst: [u8; 4], ttl: u8, message: &[u8], mode: u8) -> Result<(), TxError> {
+/// `send` with more of the header chosen, for a socket whose IP_MTU_DISCOVER is
+/// `mode`.
+pub fn send_as(src: [u8; 4], dst: [u8; 4], fields: Fields, message: &[u8], mode: u8) -> Result<(), TxError> {
     counters::icmp_sent(message[0]);
-    super::ip_output_as(src, dst, PROTOCOL_ICMP, ttl, message, mode)
+    super::ip_output_as(src, dst, PROTOCOL_ICMP, fields, message, mode)
 }
 
 /// Handle an incoming ICMP packet. `Retry`, before it acts on the packet,
-/// when a socket registry it needs was held on another CPU.
-pub fn handle_icmp(ip: &Ipv4Packet, icmp: &IcmpPacket) -> Handled {
+/// when a socket registry it needs was held on another CPU. One sent `to_many`
+/// is only for the raw sockets: no answer amplifies a stranger's packet (RFC
+/// 1122 section 3.2.2.6), and no error is about many hosts.
+pub fn handle_icmp(ip: &Ipv4Packet, icmp: &IcmpPacket, to_many: bool) -> Handled {
     let intact = ipv4::internet_checksum(ip.payload) == 0;
-    let mut quote = Quote::of(icmp).filter(|_| intact);
+    let mut quote = Quote::of(icmp).filter(|_| intact && !to_many);
     if let Some(quote) = quote.as_mut() {
         learn_path_mtu(quote);
     }
@@ -375,6 +382,14 @@ pub fn handle_icmp(ip: &Ipv4Packet, icmp: &IcmpPacket) -> Handled {
         None => (icmp.icmp_type == ICMP_ECHO_REPLY).then_some(icmp.identifier),
     };
     let Some(watchers) = Watchers::of(ident) else {
+        return Handled::Retry;
+    };
+    // The raw sockets of the protocol that an error is about.
+    let of_protocol = match &quote {
+        Some(quote) if quote.protocol != PROTOCOL_ICMP => Watchers::of_protocol(quote.protocol),
+        _ => Some(Watchers::NONE),
+    };
+    let Some(of_protocol) = of_protocol else {
         return Handled::Retry;
     };
     if let Some(quote) = &quote {
@@ -400,11 +415,14 @@ pub fn handle_icmp(ip: &Ipv4Packet, icmp: &IcmpPacket) -> Handled {
         } else if super::udp::udp_icmp_error(ip, quote) == Handled::Retry {
             return Handled::Retry;
         }
+        of_protocol.report(ip, quote);
     }
     watchers.deliver(ip, icmp, intact);
     if intact {
         counters::icmp_received(icmp.icmp_type);
-        answer(ip, icmp);
+        if !to_many {
+            answer(ip, icmp);
+        }
     } else {
         counters::count(Mib::IcmpInMsgs);
         counters::count(Mib::IcmpInErrors);
@@ -448,8 +466,11 @@ fn answer(ip: &Ipv4Packet, icmp: &IcmpPacket) {
                 RX_REPLY_DROPS.fetch_add(1, Ordering::Relaxed);
                 return;
             };
-            // As long as the request, which may have come in fragments.
-            let sent = send_as(ip.dst_ip, ip.src_ip, ipv4::DEFAULT_TTL, &reply, pmtu::DONT);
+            // As long as the request, which may have come in fragments, and of its
+            // type of service (RFC 1349 section 5.1).
+            let options = ip.options().map_or(Options::NONE, |asked| asked.returned());
+            let fields = Fields { tos: ip.tos, options: &options, ..ipv4::DEFAULT_TTL.into() };
+            let sent = send_as(ip.dst_ip, ip.src_ip, fields, &reply, pmtu::DONT);
             if let Err(TxError::NoBufs) = sent {
                 RX_REPLY_DROPS.fetch_add(1, Ordering::Relaxed);
             }
@@ -523,7 +544,9 @@ pub fn send_error(ip: &Ipv4Packet, l4: &[u8], kind: (u8, u8)) {
     packet[len - 8..len].copy_from_slice(&l4[..8]);
     let checksum = ipv4::internet_checksum(&packet[..len]);
     packet[2..4].copy_from_slice(&checksum.to_be_bytes());
-    if let Err(TxError::NoBufs) = send(ip.dst_ip, ip.src_ip, ipv4::DEFAULT_TTL, &packet[..len]) {
+    // With the precedence of internetwork control (RFC 1812 section 4.3.2.5).
+    let fields = Fields { tos: 0xc0, ..ipv4::DEFAULT_TTL.into() };
+    if let Err(TxError::NoBufs) = send_as(ip.dst_ip, ip.src_ip, fields, &packet[..len], pmtu::DONT) {
         RX_REPLY_DROPS.fetch_add(1, Ordering::Relaxed);
         // The error did not go out, so the next one may use this allowance, unless
         // another error has taken a later one meanwhile.

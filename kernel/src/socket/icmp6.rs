@@ -120,14 +120,13 @@ pub fn open() -> Result<Arc<Socket>, i32> {
     Socket::new(AF_INET6, SOCK_DGRAM, u16::from(ICMPV6), SocketProto::Icmp6(sock))
 }
 
-/// Whether a raw IPv6 socket may be for `protocol`: not TCP or UDP, whose
-/// messages are their own sockets', nor what names an extension header, which
-/// no message is of. No socket gives a whole packet to send, so there is no
-/// IPPROTO_RAW.
+/// Whether a raw IPv6 socket may be for `protocol`: not what names an extension
+/// header, which no message is of. No socket gives a whole packet to send, so
+/// there is no IPPROTO_RAW.
 pub fn raw_protocol(protocol: i32) -> bool {
     const IPPROTO_RAW: u8 = 255;
     u8::try_from(protocol).is_ok_and(|next| {
-        !matches!(next, ipv6::TCP | ipv6::UDP | IPPROTO_RAW) && !ipv6::is_extension(next)
+        next != IPPROTO_RAW && !ipv6::is_extension(next)
     })
 }
 

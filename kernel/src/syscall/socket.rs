@@ -232,10 +232,10 @@ fn discard_rights(rights: impl IntoIterator<Item = FileDescriptor>) {
 
 /// The family, type and protocol a new socket gets, with Linux's checks in
 /// Linux's order: the family's range (EAFNOSUPPORT), the type's (EINVAL),
-/// then the family's own checks. AF_INET has raw sockets for ICMP alone
+/// then the family's own checks. AF_INET has raw sockets for each protocol
 /// (raw(7)) and ICMP datagram sockets (icmp(7)), which `icmp::open` admits
-/// callers to. AF_INET6 is alike (ipv6(7)), but its raw sockets are for any
-/// protocol that `icmp6::raw_protocol` allows. AF_UNIX takes SOCK_RAW as
+/// callers to. AF_INET6 is alike (ipv6(7)), but its raw sockets are for the
+/// protocols that `icmp6::raw_protocol` allows. AF_UNIX takes SOCK_RAW as
 /// SOCK_DGRAM.
 fn check_kind(family: i32, kind: u16, protocol: i32) -> Result<(u16, u16, u16), i32> {
     if !(0..AF_MAX).contains(&family) {
@@ -256,6 +256,7 @@ fn check_kind(family: i32, kind: u16, protocol: i32) -> Result<(u16, u16, u16), 
                 SOCK_DGRAM => IPPROTO_UDP,
                 // raw(7): a raw socket names its protocol, which 0 does not.
                 SOCK_RAW if protocol == 0 => return Err(EPROTONOSUPPORT),
+                SOCK_RAW if family == AF_INET && protocol <= 255 => protocol,
                 SOCK_RAW if family == AF_INET6 && icmp6::raw_protocol(protocol) => protocol,
                 SOCK_RAW => icmp,
                 _ => return Err(ESOCKTNOSUPPORT),
@@ -306,7 +307,8 @@ fn create(family: i32, kind: u16, protocol: i32) -> Result<Arc<Socket>, i32> {
         (AF_INET | AF_INET6, SOCK_STREAM) => {
             Socket::new(family, SOCK_STREAM, protocol, SocketProto::Tcp(TcpSock::new()))
         }
-        (AF_INET, _) if i32::from(protocol) == IPPROTO_ICMP => icmp::open(kind),
+        (AF_INET, SOCK_RAW) => icmp::open(kind, protocol),
+        (AF_INET, _) if i32::from(protocol) == IPPROTO_ICMP => icmp::open(kind, protocol),
         (AF_INET6, SOCK_RAW) => icmp6::open_raw(protocol),
         (AF_INET6, _) if i32::from(protocol) == IPPROTO_ICMPV6 => icmp6::open(),
         (AF_INET | AF_INET6, _) => {
@@ -1038,8 +1040,8 @@ struct SendControl {
     control6: Control6,
 }
 
-/// Read a sendmsg control buffer: SCM_RIGHTS on an AF_UNIX socket, IP_PKTINFO
-/// on an IP datagram one, and IPV6_PKTINFO, IPV6_HOPLIMIT, and IPV6_TCLASS on
+/// Read a sendmsg control buffer: SCM_RIGHTS on an AF_UNIX socket, IP_PKTINFO,
+/// IP_TTL, and IP_TOS on an IP datagram one, and IPV6_PKTINFO, IPV6_HOPLIMIT, and IPV6_TCLASS on
 /// an IPv6 one. A malformed header, or another type at the level of any of
 /// them, is EINVAL; messages at other levels are ignored.
 fn read_control(sk: &Socket, control: u64, controllen: u64) -> Result<SendControl, i32> {
@@ -1079,10 +1081,13 @@ fn read_control(sk: &Socket, control: u64, controllen: u64) -> Result<SendContro
             }
             fd_count += count;
         } else if level == opts::IPPROTO_IP && datagram {
-            if kind != opts::IP_PKTINFO {
-                return Err(EINVAL);
+            let data = &buffer[at + CMSG_HDR..at + len];
+            match kind {
+                opts::IP_PKTINFO => info = Some(PktInfo::parse(data)?),
+                opts::IP_TTL => control6.ttl = Some(Control6::ttl(data)?),
+                opts::IP_TOS => control6.tos = Some(Control6::tos(data)?),
+                _ => return Err(EINVAL),
             }
-            info = Some(PktInfo::parse(&buffer[at + CMSG_HDR..at + len])?);
         } else if level == opts::IPPROTO_IPV6 && sk.family == AF_INET6 {
             let data = &buffer[at + CMSG_HDR..at + len];
             match kind {

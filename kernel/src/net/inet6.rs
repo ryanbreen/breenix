@@ -24,7 +24,7 @@ use super::own6::{self, ADDRESSES};
 use super::packet::{Fragments, Head};
 use super::router6::{self, Hop, Route};
 use super::domain::Domain;
-use super::{dhcp, dhcp6, ethernet, mld, nd_timer, notices, parts, pmtu, tcp, udp, BatchError, TxError};
+use super::{dhcp, dhcp6, ethernet, igmp, mld, nd_timer, notices, parts, pmtu, tcp, udp, BatchError, TxError};
 use crate::socket::icmp6::Watchers;
 use crate::socket::paths6;
 use crate::sync::IrqSpinLock;
@@ -289,6 +289,8 @@ pub fn refresh() {
             super::apply_multicast_filter();
             if mac.is_none() {
                 parts::forget();
+            } else {
+                igmp::restate();
             }
         }
         let again = wanted();
@@ -314,8 +316,8 @@ pub fn pump() {
     notices::changed();
 }
 
-/// Do what neighbor discovery has due, and give up on packets of either version
-/// whose fragments did not all come. Returns when it next has something.
+/// Do what neighbor discovery and IGMP have due, and give up on packets of either
+/// version whose fragments did not all come. Returns when it next has something.
 pub fn run_due() -> Option<u64> {
     loop {
         let now = now_ms();
@@ -332,7 +334,7 @@ pub fn run_due() -> Option<u64> {
                 counters::count6(Mib::IpReasmFails);
                 first.iter().for_each(|first| report_late(first));
             }
-            None => return next.into_iter().chain(late).min(),
+            None => return next.into_iter().chain(late).chain(igmp::run_due()).min(),
         }
     }
 }
@@ -718,10 +720,21 @@ fn handle(ip: &Ipv6Packet) -> Handled {
 
 fn take(ip: &Ipv6Packet, payload: Payload) -> Handled {
     match payload {
-        Payload::Upper { next: ipv6::UDP, message, .. } => return udp::handle_udp6(ip, message),
-        // TCP does not answer what a group got (RFC 9293 section 3.9.2.3).
-        Payload::Upper { next: ipv6::TCP, .. } if ipv6::is_multicast(&ip.dst) => {}
-        Payload::Upper { next: ipv6::TCP, message, .. } => tcp::handle_tcp(ip, message),
+        Payload::Upper { next: next @ (ipv6::TCP | ipv6::UDP), message, .. } => {
+            // Raw sockets see it beside its protocol.
+            let Some(watchers) = Watchers::of(None) else {
+                return Handled::Retry;
+            };
+            if next == ipv6::UDP {
+                if udp::handle_udp6(ip, message) == Handled::Retry {
+                    return Handled::Retry;
+                }
+            } else if !ipv6::is_multicast(&ip.dst) {
+                // TCP does not answer what a group got (RFC 9293 section 3.9.2.3).
+                tcp::handle_tcp(ip, message);
+            }
+            watchers.deliver(ip, next, message);
+        }
         Payload::Upper { message, fragment, .. } => return handle_icmp(ip, message, fragment),
         Payload::Other { next, message, pointer } => {
             let Some(watchers) = Watchers::of(None) else {
@@ -863,6 +876,7 @@ fn handle_intact(ip: &Ipv6Packet, message: &[u8], fragment: bool, watchers: &Wat
                         let id = tcp::ConnectionId { local_ip, local_port, remote_ip, remote_port };
                         tcp::handle_unreachable(&id, seq, quote.cause.errno);
                     }
+                    watchers.report(ip, &quote);
                     tell(remote_port);
                     return Handled::Done;
                 }
@@ -870,6 +884,7 @@ fn handle_intact(ip: &Ipv6Packet, message: &[u8], fragment: bool, watchers: &Wat
                     let handled = udp::udp_icmp6_error(ip, &quote);
                     // What comes again is told of then.
                     if handled == Handled::Done {
+                        watchers.report(ip, &quote);
                         tell(quote.udp().map_or(0, |(_, port, _)| port));
                     }
                     return handled;

@@ -215,20 +215,31 @@ pub mod paths6 {
     pub fn forget(_: &super::object::Socket) {}
 }
 /// No TCP test joins a group.
+pub struct NoGroups;
+impl NoGroups {
+    pub const fn new() -> Self {
+        Self
+    }
+    pub fn join(&self, _: &[u8]) -> Result<(), i32> {
+        unreachable!()
+    }
+    pub fn leave(&self, _: &[u8]) -> Result<(), i32> {
+        unreachable!()
+    }
+    pub fn leave_all(&self) {}
+    pub fn has(&self, _: crate::net::interface::Link, _: [u8; 4]) -> bool {
+        false
+    }
+}
 pub mod groups6 {
     pub const REQUEST: usize = 20;
-    pub struct Groups6;
-    impl Groups6 {
-        pub const fn new() -> Self {
-            Self
-        }
-        pub fn join(&self, _: &[u8]) -> Result<(), i32> {
-            unreachable!()
-        }
-        pub fn leave(&self, _: &[u8]) -> Result<(), i32> {
-            unreachable!()
-        }
-        pub fn leave_all(&self) {}
+    pub use super::NoGroups as Groups6;
+}
+pub mod groups4 {
+    pub const REQUEST: usize = 12;
+    pub use super::NoGroups as Groups4;
+    pub fn interface(_: &[u8]) -> Result<Option<(crate::net::interface::Link, [u8; 4])>, i32> {
+        unreachable!()
     }
 }
 pub mod netlink {
@@ -243,7 +254,7 @@ pub mod netlink {
 }
 pub mod icmp {
     pub type IcmpSock = super::UnusedProtocol<false>;
-    pub fn open(_: u16) -> Result<alloc::sync::Arc<super::object::Socket>, i32> {
+    pub fn open(_: u16, _: u16) -> Result<alloc::sync::Arc<super::object::Socket>, i32> {
         unreachable!()
     }
 }

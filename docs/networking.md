@@ -49,18 +49,35 @@ that file afterward. This goes back to what the network says:
 
 ## Raw sockets and groups
 
-A raw IPv6 socket asks for the right that an IPv4 one asks for, CAP_NET_RAW, and
-has `ICMP6_FILTER` and `IPV6_CHECKSUM` (RFC 3542). There is none for TCP or UDP.
+A raw socket is for one protocol, asks for the right CAP_NET_RAW, and sees the
+protocol's packets beside the protocol itself: a program that makes TCP segments
+by hand, as `traceroute -T` does, gets the answers, and so does TCP. An IPv4 one
+gets the IP header and with `IP_HDRINCL` writes it. An IPv6 one gets the message
+alone and has `ICMP6_FILTER` and `IPV6_CHECKSUM` (RFC 3542).
 
-`IPV6_JOIN_GROUP` and `IPV6_LEAVE_GROUP` work on every IPv6 socket. Routers and
-switches hear of the groups in reports of Multicast Listener Discovery version 2
-(RFC 3810), or of version 1 (RFC 2710) while the link's querier speaks only that.
-`/proc/net/igmp6` lists the groups.
+`IPV6_JOIN_GROUP` and `IPV6_LEAVE_GROUP` work on every IPv6 socket, and
+`IP_ADD_MEMBERSHIP` and `IP_DROP_MEMBERSHIP` on every IPv4 one but TCP's. Routers
+and switches hear of the groups in reports of Multicast Listener Discovery version
+2 (RFC 3810) and of IGMP version 3 (RFC 3376), or of an older version while the
+link's querier speaks only that. `/proc/net/igmp6` and `/proc/net/igmp` list the
+groups.
 
 A UDP or raw socket with `IPV6_RECVPATHMTU` is told when a packet of this host did
 not fit the path, whichever program sent it. Each notice comes behind the
 datagrams that were there before it, and a connected socket hears of its peer's
 path alone. `IPV6_PATHMTU` reads what fits.
+
+## IPv4 options
+
+`IP_OPTIONS` puts options into the packets of a UDP or raw socket: the record of
+the route and time stamps, a source route, and the router alert. A program needs
+CAP_NET_RAW for a source route and for options that the kernel does not know. This
+host adds itself to the records of a packet that comes with them, and an echo's
+reply returns them. It drops a packet from the network that a source route brought
+(RFC 6274). A TCP socket refuses `IP_OPTIONS` with ENOPROTOOPT.
+
+`SO_MARK` and `SO_PRIORITY` are kept and read back, but no route or queue goes by
+them.
 
 ## Notices of changes
 
