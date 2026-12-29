@@ -133,7 +133,7 @@ fn a_name_is_made_once() {
     let begins = create.find("before_change(").unwrap();
     let made = create.find("fs.create_open(").unwrap();
     assert!(begins < made && made < create.find("only_once()").unwrap());
-    for change in ["node, 0, !cred", ".unlink_file(", "fs.remove("] {
+    for change in ["node, 0, cred", ".unlink_file(", "fs.remove("] {
         assert!(fs.contains(change), "no {change}");
         for (at, _) in fs.match_indices(change) {
             let before = &fs[at.saturating_sub(700)..at];

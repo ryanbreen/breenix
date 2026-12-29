@@ -723,6 +723,27 @@ fn k48_namespace_ioctls() {
     }
 }
 
+/// The numbers of the calls that make and join namespaces, for both processors, and
+/// `struct ucred` with its option and its control message (unix(7)).
+#[test]
+fn k48_numbers_and_layouts_on_both_processors() {
+    let calls = include_str!("../../../kernel/src/syscall/mod.rs");
+    for (name, x86, arm) in [("SETNS", 308, 268), ("UNSHARE", 272, 97)] {
+        for (arch, number) in [("x86_64", x86), ("aarch64", arm)] {
+            let line = format!("#[cfg(target_arch = \"{arch}\")]\npub const {name}_SYSCALL_NUMBER: u64 = {number};");
+            assert!(calls.contains(&line), "{line}");
+        }
+    }
+    assert!(include_str!("../../../kernel/src/syscall/clone.rs").contains("pub const CLONE3: u64 = 435;"));
+    let messages = include_str!("../../../kernel/src/syscall/socket.rs");
+    assert!(messages.contains("const SCM_CREDENTIALS: i32 = 2;") && messages.contains("const UCRED_SIZE: usize = 12;"));
+    assert!(include_str!("../../../kernel/src/socket/opts.rs").contains("pub const SO_PASSCRED: i32 = 16;"));
+    // set_tid and its count are the ninth and the tenth word of `struct clone_args`.
+    let words = core::array::from_fn(|at| at as u64);
+    let asked = clone_rules::CloneArgs::from(words);
+    assert_eq!((asked.set_tid, asked.set_tid_size), (8, 9));
+}
+
 /// setns(2)'s nstype for a namespace file and for a pidfd.
 #[test]
 fn k48_setns_reads_its_type_argument() {

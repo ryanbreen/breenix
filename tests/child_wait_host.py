@@ -257,6 +257,11 @@ pub mod process {
     pub fn process_manager_mutations() -> u64 { 0 }
 }
 
+mod memory {
+    pub mod oom {
+        pub fn note_changed() {}
+    }
+}
 pub mod task {
     pub mod scheduler {
         pub struct Current;
