@@ -270,6 +270,9 @@ use crate::signal::types::SignalTable;
 use core::mem::{align_of, size_of};
 
 type FdArray = [Option<FileDescriptor>; INITIAL_FDS];
+// Past a page the cache would have no slabs, and each fork would take a run
+// of pages from the heap.
+const _: () = assert!(size_of::<FdArray>() <= PAGE);
 
 /// Cache for `[Option<FileDescriptor>; INITIAL_FDS]`.
 /// Used by `FdTable::new()` and `FdTable::clone()` (fork).
