@@ -707,11 +707,15 @@ fn sys_clone_thread(
 
     let parent = manager.get_process(parent_pid)
         .expect("parent remains present under PM during clone");
-    // The row starts with an empty table; the descriptor references are
-    // taken last, below, so a refusal does not drop them under PM (#813, E1-13).
-    let child_row = crate::ipc::fd::FdTable::try_empty()
-        .map_err(|_| ())
-        .and_then(|empty| Process::try_fork_child(child_pid, child_name, entry_point, parent, empty).map_err(|_| ()));
+    // The row starts without descriptors; their references are taken last,
+    // below, so a refusal does not drop them under PM (#813, E1-13).
+    //
+    // Threads of a process share its signal dispositions (sys_sigaction keeps
+    // the rows' copies in step), as another process does with CLONE_SIGHAND,
+    // and each child starts with the creator's signal mask.
+    let child_row = Process::try_fork_child(
+        child_pid, child_name, entry_point, parent, crate::ipc::fd::FdTable::closed(), parent_cwd, parent_signals,
+    );
     let Ok(mut child_process) = child_row else {
         if shares_undo {
             crate::ipc::sysv::unshare_undo(&parent_ipc, child_pid);
@@ -733,7 +737,6 @@ fn sys_clone_thread(
         None if is_thread => parent.vfork.clone(),
         None => None,
     };
-    child_process.cred = parent.cred.clone();
     child_process.nice = parent.nice;
     child_process.oom_score_adj = parent.oom_score_adj;
     // The creator's scheduling policy, which sched_setscheduler keeps in step
@@ -775,14 +778,9 @@ fn sys_clone_thread(
     if is_thread {
         child_process.lock_owner = parent_lock_owner;
     }
-    child_process.cwd = parent_cwd;
     if let Some(fresh) = &clone.namespaces {
         child_process.namespaces.enter(fresh, &child_process.cwd);
     }
-    // Threads of a process share its signal dispositions (sys_sigaction keeps
-    // the rows' copies in step), as another process does with CLONE_SIGHAND,
-    // and each child starts with the creator's signal mask.
-    child_process.signals = parent_signals;
     if clone.clear_handlers {
         child_process.signals.reset_caught();
     }

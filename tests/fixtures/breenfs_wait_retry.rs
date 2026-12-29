@@ -223,6 +223,10 @@ pub mod task {
             }
             pub fn notify_all(&self) {}
             pub fn notify_all_deferred(&self) {}
+            #[allow(dead_code)] // No check here reserves waits.
+            pub fn try_reserve_waiters(&self, _: usize) -> bool {
+                true
+            }
         }
     }
     pub mod park {

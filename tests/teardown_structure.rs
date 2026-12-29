@@ -3441,8 +3441,9 @@ const PROCESS_ROW_MAP_READERS: &[&str] = &[
     "range",
     "first_key_value",
     "last_key_value",
-    // Room for a row, which `insert` then fills.
+    // Room for a row, which `insert` or `put` then fills.
     "reserve",
+    "reserve_place",
 ];
 
 fn process_row_map_mutation_offsets(source: &str, mask: &[bool]) -> Vec<(usize, String)> {
@@ -4099,7 +4100,7 @@ const INIT_PUBLICATION_CONSTRUCTIONS: &[(&str, &str, usize)] = &[
 #[rustfmt::skip]
 const PROCESS_ROW_MAP_MUTATIONS: &[(&str, &str, usize)] = &[
     ("kernel/src/process/manager.rs", "impl ProcessManager::#[cfg(target_arch=aarch64)] fn build_process_with_argv_at => insert", 1),
-    ("kernel/src/process/manager.rs", "impl ProcessManager::#[cfg(target_arch=aarch64)] fn complete_fork_aarch64 => insert", 1),
+    ("kernel/src/process/manager.rs", "impl ProcessManager::#[cfg(target_arch=aarch64)] fn complete_fork_aarch64 => put", 1),
     ("kernel/src/process/manager.rs", "impl ProcessManager::#[cfg(target_arch=aarch64)] fn create_process => insert", 1),
     ("kernel/src/process/manager.rs", "impl ProcessManager::#[cfg(target_arch=x86_64)] fn build_process_at => insert", 1),
     // #713: x86 spawn() got its own construction path (build_process_at's
@@ -4111,7 +4112,7 @@ const PROCESS_ROW_MAP_MUTATIONS: &[(&str, &str, usize)] = &[
     // `#[cfg(target_arch=x86_64)]`. The insert itself is the same single one it
     // had before (review round 2, m8: the entry was corrected in the fix commit
     // but this sentence still described it as testing-only).
-    ("kernel/src/process/manager.rs", "impl ProcessManager::#[cfg(target_arch=x86_64)] fn complete_fork => insert", 1),
+    ("kernel/src/process/manager.rs", "impl ProcessManager::#[cfg(target_arch=x86_64)] fn complete_fork => put", 1),
     ("kernel/src/process/manager.rs", "impl ProcessManager::#[cfg(target_arch=x86_64)] fn fork_process_with_context => insert", 1),
     // Ruling S2: an exec by a thread other than its process's first one moves
     // the thread's row to the process's ID once the join has removed the
@@ -7470,11 +7471,12 @@ fn validate_frame_ledger_counter_inventory(provider: &str) -> Result<(), ()> {
     // DEV-320 adds the four EXIT_RETIRE_* counters of exit-time retirement, for 91.
     // #820 removes TEARDOWN_VICTIM_DIVERGENCE, TEARDOWN_CR3_MISS, and
     // EXIT_ATTRIBUTION_UNCERTAIN with the guess they counted, for 88.
+    // PT_ROOTS_BUILT, for PageTables in /proc/meminfo, makes 89.
     (declared == expected
         && EXPECTED
             .iter()
             .all(|counter| inventory.contains(&format!("&{counter},")))
-        && provider.contains("pub const COUNTER_COUNT: usize = 88;"))
+        && provider.contains("pub const COUNTER_COUNT: usize = 89;"))
     .then_some(())
     .ok_or(())
 }
@@ -7709,8 +7711,9 @@ fn validate_process_page_table_retire_site(
 }
 
 fn validate_process_page_table_counter_inventory(sources: &[(String, String)]) -> Result<(), ()> {
-    const EXPECTED: [&str; 13] = [
+    const EXPECTED: [&str; 14] = [
         "PT_TABLE_FRAMES_RECORDED",
+        "PT_ROOTS_BUILT",
         "PT_ROOT_ABANDONED_NO_PROOF",
         "PT_ROOT_ABANDONED_NO_ARCH",
         "PT_ROOT_ABANDONED_TERMINATED",
@@ -7755,11 +7758,12 @@ fn validate_process_page_table_counter_inventory(sources: &[(String, String)]) -
     // DEV-320 adds the four EXIT_RETIRE_* counters of exit-time retirement, for 91.
     // #820 removes TEARDOWN_VICTIM_DIVERGENCE, TEARDOWN_CR3_MISS, and
     // EXIT_ATTRIBUTION_UNCERTAIN with the guess they counted, for 88.
+    // PT_ROOTS_BUILT, for PageTables in /proc/meminfo, makes 89.
     if declared != expected
         || !EXPECTED
             .iter()
             .all(|counter| inventory.contains(&format!("&{counter},")))
-        || !provider.contains("pub const COUNTER_COUNT: usize = 88;")
+        || !provider.contains("pub const COUNTER_COUNT: usize = 89;")
     {
         return Err(());
     }
@@ -7932,19 +7936,13 @@ fn validate_leaf_custody(sources: &[(String, String)]) -> Result<(), ()> {
 
     let map = function_body(process_memory, "map_page_as");
     let reserve = map.find(".try_reserve_page(page_addr)").ok_or(())?;
-    // The reservation makes every level of the page's record path, each by a
-    // fallible allocation, so the insert after the frame reference cannot fail.
-    //
-    // DEV-315: below the root each level is `LeafNode::child`, which makes
-    // its slot by the same `leaf_slot` and marks it in the node's occupancy.
+    // The reservation makes the node of the page's span by one fallible
+    // allocation, so the insert after the frame reference cannot fail.
     let reserve_page = function_body(process_memory, "try_reserve_page");
-    let slot = function_body(process_memory, "leaf_slot");
-    let child = function_body(process_memory, "child");
-    if !reserve_page.contains("leaf_slot(&mut self.root)?.child(root)?.child(gig)?.child(span)?;")
-        || !child.contains("let child = leaf_slot(&mut slots[index])?;")
-        || !child.contains("occupied.set(index);")
-        || !slot.contains("Box::<T>::try_new_zeroed().map_err(")
-        || !slot.contains("slot.insert(node)")
+    let leaf_spans = source(sources, "kernel/src/memory/leaf_spans.rs");
+    let make = function_body(leaf_spans, "try_make");
+    if !reserve_page.contains("self.spans.try_make(page)?;")
+        || !make.contains("*slot = Some(Box::try_new(span).map_err(")
     {
         return Err(());
     }
@@ -8150,7 +8148,7 @@ fn validate_leaf_custody(sources: &[(String, String)]) -> Result<(), ()> {
         "LEAF_FRAMES_RETURNED.aggregate() != leaf_returned_before + 1",
         "PT_TABLE_FRAMES_RETURNED.aggregate() != tables_returned_before + tables",
         "crate::time::user_clock::mapped_for_gate() != clock_mapped_before + clock_leaves",
-        "nodes_made != nodes_made_before + tables || nodes_freed != nodes_freed_before + tables",
+        "nodes_made != nodes_made_before + spans || nodes_freed != nodes_freed_before + spans",
         "PT_ROOTS_RETIRED.aggregate() != roots_retired_before + 1",
         "[EXEC_FAILED_RELEASE_ORACLE:aarch64:",
         "x86_corrupt_executable_fixture()",
@@ -8570,6 +8568,18 @@ fn validate_frame_tally_oracles(sources: &[(String, String)]) -> Result<(), Stri
         (Some(note), Some(free)) if note < free => {}
         _ => return Err("TableFrames::free does not note its release to the tally".to_owned()),
     }
+    // A kept kernel stack changes hands with no claim and no return, so none
+    // is kept or given out while a tally is armed.
+    let stacks = find("kernel/src/memory/kernel_stack.rs")?;
+    let keeping = normalized_code(function_body(stacks, "keeping"));
+    let give = normalized_code(function_body(stacks, "free_stack_slot"));
+    let take = normalized_code(function_body(stacks, "allocate_kernel_stack"));
+    if !keeping.contains("return !crate::memory::frame_tally::armed();")
+        || !give.contains("if !(keeping() && KEPT.put(")
+        || !take.contains("let kept = if keeping() { KEPT.take(")
+    {
+        return Err("kernel stacks are kept while a tally follows their frames".to_owned());
+    }
     if tally.contains("table_stamp") {
         return Err("the tally bounds window structure by a global table count again".to_owned());
     }
@@ -8679,6 +8689,9 @@ fn frame_count_oracles_judge_their_own_frames() {
             "super::frame_tally::note_structure_release(page / 4096);",
             "let _ = page;",
         ),
+        ("kernel/src/memory/kernel_stack.rs", "return !crate::memory::frame_tally::armed();", "return true;"),
+        ("kernel/src/memory/kernel_stack.rs", "if !(keeping() && KEPT.put(", "if !(KEPT.put("),
+        ("kernel/src/memory/kernel_stack.rs", "if keeping() { KEPT.take(", "if true { KEPT.take("),
         ("kernel/src/memory/process_memory.rs", "|| window.reading.foreign.iter().sum::<u64>() != 0", ""),
         (
             "kernel/src/tracing/providers/teardown.rs",
@@ -9884,10 +9897,11 @@ fn frame_ledger_return_and_initialization_ratchets_are_exact() {
     // DEV-320 adds the four EXIT_RETIRE_* counters of exit-time retirement, for 91.
     // #820 removes TEARDOWN_VICTIM_DIVERGENCE, TEARDOWN_CR3_MISS, and
     // EXIT_ATTRIBUTION_UNCERTAIN with the guess they counted, for 88.
+    // PT_ROOTS_BUILT, for PageTables in /proc/meminfo, makes 89.
     check(
         &mut failures,
-        "COUNTER_COUNT is no longer 88",
-        provider.contains("pub const COUNTER_COUNT: usize = 88;"),
+        "COUNTER_COUNT is no longer 89",
+        provider.contains("pub const COUNTER_COUNT: usize = 89;"),
     );
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
@@ -11330,7 +11344,8 @@ fn all_phase_zero_counters_have_registered_readers_and_honest_runtime_gates() {
     // DEV-320 adds the four EXIT_RETIRE_* counters of exit-time retirement, for 91.
     // #820 removes TEARDOWN_VICTIM_DIVERGENCE, TEARDOWN_CR3_MISS, and
     // EXIT_ATTRIBUTION_UNCERTAIN with the guess they counted, for 88.
-    assert_eq!(declarations.len(), 88);
+    // PT_ROOTS_BUILT, for PageTables in /proc/meminfo, makes 89.
+    assert_eq!(declarations.len(), 89);
     assert_eq!(
         readers, declarations,
         "every counter must have an inventory reader"
@@ -13375,8 +13390,8 @@ fn deliberately_broken_variants_fail_the_ratchet() {
     );
     assert!(validate_leaf_custody(&no_leaf_reserve).is_err());
     let hollow_leaf_reserve = process_memory.replacen(
-        "leaf_slot(&mut self.root)?.child(root)?.child(gig)?.child(span)?;",
-        "leaf_slot(&mut self.root)?.child(root)?;",
+        "let _made = self.spans.try_make(page)?;",
+        "let _made = self.spans.get(page).is_none();",
         1,
     );
     assert_ne!(hollow_leaf_reserve, process_memory, "hollow leaf reserve mutation must apply");
@@ -13386,25 +13401,19 @@ fn deliberately_broken_variants_fail_the_ratchet() {
         hollow_leaf_reserve,
     );
     assert!(validate_leaf_custody(&hollow_leaf_reserve).is_err());
-    let unmarked_leaf_child = process_memory.replacen("        occupied.set(index);\n", "", 1);
-    assert_ne!(unmarked_leaf_child, process_memory, "unmarked leaf child mutation must apply");
-    let unmarked_leaf_child = with_replaced_source(
-        &sources,
-        "kernel/src/memory/process_memory.rs",
-        unmarked_leaf_child,
-    );
-    assert!(validate_leaf_custody(&unmarked_leaf_child).is_err());
-    let infallible_leaf_slot = process_memory.replacen(
-        "Box::<T>::try_new_zeroed().map_err(",
-        "Ok::<_, ()>(Box::<T>::new_zeroed()).map_err(",
+    let leaf_spans = source(&sources, "kernel/src/memory/leaf_spans.rs");
+    let infallible_leaf_span = leaf_spans.replacen(
+        "Box::try_new(span).map_err(",
+        "Ok::<_, ()>(Box::new(span)).map_err(",
         1,
     );
-    let infallible_leaf_slot = with_replaced_source(
+    assert_ne!(infallible_leaf_span, leaf_spans, "infallible leaf span mutation must apply");
+    let infallible_leaf_span = with_replaced_source(
         &sources,
-        "kernel/src/memory/process_memory.rs",
-        infallible_leaf_slot,
+        "kernel/src/memory/leaf_spans.rs",
+        infallible_leaf_span,
     );
-    assert!(validate_leaf_custody(&infallible_leaf_slot).is_err());
+    assert!(validate_leaf_custody(&infallible_leaf_span).is_err());
     let post_publish_record = process_memory.replacen(
         "let mapping = match acquire_leaf_mapping(frame)",
         "let mapping = match classify_after_descriptor(frame)",
@@ -15141,8 +15150,9 @@ fn code_offset_once(source: &str, needle: &str) -> Result<usize, String> {
 /// of it is given back: one counted, fail-closed live-slot refusal, then
 /// `return_slot`. That classifies the slot for the cohort before the stack is
 /// unmapped, and counts the return after (E1-10: one allocator for both
-/// architectures). The frames go back only through the stack window, after
-/// the flush that covers them, not straight to the frame allocator.
+/// architectures). A stack is kept with its pages, or its frames go back
+/// through the stack window, after the flush that covers them, and not
+/// straight to the frame allocator.
 fn check_kernel_stack_drop_release_order(kernel_stack: &str) -> Result<(), String> {
     let drop_body = function_body(kernel_stack, "drop");
     let drop_mask = code_mask(drop_body);
@@ -15174,7 +15184,10 @@ fn check_kernel_stack_drop_release_order(kernel_stack: &str) -> Result<(), Strin
     }
     let free = function_body(kernel_stack, "free_stack_slot");
     let free_mask = code_mask(free);
-    if code_offsets(free, &free_mask, ".release(allocation)").len() != 1
+    let kept = code_offset_once(free, "if !(keeping() && KEPT.put(")?;
+    let released = braced_block(free, &free_mask, kept)
+        .is_some_and(|block| block.contains("kstack_core::release(&mut WindowStacks, stack);"));
+    if !released
         || !code_offsets(free, &free_mask, "deallocate_frame(").is_empty()
     {
         return Err("free_stack_slot returns frames without the stack window's flush".to_owned());
@@ -15506,8 +15519,8 @@ fn kernel_stack_release_validator_rejects_unsafe_mutations() {
     .is_err());
 
     let frames_around_the_flush = kernel_stack.replacen(
-        "    WindowStacks.release(allocation);\n",
-        "    WindowStacks.release(allocation);\n    crate::memory::frame_allocator::deallocate_frame(frame_of(allocation));\n",
+        "        kstack_core::release(&mut WindowStacks, stack);\n    }\n    KSTACK",
+        "        kstack_core::release(&mut WindowStacks, stack);\n    }\n    crate::memory::frame_allocator::deallocate_frame(frame_of(allocation));\n    KSTACK",
         1,
     );
     assert_ne!(

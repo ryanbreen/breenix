@@ -423,33 +423,32 @@ fn k47_pidfd_send_signal_checks_its_siginfo() {
     assert_eq!(send_info(10, 10, 0, true), Ok(()));
 }
 
-/// personality(2): 0xffffffff queries; PER_LINUX, and PER_LINUX32 where a
-/// 32-bit domain exists, take the flags whose effect holds (UNAME26,
-/// ADDR_NO_RANDOMIZE, and the two "No effect" flags); any other domain
-/// or flag is refused with EINVAL ("unable to change the personality").
+/// personality(2): 0xffffffff queries; every other value is taken, as
+/// Debian 13 takes it on 64-bit ARM, but PER_LINUX32 where 32-bit programs
+/// cannot run (EINVAL, "unable to change the personality").
 #[test]
-fn k49_personality_takes_the_domains_and_flags_it_can_honour() {
-    use persona::{request, Request, ADDR_NO_RANDOMIZE, PER_LINUX, PER_LINUX32, SHORT_INODE, UNAME26, WHOLE_SECONDS};
+fn k49_personality_takes_every_domain_but_a_32_bit_one_it_cannot_run() {
+    use persona::{request, Request, PER_LINUX, PER_LINUX32, UNAME26};
     assert_eq!(request(0xffff_ffff, true), Ok(Request::Query));
     // A sign-extended -1 is the same query: the domain is a 32-bit value.
     assert_eq!(request(u64::MAX, false), Ok(Request::Query));
     assert_eq!(request(u64::from(PER_LINUX), false), Ok(Request::Set(0)));
-    let flags = UNAME26 | ADDR_NO_RANDOMIZE | SHORT_INODE | WHOLE_SECONDS;
-    assert_eq!(request(u64::from(flags), false), Ok(Request::Set(flags)));
+    for persona in [0x0ffe_0000, 0x0040_0000, 6, 0x0068, 0xf000_0100] {
+        assert_eq!(request(persona.into(), false), Ok(Request::Set(persona)), "{persona:#x}");
+    }
     assert_eq!(request(u64::from(PER_LINUX32 | UNAME26), true), Ok(Request::Set(PER_LINUX32 | UNAME26)));
     // personality(2): on 64-bit ARM, PER_LINUX32 is refused where 32-bit
     // programs cannot run, as they cannot on Breenix.
     assert_eq!(request(u64::from(PER_LINUX32), false), Err(EINVAL));
-    // READ_IMPLIES_EXEC (W^X stays), MMAP_PAGE_ZERO, ADDR_COMPAT_LAYOUT,
-    // ADDR_LIMIT_32BIT, ADDR_LIMIT_3GB, STICKY_TIMEOUTS, FDPIC_FUNCPTRS.
-    for flag in [0x040_0000u64, 0x010_0000, 0x020_0000, 0x080_0000, 0x800_0000, 0x400_0000, 0x008_0000] {
-        assert_eq!(request(flag, true), Err(EINVAL), "{flag:#x}");
-    }
-    // Another execution domain: PER_BSD (6), PER_SVR4 (0x68 with its flags'
-    // low byte), PER_LINUX32_3GB's domain with ADDR_LIMIT_3GB.
-    for domain in [6u64, 0x0068, 0x0800_0008] {
-        assert_eq!(request(domain, true), Err(EINVAL), "{domain:#x}");
-    }
+    assert_eq!(request(0x0800_0008, false), Err(EINVAL));
+}
+
+/// What Debian 13 left of 0x0fff_0000 after an exec: READ_IMPLIES_EXEC goes always, and
+/// what moves a program's memory only when the file gave the program an ID.
+#[test]
+fn k49_a_set_id_program_keeps_no_flag_that_moves_its_memory() {
+    assert_eq!(persona::after_exec(0x0fff_0000, false), 0x0fbf_0000);
+    assert_eq!(persona::after_exec(0x0fff_0000, true), 0x0f8b_0000);
 }
 
 /// uname(2) under the execution domain: PER_LINUX32 names the 32-bit

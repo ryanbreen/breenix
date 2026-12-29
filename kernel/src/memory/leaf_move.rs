@@ -11,7 +11,7 @@ const FLUSHED_SINGLY: usize = 64;
 
 const PAGE: u64 = 4096;
 /// The addresses one last-level table maps.
-const WINDOW: u64 = LEAF_CHUNK_PAGES * PAGE;
+const WINDOW: u64 = SPAN_PAGES * PAGE;
 
 /// The rest of `address`'s last-level table.
 fn left_in_window(address: u64) -> u64 {

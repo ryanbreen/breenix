@@ -93,6 +93,7 @@ mod nr {
 }
 
 const EPERM: i32 = 1;
+const ESRCH: i32 = 3;
 const EINTR: i32 = 4;
 const EBADF: i32 = 9;
 const EAGAIN: i32 = 11;
@@ -2301,11 +2302,22 @@ fn mx_futex_pi() -> CaseResult {
         let tid = waiter_tid.load(SeqCst);
         check(held == tid, &format!("the waiter was handed the word holding {held:#x}, not its thread ID {tid:#x}"))?;
         check(word.load(SeqCst) == 0, &format!("after its last owner unlocked it the word holds {:#x}, not 0", word.load(SeqCst)))?;
-        // An owner that ends holding the word, without unlocking it.
+        // An owner that ends holding the word, without unlocking it. futex(2):
+        // ESRCH once it is gone, as Debian answers, unless a thread waited.
+        let process = i64::from(c_getpid()?);
+        let ended = spawn("the thread that ends", own_tid)?.wait(2000)?;
+        check(until(1000, || tgkill(process, i64::from(ended), 0) == -(ESRCH as i64)), "a thread that ended was still there after a second")?;
+        for (name, op) in [("FUTEX_LOCK_PI", FUTEX_LOCK_PI), ("FUTEX_TRYLOCK_PI", FUTEX_TRYLOCK_PI)] {
+            word.store(ended, SeqCst);
+            let r = futex(&word, op, 0, 0, 0, 0);
+            check(r == -(ESRCH as i64), &format!("{name} on a word that names a thread that is gone returned {}, expected ESRCH", shown(r)))?;
+        }
+        word.store(0, SeqCst);
         let w = word.clone();
         let _gone = spawn("the thread that ends holding the word", move || -> CaseResult {
             let r = futex(&w, FUTEX_LOCK_PI, 0, 0, 0, 0);
             check(r == 0, &format!("FUTEX_LOCK_PI on a free word returned {}", shown(r)))?;
+            check(until(2000, || w.load(SeqCst) & FUTEX_WAITERS != 0), "nobody waited for the word within 2 seconds")?;
             sc(nr::EXIT, &[0]);
             err("SYS_exit returned")
         })?;

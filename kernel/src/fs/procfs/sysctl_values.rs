@@ -77,8 +77,42 @@ pub(super) fn read(node: Sys) -> Result<Vec<u8>, i32> {
         }
         // proc_sys_kernel(5): 0 signals init, 1 restarts at once.
         Sys::CtrlAltDel => line!(crate::syscall::reboot::ctrl_alt_del_restarts() as u8),
+        // syslog(2): reading the log takes CAP_SYSLOG.
+        Sys::DmesgRestrict => line!(1),
+        // proc_sys_kernel(5): 0, "Turn ASLR off". Breenix has none.
+        Sys::RandomizeVaSpace => line!(0),
+        // proc_sys_fs(5): what `namei` and link(2) enforce, and what open(2)
+        // with O_CREAT does not.
+        Sys::ProtectedHardlinks | Sys::ProtectedSymlinks => line!(1),
+        Sys::ProtectedFifos | Sys::ProtectedRegular => line!(0),
+        // proc_sys_fs(5): 0, a process whose credentials changed is not dumpable.
+        Sys::SuidDumpable => line!(0),
+        // mq_overview(7).
+        Sys::MqueueQueues => line!(crate::ipc::mqueue::store::QUEUES_MAX),
+        Sys::MqueueMsgDefault => line!(crate::ipc::mqueue::store::DFLT_MAXMSG),
+        Sys::MqueueSizeDefault => line!(crate::ipc::mqueue::store::DFLT_MSGSIZE),
+        // ip(7).
+        Sys::IpForward => line!(0),
+        Sys::DefaultTtl => line!(crate::net::ipv4::DEFAULT_TTL),
+        Sys::LocalPortRange => {
+            use crate::net::tcp_ident::{EPHEMERAL_FIRST, EPHEMERAL_LAST};
+            render(format_args!("{EPHEMERAL_FIRST}\t{EPHEMERAL_LAST}\n"))
+        }
+        // tcp(7).
+        Sys::SynAckRetries => line!(crate::net::tcp::MAX_SYN_RETRIES),
+        Sys::SynBacklog => line!(crate::net::tcp::MAX_HALF_OPEN),
+        Sys::SynCookies | Sys::Timestamps => line!(0),
+        Sys::WindowScaling | Sys::Sack => line!(1),
+        Sys::KeepaliveTime => line!(crate::socket::opts::Keepalive::DEFAULT.idle),
+        Sys::KeepaliveInterval => line!(crate::socket::opts::Keepalive::DEFAULT.interval),
+        Sys::KeepaliveProbes => line!(crate::socket::opts::Keepalive::DEFAULT.count),
+        Sys::FinTimeout => line!(crate::net::tcp::ORPHAN_FIN_WAIT2_MS / 1_000),
+        Sys::CongestionControl | Sys::CongestionControls => line!("cubic"),
+        // ipv6(7).
+        Sys::BindV6Only => line!(0),
         Sys::Somaxconn => line!(crate::syscall::socket::SOMAXCONN),
         Sys::Rmem | Sys::Wmem => line!(crate::socket::opts::BUF_MAX),
+        Sys::RmemDefault | Sys::WmemDefault => line!(crate::socket::opts::BUF_DEFAULT),
         Sys::SynRetries => line!(crate::net::tcp::MAX_SYN_RETRIES),
         Sys::Retries2 => line!(crate::net::tcp::MAX_RETRIES),
         // tcp(7): 0, for neither end (`socket::opts::TCP_FASTOPEN`).
@@ -103,18 +137,25 @@ pub(super) fn read(node: Sys) -> Result<Vec<u8>, i32> {
         }
         // admin-guide/sysctl/vm: percentage of dirtyable memory.
         Sys::DirtyRatio => line!(crate::memory::dirty_limit::Limits::from_dirtyable(100, 0).limit),
+        Sys::DirtyBackgroundRatio => line!(crate::memory::dirty_limit::Limits::from_dirtyable(100, 0).background),
         // proc_sys_vm(5): 1 is "always overcommit, never check". A mapping is
         // refused by its limits (RLIMIT_AS, RLIMIT_DATA) and never by how much
         // memory the machine has, which is what 0 and 2 promise to look at.
         Sys::OvercommitMemory => line!(1),
+        // proc_sys_vm(5): 0, a process is ended instead (`memory::oom`).
+        Sys::PanicOnOom => line!(0),
+        Sys::Swappiness => line!(crate::memory::swap::swappiness()),
+        Sys::DropCaches | Sys::RouteFlush => return Err(crate::syscall::errno::EACCES),
         Sys::Root
         | Sys::Kernel
         | Sys::Random
         | Sys::Fs
+        | Sys::Mqueue
         | Sys::Inotify
         | Sys::Net
         | Sys::Core
         | Sys::Ipv4
+        | Sys::Route
         | Sys::Ipv6
         | Sys::Ipv6Conf
         | Sys::Ipv6Default

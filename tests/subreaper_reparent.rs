@@ -255,7 +255,8 @@ fn production_constructors_exec_and_ancestor_selection() {
         reaper_state(), item(PROCESS, "pub fn select_child_reaper"));
     let new = item(process_impl, "pub fn new(");
     let with_fd_table = item(process_impl, "fn try_with_fd_table(");
-    let allocation = item(with_fd_table, "Process {");
+    let starting_with = item(process_impl, "fn try_starting_with(");
+    let allocation = item(starting_with, "Process {");
     let fields = allocation.lines().filter(|line| {
         ["reaper:", "forked_without_exec:", "vfork:", "has_exec:", "limits:", "ioprio:", "persona:", "login_tag:", "comm:", "exit_signal:", "shared_handlers:"].iter()
             .any(|field| line.trim_start().starts_with(field))
@@ -263,10 +264,14 @@ fn production_constructors_exec_and_ancestor_selection() {
     assert_eq!(fields.lines().count(), 11);
     // Project only unrelated row fields out of the literal. Keep the production
     // reaper and image-lifetime initializers, fork constructor and exec method.
-    let with_fd_table = with_fd_table.replace(allocation, &format!("Process {{\n{fields}\n}}"))
+    let starting_with = starting_with.replace(allocation, &format!("Process {{\n{fields}\n}}"))
         .replacen('{', "{ let _ = (&id, &name, &entry_point, &fd_table);", 1);
-    let fork = item(process_impl, "pub fn try_fork_child(").replace("child.namespaces = parent.namespaces.clone();", "");
-    let methods = [new, &with_fd_table, &fork,
+    let project = |text: &str| text.lines()
+        .filter(|line| !["cred:", "cwd:", "cwd,", "signals:", "signals,"].iter().any(|field| line.trim_start().starts_with(field)))
+        .collect::<Vec<_>>().join("\n").replace("super::limits::", "limits::");
+    let with_fd_table = project(with_fd_table);
+    let fork = project(item(process_impl, "pub fn try_fork_child(")).replace("child.namespaces = parent.namespaces.clone();", "");
+    let methods = [new, &with_fd_table, &starting_with, &fork,
         item(process_impl, "pub fn note_exec(")].join("\n");
     let comm = std::env::current_dir().unwrap().join("kernel/src/process/comm.rs");
     run_production(format!(r#"
@@ -275,6 +280,7 @@ type ProcessId = u64;
 type String = alloc::string::String;
 type VirtAddr = u64;
 struct FdTable;
+struct Start {{ reaper: ReaperState, limits: std::sync::Arc<limits::Limits> }}
 impl FdTable {{ fn new() -> Self {{ Self }} }}
 // The row's limits: a fork child gets its own copy of the parent's values.
 mod limits {{

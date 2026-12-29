@@ -173,7 +173,7 @@ const SOCK_STREAM: u16 = 1;
 pub(crate) const BUF_MAX: usize = 212_992;
 const RCVBUF_MIN: usize = 2_304;
 const SNDBUF_MIN: usize = 4_608;
-const BUF_DEFAULT: usize = 212_992;
+pub(crate) const BUF_DEFAULT: usize = 212_992;
 
 /// The most seconds TCP_KEEPIDLE and TCP_KEEPINTVL take, and the most probes
 /// TCP_KEEPCNT does, as observed on Linux; tcp(7) gives only the defaults.

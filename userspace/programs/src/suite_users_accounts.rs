@@ -26,7 +26,8 @@ impl AccountFixture {
 }
 impl Drop for AccountFixture {
     fn drop(&mut self) {
-        let _ = ac::userdel(Path::new("/"), &self.name, false);
+        // The command also takes the lines of /etc/subuid and /etc/subgid away.
+        let _ = Command::new("/usr/sbin/userdel").arg(&self.name).output();
         let _ = ac::groupdel(Path::new("/"), &self.name);
         let _ = fs::remove_dir_all(&self.home);
     }

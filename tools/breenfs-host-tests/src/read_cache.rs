@@ -209,6 +209,33 @@ fn a_fifo_write_between_the_two_passes_of_a_stat_is_in_the_next_one() {
     assert_eq!((times.mtime.sec as u64, times.ctime.sec as u64), (AT + 2, AT + 2));
 }
 
+/// A FIFO's times outlive its last close, with a stat before it, after it, and
+/// after the next open by name, as `echo x > f` and `cat f` leave them.
+#[test]
+fn the_times_of_a_fifo_outlive_its_last_close() {
+    use crate::time::with_unix_time;
+    const AT: u64 = 4_000_000_000;
+    let (fs, _) = two_files(0x7b, 3_407_012, [1, 1]);
+    let root = fs.open(ROOT_DIR).unwrap();
+    let ino = fs.create(ROOT_DIR, b"fifo", NewNode::Fifo { attrs: InodeAttrs::new(0o010600, 0, 0) }).unwrap();
+    let times = || {
+        let times = fs.getattr(ino).unwrap().times;
+        [times.atime.sec as u64, times.mtime.sec as u64, times.ctime.sec as u64]
+    };
+    times();
+    for (round, (stat_open, reopen)) in [(false, false), (true, false), (false, true), (true, true)].into_iter().enumerate() {
+        let at = AT + 10 * round as u64;
+        let node = fs.lookup_open(&root, b"fifo").unwrap();
+        if stat_open { times(); }
+        with_unix_time(at, || fs.touch(&node, false));
+        with_unix_time(at + 1, || fs.touch(&node, true));
+        drop(node);
+        let next = reopen.then(|| fs.lookup_open(&root, b"fifo").unwrap());
+        assert_eq!(times(), [at + 1, at, at], "stat while open {stat_open}, opened again {reopen}");
+        drop(next);
+    }
+}
+
 /// The access time of a read is the file's when the read returns: the close and
 /// the next open by name do not lose it.
 #[test]

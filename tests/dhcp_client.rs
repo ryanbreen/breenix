@@ -17,6 +17,32 @@ pub mod errno;
 pub mod syscall {
     pub use crate::errno;
 }
+/// No packet here is for a group.
+pub mod igmp {
+    pub const PROTOCOL_IGMP: u8 = 2;
+    pub fn joined(_: crate::interface::Link, _: [u8; 4]) -> bool {
+        false
+    }
+    pub fn received(_: &crate::ipv4::Ipv4Packet) {
+        unreachable!("no group message is sent")
+    }
+}
+/// The other parts of a datagram never come.
+pub mod parts {
+    pub fn take4(_: &crate::ipv4::Ipv4Packet) -> Option<Vec<u8>> {
+        None
+    }
+}
+pub fn since_midnight() -> u32 {
+    0
+}
+pub fn enqueue_local_packet(_: Vec<u8>, _: interface::Link) -> Result<(), TxError> {
+    unreachable!("no local delivery is tried again")
+}
+#[path = "../kernel/src/net/ip_options.rs"]
+pub mod ip_options;
+#[path = "../kernel/src/net/reassembly.rs"]
+pub mod reassembly;
 #[path = "../kernel/src/net/counters.rs"]
 pub mod counters;
 #[path = "../kernel/src/net/domain.rs"]
@@ -25,6 +51,7 @@ pub mod domain;
 pub mod ethernet;
 #[path = "../kernel/src/net/interface.rs"]
 pub mod interface;
+#[allow(dead_code)] // Only packets sent in parts have their header alone.
 #[path = "../kernel/src/net/ipv4.rs"]
 pub mod ipv4;
 #[path = "../kernel/src/net/udp.rs"]
@@ -86,12 +113,28 @@ pub mod icmp {
             None
         }
     }
-    pub fn handle_icmp(_: &crate::ipv4::Ipv4Packet, _: &IcmpPacket) -> crate::ipv4::Handled {
+    pub fn handle_icmp(_: &crate::ipv4::Ipv4Packet, _: &IcmpPacket, _: bool) -> crate::ipv4::Handled {
         crate::ipv4::Handled::Done
     }
+    pub const ICMP_DEST_UNREACHABLE: u8 = 3;
+    pub const PROTOCOL_UNREACHABLE: u8 = 2;
+    pub fn send_error(_: &crate::ipv4::Ipv4Packet, _: &[u8], _: (u8, u8)) {}
     pub fn send_port_unreachable(_: &crate::ipv4::Ipv4Packet, _: &[u8]) {}
 }
 pub mod socket {
+    /// No raw socket is open.
+    pub mod icmp {
+        pub struct Watchers;
+        impl Watchers {
+            pub const NONE: Self = Self;
+            pub fn of_protocol(_: u8) -> Self {
+                Self
+            }
+            pub fn deliver_packet(&self, _: &crate::ipv4::Ipv4Packet) -> bool {
+                false
+            }
+        }
+    }
     pub mod udp {
         pub enum Delivery {
             Taken,

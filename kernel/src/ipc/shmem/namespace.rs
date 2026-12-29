@@ -789,6 +789,7 @@ pub(crate) fn mmap_shm(
         return SyscallResult::Err(errno::EPERM as u64);
     }
     let may_write = !shared || writing.is_some();
+    let prot = prot.implied(crate::memory::address_space::read_implies_exec());
     match super::map_range(&shm.object, addr, len, prot, flags, offset, |_| super::MappingOrigin::Mmap, may_write) {
         Ok(start) => SyscallResult::Ok(start),
         Err(e) => SyscallResult::Err(e),

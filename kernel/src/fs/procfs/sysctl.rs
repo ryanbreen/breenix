@@ -45,7 +45,18 @@ catalog! {
     BootId => "/kernel/random/boot_id",
     Printk => "/kernel/printk",
     CtrlAltDel => "/kernel/ctrl-alt-del",
+    DmesgRestrict => "/kernel/dmesg_restrict",
+    RandomizeVaSpace => "/kernel/randomize_va_space",
     Fs => "/fs",
+    ProtectedFifos => "/fs/protected_fifos",
+    ProtectedHardlinks => "/fs/protected_hardlinks",
+    ProtectedRegular => "/fs/protected_regular",
+    ProtectedSymlinks => "/fs/protected_symlinks",
+    SuidDumpable => "/fs/suid_dumpable",
+    Mqueue => "/fs/mqueue",
+    MqueueQueues => "/fs/mqueue/queues_max",
+    MqueueMsgDefault => "/fs/mqueue/msg_default",
+    MqueueSizeDefault => "/fs/mqueue/msgsize_default",
     NrOpen => "/fs/nr_open",
     PipeMaxSize => "/fs/pipe-max-size",
     PipeUserPagesSoft => "/fs/pipe-user-pages-soft",
@@ -60,12 +71,32 @@ catalog! {
     Somaxconn => "/net/core/somaxconn",
     Rmem => "/net/core/rmem_max",
     Wmem => "/net/core/wmem_max",
+    RmemDefault => "/net/core/rmem_default",
+    WmemDefault => "/net/core/wmem_default",
     Ipv4 => "/net/ipv4",
+    IpForward => "/net/ipv4/ip_forward",
+    DefaultTtl => "/net/ipv4/ip_default_ttl",
+    LocalPortRange => "/net/ipv4/ip_local_port_range",
+    Route => "/net/ipv4/route",
+    RouteFlush => "/net/ipv4/route/flush",
+    SynAckRetries => "/net/ipv4/tcp_synack_retries",
+    SynBacklog => "/net/ipv4/tcp_max_syn_backlog",
+    SynCookies => "/net/ipv4/tcp_syncookies",
+    KeepaliveTime => "/net/ipv4/tcp_keepalive_time",
+    KeepaliveInterval => "/net/ipv4/tcp_keepalive_intvl",
+    KeepaliveProbes => "/net/ipv4/tcp_keepalive_probes",
+    FinTimeout => "/net/ipv4/tcp_fin_timeout",
+    WindowScaling => "/net/ipv4/tcp_window_scaling",
+    Sack => "/net/ipv4/tcp_sack",
+    Timestamps => "/net/ipv4/tcp_timestamps",
+    CongestionControl => "/net/ipv4/tcp_congestion_control",
+    CongestionControls => "/net/ipv4/tcp_available_congestion_control",
     SynRetries => "/net/ipv4/tcp_syn_retries",
     Retries2 => "/net/ipv4/tcp_retries2",
     Fastopen => "/net/ipv4/tcp_fastopen",
     PingGroupRange => "/net/ipv4/ping_group_range",
     Ipv6 => "/net/ipv6",
+    BindV6Only => "/net/ipv6/bindv6only",
     Ipv6Conf => "/net/ipv6/conf",
     Ipv6Default => "/net/ipv6/conf/default",
     StableSecret => "/net/ipv6/conf/default/stable_secret",
@@ -83,7 +114,11 @@ catalog! {
     AutoconfEthernet => "/net/ipv6/conf/eth0/autoconf",
     Vm => "/vm",
     DirtyRatio => "/vm/dirty_ratio",
+    DirtyBackgroundRatio => "/vm/dirty_background_ratio",
+    DropCaches => "/vm/drop_caches",
     OvercommitMemory => "/vm/overcommit_memory",
+    PanicOnOom => "/vm/panic_on_oom",
+    Swappiness => "/vm/swappiness",
 }
 
 // Existing Breenix uname(2) fields. sethostname(2), getdomainname(2)
@@ -138,6 +173,13 @@ fn interface_setting(bytes: &[u8]) -> Result<i32, u64> {
     text.and_then(|text| text.trim_ascii().parse().ok()).ok_or(EINVAL as u64)
 }
 
+/// The number written to a setting of memory, by who may turn swap on.
+fn memory_setting(bytes: &[u8]) -> Result<i32, u64> {
+    require(Operation::Swap)?;
+    let text = core::str::from_utf8(bytes).ok();
+    text.and_then(|text| text.trim_ascii().parse().ok()).ok_or(EINVAL as u64)
+}
+
 impl Sys {
     pub fn name(self) -> &'static str {
         self.path().rsplit('/').next().unwrap()
@@ -164,10 +206,12 @@ impl Sys {
                 | Self::Kernel
                 | Self::Random
                 | Self::Fs
+                | Self::Mqueue
                 | Self::Inotify
                 | Self::Net
                 | Self::Core
                 | Self::Ipv4
+                | Self::Route
                 | Self::Ipv6
                 | Self::Ipv6Conf
                 | Self::Ipv6Default
@@ -180,6 +224,11 @@ impl Sys {
     /// Whether root alone may read it.
     pub fn secret(self) -> bool {
         self == Self::StableSecret
+    }
+
+    /// Whether it is an order, which no one reads.
+    pub fn write_only(self) -> bool {
+        matches!(self, Self::DropCaches | Self::RouteFlush)
     }
 
     pub fn writable(self) -> bool {
@@ -202,6 +251,9 @@ impl Sys {
                 | Self::CtrlAltDel
                 | Self::PipeUserPagesSoft
                 | Self::PipeUserPagesHard
+                | Self::RouteFlush
+                | Self::DropCaches
+                | Self::Swappiness
                 | Self::InotifyEvents
                 | Self::InotifyInstances
                 | Self::InotifyWatches
@@ -351,6 +403,34 @@ impl Sys {
                     .ok_or(EINVAL as u64)?;
                 let limit = if self == Self::PipeUserPagesSoft { &USER_PAGES_SOFT } else { &USER_PAGES_HARD };
                 limit.store(pages, Ordering::Relaxed);
+                Ok(())
+            }
+            Self::RouteFlush => {
+                // What Breenix learns of routes is the MTU of each path.
+                require(Operation::NetAdmin)?;
+                crate::net::forget_v4_path_mtus();
+                Ok(())
+            }
+            Self::Swappiness => {
+                // admin-guide/sysctl/vm: 0 to 200.
+                let share = memory_setting(bytes)?;
+                crate::memory::swap::set_swappiness(u8::try_from(share).ok().filter(|&share| share <= 200).ok_or(EINVAL as u64)?);
+                Ok(())
+            }
+            Self::DropCaches => {
+                // admin-guide/sysctl/vm: 1 for file pages, 2 for names, and 3
+                // for both. Dirty pages and pages in use stay. 4 only quiets
+                // a message that Breenix does not write.
+                let what = memory_setting(bytes)?;
+                if !(1..=4).contains(&what) {
+                    return Err(EINVAL as u64);
+                }
+                if what & 1 != 0 {
+                    crate::memory::file_map::drop_clean_pages();
+                }
+                if what & 2 != 0 {
+                    crate::fs::vfs::path_cache::forget();
+                }
                 Ok(())
             }
             Self::InotifyEvents | Self::InotifyInstances | Self::InotifyWatches => {

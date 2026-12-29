@@ -18,6 +18,7 @@
 use alloc::boxed::Box;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 pub use super::address_space_core::{
     install_absent, FaultEnv, FaultMode, FaultSteps, Installed, Lookup, NoTarget, PageInstall, Resolution,
@@ -34,6 +35,13 @@ pub struct Segment {
     pub bytes: u64,
     pub flags: u32,
     pub offset: u64,
+}
+
+/// Whether the calling process runs under READ_IMPLIES_EXEC (personality(2)).
+/// It belongs to the process, not to the memory, which a CLONE_VM child shares.
+pub fn read_implies_exec() -> bool {
+    crate::task::thread::current_thread_signals()
+        .is_some_and(|signals| signals.read_implies_exec.load(Ordering::Relaxed))
 }
 
 pub struct Mapping {
@@ -55,10 +63,14 @@ pub struct Mapping {
     pub mmap_pending: Vec<(u64, u64)>,
     /// Free space in the mmap window derived from `vmas` and `mmap_pending`.
     pub(crate) mmap_gaps: Option<crate::syscall::memory_common::MmapGaps>,
+    /// personality(2): the image started under ADDR_COMPAT_LAYOUT.
+    pub bottom_up: bool,
     pub image_size: u64,
-    peak_bytes: u64,
+    /// The most bytes mapped at once, and the stack's as of now. A stack that
+    /// grows holds this mapping shared, so both are atomic.
+    peak_bytes: AtomicU64,
+    stack_bytes: AtomicU64,
     pub image_data_size: u64,
-    pub memory_usage: crate::process::process::MemoryUsage,
     /// Framebuffer mmap info, if the space has an mmap'd framebuffer.
     pub fb_mmap: Option<crate::process::process::FbMmapInfo>,
     /// The resource limits of the process this space was made for, which the
@@ -83,15 +95,25 @@ impl Mapping {
             mmap_pending: Vec::new(),
             mmap_gaps: None,
             segments: None,
+            bottom_up: false,
             image_size: 0,
-            peak_bytes: 0,
+            peak_bytes: AtomicU64::new(0),
+            stack_bytes: AtomicU64::new(0),
             image_data_size: 0,
-            memory_usage: Default::default(),
             fb_mmap: None,
             limits,
             space: 0,
             group,
         }
+    }
+
+    /// An exec's or a spawn's new image: its mmap window is empty but for `vmas`, and is
+    /// filled in the direction `persona` asks for (personality(2)).
+    pub fn start_image(&mut self, vmas: VmaIndex, persona: u32) {
+        self.mmap_hint = crate::memory::vma::MMAP_REGION_END;
+        self.vmas = vmas;
+        self.mmap_gaps = None;
+        self.bottom_up = persona & crate::process::persona::ADDR_COMPAT_LAYOUT != 0;
     }
 
     /// The limits that hold for a change of this space, whose lock is held:
@@ -128,13 +150,30 @@ impl Mapping {
         self.note_size();
     }
 
-    pub(crate) fn note_size(&mut self) {
-        let size = self
-            .image_size
-            .saturating_add(self.heap_end.saturating_sub(self.heap_start))
-            .saturating_add(self.memory_usage.stack_size as u64)
+    pub(crate) fn note_size(&self) {
+        let size = self.image_size
+            .saturating_add(self.heap_bytes())
+            .saturating_add(self.stack_bytes.load(Ordering::Relaxed))
             .saturating_add(self.vmas.bytes());
-        self.peak_bytes = self.peak_bytes.max(size);
+        self.peak_bytes.fetch_max(size, Ordering::Relaxed);
+    }
+
+    /// The stack is new, or has grown. Page-table lock held.
+    pub(crate) fn note_stack(&self, tables: &Tables) {
+        self.stack_bytes.store(tables.stack_bytes(), Ordering::Relaxed);
+        self.note_size();
+    }
+
+    pub(crate) fn heap_bytes(&self) -> u64 {
+        self.heap_end.saturating_sub(self.heap_start)
+    }
+
+    /// The program's text: the pages of its executable segments, as VmExe of
+    /// proc_pid_status(5).
+    pub(crate) fn code_bytes(&self) -> u64 {
+        let segments = self.segments.as_ref().map_or(&[][..], |segments| segments.as_slice());
+        let text = segments.iter().filter(|segment| segment.flags & 1 != 0);
+        crate::fs::procfs::status_memory::covered(text.map(|segment| (segment.start, segment.start + segment.bytes)))
     }
 }
 
@@ -158,6 +197,10 @@ impl Tables {
     pub fn new(table: Option<Box<ProcessPageTable>>) -> Self {
         Self { table, stack_bottom: 0, stack_top: 0, memory_locks: Default::default(), swap_round: 0, oom_chosen: false }
     }
+
+    pub fn stack_bytes(&self) -> u64 {
+        self.stack_top.saturating_sub(self.stack_bottom)
+    }
 }
 
 pub type AddressSpace = super::address_space_core::AddressSpaceCore<Mapping, Tables, crate::sync::KernelCpu>;
@@ -169,7 +212,7 @@ pub type TablesGuard<'a> = crate::sync::SpinLockGuard<'a, Tables>;
 /// `address_space` (not reused), or a fresh identity when it has no table,
 /// with its root recorded.
 fn new_space(mut mapping: Mapping, tables: Tables) -> AddressSpace {
-    mapping.note_size();
+    mapping.note_stack(&tables);
     static NEXT_EMPTY_ID: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(1 << 63);
     let id = tables.table.as_ref().map(|t| t.address_space()).unwrap_or_else(|| {
         NEXT_EMPTY_ID.fetch_add(1, core::sync::atomic::Ordering::Relaxed)
@@ -329,9 +372,9 @@ pub fn reserve_gpu_bytes(space: &AddressSpace, bytes: u64) -> Option<Arc<crate::
 pub struct MemorySnapshot {
     /// Bytes RLIMIT_AS counts (`limits::mapped_bytes`).
     pub mapped: u64,
-    pub code: usize,
-    pub heap: usize,
-    pub stack: usize,
+    pub code: u64,
+    pub heap: u64,
+    pub stack: u64,
     /// The image, heap, stack and VMA bytes, as /proc/[pid]/stat's vsize.
     pub virtual_size: u64,
     /// User pages present in the table.
@@ -350,9 +393,9 @@ impl MemorySnapshot {
     pub fn of(space: &AddressSpace) -> Self {
         let mapping = space.read();
         let tables = space.tables();
-        let usage = &mapping.memory_usage;
+        let (heap, stack) = (mapping.heap_bytes(), tables.stack_bytes());
         let virtual_size = mapping.image_size
-            .saturating_add((usage.heap_size + usage.stack_size) as u64)
+            .saturating_add(heap + stack)
             .saturating_add(mapping.vmas.bytes());
         let resident = tables
             .table
@@ -361,13 +404,13 @@ impl MemorySnapshot {
             .unwrap_or_default();
         Self {
             mapped: crate::process::limits::mapped_bytes(&mapping, &tables),
-            code: usage.code_size,
-            heap: usage.heap_size,
-            stack: usage.stack_size,
+            code: mapping.code_bytes(),
+            heap,
+            stack,
             virtual_size,
             resident_pages: resident.pages,
             peak_pages: resident.peak,
-            peak_bytes: mapping.peak_bytes.max(virtual_size),
+            peak_bytes: mapping.peak_bytes.load(Ordering::Relaxed).max(virtual_size),
             table_frames: tables.table.as_ref().map_or(0, |table| table.table_frames()),
             locked: tables.memory_locks.bytes(),
             cow_copies: tables.table.as_ref().map_or(0, |table| table.cow_copies()),

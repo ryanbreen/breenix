@@ -158,7 +158,7 @@ fn copy_utsname_field(field: &mut [u8; 65], value: &[u8]) {
 /// The calling process's execution domain (personality(2)), read from the
 /// process table inside an interrupt-masked section as getppid reads it:
 /// PER_LINUX for a thread without a process.
-fn caller_persona() -> u32 {
+pub(super) fn caller_persona() -> u32 {
     crate::arch_without_interrupts(|| {
         let thread_id = crate::task::scheduler::current_thread_id()?;
         let guard = crate::process::manager();

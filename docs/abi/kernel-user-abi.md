@@ -45,3 +45,23 @@ Added December 2, 2026 (ruling DEV-178(1), PR #3468).
 
 Users of the register: libc's malloc thread caches
 ([libc ABI notes](libc-abi.md)).
+
+## What Breenix does not have
+
+Each of these answers as a Linux without that option does.
+
+- **SCHED_DEADLINE.** sched_setattr(2) and sched_get_priority_max(2) refuse the policy with EINVAL.
+- **Project numbers.** Every file is in project 0, and FS_IOC_FSSETXATTR fails with ENOTTY.
+- **Huge pages.** The pool is empty ([sysfs](../fs/sysfs.md#huge-pages-k70)), so nothing shows a count for each NUMA
+  node either.
+- **The attribute A (FS_NOATIME_FL).** BreenFS stores the attributes i, a, and d, and refuses others with EOPNOTSUPP.
+- **A count of inodes on BreenFS.** statfs(2) shows 0 of 0, as for other file systems that have no limit, since
+  BreenFS makes an inode whenever there is room for one.
+- **MMAP_PAGE_ZERO.** personality(2) takes the flag, and page 0 stays unmapped.
+- **Clocks that wake a machine.** CLOCK_REALTIME_ALARM and CLOCK_BOOTTIME_ALARM can be read, and a machine that never
+  suspends has no use for a timer on them: those fail with EINVAL, as do timers on CLOCK_TAI.
+- **Keys of /proc/sys.** A setting that Breenix does not have has no file there, among them
+  `net.ipv4.neigh.*`, since a neighbor's address does not age, and `kernel.core_modes`, since no
+  process leaves a core file. A setting with one possible value is a file that cannot be written.
+- **/proc/PID/syscall on x86-64.** The file is there on ARM64 alone. An x86-64 thread's saved registers do not say
+  whether a system call or a fault put them there.

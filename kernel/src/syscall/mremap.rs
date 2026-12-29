@@ -203,6 +203,7 @@ fn join_alike(vmas: &mut VmaIndex, id: VmaId, end: u64) {
         let at = left.end.as_u64();
         if right.start.as_u64() != at
             || left.prot != right.prot
+            || left.noexec != right.noexec
             || kind(left) != kind(right)
             || left.reservation != 0
             || right.reservation != 0

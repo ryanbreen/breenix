@@ -3963,7 +3963,7 @@ fn handle_procfs_getdents64(cookie: &AtomicU64, dirp: u64, buffer_size: usize, d
         .strip_prefix("/proc/")
         .is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()));
     let fixed: &[&str] = if pid_dir {
-        &crate::fs::procfs::PID_DIR_ENTRIES
+        crate::fs::procfs::PID_DIR_ENTRIES
     } else if dir_path == "/proc/block" {
         &["cache"]
     } else if dir_path == "/proc/xhci" {
@@ -5393,18 +5393,22 @@ pub fn sys_syncfs(fd: i32) -> SyscallResult {
             };
         }
     }
-    let fs = match &entry.kind {
+    match held_filesystem(&entry).map_or(Ok(()), |fs| fs.sync()) {
+        Ok(()) => SyscallResult::Ok(0),
+        Err(error) => SyscallResult::Err(error.into()),
+    }
+}
+
+/// The filesystem that holds the open file: a FIFO's and a device's by its name on
+/// a volume too. A socket, a pipe, and what is in /proc or /dev have none.
+pub(super) fn held_filesystem(entry: &crate::ipc::fd::FileDescriptor) -> Option<alloc::sync::Arc<dyn crate::fs::vfs::FileSystem>> {
+    match &entry.kind {
         FdKind::RegularFile(file) => Some(file.open.fs.clone()),
         FdKind::Directory(dir) => Some(dir.lock().open.fs.clone()),
         FdKind::FifoRead(_, _, fifo) | FdKind::FifoWrite(_, _, fifo) | FdKind::FifoReadWrite(_, _, fifo) => {
             crate::arch_without_interrupts(|| fifo.lock().handle.clone()).map(|node| node.filesystem.clone())
         }
-        // A device by its name on a disk.
         _ => entry.namespace_node.as_ref().map(|node| node.filesystem.clone()),
-    };
-    match fs.map_or(Ok(()), |fs| fs.sync()) {
-        Ok(()) => SyscallResult::Ok(0),
-        Err(error) => SyscallResult::Err(error.into()),
     }
 }
 

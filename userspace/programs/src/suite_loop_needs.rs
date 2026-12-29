@@ -29,6 +29,7 @@ const EEXIST: i64 = 17;
 const ENODEV: i64 = 19;
 const EINVAL: i64 = 22;
 const ENOTTY: i64 = 25;
+const EOPNOTSUPP: i64 = 95;
 const ETXTBSY: i64 = 26;
 const EROFS: i64 = 30;
 const ENXIO: i64 = 6;
@@ -544,7 +545,33 @@ fn busy_while_in_use(at: &str, file: &str, last: u8) -> Checked {
     let busy = refused("unmount a frozen volume with an open file", umount(at, 0), EBUSY);
     let thawed = ok("FITHAW after a refused unmount", request(open, FITHAW, 0));
     close(open);
-    frozen.map(drop).and(busy).and(thawed.map(drop))
+    frozen.map(drop).and(busy).and(thawed.map(drop))?;
+    // A socket's filesystem cannot freeze, as on Debian: AF_INET, SOCK_DGRAM.
+    let socket = ok("socket", sc(libbreenix::syscall::nr::SOCKET, &[2, 2, 0]))?;
+    let answers = [FIFREEZE, FITHAW].map(|what| request(socket, what, 0));
+    close(socket);
+    want(answers == [-EOPNOTSUPP, -EINVAL], format!("FIFREEZE and FITHAW on a socket answered {answers:?}"))
+}
+
+/// FIFREEZE and FITHAW (ioctl_list(2), fsfreeze(8)) through a FIFO and through a device's
+/// name on the volume at `at` are the volume's, as on Debian. /dev/null's name is in
+/// /dev, which cannot freeze.
+fn frozen_through_any_name(at: &str) -> Checked {
+    let (fifo, null) = (format!("{at}/fifo"), format!("{at}/null"));
+    // S_IFIFO, and S_IFCHR of device 1, 3.
+    ok("mkfifo", super::mknod(&fifo, 0o010600, 0))?;
+    ok("mknod", super::mknod(&null, 0o020600, 0x103))?;
+    let volume = ok("open the volume", open(at, O_RDONLY | O_CLOEXEC, 0))?;
+    let answers = [&*fifo, &*null, "/dev/null"].map(|name| {
+        // O_NONBLOCK.
+        let file = open(name, O_RDWR | O_CLOEXEC | 0o4000, 0);
+        let answers = [request(file, FIFREEZE, 0), request(volume, FIFREEZE, 0), request(file, FITHAW, 0)];
+        request(volume, FITHAW, 0);
+        close(file);
+        answers
+    });
+    close(volume);
+    want(answers == [[0, -EBUSY, 0], [0, -EBUSY, 0], [-EOPNOTSUPP, 0, -EINVAL]], format!("FIFREEZE of a FIFO, a device's name, and /dev/null, each before the volume's own and FITHAW: {answers:?}"))
 }
 
 /// `image_on_breenfs` in /home, or, where that is another filesystem (the test
@@ -601,6 +628,7 @@ fn image_on_breenfs(dir: &Dir) -> Checked {
     ok("mkdir on the volume", super::mkdir(&volume.path("d"), 0o750))?;
     text("write", std::fs::write(volume.path("d/small"), &small))?;
     busy_while_in_use(&at, &volume.path("large"), !large[0])?;
+    frozen_through_any_name(&at)?;
     large[0] = !large[0];
     // A mapping that ended with its process does not keep the volume.
     super::as_account(None, || map_page(&volume.path("large")).map(drop)).map_err(|error| format!("{error:?}"))?;

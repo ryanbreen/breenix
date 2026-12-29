@@ -59,7 +59,7 @@ mod rx_poll;
 // The socket syscall layer handles arch-specific details
 pub(crate) mod socket_rows;
 pub mod tcp;
-mod tcp_ident;
+pub(crate) mod tcp_ident;
 pub mod udp;
 
 pub use loopback_pump::{
@@ -2097,6 +2097,12 @@ fn learned_path_mtu(dst: impl Into<ip::Ip>) -> Option<u16> {
     let now = monotonic_ns();
     let _guard = net_lock_guard();
     PATH_MTU.lock().get(dst.into(), now)
+}
+
+/// Forget IPv4's estimates (/proc/sys/net/ipv4/route/flush).
+pub(crate) fn forget_v4_path_mtus() {
+    let _guard = net_lock_guard();
+    PATH_MTU.lock().forget_v4();
 }
 
 /// Learn from a Datagram Too Big report that a datagram of `quoted_len`

@@ -1,7 +1,7 @@
 //! Fork-child placement (`kernel/src/task/scheduler/placement.rs`, DEV-328(3)),
 //! and where sched_setaffinity's caller stands when the call returns.
 
-use crate::placement::{fork_child, leave_for_mask, Spot};
+use crate::placement::{fork_child, interrupted_for, leave_for_mask, Spot};
 use std::cell::Cell;
 
 /// The parent is the only thread its CPU has to run, as when it forks and then waits:
@@ -39,6 +39,18 @@ fn fork_child_spreads_from_a_ranked_parent() {
         Spot { cpu: 0, announce: true },
         "a ranked parent kept its fork child behind it"
     );
+}
+
+/// A child pinned to the CPU that queued it runs there alone, so no idle CPU is
+/// interrupted to take it (a pinned fork paid 3 to 4 us for one that could
+/// not). A thread that any CPU may run still gets an idle one.
+#[test]
+fn no_other_cpu_is_interrupted_for_a_pinned_thread() {
+    let idle = |cpu| cpu != 1;
+    assert_eq!(interrupted_for(1, 1, 4, true, idle), None);
+    assert_eq!(interrupted_for(2, 1, 4, true, idle), Some(2));
+    assert_eq!(interrupted_for(1, 1, 4, false, idle), Some(0));
+    assert_eq!(interrupted_for(1, 1, 4, false, |cpu| cpu == 1), None);
 }
 
 /// sched_setaffinity pins its caller, running on CPU 1, to CPU 0. The first

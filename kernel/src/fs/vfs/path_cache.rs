@@ -1034,8 +1034,14 @@ static SHRINKER: crate::memory::kmem::Shrinker = crate::memory::kmem::Shrinker::
     "vfs-path-cache",
     25,
     || RESIDENT.load(Ordering::Relaxed),
-    shrink,
+    |target, _| shrink(target),
 );
+
+/// Release all that is not in use (/proc/sys/vm/drop_caches).
+#[cfg(not(test))]
+pub fn forget() {
+    shrink(usize::MAX);
+}
 
 fn release_names(set: &NameSet, slot: &mut NameSlot) -> usize {
     set.bump_revision();
@@ -1061,7 +1067,7 @@ fn release_attrs(set: &AttrSet, page: &mut Option<AttrPage>) -> usize {
 }
 
 #[cfg(not(test))]
-fn shrink(target: usize, _: crate::memory::kmem::ReclaimCtx) -> usize {
+fn shrink(target: usize) -> usize {
     static CURSOR: AtomicUsize = AtomicUsize::new(0);
     for slot in &CLOSED {
         // The release of a file with a window takes the readahead list's lock.

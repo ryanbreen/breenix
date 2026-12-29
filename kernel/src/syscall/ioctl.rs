@@ -8,6 +8,7 @@
 //! - PTY-specific ioctls for pseudo-terminal devices
 
 use super::SyscallResult;
+use crate::fs::vfs::freeze::{FIFREEZE, FITHAW};
 use crate::ipc::fd::{FdKind, FdTable};
 use crate::process::privilege::{require, Operation};
 
@@ -97,6 +98,9 @@ pub fn sys_ioctl(fd: u64, request: u64, arg: u64) -> SyscallResult {
     // A terminal revoked from this description takes no more controls.
     if revoked {
         return SyscallResult::Err(EIO);
+    }
+    if matches!(request, FIFREEZE | FITHAW) {
+        return super::file_ioctl::freeze(fd as i32, request == FIFREEZE);
     }
     if request == 0x541b { // FIONREAD / TIOCINQ
         let count = match &kind {

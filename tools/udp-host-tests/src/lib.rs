@@ -198,6 +198,12 @@ mod tests {
         static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
         SERIAL.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
+    /// Whether `port` is one that a socket without a bind gets, those of
+    /// net.ipv4.ip_local_port_range.
+    fn own_port(port: u16) -> bool {
+        use crate::net::tcp_ident::{EPHEMERAL_FIRST, EPHEMERAL_LAST};
+        (EPHEMERAL_FIRST..=EPHEMERAL_LAST).contains(&port)
+    }
     /// Nothing caps the sockets that share a port, so interrupts are not masked
     /// for as long as looking at each takes: not for a datagram to the port, nor
     /// for a read of /proc/net/udp.
@@ -782,7 +788,7 @@ mod tests {
         );
         s.ops().bind(&s, &address(0)).unwrap();
         assert!(
-            matches!(s.ops().local_name(&s),SockAddr::Inet{addr:[127,0,0,1],port} if port>=49152)
+            matches!(s.ops().local_name(&s),SockAddr::Inet{addr:[127,0,0,1],port} if own_port(port))
         );
         assert_eq!(s.ops().bind(&s, &address(0)), Err(22));
         assert_eq!(s.ops().peer_name(&s), Err(107));
@@ -823,7 +829,7 @@ mod tests {
         let (n, msg) = recv(&b, 8, 0);
         assert_eq!(n, Ok(5));
         assert_eq!(msg.data, b"first");
-        assert!(matches!(msg.from,Some(SockAddr::Inet{addr:[127,0,0,1],port}) if port>=49152));
+        assert!(matches!(msg.from,Some(SockAddr::Inet{addr:[127,0,0,1],port}) if own_port(port)));
         assert_eq!(recv(&b, 8, 0).1.data, b"next");
     }
     #[test]

@@ -29,11 +29,10 @@ mod leaf_move;
 #[path = "leaf_audit.rs"]
 mod leaf_audit;
 use leaf_audit::LeafAudit;
-#[path = "leaf_occupancy.rs"]
-mod leaf_occupancy;
-use leaf_occupancy::Occupancy;
+#[path = "leaf_spans.rs"]
+mod leaf_spans;
+use leaf_spans::{Span, Spans, SPAN_PAGES};
 
-use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
 #[cfg(not(target_arch = "x86_64"))]
@@ -55,6 +54,20 @@ pub(crate) unsafe fn descriptors<'a>(phys: PhysAddr) -> &'a [AtomicU64; 512] {
     // SAFETY: a page-table page is 512 entries, each `repr(transparent)` over
     // a u64 on both architectures, page-aligned, as the caller guarantees.
     unsafe { &*virt.as_ptr::<[AtomicU64; 512]>() }
+}
+
+/// The indexes from `range` of the present entries of `table`, in order.
+fn present_entries(
+    table: &[AtomicU64; 512],
+    range: core::ops::Range<usize>,
+) -> impl Iterator<Item = usize> + '_ {
+    let mut next = range.start;
+    core::iter::from_fn(move || {
+        next += leaf_audit::vacant_run(&table[next..range.end], |entry| entry.load(Ordering::Relaxed));
+        let found = (next < range.end).then_some(next);
+        next += found.is_some() as usize;
+        found
+    })
 }
 
 /// A descriptor value read from `descriptors`, as an entry.
@@ -347,158 +360,38 @@ impl Drop for LeafBatch {
     }
 }
 
-/// User pages per leaf chunk: the span of one last-level table, 2 MiB.
-const LEAF_CHUNK_PAGES: u64 = 512;
-const LEAF_CHUNK_WORDS: usize = (LEAF_CHUNK_PAGES / 64) as usize;
-/// Children per node of the record tree, as per page-table level.
-const LEAF_FANOUT: usize = leaf_occupancy::SLOTS;
-
-/// The custody records of the user pages in one 2 MiB-aligned span: which
-/// pages are recorded, and which of those own their frame.
-struct LeafChunk {
-    recorded: [u64; LEAF_CHUNK_WORDS],
-    owned: [u64; LEAF_CHUNK_WORDS],
-}
-
-impl LeafChunk {
-    fn bit(page: u64) -> (usize, u64) {
-        let index = (page >> 12) % LEAF_CHUNK_PAGES;
-        ((index / 64) as usize, 1 << (index % 64))
-    }
-}
-
-/// One level of the record tree, indexed by the same address bits as the
-/// page-table level it shadows. `occupied` marks the slots holding a child
-/// (`child` sets it, the teardown clears it), and `next` is the teardown
-/// cursor.
-struct LeafNode<T> {
-    slots: [Option<Box<T>>; LEAF_FANOUT],
-    occupied: Occupancy,
-    next: usize,
-}
-
-impl<T: LeafZeroed> LeafNode<T> {
-    /// The child in slot `index`, made (empty) first if the slot lacks one,
-    /// with the slot marked occupied.
-    fn child(&mut self, index: usize) -> Result<&mut T, &'static str> {
-        let Self { slots, occupied, .. } = self;
-        let child = leaf_slot(&mut slots[index])?;
-        occupied.set(index);
-        Ok(child)
-    }
-}
-
-/// Record-tree types whose all-zero bit pattern is a valid empty value.
-///
-/// # Safety
-/// Implementors must hold only integers and `Option<Box<_>>`, for which all
-/// zero bits is `0` and `None`.
-unsafe trait LeafZeroed: Sized {}
-unsafe impl LeafZeroed for LeafChunk {}
-unsafe impl<T> LeafZeroed for LeafNode<T> {}
-
-/// Record-tree nodes and chunks made (`leaf_slot`) and freed since boot: the
-/// heap the leaf records of an address space hold. The tree mirrors the page
-/// tables above the last level, one node or chunk per table, so an oracle
-/// derives both counts from the tables its fixture maps (F4).
+/// Span nodes made (`OwnedLeafFrames::try_reserve_page`) and freed since boot:
+/// the heap the leaf records of an address space hold. There is one node for
+/// each 2 MiB with a record, so an oracle derives both counts from the pages
+/// its fixture maps (F4).
 #[cfg(feature = "boot_tests")]
-static LEAF_TREE_MADE: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static LEAF_SPANS_MADE: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 #[cfg(feature = "boot_tests")]
-static LEAF_TREE_FREED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static LEAF_SPANS_FREED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
-/// The record-tree nodes and chunks made and freed since boot.
+/// The span nodes made and freed since boot.
 #[cfg(feature = "boot_tests")]
-fn leaf_tree_counts_for_gate() -> (u64, u64) {
+fn leaf_span_counts_for_gate() -> (u64, u64) {
     use core::sync::atomic::Ordering;
-    (LEAF_TREE_MADE.load(Ordering::Relaxed), LEAF_TREE_FREED.load(Ordering::Relaxed))
+    (LEAF_SPANS_MADE.load(Ordering::Relaxed), LEAF_SPANS_FREED.load(Ordering::Relaxed))
 }
 
 #[cfg(feature = "boot_tests")]
-impl<T> Drop for LeafNode<T> {
+impl Drop for Span {
     fn drop(&mut self) {
-        LEAF_TREE_FREED.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        LEAF_SPANS_FREED.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     }
 }
-
-#[cfg(feature = "boot_tests")]
-impl Drop for LeafChunk {
-    fn drop(&mut self) {
-        LEAF_TREE_FREED.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-    }
-}
-
-/// The value in `slot`, made empty first if there is none. The only step of
-/// the record tree that allocates, and it can fail.
-fn leaf_slot<T: LeafZeroed>(slot: &mut Option<Box<T>>) -> Result<&mut T, &'static str> {
-    let node = match slot.take() {
-        Some(node) => node,
-        None => {
-            let node =
-                Box::<T>::try_new_zeroed().map_err(|_| "Failed to reserve leaf custody")?;
-            #[cfg(feature = "boot_tests")]
-            LEAF_TREE_MADE.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-            // SAFETY: `LeafZeroed` makes all-zero bits a valid empty `T`.
-            unsafe { node.assume_init() }
-        }
-    };
-    Ok(&mut **slot.insert(node))
-}
-
-/// Resumable custody-tree audit. Each child and terminal chunk is charged
-/// once, and each word of a node's empty slots once; dropping a finished node
-/// needs no recursive scan or allocation.
-trait LeafDrain {
-    fn drain_bounded(&mut self, budget: &mut u32) -> bool;
-}
-
-impl LeafDrain for LeafChunk {
-    fn drain_bounded(&mut self, budget: &mut u32) -> bool {
-        if *budget == 0 {
-            return false;
-        }
-        *budget -= 1;
-        true
-    }
-}
-
-impl<T: LeafDrain> LeafDrain for LeafNode<T> {
-    fn drain_bounded(&mut self, budget: &mut u32) -> bool {
-        loop {
-            let Some(index) = self.occupied.seek(&mut self.next, budget) else {
-                return self.next == LEAF_FANOUT;
-            };
-            if let Some(child) = self.slots[index].as_deref_mut() {
-                if !child.drain_bounded(budget) {
-                    return false;
-                }
-                self.slots[index] = None;
-            }
-            self.occupied.clear(index);
-            // The child may consume the last unit. The cleared slot remains
-            // at `next` until a later pass's seek passes over it.
-            if *budget == 0 {
-                return false;
-            }
-            self.next = index + 1;
-            *budget -= 1;
-        }
-    }
-}
-
-/// Spans of 2 MiB, 1 GiB and 512 GiB.
-type LeafSpans = LeafNode<LeafChunk>;
-type LeafGigs = LeafNode<LeafSpans>;
-type LeafRoot = LeafNode<LeafGigs>;
 
 /// The leaf custody records of an address space, one per mapped user page.
-/// They are bitmaps per 2 MiB span, in a tree shaped like the page tables
-/// above the last level, so finding, recording or dropping a page's record
-/// takes the same few steps however many pages are mapped (#1365). A span's
-/// chunk, and the nodes above it, are made with its first record and kept
-/// until teardown, as its page tables are: dropping a record (a copy-on-write
-/// break, an unmap) never frees, and recording one again never allocates.
+/// They are bitmaps per 2 MiB span, in a tree of bounded depth
+/// (`leaf_spans.rs`), so finding, recording, or dropping a page's record
+/// takes a few steps however many pages are mapped (#1365). A span's node is
+/// made with its first record and kept until teardown, as its page tables
+/// are: dropping a record (a copy-on-write break, an unmap) never frees, and
+/// recording one again never allocates.
 struct OwnedLeafFrames {
-    root: Option<Box<LeafRoot>>,
+    spans: Spans,
     released: bool,
     audit: LeafAudit,
 }
@@ -506,7 +399,7 @@ struct OwnedLeafFrames {
 impl OwnedLeafFrames {
     fn new() -> Self {
         Self {
-            root: None,
+            spans: Spans::new(),
             released: false,
             #[cfg(target_arch = "x86_64")]
             audit: LeafAudit::new(256),
@@ -515,33 +408,14 @@ impl OwnedLeafFrames {
         }
     }
 
-    /// The tree indices of `page`'s span, or None outside the 48-bit user range.
-    fn path(page: u64) -> Option<[usize; 3]> {
-        if page >> 48 != 0 {
-            return None;
-        }
-        let index = |shift: u64| ((page >> shift) as usize) % LEAF_FANOUT;
-        Some([index(39), index(30), index(21)])
-    }
-
-    fn chunk(&self, page: u64) -> Option<&LeafChunk> {
-        let [root, gig, span] = Self::path(page)?;
-        self.root.as_ref()?.slots[root].as_ref()?.slots[gig].as_ref()?.slots[span].as_deref()
-    }
-
-    fn chunk_mut(&mut self, page: u64) -> Option<&mut LeafChunk> {
-        let [root, gig, span] = Self::path(page)?;
-        self.root.as_mut()?.slots[root].as_mut()?.slots[gig].as_mut()?.slots[span].as_deref_mut()
-    }
-
     /// The custody record of `page`, if it has one.
     fn search(&self, page: u64) -> Option<LeafRecord> {
-        let chunk = self.chunk(page)?;
-        let (word, bit) = LeafChunk::bit(page);
-        if chunk.recorded[word] & bit == 0 {
+        let span = self.spans.get(page)?;
+        let (word, bit) = Span::bit(page);
+        if span.recorded[word] & bit == 0 {
             return None;
         }
-        let mapping = if chunk.owned[word] & bit != 0 {
+        let mapping = if span.owned[word] & bit != 0 {
             LeafMapping::Owned
         } else {
             LeafMapping::External
@@ -549,50 +423,46 @@ impl OwnedLeafFrames {
         Some(LeafRecord { page, mapping })
     }
 
-    /// Make sure `page`'s span has a chunk, so that `insert` cannot fail.
+    /// Make sure `page`'s span has a node, so that `insert` cannot fail.
     fn try_reserve_page(&mut self, page: u64) -> Result<(), &'static str> {
-        let [root, gig, span] = Self::path(page).ok_or("User page outside leaf custody")?;
-        leaf_slot(&mut self.root)?.child(root)?.child(gig)?.child(span)?;
+        let _made = self.spans.try_make(page)?;
+        #[cfg(feature = "boot_tests")]
+        LEAF_SPANS_MADE.fetch_add(u64::from(_made), core::sync::atomic::Ordering::Relaxed);
         Ok(())
     }
 
-    /// Record `record`'s page, which has no record, in the chunk
+    /// Record `record`'s page, which has no record, in the span
     /// `try_reserve_page` made sure of. Returns false if there is none.
     fn insert(&mut self, record: LeafRecord) -> bool {
-        let Some(chunk) = self.chunk_mut(record.page) else {
+        let Some(span) = self.spans.get_mut(record.page) else {
             return false;
         };
-        let (word, bit) = LeafChunk::bit(record.page);
-        chunk.recorded[word] |= bit;
+        let (word, bit) = Span::bit(record.page);
+        span.recorded[word] |= bit;
         if let LeafMapping::Owned = record.mapping {
-            chunk.owned[word] |= bit;
+            span.owned[word] |= bit;
         }
         true
     }
 
-    /// Drop `page`'s record, returning it. Its chunk stays.
+    /// Drop `page`'s record, returning it. Its span stays.
     fn remove(&mut self, page: u64) -> Option<LeafRecord> {
         let record = self.search(page)?;
-        let chunk = self.chunk_mut(page)?;
-        let (word, bit) = LeafChunk::bit(page);
-        chunk.recorded[word] &= !bit;
-        chunk.owned[word] &= !bit;
+        let span = self.spans.get_mut(page)?;
+        let (word, bit) = Span::bit(page);
+        span.recorded[word] &= !bit;
+        span.owned[word] &= !bit;
         Some(record)
     }
 
     fn clear(&mut self) {
-        self.root = None;
+        self.spans = Spans::new();
     }
 
-    /// Audit and free the record tree under the descriptor audit budget.
+    /// Free the records under the descriptor audit budget, once the audit has
+    /// looked up the last of them. Returns whether none is left.
     fn clear_bounded(&mut self, budget: &mut u32) -> bool {
-        if let Some(root) = self.root.as_deref_mut() {
-            if !root.drain_bounded(budget) {
-                return false;
-            }
-            self.root = None;
-        }
-        true
+        self.spans.clear_bounded(budget)
     }
 }
 
@@ -1030,6 +900,7 @@ impl ProcessPageTable {
             OffsetPageTable::new(l0_table_ptr, phys_offset)
         };
 
+        crate::trace_count!(crate::tracing::providers::teardown::PT_ROOTS_BUILT);
         let page_table = ProcessPageTable {
             level_4_frame: l0_frame,
             mapper,
@@ -1182,6 +1053,7 @@ impl ProcessPageTable {
             OffsetPageTable::new(level_4_table_ptr, phys_offset)
         };
 
+        crate::trace_count!(crate::tracing::providers::teardown::PT_ROOTS_BUILT);
         let new_page_table = ProcessPageTable {
             level_4_frame,
             mapper,
@@ -1516,35 +1388,29 @@ impl ProcessPageTable {
     where
         F: FnMut(VirtAddr, PhysAddr, PageTableFlags) -> Result<Option<PageTableFlags>, &'static str>,
     {
-        let present =
-            |entry: &PageTableEntry| !entry.is_unused() && entry.flags().contains(PageTableFlags::PRESENT);
         let mut result = Ok(());
         let mut lowered = false;
 
         #[cfg(target_arch = "x86_64")]
-        let l4_range = 0..256u64;
+        let l4_range = 0..256;
         #[cfg(target_arch = "aarch64")]
-        let l4_range = 0..512u64;
+        let l4_range = 0..512;
         // SAFETY: each table reached is a page-table page of this address
         // space, found from its root through present table entries, and the
         // physical-memory window maps it. Each descriptor is read and stored
         // in one access (`descriptors`): the copy's locks keep other
         // writers out and software readers waiting, and a hardware walker
         // reads each descriptor whole.
-        'walk: for l4_idx in l4_range {
-            let l4 = unsafe { descriptors(self.level_4_frame.start_address()) };
-            let l4_entry = descriptor_entry(l4[l4_idx as usize].load(Ordering::Relaxed));
-            if !present(&l4_entry) {
-                continue;
-            }
+        let l4 = unsafe { descriptors(self.level_4_frame.start_address()) };
+        'walk: for l4_idx in present_entries(l4, l4_range) {
+            let l4_entry = descriptor_entry(l4[l4_idx].load(Ordering::Relaxed));
+            let l4_base = (l4_idx as u64) << 39;
             let l3 = unsafe { descriptors(l4_entry.addr()) };
-            for l3_idx in 0..512u64 {
-                let l3_entry = descriptor_entry(l3[l3_idx as usize].load(Ordering::Relaxed));
-                if !present(&l3_entry) {
-                    continue;
-                }
+            for l3_idx in present_entries(l3, 0..512) {
+                let l3_entry = descriptor_entry(l3[l3_idx].load(Ordering::Relaxed));
+                let l3_base = l4_base | (l3_idx as u64) << 30;
                 if l3_entry.flags().contains(PageTableFlags::HUGE_PAGE) {
-                    let virt = VirtAddr::new((l4_idx << 39) | (l3_idx << 30));
+                    let virt = VirtAddr::new(l3_base);
                     if let Err(error) = Self::keep_huge(&mut f, virt, l3_entry.addr(), l3_entry.flags()) {
                         result = Err(error);
                         break 'walk;
@@ -1552,13 +1418,11 @@ impl ProcessPageTable {
                     continue;
                 }
                 let l2 = unsafe { descriptors(l3_entry.addr()) };
-                for l2_idx in 0..512u64 {
-                    let l2_entry = descriptor_entry(l2[l2_idx as usize].load(Ordering::Relaxed));
-                    if !present(&l2_entry) {
-                        continue;
-                    }
+                for l2_idx in present_entries(l2, 0..512) {
+                    let l2_entry = descriptor_entry(l2[l2_idx].load(Ordering::Relaxed));
+                    let l2_base = l3_base | (l2_idx as u64) << 21;
                     if l2_entry.flags().contains(PageTableFlags::HUGE_PAGE) {
-                        let virt = VirtAddr::new((l4_idx << 39) | (l3_idx << 30) | (l2_idx << 21));
+                        let virt = VirtAddr::new(l2_base);
                         if let Err(error) = Self::keep_huge(&mut f, virt, l2_entry.addr(), l2_entry.flags()) {
                             result = Err(error);
                             break 'walk;
@@ -1566,15 +1430,10 @@ impl ProcessPageTable {
                         continue;
                     }
                     let l1 = unsafe { descriptors(l2_entry.addr()) };
-                    for l1_idx in 0..512u64 {
-                        let descriptor = &l1[l1_idx as usize];
+                    for l1_idx in present_entries(l1, 0..512) {
+                        let descriptor = &l1[l1_idx];
                         let mut entry = descriptor_entry(descriptor.load(Ordering::Relaxed));
-                        if !present(&entry) {
-                            continue;
-                        }
-                        let virt = VirtAddr::new(
-                            (l4_idx << 39) | (l3_idx << 30) | (l2_idx << 21) | (l1_idx << 12),
-                        );
+                        let virt = VirtAddr::new(l2_base | (l1_idx as u64) << 12);
                         let flags = match f(virt, entry.addr(), entry.flags()) {
                             Ok(Some(flags)) => flags,
                             Ok(None) => continue,
@@ -1670,7 +1529,7 @@ impl ProcessPageTable {
                 give_back(frames);
                 return Err(error);
             }
-            span = (span | (LEAF_CHUNK_PAGES * 4096 - 1)) + 1;
+            span = (span | (SPAN_PAGES * 4096 - 1)) + 1;
         }
         let mut ops = PrepareTables { table: self, frames };
         table_prepare::build(&mut ops, root, start..end);
@@ -1683,7 +1542,7 @@ impl ProcessPageTable {
     pub(crate) fn page_prepared(&mut self, page: u64) -> bool {
         use crate::memory::table_prepare;
         let root = self.level_4_frame.start_address();
-        self.leaves.chunk(page).is_some()
+        self.leaves.spans.get(page).is_some()
             && table_prepare::missing(&PrepareTables { table: self, frames: Vec::new() }, root, page..page + 4096)
                 .is_ok_and(|needed| needed == 0)
     }
@@ -1802,7 +1661,7 @@ impl ProcessPageTable {
                     page: page_addr,
                     mapping,
                 });
-                debug_assert!(recorded, "leaf custody chunk reserved above");
+                debug_assert!(recorded, "leaf custody span reserved above");
                 Some(mapping)
             } else {
                 None
@@ -1890,7 +1749,7 @@ impl ProcessPageTable {
 
     /// `map_page_as` of a user page in the table of a fork's child, which no
     /// CPU uses yet. The first page of each 2 MiB goes through `map_page_as`,
-    /// which makes what the others need: the tables, the custody chunk, and
+    /// which makes what the others need: the tables, the custody span, and
     /// the claim to the root slot. They are then stored in that last table
     /// directly. `finish_forked_pages` settles what was put off here.
     pub(crate) fn map_forked_page(
@@ -1923,7 +1782,7 @@ impl ProcessPageTable {
             LeafMappingClass::External => LeafMapping::External,
         };
         let recorded = self.leaves.insert(LeafRecord { page: address, mapping });
-        debug_assert!(recorded, "the first page of the span made its custody chunk");
+        debug_assert!(recorded, "the first page of the span made its custody node");
         let mut entry = PageTableEntry::new();
         entry.set_addr(frame.start_address(), flags);
         descriptor.store(descriptor_value(entry), Ordering::Relaxed);
@@ -2267,7 +2126,7 @@ impl ProcessPageTable {
                 // as for the read below, and nothing changes them. A table is
                 // 512 entries, each `repr(transparent)` over a u64.
                 let table = unsafe { &*((offset + table_phys).as_ptr() as *const [u64; 512]) };
-                leaf_audit::vacant_run(&table[range])
+                leaf_audit::vacant_run(&table[range], |entry| *entry)
             });
             if *budget == 0 {
                 break;
@@ -3355,10 +3214,11 @@ pub fn page_table_custody_disposition_gate_test() -> crate::test_framework::regi
         // `ProcessPageTable::new` also maps the clock page (#3642): one
         // external leaf, recorded and released with the table, whose shared
         // frame the release does not return, and the tables on its path that
-        // the fixture's page does not share. The leaf-record tree has one
-        // node or chunk per table.
+        // the fixture's page does not share. The leaf records have one node
+        // for each last-level table.
         let clock_leaves = crate::time::user_clock::leaves_per_table();
         let tables = 4 + crate::time::user_clock::tables_beside(CORRUPT_EXECUTABLE_FIRST_PAGE);
+        let spans = if tables > 4 { 2 } else { 1 };
         // Two failed execs in a row. Whatever the path makes for each page
         // table and keeps (a frame, a record node) shows in each pass; heap
         // capacity the first pass grows and the second reuses is not custody
@@ -3379,7 +3239,7 @@ pub fn page_table_custody_disposition_gate_test() -> crate::test_framework::regi
             let custody_refusals_before = teardown::LEAF_CUSTODY_REFUSED.aggregate();
             let unregistered_before = teardown::LEAF_DECREF_UNREGISTERED.aggregate();
             let clock_mapped_before = crate::time::user_clock::mapped_for_gate();
-            let (nodes_made_before, nodes_freed_before) = leaf_tree_counts_for_gate();
+            let (nodes_made_before, nodes_freed_before) = leaf_span_counts_for_gate();
             // DEV-242(3a): the verdict counts the frames this thread claims in the
             // window (`frame_tally`), not the global used count, which heap
             // growth (#3302) and the VA windows' tables also move.
@@ -3420,7 +3280,7 @@ pub fn page_table_custody_disposition_gate_test() -> crate::test_framework::regi
                     crate::memory::frame_allocator::free_list_len_for_gate(),
                 )
             };
-            let (nodes_made, nodes_freed) = leaf_tree_counts_for_gate();
+            let (nodes_made, nodes_freed) = leaf_span_counts_for_gate();
             let custody_frames = (teardown::PT_TABLE_FRAMES_RETURNED.aggregate() - tables_returned_before)
                 + (teardown::LEAF_FRAMES_RETURNED.aggregate() - leaf_returned_before);
             crate::serial_println!(
@@ -3461,7 +3321,7 @@ pub fn page_table_custody_disposition_gate_test() -> crate::test_framework::regi
             {
                 return TestResult::Fail("F4: failed exec did not release unpublished custody exactly");
             }
-            if nodes_made != nodes_made_before + tables || nodes_freed != nodes_freed_before + tables {
+            if nodes_made != nodes_made_before + spans || nodes_freed != nodes_freed_before + spans {
                 return TestResult::Fail("F4: failed exec did not free the leaf records it made");
             }
         }
@@ -3570,7 +3430,7 @@ pub fn page_table_custody_disposition_gate_test() -> crate::test_framework::regi
         // The clock leaf is external. Its tables count, its shared frame stays.
         let clock_leaves = crate::time::user_clock::leaves_per_table();
         let clock_mapped_before = crate::time::user_clock::mapped_for_gate();
-        let (nodes_made_before, nodes_freed_before) = leaf_tree_counts_for_gate();
+        let (nodes_made_before, nodes_freed_before) = leaf_span_counts_for_gate();
 
         let page_table = match ProcessPageTable::new() {
             Ok(page_table) => page_table,
@@ -3606,7 +3466,7 @@ pub fn page_table_custody_disposition_gate_test() -> crate::test_framework::regi
             crate::memory::frame_allocator::memory_stats().managed_frames
                 .saturating_sub(crate::memory::frame_allocator::free_list_len_for_gate())
         };
-        let (nodes_made, nodes_freed) = leaf_tree_counts_for_gate();
+        let (nodes_made, nodes_freed) = leaf_span_counts_for_gate();
         crate::serial_println!(
             "[EXEC_FAILED_RELEASE_ORACLE:x86:used_before={}:used_after={}:recorded_pre={}:leaf_recorded={}:leaf_released={}:leaf_returned={}:tables_returned={}:roots_retired={}:undecided={}:live_refused={}]",
             used_before,
@@ -3620,9 +3480,10 @@ pub fn page_table_custody_disposition_gate_test() -> crate::test_framework::regi
             teardown::PT_ROOT_DROPPED_UNDECIDED.aggregate() - undecided_before,
             teardown::FRAME_RETURN_REFUSED_LIVE_LEAF.aggregate() - live_refused_before,
         );
-        // One leaf-record node or chunk per table, including the root.
-        if nodes_made != nodes_made_before + recorded_pre + 1
-            || nodes_freed != nodes_freed_before + recorded_pre + 1
+        // One leaf-record node for each last-level table: the fixture's page's
+        // and, where it is another one, the clock page's.
+        let spans = if crate::time::user_clock::tables_beside(0x20_0000) > 0 { 2 } else { 1 };
+        if nodes_made != nodes_made_before + spans || nodes_freed != nodes_freed_before + spans
         {
             return TestResult::Fail("F4/x86: failed exec did not free the leaf records it made");
         }

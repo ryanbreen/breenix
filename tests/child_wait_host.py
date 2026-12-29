@@ -51,11 +51,11 @@ assert exit_steps.count("take_fd_entries") == exit_steps.count("close_extracted_
 # row is published, and in the hold that publishes it. A new process has not.
 clone = read("syscall/clone.rs")
 INHERIT = "if is_thread {\n        crate::signal::delivery::inherit_stop(&mut child_process, parent);\n    }"
-steps = [clone.index(step) for step in ("child_process.signals = parent_signals;", INHERIT,
+steps = [clone.index(step) for step in ("parent_cwd, parent_signals,\n    );", INHERIT,
                                         "manager.insert_process(row, child_pid, child_process);",
                                         "spawn_admitted(scheduler_thread, admission)")]
 assert steps == sorted(steps), "a new thread is published before it has its creator's stop"
-assert clone.count("inherit_stop(") == clone.count("child_process.signals = ") == 1
+assert clone.count("inherit_stop(") == 1 and "child_process.signals = " not in clone
 assert "drop(manager_guard)" not in clone[steps[0]:steps[2]], "a stop can land between the look and the publication"
 
 # One function ends a trace, and so wakes whoever may wait for the tracee. `end_stop` drops one that has ended, once

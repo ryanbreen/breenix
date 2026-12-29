@@ -393,16 +393,11 @@ fn shared_descent_refuses_below_floor(source: &str) -> bool {
         && descent.contains("space.mapping.mmap_hint=start;returnSome(start);")
 }
 
-/// The five `mmap_hint` seed sites: the struct-literal init in
-/// `Process::new` (grouped under the bare name `new` -- `process.rs` has
-/// three functions literally named `new`; only one seeds `mmap_hint`, so
-/// the pinned count still isolates it) and the exec-time resets in
-/// `manager.rs`, each of which is itself arch-split into two bodies (one
-/// seed site per body).
+/// The two `mmap_hint` seed sites: the struct-literal init in
+/// `Mapping::new`, and `Mapping::start_image`, which each exec calls.
 const SEED_ANCHORS: &[(&str, &str, usize)] = &[
     ("kernel/src/memory/address_space.rs", "new", 1),
-    ("kernel/src/process/manager.rs", "exec_process", 2),
-    ("kernel/src/process/manager.rs", "exec_process_with_argv", 2),
+    ("kernel/src/memory/address_space.rs", "start_image", 1),
 ];
 
 fn floor_census() -> Census {

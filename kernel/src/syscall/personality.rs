@@ -10,7 +10,7 @@ const DOMAIN32: bool = cfg!(target_arch = "x86_64");
 
 /// personality(persona): the previous persona, after setting `persona` on
 /// each row of the caller's thread group unless it is the 0xffffffff
-/// query; EINVAL for a domain or flag Breenix does not take.
+/// query; EINVAL for PER_LINUX32 where 32-bit programs cannot run.
 pub fn sys_personality(requested: u64) -> SyscallResult {
     let request = match persona::request(requested, DOMAIN32) {
         Ok(request) => request,
@@ -31,7 +31,7 @@ pub fn sys_personality(requested: u64) -> SyscallResult {
     if let Request::Set(value) = request {
         for (id, process) in manager.iter_processes_mut() {
             if process.thread_group_id.unwrap_or(id.as_u64()) == group {
-                process.persona = value;
+                process.set_persona(value);
             }
         }
     }
