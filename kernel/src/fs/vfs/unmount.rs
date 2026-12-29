@@ -77,12 +77,14 @@ fn end(id: usize, taken: Taken) -> Result<(), Errno> {
         return Ok(());
     }
     stop(&*fs)?;
+    let extent = fs.extent();
+    kernel::leaves(extent);
     registry::finish(id);
     fs.unmounted();
     // Writers that a freeze held go on, and find the filesystem closed.
     let _ = fs.thaw();
-    let extent = fs.extent();
     drop(fs);
+    kernel::left(extent);
     kernel::ended();
     kernel::closed(extent);
     Ok(())
@@ -146,7 +148,7 @@ fn end_detached(id: usize, taken: Taken) {
 
 pub use kernel::wait_ended;
 #[cfg(not(test))]
-pub use kernel::last_user_gone;
+pub use kernel::{ends, last_user_gone, wait_left};
 #[cfg(test)]
 pub fn last_user_gone() {}
 
@@ -158,13 +160,18 @@ mod kernel {
     use crate::process::namespaces;
     use crate::syscall::errno::{EBUSY, EINTR, ENOMEM};
     use crate::memory::process_memory::mappings_leave;
+    use crate::sync::SpinLock;
     use crate::task::{kthread::kthread_run, park, waitqueue::WaitQueue};
+    use alloc::vec::Vec;
     use core::sync::atomic::{AtomicU64, Ordering};
 
     /// Woken when a filesystem has ended, or goes on.
     static ENDS: WaitQueue = WaitQueue::new();
     /// How often that was. Who waits reads it before the table, and then waits for a change.
     static ENDED: AtomicU64 = AtomicU64::new(0);
+    /// The sectors of filesystems that no mount shows any more and that still have their
+    /// device.
+    static LEAVING: SpinLock<Vec<Extent>> = SpinLock::new(Vec::new());
 
     /// Have the thread that ends what is detached run. ENOMEM before anything has changed.
     pub fn ready() -> Result<(), Errno> {
@@ -231,6 +238,37 @@ mod kernel {
     /// that is killed.
     pub fn wait_ended(id: usize) -> Result<bool, Errno> {
         wait_while(|| registry::is_ending(id), None)
+    }
+
+    /// The filesystem on `extent` gives its device back next.
+    pub fn leaves(extent: Option<Extent>) {
+        let mut leaving = LEAVING.lock();
+        // Without memory for it, a mount of the disk at this very moment is EBUSY.
+        if let (Some(extent), Ok(())) = (extent, leaving.try_reserve(1)) {
+            leaving.push(extent);
+        }
+    }
+
+    /// It has.
+    pub fn left(extent: Option<Extent>) {
+        let mut leaving = LEAVING.lock();
+        if let Some(at) = leaving.iter().position(|held| Some(*held) == extent) {
+            leaving.swap_remove(at);
+        }
+        // With the lock held, for `wait_left`.
+        ENDED.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// How often a filesystem has ended, or went on.
+    pub fn ends() -> u64 {
+        ENDED.load(Ordering::Acquire)
+    }
+
+    /// Wait while the filesystem on `extent`, which mount `shown` showed, ends and gives its
+    /// device back. Whether one has since `ends` was `seen`, so that who was refused asks again.
+    pub fn wait_left(extent: Extent, shown: Option<usize>, seen: u64) -> Result<bool, Errno> {
+        let leaving = || LEAVING.lock().iter().any(|held| held.overlaps(&extent));
+        Ok(wait_while(|| shown.is_some_and(registry::is_ending) || leaving(), None)? || ends() != seen)
     }
 
     /// Have what `registry::detach(id)` left without a user end, and give it a second: mostly
@@ -308,6 +346,8 @@ pub mod kernel {
         super::end_detached(id, taken);
     }
     pub fn ended() {}
+    pub fn leaves(_: Option<Extent>) {}
+    pub fn left(_: Option<Extent>) {}
     pub fn closed(_: Option<Extent>) {}
     pub fn served_no_more(bridge: u64) {
         SERVED_NO_MORE.with_borrow_mut(|ended| ended.push(bridge));

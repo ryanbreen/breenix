@@ -5,6 +5,7 @@ use super::{
     mount as registry,
     mount_ops::cover,
     mount_request::{DiskWords, FatOptions},
+    mount_table::copy_bytes,
     unmount, FileSystem, MountFlags,
 };
 use crate::block::{claims::{look_or_claim, Claim, Extent, Found}, loops, mount_device::MountDevice};
@@ -38,30 +39,38 @@ pub fn mount(kind: &'static str, source: u64, target: u64, flags: MountFlags, wo
         _ => Words::Ext(DiskWords::parse(&options, flags.read_only)?),
     };
     let (point, cover, parent, _covering) = cover(raw, cred)?;
-    let mut path = Vec::new();
-    path.try_reserve_exact(point.path.len()).map_err(|_| ENOMEM as u64)?;
-    path.extend_from_slice(&point.path);
+    let path = copy_bytes(&point.path)?;
     let custody: Arc<dyn Send + Sync> = Arc::try_new(point).map_err(|_| ENOMEM as u64)?;
     let id = registry::allocate_id()?;
     let entry = |fs: Arc<dyn FileSystem>, root, read_only| {
         let flags = MountFlags { read_only, ..flags };
-        let mut entry = registry::MountPoint::new(id, path, kind, flags, registry::Backend::Fs(fs), root, Some(cover), Some(parent));
+        let fs = registry::Backend::Fs(fs);
+        let mut entry = registry::MountPoint::new(id, copy_bytes(&path)?, kind, flags, fs, root, Some(cover), Some(parent));
         entry.space = cred.space;
-        entry.source = source;
-        entry.custody = Some(custody);
-        entry
+        entry.source = copy_bytes(&source)?;
+        entry.custody = Some(custody.clone());
+        Ok(entry)
     };
 
     let extent = disks::device(node).ok_or(ENXIO as u64)?.extent();
     // The claim lasts until the filesystem gives its device back. The disk is
     // read with it, and with no lock held.
     let (device, claim) = loop {
-        match look_or_claim(|| mounted(extent).map_err(u64::from), || disks::claimed(node, Claim::volume))? {
+        let seen = unmount::ends();
+        let (shown, refused) = match look_or_claim(|| mounted(extent).map_err(u64::from), || disks::claimed(node, Claim::volume)) {
             // One whose last mount has gone is not joined while it still writes: the disk
             // is mounted again after that.
-            Found::Mounted(shown) if unmount::wait_ended(shown)? => {}
-            Found::Mounted(shown) => return join(kind, shown, flags, entry),
-            Found::Claimed(claimed) => break claimed,
+            Ok(Found::Mounted(shown)) if unmount::wait_ended(shown)? => continue,
+            Ok(Found::Mounted(shown)) => match join(kind, shown, flags, &entry) {
+                Ok(()) => return Ok(()),
+                Err(errno) => (Some(shown), errno),
+            },
+            Ok(Found::Claimed(claimed)) => break claimed,
+            Err(errno) => (None, errno),
+        };
+        // It can have begun to end since the look, or not have given its device back yet.
+        if refused != EBUSY as u64 && refused != ENOENT as u64 || !unmount::wait_left(extent, shown, seen)? {
+            return Err(refused);
         }
     };
     if let Some(number) = node.loop_device() {
@@ -72,11 +81,7 @@ pub fn mount(kind: &'static str, source: u64, target: u64, flags: MountFlags, wo
         // opened read-only."
         return Err(EACCES as u64);
     }
-    let mut entry = Some(entry);
-    let mut publish = |fs, root, read_only| {
-        let entry = entry.take().ok_or(Errno(EBUSY))?;
-        registry::register(entry(fs, root, read_only))
-    };
+    let mut publish = |fs, root, read_only| registry::register(entry(fs, root, read_only)?);
     match words {
         Words::Ext(words) => {
             let mount = FORMATS.iter().find_map(|format| format.mount_disk).ok_or(ENODEV as u64)?;
@@ -101,14 +106,14 @@ fn join(
     kind: &'static str,
     shown: usize,
     flags: MountFlags,
-    entry: impl FnOnce(Arc<dyn FileSystem>, u64, bool) -> registry::MountPoint,
+    entry: &impl Fn(Arc<dyn FileSystem>, u64, bool) -> Result<registry::MountPoint, Errno>,
 ) -> Result<(), u64> {
     let from = registry::bind_source(shown)?;
     if from.kind != kind || from.fs.read_only()? != flags.read_only {
         return Err(EBUSY as u64);
     }
     let root = from.fs.root()?;
-    let mut entry = entry(from.fs, root, flags.read_only);
+    let mut entry = entry(from.fs, root, flags.read_only)?;
     entry.device_id = from.device_id;
     entry.bind = Some((from.storage, root));
     entry.subtree = true;
