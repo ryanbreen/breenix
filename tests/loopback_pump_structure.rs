@@ -651,8 +651,9 @@ fn validate_tcp_accept_takes_only_established_children(source: &str) -> Result<(
 const PARENT_READERS_THAT_HAND_OUT_NO_CHILD: &[(&str, &str)] = &[
     ("establish", "stamps accept_order on a listener's child as its handshake finishes"),
     ("expired", "lets a closed listener's child leave the table"),
-    ("children", "counts a listener's children against its backlog, for handle_syn_for_listener"),
-    ("rows", "counts what waits for accept at each listener, for ss and /proc/net/tcp"),
+    ("children", "counts a listener's children against its backlog"),
+    ("handle_segment", "asks whether a listener is behind before its child becomes ready"),
+    ("run_timers", "asks whether a listener is behind before its child's deferral ends"),
     ("tcp_unlisten", "resets and orphans the children of a listener that stops"),
     ("parent", "tcp/lookup_probe.rs, cfg(test): the listener of one named connection"),
 ];

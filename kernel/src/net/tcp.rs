@@ -301,9 +301,11 @@ const ORPHAN_FIN_WAIT2_MS: u64 = 60_000;
 
 /// SOMAXCONN, the most connections a listener holds for accept.
 const MAX_BACKLOG: usize = 4096;
-/// Children of one listener whose handshake has not finished, which its backlog
-/// does not count (listen(2)).
+/// Children of one listener whose handshake has not finished, or that wait for
+/// data (TCP_DEFER_ACCEPT), which its backlog does not count (listen(2)).
 const MAX_HALF_OPEN: usize = 256;
+/// A deferred child whose time is up while accept is behind tries again after this.
+const DEFER_AGAIN_MS: u64 = 1_000;
 
 /// The retransmission timeout before any round trip is measured (RFC 6298 2.1).
 const RTO_INITIAL_MS: u64 = 1_000;
@@ -407,7 +409,7 @@ pub(crate) fn run_timers() -> Option<u64> {
     while end != 0 {
         let mut notices: [Option<Notice>; NOTICE_BATCH] = Default::default();
         let mut taken = 0;
-        end = with_tcp_connections(|connections| {
+        end = with_tcp(|TcpTables { conns: connections, listeners }| {
             let now = now_ms();
             // What this hold arms, it counts below: no kick for it.
             TIMER_SLEEP_UNTIL_MS.store(0, Ordering::Release);
@@ -416,6 +418,9 @@ pub(crate) fn run_timers() -> Option<u64> {
                 if connections.reap_at(at, now) {
                     return true;
                 }
+                let conn = connections.established.get(at);
+                let undeferred = conn.defer_until_ms.is_some_and(|deadline| now >= deadline);
+                let behind = undeferred && conn.parent.is_some_and(|id| connections.accept_is_behind(listeners, id));
                 let conn = connections.established.get_mut(at);
                 if conn.rtx_deadline_ms != 0 && now >= conn.rtx_deadline_ms {
                     conn.retransmit_timeout(now);
@@ -436,7 +441,11 @@ pub(crate) fn run_timers() -> Option<u64> {
                     conn.push_held();
                 }
                 if conn.defer_until_ms.is_some_and(|deadline| now >= deadline) {
-                    conn.end_deferral();
+                    if behind {
+                        conn.defer_until_ms = Some(now + DEFER_AGAIN_MS);
+                    } else {
+                        conn.end_deferral();
+                    }
                 }
                 if conn.keepalive_due(now) {
                     conn.keepalive_timeout();
@@ -1949,6 +1958,18 @@ impl TcpConnection {
     /// finished and it has not closed.
     fn acceptable(&self) -> bool {
         !matches!(self.state, TcpState::SynReceived | TcpState::Closed) && self.defer_until_ms.is_none()
+    }
+
+    /// Whether a segment with `header`, and with `data` or not, would have accept
+    /// find this child of a listener.
+    fn would_be_acceptable(&self, header: &TcpHeader, data: bool) -> bool {
+        let flags = &header.flags;
+        let speaks = data || flags.fin;
+        let ends = match self.state {
+            TcpState::SynReceived => header.ack_num == self.send_next && (speaks || self.defer_seconds == 0),
+            _ => self.defer_until_ms.is_some() && speaks,
+        };
+        ends && flags.ack && !flags.syn && !flags.rst
     }
 
     /// A deferred child has data, or its time is up: accept may take it.
@@ -3487,14 +3508,21 @@ impl ConnTable {
         expired
     }
 
-    /// How many children of the listener `id` have not finished their handshake,
-    /// and how many accept has not taken yet.
+    /// How many children of the listener `id` have not finished their handshake or
+    /// wait for data, and how many accept may take.
     fn children(&self, id: ListenerId) -> (usize, usize) {
         let children = self.connections_on_port(id.port).filter(|conn| conn.parent == Some(id));
         children.fold((0, 0), |(half_open, waiting), conn| match conn.state {
-            TcpState::SynReceived => (half_open + 1, waiting),
-            _ => (half_open, waiting + 1),
+            TcpState::Closed => (half_open, waiting),
+            _ if conn.acceptable() => (half_open, waiting + 1),
+            _ => (half_open + 1, waiting),
         })
+    }
+
+    /// Whether more connections wait for accept at the listener `id` than its
+    /// backlog: no other may join them.
+    fn accept_is_behind(&self, listeners: &Buckets<ListenSocket>, id: ListenerId) -> bool {
+        listener_position(listeners, id).is_some_and(|at| self.children(id).1 > listeners.get(at).backlog)
     }
 
     fn connections_on_port(&self, port: u16) -> impl Iterator<Item = &TcpConnection> {
@@ -3513,6 +3541,10 @@ pub(crate) struct TcpTables {
     listeners: Buckets<ListenSocket>,
 }
 
+fn listener_position(listeners: &Buckets<ListenSocket>, id: ListenerId) -> Option<usize> {
+    listeners.position(&listener_key(id.at.addr, id.port), |listener| listener.id == id)
+}
+
 impl TcpTables {
     const fn new() -> Self {
         Self {
@@ -3522,10 +3554,7 @@ impl TcpTables {
     }
 
     fn listener_position(&self, id: ListenerId) -> Option<usize> {
-        self.listeners
-            .position(&listener_key(id.at.addr, id.port), |listener| {
-                listener.id == id
-            })
+        listener_position(&self.listeners, id)
     }
 
     fn listener(&mut self, id: ListenerId) -> Option<&mut ListenSocket> {
@@ -3836,7 +3865,7 @@ pub fn rows(v6: bool) -> Result<impl Iterator<Item = (Inet, Option<Weak<Socket>>
                 }
                 Some(_) => 2,
             };
-            let waits = conn.parent.filter(|_| conn.state != TcpState::SynReceived).map(|id| id.generation);
+            let waits = conn.parent.filter(|_| conn.acceptable()).map(|id| id.generation);
             rows.push((conn.incarnation, (Inet {
                 local: (conn.id.local_ip, conn.id.local_port),
                 peer: (conn.id.remote_ip, conn.id.remote_port),
@@ -4437,7 +4466,16 @@ fn handle_segment(
     // A connection takes the segment if one matches it, else a listener.
     let (notice, listener_found) = with_tcp(|tables| {
         if let Some(index) = tables.conns.position(&conn_id) {
-            if !tables.conns.established.get(index).expired(now_ms()) {
+            let conn = tables.conns.established.get(index);
+            if !conn.expired(now_ms()) {
+                // While accept is behind, what would bring it one more is dropped,
+                // as tcp(7) has it without tcp_abort_on_overflow: the peer sends its
+                // data again, and its acknowledgment when our SYN+ACK comes again.
+                let parent = conn.parent.filter(|_| conn.would_be_acceptable(header, !payload.is_empty()));
+                if parent.is_some_and(|id| tables.conns.accept_is_behind(&tables.listeners, id)) {
+                    RX_ADMISSION_DROPS.fetch_add(1, Ordering::Relaxed);
+                    return (None, true);
+                }
                 let (conn, others) = tables.conns.established.get_with_others_mut(index);
                 if !conn.claim.takes_from(link) {
                     // Dropped without a reset, which would go to the real peer.
