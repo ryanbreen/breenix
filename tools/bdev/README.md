@@ -259,9 +259,12 @@ commit. Syncs from before December 23, 2026 left theirs in
 package whose file a sync has replaced.
 
 A whole sync retires each file and link that an earlier whole sync put on the box and that the
-target commits no longer have at that path. It deletes none of them: it moves each, by a rename,
+target commits no longer have at that path. It deletes none of them: it moves each
 to `/var/lib/breenix/retired/<time>-<commit>/` with its whole path. The time is in UTC, and only
-root can enter the folder. A last line says how many went where, and one `mv` brings a file back:
+root can enter the folder. The move is a rename. Where that folder is on another mount, the sync copies the file
+with its owner, mode, times, and extended attributes, writes the copy to the disk, compares the
+SHA-256 of both, and only then removes the file. A last line says how many went where, and one
+`mv` brings a file back:
 
 ```sh
 mv /var/lib/breenix/retired/20261229T071903Z-4114878f5816/usr/bin/nano /usr/bin/nano
@@ -275,6 +278,8 @@ The record decides what is a sync's: what is there must still be the recorded fi
 device, inode, SHA-256, size, mode, and owner, or the recorded link. The last sync that names a
 path counts, and no earlier one, so a path that was retired is nobody's, even if you bring the
 same file back. An edit that you make while the sync runs goes with the file and is in the folder.
+If it falls into the copying to another mount, the sync removes the copy, leaves the file, and stops
+with `changed on the box during the sync`. The next one goes on.
 Everything else stays:
 
 - a file that you put there, even with the same bytes, one that changed since, and a link that you made;
@@ -285,13 +290,16 @@ Everything else stays:
   `editor` that leads to the first one;
 - what a file in `/etc` or a crontab names by its whole path: login shells, services, jobs, and programs in `sudoers`.
   A path that is only the beginning of such a name stays too;
-- a file whose folder is behind a link, or on another mount than `/var/lib/breenix/retired`.
+- a file whose folder is behind a link or takes no changes, and every file if that is so of
+  `/var/lib/breenix/retired`.
 
 The sync prints `KEEP` and the reason for each file that stays at a path that a sync once filled, or that a command moved from.
 It does not see every use. Look for these yourself, and bring back what you need: a program that a
 script outside `/etc` calls, one that is named without its whole path or by way of a linked folder,
 one in a file that a link in `/etc` leads to, one of a service in `/run/breenix/services.d` or of an `at` job, and
-what a link on another mount leads to, such as one in a `/home` with a disk of its own.
+what a link on another mount leads to, such as one in a `/home` with a disk of its own. The sync
+looks at the links of `/`, and at those of `/bin`, `/etc`, `/lib`, `/opt`, `/root`, `/sbin`, `/srv`, `/usr`, and `/var`,
+which can be mounts of their own.
 
 If a command moved to another of the four command directories, a sync of that command alone
 retires the old copy too, by the same rules. An image from before BusyBox left Breenix still has it, as

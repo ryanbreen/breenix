@@ -31,6 +31,9 @@ const STAGE: &str = "/usr/lib/.userland-sync-";
 /// Where a sync moves what the box no longer has: a folder for each sync, and in it the whole
 /// path. Only root enters it, because an old program can be setuid.
 const RETIRED: &str = "/var/lib/breenix/retired";
+/// Folders that can be a mount of their own, whose links are looked at as those on / are.
+const SYSTEM_FOLDERS: [&str; 9] =
+    ["/bin", "/etc", "/lib", "/opt", "/root", "/sbin", "/srv", "/usr", "/var"];
 /// So many of those folders stay.
 const RETIRED_FOLDERS: usize = 3;
 const TOOLS: &str = "/bin:/usr/bin:/sbin:/usr/sbin";
@@ -768,21 +771,29 @@ place() {
         mv -fT "$1" "$2"
     fi
 }
-# Whether what is in the folder $1 can move to $2: no link leads to $1, and both are on one
-# mount, as the link to a file of $2 shows.
+# Whether what is in the folder $1 can be taken away: no link leads to $1, and it takes changes.
 movable() (
     cd -P "$1" 2> /dev/null && [ "$(pwd -P)" = "$1" ] || exit 1
     name=./.userland-sync-probe-$$
-    ln -PT "$2/.probe" "$name" 2> /dev/null && rm -f "$name"
+    : 2> /dev/null > "$name" && rm -f "$name"
 )
 # Move $1, whose device and inode are $2, to $3. The shell stays in the folder that it entered,
 # so a link that takes the folder's place is not followed. The rename takes one file whole, with
-# whatever was written to it. If it is not the recorded one, it goes back.
+# whatever was written to it. If it is not the recorded one, it goes back. No rename crosses
+# mounts, and mv would then copy without a look back, so a link to the new place's file asks first.
 retire() {
     mkdir -p "${3%/*}"
     cd -P "${1%/*}" && [ "$(pwd -P)" = "${1%/*}" ] || changed "$1"
     name=./${1##*/}
     [ "$(identity "$name")" = "$2" ] || changed "$1"
+    probe=./.userland-sync-probe-$$
+    : > "$3"
+    if ! ln -PT "$3" "$probe" 2> /dev/null; then
+        rm -f "$3"
+        carry "$@" || { rm -f "$3"; changed "$1"; }
+        return
+    fi
+    rm -f "$probe"
     mv -fT "$name" "$3"
     if [ "$(identity "$3")" != "$2" ]; then
         ln -PT "$3" "$name" || fail "$1 is now at $3"
@@ -790,12 +801,39 @@ retire() {
         changed "$1"
     fi
 }
-# Count in n what is at $1, and empty same if that is not $2.
+state() { stat -c '%d:%i %a %u %g %s %y %z' "$@"; }
+kept=--preserve=mode,ownership,timestamps,xattr
+# Do what retire does when $3 is on another mount: copy $name with all that belongs to it, and
+# remove it only when the copy is on the disk and $name is still what was opened, byte for byte.
+# A link's text cannot change.
+carry() {
+    if [ -L "$name" ]; then
+        cp -PT $kept "$name" "$3" && sync || fail "$1 cannot be copied to $3"
+        [ "$(readlink "$name")" = "$(readlink "$3")" ] || return 1
+        [ "$(identity "$name")" = "$2" ] || return 1
+    else
+        exec 3< "$name"
+        was=$(state - <&3)
+        [ "${was%% *}" = "$2" ] || return 1
+        cat <&3 > "$3" && cp --attributes-only $kept "$name" "$3" && sync "$3" && sync ||
+            { rm -f "$3"; fail "$1 cannot be copied to $3"; }
+        sum=$(sha256sum < "$name") && [ "$sum" = "$(sha256sum < "$3")" ] || return 1
+        [ "$(state "$name")" = "$was" ] || return 1
+        exec 3<&-
+    fi
+    rm -f "$name"
+}
+# Count in n what is at $1, and empty same if that is not $2. What was copied from another mount
+# has another device and inode than the file that the row describes.
 same() {
     row=$(look "$1")
     [ -n "$row" ] || return 0
     n=$((n + 1))
-    [ "$row" = "$2" ] || same=
+    [ "$row" = "$2" ] && return
+    start=${row%"${row#*"$1"?}"}
+    row=${row#"$start"}
+    set -- "$1" "${2#"$start"}"
+    [ "${row#* }" = "${2#* }" ] && [ "${row%%:*}" != "${2%%:*}" ] || same=
 }
 # Remove a sync's directory.
 clear() {
@@ -1128,7 +1166,7 @@ impl Live<'_> {
         Ok((tree, left))
     }
 
-    /// Take from `changes` each path to retire that the box still uses, or that cannot be moved, and
+    /// Take from `changes` each path to retire that the box still uses, or that cannot be taken away, and
     /// say why it stays. In use is what a link that stays leads to, over any number of links, with
     /// all that is in a folder at the end, and what a file in /etc or a crontab names by its whole
     /// path, such as a login shell or a service's program. A path that is only the beginning of
@@ -1141,6 +1179,7 @@ impl Live<'_> {
             return Ok(stays);
         }
         let shelter = quote(&self.at(RETIRED));
+        let tops: String = SYSTEM_FOLDERS.iter().map(|top| format!(" {}", quote(&self.at(top)))).collect();
         let names: String = gone.iter().map(|path| format!(" {}", quote(path))).collect();
         let above = |path: &String| path.rsplit_once('/').map(|(above, _)| above.to_owned());
         let folders: BTreeSet<_> = gone.iter().filter_map(above).collect();
@@ -1149,16 +1188,15 @@ impl Live<'_> {
             .map(|parent| {
                 let there = quote(&self.at(parent));
                 format!(
-                    "movable {there} {shelter} || printf 'fixed\\t%s\\n' {}\n",
+                    "movable {there} || printf 'fixed\\t%s\\n' {}\n",
                     quote(parent)
                 )
             })
             .collect();
         // grep says 1 when it finds nothing. With any other trouble, everything stays.
         let found = self.script(&format!(
-            "mkdir -p -m 700 {shelter}\n: > {shelter}/.probe\n\
-             if movable {shelter} {shelter}; then :\n{look}else echo fixed; fi\n\
-             rm -f {shelter}/.probe\n\
+            "mkdir -p -m 700 {shelter}\n\
+             if movable {shelter}; then :\n{look}else echo fixed; fi\n\
              for place in {} {}; do\n[ -d \"$place\" ] || continue\n\
              printf '%s\\n'{names} | grep -rhoaF -f - \"$place\" || [ $? = 1 ] || echo unread\ndone\n",
             quote(&self.at("/etc")),
@@ -1170,7 +1208,7 @@ impl Live<'_> {
             let why = if found.contains("unread") {
                 "because /etc cannot be read whole"
             } else if found.contains("fixed") || found.contains(&format!("fixed\t{parent}")) {
-                "whose folder is behind a link or on another mount than /var/lib/breenix/retired"
+                "whose folder, or /var/lib/breenix/retired, is behind a link or cannot be changed"
             } else if found.contains(path) {
                 "which a file in /etc or a crontab names"
             } else {
@@ -1178,11 +1216,13 @@ impl Live<'_> {
             };
             stays.insert(path.clone(), why.to_owned());
         }
-        // A folder can go during the reading.
-        let top = if self.root.is_empty() { "/" } else { self.root };
+        // A folder can go during the reading. find stays on one device.
+        let top = quote(if self.root.is_empty() { "/" } else { self.root });
         let found = self.script(&format!(
-            "find {} -xdev -type l 2> /dev/null || [ $? = 1 ]\n",
-            quote(top)
+            "links() {{ find \"$1\" -xdev -type l 2> /dev/null || [ $? = 1 ]; }}\nlinks {top}\n\
+             main=$(stat -c %d {top})\nfor place in{tops}; do\n\
+             [ -d \"$place\" ] && [ ! -L \"$place\" ] && [ \"$(stat -c %d \"$place\")\" != \"$main\" ] || continue\n\
+             links \"$place\"\ndone\n"
         ))?;
         let paths = lines(&found).filter_map(|path| Some(path.strip_prefix(self.root)?.to_owned()));
         let paths: Vec<_> = paths.collect();

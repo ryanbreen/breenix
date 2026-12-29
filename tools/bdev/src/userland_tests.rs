@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 struct CatImage {
     tree: Tree,
@@ -382,6 +383,14 @@ impl Fixture {
             );
         }
         tool("tools/rm", "exec /bin/rm \"$@\"");
+        // macOS copies a link with all that it has, but has no way to copy only a file's attributes.
+        tool(
+            "tools/cp",
+            "case $1 in\n\
+            -PT) exec /bin/cp -Pp \"$3\" \"$4\" ;;\n\
+            --attributes-only) /usr/sbin/chown \"$(/usr/bin/stat -f %u:%g \"$3\")\" \"$4\"\n\
+            /bin/chmod \"$(/usr/bin/stat -f %Mp%Lp \"$3\")\" \"$4\"\nexec /usr/bin/touch -r \"$3\" \"$4\" ;;\nesac\nexit 1",
+        );
         // The first Breenix tar refuses this option, and a box can still have it.
         tool(
             "tools/tar",
@@ -391,8 +400,9 @@ impl Fixture {
         tool(
             "tools/stat",
             "follow=\nif [ \"$1\" = -L ]; then follow=-L; shift; fi\n\
-            format=$(printf '%s' \"$2\" | sed 's/%f/%Xp/; s/%a/%Mp%Lp/; s/%s/%z/; s/%n/%N/')\n\
+            format=$(printf '%s' \"$2\" | sed 's/%f/%Xp/; s/%a/%Mp%Lp/; s/%y/%Fm/; s/%z/%Fc/; s/%s/%z/; s/%n/%N/')\n\
             shift 2\n\
+            [ \"$1\" != - ] || shift\n\
             /usr/bin/stat $follow -f \"$format\" \"$@\" | sed 's/ 0\\([0-7]\\)/ \\1/'",
         );
         // bsync's scripts name the box's programs by absolute path. The stand-in box keeps
@@ -1874,6 +1884,100 @@ fn a_last_edit_is_retired_with_its_file_and_only_what_nobody_changed_goes_later(
         assert!(folders[2].join("usr/bin/c").exists());
         let shelter = folders[0].parent().unwrap().metadata().unwrap();
         assert_eq!(shelter.mode() & 0o777, 0o700);
+    });
+}
+
+/// A file system of its own at a folder, until the test ends.
+struct Mount(PathBuf);
+
+impl Mount {
+    fn new(folder: &Path, image: &Path) -> Self {
+        let run = |arguments: &[&str]| {
+            let done = Command::new("/usr/bin/hdiutil").args(arguments).output().unwrap();
+            assert!(done.status.success(), "{arguments:?}: {}", String::from_utf8_lossy(&done.stderr));
+        };
+        fs::create_dir_all(folder).unwrap();
+        let (at, image) = (folder.to_str().unwrap(), image.to_str().unwrap());
+        run(&["create", "-size", "8m", "-fs", "HFS+", "-volname", "retired", image]);
+        run(&["attach", "-nobrowse", "-owners", "on", "-mountpoint", at, image]);
+        fs::set_permissions(folder, fs::Permissions::from_mode(0o700)).unwrap();
+        Self(folder.to_owned())
+    }
+}
+
+impl Drop for Mount {
+    fn drop(&mut self) {
+        let _ = Command::new("/usr/bin/hdiutil").args(["detach", "-force"]).arg(&self.0).output();
+    }
+}
+
+#[test]
+fn a_sync_retires_to_another_file_system_and_keeps_what_changes_meanwhile() {
+    let fixture = Fixture::new();
+    let shelter = fixture.path("box/var/lib/breenix/retired");
+    let _mount = Mount::new(&shelter, &fixture.path("retired.dmg"));
+    let at = |path: &str| fixture.path("box").join(path);
+    assert_ne!(shelter.metadata().unwrap().dev(), at("usr").metadata().unwrap().dev());
+    let built = |path: &str, mode: &str| fixture.built(path, path, mode);
+    fixture.with(|live| {
+        let other = Tree::from([built("usr/bin/other", "755")]);
+        let first = Tree::from([
+            built("usr/bin/gone", "4711"),
+            built("usr/bin/used", "755"),
+            ("/usr/bin/alias".into(), link("gone")),
+        ]);
+        sync_to(&fixture, live, "first", 1000, &first).unwrap();
+        symlink("used", at("usr/bin/mine")).unwrap();
+        let was = at("usr/bin/gone").metadata().unwrap();
+        let second = sync_to(&fixture, live, "second", 2000, &other).unwrap();
+        // What a link leads to stays, as on one file system.
+        assert_eq!(retired(&fixture, &second), ["/usr/bin/alias", "/usr/bin/gone"]);
+        let folder = second.syncs.last().unwrap().retired_folder();
+        let folder = at(&folder[1..]);
+        let gone = folder.join("usr/bin/gone");
+        assert_eq!(fs::read_to_string(&gone).unwrap(), "usr/bin/gone");
+        let now = gone.metadata().unwrap();
+        assert_eq!((now.mode(), now.uid(), now.gid(), now.mtime()), (was.mode(), was.uid(), was.gid(), was.mtime()));
+        assert_eq!(fs::read_link(folder.join("usr/bin/alias")).unwrap(), Path::new("gone"));
+
+        // An edit after the copy has begun, of the same length, and a new file at the name.
+        let edits = [
+            ("edited", "printf USR | dd of='{}' conv=notrunc 2> /dev/null"),
+            ("replaced", "printf new > '{}.new'; /bin/mv '{}.new' '{}'"),
+        ];
+        let mut time = 3000;
+        for (name, edit) in edits {
+            let path = format!("usr/bin/{name}");
+            let mine = Tree::from([built("usr/bin/other", "755"), built(&path, "755")]);
+            sync_to(&fixture, live, "third", time, &mine).unwrap();
+            let edit = edit.replace("{}", at(&path).to_str().unwrap());
+            let cp = fixture.first("cp", &format!("case \" $* \" in *'/{name} '*) {edit} ;; esac"));
+            let error = sync_to(&fixture, live, "fourth", time + 1000, &other).unwrap_err();
+            assert!(error.to_string().contains("changed on the box during the sync"), "{error}");
+            fs::write(fixture.path("tools/cp"), cp).unwrap();
+            let left = fs::read_to_string(at(&path)).unwrap();
+            assert_eq!(left, if name == "edited" { "USR/bin/edited" } else { "new" });
+            // No copy is left either, and the next sync goes on without the file.
+            let copies = Command::new("/usr/bin/find").arg(&shelter).args(["-name", name]).output();
+            assert_eq!(copies.unwrap().stdout, b"");
+            sync_to(&fixture, live, "fifth", time + 2000, &other).unwrap();
+            assert!(at(&path).exists());
+            time += 3000;
+        }
+
+        // Copies have other inodes than the record has. A folder goes all the same when its turn comes.
+        for name in ["a", "b", "c"] {
+            let mine = Tree::from([built("usr/bin/other", "755"), built(&format!("usr/bin/{name}"), "755")]);
+            sync_to(&fixture, live, name, time, &mine).unwrap();
+            time += 1000;
+        }
+        let last = sync_to(&fixture, live, "last", time, &other).unwrap();
+        fs::write(folder.join("usr/bin/gone"), "USR/bin/gone").unwrap();
+        assert_eq!(live.prune(&last).unwrap(), [second.syncs.last().unwrap().retired_folder()]);
+        fs::write(folder.join("usr/bin/gone"), "usr/bin/gone").unwrap();
+        fs::set_permissions(&gone, fs::Permissions::from_mode(0o4711)).unwrap();
+        assert_eq!(live.prune(&last).unwrap(), Vec::<String>::new());
+        assert!(!folder.exists());
     });
 }
 
