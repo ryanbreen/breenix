@@ -15,7 +15,8 @@
 //! by the revocation or finds the new generation and gives the right up.
 
 use crate::fs::permissions::Credentials;
-use crate::process::capability::{CHOWN, FOWNER};
+use crate::fs::{attrs::{Kgid, Kuid}, vfs::attributes::{AttributeChange, Metadata}};
+use crate::process::{capability::{CHOWN, FOWNER}, user_ns::Over};
 use crate::process::privilege::{allowed, Operation};
 use crate::syscall::errno::{EINVAL, EPERM};
 use core::sync::atomic::{AtomicU64, Ordering};
@@ -23,7 +24,7 @@ use crate::sync::SpinLock;
 
 /// The seat's owner, group and permission bits: root's at 0600 until root
 /// assigns it.
-static METADATA: SpinLock<(u32, u32, u32)> = SpinLock::new((0, 0, 0o600));
+static METADATA: SpinLock<Metadata> = SpinLock::new((Kuid::ROOT, Kgid::ROOT, 0o600));
 
 /// Raised by each change of owner, before the revocation runs.
 static GENERATION: AtomicU64 = AtomicU64::new(0);
@@ -51,7 +52,7 @@ impl Admission {
 /// The node's attributes, which open, stat and access checks read.
 pub fn attrs() -> crate::fs::attrs::InodeAttrs {
     let (uid, gid, mode) = *METADATA.lock();
-    crate::fs::attrs::InodeAttrs::new(0o020000 | mode, uid, gid)
+    crate::fs::attrs::InodeAttrs::of(0o020000 | mode, uid, gid)
 }
 
 /// Whether `cred` may use the seat's devices: root, or a caller that may read
@@ -60,7 +61,7 @@ pub fn admit(cred: &Credentials) -> Option<Admission> {
     let metadata = METADATA.lock();
     let generation = GENERATION.load(Ordering::SeqCst);
     let (uid, gid, mode) = *metadata;
-    let attrs = crate::fs::attrs::InodeAttrs::new(0o020000 | mode, uid, gid);
+    let attrs = crate::fs::attrs::InodeAttrs::of(0o020000 | mode, uid, gid);
     if allowed(cred, Operation::Administer) {
         Some(Admission { root: true, generation })
     } else if cred.may(attrs, 6) {
@@ -78,21 +79,23 @@ pub fn admit_current() -> Option<Admission> {
 /// chmod and chown on the seat: root only. A change of owner or group takes
 /// back what the seat granted, as `ASSIGN` does; a change of mode decides who
 /// may take a right next.
-pub fn change_metadata(mode: Option<u32>, owner: Option<(u32, u32)>, cred: &Credentials) -> Result<(), u64> {
+pub fn change_metadata(change: AttributeChange, cred: &Credentials) -> Result<(), u64> {
     // The seat is root's and its session's, but only root changes who has it.
-    if (mode.is_some() && !cred.has(FOWNER)) || (owner.is_some() && !cred.has(CHOWN)) {
+    let capability = if matches!(change, AttributeChange::Mode(_)) { FOWNER } else { CHOWN };
+    if !cred.has(capability, Over::First) {
         return Err(EPERM as u64);
     }
-    if let Some(mode) = mode {
-        METADATA.lock().2 = mode & 0o7777;
-        crate::tty::times::SEAT.was_changed();
-    }
-    if let Some((uid, gid)) = owner {
-        let (old_uid, old_gid, mode) = *METADATA.lock();
-        let uid = if uid == u32::MAX { old_uid } else { uid };
-        let gid = if gid == u32::MAX { old_gid } else { gid };
-        if (uid, gid) != (old_uid, old_gid) {
-            reassign(uid, gid, mode);
+    match change {
+        AttributeChange::Mode(mode) => {
+            METADATA.lock().2 = mode & 0o7777;
+            crate::tty::times::SEAT.was_changed();
+        }
+        AttributeChange::Owner(uid, gid) => {
+            let (old_uid, old_gid, mode) = *METADATA.lock();
+            let (uid, gid) = (uid.unwrap_or(old_uid), gid.unwrap_or(old_gid));
+            if (uid, gid) != (old_uid, old_gid) {
+                reassign(uid, gid, mode);
+            }
         }
     }
     Ok(())
@@ -108,16 +111,16 @@ pub fn ioctl(request: u64, arg: u64) -> Result<u64, u64> {
         return Err(EPERM as u64);
     }
     let assign: input_abi::seat::Assign = crate::syscall::userptr::copy_from_user(arg as *const _)?;
-    if assign.uid == u32::MAX || assign.gid == u32::MAX {
+    let (Some(uid), Some(gid)) = (cred.user_ns.user(assign.uid), cred.user_ns.group(assign.gid)) else {
         return Err(EINVAL as u64);
-    }
-    reassign(assign.uid, assign.gid, 0o600);
+    };
+    reassign(uid, gid, 0o600);
     Ok(0)
 }
 
 /// Give the seat to `uid` and `gid` at `mode`, then take back the rights
 /// non-root processes hold through it.
-fn reassign(uid: u32, gid: u32, mode: u32) {
+fn reassign(uid: Kuid, gid: Kgid, mode: u32) {
     {
         let mut metadata = METADATA.lock();
         *metadata = (uid, gid, mode);
@@ -175,7 +178,7 @@ pub fn group_is_root(group: u64) -> bool {
         manager.iter_processes().any(|(pid, process)| {
             process.thread_group_id.unwrap_or(pid.as_u64()) == group
                 && !process.is_terminated()
-                && process.cred.has(Operation::Administer.capability())
+                && process.cred.has(Operation::Administer.capability(), Over::First)
         })
     })
     .unwrap_or(false)

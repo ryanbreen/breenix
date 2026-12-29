@@ -243,8 +243,8 @@ impl TraitAdapter {
                     vfs::SetAttr {
                         expected: None,
                         mode: attrs.mode.map(|m| m as u16),
-                        uid: attrs.uid,
-                        gid: attrs.gid,
+                        uid: attrs.uid.map(crate::fs::attrs::Kuid::stored),
+                        gid: attrs.gid.map(crate::fs::attrs::Kgid::stored),
                         atime: attrs.atime.map(timestamp),
                         mtime: attrs.mtime.map(timestamp),
                     },
@@ -466,8 +466,8 @@ impl TraitAdapter {
                 Inode {
                     metadata: Metadata {
                         mode: attrs.attrs.mode,
-                        uid: attrs.attrs.uid,
-                        gid: attrs.attrs.gid,
+                        uid: attrs.attrs.uid.number(),
+                        gid: attrs.attrs.gid.number(),
                         nlink: attrs.nlink.try_into().unwrap(),
                         atime: time(attrs.times.atime),
                         mtime: time(attrs.times.mtime),

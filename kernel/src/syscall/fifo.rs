@@ -83,7 +83,7 @@ pub(crate) fn mknodat_path(dirfd: i32, raw: impl AsRef<[u8]>, mode: u32, dev: u6
         return SyscallResult::Err(errno);
     }
     let (mode, inherit) = super::fifo_policy::creation_mode_in(attrs.attrs, mode, &cred, gid, false);
-    let attrs = InodeAttrs::new(mode.into(), cred.euid, gid);
+    let attrs = InodeAttrs::of(mode.into(), cred.euid, gid);
     // Keep the syscall's existing device-number truncation at its ABI boundary.
     let rdev = u64::from(dev as u32);
     let node = match kind {

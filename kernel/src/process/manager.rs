@@ -14,7 +14,8 @@ use x86_64::VirtAddr;
 use crate::memory::arch_stub::VirtAddr;
 
 use super::{Process, ProcessId};
-use super::process::{select_child_reaper, Adopted};
+use super::pid_ns::PidNs;
+use super::process::{select_child_reaper, Adopted, Members};
 #[cfg(target_arch = "x86_64")]
 use crate::elf;
 use crate::exec_elf::ExecPlan;
@@ -73,7 +74,7 @@ trait ProcessRowMap {
     fn live_row(&self, pid: &ProcessId) -> Option<&Process>;
     fn live_row_mut(&mut self, pid: &ProcessId) -> Option<&mut Process>;
     fn row_including_tombstones_mut(&mut self, pid: &ProcessId) -> Option<&mut Process>;
-    fn reaper_ancestor(&self, pid: &ProcessId) -> Option<(Option<ProcessId>, bool, bool)>;
+    fn reaper_ancestor(&self, pid: &ProcessId, within: &PidNs) -> Option<(Option<ProcessId>, bool, bool)>;
 }
 
 impl ProcessRowMap for Rows<ProcessId, Process> {
@@ -89,9 +90,10 @@ impl ProcessRowMap for Rows<ProcessId, Process> {
         self.get_mut(pid)
     }
 
-    /// Retained rows preserve ancestry. A zombie or tombstone cannot adopt.
-    fn reaper_ancestor(&self, pid: &ProcessId) -> Option<(Option<ProcessId>, bool, bool)> {
-        self.get(pid).map(|row| (
+    /// Retained rows preserve ancestry. A zombie or tombstone cannot adopt, and
+    /// nor can a process outside the PID namespace `within`.
+    fn reaper_ancestor(&self, pid: &ProcessId, within: &PidNs) -> Option<(Option<ProcessId>, bool, bool)> {
+        self.get(pid).filter(|row| row.pid_ns == *within).map(|row| (
             row.parent,
             !row.is_terminated() && !row.exit_started,
             row.reaper.is_subreaper(),
@@ -233,6 +235,24 @@ pub(crate) struct SpawnInherit {
     limits: alloc::sync::Arc<super::limits::Limits>,
 }
 
+/// The numbers that a child about to be made has in the PID namespaces it starts in.
+/// They are given back unless its row joins the table (`keep`).
+pub(crate) struct Numbered(Option<(PidNs, ProcessId)>);
+
+impl Numbered {
+    pub(crate) fn keep(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for Numbered {
+    fn drop(&mut self) {
+        if let Some((pids, child)) = self.0.take() {
+            pids.leave(child);
+        }
+    }
+}
+
 /// Process manager handles all processes in the system
 pub struct ProcessManager {
     /// All processes indexed by PID
@@ -247,6 +267,10 @@ pub struct ProcessManager {
     /// The numbers from `next_pid` on that clone3's set_tid has given
     /// (`choose_pid`).
     chosen_pids: Vec<u64>,
+
+    /// The children that set_tid is being asked for, whose numbers in PID namespaces are
+    /// given (`choose_numbers`) and which have no row yet.
+    forming: Vec<ProcessId>,
 
     /// The process row currently designated as init.
     designated_init: Option<ProcessId>,
@@ -287,6 +311,8 @@ struct Asked {
     child_set_tid: Option<u64>,
     clear_handlers: bool,
     beside: bool,
+    /// Its numbers in PID namespaces are given (`choose_numbers`).
+    entered: bool,
     event: Option<u32>,
     pidfd: Option<crate::syscall::pidfd::Placed>,
 }
@@ -648,6 +674,9 @@ impl ProcessManager {
         row.thread_group_id = None;
         if let Some(thread) = row.main_thread.as_mut() {
             thread.owner_pid = Some(leader.as_u64());
+            if thread.ns_number != 0 {
+                thread.ns_number = row.pid_ns.number(leader);
+            }
         }
         for child in row.children.iter() {
             if let Some(child_row) = self.processes.live_row_mut(child) {
@@ -712,6 +741,7 @@ impl ProcessManager {
             // PID 0 is the kernel and PID 1 is reserved for init.
             next_pid: AtomicU64::new(FIRST_ORDINARY_PID),
             chosen_pids: Vec::new(),
+            forming: Vec::new(),
             designated_init: None,
             // Start process virtual addresses at USERSPACE_BASE, with 16MB spacing
             next_process_base: VirtAddr::new(crate::memory::layout::USERSPACE_BASE),
@@ -755,6 +785,90 @@ impl ProcessManager {
         self.chosen_pids.retain(|&chosen| chosen != number.as_u64());
     }
 
+    /// Take set_tid's `numbers`, the innermost first, in `pids` and in those above it
+    /// for a child that is about to be made. `settle_numbers` follows.
+    pub(crate) fn choose_numbers(&mut self, pids: &PidNs, numbers: &[u32]) -> Result<ProcessId, u64> {
+        let level = pids.level() as usize;
+        self.forming.try_reserve(1).map_err(|_| crate::syscall::errno::ENOMEM as u64)?;
+        let child = match numbers.get(level) {
+            Some(&number) => self.choose_pid(u64::from(number))?,
+            None => self.allocate_ordinary_pid(),
+        };
+        let given = pids.enter(child, &numbers[..numbers.len().min(level)], &|process| self.goes_by(process));
+        match given {
+            Ok(()) => {
+                self.forming.push(child);
+                Ok(child)
+            }
+            Err(errno) => {
+                self.release_pid(child);
+                Err(errno as u64)
+            }
+        }
+    }
+
+    /// The child of `choose_numbers` was made, or it was not, and others may choose its
+    /// numbers.
+    pub(crate) fn settle_numbers(&mut self, pids: &PidNs, child: ProcessId, made: bool) {
+        self.forming.retain(|&forming| forming != child);
+        if !made {
+            self.release_pid(child);
+            pids.leave(child);
+        }
+    }
+
+    /// Whether anything goes by the number of `process`: a row, a process group, a
+    /// session, or a child that is being made.
+    pub(crate) fn goes_by(&self, process: ProcessId) -> bool {
+        self.processes.live_row(&process).is_some()
+            || self.forming.contains(&process)
+            || self.processes.values().any(|row| !row.is_tombstone() && (row.pgid == process || row.sid == process))
+    }
+
+    /// Put `child`, a new process whose row is not in the table yet, in the PID
+    /// namespace that its creator's children start in, and count its CPU time
+    /// there. `entered` is for one whose numbers set_tid chose, before PROCESS_MANAGER was
+    /// taken for the child: the first process can have ended since, whose end ends those
+    /// that are in the table then, so the namespace is asked again.
+    pub(crate) fn start_in_namespaces(&self, child: &mut Process, entered: bool) -> Result<Numbered, &'static str> {
+        let pids = child.namespaces.children.clone();
+        let mut numbered = Numbered(None);
+        if !pids.is_first() {
+            if !pids.is_open() {
+                return Err("no process number");
+            }
+            if !entered {
+                pids.enter(child.id, &[], &|process| self.goes_by(process)).map_err(|_| "no process number")?;
+                numbered = Numbered(Some((pids.clone(), child.id)));
+            }
+            child.cpu = alloc::sync::Arc::try_new(crate::task::thread::CpuAccount::new_in(child.id.as_u64(), pids.clone()))
+                .map_err(|_| "process allocation failed")?;
+            child.signals.set_first_of_namespace(pids.init() == Some(child.id));
+            child.names = pids.names(child.id).map_err(|_| "process allocation failed")?;
+            child.pid_ns = pids;
+        }
+        if !child.cred.user_ns.is_first() {
+            child.cpu.enter_user_ns();
+        }
+        Ok(numbered)
+    }
+
+    /// The same for a new thread, which is in its process's namespace, and shares its
+    /// account.
+    pub(crate) fn number_thread(&self, thread: &mut Process, creator: &Process, entered: bool) -> Result<Numbered, &'static str> {
+        thread.pid_ns = creator.pid_ns.clone();
+        thread.names = creator.names.clone();
+        thread.signals.set_first_of_namespace(creator.signals.is_first_of_namespace());
+        if !thread.pid_ns.is_open() {
+            return Err("no process number");
+        }
+        if thread.pid_ns.is_first() || entered {
+            return Ok(Numbered(None));
+        }
+        thread.pid_ns.enter(thread.id, &[], &|process| self.goes_by(process)).map_err(|_| "no process number")?;
+        Ok(Numbered(Some((thread.pid_ns.clone(), thread.id))))
+    }
+
     /// The parent of a child that `creator` makes: itself, or with CLONE_PARENT
     /// (`beside`) the parent of its process, to which the child's end then sends
     /// the signal that the process's own would. None for init, which has none.
@@ -763,10 +877,10 @@ impl ProcessManager {
             return Some((creator, None));
         }
         let leader = ProcessId::new(self.thread_group_of(creator)?);
-        if self.designated_init == Some(leader) {
+        let row = self.get_process(leader)?;
+        if self.designated_init == Some(leader) || !row.pid_ns.is_first() && row.pid_ns.init() == Some(leader) {
             return None;
         }
-        let row = self.get_process(leader)?;
         Some((row.parent?, Some(row.exit_signal)))
     }
 
@@ -775,7 +889,7 @@ impl ProcessManager {
         &mut self,
         parent: ProcessId,
         child: ProcessId,
-        info: crate::signal::SigInfo,
+        info: crate::signal::origin::Origin,
     ) -> Option<u64> {
         let signal = self.get_process(child).map(|row| u32::from(row.exit_signal))?;
         if !(1..=crate::signal::constants::NSIG).contains(&signal) {
@@ -862,8 +976,9 @@ impl ProcessManager {
     }
 
     /// Reparent `children`, the children of `exiting`, within its thread
-    /// group, then to the nearest live subreaper ancestor, else to designated
-    /// init: each child's `parent` names the row that adopts it, which is
+    /// group, then to the nearest live subreaper ancestor in its PID namespace, else to
+    /// the first process of that (`first_of`): each child's `parent` names the row
+    /// that adopts it, which is
     /// returned. Without one, the children keep their parent and no adopter
     /// is returned. The adopter's list gains them in `settle_exit_children`,
     /// after the exit has asked which groups it left orphaned.
@@ -887,12 +1002,13 @@ impl ProcessManager {
             return Some(survivor);
         }
 
+        let pids = self.processes.live_row(&exiting).map(|row| row.pid_ns.clone()).unwrap_or_default();
         let reaper = select_child_reaper(
             self.parent_of_process(exiting),
-            self.designated_init.filter(|init| *init != exiting),
+            self.first_of(&pids).filter(|first| *first != exiting),
             self.processes.len(),
             |pid| {
-                let (parent, live, subreaper) = self.processes.reaper_ancestor(&pid)?;
+                let (parent, live, subreaper) = self.processes.reaper_ancestor(&pid, &pids)?;
                 // A thread may be on its way out while its process, the subreaper, runs on.
                 let survivor = if subreaper && !live { self.surviving_thread(pid) } else { None };
                 Some((survivor.or_else(|| self.parent_of_process(pid)).or(parent), live, subreaper))
@@ -910,6 +1026,82 @@ impl ProcessManager {
         }
         crate::tracing::providers::teardown::record_init_reparent(children.len(), true);
         Some(reaper)
+    }
+
+    /// Who adopts the orphans of `pids`: designated init, or the first process of a
+    /// created namespace, even one that is ending, which waits for them all.
+    fn first_of(&self, pids: &PidNs) -> Option<ProcessId> {
+        if pids.is_first() {
+            return self.designated_init;
+        }
+        let first = pids.init()?;
+        let row = self.processes.live_row(&first)?;
+        let runs = !row.is_terminated() && !row.exit_started;
+        Some(if runs { first } else { self.surviving_thread(first).unwrap_or(first) })
+    }
+
+    /// Whether `pid` leads the first process of a created PID namespace in which
+    /// another process has not ended: until then it is not waited for.
+    fn first_has_members(&self, pid: ProcessId) -> bool {
+        PidNs::any() && self.processes.live_row(&pid).is_some_and(|first| {
+            !first.pid_ns.is_first() && first.pid_ns.init() == Some(pid) && {
+                let member = |row: &&Process| row.pid_ns.is_within(&first.pid_ns) && row.thread_group() != pid;
+                self.processes.values().filter(|row| !row.is_terminated()).any(|row| member(&row))
+            }
+        })
+    }
+
+    /// Whether `pid` is the first process of a created PID namespace and has ended:
+    /// what it adopted, or made, is reaped as it ends.
+    fn is_ended_first(&self, pid: ProcessId) -> bool {
+        PidNs::any() && self.processes.live_row(&pid).is_some_and(|row| {
+            row.is_terminated() && !row.pid_ns.is_first() && row.pid_ns.init() == Some(pid) && row.pid_ns.ended()
+        })
+    }
+
+    /// `exiting` has terminated. If it was the last thread of the first process of a
+    /// created PID namespace, no process is made there any more, and those that are
+    /// there end too.
+    fn end_namespace(&mut self, exiting: ProcessId) {
+        let Some(row) = self.processes.live_row(&exiting) else { return };
+        let first = row.thread_group();
+        if row.pid_ns.is_first() || row.pid_ns.init() != Some(first) || self.group_has_other_live_rows(exiting) {
+            return;
+        }
+        if !row.pid_ns.end() {
+            return;
+        }
+        let members = self.first_has_members(first);
+        for row in self.processes.values_mut().filter(|row| !row.is_tombstone()) {
+            if row.id == first && members {
+                row.members = Members::Doomed;
+            } else if row.parent == Some(first) && row.is_terminated() && !row.is_non_leader_thread() {
+                row.adopted = Adopted::Declined;
+            }
+        }
+    }
+
+    /// A created PID namespace whose first process has ended and whose others are to be
+    /// sent SIGKILL, once.
+    pub(crate) fn take_namespace_end(&mut self) -> Option<PidNs> {
+        if !PidNs::any() {
+            return None;
+        }
+        let row = self.processes.values_mut().find(|row| row.members == Members::Doomed && !row.is_tombstone())?;
+        row.members = Members::Ending;
+        Some(row.pid_ns.clone())
+    }
+
+    /// The first process of a namespace whose others have ended since, once, and what
+    /// telling its parent leaves to do without PROCESS_MANAGER.
+    pub(crate) fn take_namespace_ended(&mut self) -> Option<(ProcessId, GroupExited)> {
+        if !PidNs::any() {
+            return None;
+        }
+        let ending = |row: &&Process| row.members == Members::Ending && !row.is_tombstone();
+        let first = self.processes.values().filter(ending).map(|row| row.id).find(|&first| !self.first_has_members(first))?;
+        self.processes.live_row_mut(&first)?.members = Members::Free;
+        Some((first, self.group_exited(first)))
     }
 
     /// Another thread of `pid`'s process, one that has not begun to exit.
@@ -943,6 +1135,7 @@ impl ProcessManager {
             .live_row_mut(&exiting)
             .map(|row| core::mem::take(&mut row.children))
             .unwrap_or_default();
+        let numbered = self.processes.live_row(&exiting).is_some_and(|row| !row.pid_ns.is_first());
         let bereaved = reparent && self.mark_parent_ended(exiting, &children);
         let adopter = if reparent { self.reparent_children_to_init(exiting, &children) } else { None };
         let orphaned = self.mark_groups_orphaned_by_exit(exiting, &children);
@@ -957,9 +1150,12 @@ impl ProcessManager {
         if let Some(row) = self.processes.live_row_mut(&exiting) {
             row.children.append(&mut children);
         }
+        if numbered {
+            self.end_namespace(exiting);
+        }
         // A tracer is told of the exit, and what the exiting thread traces is
         // let go, in the same steps (`syscall::ptrace::release_one`).
-        orphaned || bereaved || adopted || super::ptrace::any()
+        orphaned || bereaved || adopted || numbered || super::ptrace::any()
     }
 
     /// Whether `caller` may trace `target`, or look into its memory: the
@@ -972,7 +1168,7 @@ impl ProcessManager {
         let (Some(from), Some(to)) = (self.get_process(caller), self.get_process(target)) else {
             return false;
         };
-        let privileged = from.cred.has(super::capability::SYS_PTRACE);
+        let privileged = from.cred.may_trace(&to.cred);
         let open = match access {
             // It asked for this itself: only rights that the tracer lacks
             // stand against it.
@@ -1009,7 +1205,7 @@ impl ProcessManager {
         Ok(super::ptrace::Tracer {
             process: ProcessId::new(row.thread_group_id.unwrap_or(thread.as_u64())),
             thread,
-            capable: row.cred.has(super::capability::SYS_PTRACE),
+            capable: self.get_process(target).is_some_and(|to| row.cred.may_trace(&to.cred)),
         })
     }
 
@@ -1144,7 +1340,7 @@ impl ProcessManager {
     /// later, so it can end before its process does.
     fn mark_parent_ended(&self, exiting: ProcessId, children: &ChildList) -> bool {
         let Some(gone) = self.processes.live_row(&exiting) else { return false };
-        let pid = gone.thread_group_id.unwrap_or(exiting.as_u64()) as u32;
+        let pid = gone.thread_group();
         let mut marked = false;
         for child in children.iter() {
             let Some(row) = self.processes.live_row(child) else { continue };
@@ -1223,10 +1419,9 @@ impl ProcessManager {
 
     /// The next signal owed by `mark_parent_ended`, once: the process, the signal, and
     /// the ended parent's process and real user IDs.
-    pub fn take_parent_death(&self) -> Option<(ProcessId, u32, u32, u32)> {
+    pub fn take_parent_death(&self) -> Option<(ProcessId, super::process::ParentDeath)> {
         self.processes.iter().filter(|(_, row)| !row.is_terminated()).find_map(|(pid, row)| {
-            let (signal, parent, uid) = row.reaper.take_parent_death()?;
-            Some((row.thread_group_id.map_or(*pid, ProcessId::new), signal, parent, uid))
+            Some((row.thread_group_id.map_or(*pid, ProcessId::new), row.reaper.take_parent_death()?))
         })
     }
 
@@ -1612,8 +1807,11 @@ impl ProcessManager {
         process.cred = cred.clone();
         // A spawned child's inherited limits, before its mapping is built:
         // the space enforces the limits the row reports (#3375 review).
+        let mut numbered = Numbered(None);
         if let Some(inherit) = inherit.as_ref() {
             process.limits = inherit.limits.clone();
+            process.namespaces = inherit.namespaces.clone();
+            numbered = self.start_in_namespaces(&mut process, false)?;
         }
         let mut space = crate::memory::address_space::Building::new(
             crate::memory::address_space::Mapping::new(process.limits.clone(), pid.as_u64()),
@@ -1701,6 +1899,7 @@ impl ProcessManager {
         let copy = Self::finish_build(unpublished.as_mut(), inherit)?;
         crate::task::exit_tally::record_start();
         self.processes.insert(row, pid, unpublished.commit());
+        numbered.keep();
         Ok(copy)
     }
 
@@ -1719,7 +1918,6 @@ impl ProcessManager {
                 process.parent = Some(inherit.parent);
                 process.pgid = inherit.pgid;
                 process.cwd = inherit.cwd;
-                process.namespaces = inherit.namespaces;
                 process.nice = inherit.nice;
                 process.oom_score_adj = inherit.oom_score_adj;
                 process.persona = inherit.persona;
@@ -2133,8 +2331,11 @@ impl ProcessManager {
         process.cred = cred.clone();
         // A spawned child's inherited limits, before its mapping is built:
         // the space enforces the limits the row reports (#3375 review).
+        let mut numbered = Numbered(None);
         if let Some(inherit) = inherit.as_ref() {
             process.limits = inherit.limits.clone();
+            process.namespaces = inherit.namespaces.clone();
+            numbered = self.start_in_namespaces(&mut process, false)?;
         }
         let mut space = crate::memory::address_space::Building::new(
             crate::memory::address_space::Mapping::new(process.limits.clone(), pid.as_u64()),
@@ -2251,6 +2452,7 @@ impl ProcessManager {
         let copy = Self::finish_build(unpublished.as_mut(), inherit)?;
         crate::task::exit_tally::record_start();
         self.processes.insert(row, pid, unpublished.commit());
+        numbered.keep();
         Ok(copy)
     }
 
@@ -2465,6 +2667,7 @@ impl ProcessManager {
             signal_timers: None,
             address_space: None,
             owner_pid: Some(process.id.as_u64()),
+            ns_number: 0,
             cached_ttbr0: 0,
             wait_loop_iters: core::sync::atomic::AtomicU64::new(0),
             kill_custody: core::sync::atomic::AtomicU64::new(0),
@@ -2566,6 +2769,7 @@ impl ProcessManager {
             signal_timers: None,
             address_space: None,
             owner_pid: Some(process.id.as_u64()),
+            ns_number: 0,
             cached_ttbr0: 0,
             wait_loop_iters: core::sync::atomic::AtomicU64::new(0),
             kill_custody: core::sync::atomic::AtomicU64::new(0),
@@ -3224,7 +3428,8 @@ impl ProcessManager {
             Some(group) => ProcessId::new(group),
             None => {
                 let parent_pid = row.parent?;
-                let declined = row.sends_sigchld() && self.declines_zombies(parent_pid);
+                let declined =
+                    row.sends_sigchld() && self.declines_zombies(parent_pid) || self.is_ended_first(parent_pid);
                 if row.adopted != Adopted::Declined && !declined {
                     return None;
                 }
@@ -3241,7 +3446,7 @@ impl ProcessManager {
     /// Whether `pid` has SIGCHLD ignored or set with SA_NOCLDWAIT: its children do
     /// not become zombies.
     fn declines_zombies(&self, pid: ProcessId) -> bool {
-        self.processes.live_row(&pid).is_some_and(|row| {
+        self.is_ended_first(pid) || self.processes.live_row(&pid).is_some_and(|row| {
             let action = row.signals.get_handler(crate::signal::constants::SIGCHLD);
             action.is_ignore() || action.flags & crate::signal::constants::SA_NOCLDWAIT != 0
         })
@@ -3368,11 +3573,12 @@ impl ProcessManager {
     /// releasing PM: one that waits to be told of the signal, which then wakes the
     /// thread that is to take it (`signalfd::pass_on`), or else that thread. The
     /// manager never acquires the scheduler.
-    pub fn queue_process_signal(&mut self, pid: ProcessId, sig: u32, info: crate::signal::SigInfo) -> Option<u64> {
+    pub fn queue_process_signal(&mut self, pid: ProcessId, sig: u32, origin: crate::signal::origin::Origin) -> Option<u64> {
         let recipient = self.signal_recipient(pid, sig);
         self.gather_process_signal(recipient, sig);
         let told = self.signal_told(pid, sig);
         let row = self.get_process_mut(recipient)?;
+        let info = origin.read_by(row);
         row.signals.generate(sig, info, true);
         if row.held_by_stop() {
             return None;
@@ -3605,11 +3811,12 @@ impl ProcessManager {
     /// Whether `pid` leads a thread group another row of which has not
     /// terminated. Its exit is not reported, nor is it reaped, until the last
     /// of them has ended: the process is still running (POSIX: a process
-    /// terminates when its last thread does).
+    /// terminates when its last thread does). Nor is that of the first process of a
+    /// PID namespace until the others have ended.
     pub fn leader_waits_for_group(&self, pid: ProcessId) -> bool {
         self.processes.live_row(&pid).is_some_and(|row| {
             row.thread_group_id.map_or(true, |group| group == pid.as_u64())
-        }) && self.group_has_other_live_rows(pid)
+        }) && (self.group_has_other_live_rows(pid) || self.first_has_members(pid))
     }
 
     /// Whether a row of `pid`'s thread group other than `pid` has not
@@ -3655,6 +3862,10 @@ impl ProcessManager {
     /// zombies reaps it now. Under PROCESS_MANAGER; the caller runs
     /// `GroupExited::wake_parent` once it has released it.
     pub(crate) fn group_exited(&mut self, leader: ProcessId) -> GroupExited {
+        if self.first_has_members(leader) {
+            // It is reported by `take_namespace_ended`.
+            return GroupExited { signal_wake: None, waiters: None, reaped: None };
+        }
         // Two rows ending together can each find itself the last one.
         match self.processes.live_row_mut(&leader) {
             Some(row) if !row.group_exit_reported => row.group_exit_reported = true,
@@ -3773,10 +3984,10 @@ impl ProcessManager {
             .map(|(pid, process)| (*pid, process))
     }
 
-    /// The thread that programs know by `number` (`Thread::number`): the
+    /// The thread that the kernel knows by `number` (`Thread::number`): the
     /// scheduler's ID of it, and its row. A row's number is its thread's.
-    pub fn find_thread_numbered(&self, number: u64) -> Option<(u64, &Process)> {
-        let row = self.get_process(ProcessId::new(number))?;
+    pub fn find_thread_numbered(&self, number: ProcessId) -> Option<(u64, &Process)> {
+        let row = self.get_process(number)?;
         Some((row.main_thread.as_ref()?.id, row))
     }
 
@@ -3879,6 +4090,7 @@ impl ProcessManager {
                 child_set_tid: None,
                 clear_handlers: false,
                 beside: false,
+                entered: false,
                 event: Some(super::ptrace::event::FORK),
                 pidfd: None,
             },
@@ -4061,7 +4273,7 @@ impl ProcessManager {
         child_process.pgid = parent.pgid;
         crate::tty::ctty::inherit(&mut child_process, parent);
         if let Some(fresh) = &clone.namespaces {
-            child_process.namespaces.enter(fresh, &child_process.cwd);
+            child_process.enter(fresh);
         }
         child_process.clear_child_tid = clone.child_clear_tid;
         child_process.exit_signal = clone.exit_signal;
@@ -4090,6 +4302,7 @@ impl ProcessManager {
                 child_set_tid: clone.child_set_tid,
                 clear_handlers: clone.clear_handlers,
                 beside: clone.beside,
+                entered: clone.entered,
                 event: clone.event,
                 pidfd: clone.pidfd.clone(),
             },
@@ -4374,6 +4587,8 @@ impl ProcessManager {
             .reserve_child()?;
         child_process.parent = Some(child_parent);
         child_process.exit_signal = end_signal.unwrap_or(child_process.exit_signal);
+        let entered = memory.as_ref().is_some_and(|memory| memory.asked.entered);
+        let numbered = self.start_in_namespaces(&mut child_process, entered)?;
         let parent = self.processes.live_row(&parent_pid)
             .ok_or("Parent process not found during state copy")?;
         let parent_thread = parent.main_thread.as_ref().ok_or("Parent process has no main thread")?;
@@ -4483,7 +4698,8 @@ impl ProcessManager {
 
         super::fork::copy_process_state(parent, &mut child_process)?;
         Self::apply_asked(parent, &mut child_process, memory.as_ref())?;
-        Self::store_child_set_tid(memory, child_thread_id, child_pid)?;
+        let own_number = child_process.main_thread.as_ref().map_or(child_thread_id, Thread::own_number);
+        Self::store_child_set_tid(memory, own_number, child_pid)?;
         let mut copy = Self::fork_scheduler_copy(&mut child_process, scheduler_copy)?;
         // The descriptor references are taken last: the steps after this
         // cannot be refused, so a refusal above does not drop them under PM
@@ -4493,6 +4709,7 @@ impl ProcessManager {
         }
         self.publish_fork_child(parent_pid, child_pid, &mut child_process, memory, space_slot, copy.as_mut());
         self.processes.put(child_pid, child_process);
+        numbered.keep();
 
         // Lock-free trace: fork exit with child PID
         crate::tracing::providers::process::trace_fork_exit(child_pid.as_u64() as u32);
@@ -4552,6 +4769,8 @@ impl ProcessManager {
             .reserve_child()?;
         child_process.parent = Some(child_parent);
         child_process.exit_signal = end_signal.unwrap_or(child_process.exit_signal);
+        let entered = memory.as_ref().is_some_and(|memory| memory.asked.entered);
+        let numbered = self.start_in_namespaces(&mut child_process, entered)?;
         let parent = self.processes.live_row(&parent_pid)
             .ok_or("Parent process not found during state copy")?;
         let parent_thread = parent.main_thread.as_ref().ok_or("Parent process has no main thread")?;
@@ -4670,7 +4889,8 @@ impl ProcessManager {
         child_process.cmdline_area = parent.cmdline_area;
         super::fork::copy_process_state(parent, &mut child_process)?;
         Self::apply_asked(parent, &mut child_process, memory.as_ref())?;
-        Self::store_child_set_tid(memory, child_thread_id, child_pid)?;
+        let own_number = child_process.main_thread.as_ref().map_or(child_thread_id, Thread::own_number);
+        Self::store_child_set_tid(memory, own_number, child_pid)?;
         let mut copy = Self::fork_scheduler_copy(&mut child_process, scheduler_copy)?;
         // The descriptor references are taken last: the steps after this
         // cannot be refused, so a refusal above does not drop them under PM
@@ -4680,6 +4900,7 @@ impl ProcessManager {
         }
         self.publish_fork_child(parent_pid, child_pid, &mut child_process, memory, space_slot, copy.as_mut());
         self.processes.put(child_pid, child_process);
+        numbered.keep();
         tls_reservation.publish();
 
         // Lock-free trace: fork exit with child PID
@@ -4961,6 +5182,7 @@ impl ProcessManager {
                 signal_timers: None,
                 address_space: None,
                 owner_pid: Some(child_pid.as_u64()),
+                ns_number: 0,
                 cached_ttbr0: parent_thread.cached_ttbr0,
                 wait_loop_iters: core::sync::atomic::AtomicU64::new(0),
                 kill_custody: core::sync::atomic::AtomicU64::new(0),
@@ -6920,10 +7142,10 @@ impl ProcessManager {
 
         // 6. Write auxiliary vector entries, including the terminator.
         let identity = [
-            u64::from(cred.uid),
-            u64::from(cred.euid),
-            u64::from(cred.gid),
-            u64::from(cred.egid),
+            u64::from(cred.user_ns.uid(cred.uid)),
+            u64::from(cred.user_ns.uid(cred.euid)),
+            u64::from(cred.user_ns.gid(cred.gid)),
+            u64::from(cred.user_ns.gid(cred.egid)),
             u64::from(cred.secure()),
         ];
         for (key, value) in plan.auxv(random_addr, path_addr, identity) {

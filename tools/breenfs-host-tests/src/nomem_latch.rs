@@ -73,7 +73,7 @@ fn write_at(fs: &Fs, node: &VNode, offset: u64, bytes: &[u8]) -> Result<usize, W
 
 fn remove(fs: &Fs, dir: u64, name: &[u8], directory: bool) -> Result<(), Errno> {
     let expected = fs.lookup(dir, name)?;
-    fs.remove(dir, name, Remove { directory, expected, owner: 0, parent: fs.getattr(dir)?.attrs })
+    fs.remove(dir, name, Remove { directory, expected, owner: Kuid::ROOT, parent: fs.getattr(dir)?.attrs })
 }
 
 fn stored(fs: &Fs, ino: u64) -> Inode {

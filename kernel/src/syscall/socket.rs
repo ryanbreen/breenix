@@ -20,7 +20,7 @@ use crate::memory::oom::with_memory;
 use crate::task::process_task::close_extracted_fd;
 use crate::socket::addr::{read_sockaddr, write_sockaddr, SockAddr};
 use crate::socket::object::{
-    caller_ucred, socket_from_fd, OptBuf, RecvMsg, SendMsg, Socket, SocketProto, UCred,
+    caller_ucred, named_ucred, socket_from_fd, OptBuf, RecvMsg, SendMsg, Socket, SocketProto, UCred,
 };
 use crate::socket::{control::{Control6, ControlList, PktInfo, PktInfo6}, datagram::MSG_ERRQUEUE};
 use crate::socket::netlink::{self, AF_NETLINK};
@@ -64,6 +64,9 @@ const MSG_CMSG_CLOEXEC: u32 = 0x4000_0000;
 
 const SOL_SOCKET: i32 = 1;
 const SCM_RIGHTS: i32 = 1;
+const SCM_CREDENTIALS: i32 = 2;
+/// `struct ucred`: a process, a user, and a group (unix(7)).
+const UCRED_SIZE: usize = 12;
 /// Linux's SCM_MAX_FD: descriptors one SCM_RIGHTS message may carry.
 const SCM_MAX_FD: usize = 253;
 /// Linux's net.core.optmem_max: the largest control buffer sendmsg reads.
@@ -655,18 +658,19 @@ fn sigpipe(result: Result<usize, i32>, flags: u32) -> Result<usize, i32> {
 /// piece goes short or fails after earlier pieces went (Linux returns the
 /// count, and raises no SIGPIPE, once anything was sent). A datagram or
 /// record goes whole, and one longer than MAX_IO is EMSGSIZE. `control`
-/// and `dest` go with the first piece.
+/// and `dest` go with the first piece, and the credentials with each, as a
+/// reader can take any of them alone.
 fn send_all(
     sk: &Arc<Socket>,
     len: usize,
     flags: u32,
     nonblock: bool,
     mut dest: Option<SockAddr>,
-    control: impl FnOnce() -> Result<SendControl, i32>,
+    control: impl FnOnce(&mut UCred) -> Result<SendControl, i32>,
     mut fill: impl FnMut(usize, &mut [u8]) -> Result<(), i32>,
 ) -> Result<usize, i32> {
     if let SocketProto::Tcp(tcp) = &sk.proto {
-        discard_rights(control()?.rights);
+        discard_rights(control(&mut UCred::NONE)?.rights);
         // tcp(7): Fast Open is off (`socket::opts::TCP_FASTOPEN`).
         if flags & MSG_FASTOPEN != 0 {
             return Err(EOPNOTSUPP);
@@ -684,7 +688,7 @@ fn send_all(
         return Err(EMSGSIZE);
     }
     let mut piece = super::handlers::zeros(len.min(MAX_IO)).map_err(|errno| errno as i32)?;
-    let cred = send_cred(sk);
+    let mut cred = send_cred(sk);
     let mut control = Some(control);
     let mut sent = 0;
     loop {
@@ -692,7 +696,7 @@ fn send_all(
         let piece = &mut piece[..take];
         let result = fill(sent, piece).and_then(|()| {
             let control = match control.take() {
-                Some(prepare) => prepare()?,
+                Some(prepare) => prepare(&mut cred)?,
                 None => SendControl::default(),
             };
             let mut msg = SendMsg {
@@ -701,7 +705,7 @@ fn send_all(
                 flags,
                 nonblock,
                 rights: control.rights,
-                cred,
+                cred: cred.clone(),
                 info: control.info,
                 control6: control.control6,
             };
@@ -792,7 +796,7 @@ fn send_cred(sk: &Socket) -> UCred {
     if sk.family == AF_UNIX {
         caller_ucred()
     } else {
-        UCred::default()
+        UCred::NONE
     }
 }
 
@@ -809,6 +813,7 @@ fn new_recv(cap: usize, flags: u32, nonblock: bool) -> RecvMsg {
         out_flags: 0,
         from: None,
         rights: Vec::new(),
+        cred: None,
         control: ControlList::new(),
     }
 }
@@ -817,7 +822,7 @@ fn new_recv(cap: usize, flags: u32, nonblock: bool) -> RecvMsg {
 /// for EPIPE. Called with PM released.
 pub(crate) fn socket_write(sk: &Arc<Socket>, data: &[u8], nonblock: bool) -> SyscallResult {
     to_result(
-        send_all(sk, data.len(), 0, nonblock, None, || Ok(SendControl::default()), |at, piece| {
+        send_all(sk, data.len(), 0, nonblock, None, |_| Ok(SendControl::default()), |at, piece| {
             piece.copy_from_slice(&data[at..at + piece.len()]);
             Ok(())
         })
@@ -832,7 +837,7 @@ pub(super) fn socket_send_from(
     nonblock: bool,
     fill: impl FnMut(usize, &mut [u8]) -> Result<(), i32>,
 ) -> Result<usize, i32> {
-    send_all(sk, len, 0, nonblock, None, || Ok(SendControl::default()), fill)
+    send_all(sk, len, 0, nonblock, None, |_| Ok(SendControl::default()), fill)
 }
 
 /// write(2) on a TCP socket, before creating a generic descriptor snapshot.
@@ -849,7 +854,7 @@ pub(crate) fn tcp_socket_write(
             0,
             nonblock,
             None,
-            || Ok(SendControl::default()),
+            |_| Ok(SendControl::default()),
             |at, piece| {
                 user(userptr::read_user_bytes(
                     piece.as_mut_ptr(),
@@ -912,7 +917,7 @@ pub fn sys_sendto(
             flags,
             is_nonblocking(status, flags),
             dest,
-            || Ok(SendControl::default()),
+            |_| Ok(SendControl::default()),
             |at, piece| {
                 user(userptr::read_user_bytes(
                     piece.as_mut_ptr(),
@@ -1078,11 +1083,12 @@ struct SendControl {
     control6: Control6,
 }
 
-/// Read a sendmsg control buffer: SCM_RIGHTS on an AF_UNIX socket, IP_PKTINFO,
+/// Read a sendmsg control buffer: SCM_RIGHTS and SCM_CREDENTIALS on an AF_UNIX socket, IP_PKTINFO,
 /// IP_TTL, and IP_TOS on an IP datagram one, and IPV6_PKTINFO, IPV6_HOPLIMIT, and IPV6_TCLASS on
 /// an IPv6 one. A malformed header, or another type at the level of any of
-/// them, is EINVAL; messages at other levels are ignored.
-fn read_control(sk: &Socket, control: u64, controllen: u64) -> Result<SendControl, i32> {
+/// them, is EINVAL; messages at other levels are ignored. SCM_CREDENTIALS's go to `cred`, in
+/// place of the caller's own.
+fn read_control(sk: &Socket, control: u64, controllen: u64, cred: &mut UCred) -> Result<SendControl, i32> {
     if controllen == 0 {
         return Ok(SendControl::default());
     }
@@ -1106,7 +1112,19 @@ fn read_control(sk: &Socket, control: u64, controllen: u64) -> Result<SendContro
             return Err(EINVAL);
         }
         if level == SOL_SOCKET {
-            if kind != SCM_RIGHTS || sk.family != AF_UNIX {
+            if sk.family != AF_UNIX {
+                return Err(EINVAL);
+            }
+            if kind == SCM_CREDENTIALS && len == CMSG_HDR + UCRED_SIZE {
+                let word = |index: usize| {
+                    let at = at + CMSG_HDR + index * 4;
+                    buffer[at..at + 4].try_into().map(u32::from_ne_bytes).map_err(|_| EINVAL)
+                };
+                *cred = named_ucred([word(0)?, word(1)?, word(2)?])?;
+                at += cmsg_align(len);
+                continue;
+            }
+            if kind != SCM_RIGHTS {
                 return Err(EINVAL);
             }
             let count = (len - CMSG_HDR) / 4;
@@ -1188,7 +1206,7 @@ fn send_message((sk, status): &Open, msg_ptr: u64, msg_flags: u64) -> Result<u64
         flags,
         is_nonblocking(status, flags),
         dest,
-        || read_control(sk, hdr.control, hdr.controllen),
+        |cred| read_control(sk, hdr.control, hdr.controllen, cred),
         |at, piece| gather(&iovs, at, piece),
     )?;
     Ok(sent as u64)
@@ -1248,13 +1266,14 @@ fn deliver_rights(
 
 /// Write `control` to the caller's buffer of `room` bytes at `at`: the bytes
 /// used, and whether any were left out. As Linux does, a message that does not
-/// fit is cut short, and one whose header does not fit ends the list.
-fn write_control(control: &ControlList, at: u64, room: usize) -> Result<(usize, bool), i32> {
+/// fit is cut short, one whose header does not fit ends the list, and one that cannot be
+/// written is left out: the message itself has been received, and that is no error.
+fn write_control(control: &ControlList, at: u64, room: usize) -> (usize, bool) {
     let mut used = 0;
     for item in control.iter() {
         let left = room - used;
         if left < CMSG_HDR {
-            return Ok((used, true));
+            return (used, true);
         }
         let len = CMSG_HDR + item.data().len();
         let given = len.min(left);
@@ -1263,18 +1282,17 @@ fn write_control(control: &ControlList, at: u64, room: usize) -> Result<(usize, 
         header[8..12].copy_from_slice(&item.level.to_ne_bytes());
         header[12..].copy_from_slice(&item.kind.to_ne_bytes());
         let to = at + used as u64;
-        user(userptr::write_user_bytes(to, header.as_ptr(), CMSG_HDR))?;
-        user(userptr::write_user_bytes(
-            to + CMSG_HDR as u64,
-            item.data().as_ptr(),
-            given - CMSG_HDR,
-        ))?;
+        let written = userptr::write_user_bytes(to, header.as_ptr(), CMSG_HDR)
+            .and_then(|()| userptr::write_user_bytes(to + CMSG_HDR as u64, item.data().as_ptr(), given - CMSG_HDR));
+        if written.is_err() {
+            continue;
+        }
         if given < len {
-            return Ok((room, true));
+            return (room, true);
         }
         used += cmsg_align(len).min(left);
     }
-    Ok((used, false))
+    (used, false)
 }
 
 /// recvmsg(fd, msg, flags). The returned msg_flags carry MSG_CMSG_CLOEXEC
@@ -1297,10 +1315,13 @@ fn receive_message((sk, status): &Open, msg_ptr: u64, msg_flags: u64) -> Result<
         }
     }
     let mut msg = new_recv(total, flags, is_nonblocking(status, flags));
+    let passes_cred = sk.family == AF_UNIX && sk.common.passes_cred();
+    // SCM_CREDENTIALS goes before SCM_RIGHTS.
+    let before = if passes_cred { cmsg_align(CMSG_HDR + UCRED_SIZE) } else { 0 };
     let room = if hdr.control == 0 {
         0
     } else {
-        (hdr.controllen as usize).saturating_sub(CMSG_HDR) / core::mem::size_of::<i32>()
+        (hdr.controllen as usize).saturating_sub(before + CMSG_HDR) / core::mem::size_of::<i32>()
     };
     let unix_waitall = sk.family == AF_UNIX
         && sk.kind == SOCK_STREAM
@@ -1353,14 +1374,16 @@ fn receive_message((sk, status): &Open, msg_ptr: u64, msg_flags: u64) -> Result<
     let used_slots = slots.len().min(rights.len());
     unhold(&slots[used_slots..]);
     slots.truncate(used_slots);
-    // AF_UNIX sockets give rights, and IPv4 ones `msg.control`.
+    if let Some(cred) = msg.cred.filter(|_| passes_cred) {
+        msg.control.tell_words(SOL_SOCKET, SCM_CREDENTIALS, cred.shown());
+    }
     let control_room = if hdr.control == 0 { 0 } else { hdr.controllen as usize };
-    let (told, cut) = write_control(&msg.control, hdr.control, control_room)?;
+    let (told, cut) = write_control(&msg.control, hdr.control, control_room);
     let (used, truncated, installed) = deliver_rights(
         rights,
         slots,
-        hdr.control,
-        hdr.controllen,
+        hdr.control + told as u64,
+        (control_room - told) as u64,
         flags & MSG_CMSG_CLOEXEC != 0,
     );
     let mut out_flags = msg.out_flags | (flags & MSG_CMSG_CLOEXEC);

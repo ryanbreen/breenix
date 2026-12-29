@@ -1,4 +1,5 @@
 //! E24 coordinator 567: release by extent identity, with 533 inode absence.
+use crate::fs::attrs::Kuid;
 use crate::{
     attrs::InodeAttrs,
     errno::Errno,
@@ -207,7 +208,7 @@ fn last_close_releases_identified_extents_and_removes_inode() {
     let planted_fs = BreenFs::mount_writable(planted_disk.clone(), Arc::new(BufferCache::new(NoWait)), 241534, 1).unwrap();
     let leaked = planted_fs.open(ino).unwrap();
     planted_fs.remove(2, b"data", Remove { directory: false, expected: ino,
-        owner: 0, parent: planted_fs.getattr(2).unwrap().attrs }).unwrap();
+        owner: Kuid::ROOT, parent: planted_fs.getattr(2).unwrap().attrs }).unwrap();
     planted_fs.fsync(&leaked, false).unwrap();
     let planted = stopped(&planted_disk.bytes.lock().unwrap(), ino, true);
     assert_eq!(planted.status, 0, "{:?}", planted.findings);

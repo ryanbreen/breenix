@@ -262,7 +262,7 @@ fn a_deleted_file_that_was_open_at_the_shutdown_is_no_repair() {
     let open = fs.open(ino).unwrap();
     fs.sync().unwrap();
     let parent = fs.getattr(2).unwrap().attrs;
-    fs.remove(2, b"open", Remove { directory: false, expected: ino, owner: 0, parent }).unwrap();
+    fs.remove(2, b"open", Remove { directory: false, expected: ino, owner: Kuid::ROOT, parent }).unwrap();
     fs.requested_shutdown("root", u64::MAX).unwrap();
     drop((open, fs));
     init_log();

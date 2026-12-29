@@ -15,6 +15,7 @@ use crate::process::manager::TraceEnd;
 use crate::process::process::{Adopted, JobReport, Process};
 use crate::process::{ProcessId, ProcessManager};
 use crate::signal::constants::{CLD_CONTINUED, CLD_STOPPED, CLD_TRAPPED};
+use crate::task::thread::current_pid_ns;
 use core::sync::atomic::Ordering;
 
 /// Ensure TTBR0 is set to the current thread's process page tables.
@@ -106,7 +107,8 @@ struct Found {
     /// takes the trace instead.
     reaper: ProcessId,
     pid: ProcessId,
-    uid: u32,
+    /// The child's number and real user as the caller reads them.
+    shown: (u64, u32),
     event: Event,
 }
 
@@ -136,6 +138,7 @@ fn scan(
     if let Selector::CallerGroup = selector {
         *selector = Selector::Group(caller.pgid);
     }
+    let shown = |child: &Process| (caller.pid_ns.number(child.id), caller.cred.user_ns.uid(child.cred.uid));
     let mut no_child = true;
     let mut found = None;
     let selected = |child: &Process| match *selector {
@@ -146,7 +149,7 @@ fn scan(
     for child in manager.tracees(reaper, options & WNOTHREAD != 0).filter(|child| selected(child)) {
         no_child = false;
         if let Some(event) = traced_event(manager, child, options) {
-            found = Some(Found { reaper, pid: child.id, uid: child.cred.uid, event });
+            found = Some(Found { reaper, pid: child.id, shown: shown(child), event });
             break;
         }
     }
@@ -170,7 +173,7 @@ fn scan(
             Event::Continued | Event::Traced(_) => true,
         });
         if let Some(event) = event {
-            found = Some(Found { reaper, pid, uid: child.cred.uid, event });
+            found = Some(Found { reaper, pid, shown: shown(child), event });
             break;
         }
     }
@@ -343,8 +346,8 @@ pub fn sys_waitpid(pid: i64, status_ptr: u64, options: u32, usage_ptr: u64) -> S
         -1 => Selector::Any,
         0 => Selector::CallerGroup,
         i32::MIN => return SyscallResult::Err(ESRCH as u64),
-        p if p < 0 => Selector::Group(ProcessId::new((-p) as u64)),
-        p => Selector::Pid(ProcessId::new(p as u64)),
+        p if p < 0 => Selector::Group(current_pid_ns().process((-p) as u64)),
+        p => Selector::Pid(current_pid_ns().process(p as u64)),
     };
     let (result, usage) = loop {
         let found = match wait_for_child(&mut selector, options | WEXITED) {
@@ -369,10 +372,11 @@ pub fn sys_waitpid(pid: i64, status_ptr: u64, options: u32, usage_ptr: u64) -> S
                     return SyscallResult::Err(EFAULT as u64);
                 }
             }
-            break (SyscallResult::Ok(found.pid.as_u64()), usage);
+            break (SyscallResult::Ok(found.shown.0), usage);
         };
         match complete_wait(found.pid, code, status_ptr, found.reaper) {
             SyscallResult::Err(e) if e == ECHILD as u64 => {}
+            SyscallResult::Ok(_) => break (SyscallResult::Ok(found.shown.0), usage),
             result => break (result, usage),
         }
     };
@@ -418,9 +422,9 @@ pub fn sys_waitid(idtype: u32, id: u64, infop: u64, options: u32) -> SyscallResu
     let mut eagain = false;
     let mut selector = match idtype {
         P_ALL => Selector::Any,
-        P_PID if id > 0 => Selector::Pid(ProcessId::new(id as u64)),
+        P_PID if id > 0 => Selector::Pid(current_pid_ns().process(id as u64)),
         P_PGID if id == 0 => Selector::CallerGroup,
-        P_PGID if id > 0 => Selector::Group(ProcessId::new(id as u64)),
+        P_PGID if id > 0 => Selector::Group(current_pid_ns().process(id as u64)),
         pidfd_rules::P_PIDFD => {
             let target = match super::pidfd::target(id) {
                 Ok(target) => target,
@@ -465,8 +469,8 @@ pub fn sys_waitid(idtype: u32, id: u64, infop: u64, options: u32) -> SyscallResu
         };
         info[0] = crate::signal::constants::SIGCHLD as i32;
         info[2] = code;
-        info[4] = found.pid.as_u64() as i32;
-        info[5] = found.uid as i32;
+        info[4] = found.shown.0 as i32;
+        info[5] = found.shown.1 as i32;
         info[6] = status;
     }
 
@@ -571,5 +575,5 @@ fn complete_wait(
         }
     }
 
-    SyscallResult::Ok(child_pid.as_u64())
+    SyscallResult::Ok(0)
 }

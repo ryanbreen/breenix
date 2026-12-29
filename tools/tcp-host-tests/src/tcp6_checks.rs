@@ -84,6 +84,7 @@ fn read(sk: &Arc<Socket>, cap: usize) -> Result<Vec<u8>, i32> {
         out_flags: 0,
         from: None,
         rights: Vec::new(),
+        cred: None,
         control: Default::default(),
     };
     sk.ops().recvmsg(sk, &mut msg)?;
@@ -97,7 +98,7 @@ fn write(sk: &Arc<Socket>, data: &[u8]) -> Result<usize, i32> {
         flags: 0,
         nonblock: true,
         rights: Vec::new(),
-        cred: crate::socket::object::UCred { pid: 1, uid: 0, gid: 0 },
+        cred: crate::socket::object::UCred::KERNEL,
         info: None,
         control6: Default::default(),
     })

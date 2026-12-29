@@ -94,6 +94,13 @@ fn a_spawned_app_gets_the_session_and_default_signals_on_both_spawn_paths() {
     let spawn_method = "pub fn spawn_process<'a>(";
     let first = manager.find(spawn_method).unwrap();
     let second = first + 1 + manager[first + 1..].find(spawn_method).unwrap();
+    // The namespaces are a child's before its number in them is given, in each builder.
+    let inherits = "process.namespaces = inherit.namespaces.clone();";
+    let builders: Vec<_> = manager.match_indices("fn build_process_with_argv_at(").collect();
+    assert_eq!(builders.len(), 2, "x86-64 and ARM64 row builders");
+    for (start, _) in builders {
+        assert!(item(&manager[start..], "fn build_process_with_argv_at(").contains(inherits));
+    }
     let process = fs::read_to_string(root.join("kernel/src/process/process.rs")).unwrap();
     let constructor = item(&process, "fn try_with_fd_table(");
     let initializer = constructor.split("signals:").nth(1).unwrap().split(',').next().unwrap();
@@ -112,8 +119,8 @@ fn a_spawned_app_gets_the_session_and_default_signals_on_both_spawn_paths() {
         .replace("@PRIORITIES@", &item(&manager, "fn finish_build(").lines()
             .filter(|line| line.contains(" = inherit.nice;") || line.contains(" = inherit.ioprio;")
                 || line.contains(" = inherit.oom_score_adj;") || line.contains(" = inherit.persona;")
-                || line.contains(" = inherit.login_tag;") || line.contains(" = inherit.namespaces;") || line.contains("(inherit.seccomp);"))
-            .collect::<Vec<_>>().join("\n"))
+                || line.contains(" = inherit.login_tag;") || line.contains("(inherit.seccomp);"))
+            .chain([inherits]).collect::<Vec<_>>().join("\n"))
         .replace("@ADD_CHILD@", &item(&process, "pub fn add_child("))
         .replace("@RESERVE_CHILD@", &item(&process, "pub fn reserve_child("))
         .replace("@SPAWN_X86@", &item(&manager[first..], spawn_method).replace("super::ptrace::", "process::ptrace::"))

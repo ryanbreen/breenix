@@ -849,7 +849,7 @@ fn gui_reset_retires_exited_child_cache_during_pressure_freeze() {
     let during_freeze = interleave_pressure(&fs, FreezeCut::AfterStaging, || {
         drop(child_image);
         fs.remove(2, b"mapped", Remove {
-            directory: false, expected: arena_ino, owner: 0, parent: fs.getattr(2).unwrap().attrs,
+            directory: false, expected: arena_ino, owner: Kuid::ROOT, parent: fs.getattr(2).unwrap().attrs,
         }).unwrap();
         fs.commit_due(0).unwrap();
         // Ruling 630 releases a closed orphan immediately. Keep the
@@ -985,7 +985,7 @@ fn reset_releases_surface_arenas_during_worker_publication() {
         node
     };
     let unlink = |name: &[u8], ino| fs.remove(2, name, Remove {
-        directory: false, expected: ino, owner: 0, parent: fs.getattr(2).unwrap().attrs,
+        directory: false, expected: ino, owner: Kuid::ROOT, parent: fs.getattr(2).unwrap().attrs,
     }).unwrap();
 
     // A linked file's clean pages stay cached after its last binding goes

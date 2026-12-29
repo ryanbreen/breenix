@@ -8,6 +8,7 @@ use super::object::{rights_sender, OptBuf, ProtoOps, RecvMsg, SendMsg, Socket, S
 use super::unix_msg::{PendingLink, UnixMsg, UnixQueue};
 use super::unix_ns;
 use super::wait::wait_until;
+use crate::fs::attrs::Kuid;
 use crate::irq_safe_mutex::IrqSafeMutex;
 use crate::syscall::errno::*;
 use alloc::collections::VecDeque;
@@ -31,8 +32,8 @@ static NEXT_AUTOBIND: AtomicU32 = AtomicU32::new(0);
 /// Breenix SOL_SOCKET boolean: refuse non-root writers to this endpoint.
 /// Credentials come from the current send, including an inherited descriptor.
 const SO_BREENIX_ROOT_ONLY: i32 = 0x4252_0001;
-fn authorize_sender(root_only: bool, sender_euid: u32) -> Result<(), i32> {
-    if root_only && sender_euid != 0 { Err(EPERM) } else { Ok(()) }
+fn authorize_sender(root_only: bool, sender: &UCred) -> Result<(), i32> {
+    if root_only && sender.user.is_none_or(|(user, _)| user != Kuid::ROOT) { Err(EPERM) } else { Ok(()) }
 }
 
 struct Pending {
@@ -103,16 +104,8 @@ impl UnixState {
             writers: Vec::new(),
             peer: None,
             peer_name: UnixName::Unnamed,
-            peer_cred: UCred {
-                pid: 0,
-                uid: u32::MAX,
-                gid: u32::MAX,
-            },
-            listen_cred: UCred {
-                pid: 0,
-                uid: u32::MAX,
-                gid: u32::MAX,
-            },
+            peer_cred: UCred::NONE,
+            listen_cred: UCred::NONE,
             connected: false,
             peer_write_closed: false,
             peer_read_closed: false,
@@ -209,7 +202,7 @@ impl UnixSock {
             let mut s = Self::of(a).inner.lock();
             s.peer = Some(Arc::downgrade(b));
             s.peer_name = bname;
-            s.peer_cred = copy_cred(bc);
+            s.peer_cred = bc.clone();
             s.connected = true;
             s.peer_read_closed = false;
             s.peer_write_closed = false;
@@ -218,7 +211,7 @@ impl UnixSock {
             let mut s = Self::of(b).inner.lock();
             s.peer = Some(Arc::downgrade(a));
             s.peer_name = aname;
-            s.peer_cred = copy_cred(ac);
+            s.peer_cred = ac.clone();
             s.connected = true;
             s.peer_read_closed = false;
             s.peer_write_closed = false;
@@ -284,6 +277,14 @@ impl UnixSock {
             sk.common.sndbuf().min(MAX_QUEUE_BYTES) as u64,
         )
     }
+    /// unix(7): a socket with SO_PASSCRED that was not bound gets a name of its own when
+    /// it connects or sends to one, so that who hears of it can answer.
+    fn name_for_cred(&self, sk: &Arc<Socket>) -> Result<(), i32> {
+        if !sk.common.passes_cred() || self.inner.lock().bound {
+            return Ok(());
+        }
+        self.bind(sk, &SockAddr::Unix(UnixName::Unnamed))
+    }
     fn autobind(&self, sk: &Arc<Socket>) -> Result<UnixName, i32> {
         for _ in 0..(1 << 20) {
             let id = NEXT_AUTOBIND.fetch_add(1, Ordering::Relaxed) & 0xfffff;
@@ -322,6 +323,8 @@ impl UnixSock {
         let peek = msg.flags & PEEK != 0;
         let deadline = sk.common.rcv_deadline();
         let mut copied = 0;
+        let mut other_sender = false;
+        let tells_sender = sk.common.passes_cred();
         loop {
             let start = msg.data.len();
             let snapshot = wait_until(sk, msg.nonblock, deadline, || {
@@ -352,6 +355,16 @@ impl UnixSock {
                     let mut n = 0;
                     let mut length = 0;
                     for front in state.rx.iter() {
+                        // unix(7): "bytes from different senders" are not one read
+                        // where the reader asks who sent them.
+                        if tells_sender {
+                            if copied + n == 0 {
+                                msg.cred = Some(front.cred.clone());
+                            } else if msg.cred.as_ref() != Some(&front.cred) {
+                                other_sender = true;
+                                break;
+                            }
+                        }
                         length = front.bytes().len();
                         let take = length.min(msg.cap - copied - n);
                         msg.data.try_reserve(take).map_err(|_| ENOMEM)?;
@@ -403,7 +416,7 @@ impl UnixSock {
                 if delivered.is_ok() && !peek {
                     if self.kind != STREAM {
                         originals = state.rx.take_rights();
-                        state.rx.pop();
+                        state.rx.discard();
                     } else {
                         let mut left = n;
                         while let Some(front) = state.rx.front() {
@@ -415,7 +428,7 @@ impl UnixSock {
                             state.rx.consume(take);
                             left -= take;
                             if state.rx.front().is_some_and(|m| m.bytes().is_empty()) {
-                                state.rx.pop();
+                                state.rx.discard();
                             }
                             if left == 0 || has_rights {
                                 break;
@@ -450,18 +463,11 @@ impl UnixSock {
                 || msg.flags & WAITALL == 0
                 || copied == msg.cap
                 || had_rights
+                || other_sender
             {
                 return Ok(copied);
             }
         }
-    }
-}
-
-fn copy_cred(c: &UCred) -> UCred {
-    UCred {
-        pid: c.pid,
-        uid: c.uid,
-        gid: c.gid,
     }
 }
 
@@ -518,7 +524,7 @@ impl ProtoOps for UnixSock {
             return Err(EINVAL);
         }
         s.listening = true;
-        s.peer_cred = copy_cred(&cred);
+        s.peer_cred = cred.clone();
         s.listen_cred = cred;
         s.backlog = if backlog < 0 {
             MAX_BACKLOG
@@ -544,6 +550,7 @@ impl ProtoOps for UnixSock {
         let SockAddr::Unix(name) = addr else {
             return Err(EINVAL);
         };
+        self.name_for_cred(sk)?;
         let cred = super::object::caller_ucred();
         let listener = unix_ns::lookup(name)?;
         let proto = Self::of(&listener);
@@ -576,11 +583,7 @@ impl ProtoOps for UnixSock {
             s.follow(Some(changes));
             s.peer_name = remote_name;
             // Linux leaves datagram SO_PEERCRED unset; it is not the caller.
-            s.peer_cred = UCred {
-                pid: 0,
-                uid: u32::MAX,
-                gid: u32::MAX,
-            };
+            s.peer_cred = UCred::NONE;
             s.connected = true;
             s.peer_read_closed = false;
             s.peer_write_closed = false;
@@ -627,11 +630,11 @@ impl ProtoOps for UnixSock {
                 accepted.bound = true;
                 accepted.peer_name = local_name;
                 accepted.peer = Some(Arc::downgrade(sk));
-                accepted.peer_cred = copy_cred(&cred);
+                accepted.peer_cred = cred.clone();
                 accepted.connected = true;
                 endpoint.peer_name = server_name;
                 endpoint.peer = Some(Arc::downgrade(&server));
-                endpoint.peer_cred = copy_cred(&state.listen_cred);
+                endpoint.peer_cred = state.listen_cred.clone();
                 endpoint.connected = true;
                 endpoint.peer_read_closed = false;
                 endpoint.peer_write_closed = false;
@@ -670,6 +673,7 @@ impl ProtoOps for UnixSock {
             };
             Some(Ok((state.pending.pop_front().unwrap().socket, name)))
         })?;
+        accepted.common.set_passes_cred(sk.common.passes_cred());
         sk.common.notify();
         self.notify_writers();
         Ok((accepted, SockAddr::Unix(name)))
@@ -692,6 +696,7 @@ impl ProtoOps for UnixSock {
             let SockAddr::Unix(name) = addr else {
                 return Err(EINVAL);
             };
+            self.name_for_cred(sk)?;
             unix_ns::lookup(name)?
         } else {
             let state = self.inner.lock();
@@ -714,7 +719,7 @@ impl ProtoOps for UnixSock {
         if peer.kind != self.kind {
             return Err(EPROTOTYPE);
         }
-        authorize_sender(peer.common.root_only(), msg.cred.uid)?;
+        authorize_sender(peer.common.root_only(), &msg.cred)?;
         if self.kind == STREAM && msg.data.is_empty() {
             return if peer.common.shut_rd() {
                 Err(EPIPE)
@@ -745,7 +750,7 @@ impl ProtoOps for UnixSock {
             let mut pending = match UnixMsg::new(
                 payload,
                 core::mem::take(&mut msg.rights),
-                copy_cred(&msg.cred),
+                msg.cred.clone(),
                 from,
             ) {
                 Ok(message) => Some(message),
@@ -785,7 +790,7 @@ impl ProtoOps for UnixSock {
                         EPIPE
                     }));
                 }
-                if let Err(error) = authorize_sender(peer.common.root_only(), msg.cred.uid) {
+                if let Err(error) = authorize_sender(peer.common.root_only(), &msg.cred) {
                     return Some(Err(error));
                 }
                 if self.kind == DGRAM {
@@ -1013,21 +1018,29 @@ impl ProtoOps for UnixSock {
             out.put_int(i32::from(sk.common.root_only()));
             return Ok(());
         }
+        if level == 1 && name == super::opts::SO_PASSCRED {
+            out.put_int(i32::from(sk.common.passes_cred()));
+            return Ok(());
+        }
         if level != 1 || name != super::opts::SO_PEERCRED {
             return Err(ENOPROTOOPT);
         }
-        let s = self.inner.lock();
-        out.bytes[..4].copy_from_slice(&s.peer_cred.pid.to_ne_bytes());
-        out.bytes[4..8].copy_from_slice(&s.peer_cred.uid.to_ne_bytes());
-        out.bytes[8..12].copy_from_slice(&s.peer_cred.gid.to_ne_bytes());
+        let peer = self.inner.lock().peer_cred.clone();
+        for (bytes, word) in out.bytes.chunks_exact_mut(4).zip(peer.shown()) {
+            bytes.copy_from_slice(&word.to_ne_bytes());
+        }
         out.len = 12;
         Ok(())
     }
     fn setsockopt(&self, sk: &Socket, level: i32, name: i32, val: &[u8]) -> Result<(), i32> {
-        if level != 1 || name != SO_BREENIX_ROOT_ONLY { return Err(ENOPROTOOPT); }
+        if level != 1 || !matches!(name, SO_BREENIX_ROOT_ONLY | super::opts::SO_PASSCRED) { return Err(ENOPROTOOPT); }
         if val.len() < 4 { return Err(EINVAL); }
         let bytes = [val[0], val[1], val[2], val[3]];
-        if super::object::caller_ucred().uid != 0 { return Err(EPERM); }
+        if name == super::opts::SO_PASSCRED {
+            sk.common.set_passes_cred(i32::from_ne_bytes(bytes) != 0);
+            return Ok(());
+        }
+        if super::object::caller_ucred().user.map(|user| user.0) != Some(crate::fs::attrs::Kuid::ROOT) { return Err(EPERM); }
         let guard = self.inner.lock();
         sk.common.set_root_only(i32::from_ne_bytes(bytes) != 0);
         drop(guard);

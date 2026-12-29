@@ -1,13 +1,28 @@
 //! Credential policy for mode, ownership and timestamp changes.
 use super::{SetAttr, Timestamp};
-use crate::fs::{attrs::InodeAttrs, errno::Errno, permissions::Credentials};
+use crate::fs::{attrs::{InodeAttrs, Kgid, Kuid}, errno::Errno, permissions::Credentials};
 use crate::process::capability as cap;
 use crate::syscall::errno::{EACCES, EOPNOTSUPP, EPERM};
 
 #[derive(Clone, Copy)]
 pub enum AttributeChange {
     Mode(u32),
-    Owner(u32, u32),
+    /// None leaves the one that the file has.
+    Owner(Option<Kuid>, Option<Kgid>),
+}
+
+/// The owner, group, and permission bits of an object that no filesystem keeps: a
+/// pipe, a terminal, or a piece of shared memory.
+pub type Metadata = (Kuid, Kgid, u32);
+
+/// `attribute_change` of such an object, a file of type `kind`.
+pub fn change_metadata(
+    metadata: &mut Metadata, kind: u32, change: AttributeChange, cred: &Credentials,
+) -> Result<(), Errno> {
+    let (uid, gid, mode) = *metadata;
+    let set = attribute_change(InodeAttrs::of(kind | mode, uid, gid), change, cred)?;
+    *metadata = (set.uid.unwrap_or(uid), set.gid.unwrap_or(gid), set.mode.map_or(mode, u32::from));
+    Ok(())
 }
 
 /// Decide a metadata change without accessing storage. The backend compares
@@ -18,8 +33,10 @@ pub fn attribute_change(
     cred: &Credentials,
 ) -> Result<SetAttr, Errno> {
     let may = match change {
-        AttributeChange::Mode(_) => cred.owns(attrs.uid),
-        AttributeChange::Owner(..) => cred.euid == attrs.uid || cred.has(cap::CHOWN),
+        // As Linux has it, a change that names no ID asks for no more than a new mode does.
+        AttributeChange::Mode(_) | AttributeChange::Owner(None, None) if cred.owns(attrs) => true,
+        AttributeChange::Mode(_) => false,
+        AttributeChange::Owner(..) => cred.euid == attrs.uid || cred.has_over(cap::CHOWN, attrs),
     };
     if !may {
         return Err(Errno(EPERM));
@@ -30,23 +47,22 @@ pub fn attribute_change(
         AttributeChange::Mode(_) if attrs.is_symlink() => return Err(Errno(EOPNOTSUPP)),
         AttributeChange::Mode(mode) => {
             let mut bits = (mode & 0o7777) as u16;
-            if !cred.has(cap::FSETID) && !cred.in_group(attrs.gid) {
+            if !cred.keeps_set_group(attrs) {
                 bits &= !0o2000;
             }
             request.mode = Some(bits);
         }
         AttributeChange::Owner(uid, gid) => {
-            if !cred.has(cap::CHOWN)
-                && ((uid != u32::MAX && uid != attrs.uid)
-                    || (gid != u32::MAX && gid != attrs.gid && !cred.in_group(gid)))
+            if !cred.has_over(cap::CHOWN, attrs)
+                && (uid.is_some_and(|uid| uid != attrs.uid)
+                    || gid.is_some_and(|gid| gid != attrs.gid && !cred.in_group(gid)))
             {
                 return Err(Errno(EPERM));
             }
-            request.uid = (uid != u32::MAX).then_some(uid);
-            request.gid = (gid != u32::MAX).then_some(gid);
+            (request.uid, request.gid) = (uid, gid);
             // Regular files lose execution privileges even for root.
             // Directories retain SGID for group inheritance.
-            if !attrs.is_dir() && (attrs.is_regular() || !cred.has(cap::CHOWN)) {
+            if !attrs.is_dir() && (attrs.is_regular() || !cred.has_over(cap::CHOWN, attrs)) {
                 request.mode = Some((attrs.permissions() & !0o6000) as u16);
             }
         }
@@ -79,7 +95,7 @@ pub fn timestamp_change_acl(
     cred: &Credentials,
     access: TimesAccess,
 ) -> Result<SetAttr, Errno> {
-    if !cred.owns(attrs.uid) {
+    if !cred.owns(attrs) {
         match access {
             TimesAccess::Owner => return Err(Errno(EPERM)),
             TimesAccess::OwnerOrWrite if !cred.may_acl(attrs, acl, 2) => return Err(Errno(EACCES)),

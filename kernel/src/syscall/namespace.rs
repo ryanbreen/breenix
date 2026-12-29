@@ -3,9 +3,9 @@
 //! `NamespaceFile`, which ioctl_ns(2) describes, setns(2) joins, and mount(2)
 //! can bind onto a file. `process::namespaces` holds what a process is in.
 
-use super::errno::{EINVAL, ENOMEM, EPERM, ESRCH};
+use super::errno::{EINVAL, ENOMEM, EPERM, ESRCH, EUSERS};
 use super::held_open::PathOnly;
-use super::namespace_rules::{self as rules, Answer, Caller};
+use super::namespace_rules::{self as rules, Answer};
 use super::pidfd::PidFd;
 use super::SyscallResult;
 use crate::fs::namei::WorkingDir;
@@ -15,9 +15,10 @@ use crate::ipc::fd::status_flags::{O_CLOEXEC, O_RDONLY};
 use crate::ipc::fd::{FdKind, FileDescriptor};
 use crate::ipc::object::IpcFile;
 use crate::process::namespace::Kind;
-use crate::process::namespaces::{self, Fresh, Namespace, Namespaces};
+use crate::process::namespaces::{self, Fresh, Namespace};
 use crate::process::privilege::{self, Operation};
 use crate::process::process::Process;
+use crate::process::user_ns::Over;
 use crate::process::{ProcessId, ProcessManager};
 use crate::syscall::fs::{Stat, S_IFREG};
 use alloc::sync::Arc;
@@ -60,17 +61,56 @@ impl NamespaceFile {
         // An ioctl(2) request is an unsigned int.
         match rules::ioctl(self.0.kind(), request as u32).map_err(|errno| errno as u64)? {
             Answer::Type(flag) => Ok(u64::from(flag)),
-            Answer::OwnerUid => super::userptr::copy_to_user(arg as *mut u32, &0).map(|()| 0),
-            Answer::Open(kind) => {
-                let entry = Self::opened(Namespace::Initial(kind), O_RDONLY | O_CLOEXEC)?;
-                let tid = crate::task::scheduler::current_thread_id().ok_or(ESRCH as u64)?;
-                crate::process::with_process_manager(|manager| {
-                    let (_, process) = manager.find_process_by_thread_mut(tid).ok_or(ESRCH as u64)?;
-                    process.fd_table.alloc_with_entry(entry).map(|fd| fd as u64).map_err(|errno| errno as u64)
-                })
-                .ok_or(ESRCH as u64)?
+            Answer::OwnerUid => {
+                let Namespace::User(of) = &self.0 else { return Err(EINVAL as u64) };
+                let owner = privilege::current_identity()?.user_ns.uid(of.owner().0);
+                super::userptr::copy_to_user(arg as *mut u32, &owner).map(|()| 0)
+            }
+            Answer::Owner => {
+                let owner = self.0.owner().ok_or(EPERM as u64)?;
+                if !owner.is_within(&privilege::current_identity()?.user_ns) {
+                    return Err(EPERM as u64);
+                }
+                Self::install(Namespace::User(owner))
+            }
+            Answer::Parent => {
+                let parent = match &self.0 {
+                    Namespace::User(of) => {
+                        let own = privilege::current_identity()?.user_ns;
+                        of.parent().filter(|parent| parent.is_within(&own)).cloned().map(Namespace::User)
+                    }
+                    Namespace::Pid(of) => {
+                        let own = crate::task::thread::current_pid_ns();
+                        of.parent().filter(|parent| parent.is_within(&own)).cloned().map(Namespace::Pid)
+                    }
+                    _ => None,
+                };
+                Self::install(parent.ok_or(EPERM as u64)?)
+            }
+            Answer::Number { there, group } => {
+                let Namespace::Pid(other) = &self.0 else { return Err(EINVAL as u64) };
+                let own = crate::task::thread::current_pid_ns();
+                let (from, to) = if there { (&own, other) } else { (other, &own) };
+                let number = u64::try_from(arg as i32).map_err(|_| ESRCH as u64)?;
+                let named = from.find(number).ok_or(ESRCH as u64)?;
+                let named = crate::process::with_process_manager(|manager| {
+                    let row = manager.get_process(named).filter(|row| !row.is_terminated())?;
+                    Some(if group { row.thread_group() } else { named })
+                });
+                named.flatten().and_then(|named| to.shows(named)).ok_or(ESRCH as u64)
             }
         }
+    }
+
+    /// A close-on-exec, read-only descriptor of the caller's for `namespace`.
+    fn install(namespace: Namespace) -> Result<u64, u64> {
+        let entry = Self::opened(namespace, O_RDONLY | O_CLOEXEC)?;
+        let tid = crate::task::scheduler::current_thread_id().ok_or(ESRCH as u64)?;
+        crate::process::with_process_manager(|manager| {
+            let (_, process) = manager.find_process_by_thread_mut(tid).ok_or(ESRCH as u64)?;
+            process.fd_table.alloc_with_entry(entry).map(|fd| fd as u64).map_err(|errno| errno as u64)
+        })
+        .ok_or(ESRCH as u64)?
     }
 }
 
@@ -115,11 +155,7 @@ impl IpcFile for NamespaceFile {
         Some((0, 0))
     }
 
-    fn chmod(&self, _mode: u32, _cred: &Credentials) -> Result<(), u64> {
-        Err(EPERM as u64)
-    }
-
-    fn chown(&self, _uid: u32, _gid: u32, _cred: &Credentials) -> Result<(), u64> {
+    fn change(&self, _change: crate::fs::vfs::attributes::AttributeChange, _cred: &Credentials) -> Result<(), u64> {
         Err(EPERM as u64)
     }
 }
@@ -133,22 +169,8 @@ pub fn sys_setns(fd: i32, nstype: u32) -> SyscallResult {
     }
 }
 
-/// What setns joins, held.
-enum To {
-    One(Namespace),
-    /// Those of a process.
-    Process(Namespaces),
-}
-
-impl To {
-    /// Its namespace of `kind`: ESRCH when the process has ended since.
-    fn get(&self, kind: Kind) -> Result<Namespace, u64> {
-        match self {
-            To::One(namespace) => Ok(namespace.clone()),
-            To::Process(theirs) => theirs.get(kind).map_err(|_| ESRCH as u64),
-        }
-    }
-}
+/// The namespaces that a setns joins, in the place of their kind.
+pub(crate) type Joined = [Option<Namespace>; Kind::ALL.len()];
 
 /// The calling thread's row.
 fn row(manager: &mut ProcessManager, tid: u64) -> Result<(ProcessId, &mut Process), u64> {
@@ -160,57 +182,33 @@ fn setns(fd: i32, nstype: u32) -> Result<(), u64> {
     let FdKind::Ipc(object) = &entry.kind else {
         return Err(EINVAL as u64);
     };
-    let (kinds, to) = if let Some(file) = object.as_any().downcast_ref::<NamespaceFile>() {
+    // Each namespace is held before the first is joined, so the call joins
+    // them all or none.
+    let (kinds, joined) = if let Some(file) = object.as_any().downcast_ref::<NamespaceFile>() {
         let kinds = rules::one(file.0.kind(), nstype).map_err(|errno| errno as u64)?;
-        (kinds, To::One(file.0.clone()))
+        let mut joined = Joined::default();
+        joined[file.0.kind().slot()] = Some(file.0.clone());
+        (kinds, joined)
     } else if let Some(pidfd) = object.as_any().downcast_ref::<PidFd>() {
         let kinds = rules::several(nstype).map_err(|errno| errno as u64)?;
-        (kinds, To::Process(pidfd.namespaces()?))
+        (kinds, pidfd.namespaces(kinds)?)
     } else {
         return Err(EINVAL as u64);
     };
-
-    // setns(2): a mount namespace needs CAP_SYS_CHROOT too.
-    let privilege = privilege::require(Operation::JoinNamespace).and_then(|()| {
-        if kinds & Kind::Mnt.flag() != 0 { privilege::require(Operation::Chroot) } else { Ok(()) }
-    });
-    let privileged = match privilege {
-        Ok(()) => true,
-        Err(errno) if errno == Operation::JoinNamespace.errno() => false,
-        Err(errno) => return Err(errno),
-    };
     let tid = crate::task::scheduler::current_thread_id().ok_or(ESRCH as u64)?;
-    let check = |manager: &mut ProcessManager| -> Result<(), u64> {
-        let (pid, _) = row(manager, tid)?;
-        let caller = Caller {
-            privileged,
-            threaded: manager.group_has_other_live_rows(pid),
-            shares_fs: manager.shares_working_dir(pid),
-        };
-        rules::join(kinds, caller).map_err(|errno| errno as u64)
-    };
-    // Each namespace is held before the first is joined, so the call joins
-    // them all or none.
-    let mut joined: [Option<Namespace>; Kind::ALL.len()] = Default::default();
-    for (slot, kind) in joined.iter_mut().zip(Kind::ALL) {
-        if kinds & kind.flag() != 0 {
-            *slot = Some(to.get(kind)?);
-        }
-    }
     if kinds & Kind::Ipc.flag() != 0 {
         // The SEM_UNDO list belongs to the namespace the caller leaves.
-        crate::process::with_process_manager(check).ok_or(ESRCH as u64)??;
+        crate::process::with_process_manager(|manager| may_join(manager, tid, &joined)).ok_or(ESRCH as u64)??;
         crate::ipc::sysv::leave_undo()?;
     }
-    // The thread and CLONE_FS checks and the move are one step under
-    // PROCESS_MANAGER, so no thread can begin to share the directories in
-    // between. The privilege is the one the caller held just above.
+    // The checks and the move are one step under PROCESS_MANAGER, so no thread
+    // can begin to share the directories in between.
     let left = crate::process::with_process_manager(|manager| -> Result<_, u64> {
-        check(manager)?;
+        may_join(manager, tid, &joined)?;
         let (_, process) = row(manager, tid)?;
-        let left = process.namespaces.clone();
+        let left = (process.namespaces.clone(), process.cred.user_ns.clone());
         for namespace in joined.iter().flatten() {
-            process.namespaces.join(namespace);
+            process.join(namespace);
         }
         let dirs = (kinds & Kind::Mnt.flag() != 0)
             .then(|| (process.cwd.replace(WorkingDir::Root), process.cwd.replace_root(WorkingDir::Root)));
@@ -220,6 +218,46 @@ fn setns(fd: i32, nstype: u32) -> Result<(), u64> {
     // Released after the process manager, as chdir releases its old directory.
     drop(left);
     namespaces::kick();
+    Ok(())
+}
+
+/// Whether the calling thread may join each of `joined`, in the order that
+/// setns takes them, with what capabilities a user namespace among them gives.
+fn may_join(manager: &mut ProcessManager, tid: u64, joined: &Joined) -> Result<(), u64> {
+    let (pid, _) = row(manager, tid)?;
+    let threaded = manager.group_has_other_live_rows(pid);
+    let shares_fs = manager.shares_working_dir(pid);
+    let (_, process) = row(manager, tid)?;
+    let mut cred = process.cred.clone();
+    for namespace in rules::ORDER.iter().filter_map(|kind| joined[kind.slot()].as_ref()) {
+        // "CAP_SYS_ADMIN both in its own user namespace and in the user namespace that
+        // owns the target": for a user namespace, in that one.
+        let owner = match namespace {
+            Namespace::User(to) => to.clone(),
+            other => other.owner().unwrap_or_default(),
+        };
+        let admin = Operation::JoinNamespace.capability();
+        let may = cred.has(admin, Over::Owner(&owner));
+        match namespace {
+            // "To reenter its current user namespace" is refused to anyone.
+            Namespace::User(to) if *to == cred.user_ns || threaded || shares_fs => return Err(EINVAL as u64),
+            Namespace::Initial(Kind::Time) if threaded => return Err(EUSERS as u64),
+            _ if !may => return Err(EPERM as u64),
+            Namespace::User(to) => cred.enter(to.clone()),
+            _ if !cred.has(admin, Over::Own) => return Err(EPERM as u64),
+            Namespace::Mnt(_) | Namespace::Initial(Kind::Mnt) => {
+                if !cred.has(Operation::Chroot.capability(), Over::Own) {
+                    return Err(EPERM as u64);
+                }
+                if shares_fs {
+                    return Err(EINVAL as u64);
+                }
+            }
+            // "One's own PID namespace, or a descendant".
+            Namespace::Pid(to) if !to.is_within(&process.pid_ns) => return Err(EINVAL as u64),
+            _ => {}
+        }
+    }
     Ok(())
 }
 
@@ -260,10 +298,10 @@ fn unshare(flags: u64) -> Result<(), u64> {
     }
     let left = crate::process::with_process_manager(|manager| -> Result<_, u64> {
         let (_, process) = row(manager, tid)?;
-        let left = process.namespaces.clone();
+        let left = (process.namespaces.clone(), process.cred.user_ns.clone());
         let cwd = cwd.map(|cwd| core::mem::replace(&mut process.cwd, cwd));
         let fds = fds.map(|fds| core::mem::replace(&mut process.fd_table, fds));
-        process.namespaces.enter(&fresh, &process.cwd);
+        process.enter(&fresh);
         Ok((left, cwd, fds))
     })
     .ok_or(ESRCH as u64)??;

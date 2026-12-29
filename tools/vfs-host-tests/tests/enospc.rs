@@ -1,4 +1,5 @@
 //! Data admission on the model's 64 MiB image, through the production VFS.
+use crate::fs::attrs::Kuid;
 use crate::{
     attrs::InodeAttrs,
     block::cache::BufferCache,
@@ -452,7 +453,7 @@ fn durable_fill_delete_remount_allows_tiny_write() {
     fs.fsync(&node, false).unwrap();
     drop(node);
     fs.remove(dir, b"fill", Remove {
-        directory: false, expected: ino, owner: 0,
+        directory: false, expected: ino, owner: Kuid::ROOT,
         parent: fs.getattr(dir).unwrap().attrs,
     }).unwrap();
     remove_name(fs.as_ref(), b"work", true);

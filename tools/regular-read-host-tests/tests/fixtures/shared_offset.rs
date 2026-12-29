@@ -84,16 +84,26 @@ impl<T> Mutex<T> {
     fn lock(&self) -> std::sync::MutexGuard<'_, T> { self.0.lock().unwrap() }
 }
 
+/// No file here is opened through a mount.
+pub struct MountHold;
+impl MountHold {
+    pub fn id(&self) -> usize { 0 }
+}
+
 mod fs {
+    pub mod procfs {
+        pub fn pids_of(_: Option<usize>) -> Result<(), u64> { Ok(()) }
+    }
     #[path = NOTIFY_PATH]
     pub mod notify;
     pub mod permissions {
-        pub struct Credentials { pub egid: u32 }
+        pub struct Credentials { pub egid: super::attrs::Kgid }
         impl Credentials {
-            pub fn current(_: bool) -> Result<Self, u64> { Ok(Self { egid: 0 }) }
-            pub fn has(&self, _capability: u32) -> bool { false }
+            pub fn current(_: bool) -> Result<Self, u64> { Ok(Self { egid: super::attrs::Kgid::ROOT }) }
+            pub fn clears_set_id(&self) -> bool { true }
             pub fn may(&self, _: super::attrs::InodeAttrs, _: u32) -> bool { true }
-            pub fn owns(&self, _: u32) -> bool { true }
+            pub fn owns(&self, _: super::attrs::InodeAttrs) -> bool { true }
+            pub fn has(&self, _: u32, _: crate::process::user_ns::Over) -> bool { false }
         }
     }
     /// The kernel's open file of a daemon, over a daemon in this process.
@@ -224,6 +234,7 @@ mod fs {
         // A held name is what an open records for /proc; the fixture opens
         // by inode.
         pub mod held_names { pub struct HeldName; }
+        pub mod attributes { pub struct AttributeChange; }
         pub fn dense_region(size: u64, start: u64, data: bool) -> Result<u64, super::errno::Errno> {
             if start >= size {
                 return Err(super::errno::Errno(6)); // ENXIO
@@ -414,6 +425,7 @@ mod ipc {
             pub fn open_description(&self) -> Arc<OpenFileDescription> { self.description.clone() }
             /// No O_NOATIME and no read-only mount here.
             pub fn updates_atime(&self) -> bool { true }
+            pub fn mount(&self) -> Option<&crate::MountHold> { None }
         }
 
         pub fn open(open: OpenFile, flags: u32) -> Result<FileDescriptor, crate::fs::errno::Errno> {
@@ -511,6 +523,7 @@ fn assert_unlocked() { PM_LOCKED.with(|locked| assert!(!locked.get())); }
 mod process {
     use super::*;
     pub mod capability { pub const FSETID: u32 = 4; }
+    pub mod user_ns { pub enum Over { First } }
     pub mod limits {
         pub const FSIZE: usize = 1;
         pub struct Limit { pub soft: u64 }
@@ -597,7 +610,7 @@ mod syscall {
         ) -> Result<usize, i32> { unreachable!() }
     }
     pub mod fifo_policy {
-        pub fn creation_mode(_: u32, _: &crate::fs::permissions::Credentials, _: u32, _: bool) -> u32 { unreachable!() }
+        pub fn creation_mode(_: u32, _: &crate::fs::permissions::Credentials, _: crate::fs::attrs::Kgid, _: bool) -> u32 { unreachable!() }
     }
     #[path = DIRECT_IO_PATH]
     pub mod direct_io;
@@ -729,7 +742,7 @@ mod syscall {
         fn handle_devpts_getdents64(cookie: &AtomicU64, dirp: u64, len: usize) -> SyscallResult {
             handle_devfs_getdents64(cookie, dirp, len)
         }
-        fn handle_procfs_getdents64(cookie: &AtomicU64, dirp: u64, len: usize, _: &str) -> SyscallResult {
+        fn handle_procfs_getdents64(cookie: &AtomicU64, dirp: u64, len: usize, _: &str, _: &()) -> SyscallResult {
             handle_devfs_getdents64(cookie, dirp, len)
         }
     }

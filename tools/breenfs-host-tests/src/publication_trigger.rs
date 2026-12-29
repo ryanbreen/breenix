@@ -92,7 +92,7 @@ fn populated_replay_publishes_reservations_in_background() {
     }
     let parent = fs.getattr(tmp).unwrap().attrs;
     for (i, (name, ino)) in inodes.into_iter().enumerate() {
-        fs.remove(tmp, name.as_bytes(), Remove { directory: false, expected: ino, owner: 0, parent }).unwrap();
+        fs.remove(tmp, name.as_bytes(), Remove { directory: false, expected: ino, owner: Kuid::ROOT, parent }).unwrap();
         observe("unlink", i);
     }
     drop(observe);

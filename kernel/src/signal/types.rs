@@ -228,9 +228,14 @@ impl SigInfo {
     }
 
     /// A signal sent by a process: `code` SI_USER or SI_TKILL, with the
-    /// sender's PID and real user ID.
+    /// sender's PID and real user ID, as the receiver's namespaces have them.
     pub const fn sender(code: i32, pid: u32, uid: u32) -> Self {
-        Self { fields: [pid as u64 | (uid as u64) << 32, 0], ..Self::with_code(code) }
+        Self::from_process(code, pid, uid, 0)
+    }
+
+    /// `sender`, with bytes 24..32 of the siginfo.
+    pub(super) const fn from_process(code: i32, pid: u32, uid: u32, word: u64) -> Self {
+        Self { fields: [pid as u64 | (uid as u64) << 32, word], ..Self::with_code(code) }
     }
 
     /// A fault at `addr` (si_addr).
@@ -244,26 +249,10 @@ impl SigInfo {
         Self { trap: Trap { number, error }, ..self }
     }
 
-    /// SIGCHLD for child `pid` of real user `uid`: `code` is a CLD_* value
-    /// and `status` the exit status or the signal.
-    pub const fn child(code: i32, pid: u32, uid: u32, status: i32) -> Self {
-        Self {
-            fields: [pid as u64 | (uid as u64) << 32, status as u32 as u64],
-            ..Self::with_code(code)
-        }
-    }
-
     /// A POSIX timer's signal (SI_TIMER): the timer's ID, then its overrun
     /// count, which delivery fills in (`SignalState::take`), then sigev_value.
     pub const fn timer(id: i32, value: u64) -> Self {
         Self { fields: [id as u32 as u64, value], ..Self::with_code(super::timers::SI_TIMER) }
-    }
-
-    /// A message queue's notification (SI_MESGQ): the PID and real user ID of
-    /// the process whose message arrived on the empty queue, then the
-    /// registration's sigev_value.
-    pub const fn mesgq(pid: u32, uid: u32, value: u64) -> Self {
-        Self { fields: [pid as u64 | (uid as u64) << 32, value], ..Self::with_code(super::constants::SI_MESGQ) }
     }
 
     /// This timer siginfo with `overrun` as its si_overrun.
@@ -689,7 +678,8 @@ impl SignalMirror {
         (seq & 1 == 0).then_some(seq)
     }
 
-    /// The row's identity, None while it is unpublished or being rewritten.
+    /// The row's identity, None while it is unpublished or being rewritten, and for a
+    /// row in a user or a PID namespace of its own, whose IDs only its row can explain.
     pub fn identity(&self) -> Option<Identity> {
         let words = self.try_read(|| {
             [
@@ -708,6 +698,11 @@ impl SignalMirror {
             tgid: words[2] as u32,
             pgid: (words[2] >> 32) as u32 & 0x7fff_ffff,
         })
+    }
+
+    /// The row has no identity to read without PM. PM held: one writer.
+    pub fn withhold_identity(&self) {
+        self.write(|| self.identity[2].store(0, Ordering::Relaxed));
     }
 
     /// Publish the row's identity. PM held: one writer.
@@ -1249,6 +1244,11 @@ pub struct SignalState {
     /// The signal that the tracer has let through, pending for the thread: the
     /// next to act on.
     passed: Option<(u32, SigInfo)>,
+    /// The process is the first of a PID namespace that was made: "only signals for
+    /// which the "init" process has established a signal handler can be sent" to it
+    /// (pid_namespaces(7)), so one with its default action is ignored, but for
+    /// SIGKILL and SIGSTOP, which `syscall::signal` looks at.
+    first_of_namespace: bool,
 }
 
 /// Where a pending signal is kept.
@@ -1347,6 +1347,7 @@ impl SignalState {
             traced: false,
             owes: false,
             passed: None,
+            first_of_namespace: false,
         };
         state.publish_mirror();
         Ok(state)
@@ -1699,6 +1700,9 @@ impl SignalState {
         let bit = sig_mask(sig);
         let action = *self.get_handler(sig);
         let enterable = action.is_handler() && self.blocked() & bit == 0;
+        if !enterable {
+            self.set_first_of_namespace(false);
+        }
         if !enterable && !action.is_default() {
             self.set_handler(sig, SignalAction::default());
             self.mark_group_reset(sig);
@@ -2023,7 +2027,7 @@ impl SignalState {
             let bit = sig_mask(sig);
             self.handlers.actions[(sig - 1) as usize] = action;
             self.thread.mirror.set_action(sig, &action);
-            if action.is_ignore() || (action.is_default() && DEFAULT_IGNORED_SIGNALS & bit != 0) {
+            if self.no_effect(sig) {
                 self.ignored |= bit;
                 // POSIX 2.4.3: installing ignore discards a pending signal,
                 // whether blocked or unblocked.
@@ -2033,6 +2037,31 @@ impl SignalState {
             }
             self.sync_mirror();
         }
+    }
+
+    /// Whether the action of `sig` is to ignore it.
+    fn no_effect(&self, sig: u32) -> bool {
+        let action = &self.handlers.actions[(sig - 1) as usize];
+        let default = if self.first_of_namespace { !UNCATCHABLE_SIGNALS } else { DEFAULT_IGNORED_SIGNALS };
+        action.is_ignore() || action.is_default() && default & sig_mask(sig) != 0
+    }
+
+    pub fn ignores(&self, sig: u32) -> bool {
+        self.ignored & sig_mask(sig) != 0
+    }
+
+    /// The process is the first of a PID namespace, or, for a fault that ends it all
+    /// the same, no longer guarded as one.
+    pub fn set_first_of_namespace(&mut self, first: bool) {
+        if self.first_of_namespace != first {
+            self.first_of_namespace = first;
+            self.ignored = (1..=NSIG).filter(|&sig| self.no_effect(sig)).fold(0, |set, sig| set | sig_mask(sig));
+            self.sync_mirror();
+        }
+    }
+
+    pub fn is_first_of_namespace(&self) -> bool {
+        self.first_of_namespace
     }
 
     /// Block additional signals
@@ -2067,7 +2096,7 @@ impl SignalState {
     /// are. Refused before the child is published when its table copy or
     /// thread words cannot be allocated (E1-13).
     pub fn try_fork(&self) -> Result<Self, alloc::alloc::AllocError> {
-        let state = SignalState {
+        let mut state = SignalState {
             own: 0, // Child starts with no pending signals
             process_pending: 0,
             slots: [0; 2],
@@ -2086,8 +2115,12 @@ impl SignalState {
             traced: false,
             owes: false,
             passed: None,
+            first_of_namespace: false,
         };
+        // The child of the first process of a namespace is as any other.
+        state.first_of_namespace = self.first_of_namespace;
         state.publish_mirror();
+        state.set_first_of_namespace(false);
         Ok(state)
     }
 
@@ -2099,8 +2132,10 @@ impl SignalState {
     pub fn follow_dispositions(&mut self, parent: &Self) {
         if self.handlers.actions != parent.handlers.actions {
             self.handlers.actions = parent.handlers.actions;
+            let first = core::mem::replace(&mut self.first_of_namespace, parent.first_of_namespace);
             self.ignored = parent.ignored;
             self.publish_mirror();
+            self.set_first_of_namespace(first);
         }
     }
 

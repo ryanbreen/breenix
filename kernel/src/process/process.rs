@@ -1,6 +1,7 @@
 //! Process structure and lifecycle
 
 use super::child_list::ChildList;
+use crate::fs::attrs::Kuid;
 use crate::ipc::FdTable;
 #[cfg(not(target_arch = "x86_64"))]
 use crate::memory::arch_stub::VirtAddr;
@@ -40,7 +41,7 @@ pub struct FbMmapInfo {
 pub struct ProcessId(u64);
 
 impl ProcessId {
-    pub fn new(id: u64) -> Self {
+    pub const fn new(id: u64) -> Self {
         ProcessId(id)
     }
 
@@ -71,10 +72,13 @@ struct Relatives {
 /// signal is queued as often as it is sent, and a standard one that is pending already is
 /// not sent again, so of those one is counted.
 struct ParentDeaths {
-    first: Option<(u32, u32, u32)>,
-    later: alloc::collections::VecDeque<(u32, u32, u32)>,
+    first: Option<ParentDeath>,
+    later: alloc::collections::VecDeque<ParentDeath>,
     nameless: [u16; 64],
 }
+
+/// A signal, and the process and the real user of the parent that it is for.
+pub type ParentDeath = (u32, ProcessId, Kuid);
 
 impl ReaperState {
     /// A new process's clear state, refused before the process is published
@@ -114,7 +118,7 @@ impl ReaperState {
 
     /// The parent, process `pid` of real user `uid`, has ended: the process is owed the
     /// signal that it asks for now, if any, whatever it asks for later.
-    pub fn parent_ended(&self, pid: u32, uid: u32) {
+    pub fn parent_ended(&self, pid: ProcessId, uid: Kuid) {
         let signal = self.death_signal();
         if signal == 0 {
             return;
@@ -132,7 +136,7 @@ impl ReaperState {
 
     /// The oldest signal owed for the end of a parent, and that parent's process and
     /// real user IDs, which are 0 where no memory was left for them. Each is owed once.
-    pub fn take_parent_death(&self) -> Option<(u32, u32, u32)> {
+    pub fn take_parent_death(&self) -> Option<ParentDeath> {
         let mut deaths = self.shared.parent_deaths.lock();
         if let Some(death) = deaths.first.take() {
             deaths.first = deaths.later.pop_front();
@@ -140,7 +144,7 @@ impl ReaperState {
         }
         let index = deaths.nameless.iter().position(|&owed| owed != 0)?;
         deaths.nameless[index] -= 1;
-        Some((index as u32 + 1, 0, 0))
+        Some((index as u32 + 1, ProcessId::new(0), Kuid::ROOT))
     }
 
     pub fn is_subreaper(&self) -> bool {
@@ -186,6 +190,20 @@ pub enum Adopted {
     /// The same, and the parent declined zombies when it adopted this one. It is
     /// reaped with the word of its end, and no wait finds it until then.
     Declined,
+}
+
+/// How far the end of a PID namespace has come, which its first process's end is
+/// (pid_namespaces(7)): "the kernel terminates all of the processes in the namespace
+/// via a SIGKILL signal", and the first one is waited for once they have ended.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Members {
+    /// The first process runs, or had none left when it ended.
+    #[default]
+    Free,
+    /// They are still to be sent SIGKILL (`ProcessManager::take_namespace_end`).
+    Doomed,
+    /// They are ending (`ProcessManager::take_namespace_ended`).
+    Ending,
 }
 
 /// Process state
@@ -460,6 +478,12 @@ pub struct Process {
     /// The mount, UTS, and IPC namespaces, of the row alone: threads can be in
     /// different ones. Fork, clone, and spawn copy them, and exec keeps them.
     pub namespaces: super::namespaces::Namespaces,
+    /// The PID namespace the row is in, for good.
+    pub pid_ns: super::pid_ns::PidNs,
+    /// What names its process there after its end, and None in the first one.
+    pub names: Option<alloc::sync::Arc<super::pid_ns::Names>>,
+    /// Of the first process of a created PID namespace: what its end does to the others.
+    pub members: Members,
 
     /// Process name (for debugging)
     pub name: String,
@@ -753,14 +777,15 @@ impl Process {
     pub fn note_traced_exec(&mut self) {
         use super::ptrace::event;
         use crate::signal::constants::{SIGTRAP, SI_USER};
+        use crate::signal::origin::Origin;
         let own = self.id.as_u64();
         let Some(trace) = self.trace.as_mut().filter(|trace| !trace.gone) else { return };
         let former = trace.former.take().unwrap_or(own);
         let trap = !trace.seized && !trace.wants(event::EXEC);
         self.note_event(event::EXEC, former);
         if trap {
-            let info = crate::signal::SigInfo::sender(SI_USER, own as u32, self.cred.uid);
-            self.signals.generate(SIGTRAP, info, false);
+            let from = Origin::From { code: SI_USER, process: self.id, user: self.cred.uid, word: 0 };
+            self.signals.generate(SIGTRAP, from.read_by(self), false);
         }
     }
 
@@ -824,6 +849,9 @@ impl Process {
             cpu: alloc::sync::Arc::try_new(crate::task::thread::CpuAccount::new(id.as_u64()))?,
             cwd: start.cwd,
             namespaces: super::namespaces::Namespaces::default(),
+            pid_ns: super::pid_ns::PidNs::FIRST,
+            names: None,
+            members: Members::Free,
             comm: super::comm::Comm::of_program(name.as_bytes()),
             name,
             forked_without_exec: false,
@@ -906,6 +934,21 @@ impl Process {
         Ok(child)
     }
 
+    /// The row's number in a PID namespace of its own, and 0 in the first one.
+    fn ns_number(&self) -> u64 {
+        if self.pid_ns.is_first() { 0 } else { self.pid_ns.number(self.id) }
+    }
+
+    /// The process, for what is kept of it.
+    pub fn named(&self) -> super::pid_ns::Named {
+        super::pid_ns::Named::new(self.thread_group(), self.names.clone())
+    }
+
+    /// The thread group's ID: its leader's row.
+    pub fn thread_group(&self) -> ProcessId {
+        self.thread_group_id.map_or(self.id, ProcessId::new)
+    }
+
     /// Set the execution domain, and the flag in it that new mappings read.
     pub fn set_persona(&mut self, persona: u32) {
         self.persona = persona;
@@ -938,6 +981,7 @@ impl Process {
     pub fn set_main_thread(&mut self, mut thread: Thread) {
         thread.resource_limits = Some(self.limits.clone());
         thread.cpu_account = Some(self.cpu.clone());
+        thread.ns_number = self.ns_number();
         self.signals.thread.usage.set_nice(self.nice);
         thread.signals = self.signals.thread.clone();
         crate::task::scheduler::publish_rank(&thread);
@@ -954,6 +998,7 @@ impl Process {
     pub fn attach_main_thread_unpublished(&mut self, mut thread: Thread) {
         thread.resource_limits = Some(self.limits.clone());
         thread.cpu_account = Some(self.cpu.clone());
+        thread.ns_number = self.ns_number();
         self.signals.thread.usage.set_nice(self.nice);
         thread.signals = self.signals.thread.clone();
         crate::task::scheduler::publish_rank(&thread);
@@ -996,12 +1041,16 @@ impl Process {
     pub fn publish_identity(&self) {
         #[cfg(target_arch = "aarch64")]
         self.signals.thread.lockup_name.publish(&self.name);
+        if !self.cred.user_ns.is_first() || !self.pid_ns.is_first() {
+            self.signals.thread.mirror.withhold_identity();
+            return;
+        }
         let id = self.id.as_u64();
         self.signals.thread.mirror.set_identity(&crate::signal::types::Identity {
-            uid: self.cred.uid,
-            euid: self.cred.euid,
+            uid: self.cred.uid.number(),
+            euid: self.cred.euid.number(),
             capabilities: self.cred.capabilities.effective(),
-            suid: self.cred.suid,
+            suid: self.cred.suid.number(),
             sid: self.sid.as_u64() as u32,
             tgid: self.thread_group_id.unwrap_or(id) as u32,
             pgid: self.pgid.as_u64() as u32,

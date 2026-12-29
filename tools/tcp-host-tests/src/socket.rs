@@ -22,7 +22,7 @@ pub mod tcp;
 
 pub mod unix_msg {
     pub struct RightsSender {
-        pub uid: u32,
+        pub uid: crate::attrs::Kuid,
         pub limit: Option<u64>,
     }
 }

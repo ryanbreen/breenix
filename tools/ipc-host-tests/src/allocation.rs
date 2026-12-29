@@ -1,3 +1,4 @@
+use crate::fs::attrs::{Kgid, Kuid};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 std::thread_local! { static LEFT: Cell<Option<usize>> = const { Cell::new(None) }; }
@@ -324,7 +325,7 @@ fn fd_snapshot_allocation_sweep() {
                 FdKind::ProcfsDirectory {
                     path: "/proc/trace".into(),
                     inode: 100,
-                    owner: (1, 2),
+                    owner: (Kuid::stored(1), Kgid::stored(2)),
                 },
             )
             .unwrap();
@@ -369,8 +370,8 @@ fn fd_snapshot_allocation_sweep() {
                     assert!(matches!(&first.kind, FdKind::FifoReadWrite(name, ..) if name == path));
                     assert!(matches!(
                         &copy.get(dir).unwrap().kind,
-                        FdKind::ProcfsDirectory { path, inode: 100, owner: (1, 2) }
-                            if path == "/proc/trace"
+                        FdKind::ProcfsDirectory { path, inode: 100, owner }
+                            if *owner == (Kuid::stored(1), Kgid::stored(2)) && path == "/proc/trace"
                     ));
                     assert_eq!(counts(), (2, 2));
                     drop(copy);
@@ -468,7 +469,7 @@ fn a_marked_thread_cannot_grow_the_table_past_execs_room() {
         }
     }
     let directory = |path: &str| FdKind::ProcfsDirectory {
-        path: path.into(), inode: 0, owner: (1, 1),
+        path: path.into(), inode: 0, owner: (Kuid::stored(1), Kgid::stored(1)),
     };
 
     let mut exec = FdTable::new();

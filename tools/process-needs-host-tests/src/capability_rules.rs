@@ -1,7 +1,7 @@
 //! The rules of capabilities(7) (`kernel/src/process/capability.rs`), each against the page's
 //! own formula, and then all of them together: no order of calls gains a capability that the
 //! rules do not give.
-use crate::capability::{Capabilities, Exec, Request, Request::*, Sets, ALL, KILL, SETPCAP};
+use crate::capability::{holds, Capabilities, Exec, Request, Request::*, Sets, ALL, KILL, SETPCAP};
 use crate::errno::{EINVAL, EPERM};
 
 const NOROOT: u8 = 1;
@@ -65,8 +65,7 @@ fn an_exec_follows_the_formula() {
             let [_, permitted, inheritable, bounding, ambient] = old;
             for flags in 0..16 {
                 let [root, effective_root, set_id, confined] = [1, 2, 4, 8].map(|bit| flags & bit != 0);
-                let id = |zero| if zero { 0 } else { 1000 };
-                let exec = Exec { real: id(root), effective: id(effective_root), set_id, confined };
+                let exec = Exec { real_root: root, effective_root, set_id, confined };
                 let special = secure != NOROOT;
                 let file = if special && (root || effective_root) { ALL } else { 0 };
                 let new_ambient = if set_id { 0 } else { ambient };
@@ -87,7 +86,7 @@ fn an_exec_follows_the_formula() {
 /// and a user.
 #[test]
 fn a_change_of_ids_follows_the_page() {
-    let ids = |word: u32| [1, 2, 4].map(|bit| if word & bit != 0 { 0 } else { 1000 });
+    let ids = |word: u32| [1, 2, 4].map(|bit| word & bit != 0);
     every(|old| {
         for secure in [0, KEEP_CAPS, NO_SETUID_FIXUP, NO_SETUID_FIXUP | KEEP_CAPS] {
             let Some(from) = make(old, secure) else { return };
@@ -209,19 +208,19 @@ fn no_order_of_calls_gains_a_capability() {
                 6 => now = ask(now, AmbientLower(cap)).unwrap_or(now),
                 7 => {
                     // Without CAP_SETUID a thread moves among the IDs that it has.
-                    let pick = |random: &mut dyn FnMut(u64) -> u64| match now.has(7) {
+                    let pick = |random: &mut dyn FnMut(u64) -> u64| match holds(now.effective(), 7) {
                         true => [0, 1000][random(2) as usize],
                         false => ids[random(3) as usize],
                     };
                     let new = [pick(&mut random), pick(&mut random), pick(&mut random)];
-                    now = now.after_ids(ids, new);
+                    now = now.after_ids(ids.map(|id| id == 0), new.map(|id| id == 0));
                     ids = new;
                 }
                 _ => {
                     // A set-user-ID-root program now and then, which no_new_privs makes a plain one.
                     let set_id = !confined && random(4) == 0;
                     let effective = if set_id { 0 } else { ids[1] };
-                    now = now.after_exec(Exec { real: ids[0], effective, set_id, confined });
+                    now = now.after_exec(Exec { real_root: ids[0] == 0, effective_root: effective == 0, set_id, confined });
                     ids = [ids[0], effective, effective];
                     by_exec = true;
                 }

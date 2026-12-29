@@ -34,7 +34,7 @@ pub fn mount(kind: &'static str, source: u64, target: u64, flags: MountFlags, wo
     let node = disks::at_path(&source)?.ok_or(ENOTBLK as u64)?;
     // Refused before anything is touched.
     let words = match kind {
-        "vfat" => Words::Fat(FatOptions::parse(&options, FatOptions::of(cred.euid, cred.egid, cred.umask))?),
+        "vfat" => Words::Fat(FatOptions::parse(&options, FatOptions::of(cred.euid.number(), cred.egid.number(), cred.umask))?),
         _ => Words::Ext(DiskWords::parse(&options, flags.read_only)?),
     };
     let (point, cover, parent, _covering) = cover(raw, cred)?;

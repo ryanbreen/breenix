@@ -1,5 +1,6 @@
 //! System-wide proc(5) reports.
 use super::{oom, procfs_online_cpus, Text};
+use crate::process::pid_ns::PidNs;
 use crate::task::{accounting, deferred_work, scheduler, usage};
 use crate::tracing::providers::counters::CTX_SWITCH_TOTAL;
 use alloc::string::String;
@@ -17,7 +18,8 @@ pub(super) fn uptime() -> Result<String, i32> {
     .map_err(oom)?;
     Ok(out.finish())
 }
-pub(super) fn loadavg() -> Result<String, i32> {
+/// The last number is that of the newest process, in `pids`.
+pub(super) fn loadavg(pids: &PidNs) -> Result<String, i32> {
     let mut out = Text::default();
     let tasks = scheduler::task_counts(Default::default());
     accounting::load_line(
@@ -25,7 +27,7 @@ pub(super) fn loadavg() -> Result<String, i32> {
         usage::loads(),
         tasks.running,
         tasks.total,
-        usage::LAST.load(Relaxed),
+        pids.last().map_or_else(|| usage::LAST.load(Relaxed), u64::from),
     )
     .map_err(oom)?;
     Ok(out.finish())

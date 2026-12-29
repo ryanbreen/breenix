@@ -6,6 +6,7 @@ use crate::process::ProcessId;
 use crate::signal::constants::{SIGTTIN, SIGTTOU};
 use crate::syscall::errno::{EFAULT, EINVAL, EIO, ENOTTY, EPERM, ESRCH, RESTART_CALL};
 use crate::syscall::userptr::{copy_from_user, copy_to_user};
+use crate::task::thread::current_pid_ns;
 use super::ctty::{Caller, TtyRef};
 use super::ioctl::{Side, TIOCGPGRP, TIOCSPGRP};
 use super::pty::PtyPair;
@@ -82,7 +83,7 @@ fn get_pgrp(t: &TtyRef, side: Side, arg: u64) -> Result<i32, i32> {
         if side != Side::Master && Caller::find(pm)?.ctty != Some(t.id()) {
             return Err(ENOTTY);
         }
-        t.fg_pgrp().map_or(0, |pgid| pgid.as_u64() as i32)
+        t.fg_pgrp().map_or(0, |pgid| current_pid_ns().number(pgid) as i32)
     };
     copy_to_user(arg as *mut i32, &foreground).map_err(|_| EFAULT)?;
     Ok(0)
@@ -90,8 +91,9 @@ fn get_pgrp(t: &TtyRef, side: Side, arg: u64) -> Result<i32, i32> {
 
 /// tcsetpgrp: put a group of the caller's session in the foreground. ENOTTY
 /// unless `t` controls that session, EINVAL for a number no group can have,
-/// and EPERM for one that is not a group of the session. `ioctl::dispatch` has
-/// made the check for a background caller.
+/// EPERM for one that is not a group of the session, and ESRCH, as on Linux, for one that
+/// the caller's namespace has nothing by. `ioctl::dispatch` has made the check for a
+/// background caller.
 fn set_pgrp(t: &TtyRef, pair: &PtyPair, arg: u64) -> Result<i32, i32> {
     let wanted: i32 = copy_from_user(arg as *const i32).map_err(|_| EFAULT)?;
     // PM stays held to the store, so the group cannot leave the session, and
@@ -102,10 +104,10 @@ fn set_pgrp(t: &TtyRef, pair: &PtyPair, arg: u64) -> Result<i32, i32> {
     if caller.ctty != Some(t.id()) || t.session() != Some(caller.sid) {
         return Err(ENOTTY);
     }
-    let pgid = ProcessId::new(u64::try_from(wanted).map_err(|_| EINVAL)?);
+    let pgid = current_pid_ns().process(u64::try_from(wanted).map_err(|_| EINVAL)?);
     // An exited member belongs to its group until it is reaped.
     if !pm.iter_processes().any(|(_, row)| row.pgid == pgid && row.sid == caller.sid) {
-        return Err(EPERM);
+        return Err(if pm.goes_by(pgid) { EPERM } else { ESRCH });
     }
     pair.ctl.lock().set_fg(pgid);
     Ok(0)

@@ -22,6 +22,8 @@ impl HostCwd {
     pub fn share(&self) -> Self { HostCwd }
 }
 #[allow(dead_code)]
+#[path = "../../test-support/namespaces.rs"]
+pub mod namespaces;
 #[path = "../../../kernel/src/process/capability.rs"]
 pub mod capability;
 #[path = "../../../kernel/src/process/credentials.rs"]

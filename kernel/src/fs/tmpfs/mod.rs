@@ -14,7 +14,7 @@
 //! mapping of a hole are kept even when they take the filesystem past size=,
 //! since they cannot fail once the store has happened.
 use crate::fs::{
-    attrs::{InodeAttrs, MountFlags},
+    attrs::{InodeAttrs, Kgid, Kuid, MountFlags},
     errno::Errno,
     vfs::{
         falloc,
@@ -107,8 +107,8 @@ struct Node {
     kind: NodeKind,
     /// The permission bits; `kind` gives the file type.
     mode: u32,
-    uid: u32,
-    gid: u32,
+    uid: Kuid,
+    gid: Kgid,
     nlink: u64,
     rdev: u64,
     times: NodeTimes,
@@ -237,7 +237,7 @@ impl Node {
         NodeAttrs {
             ino,
             kind: self.kind,
-            attrs: InodeAttrs::new(kind | self.mode, self.uid, self.gid),
+            attrs: InodeAttrs::of(kind | self.mode, self.uid, self.gid),
             nlink: self.nlink,
             size: self.size(),
             blocks: pages * (PAGE / 512),
@@ -445,14 +445,16 @@ impl State {
 impl Tmpfs {
     /// An empty filesystem, for mount table entry `id`, with the limits and
     /// root directory `options` asks for (tmpfs(5)).
-    pub fn new(id: usize, options: TmpfsOptions, read_only: bool) -> Result<Arc<Self>, Errno> {
+    /// `owner` has that directory, unless they name another; its numbers in them are the first
+    /// user namespace's.
+    pub fn new(id: usize, options: TmpfsOptions, owner: (Kuid, Kgid), read_only: bool) -> Result<Arc<Self>, Errno> {
         let ram = ram_pages();
         // "Set initial permissions of the root directory"; the default is the
         // one a directory anyone may make files in has (POSIX S_ISVTX).
-        let root = InodeAttrs::new(
+        let root = InodeAttrs::of(
             options.mode.map_or(0o1777, u32::from),
-            options.uid.unwrap_or(0),
-            options.gid.unwrap_or(0),
+            options.uid.map_or(owner.0, Kuid::stored),
+            options.gid.map_or(owner.1, Kgid::stored),
         );
         let mut state = State {
             nodes: Vec::new(),
@@ -684,11 +686,11 @@ impl FileSystem for Tmpfs {
     fn super_options(&self, out: &mut dyn core::fmt::Write) -> core::fmt::Result {
         let state = self.state.read();
         write!(out, ",size={}k,nr_inodes={},mode={:o}", state.max_pages * (PAGE / 1024), state.max_inodes, state.root.mode)?;
-        if state.root.uid != 0 {
-            write!(out, ",uid={}", state.root.uid)?;
+        if state.root.uid != Kuid::ROOT {
+            write!(out, ",uid={}", state.root.uid.number())?;
         }
-        if state.root.gid != 0 {
-            write!(out, ",gid={}", state.root.gid)?;
+        if state.root.gid != Kgid::ROOT {
+            write!(out, ",gid={}", state.root.gid.number())?;
         }
         Ok(())
     }

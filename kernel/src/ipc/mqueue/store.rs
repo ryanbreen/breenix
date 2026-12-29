@@ -4,6 +4,7 @@
 //! reported as ENOMEM.
 
 use crate::syscall::errno::{EACCES, EINVAL, EMFILE, EMSGSIZE, ENAMETOOLONG, ENOENT, ENOMEM, ENOSPC};
+use crate::fs::attrs::Kuid;
 use alloc::collections::{BinaryHeap, VecDeque};
 use alloc::vec::Vec;
 use core::cmp::Ordering;
@@ -255,7 +256,7 @@ struct Unsent {
 
 /// Who sent a message, for its notification: the process's thread group ID
 /// and real user ID.
-pub type Sender = (u64, u32);
+pub type Sender = (u64, Kuid);
 
 /// What `MessageStore::admit` queued.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -543,7 +544,7 @@ impl<W: Waiter> MessageStore<W> {
 #[derive(Debug, Default)]
 pub struct Usage {
     queues: usize,
-    by_user: Vec<(u32, u64)>,
+    by_user: Vec<(Kuid, u64)>,
 }
 
 impl Usage {
@@ -557,7 +558,7 @@ impl Usage {
     }
 
     /// What real user `uid` is charged.
-    pub fn charged(&self, uid: u32) -> u64 {
+    pub fn charged(&self, uid: Kuid) -> u64 {
         self.by_user.iter().find(|e| e.0 == uid).map_or(0, |e| e.1)
     }
 
@@ -566,7 +567,7 @@ impl Usage {
     /// `privileged`, EMFILE when the user's charge would pass `limit`
     /// (RLIMIT_MSGQUEUE, which privilege does not lift), ENOMEM with no
     /// memory for the user's entry.
-    pub fn charge(&mut self, uid: u32, bytes: u64, limit: u64, privileged: bool) -> Result<(), u64> {
+    pub fn charge(&mut self, uid: Kuid, bytes: u64, limit: u64, privileged: bool) -> Result<(), u64> {
         if self.queues >= QUEUES_MAX && !privileged {
             return Err(ENOSPC as u64);
         }
@@ -588,7 +589,7 @@ impl Usage {
     }
 
     /// Release a queue `charge` placed.
-    pub fn release(&mut self, uid: u32, bytes: u64) {
+    pub fn release(&mut self, uid: Kuid, bytes: u64) {
         self.queues = self.queues.saturating_sub(1);
         if let Some(i) = self.by_user.iter().position(|e| e.0 == uid) {
             self.by_user[i].1 = self.by_user[i].1.saturating_sub(bytes);

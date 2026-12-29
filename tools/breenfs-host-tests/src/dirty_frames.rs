@@ -490,7 +490,7 @@ fn orphan_reclaim_after_remount_and_two_checkpoints() {
     let data = vec![0x5a; DATA_BLOCKS as usize * BS];
     write_at(&fs, &orphan, 0, &data);
     fs.remove(ROOT_DIR, b"f", Remove {
-        directory: false, expected: orphan.ino, owner: 0,
+        directory: false, expected: orphan.ino, owner: Kuid::ROOT,
         parent: fs.getattr(ROOT_DIR).unwrap().attrs,
     }).unwrap();
     fs.fsync(&orphan, false).unwrap();

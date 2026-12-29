@@ -756,7 +756,7 @@ impl NamespaceEdit {
             Self::Rename => fs.rename(ROOT_DIR, b"victim", ROOT_DIR, DESTINATION,
                 RenameMode::Replace, &|_, _, _, _| Ok(())),
             Self::Unlink => fs.remove(ROOT_DIR, b"victim", Remove {
-                directory: false, expected: ino, owner: 0, parent: fs.getattr(ROOT_DIR)?.attrs,
+                directory: false, expected: ino, owner: Kuid::ROOT, parent: fs.getattr(ROOT_DIR)?.attrs,
             }),
             Self::Snapshot => fs.snapshot_request(&snapshot(DESTINATION, 0), true),
             Self::EmptyRoot => fs.snapshot_request(&snapshot(DESTINATION, SNAPSHOT_EMPTY), true),

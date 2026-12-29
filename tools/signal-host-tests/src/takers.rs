@@ -1,6 +1,7 @@
 //! Which thread of a process takes a signal, and which are woken for it: the
 //! process manager's own text, over rows that have a signal state and a thread.
 use crate::signal::constants::*;
+use crate::signal::origin::Origin;
 use crate::signal::types::{SigInfo, SignalAction, SignalState};
 use crate::signal::IntervalTimers;
 use std::sync::{atomic::Ordering, Arc};
@@ -84,7 +85,7 @@ impl ProcessManager {
 
     /// Send `sig` to the process as process `from`: the thread to wake.
     fn send(&mut self, sig: u32, from: u32) -> Option<u64> {
-        self.queue_process_signal(ProcessId(1), sig, SigInfo::sender(SI_USER, from, 0))
+        self.queue_process_signal(ProcessId(1), sig, Origin(SigInfo::sender(SI_USER, from, 0)))
     }
 
     /// What thread `id` takes with sigtimedwait or signalfd: the signal and its sender.

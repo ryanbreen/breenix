@@ -1,4 +1,5 @@
 //! Read subset shared by any read-only FileSystem implementation.
+use crate::fs::attrs::Kuid;
 use crate::{
     attrs::InodeAttrs,
     block::{
@@ -376,7 +377,7 @@ fn refusals(fs: &dyn FileSystem, tree: &Tree) {
             Remove {
                 directory: false,
                 expected: tree.sparse,
-                owner: 70000,
+                owner: Kuid::stored(70000),
                 parent: fs.getattr(2).unwrap().attrs
             }
         ),

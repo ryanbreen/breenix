@@ -70,8 +70,10 @@ fn flags_that_do_not_go_together_are_refused() {
     ] {
         assert_eq!(ask(refused), Some(EINVAL), "{refused:?}");
     }
-    assert_eq!((chosen_number(300, 1, 400), chosen_number(400, 1, 400)), (Ok(300), Err(EINVAL)));
-    assert_eq!((chosen_number(0, 1, 400), chosen_number(300, 2, 400)), (Err(EINVAL), Err(EINVAL)));
+    assert_eq!((chosen_number(300, 400), chosen_number(400, 400)), (Ok(300), Err(EINVAL)));
+    assert_eq!((chosen_number(0, 400), chosen_number(-1, 400)), (Err(EINVAL), Err(EINVAL)));
+    // One number for each PID namespace that the new process is in, and no more.
+    assert_eq!([(1, 0), (2, 0), (2, 1), (3, 1), (33, 32)].map(|(count, level)| levels(count, level).is_ok()), [true, false, true, false, true]);
 }
 
 /// Memory of words, and those that were woken. A word that is not there cannot

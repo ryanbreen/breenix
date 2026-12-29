@@ -37,7 +37,7 @@ pub(crate) struct Segment {
     ctime: i64,
     /// The real user charged for the segment while SHM_LOCK holds it, which
     /// the mode's SHM_LOCKED bit reports.
-    locker: Option<u32>,
+    locker: Option<crate::fs::attrs::Kuid>,
 }
 
 impl Segment {
@@ -116,7 +116,7 @@ fn find(ids: &Segments, key: i32, size: u64, flags: u32, me: &Caller) -> Result<
     let Some(id) = ids.resolve(key, flags)? else { return Ok(None) };
     match ids.get(id) {
         Some(entry) if size > entry.obj.segsz => Err(EINVAL),
-        Some(entry) if !get_granted(&entry.perm, &me.cred, flags) => Err(EACCES),
+        Some(entry) if !get_granted(&entry.perm, &me, flags) => Err(EACCES),
         _ => Ok(Some(id)),
     }
 }
@@ -215,7 +215,7 @@ pub fn sys_shmat(id: i32, addr: u64, flags: u32) -> SyscallResult {
             Err(e) => return err(e),
         };
         let Some(entry) = ids.get(id) else { return err(EINVAL) };
-        (ShmObject::attaching(obj), entry.obj.segsz, access_granted(&entry.perm, &me.cred, wanted))
+        (ShmObject::attaching(obj), entry.obj.segsz, access_granted(&entry.perm, &me, wanted))
     };
     if !granted {
         return err(EACCES);
@@ -279,16 +279,16 @@ fn detach(space: &mut SpaceMut<'_>, addr: u64) -> Result<Arc<ShmObject>, u64> {
     }
 }
 
-/// SHM_LOCK of segment `id` by a caller with credentials `cred` and real
+/// SHM_LOCK of segment `id` by `me`, of real
 /// user `uid`, whose RLIMIT_MEMLOCK is `limit`, or SHM_UNLOCK. A segment's
 /// frames are never paged out, so the lock is only the accounting shmctl(2)
 /// describes: the owner, the creator, or a privileged caller may lock and
 /// unlock. For an unprivileged one a limit of 0 is EPERM, and segments of
 /// its real user locked past the limit are ENOMEM.
-fn set_locked(ids: &mut Segments, id: i32, lock: bool, cred: &crate::fs::permissions::Credentials, (uid, limit): (u32, u64)) -> Result<(), i32> {
+fn set_locked(ids: &mut Segments, id: i32, lock: bool, me: &super::Caller, (uid, limit): (crate::fs::attrs::Kuid, u64)) -> Result<(), i32> {
     let entry = ids.get(id).ok_or(EINVAL)?;
-    let privileged = cred.has(crate::process::capability::IPC_LOCK);
-    if !privileged && !entry.perm.owned_by(cred.euid) {
+    let privileged = me.has(crate::process::capability::IPC_LOCK);
+    if !privileged && !entry.perm.owned_by(me.cred.euid) {
         return Err(EPERM);
     }
     if lock && entry.obj.locker.is_none() && !privileged {
@@ -341,12 +341,12 @@ pub fn sys_shmctl(id: i32, cmd: u32, buf: u64) -> SyscallResult {
                     Err(e) => Err(e),
                     Ok((sid, obj)) => {
                         let found = match ids.get(sid) {
-                            Some(entry) if cmd != SHM_STAT_ANY && !access_granted(&entry.perm, &me.cred, READ) => {
+                            Some(entry) if cmd != SHM_STAT_ANY && !access_granted(&entry.perm, &me, READ) => {
                                 Err(EACCES)
                             }
                             Some(entry) => {
                                 let result = if cmd == IPC_STAT { 0 } else { sid as u64 };
-                                Ok((state::shmid_ds(&entry.perm, &entry.obj.stat(&obj)), result))
+                                Ok((me.reading(|to| state::shmid_ds(&entry.perm, &entry.obj.stat(&obj), to)), result))
                             }
                             None => Err(EINVAL),
                         };
@@ -392,7 +392,7 @@ pub fn sys_shmctl(id: i32, cmd: u32, buf: u64) -> SyscallResult {
             let mut ids = me.shm().lock();
             let done = live(&mut ids, id).and_then(|obj| {
                 held = Some(obj);
-                set_locked(&mut ids, id, cmd == SHM_LOCK, &me.cred, allowance)
+                set_locked(&mut ids, id, cmd == SHM_LOCK, &me, allowance)
             });
             match done {
                 Ok(()) => SyscallResult::Ok(0),
@@ -404,7 +404,7 @@ pub fn sys_shmctl(id: i32, cmd: u32, buf: u64) -> SyscallResult {
             if read_user_bytes(ds.as_mut_ptr(), buf, ds.len()).is_err() {
                 return err(EFAULT);
             }
-            let (uid, gid, mode) = state::perm_set_fields(&ds);
+            let fields = state::perm_set_fields(&ds);
             let t = now();
             let mut ids = me.shm().lock();
             match live(&mut ids, id) {
@@ -412,8 +412,8 @@ pub fn sys_shmctl(id: i32, cmd: u32, buf: u64) -> SyscallResult {
                 Ok(obj) => {
                     held = Some(obj);
                     match ids.get_mut(id) {
-                        Some(entry) if !super::control_granted(&entry.perm, &me.cred) => err(EPERM),
-                        Some(entry) => match entry.perm.set(uid, gid, mode) {
+                        Some(entry) if !super::control_granted(&entry.perm, &me) => err(EPERM),
+                        Some(entry) => match entry.perm.set(fields, &me.cred.user_ns) {
                             Err(e) => err(e),
                             Ok(()) => {
                                 entry.obj.ctime = t;
@@ -430,7 +430,7 @@ pub fn sys_shmctl(id: i32, cmd: u32, buf: u64) -> SyscallResult {
             match live(&mut ids, id) {
                 Err(e) => err(e),
                 Ok(obj) => match ids.get(id) {
-                    Some(entry) if !super::control_granted(&entry.perm, &me.cred) => {
+                    Some(entry) if !super::control_granted(&entry.perm, &me) => {
                         held = Some(obj);
                         err(EPERM)
                     }

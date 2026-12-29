@@ -1,4 +1,5 @@
 //! E24 coordinator 531(w): production mutation phases for failure observations.
+use crate::fs::attrs::Kuid;
 use crate::{attrs::InodeAttrs, block::cache::BufferCache,
     breenfs::vfs::BreenFs, read_conformance::{Disk, NoWait}, vfs::*};
 use std::sync::{Arc, Mutex};
@@ -24,7 +25,7 @@ fn production_mutation_subcosts_cover_cleanup_and_publication() {
     fs.resize(&node, 1, false, &|_| Ok(())).unwrap();
     fs.fsync(&node, false).unwrap();
     drop(node);
-    fs.remove(2, b"cost", Remove { directory: false, expected: ino, owner: 0,
+    fs.remove(2, b"cost", Remove { directory: false, expected: ino, owner: Kuid::ROOT,
         parent: fs.getattr(2).unwrap().attrs }).unwrap();
     let after = report(fs.as_ref());
     for (op, phases) in [

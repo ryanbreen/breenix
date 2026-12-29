@@ -2,9 +2,10 @@
 //! rule for inspecting another process (`docs/users/design.md`, section 2).
 //!
 //! Privilege is a capability in the caller's effective set, one for each operation
-//! (`Operation::capability`, capabilities(7)). The checks for these operations name their
-//! `Operation` (through `require`, `allowed` or its refusal errno), so this list is the
-//! audit of what takes a capability. Checks that belong to a
+//! (`Operation::capability`, capabilities(7)), over the user namespace that owns what
+//! the operation changes (`Operation::owner`, `process::user_ns`). The checks for these
+//! operations name their `Operation` (through `require`, `allowed` or its refusal
+//! errno), so this list is the audit of what takes a capability. Checks that belong to a
 //! file's or an object's own permission bits (open, unlink, chmod, kill, IPC
 //! modes) are not here: they follow `fs::permissions::Credentials::may` and
 //! the rules beside each object, which ask for their own capability. The display's
@@ -13,6 +14,7 @@
 
 use super::capability as cap;
 use crate::fs::permissions::Credentials;
+use crate::process::user_ns::{Over, UserNs};
 use crate::syscall::errno::{EACCES, EPERM};
 
 /// An operation that takes a capability.
@@ -72,6 +74,9 @@ pub enum Operation {
     ChooseNumber,
     /// Changing the root mount of a mount namespace (pivot_root(2)).
     PivotRoot,
+    /// Mounting, moving, changing, and unmounting in the caller's mount namespace
+    /// (mount(2), umount2(2)).
+    Mount,
     /// Turning swap on or off (swapon(2)).
     Swap,
     /// Setting a login-session tag, or signalling the processes that hold
@@ -84,11 +89,57 @@ pub enum Operation {
     /// Asking for a file's disk blocks (FIBMAP).
     BlockMap,
     /// Administering what has no capability of its own: a file system, a disk, a
-    /// loop device, a mount, the seat, the windows of others, and the test controls.
+    /// loop device, the seat, the windows of others, and the test controls.
     Administer,
 }
 
+/// Whose the object of an operation is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Owner {
+    /// The first user namespace: the operation reaches what no namespace divides.
+    First,
+    /// The caller's own user namespace: the operation reaches the caller alone.
+    Caller,
+    /// The user namespace that owns the caller's mount namespace.
+    Mounts,
+    /// One that only the place of the check knows, and passes to `require_over`.
+    /// Asked for without it, the operation is the first namespace's.
+    Named,
+}
+
 impl Operation {
+    /// The user namespace that owns what the operation changes. A new operation is
+    /// the first namespace's until something says that it is not.
+    fn owner(self) -> Owner {
+        match self {
+            // It changes what the caller's own names mean, or what it may call.
+            Operation::Chroot | Operation::SeccompFilter | Operation::NewNamespace => Owner::Caller,
+            Operation::PivotRoot | Operation::Mount => Owner::Mounts,
+            // The UTS namespace, the PID namespace, and the namespace to join.
+            Operation::SetHostName | Operation::ChooseNumber | Operation::JoinNamespace => Owner::Named,
+            Operation::Reboot
+            | Operation::RaiseHardLimit
+            | Operation::LowPort
+            | Operation::NetAdmin
+            | Operation::RawSocket
+            | Operation::BindToDevice
+            | Operation::DeviceNode
+            | Operation::KernelLog
+            | Operation::Trace
+            | Operation::TerminalHangup
+            | Operation::TakeTerminal
+            | Operation::ReportSlot
+            | Operation::PipeSize
+            | Operation::OomScoreFloor
+            | Operation::Accounting
+            | Operation::Swap
+            | Operation::LoginTag
+            | Operation::Clock
+            | Operation::BlockMap
+            | Operation::Administer => Owner::First,
+        }
+    }
+
     /// The capability that capabilities(7) gives the operation. For one that only
     /// Breenix has, it is the one that covers its nearest relative there.
     pub fn capability(self) -> u32 {
@@ -115,6 +166,7 @@ impl Operation {
             | Operation::NewNamespace
             | Operation::ChooseNumber
             | Operation::PivotRoot
+            | Operation::Mount
             | Operation::Swap
             | Operation::LoginTag
             | Operation::SeccompFilter
@@ -138,14 +190,32 @@ impl Operation {
 
 /// Whether credentials `cred` may perform `operation`.
 pub fn allowed(cred: &Credentials, operation: Operation) -> bool {
-    cred.has(operation.capability())
+    let owner;
+    let over = match operation.owner() {
+        Owner::Caller => Over::Own,
+        Owner::Mounts => {
+            owner = super::namespaces::space_owner();
+            Over::Owner(&owner)
+        }
+        Owner::First | Owner::Named => Over::First,
+    };
+    cred.has(operation.capability(), over)
 }
 
 /// Refuse `operation` unless the caller has its capability. A kernel thread acts
 /// with kernel credentials; a user thread without a process is refused.
 pub fn require(operation: Operation) -> Result<(), u64> {
+    require_if(operation, |cred| allowed(cred, operation))
+}
+
+/// `require`, for an operation on something that the user namespace `owner` owns.
+pub fn require_over(operation: Operation, owner: &UserNs) -> Result<(), u64> {
+    require_if(operation, |cred| cred.has(operation.capability(), Over::Owner(owner)))
+}
+
+fn require_if(operation: Operation, may: impl FnOnce(&Credentials) -> bool) -> Result<(), u64> {
     match Credentials::current(false) {
-        Ok(cred) if allowed(&cred, operation) => {
+        Ok(cred) if may(&cred) => {
             note_privilege_used();
             Ok(())
         }

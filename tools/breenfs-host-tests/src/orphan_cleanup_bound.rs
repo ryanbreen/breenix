@@ -206,7 +206,7 @@ fn refused_topology_count_never_splits_unlink_from_its_result() {
     let fs = BreenFs::mount_writable(disk, Arc::new(BufferCache::new(YieldWait)), 0x3586, 1).unwrap();
     let remove = |name: &[u8]| -> Result<(), Errno> {
         let expected = fs.lookup(2, name)?;
-        fs.remove(2, name, Remove { directory: false, expected, owner: 0, parent: fs.getattr(2)?.attrs })
+        fs.remove(2, name, Remove { directory: false, expected, owner: Kuid::ROOT, parent: fs.getattr(2)?.attrs })
     };
     for name in [b"u00", b"u01"] {
         super::super::btree::measurement::refuse_earlier_walks(true);

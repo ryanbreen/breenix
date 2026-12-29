@@ -92,7 +92,7 @@ fn write_at(fs: &BreenFs<YieldWait>, node: &VNode, offset: u64, bytes: &[u8]) {
 
 fn remove(fs: &BreenFs<YieldWait>, dir: u64, name: &[u8], directory: bool) {
     let expected = fs.lookup(dir, name).unwrap();
-    fs.remove(dir, name, Remove { directory, expected, owner: 0,
+    fs.remove(dir, name, Remove { directory, expected, owner: Kuid::ROOT,
         parent: fs.getattr(dir).unwrap().attrs }).unwrap();
 }
 

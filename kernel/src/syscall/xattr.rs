@@ -94,6 +94,27 @@ fn socket_attribute(protocol: &[u8], op: Xattr<'_>) -> Result<usize, u64> {
     Ok(length)
 }
 
+/// The value of an ACL as a caller in a user namespace of its own passes it (`set`) or
+/// reads it, whose entries name users and groups by their IDs there: EINVAL for one that
+/// has none, and the overflow ID in what it reads. None where the value stays as it is.
+fn acl_there(name: &[u8], value: &[u8], cred: &Credentials, set: bool) -> Result<Option<alloc::vec::Vec<u8>>, u64> {
+    use crate::fs::permissions::{Kgid, Kuid};
+    let own = &cred.user_ns;
+    if own.is_first() || !vfs::xattr::is_acl(name) {
+        return Ok(None);
+    }
+    let Some(acl) = crate::fs::attrs::posix_acl::Acl::parse(value).map_err(|errno| errno as u64)? else { return Ok(None) };
+    let acl = if set {
+        acl.with_ids(
+            |id| own.user(id).map(Kuid::number).ok_or(EINVAL),
+            |id| own.group(id).map(Kgid::number).ok_or(EINVAL),
+        )
+    } else {
+        acl.with_ids(|id| Ok(own.uid(Kuid::stored(id))), |id| Ok(own.gid(Kgid::stored(id))))
+    };
+    acl.and_then(|acl| acl.encode()).map(Some).map_err(|errno| errno as u64)
+}
+
 fn perform(nr: u64, a: [u64; 6]) -> Result<usize, u64> {
     let cred = Credentials::current(false)?;
     // Before the path is looked at, as on Linux.
@@ -148,6 +169,9 @@ fn perform(nr: u64, a: [u64; 6]) -> Result<usize, u64> {
             _ => return Err(EINVAL as u64),
         };
         userptr::read_user_bytes(bytes.as_mut_ptr(), ptr, bytes.len())?;
+        if let Some(value) = acl_there(&name, &bytes, &cred, true)? {
+            bytes = value;
+        }
         return apply(Xattr::Set {
             name: &name,
             value: &bytes,
@@ -166,6 +190,8 @@ fn perform(nr: u64, a: [u64; 6]) -> Result<usize, u64> {
     };
     if size != 0 {
         let out = bytes.get(..n).ok_or(ERANGE as u64)?;
+        let there = acl_there(&name, out, &cred, false)?;
+        let out = there.as_deref().unwrap_or(out);
         userptr::write_user_bytes(ptr, out.as_ptr(), out.len())?;
     }
     Ok(n)

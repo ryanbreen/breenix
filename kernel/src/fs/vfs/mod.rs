@@ -2,7 +2,7 @@
 //! Paths, mount traversal and credential decisions belong to the VFS caller.
 //! Backends take their own locks; inode numbers crossing this boundary are u64.
 
-use crate::fs::{attrs::InodeAttrs, errno::Errno};
+use crate::fs::{attrs::{InodeAttrs, Kgid, Kuid}, errno::Errno};
 use crate::memory::file_map::{FillBatch, MapState};
 use crate::syscall::errno::EOPNOTSUPP;
 use alloc::{boxed::Box, sync::Arc, vec::Vec};
@@ -489,8 +489,8 @@ pub struct SetAttr {
     /// A mismatch returns EAGAIN without changing the inode.
     pub expected: Option<InodeAttrs>,
     pub mode: Option<u16>,
-    pub uid: Option<u32>,
-    pub gid: Option<u32>,
+    pub uid: Option<Kuid>,
+    pub gid: Option<Kgid>,
     pub atime: Option<Timestamp>,
     pub mtime: Option<Timestamp>,
 }
@@ -516,7 +516,7 @@ pub enum NewNode<'a> {
 pub struct Remove {
     pub directory: bool,
     pub expected: u64,
-    pub owner: u32,
+    pub owner: Kuid,
     pub parent: InodeAttrs,
 }
 /// One run of a file's mapping (`FileSystem::map_extents`): its file
@@ -830,7 +830,7 @@ pub trait FileSystem: core::any::Any + Send + Sync {
     /// backend walk. Decline for directories that may cover mounts or
     /// when this backend needs the regular VFS lookup.
     fn unlink_file(
-        &self, _dir: u64, _name: &[u8], _check: &dyn Fn(NodeAttrs, u32) -> Result<(), Errno>,
+        &self, _dir: u64, _name: &[u8], _check: &dyn Fn(NodeAttrs, InodeAttrs) -> Result<(), Errno>,
     ) -> Option<Result<(), Errno>> { None }
     /// Refuse a directory moved into itself or a descendant with EINVAL.
     /// Check VFS policy after waits and before changing either entry.

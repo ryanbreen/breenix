@@ -125,7 +125,7 @@ pub(crate) fn open(
                 let pipe = pipe.lock();
                 (pipe.mode, pipe.owner)
             };
-            check(InodeAttrs::new(mode, uid, gid), flags, cred)?;
+            check(InodeAttrs::of(mode, uid, gid), flags, cred)?;
         }
         FdKind::FifoRead(_, _, fifo) | FdKind::FifoWrite(_, _, fifo) | FdKind::FifoReadWrite(_, _, fifo) => {
             // The FIFO's pathname may already name another inode.
@@ -149,13 +149,13 @@ pub(crate) fn open(
                 return Err(EIO as u64);
             }
             let (uid, gid, mode) = pair.slave_owner();
-            check(InodeAttrs::new(mode, uid, gid), flags, cred)?;
+            check(InodeAttrs::of(mode, uid, gid), flags, cred)?;
         }
         FdKind::ProcfsFile(file) => {
             if flags & (3 | O_TRUNC) != O_RDONLY && file.mode & 0o200 == 0 {
                 return Err(EROFS as u64);
             }
-            check(InodeAttrs::new(file.mode, file.owner.0, file.owner.1), flags, cred)?;
+            check(InodeAttrs::of(file.mode, file.owner.0, file.owner.1), flags, cred)?;
         }
         _ => return refused,
     }
@@ -188,7 +188,7 @@ pub(crate) fn open(
         // Rendered again for the opener, whose view may hold less than the
         // holder's.
         (FdKind::ProcfsFile(file), mode) => {
-            let opened = ProcfsFile::open(file.source, file.inode, file.mode, file.owner, mode != O_WRONLY)?;
+            let opened = ProcfsFile::open(file.source, file.inode, file.mode, file.owner, mode != O_WRONLY, file.pids.clone())?;
             FdKind::ProcfsFile(Arc::try_new(opened).map_err(|_| ENOMEM as u64)?)
         }
         (kind, _) => kind,

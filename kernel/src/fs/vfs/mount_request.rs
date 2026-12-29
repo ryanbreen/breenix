@@ -2,7 +2,7 @@
 //!
 //! The flag names and what each selects are mount(2)'s; their values are the
 //! Linux system call ABI's, which the `mount` command already passes.
-use crate::fs::{attrs::MountFlags, errno::Errno};
+use crate::fs::{attrs::MountFlags, errno::Errno, vfs::mount_table::Propagation};
 use crate::syscall::errno::{EINVAL, ENOMEM};
 use alloc::vec::Vec;
 
@@ -25,17 +25,14 @@ const MS_SILENT: u64 = 0x8000;
 /// mount(2): the access-time policy this kernel already applies. Accepted
 /// and ignored.
 const MS_RELATIME: u64 = 1 << 21;
-/// mount(2): MS_PRIVATE and MS_SLAVE, which ask that no mount or unmount here
-/// reach another namespace, or that only a peer's reach this one. Every mount
-/// here is private and none has a peer, so both are so already.
+/// mount(2): how mounts and unmounts spread (`Propagation`).
+const MS_UNBINDABLE: u64 = 1 << 17;
 const MS_PRIVATE: u64 = 1 << 18;
 const MS_SLAVE: u64 = 1 << 19;
-/// mount(2): MS_UNBINDABLE and MS_SHARED. This kernel has no peer groups and
-/// binds any mount, so a change to either propagation type is refused.
-const PROPAGATION: u64 = 1 << 17 | MS_PRIVATE | MS_SLAVE | 1 << 20;
-/// mount(2): MS_REC, which asks a bind for the submounts as well. Refused on
-/// a bind: a plain bind in its place would silently leave them out. A change
-/// of propagation type takes it, with the same effect either way.
+const MS_SHARED: u64 = 1 << 20;
+const PROPAGATION: u64 = MS_UNBINDABLE | MS_PRIVATE | MS_SLAVE | MS_SHARED;
+/// mount(2): MS_REC, which asks a bind, or a change of propagation type, for the
+/// submounts as well.
 const MS_REC: u64 = 0x4000;
 /// mount(2): MS_MGC_VAL, in the top 16 bits of a 32-bit word, "is ignored if
 /// specified".
@@ -226,9 +223,11 @@ pub enum Operation {
     New,
     /// MS_REMOUNT; with MS_BIND, `mount_only`: the per-mount flags alone.
     Remount { mount_only: bool },
-    /// MS_PRIVATE or MS_SLAVE, which every mount is already.
-    Private,
-    Bind,
+    /// MS_SHARED, MS_PRIVATE, MS_UNBINDABLE, or, without a type, MS_SLAVE; with `below`
+    /// for the mounts on that one too (MS_REC).
+    Propagation { to: Option<Propagation>, below: bool },
+    /// With `below`, the mounts below the directory too (MS_REC).
+    Bind { below: bool },
     Move,
 }
 
@@ -256,17 +255,18 @@ pub fn parse(word: u64) -> Result<Request, Errno> {
     let operation = if word & PROPAGATION != 0 {
         // "The only other flags that can be specified while changing the
         // propagation type are MS_REC and MS_SILENT."
-        return match word & !(MS_REC | MS_SILENT) {
-            MS_PRIVATE | MS_SLAVE => Ok(Request { operation: Operation::Private, flags }),
-            _ => Err(Errno(EINVAL)),
+        let to = match word & !(MS_REC | MS_SILENT) {
+            MS_SHARED => Some(Propagation::Shared(0)),
+            MS_PRIVATE => Some(Propagation::Private),
+            MS_UNBINDABLE => Some(Propagation::Unbindable),
+            MS_SLAVE => None,
+            _ => return Err(Errno(EINVAL)),
         };
+        return Ok(Request { operation: Operation::Propagation { to, below: word & MS_REC != 0 }, flags });
     } else if word & MS_REMOUNT != 0 {
         Operation::Remount { mount_only: word & MS_BIND != 0 }
     } else if word & MS_BIND != 0 {
-        if word & MS_REC != 0 {
-            return Err(Errno(EINVAL));
-        }
-        return Ok(Request { operation: Operation::Bind, flags });
+        return Ok(Request { operation: Operation::Bind { below: word & MS_REC != 0 }, flags });
     } else if word & MS_MOVE != 0 {
         return Ok(Request { operation: Operation::Move, flags });
     } else {

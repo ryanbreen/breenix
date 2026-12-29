@@ -121,7 +121,7 @@ fn populated_create_write_unlink_grants_equal_remaining_debt() {
     }
     let parent = fs.getattr(tmp).unwrap().attrs;
     for (i, (name, ino)) in inodes.into_iter().enumerate() {
-        fs.remove(tmp, name.as_bytes(), Remove { directory: false, expected: ino, owner: 0, parent }).unwrap();
+        fs.remove(tmp, name.as_bytes(), Remove { directory: false, expected: ino, owner: Kuid::ROOT, parent }).unwrap();
         owed.observe(&fs, &alloc::format!("unlink/{i}"), false);
     }
     // A grant held between admission and completion belongs in the equality.

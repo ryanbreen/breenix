@@ -77,7 +77,7 @@ pub mod object {
         shut: AtomicU8,
         seq: AtomicU64,
         opts: spin::Mutex<SockOpts>,
-        uid: u32,
+        uid: crate::attrs::Kuid,
         pub groups4: Groups4,
         pub groups6: Groups6,
     }
@@ -88,7 +88,7 @@ pub mod object {
                 shut: AtomicU8::new(0),
                 seq: AtomicU64::new(0),
                 opts: spin::Mutex::new(SockOpts::new()),
-                uid: crate::process::privilege::EUID.get(),
+                uid: crate::attrs::Kuid::stored(crate::process::privilege::EUID.get()),
                 groups4: Groups4::new(),
                 groups6: Groups6::new(),
             }
@@ -157,7 +157,7 @@ pub mod object {
         pub fn recverr(&self) -> bool {
             self.with_opts(|o| o.recverr)
         }
-        pub fn port_group(&self) -> Option<u32> {
+        pub fn port_group(&self) -> Option<crate::attrs::Kuid> {
             self.with_opts(|o| o.reuseport).then_some(self.uid)
         }
         pub fn rcv_deadline(&self) -> Option<u64> {

@@ -2,6 +2,7 @@
 #![cfg(test)]
 #![feature(allocator_api)]
 extern crate alloc;
+use attrs::{Kgid, Kuid};
 
 #[path = "../../test-support/masked.rs"]
 mod masked;
@@ -44,7 +45,7 @@ fn spare_counts_the_description_until_the_last_io_or_rights_reference() {
 fn virtual_directory_survives_descriptor_snapshot() {
     use fd::{FdKind, FileDescriptor};
     let proc = FdKind::ProcfsDirectory {
-        path: "/proc/1".into(), inode: 10, owner: (1, 2),
+        path: "/proc/1".into(), inode: 10, owner: (Kuid::stored(1), Kgid::stored(2)),
     };
     for (kind, path) in [
         (proc, "/proc/1"),
@@ -176,7 +177,7 @@ pub mod fs {
             /// The texts made so far. The second and the later ones tell their number.
             pub static TEXTS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
         }
-        pub fn open_entry(entry: ProcEntryType, read: bool) -> Result<Content, i32> {
+        pub fn open_entry(entry: ProcEntryType, read: bool, _: &crate::process::pid_ns::PidNs) -> Result<Content, i32> {
             TEXTS.set(TEXTS.get() + 1);
             match entry {
                 ProcEntryType::Gone(errno) if TEXTS.get() > 1 => Err(errno),
@@ -239,8 +240,8 @@ pub mod fs {
         pub struct SetAttr {
             pub expected: Option<crate::attrs::InodeAttrs>,
             pub mode: Option<u16>,
-            pub uid: Option<u32>,
-            pub gid: Option<u32>,
+            pub uid: Option<crate::attrs::Kuid>,
+            pub gid: Option<crate::attrs::Kgid>,
             pub atime: Option<Timestamp>,
             pub mtime: Option<Timestamp>,
         }
@@ -860,32 +861,26 @@ pub mod time {
 pub mod capability;
 #[path = "../../../kernel/src/process/credentials.rs"]
 pub mod credentials;
+#[path = "../../test-support/namespaces.rs"]
+pub mod namespaces;
 pub mod process {
     pub use crate::capability;
+    pub use crate::namespaces::{namespace, pid_ns, user_ns};
+    pub const RESERVED_INIT_PID: u64 = 1;
     pub fn process_manager_hold() -> u64 {
         1
     }
-    use alloc::sync::Arc;
-    #[derive(Clone, Copy, Debug)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
     pub struct ProcessId(pub u64);
     impl ProcessId {
-        pub fn new(value: u64) -> Self {
+        pub const fn new(value: u64) -> Self {
             Self(value)
         }
         pub fn as_u64(self) -> u64 {
             self.0
         }
     }
-    pub struct Ids {
-        pub uid: u32,
-        pub gid: u32,
-        pub euid: u32,
-        pub egid: u32,
-        pub fsuid: u32,
-        pub fsgid: u32,
-        pub groups: Arc<alloc::vec::Vec<u32>>,
-        pub capabilities: capability::Capabilities,
-    }
+    pub use credentials::ProcessCredentials as Ids;
     /// The host's working-directory context holds only the file creation mask.
     pub struct Dirs {
         pub umask: u32,
@@ -897,6 +892,7 @@ pub mod process {
     }
     pub struct Process {
         pub cred: Ids,
+        pub pid_ns: pid_ns::PidNs,
         pub cwd: Dirs,
         pub limits: limits::Limits,
         pub fd_table: crate::fd::FdTable,
@@ -907,6 +903,9 @@ pub mod process {
     impl Namespaces {
         pub fn space(&self) -> usize {
             0
+        }
+        pub fn space_owner(&self) -> user_ns::UserNs {
+            user_ns::UserNs::FIRST
         }
     }
     /// The caller's UTS and IPC namespaces.
@@ -941,13 +940,9 @@ pub mod process {
     }
     pub fn manager() -> Option<Manager> {
         MANAGER.with(|m| m.borrow().as_ref().map(|m| {
-            let ids = &m.0.cred;
             Manager(Process {
-                cred: Ids {
-                    uid: ids.uid, gid: ids.gid, euid: ids.euid, egid: ids.egid, fsuid: ids.fsuid, fsgid: ids.fsgid,
-                    groups: ids.groups.clone(),
-                    capabilities: ids.capabilities,
-                },
+                cred: m.0.cred.clone(),
+                pid_ns: m.0.pid_ns.clone(),
                 cwd: Dirs { umask: m.0.cwd.umask },
                 limits: limits::Limits,
                 fd_table: m.0.fd_table.share(),
@@ -1264,8 +1259,8 @@ fn ipc_file_defaults_and_downcast() {
     assert_eq!(object.truncate(8), Err(22));
     assert_eq!(object.poll_events(), 0);
     let cred = permissions::Credentials::kernel();
-    assert_eq!(object.chmod(0o600, &cred), Err(22));
-    assert_eq!(object.chown(1, 2, &cred), Err(22));
+    let owner = crate::fs::vfs::attributes::AttributeChange::Owner(None, None);
+    assert_eq!(object.change(owner, &cred), Err(22));
     assert_eq!(object.getdents(0, 4096), Err(20));
     assert_eq!(object.statfs_magic(), 0x01021994);
     assert_eq!(object.write(&[], false), Err(22));
@@ -1711,8 +1706,8 @@ fn anonymous_pipe_inode_is_stable_for_all_references_and_distinct_per_pipe() {
     let sent = pipe.clone();
     let received = sent.clone();
     let (reader, writer) = pipe::create_pipe(pipe::PipeUser::KERNEL).unwrap();
-    reader.lock().owner = (42, 7);
-    assert_eq!(writer.lock().owner, (42, 7));
+    reader.lock().owner = (Kuid::stored(42), Kgid::stored(7));
+    assert_eq!(writer.lock().owner, (Kuid::stored(42), Kgid::stored(7)));
     let inode = pipe.lock().inode();
     assert_ne!(inode, 0);
     assert_eq!(pipe.lock().inode(), inode);
@@ -1909,7 +1904,7 @@ pub mod tty {
             pub slave_writers: WaitQueue,
             pub pty_num: u32,
             pub master_refcount: AtomicUsize,
-            pub slave_owner: (u32, u32, u32),
+            pub slave_owner: crate::attributes::Metadata,
             slave_refcount: AtomicUsize,
             slave_was_opened: AtomicBool,
         }
@@ -1928,7 +1923,7 @@ pub mod tty {
                     slave_writers: WaitQueue::new(),
                     pty_num: 0,
                     master_refcount: AtomicUsize::new(1),
-                    slave_owner: (uid, 0, mode),
+                    slave_owner: (crate::attrs::Kuid::stored(uid), crate::attrs::Kgid::ROOT, mode),
                     slave_refcount: AtomicUsize::new(0),
                     slave_was_opened: AtomicBool::new(false),
                 }
@@ -1939,7 +1934,7 @@ pub mod tty {
             pub fn master_closed(&self) -> bool {
                 false
             }
-            pub fn slave_owner(&self) -> (u32, u32, u32) {
+            pub fn slave_owner(&self) -> crate::attributes::Metadata {
                 self.slave_owner
             }
             pub fn revoked_since(&self, _: u64) -> bool {

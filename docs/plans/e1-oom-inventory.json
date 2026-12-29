@@ -2758,6 +2758,7 @@
     "MountTable::copy_space",
     "MountTable::insert",
     "MountTable::insert_beside",
+    "MountTable::insert_tree",
     "MountTable::pivot",
     "MountTable::split",
     "copy_bytes"
@@ -2835,7 +2836,9 @@
     "bind_source",
     "info_rows",
     "mount_point",
-    "storage_mounts"
+    "mounts_on",
+    "storage_mounts",
+    "virtual_source"
    ],
    "status": "converted",
    "reason": "Each copy reserves its exact length, and info_rows and storage_mounts reserve a row for every entry under the table's lock."
@@ -2847,6 +2850,7 @@
    "rollback": "before the table changes, or discard the unpublished text",
    "functions": [
     "Text::write_str",
+    "below_bind",
     "bind_object",
     "entry::cover",
     "entry::pivot_root",
@@ -5580,6 +5584,7 @@
    "functions": [
     "ProcessManager::build_process_at",
     "ProcessManager::build_process_with_argv_at",
+    "ProcessManager::choose_numbers",
     "ProcessManager::choose_pid",
     "ProcessManager::create_init_process_with_argv_at",
     "ProcessManager::create_process",
@@ -5623,6 +5628,39 @@
     "ProcessManager::fork_process_with_page_table",
     "ProcessManager::prepare_fork_fds"
    ]
+  },
+  {
+   "file": "kernel/src/process/ns_limits.rs",
+   "owner": "E1-13",
+   "error": "ENOMEM",
+   "rollback": "before the namespace is made",
+   "functions": [
+    "charge"
+   ],
+   "status": "converted",
+   "reason": "The lines for every level are reserved before the first count goes up."
+  },
+  {
+   "file": "kernel/src/process/pid_ns.rs",
+   "owner": "E1-13",
+   "error": "ENOMEM",
+   "rollback": "before the process is published; the numbers taken at other levels are given back",
+   "functions": [
+    "Numbers::give"
+   ],
+   "status": "converted",
+   "reason": "Both lists reserve a row before either gets one."
+  },
+  {
+   "file": "kernel/src/process/user_ns.rs",
+   "owner": "E1-13",
+   "error": "ENOMEM",
+   "rollback": "before the map is written",
+   "functions": [
+    "parse"
+   ],
+   "status": "converted",
+   "reason": "A try_reserve secures the room before each push."
   },
   {
    "file": "kernel/src/process/process.rs",
@@ -5857,6 +5895,17 @@
    ],
    "status": "converted",
    "reason": "copy and give reserve exactly what they extend by, and both queues reserve a slot before push_back. ErrorQueue::take, Wants::tell, tell_pktinfo, and tell_ttl push to ControlList, a fixed array, and Report::tell calls ErrorQueue::push. push_path reserves one entry before the push. take pushes into the message's fixed control list. Stamp::tell pushes to the fixed ControlList too."
+  },
+  {
+   "file": "kernel/src/socket/control.rs",
+   "owner": "E1-16",
+   "error": "none",
+   "rollback": "nothing to undo",
+   "functions": [
+    "ControlList::tell_words"
+   ],
+   "status": "converted",
+   "reason": "It pushes into ControlList, a fixed array."
   },
   {
    "file": "kernel/src/socket/filter.rs",

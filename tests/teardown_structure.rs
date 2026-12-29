@@ -4058,6 +4058,9 @@ const ALLOCATE_ORDINARY_PID_CALLS: &[(&str, &str, usize)] = &[
     // #1360/#1361: both architectures' production fork allocates its child's PID
     // in the one shared begin_fork, before the parent's copy claim is taken.
     ("kernel/src/process/manager.rs", "impl ProcessManager::fn begin_fork", 1),
+    // set_tid of a child in a created PID namespace names its number there, and not
+    // the kernel's own.
+    ("kernel/src/process/manager.rs", "impl ProcessManager::fn choose_numbers", 1),
     // E1-13: spawn reserves its parent's children and the ready queue first,
     // then builds the child with a PID of its own rather than through
     // create_process_with_argv.
@@ -10434,7 +10437,7 @@ fn keyed_row_lookups_go_through_the_tombstone_predicates() {
         &mut failures,
         "only the reparenting walk may read tombstones for ancestry",
         predicate_body(manager, "reaper_ancestor")
-            == Some("{self.get(pid).map(|row|(row.parent,!row.is_terminated()&&!row.exit_started,row.reaper.is_subreaper(),))}".to_owned())
+            == Some("{self.get(pid).filter(|row|row.pid_ns==*within).map(|row|(row.parent,!row.is_terminated()&&!row.exit_started,row.reaper.is_subreaper(),))}".to_owned())
             && tombstone_reports_terminated(source(&sources, "kernel/src/process/process.rs")),
     );
     record(

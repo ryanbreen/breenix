@@ -153,7 +153,7 @@ pub fn sys_timerfd_create(clock: i32, flags: u32) -> SyscallResult {
         if flags & !(TFD_CLOEXEC | TFD_NONBLOCK) != 0 {
             return Err(EINVAL as u64);
         }
-        if clock.is_alarm() && !crate::fs::permissions::Credentials::current(false)?.has(crate::process::capability::WAKE_ALARM) {
+        if clock.is_alarm() && !crate::fs::permissions::Credentials::current(false)?.has(crate::process::capability::WAKE_ALARM, crate::process::user_ns::Over::First) {
             return Err(EPERM as u64);
         }
         let clockwork = Clockwork { timer: IrqSafeMutex::new(Timer::new(clock)), waits: WaitQueue::new() };

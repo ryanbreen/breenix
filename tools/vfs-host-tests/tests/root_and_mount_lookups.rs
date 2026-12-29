@@ -200,7 +200,7 @@ fn no_lookup_leads_out_of_a_chroot_at_a_bind_mount() {
     let top = file(fs, root, b"top");
     let jail = directory(fs, fs.lookup(root, b"b").unwrap(), b"jail");
     let leaf = furnish(fs, jail);
-    mount_ops::bind(tree.root, fs.open(jail).unwrap(), tree.at_root(b"a")).unwrap();
+    mount_ops::bind(tree.root, fs.open(jail).unwrap(), tree.at_root(b"a"), false).unwrap();
     let caller = Caller::new();
     warm(b"/b/jail/d/leaf", &own());
     warm(b"/a/d/leaf", &own());
@@ -219,7 +219,7 @@ fn a_bind_mount_in_a_chroot_ends_at_its_top() {
     let shown = directory(fs, b, b"shown");
     let (leaf, beside) = (file(fs, shown, b"leaf"), file(fs, b, b"beside"));
     let point = directory(fs, a, b"m");
-    mount_ops::bind(tree.root, fs.open(shown).unwrap(), tree.place(tree.root, a, b"m", b"/a/m")).unwrap();
+    mount_ops::bind(tree.root, fs.open(shown).unwrap(), tree.place(tree.root, a, b"m", b"/a/m"), false).unwrap();
     let bound = at(b"/a/m");
     let caller = Caller::new();
     warm(b"/a/m/leaf", &own());
@@ -260,7 +260,7 @@ fn the_link_to_the_own_root_leads_no_further() {
     let leaf = furnish(jail.as_ref(), top);
     directory(jail.as_ref(), top, b"proc");
     let place = tree.place(id, top, b"proc", b"/a/proc");
-    mount_ops::new_virtual(place, "proc", RW, b"proc".to_vec()).unwrap();
+    mount_ops::new_virtual(place, "proc", RW, b"proc".to_vec(), crate::process::pid_ns::PidNs::FIRST).unwrap();
     let caller = Caller::new();
     warm(b"/a/d/leaf", &own());
     warm(b"/top", &own());
@@ -286,7 +286,7 @@ fn a_chroot_in_another_namespace_has_that_ones_mounts() {
     file(fs, fs.root().unwrap(), b"top");
     let copy = Copy::new();
     // Mounted in the copy alone.
-    mount_ops::new_tmpfs(tree.place(copy.of(tree.root), a, b"m", b"/a/m"), b"t".to_vec(), RW, b"").unwrap();
+    mount_ops::new_tmpfs(tree.place(copy.of(tree.root), a, b"m", b"/a/m"), b"t".to_vec(), RW, b"", &Credentials::kernel()).unwrap();
     let inner = copy.walk(b"/a/m").unwrap().0;
     let (over, over_root) = root_of(inner);
     let shown = file(over.as_ref(), over_root.ino, b"other");
@@ -327,10 +327,10 @@ fn every_mount_of_one_filesystem_has_fast_lookups_and_its_own_flags() {
     let point = directory(fs, deep, b"in");
     // The whole of it at /b, one folder at "/a b", and that folder once more
     // below itself, two mounts away from the root.
-    mount_ops::bind(tree.root, fs.open(root).unwrap(), tree.at_root(b"b")).unwrap();
-    mount_ops::bind(tree.root, fs.open(sub).unwrap(), tree.at_root(b"a b")).unwrap();
+    mount_ops::bind(tree.root, fs.open(root).unwrap(), tree.at_root(b"b"), false).unwrap();
+    mount_ops::bind(tree.root, fs.open(sub).unwrap(), tree.at_root(b"a b"), false).unwrap();
     let (whole, folder) = (at(b"/b"), at(b"/a b"));
-    mount_ops::bind(tree.root, fs.open(sub).unwrap(), tree.place(folder, deep, b"in", b"/a b/deep/in")).unwrap();
+    mount_ops::bind(tree.root, fs.open(sub).unwrap(), tree.place(folder, deep, b"in", b"/a b/deep/in"), false).unwrap();
     let inner = at(b"/a b/deep/in");
     let flags = [
         (whole, RO),
@@ -342,7 +342,7 @@ fn every_mount_of_one_filesystem_has_fast_lookups_and_its_own_flags() {
         mount_ops::remount(id, true, flags, b"").unwrap();
     }
     // A tmpfs covers the folder in the root mount, and in no other.
-    mount_ops::new_tmpfs(tree.place(tree.root, sub, b"deep", b"/a/sub/deep"), b"t".to_vec(), RW, b"").unwrap();
+    mount_ops::new_tmpfs(tree.place(tree.root, sub, b"deep", b"/a/sub/deep"), b"t".to_vec(), RW, b"", &Credentials::kernel()).unwrap();
     let over = at(b"/a/sub/deep");
     let (covering, top) = root_of(over);
     let above = file(covering.as_ref(), top.ino, b"leaf");
@@ -402,7 +402,7 @@ fn the_top_of_a_bind_mount_is_let_go_with_the_mount() {
     let fs = tree.fs.as_ref();
     let root = fs.root().unwrap();
     let sub = directory(fs, root, b"sub");
-    mount_ops::bind(tree.root, fs.open(sub).unwrap(), tree.at_root(b"b")).unwrap();
+    mount_ops::bind(tree.root, fs.open(sub).unwrap(), tree.at_root(b"b"), false).unwrap();
     let caller = Caller::new();
     directory(fs, sub, b"d");
     warm(b"/b/d", &own());
@@ -413,4 +413,49 @@ fn the_top_of_a_bind_mount_is_let_go_with_the_mount() {
     rmdir(&caller, b"/sub");
     assert!(held.upgrade().is_none(), "the cache holds a directory that is no mount's top any more");
     assert_eq!(fs.getattr(sub), Err(Errno(ENOENT)));
+}
+
+// mount(2): "Since Linux 2.4 ... multiple mounts can be stacked on the same
+// mount point": a pathname leads to the last one, and umount(2) shows the one
+// below it again.
+#[test]
+fn a_mount_on_a_mount_is_what_a_pathname_finds_until_it_goes() {
+    let tree = breenfs();
+    let root = tree.fs.root().unwrap();
+    let caller = Caller::new();
+    let on = |(id, ino): (usize, u64)| mount_ops::Place {
+        path: b"/a".to_vec(), cover: (id, ino), parent: (id, ino), custody: Arc::new(()), claim: None,
+    };
+    let filled = |name: &[u8]| {
+        let (id, ino) = opened(b"/a", &own()).unwrap();
+        file(root_of(id).0.as_ref(), ino, name);
+        warm(&[b"/a/", name].concat(), &own());
+        (id, ino)
+    };
+    let tmpfs = |place| mount_ops::new_tmpfs(place, b"t".to_vec(), RW, b"", &Credentials::kernel()).unwrap();
+    tmpfs(tree.at_root(b"a"));
+    let low = filled(b"low");
+    tmpfs(on(low));
+    let high = filled(b"high");
+    mount_ops::new_virtual(on(high), "proc", RW, b"p".to_vec(), crate::process::pid_ns::PidNs::FIRST).unwrap();
+    let proc = resolve_from(b"/a", true, None, &own()).unwrap().entered.unwrap();
+    assert_eq!(registry::virtual_kind(proc), Some("proc"));
+    // getcwd(2) names the one directory that all three are on, once.
+    assert_eq!(caller.chdir(b"/a"), Ok("/a".into()));
+    tmpfs(on((proc, 0)));
+    let last = opened(b"/a", &own()).unwrap();
+    assert_eq!((registry::virtual_kind(last.0), caller.chdir(b"/a")), (None, Ok("/a".into())));
+    directory(root_of(last.0).0.as_ref(), last.1, b"in");
+    assert_eq!((caller.chdir(b"in"), caller.chdir(b"../..")), (Ok("/a/in".into()), Ok("/".into())));
+    mount_ops::unmount(last.0, last.1, false).unwrap().unwrap();
+    registry::unmount(proc, false).unwrap();
+    assert_eq!((caller.chdir(b"/a"), caller.chdir(b"..")), (Ok("/a".into()), Ok("/".into())));
+
+    let seen = || [&b"/a/low"[..], b"/a/high"].map(|path| stat(path, &own()).is_ok());
+    assert_eq!((opened(b"/a", &own()), seen()), (Ok(high), [false, true]));
+    assert_eq!(opened(b"/a/..", &own()), Ok((tree.root, root)));
+    mount_ops::unmount(high.0, high.1, false).unwrap().unwrap();
+    assert_eq!((opened(b"/a", &own()), seen()), (Ok(low), [true, false]));
+    mount_ops::unmount(low.0, low.1, false).unwrap().unwrap();
+    assert_eq!(opened(b"/a", &own()).unwrap().0, tree.root);
 }

@@ -1187,7 +1187,7 @@ impl FileSystem for Fat {
                 return Err(Errno(EAGAIN));
             }
             let options = state.options;
-            let foreign = wanted.uid.is_some_and(|uid| uid != options.uid) || wanted.gid.is_some_and(|gid| gid != options.gid);
+            let foreign = wanted.uid.is_some_and(|uid| uid.number() != options.uid) || wanted.gid.is_some_and(|gid| gid.number() != options.gid);
             let mode = wanted.mode.map(u32::from);
             if (foreign || mode.is_some_and(|mode| mode & 0o7000 != 0)) && !options.quiet {
                 return Err(Errno(EPERM));

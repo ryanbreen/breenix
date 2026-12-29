@@ -301,10 +301,10 @@ impl ShmFile {
             _ => 6,
         } | if flags & O_TRUNC != 0 { 2 } else { 0 };
         let (mode, uid, gid, _) = self.object.metadata();
-        if !cred.may(crate::fs::attrs::InodeAttrs::new(mode, uid, gid), wanted) {
+        if !cred.may(crate::fs::attrs::InodeAttrs::of(mode, uid, gid), wanted) {
             return Err(errno::EACCES as u64);
         }
-        if flags & crate::syscall::fs::O_NOATIME != 0 && !cred.owns(uid) {
+        if flags & crate::syscall::fs::O_NOATIME != 0 && !cred.owns(crate::fs::attrs::InodeAttrs::of(mode, uid, gid)) {
             return Err(errno::EPERM as u64);
         }
         let writer = (wanted & 2 != 0).then(|| super::object::Writer::new(&self.object)).transpose()?;
@@ -327,7 +327,7 @@ impl ShmFile {
     /// truncate(2) by the file's link in /proc/PID/fd.
     pub(crate) fn truncate_by_name(&self, len: u64, cred: &crate::fs::permissions::Credentials) -> Result<(), u64> {
         let (mode, uid, gid, _) = self.object.metadata();
-        if !cred.may(crate::fs::attrs::InodeAttrs::new(mode, uid, gid), 2) {
+        if !cred.may(crate::fs::attrs::InodeAttrs::of(mode, uid, gid), 2) {
             return Err(errno::EACCES as u64);
         }
         let _writer = super::object::Writer::new(&self.object)?;
@@ -403,16 +403,12 @@ impl IpcFile for ShmFile {
         st.st_blksize = 4096;
         st.st_blocks = (self.object.allocated_pages() * 8) as i64;
     }
-    fn chmod(&self, mode: u32, cred: &crate::fs::permissions::Credentials) -> Result<(), u64> {
-        self.object.chmod(mode, cred)
-    }
-    fn chown(
+    fn change(
         &self,
-        uid: u32,
-        gid: u32,
+        change: crate::fs::vfs::attributes::AttributeChange,
         cred: &crate::fs::permissions::Credentials,
     ) -> Result<(), u64> {
-        self.object.chown(uid, gid, cred)
+        self.object.change(change, cred)
     }
     fn seek(&self, offset: i64, whence: i32) -> Result<u64, u64> {
         let mut position = self.position.enter()?;
@@ -623,10 +619,10 @@ pub fn open_path(
                     _ => 6,
                 } | if flags & O_TRUNC != 0 { 2 } else { 0 };
                 let (mode, uid, gid, _) = object.metadata();
-                if flags & crate::syscall::fs::O_NOATIME != 0 && !cred.owns(uid) {
+                if flags & crate::syscall::fs::O_NOATIME != 0 && !cred.owns(crate::fs::attrs::InodeAttrs::of(mode, uid, gid)) {
                     return Err(errno::EPERM as u64);
                 }
-                if !cred.may(crate::fs::attrs::InodeAttrs::new(mode, uid, gid), wanted) {
+                if !cred.may(crate::fs::attrs::InodeAttrs::of(mode, uid, gid), wanted) {
                     return Err(errno::EACCES as u64);
                 }
                 let mut file = ShmFile::on(object.clone(), flags & 3 != 0);
@@ -684,7 +680,7 @@ pub fn unlink_path(path: &str) -> Option<SyscallResult> {
                 .ok_or(errno::ENOENT as u64)?;
             let object = &names[index].object;
             // The flat directory is mode 1777: only the owner or CAP_FOWNER unlinks.
-            if !cred.owns(object.metadata().1) {
+            if !cred.owns(object.attrs()) {
                 return Err(errno::EPERM as u64);
             }
             object.unlink();
@@ -708,7 +704,7 @@ pub(crate) fn named(path: &str) -> Option<Option<Arc<ShmObject>>> {
 /// The permissions of a file in memory, its st_dev, and its st_ino.
 pub(crate) fn facts(object: &ShmObject) -> (crate::fs::attrs::InodeAttrs, u64, u64) {
     let (mode, uid, gid, _) = object.metadata();
-    (crate::fs::attrs::InodeAttrs::new(mode, uid, gid), device(), object.ino())
+    (crate::fs::attrs::InodeAttrs::of(mode, uid, gid), device(), object.ino())
 }
 pub fn virtual_entry(path: &str) -> Option<Option<bool>> {
     Some(match component(path)? {
@@ -843,7 +839,7 @@ pub fn access_path(
             .map(|e| e.object.clone())
             .ok_or(errno::ENOENT as u64)?;
         let (bits, uid, gid, _) = object.metadata();
-        if cred.may(crate::fs::attrs::InodeAttrs::new(bits, uid, gid), mode) {
+        if cred.may(crate::fs::attrs::InodeAttrs::of(bits, uid, gid), mode) {
             Ok(0)
         } else {
             Err(errno::EACCES as u64)
@@ -922,8 +918,8 @@ pub fn link_path(old: &str, new: &str) -> Option<SyscallResult> {
             .object
             .clone();
         let (mode, uid, gid, _) = object.metadata();
-        if !cred.owns(uid)
-            && (!cred.may(crate::fs::attrs::InodeAttrs::new(mode, uid, gid), 6) || mode & 0o6000 != 0)
+        if !cred.owns(crate::fs::attrs::InodeAttrs::of(mode, uid, gid))
+            && (!cred.may(crate::fs::attrs::InodeAttrs::of(mode, uid, gid), 6) || mode & 0o6000 != 0)
         {
             return Err(errno::EPERM as u64);
         }
@@ -972,7 +968,7 @@ pub fn rename_path(old: &str, new: &str, no_replace: bool) -> Option<SyscallResu
                 .iter()
                 .position(|e| e.name == old)
                 .ok_or(errno::ENOENT as u64)?;
-            if !cred.owns(names[from].object.metadata().1) {
+            if !cred.owns(names[from].object.attrs()) {
                 return Err(errno::EPERM as u64);
             }
             let target = names.iter().position(|e| e.name == new);
@@ -983,7 +979,7 @@ pub fn rename_path(old: &str, new: &str, no_replace: bool) -> Option<SyscallResu
                 return Ok(0);
             }
             if let Some(to) = target {
-                if !cred.owns(names[to].object.metadata().1) {
+                if !cred.owns(names[to].object.attrs()) {
                     return Err(errno::EPERM as u64);
                 }
             }

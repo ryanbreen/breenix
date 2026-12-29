@@ -9,6 +9,7 @@ pub mod pair;
 // Re-export PtyPair for external use
 pub use pair::PtyPair;
 
+use crate::fs::attrs::{Kgid, Kuid};
 use crate::ipc::fd::{FdKind, FileDescriptor};
 use crate::syscall::errno::{EACCES, EIO, ENOENT, ENOMEM, ENOSPC, ESRCH};
 use crate::syscall::SyscallResult;
@@ -33,13 +34,13 @@ pub fn init() {
 
 /// Allocate a new pair whose slave belongs to root, for the kernel's own use.
 pub fn allocate() -> Result<Arc<PtyPair>, i32> {
-    allocate_for(0, 0)
+    allocate_for(Kuid::ROOT, Kgid::ROOT)
 }
 
 /// Allocate a new pair with the lowest free number (as devpts does), its
 /// slave belonging to `uid` and `gid`. ENOSPC when every number is taken,
 /// ENOMEM when the pair cannot be allocated.
-pub fn allocate_for(uid: u32, gid: u32) -> Result<Arc<PtyPair>, i32> {
+pub fn allocate_for(uid: Kuid, gid: Kgid) -> Result<Arc<PtyPair>, i32> {
     let mut table = PTY_TABLE.lock();
     let slot = table.iter().position(Option::is_none).ok_or(ENOSPC)?;
     let pair = Arc::try_new(PtyPair::try_new(slot as u32, uid, gid)?).map_err(|_| ENOMEM)?;
@@ -193,7 +194,7 @@ pub fn open_slave(
         _ => 0o6,
     };
     let (uid, gid, mode) = pair.slave_owner();
-    if !cred.may(crate::fs::attrs::InodeAttrs::new(mode, uid, gid), wanted) {
+    if !cred.may(crate::fs::attrs::InodeAttrs::of(mode, uid, gid), wanted) {
         return Err(EACCES);
     }
     // Under the table lock the closed mark and the master count agree, and

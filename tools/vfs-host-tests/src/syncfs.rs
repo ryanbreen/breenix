@@ -102,7 +102,7 @@ fn served(file: u64) -> FileDescriptor {
 #[test]
 fn a_freeze_is_of_the_filesystem_that_holds_the_name() {
     use crate::vfs::{mount_request::TmpfsOptions, FileSystem};
-    let fs = crate::tmpfs::Tmpfs::new(4_723_001, TmpfsOptions::default(), false).unwrap();
+    let fs = crate::tmpfs::Tmpfs::new(4_723_001, TmpfsOptions::default(), crate::statfs_support::BY_ROOT, false).unwrap();
     let node = fs.open(fs.root().unwrap()).unwrap();
     let fifo = Arc::new(crate::Mutex::new(Fifo { handle: Some(node.clone()) }));
     let named = [

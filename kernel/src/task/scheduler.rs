@@ -9464,6 +9464,9 @@ pub(crate) fn with_off_cpu_thread<R>(
 pub fn adopt_exec_owner(thread_id: u64, pid: u64) {
     with_thread_mut(thread_id, |thread| {
         thread.owner_pid = Some(pid);
+        if thread.ns_number != 0 {
+            thread.ns_number = thread.cpu_account.as_ref().map_or(0, |account| account.shown_id);
+        }
         if let Some(stack) = thread.kernel_stack_allocation.as_mut() {
             stack.set_owner_pid(Some(pid));
         }
@@ -9471,7 +9474,7 @@ pub fn adopt_exec_owner(thread_id: u64, pid: u64) {
         rq::publish_owner(thread);
     });
     #[cfg(target_arch = "aarch64")]
-    crate::arch_impl::aarch64::context_switch::renumber_current_thread(pid);
+    crate::arch_impl::aarch64::context_switch::renumber_current_thread(super::thread::current_number().unwrap_or(pid));
 }
 
 static CREATION_PUBLICATIONS: AtomicU64 = AtomicU64::new(0);

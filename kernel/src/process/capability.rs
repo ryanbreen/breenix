@@ -3,7 +3,8 @@
 //!
 //! Each thread has five sets and its securebits (`Capabilities`), in its row's
 //! `ProcessCredentials`. The kernel's checks read the effective set, one
-//! capability for each operation (`ProcessCredentials::has`,
+//! capability for each operation over the user namespace that owns its object
+//! (`process::user_ns`, `ProcessCredentials::has`,
 //! `fs::permissions::Credentials::has`, and `process::privilege`), and never the
 //! user ID. User ID 0 has its privileges since a change to it, or an exec with it,
 //! fills the sets (`after_ids`, `after_exec`).
@@ -93,6 +94,7 @@ pub const SYS_RESOURCE: u32 = 24;
 pub const SYS_TIME: u32 = 25;
 pub const SYS_TTY_CONFIG: u32 = 26;
 pub const MKNOD: u32 = 27;
+pub const SETFCAP: u32 = 31;
 const MAC_OVERRIDE: u32 = 32;
 pub const SYSLOG: u32 = 34;
 pub const WAKE_ALARM: u32 = 35;
@@ -141,9 +143,10 @@ impl Sets {
 /// How an exec stands to the capabilities (`Capabilities::after_exec`).
 #[derive(Clone, Copy, Debug)]
 pub struct Exec {
-    /// The real and the effective user ID that the program starts with.
-    pub real: u32,
-    pub effective: u32,
+    /// Whether the real and the effective user ID that the program starts with are
+    /// user 0 of its user namespace.
+    pub real_root: bool,
+    pub effective_root: bool,
     /// The file confers an identity: its set-user-ID or set-group-ID bit counts.
     pub set_id: bool,
     /// The exec may give nothing that the caller lacks (no_new_privs).
@@ -163,11 +166,16 @@ pub struct Capabilities {
 }
 
 impl Capabilities {
-    /// The first process's: init "begins with a full bounding set".
+    /// The first process's: init "begins with a full bounding set". So does the
+    /// first process of a new user namespace, and one that joins another, with "a
+    /// complete set of capabilities" there, the securebits "cleared"
+    /// (user_namespaces(7)).
     pub const ROOT: Self =
         Self { effective: ALL, permitted: ALL, inheritable: 0, bounding: ALL, ambient: 0, securebits: 0 };
 
-    pub fn has(&self, cap: u32) -> bool {
+    /// Whether the effective set holds `cap`, which is a right only over what the
+    /// thread's own user namespace owns (`user_ns::holds_over`).
+    fn has(&self, cap: u32) -> bool {
         holds(self.effective, cap)
     }
 
@@ -191,14 +199,14 @@ impl Capabilities {
         self.ambient
     }
 
-    /// The sets after the real, effective, and saved user IDs changed from `old` to
-    /// `new` ("Effect of user ID changes on capabilities"). SECBIT_KEEP_CAPS keeps
+    /// The sets after the real, effective, and saved user IDs changed, each being user
+    /// 0 of the thread's user namespace or not, from `old` to `new` ("Effect of user ID changes on capabilities"). SECBIT_KEEP_CAPS keeps
     /// the permitted set, and the effective one if the effective user ID was not 0.
-    pub fn after_ids(mut self, old: [u32; 3], new: [u32; 3]) -> Self {
+    pub fn after_ids(mut self, old: [bool; 3], new: [bool; 3]) -> Self {
         if self.securebits & NO_SETUID_FIXUP != 0 {
             return self;
         }
-        if old.contains(&0) && !new.contains(&0) {
+        if old.contains(&true) && !new.contains(&true) {
             self.ambient = 0;
             if self.securebits & KEEP_CAPS == 0 {
                 self.permitted = 0;
@@ -206,19 +214,20 @@ impl Capabilities {
             }
         }
         match (old[1], new[1]) {
-            (0, 1..) => self.effective = 0,
-            (1.., 0) => self.effective = self.permitted,
+            (true, false) => self.effective = 0,
+            (false, true) => self.effective = self.permitted,
             _ => (),
         }
         self
     }
 
-    /// The sets after the file-system user ID alone changed from `old` to `new`.
-    pub fn after_file_id(mut self, old: u32, new: u32) -> Self {
+    /// The sets after the file-system user ID alone changed, from user 0 or not to
+    /// user 0 or not.
+    pub fn after_file_id(mut self, old: bool, new: bool) -> Self {
         if self.securebits & NO_SETUID_FIXUP == 0 {
             match (old, new) {
-                (0, 1..) => self.effective &= !FILE_SET,
-                (1.., 0) => self.effective |= self.permitted & FILE_SET,
+                (true, false) => self.effective &= !FILE_SET,
+                (false, true) => self.effective |= self.permitted & FILE_SET,
                 _ => (),
             }
         }
@@ -233,8 +242,8 @@ impl Capabilities {
     /// capability would else have it back from the notional file sets.
     pub fn after_exec(self, exec: Exec) -> Self {
         let by_root = self.securebits & NOROOT == 0;
-        let file = if by_root && (exec.real == 0 || exec.effective == 0) { ALL } else { 0 };
-        let file_effective = by_root && exec.effective == 0;
+        let file = if by_root && (exec.real_root || exec.effective_root) { ALL } else { 0 };
+        let file_effective = by_root && exec.effective_root;
         let ambient = if exec.set_id { 0 } else { self.ambient };
         let mut permitted = self.inheritable & file | file & self.bounding | ambient;
         if exec.confined {

@@ -144,7 +144,7 @@ impl UfsFile {
             let parent = parent.ok_or(ENOENT as u64)?;
             let dir = path::parent_access(mount, parent, cred, None)?;
             let gid = if dir.mode & 0o2000 != 0 {
-                dir.gid
+                path::attrs(dir).gid
             } else {
                 cred.egid
             };
@@ -193,7 +193,7 @@ impl UfsFile {
         if access & 2 != 0 {
             super::may_write(entered)?;
         }
-        if flags & crate::syscall::fs::O_NOATIME != 0 && !cred.owns(path::attrs(attr).uid) {
+        if flags & crate::syscall::fs::O_NOATIME != 0 && !cred.owns(path::attrs(attr)) {
             return Err(EPERM as u64);
         }
         if !handle.opened && !cred.may(path::attrs(attr), access) {

@@ -51,7 +51,8 @@ pub fn sys_capget(hdrp: u64, datap: u64) -> SyscallResult {
             return Err(EINVAL as u64);
         }
         let sets = with_caller(|manager, caller| {
-            let named = if header.pid == 0 { caller } else { ProcessId::new(header.pid as u64) };
+            let own = crate::task::thread::current_pid_ns();
+            let named = if header.pid == 0 { caller } else { own.process(header.pid as u64) };
             manager.get_process(named).map(|row| row.cred.capabilities.sets()).ok_or(ESRCH as u64)
         })?;
         if datap != 0 {
@@ -69,7 +70,7 @@ pub fn sys_capset(hdrp: u64, datap: u64) -> SyscallResult {
         let (header, elements) = header(hdrp)?;
         let elements = elements.ok_or(EINVAL as u64)?;
         if header.pid != 0 {
-            let named = ProcessId::new(header.pid as i64 as u64);
+            let named = crate::task::thread::current_pid_ns().process(header.pid as i64 as u64);
             with_caller(|_, caller| if named == caller { Ok(()) } else { Err(EPERM as u64) })?;
         }
         if datap == 0 {

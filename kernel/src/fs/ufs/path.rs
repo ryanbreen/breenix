@@ -82,13 +82,13 @@ pub fn parent(mount: u64, node: u64) -> Result<(u64, Vec<u8>), u64> {
     Ok((parent, owned))
 }
 
-pub fn parent_access(mount: u64, parent: u64, cred: &Credentials, owner: Option<u32>) -> Result<Attr, u64> {
+pub fn parent_access(mount: u64, parent: u64, cred: &Credentials, victim: Option<Attr>) -> Result<Attr, u64> {
     let attr = getattr(mount, parent)?;
     if !attrs(attr).is_dir() { return Err(ENOTDIR as u64); }
     if attr.nlink == 0 { return Err(ENOENT as u64); }
     if !cred.may(attrs(attr), 3) { return Err(EACCES as u64); }
-    if let Some(owner) = owner {
-        if attr.mode & 0o1000 != 0 && cred.euid != attr.uid && !cred.owns(owner) {
+    if let Some(victim) = victim {
+        if attr.mode & 0o1000 != 0 && cred.euid != attrs(attr).uid && !cred.owns(attrs(victim)) {
             return Err(EPERM as u64);
         }
     }
@@ -101,7 +101,7 @@ pub fn mkdir(mount: u64, node: u64, parent: Option<u64>, name: &[u8], mode: u32,
     let attr = parent_access(mount, parent, cred, None)?;
     let inherit = attr.mode & 0o2000 != 0;
     super::may_write(mount)?;
-    let gid = if inherit { attr.gid } else { cred.egid };
+    let gid = if inherit { attrs(attr).gid } else { cred.egid };
     let mode = crate::syscall::fifo_policy::creation_mode(mode, cred, gid, inherit) as u32;
     let created = attribute(&named(mount, Op::Mkdir, parent, name, Some(mode))?, None)?;
     if !attrs(created).is_dir() { return Err(EIO as u64); }
@@ -116,7 +116,7 @@ pub fn remove(mount: u64, node: u64, parent: Option<u64>, name: &[u8], dir: bool
     super::may_write(mount)?;
     let attr = getattr(mount, node)?;
     let parent = parent.ok_or(EBUSY as u64)?;
-    parent_access(mount, parent, cred, Some(attr.uid))?;
+    parent_access(mount, parent, cred, Some(attr))?;
     if attrs(attr).is_dir() != dir { return Err(if dir { ENOTDIR } else { EISDIR } as u64); }
     empty(named(mount, if dir { Op::Rmdir } else { Op::Unlink }, parent, name, None)?)
 }
@@ -127,13 +127,13 @@ pub fn rename(mount: u64, node: u64, parent: u64, old: &[u8], new_parent: u64, n
     super::may_write(mount)?;
     let source = lookup(mount, parent, old)?;
     if source.node != node { return Err(ENOENT as u64); }
-    parent_access(mount, parent, cred, Some(source.uid))?;
+    parent_access(mount, parent, cred, Some(source))?;
     let dest = match lookup(mount, new_parent, new) {
         Ok(attr) => Some(attr),
         Err(e) if e == ENOENT as u64 => None,
         Err(e) => return Err(e),
     };
-    parent_access(mount, new_parent, cred, dest.map(|a| a.uid))?;
+    parent_access(mount, new_parent, cred, dest)?;
     if !replace && dest.is_some() { return Err(EEXIST as u64); }
     if trailing_slash && !attrs(source).is_dir() { return Err(ENOTDIR as u64); }
     if let Some(dest) = dest {
@@ -170,7 +170,7 @@ pub fn truncate(mount: u64, node: u64, length: u64, cred: &Credentials) -> Resul
 pub fn utimens(mount: u64, node: u64, times: SetTimes, owner_only: bool, cred: &Credentials) -> Result<(), u64> {
     super::may_write(mount)?;
     let attr = getattr(mount, node)?;
-    if !cred.owns(attr.uid) {
+    if !cred.owns(attrs(attr)) {
         if owner_only { return Err(EPERM as u64); }
         if !cred.may(attrs(attr), 2) { return Err(EACCES as u64); }
     }

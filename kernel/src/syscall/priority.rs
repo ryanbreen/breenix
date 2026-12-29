@@ -6,7 +6,10 @@
 
 use super::errno::{EACCES, EINVAL, EPERM, ESRCH};
 use super::SyscallResult;
+use crate::fs::attrs::Kuid;
 use crate::process::credentials::ProcessCredentials;
+use crate::process::pid_ns::PidNs;
+use crate::process::user_ns::Over;
 use crate::process::{Process, ProcessId};
 
 const PRIO_PROCESS: u32 = 0;
@@ -20,8 +23,12 @@ const NICE_MAX: i32 = 19;
 /// The processes a `which`/`who` pair names.
 enum Selector {
     Process(ProcessId),
+    /// Its members outside the caller's PID namespace too, as on Linux
+    /// (`userspace/programs/src/pid_ns_cases.rs`, `pid-reach`).
     Group(ProcessId),
-    User(u32),
+    /// Those of a user that the caller's PID namespace shows. None for a number that is
+    /// no user in the caller's user namespace.
+    User(Option<Kuid>, PidNs),
     Nothing,
 }
 
@@ -32,7 +39,7 @@ impl Selector {
         let pid = |own: ProcessId| match id as i32 {
             0 => Selector::Process(own),
             n if n < 0 => Selector::Nothing,
-            n => Selector::Process(ProcessId::new(n as u64)),
+            n => Selector::Process(caller.pid_ns.process(n as u64)),
         };
         match which as u32 {
             PRIO_PROCESS => Ok(pid(caller_pid)),
@@ -40,16 +47,19 @@ impl Selector {
                 Selector::Process(group) => Selector::Group(group),
                 other => other,
             }),
-            PRIO_USER => Ok(Selector::User(if id == 0 { caller.cred.uid } else { id })),
+            PRIO_USER => {
+                let user = if id == 0 { Some(caller.cred.uid) } else { caller.cred.user_ns.user(id) };
+                Ok(Selector::User(user, caller.pid_ns.clone()))
+            }
             _ => Err(EINVAL as u64),
         }
     }
 
     fn matches(&self, pid: ProcessId, process: &Process) -> bool {
-        match *self {
-            Selector::Process(target) => pid == target,
-            Selector::Group(group) => process.pgid == group,
-            Selector::User(uid) => process.cred.uid == uid,
+        match self {
+            Selector::Process(target) => pid == *target,
+            Selector::Group(group) => process.pgid == *group,
+            Selector::User(uid, pids) => Some(process.cred.uid) == *uid && process.pid_ns.is_within(pids),
             Selector::Nothing => false,
         }
     }
@@ -110,7 +120,7 @@ pub fn sys_setpriority(which: u64, who: u64, nice: u64) -> SyscallResult {
             }
             if !cred.may_renice(&process.cred) {
                 outcome = Err(EPERM as u64);
-            } else if !cred.has(crate::process::capability::SYS_NICE)
+            } else if !cred.has(crate::process::capability::SYS_NICE, Over::First)
                 && !super::sched_attr::may_nice(process.nice, nice, process.limits.get(crate::process::limits::NICE).soft)
             {
                 outcome = Err(EACCES as u64);

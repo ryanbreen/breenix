@@ -8,6 +8,9 @@ mod fail_alloc;
 #[path = "../../test-support/masked.rs"]
 mod masked;
 extern crate alloc;
+use attributes::AttributeChange::{Mode, Owner};
+use attrs::{Kgid, Kuid};
+pub use fs::vfs::{SetAttr, Timestamp};
 
 #[allow(dead_code)]
 #[path = "../../../kernel/src/process/capability.rs"]
@@ -42,9 +45,24 @@ pub mod fs_errno;
 pub mod held_names;
 #[path = "../../test-support/sleep_mutex.rs"]
 pub mod sleep_mutex;
+#[path = "../../../kernel/src/fs/vfs/attributes.rs"]
+pub mod attributes;
+#[path = "../../test-support/namespaces.rs"]
+pub mod namespaces;
 pub mod fs {
     pub use crate::{attrs, fs_errno as errno, notify};
     pub mod vfs {
+        pub use crate::attributes;
+        #[derive(Default)]
+        pub struct SetAttr {
+            pub expected: Option<crate::attrs::InodeAttrs>,
+            pub mode: Option<u16>,
+            pub uid: Option<crate::attrs::Kuid>,
+            pub gid: Option<crate::attrs::Kgid>,
+            pub atime: Option<Timestamp>,
+            pub mtime: Option<Timestamp>,
+        }
+        pub struct Timestamp;
         /// fallocate(2)'s modes.
         pub mod falloc {
             pub const KEEP_SIZE: u32 = 1;
@@ -80,26 +98,27 @@ pub mod fs {
         }
     }
     pub mod permissions {
+        use crate::attrs::{Kgid, Kuid};
         #[derive(Clone)]
         pub struct Credentials {
-            pub euid: u32,
-            pub egid: u32,
-            pub groups: Vec<u32>,
+            pub euid: Kuid,
+            pub egid: Kgid,
+            pub groups: Vec<Kgid>,
             pub umask: u32,
         }
-        thread_local! { pub static CRED: std::cell::RefCell<Credentials> = std::cell::RefCell::new(Credentials{euid:0,egid:0,groups:vec![],umask:0}); }
+        thread_local! { pub static CRED: std::cell::RefCell<Credentials> = std::cell::RefCell::new(Credentials { euid: Kuid::ROOT, egid: Kgid::ROOT, groups: vec![], umask: 0 }); }
         impl Credentials {
             pub fn current(_real: bool) -> Result<Self, u64> {
                 Ok(CRED.with(|c| c.borrow().clone()))
             }
             pub fn may(&self, attrs: crate::attrs::InodeAttrs, wanted: u32) -> bool {
-                if self.euid == 0 && attrs.is_dir() {
+                if self.euid == Kuid::ROOT && attrs.is_dir() {
                     return true;
                 }
                 self.permits_mode(attrs.uid, attrs.gid, attrs.mode, wanted)
             }
-            pub fn permits_mode(&self, uid: u32, gid: u32, mode: u32, wanted: u32) -> bool {
-                if self.euid == 0 {
+            pub fn permits_mode(&self, uid: Kuid, gid: Kgid, mode: u32, wanted: u32) -> bool {
+                if self.euid == Kuid::ROOT {
                     return wanted & 1 == 0 || mode & 0o111 != 0;
                 }
                 let shift = if self.euid == uid {
@@ -111,14 +130,23 @@ pub mod fs {
                 };
                 (mode >> shift) & wanted == wanted
             }
-            pub fn owns(&self, uid: u32) -> bool {
-                self.euid == uid || self.has(crate::capability::FOWNER)
+            pub fn owns(&self, attrs: crate::attrs::InodeAttrs) -> bool {
+                self.euid == attrs.uid || self.has_over(crate::capability::FOWNER, attrs)
+            }
+            pub fn has_over(&self, _capability: u32, _: crate::attrs::InodeAttrs) -> bool {
+                self.euid == Kuid::ROOT
+            }
+            pub fn keeps_set_group(&self, attrs: crate::attrs::InodeAttrs) -> bool {
+                self.in_group(attrs.gid) || self.has_over(crate::capability::FSETID, attrs)
+            }
+            pub fn may_acl(&self, attrs: crate::attrs::InodeAttrs, _: Option<&crate::attrs::posix_acl::Acl>, wanted: u32) -> bool {
+                self.may(attrs, wanted)
             }
             /// User 0 of this fixture has each capability.
-            pub fn has(&self, _capability: u32) -> bool {
-                self.euid == 0
+            pub fn has(&self, _capability: u32, _: crate::process::user_ns::Over<'_>) -> bool {
+                self.euid == Kuid::ROOT
             }
-            pub fn in_group(&self, gid: u32) -> bool {
+            pub fn in_group(&self, gid: Kgid) -> bool {
                 self.egid == gid || self.groups.contains(&gid)
             }
         }
@@ -264,21 +292,25 @@ pub mod syscall {
         pub const O_NOATIME: u32 = 0x40000;
         pub const SEEK_DATA: i32 = 3;
         pub const SEEK_HOLE: i32 = 4;
-        #[derive(Clone, Copy, Default)]
+        #[derive(Clone, Copy)]
         pub struct Stat {
             pub st_dev: u64,
             pub st_ino: u64,
             pub st_mode: u32,
             pub st_nlink: u64,
-            pub st_uid: u32,
-            pub st_gid: u32,
+            pub st_uid: crate::attrs::Kuid,
+            pub st_gid: crate::attrs::Kgid,
             pub st_size: i64,
             pub st_blksize: i64,
             pub st_blocks: i64,
         }
         impl Stat {
             pub fn zeroed() -> Self {
-                Self::default()
+                use crate::attrs::{Kgid, Kuid};
+                Self {
+                    st_dev: 0, st_ino: 0, st_mode: 0, st_nlink: 0, st_uid: Kuid::ROOT, st_gid: Kgid::ROOT,
+                    st_size: 0, st_blksize: 0, st_blocks: 0,
+                }
             }
         }
     }
@@ -742,7 +774,7 @@ static KERNEL_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[test]
 fn sizing_zeroes_growth_preserves_prefix_and_clears_shrunken_tail() {
-    let obj = object::ShmObject::new(5, 0o600, 1, 2).unwrap();
+    let obj = object::ShmObject::new(5, 0o600, Kuid::stored(1), Kgid::stored(2)).unwrap();
     obj.ensure_page(0).unwrap();
     let f = obj.frame_at(0).unwrap();
     let p = f.start_address().as_u64() as *mut u8;
@@ -770,7 +802,7 @@ fn sizing_zeroes_growth_preserves_prefix_and_clears_shrunken_tail() {
 }
 #[test]
 fn pte_references_survive_the_last_object_reference() {
-    let obj = object::ShmObject::new(4096, 0o600, 0, 0).unwrap();
+    let obj = object::ShmObject::new(4096, 0o600, Kuid::stored(0), Kgid::stored(0)).unwrap();
     obj.ensure_page(0).unwrap();
     let f = obj.frame_at(0).unwrap();
     assert_eq!(memory::frame_allocator::refs(f), 2);
@@ -786,7 +818,7 @@ fn vma_split_preserves_object_offset_and_counts_live_tokens() {
     use memory::vma::{MmapFlags, Protection, Vma};
     #[cfg(target_arch = "x86_64")]
     use x86_64::VirtAddr;
-    let obj = object::ShmObject::new(8192, 0o600, 0, 0).unwrap();
+    let obj = object::ShmObject::new(8192, 0o600, Kuid::stored(0), Kgid::stored(0)).unwrap();
     let mut v = Vma::new(
         VirtAddr::new(0x100000),
         crate::memory::vma::RangeEnd::new(0x102000),
@@ -811,7 +843,7 @@ fn eof_rounds_to_pages_and_invalid_resize_leaves_size_unchanged() {
     assert_eq!(object::page_count(0), Ok(0));
     assert_eq!(object::page_count(4097), Ok(2));
     assert_eq!(object::page_count(u64::MAX), Err(22));
-    let obj = object::ShmObject::new(1, 0o600, 0, 0).unwrap();
+    let obj = object::ShmObject::new(1, 0o600, Kuid::stored(0), Kgid::stored(0)).unwrap();
     assert!(!obj.resizing());
     obj.ensure_page(4095).unwrap();
     let f = obj.frame_at(4095).unwrap();
@@ -1329,7 +1361,7 @@ fn shared_semaphore_waits_through_a_distinct_mapping() {
 thread_local! { static FAIL_PAGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 #[test]
 fn large_sparse_resize_and_failed_first_touch_are_fallible() {
-    let object = object::ShmObject::new(0, 0o600, 1, 2).unwrap();
+    let object = object::ShmObject::new(0, 0o600, Kuid::stored(1), Kgid::stored(2)).unwrap();
     object.resize(1 << 30).unwrap();
     assert_eq!(object.size(), 1 << 30);
     assert!(object.frame_at(0).is_none());
@@ -1344,7 +1376,7 @@ fn large_sparse_resize_and_failed_first_touch_are_fallible() {
 }
 #[test]
 fn growing_zeroes_bytes_written_through_a_mapping_beyond_eof() {
-    let obj = object::ShmObject::new(5, 0o600, 1, 2).unwrap();
+    let obj = object::ShmObject::new(5, 0o600, Kuid::stored(1), Kgid::stored(2)).unwrap();
     obj.ensure_page(0).unwrap();
     let frame = obj.frame_at(0).unwrap();
     let p = frame.start_address().as_u64() as *mut u8;
@@ -1373,7 +1405,7 @@ fn attached(addr: u64) -> Option<std::sync::Arc<object::ShmObject>> {
 #[test]
 fn mapping_origin_offset_and_maximum_permission_survive_splits() {
     use object::{MappingOrigin, ShmMapping};
-    let obj = object::ShmObject::new(8192, 0o644, 7, 8).unwrap();
+    let obj = object::ShmObject::new(8192, 0o644, Kuid::stored(7), Kgid::stored(8)).unwrap();
     let ro = ShmMapping::with_origin(&obj, MappingOrigin::Mmap, false, true);
     assert!(!ro.may_write());
     assert!(!ro.clone().may_write());
@@ -1390,33 +1422,33 @@ fn mapping_origin_offset_and_maximum_permission_survive_splits() {
 #[test]
 fn mutable_metadata_checks_owner_groups_and_unlinked_link_count() {
     use fs::permissions::Credentials;
-    let obj = object::ShmObject::new(0, 0o7644, 7, 8).unwrap();
+    let obj = object::ShmObject::new(0, 0o7644, Kuid::stored(7), Kgid::stored(8)).unwrap();
     let stranger = Credentials {
-        euid: 9,
-        egid: 8,
+        euid: Kuid::stored(9),
+        egid: Kgid::stored(8),
         groups: vec![],
         umask: 0,
     };
     let owner = Credentials {
-        euid: 7,
-        egid: 8,
-        groups: vec![10],
+        euid: Kuid::stored(7),
+        egid: Kgid::stored(8),
+        groups: vec![Kgid::stored(10)],
         umask: 0,
     };
     let root = Credentials {
-        euid: 0,
-        egid: 0,
+        euid: Kuid::stored(0),
+        egid: Kgid::stored(0),
         groups: vec![],
         umask: 0,
     };
-    assert_eq!(obj.chmod(0o600, &stranger), Err(1));
-    assert_eq!(obj.chown(9, u32::MAX, &owner), Err(1));
-    obj.chmod(0o664, &owner).unwrap();
-    obj.chown(u32::MAX, 10, &owner).unwrap();
-    assert_eq!(obj.metadata(), (0o664, 7, 10, true));
-    obj.chmod(0o7777, &root).unwrap();
-    obj.chown(11, 12, &root).unwrap();
-    assert_eq!(obj.metadata(), (0o1777, 11, 12, true));
+    assert_eq!(obj.change(Mode(0o600), &stranger), Err(1));
+    assert_eq!(obj.change(Owner(Some(Kuid::stored(9)), None), &owner), Err(1));
+    obj.change(Mode(0o664), &owner).unwrap();
+    obj.change(Owner(None, Some(Kgid::stored(10))), &owner).unwrap();
+    assert_eq!(obj.metadata(), (0o664, Kuid::stored(7), Kgid::stored(10), true));
+    obj.change(Mode(0o7777), &root).unwrap();
+    obj.change(Owner(Some(Kuid::stored(11)), Some(Kgid::stored(12))), &root).unwrap();
+    assert_eq!(obj.metadata(), (0o1777, Kuid::stored(11), Kgid::stored(12), true));
     obj.unlink();
     assert!(!obj.metadata().3);
 }
@@ -1459,8 +1491,8 @@ fn kernel_fixture() -> std::sync::MutexGuard<'static, ()> {
     CURRENT.with(|c| c.set(1));
     fs::permissions::CRED.with(|c| {
         *c.borrow_mut() = fs::permissions::Credentials {
-            euid: 0,
-            egid: 0,
+            euid: Kuid::stored(0),
+            egid: Kgid::stored(0),
             groups: vec![],
             umask: 0,
         }
@@ -1517,7 +1549,7 @@ fn production_shrink_invalidates_both_processes_and_regrowth_uses_new_pages() {
         Addr,
     };
     let _lock = kernel_fixture();
-    let obj = object::ShmObject::new(8192, 0o600, 0, 0).unwrap();
+    let obj = object::ShmObject::new(8192, 0o600, Kuid::stored(0), Kgid::stored(0)).unwrap();
     let a = object::map_object(&obj, 0, 8192, Protection::from_bits(3).unwrap(), false).unwrap();
     CURRENT.with(|c| c.set(2));
     let b = object::map_object(&obj, 0, 8192, Protection::from_bits(3).unwrap(), false).unwrap();
@@ -1659,9 +1691,9 @@ fn production_namespace_reports_permissions_modes_links_and_directory_cookies() 
             .unwrap();
         assert!(!object::mprotect_allowed(v, memory::vma::Protection::WRITE));
     }
-    fs::permissions::CRED.with(|c| c.borrow_mut().euid = 100);
+    fs::permissions::CRED.with(|c| c.borrow_mut().euid = Kuid::stored(100));
     assert_eq!(object::unlink_path(path), Some(Failure(1)));
-    fs::permissions::CRED.with(|c| c.borrow_mut().euid = 0);
+    fs::permissions::CRED.with(|c| c.borrow_mut().euid = Kuid::stored(0));
     let directory = fd_number(open_path("/dev/shm", syscall::fs::O_DIRECTORY, 0, None));
     let dir = ipc_file(directory);
     let mut small = [0u8; 24];
@@ -1681,10 +1713,10 @@ fn production_namespace_reports_permissions_modes_links_and_directory_cookies() 
     assert_eq!(dir.getdents(bytes.as_mut_ptr() as u64, bytes.len()), Ok(0));
     let cred = fs::permissions::Credentials::current(false).unwrap();
     assert_eq!(object::access_path(path, 4, &cred), Some(Success(0)));
-    file.chmod(0o600, &cred).unwrap();
-    file.chown(7, 8, &cred).unwrap();
+    file.change(Mode(0o600), &cred).unwrap();
+    file.change(Owner(Some(Kuid::stored(7)), Some(Kgid::stored(8))), &cred).unwrap();
     file.fill_stat(&mut st);
-    assert_eq!((st.st_mode, st.st_uid, st.st_gid), (0o100600, 7, 8));
+    assert_eq!((st.st_mode, st.st_uid, st.st_gid), (0o100600, Kuid::stored(7), Kgid::stored(8)));
     assert_eq!(object::unlink_path(path), Some(Success(0)));
     file.fill_stat(&mut st);
     assert_eq!(st.st_nlink, 0);
@@ -1693,7 +1725,7 @@ fn production_namespace_reports_permissions_modes_links_and_directory_cookies() 
 fn production_split_sysv_attachment_uses_original_address_and_offset() {
     use memory::{vma::Protection, Addr};
     let _lock = kernel_fixture();
-    let obj = object::ShmObject::new(8192, 0o600, 0, 0).unwrap();
+    let obj = object::ShmObject::new(8192, 0o600, Kuid::stored(0), Kgid::stored(0)).unwrap();
     let base = object::map_object(&obj, 0, 8192, Protection::READ, false).unwrap();
     {
         let space = row_space(1);
@@ -1766,7 +1798,7 @@ fn unpublished_fork_stays_visible_until_child_publication() {
 fn shrink_crosses_the_invalidation_chunk_boundary() {
     use memory::{vma::Protection, Addr};
     let _lock = kernel_fixture();
-    let obj = object::ShmObject::new(70 * 4096, 0o600, 0, 0).unwrap();
+    let obj = object::ShmObject::new(70 * 4096, 0o600, Kuid::stored(0), Kgid::stored(0)).unwrap();
     let base =
         object::map_object(&obj, 0, 70 * 4096, Protection::from_bits(3).unwrap(), false).unwrap();
     for page in 0..70 {
@@ -1787,7 +1819,7 @@ fn shrink_crosses_the_invalidation_chunk_boundary() {
 fn shared_api_records_attach_detach_and_fixed_noreplace_preserves_existing_mapping() {
     use memory::vma::Protection;
     let _lock = kernel_fixture();
-    let obj = object::ShmObject::new(8192, 0o600, 0, 0).unwrap();
+    let obj = object::ShmObject::new(8192, 0o600, Kuid::stored(0), Kgid::stored(0)).unwrap();
     ACTIVITY_TIME.with(|t| t.set(100));
     let mapping = object::ShmMapping::new(&obj);
     assert_eq!(obj.activity(), (100, 0, 77));
@@ -1799,7 +1831,7 @@ fn shared_api_records_attach_detach_and_fixed_noreplace_preserves_existing_mappi
     assert_eq!(obj.activity(), (101, 102, 77));
     drop(mapping);
     let base = object::map_object_noreplace(&obj, 0x100000, 8192, Protection::READ).unwrap();
-    let other = object::ShmObject::new(8192, 0o600, 0, 0).unwrap();
+    let other = object::ShmObject::new(8192, 0o600, Kuid::stored(0), Kgid::stored(0)).unwrap();
     assert_eq!(
         object::map_object_noreplace(&other, base, 8192, Protection::READ),
         Err(17)
@@ -1835,7 +1867,7 @@ fn shm_ftruncate_obeys_file_size_limit_without_changing_the_object() {
 fn protecting_the_second_page_of_a_none_mapping_uses_object_page_one() {
     use memory::{vma::Protection, Addr};
     let _lock = kernel_fixture();
-    let obj = object::ShmObject::new(8192, 0o600, 0, 0).unwrap();
+    let obj = object::ShmObject::new(8192, 0o600, Kuid::stored(0), Kgid::stored(0)).unwrap();
     obj.ensure_page(0).unwrap();
     obj.ensure_page(4096).unwrap();
     let first = obj.frame_at(0).unwrap();
@@ -1974,7 +2006,7 @@ fn adversarial_sparse_indices_cannot_exhaust_tree_depth() {
         x = (x ^ (x >> 27)).wrapping_mul(0x94d049bb133111eb);
         x ^ (x >> 31)
     }
-    let obj = object::ShmObject::new(16384 * 4096, 0o600, 0, 0).unwrap();
+    let obj = object::ShmObject::new(16384 * 4096, 0o600, Kuid::stored(0), Kgid::stored(0)).unwrap();
     let mut tails: Vec<(u64, usize)> = Vec::new();
     let mut previous = vec![None; 16384];
     for index in 0..16384 {
@@ -2176,7 +2208,7 @@ fn protection_replacement_preserves_activity_and_split_counts_vm_opens() {
         Addr,
     };
     let _lock = kernel_fixture();
-    let obj = object::ShmObject::new(3 * 4096, 0o600, 0, 0).unwrap();
+    let obj = object::ShmObject::new(3 * 4096, 0o600, Kuid::stored(0), Kgid::stored(0)).unwrap();
     ACTIVITY_TIME.with(|t| t.set(100));
     let mut original = Vma::new(
         Addr::new(0x100000),

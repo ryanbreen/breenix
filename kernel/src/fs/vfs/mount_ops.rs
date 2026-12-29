@@ -23,6 +23,8 @@ use crate::fs::vfs::{
     names, FileSystem, MountFlags, NodeKind, VNode,
 };
 use crate::fs::errno::Errno;
+use crate::fs::permissions::{Credentials, Kgid, Kuid};
+use crate::process::pid_ns::PidNs;
 use crate::syscall::errno::*;
 use alloc::{sync::Arc, vec::Vec};
 
@@ -63,11 +65,16 @@ impl Place {
 
 /// Mount a new tmpfs (tmpfs(5)) at `place`. MS_RDONLY makes the filesystem
 /// read-only as well as the mount.
-pub fn new_tmpfs(place: Place, source: Vec<u8>, flags: MountFlags, data: &[u8]) -> Result<(), Errno> {
-    let options = tmpfs_options(data, crate::fs::tmpfs::ram_pages())?;
+/// Its options name users and groups of the caller's user namespace, EINVAL for one that
+/// has none there; the root directory is the caller's otherwise.
+pub fn new_tmpfs(place: Place, source: Vec<u8>, flags: MountFlags, data: &[u8], cred: &Credentials) -> Result<(), Errno> {
+    let mut options = tmpfs_options(data, crate::fs::tmpfs::ram_pages())?;
+    let own = &cred.user_ns;
+    options.uid = options.uid.map(|uid| own.user(uid).map(Kuid::number).ok_or(Errno(EINVAL))).transpose()?;
+    options.gid = options.gid.map(|gid| own.group(gid).map(Kgid::number).ok_or(Errno(EINVAL))).transpose()?;
     let space = place.space()?;
     let id = registry::allocate_id()?;
-    let fs = Tmpfs::new(id, options, flags.read_only)?;
+    let fs = Tmpfs::new(id, options, (cred.euid, cred.egid), flags.read_only)?;
     let root = fs.root()?;
     let mut entry = registry::MountPoint::new(
         id,
@@ -87,9 +94,39 @@ pub fn new_tmpfs(place: Place, source: Vec<u8>, flags: MountFlags, data: &[u8]) 
     Ok(())
 }
 
+/// The mounts below directory `node` of mount `from`, or below all of `from`, each with its
+/// name from there, for a bind of that directory: none unless it asks for them
+/// (`recursive`). EINVAL if one that is left out is tied, since the bind would show what it
+/// covers (mount_namespaces(7)), and for a `ufs` mount, which has one mount only.
+fn below_bind(from: usize, node: Option<&Arc<VNode>>, recursive: bool) -> Result<Vec<(usize, Vec<u8>)>, Errno> {
+    let mut chosen = Vec::new();
+    for on in registry::mounts_on(from)? {
+        if !recursive && !on.tied {
+            continue;
+        }
+        let mut name = Vec::new();
+        if let Some(node) = node {
+            let directory = node.filesystem.open(on.directory)?;
+            match names::path_from(node.ino, &directory)? {
+                (path, true) => name = path,
+                _ => continue,
+            }
+        }
+        if !recursive || registry::is_user(on.id) {
+            return Err(Errno(EINVAL));
+        }
+        name.try_reserve_exact(on.name.len()).map_err(out_of_memory)?;
+        name.extend_from_slice(&on.name);
+        chosen.try_reserve(1).map_err(out_of_memory)?;
+        chosen.push((on.id, name));
+    }
+    Ok(chosen)
+}
+
 /// Mount the directory `node` of mount `from` at `place` as well (mount(2),
-/// MS_BIND). Only a directory can be bound: a mount covers a directory here.
-pub fn bind(from: usize, node: Arc<VNode>, place: Place) -> Result<(), Errno> {
+/// MS_BIND), and with `recursive` what is mounted below it. Only a directory can be
+/// bound: a mount covers a directory here.
+pub fn bind(from: usize, node: Arc<VNode>, place: Place, recursive: bool) -> Result<(), Errno> {
     let source = registry::bind_source(from)?;
     if source.fs.getattr(node.ino)?.kind != NodeKind::Directory {
         return Err(Errno(ENOTDIR));
@@ -98,6 +135,7 @@ pub fn bind(from: usize, node: Arc<VNode>, place: Place) -> Result<(), Errno> {
     // By the mount it was found through: the one the filesystem was made as
     // can have gone from every namespace while a copy shows it.
     let shown = registry::mounting(from, root)?;
+    let below = below_bind(from, Some(&node), recursive)?;
     let held = source.fs.hold_directory(node)?;
     let space = place.space()?;
     let id = registry::allocate_id()?;
@@ -113,18 +151,43 @@ pub fn bind(from: usize, node: Arc<VNode>, place: Place) -> Result<(), Errno> {
     );
     entry.space = space;
     entry.device_id = source.device_id;
+    entry.kept = source.kept;
+    entry.propagation = source.propagation;
     entry.source = source.source;
     entry.bind = Some((source.storage, root));
     entry.subtree = true;
     entry.custody = Some(Arc::try_new((place.custody, held)).map_err(out_of_memory)?);
-    registry::register(entry)?;
+    registry::register_tree(entry, from, &below)?;
     drop((place.claim, shown));
     Ok(())
 }
 
+/// `bind` of the virtual filesystem that is mounted as `from`.
+pub fn bind_virtual(from: usize, place: Place, recursive: bool) -> Result<(), Errno> {
+    let below = below_bind(from, None, recursive)?;
+    let (kind, flags, kept, source, pids, propagation) = registry::virtual_source(from)?;
+    let (mut entry, claim) = virtual_mount(place, kind, flags, source, pids)?;
+    entry.kept = kept;
+    entry.propagation = propagation;
+    registry::register_tree(entry, from, &below)?;
+    drop(claim);
+    Ok(())
+}
+
 /// Mount the virtual filesystem `kind` at `place` as well. Its entries are the
-/// ones the boot's mount of it shows.
-pub fn new_virtual(place: Place, kind: &'static str, flags: MountFlags, source: Vec<u8>) -> Result<(), Errno> {
+/// ones the boot's mount of it shows, and a `/proc` shows the processes of `pids`.
+pub fn new_virtual(
+    place: Place, kind: &'static str, flags: MountFlags, source: Vec<u8>, pids: PidNs,
+) -> Result<(), Errno> {
+    let (entry, claim) = virtual_mount(place, kind, flags, source, pids)?;
+    registry::register(entry)?;
+    drop(claim);
+    Ok(())
+}
+
+fn virtual_mount(
+    place: Place, kind: &'static str, flags: MountFlags, source: Vec<u8>, pids: PidNs,
+) -> Result<(registry::MountPoint, Option<registry::Claim>), Errno> {
     let space = place.space()?;
     let id = registry::allocate_id()?;
     let mut entry = registry::MountPoint::new(
@@ -132,7 +195,7 @@ pub fn new_virtual(place: Place, kind: &'static str, flags: MountFlags, source: 
         place.path,
         kind,
         flags,
-        registry::Backend::Virtual,
+        registry::Backend::Virtual(pids),
         0,
         Some(place.cover),
         Some(place.parent),
@@ -143,9 +206,7 @@ pub fn new_virtual(place: Place, kind: &'static str, flags: MountFlags, source: 
     }
     entry.source = source;
     entry.custody = Some(place.custody);
-    registry::register(entry)?;
-    drop(place.claim);
-    Ok(())
+    Ok((entry, place.claim))
 }
 
 /// Bind a namespace file onto the file at `place` (namespaces(7)): the mount
@@ -201,6 +262,9 @@ pub fn remount(id: usize, mount_only: bool, flags: MountFlags, data: &[u8]) -> R
     let fs = registry::filesystem(id).map_err(|_| Errno(EINVAL))?;
     if mount_only {
         return registry::set_flags(id, flags);
+    }
+    if registry::inherited(id).0 {
+        return Err(Errno(EPERM));
     }
     let busy = || flags.read_only && registry::filesystem_writers(id) != 0;
     if busy() {
@@ -270,6 +334,7 @@ pub fn info(space: usize, within: &[u8]) -> Result<Vec<u8>, Errno> {
                 root: if root.is_empty() { b"/" } else { &root },
                 point,
                 options: row.flags.options(),
+                propagation: row.propagation,
                 kind: row.kind,
                 source: &row.source,
                 super_options: core::str::from_utf8(&super_options.0).map_err(|_| Errno(EIO))?,
@@ -288,9 +353,9 @@ mod entry {
     use super::*;
     use crate::fs::{
         namei::Target,
-        permissions::Credentials,
         vfs::mount_request::{Operation, Request},
     };
+    use crate::process::user_ns::Over;
     use crate::syscall::{at_path::AT_FDCWD, metadata::resolve_at, namespace::NamespaceFile, userptr};
 
     /// umount2(2): take the mount out of the tree whatever is on it or open.
@@ -323,8 +388,28 @@ mod entry {
     }
 
     fn place(target: u64, cred: &Credentials) -> Result<Place, u64> {
-        let (point, cover, parent, claim) = cover(userptr::copy_path_bytes_from_user(target)?, cred)?;
+        let raw = userptr::copy_path_bytes_from_user(target)?;
+        let point = resolve_at(AT_FDCWD, &raw, true, cred)?;
+        // On the root of a mount the new one is on top of it, and has that name too.
+        if let Some(at) = root_of_mount(&point) {
+            own(at.0, cred)?;
+            return placed(point, at, at, None);
+        }
+        drop(point);
+        let (point, cover, parent, claim) = cover(raw, cred)?;
         placed(point, cover, parent, Some(claim))
+    }
+
+    /// The mount on top where `point` is the root directory of one, with its root. None
+    /// for the tree of a daemon and for a namespace file, on which nothing is mounted.
+    fn root_of_mount(point: &namei::Resolved<Vec<u8>>) -> Option<InodeKey> {
+        let id = match (point.target, point.entered) {
+            (Target::Inode { mount, ino, .. }, _) if registry::root_inode(mount.0) == Some(ino) => mount.0,
+            (Target::User { .. }, _) => return None,
+            (_, id) => id?,
+        };
+        let id = registry::topmost(id, registry::root_inode(id)?);
+        (!registry::is_user(id) && registry::object(id).is_none()).then_some((id, registry::root_inode(id)?))
     }
 
     fn placed(
@@ -391,38 +476,37 @@ mod entry {
     pub fn tmpfs(source: u64, target: u64, flags: MountFlags, data: u64, cred: &Credentials) -> Result<(), u64> {
         let data = options(data)?;
         let source = options(source)?;
-        Ok(new_tmpfs(place(target, cred)?, source, flags, &data)?)
+        Ok(new_tmpfs(place(target, cred)?, source, flags, &data, cred)?)
     }
 
-    /// mount(2) of a `proc` filesystem: the one instance again, since there is
-    /// one PID namespace. On a mount of it, as at `/proc`, it is stacked there
-    /// and shows the same. A read-only one, and an option (hidepid=, gid=,
-    /// subset=), would ask for what procfs does not do: EINVAL.
+    /// mount(2) of a `proc` filesystem, which shows the processes of the caller's PID
+    /// namespace: EPERM without CAP_SYS_ADMIN over it (user_namespaces(7)), and, in a
+    /// mount namespace that is not the first user namespace's, where no `/proc` is
+    /// seen that whoever made it left there. A read-only one, and an option (hidepid=, gid=, subset=), would
+    /// ask for what procfs does not do: EINVAL.
     pub fn procfs(source: u64, target: u64, flags: MountFlags, data: u64, cred: &Credentials) -> Result<(), u64> {
         if flags.read_only || !options(data)?.is_empty() {
             return Err(EINVAL as u64);
         }
+        let pids = crate::task::thread::current_pid_ns();
+        if !cred.has(crate::process::capability::SYS_ADMIN, Over::Owner(&pids.owner()))
+            || !crate::process::namespaces::space_owner().is_first() && !registry::shows_proc(cred.space)
+        {
+            return Err(EPERM as u64);
+        }
         let source = options(source)?;
-        let point = resolve_at(AT_FDCWD, &userptr::copy_path_bytes_from_user(target)?, true, cred)?;
-        let place = match point.entered.filter(|id| registry::virtual_kind(*id) == Some("proc")) {
-            Some(id) => {
-                own(id, cred)?;
-                let at = (registry::topmost(id, 0), 0);
-                placed(point, at, at, None)?
-            }
-            None => place(target, cred)?,
-        };
-        Ok(new_virtual(place, "proc", flags, source)?)
+        Ok(new_virtual(place(target, cred)?, "proc", flags, source, pids)?)
     }
 
-    /// A call that makes no new filesystem. The caller is privileged.
+    /// A call that makes no new filesystem. The caller has CAP_SYS_ADMIN over its mount namespace.
     /// `words` are options that mount(2) has flags for (`disk_words`).
     pub fn call(request: Request, words: &[u8], source: u64, target: u64, data: u64, cred: &Credentials) -> Result<(), u64> {
         let named = |at: u64| resolve_at(AT_FDCWD, &userptr::copy_path_bytes_from_user(at)?, true, cred);
         match request.operation {
             Operation::New => Err(EINVAL as u64),
-            // No mount is in a peer group, so each is private already.
-            Operation::Private => mounted_at(&named(target)?, cred).map(|_| ()),
+            Operation::Propagation { to, below } => {
+                Ok(registry::set_propagation(mounted_at(&named(target)?, cred)?, below, to)?)
+            }
             Operation::Remount { mount_only } => {
                 let id = mounted_at(&named(target)?, cred)?;
                 if mount_only && !words.is_empty() {
@@ -433,23 +517,24 @@ mod entry {
                 data.extend_from_slice(words);
                 Ok(remount(id, mount_only, request.flags, &data)?)
             }
-            Operation::Bind => {
+            Operation::Bind { below } => {
                 let from = named(source)?;
                 if let Some(object) = from.held.as_ref().and_then(|held| NamespaceFile::pinned(&held.kind)) {
                     return Ok(bind_object(object?, NamespaceFile::DEVICE, file_place(target, cred)?)?);
                 }
                 if let Some(id) = from.entered {
                     own(id, cred)?;
-                    let kind = registry::virtual_kind(id).filter(|kind| !registry::virtual_name(kind).is_empty());
-                    let kind = kind.ok_or(EINVAL as u64)?;
-                    return Ok(new_virtual(place(target, cred)?, kind, MountFlags::default(), Vec::new())?);
+                    if registry::virtual_kind(id).is_none_or(|kind| registry::virtual_name(kind).is_empty()) {
+                        return Err(EINVAL as u64);
+                    }
+                    return Ok(bind_virtual(id, place(target, cred)?, below)?);
                 }
                 let Target::Inode { mount, .. } = from.target else {
                     return Err(if from.is_absent() { ENOENT } else { EINVAL } as u64);
                 };
                 own(mount.0, cred)?;
                 let (_, node) = names::target(&from)?;
-                Ok(bind(mount.0, node, place(target, cred)?)?)
+                Ok(bind(mount.0, node, place(target, cred)?, below)?)
             }
             Operation::Move => {
                 // The walk's pin goes before the move.
@@ -541,6 +626,10 @@ mod entry {
         // count as a staged node in use, which refuses the unmount.
         drop(point);
         let id = registry::topmost(id, registry::root_inode(id).ok_or(EINVAL as u64)?);
+        // It came with the mount that it is on, and covers what that one has there.
+        if registry::inherited(id).1 {
+            return Err(EINVAL as u64);
+        }
         // The root of a namespace has nothing to leave.
         if registry::root_of(cred.space).is_some_and(|(root, _)| root == id) {
             return Err(EINVAL as u64);

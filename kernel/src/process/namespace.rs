@@ -1,7 +1,7 @@
 //! The kinds of namespace and the links that name them in `/proc/<pid>/ns`
-//! (namespaces(7)). A process can have a mount, UTS, or IPC namespace of its
-//! own (`process::namespaces`); of each other kind there is the initial one,
-//! which every process is in.
+//! (namespaces(7)). A process can have a user, PID, mount, UTS, or IPC namespace
+//! of its own (`process::namespaces`); of each other kind there is the initial
+//! one, which every process is in.
 
 /// One kind of namespace, and the initial namespace of that kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,6 +19,11 @@ pub enum Kind {
 impl Kind {
     pub const ALL: [Kind; 8] =
         [Kind::Cgroup, Kind::Ipc, Kind::Mnt, Kind::Net, Kind::Pid, Kind::Time, Kind::User, Kind::Uts];
+
+    /// The kind's place in `ALL`.
+    pub const fn slot(self) -> usize {
+        self as usize
+    }
 
     /// The type a link's text gives before its inode number.
     pub fn name(self) -> &'static str {
@@ -99,8 +104,21 @@ impl Link {
         self as usize
     }
 
-    /// What the link names. A process's children start in its own PID and
-    /// time namespaces, since no call changes them.
+    /// The link of a process's own namespace of `kind`.
+    pub fn of(kind: Kind) -> Self {
+        match kind {
+            Kind::Cgroup => Link::Cgroup,
+            Kind::Ipc => Link::Ipc,
+            Kind::Mnt => Link::Mnt,
+            Kind::Net => Link::Net,
+            Kind::Pid => Link::Pid,
+            Kind::Time => Link::Time,
+            Kind::User => Link::User,
+            Kind::Uts => Link::Uts,
+        }
+    }
+
+    /// The kind of what the link names.
     pub fn kind(self) -> Kind {
         match self {
             Link::Cgroup => Kind::Cgroup,

@@ -3,6 +3,7 @@
 //!
 //! With `FAT_IMAGES=FOLDER` the long mix leaves its disks there, for the
 //! checkers and drivers of other systems.
+use crate::fs::attrs::{Kgid, Kuid};
 use crate::{
     attrs::InodeAttrs,
     block::{BlockDevice, BlockError},
@@ -663,7 +664,7 @@ fn owners_modes_and_times_are_what_the_format_can_keep() {
     let node = with_unix_time(NOW + 1, || file(&fs, ROOT, "f")).unwrap();
     let seen = |ino: u64| fs.getattr(ino).unwrap();
     let NodeAttrs { attrs, times, nlink, .. } = seen(node.ino);
-    assert_eq!((attrs.mode, attrs.uid, attrs.gid, nlink), (0o100644, 5, 6, 1));
+    assert_eq!((attrs.mode, attrs.uid, attrs.gid, nlink), (0o100644, Kuid::stored(5), Kgid::stored(6), 1));
     // Two seconds for a change, a day for a read.
     assert_eq!((times.mtime.sec, times.ctime.sec), (NOW as i64, NOW as i64));
     assert_eq!((times.atime.sec, times.btime.unwrap().sec), (NOW as i64 / 86_400 * 86_400, NOW as i64 + 1));
@@ -672,8 +673,8 @@ fn owners_modes_and_times_are_what_the_format_can_keep() {
     assert_eq!((seen(dir).attrs.mode, seen(dir).nlink, seen(ROOT).nlink), (0o040750, 3, 3));
     let set = |wanted: SetAttr| fs.setattr(node.ino, wanted);
     let none = SetAttr { expected: None, mode: None, uid: None, gid: None, atime: None, mtime: None };
-    assert_eq!(set(SetAttr { uid: Some(1), ..none }), Err(Errno(EPERM)));
-    assert_eq!(set(SetAttr { uid: Some(5), gid: Some(6), ..none }), Ok(()));
+    assert_eq!(set(SetAttr { uid: Some(Kuid::stored(1)), ..none }), Err(Errno(EPERM)));
+    assert_eq!(set(SetAttr { uid: Some(Kuid::stored(5)), gid: Some(Kgid::stored(6)), ..none }), Ok(()));
     assert_eq!(set(SetAttr { mode: Some(0o4644), ..none }), Err(Errno(EPERM)));
     set(SetAttr { mode: Some(0o444), ..none }).unwrap();
     assert_eq!(seen(node.ino).attrs.mode, 0o100444);

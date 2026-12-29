@@ -437,7 +437,7 @@ fn i7_guard_mutations_stay_inside_the_exception_list() {
         fs.setattr(inos.b, SetAttr { mode: Some(0o100644), ..SetAttr::default() }).unwrap();
         fs.xattr(inos.b, Xattr::Set { name: b"user.n", value: b"w", mode: XattrSet::Upsert }).unwrap();
         let parent = fs.getattr(2).unwrap().attrs;
-        fs.remove(2, b"moved", Remove { directory: false, expected: file, owner: 0, parent }).unwrap();
+        fs.remove(2, b"moved", Remove { directory: false, expected: file, owner: Kuid::ROOT, parent }).unwrap();
         fs.sync().unwrap();
     });
     let log = disk.take_log();
@@ -1064,7 +1064,7 @@ fn writable_recovery_keeps_a_read_only_readers_blocks() {
         let node = fs.open(ino).unwrap();
         fs.write(&node, at(0), &pattern(160, 2 * BLOCK_SIZE)).unwrap();
         let parent = fs.getattr(2).unwrap().attrs;
-        fs.remove(2, b"orphan", Remove { directory: false, expected: ino, owner: 0, parent }).unwrap();
+        fs.remove(2, b"orphan", Remove { directory: false, expected: ino, owner: Kuid::ROOT, parent }).unwrap();
         fs.sync().unwrap();
         for name in [b"o1", b"o2", b"o3"] {
             let mut request = SnapshotRequest { flags: 0, name_len: 2, name: [0; 256] };

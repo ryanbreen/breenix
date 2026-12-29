@@ -16,6 +16,7 @@ use super::datagram::{
 };
 use super::object::{ProtoOps, RecvMsg, SendMsg, Socket, SocketProto};
 use super::wait::wait_until;
+use crate::fs::attrs::Kuid;
 use crate::net::counters::{self, Mib};
 use crate::net::flow::{self, Flow};
 use crate::net::icmp::Cause;
@@ -84,7 +85,7 @@ pub struct UdpState {
     /// Its binding's number (`Binding`), while it has one.
     number: u64,
     /// The SO_REUSEPORT group it is bound in.
-    group: Option<u32>,
+    group: Option<Kuid>,
     rx: PacketQueue,
     errors: ErrorQueue,
     cork: Option<UdpCork>,
@@ -304,7 +305,7 @@ struct Binding {
     number: u64,
     /// SO_REUSEADDR as it stood at the bind.
     reuse: bool,
-    group: Option<u32>,
+    group: Option<Kuid>,
     owner: Weak<Socket>,
 }
 /// How many bindings one hold of the registry copies: nothing caps the sockets
@@ -338,7 +339,7 @@ impl SocketRegistry {
     /// Whether a binding of `port` keeps a new one at `bound` out: their
     /// addresses overlap, and neither do both have SO_REUSEADDR nor are both
     /// in one SO_REUSEPORT group (socket(7)).
-    fn conflicts(&self, bound: &Bound, port: u16, reuse: bool, group: Option<u32>) -> bool {
+    fn conflicts(&self, bound: &Bound, port: u16, reuse: bool, group: Option<Kuid>) -> bool {
         self.ports[self.range(port)].iter().any(|b| {
             let shared = b.reuse && reuse || group.is_some() && b.group == group;
             b.bound.overlaps(bound) && !shared && b.owner.strong_count() != 0
@@ -444,7 +445,7 @@ fn select(
     score: impl Fn(&UdpState, u64) -> Option<u8>,
     arrival: &Arrival,
 ) -> Option<(Arc<Socket>, u64)> {
-    let mut selected: Option<(Arc<Socket>, u64, u8, Option<u32>)> = None;
+    let mut selected: Option<(Arc<Socket>, u64, u8, Option<Kuid>)> = None;
     for (number, weak) in sockets.into_iter().rev() {
         let Some(sk) = weak.upgrade() else {
             continue;

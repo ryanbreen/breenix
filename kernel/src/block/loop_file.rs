@@ -125,7 +125,7 @@ impl Backing for File {
     }
 
     fn private(&self) -> Result<bool, BlockError> {
-        self.call(|fs, node| fs.getattr(node.ino).map(|node| node.attrs.uid == 0 && node.attrs.mode & 0o077 == 0))
+        self.call(|fs, node| fs.getattr(node.ino).map(|node| node.attrs.uid == crate::fs::attrs::Kuid::ROOT && node.attrs.mode & 0o077 == 0))
     }
 
     /// The caller's descriptor, or a copy of it, has the same description, and

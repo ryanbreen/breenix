@@ -110,7 +110,7 @@ pub(crate) fn redirect(fd: i32) -> Result<i32, i32> {
     let guard = crate::process::manager();
     let (_, row) = guard.as_ref().and_then(|pm| pm.find_process_by_thread(tid)).ok_or(ESRCH)?;
     let entry = row.fd_table.get_io(fd).ok_or(EBADF)?;
-    let admin = row.cred.has(crate::process::capability::SYS_ADMIN);
+    let admin = row.cred.has(crate::process::capability::SYS_ADMIN, crate::process::user_ns::Over::First);
     if !admin { return Err(EPERM); }
     if entry.terminal_revoked() { return Err(EIO); }
     let owner = entry.open_description();
@@ -240,7 +240,7 @@ fn caller() -> Result<Caller, i32> {
     let group = pm.thread_group_of(pid).unwrap_or(pid.as_u64());
     Ok(Caller {
         pid: group,
-        root: row.cred.has(crate::process::capability::SYS_TTY_CONFIG),
+        root: row.cred.has(crate::process::capability::SYS_TTY_CONFIG, crate::process::user_ns::Over::First),
         ctty_vt: match row.ctty {
             Some(super::ctty::TtyId::Vt(n)) => Some(usize::from(n)),
             _ => None,

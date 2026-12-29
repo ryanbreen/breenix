@@ -27,7 +27,7 @@ fn item<'a>(source: &'a str, signature: &str) -> &'a str {
 fn reaper_state() -> String {
     let relatives = item(PROCESS, "struct Relatives");
     let deaths = item(PROCESS, "struct ParentDeaths");
-    format!("{}\n{relatives}\n{deaths}\n{}",
+    format!("use crate::people::{{Kuid, ProcessId}};\npub type ParentDeath = (u32, ProcessId, Kuid);\n{}\n{relatives}\n{deaths}\n{}",
         item(PROCESS, "pub struct ReaperState"), item(PROCESS, "impl ReaperState"))
 }
 
@@ -41,6 +41,22 @@ pub mod sync {
     }
 }
 "#;
+
+/// The kernel's names for a parent that ended.
+fn people() -> String {
+    let ids = std::env::current_dir().unwrap().join("kernel/src/fs/ids.rs");
+    format!(r#"
+#[allow(dead_code)]
+pub mod people {{
+    #[path = {ids:?}]
+    mod ids;
+    pub use ids::Kuid;
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct ProcessId(pub u64);
+    impl ProcessId {{ pub fn new(id: u64) -> Self {{ Self(id) }} }}
+}}
+"#)
+}
 
 /// `Process::new(` and its fallible form `Process::try_new(` (E1-13).
 fn process_new_count(source: &str) -> usize {
@@ -56,7 +72,7 @@ fn run_production(source: String) {
     fs::create_dir_all(&dir).unwrap();
     let path = dir.join("cases.rs");
     // The production constructors allocate fallibly (E1-13).
-    fs::write(&path, format!("#![feature(allocator_api)]\n{SYNC}\n{source}")).unwrap();
+    fs::write(&path, format!("#![feature(allocator_api)]\n{SYNC}\n{}\n{source}", people())).unwrap();
     let result = Command::new("rustc")
         .args(["--edition=2021", "-Dwarnings", "--test"])
         .arg(&path).arg("-o").arg(dir.join("cases"))
@@ -202,10 +218,10 @@ fn requests() {{
         assert!(row.same_process(&row.share_thread()));
         let child = row.try_fork_child().unwrap();
         assert!(child.death_signal() == 0 && !child.same_process(row));
-        child.parent_ended(10, 0);
+        child.parent_ended(ProcessId(10), Kuid::ROOT);
         assert_eq!(child.take_parent_death(), None);
-        row.parent_ended(10, 1000);
-        assert_eq!(row.take_parent_death(), Some((64, 10, 1000)));
+        row.parent_ended(ProcessId(10), Kuid::stored(1000));
+        assert_eq!(row.take_parent_death(), Some((64, ProcessId(10), Kuid::stored(1000))));
         assert_eq!(row.take_parent_death(), None);
     }}
     assert_eq!(sys_prctl(1, 0, 0), Ok(0));
@@ -399,7 +415,7 @@ fn fork_paths_use_the_child_constructor_and_exec_keeps_state() {
     }
     let reparent = item(MANAGER, "fn reparent_children_to_init(");
     assert!(reparent.contains("select_child_reaper("));
-    assert!(reparent.contains("self.processes.reaper_ancestor(&pid)"));
+    assert!(reparent.contains("self.processes.reaper_ancestor(&pid, &pids)"));
     assert!(reparent.contains("process.parent = Some(reaper)"));
     // The adopter's list takes the children's nodes in the exit's settle
     // step, after the orphaned groups are marked (E1-13b).

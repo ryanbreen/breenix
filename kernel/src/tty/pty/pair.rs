@@ -1,5 +1,7 @@
 //! PTY pair (master/slave) implementation
 
+use crate::fs::attrs::{Kgid, Kuid};
+use crate::fs::vfs::attributes::{change_metadata, AttributeChange, Metadata};
 use crate::task::waitqueue::WaitQueue;
 use crate::tty::ctty::TermCtl;
 use crate::tty::termios::{Termios, NOFLSH, VSTART, VSTOP};
@@ -157,7 +159,7 @@ pub struct PtyPair {
 
     /// The slave device's owner, group and permission bits: set from the
     /// opener of the master, changed by grantpt, checked by a slave open.
-    slave_metadata: spin::Mutex<(u32, u32, u32)>,
+    slave_metadata: spin::Mutex<Metadata>,
 
     /// When the slave was last read, written, and changed.
     pub times: crate::tty::times::Times,
@@ -184,7 +186,7 @@ impl PtyPair {
     /// read and write, group write, as grantpt leaves it). Fails with ENOMEM
     /// instead of panicking when the line discipline's queues cannot be
     /// allocated.
-    pub fn try_new(pty_num: u32, uid: u32, gid: u32) -> Result<Self, i32> {
+    pub fn try_new(pty_num: u32, uid: Kuid, gid: Kgid) -> Result<Self, i32> {
         Ok(Self {
             pty_num,
             slave_to_master: spin::Mutex::new(PtyBuffer::new()),
@@ -213,12 +215,12 @@ impl PtyPair {
     }
 
     /// The slave device's (uid, gid, mode), mode without the file type.
-    pub fn slave_owner(&self) -> (u32, u32, u32) {
+    pub fn slave_owner(&self) -> Metadata {
         *self.slave_metadata.lock()
     }
 
     /// grantpt: the slave belongs to `uid`, with mode 0620.
-    pub fn grant(&self, uid: u32) {
+    pub fn grant(&self, uid: Kuid) {
         let mut metadata = self.slave_metadata.lock();
         metadata.0 = uid;
         metadata.2 = SLAVE_MODE;
@@ -228,29 +230,9 @@ impl PtyPair {
     /// Change slave metadata through an open slave descriptor. The permission
     /// decision and publication share one guard, as an inode update does.
     pub fn change_slave_metadata(
-        &self, mode: Option<u32>, owner: Option<(u32, u32)>,
-        cred: &crate::fs::permissions::Credentials,
+        &self, change: AttributeChange, cred: &crate::fs::permissions::Credentials,
     ) -> Result<(), u64> {
-        use crate::syscall::errno::EPERM;
-        let mut metadata = self.slave_metadata.lock();
-        let (uid, gid, old_mode) = *metadata;
-        use crate::process::capability as cap;
-        if !(if owner.is_some() { cred.euid == uid || cred.has(cap::CHOWN) } else { cred.owns(uid) }) {
-            return Err(EPERM as u64);
-        }
-        if let Some(mode) = mode {
-            let mut bits = mode & 0o7777;
-            if !cred.has(cap::FSETID) && !cred.in_group(gid) { bits &= !0o2000; }
-            metadata.2 = bits;
-        }
-        if let Some((owner, group)) = owner {
-            if !cred.has(cap::CHOWN) && ((owner != u32::MAX && owner != uid)
-                || (group != u32::MAX && group != gid && !cred.in_group(group))) {
-                return Err(EPERM as u64);
-            }
-            *metadata = (if owner == u32::MAX { uid } else { owner },
-                if group == u32::MAX { gid } else { group }, old_mode & !0o6000);
-        }
+        change_metadata(&mut self.slave_metadata.lock(), 0o020000, change, cred)?;
         self.times.was_changed();
         Ok(())
     }

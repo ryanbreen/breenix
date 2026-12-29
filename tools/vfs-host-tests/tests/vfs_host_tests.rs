@@ -1,3 +1,4 @@
+use crate::fs::attrs::{Kgid, Kuid};
 use crate::{
     adapter::Ext2Adapter,
     attrs::InodeAttrs,
@@ -48,9 +49,9 @@ fn kf_dense_seek_and_noatime_owner() {
     let attrs = fs.getattr(ino).unwrap().attrs;
     let mut cred = Credentials::kernel();
     assert_eq!(check_open_access(attrs, O_NOATIME, &cred), Ok(()));
-    cred = Credentials::user(attrs.uid, 0);
+    cred = Credentials::user(attrs.uid.number(), 0);
     assert_eq!(check_open_access(attrs, O_NOATIME, &cred), Ok(()));
-    cred.euid += 1;
+    cred.euid = Kuid::stored(cred.euid.number() + 1);
     cred.egid = attrs.gid;
     assert_eq!(check_open_access(attrs, O_NOATIME, &cred), Err(EPERM as u64));
 }
@@ -66,33 +67,33 @@ fn chown_clears_setid_through_setattr() {
     let file = regular(fs, root, b"setid");
     fs.setattr(file, SetAttr { mode: Some(0o6755), ..SetAttr::default() }).unwrap();
     let before = fs.getattr(file).unwrap();
-    let request = attribute_change(before.attrs, AttributeChange::Owner(90000, 90001),
+    let request = attribute_change(before.attrs, AttributeChange::Owner(Some(Kuid::stored(90000)), Some(Kgid::stored(90001))),
         &Credentials::kernel()).unwrap();
     fs.setattr(file, request).unwrap();
     let after = fs.getattr(file).unwrap();
-    assert_eq!((after.attrs.uid, after.attrs.gid), (90000, 90001));
+    assert_eq!((after.attrs.uid, after.attrs.gid), (Kuid::stored(90000), Kgid::stored(90001)));
     assert_eq!(after.attrs.mode, 0o100755);
     assert_eq!(after.times.ctime.sec, 1);
 
     let mut owner = Credentials::user(90000, 90001);
-    assert_eq!(attribute_change(after.attrs, AttributeChange::Owner(42, u32::MAX), &owner), Err(Errno(EPERM)));
-    assert_eq!(attribute_change(after.attrs, AttributeChange::Owner(u32::MAX, 42), &owner), Err(Errno(EPERM)));
+    assert_eq!(attribute_change(after.attrs, AttributeChange::Owner(Some(Kuid::stored(42)), None), &owner), Err(Errno(EPERM)));
+    assert_eq!(attribute_change(after.attrs, AttributeChange::Owner(None, Some(Kgid::stored(42))), &owner), Err(Errno(EPERM)));
     let mode = attribute_change(after.attrs, AttributeChange::Mode(0o6755), &owner).unwrap();
     fs.setattr(file, mode).unwrap();
     // Changing ownership invalidates a previously checked request. It must
     // refuse rather than apply permission bits based on the previous owner.
     assert_eq!(fs.setattr(file, request), Err(Errno(EAGAIN)));
     let fresh = fs.getattr(file).unwrap();
-    let keep = attribute_change(fresh.attrs, AttributeChange::Owner(u32::MAX, u32::MAX), &owner).unwrap();
+    let keep = attribute_change(fresh.attrs, AttributeChange::Owner(None, None), &owner).unwrap();
     fs.setattr(file, keep).unwrap();
     assert_eq!(fs.getattr(file).unwrap().attrs.mode, 0o100755);
 
     let dir = fs.create(root, b"inherit", NewNode::Directory { attrs: attrs(0o2775) }).unwrap();
     let change = attribute_change(fs.getattr(dir).unwrap().attrs,
-        AttributeChange::Owner(90000, 90001), &Credentials::kernel()).unwrap();
+        AttributeChange::Owner(Some(Kuid::stored(90000)), Some(Kgid::stored(90001))), &Credentials::kernel()).unwrap();
     fs.setattr(dir, change).unwrap();
     assert_eq!(fs.getattr(dir).unwrap().attrs.mode, 0o042775);
-    owner.egid = 42;
+    owner.egid = Kgid::stored(42);
     let mode = attribute_change(fs.getattr(dir).unwrap().attrs, AttributeChange::Mode(0o2775), &owner).unwrap();
     fs.setattr(dir, mode).unwrap();
     assert_eq!(fs.getattr(dir).unwrap().attrs.mode, 0o040775);
@@ -106,8 +107,8 @@ fn a_symbolic_link_has_an_owner_and_no_mode_to_change() {
     let link = InodeAttrs::new(0o120777, 90000, 90001);
     let root = Credentials::kernel();
     assert_eq!(attribute_change(link, AttributeChange::Mode(0o600), &root), Err(Errno(EOPNOTSUPP)));
-    let change = attribute_change(link, AttributeChange::Owner(1, 2), &root).unwrap();
-    assert_eq!((change.uid, change.gid, change.mode), (Some(1), Some(2), None));
+    let change = attribute_change(link, AttributeChange::Owner(Some(Kuid::stored(1)), Some(Kgid::stored(2))), &root).unwrap();
+    assert_eq!((change.uid, change.gid, change.mode), (Some(Kuid::stored(1)), Some(Kgid::stored(2)), None));
 }
 
 #[test]
@@ -200,9 +201,9 @@ fn timestamp_policy_checks_owner_and_write_access() {
     let after = fs.getattr(ino).unwrap();
     assert_eq!(after.times.atime, Timestamp { sec: 123, nsec: 0 });
     assert_eq!(after.times.mtime, before.times.mtime);
-    writer.egid = 80001;
+    writer.egid = Kgid::stored(80001);
     assert_eq!(timestamp_change(after.attrs, time, time, &writer, TimesAccess::OwnerOrWrite), Err(Errno(EACCES)));
-    writer.euid = 70000;
+    writer.euid = Kuid::stored(70000);
     assert!(timestamp_change(after.attrs, time, time, &writer, TimesAccess::Owner).is_ok());
     assert_eq!(fs.getattr(ino).unwrap(), after);
 }
@@ -228,7 +229,7 @@ fn directory_links_and_descendant_renames_are_refused() {
     let file = regular(fs, parent, b"file");
     // Policy sees current attributes and can refuse before a name changes.
     fs.setattr(parent, SetAttr { mode: Some(0o1777), ..SetAttr::default() }).unwrap();
-    fs.setattr(file, SetAttr { uid: Some(90001), ..SetAttr::default() }).unwrap();
+    fs.setattr(file, SetAttr { uid: Some(Kuid::stored(90001)), ..SetAttr::default() }).unwrap();
     assert_eq!(fs.link(file, parent, b"denied", &|dir, source| {
         assert_eq!(dir.attrs.mode & 0o7777, 0o1777);
         assert_eq!(source.attrs.uid, 90001);
@@ -513,8 +514,8 @@ fn mount_inode_attributes_and_open() {
         ino,
         SetAttr {
             mode: Some(0o604),
-            uid: Some(90000),
-            gid: Some(100000),
+            uid: Some(Kuid::stored(90000)),
+            gid: Some(Kgid::stored(100000)),
             atime: Some(Timestamp { sec: 123, nsec: 0 }),
             mtime: Some(Timestamp { sec: 456, nsec: 0 }),
             ..SetAttr::default()
@@ -1196,10 +1197,11 @@ fn removal_rechecks_identity_owner_and_parent_policy() {
         assert_eq!(fs.lookup(root, b"victim"), Ok(replacement));
         assert_eq!(fs.getattr(replacement).unwrap().nlink, if directory { 2 } else { 1 });
 
-        fs.setattr(victim, SetAttr { uid: Some(owner + 1), ..SetAttr::default() }).unwrap();
+        let other = Kuid::stored(owner.number() + 1);
+        fs.setattr(victim, SetAttr { uid: Some(other), ..SetAttr::default() }).unwrap();
         assert_eq!(fs.remove(root, b"moved", request), Err(Errno(EAGAIN)));
         assert_eq!(fs.lookup(root, b"moved"), Ok(victim));
-        let request = Remove { owner: owner + 1, ..request };
+        let request = Remove { owner: other, ..request };
         fs.setattr(root, SetAttr { mode: Some(0o1777), ..SetAttr::default() }).unwrap();
         assert_eq!(fs.remove(root, b"moved", request), Err(Errno(EAGAIN)));
         assert_eq!(fs.lookup(root, b"moved"), Ok(victim));
@@ -1235,7 +1237,7 @@ fn exec_image_returns_bytes_and_setid_identity() {
     };
     let (image, identity) = load(&node).unwrap();
     assert_eq!(image, bytes);
-    assert_eq!((identity.uid, identity.gid), (Some(70000), None));
+    assert_eq!((identity.uid, identity.gid), (Some(Kuid::stored(70000)), None));
     fs.setattr(ino, SetAttr { mode: Some(0o4644), ..SetAttr::default() }).unwrap();
     assert_eq!(load(&node).err(), Some(Errno(EACCES)));
     assert_eq!(load(&fs.open(root).unwrap()).err(), Some(Errno(EISDIR)));

@@ -121,12 +121,13 @@ mod process {
     use crate::{fs::devfs::DeviceType, ipc::fd::{FdKind, OpenFileDescription}};
     use std::sync::Arc;
     pub mod capability { pub const SYS_ADMIN: u32 = 0; }
+    pub mod user_ns { pub enum Over { First } }
     /// One process, whose descriptor N is an open /dev/ttyN, and 100 a pseudo-terminal's slave.
     pub struct Table;
     pub struct Row { pub cred: Table, pub fd_table: Table }
     pub struct Entry { description: Arc<OpenFileDescription>, pub kind: FdKind }
     impl Table {
-        pub fn has(&self, _: u32) -> bool { true }
+        pub fn has(&self, _: u32, _: user_ns::Over) -> bool { true }
         pub fn find_process_by_thread(&self, _: u64) -> Option<(u64, Row)> { Some((1, Row { cred: Table, fd_table: Table })) }
         pub fn get_io(&self, fd: i32) -> Option<Entry> {
             let description = crate::ipc::fd::OPEN.with_borrow(Clone::clone)?;

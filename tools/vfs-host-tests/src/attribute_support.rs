@@ -1,8 +1,15 @@
 //! Scheduler and process lookup shims for the production credential snapshot.
 //! Attribute policy tests pass explicit credentials instead of using current().
 pub mod process {
-    pub use crate::{capability, credentials};
+    pub use crate::{capability, credentials, namespaces::{namespace, pid_ns, user_ns}};
     pub use super::super::HostCwd as Cwd;
+    pub const RESERVED_INIT_PID: u64 = 1;
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+    pub struct ProcessId(pub u64);
+    impl ProcessId {
+        pub const fn new(id: u64) -> Self { Self(id) }
+        pub const fn as_u64(self) -> u64 { self.0 }
+    }
     pub struct Process {
         pub cred: credentials::ProcessCredentials,
         pub cwd: Cwd,
@@ -11,6 +18,7 @@ pub mod process {
     pub struct Namespaces;
     impl Namespaces {
         pub fn space(&self) -> usize { 0 }
+        pub fn space_owner(&self) -> user_ns::UserNs { user_ns::UserNs::FIRST }
     }
     std::thread_local! {
         /// The directories of the process this thread is, or none for a
@@ -38,6 +46,7 @@ pub mod task {
     pub mod park { include!("../../loop-host-tests/src/park.rs"); }
     pub mod thread {
         pub fn current_kill_pending() -> bool { false }
+        pub fn current_pid_ns() -> crate::process::pid_ns::PidNs { crate::process::pid_ns::PidNs::FIRST }
         include!("../../ext2-host-tests/src/kill_custody.rs");
     }
     pub mod scheduler {
