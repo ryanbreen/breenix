@@ -63,7 +63,7 @@ fn control(msg: &RecvMsg) -> Vec<(i32, i32, Vec<u8>)> {
     msg.control.iter().map(|c| (c.level, c.kind, c.data().to_vec())).collect()
 }
 
-fn unprivileged<R>(f: impl FnOnce() -> R) -> R {
+pub(super) fn unprivileged<R>(f: impl FnOnce() -> R) -> R {
     EUID.set(1000);
     EGID.set(1000);
     let result = f();
@@ -78,7 +78,7 @@ fn permit(low: u32, high: u32) {
 
 fn datagram() -> Arc<Socket> {
     permit(0, 0);
-    let sk = open(SOCK_DGRAM).unwrap();
+    let sk = open(SOCK_DGRAM, 1).unwrap();
     permit(1, 0);
     sk
 }
@@ -91,10 +91,10 @@ fn port(sk: &Arc<Socket>) -> u16 {
 #[test]
 fn only_root_opens_a_raw_socket() {
     let _serial = serial();
-    assert!(open(SOCK_RAW).is_ok());
+    assert!(open(SOCK_RAW, 1).is_ok());
     // The groups that may ping are no way around it.
     permit(0, 5000);
-    assert_eq!(unprivileged(|| open(SOCK_RAW).err()), Some(errno::EPERM));
+    assert_eq!(unprivileged(|| open(SOCK_RAW, 1).err()), Some(errno::EPERM));
     permit(1, 0);
 }
 
@@ -102,13 +102,13 @@ fn only_root_opens_a_raw_socket() {
 fn ping_group_range_decides_who_opens_a_datagram_socket() {
     let _serial = serial();
     assert_eq!(ping_groups(), (1, 0), "icmp(7): no group by default");
-    assert_eq!(open(SOCK_DGRAM).err(), Some(errno::EACCES), "root has no exemption");
+    assert_eq!(open(SOCK_DGRAM, 1).err(), Some(errno::EACCES), "root has no exemption");
     permit(1000, 1000);
-    assert!(unprivileged(|| open(SOCK_DGRAM)).is_ok());
+    assert!(unprivileged(|| open(SOCK_DGRAM, 1)).is_ok());
     permit(2000, 2001);
-    assert_eq!(unprivileged(|| open(SOCK_DGRAM).err()), Some(errno::EACCES));
+    assert_eq!(unprivileged(|| open(SOCK_DGRAM, 1).err()), Some(errno::EACCES));
     GROUPS.with_borrow_mut(|groups| groups.push(2001));
-    assert!(unprivileged(|| open(SOCK_DGRAM)).is_ok(), "a supplementary group counts");
+    assert!(unprivileged(|| open(SOCK_DGRAM, 1)).is_ok(), "a supplementary group counts");
     GROUPS.with_borrow_mut(Vec::clear);
     permit(5, 4);
     assert_eq!(ping_groups(), (1, 0), "an empty range is stored as the default");
@@ -177,7 +177,7 @@ fn a_datagram_socket_receives_only_its_own_replies() {
 #[test]
 fn a_raw_socket_receives_every_message_with_its_ip_header() {
     let _serial = serial();
-    let raw = open(SOCK_RAW).unwrap();
+    let raw = open(SOCK_RAW, 1).unwrap();
     let echo = message(8, 0, 0x1234, 1, b"raw");
     assert_eq!(send(&raw, &echo, Some(inet(LO))), Ok(echo.len()));
     for (kind, name) in [(8, "the request"), (0, "the kernel's reply")] {
@@ -202,7 +202,7 @@ fn a_raw_socket_receives_every_message_with_its_ip_header() {
 #[test]
 fn a_contended_registry_repeats_nothing() {
     let _serial = serial();
-    let raw = open(SOCK_RAW).unwrap();
+    let raw = open(SOCK_RAW, 1).unwrap();
     let packet = Ipv4Packet::try_build(LO, LO, PROTOCOL_ICMP, 64, &message(8, 0, 1, 2, b"x")).unwrap();
     let ip = Ipv4Packet::parse(&packet).unwrap();
     let held = crate::socket::icmp::hold_registry_for_test();
@@ -221,7 +221,7 @@ fn a_contended_registry_repeats_nothing() {
 #[test]
 fn time_exceeded_reaches_the_raw_socket_that_probed() {
     let _serial = serial();
-    let raw = open(SOCK_RAW).unwrap();
+    let raw = open(SOCK_RAW, 1).unwrap();
     let probe = message(8, 0, 0x1234, 3, b"probe");
     report(11, 0, 0, PROTOCOL_ICMP, &probe);
     let (_, msg) = recv(&raw, 200, 0);
@@ -308,7 +308,7 @@ fn a_send_over_the_mtu_queues_an_error_of_this_hosts() {
     expected.extend_from_slice(&[0; 20]);
     // Its 1481 bytes are one more than fit, and UDP's header adds to them.
     let data = message(8, 0, 7, 1, &[0; 1473]);
-    for (sk, port) in [(endpoint(), 33434), (open(SOCK_RAW).unwrap(), 0)] {
+    for (sk, port) in [(endpoint(), 33434), (open(SOCK_RAW, 1).unwrap(), 0)] {
         opts::setsockopt(&sk, IPPROTO_IP, IP_MTU_DISCOVER, &3i32.to_ne_bytes()).unwrap();
         let dest = || Some(SockAddr::Inet { addr: FAR, port: 33434 });
         assert_eq!(send(&sk, &data, dest()), Err(errno::EMSGSIZE));

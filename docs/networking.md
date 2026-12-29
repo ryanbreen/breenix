@@ -49,18 +49,62 @@ changed alone. This goes back to what the network says:
 
 ## Raw sockets and groups
 
-A raw IPv6 socket asks for the right that an IPv4 one asks for, CAP_NET_RAW, and
-has `ICMP6_FILTER` and `IPV6_CHECKSUM` (RFC 3542). There is none for TCP or UDP.
+A raw socket is for one protocol, asks for the right CAP_NET_RAW, and sees the
+protocol's packets beside the protocol itself: a program that makes TCP segments
+by hand, as `traceroute -T` does, gets the answers, and so does TCP. An IPv4 one
+gets the IP header and with `IP_HDRINCL` writes it. An IPv6 one gets the message
+alone and has `ICMP6_FILTER` and `IPV6_CHECKSUM` (RFC 3542).
 
-`IPV6_JOIN_GROUP` and `IPV6_LEAVE_GROUP` work on every IPv6 socket. Routers and
-switches hear of the groups in reports of Multicast Listener Discovery version 2
-(RFC 3810), or of version 1 (RFC 2710) while the link's querier speaks only that.
-`/proc/net/igmp6` lists the groups.
+`IPV6_JOIN_GROUP` and `IPV6_LEAVE_GROUP` work on every IPv6 socket, and
+`IP_ADD_MEMBERSHIP` and `IP_DROP_MEMBERSHIP` on every IPv4 one but TCP's. Routers
+and switches hear of the groups in reports of Multicast Listener Discovery version
+2 (RFC 3810) and of IGMP version 3 (RFC 3376), or of an older version while the
+link's querier speaks only that. `/proc/net/igmp6` and `/proc/net/igmp` list the
+groups.
 
 A UDP or raw socket with `IPV6_RECVPATHMTU` is told when a packet of this host did
 not fit the path, whichever program sent it. Each notice comes behind the
 datagrams that were there before it, and a connected socket hears of its peer's
 path alone. `IPV6_PATHMTU` reads what fits.
+
+## Fragments
+
+The kernel puts the fragments of a packet together for 30 seconds over IPv4 and 60
+over IPv6. It holds at most 128 packets and 4 MiB of them, and 32 packets and 1 MiB
+from one sender. A new packet always gets in: over a limit the oldest one goes, of
+the same sender if that one is over its share. A packet whose fragments overlap is
+refused, and the note of that, which drops what still comes with its number (RFC
+5722), is one of the 128. So under a flood of fragments the note can go early, and a
+late fragment of the refused packet can meet a new one with the same number. That is
+a limit of IPv4 itself (RFC 4963). The checksums of UDP and TCP almost always find
+such a mixture, and a UDP datagram that was sent without one has no such protection.
+
+## IPv4 options
+
+`IP_OPTIONS` puts options into the packets of a UDP or raw socket: the record of
+the route and time stamps, a source route, and the router alert. A program needs
+CAP_NET_RAW for a source route and for options that the kernel does not know. This
+host adds itself to the records of a packet that comes with them, and an echo's
+reply returns them. It drops a packet from the network that a source route brought
+(RFC 6274). A TCP socket refuses `IP_OPTIONS` with ENOPROTOOPT.
+
+`SO_MARK` and `SO_PRIORITY` are kept and read back, but no route or queue goes by
+them.
+
+## Packet sockets
+
+A packet socket (packet(7)), which needs CAP_NET_RAW, sees the frames of `eth0` and
+the packets that go through `lo`, those twice, on their way out and on their way in.
+`PACKET_ADD_MEMBERSHIP` asks for a multicast group, for all of them, or for every
+frame on the link, and `PACKET_STATISTICS` counts the packets and those that were
+lost for want of room. `SO_TIMESTAMP` and `SO_TIMESTAMPNS` tell when a packet came,
+to UDP, raw, and packet sockets.
+
+`SO_ATTACH_FILTER` gives a packet socket a program for the BSD Packet Filter. The
+kernel refuses one that could run past its end, go back, or read what it did not
+write, so a run ends after at most 4,096 steps. Other sockets take no program.
+There is no ring that a program shares with the kernel (`PACKET_RX_RING`): each
+packet is one call to recvmsg(2).
 
 ## Notices of changes
 

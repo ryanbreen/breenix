@@ -870,6 +870,18 @@ fn station_address_comes_through_the_nvm_and_its_semaphore() {
     assert_eq!(Nic::bring_up(&mut blank, Model::Pci8254x).err(), Some(InitError::NoStationAddress));
 }
 
+/// Unicast Promiscuous Enable leaves the groups out, which have a bit of their own.
+#[test]
+fn every_frame_is_the_groups_frames_too() {
+    const UPE: u32 = 1 << 3;
+    const MPE: u32 = 1 << 4;
+    let mut device = Device::new(Model::Pci8254x, true);
+    for (groups, every, set) in [(false, true, UPE | MPE), (true, false, MPE), (true, true, UPE | MPE), (false, false, 0)] {
+        nic::set_receive_filter(&mut device, groups, every);
+        assert_eq!(device.reg(RCTL) & (UPE | MPE), set, "groups {groups}, every {every}");
+    }
+}
+
 #[test]
 fn bring_up_refuses_an_82574_that_does_not_quiesce_or_load_its_nvm() {
     // Master requests stay pending: no reset while they may be in flight (DS

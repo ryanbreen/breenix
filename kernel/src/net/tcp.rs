@@ -69,6 +69,7 @@ use super::icmp::TcpMtuQuote;
 use super::interface::Link;
 use super::ip::{Bound, Ip};
 use super::ipv6::Marks;
+use super::socket_rows::{Inet, LISTEN};
 use super::packet::{Fragment, Fragments, Frame, FramePool, FramePoolBuilder, Head, FRAME_SIZE, MAX_FRAGMENTS};
 use stream::Stream;
 pub use wire::{Arrived, IpFields};
@@ -300,6 +301,11 @@ const ORPHAN_FIN_WAIT2_MS: u64 = 60_000;
 
 /// SOMAXCONN, the most connections a listener holds for accept.
 const MAX_BACKLOG: usize = 4096;
+/// Children of one listener whose handshake has not finished, or that wait for
+/// data (TCP_DEFER_ACCEPT), which its backlog does not count (listen(2)).
+const MAX_HALF_OPEN: usize = 256;
+/// A deferred child whose time is up while accept is behind tries again after this.
+const DEFER_AGAIN_MS: u64 = 1_000;
 
 /// The retransmission timeout before any round trip is measured (RFC 6298 2.1).
 const RTO_INITIAL_MS: u64 = 1_000;
@@ -432,7 +438,11 @@ pub(crate) fn run_timers() -> Option<u64> {
                     conn.push_held();
                 }
                 if conn.defer_until_ms.is_some_and(|deadline| now >= deadline) {
-                    conn.end_deferral();
+                    if conn.accept_is_behind() {
+                        conn.defer_until_ms = Some(now + DEFER_AGAIN_MS);
+                    } else {
+                        conn.end_deferral();
+                    }
                 }
                 if conn.keepalive_due(now) {
                     conn.keepalive_timeout();
@@ -1160,6 +1170,8 @@ pub struct TcpConnection {
     parent: Option<ListenerId>,
     /// The listening socket, told once the handshake finishes.
     parent_owner: Option<Weak<Socket>>,
+    /// Its place among the listener's children, while accept may still take it.
+    place: Option<Place>,
     /// The order in which unaccepted children finished their handshakes.
     accept_order: u64,
     /// The listener's TCP_DEFER_ACCEPT seconds, and until when accept leaves
@@ -1640,6 +1652,7 @@ impl TcpConnection {
             notify_pending: 0,
             parent: None,
             parent_owner: None,
+            place: None,
             accept_order: 0,
             defer_seconds: 0,
             defer_until_ms: None,
@@ -1947,11 +1960,37 @@ impl TcpConnection {
         !matches!(self.state, TcpState::SynReceived | TcpState::Closed) && self.defer_until_ms.is_none()
     }
 
+    /// Whether a segment with `header`, and with `data` or not, would have accept
+    /// find this child of a listener.
+    fn would_be_acceptable(&self, header: &TcpHeader, data: bool) -> bool {
+        let flags = &header.flags;
+        let speaks = data || flags.fin;
+        let ends = match self.state {
+            TcpState::SynReceived => header.ack_num == self.send_next && (speaks || self.defer_seconds == 0),
+            _ => self.defer_until_ms.is_some() && speaks,
+        };
+        ends && flags.ack && !flags.syn && !flags.rst
+    }
+
     /// A deferred child has data, or its time is up: accept may take it.
     fn end_deferral(&mut self) {
         if self.defer_until_ms.take().is_some() {
             self.accept_order = NEXT_ACCEPT_ORDER.fetch_add(1, Ordering::Relaxed);
+            self.wait_for_accept();
         }
+    }
+
+    /// `acceptable` begins to hold for a listener's child.
+    fn wait_for_accept(&mut self) {
+        if let Some(place) = &mut self.place {
+            place.wait_for_accept();
+        }
+    }
+
+    /// Whether more connections wait for accept at this child's listener than its
+    /// backlog: no other may join them.
+    fn accept_is_behind(&self) -> bool {
+        self.place.as_ref().is_some_and(|place| place.children.accept_is_behind())
     }
 
     /// True when a segment occupying `len` sequence numbers from `seq` falls in
@@ -2543,6 +2582,7 @@ impl TcpConnection {
             _ => {}
         }
         self.state = TcpState::Closed;
+        self.place = None;
         self.pending_rx.clear();
         self.ack_deadline_ms = None;
         self.cork_deadline_ms = None;
@@ -2622,6 +2662,8 @@ impl TcpConnection {
                 let deadline = now_ms() + u64::from(self.defer_seconds) * 1000;
                 self.defer_until_ms = Some(deadline);
                 note_timer_deadline(deadline);
+            } else {
+                self.wait_for_accept();
             }
         }
         wake_connection_waiters(self);
@@ -3306,11 +3348,63 @@ pub struct ListenerId {
 /// The generation of the next listener, taken as a connection's number is.
 static NEXT_LISTENER_ID: AtomicU64 = AtomicU64::new(1);
 
+/// How many children a listener has, counted as they come, change, and go, so that
+/// no segment and no timer looks for them among the connections of its port. It
+/// changes under the table lock alone.
+struct Children {
+    /// listen(2)'s backlog: while more children than this wait for accept, no
+    /// other connection begins.
+    backlog: AtomicUsize,
+    /// Those whose handshake has not finished, or that wait for data.
+    half_open: AtomicUsize,
+    /// Those that accept may take (`TcpConnection::acceptable`).
+    waiting: AtomicUsize,
+}
+
+impl Children {
+    fn new(backlog: usize) -> Self {
+        Self { backlog: AtomicUsize::new(backlog), half_open: AtomicUsize::new(0), waiting: AtomicUsize::new(0) }
+    }
+
+    fn accept_is_behind(&self) -> bool {
+        self.waiting.load(Ordering::Relaxed) > self.backlog.load(Ordering::Relaxed)
+    }
+}
+
+/// One child in its listener's numbers, until it is dropped.
+struct Place {
+    children: Arc<Children>,
+    waits: bool,
+}
+
+impl Place {
+    /// A child whose handshake begins.
+    fn new(children: &Arc<Children>) -> Self {
+        children.half_open.fetch_add(1, Ordering::Relaxed);
+        Self { children: children.clone(), waits: false }
+    }
+
+    fn number(&self) -> &AtomicUsize {
+        if self.waits { &self.children.waiting } else { &self.children.half_open }
+    }
+
+    fn wait_for_accept(&mut self) {
+        self.number().fetch_sub(1, Ordering::Relaxed);
+        self.waits = true;
+        self.number().fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        self.number().fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 /// Listening socket info.
 struct ListenSocket {
     id: ListenerId,
-    /// Children it holds at most, in SYN_RECEIVED or waiting for accept.
-    backlog: usize,
+    children: Arc<Children>,
     owner_pid: crate::process::process::ProcessId,
     /// Its children inherit it.
     claim: Claim,
@@ -3762,11 +3856,13 @@ pub fn tcp_sender_info(conn_id: &ConnectionId) -> Option<SenderInfo> {
     })
 }
 
-/// proc_pid_net(5). Snapshot weak references under TCP_CONNECTIONS, then
-/// upgrade outside it. Dropping the last socket can reenter the TCP tables.
-/// `v6` gives the AF_INET6 sockets, those that carry IPv4 included.
-pub fn proc_net_tcp(v6: bool) -> Result<alloc::string::String, i32> {
-    use super::socket_rows::{heading, Inet};
+/// The AF_INET sockets, or with `v6` the AF_INET6 ones, those that carry IPv4
+/// included, each with its owner: the listeners, then the connections. A
+/// listener has the connections that wait for accept as what it received, and its
+/// backlog as what it is to send. Snapshot weak references under
+/// TCP_CONNECTIONS, then upgrade outside it. Dropping the last socket can reenter
+/// the TCP tables.
+pub fn rows(v6: bool) -> Result<impl Iterator<Item = (Inet, Option<Weak<Socket>>)>, i32> {
     // Both before the first hold: a listener that was found can be disconnected
     // and connect before the connections are read, and has one row all the same.
     let next_listener = NEXT_LISTENER_ID.load(Ordering::Acquire);
@@ -3777,11 +3873,13 @@ pub fn proc_net_tcp(v6: bool) -> Result<alloc::string::String, i32> {
             let listener = tables.listeners.get(at);
             if listener.v6_socket == v6 {
                 let at = (listener.id.at.addr, listener.id.port);
-                rows.push((listener.id.generation, (Inet::new(at, 0x0a), listener.owner.clone())));
+                let row = Inet { tx: listener.children.backlog.load(Ordering::Relaxed), ..Inet::new(at, LISTEN) };
+                rows.push((listener.id.generation, (row, listener.owner.clone())));
             }
         }
         part.start
     })?;
+    // Each with the listener it waits for.
     let connections = snapshot(next_connection, |tables, end, rows| {
         let now = now_ms();
         tables.conns.sweep(end, |connections, at| {
@@ -3817,23 +3915,43 @@ pub fn proc_net_tcp(v6: bool) -> Result<alloc::string::String, i32> {
                 }
                 Some(_) => 2,
             };
+            let waits = conn.parent.filter(|_| conn.acceptable()).map(|id| id.generation);
             rows.push((conn.incarnation, (Inet {
                 local: (conn.id.local_ip, conn.id.local_port),
                 peer: (conn.id.remote_ip, conn.id.remote_port),
                 state, tx: conn.tx_buffer.len(), rx: conn.rx_len(), timer,
                 ticks: deadline.unwrap_or(0).saturating_sub(now) / 10,
                 retries: conn.retries, probes: conn.probes,
-            }, conn.owner.clone())));
+            }, conn.owner.clone(), waits)));
             true
         })
     })?;
+    let mut waiting = Vec::new();
+    waiting.try_reserve_exact(connections.len()).map_err(|_| ENOMEM)?;
+    waiting.extend(connections.iter().filter_map(|(_, (_, _, waits))| *waits));
+    waiting.sort_unstable();
+    let listeners = listeners.into_iter().map(move |(id, (mut row, owner))| {
+        row.rx = waiting.partition_point(|other| *other <= id) - waiting.partition_point(|other| *other < id);
+        (row, owner)
+    });
+    Ok(listeners.chain(connections.into_iter().map(|(_, (row, owner, _))| (row, owner))))
+}
+
+/// The user and the inode of a row's socket. Half-open children and orphaned
+/// TIME_WAIT records have none.
+pub fn owned_by(owner: Option<Weak<Socket>>) -> (u32, u64) {
+    owner.and_then(|w| w.upgrade()).map_or((0, 0), |s| (s.common.uid, s.common.ino()))
+}
+
+/// proc_pid_net(5). A listener's backlog is not there, as on Linux.
+pub fn proc_net_tcp(v6: bool) -> Result<alloc::string::String, i32> {
+    use super::socket_rows::heading;
     let mut text = alloc::string::String::new();
     text.try_reserve(heading(v6).len()).map_err(|_| ENOMEM)?;
     text.push_str(heading(v6));
-    for (slot, (_, (row, owner))) in listeners.into_iter().chain(connections).enumerate() {
-        // Half-open children and orphaned TIME_WAIT records have no fd inode.
-        let (uid, ino) = owner.and_then(|w| w.upgrade())
-            .map_or((0, 0), |s| (s.common.uid, s.common.ino()));
+    for (slot, (row, owner)) in rows(v6)?.enumerate() {
+        let row = if row.state == LISTEN { Inet { tx: 0, ..row } } else { row };
+        let (uid, ino) = owned_by(owner);
         row.append(&mut text, slot, uid, ino, v6)?;
     }
     Ok(text)
@@ -4398,7 +4516,15 @@ fn handle_segment(
     // A connection takes the segment if one matches it, else a listener.
     let (notice, listener_found) = with_tcp(|tables| {
         if let Some(index) = tables.conns.position(&conn_id) {
-            if !tables.conns.established.get(index).expired(now_ms()) {
+            let conn = tables.conns.established.get(index);
+            if !conn.expired(now_ms()) {
+                // While accept is behind, what would bring it one more is dropped,
+                // as tcp(7) has it without tcp_abort_on_overflow: the peer sends its
+                // data again, and its acknowledgment when our SYN+ACK comes again.
+                if conn.accept_is_behind() && conn.would_be_acceptable(header, !payload.is_empty()) {
+                    RX_ADMISSION_DROPS.fetch_add(1, Ordering::Relaxed);
+                    return (None, true);
+                }
                 let (conn, others) = tables.conns.established.get_with_others_mut(index);
                 if !conn.claim.takes_from(link) {
                     // Dropped without a reset, which would go to the real peer.
@@ -4769,9 +4895,9 @@ fn handle_listener_segment(
 }
 
 /// A SYN for a listener: make the child connection in SYN_RECEIVED and send
-/// its SYN+ACK, or refuse it with a reset when the listener already holds its
-/// backlog of children. A SYN there is no memory for is dropped; the peer
-/// sends it again.
+/// its SYN+ACK. A SYN there is no memory for is dropped, and so is one that comes
+/// while accept is behind by more than the backlog, or too many handshakes are
+/// under way: the peer sends it again, where a reset would end its connection.
 fn handle_syn_for_listener(
     tables: &mut TcpTables,
     index: usize,
@@ -4781,13 +4907,9 @@ fn handle_syn_for_listener(
 ) {
     let listener = tables.listeners.get(index);
     let id = listener.id;
-    let children = tables
-        .conns
-        .connections_on_port(id.port)
-        .filter(|conn| conn.parent == Some(id))
-        .count();
-    if children >= listener.backlog {
-        send_rst(local_ip, src_ip, header);
+    let children = &listener.children;
+    if children.accept_is_behind() || children.half_open.load(Ordering::Relaxed) >= MAX_HALF_OPEN {
+        RX_ADMISSION_DROPS.fetch_add(1, Ordering::Relaxed);
         return;
     }
 
@@ -4806,6 +4928,7 @@ fn handle_syn_for_listener(
     child.take_peer_syn(header);
     child.parent = Some(id);
     child.parent_owner = listener.owner.clone();
+    child.place = Some(Place::new(children));
     child.claim = listener.claim;
     child.v6_socket = listener.v6_socket;
     let seg = child.segment(isn, TcpFlags::syn_ack());
@@ -5013,6 +5136,7 @@ pub fn tcp_listen(
     let at = at.into();
     let v6_socket = owner.as_ref().is_some_and(is_v6);
     let claim = claim.into();
+    let children = Arc::try_new(Children::new(backlog.min(MAX_BACKLOG))).map_err(|_| ENOMEM)?;
     with_tcp(|tables| {
         let conflict = tables.conns.bind_owners(port).any(|owner| {
             matches!(owner, BindOwner::Listener(other)
@@ -5024,7 +5148,7 @@ pub fn tcp_listen(
         let id = ListenerId { at, port, generation: NEXT_LISTENER_ID.fetch_add(1, Ordering::Relaxed) };
         tables.insert_listener(ListenSocket {
             id,
-            backlog: listen_backlog(backlog),
+            children,
             owner_pid,
             claim,
             fields: fields.into(),
@@ -5041,12 +5165,6 @@ pub fn tcp_listen(
 fn is_v6(socket: &Weak<Socket>) -> bool {
     const AF_INET6: u16 = 10;
     socket.upgrade().is_some_and(|socket| socket.family == AF_INET6)
-}
-
-/// Linux takes one connection on a listener whose backlog is 0, and caps a
-/// backlog at SOMAXCONN.
-fn listen_backlog(backlog: usize) -> usize {
-    backlog.clamp(1, MAX_BACKLOG)
 }
 
 /// Options set on a listener apply to later SYN+ACKs and their children.
@@ -5069,7 +5187,7 @@ pub fn tcp_set_listener_options(
 pub fn tcp_set_backlog(id: ListenerId, backlog: usize) {
     with_tcp(|tables| {
         if let Some(listener) = tables.listener(id) {
-            listener.backlog = listen_backlog(backlog);
+            listener.children.backlog.store(backlog.min(MAX_BACKLOG), Ordering::Relaxed);
         }
     });
 }
@@ -5136,6 +5254,7 @@ fn accept(id: ListenerId, prepare_stream: bool) -> Option<Result<ConnectionId, i
         }
         conn.parent = None;
         conn.parent_owner = None;
+        conn.place = None;
         Some(Ok(conn.id))
     })
 }

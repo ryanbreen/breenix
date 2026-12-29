@@ -1,11 +1,12 @@
-//! rtnetlink(7) sockets: AF_NETLINK, SOCK_RAW and SOCK_DGRAM alike, for the
-//! protocol NETLINK_ROUTE.
+//! netlink(7) sockets: AF_NETLINK, SOCK_RAW and SOCK_DGRAM alike, for the
+//! protocols NETLINK_ROUTE (rtnetlink(7)) and NETLINK_SOCK_DIAG (sock_diag(7)),
+//! whose groups have nothing to tell here.
 //!
 //! A send carries its requests out in the sender's thread and queues the
-//! answers (`net::rtnetlink`), one datagram for each receive. A socket in a
-//! group is told of changes as well (`net::notices`). When a socket has no room
-//! for what comes, it loses that, and says so with ENOBUFS unless
-//! NETLINK_NO_ENOBUFS is set, as netlink(7) has it.
+//! answers (`net::rtnetlink`, `net::sock_diag`), one datagram for each receive.
+//! A socket in a group is told of changes as well (`net::notices`). When a
+//! socket has no room for what comes, it loses that, and says so with ENOBUFS
+//! unless NETLINK_NO_ENOBUFS is set, as netlink(7) has it.
 //!
 //! Programs send to the kernel alone: a message to a group is EOPNOTSUPP.
 //!
@@ -22,7 +23,7 @@ use super::object::{OptBuf, ProtoOps, RecvMsg, SendMsg, Socket, SocketProto};
 use super::opts::{NETLINK_LIST_MEMBERSHIPS, SOL_NETLINK};
 use super::wait::wait_until;
 use crate::net::netlink::{Options, GROUPS};
-use crate::net::{notices, rtnetlink};
+use crate::net::{notices, rtnetlink, sock_diag};
 use crate::sync::IrqSpinLock;
 use crate::syscall::errno::{
     EAGAIN, ECONNREFUSED, EINVAL, ENOBUFS, ENOMEM, ENOPROTOOPT, EOPNOTSUPP,
@@ -30,6 +31,9 @@ use crate::syscall::errno::{
 
 /// The libc crate's AF_NETLINK.
 pub const AF_NETLINK: u16 = 16;
+/// Its protocols, also the libc crate's.
+const NETLINK_ROUTE: u16 = 0;
+const NETLINK_SOCK_DIAG: u16 = 4;
 // send(2) and recv(2).
 const MSG_OOB: u32 = 0x1;
 const MSG_PEEK: u32 = 0x2;
@@ -79,14 +83,19 @@ impl State {
     }
 }
 
+/// Whether this host has the netlink protocol of this number.
+pub fn has_protocol(protocol: i32) -> bool {
+    matches!(u16::try_from(protocol), Ok(NETLINK_ROUTE | NETLINK_SOCK_DIAG))
+}
+
 pub struct NetlinkSock {
     state: IrqSpinLock<State>,
 }
 
-/// socket(AF_NETLINK, `kind`, NETLINK_ROUTE).
-pub fn open(kind: u16) -> Result<Arc<Socket>, i32> {
+/// socket(AF_NETLINK, `kind`, `protocol`).
+pub fn open(kind: u16, protocol: u16) -> Result<Arc<Socket>, i32> {
     let sock = NetlinkSock { state: IrqSpinLock::new(State::new()) };
-    let sk = Socket::new(AF_NETLINK, kind, 0, SocketProto::Netlink(sock))?;
+    let sk = Socket::new(AF_NETLINK, kind, protocol, SocketProto::Netlink(sock))?;
     let mut sockets = SOCKETS.lock();
     sockets.try_reserve(1).map_err(|_| ENOBUFS)?;
     sockets.push(Arc::downgrade(&sk));
@@ -114,7 +123,7 @@ impl Listeners {
         let bit = 1u64 << (group - 1);
         for sk in self.0.iter().filter_map(Weak::upgrade) {
             let SocketProto::Netlink(sock) = &sk.proto else { continue };
-            if sock.with_state(|s| s.groups & bit) == 0 {
+            if sk.protocol != NETLINK_ROUTE || sock.with_state(|s| s.groups & bit) == 0 {
                 continue;
             }
             let queued = notice.as_ref().map_err(|errno| *errno).and_then(|notice| {
@@ -236,7 +245,8 @@ impl ProtoOps for NetlinkSock {
         msg.dest.as_ref().map_or(Ok(()), to_kernel)?;
         let (port, options) = self.with_state(|s| (s.port(), s.options));
         let limit = sk.common.rcvbuf();
-        let queued = rtnetlink::answer(msg.data, port, options, limit).and_then(|answers| {
+        let answer = if sk.protocol == NETLINK_SOCK_DIAG { sock_diag::answer } else { rtnetlink::answer };
+        let queued = answer(msg.data, port, options, limit).and_then(|answers| {
             let bytes = answers.iter().map(Vec::len).sum();
             self.queue(answers.into_iter(), bytes, 0, limit)
         });

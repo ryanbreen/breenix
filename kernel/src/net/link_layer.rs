@@ -1,7 +1,7 @@
 //! What packet(7) sockets share with the stack: `struct sockaddr_ll`, how a
 //! frame is classed for `sll_pkttype`, and which frames a socket's protocol
 //! takes. The numbers are the libc crate's (AF_PACKET, ETH_P_ALL, ETH_P_ARP,
-//! the PACKET_* types, ARPHRD_ETHER); the layout is its `sockaddr_ll`.
+//! the PACKET_* types, ARPHRD_ETHER, ARPHRD_LOOPBACK); the layout is its `sockaddr_ll`.
 //!
 //! Pure; `socket/packet.rs` is the socket, and `net/mod.rs` taps the frames.
 
@@ -12,6 +12,8 @@ pub const AF_PACKET: u16 = 17;
 /// host order; sockets give it in network order.
 pub const ETH_P_ALL: u16 = 0x0003;
 pub const ARPHRD_ETHER: u16 = 1;
+/// `lo`'s hardware type.
+pub const ARPHRD_LOOPBACK: u16 = 772;
 
 // sll_pkttype (packet(7)).
 pub const PACKET_HOST: u8 = 0;
@@ -26,7 +28,7 @@ pub const SOCKADDR_LL_SIZE: usize = 20;
 /// Where `sll_addr` starts: the length getsockname reports before the address.
 const ADDR_AT: usize = 12;
 
-const ETHERNET_HEADER: usize = 14;
+pub const ETHERNET_HEADER: usize = 14;
 
 /// A `struct sockaddr_ll`, with `protocol` in host order.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -122,19 +124,22 @@ impl<'a> Frame<'a> {
         Some(Self { bytes, ethertype: u16::from_be_bytes([bytes[12], bytes[13]]), pkttype })
     }
 
-    /// Whether a socket bound to `protocol` (host order; 0 takes no frame) takes it.
+    /// Whether a socket bound to `protocol` (host order; 0 takes no frame) takes
+    /// it. As on Linux, one for a single type does not see what this host sends.
     pub fn wanted_by(&self, protocol: u16) -> bool {
-        protocol == ETH_P_ALL || protocol != 0 && protocol == self.ethertype
+        let received = self.pkttype != PACKET_OUTGOING;
+        protocol == ETH_P_ALL || received && protocol != 0 && protocol == self.ethertype
     }
 
-    /// The source address a receive reports: the frame's sender.
-    pub fn source(&self, ifindex: i32) -> LinkAddr {
+    /// The source address a receive reports: the frame's sender, on the
+    /// interface `ifindex` of the type `hatype`.
+    pub fn source(&self, ifindex: i32, hatype: u16) -> LinkAddr {
         let mut addr = [0; 8];
         addr[..6].copy_from_slice(&self.bytes[6..12]);
         LinkAddr {
             protocol: self.ethertype,
             ifindex,
-            hatype: ARPHRD_ETHER,
+            hatype,
             pkttype: self.pkttype,
             halen: 6,
             addr,

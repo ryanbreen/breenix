@@ -6,6 +6,8 @@ pub mod addr;
 pub(crate) mod addr6;
 pub mod control;
 pub mod datagram;
+pub mod filter;
+pub mod groups4;
 pub mod groups6;
 pub mod icmp;
 pub mod icmp6;

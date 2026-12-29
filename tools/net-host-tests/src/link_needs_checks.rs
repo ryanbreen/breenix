@@ -231,9 +231,11 @@ fn link_addresses_and_frames_read_as_packet_7_gives_them() {
     assert_eq!((host.pkttype, host.ethertype), (PACKET_HOST, 0x0806));
     assert!(host.wanted_by(0x0806) && host.wanted_by(ETH_P_ALL));
     assert!(!host.wanted_by(0x0800) && !host.wanted_by(0));
-    assert_eq!(host.source(2).addr[..6], [2, 0, 0, 0, 0, 9]);
+    assert_eq!(host.source(2, ARPHRD_ETHER).addr[..6], [2, 0, 0, 0, 0, 9]);
     assert_eq!(host.data(false).len(), 46);
-    assert_eq!(Frame::of(&frame, MAC, true).unwrap().pkttype, PACKET_OUTGOING);
+    let sent = Frame::of(&frame, MAC, true).unwrap();
+    assert_eq!(sent.pkttype, PACKET_OUTGOING);
+    assert!(sent.wanted_by(ETH_P_ALL) && !sent.wanted_by(0x0806));
     frame[..6].copy_from_slice(&[0xff; 6]);
     assert_eq!(Frame::of(&frame, MAC, false).unwrap().pkttype, PACKET_BROADCAST);
     frame[..6].copy_from_slice(&GROUP);

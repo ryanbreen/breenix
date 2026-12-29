@@ -183,8 +183,12 @@ fn a_lease_is_taken_renewed_and_lost() {
     while now() < began + 79_000 {
         after(1000);
     }
-    asked();
-    let rebind = wait(6, 2);
+    // Its server may be asked once more until the time comes to ask anybody.
+    let rebind = (0..20).find_map(|_| {
+        after(100);
+        asked().into_iter().find(|asked| asked.kind == 6)
+    });
+    let rebind = rebind.unwrap();
     assert_eq!((rebind.get(2), rebind.addresses(), state()), (None, vec![NEXT], "REBINDING".to_owned()));
     while now() < began + 200_000 {
         after(1000);

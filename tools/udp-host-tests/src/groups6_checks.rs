@@ -3,7 +3,7 @@
 //! raw IPv6 socket (RFC 3542 sections 3 and 11).
 use super::inet6_checks::*;
 use super::tests::serial;
-use super::udp6_checks::known_peer;
+use super::udp6_checks::{bound, datagram, known_peer};
 use super::*;
 use crate::errno::*;
 use crate::net::interface::Link;
@@ -252,6 +252,19 @@ fn send(sk: &Arc<Socket>, data: &[u8]) -> Result<usize, i32> {
     sk.ops().sendmsg(sk, &mut msg)
 }
 
+/// As IPv4's (`ip4_checks.rs`): a raw socket that opens or closes on another
+/// processor costs UDP no datagram from the wire, and itself none.
+#[test]
+fn a_held_list_of_raw_sockets_loses_no_packet() {
+    let _serial = serial();
+    fresh();
+    let raw = raw(ipv6::UDP);
+    let (sk, port) = bound(OWN, ETH);
+    let datagram = datagram(OWN, port, b"answer");
+    while_held(icmp6::hold_registry_for_test, || arrive(PEER, OWN, ipv6::UDP, 64, &datagram));
+    assert_eq!((recv(&sk, 100, 0).1.data, recv(&raw, 100, 0).1.data), (b"answer".to_vec(), datagram));
+}
+
 #[test]
 fn a_raw_socket_filters_and_has_its_checksums_made() {
     let _serial = serial();
@@ -261,7 +274,7 @@ fn a_raw_socket_filters_and_has_its_checksums_made() {
     assert_eq!(icmp6::open_raw(58).err(), Some(EPERM), "raw(7): as IPv4's");
     EUID.set(0);
     let allowed: Vec<i32> = [-1, 0, 6, 17, 43, 44, 58, 59, 60, 253, 255, 256].into_iter().filter(|&n| icmp6::raw_protocol(n)).collect();
-    assert_eq!(allowed, [58, 253]);
+    assert_eq!(allowed, [6, 17, 58, 253]);
     // ICMP6_FILTER, whose set bits are the types that do not pass.
     let (all, some) = (raw(58), raw(58));
     let mut filter = [0xff; 32];
@@ -270,7 +283,7 @@ fn a_raw_socket_filters_and_has_its_checksums_made() {
     assert_eq!(opts::setsockopt(&some, IPPROTO_ICMPV6, ICMP6_FILTER, &filter[..31]), Err(EINVAL));
     let mut out = OptBuf::new();
     opts::getsockopt(&some, IPPROTO_ICMPV6, ICMP6_FILTER, &mut out).unwrap();
-    assert_eq!(out.bytes, filter);
+    assert_eq!(out.bytes[..out.len], filter);
     frames();
     arrive_icmp(PEER, OWN, 64, vec![128, 0, 0, 0, 0, 5, 0, 1]);
     assert_eq!(frames().len(), 1, "the kernel answers all the same");
@@ -306,6 +319,13 @@ fn a_raw_socket_filters_and_has_its_checksums_made() {
     arrive(PEER, OWN, UNKNOWN, 64, &good[..5]);
     assert_eq!(recv(&other, 100, 0).0, Err(EAGAIN));
     assert!(frames().is_empty(), "a protocol that a program has draws no Parameter Problem");
+    // One for another host's packets does not speak for the protocol.
+    let mut elsewhere = PEER;
+    elsewhere[15] ^= 0x55;
+    other.ops().connect(&other, &at(elsewhere), false).unwrap();
+    after(1000);
+    arrive(PEER, OWN, UNKNOWN, 64, &good);
+    assert_eq!(frames()[0].1[40..42], [4, 1]);
     drop(other);
     after(1000);
     arrive(PEER, OWN, UNKNOWN, 64, &good);

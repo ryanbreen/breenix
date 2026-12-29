@@ -124,6 +124,9 @@ pub const TX_MAC_LENGTHS: usize = 0x0464;
 pub const TX_MAC_LENGTHS_INIT: u32 = 0x2620;
 pub const RX_MAC_MODE: usize = 0x0468;
 pub const RX_MAC_MODE_ENABLE: u32 = 1 << 1;
+/// Take frames whatever their destination, the hash registers ignored (Section
+/// 6, "Promiscuous Mode Setup/Configuration", p. 139).
+pub const RX_MAC_MODE_PROMISCUOUS: u32 = 1 << 8;
 pub const RX_RULES_CONFIG: usize = 0x0500;
 /// No-rules-match default class 1; class 0 discards the frames no rule
 /// matches (Receive Rules Configuration, p. 328).

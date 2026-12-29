@@ -7,8 +7,11 @@ use core::sync::atomic::{AtomicU16, Ordering};
 
 use super::counters::{self, Mib};
 use super::ethernet::EthernetFrame;
-use super::icmp;
 use super::interface::Link;
+use super::ip_options::Options;
+use super::ipv6::Marks;
+use super::{icmp, igmp, parts};
+use crate::socket::icmp::Watchers;
 
 /// IPv4 header minimum size (no options)
 pub const IPV4_HEADER_MIN_SIZE: usize = 20;
@@ -24,6 +27,38 @@ pub const PROTOCOL_UDP: u8 = 17;
 
 /// Default TTL for outgoing packets: Linux's net.ipv4.ip_default_ttl
 pub const DEFAULT_TTL: u8 = 64;
+
+/// Whether `addr` is a group's (RFC 5771).
+pub fn is_multicast(addr: [u8; 4]) -> bool {
+    addr[0] & 0xf0 == 0xe0
+}
+
+/// What the sender of a packet may choose of its header, and of the way of one
+/// to a group.
+#[derive(Clone, Copy, Debug)]
+pub struct Fields<'a> {
+    pub ttl: u8,
+    pub tos: u8,
+    /// As IP_OPTIONS has them: a source route's first address is not the
+    /// destination yet, and this host is in no record.
+    pub options: &'a Options,
+    /// The interface that one to a group leaves by, and the route's without it.
+    pub link: Option<Link>,
+    /// Whether this host's members of the group have it too.
+    pub loops: bool,
+}
+
+impl From<Marks> for Fields<'_> {
+    fn from(marks: Marks) -> Self {
+        Self { ttl: marks.hop_limit, tos: marks.traffic_class, options: &Options::NONE, link: None, loops: true }
+    }
+}
+
+impl From<u8> for Fields<'_> {
+    fn from(ttl: u8) -> Self {
+        Marks::from(ttl).into()
+    }
+}
 
 /// Parsed IPv4 packet
 #[derive(Debug)]
@@ -54,6 +89,8 @@ pub struct Ipv4Packet<'a> {
     /// The interface it arrived on. `parse` takes it for one from the network;
     /// the local-delivery queue, which knows better, says so.
     pub link: Link,
+    /// The packet, header included, as far as it is here.
+    pub bytes: &'a [u8],
     /// Original header, retained for ICMP error quotations.
     pub header: &'a [u8],
     /// Payload (after header)
@@ -105,7 +142,8 @@ impl<'a> Ipv4Packet<'a> {
             return None;
         }
 
-        let payload = &data[header_len..(total_length as usize).min(data.len())];
+        let bytes = &data[..(total_length as usize).min(data.len())];
+        let (header, payload) = bytes.split_at(header_len);
 
         Some(Ipv4Packet {
             version,
@@ -120,9 +158,20 @@ impl<'a> Ipv4Packet<'a> {
             src_ip,
             dst_ip,
             link: Link::Ethernet,
-            header: &data[..header_len],
+            bytes,
+            header,
             payload,
         })
+    }
+
+    /// Its options. None for ones that no packet may have.
+    pub fn options(&self) -> Option<Options> {
+        Options::received(&self.header[IPV4_HEADER_MIN_SIZE..])
+    }
+
+    /// Whether it is a fragment, first, last, or between.
+    pub fn is_fragment(&self) -> bool {
+        self.flags_fragment & 0x3fff != 0
     }
 
     /// Compatibility builder for test callers, at the default TTL. An empty
@@ -131,49 +180,37 @@ impl<'a> Ipv4Packet<'a> {
         Self::try_build(src_ip, dst_ip, protocol, DEFAULT_TTL, payload).unwrap_or_default()
     }
 
-    /// Construct without truncating lengths or using infallible allocation,
-    /// with `ttl` as the packet's time to live.
-    pub fn try_build(
+    /// Construct without truncating lengths or using infallible allocation: a
+    /// whole datagram's packet, with an identification of its own, and Don't
+    /// Fragment.
+    pub fn try_build<'f>(
         src_ip: [u8; 4],
         dst_ip: [u8; 4],
         protocol: u8,
-        ttl: u8,
+        fields: impl Into<Fields<'f>>,
         payload: &[u8],
     ) -> Result<Vec<u8>, super::TxError> {
-        if payload.len() > u16::MAX as usize - IPV4_HEADER_MIN_SIZE {
-            return Err(super::TxError::MsgSize);
-        }
-        let total_length = (IPV4_HEADER_MIN_SIZE + payload.len()) as u16;
-        let mut packet = Vec::new();
-        packet
-            .try_reserve_exact(total_length as usize)
-            .map_err(|_| super::TxError::NoBufs)?;
-
-        packet.resize(IPV4_HEADER_MIN_SIZE, 0);
-        Self::write_header(&mut packet, src_ip, dst_ip, protocol, ttl, total_length);
-        // Payload
-        packet.extend_from_slice(payload);
-
-        Ok(packet)
+        Self::try_build_as(src_ip, dst_ip, protocol, fields, payload, Self::next_id(), 0x4000)
     }
 
     /// One packet of a datagram sent with the identification `id`: the whole
     /// datagram or one fragment of it, as `flags_offset` says (RFC 791).
-    pub(super) fn try_build_as(
+    pub(crate) fn try_build_as<'f>(
         src_ip: [u8; 4],
         dst_ip: [u8; 4],
         protocol: u8,
-        ttl: u8,
+        fields: impl Into<Fields<'f>>,
         payload: &[u8],
         id: u16,
         flags_offset: u16,
     ) -> Result<Vec<u8>, super::TxError> {
-        let total = u16::try_from(IPV4_HEADER_MIN_SIZE + payload.len())
-            .map_err(|_| super::TxError::MsgSize)?;
+        let fields = fields.into();
+        let header_len = IPV4_HEADER_MIN_SIZE + fields.options.len();
+        let total = u16::try_from(header_len + payload.len()).map_err(|_| super::TxError::MsgSize)?;
         let mut packet = Vec::new();
         packet.try_reserve_exact(usize::from(total)).map_err(|_| super::TxError::NoBufs)?;
-        packet.resize(IPV4_HEADER_MIN_SIZE, 0);
-        Self::write_header_as(&mut packet, src_ip, dst_ip, protocol, ttl, total, id, flags_offset);
+        packet.resize(header_len, 0);
+        Self::write_header_as(&mut packet, src_ip, dst_ip, protocol, fields, total, id, flags_offset);
         packet.extend_from_slice(payload);
         Ok(packet)
     }
@@ -184,44 +221,46 @@ impl<'a> Ipv4Packet<'a> {
         src: [u8; 4],
         dst: [u8; 4],
         protocol: u8,
-        ttl: u8,
+        fields: Fields,
         total: u16,
     ) {
         let id = Self::next_id();
-        Self::write_header_as(header, src, dst, protocol, ttl, total, id, 0x4000);
+        Self::write_header_as(header, src, dst, protocol, fields, total, id, 0x4000);
     }
 
     /// The identification of the next datagram this host sends (RFC 791
     /// section 3.2: unique for the source, destination, and protocol while
     /// the datagram may be in the internet; one counter serves each such triple).
-    pub(super) fn next_id() -> u16 {
+    pub(crate) fn next_id() -> u16 {
         static PACKET_ID: AtomicU16 = AtomicU16::new(0);
         PACKET_ID.fetch_add(1, Ordering::Relaxed)
     }
 
     /// A header with the identification `id` and RFC 791's flags and
     /// fragment offset word `flags_offset`: a fragment's, or a datagram's
-    /// that may be fragmented.
+    /// that may be fragmented. `header` is as long as `fields` has it.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn write_header_as(
         header: &mut [u8],
         src: [u8; 4],
         dst: [u8; 4],
         protocol: u8,
-        ttl: u8,
+        fields: Fields,
         total: u16,
         id: u16,
         flags_offset: u16,
     ) {
         header.fill(0);
-        header[0] = 0x45;
+        header[0] = 0x40 | (header.len() / 4) as u8;
+        header[1] = fields.tos;
         header[2..4].copy_from_slice(&total.to_be_bytes());
         header[4..6].copy_from_slice(&id.to_be_bytes());
         header[6..8].copy_from_slice(&flags_offset.to_be_bytes());
-        header[8] = ttl;
+        header[8] = fields.ttl;
         header[9] = protocol;
         header[12..16].copy_from_slice(&src);
         header[16..20].copy_from_slice(&dst);
+        header[20..].copy_from_slice(fields.options.bytes());
         let checksum = internet_checksum(header);
         header[10..12].copy_from_slice(&checksum.to_be_bytes());
     }
@@ -289,47 +328,106 @@ fn deliver(
     if !local_delivery && (ip.src_ip[0] == 127 || ip.dst_ip[0] == 127) {
         return Err(Mib::IpInAddrErrors);
     }
-    // Reject corrupt headers and fragments before DHCP can configure an address.
+    // Reject corrupt headers before DHCP can configure an address.
     if internet_checksum(ip.header) != 0 {
         return Err(Mib::IpInHdrErrors);
     }
-    if ip.flags_fragment & 0x3fff != 0 {
-        // There is no reassembly.
-        counters::count(Mib::IpReasmReqds);
-        return Err(Mib::IpReasmFails);
-    }
-    if ip.protocol == PROTOCOL_UDP && super::dhcp::receive(ip) {
+    if ip.protocol == PROTOCOL_UDP && !ip.is_fragment() && super::dhcp::receive(ip) {
         counters::count(Mib::UdpInDatagrams);
         return Ok(Handled::Done);
     }
 
     let config = super::config();
-    let broadcast = super::is_broadcast_addr_in(&config, ip.dst_ip);
+    let to_many = super::is_broadcast_addr_in(&config, ip.dst_ip)
+        || is_multicast(ip.dst_ip) && igmp::joined(ip.link, ip.dst_ip);
 
     // Check if this packet is for us (accept our IP or loopback addresses)
-    if !super::is_local_addr_in(&config, ip.dst_ip) && !broadcast {
+    if !super::is_local_addr_in(&config, ip.dst_ip) && !to_many {
         // Not for us, ignore (we don't do routing)
         return Err(Mib::IpInAddrErrors);
     }
 
-    if broadcast && ip.protocol != PROTOCOL_UDP {
+    if ip.is_fragment() {
+        if let Some(whole) = parts::take4(ip) {
+            deliver_whole(whole, ip.link, local_delivery);
+        }
+        return Err(Mib::IpReasmReqds);
+    }
+    if ip.header.len() == IPV4_HEADER_MIN_SIZE {
+        return hand_over(ip, to_many, on_tcp);
+    }
+    // A stranger's source route would have this host help it hide where it is
+    // (RFC 6274 section 3.13.2.3): Linux drops those as a host too.
+    let options = ip.options().ok_or(Mib::IpInHdrErrors)?;
+    if options.is_routed() && !local_delivery {
         return Err(Mib::IpInDiscards);
     }
-    match ip.protocol {
+    let at = if to_many { config.ip_addr } else { ip.dst_ip };
+    let options = options.arrived(at, |addr| config.is_local(addr), super::since_midnight());
+    // Its records are this host's to fill in, in a copy.
+    let mut whole = Vec::new();
+    whole.try_reserve_exact(ip.bytes.len()).map_err(|_| Mib::IpInDiscards)?;
+    whole.extend_from_slice(ip.bytes);
+    let header = &mut whole[..ip.header.len()];
+    header[IPV4_HEADER_MIN_SIZE..].copy_from_slice(options.bytes());
+    header[10..12].fill(0);
+    let checksum = internet_checksum(header);
+    header[10..12].copy_from_slice(&checksum.to_be_bytes());
+    let ip = Ipv4Packet::parse(&whole).map(|noted| Ipv4Packet { link: ip.link, ..noted });
+    let ip = ip.ok_or(Mib::IpInHdrErrors)?;
+    hand_over(&ip, to_many, || super::tcp::handle_tcp(&ip, ip.payload))
+}
+
+/// Give a whole packet for this host to its protocol, and to the raw sockets that
+/// take the protocol. One sent `to_many` draws no answer.
+fn hand_over(ip: &Ipv4Packet, to_many: bool, on_tcp: impl FnOnce()) -> Result<Handled, Mib> {
+    // ICMP's own sockets are looked up with its message.
+    let raw = if ip.protocol == PROTOCOL_ICMP { Watchers::NONE } else { Watchers::of_protocol(ip.protocol) };
+    // UDP can ask for another try, so it comes first.
+    let handled = match ip.protocol {
         PROTOCOL_ICMP => match icmp::IcmpPacket::parse(ip.payload) {
-            Some(icmp_packet) => Ok(icmp::handle_icmp(ip, &icmp_packet)),
+            Some(icmp_packet) => Ok(icmp::handle_icmp(ip, &icmp_packet, to_many)),
             None => {
                 counters::count(Mib::IcmpInMsgs);
                 counters::count(Mib::IcmpInErrors);
                 Ok(Handled::Done)
             }
         },
+        PROTOCOL_TCP if to_many => Err(Mib::IpInDiscards),
         PROTOCOL_TCP => {
+            raw.deliver_packet(ip);
             on_tcp();
-            Ok(Handled::Done)
+            return Ok(Handled::Done);
         }
         PROTOCOL_UDP => Ok(super::udp::handle_udp(ip, ip.payload)),
-        _ => Err(Mib::IpInUnknownProtos),
+        igmp::PROTOCOL_IGMP => {
+            igmp::received(ip);
+            Ok(Handled::Done)
+        }
+        // A raw socket that the packet is not for does not take its protocol here.
+        _ if raw.deliver_packet(ip) => return Ok(Handled::Done),
+        _ => {
+            icmp::send_error(ip, ip.payload, (icmp::ICMP_DEST_UNREACHABLE, icmp::PROTOCOL_UNREACHABLE));
+            return Err(Mib::IpInUnknownProtos);
+        }
+    };
+    if handled != Ok(Handled::Retry) {
+        raw.deliver_packet(ip);
+    }
+    handled
+}
+
+/// Deliver a packet put together from its fragments, whose last one came by
+/// `link`: at once, or from the loopback queue when a registry it needs is held.
+fn deliver_whole(whole: Vec<u8>, link: Link, local_delivery: bool) {
+    let Some(ip) = Ipv4Packet::parse(&whole).map(|ip| Ipv4Packet { link, ..ip }) else {
+        return;
+    };
+    match deliver(&ip, local_delivery, || super::tcp::handle_tcp(&ip, ip.payload)) {
+        // Full, the queue loses it, as a wire can.
+        Ok(Handled::Retry) => drop(super::enqueue_local_packet(whole, link)),
+        Ok(Handled::Done) => counters::count(Mib::IpInDelivers),
+        Err(discarded) => counters::count(discarded),
     }
 }
 
