@@ -46,6 +46,7 @@ mod memory {
     }
     pub mod user_target {
         pub struct UserPages;
+        impl crate::fs::vfs::ReadTarget for UserPages {}
         impl UserPages {
             pub fn new(_: &super::address_space::AddressSpace, _: u64, _: usize) -> Self { Self }
         }
@@ -141,6 +142,9 @@ mod fs {
             }
             Ok(if data { start } else { size })
         }
+        /// No target is reached: `Backend::read_direct` declines.
+        pub trait ReadTarget {}
+        impl ReadTarget for &mut [u8] {}
         // The defaults are the kernel trait's.
         pub trait FileSystem {
             /// The backend stores no inode flags, so the arms' flag check
@@ -160,7 +164,7 @@ mod fs {
                 dense_region(self.getattr(node.ino)?.size, start, data)
             }
             fn read_direct(
-                &self, node: &VNode, offset: u64, target: &mut crate::memory::user_target::UserPages,
+                &self, node: &VNode, offset: u64, target: &mut dyn ReadTarget,
             ) -> Option<Result<DirectRead, super::errno::Errno>>;
             fn write_from(&self, node: &VNode, req: WriteReq, input: WriteBytes<'_>) -> Result<WriteResult, WriteError>;
         }
@@ -689,7 +693,7 @@ impl fs::vfs::FileSystem for Backend {
     }
     /// This backend reads only through the kernel buffer.
     fn read_direct(
-        &self, _: &Node, _: u64, _: &mut memory::user_target::UserPages,
+        &self, _: &Node, _: u64, _: &mut dyn fs::vfs::ReadTarget,
     ) -> Option<Result<fs::vfs::DirectRead, fs::errno::Errno>> {
         None
     }

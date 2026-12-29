@@ -673,7 +673,7 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
     }
 
     if let WriteOperation::Pipe { pipe_buffer, is_nonblocking } = &write_op {
-        let mut small = [0u8; SMALL_TRANSFER];
+        let mut small = [0u8; regular_read::SMALL];
         if let Some(bytes) = small.get_mut(..count as usize) {
             if let Err(errno) = super::userptr::read_user_bytes(bytes.as_mut_ptr(), buf_ptr, bytes.len()) {
                 return SyscallResult::Err(errno);
@@ -923,9 +923,6 @@ fn hold_pipe_wake(thread_id: u64) {
     PIPE_WAKE_HOLD_TID.store(0, Ordering::Release);
 }
 
-/// A transfer through a pipe of at most this many bytes goes through the stack.
-const SMALL_TRANSFER: usize = 128;
-
 /// sys_read - Read from a file descriptor
 ///
 /// Supports stdin (with blocking), stdout/stderr (error), and pipe read ends.
@@ -939,7 +936,7 @@ fn read_pipe(
 ) -> SyscallResult {
     // The bytes go through a bounded buffer: what the pipe holds, not what
     // the caller asks for, says how much there is to read (#2400).
-    let mut small = [0u8; SMALL_TRANSFER];
+    let mut small = [0u8; regular_read::SMALL];
     let mut large;
     let user_buf = match small.get_mut(..count as usize) {
         Some(small) => small,
@@ -1044,12 +1041,13 @@ fn read_pipe(
                     crate::arch_halt_while_blocked();
                     crate::per_cpu::preemption_hold();
 
+                    // Once woken, the thread is no longer blocked in a system call.
                     let still_blocked = crate::task::scheduler::with_current(|sched| {
-                        if let Some(thread) = sched.current_thread_mut() {
-                            thread.state == crate::task::thread::ThreadState::Blocked
-                        } else {
-                            false
-                        }
+                        sched.current_thread_mut().is_some_and(|thread| {
+                            let blocked = thread.state == crate::task::thread::ThreadState::Blocked;
+                            thread.blocked_in_syscall &= blocked;
+                            blocked
+                        })
                     })
                     .unwrap_or(false);
 
@@ -1064,12 +1062,6 @@ fn read_pipe(
                 #[cfg(feature = "testing")]
                 hold_pipe_wake(thread_id);
 
-                // Clear blocked state
-                crate::task::scheduler::with_current(|sched| {
-                    if let Some(thread) = sched.current_thread_mut() {
-                        thread.blocked_in_syscall = false;
-                    }
-                });
                 // A reschedule requested since the wake stays pending for the
                 // syscall return (#1753).
                 reset_quantum();
@@ -4005,6 +3997,24 @@ fn read_file_at(
     atime: bool,
     whole: bool,
 ) -> Result<u64, u64> {
+    let deliver = |at: usize, bytes: &[u8]| match buf_ptr.checked_add(at as u64) {
+        Some(user) => super::userptr::write_user_prefix(user, bytes.as_ptr(), bytes.len()),
+        None => 0,
+    };
+    // For a few bytes, a second copy costs less than the caller's mapping lock
+    // and page tables.
+    if atime && count as usize <= regular_read::SMALL
+        && crate::memory::layout::is_valid_user_range(buf_ptr, count as usize)
+    {
+        let mut small = [0u8; regular_read::SMALL];
+        if let Some(read) = fs.read_direct(node, position, &mut &mut small[..count as usize]) {
+            let bytes = read.map_err(u64::from)?.bytes;
+            return match deliver(0, &small[..bytes]) {
+                0 if bytes != 0 => Err(super::errno::EFAULT as u64),
+                copied => Ok(copied as u64),
+            };
+        }
+    }
     let space = crate::memory::address_space::current();
     // A copy into the caller's pages knows the end of the file by itself, so
     // the size is asked for only when that copy is not all of the read.
@@ -4027,10 +4037,6 @@ fn read_file_at(
             true => regular_read::Direct::Blocked(read.bytes),
             false => regular_read::Direct::Done(read.bytes),
         }))
-    };
-    let deliver = |at: usize, bytes: &[u8]| match buf_ptr.checked_add(at as u64) {
-        Some(user) => super::userptr::write_user_prefix(user, bytes.as_ptr(), bytes.len()),
-        None => 0,
     };
     let read = if whole {
         regular_read::read_whole(

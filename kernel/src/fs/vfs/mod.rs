@@ -321,6 +321,31 @@ impl ReadTarget for [u8] {
     }
 }
 
+impl<T: ReadTarget + ?Sized> ReadTarget for &mut T {
+    fn wanted(&self) -> usize {
+        (**self).wanted()
+    }
+    fn clip(&mut self, length: usize) {
+        (**self).clip(length)
+    }
+    fn begin(&mut self) {
+        (**self).begin()
+    }
+    fn end(&mut self) {
+        (**self).end()
+    }
+    fn ready(&mut self, at: usize, count: usize) -> bool {
+        (**self).ready(at, count)
+    }
+    unsafe fn put(&mut self, at: usize, src: *const u8, count: usize) {
+        // SAFETY: the caller's promise is the inner target's.
+        unsafe { (**self).put(at, src, count) }
+    }
+    fn zero(&mut self, at: usize, count: usize) {
+        (**self).zero(at, count)
+    }
+}
+
 /// Buffers of one size, but for the last, as one target.
 pub struct Pieces<'a>(pub &'a mut [Vec<u8>]);
 
