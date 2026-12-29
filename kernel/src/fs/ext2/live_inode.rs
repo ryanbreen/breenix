@@ -58,6 +58,8 @@ pub struct LiveInode {
     external_handles: AtomicUsize,
     pending: AtomicBool,
     pub(super) orphan: AtomicBool,
+    /// The mount's lost data that this file's fsync has told of.
+    pub(super) lost: AtomicU64,
 }
 
 impl core::ops::Deref for LiveInode {
@@ -219,13 +221,11 @@ impl Table {
 
 pub(super) struct LiveInodes {
     table: Mutex<Table>,
-    durable_epoch: AtomicU64,
 }
 
 impl LiveInodes {
     pub fn new() -> Self {
         Self {
-            durable_epoch: AtomicU64::new(0),
             table: Mutex::new(Table {
                 objects: InodeIndex::new(),
                 prune_cursor: 0,
@@ -233,17 +233,10 @@ impl LiveInodes {
         }
     }
 
-    pub fn durable_epoch(&self) -> u64 {
-        self.durable_epoch.load(Ordering::Acquire)
-    }
-
-    /// All preceding writes are durable after a successful mount barrier.
-    pub fn record_durable(&self) {
-        self.durable_epoch.fetch_add(1, Ordering::Release);
-    }
-
     /// Caller holds the selected filesystem guard through path lookup and pin.
-    pub fn pin(&self, mount: MountPin, inode: u32, size: u64) -> Result<FileHandle, &'static str> {
+    /// `epoch` is that of the mount's writes now, and `lost` the lost data that
+    /// someone was told of.
+    pub fn pin(&self, mount: MountPin, inode: u32, size: u64, epoch: u64, lost: u64) -> Result<FileHandle, &'static str> {
         let mut table = self.table.lock();
         // A count can only rise from zero here, under this lock, so unused
         // linked entries are safe to drop; orphans stay until reclaimed.
@@ -265,7 +258,7 @@ impl LiveInodes {
                 size,
                 crate::fs::vfs::NodeTimes::default(),
                 filesystem,
-                self.durable_epoch(),
+                epoch,
                 Arc::try_new(()).map_err(|_| "No memory for inode pin")?,
             )
             .map_err(|_| "No memory for inode mapping state")?;
@@ -285,6 +278,7 @@ impl LiveInodes {
                 external_handles: AtomicUsize::new(0),
                 pending: AtomicBool::new(false),
                 orphan: AtomicBool::new(false),
+                lost: AtomicU64::new(lost),
             })
             .map_err(|_| "No memory for ext2 inode object")?;
             table.objects.insert(inode, object.clone())?;

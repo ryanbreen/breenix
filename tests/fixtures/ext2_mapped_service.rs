@@ -84,6 +84,12 @@ mod ext2 {
     #[allow(dead_code)]
     pub enum Finalize { Idle, More, Retry }
 
+    pub fn service_orphans(_slot: &'static MountSlot) -> Finalize { Finalize::Idle }
+    pub fn write_held(_slot: &'static MountSlot) -> bool { false }
+
+    /// A mount has much to write.
+    pub fn held_back() { writeback::held_back(true); }
+
     /// The kernel's ext2 callers reach this through `super::writeback`.
     pub fn request_orphan() { writeback::request_orphan(); }
 
@@ -95,7 +101,6 @@ mod ext2 {
     pub struct Ext2Fs;
     impl Ext2Fs {
         pub fn finalize_metadata(&mut self) -> Finalize { Finalize::Idle }
-        pub fn finalize_pending_orphans(&mut self) -> Finalize { Finalize::Idle }
         pub fn mapped_writeback_handles(&self) -> Result<Vec<Handle>, &'static str> {
             Ok(vec![Handle { object: Object { map: Map } }])
         }
@@ -120,6 +125,7 @@ mod ext2 {
 fn mapped_data_write_runs_without_the_namespace_guard() {
     // The orphan request also sets PENDING; its commit window is a timed pause.
     ext2::request_orphan();
+    ext2::held_back();
     let outcome = std::panic::catch_unwind(|| ext2::writeback::init());
     let reason = outcome.expect_err("the service loop returned");
     assert_eq!(reason.downcast_ref::<&str>(), Some(&IDLE));

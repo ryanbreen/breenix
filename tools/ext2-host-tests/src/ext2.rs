@@ -44,6 +44,8 @@ pub mod generation;
 mod path;
 #[path = "../../../kernel/src/fs/ext2/create_node.rs"]
 pub mod create_node;
+#[path = "../../../kernel/src/fs/ext2/dir_names.rs"]
+mod dir_names;
 #[path = "../../../kernel/src/fs/ext2/directory_io.rs"]
 mod directory_io;
 #[path = "../../../kernel/src/fs/ext2/directory_extension.rs"]
@@ -82,6 +84,10 @@ pub use dir::*;
 pub use superblock::*;
 /// The kernel's open-inode registry, as directory_io.rs uses it. The harness
 /// opens no files, so no inode has a live page-cache object to mark.
+pub struct HostBarrier(Result<(), &'static str>);
+impl HostBarrier {
+    pub fn wait_for(self, _seen: &core::sync::atomic::AtomicU64) -> Result<(), &'static str> { self.0 }
+}
 pub struct LiveInodes;
 impl LiveInodes {
     pub fn publish_size(&self, _inode: u32, _size: u64) {}
@@ -98,6 +104,7 @@ pub struct LiveInode {
     pub map: FileMap,
     pub orphan: core::sync::atomic::AtomicBool,
     pub size_epoch: core::sync::atomic::AtomicU64,
+    pub lost: core::sync::atomic::AtomicU64,
 }
 impl LiveInode {
     pub fn unused(&self) -> bool { true }
@@ -168,6 +175,22 @@ impl HostDevice {
         &**self
     }
 
+    /// Give the disk what the mount holds back.
+    pub fn write_back(&self) -> Result<(), crate::block::BlockError> {
+        match self {
+            Self::Mount(mount) => mount.write_back(),
+            Self::Bare(_) => Ok(()),
+        }
+    }
+
+    /// Nothing is read ahead from a disk without a mount's cache.
+    pub fn has(&self, start: u64) -> bool {
+        match self {
+            Self::Mount(mount) => mount.has(start),
+            Self::Bare(_) => true,
+        }
+    }
+
     /// The disk past the mount's copy of recent blocks.
     pub fn uncached(&self) -> &dyn crate::block::BlockDevice {
         match self {
@@ -221,6 +244,7 @@ pub struct Ext2Fs {
     reserving: Vec<disk_write::Reserving>,
     durable_epoch: core::sync::atomic::AtomicU64,
     live_inodes: LiveInodes,
+    dir_names: dir_names::DirNames,
     namespace: generation::Namespace,
 }
 impl Ext2Fs {
@@ -260,7 +284,7 @@ impl Ext2Fs {
     pub(crate) fn pin_loaded_inode(&self, ino: u32, _size: u64) -> Result<live_inode::FileHandle, &'static str> {
         Ok(live_inode::FileHandle {
             ino,
-            object: LiveInode { key: FileKey { incarnation: ino.into() }, map: FileMap, orphan: core::sync::atomic::AtomicBool::new(false), size_epoch: core::sync::atomic::AtomicU64::new(0) },
+            object: LiveInode { key: FileKey { incarnation: ino.into() }, map: FileMap, orphan: core::sync::atomic::AtomicBool::new(false), size_epoch: core::sync::atomic::AtomicU64::new(0), lost: core::sync::atomic::AtomicU64::new(0) },
         })
     }
     // The host fixture completes reclaim synchronously; no shrink is pending.
@@ -347,7 +371,15 @@ impl Ext2Fs {
         // An earlier test's disk can have been at the same address.
         reclaim::forget(device.as_ref());
         let claim = crate::block::claims::Claim::mount(device.extent()).unwrap();
-        Self { device: HostDevice::Mount(Box::new(mount_device::MountDevice::new(device, claim, alloc::sync::Arc::new(core::sync::atomic::AtomicBool::new(false)), true))), superblock, block_groups, unlinked: crate::sync::SpinLock::new(None), reserving: Vec::new(), durable_epoch: core::sync::atomic::AtomicU64::new(0), live_inodes: LiveInodes, namespace: generation::Namespace::RAW }
+        Self { device: HostDevice::Mount(Box::new(mount_device::MountDevice::new(device, claim, alloc::sync::Arc::new(core::sync::atomic::AtomicBool::new(false)), true))), superblock, block_groups, unlinked: crate::sync::SpinLock::new(None), reserving: Vec::new(), durable_epoch: core::sync::atomic::AtomicU64::new(0), live_inodes: LiveInodes, dir_names: dir_names::DirNames::new(), namespace: generation::Namespace::RAW }
+    }
+    /// Hold back up to `room` bytes of writes, as every mount of the kernel does.
+    pub fn host_hold_back(mut self, room: usize) -> Self {
+        if let HostDevice::Mount(device) = &mut self.device {
+            device.host_hold_back(room, self.superblock.block_size());
+        }
+        assert!(self.device.holds_back());
+        self
     }
     /// A mount as the kernel makes it, or why there is none.
     pub fn host_open(device: Box<dyn crate::block::BlockDevice>, noload: bool) -> Result<Self, &'static str> {
@@ -385,9 +417,14 @@ impl Ext2Fs {
         Ok(())
     }
 
-    pub fn durable_epoch(&self) -> u64 {
+    /// The kernel's barrier waits without the guard; there is none here.
+    pub fn barrier(&self) -> HostBarrier { HostBarrier(self.sync()) }
+
+    pub fn write_epoch(&self) -> u64 {
         self.durable_epoch.load(core::sync::atomic::Ordering::Acquire)
     }
+    /// Nothing is written here while a barrier runs, so each ends an epoch.
+    pub fn is_durable(&self, epoch: u64) -> bool { epoch < self.write_epoch() }
     pub fn read_inode(&self, ino: u32) -> Result<Ext2Inode, &'static str> {
         Ext2Inode::read_from(
             self.device.as_ref(),
@@ -503,6 +540,7 @@ pub(crate) mod reclaim_checks {
             superblock: sb, block_groups: vec![group],
             unlinked: crate::sync::SpinLock::new(None), reserving: Vec::new(), durable_epoch: core::sync::atomic::AtomicU64::new(0),
             live_inodes: LiveInodes,
+            dir_names: dir_names::DirNames::new(),
             namespace: generation::Namespace::RAW,
         };
         for ino in 1..=2 {
@@ -883,6 +921,7 @@ pub(crate) mod reclaim_checks {
             block_groups: vec![group],
             unlinked: crate::sync::SpinLock::new(None), reserving: Vec::new(), durable_epoch: core::sync::atomic::AtomicU64::new(0),
             live_inodes: LiveInodes,
+            dir_names: dir_names::DirNames::new(),
             namespace: generation::Namespace::RAW,
         };
         fs.write_inode(1, &Ext2Inode::new_regular_file(0o600, 0, 0))
@@ -908,7 +947,7 @@ pub(crate) mod reclaim_checks {
         group.bg_used_dirs_count = 1;
         data.lock().unwrap()[4 * 4096] = 1;
         let mut fs = Ext2Fs { device: HostDevice::bare(Box::new(Disk { data: data.clone(),
-            fail: Arc::new(Mutex::new(None)) })), superblock: sb, block_groups: vec![group], unlinked: crate::sync::SpinLock::new(None), reserving: Vec::new(), durable_epoch: core::sync::atomic::AtomicU64::new(0), live_inodes: LiveInodes, namespace: generation::Namespace::RAW };
+            fail: Arc::new(Mutex::new(None)) })), superblock: sb, block_groups: vec![group], unlinked: crate::sync::SpinLock::new(None), reserving: Vec::new(), durable_epoch: core::sync::atomic::AtomicU64::new(0), live_inodes: LiveInodes, dir_names: dir_names::DirNames::new(), namespace: generation::Namespace::RAW };
         let mut inode = Ext2Inode::new_regular_file(0o600, 0, 0);
         inode.i_mode = EXT2_S_IFDIR | 0o700;
         // remove_directory commits the namespace and zero-link inode before
@@ -948,7 +987,7 @@ pub(crate) mod reclaim_checks {
             bytes[20 * 4096 + 4..20 * 4096 + 8].copy_from_slice(&512u32.to_le_bytes());
         }
         let mut fs = Ext2Fs { device: HostDevice::bare(Box::new(Disk { data: data.clone(),
-            fail: Arc::new(Mutex::new(None)) })), superblock: sb, block_groups: vec![group], unlinked: crate::sync::SpinLock::new(None), reserving: Vec::new(), durable_epoch: core::sync::atomic::AtomicU64::new(0), live_inodes: LiveInodes, namespace: generation::Namespace::RAW };
+            fail: Arc::new(Mutex::new(None)) })), superblock: sb, block_groups: vec![group], unlinked: crate::sync::SpinLock::new(None), reserving: Vec::new(), durable_epoch: core::sync::atomic::AtomicU64::new(0), live_inodes: LiveInodes, dir_names: dir_names::DirNames::new(), namespace: generation::Namespace::RAW };
         fs.write_inode(1, &inode).unwrap();
         let mut progress = reclaim::Reclaim::shrink(inode, 13);
         inode.i_links_count = 2;
@@ -1006,6 +1045,7 @@ pub(crate) mod reclaim_checks {
             block_groups: vec![group],
             unlinked: crate::sync::SpinLock::new(None), reserving: Vec::new(), durable_epoch: core::sync::atomic::AtomicU64::new(0),
             live_inodes: LiveInodes,
+            dir_names: dir_names::DirNames::new(),
             namespace: generation::Namespace::RAW,
         };
         fs.write_inode(1, &inode).unwrap();
@@ -1099,6 +1139,7 @@ pub(crate) mod reclaim_checks {
             block_groups: vec![group],
             unlinked: crate::sync::SpinLock::new(None), reserving: Vec::new(), durable_epoch: core::sync::atomic::AtomicU64::new(0),
             live_inodes: LiveInodes,
+            dir_names: dir_names::DirNames::new(),
             namespace: generation::Namespace::RAW,
         };
         let mut parent = Ext2Inode::new_regular_file(0o777, 0, 0);

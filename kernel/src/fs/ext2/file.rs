@@ -3,7 +3,7 @@
 //! Handles reading file data by following the block pointer structure
 //! in the inode (direct, single/double/triple indirect blocks).
 
-use crate::block::{BlockDevice, BlockError};
+use crate::block::{write_behind::Role, BlockDevice, BlockError};
 use super::ext4;
 use crate::fs::ext2::{Ext2Inode, Ext2Superblock};
 use alloc::vec::Vec;
@@ -70,12 +70,24 @@ pub fn write_ext2_block<B: BlockDevice + ?Sized>(
     ext2_block_size: usize,
     buf: &[u8],
 ) -> Result<(), BlockError> {
+    write_ext2_block_as(device, Role::Alone, ext2_block_num, ext2_block_size, buf)
+}
+
+/// `write_ext2_block` of a block that is `role`, which says what the disk has
+/// before it when the device holds writes back.
+pub(super) fn write_ext2_block_as<B: BlockDevice + ?Sized>(
+    device: &B,
+    role: Role,
+    ext2_block_num: u32,
+    ext2_block_size: usize,
+    buf: &[u8],
+) -> Result<(), BlockError> {
     let device_block_size = device.block_size();
     let device_blocks_per_ext2_block = ext2_block_size / device_block_size;
     let start_device_block = (ext2_block_num as usize) * device_blocks_per_ext2_block;
 
     if buf.len() < ext2_block_size { return Err(BlockError::IoError); }
-    device.write_blocks(start_device_block as u64, device_blocks_per_ext2_block, &buf[..ext2_block_size])
+    device.write_as(role, start_device_block as u64, device_blocks_per_ext2_block, &buf[..ext2_block_size])
 }
 
 /// Number of direct block pointers in the inode
@@ -459,7 +471,7 @@ pub fn read_file_range<B: BlockDevice + ?Sized>(
     let mut result = Vec::new();
     result.try_reserve_exact(blocks * block_size).map_err(|_| BlockError::OutOfMemory)?;
     result.resize(blocks * block_size, 0);
-    let max_run_blocks = core::cmp::max(1, 65536 / block_size);
+    let max_run_blocks = core::cmp::max(1, crate::block::cache::READ_RUN_BYTES / block_size);
     let mut done = 0;
     while done < blocks {
         let logical = start_block + done as u32;
@@ -688,7 +700,7 @@ fn write_pointer<B: BlockDevice + ?Sized>(
     read_ext2_block(device, block, block_size, &mut bytes[..block_size])?;
     let entry = bytes[..block_size].as_chunks_mut().0.get_mut(index as usize).ok_or(BlockError::OutOfBounds)?;
     *entry = pointer.to_le_bytes();
-    write_ext2_block(device, block, block_size, &bytes[..block_size])
+    write_ext2_block_as(device, Role::Pointers, block, block_size, &bytes[..block_size])
 }
 
 /// Why a block could not be allocated, as a device's error.
@@ -730,7 +742,8 @@ pub fn write_file<B: BlockDevice + ?Sized>(
 /// A batch saves requests, and a write does not need it. Without the memory for
 /// one, each write goes to the device as it is made, which is allocation bits
 /// before references too. swapd's writes depend on that: they are what frees
-/// memory when there is none (#4552).
+/// memory when there is none (#4552). A device that holds writes back joins
+/// them itself, and gets each the same way.
 pub(super) struct MetadataBatch<'a, B: BlockDevice + ?Sized> {
     device: &'a B,
     sectors: spin::Mutex<Vec<(u64, [u8; 512])>>,
@@ -750,7 +763,8 @@ impl<'a, B: BlockDevice + ?Sized> MetadataBatch<'a, B> {
 
     pub(super) fn new(device: &'a B, superblock: &Ext2Superblock, groups: &[super::Ext2BlockGroupDesc]) -> Self {
         let (mut bitmaps, mut sectors) = (Vec::new(), Vec::new());
-        let room = bitmaps.try_reserve_exact(groups.len()).and_then(|()| sectors.try_reserve_exact(Self::LIMIT)).is_ok();
+        let room = !device.holds_back()
+            && bitmaps.try_reserve_exact(groups.len()).and_then(|()| sectors.try_reserve_exact(Self::LIMIT)).is_ok();
         if room {
             let sectors_per_block = superblock.block_size() as u64 / 512;
             for group in groups {
@@ -783,8 +797,8 @@ impl<'a, B: BlockDevice + ?Sized> MetadataBatch<'a, B> {
         self.ended.lock().map_or(Ok(()), Err)
     }
 
-    fn write_through(&self, start: u64, count: usize, bytes: &[u8]) -> Result<(), BlockError> {
-        self.device.write_blocks(start, count, bytes)?;
+    fn write_through(&self, role: Role, start: u64, count: usize, bytes: &[u8]) -> Result<(), BlockError> {
+        self.device.write_as(role, start, count, bytes)?;
         self.landed.store(true, core::sync::atomic::Ordering::Release);
         Ok(())
     }
@@ -819,7 +833,7 @@ impl<'a, B: BlockDevice + ?Sized> MetadataBatch<'a, B> {
             for (slot, (_, data)) in sectors[start..at].iter().enumerate() {
                 bytes[slot * 512..(slot + 1) * 512].copy_from_slice(data);
             }
-            self.write_through(sectors[start].0, at - start, &bytes[..(at - start) * 512])
+            self.write_through(Role::Alone, sectors[start].0, at - start, &bytes[..(at - start) * 512])
                 .map_err(|error| self.end(error))?;
         }
         sectors.clear();
@@ -868,13 +882,19 @@ impl<B: BlockDevice + ?Sized> BlockDevice for MetadataBatch<'_, B> {
     }
 
     fn write_blocks(&self, start: u64, count: usize, bytes: &[u8]) -> Result<(), BlockError> {
+        self.write_as(Role::Alone, start, count, bytes)
+    }
+
+    fn holds_back(&self) -> bool { self.device.holds_back() }
+
+    fn write_as(&self, role: Role, start: u64, count: usize, bytes: &[u8]) -> Result<(), BlockError> {
         let len = self.validate(start, count, bytes.len())?;
-        if self.block_size() != 512 { return self.device.write_blocks(start, count, &bytes[..len]); }
+        if self.block_size() != 512 { return self.device.write_as(role, start, count, &bytes[..len]); }
         if count > self.limit {
             self.publish()?;
             // A device without memory for the request has not begun it, and
             // whoever makes these writes takes back the ones before it.
-            return self.write_through(start, count, &bytes[..len])
+            return self.write_through(role, start, count, &bytes[..len])
                 .map_err(|error| if error == BlockError::OutOfMemory { error } else { self.end(error) });
         }
         self.check()?;
@@ -1070,7 +1090,7 @@ fn put_run<B: BlockDevice + ?Sized, D: BlockDevice + ?Sized>(
     let block_size = superblock.block_size();
     let bytes = &data[run.at..run.at + run.count as usize * block_size];
     let sectors = (block_size / data_device.block_size()) as u64;
-    let written = data_device.write_blocks(u64::from(run.physical) * sectors, run.count as usize * sectors as usize, bytes);
+    let written = data_device.write_as(Role::Data, u64::from(run.physical) * sectors, run.count as usize * sectors as usize, bytes);
     if !run.fresh {
         return written.map_err(|error| (run.logical, error));
     }
@@ -1120,7 +1140,7 @@ fn write_file_range_impl<B: BlockDevice + ?Sized, D: BlockDevice + ?Sized>(
 ) -> Result<Stored, BlockError> {
     let mut end_offset = offset + range.len();
     let mut run = None;
-    let stored = store_blocks(device, data_device, inode, superblock, block_groups, offset, range, &mut run);
+    let stored = store_blocks(device, data_device, inode, superblock, block_groups, offset, range, mapped_writeback, &mut run);
     // The blocks that wait for their request come before the one that failed.
     let data = if let RangeData::Write(data) = range { data } else { &[] };
     let last = put_run(device, data_device, inode, superblock, block_groups, run, data);
@@ -1179,6 +1199,7 @@ fn store_blocks<B: BlockDevice + ?Sized, D: BlockDevice + ?Sized>(
     block_groups: &mut [super::Ext2BlockGroupDesc],
     offset: u64,
     range: RangeData<'_>,
+    mapped_writeback: bool,
     waiting: &mut Option<Run>,
 ) -> Result<bool, Stopped> {
     let block_size = superblock.block_size();
@@ -1225,8 +1246,10 @@ fn store_blocks<B: BlockDevice + ?Sized, D: BlockDevice + ?Sized>(
         };
         let bytes_to_write = end_in_block - start_in_block;
 
-        // Read-modify-write if we're not writing a full block
-        if !allocated {
+        // What a full block had matters only to tell whether it changed. A
+        // device that holds writes back takes one more of it for less than a read.
+        let compare = !allocated && (bytes_to_write != block_size || mapped_writeback || !data_device.holds_back());
+        if compare {
             if let Err(e) = read_ext2_block(
                 data_device,
                 physical_block,
@@ -1241,7 +1264,7 @@ fn store_blocks<B: BlockDevice + ?Sized, D: BlockDevice + ?Sized>(
             let at = data_pos;
             let input = &data[at..at + bytes_to_write];
             data_pos += bytes_to_write;
-            if !allocated && block_buf[start_in_block..end_in_block] == *input {
+            if compare && block_buf[start_in_block..end_in_block] == *input {
                 continue;
             }
             if bytes_to_write == block_size {
@@ -1278,7 +1301,7 @@ fn store_blocks<B: BlockDevice + ?Sized, D: BlockDevice + ?Sized>(
 
         // Write the block back
         if let Err(e) =
-            write_ext2_block(data_device, physical_block, block_size, &block_buf[..block_size])
+            write_ext2_block_as(data_device, Role::Data, physical_block, block_size, &block_buf[..block_size])
         {
             return Err((logical_block, if allocated { take_back(device, physical_block, superblock, block_groups, e) } else { e }));
         }
@@ -1320,8 +1343,7 @@ fn write_indirect_block<B: BlockDevice + ?Sized>(
         block_buf[offset..offset + 4].copy_from_slice(&bytes);
     }
 
-    write_ext2_block(device, block_num, block_size, &block_buf[..block_size])?;
-    Ok(())
+    write_ext2_block_as(device, Role::Pointers, block_num, block_size, &block_buf[..block_size])
 }
 
 /// Count allocated data and pointer blocks in a retained inode tree.

@@ -12,6 +12,12 @@ static ORPHANS: AtomicBool = AtomicBool::new(false);
 /// the finalizer's shared pointer-detachment barrier succeeds.
 const ORPHAN_COMMIT_NS: u64 = 50_000_000;
 static WORK: WaitQueue = WaitQueue::new();
+/// A mount holds writes back, and one has used half of the room for them.
+static HELD: AtomicBool = AtomicBool::new(false);
+static HALF: AtomicBool = AtomicBool::new(false);
+/// How long a write waits at most for others to join it, when no sync asks for
+/// it before. A power cut takes back at most this much of what was not synced.
+const HOLD_NS: u64 = 5_000_000_000;
 
 /// Publish before waking. Handle drops can run under the process manager, so
 /// deliver the wake through the deferred I/O path rather than locking the
@@ -19,6 +25,17 @@ static WORK: WaitQueue = WaitQueue::new();
 pub(super) fn request() {
     PENDING.store(true, Ordering::Release);
     WORK.notify_all_deferred();
+}
+
+/// `MountDevice::hold_back`'s wake: one for the first write of each `HOLD_NS`.
+pub(super) fn held_back(half: bool) {
+    let first = !HELD.swap(true, Ordering::AcqRel);
+    if half {
+        HALF.store(true, Ordering::Release);
+    }
+    if first || half {
+        WORK.notify_all_deferred();
+    }
 }
 
 pub(super) fn request_orphan() {
@@ -49,15 +66,37 @@ fn wait(waiters: &WaitQueue, deadline: Option<u64>, condition: impl FnOnce() -> 
 /// The service releases its filesystem guard before giving a writer a turn.
 pub(crate) fn pause(nanoseconds: u64) {
     let waiters = WaitQueue::new();
+    wait(&waiters, Some(in_time(nanoseconds)), || true);
+}
+
+/// The time `nanoseconds` from now.
+fn in_time(nanoseconds: u64) -> u64 {
     let (seconds, nanos) = crate::time::get_monotonic_time_ns();
-    let deadline = (seconds as u64)
+    (seconds as u64)
         .saturating_mul(1_000_000_000)
         .saturating_add(nanos as u64)
-        .saturating_add(nanoseconds);
-    wait(&waiters, Some(deadline), || true);
+        .saturating_add(nanoseconds)
+}
+
+/// Give the disks what the mounts hold back, once it has waited long enough or
+/// takes half of the room. Returns when it will have, if there is some.
+fn write_held(due: Option<u64>) -> Option<u64> {
+    let due = due.or_else(|| HELD.load(Ordering::Acquire).then(|| in_time(HOLD_NS)))?;
+    if !HALF.swap(false, Ordering::AcqRel) && in_time(0) < due {
+        return Some(due);
+    }
+    // Cleared first: a write that comes meanwhile asks again.
+    HELD.store(false, Ordering::Release);
+    for slot in super::mount_slots() {
+        if super::write_held(slot) {
+            HELD.store(true, Ordering::Release);
+        }
+    }
+    HELD.load(Ordering::Acquire).then(|| in_time(HOLD_NS))
 }
 
 fn service() {
+    let mut due = None;
     loop {
         // Device waits release this syscall-style brake while blocked and
         // restore it on return. Restore the kthread's preemption state each
@@ -92,16 +131,14 @@ fn service() {
                 ORPHANS.store(false, Ordering::Release);
             }
             for slot in super::mount_slots() {
-                let Ok(mut guard) = super::fs_write_raw(slot) else { retry = true; continue; };
-                if let Some(fs) = guard.as_mut() {
-                    match fs.finalize_pending_orphans() {
-                        super::Finalize::Idle => {}
-                        super::Finalize::More => more = true,
-                        super::Finalize::Retry => retry = true,
-                    }
+                match super::service_orphans(slot) {
+                    super::Finalize::Idle => {}
+                    super::Finalize::More => more = true,
+                    super::Finalize::Retry => retry = true,
                 }
             }
         }
+        due = write_held(due);
         super::volume::release_retired();
         if more || retry {
             PENDING.store(true, Ordering::Release);
@@ -109,7 +146,10 @@ fn service() {
         } else {
             // The condition and publication are serialized with request's
             // wake under WORK's lock, closing both sides of the sleep race.
-            wait(&WORK, None, || !PENDING.load(Ordering::Acquire));
+            wait(&WORK, due, || {
+                !PENDING.load(Ordering::Acquire) && !HALF.load(Ordering::Acquire)
+                    && (due.is_some() || !HELD.load(Ordering::Acquire))
+            });
         }
 
         drop(braked);

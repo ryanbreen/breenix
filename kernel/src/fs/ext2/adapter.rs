@@ -1195,7 +1195,10 @@ impl FileSystem for Ext2Adapter {
         }
         fs.check_shrink(handle.verify(fs).map_err(errno)?)
             .map_err(errno)?;
-        fs.sync().map_err(errno)
+        // The disk empties its cache while others use the mount.
+        let barrier = fs.barrier();
+        drop(guard);
+        barrier.wait_for(&handle.object.lost).map_err(errno)
     }
 
     fn writeback_pages(

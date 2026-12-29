@@ -1,0 +1,721 @@
+//! Writes that a mount holds back, so that the disk gets each block once and
+//! neighbors in one request.
+//!
+//! A filesystem without a journal keeps its tree sound by the order of its
+//! writes: what a block refers to is on the disk before the block is. Here the
+//! order is that of epochs, which reach the disk one after another, and of
+//! ranks in each (`Role`). Inside one rank of one epoch no block refers to
+//! another, so these go in the order of their places on the disk. A write that
+//! fits neither its epoch nor a block that is there already begins the next
+//! epoch, so the order in which the filesystem made its writes is always a safe
+//! one to fall back to.
+//!
+//! What is held back has not been promised to anyone: `sync` writes all of it
+//! and empties the disk's own cache. One such round serves everyone who asked
+//! before it began, and its error reaches each of them.
+
+use super::{cache_kernel::SystemCache, BlockDevice, BlockError};
+use crate::sync::{SleepLock, SpinLock};
+use alloc::{boxed::Box, collections::VecDeque, vec::Vec};
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+
+/// What a block is to its filesystem. The order of the first seven is the order
+/// in which an epoch's blocks are written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[repr(u8)]
+pub enum Role {
+    /// Bytes of a file, or a new block that nothing on the disk refers to.
+    Data,
+    /// Allocation bits, some of them now set. No block before this one in the
+    /// epoch refers to what they stand for.
+    Taken,
+    /// How much is free: the superblock and the group descriptors.
+    Counts,
+    /// Pointers to blocks.
+    Pointers,
+    /// A directory's block that lost names. The inodes' counts follow.
+    NamesGone,
+    Inode,
+    /// A directory's block with new names, whose inodes are there before.
+    NamesNew,
+    /// Allocation bits, some of them now clear: after every write that ended a
+    /// use of what they stand for. Otherwise as `Taken`.
+    Freed,
+    /// Anything else: after all that was written before, and before all that
+    /// is written later.
+    Alone,
+}
+
+/// The most bytes of one request.
+const RUN: usize = 256 * 1024;
+/// File data in requests of this size gains nothing here.
+const DIRECT: usize = 128 * 1024;
+/// The largest block of a filesystem.
+const LARGEST: usize = 4096;
+const NONE: u32 = u32::MAX;
+/// Blocks copied per hold of the lock.
+const STEP: usize = 8;
+
+/// The disk in blocks of the filesystem, which are the cache's units then.
+struct Blocks<'a> {
+    disk: &'a dyn BlockDevice,
+    /// Device blocks in one.
+    each: usize,
+    identity: usize,
+}
+
+impl BlockDevice for Blocks<'_> {
+    fn identity(&self) -> usize { self.identity }
+    fn read_block(&self, block: u64, buf: &mut [u8]) -> Result<(), BlockError> { self.read_blocks(block, 1, buf) }
+    fn read_blocks(&self, start: u64, count: usize, buf: &mut [u8]) -> Result<(), BlockError> {
+        self.disk.read_blocks(start * self.each as u64, count * self.each, buf)
+    }
+    fn write_block(&self, block: u64, buf: &[u8]) -> Result<(), BlockError> { self.write_blocks(block, 1, buf) }
+    fn write_blocks(&self, start: u64, count: usize, buf: &[u8]) -> Result<(), BlockError> {
+        self.disk.write_blocks(start * self.each as u64, count * self.each, buf)
+    }
+    fn max_single_write_bytes(&self) -> usize { self.disk.max_single_write_bytes() }
+    fn max_write_window_bytes(&self) -> usize { self.disk.max_write_window_bytes() }
+    fn block_size(&self) -> usize { self.disk.block_size() * self.each }
+    // The last sectors of a disk that are no whole block are no filesystem's.
+    fn num_blocks(&self) -> u64 { self.disk.num_blocks() / self.each as u64 }
+    fn flush(&self) -> Result<(), BlockError> { self.disk.flush() }
+}
+
+/// One version of a block that the disk does not have yet.
+struct Slot {
+    block: u64,
+    epoch: u64,
+    role: Role,
+    /// The next in its chain of `heads`, the newer version of a block first.
+    next: u32,
+    bytes: Vec<u8>,
+}
+
+struct Held {
+    slots: Vec<Slot>,
+    free: Vec<u32>,
+    heads: Vec<u32>,
+    /// The slots in the order they were filled, which is that of their epochs.
+    order: VecDeque<u32>,
+    /// The epoch that takes writes, and a bit for each role that it has.
+    open: u64,
+    roles: u16,
+}
+
+impl Held {
+    fn new(limit: usize) -> Option<Self> {
+        let mut held = Self {
+            slots: Vec::new(), free: Vec::new(), heads: Vec::new(), order: VecDeque::new(), open: 1, roles: 0,
+        };
+        held.slots.try_reserve_exact(limit).ok()?;
+        held.free.try_reserve_exact(limit).ok()?;
+        held.order.try_reserve_exact(limit).ok()?;
+        held.heads.try_reserve_exact(limit.next_power_of_two()).ok()?;
+        held.heads.resize(limit.next_power_of_two(), NONE);
+        Some(held)
+    }
+
+    fn used(&self) -> usize { self.slots.len() - self.free.len() }
+
+    fn head(&self, block: u64) -> usize {
+        // A run of neighbors fills the table without a collision.
+        block as usize & (self.heads.len() - 1)
+    }
+
+    /// The newest version of `block`.
+    fn find(&self, block: u64) -> Option<usize> {
+        let mut at = self.heads[self.head(block)];
+        while at != NONE {
+            let slot = &self.slots[at as usize];
+            if slot.block == block { return Some(at as usize); }
+            at = slot.next;
+        }
+        None
+    }
+
+    fn has(&self, roles: &[Role]) -> bool { roles.iter().any(|role| self.roles & 1 << *role as u16 != 0) }
+
+    /// Whatever comes later is written after all that is here.
+    fn close(&mut self) {
+        if self.roles != 0 {
+            self.open += 1;
+            self.roles = 0;
+        }
+    }
+
+    /// The version of `block` that a write of `role` changes in place. Without
+    /// one, the open epoch is one that a new version can go to.
+    fn place(&mut self, block: u64, role: Role) -> Option<usize> {
+        let ends = match role {
+            Role::Alone => true,
+            Role::Freed => self.has(&[Role::Pointers, Role::NamesGone, Role::Inode, Role::NamesNew]),
+            // The count of an inode with a name in one and none in the other
+            // would be written between the two.
+            Role::NamesGone => self.has(&[Role::NamesNew]),
+            Role::NamesNew => self.has(&[Role::NamesGone]),
+            _ => false,
+        };
+        if ends { self.close(); }
+        let role = if role == Role::Freed { Role::Taken } else { role };
+        let at = self.find(block).filter(|at| self.slots[*at].epoch == self.open)?;
+        match (self.slots[at].role, role) {
+            (there, role) if there == role => Some(at),
+            // Nothing refers to a new block yet, so its pointers can be in it.
+            (Role::Data, Role::Pointers) => Some(at),
+            // A new directory's names come after its inode and theirs.
+            (Role::Data, Role::NamesNew) => None,
+            _ => {
+                self.close();
+                None
+            }
+        }
+    }
+
+    fn insert(&mut self, block: u64, role: Role, bytes: Vec<u8>) {
+        let role = if role == Role::Freed { Role::Taken } else { role };
+        let head = self.head(block);
+        let slot = Slot { block, epoch: self.open, role, next: self.heads[head], bytes };
+        let at = match self.free.pop() {
+            Some(at) => {
+                self.slots[at as usize] = slot;
+                at
+            }
+            None => {
+                self.slots.push(slot);
+                self.slots.len() as u32 - 1
+            }
+        };
+        self.heads[head] = at;
+        self.order.push_back(at);
+        self.roles |= 1 << role as u16;
+        if role == Role::Alone { self.close(); }
+    }
+
+    fn remove(&mut self, at: u32) -> Vec<u8> {
+        let head = self.head(self.slots[at as usize].block);
+        let next = self.slots[at as usize].next;
+        if self.heads[head] == at {
+            self.heads[head] = next;
+        } else {
+            let mut before = self.heads[head] as usize;
+            while self.slots[before].next != at { before = self.slots[before].next as usize; }
+            self.slots[before].next = next;
+        }
+        self.free.push(at);
+        core::mem::take(&mut self.slots[at as usize].bytes)
+    }
+}
+
+/// What the one who writes has in hand.
+struct Writer {
+    /// Slots of one epoch in the order of their writes: role, block, and slot.
+    batch: Vec<(Role, u64, u32)>,
+    next: usize,
+    bytes: Vec<u8>,
+}
+
+pub(crate) struct WriteBehind {
+    /// Its address names the mount's blocks in the cache.
+    held: Box<SpinLock<Held>>,
+    /// The slots in use, for a look without the lock.
+    used: AtomicUsize,
+    limit: usize,
+    each: usize,
+    size: usize,
+    writer: SleepLock<Writer>,
+    /// A block that others refer to could not be written: nothing after it is.
+    broken: AtomicBool,
+    /// Blocks of data that could not be written, and how many of them someone
+    /// was told of.
+    lost: AtomicU64,
+    told: AtomicU64,
+    /// Rounds of `sync`: those that began, the last that ended, and the last
+    /// of those that failed.
+    round: SleepLock<()>,
+    begun: AtomicU64,
+    ended: AtomicU64,
+    failed: AtomicU64,
+    /// Told of the first block that is held back, and (true) when half of the
+    /// room is used.
+    wake: fn(bool),
+}
+
+/// The disk did not refuse this: the same write can succeed later.
+fn passing(error: BlockError) -> bool { matches!(error, BlockError::OutOfMemory | BlockError::KillClaimed) }
+
+impl WriteBehind {
+    /// Room for `bytes` in blocks of `size`. None without the memory for it.
+    pub(crate) fn new(disk: &dyn BlockDevice, size: usize, bytes: usize, wake: fn(bool)) -> Option<Self> {
+        let sector = disk.block_size();
+        if sector == 0 || size > LARGEST || size % sector != 0 { return None; }
+        let limit = (bytes / size).max(2 * STEP);
+        let mut writer = Writer { batch: Vec::new(), next: 0, bytes: Vec::new() };
+        writer.batch.try_reserve_exact(limit).ok()?;
+        writer.bytes.try_reserve_exact(RUN).ok()?;
+        Some(Self {
+            held: Box::try_new(SpinLock::new(Held::new(limit)?)).ok()?,
+            used: AtomicUsize::new(0),
+            limit,
+            each: size / sector,
+            size,
+            writer: SleepLock::new(writer),
+            broken: AtomicBool::new(false),
+            lost: AtomicU64::new(0),
+            told: AtomicU64::new(0),
+            round: SleepLock::new(()),
+            begun: AtomicU64::new(0),
+            ended: AtomicU64::new(0),
+            failed: AtomicU64::new(0),
+            wake,
+        })
+    }
+
+    fn blocks<'a>(&self, disk: &'a dyn BlockDevice) -> Blocks<'a> {
+        Blocks { disk, each: self.each, identity: &raw const *self.held as usize }
+    }
+
+    /// Whether the disk has all that was written.
+    pub(crate) fn is_empty(&self) -> bool { self.used.load(Ordering::Acquire) == 0 }
+
+    /// Give back the cache's clean copies of the device blocks from `start` to
+    /// `end`; how many device blocks that were.
+    pub(crate) fn release_clean(&self, cache: &SystemCache, disk: &dyn BlockDevice, start: u64, end: u64) -> usize {
+        let each = self.each as u64;
+        let (first, last) = (start.div_ceil(each), end / each);
+        cache.release_clean_range(&self.blocks(disk), first, last.saturating_sub(first)) * self.each
+    }
+
+    /// The end of the mount: the cache has no block of it any more.
+    pub(crate) fn forget(&self, cache: &SystemCache) { cache.forget_device(&raw const *self.held as usize); }
+
+    pub(crate) fn read(
+        &self, cache: &SystemCache, disk: &dyn BlockDevice, start: u64, count: usize, buf: &mut [u8],
+    ) -> Result<(), BlockError> {
+        let sector = self.size / self.each;
+        let (each, mut start, mut buf) = (self.each as u64, start, &mut buf[..count * sector]);
+        while !buf.is_empty() {
+            let skip = (start % each) as usize;
+            let whole = buf.len() / self.size;
+            if skip == 0 && whole != 0 {
+                let (now, rest) = buf.split_at_mut(whole * self.size);
+                self.read_whole(cache, disk, start / each, now)?;
+                (start, buf) = (start + whole as u64 * each, rest);
+                continue;
+            }
+            let len = (self.size - skip * sector).min(buf.len());
+            let (now, rest) = buf.split_at_mut(len);
+            if start / each >= disk.num_blocks() / each {
+                disk.read_blocks(start, len / sector, now)?;
+            } else {
+                self.read_part(cache, disk, start / each, skip * sector, now)?;
+            }
+            (start, buf) = (start + (len / sector) as u64, rest);
+        }
+        Ok(())
+    }
+
+    /// Whether a read of `start` needs no disk.
+    pub(crate) fn has(&self, cache: &SystemCache, disk: &dyn BlockDevice, start: u64) -> bool {
+        let block = start / self.each as u64;
+        (!self.is_empty() && self.held.lock().find(block).is_some()) || cache.status(&self.blocks(disk), block).is_some()
+    }
+
+    /// The bytes from `skip` on in `block`: an inode, or a few pointers.
+    fn read_part(&self, cache: &SystemCache, disk: &dyn BlockDevice, block: u64, skip: usize, buf: &mut [u8]) -> Result<(), BlockError> {
+        if !self.is_empty() {
+            let held = self.held.lock();
+            if let Some(at) = held.find(block) {
+                buf.copy_from_slice(&held.slots[at].bytes[skip..][..buf.len()]);
+                return Ok(());
+            }
+        }
+        if let Some(copy) = cache.pin(&self.blocks(disk), block) {
+            buf.copy_from_slice(&copy[skip..][..buf.len()]);
+            return Ok(());
+        }
+        self.read_part_of_disk(cache, disk, block, skip, buf)
+    }
+
+    #[inline(never)] // Its block of stack is only for what the cache does not have.
+    fn read_part_of_disk(&self, cache: &SystemCache, disk: &dyn BlockDevice, block: u64, skip: usize, buf: &mut [u8]) -> Result<(), BlockError> {
+        let mut whole = [0u8; LARGEST];
+        self.read_whole(cache, disk, block, &mut whole[..self.size])?;
+        buf.copy_from_slice(&whole[skip..][..buf.len()]);
+        Ok(())
+    }
+
+    /// The first of the blocks from `first` on that are held back, copied to
+    /// `buf`, and the ones after these that are not: how many of each.
+    fn copy_held(&self, first: u64, buf: &mut [u8]) -> (usize, usize) {
+        let count = buf.len() / self.size;
+        if self.is_empty() { return (0, count); }
+        let held = self.held.lock();
+        let mut there = 0;
+        while there < count.min(STEP) {
+            let Some(at) = held.find(first + there as u64) else { break };
+            buf[there * self.size..][..self.size].copy_from_slice(&held.slots[at].bytes);
+            there += 1;
+        }
+        let mut missing = 0;
+        while there + missing < count.min(RUN / self.size) && held.find(first + (there + missing) as u64).is_none() {
+            missing += 1;
+        }
+        (there, missing)
+    }
+
+    /// The caller keeps writers of these blocks away, so one that is not held
+    /// back when this looks is on the disk.
+    fn read_whole(&self, cache: &SystemCache, disk: &dyn BlockDevice, first: u64, buf: &mut [u8]) -> Result<(), BlockError> {
+        let blocks = self.blocks(disk);
+        let mut at = 0;
+        while at < buf.len() {
+            let block = first + (at / self.size) as u64;
+            let (there, missing) = self.copy_held(block, &mut buf[at..]);
+            at += there * self.size;
+            let (mut block, end) = (block + there as u64, at + missing * self.size);
+            // What the cache has is not to wait for a request of another.
+            while at < end {
+                let Some(copy) = cache.pin(&blocks, block) else { break };
+                buf[at..at + self.size].copy_from_slice(&copy);
+                (at, block) = (at + self.size, block + 1);
+            }
+            if at < end {
+                cache.read_blocks(&blocks, block, (end - at) / self.size, &mut buf[at..end])?;
+                at = end;
+            }
+        }
+        Ok(())
+    }
+
+    /// Take a write of whole or partial blocks. The caller has checked that it
+    /// lies on the disk and that the mount takes writes.
+    pub(crate) fn write(
+        &self, cache: &SystemCache, disk: &dyn BlockDevice, role: Role, start: u64, bytes: &[u8],
+    ) -> Result<(), BlockError> {
+        let sector = self.size / self.each;
+        let each = self.each as u64;
+        if role == Role::Data && bytes.len() >= DIRECT && start % each == 0 && bytes.len() % self.size == 0
+            && self.none_held(start / each, bytes.len() / self.size)
+        {
+            // Nothing has to be on the disk before the bytes of a file.
+            return cache.write_through_blocks(&self.blocks(disk), start / each, bytes);
+        }
+        let (mut start, mut bytes) = (start, bytes);
+        while !bytes.is_empty() {
+            let skip = (start % each) as usize * sector;
+            let len = (self.size - skip).min(bytes.len());
+            if start / each >= disk.num_blocks() / each { return Err(BlockError::OutOfBounds); }
+            self.put(cache, disk, role, start / each, skip, &bytes[..len])?;
+            (start, bytes) = (start + (len / sector) as u64, &bytes[len..]);
+        }
+        Ok(())
+    }
+
+    fn none_held(&self, first: u64, count: usize) -> bool {
+        self.is_empty() || {
+            let held = self.held.lock();
+            (first..first + count as u64).all(|block| held.find(block).is_none())
+        }
+    }
+
+    /// `bytes` from `skip` on in `block`.
+    fn put(
+        &self, cache: &SystemCache, disk: &dyn BlockDevice, role: Role, block: u64, skip: usize, bytes: &[u8],
+    ) -> Result<(), BlockError> {
+        {
+            let mut held = self.held.lock();
+            if let Some(at) = held.place(block, role) {
+                held.slots[at].bytes[skip..skip + bytes.len()].copy_from_slice(bytes);
+                return Ok(());
+            }
+        }
+        if bytes.len() == self.size {
+            self.put_new(cache, disk, role, block, bytes)
+        } else {
+            self.put_part(cache, disk, role, block, skip, bytes)
+        }
+    }
+
+    #[inline(never)] // Its block of stack is only for the few writes of a part.
+    fn put_part(
+        &self, cache: &SystemCache, disk: &dyn BlockDevice, role: Role, block: u64, skip: usize, bytes: &[u8],
+    ) -> Result<(), BlockError> {
+        let mut whole = [0u8; LARGEST];
+        self.read_whole(cache, disk, block, &mut whole[..self.size])?;
+        whole[skip..skip + bytes.len()].copy_from_slice(bytes);
+        self.put_new(cache, disk, role, block, &whole[..self.size])
+    }
+
+    fn put_new(
+        &self, cache: &SystemCache, disk: &dyn BlockDevice, role: Role, block: u64, bytes: &[u8],
+    ) -> Result<(), BlockError> {
+        let mut copy = Vec::new();
+        if copy.try_reserve_exact(self.size).is_err() {
+            // What frees memory can be waiting for this write.
+            self.write_back(cache, disk)?;
+            return self.request(cache, disk, block, bytes);
+        }
+        copy.extend_from_slice(bytes);
+        loop {
+            let mut held = self.held.lock();
+            // Others can have closed the epoch meanwhile, or added to it.
+            if let Some(at) = held.place(block, role) {
+                held.slots[at].bytes = copy;
+                return Ok(());
+            }
+            if held.used() < self.limit {
+                held.insert(block, role, copy);
+                let used = held.used();
+                self.used.store(used, Ordering::Release);
+                drop(held);
+                if used == 1 || used == self.limit / 2 { (self.wake)(used != 1); }
+                return Ok(());
+            }
+            drop(held);
+            self.write_back(cache, disk)?;
+        }
+    }
+
+    fn request(&self, cache: &SystemCache, disk: &dyn BlockDevice, block: u64, bytes: &[u8]) -> Result<(), BlockError> {
+        cache.write_through_blocks(&self.blocks(disk), block, bytes)
+    }
+
+    /// Give the disk all that was held back when this began.
+    pub(crate) fn write_back(&self, cache: &SystemCache, disk: &dyn BlockDevice) -> Result<(), BlockError> {
+        if self.is_empty() { return Ok(()); }
+        let mut writer = self.writer.lock();
+        let last = {
+            let mut held = self.held.lock();
+            held.close();
+            held.open - 1
+        };
+        loop {
+            if self.broken.load(Ordering::Acquire) { return Err(BlockError::IoError); }
+            if writer.next == writer.batch.len() && !self.take_epoch(&mut writer, last) { return Ok(()); }
+            self.write_run(cache, disk, &mut writer)?;
+        }
+    }
+
+    /// The oldest epoch, unless it is later than `last`.
+    fn take_epoch(&self, writer: &mut Writer, last: u64) -> bool {
+        writer.batch.clear();
+        writer.next = 0;
+        let mut epoch = None;
+        loop {
+            let mut held = self.held.lock();
+            for _ in 0..64 {
+                let next = held.order.front().copied().map(|at| (at, &held.slots[at as usize]))
+                    .filter(|(_, slot)| slot.epoch <= last && epoch.is_none_or(|epoch| epoch == slot.epoch));
+                let Some((at, slot)) = next else {
+                    drop(held);
+                    writer.batch.sort_unstable();
+                    return !writer.batch.is_empty();
+                };
+                epoch = Some(slot.epoch);
+                writer.batch.push((slot.role, slot.block, at));
+                held.order.pop_front();
+            }
+        }
+    }
+
+    /// One request, with the blocks of one role that lie together.
+    fn write_run(&self, cache: &SystemCache, disk: &dyn BlockDevice, writer: &mut Writer) -> Result<(), BlockError> {
+        let Writer { batch, next, bytes } = writer;
+        let run = &batch[*next..];
+        let (role, first, _) = run[0];
+        let count = run.iter().take(RUN / self.size).enumerate()
+            .take_while(|(i, (its, block, _))| *its == role && *block == first + *i as u64).count();
+        let run = &run[..count];
+        bytes.clear();
+        for part in run.chunks(STEP) {
+            // A closed epoch's slots change no more, and only the writer takes them away.
+            let held = self.held.lock();
+            for (.., at) in part { bytes.extend_from_slice(&held.slots[*at as usize].bytes); }
+        }
+        match self.request(cache, disk, first, bytes) {
+            Ok(()) => {}
+            Err(error) if passing(error) => return Err(error),
+            Err(error) if role != Role::Data => {
+                self.broken.store(true, Ordering::Release);
+                return Err(error);
+            }
+            // The blocks that the disk takes are not to share the loss.
+            Err(_) => for (i, block) in bytes.chunks_exact(self.size).enumerate() {
+                match self.request(cache, disk, first + i as u64, block) {
+                    Ok(()) => {}
+                    Err(error) if passing(error) => return Err(error),
+                    Err(_) => { self.lost.fetch_add(1, Ordering::AcqRel); }
+                }
+            },
+        }
+        for part in run.chunks(STEP) {
+            let mut old: [Vec<u8>; STEP] = Default::default();
+            let mut held = self.held.lock();
+            for ((.., at), old) in part.iter().zip(&mut old) { *old = held.remove(*at); }
+            self.used.store(held.used(), Ordering::Release);
+        }
+        *next += count;
+        Ok(())
+    }
+
+    /// Everything written before this call is on the disk, and outlasts its
+    /// power. It holds no lock that a reader or a writer of the mount waits for.
+    pub(crate) fn sync(&self, cache: &SystemCache, disk: &dyn BlockDevice) -> Result<(), BlockError> {
+        let mine = self.begun.load(Ordering::Acquire) + 1;
+        let _round = self.round.lock();
+        if self.ended.load(Ordering::Acquire) >= mine {
+            return if self.failed.load(Ordering::Acquire) >= mine { Err(BlockError::IoError) } else { Ok(()) };
+        }
+        let round = self.begun.fetch_add(1, Ordering::AcqRel) + 1;
+        let result = self.write_back(cache, disk).and_then(|()| disk.flush());
+        match result {
+            // It ended for this caller alone; the next one tries again.
+            Err(error) if passing(error) => return result,
+            Err(_) => self.failed.store(round, Ordering::Release),
+            Ok(()) => {}
+        }
+        self.ended.store(round, Ordering::Release);
+        result
+    }
+
+    /// Whether data of the mount was lost since `seen`, which then knows of it.
+    /// The disk took no block of it, and no one knows whose it was.
+    pub(crate) fn check_lost(&self, seen: &AtomicU64) -> Result<(), BlockError> {
+        let lost = self.lost.load(Ordering::Acquire);
+        if seen.swap(lost, Ordering::AcqRel) == lost { return Ok(()); }
+        self.told.fetch_max(lost, Ordering::AcqRel);
+        Err(BlockError::IoError)
+    }
+
+    /// What someone new is taken to know of: a loss that nobody was told of
+    /// yet is still to be told.
+    pub(crate) fn told(&self) -> u64 { self.told.load(Ordering::Acquire) }
+
+    pub(crate) fn is_broken(&self) -> bool { self.broken.load(Ordering::Acquire) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{super::cache_kernel::system_cache, *};
+    use std::sync::{Condvar, Mutex};
+
+    const SIZE: usize = 1024;
+
+    /// Notes the first byte of each block that is written, and refuses some.
+    #[derive(Default)]
+    struct Disk {
+        written: Mutex<Vec<(u64, u8)>>,
+        refuses: Vec<u64>,
+        /// How many flushes began, and how many may end.
+        flushes: Mutex<(usize, usize)>,
+        turn: Condvar,
+        refuses_flush: usize,
+    }
+
+    impl Disk {
+        fn let_flushes(&self, count: usize) {
+            self.flushes.lock().unwrap().1 = count;
+            self.turn.notify_all();
+        }
+        fn wait_for_flush(&self, count: usize) {
+            drop(self.turn.wait_while(self.flushes.lock().unwrap(), |(begun, _)| *begun < count).unwrap());
+        }
+    }
+
+    impl BlockDevice for Disk {
+        fn read_block(&self, _: u64, buf: &mut [u8]) -> Result<(), BlockError> {
+            buf.fill(0);
+            Ok(())
+        }
+        fn write_block(&self, block: u64, buf: &[u8]) -> Result<(), BlockError> { self.write_blocks(block, 1, buf) }
+        fn write_blocks(&self, start: u64, count: usize, buf: &[u8]) -> Result<(), BlockError> {
+            let blocks = start / 2..(start + count as u64) / 2;
+            if blocks.clone().any(|block| self.refuses.contains(&block)) { return Err(BlockError::IoError); }
+            self.written.lock().unwrap().extend(blocks.zip(buf.chunks(SIZE)).map(|(block, bytes)| (block, bytes[0])));
+            Ok(())
+        }
+        fn block_size(&self) -> usize { 512 }
+        fn num_blocks(&self) -> u64 { 4096 }
+        fn flush(&self) -> Result<(), BlockError> {
+            let mut flushes = self.flushes.lock().unwrap();
+            flushes.0 += 1;
+            let mine = flushes.0;
+            self.turn.notify_all();
+            drop(self.turn.wait_while(flushes, |(_, may)| *may < mine).unwrap());
+            if mine == self.refuses_flush { Err(BlockError::IoError) } else { Ok(()) }
+        }
+    }
+
+    fn behind(disk: &Disk) -> WriteBehind { WriteBehind::new(disk, SIZE, 64 * SIZE, |_| {}).unwrap() }
+
+    fn write(behind: &WriteBehind, disk: &Disk, role: Role, block: u64, byte: u8) -> Result<(), BlockError> {
+        behind.write(system_cache(), disk, role, block * 2, &[byte; SIZE])
+    }
+
+    #[test]
+    fn a_round_serves_all_who_asked_before_it_and_fails_for_each() {
+        let disk = Disk { refuses_flush: 2, ..Disk::default() };
+        let behind = behind(&disk);
+        let sync = || behind.sync(system_cache(), &disk);
+        let asked = AtomicUsize::new(0);
+        std::thread::scope(|threads| {
+            let first = threads.spawn(sync);
+            disk.wait_for_flush(1);
+            // The round under way can have begun before what these wrote.
+            let later: Vec<_> = (0..4).map(|_| threads.spawn(|| {
+                asked.fetch_add(1, Ordering::SeqCst);
+                sync()
+            })).collect();
+            while asked.load(Ordering::SeqCst) < 4 { std::thread::yield_now(); }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            disk.let_flushes(2);
+            assert_eq!(first.join().unwrap(), Ok(()));
+            for one in later { assert_eq!(one.join().unwrap(), Err(BlockError::IoError)); }
+        });
+        assert_eq!(disk.flushes.lock().unwrap().0, 2, "each asked the disk");
+        disk.let_flushes(3);
+        assert_eq!(sync(), Ok(()));
+    }
+
+    #[test]
+    fn what_the_disk_refuses_is_told_and_nothing_stands_on_it() {
+        let disk = Disk { refuses: vec![11, 40], ..Disk::default() };
+        disk.let_flushes(usize::MAX);
+        let behind = behind(&disk);
+        let (one, two) = (AtomicU64::new(behind.told()), AtomicU64::new(behind.told()));
+        for block in 10..14 { write(&behind, &disk, Role::Data, block, 1).unwrap(); }
+        behind.sync(system_cache(), &disk).unwrap();
+        assert_eq!(*disk.written.lock().unwrap(), [(10, 1), (12, 1), (13, 1)], "good blocks were lost with a bad one");
+        for seen in [&one, &two] {
+            assert_eq!(behind.check_lost(seen), Err(BlockError::IoError));
+            assert_eq!(behind.check_lost(seen), Ok(()));
+        }
+        assert_eq!(behind.told(), 1);
+
+        write(&behind, &disk, Role::Pointers, 40, 1).unwrap();
+        write(&behind, &disk, Role::Inode, 41, 1).unwrap();
+        assert_eq!(behind.sync(system_cache(), &disk), Err(BlockError::IoError));
+        assert!(behind.is_broken());
+        assert_eq!(behind.write_back(system_cache(), &disk), Err(BlockError::IoError));
+        assert_eq!(disk.written.lock().unwrap().len(), 3, "an inode without its pointers");
+    }
+
+    #[test]
+    fn the_disk_gets_the_last_version_of_a_block_in_the_order_of_the_roles() {
+        let disk = Disk::default();
+        let behind = behind(&disk);
+        for (role, block, byte) in [(Role::NamesNew, 5, 1), (Role::Inode, 6, 1), (Role::Pointers, 7, 1), (Role::Taken, 8, 1),
+            (Role::Data, 21, 1), (Role::Data, 20, 1), (Role::Inode, 6, 2), (Role::Pointers, 21, 3),
+            // After the inode, which had used them.
+            (Role::Freed, 8, 4), (Role::Alone, 1, 5), (Role::Data, 22, 6)] {
+            write(&behind, &disk, role, block, byte).unwrap();
+        }
+        let mut now = [0; SIZE];
+        behind.read(system_cache(), &disk, 16, 2, &mut now).unwrap();
+        assert_eq!(now, [4; SIZE]);
+        behind.write_back(system_cache(), &disk).unwrap();
+        assert_eq!(*disk.written.lock().unwrap(), [(20, 1), (21, 3), (8, 1), (7, 1), (6, 2), (5, 1), (8, 4), (1, 5), (22, 6)]);
+        assert!(behind.is_empty());
+    }
+}

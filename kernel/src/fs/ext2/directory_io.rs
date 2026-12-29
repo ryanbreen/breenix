@@ -13,14 +13,15 @@
 //! Only the directory blocks whose records change are written, so the writes
 //! of a change do not grow with the directory.
 use super::{block_group, dir, file, inode::Behind, Ext2BlockGroupDesc, Ext2Fs, Ext2Inode, Ext2Superblock, EXT2_INDEX_FL};
-use crate::block::BlockError;
+use crate::block::{write_behind::Role, BlockError};
 use alloc::vec::Vec;
 use super::directory_extension::Extension;
 
 /// One planned write and what undoing it restores.
 pub(super) enum Write<'a> {
-    /// A block, and the bytes it held.
+    /// A block, what it is, and the bytes it held.
     Block {
+        role: Role,
         block: u32,
         old: &'a [u8],
         new: &'a [u8],
@@ -97,20 +98,26 @@ impl Ext2Fs {
     }
 
     /// Plan the writes of the blocks of directory `dir` that differ between
-    /// `old` and `new`, the block holding byte `first` first. Mapping a block
-    /// can read and allocate, so plans are made before the disk changes.
+    /// `old` and `new`, its bytes from `base` on, the block holding byte `first`
+    /// of them first. `role` says whether names go or come. Mapping a block
+    /// can read and allocate, so plans are made before the disk changes. The
+    /// mount forgets where the directory's names are.
     pub(super) fn plan_blocks<'a>(
         &self,
         dir: &Ext2Inode,
+        base: usize,
         old: &'a [u8],
         new: &'a [u8],
         first: usize,
+        role: Role,
         writes: &mut Vec<Write<'a>>,
     ) -> Result<(), &'static str> {
         let block_size = self.superblock.block_size();
         if block_size == 0 || old.len() != new.len() || old.len() % block_size != 0 {
             return Err("Invalid directory write plan");
         }
+        drop(self.dir_names.take(dir));
+        let base = base / block_size;
         let blocks = old.len() / block_size;
         let first = first / block_size;
         let order = core::iter::once(first).chain((0..blocks).filter(|index| *index != first));
@@ -119,7 +126,7 @@ impl Ext2Fs {
             if old[range.clone()] == new[range.clone()] {
                 continue;
             }
-            let block = file::get_block_num(self.device.as_ref(), dir, &self.superblock, index as u32)
+            let block = file::get_block_num(self.device.as_ref(), dir, &self.superblock, (base + index) as u32)
                 .map_err(|e| {
                     if e == BlockError::OutOfMemory {
                         "No memory for directory addressing"
@@ -132,6 +139,7 @@ impl Ext2Fs {
                 .try_reserve(1)
                 .map_err(|_| "No memory for directory write plan")?;
             writes.push(Write::Block {
+                role,
                 block,
                 old: &old[range.clone()],
                 new: &new[range],
@@ -144,8 +152,11 @@ impl Ext2Fs {
     fn apply(&mut self, write: &Write, held: &mut Vec<u8>) -> Result<(), ()> {
         let size = self.superblock.block_size();
         match write {
-            Write::Block { block, new, .. } | Write::Fresh { block, new } => {
-                file::write_ext2_block(self.device.as_ref(), *block, size, new).map_err(|_| ())
+            Write::Block { role, block, new, .. } => {
+                file::write_ext2_block_as(self.device.as_ref(), *role, *block, size, new).map_err(|_| ())
+            }
+            Write::Fresh { block, new } => {
+                file::write_ext2_block_as(self.device.as_ref(), Role::Data, *block, size, new).map_err(|_| ())
             }
             Write::Inode { ino, new, .. } => self.write_inode_as(*ino, new, Behind::Stays, Some(held)).map_err(|_| ()),
             Write::New { ino, new, .. } => self.write_inode_as(*ino, new, Behind::Goes, Some(held)).map_err(|_| ()),
@@ -213,7 +224,8 @@ impl Ext2Fs {
 
     /// Make room in the directory `dir_ino` for an entry with a `name_len`-byte name,
     /// which takes the directory's index away (`drop_index`).
-    /// `data` holds the directory's records and `inode` is the caller's copy of its inode.
+    /// `data` holds the directory's records from byte `base` on, to its end unless one of
+    /// them has room, and `inode` is the caller's copy of its inode.
     /// When no record has room, the directory gets one more block holding a single empty
     /// record: the block is written first, then linked at the directory's end with the
     /// size grown, so the directory on disk is whole at every step and stays valid whether
@@ -222,6 +234,7 @@ impl Ext2Fs {
         &mut self,
         dir_ino: u32,
         inode: &mut Ext2Inode,
+        base: usize,
         data: &mut Vec<u8>,
         name_len: usize,
     ) -> Result<(), &'static str> {
@@ -230,11 +243,12 @@ impl Ext2Fs {
             return Ok(());
         }
         let size = self.superblock.block_size();
-        if size > 4096 || data.len() as u64 != inode.size() || data.len() % size != 0 {
+        let end = base + data.len();
+        if size > 4096 || end as u64 != inode.size() || end % size != 0 {
             return Err("Corrupt directory size");
         }
-        let logical = u32::try_from(data.len() / size).map_err(|_| "No space in directory")?;
-        let new_size = u32::try_from(data.len() + size).map_err(|_| "No space in directory")?;
+        let logical = u32::try_from(end / size).map_err(|_| "No space in directory")?;
+        let new_size = u32::try_from(end + size).map_err(|_| "No space in directory")?;
         data.try_reserve_exact(size)
             .map_err(|_| "No memory for directory data")?;
         // One empty record spanning the block: inode 0, rec_len the block size.
@@ -278,9 +292,10 @@ impl Ext2Fs {
         self.block_groups = groups;
         self.superblock = sb;
         if let Some(object) = self.live_inodes.get(dir_ino) {
-            object.map.note_disk_write(self.durable_epoch());
+            object.map.note_disk_write(self.write_epoch());
         }
         *inode = grown;
+        self.dir_names.grew(inode, logical as usize, &record[..size]);
         data.extend_from_slice(&record[..size]);
         Ok(())
     }

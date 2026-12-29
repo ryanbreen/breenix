@@ -224,6 +224,9 @@ fn release(slot: &'static MountSlot) -> bool {
         match guard.as_ref().map(|fs| fs.live_inodes.let_go(&mut budget)) {
             Some(true) if budget != 0 => return false,
             Some(true) => {} // Others have their turn between two parts.
+            // The service can still have the device in hand, and the claim on
+            // the disk goes with it.
+            _ if guard.as_ref().is_some_and(|fs| Arc::strong_count(&fs.device) != 1) => return false,
             _ => break guard,
         }
     };

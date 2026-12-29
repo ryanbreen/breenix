@@ -38,6 +38,7 @@ impl Ext2Fs {
         offset: u64,
         length: usize,
     ) -> Result<Vec<u8>, &'static str> {
+        self.read_ahead(inode, offset, length);
         file::read_file_range(
             self.device.as_ref(),
             inode,
@@ -46,6 +47,30 @@ impl Ext2Fs {
             length,
         )
         .map_err(super::block_group::device_error("Failed to read file range"))
+    }
+
+    /// A program that reads a file in small pieces has the disk asked once for
+    /// each `AHEAD` bytes: where a piece begins the next of them, and the block
+    /// before it is in memory, so that it was read or stands at the start of
+    /// the file. A piece that is somewhere else asks for itself alone.
+    fn read_ahead(&self, inode: &Ext2Inode, offset: u64, length: usize) {
+        const AHEAD: u64 = 128 * 1024;
+        let end = offset.saturating_add(length as u64);
+        let Some(start) = offset.checked_next_multiple_of(AHEAD) else { return };
+        if length as u64 >= AHEAD || start >= end || end >= inode.size() {
+            return;
+        }
+        let size = self.superblock.block_size();
+        let has = |at: u64| {
+            let block = file::get_block_num(self.device.as_ref(), inode, &self.superblock, (at / size as u64) as u32);
+            block.ok().flatten().is_none_or(|block| {
+                self.device.has(u64::from(block) * (size / self.device.block_size()) as u64)
+            })
+        };
+        if (start == 0 || start > offset || has(start - 1)) && !has(start) {
+            // The read itself tells of an error.
+            let _ = file::read_file_range(self.device.as_ref(), inode, &self.superblock, start, AHEAD as usize);
+        }
     }
 
     /// The largest size a file can have here; a longer one is EFBIG. The

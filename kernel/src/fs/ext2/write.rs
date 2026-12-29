@@ -127,7 +127,7 @@ impl Ext2Fs {
         let object = self.live_inodes.get(inode_num);
         let previous_epoch = object
             .as_ref()
-            .map(|object| object.map.note_disk_write(self.durable_epoch()));
+            .map(|object| object.map.note_disk_write(self.write_epoch()));
         let written = match range {
             file::RangeData::Write(data) if mapped => file::write_mapped_file_range(
                 self.device.as_ref(), &mut inode, &self.superblock,

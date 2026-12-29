@@ -177,6 +177,9 @@ pub const BUFFER_OVERHEAD: usize = CACHE_LEAF_ENTRIES * core::mem::size_of::<(Ke
 /// submit and read_blocks join LBA-contiguous blocks into runs of at most this
 /// size; a driver may still split a run at its own transfer limit.
 pub const RUN_BYTES: usize = 64 * 1024;
+/// The same of a read into its caller's memory, which needs none of its own:
+/// what a disk takes to answer counts for more than the bytes.
+pub const READ_RUN_BYTES: usize = 512 * 1024;
 type Key = (usize, u64);
 
 /// RAM/32 with a 4 MiB floor and no maximum (docs/plans/e3-page-cache.md 14).
@@ -887,6 +890,9 @@ impl<W: Wait> BufferCache<W> {
         }
     }
 
+    /// The most bytes that its buffers take from memory.
+    pub fn bound(&self) -> usize { self.bound }
+
     /// Charged budget: each buffer's storage (whole frames from a frame up)
     /// and its index overhead, including in-flight reservations and snapshots
     /// detached by writes.
@@ -1058,7 +1064,11 @@ impl<W: Wait> BufferCache<W> {
 
     /// Native blocks in one device call: RUN_BYTES, and at least one block.
     fn run_limit(size: usize) -> usize {
-        RUN_BYTES.checked_div(size).unwrap_or(1).max(1)
+        Self::blocks_in(RUN_BYTES, size)
+    }
+
+    fn blocks_in(bytes: usize, size: usize) -> usize {
+        bytes.checked_div(size).unwrap_or(1).max(1)
     }
 
     /// One device request for `count` consecutive blocks. A single block keeps
@@ -1155,7 +1165,7 @@ impl<W: Wait> BufferCache<W> {
 
     /// Read `count` consecutive native blocks under one admission. Resident
     /// Clean and Dirty copies are served from memory; each LBA-contiguous run
-    /// of misses, up to RUN_BYTES, is one device call (E24 ledger 368, #3040).
+    /// of misses, up to READ_RUN_BYTES, is one device call (E24 ledger 368, #3040).
     /// A failed run leaves its blocks unpublished and ends the read with the
     /// device's error, as a failed single-block miss does. A Failed write
     /// buffer returns IoError without device I/O, as in read_verified.
@@ -1178,7 +1188,7 @@ impl<W: Wait> BufferCache<W> {
             return Err(BlockError::OutOfBounds);
         }
         let identity = device.identity();
-        let limit = Self::run_limit(size);
+        let limit = Self::blocks_in(READ_RUN_BYTES, size);
         let admission = self.enter(identity)?;
         let mut pressure = false;
         let mut result = Ok(());

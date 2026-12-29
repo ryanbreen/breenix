@@ -288,8 +288,10 @@ impl Ext2Superblock {
 
         // Write the blocks back
         for i in 0..blocks_needed {
-            device.write_block(
+            device.write_as(
+                crate::block::write_behind::Role::Counts,
                 (start_block + i) as u64,
+                1,
                 &buffer[i * device_block_size..(i + 1) * device_block_size],
             )?;
         }

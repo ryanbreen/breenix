@@ -1,7 +1,7 @@
 //! A write that finds no memory says so, and the disk stays as it should be.
 //! swapd's writes come here when memory is full, through a loop device on a
 //! sparse file: an I/O error closes the swap area for good (#4552).
-use crate::block::{BlockDevice, BlockError};
+use crate::block::{write_behind::Role, BlockDevice, BlockError};
 use crate::ext2::{errno::errno, file, reclaim_checks::directory_fixture, Ext2BlockGroupDesc, Ext2Fs, Ext2Superblock};
 use crate::fail_alloc::{bytes_asked, fail_nth};
 use crate::fs::errno::Errno;
@@ -244,4 +244,20 @@ fn a_read_of_any_range_is_the_file_s_bytes() {
             assert!(bytes == model[start..(start + length).min(model.len())], "{length} bytes at {start}");
         }
     }
+}
+
+/// A write that cannot be held back goes to the disk, after those before it.
+#[test]
+fn a_write_without_memory_to_hold_it_is_made() {
+    let fs = mounted().0.host_hold_back(1 << 20);
+    let read = |block: u32| {
+        let mut bytes = [0; 4096];
+        file::read_ext2_block(fs.device.uncached(), block, 4096, &mut bytes).unwrap();
+        bytes
+    };
+    fs.device.write_as(Role::Inode, 400 * 8, 8, &[1; 4096]).unwrap();
+    assert_ne!(read(400), [1; 4096], "nothing was held back");
+    let (result, failed) = fail_nth(0, || fs.device.write_as(Role::Data, 401 * 8, 8, &[2; 4096]));
+    assert!(failed);
+    assert_eq!((result, read(400), read(401)), (Ok(()), [1; 4096], [2; 4096]));
 }

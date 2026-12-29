@@ -1,7 +1,7 @@
 //! A pinned inode's mapped data transfer and durability barrier, moved from
 //! mapped_io.rs so ext2-host-tests builds them against the real allocator.
 use super::{file, mapped_io::DataFile, Ext2Fs};
-use crate::block::BlockDevice;
+use crate::block::{write_behind::Role, BlockDevice};
 use alloc::vec::Vec;
 
 impl DataFile {
@@ -124,7 +124,7 @@ impl DataFile {
                     image[start..stop].copy_from_slice(&bytes[at..at + stop - start]);
                     // A failed write may have landed too; retain dirty custody.
                     changed = true;
-                    file::write_ext2_block(self.device.as_ref(), *physical, size, &image[..size])
+                    file::write_ext2_block_as(self.device.as_ref(), Role::Data, *physical, size, &image[..size])
                         .map_err(super::block_group::device_error("Failed to write mapped data"))?;
                 }
                 completed += 1;
@@ -195,7 +195,7 @@ impl DataFile {
                 fs.fail_writes();
                 return Err("Failed to publish mapped inode");
             }
-            self.handle.object.map.note_disk_write(fs.durable_epoch());
+            self.handle.object.map.note_disk_write(fs.write_epoch());
         }
         transfer?;
         Ok(bytes.len())

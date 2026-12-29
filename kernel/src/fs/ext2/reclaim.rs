@@ -184,6 +184,11 @@ impl PendingShrink {
         result
     }
 
+    /// `Reclaim::stage`: whether a barrier is to come before `advance`.
+    pub fn stage(&mut self, fs: &Ext2Fs, ino: u32) -> bool {
+        matches!(self.progress.stage(fs, ino, &mut { BATCH_BLOCKS }), Ok(true))
+    }
+
     /// Whether others that change the filesystem wait for this to end. They do
     /// not for what waits itself, for its disk or for memory.
     pub fn holds_writers(&self) -> bool {
@@ -321,11 +326,11 @@ impl Reclaim {
                 .map_err(failed)?;
             // The mount guard excludes barriers during these writes.
             // Any later successful barrier certifies the whole detachment.
-            batch.staged_epoch = Some(fs.durable_epoch());
+            batch.staged_epoch = Some(fs.write_epoch());
             *inode = published;
             self.inode_published = true;
         }
-        Ok(batch.staged_epoch == Some(fs.durable_epoch()) && !batch.published)
+        Ok(batch.staged_epoch.is_some_and(|epoch| !fs.is_durable(epoch)) && !batch.published)
     }
 
     /// Advance reclamation by at most `budget` bitmap transitions. Returns
@@ -343,7 +348,7 @@ impl Reclaim {
             self.stage(fs, ino, &mut staging_budget)?;
             let batch = self.batch.as_mut().expect("reclamation batch staged");
             if !batch.published {
-                if batch.staged_epoch == Some(fs.durable_epoch()) {
+                if batch.staged_epoch.is_some_and(|epoch| !fs.is_durable(epoch)) {
                     // Cached writes may reorder. Detachments must be durable
                     // before the allocation bitmap can expose their blocks.
                     fs.sync().map_err(unfinished)?;

@@ -82,3 +82,6 @@ mod fail_alloc;
 mod short_memory;
 mod repairs;
 mod durability;
+mod power_cut;
+mod read_requests;
+mod large_directories;

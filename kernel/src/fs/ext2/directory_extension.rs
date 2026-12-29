@@ -129,9 +129,20 @@ impl<'a, B: BlockDevice + ?Sized> Extension<'a, B> {
             (rank, *sector)
         });
         let mut attempted = 0;
-        for (sector, _, new) in sectors.iter() {
-            attempted += 1;
-            if self.device.write_block(*sector, new).is_err() {
+        while attempted < sectors.len() {
+            let (sector, _, new) = &sectors[attempted];
+            let mut image = [0u8; 4096];
+            let mut count = 1;
+            image[..new.len()].copy_from_slice(new);
+            // One change of a block, where each is a step that the next waits for.
+            while let Some((next, _, new)) = sectors.get(attempted + count).filter(|(next, _, _)| {
+                self.device.holds_back() && *next == sector + count as u64 && next % self.sectors_per_block != 0
+            }) {
+                image[(next - sector) as usize * new.len()..][..new.len()].copy_from_slice(new);
+                count += 1;
+            }
+            attempted += count;
+            if self.device.write_blocks(*sector, count, &image[..count * new.len()]).is_err() {
                 let mut restored = true;
                 for (number, old, _) in sectors[..attempted]
                     .iter()

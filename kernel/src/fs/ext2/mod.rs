@@ -10,6 +10,8 @@ pub mod lock_race;
 #[cfg(feature = "fs_fault_inject")]
 mod fault;
 mod orphan_cache;
+mod orphan_service;
+use orphan_service::service_orphans;
 mod mapped_service;
 use mapped_service::service_mapped_writeback;
 mod mapped_transfer;
@@ -18,6 +20,7 @@ pub mod create_node;
 pub mod dir;
 pub mod errno;
 mod ext4;
+mod dir_names;
 mod directory_io;
 mod data_ops;
 mod directory_extension;
@@ -94,7 +97,11 @@ pub struct Ext2Fs {
     /// Mount ID for VFS integration
     pub mount_id: usize,
     pub mount_pin: live_inode::MountPin,
+    epochs: alloc::sync::Arc<durability::Epochs>,
+    /// The lost data that a sync of the whole mount has told of.
+    lost: core::sync::atomic::AtomicU64,
     live_inodes: live_inode::LiveInodes,
+    dir_names: dir_names::DirNames,
     orphan_reclaims: alloc::collections::BTreeMap<u32, Option<reclaim::Reclaim>>,
     finalization_cursor: u32,
     /// The last inode the cache service reached with budget left; the next
@@ -229,6 +236,10 @@ impl Ext2Fs {
             .map_err(|_| "No memory for ext2 mount")?;
         let mut device = mount_device::MountDevice::new(device, claim, failed.clone(), cached);
         device.overlay = overlay;
+        if superblock.access() == Access::Write {
+            device.hold_back(superblock.block_size(), writeback::held_back);
+        }
+        let epochs = alloc::sync::Arc::try_new(durability::Epochs::new()).map_err(|_| "No memory for ext2 mount")?;
         let device = alloc::sync::Arc::try_new(device).map_err(|_| "No memory for ext2 mount")?;
         if superblock.access() == Access::Read {
             device.set_read_only(true);
@@ -242,7 +253,10 @@ impl Ext2Fs {
             failed,
             mount_id,
             mount_pin: live_inode::MountPin::new(mount_id)?,
+            epochs,
+            lost: core::sync::atomic::AtomicU64::new(0),
             live_inodes: live_inode::LiveInodes::new(),
+            dir_names: dir_names::DirNames::new(),
             orphan_reclaims: alloc::collections::BTreeMap::new(),
             finalization_cursor: 0,
             eviction_cursor: 0,
@@ -315,6 +329,7 @@ impl Ext2Fs {
     /// past the mount's copy of recent blocks, for checks that compare the
     /// mount's counts with what reached the disk.
     pub fn persisted_metadata(&self) -> Result<(Ext2Superblock, Vec<Ext2BlockGroupDesc>), &'static str> {
+        self.device.write_back().map_err(block_group::device_error("Failed to flush filesystem"))?;
         let device = self.device.uncached();
         let superblock = Ext2Superblock::read_from(device).map_err(block_group::device_error("Failed to read superblock"))?;
         let groups = Ext2BlockGroupDesc::read_table(device, &superblock)
@@ -333,7 +348,7 @@ impl Ext2Fs {
         inode_num: u32,
         size: u64,
     ) -> Result<live_inode::FileHandle, &'static str> {
-        self.live_inodes.pin(self.mount_pin, inode_num, size)
+        self.live_inodes.pin(self.mount_pin, inode_num, size, self.write_epoch(), self.device.told_lost())
     }
 
     /// The live entry of an inode that someone holds.
@@ -813,7 +828,7 @@ impl Ext2Fs {
                 .map_err(block_group::device_error("Failed to write inode"))
         };
         if let Some(object) = self.live_inodes.get(inode_num) {
-            object.map.note_disk_write(self.durable_epoch());
+            object.map.note_disk_write(self.write_epoch());
             fifo_times::write_metadata(&object.ctime_pending, write)
         } else {
             write()
@@ -866,21 +881,15 @@ impl Ext2Fs {
             return Err("Parent is not a directory");
         }
 
-        // Read the parent directory data
-        let mut dir_data = self.read_directory(&parent_inode)?;
-
-        // Check if the file already exists
-        if dir::find_inode_bytes(&dir_data, name)?.is_some() {
-            return Err("File already exists");
-        }
-        self.make_directory_room(parent_inode_num, &mut parent_inode, &mut dir_data, name.len())?;
+        let mut records = self.records_for(&parent_inode, name)?.ok_or("File already exists")?;
+        self.make_directory_room(parent_inode_num, &mut parent_inode, records.base, &mut records.data, name.len())?;
 
         let mut new_inode = Ext2Inode::new_regular_file(mode, uid as u16, gid as u16);
         new_inode.set_owner(uid, gid);
         let new_inode_num = self.create_entry(
             parent_inode_num,
             &parent_inode,
-            &dir_data,
+            &records,
             name,
             new_inode,
             None,
@@ -895,18 +904,16 @@ impl Ext2Fs {
         self.live_inodes.dirty_handles()
     }
 
-    /// Synchronize this filesystem's synchronous data and metadata writes.
+    /// Everything written so far is on the disk, and outlasts its power. What
+    /// need not keep the guard meanwhile has its `barrier` wait without it.
     pub fn sync(&self) -> Result<(), &'static str> {
-        self.device
-            .flush()
-            .map_err(block_group::device_error("Failed to flush filesystem"))?;
-        self.live_inodes.record_durable();
-        Ok(())
+        self.barrier().wait()
     }
 
-    pub(crate) fn durable_epoch(&self) -> u64 {
-        self.live_inodes.durable_epoch()
-    }
+    /// The epoch of a write made now (`durability::Epochs`).
+    pub(crate) fn write_epoch(&self) -> u64 { self.epochs.open() }
+
+    pub(crate) fn is_durable(&self, epoch: u64) -> bool { self.epochs.has(epoch) }
 
     /// Publish the new size and queue suffix reclamation. The caller must
     /// complete the returned ShrinkTicket before reporting success.
@@ -1630,11 +1637,12 @@ fn ext2_schedule_current_wait() {
 /// write acquisition paths below via the closures they pass.
 /// `lock_name` is used only for the `ext2_record_park()` marker below (the
 /// same name each caller already passes to its own `ext2_spin_wait*` spin
-/// fallback).
+/// fallback). `counted` says that a failed try counts a reader for a moment.
 fn ext2_acquire<T>(
     interruptible: bool,
     waiters: &'static crate::task::waitqueue::WaitQueue,
     lock_name: &str,
+    counted: bool,
     mut try_acquire: impl FnMut() -> Option<T>,
     spin_fallback: impl FnOnce() -> Result<T, &'static str>,
 ) -> Result<T, &'static str> {
@@ -1644,30 +1652,35 @@ fn ext2_acquire<T>(
     }
 
     if ext2_lock_can_sleep() {
+        // A reader that does not get in has still been counted for a moment.
+        // An upgrader that saw the count parks for a reader that never held
+        // the lock, so no guard's drop wakes it: this does. Every later try
+        // runs under the queue's lock, where no upgrader can see its count.
+        if counted {
+            waiters.notify_all();
+        }
         loop {
             if interruptible && crate::task::thread::current_kill_pending() { return Err(EXT2_ACQUIRE_KILLED); }
-            if let Some(v) = try_acquire() {
-                return Ok(v);
-            }
 
             let deadline = ext2_now_ns() + EXT2_LOCK_PARK_TIMEOUT_NS;
             // The recheck closure runs under the waitqueue lock, atomically
             // with publishing our BlockedOnIO state: a release that lands
             // between our failed `try_acquire()` above and this enqueue is
-            // not lost, because either the closure now observes the lock
-            // free (Mismatch — loop back and retry `try_acquire()`
-            // immediately, uncontended) or it still observes it held, in
-            // which case we are safely enqueued before the holder can
-            // possibly release again. The closure's own successful
-            // `try_acquire()` result (if any) is deliberately dropped here —
-            // `begin_wait_if`'s `cond` can only report a bool, not
-            // hand a value back — and reacquired uncontended by the very
-            // next loop iteration's `try_acquire()` above.
+            // not lost, because either the closure now takes the lock
+            // (Mismatch) or it still observes it held, in which case we are
+            // safely enqueued before the holder can possibly release again.
+            let mut got = None;
             let outcome = waiters.begin_wait_if(
                 crate::task::thread::ThreadState::BlockedOnIO,
                 Some(deadline),
-                || try_acquire().is_none(),
+                || {
+                    got = try_acquire();
+                    got.is_none()
+                },
             );
+            if let Some(v) = got {
+                return Ok(v);
+            }
 
             match outcome {
                 crate::task::waitqueue::PrepareOutcome::Mismatch => continue,
@@ -1738,6 +1751,7 @@ fn ext2_acquire_write(
         interruptible,
         waiters,
         lock_name,
+        false,
         || lock.try_upgradeable_read(),
         || ext2_spin_wait(interruptible, lock_name, || lock.try_upgradeable_read()),
     )?;
@@ -1892,6 +1906,19 @@ impl Ext2WriteGuard {
             ticket.mount.verify(fs)?;
             let mut pending = fs.shrink_reclaims.remove(&ticket.inode).ok_or("Missing ext2 shrink")?;
             assert!(pending.is_of(&ticket.owner));
+            if pending.stage(fs, ticket.inode) {
+                // Readers have the mount while the disk empties its cache. If
+                // that fails, `advance` finds the barrier still to be made.
+                let barrier = fs.barrier();
+                fs.shrink_reclaims.insert(ticket.inode, pending);
+                drop(self);
+                let _ = barrier.wait();
+                self = fs_write_raw(slot)?;
+                let fs = self.as_mut().ok_or("Missing ext2 mount")?;
+                ticket.mount.verify(fs)?;
+                pending = fs.shrink_reclaims.remove(&ticket.inode).ok_or("Missing ext2 shrink")?;
+            }
+            let fs = self.as_mut().ok_or("Missing ext2 mount")?;
             let mut budget = RECLAIM_BUDGET;
             let result = pending.advance(fs, ticket.inode, &mut budget);
             if matches!(result, Ok(true)) { return Ok(self); }
@@ -2068,6 +2095,21 @@ pub fn write_mount(pin: live_inode::MountPin) -> Result<Ext2WriteGuard, &'static
     Ok(guard)
 }
 
+/// EIO once for `seen` after the disk refused data that a write had taken.
+fn check_lost(device: &mount_device::MountDevice, seen: &core::sync::atomic::AtomicU64) -> Result<(), &'static str> {
+    device.check_lost(seen).map_err(block_group::device_error("Failed to write file data"))
+}
+
+/// Give the disk what the mount holds back, without its guard: whether some is
+/// left that a later try can write.
+fn write_held(slot: &'static MountSlot) -> bool {
+    let Ok(device) = read_slot(slot).map(|guard| guard.as_ref().map(|fs| fs.device.clone())) else { return true };
+    device.is_some_and(|device| {
+        let _ = device.write_back();
+        device.is_behind()
+    })
+}
+
 /// Take ext2's synchronization guard without requiring a writable mount.
 pub(super) fn sync_mount_guard(pin: live_inode::MountPin) -> Result<Ext2WriteGuard, &'static str> {
     let guard = fs_sync_guard(slot_for(pin)?)?;
@@ -2175,6 +2217,7 @@ fn read_slot(slot: &'static MountSlot) -> Result<Ext2ReadGuard, &'static str> {
         true,
         &slot.waiters,
         slot.read_name,
+        true,
         || slot.fs.try_read(),
         || ext2_spin_wait(true, slot.read_name, || slot.fs.try_read()),
     )?;
@@ -2570,6 +2613,7 @@ fn report_mount(pin: live_inode::MountPin, report: crate::fs::vfs::Report,
         crate::fs::vfs::Report::State => {
             let guard = read_mount(pin)?;
             let fs = guard.as_ref().ok_or("Missing mount")?;
+            fs.device.write_back().map_err(block_group::device_error("Failed to flush filesystem"))?;
             let sb = Ext2Superblock::read_from(fs.device.uncached()).map_err(block_group::device_error("Failed to read disk state"))?;
             writeln!(text, "{} mounted={}", name,
                 if sb.s_state == 0 { "dirty" } else if sb.s_state == 1 { "clean" } else { "error" })

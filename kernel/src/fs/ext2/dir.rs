@@ -67,7 +67,7 @@ const MIN_DIR_ENTRY_SIZE: usize = 8;
 /// Calculate the required size for a directory entry with the given name
 ///
 /// Directory entries must be 4-byte aligned.
-fn required_entry_size(name_len: usize) -> usize {
+pub(super) fn required_entry_size(name_len: usize) -> usize {
     // Header (8 bytes) + name + padding to 4-byte boundary
     let raw_size = MIN_DIR_ENTRY_SIZE + name_len;
     (raw_size + 3) & !3
@@ -123,6 +123,24 @@ pub fn add_directory_entry_bytes(dir_data: &mut Vec<u8>, new_inode: u32, name_by
 /// When none does, the directory needs another block before the entry can be added.
 pub fn has_room(dir_data: &[u8], name_len: usize) -> Result<bool, &'static str> {
     Ok(find_room(dir_data, name_len)?.is_some())
+}
+
+/// The room of the emptiest record, 0 when a record is damaged. No record is
+/// longer than a block, whose size a record's length has to fit.
+pub(super) fn most_room(dir_data: &[u8]) -> u16 {
+    let mut most = 0;
+    let mut rest = dir_data;
+    while !rest.is_empty() {
+        let &[i0, i1, i2, i3, len0, len1, name_len, ..] = rest else { return 0 };
+        let len = u16::from_le_bytes([len0, len1]);
+        if usize::from(len) < MIN_DIR_ENTRY_SIZE || usize::from(len) > rest.len() {
+            return 0;
+        }
+        let used = if [i0, i1, i2, i3] == [0; 4] { 0 } else { required_entry_size(usize::from(name_len)) as u16 };
+        most = most.max(len.saturating_sub(used));
+        rest = &rest[usize::from(len)..];
+    }
+    most
 }
 
 enum Room {

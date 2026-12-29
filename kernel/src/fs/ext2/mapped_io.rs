@@ -57,7 +57,7 @@ impl DataFile {
     pub(crate) fn needs_flush(&self) -> bool {
         let guard = super::data_commit_guard(self.handle.object.mount);
         let fs = guard.as_ref().expect("pinned mount");
-        self.handle.object.map.disk_epoch() == fs.durable_epoch()
+        !fs.is_durable(self.handle.object.map.disk_epoch())
     }
 
 }
@@ -78,12 +78,12 @@ pub(crate) fn sync_mount(mount: super::live_inode::MountPin, handles: &[FileHand
             (fs.device.clone(), fs.mount_pin)
         };
         device.flush().map_err(super::block_group::device_error("Failed to sync mapped files"))?;
-        let _guard = super::data_commit_guard(pin);
+        let guard = super::data_commit_guard(pin);
         for (file, sequence) in files.iter() {
             file.handle.object.map.record_data_durable(*sequence);
             file.handle.object.map.complete_writeback(0, u64::MAX);
         }
-        Ok(())
+        guard.as_ref().map_or(Ok(()), |fs| super::check_lost(&device, &fs.lost))
     })
 }
 
@@ -146,7 +146,9 @@ impl crate::fs::vfs::MappingIo for DataFile {
         self.needs_flush()
     }
     fn sync(&self, first: u64, last: u64) -> Result<(), crate::fs::errno::Errno> {
-        self.sync(first, last).map_err(super::errno::errno)
+        self.sync(first, last)
+            .and_then(|()| super::check_lost(&self.device, &self.handle.object.lost))
+            .map_err(super::errno::errno)
     }
     fn publish(
         &self,
