@@ -2708,6 +2708,10 @@ fn open_procfs(path: &str, flags: u32, through: Option<&MountHold>) -> SyscallRe
         };
     }
 
+    // Nobody is refused a file that is not there.
+    let Some(entry) = crate::fs::procfs::file_entry(path) else {
+        return SyscallResult::Err(super::errno::ENOENT as u64);
+    };
     let attrs = crate::fs::procfs::receive_counters_attrs(normalized)
         .or_else(|| crate::fs::procfs::sysctl_attrs(normalized))
         .or_else(|| crate::fs::procfs::pid_setting_attrs(normalized))
@@ -2733,9 +2737,6 @@ fn open_procfs(path: &str, flags: u32, through: Option<&MountHold>) -> SyscallRe
     }
 
     // Regular file open
-    let Some(entry) = crate::fs::procfs::file_entry(path) else {
-        return SyscallResult::Err(super::errno::ENOENT as u64);
-    };
     let file = match crate::ipc::fd::ProcfsFile::open(
         entry.entry_type,
         entry.entry_type.inode(),
