@@ -129,6 +129,9 @@ stop TRAP|80; siginfo TRAP code 0x85 self; leave ok failed 0 (33)
 stop SEGV; siginfo SEGV code 0x1; info none (24)
 fault at 0x8
 killed SEGV
+stop TERM; siginfo TERM code 0x0 self; info none (24)
+exited 0
+from the tracer true, its user true
 == restarts
 read, ignored:
 stop TRAP|80; siginfo TRAP code 0x85 self; leave ERESTARTSYS failed 1 (33)
@@ -554,7 +557,7 @@ first: stop TRAP event-stop siginfo TRAP code 0x8005 self
 again: stop TRAP|80 enter read (80)
 number 0
 stop TRAP|80; siginfo TRAP code 0x85 self; leave ENOSYS failed 1 (33)
-registers 0 272
+registers 0 all true
 set 0
 leave ok failed 0 (33)
 enter getpid (80)
@@ -565,6 +568,15 @@ stop TRAP|80; siginfo TRAP code 0x85 self; enter close (80)
 stop TRAP|80; siginfo TRAP code 0x85 self; leave ok failed 0 (33)
 stop TRAP|80; siginfo TRAP code 0x85 self; enter exit_group (80)
 exited 0
+a sleep left out
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ERESTART_RESTARTBLOCK failed 1 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter restart_syscall (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ok failed 0 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter nanosleep (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ok failed 0 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter exit_group (80)
+exited 0
+soon true
 == filter
 first: stop TRAP event-stop siginfo TRAP code 0x8005 self
 again: stop TRAP|80 enter read (80)
@@ -613,7 +625,7 @@ write a new page 1
 write its code EFAULT
 poke nowhere EIO
 mine is as it was true
-a part of the registers 0 16 of 272
+a part of the registers 0 16 of all true
 an odd size EINVAL
 unknown registers EINVAL
 the same address true
@@ -677,6 +689,40 @@ before the tracer waits: nothing
 after: true exited 5
 tracer: exited 0
 no child: ECHILD
+== tracer-threads
+let go: still waits
+ended: one of two true, the other ECHILD
+its parent: true exited 5
+ended: one of two true, the other ECHILD
+its parent: true exited 5
+ended: one of two true, the other ECHILD
+its parent: true exited 5
+ignored: exited 5
+its parent: true exited 5
+ignored, by its parent: true exited 5, then ECHILD
+no zombies: exited 5
+its parent: true exited 5
+no zombies, by its parent: true exited 5, then ECHILD
+stop TRAP clone; siginfo TRAP code 0x305 self; info none (24)
+one number true
+seize 0
+interrupt 0
+stop TRAP event-stop
+== attach-stopped
+stop STOP T (stopped)
+attach 0
+stop STOP event-stop t (tracing stop)
+registers 0
+detach 0
+T (stopped)
+exited 6
+stop STOP T (stopped)
+attach 0
+stop STOP t (tracing stop)
+registers 0
+detach 0
+T (stopped)
+exited 6
 == leave
 first: stop TRAP event-stop siginfo TRAP code 0x8005 self
 again: stop TRAP|80 enter read (80)
@@ -716,6 +762,8 @@ at signal: killed KILL
 then ESRCH
 at stop: killed KILL
 then ESRCH
+enter write (80): killed KILL, wrote 0
+filter write data 77 (84): killed KILL, wrote 0
 stop TERM; siginfo TERM code 0x0 self; info none (24)
 stop TRAP exit; siginfo TRAP code 0x605 self; info none (24)
 message 0xf

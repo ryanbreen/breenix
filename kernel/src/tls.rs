@@ -260,9 +260,11 @@ pub fn set_user_fs_base(base: u64) -> crate::syscall::SyscallResult {
     SyscallResult::Ok(0)
 }
 
-/// The running thread's FS base, as ARCH_SET_FS or its creator left it.
+/// The running thread's FS base. The kernel itself does not use FS, and each
+/// dispatch loads the thread's own (`switch_tls`), whether ARCH_SET_FS set it
+/// or, as after an exec, it is that of the thread's TLS block.
 pub fn user_fs_base() -> u64 {
-    crate::per_cpu::current_thread().map_or(0, |thread| thread.context.user_fs_base)
+    x86_64::registers::model_specific::FsBase::read().as_u64()
 }
 
 /// Exec discards the old image's FS base. Clear the current thread's

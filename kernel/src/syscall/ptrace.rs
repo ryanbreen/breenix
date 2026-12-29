@@ -99,7 +99,8 @@ impl UserContext for crate::arch_impl::aarch64::exception_frame::Aarch64Exceptio
     }
 }
 
-/// The registers a new thread's context was taken from (`fork_context`).
+/// The registers of the running thread, from which the context of a new one
+/// was taken (`fork_context`).
 pub fn of_context(c: &crate::task::thread::CpuContext) -> Registers {
     #[cfg(target_arch = "aarch64")]
     {
@@ -111,7 +112,7 @@ pub fn of_context(c: &crate::task::thread::CpuContext) -> Registers {
     #[cfg(target_arch = "x86_64")]
     [
         c.r15, c.r14, c.r13, c.r12, c.rbp, c.rbx, c.r11, c.r10, c.r9, c.r8, c.rax, c.rcx, c.rdx, c.rsi, c.rdi, NO_CALL,
-        c.rip, c.cs, c.rflags, c.rsp, c.ss, c.user_fs_base, 0, 0, 0, 0, 0,
+        c.rip, c.cs, c.rflags, c.rsp, c.ss, crate::tls::user_fs_base(), 0, 0, 0, 0, 0,
     ]
 }
 
@@ -322,8 +323,7 @@ fn end_stop(row: &mut Process, given: Option<SigInfo>) -> Option<(Ended, Option<
     if !killed && !trace.may_leave_stop() {
         return None;
     }
-    let tracer = trace.tracer;
-    let stop = trace.stop.take()?;
+    let stop = trace.leave_stop()?;
     let gone = trace.gone;
     let answer = stop.answer.unwrap_or(0);
     if stop.kind == Kind::Signal && answer != 0 && !killed {
@@ -333,7 +333,7 @@ fn end_stop(row: &mut Process, given: Option<SigInfo>) -> Option<(Ended, Option<
             (Some(words), Some(given)) if answer == stop.code => {
                 if given.to_linux(answer).0 == words { given } else { SigInfo::from_linux(&words) }
             }
-            _ => SigInfo::sender(crate::signal::constants::SI_USER, tracer.process.as_u64() as u32, row.cred.uid),
+            _ => SigInfo::sender(crate::signal::constants::SI_USER, stop.from.0, stop.from.1),
         };
         row.signals.pass(answer, info);
     }
@@ -450,6 +450,16 @@ pub enum Entry {
 /// Called as `stop` is, inside kill custody.
 #[cold]
 pub fn before_call(thread: &ThreadSignals, frame: &mut impl UserContext, number: u64) -> Entry {
+    let entry = admit(thread, frame, number);
+    if !matches!(entry, Entry::Run(now) if now == number) {
+        // The time that a wait kept is for that wait made once more, and not
+        // for the next call from the same place.
+        thread.forget_call();
+    }
+    entry
+}
+
+fn admit(thread: &ThreadSignals, frame: &mut impl UserContext, number: u64) -> Entry {
     let mut number = number;
     if thread.entry.traced() {
         // A wait with a deadline is made again as restart_syscall(2), which
@@ -457,8 +467,13 @@ pub fn before_call(thread: &ThreadSignals, frame: &mut impl UserContext, number:
         let again = thread.made_again(frame.registers()[place::PC]);
         let shown = if again { place::RESTART } else { number };
         match ask(frame, shown, Kind::Enter, What::Call) {
-            Ok(now) if now != shown || !again => number = now,
-            Ok(_) => {}
+            Ok(now) if now == shown => {}
+            Ok(now) => {
+                if again {
+                    thread.forget_call();
+                }
+                number = now;
+            }
             Err(result) => return Entry::Return(result.unwrap_or(NOT_THERE)),
         }
     }
@@ -494,7 +509,8 @@ pub fn before_call(thread: &ThreadSignals, frame: &mut impl UserContext, number:
 const NOT_THERE: u64 = (-(ENOSYS as i64)) as u64;
 
 /// Stop before a call runs. The number to run, or, for a call that the tracer
-/// said is not to be run, the result it set, if any.
+/// said is not to be run, the result it set, if any. A call at which the thread
+/// was killed is not run either: the thread ends on its way back.
 fn ask(frame: &mut impl UserContext, number: u64, kind: Kind, what: What) -> Result<u64, Option<u64>> {
     let registers = frame.registers();
     let call = Call { number, args: arguments(&registers) };
@@ -510,13 +526,15 @@ fn ask(frame: &mut impl UserContext, number: u64, kind: Kind, what: What) -> Res
         }
         Some(Chosen { kind, what, call, registers: None, info: None })
     });
+    if crate::syscall::fatal_signal_pending() {
+        return Err(None);
+    }
     let Some(ended) = ended else { return Ok(number) };
     let mut number = ended.call.number;
     let mut result = None;
     if let Some(now) = ended.registers {
         #[cfg(target_arch = "x86_64")]
         let now = {
-            number = now[place::NUMBER];
             result = Some(now[place::RESULT]);
             let mut now = now;
             now[place::RESULT] = registers[place::RESULT];
@@ -626,6 +644,13 @@ fn caller(manager: &ProcessManager) -> Result<ProcessId, u64> {
         .and_then(|tid| manager.find_process_by_thread(tid))
         .map(|(pid, _)| pid)
         .ok_or(errno(ESRCH))
+}
+
+/// The process of `caller`, a thread, and its real user: the sender of the
+/// signals that it sends.
+fn sender(manager: &ProcessManager, caller: ProcessId) -> Result<(u32, u32), u64> {
+    let row = manager.get_process(caller).ok_or(errno(ESRCH))?;
+    Ok((row.thread_group_id.unwrap_or(caller.as_u64()) as u32, row.cred.uid))
 }
 
 /// Run `f` with the process manager held; ESRCH without one.
@@ -805,6 +830,14 @@ fn attach(pid: ProcessId, seize: Option<u32>) -> Result<u64, u64> {
         fresh.tracer = allowed(manager)?;
         let row = manager.get_process_mut(pid).ok_or(errno(ESRCH))?;
         let spare = row.begin_tracing(fresh);
+        // A stop of its process that found the thread on its way to user mode
+        // parked it there. It is its tracer's to stop now, so it goes on to
+        // tell of that stop, as it does when SIGCONT ends one.
+        if core::mem::take(&mut row.job.parked) {
+            if let Some(thread) = row.main_thread.as_ref() {
+                let _ = crate::task::scheduler::unblock_thread(thread.id);
+            }
+        }
         if seize.is_none() {
             row.signals.generate(SIGSTOP, SigInfo::kernel(), false);
         }
@@ -840,31 +873,39 @@ fn signal_or_none(signal: u64) -> Result<u32, u64> {
 /// PTRACE_CONT, and PTRACE_SYSCALL with `calls`.
 fn resume(pid: ProcessId, calls: bool, signal: u64) -> Result<u64, u64> {
     locked(|manager| {
+        let from = sender(manager, caller(manager)?)?;
         let row = stopped_row(manager, pid)?;
         let signal = signal_or_none(signal)?;
-        row.trace.as_mut().ok_or(errno(ESRCH))?.resume(calls, signal).map_err(refused)?;
+        row.trace.as_mut().ok_or(errno(ESRCH))?.resume(calls, signal, from).map_err(refused)?;
         row.note_trace();
         Ok(row.main_thread.as_ref().map(|thread| thread.id))
     })
     .map(wake)
 }
 
-/// PTRACE_DETACH.
+/// PTRACE_DETACH. The caller's other threads may wait for the thread, and look
+/// again: it may have been the last they could wait for (ECHILD).
 fn detach(pid: ProcessId, signal: u64) -> Result<u64, u64> {
-    let (trace, tid) = locked(|manager| {
+    let (trace, tid, waiters) = locked(|manager| {
+        let caller = caller(manager)?;
+        let from = sender(manager, caller)?;
         let row = stopped_row(manager, pid)?;
         let signal = signal_or_none(signal)?;
-        Ok((let_go(row, signal), row.main_thread.as_ref().map(|thread| thread.id)))
+        let (trace, tid) = (let_go(row, signal, from), row.main_thread.as_ref().map(|thread| thread.id));
+        Ok((trace, tid, manager.child_waiters_beside(caller)))
     })?;
     drop(trace);
-    Ok(wake(tid))
+    wake(tid);
+    crate::task::process_task::wake_child_waiters(waiters, pid);
+    Ok(0)
 }
 
-/// End the tracing of `row`'s thread, which goes on with `signal` if it is in
-/// a signal's stop. PROCESS_MANAGER held; the caller drops what this returns,
-/// and wakes the thread, once it is released.
-fn let_go(row: &mut Process, signal: u32) -> Option<RowTrace> {
-    let done = row.trace.as_mut().is_some_and(|trace| trace.let_go(signal));
+/// End the tracing of `row`'s thread, which goes on with `signal`, sent by
+/// `from`, if it is in a signal's stop. PROCESS_MANAGER held; once it is
+/// released the caller drops what this returns, and wakes the thread and the
+/// waits of the tracer's process.
+fn let_go(row: &mut Process, signal: u32, from: (u32, u32)) -> Option<RowTrace> {
+    let done = row.trace.as_mut().is_some_and(|trace| trace.let_go(signal, from));
     row.signals.set_traced(false);
     // Stopped with its process again, as its other threads are.
     row.signals.thread.mirror.set_job_stopped(row.job.stopped.is_some());
@@ -881,28 +922,30 @@ pub(crate) fn release_one() -> bool {
     if !ptrace::any() {
         return false;
     }
-    if let Some((pid, trace, told)) = with_process_manager(|manager| manager.take_traced_end()).flatten() {
-        drop(trace);
+    if let Some((pid, told)) = with_process_manager(|manager| manager.take_traced_end()).flatten() {
         crate::task::process_task::wake_group_parent(told, pid);
         return true;
     }
     let found = with_process_manager(|manager| {
         let (pid, tracer, options) = manager.take_abandoned_tracee()?;
+        // Other threads of the tracer's process may wait for it still.
+        let waiters = manager.child_waiters(tracer.process);
         let row = manager.get_process_mut(pid)?;
         if row.is_terminated() {
             let trace = row.trace.take();
             // Its parent has not been told of an end that waited for the tracer.
-            return Some((pid, trace, None, false, manager.end_told_late(pid, tracer.process)));
+            return Some((pid, trace, None, false, manager.end_told_late(pid, tracer.process), waiters));
         }
-        let trace = let_go(row, 0);
+        let trace = let_go(row, 0, (0, 0));
         let tid = row.main_thread.as_ref().map(|thread| thread.id);
-        Some((pid, trace, tid, options & option::EXITKILL != 0, None))
+        Some((pid, trace, tid, options & option::EXITKILL != 0, None, waiters))
     })
     .flatten();
-    let Some((pid, trace, tid, kill, told)) = found else {
+    let Some((pid, trace, tid, kill, told, waiters)) = found else {
         return false;
     };
     drop(trace);
+    crate::task::process_task::wake_child_waiters(waiters, pid);
     if let Some(told) = told {
         crate::task::process_task::wake_group_parent(told, pid);
     }
@@ -968,6 +1011,14 @@ fn set_registers(stop: &mut ptrace::Stop, registers: Registers) -> Result<u64, u
     }
     stop.registers = registers;
     stop.changed = true;
+    if matches!(stop.kind, Kind::Enter | Kind::Filter(_)) {
+        // They are the call that is to run.
+        stop.call.args = arguments(&registers);
+        #[cfg(target_arch = "x86_64")]
+        {
+            stop.call.number = registers[place::NUMBER];
+        }
+    }
     Ok(0)
 }
 

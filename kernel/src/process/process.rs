@@ -705,7 +705,8 @@ impl Process {
     /// Trace this row's thread with `fresh`: from now on its tracer, and not a
     /// stop of its process, keeps it from user mode. The box comes back, for
     /// the caller to drop once PROCESS_MANAGER is released, when the row still
-    /// has one, from a tracer that let the thread go in a stop.
+    /// has one, from a tracer that let the thread go in a stop. A thread that a
+    /// stop has parked stays so until the caller unblocks it (`job.parked`).
     pub fn begin_tracing(&mut self, fresh: Box<super::ptrace::Trace<ProcessId>>) -> Option<Box<super::ptrace::Trace<ProcessId>>> {
         let spare = match self.trace.as_mut() {
             Some(old) => {
@@ -723,7 +724,6 @@ impl Process {
                 trace.process_stopped();
             }
             self.signals.thread.mirror.set_job_stopped(false);
-            self.job.parked = false;
         }
         self.note_trace();
         spare

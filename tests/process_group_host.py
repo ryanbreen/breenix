@@ -23,7 +23,7 @@ methods = "\n".join(item(manager, "fn " + name + "(") for name in (
     "credentials_after_exec", "exec_credentials_hold",
     "thread_group_of", "leader_waits_for_group", "group_has_other_live_rows",
     "mark_adopted", "take_adopted", "report_exit", "reap_if_unwaited", "declines_zombies", "parent_of_process",
-    "surviving_thread", "traces", "held_for_tracer",
+    "surviving_thread", "traces", "has_tracer", "held_for_tracer",
 )).replace("super::credentials::", "credentials::").replace("super::ptrace::", "ptrace::")
 # ptrace(2)'s states, without their own tests, which tools/process-needs-host-tests runs.
 ptrace = (ROOT / "kernel/src/process/ptrace.rs").read_text().split("#[cfg(test)]")[0]

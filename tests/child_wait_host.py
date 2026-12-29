@@ -59,7 +59,7 @@ assert "drop(manager_guard)" not in clone[steps[0]:steps[2]], "a stop can land b
 
 MANAGER = ["get_process", "get_process_mut", "thread_group_of", "group_rows", "group_rows_mut", "wait_children",
            "leader_waits_for_group", "group_has_other_live_rows", "child_waiters", "child_waiters_beside",
-           "more_child_waiters", "child_waiters_after", "traces", "held_for_tracer", "tracees", "end_told_late",
+           "more_child_waiters", "child_waiters_after", "traces", "has_tracer", "held_for_tracer", "is_child_of", "tracees", "end_told_late", "take_traced_end",
            "report_exit", "reap_if_unwaited", "declines_zombies"]
 DELIVERY = ["wake_traced", "child_exit_info", "notify_parent_of_job_change_locked", "mark_stopped", "inherit_stop", "stop_thread_group", "group_stop", "complete_stop_report"]
 job_start = process.index("/// A stop or continue a parent has not yet collected")
@@ -188,7 +188,8 @@ static MANAGER: Mutex<Option<Manager>> = Mutex::new(None);
 static CURRENT: AtomicU64 = AtomicU64::new(0);
 /// The threads woken for a child's change, in order.
 static WOKEN: Mutex<Vec<u64>> = Mutex::new(Vec::new());
-/// Acquisitions of PROCESS_MANAGER left before another thread reaps this PID.
+/// Acquisitions of PROCESS_MANAGER left before another thread reaps this PID, or
+/// as its tracer, 30, takes its end.
 static RIVAL: Mutex<Option<(usize, u64)>> = Mutex::new(None);
 
 pub mod process {
@@ -208,7 +209,13 @@ pub mod process {
         let mut rival = crate::RIVAL.lock().unwrap();
         *rival = match *rival {
             Some((0, pid)) => {
-                let _ = guard.as_mut().unwrap().reap_row(ProcessId(pid), ProcessId(0), 0);
+                let (manager, pid) = (guard.as_mut().unwrap(), ProcessId(pid));
+                if manager.held_for_tracer(pid) {
+                    manager.get_process_mut(pid).unwrap().trace = None;
+                    let _ = manager.end_told_late(pid, ProcessId(30));
+                } else {
+                    let _ = manager.reap_row(pid, ProcessId(0), 0);
+                }
                 None
             }
             Some((left, pid)) => Some((left - 1, pid)),
@@ -508,6 +515,69 @@ fn the_end_of_a_traced_child_is_told_to_its_tracer_and_then_to_its_parent() {
         traced(gone, tracer_ended);
         assert_eq!(sys_waitpid(21, to_status, WNOHANG, 0), SyscallResult::Ok(21));
     }
+}
+
+/// A child of 10 that has ended, traced by the first thread of `tracer`.
+fn traced_and_ended(tracer: u64) -> Row {
+    let mut child = exited(row(21, 21, 10), 3);
+    let tracer = process::ptrace::Tracer { process: ProcessId(tracer), thread: ProcessId(tracer), capable: false };
+    child.trace = Some(process::ptrace::Trace::try_new(tracer, true, 0).unwrap());
+    child
+}
+
+/// Two threads of a tracer find the same end: one takes it, the other has
+/// nothing left to wait for, and the child stays for its parent.
+#[test]
+fn one_thread_of_a_tracer_takes_the_end_and_leaves_the_child() {
+    install(vec![row(10, 10, 1), row(30, 30, 1), row(31, 30, 1), traced_and_ended(30)], 31);
+    *RIVAL.lock().unwrap() = Some((1, 21));
+    let mut status = 77i32;
+    let to_status = &mut status as *mut i32 as u64;
+    assert_eq!((sys_waitpid(21, to_status, 0, 0), status), (ECHILD, 77));
+    CURRENT.store(1010, Ordering::Relaxed);
+    assert_eq!((sys_waitpid(21, to_status, 0, 0), status), (SyscallResult::Ok(21), 3 << 8));
+}
+
+/// A tracer that ignores SIGCHLD, or wants no zombies, waits for a tracee all
+/// the same: each of its threads is woken, one gets the end, and the parent
+/// after it. When the parent itself traces, the child goes with that wait, or
+/// at once when the tracer has gone without one.
+#[test]
+fn a_tracer_that_wants_no_zombies_hears_of_the_end() {
+    let declining = |id| {
+        let mut row = row(id, id, 1);
+        row.signals.action.flags = signal::constants::SA_NOCLDWAIT;
+        row
+    };
+    let mut status = 0i32;
+    let to_status = &mut status as *mut i32 as u64;
+    let end = || {
+        let (pid, told) = process::with_process_manager(|m| {
+            assert!(m.reap_if_unwaited(ProcessId(21)).is_none());
+            m.take_traced_end().unwrap()
+        })
+        .unwrap();
+        task::process_task::wake_child_waiters(told.waiters, pid);
+        assert!(process::with_process_manager(|m| m.take_traced_end().is_none()).unwrap(), "told twice");
+    };
+    install(vec![row(10, 10, 1), declining(30), row(31, 30, 1), traced_and_ended(30)], 30);
+    end();
+    assert_eq!(*WOKEN.lock().unwrap(), [1030, 1031]);
+    assert_eq!((sys_waitpid(21, to_status, 0, 0), status), (SyscallResult::Ok(21), 3 << 8));
+    assert_eq!(sys_waitpid(21, to_status, 0, 0), ECHILD);
+    CURRENT.store(1010, Ordering::Relaxed);
+    assert_eq!(sys_waitpid(21, to_status, 0, 0), SyscallResult::Ok(21));
+
+    install(vec![declining(10), traced_and_ended(10)], 10);
+    end();
+    assert_eq!(sys_waitpid(21, to_status, 0, 0), SyscallResult::Ok(21));
+    assert_eq!(sys_waitpid(21, to_status, 0, 0), ECHILD);
+    install(vec![declining(10), traced_and_ended(10)], 10);
+    process::with_process_manager(|m| {
+        m.get_process_mut(ProcessId(21)).unwrap().trace = None;
+        let _ = m.end_told_late(ProcessId(21), ProcessId(10));
+    });
+    assert_eq!(sys_waitpid(21, to_status, 0, 0), ECHILD);
 }
 
 /// A process whose first thread has ended is still stopped as a whole, and its

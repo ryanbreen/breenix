@@ -668,7 +668,7 @@
         },
         {
           "id": "ptrace-signals",
-          "title": "A signal stops the thread before it is delivered, and the tracer withholds it, changes it, or changes its siginfo; ignored and blocked signals do as ptrace(2) says"
+          "title": "A signal stops the thread before it is delivered, and the tracer withholds it, gives another, which then comes from the tracer, or changes its siginfo; ignored and blocked signals do as ptrace(2) says"
         },
         {
           "id": "ptrace-restarts",
@@ -680,7 +680,7 @@
         },
         {
           "id": "ptrace-change-call",
-          "title": "The tracer changes a call's number, its arguments, and its result, and leaves a call out"
+          "title": "The tracer changes a call's number, its arguments, and its result, and leaves a call out, a sleep that would go on among them"
         },
         {
           "id": "ptrace-filter",
@@ -699,6 +699,14 @@
           "title": "wait4 and waitid report the stops of traced threads, with __WALL, __WNOTHREAD, WNOWAIT, and WNOHANG, to the tracer, and the end to the tracer first and then to the parent"
         },
         {
+          "id": "ptrace-tracer-threads",
+          "title": "Several threads of a tracer wait for another's child: each hears that it is let go or has ended, one gets its status, and then its parent does; and a thread is traced by the number that gettid gives"
+        },
+        {
+          "id": "ptrace-attach-stopped",
+          "title": "PTRACE_SEIZE and PTRACE_ATTACH of a program that is already stopped give a stop, and it stays stopped when it is let go, until SIGCONT"
+        },
+        {
           "id": "ptrace-leave",
           "title": "PTRACE_DETACH lets a thread go from each kind of stop, with a signal or without"
         },
@@ -708,7 +716,7 @@
         },
         {
           "id": "ptrace-killed",
-          "title": "SIGKILL ends a thread in each kind of stop, and its process is reaped"
+          "title": "SIGKILL ends a thread in each kind of stop, before it makes the call at whose start it stands, and its process is reaped"
         },
         {
           "id": "ptrace-exec-in-thread",

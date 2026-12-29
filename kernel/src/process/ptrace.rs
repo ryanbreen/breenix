@@ -157,6 +157,9 @@ pub struct Stop {
     pub listening: bool,
     /// The tracer has let it go on, with this signal (0 for none).
     pub answer: Option<u32>,
+    /// Who gave the answer: the tracer's process and its real user, whom a
+    /// signal in place of the one it saw comes from.
+    pub from: (u32, u32),
 }
 
 /// What a thread that is traced does next on its way to user mode.
@@ -356,6 +359,7 @@ impl<Id: Copy + PartialEq> Trace<Id> {
             reported: false,
             listening: false,
             answer: None,
+            from: (0, 0),
         });
     }
 
@@ -381,15 +385,26 @@ impl<Id: Copy + PartialEq> Trace<Id> {
         Some(stop.code)
     }
 
+    /// Take the stop from a thread that goes on. The call that it stopped
+    /// before is from then on what its tracer made of it.
+    pub fn leave_stop(&mut self) -> Option<Stop> {
+        let stop = self.stop.take()?;
+        if matches!(stop.kind, Kind::Enter | Kind::Filter(_)) {
+            self.call = stop.call;
+        }
+        Some(stop)
+    }
+
     /// What `report` would report.
     pub fn reportable(&self) -> Option<u32> {
         self.stop.as_ref().filter(|stop| !stop.reported && stop.answer.is_none()).map(|stop| stop.code)
     }
 
-    /// PTRACE_CONT and PTRACE_SYSCALL (`calls`), with a signal to deliver.
-    pub fn resume(&mut self, calls: bool, signal: u32) -> Result<(), Refused> {
+    /// PTRACE_CONT and PTRACE_SYSCALL (`calls`) by `from`, with a signal to
+    /// deliver.
+    pub fn resume(&mut self, calls: bool, signal: u32, from: (u32, u32)) -> Result<(), Refused> {
         let stop = self.stopped()?;
-        stop.answer = Some(signal);
+        (stop.answer, stop.from) = (Some(signal), from);
         let kind = stop.kind;
         self.calls = calls;
         // The end of the call is told to a tracer that asks for it at the
@@ -430,10 +445,10 @@ impl<Id: Copy + PartialEq> Trace<Id> {
         Ok(())
     }
 
-    /// PTRACE_DETACH, and the end of the tracer: the thread goes on with
-    /// `signal`. True when the trace is to be dropped now, by the caller; else
+    /// PTRACE_DETACH by `from`, and the end of the tracer: the thread goes on
+    /// with `signal`. True when the trace is to be dropped now, by the caller; else
     /// the thread, in its stop, takes the answer first.
-    pub fn let_go(&mut self, signal: u32) -> bool {
+    pub fn let_go(&mut self, signal: u32, from: (u32, u32)) -> bool {
         self.gone = true;
         self.calls = false;
         self.leave = false;
@@ -441,7 +456,7 @@ impl<Id: Copy + PartialEq> Trace<Id> {
         match self.stop.as_mut() {
             Some(stop) => {
                 if stop.answer.is_none() {
-                    stop.answer = Some(signal);
+                    (stop.answer, stop.from) = (Some(signal), from);
                 }
                 false
             }
@@ -519,6 +534,8 @@ mod tests {
     use crate::signal::constants::{SIGCONT, SIGSTOP};
 
     const OWN: (u32, u32) = (40, 1000);
+    /// The tracer's process and user.
+    const BY: (u32, u32) = (7, 0);
     const TRACER: Tracer<u64> = Tracer { process: 7, thread: 8, capable: false };
 
     fn trace(seized: bool, options: u32) -> Box<Trace<u64>> {
@@ -555,16 +572,16 @@ mod tests {
         assert_eq!(stop(&mut t, Kind::Enter, What::Call, None), 0x85);
         assert_eq!((t.message, t.report(true), t.report(false), t.report(false)), (1, Some(0x85), Some(0x85), None));
         assert!(!t.may_leave_stop());
-        t.resume(true, 0).unwrap();
+        t.resume(true, 0, BY).unwrap();
         assert!(t.may_leave_stop() && t.leave);
-        assert_eq!(t.resume(false, 9).unwrap_err(), Refused::NotStopped);
+        assert_eq!(t.resume(false, 9, BY).unwrap_err(), Refused::NotStopped);
         assert_eq!(t.reportable(), None);
         t.stop = None;
         assert_eq!(t.work(true), Some(Work::Leave));
         assert_eq!(stop(&mut t, Kind::Leave, What::Call, None), 0x85);
         assert_eq!((t.message, t.leave), (2, false));
         // Without the end of a call, PTRACE_SYSCALL owes none.
-        t.resume(true, 0).unwrap();
+        t.resume(true, 0, BY).unwrap();
         assert!(!t.leave);
     }
 
@@ -584,7 +601,7 @@ mod tests {
         ] {
             let mut t = trace(true, option::KNOWN);
             stop(&mut t, kind, what, None);
-            t.resume(calls, 0).unwrap();
+            t.resume(calls, 0, BY).unwrap();
             assert_eq!(t.leave, leave, "{kind:?} {calls}");
         }
     }
@@ -613,7 +630,7 @@ mod tests {
         assert!(t.may_leave_stop());
         t.stop = None;
         assert_eq!(stop(&mut t, Kind::Group, What::Group, None), 0x8005);
-        t.resume(false, 0).unwrap();
+        t.resume(false, 0, BY).unwrap();
         t.stop = None;
         // A signal's stop is not one to listen in.
         stop(&mut t, Kind::Signal, What::Signal(SIGCONT, [0; 16]), None);
@@ -634,10 +651,10 @@ mod tests {
     #[test]
     fn letting_go_never_leaves_a_thread_in_its_stop() {
         let mut t = trace(true, option::KNOWN);
-        assert!(t.let_go(0));
+        assert!(t.let_go(0, (0, 0)));
         let mut t = trace(true, option::KNOWN);
         stop(&mut t, Kind::Enter, What::Call, None);
-        assert!(!t.let_go(15));
+        assert!(!t.let_go(15, BY));
         assert!(t.may_leave_stop() && t.work(true).is_none() && !t.watches_calls());
         t.attach_again(&trace(true, 0));
         assert_eq!(t.stop.as_ref().unwrap().answer, Some(15));
@@ -645,9 +662,30 @@ mod tests {
         // A tracer that ends after it let the thread go on changes no answer.
         let mut t = trace(true, 0);
         stop(&mut t, Kind::Signal, What::Signal(10, [0; 16]), None);
-        t.resume(false, 10).unwrap();
-        t.let_go(0);
-        assert_eq!(t.stop.as_ref().unwrap().answer, Some(10));
+        t.resume(false, 10, BY).unwrap();
+        t.let_go(0, (0, 0));
+        let stop = t.leave_stop().unwrap();
+        assert_eq!((stop.answer, stop.from), (Some(10), BY));
+    }
+
+    /// The call that a thread stopped before is what its tracer made of it, for
+    /// the stops that follow; another stop's registers say nothing about it.
+    #[test]
+    fn a_changed_call_stays_changed() {
+        let changed = Call { number: 5, args: [1, 2, 3, 4, 5, 6] };
+        for (kind, what, kept) in [
+            (Kind::Enter, What::Call, true),
+            (Kind::Filter(3), What::Event(event::SECCOMP, 3), true),
+            (Kind::Event, What::Event(event::FORK, 40), false),
+        ] {
+            let mut t = trace(true, option::KNOWN);
+            stop(&mut t, kind, what, None);
+            t.stop.as_mut().unwrap().call = changed;
+            t.resume(false, 0, BY).unwrap();
+            t.leave_stop().unwrap();
+            assert_eq!(t.call.args == changed.args && t.call.number == 5, kept, "{kind:?}");
+            assert!(t.leave_stop().is_none());
+        }
     }
 
     /// Without TRACESYSGOOD a call's stop is a SIGTRAP with that si_code, and a

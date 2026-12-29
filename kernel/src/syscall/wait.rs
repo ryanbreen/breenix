@@ -505,32 +505,36 @@ fn complete_wait(
         // child gone, a wait for it alone, or for any child when it was the
         // last, fails with ECHILD. They are named in the hold of the reap.
         let mut waiters = None;
+        let mut tracers = None;
         {
             let mut manager_guard = crate::process::manager();
             if let Some(ref mut manager) = *manager_guard {
                 // A tracer that is not the parent has its trace to claim, and
-                // leaves the child to its parent, or a thread to nobody.
-                let held = manager.held_for_tracer(child_pid);
-                if held && !manager.traces(reaper, child_pid) {
+                // leaves the child to its parent, or a thread to nobody. When
+                // another thread has claimed that, or the child itself is
+                // still held for its tracer, there is nothing here.
+                let own = manager.is_child_of(child_pid, reaper);
+                if !own && manager.traces(reaper, child_pid) {
+                    trace = manager.get_process_mut(child_pid).and_then(|child| child.trace.take());
+                    let tracer = trace.as_ref().map_or(reaper, |trace| trace.tracer.process);
+                    told = manager.end_told_late(child_pid, tracer);
+                    waiters = manager.child_waiters_beside(reaper);
+                } else if !own || manager.held_for_tracer(child_pid) {
                     claim_refused = true;
                 } else {
                     trace = manager.get_process_mut(child_pid).and_then(|child| child.trace.take());
-                    if held {
-                        let tracer = trace.as_ref().map_or(reaper, |trace| trace.tracer.process);
-                        told = manager.end_told_late(child_pid, tracer);
-                        waiters = manager.child_waiters_beside(reaper);
-                    } else {
-                        let owner = manager.get_process(child_pid).and_then(|child| child.parent);
-                        if let Some(parent) = owner.and_then(|owner| manager.get_process_mut(owner)) {
-                            parent.children.retain(|&id| id != child_pid);
+                    // A tracer that has ended, but not its process, hears of it.
+                    tracers = trace.as_ref().and_then(|trace| manager.child_waiters(trace.tracer.process));
+                    let owner = manager.get_process(child_pid).and_then(|child| child.parent);
+                    if let Some(parent) = owner.and_then(|owner| manager.get_process_mut(owner)) {
+                        parent.children.retain(|&id| id != child_pid);
+                    }
+                    match manager.reap_row(child_pid, reaper, exit_code) {
+                        crate::process::manager::ReapOutcome::Claimed(row) => {
+                            evicted = row;
+                            waiters = manager.child_waiters_beside(reaper);
                         }
-                        match manager.reap_row(child_pid, reaper, exit_code) {
-                            crate::process::manager::ReapOutcome::Claimed(row) => {
-                                evicted = row;
-                                waiters = manager.child_waiters_beside(reaper);
-                            }
-                            crate::process::manager::ReapOutcome::Refused => claim_refused = true,
-                        }
+                        crate::process::manager::ReapOutcome::Refused => claim_refused = true,
                     }
                 }
             }
@@ -543,6 +547,7 @@ fn complete_wait(
             crate::task::process_task::wake_group_parent(told, child_pid);
         }
         crate::task::process_task::wake_child_waiters(waiters, child_pid);
+        crate::task::process_task::wake_child_waiters(tracers, child_pid);
         log::debug!(
             "complete_wait: reap arm for child {} ({})",
             child_pid.as_u64(),

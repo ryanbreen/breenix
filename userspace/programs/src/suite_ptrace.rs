@@ -9,6 +9,10 @@ pub(super) use cases::set_user_id_program;
 /// What Linux 7.0 (arm64) answered: `== NAME`, and the lines of that case.
 const EXPECTED: &str = include_str!("ptrace_cases.txt");
 
+/// Where Breenix answers otherwise, as docs/users/ptrace.md says: the line of Linux, and ours. Linux leaves a
+/// thread asleep that waits for what another thread has let go, and nothing is left for it to wait for.
+const OURS: &[(&str, &str)] = &[("let go: still waits", "let go: ECHILD")];
+
 pub(super) fn run(name: &str) -> CaseResult {
     let Some((_, case)) = cases::CASES.iter().find(|(known, _)| *known == name) else {
         return fail("no such case");
@@ -19,7 +23,8 @@ pub(super) fn run(name: &str) -> CaseResult {
     let mut got = text.lines();
     let mut number = 1;
     loop {
-        match (expected.next(), got.next()) {
+        let want = expected.next().map(|line| OURS.iter().find(|(linux, _)| *linux == line).map_or(line, |&(_, ours)| ours));
+        match (want, got.next()) {
             (None, None) if number > 1 => return Ok(()),
             (want, have) if want == have && want.is_some() => number += 1,
             (want, have) => return fail(&format!("line {number}: {have:?}, expected {want:?}")),

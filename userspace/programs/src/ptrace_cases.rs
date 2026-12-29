@@ -25,6 +25,8 @@ pub const CASES: &[Case] = &[
     ("memory", memory),
     ("requests", requests),
     ("waits", waits),
+    ("tracer-threads", tracer_threads),
+    ("attach-stopped", attach_stopped),
     ("leave", leave),
     ("tracer-ends", tracer_ends),
     ("killed", killed),
@@ -609,7 +611,28 @@ fn signals() -> String {
             t.say(format!("fault at {:#x}", words[4]));
         }
     }
-    t.log
+    // One in the place of another comes from the tracer, which is another user than the program here.
+    let (r, w) = pipe();
+    let mut other = Traced::start(0, || {
+        SENDER.store(w as u32, Ordering::Relaxed);
+        become_user([1000; 3], [1000; 3]);
+        action(SIGUSR1, sent as *const () as u64, 4);
+        kill(getpid(), SIGTERM);
+    });
+    other.log.clear();
+    other.next(CONT, 0);
+    other.next(CONT, SIGUSR1);
+    let mut from = [0i32; 2];
+    sc(nr::READ, &[r, from.as_mut_ptr() as u64, 8]);
+    other.say(format!("from the tracer {}, its user {}", from[0] == getpid(), from[1] == sc(nr::GETUID, &[]) as i32));
+    t.log + &other.log
+}
+/// The descriptor to which `sent` writes the sender's number and user.
+static SENDER: AtomicU32 = AtomicU32::new(0);
+extern "C" fn sent(_: i32, info: *const [i32; 32], _: *const u8) {
+    // SAFETY: the kernel gives a handler with SA_SIGINFO the address of the signal's record.
+    let from = unsafe { &raw const (*info)[4] };
+    sc(nr::WRITE, &[u64::from(SENDER.load(Ordering::Relaxed)), from as u64, 8]);
 }
 
 /// One program for each call that a signal breaks off: with a signal that is ignored, one that is caught, and an
@@ -878,7 +901,7 @@ fn change_call() -> String {
     enter(&mut t);
     enter(&mut t);
     let (got, size, mut words) = registers(t.pid);
-    t.say(format!("registers {got} {size}"));
+    t.say(format!("registers {got} all {}", size == 8 * WORDS as u64));
     words[RESULT] = 1234;
     t.say(format!("set {}", plain(set_registers(t.pid, &words))));
     t.say(info_text(t.pid));
@@ -900,6 +923,8 @@ fn change_call() -> String {
     };
     words[FIRST] = fds;
     set_registers(t.pid, &words);
+    #[cfg(target_arch = "x86_64")] // On ARM64 Linux goes on giving the first argument as it was.
+    assert_eq!(info(t.pid).1[4], fds, "the call's first argument");
     enter(&mut t);
     t.say(info_text(t.pid));
     enter(&mut t);
@@ -914,15 +939,38 @@ fn change_call() -> String {
     set_registers(t.pid, &words);
     t.say(info_text(t.pid));
     t.run(SYSCALL);
-    t.log
+    let mut log = t.log;
+    // A sleep that an interruption broke off is not made once more, and the next one, from the same place, takes only
+    // its own time.
+    log += "a sleep left out\n";
+    let mut t = Traced::start(0, || { for ms in [3000, 20] { nap(ms); } });
+    t.log.clear();
+    pt(SYSCALL, t.pid, 0, 0);
+    wait(t.pid);
+    pt(SYSCALL, t.pid, 0, 0);
+    sleep_ms(60);
+    pt(INTERRUPT, t.pid, 0, 0);
+    t.show(wait(t.pid));
+    t.next(SYSCALL, 0);
+    t.next(SYSCALL, 0);
+    set_number(t.pid, -1);
+    t.next(SYSCALL, 0);
+    let start = std::time::Instant::now();
+    t.run(SYSCALL);
+    t.say(format!("soon {}", start.elapsed().as_millis() < 1500));
+    log + &t.log
 }
+/// `sleep_ms`, whose call is made from one place.
+#[inline(never)]
+fn nap(ms: u64) { sleep_ms(core::hint::black_box(ms)) }
 
 /// A filter that answers getppid with TRACE and the data 77, and getuid with an error.
-fn install_filter() {
+fn install_filter() { install_filter_of(nr::GETPPID) }
+fn install_filter_of(traced: u64) {
     let insn = |code: u16, jt: u8, jf: u8, k: u32| u64::from(code) | u64::from(jt) << 16 | u64::from(jf) << 24 | u64::from(k) << 32;
     let program = [
         insn(0x20, 0, 0, 0),
-        insn(0x15, 0, 1, nr::GETPPID as u32),
+        insn(0x15, 0, 1, traced as u32),
         insn(0x06, 0, 0, 0x7ff0_0000 | 77),
         insn(0x15, 0, 1, nr::GETUID as u32),
         insn(0x06, 0, 0, 0x0005_0000 | 13),
@@ -1014,7 +1062,7 @@ fn memory() -> String {
     let _ = writeln!(log, "mine is as it was {}", room.0 == core::array::from_fn(|i| i as u8));
     let (_, size, _) = registers(t.pid);
     let mut piece = [bytes.as_mut_ptr() as u64, 16];
-    let _ = writeln!(log, "a part of the registers {} {} of {size}", plain(pt(GETREGSET, t.pid, NT_PRSTATUS, piece.as_mut_ptr() as u64)), piece[1]);
+    let _ = writeln!(log, "a part of the registers {} {} of all {}", plain(pt(GETREGSET, t.pid, NT_PRSTATUS, piece.as_mut_ptr() as u64)), piece[1], size == 8 * WORDS as u64);
     let _ = writeln!(log, "an odd size {}", errno({ piece[1] = 9; pt(GETREGSET, t.pid, NT_PRSTATUS, piece.as_mut_ptr() as u64) }));
     let _ = writeln!(log, "unknown registers {}", errno(pt(GETREGSET, t.pid, 0x9999, piece.as_mut_ptr() as u64)));
     let (_, words) = info(t.pid);
@@ -1151,6 +1199,167 @@ fn waits() -> String {
     log
 }
 
+/// Wait for `TARGET` until it says something, or is no more to be waited for.
+extern "C" fn wait_for_target() {
+    let (got, status) = wait_as(TARGET.load(Ordering::Relaxed), WALL);
+    SEEN.store(if got < 0 { got as i32 } else { status + 1 }, Ordering::Release);
+}
+/// In a tracer: run `act` while another thread waits for `pid`, and give what that thread got, or 999 when it still
+/// waits a second later.
+fn beside_a_wait(pid: i32, act: impl FnOnce()) -> i32 {
+    TARGET.store(pid, Ordering::Relaxed);
+    SEEN.store(0, Ordering::Relaxed);
+    clone_with(THREAD, stack(), wait_for_target);
+    sleep_ms(60);
+    act();
+    for _ in 0..100 {
+        if SEEN.load(Ordering::Acquire) != 0 { break; }
+        sleep_ms(10);
+    }
+    match SEEN.load(Ordering::Acquire) { 0 => 999, seen => seen }
+}
+fn seen_text(seen: i32) -> String {
+    match seen { 999 => "still waits".into(), 1.. => status_text(seen - 1), error => errno(i64::from(error)) }
+}
+
+/// A thread of the program: it writes its number and then runs for as long as nobody ends its process.
+static NUMBER: AtomicU32 = AtomicU32::new(0);
+extern "C" fn worker() {
+    let number = [sc(nr::GETTID, &[]) as i32];
+    sc(nr::WRITE, &[u64::from(NUMBER.load(Ordering::Relaxed)), number.as_ptr() as u64, 4]);
+    loop { sleep_ms(1000); }
+}
+
+/// Several threads of a tracer, whose tracee is another's child; and a thread that is traced by its number.
+fn tracer_threads() -> String {
+    let mut log = String::new();
+    // One of `pid`'s parent's children, which traces it and says what it saw.
+    let ask = |tracer: &dyn Fn() -> String| {
+        let (r, w) = pipe();
+        let pid = child(|| {
+            let text = tracer();
+            sc(nr::WRITE, &[w, text.as_ptr() as u64, text.len() as u64]);
+        });
+        sc(nr::CLOSE, &[w]);
+        let mut text = [0u8; 200];
+        let size = sc(nr::READ, &[r, text.as_mut_ptr() as u64, 200]).max(0) as usize;
+        sc(nr::CLOSE, &[r]);
+        wait(pid);
+        String::from_utf8_lossy(&text[..size]).into_owned()
+    };
+    // One thread lets the tracee go while another waits for it.
+    let pid = child(|| sleep_ms(5000));
+    let _ = writeln!(log, "let go: {}", ask(&|| {
+        seize(pid, 0);
+        pt(INTERRUPT, pid, 0, 0);
+        wait(pid);
+        seen_text(beside_a_wait(pid, || { pt(DETACH, pid, 0, 0); }))
+    }));
+    kill(pid, SIGKILL);
+    wait(pid);
+    // It ends while two threads wait for it: one of them hears of it, and then its parent.
+    for _ in 0..3 {
+        let pid = child(|| { sleep_ms(300); exit(5); });
+        let told = ask(&|| {
+            seize(pid, 0);
+            let mut mine = 0;
+            let seen = beside_a_wait(pid, || { mine = wait_as(pid, WALL).0 as i32; });
+            let (one, other) = (mine == pid, seen == (5 << 8) + 1);
+            format!("one of two {}, the other {}", one != other, if one { seen_text(seen) } else { errno(i64::from(mine)) })
+        });
+        let _ = writeln!(log, "ended: {told}");
+        let (got, status) = wait_as(pid, 0);
+        let _ = writeln!(log, "its parent: {} {}", got == i64::from(pid), status_text(status));
+    }
+    // A tracer that wants no zombies hears of the end all the same, and so does the parent after it.
+    for (what, handler, flags) in [("ignored", 1, 0), ("no zombies", caught as *const () as u64, 2)] {
+        let pid = child(|| { sleep_ms(200); exit(5); });
+        let _ = writeln!(log, "{what}: {}", ask(&|| {
+            action(SIGCHLD, handler, flags);
+            seize(pid, 0);
+            seen_text(beside_a_wait(pid, || ()))
+        }));
+        let (got, status) = wait_as(pid, 0);
+        let _ = writeln!(log, "its parent: {} {}", got == i64::from(pid), status_text(status));
+        // The parent itself, as the tracer, and then as one that is none any more.
+        let _ = writeln!(log, "{what}, by its parent: {}", ask(&|| {
+            action(SIGCHLD, handler, flags);
+            let pid = child(|| { sleep_ms(200); exit(5); });
+            seize(pid, 0);
+            let (got, status) = wait_as(pid, WALL);
+            let again = wait_as(pid, WALL).0;
+            format!("{} {}, then {}", got == i64::from(pid), status_text(status), errno(again))
+        }));
+    }
+    // A thread has one number, for itself, for the one who made it, for the event, and for the tracer.
+    let (r, w) = pipe();
+    let mut t = Traced::start(O_CLONE, || {
+        NUMBER.store(w as u32, Ordering::Relaxed);
+        let made = [clone_with(THREAD, stack(), worker) as i32];
+        sc(nr::WRITE, &[w, made.as_ptr() as u64, 4]);
+        loop { sleep_ms(1000); }
+    });
+    t.log.clear();
+    t.next(CONT, 0);
+    let event = message(t.pid) as i32;
+    pt(DETACH, t.pid, 0, 0);
+    wait(event);
+    pt(DETACH, event, 0, 0);
+    let mut numbers = [0i32; 2];
+    for at in 0..2 { sc(nr::READ, &[r, &raw mut numbers[at] as u64, 4]); }
+    t.say(format!("one number {}", numbers == [event; 2]));
+    t.say(format!("seize {}", plain(pt(SEIZE, numbers[0], 0, 0))));
+    t.say(format!("interrupt {}", plain(pt(INTERRUPT, numbers[0], 0, 0))));
+    t.say(status_text(wait(numbers[0])));
+    kill(t.pid, SIGKILL);
+    wait(numbers[0]);
+    wait_as(t.pid, WALL);
+    log + &t.log
+}
+
+/// A program that computes, and makes no call, is stopped, and is traced from then on.
+fn attach_stopped() -> String {
+    let mut log = String::new();
+    let shared = sc(nr::MMAP, &[0, 4096, 3, 0x21, u64::MAX, 0]);
+    assert!(shared > 0, "mmap");
+    // SAFETY: a page that this program shares with its children, and keeps.
+    let words = unsafe { &*(shared as *const [AtomicU32; 2]) };
+    for request in [SEIZE, ATTACH] {
+        for word in words { word.store(0, Ordering::Relaxed); }
+        let pid = child(|| {
+            while words[1].load(Ordering::Relaxed) == 0 { words[0].fetch_add(1, Ordering::Relaxed); }
+            exit(6);
+        });
+        while words[0].load(Ordering::Relaxed) == 0 { sleep_ms(1); }
+        kill(pid, SIGSTOP);
+        let (_, status) = wait_as(pid, WUNTRACED);
+        let _ = writeln!(log, "{} {}", status_text(status), state(pid));
+        let _ = writeln!(log, "attach {}", plain(pt(request, pid, 0, 0)));
+        let mut status = None;
+        for _ in 0..100 {
+            let (got, now) = wait_as(pid, WALL | WNOHANG);
+            if got != 0 { status = Some(now); break; }
+            sleep_ms(10);
+        }
+        let Some(status) = status else {
+            let _ = writeln!(log, "it never stops for its tracer");
+            kill(pid, SIGKILL);
+            wait(pid);
+            continue;
+        };
+        let _ = writeln!(log, "{} {}", status_text(status), state(pid));
+        let _ = writeln!(log, "registers {}", plain(registers(pid).0));
+        // Let go, it is stopped as before, until SIGCONT.
+        let _ = writeln!(log, "detach {}", plain(pt(DETACH, pid, 0, 0)));
+        sleep_ms(50);
+        let _ = writeln!(log, "{}", state(pid));
+        words[1].store(1, Ordering::Relaxed);
+        kill(pid, SIGCONT);
+        let _ = writeln!(log, "{}", status_text(wait(pid)));
+    }
+    log
+}
+
 fn leave() -> String {
     let mut log = String::new();
     let body = || {
@@ -1253,6 +1462,27 @@ fn killed() -> String {
         kill(t.pid, SIGKILL);
         let _ = writeln!(log, "at {at}: {}", status_text(wait(t.pid)));
         let _ = writeln!(log, "then {}", errno(pt(CONT, t.pid, 0, 0)));
+    }
+    // The call that it stopped before is not made, whether for the tracer or for a filter.
+    for filtered in [false, true] {
+        let (r, w) = pipe();
+        let mut t = Traced::start(O_SECCOMP, || {
+            if filtered { install_filter_of(nr::WRITE); }
+            sc(nr::WRITE, &[w, c"x".as_ptr() as u64, 1]);
+        });
+        t.log.clear();
+        sc(nr::CLOSE, &[w]);
+        for _ in 0..20 {
+            pt(if filtered { CONT } else { SYSCALL }, t.pid, 0, 0);
+            wait(t.pid);
+            if info(t.pid).1[3] == nr::WRITE { break; }
+        }
+        let _ = write!(log, "{}", info_text(t.pid));
+        kill(t.pid, SIGKILL);
+        let ended = status_text(wait(t.pid));
+        let mut byte = 0u8;
+        let _ = writeln!(log, ": {ended}, wrote {}", sc(nr::READ, &[r, &raw mut byte as u64, 1]));
+        sc(nr::CLOSE, &[r]);
     }
     // A signal that ends it, with the event of its exit.
     let mut t = Traced::start(O_EXIT, || { kill(getpid(), SIGTERM); });
