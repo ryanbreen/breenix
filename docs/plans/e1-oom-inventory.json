@@ -4892,6 +4892,7 @@
     "OwnedTableFrames::record",
     "OwnedTableFrames::reserve",
     "PrepareTables::install",
+    "ProcessPageTable::map_forked_page",
     "ProcessPageTable::map_page_as",
     "ProcessPageTable::new",
     "ProcessPageTable::prepare_user_range",
@@ -7704,6 +7705,7 @@
    "error": "ENOMEM",
    "rollback": "before the name is returned",
    "functions": [
+    "hinted_name",
     "removed_from"
    ],
    "status": "converted",
