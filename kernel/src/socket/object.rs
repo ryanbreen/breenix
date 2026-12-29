@@ -924,13 +924,13 @@ impl SocketCommon {
     /// nanoseconds; None without a timeout.
     pub fn rcv_deadline(&self) -> Option<u64> {
         self.with_opts(|o| o.rcvtimeo_ns)
-            .map(|timeout| crate::syscall::timed_from(super::wait::now_ns()).saturating_add(timeout))
+            .map(|timeout| super::wait::now_ns().saturating_add(timeout))
     }
 
     /// When a send started now gives up under SO_SNDTIMEO.
     pub fn snd_deadline(&self) -> Option<u64> {
         self.with_opts(|o| o.sndtimeo_ns)
-            .map(|timeout| crate::syscall::timed_from(super::wait::now_ns()).saturating_add(timeout))
+            .map(|timeout| super::wait::now_ns().saturating_add(timeout))
     }
 
     /// fstat's st_ino for this socket.

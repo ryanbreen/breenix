@@ -41,7 +41,7 @@ pub fn now_ns() -> u64 {
 ///   SA_RESTART never restarts, and among those that a stop can end. Without a
 ///   deadline the signal's disposition decides between EINTR and a restart of
 ///   the call, and a stopped process makes the call again once it continues.
-/// - ENOMEM: no memory to register on the queue.
+/// - ENOMEM: no memory to register on the queue, also after a wait for some.
 /// - ESRCH: the thread may not sleep.
 ///
 /// Task context, in a system call or a kernel thread, with no protocol lock
@@ -67,7 +67,13 @@ pub fn wait_until<R>(
             .begin_wait_if(ThreadState::BlockedOnIO, deadline_ns, || sk.common.seq() == seen)
         {
             PrepareOutcome::Mismatch => continue,
-            PrepareOutcome::OutOfMemory => return Err(errno::ENOMEM),
+            PrepareOutcome::OutOfMemory => {
+                crate::memory::oom::before_another_look(errno::ENOMEM).map_err(|error| {
+                    // As in `sleep_until_woken`: a call with a time is not made again.
+                    if deadline_ns.is_some() && error == errno::RESTART_CALL { errno::EINTR } else { error }
+                })?;
+                continue;
+            }
             PrepareOutcome::PublishFailed => {
                 sk.common.wq.leave();
                 return Err(errno::ESRCH);

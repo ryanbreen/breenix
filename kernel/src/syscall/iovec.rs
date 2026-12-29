@@ -12,6 +12,7 @@ use crate::fs::devfs::{disk_file::DiskFile, DeviceType};
 use crate::ipc::fd::{status_flags::{O_APPEND, O_NONBLOCK}, FileDescriptor, RegularFile};
 use crate::ipc::object::{IpcFile, WriteAt};
 use crate::ipc::FdKind;
+use crate::memory::oom::with_memory;
 
 /// writev(fd, iov, iovcnt) - Write data from multiple buffers
 ///
@@ -75,8 +76,10 @@ fn write_vectors(fd: u64, entry: Option<&FileDescriptor>, vectors: Vec<IoVec>, l
             // Gather before taking the pipe lock. One adapter call preserves
             // aggregate PIPE_BUF atomicity without faulting on userspace under
             // the buffer lock or retaining a lock across a prepared wait.
-            let mut gathered = alloc::vec::Vec::new();
-            if gathered.try_reserve_exact(length as usize).is_err() { return SyscallResult::Err(errno::ENOMEM as u64); }
+            let mut gathered = match handlers::room(length as usize) {
+                Ok(room) => room,
+                Err(error) => return SyscallResult::Err(error),
+            };
             for vector in &vectors {
                 for offset in 0..vector.iov_len {
                     let Some(address) = vector.iov_base.checked_add(offset) else {
@@ -121,7 +124,7 @@ fn write_vectors(fd: u64, entry: Option<&FileDescriptor>, vectors: Vec<IoVec>, l
 }
 
 fn user_vectors(ptr: u64, count: u64) -> Result<(Vec<IoVec>, usize), u64> {
-    snapshot_vectors(ptr, count, |addr| copy_from_user(addr as *const IoVec))
+    with_memory(|| snapshot_vectors(ptr, count, |addr| copy_from_user(addr as *const IoVec)))
 }
 
 pub(super) fn scatter(vectors: &[IoVec], data: &[u8]) -> Result<u64, u64> {
@@ -144,8 +147,20 @@ pub(super) fn scatter_at(vectors: &[IoVec], at: usize, data: &[u8]) -> usize {
 }
 
 /// Read the file at `position` into the buffers, as one read of it. What the
-/// buffers took before one that cannot be written counts.
+/// buffers took before one that cannot be written counts. It waits for memory while
+/// nothing was read.
 fn read_into_vectors(
+    fs: &dyn crate::fs::vfs::FileSystem,
+    node: &crate::fs::vfs::VNode,
+    position: u64,
+    vectors: &[IoVec],
+    len: usize,
+    atime: bool,
+) -> Result<u64, u64> {
+    with_memory(|| read_into_vectors_once(fs, node, position, vectors, len, atime))
+}
+
+fn read_into_vectors_once(
     fs: &dyn crate::fs::vfs::FileSystem,
     node: &crate::fs::vfs::VNode,
     position: u64,

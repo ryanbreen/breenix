@@ -10,14 +10,14 @@
 use super::address_space::AddressSpace;
 use super::anon_map;
 use super::oom_score::{self, Requests, Row, Tried};
-use super::refused_call::Memory;
+use super::refused_call::{Memory, Then, Waited};
 use crate::process::{Process, ProcessId, ProcessManager};
 use crate::signal::constants::SIGKILL;
 use crate::sync::{IrqSpinLock, Progress, ProgressEnd};
 use crate::task::park::{self, WaitMode};
 use crate::task::waitqueue::WaitQueue;
 use alloc::sync::Arc;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 /// Moves when frames came free by the page daemon, `swapd`, or the end of an
 /// address space. Set by `start`, as `TURNS` is.
@@ -31,6 +31,8 @@ static REQUESTS: IrqSpinLock<Requests> = IrqSpinLock::new(Requests::new());
 /// The address space (`ProcessPageTable::address_space`) whose end `oomd` waits
 /// for.
 static ENDING: AtomicU64 = AtomicU64::new(0);
+/// Whether `oomd` is in a turn.
+static TURN: AtomicBool = AtomicBool::new(false);
 static KILLS: AtomicU64 = AtomicU64::new(0);
 /// Those of them that have given their memory back.
 static ENDINGS: AtomicU64 = AtomicU64::new(0);
@@ -111,21 +113,142 @@ pub(crate) fn note_refused(frames: usize) {
     }
 }
 
-/// The current system call failed for want of memory. Whether to make it once
-/// more: when the kernel refused it memory, and not a limit of the caller. This
-/// waits until there can be some, from reclaim, from `swapd`, or from a process
-/// that is being ended, for a limited time or until a kill. It ends no process
-/// itself.
+/// How long a call looks for others to have memory given back when none is on its
+/// way: a fault asks for a process to end soon after it found none.
+const ASKED_SOON_NS: u64 = 10_000_000;
+
+/// The current system call, or a step of it, failed for want of memory and has
+/// changed nothing. What becomes of it. It is made again if the kernel refused it
+/// memory, and not a limit of the caller. This waits until there can be some, from
+/// reclaim, from `swapd`, or from a process that is being ended, for a limited time
+/// or until a signal. It ends no process itself.
 ///
-/// This is the one place where a request of a system call waits so, and only the
-/// two system call dispatchers call it. No lock is held there, and the thread does
-/// not page. A caller that may not sleep is refused with a receipt.
+/// This is the one place where a request of a system call waits so: for the two
+/// system call dispatchers, with `whole`, and for `with_memory`. A caller that may
+/// not sleep is refused with a receipt.
 #[cold]
 #[inline(never)]
 #[track_caller]
-pub(crate) fn call_again() -> bool {
-    let Some((freed, _)) = freed() else { return false };
-    park::call().is_some_and(|call| call.go_on(&mut ForCall(freed)))
+fn wait_for_call(whole: bool) -> Then {
+    let (Some((freed, _)), Some(call)) = (freed(), park::call()) else { return Then::Fails };
+    let kernel = &mut ForCall(freed);
+    if whole { call.dispatch_again(kernel) } else { call.go_on(kernel) }
+}
+
+/// `wait_for_call` for the dispatchers, about a whole call that `syscall::again`
+/// lists.
+#[track_caller]
+pub(crate) fn call_again() -> Then {
+    wait_for_call(true)
+}
+
+/// An error that a step of a system call fails with.
+pub(crate) trait StepError {
+    fn number(&self) -> i32;
+    fn from_number(number: i32) -> Self;
+}
+
+impl StepError for i32 {
+    fn number(&self) -> i32 {
+        *self
+    }
+    fn from_number(number: i32) -> Self {
+        number
+    }
+}
+
+impl StepError for u64 {
+    fn number(&self) -> i32 {
+        *self as i32
+    }
+    fn from_number(number: i32) -> Self {
+        number as u64
+    }
+}
+
+impl StepError for crate::fs::errno::Errno {
+    fn number(&self) -> i32 {
+        self.0
+    }
+    fn from_number(number: i32) -> Self {
+        Self(number)
+    }
+}
+
+impl StepError for crate::fs::vfs::WriteError {
+    fn number(&self) -> i32 {
+        self.errno().0
+    }
+    fn from_number(number: i32) -> Self {
+        Self::Filesystem(crate::fs::errno::Errno(number))
+    }
+}
+
+/// Do a step of the current system call, and wait for memory if it fails for want
+/// of it: a call that is not to be made again as a whole, as it may have moved data
+/// or waited, waits at the place of the request. A step that says ENOMEM or ENOBUFS
+/// has changed nothing. The caller holds nothing that another thread needs in order
+/// to give memory back. A signal ends the wait, with the error for that.
+#[track_caller]
+pub(crate) fn with_memory<T, E: StepError>(mut step: impl FnMut() -> Result<T, E>) -> Result<T, E> {
+    let Some(call) = park::call() else { return step() };
+    loop {
+        call.begin_step();
+        let changes = call.changes();
+        let done = step();
+        match &done {
+            Err(error) if crate::syscall::again::no_memory(error.number() as u64) => {}
+            _ => {
+                call.step_done();
+                return done;
+            }
+        }
+        match wait_for_call(false) {
+            Then::Again => assert_eq!(call.changes(), changes, "a step that has changed something is made again"),
+            Then::Fails => return done,
+            Then::Interrupted(error) => return Err(E::from_number(error)),
+        }
+    }
+}
+
+/// There was no memory for a place in a queue to wait in. Waits until there may be
+/// some, and then the caller looks again at what it waits for. `error` when there is
+/// none, or the error for a signal.
+#[cold]
+#[track_caller]
+pub(crate) fn before_another_look(error: i32) -> Result<(), i32> {
+    match wait_for_call(false) {
+        Then::Again => Ok(()),
+        Then::Fails => Err(error),
+        Then::Interrupted(error) => Err(error),
+    }
+}
+
+/// The current system call is not made again as a whole from here on: it has changed
+/// something that it cannot undo, and may still fail for want of memory.
+pub(crate) fn only_once() {
+    if let Some(call) = park::call() {
+        call.only_once();
+    }
+}
+
+/// The current system call has changed a file, a descriptor, a name, a queue, or a
+/// child. A testing build checks with this that no such call is made again.
+#[inline]
+pub(crate) fn note_changed() {
+    #[cfg(any(debug_assertions, feature = "testing"))]
+    if let Some(call) = park::call() {
+        call.changed();
+    }
+}
+
+/// It has undone the last of these.
+#[inline]
+pub(crate) fn note_undone() {
+    #[cfg(any(debug_assertions, feature = "testing"))]
+    if let Some(call) = park::call() {
+        call.undone();
+    }
 }
 
 struct ForCall(&'static Progress);
@@ -143,27 +266,51 @@ impl Memory for ForCall {
         self.0.seq()
     }
 
-    fn wait(&mut self, seen: u64) -> bool {
+    fn is_coming(&mut self) -> bool {
+        super::file_map::may_reclaim()
+            || super::swap::ask(1, super::swap::ANY_ZONE).is_some()
+            || TURN.load(Ordering::SeqCst)
+            || REQUESTS.lock().waiting()
+            || memory_leaves()
+    }
+
+    fn wait(&mut self, seen: u64, coming: bool) -> Waited {
         if park::paging() || park::require_sleepable().is_err() {
-            return false;
+            return Waited::Not;
         }
         let start = now();
         super::file_map::wake_page_daemon();
         if let Some((passes, at)) = super::swap::ask(1, super::swap::ANY_ZONE) {
-            if passes.wait_past_by(at, start + PASS_NS) == ProgressEnd::Killed {
-                return false;
+            match passes.wait_past_unless_signaled(at, start + PASS_NS) {
+                ProgressEnd::Interrupted(error) => return Waited::Interrupted(error),
+                ProgressEnd::Killed => return Waited::Not,
+                _ => {}
             }
         }
         // After a pass that freed nothing too: a process can be on its way out.
-        match self.0.wait_past_by(seen, start + SOON_NS) {
-            ProgressEnd::Advanced | ProgressEnd::Woken => true,
-            ProgressEnd::Killed | ProgressEnd::NotSleepable => false,
+        match self.0.wait_past_unless_signaled(seen, start + if coming { SOON_NS } else { ASKED_SOON_NS }) {
+            ProgressEnd::Advanced | ProgressEnd::Woken => Waited::Slept,
+            ProgressEnd::Interrupted(error) => Waited::Interrupted(error),
+            ProgressEnd::Killed | ProgressEnd::NotSleepable => Waited::Not,
             ProgressEnd::NoMemory => {
                 park::retry_pause();
-                true
+                Waited::Slept
             }
         }
     }
+}
+
+/// Whether a process is on its way out with memory that it has yet to give back.
+fn memory_leaves() -> bool {
+    let (queued, parked) = crate::task::process_task::reclaim_queue_lengths();
+    queued + parked != 0
+        || crate::process::with_process_manager(|manager| {
+            manager.processes_from(ProcessId::new(0)).any(|(_, row)| {
+                row.address_space.is_some()
+                    && (row.exit_started || row.is_terminated() || row.signals.is_pending(SIGKILL))
+            })
+        })
+        .unwrap_or(false)
 }
 
 /// The processes ended for their memory since boot (proc_vmstat(5) oom_kill).
@@ -208,10 +355,19 @@ fn oomd() {
     unsafe { crate::arch_enable_interrupts() };
     loop {
         let _ = park::wait(&WAKE, || REQUESTS.lock().waiting(), None, WaitMode::Uninterruptible);
-        let Some(request) = REQUESTS.lock().take() else { continue };
+        let Some(request) = ({
+            let mut requests = REQUESTS.lock();
+            let request = requests.take();
+            // Under the lock, so that the request is seen in one place or the other.
+            TURN.store(request.is_some(), Ordering::SeqCst);
+            request
+        }) else {
+            continue;
+        };
         if let Some(freed) = freed() {
             oom_score::turn(&mut Turn { asker: ProcessId::new(request.asker), freed }, request.insist);
         }
+        TURN.store(false, Ordering::SeqCst);
         if let Some(turns) = TURNS.get() {
             turns[request.number as usize % 2].advance();
         }

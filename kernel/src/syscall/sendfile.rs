@@ -3,8 +3,8 @@
 //! without the bytes passing through the program. A TCP socket takes them
 //! straight into the frames it sends.
 
-use super::errno::{EBADF, EINVAL, EIO, ENOMEM, ESPIPE};
-use super::handlers::regular_read::{zeroed, CHUNK};
+use super::errno::{EBADF, EINVAL, EIO, ESPIPE};
+use super::handlers::{regular_read::CHUNK, zeroed};
 use super::userptr::{copy_from_user, copy_to_user};
 use super::SyscallResult;
 use crate::fs::notify::{rules::{IN_ACCESS, IN_MODIFY}, transferred};
@@ -83,9 +83,9 @@ impl Source<'_> {
             let atime = self.atime && from == 0;
             let rest = &mut piece[filled..];
             let read = match self.file {
-                Input::Disk(RegularFile { open, .. }) => {
+                Input::Disk(RegularFile { open, .. }) => crate::memory::oom::with_memory(|| {
                     open.fs.read_atime(&open.node, self.start + from, rest, atime).map_err(u64::from)
-                }
+                }),
                 Input::Memory(file) => file.read_at(rest.len(), self.start + from, true, &mut |bytes| {
                     rest[..bytes.len()].copy_from_slice(bytes);
                     Ok(())
@@ -245,7 +245,7 @@ fn write_rules() -> Result<(bool, u64), u64> {
 /// Hand `len` bytes of `source` to `write` piece by piece. It ends at the
 /// first piece that does not go whole; an error counts only when nothing went.
 fn pieces(source: &Source, len: u64, mut write: impl FnMut(&[u8], bool) -> Result<u64, u64>) -> Result<u64, u64> {
-    let mut buffer = zeroed(len.min(CHUNK as u64) as usize).map_err(|_| ENOMEM as u64)?;
+    let mut buffer = zeroed(len.min(CHUNK as u64) as usize)?;
     let mut sent = 0;
     while sent < len && !super::fatal_signal_pending() {
         let want = (len - sent).min(buffer.len() as u64) as usize;

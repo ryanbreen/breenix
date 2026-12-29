@@ -275,8 +275,12 @@ pub(crate) fn handle_el0_syscall(frame: &mut Aarch64ExceptionFrame) {
             },
         };
         let errno = (result as i64).wrapping_neg();
-        if errno <= 0 || !crate::syscall::refused_memory(errno as u64) {
+        if errno <= 0 {
             break result;
+        }
+        // None: made again, with nothing held, now that there may be memory for it.
+        if let Some(errno) = crate::syscall::again::refused(resolved_num, syscall_num, errno as u64) {
+            break (errno as i64).wrapping_neg() as u64;
         }
     };
     #[cfg(feature = "profile")]

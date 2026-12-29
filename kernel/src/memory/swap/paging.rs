@@ -365,7 +365,7 @@ fn wait_for_memory(waits: &mut u32) -> Result<(), Failed> {
         ProgressEnd::Advanced | ProgressEnd::Woken if park::kill_pending() => Err(Failed::Killed),
         ProgressEnd::Advanced | ProgressEnd::Woken => Ok(()),
         ProgressEnd::Killed => Err(Failed::Killed),
-        ProgressEnd::NoMemory | ProgressEnd::NotSleepable => Err(Failed::NoMemory),
+        ProgressEnd::NoMemory | ProgressEnd::NotSleepable | ProgressEnd::Interrupted(_) => Err(Failed::NoMemory),
     }
 }
 
@@ -493,7 +493,9 @@ impl SwapIn {
                 _ if park::kill_pending() => return Err(Failed::Killed),
                 Some(ProgressEnd::Advanced | ProgressEnd::Woken) => {}
                 // There was no memory to wait with. Others get the CPU even so.
-                Some(ProgressEnd::NoMemory | ProgressEnd::NotSleepable) | None => park::retry_pause(),
+                Some(ProgressEnd::NoMemory | ProgressEnd::NotSleepable | ProgressEnd::Interrupted(_)) | None => {
+                    park::retry_pause()
+                }
             }
         }
         let mut areas = AREAS.lock();

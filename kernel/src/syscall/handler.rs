@@ -607,7 +607,11 @@ pub extern "C" fn rust_syscall_handler(frame: &mut SyscallFrame) {
             },
         };
         match result {
-            SyscallResult::Err(errno) if super::refused_memory(errno) => {}
+            SyscallResult::Err(errno) => {
+                if let Some(errno) = super::again::refused(number, syscall_num, errno) {
+                    break SyscallResult::Err(errno);
+                }
+            }
             result => break result,
         }
     };

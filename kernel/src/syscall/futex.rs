@@ -1328,7 +1328,7 @@ fn futex_wait(
 
         let now_ns = *began.get_or_insert_with(|| {
             let (cur_secs, cur_nanos) = crate::time::get_monotonic_time_ns();
-            crate::syscall::timed_from(cur_secs as u64 * 1_000_000_000 + cur_nanos as u64)
+            cur_secs as u64 * 1_000_000_000 + cur_nanos as u64
         });
         #[cfg(feature = "boot_tests")]
         {

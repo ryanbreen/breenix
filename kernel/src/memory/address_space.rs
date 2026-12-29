@@ -409,8 +409,9 @@ impl FaultEnv for KernelFaultEnv {
         if super::frame_allocator::simulated_oom() {
             return None;
         }
-        let tried = insist.map(|endings| super::oom_score::Tried { endings, free: u64::MAX, insisted: 0 });
-        super::oom::end_a_process(tried)
+        // The fault has given back what it got. What comes free from here on is news.
+        let free = super::frame_allocator::free_frames();
+        super::oom::end_a_process(insist.map(|endings| super::oom_score::Tried::after(None, endings, free)))
     }
 
     fn pause(&self) {

@@ -618,6 +618,8 @@ pub fn ram_pages() -> u64 {
 }
 
 impl FileSystem for Tmpfs {
+    /// Each operation prepares its pages and its names before the first change.
+    fn refuses_unchanged(&self) -> bool { true }
     fn keeps_size(&self) -> bool { true }
     fn kind(&self) -> Result<&'static str, Errno> {
         Ok("tmpfs")

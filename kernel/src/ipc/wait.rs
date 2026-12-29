@@ -59,7 +59,7 @@ pub fn relative(ts: u64) -> Result<IpcDeadline, u64> {
         return Ok(IpcDeadline::Never);
     }
     let value = copy_from_user(ts as *const Timespec)?;
-    nanoseconds(value, true).map(|ns| IpcDeadline::Monotonic(crate::syscall::timed_from(monotonic_ns()).saturating_add(ns)))
+    nanoseconds(value, true).map(|ns| IpcDeadline::Monotonic(monotonic_ns().saturating_add(ns)))
 }
 
 /// One look at the clocks that a deadline can name, by which several of them

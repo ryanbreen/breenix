@@ -1,12 +1,15 @@
-//! A system call that the kernel had no memory for, made once more when there
-//! may be some.
+//! A system call that the kernel had no memory for, which waits until there may be
+//! some.
 //!
 //! An allocation does not wait for memory itself: its caller can hold a lock that
 //! reclaim, `swapd`, or the end of a process needs. It notes in the thread that it
-//! was refused (`Call::refused`). A call that then fails has changed nothing and
-//! holds nothing, so the dispatcher waits there and makes it again
-//! (`Call::go_on`). A limit of the caller, such as RLIMIT_AS, refuses it with no
-//! note, and is its answer at once.
+//! was refused (`Call::refused`). What failed with that is made again after a wait
+//! (`Call::go_on`), and only something that is known to have changed nothing:
+//! - a whole call, if `syscall::again` lists it. The dispatcher makes it again.
+//! - a step inside a call, at a place that holds nothing (`oom::with_memory`).
+//!
+//! A limit of the caller, such as RLIMIT_AS, refuses a call with no note, and is its
+//! answer at once.
 //!
 //! The module has no kernel dependency.
 
@@ -20,12 +23,10 @@ pub const PATIENCE_NS: u64 = 30_000_000_000;
 
 /// The kernel had no memory for a request of this call.
 const REFUSED: u8 = 1;
-/// The call is being made again.
+/// The call, or a step of it, is being made again.
 const AGAIN: u8 = 2;
-/// `timed_from` is this call's.
-const TIMED: u8 = 4;
-/// The call is being made again, and is to have `timed_from` back.
-const TIMED_AGAIN: u8 = 8;
+/// The whole call is not to be made again.
+const ONCE: u8 = 4;
 
 /// What a thread knows of the memory for the system call it makes. Only the
 /// thread itself uses it, and no interrupt handler.
@@ -36,7 +37,10 @@ pub struct Call {
     /// When `PATIENCE_NS` is over.
     until: AtomicU64,
     waits: AtomicU32,
-    timed_from: AtomicU64,
+    /// The changes the call has made and not undone, in builds that check
+    /// (`changed`).
+    #[cfg(any(debug_assertions, feature = "testing"))]
+    changes: AtomicU32,
 }
 
 /// What a wait needs from the kernel.
@@ -46,9 +50,33 @@ pub trait Memory {
     fn ends(&mut self) -> bool;
     /// Moves each time that memory comes free.
     fn freed(&mut self) -> u64;
-    /// Sleep until that differs from `seen`, or a short time. False if the thread
-    /// may not sleep, or is to end.
-    fn wait(&mut self, seen: u64) -> bool;
+    /// Whether some may come free soon: from reclaim, swap, or a process that ends.
+    fn is_coming(&mut self) -> bool;
+    /// Sleep until `freed` differs from `seen`, or a short time, and with nothing
+    /// `coming` a very short one.
+    fn wait(&mut self, seen: u64, coming: bool) -> Waited;
+}
+
+/// How a wait ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Waited {
+    /// Memory came free, or the time is over.
+    Slept,
+    /// The thread may not sleep.
+    Not,
+    /// A signal ended it. What the call fails with.
+    Interrupted(i32),
+}
+
+/// What becomes of something that failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Then {
+    /// It is made again.
+    Again,
+    /// Its error stands.
+    Fails,
+    /// A signal ended the wait: the call fails with this instead.
+    Interrupted(i32),
 }
 
 impl Call {
@@ -58,7 +86,8 @@ impl Call {
             seen: AtomicU64::new(0),
             until: AtomicU64::new(0),
             waits: AtomicU32::new(0),
-            timed_from: AtomicU64::new(0),
+            #[cfg(any(debug_assertions, feature = "testing"))]
+            changes: AtomicU32::new(0),
         }
     }
 
@@ -66,6 +95,8 @@ impl Call {
     #[inline]
     pub fn begin(&self) {
         self.state.store(0, Ordering::Relaxed);
+        #[cfg(any(debug_assertions, feature = "testing"))]
+        self.changes.store(0, Ordering::Relaxed);
     }
 
     fn state(&self) -> u8 {
@@ -81,49 +112,94 @@ impl Call {
         self.state.store(state | REFUSED, Ordering::Relaxed);
     }
 
-    /// The call fails with what it was refused: it is not one to make again.
-    pub fn answer(&self) {
+    /// The whole call is not made again from here on, whatever it fails with.
+    pub fn only_once(&self) {
+        self.state.store(self.state() | ONCE, Ordering::Relaxed);
+    }
+
+    /// A step begins. What the call was refused before, and did without, is not the
+    /// step's.
+    pub fn begin_step(&self) {
         self.state.store(self.state() & !REFUSED, Ordering::Relaxed);
     }
 
-    /// The time from which a timeout of this call counts: `now`, or what that was
-    /// when the call was first made.
-    pub fn timed_from(&self, now: u64) -> u64 {
-        let state = self.state();
-        if state & TIMED_AGAIN != 0 {
-            self.state.store(state & !TIMED_AGAIN, Ordering::Relaxed);
-            return self.timed_from.load(Ordering::Relaxed);
-        }
-        self.timed_from.store(now, Ordering::Relaxed);
-        self.state.store(state | TIMED, Ordering::Relaxed);
-        now
+    /// The step went through: the next one that waits has its own time for that.
+    pub fn step_done(&self) {
+        self.state.store(self.state() & !(REFUSED | AGAIN), Ordering::Relaxed);
     }
 
-    /// The call failed. Whether to make it again, after a wait if no memory came
-    /// free since it was refused.
-    pub fn go_on(&self, kernel: &mut impl Memory) -> bool {
+    /// The call has changed something that others or its caller can see: a file, a
+    /// descriptor, a name, a queue, or a child.
+    #[inline]
+    pub fn changed(&self) {
+        #[cfg(any(debug_assertions, feature = "testing"))]
+        self.changes.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// It has undone the last of its changes.
+    #[inline]
+    pub fn undone(&self) {
+        #[cfg(any(debug_assertions, feature = "testing"))]
+        self.changes.store(self.changes().saturating_sub(1), Ordering::Relaxed);
+    }
+
+    /// The changes so far, and 0 in a build that does not check.
+    #[inline]
+    pub fn changes(&self) -> u32 {
+        #[cfg(any(debug_assertions, feature = "testing"))]
+        return self.changes.load(Ordering::Relaxed);
+        #[cfg(not(any(debug_assertions, feature = "testing")))]
+        0
+    }
+
+    /// The whole call failed, and is one that may be made again (`syscall::again`).
+    pub fn dispatch_again(&self, kernel: &mut impl Memory) -> Then {
+        if self.state() & ONCE != 0 {
+            return Then::Fails;
+        }
+        let then = self.go_on(kernel);
+        assert!(then != Then::Again || self.changes() == 0, "a call that has changed something is made again");
+        then
+    }
+
+    /// Something failed that has changed nothing. Whether to make it again, after a
+    /// wait if no memory came free since it was refused.
+    pub fn go_on(&self, kernel: &mut impl Memory) -> Then {
         let state = self.state();
         if state & REFUSED == 0 || kernel.ends() {
-            return false;
+            return Then::Fails;
         }
         if state & AGAIN == 0 {
             self.until.store(kernel.now().saturating_add(PATIENCE_NS), Ordering::Relaxed);
             self.waits.store(0, Ordering::Relaxed);
+            self.state.store(state | AGAIN, Ordering::Relaxed);
         }
         let waits = self.waits.load(Ordering::Relaxed);
         if waits == MOST_WAITS {
-            return false;
+            return Then::Fails;
         }
         let seen = self.seen.load(Ordering::Relaxed);
-        if kernel.freed() == seen && (!kernel.wait(seen) || kernel.ends()) {
-            return false;
+        if kernel.freed() == seen {
+            let coming = kernel.is_coming();
+            match kernel.wait(seen, coming) {
+                Waited::Slept => {}
+                Waited::Not => return Then::Fails,
+                Waited::Interrupted(error) => return Then::Interrupted(error),
+            }
+            // Nothing can come free by itself: more waits would only delay the answer.
+            if !coming && kernel.freed() == seen && !kernel.is_coming() {
+                self.waits.store(MOST_WAITS, Ordering::Relaxed);
+                return Then::Fails;
+            }
+        }
+        if kernel.ends() {
+            return Then::Fails;
         }
         let freed = kernel.freed();
         let counts = freed == seen || kernel.now() >= self.until.load(Ordering::Relaxed);
         self.waits.store(if counts { waits + 1 } else { 0 }, Ordering::Relaxed);
         self.seen.store(freed, Ordering::Relaxed);
-        let timed = if state & TIMED != 0 { TIMED | TIMED_AGAIN } else { 0 };
-        self.state.store(AGAIN | timed, Ordering::Relaxed);
-        true
+        self.state.store(state & ONCE | AGAIN, Ordering::Relaxed);
+        Then::Again
     }
 }

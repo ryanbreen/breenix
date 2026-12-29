@@ -21,6 +21,7 @@ pub mod mmap;
 pub mod mremap;
 pub mod time;
 pub mod clocks;
+pub mod again;
 pub mod class;
 pub mod leaf;
 pub mod sleep;
@@ -792,17 +793,6 @@ pub fn interrupted(again: crate::signal::types::Again, time: Option<u64>) -> u64
     errno::RESTART_CALL as u64
 }
 
-/// Whether the system call that failed with `errno` is made once more in the
-/// kernel, because there was no memory for it and there can be some now
-/// (`memory::oom::call_again`). The dispatchers ask, with nothing held.
-#[inline]
-#[track_caller]
-pub(crate) fn refused_memory(errno: u64) -> bool {
-    // Sockets say ENOBUFS, writes to memory files ENOSPC, and file locks ENOLCK.
-    const SAID: [i32; 4] = [errno::ENOMEM, errno::ENOBUFS, errno::ENOSPC, errno::ENOLCK];
-    SAID.iter().any(|&said| said as u64 == errno) && crate::memory::oom::call_again()
-}
-
 /// `frame`, of which the compiler prepares nothing before the loop of a dispatcher
 /// begins: almost every call goes through that once, and would pay for all of it.
 #[inline(always)]
@@ -814,12 +804,6 @@ pub(crate) fn read_afresh<T>(frame: &mut T) -> &mut T {
         core::arch::asm!("/* {0} */", inout(reg) at, options(nomem, nostack, preserves_flags));
         &mut *at
     }
-}
-
-/// `now`, or in a call that is made once more for want of memory, what this
-/// returned when it was made first. A relative timeout counts from here.
-pub(crate) fn timed_from(now: u64) -> u64 {
-    crate::task::park::call().map_or(now, |call| call.timed_from(now))
 }
 
 /// The time that `interrupted` kept, in the call made once more.

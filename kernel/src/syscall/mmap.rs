@@ -822,6 +822,9 @@ fn drop_writer_privilege(handle: &VNode) -> Result<(), u64> {
     if cred.has(crate::process::capability::FSETID) {
         return Ok(());
     }
+    if handle.filesystem.getattr(handle.ino)?.attrs.mode & 0o6000 != 0 {
+        crate::memory::oom::only_once();
+    }
     handle
         .filesystem
         .clear_mapping_privilege(handle)

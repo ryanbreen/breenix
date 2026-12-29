@@ -1890,6 +1890,16 @@ pub(crate) fn wake_page_daemon() {
     PAGE_DAEMON_NUDGE.raise();
 }
 
+/// Whether the page daemon's last look freed nothing, and it has not looked again.
+static PAGE_DAEMON_STALLED: AtomicBool = AtomicBool::new(false);
+
+/// Whether clean file pages, or dirty ones once they are written, can still give
+/// memory back. The daemon looks again after `DAEMON_PERIOD_NS` in any case.
+pub(crate) fn may_reclaim() -> bool {
+    PAGE_DAEMON.load(Ordering::Relaxed) == DAEMON_RUNNING
+        && (!PAGE_DAEMON_STALLED.load(Ordering::Relaxed) || writeback_pages() != 0)
+}
+
 /// The least time between two looks of the page daemon while its passes free
 /// nothing.
 const DAEMON_PERIOD_NS: u64 = 200_000_000;
@@ -1997,6 +2007,7 @@ fn page_daemon() {
                 freed
             },
         );
+        PAGE_DAEMON_STALLED.store(ran == Some(0), Ordering::Relaxed);
         if ran.is_some() {
             PAGE_DAEMON_PASSES.fetch_add(1, Ordering::Relaxed);
             // What clean pages did not give, `swapd` looks for in the same zones.

@@ -330,10 +330,6 @@ pub(crate) fn turn_off(place: &Place) -> Result<Option<u8>, u64> {
     };
     let emptied = empty(index);
     if emptied.is_err() {
-        // Each page waited for memory. The caller is to have the answer.
-        if let Some(call) = park::call() {
-            call.answer();
-        }
         AREAS.lock().set_draining(index, false);
         // The pages that came back to a frame for several processes are on the
         // device too, and memory may be what was missing.

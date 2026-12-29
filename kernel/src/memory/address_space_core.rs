@@ -505,7 +505,7 @@ impl FaultWaits {
             // The space, or the target, makes its progress without a
             // frame: refault, as before E2.9, rather than kill a process
             // for the wait's queue entry.
-            ProgressEnd::NoMemory | ProgressEnd::NotSleepable => Some(Resolution::Busy),
+            ProgressEnd::NoMemory | ProgressEnd::NotSleepable | ProgressEnd::Interrupted(_) => Some(Resolution::Busy),
         }
     }
 }

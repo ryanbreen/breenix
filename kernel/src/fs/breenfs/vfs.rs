@@ -657,8 +657,8 @@ mod memory {
     /// way (`oom_score::turn`). The refused commit has given its own back, so that
     /// frame can be there each time. So a later request insists: a process ends
     /// unless one has since the request before, or more memory is free than at that
-    /// one, or at this one if others took some. The commit then tries with it first,
-    /// `oom_score::TRIES` times at most.
+    /// one, or at this one if others took some. The commit then tries with it first
+    /// (`oom_score::Tried::may_try`).
     pub(super) fn ran_out(last: Option<Refused>) -> Refused {
         set_more_aside();
         let asked = last.map(|last| {
@@ -12244,6 +12244,9 @@ pub(super) fn refuse_disk_file(node: &VNode) -> Result<(), Errno> {
 }
 
 impl<W: Wait + 'static> FileSystem for BreenFs<W> {
+    /// Each operation plans its transaction, and asks for its memory, before the
+    /// first change.
+    fn refuses_unchanged(&self) -> bool { true }
     fn stacked(&self) -> bool {
         self.inner.device.stacked()
     }
