@@ -5,7 +5,7 @@
 //! `ipv6.rs`, `icmpv6.rs`, `own6.rs`, `router6.rs`, `dhcp6.rs`, `mld.rs`,
 //! `fragment6.rs`, and `ndisc.rs` parse and decide; this file holds their state and carries out what
 //! they ask. `ND` is held only inside `with_nd`, which returns before a packet is
-//! sent, and `PARTS` only to put a fragment in or take a packet out.
+//! sent.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -13,7 +13,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use super::config_rows::{self, Inet6Row};
 use super::counters::{self, Mib};
-use super::fragment6::{self, Fragment, Packets, Piece, Reassembly};
+use super::fragment6::{self, Fragment, Packets};
 use super::icmp::TcpMtuQuote;
 use super::icmpv6::{self, Quote};
 use super::interface::{Link, LOOPBACK_MTU};
@@ -24,7 +24,7 @@ use super::own6::{self, ADDRESSES};
 use super::packet::{Fragments, Head};
 use super::router6::{self, Hop, Route};
 use super::domain::Domain;
-use super::{dhcp, dhcp6, ethernet, mld, nd_timer, notices, pmtu, tcp, udp, BatchError, TxError};
+use super::{dhcp, dhcp6, ethernet, mld, nd_timer, notices, parts, pmtu, tcp, udp, BatchError, TxError};
 use crate::socket::icmp6::Watchers;
 use crate::socket::paths6;
 use crate::sync::IrqSpinLock;
@@ -40,8 +40,6 @@ const HOP_LIMIT: u8 = 64;
 const ERROR_INTERVAL_MS: u64 = 100;
 
 static ND: IrqSpinLock<Ndisc> = IrqSpinLock::new(Ndisc::new());
-/// The packets whose fragments are coming in.
-static PARTS: IrqSpinLock<Reassembly> = IrqSpinLock::new(Reassembly::new());
 /// Whether `eth0` has an IPv6 address, tentative or not: what receive asks of
 /// each multicast frame before it takes `ND`.
 static ON: AtomicBool = AtomicBool::new(false);
@@ -290,8 +288,7 @@ pub fn refresh() {
         if changed {
             super::apply_multicast_filter();
             if mac.is_none() {
-                let gone = core::mem::replace(&mut *PARTS.lock(), Reassembly::new());
-                drop(gone);
+                parts::forget();
             }
         }
         let again = wanted();
@@ -317,8 +314,8 @@ pub fn pump() {
     notices::changed();
 }
 
-/// Do what neighbor discovery has due, and give up on packets whose fragments
-/// did not all come. Returns when it next has something.
+/// Do what neighbor discovery has due, and give up on packets of either version
+/// whose fragments did not all come. Returns when it next has something.
 pub fn run_due() -> Option<u64> {
     loop {
         let now = now_ms();
@@ -327,12 +324,10 @@ pub fn run_due() -> Option<u64> {
             carry_out(action);
             continue;
         }
-        let (gone, late) = {
-            let mut parts = PARTS.lock();
-            (parts.expire(now), parts.next_due())
-        };
+        let (gone, late) = parts::expire(now);
         match gone {
-            Some(first) => {
+            Some((key, first)) if key.src.is_v4() => parts::report_late4(first),
+            Some((_, first)) => {
                 counters::count6(Mib::IpReasmTimeout);
                 counters::count6(Mib::IpReasmFails);
                 first.iter().for_each(|first| report_late(first));
@@ -770,14 +765,9 @@ fn put_together(ip: &Ipv6Packet, fragment: &Fragment) {
         }
         return;
     }
-    let Some(piece) = Piece::of(ip, fragment) else { return };
-    let (packet, due) = {
-        let mut parts = PARTS.lock();
-        (parts.take(ip.src, ip.dst, piece, now_ms()), parts.next_due())
-    };
-    nd_timer::note(due);
-    let Some(packet) = packet else { return };
-    let Some(whole) = packet.whole() else {
+    let Some((key, piece)) = fragment6::piece(ip, fragment) else { return };
+    let Some(packet) = parts::take(key, piece, &fragment6::RULES, now_ms()) else { return };
+    let Some(whole) = fragment6::whole(&packet) else {
         return counters::count6(Mib::IpReasmFails);
     };
     counters::count6(Mib::IpReasmOKs);

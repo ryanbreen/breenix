@@ -6,7 +6,8 @@ use super::tests::serial;
 use super::udp6_checks::*;
 use super::*;
 use crate::errno::*;
-use crate::net::fragment6::{self, Packets, Piece, Reassembly};
+use crate::net::fragment6::{self, Packets};
+use crate::net::reassembly::Reassembly;
 use crate::net::interface::Link;
 use crate::net::ipv6::{self, Addr, Ipv6Packet, Marks, Payload, LOOPBACK};
 use crate::net::udp::try_build_udp6_packet;
@@ -59,7 +60,8 @@ fn take(parts: &mut Reassembly, packet: &[u8], now: u64) -> Option<Vec<u8>> {
     let ip = Ipv6Packet::parse(packet, Link::Ethernet).unwrap();
     let Payload::Part(part) = ip.payload() else { panic!("{:?}", ip.payload()) };
     assert_eq!(part.fault(&ip), None);
-    parts.take(ip.src, ip.dst, Piece::of(&ip, &part)?, now)?.whole()
+    let (key, piece) = fragment6::piece(&ip, &part)?;
+    fragment6::whole(&parts.take(key, piece, &fragment6::RULES, now)?)
 }
 
 fn got(sk: &Arc<Socket>) -> Result<Vec<u8>, i32> {

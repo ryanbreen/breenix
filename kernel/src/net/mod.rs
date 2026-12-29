@@ -24,6 +24,8 @@ pub(crate) mod flow;
 mod domain;
 mod fragment;
 mod fragment6;
+mod parts;
+mod reassembly;
 pub mod icmp;
 pub(crate) mod icmpv6;
 pub mod inet6;
@@ -1484,7 +1486,8 @@ fn process_packet_frames(packet: &net_mmio::RxFrame, batch: &mut tcp::RxBatch) -
     if frame.ethertype == ethernet::ETHERTYPE_IPV4 {
         let available = frames.len() - ethernet::ETHERNET_HEADER_SIZE;
         if let Some(ip) = ipv4::Ipv4Packet::parse_prefix(frame.payload, available) {
-            if ip.protocol == ipv4::PROTOCOL_TCP {
+            // A fragment goes the way of the other protocols, which joins it.
+            if ip.protocol == ipv4::PROTOCOL_TCP && !ip.is_fragment() {
                 tap_received_frames(frames);
                 if !passes_multicast(&frame.dst_mac) {
                     return Ok(());

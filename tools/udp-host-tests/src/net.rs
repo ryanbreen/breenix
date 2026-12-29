@@ -189,8 +189,14 @@ pub mod packet {
 }
 #[path = "../../../kernel/src/net/config_rows.rs"]
 pub mod config_rows;
+#[path = "../../../kernel/src/net/fragment.rs"]
+pub mod fragment;
 #[path = "../../../kernel/src/net/fragment6.rs"]
 pub mod fragment6;
+#[path = "../../../kernel/src/net/parts.rs"]
+pub mod parts;
+#[path = "../../../kernel/src/net/reassembly.rs"]
+pub mod reassembly;
 #[path = "../../../kernel/src/net/icmpv6.rs"]
 pub mod icmpv6;
 #[path = "../../../kernel/src/net/inet6.rs"]
@@ -288,6 +294,8 @@ std::thread_local! {
     pub static DURING_OUTPUT: core::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         core::cell::RefCell::new(None);
 }
+/// The IPv4 packets sent to the wire, whole, while a check asks for them.
+pub static SENT: std::sync::Mutex<Option<Vec<Vec<u8>>>> = std::sync::Mutex::new(None);
 /// ICMP packets IP output accepted.
 pub static ICMP_OUTPUT: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 /// The kernel's IP output as PROBE: Don't Fragment, refused over the MTU.
@@ -346,6 +354,11 @@ pub fn ip_output_as(
     }
     if protocol == ipv4::PROTOCOL_ICMP {
         ICMP_OUTPUT.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    }
+    if !is_local_addr(dst) {
+        if let Some(sent) = SENT.lock().unwrap().as_mut() {
+            sent.push(packet.clone());
+        }
     }
     if is_local_addr(dst) || is_broadcast_addr(dst) {
         let mut ip = ipv4::Ipv4Packet::parse(&packet).unwrap();

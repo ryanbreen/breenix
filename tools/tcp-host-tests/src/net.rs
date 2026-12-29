@@ -25,6 +25,9 @@ pub mod ip;
 #[allow(dead_code)] // The packets around TCP's segments.
 #[path = "../../../kernel/src/net/fragment6.rs"]
 pub mod fragment6;
+#[allow(dead_code)] // The packets around TCP's segments.
+#[path = "../../../kernel/src/net/reassembly.rs"]
+pub mod reassembly;
 #[path = "../../../kernel/src/net/ipv6.rs"]
 pub mod ipv6;
 

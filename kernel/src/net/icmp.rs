@@ -8,8 +8,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use super::counters::{self, Mib};
 use super::ip::Ip;
 use super::ipv4::{self, Handled, Ipv4Packet, PROTOCOL_ICMP};
-use super::ipv6;
-use super::TxError;
+use super::{ipv6, pmtu, TxError};
 use crate::socket::icmp::Watchers;
 
 static RX_REPLY_DROPS: AtomicU64 = AtomicU64::new(0);
@@ -37,6 +36,9 @@ pub const ICMP_ECHO_REQUEST: u8 = 8;
 
 /// ICMP type: Time Exceeded. Code 0 is a TTL that ran out in transit.
 pub const ICMP_TIME_EXCEEDED: u8 = 11;
+
+/// Its code for fragments of which some did not come in time.
+pub const REASSEMBLY_TIME: u8 = 1;
 
 /// ICMP type: Parameter Problem
 pub const ICMP_PARAMETER_PROBLEM: u8 = 12;
@@ -446,7 +448,8 @@ fn answer(ip: &Ipv4Packet, icmp: &IcmpPacket) {
                 RX_REPLY_DROPS.fetch_add(1, Ordering::Relaxed);
                 return;
             };
-            let sent = send(ip.dst_ip, ip.src_ip, ipv4::DEFAULT_TTL, &reply);
+            // As long as the request, which may have come in fragments.
+            let sent = send_as(ip.dst_ip, ip.src_ip, ipv4::DEFAULT_TTL, &reply, pmtu::DONT);
             if let Err(TxError::NoBufs) = sent {
                 RX_REPLY_DROPS.fetch_add(1, Ordering::Relaxed);
             }
@@ -465,10 +468,28 @@ fn answer(ip: &Ipv4Packet, icmp: &IcmpPacket) {
     }
 }
 
-/// Send RFC 792 type 3/code 3 with the original IP header and first eight L4 bytes.
-/// Broadcasts, multicast, noninitial fragments and invalid sources never draw errors.
+/// Whether `l4` is an ICMP error, which draws no other (RFC 1122 section 3.2.2).
+fn is_error(ip: &Ipv4Packet, l4: &[u8]) -> bool {
+    const SOURCE_QUENCH: u8 = 4;
+    const REDIRECT: u8 = 5;
+    ip.protocol == PROTOCOL_ICMP
+        && matches!(
+            l4[0],
+            ICMP_DEST_UNREACHABLE | SOURCE_QUENCH | REDIRECT | ICMP_TIME_EXCEEDED | ICMP_PARAMETER_PROBLEM
+        )
+}
+
 pub fn send_port_unreachable(ip: &Ipv4Packet, l4: &[u8]) {
+    send_error(ip, l4, (ICMP_DEST_UNREACHABLE, 3));
+}
+
+/// Tell the sender of `ip`, which carries `l4`, of an error of type and code
+/// `kind`, with the original IP header and the first eight bytes behind it (RFC
+/// 792). Broadcasts, multicast, noninitial fragments, other errors, and invalid
+/// sources never draw one.
+pub fn send_error(ip: &Ipv4Packet, l4: &[u8], kind: (u8, u8)) {
     if l4.len() < 8
+        || is_error(ip, l4)
         || ip.flags_fragment & 0x1fff != 0
         || super::is_broadcast_addr(ip.dst_ip)
         || ip.dst_ip[0] >= 224
@@ -496,8 +517,7 @@ pub fn send_port_unreachable(ip: &Ipv4Packet, l4: &[u8]) {
     }
     // IHL is at most 60, so this error packet has a fixed stack bound.
     let mut packet = [0u8; ICMP_HEADER_SIZE + 60 + 8];
-    packet[0] = ICMP_DEST_UNREACHABLE;
-    packet[1] = 3;
+    (packet[0], packet[1]) = kind;
     let len = ICMP_HEADER_SIZE + ip.header.len() + 8;
     packet[ICMP_HEADER_SIZE..ICMP_HEADER_SIZE + ip.header.len()].copy_from_slice(ip.header);
     packet[len - 8..len].copy_from_slice(&l4[..8]);

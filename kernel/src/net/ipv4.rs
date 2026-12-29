@@ -7,8 +7,8 @@ use core::sync::atomic::{AtomicU16, Ordering};
 
 use super::counters::{self, Mib};
 use super::ethernet::EthernetFrame;
-use super::icmp;
 use super::interface::Link;
+use super::{icmp, parts};
 
 /// IPv4 header minimum size (no options)
 pub const IPV4_HEADER_MIN_SIZE: usize = 20;
@@ -54,6 +54,8 @@ pub struct Ipv4Packet<'a> {
     /// The interface it arrived on. `parse` takes it for one from the network;
     /// the local-delivery queue, which knows better, says so.
     pub link: Link,
+    /// The packet, header included, as far as it is here.
+    pub bytes: &'a [u8],
     /// Original header, retained for ICMP error quotations.
     pub header: &'a [u8],
     /// Payload (after header)
@@ -105,7 +107,8 @@ impl<'a> Ipv4Packet<'a> {
             return None;
         }
 
-        let payload = &data[header_len..(total_length as usize).min(data.len())];
+        let bytes = &data[..(total_length as usize).min(data.len())];
+        let (header, payload) = bytes.split_at(header_len);
 
         Some(Ipv4Packet {
             version,
@@ -120,9 +123,15 @@ impl<'a> Ipv4Packet<'a> {
             src_ip,
             dst_ip,
             link: Link::Ethernet,
-            header: &data[..header_len],
+            bytes,
+            header,
             payload,
         })
+    }
+
+    /// Whether it is a fragment, first, last, or between.
+    pub fn is_fragment(&self) -> bool {
+        self.flags_fragment & 0x3fff != 0
     }
 
     /// Compatibility builder for test callers, at the default TTL. An empty
@@ -159,7 +168,7 @@ impl<'a> Ipv4Packet<'a> {
 
     /// One packet of a datagram sent with the identification `id`: the whole
     /// datagram or one fragment of it, as `flags_offset` says (RFC 791).
-    pub(super) fn try_build_as(
+    pub(crate) fn try_build_as(
         src_ip: [u8; 4],
         dst_ip: [u8; 4],
         protocol: u8,
@@ -289,16 +298,11 @@ fn deliver(
     if !local_delivery && (ip.src_ip[0] == 127 || ip.dst_ip[0] == 127) {
         return Err(Mib::IpInAddrErrors);
     }
-    // Reject corrupt headers and fragments before DHCP can configure an address.
+    // Reject corrupt headers before DHCP can configure an address.
     if internet_checksum(ip.header) != 0 {
         return Err(Mib::IpInHdrErrors);
     }
-    if ip.flags_fragment & 0x3fff != 0 {
-        // There is no reassembly.
-        counters::count(Mib::IpReasmReqds);
-        return Err(Mib::IpReasmFails);
-    }
-    if ip.protocol == PROTOCOL_UDP && super::dhcp::receive(ip) {
+    if ip.protocol == PROTOCOL_UDP && !ip.is_fragment() && super::dhcp::receive(ip) {
         counters::count(Mib::UdpInDatagrams);
         return Ok(Handled::Done);
     }
@@ -315,6 +319,12 @@ fn deliver(
     if broadcast && ip.protocol != PROTOCOL_UDP {
         return Err(Mib::IpInDiscards);
     }
+    if ip.is_fragment() {
+        if let Some(whole) = parts::take4(ip) {
+            deliver_whole(whole, ip.link, local_delivery);
+        }
+        return Err(Mib::IpReasmReqds);
+    }
     match ip.protocol {
         PROTOCOL_ICMP => match icmp::IcmpPacket::parse(ip.payload) {
             Some(icmp_packet) => Ok(icmp::handle_icmp(ip, &icmp_packet)),
@@ -330,6 +340,20 @@ fn deliver(
         }
         PROTOCOL_UDP => Ok(super::udp::handle_udp(ip, ip.payload)),
         _ => Err(Mib::IpInUnknownProtos),
+    }
+}
+
+/// Deliver a packet put together from its fragments, whose last one came by
+/// `link`: at once, or from the loopback queue when a registry it needs is held.
+fn deliver_whole(whole: Vec<u8>, link: Link, local_delivery: bool) {
+    let Some(ip) = Ipv4Packet::parse(&whole).map(|ip| Ipv4Packet { link, ..ip }) else {
+        return;
+    };
+    match deliver(&ip, local_delivery, || super::tcp::handle_tcp(&ip, ip.payload)) {
+        // Full, the queue loses it, as a wire can.
+        Ok(Handled::Retry) => drop(super::enqueue_local_packet(whole, link)),
+        Ok(Handled::Done) => counters::count(Mib::IpInDelivers),
+        Err(discarded) => counters::count(discarded),
     }
 }
 
