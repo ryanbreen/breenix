@@ -1398,7 +1398,10 @@ pub fn mounts_text(space: usize, within: &[u8]) -> Result<Vec<u8>, Errno> {
             super::mountinfo::push_source(&mut out.0, source, row.kind)?;
             out.write_str(" ").map_err(out_of_memory)?;
             super::mountinfo::escaped(&mut out.0, path)?;
-            write!(out, " {} {}", row.kind, flags.options())
+            // Those of the filesystem stand after "rw" or "ro", and those of the mount follow.
+            let sync = row.fs.as_ref().map_or("", |fs| crate::fs::attrs::inode_flags::mount_options(fs.sync_flags()));
+            let (access, others) = flags.options().split_at(2);
+            write!(out, " {} {access}{sync}{others}", row.kind)
                 .and_then(|()| super::mount_table::append_failure_options(&mut out, failure))
                 .and_then(|()| out.write_str(" 0 0\n"))
                 .map_err(out_of_memory)?;

@@ -40,9 +40,9 @@ const REF_ITEM: u8 = 0x80;
 const INCOMPAT_BASE: u64 = 1;
 const INCOMPAT_JOURNAL: u64 = 2;
 // Format section 2.1: INODE bytes 112..116 hold the inode flags
-// (FS_IMMUTABLE_FL, FS_APPEND_FL and FS_NODUMP_FL); the reader ignores them.
+// (`fs::attrs::inode_flags` in the kernel); the reader ignores them.
 const INCOMPAT_INODE_FLAGS: u64 = 4;
-const INODE_FLAGS_KNOWN: u32 = 0x10 | 0x20 | 0x40;
+const INODE_FLAGS_KNOWN: u32 = 0x10 | 0x20 | 0x40 | 8 | 0x1_0000;
 // Format section 2.1: INODE bytes 116..120 mark the POSIX ACLs the inode
 // has (ACCESS 1, DEFAULT 2), kept as attributes; the reader ignores them.
 const INCOMPAT_POSIX_ACL: u64 = 8;

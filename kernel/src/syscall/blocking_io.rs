@@ -76,6 +76,60 @@ pub(crate) fn wait_prepared(queue: &WaitQueue, outcome: PrepareOutcome) -> Resul
     }
 }
 
+/// Wait until a pipe has bytes: how many, and none at its end.
+pub(crate) fn wait_for_data(pipe_buffer: &Mutex<PipeBuffer>, is_nonblocking: bool) -> Result<usize, i32> {
+    loop {
+        let (queue, outcome) = {
+            let mut pipe = pipe_buffer.lock();
+            if pipe.has_data_or_eof() {
+                return Ok(pipe.available());
+            }
+            if is_nonblocking {
+                return Err(errno::EAGAIN);
+            }
+            match pipe.data_waiters() {
+                Ok(queue) => {
+                    let outcome = queue.begin_wait_if(ThreadState::BlockedOnIO, None, || !pipe.has_data_or_eof());
+                    (queue, outcome)
+                }
+                Err(error) => {
+                    drop(pipe);
+                    crate::memory::oom::before_another_look(error)?;
+                    continue;
+                }
+            }
+        };
+        wait_prepared(&queue, outcome)?;
+    }
+}
+
+/// Wait until a pipe has room for a byte: how much it has. Without a reader, that
+/// is SIGPIPE and EPIPE.
+pub(crate) fn wait_for_room(pipe_buffer: &Mutex<PipeBuffer>, is_nonblocking: bool) -> Result<usize, i32> {
+    loop {
+        let (queue, outcome) = {
+            let pipe = pipe_buffer.lock();
+            if !pipe.has_readers() {
+                drop(pipe);
+                super::signal::raise_sigpipe();
+                return Err(errno::EPIPE);
+            }
+            if pipe.has_write_space(1) {
+                return Ok(pipe.space());
+            }
+            if is_nonblocking {
+                return Err(errno::EAGAIN);
+            }
+            let queue = pipe.write_waiters.clone();
+            let outcome = queue.begin_wait_if(ThreadState::BlockedOnIO, None, || {
+                pipe.has_readers() && !pipe.has_write_space(1)
+            });
+            (queue, outcome)
+        };
+        wait_prepared(&queue, outcome)?;
+    }
+}
+
 /// PM-free adapter for an owned pipe/FIFO snapshot and its snapshotted mode.
 /// `data` is part or all of a request of `request` bytes. Small requests stay
 /// atomic; large blocking writes retain their copied offset.

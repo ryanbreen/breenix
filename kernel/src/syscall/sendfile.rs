@@ -2,8 +2,11 @@
 //! socket, a file, a pipe, or a device,
 //! without the bytes passing through the program. A TCP socket takes them
 //! straight into the frames it sends.
+//!
+//! `between` is the one way from an open file to another inside the kernel:
+//! copy_file_range(2) and splice(2) (`splice`) take it as well.
 
-use super::errno::{EBADF, EINVAL, EIO, ESPIPE};
+use super::errno::{EAGAIN, EBADF, EINVAL, EIO, ESPIPE};
 use super::handlers::{regular_read::CHUNK, zeros};
 use super::userptr::{copy_from_user, copy_to_user};
 use super::SyscallResult;
@@ -19,8 +22,16 @@ use crate::ipc::FdKind;
 const MOST: u64 = 0x7fff_f000;
 
 pub fn sys_sendfile(out_fd: i32, in_fd: i32, offset: u64, count: u64) -> SyscallResult {
+    told(out_fd, in_fd, |output, input| transfer(output, input, offset as *mut i64, count))
+}
+
+/// Move bytes from one descriptor to another, and tell those who watch the
+/// files and the process's counts.
+pub(super) fn told(
+    out_fd: i32, in_fd: i32, transfer: impl FnOnce(&FileDescriptor, &FileDescriptor) -> Result<u64, u64>,
+) -> SyscallResult {
     let result = open_files(out_fd, in_fd).and_then(|(input, output)| {
-        let sent = transfer(&output, &input, offset as *mut i64, count);
+        let sent = transfer(&output, &input);
         transferred(&input, super::iovec::transfer_result(sent), IN_ACCESS);
         transferred(&output, super::iovec::transfer_result(sent), IN_MODIFY);
         sent
@@ -51,16 +62,36 @@ struct Source<'a> {
 }
 
 #[derive(Clone, Copy)]
-enum Input<'a> {
+pub(super) enum Input<'a> {
     Disk(&'a RegularFile),
     Memory(&'a ShmFile),
+    /// This many bytes, which the function puts into a buffer from a place on: how
+    /// many it put. They are in no file, so they have no position.
+    Bytes(u64, &'a dyn Fn(u64, &mut [u8]) -> usize),
 }
 
-impl Input<'_> {
+impl<'a> Input<'a> {
+    /// The regular file, or the one in memory, that `kind` is open on.
+    pub(super) fn of(kind: &'a FdKind) -> Option<Self> {
+        match kind {
+            FdKind::RegularFile(file) => Some(Self::Disk(file)),
+            kind => in_memory(kind).map(Self::Memory),
+        }
+    }
+
     fn size(self) -> Result<u64, u64> {
         match self {
             Self::Disk(file) => Ok(file.open.fs.getattr(file.open.node.ino).map_err(u64::from)?.size),
             Self::Memory(file) => Ok(file.object().size()),
+            Self::Bytes(size, _) => Ok(size),
+        }
+    }
+
+    fn position(self) -> Option<&'a SleepMutex<u64>> {
+        match self {
+            Self::Disk(file) => Some(&file.position),
+            Self::Memory(file) => Some(file.position()),
+            Self::Bytes(..) => None,
         }
     }
 }
@@ -90,6 +121,7 @@ impl Source<'_> {
                     rest[..bytes.len()].copy_from_slice(bytes);
                     Ok(())
                 }).map(|bytes| bytes as usize),
+                Input::Bytes(_, bytes) => Ok(bytes(self.start + from, rest)),
             };
             match read {
                 Ok(0) => break,
@@ -105,11 +137,10 @@ fn transfer(output: &FileDescriptor, input: &FileDescriptor, offset: *mut i64, c
     let given = if offset.is_null() { None } else { Some(copy_from_user(offset)?) };
     let file = match &input.kind {
         _ if !input.readable() => return Err(EBADF as u64),
-        FdKind::RegularFile(file) => Input::Disk(file),
         FdKind::PipeRead(_) | FdKind::FifoRead(..) | FdKind::FifoReadWrite(..) if given.is_some() => {
             return Err(ESPIPE as u64)
         }
-        kind => Input::Memory(in_memory(kind).ok_or(EINVAL as u64)?),
+        kind => Input::of(kind).ok_or(EINVAL as u64)?,
     };
     if !output.writable() || is_directory(&output.kind) {
         return Err(EBADF as u64);
@@ -117,33 +148,83 @@ fn transfer(output: &FileDescriptor, input: &FileDescriptor, offset: *mut i64, c
     if given.is_some_and(|at| at < 0) || (count as i64) < 0 {
         return Err(EINVAL as u64);
     }
-    let output_is_a_file = matches!(output.kind, FdKind::RegularFile(_)) || in_memory(&output.kind).is_some();
-    if output.status_flags() & status_flags::O_APPEND != 0 && output_is_a_file {
+    if appends(output) {
         return Err(EINVAL as u64);
     }
-    let target = match &output.kind {
-        FdKind::RegularFile(target) => Some(&target.position),
-        kind => in_memory(kind).map(ShmFile::position),
+    let nonblock = output.status_flags() & status_flags::O_NONBLOCK != 0;
+    let given = given.map(|at| at as u64);
+    let atime = input.updates_atime();
+    let moved = match &output.kind {
+        FdKind::PipeWrite(_) | FdKind::FifoWrite(..) | FdKind::FifoReadWrite(..) if count != 0 => {
+            into_pipe(output, nonblock, file, atime, given, count)?
+        }
+        _ => between(output, nonblock, None, file, atime, given, count, |_, _, _| Ok(()))?,
     };
-    let own = match file {
-        Input::Disk(file) => &file.position,
-        Input::Memory(file) => file.position(),
-    };
-    let (mut from, mut into) = enter_both(given.is_none().then_some(own), target)?;
+    if given.is_some() {
+        copy_to_user(offset, &((moved.start + moved.sent) as i64))?;
+    }
+    Ok(moved.sent)
+}
+
+/// Whether `output` is a file that puts every write at its end.
+pub(super) fn appends(output: &FileDescriptor) -> bool {
+    output.status_flags() & status_flags::O_APPEND != 0 && Input::of(&output.kind).is_some()
+}
+
+/// What one transfer moved, and the places that it began at.
+pub(super) struct Moved {
+    pub(super) sent: u64,
+    pub(super) start: u64,
+    pub(super) into: u64,
+}
+
+/// Put up to `count` bytes of `file` into `output`. They are taken at `given`, or
+/// at the file's position, and they are put at `put`, or at the position of an
+/// output that is a file; a position that was used moves past them. `allowed` gets
+/// both places and the length before a byte goes. An output that would wait for
+/// room fails with EAGAIN when `nonblock` is set.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn between(
+    output: &FileDescriptor, nonblock: bool, put: Option<u64>, file: Input, atime: bool, given: Option<u64>,
+    count: u64, allowed: impl FnOnce(u64, u64, u64) -> Result<(), u64>,
+) -> Result<Moved, u64> {
+    let target = if put.is_none() { Input::of(&output.kind).and_then(Input::position) } else { None };
+    let own = if given.is_none() { file.position() } else { None };
+    let (mut from, mut into) = enter_both(own, target)?;
     // One description for both files has one position, which is in `into`.
     let position = from.as_deref().or(into.as_deref()).copied();
-    let start = given.map(|at| at as u64).or(position).unwrap_or(0);
+    let start = given.or(position).unwrap_or(0);
+    let mut place = put;
+    let place = into.as_deref_mut().or(place.as_mut());
+    let begin = place.as_deref().copied().unwrap_or(0);
     let len = count.min(MOST).min(file.size()?.saturating_sub(start));
-    let source = Source { file, start, atime: input.updates_atime() };
-    let sent = send(output, into.as_deref_mut(), &source, len)?;
+    allowed(start, begin, len)?;
+    let source = Source { file, start, atime };
+    let sent = send(output, place, &source, len, nonblock)?;
     if let Some(from) = &mut from {
         **from = start + sent;
     }
-    drop((from, into));
-    if given.is_some() {
-        copy_to_user(offset, &((start + sent) as i64))?;
+    Ok(Moved { sent, start, into: begin })
+}
+
+/// `between` into a pipe: once it has room, what it has room for, as on Linux. It is
+/// waited for with nothing held, since who takes its bytes out may need the file's
+/// position first: a splice(2) of them into the same open file does.
+pub(super) fn into_pipe(
+    output: &FileDescriptor, nonblock: bool, file: Input, atime: bool, given: Option<u64>, count: u64,
+) -> Result<Moved, u64> {
+    let (FdKind::PipeWrite(pipe) | FdKind::FifoWrite(_, pipe, _) | FdKind::FifoReadWrite(_, pipe, _)) = &output.kind
+    else {
+        return Err(EINVAL as u64);
+    };
+    loop {
+        let room = super::blocking_io::wait_for_room(pipe, nonblock).map_err(|error| error as u64)? as u64;
+        match between(output, true, None, file, atime, given, count.min(room), |_, _, _| Ok(())) {
+            // Another writer was faster: wait again.
+            Err(errno) if errno == EAGAIN as u64 && !nonblock => {}
+            done => return done,
+        }
     }
-    Ok(sent)
 }
 
 type Position<'a> = Option<SleepGuard<'a, u64>>;
@@ -167,7 +248,7 @@ fn enter_both<'a>(
     }
 }
 
-fn is_directory(kind: &FdKind) -> bool {
+pub(super) fn is_directory(kind: &FdKind) -> bool {
     matches!(
         kind,
         FdKind::Directory(_) | FdKind::DevfsDirectory | FdKind::DevptsDirectory | FdKind::ProcfsDirectory { .. }
@@ -176,8 +257,9 @@ fn is_directory(kind: &FdKind) -> bool {
 
 /// Send `len` bytes of `source`, and return how many went. `position` is that
 /// of an output that is a file.
-fn send(output: &FileDescriptor, position: Option<&mut u64>, source: &Source, len: u64) -> Result<u64, u64> {
-    let nonblock = output.status_flags() & status_flags::O_NONBLOCK != 0;
+fn send(
+    output: &FileDescriptor, position: Option<&mut u64>, source: &Source, len: u64, nonblock: bool,
+) -> Result<u64, u64> {
     match (&output.kind, position) {
         (FdKind::Socket(socket), _) => {
             let mut len = len;

@@ -277,8 +277,38 @@ fn sys_open_create(
         use crate::fs::vfs::acl::{inherit, Created};
         inherit(&**fs, parent.ino, resolved.final_name(), ino, cred.euid, Created::File, bits)?;
     }
+    settle_names(parent, Some((ino, false)))?;
     tell_created(resolved, false);
     Ok(entry)
+}
+
+/// The names in the directory `parent` have changed, perhaps by `made`, a new file or
+/// with true a new directory. It takes the attributes S and D from `parent`, and where
+/// they ask for that the change is on the disk when this returns (`synced`).
+pub(crate) fn settle_names(parent: &crate::fs::vfs::VNode, made: Option<(u64, bool)>) -> Result<(), crate::fs::errno::Errno> {
+    use crate::fs::attrs::inode_flags::{any_at_once, inherited, DIRSYNC, SYNC};
+    if !any_at_once() {
+        return Ok(());
+    }
+    // The name is there, whatever comes of this.
+    crate::memory::oom::only_once();
+    let fs = &parent.filesystem;
+    if let Some((ino, directory)) = made {
+        let own = inherited(fs.getattr(parent.ino)?.flags, directory);
+        if own != 0 {
+            fs.set_inode_flags(ino, 0, own)?;
+        }
+    }
+    if super::synced::at_once(&**fs, parent) & (SYNC | DIRSYNC) != 0 {
+        fs.fsync(parent, false)?;
+    }
+    Ok(())
+}
+
+/// A file whose size changed is on the disk if it asks for that.
+fn settle_size(fs: &dyn crate::fs::vfs::FileSystem, node: &crate::fs::vfs::VNode) -> Result<(), crate::fs::errno::Errno> {
+    use crate::fs::attrs::inode_flags::{any_at_once, SYNC};
+    if any_at_once() && super::synced::at_once(fs, node) & SYNC != 0 { fs.fsync(node, false) } else { Ok(()) }
 }
 
 /// `fs` is about to change something for a call that is made again when it is refused
@@ -469,12 +499,13 @@ fn install_descriptor(
 /// # Returns
 /// File descriptor on success, negative errno on failure
 pub fn sys_open(pathname: u64, flags: u32, mode: u32) -> SyscallResult {
-    sys_open_from(AT_FDCWD, pathname, flags, mode)
+    sys_open_from(AT_FDCWD, pathname, flags, mode, 0)
 }
-/// open(2), which tells inotify(7)'s watches of the open when there are any.
-fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallResult {
+/// open(2), which tells inotify(7)'s watches of the open when there are any. `resolve`
+/// is that of openat2(2).
+pub(super) fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32, resolve: u32) -> SyscallResult {
     let (mut place, mut opened) = (None, Acted::new(notify::ANY));
-    let result = open_from(dirfd, pathname, flags, mode, &mut place, &mut opened);
+    let result = open_from(dirfd, pathname, (flags, mode, resolve), &mut place, &mut opened);
     if notify::wanted(notify::ANY) && flags & O_PATH == 0 {
         if let SyscallResult::Ok(_) = result {
             let (place, made) = match place {
@@ -494,7 +525,8 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
 /// this call makes it. A file made on a disk or by a program is not in it: its
 /// directory hears of it here. `opened` keeps the open file.
 fn open_from(
-    dirfd: i32, pathname: u64, flags: u32, mode: u32, place: &mut Option<(notify::Place, bool)>, opened: &mut Acted,
+    dirfd: i32, pathname: u64, (flags, mode, resolve): (u32, u32, u32), place: &mut Option<(notify::Place, bool)>,
+    opened: &mut Acted,
 ) -> SyscallResult {
     use super::errno::{EACCES, EEXIST, EISDIR, ELOOP, ENOENT, ENOTDIR};
     use crate::fs::namei::Target;
@@ -521,10 +553,11 @@ fn open_from(
         Ok(path) => path,
         Err(e) => return SyscallResult::Err(e),
     };
-    let cred = match current_file_credentials() {
+    let mut cred = match current_file_credentials() {
         Ok(cred) => cred,
         Err(errno) => return SyscallResult::Err(errno),
     };
+    cred.resolve = resolve;
     // The walk's directory opens, by absolute pathname, timed by piece.
     #[cfg(all(target_arch = "aarch64", feature = "profile"))]
     let profiled = !want_creat && flags & O_DIRECTORY != 0 && raw.starts_with(b"/");
@@ -543,7 +576,7 @@ fn open_from(
         // The mount table this attempt's walk and its hold must both see.
         let topology = crate::fs::vfs::path_cache::topology();
         let resolved = if !want_creat && flags & O_DIRECTORY != 0 {
-            let start = match super::metadata::directory_open_start_at(dirfd, &raw) {
+            let start = match super::metadata::directory_open_start_at(dirfd, &raw, &cred) {
                 Ok(start) => start,
                 Err(error) => return SyscallResult::Err(error),
             };
@@ -820,6 +853,9 @@ fn open_from(
                 return SyscallResult::Err(error.into());
             }
             crate::memory::oom::only_once();
+            if let Err(error) = settle_size(file.open.fs.as_ref(), &file.open.node) {
+                return SyscallResult::Err(error.into());
+            }
         }
         let installed = sys_open_install(reserved, entry, opened);
         #[cfg(all(target_arch = "aarch64", feature = "profile"))]
@@ -992,6 +1028,7 @@ fn reopen_held(
             before_change(fs.as_ref());
             FileSystem::resize(fs.as_ref(), node, 0, cred.clears_set_id(), &|_| Ok(()))?;
             crate::memory::oom::only_once();
+            settle_size(fs.as_ref(), node)?;
         }
         return Ok(entry);
     }
@@ -1823,7 +1860,7 @@ fn sys_unlink_from(dirfd: i32, pathname: u64) -> SyscallResult {
                     .map(|_| ())
                     .map_err(|errno| Errno(errno as i32))
             }).transpose()
-        }).transpose()
+        }).transpose().map(|done| done.and_then(|()| settle_names(parent, None)))
     });
     #[cfg(all(target_arch = "aarch64", feature = "profile"))]
     lap.lap(crate::profile::WORK_UNL_WALK);
@@ -1937,7 +1974,7 @@ fn remove_entry(
         } else {
             remove()
         };
-        match removed {
+        match removed.and_then(|()| settle_names(&parent, None)) {
             Err(Errno(super::errno::EAGAIN)) => continue,
             Ok(()) if notify::wanted(notify::ANY) => {
                 if let Some(mount) = resolved.mount() {
@@ -2034,8 +2071,8 @@ fn sys_rename_from(olddirfd: i32, oldpath: u64, newdirfd: i32, newpath: u64, mod
             if exchange { return SyscallResult::Err(EINVAL as u64); }
             let (Some(parent), Some(dest_parent)) = (parent, dest_parent) else { return SyscallResult::Err(EBUSY as u64); };
             let cred = match current_file_credentials() { Ok(c) => c, Err(e) => return SyscallResult::Err(e) };
-            let result = ufs_status(crate::fs::ufs::path::rename(mount, node, parent, old.final_name(), dest_parent,
-                new.final_name(), mode == RenameMode::Replace, old.trailing_slash || new.trailing_slash, &cred));
+            let result = ufs_status(crate::fs::namei::renaming_served(|| crate::fs::ufs::path::rename(mount, node, parent, old.final_name(),
+                dest_parent, new.final_name(), mode == RenameMode::Replace, old.trailing_slash || new.trailing_slash, &cred), || true));
             if notify::wanted(notify::ANY) && matches!(result, SyscallResult::Ok(_)) {
                 let directory = crate::fs::ufs::path::getattr(mount, node).is_ok_and(|attr| crate::fs::ufs::path::attrs(attr).is_dir());
                 let over = match new.target {
@@ -2085,7 +2122,11 @@ fn sys_rename_from(olddirfd: i32, oldpath: u64, newdirfd: i32, newpath: u64, mod
         if let (true, Target::Inode { ino, .. }) = (notify::wanted(notify::ANY) && !exchange, new.target) {
             watched = notify::Victim::hold(&new_dir, ino);
         }
-        crate::fs::vfs::acl::with_acls(&*fs, &cred, |acls| fs.rename(old_dir.ino, old.final_name(), new_dir.ino, new.final_name(), mode,
+        let moves = || {
+            let moved: Option<((u64, bool), Option<(u64, bool)>)> = moved.get();
+            moved.is_some_and(|((_, directory), other)| directory || other.is_some_and(|(_, directory)| directory))
+        };
+        let edit = || crate::fs::vfs::acl::with_acls(&*fs, &cred, |acls| fs.rename(old_dir.ino, old.final_name(), new_dir.ino, new.final_name(), mode,
             &|parent, dest_parent, source, victim| {
                 super::fifo_policy::check_parent_edit(&parent, &cred, Some(source.attrs), acls.of(&parent)?)
                     .map_err(|errno| Errno(errno as i32))?;
@@ -2123,7 +2164,12 @@ fn sys_rename_from(olddirfd: i32, oldpath: u64, newdirfd: i32, newpath: u64, mod
                 moved.set((!same).then_some(((source.ino, source.kind == NodeKind::Directory), other)));
                 taken.set(victim.filter(|_| !exchange).map(|v| (v.ino, v.kind == NodeKind::Directory)));
                 Ok(())
-            }))?;
+            }));
+        crate::fs::namei::renaming(edit, moves)?;
+        settle_names(&old_dir, None)?;
+        if new_dir.ino != old_dir.ino {
+            settle_names(&new_dir, None)?;
+        }
         Ok::<_, Errno>((old_dir, new_dir))
     })();
     match result {
@@ -2333,7 +2379,8 @@ fn sys_link_from(olddirfd: i32, oldpath: u64, newdirfd: i32, newpath: u64) -> Sy
             }
             crate::fs::attrs::inode_flags::may_change(target.flags).map_err(Errno)?;
             Ok(())
-        }))
+        }))?;
+        settle_names(&parent, None)
     })();
 
     match link_result {
@@ -2455,7 +2502,7 @@ fn sys_mkdir_from(dirfd: i32, pathname: u64, mode: u32) -> SyscallResult {
             &*fs, parent.ino, resolved.final_name(), ino, cred.euid, crate::fs::vfs::acl::Created::Directory, bits,
         ).map(|()| ino),
         None => Ok(ino),
-    });
+    }).and_then(|ino| settle_names(&parent, Some((ino, true))).map(|()| ino));
 
     match mkdir_result {
         Ok(inode_num) => {
@@ -2554,7 +2601,7 @@ fn sys_symlink_from(target: u64, dirfd: i32, linkpath: u64) -> SyscallResult {
     let symlink_result = fs.create(parent.ino, link.final_name(), NewNode::Symlink {
         attrs: InodeAttrs::of(0o777, cred.euid, gid),
         target: &target_str,
-    });
+    }).and_then(|_| settle_names(&parent, None));
 
     match symlink_result {
         Ok(_) => {
@@ -4650,7 +4697,7 @@ const AT_REMOVEDIR: i32 = 0x200;
 pub fn sys_openat(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallResult {
     #[cfg(all(target_arch = "aarch64", feature = "profile"))]
     let mut lap = crate::profile::Lap::start();
-    let result = sys_open_from(dirfd, pathname, flags, mode);
+    let result = sys_open_from(dirfd, pathname, flags, mode, 0);
     #[cfg(all(target_arch = "aarch64", feature = "profile"))]
     if flags & O_DIRECTORY != 0 && flags & O_CREAT == 0 {
         lap.lap(crate::profile::WORK_OPEN_DIRECTORY);
@@ -5270,6 +5317,47 @@ pub fn sys_syncfs(fd: i32) -> SyscallResult {
     }
 }
 
+/// sync_file_range(2). The written-back pages go to the disk in the background anyway, so
+/// SYNC_FILE_RANGE_WRITE alone has nothing to add. With a flag that waits, the whole
+/// file's data goes to the disk before the call returns.
+pub fn sys_sync_file_range(fd: i32, offset: i64, count: i64, flags: u32) -> SyscallResult {
+    const WAIT_BEFORE: u32 = 1;
+    const WRITE: u32 = 2;
+    const WAIT_AFTER: u32 = 4;
+    let sync = || {
+        let entry = super::metadata::io_entry(fd)?;
+        if flags & !(WAIT_BEFORE | WRITE | WAIT_AFTER) != 0
+            || offset < 0
+            || count < 0
+            || offset.checked_add(count).is_none()
+        {
+            return Err(super::errno::EINVAL as u64);
+        }
+        let waits = flags & (WAIT_BEFORE | WAIT_AFTER) != 0;
+        match &entry.kind {
+            FdKind::RegularFile(file) if waits => {
+                file.open.fs.fsync(&file.open.node, true).map_err(u64::from)
+            }
+            FdKind::RegularFile(_) | FdKind::Directory(_) => Ok(()),
+            FdKind::Ipc(object) => match object.as_any().downcast_ref::<crate::fs::ufs::file::UfsFile>() {
+                Some(file) if waits => file.sync(),
+                Some(_) => Ok(()),
+                None => match object.as_any().downcast_ref::<crate::fs::devfs::disk_file::DiskFile>() {
+                    Some(_) if waits => object.sync(),
+                    Some(_) => Ok(()),
+                    None if object.goes_on() => Ok(()),
+                    None => Err(super::errno::ESPIPE as u64),
+                },
+            },
+            _ => Err(super::errno::ESPIPE as u64),
+        }
+    };
+    match sync() {
+        Ok(()) => SyscallResult::Ok(0),
+        Err(errno) => SyscallResult::Err(errno),
+    }
+}
+
 /// The filesystem that holds the open file: a FIFO's and a device's by its name on
 /// a volume too. A socket, a pipe, and what is in /proc or /dev have none.
 pub(super) fn held_filesystem(entry: &crate::ipc::fd::FileDescriptor) -> Option<alloc::sync::Arc<dyn crate::fs::vfs::FileSystem>> {
@@ -5390,7 +5478,8 @@ fn allocate(entry: &crate::ipc::fd::FileDescriptor, mode: u32, offset: i64, len:
         Ok(_) => {}
         Err(errno) => return SyscallResult::Err(errno.into()),
     }
-    match file.open.fs.fallocate(&file.open.node, mode, offset as u64, len as u64, cred.clears_set_id()) {
+    let filled = file.open.fs.fallocate(&file.open.node, mode, offset as u64, len as u64, cred.clears_set_id());
+    match filled.and_then(|()| settle_size(&*file.open.fs, &file.open.node)) {
         Ok(()) => SyscallResult::Ok(0),
         Err(errno) => SyscallResult::Err(errno.into()),
     }
@@ -5438,7 +5527,8 @@ fn resize(entry: &crate::ipc::fd::FileDescriptor, length: i64) -> SyscallResult 
         return SyscallResult::Err(super::errno::EFBIG as u64);
     }
     let fixed = |attrs: crate::fs::vfs::NodeAttrs| crate::fs::attrs::inode_flags::may_change(attrs.flags).map_err(crate::fs::errno::Errno);
-    match crate::fs::vfs::FileSystem::resize(fs.as_ref(), &node, len, clear_setid, &fixed) {
+    let resized = crate::fs::vfs::FileSystem::resize(fs.as_ref(), &node, len, clear_setid, &fixed);
+    match resized.and_then(|()| settle_size(&*fs, &node)) {
         Ok(()) => SyscallResult::Ok(0),
         Err(errno) => SyscallResult::Err(errno.into()),
     }
@@ -5516,6 +5606,8 @@ pub fn sys_truncate(pathname: u64, length: i64) -> SyscallResult {
     if let Err(error) = check_node_open_access(&*fs, node.ino, attrs.attrs, O_WRONLY, &cred) {
         return SyscallResult::Err(error);
     }
+    // No open has seen the file's attributes for `settle_size`.
+    crate::fs::attrs::inode_flags::note(attrs.flags);
     let _writer = match node.map.open_writer() {
         Ok(writer) => writer,
         Err(error) => {
@@ -5539,7 +5631,7 @@ pub fn sys_truncate(pathname: u64, length: i64) -> SyscallResult {
     });
     drop(writer);
     if exceeded.get() { super::resource::signal_fsize(); }
-    match result {
+    match result.and_then(|()| settle_size(&*fs, &node)) {
         Ok(()) => tell_at(SyscallResult::Ok(0), &resolved, IN_MODIFY),
         Err(error) => SyscallResult::Err(error.into()),
     }

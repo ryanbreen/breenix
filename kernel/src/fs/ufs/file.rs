@@ -362,8 +362,20 @@ impl UfsFile {
     pub(crate) fn write_call(&self, count: usize, status: u32, gather: &mut Gather) -> Result<u64, u64> {
         let _serial = self.serial.enter()?;
         let mut position = *self.position.lock();
-        let result = synced::whole(
-            &mut position,
+        let result = self.write_from(&mut position, count, status, gather);
+        *self.position.lock() = position;
+        result
+    }
+
+    /// `write_call` that leaves the description's position alone (pwritev2(2) with an
+    /// offset). `status` has O_APPEND.
+    pub(crate) fn append_call(&self, count: usize, status: u32, gather: &mut Gather) -> Result<u64, u64> {
+        self.write_from(&mut 0, count, status, gather)
+    }
+
+    fn write_from(&self, position: &mut u64, count: usize, status: u32, gather: &mut Gather) -> Result<u64, u64> {
+        synced::whole(
+            position,
             |position| {
                 let _mutation = self.mutation.enter()?;
                 let start = if status & O_APPEND != 0 { self.attr()?.size } else { *position };
@@ -372,9 +384,7 @@ impl UfsFile {
                 Ok(written)
             },
             |_, bytes| synced::flushed(status, bytes, |_| self.sync_written()),
-        );
-        *self.position.lock() = position;
-        result
+        )
     }
 
     pub fn pread(&self, buf: u64, count: usize, offset: u64) -> Result<u64, u64> {

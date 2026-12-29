@@ -42,10 +42,10 @@ pub struct Release {
     pub toolchain: Option<String>,
 }
 
-/// The word after "version", the commit after "commit=" cut to 12 characters, and the
+/// The word after "version" without the system's name, the commit after "commit=" cut to 12 characters, and the
 /// parenthesised group that starts with "rustc". A line without them yields an empty `Release`.
 pub fn kernel_release(line: &str) -> Release {
-    let version = line.split_whitespace().skip_while(|w| *w != "version").nth(1).map(str::to_string);
+    let version = line.split_whitespace().skip_while(|w| *w != "version").nth(1).map(|v| v.trim_end_matches("-breenix").to_string());
     let build = line
         .split_whitespace()
         .find_map(|w| w.strip_prefix("commit="))

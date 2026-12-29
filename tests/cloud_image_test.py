@@ -90,7 +90,7 @@ class Disk(unittest.TestCase):
 
     def test_the_kernel_that_answers_is_compared_with_the_one_that_was_sent(self):
         commit = '0123456789abcdef' * 2 + '01234567'
-        line = b'Breenix version 0.1.0 (kernel) (rustc nightly) #1 commit='
+        line = b'Breenix version 6.12.0-breenix (kernel) (rustc nightly) #1 commit='
         self.assertEqual(update.commit_of(b'\0' + line + commit.encode() + b'\n\0'), commit)
         self.assertIsNone(update.commit_of(line + b'unknown\n'))
         for other, same in ((commit, True), (commit[:12], True), (commit[::-1], False), (commit + '-dirty', False),

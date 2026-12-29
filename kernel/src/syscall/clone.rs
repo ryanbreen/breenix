@@ -220,13 +220,21 @@ pub fn legacy(args: [u64; 5]) -> Result<Request, u64> {
 pub fn clone3(at: u64, size: u64) -> Result<Request, u64> {
     let (known, zeros) = rules::args_size(size).map_err(|errno| errno as u64)?;
     let mut words = [0u64; rules::ARGS_SIZE / 8];
+    read_extensible(&mut words, at, known, zeros)?;
+    rules::from_clone3(&CloneArgs::from(words), crate::memory::layout::USER_STACK_REGION_END).map_err(|errno| errno as u64)
+}
+
+/// Read `known` bytes of a structure at `at` that a later version may make longer: the
+/// `zeros` bytes after them, which nobody here knows, have to be 0.
+pub(super) fn read_extensible(words: &mut [u64], at: u64, known: usize, zeros: usize) -> Result<(), u64> {
+    debug_assert!(known <= size_of_val(words));
     super::userptr::read_user_bytes(words.as_mut_ptr().cast(), at, known)?;
     for offset in known..known + zeros {
         if super::userptr::copy_from_user(at.wrapping_add(offset as u64) as *const u8)? != 0 {
             return Err(super::errno::E2BIG as u64);
         }
     }
-    rules::from_clone3(&CloneArgs::from(words), crate::memory::layout::USER_STACK_REGION_END).map_err(|errno| errno as u64)
+    Ok(())
 }
 
 /// Make the child that `request` asks for, and return its number. `context`

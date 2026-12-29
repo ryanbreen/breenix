@@ -11,9 +11,18 @@ use alloc::vec::Vec;
 use crate::fs::devfs::{disk_file::DiskFile, DeviceType};
 use crate::fs::ufs::file::UfsFile;
 use crate::ipc::fd::{status_flags::{O_APPEND, O_NONBLOCK}, FileDescriptor, RegularFile};
+use crate::ipc::fd_flags::{O_DSYNC, O_SYNC};
 use crate::ipc::object::{IpcFile, WriteAt};
 use crate::ipc::FdKind;
 use crate::memory::oom::with_memory;
+
+/// The flags of preadv2(2).
+const RWF_HIPRI: u32 = 1;
+const RWF_DSYNC: u32 = 2;
+const RWF_SYNC: u32 = 4;
+const RWF_NOWAIT: u32 = 8;
+const RWF_APPEND: u32 = 0x10;
+const RWF_NOAPPEND: u32 = 0x20;
 
 /// writev(fd, iov, iovcnt) - Write data from multiple buffers
 ///
@@ -127,7 +136,7 @@ fn write_vectors(fd: u64, entry: Option<&FileDescriptor>, vectors: Vec<IoVec>, l
     SyscallResult::Ok(total)
 }
 
-fn user_vectors(ptr: u64, count: u64) -> Result<(Vec<IoVec>, usize), u64> {
+pub(super) fn user_vectors(ptr: u64, count: u64) -> Result<(Vec<IoVec>, usize), u64> {
     with_memory(|| snapshot_vectors(ptr, count, |addr| copy_from_user(addr as *const IoVec)))
 }
 
@@ -301,6 +310,120 @@ pub fn sys_preadv(fd: i32, ptr: u64, count: i32, offset: i64) -> SyscallResult {
 
 pub fn sys_pwritev(fd: i32, ptr: u64, count: i32, offset: i64) -> SyscallResult {
     transfer_at(fd, ptr, count, offset, true)
+}
+
+/// preadv2(2), and with `write` pwritev2(2), whose flags hold for this one call. An
+/// `offset` of -1 is the file's position.
+pub fn sys_transfer2(fd: i32, ptr: u64, count: u32, offset: i64, flags: u32, write: bool) -> SyscallResult {
+    transfer_result(super::metadata::io_entry(fd).and_then(|entry| transfer2(&entry, ptr, count, offset, flags, write)))
+}
+
+/// `sys_transfer2` for the open file `entry`, whatever its number stands for by now.
+pub(super) fn transfer2(
+    entry: &FileDescriptor, ptr: u64, count: u32, offset: i64, flags: u32, write: bool,
+) -> Result<u64, u64> {
+    let result = transfer_flagged(entry, ptr, count, offset, flags, write);
+    transferred(entry, transfer_result(result), if write { IN_MODIFY } else { IN_ACCESS });
+    result
+}
+
+fn transfer_flagged(
+    entry: &FileDescriptor, ptr: u64, count: u32, offset: i64, flags: u32, write: bool,
+) -> Result<u64, u64> {
+    if offset < -1 {
+        return Err(errno::EINVAL as u64);
+    }
+    if count == 0 {
+        return handlers::allows_empty_transfer(entry, write).map(|()| 0);
+    }
+    let known = RWF_HIPRI | RWF_DSYNC | RWF_SYNC | RWF_NOWAIT | RWF_APPEND | RWF_NOAPPEND;
+    let file = open_file(entry);
+    // A file does not say whether its bytes are in memory, so none is read without a wait.
+    if flags & !known != 0 || flags & RWF_NOWAIT != 0 && file {
+        return Err(errno::EOPNOTSUPP as u64);
+    }
+    if flags & (RWF_APPEND | RWF_NOAPPEND) == RWF_APPEND | RWF_NOAPPEND {
+        return Err(errno::EINVAL as u64);
+    }
+    let mut status = entry.status_flags();
+    if flags & RWF_NOWAIT != 0 {
+        status |= O_NONBLOCK;
+    }
+    if write {
+        for (flag, on) in [(RWF_DSYNC, O_DSYNC), (RWF_SYNC, O_SYNC), (RWF_APPEND, O_APPEND)] {
+            if flags & flag != 0 {
+                status |= on;
+            }
+        }
+        if flags & RWF_NOAPPEND != 0 {
+            status &= !O_APPEND;
+        }
+    }
+    let changed = if status != entry.status_flags() { Some(entry.with_status(status)?) } else { None };
+    let entry = changed.as_ref().unwrap_or(entry);
+    if offset >= 0 {
+        // O_APPEND holds with an offset too: only RWF_NOAPPEND takes it away. A disk has
+        // no end that a write could move.
+        return if write && status & O_APPEND != 0 && file {
+            if open_disk(entry).is_none() {
+                append_vectors(entry, ptr, u64::from(count))
+            } else if flags & RWF_APPEND != 0 {
+                Err(errno::EOPNOTSUPP as u64)
+            } else {
+                transfer_open(entry, ptr, count.min(i32::MAX as u32) as i32, offset as u64, write)
+            }
+        } else {
+            transfer_open(entry, ptr, count.min(i32::MAX as u32) as i32, offset as u64, write)
+        };
+    }
+    // The number is for a thread without a process.
+    let fd = u64::MAX;
+    let result = if write {
+        let (vectors, length) = user_vectors(ptr, u64::from(count))?;
+        write_vectors(fd, Some(entry), vectors, length as u64)
+    } else {
+        if u64::from(count) > UIO_MAXIOV {
+            return Err(errno::EINVAL as u64);
+        }
+        match read_vectors(entry, ptr, u64::from(count)) {
+            Some(result) => return result,
+            None => read_each_vector(fd, Some(entry), ptr, u64::from(count)),
+        }
+    };
+    match result {
+        SyscallResult::Ok(moved) => Ok(moved),
+        SyscallResult::Err(error) => Err(error),
+    }
+}
+
+/// One write of the buffers at the end of `entry`, a file with O_APPEND, whose position
+/// stays where it is.
+fn append_vectors(entry: &FileDescriptor, ptr: u64, count: u64) -> Result<u64, u64> {
+    if !entry.writable() {
+        return Err(errno::EBADF as u64);
+    }
+    let (vectors, len) = user_vectors(ptr, count)?;
+    if len == 0 {
+        return Ok(0);
+    }
+    match &entry.kind {
+        FdKind::RegularFile(file) => handlers::append_user_file(file, &entry.open_description(), &vectors, len),
+        FdKind::Ipc(object) => match object.as_any().downcast_ref::<UfsFile>() {
+            Some(file) => file.append_call(len, entry.status_flags(), &mut |part| gather(&vectors, part, true)),
+            None => object.write_whole(len, WriteAt::Append, &mut |part| gather(&vectors, part, false)),
+        },
+        _ => Err(errno::EINVAL as u64),
+    }
+}
+
+/// Whether `entry` is open on a file with contents of its own: on a disk, of a process,
+/// or in memory.
+fn open_file(entry: &FileDescriptor) -> bool {
+    match &entry.kind {
+        FdKind::RegularFile(_) => true,
+        FdKind::Ipc(object) => object.goes_on() || object.as_any().is::<UfsFile>() || object.as_any().is::<DiskFile>(),
+        _ => false,
+    }
 }
 
 pub(super) fn transfer_result(result: Result<u64, u64>) -> SyscallResult {

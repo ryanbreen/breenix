@@ -98,9 +98,12 @@ pub(crate) fn mknodat_path(dirfd: i32, raw: impl AsRef<[u8]>, mode: u32, dev: u6
         Some(bits) => {
             use crate::fs::vfs::acl::{inherit, Created};
             let created = if kind == 0o100000 { Created::File } else { Created::Node };
-            inherit(&*fs, parent.ino, resolved.final_name(), ino, cred.euid, created, bits)
+            inherit(&*fs, parent.ino, resolved.final_name(), ino, cred.euid, created, bits).map(|()| ino)
         }
-        None => Ok(()),
+        None => Ok(ino),
+    });
+    let created = created.and_then(|ino| {
+        super::fs::settle_names(&parent, (kind == 0o100000).then_some((ino, false)))
     });
     match created {
         Ok(()) => {

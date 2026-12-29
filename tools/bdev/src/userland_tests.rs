@@ -279,7 +279,7 @@ fn a_box_without_a_vm_record_reports_its_kernel_in_proc_version() {
     };
     let commit = "0123456789abcdef0123456789abcdef01234567";
     let version = ssh.with_extension("version");
-    let prefix = "Breenix version 0.1.0 (kernel) (rustc nightly) #1";
+    let prefix = "Breenix version 6.12.0-breenix (kernel) (rustc nightly) #1";
     for suffix in ["", "-dirty"] {
         fs::write(&version, format!("{prefix} commit={commit}{suffix}\n")).unwrap();
         let image = booted_image(&remote, None).unwrap();

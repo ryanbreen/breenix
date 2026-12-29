@@ -2,6 +2,8 @@
 use super::*;
 use crate::fs::errno::Errno;
 use crate::process::ProcessId;
+use crate::sync::SleepRwLock;
+use core::sync::atomic::{AtomicU64, Ordering::SeqCst};
 
 /// The inode number of a directory that is no more. No filesystem has it.
 pub(super) const GONE: u64 = u64::MAX;
@@ -163,4 +165,108 @@ pub(super) fn ancestry<'a>(mount: Mount, mut node: Arc<VNode>) -> Result<(Vec<Fr
     prefix.try_reserve(frames.len()).map_err(|_| 12u64)?;
     prefix.extend(frames.into_iter().rev());
     Ok((prefix, space))
+}
+
+/// Renames that are under way, and how many have moved a directory.
+static RENAMING: AtomicU64 = AtomicU64::new(0);
+static MOVED: AtomicU64 = AtomicU64::new(0);
+/// Renames share it, and a walk that they must wait for holds it alone.
+fn renames() -> &'static SleepRwLock<()> {
+    static RENAMES: spin::Once<SleepRwLock<()>> = spin::Once::new();
+    RENAMES.call_once(|| SleepRwLock::new(()))
+}
+
+/// `rename`, which edits names, and `moves`, whether a directory may have got another
+/// place by it. The caller has no filesystem locked.
+pub(crate) fn renaming<T>(rename: impl FnOnce() -> T, moves: impl FnOnce() -> bool) -> T {
+    let _shared = renames().read();
+    renaming_served(rename, moves)
+}
+
+/// `renaming` by a daemon, which no walk waits for: it may be renaming files itself.
+pub(crate) fn renaming_served<T>(rename: impl FnOnce() -> T, moves: impl FnOnce() -> bool) -> T {
+    RENAMING.fetch_add(1, SeqCst);
+    let done = rename();
+    if moves() {
+        MOVED.fetch_add(1, SeqCst);
+    }
+    RENAMING.fetch_sub(1, SeqCst);
+    done
+}
+
+/// What stays the same while no directory gets another place: None when one may just now.
+/// The order of the two reads matters: a rename that ends between them has been counted.
+type Places = Option<(u64, u64)>;
+
+pub(super) fn places() -> Places {
+    (RENAMING.load(SeqCst) == 0).then(|| (MOVED.load(SeqCst), path_cache::topology()))
+}
+
+/// The end of a walk that may not leave the last directory of `root` (openat2(2)'s
+/// RESOLVE_BENEATH and RESOLVE_IN_ROOT), in the last directory of `stack`. While `since`
+/// still holds, each directory is where the walk found it. After a rename it is looked at
+/// again, from the end up. One that is outside by now is EXDEV, as on Linux, or EAGAIN when
+/// the walk took a `..` (`stepped_up`), and so is one that renames leave no time to look at.
+/// Without a `..` Linux never says EAGAIN: after a few looks, renames wait for that walk.
+pub(super) fn stay_below(root: &[Frame<'_>], stack: &[Frame<'_>], stepped_up: bool, since: Places) -> Result<(), u64> {
+    use crate::syscall::errno::EAGAIN;
+    let Some(root) = root.last().map(|frame| frame.node) else { return Ok(()) };
+    let last = stack.iter().rev().map(|frame| frame.node).find(|node| matches!(node, Node::Fs(..) | Node::User(..)));
+    let (Some(last), Node::Fs(..) | Node::User(..)) = (last, root) else { return Ok(()) };
+    let mut since = since;
+    let mut below = Ok(true);
+    let mut still = None;
+    for look in 0..64 {
+        if look == 2 && !stepped_up {
+            still = Some(renames().write());
+        }
+        if since.is_some() && places() == since {
+            return match below {
+                Ok(true) => Ok(()),
+                Ok(false) if !stepped_up => Err(EXDEV as u64),
+                // A directory that is no more is not found by the next walk.
+                Ok(false) | Err(Errno(ENOENT)) => Err(EAGAIN as u64),
+                Err(errno) => Err(errno.into()),
+            };
+        }
+        since = places();
+        below = is_below(root, last);
+    }
+    drop(still);
+    Err(EAGAIN as u64)
+}
+
+/// Whether the directory `node` is `root` or is below it.
+fn is_below(root: Node, mut node: Node) -> Result<bool, Errno> {
+    // Parents that form a loop, as damage can leave them, have no top.
+    for _ in 0..PATH_MAX {
+        if node == root {
+            return Ok(true);
+        }
+        let above = match node {
+            Node::User(mount, ufs_abi::payload::ROOT) => mounts::covered_parent(mount as usize),
+            Node::User(mount, directory) => {
+                let (parent, _) = crate::fs::ufs::path::parent(mount, directory).map_err(|errno| Errno(errno as i32))?;
+                node = Node::User(mount, parent);
+                continue;
+            }
+            Node::Fs(mount, ino) if ino == mount.root_inode() => match mounts::attachment(mount.0) {
+                Some(mounts::Attachment::On(parent, _)) => Some(parent),
+                _ => None,
+            },
+            Node::Fs(mount, ino) => {
+                let held = mounts::filesystem(mount.0)?.open(ino)?;
+                let parent = match crate::fs::vfs::names::removed_from(&held)? {
+                    Some((parent, _)) => parent.ino,
+                    None => held.filesystem.parent(ino)?,
+                };
+                // The top of a filesystem, for a directory that is outside its bind mount.
+                (parent != ino).then_some((mount.0, parent))
+            }
+            Node::Virtual(_) | Node::Object(_) => None,
+        };
+        let Some((mount, ino)) = above else { return Ok(false) };
+        node = Node::Fs(Mount(mount), ino);
+    }
+    Ok(false)
 }
