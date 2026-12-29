@@ -459,6 +459,27 @@ pub(crate) fn resolve_directory_open_from(
     walk_bytes(path, Mode::OpenDirectory { follow }, start, cred)
 }
 
+/// A held directory in which one ordinary name may be looked up without the
+/// physical path that leads to it: the caller may search the directory, and no
+/// virtual filesystem is mounted at the name. The caller still asks the mount
+/// view about the inode it finds. Everything else needs the full walk.
+fn search_held<'a>(
+    name: &[u8],
+    start: &'a WorkingDir,
+    cred: &super::permissions::Credentials,
+    policy: path_cache::OpenCache,
+) -> Option<(Mount, &'a Arc<VNode>, mounts::HeldDirectoryMount)> {
+    let WorkingDir::Fs { mount, dir } = start else { return None };
+    if ROOT_CHANGED.load(Ordering::Acquire) || name.is_empty() || name.len() > NAME_MAX
+        || name.contains(&b'/') || matches!(name, b"." | b"..")
+    {
+        return None;
+    }
+    let mount_view = mounts::held_directory_mount((mount.0, dir.ino), name)?;
+    let parent = live_directory(policy.attrs(dir.filesystem.as_ref(), dir.ino).ok()?).ok()?;
+    cred.may(parent.attrs, 1).then_some((*mount, dir, mount_view))
+}
+
 /// Open a native directory by one ordinary name relative to a held directory.
 /// This lookup needs the parent for search permission, but no physical path.
 /// Links, mounts and names that need a full walk fall back to that walk.
@@ -467,25 +488,35 @@ pub(crate) fn lookup_held_directory(
     start: &WorkingDir,
     cred: &super::permissions::Credentials,
 ) -> Option<(Arc<VNode>, Mount, NodeAttrs)> {
-    let WorkingDir::Fs { mount, dir } = start else { return None };
-    if ROOT_CHANGED.load(Ordering::Acquire) || name.is_empty() || name.len() > NAME_MAX
-        || name.contains(&b'/') || matches!(name, b"." | b"..")
-    {
-        return None;
-    }
-    let mount_view = mounts::held_directory_mount((mount.0, dir.ino), name)?;
     let policy = path_cache::OpenCache::ExistingOnly;
-    let parent = live_directory(policy.attrs(dir.filesystem.as_ref(), dir.ino).ok()?).ok()?;
-    if !cred.may(parent.attrs, 1) {
-        return None;
-    }
+    let (mount, dir, mount_view) = search_held(name, start, cred, policy)?;
     let (node, attrs) = path_cache::lookup_open_with(dir, name, policy).ok()??;
     if attrs.kind != NodeKind::Directory || mount_view.covers_child((mount.0, node.ino))
         || ROOT_CHANGED.load(Ordering::Acquire)
     {
         return None;
     }
-    Some((node, *mount, attrs))
+    Some((node, mount, attrs))
+}
+
+/// The attributes of one ordinary name in a held directory, as
+/// `lookup_held_directory` finds a directory. A symlink to follow, a name that
+/// is not there, and a mount on the name are left to the full walk.
+fn stat_held(
+    name: &[u8],
+    follow: bool,
+    start: &WorkingDir,
+    cred: &super::permissions::Credentials,
+) -> Option<(usize, NodeAttrs)> {
+    let topology = path_cache::topology();
+    let (mount, dir, mount_view) = search_held(name, start, cred, path_cache::OpenCache::Fill)?;
+    let (node, attrs) = path_cache::lookup_terminal(dir, name, follow).ok()??;
+    if (follow && attrs.kind == NodeKind::Symlink) || mount_view.covers_child((mount.0, attrs.ino))
+        || ROOT_CHANGED.load(Ordering::Acquire) || path_cache::topology() != topology
+    {
+        return None;
+    }
+    Some((node.map_or(dir.mount, |node| node.mount), attrs))
 }
 
 pub(crate) fn resolve_attrs_from(
@@ -497,8 +528,9 @@ pub(crate) fn resolve_attrs_from(
     walk_bytes(path, Mode::Attributes { follow }, start, cred)
 }
 
-/// Resolve simple paths from a cached namespace root without allocating a
-/// physical pathname. The full walk handles ancestry, links and crossings.
+/// Resolve simple paths from a cached namespace root, and one name in a held
+/// directory, without allocating a physical pathname. The full walk handles
+/// ancestry, links and crossings.
 pub(crate) fn cached_stat_from(
     path: &[u8],
     follow: bool,
@@ -518,7 +550,7 @@ pub(crate) fn cached_stat_from(
             }
         };
         if !matches!(start, WorkingDir::Root) {
-            return None;
+            return stat_held(path, follow, start, cred);
         }
     }
     #[cfg(all(target_arch = "aarch64", feature = "profile"))]
@@ -1629,7 +1661,7 @@ pub(crate) fn at_namespace_root() -> Result<bool, u64> {
     Ok(!ROOT_CHANGED.load(Ordering::Acquire) || matches!(try_current_dirs()?.1, WorkingDir::Root))
 }
 
-fn try_current_working_dir() -> Result<WorkingDir, u64> {
+pub(crate) fn try_current_working_dir() -> Result<WorkingDir, u64> {
     try_current_dirs().map(|(cwd, _)| cwd)
 }
 

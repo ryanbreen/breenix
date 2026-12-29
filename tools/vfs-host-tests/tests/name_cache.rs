@@ -254,6 +254,98 @@ fn held_directory_unlink_does_not_walk_the_ancestry() {
     assert!(matches!(unlink_held(&root, &held, b"absent", &cred), Err(e) if e == ENOENT as u64));
 }
 
+/// newfstatat(2) of one name in the working directory costs the same at any
+/// depth, and agrees with the full walk on what a mount, a link, a mode, and a
+/// removal make of the name.
+#[test]
+fn held_directory_stat_names_no_ancestor_and_answers_as_the_walk_does() {
+    use crate::fs::native_namei::{cached_stat_from, Mount as MountId};
+    let (_registry, root) = fixture();
+    let mut dir = root.root;
+    for level in 0..8 {
+        dir = root.dir(dir, format!("level-{level}").as_bytes());
+    }
+    let file = root.file(dir, b"file");
+    let child = root.dir(dir, b"child");
+    let link = root.fs.create(dir, b"link", NewNode::Symlink {
+        attrs: InodeAttrs::new(0o777, 0, 0), target: b"file",
+    }).unwrap();
+    let start = WorkingDir::Fs { mount: MountId(root.id), dir: root.fs.open(dir).unwrap() };
+    let user = Credentials::user(2000, 0);
+    let held = |name: &[u8], follow| cached_stat_from(name, follow, Some(&start), &user).map(|(device, attrs)| {
+        assert_eq!(device, root.id);
+        attrs.ino
+    });
+    let walked = |name: &[u8], follow| resolve_attrs_from(name, follow, Some(start.clone()), &user)
+        .map(|resolved| match resolved.target {
+            Target::Inode { ino, .. } => Some(ino),
+            _ => None,
+        });
+
+    assert_eq!(held(b"file", true), Some(file));
+    for (name, follow, ino) in [(&b"file"[..], true, file), (b"child", false, child), (b"link", false, link)] {
+        assert_eq!(held(name, follow), Some(ino));
+        assert_eq!(walked(name, follow), Ok(Some(ino)));
+    }
+    let before = root.passes();
+    let (_, acquisitions) = mount::acquisition_test::count(|| held(b"file", true));
+    assert_eq!(acquisitions, 1, "a held name's stat named its ancestors");
+    assert_eq!(root.passes(), before, "a warm held name's stat entered BreenFS");
+
+    // What one lookup cannot answer goes to the walk.
+    for (name, follow) in [(&b"link"[..], true), (b"absent", false), (b".", false), (b"..", false), (b"child/", false)] {
+        assert_eq!(held(name, follow), None, "{name:?}");
+    }
+    let source = root.dir(root.root, b"source");
+    {
+        let _cover = root.bind(b"/cover", source, child, dir, MountFlags::default());
+        assert_eq!(held(b"child", false), None);
+        assert_eq!(walked(b"child", false), Ok(Some(source)));
+    }
+    root.fs.setattr(dir, SetAttr { mode: Some(0o744), ..SetAttr::default() }).unwrap();
+    assert_eq!(held(b"file", true), None);
+    assert_eq!(walked(b"file", true), Err(EACCES as u64));
+    root.fs.setattr(dir, SetAttr { mode: Some(0o755), ..SetAttr::default() }).unwrap();
+    root.remove(dir, b"file", file, false);
+    assert_eq!(held(b"file", true), None);
+}
+
+/// A directory's remembered name is only a hint: a rename, another directory
+/// under the old name, and a move to another parent are each seen at once.
+/// With a hint that holds, naming it reads no directory.
+#[test]
+fn a_directory_is_named_as_it_is_now_not_as_it_was() {
+    let (_registry, root) = fixture();
+    let parent = root.dir(root.root, b"parent");
+    for sibling in 0..200 {
+        root.dir(parent, format!("sibling-{sibling}").as_bytes());
+    }
+    let dir = root.dir(parent, b"before");
+    let node = root.fs.open(dir).unwrap();
+    let name = || crate::vfs::names::parent_name(&node).map(|(parent, name)| (parent.ino, name)).unwrap();
+    let rename = |from, old: &[u8], to, new: &[u8]| {
+        root.fs.rename(from, old, to, new, RenameMode::Replace, &|_, _, _, _| Ok(())).unwrap();
+    };
+    // The first naming searches the parent, and the second looks the name up.
+    for _ in 0..2 {
+        assert_eq!(name(), (parent, b"before".to_vec()));
+    }
+    let before = root.passes();
+    assert_eq!(name(), (parent, b"before".to_vec()));
+    let passes = root.passes() - before;
+    assert!(passes <= 2, "a name that still holds took {passes} mount passes");
+
+    rename(parent, b"before", parent, b"after");
+    assert_eq!(name(), (parent, b"after".to_vec()));
+    root.dir(parent, b"before");
+    rename(parent, b"after", parent, b"again");
+    rename(parent, b"before", parent, b"after");
+    assert_eq!(name(), (parent, b"again".to_vec()));
+    rename(parent, b"again", root.root, b"again");
+    root.dir(parent, b"again");
+    assert_eq!(name(), (root.root, b"again".to_vec()));
+}
+
 /// The edit needs no physical pathname, so a held directory whose own path
 /// is longer than PATH_MAX still unlinks a name: POSIX bounds ENAMETOOLONG
 /// by the pathname given.
