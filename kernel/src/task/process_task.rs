@@ -2112,12 +2112,12 @@ impl PendingProcessReclaim {
 }
 
 /// Copy each receipt of `queue` out under its lock, appending to `out` and
-/// its roots to `roots`; false when they do not fit.
+/// its roots to `roots`. Returns how many did not fit.
 fn census_queue(
     queue: super::receipt_census::Queue,
     out: &mut crate::fs::procfs::report::Rows<'_, ReceiptSnapshot>,
     roots: &mut crate::fs::procfs::report::Rows<'_, u64>,
-) -> bool {
+) -> usize {
     let lock = match queue {
         super::receipt_census::Queue::Pending => &PENDING_PROCESS_RECLAIMS,
         super::receipt_census::Queue::Parked => &PARKED_PROCESS_RECLAIMS,
@@ -2125,7 +2125,13 @@ fn census_queue(
     crate::arch_without_interrupts(|| {
         let receipts = lock.lock();
         let snapshot = scheduler::RetirementSnapshot::capture();
-        receipts.iter().all(|receipt| receipt.census_snapshot(queue, &snapshot, roots).is_some_and(|row| out.push(row)))
+        let copied = receipts
+            .iter()
+            .take_while(|receipt| {
+                !out.is_full() && receipt.census_snapshot(queue, &snapshot, roots).is_some_and(|row| out.push(row))
+            })
+            .count();
+        receipts.len() - copied
     })
 }
 
@@ -2139,10 +2145,9 @@ const CENSUS_ROOTS: usize = 512;
 /// scheduler's and the process manager's locks are asked after both are
 /// released, as the drain asks them after its scan. A receipt the drain has
 /// taken out of the queue at that moment is in neither copy. The copies are
-/// in `scratch`, so the frames report takes no heap block (#3714): more
-/// receipts than `CENSUS_RECEIPTS`, or roots than `CENSUS_ROOTS`, do not fit
-/// and fail the report with `fmt::Error`, as a row that does not fit its
-/// text does.
+/// in `scratch`, so the frames report takes no heap block (#3714). The
+/// receipts past `CENSUS_RECEIPTS`, or past `CENSUS_ROOTS` roots, which a load
+/// of ending processes queues within a second, count as omitted.
 pub fn reclaim_receipt_census(
     text: &mut dyn core::fmt::Write,
     scratch: &mut crate::fs::procfs::report::Scratch<'_>,
@@ -2151,9 +2156,8 @@ pub fn reclaim_receipt_census(
 
     let mut snapshots = scratch.rows(CENSUS_RECEIPTS);
     let mut roots = scratch.rows(CENSUS_ROOTS);
-    if !census_queue(Queue::Pending, &mut snapshots, &mut roots) || !census_queue(Queue::Parked, &mut snapshots, &mut roots) {
-        return Err(core::fmt::Error);
-    }
+    let omitted = census_queue(Queue::Pending, &mut snapshots, &mut roots)
+        + census_queue(Queue::Parked, &mut snapshots, &mut roots);
     let roots = roots.as_slice();
     for receipt in snapshots.as_slice() {
         let held = &roots[receipt.roots.0..receipt.roots.1];
@@ -2168,6 +2172,9 @@ pub fn reclaim_receipt_census(
             },
         );
         writeln!(text, "{}", Row { pid: receipt.pid, queue: receipt.queue, failures: receipt.failures, wait })?;
+    }
+    if omitted != 0 {
+        writeln!(text, "receipt rows omitted={omitted}")?;
     }
     Ok(())
 }
