@@ -16,13 +16,16 @@ pub mod vec{pub use std::vec::Vec;}
 use std::{collections::BTreeSet,sync::Mutex};
 #[derive(Debug,PartialEq)]pub enum SyscallResult{Ok(u64),Err(u64)}
 pub mod errno{pub const EINVAL:u32=22;pub const ESRCH:u32=3;}
-pub mod ipc{pub mod fd{pub const MAX_FDS:usize=4096;}}
+pub mod ipc{pub mod fd{pub const MAX_FDS:usize=4096;pub mod flags{pub const FD_CLOEXEC:u32=1;}}}
 static TABLE:Mutex<BTreeSet<i32>>=Mutex::new(BTreeSet::new());
+static MARKED:Mutex<Vec<i32>>=Mutex::new(Vec::new());static UNSHARED:Mutex<u32>=Mutex::new(0);
 static CLOSED:Mutex<Vec<i32>>=Mutex::new(Vec::new());
 pub mod task{pub mod scheduler{pub fn current_thread_id()->Option<u64>{Some(1)}}}
-pub struct Table;impl Table{fn get(&self,n:i32)->Option<()>{TABLE.lock().unwrap().contains(&n).then_some(())}}
+pub struct Table;impl Table{fn get_fd_flags(&self,n:i32)->Result<u32,i32>{TABLE.lock().unwrap().contains(&n).then_some(0).ok_or(9)}
+fn set_fd_flags(&self,n:i32,flags:u32)->Result<(),i32>{assert_eq!(flags,1);MARKED.lock().unwrap().push(n);Ok(())}
+fn unshare(&self)->Result<(),i32>{*UNSHARED.lock().unwrap()+=1;Ok(())}}
 pub struct Process{fd_table:Table}pub struct Manager;
-impl Manager{fn find_process_by_thread(&self,_:u64)->Option<(u64,Process)>{Some((1,Process{fd_table:Table}))}}
+impl Manager{fn find_process_by_thread_mut(&mut self,_:u64)->Option<(u64,Process)>{Some((1,Process{fd_table:Table}))}}
 pub mod process{pub fn manager()->Option<super::Manager>{Some(super::Manager)}}
 pub mod pipe{use super::*;pub fn sys_close(fd:i32)->SyscallResult{assert!(TABLE.lock().unwrap().remove(&fd));CLOSED.lock().unwrap().push(fd);SyscallResult::Ok(0)}}
 #[path="IMPL"]mod implementation;
@@ -32,7 +35,13 @@ pub mod pipe{use super::*;pub fn sys_close(fd:i32)->SyscallResult{assert!(TABLE.
   assert_eq!(implementation::sys_close_range(first,last,flags),SyscallResult::Ok(0));
   assert_eq!(*CLOSED.lock().unwrap(),expected);
  }
- for (first,last,flags) in [(8,7,0),(0,u32::MAX,1)]{
+ // 4 is CLOSE_RANGE_CLOEXEC, which closes nothing yet, and 2 CLOSE_RANGE_UNSHARE.
+ *TABLE.lock().unwrap()=BTreeSet::from([0,3,7]);CLOSED.lock().unwrap().clear();
+ assert_eq!(implementation::sys_close_range(1,u32::MAX,4),SyscallResult::Ok(0));
+ assert_eq!((MARKED.lock().unwrap().clone(),CLOSED.lock().unwrap().len(),*UNSHARED.lock().unwrap()),(vec![3,7],0,0));
+ assert_eq!(implementation::sys_close_range(7,7,2),SyscallResult::Ok(0));
+ assert_eq!((CLOSED.lock().unwrap().clone(),*UNSHARED.lock().unwrap()),(vec![7],1));
+ for (first,last,flags) in [(8,7,0),(0,u32::MAX,1),(0,u32::MAX,8)]{
   let before=TABLE.lock().unwrap().clone();assert_eq!(implementation::sys_close_range(first,last,flags),SyscallResult::Err(22));assert_eq!(*TABLE.lock().unwrap(),before);
  }
 }

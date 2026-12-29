@@ -73,6 +73,8 @@ pub struct Mapping {
     pub image_data_size: u64,
     /// Framebuffer mmap info, if the space has an mmap'd framebuffer.
     pub fb_mmap: Option<crate::process::process::FbMmapInfo>,
+    /// The contexts of io_setup(2), which end with the space.
+    pub asynchronous: Vec<Arc<crate::syscall::aio::Context>>,
     /// The resource limits of the process this space was made for, which the
     /// space's GPU reservations are charged to. A change is held to the
     /// caller's (`caller_limits`).
@@ -101,6 +103,7 @@ impl Mapping {
             stack_bytes: AtomicU64::new(0),
             image_data_size: 0,
             fb_mmap: None,
+            asynchronous: Vec::new(),
             limits,
             space: 0,
             group,

@@ -18,9 +18,9 @@ use super::slots::Slot;
 
 const MAX_LEVEL: u8 = 7;
 const MAX_PAYLOAD: usize = 6144;
-/// FS_IMMUTABLE_FL, FS_APPEND_FL and FS_NODUMP_FL (ioctl_iflags(2)), the inode
-/// flags BreenFS stores at INODE bytes 112..116.
-const INODE_FLAGS: u32 = 0x10 | 0x20 | 0x40;
+/// FS_IMMUTABLE_FL, FS_APPEND_FL, FS_NODUMP_FL, FS_SYNC_FL, and FS_DIRSYNC_FL
+/// (ioctl_iflags(2)), the inode flags BreenFS stores at INODE bytes 112..116.
+const INODE_FLAGS: u32 = 0x10 | 0x20 | 0x40 | 8 | 0x1_0000;
 /// The POSIX ACL marks BreenFS stores at INODE bytes 116..120: ACCESS (1)
 /// and DEFAULT (2), the system.posix_acl_* attributes the inode has (acl(5)).
 const INODE_ACL: u32 = 1 | 2;
@@ -411,7 +411,7 @@ impl Walk<'_> {
                     bad.push("INODE offset is not 0".into());
                 }
                 if size(128, &mut bad) && u32_at(p, 112) & !INODE_FLAGS != 0 {
-                    bad.push(format!("INODE flags {:#x} beyond immutable, append-only and nodump", u32_at(p, 112)));
+                    bad.push(format!("INODE flags {:#x} beyond immutable, append-only, nodump, sync, and dirsync", u32_at(p, 112)));
                 }
                 if p.len() == 128 && u32_at(p, 116) & !INODE_ACL != 0 {
                     bad.push(format!("INODE ACL marks {:#x} beyond access and default", u32_at(p, 116)));

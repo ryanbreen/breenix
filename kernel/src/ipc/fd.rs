@@ -675,9 +675,20 @@ impl FileDescriptor {
     /// This entry on an open file description of its own, so a path-only
     /// handle keeps no flock, write-open count or epoll watch alive. It still
     /// holds the mount.
-    pub(crate) fn detached(mut self) -> Result<Self, u64> {
+    pub(crate) fn detached(self) -> Result<Self, u64> {
+        let status = self.status_flags();
+        self.describe(status)
+    }
+
+    /// This entry for one call that asks for other status flags than the open file has
+    /// (preadv2(2)).
+    pub(crate) fn with_status(&self, status: u32) -> Result<Self, u64> {
+        self.try_snapshot().map_err(|errno| errno as u64)?.describe(status)
+    }
+
+    fn describe(mut self, status: u32) -> Result<Self, u64> {
         let mount = self.mount().map(|held| held.again());
-        self.description = Arc::try_new(OpenFileDescription::new(self.status_flags())).map_err(|_| 12u64)?;
+        self.description = Arc::try_new(OpenFileDescription::new(status)).map_err(|_| 12u64)?;
         Ok(self.on_mount(mount))
     }
 
@@ -1406,6 +1417,11 @@ impl FdTable {
     /// Whether `other` is a handle to this same table.
     pub fn is_same_table(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.shared, &other.shared)
+    }
+
+    /// What stands for the table that this is a handle to (kcmp(2)).
+    pub(crate) fn identity(&self) -> usize {
+        Arc::as_ptr(&self.shared) as usize
     }
 
     /// Whether another row holds a handle to this table.

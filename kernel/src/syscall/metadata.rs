@@ -78,7 +78,7 @@ pub(crate) fn resolve_at(
     follow: bool,
     cred: &Credentials,
 ) -> Result<namei::Resolved<alloc::vec::Vec<u8>>, u64> {
-    let start = super::at_path::directory_start(fd, path.starts_with(b"/"), directory)?;
+    let start = super::at_path::directory_start(fd, namei::from_root(path, cred), directory)?;
     namei::resolve_from(path, follow, start, cred)
 }
 
@@ -90,7 +90,7 @@ pub(crate) fn resolve_open_create_at(
     follow: bool,
     cred: &Credentials,
 ) -> Result<namei::Resolved<alloc::vec::Vec<u8>>, u64> {
-    let start = super::at_path::directory_start(fd, path.starts_with(b"/"), directory)?;
+    let start = super::at_path::directory_start(fd, namei::from_root(path, cred), directory)?;
     namei::resolve_open_create_from(path, follow, start, cred)
 }
 
@@ -100,15 +100,16 @@ pub(crate) fn resolve_attrs_at(
     follow: bool,
     cred: &Credentials,
 ) -> Result<namei::Resolved<alloc::vec::Vec<u8>>, u64> {
-    let start = super::at_path::directory_start(fd, path.starts_with(b"/"), directory)?;
+    let start = super::at_path::directory_start(fd, namei::from_root(path, cred), directory)?;
     namei::resolve_attrs_from(path, follow, start, cred)
 }
 
 pub(crate) fn directory_open_start_at(
     fd: i32,
     path: &[u8],
+    cred: &Credentials,
 ) -> Result<Option<namei::WorkingDir>, u64> {
-    held_start(fd, path, |fd| {
+    held_start(fd, namei::from_root(path, cred), |fd| {
         directory_with_cache(descriptor_entry(fd)?, vfs::path_cache::OpenCache::ExistingOnly)
     })
 }
@@ -118,13 +119,13 @@ pub(crate) fn directory_open_start_at(
 /// below a descriptor, and need not name every directory above.
 fn held_start(
     fd: i32,
-    path: &[u8],
+    absolute: bool,
     lookup: impl FnOnce(i32) -> Result<namei::WorkingDir, u64>,
 ) -> Result<Option<namei::WorkingDir>, u64> {
-    if fd == AT_FDCWD && !path.starts_with(b"/") {
+    if fd == AT_FDCWD && !absolute {
         return namei::try_current_working_dir().map(Some);
     }
-    super::at_path::directory_start(fd, path.starts_with(b"/"), lookup)
+    super::at_path::directory_start(fd, absolute, lookup)
 }
 
 pub(crate) enum StatTarget {
@@ -140,7 +141,7 @@ pub(crate) fn resolve_stat_at(
 ) -> Result<StatTarget, u64> {
     #[cfg(all(target_arch = "aarch64", feature = "profile"))]
     let mut lap = crate::profile::Lap::start();
-    let start = held_start(fd, path, directory)?;
+    let start = held_start(fd, path.starts_with(b"/"), directory)?;
     #[cfg(all(target_arch = "aarch64", feature = "profile"))]
     lap.lap(crate::profile::WORK_STAT_R_START);
     if let Some((device, attrs)) = namei::cached_stat_from(path, follow, start.as_ref(), cred) {

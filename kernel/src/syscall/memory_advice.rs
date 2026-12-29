@@ -304,8 +304,15 @@ pub(crate) fn populate(start: u64, end: u64) -> Result<(), u64> {
     populated
 }
 
-pub fn sys_mlock(addr: u64, length: u64) -> SyscallResult {
+/// mlock2(2), and with no flags mlock(2).
+pub fn sys_mlock2(addr: u64, length: u64, flags: u32) -> SyscallResult {
+    /// Lock each page once something uses it.
+    const ONFAULT: u32 = 1;
+    let on_fault = flags & ONFAULT != 0;
     result((|| {
+        if flags & !ONFAULT != 0 {
+            return Err(EINVAL as u64);
+        }
         let (start, end) = range(addr, length, false)?;
         {
             let space = current_space()?;
@@ -314,7 +321,10 @@ pub fn sys_mlock(addr: u64, length: u64) -> SyscallResult {
             if !covered(p, start, end) {
                 return Err(ENOMEM as u64);
             }
-            p.tables.memory_locks.insert(start, end)?;
+            p.tables.memory_locks.insert_as(start, end, on_fault)?;
+        }
+        if on_fault {
+            return Ok(());
         }
         // On OOM Linux may have locked only part of the range; keep the
         // reservation until munlock rather than exposing resident pages to discard.
@@ -500,6 +510,9 @@ fn dontneed_pass(start: u64, end: u64, pass: Pass) -> Result<(), u64> {
 
 /// madvise(2) MADV_PAGEOUT, from the Rust libc crate.
 const MADV_PAGEOUT: u64 = 21;
+/// No signal writes a core file here, so these two have nothing to change.
+const MADV_DONTDUMP: u64 = 16;
+const MADV_DODUMP: u64 = 17;
 
 /// MADV_PAGEOUT for the shared file mappings in the range: ask for the
 /// writeback of their dirty pages, as msync(MS_ASYNC) does. EINVAL when one has
@@ -539,7 +552,7 @@ fn write_back_files(start: u64, end: u64) -> Result<(), u64> {
 
 pub fn sys_madvise(addr: u64, length: u64, advice: u64) -> SyscallResult {
     let advice = u64::from(advice as u32);
-    if !matches!(advice, 0..=4 | 8..=11 | MADV_PAGEOUT) {
+    if !matches!(advice, 0..=4 | 8..=11 | MADV_DONTDUMP | MADV_DODUMP | MADV_PAGEOUT) {
         return SyscallResult::Err(EINVAL as u64);
     }
     result((|| {

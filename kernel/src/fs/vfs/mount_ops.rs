@@ -251,7 +251,9 @@ pub fn info(space: usize, within: &[u8]) -> Result<Vec<u8>, Errno> {
                 device = device_number(node.mount, node.ino);
                 (root, _) = names::path_from(fs.root()?, &node)?;
                 read_only = fs.failure().is_some() || fs.read_only()?;
-                fs.super_options(&mut options).map_err(out_of_memory)?;
+                core::fmt::Write::write_str(&mut options, crate::fs::attrs::inode_flags::mount_options(fs.sync_flags()))
+                    .and_then(|()| fs.super_options(&mut options))
+                    .map_err(out_of_memory)?;
             }
             None if row.user => device = registry::user_device(row.device_id),
             None => {}

@@ -835,6 +835,23 @@ pub(super) fn socket_send_from(
     send_all(sk, len, 0, nonblock, None, || Ok(SendControl::default()), fill)
 }
 
+/// Hand up to `count` bytes that a stream socket received to `deliver`, which takes
+/// each piece whole or fails (splice). A piece that it refused stays in the socket.
+pub(super) fn socket_receive_into(
+    sk: &Arc<Socket>,
+    count: usize,
+    nonblock: bool,
+    deliver: &mut dyn FnMut(&[u8]) -> Result<(), i32>,
+) -> Result<usize, i32> {
+    if sk.kind != SOCK_STREAM {
+        return Err(EINVAL);
+    }
+    let mut msg = new_recv(count, 0, nonblock);
+    let received = receive_bytes(sk, &mut msg, &mut |_, bytes| deliver(bytes));
+    discard_rights(core::mem::take(&mut msg.rights));
+    received
+}
+
 /// write(2) on a TCP socket, before creating a generic descriptor snapshot.
 pub(crate) fn tcp_socket_write(
     sk: &Arc<Socket>,

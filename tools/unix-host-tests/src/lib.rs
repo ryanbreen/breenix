@@ -77,6 +77,9 @@ pub mod syscall {
     pub mod fs {
         pub const S_IFSOCK: u32 = 0o140000;
         pub fn tell_created<T>(_: &T, _: bool) {}
+        pub fn settle_names<T>(_: &T, _: Option<(u64, bool)>) -> Result<(), crate::namespace_support::errno::Errno> {
+            Ok(())
+        }
     }
     pub mod userptr {
         pub fn copy_from_user<T: Copy>(ptr: *const T) -> Result<T, u64> {

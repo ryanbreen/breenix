@@ -139,18 +139,55 @@ pub mod inode_flags {
     pub const APPEND: u32 = 0x20;
     /// FS_NODUMP_FL ('d'): dump(8) leaves the file out; the kernel only keeps it.
     pub const NODUMP: u32 = 0x40;
+    /// FS_SYNC_FL ('S'): each change to the file is on the disk when the call that made
+    /// it returns, as with the mount option sync (`syscall::synced`).
+    pub const SYNC: u32 = 8;
+    /// FS_DIRSYNC_FL ('D'): so is each change to the directory's names, as with the
+    /// mount option dirsync.
+    pub const DIRSYNC: u32 = 0x1_0000;
     /// The flags BreenFS and ext2 keep. FS_IOC_SETFLAGS refuses the others.
-    pub const SUPPORTED: u32 = IMMUTABLE | APPEND | NODUMP;
+    pub const SUPPORTED: u32 = IMMUTABLE | APPEND | NODUMP | SYNC | DIRSYNC;
     /// The flags only CAP_LINUX_IMMUTABLE sets or clears, and that keep a file's names, links and metadata.
     pub const FIXED: u32 = IMMUTABLE | APPEND;
 
+    /// Whether SYNC or DIRSYNC was seen since the boot, on a file, a directory, or a mount.
+    /// Until then no write asks whether its file has it. `note` sees each directory
+    /// whose names change and each file that opens for writing.
+    static AT_ONCE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+    pub fn note(flags: u32) {
+        if flags & (SYNC | DIRSYNC) != 0 {
+            AT_ONCE.store(true, core::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    /// SYNC and DIRSYNC of a mount as /proc/mounts shows them.
+    pub fn mount_options(flags: u32) -> &'static str {
+        match (flags & SYNC != 0, flags & DIRSYNC != 0) {
+            (false, false) => "",
+            (true, false) => ",sync",
+            (false, true) => ",dirsync",
+            (true, true) => ",sync,dirsync",
+        }
+    }
+
+    #[inline]
+    pub fn any_at_once() -> bool {
+        AT_ONCE.load(core::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// What a new file, or with `directory` a new directory, has from the directory that it is made in.
+    pub fn inherited(parent: u32, directory: bool) -> u32 {
+        parent & if directory { SYNC | DIRSYNC } else { SYNC }
+    }
+
     /// The `fsxattr` of a file with `flags`: fsx_xflags, fsx_extsize,
     /// fsx_nextents, fsx_projid, fsx_cowextsize, and padding, with
-    /// FS_XFLAG_IMMUTABLE 8, FS_XFLAG_APPEND 0x10, and FS_XFLAG_NODUMP 0x80
+    /// FS_XFLAG_IMMUTABLE 8, FS_XFLAG_APPEND 0x10, FS_XFLAG_SYNC 0x20, and FS_XFLAG_NODUMP 0x80
     /// as Debian 13 shows them. No file here has a project number, so each is
     /// in project 0, as on a Linux file system without project quotas.
     pub fn extended(flags: u32) -> [u32; 7] {
-        let shown = [(IMMUTABLE, 8), (APPEND, 0x10), (NODUMP, 0x80)];
+        let shown = [(IMMUTABLE, 8), (APPEND, 0x10), (SYNC, 0x20), (NODUMP, 0x80)];
         let xflags = shown.iter().filter(|(own, _)| flags & own != 0).map(|(_, x)| x).sum();
         [xflags, 0, 0, 0, 0, 0, 0]
     }
@@ -161,14 +198,16 @@ pub mod inode_flags {
 
     /// FS_IOC_SETFLAGS from `flags` to `new`: a caller that `owns` the file, or has
     /// CAP_FOWNER, may change flags (ioctl_iflags(2)), and only one with
-    /// CAP_LINUX_IMMUTABLE (`fixes`) the fixed ones; EOPNOTSUPP for a flag no filesystem here keeps.
-    pub fn may_set(flags: u32, new: u32, owns: bool, fixes: bool) -> Result<(), i32> {
-        if new & !SUPPORTED != 0 {
+    /// CAP_LINUX_IMMUTABLE (`fixes`) the fixed ones; EOPNOTSUPP for a flag no filesystem here keeps,
+    /// or that only a `directory` has.
+    pub fn may_set(flags: u32, new: u32, directory: bool, owns: bool, fixes: bool) -> Result<(), i32> {
+        if new & !SUPPORTED != 0 || new & DIRSYNC != 0 && !directory {
             return Err(EOPNOTSUPP);
         }
         if !owns || (!fixes && (flags ^ new) & FIXED != 0) {
             return Err(EPERM);
         }
+        note(new);
         Ok(())
     }
 
@@ -180,6 +219,7 @@ pub mod inode_flags {
         if !writes {
             return Ok(());
         }
+        note(flags);
         if flags & IMMUTABLE != 0 || (flags & APPEND != 0 && (open & O_APPEND == 0 || open & O_TRUNC != 0)) {
             return Err(EPERM);
         }
@@ -215,6 +255,7 @@ pub mod inode_flags {
     /// A change to the entries of a directory with `flags`: an immutable one
     /// refuses each change, and an append-only one refuses a removal.
     pub fn may_edit_entries(flags: u32, removing: bool) -> Result<(), i32> {
+        note(flags);
         if flags & IMMUTABLE != 0 || (removing && flags & APPEND != 0) { Err(EPERM) } else { Ok(()) }
     }
 }
@@ -226,16 +267,18 @@ mod inode_flag_tests {
     #[test]
     fn only_owners_change_flags_and_the_fixed_ones_need_a_capability() {
         // With both rights any supported flag may be set; an unsupported one is EOPNOTSUPP.
-        assert_eq!(may_set(0, IMMUTABLE | APPEND | NODUMP, true, true), Ok(()));
-        assert_eq!(may_set(0, 0x0001_0000, true, true), Err(EOPNOTSUPP));
+        assert_eq!(may_set(0, IMMUTABLE | APPEND | NODUMP | SYNC, false, true, true), Ok(()));
+        assert_eq!(may_set(0, 0x0001_0000, false, true, true), Err(EOPNOTSUPP));
+        assert_eq!(may_set(0, 0x0001_0000, true, true, true), Ok(()));
+        assert_eq!(may_set(0, 0x80, true, true, true), Err(EOPNOTSUPP));
         // The owner may change NODUMP, but not IMMUTABLE or APPEND either way.
-        assert_eq!(may_set(0, NODUMP, true, false), Ok(()));
-        assert_eq!(may_set(0, IMMUTABLE, true, false), Err(EPERM));
-        assert_eq!(may_set(APPEND, 0, true, false), Err(EPERM));
-        assert_eq!(may_set(APPEND, APPEND | NODUMP, true, false), Ok(()));
+        assert_eq!(may_set(0, NODUMP, false, true, false), Ok(()));
+        assert_eq!(may_set(0, IMMUTABLE, false, true, false), Err(EPERM));
+        assert_eq!(may_set(APPEND, 0, false, true, false), Err(EPERM));
+        assert_eq!(may_set(APPEND, APPEND | NODUMP, false, true, false), Ok(()));
         // Another user's change is refused, also with CAP_LINUX_IMMUTABLE alone.
-        assert_eq!(may_set(0, NODUMP, false, false), Err(EPERM));
-        assert_eq!(may_set(0, IMMUTABLE, false, true), Err(EPERM));
+        assert_eq!(may_set(0, NODUMP, false, false, false), Err(EPERM));
+        assert_eq!(may_set(0, IMMUTABLE, false, false, true), Err(EPERM));
     }
 
     #[test]

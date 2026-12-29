@@ -1141,7 +1141,7 @@ impl FileSystem for Fat {
     fn remount(&self, read_only: bool, data: &[u8]) -> Result<(), Errno> {
         let options = {
             let state = self.state.read();
-            FatOptions::parse(data, state.options)?
+            FatOptions::parse(data, FatOptions { sync: 0, ..state.options })?
         };
         if read_only {
             self.stop()?;
@@ -1158,8 +1158,14 @@ impl FileSystem for Fat {
             self.stopped.store(false, Ordering::Release);
             self.read_only.store(false, Ordering::Release);
         }
-        self.enter()?.options.noatime = options.noatime;
+        let mut state = self.enter()?;
+        state.options.noatime = options.noatime;
+        state.options.sync = options.sync;
         Ok(())
+    }
+
+    fn sync_flags(&self) -> u32 {
+        self.state.read().options.sync
     }
 
     fn super_options(&self, out: &mut dyn core::fmt::Write) -> core::fmt::Result {

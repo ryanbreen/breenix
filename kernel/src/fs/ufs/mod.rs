@@ -480,11 +480,13 @@ fn mount(source: u64, target: u64, fstype: u64, flags: u64, data: u64) -> Result
     if let Some(kind) = disk_mount::kind(&fstype) {
         return disk_mount::mount(kind, source, target, flags, &words, data, &cred);
     }
+    if &fstype[..] == b"breenfs" {
+        return crate::fs::breenfs::mount::mount(source, target, flags, &words, data, &cred);
+    }
     if disk != 0 {
         return Err(EINVAL as u64);
     }
     match &fstype[..] {
-        b"breenfs" => return crate::fs::breenfs::mount::mount(source, target, flags, data, &cred),
         b"tmpfs" => return mount_ops::tmpfs(source, target, flags, data, &cred),
         b"proc" => return mount_ops::procfs(source, target, flags, data, &cred),
         b"ufs" => {}

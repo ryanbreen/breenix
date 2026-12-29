@@ -460,6 +460,11 @@ impl FileSystem for Ext2Adapter {
     }
 
     #[cfg(not(test))]
+    fn sync_flags(&self) -> u32 {
+        read_mount(self.mount).map_or(0, |guard| guard.as_ref().map_or(0, Ext2Fs::sync_flags))
+    }
+
+    #[cfg(not(test))]
     fn super_options(&self, out: &mut dyn core::fmt::Write) -> core::fmt::Result {
         let noatime = read_mount(self.mount).is_ok_and(|guard| guard.as_ref().is_some_and(Ext2Fs::keeps_atime));
         out.write_str(if noatime { ",noatime" } else { "" })

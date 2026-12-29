@@ -666,7 +666,7 @@ struct TimePair {
     sec: i64,
     fraction: i64,
 }
-fn duration(ptr: u64, scale: i64) -> Result<Option<u64>, u64> {
+pub(super) fn duration(ptr: u64, scale: i64) -> Result<Option<u64>, u64> {
     if ptr == 0 {
         return Ok(None);
     }

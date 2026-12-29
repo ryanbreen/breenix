@@ -50,7 +50,8 @@
 
 use crate::fs::vfs::mount as mounts;
 use crate::fs::vfs::{path_cache, FileSystem, NodeAttrs, NodeKind, VNode};
-use crate::syscall::errno::{EIO, ELOOP, ENAMETOOLONG, ENOENT, ENOTDIR};
+use super::permissions::resolve;
+use crate::syscall::errno::{EIO, ELOOP, ENAMETOOLONG, ENOENT, ENOTDIR, EXDEV};
 use alloc::borrow::Cow;
 use alloc::string::String;
 use alloc::sync::Arc;
@@ -869,6 +870,45 @@ fn walk_with_unlink(
     walk_in(&mounts::NamespaceView::live(cred.space), &mut false, path, mode, start.as_ref(), cred, unlink)
 }
 
+/// Whether `path` starts at the root directory, and not at a directory that the caller
+/// gave: with RESOLVE_IN_ROOT that one stands for the root.
+pub(crate) fn from_root(path: &[u8], cred: &super::permissions::Credentials) -> bool {
+    path.starts_with(b"/") && cred.resolve & resolve::IN_ROOT == 0
+}
+
+/// Whether a walk may follow a symbolic link, whose target is `absolute` or not.
+fn may_take_link(resolve: u32, absolute: bool) -> Result<(), u64> {
+    if resolve & resolve::NO_SYMLINKS != 0 {
+        Err(ELOOP as u64)
+    } else if absolute && resolve & (resolve::BENEATH | resolve::NO_XDEV) != 0 {
+        Err(EXDEV as u64)
+    } else {
+        Ok(())
+    }
+}
+
+/// `may_take_link` for a link of /proc that leads to an open file or a directory itself.
+fn may_take_magic_link(resolve: u32) -> Result<(), u64> {
+    if resolve & (resolve::NO_SYMLINKS | resolve::NO_MAGICLINKS) != 0 {
+        Err(ELOOP as u64)
+    } else if resolve != 0 {
+        Err(EXDEV as u64)
+    } else {
+        Ok(())
+    }
+}
+
+/// The mount that the walk stands in.
+fn mount_of(stack: &[Frame<'_>], here: &mounts::Here<'_>) -> Option<usize> {
+    let id = |node: &Node| match *node {
+        Node::Fs(mount, _) => Some(mount.0),
+        Node::User(mount, _) => Some(mount as usize),
+        Node::Virtual(mount) => mount.map(|(id, _)| id),
+        Node::Object(id) => Some(id),
+    };
+    stack.iter().rev().find_map(|frame| id(&frame.node)).or_else(|| id(&namespace_root(here)))
+}
+
 /// One walk on one view; `edited` records that the unlink callback answered,
 /// after which the walk may not start again.
 fn walk_in(
@@ -880,7 +920,10 @@ fn walk_in(
     cred: &super::permissions::Credentials,
     unlink: Option<&TerminalUnlink<'_>>,
 ) -> Result<Option<Resolved<Vec<u8>>>, u64> {
-    let absolute = path.starts_with(b"/");
+    let absolute = from_root(path, cred);
+    if absolute && cred.resolve & resolve::BENEATH != 0 {
+        return Err(EXDEV as u64);
+    }
     // An absolute directory open's full walk, timed by piece.
     #[cfg(all(target_arch = "aarch64", feature = "profile"))]
     let profiled = absolute && matches!(mode, Mode::OpenDirectory { .. });
@@ -902,7 +945,7 @@ fn walk_in(
     } else {
         (WorkingDir::Root, WorkingDir::Root)
     };
-    if absolute && unlink.is_none()
+    if absolute && unlink.is_none() && cred.resolve == 0
         && matches!(mode, Mode::Lookup { .. } | Mode::OpenDirectory { .. } | Mode::Attributes { .. })
     {
         if let Some(resolved) = walk_cached_prefix(view, &root, path, mode, cred) {
@@ -930,13 +973,21 @@ fn walk_in(
     // A caller that has changed its root is not led into another namespace,
     // whose directories cannot be below that root.
     let chrooted = !matches!(root, WorkingDir::Root);
-    let (root, root_space) = frames_with_cache(&root, open_cache, own)?;
+    let (mut root, mut root_space) = frames_with_cache(&root, open_cache, own)?;
     // `space` is the mount namespace of the directories in `stack`.
     let (mut stack, mut space) = if absolute {
         (copy_frames(&root)?, root_space)
     } else {
         frames_with_cache(start, open_cache, own)?
     };
+    if cred.resolve & (resolve::BENEATH | resolve::IN_ROOT) != 0 {
+        (root, root_space) = (copy_frames(&stack)?, space);
+    }
+    // With RESOLVE_NO_XDEV, the mount to stay in.
+    let stays = |stack: &[Frame<'_>], space: usize| {
+        (cred.resolve & resolve::NO_XDEV != 0).then(|| mount_of(stack, &mounts::Here::new(view, Some(space))))
+    };
+    let first_mount = stays(&stack, space);
     let mut trailing_slash = path.ends_with(b"/");
     let follow_final = match mode {
         Mode::Lookup { follow, .. } | Mode::OpenDirectory { follow } | Mode::Attributes { follow } => follow || trailing_slash,
@@ -961,6 +1012,9 @@ fn walk_in(
     entry_piece(crate::profile::WORK_UW_FRAMES, crate::profile::WORK_EW_FRAMES);
 
     while let Some(name) = pending.pop() {
+        if stays(&stack, space) != first_mount {
+            return Err(EXDEV as u64);
+        }
         let is_final = pending.is_empty();
         let previous_attrs = component_attrs.take();
         let mut parent_cache = open_cache;
@@ -1025,7 +1079,11 @@ fn walk_in(
             }
             b".." => {
                 final_part = FinalPart::ParentDir;
-                if !is_root(&stack, &root) {
+                if is_root(&stack, &root) {
+                    if cred.resolve & resolve::BENEATH != 0 {
+                        return Err(EXDEV as u64);
+                    }
+                } else {
                     let parent = match current {
                         Node::User(mount, ufs_abi::payload::ROOT) => Some(view.covered_parent(mount as usize).map(|(id, ino)| (Mount(id), ino)).ok_or(ENOENT as u64)?),
                         _ => None,
@@ -1077,6 +1135,7 @@ fn walk_in(
                         // entered itself: it may have no name here.
                         if let Some(dir) = crate::fs::procfs::follow_dir(path) {
                             let (dir, theirs) = dir?;
+                            may_take_magic_link(cred.resolve)?;
                             links += 1;
                             if links > MAX_SYMLINKS {
                                 return Err(ELOOP as u64);
@@ -1093,6 +1152,7 @@ fn walk_in(
                         // walk/open boundary. The display bytes are for readlink only.
                         if let Some(fd) = crate::fs::procfs::follow_fd(path) {
                             let held = fd?;
+                            may_take_magic_link(cred.resolve)?;
                             links += 1;
                             if links > MAX_SYMLINKS {
                                 return Err(ELOOP as u64);
@@ -1144,6 +1204,7 @@ fn walk_in(
                 };
                 if let Some(target) = link {
                     let target = target?;
+                    may_take_link(cred.resolve, target.starts_with(b"/"))?;
                     links += 1;
                     if links > MAX_SYMLINKS {
                         return Err(ELOOP as u64);
@@ -1277,6 +1338,7 @@ fn walk_in(
                     if target.is_empty() {
                         return Err(ENOENT as u64);
                     }
+                    may_take_link(cred.resolve, target.starts_with(b"/"))?;
                     // A final link to `dir/` names a directory, as the
                     // pathname `dir/` would.
                     if is_final && target.ends_with(b"/") {
@@ -1318,6 +1380,9 @@ fn walk_in(
 
     if trailing_slash && !top_is_dir && !virtual_absent {
         return Err(ENOTDIR as u64);
+    }
+    if stays(&stack, space) != first_mount {
+        return Err(EXDEV as u64);
     }
     let here = mounts::Here::new(view, Some(space));
     let (mut held, mut entered, mut through, mut parent) = (None, None, None, 0);
@@ -1650,6 +1715,11 @@ impl SharedWorkingDir {
     /// Whether `other` is this same working directory, shared by `CLONE_FS`.
     pub fn same_as(&self, other: &Self) -> bool {
         matches!((&self.0, &other.0), (Some(a), Some(b)) if Arc::ptr_eq(a, b))
+    }
+
+    /// What stands for this directory and those that share it (kcmp(2)).
+    pub(crate) fn identity(&self) -> usize {
+        self.0.as_ref().map_or(0, |shared| Arc::as_ptr(shared) as usize)
     }
 
     /// Separate working and root directories that start where these are.

@@ -725,6 +725,11 @@ pub trait FileSystem: core::any::Any + Send + Sync {
         }
         Ok(())
     }
+    /// The mount options sync and dirsync, as the inode flags SYNC and DIRSYNC
+    /// (`attrs::inode_flags`), which each file and each directory here then has.
+    fn sync_flags(&self) -> u32 {
+        0
+    }
     /// The options after "rw" or "ro" in proc_pid_mountinfo(5)'s super
     /// options, each with its leading comma.
     fn super_options(&self, _out: &mut dyn core::fmt::Write) -> core::fmt::Result { Ok(()) }

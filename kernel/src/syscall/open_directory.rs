@@ -87,7 +87,7 @@ pub(crate) fn resolve(
     cred: &Credentials,
     topology: u64,
 ) -> Result<DirectoryOpen, u64> {
-    if flags & (3 | O_TRUNC) == O_RDONLY {
+    if flags & (3 | O_TRUNC) == O_RDONLY && cred.resolve == 0 {
         let held = start.as_ref().and_then(|start| namei::lookup_held_directory(name, start, cred));
         if let Some((node, mount, attrs)) = held {
             if path_cache::topology() == topology {

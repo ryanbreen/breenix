@@ -9,6 +9,10 @@
 //!   that an append wrote twice, and an exclusive open on a filesystem of a program
 //!   found the file that its first try had made.
 //!
+//! * NUMBERS: the calls of `syscall/numbers.rs` have the numbers, for both architectures,
+//!   by which `scripts/metal/linux-calls.rs` makes them on Linux. One that is wrong
+//!   answers ENOSYS, or does what another call does.
+//!
 //! Run: scripts/run-structure-tests.sh syscall_again_structure
 
 use std::collections::BTreeSet;
@@ -95,6 +99,27 @@ fn every_call_has_an_answer() {
     let answered: BTreeSet<_> = repeated.union(&once).cloned().collect();
     assert_eq!(known.difference(&answered).collect::<Vec<_>>(), Vec::<&String>::new(), "calls without an answer");
     assert_eq!(answered.difference(&known).collect::<Vec<_>>(), Vec::<&String>::new(), "answers without a call");
+}
+
+/// The entries `NAME = NUMBER, NUMBER;` of the table in `text`.
+fn table(text: &str) -> Vec<(String, u64, u64)> {
+    let entries = block(text, "\nnumbers! {").split([';', '{']).filter_map(|entry| {
+        let (name, numbers) = entry.trim().split_once(" = ")?;
+        let (first, second) = numbers.split_once(", ")?;
+        Some((name.to_string(), first.parse().ok()?, second.parse().ok()?))
+    });
+    entries.collect()
+}
+
+#[test]
+fn both_architectures_have_the_numbers_of_linux() {
+    let made = table(&source("scripts/metal/linux-calls.rs"));
+    let known = table(&source("kernel/src/syscall/numbers.rs"));
+    assert!(known.len() >= 20, "{known:?}");
+    for (name, x86_64, aarch64) in known {
+        let name = name.strip_suffix("_SYSCALL_NUMBER").expect("a name of a number");
+        assert!(made.contains(&(name.to_string(), aarch64, x86_64)), "{name}: {x86_64} and {aarch64}");
+    }
 }
 
 /// The place of `what` in `text`, of which there is one after `from`.

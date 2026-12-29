@@ -91,6 +91,46 @@ pub fn sys_time(ptr: u64) -> SyscallResult {
     SyscallResult::Ok(secs as u64)
 }
 
+/// settimeofday(2). The kernel keeps no time zone: one that is given is taken, by who may
+/// set the clock, and has no effect.
+pub fn sys_settimeofday(tv: u64, tz: u64) -> SyscallResult {
+    let set = || {
+        let time = if tv == 0 { None } else { Some(userptr::copy_from_user(tv as *const [i64; 2])?) };
+        if tz != 0 {
+            userptr::copy_from_user(tz as *const [i32; 2])?;
+        }
+        if time.is_some_and(|[secs, micros]| {
+            !(0..=i64::MAX / 1_000_000_000).contains(&secs) || !(0..1_000_000).contains(&micros)
+        }) {
+            return Err(ErrorCode::InvalidArgument as u64);
+        }
+        require(Operation::Clock)?;
+        if let Some([secs, micros]) = time {
+            crate::time::set_real_time_ns(secs, micros * 1000);
+            super::sleep::realtime_changed();
+        }
+        Ok(())
+    };
+    match set() {
+        Ok(()) => SyscallResult::Ok(0),
+        Err(errno) => SyscallResult::Err(errno),
+    }
+}
+
+/// clock_adjtime(2): adjtimex(2) for one clock, of which only CLOCK_REALTIME is steered.
+pub fn sys_clock_adjtime(clock: i32, ptr: u64) -> SyscallResult {
+    if clock == 0 {
+        return sys_adjtimex(ptr);
+    }
+    if let Err(errno) = userptr::copy_from_user(ptr as *const [i64; 26]) {
+        return SyscallResult::Err(errno);
+    }
+    SyscallResult::Err(match clock {
+        1..=9 | 11 => super::errno::EOPNOTSUPP as u64,
+        _ => super::errno::EINVAL as u64,
+    })
+}
+
 /// Native 64-bit timex ABI (rust-lang libc linux/gnu/b64).
 pub fn sys_adjtimex(ptr: u64) -> SyscallResult {
     let mut tx: [i64; 26] = match userptr::copy_from_user(ptr as *const [i64; 26]) {

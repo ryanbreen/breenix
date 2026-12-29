@@ -524,6 +524,8 @@ pub mod syscall {
         pub fn with_mask(_: u64, _: u64, call: impl FnOnce() -> Result<u64, u64>) -> Result<u64, u64> {
             call()
         }
+        use super::userptr;
+        super::plain_data::plain_data! { TimePair { sec, fraction } }
         include!(concat!(env!("OUT_DIR"), "/wait_set.rs"));
         impl WaitSet {
             pub fn park(&mut self, deadline: u64, ready: impl FnOnce() -> bool) -> Result<(), u64> {

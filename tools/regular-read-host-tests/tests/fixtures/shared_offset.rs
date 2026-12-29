@@ -242,6 +242,7 @@ mod fs {
             fn inode_flags(&self) -> u32 {
                 0
             }
+            fn sync_flags(&self) -> u32 { 0 }
             fn getattr(&self, ino: u64) -> Result<crate::Attrs, super::errno::Errno>;
             fn read(&self, node: &VNode, offset: u64, out: &mut [u8]) -> Result<usize, super::errno::Errno>;
             fn read_atime(&self, node: &VNode, off: u64, buf: &mut [u8], _atime: bool) -> Result<usize, super::errno::Errno> {
@@ -412,6 +413,7 @@ mod ipc {
             pub fn writable(&self) -> bool { true }
             pub fn status_flags(&self) -> u32 { self.description.status_flags() }
             pub fn open_description(&self) -> Arc<OpenFileDescription> { self.description.clone() }
+            pub fn with_status(&self, flags: u32) -> Result<Self, u64> { Ok(Self::new(self.kind.clone(), flags)) }
             /// No O_NOATIME and no read-only mount here.
             pub fn updates_atime(&self) -> bool { true }
         }
@@ -588,6 +590,7 @@ mod syscall {
     }
     #[path = SYNCED_PATH]
     pub mod synced;
+    #[allow(dead_code)] // What only `splice` uses.
     #[path = SENDFILE_PATH]
     pub mod sendfile;
     pub fn fatal_signal_pending() -> bool { false }

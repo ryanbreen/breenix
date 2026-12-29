@@ -14,6 +14,21 @@ use alloc::vec::Vec;
 /// identity, and is refused rather than checked as anyone.
 pub const NO_PROCESS: u64 = 3; // ESRCH
 
+/// The resolve flags of openat2(2).
+pub(crate) mod resolve {
+    /// Enter no other mount.
+    pub(crate) const NO_XDEV: u32 = 1;
+    /// Follow no link of /proc that leads to an open file or a directory itself.
+    pub(crate) const NO_MAGICLINKS: u32 = 2;
+    pub(crate) const NO_SYMLINKS: u32 = 4;
+    /// Stay below the directory that the walk starts in.
+    pub(crate) const BENEATH: u32 = 8;
+    /// Take that directory for the root directory.
+    pub(crate) const IN_ROOT: u32 = 0x10;
+    /// Do it from what is in memory, or say EAGAIN.
+    pub(crate) const CACHED: u32 = 0x20;
+}
+
 #[derive(Clone)]
 pub struct Credentials {
     pub euid: u32,
@@ -26,6 +41,8 @@ pub struct Credentials {
     /// walk then looks up: read with the identity too. Another process's root
     /// is nothing to this one.
     pub chrooted: bool,
+    /// How a pathname is walked (`resolve`): 0 but for openat2(2).
+    pub resolve: u32,
     groups: Arc<Vec<u32>>,
     /// The capabilities the checks go by.
     capabilities: u64,
@@ -35,7 +52,7 @@ impl Credentials {
     /// The identity kernel threads act with: user and group 0, each
     /// capability, and no mask.
     pub fn kernel() -> Self {
-        Self { euid: 0, egid: 0, umask: 0, space: 0, chrooted: false, groups: Arc::new(Vec::new()), capabilities: cap::ALL }
+        Self { euid: 0, egid: 0, umask: 0, space: 0, chrooted: false, resolve: 0, groups: Arc::new(Vec::new()), capabilities: cap::ALL }
     }
 
     /// A user's, without a capability or a supplementary group.
@@ -78,6 +95,7 @@ impl Credentials {
             umask,
             space: process.namespaces.space(),
             chrooted,
+            resolve: 0,
             groups: ids.groups.clone(),
             capabilities: match real {
                 false => ids.capabilities.effective(),

@@ -6,7 +6,7 @@
 //! `next_pid`, and clone3's set_tid takes none that it has passed.
 //!
 //! CLONE_PIDFD gives the maker of a child such a descriptor for it.
-use super::errno::{EBADF, ENOMEM, EPERM, ESRCH};
+use super::errno::{EBADF, EINVAL, ENOMEM, EPERM, ESRCH};
 use super::pidfd_rules::{
     open_args, open_target, published_life, readiness, Life, Row, PIDFD_NONBLOCK, PIDFD_THREAD,
 };
@@ -210,6 +210,51 @@ fn pidfd_open(pid: i32, flags: u32) -> Result<i32, i32> {
     })
     .ok_or(ESRCH)??;
     install(Arc::try_new(file).map_err(|_| ENOMEM)?, O_RDWR | O_CLOEXEC | flags & PIDFD_NONBLOCK)
+}
+
+/// pidfd_getfd(2): a close-on-exec copy of descriptor `fd` of the process that `pidfd`
+/// names, for a caller that may look into it.
+pub fn sys_pidfd_getfd(pidfd: i32, fd: i32, flags: u32) -> SyscallResult {
+    if flags != 0 {
+        return SyscallResult::Err(EINVAL as u64);
+    }
+    let copy = target(pidfd).and_then(|target| {
+        let tid = crate::task::scheduler::current_thread_id().ok_or(ESRCH as u64)?;
+        crate::process::with_process_manager(|manager| {
+            let (caller, process) = manager.find_process_by_thread_mut(tid).ok_or(ESRCH)?;
+            // The number first: a copy that is made is given to somebody.
+            let number = process.fd_table.try_reserve_slot()?;
+            let copy = copy_of(manager, caller, &target, fd);
+            let (_, process) = manager.find_process_by_thread_mut(tid).ok_or(ESRCH)?;
+            match copy {
+                Ok(entry) => process.fd_table.install_reserved(number, entry),
+                Err(errno) => {
+                    process.fd_table.release_reserved(number);
+                    Err(errno)
+                }
+            }
+        })
+        .ok_or(ESRCH as u64)?
+        .map_err(|errno| errno as u64)
+    });
+    match copy {
+        Ok(fd) => SyscallResult::Ok(fd as u64),
+        Err(errno) => SyscallResult::Err(errno),
+    }
+}
+
+fn copy_of(manager: &ProcessManager, caller: ProcessId, target: &Target, fd: i32) -> Result<FileDescriptor, i32> {
+    let row = manager.get_process(target.pid).ok_or(ESRCH)?;
+    if life(manager, target.pid, target.thread) != Life::Running {
+        return Err(ESRCH);
+    }
+    if !manager.may_access(caller, target.pid, crate::process::ptrace::Access::Look) {
+        return Err(EPERM);
+    }
+    let entry = row.fd_table.get(fd).ok_or(EBADF);
+    let mut copy = FileDescriptor::try_counted_copies(core::iter::once(entry))?.pop().ok_or(EBADF)?;
+    copy.flags = crate::ipc::fd::flags::FD_CLOEXEC;
+    Ok(copy)
 }
 
 /// The object behind descriptor `fd` of the calling process: EINVAL for a file
