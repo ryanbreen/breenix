@@ -187,8 +187,8 @@ pub(crate) struct PreparedExecImage {
     program_name: Option<String>,
     exe: Option<alloc::sync::Arc<crate::fs::vfs::exec::Executable>>,
     cmdline: alloc::sync::Arc<Vec<u8>>,
-    /// Where the argument strings lie on the new stack (`argv_area`).
-    cmdline_area: (u64, u64, u64),
+    /// What lies at the top of the new stack.
+    cmdline_area: super::process::StartArea,
     user_stack_size: usize,
     stack_top: VirtAddr,
     stack_bottom: VirtAddr,
@@ -1859,7 +1859,6 @@ impl ProcessManager {
         }
 
         // --- argv/envp/auxv (exec_process_with_argv's setup_argv_on_stack call) ---
-        process.cmdline_area = Some(Self::argv_area(stack_top.as_u64(), path, argv, envp));
         let initial_rsp = if let Some(ref page_table) = space.tables.table {
             Self::setup_argv_on_stack(
                 page_table,
@@ -1878,6 +1877,7 @@ impl ProcessManager {
         } else {
             return Err("Process page table not available for argv setup");
         };
+        process.cmdline_area = Some(Self::start_area(stack_top.as_u64(), path, argv, envp, initial_rsp));
 
         // Main thread with the argv-adjusted SP (pointing at argc), not
         // create_main_thread's hardcoded stack_top-16 (precheck C3 — x86 had no
@@ -2401,7 +2401,6 @@ impl ProcessManager {
 
         // Set up argc/argv/envp/auxv on the stack.
         // The stack is now mapped, so we can write to it via physical addresses
-        process.cmdline_area = Some(Self::argv_area(user_stack_top, path, argv, envp));
         let initial_sp = if let Some(ref page_table) = space.tables.table {
             Self::setup_argv_on_stack(
                 page_table,
@@ -2420,6 +2419,7 @@ impl ProcessManager {
         } else {
             return Err("Process page table not available for argv setup");
         };
+        process.cmdline_area = Some(Self::start_area(user_stack_top, path, argv, envp, initial_sp));
 
         crate::diag_println!(
             "manager.create_process_with_argv [ARM64]: argc/argv set up on stack, SP={:#x}",
@@ -5779,7 +5779,6 @@ impl ProcessManager {
         // We need to write to the new stack pages that we just mapped
         // Since the new page table is not active yet, we need to translate addresses
         // and write via the physical frames
-        let cmdline_area = Self::argv_area(USER_STACK_TOP, path, argv, envp);
         let initial_rsp = Self::setup_argv_on_stack(
             &new_page_table,
             USER_STACK_TOP,
@@ -5794,6 +5793,7 @@ impl ProcessManager {
             )),
             &cred,
         )?;
+        let cmdline_area = Self::start_area(USER_STACK_TOP, path, argv, envp, initial_rsp);
 
         log::debug!(
             "exec_process_with_argv: argc/argv set up on stack, RSP={:#x}",
@@ -6229,7 +6229,6 @@ impl ProcessManager {
         )?;
         let initial_tpidr_el0 = Self::map_initial_arm64_tls(new_page_table.as_mut(), stack_top)?;
 
-        let cmdline_area = Self::argv_area(user_stack_top, path, argv, envp);
         let initial_rsp = Self::setup_argv_on_stack(
             &new_page_table,
             user_stack_top,
@@ -6244,6 +6243,7 @@ impl ProcessManager {
             )),
             &cred,
         )?;
+        let cmdline_area = Self::start_area(user_stack_top, path, argv, envp, initial_rsp);
 
         log::debug!(
             "exec_process_with_argv [ARM64]: argc/argv set up on stack, SP_EL0={:#x}",
@@ -6954,6 +6954,16 @@ impl ProcessManager {
             args as u64,
             (total - args) as u64,
         )
+    }
+
+    /// `argv_area`, and the auxiliary vector that `setup_argv_on_stack` wrote
+    /// above `initial_sp`: after argc, the pointers, and the NULL of each list.
+    fn start_area(
+        stack_top: u64, path: &[u8], argv: &[&[u8]], envp: &[&[u8]], initial_sp: u64,
+    ) -> super::process::StartArea {
+        let (strings, args, env) = Self::argv_area(stack_top, path, argv, envp);
+        let words = 1 + argv.len() + 1 + envp.len() + 1;
+        super::process::StartArea { strings, args, env, auxv: initial_sp + 8 * words as u64 }
     }
 
     /// Set up argc/argv/envp/auxv on the stack for a new process

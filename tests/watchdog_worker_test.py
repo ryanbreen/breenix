@@ -59,6 +59,10 @@ mod policy {
 macro_rules! serial_println {
     ($($arg:tt)*) => { record(format!($($arg)*)) }
 }
+#[macro_export]
+macro_rules! diag_println {
+    ($($arg:tt)*) => { record(format!($($arg)*)) }
+}
 fn record(message: String) {
     EVENTS.with(|events| events.borrow_mut().push((NOW.with(Cell::get), message)));
 }

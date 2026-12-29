@@ -172,7 +172,7 @@ pub const USER_STACK_REGION_END: u64 = aarch64_const::USER_STACK_REGION_END;
 pub const USER_STACK_SIZE: usize = 64 * 1024;
 
 /// Initial soft RLIMIT_STACK for a new process.
-pub const DEFAULT_USER_STACK_LIMIT: u64 = 2 * 1024 * 1024;
+pub const DEFAULT_USER_STACK_LIMIT: u64 = 8 * 1024 * 1024;
 
 const USER_STACK_GROWTH_BOTTOM: u64 = USER_STACK_REGION_START - MAX_USER_STACK_SIZE;
 

@@ -56,12 +56,17 @@ pub(crate) fn minimum_thread_stack() -> usize {
 /// valid name with no limit, or an option this implementation does not
 /// support; -1 with EINVAL is an unknown name.
 pub fn system_value(name: i32) -> i64 {
+    const RLIMIT_STACK: i32 = 3;
     const RLIMIT_NPROC: i32 = 6;
     const RLIMIT_NOFILE: i32 = 7;
     const RLIMIT_SIGPENDING: i32 = 11;
     match name {
-        // The kernel reserves a quarter of its fixed 2 MiB stack cap for exec.
-        0 => 512 * 1024,                     // ARG_MAX
+        // A quarter of the limit of the stack, but 32 pages at least, and never more than the
+        // kernel's own bound (execve(2)).
+        0 => match soft_limit(RLIMIT_STACK) { // ARG_MAX
+            -1 => 2 * 1024 * 1024,
+            soft => (soft / 4).clamp(32 * 4096, 2 * 1024 * 1024),
+        },
         1 => soft_limit(RLIMIT_NPROC),        // CHILD_MAX
         2 => 100,                             // CLK_TCK: the kernel's USER_HZ
         3 => 65536,                           // NGROUPS_MAX

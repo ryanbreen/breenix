@@ -731,12 +731,13 @@ fn ssh_pty_owner() -> CaseResult {
 fn ssh_bad_key_mode_refused() -> CaseResult {
     let _shells = probe_shells()?;
     let user = User::probe("ssk", &[])?;
-    authorize(&user, 0o620)?;
+    authorize(&user, 0o622)?;
     let _sshd = Sshd::start()?;
     let run = ssh(&user.name, Some("id"))?;
     key_refused(&run)?;
-    want(run.probe().is_err(), "a group-writable authorized_keys granted a login")?;
-    ok("chmod", chmod(&format!("{}/.ssh/authorized_keys", user.home), 0o600))?;
+    want(run.probe().is_err(), "an authorized_keys that others can write granted a login")?;
+    // With the umask 002 a file has this mode, and the user's own group has nobody else.
+    ok("chmod", chmod(&format!("{}/.ssh/authorized_keys", user.home), 0o664))?;
     Ok(report_has(&ssh(&user.name, Some("id"))?.probe()?, &identity(&user))?)
 }
 

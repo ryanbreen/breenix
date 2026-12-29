@@ -1,0 +1,44 @@
+.TH FSTAB 5 "December 2026" "Breenix" "File formats"
+.SH NAME
+fstab \- the file systems that mount knows by name
+.SH DESCRIPTION
+Each line of /etc/fstab has one file system, in fields with blanks between them. A line
+that starts with # is a comment. A blank in a field is \e040, and a tab \e011.
+.TP
+.B source
+A device such as /dev/vdb1, UUID=ID or LABEL=NAME as
+.BR blkid (1)
+shows them, or //HOST/SHARE for a share.
+.TP
+.B mount point
+The folder where it appears, or none for swap.
+.TP
+.B type
+Such as ext4, vfat, tmpfs, cifs, or swap. /proc/filesystems lists what the kernel has.
+.TP
+.B options
+A list with commas between them, or defaults.
+.BR mount (8)
+explains them. ro forbids writing, noauto leaves the line out of "mount \-a", and nofail
+passes over a device that is not there.
+.TP
+.B dump
+Not used. 0 if it is missing.
+.TP
+.B pass
+The turn of the file system in
+.BR fsck (1)
+\-A: 1, then 2, and 0 for no check. 0 if it is missing.
+.PP
+The kernel mounts / and /home itself, so they need no line. The service shares runs
+"mount \-a" when the network is up.
+.SH EXAMPLE
+.EX
+LABEL=PHOTOS  /srv/photos  vfat  defaults,nofail  0 2
+tmpfs         /srv/scratch tmpfs size=256M        0 0
+.EE
+.SH SEE ALSO
+.BR mount (8),
+.BR findmnt (1),
+.BR blkid (1),
+.BR swapon (8)
