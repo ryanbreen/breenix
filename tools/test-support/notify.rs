@@ -35,6 +35,8 @@ pub fn named(_mount: usize, _ino: u64, _name: Option<&crate::fs::vfs::held_names
 
 pub fn closed(_place: &Place, _writes: bool) {}
 
+pub fn shared<T>(_file: &T, _event: u32) {}
+
 pub fn shared_ended<T>(_object: &T) {}
 
 pub fn shared_linked<T>(_object: &T, _name: &str) {}

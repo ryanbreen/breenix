@@ -995,7 +995,7 @@ fn aggregate_writev(source: &str) -> bool {
                 .replace(' ', "")
                 .as_str(),
         )
-        && body.contains("handlers::write_vector(fd,iov.iov_base,iov.iov_len,total==0)")
+        && body.contains("handlers::write_vector(entry,fd,iov.iov_base,iov.iov_len,total==0)")
         && body.find("write_pipe(") < body.find("handlers::write_vector(")
 }
 
@@ -1008,7 +1008,7 @@ fn writev_aggregate_atomicity_rejects_per_iovec_mutation() {
     );
     let mutation = source.replace(
         "let result = super::blocking_io::write_pipe(&buffer, &gathered, gathered.len(), nonblocking);",
-        "for vector in &vectors { handlers::write_vector(fd, vector.iov_base, vector.iov_len, true); }",
+        "for vector in &vectors { handlers::write_vector(entry, fd, vector.iov_base, vector.iov_len, true); }",
     );
     assert_ne!(mutation, source);
     assert!(

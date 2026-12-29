@@ -21,7 +21,6 @@ use crate::task::waitqueue::WaitQueue;
 use crate::tty::{pty::PtyPair, vt_ioctl};
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
-use core::sync::atomic::Ordering;
 
 fn result(r: Result<u64, u64>) -> SyscallResult {
     match r {
@@ -395,13 +394,11 @@ impl WaitSet {
         let mut before = 0;
         if let Some(thread) = waits_for {
             before = super::signalfd::waiting(asked.signals).1;
-            thread.wait_set.store(asked.signals, Ordering::Release);
-            // As for `signal::sys_sigtimedwait` against a lock-free kill.
-            core::sync::atomic::fence(Ordering::SeqCst);
+            thread.wait_to_be_told(asked.signals);
         }
         let result = self.park_registered(deadline, &asked, before, ready);
         if let Some(thread) = waits_for {
-            thread.wait_set.store(0, Ordering::Release);
+            thread.wait_to_be_told(0);
             super::signalfd::pass_on(asked.signals, before);
         }
         result

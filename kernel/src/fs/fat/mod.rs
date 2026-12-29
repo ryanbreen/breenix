@@ -1036,6 +1036,10 @@ fn pause() {
 fn pause() {}
 
 impl FileSystem for Fat {
+    fn keeps_size(&self) -> bool {
+        true
+    }
+
     fn kind(&self) -> Result<&'static str, Errno> {
         Ok("vfat")
     }

@@ -39,6 +39,8 @@ pub mod process {
 #[cfg(test)]
 mod restartable_wait;
 #[cfg(test)]
+mod takers;
+#[cfg(test)]
 mod timer_groups_check;
 #[cfg(test)]
 use restartable_wait::arch_without_interrupts;

@@ -22,6 +22,10 @@ pub const CASES: &[Case] = &[
     ("watch-info", info),
     ("watch-replaced", replaced),
     ("shared-watch", shared),
+    ("shared-names", shared_names),
+    ("shared-memory", shared_memory),
+    ("watch-rights", rights),
+    ("shared-rights", shared_rights),
 ];
 
 /// The folder that the cases make theirs in: /tmp when nothing else was set.
@@ -798,6 +802,133 @@ fn shared() -> String {
         clear();
     })
 }
+
+/// What an open file of /dev/shm tells is told by the name that it has now.
+fn shared_names() -> String {
+    apart(|log| {
+        let at = |name: &str| format!("/dev/shm/case-{name}");
+        let clear = || for name in ["one", "two", "three"] { unlink(&at(name)); };
+        let make = |name: &str| open(&at(name), RDWR | CREAT, 0o600);
+        let shm = |mask: u32| {
+            let mut watcher = Watcher::new();
+            watcher.add("shm", "/dev/shm", mask);
+            watcher
+        };
+        clear();
+        let fd = make("one");
+        let mut watcher = shm(ALL);
+        watcher.add("file", &at("one"), ALL);
+        watcher.during(log, "watched after its open: a write", || write(fd, b"x"));
+        watcher.during(log, "and its close", || close(fd));
+        let fd = make("one");
+        rename(&at("one"), &at("two"), 0);
+        watcher.events();
+        watcher.during(log, "renamed while it is open: a write", || write(fd, b"x"));
+        watcher.during(log, "fchmod", || sc(nr::FCHMOD, &[fd as u64, 0o640]));
+        watcher.during(log, "ftruncate", || sc(nr::FTRUNCATE, &[fd as u64, 100]));
+        let again = open(&format!("/proc/self/fd/{fd}"), 0, 0);
+        watcher.events();
+        watcher.during(log, "opened by its link, and closed", || close(again));
+        watcher.during(log, "its close", || close(fd));
+        let (two, second) = (open(&at("two"), RDWR, 0), make("one"));
+        rename(&at("two"), &at("one"), 0);
+        watcher.events();
+        watcher.during(log, "one whose name another took: a write", || write(second, b"x"));
+        watcher.during(log, "its close", || close(second));
+        watcher.during(log, "the one that took it: a write", || write(two, b"x"));
+        link(&at("one"), &at("three"));
+        unlink(&at("one"));
+        watcher.events();
+        watcher.during(log, "its name gone, and another left: a write", || write(two, b"x"));
+        watcher.during(log, "its close", || close(two));
+        let mut excluding = shm(ALL | EXCL_UNLINK);
+        let fd = open(&at("three"), RDWR, 0);
+        unlink(&at("three"));
+        excluding.events();
+        excluding.during(log, "EXCL_UNLINK, without a name: a write", || write(fd, b"x"));
+        excluding.during(log, "its close", || close(fd));
+        watcher.events();
+        let fd = make("one");
+        watcher.events();
+        watcher.during(log, "a handle closed", || close(open(&at("one"), O_PATH, 0)));
+        let twin = sc(nr::DUP, &[fd as u64]);
+        watcher.during(log, "one of two closed", || close(twin));
+        watcher.during(log, "the last closed", || close(fd));
+        clear();
+    })
+}
+
+/// A memfd is watched by its link in /proc.
+fn shared_memory() -> String {
+    apart(|log| {
+        let fd = sc(nr::MEMFD_CREATE, &[c"case".as_ptr() as u64, 0]);
+        let name = format!("/proc/self/fd/{fd}");
+        let mut watcher = Watcher::new();
+        watcher.add("shm", "/dev/shm", ALL);
+        say!(log, "a watch: {}", errno(watcher.add("memory", &name, ALL).min(1)));
+        watcher.during(log, "a write", || write(fd, b"x"));
+        watcher.during(log, "a read", || sc(nr::PREAD64, &[fd as u64, [0u8; 4].as_mut_ptr() as u64, 1, 0]));
+        watcher.during(log, "ftruncate", || sc(nr::FTRUNCATE, &[fd as u64, 100]));
+        watcher.during(log, "truncate by its link", || sc(nr::TRUNCATE, &[path(&name).as_ptr() as u64, 50]));
+        watcher.during(log, "fallocate", || sc(nr::FALLOCATE, &[fd as u64, 0, 0, 200]));
+        watcher.during(log, "fchmod", || sc(nr::FCHMOD, &[fd as u64, 0o600]));
+        watcher.during(log, "opened by its link", || open_and_close(&name, 0));
+        watcher.during(log, "a write to that", || {
+            let fd = open(&name, WRONLY, 0);
+            write(fd, b"x");
+            sc(nr::FALLOCATE, &[fd as u64, 0, 0, 200]);
+            close(fd)
+        });
+        let other = open(&name, RDWR, 0);
+        watcher.events();
+        watcher.during(log, "one open of two closed", || close(other));
+        watcher.during(log, "the last closed", || close(fd));
+    })
+}
+
+/// A name that goes to and fro between a file that anybody may read and one that nobody else may: another user gets a
+/// watch of the first alone.
+fn guarded(log: &mut String, at: impl Fn(&str) -> String) {
+    let names = ["open", "guarded", "name", "next"].map(at);
+    let [open_one, guarded, name, next] = &names;
+    for (file, mode) in [(open_one, 0o644), (guarded, 0o600)] {
+        close(open(file, WRONLY | CREAT, mode));
+        chmod(file, mode);
+    }
+    link(open_one, name);
+    let watcher = child(|| {
+        sc(nr::SETRESUID, &[1000, 1000, 1000]);
+        let fd = sc(nr::INOTIFY_INIT1, &[NONBLOCK]);
+        let own = add(fd, open_one, MODIFY);
+        let start = clock(1);
+        let (mut both, mut other) = (0u64, false);
+        while clock(1) - start < 1_000_000_000 {
+            match add(fd, name, MODIFY) {
+                got if got == own => both |= 1,
+                -13 => both |= 2,
+                -2 => {}
+                _ => other = true,
+            }
+        }
+        both | u64::from(other) << 2
+    });
+    let mut status = 0i32;
+    while sc(nr::WAIT4, &[watcher as u64, &raw mut status as u64, 1, 0]) == 0 {
+        for file in [guarded, open_one] {
+            link(file, next);
+            rename(next, name, 0);
+        }
+    }
+    say!(log, "a watch of the open file 1, a refusal 2, a watch of the other 4: {}", status_text(status));
+    for file in &names { unlink(file); }
+}
+fn rights() -> String {
+    inside(|log, folder| {
+        chmod(&folder.0, 0o755);
+        guarded(log, |name| folder.at(name));
+    })
+}
+fn shared_rights() -> String { apart(|log| guarded(log, |name| format!("/dev/shm/case-{name}"))) }
 
 fn info() -> String {
     inside(|log, folder| {

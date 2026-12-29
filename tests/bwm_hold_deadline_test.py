@@ -48,7 +48,8 @@ thread_local!{static NOW:Cell<u64>=const{Cell::new(1_000_999_999)};static DUE:Ce
 mod time{pub mod wakeup{pub fn arm(d:u64)->bool{crate::DUE.with(|v|v.set(d));true}}}
 mod task{
  pub mod thread{#[derive(PartialEq,Eq)]pub enum ThreadState{BlockedOnIO,Ready}
-  pub struct Signals{pub wait_set:std::sync::atomic::AtomicU64}
+  pub struct Signals;
+  impl Signals{pub fn wait_to_be_told(&self,_:u64){}}
   pub fn current_thread_signals()->Option<&'static Signals>{None}}
  pub mod scheduler{
   pub struct Thread{pub state:super::thread::ThreadState,pub blocked_in_syscall:bool,pub wake_time_ns:Option<u64>}
@@ -67,7 +68,6 @@ fn check_signals_for_wait()->Option<()>{None}
 mod handlers{pub fn poll_ensure_address_space(){}}
 mod signalfd{pub fn waiting(_:u64)->(u64,u64){(0,0)}pub fn pass_on(_:u64,_:u64){}}
 mod multiplex{
- use std::sync::atomic::Ordering;
  struct WallClockWait;
  impl WallClockWait{fn moved(&self)->bool{false}}
  // No signalfd and no timerfd is waited for.

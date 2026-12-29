@@ -478,12 +478,12 @@ fn audit_helper(source: &str, entry: &str) -> Result<(), String> {
     inspect(&f.body, bindings, &defs, &mut BTreeSet::new())
 }
 
-/// Traverse the entire sys_read Device arm, so errors before the adapter and
+/// Traverse the entire Device arm of a read, so errors before the adapter and
 /// errors introduced while converting its result are subject to the same audit.
 /// Local error helpers are followed; descriptor mode is derived by inspect from
 /// the live status_flags snapshot instead of assumed from a variable name.
 fn audit_console_route(handlers: &str, helper: &str) -> Result<(), String> {
-    let body = function(handlers, "sys_read");
+    let body = function(handlers, "read_target");
     let arms = match_arms(&body, "FdKind");
     let devices: Vec<_> = arms
         .iter()

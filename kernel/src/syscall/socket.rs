@@ -1139,35 +1139,40 @@ fn clone_send_rights(fds: &[i32]) -> Result<Vec<FileDescriptor>, i32> {
 /// past sockaddr_storage is clamped to it, as Linux's copy_msghdr_from_user
 /// does; a negative one is EINVAL.
 pub fn sys_sendmsg(fd: u64, msg_ptr: u64, msg_flags: u64) -> SyscallResult {
-    to_result((|| {
-        let (sk, status) = socket_from_fd(fd as i32)?;
-        let flags = msg_flags as u32;
-        let hdr: MsgHdr =
-            userptr::copy_from_user(msg_ptr as *const MsgHdr).map_err(|e| e as i32)?;
-        if (hdr.namelen as i32) < 0 {
-            return Err(EINVAL);
-        }
-        let (iovs, total) = read_iovecs(hdr.iov, hdr.iovlen)?;
-        let dest = if hdr.name != 0 && hdr.namelen != 0 {
-            Some(read_sockaddr(
-                hdr.name,
-                hdr.namelen.min(SOCKADDR_STORAGE),
-                sk.family,
-            )?)
-        } else {
-            None
-        };
-        let sent = send_all(
-            &sk,
-            total,
-            flags,
-            is_nonblocking(status, flags),
-            dest,
-            || read_control(&sk, hdr.control, hdr.controllen),
-            |at, piece| gather(&iovs, at, piece),
-        )?;
-        Ok(sent as u64)
-    })())
+    to_result(socket_from_fd(fd as i32).and_then(|open| send_message(&open, msg_ptr, msg_flags)))
+}
+
+/// A socket and its status flags, which a call finds once.
+type Open = (Arc<Socket>, u32);
+
+fn send_message((sk, status): &Open, msg_ptr: u64, msg_flags: u64) -> Result<u64, i32> {
+    let status = *status;
+    let flags = msg_flags as u32;
+    let hdr: MsgHdr =
+        userptr::copy_from_user(msg_ptr as *const MsgHdr).map_err(|e| e as i32)?;
+    if (hdr.namelen as i32) < 0 {
+        return Err(EINVAL);
+    }
+    let (iovs, total) = read_iovecs(hdr.iov, hdr.iovlen)?;
+    let dest = if hdr.name != 0 && hdr.namelen != 0 {
+        Some(read_sockaddr(
+            hdr.name,
+            hdr.namelen.min(SOCKADDR_STORAGE),
+            sk.family,
+        )?)
+    } else {
+        None
+    };
+    let sent = send_all(
+        sk,
+        total,
+        flags,
+        is_nonblocking(status, flags),
+        dest,
+        || read_control(sk, hdr.control, hdr.controllen),
+        |at, piece| gather(&iovs, at, piece),
+    )?;
+    Ok(sent as u64)
 }
 
 /// Describe and install the rights that fit the control buffer and the
@@ -1256,123 +1261,128 @@ fn write_control(control: &ControlList, at: u64, room: usize) -> Result<(usize, 
 /// recvmsg(fd, msg, flags). The returned msg_flags carry MSG_CMSG_CLOEXEC
 /// when it was asked for, as Linux's do.
 pub fn sys_recvmsg(fd: u64, msg_ptr: u64, msg_flags: u64) -> SyscallResult {
-    to_result((|| {
-        let (sk, status) = socket_from_fd(fd as i32)?;
-        let flags = msg_flags as u32;
-        let hdr: MsgHdr =
-            userptr::copy_from_user(msg_ptr as *const MsgHdr).map_err(|e| e as i32)?;
-        let (iovs, total) = read_iovecs(hdr.iov, hdr.iovlen)?;
-        for iov in &iovs {
-            if iov.len != 0
-                && !crate::memory::layout::is_valid_user_range(iov.base, iov.len as usize)
-            {
-                return Err(EFAULT);
-            }
+    to_result(socket_from_fd(fd as i32).and_then(|open| receive_message(&open, msg_ptr, msg_flags)))
+}
+
+fn receive_message((sk, status): &Open, msg_ptr: u64, msg_flags: u64) -> Result<u64, i32> {
+    let status = *status;
+    let flags = msg_flags as u32;
+    let hdr: MsgHdr =
+        userptr::copy_from_user(msg_ptr as *const MsgHdr).map_err(|e| e as i32)?;
+    let (iovs, total) = read_iovecs(hdr.iov, hdr.iovlen)?;
+    for iov in &iovs {
+        if iov.len != 0
+            && !crate::memory::layout::is_valid_user_range(iov.base, iov.len as usize)
+        {
+            return Err(EFAULT);
         }
-        let mut msg = new_recv(total, flags, is_nonblocking(status, flags));
-        let room = if hdr.control == 0 {
-            0
-        } else {
-            (hdr.controllen as usize).saturating_sub(CMSG_HDR) / core::mem::size_of::<i32>()
-        };
-        let unix_waitall = sk.family == AF_UNIX
-            && sk.kind == SOCK_STREAM
-            && flags & (MSG_PEEK | MSG_WAITALL) == MSG_WAITALL;
-        let mut slots = Vec::new();
-        let mut prepared = false;
-        let received = if matches!(&sk.proto, SocketProto::Tcp(_)) && flags & MSG_OOB == 0 {
-            receive_bytes(&sk, &mut msg, &mut |at, bytes| scatter_at(&iovs, at, bytes))
-        } else {
-            receive(&sk, &mut msg, &mut |msg| {
-            if !prepared {
-                // AF_UNIX commits queued bytes only after this callback.
-                // A stream WAITALL may copy again when later rights arrive.
-                // Hold room for those rights before the first payload copy.
-                let want = if unix_waitall
-                    && msg.rights.is_empty()
-                    && !msg.data.is_empty()
-                    && msg.data.len() < msg.cap
-                {
-                    room.min(SCM_MAX_FD)
-                } else {
-                    room.min(msg.rights.len())
-                };
-                (slots, _) = hold_prefix(want)?;
-                prepared = true;
-            }
-            scatter(&iovs, &msg.data)
-            })
-        };
-        let rights = core::mem::take(&mut msg.rights);
-        let received = match received {
-            Ok(n) => n,
-            Err(errno) => {
-                unhold(&slots);
-                discard_rights(rights);
-                return Err(errno);
-            }
-        };
-        let namelen_ptr = msg_ptr + MSGHDR_NAMELEN;
-        let named = if hdr.name != 0 {
-            write_from(msg.from.as_ref(), hdr.name, namelen_ptr)
-        } else {
-            user(userptr::copy_to_user(namelen_ptr as *mut u32, &0u32))
-        };
-        if let Err(errno) = named {
+    }
+    let mut msg = new_recv(total, flags, is_nonblocking(status, flags));
+    let room = if hdr.control == 0 {
+        0
+    } else {
+        (hdr.controllen as usize).saturating_sub(CMSG_HDR) / core::mem::size_of::<i32>()
+    };
+    let unix_waitall = sk.family == AF_UNIX
+        && sk.kind == SOCK_STREAM
+        && flags & (MSG_PEEK | MSG_WAITALL) == MSG_WAITALL;
+    let mut slots = Vec::new();
+    let mut prepared = false;
+    let received = if matches!(&sk.proto, SocketProto::Tcp(_)) && flags & MSG_OOB == 0 {
+        receive_bytes(sk, &mut msg, &mut |at, bytes| scatter_at(&iovs, at, bytes))
+    } else {
+        receive(sk, &mut msg, &mut |msg| {
+        if !prepared {
+            // AF_UNIX commits queued bytes only after this callback.
+            // A stream WAITALL may copy again when later rights arrive.
+            // Hold room for those rights before the first payload copy.
+            let want = if unix_waitall
+                && msg.rights.is_empty()
+                && !msg.data.is_empty()
+                && msg.data.len() < msg.cap
+            {
+                room.min(SCM_MAX_FD)
+            } else {
+                room.min(msg.rights.len())
+            };
+            (slots, _) = hold_prefix(want)?;
+            prepared = true;
+        }
+        scatter(&iovs, &msg.data)
+        })
+    };
+    let rights = core::mem::take(&mut msg.rights);
+    let received = match received {
+        Ok(n) => n,
+        Err(errno) => {
             unhold(&slots);
             discard_rights(rights);
             return Err(errno);
         }
-        let used_slots = slots.len().min(rights.len());
-        unhold(&slots[used_slots..]);
-        slots.truncate(used_slots);
-        // AF_UNIX sockets give rights, and IPv4 ones `msg.control`.
-        let control_room = if hdr.control == 0 { 0 } else { hdr.controllen as usize };
-        let (told, cut) = write_control(&msg.control, hdr.control, control_room)?;
-        let (used, truncated, installed) = deliver_rights(
-            rights,
-            slots,
-            hdr.control,
-            hdr.controllen,
-            flags & MSG_CMSG_CLOEXEC != 0,
-        );
-        let mut out_flags = msg.out_flags | (flags & MSG_CMSG_CLOEXEC);
-        if truncated || cut {
-            out_flags |= MSG_CTRUNC;
-        }
-        let header = user(userptr::copy_to_user(
-            (msg_ptr + MSGHDR_CONTROLLEN) as *mut u64,
-            &((told + used) as u64),
+    };
+    let namelen_ptr = msg_ptr + MSGHDR_NAMELEN;
+    let named = if hdr.name != 0 {
+        write_from(msg.from.as_ref(), hdr.name, namelen_ptr)
+    } else {
+        user(userptr::copy_to_user(namelen_ptr as *mut u32, &0u32))
+    };
+    if let Err(errno) = named {
+        unhold(&slots);
+        discard_rights(rights);
+        return Err(errno);
+    }
+    let used_slots = slots.len().min(rights.len());
+    unhold(&slots[used_slots..]);
+    slots.truncate(used_slots);
+    // AF_UNIX sockets give rights, and IPv4 ones `msg.control`.
+    let control_room = if hdr.control == 0 { 0 } else { hdr.controllen as usize };
+    let (told, cut) = write_control(&msg.control, hdr.control, control_room)?;
+    let (used, truncated, installed) = deliver_rights(
+        rights,
+        slots,
+        hdr.control,
+        hdr.controllen,
+        flags & MSG_CMSG_CLOEXEC != 0,
+    );
+    let mut out_flags = msg.out_flags | (flags & MSG_CMSG_CLOEXEC);
+    if truncated || cut {
+        out_flags |= MSG_CTRUNC;
+    }
+    let header = user(userptr::copy_to_user(
+        (msg_ptr + MSGHDR_CONTROLLEN) as *mut u64,
+        &((told + used) as u64),
+    ))
+    .and_then(|()| {
+        user(userptr::copy_to_user(
+            (msg_ptr + MSGHDR_FLAGS) as *mut i32,
+            &(out_flags as i32),
         ))
-        .and_then(|()| {
-            user(userptr::copy_to_user(
-                (msg_ptr + MSGHDR_FLAGS) as *mut i32,
-                &(out_flags as i32),
-            ))
-        });
-        if let Err(errno) = header {
-            // The caller cannot learn which descriptors arrived: close them.
-            close_own(&installed);
-            return Err(errno);
-        }
-        Ok(received as u64)
-    })())
+    });
+    if let Err(errno) = header {
+        // The caller cannot learn which descriptors arrived: close them.
+        close_own(&installed);
+        return Err(errno);
+    }
+    Ok(received as u64)
 }
 
 /// struct mmsghdr of sendmmsg(2): a message, and how much of it was sent or received.
 const MMSGHDR_SIZE: u64 = 64;
 const MMSGHDR_LEN: u64 = 56;
 
-/// Pass up to `count` messages of the array at `at` to `each`, which says how
+/// Pass up to `count` messages of the array at `at`, with the one socket that `fd`
+/// stands for, to `each`, which says how
 /// long one was, or None to end without it. An error after the first message
 /// ends the call with the number that went through (sendmmsg(2), recvmmsg(2)).
-fn each_message(fd: u64, at: u64, count: u64, mut each: impl FnMut(u64, u64) -> Result<Option<u64>, i32>) -> SyscallResult {
+fn each_message(
+    fd: u64, at: u64, count: u64, mut each: impl FnMut(&Open, u64, u64) -> Result<Option<u64>, i32>,
+) -> SyscallResult {
     const UIO_MAXIOV: u32 = 1024;
     to_result((|| {
-        socket_from_fd(fd as i32)?;
+        let open = socket_from_fd(fd as i32)?;
         for index in 0..u64::from((count as u32).min(UIO_MAXIOV)) {
             let message = at.wrapping_add(index * MMSGHDR_SIZE);
-            let done = each(index, message).and_then(|length| {
+            let done = each(&open, index, message).and_then(|length| {
                 let Some(length) = length else { return Ok(false) };
                 user(userptr::copy_to_user(message.wrapping_add(MMSGHDR_LEN) as *mut u32, &(length as u32)))?;
                 Ok(true)
@@ -1387,15 +1397,8 @@ fn each_message(fd: u64, at: u64, count: u64, mut each: impl FnMut(u64, u64) -> 
     })())
 }
 
-fn length(result: SyscallResult) -> Result<Option<u64>, i32> {
-    match result {
-        SyscallResult::Ok(length) => Ok(Some(length)),
-        SyscallResult::Err(errno) => Err(errno as i32),
-    }
-}
-
 pub fn sys_sendmmsg(fd: u64, messages: u64, count: u64, flags: u64) -> SyscallResult {
-    each_message(fd, messages, count, |_, message| length(sys_sendmsg(fd, message, flags)))
+    each_message(fd, messages, count, |open, _, message| send_message(open, message, flags).map(Some))
 }
 
 /// recvmmsg(2): the time limit is looked at after each message only, and what
@@ -1410,12 +1413,12 @@ pub fn sys_recvmmsg(fd: u64, messages: u64, count: u64, flags: u64, limit: u64) 
     let one = flags as u32 & MSG_WAITFORONE != 0;
     let flags = flags & !u64::from(MSG_WAITFORONE);
     let left = || end.map(|end| end.saturating_sub(wait::monotonic_ns()));
-    let result = each_message(fd, messages, count, |index, message| {
+    let result = each_message(fd, messages, count, |open, index, message| {
         if index > 0 && left() == Some(0) {
             return Ok(None);
         }
         let flags = if one && index > 0 { flags | u64::from(MSG_DONTWAIT) } else { flags };
-        length(sys_recvmsg(fd, message, flags))
+        receive_message(open, message, flags).map(Some)
     });
     if let (Some(left), SyscallResult::Ok(_)) = (left(), &result) {
         let time = super::time::Timespec { tv_sec: (left / NANOSECONDS) as i64, tv_nsec: (left % NANOSECONDS) as i64 };

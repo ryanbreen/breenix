@@ -309,33 +309,36 @@ pub(crate) fn report_userspace_completion() {
 /// This runs only on the degenerate path. The ordinary path already performs
 /// the same lookup, so no non-degenerate call gains work.
 pub(crate) fn validate_fd_for_degenerate_transfer(fd: i32, write: bool) -> Result<(), u64> {
+    empty_transfer(fd, write).map(|_| ())
+}
+
+/// `validate_fd_for_degenerate_transfer`, with what `fd` stands for, for a call that
+/// has more to ask of it; None for a kernel thread.
+fn empty_transfer(fd: i32, write: bool) -> Result<Option<crate::ipc::fd::FileDescriptor>, u64> {
     let Some(thread_id) = crate::task::scheduler::current_thread_id() else {
-        return Ok(());
+        return Ok(None);
     };
     crate::arch_without_interrupts(|| {
         let manager_guard = crate::process::manager();
         let Some(manager) = manager_guard.as_ref() else {
-            return Ok(());
+            return Ok(None);
         };
         let Some((_pid, process)) = manager.find_process_by_thread(thread_id) else {
-            return Ok(());
+            return Ok(None);
         };
-        match process.fd_table.get(fd) {
-            Some(entry) if !entry.allows_io(write) => Err(super::errno::EBADF as u64),
-            Some(entry)
-                if matches!(entry.kind, crate::ipc::FdKind::RegularFile(_))
-                    && !(if write {
-                        entry.writable()
-                    } else {
-                        entry.readable()
-                    }) =>
-            {
-                Err(super::errno::EBADF as u64)
-            }
-            Some(_) => Ok(()),
-            None => Err(super::errno::EBADF as u64),
-        }
+        let entry = process.fd_table.get(fd).ok_or(super::errno::EBADF as u64)?;
+        allows_empty_transfer(entry, write)?;
+        entry.try_snapshot().map(Some).map_err(|errno| errno as u64)
     })
+}
+
+fn allows_empty_transfer(entry: &crate::ipc::fd::FileDescriptor, write: bool) -> Result<(), u64> {
+    let opened_for = if write { entry.writable() } else { entry.readable() };
+    if entry.allows_io(write) && (opened_for || !matches!(entry.kind, crate::ipc::FdKind::RegularFile(_))) {
+        Ok(())
+    } else {
+        Err(super::errno::EBADF as u64)
+    }
 }
 
 /// The task whose name a write to this descriptor sets: /proc/<pid>/comm, or
@@ -355,19 +358,11 @@ fn comm_task(entry: &crate::ipc::fd::FileDescriptor) -> Option<(u64, Option<u64>
 
 /// A write of no bytes gives the task of a `comm` file an empty name, as Linux
 /// 7.0 does. It does nothing to any other file.
-fn write_empty_comm(fd: i32, count: u64) -> Result<(), u64> {
+fn write_empty_comm(entry: Option<&crate::ipc::fd::FileDescriptor>, count: u64) -> Result<(), u64> {
     if count != 0 {
         return Ok(());
     }
-    let Some(thread_id) = crate::task::scheduler::current_thread_id() else {
-        return Ok(());
-    };
-    let task = crate::arch_without_interrupts(|| {
-        let manager_guard = crate::process::manager();
-        let (_pid, process) = manager_guard.as_ref()?.find_process_by_thread(thread_id)?;
-        process.fd_table.get_for_write(fd).and_then(comm_task)
-    });
-    match task {
+    match entry.and_then(comm_task) {
         Some((pid, tid)) => crate::fs::procfs::write_comm(pid, tid, &[]),
         None => Ok(()),
     }
@@ -378,7 +373,7 @@ fn write_empty_comm(fd: i32, count: u64) -> Result<(), u64> {
 /// Supports stdout/stderr (serial port) and pipe write ends.
 pub fn sys_write(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
     let mut written = Acted::new(IN_MODIFY);
-    let result = write_with_limit(fd, buf_ptr, count, true, &mut written);
+    let result = write_with_limit(Target::Number(fd), buf_ptr, count, true, &mut written);
     if let Some(s) = crate::task::thread::current_thread_signals() {
         use core::sync::atomic::Ordering::Relaxed;
         s.usage.io[3].fetch_add(1, Relaxed);
@@ -390,13 +385,35 @@ pub fn sys_write(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
 }
 
 
-/// A vectored call that has already transferred data must not signal for its
-/// next vector merely reaching the limit; it returns the successful prefix.
-pub(super) fn write_vector(fd: u64, buf_ptr: u64, count: u64, first: bool) -> SyscallResult {
-    write_with_limit(fd, buf_ptr, count, first, &mut Acted::new(0))
+/// What a transfer works on.
+#[derive(Clone, Copy)]
+enum Target<'a> {
+    /// What the number stands for, which the transfer looks up once.
+    Number(u64),
+    /// One buffer of a vectored call, which found the open file at its start. By now
+    /// another thread can have given its number to another file.
+    Vector { entry: &'a crate::ipc::fd::FileDescriptor, first: bool },
 }
 
-fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool, written: &mut Acted) -> SyscallResult {
+/// A vectored call that has already transferred data must not signal for its
+/// next vector merely reaching the limit; it returns the successful prefix.
+/// Without an open file, it is of a thread that has no process.
+pub(super) fn write_vector(
+    entry: Option<&crate::ipc::fd::FileDescriptor>, fd: u64, buf_ptr: u64, count: u64, first: bool,
+) -> SyscallResult {
+    let target = entry.map_or(Target::Number(fd), |entry| Target::Vector { entry, first });
+    write_with_limit(target, buf_ptr, count, first, &mut Acted::new(0))
+}
+
+/// One buffer of readv(2). A buffer after the `first` is filled with what is there, and
+/// nothing is waited for: the call has bytes to give.
+pub(super) fn read_vector(
+    entry: Option<&crate::ipc::fd::FileDescriptor>, fd: u64, buf_ptr: u64, count: u64, first: bool,
+) -> SyscallResult {
+    read_target(entry.map_or(Target::Number(fd), |entry| Target::Vector { entry, first }), buf_ptr, count)
+}
+
+fn write_with_limit(target: Target<'_>, buf_ptr: u64, count: u64, signal_limit: bool, written: &mut Acted) -> SyscallResult {
     use crate::ipc::FdKind;
 
     // Note: Logging removed from hot path to prevent stack overflow.
@@ -407,10 +424,12 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool, writt
     if buf_ptr == 0 || count == 0 {
         // Linux checks the descriptor before honouring a degenerate transfer
         // (#670): a zero-length operation on a bad descriptor is EBADF, not 0.
-        if let Err(e) = validate_fd_for_degenerate_transfer(fd as i32, true) {
-            return SyscallResult::Err(e);
-        }
-        if let Err(e) = write_empty_comm(fd as i32, count) {
+        let entry = match target {
+            Target::Number(fd) => empty_transfer(fd as i32, true),
+            // The vectored call looked at it.
+            Target::Vector { .. } => Ok(None),
+        };
+        if let Err(e) = entry.and_then(|entry| write_empty_comm(entry.as_ref(), count)) {
             return SyscallResult::Err(e);
         }
         return SyscallResult::Ok(0);
@@ -581,6 +600,16 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool, writt
         let thread_id = match crate::task::scheduler::current_thread_id() {
             Some(id) => id,
             None => break 'classify WriteOperation::StdIo { is_nonblocking: true },
+        };
+        let fd = match target {
+            Target::Number(fd) => fd,
+            // A regular file, which alone needs the row, is written as a whole.
+            Target::Vector { entry, .. } => {
+                break 'classify match entry.allows_io(true) {
+                    true => classify(entry, None, &mut fifo_to_touch).unwrap_or(WriteOperation::Ebadf),
+                    false => WriteOperation::Ebadf,
+                }
+            }
         };
         // x86_64: the descriptor from the thread's own reference to its table,
         // without PROCESS_MANAGER (#1650), unless the write needs the row.
@@ -1094,6 +1123,12 @@ pub(super) fn current_fd_table() -> Option<crate::ipc::FdTable> {
 }
 
 pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
+    read_target(Target::Number(fd), buf_ptr, count)
+}
+
+fn read_target(target: Target<'_>, buf_ptr: u64, count: u64) -> SyscallResult {
+    // A buffer after the first waits for nothing.
+    let later = matches!(target, Target::Vector { first: false, .. });
     // Keep the blocking routes in sys_read. The closure funnels early
     // returns through the same accounting as the final descriptor match.
     let mut found = Acted::new(IN_ACCESS);
@@ -1104,10 +1139,15 @@ pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
     if count == 0 {
         // Linux checks the descriptor before honouring a degenerate transfer
         // (#670): a zero-length operation on a bad descriptor is EBADF, not 0.
-        if let Err(e) = validate_fd_for_degenerate_transfer(fd as i32, false) {
-            return SyscallResult::Err(e);
-        }
-        let Ok(entry) = super::metadata::io_entry(fd as i32) else { return SyscallResult::Ok(0) };
+        let entry = match target {
+            Target::Number(fd) => empty_transfer(fd as i32, false),
+            Target::Vector { .. } => Ok(None),
+        };
+        let entry = match entry {
+            Ok(Some(entry)) => entry,
+            Ok(None) => return SyscallResult::Ok(0),
+            Err(e) => return SyscallResult::Err(e),
+        };
         let nonblocking = entry.status_flags() & crate::ipc::fd::status_flags::O_NONBLOCK != 0;
         return match &entry.kind {
             FdKind::Ipc(file) if file.answers_empty_read() => {
@@ -1134,6 +1174,7 @@ pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
     // reference to its table, without PROCESS_MANAGER (#1650).
     #[cfg(target_arch = "x86_64")]
     if let Some(found) = current_fd_table().and_then(|table| {
+        let Target::Number(fd) = target else { return None };
         table.try_read_lockless(|inner| {
             inner.get_for_read(fd as i32).inspect(|fd_entry| {
                 if matches!(fd_entry.kind, FdKind::Ipc(_)) && fd_entry.readable() {
@@ -1163,27 +1204,24 @@ pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
             Some(None) => {}
         }
     }
-    let manager_guard = crate::process::manager();
-    let process = match &*manager_guard {
-        Some(manager) => match manager.find_process_by_thread(thread_id) {
-            Some((_, p)) => p,
-            None => {
-                // Fall back to stdin behavior for kernel threads
-                return SyscallResult::Ok(0);
-            }
+    let manager_guard = matches!(target, Target::Number(_)).then(crate::process::manager);
+    let fd_entry = match (target, &manager_guard) {
+        (Target::Vector { entry, .. }, _) => match entry.allows_io(false) {
+            true => entry,
+            false => return SyscallResult::Err(9), // EBADF
         },
-        None => {
+        (Target::Number(fd), guard) => {
+            let row = guard.as_ref().and_then(|guard| guard.as_ref()?.find_process_by_thread(thread_id));
             // Fall back to stdin behavior for kernel threads
-            return SyscallResult::Ok(0);
-        }
-    };
-
-    // Look up the file descriptor
-    let fd_entry = match process.fd_table.get_for_read(fd as i32) {
-        Some(entry) => entry,
-        None => {
-            log::error!("sys_read: Bad fd {}", fd);
-            return SyscallResult::Err(9); // EBADF
+            let Some((_, process)) = row else { return SyscallResult::Ok(0) };
+            // Look up the file descriptor
+            match process.fd_table.get_for_read(fd as i32) {
+                Some(entry) => entry,
+                None => {
+                    log::error!("sys_read: Bad fd {}", fd);
+                    return SyscallResult::Err(9); // EBADF
+                }
+            }
         }
     };
     found.on(fd_entry);
@@ -1205,7 +1243,7 @@ pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
             if !fd_entry.readable() {
                 return SyscallResult::Err(super::errno::EBADF as u64);
             }
-            let nonblocking = fd_entry.status_flags() & crate::ipc::fd::status_flags::O_NONBLOCK != 0;
+            let nonblocking = later || fd_entry.status_flags() & crate::ipc::fd::status_flags::O_NONBLOCK != 0;
             let file = file.clone();
             drop(manager_guard);
             match file.read_with_status(buf_ptr, count as usize, nonblocking) {
@@ -1215,7 +1253,7 @@ pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
         }
         FdKind::StdIo(0) => {
             let is_nonblocking =
-                fd_entry.status_flags() & crate::ipc::fd::status_flags::O_NONBLOCK != 0;
+                later || fd_entry.status_flags() & crate::ipc::fd::status_flags::O_NONBLOCK != 0;
             drop(manager_guard);
             let Ok(mut user_buf) = regular_read::zeroed((count as usize).min(regular_read::CHUNK)) else {
                 return SyscallResult::Err(super::errno::ENOMEM as u64);
@@ -1239,7 +1277,7 @@ pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
         FdKind::PipeRead(pipe_buffer) => {
             // Check O_NONBLOCK status flag
             let is_nonblocking =
-                (fd_entry.status_flags() & crate::ipc::fd::status_flags::O_NONBLOCK) != 0;
+                later || (fd_entry.status_flags() & crate::ipc::fd::status_flags::O_NONBLOCK) != 0;
             let pipe_buffer_clone = pipe_buffer.clone();
 
             // CRITICAL: Release process manager lock before potentially blocking!
@@ -1258,7 +1296,7 @@ pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
         | FdKind::FifoReadWrite(_path, pipe_buffer, entry) => {
             // FIFO read - with blocking support
             let is_nonblocking =
-                (fd_entry.status_flags() & crate::ipc::fd::status_flags::O_NONBLOCK) != 0;
+                later || (fd_entry.status_flags() & crate::ipc::fd::status_flags::O_NONBLOCK) != 0;
             let pipe_buffer_clone = pipe_buffer.clone();
             let entry = entry.clone();
 
@@ -1407,7 +1445,7 @@ pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
             // read(2) on a socket is a receive with no flags.
             let socket = socket.clone();
             let is_nonblocking =
-                (fd_entry.status_flags() & crate::ipc::fd::status_flags::O_NONBLOCK) != 0;
+                later || (fd_entry.status_flags() & crate::ipc::fd::status_flags::O_NONBLOCK) != 0;
             drop(manager_guard);
             super::socket::socket_read(&socket, buf_ptr, count as usize, is_nonblocking)
         }
@@ -1455,7 +1493,7 @@ pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
             // Read from devfs device: a terminal, as the others went to device_io
             let device_type = *device_type;
             let is_nonblocking =
-                (fd_entry.status_flags() & crate::ipc::fd::status_flags::O_NONBLOCK) != 0;
+                later || (fd_entry.status_flags() & crate::ipc::fd::status_flags::O_NONBLOCK) != 0;
             let opened = fd_entry.opened();
             // Contract 4.1. Hold the description through a concurrent close.
             // Resolve tty0 once for the queue and subsequent revocation checks.
@@ -1518,7 +1556,7 @@ pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
         }
         FdKind::PtyMaster(pair) | FdKind::PtySlave(pair) => {
             let is_nonblocking =
-                (fd_entry.status_flags() & crate::ipc::fd::status_flags::O_NONBLOCK) != 0;
+                later || (fd_entry.status_flags() & crate::ipc::fd::status_flags::O_NONBLOCK) != 0;
             let hold = if matches!(fd_entry.kind, FdKind::PtyMaster(_)) {
                 crate::tty::pty::PtyHold::master(pair)
             } else {
@@ -1533,9 +1571,13 @@ pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
             }
         }
         FdKind::ProcfsFile(file) => {
-            let end = file.source.readable_end(process.cred.has(crate::process::capability::SYS_ADMIN));
             let file = file.clone();
             drop(manager_guard);
+            let cred = match crate::fs::permissions::Credentials::current(false) {
+                Ok(cred) => cred,
+                Err(errno) => return SyscallResult::Err(errno),
+            };
+            let end = file.source.readable_end(cred.has(crate::process::capability::SYS_ADMIN));
             match file.read(end, count as usize, |offset, chunk| {
                 copy_to_user(buf_ptr + offset as u64, chunk.as_ptr() as u64, chunk.len())
             }) {
@@ -3983,7 +4025,7 @@ pub fn sys_umask(mask: u32) -> SyscallResult {
 pub fn sys_pread64(fd: i32, buf_ptr: u64, count: u64, offset: i64) -> SyscallResult {
     let entry = super::metadata::io_entry(fd);
     let result = match &entry {
-        Ok(entry) => do_pread64(entry, fd, buf_ptr, count, offset),
+        Ok(entry) => do_pread64(entry, buf_ptr, count, offset),
         Err(error) => SyscallResult::Err(*error),
     };
     if let Some(s) = crate::task::thread::current_thread_signals() {
@@ -4008,8 +4050,8 @@ pub(super) fn pread_generated<E>(
     file.read_at(from, end, count, copy).map(|copied| copied as u64)
 }
 
-/// pread(2) of the open file `entry`, which `fd` names.
-fn do_pread64(entry: &crate::ipc::fd::FileDescriptor, fd: i32, buf_ptr: u64, count: u64, offset: i64) -> SyscallResult {
+/// pread(2) of the open file `entry`.
+fn do_pread64(entry: &crate::ipc::fd::FileDescriptor, buf_ptr: u64, count: u64, offset: i64) -> SyscallResult {
     use crate::ipc::FdKind;
     if let FdKind::Ipc(object) = &entry.kind {
         if let Some(file) = object.as_any().downcast_ref::<crate::fs::ufs::file::UfsFile>() {
@@ -4032,7 +4074,7 @@ fn do_pread64(entry: &crate::ipc::fd::FileDescriptor, fd: i32, buf_ptr: u64, cou
     if buf_ptr == 0 || count == 0 {
         // Linux checks the descriptor before honouring a degenerate transfer
         // (#670): a zero-length operation on a bad descriptor is EBADF, not 0.
-        if let Err(e) = validate_fd_for_degenerate_transfer(fd, false) {
+        if let Err(e) = allows_empty_transfer(entry, false) {
             return SyscallResult::Err(e);
         }
         return SyscallResult::Ok(0);
@@ -4163,7 +4205,7 @@ fn read_file_at(
 pub fn sys_pwrite64(fd: i32, buf_ptr: u64, count: u64, offset: i64) -> SyscallResult {
     let entry = super::metadata::io_entry(fd);
     let result = match &entry {
-        Ok(entry) => do_pwrite64(entry, fd, buf_ptr, count, offset),
+        Ok(entry) => do_pwrite64(entry, buf_ptr, count, offset),
         Err(error) => SyscallResult::Err(*error),
     };
     if let Some(s) = crate::task::thread::current_thread_signals() {
@@ -4179,8 +4221,8 @@ pub fn sys_pwrite64(fd: i32, buf_ptr: u64, count: u64, offset: i64) -> SyscallRe
     }
 }
 
-/// pwrite(2) to the open file `entry`, which `fd` names.
-fn do_pwrite64(entry: &crate::ipc::fd::FileDescriptor, fd: i32, buf_ptr: u64, count: u64, offset: i64) -> SyscallResult {
+/// pwrite(2) to the open file `entry`.
+fn do_pwrite64(entry: &crate::ipc::fd::FileDescriptor, buf_ptr: u64, count: u64, offset: i64) -> SyscallResult {
     use crate::ipc::FdKind;
     if let FdKind::Ipc(object) = &entry.kind {
         if let Some(file) = object.as_any().downcast_ref::<crate::fs::ufs::file::UfsFile>() {
@@ -4197,7 +4239,7 @@ fn do_pwrite64(entry: &crate::ipc::fd::FileDescriptor, fd: i32, buf_ptr: u64, co
     if buf_ptr == 0 || count == 0 {
         // Linux checks the descriptor before honouring a degenerate transfer
         // (#670): a zero-length operation on a bad descriptor is EBADF, not 0.
-        if let Err(e) = validate_fd_for_degenerate_transfer(fd, true) {
+        if let Err(e) = allows_empty_transfer(entry, true) {
             return SyscallResult::Err(e);
         }
         return SyscallResult::Ok(0);

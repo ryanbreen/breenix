@@ -526,11 +526,13 @@ mod syscall {
         use super::*;
         use crate::fs::vfs::FileSystem;
         pub(crate) use crate::regular_read;
-        pub fn sys_read(_: u64, buf: u64, count: u64) -> SyscallResult { calls::read(buf, count) }
-        pub fn write_vector(fd: u64, buf: u64, count: u64, _: bool) -> SyscallResult {
-            let entry = metadata::descriptor_entry(fd as i32).unwrap();
+        use crate::ipc::fd::FileDescriptor;
+        pub fn read_vector(_: Option<&FileDescriptor>, _: u64, buf: u64, count: u64, _: bool) -> SyscallResult {
+            calls::read(buf, count)
+        }
+        pub fn write_vector(entry: Option<&FileDescriptor>, _: u64, buf: u64, count: u64, _: bool) -> SyscallResult {
             let data = unsafe { std::slice::from_raw_parts(buf as *const u8, count as usize) };
-            calls::write(&entry, data)
+            calls::write(entry.unwrap(), data)
         }
         pub fn validate_fd_for_degenerate_transfer(_: i32, _: bool) -> Result<(), u64> {
             unreachable!("each fixture transfer has at least one byte")

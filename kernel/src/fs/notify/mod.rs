@@ -361,8 +361,8 @@ pub struct Place {
     own: Key,
     above: Option<(Key, Vec<u8>)>,
     directory: bool,
-    /// An open directory's, or a file of shared memory: it ends after its close was
-    /// told, and after a watch was put on it, which its end then ends.
+    /// The file itself, so that it is still the one that was found, and ends after its
+    /// close was told, and after a watch was put on it, which its end then ends.
     kept: Option<Arc<dyn Any + Send + Sync>>,
 }
 
@@ -397,6 +397,15 @@ impl Place {
 
     pub fn is_directory(&self) -> bool {
         self.directory
+    }
+
+    pub fn keep(&mut self, node: Arc<VNode>) {
+        self.kept = Some(node);
+    }
+
+    /// The file of shared memory that it is of.
+    pub fn shared_memory(&self) -> Option<&ShmObject> {
+        self.kept.as_ref()?.downcast_ref()
     }
 
     /// A new file's.
@@ -445,7 +454,7 @@ pub fn place(resolved: &Resolved<Vec<u8>>) -> Option<Place> {
         Target::Virtual => {
             let path = resolved.virtual_path()?;
             if let Some(object) = shmem::named(path) {
-                return Some(Place::shared(&object, name));
+                return object.map(|object| Place::shared(&object, name));
             }
             let (_, _, kind) = crate::syscall::fs::generated_identity(path)?;
             Some(Place::generated(path.as_bytes(), kind))
@@ -612,6 +621,17 @@ pub fn named(mount: usize, ino: u64, name: Option<&HeldName>, event: u32) {
     deliver(Key::inode(mount, ino), event, 0, &[], false);
 }
 
+/// Tell of `event` on an open file in memory, by the name it was opened by.
+#[cold]
+pub fn shared(file: &ShmFile, event: u32) {
+    if let Some(name) = file.name() {
+        let mut text = [0; 255];
+        let (_, len, unlinked) = name.entry(&mut text);
+        deliver(Key::shared_folder(), event, 0, &text[..len], unlinked);
+    }
+    deliver(Key::shared(file.object()), event, 0, &[], false);
+}
+
 /// A call on the open file `entry` was `event`, when it succeeded.
 #[inline(always)]
 pub fn after(entry: &FileDescriptor, result: SyscallResult, event: u32) -> SyscallResult {
@@ -625,9 +645,24 @@ pub fn after(entry: &FileDescriptor, result: SyscallResult, event: u32) -> Sysca
 #[inline(always)]
 pub fn transferred(entry: &FileDescriptor, result: SyscallResult, event: u32) -> SyscallResult {
     if wanted(event) && matches!(result, SyscallResult::Ok(1..)) {
-        descriptor(entry, event);
+        contents(entry, event);
     }
     result
+}
+
+/// `after`, for fallocate(2), which goes by the open file as reads and writes do.
+pub fn filled(entry: &FileDescriptor, result: SyscallResult) -> SyscallResult {
+    if wanted(IN_MODIFY) && matches!(result, SyscallResult::Ok(_)) {
+        contents(entry, IN_MODIFY);
+    }
+    result
+}
+
+#[cold]
+fn contents(entry: &FileDescriptor, event: u32) {
+    if shared_file(&entry.kind).is_none_or(ShmFile::tells) {
+        descriptor(entry, event);
+    }
 }
 
 /// The open file that a call works on, from the call's own look at the descriptor or
@@ -704,6 +739,9 @@ pub fn descriptor(entry: &FileDescriptor, event: u32) {
         file.quiet.store(false, Ordering::Relaxed);
         return named(file.mount_id, file.inode_num, file.name.as_deref(), event);
     }
+    if let Some(file) = shared_file(&entry.kind) {
+        return shared(file, event);
+    }
     let description = entry.open_description();
     let Some(place) = description.place(|| held(entry)) else { return };
     let piped = matches!(entry.kind, FdKind::FifoRead(..) | FdKind::FifoWrite(..) | FdKind::FifoReadWrite(..));
@@ -719,23 +757,18 @@ pub fn descriptor(entry: &FileDescriptor, event: u32) {
 #[cold]
 pub fn opened(opened: &Acted, place: Option<Place>, cut: bool) {
     let Some(entry) = &opened.file else { return };
-    let shared = shared_file(&entry.kind);
-    if let (Some(mut place), false) = (place, matches!(entry.kind, FdKind::RegularFile(_))) {
+    let shared = shared_file(&entry.kind).is_some();
+    if let (Some(mut place), false) = (place, shared || matches!(entry.kind, FdKind::RegularFile(_))) {
         if let FdKind::Directory(directory) = &entry.kind {
             let node = directory.lock().open.node.clone();
             place.kept = Some(node);
-        }
-        if let Some(file) = shared {
-            // The walk found no file yet, or, for O_TMPFILE, the folder.
-            let above = place.above.take().filter(|_| !place.directory);
-            place = Place { above, ..Place::shared(file.object(), &[]) };
         }
         entry.open_description().place(|| Some(place));
     }
     descriptor(entry, IN_OPEN);
     let cuts = match &entry.kind {
         FdKind::RegularFile(_) => true,
-        FdKind::Ipc(object) => shared.is_some() || object.as_any().is::<crate::fs::ufs::file::UfsFile>(),
+        FdKind::Ipc(object) => shared || object.as_any().is::<crate::fs::ufs::file::UfsFile>(),
         _ => false,
     };
     if cut && cuts {
@@ -748,8 +781,8 @@ fn shared_file(kind: &FdKind) -> Option<&ShmFile> {
     object.as_any().downcast_ref()
 }
 
-/// The last close of a description that is no regular file's. Its place is known when
-/// a file was watched as it was opened or used.
+/// The last close of a description that is no regular file's, and no file's in memory.
+/// Its place is known when a file was watched as it was opened or used.
 #[cold]
 pub fn closed(place: &Place, writes: bool) {
     place.tell(if writes { IN_CLOSE_WRITE } else { IN_CLOSE_NOWRITE });
@@ -783,8 +816,9 @@ fn held(entry: &FileDescriptor) -> Option<Place> {
                 return Some(open_file(node, name.map(|name| &**name)));
             }
             if let Some(file) = shared_file(kind) {
-                let name = shmem::name_of(file.object());
-                return Some(Place::shared(file.object(), name.as_deref().unwrap_or("").as_bytes()));
+                let mut text = [0; 255];
+                let len = file.name().map_or(0, |name| name.entry(&mut text).1);
+                return Some(Place::shared(file.object(), &text[..len]));
             }
             let FdKind::Ipc(object) = kind else { return None };
             let file = object.as_any().downcast_ref::<crate::fs::ufs::file::UfsFile>()?;

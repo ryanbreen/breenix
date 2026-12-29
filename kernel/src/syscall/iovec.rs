@@ -38,8 +38,8 @@ pub fn sys_writev(fd: u64, iov_ptr: u64, iovcnt: u64) -> SyscallResult {
     }
 }
 
-/// Write the `length` bytes of `vectors` to the open file `entry`, which `fd` names;
-/// without one, to the console of a thread that has no process.
+/// Write the `length` bytes of `vectors` to the open file `entry`, which `fd` named when
+/// the call began; without one, to the console of a thread that has no process.
 fn write_vectors(fd: u64, entry: Option<&FileDescriptor>, vectors: Vec<IoVec>, length: u64) -> SyscallResult {
     if let Some(entry) = entry {
         if let FdKind::RegularFile(file) = &entry.kind {
@@ -100,7 +100,7 @@ fn write_vectors(fd: u64, entry: Option<&FileDescriptor>, vectors: Vec<IoVec>, l
             continue;
         }
 
-        match handlers::write_vector(fd, iov.iov_base, iov.iov_len, total == 0) {
+        match handlers::write_vector(entry, fd, iov.iov_base, iov.iov_len, total == 0) {
             SyscallResult::Ok(n) => {
                 total += n;
                 // Short write: stop early (like Linux)
@@ -406,14 +406,19 @@ pub fn sys_readv(fd: u64, iov_ptr: u64, iovcnt: u64) -> SyscallResult {
     }
     match super::metadata::io_entry(fd as i32) {
         Ok(entry) => {
-            if let Some(result) = read_vectors(&entry, iov_ptr, iovcnt) {
-                return transferred(&entry, transfer_result(result), IN_ACCESS);
-            }
+            let result = match read_vectors(&entry, iov_ptr, iovcnt) {
+                Some(result) => transfer_result(result),
+                None => read_each_vector(fd, Some(&entry), iov_ptr, iovcnt),
+            };
+            transferred(&entry, result, IN_ACCESS)
         }
-        Err(error) if error != errno::ESRCH as u64 => return SyscallResult::Err(error),
-        Err(_) => {}
+        Err(error) if error != errno::ESRCH as u64 => SyscallResult::Err(error),
+        Err(_) => read_each_vector(fd, None, iov_ptr, iovcnt),
     }
+}
 
+/// Read the open file `entry`, which `fd` named when the call began, a buffer at a time.
+fn read_each_vector(fd: u64, entry: Option<&FileDescriptor>, iov_ptr: u64, iovcnt: u64) -> SyscallResult {
     let mut total: u64 = 0;
     for i in 0..iovcnt {
         let iov_addr = iov_ptr + i * core::mem::size_of::<IoVec>() as u64;
@@ -426,7 +431,7 @@ pub fn sys_readv(fd: u64, iov_ptr: u64, iovcnt: u64) -> SyscallResult {
             continue;
         }
 
-        match handlers::sys_read(fd, iov.iov_base, iov.iov_len) {
+        match handlers::read_vector(entry, fd, iov.iov_base, iov.iov_len, total == 0) {
             SyscallResult::Ok(n) => {
                 total += n;
                 // Short read or EOF: stop early (like Linux)

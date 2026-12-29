@@ -2,7 +2,7 @@
 //! size of a new pseudo-terminal, and what a server reads below /proc/sys.
 use super::*;
 
-pub const CASES: &[Case] = &[("small-eventfd", eventfd), ("small-file-ids", file_ids), ("small-terminal", terminal), ("small-signals-of-a-socket", signals_of_a_socket), ("small-settings", settings), ("small-reads-of-nothing", reads_of_nothing)];
+pub const CASES: &[Case] = &[("small-eventfd", eventfd), ("small-file-ids", file_ids), ("small-terminal", terminal), ("small-signals-of-a-socket", signals_of_a_socket), ("small-settings", settings), ("small-reads-of-nothing", reads_of_nothing), ("small-one-file", one_file)];
 
 #[cfg(target_arch = "aarch64")]
 mod nr {
@@ -21,6 +21,123 @@ mod nr {
     pub const GETTID: u64 = 186;
     pub const SOCKETPAIR: u64 = 53;
     pub const PIDFD_OPEN: u64 = 434;
+}
+
+/// A call works on the file that its number stood for when it began, though the number is given to another while the
+/// call waits.
+fn one_file() -> String {
+    use super::nr;
+    let mut log = String::new();
+    let memory = |bytes: &[u8]| {
+        let fd = sc(nr::MEMFD_CREATE, &[c"case".as_ptr() as u64, 0]);
+        write(fd, bytes);
+        fd
+    };
+    let pipe = || {
+        let mut ends = [0i32; 2];
+        sc(nr::PIPE2, &[ends.as_mut_ptr() as u64, 0]);
+        ends.map(i64::from)
+    };
+    let pair = || {
+        let mut ends = [0i32; 2];
+        sc(self::nr::SOCKETPAIR, &[1, 1, 0, ends.as_mut_ptr() as u64]);
+        ends.map(i64::from)
+    };
+    let sized = |fd: i64| sc(nr::LSEEK, &[fd as u64, 0, 2]);
+    // Until `end` gives nothing for a while.
+    let drain = |end: i64| {
+        let mut room = vec![0u8; 1 << 16];
+        let mut all = 0;
+        while poll(end, POLLIN, 300) & POLLIN != 0 {
+            let got = read(end, &mut room);
+            if got <= 0 { break; }
+            all += got;
+        }
+        all
+    };
+    // Another number for it, so that what is replaced stays open.
+    let twin = |fd: i64| sc(nr::DUP, &[fd as u64]);
+    const BIG: usize = 200_000;
+    for (name, call) in [("writev", nr::WRITEV), ("write", nr::WRITE)] {
+        let [from, to] = pipe();
+        let kept = twin(to);
+        let writer = std::thread::spawn(move || {
+            let bytes = vec![b'x'; BIG];
+            let vector = [bytes.as_ptr() as u64, BIG as u64, bytes.as_ptr() as u64, BIG as u64];
+            if call == nr::WRITEV { sc(call, &[to as u64, vector.as_ptr() as u64, 2]) } else { write(to, &bytes) }
+        });
+        sleep_ms(50);
+        let other = memory(b"");
+        sc(nr::DUP3, &[other as u64, to as u64, 0]);
+        let through = drain(from);
+        say!(log, "{name} on a pipe: {}, {through} came through, the other file has {}", number(writer.join().unwrap_or(-1)), sized(other));
+        for fd in [from, to, other, kept] { close(fd); }
+    }
+    for (name, bytes) in [("readv, one part's worth", &b"abcd"[..]), ("readv, more", b"abcdef"), ("readv, less", b"ab")] {
+        let [from, to] = pipe();
+        let kept = twin(from);
+        let reader = std::thread::spawn(move || {
+            let mut room = [b'-'; 8];
+            let start = room.as_mut_ptr() as u64;
+            let vector = [start, 4, start + 4, 4];
+            let got = sc(nr::READV, &[from as u64, vector.as_ptr() as u64, 2]);
+            (got, String::from_utf8_lossy(&room).into_owned())
+        });
+        sleep_ms(50);
+        let other = memory(b"zzzzzzzz");
+        sc(nr::LSEEK, &[other as u64, 0, 0]);
+        sc(nr::DUP3, &[other as u64, from as u64, 0]);
+        write(to, bytes);
+        let end = within(|| reader.is_finished());
+        write(to, b"later");
+        let (got, room) = reader.join().unwrap_or_default();
+        say!(log, "{name}: {}, {room}, without more to read {end}, the other file at {}", number(got), sc(nr::LSEEK, &[other as u64, 0, 1]));
+        for fd in [from, to, other, kept] { close(fd); }
+    }
+    // struct mmsghdr: a msghdr of 56 bytes, and the length that went.
+    let messages = |vectors: &[[u64; 2]; 2]| {
+        let mut words = [0u64; 16];
+        for (at, vector) in vectors.iter().enumerate() {
+            (words[at * 8 + 2], words[at * 8 + 3]) = (vector.as_ptr() as u64, 1);
+        }
+        words
+    };
+    let [one, end] = pair();
+    let kept = twin(one);
+    let sender = std::thread::spawn(move || {
+        let bytes = vec![b'x'; 1 << 20];
+        let vectors = [[bytes.as_ptr() as u64, 1 << 20], [bytes.as_ptr() as u64, 4]];
+        let words = messages(&vectors);
+        (sc(nr::SENDMMSG, &[one as u64, words.as_ptr() as u64, 2, 0]), words[7] as u32, words[15] as u32)
+    });
+    sleep_ms(50);
+    let [other, other_end] = pair();
+    sc(nr::DUP3, &[other as u64, one as u64, 0]);
+    let through = drain(end);
+    let sent = sender.join().unwrap_or_default();
+    say!(log, "sendmmsg: {} of {} and {}, {through} came through, the other socket has {}", number(sent.0), sent.1, sent.2, poll(other_end, POLLIN, 0));
+    for fd in [one, end, other, other_end, kept] { close(fd); }
+    let [one, end] = pair();
+    let kept = twin(one);
+    let receiver = std::thread::spawn(move || {
+        let mut room = [b'-'; 8];
+        let start = room.as_mut_ptr() as u64;
+        let vectors = [[start, 4], [start + 4, 4]];
+        let words = messages(&vectors);
+        let got = sc(nr::RECVMMSG, &[one as u64, words.as_ptr() as u64, 2, 0, 0]);
+        (got, String::from_utf8_lossy(&room).into_owned())
+    });
+    sleep_ms(50);
+    let [other, other_end] = pair();
+    write(other_end, b"zzzz");
+    sc(nr::DUP3, &[other as u64, one as u64, 0]);
+    write(end, b"abcd");
+    sleep_ms(50);
+    write(end, b"efgh");
+    let (got, room) = receiver.join().unwrap_or_default();
+    say!(log, "recvmmsg: {}, {room}, the other socket has {}", number(got), poll(other, POLLIN, 0));
+    for fd in [one, end, other, other_end, kept] { close(fd); }
+    log
 }
 
 fn eventfd() -> String {

@@ -45,7 +45,7 @@ fn run_fixture(kind: &str, filter: Option<&str>) {
         .lines()
         .find(|line| line.trim_start().starts_with("RegularFile(Arc<"))
         .unwrap();
-    let read = between(HANDLERS, "pub fn sys_read(", "FdKind::Directory(_) =>");
+    let read = between(HANDLERS, "fn read_target(", "FdKind::Directory(_) =>");
     let read = read
         .split_once("FdKind::RegularFile(file_ref) => {")
         .unwrap()

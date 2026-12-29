@@ -2,8 +2,10 @@
 //!
 //! The descriptor keeps only its set. A look goes to the signals that wait for the
 //! thread that looks and for its process, so each process sees its own through one
-//! that fork(2) gave it. A thread that waits says which signals it waits for as
-//! sigtimedwait(2) does (`ThreadSignals::wait_set`), and is woken as from there.
+//! that fork(2) gave it. A thread that waits says which signals it is to be told of
+//! (`ThreadSignals::told`). That claims none of them: a read, sigtimedwait(2), or a
+//! handler of any thread takes one that waits, and one function does it for the
+//! first two (`ProcessManager::take_signal`).
 use super::errno::{EAGAIN, EINTR, EINVAL, ENOMEM, ESRCH};
 use super::multiplex::WaitSet;
 use super::signalfd_rules::{check, mask, record, RECORD, SFD_CLOEXEC, SFD_NONBLOCK};
@@ -77,10 +79,10 @@ pub(super) fn waiting(set: u64) -> (u64, u64) {
     crate::process::with_process_manager(|manager| look(manager, tid)).flatten().unwrap_or((0, 0))
 }
 
-/// Wake the process's other threads that wait for a signal of `set`, when one came
-/// after place `before`. A signal wakes one thread that accepts it, which is enough
-/// for sigtimedwait(2). Here each of them is to see it, so the one that it woke
-/// passes it on as its wait ends.
+/// Wake the process's other threads that wait to be told of a signal of `set`, or
+/// that are to take it, when one came after place `before`. A sender wakes one
+/// thread that waits to be told (`ProcessManager::signal_told`), and each of them is
+/// to see the signal, so the one that it woke passes it on as its wait ends.
 pub(super) fn pass_on(set: u64, before: u64) {
     let (signals, newest) = waiting(set);
     let Some(tid) = crate::task::scheduler::current_thread_id().filter(|_| newest > before) else { return };
@@ -89,7 +91,11 @@ pub(super) fn pass_on(set: u64, before: u64) {
         let (own, process) = manager.find_process_by_thread(tid)?;
         manager.group_rows(process.thread_group_id.unwrap_or(own.as_u64()))
             .filter(|row| row.id != own && row.id.as_u64() > last)
-            .filter(|row| row.signals.thread.wait_set.load(Ordering::Acquire) & signals != 0)
+            .filter(|row| {
+                let thread = &row.signals.thread;
+                (thread.told() | thread.wait_set.load(Ordering::Acquire)) & signals != 0
+                    || row.signals.has_deliverable_signals()
+            })
             .filter_map(|row| Some((row.id.as_u64(), row.main_thread.as_ref()?.id)))
             .min()
     };
@@ -103,20 +109,8 @@ pub(super) fn pass_on(set: u64, before: u64) {
 /// process, with its siginfo_t.
 fn take(set: u64) -> Result<Option<(u32, [u64; 16])>, u64> {
     let tid = crate::task::scheduler::current_thread_id().ok_or(ESRCH as u64)?;
-    crate::process::with_process_manager(|manager| {
-        let (_, process) = manager.find_process_by_thread_mut(tid)?;
-        // One sent to the process may wait on another of its threads that blocks
-        // it. The set brings it here.
-        let thread = process.signals.thread.clone();
-        let before = thread.wait_set.swap(set, Ordering::SeqCst);
-        manager.route_pending_signals_to(tid);
-        thread.wait_set.store(before, Ordering::SeqCst);
-        let (_, process) = manager.find_process_by_thread_mut(tid)?;
-        process.signals.collect_timer_signals(&process.itimers);
-        Some(process.signals.take_first(set).map(|(signal, info)| (signal, info.to_linux(signal).0)))
-    })
-    .flatten()
-    .ok_or(ESRCH as u64)
+    let taken = crate::process::with_process_manager(|manager| manager.take_signal(tid, set)).ok_or(ESRCH as u64)?;
+    Ok(taken.map(|(signal, info)| (signal, info.to_linux(signal).0)))
 }
 
 /// The process whose signals a look of the calling thread sees.

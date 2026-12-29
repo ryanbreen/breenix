@@ -248,6 +248,24 @@ and two to the thread: SigPnd: 0000000000000200, ShdPnd: 0000000000000200
 another thread reads ("10", "EAGAIN"), and leaves SigPnd: 0000000000000200, ShdPnd: 0000000000000000
 the thread reads 10, EAGAIN
 a handler runs 2 times, SigPnd: 0000000000000000, ShdPnd: 0000000000000000
+== signal-takers
+the thread's first: sigtimedwait 10:1 10:2, signalfd 10:1 10:2, handlers 10:1 10:2
+the process's first: sigtimedwait 10:1 10:2, signalfd 10:1 10:2, handlers 10:1 10:2
+a higher one to the thread: sigtimedwait 12:1 10:2, signalfd 12:1 10:2, handlers 12:1 10:2
+a higher one to the process: sigtimedwait 10:1 12:2, signalfd 10:1 12:2, handlers 10:1 12:2
+two of each: sigtimedwait 10:3 12:1 10:4 12:2, signalfd 10:3 12:1 10:4 12:2, handlers 10:3 12:1 10:4 12:2
+queued ones: sigtimedwait 40:2 40:4 40:1 40:3, signalfd 40:2 40:4 40:1 40:3, handlers 40:2 40:4 40:1 40:3
+queued ones of two numbers: sigtimedwait 40:4 41:2 40:1 41:3, signalfd 40:4 41:2 40:1 41:3, handlers 40:4 41:2 40:1 41:3
+a queued one to the thread: sigtimedwait 40:2 10:1, signalfd 40:2 10:1, handlers 40:2 10:1
+a fault's number: sigtimedwait 11:2 2:1, signalfd 11:2 2:1, handlers 11:2 2:1
+a fault's number to the process: sigtimedwait 2:1 11:2, signalfd 2:1 11:2, handlers 2:1 11:2
+a fault's number, both to the process: sigtimedwait 11:2 2:1, signalfd 11:2 2:1, handlers 11:2 2:1
+sigtimedwait with a siginfo at 1: EFAULT, pending 0x0
+== signal-told
+epoll 1, then 0, and another takes it with signalfd: 10, left 0x0
+epoll 1, then 0, and another takes it with sigtimedwait: 10, left 0x0
+epoll 1, then 0, and another takes it with a handler: handled 1, left 0x0
+a read beside poll and epoll: 12, left 0x0
 == signal-many
 poll: 4000 sent, exited 0
 epoll: 4000 sent, exited 0
@@ -386,6 +404,34 @@ two that read: aaaaaabbbbbb
 a hole of nearly all of it: 0, within two seconds true
 what is left: [4096, 904, 0, 0, 0, 3996, 4096]
 its length: 4611686018427387904
+== memory-limits
+write of 128 KiB: 98304, signals 0
+its size: 98304, signals 0
+write at the limit: error 27, signals 1
+write of nothing there: 0, signals 0
+pwrite beyond: error 27, signals 1
+pwrite across: 70000, signals 0
+pwrite of the last byte: 1, signals 0
+pwrite to the last place: EINVAL, signals 0
+within a longer file, across: 1000, signals 0
+within a longer file, beyond: error 27, signals 1
+writev: 98304, signals 0
+writev again: error 27, signals 1
+sendfile: 98304, signals 1
+sendfile again: error 27, signals 1
+ftruncate beyond: error 27, signals 1
+fallocate beyond: error 27, signals 1
+append: 88304, signals 0
+sealed, across its end: 49152, signals 0
+sealed, across both: 49152, signals 0
+sealed, at its end: EPERM, signals 0
+sealed, beyond the limit: error 27, signals 1
+sealed against writes, beyond the limit: error 27, signals 1
+sealed against writes, within: EPERM, signals 0
+not open to write, beyond the limit: EBADF, signals 0
+without a limit, to the last place: EINVAL, signals 0
+beyond the last place: EINVAL, signals 0
+its size: 0, signals 0
 == watch-refusals
 flags 0x0: ok
 flags 0x80000: ok
@@ -905,6 +951,74 @@ a new file of that name: ok
   shm: MODIFY case-three (16)
   shm: CLOSE_WRITE case-three (16)
 a watch of a name that is not there: ENOENT
+== shared-names
+watched after its open: a write: ok
+  shm: MODIFY case-one (16)
+  file: MODIFY
+and its close: ok
+  shm: CLOSE_WRITE case-one (16)
+  file: CLOSE_WRITE
+renamed while it is open: a write: ok
+  shm: MODIFY case-two (16)
+  file: MODIFY
+fchmod: ok
+  shm: ATTRIB case-two (16)
+  file: ATTRIB
+ftruncate: ok
+  shm: MODIFY case-two (16)
+  file: MODIFY
+opened by its link, and closed: ok
+  shm: CLOSE_NOWRITE case-two (16)
+  file: CLOSE_NOWRITE
+its close: ok
+  shm: CLOSE_WRITE case-two (16)
+  file: CLOSE_WRITE
+one whose name another took: a write: ok
+  shm: MODIFY case-one (16)
+its close: ok
+  shm: CLOSE_WRITE case-one (16)
+the one that took it: a write: ok
+  shm: MODIFY case-one (16)
+  file: MODIFY
+its name gone, and another left: a write: ok
+  shm: MODIFY case-one (16)
+  file: MODIFY
+its close: ok
+  shm: CLOSE_WRITE case-one (16)
+  file: CLOSE_WRITE
+EXCL_UNLINK, without a name: a write: ok
+its close: ok
+a handle closed: ok
+one of two closed: ok
+the last closed: ok
+  shm: CLOSE_WRITE case-one (16)
+== shared-memory
+a watch: ok
+a write: ok
+a read: ok
+ftruncate: ok
+  memory: MODIFY
+truncate by its link: ok
+  memory: MODIFY
+fallocate: ok
+fchmod: ok
+  memory: ATTRIB
+opened by its link: ok
+  memory: OPEN
+  memory: CLOSE_NOWRITE
+a write to that: ok
+  memory: OPEN
+  memory: MODIFY
+  memory: CLOSE_WRITE
+one open of two closed: ok
+  memory: CLOSE_WRITE
+the last closed: ok
+  memory: DELETE_SELF
+  memory: IGNORED
+== watch-rights
+a watch of the open file 1, a refusal 2, a watch of the other 4: exited 3
+== shared-rights
+a watch of the open file 1, a refusal 2, a watch of the other 4: exited 3
 == small-eventfd
 eventfd-count:               1f
 eventfd-id
@@ -963,3 +1077,11 @@ a pipe: 0
 the other end of a pipe: EBADF
 a socket: 0
 no descriptor: EBADF
+== small-one-file
+writev on a pipe: 400000, 400000 came through, the other file has 0
+write on a pipe: 200000, 200000 came through, the other file has 0
+readv, one part's worth: 4, abcd----, without more to read true, the other file at 0
+readv, more: 6, abcdef--, without more to read true, the other file at 0
+readv, less: 2, ab------, without more to read true, the other file at 0
+sendmmsg: 2 of 1048576 and 4, 1048580 came through, the other socket has 0
+recvmmsg: 2, abcdefgh, the other socket has 1

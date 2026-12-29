@@ -135,10 +135,10 @@ pub fn sys_inotify_init1(flags: u32) -> SyscallResult {
 }
 
 /// The file that a watch is put on, which the caller must be allowed to read
-/// (inotify_add_watch(2), EACCES).
+/// (inotify_add_watch(2), EACCES). The right is that of the very file that is then
+/// watched, and `place` keeps it until it is.
 fn subject(resolved: &Resolved<Vec<u8>>, cred: &Credentials) -> Result<Subject, u64> {
-    let place = notify::place(resolved).ok_or(ENOENT as u64)?;
-    let subject = |device, ino| Subject { place, device, ino };
+    let mut place = notify::place(resolved).ok_or(ENOENT as u64)?;
     let read_only = super::open_directory::O_RDONLY;
     if let (Target::Inode { ino, .. }, Some(device)) = (resolved.target, resolved.device()) {
         let (fs, node) = crate::fs::vfs::names::target(resolved)?;
@@ -147,12 +147,17 @@ fn subject(resolved: &Resolved<Vec<u8>>, cred: &Credentials) -> Result<Subject, 
         if attrs.nlink == 0 {
             notify::nameless(&node);
         }
-        return Ok(subject(crate::fs::vfs::device_number(device, ino), ino));
+        place.keep(node);
+        return Ok(Subject { place, device: crate::fs::vfs::device_number(device, ino), ino });
+    }
+    if let Some((attrs, device, ino)) = place.shared_memory().map(crate::ipc::shmem::facts) {
+        super::open_directory::check_open_access(attrs, read_only, cred)?;
+        return Ok(Subject { place, device, ino });
     }
     let stat = super::fs::stat_served(resolved)?;
     let attrs = crate::fs::attrs::InodeAttrs::new(stat.st_mode & 0o7777, stat.st_uid, stat.st_gid);
     super::open_directory::check_open_access(attrs, read_only, cred)?;
-    Ok(subject(stat.st_dev, stat.st_ino))
+    Ok(Subject { place, device: stat.st_dev, ino: stat.st_ino })
 }
 
 /// inotify_add_watch(2).

@@ -16,7 +16,7 @@ pub mod irq_safe_mutex {
     pub use crate::masked::IrqSpinLock as IrqSafeMutex;
 }
 pub mod sync {
-    pub use crate::masked::{SleepGuard, SleepLock};
+    pub use crate::masked::{IrqSpinLock as SpinLock, SleepGuard, SleepLock};
 }
 pub mod window {
     pub mod readers {
@@ -35,10 +35,15 @@ pub mod window {
 pub mod attrs;
 #[path = "../../test-support/notify.rs"]
 pub mod notify;
+#[path = "../../../kernel/src/fs/errno.rs"]
+pub mod fs_errno;
+#[path = "../../../kernel/src/fs/vfs/held_names.rs"]
+#[allow(dead_code)]
+pub mod held_names;
 #[path = "../../test-support/sleep_mutex.rs"]
 pub mod sleep_mutex;
 pub mod fs {
-    pub use crate::{attrs, notify};
+    pub use crate::{attrs, fs_errno as errno, notify};
     pub mod vfs {
         /// fallocate(2)'s modes.
         pub mod falloc {
@@ -54,11 +59,7 @@ pub mod fs {
                 }
             }
         }
-        pub mod held_names {
-            /// These cases map no file.
-            #[derive(Debug)]
-            pub struct HeldName;
-        }
+        pub use crate::held_names;
         /// The production `vfs::dense_region`: a file with no holes is data up
         /// to its size (lseek(2) SEEK_DATA and SEEK_HOLE).
         pub fn dense_region(size: u64, start: u64, data: bool) -> Result<u64, u64> {
@@ -221,6 +222,12 @@ pub mod syscall {
         Err(u64),
     }
     pub mod resource {
+        pub fn write_length(offset: u64, length: usize, limit: u64) -> Result<usize, u64> {
+            if length != 0 && offset >= limit {
+                return Err(super::errno::EFBIG as u64);
+            }
+            Ok((length as u64).min(limit.saturating_sub(offset)) as usize)
+        }
         pub fn current_fsize() -> u64 {
             crate::FSIZE_LIMIT.with(|f| f.get())
         }

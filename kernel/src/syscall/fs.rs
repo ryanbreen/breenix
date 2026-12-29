@@ -5460,7 +5460,7 @@ pub fn sys_fallocate(fd: i32, mode: u32, offset: i64, len: i64) -> SyscallResult
         return SyscallResult::Err(errno.into());
     }
     match super::metadata::io_entry(fd) {
-        Ok(entry) => notify::after(&entry, allocate(&entry, mode, offset, len), IN_MODIFY),
+        Ok(entry) => notify::filled(&entry, allocate(&entry, mode, offset, len)),
         Err(errno) => SyscallResult::Err(errno),
     }
 }
@@ -5603,10 +5603,7 @@ pub fn sys_truncate(pathname: u64, length: i64) -> SyscallResult {
         Target::Virtual if held_memory(&resolved).is_some() => {
             let cut = current_file_credentials()
                 .and_then(|cred| held_memory(&resolved).map_or(Ok(()), |file| file.truncate_by_name(length as u64, &cred)));
-            return match cut {
-                Ok(()) => SyscallResult::Ok(0),
-                Err(errno) => SyscallResult::Err(errno),
-            };
+            return tell_at(ufs_status(cut), &resolved, IN_MODIFY);
         }
         Target::Virtual => {
             // Resolve virtual paths through their filesystem before rejecting resize.

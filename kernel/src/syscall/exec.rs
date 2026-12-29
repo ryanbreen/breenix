@@ -235,7 +235,7 @@ impl Request {
     /// execveat(2): `pathname` from the directory that `dirfd` holds, or with
     /// AT_EMPTY_PATH what `dirfd` holds itself.
     pub(crate) fn at(dirfd: i32, pathname: u64, flags: u32) -> Result<Self, u64> {
-        use super::{at_path::AT_FDCWD, errno::{EBADF, EINVAL, ENOENT}, metadata::AT_EMPTY_PATH};
+        use super::{at_path::AT_FDCWD, errno::{EINVAL, ENOENT}, metadata::AT_EMPTY_PATH};
         use crate::fs::{namei, vfs::exec::Program};
         const AT_SYMLINK_NOFOLLOW: u32 = 0x100;
         if flags & !(AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH) != 0 {
@@ -252,11 +252,17 @@ impl Request {
         if empty && (!below || flags & AT_EMPTY_PATH == 0) {
             return Err(ENOENT as u64);
         }
-        let found = if empty {
+        // What `dirfd` stands for, and whether it closes, by one look.
+        let mut closes = false;
+        let mut held = || {
             let held = super::metadata::descriptor_entry(dirfd)?;
-            namei::resolve_descriptor(held, &cred)?
+            closes = held.flags & crate::ipc::fd::flags::FD_CLOEXEC != 0;
+            Ok::<_, u64>(held)
+        };
+        let found = if empty {
+            namei::resolve_descriptor(held()?, &cred)?
         } else {
-            let start = super::at_path::directory_start(dirfd, !below, super::metadata::directory)?;
+            let start = super::at_path::directory_start(dirfd, !below, |_| super::metadata::directory_of(held()?))?;
             namei::resolve_from(&request.path, follow, start, &cred)?
         };
         if matches!(found.target, namei::Target::Inode { file_type: crate::fs::vfs::NodeKind::Symlink, .. }) {
@@ -270,14 +276,7 @@ impl Request {
                 super::staging::append_bytes(&mut path, &request.path);
             }
             request.path = path;
-            request.closes = crate::process::with_process_manager(|manager| {
-                let thread = crate::task::scheduler::current_thread_id()?;
-                let (_, process) = manager.find_process_by_thread_mut(thread)?;
-                process.fd_table.get_fd_flags(dirfd).ok()
-            })
-            .flatten()
-            .ok_or(EBADF as u64)?
-                & crate::ipc::fd::flags::FD_CLOEXEC != 0;
+            request.closes = closes;
         }
         request.found = Some(Program::at(found).map_err(u64::from)?);
         request.by_descriptor = empty;

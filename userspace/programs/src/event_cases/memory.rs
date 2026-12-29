@@ -14,6 +14,7 @@ pub const CASES: &[Case] = &[
     ("memory-run-writers", run_writers),
     ("memory-threads", threads),
     ("memory-hole", hole),
+    ("memory-limits", limits),
 ];
 
 const MFD_CLOEXEC: u64 = 1;
@@ -445,6 +446,74 @@ fn hole() -> String {
         });
         say!(log, "what is left: {left:?}");
         say!(log, "its length: {}", sc(nr::LSEEK, &[fd as u64, 0, 2]));
+    })
+}
+
+/// RLIMIT_FSIZE over calls of many pages: what fits is written, and SIGXFSZ comes when nothing does.
+fn limits() -> String {
+    const LIMIT: u64 = 96 << 10;
+    const SIGXFSZ: i32 = 25;
+    apart(|log| {
+        let bytes = vec![b'a'; 300_000];
+        let from = bytes.as_ptr() as u64;
+        let big = memfd(SEALING);
+        write(big, &bytes[..200_000]);
+        let source = memfd(0);
+        write(source, &bytes);
+        let limit = [LIMIT, NONE];
+        sc(nr::PRLIMIT64, &[0, 1, limit.as_ptr() as u64, 0]);
+        handle(SIGXFSZ, 0);
+        let mut told = |name: &str, result: i64| {
+            say!(log, "{name}: {}, signals {}", number(result), HANDLED.swap(0, core::sync::atomic::Ordering::SeqCst));
+        };
+        let size = |fd: i64| sc(nr::LSEEK, &[fd as u64, 0, 2]);
+        let zero = || 0u64;
+        let fd = memfd(0);
+        told("write of 128 KiB", write(fd, &bytes[..128 << 10]));
+        told("its size", size(fd));
+        told("write at the limit", write(fd, &bytes[..10]));
+        told("write of nothing there", write(fd, b""));
+        let at = |fd: i64, count: u64, offset: u64| sc(nr::PWRITE64, &[fd as u64, from, count, offset]);
+        told("pwrite beyond", at(fd, 10, LIMIT + 10));
+        told("pwrite across", at(fd, 200_000, LIMIT - 70_000));
+        told("pwrite of the last byte", at(fd, 1, LIMIT - 1));
+        told("pwrite to the last place", at(fd, 100, i64::MAX as u64 - 50));
+        told("within a longer file, across", at(big, 100_000, LIMIT - 1000));
+        told("within a longer file, beyond", at(big, 100, LIMIT + 1000));
+        let fd = memfd(0);
+        let vector = [from, 40_000, from, 40_000, from, 40_000, from, 40_000];
+        told("writev", sc(nr::WRITEV, &[fd as u64, vector.as_ptr() as u64, 4]));
+        told("writev again", sc(nr::WRITEV, &[fd as u64, vector.as_ptr() as u64, 4]));
+        let send = |fd: i64| {
+            let place = zero();
+            sc(nr::SENDFILE, &[fd as u64, source as u64, &raw const place as u64, 300_000])
+        };
+        let fd = memfd(0);
+        told("sendfile", send(fd));
+        told("sendfile again", send(fd));
+        told("ftruncate beyond", sc(nr::FTRUNCATE, &[fd as u64, LIMIT + 1]));
+        told("fallocate beyond", sc(nr::FALLOCATE, &[fd as u64, 0, 0, LIMIT + 1]));
+        let append = open(&format!("/proc/self/fd/{fd}"), WRONLY | APPEND, 0);
+        sc(nr::FTRUNCATE, &[fd as u64, 10_000]);
+        told("append", write(append, &bytes));
+        let fd = memfd(SEALING);
+        write(fd, &bytes[..50_000]);
+        seal(fd, GROW);
+        told("sealed, across its end", at(fd, 100_000, 0));
+        told("sealed, across both", at(fd, 200_000, 0));
+        told("sealed, at its end", at(fd, 100_000, 50_000));
+        told("sealed, beyond the limit", at(fd, 10, LIMIT + 10));
+        seal(big, WRITE);
+        told("sealed against writes, beyond the limit", at(big, 10, LIMIT + 10));
+        told("sealed against writes, within", at(big, 10, 0));
+        let reader = open(&format!("/proc/self/fd/{fd}"), 0, 0);
+        told("not open to write, beyond the limit", at(reader, 10, LIMIT + 10));
+        let none = [NONE, NONE];
+        sc(nr::PRLIMIT64, &[0, 1, none.as_ptr() as u64, 0]);
+        let fd = memfd(0);
+        told("without a limit, to the last place", at(fd, 100, i64::MAX as u64 - 50));
+        told("beyond the last place", at(fd, 100, i64::MAX as u64));
+        told("its size", size(fd));
     })
 }
 

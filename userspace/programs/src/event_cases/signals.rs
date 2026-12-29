@@ -13,6 +13,8 @@ pub const CASES: &[Case] = &[
     ("signal-forks", forks),
     ("signal-epoll", epoll),
     ("signal-both", both),
+    ("signal-takers", takers),
+    ("signal-told", told),
     ("signal-many", many),
     ("signal-names", names),
 ];
@@ -388,6 +390,128 @@ fn both() -> String {
         handle(SIGUSR1, 0);
         procmask(SIG_UNBLOCK, bit(SIGUSR1));
         say!(log, "a handler runs {} times, {}", HANDLED.load(SeqCst), lines());
+    })
+}
+
+/// rt_sigqueueinfo(2) to the process, or pidfd_send_signal(2) to the calling thread, with `value`.
+fn send(to_thread: bool, signal: i32, value: u32) {
+    let mut info = [0u32; 32];
+    (info[0], info[2], info[4], info[6]) = (signal as u32, -1i32 as u32, getpid() as u32, value);
+    let at = info.as_ptr() as u64;
+    let got = if to_thread {
+        // The numbers are those of every processor; the flag is PIDFD_THREAD.
+        let pidfd = sc(434, &[gettid() as u64, 0o200]);
+        let got = sc(424, &[pidfd as u64, signal as u64, at, 0]);
+        close(pidfd);
+        got
+    } else {
+        sc(nr::SIGQUEUEINFO, &[getpid() as u64, signal as u64, at])
+    };
+    assert_eq!(got, 0, "a signal with a value");
+}
+fn sigtimedwait(set: u64, info: u64) -> i64 {
+    let time = [0u64; 2];
+    sc(nr::SIGTIMEDWAIT, &[&raw const set as u64, info, time.as_ptr() as u64, 8])
+}
+
+static NOTED: std::sync::Mutex<Vec<(i32, i32)>> = std::sync::Mutex::new(Vec::new());
+/// It runs with every signal blocked, and the room in the vector is there already.
+extern "C" fn note(signal: i32, info: *const i32, _context: *const u8) {
+    // SAFETY: the kernel gives a siginfo_t of 128 bytes.
+    let value = unsafe { info.add(6).read() };
+    if let Ok(mut noted) = NOTED.try_lock() { noted.push((signal, value)); }
+}
+fn note_all(signals: u64) {
+    if let Ok(mut noted) = NOTED.lock() { noted.reserve(64); }
+    let flags = 4u64;
+    #[cfg(target_arch = "aarch64")]
+    let record = [note as *const () as u64, flags, ALL, ALL];
+    #[cfg(target_arch = "x86_64")]
+    let record = [note as *const () as u64, flags | 0x400_0000, event_cases_restorer as *const () as u64, ALL];
+    for signal in 1..=64 {
+        if signals & bit(signal) != 0 { sc(nr::SIGACTION, &[signal as u64, record.as_ptr() as u64, 0, 8]); }
+    }
+}
+
+/// One order for all that take signals: sigtimedwait(2), signalfd(2), and delivery.
+fn takers() -> String {
+    const SEGV: i32 = 11;
+    const INT: i32 = 2;
+    const SETS: &[(&str, &[(bool, i32, u32)])] = &[
+        ("the thread's first", &[(true, SIGUSR1, 1), (false, SIGUSR1, 2)]),
+        ("the process's first", &[(false, SIGUSR1, 2), (true, SIGUSR1, 1)]),
+        ("a higher one to the thread", &[(true, SIGUSR2, 1), (false, SIGUSR1, 2)]),
+        ("a higher one to the process", &[(false, SIGUSR2, 2), (true, SIGUSR1, 1)]),
+        ("two of each", &[(false, SIGUSR2, 2), (true, SIGUSR2, 1), (false, SIGUSR1, 4), (true, SIGUSR1, 3)]),
+        ("queued ones", &[(false, SIGRT, 1), (true, SIGRT, 2), (false, SIGRT, 3), (true, SIGRT, 4)]),
+        ("queued ones of two numbers", &[(false, SIGRT, 1), (true, SIGRT + 1, 2), (false, SIGRT + 1, 3), (true, SIGRT, 4)]),
+        ("a queued one to the thread", &[(false, SIGUSR1, 1), (true, SIGRT, 2)]),
+        ("a fault's number", &[(true, INT, 1), (true, SEGV, 2)]),
+        ("a fault's number to the process", &[(true, INT, 1), (false, SEGV, 2)]),
+        ("a fault's number, both to the process", &[(false, INT, 1), (false, SEGV, 2)]),
+    ];
+    const MASK: u64 = USUAL | 1 << SIGRT | 1 << (SEGV - 1) | 1 << (INT - 1);
+    apart(|log| {
+        let fd = blocked(MASK);
+        note_all(MASK);
+        for (name, sent) in SETS {
+            let send_all = || sent.iter().for_each(|&(to_thread, signal, value)| send(to_thread, signal, value));
+            let text = |taken: Vec<(i32, i32)>| taken.iter().map(|(signal, value)| format!("{signal}:{value}")).collect::<Vec<_>>().join(" ");
+            send_all();
+            let mut waited = Vec::new();
+            loop {
+                let mut info = [0i32; 32];
+                let got = sigtimedwait(MASK, info.as_mut_ptr() as u64);
+                if got <= 0 { break; }
+                waited.push((got as i32, info[6]));
+            }
+            send_all();
+            let mut read = Vec::new();
+            while let Ok(info) = take(fd) { read.push((info.word(0), info.word(44))); }
+            send_all();
+            procmask(SIG_UNBLOCK, MASK);
+            procmask(SIG_BLOCK, MASK);
+            let handled = NOTED.lock().map(|mut noted| noted.drain(..).collect()).unwrap_or_default();
+            say!(log, "{name}: sigtimedwait {}, signalfd {}, handlers {}", text(waited), text(read), text(handled));
+        }
+        kill(getpid(), SIGUSR1);
+        say!(log, "sigtimedwait with a siginfo at 1: {}, pending {:#x}", errno(sigtimedwait(MASK, 1)), pending());
+    })
+}
+
+/// Who only waits to be told of a signal keeps it from nobody who takes it.
+fn told() -> String {
+    apart(|log| {
+        let fd = blocked(USUAL);
+        let edge = Epoll::of(fd, EPOLLIN | EPOLLET);
+        for name in ["signalfd", "sigtimedwait", "a handler"] {
+            kill(getpid(), SIGUSR1);
+            let first = edge.wait(2000);
+            let taker = std::thread::spawn(move || {
+                sleep_ms(50);
+                match name {
+                    "signalfd" => next(fd),
+                    "sigtimedwait" => sigtimedwait(bit(SIGUSR1), 0).to_string(),
+                    _ => {
+                        handle(SIGUSR1, 0);
+                        procmask(SIG_UNBLOCK, bit(SIGUSR1));
+                        format!("handled {}", HANDLED.load(SeqCst))
+                    }
+                }
+            });
+            let again = edge.wait(200);
+            say!(log, "epoll {first}, then {again}, and another takes it with {name}: {}, left {:#x}", taker.join().unwrap_or_default(), pending());
+        }
+        // One that sleeps in a read gets what comes while others sleep in poll and in epoll.
+        let waiting = signalfd(-1, bit(SIGUSR2), 0);
+        let edge = Epoll::of(waiting, EPOLLIN | EPOLLET).0;
+        let sleepers = [std::thread::spawn(move || { Epoll(edge).wait(300); }), std::thread::spawn(move || { poll(waiting, 0, 300); })];
+        let reader = std::thread::spawn(move || next(waiting));
+        sleep_ms(50);
+        kill(getpid(), SIGUSR2);
+        let read = reader.join().unwrap_or_default();
+        for sleeper in sleepers { let _ = sleeper.join(); }
+        say!(log, "a read beside poll and epoll: {read}, left {:#x}", pending());
     })
 }
 

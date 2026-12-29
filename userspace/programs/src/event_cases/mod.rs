@@ -87,7 +87,10 @@ pub mod nr {
     pub const EXECVE: u64 = 221;
     pub const MMAP: u64 = 222;
     pub const MPROTECT: u64 = 226;
+    pub const RECVMMSG: u64 = 243;
     pub const WAIT4: u64 = 260;
+    pub const PRLIMIT64: u64 = 261;
+    pub const SENDMMSG: u64 = 269;
     pub const RENAMEAT2: u64 = 276;
     pub const MEMFD_CREATE: u64 = 279;
     pub const EXECVEAT: u64 = 281;
@@ -162,6 +165,9 @@ pub mod nr {
     pub const DUP3: u64 = 292;
     pub const PIPE2: u64 = 293;
     pub const INOTIFY_INIT1: u64 = 294;
+    pub const RECVMMSG: u64 = 299;
+    pub const PRLIMIT64: u64 = 302;
+    pub const SENDMMSG: u64 = 307;
     pub const RENAMEAT2: u64 = 316;
     pub const MEMFD_CREATE: u64 = 319;
     pub const EXECVEAT: u64 = 322;
