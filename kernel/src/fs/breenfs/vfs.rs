@@ -3991,9 +3991,16 @@ impl<W: Wait> MountState<W> {
     }
     /// Before the check whether a file that will lose a name is open: a file
     /// that is held only for its next open is closed, here and in the open set.
+    /// Its notification can be behind more of them than one share takes, so it
+    /// is settled by itself; the queued one then finds nothing to do.
     fn forget_closed(&mut self, ino: u64) {
-        if self.path_cache.forget_closed(ino) {
-            let _ = self.retain_open();
+        if !self.path_cache.forget_closed(ino) {
+            return;
+        }
+        let Some(times) = self.nodes.get(&ino).and_then(|node| node.touched.clone()) else { return };
+        // As in `retain_open`, a refusal leaves the file open for this edit.
+        if self.files.make_room(1).is_ok() && self.touches.reserve_inserts(1).is_ok() {
+            let _ = self.settle_open(&times);
         }
     }
 
@@ -4023,31 +4030,11 @@ impl<W: Wait> MountState<W> {
             let Some(times) = batch.next() else { break; };
             preemption_point();
             #[cfg(test)] publication_phases::visit(0);
-            let Some(node) = self.nodes.get_mut(&times.ino) else { continue; };
-            if node.touched.as_ref().is_none_or(|current| !Arc::ptr_eq(current, &times)) { continue; }
-            let open = node.vnode_count(self.overlay.as_deref()) != 0;
-            // The overlay's locked opens mark the inode open when they attach.
-            // A touch and the destructor can both report a closed VNode.
-            if self.overlay.is_none() || (!open && !node.close_settled) {
-                if let Err(error) = self.files.set_inode_open(times.ino, open) {
-                    self.events.push(&times);
-                    result = Err(errno(error));
-                    break;
-                }
-                if self.overlay.is_some() {
-                    node.close_settled = true;
-                    if !open && node.links == 0 {
-                        cause_count(cause::RQ_CLOSE, 1);
-                        self.signal.requested.store(true, Ordering::Release);
-                        self.signal.worker.wake();
-                    }
-                }
+            if let Err(error) = self.settle_open(&times) {
+                self.events.push(&times);
+                result = Err(errno(error));
+                break;
             }
-            if times.pending() { self.touches.insert_reserved(times.ino, times.clone()); }
-            let unlinked = node.links == 0;
-            if !open && unlinked { self.inodes.invalidate(times.ino); }
-            if !open { self.release_cache(times.ino, unlinked); }
-            self.prune_node(times.ino);
         }
         if batch.is_empty() {
             self.retained_batches += 1;
@@ -4056,6 +4043,32 @@ impl<W: Wait> MountState<W> {
         // Caches reclaim emptied leave the index a few at a time.
         self.cache_sweep = self.sweep_caches(self.cache_sweep, CACHE_SWEEP);
         result
+    }
+    /// One node notification. The caller made room for its replay record and
+    /// its touch entry.
+    fn settle_open(&mut self, times: &Arc<TouchedTimes>) -> Result<(), ops::Error> {
+        let Some(node) = self.nodes.get_mut(&times.ino) else { return Ok(()) };
+        if node.touched.as_ref().is_none_or(|current| !Arc::ptr_eq(current, times)) { return Ok(()); }
+        let open = node.vnode_count(self.overlay.as_deref()) != 0;
+        // The overlay's locked opens mark the inode open when they attach.
+        // A touch and the destructor can both report a closed VNode.
+        if self.overlay.is_none() || (!open && !node.close_settled) {
+            self.files.set_inode_open(times.ino, open)?;
+            if self.overlay.is_some() {
+                node.close_settled = true;
+                if !open && node.links == 0 {
+                    cause_count(cause::RQ_CLOSE, 1);
+                    self.signal.requested.store(true, Ordering::Release);
+                    self.signal.worker.wake();
+                }
+            }
+        }
+        if times.pending() { self.touches.insert_reserved(times.ino, times.clone()); }
+        let unlinked = node.links == 0;
+        if !open && unlinked { self.inodes.invalidate(times.ino); }
+        if !open { self.release_cache(times.ino, unlinked); }
+        self.prune_node(times.ino);
+        Ok(())
     }
     /// What a publication by the interval alone would write. A read of a
     /// file that was read before leaves a time of access that relatime does
@@ -6240,10 +6253,13 @@ impl<W: Wait + 'static> BreenFs<W> {
                 let touch = state.nodes.get(&ino).and_then(|node| node.touched.as_ref())
                     .map(|clock| TouchVersion::capture(clock.clone()));
                 let value = state.attrs(ino)?;
+                // A read since the pass that applied the pending access time is
+                // in `touch` and not in `value`: the next stat applies it.
+                let applied = state.pass_touches.as_ref().is_none_or(|touches| !touches.contains(&ino));
                 // A shrink invalidated this inode when it hid frozen pages.
                 // The drain can turn those pages into extents that survive
                 // the replayed trim's first batch, changing st_blocks.
-                let cacheable = state.publication_trim != Some(ino)
+                let cacheable = applied && state.publication_trim != Some(ino)
                     && !(state.frozen_pages().is_some_and(|pages| pages.nodes.contains_key(&ino))
                         && state.dirty.get(&ino).is_some_and(|open| open.hide_frozen_from.is_some()));
                 Ok(AttrSnapshot { value, touch, cacheable })
@@ -7210,9 +7226,17 @@ impl<W: Wait + 'static> BreenFs<W> {
             let ran = opened.is_ok();
             let result = opened.and_then(|()| op.pass(self, &mut state));
             let wants_data = ran && op.wants_data();
+            let touches = state.pass_touches.take().unwrap_or_default();
+            // Applying them reads each inode from the tree, after the pass and
+            // so with a wait for the device. Who may not wait looks here
+            // whether it is in memory.
+            if !waits && !touched && result.is_ok() {
+                for &ino in &touches {
+                    let _ = state.files.inode(ino);
+                }
+            }
             let (wanted, kept) = self.inner.decoded.end_pass();
             held = kept;
-            let touches = state.pass_touches.take().unwrap_or_default();
             if wanted.is_empty() && !wants_data {
                 if result.is_err() || touched || touches.is_empty() {
                     return result;

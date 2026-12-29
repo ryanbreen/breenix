@@ -194,6 +194,85 @@ fn a_cached_read_that_moves_the_access_time_never_waits_for_the_mount_lock() {
     assert_eq!(accessed().0, day + 86_400);
 }
 
+/// A read of a cached file whose access time is due reads no device, also when
+/// the tree node of the inode left memory and the inode did not: the time then
+/// waits for the next stat.
+#[test]
+fn a_cached_read_that_moves_the_access_time_reads_no_device() {
+    use crate::time::with_unix_time;
+    const DAY: u64 = 86_400;
+    let disk = Arc::new(Disk::new());
+    let (ino, _, bytes) = layout(&disk, 0x76, &[(0, 4)]);
+    let cache = Arc::new(BufferCache::new(YieldWait));
+    let fs = BreenFs::mount_writable(disk.clone(), cache.clone(), 3_407_006, 1).unwrap();
+    let node = fs.open(ino).unwrap();
+    let read = |at: u64| with_unix_time(at, || assert!(read_all(&fs, &node, bytes.len()) == bytes));
+    let accessed = || fs.getattr(ino).unwrap().times.atime.sec as u64;
+    let at = 4_000_000_000;
+    read(at);
+    assert_eq!(accessed(), at);
+    fs.fsync(&node, false).unwrap();
+    assert_eq!(accessed(), at);
+    fs.inner.decoded.clear();
+    cache.shrink(usize::MAX);
+    disk.take_reads();
+    read(at + DAY);
+    assert_eq!(disk.take_reads(), [], "the read waited for the device");
+    assert_eq!(accessed(), at + DAY);
+}
+
+/// A read that comes while a stat records an earlier read's access time is in
+/// the next stat: the cache does not take the first stat's answer for one that
+/// has it.
+#[test]
+fn a_read_during_a_stat_is_in_the_next_stat() {
+    use crate::time::with_unix_time;
+    const DAY: u64 = 86_400;
+    let (_disk, fs, node, bytes, _) = mounted(0x77, 3_407_007, &[(0, 1)]);
+    let at = 4_000_000_000;
+    with_unix_time(at, || assert!(read_all(&fs, &node, bytes.len()) == bytes));
+    let (reader, file, mut locks) = (fs.clone(), node.clone(), 0);
+    // The stat records the time in its first hold of the lock, and reads the
+    // attributes in its second.
+    context::observer(Some(Box::new(move |event| {
+        if let Event::Acquire(_) = event {
+            locks += 1;
+            if locks == 2 {
+                with_unix_time(at + DAY, || reader.touch(&file, true));
+            }
+        }
+    })));
+    let accessed = || fs.getattr(node.ino).unwrap().times.atime.sec as u64;
+    let first = accessed();
+    context::observer(None);
+    assert_eq!((first, accessed()), (at, at + DAY));
+}
+
+/// A file that is held only for its next open is closed for the unlink that
+/// takes it back, however many other closes wait to be settled: as an open
+/// file it would become an orphan, which a full volume has no room for.
+#[test]
+fn a_held_file_is_closed_for_its_unlink_behind_many_other_closes() {
+    use crate::fs::vfs::path_cache::keep_closed;
+    let (_disk, fs, _node, _, _) = mounted(0x78, 3_407_008, &[(0, 1)]);
+    let create = |name: &str| fs.create(ROOT_DIR, name.as_bytes(), NewNode::Regular { attrs: InodeAttrs::new(0o100600, 0, 0) }).unwrap();
+    let many: Vec<_> = (0..5 * RETAIN_OPEN_STEPS).map(|at| create(&format!("many-{at}"))).collect();
+    let ino = create("file");
+    let node = fs.open(ino).unwrap();
+    fs.getattr(ino).unwrap();
+    let many: Vec<_> = many.into_iter().map(|ino| fs.open(ino).unwrap()).collect();
+    let closed = Arc::downgrade(&node);
+    keep_closed(&node);
+    drop(node);
+    assert!(closed.upgrade().is_some(), "the closed file is not held");
+    drop(many);
+    let orphans = || fs.inner.state.lock().files.files.orphans_held();
+    let before = orphans();
+    fs.unlink_file(ROOT_DIR, b"file", &|_, _| Ok(())).unwrap().unwrap();
+    assert!(closed.upgrade().is_none());
+    assert_eq!(orphans(), before, "the unlink took the closed file for an open one");
+}
+
 /// What a reader thread reports to the thread that runs the worker.
 enum Reader {
     Parked,
