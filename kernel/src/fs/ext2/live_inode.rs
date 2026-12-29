@@ -58,8 +58,6 @@ pub struct LiveInode {
     external_handles: AtomicUsize,
     pending: AtomicBool,
     pub(super) orphan: AtomicBool,
-    /// The mount's lost data that this file's fsync has told of.
-    pub(super) lost: AtomicU64,
 }
 
 impl core::ops::Deref for LiveInode {
@@ -234,9 +232,8 @@ impl LiveInodes {
     }
 
     /// Caller holds the selected filesystem guard through path lookup and pin.
-    /// `epoch` is that of the mount's writes now, and `lost` the lost data that
-    /// someone was told of.
-    pub fn pin(&self, mount: MountPin, inode: u32, size: u64, epoch: u64, lost: u64) -> Result<FileHandle, &'static str> {
+    /// `epoch` is that of the mount's writes now.
+    pub fn pin(&self, mount: MountPin, inode: u32, size: u64, epoch: u64) -> Result<FileHandle, &'static str> {
         let mut table = self.table.lock();
         // A count can only rise from zero here, under this lock, so unused
         // linked entries are safe to drop; orphans stay until reclaimed.
@@ -278,7 +275,6 @@ impl LiveInodes {
                 external_handles: AtomicUsize::new(0),
                 pending: AtomicBool::new(false),
                 orphan: AtomicBool::new(false),
-                lost: AtomicU64::new(lost),
             })
             .map_err(|_| "No memory for ext2 inode object")?;
             table.objects.insert(inode, object.clone())?;

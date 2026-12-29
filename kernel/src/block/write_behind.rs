@@ -13,6 +13,12 @@
 //! What is held back has not been promised to anyone: `sync` writes all of it
 //! and empties the disk's own cache. One such round serves everyone who asked
 //! before it began, and its error reaches each of them.
+//!
+//! A block that the disk refuses stays here, with all that is held back behind
+//! it. Whether the block was new, so that others refer to it and the disk has a
+//! stranger's bytes in it, or the only copy of a page, is not known here. So
+//! nothing more is written, reads get what was written, and each `sync` from
+//! then on fails.
 
 use super::{cache_kernel::SystemCache, BlockDevice, BlockError};
 use crate::sync::{SleepLock, SpinLock};
@@ -48,8 +54,6 @@ pub enum Role {
 
 /// The most bytes of one request.
 const RUN: usize = 256 * 1024;
-/// File data in requests of this size gains nothing here.
-const DIRECT: usize = 128 * 1024;
 /// The largest block of a filesystem.
 const LARGEST: usize = 4096;
 const NONE: u32 = u32::MAX;
@@ -224,12 +228,8 @@ pub(crate) struct WriteBehind {
     each: usize,
     size: usize,
     writer: SleepLock<Writer>,
-    /// A block that others refer to could not be written: nothing after it is.
+    /// The disk refused a block: nothing after it is written.
     broken: AtomicBool,
-    /// Blocks of data that could not be written, and how many of them someone
-    /// was told of.
-    lost: AtomicU64,
-    told: AtomicU64,
     /// Rounds of `sync`: those that began, the last that ended, and the last
     /// of those that failed.
     round: SleepLock<()>,
@@ -261,8 +261,6 @@ impl WriteBehind {
             size,
             writer: SleepLock::new(writer),
             broken: AtomicBool::new(false),
-            lost: AtomicU64::new(0),
-            told: AtomicU64::new(0),
             round: SleepLock::new(()),
             begun: AtomicU64::new(0),
             ended: AtomicU64::new(0),
@@ -278,12 +276,19 @@ impl WriteBehind {
     /// Whether the disk has all that was written.
     pub(crate) fn is_empty(&self) -> bool { self.used.load(Ordering::Acquire) == 0 }
 
+    /// Whether one more change of the mount may have to wait for the disk.
+    pub(crate) fn is_crowded(&self) -> bool { self.used.load(Ordering::Acquire) > self.limit - self.limit / 4 }
+
     /// Give back the cache's clean copies of the device blocks from `start` to
     /// `end`; how many device blocks that were.
     pub(crate) fn release_clean(&self, cache: &SystemCache, disk: &dyn BlockDevice, start: u64, end: u64) -> usize {
+        /// Blocks released per hold of the cache's state lock.
+        const RELEASE_RUN: usize = 32;
         let each = self.each as u64;
-        let (first, last) = (start.div_ceil(each), end / each);
-        cache.release_clean_range(&self.blocks(disk), first, last.saturating_sub(first)) * self.each
+        let blocks = self.blocks(disk);
+        (start.div_ceil(each)..end / each).step_by(RELEASE_RUN)
+            .map(|first| cache.release_clean_range(&blocks, first, (end / each - first).min(RELEASE_RUN as u64)) * self.each)
+            .sum()
     }
 
     /// The end of the mount: the cache has no block of it any more.
@@ -395,12 +400,6 @@ impl WriteBehind {
     ) -> Result<(), BlockError> {
         let sector = self.size / self.each;
         let each = self.each as u64;
-        if role == Role::Data && bytes.len() >= DIRECT && start % each == 0 && bytes.len() % self.size == 0
-            && self.none_held(start / each, bytes.len() / self.size)
-        {
-            // Nothing has to be on the disk before the bytes of a file.
-            return cache.write_through_blocks(&self.blocks(disk), start / each, bytes);
-        }
         let (mut start, mut bytes) = (start, bytes);
         while !bytes.is_empty() {
             let skip = (start % each) as usize * sector;
@@ -410,13 +409,6 @@ impl WriteBehind {
             (start, bytes) = (start + (len / sector) as u64, &bytes[len..]);
         }
         Ok(())
-    }
-
-    fn none_held(&self, first: u64, count: usize) -> bool {
-        self.is_empty() || {
-            let held = self.held.lock();
-            (first..first + count as u64).all(|block| held.find(block).is_none())
-        }
     }
 
     /// `bytes` from `skip` on in `block`.
@@ -483,8 +475,20 @@ impl WriteBehind {
 
     /// Give the disk all that was held back when this began.
     pub(crate) fn write_back(&self, cache: &SystemCache, disk: &dyn BlockDevice) -> Result<(), BlockError> {
-        if self.is_empty() { return Ok(()); }
+        self.write_while(cache, disk, || !self.is_empty())
+    }
+
+    /// Wait until this `is_crowded` no more. The caller has no lock that others
+    /// of the mount wait for: then no write waits in `put_new` with one.
+    pub(crate) fn make_room(&self, cache: &SystemCache, disk: &dyn BlockDevice) -> Result<(), BlockError> {
+        self.write_while(cache, disk, || self.is_crowded())
+    }
+
+    /// `write_back`, unless `needed` is false, also once another has written.
+    fn write_while(&self, cache: &SystemCache, disk: &dyn BlockDevice, needed: impl Fn() -> bool) -> Result<(), BlockError> {
+        if !needed() { return Ok(()); }
         let mut writer = self.writer.lock();
+        if !needed() { return Ok(()); }
         let last = {
             let mut held = self.held.lock();
             held.close();
@@ -533,21 +537,14 @@ impl WriteBehind {
             let held = self.held.lock();
             for (.., at) in part { bytes.extend_from_slice(&held.slots[*at as usize].bytes); }
         }
-        match self.request(cache, disk, first, bytes) {
-            Ok(()) => {}
-            Err(error) if passing(error) => return Err(error),
-            Err(error) if role != Role::Data => {
-                self.broken.store(true, Ordering::Release);
-                return Err(error);
-            }
-            // The blocks that the disk takes are not to share the loss.
-            Err(_) => for (i, block) in bytes.chunks_exact(self.size).enumerate() {
-                match self.request(cache, disk, first + i as u64, block) {
-                    Ok(()) => {}
-                    Err(error) if passing(error) => return Err(error),
-                    Err(_) => { self.lost.fetch_add(1, Ordering::AcqRel); }
-                }
-            },
+        let mut written = self.request(cache, disk, first, bytes);
+        if written.is_err_and(|error| !passing(error)) {
+            // A disk can refuse a request once and take it then.
+            written = self.request(cache, disk, first, bytes);
+        }
+        if let Err(error) = written {
+            if !passing(error) { self.broken.store(true, Ordering::Release); }
+            return Err(error);
         }
         for part in run.chunks(STEP) {
             let mut old: [Vec<u8>; STEP] = Default::default();
@@ -578,19 +575,6 @@ impl WriteBehind {
         self.ended.store(round, Ordering::Release);
         result
     }
-
-    /// Whether data of the mount was lost since `seen`, which then knows of it.
-    /// The disk took no block of it, and no one knows whose it was.
-    pub(crate) fn check_lost(&self, seen: &AtomicU64) -> Result<(), BlockError> {
-        let lost = self.lost.load(Ordering::Acquire);
-        if seen.swap(lost, Ordering::AcqRel) == lost { return Ok(()); }
-        self.told.fetch_max(lost, Ordering::AcqRel);
-        Err(BlockError::IoError)
-    }
-
-    /// What someone new is taken to know of: a loss that nobody was told of
-    /// yet is still to be told.
-    pub(crate) fn told(&self) -> u64 { self.told.load(Ordering::Acquire) }
 
     pub(crate) fn is_broken(&self) -> bool { self.broken.load(Ordering::Acquire) }
 }
@@ -679,26 +663,47 @@ mod tests {
     }
 
     #[test]
-    fn what_the_disk_refuses_is_told_and_nothing_stands_on_it() {
-        let disk = Disk { refuses: vec![11, 40], ..Disk::default() };
-        disk.let_flushes(usize::MAX);
-        let behind = behind(&disk);
-        let (one, two) = (AtomicU64::new(behind.told()), AtomicU64::new(behind.told()));
-        for block in 10..14 { write(&behind, &disk, Role::Data, block, 1).unwrap(); }
-        behind.sync(system_cache(), &disk).unwrap();
-        assert_eq!(*disk.written.lock().unwrap(), [(10, 1), (12, 1), (13, 1)], "good blocks were lost with a bad one");
-        for seen in [&one, &two] {
-            assert_eq!(behind.check_lost(seen), Err(BlockError::IoError));
-            assert_eq!(behind.check_lost(seen), Ok(()));
+    fn what_the_disk_refuses_is_kept_and_nothing_stands_on_it() {
+        // The bytes of a file, a new block that its pointers were put in, and pointers.
+        for (role, then) in [(Role::Data, None), (Role::Data, Some(Role::Pointers)), (Role::Pointers, None)] {
+            let disk = Disk { refuses: vec![40], ..Disk::default() };
+            disk.let_flushes(usize::MAX);
+            let behind = behind(&disk);
+            write(&behind, &disk, Role::Data, 20, 1).unwrap();
+            write(&behind, &disk, role, 40, 2).unwrap();
+            if let Some(role) = then { write(&behind, &disk, role, 40, 2).unwrap(); }
+            write(&behind, &disk, Role::Taken, 8, 3).unwrap();
+            write(&behind, &disk, Role::Inode, 41, 4).unwrap();
+            // It is not for the first who asks alone.
+            for _ in 0..3 { assert_eq!(behind.sync(system_cache(), &disk), Err(BlockError::IoError)); }
+            assert_eq!(behind.write_back(system_cache(), &disk), Err(BlockError::IoError));
+            assert!(behind.is_broken());
+            let written = disk.written.lock().unwrap().clone();
+            assert!(!written.iter().any(|(block, _)| *block == 41), "{role:?}: an inode without its block");
+            // The one copy of a page that went to a swap file, or of a mapped one.
+            let mut now = [0; SIZE];
+            for (block, byte) in [(20, 1), (40, 2), (41, 4)] {
+                behind.read(system_cache(), &disk, block * 2, 2, &mut now).unwrap();
+                assert_eq!(now, [byte; SIZE], "{role:?}: block {block}");
+            }
         }
-        assert_eq!(behind.told(), 1);
+    }
 
-        write(&behind, &disk, Role::Pointers, 40, 1).unwrap();
-        write(&behind, &disk, Role::Inode, 41, 1).unwrap();
-        assert_eq!(behind.sync(system_cache(), &disk), Err(BlockError::IoError));
-        assert!(behind.is_broken());
-        assert_eq!(behind.write_back(system_cache(), &disk), Err(BlockError::IoError));
-        assert_eq!(disk.written.lock().unwrap().len(), 3, "an inode without its pointers");
+    #[test]
+    fn a_writer_makes_room_before_there_is_none_and_not_for_more() {
+        let disk = Disk::default();
+        let behind = behind(&disk);
+        for block in 0..48 { write(&behind, &disk, Role::Data, block, 1).unwrap(); }
+        behind.make_room(system_cache(), &disk).unwrap();
+        assert!(!behind.is_crowded() && disk.written.lock().unwrap().is_empty());
+        write(&behind, &disk, Role::Data, 48, 1).unwrap();
+        assert!(behind.is_crowded());
+        behind.make_room(system_cache(), &disk).unwrap();
+        assert!(!behind.is_crowded());
+        // However large, a write waits for no request while there is room.
+        let before = disk.written.lock().unwrap().len();
+        behind.write(system_cache(), &disk, Role::Data, 200, &[1; 48 * SIZE]).unwrap();
+        assert_eq!(disk.written.lock().unwrap().len(), before);
     }
 
     #[test]

@@ -32,7 +32,8 @@ pub(super) struct Records {
 
 pub(super) struct DirNames(SpinLock<Vec<Names>>);
 
-/// One directory, known by its first block, which no other can have. A new
+/// One directory, known by its first block, which no other can have. One that
+/// ext4 maps by extents has no such number in its inode, and is read whole. A new
 /// directory that gets the first block of one that is gone has it forgotten.
 pub(super) struct Names {
     first: u32,
@@ -191,7 +192,7 @@ impl Ext2Fs {
         let size = self.superblock.block_size();
         let blocks = usize::try_from(inode.size()).ok()? / size;
         let first = { inode.i_block }[0];
-        if blocks < LEAST || !inode.is_dir() || first == 0 {
+        if blocks < LEAST || !inode.is_dir() || first == 0 || inode.has_extents(&self.superblock) {
             return None;
         }
         let look = || {

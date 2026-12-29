@@ -86,7 +86,7 @@ pub use superblock::*;
 /// opens no files, so no inode has a live page-cache object to mark.
 pub struct HostBarrier(Result<(), &'static str>);
 impl HostBarrier {
-    pub fn wait_for(self, _seen: &core::sync::atomic::AtomicU64) -> Result<(), &'static str> { self.0 }
+    pub fn wait(self) -> Result<(), &'static str> { self.0 }
 }
 pub struct LiveInodes;
 impl LiveInodes {
@@ -104,7 +104,6 @@ pub struct LiveInode {
     pub map: FileMap,
     pub orphan: core::sync::atomic::AtomicBool,
     pub size_epoch: core::sync::atomic::AtomicU64,
-    pub lost: core::sync::atomic::AtomicU64,
 }
 impl LiveInode {
     pub fn unused(&self) -> bool { true }
@@ -284,7 +283,7 @@ impl Ext2Fs {
     pub(crate) fn pin_loaded_inode(&self, ino: u32, _size: u64) -> Result<live_inode::FileHandle, &'static str> {
         Ok(live_inode::FileHandle {
             ino,
-            object: LiveInode { key: FileKey { incarnation: ino.into() }, map: FileMap, orphan: core::sync::atomic::AtomicBool::new(false), size_epoch: core::sync::atomic::AtomicU64::new(0), lost: core::sync::atomic::AtomicU64::new(0) },
+            object: LiveInode { key: FileKey { incarnation: ino.into() }, map: FileMap, orphan: core::sync::atomic::AtomicBool::new(false), size_epoch: core::sync::atomic::AtomicU64::new(0) },
         })
     }
     // The host fixture completes reclaim synchronously; no shrink is pending.

@@ -16,7 +16,7 @@ fn run(program: &str, args: &[&str]) {
 fn plant(tree: &Path) {
     let mut random = Random::new(4);
     std::fs::create_dir_all(tree.join("dir/below/it")).unwrap();
-    std::fs::create_dir_all(tree.join("many")).unwrap();
+    for many in ["many", "more"] { std::fs::create_dir_all(tree.join(many)).unwrap(); }
     // In the inode, in the inode and an attribute behind it, and in blocks.
     for size in [0, 1, 59, 60, 61, 120, 159, 160, 161, 1023, 1024, 1025, 4096, 4097, 70_000, 1_500_000] {
         std::fs::write(tree.join(format!("size-{size}")), random.bytes(size)).unwrap();
@@ -33,6 +33,7 @@ fn plant(tree: &Path) {
     far.write_all_at(b"far", 90_000_000).unwrap();
     for index in 0..1500 {
         std::fs::write(tree.join(format!("many/a name of a file, and its number is {index}")), "").unwrap();
+        std::fs::write(tree.join(format!("more/the name of one file, its number is {index}")), "").unwrap();
     }
     for index in 0..4 {
         std::fs::write(tree.join(format!("dir/{index}")), format!("{index}\n")).unwrap();
@@ -41,6 +42,21 @@ fn plant(tree: &Path) {
         std::os::unix::fs::symlink::<String, _>(target, tree.join(name)).unwrap();
     }
     std::fs::hard_link(tree.join("size-61"), tree.join("dir/below/same")).unwrap();
+}
+
+/// Two folders of as many blocks, each found by names that only it has.
+fn look_up(fs: &Ext2Fs) {
+    let root = fs.read_inode(EXT2_ROOT_INO).unwrap();
+    let folders = ["many", "more"].map(|name| fs.read_inode(fs.lookup_in_dir(&root, name).unwrap().unwrap()).unwrap());
+    assert_eq!(folders[0].size(), folders[1].size());
+    for index in [0, 700, 1499] {
+        let names = [format!("a name of a file, and its number is {index}"), format!("the name of one file, its number is {index}")];
+        for (at, folder) in folders.iter().enumerate() {
+            for (of, name) in names.iter().enumerate() {
+                assert_eq!(fs.lookup_in_dir(folder, name).unwrap().is_some(), at == of, "{name}");
+            }
+        }
+    }
 }
 
 /// Whether folder `ino` has what `tree` has, and no more. Gives the entries.
@@ -136,7 +152,8 @@ fn what_e2fsprogs_writes_is_read_back_equal() {
                 bytes[end - 8..end - 4].copy_from_slice(b"\x0c\0\0\xde");
                 fs = open(bytes, false).unwrap();
             }
-            assert!(compare(&fs, EXT2_ROOT_INO, &tree, true) > 1500, "{args:?}");
+            assert!(compare(&fs, EXT2_ROOT_INO, &tree, true) > 3000, "{args:?}");
+            look_up(&fs);
         }
     }
     std::fs::remove_dir_all(folder).unwrap();

@@ -111,12 +111,6 @@ impl Barrier {
         self.epochs.end(self.epoch);
         Ok(())
     }
-
-    /// `wait`, and an error once for `seen` when the disk refused data.
-    pub(crate) fn wait_for(self, seen: &AtomicU64) -> Result<(), &'static str> {
-        let device = self.device.clone();
-        self.wait().and_then(|()| super::check_lost(&device, seen))
-    }
 }
 
 #[cfg(not(test))]

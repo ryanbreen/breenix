@@ -98,8 +98,6 @@ pub struct Ext2Fs {
     pub mount_id: usize,
     pub mount_pin: live_inode::MountPin,
     epochs: alloc::sync::Arc<durability::Epochs>,
-    /// The lost data that a sync of the whole mount has told of.
-    lost: core::sync::atomic::AtomicU64,
     live_inodes: live_inode::LiveInodes,
     dir_names: dir_names::DirNames,
     orphan_reclaims: alloc::collections::BTreeMap<u32, Option<reclaim::Reclaim>>,
@@ -254,7 +252,6 @@ impl Ext2Fs {
             mount_id,
             mount_pin: live_inode::MountPin::new(mount_id)?,
             epochs,
-            lost: core::sync::atomic::AtomicU64::new(0),
             live_inodes: live_inode::LiveInodes::new(),
             dir_names: dir_names::DirNames::new(),
             orphan_reclaims: alloc::collections::BTreeMap::new(),
@@ -348,7 +345,7 @@ impl Ext2Fs {
         inode_num: u32,
         size: u64,
     ) -> Result<live_inode::FileHandle, &'static str> {
-        self.live_inodes.pin(self.mount_pin, inode_num, size, self.write_epoch(), self.device.told_lost())
+        self.live_inodes.pin(self.mount_pin, inode_num, size, self.write_epoch())
     }
 
     /// The live entry of an inode that someone holds.
@@ -1864,6 +1861,25 @@ pub struct Ext2WriteGuard {
 }
 
 impl Ext2WriteGuard {
+    /// The device, when a change is to wait for room for what it holds back.
+    fn crowded(&self) -> Option<alloc::sync::Arc<mount_device::MountDevice>> {
+        self.as_ref().filter(|fs| fs.device.is_crowded()).map(|fs| fs.device.clone())
+    }
+
+    /// Go on with a long write to `file` once there is room for more of it.
+    /// While the disk makes that, others have the mount, and can read what of
+    /// the write is there, but nobody else changes the file.
+    pub fn make_room(self, file: &live_inode::FileHandle) -> Result<Self, &'static str> {
+        let Some(device) = self.crowded() else { return Ok(self) };
+        let slot = self.slot;
+        let lease = mapped_io::Lease::take(file);
+        drop(self);
+        device.make_room().map_err(block_group::device_error("Failed to write file data"))?;
+        let guard = fs_write_raw(slot)?.wait_for_shrink_writer()?;
+        drop(lease);
+        Ok(guard)
+    }
+
     /// Wait for this inode's detached transfer, without holding the namespace.
     pub fn wait_for_inode(mut self, ino: u32) -> Result<Self, &'static str> {
         let _wait_custody = crate::task::thread::KillCustody::try_enter()
@@ -2095,11 +2111,6 @@ pub fn write_mount(pin: live_inode::MountPin) -> Result<Ext2WriteGuard, &'static
     Ok(guard)
 }
 
-/// EIO once for `seen` after the disk refused data that a write had taken.
-fn check_lost(device: &mount_device::MountDevice, seen: &core::sync::atomic::AtomicU64) -> Result<(), &'static str> {
-    device.check_lost(seen).map_err(block_group::device_error("Failed to write file data"))
-}
-
 /// Give the disk what the mount holds back, without its guard: whether some is
 /// left that a later try can write.
 fn write_held(slot: &'static MountSlot) -> bool {
@@ -2245,19 +2256,30 @@ pub fn root_fs_write() -> Result<Ext2WriteGuard, &'static str> {
 
 /// Acquire exclusive access without performing another inode's reclamation.
 fn fs_write_raw(slot: &'static MountSlot) -> Result<Ext2WriteGuard, &'static str> {
-    let custody = ext2_kill_custody(&slot.waiters);
-    let inner = ext2_acquire_write(true, &slot.fs, &slot.waiters, slot.write_name)?;
-    Ok(Ext2WriteGuard { inner: Some(inner), slot, _custody: custody })
+    write_guard(slot, true, slot.write_name)
+}
+
+/// The guard, with room for what a change holds back. Whoever waited for room
+/// with it would have everyone else wait too, and for a flush that is under way,
+/// since a disk may take no write meanwhile. When the disk makes no room,
+/// whoever changes something gets that error.
+fn write_guard(slot: &'static MountSlot, interruptible: bool, name: &str) -> Result<Ext2WriteGuard, &'static str> {
+    let mut room = Ok(());
+    loop {
+        let custody = ext2_kill_custody(&slot.waiters);
+        let inner = ext2_acquire_write(interruptible, &slot.fs, &slot.waiters, name)?;
+        let guard = Ext2WriteGuard { inner: Some(inner), slot, _custody: custody };
+        let Some(device) = guard.crowded().filter(|_| room.is_ok()) else { return Ok(guard) };
+        drop(guard);
+        room = device.make_room();
+    }
 }
 
 /// Finish a reserved transfer even after SIGKILL became pending. The transfer
 /// owns kill custody until its bitmap/pointer outcome has been published.
 fn data_commit_guard(pin: live_inode::MountPin) -> Ext2WriteGuard {
     let slot = slot_for(pin).expect("live transfer mount remains installed");
-    let custody = ext2_kill_custody(&slot.waiters);
-    let inner = ext2_acquire_write(false, &slot.fs, &slot.waiters, slot.commit_name)
-        .expect("noninterruptible data commit");
-    Ext2WriteGuard { inner: Some(inner), slot, _custody: custody }
+    write_guard(slot, false, slot.commit_name).expect("noninterruptible data commit")
 }
 
 fn wait_for_data_io(waiters: &crate::task::waitqueue::WaitQueue, object: &live_inode::LiveInode) {

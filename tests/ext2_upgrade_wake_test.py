@@ -1,5 +1,6 @@
 """Neither a reader ahead of the upgrader nor one that did not get in may leave
-the upgrader to its 200ms park timeout."""
+the upgrader to its 200ms park timeout, and no writer waits for room for its
+writes with the lock."""
 from pathlib import Path
 import unittest
 from gt710_gr_live_unwind_test import item
@@ -47,4 +48,28 @@ fn ext2_schedule_current_wait(){PARKED.with(|q|assert!(!q.get().unwrap().upgrade
  assert_eq!(got,Ok(7));assert!(tries.get()>=3);assert_eq!(q.woken.get(),1,"one wake for the one try outside of the queue's lock");
 }
 '''.replace('@ACQUIRE@',item(source,'fn ext2_acquire<T>(').replace('crate::task','crate_::task')))
+ def test_a_writer_waits_for_room_without_the_guard(self):
+  source=(ROOT/'kernel/src/fs/ext2/mod.rs').read_text()
+  run_rust(self,r'''
+extern crate alloc;use std::{cell::Cell,sync::Arc};
+thread_local!{static HELD:Cell<usize> =const{Cell::new(0)};static CROWDED:Cell<usize> =const{Cell::new(0)};static WAITS:Cell<usize> =const{Cell::new(0)};static BROKEN:Cell<bool> =const{Cell::new(false)};}
+mod mount_device{pub struct MountDevice;impl MountDevice{pub fn is_crowded(&self)->bool{super::CROWDED.get()!=0}
+pub fn make_room(&self)->Result<(),()>{assert_eq!(super::HELD.get(),0,"the disk is waited for with the guard");super::WAITS.set(super::WAITS.get()+1);if super::BROKEN.get(){return Err(());}super::CROWDED.set(super::CROWDED.get()-1);Ok(())}}}
+struct Ext2Fs{device:Arc<mount_device::MountDevice>}
+struct Custody;fn ext2_kill_custody(_:&())->Custody{Custody}
+struct MountSlot{fs:(),waiters:()}static SLOT:MountSlot=MountSlot{fs:(),waiters:()};
+struct Inner(Option<Ext2Fs>);impl Drop for Inner{fn drop(&mut self){HELD.set(HELD.get()-1);}}
+fn ext2_acquire_write(_:bool,_:&(),_:&(),_:&str)->Result<Inner,&'static str>{assert_eq!(HELD.replace(1),0);Ok(Inner(Some(Ext2Fs{device:Arc::new(mount_device::MountDevice)})))}
+#[allow(dead_code)]struct Ext2WriteGuard{inner:Option<Inner>,slot:&'static MountSlot,_custody:Custody}
+impl Ext2WriteGuard{fn as_ref(&self)->Option<&Ext2Fs>{self.inner.as_ref().unwrap().0.as_ref()}
+@CROWDED@}
+@GUARD@
+#[test]fn it_waits_without(){
+ for (crowded,broken,waits,left) in [(0,false,0,0),(1,false,1,0),(3,false,3,0),(1,true,1,1)]{
+  CROWDED.set(crowded);BROKEN.set(broken);WAITS.set(0);
+  let guard=write_guard(&SLOT,true,"lock").unwrap();
+  assert_eq!((HELD.get(),WAITS.get(),CROWDED.get()),(1,waits,left));drop(guard);
+ }
+}
+'''.replace('@CROWDED@',item(source,'fn crowded(')).replace('@GUARD@',item(source,'fn write_guard(')))
 if __name__=='__main__':unittest.main()

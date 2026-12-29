@@ -1015,9 +1015,9 @@ impl FileSystem for Ext2Adapter {
     }
 
     fn write_from(&self, node: &VNode, req: WriteReq, buf: WriteBytes<'_>) -> Result<WriteResult, WriteError> {
-        /// What the disk write takes at a time of bytes that no kernel buffer
-        /// holds.
-        const PIECE: usize = 256 * 1024;
+        /// What is written at a time: no more than the room that the mount has
+        /// for what it holds back when its guard is given.
+        const PIECE: usize = 128 * 1024;
         swap_files::may_write(self.mount.mount_id, node.ino)?;
         let ino = ext2::ino32(node.ino)?;
         let mut copied = Vec::new();
@@ -1054,18 +1054,20 @@ impl FileSystem for Ext2Adapter {
         {
             return Err(Errno(EFBIG).into());
         }
-        // One write under one guard. As write(2) reports a transfer that an
-        // error cuts short, the bytes before it count. A piece that fails may
-        // have changed some of its blocks, so it is stored again block by
-        // block, up to the one that fails: the count is of the bytes that the
-        // file has.
+        // No other write to the file comes between two pieces, which are under
+        // one guard while there is room for what it holds back. As write(2)
+        // reports a transfer that an error cuts short, the bytes before it
+        // count. A piece that fails may have changed some of its blocks, so it
+        // is stored again block by block, up to the one that fails: the count
+        // is of the bytes that the file has.
         let block = fs.superblock.block_size();
         let (mut done, mut by_block) = (0, false);
         let written = loop {
+            let fs = guard.as_mut().ok_or(Errno(EIO))?;
             let at = offset + done as u64;
             let rest = length - done;
             let single = (block - (at % block as u64) as usize).min(rest);
-            let count = if by_block { single } else if buf.as_slice().is_some() { rest } else { rest.min(PIECE) };
+            let count = if by_block { single } else { rest.min(PIECE) };
             let bytes = match buf.as_slice() {
                 Some(bytes) => &bytes[done..done + count],
                 None => {
@@ -1085,7 +1087,18 @@ impl FileSystem for Ext2Adapter {
             if done == length {
                 break Ok(done);
             }
+            #[cfg(not(test))]
+            if fs.device.is_crowded() {
+                if let Ok(inode) = fs.read_inode(ino) {
+                    refresh(node, &inode)?;
+                }
+                match guard.make_room(&handle) {
+                    Ok(next) => guard = next,
+                    Err(_) => return Ok(WriteResult { offset, bytes: done, limited: false }),
+                }
+            }
         };
+        let fs = guard.as_ref().ok_or(Errno(EIO))?;
         let result = written
             .map(|bytes| WriteResult {
                 offset,
@@ -1198,7 +1211,7 @@ impl FileSystem for Ext2Adapter {
         // The disk empties its cache while others use the mount.
         let barrier = fs.barrier();
         drop(guard);
-        barrier.wait_for(&handle.object.lost).map_err(errno)
+        barrier.wait().map_err(errno)
     }
 
     fn writeback_pages(

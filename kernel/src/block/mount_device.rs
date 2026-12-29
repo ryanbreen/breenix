@@ -22,7 +22,7 @@ use crate::block::{
 use crate::task::thread::KillCustody;
 use alloc::boxed::Box;
 use alloc::sync::Arc;
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, Ordering};
 
 /// Blocks that are read from elsewhere, as those that a journal has a later
 /// copy of are.
@@ -91,8 +91,8 @@ impl MountDevice {
         self.behind.as_ref().zip(self.cache)
     }
 
-    /// `f` over what is held back. When it could not write what the mount's
-    /// tree stands on, the mount writes no more.
+    /// `f` over what is held back. When the disk refused some of it, the mount
+    /// writes no more.
     fn through<R>(&self, f: impl FnOnce(&WriteBehind, &SystemCache) -> R) -> Option<R> {
         let (behind, cache) = self.behind()?;
         let result = f(behind, cache);
@@ -114,14 +114,16 @@ impl MountDevice {
         self.behind.as_ref().is_some_and(|behind| !behind.is_empty() && !behind.is_broken())
     }
 
-    /// EIO once for `seen` after the disk refused data that a write had taken.
-    pub(crate) fn check_lost(&self, seen: &AtomicU64) -> Result<(), BlockError> {
-        self.behind.as_ref().map_or(Ok(()), |behind| behind.check_lost(seen))
+    /// Whether a change of the mount is to wait for `make_room` first.
+    pub(crate) fn is_crowded(&self) -> bool {
+        self.behind.as_ref().is_some_and(WriteBehind::is_crowded)
     }
 
-    /// The `seen` of someone new.
-    pub(crate) fn told_lost(&self) -> u64 {
-        self.behind.as_ref().map_or(0, WriteBehind::told)
+    /// Wait for the disk to take some of what is held back.
+    pub(crate) fn make_room(&self) -> Result<(), BlockError> {
+        let _custody = KillCustody::try_enter().ok_or(BlockError::KillClaimed)?;
+        cache_kernel::assert_io_context();
+        self.through(|behind, cache| behind.make_room(cache, self.inner.as_ref())).unwrap_or(Ok(()))
     }
 
     /// The device itself, past the copy: for checks of what reached the disk.
