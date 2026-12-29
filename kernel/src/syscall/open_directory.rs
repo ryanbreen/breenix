@@ -74,6 +74,7 @@ pub(crate) fn prepare(
         open,
         namespace_mount,
         position: 0,
+        ended: None,
         mount_pin,
     }))
     .map_err(|_| Errno(ENOMEM))

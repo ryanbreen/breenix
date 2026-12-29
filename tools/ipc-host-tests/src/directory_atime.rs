@@ -18,7 +18,8 @@ fn a_listing_through_a_read_only_mount_is_no_access() {
     }
     let open = |mount, status| {
         let directory = DirectoryFile {
-            open: OpenFile, inode_num: 7, namespace_mount: mount, position: 0, mount_pin: table.pin(mount).unwrap(),
+            open: OpenFile, inode_num: 7, namespace_mount: mount, position: 0, ended: None,
+            mount_pin: table.pin(mount).unwrap(),
         };
         FileDescriptor::try_opened(FdKind::Directory(Arc::new(SpinLock::new(directory))), status).unwrap()
     };

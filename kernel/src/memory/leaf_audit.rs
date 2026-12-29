@@ -49,16 +49,17 @@ impl LeafAudit {
         None
     }
 
-    /// Pass over the entries of the current table that `vacant(table, index)`
-    /// reports empty, one unit of `budget` each, as `next_entry` followed by
-    /// the caller's skip of an empty entry would. Stops at the first entry
-    /// that is not vacant, at the table's end, or when `budget` runs out; the
-    /// cursor then resumes exactly where that loop would have.
+    /// Pass over the empty entries of the current table, one unit of `budget`
+    /// each, as `next_entry` followed by the caller's skip of an empty entry
+    /// would. `vacant(table, range)` says how many entries from the start of
+    /// `range` are empty. Stops at the first entry that is not vacant, at the
+    /// table's end, or when `budget` runs out; the cursor then resumes exactly
+    /// where that loop would have.
     pub(super) fn skip_vacant(
         &mut self,
         root: u64,
         budget: &mut u32,
-        vacant: impl Fn(u64, usize) -> bool,
+        vacant: impl Fn(u64, core::ops::Range<usize>) -> usize,
     ) {
         self.frames[0] = root;
         if self.done {
@@ -69,13 +70,13 @@ impl LeafAudit {
         } else {
             512
         };
-        let table = self.frames[self.depth];
-        let mut index = self.next[self.depth];
-        while index < limit && *budget > 0 && vacant(table, index) {
-            index += 1;
-            *budget -= 1;
+        let index = self.next[self.depth];
+        let end = limit.min(index.saturating_add(*budget as usize));
+        if index < end {
+            let passed = vacant(self.frames[self.depth], index..end).min(end - index);
+            self.next[self.depth] = index + passed;
+            *budget -= passed as u32;
         }
-        self.next[self.depth] = index;
     }
 
     pub(super) fn finished(&mut self) -> bool {
@@ -106,9 +107,24 @@ impl LeafAudit {
     }
 }
 
+/// How many descriptors at the start of `entries` are empty: on both
+/// architectures bit 0 marks a present one. Most of a dead table is empty, so
+/// it is read eight descriptors to a test.
+pub(super) fn vacant_run(entries: &[u64]) -> usize {
+    if entries.first().is_none_or(|entry| entry & 1 != 0) {
+        return 0;
+    }
+    let whole = entries
+        .chunks_exact(8)
+        .take_while(|run| run.iter().fold(0, |any, entry| any | entry) & 1 == 0)
+        .count()
+        * 8;
+    whole + entries[whole..].iter().take_while(|entry| *entry & 1 == 0).count()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::LeafAudit;
+    use super::{vacant_run, LeafAudit};
 
     /// A sparse tree: entry `index` of table `frame` is present when this says
     /// so; a present entry above the last level is a table whose frame is
@@ -125,7 +141,10 @@ mod tests {
         let mut budget = budget;
         while budget > 0 {
             if skip {
-                cursor.skip_vacant(1, &mut budget, |frame, index| !present(frame, index));
+                cursor.skip_vacant(1, &mut budget, |frame, range| {
+                    let entries: Vec<u64> = range.map(|index| present(frame, index).into()).collect();
+                    vacant_run(&entries)
+                });
                 if budget == 0 {
                     break;
                 }
@@ -143,6 +162,21 @@ mod tests {
             }
         }
         budget
+    }
+
+    /// A leaf the scan passed over would keep its frame for ever: each entry
+    /// that is present ends the run, wherever it is, and nothing else does.
+    #[test]
+    fn a_run_of_vacant_entries_ends_at_the_first_present_one() {
+        for length in [0, 1, 7, 8, 9, 63, 64, 512] {
+            let mut entries = vec![0x7_0000_0000_0ffe_u64; length];
+            assert_eq!(vacant_run(&entries), length);
+            for at in 0..length {
+                entries[at] |= 1;
+                assert_eq!(vacant_run(&entries), at, "of {length}");
+                entries[at] &= !1;
+            }
+        }
     }
 
     #[test]

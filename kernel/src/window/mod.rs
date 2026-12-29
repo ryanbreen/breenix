@@ -318,6 +318,15 @@ impl Registry {
         self.scene_version = self.scene_version.checked_add(1).expect("window scene version exhausted");
     }
 
+    /// Whether thread group `tgid` has anything here that ends with it: a window, a remnant or
+    /// a window it holds as evidence, the compositor claim, or the reserved scene.
+    pub fn involves(&self, tgid: u64) -> bool {
+        self.windows.values().any(|w| w.owner == tgid || w.holder == Some(tgid))
+            || self.remnants.values().any(|r| r.holder == tgid)
+            || self.claim.is_some_and(|c| c.holder == tgid)
+            || self.snapshot.as_ref().is_some_and(|s| s.owner == tgid)
+    }
+
     pub fn is_compositor(&self, caller: &Caller) -> bool {
         self.claim.is_some_and(|c| c.holder == caller.tgid)
     }

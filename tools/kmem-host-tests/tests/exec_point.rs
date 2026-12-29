@@ -76,8 +76,8 @@ static ALLOCATOR: Refusing = Refusing;
 
 /// The steps `hold_exec_room` makes, in its order: NullStdio, the old-root
 /// entry, the descriptor-table unshare room, the deferred-close room, the
-/// lifetime record, the ready-queue entry and the wait's entry.
-const STEPS: usize = 7;
+/// lifetime record and the wait's entry.
+const STEPS: usize = 6;
 
 /// exec's room: one real allocation per preparation step, and the
 /// descriptor room the kill's recheck grows.
@@ -183,7 +183,7 @@ fn each_refused_preparation_returns_enomem_with_the_siblings_alive() {
         assert!(log.ended.is_none(), "refusal {n}: the process was ended");
         assert_eq!(log.held_after, 0, "refusal {n}: {} bytes kept", log.held_after);
     }
-    // The step list, then each of the 7 steps.
+    // The step list, then each of the 6 steps.
     assert_eq!(refused, STEPS + 1, "the sweep refused {refused} allocations");
 }
 

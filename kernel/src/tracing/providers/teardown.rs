@@ -3782,7 +3782,6 @@ pub fn exec_detach_oracle_test() -> crate::test_framework::registry::TestResult 
                 crate::task::process_task::release_process_resources(process);
                 reclaim
             };
-            manager.remove_from_ready_queue(pid);
             retired_rows.push(manager.remove_process(pid));
             reclaim
         };
@@ -4563,7 +4562,6 @@ pub fn creating_dispatch_refusal_test() -> crate::test_framework::registry::Test
                 return Err("creating-dispatch row disappeared before removal");
             };
             crate::task::process_task::release_process_resources(process);
-            manager.remove_from_ready_queue(pid);
             retired_rows.push(manager.remove_process(pid));
         }
         // #813: PM scope ended; release removed rows before further observations.
@@ -5079,7 +5077,6 @@ pub fn clone_admission_oracle_test() -> crate::test_framework::registry::TestRes
         let Some(manager) = manager_guard.as_mut() else {
             return Err(unavailable_reason);
         };
-        manager.remove_from_ready_queue(pid);
         retired_rows.push(manager.remove_process(pid));
         Ok(())
     }
@@ -5739,7 +5736,6 @@ pub fn init_designation_oracle_test() -> crate::test_framework::registry::TestRe
         if manager.designated_init().is_some() && first_failure.is_none() {
             first_failure = Some("init designation A5 changed the init designation");
         }
-        manager.remove_from_ready_queue(reserved);
         retired_rows.push(manager.remove_process(reserved));
     }
     // #813: PM scope ended; release removed rows before further observations.
@@ -5756,40 +5752,24 @@ pub fn init_designation_oracle_test() -> crate::test_framework::registry::TestRe
             synthetic_row(reserved, "init_oracle_a6", "init_oracle_a6_main"),
         );
         match manager.hold_init_publication(reserved) {
-            Ok(ticket) => {
-                if manager.remove_from_ready_queue(reserved) && first_failure.is_none() {
-                    first_failure = Some("held init row reached the run queue before designation");
-                }
-                match manager.designate_init(ticket) {
-                    Ok(publication) => {
-                        if manager.remove_from_ready_queue(reserved) && first_failure.is_none() {
-                            first_failure = Some(
-                                "designated init row reached the run queue before publication",
-                            );
-                        }
-                        accepted += 1;
-                        if publication.pid() != reserved && first_failure.is_none() {
-                            first_failure =
-                                Some("init designation A6 publication named the wrong PID");
-                        }
-                        if manager.designated_init() != Some(reserved) && first_failure.is_none() {
-                            first_failure =
-                                Some("init designation A6 did not install the authority");
-                        }
-                        let thread = manager.publish_init(publication);
-                        published += 1;
-                        if !manager.remove_from_ready_queue(reserved) && first_failure.is_none() {
-                            first_failure =
-                                Some("init designation A6 publication missed the ready queue");
-                        }
-                        drop(thread);
+            Ok(ticket) => match manager.designate_init(ticket) {
+                Ok(publication) => {
+                    accepted += 1;
+                    if publication.pid() != reserved && first_failure.is_none() {
+                        first_failure = Some("init designation A6 publication named the wrong PID");
                     }
-                    Err(_) if first_failure.is_none() => {
-                        first_failure = Some("init designation A6 refused a clean reserved row")
+                    if manager.designated_init() != Some(reserved) && first_failure.is_none() {
+                        first_failure = Some("init designation A6 did not install the authority");
                     }
-                    Err(_) => {}
+                    let thread = manager.publish_init(publication);
+                    published += 1;
+                    drop(thread);
                 }
-            }
+                Err(_) if first_failure.is_none() => {
+                    first_failure = Some("init designation A6 refused a clean reserved row")
+                }
+                Err(_) => {}
+            },
             Err(_) if first_failure.is_none() => {
                 first_failure = Some("init designation A6 failed to issue a ticket")
             }
@@ -6246,10 +6226,6 @@ pub fn init_group_refusal_oracle_test() -> crate::test_framework::registry::Test
             Ok(ticket) => match manager.designate_init(ticket) {
                 Ok(publication) => {
                     let thread = manager.publish_init(publication);
-                    if !manager.remove_from_ready_queue(reserved) && first_failure.is_none() {
-                        first_failure =
-                            Some("init group refusal publication missed the synthetic ready queue");
-                    }
                     drop(thread);
                 }
                 Err(_) if first_failure.is_none() => {
@@ -6308,9 +6284,7 @@ pub fn init_group_refusal_oracle_test() -> crate::test_framework::registry::Test
             first_failure = Some("init group refusal synthetic init row vanished before restore");
         }
 
-        manager.remove_from_ready_queue(other);
         retired_rows.push(manager.remove_process(other));
-        manager.remove_from_ready_queue(reserved);
         retired_rows.push(manager.remove_process(reserved));
 
         let rows_after = manager.process_count();
@@ -6624,7 +6598,6 @@ pub fn kernel_stack_ownership_oracle_test() -> crate::test_framework::registry::
                 crate::task::process_task::release_process_resources(process);
                 reclaim
             };
-            manager.remove_from_ready_queue(pid);
             retired_rows.push(manager.remove_process(pid));
             reclaim
         };

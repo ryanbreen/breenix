@@ -28,7 +28,7 @@ struct Source {
     wire: SceneWindow,
 }
 pub struct Reservation {
-    owner: u64,
+    pub(super) owner: u64,
     context: u64,
     token: u64,
     claim: u64,
