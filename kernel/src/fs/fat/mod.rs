@@ -581,20 +581,64 @@ impl State {
         }
         let cluster = volume.shape.cluster as u64;
         let need = end.div_ceil(cluster) as u32;
-        if need > chain.count() {
+        let mut count = chain.count();
+        if need > count {
             volume.grow(chain, need)?;
+            count = chain.count();
+            if need > count && count != 0 && self.mend(ino, count - 1)? {
+                let (volume, node) = self.file(ino)?;
+                let chain = node.chain.as_mut().ok_or(Errno(EIO))?;
+                volume.grow(chain, need)?;
+                count = chain.count();
+            }
         }
-        Ok(end.min(chain.count() as u64 * cluster))
+        Ok(end.min(count as u64 * cluster))
+    }
+
+    /// Give a file another cluster `index`, so that what is behind it can change
+    /// (`Volume::replace`). False if that needs no other cluster, or none is
+    /// free.
+    fn mend(&mut self, ino: u64, index: u32) -> Result<bool, Errno> {
+        let (volume, node) = self.file(ino)?;
+        let from = volume.first_spanning(node.chain.as_mut().ok_or(Errno(EIO))?, index)?;
+        for at in from..=index {
+            let (volume, node) = self.file(ino)?;
+            if !volume.replace(node.chain.as_mut().ok_or(Errno(EIO))?, at)? {
+                return Ok(false);
+            }
+            self.store(ino)?;
+        }
+        Ok(from <= index)
     }
 
     /// Give back the clusters that a file does not need. Without memory for
     /// that it keeps them until it is cut or removed.
     fn settle(&mut self, ino: u64) -> Result<(), Errno> {
-        let done = self.file(ino).and_then(|(volume, node)| {
-            let need = node.size().div_ceil(volume.shape.cluster as u64) as u32;
-            volume.cut(node.chain.as_mut().ok_or(Errno(EIO))?, need)
-        });
+        let done = self.trim(ino);
         if done == Err(Errno(ENOMEM)) { Ok(()) } else { done }
+    }
+
+    fn trim(&mut self, ino: u64) -> Result<(), Errno> {
+        for again in [false, true] {
+            let (volume, node) = self.file(ino)?;
+            let need = node.size().div_ceil(volume.shape.cluster as u64) as u32;
+            let chain = node.chain.as_mut().ok_or(Errno(EIO))?;
+            let last = need.checked_sub(1).filter(|last| *last < chain.count());
+            let done = match last {
+                Some(last) if volume.keeps_rest(chain, last)? => self.mend(ino, last)?,
+                _ => true,
+            };
+            let (volume, node) = self.file(ino)?;
+            volume.cut(node.chain.as_mut().ok_or(Errno(EIO))?, need)?;
+            if done || again {
+                break;
+            }
+            // Now there may be a free cluster. If there is none, the file keeps
+            // the one or two behind its end until it changes again.
+            self.store(ino)?;
+            self.volume.commit()?;
+        }
+        Ok(())
     }
 
     /// Make a file longer, with zeros.
@@ -1290,9 +1334,13 @@ impl FileSystem for Fat {
             if which.directory && !state.directory(ino)?.1.is_empty() {
                 return Err(Errno(ENOTEMPTY));
             }
+            if which.directory && state.volume.has_going() {
+                // What moved out of it has its new name first, and it has one
+                // name, which its `..` fits.
+                state.volume.commit()?;
+            }
             let (mut place, items) = state.directory(dir)?;
-            // What moved out of a directory has its new name first.
-            place.remove(items, index, which.directory)?;
+            place.remove(items, index, false)?;
             self.leave(state, dir, name, ino)?;
             state.changed(dir)
         })
@@ -1328,6 +1376,10 @@ impl FileSystem for Fat {
                 return Err(Errno(EINVAL));
             }
             state.moved.try_reserve(2).map_err(no_memory)?;
+            if from_dir != to_dir && directory(source_attrs) && state.volume.pages.owes_at(state.node(source)?.at) {
+                // The name that its `..` says is on the disk before another.
+                state.volume.commit()?;
+            }
             match (victim, victim_attrs) {
                 (Some(victim), Some(attrs)) if mode == RenameMode::Exchange => {
                     if directory(attrs) && state.within(from_dir, victim) {
@@ -1369,9 +1421,9 @@ impl FileSystem for Fat {
                 }
             }
             if from_dir != to_dir {
-                state.point_up(source)?;
+                state.point_up(source, to_dir)?;
                 if let Some(victim) = victim.filter(|_| mode == RenameMode::Exchange) {
-                    state.point_up(victim)?;
+                    state.point_up(victim, from_dir)?;
                 }
             }
             state.changed(from_dir)?;
@@ -1631,12 +1683,12 @@ impl State {
 
     /// Before two files in different sectors change places: give `one` a third
     /// name beside `other`, and let the disk have `other` at the place of `one`,
-    /// so that no file is without a name at any time. Returns the entry of the
-    /// third name.
+    /// so that no file is without a name at any time, and no directory with a
+    /// `..` that leads to none of its names. Returns the entry of the third name.
     fn third_name(&mut self, one: u64, other: u64) -> Result<u32, Errno> {
         self.volume.commit()?;
         let shown = self.options.shown;
-        let (entry, place) = (self.node(one)?.entry, self.node(one)?.at);
+        let (entry, place, home) = (self.node(one)?.entry, self.node(one)?.at, self.node(one)?.parent);
         let (mut swapped, parent) = (self.node(other)?.entry, self.node(other)?.parent);
         let (mut beside, dir) = self.directory(parent)?;
         let mut name = *b"EXCHANGE.000";
@@ -1653,28 +1705,31 @@ impl State {
         let index = beside.add(dir, &name, entry, shown)?;
         let slot = dir.items[index].slot;
         let mut both = || {
+            self.point_up(one, parent)?;
             self.volume.commit()?;
             let named = self.volume.entry(place)?;
             swapped.0[..11].copy_from_slice(&named.0[..11]);
             swapped.0[12] = named.0[12];
             self.volume.set_entry(place, &swapped)?;
+            self.point_up(other, home)?;
             self.volume.commit().inspect_err(|_| _ = self.volume.set_entry(place, &named))
         };
         let done = both();
         if let Err(error) = done {
+            self.point_up(one, home)?;
+            self.point_up(other, parent)?;
             self.drop_item(parent, slot)?;
             return Err(error);
         }
         Ok(slot)
     }
 
-    /// Let the `..` of a directory that moved lead to where it is.
-    fn point_up(&mut self, ino: u64) -> Result<(), Errno> {
-        let node = self.node(ino)?;
-        if !node.is_directory() {
+    /// Let the `..` of `ino`, if that is a directory, lead to `parent`, where it
+    /// has a name now.
+    fn point_up(&mut self, ino: u64, parent: u64) -> Result<(), Errno> {
+        if !self.node(ino)?.is_directory() {
             return Ok(());
         }
-        let parent = node.parent;
         let above = if parent == ROOT { 0 } else { self.node(parent)?.entry.cluster(&self.volume) };
         self.directory(ino)?.0.set_parent(above)
     }

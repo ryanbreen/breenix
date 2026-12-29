@@ -165,6 +165,26 @@ impl Shape {
             }
     }
 
+    /// Whether entry `number` lies in two sectors, of which a power cut can
+    /// leave one: only those of FAT12, with a byte and a half, can.
+    pub fn spans(&self, number: u32) -> bool {
+        self.width == Width::Fat12 && self.entry(number) % 512 == 511
+    }
+
+    /// For a cluster whose entry lies in two sectors: the end of a chain that
+    /// has the same bits as `next` in the first one, if there is such an end. It
+    /// can become any other end by a write of the first sector, and `next` by one
+    /// of the second.
+    pub fn between(&self, last: u32, next: u32) -> Option<u32> {
+        let value = next | if last & 1 != 0 { 0xff0 } else { 0xf00 };
+        (self.spans(last) && value >= 0xff8).then_some(value)
+    }
+
+    /// Whether `next` can come behind `last` in a chain, or be cut off.
+    pub fn joins(&self, last: u32, next: u32) -> bool {
+        !self.spans(last) || self.between(last, next).is_some()
+    }
+
     pub fn in_table(&self, at: u64) -> bool {
         (self.table..self.table + self.table_length).contains(&at)
     }

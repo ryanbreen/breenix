@@ -53,6 +53,8 @@ pub struct Volume {
     owed: u32,
     /// The first bytes of the entries that go last, by their places.
     gone: Vec<Gone>,
+    /// The places of the `..` entries that wait, and where they will lead.
+    above: Vec<(u64, u32)>,
 }
 
 /// Clusters that lie one behind the other.
@@ -105,6 +107,16 @@ impl Chain {
     /// Whether `place` may not know a place that is there.
     pub fn has_gaps(&self) -> bool {
         self.gaps
+    }
+
+    /// Only the first `count` clusters, of which `last` is the last one, are
+    /// needed, and `rest` follow them.
+    fn keep(&mut self, count: u32, last: u32, rest: u32) {
+        self.runs.truncate(self.runs.partition_point(|run| run.index < count));
+        if let Some(run) = self.runs.last_mut() {
+            run.count = run.count.min(count - run.index);
+        }
+        (self.near, self.last, self.count, self.rest) = (None, last, count, rest);
     }
 
     fn push(&mut self, cluster: u32, count: u32) -> Result<(), Errno> {
@@ -164,6 +176,7 @@ impl Volume {
             freed: Vec::new(),
             owed: 0,
             gone: Vec::new(),
+            above: Vec::new(),
         };
         if let Some(info) = volume.info()? {
             // Advice, which is taken where it cannot do harm.
@@ -195,18 +208,20 @@ impl Volume {
             || !self.later.is_empty()
             || !self.freed.is_empty()
             || !self.gone.is_empty()
+            || !self.above.is_empty()
             || self.disk.is_unsettled()
     }
 
     /// Before a change: make room for what will wait, and let nothing wait that
     /// is too much.
     pub fn ready(&mut self) -> Result<(), Errno> {
-        let waiting = self.later.len().max(self.freed.len()).max(self.gone.len());
+        let waiting = self.later.len().max(self.freed.len()).max(self.gone.len()).max(self.above.len());
         if waiting > WAITING || self.pages.is_full(&self.shape) {
             self.commit()?;
         }
         self.later.try_reserve(8).map_err(no_memory)?;
         self.freed.try_reserve(8).map_err(no_memory)?;
+        self.above.try_reserve(2).map_err(no_memory)?;
         // The entries of two of the longest names.
         self.gone.try_reserve(2 * 21).map_err(no_memory)
     }
@@ -216,12 +231,17 @@ impl Volume {
     ///
     /// 1. new chains (what is in them was written before), and then the links
     ///    from an old end to them;
-    /// 2. new and changed entries;
+    /// 2. new and changed entries, and then the `..` of directories that have a
+    ///    name in another one now;
     /// 3. the entries that go because another one took their place;
     /// 4. the ends of chains that were cut, and then the clusters that are free.
     ///
     /// The disk's own cache is flushed between any two. Every step can be done
     /// again, so after ENOMEM a later commit goes on. EIO ends all writing.
+    ///
+    /// A table entry of FAT12 can lie in two sectors, of which the power cut can
+    /// leave one. No chain that something leads to gets a value there that is
+    /// wrong by half: see `Shape::between`.
     pub fn commit(&mut self) -> Result<(), Errno> {
         if self.pages.stopped {
             return Err(Errno(EIO));
@@ -250,6 +270,17 @@ impl Volume {
             self.disk.settle()?;
             self.pages.flush(&self.disk, &self.shape, false, &self.gone)?;
         }
+        if !self.above.is_empty() {
+            self.disk.settle()?;
+            for at in 0..self.above.len() {
+                let (at, cluster) = self.above[at];
+                let mut entry = self.entry(at)?;
+                entry.set_cluster(cluster);
+                self.set_entry(at, &entry)?;
+            }
+            self.above.clear();
+            self.pages.flush(&self.disk, &self.shape, false, &self.gone)?;
+        }
         if !self.gone.is_empty() {
             self.disk.settle()?;
             self.gone.clear();
@@ -258,7 +289,13 @@ impl Volume {
         if !self.later.is_empty() {
             self.disk.settle()?;
             for at in 0..self.later.len() {
-                self.set(self.later[at].0, END)?;
+                let cluster = self.later[at].0;
+                let end = match self.stored(cluster)? {
+                    // What nothing leads to any more can have any value.
+                    Link::Next(next) if self.shape.joins(cluster, next) => self.shape.between(cluster, next),
+                    _ => None,
+                };
+                self.set(cluster, end.unwrap_or(END))?;
             }
             self.later.clear();
             self.write_tables()?;
@@ -313,6 +350,19 @@ impl Volume {
         if let Err(place) = self.gone.binary_search_by_key(&at, |gone| gone.at) {
             self.gone.try_reserve(1).map_err(no_memory)?;
             self.gone.insert(place, Gone { at, before });
+        }
+        Ok(())
+    }
+
+    /// The `..` at `at` leads to `cluster` once the directory's new name is on
+    /// the disk, and before its old one goes.
+    pub fn leads_up(&mut self, at: u64, cluster: u32) -> Result<(), Errno> {
+        match self.above.iter_mut().find(|(place, _)| *place == at) {
+            Some((_, above)) => *above = cluster,
+            None => {
+                self.above.try_reserve(1).map_err(no_memory)?;
+                self.above.push((at, cluster));
+            }
         }
         Ok(())
     }
@@ -514,15 +564,21 @@ impl Volume {
         Ok(within(&self.shape, &run, at))
     }
 
-    /// Make a chain `count` clusters long, or as long as the free ones allow.
-    pub fn grow(&mut self, chain: &mut Chain, count: u32) -> Result<(), Errno> {
+    /// Use clusters that already follow those that the file needs.
+    fn use_rest(&mut self, chain: &mut Chain, count: u32) -> Result<(), Errno> {
         while chain.count < count && chain.rest != 0 {
-            // Another system reserved these for the file.
             let next = if chain.count == 0 { Link::Next(chain.first) } else { self.link(chain.last)? };
             let Link::Next(next) = next else { return Err(Errno(EIO)) };
             chain.push(next, 1)?;
             chain.rest -= 1;
         }
+        Ok(())
+    }
+
+    /// Make a chain `count` clusters long, or as long as the free ones allow.
+    pub fn grow(&mut self, chain: &mut Chain, count: u32) -> Result<(), Errno> {
+        // Another system reserved these for the file.
+        self.use_rest(chain, count)?;
         while chain.count < count {
             let last = (chain.count != 0).then_some(chain.last);
             if let Some(last) = last {
@@ -541,19 +597,113 @@ impl Volume {
                 return Err(error);
             }
             if let Some(last) = last {
+                if let Some(end) = self.shape.between(last, first) {
+                    self.set(last, end)?;
+                }
                 self.defer(last, first)?;
             }
         }
         Ok(())
     }
 
+    /// Whether cluster `cluster` cannot become the end of its chain, because
+    /// half of that change would lead elsewhere.
+    fn is_stuck(&mut self, cluster: u32) -> Result<bool, Errno> {
+        Ok(match self.stored(cluster)? {
+            Link::End => false,
+            Link::Next(next) => !self.shape.joins(cluster, next),
+            _ => self.shape.spans(cluster),
+        })
+    }
+
+    /// Whether cluster `index` of a file has clusters behind it that `cut` would
+    /// have to leave.
+    pub fn keeps_rest(&mut self, chain: &mut Chain, index: u32) -> Result<bool, Errno> {
+        let cluster = self.cluster(chain, index)?;
+        Ok(matches!(self.link(cluster)?, Link::Next(_)) && self.is_stuck(cluster)?)
+    }
+
+    /// The first of the clusters up to `index` of a file whose entries all lie in
+    /// two sectors, or `index + 1` if that one's does not.
+    pub fn first_spanning(&mut self, chain: &mut Chain, index: u32) -> Result<u32, Errno> {
+        let mut from = index + 1;
+        while from != 0 {
+            let before = self.cluster(chain, from - 1)?;
+            if !self.shape.spans(before) {
+                break;
+            }
+            from -= 1;
+        }
+        Ok(from)
+    }
+
+    /// Copy cluster `index` of a file to one whose entry lies in one sector, and
+    /// let what is before it, whose entry does so too, lead to the copy. The
+    /// caller stores the file's entry before anything else, since its first
+    /// cluster can be another now. False if no cluster is free.
+    pub fn replace(&mut self, chain: &mut Chain, index: u32) -> Result<bool, Errno> {
+        let count = chain.count;
+        let size = self.shape.cluster as usize;
+        let mut bytes = buffer(size)?;
+        self.later.try_reserve(2).map_err(no_memory)?;
+        self.freed.try_reserve(1).map_err(no_memory)?;
+        chain.runs.try_reserve(count.saturating_sub(index).min(8) as usize).map_err(no_memory)?;
+        let Some((copy, _)) = self.take(None, 1)? else { return Ok(false) };
+        let old = self.cluster(chain, index)?;
+        let place = |volume: &Self, cluster| volume.shape.place(cluster);
+        let copied = self.disk.read(place(self, old), &mut bytes).and_then(|()| self.disk.write(place(self, copy), &bytes));
+        if let Err(error) = copied {
+            self.freed.push(copy);
+            self.owed += 1;
+            return Err(error);
+        }
+        if let Link::Next(next) = self.link(old)? {
+            self.set(copy, next)?;
+        }
+        if let Some(before) = index.checked_sub(1) {
+            let before = self.cluster(chain, before)?;
+            self.defer(before, copy)?;
+            chain.keep(index, before, chain.rest + (count - index - 1));
+        } else {
+            chain.keep(0, 0, chain.rest + (count - 1));
+        }
+        // What follows stays the file's.
+        self.defer(old, END)?;
+        self.freed.push(old);
+        self.owed += 1;
+        chain.push(copy, 1)?;
+        self.use_rest(chain, count)?;
+        Ok(true)
+    }
+
+    fn cluster(&mut self, chain: &mut Chain, index: u32) -> Result<u32, Errno> {
+        let run = self.seek(chain, index)?;
+        Ok(run.cluster + (index - run.index))
+    }
+
     /// Take at most `want` free clusters that lie together, behind `last` if
-    /// that is possible, and link them. None if none is free.
+    /// that is possible, and link them. None if none is free that can follow
+    /// `last`.
     fn take(&mut self, last: Option<u32>, want: u32) -> Result<Option<(u32, u32)>, Errno> {
-        if self.free()? == 0 && !self.freed.is_empty() {
+        let mut found = self.find_free(last, want)?;
+        if found.is_none() && !self.freed.is_empty() {
             // Those that wait for their entries to go.
             self.commit()?;
+            found = self.find_free(last, want)?;
         }
+        let Some((first, count)) = found else { return Ok(None) };
+        for cluster in first..first + count {
+            let next = if cluster + 1 == first + count { END } else { cluster + 1 };
+            self.set(cluster, next)?;
+        }
+        self.free = self.free.map(|free| free.saturating_sub(count));
+        self.next = if first + count == self.shape.clusters + 2 { 2 } else { first + count };
+        Ok(Some((first, count)))
+    }
+
+    /// What `take` takes. The last cluster is none whose entry lies in two
+    /// sectors, so that what is behind it can change later.
+    fn find_free(&mut self, last: Option<u32>, want: u32) -> Result<Option<(u32, u32)>, Errno> {
         if self.free()? == 0 {
             return Ok(None);
         }
@@ -562,58 +712,64 @@ impl Volume {
             Some(behind) if self.link(behind)? == Link::Free => behind,
             _ => self.next,
         };
-        let mut first = start;
-        while self.link(first)? != Link::Free {
+        let (mut first, mut none) = (start, true);
+        loop {
+            if self.link(first)? == Link::Free {
+                none = false;
+                if last.is_none_or(|last| self.shape.joins(last, first)) {
+                    let mut count = 1;
+                    while count < want && first + count < end && self.link(first + count)? == Link::Free {
+                        count += 1;
+                    }
+                    count -= self.shape.spans(first + (count - 1)) as u32;
+                    if count != 0 {
+                        return Ok(Some((first, count)));
+                    }
+                }
+            }
             first = if first + 1 == end { 2 } else { first + 1 };
             if first == start {
-                // The count was wrong: another program wrote to the disk.
-                self.free = Some(0);
+                if none {
+                    // The count was wrong: another program wrote to the disk.
+                    self.free = Some(0);
+                }
                 return Ok(None);
             }
         }
-        let mut count = 1;
-        while count < want && first + count < end && self.link(first + count)? == Link::Free {
-            count += 1;
-        }
-        for cluster in first..first + count {
-            let next = if cluster + 1 == first + count { END } else { cluster + 1 };
-            self.set(cluster, next)?;
-        }
-        self.free = self.free.map(|free| free.saturating_sub(count));
-        self.next = if first + count == end { 2 } else { first + count };
-        Ok(Some((first, count)))
     }
 
-    /// Keep the first `count` clusters. The others are free after a commit.
+    /// Keep the first `count` clusters. The others are free after a commit, but
+    /// for those before the first one whose chain can be cut (`is_stuck`).
     pub fn cut(&mut self, chain: &mut Chain, count: u32) -> Result<(), Errno> {
         if chain.broken && count > chain.count || !chain.broken && count >= chain.count && chain.rest == 0 {
             return Ok(());
         }
         let count = count.min(chain.count);
-        let (last, gone) = match count.checked_sub(1) {
-            None => (0, chain.first),
-            Some(index) => {
-                let run = self.seek(chain, index)?;
-                let last = run.cluster + (index - run.index);
-                (last, if let Link::Next(gone) = self.link(last)? { gone } else { 0 })
-            }
-        };
+        let (mut last, mut gone, mut rest) = (0, chain.first, 0);
         self.freed.try_reserve(1).map_err(no_memory)?;
-        if last != 0 {
-            self.defer(last, END)?;
+        if let Some(index) = count.checked_sub(1) {
+            last = self.cluster(chain, index)?;
+            let mut end = last;
+            gone = loop {
+                match self.link(end)? {
+                    Link::Next(next) if self.is_stuck(end)? => (end, rest) = (next, rest + 1),
+                    Link::Next(next) => break next,
+                    _ => break 0,
+                }
+            };
+            if gone != 0 || !self.shape.spans(end) {
+                self.defer(end, END)?;
+            }
         }
         if gone != 0 {
             self.freed.push(gone);
-            self.owed += chain.count - count + chain.rest;
-        }
-        chain.runs.truncate(chain.runs.partition_point(|run| run.index < count));
-        if let Some(run) = chain.runs.last_mut() {
-            run.count = run.count.min(count - run.index);
+            self.owed += (chain.count - count + chain.rest).saturating_sub(rest);
         }
         if count == 0 {
             chain.first = 0;
         }
-        (chain.near, chain.last, chain.count, chain.rest, chain.broken) = (None, last, count, 0, false);
+        chain.keep(count, last, rest);
+        chain.broken = false;
         Ok(())
     }
 

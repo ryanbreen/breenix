@@ -202,6 +202,12 @@ impl Pages {
         self.pages.iter().any(|page| page.dirty != 0)
     }
 
+    /// Whether the sector with byte `at` was changed and waits.
+    pub fn owes_at(&self, at: u64) -> bool {
+        let page = self.pages.binary_search_by_key(&(at / PAGE as u64), |page| page.number);
+        page.is_ok_and(|page| self.pages[page].dirty & 1 << (at as usize % PAGE / SECTOR) != 0)
+    }
+
     /// Whether a changed sector waits that is not a table's.
     pub fn owes_entries(&self, shape: &Shape) -> bool {
         self.owing(shape).next().is_some()

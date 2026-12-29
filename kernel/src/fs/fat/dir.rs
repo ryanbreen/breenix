@@ -262,8 +262,7 @@ impl Place<'_> {
     }
 
     /// Take an item out of the directory. With `last`, the disk keeps it until
-    /// every other change of a directory is there: its file has another name, or
-    /// what was in it has.
+    /// every other change of a directory is there: its file has another name.
     pub fn remove(&mut self, dir: &mut Dir, index: usize, last: bool) -> Result<(), Errno> {
         let item = *dir.items.get(index).ok_or(Errno(EIO))?;
         // The short entry goes first: parts of a long name without one are
@@ -282,12 +281,11 @@ impl Place<'_> {
         Ok(())
     }
 
-    /// Let `..` lead to another directory.
+    /// Let `..` lead to another directory, which has a name of this one.
     pub fn set_parent(&mut self, parent: u32) -> Result<(), Errno> {
-        let mut entry = self.entry(1)?;
-        if entry.0[..11] == *b"..         " {
-            entry.set_cluster(parent);
-            self.set(1, &entry)?;
+        if self.entry(1)?.0[..11] == *b"..         " {
+            let at = self.at(1)?;
+            self.volume.leads_up(at, parent)?;
         }
         Ok(())
     }

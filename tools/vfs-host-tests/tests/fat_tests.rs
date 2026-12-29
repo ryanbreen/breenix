@@ -786,7 +786,9 @@ impl BlockDevice for Recorder {
     fn write_blocks(&self, block: u64, count: usize, bytes: &[u8]) -> Result<(), BlockError> {
         let (at, bytes) = (block as usize * 512, &bytes[..count * 512]);
         self.disk.0.lock().unwrap()[at..at + bytes.len()].copy_from_slice(bytes);
-        self.events.lock().unwrap().push(Event::Write(at, bytes.to_vec()));
+        // A power cut can leave any of the sectors of one request.
+        let sectors = bytes.chunks(512).enumerate();
+        self.events.lock().unwrap().extend(sectors.map(|(sector, bytes)| Event::Write(at + sector * 512, bytes.to_vec())));
         Ok(())
     }
     fn block_size(&self) -> usize {
@@ -807,25 +809,35 @@ fn mark(file: u32, at: usize) -> u8 {
     word.to_le_bytes()[at % 4]
 }
 
-/// Reads what a power cut left. Clusters may be without a file, and a file may
-/// have two names. No name may lead to a free cluster, to less than its file
-/// has, or to what another file wrote, and no file may be without a name.
+/// Reads what a power cut left. Clusters may be without a file, and a file or
+/// a directory may have two names. No name may lead to a free cluster, to less
+/// than its file has, or to what another file wrote, no file may be without a
+/// name, and `..` leads to a directory that has a name of the one it is in.
 struct Survivor<'a> {
     checker: Checker<'a>,
     /// The clusters, and the first one of the chain that they are in.
     chains: BTreeMap<usize, usize>,
     files: std::collections::BTreeSet<u32>,
+    /// Where the `..` of a directory leads, and which directories name it, by
+    /// their first clusters, with 0 for the root.
+    above: BTreeMap<usize, usize>,
+    named_by: std::collections::BTreeSet<(usize, usize)>,
 }
 
 impl Survivor<'_> {
     fn check(format: Format, disk: &[u8], named: &[u32]) -> Result<(), String> {
         let checker = Checker { format, disk, owner: BTreeMap::new(), tree: Tree::new() };
-        let mut survivor = Survivor { checker, chains: BTreeMap::new(), files: Default::default() };
+        let mut survivor = Survivor {
+            checker, chains: BTreeMap::new(), files: Default::default(), above: BTreeMap::new(), named_by: Default::default(),
+        };
         let root = match format.bits {
             32 => survivor.read(2, "the root")?.unwrap(),
             _ => disk[format.root()..format.data()].to_vec(),
         };
-        survivor.directory(&root, "")?;
+        survivor.directory(&root, "", 0)?;
+        if let Some((own, above)) = survivor.above.iter().find(|(own, above)| !survivor.named_by.contains(&(**own, **above))) {
+            return Err(format!("the .. of directory {own} leads to {above}, and its names are in {:?}", survivor.named_by));
+        }
         match named.iter().find(|file| !survivor.files.contains(file)) {
             Some(file) => Err(format!("file {file} has no name")),
             None => Ok(()),
@@ -854,20 +866,24 @@ impl Survivor<'_> {
         Ok(Some(bytes))
     }
 
-    fn directory(&mut self, bytes: &[u8], path: &str) -> Result<(), String> {
+    fn directory(&mut self, bytes: &[u8], path: &str, own: usize) -> Result<(), String> {
         for entry in bytes.chunks_exact(32).take_while(|entry| entry[0] != 0) {
+            let word = |at: usize| u16::from_le_bytes([entry[at], entry[at + 1]]) as usize;
+            let (first, size) = (word(26) | word(20) << 16, word(28) | word(30) << 16);
+            if entry[..2] == *b".." {
+                self.above.insert(own, first);
+            }
             if entry[0] == 0xe5 || entry[11] == 0x0f || entry[0] == b'.' {
                 continue;
             }
-            let word = |at: usize| u16::from_le_bytes([entry[at], entry[at + 1]]) as usize;
-            let (first, size) = (word(26) | word(20) << 16, word(28) | word(30) << 16);
             let path = format!("{path}/{}", String::from_utf8_lossy(&entry[..11]));
             if entry[11] & 0x10 != 0 {
+                self.named_by.insert((first, own));
                 let Some(bytes) = self.read(first, &path)? else { continue };
                 if bytes[..11] != *b".          " || u16::from_le_bytes([bytes[26], bytes[27]]) as usize != first & 0xffff {
                     return Err(format!("{path} is no directory"));
                 }
-                self.directory(&bytes, &path)?;
+                self.directory(&bytes, &path, first)?;
             } else if first != 0 {
                 let Some(bytes) = self.read(first, &path)? else { continue };
                 if bytes.len() < size {
@@ -896,6 +912,11 @@ fn cut(format: Format, before: impl FnOnce(&Fat), work: impl FnOnce(&Fat, &mut d
     // The count that FAT32 keeps is unknown on a new disk.
     fs.statfs().unwrap();
     finish(fs, format, &disk);
+    cut_on(format, disk, work)
+}
+
+/// `cut`, on a disk that has something.
+fn cut_on(format: Format, disk: Disk, work: impl FnOnce(&Fat, &mut dyn FnMut(Vec<u32>))) -> usize {
     let mut now = disk.bytes();
     let recorder = Recorder { disk, events: Arc::default() };
     let options = FatOptions::parse(b"", FatOptions::of(3, 4, 0o022)).unwrap();
@@ -920,12 +941,12 @@ fn cut(format: Format, before: impl FnOnce(&Fat), work: impl FnOnce(&Fat, &mut d
                 waiting.push((at, bytes));
                 put(&mut now, waiting.last().unwrap());
                 let cut = Survivor::check(format, &now, &named);
-                assert_eq!(cut, Ok(()), "{format:?}: a cut after request {number}");
+                assert_eq!(cut, Ok(()), "{format:?}: a cut after sector {number}");
                 for _ in 0..if waiting.len() > 1 { 2 } else { 0 } {
                     let mut some = settled.clone();
                     waiting.iter().filter(|_| random.below(2) == 0).for_each(|write| put(&mut some, write));
                     let cut = Survivor::check(format, &some, &named);
-                    assert_eq!(cut, Ok(()), "{format:?}: a cut after request {number}, with some lost");
+                    assert_eq!(cut, Ok(()), "{format:?}: a cut after sector {number}, with some lost");
                     cuts += 1;
                 }
                 cuts += 1;
@@ -949,6 +970,7 @@ fn write_marked(fs: &Fat, node: &VNode, number: u32, from: usize, to: usize) -> 
 /// Files that grow, shrink, move, and go, with everything on the disk at times.
 fn change_and_cut(format: Format, seed: u64, steps: usize) {
     let mut random = Random::new(seed);
+    let scale = format.cluster() / 512;
     // By path: the number and the length, or a directory.
     let mut tree: BTreeMap<String, Option<(u32, usize)>> = BTreeMap::new();
     let mut last = 0;
@@ -981,7 +1003,7 @@ fn change_and_cut(format: Format, seed: u64, steps: usize) {
                         }
                     } else if let Ok(node) = file(fs, dir, name) {
                         last += 1;
-                        let length = write_marked(fs, &node, last, 0, 8 + random.below(4000));
+                        let length = write_marked(fs, &node, last, 0, 8 + random.below(4000 * scale));
                         tree.insert(new, Some((last, length)));
                     }
                 }
@@ -990,7 +1012,7 @@ fn change_and_cut(format: Format, seed: u64, steps: usize) {
                     let (dir, name) = split(fs, &picked);
                     let node = fs.open(fs.lookup(dir, name.as_bytes()).unwrap()).unwrap();
                     if random.below(3) != 0 {
-                        *length = write_marked(fs, &node, *number, *length, *length + 1 + random.below(5000));
+                        *length = write_marked(fs, &node, *number, *length, *length + 1 + random.below(5000 * scale));
                     } else {
                         // One that lost its number is known no more.
                         let size = if random.below(4) == 0 { 0 } else { (*length).min(8 + random.below(*length + 1)) };
@@ -1056,6 +1078,127 @@ fn no_power_cut_leaves_a_wrong_name_or_a_file_without_one() {
             change_and_cut(Format { clusters: 400, ..FAT32 }, 10 + seed, 700);
         }
         change_and_cut(Format { clusters: 4100, per_cluster: 1, root_entries: 64, ..FAT16 }, 20, 500);
+        // Clusters and sectors of other sizes, and table entries in two sectors.
+        for (seed, (sector, per_cluster, clusters)) in
+            [(512, 1, 1500), (512, 2, 800), (512, 8, 360), (1024, 1, 700), (4096, 1, 350)].into_iter().enumerate()
+        {
+            change_and_cut(Format { bits: 12, sector, per_cluster, clusters, root_entries: 128 }, 30 + seed as u64, 400);
+            let clusters = clusters.min(400);
+            change_and_cut(Format { bits: 32, sector, per_cluster, clusters, root_entries: 0 }, 40 + seed as u64, 200);
+        }
+        change_and_cut(Format { clusters: 4100, root_entries: 64, ..FAT16 }, 50, 100);
+    });
+}
+
+/// A disk of another system, with these chains of clusters, one for each file:
+/// file `n` is `Fn`, and its last cluster is not full.
+fn foreign(format: Format, chains: &[&[usize]]) -> Disk {
+    let made = format.make();
+    let mut disk = made.0.lock().unwrap();
+    let ends = [0xfff, 0xffff, 0x0fff_ffff][format.bits / 16];
+    for (number, chain) in chains.iter().enumerate() {
+        let size = chain.len() * format.cluster() - 5;
+        for (index, cluster) in chain.iter().enumerate() {
+            let next = chain.get(index + 1).copied().unwrap_or(ends);
+            for copy in 0..2 {
+                let table = (format.reserved() + copy * format.table()) * format.sector;
+                // Bit by bit, as section 4 numbers them.
+                for bit in 0..format.bits {
+                    let at = cluster * format.bits + bit;
+                    disk[table + at / 8] |= ((next >> bit & 1) as u8) << (at % 8);
+                }
+            }
+            let at = format.data() + (cluster - 2) * format.cluster();
+            for byte in 0..format.cluster() {
+                disk[at + byte] = mark(number as u32 + 1, index * format.cluster() + byte);
+            }
+        }
+        let root = if format.bits == 32 { format.data() } else { format.root() } + number * 32;
+        disk[root..root + 12].copy_from_slice(b"F0          ");
+        disk[root + 1] += number as u8 + 1;
+        disk[root + 26..root + 28].copy_from_slice(&(chain[0] as u16).to_le_bytes());
+        disk[root + 28..root + 32].copy_from_slice(&(size as u32).to_le_bytes());
+    }
+    drop(disk);
+    made
+}
+
+/// On FAT12 the entries of clusters 341, 682, 1365, and others lie in two
+/// sectors, of which a power cut can leave one. Chains that another system
+/// made start with them, end with them, and pass over them.
+#[test]
+fn a_table_entry_in_two_sectors_never_leads_astray() {
+    let chains: [&[usize]; 11] = [
+        &[10, 341, 0x056],
+        &[10, 341, 0x05a],
+        &[341, 0x056, 20],
+        &[30, 682, 0x100, 31],
+        &[30, 682, 0x0f9],
+        &[341],
+        &[30, 682],
+        &[682, 341],
+        &[30, 341, 682, 31],
+        &[340, 341, 342, 343, 344],
+        &[681, 682, 683, 1364, 1365, 1366],
+    ];
+    with_unix_time(NOW, || {
+        for (bits, per_cluster) in [(12, 1), (12, 4), (32, 1)] {
+            let format = Format { bits, sector: 512, per_cluster, clusters: 1500, root_entries: if bits == 32 { 0 } else { 64 } };
+            let cluster = format.cluster();
+            for chain in chains {
+                let length = chain.len() * cluster - 5;
+                for size in (0..=chain.len()).flat_map(|count| [count * cluster, count * cluster + 100]) {
+                    cut_on(format, foreign(format, &[chain]), |fs, named| {
+                        named(if size >= 8 { vec![1] } else { vec![] });
+                        let node = fs.open(fs.lookup(ROOT, b"F1").unwrap()).unwrap();
+                        if size < length {
+                            resize(fs, &node, size as u64).unwrap();
+                            fs.service().unwrap();
+                        }
+                        // Once in the group of the change before, and once alone.
+                        for more in [cluster, 3 * cluster, 1] {
+                            let from = fs.getattr(node.ino).unwrap().size as usize;
+                            assert_eq!(write_marked(fs, &node, 1, from, from + more), from + more);
+                            if more != cluster {
+                                fs.service().unwrap();
+                            }
+                        }
+                        resize(fs, &node, size as u64).unwrap();
+                    });
+                }
+                cut_on(format, foreign(format, &[chain]), |fs, _| remove(fs, ROOT, "F1").unwrap());
+            }
+        }
+    });
+}
+
+/// A file is cut at such an entry while no cluster is free, or just one more.
+#[test]
+fn a_file_is_cut_at_an_entry_in_two_sectors_on_a_full_disk() {
+    let format = Format { clusters: 600, root_entries: 64, ..FAT12 };
+    with_unix_time(NOW, || {
+        for (free, chain) in [(0, &[10, 341, 0x056, 0x057][..]), (0, &[10, 341, 0x056]), (1, &[10, 341, 0x056]), (0, &[341, 0x056])] {
+            let others: Vec<usize> = (2..602).filter(|cluster| !chain.contains(cluster)).skip(free).collect();
+            let disk = foreign(format, &[chain, &others]);
+            let size = 512 * (chain.iter().position(|cluster| *cluster == 341).unwrap() + 1);
+            let work = |fs: &Fat, named: &mut dyn FnMut(Vec<u32>)| {
+                named(vec![1, 2]);
+                let node = fs.open(fs.lookup(ROOT, b"F1").unwrap()).unwrap();
+                resize(fs, &node, size as u64).unwrap();
+                fs.sync().unwrap();
+                // What stays behind the end of the file is used again.
+                assert_eq!(write_marked(fs, &node, 1, size, size + 512), size + 512);
+                fs.sync().unwrap();
+                resize(fs, &node, size as u64 - 1).unwrap();
+                drop(node);
+                remove(fs, ROOT, "F2").unwrap();
+                named(vec![1]);
+                fs.sync().unwrap();
+                let node = fs.open(fs.lookup(ROOT, b"F1").unwrap()).unwrap();
+                resize(fs, &node, size as u64 - 2).unwrap();
+            };
+            cut_on(format, disk, work);
+        }
     });
 }
 
@@ -1076,6 +1219,35 @@ fn a_power_cut_in_a_removal_or_a_move_loses_nothing_else() {
             named(vec![1]);
             remove(fs, ROOT, "goes").unwrap();
         });
+        // A folder that moves to one with a higher cluster, which is written
+        // later, takes the place of an empty one, and changes places.
+        for (format, size) in [(format, 1), (Format { clusters: 400, ..FAT12 }, 1), (Format { clusters: 4100, ..FAT16 }, 4)] {
+            let before = |fs: &Fat| {
+                for name in ["moves", "one", "two"] {
+                    folder(fs, ROOT, name).unwrap();
+                }
+                let node = file(fs, fs.lookup(ROOT, b"moves").unwrap(), "file").unwrap();
+                write_marked(fs, &node, 1, 0, 3000 * size);
+                let two = fs.lookup(ROOT, b"two").unwrap();
+                folder(fs, two, "empty").unwrap();
+                folder(fs, two, "other").unwrap();
+            };
+            cut(format, before, |fs, named| {
+                named(vec![1]);
+                let [one, two] = ["one", "two"].map(|name| fs.lookup(ROOT, name.as_bytes()).unwrap());
+                rename(fs, (ROOT, "moves"), (one, "moved"), RenameMode::NoReplace).unwrap();
+                fs.sync().unwrap();
+                rename(fs, (one, "moved"), (two, "empty"), RenameMode::Replace).unwrap();
+                fs.sync().unwrap();
+                rename(fs, (two, "other"), (one, "other"), RenameMode::Replace).unwrap();
+                rename(fs, (two, "empty"), (one, "other"), RenameMode::Exchange).unwrap();
+                fs.sync().unwrap();
+                // Twice before anything is written, and then without its first one.
+                rename(fs, (one, "other"), (two, "again"), RenameMode::Replace).unwrap();
+                rename(fs, (two, "again"), (ROOT, "back"), RenameMode::Replace).unwrap();
+                remove(fs, ROOT, "one").unwrap();
+            });
+        }
         cut(format, before, |fs, named| {
             named(vec![1, 2]);
             let folder = fs.lookup(ROOT, b"folder").unwrap();
