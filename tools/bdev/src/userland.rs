@@ -455,6 +455,22 @@ pub(super) fn placed(record: &Record, live: &Tree) -> Tree {
         .collect()
 }
 
+/// The files and links that whole syncs put on the box where `wanted` has nothing, as they
+/// recorded them. A sync of named programs can be of a Wonderland or a Gus Kit that no
+/// commit of Breenix knows, so what only such a sync put there does not count. The shared
+/// library and the data that programs read stay too: programs of the box's own can need them.
+fn retired<'r>(record: &'r Record, wanted: &Tree) -> Vec<(&'r String, &'r Entry)> {
+    let whole = record.syncs.iter().filter(|sync| sync.only.is_empty());
+    whole
+        .flat_map(|sync| &sync.changes)
+        .filter_map(|change| Some((&change.path, change.new.as_ref()?)))
+        .filter(|(_, new)| matches!(new.node, Node::File { .. } | Node::Link { .. }))
+        .filter(|(path, _)| {
+            !wanted.contains_key(*path) && !is_data(path) && !LIBRARIES.contains(&path.as_str())
+        })
+        .collect()
+}
+
 /// The wanted paths that the link at `path` needs: its target and the directories above it.
 fn behind(wanted: &Tree, path: &str) -> Vec<String> {
     let Some(Node::Link { target }) = wanted.get(path).map(|entry| &entry.node) else {
@@ -496,11 +512,11 @@ fn split(wanted: &Tree, live: &Tree) -> BTreeSet<String> {
 /// The differences to install. `only` holds commands, and paths of files that are none.
 /// Directories are created when missing and otherwise left alone.
 /// An old copy of a moved command goes only if it is still what a recorded sync put there.
-/// A whole sync also removes `busybox`, the names the survey found leading to BusyBox.
+/// A whole sync also removes `left`, the names that the survey found to be left over.
 pub(super) fn select(
     wanted: &Tree,
     live: &Tree,
-    busybox: &BTreeSet<String>,
+    left: &BTreeSet<String>,
     only: &[String],
     placed: &Tree,
 ) -> Result<Vec<Change>> {
@@ -559,10 +575,9 @@ pub(super) fn select(
         })
         .collect();
     if only.is_empty() {
-        // An old image's BusyBox names, from the survey. Directories stay.
+        // Directories stay.
         removed.extend(
-            busybox
-                .iter()
+            left.iter()
                 .filter(|path| !wanted.contains_key(*path))
                 .cloned(),
         );
@@ -950,13 +965,27 @@ impl Live<'_> {
     /// What a sync compares: the candidates, and for a whole sync an old image's BusyBox
     /// names: /bin/busybox, each name in its corpus directory, and each name in the corpus
     /// or a command directory that leads to BusyBox's file, itself or through symbolic
-    /// links. Only those are read, so the survey hashes no other command. The second
-    /// result is the BusyBox names, which a whole sync removes.
-    pub fn survey(&self, wanted: &Tree, only: &[String]) -> Result<(Tree, BTreeSet<String>)> {
-        let mut tree = self.inventory(&candidates(wanted))?;
+    /// links. Only those are read, so the survey hashes no other command. A whole sync also
+    /// looks at what earlier ones put where `wanted` has nothing. The second result is what
+    /// it removes: the BusyBox names, and each of those paths that still has the recorded
+    /// file, by its inode, bytes, mode, and owner. Any other file there is not the sync's.
+    pub fn survey(
+        &self,
+        wanted: &Tree,
+        only: &[String],
+        record: &Record,
+    ) -> Result<(Tree, BTreeSet<String>)> {
+        let mut paths = candidates(wanted);
         if !only.is_empty() {
-            return Ok((tree, BTreeSet::new()));
+            return Ok((self.inventory(&paths)?, BTreeSet::new()));
         }
+        let retired = retired(record, wanted);
+        paths.extend(retired.iter().map(|(path, _)| (*path).clone()));
+        let mut tree = self.inventory(&paths)?;
+        let ours = retired
+            .iter()
+            .filter(|(path, entry)| tree.get(*path) == Some(entry));
+        let ours: Vec<String> = ours.map(|(path, _)| (*path).clone()).collect();
         let busybox = quote(&self.at(OLD_BUSYBOX));
         let corpus = quote(&self.at(OLD_CORPUS));
         // The three patterns cover hidden names too. An unmatched pattern stays as it is
@@ -975,7 +1004,7 @@ impl Live<'_> {
         // The script runs with globbing off. BusyBox is the file at either of its own
         // names, and a name is BusyBox's when the file it leads to has the same device
         // and inode.
-        let (found, boxes) = self.lines(&format!(
+        let (found, mut left) = self.lines(&format!(
             "look {busybox}\nset +f\nfor name in{in_corpus}; do look \"$name\"; done\n\
              if [ -L {busybox} ] || [ -f {busybox} ]; then printf 'busybox\\t%s\\n' {busybox}; fi\n\
              boxes=\nfor name in {busybox} {corpus}/busybox; do\n\
@@ -989,7 +1018,8 @@ impl Live<'_> {
              done\nfi\nset -f\n"
         ))?;
         tree.extend(found);
-        Ok((tree, boxes))
+        left.extend(ours);
+        Ok((tree, left))
     }
 
     /// The entries that `look` lines describe, and the paths that `busybox` lines name.
@@ -2232,8 +2262,8 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
         if stopped {
             eprintln!("bdev: the last sync stopped partway; this one starts from what it left");
         }
-        let (found, busybox) = live.survey(&wanted, &only)?;
-        let changes = select(&wanted, &found, &busybox, &only, &placed(&record, &found))?;
+        let (found, left) = live.survey(&wanted, &only, &record)?;
+        let changes = select(&wanted, &found, &left, &only, &placed(&record, &found))?;
         for change in &changes {
             let label = match (&change.old, &change.new) {
                 (_, None) => "REMOVE",
@@ -2247,7 +2277,7 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
         }
         for path in found.keys().filter(|path| !wanted.contains_key(*path)) {
             if only.is_empty() && !changes.iter().any(|change| change.path == *path) {
-                eprintln!("KEEP {path}, which no recorded sync installed");
+                eprintln!("KEEP {path}, a file that no recorded sync put there");
             }
         }
         let has = |(name, program)| record.programs.get(name) == Some(program);

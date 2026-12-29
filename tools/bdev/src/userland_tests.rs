@@ -1219,8 +1219,9 @@ fn the_text_orders_a_new_font_and_a_license_go_without_a_build_and_by_themselves
     wanted.insert(cat.0, cat.1);
     fixture.with(|live| {
         let changes = || {
-            let (found, busybox) = live.survey(&wanted, &only).unwrap();
-            select(&wanted, &found, &busybox, &only, &Tree::new()).unwrap()
+            let (record, _) = live.record(&image("base")).unwrap();
+            let (found, left) = live.survey(&wanted, &only, &record).unwrap();
+            select(&wanted, &found, &left, &only, &Tree::new()).unwrap()
         };
         let first = changes();
         let paths: Vec<_> = first.iter().map(|change| change.path.as_str()).collect();
@@ -1317,8 +1318,9 @@ fn the_shared_library_is_replaced_whole_and_its_old_users_are_named() {
          20000-30000 rw-p 00000000 00:01 5          /tmp/scratch (deleted)\n",
     );
     fixture.with(|live| {
-        let (found, busybox) = live.survey(&wanted, &only).unwrap();
-        let changes = select(&wanted, &found, &busybox, &only, &Tree::new()).unwrap();
+        let (record, _) = live.record(&image("base")).unwrap();
+        let (found, left) = live.survey(&wanted, &only, &record).unwrap();
+        let changes = select(&wanted, &found, &left, &only, &Tree::new()).unwrap();
         let paths: Vec<_> = changes.iter().map(|change| change.path.as_str()).collect();
         assert_eq!(paths, ["/lib/ld-breenix.so", "/lib/libc.so"]);
         let next = sync("next", "base", &LIBRARIES, changes);
@@ -1439,8 +1441,11 @@ fn a_whole_sync_takes_an_old_image_s_busybox_off_the_box() {
         fixture.built("usr/bin/psh", "psh", "755"),
     ]);
     let paths = |only: &[String]| -> Vec<String> {
-        let (live, busybox) = fixture.with(|live| live.survey(&wanted, only).unwrap());
-        let changes = select(&wanted, &live, &busybox, only, &Tree::new()).unwrap();
+        let (live, left) = fixture.with(|live| {
+            let (record, _) = live.record(&image("base")).unwrap();
+            live.survey(&wanted, only, &record).unwrap()
+        });
+        let changes = select(&wanted, &live, &left, only, &Tree::new()).unwrap();
         changes.into_iter().map(|change| change.path).collect()
     };
     let shell = ["/bin/ash", "/bin/sh", "/usr/bin/psh"];
@@ -1496,8 +1501,9 @@ fn a_whole_sync_takes_every_command_name_of_busybox_s_file() {
     let busybox = identity(&fixture.path("box/bin/busybox"));
     fixture.with(|live| {
         let paths = |only: &[String]| -> Vec<String> {
-            let (found, busybox) = live.survey(&wanted, only).unwrap();
-            let changes = select(&wanted, &found, &busybox, only, &Tree::new()).unwrap();
+            let (record, _) = live.record(&image("base")).unwrap();
+            let (found, left) = live.survey(&wanted, only, &record).unwrap();
+            let changes = select(&wanted, &found, &left, only, &Tree::new()).unwrap();
             changes.into_iter().map(|change| change.path).collect()
         };
         assert_eq!(paths(&["ash".into()]), ["/bin/ash", "/usr/bin/psh"]);
@@ -1514,8 +1520,9 @@ fn a_whole_sync_takes_every_command_name_of_busybox_s_file() {
                 "/usr/sbin/httpd"
             ]
         );
-        let (found, busybox) = live.survey(&wanted, &[]).unwrap();
-        let changes = select(&wanted, &found, &busybox, &[], &Tree::new()).unwrap();
+        let (record, _) = live.record(&image("base")).unwrap();
+        let (found, left) = live.survey(&wanted, &[], &record).unwrap();
+        let changes = select(&wanted, &found, &left, &[], &Tree::new()).unwrap();
         let (record, _) = live.record(&image("base")).unwrap();
         live.install(
             record,
@@ -1587,14 +1594,114 @@ fn sync_to(
     time: u64,
     wanted: &Tree,
 ) -> bsync::Result<Record> {
+    sync_some(fixture, live, commit, time, wanted, &[])
+}
+
+/// A sync of the programs `only` names, or a whole one without any.
+fn sync_some(
+    fixture: &Fixture,
+    live: &Live<'_>,
+    commit: &str,
+    time: u64,
+    wanted: &Tree,
+    only: &[&str],
+) -> bsync::Result<Record> {
     let (record, _) = live.record(&image("base")).unwrap();
-    let found = live.inventory(&candidates(wanted)).unwrap();
+    let mut next = sync(commit, "", only, Vec::new());
+    let (found, left) = live.survey(wanted, &next.only, &record).unwrap();
     let placed = placed(&record, &found);
-    let changes = select(wanted, &found, &BTreeSet::new(), &[], &placed).unwrap();
-    let mut next = sync(commit, "", &[], changes);
+    next.changes = select(wanted, &found, &left, &next.only, &placed).unwrap();
     next.previous_commit = record.commit.clone();
     next.time_unix_ms = time;
     live.install(record, next, &fixture.path("built"), BTreeMap::new())
+}
+
+#[test]
+fn a_whole_sync_takes_only_its_own_files_where_the_commit_has_nothing_now() {
+    let fixture = Fixture::new();
+    for directory in ["usr/libexec/breenix", "usr/share/fonts", "lib"] {
+        fs::create_dir_all(fixture.path("box").join(directory)).unwrap();
+    }
+    let built = |path: &str| fixture.built(path, path.rsplit('/').next().unwrap(), "755");
+    let at = |path: &str| fixture.path("box/usr/bin").join(path);
+    fixture.with(|live| {
+        // teapot is the box's already, so no sync puts it there.
+        fixture.installed("usr/bin/teapot", "teapot");
+        let first = Tree::from([
+            built("lib/libc.so"),
+            built("usr/bin/changed"),
+            built("usr/bin/copied"),
+            built("usr/bin/gone"),
+            built("usr/bin/linked"),
+            built("usr/bin/moved"),
+            built("usr/bin/opened"),
+            built("usr/bin/stays"),
+            built("usr/bin/teapot"),
+            built("usr/share/fonts/old.ttf"),
+            ("/usr/bin/alias".into(), link("moved")),
+            ("/usr/bin/turned".into(), link("moved")),
+        ]);
+        sync_to(&fixture, live, "first", 1, &first).unwrap();
+        // A sync of one program can be of a Wonderland that no Breenix commit has.
+        let wonder = Tree::from([built("usr/bin/wonder")]);
+        sync_some(&fixture, live, "first", 2, &wonder, &["wonder"]).unwrap();
+        // What a person does to files, some with a sync's own bytes, and some at its names.
+        fs::remove_file(at("copied")).unwrap();
+        fixture.installed("usr/bin/copied", "copied");
+        fs::write(at("changed"), "Changed").unwrap();
+        fs::set_permissions(at("opened"), fs::Permissions::from_mode(0o700)).unwrap();
+        fs::remove_file(at("linked")).unwrap();
+        symlink("moved", at("linked")).unwrap();
+        fs::remove_file(at("turned")).unwrap();
+        symlink("mine", at("turned")).unwrap();
+        fixture.installed("usr/bin/mine", "mine");
+        symlink("teapot", at("nginx")).unwrap();
+        fs::hard_link(at("moved"), at("second-name")).unwrap();
+
+        let second = Tree::from([built("usr/libexec/breenix/moved"), built("usr/bin/stays")]);
+        let record = sync_to(&fixture, live, "second", 3, &second).unwrap();
+        let changes = record.syncs.last().unwrap().changes.iter();
+        let gone = changes.filter(|change| change.new.is_none());
+        let gone: Vec<_> = gone.map(|change| change.path.as_str()).collect();
+        assert_eq!(gone, ["/usr/bin/alias", "/usr/bin/gone", "/usr/bin/moved"]);
+        let stays = [
+            "usr/",
+            "usr/bin/",
+            "usr/bin/changed 755 Changed",
+            "usr/bin/copied 755 copied",
+            "usr/bin/linked -> moved",
+            "usr/bin/mine 755 mine",
+            "usr/bin/nginx -> teapot",
+            "usr/bin/opened 700 opened",
+            "usr/bin/second-name 755 moved",
+            "usr/bin/stays 755 stays",
+            "usr/bin/teapot 755 teapot",
+            "usr/bin/turned -> mine",
+            "usr/bin/wonder 755 wonder",
+            "usr/lib/",
+            "usr/libexec/",
+            "usr/libexec/breenix/",
+            "usr/libexec/breenix/moved 755 moved",
+            "usr/sbin/",
+            "usr/share/",
+            "usr/share/fonts/",
+            "usr/share/fonts/old.ttf 755 old.ttf",
+        ];
+        assert_eq!(fixture.contents(), stays[1..]);
+        assert!(fixture.path("box/lib/libc.so").exists());
+
+        // What the sync took is nobody's name now, so a person's own file there stays.
+        fixture.installed("usr/bin/gone", "gone");
+        let nothing_new = sync_to(&fixture, live, "third", 4, &second).unwrap();
+        assert_eq!(nothing_new.syncs.last().unwrap().changes, []);
+        // A sync of one program removes nothing, and the next whole one takes what is left.
+        let named = Tree::from([built("usr/bin/other")]);
+        sync_some(&fixture, live, "third", 5, &named, &["other"]).unwrap();
+        assert!(at("stays").exists());
+        let other = Tree::from([built("usr/bin/other")]);
+        sync_to(&fixture, live, "fourth", 6, &other).unwrap();
+        assert!(!at("stays").exists());
+    });
 }
 
 #[test]
@@ -1813,10 +1920,10 @@ fn a_file_is_not_put_over_a_directory() {
 /// Install `wanted` on the fixture.
 fn install(fixture: &Fixture, wanted: &Tree) -> bsync::Result<Record> {
     fixture.with(|live| {
-        let (found, busybox) = live.survey(wanted, &[]).unwrap();
-        let changes = select(wanted, &found, &busybox, &[], &Tree::new()).unwrap();
-        assert!(!changes.is_empty());
         let (record, _) = live.record(&image("base")).unwrap();
+        let (found, left) = live.survey(wanted, &[], &record).unwrap();
+        let changes = select(wanted, &found, &left, &[], &Tree::new()).unwrap();
+        assert!(!changes.is_empty());
         let next = sync("next", "base", &[], changes);
         live.install(record, next, &fixture.path("built"), BTreeMap::new())
     })

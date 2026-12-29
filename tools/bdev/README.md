@@ -255,10 +255,15 @@ commit. Syncs from before December 23, 2026 left theirs in
 `/var/lib/btest/userland-sync-<time>`, which nothing reads now. `btest rollback` refuses a
 package whose file a sync has replaced.
 
-A sync does not remove a command that the target commits no longer have. If the command
-moved to another of those four directories, the old copy goes only when it is still what
-a recorded sync installed. Otherwise the sync prints `KEEP` and leaves it, as the first
-sync after an image does. An image from before BusyBox left Breenix still has it, as
+A whole sync removes each file and link that an earlier whole sync put on the box and that the
+target commits no longer have at that path. The record decides it: what is there must still be
+the recorded file, by its device, inode, SHA-256, size, mode, and owner, or the recorded link. Everything else
+stays: a file that a person put there, even with the same bytes, one that changed since, a
+link that a person made, a program that came with the image or only with a sync of named
+programs, directories, the shared library, the fonts, the license texts, the text orders, and
+the root certificates. The sync prints `KEEP` for a file that stays at a path it once filled.
+If a command moved to another of the four command directories, a sync of that command alone
+removes the old copy too, by the same record. An image from before BusyBox left Breenix still has it, as
 `/bin/busybox` and as the libc suite's corpus in `/usr/libexec/breenix/libc/bin`, where
 each applet is a hard link to it. A whole sync removes `/bin/busybox`, whatever file it is,
 and each name, hidden ones included, in that directory or in the four command directories
