@@ -1823,6 +1823,18 @@
    "reason": "A try_reserve_exact secures the room for every entry."
   },
   {
+   "file": "kernel/src/fs/ext2/acl.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM from chmod(2), or from the call that makes a file below a default list",
+   "rollback": "before any disk change",
+   "functions": [
+    "Ext2Fs::attach",
+    "encode"
+   ],
+   "status": "converted",
+   "reason": "A try_reserve_exact secures the room for every entry and for every write of the plan."
+  },
+  {
    "file": "kernel/src/fs/ext2/block_group.rs",
    "owner": "E1-15",
    "error": "ENOMEM through ext2/errno.rs (\"No memory for ...\"), or BlockError::OutOfMemory",
@@ -7954,7 +7966,10 @@
     "Volume::cut",
     "Volume::defer",
     "Volume::goes_last",
-    "Volume::grow"
+    "Volume::grow",
+    "Volume::leads_up",
+    "Volume::replace",
+    "Volume::use_rest"
    ],
    "status": "converted",
    "reason": "A try_reserve secures the room before each push, extend, or resize."

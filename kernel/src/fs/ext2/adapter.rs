@@ -4,7 +4,6 @@ use crate::fs::{
     errno::Errno,
     ext2::{
         self,
-        acl::without_list,
         errno::errno,
         inode::Behind,
         live_inode::{FileHandle, MountPin},
@@ -30,7 +29,7 @@ impl Ext2Adapter {
         Self { mount }
     }
 
-    /// Those that a disk came with can be read. None is written.
+    /// No system call writes one.
     pub fn read_attribute(&self, ino: u64, op: Xattr<'_>, cred: Option<&Credentials>) -> Result<usize, Errno> {
         if !matches!(op, Xattr::Get { .. } | Xattr::List { .. }) {
             return Err(Errno(EOPNOTSUPP));
@@ -604,14 +603,19 @@ impl FileSystem for Ext2Adapter {
         if attrs.expected.is_some_and(|expected| expected != now) {
             return Err(Errno(EAGAIN));
         }
-        // The permission bits are entries of the list too, and a list is not
-        // written: the next system would go by the old ones.
-        if now.has_access_acl() && attrs.mode.is_some_and(|mode| (u32::from(mode) ^ now.mode) & 0o777 != 0) {
-            return Err(Errno(EOPNOTSUPP));
-        }
         fs.flush_inode_times(ino).map_err(errno)?;
         // Flushing pending times can update the inode's stored timestamps.
         inode = fs.read_inode(ino).map_err(errno)?;
+        // The permission bits are entries of the access list too, which can be
+        // in a block of its own.
+        let listed = attrs.mode.filter(|_| now.has_access_acl());
+        let mut held = Vec::new();
+        if let Some(mode) = listed {
+            held.try_reserve_exact(fs.superblock.inode_size()).map_err(|_| Errno(ENOMEM))?;
+            fs.change_access(ino, mode.into(), now.mode).map_err(errno)?;
+            inode = fs.read_inode(ino).map_err(errno)?;
+        }
+        let was = inode;
         if let Some(mode) = attrs.mode {
             inode.i_mode = (inode.i_mode & 0o170000) | (mode & 0o7777);
         }
@@ -628,7 +632,11 @@ impl FileSystem for Ext2Adapter {
         inode.update_timestamps(false, false, true);
         // Also a time that is set to the second that it had loses its fraction.
         let times = Behind::Times { mtime: mtime.is_some(), atime: atime.is_some() };
-        fs.write_inode_as(ino, &inode, times, None).map_err(errno)
+        let written = fs.write_inode_as(ino, &inode, times, listed.is_some().then_some(&mut held));
+        if written.is_err() && listed.is_some() {
+            fs.take_back_mode(ino, &was, &held);
+        }
+        written.map_err(errno)
     }
 
     fn posix_acl(&self, ino: u64, default: bool) -> Result<Option<(InodeAttrs, Acl)>, Errno> {
@@ -636,21 +644,13 @@ impl FileSystem for Ext2Adapter {
         guard.as_ref().ok_or(Errno(EIO))?.acl(ext2::ino32(ino)?, default)
     }
 
-    /// No list is written, so a new file gets the permission bits that give
-    /// nobody more than the list of its folder would.
     fn inherit_acls(&self, dir: u64, ino: u64, bits: u32) -> Result<(), Errno> {
         let ino = ext2::ino32(ino)?;
         let mut guard = write_mount(self.mount).map_err(errno)?.wait_for_inode(ino).map_err(errno)?;
         let fs = guard.as_mut().ok_or(Errno(EIO))?;
         fs.ensure_writable().map_err(errno)?;
         let Some((_, list)) = fs.acl(ext2::ino32(dir)?, true)? else { return Ok(()) };
-        let mut inode = fs.read_inode(ino).map_err(errno)?;
-        // Someone else may have changed the mode since the file was made.
-        if inode.is_symlink() || u32::from(inode.i_mode) & 0o7777 != bits & 0o7700 {
-            return Ok(());
-        }
-        inode.i_mode = inode.i_mode & 0o170000 | (bits & 0o7000 | without_list(&list, bits)) as u16;
-        fs.write_inode(ino, &inode).map_err(errno)
+        fs.inherit(ino, &list, bits)
     }
 
     fn inode_flags(&self) -> u32 {

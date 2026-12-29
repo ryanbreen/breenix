@@ -18,7 +18,16 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-struct Image(Mutex<Vec<u8>>);
+/// The bytes of a disk, and how many writes come before the one that lands and
+/// says that it did not.
+#[derive(Clone)]
+struct Image(Arc<Mutex<Vec<u8>>>, Arc<Mutex<Option<usize>>>);
+
+impl Image {
+    fn new(bytes: Vec<u8>) -> Self {
+        Self(Arc::new(Mutex::new(bytes)), Arc::default())
+    }
+}
 
 impl BlockDevice for Image {
     fn read_block(&self, block: u64, bytes: &mut [u8]) -> Result<(), BlockError> {
@@ -29,7 +38,10 @@ impl BlockDevice for Image {
     fn write_block(&self, block: u64, bytes: &[u8]) -> Result<(), BlockError> {
         let at = block as usize * 512;
         self.0.lock().unwrap().get_mut(at..at + 512).ok_or(BlockError::OutOfBounds)?.copy_from_slice(&bytes[..512]);
-        Ok(())
+        let mut left = self.1.lock().unwrap();
+        let fails = *left == Some(0);
+        *left = left.and_then(|left| left.checked_sub(1));
+        if fails { Err(BlockError::IoError) } else { Ok(()) }
     }
     fn block_size(&self) -> usize {
         512
@@ -42,27 +54,46 @@ impl BlockDevice for Image {
     }
 }
 
-/// A filesystem that mke2fs made and `commands` of debugfs(8) changed, which
-/// find `files` by their names here.
-pub fn made(name: &str, files: &[(&str, Vec<u8>)], commands: &str) -> Arc<Ext2Adapter> {
+/// Run programs of e2fsprogs in a new folder with `files`, and give what is in
+/// its file `image` then. Each must end with status 0.
+fn e2fsprogs(name: &str, files: &[(&str, Vec<u8>)], programs: &[(&str, &[&str])]) -> Vec<u8> {
     let folder = std::env::temp_dir().join(format!("imported-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
     for (name, bytes) in files {
         std::fs::write(folder.join(name), bytes).unwrap();
     }
-    std::fs::write(folder.join("commands"), commands).unwrap();
-    std::fs::File::create(folder.join("image")).unwrap().set_len(4 << 20).unwrap();
     let path = format!("{}:/opt/homebrew/opt/e2fsprogs/sbin:/usr/local/opt/e2fsprogs/sbin:/usr/sbin", std::env::var("PATH").unwrap());
-    for (program, args) in [
-        ("mke2fs", &["-q", "-t", "ext2", "-b", "1024", "-I", "256", "image"][..]),
-        ("debugfs", &["-w", "-f", "commands", "image"]),
-    ] {
-        let done = Command::new(program).args(args).current_dir(&folder).env("PATH", &path).output().unwrap();
-        assert!(done.status.success(), "{program}: {}", String::from_utf8_lossy(&done.stderr));
+    for (program, args) in programs {
+        let done = Command::new(program).args(*args).current_dir(&folder).env("PATH", &path).output().unwrap();
+        assert!(done.status.success(), "{program}: {}", String::from_utf8_lossy(&[done.stdout, done.stderr].concat()));
     }
     let image = std::fs::read(folder.join("image")).unwrap();
     std::fs::remove_dir_all(&folder).unwrap();
-    mount_adapter(Box::new(Image(Mutex::new(image)))).unwrap()
+    image
+}
+
+/// A filesystem that mke2fs made and `commands` of debugfs(8) changed, which
+/// find `files` by their names here. Its inodes have `inode` bytes.
+fn image(name: &str, inode: &str, files: &[(&str, Vec<u8>)], commands: &str) -> Vec<u8> {
+    let files = [files, &[("commands", commands.into()), ("image", vec![0; 4 << 20])]].concat();
+    e2fsprogs(name, &files, &[
+        ("mke2fs", &["-q", "-t", "ext2", "-b", "1024", "-I", inode, "image"]),
+        ("debugfs", &["-w", "-f", "commands", "image"]),
+    ])
+}
+
+pub fn made(name: &str, files: &[(&str, Vec<u8>)], commands: &str) -> Arc<Ext2Adapter> {
+    mount(&Image::new(image(name, "256", files, commands)))
+}
+
+fn mount(image: &Image) -> Arc<Ext2Adapter> {
+    mount_adapter(Box::new(image.clone())).unwrap()
+}
+
+/// e2fsck finds nothing to say about the disk.
+fn check(name: &str, image: &Image) {
+    let bytes = image.0.lock().unwrap().clone();
+    e2fsprogs(name, &[("image", bytes)], &[("e2fsck", &["-fn", "image"])]);
 }
 
 /// acl(5) in the form of getxattr(2).
@@ -150,10 +181,10 @@ fn an_access_list_gives_the_rights_that_it_names_and_no_others() {
     assert_eq!([rights(fs, wrong, 3, 4), rights(fs, wrong, 1000, 9), rights(fs, wrong, 8, 4)], [6, 0, 0]);
 }
 
-/// getxattr(2) and listxattr(2) show the lists. None is written: a change that
-/// would need it is refused, or gives less.
+/// getxattr(2) and listxattr(2) show the lists, and chmod(2) changes the
+/// entries that are the permission bits.
 #[test]
-fn a_list_is_shown_and_not_changed() {
+fn a_list_is_shown_and_goes_with_the_mode() {
     let fs = lists("shown");
     let fs = &*fs;
     let (shared, folder) = (find(fs, b"shared"), find(fs, b"folder"));
@@ -164,18 +195,181 @@ fn a_list_is_shown_and_not_changed() {
         let read = fs.read_attribute(ino, Xattr::List { names: &mut bytes }, None).unwrap();
         assert_eq!(&bytes[..read], [name, b"\0"].concat());
     }
-    let mode = |ino| fs.getattr(ino).unwrap().attrs.mode & 0o7777;
-    let set = |mode| fs.setattr(shared, SetAttr { mode: Some(mode), ..SetAttr::default() });
-    assert_eq!(set(0o644), Err(Errno(EOPNOTSUPP)));
-    assert_eq!(mode(shared), 0o660);
-    set(0o1660).unwrap();
-    assert_eq!(mode(shared), 0o1660);
-    // A new file, as `vfs::acl` makes one below a default list: its owner has
-    // what the list says, and others what all of them would have.
-    let new = fs.create(folder, b"new", NewNode::Regular { attrs: InodeAttrs::new(0o600, 3, 4) }).unwrap();
-    fs.inherit_acls(folder, new, 0o666).unwrap_or_else(|error| panic!("{error:?}"));
-    assert_eq!(mode(new) & 0o077, 0);
-    assert_eq!([rights(fs, new, 3, 4), rights(fs, new, 1000, 9), rights(fs, new, 8, 50)], [6, 0, 0]);
+    for mode in [0o1660, 0o644, 0o000, 0o4775] {
+        chmod(fs, shared, mode).unwrap();
+        let mut list = Acl::parse(&mixed(6)).unwrap().unwrap();
+        list.set_mode(mode.into());
+        assert_eq!((mode_of(fs, shared), access(fs, shared)), (mode.into(), list));
+    }
+    // The bits that a damaged pair has come together again.
+    let wrong = find(fs, b"wrong");
+    chmod(fs, wrong, 0o660).unwrap();
+    assert_eq!(access(fs, wrong), Acl::parse(&mixed(6)).unwrap().unwrap());
+}
+
+fn mode_of(fs: &dyn FileSystem, ino: u64) -> u32 {
+    fs.getattr(ino).unwrap().attrs.mode & 0o7777
+}
+
+fn chmod(fs: &dyn FileSystem, ino: u64, mode: u16) -> Result<(), Errno> {
+    fs.setattr(ino, SetAttr { mode: Some(mode), ..SetAttr::default() })
+}
+
+fn access(fs: &dyn FileSystem, ino: u64) -> Acl {
+    fs.posix_acl(ino, false).unwrap().unwrap().1
+}
+
+/// A default list in which user 7 has nothing, and user 1000 everything.
+fn default() -> Vec<u8> {
+    list(&[
+        (posix_acl::USER_OBJ, 7, NONE),
+        (posix_acl::USER, 0, 7),
+        (posix_acl::USER, 7, 1000),
+        (posix_acl::GROUP_OBJ, 5, NONE),
+        (posix_acl::GROUP, 5, 50),
+        (posix_acl::MASK, 7, NONE),
+        (posix_acl::OTHER, 5, NONE),
+    ])
+}
+
+/// A disk whose folder `named` has `default`, and whose folder `plain` has a
+/// default list without a named entry.
+fn folders(name: &str, inode: &str) -> Image {
+    let minimal = list(&[(posix_acl::USER_OBJ, 7, NONE), (posix_acl::GROUP_OBJ, 5, NONE), (posix_acl::OTHER, 1, NONE)]);
+    Image::new(image(name, inode, &[("default", default()), ("minimal", minimal)], "mkdir named\nmkdir plain\n\
+        ea_set -f default named system.posix_acl_default\nea_set -f minimal plain system.posix_acl_default\n"))
+}
+
+/// Make a node as the system calls do in a folder that has a default list.
+fn make(fs: &dyn FileSystem, folder: u64, name: &[u8], bits: u32) -> u64 {
+    let attrs = InodeAttrs::new(bits & 0o7700, 3, 4);
+    let ino = match name[0] {
+        b'd' => fs.create(folder, name, NewNode::Directory { attrs }),
+        b'p' => fs.create(folder, name, NewNode::Fifo { attrs }),
+        _ => fs.create(folder, name, NewNode::Regular { attrs }),
+    };
+    let ino = ino.unwrap();
+    fs.inherit_acls(folder, ino, bits).unwrap_or_else(|error| panic!("{error:?}"));
+    ino
+}
+
+/// acl(5), "OBJECT CREATION AND DEFAULT ACLs", with the modes and the lists that
+/// Linux gives for the same steps. A user whom the list names keeps what it
+/// says, whatever a chmod gives to the others.
+#[test]
+fn what_is_made_in_a_folder_with_a_default_list_has_its_own() {
+    for inode in ["128", "256"] {
+        let image = folders("inherited", inode);
+        let fs = mount(&image);
+        let fs = &*fs;
+        let named = find(fs, b"named");
+        for (name, bits, mode) in [(&b"file"[..], 0o666, 0o664), (b"dir", 0o777, 0o775), (b"pipe", 0o666, 0o664), (b"small", 0o4600, 0o4600)] {
+            let ino = make(fs, named, name, bits);
+            assert_eq!(mode_of(fs, ino), mode, "{}", String::from_utf8_lossy(name));
+            let mut now = Acl::parse(&default()).unwrap().unwrap();
+            now.set_mode(mode);
+            assert_eq!(access(fs, ino), now);
+            for change in [0o600, 0o777, 0o640, 0o4755] {
+                chmod(fs, ino, change).unwrap();
+                now.set_mode(change.into());
+                assert_eq!((mode_of(fs, ino), access(fs, ino)), (change.into(), now.try_clone().unwrap()));
+                assert_eq!(rights(fs, ino, 7, 7), 0, "user 7 after {change:o}");
+                assert_eq!(rights(fs, ino, 1000, 9), u32::from(change >> 3 & 7), "user 1000 after {change:o}");
+            }
+            let kept = fs.posix_acl(ino, true).unwrap().map(|(_, list)| list);
+            assert_eq!(kept, if name == b"dir" { Acl::parse(&default()).unwrap() } else { None });
+        }
+        // So it goes on below.
+        let below = make(fs, find(fs, b"named"), b"deeper", 0o777);
+        assert_eq!(rights(fs, make(fs, below, b"file", 0o666), 7, 7), 0);
+        // A list without a named entry is the mode, but a folder has it for others.
+        let plain = find(fs, b"plain");
+        let (file, dir) = (make(fs, plain, b"file", 0o666), make(fs, plain, b"dir", 0o777));
+        assert_eq!((mode_of(fs, file), mode_of(fs, dir)), (0o640, 0o751));
+        assert!(fs.posix_acl(file, false).unwrap().is_none() && fs.posix_acl(dir, false).unwrap().is_none());
+        assert!(fs.posix_acl(dir, true).unwrap().is_some());
+        check("inherited-check", &image);
+        // What another mount finds is on the disk.
+        let again = mount(&image);
+        let dir = again.lookup(named, b"dir").unwrap();
+        assert_eq!((mode_of(&*again, dir), rights(&*again, dir, 7, 7)), (0o4755, 0));
+    }
+}
+
+/// Other systems let inodes with the same lists share a block, as the two files
+/// of this disk do.
+fn sharing(name: &str) -> (Image, u64, u64) {
+    let image = folders(name, "128");
+    let fs = mount(&image);
+    let named = find(&*fs, b"named");
+    let (one, two) = (make(&*fs, named, b"one", 0o666), make(&*fs, named, b"two", 0o666));
+    drop(fs);
+    // The second block goes, and its inode has the first one.
+    {
+        let mut bytes = image.0.lock().unwrap();
+        let block_of = |bytes: &[u8], ino: u64| {
+            let table = u32::from_le_bytes(bytes[2 * 1024 + 8..][..4].try_into().unwrap()) as usize * 1024;
+            let at = table + (ino as usize - 1) * 128 + 104;
+            (at, u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()))
+        };
+        let ((_, first), (at, _)) = (block_of(&bytes, one), block_of(&bytes, two));
+        bytes[at..at + 4].copy_from_slice(&first.to_le_bytes());
+        bytes[first as usize * 1024 + 4] = 2;
+    }
+    let bytes = image.0.lock().unwrap().clone();
+    // e2fsck gives the block free that nobody has now, and says so with status 1.
+    let bytes = e2fsprogs(name, &[("image", bytes)], &[("sh", &["-c", "e2fsck -fy image; test $? = 1"])]);
+    (Image::new(bytes), one, two)
+}
+
+#[test]
+fn a_chmod_leaves_who_shares_the_block_alone() {
+    let (image, one, two) = sharing("sharing");
+    let fs = mount(&image);
+    chmod(&*fs, one, 0o600).unwrap();
+    assert_eq!((mode_of(&*fs, one), rights(&*fs, one, 1000, 9)), (0o600, 0));
+    assert_eq!((mode_of(&*fs, two), rights(&*fs, two, 1000, 9)), (0o664, 6));
+    chmod(&*fs, two, 0o644).unwrap();
+    assert_eq!((rights(&*fs, one, 1000, 9), rights(&*fs, two, 1000, 9)), (0, 4));
+    check("sharing-check", &image);
+}
+
+/// Whichever write fails, the mode and the list say the same, and the checker
+/// finds a disk without a fault.
+#[test]
+fn a_mode_and_its_list_change_together_or_not_at_all() {
+    let (whole, one, _) = sharing("failing");
+    let named = find(&*mount(&whole), b"named");
+    let own = Image::new(whole.0.lock().unwrap().clone());
+    chmod(&*mount(&own), one, 0o600).unwrap();
+    chmod(&*mount(&own), one, 0o664).unwrap();
+    for (what, start, file) in [("shared", &whole, Some(one)), ("own", &own, Some(one)), ("new", &own, None)] {
+        for fails in 0.. {
+            let image = Image::new(start.0.lock().unwrap().clone());
+            let fs = mount(&image);
+            let ino = file.unwrap_or_else(|| {
+                fs.create(named, b"new", NewNode::Regular { attrs: InodeAttrs::new(0o600, 3, 4) }).unwrap()
+            });
+            *image.1.lock().unwrap() = Some(fails);
+            let done = if file.is_some() { chmod(&*fs, ino, 0o640) } else { fs.inherit_acls(named, ino, 0o666) };
+            let past = image.1.lock().unwrap().take().is_some();
+            assert_eq!(done.is_ok(), past, "{what}, write {fails}");
+            let mode = match (file, past) {
+                (Some(_), true) => 0o640,
+                (None, false) => 0o600,
+                _ => 0o664,
+            };
+            assert_eq!(mode_of(&*fs, ino), mode, "{what}, write {fails}");
+            match fs.posix_acl(ino, false).unwrap() {
+                Some((_, list)) => assert_eq!(list.mode_bits(), mode, "{what}, write {fails}"),
+                None => assert!(file.is_none() && !past),
+            }
+            check("failing-check", &image);
+            if past {
+                break;
+            }
+        }
+    }
 }
 
 /// utimensat(2) to the second that a file has already: the fraction that

@@ -1,6 +1,7 @@
-//! Extended attributes as ext2 and ext4 keep them, for reading (Linux kernel
-//! documentation, "ext4 Data Structures and Algorithms", "Extended Attributes"):
-//! behind an inode of more than 128 bytes, and in a block of their own.
+//! Extended attributes as ext2 and ext4 keep them (Linux kernel documentation,
+//! "ext4 Data Structures and Algorithms", "Extended Attributes"): behind an
+//! inode of more than 128 bytes, and in a block of their own. Only access
+//! control lists are written (`acl`).
 
 use super::{ext4::{long, sum, word}, file::read_ext2_block, Ext2Fs, Ext2Inode, Ext2Superblock};
 use crate::fs::attrs::posix_acl;
@@ -8,11 +9,11 @@ use alloc::vec::Vec;
 
 const MAGIC: u32 = 0xea02_0000;
 /// The header of a block of attributes.
-const HEADER: usize = 32;
+pub(super) const HEADER: usize = 32;
 /// xattr(7): "The VFS-imposed limits on xattr attributes are … 64 kB".
 const LONGEST: usize = 64 * 1024;
 
-const DAMAGED: &str = "Corrupt extended attributes";
+pub(super) const DAMAGED: &str = "Corrupt extended attributes";
 const NO_MEMORY: &str = "No memory for extended attributes";
 
 /// What the names of an index begin with, which for the access control lists
@@ -29,6 +30,8 @@ fn prefix(index: u8) -> Option<&'static [u8]> {
 }
 
 pub(super) struct Entry<'a> {
+    /// Where the entry is in its area.
+    pub at: usize,
     pub index: u8,
     pub name: &'a [u8],
     /// Where the value is among the bytes that hold it.
@@ -47,9 +50,40 @@ pub(super) fn entries(area: &[u8]) -> impl Iterator<Item = Entry<'_>> {
             return None;
         }
         let name = entry.get(16..16 + entry[0] as usize)?;
+        let found = at;
         at += (16 + name.len()).next_multiple_of(4);
-        Some(Entry { index: entry[1], name, start: word(entry, 2) as usize, size: long(entry, 8) as usize, inode: long(entry, 4) })
+        Some(Entry { at: found, index: entry[1], name, start: word(entry, 2) as usize, size: long(entry, 8) as usize, inode: long(entry, 4) })
     })
+}
+
+/// The hash in a block's entry whose name is empty, by its value: what blocks
+/// that Linux wrote have, and e2fsck(8) asks for.
+pub(super) fn hash(value: &[u8]) -> u32 {
+    value.chunks_exact(4).fold(0u32, |hash, word| hash.rotate_left(16) ^ long(word, 0))
+}
+
+/// Make `block` one of the attributes `lists`, each an index with an empty name
+/// and its value, in the order of their indexes. Values are whole words.
+pub(super) fn fill<'a>(block: &mut [u8], lists: impl Iterator<Item = (u8, &'a [u8])>) -> Result<(), &'static str> {
+    block.fill(0);
+    let mut word = |at: usize, value: u32| block[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    word(0, MAGIC);
+    // One inode has it, and it is one block. Without a hash of the whole block
+    // no other inode comes to share it.
+    word(4, 1);
+    word(8, 1);
+    let (mut at, mut end) = (HEADER, block.len());
+    for (index, value) in lists {
+        // Four zeros end the entries.
+        end = end.checked_sub(value.len()).filter(|start| *start >= at + 16 + 4).ok_or("No space for extended attributes")?;
+        block[at + 1] = index;
+        block[at + 2..at + 4].copy_from_slice(&(end as u16).to_le_bytes());
+        block[at + 8..at + 12].copy_from_slice(&(value.len() as u32).to_le_bytes());
+        block[at + 12..at + 16].copy_from_slice(&hash(value).to_le_bytes());
+        block[end..end + value.len()].copy_from_slice(value);
+        at += 16;
+    }
+    Ok(())
 }
 
 /// The attributes behind an inode of `raw` bytes: values count from there too.
@@ -86,16 +120,20 @@ impl Ext2Fs {
             return Ok(());
         }
         let block = &mut block[..self.superblock.block_size()];
-        read_ext2_block(self.device.as_ref(), inode.i_file_acl, block.len(), block).map_err(&error)?;
-        if !is_whole(&self.superblock, inode.i_file_acl, block) {
-            return Err(DAMAGED);
-        }
+        self.attributes_block(&inode, block)?;
         for entry in entries(&block[HEADER..]) {
             if !each(&entry, block)? {
                 break;
             }
         }
         Ok(())
+    }
+
+    /// The block of attributes that `inode` has.
+    pub(super) fn attributes_block(&self, inode: &Ext2Inode, block: &mut [u8]) -> Result<(), &'static str> {
+        read_ext2_block(self.device.as_ref(), inode.i_file_acl, block.len(), block)
+            .map_err(super::block_group::device_error("Failed to read extended attributes"))?;
+        if is_whole(&self.superblock, inode.i_file_acl, block) { Ok(()) } else { Err(DAMAGED) }
     }
 
     /// The value of attribute `name`, or None if inode `ino` has no such one.

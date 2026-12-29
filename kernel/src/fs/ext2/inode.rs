@@ -527,7 +527,7 @@ impl Ext2Inode {
 
     /// Read an inode's bytes, let `change` say whether it changed them, and
     /// write them back.
-    fn change_raw<B: BlockDevice + ?Sized>(
+    pub(super) fn change_raw<B: BlockDevice + ?Sized>(
         device: &B,
         inode_num: u32,
         superblock: &super::Ext2Superblock,
