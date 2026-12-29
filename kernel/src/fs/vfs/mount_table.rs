@@ -264,7 +264,7 @@ impl<B> Entry<B> {
     }
 
     /// Whether something can be mounted on it.
-    fn takes_mounts(&self) -> bool {
+    pub fn takes_mounts(&self) -> bool {
         !self.is_detached() && !self.is_ending()
     }
 

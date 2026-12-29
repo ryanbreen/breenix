@@ -215,6 +215,18 @@ fn nothing_is_put_on_a_mount_that_is_ending() {
     assert_eq!((walk(0, b"/b").unwrap().0, walk(0, b"/a").unwrap().0), (other, tree.root));
 }
 
+/// Defect: a place on a mount that a lazy unmount took its name was EINVAL, as one of another
+/// namespace is. Debian says ENOENT to a mount, a bind, and a move onto it.
+#[test]
+fn a_place_on_a_detached_mount_is_not_there() {
+    let tree = Tree::new();
+    let id = tree.tmpfs(b"a", RW, b"");
+    let _working_directory = registry::pin(id).unwrap();
+    assert_eq!((registry::takes_mounts(id, 0), registry::takes_mounts(id, 1)), (Ok(()), Err(Errno(EINVAL))));
+    assert_eq!(unmount(id, MNT_DETACH), Ok(()));
+    assert_eq!(registry::takes_mounts(id, 0), Err(Errno(ENOENT)));
+}
+
 /// Defect: a shutdown passed over a filesystem on a loop device that said EIO, in silence. One
 /// error is tried again, and what a disk still refuses is told, while the others are written.
 #[test]

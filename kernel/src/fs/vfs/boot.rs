@@ -713,7 +713,7 @@ pub fn read_config_node(node: &super::VNode, max: usize) -> Result<Vec<u8>, Errn
 
 /// Retain the mounted root backend without holding the table during I/O.
 #[cfg(not(test))]
-pub fn root_filesystem() -> Result<registry::InUse, Errno> {
+pub fn root_filesystem() -> Result<super::mount::InUse, Errno> {
     let id = super::mount::find_mount("/").ok_or(Errno(ENODEV))?;
     super::mount::filesystem(id)
 }

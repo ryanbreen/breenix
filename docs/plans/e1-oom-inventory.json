@@ -2844,6 +2844,28 @@
    "reason": "Each copy reserves its exact length, and info_rows and filesystems reserve a row for every entry under the table's lock."
   },
   {
+   "file": "kernel/src/fs/vfs/mount.rs",
+   "owner": "E1-14",
+   "error": "ENOMEM",
+   "rollback": "before the table changes",
+   "functions": [
+    "copy_space"
+   ],
+   "status": "converted",
+   "reason": "The list of held copies reserves an entry for every mount of the namespace, under the table's lock, before the copy."
+  },
+  {
+   "file": "kernel/src/fs/vfs/unmount.rs",
+   "owner": "E1-14",
+   "error": "none: without the entry, a mount of that disk while the filesystem gives its device back is EBUSY and does not wait",
+   "rollback": "nothing to roll back",
+   "functions": [
+    "kernel::leaves"
+   ],
+   "status": "converted",
+   "reason": "The push follows a try_reserve of one entry."
+  },
+  {
    "file": "kernel/src/fs/vfs/mount_ops.rs",
    "owner": "E1-14",
    "error": "ENOMEM",

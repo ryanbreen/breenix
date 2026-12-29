@@ -9,7 +9,7 @@ pub use super::unmount::wait_ended;
 pub use crate::fs::attrs::MountFlags;
 use crate::fs::{errno::Errno, ufs};
 use crate::process::pid_ns::PidNs;
-use crate::syscall::errno::ENOMEM;
+use crate::syscall::errno::{EINVAL, ENOENT, ENOMEM};
 use crate::fs::vfs::path_cache;
 use alloc::{string::String, sync::Arc, vec::Vec};
 use core::sync::atomic::{AtomicUsize, Ordering};
@@ -270,6 +270,16 @@ pub fn root_of(space: usize) -> Option<InodeKey> {
 /// The mount namespace that shows mount `id`.
 pub fn space_of(id: usize) -> Option<usize> {
     Some(mount_table().get(id)?.space)
+}
+
+/// Whether a process of namespace `space` can mount on mount `id`: ENOENT for one that an
+/// unmount took its name, and EINVAL for one of another namespace.
+pub fn takes_mounts(id: usize, space: usize) -> Result<(), Errno> {
+    match mount_table().get(id) {
+        Some(entry) if !entry.is_detached() && entry.space != space => Err(Errno(EINVAL)),
+        Some(entry) if entry.takes_mounts() => Ok(()),
+        _ => Err(Errno(ENOENT)),
+    }
 }
 
 /// The mount umount2(2) takes at directory `ino` of mount `id`: the last one
@@ -1216,7 +1226,6 @@ pub struct BindSource {
 }
 
 pub fn bind_source(id: usize) -> Result<BindSource, Errno> {
-    use crate::syscall::errno::{EINVAL, ENOENT, ENOMEM};
     let table = mount_table();
     let entry = table.get(id).ok_or(Errno(ENOENT))?;
     if !matches!(entry.backend, Backend::Fs(_)) {

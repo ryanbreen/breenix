@@ -365,6 +365,11 @@ mod entry {
         if registry::space_of(id) == Some(cred.space) { Ok(()) } else { Err(EINVAL as u64) }
     }
 
+    /// `own`, for a place to mount on: ENOENT if an unmount took the mount `id` its name.
+    fn onto(id: usize, cred: &Credentials) -> Result<(), u64> {
+        Ok(registry::takes_mounts(id, cred.space)?)
+    }
+
     /// Resolve a mount point that is a directory and not already a mount, and
     /// its parent. The walk is retained as the mount's custody, and the claim
     /// until the mount is registered. The claim is what uses the mount that is covered.
@@ -375,7 +380,7 @@ mod entry {
         let mut point = resolve_at(AT_FDCWD, &raw, true, cred)?;
         let (cover, claim) = claim_cover(&point)?;
         drop(point.take_use());
-        own(cover.0, cred)?;
+        onto(cover.0, cred)?;
         let mut parent_path = raw;
         parent_path.try_reserve(3).map_err(|_| ENOMEM as u64)?;
         parent_path.extend_from_slice(b"/..");
@@ -392,7 +397,7 @@ mod entry {
             let point = resolve_at(AT_FDCWD, &raw, true, cred)?;
             // On the root of a mount the new one is on top of it, and has that name too.
             let Some(at) = root_of_mount(&point) else { break };
-            own(at.0, cred)?;
+            onto(at.0, cred)?;
             match placed(point, at, at, None) {
                 // One that was on top has gone since the walk.
                 Err(errno) if errno == ENOENT as u64 => registry::wait_ended(at.0)?,
@@ -444,7 +449,7 @@ mod entry {
             _ if point.entered.is_some() => return Err(EBUSY as u64),
             _ => return Err(EINVAL as u64),
         };
-        own(mount, cred)?;
+        onto(mount, cred)?;
         // The directory that holds the file, by the pathname given, or by the
         // file's own when that one is a link to it.
         let named = |path: &[u8]| {
