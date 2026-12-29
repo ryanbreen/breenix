@@ -62,7 +62,7 @@ pub(crate) fn seed_wildcard(
         tables
             .insert_listener(ListenSocket {
                 id,
-                backlog: 4,
+                children: Arc::new(Children::new(4)),
                 owner_pid,
                 claim: Claim::default(),
                 fields: 64.into(),

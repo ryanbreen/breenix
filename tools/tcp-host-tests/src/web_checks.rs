@@ -5,6 +5,7 @@ use crate::harness::{self, data, Flow, PEER_IP, PEER_PORT};
 use crate::net::interface::Link;
 use crate::net::ipv4::Ipv4Packet;
 use crate::net::socket_rows::LISTEN;
+use crate::net::tcp::lookup_probe::{Fixture, Index, VISITS};
 use crate::net::tcp::{self, TcpFlags};
 use crate::net::LOCAL_IP;
 use crate::socket::addr::SockAddr;
@@ -219,6 +220,71 @@ fn a_deferred_connection_is_not_in_the_backlog() {
     tcp::run_timers();
     assert_eq!(waiting(port), 1);
     drop((children, more));
+}
+
+/// The time of many deferred connections is up at once, on a port with many
+/// others. None of them has the others looked at, with the tables held.
+#[test]
+fn the_end_of_a_deferral_does_not_look_at_the_other_connections() {
+    let _serial = harness::lock(5_070_000);
+    let _fixture = Fixture::new();
+    let port = 15406;
+    let sk = listening(port, 5, 20);
+    let speak = |peer: u16| {
+        let ack = arrive(peer, port);
+        deliver(peer, port, 101, ack, TcpFlags::ack(), b"GET /");
+        accepted(&sk).unwrap().0
+    };
+    let busy: Vec<_> = (0..300).map(|n| speak(2_000 + n)).collect();
+    for n in 0..60 {
+        arrive(3_000 + n, port);
+    }
+    harness::advance(7_000);
+    VISITS.set([0; 3]);
+    tcp::run_timers();
+    let [connections, _, bindings] = VISITS.get();
+    assert_eq!(waiting(port), 21, "one more than the backlog");
+    assert_eq!(bindings, 0);
+    assert!(connections <= 2 * 360, "{connections} looked at");
+    // So does a handshake that ends, and a SYN.
+    VISITS.set([0; 3]);
+    let ack = knock(4_000, port);
+    assert!(VISITS.get()[Index::Bind as usize] == 0 && ack != 0);
+    drop(busy);
+}
+
+/// Each way in which a connection leaves what waits for accept makes room.
+#[test]
+fn what_no_longer_waits_for_accept_makes_room() {
+    let _serial = harness::lock(5_080_000);
+    let _fixture = Fixture::new();
+    let port = 15407;
+    let sk = listening(port, 0, 1);
+    for round in 0..3 {
+        let peers = [0, 1].map(|n| PEER_PORT + 10 * round + n);
+        let acks = peers.map(|peer| arrive(peer, port));
+        assert_eq!(waiting(port), 2);
+        deliver(PEER_PORT + 500, port, 100, 0, TcpFlags::syn(), &[]);
+        assert_eq!(harness::take_sent(port), [], "accept is behind");
+        // One is reset by its peer, and one is accepted.
+        deliver(peers[0], port, 101, acks[0], TcpFlags::rst(), &[]);
+        assert_eq!(accepted(&sk).map(|(_, peer)| peer), Some(peers[1]));
+        assert_eq!(waiting(port), 0);
+        harness::take_sent(port);
+    }
+    // So do handshakes that end or fail, against their own limit.
+    let begin = |peer: u16| {
+        deliver(peer, port, 100, 0, TcpFlags::syn(), &[]);
+        harness::take_sent(port).pop().map(|sent| sent.seq.wrapping_add(1))
+    };
+    let begun: Vec<_> = (0..256).map(|n| begin(20_000 + n).unwrap()).collect();
+    assert_eq!(begin(21_000), None);
+    deliver(20_000, port, 101, begun[0], TcpFlags::rst(), &[]);
+    assert!(begin(21_000).is_some());
+    assert_eq!(begin(21_001), None);
+    deliver(20_001, port, 101, begun[1], TcpFlags::ack(), &[]);
+    assert!(begin(21_001).is_some());
+    assert_eq!(begin(21_002), None);
 }
 
 #[test]

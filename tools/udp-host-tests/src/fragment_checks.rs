@@ -255,3 +255,45 @@ fn a_flood_of_fragments_stays_within_its_share() {
     }
     assert_eq!(left, 4 * 1024 * 1024 / 60_000, "4 MiB in all");
 }
+
+/// A datagram that was refused stays refused until its time is over, whatever
+/// else comes, so that its late fragments are not joined to another's.
+#[test]
+fn a_flood_does_not_bring_a_refused_datagram_back() {
+    const RULES: Rules = Rules { timeout_ms: 30_000, pieces: 128 };
+    let key = |src: [u8; 4], id: u32| Key { src: Ip::from(src), dst: HOST.into(), protocol: 17, id };
+    let piece = |start: usize, more: bool, len: usize| Piece::of(&bytes(len), 0, start, more).unwrap();
+    let refuse = |parts: &mut Reassembly, id: u32| {
+        assert!(parts.take(key(PEER, id), piece(0, true, 16), &RULES, 0).is_none());
+        assert!(parts.take(key(PEER, id), piece(8, true, 16), &RULES, 0).is_none());
+    };
+    let mut parts = Reassembly::new();
+    refuse(&mut parts, 7);
+    // More than one address may have, and more than all may.
+    for id in 100..200 {
+        parts.take(key(PEER, id), piece(0, true, 8), &RULES, 1);
+    }
+    for host in 0..200 {
+        parts.take(key([10, 0, 3, host], 1), piece(0, true, 8), &RULES, 1);
+    }
+    // The end of the old one, and the start of the next with its number.
+    assert!(parts.take(key(PEER, 7), piece(8, false, 8), &RULES, 29_999).is_none());
+    assert!(parts.take(key(PEER, 7), piece(0, true, 8), &RULES, 29_999).is_none(), "of two datagrams");
+    assert!(parts.take(key(PEER, 7), piece(0, true, 8), &RULES, 30_000).is_none());
+    assert!(parts.take(key(PEER, 7), piece(8, false, 8), &RULES, 30_000).is_some(), "its time is over");
+
+    // They are bounded too. One address over its share begins no other until the
+    // time of one is over, and what it began before goes on, as others do.
+    let mut parts = Reassembly::new();
+    parts.take(key(PEER, 0), piece(0, true, 8), &RULES, 0);
+    (1..=128).for_each(|id| refuse(&mut parts, id));
+    let whole = |parts: &mut Reassembly, key: Key, now: u64| {
+        parts.take(key, piece(0, true, 8), &RULES, now);
+        parts.take(key, piece(8, false, 8), &RULES, now).is_some()
+    };
+    assert!(!whole(&mut parts, key(PEER, 129), 1));
+    assert!(!whole(&mut parts, key(PEER, 1), 1), "the oldest is known still");
+    assert!(whole(&mut parts, key(PEER, 0), 1));
+    assert!(whole(&mut parts, key([10, 0, 3, 1], 129), 1));
+    assert!(whole(&mut parts, key(PEER, 129), 30_000));
+}
