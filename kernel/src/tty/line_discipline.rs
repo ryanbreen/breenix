@@ -176,7 +176,8 @@ impl LineDiscipline {
             if self.termios.is_canonical()
                 && (c == self.termios.erase_char() || c == self.termios.kill_char()
                     || (self.termios.c_lflag & IEXTEN != 0
-                        && [VWERASE, VLNEXT, VREPRINT].iter().any(|&key| c == self.termios.c_cc[key]))
+                        && ([VWERASE, VLNEXT].iter().any(|&key| c == self.termios.c_cc[key])
+                            || self.reprints(c)))
                     || (c == self.termios.eof_char() && !self.line_buffer.is_empty())) { return true; }
         }
         self.termios.is_canonical() && self.input_used() < MAX_CANON
@@ -336,8 +337,7 @@ impl LineDiscipline {
             return;
         }
 
-        // REPRINT (Ctrl+R). Without ECHO it is ordinary input (black-box runs).
-        if c != 0 && self.shows(0) && self.termios.c_lflag & IEXTEN != 0 && c == self.termios.c_cc[VREPRINT] {
+        if c != 0 && self.reprints(c) {
             self.handle_reprint(echo_fn);
             return;
         }
@@ -457,9 +457,10 @@ impl LineDiscipline {
         }
     }
 
-    /// ECHOPRT: end the erased characters on the screen with a `/`.
+    /// ECHOPRT: end the erased characters on the screen with a `/`. Without ECHO that waits for the first
+    /// character that shows again (black-box runs).
     fn end_erasing(&mut self, echo_fn: &mut dyn FnMut(u8)) {
-        if core::mem::take(&mut self.erasing) {
+        if self.shows(0) && core::mem::take(&mut self.erasing) {
             echo_fn(b'/');
             self.advance(b'/');
         }
@@ -468,6 +469,11 @@ impl LineDiscipline {
     /// Whether erasing shows: `flags` and ECHO are set.
     fn shows(&self, flags: u32) -> bool {
         self.termios.c_lflag & (ECHO | flags) == ECHO | flags
+    }
+
+    /// Whether `c` is REPRINT (Ctrl+R). Without ECHO it is ordinary input (black-box runs).
+    fn reprints(&self, c: u8) -> bool {
+        self.shows(IEXTEN) && c == self.termios.c_cc[VREPRINT]
     }
 
     /// Handle REPRINT (Ctrl+R): the line again, on a line of its own.

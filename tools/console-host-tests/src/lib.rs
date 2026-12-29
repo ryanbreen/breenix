@@ -1131,8 +1131,47 @@ fn literal_and_reprinted_input_and_erasing_on_paper() {
     for _ in 0..4094 { d.input_char(b'x', &mut |_| {}); }
     d.input_char(b'\n', &mut |_| {});
     assert!(!d.can_receive(b'y') && d.can_receive(0x16));
+    // So does Ctrl-R without ECHO, which is an ordinary key then.
+    assert!(d.can_receive(0x12));
+    let mut silent = *d.termios();
+    silent.c_lflag &= !ECHO;
+    d.set_termios(silent);
+    assert!(!d.can_receive(0x12) && d.can_receive(0x16));
     d.input_char(0x16, &mut |_| {});
     assert!(!d.can_receive(b'\n') && !d.can_receive(0x03));
+}
+
+/// What Debian 13 echoed when a flag went off (#) and came on again after an erase that ECHOPRT shows.
+#[test]
+fn an_erase_on_paper_ends_when_a_character_shows_again() {
+    use termios::{Termios, ECHO, ECHOPRT};
+    let cases: &[(u32, &[&[u8]], &[u8], &[u8])] = &[
+        (ECHO, &[b"abc\x7f", b"d", b"e\n"], b"abc\\c##/e\n", b"abde\n"),
+        (ECHO, &[b"abc\x7f", b"", b"e\n"], b"abc\\c##/e\n", b"abe\n"),
+        (ECHO, &[b"abc\x7f", b"\x7f", b"e\n"], b"abc\\c##/e\n", b"ae\n"),
+        (ECHO, &[b"abc\x7f", b"\x15", b"e\n"], b"abc\\c##/e\n", b"e\n"),
+        (ECHO, &[b"abc\x7f", b"\x16x\n"], b"abc\\c#", b"abx\n"),
+        (ECHOPRT, &[b"abc\x7f", b"d\n"], b"abc\\c#/d\n", b"abd\n"),
+        (ECHOPRT, &[b"abc\x7f", b"\x7fd\n"], b"abc\\c#\x08 \x08/d\n", b"ad\n"),
+    ];
+    for &(flag, parts, echo, read) in cases {
+        let mut settings = Termios::default();
+        settings.c_lflag |= ECHOPRT;
+        let mut d = line_discipline::LineDiscipline::with_termios(settings);
+        let mut echoed = Vec::new();
+        for (at, part) in parts.iter().enumerate() {
+            if at > 0 {
+                settings.c_lflag ^= flag;
+                d.set_termios(settings);
+                echoed.push(b'#');
+            }
+            for &key in *part { d.input_char(key, &mut |c| echoed.push(c)); }
+        }
+        let mut got = [0; 64];
+        let n = d.read(&mut got).unwrap();
+        let shown = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        assert_eq!((shown(&echoed), shown(&got[..n])), (shown(echo), shown(read)));
+    }
 }
 
 mod oom_allocation;
