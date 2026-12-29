@@ -282,7 +282,8 @@ cat > "$root/var/www/html/index.html" <<'PAGE'
 </html>
 PAGE
 chmod 0644 "$root/var/www/html/index.html"
-printf 'UMASK 022\nHOME_MODE 0700\nROOT_LOGIN no\nFAIL_DELAY 2\nLOGIN_RETRIES 1\n' > "$root/etc/login.defs"
+# Without a UMASK a session's is 022, and sudo and su keep a stricter one of their caller, as on Debian.
+printf 'HOME_MODE 0700\nROOT_LOGIN no\nFAIL_DELAY 2\nLOGIN_RETRIES 1\n' > "$root/etc/login.defs"
 # nsswitch.conf(5): what this system's C library does. It knows the machine's own
 # name, also one that hostname(1) or DHCP gave it, as nss-myhostname does.
 cat > "$root/etc/nsswitch.conf" <<'SWITCH'
@@ -299,6 +300,11 @@ services:       files
 ethers:         files
 rpc:            files
 SWITCH
+# The root certificates for TLS, where Debian has them. The file is in /usr, so that there is one copy, which a
+# new image replaces. Without that image a machine has no /etc/ssl/certs, and curl goes by those built into it.
+mkdir -p "$root/etc/ssl/certs"
+chmod 0755 "$root/etc/ssl" "$root/etc/ssl/certs"
+ln -s /usr/share/ca-certificates/ca-certificates.crt "$root/etc/ssl/certs/ca-certificates.crt"
 # A machine that has none gets the same text from init, and from what brings it an sshd (etc_reconcile.rs).
 cp "${table%/*}/ssh/sshd_config" "$root/etc/ssh/sshd_config"
 # shells(5): every shell of the image, by each of its names.

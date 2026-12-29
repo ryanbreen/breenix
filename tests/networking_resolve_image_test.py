@@ -23,7 +23,7 @@ class ResolverImageTests(unittest.TestCase):
         subprocess.run(['/bin/bash', '-e', '-c', script], check=True)
         self.assertEqual((etc / 'hosts').read_bytes(), b'127.0.0.1 localhost\n127.0.1.1 breenix\n::1 localhost\n')
         links = re.findall(r'^\s*ln -s (\S+) "?' + re.escape(destination) + r'/resolv.conf"?$', source, re.M)
-        self.assertEqual(links, ['/proc/net/pnp'], 'the kernel names the servers')
+        self.assertEqual(links, ['/run/resolv.conf'], 'init writes there what the network says')
         self.assertIn(b'http 80/tcp www\n', (etc / 'services').read_bytes())
 
     def test_native_path_seeds(self):
@@ -43,6 +43,7 @@ class ResolverImageTests(unittest.TestCase):
                 (repo / 'scripts' / name).write_text('#!/bin/sh\n: > "$1/UTC"\n')
                 (repo / 'scripts' / name).chmod(0o755)
             (repo / 'scripts/licenses.py').write_text('# fixture: no license texts\n')
+            (repo / 'scripts/ca-certificates.py').write_text('# fixture: no certificates\n')
             for name in ['bcrypt-pbkdf', 'yescrypt-hash']:
                 (repo / 'build' / name).mkdir(parents=True)
                 (repo / 'build' / name / f'{name}.1').write_text('.Nd fixture\n')

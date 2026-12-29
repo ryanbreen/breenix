@@ -34,18 +34,23 @@ ifup(8) sets them.
 ## Name servers and search domains
 
 `/proc/net/pnp` lists the name servers and the search domains that DHCP, DHCPv6,
-and routers (RFC 8106) gave, as long as each lasts. On an image,
-`/etc/resolv.conf` is a link to it, so getaddrinfo(3) and the commands follow the
-network.
+and routers (RFC 8106) gave, as long as each lasts. Init copies it to
+`/run/resolv.conf` whenever it changes, at the latest within a minute, and
+`/etc/resolv.conf` is a link to that file, so getaddrinfo(3) and the commands follow
+the network.
 
 The newest search domains of a router go first, and the file has at most six, in
 a line of at most 1,024 characters, because the programs that read it take no
 more.
 
-To choose name servers by hand, replace the link with a file. Nothing writes to
-that file afterward. This goes back to what the network says:
+What somebody writes to `/etc/resolv.conf` goes through the link. It works at once, and
+holds until the network says something else. To choose name servers for good, put a file
+in place of the link, or use Preferences, which does that. Nothing writes to that file
+afterward. This goes back to what the network says:
 
-    ln -sf /proc/net/pnp /etc/resolv.conf
+    ln -sf /run/resolv.conf /etc/resolv.conf
+
+At its start, init turns a link to `/proc/net/pnp`, which older images have, into this one.
 
 ## Raw sockets and groups
 

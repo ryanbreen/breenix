@@ -731,6 +731,11 @@ byte, kill-line permits a fresh line, and newline delivers the retained line.
 The next line starts normally. This is Breenix's canonical overflow policy;
 it does not impose a line length on an application reading a noncanonical byte stream.
 
+With IEXTEN set, Ctrl-V (LNEXT) takes the next byte as it is, whatever that byte is otherwise for, and Ctrl-R
+(REPRINT) shows the line typed so far again on a line of its own. With ECHOPRT, for a terminal that prints on paper,
+the erased characters are shown between `\` and `/`. These are as `stty` has them on Debian 13. DISCARD (Ctrl-O) can be
+set and does nothing, as there.
+
 With ISIG set, INTR, QUIT, and SUSP send their signal, and with ECHO set the terminal
 echoes `^C`, `^\`, or `^Z` without a newline: the cursor stays after the two characters.
 A program may choose another byte for one of them, and a byte that is not a control character echoes as itself.

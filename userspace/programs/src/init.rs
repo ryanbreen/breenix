@@ -5,6 +5,7 @@
 //! On x86-64 the boot script is `/etc/init.js`, which `/bin/bsh` runs like any other script.
 
 mod init_services;
+mod init_resolv;
 mod init_slept;
 mod init_wake;
 mod init_bwm_environment;

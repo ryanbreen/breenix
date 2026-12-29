@@ -292,9 +292,13 @@ fn psci_enumerated_cpus() -> u64 {
 /// so its count is PSCI's own enumeration. Parallels and VMware boot through
 /// the UEFI loader, which counts the enabled GICC entries of the firmware's
 /// MADT. 0 means the firmware reported nothing usable.
+///
+/// PSCI is asked once, at boot: the enumeration is 512 calls or more, each of
+/// them an exit to the host, and /sys looks here for each path of a processor.
 pub fn reported_cpus() -> (u64, &'static str) {
+    static ENUMERATED: spin::Once<u64> = spin::Once::new();
     if crate::platform_config::is_qemu() {
-        (psci_enumerated_cpus(), "psci")
+        (*ENUMERATED.call_once(psci_enumerated_cpus), "psci")
     } else {
         (crate::platform_config::firmware_cpu_count(), "madt")
     }

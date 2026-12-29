@@ -86,7 +86,7 @@ fn regular(path: &Path) -> Result<Vec<u8>> {
     io(fs::read(path), path)
 }
 /// The mode that marks a default as a symbolic link, whose bytes are where it leads.
-/// The image's /etc/resolv.conf is one.
+/// The image's /etc/localtime is one.
 const LINK: u32 = 0o120000;
 /// A default or a file in /etc: its bytes and permissions, or a link's target and [`LINK`].
 /// None for any other kind, and for a file larger than any default.
@@ -121,7 +121,7 @@ fn shipped(name: &str, bytes: &[u8], hash: &str) -> bool {
 }
 fn machine_owned(name: &str) -> bool {
     matches!(name, "passwd" | "group" | "shadow" | "sudo.policy" | "sudoers" | "login.defs" | "subuid" | "subgid"
-        | "hostname" | "fstab" | "localtime" | "network/interfaces" | "nginx/nginx.conf")
+        | "hostname" | "fstab" | "localtime" | "resolv.conf" | "network/interfaces" | "nginx/nginx.conf")
         || name.starts_with("ssh/")
         || name.starts_with("sudoers.d/")
 }
@@ -468,7 +468,8 @@ fn add_missing(root: &Path, layout: &str) -> Result<()> {
             _ => continue,
         };
         let path = root.join(name);
-        if name.starts_with("etc/") || kind != "dir" && !name.starts_with("var/") || exists(&path)? { continue; }
+        let brought = kind == "dir" || name.starts_with("var/") || name.starts_with("run/");
+        if name.starts_with("etc/") || !brought || exists(&path)? { continue; }
         if kind == "link" {
             io(std::os::unix::fs::symlink(row[2], &path), &path)?;
             continue;
@@ -483,6 +484,15 @@ fn add_missing(root: &Path, layout: &str) -> Result<()> {
     Ok(())
 }
 
+/// /etc/resolv.conf was a link to a file of the kernel, which nobody can write to. One that is exactly that
+/// leads to the plain file in /run now, which init writes. Everything else there is somebody's, and stays.
+fn name_servers(root: &Path) -> Result<()> {
+    let path = root.join("etc/resolv.conf");
+    // By its text: a `Path` equals another way to write it, which is somebody's own.
+    if !fs::read_link(&path).is_ok_and(|to| to.as_os_str() == "/proc/net/pnp") { return Ok(()); }
+    Writer(&mut || Ok(())).write(&path, b"/run/resolv.conf", LINK)
+}
+
 /// Init's boot work on /etc, /run and /tmp. `layout` is the text of layout.tsv.
 pub fn prepare(root: &Path, layout: &str) -> Result<Report> {
     // First, because init starts sshd even if something below fails.
@@ -495,6 +505,8 @@ pub fn prepare(root: &Path, layout: &str) -> Result<Report> {
         clear_volatile(root)?;
         add_missing(root, layout)?;
         let report = selected(root, false)?;
+        // A trial leaves /etc alone.
+        if !report.staged { name_servers(root)?; }
         link_home_commands(root, layout)?;
         return Ok(report);
     }
@@ -522,6 +534,7 @@ pub fn prepare(root: &Path, layout: &str) -> Result<Report> {
     clear_volatile(root)?;
     add_missing(root, layout)?;
     let report = reconcile_selected(root)?;
+    name_servers(root)?;
     link_home_commands(root, layout)?;
     Ok(report)
 }
@@ -784,36 +797,67 @@ mod tests {
         assert!(reconcile(&tree.0, "b", &mut || Ok(())).is_err());
     }
 
-    /// The image's /etc/resolv.conf leads into /proc.
+    /// The link of an older image leads to init's file after a boot, whatever image that boot has. A file and
+    /// a link that somebody put there stay, and nothing opens them.
+    #[test]
+    fn only_the_old_link_to_the_name_servers_changes() {
+        use std::os::unix::fs::symlink;
+        for factory in ["/proc/net/pnp", "/run/resolv.conf"] {
+            let tree = Tree::new();
+            let live = tree.0.join("etc/resolv.conf");
+            symlink(factory, tree.0.join("usr/share/factory/etc/resolv.conf")).unwrap();
+            let boots = |leads: &str| {
+                assert_eq!(prepare(&tree.0).unwrap(), Report::default());
+                assert_eq!(fs::read_link(&live).unwrap(), Path::new(leads));
+                fs::remove_file(&live).unwrap();
+            };
+            symlink("/proc/net/pnp", &live).unwrap();
+            boots("/run/resolv.conf");
+            boots("/run/resolv.conf");
+            for own in ["/proc/net/pnp2", "/proc/./net/pnp"] {
+                symlink(own, &live).unwrap();
+                boots(own);
+            }
+            tree.put("etc/resolv.conf", b"nameserver 10.0.0.2\n");
+            assert_eq!(prepare(&tree.0).unwrap(), Report::default());
+            assert_eq!(tree.read("etc/resolv.conf"), b"nameserver 10.0.0.2\n");
+            assert!(!exists(&tree.0.join("etc/resolv.conf.factory")).unwrap());
+            fs::remove_file(&live).unwrap();
+            assert!(std::process::Command::new("mkfifo").arg(&live).status().unwrap().success());
+            assert_eq!(prepare(&tree.0).unwrap(), Report::default());
+            assert!(!fs::symlink_metadata(&live).unwrap().is_file());
+        }
+    }
+
     #[test]
     fn a_default_that_is_a_link_is_installed_replaced_and_removed_as_a_link() {
         use std::os::unix::fs::symlink;
         let tree = Tree::new();
-        let (default, live) = (tree.0.join("usr/share/factory/etc/resolv.conf"), tree.0.join("etc/resolv.conf"));
+        let (default, live) = (tree.0.join("usr/share/factory/etc/mtab"), tree.0.join("etc/mtab"));
         let leads = || fs::read_link(&live).unwrap().into_os_string().into_string().unwrap();
         fs::create_dir_all(default.parent().unwrap()).unwrap();
-        symlink("/proc/net/pnp", &default).unwrap();
+        symlink("/proc/mounts", &default).unwrap();
         tree.apply("a");
-        assert_eq!(leads(), "/proc/net/pnp");
+        assert_eq!(leads(), "/proc/mounts");
         assert_eq!(reconcile(&tree.0, "b", &mut || Ok(())).unwrap(), Report::default(), "the image's own link is no edit");
         // A new default follows, for a link as for a file, and a file takes a link's place.
         fs::remove_file(&default).unwrap();
-        symlink("/run/resolv", &default).unwrap();
+        symlink("/run/mounts", &default).unwrap();
         tree.apply("c");
-        assert_eq!(leads(), "/run/resolv");
+        assert_eq!(leads(), "/run/mounts");
         fs::remove_file(&default).unwrap();
-        tree.factory("resolv.conf", b"nameserver 10.0.0.1\n");
+        tree.factory("mtab", b"nameserver 10.0.0.1\n");
         tree.apply("d");
-        assert_eq!(tree.read("etc/resolv.conf"), b"nameserver 10.0.0.1\n");
+        assert_eq!(tree.read("etc/mtab"), b"nameserver 10.0.0.1\n");
         // A file that the user wrote stays, with the link beside it.
         fs::remove_file(&default).unwrap();
-        symlink("/proc/net/pnp", &default).unwrap();
+        symlink("/proc/mounts", &default).unwrap();
         fs::write(&live, b"nameserver 10.0.0.2\n").unwrap();
-        assert_eq!(reconcile(&tree.0, "e", &mut || Ok(())).unwrap().conflicts, ["resolv.conf"]);
-        assert_eq!(tree.read("etc/resolv.conf"), b"nameserver 10.0.0.2\n");
-        assert_eq!(fs::read_link(tree.0.join("etc/resolv.conf.factory")).unwrap(), Path::new("/proc/net/pnp"));
+        assert_eq!(reconcile(&tree.0, "e", &mut || Ok(())).unwrap().conflicts, ["mtab"]);
+        assert_eq!(tree.read("etc/mtab"), b"nameserver 10.0.0.2\n");
+        assert_eq!(fs::read_link(tree.0.join("etc/mtab.factory")).unwrap(), Path::new("/proc/mounts"));
         fs::remove_file(&live).unwrap();
-        symlink("/proc/net/pnp", &live).unwrap();
+        symlink("/proc/mounts", &live).unwrap();
         fs::remove_file(&default).unwrap();
         tree.apply("f");
         assert!(!exists(&live).unwrap(), "an image without the default removes its link");
@@ -1096,11 +1140,13 @@ if (!env(\"PATH\")) { env(\"PATH\", \"/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/b
         fs::create_dir(tree.0.join("mnt")).unwrap();
         fs::set_permissions(tree.0.join("mnt"), fs::Permissions::from_mode(0o700)).unwrap();
         let table = format!("dir mnt 0755 {uid} {gid}\ndir run/lock 1777 {uid} {gid}\ndir var/log 0755 {uid} {gid}\n\
-            file var/log/btmp 0600 {uid} {gid}\nfile etc/fstab 0644 {uid} {gid}\nlink var/lock /run/lock\nlink var/run /run\n");
+            file var/log/btmp 0600 {uid} {gid}\nfile etc/fstab 0644 {uid} {gid}\nlink var/lock /run/lock\nlink var/run /run\n\
+            link run/resolv.conf /proc/net/pnp\nlink bin/x y\n");
         for _ in 0..2 { add_missing(&tree.0, &table).unwrap(); }
         let mode = |name: &str| fs::symlink_metadata(tree.0.join(name)).unwrap().mode() & 0o7777;
         assert_eq!([mode("mnt"), mode("run/lock"), mode("var/log/btmp")], [0o700, 0o1777, 0o600]);
         assert_eq!(fs::read_link(tree.0.join("var/lock")).unwrap(), Path::new("/run/lock"));
+        assert_eq!(fs::read_link(tree.0.join("run/resolv.conf")).unwrap(), Path::new("/proc/net/pnp"));
         assert!(fs::symlink_metadata(tree.0.join("var/run")).unwrap().is_dir());
         assert!(!tree.0.join("etc/fstab").exists(), "the reconciliation brings it with its text");
     }

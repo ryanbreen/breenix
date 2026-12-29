@@ -281,7 +281,7 @@ static SUITE: Suite = suite(
         case("sudo-wheel-ok", "A wheel member runs a command as root without a password", sudo_wheel_ok),
         case("sudo-nonwheel-refused", "A valid password cannot authorize a caller who has no matching rule", sudo_nonwheel_refused),
         case("sudo-wrong-password", "sudo refuses a wrong password", sudo_wrong_password),
-        case("sudo-env-reset", "The command gets a reset environment, the secure PATH, and the umask from /etc/login.defs", sudo_env_reset),
+        case("sudo-env-reset", "The command gets a reset environment, the secure PATH, and the caller's umask with 022 added", sudo_env_reset),
         case("sudo-bad-policy-mode-refused", "A policy that any user may write, and a rule that does not parse, grant no authorization", sudo_bad_policy_mode),
         case("sudo-cache-session", "An authentication is remembered for the session and terminal only", sudo_cache_session),
         case("sudo-policy-rules", "A rule's target and command decide", sudo_policy_rules),
