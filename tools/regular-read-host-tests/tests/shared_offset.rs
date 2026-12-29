@@ -98,7 +98,7 @@ fn run_fixture(kind: &str, filter: Option<&str>) {
             ),
         )
         .replace("// REGULAR_VARIANT", variant)
-        .replace("// CONSTRUCTOR", constructor)
+        .replace("// CONSTRUCTOR", &constructor.replacen("writes,", "writes: true,", 1))
         .replace("// READ_ARM", read)
         .replace(
             "// FILE_HANDLERS",

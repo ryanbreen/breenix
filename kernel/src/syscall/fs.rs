@@ -367,6 +367,7 @@ pub(crate) fn prepare_open_descriptor(
         FdKind::Directory(open_directory::prepare(open, namespace_mount)?)
     } else {
         FdKind::RegularFile(Arc::try_new(RegularFile {
+            writes,
             name,
             open,
             inode_num,

@@ -83,6 +83,8 @@ pub mod fcntl_cmd {
 /// The open node and mount metadata are immutable. The cursor serializes
 /// implicit transfers and seeks independently of descriptor-table access.
 pub struct RegularFile {
+    /// Whether the open could change the file.
+    pub(crate) writes: bool,
     pub(crate) name: Option<Arc<crate::fs::vfs::held_names::HeldName>>,
     pub open: crate::fs::vfs::file::OpenFile,
     pub inode_num: u64,
@@ -91,6 +93,19 @@ pub struct RegularFile {
     /// The description's readahead state and its `posix_fadvise` hint
     /// (docs/plans/e3-page-cache.md 8.1), which its mmap populations use.
     pub(crate) readahead: crate::sync::SpinLock<crate::memory::readahead::Readahead>,
+}
+
+/// The last descriptor of an open closes. What a writer leaves is settled by
+/// the release of the file, so only a reader's file is held for the next open.
+impl Drop for RegularFile {
+    fn drop(&mut self) {
+        use crate::fs::vfs::path_cache;
+        if self.writes {
+            path_cache::forget_closed(&self.open.node);
+        } else {
+            path_cache::keep_closed(&self.open.node);
+        }
+    }
 }
 
 /// Directory file descriptor (for getdents)

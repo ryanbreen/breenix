@@ -1626,6 +1626,80 @@ fn cached_stat_gives_up_at_each_crossing() {
     assert_eq!(cached_stat(b"/a/b/leaf", &cred), Some((root.id, expected)));
 }
 
+/// A file that its last reader closed opens again without its mount, and is
+/// closed for every edit that asks: none leaves it an orphan, and its mount
+/// goes without it.
+#[test]
+fn a_file_that_its_last_reader_closed_opens_again_from_the_cache() {
+    use crate::fs::native_namei::unlink_from;
+    use crate::vfs::path_cache::{forget_closed, keep_closed};
+    let (_registry, root) = fixture();
+    let dir = root.dir(root.root, b"d");
+    let cred = Credentials::kernel();
+    let open = |path: &[u8]| walk(path, &cred).unwrap().handle().unwrap().clone();
+    let close = |node: Arc<crate::vfs::VNode>| keep_closed(&node);
+    let read = |path: &[u8]| {
+        close(open(path));
+        close(open(path));
+    };
+    let unlink = |path: &[u8]| unlink_from(path, None, &cred, &|parent, name| {
+        parent.filesystem.unlink_file(parent.ino, name, &|_, _| Ok(()))
+    }).map(|rest| rest.is_none());
+    let rename = |from: &[u8], to: &[u8]| {
+        root.fs.rename(dir, from, dir, to, RenameMode::Replace, &|_, _, _, _| Ok(())).unwrap();
+    };
+    let passes = |run: &dyn Fn()| {
+        let before = root.passes();
+        run();
+        root.passes() - before
+    };
+    let gone = |ino| assert_eq!(root.fs.getattr(ino), Err(Errno(ENOENT)));
+
+    let file = root.file(dir, b"file");
+    read(b"/d/file");
+    assert_eq!(passes(&|| read(b"/d/file")), 0, "a file that was just closed was opened by its mount");
+    // An unlink costs what that of any closed file does, and leaves no orphan.
+    let other = root.file(dir, b"other");
+    drop(open(b"/d/other"));
+    let closed = passes(&|| assert_eq!(unlink(b"/d/other"), Ok(true)));
+    gone(other);
+    assert_eq!(passes(&|| assert_eq!(unlink(b"/d/file"), Ok(true))), closed);
+    gone(file);
+
+    // Replaced by a rename, after one of its two names went.
+    let from = root.file(dir, b"from");
+    let to = root.file(dir, b"to");
+    root.fs.link(to, dir, b"alias", &|_, _| Ok(())).unwrap();
+    read(b"/d/alias");
+    root.remove(dir, b"alias", to, false);
+    assert_eq!(root.fs.getattr(to).unwrap().nlink, 1);
+    read(b"/d/to");
+    rename(b"from", b"to");
+    gone(to);
+    assert_eq!(open(b"/d/to").ino, from);
+
+    // One whose last name went while it was open is not held.
+    let held = open(b"/d/to");
+    root.remove(dir, b"to", from, false);
+    assert_eq!(root.fs.getattr(from).unwrap().nlink, 0);
+    close(held);
+    gone(from);
+
+    // A writer's close lets go of it, and so does an unmount.
+    root.file(dir, b"last");
+    read(b"/d/last");
+    let writer = open(b"/d/last");
+    let last = Arc::downgrade(&writer);
+    forget_closed(&writer);
+    drop(writer);
+    assert!(last.upgrade().is_none());
+    read(b"/d/last");
+    let last = Arc::downgrade(&open(b"/d/last"));
+    assert!(last.upgrade().is_some());
+    drop(root);
+    assert!(last.upgrade().is_none(), "a closed file outlived its mount");
+}
+
 /// A path below one mount, such as `/home`, is answered from the cache as one
 /// in the root mount is, and each change above, at, and below the mount point
 /// is seen by the next stat, open, and unlink.

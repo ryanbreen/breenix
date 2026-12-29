@@ -3992,6 +3992,13 @@ impl<W: Wait> MountState<W> {
     /// One bounded share of the node notifications. ENOMEM means a replay
     /// page was refused; the untaken notifications stay queued for a later
     /// share, which callers other than sync may leave to the next holder.
+    /// Before the check whether a file that will lose a name is open: a file
+    /// that is held only for its next open is closed, here and in the open set.
+    fn forget_closed(&mut self, ino: u64) {
+        if self.path_cache.forget_closed(ino) {
+            let _ = self.retain_open();
+        }
+    }
     fn retain_open(&mut self) -> Result<(), Errno> {
         #[cfg(test)] let _phase = publication_phases::Phase::new("retain_open");
         // Only opens, touches and final releases change this snapshot. The
@@ -4557,6 +4564,9 @@ impl<W: Wait> MountState<W> {
             if let Some(node) = entry.vnode(self.overlay.as_deref()) {
                 if let Ok(inode) = self.files.inode(ino) {
                     entry.links = inode.nlink;
+                    if inode.nlink == 0 {
+                        self.path_cache.forget_closed(ino);
+                    }
                     if self.overlay.is_some() && inode.nlink == 0 {
                         let pin = node.pin::<NodePin<W>>().expect("BreenFS node");
                         pin.orphaned.store(true, Ordering::Release);
@@ -7758,6 +7768,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             }
             check(parent, victim, inode.uid)?;
             crate::fs::attrs::inode_flags::may_change(inode.flags).map_err(Errno)?;
+            if inode.nlink == 1 { state.forget_closed(victim); }
             let mut removed = None;
             if directory && victim_kind == NodeKind::Directory {
                 if inode.size != 0 {
@@ -8027,6 +8038,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         }
         check(parent, victim, inode.uid)?;
         crate::fs::attrs::inode_flags::may_change(inode.flags).map_err(Errno)?;
+        state.forget_closed(victim);
         let open = state.files.inode_open(victim)
             || state.nodes.get(&victim).is_some_and(|entry| entry.vnode_count(None) != 0);
         if inode.nlink != 1 || open || state.files.pending_trim(victim).is_some() {
@@ -8209,6 +8221,9 @@ impl<W: Wait + 'static> BreenFs<W> {
         check(parent, dest_parent, source_attrs, victim.map(|(_, _, attrs)| attrs))?;
         if mode == RenameMode::NoReplace && victim.is_some() {
             return Err(Errno(EEXIST));
+        }
+        if let Some((ino, ..)) = victim.filter(|(ino, ..)| *ino != source) {
+            state.forget_closed(ino);
         }
         let declined = source_attrs.kind == NodeKind::Directory || victim.is_some_and(|(ino, replaced, attrs)| {
             ino == source || attrs.kind == NodeKind::Directory || replaced.nlink != 1
@@ -13412,6 +13427,9 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             check(parent, dest_parent, source, dest)?;
             if mode == RenameMode::NoReplace && dest.is_some() {
                 return Err(Errno(EEXIST).into());
+            }
+            if let Some(dest) = dest.filter(|dest| dest.ino != source.ino && dest.nlink == 1) {
+                state.forget_closed(dest.ino);
             }
             let mut objects = Vec::new();
             objects.try_reserve_exact(4).map_err(|_| Errno(ENOMEM))?;
