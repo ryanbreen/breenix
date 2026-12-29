@@ -33,7 +33,7 @@ class SequenceTeardown(unittest.TestCase):
         harness = harness.replace('// METHODS', methods).replace('// FUNCTIONS', functions)
         harness = harness.replace('// SURVIVED', item(source, '    fn survived_kill(') + item(source, '    fn shown_pid('))
         harness = harness.replace('// CONSTANT', '\n'.join(
-            line for line in source.splitlines() if line.startswith(('const KILL_WAIT_MS: ', 'const SESSION_PAUSE_MS: '))))
+            line for line in source.splitlines() if line.startswith(('const KILL_WAIT_MS: ', 'const SESSION_PAUSE_MS: ', 'const PORTION: '))))
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
             (path / 'teardown.rs').write_text(harness)

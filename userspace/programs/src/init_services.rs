@@ -11,8 +11,9 @@
 //! stop timeout), and publishes the state in `/run/breenix/services`.
 //!
 //! A process that lost its parent becomes init's child. Until init reaps one that has ended, it counts
-//! toward its user's limit of processes. So init reaps all that have ended before it writes
-//! anything, does so between two passes too, and logs nothing about those that are no service.
+//! toward its user's limit of processes. So init reaps many at once before it writes anything,
+//! does so between two passes too, and logs nothing about those that are no service. After each
+//! `PORTION` it makes a whole pass, so that a stream of them holds up no service and no request.
 //!
 //! Each service has a session of its own. When its main process ends and the service is
 //! to start again, or was stopped, init ends the processes that are left in the session
@@ -67,6 +68,8 @@ const FITHAW: u64 = 0xc004_5878;
 /// has its log written in batches, and how soon a pass follows one that left
 /// something no event will tell of.
 const TICK_MS: u64 = 50;
+/// So many ended children are reaped before init looks at its services and requests again.
+const PORTION: usize = 64;
 /// A control connection that sends no whole request line in this time is closed.
 const REQUEST_MS: u64 = 2_000;
 /// What SIGKILL has not ended in this time is taken to be stuck in the kernel.
@@ -405,6 +408,8 @@ pub struct Supervisor {
     names: Option<super::init_resolv::Names>,
     notices: Notices,
     sweep_pending: bool,
+    /// The last look for ended children took a whole portion, so more can have ended.
+    more_ended: bool,
     level: u8,
     shutdown_record: bool,
     shutdown: Option<(u64, u8, u64)>,
@@ -574,6 +579,7 @@ impl Supervisor {
             names: publish.then(super::init_resolv::Names::new),
             notices: Notices { console_owned: false, log: None },
             sweep_pending: false,
+            more_ended: false,
             level: if scope == Scope::Desktop { b'5' } else { b'3' },
             shutdown_record: true,
             shutdown: None,
@@ -623,8 +629,10 @@ impl Supervisor {
         }
     }
 
-    /// Let the time between two passes go by, and reap each child that ends meanwhile.
+    /// Let the time between two passes go by, and reap each child that ends meanwhile. After a whole
+    /// portion the next pass comes at once.
     fn pause(&mut self, wake: Option<&mut Wake>) {
+        if self.more_ended { return; }
         let Some(wake) = wake else {
             let _ = libbreenix::time::sleep_ms(TICK_MS);
             return;
@@ -635,6 +643,7 @@ impl Supervisor {
                 wake.lower();
                 // The next pass finds an error here again.
                 let _ = self.reap_children(None);
+                if self.more_ended { return; }
             }
         }
     }
@@ -652,7 +661,8 @@ impl Supervisor {
     /// once, and none when only an event brings work.
     fn next_pass(&self) -> Option<u64> {
         const SOON: Option<u64> = Some(0);
-        let unready = (self.publish && !self.shutdown_nonce_ready) || self.sweep_pending || self.moved || self.changed;
+        let unready = (self.publish && !self.shutdown_nonce_ready) || self.sweep_pending || self.moved || self.changed
+            || self.more_ended;
         // A log that could not be written is tried again, and its service's output waits for it.
         if unready || self.shutdown.is_some() || self.entries.iter().any(|e| e.log.as_ref().is_some_and(Log::waits)) {
             return SOON;
@@ -1195,17 +1205,22 @@ impl Supervisor {
         status
     }
 
-    /// One SIGCHLD can tell of several children, so this takes every one that has ended, and only then
-    /// does what follows, which can wait for the disk.
+    /// One SIGCHLD can tell of several children, so this takes every one that has ended, up to a
+    /// `PORTION`, and only then does what follows, which can wait for the disk.
     /// The boolean is true only after waitpid reports ECHILD, not on other errors.
     fn reap_children(&mut self, watched: Option<i32>) -> (Option<i32>, Result<bool, libbreenix::error::Error>) {
         let mut watched_status = None;
+        let mut room = PORTION;
         loop {
             let mut ended = Vec::new();
             let none_left = loop {
+                if room == 0 { break Ok(false); }
                 let mut status = 0;
                 match process::waitpid(-1, &mut status, process::WNOHANG) {
-                    Ok(pid) if pid.raw() != 0 => ended.push((pid.raw() as i32, status)),
+                    Ok(pid) if pid.raw() != 0 => {
+                        room -= 1;
+                        ended.push((pid.raw() as i32, status));
+                    }
                     Ok(_) => break Ok(false),
                     Err(libbreenix::error::Error::Os(libbreenix::Errno::ECHILD)) => break Ok(true),
                     Err(libbreenix::error::Error::Os(libbreenix::Errno::EINTR)) => {}
@@ -1249,7 +1264,8 @@ impl Supervisor {
                 self.end_session(index, now);
             }
             // What such a service left was told to end, and can have ended by now.
-            if !service { return (watched_status, none_left); }
+            self.more_ended = room == 0;
+            if !service || self.more_ended { return (watched_status, none_left); }
         }
     }
 

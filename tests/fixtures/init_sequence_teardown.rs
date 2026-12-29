@@ -19,6 +19,8 @@ struct World {
     strangers: i32,
     /// Processes of no service, each with the time at which it ends.
     orphans: Vec<(u64, i32)>,
+    /// Another process of no service has ended at each look, without an end.
+    stream: bool,
     /// These are in the list of processes, and have ended.
     zombies: Vec<i32>,
     /// /proc cannot be read until then.
@@ -152,6 +154,9 @@ mod process {
                 w.children.retain(|p| *p != pid);
                 w.events.push(format!("reap {pid}")); *status = 0;
                 Ok(Pid(pid))
+            } else if w.stream {
+                w.events.push("orphan".into());
+                Ok(Pid(500))
             } else if w.strangers > 0 {
                 w.strangers -= 1;
                 Ok(Pid(if w.strangers % 2 == 1 { 500 } else { 0 }))
@@ -270,7 +275,7 @@ impl Wake {
         })
     }
 }
-struct Supervisor { entries: Vec<Entry>, changed: bool, notices: Notices, publish: bool, sweep_pending: bool }
+struct Supervisor { entries: Vec<Entry>, changed: bool, notices: Notices, publish: bool, sweep_pending: bool, more_ended: bool }
 impl Supervisor {
     fn write_state(&mut self) { event("publish".into()); }
     fn schedule(entry: &mut Entry, decision: services::AfterExit, _: u64, _: &mut Notices) {
@@ -294,7 +299,7 @@ fn supervisor() -> Supervisor {
             log: Some(Log(vec![])), outputs: vec![Output {
                 reader: Reader, lines: Lines(b"last partial line".to_vec()), stream: "stdout", ended: false,
             }],
-        }).collect(), changed: false, notices: Notices, publish: false, sweep_pending: false,
+        }).collect(), changed: false, notices: Notices, publish: false, sweep_pending: false, more_ended: false,
     }
 }
 #[test]
@@ -424,6 +429,37 @@ fn an_orphan_that_ends_between_two_passes_is_reaped_at_once() {
     // Without a signal to tell of them, the pause only passes.
     s.pause(None);
     assert_eq!(now_ms(), 100);
+}
+#[test]
+fn a_stream_of_orphans_without_an_end_holds_up_no_service() {
+    let mut s = supervisor();
+    let orphans = || WORLD.with(|w| w.borrow().events.iter().filter(|e| *e == "orphan").count());
+    WORLD.with(|w| w.borrow_mut().stream = true);
+    // A look takes one portion, and says that more can have ended, so the next pass does not wait.
+    assert!(!s.reap_children(None).1.unwrap());
+    assert!(orphans() == PORTION && s.more_ended);
+    s.pause(Some(&mut Wake));
+    s.pause(None);
+    assert_eq!((orphans(), now_ms()), (PORTION, 0));
+    // A service that ends in the stream is seen to with its portion, and what it left ends in time.
+    WORLD.with(|w| {
+        let mut w = w.borrow_mut();
+        w.children.push(31);
+        w.workers.push((31, 30));
+        w.stubborn = 31;
+        w.ready.push(30);
+    });
+    s.reap_children(None).1.unwrap();
+    assert!(orphans() < 2 * PORTION && s.entries[0].pid == 0 && s.entries[0].state == State::Stopping);
+    while s.entries[0].state != State::Backoff {
+        s.sequence_poll().unwrap();
+        WORLD.with(|w| { let mut w = w.borrow_mut(); w.now += 50; assert!(w.now < 1_000); });
+    }
+    WORLD.with(|w| assert!(w.borrow().events.iter().any(|e| e == "signal 31 9 at 150")));
+    // The stream over, nothing hurries the next pass.
+    WORLD.with(|w| w.borrow_mut().stream = false);
+    s.reap_children(None).1.unwrap();
+    assert!(!s.more_ended);
 }
 #[test]
 fn mount_left_after_successful_umount_is_an_error_before_sweep() {
