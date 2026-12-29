@@ -185,9 +185,10 @@ pub enum Adopted {
     Settled,
     /// A wake: a thread may be asleep in a wait that finds this row only now.
     Unseen,
-    /// The end of this process, which only the parent that is gone was told of.
+    /// The end of this process: only the parent that is gone was told of it, or it came
+    /// as the last other process of its PID namespace was reaped.
     Untold,
-    /// The same, and the parent declined zombies when it adopted this one. It is
+    /// The same, and the parent declined zombies then. It is
     /// reaped with the word of its end, and no wait finds it until then.
     Declined,
 }
@@ -197,13 +198,11 @@ pub enum Adopted {
 /// via a SIGKILL signal", and the first one is waited for once they have been reaped.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Members {
-    /// The first process runs, or had none left when it ended.
+    /// The first process runs, or there is nobody to send it to.
     #[default]
     Free,
     /// They are still to be sent SIGKILL (`ProcessManager::take_namespace_end`).
     Doomed,
-    /// They are ending (`ProcessManager::take_namespace_ended`).
-    Ending,
 }
 
 /// Process state
@@ -675,11 +674,7 @@ pub struct Process {
     /// those rows, or releases it once it is the last (#1321).
     pub address_space_release_deferred: bool,
 
-    /// This row leads a thread group whose last row has ended, and its parent
-    /// has been told (`ProcessManager::group_exited`): it is told once.
-    pub group_exit_reported: bool,
-
-    /// What the row's new parent is still owed (`ProcessManager::take_adopted`).
+    /// What the row's parent is still owed (`ProcessManager::take_adopted`).
     pub adopted: Adopted,
 
     /// Who traces this row's thread, and the stop it is in (`process::ptrace`).
@@ -907,7 +902,6 @@ impl Process {
             job: JobControl::default(),
             has_exec: false,
             address_space_release_deferred: false,
-            group_exit_reported: false,
             adopted: Adopted::Settled,
             trace: None,
         })

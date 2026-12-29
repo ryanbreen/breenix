@@ -552,9 +552,9 @@ pub struct CpuAccount {
     /// The address space whose page-time counts for this process: 0 for the one
     /// it was made with, or `BORROWED_SPACE`.
     counted_space: AtomicU64,
-    /// pidfd_open(2): the thread group's last live row has ended, and its
-    /// leader has been reaped, published for pidfds to read without
-    /// PROCESS_MANAGER (`syscall::pidfd`).
+    /// The process has ended, which a wait and a pidfd both read here, and its
+    /// leader has been reaped. Set under PROCESS_MANAGER, and read by pidfds without
+    /// it (`syscall::pidfd`).
     exited: core::sync::atomic::AtomicBool,
     reaped: core::sync::atomic::AtomicBool,
 }
@@ -633,7 +633,7 @@ impl CpuAccount {
         self.resident_area.load(Ordering::Relaxed)
     }
 
-    /// The thread group's last live row has ended.
+    /// The process has ended (`ProcessManager::publish_end`).
     pub fn mark_exited(&self) {
         self.exited.store(true, Ordering::Release);
     }

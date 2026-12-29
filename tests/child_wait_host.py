@@ -8,8 +8,9 @@ land between a wait's scan and its claim, which on a machine is a race. Checked
 as well: every thread of the parent is woken, by a reap too, a stop is reported
 although the process's first thread has ended, a thread created while its
 process is stopped starts stopped, and an exit closes the descriptors before the
-row can be reaped. The end of a PID namespace is run with its first process's
-parent waiting between any two steps of it (`the_end_of_a_namespace_leaves_nobody`).
+row can be reaped. The end of a process, and of a PID namespace, is run with another
+thread waiting, taking a tracee, or ending between any two steps of it (`mod ends`), and
+what wait, waitid, and a pidfd say never goes back.
 
 Run with the repository's toolchain (rust-toolchain.toml): rustc --test.
 """
@@ -78,6 +79,14 @@ for reaps, count in ((block(manager, "fn exec_take_over_group("), 2), (block(wai
     assert reaps.count(".end_trace(") == count and reaps.index("TraceEnd::Reaped") < reaps.index(".reap_row(")
 assert "self.has_tracer(child)" in block(manager, "fn reap_if_unwaited(")
 
+# Both ways out of a thread publish the end of its process in the hold in which the row ends, as `ends::hold` does here.
+killed, locked = block(read("process/mod.rs"), "fn exit_process_and_retire("), block(manager, "fn exit_process_locked(")
+for body, order in ((exit_steps, ["process.terminate_minimal(", ".settle_exit_children(", ".reap_if_unwaited(pid)", ".process_ended(leader)", "PM lock dropped here"]),
+                    (locked, ["process.terminate(", ".settle_exit_children("]),
+                    (killed, ["pm.exit_process_locked(", ".process_ended(leader)", "wake_group_parent("])):
+    at = [body.index(step) for step in order]
+    assert at == sorted(at), order
+
 MANAGER = ["get_process", "get_process_mut", "thread_group_of", "group_rows", "group_rows_mut", "wait_children",
            "leader_waits_for_group", "group_has_other_live_rows", "child_waiters", "child_waiters_beside",
            "more_child_waiters", "child_waiters_after", "traces", "has_tracer", "held_for_tracer", "is_child_of", "tracees", "end_told_late", "take_traced_end",
@@ -85,7 +94,7 @@ MANAGER = ["get_process", "get_process_mut", "thread_group_of", "group_rows", "g
            "report_exit", "reap_if_unwaited", "declines_zombies", "queue_end_signal",
            "first_of", "first_has_members", "is_ended_first", "surviving_thread", "thread_group_peer_ids",
            "settle_exit_children", "reparent_children_to_init", "mark_adopted", "take_adopted", "end_namespace",
-           "take_namespace_end", "take_namespace_ended", "group_exited", "last_group_row_exiting", "group_has_other_live_rows_than"]
+           "take_namespace_end", "publish_end", "process_ended", "publish_end_of_first", "decide_zombie"]
 DELIVERY = ["wake_traced", "child_exit_info", "notify_parent_of_job_change_locked", "mark_stopped", "inherit_stop", "stop_thread_group", "group_stop", "complete_stop_report"]
 job_start = process.index("/// A stop or continue a parent has not yet collected")
 
@@ -142,13 +151,21 @@ impl Signals {
     pub fn clear_pending(&mut self, _sig: u32) {}
 }
 #[derive(Default)]
-pub struct Cpu { pub waited: Totals }
+pub struct Cpu { pub waited: Totals, exited: AtomicBool, reaped: AtomicBool }
+/// How many of a process's threads have not ended (`LockOwner::live_rows`).
+#[derive(Default)]
+pub struct Count(AtomicUsize);
+impl Count {
+    pub fn live_rows(&self) -> usize { self.0.load(Ordering::Acquire) }
+    pub fn leave(&self) { assert_ne!(self.0.fetch_sub(1, Ordering::AcqRel), 0); }
+}
 #[derive(Default)]
 pub struct Totals;
 impl Totals { pub fn read(&self) {} }
 impl Cpu {
     pub fn split_ns(&self) -> (u64, u64) { (3, 4) }
     pub fn children_split_ns(&self) -> (u64, u64) { (0, 0) }
+    @@PUBLISHED@@
 }
 pub struct Thread { pub id: u64 }
 pub struct Cred { pub uid: Kuid, pub user_ns: UserNs }
@@ -178,12 +195,12 @@ pub struct Row {
     pub adopted: Adopted,
     pub main_thread: Option<Thread>,
     pub signals: Signals,
-    pub cpu: Cpu,
+    pub cpu: Arc<Cpu>,
+    pub lock_owner: Arc<Count>,
     pub trace: Option<Box<process::ptrace::Trace<ProcessId>>>,
     pub pid_ns: PidNs,
     pub exit_started: bool,
     pub members: Members,
-    pub group_exit_reported: bool,
     pub reaper: Reaper,
 }
 impl Row {
@@ -222,13 +239,20 @@ impl Manager {
             Some(row) if row.is_terminated() => row.reaped = true,
             _ => return process::manager::ReapOutcome::Refused,
         }
+        let row = &self.processes[&pid];
+        let pids = row.pid_ns.clone();
+        if !row.is_non_leader_thread() { row.cpu.mark_reaped(); }
+        self.publish_end_of_first(&pids);
         process::manager::ReapOutcome::Claimed(None)
     }
     // What an exit owes process groups, and children that asked for a signal, is in tests/process_group_host.py.
     fn mark_groups_orphaned_by_exit(&mut self, _: ProcessId, _: &ChildList) -> bool { false }
     fn mark_parent_ended(&mut self, _: ProcessId, _: &ChildList) -> bool { false }
     fn take_parent_death(&self) -> Option<(ProcessId, (u32, ProcessId, Kuid))> { None }
-    pub fn queue_process_signal(&mut self, _pid: ProcessId, _sig: u32, _info: signal::origin::Origin) -> Option<u64> { None }
+    pub fn queue_process_signal(&mut self, pid: ProcessId, _sig: u32, info: signal::origin::Origin) -> Option<u64> {
+        TOLD.lock().unwrap().push((pid.0, info.0));
+        None
+    }
 }
 
 static MANAGER: Mutex<Option<Manager>> = Mutex::new(None);
@@ -239,6 +263,8 @@ static WOKEN: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 /// Acquisitions of PROCESS_MANAGER left before another thread reaps this PID, or
 /// as its tracer, 30, takes its end.
 static RIVAL: Mutex<Option<(usize, u64)>> = Mutex::new(None);
+/// Who was sent SIGCHLD, and for which child.
+static TOLD: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
 /// The threads that were sent SIGKILL and have not run since.
 static KILLED: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 
@@ -277,7 +303,7 @@ pub mod process {
     }
     pub fn with_process_manager<R>(f: impl FnOnce(&mut crate::Manager) -> R) -> Option<R> {
         let found = manager().as_mut().map(f);
-        crate::namespace_end::after_a_hold();
+        crate::ends::after_a_hold();
         found
     }
     pub fn process_manager_mutations() -> u64 { 0 }
@@ -364,10 +390,10 @@ pub mod signal {
     pub struct SigInfo;
     impl SigInfo { pub fn kernel() -> Self { SigInfo } }
     pub mod origin {
-        pub struct Origin;
-        impl From<super::SigInfo> for Origin { fn from(_: super::SigInfo) -> Self { Origin } }
+        pub struct Origin(pub u64);
+        impl From<super::SigInfo> for Origin { fn from(_: super::SigInfo) -> Self { Origin(0) } }
         impl Origin {
-            pub fn child(_code: i32, _child: &crate::Row, _status: i32) -> Self { Origin }
+            pub fn child(_code: i32, child: &crate::Row, _status: i32) -> Self { Origin(child.id.0) }
         }
     }
     pub mod delivery {
@@ -404,7 +430,9 @@ pub mod syscall {
         pub struct Target { pub nonblocking: bool, pub pid: crate::ProcessId }
         pub fn target(_fd: i32) -> Result<Target, u64> { Err(9) }
         pub fn ended_or_reaped() {}
-        pub fn publish_exit(_: &crate::Manager, _: crate::ProcessId) {}
+        use crate::{process::ProcessManager, ProcessId};
+        use super::pidfd_rules::Life;
+        pub @@LIFE@@
     }
     pub fn check_signals_for_restartable_wait() -> Option<i32> { None }
     pub mod wait {
@@ -442,36 +470,54 @@ fn row(id: u64, group: u64, parent: u64) -> Row {
     Row {
         id: ProcessId(id), parent: Some(ProcessId(parent)), children: Vec::new(), thread_group_id: Some(group), exit_signal: 17,
         pgid: ProcessId(group), cred: Cred::default(), job: JobControl::default(), exit_code: None, reaped: false, adopted: Adopted::Settled,
-        main_thread: Some(Thread { id: id + 1000 }), signals: Signals::default(), cpu: Cpu::default(), trace: None, pid_ns: PidNs::FIRST, exit_started: false,
-        members: Members::Free, group_exit_reported: false, reaper: Reaper::default(),
+        main_thread: Some(Thread { id: id + 1000 }), signals: Signals::default(), cpu: Default::default(), lock_owner: Default::default(), trace: None, pid_ns: PidNs::FIRST, exit_started: false,
+        members: Members::Free, reaper: Reaper::default(),
     }
 }
 
-/// Install `rows`, each on its parent's list, with row `caller` making the calls.
+/// Install `rows`, each on its parent's list, with row `caller` making the calls. The end of each process that has none
+/// left to run is published.
 fn install(rows: Vec<Row>, caller: u64) {
     let mut processes: BTreeMap<_, _> = rows.into_iter().map(|row| (row.id, row)).collect();
+    let mut shared: BTreeMap<ProcessId, (Arc<Cpu>, Arc<Count>)> = BTreeMap::new();
+    for row in processes.values_mut() {
+        let (cpu, count) = shared.entry(row.thread_group()).or_default();
+        count.0.fetch_add(!row.is_terminated() as usize, Ordering::Relaxed);
+        (row.cpu, row.lock_owner) = (cpu.clone(), count.clone());
+    }
     let children: Vec<_> = processes.values().filter(|row| row.thread_group_id == Some(row.id.0)).map(|row| (row.id, row.parent)).collect();
     for (child, parent) in children {
         if let Some(parent) = parent.and_then(|parent| processes.get_mut(&parent)) { parent.children.push(child); }
     }
-    *MANAGER.lock().unwrap() = Some(Manager { processes, designated_init: None });
+    let mut manager = Manager { processes, designated_init: None };
+    for leader in shared.into_keys() { manager.publish_end(leader); }
+    *MANAGER.lock().unwrap() = Some(manager);
     CURRENT.store(caller + 1000, Ordering::Relaxed);
     WOKEN.lock().unwrap().clear();
     *RIVAL.lock().unwrap() = None;
     KILLED.lock().unwrap().clear();
+    TOLD.lock().unwrap().clear();
 }
 
-/// The end of a PID namespace, in every order of its steps: each hold of PROCESS_MANAGER is one, and between any two the
-/// parent of the first process may wait for it, and run what that leaves to do.
-mod namespace_end {
+/// The end of a process and of a PID namespace, in every order of its steps: each hold of PROCESS_MANAGER is one, and
+/// between any two another thread may wait, or end, and run what that leaves to do.
+mod ends {
     use super::*;
+    use super::syscall::{pidfd, pidfd_rules::{published_life, readiness}};
     use std::cell::Cell;
     thread_local! {
-        /// The holds until the parent of the first process begins to wait. None: nothing is looked at.
+        /// The holds until the other thread begins. None: nothing is looked at.
         static BEFORE: Cell<Option<u32>> = const { Cell::new(None) };
-        static WAITING: Cell<bool> = const { Cell::new(false) };
+        /// What it does after each hold from then on.
+        static OTHER: Cell<fn()> = const { Cell::new(|| ()) };
+        static BUSY: Cell<bool> = const { Cell::new(false) };
         /// The first process was waited for.
         static TAKEN: Cell<bool> = const { Cell::new(false) };
+        /// Its parent declines zombies.
+        static DECLINES: Cell<bool> = const { Cell::new(false) };
+        /// What its pidfd said last, and whether its parent was told by waitid that it has ended.
+        static SAID: Cell<(i16, bool)> = const { Cell::new((0, false)) };
+        static ACCOUNT: Cell<Option<Arc<Cpu>>> = const { Cell::new(None) };
     }
     const PARENT: u64 = 10;
     const FIRST: u64 = 100;
@@ -481,11 +527,15 @@ mod namespace_end {
 
     pub fn after_a_hold() {
         let Some(before) = BEFORE.get() else { return };
-        if WAITING.replace(true) { return; }
+        if BUSY.replace(true) { return; }
         nobody_names_a_parent_that_is_gone();
+        no_answer_goes_back();
         BEFORE.set(Some(before.saturating_sub(1)));
-        if before == 0 && !TAKEN.get() { wait_as(PARENT, FIRST); }
-        WAITING.set(false);
+        if before == 0 {
+            OTHER.get()();
+            no_answer_goes_back();
+        }
+        BUSY.set(false);
     }
     fn nobody_names_a_parent_that_is_gone() {
         let guard = MANAGER.lock().unwrap();
@@ -494,29 +544,72 @@ mod namespace_end {
             assert!(row.parent.is_none_or(|parent| rows.live_row(&parent).is_some()), "{:?} names {:?}, which is gone", row.id, row.parent);
         }
     }
+    /// The first process's pidfd says the same with PROCESS_MANAGER free and busy, and never less than before. waitid
+    /// with WNOWAIT finds the end as soon as the pidfd does and until the first is taken, or never if the parent declines
+    /// zombies.
+    fn no_answer_goes_back() {
+        let cpu = ACCOUNT.take().unwrap();
+        let exact = pidfd::life(MANAGER.lock().unwrap().as_ref().unwrap(), ProcessId(FIRST), false);
+        let published = published_life(false, cpu.exited(), false, cpu.reaped());
+        let polled = readiness(Some(exact), published);
+        assert_eq!(polled, readiness(None, published), "a poll depends on who holds the lock");
+        let waits = parent_runs() && !cpu.reaped();
+        ACCOUNT.set(Some(cpu));
+        let (before, found_before) = SAID.get();
+        assert_eq!(polled & before, before, "a pidfd that was readable is not");
+        let found = found_by_the_parent();
+        assert!(!(found && DECLINES.get()), "found by a parent that declines zombies");
+        if waits {
+            assert!(found || !found_before, "an end that waitid told of has gone");
+            assert!(DECLINES.get() || found == (polled != 0), "waitid and the pidfd differ");
+        }
+        SAID.set((polled, found));
+    }
+    fn parent_runs() -> bool { !MANAGER.lock().unwrap().as_ref().unwrap().processes[&ProcessId(PARENT)].is_terminated() }
+    fn found_by_the_parent() -> bool {
+        let mut info = [0i32; 32];
+        let to_info = info.as_mut_ptr() as u64;
+        as_thread(PARENT, || sys_waitid(1, FIRST, to_info, WEXITED | WNOWAIT | WNOHANG) == SyscallResult::Ok(0)) && info[4] == FIRST as i32
+    }
+    fn as_thread<T>(pid: u64, call: impl FnOnce() -> T) -> T {
+        let running = CURRENT.swap(pid + 1000, Ordering::Relaxed);
+        let done = call();
+        CURRENT.store(running, Ordering::Relaxed);
+        done
+    }
     /// `caller` waits for `child` and does not sleep. Whether it was there to take.
     fn wait_as(caller: u64, child: u64) -> bool {
-        let running = CURRENT.swap(caller + 1000, Ordering::Relaxed);
-        let taken = sys_waitpid(child as i64, 0, WNOHANG, 0) == SyscallResult::Ok(child);
-        CURRENT.store(running, Ordering::Relaxed);
+        let taken = as_thread(caller, || sys_waitpid(child as i64, 0, WNOHANG, 0)) == SyscallResult::Ok(child);
         if taken && child == FIRST { TAKEN.set(true); }
         taken
     }
-    /// The hold in which a thread ends, and what it does after (`process_task::thread_exit`).
-    fn exit(pid: u64) {
-        CURRENT.store(pid + 1000, Ordering::Relaxed);
+    /// A hold in which row `pid` ends, or in which a kill has ended it, and what is done after: of the thread itself
+    /// (`process_task::thread_exit`), or of a kill before that (`process::exit_process_and_retire`).
+    fn hold(pid: u64, kill: bool) {
+        let pid = ProcessId(pid);
         let left = process::with_process_manager(|m| {
-            let last = m.last_group_row_exiting(pid + 1000);
-            let row = m.processes.live_row_mut(&ProcessId(pid)).filter(|row| !row.is_terminated())?;
-            (row.exit_started, row.exit_code) = (true, Some(0));
-            let owed = m.settle_exit_children(ProcessId(pid), true);
-            let _ = m.reap_if_unwaited(ProcessId(pid));
-            Some((owed, last.map(|first| m.group_exited(first))))
-        })
-        .unwrap();
-        let Some((owed, group)) = left else { return };
-        if let Some(group) = group { task::process_task::wake_group_parent(group, ProcessId(pid)); }
+            let row = m.processes.live_row_mut(&pid)?;
+            if !row.is_terminated() {
+                (row.exit_started, row.exit_code) = (true, Some(0));
+                row.lock_owner.leave();
+            }
+            let leader = row.thread_group();
+            let owed = m.settle_exit_children(pid, true);
+            if !kill && leader != pid { let _ = m.reap_if_unwaited(pid); }
+            Some((owed, m.process_ended(leader)))
+        });
+        let Some((owed, told)) = left.unwrap() else { return };
+        if let Some(told) = told { task::process_task::wake_group_parent(told, pid); }
         if owed { syscall::signal::signal_survivors(); }
+    }
+    fn runs(pid: u64) -> bool {
+        MANAGER.lock().unwrap().as_ref().unwrap().processes.live_row(&ProcessId(pid)).is_some_and(|row| !row.is_terminated())
+    }
+    fn exit(pid: u64) {
+        if runs(pid) { as_thread(pid, || hold(pid, false)); }
+    }
+    fn kill(pid: u64) {
+        if runs(pid) { as_thread(pid, || [true, false].map(|kill| hold(pid, kill))); }
     }
     /// Those that were sent SIGKILL end, the last first if `backwards`.
     fn run_the_killed(backwards: bool) {
@@ -524,67 +617,83 @@ mod namespace_end {
             let mut killed = std::mem::take(&mut *KILLED.lock().unwrap());
             if killed.is_empty() { return; }
             if backwards { killed.reverse(); }
-            killed.into_iter().for_each(exit);
+            killed.into_iter().for_each(kill);
         }
     }
     fn inside(ns: &PidNs, mut row: Row) -> Row {
-        if row.thread_group() == row.id { ns.enter(row.id, &[], &|_| true).unwrap(); }
+        if row.thread_group() == row.id && !ns.is_first() { ns.enter(row.id, &[], &|_| true).unwrap(); }
         row.pid_ns = ns.clone();
         row
     }
     /// The first process with a second thread and the `others`, its parent, one outside, and init.
     fn begin(threads: bool, declines: bool, others: impl FnOnce(&PidNs) -> Vec<Row>) {
-        let ns = PidNs::new(&PidNs::FIRST, UserNs::FIRST, 9, None).unwrap();
+        begin_in(&PidNs::new(&PidNs::FIRST, UserNs::FIRST, 9, None).unwrap(), threads, declines, others);
+    }
+    fn begin_in(ns: &PidNs, threads: bool, declines: bool, others: impl FnOnce(&PidNs) -> Vec<Row>) {
         let mut parent = row(PARENT, PARENT, 1);
         if declines { parent.signals.action.flags = signal::constants::SA_NOCLDWAIT; }
-        let mut rows = vec![Row { parent: None, ..row(1, 1, 1) }, parent, row(OUTSIDER, OUTSIDER, 1), inside(&ns, row(FIRST, FIRST, PARENT))];
-        if threads { rows.push(inside(&ns, row(THREAD, FIRST, FIRST))); }
-        rows.extend(others(&ns));
+        let mut rows = vec![Row { parent: None, ..row(1, 1, 1) }, parent, row(OUTSIDER, OUTSIDER, 1), inside(ns, row(FIRST, FIRST, PARENT))];
+        if threads { rows.push(inside(ns, row(THREAD, FIRST, FIRST))); }
+        rows.extend(others(ns));
         install(rows, FIRST);
-        MANAGER.lock().unwrap().as_mut().unwrap().designated_init = Some(ProcessId(1));
+        let mut guard = MANAGER.lock().unwrap();
+        let manager = guard.as_mut().unwrap();
+        manager.designated_init = Some(ProcessId(1));
+        ACCOUNT.set(Some(manager.processes[&ProcessId(FIRST)].cpu.clone()));
         TAKEN.set(false);
+        DECLINES.set(declines);
+        SAID.set((0, false));
     }
     fn left() -> Vec<u64> {
         let guard = MANAGER.lock().unwrap();
         guard.as_ref().unwrap().processes.values().filter(|row| !row.reaped && row.id.0 >= FIRST).map(|row| row.id.0).collect()
     }
-    /// Run `case`, which ends with nobody of the namespace left, with the parent waiting from each step on.
-    fn from_each_step(case: impl Fn()) {
+    /// Run `case`, which ends with nobody of the first process and its namespace left, with `other` done from each step on.
+    /// Whoever is the parent then is sent one SIGCHLD.
+    fn from_each_step(other: fn(), case: impl Fn()) {
+        OTHER.set(other);
         for before in 0.. {
             BEFORE.set(Some(before));
             case();
             let more = BEFORE.replace(None).unwrap();
-            assert_eq!(left(), [0u64; 0], "left when the parent waits after {before} steps");
+            assert_eq!(left(), [0u64; 0], "left when the other thread begins after {before} steps");
+            let told: Vec<_> = TOLD.lock().unwrap().iter().filter(|told| told.1 == FIRST).map(|told| told.0).collect();
+            assert!(told == [PARENT] || !parent_runs() && matches!(told[..], [1] | [PARENT, 1]), "told {told:?}, after {before} steps");
             if more > 0 { return; }
         }
     }
-    /// It is waited for now, if it was not before.
+    fn the_parent_waits() { wait_as(PARENT, FIRST); }
+    /// It is waited for now, by its parent or by init, if it was not before.
     fn taken_at_last(declines: bool) {
-        assert!(TAKEN.get() || wait_as(PARENT, FIRST) || declines, "the parent has nothing to wait for");
+        let parent = if parent_runs() { PARENT } else { 1 };
+        assert!(TAKEN.get() || wait_as(parent, FIRST) || declines, "the parent has nothing to wait for");
     }
 
     /// With children that ended before it, that run on, and that are the first processes of further namespaces; with and
-    /// without a second thread, whichever ends last; and with a parent that wants no zombies.
+    /// without a second thread, whichever ends last; with a parent that wants no zombies; and with one that ends
+    /// at any moment.
     #[test]
     fn the_end_of_a_namespace_leaves_nobody() {
         for (threads, thread_last) in [(false, false), (true, false), (true, true)] {
             for (declines, backwards) in [(false, false), (false, true), (true, false)] {
-                from_each_step(|| {
-                    begin(threads, declines, |ns| {
-                        let inner = PidNs::new(ns, UserNs::FIRST, 10, None).unwrap();
-                        let mut all = vec![inside(ns, exited(row(102, 102, FIRST), 3)), inside(ns, exited(row(103, 103, FIRST), 0))];
-                        all.extend([(104, FIRST), (105, 104)].map(|(id, parent)| inside(ns, row(id, id, parent))));
-                        // 104 has made a namespace in this one, whose first process is 106.
-                        all.extend([(106, 104), (107, 106)].map(|(id, parent)| inside(&inner, row(id, id, parent))));
-                        all.push(inside(&inner, exited(row(108, 108, 106), 0)));
-                        all
+                for other in [the_parent_waits, || exit(PARENT)] {
+                    from_each_step(other, || {
+                        begin(threads, declines, |ns| {
+                            let inner = PidNs::new(ns, UserNs::FIRST, 10, None).unwrap();
+                            let mut all = vec![inside(ns, exited(row(102, 102, FIRST), 3)), inside(ns, exited(row(103, 103, FIRST), 0))];
+                            all.extend([(104, FIRST), (105, 104)].map(|(id, parent)| inside(ns, row(id, id, parent))));
+                            // 104 has made a namespace in this one, whose first process is 106.
+                            all.extend([(106, 104), (107, 106)].map(|(id, parent)| inside(&inner, row(id, id, parent))));
+                            all.push(inside(&inner, exited(row(108, 108, 106), 0)));
+                            all
+                        });
+                        let mut order = if threads { vec![FIRST, THREAD] } else { vec![FIRST] };
+                        if !thread_last { order.reverse(); }
+                        order.into_iter().for_each(exit);
+                        run_the_killed(backwards);
+                        taken_at_last(declines);
                     });
-                    let mut order = if threads { vec![FIRST, THREAD] } else { vec![FIRST] };
-                    if !thread_last { order.reverse(); }
-                    order.into_iter().for_each(exit);
-                    run_the_killed(backwards);
-                    taken_at_last(declines);
-                });
+                }
             }
         }
     }
@@ -595,7 +704,7 @@ mod namespace_end {
     fn a_member_that_somebody_outside_keeps_holds_the_first() {
         for traced in [false, true] {
             for ends in [false, true] {
-                from_each_step(|| {
+                from_each_step(the_parent_waits, || {
                     begin(true, false, |ns| {
                         let mut kept = row(102, 102, if traced { FIRST } else { OUTSIDER });
                         if traced { kept = traced_by(kept, OUTSIDER, OUTSIDER); }
@@ -616,6 +725,73 @@ mod namespace_end {
                 });
             }
         }
+    }
+
+    /// The first thread of 102 has ended, and somebody outside traces its other one, 103, the last of the namespace to be
+    /// killed. The tracer takes 103 at any moment, also between the hold in which the kill ends it and the one in which
+    /// the thread itself leaves, and 102 goes all the same.
+    #[test]
+    fn a_tracer_takes_the_last_thread_of_a_group() {
+        from_each_step(|| { wait_as(OUTSIDER, 103); }, || {
+            begin(false, false, |ns| {
+                vec![inside(ns, row(102, 102, FIRST)), inside(ns, traced_by(row(103, 102, 102), OUTSIDER, OUTSIDER))]
+            });
+            exit(102);
+            exit(FIRST);
+            run_the_killed(false);
+            wait_as(OUTSIDER, 103);
+            taken_at_last(false);
+        });
+    }
+
+    /// A parent that declines zombies never finds the first process, with an ended child that is reaped only as it ends.
+    /// Nor does one of any other process that ends by itself or by a kill, whichever of its threads is the last, and
+    /// one that does not decline them finds it from the moment on that its pidfd is readable.
+    #[test]
+    fn a_parent_that_declines_zombies_finds_none() {
+        from_each_step(the_parent_waits, || {
+            begin(false, true, |ns| vec![inside(ns, exited(row(102, 102, FIRST), 3))]);
+            exit(FIRST);
+        });
+        for (declines, first) in [(false, FIRST), (false, THREAD), (true, FIRST), (true, THREAD)] {
+            for end in [exit, kill] {
+                for other in [the_parent_waits, || exit(PARENT)] {
+                    from_each_step(other, || {
+                        begin_in(&PidNs::FIRST, true, declines, |_| vec![]);
+                        [first, FIRST, THREAD].into_iter().for_each(end);
+                        taken_at_last(declines);
+                    });
+                }
+            }
+        }
+    }
+
+    /// The last other process of the namespace is reaped, and before anything else is done waitid with WNOWAIT and the
+    /// pidfd tell of the end of the first. A poll while another processor holds PROCESS_MANAGER does too, then and later.
+    #[test]
+    fn a_pidfd_that_is_readable_stays_so() {
+        begin(false, false, |ns| vec![inside(ns, exited(row(102, 102, FIRST), 3))]);
+        exit_of_the_first_without_what_it_leaves();
+        no_answer_goes_back();
+        assert_eq!(SAID.get(), (0, false), "102 has not been reaped");
+        let (child, told) = process::with_process_manager(|m| m.take_adopted()).unwrap().unwrap();
+        assert_eq!(child, ProcessId(102));
+        no_answer_goes_back();
+        assert_eq!(SAID.get(), (1, true));
+        task::process_task::wake_group_parent(told, child);
+        syscall::signal::signal_survivors();
+        no_answer_goes_back();
+        assert_eq!(SAID.get(), (1, true));
+        assert!(wait_as(PARENT, FIRST));
+    }
+    fn exit_of_the_first_without_what_it_leaves() {
+        process::with_process_manager(|m| {
+            let row = m.processes.live_row_mut(&ProcessId(FIRST)).unwrap();
+            row.exit_code = Some(7);
+            row.lock_owner.leave();
+            assert!(m.settle_exit_children(ProcessId(FIRST), true));
+            assert!(m.process_ended(ProcessId(FIRST)).is_none());
+        });
     }
 }
 
@@ -948,6 +1124,8 @@ for name, text in {
                  + "\n" + signals[threadless:signals.index("\n\n", threadless)],
     "JOB": process[job_start:process.index("/// Where the row sits", job_start)],
     "MANAGER": "\n".join(block(manager, "fn " + name + "(") for name in MANAGER).replace("super::ptrace::", "ptrace::"),
+    "LIFE": block(read("syscall/pidfd.rs"), "fn life("),
+    "PUBLISHED": "\n".join(block(read("task/thread.rs"), f"pub fn {name}(&self)") for name in ("mark_exited", "exited", "mark_reaped", "reaped")),
     "ROW": block(process, "pub fn held_by_stop(") + block(process, "pub fn note_trace("),
     "PTRACE": ptrace,
     "GROUP_EXITED": block(manager, "struct GroupExited {"),

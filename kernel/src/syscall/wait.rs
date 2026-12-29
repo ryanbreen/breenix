@@ -504,12 +504,13 @@ fn complete_wait(
     if crate::task::scheduler::current_thread_id().is_some() {
         let mut evicted = None;
         let mut ended = None;
+        let mut told = None;
         // A reap changes what the process's other threads wait for: with the
         // child gone, a wait for it alone, or for any child when it was the
         // last, fails with ECHILD. They are named in the hold of the reap.
         let mut waiters = None;
-        // The first process of a PID namespace that has ended is told of once the
-        // last of the others is reaped, which this may be.
+        // The end of the first process of a PID namespace is told once the
+        // last of the others has been reaped, which this may be.
         let mut closing = false;
         {
             let mut manager_guard = crate::process::manager();
@@ -526,6 +527,10 @@ fn complete_wait(
                     claim_refused = true;
                 } else {
                     ended = manager.end_trace(child_pid, TraceEnd::Reaped);
+                    // Its end was published, and this comes before the word of it.
+                    if manager.get_process(child_pid).is_some_and(|child| child.adopted == Adopted::Untold) {
+                        told = Some(manager.report_exit(child_pid));
+                    }
                     let owner = manager.get_process(child_pid).and_then(|child| child.parent);
                     if let Some(parent) = owner.and_then(|owner| manager.get_process_mut(owner)) {
                         parent.children.retain(|&id| id != child_pid);
@@ -546,6 +551,9 @@ fn complete_wait(
         drop(evicted);
         if let Some(ended) = ended {
             ended.settle();
+        }
+        if let Some(told) = told {
+            crate::task::process_task::wake_group_parent(told, child_pid);
         }
         crate::task::process_task::wake_child_waiters(waiters, child_pid);
         if closing {

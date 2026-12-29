@@ -45,7 +45,7 @@ struct Named {
     group: Arc<CpuAccount>,
 }
 
-/// Who polls a pidfd, whatever it names: each exit (`publish_exit`) and each
+/// Who polls a pidfd, whatever it names: each exit and each
 /// reaping (`ProcessManager::reap_row`) wakes them to look. Made for the first
 /// pidfd.
 static WAITS: spin::Once<Arc<WaitQueue>> = spin::Once::new();
@@ -65,13 +65,13 @@ impl core::fmt::Debug for PidFd {
 }
 
 /// The life of row `pid` under PROCESS_MANAGER. A process has exited once
-/// it can be waited for (`leader_waits_for_group`), a thread once its row has
+/// its end is published (`ProcessManager::publish_end`), a thread once its row has
 /// ended; either is reaped once its row has gone.
 fn life(manager: &ProcessManager, pid: ProcessId, thread: bool) -> Life {
     match manager.get_process(pid) {
         None => Life::Reaped,
         Some(row) if thread && row.is_terminated() => Life::Exited,
-        Some(row) if !thread && row.is_terminated() && !manager.leader_waits_for_group(pid) => Life::Exited,
+        Some(row) if !thread && row.cpu.exited() => Life::Exited,
         Some(_) => Life::Running,
     }
 }
@@ -164,7 +164,7 @@ impl IpcFile for PidFd {
 
     /// Poll may ask while its thread is marked blocked, so this does not wait
     /// for PROCESS_MANAGER. With the lock busy it answers from what the
-    /// target published as it ended (`publish_exit`, `Process::terminate`,
+    /// target published as it ended (`ProcessManager::publish_end`, `Process::terminate`,
     /// `claim_reap`), so even a poll that does not wait sees an exit.
     fn poll_events(&self) -> i16 {
         let exact = self.named.get().and_then(|named| {
@@ -182,19 +182,6 @@ impl IpcFile for PidFd {
     fn changes(&self) -> Option<(u64, u64)> {
         Some((self.poll_events() as u64, 0))
     }
-}
-
-/// Row `pid` has ended, under PROCESS_MANAGER: when it was the last live
-/// row of its thread group, the process has exited, which its pidfds read
-/// without the lock (`CpuAccount::exited`). That of the first process of a PID
-/// namespace has once the others have been reaped (`take_namespace_ended`).
-pub(crate) fn publish_exit(manager: &ProcessManager, pid: ProcessId) {
-    if let Some(row) = manager.get_process(pid) {
-        if row.is_terminated() && !manager.group_has_other_live_rows(pid) && !manager.first_has_members(row.thread_group()) {
-            row.cpu.mark_exited();
-        }
-    }
-    ended_or_reaped();
 }
 
 /// pidfd_open(pid, flags): a close-on-exec descriptor for process `pid`, or
