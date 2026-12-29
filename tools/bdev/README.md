@@ -206,7 +206,7 @@ Serialize these runs with other users of the box, as for `sync`.
    as a lock file. Builds for the two processors run side by side. One for the same processor waits,
    and can start while this sync's files go to the box.
 4. It compares the metadata and SHA-256 of each file with what the box has at its path, and
-   prints `ADD`, `REPLACE`, or `REMOVE` for each difference in `/bin`, `/sbin`, `/usr`, and
+   prints `ADD`, `REPLACE`, or `RETIRE` for each difference in `/bin`, `/sbin`, `/usr`, and
    `/lib`.
 5. It creates the sync's own directory, `/usr/lib/.userland-sync-<time>`, readable by
    root alone and on the same mount as the programs. To show that each directory it
@@ -214,8 +214,8 @@ Serialize these runs with other users of the box, as for `sync`.
    Then it sends the new files in one compressed tar stream, and checks the SHA-256,
    size, mode, and owner of each. Last, it puts the new files in place. Each change first
    checks that the path still holds the file that the sync found there. The link for a new
-   command fails if the name exists, and a removed file is checked again before it is
-   deleted. A replacement is a separate check and rename, because the kernel has no rename
+   command fails if the name exists, and a retired file is checked again after it has moved
+   (see below). A replacement is a separate check and rename, because the kernel has no rename
    that names the file it expects. Running programs keep the file they started from. The
    sync's directory goes when it ends.
 
@@ -255,15 +255,48 @@ commit. Syncs from before December 23, 2026 left theirs in
 `/var/lib/btest/userland-sync-<time>`, which nothing reads now. `btest rollback` refuses a
 package whose file a sync has replaced.
 
-A sync does not remove a command that the target commits no longer have. If the command
-moved to another of those four directories, the old copy goes only when it is still what
-a recorded sync installed. Otherwise the sync prints `KEEP` and leaves it, as the first
-sync after an image does. An image from before BusyBox left Breenix still has it, as
+A whole sync retires each file and link that an earlier whole sync put on the box and that the
+target commits no longer have at that path. It deletes none of them: it moves each, by a rename,
+to `/var/lib/breenix/retired/<time>-<commit>/` with its whole path. The time is in UTC, and only
+root can enter the folder. A last line says how many went where, and one `mv` brings a file back:
+
+```sh
+mv /var/lib/breenix/retired/20261229T071903Z-4114878f5816/usr/bin/nano /usr/bin/nano
+```
+
+Take a file out before you use it again, because the folders do not stay forever. The newest three
+do. A later sync deletes an older one, but only if everything in it is still what the record says
+that the sync moved there. With one changed or added file, the whole folder stays, and each sync says so.
+
+The record decides what is a sync's: what is there must still be the recorded file, by its
+device, inode, SHA-256, size, mode, and owner, or the recorded link. The last sync that names a
+path counts, and no earlier one, so a path that was retired is nobody's, even if you bring the
+same file back. An edit that you make while the sync runs goes with the file and is in the folder.
+Everything else stays:
+
+- a file that you put there, even with the same bytes, one that changed since, and a link that you made;
+- a program that came with the image, or only with a sync of named programs;
+- directories, the shared library, the fonts, the license texts, the text orders, and the root certificates;
+- what a link that stays leads to, over any number of links, with all that is in a folder at the
+  end: `/usr/lib/os-release` for `/etc/os-release`, or both `/bin/nano` and `/usr/bin/nano` for an
+  `editor` that leads to the first one;
+- what a file in `/etc` or a crontab names by its whole path: login shells, services, jobs, and programs in `sudoers`.
+  A path that is only the beginning of such a name stays too;
+- a file whose folder is behind a link, or on another mount than `/var/lib/breenix/retired`.
+
+The sync prints `KEEP` and the reason for each file that stays at a path that a sync once filled, or that a command moved from.
+It does not see every use. Look for these yourself, and bring back what you need: a program that a
+script outside `/etc` calls, one that is named without its whole path or by way of a linked folder,
+one in a file that a link in `/etc` leads to, one of a service in `/run/breenix/services.d` or of an `at` job, and
+what a link on another mount leads to, such as one in a `/home` with a disk of its own.
+
+If a command moved to another of the four command directories, a sync of that command alone
+retires the old copy too, by the same rules. An image from before BusyBox left Breenix still has it, as
 `/bin/busybox` and as the libc suite's corpus in `/usr/libexec/breenix/libc/bin`, where
-each applet is a hard link to it. A whole sync removes `/bin/busybox`, whatever file it is,
+each applet is a hard link to it. A whole sync retires `/bin/busybox`, whatever file it is,
 and each name, hidden ones included, in that directory or in the four command directories
 that is the same file (device and inode) as BusyBox, so a link such as `/usr/bin/ash` goes
-too. A copy with the same bytes is another file and stays. The directories stay. A sync of some programs leaves them. A sync does not touch `/etc`, `/lib`,
+too, unless the box uses it. A copy with the same bytes is another file and stays. The directories stay. A sync of some programs leaves them. A sync does not touch `/etc`, `/lib`,
 or the image's own records in `/usr/lib/breenix`. New services and configuration
 therefore arrive with the next image.
 

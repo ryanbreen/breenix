@@ -28,6 +28,11 @@ const PENDING: &str = "userland-sync.next";
 /// Where a sync's new files wait, with the sync's time after it. /var can be another mount
 /// than the programs, and neither a link nor a rename crosses mounts.
 const STAGE: &str = "/usr/lib/.userland-sync-";
+/// Where a sync moves what the box no longer has: a folder for each sync, and in it the whole
+/// path. Only root enters it, because an old program can be setuid.
+const RETIRED: &str = "/var/lib/breenix/retired";
+/// So many of those folders stay.
+const RETIRED_FOLDERS: usize = 3;
 const TOOLS: &str = "/bin:/usr/bin:/sbin:/usr/sbin";
 /// sshd allows passwords, and root with a key, where this file does not say no.
 const SSHD: &str = "/usr/sbin/sshd";
@@ -221,9 +226,20 @@ impl Sync {
         format!("{}/new-{index}", self.directory())
     }
 
-    /// Where a removed file goes first, so that what is deleted is known.
-    fn gone_file(&self, index: usize) -> String {
-        format!("{}/gone-{index}", self.directory())
+    /// The name of the folder for what this sync retires: its time in UTC, and its commit.
+    fn retired_name(&self) -> String {
+        let commit: String = self.commit.chars().take(12).collect();
+        format!("{}-{commit}", utc(self.time_unix_ms / 1000))
+    }
+
+    pub fn retired_folder(&self) -> String {
+        format!("{RETIRED}/{}", self.retired_name())
+    }
+
+    /// What this sync retires: the path, and what was there.
+    pub fn retires(&self) -> impl Iterator<Item = (&str, &Entry)> {
+        let gone = self.changes.iter().filter(|change| change.new.is_none());
+        gone.filter_map(|change| Some((change.path.as_str(), change.old.as_ref()?)))
     }
 }
 
@@ -444,15 +460,99 @@ pub(super) fn image_changes(repo: &Path, base: &str, target: &str) -> Result<Vec
     Ok(paths)
 }
 
-/// The entries of `live` that a recorded sync put there. Any sync counts, not only the last
-/// one to name a path: one that stopped can have recorded a change that it did not get to.
+/// A time as 20261229T071903Z.
+pub(super) fn utc(seconds: u64) -> String {
+    let (mut days, time) = (seconds / 86400, seconds % 86400);
+    let mut year = 1970;
+    let leap = |year: u64| year % 4 == 0 && year % 100 != 0 || year % 400 == 0;
+    while days >= 365 + u64::from(leap(year)) {
+        days -= 365 + u64::from(leap(year));
+        year += 1;
+    }
+    let mut month = 0;
+    let february = 28 + u64::from(leap(year));
+    let lengths = [31, february, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    while days >= lengths[month] {
+        days -= lengths[month];
+        month += 1;
+    }
+    let (hour, minute, second) = (time / 3600, time / 60 % 60, time % 60);
+    let (month, day) = (month + 1, days + 1);
+    format!("{year}{month:02}{day:02}T{hour:02}{minute:02}{second:02}Z")
+}
+
+/// What the syncs have put on the box, and whether a whole one did. The last sync that names a
+/// path decides, so an earlier one has no say about a path that was retired or replaced since.
+fn recorded(record: &Record) -> BTreeMap<&str, (&Entry, bool)> {
+    let mut found = BTreeMap::new();
+    for sync in &record.syncs {
+        for change in &sync.changes {
+            match &change.new {
+                Some(new) => found.insert(change.path.as_str(), (new, sync.only.is_empty())),
+                None => found.remove(change.path.as_str()),
+            };
+        }
+    }
+    found
+}
+
+/// The entries of `live` that a recorded sync put there.
 pub(super) fn placed(record: &Record, live: &Tree) -> Tree {
-    let changes = record.syncs.iter().flat_map(|sync| &sync.changes);
-    changes
-        .filter_map(|change| Some((&change.path, change.new.as_ref()?)))
-        .filter(|(path, new)| live.get(*path) == Some(*new))
-        .map(|(path, new)| (path.clone(), new.clone()))
+    let recorded = recorded(record).into_iter();
+    recorded
+        .filter(|(path, (entry, _))| live.get(*path) == Some(*entry))
+        .map(|(path, (entry, _))| (path.to_owned(), entry.clone()))
         .collect()
+}
+
+/// The files and links that whole syncs put on the box where `wanted` has nothing, as they
+/// recorded them. A sync of named programs can be of a Wonderland or a Gus Kit that no
+/// commit of Breenix knows, so what only such a sync put there does not count. The shared
+/// library and the data that programs read stay too: programs of the box's own can need them.
+fn retired(record: &Record, wanted: &Tree) -> Tree {
+    recorded(record)
+        .into_iter()
+        .filter(|(_, (entry, whole))| {
+            *whole && matches!(entry.node, Node::File { .. } | Node::Link { .. })
+        })
+        .filter(|(path, _)| {
+            !wanted.contains_key(*path) && !is_data(path) && !LIBRARIES.contains(path)
+        })
+        .map(|(path, (entry, _))| (path.to_owned(), entry.clone()))
+        .collect()
+}
+
+/// Every link on the way from `path` to what it leads to in the end, and then that. `links`
+/// has the text of each link on the box.
+pub(super) fn way(links: &BTreeMap<String, String>, path: &str) -> Vec<String> {
+    let mut seen = Vec::new();
+    let mut at = String::new();
+    let mut parts: Vec<_> = path.split('/').rev().collect();
+    while let Some(part) = parts.pop() {
+        let above = at.rfind('/').unwrap_or(0);
+        match part {
+            "" | "." => continue,
+            ".." => {
+                at.truncate(above);
+                continue;
+            }
+            _ => {}
+        }
+        let above = at.len();
+        at = format!("{at}/{part}");
+        let Some(target) = links.get(&at) else {
+            continue;
+        };
+        seen.push(at.clone());
+        // More links than any system follows are a loop.
+        if seen.len() > 40 {
+            return seen;
+        }
+        at.truncate(if target.starts_with('/') { 0 } else { above });
+        parts.extend(target.split('/').rev());
+    }
+    seen.push(at);
+    seen
 }
 
 /// The wanted paths that the link at `path` needs: its target and the directories above it.
@@ -496,11 +596,11 @@ fn split(wanted: &Tree, live: &Tree) -> BTreeSet<String> {
 /// The differences to install. `only` holds commands, and paths of files that are none.
 /// Directories are created when missing and otherwise left alone.
 /// An old copy of a moved command goes only if it is still what a recorded sync put there.
-/// A whole sync also removes `busybox`, the names the survey found leading to BusyBox.
+/// A whole sync also retires `left`, the names that the survey found to be left over.
 pub(super) fn select(
     wanted: &Tree,
     live: &Tree,
-    busybox: &BTreeSet<String>,
+    left: &BTreeSet<String>,
     only: &[String],
     placed: &Tree,
 ) -> Result<Vec<Change>> {
@@ -559,10 +659,9 @@ pub(super) fn select(
         })
         .collect();
     if only.is_empty() {
-        // An old image's BusyBox names, from the survey. Directories stay.
+        // Directories stay.
         removed.extend(
-            busybox
-                .iter()
+            left.iter()
                 .filter(|path| !wanted.contains_key(*path))
                 .cloned(),
         );
@@ -651,7 +750,7 @@ together() {
 }
 identity() { stat -c '%d:%i' "$1" 2> /dev/null || :; }
 changed() { fail "changed on the box during the sync: $1"; }
-# Replace or remove only the file whose device and inode the record has for
+# Replace only the file whose device and inode the record has for
 # this path. With -T, the last name is taken as it is, even if it leads to a directory.
 expect() { [ "$(identity "$1")" = "$2" ] || changed "$1"; }
 place() {
@@ -664,18 +763,36 @@ place() {
         mv -fT "$1" "$2"
     fi
 }
-# The rename takes one file whole. If it is not the recorded one, it goes back.
-remove() {
-    expect "$1" "$2"
-    mv -fT "$1" "$3"
+# Whether what is in the folder $1 can move to $2: no link leads to $1, and both are on one
+# mount, as the link to a file of $2 shows.
+movable() (
+    cd -P "$1" 2> /dev/null && [ "$(pwd -P)" = "$1" ] || exit 1
+    name=./.userland-sync-probe-$$
+    ln -PT "$2/.probe" "$name" 2> /dev/null && rm -f "$name"
+)
+# Move $1, whose device and inode are $2, to $3. The shell stays in the folder that it entered,
+# so a link that takes the folder's place is not followed. The rename takes one file whole, with
+# whatever was written to it. If it is not the recorded one, it goes back.
+retire() {
+    mkdir -p "${3%/*}"
+    cd -P "${1%/*}" && [ "$(pwd -P)" = "${1%/*}" ] || changed "$1"
+    name=./${1##*/}
+    [ "$(identity "$name")" = "$2" ] || changed "$1"
+    mv -fT "$name" "$3"
     if [ "$(identity "$3")" != "$2" ]; then
-        ln -PT "$3" "$1" || fail "$1 is now at $3"
+        ln -PT "$3" "$name" || fail "$1 is now at $3"
         rm -f "$3"
         changed "$1"
     fi
-    rm -f "$3"
 }
-# Remove a sync's directory. A file that `remove` could not put back stays there.
+# Count in n what is at $1, and empty same if that is not $2.
+same() {
+    row=$(look "$1")
+    [ -n "$row" ] || return 0
+    n=$((n + 1))
+    [ "$row" = "$2" ] || same=
+}
+# Remove a sync's directory.
 clear() {
     set +f
     rm -rf "$1"/new-*
@@ -950,13 +1067,26 @@ impl Live<'_> {
     /// What a sync compares: the candidates, and for a whole sync an old image's BusyBox
     /// names: /bin/busybox, each name in its corpus directory, and each name in the corpus
     /// or a command directory that leads to BusyBox's file, itself or through symbolic
-    /// links. Only those are read, so the survey hashes no other command. The second
-    /// result is the BusyBox names, which a whole sync removes.
-    pub fn survey(&self, wanted: &Tree, only: &[String]) -> Result<(Tree, BTreeSet<String>)> {
-        let mut tree = self.inventory(&candidates(wanted))?;
+    /// links. Only those are read, so the survey hashes no other command. A whole sync also
+    /// looks at what earlier ones put where `wanted` has nothing. The second result is what
+    /// it retires: the BusyBox names, and each of those paths that still has the recorded
+    /// file, by its inode, bytes, mode, and owner. Any other file there is not the sync's.
+    pub fn survey(
+        &self,
+        wanted: &Tree,
+        only: &[String],
+        record: &Record,
+    ) -> Result<(Tree, BTreeSet<String>)> {
+        let mut paths = candidates(wanted);
         if !only.is_empty() {
-            return Ok((tree, BTreeSet::new()));
+            return Ok((self.inventory(&paths)?, BTreeSet::new()));
         }
+        let retired = retired(record, wanted);
+        paths.extend(retired.keys().cloned());
+        let mut tree = self.inventory(&paths)?;
+        let ours = retired.into_iter();
+        let ours = ours.filter(|(path, entry)| tree.get(path) == Some(entry));
+        let ours: Vec<_> = ours.map(|(path, _)| path).collect();
         let busybox = quote(&self.at(OLD_BUSYBOX));
         let corpus = quote(&self.at(OLD_CORPUS));
         // The three patterns cover hidden names too. An unmatched pattern stays as it is
@@ -975,7 +1105,7 @@ impl Live<'_> {
         // The script runs with globbing off. BusyBox is the file at either of its own
         // names, and a name is BusyBox's when the file it leads to has the same device
         // and inode.
-        let (found, boxes) = self.lines(&format!(
+        let (found, mut left) = self.lines(&format!(
             "look {busybox}\nset +f\nfor name in{in_corpus}; do look \"$name\"; done\n\
              if [ -L {busybox} ] || [ -f {busybox} ]; then printf 'busybox\\t%s\\n' {busybox}; fi\n\
              boxes=\nfor name in {busybox} {corpus}/busybox; do\n\
@@ -989,7 +1119,134 @@ impl Live<'_> {
              done\nfi\nset -f\n"
         ))?;
         tree.extend(found);
-        Ok((tree, boxes))
+        left.extend(ours);
+        Ok((tree, left))
+    }
+
+    /// Take from `changes` each path to retire that the box still uses, or that cannot be moved, and
+    /// say why it stays. In use is what a link that stays leads to, over any number of links, with
+    /// all that is in a folder at the end, and what a file in /etc or a crontab names by its whole
+    /// path, such as a login shell or a service's program. A path that is only the beginning of
+    /// such a name stays too.
+    pub fn keep(&self, changes: &mut Vec<Change>) -> Result<BTreeMap<String, String>> {
+        let gone = changes.iter().filter(|change| change.new.is_none());
+        let gone: BTreeSet<_> = gone.map(|change| change.path.clone()).collect();
+        let mut stays = BTreeMap::new();
+        if gone.is_empty() {
+            return Ok(stays);
+        }
+        let shelter = quote(&self.at(RETIRED));
+        let names: String = gone.iter().map(|path| format!(" {}", quote(path))).collect();
+        let above = |path: &String| path.rsplit_once('/').map(|(above, _)| above.to_owned());
+        let folders: BTreeSet<_> = gone.iter().filter_map(above).collect();
+        let look: String = folders
+            .iter()
+            .map(|parent| {
+                let there = quote(&self.at(parent));
+                format!(
+                    "movable {there} {shelter} || printf 'fixed\\t%s\\n' {}\n",
+                    quote(parent)
+                )
+            })
+            .collect();
+        // grep says 1 when it finds nothing. With any other trouble, everything stays.
+        let found = self.script(&format!(
+            "mkdir -p -m 700 {shelter}\n: > {shelter}/.probe\n\
+             if movable {shelter} {shelter}; then :\n{look}else echo fixed; fi\n\
+             rm -f {shelter}/.probe\n\
+             for place in {} {}; do\n[ -d \"$place\" ] || continue\n\
+             printf '%s\\n'{names} | grep -rhoaF -f - \"$place\" || [ $? = 1 ] || echo unread\ndone\n",
+            quote(&self.at("/etc")),
+            quote(&self.at("/var/spool/cron"))
+        ))?;
+        let found: BTreeSet<_> = lines(&found).collect();
+        for path in &gone {
+            let parent = above(path).unwrap_or_default();
+            let why = if found.contains("unread") {
+                "because /etc cannot be read whole"
+            } else if found.contains("fixed") || found.contains(&format!("fixed\t{parent}")) {
+                "whose folder is behind a link or on another mount than /var/lib/breenix/retired"
+            } else if found.contains(path) {
+                "which a file in /etc or a crontab names"
+            } else {
+                continue;
+            };
+            stays.insert(path.clone(), why.to_owned());
+        }
+        // A folder can go during the reading.
+        let top = if self.root.is_empty() { "/" } else { self.root };
+        let found = self.script(&format!(
+            "find {} -xdev -type l 2> /dev/null || [ $? = 1 ]\n",
+            quote(top)
+        ))?;
+        let paths = lines(&found).filter_map(|path| Some(path.strip_prefix(self.root)?.to_owned()));
+        let paths: Vec<_> = paths.collect();
+        let mut links = BTreeMap::new();
+        for (path, entry) in self.inventory(&paths)? {
+            if let Node::Link { target } = entry.node {
+                links.insert(path, target);
+            }
+        }
+        for change in changes.iter() {
+            match change.new.as_ref().map(|new| &new.node) {
+                Some(Node::Link { target }) => links.insert(change.path.clone(), target.clone()),
+                Some(_) => links.remove(&change.path),
+                None => None,
+            };
+        }
+        // What was retired before needs nothing more.
+        let starts = links.keys().filter(|path| !gone.contains(*path) && !path.starts_with(RETIRED));
+        let mut starts: Vec<_> = starts.chain(stays.keys()).cloned().collect();
+        while let Some(start) = starts.pop() {
+            let way = way(&links, &start);
+            // A link to a folder needs what is in it. One to / tells nothing.
+            let folder = way.last().filter(|end| !end.is_empty());
+            let folder = folder.map(|end| format!("{end}/"));
+            let needs = |path: &str| {
+                way.iter().any(|on| on == path)
+                    || folder.as_ref().is_some_and(|folder| path.starts_with(folder))
+            };
+            for path in gone.iter().filter(|path| needs(path)) {
+                if !stays.contains_key(path) {
+                    stays.insert(path.clone(), format!("which {start} leads to"));
+                    starts.push(path.clone());
+                }
+            }
+        }
+        changes.retain(|change| change.new.is_some() || !stays.contains_key(&change.path));
+        Ok(stays)
+    }
+
+    /// Of the folders of retired files, only the newest few stay. An older one goes, unless
+    /// something in it is not what its sync recorded. Returns the older ones that stay.
+    pub fn prune(&self, record: &Record) -> Result<Vec<String>> {
+        let shelter = quote(&self.at(RETIRED));
+        let there = self.script(&format!("if [ -d {shelter} ]; then ls -A {shelter}; fi\n"))?;
+        let there: BTreeSet<_> = lines(&there).collect();
+        let syncs = record.syncs.iter().rev();
+        let syncs = syncs.filter(|sync| there.contains(&sync.retired_name()));
+        let mut stay = Vec::new();
+        for sync in syncs.skip(RETIRED_FOLDERS) {
+            let folder = self.at(&sync.retired_folder());
+            let (mut check, mut remove) = (String::new(), String::new());
+            for (path, entry) in sync.retires() {
+                let path = format!("{folder}{path}");
+                let row = quote(&row(&path, entry));
+                let path = quote(&path);
+                check.push_str(&format!("same {path} {row}\n"));
+                remove.push_str(&format!("rm -f {path}\n"));
+            }
+            let folder = quote(&folder);
+            let said = self.script(&format!(
+                "same=1 n=0\n{check}\
+                 if [ -n \"$same\" ] && [ $(find {folder} ! -type d | wc -l) -eq $n ]; then\n{remove}\
+                 find {folder} -depth -type d -exec rmdir {{}} \\;\nelse echo stays; fi\n"
+            ))?;
+            if !said.is_empty() {
+                stay.push(sync.retired_folder());
+            }
+        }
+        Ok(stay)
     }
 
     /// The entries that `look` lines describe, and the paths that `busybox` lines name.
@@ -1101,6 +1358,17 @@ impl Live<'_> {
         Ok((record, pending))
     }
 
+    /// Take from the record of the last sync, which stopped, what it did not get to. That is still as
+    /// the syncs before it left it.
+    pub fn reached(&self, record: &mut Record) -> Result<()> {
+        if let Some(sync) = record.syncs.last_mut() {
+            let live = self.inventory(sync.changes.iter().map(|change| &change.path))?;
+            let done = |change: &Change| live.get(&change.path) == change.new.as_ref();
+            sync.changes.retain(done);
+        }
+        Ok(())
+    }
+
     /// Put each change's `new` node in place, and record what `programs` then are. `files`
     /// holds the new bytes, by path.
     /// A sync that stops partway needs no undoing: the next one installs what still differs.
@@ -1192,6 +1460,7 @@ impl Live<'_> {
         let parents: BTreeSet<_> = sync
             .changes
             .iter()
+            .filter(|change| change.new.is_some())
             .filter_map(|change| Some(change.path.rsplit_once('/')?.0))
             .filter(|parent| !created.contains(parent))
             .collect();
@@ -1207,11 +1476,17 @@ impl Live<'_> {
         let mut sent = Vec::new();
         let mut prepare = String::new();
         let mut commit = String::new();
+        let retired = self.at(&sync.retired_folder());
+        if sync.retires().next().is_some() {
+            let shelter = quote(&self.at(RETIRED));
+            let folder = quote(&retired);
+            commit.push_str(&format!("mkdir -p -m 700 {shelter}\nmkdir {folder}\n"));
+        }
         for (index, change) in sync.changes.iter().enumerate() {
             let path = quote(&self.at(&change.path));
             let Some(new) = &change.new else {
-                let gone = quote(&self.at(&sync.gone_file(index)));
-                commit.push_str(&format!("remove {path} {} {gone}\n", inode(&change.old)));
+                let to = quote(&format!("{retired}{}", change.path));
+                commit.push_str(&format!("retire {path} {} {to}\n", inode(&change.old)));
                 continue;
             };
             let stage = quote(&self.at(&sync.new_file(index)));
@@ -1270,6 +1545,22 @@ impl Live<'_> {
         self.put_record(RECORD, &record)?;
         self.script(&format!("rm -f {}\nsync\n", quote(&self.state(PENDING))))?;
         Ok(record)
+    }
+}
+
+/// What `look` prints for a file or a link.
+fn row(path: &str, entry: &Entry) -> String {
+    let inode = &entry.inode;
+    match &entry.node {
+        Node::File {
+            sha256,
+            size,
+            mode,
+            uid,
+            gid,
+        } => format!("file\t{path}\t{inode} {mode} {uid} {gid} {size} {sha256}"),
+        Node::Link { target } => format!("link\t{path}\t{inode} {target}"),
+        Node::Dir { .. } | Node::Other => String::new(),
     }
 }
 
@@ -2228,15 +2519,20 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
 
     on_box(&mut |live, image| {
         // The box was free for other work during the build.
-        let (record, stopped) = live.record(&image)?;
+        let (mut record, stopped) = live.record(&image)?;
         if stopped {
+            live.reached(&mut record)?;
             eprintln!("bdev: the last sync stopped partway; this one starts from what it left");
         }
-        let (found, busybox) = live.survey(&wanted, &only)?;
-        let changes = select(&wanted, &found, &busybox, &only, &placed(&record, &found))?;
+        let (found, left) = live.survey(&wanted, &only, &record)?;
+        let mut changes = select(&wanted, &found, &left, &only, &placed(&record, &found))?;
+        let stays = live.keep(&mut changes)?;
+        for (path, why) in &stays {
+            eprintln!("KEEP {path}, {why}");
+        }
         for change in &changes {
             let label = match (&change.old, &change.new) {
-                (_, None) => "REMOVE",
+                (_, None) => "RETIRE",
                 (None, _) => "ADD",
                 _ => "REPLACE",
             };
@@ -2246,8 +2542,9 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
             );
         }
         for path in found.keys().filter(|path| !wanted.contains_key(*path)) {
-            if only.is_empty() && !changes.iter().any(|change| change.path == *path) {
-                eprintln!("KEEP {path}, which no recorded sync installed");
+            let named = stays.contains_key(path) || changes.iter().any(|c| c.path == *path);
+            if only.is_empty() && !named {
+                eprintln!("KEEP {path}, a file that no recorded sync put there");
             }
         }
         let has = |(name, program)| record.programs.get(name) == Some(program);
@@ -2274,6 +2571,15 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
         let record = installed.map_err(|error| {
             format!("{error}\nrun sync-userland again; it installs what still differs")
         })?;
+        if let Some(sync) = record.syncs.last() {
+            let (count, folder) = (sync.retires().count(), sync.retired_folder());
+            if count > 0 {
+                eprintln!("bdev: moved {count} files to {folder}. mv brings one back");
+            }
+        }
+        for folder in live.prune(&record)? {
+            eprintln!("KEEP {folder}, where something is not as the sync recorded it");
+        }
         for Outdated { pid, name, files } in live.outdated()? {
             let files = files.join(", ");
             eprintln!("bdev: {name} (process {pid}) still runs the old {files}");
