@@ -578,8 +578,8 @@ fn shared_lost_name(object: Arc<ShmObject>) {
 /// rename(2) in /dev/shm, where the name `to` held `over` before.
 #[cold]
 pub fn shared_renamed(object: &ShmObject, from: &str, to: &str, over: Option<Arc<ShmObject>>) {
-    let side = |name: &'_ str| Side(Key::shared_folder(), name.as_bytes());
-    renamed(&side(from), &side(to), Key::shared(object), false, || over.into_iter().for_each(shared_lost_name));
+    let [from, to] = [from, to].map(|name| Side(Key::shared_folder(), name.as_bytes()));
+    renamed(&from, &to, Key::shared(object), false, || over.into_iter().for_each(shared_lost_name));
 }
 
 /// The filesystem whose VNodes have this `mount`, or the one that a program serves,

@@ -153,6 +153,8 @@ pub mod mount_table;
 pub mod procfs_report;
 #[path = "../../test-support/notify.rs"]
 pub mod notify;
+#[path = "../../test-support/sleep_mutex.rs"]
+pub mod sleep_mutex;
 pub mod fs {
     pub use crate::notify;
     pub mod procfs {
@@ -334,23 +336,7 @@ pub mod ipc {
         use crate::task::waitqueue::WaitQueue;
         pub static INPUT_READERS: std::sync::LazyLock<WaitQueue> = std::sync::LazyLock::new(WaitQueue::new);
     }
-    pub mod sleep_mutex {
-        /// How many have found one of these entered, and waited.
-        pub static WAITED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        pub struct SleepMutex<T>(std::sync::Mutex<T>);
-        impl<T> SleepMutex<T> {
-            pub const fn new(value: T) -> Self {
-                Self(std::sync::Mutex::new(value))
-            }
-            pub fn enter(&self) -> Result<std::sync::MutexGuard<'_, T>, u64> {
-                if let Ok(entered) = self.0.try_lock() {
-                    return Ok(entered);
-                }
-                WAITED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                Ok(self.0.lock().unwrap())
-            }
-        }
-    }
+    pub use crate::sleep_mutex;
     /// The initial IPC namespace, the one each of the host's processes is in.
     pub mod namespace {
         pub use crate::mq_allocation::initial as current;

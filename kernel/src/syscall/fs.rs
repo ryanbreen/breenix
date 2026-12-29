@@ -4973,6 +4973,10 @@ pub fn sys_utimensat(dirfd: i32, path_ptr: u64, times_ptr: u64, flags: u32) -> S
         (None, Some(_)) => IN_MODIFY,
         (Some(_), Some(_)) => IN_ATTRIB,
     };
+    let cred = match current_file_credentials() {
+        Ok(cred) => cred,
+        Err(errno) => return SyscallResult::Err(errno),
+    };
     let by_descriptor = |entry: Result<crate::ipc::fd::FileDescriptor, u64>| {
         let inode = entry.and_then(|entry| super::metadata::entry_inode(&entry).map(|inode| (entry, inode)));
         match inode {
@@ -4982,10 +4986,6 @@ pub fn sys_utimensat(dirfd: i32, path_ptr: u64, times_ptr: u64, flags: u32) -> S
             }
             Err(errno) => SyscallResult::Err(errno),
         }
-    };
-    let cred = match current_file_credentials() {
-        Ok(cred) => cred,
-        Err(errno) => return SyscallResult::Err(errno),
     };
 
     // Determine the target inode

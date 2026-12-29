@@ -217,7 +217,7 @@ fn pathname(fd: i32, pathname: u64, follow: bool, empty: bool, change: Change) -
     // proc_pid_fd(5): the link leads to the open object itself.
     if let (namei::Target::Virtual, Some(held)) = (resolved.target, resolved.held.as_ref()) {
         return match held.try_snapshot() {
-            Ok(entry) => super::fs::tell_at(by_entry(entry, change), &resolved, event(change)),
+            Ok(entry) => super::fs::tell_at(by_entry(&entry, change), &resolved, event(change)),
             Err(errno) => SyscallResult::Err(errno as u64),
         };
     }
