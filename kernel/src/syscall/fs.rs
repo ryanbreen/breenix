@@ -2723,6 +2723,13 @@ fn open_procfs(path: &str, flags: u32, through: Option<&MountHold>) -> SyscallRe
         if flags & (0x3 | O_TRUNC) != O_RDONLY && attrs.permissions() & 0o200 == 0 {
             return SyscallResult::Err(super::errno::EROFS as u64);
         }
+    } else if flags & (3 | O_TRUNC) != O_RDONLY {
+        // The mode keeps out all but the superuser, whose write then fails (EIO).
+        let (uid, gid) = crate::fs::procfs::owner(path);
+        let attrs = crate::fs::attrs::InodeAttrs::new(virtual_node::proc_mode(normalized), uid, gid);
+        if let Err(error) = current_file_credentials().and_then(|cred| check_open_access(attrs, flags, &cred)) {
+            return SyscallResult::Err(error);
+        }
     }
 
     // Regular file open
