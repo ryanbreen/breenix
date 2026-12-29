@@ -4000,7 +4000,13 @@ fn read_file_at(
         Some(Some(Ok(read))) => read.bytes,
         _ => 0,
     };
-    let size = fs.getattr(node.ino).map_err(u64::from)?.size;
+    let size = match fs.getattr(node.ino) {
+        Ok(attrs) => attrs.size,
+        // The caller has these bytes, so the call reports them, and the next
+        // one the error.
+        Err(_) if copied != 0 => return Ok(copied as u64),
+        Err(error) => return Err(error.into()),
+    };
     let to_read = (count.min(size.saturating_sub(position)) as usize).max(copied);
     let direct = |offset, at: usize, len| {
         let user = buf_ptr.checked_add(at as u64)?;
