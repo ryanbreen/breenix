@@ -589,8 +589,8 @@ work is milestone G0.
   G0 did. The result is a self-contained `QEMU-GL.app` (it loads nothing from Homebrew) whose `PINS` file
   records every source pin and bundled library version, with every component's licence texts; the docs note
   is `docs/gui/qemu-gl.md`.
-- **ANGLE's backend:** ANGLE renders on Metal only when `ANGLE_DEFAULT_PLATFORM=metal`, as UTM sets it;
-  without it ANGLE picks its OpenGL backend. The launcher sets it.
+- **ANGLE's backend:** Metal. Since bundle b14, QEMU asks for it by name. Before, it took
+  `ANGLE_DEFAULT_PLATFORM=metal`, which the launchers set ([qemu-gl.md](qemu-gl.md)).
 - **The renderer context is OpenGL ES 3.0.** ANGLE gives virglrenderer an OpenGL ES 3.0 context (`GL_VERSION`
   reads `OpenGL ES 3.0.0 (ANGLE …)`), so virglrenderer runs in its GLES mode, and every pipeline in the
   profile must run on what that mode offers. The G0 spike's pipelines (integer texel fetch, 32-bit integer
@@ -624,8 +624,8 @@ work is milestone G0.
   4. the same binary forced onto a software renderer runs the same guest, and the gate refuses that run
      naming the software renderer. WebKit's ANGLE has no SwiftShader backend, and Mesa's llvmpipe cannot
      stand in (UTM's SPICE and Cocoa displays need ANGLE's IOSurface support), so the planted run uses
-     Apple's software OpenGL renderer through ANGLE's OpenGL backend
-     (`scripts/qemu-gl/plant-software-renderer.sh`, booted with an empty `ANGLE_DEFAULT_PLATFORM`).
+     Apple's software OpenGL renderer through ANGLE's OpenGL backend. Bundles from b14 on have no way to
+     that backend, so the planted copy is gone.
 
 #### 1.6.2 Parallels
 
