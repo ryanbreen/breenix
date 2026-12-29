@@ -407,3 +407,132 @@ fn a_file_with_a_hole_is_not_whole() {
         assert_eq!(fs.is_whole(&node), Ok(whole), "{}", String::from_utf8_lossy(name));
     }
 }
+
+/// Who shut out a user in a list, and did it so that the mode says otherwise,
+/// does not let the user in when the list is damaged. `at` is where a byte of the
+/// attributes is, and `seen` whether damage there can be seen at all.
+#[test]
+fn damaged_attributes_are_never_the_absence_of_a_list() {
+    let files = [("empty", Vec::new()), ("mixed", mixed(6))];
+    // In an inode of 256 bytes, and in a block.
+    for (inode, first) in [("256", 4), ("128", 32)] {
+        let made = image("damaged", inode, &files, "write empty f\nset_inode_field f uid 3\nset_inode_field f gid 4\n\
+            set_inode_field f mode 0100660\nea_set f user.color blue\nea_set -f mixed f system.posix_acl_access\n");
+        let long = |at: usize| u32::from_le_bytes(made[at..at + 4].try_into().unwrap()) as usize;
+        let ino = find(&*mount(&Image::new(made.clone())), b"f") as usize;
+        let size: usize = inode.parse().unwrap();
+        let own = long(2 * 1024 + 8) * 1024 + (ino - 1) * size;
+        let base = if size == 256 { own + 160 } else { long(own + 104) * 1024 };
+        assert_eq!(long(base), 0xea02_0000);
+        // Values count from the start of a block, and from behind the magic of an inode.
+        let (start, room) = if size == 256 { (base + 4, 92) } else { (base, 1024) };
+        // Of 24 bytes, and of 16, in the order that they have here.
+        let color = base + first;
+        assert_eq!((made[color], &made[color + 16..color + 21]), (5, &b"color"[..]));
+        let list = color + 24;
+        assert_eq!((made[list], made[list + 1], long(list + 16)), (0, 2, 0));
+        let word = |at: usize| usize::from(u16::from_le_bytes([made[at], made[at + 1]]));
+        let (offset, length) = (word(list + 2), long(list + 8));
+        let (other, short) = (word(color + 2), long(color + 8));
+        assert_eq!((length, short), (4 + 4 * 4 + 2 * 8, 4));
+
+        let mut cases: Vec<(String, usize, usize, usize, bool)> = Vec::new();
+        let mut case = |what: &str, at, bytes, value: usize, seen| cases.push((format!("{what} {value}"), at, bytes, value, seen));
+        for value in 0..=255 {
+            if value != 5 {
+                // A name that is some bytes shorter hides nothing.
+                case("the length of the first name", color, 1, value, value > 5);
+            }
+            if value != 0 {
+                case("the length of the list's name", list, 1, value, true);
+            }
+        }
+        for (what, at, was, seen) in [("the list's offset", list + 2, offset, true), ("the other offset", color + 2, other, false)] {
+            for value in [0, first, list - start, list - start + 16, was - 4, was - 1, was + 1, was + 4, room - 3, room, 0xfffc, 0xffff] {
+                if value != was {
+                    let within = value >= list - start + 20 && value + 4 <= room && (value + 4 <= offset || value >= offset + length);
+                    case(what, at, 2, value, seen || !within);
+                }
+            }
+        }
+        for (what, at, was, seen) in [("the list's size", list + 8, length, true), ("the other size", color + 8, short, false)] {
+            for value in [0, 1, was - 1, was + 1, was - 4, was + 4, room, 1 << 16, 0x7fff_ffff, 0xffff_fffc, 0xffff_ffff] {
+                case(what, at, 4, value, seen || value > was);
+            }
+        }
+        case("the list's inode", list + 4, 4, 13, true);
+        case("the other inode", color + 4, 4, 13, true);
+        case("the list's index", list + 1, 1, 1, true);
+        case("the end", list + 16, 1, 1, true);
+        case("the list's version", start + offset, 4, 2, true);
+        case("a tag of the list", start + offset + 4, 2, 0x40, true);
+        if size == 256 {
+            for value in [30, 34] {
+                case("how much longer the inode is", own + 128, 2, value, true);
+            }
+        }
+        let whole = Acl::parse(&mixed(6)).unwrap().unwrap();
+        let ino = ino as u64;
+        if size == 256 {
+            // With more than it has, nothing of the inode counts.
+            for value in [132u16, 0xfffc, 0xffff] {
+                let mut now = made.clone();
+                now[own + 128..own + 130].copy_from_slice(&value.to_le_bytes());
+                let fs = mount(&Image::new(now));
+                assert_eq!((fs.getattr(ino).err(), chmod(&*fs, ino, 0o644)), (Some(Errno(EIO)), Err(Errno(EIO))), "{value}");
+            }
+        }
+        for (what, at, bytes, value, seen) in cases {
+            let mut now = made.clone();
+            now[at..at + bytes].copy_from_slice(&value.to_le_bytes()[..bytes]);
+            let image = Image::new(now);
+            let fs = mount(&image);
+            let fs = &*fs;
+            let what = format!("{inode}: {what}");
+            let (named, group) = (rights(fs, ino, 1000, 9), rights(fs, ino, 8, 4));
+            let attrs = fs.getattr(ino).unwrap().attrs;
+            assert!(may(&Credentials::kernel(), fs, ino, attrs, 6), "{what}: root");
+            let before = image.0.lock().unwrap().clone();
+            match fs.posix_acl(ino, false) {
+                Err(error) => {
+                    assert_eq!((error, named, group), (Errno(EIO), 0, 0), "{what}");
+                    assert_eq!(chmod(fs, ino, 0o644), Err(Errno(EIO)), "{what}");
+                    assert!(*image.0.lock().unwrap() == before, "{what}: a refused chmod wrote");
+                }
+                Ok(list) => {
+                    assert!(!seen, "{what}: it was not seen");
+                    let list = list.unwrap_or_else(|| panic!("{what}: no list")).1;
+                    assert_eq!((list, named, group), (whole.try_clone().unwrap(), 4, 0), "{what}");
+                }
+            }
+            // The rest of the volume goes on.
+            let folder = fs.root().unwrap();
+            fs.create(folder, b"new", NewNode::Regular { attrs: InodeAttrs::new(0o600, 3, 4) }).unwrap_or_else(|error| panic!("{what}: {error:?}"));
+        }
+    }
+}
+
+/// A list in the inode and a damaged block besides: the block is found before the
+/// list in the inode is changed.
+#[test]
+fn damage_in_the_block_stops_a_chmod_before_the_inode() {
+    let mut long = vec![7; 700];
+    long[0] = 1;
+    let files = [("empty", Vec::new()), ("mixed", mixed(6)), ("long", long)];
+    let made = image("both", "256", &files, "write empty f\nset_inode_field f uid 3\nset_inode_field f gid 4\n\
+        set_inode_field f mode 0100660\nea_set -f mixed f system.posix_acl_access\nea_set -f long f user.long\n");
+    let ino = find(&*mount(&Image::new(made.clone())), b"f");
+    let long = |at: usize| u32::from_le_bytes(made[at..at + 4].try_into().unwrap()) as usize;
+    let block = long(long(2 * 1024 + 8) * 1024 + (ino as usize - 1) * 256 + 104) * 1024;
+    assert_eq!((long(block), made[block + 32]), (0xea02_0000, 4));
+    let mut now = made.clone();
+    now[block + 32] = 200;
+    let image = Image::new(now.clone());
+    let fs = mount(&image);
+    assert_eq!(chmod(&*fs, ino, 0o644), Err(Errno(EIO)));
+    assert_eq!((fs.posix_acl(ino, false).err(), rights(&*fs, ino, 1000, 9)), (Some(Errno(EIO)), 0));
+    let (table, bytes) = (long(2 * 1024 + 8) * 1024, image.0.lock().unwrap());
+    assert!(bytes[table..table + 64 * 256] == now[table..table + 64 * 256], "an inode was written");
+    drop(bytes);
+    fs.create(fs.root().unwrap(), b"new", NewNode::Regular { attrs: InodeAttrs::new(0o600, 3, 4) }).unwrap();
+}

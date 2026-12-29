@@ -15,11 +15,12 @@ use alloc::vec::Vec;
 const RECOVER: u32 = 0x4;
 const META_BG: u32 = 0x10;
 const BIT_64: u32 = 0x80;
+const EA_INODE: u32 = 0x400;
 const CSUM_SEED: u32 = 0x2000;
 /// All of them that this reads: a journal to replay, META_BG, extents, 64BIT,
 /// multiple-mount protection, FLEX_BG, large attributes, a checksum seed, large
 /// directories, and inline data.
-pub(super) const READABLE: u32 = RECOVER | META_BG | 0x40 | BIT_64 | 0x100 | 0x200 | 0x400 | CSUM_SEED | 0x4000 | 0x8000;
+pub(super) const READABLE: u32 = RECOVER | META_BG | 0x40 | BIT_64 | 0x100 | 0x200 | EA_INODE | CSUM_SEED | 0x4000 | 0x8000;
 /// `s_feature_compat`: there is a journal, and copies of the superblock in two
 /// groups alone.
 const JOURNAL: u32 = 0x4;
@@ -81,6 +82,11 @@ impl Ext2Superblock {
             0 => sum(!0, &[&{ self.identity }[..16]]),
             _ => self.later(0x270),
         })
+    }
+
+    /// Whether an attribute can have its value in an inode of its own.
+    pub(super) fn has_attribute_inodes(&self) -> bool {
+        self.s_rev_level != 0 && { self.s_feature_incompat } & EA_INODE != 0
     }
 
     /// Whether the superblock is as it was written, as far as that can be told.
@@ -277,10 +283,11 @@ pub(super) fn extent<B: BlockDevice + ?Sized>(
 
 /// The contents that lie behind an inode of `raw` bytes, in the attribute
 /// `system.data`.
-fn behind(raw: &[u8]) -> Option<&[u8]> {
-    let area = xattr::behind(raw)?;
-    let entry = xattr::entries(area).find(|entry| entry.index == 7 && entry.name == b"data" && entry.inode == 0)?;
-    area.get(entry.start..entry.start.checked_add(entry.size)?)
+fn behind(raw: &[u8]) -> Result<&[u8], &'static str> {
+    let Some(start) = xattr::behind(raw)? else { return Ok(&[]) };
+    let area = &raw[start..];
+    let entry = xattr::entries(area, 0, true)?.find(|entry| entry.index == 7 && entry.name == b"data" && entry.inode == 0);
+    Ok(entry.and_then(|entry| area.get(entry.start..entry.start.checked_add(entry.size)?)).unwrap_or(&[]))
 }
 
 /// What a file or a directory holds, if it holds it in its inode. A directory
@@ -298,7 +305,7 @@ pub(super) fn inline<B: BlockDevice + ?Sized>(
     read_ext2_block(device, inode.i_faddr, size, &mut block[..size])?;
     let index = { inode.i_osd1 }.wrapping_sub(1) % superblock.s_inodes_per_group;
     let raw = &block[index as usize * superblock.inode_size() % size..][..superblock.inode_size()];
-    let (head, rest) = (&raw[40..100], behind(raw).unwrap_or(&[]));
+    let (head, rest) = (&raw[40..100], behind(raw).map_err(|_| BlockError::IoError)?);
     let mut text = Vec::new();
     text.try_reserve_exact(24 + head.len() + rest.len()).map_err(|_| BlockError::OutOfMemory)?;
     if inode.is_dir() {

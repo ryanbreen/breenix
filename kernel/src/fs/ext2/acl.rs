@@ -38,11 +38,8 @@ fn encode(acl: &Acl) -> Result<Vec<u8>, &'static str> {
 /// the permission bits of `mode`. Values count from the start of `bytes`.
 /// Returns whether that changed it.
 fn change(bytes: &mut [u8], first: usize, hashed: bool, mode: u32) -> Result<bool, &'static str> {
-    let Some(entry) = xattr::entries(&bytes[first..]).find(|entry| entry.index == ACCESS) else { return Ok(false) };
-    if entry.inode != 0 {
-        return Err(xattr::DAMAGED);
-    }
-    let (at, value) = (first + entry.at, entry.start..entry.start + entry.size);
+    let Some(entry) = xattr::entries(bytes, first, false)?.find(|entry| entry.index == ACCESS) else { return Ok(false) };
+    let (at, value) = (entry.at, entry.start..entry.start + entry.size);
     let stored = bytes.get_mut(value).ok_or(xattr::DAMAGED)?;
     let mut acl = decode(stored).map_err(|_| NO_MEMORY)?.ok_or(xattr::DAMAGED)?;
     acl.set_mode(mode);
@@ -99,7 +96,7 @@ impl Ext2Fs {
                 DEFAULT if inode.is_dir() => posix_acl::DEFAULT,
                 _ => 0,
             };
-            Ok(true)
+            Ok(())
         });
         if read.is_err() {
             lists = posix_acl::ACCESS | if inode.is_dir() { posix_acl::DEFAULT } else { 0 };
@@ -122,7 +119,8 @@ impl Ext2Fs {
             return Ok(None);
         }
         let stored = self.attribute(ino, name).map_err(errno)?.ok_or(Errno(EIO))?;
-        let acl = decode(&stored)?.ok_or(Errno(EIO))?;
+        let acl = decode(&stored)?.ok_or(xattr::DAMAGED);
+        let acl = self.told(ino, acl).map_err(errno)?;
         if !default && (acl.mode_bits() ^ attrs.mode) & 0o777 != 0 {
             return Err(Errno(EIO));
         }
@@ -163,7 +161,7 @@ impl Ext2Fs {
         if result.is_err() && begun {
             self.take_back_access(ino, was);
         }
-        result
+        self.told(ino, result)
     }
 
     /// After a change that failed, the list has the bits of `mode` again.
@@ -188,22 +186,27 @@ impl Ext2Fs {
     fn write_access(&mut self, ino: u32, mode: u32, begun: &mut bool) -> Result<(), &'static str> {
         let failed = |error| super::block_group::device_error("Failed to write inode")(error);
         let old = self.read_inode(ino)?;
+        // What the block becomes comes first, so that damage in it is found before
+        // anything is written.
+        let size = self.superblock.block_size();
+        let (mut was, mut now, mut other) = ([0; 4096], [0; 4096], false);
+        if old.i_file_acl != 0 {
+            self.attributes_block(&old, &mut was[..size])?;
+            now[..size].copy_from_slice(&was[..size]);
+            other = change(&mut now[..size], xattr::HEADER, true, mode)?;
+        }
         let mut result = Ok(false);
         Ext2Inode::change_raw(self.device.as_ref(), ino, &self.superblock, &self.block_groups, |bytes| {
-            let Some(first) = xattr::behind(bytes).map(|area| bytes.len() - area.len()) else { return false };
-            result = change(&mut bytes[first..], 0, false, mode);
+            result = match xattr::behind(bytes) {
+                Ok(Some(start)) => change(&mut bytes[start..], 0, false, mode),
+                Ok(None) => Ok(false),
+                Err(error) => Err(error),
+            };
             *begun = result == Ok(true);
             *begun
         })
         .map_err(failed)?;
-        if result? || old.i_file_acl == 0 {
-            return Ok(());
-        }
-        let size = self.superblock.block_size();
-        let (mut was, mut now) = ([0; 4096], [0; 4096]);
-        self.attributes_block(&old, &mut was[..size])?;
-        now[..size].copy_from_slice(&was[..size]);
-        if !change(&mut now[..size], xattr::HEADER, true, mode)? {
+        if result? || !other {
             return Ok(());
         }
         // The hash of all of them, by which another system finds a block that

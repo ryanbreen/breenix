@@ -6,20 +6,40 @@
 use super::file::TailBatch;
 use super::{Ext2Fs, Ext2Inode};
 use crate::block::{BlockDevice, BlockError};
-use alloc::{collections::BTreeSet, sync::{Arc, Weak}};
+use alloc::{collections::BTreeMap, sync::{Arc, Weak}};
 use spin::Mutex;
 
 /// Bound one tail snapshot; the caller also budgets staging across orphans.
 /// Each one waits for a barrier, so a big file goes in steps this long.
 pub(super) const BATCH_BLOCKS: usize = 1024;
 
-static QUARANTINE: Mutex<BTreeSet<(usize, bool, u32)>> = Mutex::new(BTreeSet::new());
+/// The blocks and inodes that are not handed out, whatever their bit says, each
+/// with how many hold it: damage can make two files give the same one back.
+/// What is given back is held until its bit and the counts are on the disk. A
+/// write that fails can have landed, so until a next try has ended well nobody
+/// else sets a bit that this try would clear. Without a next try it is held
+/// until the volume is mounted anew.
+static QUARANTINE: Mutex<BTreeMap<(usize, bool, u32), usize>> = Mutex::new(BTreeMap::new());
+
+/// Do not hand out inode (`inode`) or block `number`.
+pub(super) fn hold<B: BlockDevice + ?Sized>(device: &B, inode: bool, number: u32) {
+    *QUARANTINE.lock().entry((device_key(device), inode, number)).or_insert(0) += 1;
+}
+
+/// Take one `hold` back.
+fn let_go<B: BlockDevice + ?Sized>(device: &B, inode: bool, number: u32) {
+    let (mut held, key) = (QUARANTINE.lock(), (device_key(device), inode, number));
+    match held.get_mut(&key) {
+        Some(count) if *count > 1 => *count -= 1,
+        _ => _ = held.remove(&key),
+    }
+}
 
 /// Forget what was held of a device that is no longer mounted.
-#[cfg(not(test))]
+#[cfg_attr(test, allow(dead_code))]
 pub(super) fn forget<B: BlockDevice + ?Sized>(device: &B) {
     let key = device_key(device);
-    QUARANTINE.lock().retain(|(of, _, _)| *of != key);
+    QUARANTINE.lock().retain(|(of, _, _), _| *of != key);
 }
 
 /// A block of extended attributes starts with this and the count of the inodes
@@ -27,29 +47,69 @@ pub(super) fn forget<B: BlockDevice + ?Sized>(device: &B) {
 /// Attributes").
 const XATTR_MAGIC: u32 = 0xEA02_0000;
 
-/// One inode with the extended attributes in `block` is gone.
-fn release_attributes(fs: &mut Ext2Fs, block: u32) -> Result<(), &'static str> {
-    if !(fs.superblock.s_first_data_block + 1..fs.superblock.s_blocks_count).contains(&block) {
-        return Ok(());
+/// The block of extended attributes of an inode that is gone, across the tries
+/// to give it back.
+struct Attributes {
+    /// Its number, or 0.
+    block: u32,
+    /// How many inodes had it when its count was to become one less.
+    sharers: Option<u32>,
+    /// Its bit, once this inode is the last one that had it. It is held then.
+    release: Option<super::block_group::OrphanBlockRelease>,
+    done: bool,
+}
+
+impl Attributes {
+    fn new(block: u32) -> Self {
+        Self { block, sharers: None, release: None, done: block == 0 }
     }
-    let size = fs.superblock.block_size();
-    let mut bytes = [0u8; 4096];
-    let device = fs.device.as_ref();
-    super::file::read_ext2_block(device, block, size, &mut bytes[..size])
-        .map_err(super::block_group::device_error("Failed to read inode"))?;
-    let word = |at: usize| u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]);
-    if word(0) != XATTR_MAGIC {
-        return Ok(());
+
+    fn give_back(&mut self, fs: &mut Ext2Fs) -> Result<(), &'static str> {
+        if !self.done && self.release.is_none() {
+            self.done = self.leave(fs)?;
+        }
+        if self.done {
+            return Ok(());
+        }
+        if let Some(release) = &mut self.release {
+            let (_, freed) =
+                release.publish(fs.device.as_ref(), &[self.block], &fs.superblock, &mut fs.block_groups, &mut 1)?;
+            fs.superblock.increment_free_blocks(freed);
+        }
+        self.done = true;
+        Ok(())
     }
-    let sharers = word(4);
-    if sharers > 1 {
-        bytes[4..8].copy_from_slice(&(sharers - 1).to_le_bytes());
-        return super::file::write_ext2_block(device, block, size, &bytes[..size])
-            .map_err(super::block_group::device_error("Failed to write inode"));
+
+    /// Whether nothing is left to do, as others have the block. Otherwise it is
+    /// to be released.
+    fn leave(&mut self, fs: &Ext2Fs) -> Result<bool, &'static str> {
+        let (block, device) = (self.block, fs.device.as_ref());
+        if !(fs.superblock.s_first_data_block + 1..fs.superblock.s_blocks_count).contains(&block) {
+            return Ok(true);
+        }
+        let size = fs.superblock.block_size();
+        let mut bytes = [0u8; 4096];
+        super::file::read_ext2_block(device, block, size, &mut bytes[..size])
+            .map_err(super::block_group::device_error("Failed to read inode"))?;
+        let word = |at: usize| u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]);
+        let sharers = word(4);
+        // A write that failed can have landed. The count never rises, so with
+        // less than before it did, or another inode is gone too: then it may
+        // stay one too high, which loses a block but never one in use.
+        if word(0) != XATTR_MAGIC || self.sharers.is_some_and(|before| sharers < before) {
+            return Ok(true);
+        }
+        if sharers > 1 {
+            self.sharers = Some(sharers);
+            bytes[4..8].copy_from_slice(&(sharers - 1).to_le_bytes());
+            super::file::write_ext2_block(device, block, size, &bytes[..size])
+                .map_err(super::block_group::device_error("Failed to write inode"))?;
+            return Ok(true);
+        }
+        self.release = Some(super::block_group::OrphanBlockRelease::prepare(device, &[block], &fs.superblock, &fs.block_groups)?);
+        hold(device, false, block);
+        Ok(false)
     }
-    super::block_group::free_block(device, block, &fs.superblock, &mut fs.block_groups)?;
-    fs.superblock.increment_free_blocks(1);
-    Ok(())
 }
 
 fn device_key<B: BlockDevice + ?Sized>(device: &B) -> usize {
@@ -59,7 +119,7 @@ fn device_key<B: BlockDevice + ?Sized>(device: &B) -> usize {
 pub(super) fn quarantined<B: BlockDevice + ?Sized>(device: &B, inode: bool, number: u32) -> bool {
     QUARANTINE
         .lock()
-        .contains(&(device_key(device), inode, number))
+        .contains_key(&(device_key(device), inode, number))
 }
 
 pub(super) enum ReclaimError {
@@ -147,8 +207,7 @@ pub(super) struct Reclaim {
     keep: u64,
     free_inode: bool,
     inode_published: bool,
-    /// The block of extended attributes still to be released, or 0.
-    attributes: u32,
+    attributes: Attributes,
     inode_freed: bool,
     /// Inode bitmap write custody. Block bitmap custody belongs to `Batch`.
     write_attempted: bool,
@@ -165,14 +224,12 @@ impl Reclaim {
         if !(inode.is_file() || inode.is_dir() || (inode.is_symlink() && !inode.is_fast_link(&fs.superblock))) {
             inode.i_block = [0; 15];
         }
-        let attributes = inode.i_file_acl;
+        let attributes = Attributes::new(inode.i_file_acl);
         inode.i_file_acl = 0;
         inode.i_size = 0;
         inode.i_dir_acl = 0;
         inode.i_dtime = crate::time::current_unix_time() as u32;
-        QUARANTINE
-            .lock()
-            .insert((device_key(fs.device.as_ref()), true, ino));
+        hold(fs.device.as_ref(), true, ino);
         Ok(Self {
             inode,
             batch: None,
@@ -197,7 +254,7 @@ impl Reclaim {
             keep,
             free_inode: false,
             inode_published: true,
-            attributes: 0,
+            attributes: Attributes::new(0),
             inode_freed: false,
             write_attempted: false,
         }
@@ -208,7 +265,6 @@ impl Reclaim {
     /// retain the tail and quarantine; a retry stages it again before freeing.
     pub fn stage(&mut self, fs: &Ext2Fs, ino: u32, budget: &mut usize) -> Result<bool, ReclaimError> {
         if self.tree_done { return Ok(false); }
-        let key = device_key(fs.device.as_ref());
         if !self.free_inode {
             self.inode = fs.read_inode(ino).map_err(unfinished)?;
         }
@@ -223,11 +279,9 @@ impl Reclaim {
             )
             .map_err(failed)?;
             *budget -= tail.blocks.len().max(1);
-            let mut quarantine = QUARANTINE.lock();
             for block in &tail.blocks {
-                quarantine.insert((key, false, *block));
+                hold(fs.device.as_ref(), false, *block);
             }
-            drop(quarantine);
             self.batch = Some(Batch {
                 tail,
                 published: false,
@@ -279,7 +333,6 @@ impl Reclaim {
         ino: u32,
         budget: &mut usize,
     ) -> Result<bool, ReclaimError> {
-        let key = device_key(fs.device.as_ref());
         while !self.tree_done {
             if *budget == 0 { return Ok(false); }
             let mut staging_budget = BATCH_BLOCKS.min(*budget);
@@ -315,11 +368,9 @@ impl Reclaim {
             if !batch.tail.blocks.is_empty() {
                 persist_counts(fs)?;
             }
-            let mut quarantine = QUARANTINE.lock();
             for block in &batch.tail.blocks {
-                quarantine.remove(&(key, false, *block));
+                let_go(fs.device.as_ref(), false, *block);
             }
-            drop(quarantine);
             self.tree_done = batch.tail.complete;
             self.batch = None;
             if !self.tree_done && self.free_inode { return Ok(false); }
@@ -348,10 +399,7 @@ impl Reclaim {
                 return Ok(false);
             }
             *budget -= 1;
-            if self.attributes != 0 {
-                release_attributes(fs, self.attributes).map_err(unfinished)?;
-                self.attributes = 0;
-            }
+            self.attributes.give_back(fs).map_err(unfinished)?;
             if super::inode::release_orphan_inode(
                 fs.device.as_ref(),
                 ino,
@@ -372,7 +420,10 @@ impl Reclaim {
             self.inode_freed = true;
         }
         persist_counts(fs)?;
-        QUARANTINE.lock().remove(&(key, true, ino));
+        if self.attributes.release.is_some() {
+            let_go(fs.device.as_ref(), false, self.attributes.block);
+        }
+        let_go(fs.device.as_ref(), true, ino);
         Ok(true)
     }
 }

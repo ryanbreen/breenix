@@ -230,6 +230,7 @@ fn release(slot: &'static MountSlot) -> bool {
     let fs = guard.take();
     if let Some(fs) = &fs {
         super::reclaim::forget(fs.device.as_ref());
+        super::xattr::forget(fs.device.as_ref());
     }
     slot.stacked.store(false, Ordering::Release);
     slot.stopped.store(false, Ordering::Release);

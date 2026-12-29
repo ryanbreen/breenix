@@ -1,6 +1,6 @@
 //! What a change that fails takes back: all that it did, and nothing that
 //! someone else did.
-use crate::ext2::{errno::errno, file::get_block_num, write::Preallocation, Ext2Fs, EXT2_ROOT_INO};
+use crate::ext2::{block_group, errno::errno, file::get_block_num, write::Preallocation, Ext2Fs, EXT2_ROOT_INO};
 use crate::fs::errno::Errno;
 use crate::images::{disk, mount, write};
 use crate::indexed::{check, e2fsprogs, folder};
@@ -223,4 +223,98 @@ fn rename(fs: &mut Ext2Fs, from: &str, name: &str, to: &str, new: &str) -> bool 
     let from = fs.pin_inode(fs.resolve_path(from).unwrap()).unwrap();
     let to = fs.pin_inode(fs.resolve_path(to).unwrap()).unwrap();
     fs.rename(&from, name, &to, new, false).is_ok()
+}
+
+/// A disk with a file that has blocks, pointers, and a block of attributes, and
+/// two files that share such a block.
+fn attributes(folder: &std::path::Path) -> Vec<u8> {
+    let (tree, image) = (folder.join("tree"), folder.join("image"));
+    std::fs::create_dir_all(&tree).unwrap();
+    for (name, size) in [("own", 20 * 1024), ("one", 0), ("two", 0)] {
+        std::fs::write(tree.join(name), vec![1; size]).unwrap();
+    }
+    let path = image.to_str().unwrap();
+    let args = ["-q", "-F", "-t", "ext2", "-b", "1024", "-I", "128", "-N", "64", "-d", tree.to_str().unwrap(), path, "400K"];
+    let (status, said) = e2fsprogs("mke2fs", &args);
+    assert_eq!(status, 0, "{said}");
+    for name in ["own", "one"] {
+        let (status, said) = e2fsprogs("debugfs", &["-w", "-R", &format!("ea_set {name} user.kept a_value"), path]);
+        assert_eq!(status, 0, "{said}");
+    }
+    let mut bytes = std::fs::read(&image).unwrap();
+    let fs = mount(&disk(bytes.clone())).unwrap();
+    let block = fs.read_inode(fs.resolve_path("/one").unwrap()).unwrap().i_file_acl;
+    let two = fs.block_groups[0].bg_inode_table as usize * 1024 + (fs.resolve_path("/two").unwrap() as usize - 1) * 128;
+    bytes[two + 28] = 2;
+    bytes[two + 104..two + 108].copy_from_slice(&block.to_le_bytes());
+    bytes[block as usize * 1024 + 4] = 2;
+    assert_eq!(check(&folder.join("made"), &bytes), (0, check(&folder.join("made"), &bytes).1));
+    bytes
+}
+
+/// Each write of a removal fails once, after it landed or without. Another file
+/// takes every block that is free then, and a new one an inode, and the next try
+/// takes nothing from them.
+#[test]
+fn a_release_that_fails_at_any_write_takes_nothing_from_another_file() {
+    crate::time::UNIX_TIME.set(1_798_000_000);
+    let folder = folder("release");
+    let made = attributes(&folder);
+    for (name, lost) in [("own", false), ("own", true), ("one", false), ("one", true)] {
+        let mut failures = 0;
+        for fails in 0.. {
+            let mut disk = disk(made.clone());
+            disk.write_is_lost = lost;
+            let mut fs = mount(&disk).unwrap();
+            let (gone, two) = (fs.resolve_path(&format!("/{name}")).unwrap(), fs.resolve_path("/two").unwrap());
+            fs.unlink_in_dir(EXT2_ROOT_INO, name).unwrap();
+            let mut gone = fs.host_gone(gone);
+            *disk.write_fails.lock().unwrap() = Some(fails);
+            let done = fs.give_back(&mut gone);
+            let failed = disk.write_fails.lock().unwrap().take().is_none();
+            assert_eq!(done, !failed, "{name}, write {fails}");
+            let other = fs.create_node(EXT2_ROOT_INO, "other", 0o100600, 0, 0, 0).unwrap();
+            let taken = write(&mut fs, other, 0, &vec![7; 400 << 10]);
+            assert!(done || fs.give_back(&mut gone), "{name}, write {fails}: the next try");
+            let what = format!("{name}, write {fails}, {}", if lost { "lost" } else { "landed" });
+            assert!(read(&fs, other, 0, taken) == vec![7; taken], "{what}");
+            assert_eq!(fs.attribute(two, b"user.kept").unwrap().as_deref(), Some(&b"a_value"[..]), "{what}");
+            // What was held is free again, and the last who shares a block gives it back.
+            fs.unlink_in_dir(EXT2_ROOT_INO, "two").unwrap();
+            fs.host_reclaim(two);
+            write(&mut fs, other, taken, &vec![7; 400 << 10]);
+            assert_eq!(fs.statfs().free_blocks, 0, "{what}");
+            fs.sync().unwrap();
+            let (status, said) = check(&folder.join("now"), &disk.bytes.lock().unwrap());
+            assert_eq!(status, 0, "{what}: {said}");
+            if done {
+                break;
+            }
+            failures += 1;
+        }
+        assert!(failures > 5, "{name}: {failures} writes");
+    }
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+/// Nobody tries this again, so the block stays out until the next mount.
+#[test]
+fn a_block_whose_release_fails_is_not_handed_out() {
+    let folder = folder("held");
+    let made = attributes(&folder);
+    let first = disk(made);
+    let mut fs = mount(&first).unwrap();
+    let Ext2Fs { device, superblock, block_groups, .. } = &mut fs;
+    let block = block_group::allocate_block(device.as_ref(), superblock, block_groups).unwrap();
+    // The bits of the group are in two sectors.
+    *first.write_fails.lock().unwrap() = Some(1);
+    assert!(block_group::free_block(device.as_ref(), block, superblock, block_groups).is_err());
+    let next = block_group::allocate_block(device.as_ref(), superblock, block_groups).unwrap();
+    assert_ne!(next, block);
+    drop(fs);
+    let bytes = first.bytes.lock().unwrap().clone();
+    let mut fs = mount(&disk(bytes)).unwrap();
+    let Ext2Fs { device, superblock, block_groups, .. } = &mut fs;
+    assert_eq!(block_group::allocate_block(device.as_ref(), superblock, block_groups), Ok(block), "the next mount");
+    std::fs::remove_dir_all(folder).unwrap();
 }

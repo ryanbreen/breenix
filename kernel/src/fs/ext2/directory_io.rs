@@ -265,6 +265,10 @@ impl Ext2Fs {
             .map_err(block_group::device_error("Failed to verify directory addressing"))?;
         if let Err(restored) = transaction.publish(&order) {
             if !restored {
+                // Their bits can be clear all the same.
+                for block in order.into_iter().filter(|block| *block != 0) {
+                    super::reclaim::hold(self.device.as_ref(), false, block);
+                }
                 self.block_groups = groups;
                 self.superblock = sb;
                 return Err("Failed to restore directory extension; allocations retained");

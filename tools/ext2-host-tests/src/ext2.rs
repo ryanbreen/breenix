@@ -142,6 +142,8 @@ pub struct FsStats {
     pub free_inodes: u64,
 }
 pub struct ShrinkTicket(u32, reclaim::Reclaim);
+/// An inode without a name, between two tries to give it back.
+pub struct Gone(u32, reclaim::Reclaim);
 
 /// `Ext2Fs::device`. The kernel's is an `Arc<MountDevice>` (fs/ext2/mod.rs),
 /// and `Ext2Fs::host_new` mounts through `MountDevice` and the system cache
@@ -314,6 +316,20 @@ impl Ext2Fs {
         Ok(())
     }
 
+    pub fn host_gone(&self, ino: u32) -> Gone {
+        Gone(ino, reclaim::Reclaim::prepare(self, ino).ok().unwrap())
+    }
+
+    /// Whether all of it is given back, and not stopped by an error.
+    pub fn give_back(&mut self, gone: &mut Gone) -> bool {
+        loop {
+            match gone.1.finish(self, gone.0, &mut 128) {
+                Ok(false) => {}
+                done => return done.is_ok(),
+            }
+        }
+    }
+
     /// What the finalizer does once a file has no name and nobody has it open.
     /// On a damaged disk it may fail, but it ends.
     pub fn host_reclaim(&mut self, ino: u32) {
@@ -328,6 +344,8 @@ impl Ext2Fs {
     }
 
     pub fn host_new(device: Box<dyn crate::block::BlockDevice>, superblock: Ext2Superblock, block_groups: Vec<Ext2BlockGroupDesc>) -> Self {
+        // An earlier test's disk can have been at the same address.
+        reclaim::forget(device.as_ref());
         let claim = crate::block::claims::Claim::mount(device.extent()).unwrap();
         Self { device: HostDevice::Mount(Box::new(mount_device::MountDevice::new(device, claim, alloc::sync::Arc::new(core::sync::atomic::AtomicBool::new(false)), true))), superblock, block_groups, unlinked: crate::sync::SpinLock::new(None), reserving: Vec::new(), durable_epoch: core::sync::atomic::AtomicU64::new(0), live_inodes: LiveInodes, namespace: generation::Namespace::RAW }
     }

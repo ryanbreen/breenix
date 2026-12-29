@@ -41,6 +41,8 @@ filesystem is gone, the disk is not marked as clean, and a check of it is due.
   their fractions, and the blocks are what they were. write(2) returns the number of bytes that are in the file.
 - A write that is refused memory gives ENOMEM. Blocks that are still to be given back then, behind the end of a file,
   are remembered, and the kernel gives them back later. Until then only writes to that file fail, with ENOMEM.
+- A block or an inode that is given back is handed out again when its bit and the counts are on the disk. When a write of
+  them fails, it stays out until a next try of the same release has ended well, or until the volume is mounted anew.
 - Read: extents, `64bit` with fewer than 2^32 blocks, `flex_bg`, `meta_bg`, `inline_data`, `large_dir`, `ea_inode`,
   `metadata_csum`, `metadata_csum_seed`, `mmp`, `sparse_super2`, and what other features leave readable. The checksums of
   the superblock, the groups, the inodes, the extents, the folders, and the attributes are compared, and one that differs
@@ -53,10 +55,15 @@ filesystem is gone, the disk is not marked as clean, and a check of it is due.
   4096 bytes, and 2^32 blocks or more.
 - getfattr(1) shows the attributes of `user`, `trusted`, and `security`. None can be set (EOPNOTSUPP).
 - Access control lists that a disk came with are applied and shown (acl(5), getfacl(1)). One that is damaged, or that
-  does not go with the mode, gives nobody but root and the owner a right. What is made in a folder with a default list
-  gets its access list from it, and a folder the default list too, in a block of its own (ENOSPC on a full disk). chmod(1)
-  changes the owner's entry, the mask, and the entry for others, and leaves the named entries as they are. A block that
-  several files share is copied first. No list is set or removed otherwise: setfacl(1) gives EOPNOTSUPP.
+  does not go with the mode, gives nobody but root and the owner a right, and reading it is EIO. What is made in a folder
+  with a default list gets its access list from it, and a folder the default list too, in a block of its own (ENOSPC on a
+  full disk). chmod(1) changes the owner's entry, the mask, and the entry for others, and leaves the named entries as they
+  are. A block that several files share is copied first. No list is set or removed otherwise: setfacl(1) gives EOPNOTSUPP.
+- Attributes with a length, an offset, or a name that cannot be, or with values that overlap, are damage, and never the
+  absence of a list: the file is treated as one with a damaged list, chmod(1) of it is EIO, and the log has one line for
+  the volume. An inode without the mark that attributes begin with has none there, which is what e2fsck(8) says too.
+- Not repaired: a block of attributes that more files use than its count says. chmod(1) of one of them can then change the
+  list of the others, and the removal of one can free the block. e2fsck(8) corrects the count.
 - Options: those of ext4(5) that say how it is here (`errors=remount-ro`, `acl`, `data=`, `barrier`, `commit=`, and more),
   `noload`, and those of every filesystem. Others are EINVAL.
 
@@ -79,8 +86,8 @@ filesystem is gone, the disk is not marked as clean, and a check of it is due.
 - An entry of a FAT12 table can lie in two sectors, and a power cut can leave one of them. No chain that a name leads to
   ends or goes on in such a way that the half would lead astray: a chain goes on there only from an end whose first half
   the new value has too, and it is cut at an entry that lies in one sector. On a full disk one or two clusters can stay
-  behind the end of a file until it changes again, and a folder that another system ended at such an entry cannot grow
-  (ENOSPC) until some cluster is free.
+  behind the end of a file until it changes again. If the last free cluster has such an entry, a file gets it and a folder
+  does not (ENOSPC), and a folder that another system ended at such an entry cannot grow until some cluster is free.
 - The mark of a disk that was unmounted is taken away before the first change and set again by umount(2).
 - A chain of clusters that comes back to itself, leaves the disk, or is shorter than the file is EIO. A cluster that two
   files have is not found: the format does not say whose it is, and a look at every chain at mount(2) would take as long as

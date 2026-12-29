@@ -274,17 +274,7 @@ fn allocate_block_inner<B: BlockDevice + ?Sized>(
                 if let Err(error) =
                     write_ext2_block(device, global_block, block_size, &zero_buf[..block_size])
                 {
-                    bitmap_buf[byte_index] &= !(1 << bit_index);
-                    if write_ext2_block(device, bitmap_block, block_size, &bitmap_buf[..block_size])
-                        .is_ok()
-                    {
-                        unsafe {
-                            core::ptr::write_unaligned(
-                                core::ptr::addr_of_mut!(bg.bg_free_blocks_count),
-                                free_blocks,
-                            );
-                        }
-                    }
+                    let _ = free_block(device, global_block, superblock, block_groups);
                     return Err(device_error("Failed to zero allocated block")(error));
                 }
             }
@@ -489,7 +479,9 @@ impl OrphanBlockRelease {
 /// Free a data block in the block bitmap
 ///
 /// Marks the block as free in the block bitmap and updates the
-/// free block count in the block group descriptor.
+/// free block count in the block group descriptor. If the bitmap cannot be
+/// written, the block is not handed out again until the volume is mounted anew:
+/// nobody tries this again, and the write can have landed.
 ///
 /// # Arguments
 /// * `device` - The block device
@@ -549,8 +541,10 @@ pub fn free_block<B: BlockDevice + ?Sized>(
     }
 
     // Write the updated bitmap back
-    write_ext2_block(device, bitmap_block, block_size, &bitmap_buf[..block_size])
-        .map_err(device_error("Failed to write block bitmap"))?;
+    write_ext2_block(device, bitmap_block, block_size, &bitmap_buf[..block_size]).map_err(|error| {
+        super::reclaim::hold(device, false, block_num);
+        device_error("Failed to write block bitmap")(error)
+    })?;
 
     // Update the free block count
     let free_blocks =
