@@ -686,6 +686,16 @@ pub fn release_kept() -> bool {
     KEPT.count() == 0
 }
 
+/// Whether stacks go into `KEPT` and out of it now. Not while a boot oracle's
+/// frame tally is armed: it follows each frame from its claim to its return,
+/// and a kept stack is given out with no claim and comes back with no return.
+fn keeping() -> bool {
+    #[cfg(feature = "boot_tests")]
+    return !crate::memory::frame_tally::armed();
+    #[cfg(not(feature = "boot_tests"))]
+    return true;
+}
+
 /// This CPU, and how many are online, for `KEPT`.
 fn kept_for() -> (usize, usize) {
     (kmem::cpu_number(), crate::task::scheduler::online_cpus())
@@ -708,7 +718,7 @@ fn give_back_frames(bases: &[u64], block_frames: usize) {
 fn free_stack_slot(allocation: Allocation) {
     let stack = GEOMETRY.stack_at(stack_window_base(), allocation.start);
     let (cpu, cpus) = kept_for();
-    if !KEPT.put(&mut WindowStacks, &stack, cpu, cpus) {
+    if !(keeping() && KEPT.put(&mut WindowStacks, &stack, cpu, cpus)) {
         kstack_core::release(&mut WindowStacks, stack);
     }
     KSTACK_FRAMES_RELEASED.fetch_add(KERNEL_STACK_PAGES, Ordering::Relaxed);
@@ -903,7 +913,7 @@ pub fn release_batch(stacks: alloc::vec::Vec<KernelStack>) {
 /// with an unmapped guard page below it (E1 plan 6.5).
 pub fn allocate_kernel_stack() -> Result<KernelStack, &'static str> {
     let (cpu, cpus) = kept_for();
-    let kept = KEPT.take(GEOMETRY, stack_window_base(), cpu, cpus);
+    let kept = if keeping() { KEPT.take(GEOMETRY, stack_window_base(), cpu, cpus) } else { None };
     #[cfg(target_arch = "aarch64")]
     let fresh = kept.is_none();
     let stack = match kept {

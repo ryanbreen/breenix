@@ -8565,6 +8565,18 @@ fn validate_frame_tally_oracles(sources: &[(String, String)]) -> Result<(), Stri
         (Some(note), Some(free)) if note < free => {}
         _ => return Err("TableFrames::free does not note its release to the tally".to_owned()),
     }
+    // A kept kernel stack changes hands with no claim and no return, so none
+    // is kept or given out while a tally is armed.
+    let stacks = find("kernel/src/memory/kernel_stack.rs")?;
+    let keeping = normalized_code(function_body(stacks, "keeping"));
+    let give = normalized_code(function_body(stacks, "free_stack_slot"));
+    let take = normalized_code(function_body(stacks, "allocate_kernel_stack"));
+    if !keeping.contains("return !crate::memory::frame_tally::armed();")
+        || !give.contains("if !(keeping() && KEPT.put(")
+        || !take.contains("let kept = if keeping() { KEPT.take(")
+    {
+        return Err("kernel stacks are kept while a tally follows their frames".to_owned());
+    }
     if tally.contains("table_stamp") {
         return Err("the tally bounds window structure by a global table count again".to_owned());
     }
@@ -8674,6 +8686,9 @@ fn frame_count_oracles_judge_their_own_frames() {
             "super::frame_tally::note_structure_release(page / 4096);",
             "let _ = page;",
         ),
+        ("kernel/src/memory/kernel_stack.rs", "return !crate::memory::frame_tally::armed();", "return true;"),
+        ("kernel/src/memory/kernel_stack.rs", "if !(keeping() && KEPT.put(", "if !(KEPT.put("),
+        ("kernel/src/memory/kernel_stack.rs", "if keeping() { KEPT.take(", "if true { KEPT.take("),
         ("kernel/src/memory/process_memory.rs", "|| window.reading.foreign.iter().sum::<u64>() != 0", ""),
         (
             "kernel/src/tracing/providers/teardown.rs",
@@ -15164,7 +15179,7 @@ fn check_kernel_stack_drop_release_order(kernel_stack: &str) -> Result<(), Strin
     }
     let free = function_body(kernel_stack, "free_stack_slot");
     let free_mask = code_mask(free);
-    let kept = code_offset_once(free, "if !KEPT.put(")?;
+    let kept = code_offset_once(free, "if !(keeping() && KEPT.put(")?;
     let released = braced_block(free, &free_mask, kept)
         .is_some_and(|block| block.contains("kstack_core::release(&mut WindowStacks, stack);"));
     if !released
