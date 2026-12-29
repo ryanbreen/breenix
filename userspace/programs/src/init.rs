@@ -299,13 +299,6 @@ fn reap_one() -> Option<i32> {
             if std::process::id() == 1 {
                 sweep_logins();
             }
-            let sig = status & 0x7F;
-            let exit_code = (status >> 8) & 0xFF;
-            if sig != 0 {
-                print!("[init] Process {} killed by signal {}\n", pid.raw(), sig);
-            } else {
-                print!("[init] Process {} exited (code {})\n", pid.raw(), exit_code);
-            }
             Some(pid.raw() as i32)
         }
         Err(_) => {

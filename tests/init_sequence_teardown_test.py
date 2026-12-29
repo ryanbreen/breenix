@@ -20,7 +20,7 @@ class SequenceTeardown(unittest.TestCase):
                       'sequence teardown API absent; poweroff cannot hand off without rebooting')
         methods = '\n'.join(item(source, marker) for marker in (
             '    pub fn stop_for_sequence(', '    fn next_shutdown_service(',
-            '    fn sequence_poll(', '    fn reap_children(',
+            '    fn sequence_poll(', '    fn reap_children(', '    fn pause(',
             '    fn end_sessions(', '    fn end_session(', '    fn finish(',
             '    fn enforce_stops(', '    fn stop(', '    fn drain_logs('))
         functions = '\n'.join(item(source, marker) for marker in (
@@ -33,7 +33,7 @@ class SequenceTeardown(unittest.TestCase):
         harness = harness.replace('// METHODS', methods).replace('// FUNCTIONS', functions)
         harness = harness.replace('// SURVIVED', item(source, '    fn survived_kill(') + item(source, '    fn shown_pid('))
         harness = harness.replace('// CONSTANT', '\n'.join(
-            line for line in source.splitlines() if line.startswith(('const KILL_WAIT_MS: ', 'const SESSION_PAUSE_MS: '))))
+            line for line in source.splitlines() if line.startswith(('const KILL_WAIT_MS: ', 'const SESSION_PAUSE_MS: ', 'const PORTION: '))))
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
             (path / 'teardown.rs').write_text(harness)

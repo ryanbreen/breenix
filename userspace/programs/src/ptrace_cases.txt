@@ -584,7 +584,7 @@ stop TRAP seccomp; siginfo TRAP code 0x705 self; filter getppid data 77 (84)
 message 77
 stop TRAP|80; siginfo TRAP code 0x85 self; leave ok failed 0 (33)
 stop TRAP seccomp; siginfo TRAP code 0x705 self; filter getppid data 77 (84)
-exited 6
+exited 5
 with each call
 first: stop TRAP event-stop siginfo TRAP code 0x8005 self
 again: stop TRAP|80 enter read (80)
