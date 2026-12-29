@@ -3283,9 +3283,11 @@ impl ProcessManager {
     pub(crate) fn finish_group_resets(&mut self) {
         use crate::signal::types::{SignalAction, GROUP_RESETS_PENDING};
         use core::sync::atomic::Ordering;
-        if !GROUP_RESETS_PENDING.swap(false, Ordering::Relaxed) {
+        // Set and cleared with the process manager held.
+        if !GROUP_RESETS_PENDING.load(Ordering::Relaxed) {
             return;
         }
+        GROUP_RESETS_PENDING.store(false, Ordering::Relaxed);
         loop {
             let Some((pid, group, resets)) = self.processes.values_mut().find_map(|row| {
                 let resets = row.signals.take_group_resets();

@@ -239,7 +239,10 @@ pub fn process_manager_hold() -> u64 {
 fn note_process_manager_lock_acquired() {
     #[cfg(all(target_arch = "aarch64", feature = "profile"))]
     crate::profile::tally(crate::profile::TALLY_PM_LOCK);
-    PM_HOLD.store(PM_HOLDS.fetch_add(1, Ordering::Relaxed) + 1, Ordering::Release);
+    // Written only here, by the lock's holder.
+    let hold = PM_HOLDS.load(Ordering::Relaxed) + 1;
+    PM_HOLDS.store(hold, Ordering::Relaxed);
+    PM_HOLD.store(hold, Ordering::Release);
     let cpu = current_process_manager_cpu();
     PROCESS_MANAGER_OWNER_TID.store(current_process_manager_tid(), Ordering::Relaxed);
     PROCESS_MANAGER_OWNER_CPU.store(cpu, Ordering::Release);
