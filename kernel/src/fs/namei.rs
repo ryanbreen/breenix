@@ -48,7 +48,7 @@
 //! as any symlink's target does.
 
 use crate::fs::vfs::mount as mounts;
-use crate::fs::vfs::{path_cache, NodeAttrs, NodeKind, VNode};
+use crate::fs::vfs::{path_cache, FileSystem, NodeAttrs, NodeKind, VNode};
 use crate::syscall::errno::{EIO, ELOOP, ENAMETOOLONG, ENOENT, ENOTDIR};
 use alloc::borrow::Cow;
 use alloc::string::String;
@@ -504,14 +504,16 @@ pub(crate) fn lookup_held_directory(
 }
 
 /// The directory that holds a held directory, which its own inode names. The
-/// top of a mount, a removed directory, and a parent that a mount covers are
-/// left to the full walk, which knows what lies above them.
+/// top of a mount, a directory that a rename took out of a bind mount's tree,
+/// a removed one, and a parent that a mount covers are left to the full walk,
+/// which knows what lies above them.
 fn held_parent(
     start: &WorkingDir,
     cred: &super::permissions::Credentials,
 ) -> Option<(Arc<VNode>, Mount, NodeAttrs)> {
     let WorkingDir::Fs { mount, dir } = start else { return None };
-    if ROOT_CHANGED.load(Ordering::Acquire) || mounts::root_inode(mount.0)? == dir.ino {
+    let top = mounts::root_inode(mount.0)?;
+    if ROOT_CHANGED.load(Ordering::Acquire) || top == dir.ino {
         return None;
     }
     let policy = path_cache::OpenCache::ExistingOnly;
@@ -524,11 +526,29 @@ fn held_parent(
     // in it was not moved or removed meanwhile, and its number was not reused.
     let held = live_directory(policy.attrs(fs.as_ref(), dir.ino).ok()?).ok()?;
     if !cred.may(held.attrs, 1) || fs.parent(dir.ino).ok()? != above
+        || !is_beneath(fs.as_ref(), top, above)?
         || mount_view.covers_child((mount.0, above)) || ROOT_CHANGED.load(Ordering::Acquire)
     {
         return None;
     }
     Some((node, *mount, attrs))
+}
+
+/// Whether directory `ino` is `top` or lies below it. Everything lies below the
+/// top of its filesystem. A bind mount can show less, and a rename through
+/// another mount can take a directory that is held through it out of its tree.
+fn is_beneath(fs: &dyn FileSystem, top: u64, mut ino: u64) -> Option<bool> {
+    if fs.root().ok()? == top {
+        return Some(true);
+    }
+    while ino != top {
+        let above = fs.parent(ino).ok()?;
+        if above == ino {
+            return Some(false);
+        }
+        ino = above;
+    }
+    Some(true)
 }
 
 /// The attributes of one ordinary name in a held directory, as

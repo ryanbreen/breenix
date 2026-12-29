@@ -174,29 +174,33 @@ mod fs {
                 pub node: std::sync::Arc<crate::Node>,
             }
             pub struct DirName<'a> { pub ino: u64, pub kind: u8, pub name: &'a [u8] }
-            /// The fixture's listing remembers no end.
-            #[derive(Clone, Copy)]
-            pub enum ListingEnd {}
+            /// The position where a listing ended.
+            #[derive(Clone, Copy, PartialEq, Eq)]
+            pub struct ListingEnd(u64);
             pub struct Listed { pub next: u64, pub end: Option<ListingEnd> }
             #[allow(dead_code)] // Only the scalar fixture lists directories.
             impl OpenFile {
                 pub fn new(fs: std::sync::Arc<crate::Backend>, node: std::sync::Arc<crate::Node>) -> Self {
                     Self { fs, node }
                 }
-                pub fn listed(&self) {}
-                pub fn still_ends(&self, _: u64, end: ListingEnd) -> bool { match end {} }
+                pub fn listed(&self) { crate::READS.with(|reads| reads.set(reads.get() + 1)) }
                 /// A stored directory with `crate::NAMES`.
                 pub fn dirent_names(
-                    &self, start: u64,
+                    &self, start: u64, ended: Option<ListingEnd>,
                     emit: &mut dyn FnMut(DirName<'_>, u64) -> Result<bool, crate::fs::errno::Errno>,
                 ) -> Result<Listed, crate::fs::errno::Errno> {
+                    if ended == Some(ListingEnd(start)) {
+                        return Ok(Listed { next: start, end: ended });
+                    }
+                    crate::SEARCHES.with(|searches| searches.set(searches.get() + 1));
                     crate::listing_begins();
                     for (at, name) in (0..).zip(crate::NAMES).skip(start as usize) {
                         if !emit(DirName { ino: 1, kind: 0, name: name.as_bytes() }, at + 1)? {
                             return Ok(Listed { next: at, end: None });
                         }
                     }
-                    Ok(Listed { next: crate::NAMES.len() as u64, end: None })
+                    let end = crate::NAMES.len() as u64;
+                    Ok(Listed { next: end, end: Some(ListingEnd(end)) })
                 }
             }
         }
@@ -585,6 +589,9 @@ const NAMES: [&str; 5] = [".", "..", "a", "b", "c"];
 thread_local! {
     /// Where the thread's next listing says that it has read its position, and waits.
     static LISTING: RefCell<Option<(SyncSender<()>, Receiver<()>)>> = const { RefCell::new(None) };
+    /// The thread's listings that searched the directory, and those that counted as a read of it.
+    static SEARCHES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static READS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 fn listing_begins() {
     assert_unlocked();
@@ -844,6 +851,18 @@ fn list_two() -> Vec<String> {
         .map(|record| record[19..].split(|&byte| byte == 0).next().unwrap())
         .map(|name| String::from_utf8(name.to_vec()).unwrap())
         .collect()
+}
+
+/// Each getdents64 call is a read of a stored directory, for its access time:
+/// also one that finds nothing more, and one that need not search for that.
+#[test]
+fn each_listing_of_a_stored_directory_is_a_read() {
+    DESCRIPTOR.with(|slot| slot.replace(Some(FileDescriptor::new(stored_directory(), 0))));
+    let calls: [(&[&str], u32); 5] = [(&[".", ".."], 1), (&["a", "b"], 2), (&["c"], 3), (&[], 3), (&[], 3)];
+    for (reads, (names, searches)) in (1..).zip(calls) {
+        assert_eq!(list_two(), names);
+        assert_eq!((SEARCHES.with(|count| count.get()), READS.with(|count| count.get())), (searches, reads));
+    }
 }
 
 /// getdents64 calls and seeks through descriptors that dup made follow one

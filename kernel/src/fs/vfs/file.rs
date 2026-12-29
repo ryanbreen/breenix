@@ -1,6 +1,6 @@
 //! Backend-neutral state retained by an open file. Descriptor positions stay
 //! with the caller, so duplicated descriptors can share their position lock.
-use super::{DirEnt, DirName, FileSystem, NodeKind, Timestamp, VNode};
+use super::{DirEnt, DirName, FileSystem, NodeKind, VNode};
 use crate::fs::errno::Errno;
 use alloc::sync::Arc;
 use core::sync::atomic::AtomicU64;
@@ -45,34 +45,30 @@ impl OpenFile {
         pos: u64,
         emit: &mut dyn FnMut(DirEnt, u64) -> Result<bool, Errno>,
     ) -> Result<u64, Errno> {
-        self.dirent_names(pos, &mut |entry, next| emit(entry.try_to_owned()?, next)).map(|listed| listed.next)
+        self.dirent_names(pos, None, &mut |entry, next| emit(entry.try_to_owned()?, next)).map(|listed| listed.next)
     }
 
     /// `dirents` with each name lent to the sink for its call
-    /// (`FileSystem::readdir_names`). A directory removed while this
-    /// description holds it is ENOENT at any position (getdents(2)); the C
-    /// library's readdir gives its caller the end of the stream.
+    /// (`FileSystem::readdir_names`), and the end that the listing came to, if
+    /// it did. `ended` is the end that the last listing came to: while the
+    /// directory is as it was then, one from there needs no search. A directory
+    /// removed while this description holds it is ENOENT at any position
+    /// (getdents(2)); the C library's readdir gives its caller the end of the
+    /// stream.
     pub fn dirent_names(
         &self,
         pos: u64,
+        ended: Option<ListingEnd>,
         emit: &mut dyn FnMut(DirName<'_>, u64) -> Result<bool, Errno>,
     ) -> Result<Listed, Errno> {
-        // Taken first: an edit during the listing makes it differ.
-        let end = self.listing_end(pos);
+        // Read first: an edit during the listing makes it differ.
+        let version = super::path_cache::directory_version(&self.node);
+        let end = version.map(|version| ListingEnd { position: pos, version });
+        if end.is_some() && end == ended {
+            return Ok(Listed { next: pos, end });
+        }
         let (next, ended) = self.fs.list(self.node.ino, pos, emit)?;
         Ok(Listed { next, end: end.filter(|_| ended).map(|end| ListingEnd { position: next, ..end }) })
-    }
-
-    fn listing_end(&self, position: u64) -> Option<ListingEnd> {
-        let attrs = super::path_cache::cached_attrs(&self.node)?;
-        let super::NodeAttrs { nlink, size, times, .. } = attrs;
-        Some(ListingEnd { position, nlink, size, mtime: times.mtime, ctime: times.ctime })
-    }
-
-    /// Whether a listing from `pos` is still at the end that one found: the
-    /// call of getdents64 that returns nothing then needs no search.
-    pub fn still_ends(&self, pos: u64, end: ListingEnd) -> bool {
-        end.position == pos && self.listing_end(pos) == Some(end)
     }
 }
 
@@ -82,15 +78,13 @@ pub struct Listed {
     pub end: Option<ListingEnd>,
 }
 
-/// The end of a directory as a listing found it. An entry that is added or
-/// removed, and the removal of the directory, change one of its attributes.
+/// The end of a directory as a listing found it: the position, and the version
+/// of the directory. Its attributes would not do, because a rename in it can
+/// leave them all as they were and still put an entry past the end.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct ListingEnd {
     position: u64,
-    nlink: u64,
-    size: u64,
-    mtime: Timestamp,
-    ctime: Timestamp,
+    version: super::path_cache::DirectoryVersion,
 }
 
 /// `FileSystem::list` for a backend that supplies the parent and the entries

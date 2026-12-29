@@ -707,7 +707,7 @@ impl crate::memory::table_reclaim::TableOps for ReclaimTables<'_> {
 }
 
 /// Where a fork last mapped a page in its child: the 2 MiB span and its
-/// last-level table, and the pages stored there and not yet counted
+/// last-level table, and how many pages were stored there directly
 /// (`ProcessPageTable::map_forked_page`).
 #[derive(Default)]
 pub(crate) struct ForkCursor {
@@ -1921,12 +1921,14 @@ impl ProcessPageTable {
         let mut entry = PageTableEntry::new();
         entry.set_addr(frame.start_address(), flags);
         descriptor.store(descriptor_value(entry), Ordering::Relaxed);
+        // Each page is held from its own millisecond (`Resident`'s area).
+        self.resident.add(crate::time::get_monotonic_time());
         cursor.mapped += 1;
         Ok(())
     }
 
-    /// Count the pages `map_forked_page` stored itself, and make them visible
-    /// to the table walkers. Also after an error, before the child is dropped.
+    /// Make the pages `map_forked_page` stored itself visible to the table
+    /// walkers, and trace them. Also after an error, before the child is dropped.
     pub(crate) fn finish_forked_pages(&mut self, cursor: ForkCursor) {
         if cursor.mapped == 0 {
             return;
@@ -1936,7 +1938,6 @@ impl ProcessPageTable {
         unsafe {
             core::arch::asm!("dsb ishst", options(nostack, preserves_flags));
         }
-        self.resident.add_many(cursor.mapped, crate::time::get_monotonic_time());
         self.leaves.released = false;
         crate::trace_count_add!(
             crate::tracing::providers::teardown::LEAF_MAPPINGS_RECORDED,

@@ -356,14 +356,10 @@ fn a_listing_remembers_its_end_until_the_directory_changes() {
     let above = root.dir(root.root, b"above");
     let dir = root.dir(above, b"dir");
     let file = root.file(dir, b"first");
-    let parent = root.fs.open(above).unwrap();
     let open = OpenFile::new(root.fs.clone(), root.fs.open(dir).unwrap());
-    // As a stat before the listing does, this fills the attribute cache.
-    let known = || crate::vfs::path_cache::lookup_attrs(&parent, b"dir").unwrap().unwrap();
-    known();
-    let list = |pos, room: usize| {
+    let list = |pos, ended, room: usize| {
         let mut entries = Vec::new();
-        let listed = open.dirent_names(pos, &mut |entry, _| {
+        let listed = open.dirent_names(pos, ended, &mut |entry, _| {
             let more = entries.len() < room;
             if more { entries.push((entry.ino, entry.name.to_vec())); }
             Ok(more)
@@ -371,33 +367,54 @@ fn a_listing_remembers_its_end_until_the_directory_changes() {
         (entries, listed)
     };
     let before = root.passes();
-    let (entries, listed) = list(0, 9);
+    let (entries, listed) = list(0, None, 9);
     assert_eq!(root.passes() - before, 1);
     assert_eq!(entries, [(dir, b".".to_vec()), (above, b"..".to_vec()), (file, b"first".to_vec())]);
-    let end = listed.end.expect("a whole listing ends");
+    assert!(listed.end.is_some(), "a whole listing ends");
     let before = root.passes();
-    assert!(open.still_ends(listed.next, end));
+    let (entries, again) = list(listed.next, listed.end, 9);
     assert_eq!(root.passes(), before, "the end was searched for again");
-    assert!(!open.still_ends(0, end));
+    assert_eq!((entries.len(), again.next), (0, listed.next));
+    assert!(again.end == listed.end);
+    assert_eq!(list(0, listed.end, 9).0.len(), 3, "a listing from the start");
 
     for (pos, room, next) in [(0, 0, 0), (0, 1, 1), (1, 1, 2), (0, 2, 2)] {
-        let (entries, stopped) = list(pos, room);
+        let (entries, stopped) = list(pos, None, room);
         assert_eq!((entries.len(), stopped.next), (room, next));
         assert!(stopped.end.is_none());
     }
     let second = root.file(dir, b"second");
-    known();
-    assert!(!open.still_ends(listed.next, end));
-    let (entries, listed) = list(listed.next, 9);
+    let (entries, listed) = list(listed.next, listed.end, 9);
     assert_eq!(entries, [(second, b"second".to_vec())]);
 
-    let end = listed.end.unwrap();
     root.remove(dir, b"first", file, false);
     root.remove(dir, b"second", second, false);
     let parent = root.fs.getattr(above).unwrap().attrs;
     root.fs.remove(above, b"dir", Remove { directory: true, expected: dir, owner: 0, parent }).unwrap();
-    assert!(!open.still_ends(listed.next, end));
-    assert_eq!(open.dirent_names(listed.next, &mut |_, _| Ok(true)).err(), Some(Errno(ENOENT)));
+    assert_eq!(open.dirent_names(listed.next, listed.end, &mut |_, _| Ok(true)).err(), Some(Errno(ENOENT)));
+}
+
+/// A rename in the directory puts the entry past the end that a listing came
+/// to, also when it leaves the directory's size, links, and times as they were.
+#[test]
+fn a_rename_that_leaves_the_attributes_alike_ends_a_listings_end() {
+    use crate::{time::with_unix_time_ns, vfs::file::OpenFile};
+    let (_registry, root) = fixture();
+    with_unix_time_ns(100, 10, || {
+        let dir = root.dir(root.root, b"dir");
+        let file = root.file(dir, b"one");
+        let open = OpenFile::new(root.fs.clone(), root.fs.open(dir).unwrap());
+        let before = root.fs.getattr(dir).unwrap();
+        let listed = open.dirent_names(0, None, &mut |_, _| Ok(true)).unwrap();
+        root.fs.rename(dir, b"one", dir, b"two", RenameMode::Replace, &|_, _, _, _| Ok(())).unwrap();
+        assert_eq!(root.fs.getattr(dir).unwrap(), before);
+        let mut entries = Vec::new();
+        open.dirent_names(listed.next, listed.end, &mut |entry, _| {
+            entries.push((entry.ino, entry.name.to_vec()));
+            Ok(true)
+        }).unwrap();
+        assert_eq!(entries, [(file, b"two".to_vec())]);
+    });
 }
 
 /// The edit needs no physical pathname, so a held directory whose own path
@@ -2078,6 +2095,29 @@ fn held_directory_parent_is_the_one_the_walk_finds() {
         let top = at(bind.id, dir);
         assert!(lookup_held_directory(b"..", &top, &user).is_none());
         assert_eq!(walked(&top), Ok(root.root));
+    }
+    {
+        // A directory held through a bind mount and moved out of its tree by
+        // the original mount has no parent there. One moved within it has.
+        let inner = root.dir(source, b"inner");
+        let deep = root.dir(inner, b"deep");
+        let child = root.dir(deep, b"child");
+        let cover = root.dir(root.root, b"cover");
+        let bind = root.bind(b"/view", source, cover, root.root, MountFlags::default());
+        let below = at(bind.id, child);
+        let held = || lookup_held_directory(b"..", &below, &user).map(|(node, mount, _)| (mount.0, node.ino));
+        let rename = |from, old: &[u8], to, new: &[u8]| {
+            root.fs.rename(from, old, to, new, RenameMode::Replace, &|_, _, _, _| Ok(())).unwrap();
+        };
+        assert_eq!((held(), walked(&below)), (Some((bind.id, deep)), Ok(deep)));
+        rename(deep, b"child", source, b"child");
+        assert_eq!((held(), walked(&below)), (Some((bind.id, source)), Ok(source)));
+        rename(source, b"child", deep, b"child");
+        // The parent goes with its own parent, so it stays the parent.
+        rename(source, b"inner", above, b"inner");
+        assert_eq!((held(), walked(&below)), (None, Err(ENOENT as u64)));
+        rename(deep, b"child", above, b"child");
+        assert_eq!((held(), walked(&below)), (None, Err(ENOENT as u64)));
     }
     assert!(lookup_held_directory(b"..", &at(root.id, root.root), &user).is_none());
 

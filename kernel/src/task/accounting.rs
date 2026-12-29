@@ -15,12 +15,8 @@ pub struct Resident {
 impl Resident {
     /// A page mapped at monotonic millisecond `now`.
     pub fn add(&mut self, now: u64) {
-        self.add_many(1, now);
-    }
-    /// `count` pages mapped by monotonic millisecond `now`.
-    pub fn add_many(&mut self, count: u64, now: u64) {
         self.settle(now);
-        self.pages += count;
+        self.pages += 1;
         self.peak = self.peak.max(self.pages);
     }
     /// A page unmapped at monotonic millisecond `now`.

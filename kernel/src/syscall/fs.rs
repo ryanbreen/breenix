@@ -1608,17 +1608,14 @@ pub fn sys_getdents64(fd: i32, dirp: u64, count: u64) -> SyscallResult {
             dir.ended,
         )
     };
-    if ended.is_some_and(|end| open.still_ends(start_position, end)) {
-        return SyscallResult::Ok(0);
-    }
     #[cfg(all(target_arch = "aarch64", feature = "profile"))]
     lap.lap(crate::profile::WORK_DENTS_FD);
 
     let mut records = alloc::vec::Vec::new();
     let buffer_size = count as usize;
     let mut new_position = start_position;
-    let mut ended = None;
-    let traversal = open.dirent_names(start_position, &mut |entry, next_cookie| {
+    let mut now_ended = None;
+    let traversal = open.dirent_names(start_position, ended, &mut |entry, next_cookie| {
         let reclen = super::staging::dirent64_len(entry.name.len());
         if reclen > buffer_size - records.len() {
             return if records.is_empty() {
@@ -1640,7 +1637,7 @@ pub fn sys_getdents64(fd: i32, dirp: u64, count: u64) -> SyscallResult {
         Ok(true)
     });
     match traversal {
-        Ok(listed) => (new_position, ended) = (listed.next, listed.end),
+        Ok(listed) => (new_position, now_ended) = (listed.next, listed.end),
         Err(errno) if errno.0 == super::errno::ENOMEM => return SyscallResult::Err(errno.into()),
         // Once records are available, return those bytes and resume after them.
         Err(_) if !records.is_empty() => {},
@@ -1661,7 +1658,7 @@ pub fn sys_getdents64(fd: i32, dirp: u64, count: u64) -> SyscallResult {
 
     {
         let mut dir = dir_file.lock();
-        (dir.position, dir.ended) = (new_position, ended);
+        (dir.position, dir.ended) = (new_position, now_ended);
     }
     drop(records);
     #[cfg(all(target_arch = "aarch64", feature = "profile"))]
