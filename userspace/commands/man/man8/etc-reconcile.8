@@ -1,0 +1,12 @@
+.TH ETC-RECONCILE 8 "December 2026" "Breenix" "Administration"
+.SH NAME
+etc-reconcile \- bring the defaults of an image into /etc
+.SH SYNOPSIS
+.B etc\-reconcile
+.SH DESCRIPTION
+After an update, install the new defaults of files in /etc that nobody has changed, and keep those
+that somebody has, with a line for each. init does the same at each boot.
+.SH FILES
+/usr/share/factory/etc, the defaults of this image
+.SH SEE ALSO
+.BR init (8)

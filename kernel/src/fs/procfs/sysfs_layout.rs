@@ -47,7 +47,7 @@ use core::fmt::{self, Write};
 
 #[path = "sysfs_block.rs"]
 mod block;
-pub use block::{Device as BlockDevice, Number as BlockNumber, Storage};
+pub use block::{Attached, Device as BlockDevice, Number as BlockNumber, Storage};
 
 /// statfs(2) `f_type` for sysfs.
 pub const SYSFS_MAGIC: u64 = 0x6265_6572;

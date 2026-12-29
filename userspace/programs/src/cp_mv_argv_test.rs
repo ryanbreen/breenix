@@ -38,7 +38,7 @@ fn run_cp() -> i32 {
     match process::fork() {
         Ok(ForkResult::Child) => {
             // Child: exec cp with two arguments
-            let program = b"cp\0";
+            let program = b"/bin/cp\0";
             let arg0 = b"cp\0".as_ptr();
             let arg1 = b"/test_cp_mv_src\0".as_ptr();
             let arg2 = b"/test_cp_mv_copy\0".as_ptr();
@@ -70,7 +70,7 @@ fn run_mv() -> i32 {
     match process::fork() {
         Ok(ForkResult::Child) => {
             // Child: exec mv with two arguments
-            let program = b"mv\0";
+            let program = b"/bin/mv\0";
             let arg0 = b"mv\0".as_ptr();
             let arg1 = b"/test_cp_mv_copy\0".as_ptr();
             let arg2 = b"/test_cp_mv_moved\0".as_ptr();

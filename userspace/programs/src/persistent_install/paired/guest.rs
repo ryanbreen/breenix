@@ -25,8 +25,9 @@ fn ctl<T>(file: &File, op: u64, arg: &mut T) -> Result<(), Error> {
     Error::from_syscall(value as i64).map(|_| ())
 }
 
+/// A mount's source has any bytes that mount(2) was given.
 fn mount_list() -> Result<String, String> {
-    fs::read_to_string("/proc/mounts").map_err(io_error)
+    fs::read("/proc/mounts").map(|table| String::from_utf8_lossy(&table).into_owned()).map_err(io_error)
 }
 
 struct Live {

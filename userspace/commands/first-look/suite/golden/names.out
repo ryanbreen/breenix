@@ -1,0 +1,4 @@
+ok os-release has the system's name
+ok /etc/hostname is the host's name
+ok date is in the zone of /etc/localtime
+ok no empty greetings

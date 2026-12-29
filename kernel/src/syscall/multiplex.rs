@@ -182,8 +182,8 @@ impl WaitSet {
             FdKind::Epoll(instance) => self.watch_nested(instance),
             // The same answer at each look. Reading a procfs file only takes its
             // readiness away, and it has no seek to bring it back.
-            FdKind::RegularFile(_) | FdKind::Directory(_) | FdKind::DevfsDirectory { .. }
-            | FdKind::DevptsDirectory { .. } | FdKind::ProcfsFile(_) | FdKind::ProcfsDirectory { .. } => Ok(()),
+            FdKind::RegularFile(_) | FdKind::Directory(_) | FdKind::DevfsDirectory
+            | FdKind::DevptsDirectory | FdKind::ProcfsFile(_) | FdKind::ProcfsDirectory { .. } => Ok(()),
         }
     }
 

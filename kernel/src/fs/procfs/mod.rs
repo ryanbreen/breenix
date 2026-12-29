@@ -150,6 +150,8 @@ pub enum ProcEntryType {
     BreenixDir,
     /// /proc/breenix/testing - whether testing mode is active
     BreenixTesting,
+    /// /proc/filesystems (proc_filesystems(5))
+    FilesystemTypes,
     /// Durable clean/dirty state of the mounted disk filesystems.
     Filesystems,
     /// Read-only mutation counter transport for failure observations.
@@ -312,6 +314,27 @@ impl ProcEntryType {
         matches!(self, Self::Mounts | Self::Swaps | Self::Holds(_, Hold::Mounts | Hold::Mountinfo))
     }
 
+    /// The size stat(2) tells of a file here. Linux gives an attribute of /sys
+    /// the page that it may fill, and a PCI function its configuration space.
+    /// The other texts have none until they are read.
+    pub(crate) fn size(&self) -> Option<u64> {
+        match self {
+            Self::Sysfs(_) => Some(4096),
+            Self::Bus(bus::Node::Config(..)) => Some(256),
+            _ => None,
+        }
+    }
+
+    /// Where the bytes end that a reader may have. A configuration fd opened
+    /// with privilege can survive its drop or cross a Unix socket, so each read
+    /// checks the PCI header boundary again.
+    pub(crate) fn readable_end(&self, administrator: bool) -> usize {
+        match self {
+            Self::Bus(bus::Node::Config(..)) if !administrator => 64,
+            _ => usize::MAX,
+        }
+    }
+
     /// Get the entry name (without path prefix)
     ///
     /// Note: For dynamic entries (PidDir, PidStatus) this returns a static
@@ -361,7 +384,7 @@ impl ProcEntryType {
             ProcEntryType::CompositorStatus => "compositor",
             ProcEntryType::Composites => "composites",
             ProcEntryType::Ext2 => "ext2",
-            ProcEntryType::Filesystems => "filesystems",
+            ProcEntryType::FilesystemTypes | ProcEntryType::Filesystems => "filesystems",
             ProcEntryType::FsMutationCosts => "fs-mutation-costs",
             ProcEntryType::MappingCache => "mapping-cache",
             ProcEntryType::Dhcp => "dhcp",
@@ -497,6 +520,7 @@ impl ProcEntryType {
             ProcEntryType::CompositorStatus => "/proc/breenix/compositor",
             ProcEntryType::Composites => "/proc/breenix/composites",
             ProcEntryType::Ext2 => "/proc/breenix/ext2",
+            ProcEntryType::FilesystemTypes => "/proc/filesystems",
             ProcEntryType::Filesystems => "/proc/breenix/filesystems",
             ProcEntryType::FsMutationCosts => "/proc/breenix/fs-mutation-costs",
             ProcEntryType::MappingCache => "/proc/breenix/mapping-cache",
@@ -636,6 +660,7 @@ impl ProcEntryType {
             ProcEntryType::CompositorStatus => 216,
             ProcEntryType::Composites => 217,
             ProcEntryType::Ext2 => 202,
+            ProcEntryType::FilesystemTypes => 20,
             ProcEntryType::Filesystems => 209,
             ProcEntryType::FsMutationCosts => 223,
             ProcEntryType::MappingCache => 225,
@@ -841,6 +866,8 @@ pub fn init() {
         SoftIrqs,
         CowInfo,
         Mounts,
+        // Before `Filesystems`, which has the same last name.
+        FilesystemTypes,
 
         // Register /proc/breenix directory and entries
         BreenixDir,
@@ -953,10 +980,16 @@ pub fn init() {
     log::info!("procfs: initialized with {} entries", procfs.entries.len());
 
     // Register mount point
-    crate::fs::vfs::mount::mount("/proc", "procfs");
+    crate::fs::vfs::mount::mount("/proc", "proc");
     // sysfs is served through the same machinery (K69).
     crate::fs::vfs::mount::mount("/sys", "sysfs");
 }
+
+/// proc_filesystems(5): the types that a mount can have, `nodev` for one that no
+/// block device holds. mount(8) tries those that a device holds in this order.
+const FILESYSTEM_TYPES: &str = "\
+    nodev\tsysfs\nnodev\ttmpfs\nnodev\tproc\nnodev\tdevfs\nnodev\tdevpts\nnodev\tufs\n\
+    \text2\n\tbreenfs\n";
 
 /// Look up an entry by path (without /proc prefix)
 pub fn lookup(name: &str) -> Option<ProcEntry> {
@@ -1468,6 +1501,7 @@ pub fn read_entry(entry_type: ProcEntryType) -> Result<Vec<u8>, i32> {
         ProcEntryType::XhciCounters => text(xhci::generate_xhci_counters()),
         ProcEntryType::XhciPointers => xhci::generate_xhci_pointers().map(String::into_bytes),
         ProcEntryType::Ext2 => generate_ext2().map(String::into_bytes),
+        ProcEntryType::FilesystemTypes => text(copy_text(FILESYSTEM_TYPES)),
         ProcEntryType::Filesystems => crate::fs::vfs::report(crate::fs::vfs::Report::State).map(String::into_bytes).map_err(report_errno),
         ProcEntryType::FsMutationCosts => crate::fs::vfs::mutation_costs().map(String::into_bytes).map_err(report_errno),
         ProcEntryType::MappingCache => {
@@ -1628,17 +1662,17 @@ pub fn read_entry(entry_type: ProcEntryType) -> Result<Vec<u8>, i32> {
         ProcEntryType::TaskFile(pid, tid, file) => {
             let row = {
                 let guard = crate::process::manager();
-                let (id, p) = guard
+                let (_, p) = guard
                     .as_ref()
-                    .and_then(|m| m.find_process_by_thread(tid))
+                    .and_then(|m| m.find_thread_numbered(tid))
                     .ok_or(-2)?;
-                if p.is_terminated() || p.thread_group_id.unwrap_or(id.as_u64()) != pid {
+                if p.is_terminated() || p.thread_group_id.unwrap_or(tid) != pid {
                     return Err(-2);
                 }
                 if file == TaskFile::Comm {
                     return comm_line(&p.comm);
                 }
-                id.as_u64()
+                tid
             };
             match file {
                 TaskFile::Stat => generate_pid_stat(row, Some(tid)),
@@ -2389,9 +2423,9 @@ pub fn thread_ids(pid: u64) -> Result<Vec<u64>, i32> {
             if process.thread_group_id.unwrap_or(row.as_u64()) != pid || process.is_terminated() {
                 continue;
             }
-            if let Some(thread) = process.main_thread.as_ref() {
+            if process.main_thread.is_some() {
                 ids.try_reserve(1).map_err(|_| -12)?;
-                ids.push(thread.id);
+                ids.push(row.as_u64());
             }
         }
     }
@@ -2404,11 +2438,11 @@ pub fn thread_ids(pid: u64) -> Result<Vec<u64>, i32> {
 pub fn thread_kernel_output(pid: u64, tid: u64) -> Option<u64> {
     let manager_guard = crate::process::manager();
     let manager = manager_guard.as_ref()?;
-    let (row, process) = manager.find_process_by_thread(tid)?;
-    if process.thread_group_id.unwrap_or(row.as_u64()) != pid || process.is_terminated() {
+    let (_, process) = manager.find_thread_numbered(tid)?;
+    if process.thread_group_id.unwrap_or(tid) != pid || process.is_terminated() {
         return None;
     }
-    let thread = process.main_thread.as_ref().filter(|t| t.id == tid)?;
+    let thread = process.main_thread.as_ref()?;
     Some(thread.signals.kernel_output_bytes.load(core::sync::atomic::Ordering::Relaxed))
 }
 
@@ -2823,17 +2857,12 @@ pub fn write_comm(pid: u64, tid: Option<u64>, bytes: &[u8]) -> Result<(), u64> {
     let caller = crate::task::scheduler::current_thread_id().ok_or(ESRCH as u64)?;
     let mut guard = crate::process::manager();
     let manager = guard.as_mut().ok_or(ESRCH as u64)?;
-    let group = |found: Option<(crate::process::ProcessId, &crate::process::Process)>| {
-        found.map(|(id, row)| row.thread_group_id.unwrap_or(id.as_u64()))
-    };
-    if group(manager.find_process_by_thread(caller)) != Some(pid) {
+    let own = manager.find_process_by_thread(caller).and_then(|(id, _)| manager.thread_group_of(id));
+    if own != Some(pid) {
         return Err(EINVAL as u64);
     }
-    let row = match tid {
-        Some(tid) if group(manager.find_process_by_thread(tid)) != Some(pid) => None,
-        Some(tid) => manager.find_process_by_thread_mut(tid).map(|(_, row)| row),
-        None => manager.get_process_mut(crate::process::ProcessId::new(pid)),
-    };
+    let named = crate::process::ProcessId::new(tid.unwrap_or(pid));
+    let row = if manager.thread_group_of(named) == Some(pid) { manager.get_process_mut(named) } else { None };
     row.ok_or(ESRCH as u64)?.comm = crate::process::comm::Comm::new(bytes);
     Ok(())
 }

@@ -9,7 +9,7 @@ import sys
 
 # Test programs, some of which hold a key that is published with their source.
 TEST_PROGRAM = re.compile(r'btest|bbench|fixtured|exec_smoke_target|spawn_smoke_target|gpu-exec-probe|hello_\w+'
-                          r'|\w+_(?:oracle|smoke|stress)')
+                          r'|\w+_(?:oracle|smoke|smoke_target|stress|supervisor)')
 TEST_FOLDERS = ('/usr/libexec/breenix/test', '/usr/libexec/breenix/deep')
 # The copy that init brings a changed /etc from. Here it has this machine's accounts and services, not the server's.
 FACTORY = '/usr/share/factory'
@@ -18,8 +18,8 @@ FACTORY = '/usr/share/factory'
 def is_test(path):
     folder, _, name = path.rpartition('/')
     return (folder == '/sbin' and name.startswith('suite-')
-            or folder == '/usr/bin' and TEST_PROGRAM.fullmatch(name) is not None
-            or folder == '/usr/libexec/breenix' and '_test' in name
+            or folder in ('/usr/bin', '/usr/libexec/breenix') and TEST_PROGRAM.fullmatch(name) is not None
+            or folder == '/usr/libexec/breenix' and ('_test' in name or name == 'first-look')
             or path.startswith(tuple(test + '/' for test in TEST_FOLDERS)))
 
 

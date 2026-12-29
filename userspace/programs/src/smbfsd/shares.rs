@@ -1,15 +1,17 @@
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+/// The table at `path`. A mount's source in `/proc/mounts` has any bytes that
+/// mount(2) was given.
 fn table(path: &std::path::Path) -> std::io::Result<String> {
-    let mut text = String::new();
+    let mut text = Vec::new();
     std::fs::File::open(path)?
         .take(1048577)
-        .read_to_string(&mut text)?;
+        .read_to_end(&mut text)?;
     if text.len() > 1048576 {
         return Err(std::io::Error::other("oversized table"));
     }
-    Ok(text)
+    Ok(String::from_utf8_lossy(&text).into_owned())
 }
 
 /// The directory that `path` leads to, as `/proc/mounts` names it.

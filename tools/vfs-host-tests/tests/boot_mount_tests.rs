@@ -259,6 +259,9 @@ fn persistent_root_is_writable_with_existing_data_binds() {
     assert!(!flags("/generation").read_only);
     assert!(std::str::from_utf8(&mount::mounts_text(0, b"/").unwrap()).unwrap().lines()
         .any(|line| line == "gen-install-42 / breenfs rw 0 0"));
+    // The generation stands for the disk there alone.
+    assert!(std::str::from_utf8(&crate::mount_ops::info(0, b"/").unwrap()).unwrap().lines()
+        .all(|line| line.contains(" - breenfs /dev/test rw")));
     let base = root.root().unwrap();
     let etc = root.lookup(base, b"etc").unwrap();
     let Some(mount::Entered::Fs(etc_id, source)) = mount::enter((id, etc)) else {
@@ -408,7 +411,7 @@ fn root_volume_unmount_releases_staging_custody() {
     let id = mount::find_mount("/run/breenix/paired/stage").unwrap();
     assert_ne!(id, run_id);
     assert!(std::str::from_utf8(&mount::mounts_text(0, b"/").unwrap()).unwrap().lines()
-        .any(|line| line == "none /run/breenix/paired/stage breenfs rw 0 0"), "only / shows its source");
+        .any(|line| line == "draft.new /run/breenix/paired/stage breenfs rw 0 0"));
     let Some(mount::Entered::Fs(entered, staged_root)) = mount::enter((run_id, stage)) else {
         panic!("the covered directory must enter the draft");
     };
@@ -707,30 +710,30 @@ fn format_three_mounts_migration_cutover_and_rescue_by_uuid() {
         (
             MIGRATION,
             concat!(
-                "none / ext2 ro 0 0\n",
-                "none /migrate/ext2-system ext2 ro 0 0\n",
-                "none /migrate/ext2-home ext2 ro 0 0\n",
-                "none /migrate/system breenfs rw 0 0\n",
-                "none /migrate/home breenfs rw 0 0\n",
+                "ext2 / ext2 ro 0 0\n",
+                "ext2 /migrate/ext2-system ext2 ro 0 0\n",
+                "ext2 /migrate/ext2-home ext2 ro 0 0\n",
+                "breenfs /migrate/system breenfs rw 0 0\n",
+                "breenfs /migrate/home breenfs rw 0 0\n",
             ),
         ),
         (
             CUTOVER,
             concat!(
-                "none / breenfs ro 0 0\n",
-                "none /root breenfs rw 0 0\n",
-                "none /etc breenfs rw 0 0\n",
-                "none /var breenfs rw 0 0\n",
-                "none /opt breenfs rw 0 0\n",
-                "none /srv breenfs rw 0 0\n",
-                "none /tmp breenfs rw 0 0\n",
-                "none /run breenfs rw 0 0\n",
-                "none /home breenfs rw,nosuid,nodev 0 0\n",
+                "/dev/test / breenfs ro 0 0\n",
+                "/dev/test /root breenfs rw 0 0\n",
+                "/dev/test /etc breenfs rw 0 0\n",
+                "/dev/test /var breenfs rw 0 0\n",
+                "/dev/test /opt breenfs rw 0 0\n",
+                "/dev/test /srv breenfs rw 0 0\n",
+                "/dev/test /tmp breenfs rw 0 0\n",
+                "/dev/test /run breenfs rw 0 0\n",
+                "breenfs /home breenfs rw,nosuid,nodev 0 0\n",
             ),
         ),
         (
             RESCUE,
-            "none / ext2 ro 0 0\nnone /home ext2 ro,nosuid,nodev 0 0\n",
+            "ext2 / ext2 ro 0 0\next2 /home ext2 ro,nosuid,nodev 0 0\n",
         ),
     ] {
         let intent = captured(lines);

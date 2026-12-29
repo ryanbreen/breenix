@@ -5,6 +5,7 @@ use crate::block::loop_abi::*;
 use crate::block::loop_channel::Backing;
 use crate::block::loops::{self, FileId, Handle};
 use crate::block::{stacked, BlockDevice, BlockError};
+use crate::fs::vfs::held_names::HeldName;
 use crate::syscall::errno::{EACCES, EBUSY, EEXIST, EINVAL, EIO, ENODEV, ENXIO};
 use crate::task::thread::{claim_for_kill, custody_word};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -96,6 +97,9 @@ impl Backing for File {
     fn written_elsewhere(&self) -> Result<bool, BlockError> {
         Ok(self.0.written_elsewhere.load(Ordering::SeqCst))
     }
+    fn name(&self) -> Option<Arc<HeldName>> {
+        Some(Arc::new(HeldName("/images/a")))
+    }
 }
 
 impl Drop for File {
@@ -117,6 +121,21 @@ const FILE: FileId = FileId { mount: 3, device: 1, inode: 2, on: None };
 
 fn attach(number: u8, shared: &Arc<Shared>, settings: Settings) -> Result<(), i32> {
     loops::attach(number, File(shared.clone()), FILE, settings)
+}
+
+#[test]
+fn what_sysfs_shows_of_a_device_follows_its_settings() {
+    let device = opened(200);
+    assert!(loops::shown(200).is_none(), "no file yet");
+    let settings = Settings { offset: 512, size_limit: 1024, ..Settings::NEW };
+    attach(200, &image(4096), settings).unwrap();
+    let other = loops::open(200).unwrap();
+    // With another open it is detached at the last close, and says so.
+    loops::detach(200).unwrap();
+    let (name, now) = loops::shown(200).unwrap();
+    assert_eq!((name.unwrap().0, now.offset, now.size_limit, now.autoclear), ("/images/a", 512, 1024, true));
+    drop((device, other));
+    assert!(loops::shown(200).is_none());
 }
 
 /// Add device `number` and open it.

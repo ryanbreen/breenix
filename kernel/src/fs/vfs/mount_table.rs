@@ -96,7 +96,10 @@ pub struct Entry<B> {
     pub bind: Option<InodeKey>,
     /// Made by mount(2)'s MS_BIND, so unmounting it only removes this entry.
     pub subtree: bool,
+    /// What mount(2) was given, or the node of a boot mount's disk.
     pub source: Vec<u8>,
+    /// The root volume of a boot that chose one, as /proc/mounts names it.
+    pub generation: Vec<u8>,
     /// Namespace custody is released after removal, outside the table lock.
     pub custody: Option<Arc<dyn Send + Sync>>,
     state: MountPin,
@@ -126,6 +129,7 @@ impl<B> Entry<B> {
             bind: None,
             subtree: false,
             source: Vec::new(),
+            generation: Vec::new(),
             custody: None,
             state: Arc::new(MountState {
                 id,
@@ -302,6 +306,7 @@ impl<B> MountTable<B> {
                 bind: Some(entry.bind.unwrap_or((entry.id, entry.root))),
                 subtree: entry.subtree,
                 source: copy_bytes(&entry.source)?,
+                generation: copy_bytes(&entry.generation)?,
                 custody: entry.custody.clone(),
                 state: Arc::try_new(state).map_err(|_| Errno(ENOMEM))?,
             });

@@ -59,6 +59,9 @@ pub(super) fn lookup(path: &str) -> Result<(Stat, SyntheticNode), u64> {
             st.st_ino = node.inode();
             st.st_mode = node.mode();
             st.st_nlink = if node.directory() { 2 } else { 1 };
+            if st.st_mode & super::S_IFMT == S_IFREG {
+                st.st_size = procfs::ProcEntryType::Sysfs(node).size().unwrap_or(0) as i64;
+            }
         }
         _ if path.starts_with("/dev/") => {
             if let Some((ino, target)) = devfs::links::lookup(path) {
@@ -106,6 +109,7 @@ fn fill_proc(st: &mut Stat, path: &str) -> Result<(), u64> {
     } else {
         let entry = procfs::file_entry(path).ok_or(ENOENT as u64)?;
         st.st_ino = entry.entry_type.inode();
+        st.st_size = entry.entry_type.size().unwrap_or(0) as i64;
         entry.entry_type.is_directory()
     };
     (st.st_uid, st.st_gid) = procfs::owner(path);

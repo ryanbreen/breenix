@@ -19,7 +19,7 @@ SERIAL = "\n".join([
     "[POLL_TCP_ORACLE:PASS]",
     "[POLL_TCP_TIMEOUT]",
     "[CTX596_ORACLE:ARMED]",
-    "[spawn] path='/usr/bin/xhci_counters'",
+    "[spawn] path='/usr/libexec/breenix/xhci_counters'",
     XHCI, BOOT, BOUNCE,
     "create_process_with_argv [ARM64]: ENTRY - name='bounce'",
     REFUSAL, WALK,

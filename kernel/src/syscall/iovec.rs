@@ -266,6 +266,15 @@ fn transfer_at(fd: i32, ptr: u64, count: i32, offset: i64, write: bool) -> Resul
             device.read(&entry, offset, &vectors, len)
         };
     }
+    if let (FdKind::ProcfsFile(file), false) = (&entry.kind, write) {
+        if !entry.readable() {
+            return Err(errno::EBADF as u64);
+        }
+        let (vectors, len) = user_vectors(ptr, count as u64)?;
+        return handlers::pread_generated(file, offset as usize, len, |at, chunk| {
+            if scatter_at(&vectors, at, chunk) == chunk.len() { Ok(()) } else { Err(()) }
+        });
+    }
     let open = match &entry.kind {
         FdKind::RegularFile(file) => Some((file.open.fs.clone(), file.open.node.clone())),
         _ => None,

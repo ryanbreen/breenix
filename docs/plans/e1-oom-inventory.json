@@ -2485,6 +2485,7 @@
     "mount_home",
     "mount_root",
     "mount_volatile_if_needed",
+    "node_name",
     "prepare_mounts",
     "read_config_node"
    ]

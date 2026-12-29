@@ -3,7 +3,7 @@ BREENIX_HOST_ENTRY="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${
 BREENIX_HOST_ARGS=("$@")
 # ARM64 production-profile TTY evidence gate (green program, arc 4).
 #
-# Scores /bin/tty_oracle, which init launches on every aarch64 boot. The point
+# Scores /usr/libexec/breenix/tty_oracle, which init launches on every aarch64 boot. The point
 # of this gate is the profile: it builds the kernel with NO --features, exactly
 # as scripts/parallels/build-efi.sh ships it, so the TTY, PTY, line-discipline
 # and termios surface is measured on the kernel that actually deploys rather

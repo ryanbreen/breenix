@@ -1,0 +1,30 @@
+.TH SVC 8 "December 2026" "Breenix" "Administration"
+.SH NAME
+svc \- report and control the services that init supervises
+.SH SYNOPSIS
+.B svc [status [NAME...]]
+.br
+.B svc start|stop|restart NAME
+.br
+.B svc reload
+.SH DESCRIPTION
+Without a word, or with status, show the state of each service, or of those named.
+The other commands ask init, and stop and restart return once the service has
+stopped or started again. Root may control each service, and the account that a
+service runs as may control that one.
+.TP
+.B reload
+Make init read the service table again. Only root may.
+.SH EXIT STATUS
+status exits 0 when each named service runs or ran to completion, 3 when one does not, and 4 for an unknown name. The others exit 0 when init agrees, and 1 otherwise.
+.SH FILES
+/etc/breenix/services, the service table
+.br
+/run/breenix/services, the states that init publishes
+.SH EXAMPLE
+.EX
+svc status sshd
+sudo svc restart cron
+.EE
+.SH SEE ALSO
+.BR init (8)

@@ -252,8 +252,8 @@ fn fd_target(fd: HeldFd) -> Result<Vec<u8>, u64> {
         | FifoWrite(path, ..)
         | FifoReadWrite(path, ..)
         | ProcfsDirectory { path, .. } => path,
-        DevfsDirectory { .. } => "/dev",
-        DevptsDirectory { .. } => "/dev/pts",
+        DevfsDirectory => "/dev",
+        DevptsDirectory => "/dev/pts",
         PtyMaster(_) => "/dev/ptmx",
         PtySlave(_) => "/dev/tty",
         Epoll(_) => "anon_inode:[eventpoll]",
@@ -278,6 +278,7 @@ fn info(fd: HeldFd) -> Result<Vec<u8>, u64> {
         } else {
             0
         };
+    let cookie = fd.open_description().stream_cursor.load(core::sync::atomic::Ordering::Acquire);
     let (pos, mount, ino) = match fd.kind {
         RegularFile(f) => (
             *f.position.enter()?,
@@ -290,10 +291,9 @@ fn info(fd: HeldFd) -> Result<Vec<u8>, u64> {
         }
         PipeRead(p) | PipeWrite(p) => (0, 0, p.lock().inode()),
         Socket(s) => (0, 0, s.common.ino()),
-        ProcfsFile(f) => (f.position.load(core::sync::atomic::Ordering::Acquire) as u64, 0, f.inode),
-        ProcfsDirectory {
-            position, inode, ..
-        } => (position, 0, inode),
+        ProcfsFile(f) => (f.position() as u64, 0, f.inode),
+        ProcfsDirectory { inode, .. } => (cookie, 0, inode),
+        DevfsDirectory | DevptsDirectory => fd.namespace_node.map_or((cookie, 0, 0), |n| (cookie, n.mount, n.ino)),
         _ => match NamespaceFile::of(&fd.kind) {
             Some(namespace) => (0, 0, namespace.inode()),
             None => fd.namespace_node.map_or((0, 0, 0), |n| (0, n.mount, n.ino)),

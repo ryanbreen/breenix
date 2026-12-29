@@ -197,6 +197,91 @@ root ALL=(ALL:ALL) ALL
 
 @includedir /etc/sudoers.d
 SUDOERS
+# What the system is, os-release(5).
+cat > "$root/usr/lib/os-release" <<'RELEASE'
+PRETTY_NAME="Breenix"
+NAME="Breenix"
+ID=breenix
+HOME_URL="https://github.com/ryanbreen/breenix"
+DOCUMENTATION_URL="https://github.com/ryanbreen/breenix/tree/main/docs"
+BUG_REPORT_URL="https://github.com/ryanbreen/breenix/issues"
+RELEASE
+printf 'breenix\n' > "$root/etc/hostname"
+# getty shows it above the login prompt: the system, its name, and the terminal.
+printf 'Breenix \\n \\l\n\n' > "$root/etc/issue"
+cat > "$root/etc/motd" <<'MOTD'
+Welcome to Breenix. "man COMMAND" explains a command, and "apropos WORD" finds one.
+MOTD
+cat > "$root/etc/fstab" <<'FSTAB'
+# The file systems that mount(8) knows by name, fstab(5). The kernel mounts / and /home itself.
+# <file system> <mount point> <type> <options> <dump> <pass>
+FSTAB
+mkdir -p "$root/etc/network" "$root/etc/cron.d" "$root/etc/nginx" "$root/var/www/html"
+cat > "$root/etc/network/interfaces" <<'INTERFACES'
+# The interfaces that ifup(8) sets up, interfaces(5). One that is not here keeps the address
+# that the kernel's own DHCP client gives it.
+auto lo
+iface lo inet loopback
+INTERFACES
+# The history that sar(1) shows: a reading every ten minutes, and a report of each day.
+cat > "$root/etc/cron.d/sysstat" <<'SYSSTAT'
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+@reboot root sa1 --boot
+*/10 * * * * root sa1 1 1
+7 0 * * * root sa2 -A
+SYSSTAT
+# teapot(8) with one site, /var/www/html. It starts when somebody starts it.
+cat > "$root/etc/nginx/nginx.conf" <<'TEAPOT'
+# The settings of teapot(8), described in teapot.conf(5).
+user www-data;
+worker_processes auto;
+error_log /var/log/nginx/error.log;
+
+events {
+}
+
+http {
+    types {
+        text/html html htm;
+        text/css css;
+        text/plain txt;
+        text/xml xml;
+        text/javascript js mjs;
+        application/json json;
+        application/pdf pdf;
+        application/wasm wasm;
+        image/gif gif;
+        image/jpeg jpg jpeg;
+        image/png png;
+        image/svg+xml svg;
+        image/webp webp;
+        image/x-icon ico;
+        font/woff2 woff2;
+    }
+    default_type application/octet-stream;
+    access_log /var/log/nginx/access.log;
+    sendfile on;
+
+    include /etc/nginx/conf.d/*.conf;
+    include /etc/nginx/sites-enabled/*;
+
+    server {
+        listen 80 default_server;
+        listen [::]:80 default_server;
+        root /var/www/html;
+        index index.html;
+    }
+}
+TEAPOT
+cat > "$root/var/www/html/index.html" <<'PAGE'
+<!DOCTYPE html>
+<html lang="en">
+<title>Breenix</title>
+<h1>It works</h1>
+<p>teapot serves this page from /var/www/html/index.html. Its settings are in /etc/nginx/nginx.conf.</p>
+</html>
+PAGE
+chmod 0644 "$root/var/www/html/index.html"
 printf 'UMASK 022\nHOME_MODE 0700\nROOT_LOGIN no\nFAIL_DELAY 2\nLOGIN_RETRIES 1\n' > "$root/etc/login.defs"
 # nsswitch.conf(5): what this system's C library does. It knows the machine's own
 # name, also one that hostname(1) or DHCP gave it, as nss-myhostname does.
@@ -225,6 +310,7 @@ done > "$root/etc/shells"
 cat >> "$root/etc/group" <<'GROUPS'
 adm:x:4:
 tty:x:5:
+mail:x:8:
 wheel:x:10:uw
 users:x:100:
 ug:x:2100:ua
@@ -244,6 +330,7 @@ while read -r kind path mode uid gid; do
         # Fixture migration replaces directories; apply metadata to the final inodes.
         dir) ;;
         file) [ -e "$root/$path" ] || : > "$root/$path" ;;
+        link) ln -s "$mode" "$root/$path"; continue ;;
         *) continue ;;
     esac
     set_owner "$uid:$gid" "$root/$path"

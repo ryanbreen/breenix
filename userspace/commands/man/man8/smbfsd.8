@@ -1,0 +1,17 @@
+.TH SMBFSD 8 "December 2026" "Breenix" "Administration"
+.SH NAME
+smbfsd \- serve a mounted SMB share
+.SH SYNOPSIS
+.B smbfsd //HOST/SHARE FOLDER OPTIONS
+.SH DESCRIPTION
+Connect to a share, mount it on FOLDER, and serve its files until it is unmounted. mount \-t smb runs it, and
+is the way to use it. The options are those of a line in /etc/shares: credfile, a file that only root can read, with
+the lines username= and password=; port; uid and gid, the owner to show; and vers.
+.SH FILES
+/etc/shares
+.SH EXAMPLE
+.EX
+mount \-t smb //server/family /mnt/family \-o credfile=/etc/family.cred
+.EE
+.SH SEE ALSO
+.BR mount (8)

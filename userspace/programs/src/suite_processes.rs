@@ -2033,7 +2033,8 @@ fn exec_keeps_process() -> CaseResult {
 
 /// execve from a thread other than the process's first one, while a third thread waits:
 /// the new image runs as the process, under its process ID and with its parent, and the
-/// first thread and the waiting one, both live just before the exec, are gone (POSIX).
+/// first thread and the waiting one, both live just before the exec, are gone (POSIX). The
+/// thread that called it has the process's ID from then on, and its own is gone (execve(2)).
 fn exec_from_thread() -> CaseResult {
     let me = pid();
     let (r, w) = io::pipe()?;
@@ -2056,10 +2057,11 @@ fn exec_from_thread() -> CaseResult {
             if now_ms().saturating_sub(start) >= WAIT_MS { return fail("setup=the waiting thread never started\n".into()); }
             nap();
         }
-        let tids = [first, waiting.load(Ordering::Acquire)];
+        let waiting = waiting.load(Ordering::Acquire);
         let process = pid() as u64;
         let execer = std::thread::spawn(move || {
-            for tid in tids {
+            let tids = [sc(libbreenix::syscall::nr::GETTID, &[]), waiting];
+            for tid in [first, tids[0], waiting] {
                 let r = sc(libbreenix::syscall::nr::TGKILL, &[process, tid as u64, 0]);
                 if r != 0 { return format!("setup=before the exec tgkill(pid, {tid}, 0) returned {}\n", shown(r)); }
             }
@@ -2088,6 +2090,9 @@ fn exec_from_thread() -> CaseResult {
     if let Some(errno) = state.get("exec") { return fail(format!("execve from a thread failed with errno {}", &errno[1..])); }
     state_is(&state, "pid", &child.pid.to_string(), "the process ID")?;
     state_is(&state, "ppid", &me.to_string(), "the parent process ID")?;
+    state_is(&state, "own", &child.pid.to_string(), "the thread's ID")?;
+    state_is(&state, "register", &child.pid.to_string(), "the thread's ID in its register")?;
+    state_is(&state, "tasks", &child.pid.to_string(), "/proc/self/task")?;
     let pending = u64::from_str_radix(state.get("pending").map_or("", String::as_str), 16).unwrap_or(0);
     check(pending & bit(SIGUSR1) != 0, "exec lost the process-directed SIGUSR1 queued on its old leader")?;
     let gone: Vec<(&String, &String)> = state.iter().filter(|(k, _)| k.starts_with("tid")).collect();

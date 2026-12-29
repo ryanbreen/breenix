@@ -134,7 +134,7 @@ POLL_TCP_ORACLE_FAIL_LITERAL='[POLL_TCP_ORACLE:FAIL'
 # each boot, pinned so that a dead reporting path cannot pass for a clean one.
 POLL_TCP_READY_LOST_LITERAL='[POLL_TCP_READY_LOST]'
 POLL_TCP_TIMEOUT_LITERAL='[POLL_TCP_TIMEOUT]'
-# Green-program arc 4: the TTY evidence leg. /bin/tty_oracle is launched from
+# Green-program arc 4: the TTY evidence leg. /usr/libexec/breenix/tty_oracle is launched from
 # init, not from a boot_tests-only seam, so the production profile is where the
 # shipped kernel's PTY / line-discipline / termios surface is actually driven.
 # Pinned as a pair, like the oracles above: presence, then absence-of-FAIL.

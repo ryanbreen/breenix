@@ -138,8 +138,8 @@ pub fn poll_fd(fd_entry: &FileDescriptor, events: i16) -> i16 {
         }
         // poll(2): a file and a directory are always ready, for both, whatever they were
         // opened for and wherever a read has got to.
-        FdKind::RegularFile(_) | FdKind::Directory(_) | FdKind::DevfsDirectory { .. }
-        | FdKind::DevptsDirectory { .. } | FdKind::ProcfsDirectory { .. } => {
+        FdKind::RegularFile(_) | FdKind::Directory(_) | FdKind::DevfsDirectory
+        | FdKind::DevptsDirectory | FdKind::ProcfsDirectory { .. } => {
             revents |= events & (events::POLLIN | events::POLLOUT);
         }
         FdKind::ProcfsFile(file) => {

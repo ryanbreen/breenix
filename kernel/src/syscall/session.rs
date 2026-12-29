@@ -100,13 +100,6 @@ pub fn sys_setsid() -> SyscallResult {
     let new_sid = pid;
     manager.set_process_group(group, new_sid, Some(new_sid));
 
-    log::info!(
-        "sys_setsid: process {} created new session (sid={}, pgid={})",
-        pid.as_u64(),
-        new_sid.as_u64(),
-        new_sid.as_u64()
-    );
-
     // Return the new session ID
     SyscallResult::Ok(new_sid.as_u64())
 }

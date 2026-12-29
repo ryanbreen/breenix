@@ -5,7 +5,7 @@ BREENIX_HOST_ARGS=("$@")
 # x86_64 production-profile TTY evidence gate (green program, TTY-x86 port).
 #
 # The x86 port of docker/qemu/run-aarch64-tty-oracle-gate.sh. Scores
-# /bin/tty_oracle, which init now launches on every x86_64 production boot
+# /usr/libexec/breenix/tty_oracle, which init now launches on every x86_64 production boot
 # (userspace/programs/src/init.rs's x86_64-gated run_tty_oracle(), called
 # right before start_sshd(), same placement as the aarch64 launcher and
 # strictly before init's boot-script chain -- see #722). The point of this

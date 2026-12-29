@@ -554,7 +554,7 @@ fn desktop_gpu_ready() -> bool {
 /// already-filed may preempt it.
 #[cfg(target_arch = "aarch64")]
 fn run_block_eintr_oracle() {
-    match spawn(b"/usr/bin/block_eintr_oracle\0") {
+    match spawn(b"/usr/libexec/breenix/block_eintr_oracle\0") {
         Ok(child_pid) => {
             let mut status = 0i32;
             let _ = waitpid(child_pid.raw() as i32, &mut status as *mut i32, 0);
@@ -580,7 +580,7 @@ fn run_block_eintr_oracle() {
 /// verdict marker; this launcher records the exit for boot-log debuggability.
 #[cfg(target_arch = "aarch64")]
 fn run_poll_tcp_oracle() {
-    match spawn(b"/usr/bin/poll_tcp_oracle\0") {
+    match spawn(b"/usr/libexec/breenix/poll_tcp_oracle\0") {
         Ok(child_pid) => {
             let mut status = 0i32;
             let _ = waitpid(child_pid.raw() as i32, &mut status as *mut i32, 0);
@@ -612,7 +612,7 @@ fn run_poll_tcp_oracle() {
 /// finding B3: this launcher used to discard the `Result` with `let _ =`).
 #[cfg(target_arch = "aarch64")]
 fn run_tty_oracle() {
-    match spawn(b"/usr/bin/tty_oracle\0") {
+    match spawn(b"/usr/libexec/breenix/tty_oracle\0") {
         Ok(child_pid) => {
             let mut status: i32 = 0;
             match waitpid(child_pid.raw() as i32, &mut status as *mut i32, 0) {
@@ -639,7 +639,7 @@ fn run_tty_oracle() {
 /// this launcher only records the child exit for boot-log debuggability.
 #[cfg(target_arch = "aarch64")]
 fn run_futex_handoff_oracle() {
-    match spawn(b"/usr/bin/futex_handoff_oracle\0") {
+    match spawn(b"/usr/libexec/breenix/futex_handoff_oracle\0") {
         Ok(child_pid) => {
             let mut status = 0i32;
             let _ = waitpid(child_pid.raw() as i32, &mut status as *mut i32, 0);
@@ -665,7 +665,7 @@ fn run_futex_handoff_oracle() {
 /// commit marker; the x86_64 prod-profile gate asserts the same four userspace markers plus
 /// the kernel-side EXEC_LOCK_ORDER receipt oracles (#721 K7).
 fn run_exec_smoke() {
-    match spawn(b"/usr/bin/exec_smoke\0") {
+    match spawn(b"/usr/libexec/breenix/exec_smoke\0") {
         Ok(child_pid) => {
             let mut status = 0i32;
             let _ = waitpid(child_pid.raw() as i32, &mut status as *mut i32, 0);
@@ -749,7 +749,7 @@ fn run_boot_script() -> Option<i32> {
     #[cfg(target_arch = "aarch64")]
     {
         // Start background services before handing the splash to the console.
-        let child = match spawn(b"/usr/bin/xhci_counters\0") {
+        let child = match spawn(b"/usr/libexec/breenix/xhci_counters\0") {
             Ok(pid) => Some(pid.raw() as i32),
             Err(e) => {
                 print!("[init] Warning: failed to spawn service: {}\n", e);
@@ -799,7 +799,7 @@ fn start_bounce() {
 }
 
 /// #713: exercise x86 spawn, execution, exit and reap before the boot-script chain.
-/// The dedicated /usr/bin/spawn_smoke_target exits 0; it does not depend on another command.
+/// The dedicated /usr/libexec/breenix/spawn_smoke_target exits 0; it does not depend on another command.
 /// Wait for this child directly: the default x86 boot script enters the getty
 /// supervisor, so it does not return to main's general reap loop.
 ///
@@ -813,7 +813,7 @@ fn start_bounce() {
 /// pre-zeroed `status` to fabricate "exited (code 0)".
 #[cfg(target_arch = "x86_64")]
 fn run_spawn_smoke() {
-    match spawn(b"/usr/bin/spawn_smoke_target\0") {
+    match spawn(b"/usr/libexec/breenix/spawn_smoke_target\0") {
         Ok(child_pid) => {
             let mut status: i32 = 0;
             match waitpid(child_pid.raw() as i32, &mut status as *mut i32, 0) {
@@ -864,7 +864,7 @@ fn run_spawn_smoke() {
 /// `code=0` (review finding B3).
 #[cfg(target_arch = "x86_64")]
 fn run_tty_oracle() {
-    match spawn(b"/usr/bin/tty_oracle\0") {
+    match spawn(b"/usr/libexec/breenix/tty_oracle\0") {
         Ok(child_pid) => {
             let mut status: i32 = 0;
             match waitpid(child_pid.raw() as i32, &mut status as *mut i32, 0) {
@@ -900,7 +900,7 @@ fn run_tty_oracle() {
 /// chain completes, #722).
 #[cfg(target_arch = "x86_64")]
 fn run_fork_smoke() {
-    match spawn(b"/usr/bin/fork_smoke\0") {
+    match spawn(b"/usr/libexec/breenix/fork_smoke\0") {
         Ok(child_pid) => {
             let mut status = 0i32;
             let _ = waitpid(child_pid.raw() as i32, &mut status as *mut i32, 0);
@@ -958,7 +958,7 @@ fn apply_sysctls() {
 
 #[cfg(target_arch = "aarch64")]
 fn start_liveness_service() {
-    match spawn(b"/usr/bin/heartbeat\0") {
+    match spawn(b"/usr/libexec/breenix/heartbeat\0") {
         Ok(child_pid) => {
             print!("[init] heartbeat started (PID {})\n", child_pid.raw());
         }

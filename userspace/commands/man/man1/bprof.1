@@ -1,0 +1,24 @@
+.TH BPROF 1 "December 2026" "Breenix" "User Commands"
+.SH NAME
+bprof \- profile the kernel
+.SH SYNOPSIS
+.B bprof start|stop|reset|status
+.br
+.B bprof dump FILE
+.br
+.B bprof run FILE \-\- PROGRAM [ARGUMENT...]
+.br
+.B bprof paths MOUNT:INODE...
+.SH DESCRIPTION
+Drive the profiler of a kernel that was built with one. Others refuse.
+.TP
+.B dump FILE
+Write what the stopped profiler has to FILE.
+.TP
+.B run FILE \-\- PROGRAM
+Reset, start, run PROGRAM, stop, and write to FILE.
+.TP
+.B paths MOUNT:INODE
+Print the path of each file.
+.SH EXIT STATUS
+run exits with the status of PROGRAM.

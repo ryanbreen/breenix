@@ -1,0 +1,15 @@
+.TH NTP_CLIENT 8 "December 2026" "Breenix" "Administration"
+.SH NAME
+ntp_client \- keep the clock right
+.SH SYNOPSIS
+.B ntp_client
+.SH DESCRIPTION
+Ask a time server, set the clock at the first answer after a boot, and then correct its rate and its
+small errors without a step. init runs it as a service. It works only while network time is on.
+.SH FILES
+/etc/breenix/sntp\-servers, the servers; without one, those that DHCP names
+.br
+/etc/breenix/network\-time, the word on or off
+.SH SEE ALSO
+.BR date (1),
+.BR svc (8)

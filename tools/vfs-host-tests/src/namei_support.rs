@@ -51,6 +51,7 @@ pub mod procfs {
     impl Node {
         pub fn inode(&self) -> u64 { self.0 }
         pub fn is_directory(&self) -> bool { matches!(self.0, 1 | 6 | 7) }
+        pub fn size(&self) -> Option<u64> { None }
     }
     pub fn lookup_by_path(path: &str) -> Option<ProcEntry> {
         let ino = match path {

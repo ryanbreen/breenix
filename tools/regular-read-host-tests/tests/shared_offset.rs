@@ -119,6 +119,12 @@ fn run_fixture(kind: &str, filter: Option<&str>) {
         )
         .replace("WRITE_BYTES_PATH", &format!("{:?}", kernel.join("fs/vfs/write_bytes.rs")))
         .replace("USER_BYTES_PATH", &format!("{:?}", kernel.join("syscall/user_bytes.rs")))
+        .replace(
+            "// GETDENTS",
+            &["with_cookie", "handle_devfs_getdents64", "push_dirent64", "copy_dirents_to_user", "sys_getdents64"]
+                .map(|name| item(FS, name))
+                .join("\n"),
+        )
         .replace("// LSEEK", item(FS, "sys_lseek"));
     let source = temporary.join("fixture.rs");
     let binary = temporary.join("fixture");

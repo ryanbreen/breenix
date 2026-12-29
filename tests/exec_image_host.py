@@ -8,7 +8,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 source = (ROOT / "kernel/src/syscall/exec.rs").read_text()
 arguments = source[source.index("pub(crate) struct Arguments"):source.index("pub(crate) fn copy_string")]
-images = source[source.index("fn candidate("):source.index("/// Map enough initial stack")]
+images = source[source.index("/// Resolve scripts using"):source.index("/// Map enough initial stack")]
 harness = r'''
 extern crate alloc;
 use alloc::vec::Vec;
@@ -64,14 +64,14 @@ fn elf() -> Vec<u8> {
     b
 }
 #[test]
-fn a_pathname_with_a_slash_is_read_as_it_was_given() {
+fn a_pathname_is_read_as_it_was_given() {
     let arg = b"argument\0";
     let vector = [arg.as_ptr() as u64, 0];
     let copied = Arguments::copy_from_user(b"/bin/child", vector.as_ptr() as u64, 0).unwrap();
     assert_eq!(copied.slices().unwrap().0, [arg.as_slice()]);
     for (input, expected) in [(b"./child".as_slice(), b"./child".as_slice()),
                               (b"tools/child".as_slice(), b"tools/child".as_slice()),
-                              (b"child".as_slice(), b"/bin/child".as_slice())] {
+                              (b"child".as_slice(), b"child".as_slice())] {
         let mut args = Arguments::copy_from_user(input, 0, 0).unwrap();
         let (image, ()) = read_image(input, &mut args, |path| {
             assert_eq!(path, expected);
@@ -100,17 +100,14 @@ fn a_script_keeps_the_name_that_it_was_started_by() {
     }
 }
 #[test]
-fn a_bare_name_is_looked_for_in_the_working_directory_last() {
+fn a_bare_name_is_a_file_of_the_working_directory_alone() {
     let mut args = Arguments::copy_from_user(b"child", 0, 0).unwrap();
     let mut seen = Vec::new();
     read_image(b"child", &mut args, |path| {
         seen.push(path.to_vec());
-        if seen.len() < 3 { Err(2) } else { Ok((Image::Bytes(elf()), ())) }
-    }).unwrap();
-    assert_eq!(seen, [b"/bin/child".as_slice(), b"/usr/bin/child", b"child"]);
-    let mut reads = 0;
-    assert_eq!(read_image(b"child", &mut args, |_| { reads += 1; Err::<(Image, ()), _>(13) }).unwrap_err(), 13);
-    assert_eq!(reads, 1);
+        Err::<(Image, ()), _>(2)
+    }).unwrap_err();
+    assert_eq!(seen, [b"child"]);
 }
 #[test]
 fn spawn_keeps_every_argument_past_sixty_four() {

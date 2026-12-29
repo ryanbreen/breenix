@@ -600,8 +600,10 @@ impl ProcessManager {
     /// calling row becomes the process. It takes the process ID (its thread
     /// group's ID), the parent, the start time and the job-control report
     /// from the leader's row, which leaves the table unreported, and its
-    /// children are told their parent's new ID. The thread keeps its thread
-    /// ID, signal mask and pending signals, as POSIX requires.
+    /// children are told their parent's new ID. The thread keeps its signal
+    /// mask and pending signals, as POSIX requires. The scheduler goes on
+    /// knowing it by its ID, and programs know it by its row's number, which
+    /// is now the process's (`Thread::number`, execve(2)).
     ///
     /// Returns the process ID the row now has, and the leader's row for the
     /// caller to drop once PROCESS_MANAGER is released (condition C8); the
@@ -2172,7 +2174,7 @@ impl ProcessManager {
         initial_sp: VirtAddr,
     ) -> Result<Thread, &'static str> {
         let fpu = crate::arch_impl::x86_64::fpu::FpuState::allocate(true)?;
-        let thread_id = crate::task::thread::allocate_thread_id();
+        let thread_id = process.id.as_u64();
 
         let actual_tls_block = VirtAddr::new(0x10000 + thread_id * 0x1000);
         // Dispatch needs the registration (`switch_tls`): a refusal fails
@@ -2266,8 +2268,7 @@ impl ProcessManager {
         initial_sp: VirtAddr,
         initial_tpidr_el0: VirtAddr,
     ) -> Result<Thread, &'static str> {
-        // Allocate a globally unique thread ID
-        let thread_id = crate::task::thread::allocate_thread_id();
+        let thread_id = process.id.as_u64();
 
         // Calculate stack bottom (stack grows down)
         const USER_STACK_SIZE: usize = 64 * 1024;
@@ -3505,6 +3506,13 @@ impl ProcessManager {
             .map(|(pid, process)| (*pid, process))
     }
 
+    /// The thread that programs know by `number` (`Thread::number`): the
+    /// scheduler's ID of it, and its row. A row's number is its thread's.
+    pub fn find_thread_numbered(&self, number: u64) -> Option<(u64, &Process)> {
+        let row = self.get_process(ProcessId::new(number))?;
+        Some((row.main_thread.as_ref()?.id, row))
+    }
+
     /// Find a process by its main thread ID (mutable)
     pub fn find_process_by_thread_mut(
         &mut self,
@@ -4090,8 +4098,7 @@ impl ProcessManager {
         let child_stack_top = parent_thread.stack_top;
         crate::tracing::providers::process::trace_stack_map(child_pid.as_u64() as u32);
 
-        // Allocate a globally unique thread ID for the child's main thread
-        let child_thread_id = crate::task::thread::allocate_thread_id();
+        let child_thread_id = child_pid.as_u64();
 
         // Allocate a TLS block for this thread ID
         let child_tls_block = VirtAddr::new(0x10000 + child_thread_id * 0x1000);
@@ -4269,10 +4276,7 @@ impl ProcessManager {
         // In the future, we should properly copy parent's TLS data
         let _dummy_tls = VirtAddr::new(0);
 
-        // Allocate a globally unique thread ID for the child's main thread
-        // NOTE: While Unix convention is TID = PID for main thread, we need global
-        // uniqueness across all threads (kernel + user).
-        let child_thread_id = crate::task::thread::allocate_thread_id();
+        let child_thread_id = child_pid.as_u64();
 
         // Allocate a TLS block for this thread ID. Registering it with the
         // TLS manager is deliberately NOT done here: `register_thread_tls`
@@ -4546,8 +4550,7 @@ impl ProcessManager {
             // We use the parent's stack virtual addresses directly.
             let child_stack_top = parent_thread.stack_top;
 
-            // Allocate a globally unique thread ID for the child's main thread
-            let child_thread_id = crate::task::thread::allocate_thread_id();
+            let child_thread_id = child_pid.as_u64();
 
             // Allocate a TLS block for this thread ID
             let child_tls_block = VirtAddr::new(0x10000 + child_thread_id * 0x1000);

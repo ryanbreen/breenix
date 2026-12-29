@@ -479,7 +479,7 @@
         },
         {
           "id": "held-screen-only-prompt",
-          "title": "With getty holding tty1 for 3 s, its screen shows exactly the cleared login prompt"
+          "title": "With getty holding tty1 for 3 s, its cleared screen shows the text of /etc/issue and the login prompt alone"
         }
       ]
     },

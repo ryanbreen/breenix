@@ -146,7 +146,7 @@ digits with commas. `ls -l` keeps 24 hours, as Debian's does.
   [the SDK reference](../sdk/reference.md#locales) says what an older one does.
 - In a pattern such as `[a-z]`, letters go by code point. Debian's `grep`, `sed`, and `find` also take an accented letter there.
 
-`/etc/localtime` is the time zone of each program. Without it, the variables also have `TZ` with the zone in
+`/etc/localtime` is the time zone of each program; the image ships US Eastern time. Without it, the variables also have `TZ` with the zone in
 `/etc/desktop-zone`, when that is not UTC, so `date` in a login, over SSH, and on the desktop agree
 (`docs/gui/breengel.md` section 9.4).
 

@@ -16,10 +16,16 @@ pub use x86_64::VirtAddr;
 #[cfg(not(target_arch = "x86_64"))]
 pub use crate::memory::arch_stub::VirtAddr;
 
-/// Global thread ID counter
-static NEXT_THREAD_ID: AtomicU64 = AtomicU64::new(1); // 0 is the no-thread sentinel and is never allocated
+/// A program's thread has the number of its row in the process table
+/// (`ProcessManager::allocate_pid`), so the first thread of a process has the
+/// process's number everywhere that a program can see it. The other threads,
+/// which are the kernel's own, count from here, above every number a process
+/// can get (`pid_t` is 32 bits with a sign). The low bits keep them off the
+/// slots that early processes take in the thread index (`rq::index`), and
+/// apart from those in the 16 bits a trace record has. 0 stands for no thread.
+static NEXT_THREAD_ID: AtomicU64 = AtomicU64::new(0x8000_f800);
 
-/// Allocate a new thread ID
+/// The number for a new thread of the kernel.
 pub fn allocate_thread_id() -> u64 {
     NEXT_THREAD_ID.fetch_add(1, Ordering::SeqCst)
 }
@@ -1662,7 +1668,7 @@ static KILL_CLAIM_WITHDRAWN: super::waitqueue::WaitQueue = super::waitqueue::Wai
 /// not under the scheduler lock, which a waiter takes inside the queue's
 /// lock. A woken thread whose claim still stands waits again. The entry of a
 /// waiter a kill terminated instead stays on the queue until the next wake
-/// clears it; thread IDs come from a counter that only increases
+/// clears it; thread IDs come from counters that only increase
 /// (`NEXT_THREAD_ID`), so that wake finds no live thread with its ID.
 pub(crate) fn wake_kill_claim_waiters() {
     KILL_CLAIM_WITHDRAWN.notify_all_deferred();
@@ -2391,6 +2397,14 @@ impl Thread {
         self.id
     }
 
+    /// The number by which programs know the thread, which gettid(2) returns:
+    /// its row's. It is the scheduler's ID too, until the thread executes
+    /// another program for a process that another thread began: it then has
+    /// the process's number (`ProcessManager::exec_take_over_group`).
+    pub fn number(&self) -> u64 {
+        self.owner_pid.unwrap_or(self.id)
+    }
+
     /// Check if thread can be scheduled
     pub fn is_runnable(&self) -> bool {
         self.state == ThreadState::Ready
@@ -2641,6 +2655,11 @@ fn current_cpu_thread() -> Option<&'static Thread> {
 /// Identity carried by the running thread, without taking the scheduler lock.
 pub(crate) fn current_owner_pid() -> Option<u64> {
     crate::arch_without_interrupts(|| current_cpu_thread().and_then(|thread| thread.owner_pid))
+}
+
+/// The running thread's `Thread::number`, without a lock.
+pub(crate) fn current_number() -> Option<u64> {
+    crate::arch_without_interrupts(|| current_cpu_thread().map(Thread::number))
 }
 
 /// Honor pending kill at waits that can unwind. Nested custody can finish.

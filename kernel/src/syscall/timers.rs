@@ -107,15 +107,15 @@ fn timer_create(clock_id: i32, sevp: u64, timerid: u64) -> Result<u64, u64> {
         let manager = guard.as_ref().ok_or(ESRCH as u64)?;
         let (pid, process) = manager.find_process_by_thread(tid).ok_or(ESRCH as u64)?;
         // SIGEV_THREAD_ID must name a thread of the caller's process.
-        if let Notify::Thread(target) = notify {
-            let group = manager.thread_group_of(pid);
-            let same = manager
-                .find_process_by_thread(target)
-                .is_some_and(|(other, _)| manager.thread_group_of(other) == group);
-            if !same {
-                return Err(EINVAL as u64);
+        let notify = match notify {
+            Notify::Thread(number) => {
+                let group = manager.thread_group_of(pid);
+                let named = manager.find_thread_numbered(number);
+                let same = named.filter(|(_, row)| manager.thread_group_of(row.id) == group);
+                Notify::Thread(same.ok_or(EINVAL as u64)?.0)
             }
-        }
+            other => other,
+        };
         // A timer is charged to its creator's real user, against
         // RLIMIT_SIGPENDING, for as long as it exists. The process manager is
         // held from the count to the creation, so that two creations cannot

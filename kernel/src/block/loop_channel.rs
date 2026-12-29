@@ -10,9 +10,11 @@
 
 use super::loops::{now_ns, pause};
 use super::{stacked, BlockError};
+use crate::fs::vfs::held_names::HeldName;
 use crate::sync::{Progress, SleepLock, SpinLock};
 use crate::task::park::Paging;
 use crate::task::thread::KillCustody;
+use alloc::sync::Arc;
 
 /// The file behind a loop device. Only the worker calls it, and the worker
 /// drops it. A call that finds no memory (`OutOfMemory`) is made again.
@@ -28,6 +30,8 @@ pub trait Backing: Send {
     fn private(&self) -> Result<bool, BlockError>;
     /// Whether another descriptor can write the file.
     fn written_elsewhere(&self) -> Result<bool, BlockError>;
+    /// The name it was opened by, which follows a rename.
+    fn name(&self) -> Option<Arc<HeldName>>;
 }
 
 #[derive(Clone, Copy)]
