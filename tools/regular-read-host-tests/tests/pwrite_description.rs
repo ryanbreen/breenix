@@ -9,7 +9,10 @@ const HANDLERS: &str = include_str!("../../../kernel/src/syscall/handlers.rs");
 
 #[test]
 fn a_close_during_pwrite_keeps_write_access_until_the_write_returns() {
-    let arm = ["copy_from_user", "sys_pwrite64", "do_pwrite64", "may_write_contents", "write_positional_file"]
+    let arm = [
+        "copy_from_user", "room", "sys_pwrite64", "do_pwrite64", "may_write_contents", "write_positional_file",
+        "write_with_memory",
+    ]
         .map(|name| item(HANDLERS, name))
         .join("\n");
     let attrs = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../kernel/src/fs/attrs.rs");
@@ -19,6 +22,7 @@ fn a_close_during_pwrite_keeps_write_access_until_the_write_returns() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let fixture = [
         ("HELD_PAGES_PATH", "tests/fixtures/held_pages.rs"),
+        ("OOM_PATH", "../test-support/oom_once.rs"),
         ("WRITE_BYTES_PATH", "../../kernel/src/fs/vfs/write_bytes.rs"),
         ("USER_BYTES_PATH", "../../kernel/src/syscall/user_bytes.rs"),
         ("IOVEC_RANGE_PATH", "../../kernel/src/syscall/iovec_range.rs"),

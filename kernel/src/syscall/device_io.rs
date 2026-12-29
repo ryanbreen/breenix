@@ -2,7 +2,7 @@
 //! vector forms. Do not log here: a line per read would keep a reader of
 //! /dev/kmsg permanently ready on debug builds.
 
-use super::handlers::{copy_from_user, regular_read, zeroed};
+use super::handlers::{copy_from_user, regular_read, zeros};
 use super::iovec::{scatter, scatter_at};
 use super::iovec_range::{vector_prefix, IoVec};
 use super::{errno, SyscallResult};
@@ -103,7 +103,7 @@ fn read_device(entry: &FileDescriptor, device: DeviceType, vectors: &[IoVec], le
         DeviceType::Rtc => return read_rtc(entry, vectors, len),
         _ => {}
     }
-    let mut bytes = zeroed(len)?;
+    let mut bytes = zeros(len)?;
     let n = devfs::device_read(device, &mut bytes).map_err(|error| (-error) as u64)?;
     deliver(vectors, &bytes[..n])
 }
@@ -139,7 +139,7 @@ fn read_kmsg(entry: &FileDescriptor, vectors: &[IoVec], len: usize) -> Result<u6
     // Poll's wait, which a signal ends: a record published wakes it.
     let mut wait = watching(thread, entry)?;
     // A single record fits in the existing read staging budget.
-    let mut bytes = zeroed(len.min(regular_read::CHUNK))?;
+    let mut bytes = zeros(len.min(regular_read::CHUNK))?;
     let description = entry.open_description();
     let cursor = &description.stream_cursor;
     let n = kmsg::read_with_status(cursor, &mut bytes, nonblocking, || {

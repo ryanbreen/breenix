@@ -683,7 +683,7 @@ fn send_all(
     if sk.kind != SOCK_STREAM && len > MAX_IO {
         return Err(EMSGSIZE);
     }
-    let mut piece = super::handlers::zeroed(len.min(MAX_IO)).map_err(|errno| errno as i32)?;
+    let mut piece = super::handlers::zeros(len.min(MAX_IO)).map_err(|errno| errno as i32)?;
     let cred = send_cred(sk);
     let mut control = Some(control);
     let mut sent = 0;

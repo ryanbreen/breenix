@@ -4,7 +4,7 @@
 //! straight into the frames it sends.
 
 use super::errno::{EBADF, EINVAL, EIO, ESPIPE};
-use super::handlers::{regular_read::CHUNK, zeroed};
+use super::handlers::{regular_read::CHUNK, zeros};
 use super::userptr::{copy_from_user, copy_to_user};
 use super::SyscallResult;
 use crate::fs::notify::{rules::{IN_ACCESS, IN_MODIFY}, transferred};
@@ -245,7 +245,7 @@ fn write_rules() -> Result<(bool, u64), u64> {
 /// Hand `len` bytes of `source` to `write` piece by piece. It ends at the
 /// first piece that does not go whole; an error counts only when nothing went.
 fn pieces(source: &Source, len: u64, mut write: impl FnMut(&[u8], bool) -> Result<u64, u64>) -> Result<u64, u64> {
-    let mut buffer = zeroed(len.min(CHUNK as u64) as usize)?;
+    let mut buffer = zeros(len.min(CHUNK as u64) as usize)?;
     let mut sent = 0;
     while sent < len && !super::fatal_signal_pending() {
         let want = (len - sent).min(buffer.len() as u64) as usize;

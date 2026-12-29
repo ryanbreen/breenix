@@ -70,7 +70,8 @@ fn main() {
     println!("cargo:rerun-if-changed={source}");
     let multiplex = std::fs::read_to_string(source).unwrap();
     let wait_set = item_range(&multiplex, "/// A source a poll-style wait sleeps on.", "    /// Sleep until a source wakes the thread");
-    std::fs::write(output.join("wait_set.rs"), format!("{wait_set}}}\n")).unwrap();
+    let step = item_range(&multiplex, "/// A step of a poll-style wait that needs memory", "/// What a signal ends a wait");
+    std::fs::write(output.join("wait_set.rs"), format!("{wait_set}}}\n{step}")).unwrap();
 
     // The queues of a socket's exclusive waits, and what wakes them.
     let source = "../../kernel/src/socket/object.rs";

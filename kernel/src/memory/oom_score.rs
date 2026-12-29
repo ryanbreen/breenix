@@ -23,11 +23,11 @@ pub struct Tried {
 }
 
 /// How often in a row one that insists tries again with memory that came free, but
-/// is no more than an earlier try had, and no process ends. Without a limit, frames
-/// that come and go, or its own that it gives back late, could keep it from ever
-/// having a process ended. Nothing limits its tries with more than that, one frame
-/// or many, as only it knows what is enough: a process ends only when a try with as
-/// many frames as are free now has failed.
+/// is no more than it was let try with before (`Requests::let_try`), and no process
+/// ends. Without a limit, frames that come and go, or its own that it gives back
+/// late, could keep it from ever having a process ended. Nothing limits its tries
+/// with more than that, one frame or many, as only it knows what is enough: a process
+/// ends only when a try has failed for which as many frames were free as are now.
 pub const TRIES: u32 = 16;
 
 impl Tried {
@@ -71,6 +71,8 @@ pub struct Requests {
     next: u64,
     asker: Option<u64>,
     insist: Option<Tried>,
+    /// `let_try`: since the count of endings, the most frames.
+    let_try: (u64, u64),
 }
 
 /// A turn that has begun, for a fault of the process `asker`, the last that
@@ -83,7 +85,15 @@ pub struct Request {
 
 impl Requests {
     pub const fn new() -> Self {
-        Self { next: 0, asker: None, insist: None }
+        Self { next: 0, asker: None, insist: None, let_try: (0, 0) }
+    }
+
+    /// What `turn` returned. The one that insisted has tried with those frames when it
+    /// insists again, although others can have taken them by the time it is refused.
+    pub fn let_try(&mut self, tried: Option<(u64, u64)>) {
+        let Some((endings, free)) = tried else { return };
+        let most = if self.let_try.0 == endings { self.let_try.1.max(free) } else { free };
+        self.let_try = (endings, most);
     }
 
     /// Ask for a turn. The number of the one that will see this: the next, as
@@ -103,7 +113,10 @@ impl Requests {
 
     /// Begin the next turn, if a fault asked for it.
     pub fn take(&mut self) -> Option<Request> {
-        let request = Request { number: self.next, asker: self.asker.take()?, insist: self.insist.take() };
+        let mut request = Request { number: self.next, asker: self.asker.take()?, insist: self.insist.take() };
+        if let Some(tried) = request.insist.as_mut().filter(|tried| tried.insisted != 0 && tried.endings == self.let_try.0) {
+            tried.most = tried.most.max(self.let_try.1);
+        }
         self.next += 1;
         Some(request)
     }
@@ -132,10 +145,18 @@ pub trait Turn {
 /// insists. One free frame says nothing then, as only the fault knows what is
 /// enough. `insist` is what it tried with. The turn ends a process unless one gave
 /// its memory back since, or more is free now, which it has yet to try with
-/// (`Tried::may_try`).
-pub fn turn(kernel: &mut impl Turn, insist: Option<Tried>) {
+/// (`Tried::may_try`). For that it returns the count of endings, and what is free
+/// (`Requests::let_try`).
+pub fn turn(kernel: &mut impl Turn, insist: Option<Tried>) -> Option<(u64, u64)> {
     let try_again = match insist {
-        Some(tried) => kernel.endings() != tried.endings || tried.may_try(kernel.free()),
+        Some(tried) if kernel.endings() == tried.endings => {
+            let free = kernel.free();
+            if tried.may_try(free) {
+                return Some((tried.endings, free));
+            }
+            false
+        }
+        Some(_) => true,
         // Not every frame that comes free ends the wait: look once more.
         None => kernel.finds_a_frame() || (kernel.is_coming() && (kernel.wait() || kernel.finds_a_frame())),
     };
@@ -144,6 +165,7 @@ pub fn turn(kernel: &mut impl Turn, insist: Option<Tried>) {
         // itself, can still help.
         kernel.wait();
     }
+    None
 }
 
 /// The points of a process of `pages` pages, where memory and swap have `total`

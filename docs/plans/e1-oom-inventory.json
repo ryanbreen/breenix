@@ -125,6 +125,43 @@
    "reason": "The resize follows a try_reserve_exact of the same length."
   },
   {
+   "file": "kernel/src/fs/notify/mod.rs",
+   "owner": "E1-14",
+   "error": "ENOMEM",
+   "rollback": "before the watch is published",
+   "functions": [
+    "Counts::user",
+    "Instance::add"
+   ],
+   "status": "converted",
+   "reason": "Each push follows a try_reserve: the user's count, the instance's watch, and the entry of the file's bucket."
+  },
+  {
+   "file": "kernel/src/fs/notify/mod.rs",
+   "owner": "E1-14",
+   "error": "none: the event is counted as an overflow, or comes without its name",
+   "rollback": "before the event is published",
+   "functions": [
+    "Instance::end",
+    "Instance::tell",
+    "Place::below",
+    "deliver"
+   ],
+   "status": "converted",
+   "reason": "Instance::end and Instance::tell call Queue::push, which reserves its room. deliver and Place::below copy a name only after a try_reserve_exact of its length."
+  },
+  {
+   "file": "kernel/src/fs/notify/rules.rs",
+   "owner": "E1-14",
+   "error": "none: the event is dropped",
+   "rollback": "before the event is published",
+   "functions": [
+    "Queue::push"
+   ],
+   "status": "converted",
+   "reason": "Queue::push tries to reserve the entry, and pushes nothing when the queue has no room."
+  },
+  {
    "file": "kernel/src/fs/procfs/mod.rs",
    "owner": "E1-20",
    "error": "ENOMEM from the open or read of /proc/swaps",
@@ -134,6 +171,28 @@
    ],
    "status": "converted",
    "reason": "The report grows a TryString, and its name buffer has a fixed size."
+  },
+  {
+   "file": "kernel/src/fs/vfs/exec.rs",
+   "owner": "E1-14",
+   "error": "ENOMEM",
+   "rollback": "before the path is returned",
+   "functions": [
+    "Executable::path"
+   ],
+   "status": "converted",
+   "reason": "A try_reserve_exact secures the whole text before it is copied."
+  },
+  {
+   "file": "kernel/src/fs/vfs/gone.rs",
+   "owner": "E1-14",
+   "error": "none: the end of the file is told at once",
+   "rollback": "before the list changes",
+   "functions": [
+    "mark"
+   ],
+   "status": "converted",
+   "reason": "A try_reserve secures the entry; without it, mark ends the file itself."
   },
   {
    "file": "kernel/src/memory/swap/mod.rs",

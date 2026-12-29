@@ -365,7 +365,8 @@ fn oomd() {
             continue;
         };
         if let Some(freed) = freed() {
-            oom_score::turn(&mut Turn { asker: ProcessId::new(request.asker), freed }, request.insist);
+            let tried = oom_score::turn(&mut Turn { asker: ProcessId::new(request.asker), freed }, request.insist);
+            REQUESTS.lock().let_try(tried);
         }
         TURN.store(false, Ordering::SeqCst);
         if let Some(turns) = TURNS.get() {

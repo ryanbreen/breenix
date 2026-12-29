@@ -638,7 +638,7 @@ impl Shortage {
 
 /// A fault that insists after `endings`.
 fn tried(endings: u64) -> Tried {
-    Tried { endings, free: u64::MAX, insisted: 0 }
+    Tried { endings, free: u64::MAX, most: u64::MAX, insisted: 0 }
 }
 
 impl oom_score::Turn for &Shortage {
@@ -726,27 +726,36 @@ fn a_turn_serves_the_faults_that_asked_before_it() {
 /// then as 64 frames were not. It tries with one frame more, too.
 #[test]
 fn memory_that_came_free_is_tried_before_a_process_ends_for_a_commit() {
-    let ends = |free, tried| {
+    let mut requests = Requests::new();
+    // Whether a process ends for a commit that insists while `free` frames are free.
+    let mut ends = |free, tried| {
         let memory = Shortage { endings: Cell::new(3), ..Shortage::new(free, &[10]) };
-        oom_score::turn(&mut &memory, Some(tried));
+        requests.ask(1, Some(tried));
+        let request = requests.take().unwrap();
+        requests.let_try(oom_score::turn(&mut &memory, request.insist));
         memory.others.take().is_empty()
     };
     for (had, free, ended) in [(0, 0, true), (0, 1, false), (0, 64, false), (1000, 999, true), (1000, 1000, true), (1000, 1001, false)] {
         assert_eq!(ends(free, Tried::after(None, 3, had)), ended, "{free} free after {had}");
     }
-    // It fails each time, although more comes free each time, or some comes and goes.
-    // That holds up the end of a process only so often.
-    for rises in [1, 0] {
-        let (mut tried, mut spared) = (Tried::after(None, 3, 0), 0);
-        while !ends(tried.free + 1, tried) {
-            spared += 1;
-            assert!(spared <= TRIES, "no process ends");
-            tried = Tried::after(Some(tried), 3, tried.free + rises);
-        }
-        assert_eq!(spared, TRIES);
-        // Once one has ended, it begins again.
-        assert_eq!(Tried::after(Some(tried), 4, 10), Tried { endings: 4, free: 10, insisted: 0 });
+    // As many come each time and go to others before it is refused. That holds up the
+    // end of a process only so often.
+    let (mut tried, mut spared) = (Tried::after(None, 3, 0), 0);
+    while !ends(2000, tried) {
+        spared += 1;
+        assert!(spared <= TRIES, "no process ends");
+        tried = Tried::after(Some(tried), 3, 0);
     }
+    assert_eq!(spared, TRIES);
+    // Defect: from then on one ended also when more came free than ever before, which
+    // can be enough. That is tried, however often it was refused.
+    for more in 2001..2020 {
+        assert!(!ends(more, tried), "a process ended with {more} free, not tried");
+        tried = Tried::after(Some(tried), 3, 0);
+        assert!(ends(more, tried), "{more} were tried");
+    }
+    // Once one has ended, it begins again.
+    assert_eq!(Tried::after(Some(tried), 4, 10), Tried { endings: 4, free: 10, most: 10, insisted: 0 });
 }
 
 /// With nobody left to end, each round of the first process waits.

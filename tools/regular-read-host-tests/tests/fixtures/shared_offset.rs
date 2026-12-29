@@ -31,6 +31,8 @@ mod regular_read;
 // The description's readahead state (RegularFile::readahead).
 #[allow(dead_code)] // The fixture only builds the state; it never reads ahead.
 mod memory {
+    #[path = OOM_PATH]
+    pub mod oom;
     #[path = READAHEAD_PATH]
     pub mod readahead;
     // The caller's pages are reached directly only while `crate::BLOCKED` is set.
@@ -148,6 +150,7 @@ mod fs {
         }
         // The defaults are the kernel trait's.
         pub trait FileSystem {
+            fn refuses_unchanged(&self) -> bool { true }
             /// The backend stores no inode flags, so the arms' flag check
             /// passes without a getattr.
             fn inode_flags(&self) -> u32 {
@@ -209,7 +212,9 @@ mod fs {
                 }
             }
         }
+        #[derive(Clone, Copy)]
         pub enum WriteAt { Offset(u64), Append, AlignedAppend(u32) }
+        #[derive(Clone, Copy)]
         pub struct WriteReq {
             pub at: WriteAt,
             pub limit: u64,
@@ -242,6 +247,7 @@ mod ipc {
         pub type Scatter<'a> = dyn FnMut(usize, &[u8]) -> usize + 'a;
         pub type Gather<'a> = dyn FnMut(std::ops::Range<usize>) -> Result<Vec<u8>, u64> + 'a;
         #[allow(dead_code)] // The fixture has no object that takes whole writes.
+        #[derive(Clone, Copy)]
         pub enum WriteAt { Position, End, Offset(u64) }
     }
 
@@ -455,6 +461,7 @@ mod syscall {
         pub const UNIT: u64 = 512;
         pub fn asked(_: u32, _: u64, _: u64) -> Result<bool, u64> { Ok(false) }
         pub fn settle(_: &crate::fs::vfs::VNode, _: u64, _: u64) -> Result<(), u64> { unreachable!() }
+        pub fn settle_written(_: &crate::fs::vfs::VNode, _: u64, _: u64) -> Result<(), u64> { unreachable!() }
     }
     // The one device call here is readv(2) of the clock, which has one record.
     pub mod device_io {
@@ -524,7 +531,6 @@ mod syscall {
     }
     pub mod handlers {
         use super::*;
-        use crate::fs::vfs::FileSystem;
         pub(crate) use crate::regular_read;
         use crate::ipc::fd::FileDescriptor;
         pub fn read_vector(_: Option<&FileDescriptor>, _: u64, buf: u64, count: u64, _: bool) -> SyscallResult {

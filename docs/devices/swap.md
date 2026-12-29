@@ -127,23 +127,42 @@ without swap, it also starts the writeback of the dirty pages of shared file
 mappings in the range, as `msync(MS_ASYNC)` does. Those pages stay in memory. When
 part of the range is not mapped, the rest is done and the call gives ENOMEM.
 
-**System calls.** A system call that the kernel had no memory for waits and is made
-again (`memory/refused_call.rs`). The allocator only notes in the thread that it
-refused a request, since it cannot know what its caller holds. The place that calls
-the system calls then waits, where the thread holds nothing: for the page daemon and
-one pass of `swapd`, at most a second, and for memory that comes free, as from a
-process that has just ended, at most 200 ms. It does so four times at most. A wait in
-which memory came free, which others can have taken, does not count for the first 30
-seconds. A signal that ends the process ends the wait. After that the call gives
-ENOMEM. So an interrupt handler, a holder of a lock, and a thread that moves pages
-to swap never wait there. No process is ended for a system call, and none of these
-waits:
+**System calls.** A system call that the kernel had no memory for is made again only
+when it is known to have changed nothing (`memory/refused_call.rs`). The table in
+`syscall/again.rs` has an answer for each call:
+
+- it changes nothing, as `stat`, or asks for its memory before its first change, as
+  `open`, `pipe`, `fork`, `execve`, and `mmap`: the whole call is made again. On a
+  path where that does not hold, as for an open that may have made a file, it says so
+  itself (`oom::only_once`).
+- it moves data or waits, as `read`, `write`, `sendmsg`, `accept`, and `poll`: it
+  waits inside, at the place of the request and before it has moved anything
+  (`oom::with_memory`), and is never made anew. Once it has moved something, it
+  answers with that.
+- all others give ENOMEM, as `mprotect`, `rename`, `ioctl`, and the calls for System V
+  IPC. A new call is one of these until somebody has looked at it.
+
+A kernel built for tests counts the changes a call makes, to files, descriptors,
+names, queues, and children, and stops when a call that has made one is made again.
+
+The allocator only notes in the thread that it refused a request, since it cannot
+know what its caller holds. One function waits, where the thread holds nothing: for
+the page daemon and one pass of `swapd`, at most a second, and for memory that comes
+free, as from a process that has just ended, at most 200 ms. It does so four times at
+most. A wait in which memory came free, which others can have taken, does not count
+for the first 30 seconds. After that the call gives ENOMEM. When no memory is on its
+way, with nothing to reclaim or to swap and no process that ends, it looks once more
+after 10 ms and gives ENOMEM then. It is an ordinary interruptible wait: a signal
+with a handler ends it, and the call restarts or gives EINTR as signal(7) says for
+that call, and a stop and a tracer work as in any other wait. So an interrupt
+handler, a holder of a lock, and a thread that moves pages to swap never wait there.
+No process is ended for a system call, and none of these waits:
 
 - a refusal by a limit: of a memory group, `RLIMIT_AS`, or another resource limit;
 - a request for more than an eighth of memory at once;
 - `swapoff` that finds no room for the pages of its area.
 
-A time limit of the call, as of `poll`, counts from the first time it was made.
+A time limit of the call, as of `poll`, goes on during the wait.
 
 **When memory runs out.** A fault that `swapd` could not help, or that has no swap to
 wait for, asks the kernel thread `oomd` to end a process (`memory/oom.rs`). It waits
@@ -160,8 +179,11 @@ for it (**System calls**), and ends no process.
 
 A turn of `oomd` ends no process while a frame is free. A fault can need more than
 one, for a page table, for example, and then asks again. In the last four of its 16
-turns it insists, and a process is ended however much is free. Only if one that was
-ended has given its memory back since the fault last tried does it try again first.
+turns it insists, and says with how many free frames it tried. A process is ended
+then only when a try has failed for which as many frames were free as are now. When
+more are free, or a process that was ended has given its memory back, the fault tries
+again first. Frames that come and go, but are never more than before, can put this
+off 16 times.
 
 A fault that got no memory after these turns ends its own program with
 SIGKILL, for example when every process is exempt. The first process goes on to

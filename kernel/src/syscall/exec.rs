@@ -272,7 +272,7 @@ impl Request {
             let mut path = crate::fs::procfs::rendered(format_args!("/dev/fd/{dirfd}"))?;
             path.try_reserve_exact(1 + request.path.len()).map_err(|_| ENOMEM as u64)?;
             if !empty {
-                path.push(b'/');
+                super::staging::append_bytes(&mut path, b"/");
                 super::staging::append_bytes(&mut path, &request.path);
             }
             request.path = path;

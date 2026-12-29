@@ -88,7 +88,7 @@ pub(super) fn room(len: usize) -> Result<Vec<u8>, u64> {
 }
 
 /// `room`, filled with zeros for a producer that takes a slice.
-pub(super) fn zeroed(len: usize) -> Result<Vec<u8>, u64> {
+pub(super) fn zeros(len: usize) -> Result<Vec<u8>, u64> {
     crate::memory::oom::with_memory(|| regular_read::zeroed(len).map_err(|_| super::errno::ENOMEM as u64))
 }
 
@@ -1000,7 +1000,7 @@ fn read_pipe(
     let user_buf = match small.get_mut(..count as usize) {
         Some(small) => small,
         None => {
-            large = match zeroed((count as usize).min(regular_read::CHUNK)) {
+            large = match zeros((count as usize).min(regular_read::CHUNK)) {
                 Ok(buffer) => buffer,
                 Err(errno) => return SyscallResult::Err(errno),
             };
@@ -1283,7 +1283,7 @@ fn read_target(target: Target<'_>, buf_ptr: u64, count: u64) -> SyscallResult {
             let is_nonblocking =
                 later || fd_entry.status_flags() & crate::ipc::fd::status_flags::O_NONBLOCK != 0;
             drop(manager_guard);
-            let mut user_buf = match zeroed((count as usize).min(regular_read::CHUNK)) {
+            let mut user_buf = match zeros((count as usize).min(regular_read::CHUNK)) {
                 Ok(buffer) => buffer,
                 Err(errno) => return SyscallResult::Err(errno),
             };
@@ -1336,7 +1336,7 @@ fn read_target(target: Target<'_>, buf_ptr: u64, count: u64) -> SyscallResult {
             drop(manager_guard);
 
             let read_count = (count as usize).min(crate::ipc::pipe::PIPE_BUF_SIZE);
-            let mut user_buf = match zeroed(read_count) {
+            let mut user_buf = match zeros(read_count) {
                 Ok(buffer) => buffer,
                 Err(errno) => return SyscallResult::Err(errno),
             };
@@ -1539,7 +1539,7 @@ fn read_target(target: Target<'_>, buf_ptr: u64, count: u64) -> SyscallResult {
             if !live() {
                 return SyscallResult::Ok(0);
             }
-            let mut user_buf = match zeroed((count as usize).min(regular_read::CHUNK)) {
+            let mut user_buf = match zeros((count as usize).min(regular_read::CHUNK)) {
                 Ok(buffer) => buffer,
                 Err(errno) => return SyscallResult::Err(errno),
             };

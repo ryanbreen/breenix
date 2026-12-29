@@ -444,6 +444,10 @@ fn inspect(
                     "map",
                     "live",
                     "check",
+                    // A wait for memory: the step's own answer, whose closure is
+                    // examined here, or ENOMEM, or a signal's error.
+                    "with_memory",
+                    "before_another_look",
                 ];
                 let empty_vec = token == "new"
                     && args.is_empty()

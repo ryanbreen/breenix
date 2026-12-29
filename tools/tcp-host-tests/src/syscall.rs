@@ -5,11 +5,6 @@ pub use crate::errno;
 #[path = "../../../kernel/src/syscall/socket.rs"]
 pub mod socket;
 
-/// No call of these is made again for want of memory.
-pub fn timed_from(now: u64) -> u64 {
-    now
-}
-
 #[derive(Debug, PartialEq, Eq)]
 pub enum SyscallResult {
     Ok(u64),
@@ -83,10 +78,11 @@ pub mod signal {
 }
 
 pub mod handlers {
-    pub mod regular_read {
-        pub fn zeroed(len: usize) -> Result<Vec<u8>, ()> {
-            Ok(vec![0; len])
-        }
+    pub fn room(len: usize) -> Result<Vec<u8>, u64> {
+        Ok(Vec::with_capacity(len))
+    }
+    pub fn zeros(len: usize) -> Result<Vec<u8>, u64> {
+        Ok(vec![0; len])
     }
 }
 

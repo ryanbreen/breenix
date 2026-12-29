@@ -21,7 +21,7 @@ fn recvmsg_distinguishes_slot_oom_from_control_truncation() {
             "// HOLD_PREFIX",
             &format!(
                 "fn hold_prefix{}",
-                section("fn hold_prefix", "/// Hold `count`")
+                section("fn hold_prefix", "/// A step of a call on `sk`")
             ),
         )
         .replace(

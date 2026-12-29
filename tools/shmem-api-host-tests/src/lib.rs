@@ -201,10 +201,6 @@ pub mod task {
     }
 }
 pub mod syscall {
-    /// No call of these is made again for want of memory.
-    pub fn timed_from(now: u64) -> u64 {
-        now
-    }
     pub mod nr {}
     /// Nothing kills the caller here.
     pub fn fatal_signal_pending() -> bool {

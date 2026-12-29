@@ -461,7 +461,11 @@ fn a_commit_refused_twice_asks_for_a_process_to_end_and_then_insists() {
         assert_eq!(super::dirty_heap_bound::with_heap_cap(MIB / 2, commit), Err(Errno(ENOMEM)));
         super::memory::ASKED.take()
     };
-    let tried = |endings, free, insisted| Some(Tried { endings, free, insisted });
+    let tried = |endings, free, insisted| {
+        // The most that one failed with since a process ended.
+        let most = if insisted < 2 { 0 } else { 500 };
+        Some(Tried { endings, free, most: if endings == 0 { 0 } else { most }, insisted })
+    };
     assert_eq!(short(), []);
     super::memory::hold(true);
     assert_eq!(short(), []);

@@ -112,11 +112,20 @@ fn run_fixture(kind: &str, filter: Option<&str>) {
                 "write_user_file",
                 "may_write_contents",
                 "write_positional_file",
+                "write_with_memory",
+                "room",
             ]
             .map(|name| item(HANDLERS, name))
             .join("\n"),
         )
-        .replace("// READ_FILE_AT", &["direct_read", "read_file_at"].map(|name| item(HANDLERS, name)).join("\n"))
+        .replace(
+            "// READ_FILE_AT",
+            &["direct_read", "read_file_at", "read_file_once"].map(|name| item(HANDLERS, name)).join("\n"),
+        )
+        .replace(
+            "OOM_PATH",
+            &format!("{:?}", PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../test-support/oom_once.rs")),
+        )
         .replace(
             "HELD_PAGES_PATH",
             &format!("{:?}", PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/held_pages.rs")),

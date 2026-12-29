@@ -49,6 +49,8 @@ thread_local! {
 }
 
 mod memory {
+    #[path = OOM_PATH]
+    pub mod oom;
     pub mod layout {
         pub fn is_valid_user_range(ptr: u64, len: usize) -> bool {
             ptr != 0 && ptr.checked_add(len as u64).is_some()
@@ -107,6 +109,7 @@ mod fs {
         pub struct VNode { pub ino: u64 }
         pub struct Attrs { pub flags: u32 }
         pub trait FileSystem {
+            fn refuses_unchanged(&self) -> bool { true }
             fn inode_flags(&self) -> u32;
             fn getattr(&self, ino: u64) -> Result<Attrs, super::errno::Errno>;
             fn write_from(&self, node: &VNode, req: WriteReq, input: WriteBytes<'_>) -> Result<WriteResult, WriteError>;
@@ -121,7 +124,9 @@ mod fs {
                 pub node: std::sync::Arc<super::VNode>,
             }
         }
+        #[derive(Clone, Copy)]
         pub enum WriteAt { Offset(u64) }
+        #[derive(Clone, Copy)]
         pub struct WriteReq {
             pub at: WriteAt,
             pub limit: u64,
@@ -200,7 +205,7 @@ mod syscall {
     /// No descriptor here has O_DIRECT.
     pub mod direct_io {
         pub fn asked(_: u32, _: u64, _: u64) -> Result<bool, u64> { Ok(false) }
-        pub fn settle(_: &crate::fs::vfs::VNode, _: u64, _: u64) -> Result<(), u64> { unreachable!() }
+        pub fn settle_written(_: &crate::fs::vfs::VNode, _: u64, _: u64) -> Result<(), u64> { unreachable!() }
     }
     pub mod device_io {
         pub struct Target;

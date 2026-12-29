@@ -21,10 +21,12 @@ fn regular_file_arm() -> &'static str {
 
 #[test]
 fn regular_file_read_uses_the_bounded_buffer() {
-    let read = item(HANDLERS, "read_file_at");
+    // With a wait for memory around it.
+    assert!(item(HANDLERS, "read_file_at").contains("with_memory(|| read_file_once("));
+    let read = item(HANDLERS, "read_file_once");
     assert!(
         read.contains("regular_read::read(") && read.contains("regular_read::CHUNK"),
-        "read_file_at must copy through regular_read::read with CHUNK:\n{read}"
+        "read_file_once must copy through regular_read::read with CHUNK:\n{read}"
     );
     assert!(
         read.contains("regular_read::read_whole(") && read.contains("fs.read_pieces("),
