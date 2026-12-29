@@ -12,6 +12,9 @@ use alloc::vec::Vec;
 /// The kernel buffer read(2) copies a regular file through.
 pub const CHUNK: usize = 64 * 1024;
 
+/// A transfer of at most this many bytes goes through a buffer on the stack.
+pub const SMALL: usize = 128;
+
 /// Prepare a kernel buffer for an I/O producer that takes a mutable slice.
 pub(crate) fn zeroed(size: usize) -> Result<Vec<u8>, alloc::collections::TryReserveError> {
     let mut buffer = Vec::new();

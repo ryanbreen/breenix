@@ -241,6 +241,9 @@ pub mod fs {
         }
         pub mod file {
             pub struct OpenFile;
+            impl OpenFile {
+                pub fn closed(&self, _: bool) {}
+            }
             #[derive(Clone, Copy)]
             pub struct ListingEnd;
         }

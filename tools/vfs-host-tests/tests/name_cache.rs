@@ -773,6 +773,50 @@ fn warm_absolute_stat_uses_no_backend_passes() {
     assert_eq!(root.passes() - before, 0, "cache-only stat entered BreenFS");
 }
 
+/// A read that relatime leaves the access time alone for enters no mount for
+/// it, and the next read or stat has the attributes still. A read after a
+/// change, or a day after the last one, moves the time (mount(2), relatime).
+#[test]
+fn a_read_that_moves_no_access_time_keeps_the_cached_attributes() {
+    use crate::time::with_unix_time;
+    let (_registry, root) = fixture();
+    let ino = with_unix_time(10, || root.file(root.root, b"file"));
+    let node = root.fs.open(ino).unwrap();
+    let write = |at| with_unix_time(at, || {
+        root.fs.write(&node, WriteReq { at: WriteAt::Offset(0), limit: u64::MAX, clear_setid: false }, b"data").unwrap();
+    });
+    let read = |at| with_unix_time(at, || {
+        assert_eq!(root.fs.read(&node, 0, &mut [0; 4]), Ok(4));
+        root.fs.getattr(ino).unwrap().times.atime.sec
+    });
+    write(20);
+    // The first read moves the time, and the next one keeps it.
+    assert_eq!((read(30), read(35)), (30, 30));
+    let before = root.passes();
+    for at in [40, 50, 60] {
+        assert_eq!(read(at), 30);
+    }
+    assert_eq!(root.passes(), before, "a read that moves no time entered BreenFS");
+    write(70);
+    assert_eq!(read(80), 80);
+    with_unix_time(90, || root.fs.setattr(ino, SetAttr { mode: Some(0o600), ..SetAttr::default() })).unwrap();
+    assert_eq!(read(100), 100);
+    assert_eq!(read(100 + 86_399), 100);
+    assert_eq!(read(100 + 86_400), 100 + 86_400);
+
+    // After the read that moved the time, the first stat gets the attributes for
+    // all that follow, and for the close, which keeps the file for the next open.
+    write(200_000);
+    assert_eq!(read(200_010), 200_010);
+    let before = root.passes();
+    assert_eq!(read(200_020), 200_010);
+    assert_eq!(root.passes(), before, "a stat after the one that got the attributes entered BreenFS");
+    let closed = Arc::downgrade(&node);
+    crate::vfs::path_cache::keep_closed(&node);
+    drop(node);
+    assert!(closed.upgrade().is_some(), "the close after the read that moved the time let go of the file");
+}
+
 #[test]
 fn repeated_deep_stat_uses_at_most_three_mount_passes() {
     let (_registry, root) = fixture();
@@ -1594,6 +1638,153 @@ fn cached_stat_gives_up_at_each_crossing() {
     assert_eq!(cached_stat(b"/a/b/leaf", &cred), Some((root.id, expected)));
 }
 
+/// A file that its last reader closed opens again without its mount, and is
+/// closed for every edit that asks: none leaves it an orphan, and its mount
+/// goes without it.
+#[test]
+fn a_file_that_its_last_reader_closed_opens_again_from_the_cache() {
+    use crate::fs::native_namei::unlink_from;
+    use crate::vfs::path_cache::{forget_closed, keep_closed};
+    let (_registry, root) = fixture();
+    let dir = root.dir(root.root, b"d");
+    let cred = Credentials::kernel();
+    let open = |path: &[u8]| walk(path, &cred).unwrap().handle().unwrap().clone();
+    let close = |node: Arc<crate::vfs::VNode>| keep_closed(&node);
+    let read = |path: &[u8]| {
+        close(open(path));
+        close(open(path));
+    };
+    let unlink = |path: &[u8]| unlink_from(path, None, &cred, &|parent, name| {
+        parent.filesystem.unlink_file(parent.ino, name, &|_, _| Ok(()))
+    }).map(|rest| rest.is_none());
+    let rename = |from: &[u8], to: &[u8]| {
+        root.fs.rename(dir, from, dir, to, RenameMode::Replace, &|_, _, _, _| Ok(())).unwrap();
+    };
+    let passes = |run: &dyn Fn()| {
+        let before = root.passes();
+        run();
+        root.passes() - before
+    };
+    let gone = |ino| assert_eq!(root.fs.getattr(ino), Err(Errno(ENOENT)));
+
+    let file = root.file(dir, b"file");
+    read(b"/d/file");
+    assert_eq!(passes(&|| read(b"/d/file")), 0, "a file that was just closed was opened by its mount");
+    // An unlink costs what that of any closed file does, and leaves no orphan.
+    let other = root.file(dir, b"other");
+    drop(open(b"/d/other"));
+    let closed = passes(&|| assert_eq!(unlink(b"/d/other"), Ok(true)));
+    gone(other);
+    assert_eq!(passes(&|| assert_eq!(unlink(b"/d/file"), Ok(true))), closed);
+    gone(file);
+
+    // Replaced by a rename, after one of its two names went.
+    let from = root.file(dir, b"from");
+    let to = root.file(dir, b"to");
+    root.fs.link(to, dir, b"alias", &|_, _| Ok(())).unwrap();
+    read(b"/d/alias");
+    root.remove(dir, b"alias", to, false);
+    assert_eq!(root.fs.getattr(to).unwrap().nlink, 1);
+    read(b"/d/to");
+    rename(b"from", b"to");
+    gone(to);
+    assert_eq!(open(b"/d/to").ino, from);
+
+    // One whose last name went while it was open is not held.
+    let held = open(b"/d/to");
+    root.remove(dir, b"to", from, false);
+    assert_eq!(root.fs.getattr(from).unwrap().nlink, 0);
+    close(held);
+    gone(from);
+
+    // A writer's close lets go of it, and so does an unmount.
+    root.file(dir, b"last");
+    read(b"/d/last");
+    let writer = open(b"/d/last");
+    let last = Arc::downgrade(&writer);
+    forget_closed(&writer);
+    drop(writer);
+    assert!(last.upgrade().is_none());
+    read(b"/d/last");
+    let last = Arc::downgrade(&open(b"/d/last"));
+    assert!(last.upgrade().is_some());
+    drop(root);
+    assert!(last.upgrade().is_none(), "a closed file outlived its mount");
+}
+
+/// A path below one mount, such as `/home`, is answered from the cache as one
+/// in the root mount is, and each change above, at, and below the mount point
+/// is seen by the next stat, open, and unlink.
+#[test]
+fn a_warm_prefix_crosses_into_a_mount() {
+    use crate::fs::native_namei::unlink_from;
+    let (_registry, root) = fixture();
+    let above = root.dir(root.root, b"above");
+    let point = root.dir(above, b"home");
+    let hidden = root.file(point, b"leaf");
+    let home = Mount::new(b"/above/home", Some((root.id, point)), Some((root.id, above)));
+    let dir = home.dir(home.root, b"dir");
+    let leaf = home.file(dir, b"leaf");
+    let top = home.file(home.root, b"leaf");
+    let user = Credentials::user(1000, 1000);
+    let path = b"/above/home/dir/leaf";
+    let mode = |mount: &Mount, ino, mode| {
+        mount.fs.setattr(ino, SetAttr { mode: Some(mode), ..SetAttr::default() }).unwrap();
+    };
+    let warm = |path: &[u8], ino| {
+        for _ in 0..2 {
+            for (at, _) in path.iter().enumerate().skip(1).filter(|(_, byte)| **byte == b'/') {
+                caller_attrs(&path[..at], true, None, &user).unwrap();
+            }
+            assert_eq!(caller_attrs(path, true, None, &user).unwrap().ino, ino);
+        }
+        assert_eq!(cached_stat(path, &user).map(|(device, attrs)| (device, attrs.ino)), Some((home.id, ino)));
+    };
+    warm(b"/above/home/leaf", top);
+    warm(path, leaf);
+    let before = (root.passes(), home.passes());
+    let (found, acquisitions) = mount::acquisition_test::count(|| walk(path, &user).unwrap().target);
+    assert!(matches!(found, Target::Inode { mount, ino, .. } if (mount.0, ino) == (home.id, leaf)));
+    assert_eq!(acquisitions, 1, "an open below a mount asked the mount table again");
+    assert_eq!(root.passes(), before.0, "an open below a mount entered the root filesystem");
+
+    // Search permission above the mount point, at the mount's root, and below.
+    for (mount, ino) in [(&root, above), (&home, home.root), (&home, dir)] {
+        mode(mount, ino, 0o700);
+        assert!(cached_stat(path, &user).is_none());
+        assert_eq!(caller_attrs(path, true, None, &user), Err(EACCES as u64));
+        mode(mount, ino, 0o755);
+        warm(path, leaf);
+    }
+    // The directory that the mount covers is not on the way.
+    mode(&root, point, 0o700);
+    assert_eq!(caller_attrs(path, true, None, &user).unwrap().ino, leaf);
+    mode(&root, point, 0o755);
+
+    root.fs.rename(root.root, b"above", root.root, b"moved", RenameMode::NoReplace, &|_, _, _, _| Ok(())).unwrap();
+    assert!(cached_stat(path, &user).is_none());
+    assert_eq!(caller_attrs(path, true, None, &user), Err(ENOENT as u64));
+    root.fs.rename(root.root, b"moved", root.root, b"above", RenameMode::NoReplace, &|_, _, _, _| Ok(())).unwrap();
+    warm(path, leaf);
+
+    // No edit goes through a mount that is read-only now.
+    let unlink = || unlink_from(path, None, &user, &|parent, name| {
+        parent.filesystem.unlink_file(parent.ino, name, &|_, _| Ok(()))
+    });
+    mount::set_flags(home.id, MountFlags { read_only: true, ..MountFlags::default() }).unwrap();
+    warm(path, leaf);
+    assert!(matches!(unlink(), Ok(Some(_))));
+    mount::set_flags(home.id, MountFlags::default()).unwrap();
+    warm(path, leaf);
+    assert!(matches!(unlink(), Ok(None)));
+    assert_eq!(caller_attrs(path, true, None, &user), Err(ENOENT as u64));
+
+    warm(b"/above/home/leaf", top);
+    drop(home);
+    assert!(cached_stat(b"/above/home/leaf", &user).is_none());
+    assert_eq!(caller_attrs(b"/above/home/leaf", true, None, &user).unwrap().ino, hidden);
+}
+
 // A mount or unmount published while the cache-only walk is between
 // components yields no cached answer, so the caller walks the new table.
 #[test]
@@ -2402,6 +2593,38 @@ fn a_file_name_fill_keeps_a_colliding_file_name_in_a_free_way() {
     assert_eq!(stat(format!("/d/{second}").as_bytes(), &cred), Err(ENOENT as u64));
     assert_eq!(cached_stat(format!("/d/{first}").as_bytes(), &cred).map(|(_, attrs)| attrs.ino), Some(inos[0]));
     drop(held);
+}
+
+/// A file whose name shares a set and bucket with a directory's is cached
+/// beside it: neither name's walk drops the other's. Without its binding,
+/// each stat of such a file asked its mount.
+#[test]
+fn a_file_name_stays_cached_beside_a_colliding_directory_name() {
+    use crate::vfs::path_cache::cost_test;
+    let (_registry, root) = fixture();
+    let dir = root.dir(root.root, b"d");
+    let cache = root.fs.pathname_cache(dir).unwrap();
+    let location = |name: &str| cost_test::name_location(cache, dir, name.as_bytes());
+    let below = String::from("name-0");
+    let mut files = (1..8_000_000).map(|i| format!("name-{i}")).filter(|name| location(name) == location(&below));
+    let inos = [root.dir(dir, below.as_bytes()), 0, 0];
+    let names = [below.clone(), files.next().unwrap(), files.next().unwrap()];
+    let inos = [inos[0], root.file(dir, names[1].as_bytes()), root.file(dir, names[2].as_bytes())];
+    let cred = Credentials::kernel();
+    let path = |at: usize| format!("/d/{}", names[at]).into_bytes();
+    let cached = |at: usize| cached_stat(&path(at), &cred).map(|(_, attrs)| attrs.ino) == Some(inos[at]);
+    drop(walk(b"/d", &cred).unwrap());
+    for file in [1, 2] {
+        for at in [0, file] {
+            drop(walk(&path(at), &cred).unwrap());
+        }
+        assert!(cached(0) && cached(file), "after the walk of file {file}");
+    }
+    // The bucket's second way goes with its name, and the directory's stays.
+    root.remove(dir, names[2].as_bytes(), inos[2], false);
+    assert!(cached(0) && !cached(2));
+    root.remove(dir, names[0].as_bytes(), inos[0], true);
+    assert!(!cached(0));
 }
 
 // #3632 review: a file kept in a bucket's second way (above) must not be

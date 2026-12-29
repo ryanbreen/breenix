@@ -90,8 +90,11 @@ pub mod fcntl_cmd {
 /// The open node and mount metadata are immutable. The cursor serializes
 /// implicit transfers and seeks independently of descriptor-table access.
 pub struct RegularFile {
-    /// Opened with write access, which its close tells inotify(7)'s watches.
+    /// Whether the open could change the file.
     pub(crate) writes: bool,
+    /// What the last close tells inotify(7)'s watches: IN_CLOSE_WRITE for an open
+    /// with write access, else IN_CLOSE_NOWRITE.
+    pub(crate) closes: u32,
     /// Its open was not told, so that its close is not either.
     pub(crate) quiet: core::sync::atomic::AtomicBool,
     pub(crate) name: Option<Arc<crate::fs::vfs::held_names::HeldName>>,
@@ -107,11 +110,11 @@ pub struct RegularFile {
 /// The last reference to the description went, from a descriptor or a mapping.
 impl Drop for RegularFile {
     fn drop(&mut self) {
-        use crate::fs::notify::{named, rules::{IN_CLOSE_NOWRITE, IN_CLOSE_WRITE}, wanted};
-        let event = if self.writes { IN_CLOSE_WRITE } else { IN_CLOSE_NOWRITE };
-        if wanted(event) && !*self.quiet.get_mut() {
-            named(self.mount_id, self.inode_num, self.name.as_deref(), event);
+        use crate::fs::notify::{named, wanted};
+        if wanted(self.closes) && !*self.quiet.get_mut() {
+            named(self.mount_id, self.inode_num, self.name.as_deref(), self.closes);
         }
+        self.open.closed(self.writes);
     }
 }
 

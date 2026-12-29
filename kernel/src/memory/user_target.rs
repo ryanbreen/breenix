@@ -107,6 +107,10 @@ impl ReadTarget for UserPages<'_> {
         self.len
     }
 
+    fn clip(&mut self, length: usize) {
+        self.len = self.len.min(length);
+    }
+
     fn begin(&mut self) {
         self.window.clear();
         self.held = Some(self.space.read());

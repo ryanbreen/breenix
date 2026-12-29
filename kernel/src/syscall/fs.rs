@@ -12,7 +12,7 @@ use super::open_directory::{self, check_node_open_access, check_open_access, che
 use crate::ipc::fd_flags::{O_CLOEXEC, O_PATH};
 use crate::fs::vfs::{held_names::{self, HeldName}, mount_table::MountHold};
 use super::SyscallResult;
-use crate::fs::notify::{self, rules::{IN_ACCESS, IN_ATTRIB, IN_CREATE, IN_DELETE, IN_MODIFY}, Acted};
+use crate::fs::notify::{self, rules::{IN_ACCESS, IN_ATTRIB, IN_CLOSE_NOWRITE, IN_CLOSE_WRITE, IN_CREATE, IN_DELETE, IN_MODIFY}, Acted};
 use crate::fs::vfs::RenameMode;
 use crate::ipc::fd::FdKind;
 use core::sync::atomic::{AtomicU64, Ordering};
@@ -398,7 +398,8 @@ pub(crate) fn prepare_open_descriptor(
         FdKind::Directory(open_directory::prepare(open, namespace_mount)?)
     } else {
         FdKind::RegularFile(Arc::try_new(RegularFile {
-            writes: flags & 3 != O_RDONLY,
+            writes,
+            closes: if flags & 3 == O_RDONLY { IN_CLOSE_NOWRITE } else { IN_CLOSE_WRITE },
             quiet: core::sync::atomic::AtomicBool::new(notify::wanted(notify::ANY)),
             name,
             open,
@@ -815,16 +816,20 @@ fn open_from(
         }
         #[cfg(all(target_arch = "aarch64", feature = "profile"))]
         piece(crate::profile::WORK_OD_CHECK);
-        let name = if is_reg {
-            match open_name(&resolved, node.ino) {
-                Ok(n) => n,
+        // The profiler names the images a dynamic loader maps from this file.
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        if is_reg {
+            crate::profile::note_name(node.mount, node.ino, &raw);
+        }
+        let name = match resolved.mount().filter(|_| is_reg) {
+            Some(mount) => match HeldName::owned(mount.0, node.ino, resolved.path, resolved.parent) {
+                Ok(name) => Some(name),
                 Err(e) => return SyscallResult::Err(e.into()),
-            }
-        } else {
-            None
+            },
+            None => None,
         };
         let entry = match prepare_open_descriptor(
-            OpenFile::new(fs.clone(), node.clone()),
+            OpenFile::new(fs, node),
             name,
             directory_mount,
             flags,
@@ -835,13 +840,8 @@ fn open_from(
         };
         #[cfg(all(target_arch = "aarch64", feature = "profile"))]
         piece(crate::profile::WORK_OD_PREPARE);
-        // The profiler names the images a dynamic loader maps from this file.
-        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
-        if is_reg {
-            crate::profile::note_name(node.mount, node.ino, &raw);
-        }
-        if is_reg && flags & O_TRUNC != 0 {
-            if let Err(error) = FileSystem::resize(fs.as_ref(), &node, 0, !cred.has(crate::process::capability::FSETID), &|_| Ok(())) {
+        if let (FdKind::RegularFile(file), true) = (&entry.kind, flags & O_TRUNC != 0) {
+            if let Err(error) = FileSystem::resize(file.open.fs.as_ref(), &file.open.node, 0, !cred.has(crate::process::capability::FSETID), &|_| Ok(())) {
                 return SyscallResult::Err(error.into());
             }
         }

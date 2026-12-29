@@ -216,6 +216,36 @@ fn interrupt_inside_the_waiters_critical_section_is_not_lost() {
 
 /// An owed wake wakes at most the owed count, oldest first, and a waiter that
 /// registers after it is paid is not woken by it.
+/// A waker takes no lock on a queue that nobody uses, and a checked wait uses
+/// its queue from before it looks at its condition: a waker that comes between
+/// the look and the registration waits for the lock, and wakes the thread.
+#[test]
+fn a_waker_skips_the_lock_only_of_a_queue_that_nobody_uses() {
+    use std::sync::{atomic::AtomicBool, atomic::Ordering::SeqCst, Arc};
+    use std::time::Duration;
+    let queue = Arc::new(EventQueue::new());
+    let model = Model::with_threads(&[10]);
+    queue.with_lock_held(&model, || {
+        assert_eq!(queue.wake_all(&Model::new()), 0);
+        assert_eq!(queue.wake_all_deferred(&Model::new()), 0);
+    });
+    let woke = Arc::new(AtomicBool::new(false));
+    let mut waker = None;
+    let outcome = queue.prepare_checked(&model, None, || {
+        let (queue, woke) = (queue.clone(), woke.clone());
+        waker = Some(std::thread::spawn(move || {
+            let count = queue.wake_all(&Model::with_threads(&[10]));
+            woke.store(true, SeqCst);
+            count
+        }));
+        std::thread::sleep(Duration::from_millis(20));
+        true
+    });
+    assert_eq!(outcome, PrepareOutcome::Queued);
+    assert_eq!(waker.unwrap().join().unwrap(), 1);
+    assert!(woke.load(SeqCst) && !queue.contains(&model, 10));
+}
+
 #[test]
 fn owed_wakes_are_bounded_and_not_kept() {
     let model = Model::with_threads(&[1, 2, 3, 4, K]);

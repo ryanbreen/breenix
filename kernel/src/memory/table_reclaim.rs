@@ -30,9 +30,10 @@ pub trait TableOps {
     /// Called only above the final page-descriptor level.
     fn child_table(&self, table: Self::Table, index: usize) -> Option<Self::Table>;
 
-    /// Whether the entry has neither a mapping nor software state to retain.
-    /// Indices are in 0..512, including entries outside the unmapped range.
-    fn entry_empty(&self, table: Self::Table, index: usize) -> bool;
+    /// Whether none of the table's 512 entries, those outside the unmapped
+    /// range included, has a mapping or software state to retain. Asked of
+    /// the table as a whole: it is found once, not once for each entry.
+    fn table_empty(&self, table: Self::Table) -> bool;
 
     /// Clear the parent descriptor and transfer custody of its child frame.
     /// The child has been checked for emptiness. Clear the link before
@@ -119,7 +120,7 @@ impl<O: TableOps> Walker<'_, O> {
             // Scan after the children have been unlinked, including entries
             // outside the unmap that could keep this parent table live.
             if base >= self.floor && end <= self.ceiling {
-                if !(0..ENTRIES).all(|entry| self.ops.entry_empty(child, entry)) {
+                if !self.ops.table_empty(child) {
                     self.ops.refuse_nonempty();
                     continue;
                 }
