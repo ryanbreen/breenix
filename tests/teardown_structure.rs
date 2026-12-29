@@ -3441,8 +3441,9 @@ const PROCESS_ROW_MAP_READERS: &[&str] = &[
     "range",
     "first_key_value",
     "last_key_value",
-    // Room for a row, which `insert` then fills.
+    // Room for a row, which `insert` or `put` then fills.
     "reserve",
+    "reserve_place",
 ];
 
 fn process_row_map_mutation_offsets(source: &str, mask: &[bool]) -> Vec<(usize, String)> {
@@ -4099,7 +4100,7 @@ const INIT_PUBLICATION_CONSTRUCTIONS: &[(&str, &str, usize)] = &[
 #[rustfmt::skip]
 const PROCESS_ROW_MAP_MUTATIONS: &[(&str, &str, usize)] = &[
     ("kernel/src/process/manager.rs", "impl ProcessManager::#[cfg(target_arch=aarch64)] fn build_process_with_argv_at => insert", 1),
-    ("kernel/src/process/manager.rs", "impl ProcessManager::#[cfg(target_arch=aarch64)] fn complete_fork_aarch64 => insert", 1),
+    ("kernel/src/process/manager.rs", "impl ProcessManager::#[cfg(target_arch=aarch64)] fn complete_fork_aarch64 => put", 1),
     ("kernel/src/process/manager.rs", "impl ProcessManager::#[cfg(target_arch=aarch64)] fn create_process => insert", 1),
     ("kernel/src/process/manager.rs", "impl ProcessManager::#[cfg(target_arch=x86_64)] fn build_process_at => insert", 1),
     // #713: x86 spawn() got its own construction path (build_process_at's
@@ -4111,7 +4112,7 @@ const PROCESS_ROW_MAP_MUTATIONS: &[(&str, &str, usize)] = &[
     // `#[cfg(target_arch=x86_64)]`. The insert itself is the same single one it
     // had before (review round 2, m8: the entry was corrected in the fix commit
     // but this sentence still described it as testing-only).
-    ("kernel/src/process/manager.rs", "impl ProcessManager::#[cfg(target_arch=x86_64)] fn complete_fork => insert", 1),
+    ("kernel/src/process/manager.rs", "impl ProcessManager::#[cfg(target_arch=x86_64)] fn complete_fork => put", 1),
     ("kernel/src/process/manager.rs", "impl ProcessManager::#[cfg(target_arch=x86_64)] fn fork_process_with_context => insert", 1),
     // Ruling S2: an exec by a thread other than its process's first one moves
     // the thread's row to the process's ID once the join has removed the
