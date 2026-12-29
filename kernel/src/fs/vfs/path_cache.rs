@@ -484,7 +484,12 @@ impl Ways<'_> {
                 && (entry.parent.mount != parent.mount || entry.view == view)
                 && !entry.names(parent, name)
         }).is_some() {
-            return None;
+            // A directory of this view holds the bucket: the file takes the
+            // bucket's other way, from a file or from the free ones.
+            return match self.alternate_way(bucket) {
+                Some(way) => (!self.directory_ways.contains(&(way as u8))).then_some(way),
+                None => self.bindings.iter().position(Option::is_none),
+            };
         }
         if let Some(alternate) = self.alternate_way(bucket) {
             self.remove(alternate);

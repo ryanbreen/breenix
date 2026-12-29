@@ -2583,6 +2583,38 @@ fn a_file_name_fill_keeps_a_colliding_file_name_in_a_free_way() {
     drop(held);
 }
 
+/// A file whose name shares a set and bucket with a directory's is cached
+/// beside it: neither name's walk drops the other's. Without its binding,
+/// each stat of such a file asked its mount.
+#[test]
+fn a_file_name_stays_cached_beside_a_colliding_directory_name() {
+    use crate::vfs::path_cache::cost_test;
+    let (_registry, root) = fixture();
+    let dir = root.dir(root.root, b"d");
+    let cache = root.fs.pathname_cache(dir).unwrap();
+    let location = |name: &str| cost_test::name_location(cache, dir, name.as_bytes());
+    let below = String::from("name-0");
+    let mut files = (1..8_000_000).map(|i| format!("name-{i}")).filter(|name| location(name) == location(&below));
+    let inos = [root.dir(dir, below.as_bytes()), 0, 0];
+    let names = [below.clone(), files.next().unwrap(), files.next().unwrap()];
+    let inos = [inos[0], root.file(dir, names[1].as_bytes()), root.file(dir, names[2].as_bytes())];
+    let cred = Credentials::kernel();
+    let path = |at: usize| format!("/d/{}", names[at]).into_bytes();
+    let cached = |at: usize| cached_stat(&path(at), &cred).map(|(_, attrs)| attrs.ino) == Some(inos[at]);
+    drop(walk(b"/d", &cred).unwrap());
+    for file in [1, 2] {
+        for at in [0, file] {
+            drop(walk(&path(at), &cred).unwrap());
+        }
+        assert!(cached(0) && cached(file), "after the walk of file {file}");
+    }
+    // The bucket's second way goes with its name, and the directory's stays.
+    root.remove(dir, names[2].as_bytes(), inos[2], false);
+    assert!(cached(0) && !cached(2));
+    root.remove(dir, names[0].as_bytes(), inos[0], true);
+    assert!(!cached(0));
+}
+
 // #3632 review: a file kept in a bucket's second way (above) must not be
 // overwritten by a later directory fill in that bucket. Files A, B and C and
 // directories D and E share one bucket; X is a directory elsewhere in the
