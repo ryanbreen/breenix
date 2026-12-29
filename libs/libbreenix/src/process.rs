@@ -88,6 +88,13 @@ pub fn pidfd_open(pid: Pid) -> Result<OwnedFd, Error> {
     Error::from_syscall(ret as i64).map(|fd| OwnedFd::new(Fd::from_raw(fd)))
 }
 
+/// pidfd_send_signal(2): send `sig` to the process that `process` names, as kill(2) sends it. ESRCH once it
+/// has been reaped, whoever has its number now.
+pub fn pidfd_send_signal(process: &OwnedFd, sig: i32) -> Result<(), Error> {
+    let ret = unsafe { raw::syscall4(nr::PIDFD_SEND_SIGNAL, process.fd().raw(), sig as u64, 0, 0) };
+    Error::from_syscall(ret as i64).map(|_| ())
+}
+
 /// Result of a fork() call.
 pub enum ForkResult {
     /// We are the parent; contains the child's PID.

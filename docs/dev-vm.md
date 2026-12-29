@@ -71,8 +71,8 @@ bdev --host arm64-dev sync-userland guskit    # Gus Kit
 `--wonderland` names another checkout or commit of Wonderland, `--guskit` one of Gus Kit, and
 `--commit REF` installs the whole system of a Breenix commit. When that commit changes the kernel
 or another input of the boot image, it says so and goes on.
-Each of these also brings the fonts, the text orders, and the license texts that the VM lacks or
-has otherwise.
+Each of these also brings the fonts, the text orders, the license texts, and the root certificates
+that the VM lacks or has otherwise.
 `build` and `upgrade` take their commands from Wonderland's main branch and Gus Kit from its own, or from
 the ones that `--wonderland` and `--guskit` name.
 [bdev](../tools/bdev/README.md#update-a-running-boxs-userland) describes the

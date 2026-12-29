@@ -495,6 +495,8 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
         },
         Ebadf,
         Eisdir,     // Is a directory
+        /// A file of /proc that takes no writes, on a descriptor for writing.
+        Eio,
         /// A terminal revoked from this description (`tty::revoke`): EIO.
         Revoked,
     }
@@ -585,7 +587,8 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
                         }
                         ProcEntryType::PidOomScoreAdj(pid) => WriteOperation::OomScoreAdj(pid),
                         ProcEntryType::Sysfs(node) if node.writable() && fd_entry.writable() => WriteOperation::Unsupported,
-                        _ => comm_task(fd_entry).map_or(WriteOperation::Ebadf, |(pid, tid)| WriteOperation::Comm(pid, tid)),
+                        _ if !fd_entry.writable() => WriteOperation::Ebadf,
+                        _ => comm_task(fd_entry).map_or(WriteOperation::Eio, |(pid, tid)| WriteOperation::Comm(pid, tid)),
                     }
                 }
                 FdKind::ProcfsDirectory { .. } => WriteOperation::Eisdir,
@@ -713,6 +716,7 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
         WriteOperation::Ebadf => SyscallResult::Err(9), // EBADF
         WriteOperation::Unsupported => SyscallResult::Err(super::errno::EOPNOTSUPP as u64),
         WriteOperation::Eisdir => SyscallResult::Err(super::errno::EISDIR as u64),
+        WriteOperation::Eio => SyscallResult::Err(super::errno::EIO as u64),
         WriteOperation::Revoked => SyscallResult::Err(super::errno::EIO as u64),
         WriteOperation::PtyMaster { hold, is_nonblocking } => {
             crate::tty::pty::io::write_master(hold.pair(), &buffer, is_nonblocking)

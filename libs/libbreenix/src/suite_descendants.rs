@@ -27,8 +27,9 @@ fn parent_table() -> Result<Vec<(u64, u64)>, ()> {
     for entry in std::fs::read_dir("/proc").map_err(|_| ())? {
         let entry = entry.map_err(|_| ())?;
         let Some(pid) = entry.file_name().to_str().and_then(|s| s.parse::<u64>().ok()) else { continue };
-        let stat = match std::fs::read_to_string(entry.path().join("stat")) {
-            Ok(stat) => stat,
+        // comm is bytes, which can end in the middle of a character.
+        let stat = match std::fs::read(entry.path().join("stat")) {
+            Ok(stat) => String::from_utf8_lossy(&stat).into_owned(),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(_) => return Err(()),
         };

@@ -2738,6 +2738,10 @@ fn open_procfs(path: &str, flags: u32, through: Option<&MountHold>) -> SyscallRe
         };
     }
 
+    // Nobody is refused a file that is not there.
+    let Some(entry) = crate::fs::procfs::file_entry(path) else {
+        return SyscallResult::Err(super::errno::ENOENT as u64);
+    };
     let attrs = crate::fs::procfs::receive_counters_attrs(normalized)
         .or_else(|| crate::fs::procfs::sysctl_attrs(normalized))
         .or_else(|| crate::fs::procfs::pid_setting_attrs(normalized))
@@ -2753,12 +2757,16 @@ fn open_procfs(path: &str, flags: u32, through: Option<&MountHold>) -> SyscallRe
         if flags & (0x3 | O_TRUNC) != O_RDONLY && attrs.permissions() & 0o200 == 0 {
             return SyscallResult::Err(super::errno::EROFS as u64);
         }
+    } else if flags & (3 | O_TRUNC) != O_RDONLY {
+        // The mode keeps out all but the superuser, whose write then fails (EIO).
+        let (uid, gid) = crate::fs::procfs::owner(path);
+        let attrs = crate::fs::attrs::InodeAttrs::new(virtual_node::proc_mode(normalized), uid, gid);
+        if let Err(error) = current_file_credentials().and_then(|cred| check_open_access(attrs, flags, &cred)) {
+            return SyscallResult::Err(error);
+        }
     }
 
     // Regular file open
-    let Some(entry) = crate::fs::procfs::file_entry(path) else {
-        return SyscallResult::Err(super::errno::ENOENT as u64);
-    };
     let file = match crate::ipc::fd::ProcfsFile::open(
         entry.entry_type,
         entry.entry_type.inode(),

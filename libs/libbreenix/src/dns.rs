@@ -381,12 +381,30 @@ fn read_file<'a>(path: &str, buf: &'a mut [u8]) -> Result<Option<&'a [u8]>, DnsE
     read.map(|size| Some(&buf[..size]))
 }
 
+/// The servers of /etc/resolv.conf: the network's, or those that somebody wrote
+/// there. If it has none, the network's.
+///
 /// DHCP management remains authoritative while discovery or renewal is pending.
 /// Static virtual-network fallbacks are only for interfaces without DHCP policy.
 fn network_servers() -> Result<(bool, [Option<SocketAddr>; conf::SERVERS]), DnsError> {
-    let mut buf = [0; 1024];
+    let mut buf = [0; 2048];
+    let text = read_file("/etc/resolv.conf", &mut buf).ok().flatten().unwrap_or_default();
+    if let Some(chosen) = chosen_servers(text, crate::netdev::index) {
+        return Ok(chosen);
+    }
     let text = read_file("/proc/net/pnp", &mut buf)?.unwrap_or_default();
     Ok(parse_network_servers(text, crate::netdev::index))
+}
+
+/// The servers that /etc/resolv.conf has, if any. Only one with the kernel's
+/// `#MANUAL` leaves the fallbacks to be asked too.
+fn chosen_servers(
+    text: &[u8],
+    scope: impl Fn(&str) -> Option<u32>,
+) -> Option<(bool, [Option<SocketAddr>; conf::SERVERS])> {
+    let (_, servers) = parse_network_servers(text, scope);
+    let manual = text.split(|byte| *byte == b'\n').any(|line| line == b"#MANUAL");
+    servers[0].map(|_| (!manual, servers))
 }
 
 fn parse_network_servers(
@@ -397,7 +415,7 @@ fn parse_network_servers(
     let mut required = false;
     for line in text.split(|byte| *byte == b'\n') {
         required |= line == b"#PROTO: DHCP";
-        config.line(line.split(u8::is_ascii_whitespace), &scope);
+        config.line(line.split(u8::is_ascii_whitespace).filter(|word| !word.is_empty()), &scope);
     }
     let mut servers = [None; conf::SERVERS];
     servers.iter_mut().zip(config.servers()).for_each(|(slot, server)| *slot = Some(server));
@@ -558,6 +576,12 @@ mod tests {
         assert_eq!(candidates("#PROTO: DHCP\nnameserver 192.0.2.53\nnameserver fe80::1%eth0\n"),
             ["192.0.2.53:53", "[fe80::1%2]:53"]);
         assert_eq!(candidates("#MANUAL\n").len(), 3);
+        let chosen = |text: &str| chosen_servers(text.as_bytes(), |_| Some(2))
+            .map(|(only, told)| resolver_candidates(only, told).into_iter().flatten().count());
+        assert_eq!(chosen("search example\n"), None);
+        assert_eq!(chosen("nameserver 192.0.2.7\n"), Some(1));
+        assert_eq!(chosen("nameserver  192.0.2.7 \nnameserver\t \t192.0.2.8\n"), Some(2));
+        assert_eq!(chosen("#MANUAL\nnameserver 192.0.2.7\n"), Some(4));
     }
 
     #[test]

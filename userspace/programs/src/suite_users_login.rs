@@ -398,9 +398,8 @@ fn login_umask() -> CaseResult {
     let pty = Pty::open()?;
     report_has(&getty_login(&pty, &user.name, &user.password)?.probe()?, &[("umask", "0002".to_string())])?;
     let defs = fs::read_to_string("/etc/login.defs").map_err(|e| e.to_string())?;
-    let changed: String = defs.lines().map(|l| if l.starts_with("UMASK") { "UMASK 027".to_string() } else { l.to_string() })
-        .collect::<Vec<_>>().join("\n") + "\n";
-    fs::write("/etc/login.defs", changed).map_err(|e| e.to_string())?;
+    let kept: String = defs.lines().filter(|l| !l.starts_with("UMASK")).map(|l| format!("{l}\n")).collect();
+    fs::write("/etc/login.defs", kept + "UMASK 027\n").map_err(|e| e.to_string())?;
     Ok(report_has(&getty_login(&pty, &user.name, &user.password)?.probe()?, &[("umask", "0007".to_string())])?)
 }
 
@@ -1045,8 +1044,13 @@ fn sudo_wrong_password() -> CaseResult {
     Ok(logged("sudo", &caller.name, "root", "refused:password")?)
 }
 
+/// The umask is the caller's with 022 added, unless login.defs(5) names one.
 fn sudo_env_reset() -> CaseResult {
     let _shells = probe_shells()?;
+    let _etc = EtcGuard::save(&["/etc/login.defs"])?;
+    let defs = fs::read_to_string("/etc/login.defs").map_err(|e| e.to_string())?;
+    let kept: String = defs.lines().filter(|l| !l.starts_with("UMASK")).map(|l| format!("{l}\n")).collect();
+    fs::write("/etc/login.defs", kept).map_err(|e| e.to_string())?;
     let caller = User::probe("sde", &["wheel"])?;
     let prompt = sudo_prompt(&caller);
     let passwd = fs::read_to_string("/etc/passwd").map_err(|e| e.to_string())?;
@@ -1056,7 +1060,7 @@ fn sudo_env_reset() -> CaseResult {
     Ok(report_has(&run.probe()?, &[
         ("PATH", ses::SECURE_PATH.into()), ("HOME", "/root".into()), ("USER", "root".into()), ("LOGNAME", "root".into()),
         ("TERM", "vt100".into()), ("SUDO_USER", caller.name.clone()), ("SUDO_COMMAND", PROBE.into()),
-        ("USERS_SUITE_KEEP", "-".into()), ("umask", "0022".into()), ("cwd", "/tmp".into()), ("SHELL", shell.into()),
+        ("USERS_SUITE_KEEP", "-".into()), ("umask", "0027".into()), ("cwd", "/tmp".into()), ("SHELL", shell.into()),
     ])?)
 }
 
