@@ -672,6 +672,16 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
         }
     }
 
+    if let WriteOperation::Pipe { pipe_buffer, is_nonblocking } = &write_op {
+        let mut small = [0u8; SMALL_TRANSFER];
+        if let Some(bytes) = small.get_mut(..count as usize) {
+            if let Err(errno) = super::userptr::read_user_bytes(bytes.as_mut_ptr(), buf_ptr, bytes.len()) {
+                return SyscallResult::Err(errno);
+            }
+            return super::blocking_io::write_pipe(pipe_buffer, bytes, bytes.len(), *is_nonblocking);
+        }
+    }
+
     // Only byte-stream descriptors opt into a bounded snapshot. In particular,
     // do not split a pipe's atomic write, a socket message or a device record.
     let bounded = matches!(write_op, WriteOperation::Pipe { .. } | WriteOperation::Fifo { .. });
@@ -913,6 +923,9 @@ fn hold_pipe_wake(thread_id: u64) {
     PIPE_WAKE_HOLD_TID.store(0, Ordering::Release);
 }
 
+/// A transfer through a pipe of at most this many bytes goes through the stack.
+const SMALL_TRANSFER: usize = 128;
+
 /// sys_read - Read from a file descriptor
 ///
 /// Supports stdin (with blocking), stdout/stderr (error), and pipe read ends.
@@ -926,13 +939,22 @@ fn read_pipe(
 ) -> SyscallResult {
     // The bytes go through a bounded buffer: what the pipe holds, not what
     // the caller asks for, says how much there is to read (#2400).
-    let Ok(mut user_buf) = regular_read::zeroed((count as usize).min(regular_read::CHUNK)) else {
-        return SyscallResult::Err(super::errno::ENOMEM as u64);
+    let mut small = [0u8; SMALL_TRANSFER];
+    let mut large;
+    let user_buf = match small.get_mut(..count as usize) {
+        Some(small) => small,
+        None => {
+            let Ok(buffer) = regular_read::zeroed((count as usize).min(regular_read::CHUNK)) else {
+                return SyscallResult::Err(super::errno::ENOMEM as u64);
+            };
+            large = buffer;
+            &mut large[..]
+        }
     };
 
     // Try to read - if empty and blocking, we'll enter blocking path
     loop {
-        match crate::ipc::pipe::read_to_user(&pipe_buffer_clone, &mut user_buf, buf_ptr, count as usize) {
+        match crate::ipc::pipe::read_to_user(&pipe_buffer_clone, user_buf, buf_ptr, count as usize) {
             Ok(n) => {
                 log::debug!("sys_read: Read {} bytes from pipe", n);
                 return SyscallResult::Ok(n as u64);
@@ -3927,9 +3949,9 @@ fn do_pread64(fd: i32, buf_ptr: u64, count: u64, offset: i64) -> SyscallResult {
             copy_to_user(buf_ptr + at as u64, chunk.as_ptr() as u64, chunk.len())
         }));
     }
-    drop(entry);
 
     if buf_ptr == 0 || count == 0 {
+        drop(entry);
         // Linux checks the descriptor before honouring a degenerate transfer
         // (#670): a zero-length operation on a bad descriptor is EBADF, not 0.
         if let Err(e) = validate_fd_for_degenerate_transfer(fd, false) {
@@ -3941,47 +3963,13 @@ fn do_pread64(fd: i32, buf_ptr: u64, count: u64, offset: i64) -> SyscallResult {
         return SyscallResult::Err(super::errno::EINVAL as u64);
     }
 
-    let thread_id = match crate::task::scheduler::current_thread_id() {
-        Some(id) => id,
-        None => return SyscallResult::Err(super::errno::EBADF as u64),
-    };
-
-    // Extract file info from fd table under process lock
-    let fd_result =
-        crate::arch_without_interrupts(|| {
-            let manager_guard = crate::process::manager();
-            if let Some(ref manager) = *manager_guard {
-                if let Some((_pid, process)) = manager.find_process_by_thread(thread_id) {
-                    if let Some(fd_entry) = process.fd_table.get_io(fd) {
-                        match &fd_entry.kind {
-                            FdKind::RegularFile(_) if !fd_entry.readable() => {
-                                return Err(super::errno::EBADF as u64);
-                            }
-                            FdKind::RegularFile(file) => {
-                                let atime = fd_entry.updates_atime();
-                                return Ok((file.open.fs.clone(), file.open.node.clone(), atime));
-                            }
-                            FdKind::PipeRead(_) | FdKind::PipeWrite(_) => {
-                                return Err(super::errno::ESPIPE as u64);
-                            }
-                            _ => return Err(super::errno::ESPIPE as u64),
-                        }
-                    }
-                    return Err(super::errno::EBADF as u64);
-                }
-                Err(super::errno::EBADF as u64)
-            } else {
-                Err(super::errno::EBADF as u64)
-            }
-        });
-
-    let (fs, node, atime) = match fd_result {
-        Ok(open) => open,
-        Err(e) => return SyscallResult::Err(e),
-    };
-
-    // The process lock and IRQ mask are released before backend I/O.
-    super::iovec::transfer_result(read_file_at(fs.as_ref(), &node, offset as u64, buf_ptr, count, atime, true))
+    // The read runs on `entry`'s open description, held until it returns.
+    let FdKind::RegularFile(file) = &entry.kind else { return SyscallResult::Err(super::errno::ESPIPE as u64) };
+    if !entry.readable() {
+        return SyscallResult::Err(super::errno::EBADF as u64);
+    }
+    let (fs, node) = (file.open.fs.as_ref(), &file.open.node);
+    super::iovec::transfer_result(read_file_at(fs, node, offset as u64, buf_ptr, count, entry.updates_atime(), true))
 }
 
 /// Copy up to `len` bytes of a file at `offset` straight into the caller's

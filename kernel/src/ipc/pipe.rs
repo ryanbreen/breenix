@@ -566,7 +566,14 @@ pub(crate) fn read_to_user(
     address: u64,
     count: usize,
 ) -> Result<usize, i32> {
-    let reading = pipe.lock().reading.clone();
+    let reading = {
+        let pipe = pipe.lock();
+        if pipe.available() == 0 {
+            // No reader has bytes in hand that it may leave here.
+            return pipe.peek(&mut []);
+        }
+        pipe.reading.clone()
+    };
     let _reading = reading.enter().map_err(|error| error as i32)?;
     let mut read = 0;
     loop {
