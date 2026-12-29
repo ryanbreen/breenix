@@ -382,28 +382,31 @@ impl Fixture {
                 ),
             );
         }
+        // macOS has no --no-copy.
+        let mv = path("tools/mv");
+        let works = fs::read_to_string(&mv).unwrap();
+        let rename = "if [ \"$1 $2\" = '-nT --no-copy' ]; then\n\
+            [ ! -L \"$4\" ] && [ ! -e \"$4\" ] || exit 1\n\
+            [ \"$(/usr/bin/stat -f %d \"$3\")\" = \"$(/usr/bin/stat -f %d \"${4%/*}\")\" ] || exit 1\n\
+            exec /bin/mv -n \"$3\" \"$4\"\nfi\n";
+        fs::write(mv, works.replacen("set -eu\n", &format!("set -eu\n{rename}"), 1)).unwrap();
         tool("tools/rm", "exec /bin/rm \"$@\"");
-        // macOS copies a link with all that it has, but has no way to copy only a file's attributes.
-        tool(
-            "tools/cp",
-            "case $1 in\n\
-            -PT) exec /bin/cp -Pp \"$3\" \"$4\" ;;\n\
-            --attributes-only) /usr/sbin/chown \"$(/usr/bin/stat -f %u:%g \"$3\")\" \"$4\"\n\
-            /bin/chmod \"$(/usr/bin/stat -f %Mp%Lp \"$3\")\" \"$4\"\nexec /usr/bin/touch -r \"$3\" \"$4\" ;;\nesac\nexit 1",
-        );
         // The first Breenix tar refuses this option, and a box can still have it.
         tool(
             "tools/tar",
             "case \" $* \" in *' --same-owner '*) exit 1 ;; esac\nexec /usr/bin/tar \"$@\"",
         );
-        // -L, which the box's survey uses, follows symbolic links as Breenix's does.
+        // -L, which the box's survey uses, follows symbolic links as Breenix's does. %m, the mount
+        // of a folder, is found by devices, up to what stands in for /.
         tool(
             "tools/stat",
-            "follow=\nif [ \"$1\" = -L ]; then follow=-L; shift; fi\n\
-            format=$(printf '%s' \"$2\" | sed 's/%f/%Xp/; s/%a/%Mp%Lp/; s/%y/%Fm/; s/%z/%Fc/; s/%s/%z/; s/%n/%N/')\n\
+            &format!("if [ \"$1 $2\" = '-c %m' ]; then\ncd -P \"$3\"\n\
+            while [ \"$PWD\" != '{}' ] && [ \"$(/usr/bin/stat -f %d .)\" = \"$(/usr/bin/stat -f %d ..)\" ]; do cd ..; done\n\
+            exec pwd\nfi\n\
+            follow=\nif [ \"$1\" = -L ]; then follow=-L; shift; fi\n\
+            format=$(printf '%s' \"$2\" | sed 's/%f/%Xp/; s/%a/%Mp%Lp/; s/%s/%z/; s/%n/%N/')\n\
             shift 2\n\
-            [ \"$1\" != - ] || shift\n\
-            /usr/bin/stat $follow -f \"$format\" \"$@\" | sed 's/ 0\\([0-7]\\)/ \\1/'",
+            /usr/bin/stat $follow -f \"$format\" \"$@\" | sed 's/ 0\\([0-7]\\)/ \\1/'", path("box").display()),
         );
         // bsync's scripts name the box's programs by absolute path. The stand-in box keeps
         // its servers under box/ and Breenix's own tools in tools/.
@@ -1652,11 +1655,18 @@ fn sync_some(
     live.install(record, next, &fixture.path("built"), BTreeMap::new())
 }
 
+/// The last sync's folder of retired files, when all is on one mount.
+fn folder(fixture: &Fixture, record: &Record) -> PathBuf {
+    let name = record.syncs.last().unwrap().retired_name();
+    fixture.path("box/var/lib/breenix/retired").join(name)
+}
+
 /// The paths that the last sync retired. Each is in the sync's folder, and no longer in its place.
 fn retired(fixture: &Fixture, record: &Record) -> Vec<String> {
     let sync = record.syncs.last().unwrap();
-    let paths: Vec<_> = sync.retires().map(|(path, _)| path.to_owned()).collect();
-    let folder = fixture.path("box").join(&sync.retired_folder()[1..]);
+    let gone = sync.changes.iter().filter(|change| change.new.is_none());
+    let paths: Vec<_> = gone.map(|change| change.path.clone()).collect();
+    let folder = folder(fixture, record);
     assert_eq!(folder.exists(), !paths.is_empty());
     for path in &paths {
         let there = fixture.path("box").join(&path[1..]);
@@ -1739,8 +1749,7 @@ fn a_whole_sync_retires_only_its_own_files_where_the_commit_has_nothing_now() {
         assert!(fixture.path("box/lib/libc.so").exists());
 
         // One mv brings a file back. It is the person's then, though it is the very same file.
-        let folder = record.syncs.last().unwrap().retired_folder();
-        let folder = fixture.path("box").join(&folder[1..]);
+        let folder = folder(&fixture, &record);
         fs::rename(folder.join("usr/bin/gone"), at("gone")).unwrap();
         let nothing_new = sync_to(&fixture, live, "third", 4, &second).unwrap();
         assert_eq!(nothing_new.syncs.last().unwrap().changes, []);
@@ -1842,48 +1851,95 @@ fn the_way_of_a_path_goes_through_every_link() {
 }
 
 #[test]
-fn a_last_edit_is_retired_with_its_file_and_only_what_nobody_changed_goes_later() {
+fn a_last_edit_is_retired_with_its_file_and_no_sync_removes_a_folder() {
     let fixture = Fixture::new();
     let tool = |name: &str| fixture.built(&format!("usr/bin/{name}"), name, "755");
-    let folder = |record: &Record| {
-        let folder = record.syncs.last().unwrap().retired_folder();
-        fixture.path("box").join(&folder[1..])
-    };
     fixture.with(|live| {
         // Each sync has one tool, and retires the one before it.
-        let names = ["a", "b", "c", "d", "e", "f"];
-        let mut folders = Vec::new();
         let mut time = 0;
-        let mut next = |name: &str| -> Record {
+        let mut next = |name: &str| -> PathBuf {
             time += 1000;
-            sync_to(&fixture, live, name, time, &Tree::from([tool(name)])).unwrap()
+            let record = sync_to(&fixture, live, name, time, &Tree::from([tool(name)])).unwrap();
+            folder(&fixture, &record)
         };
-        next(names[0]);
+        next("a");
         // The edit comes after the last look at the file, and before the rename.
         let edited = fixture.path("box/usr/bin/a").display().to_string();
         fixture.once_before("usr/bin/a", &format!("printf ' edited' >> '{edited}'"));
-        let mut last = None;
-        for name in &names[1..] {
-            let record = next(name);
-            folders.push(folder(&record));
-            last = Some(record);
-        }
-        let last = last.unwrap();
+        let mut folders = Vec::from(["b", "c", "d"].map(&mut next));
         assert!(folders[0].ends_with("19700101T000002Z-b"));
         let edited = fs::read_to_string(folders[0].join("usr/bin/a")).unwrap();
         assert_eq!(edited, "a edited");
-        // Of the five, the newest three stay, and the one with the edit.
-        let stay = live.prune(&last).unwrap();
-        assert_eq!(stay, [last.syncs[1].retired_folder()]);
-        let there: Vec<_> = folders.iter().map(|folder| folder.exists()).collect();
-        assert_eq!(there, [true, false, true, true, true]);
-        // A file of a person's own keeps its folder too.
-        fs::write(folders[2].join("notes"), "mine").unwrap();
-        let last = next("g");
-        assert_eq!(live.prune(&last).unwrap().len(), 2);
-        assert!(folders[2].join("usr/bin/c").exists());
-        let shelter = folders[0].parent().unwrap().metadata().unwrap();
-        assert_eq!(shelter.mode() & 0o777, 0o700);
+        assert_eq!(live.many_retired().unwrap(), None);
+        folders.push(next("e"));
+        let many = live.many_retired().unwrap().unwrap();
+        assert!(many.starts_with("4 folders of retired files in /var/lib/breenix/retired hold "), "{many}");
+        assert!(many.ends_with(" MB. This removes them all: sudo rm -rf /var/lib/breenix/retired"), "{many}");
+        assert!(folders.iter().all(|folder| folder.exists()));
+    });
+}
+
+#[test]
+fn a_file_stays_when_its_rename_fails_or_the_place_for_it_is_not_the_sync_s() {
+    let fixture = Fixture::new();
+    let at = |path: &str| fixture.path("box").join(path);
+    let built = |path: &str| fixture.built(path, path, "755");
+    fixture.with(|live| {
+        let first = Tree::from([built("usr/bin/a"), built("usr/bin/b"), built("usr/bin/c")]);
+        let second = Tree::from([built("usr/bin/other")]);
+        sync_to(&fixture, live, "first", 1000, &first).unwrap();
+        // A folder that others can enter, and a link.
+        let shelter = at("var/lib/breenix/retired");
+        fs::create_dir_all(&shelter).unwrap();
+        fs::set_permissions(&shelter, fs::Permissions::from_mode(0o755)).unwrap();
+        let record = sync_to(&fixture, live, "second", 2000, &second).unwrap();
+        assert!(record.syncs.last().unwrap().changes.iter().all(|change| change.new.is_some()));
+        fs::set_permissions(&shelter, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::rename(&shelter, at("var/mine")).unwrap();
+        symlink("../../mine", &shelter).unwrap();
+        sync_to(&fixture, live, "second", 3000, &second).unwrap();
+        assert!(["a", "b", "c"].iter().all(|name| at("usr/bin").join(name).exists()));
+        assert_eq!(fs::read_dir(at("var/mine")).unwrap().count(), 0);
+        fs::remove_file(&shelter).unwrap();
+
+        // One rename fails. The others go on, and the next sync still knows the file.
+        let mv = fixture.first("mv", "case \" $* \" in *' ./b '*) echo busy >&2; exit 1 ;; esac");
+        let record = sync_to(&fixture, live, "second", 4000, &second).unwrap();
+        assert_eq!(retired(&fixture, &record), ["/usr/bin/a", "/usr/bin/c"]);
+        fs::write(fixture.path("tools/mv"), mv).unwrap();
+        let record = sync_to(&fixture, live, "second", 5000, &second).unwrap();
+        assert_eq!(retired(&fixture, &record), ["/usr/bin/b"]);
+    });
+}
+
+#[test]
+fn a_sync_that_ends_between_two_renames_loses_nothing() {
+    let fixture = Fixture::new();
+    let built = |path: &str| fixture.built(path, path, "755");
+    fixture.with(|live| {
+        let first = Tree::from([built("usr/bin/a"), built("usr/sbin/b")]);
+        let second = Tree::from([built("usr/bin/other")]);
+        sync_to(&fixture, live, "first", 1000, &first).unwrap();
+        // The shell on the box is killed before it moves the second file.
+        let mkdir = fixture.path("tools/mkdir");
+        fs::write(
+            &mkdir,
+            "#!/bin/sh\ncase \"$*\" in *retired/*/usr/sbin) \n\
+             for shell in $PPID $(ps -o ppid= -p $PPID); do\n\
+             case $(ps -o command= -p $shell) in *'/sh -s') kill -9 $shell ;; esac\ndone\nexit 1 ;; esac\nexec /bin/mkdir \"$@\"\n",
+        )
+        .unwrap();
+        fs::set_permissions(&mkdir, fs::Permissions::from_mode(0o755)).unwrap();
+        sync_to(&fixture, live, "second", 2000, &second).unwrap_err();
+        fs::remove_file(mkdir).unwrap();
+        let shelter = fixture.path("box/var/lib/breenix/retired");
+        let a = shelter.join("19700101T000002Z-second/usr/bin/a");
+        assert_eq!(fs::read_to_string(&a).unwrap(), "usr/bin/a");
+        assert!(!fixture.path("box/usr/bin/a").exists());
+        assert!(fixture.path("box/usr/sbin/b").exists());
+        let record = sync_to(&fixture, live, "second", 3000, &second).unwrap();
+        assert_eq!(retired(&fixture, &record), ["/usr/sbin/b"]);
+        assert!(a.exists());
     });
 }
 
@@ -1898,9 +1954,8 @@ impl Mount {
         };
         fs::create_dir_all(folder).unwrap();
         let (at, image) = (folder.to_str().unwrap(), image.to_str().unwrap());
-        run(&["create", "-size", "8m", "-fs", "HFS+", "-volname", "retired", image]);
+        run(&["create", "-size", "20m", "-fs", "APFS", "-volname", "retired", image]);
         run(&["attach", "-nobrowse", "-owners", "on", "-mountpoint", at, image]);
-        fs::set_permissions(folder, fs::Permissions::from_mode(0o700)).unwrap();
         Self(folder.to_owned())
     }
 }
@@ -1912,72 +1967,63 @@ impl Drop for Mount {
 }
 
 #[test]
-fn a_sync_retires_to_another_file_system_and_keeps_what_changes_meanwhile() {
+fn each_mount_has_its_own_place_for_retired_files() {
     let fixture = Fixture::new();
-    let shelter = fixture.path("box/var/lib/breenix/retired");
-    let _mount = Mount::new(&shelter, &fixture.path("retired.dmg"));
     let at = |path: &str| fixture.path("box").join(path);
-    assert_ne!(shelter.metadata().unwrap().dev(), at("usr").metadata().unwrap().dev());
+    let _usr = Mount::new(&at("usr"), &fixture.path("usr.dmg"));
+    let _home = Mount::new(&at("home"), &fixture.path("home.dmg"));
+    for folder in ["etc", "usr/bin", "usr/lib", "usr/sbin", "home/me/.local/bin", "home/me/bin", "home/me/work"] {
+        fs::create_dir_all(at(folder)).unwrap();
+    }
+    assert_ne!(at("var").metadata().unwrap().dev(), at("usr").metadata().unwrap().dev());
+    fs::write(at("etc/passwd"), "daemon:x:1:1::/:/bin/no\nme:x:1:1::/home/me:/bin/no\n").unwrap();
     let built = |path: &str, mode: &str| fixture.built(path, path, mode);
     fixture.with(|live| {
-        let other = Tree::from([built("usr/bin/other", "755")]);
         let first = Tree::from([
+            built("usr/bin/edited", "755"),
+            built("usr/bin/far", "755"),
             built("usr/bin/gone", "4711"),
-            built("usr/bin/used", "755"),
+            built("usr/bin/nano", "755"),
+            built("usr/bin/view", "755"),
             ("/usr/bin/alias".into(), link("gone")),
         ]);
         sync_to(&fixture, live, "first", 1000, &first).unwrap();
-        symlink("used", at("usr/bin/mine")).unwrap();
+        // Links in a home's folders of programs count, and others do not.
+        symlink("/usr/bin/nano", at("home/me/.local/bin/editor")).unwrap();
+        symlink("../../../usr/bin/view", at("home/me/bin/v")).unwrap();
+        symlink("/usr/bin/far", at("home/me/work/far")).unwrap();
+        fs::hard_link(at("usr/bin/gone"), at("usr/bin/second-name")).unwrap();
         let was = at("usr/bin/gone").metadata().unwrap();
-        let second = sync_to(&fixture, live, "second", 2000, &other).unwrap();
-        // What a link leads to stays, as on one file system.
-        assert_eq!(retired(&fixture, &second), ["/usr/bin/alias", "/usr/bin/gone"]);
-        let folder = second.syncs.last().unwrap().retired_folder();
-        let folder = at(&folder[1..]);
-        let gone = folder.join("usr/bin/gone");
-        assert_eq!(fs::read_to_string(&gone).unwrap(), "usr/bin/gone");
-        let now = gone.metadata().unwrap();
-        assert_eq!((now.mode(), now.uid(), now.gid(), now.mtime()), (was.mode(), was.uid(), was.gid(), was.mtime()));
-        assert_eq!(fs::read_link(folder.join("usr/bin/alias")).unwrap(), Path::new("gone"));
+        let edited = at("usr/bin/edited").display().to_string();
+        fixture.once_before("usr/bin/edited", &format!("printf ' edited' >> '{edited}'"));
 
-        // An edit after the copy has begun, of the same length, and a new file at the name.
-        let edits = [
-            ("edited", "printf USR | dd of='{}' conv=notrunc 2> /dev/null"),
-            ("replaced", "printf new > '{}.new'; /bin/mv '{}.new' '{}'"),
-        ];
-        let mut time = 3000;
-        for (name, edit) in edits {
-            let path = format!("usr/bin/{name}");
-            let mine = Tree::from([built("usr/bin/other", "755"), built(&path, "755")]);
-            sync_to(&fixture, live, "third", time, &mine).unwrap();
-            let edit = edit.replace("{}", at(&path).to_str().unwrap());
-            let cp = fixture.first("cp", &format!("case \" $* \" in *'/{name} '*) {edit} ;; esac"));
-            let error = sync_to(&fixture, live, "fourth", time + 1000, &other).unwrap_err();
-            assert!(error.to_string().contains("changed on the box during the sync"), "{error}");
-            fs::write(fixture.path("tools/cp"), cp).unwrap();
-            let left = fs::read_to_string(at(&path)).unwrap();
-            assert_eq!(left, if name == "edited" { "USR/bin/edited" } else { "new" });
-            // No copy is left either, and the next sync goes on without the file.
-            let copies = Command::new("/usr/bin/find").arg(&shelter).args(["-name", name]).output();
-            assert_eq!(copies.unwrap().stdout, b"");
-            sync_to(&fixture, live, "fifth", time + 2000, &other).unwrap();
-            assert!(at(&path).exists());
-            time += 3000;
+        let second = Tree::from([built("usr/bin/other", "755")]);
+        let record = sync_to(&fixture, live, "second", 2000, &second).unwrap();
+        let shelter = at("usr/.breenix-retired");
+        let folder = shelter.join(record.syncs.last().unwrap().retired_name());
+        let mut names: Vec<_> = fs::read_dir(folder.join("usr/bin")).unwrap().map(|e| e.unwrap().file_name()).collect();
+        names.sort();
+        assert_eq!(names, ["alias", "edited", "far", "gone"]);
+        assert!(at("usr/bin/nano").exists() && at("usr/bin/view").exists());
+        assert_eq!(fs::read_to_string(folder.join("usr/bin/edited")).unwrap(), "usr/bin/edited edited");
+        // It is the same file, with its other name, and nobody else can reach the set-ID program.
+        let now = folder.join("usr/bin/gone").metadata().unwrap();
+        assert_eq!((now.ino(), now.mode(), now.nlink(), now.mtime()), (was.ino(), was.mode(), 2, was.mtime()));
+        for closed in [&shelter, &folder] {
+            assert_eq!(closed.metadata().unwrap().mode() & 0o7777, 0o700);
         }
+        assert!(!at("var/lib/breenix/retired").exists());
 
-        // Copies have other inodes than the record has. A folder goes all the same when its turn comes.
-        for name in ["a", "b", "c"] {
-            let mine = Tree::from([built("usr/bin/other", "755"), built(&format!("usr/bin/{name}"), "755")]);
-            sync_to(&fixture, live, name, time, &mine).unwrap();
-            time += 1000;
-        }
-        let last = sync_to(&fixture, live, "last", time, &other).unwrap();
-        fs::write(folder.join("usr/bin/gone"), "USR/bin/gone").unwrap();
-        assert_eq!(live.prune(&last).unwrap(), [second.syncs.last().unwrap().retired_folder()]);
-        fs::write(folder.join("usr/bin/gone"), "usr/bin/gone").unwrap();
-        fs::set_permissions(&gone, fs::Permissions::from_mode(0o4711)).unwrap();
-        assert_eq!(live.prune(&last).unwrap(), Vec::<String>::new());
-        assert!(!folder.exists());
+        // A new file at the name in the last moment stays there, and the sync stops.
+        fs::remove_file(at("home/me/bin/v")).unwrap();
+        fs::remove_dir(fixture.path("ran")).unwrap();
+        let view = at("usr/bin/view").display().to_string();
+        fixture.once_before("usr/bin/view", &format!("printf new > '{view}.new'; /bin/mv '{view}.new' '{view}'"));
+        let error = sync_to(&fixture, live, "third", 3000, &second).unwrap_err();
+        assert!(error.to_string().contains("changed on the box during the sync"), "{error}");
+        assert_eq!(fs::read_to_string(&view).unwrap(), "new");
+        sync_to(&fixture, live, "third", 4000, &second).unwrap();
+        assert_eq!(fs::read_to_string(&view).unwrap(), "new");
     });
 }
 
