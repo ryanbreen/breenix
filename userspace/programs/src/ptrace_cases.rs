@@ -974,14 +974,20 @@ fn install_filter_of(traced: u64) {
     if sc(nr::PRCTL, &[38, 1, 0, 0, 0]) != 0 || sc(nr::SECCOMP, &[1, 0, head.as_ptr() as u64]) != 0 { exit(99); }
 }
 
+/// The argument of the call that a tracer skips, a number that no process has.
+const ARGUMENT: u64 = 0x7fff_0007;
+/// What a call that a tracer skips leaves for a result: x86-64 has put ENOSYS there before the
+/// tracer looks, and on ARM64 the register of the result still holds the first argument.
+const SKIPPED: i64 = if cfg!(target_arch = "x86_64") { -38 } else { ARGUMENT as i64 };
+
 fn filter() -> String {
     let mut log = String::new();
     let body = || {
         install_filter();
         let first = sc(nr::GETPPID, &[]);
         sc(nr::GETUID, &[]);
-        let second = sc(nr::GETPPID, &[]);
-        exit(if first > 0 && second == -38 { 5 } else if first == -38 { 38 } else { 6 });
+        let second = sc(nr::GETPPID, &[ARGUMENT]);
+        exit(if first > 0 && second == SKIPPED { 5 } else if first == -38 { 38 } else { 6 });
     };
     // With the event and a tracer that goes from event to event.
     let mut t = Traced::start(O_SECCOMP, body);
