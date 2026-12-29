@@ -2085,11 +2085,6 @@ impl Binding {
         Arc::ptr_eq(&self.handle.map.state, &file.map.state)
     }
 
-    /// The mapped file's inode number.
-    pub(crate) fn ino(&self) -> u64 {
-        self.handle.ino
-    }
-
     /// The file page at `address`, or `None` when the record is gone.
     pub(crate) fn index(&self, address: u64) -> Option<u64> {
         self.handle.map.state.inner.lock().rec_mut(self.id).map(|rec| rec.index(address))

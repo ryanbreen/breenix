@@ -10382,12 +10382,6 @@ pub fn thread_number(tid: u64) -> u64 {
     with_scheduler(|sched| sched.get_thread(tid).map(Thread::number)).flatten().unwrap_or(tid)
 }
 
-/// What `read` finds of the address space that thread `tid` runs on: None when
-/// there is no such thread or it has none.
-pub fn thread_space<R>(tid: u64, read: impl FnOnce(&crate::memory::address_space::AddressSpace) -> R) -> Option<R> {
-    with_thread_mut(tid, |thread| thread.address_space.as_deref().map(read)).flatten()
-}
-
 /// The thread with `Thread::number` `number`: the live one, else one that has
 /// ended and is still known here.
 pub fn thread_numbered(number: u64) -> Option<u64> {
