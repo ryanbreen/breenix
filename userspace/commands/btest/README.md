@@ -60,7 +60,12 @@ from the synced workspace. Commands that a case starts itself come from `PATH`,
 which stays `/usr/bin:/bin`. For flock the staged command comes first, because its
 cases start a second flock. A program with a set-user-ID or set-group-ID bit, such as
 su or chfn, runs as a copy without the bit. Its cases were recorded from such a copy of
-Debian's program, and the installed one refuses the runner or has rights of its own.
+Debian's program, and the installed one refuses the runner or has rights of its own. The
+copy is a new file that has its final mode from the start, in a folder that only the runner
+can enter until all is staged. A case with `BTEST_INSTALLED` runs the installed program itself.
+
+Before a suite runs, btest looks at the installed program: its owner is root, its group and
+its mode are those of the layout, and each account can start it. The suite fails otherwise.
 The cases of strace trace `calls`, an example of
 Wonderland's `bu-sys` that is on no image, so btest builds that one program and stages it.
 
@@ -218,10 +223,11 @@ manual sections define the interface for the hand-written `yes` goldens.
 
 Where an answer depends on the architecture, the suite's `hosts.tsv` has a row of
 three fields with a tab between them. On an x86_64 box, `ID golden x86_64` takes
-the case's files from `hosts/x86_64/golden/ID.{out,err,status}`, and
+the case's files from `hosts/x86_64/golden/ID.{out,err,status,tree}`, and
 `ID stdout x86_64` takes only its output, from `hosts/x86_64/ID.out`.
-`ID golden breenix` takes the files from `hosts/breenix/golden` on every box. The other
-rows are for Wonderland's tests on other systems.
+`ID golden breenix` takes the files from `hosts/breenix/golden` on every box; the first row
+that fits the box counts. A golden without a tree leaves the shared one, and `ID.x86_64.tree` is for
+that architecture alone. The other rows are for Wonderland's tests on other systems.
 
 `ID breenix-unsupported WORD` says that a case is not for Breenix, and why. The case does not
 run, its status is `unsupported` with the word as its `reason`, and the counts have it apart
@@ -336,9 +342,16 @@ before exec. Use `"source":"manual"` for dynamic fixture expectations.
   restore the original time even on failure.
 * In a privileged suite, `"BTEST_UNPRIVILEGED":"1"` runs one case's command
   as the btest account, with no supplementary groups, in a case directory
-  that account owns with all that is in it. Use it for the refusal a privileged command gives
+  that account owns with all that is in it. It can enter the directory only once it has all
+  of it. Use it for the refusal a privileged command gives
   other callers. Declare it `run unprivileged` in the suite's `hosts.tsv`;
   bcapture runs the reference as user and group 65534.
+* `"BTEST_INSTALLED":"1"` has the btest account start the installed program itself, so that
+  its set-user-ID or set-group-ID bit counts. Such a case shows that the program has its
+  rights: without them it gives another answer. A privileged suite needs
+  `BTEST_UNPRIVILEGED` with it. Without `--installed` the case does not run, and its status
+  is `unsupported` with the reason `installed-only`. bcapture starts the reference with
+  the bit in force too, as user and group 65534.
 * In a privileged suite, `"BTEST_ACCOUNTS":"1"` runs one case's command as
   root with its case directory as the root directory (chroot(2)), so the
   command reads the fixture's `etc/passwd`, `etc/group`, and `etc/shadow`

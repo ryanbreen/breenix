@@ -3,10 +3,11 @@ use crate::fixture;
 use crate::leftovers::{self, Leftovers};
 use bu_case::{json::Json, Case, Fixture, Goldens, Stdout, MAX_OUTPUT};
 use bu_harness::process_fixture::Tree;
+use bu_sys::Entry;
 use std::fs::{self, DirBuilder, File};
 use std::io::{self, Read};
 use std::os::fd::AsFd;
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::fs::{fchown, DirBuilderExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -23,30 +24,52 @@ use bu_harness::{compare, daemon};
 
 const WORK: &str = "/var/lib/btest/work";
 
-fn verify_refusal(program: &str, offset: u64) -> io::Result<()> {
+/// Whether the record is of a refusal of one of these processes: the program under test, or
+/// the login that telnetd starts.
+fn is_refusal(record: &bu_utmp::Record, program: &str, family: &[u32]) -> bool {
+    // ftpd names its process, as in ftp1962, and the client by its name in /etc/hosts.
+    let line: &[u8] = if program == "ftpd" { b"ftp" } else { b"pts/" };
+    let hosts = [&b"localhost"[..], b"127.0.0.1"];
+    record.kind == bu_utmp::LOGIN
+        && family.iter().any(|&pid| record.pid as u32 == pid)
+        && record.line.starts_with(line)
+        && hosts.contains(&&record.host[..])
+}
+
+fn verify_refusal(program: &str, offset: u64, family: &[u32]) -> io::Result<()> {
     use std::io::{Seek, SeekFrom};
     let mut file = File::open(bu_utmp::FAILED)?;
     let layout = bu_utmp::Layout::for_file(&mut file)?;
     file.seek(SeekFrom::Start(offset))?;
     let mut buf = vec![0; layout.size()];
-    // ftpd names its process, as in ftp1962, and the client by its name in /etc/hosts.
-    let line: &[u8] = if program == "ftpd" { b"ftp" } else { b"pts/" };
-    let hosts = [&b"localhost"[..], b"127.0.0.1"];
     // Another refusal can come between. The file ends after a few records, as a rule.
     for _ in 0..16 {
         match file.read_exact(&mut buf) {
             Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => break,
             read => read?,
         }
-        let record = bu_utmp::Record::decode(&buf, layout);
-        if record.kind == bu_utmp::LOGIN
-            && record.line.starts_with(line)
-            && hosts.contains(&&record.host[..])
-        {
+        if is_refusal(&bu_utmp::Record::decode(&buf, layout), program, family) {
             return Ok(());
         }
     }
-    Err(io::Error::other("no new loopback refusal"))
+    Err(io::Error::other("no new loopback refusal of this program"))
+}
+
+#[test]
+fn a_refusal_of_another_process_does_not_count() {
+    let record = |pid, line: &[u8]| bu_utmp::Record {
+        kind: bu_utmp::LOGIN,
+        pid,
+        line: line.into(),
+        host: b"localhost".into(),
+        ..Default::default()
+    };
+    assert!(is_refusal(&record(7, b"ftp7"), "ftpd", &[7]));
+    assert!(!is_refusal(&record(8, b"ftp8"), "ftpd", &[7]));
+    // telnetd is 7, and its login is 9.
+    assert!(is_refusal(&record(9, b"pts/1"), "telnetd", &[7, 9]));
+    assert!(!is_refusal(&record(8, b"pts/2"), "telnetd", &[7, 9]));
+    assert!(!is_refusal(&record(9, b"tty1"), "telnetd", &[7, 9]));
 }
 
 const RESOURCE_CAPS: [(bu_sys::Resource, u64); 4] = [
@@ -101,6 +124,7 @@ pub fn supervisor(stage: &Path, id: &str, json: bool, command: &[String]) -> Res
             .map_err(|e| format!("{}: {e}", root.display()))?;
     }
     let binary = stage.join("bin").join(&suite.binary);
+    let itself = fs::read_link(stage.join(super::ITSELF));
     // No case has this name: an ID has no dot.
     let programs = root.join(".programs");
     let mut programs_size = 0;
@@ -135,9 +159,13 @@ pub fn supervisor(stage: &Path, id: &str, json: bool, command: &[String]) -> Res
             remaining: remaining.into(),
         };
         let run = || {
+            let binary = match &itself {
+                Ok(itself) if case.env.contains_key(accounts::INSTALLED) => itself,
+                _ => &binary,
+            };
             run_case(
                 &suite_dir,
-                &binary,
+                binary,
                 &programs,
                 &budget,
                 deadline,
@@ -234,7 +262,13 @@ fn run_case(
         let index = "snrvm".find(field).ok_or("unknown uname field")?;
         Ok(fields[index].as_encoded_bytes().to_vec())
     })?;
-    fs::create_dir(scratch).map_err(|e| format!("{}: {e}", scratch.display()))?;
+    // No process of the btest account, such as one that an earlier case left, can enter the
+    // folder before that account gets it.
+    let closed = matches!(caller, Caller::Unprivileged(..));
+    DirBuilder::new()
+        .mode(if closed { 0o700 } else { 0o755 })
+        .create(scratch)
+        .map_err(|e| format!("{}: {e}", scratch.display()))?;
     if let Some(fixture) = &case.fixture {
         let path = suite.join("fixtures").join(format!("{fixture}.json"));
         let spec = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -371,6 +405,7 @@ fn run_case(
                     | "BTEST_VT"
                     | "BTEST_UNPRIVILEGED"
                     | "BTEST_ACCOUNTS"
+                    | accounts::INSTALLED
             )
         }))
         .args(args)
@@ -457,6 +492,7 @@ fn run_case(
         &case.id,
     )
     .map_err(|e| e.to_string())?;
+    let mut family = Vec::new();
     let result = if let Some(console) = routing {
         console.run(|| {
             execute(
@@ -465,7 +501,7 @@ fn run_case(
                 case.stdout,
                 terminal,
                 &mut log,
-                (None, None),
+                (None, None, None),
                 budget,
             )
         })?
@@ -478,7 +514,7 @@ fn run_case(
                     case.stdout,
                     terminal,
                     &mut log,
-                    (None, None),
+                    (None, None, None),
                     budget,
                 )
             })
@@ -499,7 +535,7 @@ fn run_case(
             case.stdout,
             terminal,
             &mut log,
-            (keyboard.as_mut(), tree.as_mut()),
+            (keyboard.as_mut(), tree.as_mut(), failed.map(|_| &mut family)),
             budget,
         )
     };
@@ -507,7 +543,7 @@ fn run_case(
         .finish()
         .map_err(|e| format!("daemon exchange: {e}"))?;
     if let Some(offset) = failed {
-        verify_refusal(program, offset).map_err(|e| format!("btmp: {e}"))?;
+        verify_refusal(program, offset, &family).map_err(|e| format!("btmp: {e}"))?;
     }
     peer.finish().map_err(|e| e.to_string())?;
     if let Some(mount) = mount {
@@ -623,16 +659,76 @@ impl<R: Read + AsFd> Stream<R> {
     }
 }
 
-/// Make an account the owner of a path and of all that is in it, the
-/// symbolic links themselves and not what they name.
+/// Make an account the owner of a folder and of all that is in it, the symbolic links
+/// themselves and not what they name. The account can enter the folder only after that.
 fn give(path: &Path, uid: u32, gid: u32) -> io::Result<()> {
-    std::os::unix::fs::lchown(path, Some(uid), Some(gid))?;
-    if fs::symlink_metadata(path)?.is_dir() {
-        for entry in fs::read_dir(path)? {
-            give(&entry?.path(), uid, gid)?;
+    let folder = Entry { parent: None, name: path }.open_directory()?;
+    each_inside(&folder, &mut |found| match found {
+        Inside::Folder(folder) => fchown(folder, Some(uid), Some(gid)),
+        Inside::Other(entry) => entry.set_owner_nofollow(uid, gid),
+    })?;
+    folder.set_permissions(fs::Permissions::from_mode(0o755))?;
+    fchown(&folder, Some(uid), Some(gid))
+}
+
+enum Inside<'a> {
+    Folder(&'a File),
+    Other(&'a Entry<'a>),
+}
+
+/// Visit all that is below an open folder, each folder after what is in it. Every entry is
+/// reached from its open parent and no link is followed, so another process that puts a link
+/// in the place of a folder leads nowhere else.
+fn each_inside(folder: &File, visit: &mut dyn FnMut(Inside<'_>) -> io::Result<()>) -> io::Result<()> {
+    for name in bu_sys::directory_names(folder)? {
+        let entry = Entry { parent: Some(folder), name: Path::new(&name) };
+        match entry.open_directory() {
+            Ok(inner) => {
+                each_inside(&inner, visit)?;
+                visit(Inside::Folder(&inner))?;
+            }
+            // ENOTDIR of a file, and ELOOP or ENOTDIR of a link.
+            Err(_) if !entry.status()?.is_dir() => visit(Inside::Other(&entry))?,
+            Err(e) => return Err(e),
         }
     }
     Ok(())
+}
+
+#[test]
+fn a_link_in_the_place_of_a_folder_leads_nowhere() {
+    use std::os::unix::fs::{symlink, MetadataExt};
+    let root = std::env::temp_dir().join(format!("btest-give-{}", std::process::id()));
+    let work = root.join("work");
+    let outside = root.join("outside");
+    for folder in [work.join("a/deep"), work.join("b"), work.join("c"), outside.clone()] {
+        fs::create_dir_all(folder).unwrap();
+    }
+    fs::write(outside.join("kept"), "").unwrap();
+    fs::write(work.join("a/deep/file"), "").unwrap();
+    symlink(&outside, work.join("link")).unwrap();
+    let node = |path: &Path| fs::symlink_metadata(path).unwrap().ino();
+    let theirs = [node(&outside), node(&outside.join("kept"))];
+    let folder = Entry { parent: None, name: &work }.open_directory().unwrap();
+    let mut seen = Vec::new();
+    // As soon as the first is visited, links stand where the listed folders were.
+    each_inside(&folder, &mut |found| {
+        seen.push(match found {
+            Inside::Folder(folder) => folder.metadata()?.ino(),
+            Inside::Other(entry) => entry.status()?.st_ino,
+        });
+        for name in ["a", "b", "c"] {
+            if fs::symlink_metadata(work.join(name))?.is_dir() {
+                fs::rename(work.join(name), root.join(format!("moved-{name}")))?;
+                symlink(&outside, work.join(name))?;
+            }
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert!(seen.len() >= 4, "{seen:?}");
+    assert!(theirs.iter().all(|ino| !seen.contains(ino)), "{seen:?} has one of {theirs:?}");
+    fs::remove_dir_all(root).unwrap();
 }
 
 fn execute(
@@ -641,7 +737,11 @@ fn execute(
     stdout: Stdout,
     terminal: Option<&Path>,
     log: &mut crate::kmsg::Log,
-    (mut keyboard, mut tree): (Option<&mut crate::keyboard::Fixture>, Option<&mut Tree>),
+    (mut keyboard, mut tree, mut family): (
+        Option<&mut crate::keyboard::Fixture>,
+        Option<&mut Tree>,
+        Option<&mut Vec<u32>>,
+    ),
     budget: &Scratch<'_>,
 ) -> Result<(ExitStatus, Vec<u8>, Vec<u8>), String> {
     if Instant::now() >= deadline {
@@ -704,6 +804,17 @@ fn execute(
         err.drain().map_err(|e| format!("stderr: {e}"))?;
         if status.is_none() {
             budget.check()?;
+            // The process of the case, and each one that it starts.
+            if let Some(family) = family.as_mut() {
+                let parent = group.child.id();
+                let children = bu_proc::Proc::new("/").select(|stat| stat.ppid == parent);
+                let children = children.unwrap_or_default().into_iter().map(|stat| stat.pid);
+                for pid in children.chain([parent]) {
+                    if !family.contains(&pid) {
+                        family.push(pid);
+                    }
+                }
+            }
             if let Some(tree) = tree.as_mut() {
                 tree.observe(&out.bytes)
                     .map_err(|e| format!("process fixture: {e}"))?;

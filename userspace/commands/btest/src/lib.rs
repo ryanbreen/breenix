@@ -24,7 +24,7 @@ use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::fd::AsFd;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, ExitCode, Stdio};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -588,10 +588,12 @@ fn run_suite(
     let parent = Path::new(STATE)
         .join("stage")
         .join(format!("{id}-{}", suite.program));
-    fs::create_dir(&parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    // Nobody else can enter it until all is in it.
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&parent)
+        .map_err(|e| format!("{}: {e}", parent.display()))?;
     let stage = Stage(parent);
-    fs::set_permissions(&stage.0, Permissions::from_mode(0o755))
-        .map_err(|e| format!("stage permissions: {e}"))?;
     let staged_bin = stage.0.join("bin");
     stage_dir(&staged_bin)?;
     let staged_suite = stage.0.join("suite");
@@ -609,7 +611,11 @@ fn run_suite(
     };
     let mut lacking = String::new();
     for case in &suite.cases {
-        if let Some(word) = lacks(&hosts, &case.id)? {
+        let word = match lacks(&hosts, &case.id)? {
+            None if !installed && case.env.contains_key(accounts::INSTALLED) => Some("installed-only"),
+            word => word,
+        };
+        if let Some(word) = word {
             lacking += &format!("{}\t{word}\n", case.id);
         }
     }
@@ -624,7 +630,13 @@ fn run_suite(
         {
             let path = PathBuf::from("golden").join(format!("{}.{ext}", case.id));
             let dest = staged_suite.join(&path);
-            let source = golden(&hosts, env::consts::ARCH, &case.id, ext).unwrap_or(path);
+            let own = golden(&hosts, env::consts::ARCH, &case.id, ext);
+            let source = if ext == "tree" {
+                own.and_then(|own| own_tree(dir, env::consts::ARCH, own))
+            } else {
+                own
+            };
+            let source = source.unwrap_or(path);
             copy(&dir.join(source), &dest, 0o644)?;
             if matches!(ext, "out" | "err") {
                 stage_versions(dir, &dest)?;
@@ -649,10 +661,17 @@ fn run_suite(
     let staged = staged_bin.join(&suite.binary);
     // The cases expect a program with the rights of its caller, as Debian's was when they were
     // recorded. A set-ID program has others, or refuses the runner, so its suite gets a copy.
+    // A BTEST_INSTALLED case runs the program itself.
     let set_id = fs::metadata(binary).is_ok_and(|m| m.permissions().mode() & 0o6000 != 0);
+    let link = |to: &Path| {
+        std::os::unix::fs::symlink(binary, to)
+            .map_err(|e| format!("stage {}: {e}", binary.display()))
+    };
+    if installed {
+        link(&stage.0.join(ITSELF))?;
+    }
     if installed && !set_id {
-        std::os::unix::fs::symlink(binary, staged)
-            .map_err(|e| format!("stage {}: {e}", binary.display()))?;
+        link(&staged)?;
     } else {
         copy(binary, &staged, 0o555)?;
     }
@@ -660,6 +679,8 @@ fn run_suite(
         let name = helper.file_name().ok_or("a helper without a name")?;
         copy(helper, &staged_bin.join(name), 0o555)?;
     }
+    fs::set_permissions(&stage.0, Permissions::from_mode(0o755))
+        .map_err(|e| format!("stage permissions: {e}"))?;
     let mut command = Command::new("/usr/bin/sudo");
     command.current_dir("/").arg("-n");
     if fixture::privileged(suite)? {
@@ -693,6 +714,9 @@ fn run_suite(
     result
 }
 
+/// The link to the installed program in the stage of a run with `--installed`.
+const ITSELF: &str = "installed";
+
 /// The cases that Breenix leaves out, in the staged suite: `ID WORD` on each line.
 const LACKING: &str = "lacking.tsv";
 
@@ -713,7 +737,7 @@ fn lacks<'a>(hosts: &'a str, id: &str) -> Result<Option<&'a str>, String> {
 }
 
 /// The file that hosts.tsv names in place of `golden/ID.EXT` on this architecture:
-/// `ID golden ARCH` replaces the output, the errors, and the status, and
+/// `ID golden ARCH` replaces the output, the errors, the status, and the tree if it has one, and
 /// `ID stdout ARCH` the output alone. `ID golden breenix` is for both architectures.
 fn golden(hosts: &str, arch: &str, id: &str, ext: &str) -> Option<PathBuf> {
     hosts.lines().find_map(|line| {
@@ -722,7 +746,7 @@ fn golden(hosts: &str, arch: &str, id: &str, ext: &str) -> Option<PathBuf> {
             .into_iter()
             .find(|host| fields[..] == [id, "golden", host]);
         match (whole, ext) {
-            (Some(host), "out" | "err" | "status") => {
+            (Some(host), "out" | "err" | "status" | "tree") => {
                 Some(format!("hosts/{host}/golden/{id}.{ext}").into())
             }
             (None, "out") if fields[..] == [id, "stdout", arch] => {
@@ -731,6 +755,13 @@ fn golden(hosts: &str, arch: &str, id: &str, ext: &str) -> Option<PathBuf> {
             _ => None,
         }
     })
+}
+
+/// The tree of a host's golden, if it has one: `ID.ARCH.tree`, or `ID.tree` for both architectures.
+fn own_tree(dir: &Path, arch: &str, own: PathBuf) -> Option<PathBuf> {
+    [own.with_extension(format!("{arch}.tree")), own]
+        .into_iter()
+        .find(|path| dir.join(path).exists())
 }
 
 fn read_cases(stdout: impl BufRead) -> Result<BTreeMap<String, Json>, String> {
@@ -782,9 +813,17 @@ fn stage_versions(suite: &Path, golden: &Path) -> Result<(), String> {
 }
 
 fn copy(source: &Path, dest: &Path, mode: u32) -> Result<(), String> {
-    let context = |e| format!("stage {}: {e}", source.display());
-    fs::copy(source, dest).map_err(context)?;
-    fs::set_permissions(dest, Permissions::from_mode(mode)).map_err(context)
+    copy_bytes(source, dest, mode).map_err(|e| format!("stage {}: {e}", source.display()))
+}
+
+/// Copy the bytes of a file into a new one, which has its own mode from the start. fs::copy
+/// gives it the source's for a moment, and so the set-ID bits of a program too.
+fn copy_bytes(source: &Path, dest: &Path, mode: u32) -> io::Result<()> {
+    let mut from = File::open(source)?;
+    let mut to = File::options().write(true).create_new(true).mode(mode).open(dest)?;
+    // Whatever the umask took away.
+    to.set_permissions(Permissions::from_mode(mode))?;
+    io::copy(&mut from, &mut to).map(drop)
 }
 
 #[cfg(test)]

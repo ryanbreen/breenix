@@ -113,14 +113,27 @@ fn fixture(name: &str) -> Stage {
 fn hosts_tsv_names_the_goldens_of_an_architecture() {
     let hosts = "list\tmacos-unsupported\tno\nlist\tgolden\tx86_64\nreverse\tstdout\tx86_64\n";
     let path = |arch, id, ext| golden(hosts, arch, id, ext).map(|p| p.display().to_string());
-    for ext in ["out", "err", "status"] {
+    for ext in ["out", "err", "status", "tree"] {
         let expected = format!("hosts/x86_64/golden/list.{ext}");
         assert_eq!(path("x86_64", "list", ext), Some(expected));
         assert_eq!(path("aarch64", "list", ext), None);
     }
     assert_eq!(path("x86_64", "reverse", "out").as_deref(), Some("hosts/x86_64/reverse.out"));
     assert_eq!(path("x86_64", "reverse", "err"), None);
-    assert_eq!(path("x86_64", "list", "tree"), None);
+}
+
+#[test]
+fn a_host_has_its_own_tree_or_the_shared_one() {
+    let dir = env::temp_dir().join(format!("btest-tree-{}", std::process::id()));
+    fs::create_dir_all(dir.join("g")).unwrap();
+    for name in ["g/disk.tree", "g/disk.x86_64.tree"] {
+        fs::write(dir.join(name), "").unwrap();
+    }
+    let tree = |arch, id| own_tree(&dir, arch, format!("g/{id}.tree").into());
+    assert_eq!(tree("x86_64", "disk"), Some("g/disk.x86_64.tree".into()));
+    assert_eq!(tree("aarch64", "disk"), Some("g/disk.tree".into()));
+    assert_eq!(tree("aarch64", "list"), None);
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -171,4 +184,23 @@ fn graph(root: &Path) -> Graph {
         ]),
     )
     .unwrap()
+}
+
+#[test]
+fn a_copy_has_the_bytes_and_none_of_the_rights() {
+    let root = Stage(env::temp_dir().join(format!("btest-copy-{}", process::id())));
+    fs::create_dir(&root.0).unwrap();
+    let [program, copied, other, link] =
+        ["program", "copied", "other", "link"].map(|name| root.0.join(name));
+    fs::write(&program, "bytes").unwrap();
+    fs::set_permissions(&program, Permissions::from_mode(0o6755)).unwrap();
+    copy_bytes(&program, &copied, 0o555).unwrap();
+    assert_eq!(fs::read(&copied).unwrap(), b"bytes");
+    assert_eq!(fs::metadata(&copied).unwrap().permissions().mode() & 0o7777, 0o555);
+    // Neither a file nor a link that waits there is written.
+    fs::write(&other, "other").unwrap();
+    std::os::unix::fs::symlink(&other, &link).unwrap();
+    assert!(copy_bytes(&program, &copied, 0o755).is_err());
+    assert!(copy_bytes(&program, &link, 0o755).is_err());
+    assert_eq!(fs::read(&other).unwrap(), b"other");
 }

@@ -6,15 +6,20 @@
 //! made its root directory, with the case fixture's `etc/passwd`,
 //! `etc/group`, and `etc/shadow` as the account files. The box's own account
 //! files stay as they are.
+//! `BTEST_INSTALLED=1` has the btest account start the installed program itself, with the
+//! rights that its set-ID bits give.
 use bu_case::Case;
 use std::{
     fs, io,
-    os::unix::fs::{MetadataExt, PermissionsExt},
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
 };
 
 /// The account files a `BTEST_ACCOUNTS` fixture supplies.
 pub const FILES: [&str; 3] = ["etc/passwd", "etc/group", "etc/shadow"];
+
+/// The key of a case that runs the installed program, and no copy.
+pub const INSTALLED: &str = "BTEST_INSTALLED";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Caller {
@@ -46,6 +51,14 @@ pub fn caller(case: &Case, privileged: bool, btest: (u32, u32)) -> Result<Caller
         }
         chosen = choice;
     }
+    if let Some(value) = case.env.get(INSTALLED) {
+        if value != "1" {
+            return Err(format!("{INSTALLED} must be 1"));
+        }
+        if privileged && !matches!(chosen, Caller::Unprivileged(..)) {
+            return Err(format!("{INSTALLED} needs BTEST_UNPRIVILEGED in a privileged suite"));
+        }
+    }
     if chosen == Caller::Accounts && case.fixture.is_none() {
         return Err("BTEST_ACCOUNTS needs a fixture with the account files".into());
     }
@@ -59,8 +72,7 @@ pub fn copy_programs(dir: &Path, program: &Path, shell: &Path) -> io::Result<u64
     let mut size = 0;
     for (from, name) in [(program, "program"), (shell, "shell")] {
         let to = dir.join(name);
-        fs::copy(from, &to)?;
-        fs::set_permissions(&to, fs::Permissions::from_mode(0o755))?;
+        crate::copy_bytes(from, &to, 0o755)?;
         size += fs::metadata(&to)?.blocks() * 512;
     }
     Ok(size)
@@ -98,6 +110,7 @@ fn link(from: &Path, to: &Path) -> io::Result<()> {
 mod tests {
     use super::*;
     use bu_case::Suite;
+    use std::os::unix::fs::PermissionsExt;
     const ID: (u32, u32) = (7, 8);
 
     fn case(env: &str, fixture: bool) -> Case {
@@ -133,6 +146,14 @@ mod tests {
         assert!(caller(&case(both, true), true, ID).is_err());
         let zero = r#""BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"0""#;
         assert!(caller(&case(zero, false), true, ID).is_err());
+        // Only an ordinary account shows what the bits of a set-ID program give.
+        let installed = r#""BTEST_INSTALLED":"1""#;
+        assert_eq!(caller(&case(installed, false), false, ID), Ok(Caller::Root));
+        assert!(caller(&case(&format!("{root},{installed}"), false), true, ID).is_err());
+        assert_eq!(
+            caller(&case(&format!("{unprivileged},{installed}"), false), true, ID),
+            Ok(Caller::Unprivileged(7, 8))
+        );
     }
 
     #[test]
