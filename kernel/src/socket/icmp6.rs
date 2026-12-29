@@ -46,6 +46,17 @@ const MSG_DONTWAIT: u32 = 0x40;
 /// The open ICMPv6 and raw IPv6 sockets.
 static ICMP6_SOCKETS: Registry = Registry::new();
 
+/// Whether any is open, and so may take a packet beside its protocol.
+#[cfg(target_arch = "aarch64")]
+pub fn any_open() -> bool {
+    ICMP6_SOCKETS.is_used()
+}
+
+#[cfg(test)]
+pub(crate) fn hold_registry_for_test() -> impl Sized {
+    ICMP6_SOCKETS.hold()
+}
+
 struct State {
     /// What bind(2) gave.
     local: Addr,
@@ -120,14 +131,13 @@ pub fn open() -> Result<Arc<Socket>, i32> {
     Socket::new(AF_INET6, SOCK_DGRAM, u16::from(ICMPV6), SocketProto::Icmp6(sock))
 }
 
-/// Whether a raw IPv6 socket may be for `protocol`: not TCP or UDP, whose
-/// messages are their own sockets', nor what names an extension header, which
-/// no message is of. No socket gives a whole packet to send, so there is no
-/// IPPROTO_RAW.
+/// Whether a raw IPv6 socket may be for `protocol`: not what names an extension
+/// header, which no message is of. No socket gives a whole packet to send, so
+/// there is no IPPROTO_RAW.
 pub fn raw_protocol(protocol: i32) -> bool {
     const IPPROTO_RAW: u8 = 255;
     u8::try_from(protocol).is_ok_and(|next| {
-        !matches!(next, ipv6::TCP | ipv6::UDP | IPPROTO_RAW) && !ipv6::is_extension(next)
+        next != IPPROTO_RAW && !ipv6::is_extension(next)
     })
 }
 
@@ -154,6 +164,11 @@ impl Watchers {
         icmp::Watchers::in_registry(&ICMP6_SOCKETS, ident).map(Self)
     }
 
+    /// The raw sockets, for a packet that is not ICMPv6's.
+    pub fn raw() -> Self {
+        Self(icmp::Watchers::entered_as(&ICMP6_SOCKETS, None))
+    }
+
     fn each(&self, mut f: impl FnMut(&Socket, &Icmp6Sock)) {
         self.0.each_socket(|sk| {
             if let SocketProto::Icmp6(sock) = &sk.proto {
@@ -164,19 +179,18 @@ impl Watchers {
 
     /// Give `message`, of the protocol `next` in `ip`, to the raw sockets of
     /// that protocol, and an echo reply to the socket it answers. An ICMPv6
-    /// message is intact. Returns whether there is a raw socket of it.
+    /// message is intact. Returns whether it is for a raw socket, by its addresses.
     pub fn deliver(&self, ip: &Ipv6Packet, next: u8, message: &[u8]) -> bool {
         let mut known = false;
         self.each(|sk, sock| {
             if sk.protocol != u16::from(next) || !sock.raw && message[0] != ECHO_REPLY {
                 return;
             }
-            known |= sock.raw;
             let arrival = Arrival::of_v6(ip);
             let queued = sock.with_state(|s| {
-                takes_from(sk, ip.link)
-                    && s.matches(&ip.dst, &ip.src)
-                    && (!sock.raw || s.wants(ip, next, message))
+                let own = takes_from(sk, ip.link) && s.matches(&ip.dst, &ip.src);
+                known |= own && sock.raw;
+                own && (!sock.raw || s.wants(ip, next, message))
                     && s.rx.push_back(sk.common.rcvbuf(), &arrival, (ip.src.into(), 0), &[message]).is_ok()
             });
             if queued {

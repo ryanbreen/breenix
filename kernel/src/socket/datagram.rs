@@ -15,13 +15,15 @@ use super::control::{ControlList, PktInfo, PktInfo6};
 use super::object::{RecvMsg, Socket};
 use super::opts::{
     IPPROTO_IP, IPPROTO_IPV6, IPV6_HOPLIMIT, IPV6_PATHMTU, IPV6_PKTINFO, IPV6_RECVERR,
-    IPV6_RECVPATHMTU, IPV6_TCLASS, IP_PKTINFO, IP_RECVERR, IP_TTL, SOL_SOCKET, SO_TIMESTAMP,
+    IPV6_RECVPATHMTU, IPV6_TCLASS, IP_PKTINFO, IP_RECVERR, IP_RECVOPTS, IP_RETOPTS, IP_TOS, IP_TTL,
+    SOL_SOCKET, SO_TIMESTAMP, SO_TIMESTAMPNS, Stamp,
 };
 use crate::net::icmp::Cause;
 use crate::net::interface::{Link, NetConfig};
 use crate::net::ip::Ip;
-use crate::net::ipv4::Ipv4Packet;
-use crate::net::ipv6::{self, Ipv6Packet};
+use crate::net::ip_options::Options;
+use crate::net::ipv4::{is_multicast, Fields, Ipv4Packet};
+use crate::net::ipv6::{self, Ipv6Packet, Marks};
 use crate::syscall::errno::{EACCES, EAGAIN, EINVAL, EMSGSIZE, ENETUNREACH, ENOMEM};
 
 const ANY: [u8; 4] = [0; 4];
@@ -86,51 +88,92 @@ pub fn mtu_info(addr: &ipv6::Addr, port: u16, mtu: u32) -> [u8; 32] {
 /// How a packet came in.
 #[derive(Clone, Copy)]
 pub struct Arrival {
+    note: Note,
+    /// Sent to a broadcast address or a multicast group, whose packets go to
+    /// each socket bound to receive them.
+    pub to_many: bool,
+    /// An IPv4 packet's, with this host in their records.
+    options: Options,
+}
+
+/// What a queue keeps of that, for each packet.
+#[derive(Clone, Copy)]
+pub struct Note {
     pub link: Link,
     pub dst: Ip,
     /// Of an IPv4 packet: `dst`, or for a broadcast the address of the
     /// interface it arrived on.
     local: [u8; 4],
-    /// Sent to a broadcast address or a multicast group, whose packets go to
-    /// each socket bound to receive them.
-    pub to_many: bool,
     /// The TTL or the hop limit.
     ttl: u8,
     traffic_class: u8,
+    /// The length of its options.
+    options: u8,
     /// CLOCK_REALTIME, in nanoseconds.
     time: u64,
 }
 
-fn now() -> u64 {
+pub(super) fn now() -> u64 {
     let (seconds, nanos) = crate::time::get_real_time_ns();
     seconds as u64 * 1_000_000_000 + nanos as u64
+}
+
+impl core::ops::Deref for Arrival {
+    type Target = Note;
+
+    fn deref(&self) -> &Note {
+        &self.note
+    }
 }
 
 impl Arrival {
     pub fn of(ip: &Ipv4Packet) -> Self {
         let config = crate::net::config();
-        let broadcast = crate::net::is_broadcast_addr_in(&config, ip.dst_ip);
-        Self {
+        let to_many = is_multicast(ip.dst_ip) || crate::net::is_broadcast_addr_in(&config, ip.dst_ip);
+        let options = ip.options().unwrap_or(Options::NONE);
+        let note = Note {
             link: ip.link,
             dst: ip.dst_ip.into(),
-            local: if broadcast { config.ip_addr } else { ip.dst_ip },
-            to_many: broadcast,
+            local: match ip.link {
+                _ if !to_many => ip.dst_ip,
+                Link::Loopback => [127, 0, 0, 1],
+                _ => config.ip_addr,
+            },
             ttl: ip.ttl,
             traffic_class: ip.tos,
+            options: options.len() as u8,
             time: now(),
-        }
+        };
+        Self { note, to_many, options }
     }
 
     pub fn of_v6(ip: &Ipv6Packet) -> Self {
-        Self {
+        let note = Note {
             link: ip.link,
             dst: ip.dst.into(),
             local: ANY,
-            to_many: ipv6::is_multicast(&ip.dst),
             ttl: ip.marks.hop_limit,
             traffic_class: ip.marks.traffic_class,
+            options: 0,
             time: now(),
-        }
+        };
+        Self { note, to_many: ipv6::is_multicast(&ip.dst), options: Options::NONE }
+    }
+}
+
+impl Stamp {
+    /// Add the message of a packet that came at `time`, CLOCK_REALTIME in
+    /// nanoseconds: a struct timeval or a struct timespec.
+    pub fn tell(self, time: u64, control: &mut ControlList) {
+        const SECOND: u64 = 1_000_000_000;
+        let (kind, part) = match self {
+            Self::Micros => (SO_TIMESTAMP, time % SECOND / 1_000),
+            Self::Nanos => (SO_TIMESTAMPNS, time % SECOND),
+        };
+        let mut data = [0; 16];
+        data[..8].copy_from_slice(&(time / SECOND).to_ne_bytes());
+        data[8..].copy_from_slice(&part.to_ne_bytes());
+        control.push(SOL_SOCKET, kind, &data);
     }
 }
 
@@ -140,9 +183,12 @@ pub struct Wants {
     /// The socket is an IPv6 one. It is told what its IPv4 options ask of an
     /// IPv4 packet, too.
     v6: bool,
-    timestamp: bool,
+    stamp: Option<Stamp>,
     pktinfo: bool,
     ttl: bool,
+    tos: bool,
+    recvopts: bool,
+    retopts: bool,
     pktinfo6: bool,
     hop_limit: bool,
     traffic_class: bool,
@@ -153,9 +199,12 @@ impl Wants {
         let v6 = sk.family == AF_INET6;
         sk.common.with_opts(|o| Self {
             v6,
-            timestamp: o.timestamp,
+            stamp: o.stamp,
             pktinfo: o.pktinfo,
             ttl: o.recvttl,
+            tos: o.recvtos,
+            recvopts: o.recvopts,
+            retopts: o.retopts,
             pktinfo6: v6 && o.pktinfo6,
             hop_limit: v6 && o.recvhops,
             traffic_class: v6 && o.recvtclass,
@@ -164,27 +213,25 @@ impl Wants {
 
     /// The messages about an error this host found: no packet arrived.
     fn without_packet(self) -> Self {
-        Self { v6: self.v6, timestamp: self.timestamp, ..Self::NONE }
+        Self { v6: self.v6, stamp: self.stamp, ..Self::NONE }
     }
 
     const NONE: Self = Self {
         v6: false,
-        timestamp: false,
+        stamp: None,
         pktinfo: false,
         ttl: false,
+        tos: false,
+        recvopts: false,
+        retopts: false,
         pktinfo6: false,
         hop_limit: false,
         traffic_class: false,
     };
 
-    fn tell(self, arrival: &Arrival, control: &mut ControlList) {
-        if self.timestamp {
-            // struct timeval.
-            let mut time = [0; 16];
-            let micros = arrival.time / 1_000;
-            time[..8].copy_from_slice(&(micros / 1_000_000).to_ne_bytes());
-            time[8..].copy_from_slice(&(micros % 1_000_000).to_ne_bytes());
-            control.push(SOL_SOCKET, SO_TIMESTAMP, &time);
+    fn tell(self, arrival: &Note, options: Options, control: &mut ControlList) {
+        if let Some(stamp) = self.stamp {
+            stamp.tell(arrival.time, control);
         }
         // An IPv4 packet's address is IPv4-mapped here (RFC 3542 section 6).
         if self.pktinfo6 {
@@ -199,6 +246,17 @@ impl Wants {
             }
             if self.ttl {
                 control.push(IPPROTO_IP, IP_TTL, &ttl);
+            }
+            if self.tos {
+                control.push(IPPROTO_IP, IP_TOS, &[arrival.traffic_class]);
+            }
+            if !options.is_empty() {
+                if self.recvopts {
+                    control.push(IPPROTO_IP, IP_RECVOPTS, options.bytes());
+                }
+                if self.retopts {
+                    control.push(IPPROTO_IP, IP_RETOPTS, options.returned().bytes());
+                }
             }
             return;
         }
@@ -245,7 +303,8 @@ fn give(data: &[u8], msg: &mut RecvMsg) -> Result<usize, i32> {
 
 struct Packet {
     src: (Ip, u16),
-    arrival: Arrival,
+    arrival: Note,
+    /// Its bytes, and its options behind them.
     data: Box<[u8]>,
 }
 
@@ -320,7 +379,7 @@ impl PacketQueue {
         self.paths = 0;
     }
 
-    /// Queue a packet from `src` whose bytes are `parts`, joined.
+    /// Queue a packet from `src` whose bytes are the at most two `parts`, joined.
     pub fn push_back(
         &mut self,
         limit: usize,
@@ -331,10 +390,12 @@ impl PacketQueue {
         if self.bytes > limit {
             return Err(Refused::Full);
         }
-        let data = copy(parts)?;
+        let mut all: [&[u8]; 3] = [&[], &[], arrival.options.bytes()];
+        all[..parts.len()].copy_from_slice(parts);
+        let data = copy(&all)?;
         self.items.try_reserve(1).map_err(|_| Refused::NoMemory)?;
         self.bytes += data.len() + Self::OVERHEAD;
-        self.items.push_back(Item::Packet(Packet { src, arrival: *arrival, data }));
+        self.items.push_back(Item::Packet(Packet { src, arrival: arrival.note, data }));
         Ok(())
     }
 
@@ -353,16 +414,18 @@ impl PacketQueue {
                 return Some(Ok(0));
             }
         };
-        let len = packet.data.len();
-        let n = match give(&packet.data, msg) {
+        let kept = packet.data.len();
+        let len = kept - usize::from(packet.arrival.options);
+        let (data, options) = packet.data.split_at(len);
+        let n = match give(data, msg) {
             Ok(n) => n,
             Err(errno) => return Some(Err(errno)),
         };
         msg.from = Some(named(wants.v6, packet.src.0, packet.src.1, packet.arrival.link));
-        wants.tell(&packet.arrival, &mut msg.control);
+        wants.tell(&packet.arrival, Options::received(options).unwrap_or(Options::NONE), &mut msg.control);
         if msg.flags & MSG_PEEK == 0 {
             self.items.pop_front();
-            self.bytes -= len + Self::OVERHEAD;
+            self.bytes -= kept + Self::OVERHEAD;
         }
         Some(Ok(if msg.flags & MSG_TRUNC != 0 { len } else { n }))
     }
@@ -378,7 +441,7 @@ struct QueuedError {
     cause: Cause,
     /// Who reported it, unless this host found it.
     offender: Option<Ip>,
-    arrival: Arrival,
+    arrival: Note,
     /// Where the packet was going.
     to: (Ip, u16),
     /// What the report quotes of the packet's payload.
@@ -419,7 +482,7 @@ impl ErrorQueue {
             cause: report.cause,
             offender: report.offender,
             // The report was not sent to an address the socket uses.
-            arrival: Arrival { local: ANY, ..*report.arrival },
+            arrival: Note { local: ANY, ..report.arrival.note },
             to: report.to,
             data,
         });
@@ -436,7 +499,7 @@ impl ErrorQueue {
         let n = give(&error.data, msg)?;
         msg.out_flags |= MSG_ERRQUEUE;
         msg.from = Some(named(wants.v6, error.to.0, error.to.1, error.arrival.link));
-        wants.tell(&error.arrival, &mut msg.control);
+        wants.tell(&error.arrival, Options::NONE, &mut msg.control);
         let (extended, len) = error.extended(wants.v6);
         let (level, kind) = if wants.v6 { (IPPROTO_IPV6, IPV6_RECVERR) } else { (IPPROTO_IP, IP_RECVERR) };
         msg.control.push(level, kind, &extended[..len]);
@@ -542,15 +605,16 @@ pub fn too_big(sk: &Socket, to: (Ip, u16), tell: impl FnOnce(&Report) -> bool) {
         Some(dst) => crate::net::path_mtu(dst, sk.common.with_opts(|o| o.pmtudisc)),
         None => crate::net::inet6::path_mtu(&to.0.as_v6(), sk.common.with_opts(|o| o.fit())),
     };
-    let arrival = Arrival {
+    let note = Note {
         link: Link::Ethernet,
         dst: Ip::ANY_V4,
         local: ANY,
-        to_many: false,
         ttl: 0,
         traffic_class: 0,
+        options: 0,
         time: now(),
     };
+    let arrival = Arrival { note, to_many: false, options: Options::NONE };
     let cause = Cause { kind: 0, code: 0, errno: EMSGSIZE, hard: false, mtu };
     if tell(&Report { cause, offender: None, arrival: &arrival, to, payload: &[] }) {
         sk.common.notify();
@@ -560,6 +624,55 @@ pub fn too_big(sk: &Socket, to: (Ip, u16), tell: impl FnOnce(&Report) -> bool) {
 /// Whether the socket takes packets from `link` (SO_BINDTODEVICE, socket(7)).
 pub fn takes_from(sk: &Socket, link: Link) -> bool {
     sk.common.device().is_none_or(|device| device == link)
+}
+
+/// Whether the socket receives the packet that `arrival` tells of, as far as its
+/// options go: with IP_MULTICAST_ALL off, one to a group only if it joined.
+pub fn hears(sk: &Socket, arrival: &Arrival) -> bool {
+    let joined = |group| {
+        sk.common.with_opts(|o| o.multicast_all4) || sk.common.groups4.has(arrival.link, group)
+    };
+    takes_from(sk, arrival.link)
+        && arrival.dst.as_v4().is_none_or(|dst| !is_multicast(dst) || joined(dst))
+}
+
+/// Whether a send with `flags` reaches the hosts of this one's links alone.
+pub fn on_link_only(sk: &Socket, flags: u32) -> bool {
+    flags & MSG_DONTROUTE != 0 || sk.common.with_opts(|o| o.dontroute)
+}
+
+/// The interface that the socket sends to IPv4 groups by, or the send names, if
+/// either does.
+pub fn group_link(sk: &Socket, info: Option<Link>) -> Option<Link> {
+    let set = || sk.common.with_opts(|o| o.multicast_if4.map(|(link, _)| link));
+    sk.common.device().or(info).or_else(set)
+}
+
+/// What an IPv4 packet leaves a socket with, beyond where it goes.
+pub struct Sending {
+    marks: Marks,
+    options: Options,
+    link: Option<Link>,
+    loops: bool,
+    /// IP_MTU_DISCOVER.
+    pub mode: u8,
+}
+
+impl Sending {
+    /// `link` is `group_link`'s.
+    pub fn of(sk: &Socket, marks: Marks, link: Option<Link>) -> Self {
+        sk.common.with_opts(|o| Self {
+            marks,
+            options: o.options,
+            link,
+            loops: o.multicast_loop4,
+            mode: o.pmtudisc,
+        })
+    }
+
+    pub fn fields(&self) -> Fields<'_> {
+        Fields { options: &self.options, link: self.link, loops: self.loops, ..self.marks.into() }
+    }
 }
 
 /// The address to send from to `dst`, for a socket at `local` (0.0.0.0 while
@@ -577,30 +690,47 @@ pub fn source_for(
     flags: u32,
     info: Option<&PktInfo>,
 ) -> Result<[u8; 4], i32> {
+    // With a source route, the way is the one to its first address.
+    let dst = sk.common.with_opts(|o| o.options.first_hop(dst));
     let to_self = crate::net::is_local_addr_in(config, dst);
     let broadcast = crate::net::is_broadcast_addr_in(config, dst);
-    if flags & MSG_DONTROUTE != 0
-        && !to_self
-        && !broadcast
-        && !crate::net::on_link_in(config, dst)
-    {
+    let group = is_multicast(dst);
+    let near = to_self || broadcast || group || crate::net::on_link_in(config, dst);
+    if !near && on_link_only(sk, flags) {
         return Err(ENETUNREACH);
     }
     if broadcast && !sk.common.broadcast() {
         return Err(EACCES);
     }
-    for device in [sk.common.device(), info.and_then(|info| info.link)] {
-        if !crate::net::leaves_by_in(config, dst, device) {
+    let named = info.and_then(|info| info.link);
+    let mut chosen = None;
+    if group {
+        let link = group_link(sk, named).or_else(|| config.link_to(dst)).ok_or(ENETUNREACH)?;
+        if named.is_some_and(|named| named != link) {
             return Err(ENETUNREACH);
         }
+        let set = sk.common.with_opts(|o| o.multicast_if4).filter(|(at, addr)| *at == link && *addr != ANY);
+        chosen = Some(match (set, link) {
+            (Some((_, addr)), _) => addr,
+            (None, Link::Loopback) => [127, 0, 0, 1],
+            (None, Link::Ethernet) => config.ip_addr,
+        });
+    } else {
+        for device in [sk.common.device(), named] {
+            if !crate::net::leaves_by_in(config, dst, device) {
+                return Err(ENETUNREACH);
+            }
+        }
     }
+    // A socket bound to an address of many hosts sends from its own.
+    let own = local != ANY && !is_multicast(local) && !crate::net::is_broadcast_addr_in(config, local);
     let source = match info.and_then(|info| info.source) {
         Some(source) if !crate::net::is_local_addr_in(config, source) => return Err(ENETUNREACH),
         Some(source) => source,
-        None if local != ANY => local,
-        None => crate::net::source_ip_in(config, dst),
+        None if own => local,
+        None => chosen.unwrap_or_else(|| crate::net::source_ip_in(config, dst)),
     };
-    if source[0] == 127 && !to_self {
+    if source[0] == 127 && !to_self && !group {
         return Err(EINVAL);
     }
     Ok(source)

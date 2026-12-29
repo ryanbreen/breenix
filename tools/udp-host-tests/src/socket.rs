@@ -12,6 +12,7 @@ pub mod addr {
 pub mod object {
     use super::addr::SockAddr;
     use super::control::{Control6, ControlList, PktInfo};
+    use super::groups4::Groups4;
     use super::groups6::Groups6;
     use super::icmp::IcmpSock;
     use super::icmp6::Icmp6Sock;
@@ -66,6 +67,7 @@ pub mod object {
                 SocketProto::Icmp6(icmp) => icmp.detach().release(self),
                 SocketProto::Netlink(netlink) => netlink.detach().release(self),
             }
+            self.common.groups4.leave_all();
             self.common.groups6.leave_all();
             super::paths6::forget(self);
         }
@@ -76,6 +78,7 @@ pub mod object {
         seq: AtomicU64,
         opts: spin::Mutex<SockOpts>,
         uid: u32,
+        pub groups4: Groups4,
         pub groups6: Groups6,
     }
     impl SocketCommon {
@@ -86,6 +89,7 @@ pub mod object {
                 seq: AtomicU64::new(0),
                 opts: spin::Mutex::new(SockOpts::new()),
                 uid: crate::process::privilege::EUID.get(),
+                groups4: Groups4::new(),
                 groups6: Groups6::new(),
             }
         }
@@ -162,9 +166,6 @@ pub mod object {
         pub fn snd_deadline(&self) -> Option<u64> {
             None
         }
-        pub fn ttl(&self) -> u8 {
-            self.with_opts(|o| o.ttl)
-        }
     }
     impl Default for SocketCommon {
         fn default() -> Self {
@@ -203,7 +204,7 @@ pub mod object {
         pub len: usize,
     }
     impl OptBuf {
-        pub const MAX: usize = 32;
+        pub const MAX: usize = 41;
         pub fn new() -> Self {
             Self { bytes: [0; Self::MAX], len: 0 }
         }
@@ -267,6 +268,8 @@ pub mod addr6;
 pub mod control;
 #[path = "../../../kernel/src/socket/datagram.rs"]
 pub mod datagram;
+#[path = "../../../kernel/src/socket/groups4.rs"]
+pub mod groups4;
 #[path = "../../../kernel/src/socket/groups6.rs"]
 pub mod groups6;
 #[path = "../../../kernel/src/socket/icmp.rs"]

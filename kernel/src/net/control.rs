@@ -300,7 +300,7 @@ pub fn names() -> interface::Names {
 }
 
 /// /proc/net/dev_mcast: `eth0`'s link-layer multicast list (proc_pid_net(5)):
-/// SIOCADDMULTI's addresses, and the groups it receives for IPv6.
+/// SIOCADDMULTI's addresses, and the groups it receives for IPv4 and IPv6.
 pub fn proc_net_dev_mcast() -> Result<String, i32> {
     let (list, names) = {
         let _guard = super::net_lock_guard();
@@ -313,16 +313,18 @@ pub fn proc_net_dev_mcast() -> Result<String, i32> {
     let mut out = String::new();
     if device().mac.is_some() {
         let added = &list.0[..list.1];
-        let (mut joined, mut count) = ([[0; 6]; inet6::GROUPS], 0);
-        for mac in inet6::groups().map(|(addr, _)| ipv6::group_mac(&addr)) {
+        let mut joined = alloc::vec::Vec::new();
+        let groups = super::igmp::groups(Link::Ethernet)?;
+        joined.try_reserve_exact(inet6::GROUPS + groups.len()).map_err(|_| ENOMEM)?;
+        let macs = inet6::groups().map(|(addr, _)| ipv6::group_mac(&addr));
+        for mac in macs.chain(groups.iter().map(|(addr, _)| super::igmp::group_mac(*addr))) {
             // Two groups can share an address.
-            if !added.contains(&mac) && !joined[..count].contains(&mac) {
-                joined[count] = mac;
-                count += 1;
+            if !added.contains(&mac) && !joined.contains(&mac) {
+                joined.push(mac);
             }
         }
-        for &mac in added.iter().chain(&joined[..count]) {
-            let users = (added.contains(&mac), inet6::listens(&mac));
+        for &mac in added.iter().chain(&joined) {
+            let users = (added.contains(&mac), inet6::listens(&mac) || super::igmp::listens(&mac));
             let (index, name) = (Link::Ethernet.index(), names.text(Link::Ethernet));
             config_rows::dev_mcast_row(&mut out, index, name, mac, users)?;
         }
@@ -349,7 +351,9 @@ pub fn proc_net_igmp6() -> Result<String, i32> {
     inet6::igmp6(names().text(Link::Ethernet))
 }
 
-/// /proc/net/igmp: its heading alone (`config_rows::IGMP`).
+/// /proc/net/igmp: the IPv4 groups of the interfaces that are up.
 pub fn proc_net_igmp() -> Result<String, i32> {
-    text(config_rows::IGMP)
+    let config = super::config();
+    let up = [(Link::Loopback, config.loopback_up), (Link::Ethernet, config.up && device().mac.is_some())];
+    super::igmp::proc_net_igmp(&names(), up.into_iter().filter(|(_, up)| *up).map(|(link, _)| link))
 }

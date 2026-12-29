@@ -202,8 +202,7 @@ pub fn ipv6_route_row(out: &mut String, route: &Route6, device: &str) -> Result<
     })
 }
 
-/// /proc/net/igmp's heading. No interface here takes part in IGMP (RFC 2236)
-/// or joins an IPv4 group, so the file is this line alone.
+/// /proc/net/igmp's heading. `igmp.rs` has the rest.
 pub const IGMP: &str = "Idx\tDevice    : Count Querier\tGroup    Users Timer\tReporter\n";
 
 /// One line of /proc/net/igmp6: the interface's index and name, the group in
@@ -221,15 +220,15 @@ pub fn igmp6_row(out: &mut String, index: i32, device: &str, group: &[u8; 16], u
 /// One line of /proc/net/dev_mcast: the interface's index and name, the
 /// address's users and global users, and the address in hex, in the columns
 /// Linux printed. An address SIOCADDMULTI added has one user, a `global` one;
-/// a group `eth0` receives for IPv6 has a user more.
+/// a group `eth0` receives has a user more.
 pub fn dev_mcast_row(
     out: &mut String,
     index: i32,
     device: &str,
     mac: [u8; 6],
-    (global, inet6): (bool, bool),
+    (global, group): (bool, bool),
 ) -> Result<(), i32> {
-    let users = u8::from(global) + u8::from(inet6);
+    let users = u8::from(global) + u8::from(group);
     append(out, 64, |out| {
         write!(out, "{index:<4} {device:<15} {users:<5} {:<5} ", u8::from(global))?;
         for byte in mac {

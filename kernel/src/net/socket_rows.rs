@@ -16,6 +16,9 @@ pub fn heading(v6: bool) -> &'static str {
 
 type Endpoint = (Ip, u16);
 
+/// The state of a socket that listens.
+pub const LISTEN: u8 = 10;
+
 /// An address as its table prints it: 32 bits at a time, each in the
 /// processor's order.
 fn address(out: &mut String, (addr, port): Endpoint, v6: bool) -> core::fmt::Result {

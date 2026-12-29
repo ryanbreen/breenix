@@ -17,6 +17,7 @@ use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicU8, AtomicUsize
 
 use super::addr::SockAddr;
 use super::control::{Control6, ControlList, PktInfo};
+use super::groups4::Groups4;
 use super::groups6::Groups6;
 use super::icmp::IcmpSock;
 use super::icmp6::Icmp6Sock;
@@ -246,6 +247,7 @@ impl Socket {
     /// receive left in the stash. Thread context, PROCESS_MANAGER not held.
     fn finish(&self) {
         self.ops().release(self);
+        self.common.groups4.leave_all();
         self.common.groups6.leave_all();
         paths6::forget(self);
         self.common.discard_stash();
@@ -498,8 +500,8 @@ pub struct OptBuf {
 }
 
 impl OptBuf {
-    /// ICMP6_FILTER's and IPV6_PATHMTU's, the longest options'.
-    pub const MAX: usize = 32;
+    /// IP_OPTIONS's, the longest, and one byte that is too many.
+    pub const MAX: usize = 41;
 
     pub const fn new() -> Self {
         OptBuf {
@@ -571,7 +573,8 @@ pub struct SocketCommon {
     pub(crate) uid: u32,
     released: AtomicBool,
     stash: spin::Mutex<Stash>,
-    /// The IPv6 groups it is in.
+    /// The IPv4 and the IPv6 groups it is in.
+    pub groups4: Groups4,
     pub groups6: Groups6,
     pub wq: WaitQueue,
     /// The waits a change wakes one of (EPOLLEXCLUSIVE), by `Side`, and whether
@@ -606,6 +609,7 @@ impl SocketCommon {
                 data: Vec::new(),
                 rights: Vec::new(),
             }),
+            groups4: Groups4::new(),
             groups6: Groups6::new(),
             wq: WaitQueue::new(),
             exclusive: [WaitQueue::new(), WaitQueue::new()],
@@ -834,11 +838,6 @@ impl SocketCommon {
 
     pub fn nodelay(&self) -> bool {
         self.with_opts(|o| o.nodelay)
-    }
-
-    /// IP_TTL: the time to live of the IPv4 packets the socket sends.
-    pub fn ttl(&self) -> u8 {
-        self.with_opts(|o| o.ttl)
     }
 
     /// SO_BINDTODEVICE: the only interface the socket uses, if it has one.

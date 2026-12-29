@@ -31,11 +31,12 @@ impl From<&Ipv6Packet<'_>> for Arrived {
     }
 }
 
-/// What a socket's options say of its packets: IP_TTL of IPv4 ones, and the
-/// rest of IPv6 ones.
+/// What a socket's options say of its packets: IP_TTL and IP_TOS of IPv4 ones,
+/// and the rest of IPv6 ones.
 #[derive(Clone, Copy, Debug)]
 pub struct IpFields {
     pub ttl: u8,
+    pub tos: u8,
     /// IPV6_UNICAST_HOPS. None is the default, which a router can set.
     pub hops: Option<u8>,
     /// IPV6_TCLASS.
@@ -48,7 +49,7 @@ impl IpFields {
     /// What goes in the header of a packet to `remote`.
     pub fn to(&self, remote: Ip) -> Marks {
         if remote.is_v4() {
-            return self.ttl.into();
+            return Marks { hop_limit: self.ttl, traffic_class: self.tos };
         }
         Marks {
             hop_limit: self.hops.unwrap_or_else(inet6::hop_limit),
@@ -70,7 +71,7 @@ impl IpFields {
 
 impl From<u8> for IpFields {
     fn from(ttl: u8) -> Self {
-        Self { ttl, hops: Some(ttl), traffic_class: 0, fit: Fit::CUT }
+        Self { ttl, tos: 0, hops: Some(ttl), traffic_class: 0, fit: Fit::CUT }
     }
 }
 
@@ -159,7 +160,7 @@ pub fn source(from: Ip, remote: Ip, device: Option<Link>) -> Result<Ip, i32> {
 /// Hand IP a contiguous segment. False when it refused it.
 pub fn send(src: Ip, dst: Ip, marks: Marks, segment: &[u8]) -> bool {
     if let (Some(src), Some(dst)) = (src.as_v4(), dst.as_v4()) {
-        return net::send_ipv4_from(src, dst, PROTOCOL_TCP, marks.hop_limit, segment).is_ok();
+        return net::send_ipv4_from(src, dst, PROTOCOL_TCP, marks, segment).is_ok();
     }
     inet6::output(&src.as_v6(), &dst.as_v6(), ipv6::TCP, marks, segment, inet6::Sender::Tcp).is_ok()
 }
@@ -174,7 +175,7 @@ pub fn send_fragments(
     mss: Option<u16>,
 ) -> Result<(), BatchError> {
     if let (Some(src), Some(dst)) = (src.as_v4(), dst.as_v4()) {
-        return net::send_tcp_fragments(src, dst, marks.hop_limit, head, fragments, mss);
+        return net::send_tcp_fragments(src, dst, marks, head, fragments, mss);
     }
     if mss.is_some() {
         return Err(BatchError::Unavailable);
@@ -193,7 +194,7 @@ pub fn batch_limit(dst: Ip) -> Option<usize> {
 pub fn send_syn_ack(src: Ip, dst: Ip, marks: Marks, segment: &[u8]) -> bool {
     if let (Some(src), Some(dst)) = (src.as_v4(), dst.as_v4()) {
         let mac = net::current_packet_src_mac();
-        return net::try_send_syn_ack(src, dst, mac, marks.hop_limit, segment).is_ok();
+        return net::try_send_syn_ack(src, dst, mac, marks, segment).is_ok();
     }
     send(src, dst, marks, segment)
 }

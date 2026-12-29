@@ -21,7 +21,7 @@ pub(super) const SOCK_STREAM: u64 = 1;
 pub(super) const SOCK_DGRAM: u64 = 2;
 pub(super) const SOCK_RAW: u64 = 3;
 const SOCK_SEQPACKET: u64 = 5;
-const ETH_P_IP: u16 = 0x0800;
+pub(super) const ETH_P_ALL: u16 = 0x0003;
 const ETH_P_ARP: u16 = 0x0806;
 
 const EPERM: i64 = 1;
@@ -66,7 +66,16 @@ const PMTUDISC_PROBE: i32 = 3;
 const SOL_PACKET: i32 = 263;
 const PACKET_ADD_MEMBERSHIP: i32 = 1;
 const PACKET_DROP_MEMBERSHIP: i32 = 2;
+const PACKET_STATISTICS: i32 = 6;
+const PACKET_MR_PROMISC: u16 = 1;
+const SOL_SOCKET: i32 = 1;
+const SO_RCVBUF: i32 = 8;
+const SO_ATTACH_FILTER: i32 = 26;
+const SO_DETACH_FILTER: i32 = 27;
+const SO_TIMESTAMPNS: i32 = 35;
+const SO_LOCK_FILTER: i32 = 44;
 const PACKET_HOST: u8 = 0;
+const PACKET_BROADCAST: u8 = 1;
 const PACKET_OUTGOING: u8 = 4;
 const ARPHRD_ETHER: u16 = 1;
 const MSG_DONTWAIT: u64 = 0x40;
@@ -363,12 +372,13 @@ pub(super) fn packet_socket() -> CaseResult {
     // container answers ENXIO to an unbound send with no address, as it does to
     // index 0 and to an index no interface has.
     refused("send with no interface", sock.sendto(&[0; 28], None), ENXIO)?;
-    // The documented stubs: `lo` carries no Ethernet frames here, and
-    // SIOCADDMULTI stands in for the membership options.
+    // What goes out through `lo` comes in there, to its sender too.
     let lo = link_addr(ETH_P_ARP, LOOPBACK, Some([0xff; 6]));
-    refused("send through lo", sock.sendto(&[0; 28], Some(&lo)), EOPNOTSUPP)?;
-    refused("PACKET_ADD_MEMBERSHIP", sock.set(SOL_PACKET, PACKET_ADD_MEMBERSHIP, &[0; 16]), EOPNOTSUPP)?;
-    refused("PACKET_DROP_MEMBERSHIP", sock.set(SOL_PACKET, PACKET_DROP_MEMBERSHIP, &[0; 16]), EOPNOTSUPP)?;
+    ok("send through lo", sock.sendto(&[7; 28], Some(&lo)))?;
+    let back = sock.collect(Duration::from_secs(1), 1, |data, from| {
+        data == [7; 28] && from[4..8] == LOOPBACK.to_ne_bytes() && from[10] == PACKET_BROADCAST
+    })?;
+    want(back.len() == 1, "a frame sent through lo did not come back")?;
     ok("bind eth0", sock.named(nr::BIND, &eth0))?;
     let mac = own_mac(&control)?;
     let mut bound = link_addr(ETH_P_ARP, ETHERNET, Some(mac)).to_vec();
@@ -397,6 +407,71 @@ pub(super) fn packet_socket() -> CaseResult {
     want(i32::from_ne_bytes(from[4..8].try_into().unwrap()) == ETHERNET, "source interface")?;
     want(u16::from_ne_bytes([from[8], from[9]]) == ARPHRD_ETHER && from[10] == PACKET_HOST && from[11] == 6, format!("source {from:?}"))?;
     want(from[12..18] == reply[8..14], "the source address is not the reply's sender")?;
+    capture()
+}
+
+/// What tcpdump asks of a packet socket: the packets of `lo`, a filter in the
+/// kernel, a count of what was lost, a time for each packet, and every frame.
+fn capture() -> CaseResult {
+    let sock = Fd::socket(AF_PACKET, SOCK_RAW, 0)?;
+    // IPv4, UDP, and the discard port, for 42 bytes; else nothing.
+    let program: [(u16, u8, u8, u32); 8] = [
+        (0x28, 0, 0, 12), (0x15, 0, 5, 0x0800), (0x30, 0, 0, 23), (0x15, 0, 3, 17),
+        (0x28, 0, 0, 36), (0x15, 0, 1, u32::from(DISCARD_PORT)), (0x06, 0, 0, 42), (0x06, 0, 0, 0),
+    ];
+    let program = program.map(|(code, yes, no, k)| {
+        u64::from(code) | u64::from(yes) << 16 | u64::from(no) << 24 | u64::from(k) << 32
+    });
+    let attach = |sock: &Fd, count: u64| {
+        let fprog = [count, program.as_ptr() as u64].map(u64::to_ne_bytes);
+        sock.set(SOL_SOCKET, SO_ATTACH_FILTER, fprog.as_flattened())
+    };
+    refused("a filter that does not return", attach(&sock, 1), EINVAL)?;
+    refused("SO_DETACH_FILTER without one", sock.set(SOL_SOCKET, SO_DETACH_FILTER, &[0; 4]), ENOENT)?;
+    ok("SO_ATTACH_FILTER", attach(&sock, 8))?;
+    let on = 1i32.to_ne_bytes();
+    ok("SO_LOCK_FILTER", sock.set(SOL_SOCKET, SO_LOCK_FILTER, &on))?;
+    refused("a filter over a locked one", attach(&sock, 8), EPERM)?;
+    ok("SO_TIMESTAMPNS", sock.set(SOL_SOCKET, SO_TIMESTAMPNS, &on))?;
+    ok("bind lo", sock.named(nr::BIND, &link_addr(ETH_P_ALL, LOOPBACK, None)))?;
+    let udp = control()?;
+    let to = inet([127, 0, 0, 1], DISCARD_PORT);
+    let before = std::time::SystemTime::now();
+    ok("a datagram", udp.sendto(&[0x5a; 100], Some(&to)))?;
+    ok("a datagram for another port", udp.sendto(&[0x5a; 100], Some(&inet([127, 0, 0, 1], DISCARD_PORT + 1))))?;
+    for kind in [PACKET_OUTGOING, PACKET_HOST] {
+        let got = super::suite_net_ipv6::receive(&sock, "a packet of lo", 0, Duration::from_secs(2))?;
+        want(got.data.len() == 42 && got.data[..12] == [0; 12] && got.data[14] == 0x45, format!("a packet of lo is {:?}", got.data))?;
+        want(got.from[10] == kind, format!("a packet of kind {} and not {kind}", got.from[10]))?;
+        let Some((_, _, time)) = got.control.iter().find(|(level, kind, _)| (*level, *kind) == (SOL_SOCKET, SO_TIMESTAMPNS)) else {
+            return fail("no time with a packet");
+        };
+        let [seconds, nanos] = [0, 8].map(|at| u64::from_ne_bytes(std::array::from_fn(|i| time[at + i])));
+        let since = (std::time::UNIX_EPOCH + Duration::new(seconds, nanos as u32)).duration_since(before);
+        want(since.is_ok_and(|since| since < Duration::from_secs(5)), "a packet came at another time")?;
+    }
+    let statistics = || {
+        let value = sock.get(SOL_PACKET, PACKET_STATISTICS, 8).map_err(|e| format!("PACKET_STATISTICS: {e}"))?;
+        Ok::<_, String>([0, 4].map(|at| u32::from_ne_bytes(std::array::from_fn(|i| value[at + i]))))
+    };
+    let counts = [statistics()?, statistics()?];
+    want(counts == [[2, 0], [0, 0]], format!("the statistics, twice, are {counts:?}"))?;
+    ok("SO_RCVBUF", sock.set(SOL_SOCKET, SO_RCVBUF, &on))?;
+    for _ in 0..100 {
+        ok("a datagram", udp.sendto(&[0x5a; 100], Some(&to)))?;
+    }
+    let [packets, dropped] = statistics()?;
+    let queued = sock.collect(Duration::from_millis(20), 200, |_, _| true)?.len();
+    want(packets == 200 && dropped > 0 && queued == (packets - dropped) as usize, format!("{packets} packets, {dropped} dropped, {queued} queued"))?;
+    // struct packet_mreq: an index, a type, and an address with its length.
+    let mut every = [0u8; 16];
+    every[4..6].copy_from_slice(&PACKET_MR_PROMISC.to_ne_bytes());
+    refused("every frame of no interface", sock.set(SOL_PACKET, PACKET_ADD_MEMBERSHIP, &every), ENODEV)?;
+    every[..4].copy_from_slice(&ETHERNET.to_ne_bytes());
+    refused("a short membership", sock.set(SOL_PACKET, PACKET_ADD_MEMBERSHIP, &every[..12]), EINVAL)?;
+    for name in [PACKET_ADD_MEMBERSHIP, PACKET_DROP_MEMBERSHIP] {
+        ok("every frame of eth0", sock.set(SOL_PACKET, name, &every))?;
+    }
     Ok(())
 }
 
@@ -467,7 +542,7 @@ pub(super) fn path_mtu() -> CaseResult {
             format!("mode {mode} reported {report:?}"))?;
     }
     // DONT and WANT send it as fragments of the MTU (RFC 791).
-    let tap = Fd::socket(AF_PACKET, SOCK_DGRAM, u64::from(ETH_P_IP.to_be()))?;
+    let tap = Fd::socket(AF_PACKET, SOCK_DGRAM, u64::from(ETH_P_ALL.to_be()))?;
     ok("bind the tap", tap.named(nr::BIND, &link_addr(0, ETHERNET, None)))?;
     let step = (mtu as usize - 20) & !7;
     let datagram = big.len() + 8;

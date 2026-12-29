@@ -53,6 +53,10 @@ mod ipv6 {
 mod link_layer;
 #[path = "link_needs_checks.rs"]
 mod link_needs_checks;
+#[path = "../../../kernel/src/socket/filter.rs"]
+mod filter;
+#[path = "filter_checks.rs"]
+mod filter_checks;
 
 #[path = "arp_checks.rs"]
 mod arp_checks;
@@ -97,7 +101,7 @@ pub fn net_lock_guard() {}
 #[path = "../../../kernel/src/net/arp_pending.rs"]
 mod arp_pending;
 pub(crate) use arp_pending::flush_arp_pending_packets;
-static ARP_PENDING_QUEUE: spin::Mutex<Vec<arp_pending::PendingArpPacket>> =
+static ARP_PENDING_QUEUE: spin::Mutex<Vec<arp_pending::PendingArpDatagram>> =
     spin::Mutex::new(Vec::new());
 
 #[path = "arp_pending_checks.rs"]

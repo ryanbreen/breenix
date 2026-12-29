@@ -1,5 +1,6 @@
-//! IPv4 packets held while ARP resolves their next hop, sent when the
-//! reply arrives.
+//! IPv4 datagrams held while ARP resolves their next hop, sent when the
+//! reply arrives. The fragments of one wait together or not at all: some of them
+//! are of no use to the receiver.
 
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
@@ -8,9 +9,12 @@ use core::sync::atomic::{AtomicU64, Ordering};
 // other network tables its guard covers.
 use super::{ethernet, TxError};
 
+/// The datagrams that wait at once, and the bytes of their packets: three of the
+/// longest datagrams, in fragments.
 const MAX_ARP_PENDING_QUEUE_SIZE: usize = 16;
-/// How long an IP packet may sit on the pending-ARP queue before
-/// `enqueue_arp_pending_packet` retains it away.
+const MAX_ARP_PENDING_BYTES: usize = 256 * 1024;
+/// How long a datagram may sit on the pending-ARP queue before
+/// `enqueue_arp_pending` retains it away.
 ///
 /// #767 (ruling R176). This was written as a flat `5_000` and compared against
 /// `get_monotonic_time()` while that function returned the raw tick counter, so
@@ -26,55 +30,65 @@ const MAX_ARP_PENDING_QUEUE_SIZE: usize = 16;
 /// units repair.
 const ARP_PENDING_TTL_MS: u64 = 5_000 * crate::time::timer::MS_PER_TICK;
 
-/// IPv4 packets waiting for ARP resolution of their next hop.
-pub(super) struct PendingArpPacket {
+/// An IPv4 datagram waiting for ARP resolution of its next hop.
+pub(super) struct PendingArpDatagram {
     next_hop: [u8; 4],
     queued_at_ms: u64,
-    ip_packet: Vec<u8>,
+    /// The datagram, or its fragments in order.
+    packets: Vec<Vec<u8>>,
+}
+
+impl PendingArpDatagram {
+    fn bytes(&self) -> usize {
+        self.packets.iter().map(|packet| packet.len() + size_of::<Vec<u8>>()).sum()
+    }
+}
+
+/// Put `datagram` last in `queue`, or give back the number of its packets when
+/// there is no room.
+fn push(queue: &mut Vec<PendingArpDatagram>, datagram: PendingArpDatagram) -> Result<(), usize> {
+    let bytes: usize = queue.iter().map(PendingArpDatagram::bytes).sum();
+    if queue.len() >= MAX_ARP_PENDING_QUEUE_SIZE
+        || bytes + datagram.bytes() > MAX_ARP_PENDING_BYTES
+        || queue.try_reserve(1).is_err()
+    {
+        return Err(datagram.packets.len());
+    }
+    queue.push(datagram);
+    Ok(())
 }
 
 static ARP_PENDING_DROPS: AtomicU64 = AtomicU64::new(0);
 
-pub(super) fn enqueue_arp_pending_packet(
-    next_hop: [u8; 4],
-    ip_packet: Vec<u8>,
-) -> Result<(), TxError> {
+/// Hold the packets of one datagram until `next_hop` answers.
+pub(super) fn enqueue_arp_pending(next_hop: [u8; 4], packets: Vec<Vec<u8>>) -> Result<(), TxError> {
     let now_ms = crate::time::get_monotonic_time();
     let _guard = super::net_lock_guard();
     let mut queue = super::ARP_PENDING_QUEUE.lock();
 
     let cutoff_ms = now_ms.saturating_sub(ARP_PENDING_TTL_MS);
-    queue.retain(|packet| packet.queued_at_ms >= cutoff_ms);
-    if queue.len() >= MAX_ARP_PENDING_QUEUE_SIZE {
-        return Err(TxError::NoBufs);
-    }
-    queue.try_reserve(1).map_err(|_| TxError::NoBufs)?;
-    queue.push(PendingArpPacket {
-        next_hop,
-        queued_at_ms: now_ms,
-        ip_packet,
-    });
-
+    queue.retain(|datagram| datagram.queued_at_ms >= cutoff_ms);
+    let pushed = push(&mut queue, PendingArpDatagram { next_hop, queued_at_ms: now_ms, packets });
     drop(queue);
-    Ok(())
+    pushed.map_err(|_| TxError::NoBufs)
 }
 
-/// Send packets queued while `next_hop` was unresolved.
+/// Send the datagrams queued while `next_hop` was unresolved.
 ///
 /// Called from ARP RX processing after the cache has been updated. The pending
 /// queue is also touched by thread-context TX, so x86_64 disables bottom halves
 /// and aarch64 masks IRQs to avoid same-CPU softirq re-entry deadlocks.
 pub(crate) fn flush_arp_pending_packets(next_hop: &[u8; 4], mac: &[u8; 6]) {
     let now_ms = crate::time::get_monotonic_time();
-    let packets = {
+    let datagrams = {
         let _guard = super::net_lock_guard();
         let mut queue = super::ARP_PENDING_QUEUE.lock();
-        let packets = core::mem::take(&mut *queue);
+        let datagrams = core::mem::take(&mut *queue);
         drop(queue);
-        packets
+        datagrams
     };
 
-    if packets.is_empty() {
+    if datagrams.is_empty() {
         return;
     }
 
@@ -82,20 +96,20 @@ pub(crate) fn flush_arp_pending_packets(next_hop: &[u8; 4], mac: &[u8; 6]) {
     // The interface's MTU may have fallen since a packet was accepted.
     let mtu = usize::from(super::config().mtu);
     // Partition in place: RX needs no extra allocation to retain other hops.
-    let mut remaining = packets;
-    remaining.retain(|packet| {
-        if packet.queued_at_ms < cutoff_ms {
+    let mut remaining = datagrams;
+    remaining.retain(|datagram| {
+        if datagram.queued_at_ms < cutoff_ms {
             return false;
         }
-        if packet.next_hop != *next_hop {
+        if datagram.next_hop != *next_hop {
             return true;
         }
         // The cache now holds this hop's address, so later sends bypass the
         // queue and no later reply is due to replay a packet put back.
-        if packet.ip_packet.len() > mtu
-            || super::send_ethernet(mac, ethernet::ETHERTYPE_IPV4, &packet.ip_packet).is_err()
-        {
-            ARP_PENDING_DROPS.fetch_add(1, Ordering::Relaxed);
+        for packet in &datagram.packets {
+            if packet.len() > mtu || super::send_ethernet(mac, ethernet::ETHERTYPE_IPV4, packet).is_err() {
+                ARP_PENDING_DROPS.fetch_add(1, Ordering::Relaxed);
+            }
         }
         false
     });
@@ -106,14 +120,11 @@ pub(crate) fn flush_arp_pending_packets(next_hop: &[u8; 4], mac: &[u8; 6]) {
 
     let _guard = super::net_lock_guard();
     let mut queue = super::ARP_PENDING_QUEUE.lock();
-    let mut remaining = remaining.into_iter();
-    while let Some(packet) = remaining.next() {
+    for datagram in remaining {
         // Other contexts may have refilled the queue since it was taken.
-        if queue.len() >= MAX_ARP_PENDING_QUEUE_SIZE || queue.try_reserve(1).is_err() {
-            ARP_PENDING_DROPS.fetch_add(1 + remaining.len() as u64, Ordering::Relaxed);
-            break;
+        if let Err(packets) = push(&mut queue, datagram) {
+            ARP_PENDING_DROPS.fetch_add(packets as u64, Ordering::Relaxed);
         }
-        queue.push(packet);
     }
     drop(queue);
 }
