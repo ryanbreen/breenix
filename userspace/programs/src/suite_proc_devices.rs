@@ -325,7 +325,8 @@ pub(super) fn record_vectors() -> CaseResult {
 /// A shell whose foreground job ends or stops by a terminal signal starts its
 /// prompt on a new line of the terminal, wherever standard error goes.
 pub(super) fn prompt_line() -> CaseResult {
-    // The job says when it runs: until then bsh may still hold the terminal raw.
+    // The job says when it runs: until then bsh may still hold the terminal raw. init_shell says it
+    // itself, and that line would part the echo of a word typed earlier from cat's copy of it.
     let job: &[u8] = b"/usr/bin/psh -c \"echo ready; exec cat\"\r";
     // bsh writes its prompt to standard error, and is no session without a terminal there. TERM
     // keeps the marks of its editor away from the prompt.
@@ -339,12 +340,12 @@ pub(super) fn prompt_line() -> CaseResult {
         (b"^Z\r\n[1] + Stopped ", b"exit\r"),
         (b"there are stopped jobs\r\nbsh ", b"exit\r"),
     ]);
-    on_terminal(&["/usr/bin/init_shell"], &[("TERM", "xterm")], &[
+    on_terminal(&["/usr/libexec/breenix/init_shell"], &[("TERM", "xterm")], &[
         (b"breenix> ", b"cat | cat\r"),
         (b"cat | cat\r\n\r\n", b"line\r"),
         (b"line\r\nline\r\n", b"\x03"),
         (b"^C\r\nbreenix> ", b"cat\r"),
-        (b"cat\r\n\r\n", b"more\r"),
+        (b"cat\r\n\r\nRunning: cat\r\n", b"more\r"),
         (b"more\r\nmore\r\n", b"\x1a"),
         (b"^Z\r\n", b"fg\r"),
         (b"] cat\r\n", b"last\r"),

@@ -100,7 +100,10 @@ pub fn supervisor(stage: &Path, id: &str, json: bool, command: &[String]) -> Res
         programs_size = accounts::copy_programs(&programs, &binary, Path::new("/bin/sh"))
             .map_err(|e| format!("account programs: {e}"))?;
     }
-    let deadline = Instant::now() + Duration::from_secs(60);
+    // One case that waits, as for cron's next minute, does not take the others' time.
+    let half = Duration::from_secs(30);
+    let waits = suite.cases.iter().map(|case| case.timeout).filter(|timeout| *timeout > half).max();
+    let deadline = Instant::now() + 2 * half + waits.unwrap_or_default();
     let mut failed = 0;
     let mut cases = Vec::new();
     let mut stream_error = None;

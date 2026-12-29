@@ -176,7 +176,8 @@ a JSON string or an object such as `{"hex":"61ff62e9"}` for literal bytes.
 NUL is invalid in these fields. The fixture path checks apply after decoding.
 Optional fields are `fixture` (a name under `fixtures/`), `env` (native values),
 and `timeout_ms` (default 5,000). The supervisor uses a 60-second case
-execution budget per suite. It kills the case process group on timeout.
+execution budget per suite, and adds the longest `timeout_ms` that is itself over 30 seconds
+(first-look waits for cron). It kills the case process group on timeout.
 
 Fixture JSON has an `entries` array. Each entry supplies a relative `path`
 and `kind` (`directory`, `file`, or `symlink`). List each parent directory

@@ -1,0 +1,4 @@
+ok lspci names each function
+ok lspci -n has the numbers
+ok nproc counts the processors
+ok free has the memory

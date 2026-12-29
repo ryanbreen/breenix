@@ -1,0 +1,11 @@
+.TH PROBE 8 "December 2026" "Breenix" "Administration"
+.SH NAME
+probe \- check that this boot came up right
+.SH SYNOPSIS
+.B probe
+.SH DESCRIPTION
+Ask one question for each step of a boot, as whether files can be written, processes started, and the
+network reached, and print a line for each. init runs it at boot.
+.SH SEE ALSO
+.BR bcheck (1),
+.BR init (8)

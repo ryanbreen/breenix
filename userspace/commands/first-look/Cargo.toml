@@ -1,0 +1,9 @@
+[package]
+name = "first-look"
+version = "0.1.0"
+edition.workspace = true
+license = "GPL-2.0-only"
+publish.workspace = true
+
+[lints]
+workspace = true

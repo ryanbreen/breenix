@@ -1463,8 +1463,8 @@ fn shared_userspace_stages() -> Vec<BootStage> {
         BootStage {
             name: "Exec ext2 /bin OK",
             marker: "EXEC_EXT2_BIN_OK",
-            failure_meaning: "exec /bin/hello_world from ext2 failed",
-            check_hint: "Check load_elf_from_ext2(), verify ext2 has /bin/hello_world",
+            failure_meaning: "exec /usr/libexec/breenix/hello_world from ext2 failed",
+            check_hint: "Check load_elf_from_ext2(), verify ext2 has /usr/libexec/breenix/hello_world",
         },
         BootStage {
             name: "Exec ext2 ENOENT OK",

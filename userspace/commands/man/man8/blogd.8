@@ -1,0 +1,19 @@
+.TH BLOGD 8 "December 2026" "Breenix" "Administration"
+.SH NAME
+blogd \- keep the kernel's log
+.SH SYNOPSIS
+.B blogd [\-\-dir FOLDER] [\-\-state FILE]
+.SH DESCRIPTION
+Write the kernel's messages to a file as they come, and keep that file and the logs of syslogd and of
+the account tools from growing without end. init runs it as a service.
+.TP
+.B \-\-dir FOLDER
+Keep the log in FOLDER, not in /var/log.
+.TP
+.B \-\-state FILE
+Remember in FILE how far the log is written.
+.SH FILES
+/var/log/kernel.log
+.SH SEE ALSO
+.BR blog (1),
+.BR dmesg (1)

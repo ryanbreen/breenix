@@ -17,11 +17,9 @@
 //!      path, `kernel/src/ipc/fd.rs`, read directly for this test) already
 //!      calls `tcp_listener_ref_inc()` on the cloned entry -- ref_count ==
 //!      2 immediately after fork, one owner per process.
-//!   4. Child `exec()`s `simple_exit0` by bare name. Bare-name resolution
-//!      first tries `/bin/<name>` on ext2, then falls back to the raw test
-//!      disk's `get_test_binary(<name>)`; `simple_exit0` is packed into that
-//!      disk unconditionally, so the test does not depend on ext2
-//!      coreutils such as `/sbin/true` being present. It exits 0 after doing
+//!   4. Child `exec()`s `simple_exit0`, which each image has beside the
+//!      other test programs, so the test does not depend on coreutils such
+//!      as `/bin/true` being present. It exits 0 after doing
 //!      nothing, matching the issue's own "suggested fix" wording ("exec a
 //!      child that does nothing but exit"; claim-lint:ok: direct quote of
 //!      issue #707's own suggested-fix text). The FD_CLOEXEC flag survived
@@ -74,9 +72,7 @@ use libbreenix::process::{execv, fork, waitpid, wexitstatus, wifexited, ForkResu
 use libbreenix::socket::{self, SockAddrIn, AF_INET, SOCK_STREAM};
 
 const PORT: u16 = 9112;
-/// `simple_exit0` exits successfully after doing nothing and is available
-/// through the bare-name raw-test-disk fallback even when ext2
-/// coreutils are absent -- the child the issue's own suggested-fix wording
+/// `simple_exit0` exits successfully after doing nothing -- the child the issue's own suggested-fix wording
 /// asks for ("exec a child that does nothing but exit") -- claim-lint:ok:
 /// direct quote of issue #707's own suggested-fix text.
 const EXEC_TARGET_EXIT_CODE: i32 = 0;
@@ -144,14 +140,12 @@ fn main() {
 
     match fork_result {
         ForkResult::Child => {
-            // Child: exec() simple_exit0 by bare name, allowing the raw
-            // test-disk fallback to find it even when ext2
-            // coreutils are absent. It exits successfully without other
-            // I/O. The cloned listener fd is still FD_CLOEXEC (the flag is
+            // Child: exec() simple_exit0, which exits successfully without
+            // other I/O. The cloned listener fd is still FD_CLOEXEC (the flag is
             // part of the cloned fd table entry), so this exec must retire
             // the child's copy through close_cloexec() -- the exact path
             // #707 is about.
-            let program = b"simple_exit0\0";
+            let program = b"/usr/libexec/breenix/simple_exit0\0";
             let arg0 = b"simple_exit0\0";
             let argv: [*const u8; 2] = [arg0.as_ptr(), std::ptr::null()];
             let _ = execv(program, argv.as_ptr());

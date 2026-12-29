@@ -1,0 +1,7 @@
+ok no missing places
+ok /var/run is /run
+ok /var/lock is /run/lock
+ok no manual pages that nobody can read
+ok no programs that lead nowhere
+ok no test programs beside the commands
+ok a bare name is no program

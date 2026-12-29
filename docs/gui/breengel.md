@@ -547,8 +547,9 @@ newline. Anything else is malformed, including a file cut short.
 The clock in bwm's bar and on the login screen, the dates in Files and Get Info, and the file picker's dates
 are local time from one place, `breengel::local_time`. The zone is the system's: `/etc/localtime`, read
 with `bu-time`, as `date` and `ls` read it, and again after 10 seconds, so a zone set in Preferences shows
-without a restart. On a system without that file it is the zone in `/etc/desktop-zone`, one `TZ` value: the
-image ships US Eastern time there, an upgrade adds the file where it is missing and keeps a changed one, and
+without a restart. The image ships US Eastern time, and an upgrade keeps a machine's own zone. On a system without
+that file it is the zone in `/etc/desktop-zone`, one `TZ` value, which has US Eastern time too: an upgrade adds the
+file where it is missing and keeps a changed one, and
 choosing UTC or US Eastern time (`America/New_York`) in Preferences writes that zone's value to it. Without either file the zone is UTC. When the zone comes from
 `/etc/desktop-zone` and is not UTC, bdm, login, su, and sshd give the session a `TZ` with it, so `date` and `ls` agree. A
 command in a session that started with that `TZ` keeps it until the next login. The desktop itself does not
