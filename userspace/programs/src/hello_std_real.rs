@@ -36,7 +36,8 @@ fn main() {
             write(2, msg.as_ptr(), msg.len());
         }
 
-        extern "C" fn child_fn(arg: *mut u8) -> *mut u8 {
+        extern "C" fn child_fn(arg: u64) -> ! {
+            let arg = arg as *mut u8;
             // Write directly to stderr via write() syscall
             let msg = b"THREAD_TEST: child_fn running\n";
             unsafe { write(2, msg.as_ptr(), msg.len()) };
@@ -112,36 +113,16 @@ fn main() {
 
             raw_msg(b"THREAD_TEST: about to call clone syscall\n");
 
-            let stack_top = (stack as usize + stack_size) & !0xF;
-
-            // Clone flags: CLONE_VM | CLONE_FILES | CLONE_CHILD_CLEARTID | CLONE_CHILD_SETTID
-            let flags: u64 = 0x00000100 | 0x00000400 | 0x00200000 | 0x01000000;
-
-            // clone(flags, child_stack, fn_ptr, fn_arg, child_tidptr)
-            let ret: i64;
-            #[cfg(target_arch = "x86_64")]
-            core::arch::asm!(
-                "int 0x80",
-                in("rax") 56u64,        // SYS_clone
-                in("rdi") flags,
-                in("rsi") stack_top as u64,
-                in("rdx") child_fn as u64,
-                in("r10") shared as u64,   // fn_arg = pointer to shared page (child writes result here)
-                in("r8") tid_addr as u64,  // child_tidptr
-                lateout("rax") ret,
-                options(nostack),
-            );
-            #[cfg(target_arch = "aarch64")]
-            core::arch::asm!(
-                "svc #0",
-                in("x8") 220u64,        // SYS_clone (Linux ARM64)
-                inlateout("x0") flags as u64 => ret,
-                in("x1") stack_top as u64,
-                in("x2") child_fn as u64,
-                in("x3") shared as u64,    // fn_arg = pointer to shared page
-                in("x4") tid_addr as u64,  // child_tidptr
-                options(nostack),
-            );
+            // CLONE_VM | CLONE_FILES | CLONE_CHILD_CLEARTID | CLONE_CHILD_SETTID
+            let args = libbreenix::process::CloneArgs {
+                flags: 0x00000100 | 0x00000400 | 0x00200000 | 0x01000000,
+                child_tid: tid_addr as u64,
+                stack: stack as u64,
+                stack_size: stack_size as u64,
+                ..Default::default()
+            };
+            // The child writes its result into the shared page.
+            let ret = libbreenix::process::clone_onto(&args, child_fn, shared as u64);
 
             if ret < 0 {
                 raw_msg(b"THREAD_TEST: ERROR clone syscall failed\n");

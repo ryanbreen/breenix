@@ -1635,7 +1635,7 @@ impl ProcessScheduler {
                     let mut signal_wake = None;
                     let waiters = parent_pid.filter(|_| !thread_row).and_then(|parent_pid| {
                         if let (true, Some(info)) = (sigchld_pending && !sigchld_withheld, child_info) {
-                            signal_wake = manager.queue_process_signal(parent_pid, crate::signal::constants::SIGCHLD, info);
+                            signal_wake = manager.queue_end_signal(parent_pid, pid, info);
                         }
                         manager.child_waiters(parent_pid)
                     });
@@ -1890,6 +1890,7 @@ fn run_fault_exit(tid: u64, exit_code: i32) {
     if let Some(pid) = pid {
         crate::tracing::providers::process::trace_process_exit(pid.as_u64() as u16, exit_code as u16);
         crate::signal::delivery::terminate_thread_group_peers(pid, exit_code);
+        crate::syscall::thread_end::settle_ended(pid);
     }
     ProcessScheduler::handle_thread_exit(tid, exit_code);
 }

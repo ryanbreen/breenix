@@ -691,7 +691,7 @@ pub unsafe extern "C" fn times(buf: *mut u8) -> i64 {
     r
 }
 
-/// The child-subreaper extensions, and prctl(2)'s requests about a parent's end, the thread's name, capabilities,
+/// prctl(2)'s requests about the child subreaper, a parent's end, the thread's name, capabilities,
 /// no_new_privs, and seccomp. Each reads the arguments its page gives it, and an unsupported
 /// request does not read any (C17 7.16.1.1).
 #[no_mangle]
@@ -718,6 +718,9 @@ pub unsafe extern "C" fn prctl(option: i32, mut args: ...) -> i32 {
         given[1] = args.arg::<*const SockFprog>() as u64;
     }
     let [a, b, c, d] = given;
+    if matches!(option, pr::PR_SET_CHILD_SUBREAPER | pr::PR_GET_CHILD_SUBREAPER) {
+        return crate::syscall_result_to_c_int(pr::child_subreaper(option, a));
+    }
     let result = libbreenix::raw::syscall5(libbreenix::syscall::nr::PRCTL, option as u64, a, b, c, d);
     crate::syscall_result_to_c_int(result as i64)
 }

@@ -35,7 +35,7 @@ fn cargo_runs_one_package_in_a_clean_environment() {
         "--target",
         "/usr/libexec/breenix/rustc/targets/x86_64-breenix.json",
         "--manifest-path",
-        "/src/toolchain/Cargo.toml",
+        "/src/Cargo.toml",
         "-p",
         "bld",
         "--target-dir",

@@ -4,12 +4,14 @@
 //! and Rust-idiomatic convenience functions (yield_now). Both layers coexist for flexibility.
 
 use crate::error::Error;
+use crate::Errno;
 use crate::syscall::{nr, raw};
 use crate::types::{Fd, OwnedFd, Pid, Tid};
+use core::sync::atomic::{AtomicU8, Ordering};
 
-/// Breenix process-control request IDs, also published by sys/prctl.h.
-pub const PR_SET_CHILD_SUBREAPER: i32 = 0x42520007;
-pub const PR_GET_CHILD_SUBREAPER: i32 = 0x42520008;
+/// prctl(2)'s child subreaper, with its published numbers.
+pub const PR_SET_CHILD_SUBREAPER: i32 = 36;
+pub const PR_GET_CHILD_SUBREAPER: i32 = 37;
 
 /// prctl(2)'s signal for the end of the parent, with its published numbers.
 pub const PR_SET_PDEATHSIG: i32 = 1;
@@ -35,24 +37,39 @@ pub const PR_CAP_AMBIENT: i32 = 47;
 pub const PR_GET_SECCOMP: i32 = 21;
 pub const PR_SET_SECCOMP: i32 = 22;
 
+/// prctl's PR_SET_CHILD_SUBREAPER or PR_GET_CHILD_SUBREAPER, and the kernel's
+/// answer. A kernel from before 2026-12-29 has numbers of its own for the two,
+/// and answers ENOSYS to these.
+///
+/// # Safety
+/// `arg` is what `request` takes: for PR_GET_CHILD_SUBREAPER, where an int goes.
+pub unsafe fn child_subreaper(request: i32, arg: u64) -> i64 {
+    let result = raw::syscall2(nr::PRCTL, request as u64, arg) as i64;
+    if result != -(Errno::ENOSYS as i64) {
+        return result;
+    }
+    let own = if request == PR_SET_CHILD_SUBREAPER { 0x4252_0007 } else { 0x4252_0008 };
+    raw::syscall2(nr::PRCTL, own, arg) as i64
+}
+
 /// Adopt orphaned descendants at this process instead of the next subreaper
 /// ancestor or init. Not inherited by fork; kept across exec.
 pub fn set_child_subreaper(enabled: bool) -> Result<(), Error> {
-    let ret = unsafe { raw::syscall2(nr::PRCTL, PR_SET_CHILD_SUBREAPER as u64, u64::from(enabled)) };
-    Error::from_syscall(ret as i64)?;
+    let ret = unsafe { child_subreaper(PR_SET_CHILD_SUBREAPER, u64::from(enabled)) };
+    Error::from_syscall(ret)?;
     Ok(())
 }
 
 /// Whether this process adopts orphaned descendants as a child subreaper.
 pub fn get_child_subreaper() -> Result<bool, Error> {
     let mut value = 0i32;
-    let ret = unsafe { raw::syscall2(nr::PRCTL, PR_GET_CHILD_SUBREAPER as u64, &mut value as *mut i32 as u64) };
-    Error::from_syscall(ret as i64)?;
+    let ret = unsafe { child_subreaper(PR_GET_CHILD_SUBREAPER, &mut value as *mut i32 as u64) };
+    Error::from_syscall(ret)?;
     Ok(value != 0)
 }
 
-/// Breenix's login-session tag (`docs/users/login.md`): request IDs in the
-/// same BR namespace.
+/// Breenix's login-session tag (`docs/users/login.md`): request IDs of its
+/// own, in the namespace "BR" (0x4252).
 pub const PR_SET_LOGIN_TAG: u64 = 0x4252_000b;
 pub const PR_GET_LOGIN_TAG: u64 = 0x4252_000c;
 pub const PR_KILL_LOGIN_TAG: u64 = 0x4252_000d;
@@ -175,6 +192,150 @@ pub fn fork() -> Result<ForkResult, Error> {
     } else {
         Ok(ForkResult::Parent(Pid::from_raw(val)))
     }
+}
+
+/// clone3(2)'s struct clone_args.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CloneArgs {
+    pub flags: u64,
+    pub pidfd: u64,
+    pub child_tid: u64,
+    pub parent_tid: u64,
+    pub exit_signal: u64,
+    /// The lowest address of the child's stack.
+    pub stack: u64,
+    pub stack_size: u64,
+    pub tls: u64,
+    pub set_tid: u64,
+    pub set_tid_size: u64,
+    pub cgroup: u64,
+}
+
+/// clone3(2) for a child on the caller's memory (CLONE_VM), a thread or a
+/// process, that runs `entry(arg)` on the stack that `args` gives, and the
+/// kernel's answer: the child's thread ID, or an errno below 0.
+///
+/// A kernel without clone3, and a seccomp filter that knows only clone, answer
+/// ENOSYS. The child is then made with clone(2), if that has what `args` asks.
+///
+/// # Safety
+/// The stack is the child's alone, and ends 16-byte aligned. `entry` never
+/// returns. The addresses in `args` are valid for what its flags do with them.
+pub unsafe fn clone_onto(args: &CloneArgs, entry: extern "C" fn(u64) -> !, arg: u64) -> i64 {
+    const ENOSYS: i64 = -(Errno::ENOSYS as i64);
+    let size = core::mem::size_of::<CloneArgs>() as u64;
+    let result = start(nr::CLONE3, [args as *const CloneArgs as u64, size, 0, 0, 0], entry, arg);
+    if result != ENOSYS {
+        return result;
+    }
+    let top = args.stack + args.stack_size;
+    let flags = args.flags | args.exit_signal;
+    match clone_order() {
+        AS_PUBLISHED => {}
+        // This is here only until every machine of ours has a kernel with AT_BREENIX_CLONE; then `clone_order` goes too.
+        TAKES_A_FUNCTION => {
+            #[cfg(target_arch = "x86_64")]
+            let top = {
+                let top = top - 8;
+                *(top as *mut u64) = 0;
+                top
+            };
+            return raw::syscall6(nr::CLONE, flags, top, entry as *const () as u64, arg, args.child_tid, args.tls) as i64;
+        }
+        _ => return ENOSYS,
+    }
+    // clone(2) has 32 bits of flags, one address for the parent's number and
+    // the pidfd, and no set_tid.
+    let pidfd = args.flags & CLONE_PIDFD != 0;
+    if args.flags >> 32 != 0 || args.set_tid_size != 0 || pidfd && args.flags & CLONE_PARENT_SETTID != 0 {
+        return ENOSYS;
+    }
+    let parent_tid = if pidfd { args.pidfd } else { args.parent_tid };
+    #[cfg(target_arch = "aarch64")]
+    let last = [args.tls, args.child_tid];
+    #[cfg(target_arch = "x86_64")]
+    let last = [args.child_tid, args.tls];
+    start(nr::CLONE, [flags, top, parent_tid, last[0], last[1]], entry, arg)
+}
+
+const CLONE_PIDFD: u64 = 0x1000;
+const CLONE_PARENT_SETTID: u64 = 0x10_0000;
+
+/// How this kernel's clone(2) reads its arguments: 0 until something has read
+/// the auxiliary vector, `AS_PUBLISHED`, or `TAKES_A_FUNCTION`, which is that of
+/// a kernel from before AT_BREENIX_CLONE: the function and its argument come
+/// third and fourth, and the child starts in the function. No call can tell the
+/// two apart, because a seccomp filter or a tracer can answer any call.
+static CLONE_ORDER: AtomicU8 = AtomicU8::new(0);
+const AS_PUBLISHED: u8 = 1;
+const TAKES_A_FUNCTION: u8 = 2;
+
+/// Learn how clone(2) reads its arguments, during process startup.
+///
+/// # Safety
+/// `auxv` must point to the kernel-supplied, AT_NULL-terminated vector.
+pub unsafe fn init_clone_from_auxv(mut auxv: *const usize) {
+    let mut order = TAKES_A_FUNCTION;
+    // SAFETY: the vector is pairs up to AT_NULL.
+    unsafe {
+        while auxv.read() != 0 {
+            if auxv.read() as u64 == crate::auxv::AT_BREENIX_CLONE {
+                order = AS_PUBLISHED;
+            }
+            auxv = auxv.add(2);
+        }
+    }
+    CLONE_ORDER.store(order, Ordering::Relaxed);
+}
+
+fn clone_order() -> u8 {
+    let order = CLONE_ORDER.load(Ordering::Relaxed);
+    // A program and its C library can have a copy of this crate each, and
+    // startup tells the library's.
+    #[cfg(all(feature = "std", target_os = "breenix"))]
+    if order == 0 {
+        extern "C" {
+            fn getauxval(kind: u64) -> u64;
+        }
+        const AT_PAGESZ: u64 = 6;
+        // SAFETY: getauxval only reads the vector that the C library keeps.
+        let (order, vector) = unsafe { (getauxval(crate::auxv::AT_BREENIX_CLONE), getauxval(AT_PAGESZ)) };
+        let order = match (order, vector) {
+            (0, 0) => 0,
+            (0, _) => TAKES_A_FUNCTION,
+            _ => AS_PUBLISHED,
+        };
+        CLONE_ORDER.store(order, Ordering::Relaxed);
+        return order;
+    }
+    order
+}
+
+/// Make system call `number`, clone3 or clone, whose child runs `entry(arg)`.
+///
+/// # Safety
+/// As `clone_onto`.
+unsafe fn start(number: u64, a: [u64; 5], entry: extern "C" fn(u64) -> !, arg: u64) -> i64 {
+    let result: i64;
+    // The child goes on here with the caller's registers and 0 as the result,
+    // and must not touch the caller's frame. A frame pointer and a return
+    // address of 0 end its backtraces.
+    #[cfg(target_arch = "aarch64")]
+    core::arch::asm!(
+        "svc #0", "cbnz x0, 2f", "mov x29, xzr", "mov x30, xzr", "mov x0, x6", "br x5", "2:",
+        in("x8") number, inlateout("x0") a[0] => result, in("x1") a[1], in("x2") a[2], in("x3") a[3],
+        in("x4") a[4], in("x5") entry, in("x6") arg, options(nostack),
+    );
+    // As if called: the AMD64 ABI wants RSP+8 16-byte aligned at a function's
+    // entry, below the return address.
+    #[cfg(target_arch = "x86_64")]
+    core::arch::asm!(
+        "syscall", "test rax, rax", "jnz 2f", "xor ebp, ebp", "push 0", "mov rdi, r9", "jmp r12", "2:",
+        inlateout("rax") number => result, in("rdi") a[0], in("rsi") a[1], in("rdx") a[2], in("r10") a[3],
+        in("r8") a[4], in("r12") entry, in("r9") arg, lateout("rcx") _, lateout("r11") _, options(nostack),
+    );
+    result
 }
 
 /// `path` as the kernel takes it. The kernel reads up to the closing NUL, so a path

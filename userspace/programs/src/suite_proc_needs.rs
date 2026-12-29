@@ -50,7 +50,7 @@ const ENFILE: i64 = 23;
 const ETOOMANYREFS: i64 = 109;
 const SIGALRM: i32 = 14;
 /// Breenix's own number: 36 is ENOSYS here.
-const PR_SET_CHILD_SUBREAPER: u64 = 0x4252_0007;
+const PR_SET_CHILD_SUBREAPER: u64 = 36;
 const P_PID: u64 = 1;
 const WNOWAIT: u64 = 0x0100_0000;
 const WNOTHREAD: u64 = 0x2000_0000;

@@ -4,6 +4,8 @@ use breenix_suite::suite::{fail, CaseResult};
 
 #[path = "ptrace_cases.rs"]
 mod cases;
+#[path = "linux_text.rs"]
+mod linux_text;
 pub(super) use cases::set_user_id_program;
 
 /// What Linux 7.0 (arm64) answered: `== NAME`, and the lines of that case.
@@ -23,17 +25,5 @@ pub(super) fn run(name: &str) -> CaseResult {
     let Some((_, case)) = cases::CASES.iter().find(|(known, _)| *known == name) else {
         return fail("no such case");
     };
-    let start = format!("== {name}");
-    let mut expected = EXPECTED.lines().skip_while(|line| *line != start).skip(1).take_while(|line| !line.starts_with("== "));
-    let text = case();
-    let mut got = text.lines();
-    let mut number = 1;
-    loop {
-        let want = expected.next().map(|line| OURS.iter().find(|(linux, _)| *linux == line).map_or(line, |&(_, ours)| ours));
-        match (want, got.next()) {
-            (None, None) if number > 1 => return Ok(()),
-            (want, have) if want == have && want.is_some() => number += 1,
-            (want, have) => return fail(&format!("line {number}: {have:?}, expected {want:?}")),
-        }
-    }
+    linux_text::compare(EXPECTED, name, &case(), OURS)
 }

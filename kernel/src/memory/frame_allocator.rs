@@ -574,6 +574,11 @@ pub(crate) fn leaf_mapping_refcount(frame: PhysFrame) -> u32 {
     frame_meta().map_or(0, |meta| meta.leaf_refs(pfn(frame)))
 }
 
+/// Whether `frame` is a page of a file's cache.
+pub(crate) fn in_file_cache(frame: PhysFrame) -> bool {
+    frame_desc(frame).is_some_and(|desc| desc.cache() != 0)
+}
+
 pub(crate) fn leaf_mapping_stats() -> (usize, u64) {
     let Some(meta) = frame_meta() else {
         return (0, 0);

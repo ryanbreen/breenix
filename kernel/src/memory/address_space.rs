@@ -44,6 +44,10 @@ pub struct Mapping {
     pub heap_start: u64,
     /// Current heap end (program break).
     pub heap_end: u64,
+    /// The page whose code ends a signal handler that names no return, or 0
+    /// until one asks (`syscall::signal::signal_return`).
+    #[cfg(target_arch = "aarch64")]
+    pub signal_return: u64,
     /// Next hint address for mmap allocation (grows downward).
     pub mmap_hint: u64,
     /// Ranges mmap placement handed out whose VMAs are not published yet
@@ -73,6 +77,8 @@ impl Mapping {
             vmas: VmaIndex::new(),
             heap_start: 0,
             heap_end: 0,
+            #[cfg(target_arch = "aarch64")]
+            signal_return: 0,
             mmap_hint: crate::memory::vma::MMAP_REGION_END,
             mmap_pending: Vec::new(),
             mmap_gaps: None,

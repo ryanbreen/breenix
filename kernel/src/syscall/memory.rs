@@ -18,7 +18,7 @@ use crate::memory::arch_stub::{Page, PageTableFlags, PhysFrame, Size4KiB, VirtAd
 
 // Import common memory syscall helpers
 use crate::syscall::memory_common::{
-    allocate_zeroed_frames, flush_new_mapping, get_current_thread_id, MAX_HEAP_SIZE, PAGE_SIZE,
+    allocate_zeroed_frames, flush_new_mapping, MAX_HEAP_SIZE, PAGE_SIZE,
 };
 
 extern crate alloc;
@@ -43,15 +43,6 @@ extern crate alloc;
 ///   space is set to 0"), never what their frames held before
 /// - Returns new break on success, old break on failure
 pub fn sys_brk(addr: u64) -> SyscallResult {
-    // Get current thread ID from per-CPU data (architecture-independent)
-    let current_thread_id = match get_current_thread_id() {
-        Some(id) => id,
-        None => {
-            log::error!("sys_brk: No current thread in per-CPU data!");
-            return SyscallResult::Err(ErrorCode::NoSuchProcess as u64);
-        }
-    };
-
     // Growth needs zeroed frames. They are allocated and zeroed with no lock
     // held, as `sys_mmap` does, then the request is checked again under the
     // lock: frames prepared for a break another thread has since moved are
@@ -61,21 +52,11 @@ pub fn sys_brk(addr: u64) -> SyscallResult {
     let Some(address_space) = crate::memory::address_space::current() else {
         return SyscallResult::Err(ErrorCode::NoSuchProcess as u64);
     };
-    let pid = crate::memory::address_space::current_pid();
     loop {
         let mut space = address_space.change_current();
 
         let current_break = space.mapping.heap_end;
         let heap_start = space.mapping.heap_start;
-
-        log::info!(
-            "sys_brk: thread={} pid={:?} addr={:#x} heap_start={:#x} heap_end={:#x}",
-            current_thread_id,
-            pid,
-            addr,
-            heap_start,
-            current_break
-        );
 
         // If addr is 0, just return current program break. A request that
         // cannot be met leaves the break where it is and returns it.
@@ -147,14 +128,6 @@ pub fn sys_brk(addr: u64) -> SyscallResult {
                 }
             };
 
-            log::info!(
-                "sys_brk: EXPANDING from {:#x} to {:#x}, mapping {:#x}..{:#x}",
-                current_break,
-                addr,
-                old_top,
-                new_top
-            );
-
             // The tables for the whole growth are made before the first page
             // is mapped, from frames taken before any is linked, so a refusal
             // here leaves the heap and its tables as they were.
@@ -191,13 +164,6 @@ pub fn sys_brk(addr: u64) -> SyscallResult {
             }
             super::memory_advice::record_future(&mut space.tables, old_top, new_top);
         } else if new_top < old_top {
-            log::info!(
-                "sys_brk: CONTRACTING from {:#x} to {:#x}, unmapping {:#x}..{:#x}",
-                current_break,
-                addr,
-                new_top,
-                old_top
-            );
             unmap_heap_pages(page_table, new_top, old_top);
             space.tables.memory_locks.remove(new_top, old_top);
         }

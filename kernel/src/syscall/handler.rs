@@ -464,13 +464,14 @@ pub extern "C" fn rust_syscall_handler(frame: &mut SyscallFrame) {
             super::random::sys_getrandom(args.0, args.1, args.2 as u32)
         }
         None if syscall_num == super::VFORK_SYSCALL_NUMBER => {
-            super::handlers::sys_clone_fork_with_frame(frame, super::clone::VFORK, 0, 0, 0, 0)
+            super::handlers::sys_clone_with_frame(frame, super::clone::legacy([super::clone::VFORK, 0, 0, 0, 0]))
         }
-        Some(SyscallNumber::Clone) if super::clone::is_fork_style(args.0) => {
-            super::handlers::sys_clone_fork_with_frame(frame, args.0, args.1, args.2, args.3, args.4)
-        }
-        Some(SyscallNumber::Clone) => {
-            super::clone::sys_clone_thread(args.0, args.1, args.2, args.3, args.4, args.5, None)
+        Some(SyscallNumber::Clone) => super::handlers::sys_clone_with_frame(
+            frame,
+            super::clone::legacy([args.0, args.1, args.2, args.3, args.4]),
+        ),
+        None if syscall_num == super::clone::CLONE3 => {
+            super::handlers::sys_clone_with_frame(frame, super::clone::clone3(args.0, args.1))
         }
         Some(SyscallNumber::Futex) => super::futex::sys_futex(
             args.0,
@@ -488,7 +489,7 @@ pub extern "C" fn rust_syscall_handler(frame: &mut SyscallFrame) {
         Some(SyscallNumber::Ppoll) => {
             super::handlers::sys_ppoll(args.0, args.1, args.2, args.3, args.4)
         }
-        Some(SyscallNumber::SetRobustList) => SyscallResult::Ok(0),
+        Some(SyscallNumber::SetRobustList) => super::thread_end::sys_set_robust_list(args.0, args.1),
         // arch_prctl - x86_64 TLS setup
         Some(SyscallNumber::ArchPrctl) => {
             const ARCH_SET_FS: u32 = 0x1002;

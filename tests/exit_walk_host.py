@@ -196,6 +196,7 @@ pub struct Row {
     pub parent: Option<ProcessId>,
     pub children: ChildList,
     pub thread_group_id: Option<u64>,
+    pub exit_signal: u8,
     pub pgid: ProcessId,
     pub sid: ProcessId,
     pub job: JobControl,
@@ -243,6 +244,7 @@ macro_rules! trace_count_add { ($($t:tt)*) => {}; }
 impl Row {
     fn is_terminated(&self) -> bool { self.terminated || self.tombstone }
     fn is_tombstone(&self) -> bool { self.tombstone }
+    fn sends_sigchld(&self) -> bool { u32::from(self.exit_signal) == signal::constants::SIGCHLD }
     fn is_non_leader_thread(&self) -> bool { self.thread_group_id.is_some_and(|group| group != self.id.0) }
     /// As `Process::claim_reap`: a terminated row not yet reaped becomes a
     /// tombstone. The resources of the rows here never retire, so a reaped row
@@ -322,7 +324,7 @@ pub mod signal {
 fn row(id: u64, group: u64, parent: u64, pgid: u64, sid: u64) -> Row {
     Row {
         id: ProcessId(id), parent: Some(ProcessId(parent)), children: ChildList::default(),
-        thread_group_id: Some(group), pgid: ProcessId(pgid), sid: ProcessId(sid), job: JobControl::default(),
+        thread_group_id: Some(group), exit_signal: signal::constants::SIGCHLD as u8, pgid: ProcessId(pgid), sid: ProcessId(sid), job: JobControl::default(),
         reaper: ReaperState::try_new_process().unwrap(), exit_started: false, terminated: false, tombstone: false,
         killed_by_exec: false, group_end_status: None, group_exit_reported: false, adopted: Adopted::Settled, exit_code: None,
         main_thread: Some(Thread { id }), signals: Signals::default(), cpu: CpuAccount::default(),

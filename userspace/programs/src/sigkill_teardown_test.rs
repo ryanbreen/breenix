@@ -41,9 +41,8 @@ fn untrack_victim(pid: i32) {
     }
 }
 
-/// The CLONE_VM children this test has started and not yet seen end. Breenix's
-/// function-entry clone returns the child's thread ID, which is not its process
-/// ID, so these are ended by thread (`tkill`), never by `kill`.
+/// The CLONE_VM children this test has started and not yet seen end, which are
+/// ended by thread (`tkill`).
 static LIVE_CLONES: [AtomicI32; 2] = [const { AtomicI32::new(0) }; 2];
 
 fn track_clone(tid: i32) {
@@ -600,7 +599,8 @@ unsafe fn thread_exit(code: u64) -> ! {
     );
 }
 
-extern "C" fn clone_victim(arg: *mut u8) -> *mut u8 {
+extern "C" fn clone_victim(arg: u64) -> ! {
+    let arg = arg as *mut u8;
     unsafe {
         let shared = &mut *(arg as *mut CloneShared);
         shared.victim_pid = getpid().unwrap().raw();
@@ -610,7 +610,8 @@ extern "C" fn clone_victim(arg: *mut u8) -> *mut u8 {
     }
 }
 
-extern "C" fn clone_sibling(arg: *mut u8) -> *mut u8 {
+extern "C" fn clone_sibling(arg: u64) -> ! {
+    let arg = arg as *mut u8;
     unsafe {
         let shared = &mut *(arg as *mut CloneShared);
         while core::ptr::read_volatile(&shared.sibling_release) == 0 {
@@ -647,36 +648,21 @@ fn tkill(tid: i32, signal: i32) -> i64 {
 }
 
 unsafe fn raw_clone(
-    function: extern "C" fn(*mut u8) -> *mut u8,
+    function: extern "C" fn(u64) -> !,
     argument: *mut u8,
     stack_top: usize,
     child_tid: *mut u32,
 ) -> i64 {
-    let result: i64;
-    #[cfg(target_arch = "x86_64")]
-    core::arch::asm!(
-        "int 0x80",
-        in("rax") 56u64,
-        in("rdi") CLONE_FLAGS,
-        in("rsi") stack_top as u64,
-        in("rdx") function as u64,
-        in("r10") argument as u64,
-        in("r8") child_tid as u64,
-        lateout("rax") result,
-        options(nostack),
-    );
-    #[cfg(target_arch = "aarch64")]
-    core::arch::asm!(
-        "svc #0",
-        in("x8") 220u64,
-        inlateout("x0") CLONE_FLAGS => result,
-        in("x1") stack_top as u64,
-        in("x2") function as u64,
-        in("x3") argument as u64,
-        in("x4") child_tid as u64,
-        options(nostack),
-    );
-    result
+    // SIGCHLD, because this test waits for the child without __WALL.
+    let args = process::CloneArgs {
+        flags: CLONE_FLAGS,
+        child_tid: child_tid as u64,
+        exit_signal: 17,
+        stack: (stack_top - CHILD_STACK_SIZE) as u64,
+        stack_size: CHILD_STACK_SIZE as u64,
+        ..Default::default()
+    };
+    process::clone_onto(&args, function, argument as u64)
 }
 
 fn clone_vm_sibling_survives() {

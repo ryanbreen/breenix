@@ -9,7 +9,8 @@ of this checkout, so run it in a build lane (docs/lanes.md). It needs mtools.
 It makes a new EFI volume here, writes the used part of it to the machine's EFI partition, reads that back, compares
 it, restarts the machine, and checks that the kernel that answers is the one it sent. It keeps no copy of the kernel
 that was there: a machine that does not start again needs a new image. Nothing is written unless the machine's partition
-table is the one that google-image makes, and the kernel that runs has the EFI partition where the table does.
+table is the one that google-image makes, the kernel that runs has the EFI partition where the table does, and the
+machine's programs are as new as the kernel needs.
 """
 import argparse
 import gzip
@@ -32,6 +33,9 @@ _loader = SourceFileLoader('google_image', str(Path(__file__).resolve().with_nam
 image = module_from_spec(spec_from_loader(_loader.name, _loader))
 _loader.exec_module(image)
 from metal_persist import FIRST_LBA, TYPES
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import programs_first
+from programs_first import commit_of
 
 DISK, SECTOR, MIB = '/dev/disk0', image.SECTOR, 1 << 20
 TABLE = 34 * SECTOR
@@ -69,12 +73,6 @@ def used(volume):
     while end and data.count(0, end - MIB, end) == MIB:
         end -= MIB
     return data[:end]
-
-
-def commit_of(volume):
-    """The commit of the kernel in a volume, or None when it does not hold exactly one."""
-    found = set(re.findall(rb'Breenix version [ -~]{1,80} commit=([0-9a-f]{7,40}(?:-dirty)?)', volume))
-    return found.pop().decode() if len(found) == 1 else None
 
 
 def same_commit(one, other):
@@ -155,7 +153,8 @@ def main():
 
     before, _ = machine.commit()
     parts = machine.table()
-    step(f'{options.host} runs {before}, and its partitions are as they should be')
+    programs_first.require(machine.run, commit_of(options.uefi.read_bytes()) if options.uefi else None)
+    step(f'{options.host} runs {before}, and its partitions and programs are as they should be')
     uefi = options.uefi or image.build_kernel(image.build_environment())
     if not options.uefi:
         step('built the kernel')

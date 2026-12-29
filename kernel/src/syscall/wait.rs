@@ -127,10 +127,9 @@ fn scan(
     mutations: &mut u64,
 ) -> Result<Option<Found>, u64> {
     const NO_CHILD: u64 = ECHILD as u64;
-    // wait(2): __WCLONE without __WALL waits only for children whose exit
-    // sends a signal other than SIGCHLD, and clone makes none. The threads that
-    // the caller traces are waited for either way.
-    let children = options & (WCLONE | WALL) != WCLONE;
+    // The threads that the caller traces are waited for whatever their end
+    // sends.
+    let (wall, wclone) = (options & WALL != 0, options & WCLONE != 0);
     let mut guard = crate::process::manager();
     let manager = guard.as_ref().ok_or(NO_CHILD)?;
     let (reaper, caller) = manager.find_process_by_thread(thread_id).ok_or(NO_CHILD)?;
@@ -151,8 +150,8 @@ fn scan(
             break;
         }
     }
-    let children = if children { Some(manager.wait_children(reaper, options & WNOTHREAD != 0)?) } else { None };
-    for pid in children.into_iter().flatten().take_while(|_| found.is_none()) {
+    let children = manager.wait_children(reaper, options & WNOTHREAD != 0)?;
+    for pid in children.take_while(|_| found.is_none()) {
         let Some(child) = manager.get_process(pid) else {
             continue;
         };
@@ -160,7 +159,7 @@ fn scan(
         if child.adopted == Adopted::Declined {
             continue;
         }
-        if !selected(child) {
+        if !selected(child) || !super::clone_rules::waited_for(child.exit_signal, wall, wclone) {
             continue;
         }
         no_child = false;

@@ -4,8 +4,8 @@ use std::ffi::{CStr, CString};
 
 extern crate self as libbreenix;
 pub mod process {
-    pub const PR_SET_CHILD_SUBREAPER: i32 = 0x42520007;
-    pub const PR_GET_CHILD_SUBREAPER: i32 = 0x42520008;
+    pub const PR_SET_CHILD_SUBREAPER: i32 = 36;
+    pub const PR_GET_CHILD_SUBREAPER: i32 = 37;
     pub const PR_SET_PDEATHSIG: i32 = 1;
     pub const PR_GET_PDEATHSIG: i32 = 2;
     pub const PR_GET_DUMPABLE: i32 = 3;
@@ -23,6 +23,9 @@ pub mod process {
     pub const PR_CAP_AMBIENT: i32 = 47;
     pub const PR_GET_SECCOMP: i32 = 21;
     pub const PR_SET_SECCOMP: i32 = 22;
+    pub unsafe fn child_subreaper(request: i32, arg: u64) -> i64 {
+        super::raw::syscall5(super::syscall::nr::PRCTL, request as u64, arg, 0, 0, 0) as i64
+    }
 }
 pub mod syscall {
     pub mod nr {
@@ -142,10 +145,10 @@ fn unsupported_prctl_reads_no_optional_arguments() {
 fn subreaper_prctl_routes_only_its_typed_argument_and_translates_errno() {
     PRCTL_RESULT.with(|result| result.set(0));
     unsafe { assert_eq!(prctl(process::PR_SET_CHILD_SUBREAPER, 1i32), 0); }
-    assert_eq!(PRCTL_CALL.with(Cell::get), Some((0x42520007, [1, 0, 0, 0])));
+    assert_eq!(PRCTL_CALL.with(Cell::get), Some((36, [1, 0, 0, 0])));
     let mut flag = 0i32;
     unsafe { assert_eq!(prctl(process::PR_GET_CHILD_SUBREAPER, &mut flag as *mut i32), 0); }
-    assert_eq!(PRCTL_CALL.with(Cell::get), Some((0x42520008, [&mut flag as *mut i32 as u64, 0, 0, 0])));
+    assert_eq!(PRCTL_CALL.with(Cell::get), Some((37, [&mut flag as *mut i32 as u64, 0, 0, 0])));
     unsafe { assert_eq!(prctl(process::PR_GET_PDEATHSIG, &mut flag as *mut i32), 0); }
     assert_eq!(PRCTL_CALL.with(Cell::get), Some((2, [&mut flag as *mut i32 as u64, 0, 0, 0])));
     let mut name = *b"worker\0";

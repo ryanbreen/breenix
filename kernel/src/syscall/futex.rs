@@ -720,6 +720,11 @@ fn futex_key(uaddr: u64, private: bool) -> Option<FutexKey> {
     if private {
         return Some((group, uaddr));
     }
+    shared_key(&space, uaddr)
+}
+
+/// `futex_key` of an operation that is not private, on `space`.
+fn shared_key(space: &crate::memory::address_space::AddressSpace, uaddr: u64) -> Option<FutexKey> {
     // An exiting thread's CLONE_CHILD_CLEARTID word can be named anywhere.
     if uaddr >= crate::memory::layout::USER_STACK_REGION_END {
         return None;
@@ -744,7 +749,7 @@ fn futex_key(uaddr: u64, private: bool) -> Option<FutexKey> {
             None
         }
     };
-    Some(physical.map_or((group, uaddr), |phys| (SHARED_FUTEX, phys)))
+    Some(physical.map_or((space.id(), uaddr), |phys| (SHARED_FUTEX, phys)))
 }
 
 /// Read the futex word through the user-copy routine, faulting its page in.
@@ -1726,13 +1731,12 @@ pub fn futex_wake_for_thread_group(tg_id: u64, uaddr: u64, max_wake: u32) -> u32
     with_table(|table| table.wake((tg_id, uaddr), max_wake, FUTEX_BITSET_MATCH_ANY))
 }
 
-/// The calling thread is exiting and has cleared its CLONE_CHILD_CLEARTID word
-/// at `uaddr`: wake every waiter on it, as a FUTEX_WAKE that is not private
-/// would (a word in a shared mapping is keyed by its page). `tg_id` keys the
-/// word if it cannot be resolved.
-pub fn futex_wake_cleared_tid(tg_id: u64, uaddr: u64) {
-    let key = futex_key(uaddr, false).unwrap_or((tg_id, uaddr));
-    with_table(|table| table.wake(key, u32::MAX, FUTEX_BITSET_MATCH_ANY));
+/// A thread that ran on `space` has ended, and left the word at `uaddr` to the
+/// others (`thread_end`): wake up to `max_wake` waiters on it, as a FUTEX_WAKE
+/// that is not private would (a word in a shared mapping is keyed by its page).
+pub(super) fn wake_in(space: &crate::memory::address_space::AddressSpace, uaddr: u64, max_wake: u32) {
+    let key = shared_key(space, uaddr).unwrap_or((space.id(), uaddr));
+    with_table(|table| table.wake(key, max_wake, FUTEX_BITSET_MATCH_ANY));
 }
 
 #[cfg(target_arch = "aarch64")]

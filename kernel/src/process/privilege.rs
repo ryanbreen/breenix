@@ -68,6 +68,8 @@ pub enum Operation {
     JoinNamespace,
     /// Making a namespace (unshare(2), clone(2)).
     NewNamespace,
+    /// Choosing the number of a new process or thread (clone(2), set_tid).
+    ChooseNumber,
     /// Changing the root mount of a mount namespace (pivot_root(2)).
     PivotRoot,
     /// Turning swap on or off (swapon(2)).
@@ -111,6 +113,7 @@ impl Operation {
             | Operation::TakeTerminal
             | Operation::JoinNamespace
             | Operation::NewNamespace
+            | Operation::ChooseNumber
             | Operation::PivotRoot
             | Operation::Swap
             | Operation::LoginTag

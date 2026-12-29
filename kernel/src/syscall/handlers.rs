@@ -129,35 +129,16 @@ pub fn end_thread(exit_code: i32) -> SyscallResult {
         log::debug!("sys_exit: Current thread ID from scheduler: {}", thread_id);
         crate::tracing::providers::process::trace_thread_exit(thread_id as u16, exit_code as u16);
 
-        // Handle clear_child_tid for clone threads (CLONE_CHILD_CLEARTID).
-        // Snapshot under PROCESS_MANAGER, then write to userspace after the
-        // lock is dropped because the tid address may reference a CoW page.
-        let clear_child_tid = {
-            let mut manager_guard = crate::process::manager();
-            if let Some(ref mut manager) = *manager_guard {
-                if let Some((_pid, process)) = manager.find_process_by_thread_mut(thread_id) {
-                    process.exit_started = true;
-                    if let Some(tid_addr) = process.clear_child_tid {
-                        let tg_id = process
-                            .address_space
-                            .as_ref()
-                            .map_or(_pid.as_u64(), |space| space.id());
-                        Some((tg_id, tid_addr))
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                }
-            } else {
-                None
-            }
-        };
-
-        if let Some((tg_id, tid_addr)) = clear_child_tid {
-            let zero = 0u32;
-            let _ = super::userptr::copy_to_user(tid_addr as *mut u32, &zero);
-            super::futex::futex_wake_cleared_tid(tg_id, tid_addr);
+        // Taken under PROCESS_MANAGER, and settled after the lock is dropped,
+        // because it writes to the thread's memory.
+        let left = crate::process::with_process_manager(|manager| {
+            let (_, process) = manager.find_process_by_thread_mut(thread_id)?;
+            process.exit_started = true;
+            super::thread_end::Left::take(process)
+        })
+        .flatten();
+        if let Some(left) = left {
+            left.settle();
         }
 
         // The calling thread's own exit, in its system call: its address
@@ -1595,29 +1576,20 @@ pub fn sys_fork_with_frame(frame: &super::handler::SyscallFrame) -> SyscallResul
     })
 }
 
-/// A fork-style clone (`clone::is_fork_style`): fork, with what the flags ask
-/// the child to share and where it starts (`clone::ForkClone`).
+/// clone(2), clone3(2), and vfork(2): the child goes on from the caller's
+/// registers (`clone::create`).
 #[cfg(target_arch = "x86_64")]
-pub fn sys_clone_fork_with_frame(
+pub fn sys_clone_with_frame(
     frame: &super::handler::SyscallFrame,
-    flags: u64,
-    stack: u64,
-    parent_tid: u64,
-    child_tid: u64,
-    tls: u64,
+    request: Result<super::clone_rules::Request, u64>,
 ) -> SyscallResult {
-    let clone = match super::clone::ForkClone::from_args(flags, stack, parent_tid, child_tid, tls) {
-        Ok(clone) => clone,
-        Err(errno) => return SyscallResult::Err(errno),
-    };
     let registers = || crate::task::thread::CpuContext::from_syscall_frame(frame);
-    if let Some(result) = super::clone::sys_vfork(flags, &clone, registers) {
-        return result;
-    }
-    let mut parent_context = registers();
-    clone.apply_to_context(&mut parent_context);
-    crate::memory::swap::forking(clone.child_set_tid, SyscallResult::Err, || {
-        sys_fork_with_parent_context(parent_context.clone(), clone.clone())
+    super::clone::create(request, registers, |clone| {
+        let mut parent_context = registers();
+        clone.apply_to_context(&mut parent_context);
+        crate::memory::swap::forking(clone.child_set_tid, SyscallResult::Err, || {
+            sys_fork_with_parent_context(parent_context.clone(), clone.clone())
+        })
     })
 }
 
@@ -1794,7 +1766,7 @@ fn sys_fork_with_parent_context(
             // (mirrors aarch64 fork's own ordering, and is required by the
             // creation-publication lock-order census, #745 precheck C5).
             drop(manager_guard);
-            clone.store_parent_tid(child_thread_id);
+            clone.store_results(child_thread_id, child_thread.address_space.as_deref());
 
             // TLS registration for the child, hoisted OUT of `complete_fork`
             // (#745 precheck C9/C10, review round 2 B2). `register_thread_tls`

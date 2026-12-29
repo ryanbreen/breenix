@@ -50,7 +50,7 @@ assert exit_steps.count("take_fd_entries") == exit_steps.count("close_extracted_
 # A new thread has its creator's stop, on the signal state it keeps, before its
 # row is published, and in the hold that publishes it. A new process has not.
 clone = read("syscall/clone.rs")
-INHERIT = "if flags & CLONE_THREAD != 0 {\n        crate::signal::delivery::inherit_stop(&mut child_process, parent);\n    }"
+INHERIT = "if is_thread {\n        crate::signal::delivery::inherit_stop(&mut child_process, parent);\n    }"
 steps = [clone.index(step) for step in ("child_process.signals = parent_signals;", INHERIT,
                                         "manager.insert_process(row, child_pid, child_process);",
                                         "spawn_admitted(scheduler_thread, admission)")]
@@ -78,7 +78,7 @@ MANAGER = ["get_process", "get_process_mut", "thread_group_of", "group_rows", "g
            "leader_waits_for_group", "group_has_other_live_rows", "child_waiters", "child_waiters_beside",
            "more_child_waiters", "child_waiters_after", "traces", "has_tracer", "held_for_tracer", "is_child_of", "tracees", "end_told_late", "take_traced_end",
            "end_trace", "abandoned_tracee", "parent_of_process",
-           "report_exit", "reap_if_unwaited", "declines_zombies"]
+           "report_exit", "reap_if_unwaited", "declines_zombies", "queue_end_signal"]
 DELIVERY = ["wake_traced", "child_exit_info", "notify_parent_of_job_change_locked", "mark_stopped", "inherit_stop", "stop_thread_group", "group_stop", "complete_stop_report"]
 job_start = process.index("/// A stop or continue a parent has not yet collected")
 
@@ -154,6 +154,7 @@ pub struct Row {
     pub parent: Option<ProcessId>,
     pub children: Vec<ProcessId>,
     pub thread_group_id: Option<u64>,
+    pub exit_signal: u8,
     pub pgid: ProcessId,
     pub cred: Cred,
     pub job: JobControl,
@@ -170,6 +171,7 @@ impl Row {
     pub fn is_non_leader_thread(&self) -> bool { self.thread_group_id.is_some_and(|group| group != self.id.0) }
     pub fn is_terminated(&self) -> bool { self.exit_code.is_some() }
     pub fn is_tombstone(&self) -> bool { self.reaped }
+    pub fn sends_sigchld(&self) -> bool { self.exit_signal == 17 }
     pub fn cr3_value(&self) -> Option<u64> { None }
 }
 type Process = Row;
@@ -335,6 +337,8 @@ pub mod syscall {
     pub mod errno;
     #[path = "@@ROOT@@/kernel/src/syscall/pidfd_rules.rs"]
     pub mod pidfd_rules;
+    #[path = "@@ROOT@@/kernel/src/syscall/clone_rules.rs"]
+    pub mod clone_rules;
     #[derive(Debug, PartialEq)]
     pub enum SyscallResult { Ok(u64), Err(u64) }
     pub mod userptr {
@@ -361,7 +365,7 @@ const ECHILD: SyscallResult = SyscallResult::Err(10);
 /// Thread `id` of process `group`, whose row's parent is `parent`.
 fn row(id: u64, group: u64, parent: u64) -> Row {
     Row {
-        id: ProcessId(id), parent: Some(ProcessId(parent)), children: Vec::new(), thread_group_id: Some(group),
+        id: ProcessId(id), parent: Some(ProcessId(parent)), children: Vec::new(), thread_group_id: Some(group), exit_signal: 17,
         pgid: ProcessId(group), cred: Cred::default(), job: JobControl::default(), exit_code: None, reaped: false, adopted: Adopted::Settled,
         main_thread: Some(Thread { id: id + 1000 }), signals: Signals::default(), cpu: Cpu::default(), trace: None,
     }
@@ -378,6 +382,23 @@ fn install(rows: Vec<Row>, caller: u64) {
     CURRENT.store(caller + 1000, Ordering::Relaxed);
     WOKEN.lock().unwrap().clear();
     *RIVAL.lock().unwrap() = None;
+}
+
+/// waitpid(2): without __WALL a wait asks only about children whose end sends
+/// SIGCHLD, and with __WCLONE only about the others.
+#[test]
+fn a_child_of_another_exit_signal_is_waited_for_with_wclone() {
+    const WCLONE: u32 = 0x8000_0000;
+    const WALL: u32 = 0x4000_0000;
+    let other = |id, exit_signal| Row { exit_signal, ..exited(row(id, id, 10), 1) };
+    let rows = || vec![row(10, 10, 1), other(21, 0), other(22, 10), other(23, 17)];
+    install(rows(), 10);
+    assert_eq!(sys_waitpid(-1, 0, 0, 0), SyscallResult::Ok(23));
+    assert_eq!(sys_waitpid(-1, 0, 0, 0), ECHILD);
+    assert_eq!(sys_waitpid(21, 0, WCLONE, 0), SyscallResult::Ok(21));
+    assert_eq!(sys_waitpid(-1, 0, WALL, 0), SyscallResult::Ok(22));
+    install(rows(), 10);
+    assert_eq!(sys_waitpid(23, 0, WCLONE, 0), ECHILD);
 }
 
 fn exited(mut row: Row, code: i32) -> Row { row.exit_code = Some(code); row }

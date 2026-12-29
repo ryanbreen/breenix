@@ -188,38 +188,20 @@ unsafe fn wake_queued_waiter(word: *mut u32) -> bool {
 
 unsafe fn clone_vm_child(
     stack: *mut u8,
-    child_fn: extern "C" fn(*mut u8) -> *mut u8,
+    child_fn: extern "C" fn(u64) -> !,
     child_arg: *mut u8,
     tid_addr: *mut u32,
 ) -> i64 {
-    let stack_top = (stack as usize + CHILD_STACK_SIZE) & !0xF;
-    let ret: i64;
-
-    #[cfg(target_arch = "x86_64")]
-    core::arch::asm!(
-        "int 0x80",
-        in("rax") 56u64,
-        in("rdi") CLONE_FLAGS,
-        in("rsi") stack_top as u64,
-        in("rdx") child_fn as u64,
-        in("r10") child_arg as u64,
-        in("r8") tid_addr as u64,
-        lateout("rax") ret,
-        options(nostack),
-    );
-    #[cfg(target_arch = "aarch64")]
-    core::arch::asm!(
-        "svc #0",
-        in("x8") 220u64,
-        inlateout("x0") CLONE_FLAGS => ret,
-        in("x1") stack_top as u64,
-        in("x2") child_fn as u64,
-        in("x3") child_arg as u64,
-        in("x4") tid_addr as u64,
-        options(nostack),
-    );
-
-    ret
+    // SIGCHLD, because this test waits for the child without __WALL.
+    let args = process::CloneArgs {
+        flags: CLONE_FLAGS,
+        child_tid: tid_addr as u64,
+        exit_signal: 17,
+        stack: stack as u64,
+        stack_size: CHILD_STACK_SIZE as u64,
+        ..Default::default()
+    };
+    process::clone_onto(&args, child_fn, child_arg as u64)
 }
 
 unsafe fn map_region(size: usize, error: &[u8]) -> *mut u8 {
@@ -337,7 +319,8 @@ unsafe fn prove_child_still_live(alive: *mut u64, tid_addr: *mut u32) {
     fail_closed(b"CLONEVM_EXEC_TEST: ERROR child was not live before exec probe\n");
 }
 
-extern "C" fn post_exec_rendezvous_child(arg: *mut u8) -> *mut u8 {
+extern "C" fn post_exec_rendezvous_child(arg: u64) -> ! {
+    let arg = arg as *mut u8;
     unsafe {
         let rendezvous = arg.add(RENDEZVOUS_OFFSET) as *mut u32;
         let ready = arg.add(READY_OFFSET) as *mut u32;
@@ -375,7 +358,8 @@ extern "C" fn post_exec_rendezvous_child(arg: *mut u8) -> *mut u8 {
     }
 }
 
-extern "C" fn phase_one_child(arg: *mut u8) -> *mut u8 {
+extern "C" fn phase_one_child(arg: u64) -> ! {
+    let arg = arg as *mut u8;
     unsafe {
         let alive = arg.add(SHARED_ALIVE_OFFSET) as *mut u64;
         let command = arg.add(SHARED_COMMAND_OFFSET) as *mut u64;
@@ -431,7 +415,8 @@ unsafe fn receive_handoff(fd: Fd) -> bool {
 
 /// These two processes retain the original mapping across their owner's exec.
 /// Their handshake must still use the same futex key after custody transfers.
-extern "C" fn retained_waiter(arg: *mut u8) -> *mut u8 {
+extern "C" fn retained_waiter(arg: u64) -> ! {
+    let arg = arg as *mut u8;
     unsafe {
         core::ptr::write_volatile(arg.add(READY_OFFSET) as *mut u32, 1);
         let timeout = Timespec { tv_sec: 5, tv_nsec: 0 };
@@ -443,7 +428,8 @@ extern "C" fn retained_waiter(arg: *mut u8) -> *mut u8 {
     }
 }
 
-extern "C" fn retained_coordinator(arg: *mut u8) -> *mut u8 {
+extern "C" fn retained_coordinator(arg: u64) -> ! {
+    let arg = arg as *mut u8;
     unsafe {
         let trigger = Fd::from_raw(core::ptr::read_volatile(arg.add(56) as *mut u64));
         let report = Fd::from_raw(core::ptr::read_volatile(arg.add(64) as *mut u64));
@@ -619,8 +605,7 @@ unsafe fn second_stage() -> ! {
 unsafe fn first_stage() -> ! {
     raw_msg(b"CLONEVM_EXEC_TEST: start\n");
     IMAGE_GENERATION.store(37, Ordering::SeqCst);
-    let invalid = raw::syscall6(nr::CLONE, 0x100 | 0x10000, 0x1000,
-                               phase_one_child as *const () as u64, 0, 0, 0) as i64;
+    let invalid = raw::syscall6(nr::CLONE, 0x100 | 0x10000, 0x1000, 0, 0, 0, 0) as i64;
     if invalid != -(Errno::EINVAL as i64) {
         fail_closed(b"CLONEVM_EXEC_TEST: ERROR CLONE_THREAD accepted without CLONE_SIGHAND\n");
     }
@@ -647,8 +632,7 @@ unsafe fn first_stage() -> ! {
         fail_closed(b"CLONEVM_EXEC_TEST: ERROR borrowed clone failed\n");
     }
     wait_for_nonzero_u64(alive, b"CLONEVM_EXEC_TEST: ERROR borrowed child not live\n");
-    // clone returns a TID in Breenix's function-entry ABI; waitpid selects
-    // the PID published by the child, never that scheduler identity.
+    // The child published its own PID.
     let child_pid = core::ptr::read_volatile(alive) as i32;
     core::ptr::write_volatile(command, 3);
     let mut status = 0;

@@ -3,7 +3,9 @@
 //! Breenix does not reuse a PID, so the descriptor holds the row's PID itself
 //! and cannot come to name another process. claim-lint:ok:
 //! kernel/src/process/manager.rs allocates PIDs from the monotonic counter
-//! `next_pid`.
+//! `next_pid`, and clone3's set_tid takes none that it has passed.
+//!
+//! CLONE_PIDFD gives the maker of a child such a descriptor for it.
 use super::errno::{EBADF, ENOMEM, EPERM, ESRCH};
 use super::pidfd_rules::{
     open_args, open_target, published_life, readiness, Life, Row, PIDFD_NONBLOCK, PIDFD_THREAD,
@@ -13,25 +15,33 @@ use crate::ipc::fd::status_flags::{O_CLOEXEC, O_NONBLOCK, O_RDWR};
 use crate::ipc::fd::{FdKind, FileDescriptor};
 use crate::ipc::object::IpcFile;
 use crate::process::namespaces::Namespaces;
+use crate::process::process::Process;
 use crate::process::{ProcessId, ProcessManager};
 use crate::signal::ThreadSignals;
+use crate::sync::SpinLock;
 use crate::task::thread::CpuAccount;
 use crate::task::waitqueue::WaitQueue;
 use alloc::sync::Arc;
 use core::sync::atomic::Ordering;
 
 pub struct PidFd {
+    thread: bool,
+    /// Set before the descriptor is, but for CLONE_PIDFD's, which its maker
+    /// has before the child is made. It names nothing until then.
+    named: spin::Once<Named>,
+    /// `WAITS`' queue.
+    waits: Arc<WaitQueue>,
+}
+
+struct Named {
     /// The row the descriptor names: the process's leader, or with
     /// PIDFD_THREAD the thread's own row.
     pid: ProcessId,
-    thread: bool,
     /// What the row and its thread group publish as they end and are reaped
     /// (`ThreadSignals::row_ended`, `CpuAccount::exited`), read when
     /// PROCESS_MANAGER is busy.
     row: Arc<ThreadSignals>,
     group: Arc<CpuAccount>,
-    /// `WAITS`' queue.
-    waits: Arc<WaitQueue>,
 }
 
 /// Who polls a pidfd, whatever it names: each exit (`publish_exit`) and each
@@ -49,7 +59,7 @@ pub(crate) fn ended_or_reaped() {
 
 impl core::fmt::Debug for PidFd {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("PidFd").field("pid", &self.pid).field("thread", &self.thread).finish()
+        f.debug_struct("PidFd").field("pid", &self.pid()).field("thread", &self.thread).finish()
     }
 }
 
@@ -66,13 +76,31 @@ fn life(manager: &ProcessManager, pid: ProcessId, thread: bool) -> Life {
 }
 
 impl PidFd {
+    fn new(thread: bool) -> Result<Self, i32> {
+        let waits = WAITS.try_call_once(|| Arc::try_new(WaitQueue::new())).map_err(|_| ENOMEM)?.clone();
+        Ok(Self { thread, named: spin::Once::new(), waits })
+    }
+
+    /// From now on it names `row`. PROCESS_MANAGER held.
+    pub(crate) fn name(&self, row: &Process) {
+        self.named.call_once(|| Named { pid: row.id, row: row.signals.thread.clone(), group: row.cpu.clone() });
+    }
+
+    /// The row it names, or 0, the kernel's, which has none.
+    fn pid(&self) -> ProcessId {
+        self.named.get().map_or(ProcessId::new(0), |named| named.pid)
+    }
+
     fn published(&self) -> Life {
-        let reaped = if self.thread {
-            self.row.row_reaped.load(Ordering::Acquire)
-        } else {
-            self.group.reaped()
+        let Some(named) = self.named.get() else {
+            return Life::Running;
         };
-        published_life(self.thread, self.group.exited(), self.row.row_ended.load(Ordering::Acquire), reaped)
+        let reaped = if self.thread {
+            named.row.row_reaped.load(Ordering::Acquire)
+        } else {
+            named.group.reaped()
+        };
+        published_life(self.thread, named.group.exited(), named.row.row_ended.load(Ordering::Acquire), reaped)
     }
 }
 
@@ -81,11 +109,12 @@ impl PidFd {
     /// the caller may inspect it, and ESRCH once it has ended.
     pub(crate) fn namespaces(&self) -> Result<Namespaces, u64> {
         crate::process::with_process_manager(|manager| {
-            let row = manager.get_process(self.pid).ok_or(ESRCH as u64)?;
-            if !crate::process::privilege::may_look(manager, self.pid) {
+            let pid = self.pid();
+            let row = manager.get_process(pid).ok_or(ESRCH as u64)?;
+            if !crate::process::privilege::may_look(manager, pid) {
                 return Err(EPERM as u64);
             }
-            match life(manager, self.pid, self.thread) {
+            match life(manager, pid, self.thread) {
                 Life::Running => Ok(row.namespaces.clone()),
                 Life::Exited | Life::Reaped => Err(ESRCH as u64),
             }
@@ -112,8 +141,10 @@ impl IpcFile for PidFd {
     /// target published as it ended (`publish_exit`, `Process::terminate`,
     /// `claim_reap`), so even a poll that does not wait sees an exit.
     fn poll_events(&self) -> i16 {
-        let exact = crate::process::try_manager()
-            .and_then(|guard| guard.as_ref().map(|manager| life(manager, self.pid, self.thread)));
+        let exact = self.named.get().and_then(|named| {
+            crate::process::try_manager()
+                .and_then(|guard| guard.as_ref().map(|manager| life(manager, named.pid, self.thread)))
+        });
         readiness(exact, self.published())
     }
 
@@ -152,26 +183,88 @@ pub fn sys_pidfd_open(pid: u64, flags: u64) -> SyscallResult {
 fn pidfd_open(pid: i32, flags: u32) -> Result<i32, i32> {
     open_args(pid, flags)?;
     let thread = flags & PIDFD_THREAD != 0;
-    let tid = crate::task::scheduler::current_thread_id().ok_or(ESRCH)?;
-    let open_flags = O_RDWR | O_CLOEXEC | (flags & PIDFD_NONBLOCK);
     let named = ProcessId::new(pid as u64);
-    let waits = WAITS.try_call_once(|| Arc::try_new(WaitQueue::new())).map_err(|_| ENOMEM)?.clone();
-    let file = crate::process::with_process_manager(|manager| {
+    let file = PidFd::new(thread)?;
+    crate::process::with_process_manager(|manager| {
         let Some(row) = manager.get_process(named) else {
             return open_target(pid as u64, Row::Gone, thread).and(Err(ESRCH));
         };
         let group = row.thread_group_id.unwrap_or(named.as_u64());
         open_target(named.as_u64(), Row::Present { group }, thread)?;
-        Ok(PidFd { pid: named, thread, row: row.signals.thread.clone(), group: row.cpu.clone(), waits })
+        file.name(row);
+        Ok(())
     })
     .ok_or(ESRCH)??;
-    let file = Arc::try_new(file).map_err(|_| ENOMEM)?;
-    let entry = FileDescriptor::try_opened(FdKind::Ipc(file), open_flags).map_err(|_| ENOMEM)?;
+    install(Arc::try_new(file).map_err(|_| ENOMEM)?, O_RDWR | O_CLOEXEC | flags & PIDFD_NONBLOCK)
+}
+
+/// A new descriptor of the calling process for `file`, opened with `flags`.
+pub(super) fn install(file: Arc<dyn IpcFile>, flags: u32) -> Result<i32, i32> {
+    let tid = crate::task::scheduler::current_thread_id().ok_or(ESRCH)?;
+    let entry = FileDescriptor::try_opened(FdKind::Ipc(file), flags).map_err(|_| ENOMEM)?;
     crate::process::with_process_manager(|manager| {
         let (_, process) = manager.find_process_by_thread_mut(tid).ok_or(ESRCH)?;
         process.fd_table.alloc_with_entry(entry)
     })
     .ok_or(ESRCH)?
+}
+
+/// CLONE_PIDFD: a descriptor of the calling process for the child it is about to
+/// make, a thread if `thread`, its number stored at `at`. What can be refused is
+/// done before the child is made: the descriptor is, and its number is held. The
+/// child's maker names the child in it (`PidFd::name`), and gives the caller the
+/// descriptor once the child has its copies of the caller's table and memory,
+/// neither of which shows it (`Placed::give`), or the number back
+/// (`Placed::undo`).
+#[derive(Clone)]
+pub(crate) struct Placed {
+    pub file: Arc<PidFd>,
+    /// For the one that installs it.
+    entry: Arc<SpinLock<Option<FileDescriptor>>>,
+    fd: i32,
+    at: u64,
+}
+
+impl Placed {
+    pub(crate) fn new(at: u64, thread: bool) -> Result<Self, u64> {
+        let file = Arc::try_new(PidFd::new(thread).map_err(|e| e as u64)?).map_err(|_| ENOMEM as u64)?;
+        let entry = FileDescriptor::try_opened(FdKind::Ipc(file.clone()), O_RDWR | O_CLOEXEC)?;
+        let entry = Arc::try_new(SpinLock::new(Some(entry))).map_err(|_| ENOMEM as u64)?;
+        let fd = Self::table(|table| table.try_reserve_slot()).ok_or(ESRCH as u64)?.map_err(|e| e as u64)?;
+        let placed = Self { file, entry, fd, at };
+        let writable = crate::memory::address_space::current()
+            .is_some_and(|space| crate::memory::foreign::may_write(&space, at, core::mem::size_of::<i32>()));
+        if !writable {
+            placed.undo();
+            return Err(super::errno::EFAULT as u64);
+        }
+        Ok(placed)
+    }
+
+    /// The child is made and has not run: install the descriptor, and store its
+    /// number. A thread that an exec's kill has marked gets neither, and ends.
+    pub(crate) fn give(&self) {
+        let entry = self.entry.lock().take();
+        let given = entry.and_then(|entry| Self::table(|table| table.install_reserved(self.fd, entry)));
+        if let Some(Ok(fd)) = given {
+            let _ = super::userptr::copy_to_user(self.at as *mut i32, &fd);
+        }
+    }
+
+    /// No child was made.
+    pub(crate) fn undo(&self) {
+        Self::table(|table| table.release_reserved(self.fd));
+    }
+
+    /// The calling process's table, under PROCESS_MANAGER.
+    fn table<T>(change: impl FnOnce(&mut crate::ipc::fd::FdTable) -> T) -> Option<T> {
+        let tid = crate::task::scheduler::current_thread_id()?;
+        crate::process::with_process_manager(|manager| {
+            let (_, process) = manager.find_process_by_thread_mut(tid)?;
+            Some(change(&mut process.fd_table))
+        })
+        .flatten()
+    }
 }
 
 /// What a pidfd names, as the calling process's descriptor gives it.
@@ -195,7 +288,7 @@ pub(crate) fn target(fd: i32) -> Result<Target, u64> {
             return Err(EBADF as u64);
         };
         let pidfd = file.as_any().downcast_ref::<PidFd>().ok_or(EBADF as u64)?;
-        Ok(Target { pid: pidfd.pid, thread: pidfd.thread, nonblocking: entry.status_flags() & O_NONBLOCK != 0 })
+        Ok(Target { pid: pidfd.pid(), thread: pidfd.thread, nonblocking: entry.status_flags() & O_NONBLOCK != 0 })
     })
     .ok_or(ESRCH as u64)?
 }

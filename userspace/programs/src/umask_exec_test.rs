@@ -30,7 +30,7 @@ fn denied() -> bool {
     }
 }
 
-extern "C" fn child(_arg: *mut u8) -> *mut u8 {
+extern "C" fn child(_arg: u64) -> ! {
     RESULT.store(if valid(1001) && denied() { 1 } else { 2 }, Ordering::Release);
     // SAFETY: exit terminates only this clone thread; it never returns.
     unsafe { raw::syscall1(nr::EXIT, 0); }
@@ -50,9 +50,14 @@ fn main() {
         };
         // SAFETY: stack is mapped for 64 KiB, callback uses a shared atomic result,
         // and clear-child-tid remains live until this thread exits.
-        let ret = unsafe { raw::syscall5(nr::CLONE, 0x100 | 0x400 | 0x200000 | 0x1000000,
-            ((stack as usize + 65536) & !15) as u64, child as *const () as u64, 0,
-            TID.as_ptr() as u64) } as i64;
+        let args = process::CloneArgs {
+            flags: 0x100 | 0x400 | 0x200000 | 0x1000000,
+            child_tid: TID.as_ptr() as u64,
+            stack: stack as u64,
+            stack_size: 65536,
+            ..Default::default()
+        };
+        let ret = unsafe { process::clone_onto(&args, child, 0) };
         if ret < 0 { process::exit(4); }
         let start = time::now_monotonic().unwrap().tv_sec;
         while TID.load(Ordering::Acquire) != 0 {

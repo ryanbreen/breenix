@@ -2821,6 +2821,7 @@ fn generate_pid_stat(pid: u64, tid: Option<u64>) -> Result<Vec<u8>, i32> {
             .map(|sched| sched.policy)
             .filter(|&policy| policy != crate::task::thread::SchedPolicy::KERNEL)
             .map_or(0, u32::from),
+        exit_signal: if process.is_non_leader_thread() { -1 } else { i32::from(process.exit_signal) },
         exit_code: process
             .exit_code
             .filter(|_| process.is_terminated())

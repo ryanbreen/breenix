@@ -37,7 +37,7 @@ pub fn cargo(
         .env("RUST_TARGET_PATH", fixture.join("targets"))
         .env("CARGO_ENCODED_RUSTFLAGS", flags.join("\u{1f}"))
         .env("TMPDIR", run.join("tmp"))
-        .current_dir(source.join("toolchain"))
+        .current_dir(source)
         .args([
             "build",
             "--offline",
@@ -48,7 +48,7 @@ pub fn cargo(
         ])
         .arg(fixture.join("targets").join(format!("{target}.json")))
         .arg("--manifest-path")
-        .arg(source.join("toolchain/Cargo.toml"))
+        .arg(source.join("Cargo.toml"))
         .args(["-p", package, "--target-dir"])
         .arg(run.join("target"));
     command
