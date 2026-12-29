@@ -2,10 +2,11 @@
 //! session of its own, and its parent is soon init. Left alone, it would count towards the
 //! account's processes and hold its port or socket, so that later cases fail.
 //!
-//! A process is a case's by where it is and by who started it, never by its name: the case's
-//! own folder is a value in its environment, such as HOME, or it works or has its root below that
-//! folder, or its parent or the leader of its session is such a process. Every folder is new and
-//! has the run's ID, so no process from before has it.
+//! A process is a case's by what btest gave it or by who started it, and by nothing else: its HOME
+//! is the case's own folder, or its parent is such a process. Every folder is new and has the
+//! run's ID, so no process from before has it. Somebody who works in the folder, or has a
+//! process in the same session, is not the case, so each process ends by itself and never with
+//! its group or session. One that lost its parent and has another HOME is not found.
 
 use bu_proc::Proc;
 use std::collections::BTreeSet;
@@ -18,8 +19,7 @@ use std::time::{Duration, Instant};
 /// A process, and the time it started, because another can get its number.
 type Found = (u32, Option<i128>);
 
-/// proc_pid_stat(5): the session, and the start time.
-const SESSION: usize = 6;
+/// proc_pid_stat(5): the start time.
 const STARTED: usize = 22;
 
 /// Ends what a run's cases have left, however the run ends.
@@ -70,13 +70,12 @@ fn left(proc: &Proc, folder: &Path) -> std::io::Result<Vec<Found>> {
     let mut found: BTreeSet<u32> = running
         .iter()
         .map(|stat| stat.pid)
-        .filter(|&pid| pid != own && within(proc, pid, folder))
+        .filter(|&pid| pid != own && at_home(proc, pid, folder))
         .collect();
     loop {
         let before = found.len();
         for stat in running.iter().filter(|stat| stat.pid != own) {
-            let leader = stat.field(SESSION).and_then(|id| u32::try_from(id).ok());
-            if found.contains(&stat.ppid) || leader.is_some_and(|id| found.contains(&id)) {
+            if found.contains(&stat.ppid) {
                 found.insert(stat.pid);
             }
         }
@@ -88,23 +87,14 @@ fn left(proc: &Proc, folder: &Path) -> std::io::Result<Vec<Found>> {
     Ok(ours.map(|stat| (stat.pid, stat.field(STARTED))).collect())
 }
 
-/// Whether the process has the folder in its environment, or is in it. Of another account's
-/// process neither can be read, and this one could not end it either.
-fn within(proc: &Proc, pid: u32, folder: &Path) -> bool {
-    let named = |text: Vec<u8>| {
-        text.split(|&byte| byte == 0).any(|entry| {
-            let value = entry
-                .iter()
-                .position(|&byte| byte == b'=')
-                .map(|at| &entry[at + 1..]);
-            value.is_some_and(|value| Path::new(OsStr::from_bytes(value)).starts_with(folder))
-        })
-    };
-    proc.text(format!("{pid}/environ")).is_ok_and(named)
-        || ["cwd", "root"].iter().any(|link| {
-            proc.read_link(format!("{pid}/{link}"))
-                .is_ok_and(|place| place.starts_with(folder))
-        })
+/// Whether HOME in the process's environment is the folder, or below it. Of another account's
+/// process it cannot be read, and this one could not end it either.
+fn at_home(proc: &Proc, pid: u32, folder: &Path) -> bool {
+    let environment = proc.text(format!("{pid}/environ")).unwrap_or_default();
+    let mut homes = environment
+        .split(|&byte| byte == 0)
+        .filter_map(|entry| entry.strip_prefix(b"HOME="));
+    homes.any(|home| Path::new(OsStr::from_bytes(home)).starts_with(folder))
 }
 
 #[cfg(all(test, any(target_os = "linux", target_os = "breenix")))]
@@ -131,7 +121,7 @@ mod tests {
     }
 
     #[test]
-    fn a_server_and_what_it_started_end_and_another_folder_s_stays() {
+    fn a_server_and_what_it_started_end_and_who_only_works_there_stays() {
         let root = std::env::temp_dir().join(format!("btest-leftovers-{}", std::process::id()));
         std::fs::create_dir(&root).unwrap();
         let root = crate::Stage(root);
@@ -142,14 +132,20 @@ mod tests {
         // The server has its own session, and its worker has no trace of the case itself.
         let server = "setsid sh -c 'env -i sleep 300 > /dev/null & echo $!; echo $$; \
                       exec sleep 300 > /dev/null' &";
-        let ours = [
-            numbers(&case, server),
-            // One without the folder in its environment, which works there.
-            numbers(&case, "cd; env -i setsid sleep 300 > /dev/null & echo $!"),
+        let ours = numbers(&case, server);
+        let theirs = [
+            numbers(&other, "setsid sleep 300 > /dev/null & echo $!"),
+            // Somebody's own, which works in the folder and names it.
+            numbers(
+                Path::new("/"),
+                &format!(
+                    "cd '{0}'; PLACE='{0}' setsid sleep 300 > /dev/null & echo $!",
+                    case.display()
+                ),
+            ),
         ]
         .concat();
-        let theirs = numbers(&other, "setsid sleep 300 > /dev/null & echo $!");
-        assert_eq!((ours.len(), theirs.len()), (3, 1));
+        assert_eq!((ours.len(), theirs.len()), (2, 2));
         let proc = Proc::new("/");
         let runs = |pid: &u32| proc.stat(*pid).is_ok_and(|stat| stat.state != b'Z');
         assert!(ours.iter().chain(&theirs).all(runs));
@@ -157,6 +153,27 @@ mod tests {
         assert!(!ours.iter().any(runs));
         assert!(theirs.iter().all(runs));
         drop(Leftovers(other));
-        assert!(!theirs.iter().any(runs));
+        assert_eq!([runs(&theirs[0]), runs(&theirs[1])], [false, true]);
+        bu_sys::process::kill(theirs[1] as i32, bu_sys::signal::SIGKILL).unwrap();
+    }
+
+    #[test]
+    fn a_process_in_the_case_s_session_that_is_not_its_own_stays() {
+        let root = std::env::temp_dir().join(format!("btest-session-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let root = crate::Stage(root);
+        // The leader is the case's. Its session has a process that somebody else started: its
+        // parent has ended, and its HOME is another.
+        let script = "setsid sh -c 'sh -c \"HOME=/ sleep 300 > /dev/null & echo \\$!\"; echo $$; \
+                      exec sleep 300 > /dev/null' &";
+        let found = numbers(&root.0, script);
+        let [other, leader] = found[..] else { panic!("{found:?}") };
+        let proc = Proc::new("/");
+        let runs = |pid: u32| proc.stat(pid).is_ok_and(|stat| stat.state != b'Z');
+        let session = |pid: u32| proc.stat(pid).unwrap().field(6);
+        assert_eq!(session(other), session(leader));
+        end(&root.0);
+        assert_eq!([runs(other), runs(leader)], [true, false]);
+        bu_sys::process::kill(other as i32, bu_sys::signal::SIGKILL).unwrap();
     }
 }
