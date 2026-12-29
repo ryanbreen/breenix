@@ -914,7 +914,7 @@ impl Fat {
     /// Write the stores through mappings to their files, and everything else
     /// that is only in memory to the device. Returns whether more is owed.
     pub(crate) fn service(&self) -> Result<bool, Errno> {
-        let mut more = self.write_mapped(false)?;
+        let mut more = self.write_mapped(false, u64::MAX)?;
         let mut state = self.enter()?;
         if self.writable().is_ok() {
             self.checked(&mut state, |state| state.reap().and_then(|()| state.write_back()))?;
@@ -924,8 +924,9 @@ impl Fat {
     }
 
     /// For every file with stores through mappings that it does not have yet:
-    /// `all` of them at once, or as many as one pass of the service may.
-    fn write_mapped(&self, all: bool) -> Result<bool, Errno> {
+    /// `all` of them at once, or as many as one pass of the service may. ETIMEDOUT for
+    /// those that are left at the time `until`.
+    fn write_mapped(&self, all: bool, until: u64) -> Result<bool, Errno> {
         self.mappings.store(false, Ordering::Release);
         let mut owed = Vec::new();
         {
@@ -941,6 +942,10 @@ impl Fat {
         let mut more = false;
         let mut result = Ok(());
         for node in &owed {
+            if let Err(late) = in_time(until) {
+                result = Err(late);
+                break;
+            }
             if all {
                 result = result.and(sync_range(node, 0, u64::MAX));
                 continue;
@@ -958,13 +963,15 @@ impl Fat {
         result.map(|()| more)
     }
 
-    fn stop(&self) -> Result<(), Errno> {
+    /// Write everything and take no more, begun no later than at the time `until`.
+    fn stop(&self, until: u64) -> Result<(), Errno> {
         if self.writable().is_err() {
             return self.lost();
         }
-        self.write_mapped(true)?;
+        self.write_mapped(true, until)?;
         let mut state = self.enter()?;
         self.checked(&mut state, |state| {
+            in_time(until)?;
             state.reap()?;
             // Nobody will free the clusters of a removed file that is still open.
             let clean = state.clean && !state.nodes.iter().any(|node| node.removed);
@@ -988,6 +995,13 @@ impl Fat {
         }
         Ok(())
     }
+}
+
+/// ETIMEDOUT from the time `until` on.
+fn in_time(until: u64) -> Result<(), Errno> {
+    let (seconds, nanos) = crate::time::get_monotonic_time_ns();
+    let now = seconds.saturating_mul(1_000_000_000).saturating_add(nanos);
+    if now < until { Ok(()) } else { Err(Errno(ETIMEDOUT)) }
 }
 
 /// Read a file of `size` bytes from `off` into `parts` in turn. `read` gives
@@ -1070,7 +1084,7 @@ impl FileSystem for Fat {
         if self.writable().is_err() {
             return self.lost();
         }
-        self.write_mapped(true)?;
+        self.write_mapped(true, u64::MAX)?;
         self.checked(&mut *self.enter()?, |state| state.reap().and_then(|()| state.flush()))
     }
 
@@ -1096,8 +1110,8 @@ impl FileSystem for Fat {
         service::forget(self);
     }
 
-    fn shutdown(&self, _name: &str, _deadline: u64) -> Result<(), Errno> {
-        self.stop()
+    fn shutdown(&self, _name: &str, deadline: u64) -> Result<(), Errno> {
+        self.stop(deadline)
     }
 
     fn failure(&self) -> Option<(&'static str, i32)> {
@@ -1116,7 +1130,7 @@ impl FileSystem for Fat {
             FatOptions::parse(data, FatOptions { sync: 0, ..state.options })?
         };
         if read_only {
-            self.stop()?;
+            self.stop(u64::MAX)?;
             self.read_only.store(true, Ordering::Release);
         } else if self.read_only.load(Ordering::Acquire) {
             let mut state = self.enter()?;

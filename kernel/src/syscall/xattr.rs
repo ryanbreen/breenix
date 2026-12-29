@@ -6,7 +6,7 @@ use super::{
 use crate::fs::{
     namei::Target,
     permissions::Credentials,
-    vfs::{self, VNode, Xattr, XattrSet},
+    vfs::{self, mount_table::MountPin, VNode, Xattr, XattrSet},
 };
 use crate::fs::notify::{self, rules::IN_ATTRIB};
 use crate::ipc::{fd::FileDescriptor, FdKind};
@@ -22,8 +22,8 @@ pub(super) fn dispatch(number: u64, args: [u64; 6]) -> SyscallResult {
 /// What the attributes belong to.
 enum Object {
     /// A file, whether its mount is read-only, and what tells of a change of it when
-    /// that is watched.
-    File(Arc<VNode>, bool, Option<Named>),
+    /// that is watched. The last is the use of the mount, for a pathname.
+    File(Arc<VNode>, bool, Option<Named>, #[allow(dead_code)] Option<MountPin>),
     /// A socket, with the name of its protocol.
     Socket(&'static [u8]),
 }
@@ -54,14 +54,14 @@ fn target(nr: u64, arg: u64, cred: &Credentials) -> Result<Object, u64> {
             _ => return Err(EOPNOTSUPP as u64),
         };
         let read_only = entry.mount_flags().read_only;
-        return Ok(Object::File(node, read_only, notify::wanted(IN_ATTRIB).then_some(Named::Open(entry))));
+        return Ok(Object::File(node, read_only, notify::wanted(IN_ATTRIB).then_some(Named::Open(entry)), None));
     }
     let path = userptr::copy_path_bytes_from_user(arg)?;
     if path.is_empty() {
         return Err(ENOENT as u64);
     }
     let follow = !matches!(nr, LSETXATTR | LGETXATTR | LLISTXATTR | LREMOVEXATTR);
-    let resolved = metadata::resolve_at(AT_FDCWD, &path, follow, cred)?;
+    let mut resolved = metadata::resolve_at(AT_FDCWD, &path, follow, cred)?;
     // proc_pid_fd(5): the link leads to the open object itself.
     if let (Target::Virtual, Some(object)) = (resolved.target, resolved.held.as_ref().and_then(|held| socket(&held.kind))) {
         return Ok(object);
@@ -73,7 +73,7 @@ fn target(nr: u64, arg: u64, cred: &Credentials) -> Result<Object, u64> {
             let (_, node) = vfs::names::target(&resolved)?;
             let flags = resolved.mount_flags().ok_or(ENOENT as u64)?;
             let place = if notify::wanted(IN_ATTRIB) { notify::place(&resolved) } else { None };
-            Ok(Object::File(node, flags.read_only, place.map(Named::Path)))
+            Ok(Object::File(node, flags.read_only, place.map(Named::Path), resolved.take_use()))
         }
     }
 }
@@ -124,7 +124,7 @@ fn perform(nr: u64, a: [u64; 6]) -> Result<usize, u64> {
     let object = target(nr, a[0], &cred)?;
     let apply = |op: Xattr<'_>| -> Result<usize, u64> {
         let (node, read_only) = match &object {
-            Object::File(node, read_only, _) => (node, *read_only),
+            Object::File(node, read_only, ..) => (node, *read_only),
             Object::Socket(protocol) => return socket_attribute(protocol, op),
         };
         if matches!(op, Xattr::Set { .. } | Xattr::Remove { .. }) {
@@ -139,8 +139,8 @@ fn perform(nr: u64, a: [u64; 6]) -> Result<usize, u64> {
         let result = node.filesystem.xattr_as(node.ino, op, Some(&cred))?;
         if changes {
             match &object {
-                Object::File(_, _, Some(Named::Path(place))) => place.tell(IN_ATTRIB),
-                Object::File(_, _, Some(Named::Open(entry))) => notify::descriptor(entry, IN_ATTRIB),
+                Object::File(_, _, Some(Named::Path(place)), _) => place.tell(IN_ATTRIB),
+                Object::File(_, _, Some(Named::Open(entry)), _) => notify::descriptor(entry, IN_ATTRIB),
                 _ => {}
             }
         }

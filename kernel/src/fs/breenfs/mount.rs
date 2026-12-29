@@ -157,7 +157,8 @@ pub fn mount_root_volume(
 
 /// The writable BreenFS writer registered as mount `id`, if it is one.
 fn system_writer(id: usize) -> Option<Arc<BreenFs<SystemWait>>> {
-    let fs: Arc<dyn core::any::Any + Send + Sync> = registry::filesystem(id).ok()?;
+    let fs = registry::filesystem(id).ok()?;
+    let fs: Arc<dyn core::any::Any + Send + Sync> = (*fs).clone();
     fs.downcast::<BreenFs<SystemWait>>().ok()
 }
 

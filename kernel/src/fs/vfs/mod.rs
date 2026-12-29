@@ -69,7 +69,7 @@ pub mod mount_ops;
 #[cfg(not(test))]
 pub mod unmount;
 #[cfg(not(test))]
-pub use mount::*;
+pub use {mount::*, unmount::shutdown};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NodeKind {

@@ -9,6 +9,11 @@ pub mod unmount;
 pub const BY_ROOT: (crate::fs::attrs::Kuid, crate::fs::attrs::Kgid) =
     (crate::fs::attrs::Kuid::ROOT, crate::fs::attrs::Kgid::ROOT);
 
+/// The mount that each filesystem was made as.
+pub fn storages() -> Vec<usize> {
+    mount::filesystems().unwrap().iter().map(|one| one.storage).collect()
+}
+
 /// The one mount table that the tests of this process share.
 pub static TEST_MOUNTS: TestMounts = TestMounts(std::sync::Mutex::new(()));
 

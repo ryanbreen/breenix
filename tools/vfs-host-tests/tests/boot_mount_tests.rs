@@ -449,7 +449,7 @@ fn root_volume_unmount_releases_staging_custody() {
     let beside = dir(paired, b"beside", 0o040755);
     let place = crate::mount_ops::Place {
         path: b"/run/breenix/paired/beside".to_vec(), cover: (run_id, beside), parent: (run_id, paired),
-        custody: run.open(beside).unwrap(), claim: None,
+        custody: run.open(beside).unwrap(), claim: None, on: None,
     };
     crate::mount_ops::bind(id, draft.open(staged_root).unwrap(), place, false).unwrap();
     let bound = mount::find_mount("/run/breenix/paired/beside").unwrap();
@@ -539,7 +539,7 @@ fn cutover_serves_the_generation_with_writable_system_binds_and_home() {
     assert!(!flags("/home").read_only);
     assert!(flags("/home").nosuid);
     assert!(flags("/home").nodev);
-    assert_eq!(mount::storage_mounts().unwrap(), [root_id, home_id]);
+    assert_eq!(crate::statfs_support::storages(), [root_id, home_id]);
     let mut ids = Vec::new();
     let mut writer = None;
     for name in ["root", "etc", "var", "opt", "srv", "tmp", "run"] {

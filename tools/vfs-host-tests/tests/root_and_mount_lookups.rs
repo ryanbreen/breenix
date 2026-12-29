@@ -369,7 +369,8 @@ fn every_mount_of_one_filesystem_has_fast_lookups_and_its_own_flags() {
             let found = resolve_from(path, true, None, &own()).unwrap();
             (found.mount().unwrap().0, found.path)
         });
-        assert_eq!((found, shown.as_slice(), reads), (mount, path, 1), "{name}");
+        // One question, and the use of a mount other than the root's.
+        assert_eq!((found, shown.as_slice(), reads), (mount, path, 1 + u64::from(mount != tree.root)), "{name}");
         let found = resolve_from(path, true, None, &own()).unwrap();
         assert_eq!(found.exec_flags(registry::INITIAL), Some(flags), "{name}");
         assert_eq!(registry::may_write(mount).is_err(), flags.read_only, "{name}");
@@ -426,7 +427,7 @@ fn a_mount_on_a_mount_is_what_a_pathname_finds_until_it_goes() {
     let root = tree.fs.root().unwrap();
     let caller = Caller::new();
     let on = |(id, ino): (usize, u64)| mount_ops::Place {
-        path: b"/a".to_vec(), cover: (id, ino), parent: (id, ino), custody: Arc::new(()), claim: None,
+        path: b"/a".to_vec(), cover: (id, ino), parent: (id, ino), custody: Arc::new(()), claim: None, on: None,
     };
     let filled = |name: &[u8]| {
         let (id, ino) = opened(b"/a", &own()).unwrap();

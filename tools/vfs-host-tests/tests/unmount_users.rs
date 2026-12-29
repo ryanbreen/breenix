@@ -149,9 +149,10 @@ impl BlockDevice for Breaking {
 }
 
 /// Defect: BreenFS calls it a success when it stops without having written everything, and
-/// so an unmount of either kind dropped what the disk had not taken, and told nobody.
+/// so an unmount of either kind dropped what the disk had not taken, and told nobody. An
+/// ordinary one keeps it, and who gives it up is told in the log.
 #[test]
-fn what_a_failed_volume_could_not_write_is_not_dropped() {
+fn what_a_failed_volume_could_not_write_is_not_dropped_in_silence() {
     let _serial = TEST_MOUNTS.lock();
     let disk = Arc::new(Breaking(crate::writable_owner::fixture(), Default::default()));
     let fs = mounted(disk.clone(), 4_486);
@@ -170,12 +171,15 @@ fn what_a_failed_volume_could_not_write_is_not_dropped() {
         assert!(registry::enter((0, 4_486)).is_some());
         read();
     }
+    let lost = || unmount::kernel::LOST.take().len();
+    let user = registry::pin(4_486).unwrap();
     assert_eq!(unmount(4_486, MNT_DETACH), Ok(()));
     assert!(registry::enter((0, 4_486)).is_none());
-    assert!(unmount::end_idle().is_some(), "it is asked again later");
-    assert!(registry::filesystem(4_486).is_ok());
+    assert_eq!((unmount::end_idle(), lost()), (None, 0));
     read();
-    registry::unmount(4_486, true).unwrap();
+    drop(user);
+    assert_eq!((unmount::end_idle(), lost()), (None, 1));
+    assert!(registry::filesystem(4_486).is_err());
 }
 
 /// A frozen volume (fsfreeze(8)) stays frozen when its unmount is refused, and

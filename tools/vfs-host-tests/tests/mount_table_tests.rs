@@ -4,7 +4,7 @@ use crate::{
     errno::Errno,
     host_mounts::Fixture,
     mount_table::{Claimed, Entry, MountTable, Propagation, PutOld, Taken, INITIAL},
-    syscall_errno::{EBUSY, EINVAL, ELOOP, ENOENT},
+    syscall_errno::{EAGAIN, EBUSY, EINVAL, ELOOP, ENOENT},
     vfs::{FileSystem, NewNode, RenameMode},
 };
 
@@ -516,11 +516,11 @@ fn a_mount_keeps_its_place_while_its_filesystem_ends() {
     drop(user);
     assert_eq!(take(&mut table), Ok(true));
     assert_eq!((table.enter((root, 10)), table.pin(id).err()), (Some((id, 1)), Some(Errno(ENOENT))));
-    assert_eq!((table.ending_in(INITIAL), table.is_ending(id)), (Some(id), true));
-    assert_eq!((take(&mut table), mount_there(&mut table)), (Err(Errno(EBUSY)), Err(Errno(EBUSY))));
+    assert!(table.is_ending(id));
+    assert_eq!((take(&mut table), mount_there(&mut table)), (Err(Errno(EAGAIN)), Err(Errno(EBUSY))));
     assert_eq!(table.relocate(id, b"/b".to_vec(), (root, 11), (root, 2), None).err(), Some(Errno(EBUSY)));
     assert_eq!(table.put_back(id, 0), None);
-    assert_eq!(table.ending_in(INITIAL), None);
+    assert!(!table.is_ending(id));
     assert_eq!((table.enter((root, 10)), table.pin(id).err()), (Some((id, 1)), None));
     // Detached while it ends, it is not put back where it was, and is asked again.
     assert_eq!(take(&mut table), Ok(true));
@@ -550,7 +550,7 @@ fn ended(table: &mut MountTable<()>) -> Vec<usize> {
     let mut ids = Vec::new();
     while let Some(id) = table.idle(0, u64::MAX) {
         if let Taken::Ending = table.take(id, |_| Ok(true)).unwrap() {
-            table.finish(id).unwrap();
+            while table.finish(id).unwrap().is_some() {}
         }
         ids.push(id);
     }

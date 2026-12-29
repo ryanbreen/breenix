@@ -1,6 +1,6 @@
 //! Mount identity and traversal, independent of the kernel's locking and backends.
 use crate::fs::{attrs::MountFlags, errno::Errno};
-use crate::syscall::errno::{EBUSY, EINVAL, ELOOP, ENOENT, ENOMEM, ENOSPC, EPERM};
+use crate::syscall::errno::{EAGAIN, EBUSY, EINVAL, ELOOP, ENOENT, ENOMEM, ENOSPC, EPERM};
 use alloc::{sync::{Arc, Weak}, vec::Vec};
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 
@@ -25,9 +25,15 @@ pub struct MountState {
 }
 
 /// A user's counted reference to a mount: an open file, a mapping, a working or root
-/// directory, and a running program each have one. An ordinary unmount is refused while
-/// there is one (`MountTable::take`), and a detached mount lives until the last goes.
+/// directory, a running program, and a system call that looked a pathname up each have
+/// one. An ordinary unmount is refused while there is one (`MountTable::take`), and a
+/// detached mount lives until the last goes.
 pub type MountPin = Arc<MountState>;
+
+/// The kernel's own counted use of a filesystem, which all of its mounts share: a sync, a
+/// remount, the walk of a shutdown. The end of the filesystem waits for it, and the unmount
+/// of one of several mounts does not.
+pub type Look = Arc<()>;
 
 impl Drop for MountState {
     fn drop(&mut self) {
@@ -170,8 +176,10 @@ pub struct Entry<B> {
     /// Namespace custody is released after removal, outside the table lock.
     pub custody: Option<Arc<dyn Send + Sync>>,
     state: Held,
-    /// The filesystem ends with it now (`MountTable::take`).
-    ending: bool,
+    look: Look,
+    /// The filesystem ends now, with this mount (`MountTable::take`). A copy that was made
+    /// meanwhile has the same number here, and goes or stays with it.
+    ending: Option<usize>,
     /// How often a detached mount's filesystem has refused to end, and when it is asked
     /// again, in nanoseconds.
     refusals: u32,
@@ -211,7 +219,8 @@ impl<B> Entry<B> {
             propagation: Propagation::Private,
             custody: None,
             state: Held::Named(Arc::new(MountState::new(id, flags, || {}))),
-            ending: false,
+            look: Arc::new(()),
+            ending: None,
             refusals: 0,
             ask_at: 0,
             detached_with: 0,
@@ -251,7 +260,12 @@ impl<B> Entry<B> {
 
     /// Whether the mount's filesystem ends now.
     pub fn is_ending(&self) -> bool {
-        self.ending
+        self.ending.is_some()
+    }
+
+    /// Whether something can be mounted on it.
+    fn takes_mounts(&self) -> bool {
+        !self.is_detached() && !self.is_ending()
     }
 
     /// Have no name any more: the root of a namespace of its own, which no process is in and
@@ -305,7 +319,8 @@ impl<B> Entry<B> {
             propagation: self.propagation,
             custody: self.custody.clone(),
             state: Held::Named(Arc::try_new(state).map_err(|_| Errno(ENOMEM))?),
-            ending: false,
+            look: self.look.clone(),
+            ending: self.ending,
             refusals: 0,
             ask_at: 0,
             detached_with: 0,
@@ -379,7 +394,7 @@ impl<B> MountTable<B> {
     }
 
     /// Add a mount, in the namespace of the directory it covers. ENOENT when
-    /// that directory's mount was unmounted meanwhile.
+    /// that directory's mount was unmounted meanwhile, or is being unmounted.
     pub fn insert(&mut self, mut entry: Entry<B>) -> Result<(), Errno> {
         if let Held::Named(state) = &mut entry.state {
             if let Some(state) = Arc::get_mut(state) {
@@ -388,7 +403,7 @@ impl<B> MountTable<B> {
         }
         if let Some((on, _)) = entry.cover {
             entry.space = match self.get(on) {
-                Some(covering) if covering.is_detached() || covering.ending => return Err(Errno(ENOENT)),
+                Some(covering) if !covering.takes_mounts() => return Err(Errno(ENOENT)),
                 Some(covering) => covering.space,
                 None if entry.space != INITIAL => return Err(Errno(ENOENT)),
                 None => INITIAL,
@@ -406,8 +421,17 @@ impl<B> MountTable<B> {
             entry.propagation = Propagation::Shared(0);
         }
         entry.propagation = self.grouped(entry.propagation);
+        self.share_look(&mut entry);
         self.entries.push(entry);
         Ok(())
+    }
+
+    /// Give `entry` the look that the mounts of its filesystem share.
+    fn share_look(&self, entry: &mut Entry<B>) {
+        let storage = entry.storage();
+        if let Some(other) = self.entries.iter().find(|m| m.id != entry.id && m.storage() == storage) {
+            entry.look = other.look.clone();
+        }
     }
 
     /// The mount on whose root directory `entry` is stacked.
@@ -457,7 +481,7 @@ impl<B> MountTable<B> {
     }
 
     fn goes_on(&self, entry: &Entry<B>) -> Result<(), Errno> {
-        let shows = |m: &Entry<B>| !m.ending && m.storage() == entry.storage() && (m.staged || !entry.staged);
+        let shows = |m: &Entry<B>| !m.is_ending() && m.storage() == entry.storage() && (m.staged || !entry.staged);
         if self.entries.iter().any(shows) { Ok(()) } else { Err(Errno(EBUSY)) }
     }
 
@@ -472,11 +496,6 @@ impl<B> MountTable<B> {
                     && (m.parent.is_none() || parent.is_none() || m.parent == parent)
             }
         })
-    }
-
-    /// A mount of namespace `space` whose filesystem ends now.
-    pub fn ending_in(&self, space: usize) -> Option<usize> {
-        self.entries.iter().find(|m| m.space == space && m.ending).map(|m| m.id)
     }
 
     /// The root mount of namespace `space`.
@@ -516,7 +535,7 @@ impl<B> MountTable<B> {
     /// Copy namespace `from` as a new one (mount_namespaces(7), CLONE_NEWNS):
     /// every mount again, with an id and flags of its own, on the copy of the
     /// mount it was on. With `less` the copies are kept as they are (`Entry::kept`).
-    /// No filesystem there may be ending (`ending_in`): a copy would not end with it.
+    /// The copy of a mount whose filesystem ends now ends with it, so nobody waits here.
     /// `share` gives a copy its backend, or none for a mount
     /// the copy leaves out. Returns the new namespace, and each mount with
     /// its copy. An error leaves the table as it was.
@@ -569,8 +588,7 @@ impl<B> MountTable<B> {
     /// Add the bind `top` of a directory of mount `from`, and on it a copy of the
     /// mounts `chosen`, which are below that directory, each with its name from there,
     /// and of every mount on those (mount(2), MS_REC). All of it or, with an error,
-    /// nothing: a mount that is tied is never missing. `share` is `copy_space`'s, and no
-    /// filesystem there may be ending here either.
+    /// nothing: a mount that is tied is never missing. `share` is `copy_space`'s.
     pub fn insert_tree(
         &mut self,
         top: Entry<B>,
@@ -664,8 +682,11 @@ impl<B> MountTable<B> {
         let entering = self.get(new).ok_or(Errno(ENOENT))?;
         let was = self.root(entering.space).ok_or(Errno(EINVAL))?.id;
         // "new_root or put_old is on the current root mount."
-        if new == was || old.cover.0 == was || entering.ending {
+        if new == was || old.cover.0 == was || entering.is_ending() {
             return Err(Errno(EBUSY));
+        }
+        if !self.get(old.cover.0).is_some_and(Entry::takes_mounts) {
+            return Err(Errno(ENOENT));
         }
         // "put_old is not at or underneath new_root."
         if !self.above(old.cover.0).any(|at| at == new) {
@@ -760,7 +781,12 @@ impl<B> MountTable<B> {
     /// The detached mounts that nobody uses any more and whose filesystem does not end
     /// already.
     fn idle_mounts(&self) -> impl Iterator<Item = &Entry<B>> {
-        self.entries.iter().filter(|m| m.is_detached() && !m.ending && m.unused())
+        self.entries.iter().filter(|m| m.is_detached() && !m.is_ending() && m.unused() && !self.is_looked(m))
+    }
+
+    /// Whether a detached mount without a user waits for the end of a look alone.
+    pub fn looked_idle(&self) -> bool {
+        self.entries.iter().any(|m| m.is_detached() && !m.is_ending() && m.unused() && self.is_looked(m))
     }
 
     /// The first of them after `after`, by number, that is to be asked at the time `now`.
@@ -812,8 +838,19 @@ impl<B> MountTable<B> {
 
     /// A reference to mount `id` for a user. ENOENT once an unmount has taken it.
     pub fn pin(&self, id: usize) -> Result<MountPin, Errno> {
-        let entry = self.get(id).filter(|entry| !entry.ending);
+        let entry = self.get(id).filter(|entry| !entry.is_ending());
         entry.and_then(Entry::state).ok_or(Errno(ENOENT))
+    }
+
+    /// Whether the kernel looks at the filesystem that ends with `entry`.
+    fn is_looked(&self, entry: &Entry<B>) -> bool {
+        let own = self.entries.iter().filter(|m| Arc::ptr_eq(&m.look, &entry.look)).count();
+        !entry.staged && !self.is_shared(entry) && Arc::strong_count(&entry.look) > own
+    }
+
+    /// Whether an unmount of mount `id` waits for another one's end, or for a look.
+    pub fn is_held_up(&self, id: usize) -> bool {
+        self.get(id).is_some_and(|entry| entry.is_ending() || self.is_looked(entry))
     }
 
     /// Hold mount `id` for an open file. One opened for writing counts as a
@@ -890,11 +927,11 @@ impl<B> MountTable<B> {
         if moving.cover.is_none() || moving.tied {
             return Err(Errno(EINVAL));
         }
-        if moving.ending {
+        if moving.is_ending() {
             return Err(Errno(EBUSY));
         }
-        // The target's mount can have been unmounted since the walk.
-        if self.get(cover.0).is_none_or(|to| to.space != moving.space) {
+        // The target's mount can have been unmounted since the walk, or be ending.
+        if !self.get(cover.0).is_some_and(|to| to.space == moving.space && to.takes_mounts()) {
             return Err(Errno(ENOENT));
         }
         // "The parent mount of source mount has propagation type MS_SHARED", or an
@@ -930,6 +967,10 @@ impl<B> MountTable<B> {
         let entry = self.get_mut(id).ok_or(Errno(ENOENT))?;
         entry.bind = Some(target);
         entry.root = target.1;
+        let look = self.get(target.0).map(|of| of.look.clone());
+        if let (Some(entry), Some(look)) = (self.get_mut(id), look) {
+            entry.look = look;
+        }
         Ok(())
     }
 
@@ -977,52 +1018,73 @@ impl<B> MountTable<B> {
     pub fn remove(&mut self, id: usize, force: bool) -> Result<Entry<B>, Errno> {
         let at = self.entries.iter().position(|m| m.id == id).ok_or(Errno(ENOENT))?;
         let entry = &self.entries[at];
-        if self.is_covered(entry) || !force && (entry.ending || !entry.unused()) {
+        if self.is_covered(entry) || !force && (entry.is_ending() || !entry.unused()) {
             return Err(Errno(EBUSY));
         }
         Ok(self.entries.remove(at))
     }
 
     /// Whether a filesystem would end with mount `id` if it were unmounted now: EBUSY while
-    /// anybody uses it. `ends` says whether something of its backend must end with its last
-    /// mount, or why that cannot be unmounted.
+    /// anybody uses it, and EAGAIN while another unmount of it is under way (`is_held_up`).
+    /// `ends` says whether something of its backend must end with its last mount, or why that
+    /// cannot be unmounted.
     pub fn would_end(&self, id: usize, ends: impl Fn(&Entry<B>) -> Result<bool, Errno>) -> Result<bool, Errno> {
         let entry = self.get(id).ok_or(Errno(ENOENT))?;
+        if entry.is_ending() {
+            return Err(Errno(EAGAIN));
+        }
         let last = !self.is_shared(entry) && ends(entry)?;
-        if self.is_covered(entry) || entry.ending || !entry.unused() {
+        if self.is_covered(entry) || !entry.unused() {
             return Err(Errno(EBUSY));
         }
         Ok(last)
     }
 
     /// An ordinary unmount of mount `id`, or the end of a detached mount, as `would_end` says.
+    /// EAGAIN too while the kernel looks at what would end.
     pub fn take(&mut self, id: usize, ends: impl Fn(&Entry<B>) -> Result<bool, Errno>) -> Result<Taken<B>, Errno> {
         if !self.would_end(id, ends)? {
             return self.remove(id, false).map(Taken::Gone);
         }
-        self.get_mut(id).ok_or(Errno(ENOENT))?.ending = true;
+        if self.is_held_up(id) {
+            return Err(Errno(EAGAIN));
+        }
+        self.get_mut(id).ok_or(Errno(ENOENT))?.ending = Some(id);
         Ok(Taken::Ending)
     }
 
-    /// The filesystem of mount `id`, which `take` left, has ended.
-    pub fn finish(&mut self, id: usize) -> Option<Entry<B>> {
-        let at = self.entries.iter().position(|m| m.id == id)?;
-        Some(self.entries.remove(at))
+    /// The filesystem of mount `id`, which `take` left, has ended: that mount, and then each
+    /// copy that was made of it meanwhile, until there is none. EBUSY if something is mounted
+    /// on one, which `takes_mounts` refuses.
+    pub fn finish(&mut self, id: usize) -> Result<Option<Entry<B>>, Errno> {
+        let Some(at) = self.entries.iter().position(|m| m.ending == Some(id)) else { return Ok(None) };
+        if self.is_covered(&self.entries[at]) {
+            return Err(Errno(EBUSY));
+        }
+        Ok(Some(self.entries.remove(at)))
     }
 
-    /// The filesystem of mount `id`, which `take` left, goes on at the time `now`, and so does
-    /// the mount. For a detached one, how often that was: it is asked again after a second,
-    /// and later each time, up to a minute.
+    /// The filesystem of mount `id`, which `take` left, goes on at the time `now`, and so do
+    /// the mount and its copies. For a detached one, how often that was: it is asked again
+    /// after a second, and later each time, up to a minute.
     pub fn put_back(&mut self, id: usize, now: u64) -> Option<u32> {
-        let entry = self.get_mut(id)?;
-        entry.ending = false;
-        if !entry.is_detached() {
-            return None;
+        let mut refusals = None;
+        for entry in self.entries.iter_mut().filter(|m| m.ending == Some(id)) {
+            entry.ending = None;
+            if entry.is_detached() {
+                entry.refusals = entry.refusals.saturating_add(1);
+                let seconds = (1u64 << (entry.refusals - 1).min(6)).min(60);
+                entry.ask_at = now.saturating_add(seconds * 1_000_000_000);
+                refusals = refusals.max(Some(entry.refusals));
+            }
         }
-        entry.refusals = entry.refusals.saturating_add(1);
-        let seconds = (1u64 << (entry.refusals - 1).min(6)).min(60);
-        entry.ask_at = now.saturating_add(seconds * 1_000_000_000);
-        Some(entry.refusals)
+        refusals
+    }
+
+    /// The kernel's use of the filesystem that `entry` shows. ENOENT once an unmount has taken
+    /// it.
+    pub fn look(&self, entry: &Entry<B>) -> Result<Look, Errno> {
+        if entry.is_ending() { Err(Errno(ENOENT)) } else { Ok(entry.look.clone()) }
     }
 
     /// Whether the filesystem of mount `id` ends now.

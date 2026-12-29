@@ -192,7 +192,7 @@ reference can happen anywhere, also with a kernel lock held, so it only queues w
 thread `namespaces` then takes its mounts away as `MNT_DETACH` does and frees its IPC objects. That is a moment
 after the last holder's exit or close, not a part of it. A mount that somebody outside still uses (an open file that
 was passed on, for example) ends with that user, and a filesystem ends with its last mount in any namespace, with
-everything written first.
+everything written first. Each filesystem ends in a thread of its own, so a disk that waits holds up no other.
 
 A mount namespace's file can be bound only in an older mount namespace (EINVAL otherwise), and a copy leaves out the
 binds of mount namespaces, so none can hold itself (mount_namespaces(7)).

@@ -51,7 +51,7 @@ pub fn mount_volume(
     }
     fs.volume = Some(Volume { state: fs.superblock.s_state, noatime: options.noatime, sync: options.sync });
     fs.count_mount();
-    let backend = Arc::try_new(Ext2Adapter::new(fs.mount_pin)).map_err(|_| errno("No memory for ext2 mount"))?;
+    let backend = Arc::try_new(Ext2Adapter::of(&fs)).map_err(|_| errno("No memory for ext2 mount"))?;
     writeback::init().map_err(errno)?;
     let slot = take_slot(id).map_err(errno)?;
     let mounted = (|| {
@@ -144,10 +144,6 @@ pub(super) fn remount(pin: MountPin, read_only: bool, data: &[u8]) -> Result<(),
         volume.sync = options.sync;
     }
     Ok(())
-}
-
-pub(super) fn is_volume(pin: MountPin) -> bool {
-    read_mount(pin).is_ok_and(|guard| guard.as_ref().is_some_and(|fs| fs.volume.is_some()))
 }
 
 pub(super) fn stacked(pin: MountPin) -> bool {

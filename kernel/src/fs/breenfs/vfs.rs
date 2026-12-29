@@ -1443,7 +1443,8 @@ struct StopFound {
     // Nor did the commits that were waited for give it any.
     full: bool,
 }
-/// The thread that stops a loop mount (`stop_mount`), and its deadline.
+/// The thread that stops a mount on a loop device, or any as the machine goes
+/// down (`stop_mount`), and its deadline.
 #[derive(Default)]
 struct Stopping {
     thread: core::sync::atomic::AtomicUsize,
@@ -9360,22 +9361,26 @@ impl<W: Wait + 'static> BreenFs<W> {
         }
         Ok(())
     }
-    /// Stage the mapped pages of a loop mount at an orderly shutdown. True if
-    /// the volume had no space for some, which are passed over. This ends 15
-    /// seconds before the deadline, so that the last commit has its time. It is
+    /// Stage the mapped pages at an orderly shutdown. True if the volume had
+    /// no space for some, which are passed over. This ends 15 seconds before
+    /// the deadline on a loop device, and 5 before it on a disk, whose time is
+    /// shorter, so that the last commit has its time. On a disk the pages that
+    /// are left then are passed over too. On a loop device it is
     /// ETIMEDOUT then if this call wrote some pages, so that the next can go on
     /// from there. If it only had pages refused, the next would end the same
     /// way, and a user's stores could refuse each shutdown.
     fn sync_mappings_that_fit(&self, deadline: u64) -> Result<bool, Errno> {
         let stopping = &self.inner.stopping;
-        stopping.deadline.store(deadline.saturating_sub(15_000_000_000), Ordering::Release);
+        let stacked = self.inner.device.stacked();
+        let commit = if stacked { 15_000_000_000 } else { 5_000_000_000 };
+        stopping.deadline.store(deadline.saturating_sub(commit), Ordering::Release);
         stopping.full.store(true, Ordering::Release);
         let mut found = StopFound::default();
         let result = self.stage_in_rounds(&mut found);
         stopping.full.store(false, Ordering::Release);
         stopping.deadline.store(deadline, Ordering::Release);
         match result {
-            Err(Errno(ETIMEDOUT)) if found.full || found.refused && !found.staged => Ok(true),
+            Err(Errno(ETIMEDOUT)) if !stacked || found.full || found.refused && !found.staged => Ok(true),
             result => result.map(|()| found.full),
         }
     }
@@ -11485,21 +11490,22 @@ impl<W: Wait + 'static> BreenFs<W> {
         #[cfg(not(test))]
         let _custody = crate::task::thread::KillCustody::try_enter().ok_or(Errno(EINTR))?;
         let stacked = self.inner.device.stacked();
+        // The machine goes down.
+        let last = removal.is_none();
         // EBUSY while another thread stops this mount.
-        let _stopping = if stacked { Some(self.inner.stopping.enter(deadline)?) } else { None };
+        let _stopping = if stacked || last { Some(self.inner.stopping.enter(deadline)?) } else { None };
         // Mapping writeback can request commits before admission closes below.
         // Those shutdown generations must not perform background reclamation.
         self.inner.state.lock().reap_shutdown = true;
         // Writeback uses mutation admission, so stage before closing it.
         // Pages without space are lost when the machine goes down, whatever
-        // this does. The rest of a loop mount is committed first, as the
-        // filesystem with its file stops next.
+        // this does. The rest is committed first.
         let mut full = false;
         // The freeze wrote everything out, and nothing changed since.
         let frozen = removal.is_some() && self.inner.freeze.is_frozen();
         let mapped = if frozen {
             Ok(())
-        } else if stacked && removal.is_none() {
+        } else if last {
             self.sync_mappings_that_fit(deadline).map(|passed_over| full = passed_over)
         } else {
             self.sync_mappings(Some(deadline))

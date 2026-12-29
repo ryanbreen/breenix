@@ -23,10 +23,26 @@ use core::sync::atomic::Ordering;
 
 pub struct Ext2Adapter {
     mount: MountPin,
+    /// Its sectors, and whether mount(2) made it: what the mount table asks, with its lock
+    /// held, of a filesystem that is mounted. Neither changes, and the guard can wait for the
+    /// disk.
+    #[cfg(not(test))]
+    mounted: Option<(crate::block::claims::Extent, bool)>,
 }
 impl Ext2Adapter {
     pub fn new(mount: MountPin) -> Self {
-        Self { mount }
+        Self {
+            mount,
+            #[cfg(not(test))]
+            mounted: None,
+        }
+    }
+
+    /// The backend of `fs` in the mount table.
+    #[cfg(not(test))]
+    pub fn of(fs: &Ext2Fs) -> Self {
+        let extent = crate::block::BlockDevice::extent(&*fs.device);
+        Self { mount: fs.mount_pin, mounted: Some((extent, fs.volume.is_some())) }
     }
 
     /// No system call writes one.
@@ -415,6 +431,10 @@ impl FileSystem for Ext2Adapter {
     }
 
     fn extent(&self) -> Option<crate::block::claims::Extent> {
+        #[cfg(not(test))]
+        if let Some((extent, _)) = self.mounted {
+            return Some(extent);
+        }
         let guard = read_mount(self.mount).ok()?;
         guard.as_ref().map(|fs| crate::block::BlockDevice::extent(&*fs.device))
     }
@@ -426,7 +446,13 @@ impl FileSystem for Ext2Adapter {
 
     #[cfg(not(test))]
     fn unmountable(&self) -> bool {
-        ext2::volume::is_volume(self.mount)
+        self.mounted.is_some_and(|(_, volume)| volume)
+    }
+
+    #[cfg(not(test))]
+    fn failure(&self) -> Option<(&'static str, i32)> {
+        let guard = read_mount(self.mount).ok()?;
+        guard.as_ref().is_some_and(|fs| fs.check_written().is_err()).then_some(("ext2", EIO))
     }
 
     fn is_whole(&self, node: &VNode) -> Result<bool, Errno> {

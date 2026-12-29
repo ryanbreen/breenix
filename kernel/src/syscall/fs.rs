@@ -4958,7 +4958,7 @@ pub(super) fn set_times(dirfd: i32, path_ptr: u64, times: Option<[UtimeTimespec;
             return by_descriptor(super::metadata::descriptor_entry(dirfd));
         }
         return match super::metadata::cwd_inode(&cred) {
-            Ok((fs, node)) => update_inode_timestamps(fs.as_ref(), node.ino, set_atime, set_mtime, &cred, access),
+            Ok(((fs, node), _on)) => update_inode_timestamps(fs.as_ref(), node.ino, set_atime, set_mtime, &cred, access),
             Err(errno) => SyscallResult::Err(errno),
         };
     }
@@ -5288,13 +5288,13 @@ pub fn sys_fstatfs(fd: i32, buf: u64) -> SyscallResult {
 /// always successful, so an error goes to the console, and the other mounts
 /// are synced all the same; fsync reports a file's own errors.
 pub fn sys_sync() -> SyscallResult {
-    let mounts = match crate::fs::vfs::mount::storage_mounts() {
-        Ok(mounts) => mounts,
+    let mounted = match crate::fs::vfs::mount::filesystems() {
+        Ok(mounted) => mounted,
         Err(error) => return SyscallResult::Err(error.into()),
     };
-    for id in mounts {
-        if let Err(error) = crate::fs::vfs::mount::filesystem(id).and_then(|fs| fs.sync()) {
-            log::error!("sync: a mounted disk was not written in full (errno {})", error.0);
+    for one in mounted {
+        if let Err(error) = one.fs.sync() {
+            log::error!("sync: {}: not written in full (errno {})", one.name, error.0);
         }
     }
     SyscallResult::Ok(0)

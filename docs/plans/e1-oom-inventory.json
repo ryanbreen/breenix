@@ -2837,11 +2837,11 @@
     "info_rows",
     "mount_point",
     "mounts_on",
-    "storage_mounts",
+    "filesystems",
     "virtual_source"
    ],
    "status": "converted",
-   "reason": "Each copy reserves its exact length, and info_rows and storage_mounts reserve a row for every entry under the table's lock."
+   "reason": "Each copy reserves its exact length, and info_rows and filesystems reserve a row for every entry under the table's lock."
   },
   {
    "file": "kernel/src/fs/vfs/mount_ops.rs",

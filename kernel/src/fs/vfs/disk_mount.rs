@@ -8,7 +8,7 @@ use super::{
     mount_table::copy_bytes,
     unmount, FileSystem, MountFlags,
 };
-use crate::block::{claims::{look_or_claim, Claim, Extent, Found}, loops, mount_device::MountDevice};
+use crate::block::{claims::{look_or_claim, Claim, Found}, loops, mount_device::MountDevice};
 use crate::fs::{devfs::disks, errno::Errno, fat::Fat, permissions::Credentials, FORMATS};
 use crate::syscall::{errno::*, userptr};
 use alloc::{boxed::Box, sync::Arc, vec::Vec};
@@ -57,7 +57,7 @@ pub fn mount(kind: &'static str, source: u64, target: u64, flags: MountFlags, wo
     // read with it, and with no lock held.
     let (device, claim) = loop {
         let seen = unmount::ends();
-        let (shown, refused) = match look_or_claim(|| mounted(extent).map_err(u64::from), || disks::claimed(node, Claim::volume)) {
+        let (shown, refused) = match look_or_claim(|| Ok(registry::on_disk(extent)), || disks::claimed(node, Claim::volume)) {
             // One whose last mount has gone is not joined while it still writes: the disk
             // is mounted again after that.
             Ok(Found::Mounted(shown)) if unmount::wait_ended(shown)? => continue,
@@ -113,15 +113,9 @@ fn join(
         return Err(EBUSY as u64);
     }
     let root = from.fs.root()?;
-    let mut entry = entry(from.fs, root, flags.read_only)?;
+    let mut entry = entry((*from.fs).clone(), root, flags.read_only)?;
     entry.device_id = from.device_id;
     entry.bind = Some((from.storage, root));
     entry.subtree = true;
     Ok(registry::register_with(|table| table.insert_beside(entry))?)
-}
-
-/// A mount of the filesystem on these sectors.
-fn mounted(extent: Extent) -> Result<Option<usize>, Errno> {
-    let on = |id: &usize| registry::filesystem(*id).is_ok_and(|fs| fs.extent() == Some(extent));
-    Ok(registry::storage_mounts()?.into_iter().find(on))
 }

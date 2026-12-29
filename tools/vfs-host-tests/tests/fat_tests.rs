@@ -31,7 +31,7 @@ const ROOT: u64 = 1;
 const NOW: u64 = 1_798_459_200;
 
 #[derive(Clone)]
-struct Disk(Arc<Mutex<Vec<u8>>>);
+pub(crate) struct Disk(Arc<Mutex<Vec<u8>>>);
 
 impl Disk {
     fn bytes(&self) -> Vec<u8> {
@@ -334,7 +334,7 @@ fn split<'a>(fs: &Fat, path: &'a str) -> (u64, &'a str) {
 
 /// Unmount, and look at what is on the disk.
 fn finish(fs: Arc<Fat>, format: Format, disk: &Disk) -> Tree {
-    fs.shutdown("", 0).unwrap();
+    fs.shutdown("", u64::MAX).unwrap();
     assert_eq!(fs.failure(), None);
     let bytes = disk.bytes();
     assert_eq!(bytes[if format.bits == 32 { 65 } else { 37 }] & 1, 0, "not said to be unmounted");
@@ -557,7 +557,7 @@ fn damaged(format: Format) {
         if let Ok(fs) = mounted(&disk, "") {
             some += 1;
             use_all(&fs);
-            let _ = fs.shutdown("", 0);
+            let _ = fs.shutdown("", u64::MAX);
         }
     }
     assert!(some > 4000, "only {some} of the damaged disks were mounted");
@@ -653,7 +653,7 @@ fn short_names_show_as_the_mount_says() {
         for name in names {
             assert!(fs.lookup(ROOT, name.as_bytes()).is_ok(), "{name}");
         }
-        fs.shutdown("", 0).unwrap();
+        fs.shutdown("", u64::MAX).unwrap();
     }
 }
 
@@ -767,7 +767,7 @@ fn only_a_clean_disk_is_marked_clean() {
         // The machine stops here.
         drop(fs);
         let fs = mounted(&disk, "").unwrap();
-        fs.shutdown("", 0).unwrap();
+        fs.shutdown("", u64::MAX).unwrap();
         assert_eq!(disk.bytes()[at] & 1, 1, "{format:?}");
     }
 }
@@ -933,7 +933,7 @@ fn cut_on(format: Format, disk: Disk, work: impl FnOnce(&Fat, &mut dyn FnMut(Vec
     let options = FatOptions::parse(b"", FatOptions::of(3, 4, 0o022)).unwrap();
     let fs = Fat::new(7, Box::new(recorder.clone()), options, false).unwrap();
     work(&fs, &mut |files| recorder.events.lock().unwrap().push(Event::Named(files)));
-    fs.shutdown("", 0).unwrap();
+    fs.shutdown("", u64::MAX).unwrap();
     drop(fs);
     Checker::check(format, &recorder.disk.bytes());
     let (mut settled, mut waiting, mut named) = (now.clone(), Vec::new(), Vec::new());
@@ -1400,6 +1400,22 @@ fn a_removal_alone_leaves_the_right_count_of_free_clusters() {
     assert!(finish(fs, format, &disk).is_empty());
 }
 
+/// A filesystem for mount `id` with a file that is only in memory, and its disk.
+pub(crate) fn unwritten(id: usize) -> (Arc<Fat>, Disk) {
+    let disk = FAT16.make();
+    let options = FatOptions::parse(b"", FatOptions::of(3, 4, 0o022)).unwrap();
+    let fs = Fat::new(id, Box::new(disk.clone()), options, false).unwrap();
+    write(&fs, &file(&fs, ROOT, "f").unwrap(), 0, b"some bytes").unwrap();
+    (fs, disk)
+}
+
+/// What that file holds on the disk, if it is there.
+pub(crate) fn on_disk(disk: &Disk) -> Option<Vec<u8>> {
+    let fs = mounted(disk, "").unwrap();
+    let node = fs.open(fs.lookup(ROOT, b"f").ok()?).unwrap();
+    Some(read(&fs, &node, 0, 100).unwrap())
+}
+
 /// A disk on which writes to some sectors fail.
 #[derive(Clone)]
 struct Failing(Disk, Arc<Mutex<std::ops::Range<u64>>>);
@@ -1438,7 +1454,7 @@ fn a_write_that_fails_later_is_told_until_the_end() {
         for _ in 0..2 {
             assert_eq!(fs.sync(), Err(Errno(EIO)));
             assert_eq!(fs.fsync(&node, false), Err(Errno(EIO)));
-            assert_eq!(fs.shutdown("", 0), Err(Errno(EIO)));
+            assert_eq!(fs.shutdown("", u64::MAX), Err(Errno(EIO)));
         }
         assert!(fs.failure().is_some() && fs.read_only().unwrap());
         assert_eq!(write(&fs, &node, 0, b"more"), Err(Errno(EROFS)));
@@ -1448,14 +1464,15 @@ fn a_write_that_fails_later_is_told_until_the_end() {
     }
 }
 
-/// umount2(2): a filesystem that failed stays, with EIO, also when force is asked for,
-/// which gives up a daemon's data alone. MNT_DETACH takes its name away, and it is kept
-/// with what it could not write.
+/// umount2(2): a filesystem that stopped for good stays, with EIO, until it is given up:
+/// by MNT_FORCE, or by the last user's end after MNT_DETACH. The log then says so, once.
 #[test]
-fn a_failed_filesystem_never_gives_its_data_up() {
+fn a_failed_filesystem_is_given_up_by_force_and_with_its_last_user() {
     use crate::statfs_support::{mount as registry, unmount, TEST_MOUNTS};
     let _serial = TEST_MOUNTS.lock();
-    for failed_before in [false, true] {
+    for (failed_before, given_up) in [
+        (false, unmount::MNT_FORCE), (true, unmount::MNT_FORCE), (false, unmount::MNT_DETACH), (true, unmount::MNT_DETACH),
+    ] {
         let disk = Failing(FAT16.make(), Arc::new(Mutex::new(0..0)));
         let options = FatOptions::parse(b"", FatOptions::of(3, 4, 0o022)).unwrap();
         let fs = Fat::new(4_715, Box::new(disk.clone()), options, false).unwrap();
@@ -1471,19 +1488,48 @@ fn a_failed_filesystem_never_gives_its_data_up() {
             assert_eq!(fs.service(), Err(Errno(EIO)));
         }
         let was = disk.0.bytes();
-        for flags in [0, 0, unmount::MNT_FORCE] {
-            assert_eq!(unmount::unmount(4_715, flags), Err(Errno(EIO)));
+        for _ in 0..2 {
+            assert_eq!(unmount::unmount(4_715, 0), Err(Errno(EIO)));
             assert_eq!(listed(&fs, ROOT), ["f"], "the refused unmount lost the file");
             assert_eq!(registry::enter((0, 4_715)).map(|_| ()), Some(()), "and its place");
         }
-        assert_eq!(unmount::unmount(4_715, unmount::MNT_DETACH), Ok(()));
-        assert!(registry::enter((0, 4_715)).is_none());
-        assert!(unmount::end_idle().is_some(), "it is asked again later");
-        assert_eq!(listed(&fs, ROOT), ["f"]);
+        let lost = || unmount::kernel::LOST.take().len();
+        let user = registry::pin(4_715).unwrap();
+        if given_up == unmount::MNT_FORCE {
+            assert_eq!((unmount::unmount(4_715, given_up), lost()), (Err(Errno(EBUSY)), 0), "with a user");
+            drop(user);
+            assert_eq!(unmount::unmount(4_715, given_up), Ok(()));
+        } else {
+            assert_eq!((unmount::unmount(4_715, given_up), lost()), (Ok(()), 0));
+            assert_eq!((listed(&fs, ROOT), registry::enter((0, 4_715)).is_some()), (vec!["f".to_string()], false));
+            drop(user);
+            assert_eq!(unmount::end_idle(), None, "nothing is to be asked again");
+        }
+        assert!(registry::filesystem(4_715).is_err());
+        assert_eq!(lost(), 1);
         assert!(fs.failure().is_some());
         assert!(disk.0.bytes() == was);
-        registry::unmount(4_715, true).unwrap();
     }
+}
+
+/// A filesystem that is unmounted has ten seconds to stop, FAT as every other. Defect: it
+/// never looked at the clock. What it could not begin in time is still there.
+#[test]
+fn a_shutdown_past_its_deadline_begins_nothing_more() {
+    use crate::time::SINCE_BOOT;
+    const SECOND: u64 = 1_000_000_000;
+    let disk = FAT16.make();
+    let fs = mounted(&disk, "").unwrap();
+    write(&fs, &file(&fs, ROOT, "f").unwrap(), 0, b"some bytes").unwrap();
+    SINCE_BOOT.set(11);
+    let was = disk.bytes();
+    assert_eq!(fs.shutdown("", 11 * SECOND), Err(Errno(ETIMEDOUT)));
+    assert!(disk.bytes() == was && fs.failure().is_none());
+    write(&fs, &file(&fs, ROOT, "g").unwrap(), 0, b"more").unwrap();
+    assert_eq!(fs.shutdown("", 12 * SECOND), Ok(()));
+    let mut names = listed(&mounted(&disk, "").unwrap(), ROOT);
+    names.sort_unstable();
+    assert_eq!(names, ["f", "g"]);
 }
 
 #[test]

@@ -376,14 +376,14 @@ impl InitLaunch {
         }
         // /proc/1/exe names this file, resolved before the launch masks
         // interrupts and takes the process manager.
-        let (mount, _, node, path) = kernel::fs::namei::resolve_file(&self.path)
+        let file = kernel::fs::namei::resolve_file(&self.path)
             .map_err(|_| "init pathname does not resolve")?;
-        let exe = kernel::fs::vfs::exec::Executable::new(mount.0, node, &path)
+        let exe = kernel::fs::vfs::exec::Executable::new(file.mount.0, file.node.clone(), &file.path)
             .map_err(|_| "init file refused")?;
         splash::stage(Stage::StartingPid1);
         splash::set_status(format_args!("Starting {}", shown));
         splash::first_process_started();
-        start_init_from_elf(elf_data, &self.path, exe, &path, &argv)
+        start_init_from_elf(elf_data, &self.path, exe, &file.path, &argv)
     }
 }
 

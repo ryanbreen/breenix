@@ -2139,7 +2139,7 @@ fn mount_root_with_flags(
     // The backend and the registration, which can be refused, come before
     // activation writes s_state (E1-15 review M2). Lookups through the new
     // entries wait on this slot's guard until the install below.
-    let backend = alloc::sync::Arc::try_new(adapter::Ext2Adapter::new(fs.mount_pin))
+    let backend = alloc::sync::Arc::try_new(adapter::Ext2Adapter::of(&fs))
         .map_err(|_| "No memory for ext2 mount")?;
     crate::fs::vfs::mount::register_with(|table| {
         backend.register_root(&fs, flags, table,
@@ -2362,7 +2362,7 @@ fn mount_home_device(device: alloc::boxed::Box<dyn BlockDevice>) -> Result<alloc
     let mut fs = fs;
     // The backend and the mount path are allocated before activation writes
     // s_state (E1-15).
-    let backend = alloc::sync::Arc::try_new(adapter::Ext2Adapter::new(fs.mount_pin))
+    let backend = alloc::sync::Arc::try_new(adapter::Ext2Adapter::of(&fs))
         .map_err(|_| "No memory for ext2 mount")?;
     let path = adapter::owned(b"/home").map_err(|_| "No memory for ext2 mount")?;
     let flags = adapter::Ext2Adapter::mount_flags(&fs, crate::fs::vfs::mount::HOME_FLAGS);
@@ -2400,7 +2400,7 @@ fn mount_explicit_device(
     let mut fs = Ext2Fs::new(device, point.id).map_err(errno::errno)?;
     // The backend and the mount path are allocated before activation writes
     // s_state (E1-15).
-    let backend = alloc::sync::Arc::try_new(adapter::Ext2Adapter::new(fs.mount_pin))
+    let backend = alloc::sync::Arc::try_new(adapter::Ext2Adapter::of(&fs))
         .map_err(|_| crate::fs::errno::Errno(crate::syscall::errno::ENOMEM))?;
     let path = adapter::owned(point.path.as_bytes())?;
     let root = fs.namespace.root.into();

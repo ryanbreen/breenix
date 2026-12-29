@@ -10,6 +10,8 @@
 //! A walk pins each inode through the filesystem interface before releasing
 //! lookup exclusion. Frames retain those pins while the walk uses them. A
 //! terminal attribute lookup can copy a validated snapshot without a pin.
+//! The answer is a counted use of the mount it is on (`Resolved::on`, which
+//! `walk_with_unlink` takes), so no unmount takes that away while a call acts on it.
 //! Namespace edits retain the entry's parent for the calling operation.
 //!
 //! The working directory is a directory, not a string: a filesystem directory is
@@ -159,6 +161,9 @@ pub struct Resolved<P = String> {
     /// For a native target, or an absent name, the inode of the directory that has
     /// the name; 0 for the root of a mount.
     pub(crate) parent: u64,
+    /// The use of the mount of `target`. None for a virtual filesystem, and for a followed
+    /// descriptor, which has its own (`held`).
+    on: Option<MountPin>,
 }
 
 impl Resolved {
@@ -254,6 +259,11 @@ impl<P> Resolved<P> {
         self.entry_dir.as_ref()
     }
 
+    /// The use of the mount, for who keeps less than this, or keeps this for longer: a mount
+    /// is what keeps the one below it, and not the name it was mounted by (`mount_ops`).
+    pub(crate) fn take_use(&mut self) -> Option<MountPin> {
+        self.on.take()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -475,6 +485,7 @@ pub(crate) fn resolve_descriptor(
         virtual_mount: None,
         namespace_root,
         parent: 0,
+        on: None,
     };
     if let Some((mount, node)) = crate::fs::procfs::held_node(&held) {
         let attrs = node.filesystem.getattr(node.ino)?;
@@ -798,7 +809,7 @@ fn walk_with(path: &str, mode: Mode, start: Option<WorkingDir>, cred: &super::pe
         trailing_slash: raw.trailing_slash, virtual_absent: raw.virtual_absent,
         terminal_attrs: raw.terminal_attrs, pin: raw.pin, entry_dir: raw.entry_dir, held:raw.held,
         entered: raw.entered, virtual_mount: raw.virtual_mount, namespace_root: raw.namespace_root,
-        parent: raw.parent })
+        parent: raw.parent, on: raw.on })
 }
 /// Byte-preserving path resolution for AF_UNIX, including non-UTF-8 components.
 /// Creation holds the parent, lookup holds the target, exactly as the text API.
@@ -869,11 +880,40 @@ fn walk_with_unlink(
         let mut edited = false;
         let result = walk_in(&view, &mut edited, path, mode, start.as_ref(), cred, unlink);
         // An unlink callback that answered checked the view just before it.
-        if edited || !view.stale() {
+        if edited {
             return result;
         }
+        let mut result = result;
+        let gone = use_mount(&view, &mut result);
+        // Read after the use is counted: an unmount came before it, or finds it.
+        if !view.stale() {
+            return if gone.is_none() { result } else { Err(ENOENT as u64) };
+        }
     }
-    walk_in(&mounts::NamespaceView::live(cred.space), &mut false, path, mode, start.as_ref(), cred, unlink)
+    let view = mounts::NamespaceView::live(cred.space);
+    let mut before = None;
+    loop {
+        let mut result = walk_in(&view, &mut false, path, mode, start.as_ref(), cred, unlink);
+        let Some(gone) = use_mount(&view, &mut result) else { return result };
+        // An unmount came between. What is there now is there for the next walk.
+        if !mounts::wait_ended(gone)? && before.replace(gone) == Some(gone) {
+            return Err(ENOENT as u64);
+        }
+    }
+}
+
+/// Count the use of the mount that `result` leads to (`Resolved::on`), or give the mount
+/// that an unmount has taken.
+fn use_mount(view: &mounts::NamespaceView, result: &mut Result<Option<Resolved<Vec<u8>>>, u64>) -> Option<usize> {
+    let Ok(Some(found)) = result else { return None };
+    let mount = match found.target {
+        _ if found.held.is_some() => return None,
+        Target::Inode { mount, .. } | Target::Absent { mount, .. } => mount.0,
+        Target::User { mount, .. } => mount as usize,
+        Target::Virtual => return None,
+    };
+    found.on = view.pin(mount).ok();
+    found.on.is_none().then_some(mount)
 }
 
 /// Whether `path` starts at the root directory, and not at a directory that the caller
@@ -1127,7 +1167,7 @@ fn walk_in(
                         if path.len() >= PATH_MAX { return Err(ENAMETOOLONG as u64); }
                         return Ok(Some(Resolved { path, target: Target::User { mount, node: 0, parent: Some(dir) },
                             final_part, trailing_slash, virtual_absent: false, terminal_attrs: None,
-                            pin: None, entry_dir: None, held:None, entered: None, virtual_mount: None, namespace_root: view.root(), parent: 0 }));
+                            pin: None, entry_dir: None, held:None, entered: None, virtual_mount: None, namespace_root: view.root(), parent: 0, on: None }));
                     }
                     Err(errno) => return Err(errno),
                 }
@@ -1210,6 +1250,7 @@ fn walk_in(
                                 virtual_mount: None,
                                 namespace_root: view.root(),
                                 parent: 0,
+                                on: None,
                             }));
                         }
                         crate::fs::devfs::links::target(path)
@@ -1267,12 +1308,13 @@ fn walk_in(
                     // Edit only on the table as it still is: a stale view
                     // returns here and walk_with_unlink starts again, on a
                     // new view or on the live one, whose `stale` is false.
+                    let on = view.pin(mount.0);
                     if view.stale() {
                         return Err(crate::syscall::errno::EAGAIN as u64);
                     }
                     #[cfg(all(target_arch = "aarch64", feature = "profile"))]
                     entry_piece(crate::profile::WORK_UW_LENGTH, crate::profile::WORK_UW_LENGTH);
-                    let answered = may_unlink(mount).then(|| unlink(&parent_node, &name)).flatten();
+                    let answered = (on.is_ok() && may_unlink(mount)).then(|| unlink(&parent_node, &name)).flatten();
                     #[cfg(all(target_arch = "aarch64", feature = "profile"))]
                     entry_piece(crate::profile::WORK_UW_BACKEND, crate::profile::WORK_UW_BACKEND);
                     if let Some(result) = answered {
@@ -1335,6 +1377,7 @@ fn walk_in(
                         virtual_mount: None,
                         namespace_root: view.root(),
                         parent: dir,
+                        on: None,
                     }));
                 };
                 let ino = inode.ino;
@@ -1484,6 +1527,7 @@ fn walk_in(
         virtual_mount: through,
         namespace_root: view.root(),
         parent,
+        on: None,
     }))
 }
 
@@ -1500,6 +1544,7 @@ fn unlink_cached_prefix(
     unlink: &TerminalUnlink<'_>,
 ) -> Option<Result<(), u64>> {
     let (mount, parent, name) = path_prefix::parent(view, cached_start(root)?, path, cred)?;
+    let _on = view.pin(mount).ok()?;
     if !search_cached_parent(view, mount, &parent, name, cred) || view.covers_files() || view.stale()
         || !may_unlink(Mount(mount))
     {
@@ -1545,6 +1590,7 @@ fn unlink_held_name(
         return Some(Err(error));
     }
     // Edit only on the table as it still is, as the full walk does.
+    let _on = view.pin(mount.0).ok()?;
     if view.stale() || !may_unlink(mount) {
         return None;
     }
@@ -1616,6 +1662,7 @@ fn walk_cached_prefix(
         virtual_mount: None,
         namespace_root: view.root(),
         parent: directory,
+        on: None,
     }))
 }
 
@@ -1630,21 +1677,22 @@ fn below(root: Result<Vec<u8>, u64>, path: &[u8]) -> Result<Vec<u8>, u64> {
     Ok(whole)
 }
 
-/// Resolve `path`, following symlinks, to an existing filesystem inode, as a
-/// program loader needs. The handle holds the inode while it is read; the
-/// pathname is the inode's physical absolute pathname.
-pub fn resolve_file(path: &str) -> Result<(Mount, u64, Arc<VNode>, Vec<u8>), u64> {
-    resolve_file_bytes(path.as_bytes())
+/// An existing filesystem inode, and the use of its mount.
+pub struct FoundFile {
+    pub mount: Mount,
+    /// Holds the inode while it is read.
+    pub node: Arc<VNode>,
+    /// The inode's physical absolute pathname.
+    pub path: Vec<u8>,
+    _on: Option<MountPin>,
 }
 
-/// `resolve_file` for a POSIX byte pathname, which may hold any byte but NUL.
-pub(crate) fn resolve_file_bytes(path: &[u8]) -> Result<(Mount, u64, Arc<VNode>, Vec<u8>), u64> {
-    let resolved = resolve_bytes(path, true)?;
-    match resolved.target {
-        Target::Inode { mount, ino, .. } => resolved
-            .pin
-            .map(|pin| (mount, ino, pin, resolved.path))
-            .ok_or(EIO as u64),
+/// Resolve `path`, following symlinks, to an existing filesystem inode, as a
+/// program loader needs.
+pub fn resolve_file(path: &str) -> Result<FoundFile, u64> {
+    let Resolved { target, pin, path, on, .. } = resolve_bytes(path.as_bytes(), true)?;
+    match target {
+        Target::Inode { mount, .. } => Ok(FoundFile { mount, node: pin.ok_or(EIO as u64)?, path, _on: on }),
         Target::Absent { .. } => Err(ENOENT as u64),
         Target::Virtual | Target::User { .. } => Err(crate::syscall::errno::EACCES as u64),
     }

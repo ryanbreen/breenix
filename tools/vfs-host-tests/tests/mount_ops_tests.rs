@@ -19,6 +19,8 @@ use std::sync::Arc;
 
 #[path = "root_and_mount_lookups.rs"]
 mod root_and_mount_lookups;
+#[path = "ending_mounts.rs"]
+mod ending_mounts;
 
 const RW: MountFlags = MountFlags { read_only: false, nosuid: false, nodev: false, noexec: false };
 const RO: MountFlags = MountFlags { read_only: true, ..RW };
@@ -61,7 +63,7 @@ impl Tree {
 
     fn try_place(&self, on: usize, parent: u64, node: Arc<VNode>, path: &[u8]) -> Result<Place, Errno> {
         let claim = registry::mounting(on, node.ino)?;
-        Ok(Place { path: path.to_vec(), cover: (on, node.ino), parent: (on, parent), custody: node, claim: Some(claim) })
+        Ok(Place { path: path.to_vec(), cover: (on, node.ino), parent: (on, parent), custody: node, claim: Some(claim), on: None })
     }
 
     fn at_root(&self, name: &[u8]) -> Place {
@@ -87,7 +89,7 @@ fn directory(fs: &dyn FileSystem, parent: u64, name: &[u8]) -> u64 {
 fn root_of(id: usize) -> (Arc<dyn FileSystem>, Arc<VNode>) {
     let fs = registry::filesystem(id).unwrap();
     let node = fs.open(registry::root_inode(id).unwrap()).unwrap();
-    (fs, node)
+    ((*fs).clone(), node)
 }
 
 #[test]
@@ -190,7 +192,8 @@ fn a_directory_is_entered_or_its_mount_goes() {
 /// Defect: a mount was hidden while its filesystem ended, and a program that opened a file
 /// by its name then had the file that the mount covers, also when the filesystem could not
 /// end and the mount came back. The mount is as before while what is dirty is written, and a
-/// walk waits while the filesystem stops. So does a copy of the namespace.
+/// walk waits while the filesystem stops, also one in a copy of the namespace that is made
+/// then. The copy itself waits for nobody.
 #[test]
 fn a_walk_waits_to_see_whether_a_mount_goes() {
     use std::{sync::mpsc::channel, time::Duration};
@@ -198,40 +201,27 @@ fn a_walk_waits_to_see_whether_a_mount_goes() {
     for refused in [true, false] {
         let id = registry::allocate_id().unwrap();
         let (fs, gate) = crate::fat_tests::waiting(id);
-        let Place { path, cover, parent, custody, claim } = tree.at_root(b"a");
-        let fs = registry::Backend::Fs(fs);
-        let mut entry = registry::MountPoint::new(id, path, "vfat", RW, fs, 1, Some(cover), Some(parent));
-        entry.custody = Some(custody);
-        registry::register(entry).unwrap();
-        drop(claim);
+        let cover = on_name(&tree, b"a", id, fs);
         *gate.0.lock().unwrap() = 1;
         let ended = std::thread::spawn(move || unmount(id, 0));
-        let stopped = || {
-            let state = gate.0.lock().unwrap();
-            drop(gate.1.wait_while(state, |state| *state != 2).unwrap());
-        };
-        let go = |state| {
-            *gate.0.lock().unwrap() = state;
-            gate.1.notify_all();
-        };
-        stopped();
+        stopped(&gate);
         assert!(matches!(registry::enter(cover), Some(registry::Entered::Fs(on, _)) if on == id));
-        while !registry::is_ending(id) {
-            go(1);
-            stopped();
-        }
+        until_it_ends(&gate, id);
         let (done, answer) = channel();
+        let (made, copied_at) = channel();
         let (copied, root) = (done.clone(), tree.root);
         let walks = [
             std::thread::spawn(move || done.send(walk(0, b"/a").unwrap().0).unwrap()),
             std::thread::spawn(move || {
                 let copy = Copy::new();
+                made.send(()).unwrap();
                 let on = copy.walk(b"/a").unwrap().0;
                 copied.send(if on == copy.of(root) { root } else { id }).unwrap();
             }),
         ];
+        copied_at.recv_timeout(Duration::from_secs(20)).expect("the copy waits");
         assert!(answer.recv_timeout(Duration::from_millis(100)).is_err(), "it did not wait");
-        go(if refused { 3 } else { 0 });
+        go(&gate, if refused { 3 } else { 0 });
         assert_eq!(ended.join().unwrap(), if refused { Err(Errno(EIO)) } else { Ok(()) });
         for _ in 0..2 {
             let on = answer.recv_timeout(Duration::from_secs(20)).unwrap();
@@ -243,6 +233,36 @@ fn a_walk_waits_to_see_whether_a_mount_goes() {
         if refused {
             registry::unmount(id, true).unwrap();
         }
+    }
+}
+
+/// Mount the filesystem `fs`, which the number `id` was allocated for, on `name` of `/`.
+fn on_name(tree: &Tree, name: &[u8], id: usize, fs: Arc<dyn FileSystem>) -> (usize, u64) {
+    let Place { path, cover, parent, custody, claim: _claim, .. } = tree.at_root(name);
+    let ino = fs.root().unwrap();
+    let mut entry = registry::MountPoint::new(id, path, "vfat", RW, registry::Backend::Fs(fs), ino, Some(cover), Some(parent));
+    entry.custody = Some(custody);
+    registry::register(entry).unwrap();
+    cover
+}
+
+/// Wait until the disk behind `gate` has stopped in a flush.
+fn stopped(gate: &crate::fat_tests::Gate) {
+    let state = gate.0.lock().unwrap();
+    drop(gate.1.wait_while(state, |state| *state != 2).unwrap());
+}
+
+fn go(gate: &crate::fat_tests::Gate, state: u32) {
+    *gate.0.lock().unwrap() = state;
+    gate.1.notify_all();
+}
+
+/// Let the unmount of `id` go on to a flush in which its filesystem is ending.
+fn until_it_ends(gate: &crate::fat_tests::Gate, id: usize) {
+    stopped(gate);
+    while !registry::is_ending(id) {
+        go(gate, 1);
+        stopped(gate);
     }
 }
 
@@ -429,7 +449,7 @@ fn a_move_leaves_the_mount_hidden_below_it() {
 
 /// A `ufs` mount, whose files a daemon serves.
 fn daemon_mount(place: Place) -> usize {
-    let Place { path, cover, parent, custody, claim: _claim } = place;
+    let Place { path, cover, parent, custody, claim: _claim, .. } = place;
     let id = registry::allocate_id().unwrap();
     let user = registry::Backend::User(id as u64);
     let mut entry = registry::MountPoint::new(id, path, "ufs", RW, user, 1, Some(cover), Some(parent));
@@ -952,12 +972,7 @@ fn a_copy_is_bound_and_described_after_the_original_goes() {
 #[test]
 fn force_ends_a_daemons_filesystem_alone() {
     let tree = Tree::new();
-    let Place { path, cover, parent, custody, claim: _claim } = tree.at_root(b"a");
-    let id = registry::allocate_id().unwrap();
-    let user = registry::Backend::User(id as u64);
-    let mut entry = registry::MountPoint::new(id, path, "ufs", RW, user, 1, Some(cover), Some(parent));
-    entry.custody = Some(custody);
-    registry::register_user(entry).unwrap();
+    let id = daemon_mount(tree.at_root(b"a"));
     let kept = tree.tmpfs(b"b", RW, b"");
     let open = [id, kept].map(|id| registry::hold(id, false).unwrap());
     for id in [id, kept] {
@@ -975,12 +990,7 @@ fn force_ends_a_daemons_filesystem_alone() {
 #[test]
 fn a_daemons_directory_is_reached_after_the_namespace_it_was_opened_in() {
     let tree = Tree::new();
-    let Place { path, cover, parent, custody, claim: _claim } = tree.at_root(b"a");
-    let id = registry::allocate_id().unwrap();
-    let user = registry::Backend::User(id as u64);
-    let mut entry = registry::MountPoint::new(id, path, "ufs", RW, user, 1, Some(cover), Some(parent));
-    entry.custody = Some(custody);
-    registry::register_user(entry).unwrap();
+    let id = daemon_mount(tree.at_root(b"a"));
     let (first, second) = (Copy::new(), Copy::new());
     let opened = first.of(id);
     let descriptor = registry::hold(opened, false).unwrap();

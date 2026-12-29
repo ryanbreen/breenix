@@ -358,8 +358,9 @@ mod feeder {
         let path = "/etc/breenix/watchdog-fault";
         let bytes = crate::fs::vfs::read_config(path, 32).map_err(|_| "fault intent unreadable")?;
         let Some(mode) = parse(&bytes)? else { return Ok(()); };
-        let (_, _, node, _) = crate::fs::namei::resolve_file(path).map_err(|_| "fault intent absent")?;
-        node.filesystem.resize(&node, 0, false, &|_| Ok(())).map_err(|_| "fault intent resize")?;
+        let file = crate::fs::namei::resolve_file(path).map_err(|_| "fault intent absent")?;
+        let node = &file.node;
+        node.filesystem.resize(node, 0, false, &|_| Ok(())).map_err(|_| "fault intent resize")?;
         node.filesystem.sync().map_err(|_| "fault intent sync")?;
         wait(180_000)?;
         if mode == Mode::HealthHang {
