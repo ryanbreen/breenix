@@ -174,10 +174,10 @@ impl TableOps for Mock {
         }
     }
 
-    fn entry_empty(&self, table: usize, index: usize) -> bool {
+    fn table_empty(&self, table: usize) -> bool {
         let state = self.0.borrow();
         assert!(!state.returned.contains(&table), "read after return");
-        state.tables[&table][index] == Entry::Empty
+        state.tables[&table].iter().all(|e| *e == Entry::Empty)
     }
 
     fn unlink(&mut self, parent: usize, index: usize) -> usize {
