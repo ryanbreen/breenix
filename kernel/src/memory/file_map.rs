@@ -108,6 +108,8 @@ const WRITEBACK_PAGES: usize = 64;
 /// The error of a shared write mapping the filesystem refused; mmap and
 /// mprotect report it as EBUSY.
 pub(crate) const ROOT_FROZEN: &str = "Root volume frozen";
+/// The same of one that writes nothing more, which is EROFS.
+pub(crate) const STOPPED: &str = "Read-only filesystem";
 
 pub(crate) fn writeback_buffer() -> Result<Vec<u8>, &'static str> {
     let mut bytes = Vec::new();
@@ -1072,6 +1074,9 @@ const PAGE_STAGED_GEN: u32 = 1 << 12;
 /// froze, until the open view adopts it (`adopt_generation`). The tree's
 /// WRITEBACK tag mirrors it. Reclaim and the clean-page drops keep the page.
 const PAGE_IN_GENERATION: u32 = 1 << 13;
+/// The page's write-back never finds the disk full: the file has all of its
+/// blocks (`FileSystem::reserve`). Until then no mapping stores into it.
+const PAGE_RESERVED: u32 = 1 << 14;
 
 /// Pages the caches hold (`resident_pages` in `/proc/breenix/pagecache`).
 static RESIDENT_PAGES: AtomicU64 = AtomicU64::new(0);
@@ -2322,6 +2327,9 @@ impl MapInner {
     /// under the same lock: the freeze sees this binding, or this binding
     /// sees the freeze. Nonblocking; PROCESS_MANAGER may be held.
     fn gain_writable_shared(&mut self, handle: &VNode) -> Result<(), &'static str> {
+        if handle.filesystem.has_stopped() {
+            return Err(STOPPED);
+        }
         self.writable_shared += 1;
         if handle.filesystem.refuses_shared_write(handle) {
             self.writable_shared -= 1;
@@ -3624,7 +3632,7 @@ impl MapState {
             }
             self.refresh(&inner);
         }
-        self.revoke(first, last, true);
+        self.revoke(first, last, Entries::Clean);
         // Zero after revocation so a store through a formerly writable
         // translation cannot leave bytes in a clean cache frame.
         let inner = self.state.inner.lock();
@@ -3670,7 +3678,7 @@ impl MapState {
             inner.pages.range(first, last).next().is_some()
         };
         if cached {
-            self.revoke(first, last, true);
+            self.revoke(first, last, Entries::Clean);
             let mut inner = self.state.inner.lock();
             inner
                 .pages
@@ -3687,7 +3695,7 @@ impl MapState {
     /// place, and removes every entry there. Allocates nothing when prepared.
     /// claim-lint:ok: kernel/src/memory/file_map.rs transition retains the reserved-capacity PageVec and revocation algorithm.
     pub(crate) fn transition(&self, size: u64) {
-        let old = {
+        let (old, boundary, unreserved) = {
             let mut inner = self.state.inner.lock();
             let old = inner.mapped_size;
             if size == old {
@@ -3695,15 +3703,22 @@ impl MapState {
             }
             inner.mapped_size = size;
             let boundary = old.min(size);
+            let mut unreserved = false;
             if boundary % PAGE_SIZE != 0 {
                 if let Some(page) = inner.pages.get(boundary / PAGE_SIZE) {
                     page.zero_from(boundary % PAGE_SIZE);
-                    page.set(PAGE_CODE_SYNCED, false);
+                    // Its blocks past the smaller size are not the file's.
+                    unreserved = page.has(PAGE_RESERVED);
+                    page.set(PAGE_CODE_SYNCED | PAGE_RESERVED, false);
                 }
                 inner.sync_if_executable(boundary / PAGE_SIZE);
             }
             if size > old {
                 inner.add_holes(pages(old), pages(size));
+                drop(inner);
+                if unreserved {
+                    self.revoke(boundary / PAGE_SIZE, pages(boundary), Entries::Stores);
+                }
                 return;
             }
             // A population's copy of the boundary page or a page past the new
@@ -3720,9 +3735,25 @@ impl MapState {
             inner.holes.truncate_from(keep);
             inner.poisoned.truncate_from(keep);
             self.refresh(&inner);
-            old
+            (old, boundary, unreserved)
         };
-        self.revoke(pages(size), pages(old), false);
+        self.revoke(pages(size), pages(old), Entries::All);
+        if unreserved {
+            self.revoke(boundary / PAGE_SIZE, pages(boundary), Entries::Stores);
+        }
+    }
+
+    /// Take the entries of shared writable mappings away: each store after this
+    /// is a fault. The pages stay, with what was stored.
+    pub(crate) fn revoke_shared_stores(&self) {
+        self.revoke(0, u64::MAX, Entries::Stores);
+    }
+
+    /// The file has every block of page `index`.
+    pub(crate) fn note_reserved(&self, index: u64) {
+        if let Some(page) = self.state.inner.lock().pages.get(index) {
+            page.set(PAGE_RESERVED, true);
+        }
     }
 
     /// Re-read poisoned pages that a binding covers and that lie within EOF.
@@ -3779,14 +3810,13 @@ impl MapState {
     }
 
     /// Remove the entries for file pages `[first, last)` in every binding
-    /// whose address space is live. With `aliases`, only entries that map
-    /// the cache page at their index. Bindings are visited in id order, one
+    /// whose address space is live, those that `of` names. Bindings are visited in id order, one
     /// at a time: a PROCESS_MANAGER section revokes at most `REVOKE_WINDOW`
     /// pages of one binding and passes over at most `REVOKE_WINDOW` bindings
     /// that miss the range. A binding created between sections has a larger
     /// id than the cursor, and so has one that takes another's pages over
     /// (`rejoin`), so a later section covers it. Allocates nothing.
-    fn revoke(&self, first: u64, last: u64, aliases: bool) {
+    fn revoke(&self, first: u64, last: u64, of: Entries) {
         // The next section resumes at binding `id`, file page `resume`.
         let (mut id, mut resume) = (0u64, first);
         loop {
@@ -3802,13 +3832,13 @@ impl MapState {
                     };
                     let from = if rec.id == id { resume } else { first };
                     let (low, high) = (from.max(rec.pgoff), last.min(rec.pgoff + rec.pages));
-                    if low < high {
+                    if low < high && (of != Entries::Stores || rec.writable_shared()) {
                         break (rec, low, high);
                     }
                     slot += 1;
                     passed += 1;
                     if passed == REVOKE_WINDOW {
-                        break (rec, high, high);
+                        break (rec, low, low);
                     }
                 };
                 (rec.id, rec.pid, rec.space, low, high.min(low + REVOKE_WINDOW), high)
@@ -3848,7 +3878,7 @@ impl MapState {
                                 let mut leaves = super::process_memory::LeafBatch::new();
                                 while let Some(page) = pt.next_mapped_page(from, end) {
                                     from = page.start_address().as_u64() + PAGE_SIZE;
-                                    if aliases {
+                                    if of == Entries::Clean {
                                         let index = rec.index(page.start_address().as_u64());
                                         if inner.pages.get(index).is_some_and(|page| page.dirty()) {
                                             continue;
@@ -3873,6 +3903,16 @@ impl MapState {
             }
         }
     }
+}
+
+/// Which entries `MapState::revoke` removes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Entries {
+    All,
+    /// Those that map the cache page at their index, if that is not dirty.
+    Clean,
+    /// Those of shared writable mappings.
+    Stores,
 }
 
 /// The live address space a binding maps into: its process's, or, once that
@@ -6504,13 +6544,20 @@ impl AroundTable for ProcessPageTable {
 pub(crate) struct FaultFill {
     handle: Arc<VNode>,
     index: u64,
-    cluster: (u64, u64),
+    /// What to read with it. None for a page that is there: a store waits for
+    /// the blocks that its write-back needs.
+    cluster: Option<(u64, u64)>,
 }
 
 impl FaultFill {
     /// Run the fill: `Resolved` when the access may run again.
     pub(crate) fn run(self) -> FaultOutcome {
-        match fill_for_fault(&self.handle, self.index, self.cluster.0, self.cluster.1) {
+        let done = match self.cluster {
+            Some((first, last)) => fill_for_fault(&self.handle, self.index, first, last),
+            // SIGBUS on a full disk, as on Linux.
+            None => self.handle.filesystem.reserve(&self.handle, self.index).map_err(MapError::from),
+        };
+        match done {
             Ok(()) => FaultOutcome::Resolved,
             Err(MapError::NoMemory) => FaultOutcome::OutOfMemory,
             Err(MapError::Io(_)) => FaultOutcome::Signal(SIGBUS),
@@ -6544,7 +6591,7 @@ pub(crate) fn prefill_for_population(address: u64) -> Result<(), u64> {
         if index >= valid || !inner.absent(index) {
             return Ok(());
         }
-        FaultFill { handle: binding.handle.clone(), index, cluster: fault_cluster(index, low, high, valid) }
+        FaultFill { handle: binding.handle.clone(), index, cluster: Some(fault_cluster(index, low, high, valid)) }
     };
     match fill.run() {
         FaultOutcome::Resolved => Ok(()),
@@ -6596,6 +6643,9 @@ fn resolve_file_page(
             );
             return FaultOutcome::Resolved;
         }
+        if access == Access::Write && vma.flags.contains(MmapFlags::SHARED) {
+            return store_shared(pt, binding, page, fill);
+        }
         return FaultOutcome::NotFile;
     }
     let object = &binding.handle;
@@ -6629,7 +6679,7 @@ fn resolve_file_page(
         Err(outcome) => return outcome,
     };
     // `_held` and `_hole` end with the fault, after the page is mapped.
-    let FileFrames { hole: _hole, held: _held, pt, slot, index, mut blank, spare, .. } = frames;
+    let FileFrames { hole: _hole, held: _held, pt, slot, index, fill, mut blank, spare, .. } = frames;
     let mapped_size = inner.mapped_size;
     let rec = &mut inner.bindings[slot];
     let prot = rec.prot;
@@ -6661,17 +6711,17 @@ fn resolve_file_page(
     if image {
         mark_referenced(frame);
     }
-    if shared && prot.contains(Protection::WRITE) {
-        let cached = inner.pages.get(index).expect("resident file page");
-        // A new version: a writeback receipt for the old one no longer holds.
-        cached.desc().bump_version();
-        // Stores through this entry change the bytes without a fault.
-        cached.set(PAGE_CODE_SYNCED | PAGE_STAGED | PAGE_STAGED_GEN, false);
-        inner.pages.set_dirty(index, true);
-        object.map.state.dirty.store(true, Ordering::Release);
-    }
     let writable = prot.contains(Protection::WRITE);
     let store = access == Access::Write;
+    let mut entry = prot;
+    if shared && writable {
+        match inner.stores(object, index, store, fill.is_some()) {
+            Stores::Taken => {}
+            Stores::NotYet => entry = Protection::from_bits_truncate(prot.bits() & !Protection::WRITE.bits()),
+            Stores::Refused => return FaultOutcome::Signal(SIGBUS),
+            Stores::Unreserved => return leave_reserve(object, index, fill),
+        }
+    }
     // The VMA's part that the binding's record covers.
     let start = vma.start.as_u64().max(va);
     let end = vma.end.as_u64().min(va.saturating_add(bound.saturating_mul(PAGE_SIZE)));
@@ -6681,7 +6731,7 @@ fn resolve_file_page(
         page,
         index,
         frame,
-        prot,
+        prot: entry,
         shared,
         store,
         id: binding.id,
@@ -6695,6 +6745,82 @@ fn resolve_file_page(
     } else {
         FaultOutcome::Signal(SIGBUS)
     }
+}
+
+/// Whether an entry of a shared writable mapping takes stores.
+enum Stores {
+    /// It does, and its page counts as dirty from now on.
+    Taken,
+    /// It does not: this access only reads, and the first store is a fault.
+    NotYet,
+    /// After `leave_reserve`.
+    Unreserved,
+    /// Never again.
+    Refused,
+}
+
+impl MapInner {
+    /// For the resident page `index` of `object` in a shared writable mapping:
+    /// `store` says that this access is one, and `waits` that its fault can leave
+    /// work. One that cannot takes a page as it is: a full disk is an error of
+    /// the write-back then.
+    fn stores(&mut self, object: &VNode, index: u64, store: bool, waits: bool) -> Stores {
+        let fs = &object.filesystem;
+        let Some(page) = self.pages.get(index) else { return Stores::Refused };
+        match (fs.has_stopped(), store) {
+            (true, true) => return Stores::Refused,
+            (true, false) => return Stores::NotYet,
+            (false, false) if fs.reserves() => return Stores::NotYet,
+            (false, true) if waits && fs.reserves() && !page.has(PAGE_RESERVED) => return Stores::Unreserved,
+            _ => {}
+        }
+        // A new version: a writeback receipt for the old one no longer holds.
+        page.desc().bump_version();
+        // Stores through this entry change the bytes without a fault.
+        page.set(PAGE_CODE_SYNCED | PAGE_STAGED | PAGE_STAGED_GEN, false);
+        self.pages.set_dirty(index, true);
+        object.map.state.dirty.store(true, Ordering::Release);
+        Stores::Taken
+    }
+}
+
+/// Have the fault give the page its blocks once it has dropped its locks. The
+/// access then runs again.
+fn leave_reserve(object: &Arc<VNode>, index: u64, fill: Option<&mut Option<FaultFill>>) -> FaultOutcome {
+    if let Some(fill) = fill {
+        *fill = Some(FaultFill { handle: object.clone(), index, cluster: None });
+    }
+    FaultOutcome::Resolved
+}
+
+/// The first store through an entry at `page` that a load made.
+fn store_shared(
+    pt: &mut ProcessPageTable,
+    binding: &Binding,
+    page: Page<Size4KiB>,
+    fill: Option<&mut Option<FaultFill>>,
+) -> FaultOutcome {
+    let object = &binding.handle;
+    let at = page.start_address().as_u64();
+    let Some(mut inner) = object.map.state.inner.try_lock() else { return FaultOutcome::Resolved };
+    let Some(rec) = inner.bindings.iter().find(|rec| rec.id == binding.id) else { return FaultOutcome::NotFile };
+    if rec.space != pt.address_space() || at < rec.va || !rec.covers(rec.index(at)) || !rec.writable_shared() {
+        return FaultOutcome::Signal(SIGSEGV);
+    }
+    let (index, prot) = (rec.index(at), rec.prot);
+    if index >= pages(inner.mapped_size) {
+        return FaultOutcome::Signal(SIGBUS);
+    }
+    match inner.stores(object, index, true, fill.is_some()) {
+        Stores::Taken => {}
+        Stores::Unreserved => return leave_reserve(object, index, fill),
+        Stores::NotYet | Stores::Refused => return FaultOutcome::Signal(SIGBUS),
+    }
+    if pt.update_page_flags(page, entry_flags(prot, true)).is_err() {
+        return FaultOutcome::Signal(SIGBUS);
+    }
+    crate::memory::tlb::flush_user_page(pt.level_4_frame().start_address().as_u64(), page.start_address());
+    FaultOutcome::Resolved
 }
 
 /// A Hole's cleared cache frame, and the tree nodes that storing it takes
@@ -6817,7 +6943,7 @@ impl<'a> super::fault_frames::FaultFrames for FileFrames<'a> {
         let rec = &inner.bindings[self.slot];
         let cluster = fault_cluster(self.index, rec.pgoff, rec.pgoff + rec.pages, pages(inner.mapped_size));
         if let Some(fill) = self.fill.as_deref_mut() {
-            *fill = Some(FaultFill { handle: self.object.clone(), index: self.index, cluster });
+            *fill = Some(FaultFill { handle: self.object.clone(), index: self.index, cluster: Some(cluster) });
         }
         FaultOutcome::Resolved
     }
@@ -6924,7 +7050,8 @@ impl super::private_store::AbsentTable for FileFault<'_> {
 
     fn around(&mut self) {
         // A shared writable mapping maps a page writable only once a store
-        // has dirtied it (9.5), so its neighbours are left to their own faults.
+        // has dirtied it (9.5), so its neighbours are left to their own faults,
+        // but for an entry that only reads.
         if self.shared && self.prot.contains(Protection::WRITE) {
             return;
         }

@@ -612,6 +612,10 @@ pub trait BlockDevice: Send + Sync {
         self.write_blocks(start_block, block_count, buf)
     }
 
+    /// What one block counts for in the cache's hits and misses. A filesystem
+    /// whose blocks are several of its disk's counts in the disk's.
+    fn cache_units(&self) -> usize { 1 }
+
     /// Whether a write can stay in memory until a flush, or for some seconds.
     fn holds_back(&self) -> bool { false }
 

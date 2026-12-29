@@ -1107,7 +1107,7 @@ fn put_run<B: BlockDevice + ?Sized, D: BlockDevice + ?Sized>(
 
 /// Make `physical`, a new block that has its bytes, block `logical` of the
 /// file. It is given back if that fails.
-fn link_block<B: BlockDevice + ?Sized>(
+pub(super) fn link_block<B: BlockDevice + ?Sized>(
     device: &B,
     inode: &mut Ext2Inode,
     superblock: &Ext2Superblock,

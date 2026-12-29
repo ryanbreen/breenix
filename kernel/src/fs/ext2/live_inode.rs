@@ -457,11 +457,37 @@ impl LiveInodes {
         self.table.lock().objects.values().any(|object| !object.map.unbound())
     }
 
+    /// The first entry after `inode`.
+    pub(super) fn next(&self, inode: u32) -> Option<Arc<LiveInode>> {
+        use core::ops::Bound::{Excluded, Unbounded};
+        self.table.lock().objects.range((Excluded(inode), Unbounded)).next().map(|(_, object)| object.clone())
+    }
+
+    /// For a filesystem that writes nothing more: forget the files that have no
+    /// name and that nobody has open, with at most `budget` of their pages.
+    /// Whether more of them remain.
+    pub(super) fn drop_orphans(&self, budget: &mut usize) -> bool {
+        let mut after = 0;
+        loop {
+            let Some(orphans) = self.pending(after) else { return true };
+            let Some(last) = orphans.last() else { return false };
+            if last.key.inode <= after { return true; }
+            after = last.key.inode;
+            for object in &orphans {
+                if *budget == 0 || object.map.discard_unobserved(budget) { return true; }
+                self.remove(object);
+            }
+            // What they held goes here, without the table's lock: a directory has
+            // the one that it was in, which can be such a file too.
+        }
+    }
+
     /// For a filesystem that no mount shows any more and that writes nothing:
     /// drop the pages, at most `budget`, of the inodes that nobody has open.
     /// They cannot be written, and nobody can read them. Whether more of them
     /// remain, or an open file.
     pub(super) fn let_go(&self, budget: &mut usize) -> bool {
+        if self.drop_orphans(budget) { return true; }
         let table = self.table.lock();
         let mut held = false;
         for object in table.objects.values() {

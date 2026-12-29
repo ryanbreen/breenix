@@ -246,9 +246,10 @@ fn a_read_of_any_range_is_the_file_s_bytes() {
     }
 }
 
-/// A write that cannot be held back goes to the disk, after those before it.
+/// What frees memory can wait for a step of the mount, so that has its memory
+/// beforehand, and does not go to the disk with the mount's guard.
 #[test]
-fn a_write_without_memory_to_hold_it_is_made() {
+fn a_step_without_memory_is_held_back_too() {
     let fs = mounted().0.host_hold_back(1 << 20);
     let read = |block: u32| {
         let mut bytes = [0; 4096];
@@ -256,8 +257,10 @@ fn a_write_without_memory_to_hold_it_is_made() {
         bytes
     };
     fs.device.write_as(Role::Inode, 400 * 8, 8, &[1; 4096]).unwrap();
-    assert_ne!(read(400), [1; 4096], "nothing was held back");
     let (result, failed) = fail_nth(0, || fs.device.write_as(Role::Data, 401 * 8, 8, &[2; 4096]));
     assert!(failed);
-    assert_eq!((result, read(400), read(401)), (Ok(()), [1; 4096], [2; 4096]));
+    assert_eq!(result, Ok(()));
+    assert!(read(400) != [1; 4096] && read(401) != [2; 4096], "the disk got it");
+    fs.sync().unwrap();
+    assert_eq!((read(400), read(401)), ([1; 4096], [2; 4096]));
 }

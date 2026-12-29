@@ -1,10 +1,10 @@
 //! The block device a mounted ext2 or FAT filesystem writes through.
 //!
-//! When an operation leaves the tree inconsistent and cannot undo it, the
-//! mount stops writing: every later write fails, so nothing builds on the
-//! damage, and reads continue. This is ext2's errors=remount-ro behaviour; the
-//! superblock records the error so a checker examines the filesystem before
-//! its next writable use.
+//! When an operation leaves the tree inconsistent and cannot undo it, or the
+//! disk refuses a block that a mount holds back, the mount stops (`Stopped`):
+//! nothing more reaches the disk, so nothing builds on the damage, and reads
+//! continue. This is ext2's errors=remount-ro behavior; the disk still says that
+//! the filesystem is in use, so a checker examines it before its next use.
 //!
 //! This adapter joins the system cache as a WriteThrough group.
 //!
@@ -16,7 +16,7 @@ use crate::block::{
     cache::WriteGroup,
     cache_kernel::{self, SystemCache},
     claims::Claim,
-    write_behind::{Role, WriteBehind},
+    write_behind::{Role, Stopped, WriteBehind},
     BlockDevice, BlockError,
 };
 use crate::task::thread::KillCustody;
@@ -40,7 +40,7 @@ pub(crate) trait Overlay: Send + Sync {
 
 pub struct MountDevice {
     inner: Box<dyn BlockDevice>,
-    failed: Arc<AtomicBool>,
+    stopped: Arc<Stopped>,
     read_only: AtomicBool,
     cache: Option<&'static SystemCache>,
     /// The writes that the disk does not have yet, on a mount that says of each
@@ -54,12 +54,12 @@ pub struct MountDevice {
 
 impl MountDevice {
     /// Fault-injection mounts pass cached=false so device faults remain visible.
-    pub(crate) fn new(inner: Box<dyn BlockDevice>, claim: Claim, failed: Arc<AtomicBool>, cached: bool) -> Self {
+    pub(crate) fn new(inner: Box<dyn BlockDevice>, claim: Claim, stopped: Arc<Stopped>, cached: bool) -> Self {
         let cache = cached.then(cache_kernel::system_cache);
         let read_only = inner.is_read_only();
         Self {
             inner,
-            failed,
+            stopped,
             read_only: AtomicBool::new(read_only),
             cache,
             behind: None,
@@ -68,62 +68,81 @@ impl MountDevice {
         }
     }
 
-    /// Hold writes back, for a filesystem with blocks of `size` bytes. `wake`
-    /// asks for a `write_back`: soon if it says true, and else in some seconds.
-    /// Without a cache, or the memory, each write goes to the disk as before.
-    pub(crate) fn hold_back(&mut self, size: usize, wake: fn(bool)) {
+    /// Hold writes back, for a filesystem with blocks of `size` bytes, of which
+    /// one step under its lock writes at most `step`. `wake` asks for a
+    /// `write_back`: soon if it says true, and else in some seconds. Without a
+    /// cache each write goes to the disk as it is made. False without memory.
+    #[must_use]
+    pub(crate) fn hold_back(&mut self, size: usize, step: usize, wake: fn(bool)) -> bool {
         /// The share of the cache's memory, and the most of it.
         const PART: usize = 4;
         const MOST: usize = 16 * 1024 * 1024;
-        if let Some(cache) = self.cache {
-            self.hold_back_in((cache.bound() / PART).min(MOST), size, wake);
-        }
+        let Some(cache) = self.cache else { return true };
+        self.hold_back_in((cache.bound() / PART).min(MOST), size, step, wake)
     }
 
-    fn hold_back_in(&mut self, room: usize, size: usize, wake: fn(bool)) {
-        self.behind = WriteBehind::new(self.inner.as_ref(), size, room, wake);
+    fn hold_back_in(&mut self, room: usize, size: usize, step: usize, wake: fn(bool)) -> bool {
+        self.behind = WriteBehind::new(self.inner.as_ref(), size, room, step, self.stopped.clone(), wake);
+        self.behind.is_some()
     }
 
     #[cfg(test)]
-    pub(crate) fn host_hold_back(&mut self, room: usize, size: usize) { self.hold_back_in(room, size, |_| {}); }
+    pub(crate) fn host_hold_back(&mut self, room: usize, size: usize, step: usize) {
+        assert!(self.hold_back_in(room, size, step, |_| {}));
+    }
 
     fn behind(&self) -> Option<(&WriteBehind, &'static SystemCache)> {
         self.behind.as_ref().zip(self.cache)
     }
 
-    /// `f` over what is held back. When the disk refused some of it, the mount
-    /// writes no more.
-    fn through<R>(&self, f: impl FnOnce(&WriteBehind, &SystemCache) -> R) -> Option<R> {
-        let (behind, cache) = self.behind()?;
-        let result = f(behind, cache);
-        if behind.is_broken() {
-            self.failed.store(true, Ordering::Release);
-        }
-        Some(result)
-    }
 
     /// Give the disk what was held back so far, without a flush.
     pub(crate) fn write_back(&self) -> Result<(), BlockError> {
         let _custody = KillCustody::try_enter().ok_or(BlockError::KillClaimed)?;
         cache_kernel::assert_io_context();
-        self.through(|behind, cache| behind.write_back(cache, self.inner.as_ref())).unwrap_or(Ok(()))
+        self.behind().map_or(Ok(()), |(behind, cache)| behind.write_back(cache, self.inner.as_ref()))
     }
 
     /// Whether a later `write_back` has something to do.
     pub(crate) fn is_behind(&self) -> bool {
-        self.behind.as_ref().is_some_and(|behind| !behind.is_empty() && !behind.is_broken())
+        self.held() != 0 && !self.stopped.is_set()
     }
 
-    /// Whether a change of the mount is to wait for `make_room` first.
-    pub(crate) fn is_crowded(&self) -> bool {
-        self.behind.as_ref().is_some_and(WriteBehind::is_crowded)
+    /// The blocks that the disk does not have.
+    pub(crate) fn held(&self) -> usize {
+        self.behind.as_ref().map_or(0, WriteBehind::used)
+    }
+
+    /// Whether one more step of the mount waits for nothing. Without it, the
+    /// step is to wait for `make_room` first, and without the mount's lock.
+    pub(crate) fn has_room(&self) -> bool {
+        self.behind.as_ref().is_none_or(WriteBehind::has_room)
     }
 
     /// Wait for the disk to take some of what is held back.
     pub(crate) fn make_room(&self) -> Result<(), BlockError> {
         let _custody = KillCustody::try_enter().ok_or(BlockError::KillClaimed)?;
         cache_kernel::assert_io_context();
-        self.through(|behind, cache| behind.make_room(cache, self.inner.as_ref())).unwrap_or(Ok(()))
+        self.behind().map_or(Ok(()), |(behind, cache)| behind.make_room(cache, self.inner.as_ref()))
+    }
+
+    /// `write_as` for bytes of a file, from one who has no lock of the mount: it
+    /// waits for the disk when there is no room.
+    pub(crate) fn write_unlocked(&self, start: u64, count: usize, buf: &[u8]) -> Result<(), BlockError> {
+        self.hold(Role::Data, start, count, buf, true)
+    }
+
+    fn hold(&self, role: Role, start: u64, count: usize, buf: &[u8], waits: bool) -> Result<(), BlockError> {
+        let Some((behind, cache)) = self.behind() else { return self.write_blocks(start, count, buf) };
+        // A step that had begun when the mount stopped ends in memory, where the
+        // tree stays whole. The next one finds that it has stopped.
+        if self.is_read_only() {
+            return Err(BlockError::IoError);
+        }
+        let _custody = KillCustody::try_enter().ok_or(BlockError::KillClaimed)?;
+        cache_kernel::assert_io_context();
+        let bytes = self.span(start, count, buf.len())?;
+        behind.write(cache, self.inner.as_ref(), role, start, &buf[..bytes], waits)
     }
 
     /// The device itself, past the copy: for checks of what reached the disk.
@@ -177,7 +196,7 @@ impl MountDevice {
     }
 
     fn writable(&self) -> Result<(), BlockError> {
-        if self.is_read_only() || self.failed.load(Ordering::Acquire) {
+        if self.is_read_only() || self.stopped.is_set() {
             return Err(BlockError::IoError);
         }
         Ok(())
@@ -257,15 +276,7 @@ impl BlockDevice for MountDevice {
     }
 
     fn write_as(&self, role: Role, start: u64, count: usize, buf: &[u8]) -> Result<(), BlockError> {
-        if self.behind.is_none() {
-            return self.write_blocks(start, count, buf);
-        }
-        self.writable()?;
-        let _custody = KillCustody::try_enter().ok_or(BlockError::KillClaimed)?;
-        cache_kernel::assert_io_context();
-        let bytes = self.span(start, count, buf.len())?;
-        self.through(|behind, cache| behind.write(cache, self.inner.as_ref(), role, start, &buf[..bytes]))
-            .unwrap_or(Ok(()))
+        self.hold(role, start, count, buf, false)
     }
 
     fn holds_back(&self) -> bool {
@@ -314,8 +325,8 @@ impl BlockDevice for MountDevice {
     fn flush(&self) -> Result<(), BlockError> {
         let _custody = KillCustody::try_enter().ok_or(BlockError::KillClaimed)?;
         cache_kernel::assert_io_context();
-        if let Some(result) = self.through(|behind, cache| behind.sync(cache, self.inner.as_ref())) {
-            return result;
+        if let Some((behind, cache)) = self.behind() {
+            return behind.sync(cache, self.inner.as_ref());
         }
         match self.cache {
             Some(cache) => cache.flush(self.inner.as_ref()),
@@ -331,9 +342,9 @@ mod tests {
     use core::sync::atomic::AtomicUsize;
     use spin::Mutex;
 
-    fn mount(inner: Box<dyn BlockDevice>, failed: Arc<AtomicBool>, cached: bool) -> MountDevice {
+    fn mount(inner: Box<dyn BlockDevice>, cached: bool) -> MountDevice {
         let claim = Claim::mount(inner.extent()).unwrap();
-        MountDevice::new(inner, claim, failed, cached)
+        MountDevice::new(inner, claim, Arc::new(Stopped::new(|| {})), cached)
     }
 
     #[derive(Default)]
@@ -371,7 +382,7 @@ mod tests {
     #[test]
     fn cached_mount_keeps_an_ext2_block_read_contiguous() {
         let calls = Arc::new(ReadCalls::default());
-        let disk = mount(Box::new(CountingDisk(calls.clone())), Arc::new(AtomicBool::new(false)), true);
+        let disk = mount(Box::new(CountingDisk(calls.clone())), true);
         let mut bytes = [0; 4096];
         super::super::file::read_ext2_block(&disk, 1, bytes.len(), &mut bytes).unwrap();
         for (i, sector) in bytes.chunks_exact(512).enumerate() {
@@ -438,7 +449,6 @@ mod tests {
         });
         let disk = mount(
             Box::new(WriteDisk(probe.clone())),
-            Arc::new(AtomicBool::new(false)),
             true,
         );
         let mut bytes = [0; 4096];
@@ -482,7 +492,7 @@ mod tests {
     #[test]
     fn read_only_mount_refuses_writes_before_backend_or_cache_changes() {
         let writes = Arc::new(AtomicUsize::new(0));
-        let disk = mount(Box::new(ReadOnlyDisk(writes.clone())), Arc::new(AtomicBool::new(false)), true);
+        let disk = mount(Box::new(ReadOnlyDisk(writes.clone())), true);
         assert!(disk.is_read_only());
         let mut bytes = [0; 512];
         disk.read_block(0, &mut bytes).unwrap();

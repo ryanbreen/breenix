@@ -82,7 +82,10 @@ mod ext2 {
 
     // writeback.rs matches these results too; this pass's stand-ins are idle.
     #[allow(dead_code)]
-    pub enum Finalize { Idle, More, Retry }
+    pub enum Finalize { Idle, More, Barrier, Retry }
+
+    /// None of these stand-ins asks for a barrier.
+    pub fn after_barrier(_guard: RwLockWriteGuard<'static, Option<Ext2Fs>>, outcome: Finalize) -> Finalize { outcome }
 
     pub fn service_orphans(_slot: &'static MountSlot) -> Finalize { Finalize::Idle }
     pub fn write_held(_slot: &'static MountSlot) -> bool { false }

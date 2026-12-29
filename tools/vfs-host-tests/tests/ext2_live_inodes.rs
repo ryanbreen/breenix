@@ -15,7 +15,11 @@ use crate::{
 use live_inode::{LiveInodes, MountPin};
 use std::sync::Arc;
 
-pub struct Ext2Fs { mount_id: usize, mount_pin: MountPin }
+#[path = "../../../kernel/src/fs/ext2/stopped.rs"]
+mod stopped;
+#[path = "ext2_stopped.rs"]
+mod stopped_mount;
+use stopped_mount::{fs_write_raw, slot_for, Ext2Fs, Finalize};
 mod writeback {
     pub fn request() {}
     pub fn request_orphan() {}

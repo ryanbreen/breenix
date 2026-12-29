@@ -505,13 +505,18 @@ impl MapState {
         self.state.inner.lock().populating.len()
     }
 
-    fn revoke(&self, first: u64, last: u64, aliases: bool) {
+    fn revoke(&self, first: u64, last: u64, of: Entries) {
         let mut inner = self.state.inner.lock();
         let MapInner { pages, bindings, .. } = &mut *inner;
         for rec in bindings {
+            let stores = rec.shared && rec.writable;
             rec.leaves.retain(|(index, frame)| {
                 if *index < first || *index >= last { return true; }
-                aliases && pages.get(*index).is_some_and(|p| p.dirty() || p.frame != *frame)
+                match of {
+                    Entries::All => false,
+                    Entries::Clean => pages.get(*index).is_some_and(|p| p.dirty() || p.frame != *frame),
+                    Entries::Stores => !stores,
+                }
             });
         }
     }
@@ -789,12 +794,21 @@ impl HostBinding {
         fill_host_hole(&mut inner, index);
         let frame = inner.fault_frame(index).map_err(|_| HostFault::Sigbus)?;
         let shared = inner.bindings[slot].shared;
-        let cache = inner.pages.get(index).unwrap();
         if store.is_some() && shared {
-            // As `resolve_page` marks a store fault on a shared page.
-            cache.desc().bump_version();
-            cache.set(PAGE_CODE_SYNCED | PAGE_STAGED | PAGE_STAGED_GEN, false);
-            inner.pages.set_dirty(index, true);
+            match inner.stores(&self.0.node, index, true, true) {
+                Stores::Taken => {}
+                Stores::NotYet => panic!("a store is none"),
+                Stores::Refused => return Err(HostFault::Sigbus),
+                Stores::Unreserved => {
+                    // The fault leaves this, and the access runs again.
+                    drop(inner);
+                    return match (FaultFill { handle: self.0.node.clone(), index, cluster: None }).run() {
+                        FaultOutcome::Resolved => self.access(offset, store),
+                        FaultOutcome::OutOfMemory => Err(HostFault::OutOfMemory),
+                        _ => Err(HostFault::Sigbus),
+                    };
+                }
+            }
         }
         let rec = &mut inner.bindings[slot];
         let frame = if shared || store.is_none() && !rec.parked.iter().any(|(i, _)| *i == index) {
@@ -849,7 +863,7 @@ impl HostBinding {
             if inner.absent(index) {
                 let (first, last) = fault_cluster(index, pgoff, pgoff + bound, valid);
                 drop(inner);
-                match (FaultFill { handle: node.clone(), index, cluster: (first, last) }).run() {
+                match (FaultFill { handle: node.clone(), index, cluster: Some((first, last)) }).run() {
                     FaultOutcome::Resolved => continue,
                     FaultOutcome::OutOfMemory => return Err(HostFault::OutOfMemory),
                     FaultOutcome::Signal(SIGBUS) => return Err(HostFault::Sigbus),

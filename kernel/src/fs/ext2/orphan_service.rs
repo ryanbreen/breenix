@@ -14,7 +14,8 @@ pub(super) fn service_orphans(slot: &'static MountSlot) -> Finalize {
         return Finalize::Retry;
     }
     fs_write_raw(slot).map_or(Finalize::Retry, |mut guard| {
-        guard.as_mut().map_or(Finalize::Idle, Ext2Fs::finalize_pending_orphans)
+        let outcome = guard.as_mut().map_or(Finalize::Idle, Ext2Fs::finalize_pending_orphans);
+        after_barrier(guard, outcome)
     })
 }
 
@@ -23,7 +24,7 @@ impl Ext2Fs {
     /// if these need a barrier. An error is left to `finalize_pending_orphans`,
     /// which does each step that is not done.
     fn stage_pending_orphans(&mut self) -> Option<durability::Barrier> {
-        if self.is_read_only() || self.link().is_err() { return None; }
+        if self.ensure_writable().is_err() { return None; }
         let mut after = self.finalization_cursor;
         let mut staged = false;
         for _ in 0..COHORTS {
@@ -31,7 +32,7 @@ impl Ext2Fs {
             let mut budget = RECLAIM_BUDGET;
             let mut needed = false;
             for object in &objects {
-                if budget == 0 { break; }
+                if budget == 0 || !self.device.has_room() { break; }
                 after = object.key.inode;
                 needed |= matches!(self.stage_orphan(object, &mut budget), Ok(true));
             }

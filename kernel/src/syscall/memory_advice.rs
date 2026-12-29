@@ -218,9 +218,12 @@ fn populate_page(
     }
     if vma.backing.is_some() {
         use crate::memory::file_map::{Access, FaultOutcome};
-        let access = if vma.prot.contains(crate::memory::vma::Protection::WRITE) {
+        // A page of a shared mapping is dirty only once something is stored.
+        let access = if private_write {
             Access::Write
-        } else if vma.prot.contains(crate::memory::vma::Protection::READ) {
+        } else if vma.prot.contains(crate::memory::vma::Protection::READ)
+            || vma.prot.contains(crate::memory::vma::Protection::WRITE)
+        {
             Access::Read
         } else {
             Access::Execute

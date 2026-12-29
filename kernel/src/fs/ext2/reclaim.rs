@@ -127,6 +127,8 @@ pub(super) fn quarantined<B: BlockDevice + ?Sized>(device: &B, inode: bool, numb
 }
 
 pub(super) enum ReclaimError {
+    /// What was detached is not on the disk yet: go on after a barrier.
+    Barrier,
     /// An I/O step failed; the staged progress resumes on the next attempt.
     Retry,
     /// The heap refused a step, and the progress is as with `Retry`. A shrink
@@ -176,17 +178,17 @@ impl PendingShrink {
     /// `Reclaim::finish`, which notes why it could not go on.
     pub fn advance(&mut self, fs: &mut Ext2Fs, ino: u32, budget: &mut usize) -> Result<bool, ReclaimError> {
         let result = self.progress.finish(fs, ino, budget);
-        self.delayed = match result {
-            Ok(_) => self.delayed,
-            Err(ReclaimError::NoMemory) => Some("No memory to reclaim resized suffix"),
-            Err(_) => Some("Unfinished ext2 shrink after I/O failure"),
-        };
+        match result {
+            Ok(_) | Err(ReclaimError::Barrier) => {}
+            Err(ReclaimError::NoMemory) => self.delayed = Some("No memory to reclaim resized suffix"),
+            Err(_) => self.delay(),
+        }
         result
     }
 
-    /// `Reclaim::stage`: whether a barrier is to come before `advance`.
-    pub fn stage(&mut self, fs: &Ext2Fs, ino: u32) -> bool {
-        matches!(self.progress.stage(fs, ino, &mut { BATCH_BLOCKS }), Ok(true))
+    /// A step of it could not be done.
+    pub fn delay(&mut self) {
+        self.delayed = Some("Unfinished ext2 shrink after I/O failure");
     }
 
     /// Whether others that change the filesystem wait for this to end. They do
@@ -333,9 +335,10 @@ impl Reclaim {
         Ok(batch.staged_epoch.is_some_and(|epoch| !fs.is_durable(epoch)) && !batch.published)
     }
 
-    /// Advance reclamation by at most `budget` bitmap transitions. Returns
-    /// `Ok(true)` after the suffix counts persist, and for an orphan after its
-    /// inode allocation is released as well.
+    /// Advance reclamation by at most `budget` bitmap transitions, while there is
+    /// room for what the mount holds back. Returns `Ok(true)` after the suffix
+    /// counts persist, and for an orphan after its inode allocation is released as
+    /// well. It waits for no disk: `Barrier` says that one is to come first.
     pub fn finish(
         &mut self,
         fs: &mut Ext2Fs,
@@ -343,7 +346,7 @@ impl Reclaim {
         budget: &mut usize,
     ) -> Result<bool, ReclaimError> {
         while !self.tree_done {
-            if *budget == 0 { return Ok(false); }
+            if *budget == 0 || !fs.device.has_room() { return Ok(false); }
             let mut staging_budget = BATCH_BLOCKS.min(*budget);
             self.stage(fs, ino, &mut staging_budget)?;
             let batch = self.batch.as_mut().expect("reclamation batch staged");
@@ -351,12 +354,12 @@ impl Reclaim {
                 if batch.staged_epoch.is_some_and(|epoch| !fs.is_durable(epoch)) {
                     // Cached writes may reorder. Detachments must be durable
                     // before the allocation bitmap can expose their blocks.
-                    fs.sync().map_err(unfinished)?;
+                    return Err(ReclaimError::Barrier);
                 }
                 batch.published = true;
             }
             while batch.next < batch.tail.blocks.len() {
-                if *budget == 0 {
+                if *budget == 0 || !fs.device.has_room() {
                     return Ok(false);
                 }
                 let blocks = &batch.tail.blocks[batch.next..];

@@ -1005,6 +1005,17 @@ pub trait FileSystem: core::any::Any + Send + Sync {
     /// now, because a store through it would bypass a freeze. Called under
     /// the file's map lock: nonblocking and safe under PROCESS_MANAGER.
     fn refuses_shared_write(&self, _node: &VNode) -> bool { false }
+    /// Whether it writes nothing more, as its disk failed: no shared mapping
+    /// becomes writable, and a store through one is SIGBUS. As nonblocking.
+    fn has_stopped(&self) -> bool { false }
+    /// Whether a page that a shared mapping stores into needs `reserve` first.
+    /// As nonblocking.
+    fn reserves(&self) -> bool { false }
+    /// Give page `page` of the file the blocks that its write-back needs, so that
+    /// this never finds the disk full, and say so to the file's map
+    /// (`note_reserved`) before any of them can go again. Called with no
+    /// page-cache or VM lock held.
+    fn reserve(&self, _node: &VNode, _page: u64) -> Result<(), Errno> { Ok(()) }
     /// Internal callers use the filesystem's unrestricted attribute interface.
     fn xattr(&self, ino: u64, op: Xattr<'_>) -> Result<usize, Errno> {
         self.xattr_as(ino, op, None)

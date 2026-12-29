@@ -1236,12 +1236,12 @@ impl<W: Wait> BufferCache<W> {
                     break;
                 }
             };
-            self.count_by(hits, |c| &mut c.hits);
+            self.count_by(hits * device.cache_units(), |c| &mut c.hits);
             i += hits;
             if misses == 0 {
                 continue;
             }
-            self.count_by(misses, |c| &mut c.misses);
+            self.count_by(misses * device.cache_units(), |c| &mut c.misses);
             let block = start + i as u64;
             let run = &mut bytes[i * size..(i + misses) * size];
             let read = if misses == 1 {
@@ -1782,9 +1782,15 @@ impl<W: Wait> BufferCache<W> {
     pub fn flush(&self, device: &dyn BlockDevice) -> Result<(), BlockError> {
         let _admission = self.enter(device.identity())?;
         let result = device.flush();
-        self.count(|c| &mut c.flushes);
+        self.count_flush();
         result
     }
+
+    /// A flush that its caller gave the device, past the admission of others.
+    pub fn count_flush(&self) { self.count(|c| &mut c.flushes); }
+
+    /// `units` that its caller read from memory without `read`.
+    pub fn count_hits(&self, units: usize) { self.count_by(units, |c| &mut c.hits); }
 
     /// Retire clean copies when a mounted backend is dropped. This prevents a
     /// later backend allocated at the same identity from seeing old media bytes.

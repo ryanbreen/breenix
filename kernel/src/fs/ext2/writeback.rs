@@ -110,9 +110,10 @@ fn service() {
             for slot in super::mount_slots() {
                 let Ok(mut guard) = super::fs_write_raw(slot) else { retry = true; continue; };
                 if let Some(fs) = guard.as_mut() {
-                    match fs.finalize_metadata() {
+                    let outcome = fs.finalize_metadata();
+                    match super::after_barrier(guard, outcome) {
                         super::Finalize::Idle => {}
-                        super::Finalize::More => more = true,
+                        super::Finalize::More | super::Finalize::Barrier => more = true,
                         super::Finalize::Retry => retry = true,
                     }
                 }
@@ -133,7 +134,7 @@ fn service() {
             for slot in super::mount_slots() {
                 match super::service_orphans(slot) {
                     super::Finalize::Idle => {}
-                    super::Finalize::More => more = true,
+                    super::Finalize::More | super::Finalize::Barrier => more = true,
                     super::Finalize::Retry => retry = true,
                 }
             }

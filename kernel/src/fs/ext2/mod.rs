@@ -40,6 +40,7 @@ mod path;
 mod reclaim;
 mod rename;
 mod sectors;
+mod stopped;
 pub mod superblock;
 mod volume;
 mod xattr;
@@ -57,7 +58,7 @@ pub use superblock::*;
 mod format;
 pub use format::FORMAT;
 
-use crate::block::{claims::{Claim, Refused}, BlockDevice, BlockError};
+use crate::block::{claims::{Claim, Refused}, write_behind::Stopped, BlockDevice, BlockError};
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering};
 use spin::RwLock;
@@ -91,9 +92,11 @@ pub struct Ext2Fs {
     /// The underlying block device, through the mount's write fence and its
     /// copy of recently transferred blocks
     pub device: alloc::sync::Arc<mount_device::MountDevice>,
-    /// Set when the tree was left inconsistent; the device then refuses
-    /// every write.
-    failed: alloc::sync::Arc<AtomicBool>,
+    /// Set when the tree was left inconsistent, or the disk refuses what the
+    /// mount holds back (`stopped`).
+    stopped: alloc::sync::Arc<Stopped>,
+    /// Whether the writable mappings have been taken back since then.
+    revoked: bool,
     /// Mount ID for VFS integration
     pub mount_id: usize,
     pub mount_pin: live_inode::MountPin,
@@ -131,6 +134,8 @@ pub(crate) const EXT2_READ_ONLY: &str = "Read-only filesystem";
 /// Bitmap transitions suffix/orphan reclamation performs per write-guard hold.
 const RECLAIM_BUDGET: usize = 1024;
 
+use write::{step_blocks, STEP_BYTES};
+
 /// How often a caller asks again for memory that a step was refused.
 const MEMORY_TRIES: u32 = 10;
 
@@ -138,8 +143,12 @@ const MEMORY_TRIES: u32 = 10;
 pub(super) enum Finalize {
     /// No queued orphan remains.
     Idle,
-    /// The budget ran out; continue after releasing the guard.
+    /// The budget ran out, or the room for what is held back; continue after
+    /// releasing the guard.
     More,
+    /// What was detached is to be on the disk before it can be freed: go on
+    /// after a barrier, which waits without the guard (`after_barrier`).
+    Barrier,
     /// An I/O step failed, or memory is short; retry after the service's delay.
     Retry,
 }
@@ -147,6 +156,7 @@ pub(super) enum Finalize {
 impl Finalize {
     fn merge(self, other: Self) -> Self {
         match (self, other) {
+            (Self::Barrier, _) | (_, Self::Barrier) => Self::Barrier,
             (Self::Retry, _) | (_, Self::Retry) => Self::Retry,
             (Self::More, _) | (_, Self::More) => Self::More,
             _ => Self::Idle,
@@ -230,12 +240,14 @@ impl Ext2Fs {
         // The allocator and file mappings use 512-byte device sectors.
         let device = sectors::of(device)?;
         let (superblock, block_groups, overlay) = journal::open(device.as_ref(), noload)?;
-        let failed = alloc::sync::Arc::try_new(AtomicBool::new(false))
+        let stopped = alloc::sync::Arc::try_new(Stopped::new(writeback::request))
             .map_err(|_| "No memory for ext2 mount")?;
-        let mut device = mount_device::MountDevice::new(device, claim, failed.clone(), cached);
+        let mut device = mount_device::MountDevice::new(device, claim, stopped.clone(), cached);
         device.overlay = overlay;
-        if superblock.access() == Access::Write {
-            device.hold_back(superblock.block_size(), writeback::held_back);
+        if superblock.access() == Access::Write
+            && !device.hold_back(superblock.block_size(), step_blocks(&superblock, block_groups.len()), writeback::held_back)
+        {
+            return Err("No memory for ext2 mount");
         }
         let epochs = alloc::sync::Arc::try_new(durability::Epochs::new()).map_err(|_| "No memory for ext2 mount")?;
         let device = alloc::sync::Arc::try_new(device).map_err(|_| "No memory for ext2 mount")?;
@@ -248,7 +260,8 @@ impl Ext2Fs {
             block_groups,
             unlinked: crate::sync::SpinLock::new(None),
             device,
-            failed,
+            stopped,
+            revoked: false,
             mount_id,
             mount_pin: live_inode::MountPin::new(mount_id)?,
             epochs,
@@ -285,21 +298,21 @@ impl Ext2Fs {
     /// Every change begins with this, under the guard it is made under and
     /// before it reads what it changes.
     pub fn ensure_writable(&self) -> Result<(), &'static str> {
-        if self.is_read_only() { Err(EXT2_READ_ONLY) } else { self.link() }
+        if self.is_read_only() || self.stopped.is_set() { Err(EXT2_READ_ONLY) } else { self.link() }
     }
 
-    /// Stop writing after a failure left the tree inconsistent: record the
-    /// error in the superblock, then refuse every later write. Reads continue.
+    /// Stop after a failure left the tree inconsistent: record the error in the
+    /// superblock, then refuse every later change. Reads continue.
     fn fail_writes(&mut self) {
         self.superblock.s_state |= EXT2_ERROR_FS;
         let _ = self.superblock.write_to(self.device.as_ref());
-        self.failed.store(true, Ordering::Release);
+        self.stopped.enter("An ext2 filesystem has an error");
     }
 
-    /// EIO from sync(2), fsync(2), and umount(2) once a write left the tree
-    /// inconsistent: what is on the disk is not all that was written.
+    /// EIO from fsync(2) and umount(2) of a mount that has stopped: the disk
+    /// does not have all that was written.
     pub(crate) fn check_written(&self) -> Result<(), &'static str> {
-        if self.failed.load(Ordering::Acquire) { Err("Filesystem has errors; refusing clean shutdown") } else { Ok(()) }
+        if self.stopped.is_set() { Err("Filesystem has errors; refusing clean shutdown") } else { Ok(()) }
     }
 
     /// The filesystem's size and what is free in it (statfs(2)). The free
@@ -355,10 +368,12 @@ impl Ext2Fs {
 
     /// Service metadata and unbound clean pages before the orphan commit window.
     fn finalize_metadata(&mut self) -> Finalize {
+        if self.stopped.is_set() { return self.settle_stopped(); }
         if self.is_read_only() { return Finalize::Idle; }
         let mut budget = RECLAIM_BUDGET;
         // Those whose caller could not see to it, as it was killed.
         let given_up = loop {
+            if !self.device.has_room() { break Finalize::More; }
             match self.given_up(None) {
                 Ok(Some((ino, progress))) => {
                     self.shrink_reclaims.insert(ino, PendingShrink::new(progress, alloc::sync::Weak::new()));
@@ -370,7 +385,7 @@ impl Ext2Fs {
         let mut outcome = self.finalize_shrinks(&mut budget).merge(given_up);
         let mut after = None;
         for _ in 0..live_inode::EVICTION_BATCH {
-            let Some(object) = self.live_inodes.next_times(after) else {
+            let Some(object) = self.live_inodes.next_times(after).filter(|_| self.device.has_room()) else {
                 break;
             };
             after = Some(object.key.inode);
@@ -411,6 +426,9 @@ impl Ext2Fs {
         objects: &[alloc::sync::Arc<live_inode::LiveInode>],
         budget: &mut usize,
     ) -> Finalize {
+        if self.stopped.is_set() {
+            return Finalize::Idle;
+        }
         if *budget == 0 {
             return Finalize::More;
         }
@@ -423,24 +441,24 @@ impl Ext2Fs {
         if ready.try_reserve_exact(objects.len().min(32)).is_err() {
             return Finalize::Retry;
         }
-        let mut barrier = false;
         let mut staging_budget = RECLAIM_BUDGET;
         let mut visited = 0;
         for object in objects {
             if !self.live_inodes.is_pending(object) {
                 continue;
             }
-            if staging_budget == 0 || visited == 32 {
+            if staging_budget == 0 || visited == 32 || !self.device.has_room() {
                 outcome = outcome.merge(Finalize::More);
                 break;
             }
             visited += 1;
             match self.stage_orphan(object, &mut staging_budget) {
-                Ok(needs_barrier) => {
-                    barrier |= needs_barrier;
-                    ready.push(object.clone());
+                // No staged orphan may expose a free bit before its barrier.
+                Ok(true) => outcome = outcome.merge(Finalize::Barrier),
+                Ok(false) => ready.push(object.clone()),
+                Err(reclaim::ReclaimError::Barrier | reclaim::ReclaimError::Retry | reclaim::ReclaimError::NoMemory) => {
+                    outcome = outcome.merge(Finalize::Retry);
                 }
-                Err(reclaim::ReclaimError::Retry | reclaim::ReclaimError::NoMemory) => outcome = Finalize::Retry,
                 Err(reclaim::ReclaimError::Abandon(reason)) => {
                     log::warn!(
                         "ext2: leaving orphan inode {} allocated: {}",
@@ -452,22 +470,19 @@ impl Ext2Fs {
                 }
             }
         }
-        if barrier && self.sync().is_err() {
-            // No staged orphan may expose a free bit after a failed barrier.
-            return Finalize::Retry;
-        }
         for object in ready {
             if !object.unused() {
                 continue;
             }
-            if *budget == 0 {
+            if *budget == 0 || !self.device.has_room() {
                 return outcome.merge(Finalize::More);
             }
             self.finalization_cursor = object.key.inode;
             match self.reclaim_orphan(&object, budget) {
                 Ok(true) | Err(reclaim::ReclaimError::Abandon(_)) => {}
                 Ok(false) => return outcome.merge(Finalize::More),
-                Err(reclaim::ReclaimError::Retry | reclaim::ReclaimError::NoMemory) => outcome = Finalize::Retry,
+                Err(reclaim::ReclaimError::Barrier) => outcome = outcome.merge(Finalize::Barrier),
+                Err(reclaim::ReclaimError::Retry | reclaim::ReclaimError::NoMemory) => outcome = outcome.merge(Finalize::Retry),
             }
         }
         if objects
@@ -490,7 +505,7 @@ impl Ext2Fs {
             Some(last) => self.shrink_reclaims.range((Excluded(last), Unbounded)).next().map(|(&ino, _)| ino),
         } {
             after = Some(ino);
-            if *budget == 0 {
+            if *budget == 0 || !self.device.has_room() {
                 return outcome.merge(Finalize::More);
             }
             if self.shrink_reclaims[&ino].has_owner() {
@@ -502,10 +517,12 @@ impl Ext2Fs {
                 Ok(true) => {}
                 result => {
                     self.shrink_reclaims.insert(ino, pending);
-                    if matches!(result, Ok(false)) {
-                        return outcome.merge(Finalize::More);
-                    }
-                    outcome = Finalize::Retry;
+                    outcome = outcome.merge(match result {
+                        Ok(_) => Finalize::More,
+                        Err(reclaim::ReclaimError::Barrier) => Finalize::Barrier,
+                        Err(_) => Finalize::Retry,
+                    });
+                    if result.is_ok() { return outcome; }
                 }
             }
         }
@@ -574,13 +591,15 @@ impl Ext2Fs {
                 log::warn!("ext2: leaving orphan inode {} allocated: {}", ino, reason);
                 self.live_inodes.remove(object);
             }
-            Ok(false) | Err(reclaim::ReclaimError::Retry | reclaim::ReclaimError::NoMemory) => {}
+            Ok(false) | Err(reclaim::ReclaimError::Barrier | reclaim::ReclaimError::Retry | reclaim::ReclaimError::NoMemory) => {}
         }
         result
     }
 
     /// Failed shrink custody belongs to this inode; unrelated files remain usable.
+    /// A mount that has stopped shrinks nothing more, and shows the file as it is.
     pub fn check_shrink(&self, inode_num: u32) -> Result<(), &'static str> {
+        if self.stopped.is_set() { return Ok(()); }
         self.shrink_reclaims.get(&inode_num).map_or(Ok(()), |pending| Err(pending.reason()))
     }
 
@@ -974,7 +993,7 @@ impl Ext2Fs {
     /// Relatime: update after modification/change or once a day. Reload under
     /// the filesystem write lock rather than overwriting a reader's stale inode.
     pub fn update_atime(&mut self, inode_num: u32) -> Result<(), &'static str> {
-        if self.is_read_only() { return Ok(()); }
+        if self.is_read_only() || self.stopped.is_set() { return Ok(()); }
         let mut inode = self.read_inode(inode_num)?;
         let now = crate::time::current_unix_time() as u32;
         if inode.needs_atime_update() {
@@ -1861,20 +1880,29 @@ pub struct Ext2WriteGuard {
 }
 
 impl Ext2WriteGuard {
-    /// The device, when a change is to wait for room for what it holds back.
-    fn crowded(&self) -> Option<alloc::sync::Arc<mount_device::MountDevice>> {
-        self.as_ref().filter(|fs| fs.device.is_crowded()).map(|fs| fs.device.clone())
+    /// The device, when a step is to wait for room for what it holds back.
+    fn full(&self) -> Option<alloc::sync::Arc<mount_device::MountDevice>> {
+        self.as_ref().filter(|fs| !fs.device.has_room()).map(|fs| fs.device.clone())
     }
 
-    /// Go on with a long write to `file` once there is room for more of it.
-    /// While the disk makes that, others have the mount, and can read what of
-    /// the write is there, but nobody else changes the file.
-    pub fn make_room(self, file: &live_inode::FileHandle) -> Result<Self, &'static str> {
-        let Some(device) = self.crowded() else { return Ok(self) };
+    /// Whether a long write is to let go of the guard between two of its pieces:
+    /// there is no room for the next, or a reader waits.
+    pub fn is_wanted(&self) -> bool {
+        self.slot.readers.load(Ordering::Acquire) != 0 || self.full().is_some()
+    }
+
+    /// Go on with a long write to `file` once the readers that wait have had
+    /// their turn, and there is room for more of it. Meanwhile others have the
+    /// mount, and can read what of the write is there, but nobody else changes
+    /// the file.
+    pub fn give_way(self, file: &live_inode::FileHandle) -> Result<Self, &'static str> {
+        let device = self.full();
         let slot = self.slot;
         let lease = mapped_io::Lease::take(file);
         drop(self);
-        device.make_room().map_err(block_group::device_error("Failed to write file data"))?;
+        if let Some(device) = device {
+            device.make_room().map_err(block_group::device_error("Failed to write file data"))?;
+        }
         let guard = fs_write_raw(slot)?.wait_for_shrink_writer()?;
         drop(lease);
         Ok(guard)
@@ -1920,27 +1948,30 @@ impl Ext2WriteGuard {
         loop {
             let fs = self.as_mut().ok_or("Missing ext2 mount")?;
             ticket.mount.verify(fs)?;
+            // The file ends where it is to end, and its disk does not know that.
+            fs.check_written()?;
             let mut pending = fs.shrink_reclaims.remove(&ticket.inode).ok_or("Missing ext2 shrink")?;
             assert!(pending.is_of(&ticket.owner));
-            if pending.stage(fs, ticket.inode) {
-                // Readers have the mount while the disk empties its cache. If
-                // that fails, `advance` finds the barrier still to be made.
-                let barrier = fs.barrier();
-                fs.shrink_reclaims.insert(ticket.inode, pending);
-                drop(self);
-                let _ = barrier.wait();
-                self = fs_write_raw(slot)?;
-                let fs = self.as_mut().ok_or("Missing ext2 mount")?;
-                ticket.mount.verify(fs)?;
-                pending = fs.shrink_reclaims.remove(&ticket.inode).ok_or("Missing ext2 shrink")?;
-            }
-            let fs = self.as_mut().ok_or("Missing ext2 mount")?;
             let mut budget = RECLAIM_BUDGET;
             let result = pending.advance(fs, ticket.inode, &mut budget);
             if matches!(result, Ok(true)) { return Ok(self); }
             fs.shrink_reclaims.insert(ticket.inode, pending);
             match result {
                 Ok(_) => {}
+                // Others have the mount while the disk empties its cache.
+                Err(reclaim::ReclaimError::Barrier) => {
+                    let barrier = fs.barrier();
+                    drop(self);
+                    let ended = barrier.wait();
+                    self = fs_write_raw(slot)?;
+                    if let Err(error) = ended {
+                        let fs = self.as_mut().ok_or("Missing ext2 mount")?;
+                        ticket.mount.verify(fs)?;
+                        if let Some(pending) = fs.shrink_reclaims.get_mut(&ticket.inode) { pending.delay(); }
+                        return Err(error);
+                    }
+                    continue;
+                }
                 Err(reclaim::ReclaimError::NoMemory) if refusals == MEMORY_TRIES => return Ok(self),
                 Err(reclaim::ReclaimError::NoMemory) => refusals += 1,
                 Err(_) => return Err("Failed to reclaim resized suffix"),
@@ -1964,7 +1995,7 @@ impl Ext2WriteGuard {
         loop {
             if let Some(fs) = self.as_ref() {
                 if let Some(pin) = pin { pin.verify(fs)?; }
-                if !fs.shrink_reclaims.values().any(PendingShrink::holds_writers) {
+                if fs.stopped.is_set() || !fs.shrink_reclaims.values().any(PendingShrink::holds_writers) {
                     return Ok(self);
                 }
             } else if pin.is_none() {
@@ -2013,11 +2044,16 @@ impl Drop for Ext2WriteGuard {
 struct MountSlot {
     fs: RwLock<Option<Ext2Fs>>,
     waiters: crate::task::waitqueue::WaitQueue,
+    /// How many readers did not get in at once, and wait.
+    readers: AtomicUsize,
     id: AtomicUsize,
     /// `BlockDevice::stacked` of its device, for a caller that may not wait.
     stacked: AtomicBool,
     /// An unmount that has not ended yet stopped the writes.
     stopped: AtomicBool,
+    /// Its filesystem has stopped, and `settle_stopped` has seen that: no
+    /// mapping stores into a file. For a caller that may not wait.
+    no_stores: AtomicBool,
     /// Its last mount has left the table. The filesystem goes with the last
     /// open file.
     retired: AtomicBool,
@@ -2032,9 +2068,11 @@ impl MountSlot {
         Self {
             fs: RwLock::new(None),
             waiters: crate::task::waitqueue::WaitQueue::new(),
+            readers: AtomicUsize::new(0),
             id: AtomicUsize::new(usize::MAX),
             stacked: AtomicBool::new(false),
             stopped: AtomicBool::new(false),
+            no_stores: AtomicBool::new(false),
             retired: AtomicBool::new(false),
             next: AtomicPtr::new(core::ptr::null_mut()),
             read_name,
@@ -2222,16 +2260,36 @@ pub fn root_fs_read() -> Result<Ext2ReadGuard, &'static str> {
     read_slot(&ROOT_SLOT)
 }
 
+/// One of `MountSlot::readers`.
+struct WaitingReader(&'static AtomicUsize);
+
+impl WaitingReader {
+    fn new(readers: &'static AtomicUsize) -> Self {
+        readers.fetch_add(1, Ordering::AcqRel);
+        Self(readers)
+    }
+}
+
+impl Drop for WaitingReader {
+    fn drop(&mut self) { self.0.fetch_sub(1, Ordering::AcqRel); }
+}
+
 fn read_slot(slot: &'static MountSlot) -> Result<Ext2ReadGuard, &'static str> {
     let custody = ext2_kill_custody(&slot.waiters);
+    let mut waiting = None;
     let inner = ext2_acquire(
         true,
         &slot.waiters,
         slot.read_name,
         true,
-        || slot.fs.try_read(),
+        || {
+            let inner = slot.fs.try_read();
+            if inner.is_none() { waiting.get_or_insert_with(|| WaitingReader::new(&slot.readers)); }
+            inner
+        },
         || ext2_spin_wait(true, slot.read_name, || slot.fs.try_read()),
     )?;
+    drop(waiting);
     Ok(Ext2ReadGuard {
         inner: Some(inner),
         waiters: &slot.waiters,
@@ -2259,20 +2317,52 @@ fn fs_write_raw(slot: &'static MountSlot) -> Result<Ext2WriteGuard, &'static str
     write_guard(slot, true, slot.write_name)
 }
 
+/// Let the readers go first that wait already. Someone who writes all the time
+/// is back at the guard before the first of them has woken, and would keep them
+/// out for many turns. A reader that gets in at once is none of these, so they
+/// do not keep a writer out, and no writer waits here for long.
+fn readers_first(slot: &'static MountSlot) {
+    const LONGEST_NS: u64 = 1_000_000;
+    if slot.readers.load(Ordering::Acquire) == 0 || !ext2_lock_can_sleep() { return; }
+    let deadline = ext2_now_ns().saturating_add(LONGEST_NS);
+    while ext2_now_ns() < deadline {
+        let outcome = slot.waiters.begin_wait_if(
+            crate::task::thread::ThreadState::BlockedOnIO,
+            Some(deadline),
+            || slot.readers.load(Ordering::Acquire) != 0,
+        );
+        // The end of a reader's turn wakes this.
+        let crate::task::waitqueue::PrepareOutcome::Queued = outcome else { return };
+        ext2_schedule_current_wait();
+        slot.waiters.leave();
+    }
+}
+
 /// The guard, with room for what a change holds back. Whoever waited for room
 /// with it would have everyone else wait too, and for a flush that is under way,
 /// since a disk may take no write meanwhile. When the disk makes no room,
 /// whoever changes something gets that error.
 fn write_guard(slot: &'static MountSlot, interruptible: bool, name: &str) -> Result<Ext2WriteGuard, &'static str> {
+    readers_first(slot);
     let mut room = Ok(());
     loop {
         let custody = ext2_kill_custody(&slot.waiters);
         let inner = ext2_acquire_write(interruptible, &slot.fs, &slot.waiters, name)?;
         let guard = Ext2WriteGuard { inner: Some(inner), slot, _custody: custody };
-        let Some(device) = guard.crowded().filter(|_| room.is_ok()) else { return Ok(guard) };
+        let Some(device) = guard.full().filter(|_| room.is_ok()) else { return Ok(guard) };
         drop(guard);
         room = device.make_room();
     }
+}
+
+/// What a turn under `guard` left behind, once the barrier that it may ask for
+/// has ended. Others have the mount meanwhile.
+fn after_barrier(guard: Ext2WriteGuard, outcome: Finalize) -> Finalize {
+    if !matches!(outcome, Finalize::Barrier) { return outcome; }
+    let Some(barrier) = guard.as_ref().map(Ext2Fs::barrier) else { return Finalize::Idle };
+    drop(guard);
+    if barrier.wait().is_ok() { return Finalize::More; }
+    Finalize::Retry
 }
 
 /// Finish a reserved transfer even after SIGKILL became pending. The transfer
@@ -2338,7 +2428,7 @@ fn accounting_fs_write(slot: &'static MountSlot) -> Result<Ext2WriteGuard, &'sta
 /// what there is.
 pub(super) fn settle(pin: live_inode::MountPin) {
     let pending = read_mount(pin).is_ok_and(|guard| {
-        guard.as_ref().is_some_and(|fs| !fs.is_read_only() && fs.live_inodes.has_pending())
+        guard.as_ref().is_some_and(|fs| fs.ensure_writable().is_ok() && fs.live_inodes.has_pending())
     });
     if pending {
         let _ = slot_for(pin).and_then(accounting_fs_write);
@@ -2373,6 +2463,13 @@ fn reclaim_fs_write(slot: &'static MountSlot, pressure_only: bool) -> Result<Ext
             Finalize::Idle
         };
         match result {
+            Finalize::Barrier => {
+                if matches!(after_barrier(guard, result), Finalize::Retry) {
+                    writeback::request();
+                    return Err("Failed to settle ext2 allocation counters");
+                }
+                guard = fs_write_raw(slot)?;
+            }
             Finalize::Idle if cohort_end == objects.len() => return Ok(guard),
             Finalize::Idle => {
                 cohort_at = cohort_end;
@@ -2524,7 +2621,7 @@ fn content_privilege(mode: u16) -> u16 {
 
 impl Ext2Fs {
     fn mapped_writeback_handles(&self) -> Result<Vec<live_inode::FileHandle>, &'static str> {
-        if self.is_read_only() { return Ok(Vec::new()); }
+        if self.is_read_only() || self.stopped.is_set() { return Ok(Vec::new()); }
         let objects = self.live_inodes.evictions(self.eviction_cursor)
             .ok_or("No memory for writeback handles")?;
         let mut handles = Vec::new();
@@ -2557,7 +2654,10 @@ fn shutdown_mount(pin: live_inode::MountPin, name: &str, deadline: u64) -> Resul
                     if fs.is_read_only() { return Ok(()); }
                     fs.dirty_handles()?
                 }
-                Some(fs) if !fs.is_read_only() => fs.dirty_handles()?,
+                Some(fs) if !fs.is_read_only() => {
+                    fs.check_written()?;
+                    fs.dirty_handles()?
+                }
                 _ => return Ok(()),
             }
         };
@@ -2572,8 +2672,15 @@ fn shutdown_mount(pin: live_inode::MountPin, name: &str, deadline: u64) -> Resul
                 guard = guard.wait_for_inode(ino)?;
             }
             let fs = guard.as_mut().ok_or("Filesystem disappeared during shutdown")?;
+            fs.check_written()?;
             let progress = fs.finalize_metadata().merge(fs.finalize_pending_orphans());
             match progress {
+                Finalize::Barrier => {
+                    if matches!(after_barrier(guard, progress), Finalize::Retry) {
+                        return Err("Filesystem finalization failed");
+                    }
+                    continue;
+                }
                 // It can be memory that is short for a moment.
                 Finalize::Retry if tries != 0 && fs.check_written().is_ok() => {
                     tries -= 1;
@@ -2590,7 +2697,7 @@ fn shutdown_mount(pin: live_inode::MountPin, name: &str, deadline: u64) -> Resul
                 slot.stopped.store(true, Ordering::Release);
                 break;
             }
-            if fs.failed.load(Ordering::Acquire) || fs.superblock.s_state & EXT2_ERROR_FS != 0 {
+            if fs.superblock.s_state & EXT2_ERROR_FS != 0 {
                 return Err("Filesystem has errors; refusing clean shutdown");
             }
             fs.mark_clean()?;

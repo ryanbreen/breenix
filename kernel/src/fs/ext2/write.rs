@@ -6,6 +6,23 @@ use alloc::sync::{Arc, Weak};
 
 const PREALLOCATE_BLOCKS_PER_BATCH: u64 = 16;
 
+/// The most bytes of a file that are written in one step under the guard.
+pub const STEP_BYTES: usize = 128 * 1024;
+
+/// The most blocks that one step under the guard writes, for which there is room
+/// before it begins: a piece of a file, and the zeros after one that failed
+/// (`link`), the blocks that map it, the bitmaps of these, the descriptors of all
+/// groups, and the few others: the superblock, inodes, directories, and
+/// attributes. A step for more, such as the end of many files, looks between two
+/// of its parts whether there is room for another.
+pub(super) fn step_blocks(superblock: &super::Ext2Superblock, groups: usize) -> usize {
+    const MAP: usize = 8;
+    const OTHERS: usize = 16;
+    let size = superblock.block_size();
+    let data = STEP_BYTES / size + 1;
+    2 * data + MAP + groups.min(data + MAP) + groups.div_ceil(size / core::mem::size_of::<Ext2BlockGroupDesc>()) + OTHERS
+}
+
 pub(super) struct Preallocation {
     start: u64,
     end: u64,

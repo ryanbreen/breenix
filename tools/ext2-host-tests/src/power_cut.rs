@@ -238,9 +238,9 @@ fn a_cut_leaves_nothing_worse_when_writes_are_held_back() {
         let (status, said) = check(&image, &end);
         assert_eq!(status, 0, "{said}");
         // Little room makes the disk get what there is in the middle of a change.
-        for room in [17, 256] {
+        for (room, step) in [(32, 16), (256, 64)] {
             let (fs, disk) = mount(made.clone(), block);
-            let mut fs = fs.host_hold_back(room * block);
+            let mut fs = fs.host_hold_back_in(room * block, step);
             let mut kept = Vec::new();
             work(&mut fs, &disk, &mut kept);
             let now = cuts(&folder, &made, &disk, &kept);

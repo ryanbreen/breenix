@@ -222,3 +222,84 @@ fn counts_move_between_groups_with_an_unchanged_total() {
     persist_mapped_counts(&mut fs, &before).unwrap();
     check_disk_counts(&fs);
 }
+
+/// Leave `free` blocks of the first group.
+fn leave_free(fs: &mut Ext2Fs, free: u16) {
+    let mut bitmap = [0xff; 1024];
+    for block in 0..free { bitmap[250 + usize::from(block) / 8] &= !(1 << (block % 8)); }
+    file::write_ext2_block(fs.device.as_ref(), 100, 1024, &bitmap).unwrap();
+    fs.block_groups[0].bg_free_blocks_count = free;
+    fs.superblock.s_free_blocks_count = free.into();
+    fs.superblock.write_to(fs.device.as_ref()).unwrap();
+    Ext2BlockGroupDesc::write_table(fs.device.as_ref(), &fs.superblock, &fs.block_groups).unwrap();
+}
+
+/// A page has all of its blocks, and those that lead to them, before a store
+/// into it, or the store gets the error: with the disk full, nothing is wrong
+/// with the filesystem.
+#[test]
+fn a_page_without_room_for_its_map_is_no_error_of_the_filesystem() {
+    let _serial = SERIAL.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    // Pages in the inode, behind one block of pointers, and behind two.
+    for (page, needs) in [(0, 4), (4, 5), (100, 6)] {
+        for write in [false, true] {
+            for free in 0..=needs {
+                let (mut fs, state) = image(1);
+                let (ino, data) = mapped(&mut fs, &state, 1 << 20);
+                leave_free(&mut fs, free);
+                install(fs);
+                let bytes = [7; 4096];
+                let result = if write { data.write(page * 4096, &bytes).map(|_| ()) } else { data.give_blocks(page) };
+                let what = format!("page {page}, write {write}, {free} free");
+                assert_eq!(result.is_ok(), free == needs, "{what}");
+                if let Err(error) = result {
+                    assert_eq!(errno::errno(error), crate::fs::errno::Errno(crate::syscall::errno::ENOSPC), "{what}");
+                }
+                if free == needs {
+                    // With the disk full, what was reserved can be written.
+                    assert_eq!(data.write(page * 4096, &bytes), Ok(4096), "{what}");
+                    data.give_blocks(page).unwrap();
+                }
+                let guard = MOUNT.lock().unwrap();
+                let fs = guard.as_ref().unwrap();
+                fs.check_written().unwrap();
+                fs.ensure_writable().unwrap();
+                check_disk_counts(fs);
+                let inode = fs.read_inode(ino).unwrap();
+                assert_eq!(inode.i_blocks / 2 + u32::from(fs.block_groups[0].bg_free_blocks_count), free.into(), "{what}");
+                if free == needs {
+                    let now = file::read_file_range(fs.device.as_ref(), &inode, &fs.superblock, page * 4096, 4096).unwrap();
+                    assert_eq!(now, bytes, "{what}");
+                }
+            }
+        }
+    }
+}
+
+/// Each block of a write in another group, and so with another bitmap: the step
+/// has room for them all, and never goes to the disk itself.
+#[test]
+fn a_write_across_many_groups_does_not_wait_for_the_disk_with_the_mount() {
+    let _serial = SERIAL.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    const GROUPS: u32 = 300;
+    let (mut fs, state) = image(GROUPS);
+    for group in 0..GROUPS {
+        let mut bitmap = [0xff; 1024];
+        bitmap[500] = 0xfe;
+        fs.block_groups[group as usize].bg_free_blocks_count = 1;
+        file::write_ext2_block(fs.device.as_ref(), group * 8192 + 100, 1024, &bitmap).unwrap();
+    }
+    fs.superblock.s_free_blocks_count = GROUPS;
+    let ino = fs.create_node(2, "wide", 0o100600, 0, 0, 0).unwrap();
+    // The least that a mount holds back.
+    let mut fs = fs.host_hold_back(0);
+    for piece in 0..2 {
+        while !fs.device.has_room() { fs.device.make_room().unwrap(); }
+        let before = state.lock().unwrap().writes.len();
+        let offset = piece * STEP_BYTES as u64;
+        assert_eq!(fs.write_file_range(ino, offset, &[9; STEP_BYTES]).unwrap(), STEP_BYTES);
+        assert_eq!(state.lock().unwrap().writes.len(), before, "the step went to the disk");
+    }
+    fs.sync().unwrap();
+    assert_eq!(fs.read_file_range(&fs.read_inode(ino).unwrap(), 0, 1 << 20).unwrap(), [9; 2 * STEP_BYTES]);
+}
